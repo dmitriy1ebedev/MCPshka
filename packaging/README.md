@@ -33,7 +33,7 @@ The systemd unit uses:
 - ProtectSystem=strict;
 - protected kernel tunables/modules/logs/control groups;
 - PrivateTmp and PrivateDevices;
-- KillMode=control-group;
+- KillMode=mixed: SIGTERM goes to Remoutka first so it can mark/cancel jobs cleanly; remaining cgroup processes are still force-killed on stop timeout;
 - MemoryMax=1536M;
 - TasksMax=128;
 - CPUQuota=250%;

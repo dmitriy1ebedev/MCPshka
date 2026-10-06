@@ -15,7 +15,7 @@ WorkingDirectory=/root/repos
 Restart=on-failure
 RestartSec=3s
 TimeoutStopSec=10s
-KillMode=control-group
+KillMode=mixed
 
 StateDirectory=remoutka
 StateDirectoryMode=0700
