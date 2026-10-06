@@ -20,7 +20,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.13
+## Current alpha: 0.1.a.14
 
 Implemented:
 
@@ -66,8 +66,12 @@ Implemented:
 - authenticated streaming artifact downloads with HTTP Range and stale-file rejection
 - native status and version CLI commands
 - hardened systemd service packaging with atomic install, uninstall and rollback
+- production systemd deployment on the H96 Max X3
+- pinned official OpenAI tunnel-client packaging for ARM64/AMD64 with SHA-256 verification
+- prepared outbound-only Secure MCP Tunnel profile with root-only local bearer handoff
+- prepared disabled remoutka-tunnel.service awaiting real OpenAI tunnel credentials
 
-Not installed as a service yet. This alpha is intentionally a development build.
+The native Remoutka service is installed and running in production on the test H96 Max X3. The outbound OpenAI tunnel service is prepared but intentionally remains disabled until a real tunnel ID and runtime API key are provisioned.
 
 ## Commands
 
@@ -98,7 +102,7 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.13 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.14 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
 Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. The project still needs approvals for destructive work, a dedicated service identity/sandbox boundary, OAuth-capable authentication and a hardened outbound relay before remote deployment.
 
