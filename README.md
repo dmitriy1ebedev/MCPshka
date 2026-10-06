@@ -20,7 +20,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.8
+## Current alpha: 0.1.a.9
 
 Implemented:
 
@@ -38,7 +38,10 @@ Implemented:
 - dropped-output accounting without blocking the child process
 - isolated job HOME/cache under Remoutka state instead of /root
 - default working-directory roots
-- denylist for machine power/filesystem formatting commands
+- exec_classify preflight for read_only / mutating / destructive / privileged commands
+- default execution policy allows read_only/mutating and rejects destructive/privileged classes
+- explicit denylist remains as defense in depth for machine power/filesystem formatting commands
+- command class persisted in job metadata and audit records
 - minimal child environment
 - persistent job metadata with atomic writes
 - restart recovery for interrupted jobs
@@ -89,9 +92,9 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.8 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.9 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
-The project still needs a dedicated service identity, stronger command classification, OAuth-capable authentication and a hardened outbound relay before remote deployment.
+Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. The project still needs approvals for destructive work, a dedicated service identity/sandbox boundary, OAuth-capable authentication and a hardened outbound relay before remote deployment.
 
 Claude Free is an explicit compatibility target through its single custom remote MCP connector; see docs/CLIENT_COMPATIBILITY.md.
 

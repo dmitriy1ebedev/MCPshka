@@ -8,9 +8,25 @@ import (
 	"strings"
 )
 
+type CommandClass string
+
+const (
+	ClassReadOnly    CommandClass = "read_only"
+	ClassMutating    CommandClass = "mutating"
+	ClassDestructive CommandClass = "destructive"
+	ClassPrivileged  CommandClass = "privileged"
+)
+
+type CommandDecision struct {
+	Class   CommandClass "json:\"class\""
+	Allowed bool         "json:\"allowed\""
+	Reason  string       "json:\"reason,omitempty\""
+}
+
 type Policy struct {
-	AllowedWorkdirs []string
-	DeniedCommands  map[string]struct{}
+	AllowedWorkdirs       []string
+	DeniedCommands        map[string]struct{}
+	AllowedCommandClasses map[CommandClass]bool
 }
 
 func Default() *Policy {
@@ -20,18 +36,93 @@ func Default() *Policy {
 			"shutdown": {}, "reboot": {}, "poweroff": {}, "halt": {},
 			"mkfs": {}, "mkfs.ext4": {}, "fdisk": {}, "parted": {},
 		},
+		AllowedCommandClasses: map[CommandClass]bool{
+			ClassReadOnly: true,
+			ClassMutating: true,
+		},
 	}
 }
 
-func (p *Policy) CheckCommand(command string) error {
+func (p *Policy) CheckCommand(command string, args ...string) error {
+	_, err := p.DecideCommand(command, args)
+	return err
+}
+
+func (p *Policy) DecideCommand(command string, args []string) (CommandDecision, error) {
 	if command == "" {
-		return errors.New("command is empty")
+		return CommandDecision{}, errors.New("command is empty")
 	}
 	base := filepath.Base(command)
+	class := p.ClassifyCommand(command, args)
+	decision := CommandDecision{Class: class, Allowed: true}
+
 	if _, denied := p.DeniedCommands[base]; denied {
-		return fmt.Errorf("command %q is denied by policy", base)
+		decision.Allowed = false
+		decision.Reason = "explicit denylist"
+		return decision, fmt.Errorf("command %q class %s is denied by policy", base, class)
 	}
-	return nil
+	if len(p.AllowedCommandClasses) > 0 && !p.AllowedCommandClasses[class] {
+		decision.Allowed = false
+		decision.Reason = "command class is not enabled"
+		return decision, fmt.Errorf("command %q class %s is not allowed by policy", base, class)
+	}
+	return decision, nil
+}
+
+func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {
+	base := strings.ToLower(filepath.Base(command))
+
+	if strings.HasPrefix(base, "mkfs.") {
+		return ClassDestructive
+	}
+
+	switch base {
+	case "ls", "cat", "pwd", "grep", "rg", "find", "stat", "head", "tail",
+		"wc", "file", "uname", "id", "whoami", "ps", "pgrep", "free", "df",
+		"du", "date", "readlink", "realpath", "which", "type", "printf", "echo",
+		"journalctl":
+		return ClassReadOnly
+
+	case "rm", "rmdir", "shred", "truncate", "dd", "wipefs", "fdisk", "parted",
+		"reboot", "shutdown", "poweroff", "halt", "kill", "pkill", "killall":
+		return ClassDestructive
+
+	case "sudo", "su", "doas", "pkexec", "mount", "umount", "chown", "chgrp",
+		"iptables", "ip6tables", "nft", "sysctl", "service", "apt", "apt-get",
+		"dpkg", "dnf", "yum", "pacman", "docker", "podman":
+		return ClassPrivileged
+
+	case "systemctl":
+		if len(args) > 0 {
+			switch args[0] {
+			case "status", "show", "is-active", "is-enabled", "list-units", "list-unit-files":
+				return ClassReadOnly
+			}
+		}
+		return ClassPrivileged
+
+	case "git":
+		if len(args) > 0 {
+			switch args[0] {
+			case "status", "diff", "log", "show", "rev-parse", "ls-files", "ls-tree",
+				"describe", "shortlog", "blame":
+				return ClassReadOnly
+			case "clean":
+				return ClassDestructive
+			case "reset":
+				for _, arg := range args[1:] {
+					if arg == "--hard" {
+						return ClassDestructive
+					}
+				}
+			}
+		}
+		return ClassMutating
+	}
+
+	// Unknown executables are conservatively treated as mutating. This is risk
+	// routing, not a sandbox: interpreters and build tools can execute arbitrary code.
+	return ClassMutating
 }
 
 func (p *Policy) CheckWorkdir(dir string) (string, error) {

@@ -29,8 +29,8 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 
 ## Execution policy
 
-- [ ] Replace simple denylist with command classes.
-- [ ] read-only / mutating / destructive / privileged classes.
+- [x] Replace denylist-only execution gating with command-class policy plus explicit denylist defense.
+- [x] read-only / mutating / destructive / privileged classes with exec_classify preflight.
 - [ ] role profiles and per-project policy.
 - [ ] approval token for destructive operations.
 - [ ] minimal environment allowlist plus explicit per-command additions.

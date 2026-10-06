@@ -45,20 +45,21 @@ type StartOptions struct {
 }
 
 type Job struct {
-	ID                 string    "json:\"id\""
-	Command            string    "json:\"command\""
-	Args               []string  "json:\"args\""
-	Workdir            string    "json:\"workdir\""
-	State              State     "json:\"state\""
-	PID                int       "json:\"pid\""
-	ExitCode           *int      "json:\"exit_code,omitempty\""
-	Error              string    "json:\"error,omitempty\""
-	StartedAt          time.Time "json:\"started_at\""
-	FinishedAt         time.Time "json:\"finished_at,omitempty\""
-	TimeoutSeconds     int64     "json:\"timeout_seconds\""
-	OutputLimitBytes   int64     "json:\"output_limit_bytes\""
-	OutputStoredBytes  int64     "json:\"output_stored_bytes\""
-	OutputDroppedBytes int64     "json:\"output_dropped_bytes\""
+	ID                 string              "json:\"id\""
+	Command            string              "json:\"command\""
+	CommandClass       policy.CommandClass "json:\"command_class\""
+	Args               []string            "json:\"args\""
+	Workdir            string              "json:\"workdir\""
+	State              State               "json:\"state\""
+	PID                int                 "json:\"pid\""
+	ExitCode           *int                "json:\"exit_code,omitempty\""
+	Error              string              "json:\"error,omitempty\""
+	StartedAt          time.Time           "json:\"started_at\""
+	FinishedAt         time.Time           "json:\"finished_at,omitempty\""
+	TimeoutSeconds     int64               "json:\"timeout_seconds\""
+	OutputLimitBytes   int64               "json:\"output_limit_bytes\""
+	OutputStoredBytes  int64               "json:\"output_stored_bytes\""
+	OutputDroppedBytes int64               "json:\"output_dropped_bytes\""
 
 	cmd        *exec.Cmd
 	stdoutPath string
@@ -69,20 +70,21 @@ type Job struct {
 }
 
 type Snapshot struct {
-	ID                 string    "json:\"id\""
-	Command            string    "json:\"command\""
-	Args               []string  "json:\"args\""
-	Workdir            string    "json:\"workdir\""
-	State              State     "json:\"state\""
-	PID                int       "json:\"pid\""
-	ExitCode           *int      "json:\"exit_code,omitempty\""
-	Error              string    "json:\"error,omitempty\""
-	StartedAt          time.Time "json:\"started_at\""
-	FinishedAt         time.Time "json:\"finished_at,omitempty\""
-	TimeoutSeconds     int64     "json:\"timeout_seconds\""
-	OutputLimitBytes   int64     "json:\"output_limit_bytes\""
-	OutputStoredBytes  int64     "json:\"output_stored_bytes\""
-	OutputDroppedBytes int64     "json:\"output_dropped_bytes\""
+	ID                 string              "json:\"id\""
+	Command            string              "json:\"command\""
+	CommandClass       policy.CommandClass "json:\"command_class\""
+	Args               []string            "json:\"args\""
+	Workdir            string              "json:\"workdir\""
+	State              State               "json:\"state\""
+	PID                int                 "json:\"pid\""
+	ExitCode           *int                "json:\"exit_code,omitempty\""
+	Error              string              "json:\"error,omitempty\""
+	StartedAt          time.Time           "json:\"started_at\""
+	FinishedAt         time.Time           "json:\"finished_at,omitempty\""
+	TimeoutSeconds     int64               "json:\"timeout_seconds\""
+	OutputLimitBytes   int64               "json:\"output_limit_bytes\""
+	OutputStoredBytes  int64               "json:\"output_stored_bytes\""
+	OutputDroppedBytes int64               "json:\"output_dropped_bytes\""
 }
 
 type Output struct {
@@ -146,8 +148,12 @@ func (m *Manager) Start(command string, args []string, workdir string) (Snapshot
 }
 
 func (m *Manager) StartWithOptions(command string, args []string, workdir string, opts StartOptions) (Snapshot, error) {
-	if err := m.policy.CheckCommand(command); err != nil {
-		m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: workdir, Result: err.Error()})
+	decision, err := m.policy.DecideCommand(command, args)
+	if err != nil {
+		m.log(audit.Event{
+			Type: "job_rejected", Command: command, Args: args, Workdir: workdir, Result: err.Error(),
+			Details: map[string]any{"command_class": decision.Class, "policy_reason": decision.Reason},
+		})
 		return Snapshot{}, err
 	}
 	cwd, err := m.policy.CheckWorkdir(workdir)
@@ -226,7 +232,8 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	j := &Job{
-		ID: id, Command: command, Args: append([]string(nil), args...), Workdir: cwd,
+		ID: id, Command: command, CommandClass: decision.Class,
+		Args: append([]string(nil), args...), Workdir: cwd,
 		State: Running, StartedAt: time.Now().UTC(), cmd: cmd,
 		stdoutPath: stdoutPath, stderrPath: stderrPath,
 		quota: quota, done: make(chan struct{}),
@@ -265,6 +272,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		Type: "job_started", JobID: id, Command: command, Args: args,
 		Workdir: cwd, Result: string(Running),
 		Details: map[string]any{
+			"command_class":      decision.Class,
 			"timeout_seconds":    timeout / time.Second,
 			"output_limit_bytes": outputLimit,
 		},
@@ -549,8 +557,12 @@ func (m *Manager) loadExisting() error {
 				return err
 			}
 		}
+		if s.CommandClass == "" {
+			s.CommandClass = m.policy.ClassifyCommand(s.Command, s.Args)
+		}
 		m.jobs[s.ID] = &Job{
-			ID: s.ID, Command: s.Command, Args: append([]string(nil), s.Args...),
+			ID: s.ID, Command: s.Command, CommandClass: s.CommandClass,
+			Args:    append([]string(nil), s.Args...),
 			Workdir: s.Workdir, State: s.State, PID: s.PID, ExitCode: s.ExitCode,
 			Error: s.Error, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,
 			TimeoutSeconds: s.TimeoutSeconds, OutputLimitBytes: s.OutputLimitBytes,
@@ -597,7 +609,8 @@ func snapshot(j *Job) Snapshot {
 		stored, dropped = j.quota.stats()
 	}
 	return Snapshot{
-		ID: j.ID, Command: j.Command, Args: append([]string(nil), j.Args...),
+		ID: j.ID, Command: j.Command, CommandClass: j.CommandClass,
+		Args:    append([]string(nil), j.Args...),
 		Workdir: j.Workdir, State: j.State, PID: j.PID, ExitCode: j.ExitCode,
 		Error: j.Error, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt,
 		TimeoutSeconds: j.TimeoutSeconds, OutputLimitBytes: j.OutputLimitBytes,

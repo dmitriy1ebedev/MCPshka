@@ -340,3 +340,32 @@ func TestConcurrentJobLimit(t *testing.T) {
 		t.Fatalf("unexpected cancelled job state: %+v", s)
 	}
 }
+
+func TestDefaultPolicyClassIsReturnedAndDestructiveRejectedBeforeStart(t *testing.T) {
+	m, err := New(t.TempDir(), policy.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := t.TempDir()
+
+	printf, err := exec.LookPath("printf")
+	if err != nil {
+		t.Skip("printf not found")
+	}
+	j, err := m.Start(printf, []string{"classified"}, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if j.CommandClass != policy.ClassReadOnly {
+		t.Fatalf("command_class=%q want=%q", j.CommandClass, policy.ClassReadOnly)
+	}
+	waitForTerminal(t, m, j.ID)
+
+	_, err = m.Start("rm", []string{"-rf", filepath.Join(work, "never-created")}, work)
+	if err == nil {
+		t.Fatal("destructive command unexpectedly started")
+	}
+	if !strings.Contains(err.Error(), string(policy.ClassDestructive)) {
+		t.Fatalf("rejection does not expose class: %v", err)
+	}
+}

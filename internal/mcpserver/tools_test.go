@@ -43,7 +43,7 @@ func TestToolSurfaceIncludesBoundedProjectTools(t *testing.T) {
 		got[tool.Name] = true
 	}
 	for _, name := range []string{
-		"device_status", "exec_start", "job_status", "job_output", "job_cancel",
+		"device_status", "exec_classify", "exec_start", "job_status", "job_output", "job_cancel",
 		"fs_list", "fs_read", "fs_find", "fs_patch",
 		"git_status", "git_diff", "project_detect", "artifact_get",
 	} {

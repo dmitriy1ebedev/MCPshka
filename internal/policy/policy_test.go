@@ -39,3 +39,52 @@ func TestDefaultDeniedCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultCommandClassesAndEnforcement(t *testing.T) {
+	p := Default()
+	tests := []struct {
+		name    string
+		command string
+		args    []string
+		class   CommandClass
+		allowed bool
+	}{
+		{name: "ls", command: "ls", class: ClassReadOnly, allowed: true},
+		{name: "git status", command: "git", args: []string{"status", "--short"}, class: ClassReadOnly, allowed: true},
+		{name: "git commit", command: "git", args: []string{"commit", "-m", "x"}, class: ClassMutating, allowed: true},
+		{name: "git hard reset", command: "git", args: []string{"reset", "--hard", "HEAD"}, class: ClassDestructive, allowed: false},
+		{name: "rm", command: "/bin/rm", args: []string{"-rf", "x"}, class: ClassDestructive, allowed: false},
+		{name: "sudo", command: "sudo", args: []string{"id"}, class: ClassPrivileged, allowed: false},
+		{name: "systemctl status", command: "systemctl", args: []string{"status", "ssh"}, class: ClassReadOnly, allowed: true},
+		{name: "systemctl restart", command: "systemctl", args: []string{"restart", "ssh"}, class: ClassPrivileged, allowed: false},
+		{name: "unknown executable", command: "my-project-tool", class: ClassMutating, allowed: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := p.ClassifyCommand(tt.command, tt.args); got != tt.class {
+				t.Fatalf("class=%q want=%q", got, tt.class)
+			}
+			decision, err := p.DecideCommand(tt.command, tt.args)
+			if decision.Class != tt.class || decision.Allowed != tt.allowed {
+				t.Fatalf("decision=%+v want class=%q allowed=%v", decision, tt.class, tt.allowed)
+			}
+			if tt.allowed && err != nil {
+				t.Fatalf("allowed command rejected: %v", err)
+			}
+			if !tt.allowed && err == nil {
+				t.Fatal("disallowed command accepted")
+			}
+		})
+	}
+}
+
+func TestLegacyCustomPolicyWithoutClassMapDoesNotImplicitlyDeny(t *testing.T) {
+	p := &Policy{DeniedCommands: map[string]struct{}{}}
+	decision, err := p.DecideCommand("rm", []string{"file"})
+	if err != nil {
+		t.Fatalf("legacy custom policy rejected command: %v", err)
+	}
+	if !decision.Allowed || decision.Class != ClassDestructive {
+		t.Fatalf("unexpected decision: %+v", decision)
+	}
+}

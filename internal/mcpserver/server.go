@@ -26,9 +26,14 @@ import (
 	"remoutka/internal/systeminfo"
 )
 
-const Version = "0.1.a.8"
+const Version = "0.1.a.9"
 
 type EmptyInput struct{}
+
+type ExecClassifyInput struct {
+	Command string   "json:\"command\" jsonschema:\"Executable name or absolute path.\""
+	Args    []string "json:\"args,omitempty\" jsonschema:\"Arguments used for risk classification.\""
+}
 
 type ExecStartInput struct {
 	Command          string   "json:\"command\" jsonschema:\"Executable name or absolute path. Shell strings are not accepted.\""
@@ -118,8 +123,20 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
+		Name:        "exec_classify",
+		Description: "Classify a command as read_only, mutating, destructive or privileged and report whether current policy allows it. This is risk routing, not a sandbox.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ExecClassifyInput) (*mcp.CallToolResult, policy.CommandDecision, error) {
+		decision, err := manager.Policy().DecideCommand(in.Command, in.Args)
+		if err != nil && decision.Class == "" {
+			return nil, decision, err
+		}
+		return nil, decision, nil
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "exec_start",
-		Description: "Start one executable without shell interpretation. Output is stored on-device; use job_output with a cursor to read bounded chunks.",
+		Description: "Start one executable without shell interpretation after command-class policy checks. Output is stored on-device; use job_output with a cursor to read bounded chunks.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ExecStartInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
 		opts := jobs.StartOptions{OutputLimitBytes: in.OutputLimitBytes}
