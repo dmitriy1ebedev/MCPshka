@@ -51,10 +51,13 @@ func (s *Service) Detect(path string) (Result, error) {
 	}
 
 	result := Result{Path: real, Root: base, Name: filepath.Base(base)}
+	baseHasMarker := hasProjectMarker(base)
 	if root, err := s.git.RepoRoot(base); err == nil {
 		result.Git = true
-		result.Root = root
-		result.Name = filepath.Base(root)
+		if !baseHasMarker {
+			result.Root = root
+			result.Name = filepath.Base(root)
+		}
 		if status, err := s.git.Status(root, 16*1024); err == nil {
 			result.Branch = status.Branch
 			result.Dirty = status.Dirty
@@ -219,6 +222,19 @@ func readSmallFile(path string, max int64) ([]byte, error) {
 	return b, nil
 }
 
+func hasProjectMarker(root string) bool {
+	for _, name := range []string{
+		"go.mod", "package.json", "pyproject.toml", "requirements.txt",
+		"Cargo.toml", "Makefile", "CMakeLists.txt", "Dockerfile",
+		"docker-compose.yml", "compose.yml",
+	} {
+		if fileExists(filepath.Join(root, name)) {
+			return true
+		}
+	}
+	return false
+}
+
 func fileExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular()
@@ -227,4 +243,82 @@ func fileExists(path string) bool {
 func dirExists(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
+}
+
+type BuildPlan struct {
+	Root    string   "json:\"root\""
+	Kind    string   "json:\"kind\""
+	Command string   "json:\"command\""
+	Args    []string "json:\"args\""
+	Reason  string   "json:\"reason\""
+}
+
+func (s *Service) PlanBuild(path string) (BuildPlan, error) {
+	detected, err := s.Detect(path)
+	if err != nil {
+		return BuildPlan{}, err
+	}
+	root := detected.Root
+
+	if hasMakeTarget(filepath.Join(root, "Makefile"), "build") {
+		return BuildPlan{
+			Root: root, Kind: "make", Command: "make", Args: []string{"build"},
+			Reason: "Makefile defines a build target",
+		}, nil
+	}
+
+	if plan, ok := nodeBuildPlan(root); ok {
+		return plan, nil
+	}
+
+	if fileExists(filepath.Join(root, "go.mod")) {
+		return BuildPlan{
+			Root: root, Kind: "go", Command: "go", Args: []string{"build", "-buildvcs=false", "./..."},
+			Reason: "go.mod detected; VCS stamping disabled for deterministic isolated builds",
+		}, nil
+	}
+
+	if fileExists(filepath.Join(root, "Cargo.toml")) {
+		return BuildPlan{
+			Root: root, Kind: "rust", Command: "cargo", Args: []string{"build"},
+			Reason: "Cargo.toml detected",
+		}, nil
+	}
+
+	return BuildPlan{}, fmt.Errorf("no safe automatic build strategy detected for %s", root)
+}
+
+func nodeBuildPlan(root string) (BuildPlan, bool) {
+	path := filepath.Join(root, "package.json")
+	b, err := readSmallFile(path, 1024*1024)
+	if err != nil {
+		return BuildPlan{}, false
+	}
+	var pkg struct {
+		Scripts map[string]string "json:\"scripts\""
+	}
+	if err := json.Unmarshal(b, &pkg); err != nil {
+		return BuildPlan{}, false
+	}
+	if strings.TrimSpace(pkg.Scripts["build"]) == "" {
+		return BuildPlan{}, false
+	}
+	return BuildPlan{
+		Root: root, Kind: "node", Command: "npm", Args: []string{"run", "build", "--silent"},
+		Reason: "package.json defines scripts.build",
+	}, true
+}
+
+func hasMakeTarget(path, target string) bool {
+	b, err := readSmallFile(path, 1024*1024)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, target+":") || strings.HasPrefix(line, target+" :") {
+			return true
+		}
+	}
+	return false
 }

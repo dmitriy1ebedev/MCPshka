@@ -130,3 +130,102 @@ func TestPlanTestRejectsNodePlaceholder(t *testing.T) {
 		t.Fatal("placeholder npm test should not be treated as a real test strategy")
 	}
 }
+
+func TestPlanBuildStrategies(t *testing.T) {
+	t.Run("make build target wins", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "Makefile"), []byte("build:\n\t@echo ok\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.test/x\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+		plan, err := New(p).PlanBuild(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.Kind != "make" || plan.Command != "make" || len(plan.Args) != 1 || plan.Args[0] != "build" {
+			t.Fatalf("unexpected plan: %+v", plan)
+		}
+	})
+
+	t.Run("node build script", func(t *testing.T) {
+		root := t.TempDir()
+		body := []byte(`{"scripts":{"build":"node build.js"}}`)
+		if err := os.WriteFile(filepath.Join(root, "package.json"), body, 0600); err != nil {
+			t.Fatal(err)
+		}
+		p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+		plan, err := New(p).PlanBuild(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.Kind != "node" || plan.Command != "npm" {
+			t.Fatalf("unexpected plan: %+v", plan)
+		}
+	})
+
+	t.Run("go build", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.test/x\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+		plan, err := New(p).PlanBuild(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.Kind != "go" || plan.Command != "go" || len(plan.Args) != 3 || plan.Args[0] != "build" || plan.Args[1] != "-buildvcs=false" {
+			t.Fatalf("unexpected plan: %+v", plan)
+		}
+	})
+
+	t.Run("rust build", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "Cargo.toml"), []byte("[package]\nname='x'\nversion='0.1.0'\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+		plan, err := New(p).PlanBuild(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.Kind != "rust" || plan.Command != "cargo" {
+			t.Fatalf("unexpected plan: %+v", plan)
+		}
+	})
+
+	t.Run("reject unknown project", func(t *testing.T) {
+		root := t.TempDir()
+		p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+		if _, err := New(p).PlanBuild(root); err == nil {
+			t.Fatal("expected no safe build strategy")
+		}
+	})
+}
+
+func TestDetectPrefersExplicitProjectMarkersOverAncestorGit(t *testing.T) {
+	parent := t.TempDir()
+	if err := os.Mkdir(filepath.Join(parent, ".git"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(parent, "child")
+	if err := os.Mkdir(child, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(child, "go.mod"), []byte("module example.test/child\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := &policy.Policy{AllowedWorkdirs: []string{parent}, DeniedCommands: map[string]struct{}{}}
+	out, err := New(p).Detect(child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Root != child {
+		t.Fatalf("root=%q want explicit marker root %q", out.Root, child)
+	}
+	if out.Description != "example.test/child" {
+		t.Fatalf("description=%q", out.Description)
+	}
+}

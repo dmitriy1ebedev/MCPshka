@@ -26,7 +26,7 @@ import (
 	"remoutka/internal/systeminfo"
 )
 
-const Version = "0.1.a.11"
+const Version = "0.1.a.12"
 
 type EmptyInput struct{}
 
@@ -107,6 +107,17 @@ type ProjectTestInput struct {
 type ProjectTestResult struct {
 	Plan project.TestPlan "json:\"plan\""
 	Job  jobs.Snapshot    "json:\"job\""
+}
+
+type ProjectBuildInput struct {
+	Path             string "json:\"path\" jsonschema:\"Project path inside an allowed filesystem root.\""
+	TimeoutSeconds   int64  "json:\"timeout_seconds,omitempty\" jsonschema:\"Wall-clock timeout in seconds; defaults to 1800 and is capped at 21600.\""
+	OutputLimitBytes int64  "json:\"output_limit_bytes,omitempty\" jsonschema:\"Combined stdout+stderr bytes stored on disk; defaults to 33554432 and is capped at 67108864.\""
+}
+
+type ProjectBuildResult struct {
+	Plan project.BuildPlan "json:\"plan\""
+	Job  jobs.Snapshot     "json:\"job\""
 }
 
 type ArtifactGetInput struct {
@@ -262,17 +273,23 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		if err != nil {
 			return nil, ProjectTestResult{}, err
 		}
-		opts := jobs.StartOptions{OutputLimitBytes: in.OutputLimitBytes}
-		if in.TimeoutSeconds > 0 {
-			maxSeconds := int64(jobs.MaxJobTimeout / time.Second)
-			if in.TimeoutSeconds > maxSeconds {
-				opts.Timeout = jobs.MaxJobTimeout
-			} else {
-				opts.Timeout = time.Duration(in.TimeoutSeconds) * time.Second
-			}
-		}
+		opts := projectJobOptions(in.TimeoutSeconds, in.OutputLimitBytes)
 		job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
 		return nil, ProjectTestResult{Plan: plan, Job: job}, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "project_build",
+		Description: "Choose a safe marker-based build strategy and start it as a bounded Remoutka job without shell interpretation.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectBuildInput) (*mcp.CallToolResult, ProjectBuildResult, error) {
+		plan, err := projects.PlanBuild(in.Path)
+		if err != nil {
+			return nil, ProjectBuildResult{}, err
+		}
+		opts := projectJobOptions(in.TimeoutSeconds, in.OutputLimitBytes)
+		job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
+		return nil, ProjectBuildResult{Plan: plan, Job: job}, err
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -285,6 +302,20 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	})
 
 	return s
+}
+
+func projectJobOptions(timeoutSeconds, outputLimitBytes int64) jobs.StartOptions {
+	opts := jobs.StartOptions{OutputLimitBytes: outputLimitBytes}
+	if timeoutSeconds <= 0 {
+		return opts
+	}
+	maxSeconds := int64(jobs.MaxJobTimeout / time.Second)
+	if timeoutSeconds > maxSeconds {
+		opts.Timeout = jobs.MaxJobTimeout
+	} else {
+		opts.Timeout = time.Duration(timeoutSeconds) * time.Second
+	}
+	return opts
 }
 
 func RunStdio(ctx context.Context) error {

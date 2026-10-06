@@ -59,7 +59,7 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 - [x] git_status / git_diff with bounded output.
 - [x] project_detect.
 - [x] project_test with marker-based argv planning and bounded job execution.
-- [ ] project_build.
+- [x] project_build with marker-based Make/Node/Go/Rust argv planning and bounded job execution.
 - [ ] project_deploy.
 - [ ] project_verify.
 - [ ] project lease to prevent two chats editing the same worktree.
