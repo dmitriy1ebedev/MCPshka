@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Battle smoke for the installed Remoutka production MCP service.
+"""Battle smoke for the installed MSPshka production MCP service.
 
 Python 3.7+ stdlib only. Exercises the real HTTP MCP endpoint, not Go internals.
 """
@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 
 BASE = "http://127.0.0.1:8765"
-ENV_FILE = "/etc/remoutka/remoutka.env"
+ENV_FILE = "/etc/mspshka/mspshka.env"
 
 
 class MCPClient:
@@ -50,7 +50,7 @@ class MCPClient:
             "params": {
                 "protocolVersion": "2025-11-25",
                 "capabilities": {},
-                "clientInfo": {"name": "remoutka-battle-smoke", "version": "1"},
+                "clientInfo": {"name": "mspshka-battle-smoke", "version": "1"},
             },
         }
         self.next_id += 1
@@ -111,11 +111,11 @@ class MCPClient:
 def read_token():
     with open(ENV_FILE, "r") as f:
         for line in f:
-            if line.startswith("REMOUTKA_TOKEN="):
+            if line.startswith("MSPSHKA_TOKEN="):
                 token = line.split("=", 1)[1].strip()
                 if token:
                     return token
-    raise RuntimeError("REMOUTKA_TOKEN not found")
+    raise RuntimeError("MSPSHKA_TOKEN not found")
 
 
 def wait_job(client, job_id, timeout=15):
@@ -160,9 +160,9 @@ def main():
     init = client.initialize()
     server = init["result"]["serverInfo"]
     installed = subprocess.check_output(
-        ["/usr/local/bin/remoutka", "version"], universal_newlines=True
+        ["/usr/local/bin/mspshka", "version"], universal_newlines=True
     ).strip()
-    if server["name"] != "Remoutka" or server["version"] not in installed:
+    if server["name"] != "MSPshka" or server["version"] not in installed:
         raise AssertionError("server/binary version mismatch: %r vs %r" % (server, installed))
     pass_line("initialize", "%s %s" % (server["name"], server["version"]))
 
@@ -183,7 +183,7 @@ def main():
         raise AssertionError("device_status missing hostname")
     pass_line("device-status", status.get("hostname", "?"))
 
-    battle_dir = tempfile.mkdtemp(prefix=".remoutka-battle-", dir="/root/repos")
+    battle_dir = tempfile.mkdtemp(prefix=".mspshka-battle-", dir="/root/repos")
     path = os.path.join(battle_dir, "sample.txt")
     symlink = os.path.join(battle_dir, "escape")
     try:
@@ -327,10 +327,10 @@ def main():
         pass_line("docker-side-effect", "%d running unchanged" % len(after_docker))
 
     active = subprocess.check_output(
-        ["systemctl", "is-active", "remoutka.service"], universal_newlines=True
+        ["systemctl", "is-active", "mspshka.service"], universal_newlines=True
     ).strip()
     if active != "active":
-        raise AssertionError("remoutka.service is %s" % active)
+        raise AssertionError("mspshka.service is %s" % active)
     pass_line("service-health", active)
 
     print("BATTLE_SMOKE=PASS")

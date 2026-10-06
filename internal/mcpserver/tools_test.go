@@ -6,9 +6,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"remoutka/internal/filesystem"
-	"remoutka/internal/jobs"
-	"remoutka/internal/policy"
+	"mspshka/internal/filesystem"
+	"mspshka/internal/jobs"
+	"mspshka/internal/policy"
 )
 
 func TestToolSurfaceIncludesBoundedProjectTools(t *testing.T) {

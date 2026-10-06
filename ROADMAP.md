@@ -1,4 +1,4 @@
-# Remoutka roadmap
+# MSPshka roadmap
 
 No calendar deadlines. Work proceeds in small deployable checkpoints.
 
@@ -39,7 +39,7 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 - [ ] CPU/memory/cgroup and descendant process-count limits.
 - [x] service-level cgroup limits and KillMode containment via systemd.
 - [ ] optional per-job systemd transient scopes.
-- [ ] dedicated remoutka OS user and narrow sudo broker.
+- [ ] dedicated mspshka OS user and narrow sudo broker.
 
 ## MCP and transports
 
@@ -49,8 +49,8 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 - [x] bearer-token authentication for local HTTP.
 - [ ] OAuth-compatible authentication adapter.
 - [x] package and locally validate the official OpenAI Secure MCP Tunnel client with pinned checksums and systemd hardening.
-- [ ] provision real OpenAI tunnel ID/runtime key and establish the first live outbound-only remote tunnel.
-- [ ] ChatGPT end-to-end remote connector smoke test.
+- [x] provision real OpenAI tunnel ID/runtime key and establish the first live outbound-only remote tunnel.
+- [x] ChatGPT end-to-end remote connector smoke test.
 - [ ] Claude Free end-to-end remote connector smoke test.
 - [ ] Tailscale-friendly direct mode.
 - [ ] reconnect and resumable job semantics independent of MCP session.
@@ -78,9 +78,9 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 
 ## Final rename
 
-- [ ] After all battle/production tests pass, rename the project end-to-end from Remoutka to MSPshka.
-- [ ] Rename binary/CLI, MCP server identity, repository/module references where applicable, systemd unit, install paths, state/config paths, environment variables, packaging scripts, rollback/uninstall flows, health/version output, tunnel profile, README/docs/tests and all remaining user-visible/internal strings.
-- [ ] Preserve upgrade/rollback compatibility from the last Remoutka release to the first MSPshka release and verify there are no stale Remoutka services, paths, processes or config references left behind.
+- [x] Rename source identity end to end from Remoutka to MSPshka: binary/CLI, MCP identity, Go module/imports, packaging, docs, tests and environment names.
+- [ ] Migrate production service, repository path, config/state paths and tunnel identity from legacy paths to MSPshka.
+- [ ] Verify post-migration battle smoke, legacy-path cleanup and full migration rollback compatibility.
 
 ## Packaging and quality
 

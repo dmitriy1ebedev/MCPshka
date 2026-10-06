@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"remoutka/internal/policy"
+	"mspshka/internal/policy"
 )
 
 func makeRepo(t *testing.T) (*Service, string) {

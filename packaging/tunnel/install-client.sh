@@ -28,7 +28,7 @@ curl -fsSL --retry 2 -o "$tmp/$asset" "$BASE_URL/$asset"
 printf '%s  %s\n' "$SHA256" "$tmp/$asset" | sha256sum -c -
 
 unzip -q "$tmp/$asset" tunnel-client LICENSE NOTICE -d "$tmp/extract"
-install_dir="/opt/remoutka/tunnel-client/v${VERSION}"
+install_dir="/opt/mspshka/tunnel-client/v${VERSION}"
 mkdir -p "$install_dir"
 install -m 0755 "$tmp/extract/tunnel-client" "$install_dir/tunnel-client"
 install -m 0644 "$tmp/extract/LICENSE" "$install_dir/LICENSE"

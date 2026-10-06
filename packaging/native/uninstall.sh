@@ -6,10 +6,10 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-systemctl disable --now remoutka.service >/dev/null 2>&1 || true
-rm -f /etc/systemd/system/remoutka.service
+systemctl disable --now mspshka.service >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/mspshka.service
 systemctl daemon-reload
-rm -f /usr/local/bin/remoutka
+rm -f /usr/local/bin/mspshka
 
-echo "Remoutka service and current binary removed."
-echo "State/config and /usr/local/bin/remoutka.previous were preserved."
+echo "MSPshka service and current binary removed."
+echo "State/config and /usr/local/bin/mspshka.previous were preserved."

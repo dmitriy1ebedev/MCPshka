@@ -9,8 +9,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"remoutka/internal/mcpserver"
-	"remoutka/internal/systeminfo"
+	"mspshka/internal/mcpserver"
+	"mspshka/internal/systeminfo"
 )
 
 func main() {
@@ -28,8 +28,8 @@ func main() {
 			log.Fatal(err)
 		}
 	case "mcp-http":
-		addr := os.Getenv("REMOUTKA_HTTP_ADDR")
-		token := os.Getenv("REMOUTKA_TOKEN")
+		addr := os.Getenv("MSPSHKA_HTTP_ADDR")
+		token := os.Getenv("MSPSHKA_TOKEN")
 		if err := mcpserver.RunHTTP(ctx, addr, token); err != nil && err != context.Canceled {
 			log.Fatal(err)
 		}
@@ -44,9 +44,9 @@ func main() {
 			log.Fatal(err)
 		}
 	case "version":
-		fmt.Printf("remoutka %s\n", mcpserver.Version)
+		fmt.Printf("mspshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: remoutka [mcp-stdio|mcp-http|status|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mspshka [mcp-stdio|mcp-http|status|version]\n")
 		os.Exit(2)
 	}
 }

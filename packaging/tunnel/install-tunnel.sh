@@ -3,23 +3,23 @@ set -euo pipefail
 umask 077
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-CONFIG_DIR=/etc/remoutka
+CONFIG_DIR=/etc/mspshka
 CONFIG_SRC="$ROOT_DIR/packaging/tunnel/tunnel-client.yaml"
-UNIT_SRC="$ROOT_DIR/packaging/tunnel/remoutka-tunnel.service"
+UNIT_SRC="$ROOT_DIR/packaging/tunnel/mspshka-tunnel.service"
 CONFIG_DST="$CONFIG_DIR/tunnel-client.yaml"
 ENV_DST="$CONFIG_DIR/tunnel.env"
 AUTH_DST="$CONFIG_DIR/mcp-auth-header"
-REMOUTKA_ENV="$CONFIG_DIR/remoutka.env"
+MSPSHKA_ENV="$CONFIG_DIR/mspshka.env"
 
 if [[ $EUID -ne 0 ]]; then
   echo "install-tunnel.sh must run as root" >&2
   exit 1
 fi
 command -v tunnel-client >/dev/null
-[[ -r "$REMOUTKA_ENV" ]]
+[[ -r "$MSPSHKA_ENV" ]]
 
-token="$(sed -n 's/^REMOUTKA_TOKEN=//p' "$REMOUTKA_ENV" | head -1)"
-[[ -n "$token" ]] || { echo "REMOUTKA_TOKEN missing" >&2; exit 1; }
+token="$(sed -n 's/^MSPSHKA_TOKEN=//p' "$MSPSHKA_ENV" | head -1)"
+[[ -n "$token" ]] || { echo "MSPSHKA_TOKEN missing" >&2; exit 1; }
 
 mkdir -p "$CONFIG_DIR"
 chmod 700 "$CONFIG_DIR"
@@ -37,10 +37,10 @@ fi
 chmod 600 "$ENV_DST"
 
 systemd-analyze verify "$UNIT_SRC" >/dev/null
-install -m 0644 "$UNIT_SRC" /etc/systemd/system/remoutka-tunnel.service
+install -m 0644 "$UNIT_SRC" /etc/systemd/system/mspshka-tunnel.service
 systemctl daemon-reload
 
-echo "prepared: remoutka-tunnel.service"
+echo "prepared: mspshka-tunnel.service"
 echo "config: $CONFIG_DST"
 echo "credentials: $ENV_DST (0600)"
 echo "service intentionally left disabled until real tunnel credentials are configured"

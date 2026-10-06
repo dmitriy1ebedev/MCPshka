@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"remoutka/internal/artifacts"
-	"remoutka/internal/filesystem"
-	"remoutka/internal/jobs"
-	"remoutka/internal/policy"
+	"mspshka/internal/artifacts"
+	"mspshka/internal/filesystem"
+	"mspshka/internal/jobs"
+	"mspshka/internal/policy"
 )
 
 func TestArtifactDownloadRequiresAuthAndSupportsRange(t *testing.T) {

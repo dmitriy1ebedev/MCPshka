@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"remoutka/internal/audit"
-	"remoutka/internal/policy"
+	"mspshka/internal/audit"
+	"mspshka/internal/policy"
 )
 
 const (
@@ -571,7 +571,7 @@ func (m *Manager) loadExisting() error {
 		}
 		if s.State == Running || s.State == Cancelling {
 			s.State = Failed
-			s.Error = "remoutka restarted while job was active"
+			s.Error = "mspshka restarted while job was active"
 			s.FinishedAt = time.Now().UTC()
 			if err := m.persist(s); err != nil {
 				return err
@@ -726,7 +726,7 @@ func (m *Manager) Close(grace time.Duration) error {
 			j.State = Cancelling
 		}
 		if j.Error == "" {
-			j.Error = "remoutka shutting down"
+			j.Error = "mspshka shutting down"
 		}
 		targets = append(targets, shutdownTarget{id: j.ID, pid: j.PID, done: j.done})
 		snapshots = append(snapshots, snapshot(j))

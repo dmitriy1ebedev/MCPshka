@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"remoutka/internal/policy"
+	"mspshka/internal/policy"
 )
 
 func testService(t *testing.T) (*Service, string) {
@@ -97,6 +97,9 @@ func TestPatchRequiresHashAndAtomicReplacement(t *testing.T) {
 	path := filepath.Join(root, "cfg.txt")
 	original := []byte("alpha beta alpha\n")
 	if err := os.WriteFile(path, original, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0640); err != nil {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(original)

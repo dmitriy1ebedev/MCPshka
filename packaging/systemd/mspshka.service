@@ -1,6 +1,6 @@
 [Unit]
-Description=Remoutka MCP remote-control agent
-Documentation=file:/root/repos/remoutka/README.md
+Description=MSPshka MCP remote-control agent
+Documentation=file:/root/repos/mspshka/README.md
 After=network-online.target
 Wants=network-online.target
 
@@ -9,15 +9,15 @@ Type=simple
 User=root
 Group=root
 UMask=0077
-EnvironmentFile=/etc/remoutka/remoutka.env
-ExecStart=/usr/local/bin/remoutka mcp-http
+EnvironmentFile=/etc/mspshka/mspshka.env
+ExecStart=/usr/local/bin/mspshka mcp-http
 WorkingDirectory=/root/repos
 Restart=on-failure
 RestartSec=3s
 TimeoutStopSec=10s
 KillMode=mixed
 
-StateDirectory=remoutka
+StateDirectory=mspshka
 StateDirectoryMode=0700
 
 NoNewPrivileges=true
@@ -38,7 +38,7 @@ RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 
 ReadWritePaths=-/root/repos
 ReadWritePaths=-/var/lib/chatops
-ReadWritePaths=/var/lib/remoutka
+ReadWritePaths=/var/lib/mspshka
 
 MemoryMax=1536M
 TasksMax=128

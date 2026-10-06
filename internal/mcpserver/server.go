@@ -16,17 +16,17 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"remoutka/internal/artifacts"
-	"remoutka/internal/audit"
-	"remoutka/internal/filesystem"
-	"remoutka/internal/gitops"
-	"remoutka/internal/jobs"
-	"remoutka/internal/policy"
-	"remoutka/internal/project"
-	"remoutka/internal/systeminfo"
+	"mspshka/internal/artifacts"
+	"mspshka/internal/audit"
+	"mspshka/internal/filesystem"
+	"mspshka/internal/gitops"
+	"mspshka/internal/jobs"
+	"mspshka/internal/policy"
+	"mspshka/internal/project"
+	"mspshka/internal/systeminfo"
 )
 
-const Version = "0.1.a.17"
+const Version = "0.1.a.18"
 
 type EmptyInput struct{}
 
@@ -129,7 +129,7 @@ func New(manager *jobs.Manager, files *filesystem.Service) *mcp.Server {
 }
 
 func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager *artifacts.Manager) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "Remoutka", Version: Version}, nil)
+	s := mcp.NewServer(&mcp.Implementation{Name: "MSPshka", Version: Version}, nil)
 	git := gitops.New(manager.Policy())
 	projects := project.New(manager.Policy())
 	closed := false
@@ -266,7 +266,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "project_test",
-		Description: "Choose a bounded test strategy from project markers and start it as a normal Remoutka job without shell interpretation.",
+		Description: "Choose a bounded test strategy from project markers and start it as a normal MSPshka job without shell interpretation.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectTestInput) (*mcp.CallToolResult, ProjectTestResult, error) {
 		plan, err := projects.PlanTest(in.Path)
@@ -280,7 +280,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "project_build",
-		Description: "Choose a safe marker-based build strategy and start it as a bounded Remoutka job without shell interpretation.",
+		Description: "Choose a safe marker-based build strategy and start it as a bounded MSPshka job without shell interpretation.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectBuildInput) (*mcp.CallToolResult, ProjectBuildResult, error) {
 		plan, err := projects.PlanBuild(in.Path)
@@ -329,7 +329,7 @@ func RunStdio(ctx context.Context) error {
 
 func RunHTTP(ctx context.Context, addr, token string) error {
 	if strings.TrimSpace(token) == "" {
-		return errors.New("REMOUTKA_TOKEN is required for mcp-http")
+		return errors.New("MSPSHKA_TOKEN is required for mcp-http")
 	}
 	if addr == "" {
 		addr = "127.0.0.1:8765"
@@ -405,7 +405,7 @@ func httpHandlerWithArtifacts(manager *jobs.Manager, files *filesystem.Service, 
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{
 			"status":  "ok",
-			"name":    "Remoutka",
+			"name":    "MSPshka",
 			"version": Version,
 		})
 	})
@@ -461,11 +461,11 @@ func bearerAuth(token string, next http.Handler) http.Handler {
 }
 
 func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, func(), error) {
-	stateDir := os.Getenv("REMOUTKA_STATE_DIR")
+	stateDir := os.Getenv("MSPSHKA_STATE_DIR")
 	if stateDir == "" {
-		stateDir = "/var/lib/remoutka/jobs"
+		stateDir = "/var/lib/mspshka/jobs"
 	}
-	auditPath := os.Getenv("REMOUTKA_AUDIT_PATH")
+	auditPath := os.Getenv("MSPSHKA_AUDIT_PATH")
 	if auditPath == "" {
 		auditPath = filepath.Join(filepath.Dir(stateDir), "audit.jsonl")
 	}
@@ -492,7 +492,7 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, func(), error) {
 func requireLoopbackAddr(addr string) error {
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
-		return fmt.Errorf("invalid REMOUTKA_HTTP_ADDR: %w", err)
+		return fmt.Errorf("invalid MSPSHKA_HTTP_ADDR: %w", err)
 	}
 	if strings.EqualFold(host, "localhost") {
 		return nil

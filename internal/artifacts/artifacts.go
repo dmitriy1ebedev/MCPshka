@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"remoutka/internal/policy"
+	"mspshka/internal/policy"
 )
 
 const (

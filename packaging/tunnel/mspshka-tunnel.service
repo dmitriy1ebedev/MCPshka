@@ -1,8 +1,8 @@
 [Unit]
-Description=Remoutka OpenAI Secure MCP Tunnel
+Description=MSPshka OpenAI Secure MCP Tunnel
 Documentation=https://developers.openai.com/api/docs/guides/secure-mcp-tunnels/
-Requires=remoutka.service
-After=network-online.target remoutka.service
+Requires=mspshka.service
+After=network-online.target mspshka.service
 Wants=network-online.target
 
 [Service]
@@ -10,8 +10,8 @@ Type=simple
 User=root
 Group=root
 UMask=0077
-EnvironmentFile=/etc/remoutka/tunnel.env
-ExecStart=/usr/local/bin/tunnel-client run --config /etc/remoutka/tunnel-client.yaml
+EnvironmentFile=/etc/mspshka/tunnel.env
+ExecStart=/usr/local/bin/tunnel-client run --config /etc/mspshka/tunnel-client.yaml
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=15s
@@ -34,10 +34,10 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 
-ReadOnlyPaths=/etc/remoutka
-ReadWritePaths=/var/lib/remoutka-tunnel
+ReadOnlyPaths=/etc/mspshka
+ReadWritePaths=/var/lib/mspshka-tunnel
 
-StateDirectory=remoutka-tunnel
+StateDirectory=mspshka-tunnel
 StateDirectoryMode=0700
 
 MemoryMax=256M

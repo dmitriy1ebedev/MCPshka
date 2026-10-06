@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"remoutka/internal/jobs"
-	"remoutka/internal/policy"
+	"mspshka/internal/jobs"
+	"mspshka/internal/policy"
 )
 
 func TestHTTPHandlerRequiresBearerAndInitializesMCP(t *testing.T) {
@@ -61,7 +61,7 @@ func TestHTTPHandlerRequiresBearerAndInitializesMCP(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("authorized status=%d body=%q", resp.StatusCode, got)
 	}
-	if !strings.Contains(string(got), "Remoutka") || !strings.Contains(string(got), Version) {
+	if !strings.Contains(string(got), "MSPshka") || !strings.Contains(string(got), Version) {
 		t.Fatalf("unexpected initialize response: %q", got)
 	}
 }

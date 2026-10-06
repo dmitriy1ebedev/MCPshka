@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"remoutka/internal/gitops"
-	"remoutka/internal/policy"
+	"mspshka/internal/gitops"
+	"mspshka/internal/policy"
 )
 
 type Service struct {

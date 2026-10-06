@@ -1,4 +1,4 @@
-module remoutka
+module mspshka
 
 go 1.26
 

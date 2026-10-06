@@ -1,4 +1,4 @@
-# Open-source research for Remoutka
+# Open-source research for MSPshka
 
 This document records architectural ideas worth reusing. It does not mean source code has been copied.
 
@@ -14,7 +14,7 @@ Useful ideas:
 - local tool-call history;
 - Docker isolation option.
 
-Remoutka changes:
+MSPshka changes:
 - jobs are first-class and independent of an MCP session;
 - stdout/stderr are disk-backed from the start;
 - byte quotas are enforced server-side;
@@ -30,7 +30,7 @@ Useful ideas:
 - tool annotations for read-only, idempotent and destructive behavior;
 - Docker mount-based isolation.
 
-Remoutka changes:
+MSPshka changes:
 - roots belong to a local policy engine, not to a client-controlled setting;
 - writes will use atomic replacement and optimistic concurrency.
 
@@ -44,7 +44,7 @@ Useful ideas:
 - contained redirection;
 - explicit statement that an allowlist is not a sandbox.
 
-This is the main security model inspiration for Remoutka.
+This is the main security model inspiration for MSPshka.
 
 ## ssh-mcp — MIT
 
@@ -59,7 +59,7 @@ Useful ideas:
 - file transfer that bypasses model context;
 - rate limits and auditability.
 
-Remoutka will apply these ideas locally first and to multi-host mode later.
+MSPshka will apply these ideas locally first and to multi-host mode later.
 
 ## Official MCP Go SDK — MIT-style license
 
@@ -96,7 +96,7 @@ Architecture inspiration for outbound/reverse connectivity through NAT:
 - reconnect;
 - health/status.
 
-Remoutka should not invent cryptography or a generic proxy. A future relay should carry only the Remoutka protocol.
+MSPshka should not invent cryptography or a generic proxy. A future relay should carry only the MSPshka protocol.
 
 ## tmux / terminal multiplexers
 
@@ -106,7 +106,7 @@ Idea only:
 - session survives client disconnect;
 - explicit lifecycle.
 
-Remoutka jobs should have these semantics without requiring tmux.
+MSPshka jobs should have these semantics without requiring tmux.
 
 ## OpenHands / coding-agent runtimes
 
@@ -116,9 +116,9 @@ Idea only:
 - event-driven task lifecycle;
 - Docker as an isolation backend.
 
-Remoutka remains much smaller: it is an execution/runtime service, not an AI agent.
+MSPshka remains much smaller: it is an execution/runtime service, not an AI agent.
 
-## Principles selected for Remoutka
+## Principles selected for MSPshka
 
 1. One small native agent.
 2. Jobs outlive a single request.

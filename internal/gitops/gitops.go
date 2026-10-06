@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"remoutka/internal/policy"
+	"mspshka/internal/policy"
 )
 
 const (
@@ -243,7 +243,7 @@ func runBounded(workdir string, timeout time.Duration, limit int, command string
 
 	cmd := exec.CommandContext(ctx, command, args...)
 	cmd.Dir = workdir
-	cmd.Env = policy.MinimalEnv("/var/lib/remoutka/home")
+	cmd.Env = policy.MinimalEnv("/var/lib/mspshka/home")
 	var stdout, stderr limitedBuffer
 	stdout.limit = limit
 	stderr.limit = 8 * 1024
