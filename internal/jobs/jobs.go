@@ -18,9 +18,14 @@ import (
 )
 
 const (
-	DefaultReadLimit = 16 * 1024
-	MaxReadLimit     = 64 * 1024
-	metadataName     = "metadata.json"
+	DefaultReadLimit      = 16 * 1024
+	MaxReadLimit          = 64 * 1024
+	DefaultJobOutputLimit = int64(32 * 1024 * 1024)
+	MaxJobOutputLimit     = int64(64 * 1024 * 1024)
+	DefaultJobTimeout     = 30 * time.Minute
+	MaxJobTimeout         = 6 * time.Hour
+	DefaultMaxConcurrent  = 4
+	metadataName          = "metadata.json"
 )
 
 type State string
@@ -31,36 +36,53 @@ const (
 	Failed     State = "failed"
 	Cancelling State = "cancelling"
 	Cancelled  State = "cancelled"
+	TimedOut   State = "timed_out"
 )
 
+type StartOptions struct {
+	OutputLimitBytes int64
+	Timeout          time.Duration
+}
+
 type Job struct {
-	ID         string    "json:\"id\""
-	Command    string    "json:\"command\""
-	Args       []string  "json:\"args\""
-	Workdir    string    "json:\"workdir\""
-	State      State     "json:\"state\""
-	PID        int       "json:\"pid\""
-	ExitCode   *int      "json:\"exit_code,omitempty\""
-	Error      string    "json:\"error,omitempty\""
-	StartedAt  time.Time "json:\"started_at\""
-	FinishedAt time.Time "json:\"finished_at,omitempty\""
+	ID                 string    "json:\"id\""
+	Command            string    "json:\"command\""
+	Args               []string  "json:\"args\""
+	Workdir            string    "json:\"workdir\""
+	State              State     "json:\"state\""
+	PID                int       "json:\"pid\""
+	ExitCode           *int      "json:\"exit_code,omitempty\""
+	Error              string    "json:\"error,omitempty\""
+	StartedAt          time.Time "json:\"started_at\""
+	FinishedAt         time.Time "json:\"finished_at,omitempty\""
+	TimeoutSeconds     int64     "json:\"timeout_seconds\""
+	OutputLimitBytes   int64     "json:\"output_limit_bytes\""
+	OutputStoredBytes  int64     "json:\"output_stored_bytes\""
+	OutputDroppedBytes int64     "json:\"output_dropped_bytes\""
 
 	cmd        *exec.Cmd
 	stdoutPath string
 	stderrPath string
+	quota      *outputQuota
+	timedOut   bool
+	done       chan struct{}
 }
 
 type Snapshot struct {
-	ID         string    "json:\"id\""
-	Command    string    "json:\"command\""
-	Args       []string  "json:\"args\""
-	Workdir    string    "json:\"workdir\""
-	State      State     "json:\"state\""
-	PID        int       "json:\"pid\""
-	ExitCode   *int      "json:\"exit_code,omitempty\""
-	Error      string    "json:\"error,omitempty\""
-	StartedAt  time.Time "json:\"started_at\""
-	FinishedAt time.Time "json:\"finished_at,omitempty\""
+	ID                 string    "json:\"id\""
+	Command            string    "json:\"command\""
+	Args               []string  "json:\"args\""
+	Workdir            string    "json:\"workdir\""
+	State              State     "json:\"state\""
+	PID                int       "json:\"pid\""
+	ExitCode           *int      "json:\"exit_code,omitempty\""
+	Error              string    "json:\"error,omitempty\""
+	StartedAt          time.Time "json:\"started_at\""
+	FinishedAt         time.Time "json:\"finished_at,omitempty\""
+	TimeoutSeconds     int64     "json:\"timeout_seconds\""
+	OutputLimitBytes   int64     "json:\"output_limit_bytes\""
+	OutputStoredBytes  int64     "json:\"output_stored_bytes\""
+	OutputDroppedBytes int64     "json:\"output_dropped_bytes\""
 }
 
 type Output struct {
@@ -75,12 +97,16 @@ type Output struct {
 }
 
 type Manager struct {
-	mu     sync.RWMutex
-	jobs   map[string]*Job
-	root   string
-	policy *policy.Policy
-	audit  *audit.Logger
-	seq    uint64
+	mu               sync.RWMutex
+	jobs             map[string]*Job
+	root             string
+	policy           *policy.Policy
+	audit            *audit.Logger
+	seq              uint64
+	starting         int
+	maxConcurrent    int
+	defaultOutputCap int64
+	defaultTimeout   time.Duration
 }
 
 func New(root string, p *policy.Policy) (*Manager, error) {
@@ -95,10 +121,13 @@ func NewWithAudit(root string, p *policy.Policy, logger *audit.Logger) (*Manager
 		return nil, err
 	}
 	m := &Manager{
-		jobs:   make(map[string]*Job),
-		root:   root,
-		policy: p,
-		audit:  logger,
+		jobs:             make(map[string]*Job),
+		root:             root,
+		policy:           p,
+		audit:            logger,
+		maxConcurrent:    DefaultMaxConcurrent,
+		defaultOutputCap: DefaultJobOutputLimit,
+		defaultTimeout:   DefaultJobTimeout,
 	}
 	if err := m.loadExisting(); err != nil {
 		return nil, err
@@ -107,6 +136,10 @@ func NewWithAudit(root string, p *policy.Policy, logger *audit.Logger) (*Manager
 }
 
 func (m *Manager) Start(command string, args []string, workdir string) (Snapshot, error) {
+	return m.StartWithOptions(command, args, workdir, StartOptions{})
+}
+
+func (m *Manager) StartWithOptions(command string, args []string, workdir string, opts StartOptions) (Snapshot, error) {
 	if err := m.policy.CheckCommand(command); err != nil {
 		m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: workdir, Result: err.Error()})
 		return Snapshot{}, err
@@ -116,63 +149,152 @@ func (m *Manager) Start(command string, args []string, workdir string) (Snapshot
 		m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: workdir, Result: err.Error()})
 		return Snapshot{}, err
 	}
+	outputLimit := opts.OutputLimitBytes
+	if outputLimit <= 0 {
+		outputLimit = m.defaultOutputCap
+	}
+	if outputLimit > MaxJobOutputLimit {
+		outputLimit = MaxJobOutputLimit
+	}
+	timeout := opts.Timeout
+	if timeout <= 0 {
+		timeout = m.defaultTimeout
+	}
+	if timeout > MaxJobTimeout {
+		timeout = MaxJobTimeout
+	}
 
 	m.mu.Lock()
+	active := m.starting
+	for _, j := range m.jobs {
+		if j.State == Running || j.State == Cancelling {
+			active++
+		}
+	}
+	if active >= m.maxConcurrent {
+		m.mu.Unlock()
+		err := fmt.Errorf("concurrent job limit reached: %d", m.maxConcurrent)
+		m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: cwd, Result: err.Error()})
+		return Snapshot{}, err
+	}
+	m.starting++
 	m.seq++
 	id := strconv.FormatInt(time.Now().UnixMilli(), 36) + "-" + strconv.FormatUint(m.seq, 36)
 	m.mu.Unlock()
 
+	releaseReservation := func() {
+		m.mu.Lock()
+		if m.starting > 0 {
+			m.starting--
+		}
+		m.mu.Unlock()
+	}
+
 	jobDir := filepath.Join(m.root, id)
 	if err := os.Mkdir(jobDir, 0700); err != nil {
+		releaseReservation()
 		return Snapshot{}, err
 	}
 	stdoutPath := filepath.Join(jobDir, "stdout.log")
 	stderrPath := filepath.Join(jobDir, "stderr.log")
 	stdout, err := os.OpenFile(stdoutPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
+		releaseReservation()
+		_ = os.RemoveAll(jobDir)
 		return Snapshot{}, err
 	}
 	stderr, err := os.OpenFile(stderrPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
+		releaseReservation()
 		_ = stdout.Close()
+		_ = os.RemoveAll(jobDir)
 		return Snapshot{}, err
 	}
 
+	quota := &outputQuota{limit: outputLimit}
 	cmd := exec.Command(command, args...)
 	cmd.Dir = cwd
 	cmd.Env = policy.MinimalEnv("/root")
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
+	cmd.Stdout = &quotaWriter{dst: stdout, quota: quota}
+	cmd.Stderr = &quotaWriter{dst: stderr, quota: quota}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	j := &Job{
 		ID: id, Command: command, Args: append([]string(nil), args...), Workdir: cwd,
 		State: Running, StartedAt: time.Now().UTC(), cmd: cmd,
 		stdoutPath: stdoutPath, stderrPath: stderrPath,
+		quota: quota, done: make(chan struct{}),
+		TimeoutSeconds:   int64(timeout / time.Second),
+		OutputLimitBytes: outputLimit,
 	}
 	if err := cmd.Start(); err != nil {
+		releaseReservation()
 		_ = stdout.Close()
 		_ = stderr.Close()
+		_ = os.RemoveAll(jobDir)
 		return Snapshot{}, err
 	}
 	j.PID = cmd.Process.Pid
 
 	m.mu.Lock()
+	if m.starting > 0 {
+		m.starting--
+	}
 	m.jobs[id] = j
 	initial := snapshot(j)
 	m.mu.Unlock()
 
 	if err := m.persist(initial); err != nil {
 		_ = syscall.Kill(-j.PID, syscall.SIGKILL)
+		_ = cmd.Wait()
+		_ = stdout.Close()
+		_ = stderr.Close()
+		m.mu.Lock()
+		delete(m.jobs, id)
+		m.mu.Unlock()
+		_ = os.RemoveAll(jobDir)
 		return Snapshot{}, fmt.Errorf("persist job metadata: %w", err)
 	}
 	m.log(audit.Event{
 		Type: "job_started", JobID: id, Command: command, Args: args,
 		Workdir: cwd, Result: string(Running),
+		Details: map[string]any{
+			"timeout_seconds":    timeout / time.Second,
+			"output_limit_bytes": outputLimit,
+		},
 	})
 
+	go m.watchTimeout(j, timeout)
 	go m.wait(j, stdout, stderr)
 	return initial, nil
+}
+
+func (m *Manager) watchTimeout(j *Job, timeout time.Duration) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-j.done:
+		return
+	case <-timer.C:
+	}
+
+	m.mu.Lock()
+	if j.State != Running {
+		m.mu.Unlock()
+		return
+	}
+	j.timedOut = true
+	j.State = Cancelling
+	s := snapshot(j)
+	pid := j.PID
+	m.mu.Unlock()
+
+	_ = m.persist(s)
+	m.log(audit.Event{
+		Type: "job_timeout", JobID: s.ID, Command: s.Command, Args: s.Args,
+		Workdir: s.Workdir, Result: "termination_requested",
+	})
+	m.terminateGroup(pid, j.done)
 }
 
 func (m *Manager) wait(j *Job, stdout, stderr *os.File) {
@@ -182,11 +304,17 @@ func (m *Manager) wait(j *Job, stdout, stderr *os.File) {
 
 	m.mu.Lock()
 	j.FinishedAt = time.Now().UTC()
-	if j.State == Cancelling {
+	switch {
+	case j.timedOut:
+		j.State = TimedOut
+		if err != nil {
+			j.Error = "job exceeded wall-clock timeout"
+		}
+	case j.State == Cancelling:
 		j.State = Cancelled
-	} else if err == nil {
+	case err == nil:
 		j.State = Done
-	} else {
+	default:
 		j.State = Failed
 		j.Error = err.Error()
 	}
@@ -195,6 +323,7 @@ func (m *Manager) wait(j *Job, stdout, stderr *os.File) {
 		j.ExitCode = &code
 	}
 	s := snapshot(j)
+	close(j.done)
 	m.mu.Unlock()
 
 	_ = m.persist(s)
@@ -202,6 +331,10 @@ func (m *Manager) wait(j *Job, stdout, stderr *os.File) {
 		Type: "job_finished", JobID: s.ID, Command: s.Command, Args: s.Args,
 		Workdir: s.Workdir, Result: string(s.State),
 		Duration: s.FinishedAt.Sub(s.StartedAt).Milliseconds(),
+		Details: map[string]any{
+			"output_stored_bytes":  s.OutputStoredBytes,
+			"output_dropped_bytes": s.OutputDroppedBytes,
+		},
 	})
 }
 
@@ -285,6 +418,7 @@ func (m *Manager) Cancel(id string) (Snapshot, error) {
 	}
 	j.State = Cancelling
 	pid := j.PID
+	done := j.done
 	s := snapshot(j)
 	m.mu.Unlock()
 	_ = m.persist(s)
@@ -293,20 +427,22 @@ func (m *Manager) Cancel(id string) (Snapshot, error) {
 		Type: "job_cancel_requested", JobID: s.ID, Command: s.Command,
 		Args: s.Args, Workdir: s.Workdir, Result: string(Cancelling),
 	})
+	m.terminateGroup(pid, done)
+	return m.Get(id)
+}
 
-	if err := syscall.Kill(-pid, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
-		return Snapshot{}, fmt.Errorf("SIGTERM: %w", err)
-	}
+func (m *Manager) terminateGroup(pid int, done <-chan struct{}) {
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	go func() {
-		time.Sleep(time.Second)
-		m.mu.RLock()
-		still := j.State == Cancelling
-		m.mu.RUnlock()
-		if still {
+		timer := time.NewTimer(time.Second)
+		defer timer.Stop()
+		select {
+		case <-done:
+			return
+		case <-timer.C:
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
 		}
 	}()
-	return m.Get(id)
 }
 
 func (m *Manager) Reap(retention time.Duration, now time.Time) (int, error) {
@@ -318,8 +454,7 @@ func (m *Manager) Reap(retention time.Duration, now time.Time) (int, error) {
 
 	m.mu.RLock()
 	for id, j := range m.jobs {
-		if (j.State == Done || j.State == Failed || j.State == Cancelled) &&
-			!j.FinishedAt.IsZero() && !j.FinishedAt.After(cutoff) {
+		if isTerminal(j.State) && !j.FinishedAt.IsZero() && !j.FinishedAt.After(cutoff) {
 			doomed = append(doomed, id)
 		}
 	}
@@ -329,7 +464,7 @@ func (m *Manager) Reap(retention time.Duration, now time.Time) (int, error) {
 	for _, id := range doomed {
 		m.mu.Lock()
 		j, ok := m.jobs[id]
-		if !ok || j.State == Running || j.State == Cancelling {
+		if !ok || !isTerminal(j.State) {
 			m.mu.Unlock()
 			continue
 		}
@@ -412,6 +547,8 @@ func (m *Manager) loadExisting() error {
 			ID: s.ID, Command: s.Command, Args: append([]string(nil), s.Args...),
 			Workdir: s.Workdir, State: s.State, PID: s.PID, ExitCode: s.ExitCode,
 			Error: s.Error, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,
+			TimeoutSeconds: s.TimeoutSeconds, OutputLimitBytes: s.OutputLimitBytes,
+			OutputStoredBytes: s.OutputStoredBytes, OutputDroppedBytes: s.OutputDroppedBytes,
 			stdoutPath: filepath.Join(m.root, s.ID, "stdout.log"),
 			stderrPath: filepath.Join(m.root, s.ID, "stderr.log"),
 		}
@@ -448,10 +585,17 @@ func (m *Manager) log(e audit.Event) {
 }
 
 func snapshot(j *Job) Snapshot {
+	stored := j.OutputStoredBytes
+	dropped := j.OutputDroppedBytes
+	if j.quota != nil {
+		stored, dropped = j.quota.stats()
+	}
 	return Snapshot{
 		ID: j.ID, Command: j.Command, Args: append([]string(nil), j.Args...),
 		Workdir: j.Workdir, State: j.State, PID: j.PID, ExitCode: j.ExitCode,
 		Error: j.Error, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt,
+		TimeoutSeconds: j.TimeoutSeconds, OutputLimitBytes: j.OutputLimitBytes,
+		OutputStoredBytes: stored, OutputDroppedBytes: dropped,
 	}
 }
 
@@ -462,10 +606,60 @@ func streamOrDefault(s string) string {
 	return s
 }
 
+func isTerminal(s State) bool {
+	return s == Done || s == Failed || s == Cancelled || s == TimedOut
+}
+
 func (m *Manager) Policy() *policy.Policy {
 	return m.policy
 }
 
 func (m *Manager) AuditLogger() *audit.Logger {
 	return m.audit
+}
+
+type outputQuota struct {
+	mu      sync.Mutex
+	limit   int64
+	stored  int64
+	dropped int64
+}
+
+func (q *outputQuota) stats() (int64, int64) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.stored, q.dropped
+}
+
+type quotaWriter struct {
+	dst   io.Writer
+	quota *outputQuota
+}
+
+func (w *quotaWriter) Write(p []byte) (int, error) {
+	w.quota.mu.Lock()
+	defer w.quota.mu.Unlock()
+
+	remaining := w.quota.limit - w.quota.stored
+	keep := len(p)
+	if remaining <= 0 {
+		keep = 0
+	} else if int64(keep) > remaining {
+		keep = int(remaining)
+	}
+
+	if keep > 0 {
+		n, err := w.dst.Write(p[:keep])
+		w.quota.stored += int64(n)
+		if err != nil {
+			return n, err
+		}
+		if n != keep {
+			return n, io.ErrShortWrite
+		}
+	}
+	if keep < len(p) {
+		w.quota.dropped += int64(len(p) - keep)
+	}
+	return len(p), nil
 }

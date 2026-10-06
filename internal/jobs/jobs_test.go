@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -243,5 +244,99 @@ func TestReapRemovesExpiredTerminalJobs(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(m.root, j.ID)); !os.IsNotExist(err) {
 		t.Fatalf("job directory still exists: %v", err)
+	}
+}
+
+func TestQuotaWriterCapsStoredBytes(t *testing.T) {
+	var dst bytes.Buffer
+	q := &outputQuota{limit: 5}
+	w := &quotaWriter{dst: &dst, quota: q}
+	n, err := w.Write([]byte("abcdefgh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 8 {
+		t.Fatalf("reported write=%d want=8", n)
+	}
+	if got := dst.String(); got != "abcde" {
+		t.Fatalf("stored=%q", got)
+	}
+	stored, dropped := q.stats()
+	if stored != 5 || dropped != 3 {
+		t.Fatalf("stored=%d dropped=%d", stored, dropped)
+	}
+}
+
+func TestJobOutputDiskQuota(t *testing.T) {
+	m, work := testManager(t)
+	m.defaultOutputCap = 1024
+	seq, err := exec.LookPath("seq")
+	if err != nil {
+		t.Skip("seq not found")
+	}
+	j, err := m.Start(seq, []string{"1", "10000"}, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := waitForTerminal(t, m, j.ID)
+	if s.State != Done {
+		t.Fatalf("unexpected state: %+v", s)
+	}
+	if s.OutputStoredBytes > 1024 || s.OutputDroppedBytes == 0 {
+		t.Fatalf("quota not enforced: %+v", s)
+	}
+	info, err := os.Stat(filepath.Join(m.root, j.ID, "stdout.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() > 1024 {
+		t.Fatalf("stdout.log exceeded cap: %d", info.Size())
+	}
+}
+
+func TestJobWallClockTimeout(t *testing.T) {
+	m, work := testManager(t)
+	m.defaultTimeout = 50 * time.Millisecond
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("sleep not found")
+	}
+	j, err := m.Start(sleep, []string{"5"}, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := waitForTerminal(t, m, j.ID)
+	if s.State != TimedOut {
+		t.Fatalf("want timed_out, got %+v", s)
+	}
+	if s.TimeoutSeconds != 0 {
+		t.Fatalf("sub-second test timeout should persist as 0 seconds, got %d", s.TimeoutSeconds)
+	}
+}
+
+func TestConcurrentJobLimit(t *testing.T) {
+	m, work := testManager(t)
+	m.maxConcurrent = 1
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("sleep not found")
+	}
+	first, err := m.Start(sleep, []string{"5"}, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	printf, err := exec.LookPath("printf")
+	if err != nil {
+		t.Skip("printf not found")
+	}
+	if _, err := m.Start(printf, []string{"second"}, work); err == nil {
+		t.Fatal("expected concurrent job limit rejection")
+	}
+	if _, err := m.Cancel(first.ID); err != nil {
+		t.Fatal(err)
+	}
+	s := waitForTerminal(t, m, first.ID)
+	if s.State != Cancelled {
+		t.Fatalf("unexpected cancelled job state: %+v", s)
 	}
 }

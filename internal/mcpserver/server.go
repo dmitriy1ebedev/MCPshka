@@ -24,14 +24,16 @@ import (
 	"remoutka/internal/systeminfo"
 )
 
-const Version = "0.1.a.4"
+const Version = "0.1.a.5"
 
 type EmptyInput struct{}
 
 type ExecStartInput struct {
-	Command string   "json:\"command\" jsonschema:\"Executable name or absolute path. Shell strings are not accepted.\""
-	Args    []string "json:\"args,omitempty\" jsonschema:\"Arguments passed directly to the executable.\""
-	Workdir string   "json:\"workdir,omitempty\" jsonschema:\"Working directory inside an allowed root.\""
+	Command          string   "json:\"command\" jsonschema:\"Executable name or absolute path. Shell strings are not accepted.\""
+	Args             []string "json:\"args,omitempty\" jsonschema:\"Arguments passed directly to the executable.\""
+	Workdir          string   "json:\"workdir,omitempty\" jsonschema:\"Working directory inside an allowed root.\""
+	TimeoutSeconds   int64    "json:\"timeout_seconds,omitempty\" jsonschema:\"Wall-clock timeout in seconds; defaults to 1800 and is capped at 21600.\""
+	OutputLimitBytes int64    "json:\"output_limit_bytes,omitempty\" jsonschema:\"Combined stdout+stderr bytes stored on disk; defaults to 33554432 and is capped at 67108864.\""
 }
 
 type JobIDInput struct {
@@ -110,7 +112,16 @@ func New(manager *jobs.Manager, files *filesystem.Service) *mcp.Server {
 		Description: "Start one executable without shell interpretation. Output is stored on-device; use job_output with a cursor to read bounded chunks.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ExecStartInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
-		out, err := manager.Start(in.Command, in.Args, in.Workdir)
+		opts := jobs.StartOptions{OutputLimitBytes: in.OutputLimitBytes}
+		if in.TimeoutSeconds > 0 {
+			maxSeconds := int64(jobs.MaxJobTimeout / time.Second)
+			if in.TimeoutSeconds > maxSeconds {
+				opts.Timeout = jobs.MaxJobTimeout
+			} else {
+				opts.Timeout = time.Duration(in.TimeoutSeconds) * time.Second
+			}
+		}
+		out, err := manager.StartWithOptions(in.Command, in.Args, in.Workdir, opts)
 		return nil, out, err
 	})
 

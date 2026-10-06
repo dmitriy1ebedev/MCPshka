@@ -20,7 +20,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.4
+## Current alpha: 0.1.a.5
 
 Implemented:
 
@@ -32,6 +32,10 @@ Implemented:
 - on-device stdout/stderr files
 - 16 KiB default / 64 KiB hard read cap
 - process groups with TERM -> KILL cancellation
+- 32 MiB default combined stdout/stderr disk quota per job (64 MiB hard cap)
+- 30 minute default wall-clock timeout per job (6 hour hard cap)
+- maximum 4 concurrent jobs
+- dropped-output accounting without blocking the child process
 - default working-directory roots
 - denylist for machine power/filesystem formatting commands
 - minimal child environment

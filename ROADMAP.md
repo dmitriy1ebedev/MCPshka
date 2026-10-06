@@ -34,7 +34,8 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 - [ ] role profiles and per-project policy.
 - [ ] approval token for destructive operations.
 - [ ] minimal environment allowlist plus explicit per-command additions.
-- [ ] CPU, memory, process-count, disk and wall-clock limits.
+- [x] concurrent-job, output-disk and wall-clock limits.
+- [ ] CPU/memory/cgroup and descendant process-count limits.
 - [ ] optional systemd transient scopes for cgroup containment.
 - [ ] dedicated remoutka OS user and narrow sudo broker.
 
