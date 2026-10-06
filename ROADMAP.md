@@ -21,7 +21,7 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 - [x] fs_list with depth/item limits.
 - [x] fs_read with byte cursors, bounded tail mode and binary-safe base64 fallback.
 - [x] fs_find bounded pure-Go name/content search.
-- [ ] optional ripgrep fast path with pure-Go fallback.
+- [x] optional ripgrep fast path with bounded JSON parsing and pure-Go fallback.
 - [x] fs_patch with exact-match preconditions and atomic rename.
 - [x] symlink-safe path containment.
 - [x] content hashes / optimistic concurrency for edits.

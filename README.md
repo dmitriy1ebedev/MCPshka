@@ -20,7 +20,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.7
+## Current alpha: 0.1.a.8
 
 Implemented:
 
@@ -45,6 +45,7 @@ Implemented:
 - JSONL audit trail with argument redaction and size rotation
 - automatic TTL/reaper for old finished jobs
 - bounded filesystem list/read/find tools
+- optional ripgrep acceleration for content search with automatic pure-Go fallback
 - atomic hash-guarded fs_patch
 - symlink-safe filesystem containment
 - stdio MCP transport through the official MCP Go SDK
@@ -88,7 +89,7 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.7 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.8 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
 The project still needs a dedicated service identity, stronger command classification, OAuth-capable authentication and a hardened outbound relay before remote deployment.
 

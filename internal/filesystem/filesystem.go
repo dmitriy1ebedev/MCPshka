@@ -3,15 +3,19 @@ package filesystem
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -37,6 +41,7 @@ const (
 type Service struct {
 	policy *policy.Policy
 	audit  *audit.Logger
+	rgPath string
 }
 
 func New(p *policy.Policy) *Service {
@@ -47,7 +52,8 @@ func NewWithAudit(p *policy.Policy, logger *audit.Logger) *Service {
 	if p == nil {
 		p = policy.Default()
 	}
-	return &Service{policy: p, audit: logger}
+	rgPath, _ := exec.LookPath("rg")
+	return &Service{policy: p, audit: logger, rgPath: rgPath}
 }
 
 type Entry struct {
@@ -231,6 +237,7 @@ type FindResult struct {
 	Root      string  "json:\"root\""
 	Mode      string  "json:\"mode\""
 	Pattern   string  "json:\"pattern\""
+	Engine    string  "json:\"engine\""
 	Matches   []Match "json:\"matches\""
 	Truncated bool    "json:\"truncated\""
 }
@@ -256,8 +263,21 @@ func (s *Service) Find(path, pattern, mode string, maxResults int) (FindResult, 
 		maxResults = MaxFindLimit
 	}
 
-	result := FindResult{Root: root, Mode: mode, Pattern: pattern}
-	err = filepath.WalkDir(root, func(path string, de fs.DirEntry, walkErr error) error {
+	if mode == "content" && s.rgPath != "" {
+		result, err := s.findWithRipgrep(root, pattern, maxResults)
+		if err == nil {
+			return result, nil
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return FindResult{}, fmt.Errorf("ripgrep search timed out: %w", err)
+		}
+	}
+	return findPureGo(root, pattern, mode, maxResults)
+}
+
+func findPureGo(root, pattern, mode string, maxResults int) (FindResult, error) {
+	result := FindResult{Root: root, Mode: mode, Pattern: pattern, Engine: "pure-go"}
+	err := filepath.WalkDir(root, func(path string, de fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -294,6 +314,91 @@ func (s *Service) Find(path, pattern, mode string, maxResults int) (FindResult, 
 	}
 	if errors.Is(err, errResultLimit) {
 		result.Truncated = true
+	}
+	return result, nil
+}
+
+type rgEvent struct {
+	Type string `json:"type"`
+	Data struct {
+		Path struct {
+			Text string `json:"text"`
+		} `json:"path"`
+		Lines struct {
+			Text string `json:"text"`
+		} `json:"lines"`
+		LineNumber int `json:"line_number"`
+	} `json:"data"`
+}
+
+func (s *Service) findWithRipgrep(root, pattern string, maxResults int) (FindResult, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	args := []string{
+		"--json", "--fixed-strings", "--hidden", "--no-ignore", "--no-messages",
+		"--max-filesize", strconv.Itoa(MaxSearchFileSize),
+		"--glob", "!.git/**", "--glob", "!node_modules/**", "--glob", "!vendor/**",
+		"--", pattern, root,
+	}
+	cmd := exec.CommandContext(ctx, s.rgPath, args...)
+	cmd.Env = policy.MinimalEnv("/tmp")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return FindResult{}, err
+	}
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		return FindResult{}, err
+	}
+
+	result := FindResult{Root: root, Mode: "content", Pattern: pattern, Engine: "ripgrep"}
+	dec := json.NewDecoder(stdout)
+	limitReached := false
+	for {
+		var event rgEvent
+		err := dec.Decode(&event)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			cancel()
+			_ = cmd.Wait()
+			return FindResult{}, err
+		}
+		if event.Type != "match" || event.Data.Path.Text == "" {
+			continue
+		}
+		text := strings.TrimSuffix(event.Data.Lines.Text, "\n")
+		if len(text) > 300 {
+			text = text[:300]
+		}
+		result.Matches = append(result.Matches, Match{
+			Path: event.Data.Path.Text,
+			Line: event.Data.LineNumber,
+			Text: text,
+		})
+		if len(result.Matches) >= maxResults {
+			result.Truncated = true
+			limitReached = true
+			cancel()
+			break
+		}
+	}
+
+	waitErr := cmd.Wait()
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return FindResult{}, context.DeadlineExceeded
+	}
+	if limitReached {
+		return result, nil
+	}
+	if waitErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(waitErr, &exitErr) && exitErr.ExitCode() == 1 {
+			return result, nil
+		}
+		return FindResult{}, waitErr
 	}
 	return result, nil
 }
