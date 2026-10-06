@@ -78,3 +78,59 @@ func MinimalEnv(home string) []string {
 		"TERM=dumb",
 	}
 }
+
+func (p *Policy) ResolveExisting(path string) (string, error) {
+	if path == "" {
+		return "", errors.New("path is empty")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	real, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", fmt.Errorf("resolve path: %w", err)
+	}
+	if !p.withinAllowedRoot(real) {
+		return "", fmt.Errorf("path %q is outside allowed roots", real)
+	}
+	return real, nil
+}
+
+func (p *Policy) ResolveForWrite(path string) (string, error) {
+	if path == "" {
+		return "", errors.New("path is empty")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Lstat(abs); err == nil {
+		return p.ResolveExisting(abs)
+	} else if !os.IsNotExist(err) {
+		return "", err
+	}
+	parent := filepath.Dir(abs)
+	realParent, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return "", fmt.Errorf("resolve parent: %w", err)
+	}
+	if !p.withinAllowedRoot(realParent) {
+		return "", fmt.Errorf("path %q is outside allowed roots", abs)
+	}
+	return filepath.Join(realParent, filepath.Base(abs)), nil
+}
+
+func (p *Policy) withinAllowedRoot(path string) bool {
+	for _, root := range p.AllowedWorkdirs {
+		rootReal, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(rootReal, path)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true
+		}
+	}
+	return false
+}

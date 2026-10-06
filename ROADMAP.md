@@ -18,12 +18,13 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 
 ## Filesystem
 
-- [ ] fs_list with depth/item limits.
-- [ ] fs_read with byte/line cursors and tail mode.
-- [ ] fs_find using ripgrep when available with a pure-Go fallback.
-- [ ] fs_patch with exact-match preconditions and atomic rename.
-- [ ] symlink-safe path containment.
-- [ ] content hashes / optimistic concurrency for edits.
+- [x] fs_list with depth/item limits.
+- [x] fs_read with byte cursors, bounded tail mode and binary-safe base64 fallback.
+- [x] fs_find bounded pure-Go name/content search.
+- [ ] optional ripgrep fast path with pure-Go fallback.
+- [x] fs_patch with exact-match preconditions and atomic rename.
+- [x] symlink-safe path containment.
+- [x] content hashes / optimistic concurrency for edits.
 - [ ] artifact_get for large files without putting bytes into model context.
 
 ## Execution policy
@@ -40,10 +41,12 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 ## MCP and transports
 
 - [x] stdio MCP transport.
-- [ ] Streamable HTTP bound to loopback only.
-- [ ] health and version endpoints.
-- [ ] bearer/OAuth-compatible authentication adapter.
+- [x] Streamable HTTP bound to loopback only.
+- [x] health and version endpoints.
+- [x] bearer-token authentication for local HTTP.
+- [ ] OAuth-compatible authentication adapter.
 - [ ] outbound-only remote relay transport.
+- [ ] Claude Free end-to-end remote connector smoke test.
 - [ ] Tailscale-friendly direct mode.
 - [ ] reconnect and resumable job semantics independent of MCP session.
 - [ ] multiple controlled devices with stable IDs.

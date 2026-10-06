@@ -2,19 +2,27 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"remoutka/internal/audit"
+	"remoutka/internal/filesystem"
 	"remoutka/internal/jobs"
 	"remoutka/internal/policy"
 	"remoutka/internal/systeminfo"
 )
 
-const Version = "0.1.a.2"
+const Version = "0.1.a.3"
 
 type EmptyInput struct{}
 
@@ -35,9 +43,36 @@ type JobOutputInput struct {
 	Limit  int    "json:\"limit,omitempty\" jsonschema:\"Maximum bytes to return, capped at 65536.\""
 }
 
-func New(manager *jobs.Manager) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "Remoutka", Version: Version}, nil)
+type FSListInput struct {
+	Path       string "json:\"path\" jsonschema:\"Directory inside an allowed filesystem root.\""
+	Depth      int    "json:\"depth,omitempty\" jsonschema:\"Recursive depth, capped at 4.\""
+	MaxEntries int    "json:\"max_entries,omitempty\" jsonschema:\"Maximum returned entries, capped at 1000.\""
+}
 
+type FSReadInput struct {
+	Path   string "json:\"path\" jsonschema:\"Regular file inside an allowed filesystem root.\""
+	Cursor int64  "json:\"cursor,omitempty\" jsonschema:\"Byte cursor for bounded reads.\""
+	Limit  int    "json:\"limit,omitempty\" jsonschema:\"Maximum bytes to return, capped at 65536.\""
+	Tail   bool   "json:\"tail,omitempty\" jsonschema:\"When true, read the final limit bytes instead of cursor position.\""
+}
+
+type FSFindInput struct {
+	Path       string "json:\"path\" jsonschema:\"Directory or file inside an allowed filesystem root.\""
+	Pattern    string "json:\"pattern\" jsonschema:\"Literal text to search for.\""
+	Mode       string "json:\"mode,omitempty\" jsonschema:\"content or name; defaults to content.\""
+	MaxResults int    "json:\"max_results,omitempty\" jsonschema:\"Maximum returned matches, capped at 200.\""
+}
+
+type FSPatchInput struct {
+	Path                 string "json:\"path\" jsonschema:\"UTF-8 text file inside an allowed filesystem root.\""
+	OldText              string "json:\"old_text\" jsonschema:\"Exact text to replace.\""
+	NewText              string "json:\"new_text\" jsonschema:\"Replacement text.\""
+	ExpectedSHA256       string "json:\"expected_sha256\" jsonschema:\"SHA-256 returned by fs_read; required to prevent stale writes.\""
+	ExpectedReplacements int    "json:\"expected_replacements,omitempty\" jsonschema:\"Exact match count required; defaults to 1.\""
+}
+
+func New(manager *jobs.Manager, files *filesystem.Service) *mcp.Server {
+	s := mcp.NewServer(&mcp.Implementation{Name: "Remoutka", Version: Version}, nil)
 	closed := false
 	destructive := true
 
@@ -86,10 +121,150 @@ func New(manager *jobs.Manager) *mcp.Server {
 		return nil, out, err
 	})
 
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "fs_list",
+		Description: "List an allowed directory with bounded recursive depth and entry count. Symlinks are reported but never followed.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in FSListInput) (*mcp.CallToolResult, filesystem.ListResult, error) {
+		out, err := files.List(in.Path, in.Depth, in.MaxEntries)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "fs_read",
+		Description: "Read a bounded byte range or tail of an allowed regular file. UTF-8 is returned as text; other bytes are base64. Small files include SHA-256 for safe edits.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in FSReadInput) (*mcp.CallToolResult, filesystem.ReadResult, error) {
+		out, err := files.Read(in.Path, in.Cursor, in.Limit, in.Tail)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "fs_find",
+		Description: "Search file names or literal text under an allowed path. Results, file size and traversal are server-bounded; .git, node_modules and vendor are skipped.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in FSFindInput) (*mcp.CallToolResult, filesystem.FindResult, error) {
+		out, err := files.Find(in.Path, in.Pattern, in.Mode, in.MaxResults)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "fs_patch",
+		Description: "Atomically replace exact UTF-8 text in an allowed file. Requires the SHA-256 observed by fs_read and an exact replacement count to reject stale or ambiguous writes.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in FSPatchInput) (*mcp.CallToolResult, filesystem.PatchResult, error) {
+		out, err := files.Patch(in.Path, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements)
+		return nil, out, err
+	})
+
 	return s
 }
 
 func RunStdio(ctx context.Context) error {
+	manager, files, stop, err := newServicesFromEnv()
+	if err != nil {
+		return err
+	}
+	defer stop()
+	return New(manager, files).Run(ctx, &mcp.StdioTransport{})
+}
+
+func RunHTTP(ctx context.Context, addr, token string) error {
+	if strings.TrimSpace(token) == "" {
+		return errors.New("REMOUTKA_TOKEN is required for mcp-http")
+	}
+	if addr == "" {
+		addr = "127.0.0.1:8765"
+	}
+	if err := requireLoopbackAddr(addr); err != nil {
+		return err
+	}
+
+	manager, files, stop, err := newServicesFromEnv()
+	if err != nil {
+		return err
+	}
+	defer stop()
+
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           HTTPHandler(manager, files, token),
+		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       90 * time.Second,
+	}
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.ListenAndServe() }()
+
+	select {
+	case err := <-errCh:
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			return err
+		}
+		err := <-errCh
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		return nil
+	}
+}
+
+func HTTPHandler(manager *jobs.Manager, args ...any) http.Handler {
+	files := filesystem.NewWithAudit(manager.Policy(), manager.AuditLogger())
+	token := ""
+	switch len(args) {
+	case 1:
+		token, _ = args[0].(string)
+	case 2:
+		if supplied, ok := args[0].(*filesystem.Service); ok && supplied != nil {
+			files = supplied
+		}
+		token, _ = args[1].(string)
+	}
+	server := New(manager, files)
+	mcpHandler := mcp.NewStreamableHTTPHandler(
+		func(r *http.Request) *mcp.Server { return server },
+		&mcp.StreamableHTTPOptions{JSONResponse: true},
+	)
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{
+			"status":  "ok",
+			"name":    "Remoutka",
+			"version": Version,
+		})
+	})
+	mux.Handle("/mcp", bearerAuth(token, mcpHandler))
+	return mux
+}
+
+func bearerAuth(token string, next http.Handler) http.Handler {
+	expected := []byte("Bearer " + token)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got := []byte(r.Header.Get("Authorization"))
+		if token == "" || len(got) != len(expected) ||
+			subtle.ConstantTimeCompare(got, expected) != 1 {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, func(), error) {
 	stateDir := os.Getenv("REMOUTKA_STATE_DIR")
 	if stateDir == "" {
 		stateDir = "/var/lib/remoutka/jobs"
@@ -100,13 +275,28 @@ func RunStdio(ctx context.Context) error {
 	}
 	logger, err := audit.New(auditPath, 2*1024*1024)
 	if err != nil {
-		return err
+		return nil, nil, nil, err
 	}
-	manager, err := jobs.NewWithAudit(stateDir, policy.Default(), logger)
+	p := policy.Default()
+	manager, err := jobs.NewWithAudit(stateDir, p, logger)
 	if err != nil {
-		return err
+		return nil, nil, nil, err
 	}
-	stopReaper := manager.StartReaper(10*time.Minute, 24*time.Hour)
-	defer stopReaper()
-	return New(manager).Run(ctx, &mcp.StdioTransport{})
+	files := filesystem.NewWithAudit(p, logger)
+	return manager, files, manager.StartReaper(10*time.Minute, 24*time.Hour), nil
+}
+
+func requireLoopbackAddr(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("invalid REMOUTKA_HTTP_ADDR: %w", err)
+	}
+	if strings.EqualFold(host, "localhost") {
+		return nil
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("mcp-http currently requires a loopback bind address, got %q", addr)
+	}
+	return nil
 }

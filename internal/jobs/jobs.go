@@ -461,3 +461,11 @@ func streamOrDefault(s string) string {
 	}
 	return s
 }
+
+func (m *Manager) Policy() *policy.Policy {
+	return m.policy
+}
+
+func (m *Manager) AuditLogger() *audit.Logger {
+	return m.audit
+}

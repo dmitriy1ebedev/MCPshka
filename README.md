@@ -20,7 +20,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.2
+## Current alpha: 0.1.a.3
 
 Implemented:
 
@@ -39,7 +39,12 @@ Implemented:
 - restart recovery for interrupted jobs
 - JSONL audit trail with argument redaction and size rotation
 - automatic TTL/reaper for old finished jobs
+- bounded filesystem list/read/find tools
+- atomic hash-guarded fs_patch
+- symlink-safe filesystem containment
 - stdio MCP transport through the official MCP Go SDK
+- authenticated Streamable HTTP MCP bound to loopback
+- health/version endpoint for the HTTP transport
 - native status and version CLI commands
 
 Not installed as a service yet. This alpha is intentionally a development build.
@@ -49,13 +54,15 @@ Not installed as a service yet. This alpha is intentionally a development build.
     remoutka version
     remoutka status
     remoutka mcp-stdio
+    REMOUTKA_TOKEN=... remoutka mcp-http
 
 ## Repository layout
 
     cmd/remoutka          CLI entry point
     internal/jobs         asynchronous process lifecycle and bounded output
     internal/audit        rotated JSONL audit trail and redaction
-    internal/policy       execution/workdir policy
+    internal/filesystem   bounded list/read/search and atomic guarded patching
+    internal/policy       execution/workdir and filesystem path policy
     internal/systeminfo   compact host snapshot
     internal/mcpserver    MCP adapter
     docs                  architecture and research notes
@@ -68,8 +75,10 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.1 is a prototype and must not be exposed directly to the public Internet.
+0.1.a.3 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
-The project will add a dedicated service identity, stronger command classification, audit logging, authentication and a remote transport before remote deployment.
+The project still needs a dedicated service identity, stronger command classification, OAuth-capable authentication and a hardened outbound relay before remote deployment.
+
+Claude Free is an explicit compatibility target through its single custom remote MCP connector; see docs/CLIENT_COMPATIBILITY.md.
 
 See docs/OPEN_SOURCE_RESEARCH.md and ROADMAP.md.
