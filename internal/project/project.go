@@ -1,6 +1,9 @@
 package project
 
 import (
+	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -67,6 +70,8 @@ func (s *Service) Detect(path string) (Result, error) {
 		{"pyproject.toml", "python"},
 		{"requirements.txt", "python"},
 		{"Cargo.toml", "rust"},
+		{"Makefile", "make"},
+		{"CMakeLists.txt", "cmake"},
 		{"Dockerfile", "docker"},
 		{"docker-compose.yml", "docker-compose"},
 		{"compose.yml", "docker-compose"},
@@ -88,4 +93,138 @@ func (s *Service) Detect(path string) (Result, error) {
 		}
 	}
 	return result, nil
+}
+
+type TestPlan struct {
+	Root    string   "json:\"root\""
+	Kind    string   "json:\"kind\""
+	Command string   "json:\"command\""
+	Args    []string "json:\"args\""
+	Reason  string   "json:\"reason\""
+}
+
+func (s *Service) PlanTest(path string) (TestPlan, error) {
+	detected, err := s.Detect(path)
+	if err != nil {
+		return TestPlan{}, err
+	}
+	root := detected.Root
+
+	if hasMakeTestTarget(filepath.Join(root, "Makefile")) {
+		return TestPlan{
+			Root: root, Kind: "make", Command: "make", Args: []string{"test"},
+			Reason: "Makefile defines a test target",
+		}, nil
+	}
+
+	if plan, ok := nodeTestPlan(root); ok {
+		return plan, nil
+	}
+
+	if fileExists(filepath.Join(root, "go.mod")) {
+		return TestPlan{
+			Root: root, Kind: "go", Command: "go", Args: []string{"test", "./..."},
+			Reason: "go.mod detected",
+		}, nil
+	}
+
+	if fileExists(filepath.Join(root, "Cargo.toml")) {
+		return TestPlan{
+			Root: root, Kind: "rust", Command: "cargo", Args: []string{"test"},
+			Reason: "Cargo.toml detected",
+		}, nil
+	}
+
+	if pythonPytestProject(root) {
+		return TestPlan{
+			Root: root, Kind: "python-pytest", Command: "python3", Args: []string{"-m", "pytest", "-q"},
+			Reason: "pytest markers detected",
+		}, nil
+	}
+	if dirExists(filepath.Join(root, "tests")) {
+		return TestPlan{
+			Root: root, Kind: "python-unittest", Command: "python3",
+			Args:   []string{"-m", "unittest", "discover", "-s", "tests"},
+			Reason: "tests directory detected without pytest markers",
+		}, nil
+	}
+
+	return TestPlan{}, fmt.Errorf("no safe automatic test strategy detected for %s", root)
+}
+
+func nodeTestPlan(root string) (TestPlan, bool) {
+	path := filepath.Join(root, "package.json")
+	b, err := readSmallFile(path, 1024*1024)
+	if err != nil {
+		return TestPlan{}, false
+	}
+	var pkg struct {
+		Scripts map[string]string "json:\"scripts\""
+	}
+	if err := json.Unmarshal(b, &pkg); err != nil {
+		return TestPlan{}, false
+	}
+	script := strings.TrimSpace(pkg.Scripts["test"])
+	if script == "" || strings.Contains(script, "Error: no test specified") {
+		return TestPlan{}, false
+	}
+	return TestPlan{
+		Root: root, Kind: "node", Command: "npm", Args: []string{"test", "--silent"},
+		Reason: "package.json defines scripts.test",
+	}, true
+}
+
+func pythonPytestProject(root string) bool {
+	for _, name := range []string{"pytest.ini", "conftest.py"} {
+		if fileExists(filepath.Join(root, name)) {
+			return true
+		}
+	}
+	for _, name := range []string{"pyproject.toml", "requirements.txt", "requirements-dev.txt"} {
+		b, err := readSmallFile(filepath.Join(root, name), 1024*1024)
+		if err == nil && strings.Contains(strings.ToLower(string(b)), "pytest") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasMakeTestTarget(path string) bool {
+	b, err := readSmallFile(path, 1024*1024)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "test:") || strings.HasPrefix(line, "test :") {
+			return true
+		}
+	}
+	return false
+}
+
+func readSmallFile(path string, max int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > max {
+		return nil, fmt.Errorf("file exceeds %d-byte planning limit", max)
+	}
+	return b, nil
+}
+
+func fileExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.Mode().IsRegular()
+}
+
+func dirExists(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }

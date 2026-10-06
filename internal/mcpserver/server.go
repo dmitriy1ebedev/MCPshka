@@ -26,7 +26,7 @@ import (
 	"remoutka/internal/systeminfo"
 )
 
-const Version = "0.1.a.9"
+const Version = "0.1.a.10"
 
 type EmptyInput struct{}
 
@@ -96,6 +96,17 @@ type GitDiffInput struct {
 
 type ProjectDetectInput struct {
 	Path string "json:\"path\" jsonschema:\"Project path inside an allowed filesystem root.\""
+}
+
+type ProjectTestInput struct {
+	Path             string "json:\"path\" jsonschema:\"Project path inside an allowed filesystem root.\""
+	TimeoutSeconds   int64  "json:\"timeout_seconds,omitempty\" jsonschema:\"Wall-clock timeout in seconds; defaults to 1800 and is capped at 21600.\""
+	OutputLimitBytes int64  "json:\"output_limit_bytes,omitempty\" jsonschema:\"Combined stdout+stderr bytes stored on disk; defaults to 33554432 and is capped at 67108864.\""
+}
+
+type ProjectTestResult struct {
+	Plan project.TestPlan "json:\"plan\""
+	Job  jobs.Snapshot    "json:\"job\""
 }
 
 type ArtifactGetInput struct {
@@ -240,6 +251,28 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectDetectInput) (*mcp.CallToolResult, project.Result, error) {
 		out, err := projects.Detect(in.Path)
 		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "project_test",
+		Description: "Choose a bounded test strategy from project markers and start it as a normal Remoutka job without shell interpretation.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectTestInput) (*mcp.CallToolResult, ProjectTestResult, error) {
+		plan, err := projects.PlanTest(in.Path)
+		if err != nil {
+			return nil, ProjectTestResult{}, err
+		}
+		opts := jobs.StartOptions{OutputLimitBytes: in.OutputLimitBytes}
+		if in.TimeoutSeconds > 0 {
+			maxSeconds := int64(jobs.MaxJobTimeout / time.Second)
+			if in.TimeoutSeconds > maxSeconds {
+				opts.Timeout = jobs.MaxJobTimeout
+			} else {
+				opts.Timeout = time.Duration(in.TimeoutSeconds) * time.Second
+			}
+		}
+		job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
+		return nil, ProjectTestResult{Plan: plan, Job: job}, err
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
