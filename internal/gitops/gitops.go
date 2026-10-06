@@ -1,0 +1,258 @@
+package gitops
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"remoutka/internal/policy"
+)
+
+const (
+	DefaultOutputLimit = 32 * 1024
+	MaxOutputLimit     = 128 * 1024
+)
+
+type Service struct {
+	policy *policy.Policy
+}
+
+func New(p *policy.Policy) *Service {
+	if p == nil {
+		p = policy.Default()
+	}
+	return &Service{policy: p}
+}
+
+type StatusResult struct {
+	Root      string   "json:\"root\""
+	Branch    string   "json:\"branch,omitempty\""
+	Upstream  string   "json:\"upstream,omitempty\""
+	Ahead     int      "json:\"ahead,omitempty\""
+	Behind    int      "json:\"behind,omitempty\""
+	Entries   []string "json:\"entries\""
+	Dirty     bool     "json:\"dirty\""
+	Truncated bool     "json:\"truncated\""
+}
+
+type DiffResult struct {
+	Root       string "json:\"root\""
+	Cached     bool   "json:\"cached\""
+	Text       string "json:\"text\""
+	TotalBytes int64  "json:\"total_bytes\""
+	Truncated  bool   "json:\"truncated\""
+}
+
+func (s *Service) Status(path string, limit int) (StatusResult, error) {
+	root, err := s.RepoRoot(path)
+	if err != nil {
+		return StatusResult{}, err
+	}
+	if limit <= 0 {
+		limit = DefaultOutputLimit
+	}
+	if limit > MaxOutputLimit {
+		limit = MaxOutputLimit
+	}
+	stdout, stderr, total, truncated, err := runBounded(
+		root,
+		5*time.Second,
+		limit,
+		"git", "-c", "color.ui=false", "-C", root,
+		"status", "--porcelain=v1", "-b", "--untracked-files=normal",
+	)
+	if err != nil {
+		return StatusResult{}, commandError("git status", err, stderr)
+	}
+	result := parseStatus(root, string(stdout))
+	result.Truncated = truncated || total > int64(limit)
+	return result, nil
+}
+
+func (s *Service) Diff(path string, cached bool, contextLines, limit int) (DiffResult, error) {
+	root, err := s.RepoRoot(path)
+	if err != nil {
+		return DiffResult{}, err
+	}
+	if contextLines < 0 {
+		contextLines = 3
+	}
+	if contextLines > 20 {
+		contextLines = 20
+	}
+	if limit <= 0 {
+		limit = 64 * 1024
+	}
+	if limit > MaxOutputLimit {
+		limit = MaxOutputLimit
+	}
+	args := []string{
+		"-c", "color.ui=false", "-C", root,
+		"--no-pager", "diff", "--no-ext-diff", "--no-textconv",
+		"--unified=" + strconv.Itoa(contextLines),
+	}
+	if cached {
+		args = append(args, "--cached")
+	}
+	stdout, stderr, total, truncated, err := runBounded(root, 8*time.Second, limit, "git", args...)
+	if err != nil {
+		return DiffResult{}, commandError("git diff", err, stderr)
+	}
+	return DiffResult{
+		Root: root, Cached: cached, Text: string(stdout),
+		TotalBytes: total, Truncated: truncated || total > int64(limit),
+	}, nil
+}
+
+func (s *Service) RepoRoot(path string) (string, error) {
+	real, err := s.policy.ResolveExisting(path)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(real)
+	if err != nil {
+		return "", err
+	}
+	dir := real
+	if !info.IsDir() {
+		dir = filepath.Dir(real)
+	}
+	for {
+		checked, err := s.policy.ResolveExisting(dir)
+		if err != nil || checked != dir {
+			break
+		}
+		if info, err := os.Stat(filepath.Join(dir, ".git")); err == nil &&
+			(info.IsDir() || info.Mode().IsRegular()) {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return "", fmt.Errorf("no git repository found for %q", path)
+}
+
+func parseStatus(root, text string) StatusResult {
+	result := StatusResult{Root: root}
+	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
+	if len(lines) == 1 && lines[0] == "" {
+		return result
+	}
+	if len(lines) > 0 && strings.HasPrefix(lines[0], "## ") {
+		parseBranchLine(strings.TrimPrefix(lines[0], "## "), &result)
+		lines = lines[1:]
+	}
+	for _, line := range lines {
+		if line != "" {
+			result.Entries = append(result.Entries, line)
+		}
+	}
+	result.Dirty = len(result.Entries) > 0
+	return result
+}
+
+func parseBranchLine(line string, result *StatusResult) {
+	mainPart := line
+	if i := strings.Index(mainPart, " ["); i >= 0 {
+		meta := mainPart[i+2:]
+		mainPart = mainPart[:i]
+		meta = strings.TrimSuffix(meta, "]")
+		for _, item := range strings.Split(meta, ", ") {
+			switch {
+			case strings.HasPrefix(item, "ahead "):
+				result.Ahead, _ = strconv.Atoi(strings.TrimPrefix(item, "ahead "))
+			case strings.HasPrefix(item, "behind "):
+				result.Behind, _ = strconv.Atoi(strings.TrimPrefix(item, "behind "))
+			}
+		}
+	}
+	if left, right, ok := strings.Cut(mainPart, "..."); ok {
+		result.Branch = left
+		result.Upstream = right
+	} else {
+		result.Branch = mainPart
+	}
+}
+
+func commandError(name string, err error, stderr []byte) error {
+	msg := strings.TrimSpace(string(stderr))
+	if len(msg) > 500 {
+		msg = msg[:500]
+	}
+	if msg == "" {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	return fmt.Errorf("%s: %w: %s", name, err, msg)
+}
+
+type limitedBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	total     int64
+	truncated bool
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.total += int64(len(p))
+	remaining := b.limit - b.buf.Len()
+	if remaining > 0 {
+		if len(p) > remaining {
+			_, _ = b.buf.Write(p[:remaining])
+			b.truncated = true
+		} else {
+			_, _ = b.buf.Write(p)
+		}
+	} else if len(p) > 0 {
+		b.truncated = true
+	}
+	return len(p), nil
+}
+
+func (b *limitedBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]byte(nil), b.buf.Bytes()...)
+}
+
+func (b *limitedBuffer) Stats() (int64, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.total, b.truncated
+}
+
+func runBounded(workdir string, timeout time.Duration, limit int, command string, args ...string) ([]byte, []byte, int64, bool, error) {
+	if limit <= 0 {
+		return nil, nil, 0, false, errors.New("limit must be > 0")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	cmd := exec.CommandContext(ctx, command, args...)
+	cmd.Dir = workdir
+	cmd.Env = policy.MinimalEnv("/root")
+	var stdout, stderr limitedBuffer
+	stdout.limit = limit
+	stderr.limit = 8 * 1024
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if ctx.Err() == context.DeadlineExceeded {
+		err = fmt.Errorf("timeout after %s", timeout)
+	}
+	total, truncated := stdout.Stats()
+	return stdout.Bytes(), stderr.Bytes(), total, truncated, err
+}

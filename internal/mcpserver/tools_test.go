@@ -1,0 +1,54 @@
+package mcpserver
+
+import (
+	"context"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"remoutka/internal/filesystem"
+	"remoutka/internal/jobs"
+	"remoutka/internal/policy"
+)
+
+func TestToolSurfaceIncludesBoundedProjectTools(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+	manager, err := jobs.New(t.TempDir(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := New(manager, filesystem.New(p))
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+
+	serverSession, err := server.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverSession.Close()
+	clientSession, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientSession.Close()
+
+	res, err := clientSession.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, tool := range res.Tools {
+		got[tool.Name] = true
+	}
+	for _, name := range []string{
+		"device_status", "exec_start", "job_status", "job_output", "job_cancel",
+		"fs_list", "fs_read", "fs_find", "fs_patch",
+		"git_status", "git_diff", "project_detect",
+	} {
+		if !got[name] {
+			t.Fatalf("missing MCP tool %q; got=%v", name, got)
+		}
+	}
+}

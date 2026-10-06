@@ -17,12 +17,14 @@ import (
 
 	"remoutka/internal/audit"
 	"remoutka/internal/filesystem"
+	"remoutka/internal/gitops"
 	"remoutka/internal/jobs"
 	"remoutka/internal/policy"
+	"remoutka/internal/project"
 	"remoutka/internal/systeminfo"
 )
 
-const Version = "0.1.a.3"
+const Version = "0.1.a.4"
 
 type EmptyInput struct{}
 
@@ -71,8 +73,26 @@ type FSPatchInput struct {
 	ExpectedReplacements int    "json:\"expected_replacements,omitempty\" jsonschema:\"Exact match count required; defaults to 1.\""
 }
 
+type GitStatusInput struct {
+	Path  string "json:\"path\" jsonschema:\"Path inside a Git repository under an allowed filesystem root.\""
+	Limit int    "json:\"limit,omitempty\" jsonschema:\"Maximum captured git status bytes, capped at 131072.\""
+}
+
+type GitDiffInput struct {
+	Path         string "json:\"path\" jsonschema:\"Path inside a Git repository under an allowed filesystem root.\""
+	Cached       bool   "json:\"cached,omitempty\" jsonschema:\"When true, show the staged diff instead of working-tree diff.\""
+	ContextLines int    "json:\"context_lines,omitempty\" jsonschema:\"Unified diff context lines, capped at 20.\""
+	Limit        int    "json:\"limit,omitempty\" jsonschema:\"Maximum returned diff bytes, capped at 131072.\""
+}
+
+type ProjectDetectInput struct {
+	Path string "json:\"path\" jsonschema:\"Project path inside an allowed filesystem root.\""
+}
+
 func New(manager *jobs.Manager, files *filesystem.Service) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "Remoutka", Version: Version}, nil)
+	git := gitops.New(manager.Policy())
+	projects := project.New(manager.Policy())
 	closed := false
 	destructive := true
 
@@ -154,6 +174,33 @@ func New(manager *jobs.Manager, files *filesystem.Service) *mcp.Server {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in FSPatchInput) (*mcp.CallToolResult, filesystem.PatchResult, error) {
 		out, err := files.Patch(in.Path, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "git_status",
+		Description: "Return bounded structured Git status for a repository under an allowed root, without invoking a shell.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in GitStatusInput) (*mcp.CallToolResult, gitops.StatusResult, error) {
+		out, err := git.Status(in.Path, in.Limit)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "git_diff",
+		Description: "Return a bounded working-tree or staged Git diff. External diff drivers and textconv are disabled.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in GitDiffInput) (*mcp.CallToolResult, gitops.DiffResult, error) {
+		out, err := git.Diff(in.Path, in.Cached, in.ContextLines, in.Limit)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "project_detect",
+		Description: "Identify a project root, Git state and common language/build markers without executing project code.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectDetectInput) (*mcp.CallToolResult, project.Result, error) {
+		out, err := projects.Detect(in.Path)
 		return nil, out, err
 	})
 

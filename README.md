@@ -20,7 +20,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.3
+## Current alpha: 0.1.a.4
 
 Implemented:
 
@@ -45,6 +45,8 @@ Implemented:
 - stdio MCP transport through the official MCP Go SDK
 - authenticated Streamable HTTP MCP bound to loopback
 - health/version endpoint for the HTTP transport
+- bounded structured git_status and git_diff tools
+- project_detect for Git/language/build markers without executing project code
 - native status and version CLI commands
 
 Not installed as a service yet. This alpha is intentionally a development build.
@@ -62,6 +64,8 @@ Not installed as a service yet. This alpha is intentionally a development build.
     internal/jobs         asynchronous process lifecycle and bounded output
     internal/audit        rotated JSONL audit trail and redaction
     internal/filesystem   bounded list/read/search and atomic guarded patching
+    internal/gitops       bounded Git status/diff operations
+    internal/project      project detection without executing project code
     internal/policy       execution/workdir and filesystem path policy
     internal/systeminfo   compact host snapshot
     internal/mcpserver    MCP adapter

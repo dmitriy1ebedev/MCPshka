@@ -53,8 +53,8 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 
 ## Project-aware tools
 
-- [ ] git_status / git_diff with bounded output.
-- [ ] project_detect.
+- [x] git_status / git_diff with bounded output.
+- [x] project_detect.
 - [ ] project_test.
 - [ ] project_build.
 - [ ] project_deploy.
