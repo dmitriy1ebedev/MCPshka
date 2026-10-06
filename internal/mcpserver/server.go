@@ -26,7 +26,7 @@ import (
 	"remoutka/internal/systeminfo"
 )
 
-const Version = "0.1.a.10"
+const Version = "0.1.a.11"
 
 type EmptyInput struct{}
 
@@ -448,7 +448,14 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, func(), error) {
 		return nil, nil, nil, err
 	}
 	files := filesystem.NewWithAudit(p, logger)
-	return manager, files, manager.StartReaper(10*time.Minute, 24*time.Hour), nil
+	stopReaper := manager.StartReaper(10*time.Minute, 24*time.Hour)
+	stop := func() {
+		stopReaper()
+		if err := manager.Close(5 * time.Second); err != nil {
+			_ = logger.Log(audit.Event{Type: "manager_shutdown_error", Result: err.Error()})
+		}
+	}
+	return manager, files, stop, nil
 }
 
 func requireLoopbackAddr(addr string) error {

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -367,5 +368,43 @@ func TestDefaultPolicyClassIsReturnedAndDestructiveRejectedBeforeStart(t *testin
 	}
 	if !strings.Contains(err.Error(), string(policy.ClassDestructive)) {
 		t.Fatalf("rejection does not expose class: %v", err)
+	}
+}
+
+func TestCloseTerminatesRunningJobsAndRejectsNewStarts(t *testing.T) {
+	m, work := testManager(t)
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("sleep not found")
+	}
+	j, err := m.Start(sleep, []string{"30"}, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := m.Close(2 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	s, err := m.Get(j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.State != Cancelled {
+		t.Fatalf("state=%q want=%q snapshot=%+v", s.State, Cancelled, s)
+	}
+	if !strings.Contains(s.Error, "shutting down") {
+		t.Fatalf("shutdown reason missing: %+v", s)
+	}
+	if err := syscall.Kill(j.PID, 0); err == nil || err != syscall.ESRCH {
+		t.Fatalf("process %d still exists after Close: %v", j.PID, err)
+	}
+
+	printf, err := exec.LookPath("printf")
+	if err != nil {
+		t.Skip("printf not found")
+	}
+	if _, err := m.Start(printf, []string{"should-not-start"}, work); err == nil ||
+		!strings.Contains(err.Error(), "shutting down") {
+		t.Fatalf("new start after Close was not rejected: %v", err)
 	}
 }

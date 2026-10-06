@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -110,6 +111,7 @@ type Manager struct {
 	maxConcurrent    int
 	defaultOutputCap int64
 	defaultTimeout   time.Duration
+	closing          bool
 }
 
 func New(root string, p *policy.Policy) (*Manager, error) {
@@ -177,6 +179,12 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	}
 
 	m.mu.Lock()
+	if m.closing {
+		m.mu.Unlock()
+		err := errors.New("job manager is shutting down")
+		m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: cwd, Result: err.Error()})
+		return Snapshot{}, err
+	}
 	active := m.starting
 	for _, j := range m.jobs {
 		if j.State == Running || j.State == Cancelling {
@@ -240,16 +248,28 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		TimeoutSeconds:   int64(timeout / time.Second),
 		OutputLimitBytes: outputLimit,
 	}
+	m.mu.Lock()
+	if m.closing {
+		if m.starting > 0 {
+			m.starting--
+		}
+		m.mu.Unlock()
+		_ = stdout.Close()
+		_ = stderr.Close()
+		_ = os.RemoveAll(jobDir)
+		return Snapshot{}, errors.New("job manager is shutting down")
+	}
 	if err := cmd.Start(); err != nil {
-		releaseReservation()
+		if m.starting > 0 {
+			m.starting--
+		}
+		m.mu.Unlock()
 		_ = stdout.Close()
 		_ = stderr.Close()
 		_ = os.RemoveAll(jobDir)
 		return Snapshot{}, err
 	}
 	j.PID = cmd.Process.Pid
-
-	m.mu.Lock()
 	if m.starting > 0 {
 		m.starting--
 	}
@@ -681,4 +701,134 @@ func (w *quotaWriter) Write(p []byte) (int, error) {
 		w.quota.dropped += int64(len(p) - keep)
 	}
 	return len(p), nil
+}
+
+type shutdownTarget struct {
+	id   string
+	pid  int
+	done <-chan struct{}
+}
+
+func (m *Manager) Close(grace time.Duration) error {
+	if grace <= 0 {
+		grace = 5 * time.Second
+	}
+
+	m.mu.Lock()
+	m.closing = true
+	targets := make([]shutdownTarget, 0)
+	snapshots := make([]Snapshot, 0)
+	for _, j := range m.jobs {
+		if j.State != Running && j.State != Cancelling {
+			continue
+		}
+		if j.State == Running {
+			j.State = Cancelling
+		}
+		if j.Error == "" {
+			j.Error = "remoutka shutting down"
+		}
+		targets = append(targets, shutdownTarget{id: j.ID, pid: j.PID, done: j.done})
+		snapshots = append(snapshots, snapshot(j))
+	}
+	m.mu.Unlock()
+
+	for _, s := range snapshots {
+		_ = m.persist(s)
+		m.log(audit.Event{
+			Type: "job_shutdown_cancel", JobID: s.ID, Command: s.Command, Args: s.Args,
+			Workdir: s.Workdir, Result: "termination_requested",
+			Details: map[string]any{"command_class": s.CommandClass},
+		})
+	}
+	for _, target := range targets {
+		if target.pid > 0 {
+			if err := syscall.Kill(-target.pid, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
+				m.log(audit.Event{
+					Type: "job_shutdown_signal_error", JobID: target.id,
+					Result: err.Error(),
+				})
+			}
+		}
+	}
+
+	deadline := time.Now().Add(grace)
+	for _, target := range targets {
+		if doneClosed(target.done) {
+			continue
+		}
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			break
+		}
+		timer := time.NewTimer(remaining)
+		select {
+		case <-target.done:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		case <-timer.C:
+		}
+	}
+
+	var stuck []shutdownTarget
+	for _, target := range targets {
+		if !doneClosed(target.done) {
+			stuck = append(stuck, target)
+			if target.pid > 0 {
+				_ = syscall.Kill(-target.pid, syscall.SIGKILL)
+			}
+		}
+	}
+	if len(stuck) == 0 {
+		return nil
+	}
+
+	killDeadline := time.Now().Add(2 * time.Second)
+	for _, target := range stuck {
+		if doneClosed(target.done) {
+			continue
+		}
+		remaining := time.Until(killDeadline)
+		if remaining <= 0 {
+			break
+		}
+		timer := time.NewTimer(remaining)
+		select {
+		case <-target.done:
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
+		case <-timer.C:
+		}
+	}
+
+	var remaining []string
+	for _, target := range stuck {
+		if !doneClosed(target.done) {
+			remaining = append(remaining, target.id)
+		}
+	}
+	if len(remaining) > 0 {
+		return fmt.Errorf("jobs did not stop during shutdown: %s", strings.Join(remaining, ","))
+	}
+	return nil
+}
+
+func doneClosed(done <-chan struct{}) bool {
+	if done == nil {
+		return false
+	}
+	select {
+	case <-done:
+		return true
+	default:
+		return false
+	}
 }
