@@ -1,4 +1,4 @@
-# Open-source research for MSPshka
+# Open-source research for MCPshka
 
 This document records architectural ideas worth reusing. It does not mean source code has been copied.
 
@@ -14,7 +14,7 @@ Useful ideas:
 - local tool-call history;
 - Docker isolation option.
 
-MSPshka changes:
+MCPshka changes:
 - jobs are first-class and independent of an MCP session;
 - stdout/stderr are disk-backed from the start;
 - byte quotas are enforced server-side;
@@ -30,7 +30,7 @@ Useful ideas:
 - tool annotations for read-only, idempotent and destructive behavior;
 - Docker mount-based isolation.
 
-MSPshka changes:
+MCPshka changes:
 - roots belong to a local policy engine, not to a client-controlled setting;
 - writes will use atomic replacement and optimistic concurrency.
 
@@ -44,7 +44,7 @@ Useful ideas:
 - contained redirection;
 - explicit statement that an allowlist is not a sandbox.
 
-This is the main security model inspiration for MSPshka.
+This is the main security model inspiration for MCPshka.
 
 ## ssh-mcp — MIT
 
@@ -59,7 +59,7 @@ Useful ideas:
 - file transfer that bypasses model context;
 - rate limits and auditability.
 
-MSPshka will apply these ideas locally first and to multi-host mode later.
+MCPshka will apply these ideas locally first and to multi-host mode later.
 
 ## Official MCP Go SDK — MIT-style license
 
@@ -96,7 +96,7 @@ Architecture inspiration for outbound/reverse connectivity through NAT:
 - reconnect;
 - health/status.
 
-MSPshka should not invent cryptography or a generic proxy. A future relay should carry only the MSPshka protocol.
+MCPshka should not invent cryptography or a generic proxy. A future relay should carry only the MCPshka protocol.
 
 ## tmux / terminal multiplexers
 
@@ -106,7 +106,7 @@ Idea only:
 - session survives client disconnect;
 - explicit lifecycle.
 
-MSPshka jobs should have these semantics without requiring tmux.
+MCPshka jobs should have these semantics without requiring tmux.
 
 ## OpenHands / coding-agent runtimes
 
@@ -116,9 +116,9 @@ Idea only:
 - event-driven task lifecycle;
 - Docker as an isolation backend.
 
-MSPshka remains much smaller: it is an execution/runtime service, not an AI agent.
+MCPshka remains much smaller: it is an execution/runtime service, not an AI agent.
 
-## Principles selected for MSPshka
+## Principles selected for MCPshka
 
 1. One small native agent.
 2. Jobs outlive a single request.

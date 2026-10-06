@@ -6,10 +6,10 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 
-systemctl disable --now mspshka.service >/dev/null 2>&1 || true
-rm -f /etc/systemd/system/mspshka.service
+systemctl disable --now mcpshka.service >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/mcpshka.service
 systemctl daemon-reload
-rm -f /usr/local/bin/mspshka
+rm -f /usr/local/bin/mcpshka
 
-echo "MSPshka service and current binary removed."
-echo "State/config and /usr/local/bin/mspshka.previous were preserved."
+echo "MCPshka service and current binary removed."
+echo "State/config and /usr/local/bin/mcpshka.previous were preserved."

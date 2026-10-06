@@ -1,4 +1,4 @@
-# MSPshka roadmap
+# MCPshka roadmap
 
 No calendar deadlines. Work proceeds in small deployable checkpoints.
 
@@ -39,7 +39,7 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 - [ ] CPU/memory/cgroup and descendant process-count limits.
 - [x] service-level cgroup limits and KillMode containment via systemd.
 - [ ] optional per-job systemd transient scopes.
-- [ ] dedicated mspshka OS user and narrow sudo broker.
+- [ ] dedicated mcpshka OS user and narrow sudo broker.
 
 ## MCP and transports
 
@@ -78,8 +78,8 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 
 ## Final rename
 
-- [x] Rename source identity end to end from Remoutka to MSPshka: binary/CLI, MCP identity, Go module/imports, packaging, docs, tests and environment names.
-- [ ] Migrate production service, repository path, config/state paths and tunnel identity from legacy paths to MSPshka.
+- [x] Rename source identity end to end from Remoutka to MCPshka: binary/CLI, MCP identity, Go module/imports, packaging, docs, tests and environment names.
+- [ ] Migrate production service, repository path, config/state paths and tunnel identity from legacy paths to MCPshka.
 - [ ] Verify post-migration battle smoke, legacy-path cleanup and full migration rollback compatibility.
 
 ## Packaging and quality

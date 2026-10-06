@@ -20,8 +20,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"mspshka/internal/audit"
-	"mspshka/internal/policy"
+	"mcpshka/internal/audit"
+	"mcpshka/internal/policy"
 )
 
 var errResultLimit = errors.New("result limit reached")
@@ -492,7 +492,7 @@ func (s *Service) Patch(path, oldText, newText, expectedSHA256 string, expectedR
 	newHashBytes := sha256.Sum256(next)
 	newHash := hex.EncodeToString(newHashBytes[:])
 
-	tmp, err := os.CreateTemp(filepath.Dir(real), ".mspshka-patch-*")
+	tmp, err := os.CreateTemp(filepath.Dir(real), ".mcpshka-patch-*")
 	if err != nil {
 		return PatchResult{}, err
 	}

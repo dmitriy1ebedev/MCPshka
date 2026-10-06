@@ -14,9 +14,9 @@ mcp:
     - channel: main
       url: "http://127.0.0.1:8765/mcp"
   extra_headers:
-    Authorization: "file:/etc/mspshka/mcp-auth-header"
+    Authorization: "file:/etc/mcpshka/mcp-auth-header"
   discovery_extra_headers:
-    Authorization: "file:/etc/mspshka/mcp-auth-header"
+    Authorization: "file:/etc/mcpshka/mcp-auth-header"
   startup_wait_timeout: 30s
   connection_max_ttl: 10m
   max_concurrent_requests: 4

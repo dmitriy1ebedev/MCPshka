@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"mspshka/internal/policy"
+	"mcpshka/internal/policy"
 )
 
 func testManager(t *testing.T, ttl time.Duration) (*Manager, string) {

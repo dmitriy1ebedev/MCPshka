@@ -159,7 +159,7 @@ func (p *Policy) CheckWorkdir(dir string) (string, error) {
 
 func MinimalEnv(home string) []string {
 	if home == "" {
-		home = "/var/lib/mspshka/home"
+		home = "/var/lib/mcpshka/home"
 	}
 	cache := filepath.Join(home, ".cache")
 	return []string{

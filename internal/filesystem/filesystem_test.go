@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"mspshka/internal/policy"
+	"mcpshka/internal/policy"
 )
 
 func testService(t *testing.T) (*Service, string) {

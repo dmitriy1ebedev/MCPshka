@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 
-BACKUP_ROOT=/var/backups/mspshka
+BACKUP_ROOT=/var/backups/mcpshka
 if [[ $# -gt 0 ]]; then
   BACKUP="$1"
 else
@@ -12,17 +12,17 @@ fi
 [[ -d "$BACKUP" ]] || { echo "backup not found: $BACKUP" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || { echo "must run as root" >&2; exit 1; }
 
-systemctl stop mspshka-tunnel.service >/dev/null 2>&1 || true
-systemctl stop mspshka.service >/dev/null 2>&1 || true
+systemctl stop mcpshka-tunnel.service >/dev/null 2>&1 || true
+systemctl stop mcpshka.service >/dev/null 2>&1 || true
 
-[[ -d /root/repos/mspshka && ! -e /root/repos/remoutka ]] && mv /root/repos/mspshka /root/repos/remoutka
-[[ -d /var/lib/mspshka && ! -e /var/lib/remoutka ]] && mv /var/lib/mspshka /var/lib/remoutka
-[[ -d /var/lib/mspshka-tunnel && ! -e /var/lib/remoutka-tunnel ]] && mv /var/lib/mspshka-tunnel /var/lib/remoutka-tunnel
-if [[ -d /opt/mspshka && ! -e /opt/remoutka ]]; then
+[[ -d /root/repos/mcpshka && ! -e /root/repos/remoutka ]] && mv /root/repos/mcpshka /root/repos/remoutka
+[[ -d /var/lib/mcpshka && ! -e /var/lib/remoutka ]] && mv /var/lib/mcpshka /var/lib/remoutka
+[[ -d /var/lib/mcpshka-tunnel && ! -e /var/lib/remoutka-tunnel ]] && mv /var/lib/mcpshka-tunnel /var/lib/remoutka-tunnel
+if [[ -d /opt/mcpshka && ! -e /opt/remoutka ]]; then
   target="$(readlink -f /usr/local/bin/tunnel-client 2>/dev/null || true)"
-  mv /opt/mspshka /opt/remoutka
-  if [[ "$target" == /opt/mspshka/* ]]; then
-    old_target="$(printf '%s' "$target" | sed 's#^/opt/mspshka/#/opt/remoutka/#')"
+  mv /opt/mcpshka /opt/remoutka
+  if [[ "$target" == /opt/mcpshka/* ]]; then
+    old_target="$(printf '%s' "$target" | sed 's#^/opt/mcpshka/#/opt/remoutka/#')"
     ln -sfn "$old_target" /usr/local/bin/tunnel-client
   fi
 fi
@@ -43,11 +43,11 @@ if [[ -f /etc/systemd/system/remoutka-tunnel.service && -f /etc/remoutka/tunnel.
   systemctl start remoutka-tunnel.service
 fi
 
-systemctl disable mspshka-tunnel.service >/dev/null 2>&1 || true
-systemctl disable mspshka.service >/dev/null 2>&1 || true
-rm -f /etc/systemd/system/mspshka.service /etc/systemd/system/mspshka-tunnel.service
-rm -f /usr/local/bin/mspshka /usr/local/bin/mspshka.previous
-rm -rf /etc/mspshka
+systemctl disable mcpshka-tunnel.service >/dev/null 2>&1 || true
+systemctl disable mcpshka.service >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/mcpshka.service /etc/systemd/system/mcpshka-tunnel.service
+rm -f /usr/local/bin/mcpshka /usr/local/bin/mcpshka.previous
+rm -rf /etc/mcpshka
 systemctl daemon-reload
 
 echo "rolled back migration using: $BACKUP"

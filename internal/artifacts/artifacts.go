@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"mspshka/internal/policy"
+	"mcpshka/internal/policy"
 )
 
 const (

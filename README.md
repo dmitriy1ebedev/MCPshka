@@ -1,6 +1,6 @@
-# MSPshka
+# MCPshka
 
-MSPshka is a small remote-control agent for AI clients and personal automation.
+MCPshka is a small remote-control agent for AI clients and personal automation.
 
 The goal is not to clone a general remote desktop product. The goal is to provide a predictable, bounded and auditable control plane for Linux hosts, especially small always-on ARM64 systems.
 
@@ -32,13 +32,13 @@ Implemented:
 - on-device stdout/stderr files
 - 16 KiB default / 64 KiB hard read cap
 - process groups with TERM -> KILL cancellation
-- graceful MSPshka shutdown cancels and reaps active process groups before exit
+- graceful MCPshka shutdown cancels and reaps active process groups before exit
 - new jobs are atomically rejected once shutdown begins
 - 32 MiB default combined stdout/stderr disk quota per job (64 MiB hard cap)
 - 30 minute default wall-clock timeout per job (6 hour hard cap)
 - maximum 4 concurrent jobs
 - dropped-output accounting without blocking the child process
-- isolated job HOME/cache under MSPshka state instead of /root
+- isolated job HOME/cache under MCPshka state instead of /root
 - default working-directory roots
 - exec_classify preflight for read_only / mutating / destructive / privileged commands
 - default execution policy allows read_only/mutating and rejects destructive/privileged classes
@@ -72,18 +72,18 @@ Implemented:
 - prepared outbound-only Secure MCP Tunnel profile with root-only local bearer handoff
 - live outbound-only OpenAI Secure MCP Tunnel with ChatGPT personal-plugin end-to-end validation
 
-MSPshka is deployed on the H96 Max X3 and validated end to end from ChatGPT through the OpenAI Secure MCP Tunnel. Production migration from the legacy identity is handled by the guarded migration scripts in packaging/native.
+MCPshka is deployed on the H96 Max X3 and validated end to end from ChatGPT through the OpenAI Secure MCP Tunnel. Production migration from the legacy identity is handled by the guarded migration scripts in packaging/native.
 
 ## Commands
 
-    mspshka version
-    mspshka status
-    mspshka mcp-stdio
-    MSPSHKA_TOKEN=... mspshka mcp-http
+    mcpshka version
+    mcpshka status
+    mcpshka mcp-stdio
+    MCPSHKA_TOKEN=... mcpshka mcp-http
 
 ## Repository layout
 
-    cmd/mspshka          CLI entry point
+    cmd/mcpshka          CLI entry point
     internal/jobs         asynchronous process lifecycle and bounded output
     internal/artifacts    short-lived streaming download tickets
     internal/audit        rotated JSONL audit trail and redaction

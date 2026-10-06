@@ -1,4 +1,4 @@
-module mspshka
+module mcpshka
 
 go 1.26
 

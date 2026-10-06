@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"mspshka/internal/artifacts"
-	"mspshka/internal/filesystem"
-	"mspshka/internal/jobs"
-	"mspshka/internal/policy"
+	"mcpshka/internal/artifacts"
+	"mcpshka/internal/filesystem"
+	"mcpshka/internal/jobs"
+	"mcpshka/internal/policy"
 )
 
 func TestArtifactDownloadRequiresAuthAndSupportsRange(t *testing.T) {

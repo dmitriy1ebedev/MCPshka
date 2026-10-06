@@ -9,8 +9,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"mspshka/internal/mcpserver"
-	"mspshka/internal/systeminfo"
+	"mcpshka/internal/mcpserver"
+	"mcpshka/internal/systeminfo"
 )
 
 func main() {
@@ -28,8 +28,8 @@ func main() {
 			log.Fatal(err)
 		}
 	case "mcp-http":
-		addr := os.Getenv("MSPSHKA_HTTP_ADDR")
-		token := os.Getenv("MSPSHKA_TOKEN")
+		addr := os.Getenv("MCPSHKA_HTTP_ADDR")
+		token := os.Getenv("MCPSHKA_TOKEN")
 		if err := mcpserver.RunHTTP(ctx, addr, token); err != nil && err != context.Canceled {
 			log.Fatal(err)
 		}
@@ -44,9 +44,9 @@ func main() {
 			log.Fatal(err)
 		}
 	case "version":
-		fmt.Printf("mspshka %s\n", mcpserver.Version)
+		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mspshka [mcp-stdio|mcp-http|status|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|version]\n")
 		os.Exit(2)
 	}
 }

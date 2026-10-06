@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"mspshka/internal/policy"
+	"mcpshka/internal/policy"
 )
 
 func TestDetectGoGitProject(t *testing.T) {
@@ -16,7 +16,7 @@ func TestDetectGoGitProject(t *testing.T) {
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v: %s", err, out)
 	}
-	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.test/mspshka\n\ngo 1.26\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.test/mcpshka\n\ngo 1.26\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
@@ -24,7 +24,7 @@ func TestDetectGoGitProject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !out.Git || out.Root != root || out.Description != "example.test/mspshka" {
+	if !out.Git || out.Root != root || out.Description != "example.test/mcpshka" {
 		t.Fatalf("unexpected project: %+v", out)
 	}
 	foundGo := false

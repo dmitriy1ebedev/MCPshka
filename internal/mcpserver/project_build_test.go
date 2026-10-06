@@ -10,9 +10,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"mspshka/internal/filesystem"
-	"mspshka/internal/jobs"
-	"mspshka/internal/policy"
+	"mcpshka/internal/filesystem"
+	"mcpshka/internal/jobs"
+	"mcpshka/internal/policy"
 )
 
 func TestProjectBuildToolStartsAndCompletesBoundedGoBuild(t *testing.T) {
