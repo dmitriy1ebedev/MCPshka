@@ -61,6 +61,8 @@ type Job struct {
 	OutputLimitBytes   int64               "json:\"output_limit_bytes\""
 	OutputStoredBytes  int64               "json:\"output_stored_bytes\""
 	OutputDroppedBytes int64               "json:\"output_dropped_bytes\""
+	LastOutputAt       time.Time           "json:\"last_output_at,omitempty\""
+	QuietSeconds       int64               "json:\"quiet_seconds\""
 
 	cmd        *exec.Cmd
 	stdoutPath string
@@ -86,6 +88,8 @@ type Snapshot struct {
 	OutputLimitBytes   int64               "json:\"output_limit_bytes\""
 	OutputStoredBytes  int64               "json:\"output_stored_bytes\""
 	OutputDroppedBytes int64               "json:\"output_dropped_bytes\""
+	LastOutputAt       time.Time           "json:\"last_output_at,omitempty\""
+	QuietSeconds       int64               "json:\"quiet_seconds\""
 }
 
 type Output struct {
@@ -587,6 +591,7 @@ func (m *Manager) loadExisting() error {
 			Error: s.Error, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,
 			TimeoutSeconds: s.TimeoutSeconds, OutputLimitBytes: s.OutputLimitBytes,
 			OutputStoredBytes: s.OutputStoredBytes, OutputDroppedBytes: s.OutputDroppedBytes,
+			LastOutputAt: s.LastOutputAt, QuietSeconds: s.QuietSeconds,
 			stdoutPath: filepath.Join(m.root, s.ID, "stdout.log"),
 			stderrPath: filepath.Join(m.root, s.ID, "stderr.log"),
 		}
@@ -625,8 +630,22 @@ func (m *Manager) log(e audit.Event) {
 func snapshot(j *Job) Snapshot {
 	stored := j.OutputStoredBytes
 	dropped := j.OutputDroppedBytes
+	lastOutputAt := j.LastOutputAt
 	if j.quota != nil {
 		stored, dropped = j.quota.stats()
+		lastOutputAt = j.quota.lastActivity()
+	}
+	quietFrom := j.StartedAt
+	if !lastOutputAt.IsZero() {
+		quietFrom = lastOutputAt
+	}
+	quietUntil := time.Now().UTC()
+	if !j.FinishedAt.IsZero() {
+		quietUntil = j.FinishedAt
+	}
+	quietSeconds := int64(0)
+	if !quietFrom.IsZero() && quietUntil.After(quietFrom) {
+		quietSeconds = int64(quietUntil.Sub(quietFrom) / time.Second)
 	}
 	return Snapshot{
 		ID: j.ID, Command: j.Command, CommandClass: j.CommandClass,
@@ -635,6 +654,7 @@ func snapshot(j *Job) Snapshot {
 		Error: j.Error, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt,
 		TimeoutSeconds: j.TimeoutSeconds, OutputLimitBytes: j.OutputLimitBytes,
 		OutputStoredBytes: stored, OutputDroppedBytes: dropped,
+		LastOutputAt: lastOutputAt, QuietSeconds: quietSeconds,
 	}
 }
 
@@ -662,16 +682,23 @@ func (m *Manager) StateDir() string {
 }
 
 type outputQuota struct {
-	mu      sync.Mutex
-	limit   int64
-	stored  int64
-	dropped int64
+	mu           sync.Mutex
+	limit        int64
+	stored       int64
+	dropped      int64
+	lastOutputAt time.Time
 }
 
 func (q *outputQuota) stats() (int64, int64) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	return q.stored, q.dropped
+}
+
+func (q *outputQuota) lastActivity() time.Time {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.lastOutputAt
 }
 
 type quotaWriter struct {
@@ -682,6 +709,7 @@ type quotaWriter struct {
 func (w *quotaWriter) Write(p []byte) (int, error) {
 	w.quota.mu.Lock()
 	defer w.quota.mu.Unlock()
+	w.quota.lastOutputAt = time.Now().UTC()
 
 	remaining := w.quota.limit - w.quota.stored
 	keep := len(p)

@@ -14,6 +14,7 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 - [x] Add tests for output caps, cancellation, policy and races.
 - [x] Add JSONL audit log with rotation and redaction.
 - [x] Persist job metadata across daemon restart.
+- [x] Expose per-job last-output timestamp and quiet duration for bounded no-progress detection.
 - [x] Add TTL/reaper for finished jobs and old artifacts.
 - [x] Graceful agent shutdown terminates active process groups and rejects new starts.
 

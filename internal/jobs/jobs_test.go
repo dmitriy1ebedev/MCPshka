@@ -371,6 +371,29 @@ func TestDefaultPolicyClassIsReturnedAndDestructiveRejectedBeforeStart(t *testin
 	}
 }
 
+func TestSnapshotReportsQuietTimeAndOutputActivity(t *testing.T) {
+	started := time.Now().UTC().Add(-3 * time.Second)
+	j := &Job{ID: "quiet", State: Running, StartedAt: started, quota: &outputQuota{limit: 1024}}
+
+	quiet := snapshot(j)
+	if quiet.QuietSeconds < 2 || !quiet.LastOutputAt.IsZero() {
+		t.Fatalf("quiet job observability mismatch: %+v", quiet)
+	}
+
+	var dst bytes.Buffer
+	w := &quotaWriter{dst: &dst, quota: j.quota}
+	if _, err := w.Write([]byte("progress")); err != nil {
+		t.Fatal(err)
+	}
+	active := snapshot(j)
+	if active.LastOutputAt.IsZero() {
+		t.Fatalf("last_output_at was not recorded: %+v", active)
+	}
+	if active.QuietSeconds > 1 {
+		t.Fatalf("recent output should reset quiet time: %+v", active)
+	}
+}
+
 func TestCloseTerminatesRunningJobsAndRejectsNewStarts(t *testing.T) {
 	m, work := testManager(t)
 	sleep, err := exec.LookPath("sleep")
