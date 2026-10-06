@@ -12,9 +12,9 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 - [x] Cancel complete process groups.
 - [x] Add compact device status.
 - [x] Add tests for output caps, cancellation, policy and races.
-- [ ] Add JSONL audit log with rotation and redaction.
-- [ ] Persist job metadata across daemon restart.
-- [ ] Add TTL/reaper for finished jobs and old artifacts.
+- [x] Add JSONL audit log with rotation and redaction.
+- [x] Persist job metadata across daemon restart.
+- [x] Add TTL/reaper for finished jobs and old artifacts.
 
 ## Filesystem
 

@@ -3,15 +3,18 @@ package mcpserver
 import (
 	"context"
 	"os"
+	"path/filepath"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"remoutka/internal/audit"
 	"remoutka/internal/jobs"
 	"remoutka/internal/policy"
 	"remoutka/internal/systeminfo"
 )
 
-const Version = "0.1.a.1"
+const Version = "0.1.a.2"
 
 type EmptyInput struct{}
 
@@ -91,9 +94,19 @@ func RunStdio(ctx context.Context) error {
 	if stateDir == "" {
 		stateDir = "/var/lib/remoutka/jobs"
 	}
-	manager, err := jobs.New(stateDir, policy.Default())
+	auditPath := os.Getenv("REMOUTKA_AUDIT_PATH")
+	if auditPath == "" {
+		auditPath = filepath.Join(filepath.Dir(stateDir), "audit.jsonl")
+	}
+	logger, err := audit.New(auditPath, 2*1024*1024)
 	if err != nil {
 		return err
 	}
+	manager, err := jobs.NewWithAudit(stateDir, policy.Default(), logger)
+	if err != nil {
+		return err
+	}
+	stopReaper := manager.StartReaper(10*time.Minute, 24*time.Hour)
+	defer stopReaper()
 	return New(manager).Run(ctx, &mcp.StdioTransport{})
 }

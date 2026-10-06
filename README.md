@@ -20,7 +20,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.1
+## Current alpha: 0.1.a.2
 
 Implemented:
 
@@ -35,6 +35,10 @@ Implemented:
 - default working-directory roots
 - denylist for machine power/filesystem formatting commands
 - minimal child environment
+- persistent job metadata with atomic writes
+- restart recovery for interrupted jobs
+- JSONL audit trail with argument redaction and size rotation
+- automatic TTL/reaper for old finished jobs
 - stdio MCP transport through the official MCP Go SDK
 - native status and version CLI commands
 
@@ -50,6 +54,7 @@ Not installed as a service yet. This alpha is intentionally a development build.
 
     cmd/remoutka          CLI entry point
     internal/jobs         asynchronous process lifecycle and bounded output
+    internal/audit        rotated JSONL audit trail and redaction
     internal/policy       execution/workdir policy
     internal/systeminfo   compact host snapshot
     internal/mcpserver    MCP adapter

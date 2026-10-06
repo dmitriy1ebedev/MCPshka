@@ -1,7 +1,11 @@
 package jobs
 
 import (
+	"encoding/json"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -131,5 +135,113 @@ func TestDeniedCommand(t *testing.T) {
 	}
 	if _, err := m.Start(sleep, []string{"1"}, work); err == nil {
 		t.Fatal("expected denied command error")
+	}
+}
+
+func TestJobMetadataSurvivesManagerRestart(t *testing.T) {
+	work := t.TempDir()
+	state := t.TempDir()
+	p := &policy.Policy{AllowedWorkdirs: []string{work}, DeniedCommands: map[string]struct{}{}}
+	m1, err := New(state, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	printf, err := exec.LookPath("printf")
+	if err != nil {
+		t.Skip("printf not found")
+	}
+	j, err := m1.Start(printf, []string{"persisted"}, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := waitForTerminal(t, m1, j.ID)
+
+	m2, err := New(state, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := m2.Get(j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != want.State || got.Command != want.Command || got.Workdir != want.Workdir {
+		t.Fatalf("restored snapshot mismatch: got=%+v want=%+v", got, want)
+	}
+	out, err := m2.Read(j.ID, "stdout", 0, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Text != "persisted" {
+		t.Fatalf("restored output = %q", out.Text)
+	}
+}
+
+func TestLoadMarksInterruptedJobFailed(t *testing.T) {
+	state := t.TempDir()
+	work := t.TempDir()
+	id := "interrupted"
+	jobDir := filepath.Join(state, id)
+	if err := os.MkdirAll(jobDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now().Add(-time.Minute).UTC()
+	s := Snapshot{
+		ID: id, Command: "sleep", Args: []string{"100"}, Workdir: work,
+		State: Running, PID: 999999, StartedAt: started,
+	}
+	b, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(jobDir, metadataName), b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(jobDir, "stdout.log"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(jobDir, "stderr.log"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	p := &policy.Policy{AllowedWorkdirs: []string{work}, DeniedCommands: map[string]struct{}{}}
+	m, err := New(state, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.Get(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != Failed || got.FinishedAt.IsZero() {
+		t.Fatalf("interrupted job not recovered as failed: %+v", got)
+	}
+	if !strings.Contains(got.Error, "restarted") {
+		t.Fatalf("unexpected recovery error: %q", got.Error)
+	}
+}
+
+func TestReapRemovesExpiredTerminalJobs(t *testing.T) {
+	m, work := testManager(t)
+	printf, err := exec.LookPath("printf")
+	if err != nil {
+		t.Skip("printf not found")
+	}
+	j, err := m.Start(printf, []string{"old"}, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := waitForTerminal(t, m, j.ID)
+	removed, err := m.Reap(0, s.FinishedAt.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 1 {
+		t.Fatalf("removed=%d want=1", removed)
+	}
+	if _, err := m.Get(j.ID); err == nil {
+		t.Fatal("reaped job still present")
+	}
+	if _, err := os.Stat(filepath.Join(m.root, j.ID)); !os.IsNotExist(err) {
+		t.Fatalf("job directory still exists: %v", err)
 	}
 }
