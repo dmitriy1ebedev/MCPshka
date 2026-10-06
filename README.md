@@ -14,13 +14,14 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Direct argv execution is the default; no implicit shell parsing.
 - Explicit filesystem roots and execution policy.
 - Process-group cancellation to avoid orphan children.
+- Live process-group CPU/RSS/I/O/member observations for bounded anti-hang decisions.
 - Local audit trail with secret redaction.
 - Low idle CPU/RAM usage.
 - Native installation first; Docker remains an optional isolation mode.
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.21
+## Current alpha: 0.1.a.22
 
 Implemented:
 
@@ -47,6 +48,7 @@ Implemented:
 - minimal child environment
 - persistent job metadata with atomic writes
 - restart recovery for interrupted jobs
+- job_status exposes live process-group state, member count, CPU ticks, RSS and I/O bytes while a job is running
 - JSONL audit trail with argument redaction and size rotation
 - automatic TTL/reaper for old finished jobs
 - bounded filesystem list/read/find tools
@@ -110,7 +112,7 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.21 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.22 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
 Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. The project still needs approvals for destructive work, a dedicated service identity/sandbox boundary, OAuth-capable authentication and a hardened outbound relay before remote deployment.
 

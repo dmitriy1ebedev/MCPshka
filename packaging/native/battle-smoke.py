@@ -326,6 +326,16 @@ def main():
             "output_limit_bytes": 4096,
         },
     )
+    sleeper_status = client.call("job_status", {"job_id": sleeper["id"]})
+    proc = sleeper_status.get("process") or {}
+    if not proc.get("alive") or int(proc.get("process_count", 0)) < 1:
+        raise AssertionError("running process group not observed: %r" % proc)
+    if not proc.get("leader_state") or int(proc.get("rss_bytes", 0)) <= 0:
+        raise AssertionError("process observation missing state/RSS: %r" % proc)
+    pass_line(
+        "process-observe",
+        "count=%s state=%s" % (proc.get("process_count"), proc.get("leader_state")),
+    )
     client.call("job_cancel", {"job_id": sleeper["id"]})
     cancelled = wait_job(client, sleeper["id"], timeout=5)
     if cancelled.get("state") != "cancelled":

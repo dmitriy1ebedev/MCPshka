@@ -90,6 +90,7 @@ type Snapshot struct {
 	OutputDroppedBytes int64               "json:\"output_dropped_bytes\""
 	LastOutputAt       time.Time           "json:\"last_output_at,omitempty\""
 	QuietSeconds       int64               "json:\"quiet_seconds\""
+	Process            *ProcessObservation "json:\"process,omitempty\""
 }
 
 type Output struct {
@@ -378,12 +379,21 @@ func (m *Manager) wait(j *Job, stdout, stderr *os.File) {
 
 func (m *Manager) Get(id string) (Snapshot, error) {
 	m.mu.RLock()
-	defer m.mu.RUnlock()
 	j, ok := m.jobs[id]
 	if !ok {
+		m.mu.RUnlock()
 		return Snapshot{}, errors.New("job not found")
 	}
-	return snapshot(j), nil
+	s := snapshot(j)
+	pid := j.PID
+	state := j.State
+	m.mu.RUnlock()
+
+	if pid > 0 && (state == Running || state == Cancelling) {
+		obs := observeProcessGroup(pid)
+		s.Process = &obs
+	}
+	return s, nil
 }
 
 func (m *Manager) Read(id, stream string, cursor int64, limit int) (Output, error) {

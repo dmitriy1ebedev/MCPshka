@@ -28,7 +28,7 @@ import (
 	"mcpshka/internal/systeminfo"
 )
 
-const Version = "0.1.a.21"
+const Version = "0.1.a.22"
 
 type EmptyInput struct{}
 
