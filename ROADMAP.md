@@ -36,7 +36,8 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 - [ ] minimal environment allowlist plus explicit per-command additions.
 - [x] concurrent-job, output-disk and wall-clock limits.
 - [ ] CPU/memory/cgroup and descendant process-count limits.
-- [ ] optional systemd transient scopes for cgroup containment.
+- [x] service-level cgroup limits and KillMode containment via systemd.
+- [ ] optional per-job systemd transient scopes.
 - [ ] dedicated remoutka OS user and narrow sudo broker.
 
 ## MCP and transports
@@ -74,7 +75,7 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 
 ## Packaging and quality
 
-- [ ] systemd package and uninstall/rollback.
+- [x] systemd package and uninstall/rollback.
 - [ ] static linux/arm64 and linux/amd64 releases.
 - [ ] reproducible build metadata and version hash.
 - [ ] unit, integration, race and chaos tests.

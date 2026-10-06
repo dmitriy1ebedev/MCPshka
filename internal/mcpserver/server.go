@@ -24,7 +24,7 @@ import (
 	"remoutka/internal/systeminfo"
 )
 
-const Version = "0.1.a.5"
+const Version = "0.1.a.6"
 
 type EmptyInput struct{}
 

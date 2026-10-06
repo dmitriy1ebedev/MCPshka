@@ -243,7 +243,7 @@ func runBounded(workdir string, timeout time.Duration, limit int, command string
 
 	cmd := exec.CommandContext(ctx, command, args...)
 	cmd.Dir = workdir
-	cmd.Env = policy.MinimalEnv("/root")
+	cmd.Env = policy.MinimalEnv("/var/lib/remoutka/home")
 	var stdout, stderr limitedBuffer
 	stdout.limit = limit
 	stderr.limit = 8 * 1024

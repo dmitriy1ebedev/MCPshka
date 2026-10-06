@@ -20,7 +20,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.5
+## Current alpha: 0.1.a.6
 
 Implemented:
 
@@ -36,6 +36,7 @@ Implemented:
 - 30 minute default wall-clock timeout per job (6 hour hard cap)
 - maximum 4 concurrent jobs
 - dropped-output accounting without blocking the child process
+- isolated job HOME/cache under Remoutka state instead of /root
 - default working-directory roots
 - denylist for machine power/filesystem formatting commands
 - minimal child environment
@@ -52,6 +53,7 @@ Implemented:
 - bounded structured git_status and git_diff tools
 - project_detect for Git/language/build markers without executing project code
 - native status and version CLI commands
+- hardened systemd service packaging with atomic install, uninstall and rollback
 
 Not installed as a service yet. This alpha is intentionally a development build.
 

@@ -102,6 +102,7 @@ type Manager struct {
 	root             string
 	policy           *policy.Policy
 	audit            *audit.Logger
+	home             string
 	seq              uint64
 	starting         int
 	maxConcurrent    int
@@ -120,11 +121,16 @@ func NewWithAudit(root string, p *policy.Policy, logger *audit.Logger) (*Manager
 	if err := os.MkdirAll(root, 0700); err != nil {
 		return nil, err
 	}
+	home := filepath.Join(root, ".home")
+	if err := os.MkdirAll(home, 0700); err != nil {
+		return nil, err
+	}
 	m := &Manager{
 		jobs:             make(map[string]*Job),
 		root:             root,
 		policy:           p,
 		audit:            logger,
+		home:             home,
 		maxConcurrent:    DefaultMaxConcurrent,
 		defaultOutputCap: DefaultJobOutputLimit,
 		defaultTimeout:   DefaultJobTimeout,
@@ -214,7 +220,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	quota := &outputQuota{limit: outputLimit}
 	cmd := exec.Command(command, args...)
 	cmd.Dir = cwd
-	cmd.Env = policy.MinimalEnv("/root")
+	cmd.Env = policy.MinimalEnv(m.home)
 	cmd.Stdout = &quotaWriter{dst: stdout, quota: quota}
 	cmd.Stderr = &quotaWriter{dst: stderr, quota: quota}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -323,10 +329,10 @@ func (m *Manager) wait(j *Job, stdout, stderr *os.File) {
 		j.ExitCode = &code
 	}
 	s := snapshot(j)
+	_ = m.persist(s)
 	close(j.done)
 	m.mu.Unlock()
 
-	_ = m.persist(s)
 	m.log(audit.Event{
 		Type: "job_finished", JobID: s.ID, Command: s.Command, Args: s.Args,
 		Workdir: s.Workdir, Result: string(s.State),

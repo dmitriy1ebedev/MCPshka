@@ -68,11 +68,17 @@ func (p *Policy) CheckWorkdir(dir string) (string, error) {
 
 func MinimalEnv(home string) []string {
 	if home == "" {
-		home = "/root"
+		home = "/var/lib/remoutka/home"
 	}
+	cache := filepath.Join(home, ".cache")
 	return []string{
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 		"HOME=" + home,
+		"XDG_CACHE_HOME=" + cache,
+		"GOCACHE=" + filepath.Join(cache, "go-build"),
+		"GOMODCACHE=" + filepath.Join(cache, "go-mod"),
+		"GOPATH=" + filepath.Join(home, "go"),
+		"NPM_CONFIG_CACHE=" + filepath.Join(cache, "npm"),
 		"LANG=C.UTF-8",
 		"LC_ALL=C.UTF-8",
 		"TERM=dumb",
