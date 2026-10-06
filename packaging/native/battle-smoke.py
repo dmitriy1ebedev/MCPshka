@@ -172,7 +172,7 @@ def main():
         "device_status", "exec_start", "job_status", "job_output", "job_cancel",
         "fs_read", "fs_patch", "artifact_get", "project_detect", "project_test",
         "project_build", "project_lease_acquire", "project_lease_status",
-        "project_lease_release", "git_status",
+        "project_lease_release", "idempotency_status", "git_status",
     }
     missing = sorted(required - names)
     if missing:
@@ -184,27 +184,57 @@ def main():
         raise AssertionError("device_status missing hostname")
     pass_line("device-status", status.get("hostname", "?"))
 
+    idem_key = "battle-%d-%d" % (os.getpid(), int(time.time()))
+    idem_args = {
+        "command": "printf",
+        "args": ["idempotency-smoke\\n"],
+        "workdir": "/tmp",
+        "timeout_seconds": 30,
+        "output_limit_bytes": 4096,
+        "idempotency_key": idem_key,
+    }
+    idem_first = client.call("exec_start", idem_args)
+    idem_second = client.call("exec_start", idem_args)
+    if idem_first.get("id") != idem_second.get("id"):
+        raise AssertionError("idempotent retry launched duplicate jobs")
+    idem_done = wait_job(client, idem_first["id"], timeout=5)
+    if idem_done.get("state") != "done":
+        raise AssertionError("idempotent job failed: %r" % idem_done)
+    idem_status = client.call("idempotency_status", {"key": idem_key})
+    if idem_status.get("state") != "completed" or idem_status.get("operation") != "exec_start":
+        raise AssertionError("idempotency status mismatch: %r" % idem_status)
+    client.call_expect_error(
+        "exec_start",
+        {
+            "command": "printf",
+            "args": ["different\\n"],
+            "workdir": "/tmp",
+            "idempotency_key": idem_key,
+        },
+    )
+    pass_line("idempotency", "retry reused original job")
+
     lease = client.call(
         "project_lease_acquire",
-        {"path": "/root/repos/mcpshka", "owner": "battle-smoke"},
+        {"path": "/root/repos", "owner": "battle-smoke"},
     )
     lease_token = lease.get("token")
     if not lease_token or lease.get("status", {}).get("owner") != "battle-smoke":
         raise AssertionError("lease acquire result invalid: %r" % lease)
-    held = client.call("project_lease_status", {"path": "/root/repos/mcpshka"})
+    held = client.call("project_lease_status", {"path": "/root/repos"})
     if not held.get("held") or held.get("owner") != "battle-smoke":
         raise AssertionError("lease status mismatch: %r" % held)
     client.call_expect_error(
         "project_lease_acquire",
-        {"path": "/root/repos/mcpshka", "owner": "battle-smoke-conflict"},
+        {"path": "/root/repos", "owner": "battle-smoke-conflict"},
     )
     client.call_expect_error(
         "project_lease_release",
-        {"path": "/root/repos/mcpshka", "token": "wrong-token"},
+        {"path": "/root/repos", "token": "wrong-token"},
     )
     released = client.call(
         "project_lease_release",
-        {"path": "/root/repos/mcpshka", "token": lease_token},
+        {"path": "/root/repos", "token": lease_token},
     )
     if not released.get("released"):
         raise AssertionError("lease release failed: %r" % released)

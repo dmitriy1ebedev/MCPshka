@@ -20,6 +20,7 @@ import (
 	"mcpshka/internal/audit"
 	"mcpshka/internal/filesystem"
 	"mcpshka/internal/gitops"
+	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/project"
@@ -27,7 +28,7 @@ import (
 	"mcpshka/internal/systeminfo"
 )
 
-const Version = "0.1.a.19"
+const Version = "0.1.a.20"
 
 type EmptyInput struct{}
 
@@ -42,6 +43,7 @@ type ExecStartInput struct {
 	Workdir          string   "json:\"workdir,omitempty\" jsonschema:\"Working directory inside an allowed root.\""
 	TimeoutSeconds   int64    "json:\"timeout_seconds,omitempty\" jsonschema:\"Wall-clock timeout in seconds; defaults to 1800 and is capped at 21600.\""
 	OutputLimitBytes int64    "json:\"output_limit_bytes,omitempty\" jsonschema:\"Combined stdout+stderr bytes stored on disk; defaults to 33554432 and is capped at 67108864.\""
+	IdempotencyKey   string   "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key. Reusing it with the same request returns the original job; a different request is rejected.\""
 }
 
 type JobIDInput struct {
@@ -81,6 +83,7 @@ type FSPatchInput struct {
 	NewText              string "json:\"new_text\" jsonschema:\"Replacement text.\""
 	ExpectedSHA256       string "json:\"expected_sha256\" jsonschema:\"SHA-256 returned by fs_read; required to prevent stale writes.\""
 	ExpectedReplacements int    "json:\"expected_replacements,omitempty\" jsonschema:\"Exact match count required; defaults to 1.\""
+	IdempotencyKey       string "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key for this exact patch request.\""
 }
 
 type GitStatusInput struct {
@@ -100,8 +103,9 @@ type ProjectDetectInput struct {
 }
 
 type ProjectLeaseAcquireInput struct {
-	Path  string "json:\"path\" jsonschema:\"Project path whose canonical repository root should be leased.\""
-	Owner string "json:\"owner\" jsonschema:\"Stable task or chat identity requesting the single-writer lease.\""
+	Path           string "json:\"path\" jsonschema:\"Project path whose canonical repository root should be leased.\""
+	Owner          string "json:\"owner\" jsonschema:\"Stable task or chat identity requesting the single-writer lease.\""
+	IdempotencyKey string "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key for this exact lease acquisition.\""
 }
 
 type ProjectLeaseStatusInput struct {
@@ -109,14 +113,20 @@ type ProjectLeaseStatusInput struct {
 }
 
 type ProjectLeaseReleaseInput struct {
-	Path  string "json:\"path\" jsonschema:\"Project path whose canonical repository lease should be released.\""
-	Token string "json:\"token\" jsonschema:\"Secret lease token returned by project_lease_acquire.\""
+	Path           string "json:\"path\" jsonschema:\"Project path whose canonical repository lease should be released.\""
+	Token          string "json:\"token\" jsonschema:\"Secret lease token returned by project_lease_acquire.\""
+	IdempotencyKey string "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key for this exact lease release.\""
+}
+
+type IdempotencyStatusInput struct {
+	Key string "json:\"key\" jsonschema:\"Idempotency key whose durable state should be inspected.\""
 }
 
 type ProjectTestInput struct {
 	Path             string "json:\"path\" jsonschema:\"Project path inside an allowed filesystem root.\""
 	TimeoutSeconds   int64  "json:\"timeout_seconds,omitempty\" jsonschema:\"Wall-clock timeout in seconds; defaults to 1800 and is capped at 21600.\""
 	OutputLimitBytes int64  "json:\"output_limit_bytes,omitempty\" jsonschema:\"Combined stdout+stderr bytes stored on disk; defaults to 33554432 and is capped at 67108864.\""
+	IdempotencyKey   string "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key. Reusing it returns the original test job.\""
 }
 
 type ProjectTestResult struct {
@@ -128,6 +138,7 @@ type ProjectBuildInput struct {
 	Path             string "json:\"path\" jsonschema:\"Project path inside an allowed filesystem root.\""
 	TimeoutSeconds   int64  "json:\"timeout_seconds,omitempty\" jsonschema:\"Wall-clock timeout in seconds; defaults to 1800 and is capped at 21600.\""
 	OutputLimitBytes int64  "json:\"output_limit_bytes,omitempty\" jsonschema:\"Combined stdout+stderr bytes stored on disk; defaults to 33554432 and is capped at 67108864.\""
+	IdempotencyKey   string "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key. Reusing it returns the original build job.\""
 }
 
 type ProjectBuildResult struct {
@@ -148,6 +159,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	git := gitops.New(manager.Policy())
 	projects := project.New(manager.Policy())
 	leases := projectlease.New(filepath.Join(filepath.Dir(manager.StateDir()), "leases"), manager.Policy())
+	idempotencyStore := idempotency.New(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"))
 	closed := false
 	destructive := true
 	nonDestructive := false
@@ -174,20 +186,38 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
+		Name:        "idempotency_status",
+		Description: "Inspect durable PENDING, COMPLETED or FAILED state for a retry key. PENDING after an interrupted request is UNKNOWN outcome and must be reconciled rather than blindly replayed.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in IdempotencyStatusInput) (*mcp.CallToolResult, idempotency.Status, error) {
+		out, err := idempotencyStore.Lookup(in.Key)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "exec_start",
-		Description: "Start one executable without shell interpretation after command-class policy checks. Output is stored on-device; use job_output with a cursor to read bounded chunks.",
+		Description: "Start one executable without shell interpretation after command-class policy checks. Optional idempotency_key makes transport retries return the original job instead of launching a duplicate.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ExecStartInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
-		opts := jobs.StartOptions{OutputLimitBytes: in.OutputLimitBytes}
-		if in.TimeoutSeconds > 0 {
-			maxSeconds := int64(jobs.MaxJobTimeout / time.Second)
-			if in.TimeoutSeconds > maxSeconds {
-				opts.Timeout = jobs.MaxJobTimeout
-			} else {
-				opts.Timeout = time.Duration(in.TimeoutSeconds) * time.Second
+		payload := struct {
+			Command          string
+			Args             []string
+			Workdir          string
+			TimeoutSeconds   int64
+			OutputLimitBytes int64
+		}{in.Command, in.Args, in.Workdir, in.TimeoutSeconds, in.OutputLimitBytes}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "exec_start", payload, func() (jobs.Snapshot, error) {
+			opts := jobs.StartOptions{OutputLimitBytes: in.OutputLimitBytes}
+			if in.TimeoutSeconds > 0 {
+				maxSeconds := int64(jobs.MaxJobTimeout / time.Second)
+				if in.TimeoutSeconds > maxSeconds {
+					opts.Timeout = jobs.MaxJobTimeout
+				} else {
+					opts.Timeout = time.Duration(in.TimeoutSeconds) * time.Second
+				}
 			}
-		}
-		out, err := manager.StartWithOptions(in.Command, in.Args, in.Workdir, opts)
+			return manager.StartWithOptions(in.Command, in.Args, in.Workdir, opts)
+		})
 		return nil, out, err
 	})
 
@@ -250,7 +280,16 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Atomically replace exact UTF-8 text in an allowed file. Requires the SHA-256 observed by fs_read and an exact replacement count to reject stale or ambiguous writes.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in FSPatchInput) (*mcp.CallToolResult, filesystem.PatchResult, error) {
-		out, err := files.Patch(in.Path, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements)
+		payload := struct {
+			Path                 string
+			OldText              string
+			NewText              string
+			ExpectedSHA256       string
+			ExpectedReplacements int
+		}{in.Path, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "fs_patch", payload, func() (filesystem.PatchResult, error) {
+			return files.Patch(in.Path, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements)
+		})
 		return nil, out, err
 	})
 
@@ -286,7 +325,13 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Atomically acquire the single-writer lease for a project's canonical Git root. Returns a secret token required for release.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectLeaseAcquireInput) (*mcp.CallToolResult, projectlease.AcquireResult, error) {
-		out, err := leases.Acquire(in.Path, in.Owner)
+		payload := struct {
+			Path  string
+			Owner string
+		}{in.Path, in.Owner}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_lease_acquire", payload, func() (projectlease.AcquireResult, error) {
+			return leases.Acquire(in.Path, in.Owner)
+		})
 		if logger := manager.AuditLogger(); logger != nil {
 			result := "acquired"
 			if err != nil {
@@ -311,7 +356,13 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Release a project's single-writer lease only when the caller presents the current secret lease token.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectLeaseReleaseInput) (*mcp.CallToolResult, projectlease.ReleaseResult, error) {
-		out, err := leases.Release(in.Path, in.Token)
+		payload := struct {
+			Path  string
+			Token string
+		}{in.Path, in.Token}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_lease_release", payload, func() (projectlease.ReleaseResult, error) {
+			return leases.Release(in.Path, in.Token)
+		})
 		if logger := manager.AuditLogger(); logger != nil {
 			result := "released"
 			if err != nil {
@@ -327,13 +378,21 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Choose a bounded test strategy from project markers and start it as a normal MCPshka job without shell interpretation.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectTestInput) (*mcp.CallToolResult, ProjectTestResult, error) {
-		plan, err := projects.PlanTest(in.Path)
-		if err != nil {
-			return nil, ProjectTestResult{}, err
-		}
-		opts := projectJobOptions(in.TimeoutSeconds, in.OutputLimitBytes)
-		job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
-		return nil, ProjectTestResult{Plan: plan, Job: job}, err
+		payload := struct {
+			Path             string
+			TimeoutSeconds   int64
+			OutputLimitBytes int64
+		}{in.Path, in.TimeoutSeconds, in.OutputLimitBytes}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_test", payload, func() (ProjectTestResult, error) {
+			plan, err := projects.PlanTest(in.Path)
+			if err != nil {
+				return ProjectTestResult{}, err
+			}
+			opts := projectJobOptions(in.TimeoutSeconds, in.OutputLimitBytes)
+			job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
+			return ProjectTestResult{Plan: plan, Job: job}, err
+		})
+		return nil, out, err
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -341,13 +400,21 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Choose a safe marker-based build strategy and start it as a bounded MCPshka job without shell interpretation.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectBuildInput) (*mcp.CallToolResult, ProjectBuildResult, error) {
-		plan, err := projects.PlanBuild(in.Path)
-		if err != nil {
-			return nil, ProjectBuildResult{}, err
-		}
-		opts := projectJobOptions(in.TimeoutSeconds, in.OutputLimitBytes)
-		job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
-		return nil, ProjectBuildResult{Plan: plan, Job: job}, err
+		payload := struct {
+			Path             string
+			TimeoutSeconds   int64
+			OutputLimitBytes int64
+		}{in.Path, in.TimeoutSeconds, in.OutputLimitBytes}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_build", payload, func() (ProjectBuildResult, error) {
+			plan, err := projects.PlanBuild(in.Path)
+			if err != nil {
+				return ProjectBuildResult{}, err
+			}
+			opts := projectJobOptions(in.TimeoutSeconds, in.OutputLimitBytes)
+			job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
+			return ProjectBuildResult{Plan: plan, Job: job}, err
+		})
+		return nil, out, err
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -360,6 +427,53 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	})
 
 	return s
+}
+
+func runIdempotent[T any](store *idempotency.Store, key, operation string, payload any, fn func() (T, error)) (T, error) {
+	var zero T
+	if strings.TrimSpace(key) == "" {
+		return fn()
+	}
+	fingerprint, err := idempotency.Fingerprint(operation, payload)
+	if err != nil {
+		return zero, err
+	}
+	begin, err := store.Begin(key, operation, fingerprint)
+	if err != nil {
+		return zero, err
+	}
+	if !begin.Fresh {
+		var replay T
+		state, readErr := store.ReadResult(key, operation, fingerprint, &replay)
+		if readErr != nil {
+			return zero, readErr
+		}
+		switch state {
+		case idempotency.Completed:
+			return replay, nil
+		case idempotency.Failed:
+			if begin.Entry.Error == "" {
+				return zero, errors.New("previous idempotent attempt failed")
+			}
+			return zero, errors.New("previous idempotent attempt failed: " + begin.Entry.Error)
+		case idempotency.Pending:
+			return zero, errors.New("idempotent operation is PENDING; previous outcome is unknown, reconcile state before retrying with a new key")
+		default:
+			return zero, fmt.Errorf("invalid idempotency state %q", state)
+		}
+	}
+
+	out, err := fn()
+	if err != nil {
+		if persistErr := store.Fail(key, operation, fingerprint, err); persistErr != nil {
+			return zero, fmt.Errorf("%w; additionally failed to persist idempotency failure: %v", err, persistErr)
+		}
+		return zero, err
+	}
+	if err := store.Complete(key, operation, fingerprint, out); err != nil {
+		return zero, fmt.Errorf("operation completed but idempotency completion could not be persisted; outcome is unknown: %w", err)
+	}
+	return out, nil
 }
 
 func projectJobOptions(timeoutSeconds, outputLimitBytes int64) jobs.StartOptions {

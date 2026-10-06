@@ -20,7 +20,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.19
+## Current alpha: 0.1.a.20
 
 Implemented:
 
@@ -65,6 +65,9 @@ Implemented:
 - project_build launches through the same bounded job manager without shell-string interpretation
 - project_lease_acquire/status/release enforce an atomic single-writer lease per canonical Git worktree root
 - lease release requires the secret token returned only to the successful acquirer; status never exposes it
+- durable idempotency keys protect exec_start, fs_patch, project_test/build and project lease mutations from duplicate transport retries
+- idempotency_status exposes PENDING / COMPLETED / FAILED state; PENDING is treated as unknown outcome rather than permission to replay
+- idempotency records store request fingerprints and terminal results on the controlled host so retries survive MCP reconnects and daemon restarts
 - artifact_get short-lived tickets for large files without placing bytes in model context
 - authenticated streaming artifact downloads with HTTP Range and stale-file rejection
 - native status and version CLI commands
@@ -91,6 +94,7 @@ MCPshka is deployed on the H96 Max X3 and validated end to end from ChatGPT thro
     internal/audit        rotated JSONL audit trail and redaction
     internal/filesystem   bounded list/read/search and atomic guarded patching
     internal/gitops       bounded Git status/diff operations
+    internal/idempotency  durable retry-key state and replay protection
     internal/project      project detection without executing project code
     internal/projectlease atomic single-writer project/worktree leases
     internal/policy       execution/workdir and filesystem path policy
@@ -106,7 +110,7 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.19 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.20 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
 Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. The project still needs approvals for destructive work, a dedicated service identity/sandbox boundary, OAuth-capable authentication and a hardened outbound relay before remote deployment.
 
