@@ -20,7 +20,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.15
+## Current alpha: 0.1.a.16
 
 Implemented:
 
@@ -103,7 +103,7 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.15 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.16 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
 Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. The project still needs approvals for destructive work, a dedicated service identity/sandbox boundary, OAuth-capable authentication and a hardened outbound relay before remote deployment.
 

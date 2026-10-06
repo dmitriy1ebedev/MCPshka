@@ -28,7 +28,7 @@ import (
 	"remoutka/internal/systeminfo"
 )
 
-const Version = "0.1.a.15"
+const Version = "0.1.a.16"
 
 type EmptyInput struct{}
 
@@ -483,6 +483,8 @@ func discoveryCompatHandler(next http.Handler) http.Handler {
 					},
 				},
 				"instructions": "Use initialize for MCP 2025-11-25, then list and call tools through the authenticated Streamable HTTP session.",
+				"ttlMs":        0,
+				"cacheScope":   "private",
 			},
 		})
 	})
