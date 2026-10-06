@@ -1,11 +1,13 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"net"
 	"net/http"
@@ -26,7 +28,7 @@ import (
 	"remoutka/internal/systeminfo"
 )
 
-const Version = "0.1.a.14"
+const Version = "0.1.a.15"
 
 type EmptyInput struct{}
 
@@ -409,9 +411,81 @@ func httpHandlerWithArtifacts(manager *jobs.Manager, files *filesystem.Service, 
 			"version": Version,
 		})
 	})
-	mux.Handle("/mcp", bearerAuth(token, mcpHandler))
+	mux.Handle("/mcp", bearerAuth(token, discoveryCompatHandler(mcpHandler)))
 	mux.Handle("/artifacts/", bearerAuth(token, artifactDownloadHandler(artifactManager)))
 	return mux
+}
+
+func discoveryCompatHandler(next http.Handler) http.Handler {
+	const maxDiscoveryBody = 64 * 1024
+	type envelope struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id"`
+		Method  string          `json:"method"`
+	}
+
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.Body == nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		body, err := io.ReadAll(io.LimitReader(r.Body, maxDiscoveryBody+1))
+		if err != nil {
+			http.Error(w, "invalid request body", http.StatusBadRequest)
+			return
+		}
+		if len(body) > maxDiscoveryBody {
+			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+
+		var req envelope
+		if err := json.Unmarshal(body, &req); err != nil || req.Method != "server/discover" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if req.JSONRPC != "2.0" || len(req.ID) == 0 || string(req.ID) == "null" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0",
+				"id":      nil,
+				"error": map[string]any{
+					"code":    -32600,
+					"message": "invalid server/discover request",
+				},
+			})
+			return
+		}
+
+		var id any
+		if err := json.Unmarshal(req.ID, &id); err != nil {
+			http.Error(w, "invalid request id", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"jsonrpc": "2.0",
+			"id":      id,
+			"result": map[string]any{
+				"resultType":        "complete",
+				"supportedVersions": []string{"2025-11-25"},
+				"capabilities": map[string]any{
+					"tools": map[string]any{},
+				},
+				"_meta": map[string]any{
+					"io.modelcontextprotocol/serverInfo": map[string]string{
+						"name":    "Remoutka",
+						"version": Version,
+					},
+				},
+				"instructions": "Use initialize for MCP 2025-11-25, then list and call tools through the authenticated Streamable HTTP session.",
+			},
+		})
+	})
 }
 
 func artifactDownloadHandler(manager *artifacts.Manager) http.Handler {
