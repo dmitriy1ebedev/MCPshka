@@ -25,7 +25,7 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 - [x] fs_patch with exact-match preconditions and atomic rename.
 - [x] symlink-safe path containment.
 - [x] content hashes / optimistic concurrency for edits.
-- [ ] artifact_get for large files without putting bytes into model context.
+- [x] artifact_get with short-lived authenticated streaming tickets and HTTP Range support.
 
 ## Execution policy
 

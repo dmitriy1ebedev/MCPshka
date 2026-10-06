@@ -20,7 +20,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.6
+## Current alpha: 0.1.a.7
 
 Implemented:
 
@@ -52,6 +52,8 @@ Implemented:
 - health/version endpoint for the HTTP transport
 - bounded structured git_status and git_diff tools
 - project_detect for Git/language/build markers without executing project code
+- artifact_get short-lived tickets for large files without placing bytes in model context
+- authenticated streaming artifact downloads with HTTP Range and stale-file rejection
 - native status and version CLI commands
 - hardened systemd service packaging with atomic install, uninstall and rollback
 
@@ -68,6 +70,7 @@ Not installed as a service yet. This alpha is intentionally a development build.
 
     cmd/remoutka          CLI entry point
     internal/jobs         asynchronous process lifecycle and bounded output
+    internal/artifacts    short-lived streaming download tickets
     internal/audit        rotated JSONL audit trail and redaction
     internal/filesystem   bounded list/read/search and atomic guarded patching
     internal/gitops       bounded Git status/diff operations
@@ -85,7 +88,7 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.3 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.7 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
 The project still needs a dedicated service identity, stronger command classification, OAuth-capable authentication and a hardened outbound relay before remote deployment.
 

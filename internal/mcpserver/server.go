@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"net"
 	"net/http"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"remoutka/internal/artifacts"
 	"remoutka/internal/audit"
 	"remoutka/internal/filesystem"
 	"remoutka/internal/gitops"
@@ -24,7 +26,7 @@ import (
 	"remoutka/internal/systeminfo"
 )
 
-const Version = "0.1.a.6"
+const Version = "0.1.a.7"
 
 type EmptyInput struct{}
 
@@ -91,7 +93,15 @@ type ProjectDetectInput struct {
 	Path string "json:\"path\" jsonschema:\"Project path inside an allowed filesystem root.\""
 }
 
+type ArtifactGetInput struct {
+	Path string "json:\"path\" jsonschema:\"Regular file inside an allowed filesystem root. Returns a short-lived download ticket instead of file bytes.\""
+}
+
 func New(manager *jobs.Manager, files *filesystem.Service) *mcp.Server {
+	return newServer(manager, files, artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive))
+}
+
+func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager *artifacts.Manager) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "Remoutka", Version: Version}, nil)
 	git := gitops.New(manager.Policy())
 	projects := project.New(manager.Policy())
@@ -215,6 +225,15 @@ func New(manager *jobs.Manager, files *filesystem.Service) *mcp.Server {
 		return nil, out, err
 	})
 
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "artifact_get",
+		Description: "Create a short-lived download ticket for an allowed regular file. The file bytes are not returned through MCP context. Use download_path on the authenticated HTTP transport.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ArtifactGetInput) (*mcp.CallToolResult, artifacts.Ticket, error) {
+		out, err := artifactManager.Create(in.Path)
+		return nil, out, err
+	})
+
 	return s
 }
 
@@ -285,7 +304,12 @@ func HTTPHandler(manager *jobs.Manager, args ...any) http.Handler {
 		}
 		token, _ = args[1].(string)
 	}
-	server := New(manager, files)
+	artifactManager := artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive)
+	return httpHandlerWithArtifacts(manager, files, token, artifactManager)
+}
+
+func httpHandlerWithArtifacts(manager *jobs.Manager, files *filesystem.Service, token string, artifactManager *artifacts.Manager) http.Handler {
+	server := newServer(manager, files, artifactManager)
 	mcpHandler := mcp.NewStreamableHTTPHandler(
 		func(r *http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{JSONResponse: true},
@@ -305,7 +329,40 @@ func HTTPHandler(manager *jobs.Manager, args ...any) http.Handler {
 		})
 	})
 	mux.Handle("/mcp", bearerAuth(token, mcpHandler))
+	mux.Handle("/artifacts/", bearerAuth(token, artifactDownloadHandler(artifactManager)))
 	return mux
+}
+
+func artifactDownloadHandler(manager *artifacts.Manager) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, "/artifacts/")
+		if id == "" || strings.Contains(id, "/") {
+			http.NotFound(w, r)
+			return
+		}
+		ticket, file, err := manager.Open(id)
+		if err != nil {
+			switch {
+			case errors.Is(err, artifacts.ErrExpired):
+				http.Error(w, "artifact ticket expired", http.StatusGone)
+			case errors.Is(err, artifacts.ErrChanged):
+				http.Error(w, "artifact changed since ticket creation", http.StatusConflict)
+			default:
+				http.NotFound(w, r)
+			}
+			return
+		}
+		defer file.Close()
+
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Content-Type", ticket.ContentType)
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": ticket.Name}))
+		http.ServeContent(w, r, ticket.Name, ticket.ModTime, file)
+	})
 }
 
 func bearerAuth(token string, next http.Handler) http.Handler {
