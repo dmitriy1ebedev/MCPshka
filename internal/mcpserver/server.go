@@ -23,10 +23,11 @@ import (
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/project"
+	"mcpshka/internal/projectlease"
 	"mcpshka/internal/systeminfo"
 )
 
-const Version = "0.1.a.18"
+const Version = "0.1.a.19"
 
 type EmptyInput struct{}
 
@@ -98,6 +99,20 @@ type ProjectDetectInput struct {
 	Path string "json:\"path\" jsonschema:\"Project path inside an allowed filesystem root.\""
 }
 
+type ProjectLeaseAcquireInput struct {
+	Path  string "json:\"path\" jsonschema:\"Project path whose canonical repository root should be leased.\""
+	Owner string "json:\"owner\" jsonschema:\"Stable task or chat identity requesting the single-writer lease.\""
+}
+
+type ProjectLeaseStatusInput struct {
+	Path string "json:\"path\" jsonschema:\"Project path whose canonical repository lease should be inspected.\""
+}
+
+type ProjectLeaseReleaseInput struct {
+	Path  string "json:\"path\" jsonschema:\"Project path whose canonical repository lease should be released.\""
+	Token string "json:\"token\" jsonschema:\"Secret lease token returned by project_lease_acquire.\""
+}
+
 type ProjectTestInput struct {
 	Path             string "json:\"path\" jsonschema:\"Project path inside an allowed filesystem root.\""
 	TimeoutSeconds   int64  "json:\"timeout_seconds,omitempty\" jsonschema:\"Wall-clock timeout in seconds; defaults to 1800 and is capped at 21600.\""
@@ -132,8 +147,10 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	s := mcp.NewServer(&mcp.Implementation{Name: "MCPshka", Version: Version}, nil)
 	git := gitops.New(manager.Policy())
 	projects := project.New(manager.Policy())
+	leases := projectlease.New(filepath.Join(filepath.Dir(manager.StateDir()), "leases"), manager.Policy())
 	closed := false
 	destructive := true
+	nonDestructive := false
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "device_status",
@@ -261,6 +278,47 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectDetectInput) (*mcp.CallToolResult, project.Result, error) {
 		out, err := projects.Detect(in.Path)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "project_lease_acquire",
+		Description: "Atomically acquire the single-writer lease for a project's canonical Git root. Returns a secret token required for release.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectLeaseAcquireInput) (*mcp.CallToolResult, projectlease.AcquireResult, error) {
+		out, err := leases.Acquire(in.Path, in.Owner)
+		if logger := manager.AuditLogger(); logger != nil {
+			result := "acquired"
+			if err != nil {
+				result = err.Error()
+			}
+			_ = logger.Log(audit.Event{Type: "project_lease_acquire", Workdir: in.Path, Result: result, Details: map[string]any{"owner": in.Owner}})
+		}
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "project_lease_status",
+		Description: "Inspect the single-writer lease for a project's canonical Git root without exposing the secret release token.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectLeaseStatusInput) (*mcp.CallToolResult, projectlease.Status, error) {
+		out, err := leases.Status(in.Path)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "project_lease_release",
+		Description: "Release a project's single-writer lease only when the caller presents the current secret lease token.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectLeaseReleaseInput) (*mcp.CallToolResult, projectlease.ReleaseResult, error) {
+		out, err := leases.Release(in.Path, in.Token)
+		if logger := manager.AuditLogger(); logger != nil {
+			result := "released"
+			if err != nil {
+				result = err.Error()
+			}
+			_ = logger.Log(audit.Event{Type: "project_lease_release", Workdir: in.Path, Result: result})
+		}
 		return nil, out, err
 	})
 

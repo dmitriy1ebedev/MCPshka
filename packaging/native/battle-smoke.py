@@ -171,7 +171,8 @@ def main():
     required = {
         "device_status", "exec_start", "job_status", "job_output", "job_cancel",
         "fs_read", "fs_patch", "artifact_get", "project_detect", "project_test",
-        "project_build", "git_status",
+        "project_build", "project_lease_acquire", "project_lease_status",
+        "project_lease_release", "git_status",
     }
     missing = sorted(required - names)
     if missing:
@@ -182,6 +183,32 @@ def main():
     if status.get("hostname") == "":
         raise AssertionError("device_status missing hostname")
     pass_line("device-status", status.get("hostname", "?"))
+
+    lease = client.call(
+        "project_lease_acquire",
+        {"path": "/root/repos/mcpshka", "owner": "battle-smoke"},
+    )
+    lease_token = lease.get("token")
+    if not lease_token or lease.get("status", {}).get("owner") != "battle-smoke":
+        raise AssertionError("lease acquire result invalid: %r" % lease)
+    held = client.call("project_lease_status", {"path": "/root/repos/mcpshka"})
+    if not held.get("held") or held.get("owner") != "battle-smoke":
+        raise AssertionError("lease status mismatch: %r" % held)
+    client.call_expect_error(
+        "project_lease_acquire",
+        {"path": "/root/repos/mcpshka", "owner": "battle-smoke-conflict"},
+    )
+    client.call_expect_error(
+        "project_lease_release",
+        {"path": "/root/repos/mcpshka", "token": "wrong-token"},
+    )
+    released = client.call(
+        "project_lease_release",
+        {"path": "/root/repos/mcpshka", "token": lease_token},
+    )
+    if not released.get("released"):
+        raise AssertionError("lease release failed: %r" % released)
+    pass_line("project-lease", "single writer + token release")
 
     battle_dir = tempfile.mkdtemp(prefix=".mcpshka-battle-", dir="/root/repos")
     path = os.path.join(battle_dir, "sample.txt")

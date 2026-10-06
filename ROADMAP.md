@@ -64,7 +64,7 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 - [x] project_build with marker-based Make/Node/Go/Rust argv planning and bounded job execution.
 - [ ] project_deploy.
 - [ ] project_verify.
-- [ ] project lease to prevent two chats editing the same worktree.
+- [x] project lease to prevent two chats editing the same worktree.
 - [ ] idempotency keys for retried write operations.
 - [ ] reusable project profiles for DIAG and other repositories.
 

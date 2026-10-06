@@ -1,0 +1,117 @@
+package projectlease
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sync"
+	"testing"
+
+	"mcpshka/internal/policy"
+)
+
+func testService(t *testing.T, root string) *Service {
+	t.Helper()
+	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+	return New(filepath.Join(root, ".lease-state"), p)
+}
+
+func TestLeaseAcquireStatusRelease(t *testing.T) {
+	root := t.TempDir()
+	s := testService(t, root)
+
+	got, err := s.Acquire(root, "chat-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Status.Held || got.Status.Owner != "chat-a" || got.Token == "" {
+		t.Fatalf("unexpected acquire result: %+v", got)
+	}
+	status, err := s.Status(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !status.Held || status.Owner != "chat-a" {
+		t.Fatalf("unexpected status: %+v", status)
+	}
+	if _, err := s.Release(root, "wrong-token"); err == nil {
+		t.Fatal("wrong token released lease")
+	}
+	if _, err := s.Release(root, got.Token); err != nil {
+		t.Fatal(err)
+	}
+	status, err = s.Status(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Held {
+		t.Fatalf("lease still held: %+v", status)
+	}
+}
+
+func TestLeaseCanonicalizesGitSubdirectory(t *testing.T) {
+	root := t.TempDir()
+	cmd := exec.Command("git", "init", "-q", root)
+	cmd.Env = policy.MinimalEnv(root)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	sub := filepath.Join(root, "internal", "x")
+	if err := os.MkdirAll(sub, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := testService(t, root)
+	first, err := s.Acquire(sub, "chat-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Status.ProjectRoot != root {
+		t.Fatalf("root=%q want %q", first.Status.ProjectRoot, root)
+	}
+	if _, err := s.Acquire(root, "chat-b"); err == nil {
+		t.Fatal("same repository acquired through a second path")
+	}
+	if _, err := s.Release(root, first.Token); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLeaseIsAtomicAcrossServiceInstances(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, ".lease-state")
+	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+
+	const contenders = 12
+	var wg sync.WaitGroup
+	results := make(chan AcquireResult, contenders)
+	errs := make(chan error, contenders)
+	for i := 0; i < contenders; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			got, err := New(dir, p).Acquire(root, "contender")
+			if err != nil {
+				errs <- err
+				return
+			}
+			results <- got
+		}()
+	}
+	wg.Wait()
+	close(results)
+	close(errs)
+
+	var winners []AcquireResult
+	for got := range results {
+		winners = append(winners, got)
+	}
+	if len(winners) != 1 {
+		t.Fatalf("winners=%d want 1", len(winners))
+	}
+	if len(errs) != contenders-1 {
+		t.Fatalf("errors=%d want %d", len(errs), contenders-1)
+	}
+	if _, err := New(dir, p).Release(root, winners[0].Token); err != nil {
+		t.Fatal(err)
+	}
+}

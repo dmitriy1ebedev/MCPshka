@@ -1,0 +1,226 @@
+package projectlease
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"mcpshka/internal/gitops"
+	"mcpshka/internal/policy"
+)
+
+type Service struct {
+	dir    string
+	policy *policy.Policy
+	git    *gitops.Service
+}
+
+type record struct {
+	ProjectRoot string    `json:"project_root"`
+	Owner       string    `json:"owner"`
+	Token       string    `json:"token"`
+	AcquiredAt  time.Time `json:"acquired_at"`
+}
+
+type Status struct {
+	Held        bool      `json:"held"`
+	ProjectRoot string    `json:"project_root"`
+	Owner       string    `json:"owner,omitempty"`
+	AcquiredAt  time.Time `json:"acquired_at,omitempty"`
+}
+
+type AcquireResult struct {
+	Status Status `json:"status"`
+	Token  string `json:"token"`
+}
+
+type ReleaseResult struct {
+	ProjectRoot string `json:"project_root"`
+	Released    bool   `json:"released"`
+}
+
+func New(dir string, p *policy.Policy) *Service {
+	if p == nil {
+		p = policy.Default()
+	}
+	return &Service{dir: dir, policy: p, git: gitops.New(p)}
+}
+
+func (s *Service) Acquire(path, owner string) (AcquireResult, error) {
+	owner = strings.TrimSpace(owner)
+	if owner == "" {
+		return AcquireResult{}, errors.New("lease owner is required")
+	}
+	root, err := s.projectRoot(path)
+	if err != nil {
+		return AcquireResult{}, err
+	}
+	if err := os.MkdirAll(s.dir, 0700); err != nil {
+		return AcquireResult{}, fmt.Errorf("create lease directory: %w", err)
+	}
+	token, err := randomToken()
+	if err != nil {
+		return AcquireResult{}, err
+	}
+	r := record{
+		ProjectRoot: root,
+		Owner:       owner,
+		Token:       token,
+		AcquiredAt:  time.Now().UTC(),
+	}
+	data, err := json.Marshal(r)
+	if err != nil {
+		return AcquireResult{}, err
+	}
+	data = append(data, '\n')
+
+	tmp, err := os.CreateTemp(s.dir, ".lease-")
+	if err != nil {
+		return AcquireResult{}, err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0600); err != nil {
+		tmp.Close()
+		return AcquireResult{}, err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return AcquireResult{}, err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return AcquireResult{}, err
+	}
+	if err := tmp.Close(); err != nil {
+		return AcquireResult{}, err
+	}
+
+	final := s.leasePath(root)
+	if err := os.Link(tmpName, final); err != nil {
+		if os.IsExist(err) {
+			held, readErr := s.readRecord(final)
+			if readErr != nil {
+				return AcquireResult{}, fmt.Errorf("project lease already exists and cannot be read: %w", readErr)
+			}
+			return AcquireResult{}, fmt.Errorf("project lease held by %q since %s", held.Owner, held.AcquiredAt.Format(time.RFC3339))
+		}
+		return AcquireResult{}, fmt.Errorf("acquire project lease: %w", err)
+	}
+	_ = syncDir(s.dir)
+	return AcquireResult{
+		Status: publicStatus(r),
+		Token:  token,
+	}, nil
+}
+
+func (s *Service) Status(path string) (Status, error) {
+	root, err := s.projectRoot(path)
+	if err != nil {
+		return Status{}, err
+	}
+	r, err := s.readRecord(s.leasePath(root))
+	if errors.Is(err, os.ErrNotExist) {
+		return Status{Held: false, ProjectRoot: root}, nil
+	}
+	if err != nil {
+		return Status{}, err
+	}
+	return publicStatus(r), nil
+}
+
+func (s *Service) Release(path, token string) (ReleaseResult, error) {
+	if token == "" {
+		return ReleaseResult{}, errors.New("lease token is required")
+	}
+	root, err := s.projectRoot(path)
+	if err != nil {
+		return ReleaseResult{}, err
+	}
+	final := s.leasePath(root)
+	r, err := s.readRecord(final)
+	if err != nil {
+		return ReleaseResult{}, err
+	}
+	if len(token) != len(r.Token) || subtle.ConstantTimeCompare([]byte(token), []byte(r.Token)) != 1 {
+		return ReleaseResult{}, errors.New("lease token does not match current holder")
+	}
+	if err := os.Remove(final); err != nil {
+		return ReleaseResult{}, fmt.Errorf("release project lease: %w", err)
+	}
+	_ = syncDir(s.dir)
+	return ReleaseResult{ProjectRoot: root, Released: true}, nil
+}
+
+func (s *Service) projectRoot(path string) (string, error) {
+	real, err := s.policy.ResolveExisting(path)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(real)
+	if err != nil {
+		return "", err
+	}
+	base := real
+	if !info.IsDir() {
+		base = filepath.Dir(real)
+	}
+	if root, err := s.git.RepoRoot(base); err == nil {
+		return filepath.Clean(root), nil
+	}
+	return filepath.Clean(base), nil
+}
+
+func (s *Service) leasePath(root string) string {
+	sum := sha256.Sum256([]byte(root))
+	return filepath.Join(s.dir, hex.EncodeToString(sum[:16])+".json")
+}
+
+func (s *Service) readRecord(path string) (record, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return record{}, err
+	}
+	var r record
+	if err := json.Unmarshal(data, &r); err != nil {
+		return record{}, fmt.Errorf("decode lease: %w", err)
+	}
+	if r.ProjectRoot == "" || r.Owner == "" || r.Token == "" || r.AcquiredAt.IsZero() {
+		return record{}, errors.New("invalid lease record")
+	}
+	return r, nil
+}
+
+func publicStatus(r record) Status {
+	return Status{
+		Held:        true,
+		ProjectRoot: r.ProjectRoot,
+		Owner:       r.Owner,
+		AcquiredAt:  r.AcquiredAt,
+	}
+}
+
+func randomToken() (string, error) {
+	var b [24]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate lease token: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+func syncDir(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}

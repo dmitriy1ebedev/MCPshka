@@ -657,6 +657,10 @@ func (m *Manager) AuditLogger() *audit.Logger {
 	return m.audit
 }
 
+func (m *Manager) StateDir() string {
+	return m.root
+}
+
 type outputQuota struct {
 	mu      sync.Mutex
 	limit   int64
