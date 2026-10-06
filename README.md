@@ -1,0 +1,70 @@
+# Remoutka
+
+Remoutka is a small remote-control agent for AI clients and personal automation.
+
+The goal is not to clone a general remote desktop product. The goal is to provide a predictable, bounded and auditable control plane for Linux hosts, especially small always-on ARM64 systems.
+
+## Design goals
+
+- One small native Go binary.
+- MCP is an adapter, not the application core.
+- Long-running work always becomes a job.
+- Full stdout/stderr stays on the controlled host.
+- Model-facing output is cursor-based and server-capped.
+- Direct argv execution is the default; no implicit shell parsing.
+- Explicit filesystem roots and execution policy.
+- Process-group cancellation to avoid orphan children.
+- Local audit trail with secret redaction.
+- Low idle CPU/RAM usage.
+- Native installation first; Docker remains an optional isolation mode.
+- Linux and Astra Linux are primary targets.
+- Remote transport must not require opening an inbound router port.
+
+## Current alpha: 0.1.a.1
+
+Implemented:
+
+- device_status MCP tool
+- exec_start MCP tool
+- job_status MCP tool
+- job_output MCP tool
+- job_cancel MCP tool
+- on-device stdout/stderr files
+- 16 KiB default / 64 KiB hard read cap
+- process groups with TERM -> KILL cancellation
+- default working-directory roots
+- denylist for machine power/filesystem formatting commands
+- minimal child environment
+- stdio MCP transport through the official MCP Go SDK
+- native status and version CLI commands
+
+Not installed as a service yet. This alpha is intentionally a development build.
+
+## Commands
+
+    remoutka version
+    remoutka status
+    remoutka mcp-stdio
+
+## Repository layout
+
+    cmd/remoutka          CLI entry point
+    internal/jobs         asynchronous process lifecycle and bounded output
+    internal/policy       execution/workdir policy
+    internal/systeminfo   compact host snapshot
+    internal/mcpserver    MCP adapter
+    docs                  architecture and research notes
+
+## Core rule
+
+No tool is allowed to dump an unbounded command result into model context.
+
+A command returns a job identifier. Output is read separately with a byte cursor and a hard server-side limit.
+
+## Security status
+
+0.1.a.1 is a prototype and must not be exposed directly to the public Internet.
+
+The project will add a dedicated service identity, stronger command classification, audit logging, authentication and a remote transport before remote deployment.
+
+See docs/OPEN_SOURCE_RESEARCH.md and ROADMAP.md.
