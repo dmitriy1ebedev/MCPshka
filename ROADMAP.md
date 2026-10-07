@@ -174,14 +174,14 @@ MCPshka может безопасно менять собственную инф
 
 ## systemd
 
-- [ ] list/status.
-- [ ] dependency graph.
-- [ ] failed reason.
-- [ ] start/stop/restart.
+- [x] list/status.
+- [x] dependency graph.
+- [x] failed reason.
+- [x] start/stop/restart.
 - [x] bounded logs.
 - [x] verify after mutation.
 - [x] policy.
-- [ ] audit.
+- [x] audit.
 - [x] protection критичных units.
 
 ## Docker
@@ -189,10 +189,10 @@ MCPshka может безопасно менять собственную инф
 - [x] inventory.
 - [x] status/health.
 - [x] logs.
-- [ ] inspect.
-- [ ] resources.
-- [ ] start/stop/restart.
-- [ ] compose awareness.
+- [x] inspect.
+- [x] resources.
+- [x] start/stop/restart.
+- [x] compose awareness.
 - [x] verify.
 - [ ] lease/policy.
 - [x] destructive guards.

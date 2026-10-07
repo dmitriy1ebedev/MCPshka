@@ -21,7 +21,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.39
+## Current alpha: 0.1.a.40
 
 Implemented:
 
@@ -93,13 +93,17 @@ Implemented:
 - artifact_get short-lived tickets for large files without placing bytes in model context
 - authenticated streaming artifact downloads with HTTP Range and stale-file rejection
 - native status and version CLI commands
-- service_status returns fixed bounded systemd properties only for allowlisted .service units
+- service_list/service_status return bounded structured state for allowlisted systemd services, including exit/result fields useful for failed-reason analysis
+- service_dependencies returns bounded Requires/Wants/After/Before relationships and preserves non-service dependency units such as targets and sockets
 - service_logs returns recent journal lines for an allowlisted service with hard time, line and byte caps
 - journal_read adds cursor-resumable bounded journal reads for allowlisted services with capped lookback, lines and bytes
-- service_restart requires a separate restart allowlist plus idempotency; mcpshka.service self-restart remains reserved for guarded self-deploy
-- systemd allowlists are extended with MCPSHKA_SYSTEMD_SERVICES and MCPSHKA_SYSTEMD_RESTART_SERVICES
+- service_action provides idempotent audited start/stop/restart only for MCPSHKA_SYSTEMD_MUTATION_SERVICES; the legacy restart allowlist grants restart only
+- service_restart remains available for MCPSHKA_SYSTEMD_RESTART_SERVICES plus idempotency; mcpshka.service self-mutation remains reserved for guarded self-deploy
+- systemd read, restart-only and mutation allowlists are configured independently with MCPSHKA_SYSTEMD_SERVICES, MCPSHKA_SYSTEMD_RESTART_SERVICES and MCPSHKA_SYSTEMD_MUTATION_SERVICES
 - docker_list/docker_status expose bounded compact container state; docker_logs has hard time/line/byte caps
-- docker_restart requires MCPSHKA_DOCKER_RESTART_CONTAINERS plus idempotency; generic docker execution remains privileged
+- docker_inspect reports bounded image/restart/Compose/network/mount metadata and docker_resources returns one bounded no-stream resource snapshot
+- docker_action provides idempotent audited start/stop/restart only for MCPSHKA_DOCKER_MUTATION_CONTAINERS; destructive remove/kill operations are not exposed
+- docker_restart remains available for MCPSHKA_DOCKER_RESTART_CONTAINERS plus idempotency; the restart-only allowlist does not grant start/stop
 - network_snapshot returns bounded links/addresses, routes, resolver configuration and listening TCP/UDP sockets using fixed read-only commands
 - control_path_status identifies the active outbound MCP path, transport-only fallbacks, verified backups, LANE authority, rollback readiness and emergency state
 - mutation_preflight assesses blast radius and blocks loss of the only verified management path; LANE-managed network mutations must be provider-owned, staged and rollback-bounded
@@ -191,7 +195,7 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.39 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.40 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
 Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. Destructive commands now require a separate one-time approval capability, while explicitly denied commands remain unapprovable. The project still needs a dedicated service identity/sandbox boundary and OAuth-capable authentication before wider remote deployment.
 

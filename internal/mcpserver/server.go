@@ -37,7 +37,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.39"
+const Version = "0.1.a.40"
 
 type EmptyInput struct{}
 
@@ -104,8 +104,14 @@ type ServiceStatusInput struct {
 }
 
 type ServiceRestartInput struct {
-	Service        string "json:\"service\" jsonschema:\"Restart-allowlisted systemd .service unit name.\""
+	Service        string "json:\"service\" jsonschema:\"Mutation-allowlisted systemd .service unit name.\""
 	IdempotencyKey string "json:\"idempotency_key\" jsonschema:\"Required retry key so reconnects cannot restart a service twice.\""
+}
+
+type ServiceActionInput struct {
+	Service        string "json:\"service\" jsonschema:\"Mutation-allowlisted systemd .service unit name.\""
+	Action         string "json:\"action\" jsonschema:\"start, stop, or restart.\""
+	IdempotencyKey string "json:\"idempotency_key\" jsonschema:\"Required retry key for the exact service mutation.\""
 }
 
 type ServiceLogsInput struct {
@@ -139,8 +145,14 @@ type DockerLogsInput struct {
 }
 
 type DockerRestartInput struct {
-	Container      string "json:\"container\" jsonschema:\"Docker container name from the restart allowlist.\""
+	Container      string "json:\"container\" jsonschema:\"Docker container name from the mutation allowlist.\""
 	IdempotencyKey string "json:\"idempotency_key\" jsonschema:\"Required retry key so reconnects cannot restart a container twice.\""
+}
+
+type DockerActionInput struct {
+	Container      string "json:\"container\" jsonschema:\"Docker container name from the mutation allowlist.\""
+	Action         string "json:\"action\" jsonschema:\"start, stop, or restart.\""
+	IdempotencyKey string "json:\"idempotency_key\" jsonschema:\"Required retry key for the exact container mutation.\""
 }
 
 type ExecStartInput struct {
@@ -576,6 +588,24 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
+		Name:        "service_list",
+		Description: "Return bounded structured status for all systemd services in the MCPshka read allowlist.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in EmptyInput) (*mcp.CallToolResult, systemdsvc.ListResult, error) {
+		out, err := systemdServices.List(ctx)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "service_dependencies",
+		Description: "Return a bounded dependency graph (Requires/Wants/After/Before) for an allowlisted systemd service.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ServiceStatusInput) (*mcp.CallToolResult, systemdsvc.DependencyGraph, error) {
+		out, err := systemdServices.Dependencies(ctx, in.Service)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "service_status",
 		Description: "Return bounded structured state for an allowlisted systemd service. Status is read directly with fixed systemctl properties.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -605,6 +635,35 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
+		Name:        "service_action",
+		Description: "Start, stop or restart one explicitly mutation-allowlisted systemd service. MCPshka self-mutation remains reserved for guarded self-deploy. Requires idempotency and emits an audit event.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ServiceActionInput) (*mcp.CallToolResult, systemdsvc.Status, error) {
+		if strings.TrimSpace(in.IdempotencyKey) == "" {
+			return nil, systemdsvc.Status{}, errors.New("idempotency_key is required for service_action")
+		}
+		action := strings.ToLower(strings.TrimSpace(in.Action))
+		payload := struct {
+			Service string
+			Action  string
+		}{Service: in.Service, Action: action}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "service_action", payload, func() (systemdsvc.Status, error) {
+			return systemdServices.Action(ctx, in.Service, action)
+		})
+		if logger := manager.AuditLogger(); logger != nil {
+			result := action + "_ok"
+			if err != nil {
+				result = err.Error()
+			}
+			_ = logger.Log(audit.Event{
+				Type: "service_action", Result: result,
+				Details: map[string]any{"service": in.Service, "action": action},
+			})
+		}
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "service_restart",
 		Description: "Restart one explicitly restart-allowlisted systemd service and return its bounded status. MCPshka self-restart remains reserved for guarded self-deploy.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
@@ -618,6 +677,16 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "service_restart", payload, func() (systemdsvc.Status, error) {
 			return systemdServices.Restart(ctx, in.Service)
 		})
+		if logger := manager.AuditLogger(); logger != nil {
+			result := "restart_ok"
+			if err != nil {
+				result = err.Error()
+			}
+			_ = logger.Log(audit.Event{
+				Type: "service_restart", Result: result,
+				Details: map[string]any{"service": in.Service},
+			})
+		}
 		return nil, out, err
 	})
 
@@ -640,12 +709,59 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
+		Name:        "docker_inspect",
+		Description: "Return bounded container metadata including restart policy, Compose project/service labels, networks and mount destinations.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in DockerContainerInput) (*mcp.CallToolResult, dockerops.Inspect, error) {
+		out, err := dockerService.Inspect(ctx, in.Container)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "docker_resources",
+		Description: "Return one bounded no-stream Docker resource snapshot for a validated container.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in DockerContainerInput) (*mcp.CallToolResult, dockerops.Resources, error) {
+		out, err := dockerService.Resources(ctx, in.Container)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "docker_logs",
 		Description: "Return bounded recent Docker logs for one validated container name with hard time, line and byte caps.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in DockerLogsInput) (*mcp.CallToolResult, dockerops.Logs, error) {
 		since := time.Duration(in.SinceSeconds) * time.Second
 		out, err := dockerService.Logs(ctx, in.Container, since, in.Lines, in.MaxBytes)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "docker_action",
+		Description: "Start, stop or restart one explicitly mutation-allowlisted Docker container. Mutations are serialized, destructive operations such as remove/kill are not exposed, and idempotency is required.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in DockerActionInput) (*mcp.CallToolResult, dockerops.Status, error) {
+		if strings.TrimSpace(in.IdempotencyKey) == "" {
+			return nil, dockerops.Status{}, errors.New("idempotency_key is required for docker_action")
+		}
+		action := strings.ToLower(strings.TrimSpace(in.Action))
+		payload := struct {
+			Container string
+			Action    string
+		}{Container: in.Container, Action: action}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "docker_action", payload, func() (dockerops.Status, error) {
+			return dockerService.Action(ctx, in.Container, action)
+		})
+		if logger := manager.AuditLogger(); logger != nil {
+			result := action + "_ok"
+			if err != nil {
+				result = err.Error()
+			}
+			_ = logger.Log(audit.Event{
+				Type: "docker_action", Result: result,
+				Details: map[string]any{"container": in.Container, "action": action},
+			})
+		}
 		return nil, out, err
 	})
 
@@ -663,6 +779,16 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "docker_restart", payload, func() (dockerops.Status, error) {
 			return dockerService.Restart(ctx, in.Container)
 		})
+		if logger := manager.AuditLogger(); logger != nil {
+			result := "restart_ok"
+			if err != nil {
+				result = err.Error()
+			}
+			_ = logger.Log(audit.Event{
+				Type: "docker_restart", Result: result,
+				Details: map[string]any{"container": in.Container},
+			})
+		}
 		return nil, out, err
 	})
 

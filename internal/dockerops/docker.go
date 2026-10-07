@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -62,33 +63,73 @@ type Logs struct {
 	Truncated    bool     `json:"truncated"`
 }
 
+type Inspect struct {
+	Name           string   `json:"name"`
+	ID             string   `json:"id,omitempty"`
+	Image          string   `json:"image,omitempty"`
+	RestartPolicy  string   `json:"restart_policy,omitempty"`
+	ComposeProject string   `json:"compose_project,omitempty"`
+	ComposeService string   `json:"compose_service,omitempty"`
+	Networks       []string `json:"networks,omitempty"`
+	Mounts         []string `json:"mounts,omitempty"`
+}
+
+type Resources struct {
+	Name        string `json:"name"`
+	CPUPercent  string `json:"cpu_percent,omitempty"`
+	MemoryUsage string `json:"memory_usage,omitempty"`
+	MemoryPct   string `json:"memory_percent,omitempty"`
+	NetIO       string `json:"net_io,omitempty"`
+	BlockIO     string `json:"block_io,omitempty"`
+	PIDs        string `json:"pids,omitempty"`
+}
+
 type runner func(context.Context, int, ...string) ([]byte, bool, error)
 
 type Service struct {
-	restartAllowed map[string]struct{}
-	run            runner
+	restartAllowed  map[string]struct{}
+	mutationAllowed map[string]struct{}
+	run             runner
+	mutationMu      sync.Mutex
 }
 
 func NewFromEnvironment() *Service {
-	restart := map[string]struct{}{}
-	for _, item := range strings.Split(os.Getenv("MCPSHKA_DOCKER_RESTART_CONTAINERS"), ",") {
-		item = strings.TrimSpace(item)
-		if validContainerName(item) {
-			restart[item] = struct{}{}
-		}
-	}
-	return newService(restart, runDocker)
+	restart := parseContainerList(os.Getenv("MCPSHKA_DOCKER_RESTART_CONTAINERS"))
+	mutation := parseContainerList(os.Getenv("MCPSHKA_DOCKER_MUTATION_CONTAINERS"))
+	return newService(restart, mutation, runDocker)
 }
 
-func newService(restartAllowed map[string]struct{}, run runner) *Service {
+func newService(restartAllowed, mutationAllowed map[string]struct{}, run runner) *Service {
 	if restartAllowed == nil {
 		restartAllowed = map[string]struct{}{}
 	}
-	out := make(map[string]struct{}, len(restartAllowed))
-	for name := range restartAllowed {
+	if mutationAllowed == nil {
+		mutationAllowed = map[string]struct{}{}
+	}
+	return &Service{
+		restartAllowed:  cloneSet(restartAllowed),
+		mutationAllowed: cloneSet(mutationAllowed),
+		run:             run,
+	}
+}
+
+func parseContainerList(raw string) map[string]struct{} {
+	out := map[string]struct{}{}
+	for _, item := range strings.Split(raw, ",") {
+		item = strings.TrimSpace(item)
+		if validContainerName(item) {
+			out[item] = struct{}{}
+		}
+	}
+	return out
+}
+
+func cloneSet(src map[string]struct{}) map[string]struct{} {
+	out := make(map[string]struct{}, len(src))
+	for name := range src {
 		out[name] = struct{}{}
 	}
-	return &Service{restartAllowed: out, run: run}
+	return out
 }
 
 func (s *Service) List(ctx context.Context, maxEntries int) (ListResult, error) {
@@ -178,6 +219,141 @@ func (s *Service) Status(ctx context.Context, name string) (Status, error) {
 	return out, nil
 }
 
+func (s *Service) Inspect(ctx context.Context, name string) (Inspect, error) {
+	if !validContainerName(name) {
+		return Inspect{}, fmt.Errorf("invalid container name %q", name)
+	}
+	child, cancel := context.WithTimeout(ctx, commandTimeout)
+	defer cancel()
+	raw, truncated, err := s.run(child, MaxCommandBytes,
+		"inspect", "--format",
+		"{{json .Id}}\n{{json .Config.Image}}\n{{json .HostConfig.RestartPolicy.Name}}\n{{json .Config.Labels}}\n{{json .NetworkSettings.Networks}}\n{{json .Mounts}}",
+		name,
+	)
+	if err != nil {
+		return Inspect{}, fmt.Errorf("docker inspect %s: %w: %s", name, err, bounded(raw))
+	}
+	if truncated {
+		return Inspect{}, errors.New("docker inspect metadata exceeded bounded output")
+	}
+	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
+	if len(lines) < 6 {
+		return Inspect{}, errors.New("docker inspect metadata response is incomplete")
+	}
+	out := Inspect{Name: name}
+	if err := json.Unmarshal([]byte(lines[0]), &out.ID); err != nil {
+		return Inspect{}, fmt.Errorf("decode docker id: %w", err)
+	}
+	if len(out.ID) > 12 {
+		out.ID = out.ID[:12]
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &out.Image); err != nil {
+		return Inspect{}, fmt.Errorf("decode docker image: %w", err)
+	}
+	if err := json.Unmarshal([]byte(lines[2]), &out.RestartPolicy); err != nil {
+		return Inspect{}, fmt.Errorf("decode docker restart policy: %w", err)
+	}
+	var labels map[string]string
+	if err := json.Unmarshal([]byte(lines[3]), &labels); err == nil {
+		out.ComposeProject = labels["com.docker.compose.project"]
+		out.ComposeService = labels["com.docker.compose.service"]
+	}
+	var networks map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(lines[4]), &networks); err == nil {
+		for network := range networks {
+			if len(out.Networks) >= 32 {
+				break
+			}
+			out.Networks = append(out.Networks, network)
+		}
+		sort.Strings(out.Networks)
+	}
+	var mounts []struct {
+		Type        string
+		Destination string
+	}
+	if err := json.Unmarshal([]byte(lines[5]), &mounts); err == nil {
+		for _, mount := range mounts {
+			if len(out.Mounts) >= 32 {
+				break
+			}
+			if mount.Destination == "" {
+				continue
+			}
+			out.Mounts = append(out.Mounts, mount.Type+":"+mount.Destination)
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) Resources(ctx context.Context, name string) (Resources, error) {
+	if !validContainerName(name) {
+		return Resources{}, fmt.Errorf("invalid container name %q", name)
+	}
+	child, cancel := context.WithTimeout(ctx, commandTimeout)
+	defer cancel()
+	raw, truncated, err := s.run(child, MaxCommandBytes,
+		"stats", "--no-stream", "--format", "{{json .}}", name,
+	)
+	if err != nil {
+		return Resources{}, fmt.Errorf("docker stats %s: %w: %s", name, err, bounded(raw))
+	}
+	if truncated {
+		return Resources{}, errors.New("docker stats exceeded bounded output")
+	}
+	var row struct {
+		Name     string
+		CPUPerc  string
+		MemUsage string
+		MemPerc  string
+		NetIO    string
+		BlockIO  string
+		PIDs     string
+	}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(raw))), &row); err != nil {
+		return Resources{}, fmt.Errorf("decode docker stats: %w", err)
+	}
+	if row.Name != "" && row.Name != name {
+		return Resources{}, fmt.Errorf("docker stats returned unexpected container %q", row.Name)
+	}
+	return Resources{
+		Name: name, CPUPercent: row.CPUPerc, MemoryUsage: row.MemUsage,
+		MemoryPct: row.MemPerc, NetIO: row.NetIO, BlockIO: row.BlockIO, PIDs: row.PIDs,
+	}, nil
+}
+
+func (s *Service) Action(ctx context.Context, name, action string) (Status, error) {
+	if !validContainerName(name) {
+		return Status{}, fmt.Errorf("invalid container name %q", name)
+	}
+	action = strings.ToLower(strings.TrimSpace(action))
+	switch action {
+	case "start", "stop", "restart":
+	default:
+		return Status{}, fmt.Errorf("unsupported docker action %q", action)
+	}
+	_, mutationAllowed := s.mutationAllowed[name]
+	_, restartAllowed := s.restartAllowed[name]
+	if !mutationAllowed && !(action == "restart" && restartAllowed) {
+		return Status{}, fmt.Errorf("container %q is not in the mutation allowlist for %s", name, action)
+	}
+	s.mutationMu.Lock()
+	defer s.mutationMu.Unlock()
+
+	child, cancel := context.WithTimeout(ctx, commandTimeout)
+	defer cancel()
+	args := []string{action}
+	if action == "stop" || action == "restart" {
+		args = append(args, "--time", "10")
+	}
+	args = append(args, name)
+	raw, _, err := s.run(child, 4096, args...)
+	if err != nil {
+		return Status{}, fmt.Errorf("docker %s %s: %w: %s", action, name, err, bounded(raw))
+	}
+	return s.Status(ctx, name)
+}
+
 func (s *Service) Logs(ctx context.Context, name string, since time.Duration, lines, maxBytes int) (Logs, error) {
 	if !validContainerName(name) {
 		return Logs{}, fmt.Errorf("invalid container name %q", name)
@@ -223,19 +399,7 @@ func (s *Service) Logs(ctx context.Context, name string, since time.Duration, li
 }
 
 func (s *Service) Restart(ctx context.Context, name string) (Status, error) {
-	if !validContainerName(name) {
-		return Status{}, fmt.Errorf("invalid container name %q", name)
-	}
-	if _, ok := s.restartAllowed[name]; !ok {
-		return Status{}, fmt.Errorf("container %q is not in the restart allowlist", name)
-	}
-	child, cancel := context.WithTimeout(ctx, commandTimeout)
-	defer cancel()
-	raw, _, err := s.run(child, 4096, "restart", "--time", "10", name)
-	if err != nil {
-		return Status{}, fmt.Errorf("docker restart %s: %w: %s", name, err, bounded(raw))
-	}
-	return s.Status(ctx, name)
+	return s.Action(ctx, name, "restart")
 }
 
 func validContainerName(name string) bool {

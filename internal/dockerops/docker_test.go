@@ -24,7 +24,7 @@ func TestListIsBounded(t *testing.T) {
 		}
 		return rows, false, nil
 	}
-	out, err := newService(nil, run).List(context.Background(), 2)
+	out, err := newService(nil, nil, run).List(context.Background(), 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -37,7 +37,7 @@ func TestStatusParsesHealth(t *testing.T) {
 	run := func(context.Context, int, ...string) ([]byte, bool, error) {
 		return []byte(`{"Status":"running","Running":true,"Restarting":false,"OOMKilled":false,"Dead":false,"Pid":42,"ExitCode":0,"Health":{"Status":"healthy"}}`), false, nil
 	}
-	out, err := newService(nil, run).Status(context.Background(), "homeassistant")
+	out, err := newService(nil, nil, run).Status(context.Background(), "homeassistant")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestLogsClampLimits(t *testing.T) {
 		gotArgs = append([]string(nil), args...)
 		return []byte("one\ntwo\n"), true, nil
 	}
-	out, err := newService(nil, run).Logs(context.Background(), "demo", 48*time.Hour, 9999, 999999)
+	out, err := newService(nil, nil, run).Logs(context.Background(), "demo", 48*time.Hour, 9999, 999999)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,6 +65,63 @@ func TestLogsClampLimits(t *testing.T) {
 		if !slices.Contains(gotArgs, want) {
 			t.Fatalf("missing %q in %#v", want, gotArgs)
 		}
+	}
+}
+
+func TestInspectResourcesAndAction(t *testing.T) {
+	var calls [][]string
+	run := func(ctx context.Context, maxBytes int, args ...string) ([]byte, bool, error) {
+		calls = append(calls, append([]string(nil), args...))
+		if len(args) > 0 && args[0] == "inspect" {
+			if slices.Contains(args, "{{json .State}}") {
+				return []byte(`{"Status":"running","Running":true}`), false, nil
+			}
+			return []byte(`"abcdef1234567890"
+"ghcr.io/demo:latest"
+"unless-stopped"
+{"com.docker.compose.project":"stack","com.docker.compose.service":"app"}
+{"bridge":{}}
+[{"Type":"bind","Destination":"/data"}]
+`), false, nil
+		}
+		if len(args) > 0 && args[0] == "stats" {
+			return []byte(`{"Name":"demo","CPUPerc":"1.5%","MemUsage":"12MiB / 1GiB","MemPerc":"1.2%","NetIO":"1kB / 2kB","BlockIO":"3kB / 4kB","PIDs":"7"}`), false, nil
+		}
+		if len(args) > 0 && (args[0] == "start" || args[0] == "stop" || args[0] == "restart") {
+			return []byte("demo\n"), false, nil
+		}
+		return nil, false, errors.New("unexpected")
+	}
+	s := newService(nil, map[string]struct{}{"demo": {}}, run)
+	inspect, err := s.Inspect(context.Background(), "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inspect.ID != "abcdef123456" || inspect.ComposeProject != "stack" || inspect.ComposeService != "app" ||
+		!slices.Contains(inspect.Networks, "bridge") || !slices.Contains(inspect.Mounts, "bind:/data") {
+		t.Fatalf("inspect=%+v", inspect)
+	}
+	res, err := s.Resources(context.Background(), "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CPUPercent != "1.5%" || res.PIDs != "7" {
+		t.Fatalf("resources=%+v", res)
+	}
+	for _, action := range []string{"start", "stop", "restart"} {
+		if _, err := s.Action(context.Background(), "demo", action); err != nil {
+			t.Fatalf("%s: %v", action, err)
+		}
+	}
+	if _, err := s.Action(context.Background(), "demo", "rm"); err == nil {
+		t.Fatal("destructive docker action accepted")
+	}
+	blocked := newService(nil, nil, run)
+	if _, err := blocked.Action(context.Background(), "demo", "restart"); err == nil {
+		t.Fatal("mutation without allowlist accepted")
+	}
+	if len(calls) < 8 {
+		t.Fatalf("unexpected calls=%d", len(calls))
 	}
 }
 
@@ -81,15 +138,34 @@ func TestRestartRequiresAllowlist(t *testing.T) {
 		return nil, false, errors.New("unexpected")
 	}
 	allowed := map[string]struct{}{"demo": {}}
-	out, err := newService(allowed, run).Restart(context.Background(), "demo")
+	restartOnly := newService(allowed, nil, run)
+	out, err := restartOnly.Restart(context.Background(), "demo")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if calls != 2 || !out.Running {
 		t.Fatalf("calls=%d status=%+v", calls, out)
 	}
-	if _, err := newService(nil, run).Restart(context.Background(), "demo"); err == nil {
+	if _, err := restartOnly.Action(context.Background(), "demo", "start"); err == nil {
+		t.Fatal("restart-only allowlist unexpectedly permits start")
+	}
+	if _, err := newService(nil, nil, run).Restart(context.Background(), "demo"); err == nil {
 		t.Fatal("restart without allowlist accepted")
+	}
+}
+
+func TestEnvironmentMutationListIsSeparate(t *testing.T) {
+	t.Setenv("MCPSHKA_DOCKER_RESTART_CONTAINERS", "legacy, ../bad")
+	t.Setenv("MCPSHKA_DOCKER_MUTATION_CONTAINERS", "managed, ../bad")
+	s := NewFromEnvironment()
+	if _, ok := s.restartAllowed["legacy"]; !ok {
+		t.Fatal("restart allowlist missing environment container")
+	}
+	if _, ok := s.mutationAllowed["managed"]; !ok {
+		t.Fatal("mutation allowlist missing environment container")
+	}
+	if _, ok := s.mutationAllowed["legacy"]; ok {
+		t.Fatal("legacy restart allowlist unexpectedly grants start/stop")
 	}
 }
 

@@ -11,7 +11,7 @@ import (
 
 func TestStatusParsesBoundedShow(t *testing.T) {
 	var got []string
-	s := newService(map[string]struct{}{"demo.service": {}}, nil, func(ctx context.Context, args ...string) ([]byte, error) {
+	s := newService(map[string]struct{}{"demo.service": {}}, nil, nil, func(ctx context.Context, args ...string) ([]byte, error) {
 		got = append([]string(nil), args...)
 		return []byte("Id=demo.service\nLoadState=loaded\nActiveState=active\nSubState=running\nUnitFileState=enabled\nMainPID=123\nNRestarts=2\nExecMainStatus=0\n"), nil
 	})
@@ -27,11 +27,84 @@ func TestStatusParsesBoundedShow(t *testing.T) {
 	}
 }
 
+func TestListDependenciesAndFailedReason(t *testing.T) {
+	calls := [][]string{}
+	s := newService(
+		map[string]struct{}{"a.service": {}, "b.service": {}},
+		map[string]struct{}{"b.service": {}},
+		nil,
+		func(ctx context.Context, args ...string) ([]byte, error) {
+			calls = append(calls, append([]string(nil), args...))
+			if slices.Contains(args, "--property=Id,Requires,Wants,After,Before") {
+				return []byte("Id=b.service\nRequires=a.service network.target\nWants=z.service\nAfter=a.service b.service\nBefore=\n"), nil
+			}
+			name := args[len(args)-1]
+			if name == "a.service" {
+				return []byte("Id=a.service\nLoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\nStatusText=boom\nExecMainCode=exited\nExecMainStatus=7\n"), nil
+			}
+			return []byte("Id=b.service\nLoadState=loaded\nActiveState=active\nSubState=running\n"), nil
+		},
+	)
+	list, err := s.List(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Services) != 2 || list.Services[0].Service != "a.service" || list.Services[0].Result != "exit-code" ||
+		list.Services[0].ExecMainStatus != 7 || list.Services[0].StatusText != "boom" {
+		t.Fatalf("unexpected list: %+v", list)
+	}
+	graph, err := s.Dependencies(context.Background(), "b.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(graph.Requires, "a.service") || !slices.Contains(graph.Requires, "network.target") ||
+		!slices.Contains(graph.Wants, "z.service") {
+		t.Fatalf("unexpected graph: %+v", graph)
+	}
+	if len(calls) < 3 {
+		t.Fatalf("unexpected calls: %#v", calls)
+	}
+}
+
+func TestActionRequiresMutationAllowlist(t *testing.T) {
+	var actions []string
+	s := newService(
+		map[string]struct{}{"demo.service": {}},
+		nil,
+		map[string]struct{}{"demo.service": {}},
+		func(ctx context.Context, args ...string) ([]byte, error) {
+			if len(args) > 0 && (args[0] == "start" || args[0] == "stop" || args[0] == "restart") {
+				actions = append(actions, args[0])
+				return nil, nil
+			}
+			return []byte("Id=demo.service\nLoadState=loaded\nActiveState=active\nSubState=running\n"), nil
+		},
+	)
+	for _, action := range []string{"start", "stop", "restart"} {
+		if _, err := s.Action(context.Background(), "demo.service", action); err != nil {
+			t.Fatalf("%s: %v", action, err)
+		}
+	}
+	if !slices.Equal(actions, []string{"start", "stop", "restart"}) {
+		t.Fatalf("actions=%v", actions)
+	}
+	if _, err := s.Action(context.Background(), "demo.service", "reload-or-restart"); err == nil {
+		t.Fatal("unsupported action accepted")
+	}
+	blocked := newService(map[string]struct{}{"demo.service": {}}, nil, nil, func(context.Context, ...string) ([]byte, error) {
+		return nil, errors.New("must not run")
+	})
+	if _, err := blocked.Action(context.Background(), "demo.service", "start"); err == nil {
+		t.Fatal("action without mutation allowlist accepted")
+	}
+}
+
 func TestRestartRequiresSeparateAllowlist(t *testing.T) {
 	calls := 0
 	s := newService(
 		map[string]struct{}{"demo.service": {}},
 		map[string]struct{}{"demo.service": {}},
+		nil,
 		func(ctx context.Context, args ...string) ([]byte, error) {
 			calls++
 			if len(args) > 0 && args[0] == "restart" {
@@ -47,8 +120,11 @@ func TestRestartRequiresSeparateAllowlist(t *testing.T) {
 	if calls != 2 || st.ActiveState != "active" {
 		t.Fatalf("calls=%d status=%+v", calls, st)
 	}
+	if _, err := s.Action(context.Background(), "demo.service", "start"); err == nil {
+		t.Fatal("restart-only allowlist unexpectedly permits start")
+	}
 
-	blocked := newService(map[string]struct{}{"demo.service": {}}, nil, func(context.Context, ...string) ([]byte, error) {
+	blocked := newService(map[string]struct{}{"demo.service": {}}, nil, nil, func(context.Context, ...string) ([]byte, error) {
 		return nil, errors.New("must not run")
 	})
 	if _, err := blocked.Restart(context.Background(), "demo.service"); err == nil {
@@ -58,6 +134,7 @@ func TestRestartRequiresSeparateAllowlist(t *testing.T) {
 
 func TestSelfRestartAndInvalidNamesAreRejected(t *testing.T) {
 	s := newService(
+		map[string]struct{}{"mcpshka.service": {}},
 		map[string]struct{}{"mcpshka.service": {}},
 		map[string]struct{}{"mcpshka.service": {}},
 		func(context.Context, ...string) ([]byte, error) { return nil, nil },
@@ -82,6 +159,7 @@ func TestLogsAreAllowlistedAndBounded(t *testing.T) {
 	}
 	s := newService(
 		map[string]struct{}{"demo.service": {}},
+		nil,
 		nil,
 		func(context.Context, ...string) ([]byte, error) { return nil, nil },
 		journal,
@@ -113,6 +191,7 @@ func TestJournalReadSupportsCursorAndLimits(t *testing.T) {
 	}
 	s := newService(
 		map[string]struct{}{"demo.service": {}},
+		nil,
 		nil,
 		func(context.Context, ...string) ([]byte, error) { return nil, nil },
 		journal,
@@ -154,6 +233,7 @@ func TestJournalReadSupportsCursorAndLimits(t *testing.T) {
 func TestEnvironmentListsAreValidated(t *testing.T) {
 	t.Setenv("MCPSHKA_SYSTEMD_SERVICES", "alpha.service, ../bad.service")
 	t.Setenv("MCPSHKA_SYSTEMD_RESTART_SERVICES", "beta.service,mcpshka.service")
+	t.Setenv("MCPSHKA_SYSTEMD_MUTATION_SERVICES", "gamma.service,mcpshka.service")
 	s := NewFromEnvironment()
 	if _, ok := s.statusAllowed["alpha.service"]; !ok {
 		t.Fatal("status allowlist missing environment service")
@@ -161,7 +241,13 @@ func TestEnvironmentListsAreValidated(t *testing.T) {
 	if _, ok := s.restartAllowed["beta.service"]; !ok {
 		t.Fatal("restart allowlist missing environment service")
 	}
+	if _, ok := s.mutationAllowed["gamma.service"]; !ok {
+		t.Fatal("mutation allowlist missing environment service")
+	}
 	if _, ok := s.restartAllowed["mcpshka.service"]; ok {
 		t.Fatal("self restart should be removed from restart allowlist")
+	}
+	if _, ok := s.mutationAllowed["mcpshka.service"]; ok {
+		t.Fatal("self mutation should be removed from mutation allowlist")
 	}
 }

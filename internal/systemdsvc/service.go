@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +35,21 @@ type Status struct {
 	MainPID        int    `json:"main_pid,omitempty"`
 	NRestarts      int    `json:"n_restarts,omitempty"`
 	ExecMainStatus int    `json:"exec_main_status,omitempty"`
+	ExecMainCode   string `json:"exec_main_code,omitempty"`
+	Result         string `json:"result,omitempty"`
+	StatusText     string `json:"status_text,omitempty"`
+}
+
+type ListResult struct {
+	Services []Status `json:"services"`
+}
+
+type DependencyGraph struct {
+	Service  string   `json:"service"`
+	Requires []string `json:"requires,omitempty"`
+	Wants    []string `json:"wants,omitempty"`
+	After    []string `json:"after,omitempty"`
+	Before   []string `json:"before,omitempty"`
 }
 
 type Logs struct {
@@ -57,10 +73,11 @@ type runner func(context.Context, ...string) ([]byte, error)
 type journalRunner func(context.Context, int, ...string) ([]byte, bool, error)
 
 type Service struct {
-	statusAllowed  map[string]struct{}
-	restartAllowed map[string]struct{}
-	run            runner
-	journal        journalRunner
+	statusAllowed   map[string]struct{}
+	restartAllowed  map[string]struct{}
+	mutationAllowed map[string]struct{}
+	run             runner
+	journal         journalRunner
 }
 
 func NewFromEnvironment() *Service {
@@ -69,36 +86,168 @@ func NewFromEnvironment() *Service {
 		"mcpshka-tunnel.service": {},
 	}
 	restart := map[string]struct{}{}
+	mutation := map[string]struct{}{}
 	addList(status, os.Getenv("MCPSHKA_SYSTEMD_SERVICES"))
 	addList(restart, os.Getenv("MCPSHKA_SYSTEMD_RESTART_SERVICES"))
+	addList(mutation, os.Getenv("MCPSHKA_SYSTEMD_MUTATION_SERVICES"))
 	for name := range restart {
 		status[name] = struct{}{}
 	}
+	for name := range mutation {
+		status[name] = struct{}{}
+	}
 	delete(restart, "mcpshka.service")
-	return newService(status, restart, runSystemctl)
+	delete(mutation, "mcpshka.service")
+	return newService(status, restart, mutation, runSystemctl)
 }
 
-func newService(statusAllowed, restartAllowed map[string]struct{}, run runner, journal ...journalRunner) *Service {
+func newService(statusAllowed, restartAllowed, mutationAllowed map[string]struct{}, run runner, journal ...journalRunner) *Service {
 	if statusAllowed == nil {
 		statusAllowed = map[string]struct{}{}
 	}
 	if restartAllowed == nil {
 		restartAllowed = map[string]struct{}{}
 	}
+	if mutationAllowed == nil {
+		mutationAllowed = map[string]struct{}{}
+	}
 	jr := runJournalctl
 	if len(journal) > 0 && journal[0] != nil {
 		jr = journal[0]
 	}
 	return &Service{
-		statusAllowed:  cloneSet(statusAllowed),
-		restartAllowed: cloneSet(restartAllowed),
-		run:            run,
-		journal:        jr,
+		statusAllowed:   cloneSet(statusAllowed),
+		restartAllowed:  cloneSet(restartAllowed),
+		mutationAllowed: cloneSet(mutationAllowed),
+		run:             run,
+		journal:         jr,
 	}
 }
 
+func (s *Service) List(ctx context.Context) (ListResult, error) {
+	names := make([]string, 0, len(s.statusAllowed))
+	for name := range s.statusAllowed {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	out := ListResult{Services: make([]Status, 0, len(names))}
+	for _, name := range names {
+		status, err := s.Status(ctx, name)
+		if err != nil {
+			return ListResult{}, err
+		}
+		out.Services = append(out.Services, status)
+	}
+	return out, nil
+}
+
+func (s *Service) Dependencies(ctx context.Context, name string) (DependencyGraph, error) {
+	if err := s.requireStatusAllowed(name); err != nil {
+		return DependencyGraph{}, err
+	}
+	child, cancel := context.WithTimeout(ctx, commandTimeout)
+	defer cancel()
+	out, err := s.run(child,
+		"show",
+		"--no-pager",
+		"--property=Id,Requires,Wants,After,Before",
+		name,
+	)
+	if err != nil {
+		return DependencyGraph{}, fmt.Errorf("systemctl dependency graph %s: %w: %s", name, err, bounded(out))
+	}
+	graph := DependencyGraph{Service: name}
+	for _, line := range strings.Split(string(out), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		if key == "Id" {
+			if value != "" && value != name {
+				return DependencyGraph{}, fmt.Errorf("systemctl returned unexpected unit %q", value)
+			}
+			continue
+		}
+		values := boundedUnitList(value, 64)
+		switch key {
+		case "Requires":
+			graph.Requires = values
+		case "Wants":
+			graph.Wants = values
+		case "After":
+			graph.After = values
+		case "Before":
+			graph.Before = values
+		}
+	}
+	return graph, nil
+}
+
+func boundedUnitList(raw string, max int) []string {
+	seen := map[string]struct{}{}
+	out := make([]string, 0)
+	for _, value := range strings.Fields(raw) {
+		if len(out) >= max || !validDependencyUnitName(value) {
+			continue
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func validDependencyUnitName(name string) bool {
+	if len(name) < 3 || len(name) > 256 {
+		return false
+	}
+	validSuffix := false
+	for _, suffix := range []string{".service", ".target", ".socket", ".timer", ".path", ".mount", ".automount", ".swap", ".slice", ".scope", ".device", ".busname"} {
+		if strings.HasSuffix(name, suffix) {
+			validSuffix = true
+			break
+		}
+	}
+	if !validSuffix {
+		return false
+	}
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') ||
+			r == '@' || r == '_' || r == '-' || r == '.' || r == ':' || r == '\\' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func (s *Service) Action(ctx context.Context, name, action string) (Status, error) {
+	action = strings.ToLower(strings.TrimSpace(action))
+	switch action {
+	case "start", "stop", "restart":
+	default:
+		return Status{}, fmt.Errorf("unsupported systemd action %q", action)
+	}
+	if err := s.requireActionAllowed(name, action); err != nil {
+		return Status{}, err
+	}
+	if name == "mcpshka.service" {
+		return Status{}, errors.New("mcpshka.service mutation is reserved for guarded self-deploy")
+	}
+	child, cancel := context.WithTimeout(ctx, commandTimeout)
+	defer cancel()
+	out, err := s.run(child, action, name)
+	if err != nil {
+		return Status{}, fmt.Errorf("systemctl %s %s: %w: %s", action, name, err, bounded(out))
+	}
+	return s.Status(ctx, name)
+}
+
 func (s *Service) Status(ctx context.Context, name string) (Status, error) {
-	if err := s.requireAllowed(name, false); err != nil {
+	if err := s.requireStatusAllowed(name); err != nil {
 		return Status{}, err
 	}
 	child, cancel := context.WithTimeout(ctx, commandTimeout)
@@ -106,7 +255,7 @@ func (s *Service) Status(ctx context.Context, name string) (Status, error) {
 	out, err := s.run(child,
 		"show",
 		"--no-pager",
-		"--property=Id,LoadState,ActiveState,SubState,UnitFileState,MainPID,NRestarts,ExecMainStatus",
+		"--property=Id,LoadState,ActiveState,SubState,UnitFileState,MainPID,NRestarts,ExecMainStatus,ExecMainCode,Result,StatusText",
 		name,
 	)
 	if err != nil {
@@ -137,6 +286,12 @@ func (s *Service) Status(ctx context.Context, name string) (Status, error) {
 			status.NRestarts, _ = strconv.Atoi(value)
 		case "ExecMainStatus":
 			status.ExecMainStatus, _ = strconv.Atoi(value)
+		case "ExecMainCode":
+			status.ExecMainCode = value
+		case "Result":
+			status.Result = value
+		case "StatusText":
+			status.StatusText = value
 		}
 	}
 	if status.LoadState == "" && status.ActiveState == "" {
@@ -146,7 +301,7 @@ func (s *Service) Status(ctx context.Context, name string) (Status, error) {
 }
 
 func (s *Service) Logs(ctx context.Context, name string, since time.Duration, lines, maxBytes int) (Logs, error) {
-	if err := s.requireAllowed(name, false); err != nil {
+	if err := s.requireStatusAllowed(name); err != nil {
 		return Logs{}, err
 	}
 	if since <= 0 {
@@ -193,7 +348,7 @@ func (s *Service) Logs(ctx context.Context, name string, since time.Duration, li
 }
 
 func (s *Service) JournalRead(ctx context.Context, name string, since time.Duration, lines, maxBytes int, cursor string) (JournalPage, error) {
-	if err := s.requireAllowed(name, false); err != nil {
+	if err := s.requireStatusAllowed(name); err != nil {
 		return JournalPage{}, err
 	}
 	if since <= 0 {
@@ -273,35 +428,32 @@ func parseJournalPage(out []byte) ([]string, string) {
 }
 
 func (s *Service) Restart(ctx context.Context, name string) (Status, error) {
-	if err := s.requireAllowed(name, true); err != nil {
-		return Status{}, err
-	}
-	if name == "mcpshka.service" {
-		return Status{}, errors.New("mcpshka.service restart is reserved for guarded self-deploy")
-	}
-	child, cancel := context.WithTimeout(ctx, commandTimeout)
-	defer cancel()
-	out, err := s.run(child, "restart", name)
-	if err != nil {
-		return Status{}, fmt.Errorf("systemctl restart %s: %w: %s", name, err, bounded(out))
-	}
-	return s.Status(ctx, name)
+	return s.Action(ctx, name, "restart")
 }
 
-func (s *Service) requireAllowed(name string, restart bool) error {
+func (s *Service) requireStatusAllowed(name string) error {
 	if !validServiceName(name) {
 		return fmt.Errorf("invalid systemd service name %q", name)
 	}
-	allowed := s.statusAllowed
-	kind := "status"
-	if restart {
-		allowed = s.restartAllowed
-		kind = "restart"
-	}
-	if _, ok := allowed[name]; !ok {
-		return fmt.Errorf("systemd service %q is not in the %s allowlist", name, kind)
+	if _, ok := s.statusAllowed[name]; !ok {
+		return fmt.Errorf("systemd service %q is not in the status allowlist", name)
 	}
 	return nil
+}
+
+func (s *Service) requireActionAllowed(name, action string) error {
+	if !validServiceName(name) {
+		return fmt.Errorf("invalid systemd service name %q", name)
+	}
+	if _, ok := s.mutationAllowed[name]; ok {
+		return nil
+	}
+	if action == "restart" {
+		if _, ok := s.restartAllowed[name]; ok {
+			return nil
+		}
+	}
+	return fmt.Errorf("systemd service %q is not in the mutation allowlist for %s", name, action)
 }
 
 func addList(dst map[string]struct{}, raw string) {
