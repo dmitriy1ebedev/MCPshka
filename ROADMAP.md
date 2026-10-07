@@ -116,6 +116,7 @@ Tier 3 можно разрабатывать после T2 Engineering Gate, н�
 - [x] Baseline H96: idle CPU/RAM, диск, температура и нагрузка соседних сервисов записаны 60-секундным steady-state окном.
 - [x] Локальный изолированный fault-harness: drop тестового transport, kill тестового `mcpshka`, реальный `ENOSPC`; production health до/после сохраняется.
 - [ ] Стенд: netns/VM + canary-узел (VPS) для destructive/remote fault-injection.
+  - DEFERRED по решению пользователя 2026-10-07: продолжать P2 без ожидания VPS. SSH `vps-awg31` (`100.110.173.110:22` и `213.176.65.24:22`) дал timeout; настроенный identity_ref находится в `/etc/lane/ssh/identities/vps-awg31`. Возобновить после восстановления SSH через утверждённый control plane; тесты изолировать от production VPN и сервисов. Пункт P0 остаётся открытым; это не приёмка P0 и не подтверждение OOB-путей P4.
 - [x] Локальный bounded cross-build harness: Linux ARM64/AMD64, ELF-architecture verify, временные артефакты автоматически очищаются.
 - [x] GitVerse CI workflow подготовлен: `go test ./...` + отдельные Linux ARM64/AMD64 build jobs через локально проверенный harness.
 - [x] Внешний GitVerse CI реально запущен: `go test ./...`, ARM64 и AMD64 build jobs зелёные.

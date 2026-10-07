@@ -165,6 +165,15 @@ func TestInstallBrokerSchedulesPinnedInstaller(t *testing.T) {
 	}
 
 	out, err := s.InstallBroker(context.Background(), repo)
+	if os.Geteuid() != 0 {
+		if err == nil || !strings.Contains(err.Error(), "protected after service-user activation") {
+			t.Fatalf("unprivileged broker bootstrap not rejected: %v", err)
+		}
+		if gotName != "" || out.State != "" {
+			t.Fatal("denied bootstrap scheduled a privileged operation")
+		}
+		return
+	}
 	if err != nil {
 		t.Fatal(err)
 	}

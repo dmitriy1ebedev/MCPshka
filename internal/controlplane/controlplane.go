@@ -27,6 +27,46 @@ const (
 	maxOutputBytes = 64 * 1024
 )
 
+var decisionRank = map[string]int{
+	DecisionSafe:             0,
+	DecisionGuarded:          1,
+	DecisionApprovalRequired: 2,
+	DecisionForbidden:        3,
+}
+
+// BaseDecision returns the minimum static risk class for an operation kind.
+// Runtime evidence may only escalate this class through EscalateDecision.
+func BaseDecision(kind string) string {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "read_only", "inspect", "status", "probe":
+		return DecisionSafe
+	case "self_deploy", "recovery", "tunnel_restart", "network", "vpn", "dns", "routes", "firewall":
+		return DecisionGuarded
+	case "agent_restart":
+		return DecisionForbidden
+	default:
+		return DecisionApprovalRequired
+	}
+}
+
+// EscalateDecision enforces the monotonic-risk law: automatic evaluation may
+// only retain or increase a risk class. Unknown classes fail closed.
+func EscalateDecision(current, next string) string {
+	currentRank, currentOK := decisionRank[current]
+	nextRank, nextOK := decisionRank[next]
+	if !currentOK || !nextOK {
+		return DecisionForbidden
+	}
+	if nextRank > currentRank {
+		return next
+	}
+	return current
+}
+
+func decisionAllowsExecution(decision string) bool {
+	return decision == DecisionSafe || decision == DecisionGuarded
+}
+
 type Path struct {
 	ID              string `json:"id"`
 	Kind            string `json:"kind"`
@@ -78,13 +118,32 @@ type BlastRadius struct {
 	ControlLossPossible  bool     `json:"control_loss_possible"`
 }
 
+type RecoveryEvidence struct {
+	CurrentHealth         string `json:"current_health"`
+	Reversible            bool   `json:"reversible"`
+	RecoveryPathAvailable bool   `json:"recovery_path_available"`
+	RollbackReady         bool   `json:"rollback_ready"`
+	Staged                bool   `json:"staged"`
+	RollbackSeconds       int    `json:"rollback_seconds,omitempty"`
+}
+
+type Notice struct {
+	Type     string `json:"type"`
+	Severity string `json:"severity"`
+	DedupKey string `json:"dedup_key"`
+	Message  string `json:"message"`
+}
+
 type Preflight struct {
-	Decision     string      `json:"decision"`
-	Allowed      bool        `json:"allowed"`
-	Reason       string      `json:"reason"`
-	BlastRadius  BlastRadius `json:"blast_radius"`
-	Requirements []string    `json:"requirements,omitempty"`
-	Snapshot     Snapshot    `json:"snapshot"`
+	Operation    string           `json:"operation"`
+	Decision     string           `json:"decision"`
+	Allowed      bool             `json:"allowed"`
+	Reason       string           `json:"reason"`
+	BlastRadius  BlastRadius      `json:"blast_radius"`
+	Recovery     RecoveryEvidence `json:"recovery"`
+	Notice       *Notice          `json:"notice,omitempty"`
+	Requirements []string         `json:"requirements,omitempty"`
+	Snapshot     Snapshot         `json:"snapshot"`
 }
 
 type commandRunner func(context.Context, string, ...string) ([]byte, bool, error)
@@ -290,7 +349,20 @@ func (s *Service) Preflight(ctx context.Context, req MutationRequest) (Preflight
 		affected = inferredAffected(req.Kind)
 	}
 	blast := blastRadius(snap, affected)
-	out := Preflight{Snapshot: snap, BlastRadius: blast}
+	baseDecision := BaseDecision(req.Kind)
+	out := Preflight{
+		Operation:   req.Kind,
+		Decision:    baseDecision,
+		Allowed:     decisionAllowsExecution(baseDecision),
+		Snapshot:    snap,
+		BlastRadius: blast,
+		Recovery:    recoveryEvidence(snap, req, blast),
+	}
+
+	// Inspection must remain available during recovery; this branch cannot authorize mutations.
+	if baseDecision == DecisionSafe {
+		return decide(out, DecisionSafe, true, "read-only operation has no mutation blast radius"), nil
+	}
 
 	if snap.EmergencyState != "healthy" && req.Kind != "recovery" {
 		return decide(out, DecisionForbidden, false, "control plane is already degraded; recover before unrelated mutation",
@@ -306,6 +378,9 @@ func (s *Service) Preflight(ctx context.Context, req MutationRequest) (Preflight
 	}
 
 	switch req.Kind {
+	case "read_only", "inspect", "status", "probe":
+		return decide(out, DecisionSafe, true, "read-only operation has no mutation blast radius"), nil
+
 	case "self_deploy":
 		if !snap.RollbackReady || snap.Primary == "" {
 			return decide(out, DecisionForbidden, false, "guarded self-deploy requires a healthy primary path and validated rollback binary",
@@ -359,11 +434,63 @@ func (s *Service) Preflight(ctx context.Context, req MutationRequest) (Preflight
 }
 
 func decide(in Preflight, decision string, allowed bool, reason string, requirements ...string) Preflight {
-	in.Decision = decision
-	in.Allowed = allowed
+	in.Decision = EscalateDecision(in.Decision, decision)
+	in.Allowed = allowed && decisionAllowsExecution(in.Decision)
 	in.Reason = reason
 	in.Requirements = requirements
+	in.Notice = nil
+	switch {
+	case in.Operation == "recovery":
+		severity := "info"
+		if in.Recovery.CurrentHealth != "healthy" {
+			severity = "warning"
+		}
+		in.Notice = &Notice{
+			Type:     "recovery_notice",
+			Severity: severity,
+			DedupKey: "recovery:" + in.Recovery.CurrentHealth,
+			Message:  reason,
+		}
+	case in.Decision == DecisionApprovalRequired:
+		in.Notice = &Notice{
+			Type:     "approval_request",
+			Severity: "warning",
+			DedupKey: "approval:" + in.Operation + ":" + strings.Join(in.BlastRadius.AffectedPaths, ","),
+			Message:  reason,
+		}
+	}
 	return in
+}
+
+func recoveryEvidence(s Snapshot, req MutationRequest, blast BlastRadius) RecoveryEvidence {
+	timedRollback := req.Staged && req.RollbackSeconds >= 30 && req.RollbackSeconds <= 900
+	reversible := false
+	recoveryAvailable := false
+	switch req.Kind {
+	case "read_only", "inspect", "status", "probe":
+		reversible = true
+		recoveryAvailable = true
+	case "self_deploy":
+		reversible = s.RollbackReady
+		recoveryAvailable = s.RollbackReady && s.Primary != ""
+	case "tunnel_restart":
+		reversible = timedRollback
+		recoveryAvailable = timedRollback && blast.VerifiedBackupExists
+	case "network", "vpn", "dns", "routes", "firewall":
+		reversible = timedRollback
+		recoveryAvailable = timedRollback && (!blast.PrimaryAffected || blast.VerifiedBackupExists)
+	case "recovery":
+		reversible = s.RollbackReady || timedRollback
+		recoveryAvailable = s.RollbackReady || blast.VerifiedBackupExists || timedRollback
+	}
+	return RecoveryEvidence{
+		CurrentHealth:         s.EmergencyState,
+		Reversible:            reversible,
+		RecoveryPathAvailable: recoveryAvailable,
+		RollbackReady:         s.RollbackReady,
+		Staged:                req.Staged,
+		RollbackSeconds:       req.RollbackSeconds,
+	}
 }
 
 func blastRadius(s Snapshot, affected []string) BlastRadius {
