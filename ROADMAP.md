@@ -124,12 +124,13 @@ Tier 3 можно разрабатывать после T2 Engineering Gate, н�
 
 - canonical v2 adoption commit: `f45e1ed`; один worktree, branch `main`, после adoption tree clean;
 - GitVerse используется только как private snapshot mirror: локальный `main` хранит полную историю, remote `main` публикуется одним parentless commit через `packaging/gitverse/push_snapshot.py` с `--force-with-lease`; обычный накопительный push запрещён;
-- production: `0.1.a.43`, SHA-256 `e5a89cddf35ba51cd3b64da6347317530f4cb4da33e65b1fd9a7134b9ae32c1f`; production verify green;
-- rollback candidate: `0.1.a.42`, SHA-256 `bdbf04a895ccefac858b45aadee5a562c3cff1ed462a2a4d4f575ac56a918e1d`; local non-production stand прошёл `0.1.a.43 → 0.1.a.42 → 0.1.a.43` с health verify на каждом шаге, production всё время оставался `0.1.a.43`;
+- production: `0.1.a.45`, SHA-256 `5adeafb7294378ff0dc4269ce6863aebab8ffe4169ff586262ccaf6b2f14016d`; production verify green;
+- rollback candidate: `0.1.a.44`, SHA-256 `e7116d458241bc6fca7bd2c5212fcf4be78e6a40162d4580388d61e329fdead6`; local non-production stand прошёл `0.1.a.45 → 0.1.a.44 → 0.1.a.45` с health verify на каждом шаге, production всё время оставался `0.1.a.45`;
 - active deploy state отсутствует; активных stale `mcpshka-job-*.scope` на снимке нет, кроме текущего bounded inspection job; persisted jobs занимают ~1.7 MiB, terminal jobs старше 24h отсутствуют, default reaper retention = 24h; Workflow Engine ещё не реализован;
-- candidate cleanup завершён: сохранены только production/rollback `0.1.a.43` / `0.1.a.42`; `candidate-state-* ` не обнаружены;
+- candidate cleanup завершён: сохранены только production/rollback `0.1.a.45` / `0.1.a.44`; `candidate-state-* ` не обнаружены;
 - legacy `remoutka` runtime/state/config/binary paths в проверенных MCPshka locations не обнаружены; найден только migration script;
-- production battle-smoke `0.1.a.43`: 50 tools; idempotency, single-writer lease, filesystem containment, bounded artifacts/output, job cancel/timeout PASS; набор из 11 running Docker containers до/после не изменился;
+- production battle-smoke `0.1.a.45`: 50 tools; idempotency, single-writer lease, `UNTRUSTED` labels on fs/git/journal evidence, filesystem containment, bounded artifacts/output, job cancel/timeout PASS; набор из 11 running Docker containers до/после не изменился;
+- production auth acceptance `0.1.a.45`: `/etc/mcpshka/auth.json` regular `0600`, хранит SHA-256 token digests без plaintext token fields; anonymous `/mcp` → `401`; текущий `openai-tunnel` credential авторизован; rotation/revocation и legacy-token bypass покрыты тестами;
 - local build-matrix: Linux ARM64 (`EM_AARCH64=183`) и AMD64 (`EM_X86_64=62`) успешно собраны и проверены; после первого общего wall-timeout работа reconciled без слепого retry, сборки разделены по arch, временные артефакты очищены;
 - control plane: primary = `openai_tunnel`; Tailscale transport online, но не является management endpoint; verified backups = 0; LANE authoritative = true; rollback-ready = true;
 - критический gap P0/P4: независимый verified OOB management path пока не подтверждён;
@@ -140,13 +141,13 @@ Tier 3 можно разрабатывать после T2 Engineering Gate, н�
 
 ## P1 — Security Core (v1: 35 core, 41 core)
 
-- [ ] Auth эндпоинта: AI identity, токены, rotation, revocation; анонимный доступ невозможен.
+- [x] Auth эндпоинта: AI identity, токены, rotation, revocation; анонимный доступ невозможен.
 - [ ] Отдельный OS user; narrow sudo broker (allow-list операций, не shell).
 - [ ] Capability policy: tool → роль → scope.
 - [ ] Filesystem containment; secret isolation (секреты не попадают в контекст AI, логи, handoff).
 - [x] Approval tokens: одноразовые, привязаны к хешу плана, с TTL.
 - [x] Append-only audit с redaction.
-- [ ] Метки `TRUSTED`/`UNTRUSTED` на входящих данных.
+- [x] Метки `TRUSTED`/`UNTRUSTED` на входящих данных.
 - [ ] Список protected core.
 
 **DONE:**
