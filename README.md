@@ -21,7 +21,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.41
+## Current alpha: 0.1.a.42
 
 Implemented:
 
@@ -107,7 +107,7 @@ Implemented:
 - network_snapshot returns bounded links/addresses, routes, resolver configuration, listening TCP/UDP sockets, VPN interface awareness and a stable state fingerprint using fixed read-only commands
 - network_connectivity runs fixed-target bounded DNS and HTTPS probes; it accepts no arbitrary destination from the caller
 - VPN awareness identifies Tailscale, WireGuard and generic tunnel interfaces without reading private VPN keys
-- control_path_status identifies the active outbound MCP path, transport-only fallbacks, verified backups, Tailscale transport state, LANE authority, rollback readiness and emergency state
+- control_path_status identifies the active outbound MCP path, transport-only fallbacks, verified backups, bounded Tailscale peer summaries (host/DNS/IP/online/active/exit-node only; no node keys), LANE authority, rollback readiness and emergency state
 - mutation_preflight assesses blast radius and blocks loss of the only verified management path; LANE-managed network mutations must be provider-owned, staged and rollback-bounded
 - generic direct network-control CLIs (ip/route/ifconfig/tc/ethtool/nmcli/networkctl/resolvectl/tailscale/wg/wg-quick/openvpn) are privileged by default; normal inspection uses bounded dedicated tools and persistent writes use LANE
 - bounded local LANE provider uses the trusted `/run/lane/api.sock` business API instead of duplicating routes/firewall/VPN writers
@@ -198,7 +198,7 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.41 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.42 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
 Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. Destructive commands now require a separate one-time approval capability, while explicitly denied commands remain unapprovable. The project still needs a dedicated service identity/sandbox boundary and OAuth-capable authentication before wider remote deployment.
 

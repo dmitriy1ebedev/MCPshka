@@ -39,15 +39,26 @@ type Path struct {
 	Reason          string `json:"reason,omitempty"`
 }
 
+type TailscalePeer struct {
+	HostName     string   `json:"host_name,omitempty"`
+	DNSName      string   `json:"dns_name,omitempty"`
+	OS           string   `json:"os,omitempty"`
+	TailscaleIPs []string `json:"tailscale_ips,omitempty"`
+	Online       bool     `json:"online"`
+	Active       bool     `json:"active"`
+	ExitNode     bool     `json:"exit_node"`
+}
+
 type Snapshot struct {
-	CapturedAt        time.Time `json:"captured_at"`
-	Primary           string    `json:"primary,omitempty"`
-	Paths             []Path    `json:"paths"`
-	VerifiedBackups   []string  `json:"verified_backups"`
-	LANEAuthoritative bool      `json:"lane_authoritative"`
-	RollbackReady     bool      `json:"rollback_ready"`
-	EmergencyState    string    `json:"emergency_state"`
-	Warnings          []string  `json:"warnings,omitempty"`
+	CapturedAt        time.Time       `json:"captured_at"`
+	Primary           string          `json:"primary,omitempty"`
+	Paths             []Path          `json:"paths"`
+	VerifiedBackups   []string        `json:"verified_backups"`
+	TailscalePeers    []TailscalePeer `json:"tailscale_peers,omitempty"`
+	LANEAuthoritative bool            `json:"lane_authoritative"`
+	RollbackReady     bool            `json:"rollback_ready"`
+	EmergencyState    string          `json:"emergency_state"`
+	Warnings          []string        `json:"warnings,omitempty"`
 }
 
 type MutationRequest struct {
@@ -175,6 +186,15 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 				Self         struct {
 					Online bool
 				}
+				Peer map[string]struct {
+					HostName     string
+					DNSName      string
+					OS           string
+					TailscaleIPs []string
+					Online       bool
+					Active       bool
+					ExitNode     bool
+				}
 			}
 			if err := json.Unmarshal(tsRaw, &status); err != nil {
 				out.Warnings = append(out.Warnings, "tailscale decode: "+err.Error())
@@ -187,6 +207,40 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 				if tsPath.TransportReady {
 					tsPath.Reason = "transport online; direct MCP management endpoint is not configured"
 				}
+				for _, peer := range status.Peer {
+					item := TailscalePeer{
+						HostName: peer.HostName,
+						DNSName:  peer.DNSName,
+						OS:       peer.OS,
+						Online:   peer.Online,
+						Active:   peer.Active,
+						ExitNode: peer.ExitNode,
+					}
+					for _, rawIP := range peer.TailscaleIPs {
+						if len(item.TailscaleIPs) >= 4 {
+							break
+						}
+						if net.ParseIP(rawIP) != nil {
+							item.TailscaleIPs = append(item.TailscaleIPs, rawIP)
+						}
+					}
+					if item.HostName == "" && item.DNSName == "" && len(item.TailscaleIPs) == 0 {
+						continue
+					}
+					out.TailscalePeers = append(out.TailscalePeers, item)
+					if len(out.TailscalePeers) >= 64 {
+						break
+					}
+				}
+				sort.Slice(out.TailscalePeers, func(i, j int) bool {
+					if out.TailscalePeers[i].HostName != out.TailscalePeers[j].HostName {
+						return out.TailscalePeers[i].HostName < out.TailscalePeers[j].HostName
+					}
+					if out.TailscalePeers[i].DNSName != out.TailscalePeers[j].DNSName {
+						return out.TailscalePeers[i].DNSName < out.TailscalePeers[j].DNSName
+					}
+					return strings.Join(out.TailscalePeers[i].TailscaleIPs, ",") < strings.Join(out.TailscalePeers[j].TailscaleIPs, ",")
+				})
 			}
 		}
 	}
