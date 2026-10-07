@@ -10,10 +10,13 @@ This is the supported outbound-only path for connecting the local MCPshka MCP se
 - tunnel profile: `/etc/mcpshka/tunnel-client.yaml`
 - runtime credentials: `/etc/mcpshka/tunnel.env`
 - local MCP Authorization header: `/etc/mcpshka/mcp-auth-header`
+- MCPshka hashed identity registry: `/etc/mcpshka/auth.json`
 - service: `mcpshka-tunnel.service`
 - health/admin UI: `127.0.0.1:8768`
 
-The local MCP bearer token is not embedded in YAML. tunnel-client reads the complete Authorization header from a root-only file.
+The local MCP bearer token is not embedded in YAML. tunnel-client reads the complete Authorization header from a root-only file. MCPshka itself authenticates that bearer through `auth.json`, which stores only a credential identity and SHA-256 digest. Registry entries support overlap during rotation plus immediate revocation/expiry without restarting MCPshka.
+
+During migration from pre-registry releases, `MCPSHKA_TOKEN` may remain temporarily in the server environment only to preserve rollback to the previous binary. Once the rollback release is registry-aware, the plaintext environment copy can be removed; the tunnel still keeps its root-only Authorization header.
 
 ## Provisioning boundary
 
