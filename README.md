@@ -21,7 +21,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.33
+## Current alpha: 0.1.a.34
 
 Implemented:
 
@@ -96,6 +96,8 @@ Implemented:
 - service_logs returns recent journal lines for an allowlisted service with hard time, line and byte caps
 - service_restart requires a separate restart allowlist plus idempotency; mcpshka.service self-restart remains reserved for guarded self-deploy
 - systemd allowlists are extended with MCPSHKA_SYSTEMD_SERVICES and MCPSHKA_SYSTEMD_RESTART_SERVICES
+- docker_list/docker_status expose bounded compact container state; docker_logs has hard time/line/byte caps
+- docker_restart requires MCPSHKA_DOCKER_RESTART_CONTAINERS plus idempotency; generic docker execution remains privileged
 - hardened systemd service packaging with atomic install, uninstall and rollback
 - production systemd deployment on the H96 Max X3
 - pinned official OpenAI tunnel-client packaging for ARM64/AMD64 with SHA-256 verification
@@ -154,6 +156,7 @@ Profile commands are direct executable+argv definitions, not shell strings. They
     internal/artifacts    short-lived streaming download tickets
     internal/audit        rotated JSONL audit trail and redaction
     internal/deploy       guarded self-deployment scheduling and durable status
+    internal/dockerops    bounded Docker list/status/logs and allowlisted restart
     internal/filesystem   bounded list/read/search and atomic guarded patching
     internal/gitops       bounded Git status/diff operations
     internal/idempotency  durable retry-key state and replay protection
@@ -175,7 +178,7 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.31 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.34 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
 Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. Destructive commands now require a separate one-time approval capability, while explicitly denied commands remain unapprovable. The project still needs a dedicated service identity/sandbox boundary and OAuth-capable authentication before wider remote deployment.
 

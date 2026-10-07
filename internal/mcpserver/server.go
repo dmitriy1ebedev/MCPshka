@@ -20,6 +20,7 @@ import (
 	"mcpshka/internal/artifacts"
 	"mcpshka/internal/audit"
 	"mcpshka/internal/deploy"
+	"mcpshka/internal/dockerops"
 	"mcpshka/internal/filesystem"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/idempotency"
@@ -33,7 +34,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.33"
+const Version = "0.1.a.34"
 
 type EmptyInput struct{}
 
@@ -68,6 +69,26 @@ type ServiceLogsInput struct {
 	SinceSeconds int64  "json:\"since_seconds,omitempty\" jsonschema:\"Lookback window in seconds; defaults to 900 and is capped at 86400.\""
 	Lines        int    "json:\"lines,omitempty\" jsonschema:\"Maximum journal lines; defaults to 100 and is capped at 500.\""
 	MaxBytes     int    "json:\"max_bytes,omitempty\" jsonschema:\"Maximum returned journal bytes; defaults to 32768 and is capped at 65536.\""
+}
+
+type DockerListInput struct {
+	MaxEntries int "json:\"max_entries,omitempty\" jsonschema:\"Maximum containers returned; defaults to 64 and is capped at 128.\""
+}
+
+type DockerContainerInput struct {
+	Container string "json:\"container\" jsonschema:\"Docker container name.\""
+}
+
+type DockerLogsInput struct {
+	Container    string "json:\"container\" jsonschema:\"Docker container name.\""
+	SinceSeconds int64  "json:\"since_seconds,omitempty\" jsonschema:\"Lookback window in seconds; defaults to 900 and is capped at 86400.\""
+	Lines        int    "json:\"lines,omitempty\" jsonschema:\"Maximum log lines; defaults to 100 and is capped at 500.\""
+	MaxBytes     int    "json:\"max_bytes,omitempty\" jsonschema:\"Maximum returned log bytes; defaults to 32768 and is capped at 65536.\""
+}
+
+type DockerRestartInput struct {
+	Container      string "json:\"container\" jsonschema:\"Docker container name from the restart allowlist.\""
+	IdempotencyKey string "json:\"idempotency_key\" jsonschema:\"Required retry key so reconnects cannot restart a container twice.\""
 }
 
 type ExecStartInput struct {
@@ -236,6 +257,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	leases := projectlease.New(filepath.Join(filepath.Dir(manager.StateDir()), "leases"), manager.Policy())
 	idempotencyStore := idempotency.New(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"))
 	systemdServices := systemdsvc.NewFromEnvironment()
+	dockerService := dockerops.NewFromEnvironment()
 	approvalStore := manager.ApprovalStore()
 	if approvalStore == nil {
 		approvalStore = approval.New(filepath.Join(filepath.Dir(manager.StateDir()), "approvals"))
@@ -349,6 +371,51 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		}{Service: in.Service}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "service_restart", payload, func() (systemdsvc.Status, error) {
 			return systemdServices.Restart(ctx, in.Service)
+		})
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "docker_list",
+		Description: "List Docker containers with bounded entries and compact state fields.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in DockerListInput) (*mcp.CallToolResult, dockerops.ListResult, error) {
+		out, err := dockerService.List(ctx, in.MaxEntries)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "docker_status",
+		Description: "Return compact Docker state and health for one validated container name.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in DockerContainerInput) (*mcp.CallToolResult, dockerops.Status, error) {
+		out, err := dockerService.Status(ctx, in.Container)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "docker_logs",
+		Description: "Return bounded recent Docker logs for one validated container name with hard time, line and byte caps.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in DockerLogsInput) (*mcp.CallToolResult, dockerops.Logs, error) {
+		since := time.Duration(in.SinceSeconds) * time.Second
+		out, err := dockerService.Logs(ctx, in.Container, since, in.Lines, in.MaxBytes)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "docker_restart",
+		Description: "Restart one explicitly restart-allowlisted Docker container and return compact state. Requires idempotency.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in DockerRestartInput) (*mcp.CallToolResult, dockerops.Status, error) {
+		if strings.TrimSpace(in.IdempotencyKey) == "" {
+			return nil, dockerops.Status{}, errors.New("idempotency_key is required for docker_restart")
+		}
+		payload := struct {
+			Container string
+		}{Container: in.Container}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "docker_restart", payload, func() (dockerops.Status, error) {
+			return dockerService.Restart(ctx, in.Container)
 		})
 		return nil, out, err
 	})
