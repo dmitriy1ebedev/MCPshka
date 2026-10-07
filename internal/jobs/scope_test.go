@@ -1,8 +1,11 @@
 package jobs
 
 import (
+	"os"
+	"os/exec"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestBuildScopedCommandUsesHardCgroupProperties(t *testing.T) {
@@ -15,8 +18,6 @@ func TestBuildScopedCommandUsesHardCgroupProperties(t *testing.T) {
 	}
 	for _, want := range []string{
 		"--scope",
-		"--wait",
-		"--pipe",
 		"--collect",
 		"--unit=mcpshka-job-abc-1.scope",
 		"--property=MemoryMax=268435456",
@@ -49,6 +50,45 @@ func TestScopeUnitValidation(t *testing.T) {
 		if validScopeUnit(unit) {
 			t.Fatalf("invalid unit accepted: %q", unit)
 		}
+	}
+}
+
+func TestSystemdScopeIntegration(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("systemd scope integration requires root")
+	}
+	m, work := testManager(t)
+	if err := m.EnableSystemdScopes(); err != nil {
+		t.Skipf("systemd scopes unavailable: %v", err)
+	}
+	printf, err := exec.LookPath("printf")
+	if err != nil {
+		t.Skip("printf not found")
+	}
+	started, err := m.StartWithOptions(printf, []string{"scope-ok"}, work, StartOptions{
+		Timeout:          10 * time.Second,
+		OutputLimitBytes: 4096,
+		MemoryLimitBytes: 256 * 1024 * 1024,
+		CPUQuotaPercent:  100,
+		ProcessLimit:     8,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if started.ScopeUnit == "" {
+		t.Fatalf("missing scope unit: %+v", started)
+	}
+	finished := waitForTerminal(t, m, started.ID)
+	if finished.State != Done {
+		stderr, _ := m.Read(started.ID, "stderr", 0, 4096)
+		t.Fatalf("scoped job state=%s err=%q stderr=%q", finished.State, finished.Error, stderr.Text)
+	}
+	stdout, err := m.Read(started.ID, "stdout", 0, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stdout.Text != "scope-ok" {
+		t.Fatalf("scoped stdout=%q", stdout.Text)
 	}
 }
 

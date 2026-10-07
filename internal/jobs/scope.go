@@ -57,8 +57,6 @@ func buildScopedCommand(id, command string, args []string, memoryLimit int64, cp
 	scopeArgs := []string{
 		"--scope",
 		"--quiet",
-		"--wait",
-		"--pipe",
 		"--collect",
 		"--unit=" + unit,
 		"--property=MemoryMax=" + strconv.FormatInt(memoryLimit, 10),
