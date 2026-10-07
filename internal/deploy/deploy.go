@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"mcpshka/internal/brokerclient"
@@ -19,9 +20,11 @@ import (
 )
 
 const (
-	DefaultRepoRoot   = "/root/repos/mcpshka"
-	DefaultTarget     = "/usr/local/bin/mcpshka"
-	DefaultSystemdRun = "/usr/bin/systemd-run"
+	DefaultRepoRoot           = "/root/repos/mcpshka"
+	DefaultTarget             = "/usr/local/bin/mcpshka"
+	DefaultSystemdRun         = "/usr/bin/systemd-run"
+	InstalledSelfDeploy       = "/usr/local/libexec/mcpshka-self-deploy"
+	InstalledServiceMigration = "/usr/local/libexec/mcpshka-migrate-service-user"
 )
 
 type Status struct {
@@ -156,19 +159,31 @@ func (s *Service) Start(ctx context.Context, path, candidate, expectedVersion st
 	}
 
 	helper := filepath.Join(s.repoRoot, "packaging", "native", "self-deploy.sh")
-	helperReal, err := s.policy.ResolveExisting(helper)
-	if err != nil {
-		return Result{}, err
+	if brokerclient.Enabled() {
+		helper = InstalledSelfDeploy
 	}
-	if helperReal != helper {
-		return Result{}, fmt.Errorf("self-deploy helper must not be redirected")
+	helperReal := helper
+	if helper != InstalledSelfDeploy {
+		helperReal, err = s.policy.ResolveExisting(helper)
+		if err != nil {
+			return Result{}, err
+		}
+		if helperReal != helper {
+			return Result{}, fmt.Errorf("self-deploy helper must not be redirected")
+		}
 	}
-	helperInfo, err := os.Stat(helperReal)
-	if err != nil {
-		return Result{}, err
-	}
-	if !helperInfo.Mode().IsRegular() || helperInfo.Mode().Perm()&0111 == 0 {
-		return Result{}, fmt.Errorf("self-deploy helper is not executable")
+	if helper == InstalledSelfDeploy {
+		if err := validateRootOwnedHelper(helperReal); err != nil {
+			return Result{}, fmt.Errorf("installed self-deploy helper: %w", err)
+		}
+	} else {
+		helperInfo, err := os.Stat(helperReal)
+		if err != nil {
+			return Result{}, err
+		}
+		if !helperInfo.Mode().IsRegular() || helperInfo.Mode().Perm()&0111 == 0 {
+			return Result{}, fmt.Errorf("self-deploy helper is not executable")
+		}
 	}
 
 	currentVersion, err := binaryVersion(ctx, s.target)
@@ -247,6 +262,9 @@ func (s *Service) Start(ctx context.Context, path, candidate, expectedVersion st
 }
 
 func (s *Service) InstallBroker(ctx context.Context, path string) (BrokerInstallResult, error) {
+	if brokerclient.Enabled() || os.Geteuid() != 0 {
+		return BrokerInstallResult{}, fmt.Errorf("broker installation is protected after service-user activation")
+	}
 	root, err := s.policy.ResolveExisting(path)
 	if err != nil {
 		return BrokerInstallResult{}, err
@@ -333,6 +351,9 @@ func (s *Service) InstallBroker(ctx context.Context, path string) (BrokerInstall
 }
 
 func (s *Service) MigrateServiceUser(ctx context.Context, path string) (ServiceUserMigrationResult, error) {
+	if brokerclient.Enabled() || os.Geteuid() != 0 {
+		return ServiceUserMigrationResult{}, fmt.Errorf("service-user migration is a one-time root bootstrap operation")
+	}
 	root, err := s.policy.ResolveExisting(path)
 	if err != nil {
 		return ServiceUserMigrationResult{}, err
@@ -340,20 +361,9 @@ func (s *Service) MigrateServiceUser(ctx context.Context, path string) (ServiceU
 	if filepath.Clean(root) != s.repoRoot {
 		return ServiceUserMigrationResult{}, fmt.Errorf("service-user migration currently supports only %s", s.repoRoot)
 	}
-	helper := filepath.Join(s.repoRoot, "packaging", "native", "migrate-service-user.sh")
-	helperReal, err := s.policy.ResolveExisting(helper)
-	if err != nil {
-		return ServiceUserMigrationResult{}, err
-	}
-	if helperReal != helper {
-		return ServiceUserMigrationResult{}, fmt.Errorf("service-user migration helper must not be redirected")
-	}
-	info, err := os.Stat(helperReal)
-	if err != nil {
-		return ServiceUserMigrationResult{}, err
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
-		return ServiceUserMigrationResult{}, fmt.Errorf("service-user migration helper is not executable")
+	helperReal := InstalledServiceMigration
+	if err := validateRootOwnedHelper(helperReal); err != nil {
+		return ServiceUserMigrationResult{}, fmt.Errorf("installed service-user migration helper: %w", err)
 	}
 	id, err := deploymentID()
 	if err != nil {
@@ -413,6 +423,9 @@ func (s *Service) ServiceUserMigrationStatus(id string) (ServiceUserMigrationSta
 }
 
 func (s *Service) RollbackServiceUser(ctx context.Context, path, id string) (ServiceUserMigrationResult, error) {
+	if brokerclient.Enabled() || os.Geteuid() != 0 {
+		return ServiceUserMigrationResult{}, fmt.Errorf("service-user rollback requires an external root recovery path")
+	}
 	root, err := s.policy.ResolveExisting(path)
 	if err != nil {
 		return ServiceUserMigrationResult{}, err
@@ -427,20 +440,9 @@ func (s *Service) RollbackServiceUser(ctx context.Context, path, id string) (Ser
 	if status.State != "succeeded" {
 		return ServiceUserMigrationResult{}, fmt.Errorf("migration %s is not rollback-ready: state=%s", id, status.State)
 	}
-	helper := filepath.Join(s.repoRoot, "packaging", "native", "migrate-service-user.sh")
-	helperReal, err := s.policy.ResolveExisting(helper)
-	if err != nil {
-		return ServiceUserMigrationResult{}, err
-	}
-	if helperReal != helper {
-		return ServiceUserMigrationResult{}, fmt.Errorf("service-user migration helper must not be redirected")
-	}
-	info, err := os.Stat(helperReal)
-	if err != nil {
-		return ServiceUserMigrationResult{}, err
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
-		return ServiceUserMigrationResult{}, fmt.Errorf("service-user migration helper is not executable")
+	helperReal := InstalledServiceMigration
+	if err := validateRootOwnedHelper(helperReal); err != nil {
+		return ServiceUserMigrationResult{}, fmt.Errorf("installed service-user migration helper: %w", err)
 	}
 	unit := "mcpshka-user-rollback-" + id
 	args := []string{
@@ -615,6 +617,24 @@ func (s *Service) Status(id string) (Status, error) {
 		return Status{}, fmt.Errorf("deployment status id mismatch")
 	}
 	return status, nil
+}
+
+func validateRootOwnedHelper(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return fmt.Errorf("helper must be an executable regular non-symlink file")
+	}
+	if info.Mode().Perm()&0022 != 0 {
+		return fmt.Errorf("helper must not be group/world writable")
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Uid != 0 {
+		return fmt.Errorf("helper must be owned by root")
+	}
+	return nil
 }
 
 func binaryVersion(parent context.Context, path string) (string, error) {

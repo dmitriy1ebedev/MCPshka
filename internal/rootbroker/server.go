@@ -34,6 +34,7 @@ type BrokerRunner func(context.Context, Config, string, []string) ([]byte, error
 type Server struct {
 	Config        Config
 	AllowedUID    uint32
+	AllowedPID    func() (int32, error)
 	MaxConcurrent int
 	Run           BrokerRunner
 }
@@ -86,13 +87,13 @@ func (s *Server) handle(conn *net.UnixConn) {
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(35 * time.Second))
 
-	uid, err := peerUID(conn)
+	cred, err := peerCred(conn)
 	if err != nil {
 		_ = writeResponse(conn, Response{OK: false, Error: "peer authentication failed"})
 		return
 	}
-	if uid != 0 && uid != s.AllowedUID {
-		_ = writeResponse(conn, Response{OK: false, Error: "peer uid not authorized"})
+	if err := authorizePeer(cred, s.AllowedUID, s.AllowedPID); err != nil {
+		_ = writeResponse(conn, Response{OK: false, Error: err.Error()})
 		return
 	}
 
@@ -138,6 +139,26 @@ func (s *Server) handle(conn *net.UnixConn) {
 	_ = writeResponse(conn, resp)
 }
 
+func authorizePeer(cred *syscall.Ucred, allowedUID uint32, allowedPID func() (int32, error)) error {
+	if cred == nil {
+		return errors.New("peer authentication failed")
+	}
+	if cred.Uid == 0 {
+		return nil
+	}
+	if cred.Uid != allowedUID {
+		return errors.New("peer uid not authorized")
+	}
+	if allowedPID == nil {
+		return errors.New("peer pid policy unavailable")
+	}
+	pid, err := allowedPID()
+	if err != nil || pid <= 0 || cred.Pid != pid {
+		return errors.New("peer pid not authorized")
+	}
+	return nil
+}
+
 func writeResponse(conn *net.UnixConn, resp Response) error {
 	data, err := json.Marshal(resp)
 	if err != nil {
@@ -160,23 +181,23 @@ func boundedError(v string) string {
 	return v
 }
 
-func peerUID(conn *net.UnixConn) (uint32, error) {
+func peerCred(conn *net.UnixConn) (*syscall.Ucred, error) {
 	raw, err := conn.SyscallConn()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	var cred *syscall.Ucred
 	var sockErr error
 	if err := raw.Control(func(fd uintptr) {
 		cred, sockErr = syscall.GetsockoptUcred(int(fd), syscall.SOL_SOCKET, syscall.SO_PEERCRED)
 	}); err != nil {
-		return 0, err
+		return nil, err
 	}
 	if sockErr != nil {
-		return 0, sockErr
+		return nil, sockErr
 	}
 	if cred == nil {
-		return 0, fmt.Errorf("missing peer credentials")
+		return nil, fmt.Errorf("missing peer credentials")
 	}
-	return cred.Uid, nil
+	return cred, nil
 }

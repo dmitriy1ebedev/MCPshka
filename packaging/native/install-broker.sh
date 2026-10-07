@@ -5,6 +5,15 @@ umask 077
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BROKER_SOURCE="$ROOT_DIR/bin/mcpshka-broker"
 BROKER_TARGET="/usr/local/libexec/mcpshka-broker"
+INSTALLER_TARGET="/usr/local/libexec/mcpshka-install-broker"
+SELF_DEPLOY_SOURCE="$ROOT_DIR/packaging/native/self-deploy.sh"
+SELF_DEPLOY_TARGET="/usr/local/libexec/mcpshka-self-deploy"
+MIGRATION_SOURCE="$ROOT_DIR/packaging/native/migrate-service-user.sh"
+MIGRATION_TARGET="/usr/local/libexec/mcpshka-migrate-service-user"
+AUTH_MIGRATOR_SOURCE="$ROOT_DIR/packaging/native/migrate-auth-registry.py"
+AUTH_MIGRATOR_TARGET="/usr/local/libexec/mcpshka-migrate-auth-registry.py"
+USER_UNIT_SOURCE="$ROOT_DIR/packaging/systemd/mcpshka.service"
+USER_UNIT_TARGET="/usr/local/libexec/mcpshka-user.service"
 CONFIG_DIR="/etc/mcpshka"
 ENV_FILE="$CONFIG_DIR/mcpshka.env"
 BROKER_CONFIG="$CONFIG_DIR/broker.json"
@@ -16,7 +25,12 @@ BROKER_SOCKET="/run/mcpshka-broker/broker.sock"
 
 if [[ $EUID -ne 0 ]]; then echo "install-broker.sh must run as root" >&2; exit 1; fi
 if [[ ! -x "$BROKER_SOURCE" ]]; then echo "missing broker binary: $BROKER_SOURCE" >&2; exit 1; fi
-if [[ ! -f "$UNIT_SOURCE" ]]; then echo "missing broker unit: $UNIT_SOURCE" >&2; exit 1; fi
+if [[ ! -f "$UNIT_SOURCE" || -L "$UNIT_SOURCE" ]]; then echo "missing/unsafe broker unit: $UNIT_SOURCE" >&2; exit 1; fi
+for helper in "$SELF_DEPLOY_SOURCE" "$MIGRATION_SOURCE" "$ROOT_DIR/packaging/native/install-broker.sh"; do
+  [[ -f "$helper" && ! -L "$helper" && -x "$helper" ]] || { echo "missing/unsafe root helper: $helper" >&2; exit 1; }
+done
+[[ -f "$AUTH_MIGRATOR_SOURCE" && ! -L "$AUTH_MIGRATOR_SOURCE" ]] || { echo "missing/unsafe auth migrator" >&2; exit 1; }
+[[ -f "$USER_UNIT_SOURCE" && ! -L "$USER_UNIT_SOURCE" ]] || { echo "missing/unsafe user service unit" >&2; exit 1; }
 systemd-analyze verify "$UNIT_SOURCE" >/dev/null
 
 if ! getent group "$MCPSHKA_USER" >/dev/null; then groupadd --system "$MCPSHKA_USER"; fi
@@ -26,6 +40,11 @@ fi
 
 install -d -o root -g root -m 0755 /usr/local/libexec
 install -o root -g root -m 0755 "$BROKER_SOURCE" "$BROKER_TARGET"
+install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/install-broker.sh" "$INSTALLER_TARGET"
+install -o root -g root -m 0755 "$SELF_DEPLOY_SOURCE" "$SELF_DEPLOY_TARGET"
+install -o root -g root -m 0755 "$MIGRATION_SOURCE" "$MIGRATION_TARGET"
+install -o root -g root -m 0644 "$AUTH_MIGRATOR_SOURCE" "$AUTH_MIGRATOR_TARGET"
+install -o root -g root -m 0644 "$USER_UNIT_SOURCE" "$USER_UNIT_TARGET"
 install -d -o root -g root -m 0700 "$CONFIG_DIR"
 
 config_tmp="$(mktemp "$CONFIG_DIR/.broker.json.XXXXXX")"
@@ -78,7 +97,7 @@ systemctl --quiet is-active mcpshka-broker.service
 broker_ready=0
 for _ in {1..25}; do
   if [[ -S "$BROKER_SOCKET" ]] &&
-     runuser -u "$MCPSHKA_USER" -- "$BROKER_TARGET" call systemctl show --no-pager --property=Id,ActiveState mcpshka.service >/dev/null 2>&1; then
+     "$BROKER_TARGET" call systemctl show --no-pager --property=Id,ActiveState mcpshka.service >/dev/null 2>&1; then
     broker_ready=1
     break
   fi

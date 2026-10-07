@@ -3,6 +3,7 @@ package rootbroker
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -98,16 +99,10 @@ func TestSystemdRunValidation(t *testing.T) {
 	id := "1791375474638-afa82bd97354"
 	ok := [][]string{
 		{
-			"--unit=mcpshka-broker-install-" + id,
-			"--collect", "--no-block", "--property=Type=oneshot",
-			"--property=TimeoutStartSec=90s", "--property=UMask=0077",
-			"/root/repos/mcpshka/packaging/native/install-broker.sh",
-		},
-		{
 			"--unit=mcpshka-deploy-" + id,
 			"--collect", "--no-block", "--property=Type=oneshot",
 			"--property=TimeoutStartSec=120s", "--property=UMask=0077",
-			"/root/repos/mcpshka/packaging/native/self-deploy.sh",
+			"/usr/local/libexec/mcpshka-self-deploy",
 			"deploy", id,
 			"/root/repos/mcpshka/bin/mcpshka-0.1.a.49.candidate",
 			"0.1.a.49", "0.1.a.48",
@@ -117,14 +112,14 @@ func TestSystemdRunValidation(t *testing.T) {
 			"--unit=mcpshka-user-migrate-" + id,
 			"--collect", "--no-block", "--property=Type=oneshot",
 			"--property=TimeoutStartSec=120s", "--property=UMask=0077",
-			"/root/repos/mcpshka/packaging/native/migrate-service-user.sh",
+			"/usr/local/libexec/mcpshka-migrate-service-user",
 			"apply", id,
 		},
 		{
 			"--unit=mcpshka-user-rollback-" + id,
 			"--collect", "--no-block", "--property=Type=oneshot",
 			"--property=TimeoutStartSec=120s", "--property=UMask=0077",
-			"/root/repos/mcpshka/packaging/native/migrate-service-user.sh",
+			"/usr/local/libexec/mcpshka-migrate-service-user",
 			"rollback", id,
 		},
 	}
@@ -136,15 +131,38 @@ func TestSystemdRunValidation(t *testing.T) {
 
 	bad := [][]string{
 		{"--unit=x", "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=90s", "--property=UMask=0077", "/bin/sh"},
+		{"--unit=mcpshka-deploy-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=120s", "--property=UMask=0077", "/root/repos/mcpshka/packaging/native/self-deploy.sh", "deploy", id, "/root/repos/mcpshka/bin/mcpshka-0.1.a.49.candidate", "0.1.a.49", "0.1.a.48", "/var/lib/mcpshka/deploys/" + id + ".json"},
 		{"--unit=mcpshka-broker-install-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=90s", "--property=UMask=0077", "/root/repos/mcpshka/packaging/native/install-broker.sh", "extra"},
-		{"--unit=mcpshka-deploy-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=120s", "--property=UMask=0077", "/root/repos/mcpshka/packaging/native/self-deploy.sh", "deploy", id, "/tmp/evil", "0.1.a.49", "0.1.a.48", "/var/lib/mcpshka/deploys/" + id + ".json"},
-		{"--unit=mcpshka-deploy-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=120s", "--property=UMask=0077", "/root/repos/mcpshka/packaging/native/self-deploy.sh", "deploy", id, "/root/repos/mcpshka/bin/mcpshka-0.1.a.49.candidate", "0.1.a.49", "0.1.a.48", "/tmp/status.json"},
-		{"--unit=mcpshka-user-migrate-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=120s", "--property=UMask=0077", "/root/repos/mcpshka/packaging/native/migrate-service-user.sh", "apply", "deadbeef"},
+		{"--unit=mcpshka-deploy-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=120s", "--property=UMask=0077", "/usr/local/libexec/mcpshka-self-deploy", "deploy", id, "/tmp/evil", "0.1.a.49", "0.1.a.48", "/var/lib/mcpshka/deploys/" + id + ".json"},
+		{"--unit=mcpshka-deploy-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=120s", "--property=UMask=0077", "/usr/local/libexec/mcpshka-self-deploy", "deploy", id, "/root/repos/mcpshka/bin/mcpshka-0.1.a.49.candidate", "0.1.a.49", "0.1.a.48", "/tmp/status.json"},
+		{"--unit=mcpshka-user-migrate-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=120s", "--property=UMask=0077", "/root/repos/mcpshka/packaging/native/migrate-service-user.sh", "apply", id},
+		{"--unit=mcpshka-user-migrate-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=120s", "--property=UMask=0077", "/usr/local/libexec/mcpshka-migrate-service-user", "apply", "deadbeef"},
+		{"--unit=mcpshka-user-migrate-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=120s", "--property=UMask=0077", "/usr/local/libexec/mcpshka-migrate-service-user", "rollback", id},
 	}
 	for _, args := range bad {
 		if err := validateSystemdRun(args); err == nil {
 			t.Fatalf("unsafe systemd-run accepted: %v", args)
 		}
+	}
+}
+
+func TestAuthorizePeerRequiresMainPIDForServiceUID(t *testing.T) {
+	const serviceUID uint32 = 994
+	if err := authorizePeer(&syscall.Ucred{Uid: 0, Pid: 999}, serviceUID, nil); err != nil {
+		t.Fatalf("root bootstrap rejected: %v", err)
+	}
+	resolver := func() (int32, error) { return 1234, nil }
+	if err := authorizePeer(&syscall.Ucred{Uid: serviceUID, Pid: 1234}, serviceUID, resolver); err != nil {
+		t.Fatalf("service MainPID rejected: %v", err)
+	}
+	if err := authorizePeer(&syscall.Ucred{Uid: serviceUID, Pid: 1235}, serviceUID, resolver); err == nil {
+		t.Fatal("same-uid child process accepted by broker")
+	}
+	if err := authorizePeer(&syscall.Ucred{Uid: serviceUID + 1, Pid: 1234}, serviceUID, resolver); err == nil {
+		t.Fatal("foreign uid accepted by broker")
+	}
+	if err := authorizePeer(&syscall.Ucred{Uid: serviceUID, Pid: 1234}, serviceUID, nil); err == nil {
+		t.Fatal("service uid accepted without pid policy")
 	}
 }
 

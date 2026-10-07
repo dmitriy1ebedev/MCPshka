@@ -5,11 +5,14 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"os/user"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
+	"time"
 
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/rootbroker"
@@ -101,8 +104,23 @@ func serve() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	srv := &rootbroker.Server{Config: cfg, AllowedUID: uint32(uid64), MaxConcurrent: 8}
+	srv := &rootbroker.Server{Config: cfg, AllowedUID: uint32(uid64), AllowedPID: mcpshkaMainPID, MaxConcurrent: 8}
 	return srv.Serve(ctx, ln)
+}
+
+func mcpshkaMainPID() (int32, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "--no-pager", "--property=MainPID", "--value", "mcpshka.service")
+	out, err := cmd.Output()
+	if err != nil {
+		return 0, err
+	}
+	pid, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 32)
+	if err != nil || pid <= 0 {
+		return 0, fmt.Errorf("invalid mcpshka.service MainPID")
+	}
+	return int32(pid), nil
 }
 
 func runDirect() {

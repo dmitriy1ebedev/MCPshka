@@ -14,7 +14,7 @@ PREVIOUS=/usr/local/bin/mcpshka.previous
 SERVICE=mcpshka.service
 TUNNEL=mcpshka-tunnel.service
 LOCK=/run/mcpshka-self-deploy.lock
-AUTH_MIGRATOR=/root/repos/mcpshka/packaging/native/migrate-auth-registry.py
+AUTH_MIGRATOR=/usr/local/libexec/mcpshka-migrate-auth-registry.py
 STARTED_AT="$(date -u +%FT%TZ)"
 
 [[ "$MODE" == "deploy" ]] || { echo "invalid mode" >&2; exit 2; }
@@ -48,9 +48,43 @@ write_status() {
 
 version_of() {
   local out
-  out="$("$1" version)" || return 1
+  if id -u mcpshka >/dev/null 2>&1; then
+    out="$(runuser -u mcpshka -- "$1" version)" || return 1
+  else
+    out="$("$1" version)" || return 1
+  fi
   [[ "$out" == mcpshka\ * ]] || return 1
   printf '%s' "${out#mcpshka }"
+}
+
+stage_candidate_nofollow() {
+  local src="$1" dst="$2"
+  python3 - "$src" "$dst" <<'PY'
+import os, stat, sys
+src, dst = sys.argv[1:]
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+fd = os.open(src, flags)
+try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        raise SystemExit("candidate is not a regular file")
+    out = os.open(dst, os.O_WRONLY | os.O_TRUNC)
+    try:
+        while True:
+            chunk = os.read(fd, 1024 * 1024)
+            if not chunk:
+                break
+            view = memoryview(chunk)
+            while view:
+                n = os.write(out, view)
+                view = view[n:]
+        os.fchmod(out, 0o755)
+        os.fsync(out)
+    finally:
+        os.close(out)
+finally:
+    os.close(fd)
+PY
 }
 
 verify_runtime() {
@@ -118,7 +152,6 @@ write_status running
 
 [[ -x "$CANDIDATE" ]] || fail_before_swap "candidate is not executable"
 [[ -x "$TARGET" ]] || fail_before_swap "current binary is missing"
-[[ "$(version_of "$CANDIDATE" || true)" == "$EXPECTED_NEW" ]] || fail_before_swap "candidate version mismatch"
 [[ "$(version_of "$TARGET" || true)" == "$EXPECTED_OLD" ]] || fail_before_swap "current version changed"
 systemctl -q is-active "$SERVICE" || fail_before_swap "service is not active"
 systemctl -q is-active "$TUNNEL" || fail_before_swap "tunnel is not active"
@@ -141,9 +174,9 @@ chmod 755 "$prev_tmp"
 mv -f "$prev_tmp" "$PREVIOUS"
 
 new_tmp="$(mktemp /usr/local/bin/.mcpshka.new.XXXXXX)" || fail_before_swap "cannot allocate install temp"
-if ! install -m 0755 "$CANDIDATE" "$new_tmp"; then
+if ! stage_candidate_nofollow "$CANDIDATE" "$new_tmp"; then
   rm -f "$new_tmp"
-  fail_before_swap "cannot stage candidate"
+  fail_before_swap "cannot safely stage candidate"
 fi
 [[ "$(version_of "$new_tmp" || true)" == "$EXPECTED_NEW" ]] || {
   rm -f "$new_tmp"

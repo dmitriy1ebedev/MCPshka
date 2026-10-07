@@ -267,14 +267,7 @@ func validateSystemdRun(args []string) error {
 	unit := strings.TrimPrefix(args[0], "--unit=")
 	helper := args[6]
 	switch helper {
-	case "/root/repos/mcpshka/packaging/native/install-broker.sh":
-		if len(args) != 7 ||
-			args[4] != "--property=TimeoutStartSec=90s" ||
-			!validTransientUnit(unit, "mcpshka-broker-install-") {
-			return errors.New("unsupported broker installer transient")
-		}
-		return nil
-	case "/root/repos/mcpshka/packaging/native/self-deploy.sh":
+	case "/usr/local/libexec/mcpshka-self-deploy":
 		if len(args) != 13 ||
 			args[4] != "--property=TimeoutStartSec=120s" ||
 			args[7] != "deploy" {
@@ -297,7 +290,7 @@ func validateSystemdRun(args []string) error {
 			return errors.New("invalid self-deploy status path")
 		}
 		return nil
-	case "/root/repos/mcpshka/packaging/native/migrate-service-user.sh":
+	case "/usr/local/libexec/mcpshka-migrate-service-user":
 		if len(args) != 9 || args[4] != "--property=TimeoutStartSec=120s" {
 			return errors.New("unsupported service-user migration transient")
 		}
