@@ -1,19 +1,21 @@
 package brokerclient
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net"
 	"os"
-	"os/exec"
 	"strings"
+	"time"
+
+	"mcpshka/internal/rootbroker"
 )
 
-const (
-	sudoPath   = "/usr/bin/sudo"
-	brokerPath = "/usr/local/libexec/mcpshka-broker"
-	maxBytes   = 64 * 1024
-)
+const maxBytes = 64 * 1024
+
+var brokerSocketPath = rootbroker.DefaultSocketPath
 
 func Enabled() bool {
 	v := strings.ToLower(strings.TrimSpace(os.Getenv("MCPSHKA_PRIVILEGED_BROKER")))
@@ -21,26 +23,59 @@ func Enabled() bool {
 }
 
 func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
-	if family != "systemctl" && family != "journalctl" && family != "docker" {
+	switch family {
+	case "systemctl", "journalctl", "docker":
+	default:
 		return nil, errors.New("unsupported privileged broker family")
 	}
-	argv := []string{"-n", "--", brokerPath, family}
-	argv = append(argv, args...)
-	cmd := exec.CommandContext(ctx, sudoPath, argv...)
-	cmd.Env = []string{
-		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-		"LANG=C.UTF-8",
-		"LC_ALL=C.UTF-8",
+	dialer := net.Dialer{Timeout: 3 * time.Second}
+	conn, err := dialer.DialContext(ctx, "unix", brokerSocketPath)
+	if err != nil {
+		return nil, err
 	}
-	var out limitedBuffer
-	out.limit = maxBytes
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	err := cmd.Run()
-	if out.truncated && err == nil {
-		err = errors.New("privileged broker client output exceeded limit")
+	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(35 * time.Second))
 	}
-	return out.Bytes(), err
+
+	req := rootbroker.Request{Family: family, Args: append([]string(nil), args...)}
+	payload, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	payload = append(payload, '\n')
+	if _, err := conn.Write(payload); err != nil {
+		return nil, err
+	}
+	if unix, ok := conn.(*net.UnixConn); ok {
+		_ = unix.CloseWrite()
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(conn, rootbroker.MaxResponseBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) == 0 || len(raw) > rootbroker.MaxResponseBytes {
+		return nil, errors.New("invalid broker response size")
+	}
+	var resp rootbroker.Response
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, err
+	}
+	out, truncated := Cap(resp.Output, maxBytes)
+	if truncated {
+		return out, errors.New("privileged broker client output exceeded limit")
+	}
+	if !resp.OK {
+		msg := strings.TrimSpace(resp.Error)
+		if msg == "" {
+			msg = "privileged broker request failed"
+		}
+		return out, errors.New(msg)
+	}
+	return out, nil
 }
 
 func Cap(data []byte, limit int) ([]byte, bool) {
@@ -51,30 +86,4 @@ func Cap(data []byte, limit int) ([]byte, bool) {
 		return append([]byte(nil), data...), false
 	}
 	return append([]byte(nil), data[:limit]...), true
-}
-
-type limitedBuffer struct {
-	buf       bytes.Buffer
-	limit     int
-	truncated bool
-}
-
-func (b *limitedBuffer) Write(p []byte) (int, error) {
-	n := len(p)
-	remaining := b.limit - b.buf.Len()
-	if remaining > 0 {
-		if len(p) > remaining {
-			_, _ = b.buf.Write(p[:remaining])
-		} else {
-			_, _ = b.buf.Write(p)
-		}
-	}
-	if n > remaining {
-		b.truncated = true
-	}
-	return n, nil
-}
-
-func (b *limitedBuffer) Bytes() []byte {
-	return append([]byte(nil), b.buf.Bytes()...)
 }

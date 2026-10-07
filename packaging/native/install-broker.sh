@@ -9,11 +9,14 @@ CONFIG_DIR="/etc/mcpshka"
 ENV_FILE="$CONFIG_DIR/mcpshka.env"
 BROKER_CONFIG="$CONFIG_DIR/broker.json"
 SUDOERS_FILE="/etc/sudoers.d/mcpshka-broker"
+UNIT_SOURCE="$ROOT_DIR/packaging/systemd/mcpshka-broker.service"
+UNIT_TARGET="/etc/systemd/system/mcpshka-broker.service"
 MCPSHKA_USER="mcpshka"
 
 if [[ $EUID -ne 0 ]]; then echo "install-broker.sh must run as root" >&2; exit 1; fi
 if [[ ! -x "$BROKER_SOURCE" ]]; then echo "missing broker binary: $BROKER_SOURCE" >&2; exit 1; fi
-if ! command -v visudo >/dev/null 2>&1; then echo "visudo is required" >&2; exit 1; fi
+if [[ ! -f "$UNIT_SOURCE" ]]; then echo "missing broker unit: $UNIT_SOURCE" >&2; exit 1; fi
+systemd-analyze verify "$UNIT_SOURCE" >/dev/null
 
 if ! getent group "$MCPSHKA_USER" >/dev/null; then groupadd --system "$MCPSHKA_USER"; fi
 if ! id -u "$MCPSHKA_USER" >/dev/null 2>&1; then
@@ -25,8 +28,8 @@ install -o root -g root -m 0755 "$BROKER_SOURCE" "$BROKER_TARGET"
 install -d -o root -g root -m 0700 "$CONFIG_DIR"
 
 config_tmp="$(mktemp "$CONFIG_DIR/.broker.json.XXXXXX")"
-sudoers_tmp="$(mktemp /etc/sudoers.d/.mcpshka-broker.XXXXXX)"
-cleanup() { rm -f "$config_tmp" "$sudoers_tmp"; }
+unit_tmp="$(mktemp /etc/systemd/system/.mcpshka-broker.XXXXXX)"
+cleanup() { rm -f "$config_tmp" "$unit_tmp"; }
 trap cleanup EXIT
 
 python3 - "$ENV_FILE" "$config_tmp" <<'PY'
@@ -64,15 +67,16 @@ chown root:root "$config_tmp"
 chmod 0600 "$config_tmp"
 mv -f "$config_tmp" "$BROKER_CONFIG"
 
-cat >"$sudoers_tmp" <<EOF
-${MCPSHKA_USER} ALL=(root) NOPASSWD: ${BROKER_TARGET} *
-EOF
-chown root:root "$sudoers_tmp"
-chmod 0440 "$sudoers_tmp"
-visudo -cf "$sudoers_tmp" >/dev/null
-mv -f "$sudoers_tmp" "$SUDOERS_FILE"
+install -o root -g root -m 0644 "$UNIT_SOURCE" "$unit_tmp"
+mv -f "$unit_tmp" "$UNIT_TARGET"
+systemctl daemon-reload
+systemctl enable mcpshka-broker.service >/dev/null
+systemctl restart mcpshka-broker.service
+systemctl --quiet is-active mcpshka-broker.service
 
-"$BROKER_TARGET" systemctl show --no-pager --property=Id,ActiveState mcpshka.service >/dev/null
-runuser -u "$MCPSHKA_USER" -- sudo -n -- "$BROKER_TARGET" systemctl show --no-pager --property=Id,ActiveState mcpshka.service >/dev/null
+runuser -u "$MCPSHKA_USER" -- "$BROKER_TARGET" call systemctl show --no-pager --property=Id,ActiveState mcpshka.service >/dev/null
 
-echo "broker installed; production mcpshka.service unchanged"
+# Legacy bootstrap transport is removed only after the Unix-socket broker is proven usable.
+rm -f "$SUDOERS_FILE"
+
+echo "socket broker installed; production mcpshka.service unchanged"

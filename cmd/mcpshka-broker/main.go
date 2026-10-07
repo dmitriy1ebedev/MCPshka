@@ -3,18 +3,115 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
+	"os/signal"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"syscall"
 
+	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/rootbroker"
 )
 
 func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+	switch os.Args[1] {
+	case "serve":
+		if err := serve(); err != nil {
+			fmt.Fprintln(os.Stderr, "broker serve:", err)
+			os.Exit(1)
+		}
+	case "call":
+		if len(os.Args) < 4 {
+			usage()
+			os.Exit(2)
+		}
+		out, err := brokerclient.Run(context.Background(), os.Args[2], os.Args[3:]...)
+		if len(out) > 0 {
+			_, _ = os.Stdout.Write(out)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "broker call:", err)
+			os.Exit(1)
+		}
+	default:
+		runDirect()
+	}
+}
+
+func serve() error {
 	if os.Geteuid() != 0 {
-		fmt.Fprintln(os.Stderr, "mcpshka-broker must run as root")
+		return fmt.Errorf("serve mode must run as root")
+	}
+	cfg, err := rootbroker.LoadConfig(rootbroker.ConfigPathFromEnv())
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	account, err := user.Lookup("mcpshka")
+	if err != nil {
+		return fmt.Errorf("lookup mcpshka user: %w", err)
+	}
+	uid64, err := strconv.ParseUint(account.Uid, 10, 32)
+	if err != nil {
+		return fmt.Errorf("parse mcpshka uid: %w", err)
+	}
+	gid64, err := strconv.ParseInt(account.Gid, 10, 32)
+	if err != nil {
+		return fmt.Errorf("parse mcpshka gid: %w", err)
+	}
+
+	socketPath := rootbroker.DefaultSocketPath
+	if err := os.MkdirAll(filepath.Dir(socketPath), 0750); err != nil {
+		return err
+	}
+	if err := os.Chown(filepath.Dir(socketPath), 0, int(gid64)); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(socketPath); err == nil {
+		if info.Mode()&os.ModeSocket == 0 {
+			return fmt.Errorf("refusing to replace non-socket at %s", socketPath)
+		}
+		if err := os.Remove(socketPath); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	addr := &net.UnixAddr{Name: socketPath, Net: "unix"}
+	ln, err := net.ListenUnix("unix", addr)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = ln.Close()
+		_ = os.Remove(socketPath)
+	}()
+	if err := os.Chown(socketPath, 0, int(gid64)); err != nil {
+		return err
+	}
+	if err := os.Chmod(socketPath, 0660); err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	srv := &rootbroker.Server{Config: cfg, AllowedUID: uint32(uid64), MaxConcurrent: 8}
+	return srv.Serve(ctx, ln)
+}
+
+func runDirect() {
+	if os.Geteuid() != 0 {
+		fmt.Fprintln(os.Stderr, "direct broker mode must run as root")
 		os.Exit(1)
 	}
 	if len(os.Args) < 3 {
-		fmt.Fprintln(os.Stderr, "usage: mcpshka-broker <systemctl|journalctl|docker> <args...>")
+		usage()
 		os.Exit(2)
 	}
 	cfg, err := rootbroker.LoadConfig(rootbroker.ConfigPathFromEnv())
@@ -30,4 +127,8 @@ func main() {
 		fmt.Fprintln(os.Stderr, "broker:", err)
 		os.Exit(1)
 	}
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, "usage: mcpshka-broker serve | call <family> <args...> | <family> <args...>")
 }
