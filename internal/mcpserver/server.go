@@ -38,7 +38,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.49"
+const Version = "0.1.a.50"
 
 type EmptyInput struct{}
 
@@ -687,6 +687,15 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ApprovalStatusInput) (*mcp.CallToolResult, approval.Request, error) {
 		out, err := approvalStore.Status(in.ApprovalID)
+		return nil, out, err
+	})
+
+	addTool(s, &mcp.Tool{
+		Name:        "approval_gate_status",
+		Description: "Return the workflow-facing approval gate state. Pending waits for approval, expired becomes HOLD without mutation, granted becomes READY, and consumed becomes COMPLETED. Includes severity and a stable dedup key without exposing the approval secret.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ApprovalStatusInput) (*mcp.CallToolResult, approval.GateStatus, error) {
+		out, err := approvalStore.Gate(in.ApprovalID)
 		return nil, out, err
 	})
 

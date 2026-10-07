@@ -30,6 +30,7 @@ func TestUnixSocketBrokerAllowsSystemdRunFamily(t *testing.T) {
 	srv := &rootbroker.Server{
 		Config:        rootbroker.Config{},
 		AllowedUID:    uint32(os.Getuid()),
+		AllowedPID:    func() (int32, error) { return int32(os.Getpid()), nil },
 		MaxConcurrent: 1,
 		Run: func(_ context.Context, _ rootbroker.Config, family string, args []string) ([]byte, error) {
 			if family != "systemd-run" || len(args) != 1 || args[0] != "sentinel" {
@@ -82,6 +83,7 @@ func TestUnixSocketBrokerRoundTrip(t *testing.T) {
 	srv := &rootbroker.Server{
 		Config:        rootbroker.Config{},
 		AllowedUID:    uint32(os.Getuid()),
+		AllowedPID:    func() (int32, error) { return int32(os.Getpid()), nil },
 		MaxConcurrent: 2,
 		Run: func(_ context.Context, _ rootbroker.Config, family string, args []string) ([]byte, error) {
 			if family != "systemctl" || len(args) != 2 || args[0] != "is-active" || args[1] != "mcpshka.service" {

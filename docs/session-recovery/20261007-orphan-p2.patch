@@ -1,0 +1,447 @@
+diff --git a/internal/approval/store.go b/internal/approval/store.go
+index 4ee08ec..03c39ea 100644
+--- a/internal/approval/store.go
++++ b/internal/approval/store.go
+@@ -41,6 +41,25 @@ type Request struct {
+ 	ConsumedAt time.Time `json:"consumed_at,omitempty"`
+ }
+ 
++type GateState string
++
++const (
++	GateWaitingApproval GateState = "WAITING_APPROVAL"
++	GateReady           GateState = "READY"
++	GateHold            GateState = "HOLD"
++	GateCompleted       GateState = "COMPLETED"
++)
++
++type GateStatus struct {
++	Approval   Request   `json:"approval"`
++	State      GateState `json:"state"`
++	Allowed    bool      `json:"allowed"`
++	NoticeType string    `json:"notice_type"`
++	Severity   string    `json:"severity"`
++	DedupKey   string    `json:"dedup_key"`
++	Message    string    `json:"message"`
++}
++
+ type record struct {
+ 	Request
+ 	TokenHash string `json:"token_hash,omitempty"`
+@@ -121,6 +140,41 @@ func (s *Store) Status(id string) (Request, error) {
+ 	return public(rec, time.Now().UTC()), nil
+ }
+ 
++func (s *Store) Gate(id string) (GateStatus, error) {
++	req, err := s.Status(id)
++	if err != nil {
++		return GateStatus{}, err
++	}
++	out := GateStatus{
++		Approval:   req,
++		Allowed:    false,
++		NoticeType: "approval_request",
++		Severity:   "warning",
++		DedupKey:   "approval:" + req.ID,
++	}
++	switch req.State {
++	case StatePending:
++		out.State = GateWaitingApproval
++		out.Message = "approval response is pending"
++	case StateGranted:
++		out.State = GateReady
++		out.Allowed = true
++		out.Severity = "info"
++		out.Message = "approval granted; exact one-time token is still required"
++	case StateConsumed:
++		out.State = GateCompleted
++		out.Severity = "info"
++		out.Message = "approval was consumed"
++	case StateExpired:
++		out.State = GateHold
++		out.Message = "approval TTL expired; workflow must HOLD without mutation"
++	default:
++		out.State = GateHold
++		out.Message = "unknown approval state; workflow must HOLD"
++	}
++	return out, nil
++}
++
+ func (s *Store) Grant(id string) (string, Request, error) {
+ 	if !validID(id) {
+ 		return "", Request{}, errors.New("invalid approval id")
+diff --git a/internal/approval/store_test.go b/internal/approval/store_test.go
+index c15bcb8..a91f69a 100644
+--- a/internal/approval/store_test.go
++++ b/internal/approval/store_test.go
+@@ -80,6 +80,57 @@ func TestExpiredApprovalRejected(t *testing.T) {
+ 	}
+ }
+ 
++func TestExpiredApprovalEntersHoldWithoutMutation(t *testing.T) {
++	root := t.TempDir()
++	target := filepath.Join(root, "target")
++	if err := os.WriteFile(target, []byte("unchanged"), 0600); err != nil {
++		t.Fatal(err)
++	}
++	store := New(filepath.Join(root, "approvals"))
++	req, err := store.RequestWithPlan("rm", []string{"-f", target}, root, testPlanHash(), time.Nanosecond)
++	if err != nil {
++		t.Fatal(err)
++	}
++	time.Sleep(time.Millisecond)
++	gate, err := store.Gate(req.ID)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if gate.State != GateHold || gate.Allowed || gate.Severity != "warning" || gate.DedupKey != "approval:"+req.ID {
++		t.Fatalf("unexpected gate: %+v", gate)
++	}
++	if data, err := os.ReadFile(target); err != nil || string(data) != "unchanged" {
++		t.Fatalf("target changed while approval held: data=%q err=%v", data, err)
++	}
++}
++
++func TestApprovalGateStates(t *testing.T) {
++	store := New(t.TempDir())
++	req, err := store.RequestWithPlan("rm", []string{"x"}, "/tmp", testPlanHash(), time.Minute)
++	if err != nil {
++		t.Fatal(err)
++	}
++	gate, err := store.Gate(req.ID)
++	if err != nil || gate.State != GateWaitingApproval || gate.Allowed {
++		t.Fatalf("pending gate=%+v err=%v", gate, err)
++	}
++	token, _, err := store.Grant(req.ID)
++	if err != nil {
++		t.Fatal(err)
++	}
++	gate, err = store.Gate(req.ID)
++	if err != nil || gate.State != GateReady || !gate.Allowed {
++		t.Fatalf("granted gate=%+v err=%v", gate, err)
++	}
++	if _, err := store.ConsumeWithPlan(token, "rm", []string{"x"}, "/tmp", testPlanHash()); err != nil {
++		t.Fatal(err)
++	}
++	gate, err = store.Gate(req.ID)
++	if err != nil || gate.State != GateCompleted || gate.Allowed {
++		t.Fatalf("consumed gate=%+v err=%v", gate, err)
++	}
++}
++
+ func TestApprovalIsBoundToTrustedPlanHash(t *testing.T) {
+ 	store := New(t.TempDir())
+ 	planA := strings.Repeat("a", 64)
+diff --git a/internal/controlplane/controlplane.go b/internal/controlplane/controlplane.go
+index 6a12fe3..dfa2214 100644
+--- a/internal/controlplane/controlplane.go
++++ b/internal/controlplane/controlplane.go
+@@ -27,6 +27,46 @@ const (
+ 	maxOutputBytes = 64 * 1024
+ )
+ 
++var decisionRank = map[string]int{
++	DecisionSafe:             0,
++	DecisionGuarded:          1,
++	DecisionApprovalRequired: 2,
++	DecisionForbidden:        3,
++}
++
++// BaseDecision returns the minimum static risk class for an operation kind.
++// Runtime evidence may only escalate this class through EscalateDecision.
++func BaseDecision(kind string) string {
++	switch strings.ToLower(strings.TrimSpace(kind)) {
++	case "read_only", "inspect", "status", "probe":
++		return DecisionSafe
++	case "self_deploy", "recovery", "tunnel_restart", "network", "vpn", "dns", "routes", "firewall":
++		return DecisionGuarded
++	case "agent_restart":
++		return DecisionForbidden
++	default:
++		return DecisionApprovalRequired
++	}
++}
++
++// EscalateDecision enforces the monotonic-risk law: automatic evaluation may
++// only retain or increase a risk class. Unknown classes fail closed.
++func EscalateDecision(current, next string) string {
++	currentRank, currentOK := decisionRank[current]
++	nextRank, nextOK := decisionRank[next]
++	if !currentOK || !nextOK {
++		return DecisionForbidden
++	}
++	if nextRank > currentRank {
++		return next
++	}
++	return current
++}
++
++func decisionAllowsExecution(decision string) bool {
++	return decision == DecisionSafe || decision == DecisionGuarded
++}
++
+ type Path struct {
+ 	ID              string `json:"id"`
+ 	Kind            string `json:"kind"`
+@@ -78,13 +118,32 @@ type BlastRadius struct {
+ 	ControlLossPossible  bool     `json:"control_loss_possible"`
+ }
+ 
++type RecoveryEvidence struct {
++	CurrentHealth         string `json:"current_health"`
++	Reversible            bool   `json:"reversible"`
++	RecoveryPathAvailable bool   `json:"recovery_path_available"`
++	RollbackReady         bool   `json:"rollback_ready"`
++	Staged                bool   `json:"staged"`
++	RollbackSeconds       int    `json:"rollback_seconds,omitempty"`
++}
++
++type Notice struct {
++	Type     string `json:"type"`
++	Severity string `json:"severity"`
++	DedupKey string `json:"dedup_key"`
++	Message  string `json:"message"`
++}
++
+ type Preflight struct {
+-	Decision     string      `json:"decision"`
+-	Allowed      bool        `json:"allowed"`
+-	Reason       string      `json:"reason"`
+-	BlastRadius  BlastRadius `json:"blast_radius"`
+-	Requirements []string    `json:"requirements,omitempty"`
+-	Snapshot     Snapshot    `json:"snapshot"`
++	Operation    string           `json:"operation"`
++	Decision     string           `json:"decision"`
++	Allowed      bool             `json:"allowed"`
++	Reason       string           `json:"reason"`
++	BlastRadius  BlastRadius      `json:"blast_radius"`
++	Recovery     RecoveryEvidence `json:"recovery"`
++	Notice       *Notice          `json:"notice,omitempty"`
++	Requirements []string         `json:"requirements,omitempty"`
++	Snapshot     Snapshot         `json:"snapshot"`
+ }
+ 
+ type commandRunner func(context.Context, string, ...string) ([]byte, bool, error)
+@@ -290,7 +349,15 @@ func (s *Service) Preflight(ctx context.Context, req MutationRequest) (Preflight
+ 		affected = inferredAffected(req.Kind)
+ 	}
+ 	blast := blastRadius(snap, affected)
+-	out := Preflight{Snapshot: snap, BlastRadius: blast}
++	baseDecision := BaseDecision(req.Kind)
++	out := Preflight{
++		Operation:   req.Kind,
++		Decision:    baseDecision,
++		Allowed:     decisionAllowsExecution(baseDecision),
++		Snapshot:    snap,
++		BlastRadius: blast,
++		Recovery:    recoveryEvidence(snap, req, blast),
++	}
+ 
+ 	if snap.EmergencyState != "healthy" && req.Kind != "recovery" {
+ 		return decide(out, DecisionForbidden, false, "control plane is already degraded; recover before unrelated mutation",
+@@ -306,6 +373,9 @@ func (s *Service) Preflight(ctx context.Context, req MutationRequest) (Preflight
+ 	}
+ 
+ 	switch req.Kind {
++	case "read_only", "inspect", "status", "probe":
++		return decide(out, DecisionSafe, true, "read-only operation has no mutation blast radius"), nil
++
+ 	case "self_deploy":
+ 		if !snap.RollbackReady || snap.Primary == "" {
+ 			return decide(out, DecisionForbidden, false, "guarded self-deploy requires a healthy primary path and validated rollback binary",
+@@ -359,13 +429,65 @@ func (s *Service) Preflight(ctx context.Context, req MutationRequest) (Preflight
+ }
+ 
+ func decide(in Preflight, decision string, allowed bool, reason string, requirements ...string) Preflight {
+-	in.Decision = decision
+-	in.Allowed = allowed
++	in.Decision = EscalateDecision(in.Decision, decision)
++	in.Allowed = allowed && decisionAllowsExecution(in.Decision)
+ 	in.Reason = reason
+ 	in.Requirements = requirements
++	in.Notice = nil
++	switch {
++	case in.Operation == "recovery":
++		severity := "info"
++		if in.Recovery.CurrentHealth != "healthy" {
++			severity = "warning"
++		}
++		in.Notice = &Notice{
++			Type:     "recovery_notice",
++			Severity: severity,
++			DedupKey: "recovery:" + in.Recovery.CurrentHealth,
++			Message:  reason,
++		}
++	case in.Decision == DecisionApprovalRequired:
++		in.Notice = &Notice{
++			Type:     "approval_request",
++			Severity: "warning",
++			DedupKey: "approval:" + in.Operation + ":" + strings.Join(in.BlastRadius.AffectedPaths, ","),
++			Message:  reason,
++		}
++	}
+ 	return in
+ }
+ 
++func recoveryEvidence(s Snapshot, req MutationRequest, blast BlastRadius) RecoveryEvidence {
++	timedRollback := req.Staged && req.RollbackSeconds >= 30 && req.RollbackSeconds <= 900
++	reversible := false
++	recoveryAvailable := false
++	switch req.Kind {
++	case "read_only", "inspect", "status", "probe":
++		reversible = true
++		recoveryAvailable = true
++	case "self_deploy":
++		reversible = s.RollbackReady
++		recoveryAvailable = s.RollbackReady && s.Primary != ""
++	case "tunnel_restart":
++		reversible = timedRollback
++		recoveryAvailable = timedRollback && blast.VerifiedBackupExists
++	case "network", "vpn", "dns", "routes", "firewall":
++		reversible = timedRollback
++		recoveryAvailable = timedRollback && (!blast.PrimaryAffected || blast.VerifiedBackupExists)
++	case "recovery":
++		reversible = s.RollbackReady || timedRollback
++		recoveryAvailable = s.RollbackReady || blast.VerifiedBackupExists || timedRollback
++	}
++	return RecoveryEvidence{
++		CurrentHealth:         s.EmergencyState,
++		Reversible:            reversible,
++		RecoveryPathAvailable: recoveryAvailable,
++		RollbackReady:         s.RollbackReady,
++		Staged:                req.Staged,
++		RollbackSeconds:       req.RollbackSeconds,
++	}
++}
++
+ func blastRadius(s Snapshot, affected []string) BlastRadius {
+ 	out := BlastRadius{AffectedPaths: append([]string(nil), affected...)}
+ 	affectedSet := map[string]struct{}{}
+diff --git a/internal/controlplane/controlplane_test.go b/internal/controlplane/controlplane_test.go
+index 737aacf..2b455d3 100644
+--- a/internal/controlplane/controlplane_test.go
++++ b/internal/controlplane/controlplane_test.go
+@@ -164,6 +164,90 @@ func TestDegradedStateAllowsRecoveryOnly(t *testing.T) {
+ 	}
+ }
+ 
++func TestDecisionEscalationIsMonotonic(t *testing.T) {
++	classes := []string{DecisionSafe, DecisionGuarded, DecisionApprovalRequired, DecisionForbidden}
++	for i, current := range classes {
++		for j, next := range classes {
++			want := current
++			if j > i {
++				want = next
++			}
++			if got := EscalateDecision(current, next); got != want {
++				t.Fatalf("EscalateDecision(%q,%q)=%q want=%q", current, next, got, want)
++			}
++		}
++	}
++	if got := EscalateDecision("UNKNOWN", DecisionSafe); got != DecisionForbidden {
++		t.Fatalf("unknown class did not fail closed: %q", got)
++	}
++}
++
++func TestPreflightDecisionTable(t *testing.T) {
++	tests := []struct {
++		name       string
++		req        MutationRequest
++		want       string
++		allowed    bool
++		reversible bool
++		recovery   bool
++	}{
++		{name: "read only", req: MutationRequest{Kind: "read_only"}, want: DecisionSafe, allowed: true, reversible: true, recovery: true},
++		{name: "self deploy", req: MutationRequest{Kind: "self_deploy"}, want: DecisionGuarded, allowed: true, reversible: true, recovery: true},
++		{name: "lane staged dns", req: MutationRequest{Kind: "dns", ViaProvider: "lane", AffectedPaths: []string{"lan"}, Staged: true, RollbackSeconds: 60}, want: DecisionGuarded, allowed: true, reversible: true, recovery: true},
++		{name: "unknown blast radius", req: MutationRequest{Kind: "vpn", ViaProvider: "lane", Staged: true, RollbackSeconds: 60}, want: DecisionApprovalRequired, allowed: false, reversible: true, recovery: true},
++		{name: "unknown mutation", req: MutationRequest{Kind: "project_specific"}, want: DecisionApprovalRequired, allowed: false},
++		{name: "direct lane bypass", req: MutationRequest{Kind: "dns", ViaProvider: "direct", AffectedPaths: []string{"lan"}, Staged: true, RollbackSeconds: 60}, want: DecisionForbidden, allowed: false, reversible: true, recovery: true},
++		{name: "only tunnel", req: MutationRequest{Kind: "tunnel_restart", Staged: true, RollbackSeconds: 60}, want: DecisionForbidden, allowed: false, reversible: true, recovery: false},
++		{name: "agent restart", req: MutationRequest{Kind: "agent_restart"}, want: DecisionForbidden, allowed: false},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			out, err := testControlService(t).Preflight(context.Background(), tt.req)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if out.Decision != tt.want || out.Allowed != tt.allowed {
++				t.Fatalf("decision=%s allowed=%v want=%s/%v: %+v", out.Decision, out.Allowed, tt.want, tt.allowed, out)
++			}
++			if out.Recovery.Reversible != tt.reversible {
++				t.Fatalf("reversible=%v want=%v: %+v", out.Recovery.Reversible, tt.reversible, out.Recovery)
++			}
++			if out.Recovery.RecoveryPathAvailable != tt.recovery {
++				t.Fatalf("recovery_path_available=%v want=%v: %+v", out.Recovery.RecoveryPathAvailable, tt.recovery, out.Recovery)
++			}
++			if out.Recovery.CurrentHealth != "healthy" {
++				t.Fatalf("health evidence=%q", out.Recovery.CurrentHealth)
++			}
++		})
++	}
++}
++
++func TestPreflightNoticesAreStable(t *testing.T) {
++	s := testControlService(t)
++	first, err := s.Preflight(context.Background(), MutationRequest{Kind: "project_specific"})
++	if err != nil {
++		t.Fatal(err)
++	}
++	second, err := s.Preflight(context.Background(), MutationRequest{Kind: "project_specific"})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if first.Notice == nil || first.Notice.Type != "approval_request" || first.Notice.Severity != "warning" || first.Notice.DedupKey == "" {
++		t.Fatalf("unexpected approval notice: %+v", first.Notice)
++	}
++	if second.Notice == nil || second.Notice.DedupKey != first.Notice.DedupKey {
++		t.Fatalf("approval notice dedup key changed: first=%+v second=%+v", first.Notice, second.Notice)
++	}
++
++	recovery, err := s.Preflight(context.Background(), MutationRequest{Kind: "recovery"})
++	if err != nil {
++		t.Fatal(err)
++	}
++	if recovery.Notice == nil || recovery.Notice.Type != "recovery_notice" || recovery.Notice.Severity != "info" || recovery.Notice.DedupKey == "" {
++		t.Fatalf("unexpected recovery notice: %+v", recovery.Notice)
++	}
++}
++
+ func TestParseServiceStates(t *testing.T) {
+ 	got := parseServiceStates([]byte(activeServices))
+ 	if !isActive(got["mcpshka.service"]) || !isActive(got["laned.service"]) {
+diff --git a/internal/mcpserver/server.go b/internal/mcpserver/server.go
+index 24ec27c..51b4cf8 100644
+--- a/internal/mcpserver/server.go
++++ b/internal/mcpserver/server.go
+@@ -690,6 +690,15 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
+ 		return nil, out, err
+ 	})
+ 
++	addTool(s, &mcp.Tool{
++		Name:        "approval_gate_status",
++		Description: "Return the workflow-facing approval gate state. Pending waits for approval, expired becomes HOLD without mutation, granted becomes READY, and consumed becomes COMPLETED. Includes severity and a stable dedup key without exposing the approval secret.",
++		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
++	}, func(ctx context.Context, req *mcp.CallToolRequest, in ApprovalStatusInput) (*mcp.CallToolResult, approval.GateStatus, error) {
++		out, err := approvalStore.Gate(in.ApprovalID)
++		return nil, out, err
++	})
++
+ 	addTool(s, &mcp.Tool{
+ 		Name:        "service_list",
+ 		Description: "Return bounded structured status for all systemd services in the MCPshka read allowlist.",
+diff --git a/internal/mcpserver/tools_test.go b/internal/mcpserver/tools_test.go
+index cc9f966..d89dcef 100644
+--- a/internal/mcpserver/tools_test.go
++++ b/internal/mcpserver/tools_test.go
+@@ -43,7 +43,7 @@ func TestToolSurfaceIncludesBoundedProjectTools(t *testing.T) {
+ 		got[tool.Name] = true
+ 	}
+ 	for _, name := range []string{
+-		"protected_core_list", "device_status", "control_path_status", "mutation_preflight", "network_stage_status", "network_stage_apply", "network_stage_commit", "network_stage_rollback", "network_snapshot", "network_connectivity", "exec_classify", "approval_request", "approval_status", "service_list", "service_dependencies", "service_status", "service_logs", "journal_read", "service_action", "service_restart", "docker_list", "docker_status", "docker_inspect", "docker_resources", "docker_logs", "docker_action", "docker_restart", "exec_start", "idempotency_status", "job_status", "job_output", "job_cancel",
++		"protected_core_list", "device_status", "control_path_status", "mutation_preflight", "network_stage_status", "network_stage_apply", "network_stage_commit", "network_stage_rollback", "network_snapshot", "network_connectivity", "exec_classify", "approval_request", "approval_status", "approval_gate_status", "service_list", "service_dependencies", "service_status", "service_logs", "journal_read", "service_action", "service_restart", "docker_list", "docker_status", "docker_inspect", "docker_resources", "docker_logs", "docker_action", "docker_restart", "exec_start", "idempotency_status", "job_status", "job_output", "job_cancel",
+ 		"fs_list", "fs_read", "fs_find", "fs_patch",
+ 		"git_status", "git_diff", "project_detect", "project_profile", "project_run", "project_test", "project_build", "project_verify",
+ 		"project_deploy", "broker_install", "service_user_migrate", "project_deploy_status", "project_cleanup_candidates",

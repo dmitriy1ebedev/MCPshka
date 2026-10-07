@@ -80,6 +80,57 @@ func TestExpiredApprovalRejected(t *testing.T) {
 	}
 }
 
+func TestExpiredApprovalEntersHoldWithoutMutation(t *testing.T) {
+	root := t.TempDir()
+	target := filepath.Join(root, "target")
+	if err := os.WriteFile(target, []byte("unchanged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store := New(filepath.Join(root, "approvals"))
+	req, err := store.RequestWithPlan("rm", []string{"-f", target}, root, testPlanHash(), time.Nanosecond)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(time.Millisecond)
+	gate, err := store.Gate(req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gate.State != GateHold || gate.Allowed || gate.Severity != "warning" || gate.DedupKey != "approval:"+req.ID {
+		t.Fatalf("unexpected gate: %+v", gate)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "unchanged" {
+		t.Fatalf("target changed while approval held: data=%q err=%v", data, err)
+	}
+}
+
+func TestApprovalGateStates(t *testing.T) {
+	store := New(t.TempDir())
+	req, err := store.RequestWithPlan("rm", []string{"x"}, "/tmp", testPlanHash(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate, err := store.Gate(req.ID)
+	if err != nil || gate.State != GateWaitingApproval || gate.Allowed {
+		t.Fatalf("pending gate=%+v err=%v", gate, err)
+	}
+	token, _, err := store.Grant(req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gate, err = store.Gate(req.ID)
+	if err != nil || gate.State != GateReady || !gate.Allowed {
+		t.Fatalf("granted gate=%+v err=%v", gate, err)
+	}
+	if _, err := store.ConsumeWithPlan(token, "rm", []string{"x"}, "/tmp", testPlanHash()); err != nil {
+		t.Fatal(err)
+	}
+	gate, err = store.Gate(req.ID)
+	if err != nil || gate.State != GateCompleted || gate.Allowed {
+		t.Fatalf("consumed gate=%+v err=%v", gate, err)
+	}
+}
+
 func TestApprovalIsBoundToTrustedPlanHash(t *testing.T) {
 	store := New(t.TempDir())
 	planA := strings.Repeat("a", 64)

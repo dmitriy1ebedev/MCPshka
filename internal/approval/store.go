@@ -41,6 +41,25 @@ type Request struct {
 	ConsumedAt time.Time `json:"consumed_at,omitempty"`
 }
 
+type GateState string
+
+const (
+	GateWaitingApproval GateState = "WAITING_APPROVAL"
+	GateReady           GateState = "READY"
+	GateHold            GateState = "HOLD"
+	GateCompleted       GateState = "COMPLETED"
+)
+
+type GateStatus struct {
+	Approval   Request   `json:"approval"`
+	State      GateState `json:"state"`
+	Allowed    bool      `json:"allowed"`
+	NoticeType string    `json:"notice_type"`
+	Severity   string    `json:"severity"`
+	DedupKey   string    `json:"dedup_key"`
+	Message    string    `json:"message"`
+}
+
 type record struct {
 	Request
 	TokenHash string `json:"token_hash,omitempty"`
@@ -119,6 +138,41 @@ func (s *Store) Status(id string) (Request, error) {
 		return Request{}, err
 	}
 	return public(rec, time.Now().UTC()), nil
+}
+
+func (s *Store) Gate(id string) (GateStatus, error) {
+	req, err := s.Status(id)
+	if err != nil {
+		return GateStatus{}, err
+	}
+	out := GateStatus{
+		Approval:   req,
+		Allowed:    false,
+		NoticeType: "approval_request",
+		Severity:   "warning",
+		DedupKey:   "approval:" + req.ID,
+	}
+	switch req.State {
+	case StatePending:
+		out.State = GateWaitingApproval
+		out.Message = "approval response is pending"
+	case StateGranted:
+		out.State = GateReady
+		out.Allowed = true
+		out.Severity = "info"
+		out.Message = "approval granted; exact one-time token is still required"
+	case StateConsumed:
+		out.State = GateCompleted
+		out.Severity = "info"
+		out.Message = "approval was consumed"
+	case StateExpired:
+		out.State = GateHold
+		out.Message = "approval TTL expired; workflow must HOLD without mutation"
+	default:
+		out.State = GateHold
+		out.Message = "unknown approval state; workflow must HOLD"
+	}
+	return out, nil
 }
 
 func (s *Store) Grant(id string) (string, Request, error) {

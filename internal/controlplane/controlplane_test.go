@@ -164,9 +164,112 @@ func TestDegradedStateAllowsRecoveryOnly(t *testing.T) {
 	}
 }
 
+func TestDecisionEscalationIsMonotonic(t *testing.T) {
+	classes := []string{DecisionSafe, DecisionGuarded, DecisionApprovalRequired, DecisionForbidden}
+	for i, current := range classes {
+		for j, next := range classes {
+			want := current
+			if j > i {
+				want = next
+			}
+			if got := EscalateDecision(current, next); got != want {
+				t.Fatalf("EscalateDecision(%q,%q)=%q want=%q", current, next, got, want)
+			}
+		}
+	}
+	if got := EscalateDecision("UNKNOWN", DecisionSafe); got != DecisionForbidden {
+		t.Fatalf("unknown class did not fail closed: %q", got)
+	}
+}
+
+func TestPreflightDecisionTable(t *testing.T) {
+	tests := []struct {
+		name       string
+		req        MutationRequest
+		want       string
+		allowed    bool
+		reversible bool
+		recovery   bool
+	}{
+		{name: "read only", req: MutationRequest{Kind: "read_only"}, want: DecisionSafe, allowed: true, reversible: true, recovery: true},
+		{name: "self deploy", req: MutationRequest{Kind: "self_deploy"}, want: DecisionGuarded, allowed: true, reversible: true, recovery: true},
+		{name: "lane staged dns", req: MutationRequest{Kind: "dns", ViaProvider: "lane", AffectedPaths: []string{"lan"}, Staged: true, RollbackSeconds: 60}, want: DecisionGuarded, allowed: true, reversible: true, recovery: true},
+		{name: "unknown blast radius", req: MutationRequest{Kind: "vpn", ViaProvider: "lane", Staged: true, RollbackSeconds: 60}, want: DecisionApprovalRequired, allowed: false, reversible: true, recovery: true},
+		{name: "unknown mutation", req: MutationRequest{Kind: "project_specific"}, want: DecisionApprovalRequired, allowed: false},
+		{name: "direct lane bypass", req: MutationRequest{Kind: "dns", ViaProvider: "direct", AffectedPaths: []string{"lan"}, Staged: true, RollbackSeconds: 60}, want: DecisionForbidden, allowed: false, reversible: true, recovery: true},
+		{name: "only tunnel", req: MutationRequest{Kind: "tunnel_restart", Staged: true, RollbackSeconds: 60}, want: DecisionForbidden, allowed: false, reversible: true, recovery: false},
+		{name: "agent restart", req: MutationRequest{Kind: "agent_restart"}, want: DecisionForbidden, allowed: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			out, err := testControlService(t).Preflight(context.Background(), tt.req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.Decision != tt.want || out.Allowed != tt.allowed {
+				t.Fatalf("decision=%s allowed=%v want=%s/%v: %+v", out.Decision, out.Allowed, tt.want, tt.allowed, out)
+			}
+			if out.Recovery.Reversible != tt.reversible {
+				t.Fatalf("reversible=%v want=%v: %+v", out.Recovery.Reversible, tt.reversible, out.Recovery)
+			}
+			if out.Recovery.RecoveryPathAvailable != tt.recovery {
+				t.Fatalf("recovery_path_available=%v want=%v: %+v", out.Recovery.RecoveryPathAvailable, tt.recovery, out.Recovery)
+			}
+			if out.Recovery.CurrentHealth != "healthy" {
+				t.Fatalf("health evidence=%q", out.Recovery.CurrentHealth)
+			}
+		})
+	}
+}
+
+func TestPreflightNoticesAreStable(t *testing.T) {
+	s := testControlService(t)
+	first, err := s.Preflight(context.Background(), MutationRequest{Kind: "project_specific"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.Preflight(context.Background(), MutationRequest{Kind: "project_specific"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Notice == nil || first.Notice.Type != "approval_request" || first.Notice.Severity != "warning" || first.Notice.DedupKey == "" {
+		t.Fatalf("unexpected approval notice: %+v", first.Notice)
+	}
+	if second.Notice == nil || second.Notice.DedupKey != first.Notice.DedupKey {
+		t.Fatalf("approval notice dedup key changed: first=%+v second=%+v", first.Notice, second.Notice)
+	}
+
+	recovery, err := s.Preflight(context.Background(), MutationRequest{Kind: "recovery"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recovery.Notice == nil || recovery.Notice.Type != "recovery_notice" || recovery.Notice.Severity != "info" || recovery.Notice.DedupKey == "" {
+		t.Fatalf("unexpected recovery notice: %+v", recovery.Notice)
+	}
+}
+
 func TestParseServiceStates(t *testing.T) {
 	got := parseServiceStates([]byte(activeServices))
 	if !isActive(got["mcpshka.service"]) || !isActive(got["laned.service"]) {
 		t.Fatalf("unexpected states: %#v", got)
+	}
+}
+
+func TestDegradedStateKeepsReadOnlyInspectionAvailable(t *testing.T) {
+	for _, kind := range []string{"read_only", "inspect", "status", "probe"} {
+		t.Run(kind, func(t *testing.T) {
+			s := testControlService(t)
+			s.probe = func(context.Context, string) (bool, string) { return false, "down" }
+			out, err := s.Preflight(context.Background(), MutationRequest{Kind: kind})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !out.Allowed || out.Decision != DecisionSafe {
+				t.Fatalf("read-only recovery inspection blocked: %+v", out)
+			}
+			if out.Snapshot.EmergencyState == "healthy" {
+				t.Fatal("test did not exercise degraded control path")
+			}
+		})
 	}
 }
