@@ -26,6 +26,7 @@ import (
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/networkops"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/project"
@@ -36,7 +37,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.38"
+const Version = "0.1.a.39"
 
 type EmptyInput struct{}
 
@@ -48,6 +49,37 @@ type MutationPreflightInput struct {
 	RollbackSeconds int      "json:\"rollback_seconds,omitempty\" jsonschema:\"Armed rollback window in seconds; risky control-path changes require 30..900.\""
 	NewPath         string   "json:\"new_path,omitempty\" jsonschema:\"New management path that will replace an old path.\""
 	DisableOldPath  bool     "json:\"disable_old_path,omitempty\" jsonschema:\"Whether the change disables an existing management path.\""
+}
+
+type NetworkStageApplyInput struct {
+	Kind           string   `json:"kind,omitempty" jsonschema:"network, vpn, dns, routes, or firewall; defaults to network."`
+	Client         string   `json:"client,omitempty" jsonschema:"Optional LANE canary client IPv4; empty uses LANE policy default."`
+	AffectedPaths  []string `json:"affected_paths" jsonschema:"Management path IDs the LANE plan may affect. Must be explicit."`
+	IdempotencyKey string   `json:"idempotency_key" jsonschema:"Required retry key for the exact staged LANE mutation."`
+}
+
+type NetworkStageTxInput struct {
+	TxID           string `json:"tx_id" jsonschema:"LANE transaction ID returned by network_stage_apply."`
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key for commit or rollback."`
+}
+
+type NetworkStageApplyResult struct {
+	Applied   bool                     `json:"applied"`
+	Preflight controlplane.Preflight   `json:"preflight"`
+	Preview   laneprovider.Preview     `json:"preview"`
+	Plan      laneprovider.Plan        `json:"plan"`
+	Stage     laneprovider.StageResult `json:"stage"`
+}
+
+type NetworkStageStatusResult struct {
+	Control controlplane.Snapshot `json:"control"`
+	LANE    laneprovider.Status   `json:"lane"`
+}
+
+type NetworkStageCommitResult struct {
+	Control controlplane.Snapshot    `json:"control"`
+	Verify  laneprovider.Verify      `json:"verify"`
+	Result  laneprovider.StageResult `json:"result"`
 }
 
 type ExecClassifyInput struct {
@@ -286,6 +318,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	dockerService := dockerops.NewFromEnvironment()
 	networkService := networkops.New()
 	controlService := controlplane.New()
+	laneService := laneprovider.New()
 	approvalStore := manager.ApprovalStore()
 	if approvalStore == nil {
 		approvalStore = approval.New(filepath.Join(filepath.Dir(manager.StateDir()), "approvals"))
@@ -322,6 +355,150 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 			Kind: in.Kind, ViaProvider: in.ViaProvider, AffectedPaths: in.AffectedPaths,
 			Staged: in.Staged, RollbackSeconds: in.RollbackSeconds,
 			NewPath: in.NewPath, DisableOldPath: in.DisableOldPath,
+		})
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "network_stage_status",
+		Description: "Return compact MCPshka control-path state plus LANE canary/timed-rollback state without mutating the network.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in EmptyInput) (*mcp.CallToolResult, NetworkStageStatusResult, error) {
+		control, err := controlService.Snapshot(ctx)
+		if err != nil {
+			return nil, NetworkStageStatusResult{}, err
+		}
+		lane, err := laneService.Status(ctx)
+		return nil, NetworkStageStatusResult{Control: control, LANE: lane}, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "network_stage_apply",
+		Description: "Apply a staged persistent network mutation only through authoritative LANE. Requires explicit affected management paths and idempotency. LANE must return PENDING_COMMIT with an armed 30..900 second rollback timer or MCPshka immediately requests rollback.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in NetworkStageApplyInput) (*mcp.CallToolResult, NetworkStageApplyResult, error) {
+		kind := strings.ToLower(strings.TrimSpace(in.Kind))
+		if kind == "" {
+			kind = "network"
+		}
+		switch kind {
+		case "network", "vpn", "dns", "routes", "firewall":
+		default:
+			return nil, NetworkStageApplyResult{}, fmt.Errorf("unsupported network mutation kind %q", kind)
+		}
+		if len(in.AffectedPaths) == 0 {
+			return nil, NetworkStageApplyResult{}, errors.New("affected_paths is required for staged network mutations")
+		}
+		if strings.TrimSpace(in.IdempotencyKey) == "" {
+			return nil, NetworkStageApplyResult{}, errors.New("idempotency_key is required for network_stage_apply")
+		}
+
+		preflight, err := controlService.Preflight(ctx, controlplane.MutationRequest{
+			Kind: kind, ViaProvider: "lane", AffectedPaths: in.AffectedPaths,
+			Staged: true, RollbackSeconds: laneprovider.ExpectedRollback,
+		})
+		out := NetworkStageApplyResult{Preflight: preflight}
+		if err != nil {
+			return nil, out, err
+		}
+		if !preflight.Allowed {
+			return nil, out, nil
+		}
+		preview, err := laneService.Preview(ctx, in.Client)
+		out.Preview = preview
+		if err != nil {
+			return nil, out, err
+		}
+		payload := struct {
+			Kind          string
+			Client        string
+			AffectedPaths []string
+		}{kind, strings.TrimSpace(in.Client), append([]string(nil), in.AffectedPaths...)}
+		out, err = runIdempotent(idempotencyStore, in.IdempotencyKey, "network_stage_apply", payload, func() (NetworkStageApplyResult, error) {
+			result := NetworkStageApplyResult{Preflight: preflight, Preview: preview}
+			plan, err := laneService.CreatePlan(ctx, in.Client)
+			result.Plan = plan
+			if err != nil {
+				return result, err
+			}
+			stage, err := laneService.Apply(ctx, plan.Plan.PlanID)
+			result.Stage = stage
+			if err != nil {
+				return result, err
+			}
+			if stage.Status != "PENDING_COMMIT" || !stage.RollbackArmed ||
+				stage.RollbackSeconds < laneprovider.MinRollback || stage.RollbackSeconds > laneprovider.MaxRollback {
+				if stage.TxID != "" {
+					_, _ = laneService.Rollback(ctx, stage.TxID)
+				}
+				return result, fmt.Errorf("LANE staged apply missing valid timed rollback")
+			}
+			result.Applied = true
+			return result, nil
+		})
+		if logger := manager.AuditLogger(); logger != nil {
+			result := "pending_commit"
+			if err != nil {
+				result = err.Error()
+			} else if !out.Applied {
+				result = "blocked"
+			}
+			_ = logger.Log(audit.Event{
+				Type: "network_stage_apply", Result: result,
+				Details: map[string]any{"kind": kind, "tx_id": out.Stage.TxID, "plan_id": out.Stage.PlanID},
+			})
+		}
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "network_stage_commit",
+		Description: "Commit a pending LANE canary only after live LANE verification and MCPshka control-path verification succeed. Requires idempotency.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in NetworkStageTxInput) (*mcp.CallToolResult, NetworkStageCommitResult, error) {
+		if strings.TrimSpace(in.IdempotencyKey) == "" {
+			return nil, NetworkStageCommitResult{}, errors.New("idempotency_key is required for network_stage_commit")
+		}
+		payload := struct{ TxID string }{strings.TrimSpace(in.TxID)}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "network_stage_commit", payload, func() (NetworkStageCommitResult, error) {
+			status, err := laneService.Status(ctx)
+			if err != nil {
+				return NetworkStageCommitResult{}, err
+			}
+			if !status.Active || status.TxID != in.TxID || status.Status != "PENDING_COMMIT" || !status.RollbackArmed {
+				return NetworkStageCommitResult{}, errors.New("LANE transaction is not pending commit with rollback armed")
+			}
+			verify, err := laneService.Verify(ctx)
+			if err != nil {
+				return NetworkStageCommitResult{Verify: verify}, err
+			}
+			if !verify.OK {
+				return NetworkStageCommitResult{Verify: verify}, errors.New("LANE verification failed; rollback timer remains armed")
+			}
+			control, err := controlService.Snapshot(ctx)
+			if err != nil {
+				return NetworkStageCommitResult{Verify: verify}, err
+			}
+			if control.EmergencyState != "healthy" || control.Primary == "" {
+				return NetworkStageCommitResult{Control: control, Verify: verify}, errors.New("control path is not healthy; rollback timer remains armed")
+			}
+			committed, err := laneService.Commit(ctx, in.TxID)
+			return NetworkStageCommitResult{Control: control, Verify: verify, Result: committed}, err
+		})
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "network_stage_rollback",
+		Description: "Request idempotent rollback of a LANE staged network transaction. This recovery path remains usable even when normal control-plane preflight would block new mutations.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in NetworkStageTxInput) (*mcp.CallToolResult, laneprovider.StageResult, error) {
+		if strings.TrimSpace(in.IdempotencyKey) == "" {
+			return nil, laneprovider.StageResult{}, errors.New("idempotency_key is required for network_stage_rollback")
+		}
+		payload := struct{ TxID string }{strings.TrimSpace(in.TxID)}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "network_stage_rollback", payload, func() (laneprovider.StageResult, error) {
+			return laneService.Rollback(ctx, in.TxID)
 		})
 		return nil, out, err
 	})
@@ -908,6 +1085,10 @@ func runIdempotent[T any](store *idempotency.Store, key, operation string, paylo
 
 	out, err := fn()
 	if err != nil {
+		var unknown interface{ UnknownOutcome() bool }
+		if errors.As(err, &unknown) && unknown.UnknownOutcome() {
+			return zero, err
+		}
 		if persistErr := store.Fail(key, operation, fingerprint, err); persistErr != nil {
 			return zero, fmt.Errorf("%w; additionally failed to persist idempotency failure: %v", err, persistErr)
 		}

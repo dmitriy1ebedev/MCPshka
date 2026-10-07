@@ -21,7 +21,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.38
+## Current alpha: 0.1.a.39
 
 Implemented:
 
@@ -103,6 +103,9 @@ Implemented:
 - network_snapshot returns bounded links/addresses, routes, resolver configuration and listening TCP/UDP sockets using fixed read-only commands
 - control_path_status identifies the active outbound MCP path, transport-only fallbacks, verified backups, LANE authority, rollback readiness and emergency state
 - mutation_preflight assesses blast radius and blocks loss of the only verified management path; LANE-managed network mutations must be provider-owned, staged and rollback-bounded
+- bounded local LANE provider uses the trusted `/run/lane/api.sock` business API instead of duplicating routes/firewall/VPN writers
+- network_stage_apply requires explicit affected management paths and idempotency, then creates/applies only a LANE plan that returns `PENDING_COMMIT` with an armed 30..900 second rollback timer
+- network_stage_commit verifies both live LANE state and the MCPshka control path before LANE disarms rollback; network_stage_rollback remains an explicit recovery path
 - hardened systemd service packaging with atomic install, uninstall and rollback
 - production systemd deployment on the H96 Max X3
 - pinned official OpenAI tunnel-client packaging for ARM64/AMD64 with SHA-256 verification
@@ -116,6 +119,7 @@ MCPshka is deployed on the H96 Max X3 and validated end to end from ChatGPT thro
     mcpshka version
     mcpshka status
     mcpshka control-status
+    mcpshka lane-status
     mcpshka verify-production
     mcpshka deploy-self <candidate_path> <expected_version>
     mcpshka cleanup-candidates [expected_fingerprint]
@@ -159,6 +163,7 @@ Profile commands are direct executable+argv definitions, not shell strings. They
 
     cmd/mcpshka          CLI entry point
     internal/jobs         asynchronous process lifecycle and bounded output
+    internal/laneprovider  bounded authoritative LANE provider adapter
     internal/networkops    bounded read-only links/routes/DNS/socket snapshots
     internal/approval     durable one-time destructive-operation approvals
     internal/artifacts    short-lived streaming download tickets
@@ -186,7 +191,7 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.38 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.39 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
 Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. Destructive commands now require a separate one-time approval capability, while explicitly denied commands remain unapprovable. The project still needs a dedicated service identity/sandbox boundary and OAuth-capable authentication before wider remote deployment.
 
