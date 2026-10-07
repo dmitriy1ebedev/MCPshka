@@ -116,7 +116,8 @@ Tier 3 можно разрабатывать после T2 Engineering Gate, н�
 - [ ] Baseline H96: idle CPU/RAM, диск, нагрузка соседних сервисов.
 - [x] Локальный изолированный fault-harness: drop тестового transport, kill тестового `mcpshka`, реальный `ENOSPC`; production health до/после сохраняется.
 - [ ] Стенд: netns/VM + canary-узел (VPS) для destructive/remote fault-injection.
-- [ ] CI-сборка ARM64/AMD64.
+- [x] Локальный bounded cross-build harness: Linux ARM64/AMD64, ELF-architecture verify, временные артефакты автоматически очищаются.
+- [ ] Внешний CI запускает ARM64/AMD64 build-matrix.
 
 ### Migration baseline — 2026-10-07
 
@@ -127,6 +128,7 @@ Tier 3 можно разрабатывать после T2 Engineering Gate, н�
 - candidate cleanup завершён: сохранены только production/rollback `0.1.a.41` / `0.1.a.40`; `candidate-state-* ` не обнаружены;
 - legacy `remoutka` runtime/state/config/binary paths в проверенных MCPshka locations не обнаружены; найден только migration script;
 - production battle-smoke `0.1.a.41`: 50 tools; idempotency, single-writer lease, filesystem containment, bounded artifacts/output, job cancel/timeout PASS; набор из 11 running Docker containers до/после не изменился;
+- local build-matrix: Linux ARM64 (`EM_AARCH64=183`) и AMD64 (`EM_X86_64=62`) успешно собраны и проверены; после первого общего wall-timeout работа reconciled без слепого retry, сборки разделены по arch, временные артефакты очищены;
 - control plane: primary = `openai_tunnel`; Tailscale transport online, но не является management endpoint; verified backups = 0; LANE authoritative = true; rollback-ready = true;
 - критический gap P0/P4: независимый verified OOB management path пока не подтверждён;
 - текущий H96 snapshot: RAM available ~1.45 GiB из ~3.68 GiB, disk free ~6.25 GiB из ~56.4 GiB, CPU ~54°C; это рабочий snapshot, не принятый idle baseline;

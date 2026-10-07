@@ -84,12 +84,21 @@ The formal idle/resource budget remains open until a longer quiescent baseline w
 
 Production `/healthz` returned HTTP 200 before and after the run. This validates the harness mechanics, but does **not** replace the remote/canary acceptance required below.
 
+## Local build matrix
+
+`packaging/lab/build_matrix.py` cross-builds Linux targets sequentially with `CGO_ENABLED=0` and `GOMAXPROCS=2`, validates the ELF machine type and removes temporary binaries by default. Verified locally:
+
+- ARM64: `EM_AARCH64=183`, build/ELF verification PASS;
+- AMD64: `EM_X86_64=62`, build/ELF verification PASS.
+
+The first combined run hit its bounded wall timeout after ARM64 had completed. Reality was reconciled, the finished ARM64 binary was verified, no compiler processes remained, stale temp output was removed, and the harness was changed to support per-architecture runs instead of blindly retrying both builds. External CI integration remains open.
+
 ## P0 acceptance still open
 
 1. Restore `0.1.a.40` on a non-production stand and verify forward recovery to `0.1.a.41`.
 2. Establish a reproducible netns/VM + canary environment for destructive/remote fault injection.
 3. Re-run the required fault scenarios against that stand and validate recovery semantics, not only fault reproduction.
-4. Establish ARM64/AMD64 CI builds for the v2 acceptance path.
+4. Wire the verified ARM64/AMD64 build-matrix harness into external CI for the v2 acceptance path.
 5. Capture and accept the H96 idle/resource baseline and budgets.
 6. Establish/verify independent OOB management paths required by v2.
 
