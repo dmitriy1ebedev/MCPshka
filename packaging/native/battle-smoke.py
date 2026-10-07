@@ -182,7 +182,7 @@ def main():
     required = {
         "protected_core_list", "device_status", "exec_start", "job_status", "job_output", "job_cancel",
         "fs_read", "fs_patch", "artifact_get", "project_detect", "project_test",
-        "project_build", "project_lease_acquire", "project_lease_status",
+        "project_build", "broker_install", "project_lease_acquire", "project_lease_status",
         "project_lease_release", "idempotency_status", "git_status",
     }
     missing = sorted(required - names)
@@ -197,7 +197,7 @@ def main():
 
     core = client.call("protected_core_list", {})
     core_names = {item.get("name") for item in core.get("components", [])}
-    required_core = {"auth", "policy", "approval", "updater", "rescue", "protected-core-manifest"}
+    required_core = {"auth", "policy", "approval", "updater", "rescue", "privileged-broker", "protected-core-manifest"}
     if not required_core.issubset(core_names):
         raise AssertionError("protected core manifest incomplete: %r" % sorted(core_names))
     pass_line("protected-core", "%d components" % len(core_names))

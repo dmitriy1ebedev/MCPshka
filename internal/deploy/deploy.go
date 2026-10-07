@@ -45,6 +45,15 @@ type Result struct {
 	StatusPath     string `json:"status_path"`
 }
 
+type BrokerInstallResult struct {
+	OperationID string `json:"operation_id"`
+	State       string `json:"state"`
+	Unit        string `json:"unit"`
+	Root        string `json:"root"`
+	Helper      string `json:"helper"`
+	Binary      string `json:"binary"`
+}
+
 type CandidateCleanup struct {
 	Root            string   `json:"root"`
 	CurrentVersion  string   `json:"current_version"`
@@ -208,6 +217,92 @@ func (s *Service) Start(ctx context.Context, path, candidate, expectedVersion st
 		CurrentVersion: currentVersion,
 		TargetVersion:  targetVersion,
 		StatusPath:     statusPath,
+	}, nil
+}
+
+func (s *Service) InstallBroker(ctx context.Context, path string) (BrokerInstallResult, error) {
+	root, err := s.policy.ResolveExisting(path)
+	if err != nil {
+		return BrokerInstallResult{}, err
+	}
+	if filepath.Clean(root) != s.repoRoot {
+		return BrokerInstallResult{}, fmt.Errorf("broker install currently supports only %s", s.repoRoot)
+	}
+
+	helper := filepath.Join(s.repoRoot, "packaging", "native", "install-broker.sh")
+	helperReal, err := s.policy.ResolveExisting(helper)
+	if err != nil {
+		return BrokerInstallResult{}, err
+	}
+	if helperReal != helper {
+		return BrokerInstallResult{}, fmt.Errorf("broker installer must not be redirected")
+	}
+	helperInfo, err := os.Stat(helperReal)
+	if err != nil {
+		return BrokerInstallResult{}, err
+	}
+	if !helperInfo.Mode().IsRegular() || helperInfo.Mode().Perm()&0111 == 0 {
+		return BrokerInstallResult{}, fmt.Errorf("broker installer is not executable")
+	}
+
+	binary := filepath.Join(s.repoRoot, "bin", "mcpshka-broker")
+	binaryReal, err := s.policy.ResolveExisting(binary)
+	if err != nil {
+		return BrokerInstallResult{}, err
+	}
+	if binaryReal != binary {
+		return BrokerInstallResult{}, fmt.Errorf("broker binary must not be redirected")
+	}
+	binaryInfo, err := os.Stat(binaryReal)
+	if err != nil {
+		return BrokerInstallResult{}, err
+	}
+	if !binaryInfo.Mode().IsRegular() || binaryInfo.Mode().Perm()&0111 == 0 {
+		return BrokerInstallResult{}, fmt.Errorf("broker binary is not executable")
+	}
+
+	unitSource := filepath.Join(s.repoRoot, "packaging", "systemd", "mcpshka-broker.service")
+	unitReal, err := s.policy.ResolveExisting(unitSource)
+	if err != nil {
+		return BrokerInstallResult{}, err
+	}
+	if unitReal != unitSource {
+		return BrokerInstallResult{}, fmt.Errorf("broker unit must not be redirected")
+	}
+	unitInfo, err := os.Stat(unitReal)
+	if err != nil {
+		return BrokerInstallResult{}, err
+	}
+	if !unitInfo.Mode().IsRegular() {
+		return BrokerInstallResult{}, fmt.Errorf("broker unit is not a regular file")
+	}
+
+	id, err := deploymentID()
+	if err != nil {
+		return BrokerInstallResult{}, err
+	}
+	unit := "mcpshka-broker-install-" + id
+	args := []string{
+		"--unit=" + unit,
+		"--collect",
+		"--no-block",
+		"--property=Type=oneshot",
+		"--property=TimeoutStartSec=90s",
+		"--property=UMask=0077",
+		helperReal,
+	}
+	output, err := s.run(ctx, s.systemdRun, args...)
+	if err != nil {
+		return BrokerInstallResult{}, fmt.Errorf("start broker installer: %w: %s", err, boundedText(output, 2048))
+	}
+
+	return BrokerInstallResult{
+		OperationID: id,
+		State:       "accepted",
+		Unit:        unit,
+		Root:        root,
+		Helper:      helperReal,
+		Binary:      binaryReal,
 	}, nil
 }
 

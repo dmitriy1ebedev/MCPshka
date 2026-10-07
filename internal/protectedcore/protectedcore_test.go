@@ -9,6 +9,7 @@ func TestComponentsContainRequiredProtectedCore(t *testing.T) {
 		"approval":                false,
 		"updater":                 false,
 		"rescue":                  false,
+		"privileged-broker":       false,
 		"protected-core-manifest": false,
 	}
 	seen := map[string]struct{}{}
@@ -34,6 +35,8 @@ func TestProtectedPathClassification(t *testing.T) {
 		"/etc/mcpshka/mcp-auth-header",
 		"/usr/local/bin/mcpshka",
 		"/etc/systemd/system/mcpshka.service",
+		"/usr/local/libexec/mcpshka-broker",
+		"/etc/mcpshka/broker.json",
 	} {
 		if !RuntimePathProtected(path) {
 			t.Fatalf("runtime path not protected: %s", path)
@@ -48,6 +51,9 @@ func TestProtectedPathClassification(t *testing.T) {
 		"internal/policy/policy.go",
 		"internal/approval/store.go",
 		"internal/deploy/deploy.go",
+		"internal/rootbroker/rootbroker.go",
+		"internal/brokerclient/client.go",
+		"packaging/native/install-broker.sh",
 		"internal/protectedcore/protectedcore.go",
 	} {
 		if !SourcePathProtected(path) {

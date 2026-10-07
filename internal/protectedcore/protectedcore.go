@@ -55,6 +55,22 @@ var components = []Component{
 		},
 	},
 	{
+		Name: "privileged-broker",
+		RuntimePaths: []string{
+			"/usr/local/libexec/mcpshka-broker",
+			"/etc/mcpshka/broker.json",
+			"/etc/systemd/system/mcpshka-broker.service",
+			"/run/mcpshka-broker",
+		},
+		SourcePrefixes: []string{
+			"cmd/mcpshka-broker/",
+			"internal/rootbroker/",
+			"internal/brokerclient/",
+			"packaging/native/install-broker.sh",
+			"packaging/systemd/mcpshka-broker.service",
+		},
+	},
+	{
 		Name:           "protected-core-manifest",
 		SourcePrefixes: []string{"internal/protectedcore/"},
 	},

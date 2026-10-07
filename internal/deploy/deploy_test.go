@@ -138,6 +138,58 @@ func TestStartRunnerFailurePersistsFailedStatus(t *testing.T) {
 	}
 }
 
+func TestInstallBrokerSchedulesPinnedInstaller(t *testing.T) {
+	var gotName string
+	var gotArgs []string
+	s, repo, _, _ := testService(t, func(_ context.Context, name string, args ...string) ([]byte, error) {
+		gotName = name
+		gotArgs = append([]string(nil), args...)
+		return []byte("ok"), nil
+	})
+
+	helper := filepath.Join(repo, "packaging", "native", "install-broker.sh")
+	if err := os.WriteFile(helper, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	broker := filepath.Join(repo, "bin", "mcpshka-broker")
+	if err := os.WriteFile(broker, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	unitDir := filepath.Join(repo, "packaging", "systemd")
+	if err := os.MkdirAll(unitDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	unit := filepath.Join(unitDir, "mcpshka-broker.service")
+	if err := os.WriteFile(unit, []byte("[Service]\nType=simple\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := s.InstallBroker(context.Background(), repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.State != "accepted" || out.Root != repo || out.Helper != helper || out.Binary != broker {
+		t.Fatalf("unexpected result: %+v", out)
+	}
+	if gotName != "/usr/bin/systemd-run" {
+		t.Fatalf("runner=%q", gotName)
+	}
+	joined := strings.Join(gotArgs, "\n")
+	for _, want := range []string{
+		"--collect", "--no-block", "--property=Type=oneshot",
+		"--property=TimeoutStartSec=90s", helper,
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("systemd-run args missing %q: %q", want, gotArgs)
+		}
+	}
+	for _, arg := range gotArgs {
+		if strings.Contains(arg, "sh -c") || strings.Contains(arg, "sudo") {
+			t.Fatalf("unsafe broker installer argument: %q", arg)
+		}
+	}
+}
+
 func TestCleanupCandidatesKeepsProductionAndRollback(t *testing.T) {
 	s, repo, candidate, _ := testService(t, nil)
 	writeVersionBinary(t, s.target+".previous", "0.1.a.23")

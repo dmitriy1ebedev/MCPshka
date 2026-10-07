@@ -309,6 +309,11 @@ type ProjectDeployInput struct {
 	IdempotencyKey  string "json:\"idempotency_key\" jsonschema:\"Required retry key so reconnects cannot schedule duplicate deployments.\""
 }
 
+type BrokerInstallInput struct {
+	Path           string `json:"path" jsonschema:"MCPshka repository path; broker install is pinned to the canonical repository."`
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key so reconnects cannot schedule duplicate broker installs."`
+}
+
 type ProjectDeployStatusInput struct {
 	DeploymentID string "json:\"deployment_id\" jsonschema:\"Deployment identifier returned by project_deploy.\""
 }
@@ -1212,6 +1217,33 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 					"deployment_id":  out.DeploymentID,
 					"target_version": in.ExpectedVersion,
 				},
+			})
+		}
+		return nil, out, err
+	})
+
+	addTool(s, &mcp.Tool{
+		Name:        "broker_install",
+		Description: "Schedule the pinned MCPshka privileged-broker installer through a detached transient unit. No arbitrary privileged command or arguments are exposed. idempotency_key is required.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in BrokerInstallInput) (*mcp.CallToolResult, deploy.BrokerInstallResult, error) {
+		if strings.TrimSpace(in.IdempotencyKey) == "" {
+			return nil, deploy.BrokerInstallResult{}, errors.New("idempotency_key is required for broker_install")
+		}
+		payload := struct {
+			Path string
+		}{Path: in.Path}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "broker_install", payload, func() (deploy.BrokerInstallResult, error) {
+			return deploys.InstallBroker(ctx, in.Path)
+		})
+		if logger := manager.AuditLogger(); logger != nil {
+			result := "accepted"
+			if err != nil {
+				result = err.Error()
+			}
+			_ = logger.Log(audit.Event{
+				Type: "broker_install", Workdir: in.Path, Result: result,
+				Details: map[string]any{"operation_id": out.OperationID, "unit": out.Unit},
 			})
 		}
 		return nil, out, err
