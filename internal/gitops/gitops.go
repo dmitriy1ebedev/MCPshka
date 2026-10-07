@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"mcpshka/internal/policy"
+	"mcpshka/internal/trust"
 )
 
 const (
@@ -33,22 +34,24 @@ func New(p *policy.Policy) *Service {
 }
 
 type StatusResult struct {
-	Root      string   "json:\"root\""
-	Branch    string   "json:\"branch,omitempty\""
-	Upstream  string   "json:\"upstream,omitempty\""
-	Ahead     int      "json:\"ahead,omitempty\""
-	Behind    int      "json:\"behind,omitempty\""
-	Entries   []string "json:\"entries\""
-	Dirty     bool     "json:\"dirty\""
-	Truncated bool     "json:\"truncated\""
+	Trust     trust.Label `json:"trust"`
+	Root      string      "json:\"root\""
+	Branch    string      "json:\"branch,omitempty\""
+	Upstream  string      "json:\"upstream,omitempty\""
+	Ahead     int         "json:\"ahead,omitempty\""
+	Behind    int         "json:\"behind,omitempty\""
+	Entries   []string    "json:\"entries\""
+	Dirty     bool        "json:\"dirty\""
+	Truncated bool        "json:\"truncated\""
 }
 
 type DiffResult struct {
-	Root       string "json:\"root\""
-	Cached     bool   "json:\"cached\""
-	Text       string "json:\"text\""
-	TotalBytes int64  "json:\"total_bytes\""
-	Truncated  bool   "json:\"truncated\""
+	Trust      trust.Label `json:"trust"`
+	Root       string      "json:\"root\""
+	Cached     bool        "json:\"cached\""
+	Text       string      "json:\"text\""
+	TotalBytes int64       "json:\"total_bytes\""
+	Truncated  bool        "json:\"truncated\""
 }
 
 func (s *Service) Status(path string, limit int) (StatusResult, error) {
@@ -107,7 +110,7 @@ func (s *Service) Diff(path string, cached bool, contextLines, limit int) (DiffR
 		return DiffResult{}, commandError("git diff", err, stderr)
 	}
 	return DiffResult{
-		Root: root, Cached: cached, Text: string(stdout),
+		Trust: trust.Untrusted, Root: root, Cached: cached, Text: string(stdout),
 		TotalBytes: total, Truncated: truncated || total > int64(limit),
 	}, nil
 }
@@ -144,7 +147,7 @@ func (s *Service) RepoRoot(path string) (string, error) {
 }
 
 func parseStatus(root, text string) StatusResult {
-	result := StatusResult{Root: root}
+	result := StatusResult{Trust: trust.Untrusted, Root: root}
 	lines := strings.Split(strings.TrimRight(text, "\n"), "\n")
 	if len(lines) == 1 && lines[0] == "" {
 		return result

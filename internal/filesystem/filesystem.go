@@ -22,6 +22,7 @@ import (
 
 	"mcpshka/internal/audit"
 	"mcpshka/internal/policy"
+	"mcpshka/internal/trust"
 )
 
 var errResultLimit = errors.New("result limit reached")
@@ -65,9 +66,10 @@ type Entry struct {
 }
 
 type ListResult struct {
-	Root      string  "json:\"root\""
-	Entries   []Entry "json:\"entries\""
-	Truncated bool    "json:\"truncated\""
+	Trust     trust.Label `json:"trust"`
+	Root      string      "json:\"root\""
+	Entries   []Entry     "json:\"entries\""
+	Truncated bool        "json:\"truncated\""
 }
 
 func (s *Service) List(path string, depth, maxEntries int) (ListResult, error) {
@@ -95,7 +97,7 @@ func (s *Service) List(path string, depth, maxEntries int) (ListResult, error) {
 		maxEntries = MaxListLimit
 	}
 
-	result := ListResult{Root: root}
+	result := ListResult{Trust: trust.Untrusted, Root: root}
 	var walk func(string, int) error
 	walk = func(dir string, level int) error {
 		entries, err := os.ReadDir(dir)
@@ -143,17 +145,18 @@ func (s *Service) List(path string, depth, maxEntries int) (ListResult, error) {
 }
 
 type ReadResult struct {
-	Path          string "json:\"path\""
-	Encoding      string "json:\"encoding\""
-	Text          string "json:\"text,omitempty\""
-	Base64        string "json:\"base64,omitempty\""
-	Cursor        int64  "json:\"cursor\""
-	NextCursor    int64  "json:\"next_cursor\""
-	TotalBytes    int64  "json:\"total_bytes\""
-	Truncated     bool   "json:\"truncated\""
-	HasEarlier    bool   "json:\"has_earlier\""
-	SHA256        string "json:\"sha256,omitempty\""
-	HashAvailable bool   "json:\"hash_available\""
+	Trust         trust.Label `json:"trust"`
+	Path          string      "json:\"path\""
+	Encoding      string      "json:\"encoding\""
+	Text          string      "json:\"text,omitempty\""
+	Base64        string      "json:\"base64,omitempty\""
+	Cursor        int64       "json:\"cursor\""
+	NextCursor    int64       "json:\"next_cursor\""
+	TotalBytes    int64       "json:\"total_bytes\""
+	Truncated     bool        "json:\"truncated\""
+	HasEarlier    bool        "json:\"has_earlier\""
+	SHA256        string      "json:\"sha256,omitempty\""
+	HashAvailable bool        "json:\"hash_available\""
 }
 
 func (s *Service) Read(path string, cursor int64, limit int, tail bool) (ReadResult, error) {
@@ -203,7 +206,7 @@ func (s *Service) Read(path string, cursor int64, limit int, tail bool) (ReadRes
 	buf = buf[:n]
 	next := cursor + int64(n)
 	out := ReadResult{
-		Path: real, Cursor: cursor, NextCursor: next, TotalBytes: total,
+		Trust: trust.Untrusted, Path: real, Cursor: cursor, NextCursor: next, TotalBytes: total,
 		Truncated: next < total, HasEarlier: cursor > 0,
 	}
 	if utf8.Valid(buf) {
@@ -234,12 +237,13 @@ type Match struct {
 }
 
 type FindResult struct {
-	Root      string  "json:\"root\""
-	Mode      string  "json:\"mode\""
-	Pattern   string  "json:\"pattern\""
-	Engine    string  "json:\"engine\""
-	Matches   []Match "json:\"matches\""
-	Truncated bool    "json:\"truncated\""
+	Trust     trust.Label `json:"trust"`
+	Root      string      "json:\"root\""
+	Mode      string      "json:\"mode\""
+	Pattern   string      "json:\"pattern\""
+	Engine    string      "json:\"engine\""
+	Matches   []Match     "json:\"matches\""
+	Truncated bool        "json:\"truncated\""
 }
 
 func (s *Service) Find(path, pattern, mode string, maxResults int) (FindResult, error) {
@@ -276,7 +280,7 @@ func (s *Service) Find(path, pattern, mode string, maxResults int) (FindResult, 
 }
 
 func findPureGo(root, pattern, mode string, maxResults int) (FindResult, error) {
-	result := FindResult{Root: root, Mode: mode, Pattern: pattern, Engine: "pure-go"}
+	result := FindResult{Trust: trust.Untrusted, Root: root, Mode: mode, Pattern: pattern, Engine: "pure-go"}
 	err := filepath.WalkDir(root, func(path string, de fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
@@ -352,7 +356,7 @@ func (s *Service) findWithRipgrep(root, pattern string, maxResults int) (FindRes
 		return FindResult{}, err
 	}
 
-	result := FindResult{Root: root, Mode: "content", Pattern: pattern, Engine: "ripgrep"}
+	result := FindResult{Trust: trust.Untrusted, Root: root, Mode: "content", Pattern: pattern, Engine: "ripgrep"}
 	dec := json.NewDecoder(stdout)
 	limitReached := false
 	for {

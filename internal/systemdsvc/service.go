@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"mcpshka/internal/trust"
 )
 
 const (
@@ -53,20 +55,22 @@ type DependencyGraph struct {
 }
 
 type Logs struct {
-	Service      string   `json:"service"`
-	SinceSeconds int64    `json:"since_seconds"`
-	Lines        []string `json:"lines"`
-	Bytes        int      `json:"bytes"`
-	Truncated    bool     `json:"truncated"`
+	Trust        trust.Label `json:"trust"`
+	Service      string      `json:"service"`
+	SinceSeconds int64       `json:"since_seconds"`
+	Lines        []string    `json:"lines"`
+	Bytes        int         `json:"bytes"`
+	Truncated    bool        `json:"truncated"`
 }
 
 type JournalPage struct {
-	Service      string   `json:"service"`
-	SinceSeconds int64    `json:"since_seconds"`
-	Lines        []string `json:"lines"`
-	NextCursor   string   `json:"next_cursor,omitempty"`
-	Bytes        int      `json:"bytes"`
-	Truncated    bool     `json:"truncated"`
+	Trust        trust.Label `json:"trust"`
+	Service      string      `json:"service"`
+	SinceSeconds int64       `json:"since_seconds"`
+	Lines        []string    `json:"lines"`
+	NextCursor   string      `json:"next_cursor,omitempty"`
+	Bytes        int         `json:"bytes"`
+	Truncated    bool        `json:"truncated"`
 }
 
 type runner func(context.Context, ...string) ([]byte, error)
@@ -342,7 +346,7 @@ func (s *Service) Logs(ctx context.Context, name string, since time.Duration, li
 		entries = strings.Split(text, "\n")
 	}
 	return Logs{
-		Service: name, SinceSeconds: int64(since / time.Second),
+		Trust: trust.Untrusted, Service: name, SinceSeconds: int64(since / time.Second),
 		Lines: entries, Bytes: len(out), Truncated: truncated,
 	}, nil
 }
@@ -396,7 +400,7 @@ func (s *Service) JournalRead(ctx context.Context, name string, since time.Durat
 	}
 	entries, nextCursor := parseJournalPage(out)
 	return JournalPage{
-		Service: name, SinceSeconds: int64(since / time.Second),
+		Trust: trust.Untrusted, Service: name, SinceSeconds: int64(since / time.Second),
 		Lines: entries, NextCursor: nextCursor, Bytes: len(out), Truncated: truncated,
 	}, nil
 }

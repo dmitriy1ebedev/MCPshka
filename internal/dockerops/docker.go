@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"mcpshka/internal/trust"
 )
 
 const (
@@ -56,11 +58,12 @@ type Status struct {
 }
 
 type Logs struct {
-	Name         string   `json:"name"`
-	SinceSeconds int64    `json:"since_seconds"`
-	Lines        []string `json:"lines"`
-	Bytes        int      `json:"bytes"`
-	Truncated    bool     `json:"truncated"`
+	Trust        trust.Label `json:"trust"`
+	Name         string      `json:"name"`
+	SinceSeconds int64       `json:"since_seconds"`
+	Lines        []string    `json:"lines"`
+	Bytes        int         `json:"bytes"`
+	Truncated    bool        `json:"truncated"`
 }
 
 type Inspect struct {
@@ -393,7 +396,7 @@ func (s *Service) Logs(ctx context.Context, name string, since time.Duration, li
 		entries = strings.Split(text, "\n")
 	}
 	return Logs{
-		Name: name, SinceSeconds: int64(since / time.Second),
+		Trust: trust.Untrusted, Name: name, SinceSeconds: int64(since / time.Second),
 		Lines: entries, Bytes: len(raw), Truncated: truncated,
 	}, nil
 }
