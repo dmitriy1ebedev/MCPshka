@@ -21,7 +21,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.28
+## Current alpha: 0.1.a.29
 
 Implemented:
 
@@ -40,6 +40,9 @@ Implemented:
 - default per-job resource ceilings: 1 GiB aggregate RSS, 30 minutes aggregate CPU time, 64 descendant processes
 - hard resource caps exposed by exec_start: 2 GiB RSS, 6 hours CPU time and 256 processes
 - resource watchdog terminates the full process group and records the exact limit violation
+- production jobs run in per-job systemd transient scopes with MemoryMax, CPUQuota and TasksMax cgroup ceilings; scope use can be disabled with MCPSHKA_JOB_SCOPES=off
+- job status reads aggregate cgroup CPU/memory/I/O/process evidence when a scope is active, with process-group fallback
+- cancellation, timeouts and shutdown terminate both the transient scope and the wrapper process group
 - maximum 4 concurrent jobs
 - dropped-output accounting without blocking the child process
 - isolated job HOME/cache under MCPshka state instead of /root
@@ -163,7 +166,7 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.28 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.29 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
 Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. The project still needs approvals for destructive work, a dedicated service identity/sandbox boundary, OAuth-capable authentication and a hardened outbound relay before remote deployment.
 

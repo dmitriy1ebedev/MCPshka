@@ -31,7 +31,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.28"
+const Version = "0.1.a.29"
 
 type EmptyInput struct{}
 
@@ -50,6 +50,7 @@ type ExecStartInput struct {
 	MemoryLimitBytes int64             "json:\"memory_limit_bytes,omitempty\" jsonschema:\"Aggregate RSS ceiling in bytes; defaults to 1 GiB and is capped at 2 GiB.\""
 	CPUTimeSeconds   int64             "json:\"cpu_time_seconds,omitempty\" jsonschema:\"Aggregate CPU-time ceiling in seconds; defaults to 1800 and is capped at 21600.\""
 	ProcessLimit     int               "json:\"process_limit,omitempty\" jsonschema:\"Maximum processes in the job group; defaults to 64 and is capped at 256.\""
+	CPUQuotaPercent  int               "json:\"cpu_quota_percent,omitempty\" jsonschema:\"Optional cgroup CPU quota percent when systemd scopes are enabled; defaults to 200 and is capped at 400.\""
 	Env              map[string]string `json:"env,omitempty" jsonschema:"Explicit additional environment variables; baseline keys cannot be overridden."`
 	IdempotencyKey   string            "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key. Reusing it with the same request returns the original job; a different request is rejected.\""
 }
@@ -264,13 +265,15 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 			MemoryLimitBytes int64
 			CPUTimeSeconds   int64
 			ProcessLimit     int
+			CPUQuotaPercent  int
 			Env              map[string]string
-		}{in.Command, in.Args, in.Workdir, in.TimeoutSeconds, in.OutputLimitBytes, in.MemoryLimitBytes, in.CPUTimeSeconds, in.ProcessLimit, in.Env}
+		}{in.Command, in.Args, in.Workdir, in.TimeoutSeconds, in.OutputLimitBytes, in.MemoryLimitBytes, in.CPUTimeSeconds, in.ProcessLimit, in.CPUQuotaPercent, in.Env}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "exec_start", payload, func() (jobs.Snapshot, error) {
 			opts := jobs.StartOptions{
 				OutputLimitBytes: in.OutputLimitBytes,
 				MemoryLimitBytes: in.MemoryLimitBytes,
 				ProcessLimit:     in.ProcessLimit,
+				CPUQuotaPercent:  in.CPUQuotaPercent,
 				Env:              in.Env,
 			}
 			if in.CPUTimeSeconds > 0 {
@@ -837,6 +840,12 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, func(), error) {
 	manager, err := jobs.NewWithAudit(stateDir, p, logger)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	scopeMode := strings.ToLower(strings.TrimSpace(os.Getenv("MCPSHKA_JOB_SCOPES")))
+	if scopeMode != "0" && scopeMode != "false" && scopeMode != "off" {
+		if err := manager.EnableSystemdScopes(); err != nil {
+			return nil, nil, nil, fmt.Errorf("enable per-job systemd scopes: %w", err)
+		}
 	}
 	files := filesystem.NewWithAudit(p, logger)
 	stopReaper := manager.StartReaper(10*time.Minute, 24*time.Hour)

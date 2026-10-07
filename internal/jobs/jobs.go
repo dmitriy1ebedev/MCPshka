@@ -19,22 +19,24 @@ import (
 )
 
 const (
-	DefaultReadLimit      = 16 * 1024
-	MaxReadLimit          = 64 * 1024
-	DefaultJobOutputLimit = int64(32 * 1024 * 1024)
-	MaxJobOutputLimit     = int64(64 * 1024 * 1024)
-	DefaultJobTimeout     = 30 * time.Minute
-	MaxJobTimeout         = 6 * time.Hour
-	DefaultMaxConcurrent  = 4
-	DefaultMemoryLimit    = int64(1024 * 1024 * 1024)
-	MaxMemoryLimit        = int64(2 * 1024 * 1024 * 1024)
-	DefaultCPUTimeLimit   = 30 * time.Minute
-	MaxCPUTimeLimit       = 6 * time.Hour
-	DefaultProcessLimit   = 64
-	MaxProcessLimit       = 256
-	ResourcePollInterval  = 500 * time.Millisecond
-	defaultClockTicks     = uint64(100)
-	metadataName          = "metadata.json"
+	DefaultReadLimit       = 16 * 1024
+	MaxReadLimit           = 64 * 1024
+	DefaultJobOutputLimit  = int64(32 * 1024 * 1024)
+	MaxJobOutputLimit      = int64(64 * 1024 * 1024)
+	DefaultJobTimeout      = 30 * time.Minute
+	MaxJobTimeout          = 6 * time.Hour
+	DefaultMaxConcurrent   = 4
+	DefaultMemoryLimit     = int64(1024 * 1024 * 1024)
+	MaxMemoryLimit         = int64(2 * 1024 * 1024 * 1024)
+	DefaultCPUTimeLimit    = 30 * time.Minute
+	MaxCPUTimeLimit        = 6 * time.Hour
+	DefaultProcessLimit    = 64
+	MaxProcessLimit        = 256
+	DefaultCPUQuotaPercent = 200
+	MaxCPUQuotaPercent     = 400
+	ResourcePollInterval   = 500 * time.Millisecond
+	defaultClockTicks      = uint64(100)
+	metadataName           = "metadata.json"
 )
 
 type State string
@@ -55,6 +57,7 @@ type StartOptions struct {
 	MemoryLimitBytes int64
 	CPUTimeLimit     time.Duration
 	ProcessLimit     int
+	CPUQuotaPercent  int
 }
 
 type Job struct {
@@ -78,6 +81,8 @@ type Job struct {
 	MemoryLimitBytes    int64               "json:\"memory_limit_bytes\""
 	CPUTimeLimitSeconds int64               "json:\"cpu_time_limit_seconds\""
 	ProcessLimit        int                 "json:\"process_limit\""
+	CPUQuotaPercent     int                 "json:\"cpu_quota_percent\""
+	ScopeUnit           string              "json:\"scope_unit,omitempty\""
 	ResourceViolation   string              "json:\"resource_violation,omitempty\""
 
 	cmd        *exec.Cmd
@@ -109,6 +114,8 @@ type Snapshot struct {
 	MemoryLimitBytes    int64               "json:\"memory_limit_bytes\""
 	CPUTimeLimitSeconds int64               "json:\"cpu_time_limit_seconds\""
 	ProcessLimit        int                 "json:\"process_limit\""
+	CPUQuotaPercent     int                 "json:\"cpu_quota_percent\""
+	ScopeUnit           string              "json:\"scope_unit,omitempty\""
 	ResourceViolation   string              "json:\"resource_violation,omitempty\""
 	Process             *ProcessObservation "json:\"process,omitempty\""
 }
@@ -140,6 +147,7 @@ type Manager struct {
 	defaultCPUTimeLimit time.Duration
 	defaultProcessLimit int
 	clockTicksPerSecond uint64
+	scopeEnabled        bool
 	closing             bool
 }
 
@@ -231,6 +239,13 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	if processLimit > MaxProcessLimit {
 		processLimit = MaxProcessLimit
 	}
+	cpuQuotaPercent := opts.CPUQuotaPercent
+	if cpuQuotaPercent <= 0 {
+		cpuQuotaPercent = DefaultCPUQuotaPercent
+	}
+	if cpuQuotaPercent > MaxCPUQuotaPercent {
+		cpuQuotaPercent = MaxCPUQuotaPercent
+	}
 
 	m.mu.Lock()
 	if m.closing {
@@ -286,7 +301,13 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	}
 
 	quota := &outputQuota{limit: outputLimit}
-	cmd := exec.Command(command, args...)
+	var cmd *exec.Cmd
+	scopeUnit := ""
+	if m.SystemdScopesEnabled() {
+		scopeUnit, cmd = buildScopedCommand(id, command, args, memoryLimit, cpuQuotaPercent, processLimit)
+	} else {
+		cmd = exec.Command(command, args...)
+	}
 	cmd.Dir = cwd
 	env, err := policy.ExtendEnv(policy.MinimalEnv(m.home), opts.Env)
 	if err != nil {
@@ -312,6 +333,8 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		MemoryLimitBytes:    memoryLimit,
 		CPUTimeLimitSeconds: int64(cpuTimeLimit / time.Second),
 		ProcessLimit:        processLimit,
+		CPUQuotaPercent:     cpuQuotaPercent,
+		ScopeUnit:           scopeUnit,
 	}
 	m.mu.Lock()
 	if m.closing {
@@ -343,6 +366,9 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	m.mu.Unlock()
 
 	if err := m.persist(initial); err != nil {
+		if j.ScopeUnit != "" {
+			terminateScope(j.ScopeUnit, syscall.SIGKILL)
+		}
 		_ = syscall.Kill(-j.PID, syscall.SIGKILL)
 		_ = cmd.Wait()
 		_ = stdout.Close()
@@ -363,6 +389,8 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 			"memory_limit_bytes":     memoryLimit,
 			"cpu_time_limit_seconds": cpuTimeLimit / time.Second,
 			"process_limit":          processLimit,
+			"cpu_quota_percent":      cpuQuotaPercent,
+			"scope_unit":             scopeUnit,
 		},
 	})
 
@@ -390,6 +418,7 @@ func (m *Manager) watchTimeout(j *Job, timeout time.Duration) {
 	j.State = Cancelling
 	s := snapshot(j)
 	pid := j.PID
+	scopeUnit := j.ScopeUnit
 	m.mu.Unlock()
 
 	_ = m.persist(s)
@@ -397,7 +426,7 @@ func (m *Manager) watchTimeout(j *Job, timeout time.Duration) {
 		Type: "job_timeout", JobID: s.ID, Command: s.Command, Args: s.Args,
 		Workdir: s.Workdir, Result: "termination_requested",
 	})
-	m.terminateGroup(pid, j.done)
+	m.terminateJob(pid, scopeUnit, j.done)
 }
 
 func (m *Manager) watchResources(j *Job) {
@@ -410,7 +439,7 @@ func (m *Manager) watchResources(j *Job) {
 		case <-ticker.C:
 		}
 
-		obs := observeProcessGroup(j.PID)
+		obs := m.observeJob(j)
 		if !obs.Alive {
 			continue
 		}
@@ -428,6 +457,7 @@ func (m *Manager) watchResources(j *Job) {
 		j.State = Cancelling
 		s := snapshot(j)
 		pid := j.PID
+		scopeUnit := j.ScopeUnit
 		m.mu.Unlock()
 
 		_ = m.persist(s)
@@ -436,9 +466,18 @@ func (m *Manager) watchResources(j *Job) {
 			Workdir: s.Workdir, Result: "termination_requested",
 			Details: map[string]any{"violation": violation},
 		})
-		m.terminateGroup(pid, j.done)
+		m.terminateJob(pid, scopeUnit, j.done)
 		return
 	}
+}
+
+func (m *Manager) observeJob(j *Job) ProcessObservation {
+	if j.ScopeUnit != "" {
+		if obs := observeScope(j.ScopeUnit); obs.Alive {
+			return obs
+		}
+	}
+	return observeProcessGroup(j.PID)
 }
 
 func resourceViolation(j *Job, obs ProcessObservation, clockTicksPerSecond uint64) string {
@@ -508,11 +547,20 @@ func (m *Manager) Get(id string) (Snapshot, error) {
 	}
 	s := snapshot(j)
 	pid := j.PID
+	scopeUnit := j.ScopeUnit
 	state := j.State
 	m.mu.RUnlock()
 
 	if pid > 0 && (state == Running || state == Cancelling) {
-		obs := observeProcessGroup(pid)
+		var obs ProcessObservation
+		if scopeUnit != "" {
+			obs = observeScope(scopeUnit)
+			if !obs.Alive {
+				obs = observeProcessGroup(pid)
+			}
+		} else {
+			obs = observeProcessGroup(pid)
+		}
 		s.Process = &obs
 	}
 	return s, nil
@@ -588,6 +636,7 @@ func (m *Manager) Cancel(id string) (Snapshot, error) {
 	}
 	j.State = Cancelling
 	pid := j.PID
+	scopeUnit := j.ScopeUnit
 	done := j.done
 	s := snapshot(j)
 	m.mu.Unlock()
@@ -597,11 +646,14 @@ func (m *Manager) Cancel(id string) (Snapshot, error) {
 		Type: "job_cancel_requested", JobID: s.ID, Command: s.Command,
 		Args: s.Args, Workdir: s.Workdir, Result: string(Cancelling),
 	})
-	m.terminateGroup(pid, done)
+	m.terminateJob(pid, scopeUnit, done)
 	return m.Get(id)
 }
 
-func (m *Manager) terminateGroup(pid int, done <-chan struct{}) {
+func (m *Manager) terminateJob(pid int, scopeUnit string, done <-chan struct{}) {
+	if scopeUnit != "" {
+		terminateScope(scopeUnit, syscall.SIGTERM)
+	}
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	go func() {
 		timer := time.NewTimer(time.Second)
@@ -610,6 +662,9 @@ func (m *Manager) terminateGroup(pid int, done <-chan struct{}) {
 		case <-done:
 			return
 		case <-timer.C:
+			if scopeUnit != "" {
+				terminateScope(scopeUnit, syscall.SIGKILL)
+			}
 			_ = syscall.Kill(-pid, syscall.SIGKILL)
 		}
 	}()
@@ -725,7 +780,8 @@ func (m *Manager) loadExisting() error {
 			OutputStoredBytes: s.OutputStoredBytes, OutputDroppedBytes: s.OutputDroppedBytes,
 			LastOutputAt: s.LastOutputAt, QuietSeconds: s.QuietSeconds,
 			MemoryLimitBytes: s.MemoryLimitBytes, CPUTimeLimitSeconds: s.CPUTimeLimitSeconds,
-			ProcessLimit: s.ProcessLimit, ResourceViolation: s.ResourceViolation,
+			ProcessLimit: s.ProcessLimit, CPUQuotaPercent: s.CPUQuotaPercent,
+			ScopeUnit: s.ScopeUnit, ResourceViolation: s.ResourceViolation,
 			stdoutPath: filepath.Join(m.root, s.ID, "stdout.log"),
 			stderrPath: filepath.Join(m.root, s.ID, "stderr.log"),
 		}
@@ -790,7 +846,8 @@ func snapshot(j *Job) Snapshot {
 		OutputStoredBytes: stored, OutputDroppedBytes: dropped,
 		LastOutputAt: lastOutputAt, QuietSeconds: quietSeconds,
 		MemoryLimitBytes: j.MemoryLimitBytes, CPUTimeLimitSeconds: j.CPUTimeLimitSeconds,
-		ProcessLimit: j.ProcessLimit, ResourceViolation: j.ResourceViolation,
+		ProcessLimit: j.ProcessLimit, CPUQuotaPercent: j.CPUQuotaPercent,
+		ScopeUnit: j.ScopeUnit, ResourceViolation: j.ResourceViolation,
 	}
 }
 
@@ -872,9 +929,10 @@ func (w *quotaWriter) Write(p []byte) (int, error) {
 }
 
 type shutdownTarget struct {
-	id   string
-	pid  int
-	done <-chan struct{}
+	id        string
+	pid       int
+	scopeUnit string
+	done      <-chan struct{}
 }
 
 func (m *Manager) Close(grace time.Duration) error {
@@ -896,7 +954,7 @@ func (m *Manager) Close(grace time.Duration) error {
 		if j.Error == "" {
 			j.Error = "mcpshka shutting down"
 		}
-		targets = append(targets, shutdownTarget{id: j.ID, pid: j.PID, done: j.done})
+		targets = append(targets, shutdownTarget{id: j.ID, pid: j.PID, scopeUnit: j.ScopeUnit, done: j.done})
 		snapshots = append(snapshots, snapshot(j))
 	}
 	m.mu.Unlock()
@@ -910,6 +968,9 @@ func (m *Manager) Close(grace time.Duration) error {
 		})
 	}
 	for _, target := range targets {
+		if target.scopeUnit != "" {
+			terminateScope(target.scopeUnit, syscall.SIGTERM)
+		}
 		if target.pid > 0 {
 			if err := syscall.Kill(-target.pid, syscall.SIGTERM); err != nil && err != syscall.ESRCH {
 				m.log(audit.Event{
@@ -946,6 +1007,9 @@ func (m *Manager) Close(grace time.Duration) error {
 	for _, target := range targets {
 		if !doneClosed(target.done) {
 			stuck = append(stuck, target)
+			if target.scopeUnit != "" {
+				terminateScope(target.scopeUnit, syscall.SIGKILL)
+			}
 			if target.pid > 0 {
 				_ = syscall.Kill(-target.pid, syscall.SIGKILL)
 			}
