@@ -7,6 +7,7 @@ printed. Re-running is idempotent.
 """
 
 import argparse
+import grp
 import hashlib
 import json
 import os
@@ -56,14 +57,30 @@ def token_hash(token):
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
+def validate_auth_registry_metadata(st):
+    mode = st.st_mode & 0o777
+    if st.st_uid != 0:
+        raise RuntimeError("auth.json must be owned by root")
+    if mode == 0o600:
+        return
+    if mode == 0o640:
+        try:
+            mcpshka_gid = grp.getgrnam("mcpshka").gr_gid
+        except KeyError as exc:
+            raise RuntimeError("mcpshka group is missing") from exc
+        if st.st_gid == mcpshka_gid:
+            return
+        raise RuntimeError("auth.json group-read requires group mcpshka")
+    raise RuntimeError("auth.json permissions must be 0600 or 0640 root:mcpshka")
+
+
 def load_registry():
     if not AUTH_FILE.exists():
         return None
     st = AUTH_FILE.lstat()
     if not pathlib.Path(AUTH_FILE).is_file() or pathlib.Path(AUTH_FILE).is_symlink():
         raise RuntimeError("auth.json must be a regular non-symlink file")
-    if st.st_mode & 0o077:
-        raise RuntimeError("auth.json grants group/world permissions")
+    validate_auth_registry_metadata(st)
     obj = json.loads(AUTH_FILE.read_text(encoding="utf-8"))
     if obj.get("version") != 1 or not isinstance(obj.get("credentials"), list):
         raise RuntimeError("auth.json has unsupported schema")
