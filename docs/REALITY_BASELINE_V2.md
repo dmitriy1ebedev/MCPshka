@@ -7,7 +7,7 @@ Scope: H96 production reality and v1 → v2 migration checkpoint.
 ## Git / production
 
 - Repository: `/root/repos/mcpshka`, branch `main`, single worktree.
-- Git remotes: none configured; therefore no external repository CI can be activated yet without choosing/configuring a remote.
+- Git remote `origin`: private GitVerse repository; SSH push verified.
 - v2 adoption commit: `f45e1ed`.
 - Initial v2 P0 checkpoint commit: `da51569`.
 - Production: `0.1.a.41`.
@@ -115,7 +115,7 @@ Production `/healthz` returned HTTP 200 before and after the run. This validates
 - ARM64: `EM_AARCH64=183`, build/ELF verification PASS;
 - AMD64: `EM_X86_64=62`, build/ELF verification PASS.
 
-The first combined run hit its bounded wall timeout after ARM64 had completed. Reality was reconciled, the finished ARM64 binary was verified, no compiler processes remained, stale temp output was removed, and the harness was changed to support per-architecture runs instead of blindly retrying both builds. External CI integration remains open.
+The first combined run hit its bounded wall timeout after ARM64 had completed. Reality was reconciled, the finished ARM64 binary was verified, no compiler processes remained, stale temp output was removed, and the harness was changed to support per-architecture runs instead of blindly retrying both builds. External GitVerse CI is active. The first push run for commit `50d75c8` completed successfully with `go test ./...` plus separate ARM64 and AMD64 build jobs.
 
 ## Local rollback stand
 
@@ -132,8 +132,7 @@ The tested SHA-256 values match the production/current and rollback candidates r
 
 1. Establish a reproducible netns/VM + canary environment for destructive/remote fault injection.
 2. Re-run the required fault scenarios against that stand and validate recovery semantics, not only fault reproduction.
-3. Wire the verified ARM64/AMD64 build-matrix harness into external CI for the v2 acceptance path.
-4. Fix final H96 admission/alert budget thresholds from the recorded baseline and enforce them in the later Health/Resource Discipline layers.
-5. Establish/verify independent OOB management paths required by v2 (implementation belongs to P4).
+3. Fix final H96 admission/alert budget thresholds from the recorded baseline and enforce them in the later Health/Resource Discipline layers.
+4. Establish/verify independent OOB management paths required by v2 (implementation belongs to P4).
 
 Production H96 must not be used as the destructive fault-injection stand.
