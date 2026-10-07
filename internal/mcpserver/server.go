@@ -35,7 +35,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.36"
+const Version = "0.1.a.37"
 
 type EmptyInput struct{}
 
@@ -246,6 +246,12 @@ type ProjectDeployInput struct {
 
 type ProjectDeployStatusInput struct {
 	DeploymentID string "json:\"deployment_id\" jsonschema:\"Deployment identifier returned by project_deploy.\""
+}
+
+type ProjectCandidateCleanupInput struct {
+	Path                string "json:\"path\" jsonschema:\"MCPshka repository path.\""
+	ExpectedFingerprint string "json:\"expected_fingerprint,omitempty\" jsonschema:\"Fingerprint returned by a dry-run. Omit for planning; supply the exact value to apply.\""
+	IdempotencyKey      string "json:\"idempotency_key,omitempty\" jsonschema:\"Required when applying cleanup so retries cannot repeat a mutation.\""
 }
 
 type ArtifactGetInput struct {
@@ -785,6 +791,38 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectDeployStatusInput) (*mcp.CallToolResult, deploy.Status, error) {
 		out, err := deploys.Status(in.DeploymentID)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "project_cleanup_candidates",
+		Description: "Plan or apply bounded cleanup of obsolete MCPshka candidate binaries and candidate-state directories. Production and rollback candidates are always preserved; apply requires the exact dry-run fingerprint plus idempotency.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectCandidateCleanupInput) (*mcp.CallToolResult, deploy.CandidateCleanup, error) {
+		if strings.TrimSpace(in.ExpectedFingerprint) == "" {
+			out, err := deploys.CleanupCandidates(ctx, in.Path, "")
+			return nil, out, err
+		}
+		if strings.TrimSpace(in.IdempotencyKey) == "" {
+			return nil, deploy.CandidateCleanup{}, errors.New("idempotency_key is required when applying project_cleanup_candidates")
+		}
+		payload := struct {
+			Path        string
+			Fingerprint string
+		}{in.Path, in.ExpectedFingerprint}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_cleanup_candidates", payload, func() (deploy.CandidateCleanup, error) {
+			return deploys.CleanupCandidates(ctx, in.Path, in.ExpectedFingerprint)
+		})
+		if logger := manager.AuditLogger(); logger != nil {
+			result := "applied"
+			if err != nil {
+				result = err.Error()
+			}
+			_ = logger.Log(audit.Event{
+				Type: "project_cleanup_candidates", Workdir: in.Path, Result: result,
+				Details: map[string]any{"removed": len(out.Remove), "removed_bytes": out.RemoveBytes},
+			})
+		}
 		return nil, out, err
 	})
 

@@ -3,12 +3,14 @@ package deploy
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -41,6 +43,17 @@ type Result struct {
 	CurrentVersion string `json:"current_version"`
 	TargetVersion  string `json:"target_version"`
 	StatusPath     string `json:"status_path"`
+}
+
+type CandidateCleanup struct {
+	Root            string   `json:"root"`
+	CurrentVersion  string   `json:"current_version"`
+	RollbackVersion string   `json:"rollback_version,omitempty"`
+	Keep            []string `json:"keep"`
+	Remove          []string `json:"remove"`
+	RemoveBytes     int64    `json:"remove_bytes"`
+	Fingerprint     string   `json:"fingerprint"`
+	Applied         bool     `json:"applied"`
 }
 
 type commandRunner func(context.Context, string, ...string) ([]byte, error)
@@ -196,6 +209,133 @@ func (s *Service) Start(ctx context.Context, path, candidate, expectedVersion st
 		TargetVersion:  targetVersion,
 		StatusPath:     statusPath,
 	}, nil
+}
+
+func (s *Service) CleanupCandidates(ctx context.Context, path, expectedFingerprint string) (CandidateCleanup, error) {
+	root, err := s.policy.ResolveExisting(path)
+	if err != nil {
+		return CandidateCleanup{}, err
+	}
+	if filepath.Clean(root) != s.repoRoot {
+		return CandidateCleanup{}, fmt.Errorf("candidate cleanup currently supports only %s", s.repoRoot)
+	}
+	currentVersion, err := binaryVersion(ctx, s.target)
+	if err != nil {
+		return CandidateCleanup{}, fmt.Errorf("current binary: %w", err)
+	}
+	rollbackVersion := ""
+	if _, err := os.Stat(s.target + ".previous"); err == nil {
+		rollbackVersion, err = binaryVersion(ctx, s.target+".previous")
+		if err != nil {
+			return CandidateCleanup{}, fmt.Errorf("rollback binary: %w", err)
+		}
+	}
+
+	binRoot := filepath.Join(s.repoRoot, "bin")
+	entries, err := os.ReadDir(binRoot)
+	if err != nil {
+		return CandidateCleanup{}, err
+	}
+	type observed struct {
+		name   string
+		size   int64
+		mtime  int64
+		remove bool
+		isDir  bool
+	}
+	items := make([]observed, 0, len(entries))
+	out := CandidateCleanup{
+		Root: root, CurrentVersion: currentVersion, RollbackVersion: rollbackVersion,
+		Keep: []string{}, Remove: []string{},
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		if entry.IsDir() && strings.HasPrefix(name, "candidate-state-") {
+			info, err := entry.Info()
+			if err != nil {
+				return CandidateCleanup{}, err
+			}
+			items = append(items, observed{name: name, mtime: info.ModTime().UnixNano(), remove: true, isDir: true})
+			out.Remove = append(out.Remove, name)
+			continue
+		}
+		if entry.IsDir() || !strings.HasPrefix(name, "mcpshka-") || !strings.HasSuffix(name, ".candidate") {
+			continue
+		}
+		version := strings.TrimSuffix(strings.TrimPrefix(name, "mcpshka-"), ".candidate")
+		if version == "" || strings.ContainsAny(version, "/\\\r\n\t ") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return CandidateCleanup{}, err
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		remove := version != currentVersion && version != rollbackVersion
+		items = append(items, observed{name: name, size: info.Size(), mtime: info.ModTime().UnixNano(), remove: remove})
+		if remove {
+			out.Remove = append(out.Remove, name)
+			out.RemoveBytes += info.Size()
+		} else {
+			out.Keep = append(out.Keep, name)
+		}
+	}
+	if len(items) > 64 || len(out.Remove) > 64 {
+		return CandidateCleanup{}, fmt.Errorf("candidate cleanup entry limit exceeded")
+	}
+	sort.Strings(out.Keep)
+	sort.Strings(out.Remove)
+	sort.Slice(items, func(i, j int) bool { return items[i].name < items[j].name })
+
+	h := sha256.New()
+	fmt.Fprintf(h, "current=%s\nrollback=%s\n", currentVersion, rollbackVersion)
+	for _, item := range items {
+		fmt.Fprintf(h, "%s\t%d\t%d\t%t\t%t\n", item.name, item.size, item.mtime, item.remove, item.isDir)
+	}
+	out.Fingerprint = hex.EncodeToString(h.Sum(nil))
+	expectedFingerprint = strings.TrimSpace(expectedFingerprint)
+	if expectedFingerprint == "" {
+		return out, nil
+	}
+	if expectedFingerprint != out.Fingerprint {
+		return CandidateCleanup{}, fmt.Errorf("candidate cleanup fingerprint changed")
+	}
+
+	for _, item := range items {
+		if !item.remove {
+			continue
+		}
+		target := filepath.Join(binRoot, item.name)
+		info, err := os.Lstat(target)
+		if err != nil {
+			return CandidateCleanup{}, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || info.ModTime().UnixNano() != item.mtime {
+			return CandidateCleanup{}, fmt.Errorf("candidate cleanup target changed: %s", item.name)
+		}
+		if item.isDir {
+			if !info.IsDir() {
+				return CandidateCleanup{}, fmt.Errorf("candidate cleanup target type changed: %s", item.name)
+			}
+			if err := os.RemoveAll(target); err != nil {
+				return CandidateCleanup{}, err
+			}
+			continue
+		}
+		if !info.Mode().IsRegular() || info.Size() != item.size {
+			return CandidateCleanup{}, fmt.Errorf("candidate cleanup target changed: %s", item.name)
+		}
+		if err := os.Remove(target); err != nil {
+			return CandidateCleanup{}, err
+		}
+	}
+	out.Applied = true
+	return out, nil
 }
 
 func (s *Service) Status(id string) (Status, error) {

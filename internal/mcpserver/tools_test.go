@@ -46,7 +46,7 @@ func TestToolSurfaceIncludesBoundedProjectTools(t *testing.T) {
 		"device_status", "network_snapshot", "exec_classify", "approval_request", "approval_status", "service_status", "service_logs", "journal_read", "service_restart", "docker_list", "docker_status", "docker_logs", "docker_restart", "exec_start", "idempotency_status", "job_status", "job_output", "job_cancel",
 		"fs_list", "fs_read", "fs_find", "fs_patch",
 		"git_status", "git_diff", "project_detect", "project_profile", "project_run", "project_test", "project_build", "project_verify",
-		"project_deploy", "project_deploy_status",
+		"project_deploy", "project_deploy_status", "project_cleanup_candidates",
 		"project_lease_acquire", "project_lease_status", "project_lease_release", "artifact_get",
 	} {
 		if !got[name] {

@@ -76,6 +76,26 @@ func main() {
 		if err := enc.Encode(result); err != nil {
 			log.Fatal(err)
 		}
+	case "cleanup-candidates":
+		if len(os.Args) > 3 {
+			fmt.Fprintln(os.Stderr, "usage: mcpshka cleanup-candidates [expected_fingerprint]")
+			os.Exit(2)
+		}
+		fingerprint := ""
+		if len(os.Args) == 3 {
+			fingerprint = os.Args[2]
+		}
+		result, err := deploy.New(policy.Default(), "/var/lib/mcpshka/deploys").CleanupCandidates(
+			ctx, "/root/repos/mcpshka", fingerprint,
+		)
+		if err != nil {
+			log.Fatal(err)
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(result); err != nil {
+			log.Fatal(err)
+		}
 	case "approval-grant":
 		if len(os.Args) != 3 {
 			fmt.Fprintln(os.Stderr, "usage: mcpshka approval-grant <approval_id>")
@@ -89,7 +109,7 @@ func main() {
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|verify-production|deploy-self|approval-grant|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|verify-production|deploy-self|cleanup-candidates|approval-grant|version]\n")
 		os.Exit(2)
 	}
 }

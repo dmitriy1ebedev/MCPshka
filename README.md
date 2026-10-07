@@ -21,7 +21,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.36
+## Current alpha: 0.1.a.37
 
 Implemented:
 
@@ -81,6 +81,7 @@ Implemented:
 - repositories can override or add a profile with a strictly validated non-symlink .mcpshka/profile.json using schema mcpshka.project-profile/v1
 - project_deploy provides a pinned MCPshka self-deploy profile with required idempotency, detached transient execution, atomic rollback preservation and durable deploy status
 - project_deploy_status reads bounded durable deployment state after MCP reconnects
+- project_cleanup_candidates plans then fingerprint-guards cleanup of obsolete candidate builds while preserving production and rollback candidates
 - project_verify performs bounded post-deploy checks for Git cleanliness, installed/rollback versions, services, health/ready endpoints, DNS and outbound HTTPS
 - verify-production CLI exposes the same production verification locally and exits nonzero when any check fails
 - generic systemd-run execution is classified privileged; self-deploy uses only the dedicated guarded path
@@ -114,6 +115,7 @@ MCPshka is deployed on the H96 Max X3 and validated end to end from ChatGPT thro
     mcpshka status
     mcpshka verify-production
     mcpshka deploy-self <candidate_path> <expected_version>
+    mcpshka cleanup-candidates [expected_fingerprint]
     mcpshka approval-grant <approval_id>
     mcpshka mcp-stdio
     MCPSHKA_TOKEN=... mcpshka mcp-http
@@ -181,7 +183,7 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.36 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.37 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
 Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. Destructive commands now require a separate one-time approval capability, while explicitly denied commands remain unapprovable. The project still needs a dedicated service identity/sandbox boundary and OAuth-capable authentication before wider remote deployment.
 

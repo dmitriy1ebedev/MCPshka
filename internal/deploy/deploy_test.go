@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -134,6 +135,62 @@ func TestStartRunnerFailurePersistsFailedStatus(t *testing.T) {
 	}
 	if status.State != "failed" {
 		t.Fatalf("state=%q want failed", status.State)
+	}
+}
+
+func TestCleanupCandidatesKeepsProductionAndRollback(t *testing.T) {
+	s, repo, candidate, _ := testService(t, nil)
+	writeVersionBinary(t, s.target+".previous", "0.1.a.23")
+	binDir := filepath.Join(repo, "bin")
+	keepCurrent := filepath.Join(binDir, "mcpshka-0.1.a.24.candidate")
+	keepRollback := filepath.Join(binDir, "mcpshka-0.1.a.23.candidate")
+	writeVersionBinary(t, keepCurrent, "0.1.a.24")
+	writeVersionBinary(t, keepRollback, "0.1.a.23")
+	stateDir := filepath.Join(binDir, "candidate-state-old")
+	if err := os.MkdirAll(stateDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateDir, "state.json"), []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	plan, err := s.CleanupCandidates(context.Background(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Applied || plan.Fingerprint == "" {
+		t.Fatalf("unexpected plan: %+v", plan)
+	}
+	for _, want := range []string{filepath.Base(candidate), "candidate-state-old"} {
+		if !slices.Contains(plan.Remove, want) {
+			t.Fatalf("remove plan missing %q: %+v", want, plan)
+		}
+	}
+	for _, want := range []string{filepath.Base(keepCurrent), filepath.Base(keepRollback)} {
+		if !slices.Contains(plan.Keep, want) {
+			t.Fatalf("keep plan missing %q: %+v", want, plan)
+		}
+	}
+
+	applied, err := s.CleanupCandidates(context.Background(), repo, plan.Fingerprint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !applied.Applied {
+		t.Fatalf("cleanup not applied: %+v", applied)
+	}
+	for _, path := range []string{candidate, stateDir} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("obsolete artifact still exists: %s err=%v", path, err)
+		}
+	}
+	for _, path := range []string{keepCurrent, keepRollback} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("kept candidate missing: %s err=%v", path, err)
+		}
+	}
+	if _, err := s.CleanupCandidates(context.Background(), repo, plan.Fingerprint); err == nil {
+		t.Fatal("stale cleanup fingerprint accepted")
 	}
 }
 
