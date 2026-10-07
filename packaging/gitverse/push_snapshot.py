@@ -6,11 +6,17 @@ snapshot commit using force-with-lease, so accidental concurrent remote writes
 are never overwritten silently.
 """
 
-import argparse
 import json
 import os
+import pathlib
 import subprocess
 import sys
+
+ROOT = "/root/repos/mcpshka"
+REMOTE_URL = "git@gitverse.ru:dmitriy_1ebedev/mcpshka.git"
+BRANCH = "main"
+KEY_PATH = "/var/lib/mcpshka/gitverse/id_ed25519"
+KNOWN_HOSTS = "/var/lib/mcpshka/gitverse/known_hosts"
 
 
 def run(args, cwd, input_text=None, check=True, env=None):
@@ -30,18 +36,20 @@ def run(args, cwd, input_text=None, check=True, env=None):
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--root", default="/root/repos/mcpshka")
-    parser.add_argument("--remote", default="origin")
-    parser.add_argument("--branch", default="main")
-    args = parser.parse_args()
+    key = pathlib.Path(KEY_PATH)
+    known_hosts = pathlib.Path(KNOWN_HOSTS)
+    if not key.is_file() or not known_hosts.is_file():
+        raise RuntimeError("dedicated GitVerse deploy key is not configured")
 
-    status = run(["git", "status", "--porcelain"], args.root).stdout.strip()
+    status = run(["git", "status", "--porcelain"], ROOT).stdout.strip()
     if status:
         raise RuntimeError("worktree must be clean before snapshot publish")
 
-    source = run(["git", "rev-parse", "HEAD"], args.root).stdout.strip()
-    tree = run(["git", "rev-parse", "HEAD^{tree}"], args.root).stdout.strip()
+    source = run(["git", "rev-parse", "HEAD"], ROOT).stdout.strip()
+    tree = run(["git", "rev-parse", "HEAD^{tree}"], ROOT).stdout.strip()
+    dates = run(["git", "show", "-s", "--format=%aI%n%cI", source], ROOT).stdout.splitlines()
+    if len(dates) != 2:
+        raise RuntimeError("cannot derive deterministic snapshot dates")
 
     message = "MCPshka snapshot\n\nSource-Commit: %s\n" % source
     identity = os.environ.copy()
@@ -50,26 +58,29 @@ def main():
         "GIT_AUTHOR_EMAIL": "snapshot@mcpshka.local",
         "GIT_COMMITTER_NAME": "MCPshka Snapshot",
         "GIT_COMMITTER_EMAIL": "snapshot@mcpshka.local",
+        "GIT_AUTHOR_DATE": dates[0],
+        "GIT_COMMITTER_DATE": dates[1],
+        "GIT_SSH_COMMAND": "ssh -i %s -o IdentitiesOnly=yes -o UserKnownHostsFile=%s -o StrictHostKeyChecking=yes" % (KEY_PATH, KNOWN_HOSTS),
     })
-    snapshot = run(["git", "commit-tree", tree], args.root, input_text=message, env=identity).stdout.strip()
+    snapshot = run(["git", "commit-tree", tree], ROOT, input_text=message, env=identity).stdout.strip()
 
-    ref = "refs/heads/" + args.branch
-    remote = run(["git", "ls-remote", "--heads", args.remote, ref], args.root).stdout.strip()
+    ref = "refs/heads/" + BRANCH
+    remote = run(["git", "ls-remote", "--heads", REMOTE_URL, ref], ROOT, env=identity).stdout.strip()
     expected = remote.split()[0] if remote else ""
 
-    push_args = ["git", "push", args.remote, "%s:%s" % (snapshot, ref)]
+    push_args = ["git", "push", REMOTE_URL, "%s:%s" % (snapshot, ref)]
     if expected:
         push_args.append("--force-with-lease=%s:%s" % (ref, expected))
     else:
         push_args.append("--force-with-lease=%s:" % ref)
-    run(push_args, args.root)
+    run(push_args, ROOT, env=identity)
 
-    after = run(["git", "ls-remote", "--heads", args.remote, ref], args.root).stdout.strip()
+    after = run(["git", "ls-remote", "--heads", REMOTE_URL, ref], ROOT, env=identity).stdout.strip()
     actual = after.split()[0] if after else ""
     if actual != snapshot:
         raise RuntimeError("remote snapshot verification failed")
 
-    parents = run(["git", "rev-list", "--parents", "-n", "1", snapshot], args.root).stdout.strip().split()
+    parents = run(["git", "rev-list", "--parents", "-n", "1", snapshot], ROOT).stdout.strip().split()
     if len(parents) != 1:
         raise RuntimeError("snapshot commit unexpectedly has parent history")
 
