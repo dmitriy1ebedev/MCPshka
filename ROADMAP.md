@@ -113,7 +113,7 @@ Tier 3 можно разрабатывать после T2 Engineering Gate, н�
 - [ ] Rollback release существует и проверен.
 - [x] Сверить ROADMAP с реальным состоянием; зафиксировать hash роадмапа.
 - [x] Инвентарь реальных control paths (как AI достаёт MCP через CGNAT: каким туннелем, через какой VPS).
-- [ ] Baseline H96: idle CPU/RAM, диск, нагрузка соседних сервисов.
+- [x] Baseline H96: idle CPU/RAM, диск, температура и нагрузка соседних сервисов записаны 60-секундным steady-state окном.
 - [x] Локальный изолированный fault-harness: drop тестового transport, kill тестового `mcpshka`, реальный `ENOSPC`; production health до/после сохраняется.
 - [ ] Стенд: netns/VM + canary-узел (VPS) для destructive/remote fault-injection.
 - [x] Локальный bounded cross-build harness: Linux ARM64/AMD64, ELF-architecture verify, временные артефакты автоматически очищаются.
@@ -131,7 +131,7 @@ Tier 3 можно разрабатывать после T2 Engineering Gate, н�
 - local build-matrix: Linux ARM64 (`EM_AARCH64=183`) и AMD64 (`EM_X86_64=62`) успешно собраны и проверены; после первого общего wall-timeout работа reconciled без слепого retry, сборки разделены по arch, временные артефакты очищены;
 - control plane: primary = `openai_tunnel`; Tailscale transport online, но не является management endpoint; verified backups = 0; LANE authoritative = true; rollback-ready = true;
 - критический gap P0/P4: независимый verified OOB management path пока не подтверждён;
-- текущий H96 snapshot: RAM available ~1.45 GiB из ~3.68 GiB, disk free ~6.25 GiB из ~56.4 GiB, CPU ~54°C; это рабочий snapshot, не принятый idle baseline;
+- H96 steady-state baseline (15s settle + 60s без parallel build/mutation): 4 cores; CPU idle mean 63.86% (min 52.90%); MemAvailable mean 1320 MiB, min 1304.78 MiB из 3763.56 MiB; load1 mean 1.47, max 1.82; temp mean 57.54°C, max 59.6°C; disk free 6.08 GiB; MCPshka ~0.63% одного ядра / 22.48 MiB RSS; наиболее заметный фон — LANE health ~28.27% одного ядра и `laned` ~10.18%; Docker-neighbours измерены отдельно в `docs/REALITY_BASELINE_V2.md`;
 - hash pin финальной версии этого ROADMAP фиксируется Git blob hash в commit message baseline-коммита.
 
 **DONE:** отчёт «reality baseline»; rollback release восстановлен на стенде; числа baseline записаны; стенд воспроизводит минимум 3 fault-сценария (обрыв туннеля, kill процесса, disk full).

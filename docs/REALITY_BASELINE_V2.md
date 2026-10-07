@@ -61,18 +61,41 @@ Full Go test suite for the 0.1.a.41 source passed before deploy.
 
 This is a P0/P4 gap: v2 requires independent OOB paths; current production does not yet prove them.
 
-## H96 production steady-state sample
+## H96 accepted steady-state baseline
 
-This is a production steady-state sample, **not yet the accepted idle baseline**:
+Sampling method: 15 seconds settle after build activity, then a 60-second window at 5-second intervals with no parallel build or mutation. The sampler itself stayed around 7 MiB RSS with negligible CPU.
 
-- RAM: ~3.68 GiB total, ~1.45 GiB available at point sample.
-- Disk: ~56.4 GiB total, ~6.25 GiB free.
-- CPU temperature: ~54 °C at point sample.
-- 30-second vmstat sample after build/deploy work: CPU idle across six interval samples 56%, 59%, 68%, 70%, 74%, 65% (mean ~65% idle).
-- Swap allocated at sample time: ~2.14 GiB.
-- Battle smoke confirmed the 11 running Docker containers were unchanged before/after its checks.
+System baseline:
 
-The formal idle/resource budget remains open until a longer quiescent baseline with neighbour-service measurements is accepted.
+- 4 CPU cores; CPU idle mean 63.86%, minimum 52.90%, maximum 71.46%;
+- load1 mean 1.47, maximum 1.82, end 1.27; load5 end 2.23; load15 end 2.62;
+- RAM: 3763.56 MiB total; MemAvailable mean 1320.02 MiB, minimum 1304.78 MiB;
+- swap: 5977.77 MiB total, 3782.87 MiB free at end;
+- temperature: mean 57.54 °C, maximum 59.6 °C;
+- disk free: 6.08 GiB.
+
+Tracked host processes over the same 60-second window (CPU is percent of one core):
+
+- MCPshka: 0.63% CPU, 22.48 MiB RSS;
+- tunnel-client: 0.53% CPU, 26.66 MiB RSS;
+- LANE health: 28.27% CPU, 53.34 MiB RSS;
+- `laned`: 10.18% CPU, 39.82 MiB RSS;
+- `laned.api_server`: 0.03% CPU, 25.92 MiB RSS;
+- Home Assistant process: 6.82% CPU, 275.53 MiB RSS;
+- dockerd: 0.93% CPU, 51.80 MiB RSS;
+- mosquitto/go2rtc/TorrServer/Matter host processes remained stable throughout the window.
+
+Bounded Docker resource snapshots immediately after the baseline:
+
+- homeassistant: 5.76% CPU, 386.8 MiB;
+- zigbee2mqtt: 0.01% CPU, 91.12 MiB;
+- mosquitto: 0.08% CPU, 2.62 MiB;
+- go2rtc: 0.01% CPU, 9.14 MiB;
+- torrserver: 0.02% CPU, 346.4 MiB;
+- matter-server: 0.00% CPU, 30.46 MiB;
+- watchtower: 0.00% CPU, 5.47 MiB.
+
+This establishes the P0 measurement baseline. The notable background consumer is LANE (`health.daemon` + `laned`), not MCPshka. Final admission/alert thresholds are derived from this baseline and remain a separate policy decision/enforcement task; the measurement itself is accepted.
 
 ## Local fault harness
 
@@ -99,7 +122,7 @@ The first combined run hit its bounded wall timeout after ARM64 had completed. R
 2. Establish a reproducible netns/VM + canary environment for destructive/remote fault injection.
 3. Re-run the required fault scenarios against that stand and validate recovery semantics, not only fault reproduction.
 4. Wire the verified ARM64/AMD64 build-matrix harness into external CI for the v2 acceptance path.
-5. Capture and accept the H96 idle/resource baseline and budgets.
+5. Fix final H96 admission/alert budget thresholds from the recorded baseline and enforce them in the later Health/Resource Discipline layers.
 6. Establish/verify independent OOB management paths required by v2.
 
 Production H96 must not be used as the destructive fault-injection stand.
