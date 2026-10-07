@@ -43,7 +43,7 @@ install -o root -g root -m 0755 "$BROKER_SOURCE" "$BROKER_TARGET"
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/install-broker.sh" "$INSTALLER_TARGET"
 install -o root -g root -m 0755 "$SELF_DEPLOY_SOURCE" "$SELF_DEPLOY_TARGET"
 install -o root -g root -m 0755 "$MIGRATION_SOURCE" "$MIGRATION_TARGET"
-install -o root -g root -m 0644 "$AUTH_MIGRATOR_SOURCE" "$AUTH_MIGRATOR_TARGET"
+install -o root -g root -m 0755 "$AUTH_MIGRATOR_SOURCE" "$AUTH_MIGRATOR_TARGET"
 install -o root -g root -m 0644 "$USER_UNIT_SOURCE" "$USER_UNIT_TARGET"
 install -d -o root -g root -m 0700 "$CONFIG_DIR"
 

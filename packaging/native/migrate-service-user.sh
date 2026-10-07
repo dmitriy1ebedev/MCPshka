@@ -34,8 +34,8 @@ case "$ID" in ""|*[!0-9a-f-]*) echo "invalid migration id" >&2; exit 2 ;; esac
 [[ $EUID -eq 0 ]] || { echo "migration must run as root" >&2; exit 1; }
 
 mkdir -p "$STATUS_DIR" "$PRIVATE_DIR"
-chown mcpshka:mcpshka "$STATUS_ROOT" "$STATUS_DIR" 2>/dev/null || true
-chmod 700 "$STATUS_ROOT" "$STATUS_DIR"
+chown root:mcpshka "$STATUS_ROOT" "$STATUS_DIR"
+chmod 0750 "$STATUS_ROOT" "$STATUS_DIR"
 chown root:root "$PRIVATE_ROOT" "$PRIVATE_DIR"
 chmod 700 "$PRIVATE_ROOT" "$PRIVATE_DIR"
 exec 9>"$LOCK"
@@ -51,8 +51,8 @@ path, mid, state, detail = sys.argv[1:]
 obj={"migration_id":mid,"state":state,"detail":detail,"updated_at":datetime.datetime.now(datetime.timezone.utc).isoformat()}
 pathlib.Path(path).write_text(json.dumps(obj,sort_keys=True)+"\n",encoding="utf-8")
 PY
-  chown mcpshka:mcpshka "$tmp" 2>/dev/null || true
-  chmod 600 "$tmp"
+  chown root:mcpshka "$tmp"
+  chmod 0640 "$tmp"
   mv -f "$tmp" "$STATUS"
 }
 
@@ -108,6 +108,11 @@ restore_root_mode() {
       chmod "$auth_mode" "$AUTH_FILE" || true
     fi
   fi
+  for project in "${PROJECT_ROOTS[@]}"; do
+    [[ -d "$project" && ! -L "$project" ]] || continue
+    chown -R root:root "$project" || true
+  done
+  chown -R root:root /var/lib/mcpshka || true
   systemctl daemon-reload || true
   systemctl restart "$SERVICE" || true
 }

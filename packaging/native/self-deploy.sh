@@ -39,9 +39,12 @@ write_status() {
   tmp="$(mktemp "${STATUS}.tmp.XXXXXX")"
   printf '{"deployment_id":"%s","state":"%s","target_version":"%s","current_version":"%s","installed_version":"%s","rollback_version":"%s","started_at":"%s","finished_at":"%s"}\n' \
     "$ID" "$state" "$EXPECTED_NEW" "$EXPECTED_OLD" "$installed" "$rollback" "$STARTED_AT" "$finished" >"$tmp"
-  chmod 600 "$tmp"
-  if id -u mcpshka >/dev/null 2>&1; then
-    chown mcpshka:mcpshka "$tmp"
+  if getent group mcpshka >/dev/null 2>&1; then
+    chown root:mcpshka "$tmp"
+    chmod 0640 "$tmp"
+  else
+    chown root:root "$tmp"
+    chmod 0600 "$tmp"
   fi
   mv -f "$tmp" "$STATUS"
 }
@@ -158,7 +161,7 @@ systemctl -q is-active "$TUNNEL" || fail_before_swap "tunnel is not active"
 getent ahostsv4 api.openai.com >/dev/null 2>&1 || fail_before_swap "DNS is not working"
 curl -sS -o /dev/null --connect-timeout 4 --max-time 8 https://api.openai.com/ || fail_before_swap "HTTPS is not working"
 
-[[ -x "$AUTH_MIGRATOR" ]] || fail_before_swap "auth registry migrator is missing"
+[[ -f "$AUTH_MIGRATOR" && ! -L "$AUTH_MIGRATOR" ]] || fail_before_swap "auth registry migrator is missing/unsafe"
 python3 "$AUTH_MIGRATOR" prepare >/dev/null || fail_before_swap "auth registry preparation failed"
 
 prev_tmp="$(mktemp /usr/local/bin/.mcpshka.previous.XXXXXX)" || fail_before_swap "cannot allocate rollback temp"
