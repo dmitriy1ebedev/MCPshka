@@ -132,8 +132,8 @@ MCPshka объединяет специализированные проекты
 ### Reality baseline — 2026-10-07
 
 - repo/worktree: `/root/repos/mcpshka`, branch `main`, один worktree, clean;
-- baseline HEAD after maintenance capability: `4f2e3e4`;
-- production: `0.1.a.37`; rollback: `0.1.a.36`;
+- reality baseline проверен через implementation HEAD `5252314`;
+- production: `0.1.a.38`; rollback: `0.1.a.37`;
 - MCPshka service и outbound tunnel проверены production verify;
 - legacy `remoutka` repo/state/config/binary paths не обнаружены;
 - finished jobs находятся внутри действующего TTL/reaper окна;
