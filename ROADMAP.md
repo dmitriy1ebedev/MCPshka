@@ -36,7 +36,7 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 - [x] read-only / mutating / destructive / privileged classes with exec_classify preflight.
 - [ ] role profiles and per-project policy.
 - [ ] approval token for destructive operations.
-- [ ] minimal environment allowlist plus explicit per-command additions.
+- [x] minimal environment allowlist plus explicit per-command additions.
 - [x] concurrent-job, output-disk and wall-clock limits.
 - [ ] CPU/memory/cgroup and descendant process-count limits.
 - [x] service-level cgroup limits and KillMode containment via systemd.

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -155,6 +156,44 @@ func (p *Policy) CheckWorkdir(dir string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("workdir %q is outside allowed roots", real)
+}
+
+// ExtendEnv adds explicitly approved variables without inheriting the daemon's
+// environment. Invalid names and attempts to override the fixed baseline fail closed.
+func ExtendEnv(base []string, additions map[string]string) ([]string, error) {
+	out := append([]string(nil), base...)
+	seen := make(map[string]bool, len(base)+len(additions))
+	for _, entry := range base {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok || !validEnvName(key) || seen[key] {
+			return nil, fmt.Errorf("invalid baseline environment")
+		}
+		seen[key] = true
+	}
+	keys := make([]string, 0, len(additions))
+	for key, value := range additions {
+		if !validEnvName(key) || strings.ContainsAny(value, "\x00\n\r") || seen[key] {
+			return nil, fmt.Errorf("invalid or reserved environment variable %q", key)
+		}
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		out = append(out, key+"="+additions[key])
+	}
+	return out, nil
+}
+
+func validEnvName(key string) bool {
+	if key == "" {
+		return false
+	}
+	for i, r := range key {
+		if !((r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || r == '_' || (i > 0 && r >= '0' && r <= '9')) {
+			return false
+		}
+	}
+	return true
 }
 
 func MinimalEnv(home string) []string {

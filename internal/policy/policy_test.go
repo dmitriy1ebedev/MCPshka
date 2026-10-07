@@ -3,8 +3,35 @@ package policy
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 )
+
+func TestExtendEnv(t *testing.T) {
+	base := []string{"PATH=/bin", "HOME=/tmp"}
+	got, err := ExtendEnv(base, map[string]string{"Z_TEST": "ok", "A_TEST": "value=2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"PATH=/bin", "HOME=/tmp", "A_TEST=value=2", "Z_TEST=ok"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q want %q", got, want)
+	}
+	if len(base) != 2 {
+		t.Fatal("mutated baseline")
+	}
+	for _, additions := range []map[string]string{
+		{"PATH": "/unsafe"}, {"9BAD": "x"}, {"BAD=NAME": "x"},
+		{"GOOD": "line\nfeed"}, {"GOOD": "nul\x00byte"},
+	} {
+		if _, err := ExtendEnv(base, additions); err == nil {
+			t.Fatalf("accepted %q", additions)
+		}
+	}
+	if _, err := ExtendEnv([]string{"BROKEN"}, nil); err == nil {
+		t.Fatal("accepted invalid baseline")
+	}
+}
 
 func TestWorkdirContainmentAndSymlinkEscape(t *testing.T) {
 	root := t.TempDir()

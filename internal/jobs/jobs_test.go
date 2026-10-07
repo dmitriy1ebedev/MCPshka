@@ -46,6 +46,31 @@ func waitForTerminal(t *testing.T, m *Manager, id string) Snapshot {
 	return Snapshot{}
 }
 
+func TestExplicitJobEnvironment(t *testing.T) {
+	m, work := testManager(t)
+	env, err := exec.LookPath("env")
+	if err != nil {
+		t.Skip("env missing")
+	}
+	job, err := m.StartWithOptions(env, nil, work, StartOptions{Env: map[string]string{"MSPSHKA_TEST": "enabled"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := waitForTerminal(t, m, job.ID); s.State != Done {
+		t.Fatalf("job failed: %+v", s)
+	}
+	out, err := m.Read(job.ID, "stdout", 0, MaxReadLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.Text, "MSPSHKA_TEST=enabled\n") {
+		t.Fatalf("missing explicit env: %q", out.Text)
+	}
+	if _, err := m.StartWithOptions(env, nil, work, StartOptions{Env: map[string]string{"PATH": "/unsafe"}}); err == nil {
+		t.Fatal("reserved baseline override accepted")
+	}
+}
+
 func TestJobOutputCursor(t *testing.T) {
 	m, work := testManager(t)
 	printf, err := exec.LookPath("printf")

@@ -43,6 +43,7 @@ const (
 type StartOptions struct {
 	OutputLimitBytes int64
 	Timeout          time.Duration
+	Env              map[string]string
 }
 
 type Job struct {
@@ -239,7 +240,15 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	quota := &outputQuota{limit: outputLimit}
 	cmd := exec.Command(command, args...)
 	cmd.Dir = cwd
-	cmd.Env = policy.MinimalEnv(m.home)
+	env, err := policy.ExtendEnv(policy.MinimalEnv(m.home), opts.Env)
+	if err != nil {
+		releaseReservation()
+		_ = stdout.Close()
+		_ = stderr.Close()
+		_ = os.RemoveAll(jobDir)
+		return Snapshot{}, err
+	}
+	cmd.Env = env
 	cmd.Stdout = &quotaWriter{dst: stdout, quota: quota}
 	cmd.Stderr = &quotaWriter{dst: stderr, quota: quota}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

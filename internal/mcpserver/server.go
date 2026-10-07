@@ -38,12 +38,13 @@ type ExecClassifyInput struct {
 }
 
 type ExecStartInput struct {
-	Command          string   "json:\"command\" jsonschema:\"Executable name or absolute path. Shell strings are not accepted.\""
-	Args             []string "json:\"args,omitempty\" jsonschema:\"Arguments passed directly to the executable.\""
-	Workdir          string   "json:\"workdir,omitempty\" jsonschema:\"Working directory inside an allowed root.\""
-	TimeoutSeconds   int64    "json:\"timeout_seconds,omitempty\" jsonschema:\"Wall-clock timeout in seconds; defaults to 1800 and is capped at 21600.\""
-	OutputLimitBytes int64    "json:\"output_limit_bytes,omitempty\" jsonschema:\"Combined stdout+stderr bytes stored on disk; defaults to 33554432 and is capped at 67108864.\""
-	IdempotencyKey   string   "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key. Reusing it with the same request returns the original job; a different request is rejected.\""
+	Command          string            "json:\"command\" jsonschema:\"Executable name or absolute path. Shell strings are not accepted.\""
+	Args             []string          "json:\"args,omitempty\" jsonschema:\"Arguments passed directly to the executable.\""
+	Workdir          string            "json:\"workdir,omitempty\" jsonschema:\"Working directory inside an allowed root.\""
+	TimeoutSeconds   int64             "json:\"timeout_seconds,omitempty\" jsonschema:\"Wall-clock timeout in seconds; defaults to 1800 and is capped at 21600.\""
+	OutputLimitBytes int64             "json:\"output_limit_bytes,omitempty\" jsonschema:\"Combined stdout+stderr bytes stored on disk; defaults to 33554432 and is capped at 67108864.\""
+	Env              map[string]string `json:"env,omitempty" jsonschema:"Explicit additional environment variables; baseline keys cannot be overridden."`
+	IdempotencyKey   string            "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key. Reusing it with the same request returns the original job; a different request is rejected.\""
 }
 
 type JobIDInput struct {
@@ -205,9 +206,10 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 			Workdir          string
 			TimeoutSeconds   int64
 			OutputLimitBytes int64
-		}{in.Command, in.Args, in.Workdir, in.TimeoutSeconds, in.OutputLimitBytes}
+			Env              map[string]string
+		}{in.Command, in.Args, in.Workdir, in.TimeoutSeconds, in.OutputLimitBytes, in.Env}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "exec_start", payload, func() (jobs.Snapshot, error) {
-			opts := jobs.StartOptions{OutputLimitBytes: in.OutputLimitBytes}
+			opts := jobs.StartOptions{OutputLimitBytes: in.OutputLimitBytes, Env: in.Env}
 			if in.TimeoutSeconds > 0 {
 				maxSeconds := int64(jobs.MaxJobTimeout / time.Second)
 				if in.TimeoutSeconds > maxSeconds {
