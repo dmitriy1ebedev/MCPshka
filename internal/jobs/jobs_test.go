@@ -490,3 +490,33 @@ func TestCloseTerminatesRunningJobsAndRejectsNewStarts(t *testing.T) {
 		t.Fatalf("new start after Close was not rejected: %v", err)
 	}
 }
+
+func TestTerminateJobHardCleansProcessGroupAfterLeaderExit(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("sh not found")
+	}
+	cmd := exec.Command(sh, "-c", "trap 'exit 0' TERM; sleep 30 & wait")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	pid := cmd.Process.Pid
+	t.Cleanup(func() { _ = syscall.Kill(-pid, syscall.SIGKILL) })
+
+	m, err := New(t.TempDir(), policy.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.terminateJob(pid, "", nil)
+	_ = cmd.Wait()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(-pid, 0); err == syscall.ESRCH {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("process group %d survived hard-cleanup grace period", pid)
+}

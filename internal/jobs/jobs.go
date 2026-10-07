@@ -680,7 +680,7 @@ func (m *Manager) Cancel(id string) (Snapshot, error) {
 	return m.Get(id)
 }
 
-func (m *Manager) terminateJob(pid int, scopeUnit string, done <-chan struct{}) {
+func (m *Manager) terminateJob(pid int, scopeUnit string, _ <-chan struct{}) {
 	if scopeUnit != "" {
 		terminateScope(scopeUnit, syscall.SIGTERM)
 	}
@@ -688,15 +688,15 @@ func (m *Manager) terminateJob(pid int, scopeUnit string, done <-chan struct{}) 
 	go func() {
 		timer := time.NewTimer(time.Second)
 		defer timer.Stop()
-		select {
-		case <-done:
-			return
-		case <-timer.C:
-			if scopeUnit != "" {
-				terminateScope(scopeUnit, syscall.SIGKILL)
-			}
-			_ = syscall.Kill(-pid, syscall.SIGKILL)
+		<-timer.C
+		// The process-group leader may exit before its descendants. j.done tracks
+		// cmd.Wait() for that leader, so it is not evidence that the whole group
+		// is gone. Always perform an idempotent hard cleanup after the grace
+		// period; ESRCH is harmless when the group already exited.
+		if scopeUnit != "" {
+			terminateScope(scopeUnit, syscall.SIGKILL)
 		}
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
 	}()
 }
 
