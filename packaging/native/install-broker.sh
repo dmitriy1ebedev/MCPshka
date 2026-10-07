@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+BROKER_SOURCE="$ROOT_DIR/bin/mcpshka-broker"
+BROKER_TARGET="/usr/local/libexec/mcpshka-broker"
+CONFIG_DIR="/etc/mcpshka"
+ENV_FILE="$CONFIG_DIR/mcpshka.env"
+BROKER_CONFIG="$CONFIG_DIR/broker.json"
+SUDOERS_FILE="/etc/sudoers.d/mcpshka-broker"
+MCPSHKA_USER="mcpshka"
+
+if [[ $EUID -ne 0 ]]; then echo "install-broker.sh must run as root" >&2; exit 1; fi
+if [[ ! -x "$BROKER_SOURCE" ]]; then echo "missing broker binary: $BROKER_SOURCE" >&2; exit 1; fi
+if ! command -v visudo >/dev/null 2>&1; then echo "visudo is required" >&2; exit 1; fi
+
+if ! getent group "$MCPSHKA_USER" >/dev/null; then groupadd --system "$MCPSHKA_USER"; fi
+if ! id -u "$MCPSHKA_USER" >/dev/null 2>&1; then
+  useradd --system --gid "$MCPSHKA_USER" --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "$MCPSHKA_USER"
+fi
+
+install -d -o root -g root -m 0755 /usr/local/libexec
+install -o root -g root -m 0755 "$BROKER_SOURCE" "$BROKER_TARGET"
+install -d -o root -g root -m 0700 "$CONFIG_DIR"
+
+config_tmp="$(mktemp "$CONFIG_DIR/.broker.json.XXXXXX")"
+sudoers_tmp="$(mktemp /etc/sudoers.d/.mcpshka-broker.XXXXXX)"
+cleanup() { rm -f "$config_tmp" "$sudoers_tmp"; }
+trap cleanup EXIT
+
+python3 - "$ENV_FILE" "$config_tmp" <<'PY'
+import json, pathlib, sys
+env_path = pathlib.Path(sys.argv[1])
+out_path = pathlib.Path(sys.argv[2])
+wanted = {
+    "MCPSHKA_SYSTEMD_SERVICES": [],
+    "MCPSHKA_SYSTEMD_RESTART_SERVICES": [],
+    "MCPSHKA_SYSTEMD_MUTATION_SERVICES": [],
+    "MCPSHKA_DOCKER_RESTART_CONTAINERS": [],
+    "MCPSHKA_DOCKER_MUTATION_CONTAINERS": [],
+}
+if env_path.exists():
+    for raw in env_path.read_text(errors='replace').splitlines():
+        if '=' not in raw or raw.lstrip().startswith('#'):
+            continue
+        key, value = raw.split('=', 1)
+        if key in wanted:
+            wanted[key] = [x.strip() for x in value.split(',') if x.strip()]
+status = ["mcpshka.service", "mcpshka-tunnel.service"]
+for name in wanted["MCPSHKA_SYSTEMD_SERVICES"] + wanted["MCPSHKA_SYSTEMD_RESTART_SERVICES"] + wanted["MCPSHKA_SYSTEMD_MUTATION_SERVICES"]:
+    if name not in status:
+        status.append(name)
+payload = {
+    "systemd_status": status,
+    "systemd_restart": wanted["MCPSHKA_SYSTEMD_RESTART_SERVICES"],
+    "systemd_mutation": wanted["MCPSHKA_SYSTEMD_MUTATION_SERVICES"],
+    "docker_restart": wanted["MCPSHKA_DOCKER_RESTART_CONTAINERS"],
+    "docker_mutation": wanted["MCPSHKA_DOCKER_MUTATION_CONTAINERS"],
+}
+out_path.write_text(json.dumps(payload, sort_keys=True) + '\n', encoding='utf-8')
+PY
+chown root:root "$config_tmp"
+chmod 0600 "$config_tmp"
+mv -f "$config_tmp" "$BROKER_CONFIG"
+
+cat >"$sudoers_tmp" <<EOF
+${MCPSHKA_USER} ALL=(root) NOPASSWD: ${BROKER_TARGET} *
+EOF
+chown root:root "$sudoers_tmp"
+chmod 0440 "$sudoers_tmp"
+visudo -cf "$sudoers_tmp" >/dev/null
+mv -f "$sudoers_tmp" "$SUDOERS_FILE"
+
+"$BROKER_TARGET" systemctl show --no-pager --property=Id,ActiveState mcpshka.service >/dev/null
+runuser -u "$MCPSHKA_USER" -- sudo -n -- "$BROKER_TARGET" systemctl show --no-pager --property=Id,ActiveState mcpshka.service >/dev/null
+
+echo "broker installed; production mcpshka.service unchanged"
