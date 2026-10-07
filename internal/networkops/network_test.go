@@ -1,0 +1,80 @@
+package networkops
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+)
+
+func TestSnapshotParsesBoundedSources(t *testing.T) {
+	run := func(ctx context.Context, path string, max int, args ...string) ([]byte, bool, error) {
+		if slices.Contains(args, "address") {
+			return []byte(`[{"ifindex":2,"ifname":"eth0","operstate":"UP","mtu":1500,"addr_info":[{"local":"192.168.0.173","prefixlen":24}]}]`), false, nil
+		}
+		if slices.Contains(args, "route") {
+			return []byte(`[{"dst":"default","gateway":"192.168.0.1","dev":"eth0","metric":100},{"dst":"192.168.0.0/24","dev":"eth0"}]`), false, nil
+		}
+		if path == "/fake/ss" {
+			return []byte("tcp LISTEN 0 4096 127.0.0.1:8765 0.0.0.0:*\nudp UNCONN 0 0 0.0.0.0:5353 0.0.0.0:*\n"), false, nil
+		}
+		return nil, false, errors.New("unexpected command")
+	}
+	read := func(path string, max int) ([]byte, bool, error) {
+		if path != "/etc/resolv.conf" {
+			return nil, false, errors.New("unexpected read")
+		}
+		return []byte("nameserver 127.0.2.1\noptions timeout:2 attempts:2\n"), false, nil
+	}
+	out, err := newService(run, read, "/fake/ip", "/fake/ss").Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Links) != 1 || out.Links[0].Addresses[0] != "192.168.0.173/24" {
+		t.Fatalf("links=%+v", out.Links)
+	}
+	if len(out.Routes) != 2 || out.Routes[0].Gateway != "192.168.0.1" {
+		t.Fatalf("routes=%+v", out.Routes)
+	}
+	if len(out.DNS.Nameservers) != 1 || out.DNS.Nameservers[0] != "127.0.2.1" {
+		t.Fatalf("dns=%+v", out.DNS)
+	}
+	if len(out.Sockets) != 2 || out.Sockets[0].Local != "127.0.0.1:8765" {
+		t.Fatalf("sockets=%+v", out.Sockets)
+	}
+}
+
+func TestParsersRejectOrBoundBadData(t *testing.T) {
+	if _, err := parseLinks([]byte("not-json")); err == nil {
+		t.Fatal("invalid link json accepted")
+	}
+	if _, err := parseRoutes([]byte("not-json")); err == nil {
+		t.Fatal("invalid route json accepted")
+	}
+	dns := parseDNS([]byte("nameserver nope\nnameserver 1.1.1.1\n"))
+	if len(dns.Nameservers) != 1 || dns.Nameservers[0] != "1.1.1.1" {
+		t.Fatalf("dns=%+v", dns)
+	}
+}
+
+func TestLiveSnapshotWhenToolsAvailable(t *testing.T) {
+	s := New()
+	if s.ipPath == "" || s.ssPath == "" {
+		t.Skip("ip/ss tools are not installed")
+	}
+	out, err := s.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Links) == 0 || len(out.Sockets) == 0 {
+		t.Fatalf("incomplete live snapshot: links=%d routes=%d dns=%d sockets=%d warnings=%v",
+			len(out.Links), len(out.Routes), len(out.DNS.Nameservers), len(out.Sockets), out.Warnings)
+	}
+}
+
+func TestSnapshotRequiresFixedCommands(t *testing.T) {
+	s := newService(nil, nil, "", "")
+	if _, err := s.Snapshot(context.Background()); err == nil {
+		t.Fatal("missing command paths accepted")
+	}
+}

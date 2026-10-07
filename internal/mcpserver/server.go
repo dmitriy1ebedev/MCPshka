@@ -25,6 +25,7 @@ import (
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/networkops"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/project"
 	"mcpshka/internal/projectlease"
@@ -34,7 +35,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.34"
+const Version = "0.1.a.35"
 
 type EmptyInput struct{}
 
@@ -258,6 +259,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	idempotencyStore := idempotency.New(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"))
 	systemdServices := systemdsvc.NewFromEnvironment()
 	dockerService := dockerops.NewFromEnvironment()
+	networkService := networkops.New()
 	approvalStore := manager.ApprovalStore()
 	if approvalStore == nil {
 		approvalStore = approval.New(filepath.Join(filepath.Dir(manager.StateDir()), "approvals"))
@@ -274,6 +276,15 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in EmptyInput) (*mcp.CallToolResult, systeminfo.Info, error) {
 		info, err := systeminfo.Read()
 		return nil, info, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "network_snapshot",
+		Description: "Return a bounded read-only network snapshot: links/addresses, routes, resolver configuration and listening TCP/UDP sockets.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in EmptyInput) (*mcp.CallToolResult, networkops.Snapshot, error) {
+		out, err := networkService.Snapshot(ctx)
+		return nil, out, err
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
