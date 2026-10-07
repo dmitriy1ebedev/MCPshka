@@ -36,6 +36,8 @@ func TestProtectedPathClassification(t *testing.T) {
 		"/usr/local/bin/mcpshka",
 		"/etc/systemd/system/mcpshka.service",
 		"/usr/local/libexec/mcpshka-broker",
+		"/usr/local/libexec/diag-traffic-route-observe",
+		"/var/lib/diag/traffic-runs",
 		"/etc/mcpshka/broker.json",
 	} {
 		if !RuntimePathProtected(path) {
@@ -54,6 +56,7 @@ func TestProtectedPathClassification(t *testing.T) {
 		"internal/rootbroker/rootbroker.go",
 		"internal/brokerclient/client.go",
 		"packaging/native/install-broker.sh",
+		"packaging/native/diag-traffic-route-observe.py",
 		"internal/protectedcore/protectedcore.go",
 	} {
 		if !SourcePathProtected(path) {

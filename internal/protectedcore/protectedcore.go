@@ -58,15 +58,18 @@ var components = []Component{
 		Name: "privileged-broker",
 		RuntimePaths: []string{
 			"/usr/local/libexec/mcpshka-broker",
+			"/usr/local/libexec/diag-traffic-route-observe",
 			"/etc/mcpshka/broker.json",
 			"/etc/systemd/system/mcpshka-broker.service",
 			"/run/mcpshka-broker",
+			"/var/lib/diag/traffic-runs",
 		},
 		SourcePrefixes: []string{
 			"cmd/mcpshka-broker/",
 			"internal/rootbroker/",
 			"internal/brokerclient/",
 			"packaging/native/install-broker.sh",
+			"packaging/native/diag-traffic-route-observe.py",
 			"packaging/systemd/mcpshka-broker.service",
 		},
 	},

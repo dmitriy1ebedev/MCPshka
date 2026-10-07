@@ -5,6 +5,10 @@ umask 077
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BROKER_SOURCE="$ROOT_DIR/bin/mcpshka-broker"
 BROKER_TARGET="/usr/local/libexec/mcpshka-broker"
+DIAG_TRAFFIC_SOURCE="$ROOT_DIR/packaging/native/diag-traffic-route-observe.py"
+DIAG_TRAFFIC_TARGET="/usr/local/libexec/diag-traffic-route-observe"
+DIAG_TRAFFIC_SHA256="6c60580612e0236e2b8f7afcfd6980771e62597606ed192fa57b54a450cde5e1"
+TRAFFIC_RUNS_ROOT="/var/lib/diag/traffic-runs"
 INSTALLER_TARGET="/usr/local/libexec/mcpshka-install-broker"
 SELF_DEPLOY_SOURCE="$ROOT_DIR/packaging/native/self-deploy.sh"
 SELF_DEPLOY_TARGET="/usr/local/libexec/mcpshka-self-deploy"
@@ -26,6 +30,10 @@ BROKER_SOCKET="/run/mcpshka-broker/broker.sock"
 if [[ $EUID -ne 0 ]]; then echo "install-broker.sh must run as root" >&2; exit 1; fi
 if [[ ! -x "$BROKER_SOURCE" ]]; then echo "missing broker binary: $BROKER_SOURCE" >&2; exit 1; fi
 if [[ ! -f "$UNIT_SOURCE" || -L "$UNIT_SOURCE" ]]; then echo "missing/unsafe broker unit: $UNIT_SOURCE" >&2; exit 1; fi
+if [[ ! -f "$DIAG_TRAFFIC_SOURCE" || -L "$DIAG_TRAFFIC_SOURCE" ]]; then echo "missing/unsafe DIAG traffic helper: $DIAG_TRAFFIC_SOURCE" >&2; exit 1; fi
+actual_diag_sha256="$(sha256sum "$DIAG_TRAFFIC_SOURCE" | awk '{print $1}')"
+[[ "$actual_diag_sha256" == "$DIAG_TRAFFIC_SHA256" ]] || { echo "DIAG traffic helper checksum mismatch: $actual_diag_sha256" >&2; exit 1; }
+python3 -m py_compile "$DIAG_TRAFFIC_SOURCE"
 for helper in "$SELF_DEPLOY_SOURCE" "$MIGRATION_SOURCE" "$ROOT_DIR/packaging/native/install-broker.sh"; do
   [[ -f "$helper" && ! -L "$helper" && -x "$helper" ]] || { echo "missing/unsafe root helper: $helper" >&2; exit 1; }
 done
@@ -40,6 +48,8 @@ fi
 
 install -d -o root -g root -m 0755 /usr/local/libexec
 install -o root -g root -m 0755 "$BROKER_SOURCE" "$BROKER_TARGET"
+install -o root -g root -m 0755 "$DIAG_TRAFFIC_SOURCE" "$DIAG_TRAFFIC_TARGET"
+install -d -o root -g mcpshka -m 2770 "$TRAFFIC_RUNS_ROOT"
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/install-broker.sh" "$INSTALLER_TARGET"
 install -o root -g root -m 0755 "$SELF_DEPLOY_SOURCE" "$SELF_DEPLOY_TARGET"
 install -o root -g root -m 0755 "$MIGRATION_SOURCE" "$MIGRATION_TARGET"
