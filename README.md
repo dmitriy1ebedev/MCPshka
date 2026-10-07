@@ -136,7 +136,7 @@ MCPshka is deployed on the H96 Max X3 and validated end to end from ChatGPT thro
 
 ## HTTP authentication
 
-For production HTTP transport, prefer `MCPSHKA_AUTH_FILE` over a single shared bearer token. The registry is a regular non-symlink JSON file with mode `0600`; it stores identity IDs and SHA-256 token digests, not plaintext tokens. Registry entries may be added for rotation, revoked, or given an expiry time, and the registry is re-read on authentication so rotation/revocation does not require an MCPshka restart.
+For production HTTP transport, prefer `MCPSHKA_AUTH_FILE` over a single shared bearer token. The registry is a regular non-symlink JSON file with mode `0600`; it stores identity IDs and SHA-256 token digests, not plaintext tokens. Registry entries may be added for rotation, revoked, or given an expiry time, and the registry is re-read on authentication so rotation/revocation does not require an MCPshka restart. Each credential may also declare `role` (`reader` or `operator`) and exact MCP tool `scopes`; `*` grants all tool scopes. For backward compatibility, omitted role/scopes normalize to `operator` + `*`.
 
 If `MCPSHKA_AUTH_FILE` is unset, the legacy `MCPSHKA_TOKEN` bearer remains supported for compatibility. If neither is configured, `mcp-http` fails closed before listening. When a registry is configured, the legacy token cannot bypass it.
 

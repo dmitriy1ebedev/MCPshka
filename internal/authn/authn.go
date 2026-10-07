@@ -22,13 +22,17 @@ const (
 )
 
 type Identity struct {
-	ID     string `json:"id"`
-	Source string `json:"source"`
+	ID     string   `json:"id"`
+	Source string   `json:"source"`
+	Role   string   `json:"role"`
+	Scopes []string `json:"scopes"`
 }
 
 type Credential struct {
 	ID          string    `json:"id"`
 	TokenSHA256 string    `json:"token_sha256"`
+	Role        string    `json:"role,omitempty"`
+	Scopes      []string  `json:"scopes,omitempty"`
 	Revoked     bool      `json:"revoked,omitempty"`
 	ExpiresAt   time.Time `json:"expires_at,omitempty"`
 }
@@ -96,13 +100,13 @@ func (a *Authenticator) Authenticate(token string) (Identity, error) {
 			if !cred.ExpiresAt.IsZero() && !now.Before(cred.ExpiresAt) {
 				return Identity{}, errors.New("credential expired")
 			}
-			return Identity{ID: cred.ID, Source: "registry"}, nil
+			return Identity{ID: cred.ID, Source: "registry", Role: cred.Role, Scopes: append([]string(nil), cred.Scopes...)}, nil
 		}
 		return Identity{}, errors.New("invalid bearer token")
 	}
 
 	if a.hasLegacy && subtle.ConstantTimeCompare(sum[:], a.legacyHash[:]) == 1 {
-		return Identity{ID: "legacy-bearer", Source: "legacy"}, nil
+		return Identity{ID: "legacy-bearer", Source: "legacy", Role: "operator", Scopes: []string{"*"}}, nil
 	}
 	return Identity{}, errors.New("invalid bearer token")
 }
@@ -171,6 +175,28 @@ func validateRegistry(reg Registry) error {
 		cred := &reg.Credentials[i]
 		cred.ID = strings.TrimSpace(cred.ID)
 		cred.TokenSHA256 = strings.ToLower(strings.TrimSpace(cred.TokenSHA256))
+		cred.Role = strings.ToLower(strings.TrimSpace(cred.Role))
+		if cred.Role == "" {
+			cred.Role = "operator"
+		}
+		if cred.Role != "reader" && cred.Role != "operator" {
+			return fmt.Errorf("credential %q has unsupported role %q", cred.ID, cred.Role)
+		}
+		if len(cred.Scopes) == 0 {
+			cred.Scopes = []string{"*"}
+		} else {
+			seenScopes := make(map[string]struct{}, len(cred.Scopes))
+			for j := range cred.Scopes {
+				cred.Scopes[j] = strings.TrimSpace(cred.Scopes[j])
+				if !validScope(cred.Scopes[j]) {
+					return fmt.Errorf("credential %q has invalid scope %q", cred.ID, cred.Scopes[j])
+				}
+				if _, exists := seenScopes[cred.Scopes[j]]; exists {
+					return fmt.Errorf("credential %q has duplicate scope %q", cred.ID, cred.Scopes[j])
+				}
+				seenScopes[cred.Scopes[j]] = struct{}{}
+			}
+		}
 		if !validIdentity(cred.ID) {
 			return fmt.Errorf("invalid auth identity %q", cred.ID)
 		}
@@ -190,6 +216,23 @@ func validateRegistry(reg Registry) error {
 		hashes[cred.TokenSHA256] = struct{}{}
 	}
 	return nil
+}
+
+func validScope(scope string) bool {
+	if scope == "*" {
+		return true
+	}
+	if scope == "" || len(scope) > 128 {
+		return false
+	}
+	for _, r := range scope {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' || r == ':' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func validIdentity(id string) bool {
