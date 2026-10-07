@@ -109,21 +109,24 @@ Tier 3 можно разрабатывать после T2 Engineering Gate, н�
 
 - [x] Repo/worktrees, HEAD/status/history, незавершённые изменения, dirty tree.
 - [x] Production version/hash, jobs/workflows/deploy state.
-- [ ] Фактически реализованные capabilities; legacy paths/state; stale jobs; obsolete candidates; temp artifacts.
+- [x] Фактически реализованные capabilities; legacy paths/state; stale jobs; obsolete candidates; temp artifacts.
 - [ ] Rollback release существует и проверен.
 - [x] Сверить ROADMAP с реальным состоянием; зафиксировать hash роадмапа.
 - [x] Инвентарь реальных control paths (как AI достаёт MCP через CGNAT: каким туннелем, через какой VPS).
 - [ ] Baseline H96: idle CPU/RAM, диск, нагрузка соседних сервисов.
-- [ ] Стенд: netns/VM + canary-узел (VPS) для fault-injection; CI-сборка ARM64/AMD64.
+- [x] Локальный изолированный fault-harness: drop тестового transport, kill тестового `mcpshka`, реальный `ENOSPC`; production health до/после сохраняется.
+- [ ] Стенд: netns/VM + canary-узел (VPS) для destructive/remote fault-injection.
+- [ ] CI-сборка ARM64/AMD64.
 
 ### Migration baseline — 2026-10-07
 
 - canonical v2 adoption commit: `f45e1ed`; один worktree, branch `main`, после adoption tree clean;
 - production: `0.1.a.41`, SHA-256 `52c55c7b1844b20966be63f75a35511675aaac049a234b68183dc145f610cef5`; production verify green;
 - rollback candidate: `0.1.a.40`, SHA-256 `3e8e33dccf4951dd535aed416d1b4e8a53bd6b1f8762c5a514a617cd1b03f8b5`; наличие проверено, но restore на стенде ещё не принят;
-- active deploy state отсутствует; активных stale `mcpshka-job-*.scope` на снимке нет, кроме текущего bounded inspection job; Workflow Engine ещё не реализован;
+- active deploy state отсутствует; активных stale `mcpshka-job-*.scope` на снимке нет, кроме текущего bounded inspection job; persisted jobs занимают ~1.7 MiB, terminal jobs старше 24h отсутствуют, default reaper retention = 24h; Workflow Engine ещё не реализован;
 - candidate cleanup завершён: сохранены только production/rollback `0.1.a.41` / `0.1.a.40`; `candidate-state-* ` не обнаружены;
 - legacy `remoutka` runtime/state/config/binary paths в проверенных MCPshka locations не обнаружены; найден только migration script;
+- production battle-smoke `0.1.a.41`: 50 tools; idempotency, single-writer lease, filesystem containment, bounded artifacts/output, job cancel/timeout PASS; набор из 11 running Docker containers до/после не изменился;
 - control plane: primary = `openai_tunnel`; Tailscale transport online, но не является management endpoint; verified backups = 0; LANE authoritative = true; rollback-ready = true;
 - критический gap P0/P4: независимый verified OOB management path пока не подтверждён;
 - текущий H96 snapshot: RAM available ~1.45 GiB из ~3.68 GiB, disk free ~6.25 GiB из ~56.4 GiB, CPU ~54°C; это рабочий snapshot, не принятый idle baseline;
