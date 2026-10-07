@@ -6,18 +6,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
 const (
-	DefaultConfigPath = "/etc/mcpshka/broker.json"
-	maxOutputBytes    = 64 * 1024
-	commandTimeout    = 30 * time.Second
+	DefaultConfigPath   = "/etc/mcpshka/broker.json"
+	diagTrafficHelper   = "/usr/local/libexec/diag-traffic-route-observe"
+	diagTrafficRunsRoot = "/var/lib/diag/traffic-runs"
+	maxOutputBytes      = 64 * 1024
+	commandTimeout      = 30 * time.Second
 )
 
 type Config struct {
@@ -88,6 +92,14 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 			return nil, err
 		}
 		bin = "/usr/bin/systemd-run"
+	case "diag-traffic":
+		if err := validateDiagTraffic(args); err != nil {
+			return nil, err
+		}
+		if err := validateRootOwnedExecutable(diagTrafficHelper); err != nil {
+			return nil, fmt.Errorf("diag traffic helper: %w", err)
+		}
+		bin = diagTrafficHelper
 	default:
 		return nil, fmt.Errorf("unsupported broker family %q", family)
 	}
@@ -346,6 +358,102 @@ func validBareVersion(v string) bool {
 		}
 	}
 	return true
+}
+
+func validateDiagTraffic(args []string) error {
+	if len(args) == 0 {
+		return errors.New("missing diag traffic operation")
+	}
+	switch args[0] {
+	case "start":
+		if len(args) != 9 ||
+			args[1] != "--client" ||
+			args[3] != "--mac" ||
+			args[5] != "--duration" ||
+			args[7] != "--root" ||
+			filepath.Clean(args[8]) != diagTrafficRunsRoot {
+			return errors.New("unsupported diag traffic start form")
+		}
+		if strings.Contains(args[2], ":") {
+			return errors.New("diag traffic client must use dotted IPv4 form")
+		}
+		ip := net.ParseIP(args[2])
+		if ip == nil || ip.To4() == nil || !ip.IsPrivate() || ip.IsLoopback() || ip.IsMulticast() || ip.IsUnspecified() {
+			return errors.New("diag traffic client must be private unicast IPv4")
+		}
+		if len(args[4]) != 17 || strings.Count(args[4], ":") != 5 {
+			return errors.New("invalid diag traffic MAC")
+		}
+		mac, err := net.ParseMAC(args[4])
+		if err != nil || len(mac) != 6 || mac[0]&1 != 0 {
+			return errors.New("invalid diag traffic MAC")
+		}
+		allZero := true
+		for _, b := range mac {
+			if b != 0 {
+				allZero = false
+				break
+			}
+		}
+		if allZero {
+			return errors.New("invalid diag traffic MAC")
+		}
+		duration, err := strconv.Atoi(args[6])
+		if err != nil || duration < 10 || duration > 900 {
+			return errors.New("diag traffic duration must be 10..900 seconds")
+		}
+		return nil
+	case "status", "report":
+		if len(args) != 6 ||
+			args[1] != "--run" ||
+			!validDiagTrafficRunID(args[2]) ||
+			args[3] != "--root" ||
+			filepath.Clean(args[4]) != diagTrafficRunsRoot ||
+			args[5] != "--json" {
+			return errors.New("unsupported diag traffic read form")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unsupported diag traffic operation %q", args[0])
+	}
+}
+
+func validDiagTrafficRunID(v string) bool {
+	if len(v) != 25 || v[8] != 'T' || v[15] != 'Z' || v[16] != '-' {
+		return false
+	}
+	for i := 0; i < 16; i++ {
+		if i == 8 || i == 15 {
+			continue
+		}
+		if v[i] < '0' || v[i] > '9' {
+			return false
+		}
+	}
+	for i := 17; i < len(v); i++ {
+		if !((v[i] >= '0' && v[i] <= '9') || (v[i] >= 'a' && v[i] <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func validateRootOwnedExecutable(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return errors.New("helper must be an executable regular non-symlink file")
+	}
+	if info.Mode().Perm()&0022 != 0 {
+		return errors.New("helper must not be group/world writable")
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Uid != 0 {
+		return errors.New("helper must be owned by root")
+	}
+	return nil
 }
 
 func safeDockerTemplate(v string) bool {

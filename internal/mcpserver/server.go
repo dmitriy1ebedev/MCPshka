@@ -19,6 +19,7 @@ import (
 	"mcpshka/internal/artifacts"
 	"mcpshka/internal/audit"
 	"mcpshka/internal/authn"
+	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/controlplane"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/dockerops"
@@ -38,7 +39,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.50"
+const Version = "0.1.a.51"
 
 type EmptyInput struct{}
 
@@ -333,6 +334,26 @@ type ArtifactGetInput struct {
 	Path string "json:\"path\" jsonschema:\"Regular file inside an allowed filesystem root. Returns a short-lived download ticket instead of file bytes.\""
 }
 
+type TrafficRouteStartInput struct {
+	Client          string `json:"client" jsonschema:"Private LAN IPv4 address to observe."`
+	MAC             string `json:"mac" jsonschema:"Expected client MAC; capture fails closed if ARP identity does not match."`
+	DurationSeconds int    `json:"duration_seconds,omitempty" jsonschema:"Capture duration in seconds; defaults to 300 and is capped at 900."`
+	IdempotencyKey  string `json:"idempotency_key" jsonschema:"Required retry key so reconnects cannot start duplicate capture sessions."`
+}
+
+type TrafficRouteRunInput struct {
+	RunID string `json:"run_id" jsonschema:"Traffic-route run ID returned by traffic_route_start."`
+}
+
+type TrafficRouteStartResult struct {
+	RunID string `json:"run_id"`
+	State string `json:"state"`
+	PID   string `json:"pid,omitempty"`
+	Path  string `json:"path,omitempty"`
+}
+
+type TrafficRouteDocument map[string]any
+
 func addTool[In, Out any](s *mcp.Server, tool *mcp.Tool, handler func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error)) {
 	mcp.AddTool(s, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		if err := authorizeTool(ctx, tool); err != nil {
@@ -622,6 +643,121 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in EmptyInput) (*mcp.CallToolResult, networkops.Connectivity, error) {
 		out, err := networkService.Connectivity(ctx)
 		return nil, out, err
+	})
+
+	addTool(s, &mcp.Tool{
+		Name:        "traffic_route_start",
+		Description: "Start one bounded passive DIAG route-observation session for an explicitly identified LAN client through the PID-bound root broker. No route, firewall, DNS, DHCP or service configuration is changed.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in TrafficRouteStartInput) (*mcp.CallToolResult, TrafficRouteStartResult, error) {
+		client := strings.TrimSpace(in.Client)
+		mac := strings.ToLower(strings.TrimSpace(in.MAC))
+		if client == "" || mac == "" {
+			return nil, TrafficRouteStartResult{}, errors.New("client and mac are required for traffic_route_start")
+		}
+		if strings.TrimSpace(in.IdempotencyKey) == "" {
+			return nil, TrafficRouteStartResult{}, errors.New("idempotency_key is required for traffic_route_start")
+		}
+		duration := in.DurationSeconds
+		if duration == 0 {
+			duration = 300
+		}
+		if duration < 10 || duration > 900 {
+			return nil, TrafficRouteStartResult{}, errors.New("duration_seconds must be 10..900")
+		}
+		payload := struct {
+			Client   string
+			MAC      string
+			Duration int
+		}{Client: client, MAC: mac, Duration: duration}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "traffic_route_start", payload, func() (TrafficRouteStartResult, error) {
+			raw, err := brokerclient.Run(ctx, "diag-traffic",
+				"start", "--client", client, "--mac", mac,
+				"--duration", fmt.Sprintf("%d", duration),
+				"--root", "/var/lib/diag/traffic-runs",
+			)
+			if err != nil {
+				return TrafficRouteStartResult{}, err
+			}
+			fields := strings.Fields(strings.TrimSpace(string(raw)))
+			if len(fields) < 3 || fields[0] != "RUN" {
+				return TrafficRouteStartResult{}, fmt.Errorf("unexpected DIAG traffic start response")
+			}
+			result := TrafficRouteStartResult{RunID: fields[1]}
+			for _, field := range fields[2:] {
+				parts := strings.SplitN(field, "=", 2)
+				if len(parts) != 2 {
+					continue
+				}
+				switch parts[0] {
+				case "state":
+					result.State = parts[1]
+				case "pid":
+					result.PID = parts[1]
+				case "path":
+					result.Path = parts[1]
+				}
+			}
+			if result.RunID == "" || result.State == "" {
+				return TrafficRouteStartResult{}, fmt.Errorf("incomplete DIAG traffic start response")
+			}
+			return result, nil
+		})
+		if logger := manager.AuditLogger(); logger != nil {
+			result := "started"
+			if err != nil {
+				result = err.Error()
+			}
+			_ = logger.Log(audit.Event{
+				Type: "traffic_route_start", Result: result,
+				Details: map[string]any{"client": client, "run_id": out.RunID, "duration_seconds": duration},
+			})
+		}
+		return nil, out, err
+	})
+
+	addTool(s, &mcp.Tool{
+		Name:        "traffic_route_status",
+		Description: "Read bounded state for a DIAG traffic-route observation run through the privileged broker.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in TrafficRouteRunInput) (*mcp.CallToolResult, TrafficRouteDocument, error) {
+		runID := strings.TrimSpace(in.RunID)
+		if runID == "" {
+			return nil, nil, errors.New("run_id is required for traffic_route_status")
+		}
+		raw, err := brokerclient.Run(ctx, "diag-traffic",
+			"status", "--run", runID, "--root", "/var/lib/diag/traffic-runs", "--json",
+		)
+		if err != nil {
+			return nil, nil, err
+		}
+		var out TrafficRouteDocument
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, nil, fmt.Errorf("decode DIAG traffic status: %w", err)
+		}
+		return nil, out, nil
+	})
+
+	addTool(s, &mcp.Tool{
+		Name:        "traffic_route_report",
+		Description: "Return the bounded structured DIAG report for a completed traffic-route observation run.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in TrafficRouteRunInput) (*mcp.CallToolResult, TrafficRouteDocument, error) {
+		runID := strings.TrimSpace(in.RunID)
+		if runID == "" {
+			return nil, nil, errors.New("run_id is required for traffic_route_report")
+		}
+		raw, err := brokerclient.Run(ctx, "diag-traffic",
+			"report", "--run", runID, "--root", "/var/lib/diag/traffic-runs", "--json",
+		)
+		if err != nil {
+			return nil, nil, err
+		}
+		var out TrafficRouteDocument
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, nil, fmt.Errorf("decode DIAG traffic report: %w", err)
+		}
+		return nil, out, nil
 	})
 
 	addTool(s, &mcp.Tool{
