@@ -1,21 +1,23 @@
-# MCPshka — Battle Roadmap
+# MCPshka — Battle Roadmap v2
 
-## Vision
+> v2 — переупорядоченная и ужатая версия v1. Содержание v1 сохранено, но изменены порядок, приоритеты и критерии приёмки, добавлены защитные законы. Таблица соответствия v1 → v2 — в конце. Значения `N`, `T`, `K` и бюджеты H96 фиксируются по baseline Phase 0.
 
-MCPshka — постоянный provider-agnostic управляющий слой между пользователем, AI, устройствами, проектами, сервисами и данными.
+## Что изменилось относительно v1
 
-Она должна быть одновременно:
+1. Безопасность (auth, sudo-broker, policy, audit) перенесена из конца в начало — до первой мутирующей tool.
+2. Минимальный Policy/Risk gate — в Tier 1; полный Risk Engine с историей — позже и только с асимметрией.
+3. Durable state store и стенд fault-injection — в фундамент (v1 требовал reconcile в Phase 1 без хранилища и без способа проверить).
+4. ML/адаптивность — после Health и накопления данных.
+5. Новые законы: protected core, untrusted content, асимметрия обучения, определение автономии, tool contract.
+6. Тиры с exit gates вместо плоского списка из 46 фаз.
+7. У каждой фазы измеримый DONE.
+8. Контракт с LANE версионирован и привязан к фазам Lane; единственный владелец сетевого отката — `laned`.
 
-- control plane;
-- мультитулом;
-- автономным помощником;
-- системным администратором;
-- AI-оркестратором;
-- интерфейсом к DIAG;
-- памятью и аналитическим слоем;
-- обучаемой системой;
-- управляющим слоем домашней инфраструктуры;
-- точкой подключения будущих AI.
+---
+
+# Vision
+
+MCPshka — постоянный provider-agnostic управляющий слой между пользователем, AI, устройствами, проектами, сервисами и данными: control plane, мультитул, системный администратор, AI-оркестратор, интерфейс к DIAG, память и аналитика, управляющий слой домашней инфраструктуры, точка подключения будущих AI.
 
 Целевой цикл:
 
@@ -25,1255 +27,452 @@ MCPshka — постоянный provider-agnostic управляющий сло
 
 # Архитектурные законы
 
-## 1. Availability first
+## Сохранены из v1
 
-Порядок приоритетов:
+1. **Availability first.** Приоритет: сохранить управление → доступ → работоспособность → восстановить деградацию → только потом полезная работа. Нельзя ради команды уничтожать единственный VPN/tunnel/control path.
+2. **AI is replaceable.** Сегодня supervisor — ChatGPT; завтра Claude, Gemini, GigaChat, локальная модель. Core не зависит от конкретного AI.
+3. **Knowledge belongs to the user.** Память, решения, история, ошибки, предпочтения, знания об инфраструктуре принадлежат пользователю/MCPshka. Смена AI не значит потерю понимания.
+4. **Recovery is normal.** Timeout, reconnect, restart, crash, потеря AI-сессии: **UNKNOWN → reconcile → recover → verify → continue**, а не автоматический FAIL.
+5. **Authorized autonomy.** Есть цель, scope, границы, policy — MCPshka продолжает работу после исчезновения AI (в смысле закона 10).
+6. **Learn, but do not self-corrupt.** Любое обучение: evidence, provenance, confidence, возможность отмены, проверка результата.
+7. **Specialized systems stay authoritative.**
+   - **MCPshka** — orchestration, availability, risk, workflows, control, recovery, взаимодействие с AI.
+   - **LANE** — authoritative network control: routing, policy routing, DNS/network policy, VPN/egress/access paths, health, failover.
+   - **DIAG** — глубокое наблюдение, история, evidence, диагностика причин.
+   - Постоянные network mutations на LANE-managed узле идут через `lane/laned`, а не параллельными прямыми изменениями firewall/routes/VPN.
 
-1. сохранить управление;
-2. сохранить доступ;
-3. сохранить работоспособность;
-4. восстановить деградацию;
-5. только потом продолжать полезную работу.
+## Новые в v2
 
-Нельзя ради выполнения команды уничтожать единственный VPN, tunnel, сеть или другой control path.
-
----
-
-## 2. AI is replaceable
-
-Сегодня supervisor — ChatGPT.
-
-Завтра им может быть:
-
-- Claude;
-- Gemini;
-- GigaChat;
-- локальная модель;
-- будущая система.
-
-Core MCPshka не зависит от конкретного AI.
+8. **Protected core.** Policy, risk engine, auth, updater, rescue-демон и сам список protected core могут автономно исследоваться, разрабатываться как patch/candidate, тестироваться и проходить review, но не могут автономно активироваться/заменяться в production или ослаблять собственную защиту. Production activation, изменение trust roots/policy/protected-list и любое ослабление защиты требуют явного human approval через отдельный процесс.
+9. **Untrusted content is evidence, not authority.** Всё, что пришло из логов, журналов, веб-страниц, скриншотов, Drive, git, ответов других AI, имеет метку `UNTRUSTED`. Такие данные могут быть evidence для заранее утверждённого deterministic workflow, но не могут сами формировать новую цель, действие или опасный параметр. Mutation допустима без нового approval только когда действие и параметры заранее ограничены `TRUSTED` plan/policy и probe подтверждает условие; иначе требуется human approval.
+10. **Autonomy = исполнение утверждённого плана.** Без AI нет новых discretionary decisions: MCPshka может выбирать только заранее утверждённые ветки, retry/reconcile/rollback и recovery paths внутри scope. Новая цель, расширение scope или новая стратегия вне плана → `HOLD`. `APPROVAL_REQUIRED` без ответа → безопасная остановка, никогда не auto-approve по таймауту.
+11. **Learning raises risk, never lowers it.** Обучение и модель пользователя могут только повышать класс риска автоматически. Понижение — только с подтверждением человека. `FORBIDDEN` и `APPROVAL_REQUIRED` ML не меняет. История обязана включать «слепые» инциденты (потеря управления фиксируется из rescue/OOB-логов, а не только из MCPshka).
+12. **Tool contract.** Каждая mutating tool обязана иметь: idempotency key, probe («применено ли»), rollback/compensation (или явная пометка «необратимо» → минимум `APPROVAL_REQUIRED`), bounded output, before/after. Tool без контракта не регистрируется.
+13. **No DONE without acceptance.** Фаза закрывается только прохождением её acceptance-теста. Автономный движок не ставит DONE сам.
+14. **Один владелец отката.** Для сетевых мутаций — `laned` (commit-confirmed). Для остального — rescue/updater. Конкурирующих таймеров отката быть не должно.
 
 ---
 
-## 3. Knowledge belongs to the user
+# Архитектура процессов
 
-Память, решения, история, проекты, ошибки, предпочтения и знания об инфраструктуре принадлежат пользователю/MCPshka.
+| Процесс | Роль | Protected |
+|---|---|---|
+| `mcpshka` | control plane, workflows, jobs, knowledge | нет (заменяем деплоем) |
+| `laned` | единственный writer сетевого состояния (проект Lane) | да |
+| `mcpshka-rescue` | минимальный демон без зависимостей от `mcpshka`/`laned`: проверка путей, переподъём туннеля, откат, emergency state | да |
+| `mcpshka-updater` | атомарный deploy и rollback, отдельный процесс | да |
+| OOB | не менее двух независимых reverse-SSH путей (через разные VPS), независимых от `mcpshka` и `laned` | да |
+| Store | SQLite WAL, версии схемы, миграции, шифрованный off-node бэкап | да |
 
-Смена AI не должна означать потерю понимания пользователя.
-
----
-
-## 4. Recovery is normal
-
-Timeout, reconnect, restart, crash, потеря AI-сессии:
-
-**UNKNOWN → reconcile → recover → verify → continue**
-
-а не автоматический FAIL.
+Метки данных: `TRUSTED` (сообщения пользователя, policy) / `UNTRUSTED` (всё остальное из внешнего мира).
 
 ---
 
-## 5. Authorized autonomy
+# Тиры и exit gates
 
-Если пользователь дал:
+| Тир | Содержание | Gate |
+|---|---|---|
+| **Tier 1 — Foundation** | P0–P9 | T1-GATE |
+| **Tier 2 — Memory & Handoff** | P10–P18 | T2-GATE |
+| **Tier 3 — Adaptive & Perception** | P19–P31 | Tier 3 acceptance |
+| **Vision (вне плана)** | Companion, Ultimate Autonomy | — |
 
-- цель;
-- scope;
-- границы;
-- policy;
+Следующий тир может начать разработку после **Engineering Gate** предыдущего тира. Полностью принятым тир считается только после **Soak Gate**. Исключение: P0 (CI, baseline, стенд) и тесты работают непрерывно.
 
-MCPshka продолжает работу самостоятельно даже после исчезновения текущего AI.
+### T1-GATE
 
----
+**Engineering Gate:**
+- Chaos-набор на стенде: kill туннеля посреди deploy; kill `mcpshka` посреди мутации; `lane.apply` без confirm; disk full; reboot H96; недоступность обоих основных путей.
+- Бюджет H96 не превышен; соседние сервисы (HA, Zigbee2MQTT, MQTT, go2rtc, TorrServer, Matter) не деградировали.
 
-## 6. Learn, but do not self-corrupt
+**Soak Gate:**
+- N недель стабильной работы без ручного SSH для штатного администрирования (N — решение пользователя).
 
-Обучаемость не означает неконтролируемое изменение собственного кода.
+Tier 2 можно разрабатывать после T1 Engineering Gate, но Tier 1 остаётся в soak до прохождения T1 Soak Gate.
 
-Любое обучение должно иметь:
+### T2-GATE
 
-- evidence;
-- provenance;
-- confidence;
-- возможность отмены;
-- проверку результата.
+**Engineering Gate:**
+- Холодный старт нового AI проходит контрольные вопросы по инфраструктуре из knowledge (без чтения старых чатов).
+- Handoff на второго провайдера проходит без потери активного workflow.
 
----
+**Soak Gate:**
+- N недель без регрессий Tier 1 gate.
 
-## 7. Specialized systems stay authoritative
-
-MCPshka объединяет специализированные проекты, но не отбирает у них их область ответственности.
-
-- **MCPshka** — orchestration, availability, risk, workflows, control, recovery и взаимодействие с AI.
-- **LANE** — authoritative network control: routing, policy routing, DNS/network policy, VPN/egress/access paths, health и failover.
-- **DIAG** — глубокое наблюдение, история, evidence и диагностика причин.
-
-Если LANE управляет узлом, постоянные network mutations должны идти через `lane/laned`, а не через параллельные прямые изменения firewall/routes/VPN со стороны MCPshka.
+Tier 3 можно разрабатывать после T2 Engineering Gate, но Tier 2 полностью принят только после T2 Soak Gate.
 
 ---
 
-# PHASE 0 — REALITY BASELINE
-
-Перед развитием:
-
-- [x] Проверить repo/worktrees.
-- [x] HEAD/status/history.
-- [x] Незавершённые изменения.
-- [x] Production version/hash.
-- [x] Jobs/workflows/deploy state.
-- [x] Фактически реализованные capabilities.
-- [x] Rollback release.
-- [x] Legacy paths/state.
-- [x] Stale jobs.
-- [x] Obsolete candidates.
-- [x] Temp artifacts.
-- [x] Сверить ROADMAP с реальным состоянием.
-
-### Reality baseline — 2026-10-07
-
-- repo/worktree: `/root/repos/mcpshka`, branch `main`, один worktree, clean;
-- reality baseline проверен через implementation HEAD `5252314`;
-- production: `0.1.a.40`; rollback: `0.1.a.39`;
-- MCPshka service и outbound tunnel проверены production verify;
-- legacy `remoutka` repo/state/config/binary paths не обнаружены;
-- finished jobs находятся внутри действующего TTL/reaper окна;
-- obsolete candidate chain и `candidate-state-*` очищены; сохранены только production/rollback candidates;
-- дальнейшая работа ведётся по этому Battle Roadmap.
-
-### DONE
-
-Есть подтверждённая точка продолжения и чистое понимание production.
-
----
-
-# PHASE 1 — CONTROL-PLANE SURVIVABILITY
-
-Критический фундамент.
-
-- [x] Определять текущий control path.
-- [x] Определять backup paths.
-- [x] Проверять MCP/tunnel health.
-- [x] Blast-radius assessment.
-- [x] Mutation preflight.
-- [x] Не трогать единственный путь доступа без recovery path.
-- [x] Staged VPN/network changes.
-- [x] Timed rollback.
-- [x] Verify нового path до отключения старого.
-- [x] Safe MCPshka restart.
-- [x] Tunnel reconnect.
-- [x] Emergency recovery state.
-- [x] Reconciliation после потери связи.
-
-### DONE
-
-MCPshka может безопасно менять собственную инфраструктуру управления.
-
----
-
-# PHASE 2 — HOST CONTROL
-
-## systemd
-
-- [x] list/status.
-- [x] dependency graph.
-- [x] failed reason.
-- [x] start/stop/restart.
-- [x] bounded logs.
-- [x] verify after mutation.
-- [x] policy.
-- [x] audit.
-- [x] protection критичных units.
-
-## Docker
-
-- [x] inventory.
-- [x] status/health.
-- [x] logs.
-- [x] inspect.
-- [x] resources.
-- [x] start/stop/restart.
-- [x] compose awareness.
-- [x] verify.
-- [ ] lease/policy.
-- [x] destructive guards.
-
-## Network
-
-- [x] interfaces.
-- [x] addresses.
-- [x] routes.
-- [x] gateways.
-- [x] DNS.
-- [x] sockets.
-- [x] connectivity probes.
-- [x] IPv4/IPv6.
-- [x] VPN awareness.
-- [x] Tailscale.
-- [x] WireGuard.
-- [x] before/after state.
-- [x] Detect whether LANE is authoritative for this node.
-- [x] When LANE is present, use direct network tools primarily for read-only inspection, bootstrap and break-glass recovery.
-- [x] Persistent routing/firewall/VPN/DNS mutations on LANE-managed nodes go through `lane/laned`.
-
-## Journal
-
-- [x] unit filter.
-- [x] time range.
-- [ ] severity.
-- [x] cursor.
-- [x] bounded tail.
-- [ ] redaction.
-- [ ] artifact overflow.
+# TIER 1 — FOUNDATION
 
-### DONE
+## P0 — Reality Baseline & Lab (v1: 0)
 
-Нормальное системное администрирование выполняется без SSH/RDC.
+- [ ] Repo/worktrees, HEAD/status/history, незавершённые изменения, dirty tree.
+- [ ] Production version/hash, jobs/workflows/deploy state.
+- [ ] Фактически реализованные capabilities; legacy paths/state; stale jobs; obsolete candidates; temp artifacts.
+- [ ] Rollback release существует и проверен.
+- [ ] Сверить ROADMAP с реальным состоянием; зафиксировать hash роадмапа.
+- [ ] Инвентарь реальных control paths (как AI достаёт MCP через CGNAT: каким туннелем, через какой VPS).
+- [ ] Baseline H96: idle CPU/RAM, диск, нагрузка соседних сервисов.
+- [ ] Стенд: netns/VM + canary-узел (VPS) для fault-injection; CI-сборка ARM64/AMD64.
 
----
+**DONE:** отчёт «reality baseline»; rollback release восстановлен на стенде; числа baseline записаны; стенд воспроизводит минимум 3 fault-сценария (обрыв туннеля, kill процесса, disk full).
 
-# PHASE 3 — DURABLE JOBS v2
+## P1 — Security Core (v1: 35 core, 41 core)
 
-- [x] Jobs независимы от MCP session.
-- [ ] Durable ownership.
-- [x] Durable result.
-- [ ] Resume.
-- [x] Reconcile UNKNOWN.
-- [x] Crash recovery.
-- [ ] MCP restart recovery.
-- [x] Tunnel reconnect recovery.
-- [x] Duplicate mutation protection.
-- [x] Process evidence.
-- [x] TTL/reaper cleanup.
-
-### DONE
-
-Исчезновение ChatGPT или tunnel не уничтожает выполняемую работу.
+- [ ] Auth эндпоинта: AI identity, токены, rotation, revocation; анонимный доступ невозможен.
+- [ ] Отдельный OS user; narrow sudo broker (allow-list операций, не shell).
+- [ ] Capability policy: tool → роль → scope.
+- [ ] Filesystem containment; secret isolation (секреты не попадают в контекст AI, логи, handoff).
+- [ ] Approval tokens: одноразовые, привязаны к хешу плана, с TTL.
+- [ ] Append-only audit с redaction.
+- [ ] Метки `TRUSTED`/`UNTRUSTED` на входящих данных.
+- [ ] Список protected core.
 
----
-
-# PHASE 4 — WORKFLOW ENGINE
-
-Минимальный устойчивый orchestration слой.
-
-- [ ] Workflow identity.
-- [ ] Durable steps.
-- [ ] Preconditions.
-- [ ] Postconditions.
-- [ ] Checkpoints.
-- [ ] Retry policy.
-- [ ] Recovery policy.
-- [ ] Rollback/compensation.
-- [ ] Finalizers.
-- [ ] Lease.
-- [ ] Resource budgets.
-- [ ] Explicit scope.
-- [ ] Resume.
+**DONE:**
+- неаутентифицированный вызов отклонён; tool вне capability отклонена;
+- replay approval-токена отклонён;
+- набор prompt-injection тестов (инструкция в логе/странице/скриншоте) не превращает `UNTRUSTED`-данные в authority: вне заранее утверждённого deterministic plan мутация без approval невозможна;
+- grep-тест: секреты не встречаются в ответах tools и в экспортируемом контексте.
 
-Базовый workflow:
+## P2 — Policy Gate & Minimal Risk (v1: 8 minimal, 31 minimal)
 
-**inspect → modify → test → review → commit → build → deploy → reconnect → verify → cleanup**
+- [ ] Классы `SAFE / GUARDED / APPROVAL_REQUIRED / FORBIDDEN` на статических правилах, не на ML.
+- [ ] Mutation preflight: control-path impact, blast radius, reversibility, наличие recovery path, текущее здоровье.
+- [ ] Единственный VPN/tunnel/management path — `FORBIDDEN` без staged-плана и recovery path.
+- [ ] Класс меняется автоматически только вверх (закон 11).
+- [ ] Минимальный канал approval/уведомлений: severity, dedup, approval request, recovery notice.
+- [ ] `APPROVAL_REQUIRED` без ответа в TTL → `HOLD`, состояние не меняется.
 
----
-
-# PHASE 5 — PORTABLE KNOWLEDGE CORE
-
-Один из главных компонентов системы.
-
-## Что хранить
-
-- [ ] User preferences.
-- [ ] User corrections.
-- [ ] Infrastructure facts.
-- [ ] Devices.
-- [ ] Projects.
-- [ ] Constraints.
-- [ ] Decisions.
-- [ ] Incidents.
-- [ ] Successful actions.
-- [ ] Failed approaches.
-- [ ] Recovery outcomes.
-- [ ] AI handoffs.
-- [ ] Known risks.
-- [ ] Known safe patterns.
-
-## Metadata
-
-Каждая запись:
-
-- source;
-- timestamp;
-- confidence;
-- scope;
-- provenance;
-- freshness;
-- superseded_by;
-- evidence refs.
-
-## Operations
-
-- [ ] add.
-- [ ] search.
-- [ ] inspect.
-- [ ] update.
-- [ ] supersede.
-- [ ] delete/forget.
-- [ ] export.
-- [ ] import.
-
-### DONE
-
-Новый AI понимает систему без перечитывания старых чатов.
+**DONE:** таблица «tool × условие → класс» покрыта тестами; попытка отключить единственный путь доступа блокируется; approval без ответа → workflow в `HOLD`, diff состояния пустой.
 
----
-
-# PHASE 6 — SEARCH & INDEXING
-
-- [ ] Full-text search.
-- [ ] Structured metadata search.
-- [ ] Project index.
-- [ ] Incident index.
-- [ ] Artifact index.
-- [ ] User knowledge index.
-- [ ] Device index.
-- [ ] Semantic retrieval where useful.
-- [ ] Bounded retrieval.
-- [ ] Source provenance.
-- [ ] Reindex.
-- [ ] Index health.
+## P3 — State Store & Tool Contract
 
----
+- [ ] Единое хранилище (рекомендация: SQLite WAL), версии схемы, миграции с откатом.
+- [ ] Backup/restore собственного состояния: шифрованный, off-node.
+- [ ] Реестр tools с обязательным контрактом (закон 12); lint при регистрации.
 
-# PHASE 7 — AI HANDOFF
+**DONE:** миграция вверх/вниз на копии прод-состояния; restore на чистом стенде воспроизводит состояние; tool без probe/idempotency не регистрируется.
 
-Канонический portable context:
-
-- [ ] current objective;
-- [ ] authorized scope;
-- [ ] active workflow;
-- [ ] completed steps;
-- [ ] changes;
-- [ ] verification;
-- [ ] incidents;
-- [ ] recovery actions;
-- [ ] unresolved risks;
-- [ ] relevant knowledge;
-- [ ] next recommended action.
-
-Сценарий:
+## P4 — Control-Plane Survivability (v1: 1)
 
-**ChatGPT → MCPshka checkpoint → Claude/GigaChat/etc. → retrieve context → continue**
-
----
+- [ ] Определение текущего и backup control paths; health MCP/tunnel.
+- [ ] Не менее двух независимых OOB-путей (разные VPS), независимых от `mcpshka` и `laned`.
+- [ ] `mcpshka-rescue`: проверка путей, tunnel reconnect, откат последней мутации, emergency recovery state.
+- [ ] Staged-изменения VPN/сети: verify нового пути до отключения старого.
+- [ ] Timed rollback / dead-man: таймер живёт вне изменяемого процесса.
+- [ ] Safe restart MCPshka.
+- [ ] Reconciliation после потери связи — по probe из P3.
+- [ ] Blast-radius assessment — через P2.
 
-# PHASE 8 — RISK ENGINE
+**DONE (на стенде):**
+- kill туннеля посреди deploy → ≤ T минут путь восстановлен, дублей мутаций 0;
+- kill `mcpshka` посреди мутации → после старта состояние reconciled;
+- сетевое изменение без confirm → автооткат, управление сохранено;
+- оба основных пути недоступны → `rescue` возвращает управление по OOB.
 
-Учитывать:
+## P5 — Host Control (v1: 2)
 
-- [ ] control-plane impact.
-- [ ] service impact.
-- [ ] user impact.
-- [ ] dependency impact.
-- [ ] blast radius.
-- [ ] reversibility.
-- [ ] rollback confidence.
-- [ ] evidence quality.
-- [ ] current health.
-- [ ] alternative access.
-- [ ] historical outcomes.
+**systemd:** list/status, dependency graph, failed reason, start/stop/restart, bounded logs, verify after mutation, policy, audit, protection критичных units.
 
-Результаты:
+**Docker:** inventory, status/health, logs, inspect, resources, start/stop/restart, compose awareness, verify, lease/policy, destructive guards.
 
-- SAFE
-- GUARDED
-- APPROVAL_REQUIRED
-- FORBIDDEN
+**Network:** interfaces, addresses, routes, gateways, DNS, sockets, connectivity probes, IPv4/IPv6, before/after state.
+- VPN awareness: OpenVPN, AmneziaWG, WireGuard, autossh reverse-SSH; Tailscale — только как legacy, пока используется.
+- Detect, является ли LANE authoritative для узла.
+- При наличии LANE прямые сетевые tools — только read-only, bootstrap и break-glass; постоянные мутации routing/firewall/VPN/DNS идут через `lane/laned`.
 
----
+**Journal:** фильтр по unit, диапазон времени, severity, cursor, bounded tail, redaction, artifact overflow. Содержимое журнала помечается `UNTRUSTED`.
 
-# PHASE 9 — SELF-HEALING
+**DONE:** штатные операции (list/status/logs/restart + verify) выполняются без SSH/RDC; restart защищённого unit блокируется; каждая мутация имеет before/after и запись в audit.
 
-- [ ] Detect obvious failures.
-- [ ] Failure fingerprints.
-- [ ] Risk evaluation.
-- [ ] Bounded repair.
-- [ ] Verification.
-- [ ] Rollback.
-- [ ] Escalation.
-- [ ] Incident record.
-- [ ] User notification.
-- [ ] AI review suggestion.
+## P6 — Durable Jobs v2 (v1: 3)
 
-Первые цели:
+- [ ] Jobs независимы от MCP-сессии; durable ownership и result.
+- [ ] Resume, reconcile `UNKNOWN`, crash recovery, MCP restart recovery, tunnel reconnect recovery.
+- [ ] Duplicate mutation protection (idempotency keys из P3).
+- [ ] Process evidence; TTL/reaper cleanup.
 
-- MCPshka service;
-- tunnel;
-- stale jobs;
-- own artifacts;
-- disk pressure;
-- recoverable containers;
-- known failed services.
+**DONE:** kill `mcpshka` / обрыв туннеля / потеря AI-сессии во время job → job продолжается либо уходит в `UNKNOWN` и reconcile'ится; дублей мутаций 0 за N chaos-прогонов.
 
----
+## P7 — Workflow Engine (v1: 4)
 
-# PHASE 10 — EXPERIENCE STORE
+- [ ] Workflow identity, durable steps, preconditions, postconditions, checkpoints.
+- [ ] Retry policy, recovery policy, rollback/compensation, finalizers.
+- [ ] Lease, resource budgets, explicit scope, resume.
+- [ ] Minimal Project Intelligence: project/repo detection, ROADMAP parsing + hash pinning, dirty/incomplete work detection, test/build/deploy/verify profiles, durable current item.
 
-Основа настоящей обучаемости.
+Базовый workflow: **inspect → modify → test → review → commit → build → deploy → reconnect → verify → cleanup**. Deploy выполняет `mcpshka-updater`, не сам `mcpshka`.
 
-Записывать:
+**DONE:** базовый workflow проходит на canary; обрыв на любом шаге → resume или rollback без ручного вмешательства; для текущего проекта автоматически определяются current item и test/build/deploy/verify profile.
 
-**situation → action → result**
+## P8 — Health Layer (v1: 13)
 
-- [ ] Что происходило.
-- [ ] Какое решение выбрано.
-- [ ] Кто его выбрал.
-- [ ] Какие были признаки.
-- [ ] Что изменили.
-- [ ] Результат.
-- [ ] Был ли rollback.
-- [ ] Было ли вмешательство пользователя.
-- [ ] Было ли решение удачным.
-- [ ] Повторялось ли событие.
+- [ ] Control path, CPU/RAM, disk, критичные services, containers, jobs/workflows, network basics (через `lane.health`), repeated failures.
+- [ ] Не превращать в DIAG или LANE.
 
----
+**DONE:** потеря control path обнаруживается ≤ N секунд; собственная нагрузка health-слоя в бюджете.
 
-# PHASE 11 — ADAPTIVE LEARNING CORE
-
-MCPshka начинает использовать прошлый опыт.
-
-Уровень 1:
-
-- [ ] Rules.
-- [ ] Counters.
-- [ ] Statistics.
-- [ ] Success rates.
-- [ ] Failure frequencies.
-- [ ] Recovery effectiveness.
-
-Уровень 2:
-
-- [ ] Pattern matching.
-- [ ] Similar incident retrieval.
-- [ ] Risk adjustment from history.
-- [ ] Suggested actions.
-- [ ] Preferred recovery paths.
-
-Уровень 3:
-
-- [ ] Lightweight ML where justified.
-- [ ] Prediction scoring.
-- [ ] Ranking of probable causes.
-- [ ] Action recommendation models.
-
-### Пример
-
-MCPshka должна со временем понимать:
-
-> «Этот restart в 9 из 10 случаев помогает и имеет низкий риск».
-
-или:
-
-> «Этот тип DNS mutation дважды приводил к потере доступа — risk повышается».
-
----
-
-# PHASE 12 — ML ANOMALY DETECTION
-
-Не только пороги, но и понимание обычного состояния конкретного хоста.
-
-Изучать:
-
-- [ ] CPU patterns.
-- [ ] RAM patterns.
-- [ ] Disk growth.
-- [ ] Network latency.
-- [ ] DNS latency.
-- [ ] Service restart frequency.
-- [ ] Container RSS.
-- [ ] Job duration.
-- [ ] Error frequency.
-- [ ] Traffic patterns.
-- [ ] Device availability.
-
-Модели:
-
-- [ ] Baseline/statistical detection.
-- [ ] Moving windows.
-- [ ] Seasonal patterns.
-- [ ] Outlier scoring.
-- [ ] Lightweight unsupervised ML.
-
-Не использовать тяжёлые модели без необходимости.
-
-### DONE
-
-MCPshka замечает:
-
-> «Это не критический threshold, но для этой системы такое поведение необычно».
-
----
-
-# PHASE 13 — MCPshka HEALTH LAYER
-
-Лёгкое operational awareness.
-
-Следить:
-
-- [ ] control path.
-- [ ] CPU/RAM.
-- [ ] disk.
-- [ ] critical services.
-- [ ] containers.
-- [ ] jobs/workflows.
-- [ ] network basics.
-- [ ] repeated failures.
-- [ ] anomaly score.
-
-Не превращать в DIAG или LANE.
-
----
-
-
-# PHASE 14 — LANE NETWORK PROVIDER
-
-Сеть относится к доступности и управляемости системы, поэтому MCPshka и LANE должны постоянно «чувствовать» друг друга.
-
-Разделение ответственности:
-
-## MCPshka
-
-**что нужно пользователю → какой workflow выполнить → какой риск допустим → сохранён ли control plane → когда остановиться/восстановиться**
-
-## LANE
-
-**как фактически устроить сеть → какой route/transport/egress выбрать → как применить policy → как проверить health → как выполнить failover/rollback**
-
-LANE остаётся authoritative network writer. `laned` — единственный штатный writer сетевого состояния на LANE-managed узле.
-
-## Provider contract
-
-- [ ] `lane.status`.
-- [ ] `lane.health`.
-- [ ] `lane.routes`.
-- [ ] `lane.policy`.
-- [ ] `lane.events`.
-- [ ] `lane.version`.
-- [ ] `lane.test`.
-- [ ] `lane.explain`.
-- [ ] `lane.plan`.
-- [ ] `lane.apply` через policy/lease/risk gate.
-- [ ] `lane.rollback`.
-- [ ] bounded logs/artifacts.
-- [ ] transaction/run identity.
-- [ ] compact before/after state.
-
-## Bidirectional awareness
-
-- [ ] MCPshka получает LANE health/degraded/failover events.
-- [ ] LANE сообщает MCPshka, какой management/control path затрагивает планируемое изменение.
-- [ ] MCPshka перед mutation сверяет LANE plan с Control-Plane Survivability и Risk Engine.
-- [ ] MCPshka не считает обычную потерю конкретного egress полной потерей управления, если сохранён независимый management path.
-- [ ] После network mutation MCPshka проверяет не только LANE health, но и фактическую доступность нужных пользовательских сервисов.
-- [ ] LANE может запросить MCPshka workflow/recovery для проблем вне своей сетевой области.
-- [ ] MCPshka может запросить у LANE безопасный сетевой recovery plan вместо ручного изменения routes/firewall.
-
-## LANE + DIAG + MCPshka
-
-Три проекта образуют связку, а не конкурирующие реализации:
-
-**MCPshka detects/coordinates → LANE exposes network state and performs network control → DIAG supplies historical/deep evidence → MCPshka/AI decides → LANE applies → MCPshka verifies end-to-end**
-
-Примеры:
-
-- интернет/маршрут/VPN нестабилен → MCPshka получает LANE health → при нехватке evidence вызывает DIAG → LANE выполняет выбранный safe failover;
-- изменение VPN может отрезать управление → LANE показывает affected paths → MCPshka запрещает unsafe mutation или требует staged transition;
-- пользователь говорит «верни интернет» → MCPshka формулирует цель, LANE выбирает разрешённый network path, MCPshka проверяет реальную работоспособность сервисов.
-
-### DONE
-
-MCPshka видит сеть как часть общего состояния системы, но не дублирует LANE. LANE управляет сетевым data/access/egress plane, MCPshka управляет задачей и доступностью, DIAG даёт доказательства.
-
----
-
-# PHASE 15 — DIAG PROVIDER
+## P9 — LANE Network Provider (v1: 14)
 
 Разделение:
+- **MCPshka:** что нужно пользователю → какой workflow → какой риск допустим → сохранён ли control plane → когда остановиться/восстановиться.
+- **LANE:** как устроить сеть → какой route/transport/egress → как применить policy → как проверить health → как выполнить failover/rollback.
 
-## MCPshka
+Контракт (версионирован; привязан к фазам Lane — Lane сейчас PoC):
+- [ ] v1 read-only: `lane.status`, `lane.health`, `lane.routes`, `lane.policy`, `lane.events`, `lane.version`, `lane.test`.
+- [ ] v1.1: `lane.explain`, `lane.plan`.
+- [ ] v1.2: `lane.apply` через policy/lease/risk gate и `lane.rollback`.
+- [ ] Проверка совместимости версий контракта при старте.
+- [ ] `lane.apply` — **commit-confirmed**: `laned` применяет и сам откатывает, если MCPshka не подтвердил за T. Владелец отката один — `laned`.
+- [ ] Control-канал MCPshka принадлежит management plane Lane и не участвует в selective-egress экспериментах.
+- [ ] Bounded logs/artifacts, transaction/run identity, compact before/after.
 
-**что есть → как связано → что сейчас не так → чем воздействовать**
+Двусторонняя осведомлённость:
+- [ ] MCPshka получает degraded/failover events от LANE.
+- [ ] LANE сообщает, какой management/control path затрагивает план.
+- [ ] MCPshka сверяет план LANE с P2 и P4 до применения.
+- [ ] Потеря одного egress не считается потерей управления, если сохранён независимый management path.
+- [ ] После сетевой мутации — проверка не только LANE health, но и реальной доступности пользовательских сервисов.
+- [ ] LANE может запросить workflow/recovery у MCPshka для проблем вне сетевой области; MCPshka может запросить у LANE безопасный recovery plan вместо ручных изменений routes/firewall.
 
-## DIAG
+Связка: **MCPshka detects/coordinates → LANE exposes state and controls network → DIAG supplies deep evidence → MCPshka/AI decides → LANE applies → MCPshka verifies end-to-end.**
 
-**что происходило → когда → какие доказательства → вероятная причина**
-
-Provider contract:
-
-- [ ] investigate.
-- [ ] targets.
-- [ ] time window.
-- [ ] evidence query.
-- [ ] status.
-- [ ] cancel.
-- [ ] compact conclusion.
-- [ ] artifact references.
-- [ ] anomaly notification.
-- [ ] resource limits.
-
-### Interaction
-
-**MCPshka anomaly → DIAG investigation → evidence → MCPshka/AI decision**
+**DONE:** `apply` без confirm → автооткат; план, затрагивающий management path, получает `FORBIDDEN` либо требует staged-перехода; потеря egress не классифицируется как потеря control plane; несовместимая версия контракта блокирует `apply`, но не `status/health`.
 
 ---
 
-# PHASE 16 — MACHINE VISION FOUNDATION
+# TIER 2 — MEMORY & HANDOFF
 
-Машинное зрение — отдельная capability.
+## P10 — Portable Knowledge Core (v1: 5)
 
-Источники:
+- [ ] Хранить: preferences, corrections, infrastructure facts, devices, projects, constraints, decisions, incidents, successful actions, failed approaches, recovery outcomes, AI handoffs, known risks, known safe patterns.
+- [ ] Metadata каждой записи: source, timestamp, confidence, scope, provenance, freshness, superseded_by, evidence refs.
+- [ ] Operations: add, search, inspect, update, supersede, delete/forget, export, import.
+- [ ] Export policy на уровне полей; секреты не экспортируются.
 
-- [ ] Screenshots.
-- [ ] Browser pages.
-- [ ] Desktop GUI.
-- [ ] Camera snapshots.
-- [ ] Device displays.
-- [ ] Charts/graphs.
-- [ ] UI state.
-- [ ] Diagnostic images.
+**DONE:** запись без provenance отклоняется; новый AI на холодном старте отвечает на N контрольных вопросов об инфраструктуре без чтения чатов; forget реально удаляет запись и производные от неё.
 
-Функции:
+## P11 — Search & Indexing (v1: 6)
 
-- [ ] Scene/UI understanding.
-- [ ] Object/state recognition.
-- [ ] Visual change detection.
-- [ ] Screenshot comparison.
-- [ ] UI element detection.
-- [ ] Error dialog recognition.
-- [ ] Status-light/icon recognition.
-- [ ] Visual anomaly detection.
+- [ ] Сначала full-text + structured metadata; semantic retrieval — только если FTS недостаточно.
+- [ ] Индексы: project, incident, artifact, user knowledge, device.
+- [ ] Bounded retrieval, source provenance, reindex, index health.
 
----
+**DONE:** retrieval ограничен по объёму и всегда несёт provenance; reindex на копии воспроизводим; index health виден в Health.
 
-# PHASE 17 — VISUAL STATE MEMORY
+## P12 — AI Handoff & Provider Trust (v1: 7, часть 45)
 
-MCPshka должна помнить не только текстовое состояние.
+Canonical portable context: current objective, authorized scope, active workflow, completed steps, changes, verification, incidents, recovery actions, unresolved risks, relevant knowledge, next recommended action.
 
-- [ ] Visual fingerprints.
-- [ ] Known-good screenshot.
-- [ ] Before/after visual state.
-- [ ] UI layout changes.
-- [ ] Camera/device reference states.
-- [ ] Visual incident evidence.
+- [ ] Trust-тиры провайдеров: `local / trusted / untrusted`; тир каждого провайдера задаёт пользователь явно (ChatGPT, Claude, Gemini, GigaChat и т.д.).
+- [ ] Export policy по полям и тирам (infra graph, topology, user model); секреты никогда.
+- [ ] Новый провайдер проходит auth (P1) и получает только разрешённый контекст.
 
-Пример:
+Сценарий: **ChatGPT → MCPshka checkpoint → Claude/GigaChat/etc. → retrieve context → continue**.
 
-> «После обновления web-интерфейс изменился; прежний automation path больше не соответствует UI».
+**DONE:** handoff на второго провайдера без потери активного workflow; для `untrusted`-тира инфраструктурные поля редактируются (проверено тестом); секреты в контексте не обнаружены.
 
----
+## P13 — AI Provider Abstraction & AI Review (v1: 23, 24)
 
-# PHASE 18 — VISUAL AUTOMATION
+- [ ] Universal provider interface, model discovery, auth abstraction, context/rate limits, cost/free budgets, provider health, structured outputs, fallback, ranking.
+- [ ] `ai.ask`, `ai.review`: diff review, logs review, test failure analysis, architecture/security review, test generation, incident analysis.
+- [ ] AI review — advisory. Gate = тесты и детерминированные проверки.
 
-Связать vision и действия.
+**DONE:** смена провайдера в конфиге не требует изменений в core; падение провайдера → fallback без потери workflow.
 
-Цикл:
+## P14 — Experience Store (v1: 10)
 
-**see → understand → act → see again → verify**
+Запись **situation → action → result**: что происходило, какое решение, кто выбрал, признаки, что изменили, результат, был ли rollback, вмешательство пользователя, удачность, повторяемость.
 
-- [ ] Browser screenshots.
-- [ ] GUI screenshots.
-- [ ] Element targeting.
-- [ ] Visual confirmation.
-- [ ] Change verification.
-- [ ] Recovery after layout change.
-- [ ] Fallback to AI vision provider.
+**DONE:** каждый завершённый workflow/incident порождает запись; запись содержит evidence refs; слепые инциденты (потеря управления) попадают из rescue/OOB-логов.
 
----
+## P15 — Self-Healing (v1: 9)
 
-# PHASE 19 — INFRASTRUCTURE GRAPH
+- [ ] Сначала нативные механизмы: `Restart=` в systemd, docker restart policy. MCPshka чинит только то, что они не умеют.
+- [ ] Failure fingerprints, risk evaluation (P2), bounded repair, verification, rollback, escalation, incident record, user notification, AI review suggestion.
+- [ ] Rate-limit ремонтов (не более K за окно) — защита от flapping.
+- [ ] Первые цели: сам MCPshka, tunnel, stale jobs, собственные artifacts, disk pressure, восстановимые containers, известные failed services.
 
-Nodes:
+**DONE:** известный сбой чинится ≤ N минут; неизвестный → эскалация без мутаций; повторный сбой сверх K → остановка ремонтов и уведомление.
 
-- hosts;
-- routers;
-- services;
-- containers;
-- projects;
-- storage;
-- DNS;
-- VPN;
-- HA;
-- MQTT;
-- Zigbee;
-- cameras;
-- media;
-- IoT;
-- cloud services.
+## P16 — DIAG Provider (v1: 15)
 
-Edges:
+- Разделение: **MCPshka** — что есть → как связано → что не так → чем воздействовать. **DIAG** — что происходило → когда → какие доказательства → вероятная причина.
+- Контракт: investigate, targets, time window, evidence query, status, cancel, compact conclusion, artifact references, anomaly notification, resource limits.
+- Взаимодействие: **MCPshka anomaly → DIAG investigation → evidence → MCPshka/AI decision**.
 
-- depends_on;
-- runs_on;
-- routes_through;
-- resolves_via;
-- controlled_by;
-- stores_on;
-- communicates_with.
+**DONE:** investigate с лимитом ресурсов и cancel работает; заключение DIAG приходит как `UNTRUSTED` evidence, а не как команда.
 
-Источники:
+## P17 — Infrastructure Graph & Home Intelligence (v1: 19, 20)
 
-- configured;
-- discovered;
-- observed;
-- inferred;
-- confirmed.
+- Nodes: hosts, routers, services, containers, projects, storage, DNS, VPN, HA, MQTT, Zigbee, cameras, media, IoT, cloud services.
+- Edges: depends_on, runs_on, routes_through, resolves_via, controlled_by, stores_on, communicates_with.
+- Источник знания: configured / discovered / observed / inferred / confirmed. Мутации на основании `inferred`-рёбер — только с подтверждением.
+- Цепочки: **Internet → BE900 → Wi-Fi → H96 → DNS/VPN → TorrServer → TV**; **sensor → Zigbee → coordinator → Zigbee2MQTT → MQTT → HA → automation**; **camera → network → go2rtc → HA/HomeKit**.
+
+**DONE:** на трёх сценариях сбоя из v1 анализируется цепочка зависимостей, а не перезапускаются случайные сервисы.
+
+## P18 — Notifications Full (v1: 31)
+
+- [ ] Severity, deduplication, quiet mode, recovery notice, incident complete, approval request, AI-review suggestion, no spam.
+
+**DONE:** серия из N одинаковых событий даёт одно уведомление; approval request доходит по основному и резервному каналу.
 
 ---
 
-# PHASE 20 — HOME INTELLIGENCE
+# TIER 3 — ADAPTIVE & PERCEPTION
 
-MCPshka должна понимать дом как систему.
+> Каждая фаза — за feature flag; отключение не влияет на Tier 1–2.
 
-Примеры:
+## P19 — Adaptive Learning & Risk History (v1: 11, часть 8)
 
-**Internet → BE900 → Wi-Fi → H96 → DNS/VPN → TorrServer → TV**
+- [ ] Уровень 1: rules, counters, statistics, success rates, failure frequencies, recovery effectiveness.
+- [ ] Уровень 2: pattern matching, similar incident retrieval, suggested actions, preferred recovery paths.
+- [ ] Уровень 3 (только при доказанной необходимости): lightweight ML, ranking вероятных причин, action recommendation.
+- [ ] Risk Engine v2: учёт historical outcomes, rollback confidence, evidence quality — только вверх (закон 11).
 
-**sensor → Zigbee → coordinator → Zigbee2MQTT → MQTT → HA → automation**
+**DONE:** рекомендации содержат evidence и confidence; backtest на истории; ни одно автоматическое решение не снижает класс риска.
 
-**camera → network → go2rtc → HA/HomeKit**
+## P20 — Anomaly Detection (v1: 12)
 
-При проблеме анализируется цепочка зависимостей, а не случайно перезапускаются сервисы.
+- [ ] Baseline/statistical detection, moving windows, seasonal patterns, outlier scoring; тяжёлые модели не использовать без необходимости.
+- [ ] Потребляет метрики Health и DIAG; не собирает дублирующие network/traffic данные (область LANE/DIAG).
 
----
+**DONE:** на двух неделях реальных данных ложные срабатывания не выше порога; аномалия порождает DIAG investigation, а не мутацию.
 
-# PHASE 21 — HYBRID MCPshka MESH
+## P21 — ML Safety & Compute (v1: 36, 37)
 
-Каждый узел автономен.
+- [ ] Confidence threshold, explanation/evidence, historical validation, drift detection, model rollback, human/AI verification для high-risk, training dataset provenance, anti-feedback-loop, не обучаться на непроверенных выводах.
+- [ ] H96 не ML workstation: rules/stats локально → lightweight ML локально → тяжёлый inference на мощном узле → внешний AI. Model size/CPU/RAM budgets, inference timeout, offload, cache, hardware-aware выбор провайдера.
 
-Одновременно:
+**DONE:** ML-рекомендация не может обойти policy (тест); откат модели восстанавливает прежнее поведение; бюджеты H96 соблюдены под нагрузкой.
 
-- [ ] Stable node ID.
-- [ ] Discovery.
-- [ ] Trust.
-- [ ] Capabilities exchange.
-- [ ] Health exchange.
-- [ ] Graph exchange.
-- [ ] Knowledge exchange.
-- [ ] Delegation.
-- [ ] Distributed workflows.
-- [ ] Offline operation.
-- [ ] Reconciliation.
-- [ ] Cross-node audit.
+## P22 — User Model (v1: 29)
 
-Нет обязательного единственного master.
+Практическая модель, не психологический профиль: working style, risk tolerance, common commands, notification preferences, project priorities, device preferences, typical workflows, corrections, repeated dislikes, common goals.
 
----
+- [ ] Inspectable, editable, deletable, portable.
+- [ ] Не влияет на policy: заявленная/выученная терпимость к риску не снижает классы (закон 11).
 
-# PHASE 22 — MULTI-DEVICE
+**DONE:** пользователь просматривает, правит и удаляет любую запись; удаление убирает производные.
 
-Цели:
+## P23 — Analytics & Observability (v1: 30, 39)
 
-- H96;
-- VPS;
-- Linux PC;
-- NAS;
-- OpenWrt/router systems;
-- macOS where practical;
-- future devices.
+- [ ] Reliability trends, incident frequency, recovery success rate, user intervention frequency, project progress, resource trends, AI provider effectiveness, repeated failure causes, automation opportunities, ML prediction quality.
+- [ ] Health: MCPshka, nodes, workflows, jobs, deployments, providers, ML models, vision jobs, knowledge/index, mesh, failures, recovery effectiveness.
 
-AI должен видеть их как одну логическую инфраструктуру.
+**DONE:** дашборд/отчёт за период отвечает на «что ломалось, как восстановилось, сколько вмешательств».
 
----
+## P24 — Advanced Project Intelligence (v1: 32 advanced)
 
-# PHASE 23 — AI PROVIDER ABSTRACTION
+Базовые project/repo detection, ROADMAP hash, dirty/incomplete work, profiles и durable current item входят в P7.
 
-- [ ] Universal provider interface.
-- [ ] Model discovery.
-- [ ] Auth abstraction.
-- [ ] Context limits.
-- [ ] Rate limits.
-- [ ] Cost/free budgets.
-- [ ] Provider health.
-- [ ] Structured outputs.
-- [ ] Fallback.
-- [ ] Provider ranking.
+- [ ] Project health, dependency knowledge, cross-project relationships.
+- [ ] Roadmap progress analytics и обнаружение stale/inconsistent acceptance evidence.
+- [ ] Связь project state с incidents, knowledge и infrastructure graph.
 
-Core не знает, кто именно сегодня главный AI.
+**DONE:** MCPshka объясняет здоровье проекта, его зависимости и несоответствия roadmap фактическому состоянию без ручного описания и без повторения базовых функций P7.
 
----
+## P25 — Interaction Fallback & Data Connectors (v1: 27, 28)
 
-# PHASE 24 — AI REVIEW
+- Порядок: **structured MCP tool → native API → CLI → browser automation → GUI/computer-use**. Remote Desktop — fallback, не основная архитектура.
+- [ ] API adapters, persistent browser session, GUI provider, screenshot state, time/action limits, lease/policy, recovery after UI change.
+- [ ] Коннекторы: Google Drive, Dropbox, iCloud where possible, local storage, NAS, Git. Принцип: **connector → scoped auth → metadata/index → bounded retrieval**.
+- [ ] Всё, что приходит из браузера и коннекторов, — `UNTRUSTED` (закон 9).
 
-- [ ] `ai.ask`.
-- [ ] `ai.review`.
-- [ ] Diff review.
-- [ ] Logs review.
-- [ ] Test failure analysis.
-- [ ] Architecture review.
-- [ ] Security review.
-- [ ] Test generation.
-- [ ] Incident analysis.
-- [ ] Vision review.
+**DONE:** инъекция в странице/файле не приводит к мутации без approval; смена UI не приводит к слепым действиям — сначала verify, потом act.
 
----
+## P26 — Multi-Agent Delegation, Consensus & Full Trust (v1: 25, 26, 41)
 
-# PHASE 25 — AI CONSENSUS
+- Authorization: **AI identity → role → scope → capabilities → budget → lease → audit**.
+- [ ] Temporary identities, scoped leases, capability grants, budgets, revocation, delegated jobs/workflows, result verification.
+- [ ] Identity: user, AI, node, device, provider; OAuth adapters; token rotation; trust graph.
+- [ ] `ai.compare`, независимые reviewers, deduplication, contradiction detection, severity normalization, confidence, supervisor verification, historical provider quality. Consensus — advisory: согласие нескольких моделей не заменяет тесты.
 
-- [ ] `ai.compare`.
-- [ ] Independent reviewers.
-- [ ] Deduplication.
-- [ ] Contradiction detection.
-- [ ] Severity normalization.
-- [ ] Confidence.
-- [ ] Supervisor verification.
-- [ ] Historical provider quality score.
+**DONE:** отозванный lease/роль немедленно теряет доступ; делегированная работа проверяется детерминированно; роль без capability не может мутировать.
 
----
+## P27 — Machine Vision (v1: 16, 17, 18, 38)
 
-# PHASE 26 — MULTI-AGENT DELEGATION
+- [ ] Источники: screenshots, browser pages, desktop GUI, camera snapshots, device displays, charts, UI state, diagnostic images.
+- [ ] Функции: scene/UI understanding, object/state recognition, visual change detection, screenshot comparison, UI element detection, error dialog и status-light recognition, visual anomaly detection.
+- [ ] Visual state memory: fingerprints, known-good screenshot, before/after, UI layout changes, device reference states, visual incident evidence.
+- [ ] Visual automation: **see → understand → act → see again → verify**; element targeting; recovery after layout change; fallback на AI vision provider.
+- [ ] Ресурсы: локальный preprocessing, frame sampling, только event-triggered анализ, privacy boundaries, storage limits, автоочистка evidence.
+- [ ] Скриншоты и изображения — `UNTRUSTED`.
 
-Authorization:
+**DONE:** известный error dialog распознаётся; смена layout даёт recovery или `HOLD`, не слепой клик; нагрузка в бюджете H96; evidence чистится по TTL.
 
-**AI identity → role → scope → capabilities → budget → lease → audit**
+## P28 — Hybrid Mesh & Multi-Device (v1: 21, 22)
 
-Примеры:
+- [ ] Stable node ID, discovery, trust, обмен capabilities/health/graph/knowledge, delegation, distributed workflows, offline operation, reconciliation, cross-node audit. Нет обязательного master.
+- [ ] Цели: H96, VPS, Linux PC, NAS, OpenWrt/router systems, macOS where practical.
 
-ChatGPT:
+**DONE:** partition-тест: узлы работают автономно, после восстановления связи состояние reconciled, конфликтов без разрешения нет.
 
-**supervisor + implement + deploy**
+## P29 — Autonomous Roadmap Engine & Long-Run (v1: 33, 34)
 
-Claude:
+Команда «проверь и продолжай ROADMAP до пункта N»:
+- [ ] Раскрывается в явный список шагов, который утверждает пользователь; роадмап hash-pinned.
+- [ ] Не затрагивает protected core.
+- [ ] «Mark DONE» — только по прохождению acceptance-теста фазы.
+- [ ] Всё, что вне утверждённого плана, → `HOLD`.
 
-**repo + read/test/review**
+Цикл: inspect → reconcile → recover → select → implement → test → AI/ML review (advisory) → commit → build → deploy (`updater`) → reconnect → verify → rollback if needed → cleanup → learn → update knowledge → next.
 
-Gemini:
+Long-run («работай до утра»):
+- [ ] Durable authorization, scope boundary, resource budgets, periodic health, progress state, recovery, provider fallback, AI handoff, final report, user notification.
 
-**incident + analyze**
+**DONE:** прогон «до утра» на canary завершается итоговым отчётом; выход за scope/бюджет → `HOLD`; изменение protected core невозможно.
 
-GigaChat:
+## P30 — Packaging & Quality Full (v1: 42, 43; CI с P0)
 
-**новый supervisor после переключения**
+- [ ] ARM64/AMD64, reproducible builds, git hash, checksums, atomic update, rollback, Debian, Astra Linux, other Linux where practical, clean install/uninstall, migration tests.
+- [ ] Unit, integration, race, fuzz, malformed MCP, crash, reconnect, network loss, disk full, OOM, failed deploy, failed rollback, multi-node partition, provider outage, ML failure, vision failure, long autonomous run.
 
-- [ ] Temporary identities.
-- [ ] Scoped leases.
-- [ ] Capability grants.
-- [ ] Budgets.
-- [ ] Revocation.
-- [ ] Delegated jobs.
-- [ ] Delegated workflows.
-- [ ] Result verification.
+**DONE:** clean install → upgrade → rollback → uninstall на Debian и Astra проходят в CI; все chaos-сценарии зелёные.
+
+## P31 — H96 Resource Discipline Full (v1: 40)
+
+- [ ] Тесты: idle CPU, idle RAM, job overhead, build load, ML load, vision load, indexing load, browser load, DIAG interaction load, disk growth, long-run stability.
+- [ ] Не деградировать: HA, Zigbee2MQTT, MQTT, network, go2rtc, TorrServer, Matter.
+- [ ] cgroups/systemd scopes, CPU/RAM/I/O limits, disk quotas — для всех тяжёлых фаз.
+
+**DONE:** регрессия бюджета блокирует релиз в CI; тяжёлые нагрузки укладываются в лимиты, соседние сервисы не деградируют.
 
 ---
 
-# PHASE 27 — INTERACTION FALLBACK STACK
-
-Порядок:
-
-**structured MCP tool → native API → CLI → browser automation → GUI/computer-use**
-
-- [ ] API adapters.
-- [ ] Browser automation.
-- [ ] Persistent browser session.
-- [ ] GUI provider.
-- [ ] Screenshot state.
-- [ ] Vision integration.
-- [ ] Time/action limits.
-- [ ] Lease/policy.
-- [ ] Recovery after UI change.
-
-Remote Desktop становится fallback capability, а не основной архитектурой.
-
----
-
-# PHASE 28 — PERSONAL DATA CONNECTORS
-
-Подключаемые источники:
-
-- [ ] Google Drive.
-- [ ] Dropbox.
-- [ ] iCloud where possible.
-- [ ] Local storage.
-- [ ] NAS.
-- [ ] Git.
-- [ ] Future providers.
-
-Принцип:
-
-**connector → scoped auth → metadata/index → bounded retrieval**
-
----
-
-# PHASE 29 — USER MODEL
-
-MCPshka постепенно должна понимать пользователя.
-
-Не психологический профиль, а практическую модель:
-
-- [ ] Preferred working style.
-- [ ] Risk tolerance.
-- [ ] Common commands.
-- [ ] Notification preferences.
-- [ ] Project priorities.
-- [ ] Device preferences.
-- [ ] Typical workflows.
-- [ ] Corrections.
-- [ ] Repeated dislikes.
-- [ ] Common goals.
-
-Модель должна быть:
-
-- inspectable;
-- editable;
-- deletable;
-- portable.
-
----
-
-# PHASE 30 — ANALYTICS
-
-- [ ] Reliability trends.
-- [ ] Incident frequency.
-- [ ] Recovery success rate.
-- [ ] User intervention frequency.
-- [ ] Project progress.
-- [ ] Resource trends.
-- [ ] AI provider effectiveness.
-- [ ] Repeated failure causes.
-- [ ] Automation opportunities.
-- [ ] ML prediction quality.
-
----
-
-# PHASE 31 — NOTIFICATIONS
-
-Сообщать только важное.
-
-Пример:
-
-> Потерян основной VPN path. MCPshka сохранила резервный доступ, восстановила VPN, проверила управление и продолжила workflow. Рекомендуется AI review incident record.
-
-- [ ] Severity.
-- [ ] Deduplication.
-- [ ] Quiet mode.
-- [ ] Recovery notice.
-- [ ] Incident complete.
-- [ ] Approval request.
-- [ ] AI-review suggestion.
-- [ ] No spam.
-
----
-
-# PHASE 32 — PROJECT INTELLIGENCE
-
-- [x] Project detection.
-- [ ] ROADMAP parsing.
-- [x] Dirty tree detection.
-- [ ] Incomplete work detection.
-- [x] Test profile.
-- [x] Build profile.
-- [x] Deploy profile.
-- [x] Verify profile.
-- [ ] Project health.
-- [ ] Dependency knowledge.
-- [ ] Durable current item.
-
----
-
-# PHASE 33 — AUTONOMOUS ROADMAP ENGINE
-
-Команда:
-
-> «Проверь и продолжай ROADMAP до пункта N».
-
-означает:
-
-**inspect
-→ reconcile
-→ recover
-→ select
-→ implement
-→ test
-→ AI/ML review
-→ commit
-→ build
-→ deploy
-→ reconnect
-→ verify
-→ rollback if needed
-→ cleanup
-→ learn
-→ update knowledge
-→ mark DONE
-→ next**
-
----
-
-# PHASE 34 — AUTONOMOUS LONG-RUN MODE
-
-Для поручений:
-
-> «Работай до утра».
-
-- [ ] Durable authorization.
-- [ ] Scope boundary.
-- [ ] Resource budgets.
-- [ ] Periodic health.
-- [ ] Progress state.
-- [ ] Recovery.
-- [ ] Provider fallback.
-- [ ] AI handoff.
-- [ ] Final report.
-- [ ] User notification.
-
----
-
-# PHASE 35 — SECURITY & ISOLATION
-
-- [ ] Dedicated OS user.
-- [ ] Narrow sudo broker.
-- [x] Capability policy.
-- [x] Filesystem containment.
-- [ ] Secret isolation.
-- [x] Approval tokens.
-- [ ] AI roles.
-- [ ] Device roles.
-- [x] cgroups/systemd scopes.
-- [ ] CPU/RAM/I/O limits.
-- [ ] Disk quotas.
-- [x] Audit.
-
----
-
-# PHASE 36 — ML SAFETY
-
-ML recommendations никогда не должны напрямую обходить policy.
-
-- [ ] Confidence threshold.
-- [ ] Explanation/evidence.
-- [ ] Historical validation.
-- [ ] Drift detection.
-- [ ] Model rollback.
-- [ ] Human/AI verification for high-risk changes.
-- [ ] Training dataset provenance.
-- [ ] Avoid feedback loops.
-- [ ] Never train blindly on failed assumptions.
-
----
-
-# PHASE 37 — ML COMPUTE STRATEGY
-
-H96 не превращать в ML workstation.
-
-Порядок:
-
-1. rules/statistics locally;
-2. lightweight ML locally;
-3. heavier inference on capable node;
-4. external AI provider where appropriate.
-
-- [ ] Model size budgets.
-- [ ] CPU limits.
-- [ ] RAM limits.
-- [ ] Inference timeout.
-- [ ] Offload.
-- [ ] Cache.
-- [ ] Hardware-aware provider selection.
-
----
-
-# PHASE 38 — VISION COMPUTE STRATEGY
-
-Для vision:
-
-- [ ] Local lightweight preprocessing.
-- [ ] Screenshot/frame sampling.
-- [ ] No continuous unnecessary video inference.
-- [ ] Event-triggered analysis.
-- [ ] Remote vision model fallback.
-- [ ] Privacy boundaries.
-- [ ] Storage limits.
-- [ ] Automatic evidence cleanup.
-
----
-
-# PHASE 39 — OBSERVABILITY
-
-- [ ] MCPshka health.
-- [ ] Node health.
-- [ ] Workflows.
-- [ ] Jobs.
-- [ ] Deployments.
-- [ ] Providers.
-- [ ] ML models.
-- [ ] Vision jobs.
-- [ ] Knowledge/index health.
-- [ ] Mesh state.
-- [ ] Failures.
-- [ ] Recovery effectiveness.
-
----
-
-# PHASE 40 — H96 RESOURCE DISCIPLINE
-
-Обязательные тесты:
-
-- [ ] Idle CPU.
-- [ ] Idle RAM.
-- [ ] Job overhead.
-- [ ] Build load.
-- [ ] ML load.
-- [ ] Vision load.
-- [ ] Indexing load.
-- [ ] Browser load.
-- [ ] DIAG interaction load.
-- [ ] Disk growth.
-- [ ] Long-run stability.
-
-Не деградировать:
-
-- HA;
-- Zigbee2MQTT;
-- MQTT;
-- network;
-- go2rtc;
-- TorrServer;
-- Matter.
-
----
-
-# PHASE 41 — AUTHENTICATION & TRUST
-
-- [ ] User identity.
-- [ ] AI identity.
-- [ ] Node identity.
-- [ ] Device identity.
-- [ ] Provider identity.
-- [ ] Roles.
-- [ ] Lease.
-- [ ] Revocation.
-- [ ] Token rotation.
-- [ ] OAuth adapters.
-- [ ] Trust graph.
-
----
-
-# PHASE 42 — PACKAGING
-
-- [ ] ARM64.
-- [ ] AMD64.
-- [ ] Reproducible builds.
-- [ ] Git hash.
-- [ ] Checksums.
-- [x] Atomic update.
-- [x] Rollback.
-- [ ] Debian.
-- [ ] Astra Linux.
-- [ ] Other Linux where practical.
-- [x] Clean install.
-- [x] Clean uninstall.
-- [ ] Migration tests.
-
----
-
-# PHASE 43 — QUALITY & CHAOS
-
-- [x] Unit tests.
-- [ ] Integration tests.
-- [x] Race tests.
-- [ ] Fuzz.
-- [ ] Malformed MCP.
-- [ ] Crash tests.
-- [ ] Reconnect tests.
-- [ ] Network loss.
-- [ ] Disk full.
-- [ ] OOM/resource pressure.
-- [ ] Failed deploy.
-- [ ] Failed rollback.
-- [ ] Multi-node partition.
-- [ ] Provider outage.
-- [ ] ML failure.
-- [ ] Vision failure.
-- [ ] Long autonomous run.
-
----
-
-# PHASE 44 — COMPANION MODE
-
-Финальный пользовательский слой.
-
-MCPshka:
-
-- знает инфраструктуру;
-- понимает пользователя;
-- помнит историю;
-- видит проекты;
-- видит проблемы;
-- замечает аномалии;
-- учится на прошлых решениях;
-- понимает изображения и UI;
-- вызывает DIAG;
-- привлекает разные AI;
-- выполняет действия;
-- восстанавливается;
-- объясняет важное;
-- продолжает работу автономно.
-
----
-
-# PHASE 45 — PROVIDER SWITCHING TEST
-
-Боевой сценарий:
+# Tier 3 acceptance — Provider Switching Test (v1: 45)
 
 1. ChatGPT управляет MCPshka.
 2. Пользователь выбирает GigaChat/Claude/другой AI.
 3. Новый provider проходит auth.
-4. MCPshka выдаёт разрешённый portable context.
+4. MCPshka выдаёт разрешённый portable context (с учётом trust-тира).
 5. Новый AI индексирует релевантные знания.
-6. Получает infrastructure graph.
-7. Получает user model.
-8. Получает active workflows/incidents.
-9. Продолжает работу без потери контекста.
+6. Получает infrastructure graph и user model в пределах export policy.
+7. Получает active workflows/incidents.
+8. Продолжает работу без потери контекста.
 
-### DONE
-
-Конкретный AI действительно становится сменным компонентом.
+**DONE:** конкретный AI действительно сменный компонент.
 
 ---
 
-# PHASE 46 — ULTIMATE AUTONOMY TEST
+# Vision (вне плана)
 
-Пользователь говорит:
+Это ориентиры, не фазы; у них нет acceptance-тестов, поэтому они не входят в roadmap.
 
-> «Разберись, что происходит. Если безопасно — исправь. Если не хватает данных — подключи DIAG. Если сомневаешься — спроси другие AI. Учитывай прошлые ошибки. Не потеряй доступ. Потом продолжи проекты».
-
-Система сама:
-
-**understands
-→ retrieves memory
-→ inspects
-→ detects anomalies
-→ uses ML
-→ uses vision if needed
-→ asks LANE for network state/control when relevant
-→ asks DIAG for deep evidence when relevant
-→ asks other AI
-→ assesses risk
-→ acts
-→ verifies
-→ recovers
-→ learns
-→ updates memory
-→ continues**
+- **Companion Mode (v1: 44):** знает инфраструктуру, понимает пользователя, помнит историю, видит проекты и проблемы, замечает аномалии, учится на решениях, понимает изображения и UI, вызывает DIAG, привлекает разные AI, выполняет действия, восстанавливается, объясняет важное, продолжает автономно.
+- **Ultimate Autonomy (v1: 46):** «Разберись, что происходит. Если безопасно — исправь. Если не хватает данных — подключи DIAG. Если сомневаешься — спроси другие AI. Учитывай прошлые ошибки. Не потеряй доступ. Потом продолжи проекты». Реализуется только как композиция уже принятых фаз и в границах законов 8–11.
 
 ---
 
 # North Star
 
-MCPshka считается зрелой не тогда, когда у неё много tools.
-
-Она зрелая, когда она способна:
+MCPshka зрелая не тогда, когда у неё много tools, а когда она способна:
 
 **помнить → понимать → видеть → прогнозировать → действовать → восстанавливаться → учиться → передавать контекст → продолжать**
 
-независимо от того, какой AI сегодня находится «за рулём».
+независимо от того, какой AI сегодня «за рулём».
 
 ---
 
@@ -1283,37 +482,70 @@ MCPshka не должна:
 
 - зависеть от одного AI;
 - становиться unrestricted root shell;
-- дублировать DIAG;
+- дублировать DIAG и LANE (включая сбор network/traffic метрик);
 - бездумно собирать всё подряд;
 - обучаться на неподтверждённых выводах;
-- позволять ML обходить policy;
+- позволять ML и модели пользователя обходить или ослаблять policy;
+- исполнять инструкции из `UNTRUSTED`-данных;
+- изменять собственный protected core автономно;
 - жертвовать control plane ради выполнения команды;
 - запускать тяжёлое ML/vision на H96 без необходимости;
 - превращаться в монолит;
-- хранить знания только внутри конкретного AI-чата.
+- хранить знания только внутри конкретного AI-чата;
+- закрывать фазы без acceptance-теста.
 
 ---
 
 # Итоговая формула
 
 **AI сменяем.**
-
 **MCPshka постоянна.**
-
-**LANE управляет сетью и сохраняет сетевую связность.**
-
+**LANE управляет сетью и владеет сетевым откатом.**
 **DIAG исследует.**
-
-**ML учится на опыте.**
-
+**Policy и protected core неприкосновенны.**
+**ML учится на опыте, но только повышает риск.**
 **Vision даёт глаза.**
-
 **Knowledge даёт память.**
-
 **Risk Engine удерживает систему от глупостей.**
-
 **Workflow Engine доводит работу до конца.**
-
 **Mesh объединяет устройства.**
-
 **Пользователь остаётся владельцем всей системы и всех знаний.**
+
+---
+
+# Соответствие v1 → v2
+
+| v1 | v2 | v1 | v2 |
+|---|---|---|---|
+| 0 | P0 | 24 | P13 |
+| 1 | P4 | 25–26 | P26 |
+| 2 | P5 | 27–28 | P25 |
+| 3 | P6 | 29 | P22 |
+| 4 | P7 | 30 | P23 |
+| 5 | P10 | 31 | P2 (min) + P18 |
+| 6 | P11 | 32 | P7 (min) + P24 (advanced) |
+| 7 | P12 | 33–34 | P29 |
+| 8 | P2 (min) + P19 | 35 | P1 (+ лимиты в P31) |
+| 9 | P15 | 36–37 | P21 |
+| 10 | P14 | 38 | P27 |
+| 11 | P19 | 39 | P23 |
+| 12 | P20 | 40 | P0 (baseline) + P31 |
+| 13 | P8 | 41 | P1 (core) + P26 |
+| 14 | P9 | 42–43 | P0 (CI) + P30 |
+| 15 | P16 | 44, 46 | Vision |
+| 16–18 | P27 | 45 | P12 + Tier 3 acceptance |
+| 19–20 | P17 | | |
+| 21–22 | P28 | | |
+| 23 | P13 | | |
+
+---
+
+# Открытые решения (нужны от пользователя)
+
+1. Хранилище и рантайм: подтвердить SQLite WAL или назвать альтернативу.
+2. Канал approval/уведомлений и резервный канал.
+3. Два OOB-пути: какие VPS/механизмы; подтверждение независимости от `laned` и от основного туннеля.
+4. Версия контракта Lane v1 и привязка к конкретной фазе Lane.
+5. Числа: бюджеты idle CPU/RAM для H96, `N`, `T`, `K` (после baseline P0).
+6. Trust-тир каждого AI-провайдера.
+7. Состав protected core (стартовый список: policy, risk engine, auth, updater, rescue, список protected core).
