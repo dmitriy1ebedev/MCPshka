@@ -55,6 +55,22 @@ type BrokerInstallResult struct {
 	Binary      string `json:"binary"`
 }
 
+type ServiceUserMigrationResult struct {
+	OperationID string `json:"operation_id"`
+	State       string `json:"state"`
+	Unit        string `json:"unit"`
+	Root        string `json:"root"`
+	Helper      string `json:"helper"`
+	StatusPath  string `json:"status_path"`
+}
+
+type ServiceUserMigrationStatus struct {
+	MigrationID string `json:"migration_id"`
+	State       string `json:"state"`
+	Detail      string `json:"detail,omitempty"`
+	UpdatedAt   string `json:"updated_at,omitempty"`
+}
+
 type CandidateCleanup struct {
 	Root            string   `json:"root"`
 	CurrentVersion  string   `json:"current_version"`
@@ -313,6 +329,142 @@ func (s *Service) InstallBroker(ctx context.Context, path string) (BrokerInstall
 		Root:        root,
 		Helper:      helperReal,
 		Binary:      binaryReal,
+	}, nil
+}
+
+func (s *Service) MigrateServiceUser(ctx context.Context, path string) (ServiceUserMigrationResult, error) {
+	root, err := s.policy.ResolveExisting(path)
+	if err != nil {
+		return ServiceUserMigrationResult{}, err
+	}
+	if filepath.Clean(root) != s.repoRoot {
+		return ServiceUserMigrationResult{}, fmt.Errorf("service-user migration currently supports only %s", s.repoRoot)
+	}
+	helper := filepath.Join(s.repoRoot, "packaging", "native", "migrate-service-user.sh")
+	helperReal, err := s.policy.ResolveExisting(helper)
+	if err != nil {
+		return ServiceUserMigrationResult{}, err
+	}
+	if helperReal != helper {
+		return ServiceUserMigrationResult{}, fmt.Errorf("service-user migration helper must not be redirected")
+	}
+	info, err := os.Stat(helperReal)
+	if err != nil {
+		return ServiceUserMigrationResult{}, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return ServiceUserMigrationResult{}, fmt.Errorf("service-user migration helper is not executable")
+	}
+	id, err := deploymentID()
+	if err != nil {
+		return ServiceUserMigrationResult{}, err
+	}
+	unit := "mcpshka-user-migrate-" + id
+	statusPath := filepath.Join("/var/lib/mcpshka/migrations", id, "status.json")
+	args := []string{
+		"--unit=" + unit,
+		"--collect",
+		"--no-block",
+		"--property=Type=oneshot",
+		"--property=TimeoutStartSec=120s",
+		"--property=UMask=0077",
+		helperReal,
+		"apply",
+		id,
+	}
+	output, err := s.run(ctx, s.systemdRun, args...)
+	if err != nil {
+		return ServiceUserMigrationResult{}, fmt.Errorf("start service-user migration: %w: %s", err, boundedText(output, 2048))
+	}
+	return ServiceUserMigrationResult{
+		OperationID: id,
+		State:       "accepted",
+		Unit:        unit,
+		Root:        root,
+		Helper:      helperReal,
+		StatusPath:  statusPath,
+	}, nil
+}
+
+func (s *Service) ServiceUserMigrationStatus(id string) (ServiceUserMigrationStatus, error) {
+	if !validID(id) {
+		return ServiceUserMigrationStatus{}, fmt.Errorf("invalid migration_id")
+	}
+	path := filepath.Join("/var/lib/mcpshka/migrations", id, "status.json")
+	info, err := os.Lstat(path)
+	if err != nil {
+		return ServiceUserMigrationStatus{}, err
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > 64*1024 {
+		return ServiceUserMigrationStatus{}, fmt.Errorf("invalid migration status file")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ServiceUserMigrationStatus{}, err
+	}
+	var status ServiceUserMigrationStatus
+	if err := json.Unmarshal(data, &status); err != nil {
+		return ServiceUserMigrationStatus{}, err
+	}
+	if status.MigrationID != id || strings.TrimSpace(status.State) == "" {
+		return ServiceUserMigrationStatus{}, fmt.Errorf("migration status mismatch")
+	}
+	return status, nil
+}
+
+func (s *Service) RollbackServiceUser(ctx context.Context, path, id string) (ServiceUserMigrationResult, error) {
+	root, err := s.policy.ResolveExisting(path)
+	if err != nil {
+		return ServiceUserMigrationResult{}, err
+	}
+	if filepath.Clean(root) != s.repoRoot {
+		return ServiceUserMigrationResult{}, fmt.Errorf("service-user rollback currently supports only %s", s.repoRoot)
+	}
+	status, err := s.ServiceUserMigrationStatus(id)
+	if err != nil {
+		return ServiceUserMigrationResult{}, err
+	}
+	if status.State != "succeeded" {
+		return ServiceUserMigrationResult{}, fmt.Errorf("migration %s is not rollback-ready: state=%s", id, status.State)
+	}
+	helper := filepath.Join(s.repoRoot, "packaging", "native", "migrate-service-user.sh")
+	helperReal, err := s.policy.ResolveExisting(helper)
+	if err != nil {
+		return ServiceUserMigrationResult{}, err
+	}
+	if helperReal != helper {
+		return ServiceUserMigrationResult{}, fmt.Errorf("service-user migration helper must not be redirected")
+	}
+	info, err := os.Stat(helperReal)
+	if err != nil {
+		return ServiceUserMigrationResult{}, err
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		return ServiceUserMigrationResult{}, fmt.Errorf("service-user migration helper is not executable")
+	}
+	unit := "mcpshka-user-rollback-" + id
+	args := []string{
+		"--unit=" + unit,
+		"--collect",
+		"--no-block",
+		"--property=Type=oneshot",
+		"--property=TimeoutStartSec=120s",
+		"--property=UMask=0077",
+		helperReal,
+		"rollback",
+		id,
+	}
+	output, err := s.run(ctx, s.systemdRun, args...)
+	if err != nil {
+		return ServiceUserMigrationResult{}, fmt.Errorf("start service-user rollback: %w: %s", err, boundedText(output, 2048))
+	}
+	return ServiceUserMigrationResult{
+		OperationID: id,
+		State:       "accepted",
+		Unit:        unit,
+		Root:        root,
+		Helper:      helperReal,
+		StatusPath:  filepath.Join("/var/lib/mcpshka/migrations", id, "status.json"),
 	}, nil
 }
 

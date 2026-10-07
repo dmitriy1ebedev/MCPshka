@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -132,8 +133,15 @@ func loadRegistry(path string) (Registry, error) {
 	if !info.Mode().IsRegular() {
 		return Registry{}, errors.New("auth registry must be a regular non-symlink file")
 	}
-	if info.Mode().Perm()&0077 != 0 {
-		return Registry{}, fmt.Errorf("auth registry permissions must not grant group/world access: %o", info.Mode().Perm())
+	perm := info.Mode().Perm()
+	if perm&0007 != 0 || perm&0030 != 0 {
+		return Registry{}, fmt.Errorf("auth registry permissions too broad: %o", perm)
+	}
+	if perm&0040 != 0 {
+		stat, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || int(stat.Gid) != os.Getegid() {
+			return Registry{}, fmt.Errorf("auth registry group-read requires daemon effective group: %o", perm)
+		}
 	}
 	if info.Size() > maxRegistryBytes {
 		return Registry{}, fmt.Errorf("auth registry exceeds %d bytes", maxRegistryBytes)

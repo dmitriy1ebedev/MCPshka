@@ -297,6 +297,27 @@ func validateSystemdRun(args []string) error {
 			return errors.New("invalid self-deploy status path")
 		}
 		return nil
+	case "/root/repos/mcpshka/packaging/native/migrate-service-user.sh":
+		if len(args) != 9 || args[4] != "--property=TimeoutStartSec=120s" {
+			return errors.New("unsupported service-user migration transient")
+		}
+		id := args[8]
+		if !validTransientID(id) {
+			return errors.New("invalid service-user migration identity")
+		}
+		switch args[7] {
+		case "apply":
+			if unit != "mcpshka-user-migrate-"+id {
+				return errors.New("invalid service-user migration identity")
+			}
+		case "rollback":
+			if unit != "mcpshka-user-rollback-"+id {
+				return errors.New("invalid service-user rollback identity")
+			}
+		default:
+			return errors.New("unsupported service-user migration mode")
+		}
+		return nil
 	default:
 		return errors.New("unsupported systemd-run helper")
 	}

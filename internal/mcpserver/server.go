@@ -38,7 +38,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.48"
+const Version = "0.1.a.49"
 
 type EmptyInput struct{}
 
@@ -312,6 +312,11 @@ type ProjectDeployInput struct {
 type BrokerInstallInput struct {
 	Path           string `json:"path" jsonschema:"MCPshka repository path; broker install is pinned to the canonical repository."`
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key so reconnects cannot schedule duplicate broker installs."`
+}
+
+type ServiceUserMigrateInput struct {
+	Path           string `json:"path" jsonschema:"MCPshka repository path; service-user migration is pinned to the canonical repository."`
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key so reconnects cannot schedule duplicate service-user migrations."`
 }
 
 type ProjectDeployStatusInput struct {
@@ -1244,6 +1249,33 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 			_ = logger.Log(audit.Event{
 				Type: "broker_install", Workdir: in.Path, Result: result,
 				Details: map[string]any{"operation_id": out.OperationID, "unit": out.Unit},
+			})
+		}
+		return nil, out, err
+	})
+
+	addTool(s, &mcp.Tool{
+		Name:        "service_user_migrate",
+		Description: "Schedule the pinned MCPshka root-to-service-user migration through a detached guarded transient unit. The helper verifies broker/auth/control-path prerequisites and rolls the service unit back on failed health verification. idempotency_key is required.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ServiceUserMigrateInput) (*mcp.CallToolResult, deploy.ServiceUserMigrationResult, error) {
+		if strings.TrimSpace(in.IdempotencyKey) == "" {
+			return nil, deploy.ServiceUserMigrationResult{}, errors.New("idempotency_key is required for service_user_migrate")
+		}
+		payload := struct {
+			Path string
+		}{Path: in.Path}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "service_user_migrate", payload, func() (deploy.ServiceUserMigrationResult, error) {
+			return deploys.MigrateServiceUser(ctx, in.Path)
+		})
+		if logger := manager.AuditLogger(); logger != nil {
+			result := "accepted"
+			if err != nil {
+				result = err.Error()
+			}
+			_ = logger.Log(audit.Event{
+				Type: "service_user_migrate", Workdir: in.Path, Result: result,
+				Details: map[string]any{"operation_id": out.OperationID, "unit": out.Unit, "status_path": out.StatusPath},
 			})
 		}
 		return nil, out, err

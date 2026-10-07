@@ -96,6 +96,12 @@ func TestRegistryExpiryPermissionsAndContext(t *testing.T) {
 		t.Fatalf("identity context=%+v ok=%v", got, ok)
 	}
 
+	if err := os.Chmod(path, 0640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(path, ""); err != nil {
+		t.Fatalf("group-readable registry for daemon group rejected: %v", err)
+	}
 	if err := os.Chmod(path, 0644); err != nil {
 		t.Fatal(err)
 	}

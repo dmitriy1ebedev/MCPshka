@@ -40,6 +40,9 @@ write_status() {
   printf '{"deployment_id":"%s","state":"%s","target_version":"%s","current_version":"%s","installed_version":"%s","rollback_version":"%s","started_at":"%s","finished_at":"%s"}\n' \
     "$ID" "$state" "$EXPECTED_NEW" "$EXPECTED_OLD" "$installed" "$rollback" "$STARTED_AT" "$finished" >"$tmp"
   chmod 600 "$tmp"
+  if id -u mcpshka >/dev/null 2>&1; then
+    chown mcpshka:mcpshka "$tmp"
+  fi
   mv -f "$tmp" "$STATUS"
 }
 
