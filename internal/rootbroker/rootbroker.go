@@ -22,7 +22,9 @@ const (
 
 type Config struct {
 	SystemdStatus   []string `json:"systemd_status"`
+	SystemdRestart  []string `json:"systemd_restart"`
 	SystemdMutation []string `json:"systemd_mutation"`
+	DockerRestart   []string `json:"docker_restart"`
 	DockerMutation  []string `json:"docker_mutation"`
 }
 
@@ -48,12 +50,14 @@ func LoadConfig(path string) (Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return Config{}, err
 	}
-	for _, name := range append(append([]string{}, cfg.SystemdStatus...), cfg.SystemdMutation...) {
+	systemdNames := append(append(append([]string{}, cfg.SystemdStatus...), cfg.SystemdRestart...), cfg.SystemdMutation...)
+	for _, name := range systemdNames {
 		if !validUnit(name) {
 			return Config{}, fmt.Errorf("invalid systemd unit %q", name)
 		}
 	}
-	for _, name := range cfg.DockerMutation {
+	dockerNames := append(append([]string{}, cfg.DockerRestart...), cfg.DockerMutation...)
+	for _, name := range dockerNames {
 		if !validContainer(name) {
 			return Config{}, fmt.Errorf("invalid docker container %q", name)
 		}
@@ -109,7 +113,11 @@ func validateSystemctl(cfg Config, args []string) error {
 	}
 	switch args[0] {
 	case "start", "stop", "restart":
-		if len(args) != 2 || !validUnit(args[1]) || !contains(cfg.SystemdMutation, args[1]) {
+		if len(args) != 2 || !validUnit(args[1]) {
+			return errors.New("systemd mutation not allowlisted")
+		}
+		allowed := contains(cfg.SystemdMutation, args[1]) || (args[0] == "restart" && contains(cfg.SystemdRestart, args[1]))
+		if !allowed {
 			return errors.New("systemd mutation not allowlisted")
 		}
 		if args[1] == "mcpshka.service" {
@@ -229,9 +237,11 @@ func validateDocker(cfg Config, args []string) error {
 			return nil
 		}
 	case "stop", "restart":
-		if len(args) == 4 && args[1] == "--time" && args[2] == "10" &&
-			validContainer(args[3]) && contains(cfg.DockerMutation, args[3]) {
-			return nil
+		if len(args) == 4 && args[1] == "--time" && args[2] == "10" && validContainer(args[3]) {
+			allowed := contains(cfg.DockerMutation, args[3]) || (args[0] == "restart" && contains(cfg.DockerRestart, args[3]))
+			if allowed {
+				return nil
+			}
 		}
 	}
 	return fmt.Errorf("unsupported docker arguments: %q", args)

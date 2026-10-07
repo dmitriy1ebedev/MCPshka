@@ -8,8 +8,10 @@ import (
 
 func testConfig() Config {
 	return Config{
-		SystemdStatus:   []string{"mcpshka.service", "ssh.service"},
+		SystemdStatus:   []string{"mcpshka.service", "ssh.service", "cron.service"},
+		SystemdRestart:  []string{"cron.service"},
 		SystemdMutation: []string{"ssh.service"},
+		DockerRestart:   []string{"mosquitto"},
 		DockerMutation:  []string{"homeassistant"},
 	}
 }
@@ -20,6 +22,7 @@ func TestSystemctlValidation(t *testing.T) {
 		{"show", "--no-pager", "--property=Id,ActiveState,SubState", "mcpshka.service"},
 		{"is-active", "mcpshka.service"},
 		{"restart", "ssh.service"},
+		{"restart", "cron.service"},
 	}
 	for _, args := range ok {
 		if err := validateSystemctl(cfg, args); err != nil {
@@ -31,6 +34,7 @@ func TestSystemctlValidation(t *testing.T) {
 		{"show-environment"},
 		{"restart", "mcpshka.service"},
 		{"restart", "unlisted.service"},
+		{"stop", "cron.service"},
 		{"cat", "/etc/mcpshka/auth.json"},
 	}
 	for _, args := range bad {
@@ -68,6 +72,7 @@ func TestDockerValidation(t *testing.T) {
 		{"logs", "--since", "60s", "--tail", "10", "homeassistant"},
 		{"start", "homeassistant"},
 		{"restart", "--time", "10", "homeassistant"},
+		{"restart", "--time", "10", "mosquitto"},
 	}
 	for _, args := range ok {
 		if err := validateDocker(cfg, args); err != nil {
@@ -78,6 +83,7 @@ func TestDockerValidation(t *testing.T) {
 		{"run", "--privileged", "alpine"},
 		{"exec", "homeassistant", "sh"},
 		{"start", "mosquitto"},
+		{"stop", "--time", "10", "mosquitto"},
 		{"inspect", "--format", "{{json .Config.Env}}", "homeassistant"},
 		{"restart", "--time", "0", "homeassistant"},
 	}
