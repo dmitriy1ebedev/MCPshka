@@ -32,14 +32,19 @@ import (
 	"mcpshka/internal/project"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectprofile"
+	"mcpshka/internal/protectedcore"
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/systeminfo"
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.46"
+const Version = "0.1.a.47"
 
 type EmptyInput struct{}
+
+type ProtectedCoreResult struct {
+	Components []protectedcore.Component `json:"components"`
+}
 
 type MutationPreflightInput struct {
 	Kind            string   "json:\"kind\" jsonschema:\"Mutation kind: self_deploy, agent_restart, tunnel_restart, network, vpn, dns, routes, firewall, or recovery.\""
@@ -385,6 +390,14 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	closed := false
 	destructive := true
 	nonDestructive := false
+
+	addTool(s, &mcp.Tool{
+		Name:        "protected_core_list",
+		Description: "Return the machine-readable protected-core manifest: auth, policy, approvals, updater, rescue and the manifest itself. Listing does not activate or mutate protected core.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in EmptyInput) (*mcp.CallToolResult, ProtectedCoreResult, error) {
+		return nil, ProtectedCoreResult{Components: protectedcore.Components()}, nil
+	})
 
 	addTool(s, &mcp.Tool{
 		Name:        "device_status",

@@ -180,7 +180,7 @@ def main():
     listed = client.tools()["result"]["tools"]
     names = {tool["name"] for tool in listed}
     required = {
-        "device_status", "exec_start", "job_status", "job_output", "job_cancel",
+        "protected_core_list", "device_status", "exec_start", "job_status", "job_output", "job_cancel",
         "fs_read", "fs_patch", "artifact_get", "project_detect", "project_test",
         "project_build", "project_lease_acquire", "project_lease_status",
         "project_lease_release", "idempotency_status", "git_status",
@@ -194,6 +194,13 @@ def main():
     if status.get("hostname") == "":
         raise AssertionError("device_status missing hostname")
     pass_line("device-status", status.get("hostname", "?"))
+
+    core = client.call("protected_core_list", {})
+    core_names = {item.get("name") for item in core.get("components", [])}
+    required_core = {"auth", "policy", "approval", "updater", "rescue", "protected-core-manifest"}
+    if not required_core.issubset(core_names):
+        raise AssertionError("protected core manifest incomplete: %r" % sorted(core_names))
+    pass_line("protected-core", "%d components" % len(core_names))
 
     idem_key = "battle-%d-%d" % (os.getpid(), int(time.time()))
     idem_args = {
