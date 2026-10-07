@@ -224,7 +224,7 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 							item.TailscaleIPs = append(item.TailscaleIPs, rawIP)
 						}
 					}
-					if item.HostName == "" && item.DNSName == "" && len(item.TailscaleIPs) == 0 {
+					if item.DNSName == "" && item.OS == "" {
 						continue
 					}
 					out.TailscalePeers = append(out.TailscalePeers, item)
