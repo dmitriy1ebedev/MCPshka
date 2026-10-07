@@ -117,7 +117,8 @@ Tier 3 можно разрабатывать после T2 Engineering Gate, н�
 - [x] Локальный изолированный fault-harness: drop тестового transport, kill тестового `mcpshka`, реальный `ENOSPC`; production health до/после сохраняется.
 - [ ] Стенд: netns/VM + canary-узел (VPS) для destructive/remote fault-injection.
 - [x] Локальный bounded cross-build harness: Linux ARM64/AMD64, ELF-architecture verify, временные артефакты автоматически очищаются.
-- [ ] Внешний CI запускает ARM64/AMD64 build-matrix.
+- [x] GitVerse CI workflow подготовлен: `go test ./...` + отдельные Linux ARM64/AMD64 build jobs через локально проверенный harness.
+- [ ] Внешний GitVerse CI реально запущен и ARM64/AMD64 build-matrix зелёный.
 
 ### Migration baseline — 2026-10-07
 
