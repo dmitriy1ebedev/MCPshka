@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"mcpshka/internal/deploy"
 	"mcpshka/internal/mcpserver"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/systeminfo"
@@ -58,10 +59,26 @@ func main() {
 		if !result.OK {
 			os.Exit(1)
 		}
+	case "deploy-self":
+		if len(os.Args) != 4 {
+			fmt.Fprintln(os.Stderr, "usage: mcpshka deploy-self <candidate_path> <expected_version>")
+			os.Exit(2)
+		}
+		result, err := deploy.New(policy.Default(), "/var/lib/mcpshka/deploys").Start(
+			ctx, "/root/repos/mcpshka", os.Args[2], os.Args[3],
+		)
+		if err != nil {
+			log.Fatal(err)
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(result); err != nil {
+			log.Fatal(err)
+		}
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|verify-production|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|verify-production|deploy-self|version]\n")
 		os.Exit(2)
 	}
 }

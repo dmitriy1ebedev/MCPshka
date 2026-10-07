@@ -94,6 +94,7 @@ MCPshka is deployed on the H96 Max X3 and validated end to end from ChatGPT thro
     mcpshka version
     mcpshka status
     mcpshka verify-production
+    mcpshka deploy-self <candidate_path> <expected_version>
     mcpshka mcp-stdio
     MCPSHKA_TOKEN=... mcpshka mcp-http
 
