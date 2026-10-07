@@ -133,7 +133,7 @@ MCPshka объединяет специализированные проекты
 
 - repo/worktree: `/root/repos/mcpshka`, branch `main`, один worktree, clean;
 - reality baseline проверен через implementation HEAD `5252314`;
-- production: `0.1.a.39`; rollback: `0.1.a.38`;
+- production: `0.1.a.40`; rollback: `0.1.a.39`;
 - MCPshka service и outbound tunnel проверены production verify;
 - legacy `remoutka` repo/state/config/binary paths не обнаружены;
 - finished jobs находятся внутри действующего TTL/reaper окна;
