@@ -28,11 +28,12 @@ import (
 	"mcpshka/internal/project"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectprofile"
+	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/systeminfo"
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.31"
+const Version = "0.1.a.32"
 
 type EmptyInput struct{}
 
@@ -51,6 +52,15 @@ type ApprovalRequestInput struct {
 
 type ApprovalStatusInput struct {
 	ApprovalID string "json:\"approval_id\" jsonschema:\"Approval request identifier.\""
+}
+
+type ServiceStatusInput struct {
+	Service string "json:\"service\" jsonschema:\"Allowlisted systemd .service unit name.\""
+}
+
+type ServiceRestartInput struct {
+	Service        string "json:\"service\" jsonschema:\"Restart-allowlisted systemd .service unit name.\""
+	IdempotencyKey string "json:\"idempotency_key\" jsonschema:\"Required retry key so reconnects cannot restart a service twice.\""
 }
 
 type ExecStartInput struct {
@@ -218,6 +228,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	verifier := verify.New(manager.Policy())
 	leases := projectlease.New(filepath.Join(filepath.Dir(manager.StateDir()), "leases"), manager.Policy())
 	idempotencyStore := idempotency.New(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"))
+	systemdServices := systemdsvc.NewFromEnvironment()
 	approvalStore := manager.ApprovalStore()
 	if approvalStore == nil {
 		approvalStore = approval.New(filepath.Join(filepath.Dir(manager.StateDir()), "approvals"))
@@ -296,6 +307,32 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ApprovalStatusInput) (*mcp.CallToolResult, approval.Request, error) {
 		out, err := approvalStore.Status(in.ApprovalID)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "service_status",
+		Description: "Return bounded structured state for an allowlisted systemd service. Status is read directly with fixed systemctl properties.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ServiceStatusInput) (*mcp.CallToolResult, systemdsvc.Status, error) {
+		out, err := systemdServices.Status(ctx, in.Service)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "service_restart",
+		Description: "Restart one explicitly restart-allowlisted systemd service and return its bounded status. MCPshka self-restart remains reserved for guarded self-deploy.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ServiceRestartInput) (*mcp.CallToolResult, systemdsvc.Status, error) {
+		if strings.TrimSpace(in.IdempotencyKey) == "" {
+			return nil, systemdsvc.Status{}, errors.New("idempotency_key is required for service_restart")
+		}
+		payload := struct {
+			Service string
+		}{Service: in.Service}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "service_restart", payload, func() (systemdsvc.Status, error) {
+			return systemdServices.Restart(ctx, in.Service)
+		})
 		return nil, out, err
 	})
 

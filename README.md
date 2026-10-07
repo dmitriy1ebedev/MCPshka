@@ -21,7 +21,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.31
+## Current alpha: 0.1.a.32
 
 Implemented:
 
@@ -92,6 +92,9 @@ Implemented:
 - artifact_get short-lived tickets for large files without placing bytes in model context
 - authenticated streaming artifact downloads with HTTP Range and stale-file rejection
 - native status and version CLI commands
+- service_status returns fixed bounded systemd properties only for allowlisted .service units
+- service_restart requires a separate restart allowlist plus idempotency; mcpshka.service self-restart remains reserved for guarded self-deploy
+- systemd allowlists are extended with MCPSHKA_SYSTEMD_SERVICES and MCPSHKA_SYSTEMD_RESTART_SERVICES
 - hardened systemd service packaging with atomic install, uninstall and rollback
 - production systemd deployment on the H96 Max X3
 - pinned official OpenAI tunnel-client packaging for ARM64/AMD64 with SHA-256 verification
@@ -157,6 +160,7 @@ Profile commands are direct executable+argv definitions, not shell strings. They
     internal/projectprofile reusable validated project workflow profiles
     internal/projectlease atomic single-writer project/worktree leases
     internal/policy       execution/workdir and filesystem path policy
+    internal/systemdsvc    allowlisted bounded systemd status/restart operations
     internal/systeminfo   compact host snapshot
     internal/verify       bounded post-deploy production verification
     internal/mcpserver    MCP adapter

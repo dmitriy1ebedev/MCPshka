@@ -73,7 +73,7 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 ## System integrations
 
 - [ ] Docker status/logs/restart with bounded output.
-- [ ] systemd service status/restart.
+- [x] systemd service status/restart.
 - [ ] network snapshot: links, routes, DNS, sockets.
 - [ ] journal reader with cursor/time/line limits.
 - [ ] DIAG integration as an external diagnostic provider, not embedded logic.
