@@ -45,7 +45,7 @@ func TestToolSurfaceIncludesBoundedProjectTools(t *testing.T) {
 	for _, name := range []string{
 		"device_status", "exec_classify", "exec_start", "idempotency_status", "job_status", "job_output", "job_cancel",
 		"fs_list", "fs_read", "fs_find", "fs_patch",
-		"git_status", "git_diff", "project_detect", "project_test", "project_build", "project_verify",
+		"git_status", "git_diff", "project_detect", "project_profile", "project_run", "project_test", "project_build", "project_verify",
 		"project_deploy", "project_deploy_status",
 		"project_lease_acquire", "project_lease_status", "project_lease_release", "artifact_get",
 	} {

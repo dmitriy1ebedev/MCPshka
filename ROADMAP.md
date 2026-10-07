@@ -68,7 +68,7 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 - [x] project_verify.
 - [x] project lease to prevent two chats editing the same worktree.
 - [x] idempotency keys for retried write operations.
-- [ ] reusable project profiles for DIAG and other repositories.
+- [x] reusable project profiles for DIAG and other repositories.
 
 ## System integrations
 

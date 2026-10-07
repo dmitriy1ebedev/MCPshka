@@ -1,0 +1,140 @@
+package projectprofile
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"mcpshka/internal/policy"
+)
+
+func writeProject(t *testing.T, root, module string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module "+module+"\n\ngo 1.26\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "Makefile"), []byte("test:\n\t@true\nbuild:\n\t@true\nvet:\n\t@true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBuiltinDIAGProfile(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, "gitverse.ru/dmitriy_1ebedev/diag")
+	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+	s := New(p)
+
+	resolved, err := s.Resolve(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.Source != "builtin" || resolved.Profile.Name != "diag" {
+		t.Fatalf("unexpected profile: %+v", resolved)
+	}
+
+	plan, err := s.Plan(root, "check")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Profile != "diag" || plan.Command != "make" || len(plan.Args) != 1 || plan.Args[0] != "vet" {
+		t.Fatalf("unexpected plan: %+v", plan)
+	}
+	if plan.TimeoutSeconds != 600 || plan.OutputLimitBytes != 8*1024*1024 {
+		t.Fatalf("unexpected limits: %+v", plan)
+	}
+}
+
+func TestRepositoryProfileOverridesBuiltin(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, "gitverse.ru/dmitriy_1ebedev/diag")
+	dir := filepath.Join(root, ".mcpshka")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	profile := Profile{
+		Schema: SchemaV1,
+		Name:   "diag-local",
+		Match:  Match{Module: "gitverse.ru/dmitriy_1ebedev/diag", Markers: []string{"go.mod"}},
+		Workflows: map[string]Workflow{
+			"test": {Command: "go", Args: []string{"test", "./..."}, TimeoutSeconds: 90, OutputLimitBytes: 1024 * 1024},
+		},
+	}
+	data, err := json.Marshal(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "profile.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+	s := New(p)
+	resolved, err := s.Resolve(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolved.Source != "repository" || resolved.Profile.Name != "diag-local" {
+		t.Fatalf("unexpected override: %+v", resolved)
+	}
+	plan, err := s.Plan(root, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan.Command != "go" || plan.TimeoutSeconds != 90 {
+		t.Fatalf("unexpected override plan: %+v", plan)
+	}
+}
+
+func TestRepositoryProfileRejectsUnsafeShape(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, "example.test/x")
+	dir := filepath.Join(root, ".mcpshka")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"schema":"mcpshka.project-profile/v1","name":"bad","match":{"module":"example.test/x"},"workflows":{"x":{"command":"/bin/sh","args":["-c","true"],"timeout_seconds":5,"output_limit_bytes":1024}}}`)
+	if err := os.WriteFile(filepath.Join(dir, "profile.json"), body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+	if _, err := New(p).Resolve(root); err == nil {
+		t.Fatal("accepted workflow command containing a path")
+	}
+}
+
+func TestRepositoryProfileRejectsSymlink(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, "example.test/x")
+	dir := filepath.Join(root, ".mcpshka")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "profile-target.json")
+	if err := os.WriteFile(target, []byte("{}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, "profile.json")); err != nil {
+		t.Fatal(err)
+	}
+	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+	if _, err := New(p).Resolve(root); err == nil {
+		t.Fatal("accepted symlinked repository profile")
+	}
+}
+
+func TestProfileMatchMustHold(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, "example.test/x")
+	dir := filepath.Join(root, ".mcpshka")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"schema":"mcpshka.project-profile/v1","name":"other","match":{"module":"example.test/y"},"workflows":{"test":{"command":"go","args":["test","./..."],"timeout_seconds":60,"output_limit_bytes":1048576}}}`)
+	if err := os.WriteFile(filepath.Join(dir, "profile.json"), body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+	if _, err := New(p).Resolve(root); err == nil {
+		t.Fatal("accepted repository profile whose match does not fit project")
+	}
+}

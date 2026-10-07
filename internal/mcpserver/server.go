@@ -26,11 +26,12 @@ import (
 	"mcpshka/internal/policy"
 	"mcpshka/internal/project"
 	"mcpshka/internal/projectlease"
+	"mcpshka/internal/projectprofile"
 	"mcpshka/internal/systeminfo"
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.26"
+const Version = "0.1.a.27"
 
 type EmptyInput struct{}
 
@@ -106,6 +107,23 @@ type ProjectDetectInput struct {
 	Path string "json:\"path\" jsonschema:\"Project path inside an allowed filesystem root.\""
 }
 
+type ProjectProfileInput struct {
+	Path string "json:\"path\" jsonschema:\"Project path whose reusable workflow profile should be resolved.\""
+}
+
+type ProjectRunInput struct {
+	Path             string "json:\"path\" jsonschema:\"Project path whose reusable profile workflow should run.\""
+	Workflow         string "json:\"workflow\" jsonschema:\"Named workflow from the resolved project profile, for example test, build or check.\""
+	TimeoutSeconds   int64  "json:\"timeout_seconds,omitempty\" jsonschema:\"Optional tighter timeout; cannot raise the profile limit.\""
+	OutputLimitBytes int64  "json:\"output_limit_bytes,omitempty\" jsonschema:\"Optional tighter output limit; cannot raise the profile limit.\""
+	IdempotencyKey   string "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key. Reusing it returns the original workflow job.\""
+}
+
+type ProjectRunResult struct {
+	Plan projectprofile.Plan "json:\"plan\""
+	Job  jobs.Snapshot       "json:\"job\""
+}
+
 type ProjectLeaseAcquireInput struct {
 	Path           string "json:\"path\" jsonschema:\"Project path whose canonical repository root should be leased.\""
 	Owner          string "json:\"owner\" jsonschema:\"Stable task or chat identity requesting the single-writer lease.\""
@@ -178,6 +196,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	s := mcp.NewServer(&mcp.Implementation{Name: "MCPshka", Version: Version}, nil)
 	git := gitops.New(manager.Policy())
 	projects := project.New(manager.Policy())
+	profiles := projectprofile.New(manager.Policy())
 	deploys := deploy.New(manager.Policy(), filepath.Join(filepath.Dir(manager.StateDir()), "deploys"))
 	verifier := verify.New(manager.Policy())
 	leases := projectlease.New(filepath.Join(filepath.Dir(manager.StateDir()), "leases"), manager.Policy())
@@ -352,6 +371,48 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectDetectInput) (*mcp.CallToolResult, project.Result, error) {
 		out, err := projects.Detect(in.Path)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "project_profile",
+		Description: "Resolve a reusable bounded workflow profile for a project. Repository-local .mcpshka/profile.json overrides built-in profiles after strict validation.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectProfileInput) (*mcp.CallToolResult, projectprofile.Resolution, error) {
+		out, err := profiles.Resolve(in.Path)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "project_run",
+		Description: "Run one named workflow from the resolved reusable project profile as a normal bounded MCPshka job. Request limits may only tighten, never raise, profile limits.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectRunInput) (*mcp.CallToolResult, ProjectRunResult, error) {
+		payload := struct {
+			Path             string
+			Workflow         string
+			TimeoutSeconds   int64
+			OutputLimitBytes int64
+		}{in.Path, in.Workflow, in.TimeoutSeconds, in.OutputLimitBytes}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_run", payload, func() (ProjectRunResult, error) {
+			plan, err := profiles.Plan(in.Path, in.Workflow)
+			if err != nil {
+				return ProjectRunResult{}, err
+			}
+			opts := profileJobOptions(plan, in.TimeoutSeconds, in.OutputLimitBytes)
+			job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
+			return ProjectRunResult{Plan: plan, Job: job}, err
+		})
+		if logger := manager.AuditLogger(); logger != nil {
+			result := "started"
+			if err != nil {
+				result = err.Error()
+			}
+			_ = logger.Log(audit.Event{
+				Type: "project_run", Workdir: in.Path, Result: result,
+				Details: map[string]any{"workflow": in.Workflow, "profile": out.Plan.Profile},
+			})
+		}
 		return nil, out, err
 	})
 
@@ -573,6 +634,18 @@ func projectJobOptions(timeoutSeconds, outputLimitBytes int64) jobs.StartOptions
 		opts.Timeout = time.Duration(timeoutSeconds) * time.Second
 	}
 	return opts
+}
+
+func profileJobOptions(plan projectprofile.Plan, requestedTimeout, requestedOutput int64) jobs.StartOptions {
+	timeout := plan.TimeoutSeconds
+	if requestedTimeout > 0 && requestedTimeout < timeout {
+		timeout = requestedTimeout
+	}
+	output := plan.OutputLimitBytes
+	if requestedOutput > 0 && requestedOutput < output {
+		output = requestedOutput
+	}
+	return projectJobOptions(timeout, output)
 }
 
 func RunStdio(ctx context.Context) error {

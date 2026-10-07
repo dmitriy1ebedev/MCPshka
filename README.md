@@ -21,7 +21,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.26
+## Current alpha: 0.1.a.27
 
 Implemented:
 
@@ -68,6 +68,9 @@ Implemented:
 - project_test launches through the normal bounded job manager with no shell-string interpretation
 - project_build planner for Makefile, Node, Go and Rust projects
 - project_build launches through the same bounded job manager without shell-string interpretation
+- project_profile resolves reusable bounded workflow profiles; DIAG has a built-in test/build/check profile
+- project_run launches a named profile workflow through the normal policy/job/idempotency path; caller limits can only tighten profile limits
+- repositories can override or add a profile with a strictly validated non-symlink .mcpshka/profile.json using schema mcpshka.project-profile/v1
 - project_deploy provides a pinned MCPshka self-deploy profile with required idempotency, detached transient execution, atomic rollback preservation and durable deploy status
 - project_deploy_status reads bounded durable deployment state after MCP reconnects
 - project_verify performs bounded post-deploy checks for Git cleanliness, installed/rollback versions, services, health/ready endpoints, DNS and outbound HTTPS
@@ -108,6 +111,28 @@ Per-project overrides are supplied as a JSON object in `MCPSHKA_PROJECT_PROFILES
 
 Project paths are resolved through the same allowed-root and symlink checks as job workdirs. An override never enables a command class that the global policy already rejects.
 
+## Project workflow profiles
+
+Reusable project workflows use schema `mcpshka.project-profile/v1`. MCPshka includes a built-in `diag` profile matched by the DIAG Go module and Makefile, with bounded `test`, `build` and `check` workflows. A repository can provide its own regular, non-symlink `.mcpshka/profile.json`; repository profiles take precedence after strict schema and project-match validation.
+
+Example:
+
+    {
+      "schema": "mcpshka.project-profile/v1",
+      "name": "example-go",
+      "match": {"module": "example.test/app", "markers": ["go.mod"]},
+      "workflows": {
+        "test": {
+          "command": "go",
+          "args": ["test", "./..."],
+          "timeout_seconds": 600,
+          "output_limit_bytes": 8388608
+        }
+      }
+    }
+
+Profile commands are direct executable+argv definitions, not shell strings. They still pass through the normal command-class policy, and `project_run` cannot raise the profile's timeout or output budget.
+
 ## Repository layout
 
     cmd/mcpshka          CLI entry point
@@ -119,6 +144,7 @@ Project paths are resolved through the same allowed-root and symlink checks as j
     internal/gitops       bounded Git status/diff operations
     internal/idempotency  durable retry-key state and replay protection
     internal/project      project detection without executing project code
+    internal/projectprofile reusable validated project workflow profiles
     internal/projectlease atomic single-writer project/worktree leases
     internal/policy       execution/workdir and filesystem path policy
     internal/systeminfo   compact host snapshot
@@ -134,7 +160,7 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.26 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.27 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
 Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. The project still needs approvals for destructive work, a dedicated service identity/sandbox boundary, OAuth-capable authentication and a hardened outbound relay before remote deployment.
 
