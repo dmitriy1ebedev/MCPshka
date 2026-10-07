@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -99,6 +100,54 @@ func TestLogsAreAllowlistedAndBounded(t *testing.T) {
 	}
 	if _, err := s.Logs(context.Background(), "blocked.service", time.Minute, 10, 1024); err == nil {
 		t.Fatal("logs for non-allowlisted service accepted")
+	}
+}
+
+func TestJournalReadSupportsCursorAndLimits(t *testing.T) {
+	var gotMax int
+	var gotArgs []string
+	journal := func(ctx context.Context, maxBytes int, args ...string) ([]byte, bool, error) {
+		gotMax = maxBytes
+		gotArgs = append([]string(nil), args...)
+		return []byte("2026-10-07T08:00:00+0300 one\n2026-10-07T08:00:01+0300 two\n-- cursor: s=abc;i=2;b=3;m=4;t=5;x=6\n"), true, nil
+	}
+	s := newService(
+		map[string]struct{}{"demo.service": {}},
+		nil,
+		func(context.Context, ...string) ([]byte, error) { return nil, nil },
+		journal,
+	)
+
+	out, err := s.JournalRead(context.Background(), "demo.service", 48*time.Hour, 9999, 999999, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotMax != MaxLogBytes || out.SinceSeconds != int64(MaxLogSince/time.Second) || len(out.Lines) != 2 ||
+		out.NextCursor != "s=abc;i=2;b=3;m=4;t=5;x=6" || !out.Truncated {
+		t.Fatalf("unexpected journal result: %+v max=%d", out, gotMax)
+	}
+	for _, want := range []string{"--unit=demo.service", "--show-cursor", "--lines=500"} {
+		if !slices.Contains(gotArgs, want) {
+			t.Fatalf("missing journal arg %q in %#v", want, gotArgs)
+		}
+	}
+	if !slices.ContainsFunc(gotArgs, func(v string) bool { return strings.HasPrefix(v, "--since=@") }) {
+		t.Fatalf("missing since arg in %#v", gotArgs)
+	}
+
+	gotArgs = nil
+	out, err = s.JournalRead(context.Background(), "demo.service", time.Minute, 10, 2048, "s=abc;i=2;b=3;m=4;t=5;x=6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(gotArgs, "--after-cursor=s=abc;i=2;b=3;m=4;t=5;x=6") {
+		t.Fatalf("missing after-cursor arg in %#v", gotArgs)
+	}
+	if _, err := s.JournalRead(context.Background(), "demo.service", time.Minute, 10, 2048, "bad\ncursor"); err == nil {
+		t.Fatal("invalid cursor accepted")
+	}
+	if _, err := s.JournalRead(context.Background(), "blocked.service", time.Minute, 10, 2048, ""); err == nil {
+		t.Fatal("journal for non-allowlisted service accepted")
 	}
 }
 

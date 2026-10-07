@@ -35,7 +35,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.35"
+const Version = "0.1.a.36"
 
 type EmptyInput struct{}
 
@@ -69,6 +69,14 @@ type ServiceLogsInput struct {
 	Service      string "json:\"service\" jsonschema:\"Allowlisted systemd .service unit name.\""
 	SinceSeconds int64  "json:\"since_seconds,omitempty\" jsonschema:\"Lookback window in seconds; defaults to 900 and is capped at 86400.\""
 	Lines        int    "json:\"lines,omitempty\" jsonschema:\"Maximum journal lines; defaults to 100 and is capped at 500.\""
+	MaxBytes     int    "json:\"max_bytes,omitempty\" jsonschema:\"Maximum returned journal bytes; defaults to 32768 and is capped at 65536.\""
+}
+
+type JournalReadInput struct {
+	Service      string "json:\"service\" jsonschema:\"Allowlisted systemd .service unit name.\""
+	SinceSeconds int64  "json:\"since_seconds,omitempty\" jsonschema:\"Initial lookback window in seconds; defaults to 900 and is capped at 86400. Ignored when cursor is supplied.\""
+	Lines        int    "json:\"lines,omitempty\" jsonschema:\"Maximum journal lines; defaults to 100 and is capped at 500.\""
+	Cursor       string "json:\"cursor,omitempty\" jsonschema:\"Optional systemd journal cursor returned as next_cursor by a previous read.\""
 	MaxBytes     int    "json:\"max_bytes,omitempty\" jsonschema:\"Maximum returned journal bytes; defaults to 32768 and is capped at 65536.\""
 }
 
@@ -366,6 +374,16 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ServiceLogsInput) (*mcp.CallToolResult, systemdsvc.Logs, error) {
 		since := time.Duration(in.SinceSeconds) * time.Second
 		out, err := systemdServices.Logs(ctx, in.Service, since, in.Lines, in.MaxBytes)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "journal_read",
+		Description: "Read a bounded page from an allowlisted systemd journal. Initial reads use a capped lookback; follow-up reads use next_cursor.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in JournalReadInput) (*mcp.CallToolResult, systemdsvc.JournalPage, error) {
+		since := time.Duration(in.SinceSeconds) * time.Second
+		out, err := systemdServices.JournalRead(ctx, in.Service, since, in.Lines, in.MaxBytes, in.Cursor)
 		return nil, out, err
 	})
 

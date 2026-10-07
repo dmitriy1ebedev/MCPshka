@@ -21,7 +21,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.35
+## Current alpha: 0.1.a.36
 
 Implemented:
 
@@ -94,6 +94,7 @@ Implemented:
 - native status and version CLI commands
 - service_status returns fixed bounded systemd properties only for allowlisted .service units
 - service_logs returns recent journal lines for an allowlisted service with hard time, line and byte caps
+- journal_read adds cursor-resumable bounded journal reads for allowlisted services with capped lookback, lines and bytes
 - service_restart requires a separate restart allowlist plus idempotency; mcpshka.service self-restart remains reserved for guarded self-deploy
 - systemd allowlists are extended with MCPSHKA_SYSTEMD_SERVICES and MCPSHKA_SYSTEMD_RESTART_SERVICES
 - docker_list/docker_status expose bounded compact container state; docker_logs has hard time/line/byte caps
@@ -180,7 +181,7 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.35 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.36 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
 Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. Destructive commands now require a separate one-time approval capability, while explicitly denied commands remain unapprovable. The project still needs a dedicated service identity/sandbox boundary and OAuth-capable authentication before wider remote deployment.
 

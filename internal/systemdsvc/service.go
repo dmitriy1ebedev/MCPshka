@@ -44,6 +44,15 @@ type Logs struct {
 	Truncated    bool     `json:"truncated"`
 }
 
+type JournalPage struct {
+	Service      string   `json:"service"`
+	SinceSeconds int64    `json:"since_seconds"`
+	Lines        []string `json:"lines"`
+	NextCursor   string   `json:"next_cursor,omitempty"`
+	Bytes        int      `json:"bytes"`
+	Truncated    bool     `json:"truncated"`
+}
+
 type runner func(context.Context, ...string) ([]byte, error)
 type journalRunner func(context.Context, int, ...string) ([]byte, bool, error)
 
@@ -181,6 +190,86 @@ func (s *Service) Logs(ctx context.Context, name string, since time.Duration, li
 		Service: name, SinceSeconds: int64(since / time.Second),
 		Lines: entries, Bytes: len(out), Truncated: truncated,
 	}, nil
+}
+
+func (s *Service) JournalRead(ctx context.Context, name string, since time.Duration, lines, maxBytes int, cursor string) (JournalPage, error) {
+	if err := s.requireAllowed(name, false); err != nil {
+		return JournalPage{}, err
+	}
+	if since <= 0 {
+		since = DefaultLogSince
+	}
+	if since > MaxLogSince {
+		since = MaxLogSince
+	}
+	if lines <= 0 {
+		lines = DefaultLogLines
+	}
+	if lines > MaxLogLines {
+		lines = MaxLogLines
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultLogBytes
+	}
+	if maxBytes > MaxLogBytes {
+		maxBytes = MaxLogBytes
+	}
+	cursor = strings.TrimSpace(cursor)
+	if cursor != "" && !validJournalCursor(cursor) {
+		return JournalPage{}, errors.New("invalid journal cursor")
+	}
+
+	child, cancel := context.WithTimeout(ctx, commandTimeout)
+	defer cancel()
+	args := []string{
+		"--no-pager",
+		"--output=short-iso-precise",
+		"--unit=" + name,
+		"--show-cursor",
+		"--lines=" + strconv.Itoa(lines),
+	}
+	if cursor == "" {
+		sinceUnix := time.Now().Add(-since).Unix()
+		args = append(args, "--since=@"+strconv.FormatInt(sinceUnix, 10))
+	} else {
+		args = append(args, "--after-cursor="+cursor)
+	}
+
+	out, truncated, err := s.journal(child, maxBytes, args...)
+	if err != nil {
+		return JournalPage{}, fmt.Errorf("journalctl %s: %w: %s", name, err, bounded(out))
+	}
+	entries, nextCursor := parseJournalPage(out)
+	return JournalPage{
+		Service: name, SinceSeconds: int64(since / time.Second),
+		Lines: entries, NextCursor: nextCursor, Bytes: len(out), Truncated: truncated,
+	}, nil
+}
+
+func validJournalCursor(cursor string) bool {
+	if len(cursor) == 0 || len(cursor) > 1024 {
+		return false
+	}
+	return !strings.ContainsAny(cursor, "\x00\r\n")
+}
+
+func parseJournalPage(out []byte) ([]string, string) {
+	rawLines := strings.Split(strings.TrimRight(string(out), "\n"), "\n")
+	lines := make([]string, 0, len(rawLines))
+	nextCursor := ""
+	for _, line := range rawLines {
+		if strings.HasPrefix(line, "-- cursor: ") {
+			candidate := strings.TrimSpace(strings.TrimPrefix(line, "-- cursor: "))
+			if validJournalCursor(candidate) {
+				nextCursor = candidate
+			}
+			continue
+		}
+		if line != "" {
+			lines = append(lines, line)
+		}
+	}
+	return lines, nextCursor
 }
 
 func (s *Service) Restart(ctx context.Context, name string) (Status, error) {
