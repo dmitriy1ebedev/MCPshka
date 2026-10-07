@@ -27,9 +27,10 @@ import (
 	"mcpshka/internal/project"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/systeminfo"
+	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.25"
+const Version = "0.1.a.26"
 
 type EmptyInput struct{}
 
@@ -149,6 +150,11 @@ type ProjectBuildResult struct {
 	Job  jobs.Snapshot     "json:\"job\""
 }
 
+type ProjectVerifyInput struct {
+	Path            string "json:\"path\" jsonschema:\"Project path. The initial verification profile is pinned to the MCPshka repository.\""
+	ExpectedVersion string "json:\"expected_version\" jsonschema:\"Bare production version expected after deployment, for example 0.1.a.26.\""
+}
+
 type ProjectDeployInput struct {
 	Path            string "json:\"path\" jsonschema:\"Project path. The initial deploy profile is pinned to the MCPshka repository.\""
 	CandidatePath   string "json:\"candidate_path\" jsonschema:\"Executable MCPshka candidate under the repository bin directory.\""
@@ -173,6 +179,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	git := gitops.New(manager.Policy())
 	projects := project.New(manager.Policy())
 	deploys := deploy.New(manager.Policy(), filepath.Join(filepath.Dir(manager.StateDir()), "deploys"))
+	verifier := verify.New(manager.Policy())
 	leases := projectlease.New(filepath.Join(filepath.Dir(manager.StateDir()), "leases"), manager.Policy())
 	idempotencyStore := idempotency.New(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"))
 	closed := false
@@ -442,6 +449,15 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 			job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
 			return ProjectBuildResult{Plan: plan, Job: job}, err
 		})
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "project_verify",
+		Description: "Verify the deployed MCPshka project against an expected production version. Checks Git cleanliness, installed and rollback binaries, MCPshka and tunnel services, health/ready endpoints, DNS, and outbound HTTPS with bounded results.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectVerifyInput) (*mcp.CallToolResult, verify.Result, error) {
+		out, err := verifier.Verify(ctx, in.Path, in.ExpectedVersion)
 		return nil, out, err
 	})
 

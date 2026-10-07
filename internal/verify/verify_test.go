@@ -1,0 +1,168 @@
+package verify
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"mcpshka/internal/policy"
+)
+
+func writeVersionBinary(t *testing.T, path, version string) {
+	t.Helper()
+	body := "#!/bin/sh\nprintf 'mcpshka " + version + "\\n'\n"
+	if err := os.WriteFile(path, []byte(body), 0700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func gitRun(t *testing.T, repo string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+	cmd.Env = policy.MinimalEnv(t.TempDir())
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v: %s", args, err, out)
+	}
+}
+
+func testVerifier(t *testing.T) (*Service, string) {
+	t.Helper()
+	base := t.TempDir()
+	repo := filepath.Join(base, "mcpshka")
+	if err := os.MkdirAll(repo, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module example.test/mcpshka\n\ngo 1.26\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("git", "init", "-q", repo)
+	cmd.Env = policy.MinimalEnv(base)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	gitRun(t, repo, "add", "go.mod")
+	gitRun(t, repo, "-c", "user.name=MCPshka Test", "-c", "user.email=test@localhost", "commit", "-qm", "init")
+
+	current := filepath.Join(base, "mcpshka-current")
+	previous := filepath.Join(base, "mcpshka-previous")
+	writeVersionBinary(t, current, "0.1.a.25")
+	writeVersionBinary(t, previous, "0.1.a.24")
+
+	p := &policy.Policy{AllowedWorkdirs: []string{base}, DeniedCommands: map[string]struct{}{}}
+	run := func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name != "systemctl" || len(args) != 2 || args[0] != "is-active" {
+			return nil, fmt.Errorf("unexpected command %s %v", name, args)
+		}
+		switch args[1] {
+		case "mcpshka.service", "mcpshka-tunnel.service":
+			return []byte("active\n"), nil
+		default:
+			return []byte("inactive\n"), fmt.Errorf("inactive")
+		}
+	}
+	get := func(_ context.Context, url string) (int, string, error) {
+		switch url {
+		case "http://127.0.0.1:8765/healthz":
+			return 200, `{"name":"MCPshka","status":"ok","version":"0.1.a.25"}`, nil
+		case "http://127.0.0.1:8768/readyz":
+			return 200, "ready", nil
+		case "https://api.openai.com/":
+			return 421, "", nil
+		default:
+			return 0, "", fmt.Errorf("unexpected url %q", url)
+		}
+	}
+	lookup := func(_ context.Context, host string) ([]string, error) {
+		if host != "api.openai.com" {
+			return nil, fmt.Errorf("unexpected host %q", host)
+		}
+		return []string{"172.66.0.243", "162.159.140.245"}, nil
+	}
+	return newService(p, repo, current, previous, run, get, lookup), repo
+}
+
+func findCheck(t *testing.T, result Result, name string) Check {
+	t.Helper()
+	for _, check := range result.Checks {
+		if check.Name == name {
+			return check
+		}
+	}
+	t.Fatalf("missing check %q: %+v", name, result.Checks)
+	return Check{}
+}
+
+func TestVerifyMCPshkaProductionHealthy(t *testing.T) {
+	s, repo := testVerifier(t)
+	result, err := s.Verify(context.Background(), repo, "0.1.a.25")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.OK || !result.GitClean || result.Profile != "mcpshka-native" {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	if result.InstalledVersion != "0.1.a.25" || result.RollbackVersion != "0.1.a.24" {
+		t.Fatalf("versions: %+v", result)
+	}
+	if len(result.Checks) != 9 {
+		t.Fatalf("checks=%d want=9: %+v", len(result.Checks), result.Checks)
+	}
+	for _, check := range result.Checks {
+		if !check.OK {
+			t.Fatalf("failed check: %+v", check)
+		}
+	}
+}
+
+func TestVerifyDetectsDirtyGit(t *testing.T) {
+	s, repo := testVerifier(t)
+	if err := os.WriteFile(filepath.Join(repo, "dirty.txt"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := s.Verify(context.Background(), repo, "0.1.a.25")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.OK || result.GitClean {
+		t.Fatalf("dirty repo reported healthy: %+v", result)
+	}
+	check := findCheck(t, result, "git_clean")
+	if check.OK || !strings.Contains(check.Detail, "dirty") {
+		t.Fatalf("unexpected git check: %+v", check)
+	}
+}
+
+func TestVerifyDetectsVersionMismatch(t *testing.T) {
+	s, repo := testVerifier(t)
+	result, err := s.Verify(context.Background(), repo, "0.1.a.26")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.OK {
+		t.Fatalf("version mismatch reported healthy: %+v", result)
+	}
+	check := findCheck(t, result, "installed_version")
+	if check.OK || check.Detail != "0.1.a.25" {
+		t.Fatalf("unexpected version check: %+v", check)
+	}
+}
+
+func TestVerifyRejectsUnsupportedProjectAndBadVersion(t *testing.T) {
+	s, repo := testVerifier(t)
+	other := filepath.Join(filepath.Dir(repo), "other")
+	if err := os.MkdirAll(other, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Verify(context.Background(), other, "0.1.a.25"); err == nil {
+		t.Fatal("accepted unsupported project")
+	}
+	for _, version := range []string{"", "../x", "0.1.a.25 bad"} {
+		if _, err := s.Verify(context.Background(), repo, version); err == nil {
+			t.Fatalf("accepted invalid expected version %q", version)
+		}
+	}
+}

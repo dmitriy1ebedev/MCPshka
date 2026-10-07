@@ -205,6 +205,50 @@ func TestPlanBuildStrategies(t *testing.T) {
 	})
 }
 
+func TestPlanVerifyStrategies(t *testing.T) {
+	t.Run("make verify", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "Makefile"), []byte("verify:\n\t@printf ok\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+		plan, err := New(p).PlanVerify(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.Kind != "make" || plan.Command != "make" || len(plan.Args) != 1 || plan.Args[0] != "verify" {
+			t.Fatalf("unexpected plan: %+v", plan)
+		}
+	})
+
+	t.Run("node verify", func(t *testing.T) {
+		root := t.TempDir()
+		body := []byte("{\"scripts\":{\"verify\":\"node verify.js\"}}")
+		if err := os.WriteFile(filepath.Join(root, "package.json"), body, 0600); err != nil {
+			t.Fatal(err)
+		}
+		p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+		plan, err := New(p).PlanVerify(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if plan.Kind != "node" || plan.Command != "npm" || len(plan.Args) != 3 || plan.Args[1] != "verify" {
+			t.Fatalf("unexpected plan: %+v", plan)
+		}
+	})
+
+	t.Run("reject implicit verification", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.test/x\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+		if _, err := New(p).PlanVerify(root); err == nil {
+			t.Fatal("expected missing explicit verification contract to be rejected")
+		}
+	})
+}
+
 func TestDetectPrefersExplicitProjectMarkersOverAncestorGit(t *testing.T) {
 	parent := t.TempDir()
 	if err := os.Mkdir(filepath.Join(parent, ".git"), 0700); err != nil {

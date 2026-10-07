@@ -322,3 +322,51 @@ func hasMakeTarget(path, target string) bool {
 	}
 	return false
 }
+
+type VerifyPlan struct {
+	Root    string   "json:\"root\""
+	Kind    string   "json:\"kind\""
+	Command string   "json:\"command\""
+	Args    []string "json:\"args\""
+	Reason  string   "json:\"reason\""
+}
+
+func (s *Service) PlanVerify(path string) (VerifyPlan, error) {
+	detected, err := s.Detect(path)
+	if err != nil {
+		return VerifyPlan{}, err
+	}
+	root := detected.Root
+
+	if hasMakeTarget(filepath.Join(root, "Makefile"), "verify") {
+		return VerifyPlan{
+			Root: root, Kind: "make", Command: "make", Args: []string{"verify"},
+			Reason: "Makefile defines an explicit verify target",
+		}, nil
+	}
+	if plan, ok := nodeVerifyPlan(root); ok {
+		return plan, nil
+	}
+	return VerifyPlan{}, fmt.Errorf("no explicit project verification contract detected for %s", root)
+}
+
+func nodeVerifyPlan(root string) (VerifyPlan, bool) {
+	path := filepath.Join(root, "package.json")
+	b, err := readSmallFile(path, 1024*1024)
+	if err != nil {
+		return VerifyPlan{}, false
+	}
+	var pkg struct {
+		Scripts map[string]string "json:\"scripts\""
+	}
+	if err := json.Unmarshal(b, &pkg); err != nil {
+		return VerifyPlan{}, false
+	}
+	if strings.TrimSpace(pkg.Scripts["verify"]) == "" {
+		return VerifyPlan{}, false
+	}
+	return VerifyPlan{
+		Root: root, Kind: "node", Command: "npm", Args: []string{"run", "verify", "--silent"},
+		Reason: "package.json defines scripts.verify",
+	}, true
+}

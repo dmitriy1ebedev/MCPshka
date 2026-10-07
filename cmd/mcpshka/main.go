@@ -10,7 +10,9 @@ import (
 	"syscall"
 
 	"mcpshka/internal/mcpserver"
+	"mcpshka/internal/policy"
 	"mcpshka/internal/systeminfo"
+	"mcpshka/internal/verify"
 )
 
 func main() {
@@ -43,10 +45,23 @@ func main() {
 		if err := enc.Encode(info); err != nil {
 			log.Fatal(err)
 		}
+	case "verify-production":
+		result, err := verify.New(policy.Default()).Verify(ctx, "/root/repos/mcpshka", mcpserver.Version)
+		if err != nil {
+			log.Fatal(err)
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(result); err != nil {
+			log.Fatal(err)
+		}
+		if !result.OK {
+			os.Exit(1)
+		}
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|verify-production|version]\n")
 		os.Exit(2)
 	}
 }
