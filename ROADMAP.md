@@ -205,15 +205,15 @@ MCPshka может безопасно менять собственную инф
 - [x] gateways.
 - [x] DNS.
 - [x] sockets.
-- [ ] connectivity probes.
+- [x] connectivity probes.
 - [x] IPv4/IPv6.
-- [ ] VPN awareness.
-- [ ] Tailscale.
-- [ ] WireGuard.
-- [ ] before/after state.
-- [ ] Detect whether LANE is authoritative for this node.
-- [ ] When LANE is present, use direct network tools primarily for read-only inspection, bootstrap and break-glass recovery.
-- [ ] Persistent routing/firewall/VPN/DNS mutations on LANE-managed nodes go through `lane/laned`.
+- [x] VPN awareness.
+- [x] Tailscale.
+- [x] WireGuard.
+- [x] before/after state.
+- [x] Detect whether LANE is authoritative for this node.
+- [x] When LANE is present, use direct network tools primarily for read-only inspection, bootstrap and break-glass recovery.
+- [x] Persistent routing/firewall/VPN/DNS mutations on LANE-managed nodes go through `lane/laned`.
 
 ## Journal
 

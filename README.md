@@ -21,7 +21,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.40
+## Current alpha: 0.1.a.41
 
 Implemented:
 
@@ -104,11 +104,13 @@ Implemented:
 - docker_inspect reports bounded image/restart/Compose/network/mount metadata and docker_resources returns one bounded no-stream resource snapshot
 - docker_action provides idempotent audited start/stop/restart only for MCPSHKA_DOCKER_MUTATION_CONTAINERS; destructive remove/kill operations are not exposed
 - docker_restart remains available for MCPSHKA_DOCKER_RESTART_CONTAINERS plus idempotency; the restart-only allowlist does not grant start/stop
-- network_snapshot returns bounded links/addresses, routes, resolver configuration and listening TCP/UDP sockets using fixed read-only commands
-- control_path_status identifies the active outbound MCP path, transport-only fallbacks, verified backups, LANE authority, rollback readiness and emergency state
+- network_snapshot returns bounded links/addresses, routes, resolver configuration, listening TCP/UDP sockets, VPN interface awareness and a stable state fingerprint using fixed read-only commands
+- network_connectivity runs fixed-target bounded DNS and HTTPS probes; it accepts no arbitrary destination from the caller
+- VPN awareness identifies Tailscale, WireGuard and generic tunnel interfaces without reading private VPN keys
+- control_path_status identifies the active outbound MCP path, transport-only fallbacks, verified backups, Tailscale transport state, LANE authority, rollback readiness and emergency state
 - mutation_preflight assesses blast radius and blocks loss of the only verified management path; LANE-managed network mutations must be provider-owned, staged and rollback-bounded
 - bounded local LANE provider uses the trusted `/run/lane/api.sock` business API instead of duplicating routes/firewall/VPN writers
-- network_stage_apply requires explicit affected management paths and idempotency, then creates/applies only a LANE plan that returns `PENDING_COMMIT` with an armed 30..900 second rollback timer
+- network_stage_apply requires explicit affected management paths and idempotency, captures compact before/after network state, then creates/applies only a LANE plan that returns `PENDING_COMMIT` with an armed 30..900 second rollback timer
 - network_stage_commit verifies both live LANE state and the MCPshka control path before LANE disarms rollback; network_stage_rollback remains an explicit recovery path
 - hardened systemd service packaging with atomic install, uninstall and rollback
 - production systemd deployment on the H96 Max X3
@@ -195,7 +197,7 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.40 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.41 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
 Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. Destructive commands now require a separate one-time approval capability, while explicitly denied commands remain unapprovable. The project still needs a dedicated service identity/sandbox boundary and OAuth-capable authentication before wider remote deployment.
 

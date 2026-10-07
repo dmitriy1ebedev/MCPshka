@@ -57,6 +57,48 @@ func TestParsersRejectOrBoundBadData(t *testing.T) {
 	}
 }
 
+func TestVPNAwarenessFingerprintDigestAndConnectivity(t *testing.T) {
+	snapshot := finalizeSnapshot(Snapshot{
+		Links: []Link{
+			{Name: "eth0", State: "up"},
+			{Name: "tailscale0", State: "unknown"},
+			{Name: "wg0", State: "up", Kind: "wireguard"},
+			{Name: "tun-mandatory", State: "up"},
+		},
+		Routes: []Route{
+			{Family: "ipv4", Destination: "default", Gateway: "192.168.0.1", Device: "eth0"},
+			{Family: "ipv6", Destination: "default", Gateway: "fe80::1", Device: "eth0"},
+		},
+		DNS: DNS{Nameservers: []string{"192.168.0.173"}},
+	})
+	if snapshot.Fingerprint == "" || len(snapshot.VPNs) != 3 {
+		t.Fatalf("vpn/fingerprint=%+v %q", snapshot.VPNs, snapshot.Fingerprint)
+	}
+	kinds := map[string]string{}
+	for _, vpn := range snapshot.VPNs {
+		kinds[vpn.Interface] = vpn.Kind
+	}
+	if kinds["tailscale0"] != "tailscale" || kinds["wg0"] != "wireguard" || kinds["tun-mandatory"] != "tunnel" {
+		t.Fatalf("vpn kinds=%v", kinds)
+	}
+	digest := Digest(snapshot)
+	if digest.Fingerprint != snapshot.Fingerprint || len(digest.DefaultRoutes) != 2 || len(digest.Nameservers) != 1 {
+		t.Fatalf("digest=%+v", digest)
+	}
+
+	s := newService(nil, nil, "", "")
+	s.probe = func(context.Context) Connectivity {
+		return Connectivity{OK: true, Probes: []ProbeResult{{Name: "dns", OK: true}, {Name: "https", OK: true}}}
+	}
+	connectivity, err := s.Connectivity(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !connectivity.OK || len(connectivity.Probes) != 2 {
+		t.Fatalf("connectivity=%+v", connectivity)
+	}
+}
+
 func TestLiveSnapshotWhenToolsAvailable(t *testing.T) {
 	s := New()
 	if s.ipPath == "" || s.ssPath == "" {

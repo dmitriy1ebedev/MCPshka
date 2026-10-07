@@ -37,7 +37,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.40"
+const Version = "0.1.a.41"
 
 type EmptyInput struct{}
 
@@ -69,11 +69,14 @@ type NetworkStageApplyResult struct {
 	Preview   laneprovider.Preview     `json:"preview"`
 	Plan      laneprovider.Plan        `json:"plan"`
 	Stage     laneprovider.StageResult `json:"stage"`
+	Before    networkops.StateDigest   `json:"before"`
+	After     networkops.StateDigest   `json:"after"`
 }
 
 type NetworkStageStatusResult struct {
-	Control controlplane.Snapshot `json:"control"`
-	LANE    laneprovider.Status   `json:"lane"`
+	Control controlplane.Snapshot  `json:"control"`
+	LANE    laneprovider.Status    `json:"lane"`
+	Network networkops.StateDigest `json:"network"`
 }
 
 type NetworkStageCommitResult struct {
@@ -381,7 +384,14 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 			return nil, NetworkStageStatusResult{}, err
 		}
 		lane, err := laneService.Status(ctx)
-		return nil, NetworkStageStatusResult{Control: control, LANE: lane}, err
+		if err != nil {
+			return nil, NetworkStageStatusResult{Control: control, LANE: lane}, err
+		}
+		snapshot, err := networkService.Snapshot(ctx)
+		if err != nil {
+			return nil, NetworkStageStatusResult{Control: control, LANE: lane}, err
+		}
+		return nil, NetworkStageStatusResult{Control: control, LANE: lane, Network: networkops.Digest(snapshot)}, nil
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
@@ -428,6 +438,11 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		}{kind, strings.TrimSpace(in.Client), append([]string(nil), in.AffectedPaths...)}
 		out, err = runIdempotent(idempotencyStore, in.IdempotencyKey, "network_stage_apply", payload, func() (NetworkStageApplyResult, error) {
 			result := NetworkStageApplyResult{Preflight: preflight, Preview: preview}
+			before, err := networkService.Snapshot(ctx)
+			if err != nil {
+				return result, fmt.Errorf("capture network state before LANE apply: %w", err)
+			}
+			result.Before = networkops.Digest(before)
 			plan, err := laneService.CreatePlan(ctx, in.Client)
 			result.Plan = plan
 			if err != nil {
@@ -445,6 +460,16 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 				}
 				return result, fmt.Errorf("LANE staged apply missing valid timed rollback")
 			}
+			after, err := networkService.Snapshot(ctx)
+			if err != nil {
+				if stage.TxID != "" {
+					if _, rollbackErr := laneService.Rollback(ctx, stage.TxID); rollbackErr != nil {
+						return result, rollbackErr
+					}
+				}
+				return result, fmt.Errorf("capture network state after LANE apply: %w; staged change rolled back", err)
+			}
+			result.After = networkops.Digest(after)
 			result.Applied = true
 			return result, nil
 		})
@@ -517,10 +542,19 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "network_snapshot",
-		Description: "Return a bounded read-only network snapshot: links/addresses, routes, resolver configuration and listening TCP/UDP sockets.",
+		Description: "Return a bounded read-only network snapshot: links/addresses, routes, resolver configuration, listening sockets, VPN interface awareness and a stable state fingerprint.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in EmptyInput) (*mcp.CallToolResult, networkops.Snapshot, error) {
 		out, err := networkService.Snapshot(ctx)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "network_connectivity",
+		Description: "Run bounded fixed-target DNS and HTTPS connectivity probes without accepting arbitrary destinations.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in EmptyInput) (*mcp.CallToolResult, networkops.Connectivity, error) {
+		out, err := networkService.Connectivity(ctx)
 		return nil, out, err
 	})
 
