@@ -22,12 +22,25 @@ type CommandDecision struct {
 	Class   CommandClass "json:\"class\""
 	Allowed bool         "json:\"allowed\""
 	Reason  string       "json:\"reason,omitempty\""
+	Profile string       "json:\"profile,omitempty\""
+}
+
+const (
+	ProfileReader   = "reader"
+	ProfileOperator = "operator"
+)
+
+type RoleProfile struct {
+	AllowedCommandClasses map[CommandClass]bool
 }
 
 type Policy struct {
 	AllowedWorkdirs       []string
 	DeniedCommands        map[string]struct{}
 	AllowedCommandClasses map[CommandClass]bool
+	Profiles              map[string]RoleProfile
+	DefaultProfile        string
+	ProjectProfiles       map[string]string
 }
 
 func Default() *Policy {
@@ -41,6 +54,19 @@ func Default() *Policy {
 			ClassReadOnly: true,
 			ClassMutating: true,
 		},
+		Profiles: map[string]RoleProfile{
+			ProfileReader: {
+				AllowedCommandClasses: map[CommandClass]bool{ClassReadOnly: true},
+			},
+			ProfileOperator: {
+				AllowedCommandClasses: map[CommandClass]bool{
+					ClassReadOnly: true,
+					ClassMutating: true,
+				},
+			},
+		},
+		DefaultProfile:  ProfileOperator,
+		ProjectProfiles: map[string]string{},
 	}
 }
 
@@ -50,12 +76,24 @@ func (p *Policy) CheckCommand(command string, args ...string) error {
 }
 
 func (p *Policy) DecideCommand(command string, args []string) (CommandDecision, error) {
+	return p.decideCommand(command, args, p.DefaultProfile)
+}
+
+func (p *Policy) DecideCommandForWorkdir(command string, args []string, workdir string) (CommandDecision, error) {
+	profile, err := p.ProfileForWorkdir(workdir)
+	if err != nil {
+		return CommandDecision{}, err
+	}
+	return p.decideCommand(command, args, profile)
+}
+
+func (p *Policy) decideCommand(command string, args []string, profile string) (CommandDecision, error) {
 	if command == "" {
 		return CommandDecision{}, errors.New("command is empty")
 	}
 	base := filepath.Base(command)
 	class := p.ClassifyCommand(command, args)
-	decision := CommandDecision{Class: class, Allowed: true}
+	decision := CommandDecision{Class: class, Allowed: true, Profile: profile}
 
 	if _, denied := p.DeniedCommands[base]; denied {
 		decision.Allowed = false
@@ -67,7 +105,72 @@ func (p *Policy) DecideCommand(command string, args []string) (CommandDecision, 
 		decision.Reason = "command class is not enabled"
 		return decision, fmt.Errorf("command %q class %s is not allowed by policy", base, class)
 	}
+	if len(p.Profiles) > 0 {
+		role, ok := p.Profiles[profile]
+		if !ok {
+			decision.Allowed = false
+			decision.Reason = "unknown role profile"
+			return decision, fmt.Errorf("unknown role profile %q", profile)
+		}
+		if len(role.AllowedCommandClasses) > 0 && !role.AllowedCommandClasses[class] {
+			decision.Allowed = false
+			decision.Reason = "command class is not enabled for role profile"
+			return decision, fmt.Errorf("command %q class %s is not allowed for profile %q", base, class, profile)
+		}
+	}
 	return decision, nil
+}
+
+func (p *Policy) SetDefaultProfile(profile string) error {
+	if len(p.Profiles) > 0 {
+		if _, ok := p.Profiles[profile]; !ok {
+			return fmt.Errorf("unknown role profile %q", profile)
+		}
+	}
+	p.DefaultProfile = profile
+	return nil
+}
+
+func (p *Policy) SetProjectProfile(root, profile string) error {
+	if len(p.Profiles) > 0 {
+		if _, ok := p.Profiles[profile]; !ok {
+			return fmt.Errorf("unknown role profile %q", profile)
+		}
+	}
+	real, err := p.CheckWorkdir(root)
+	if err != nil {
+		return err
+	}
+	if p.ProjectProfiles == nil {
+		p.ProjectProfiles = make(map[string]string)
+	}
+	p.ProjectProfiles[real] = profile
+	return nil
+}
+
+func (p *Policy) ProfileForWorkdir(workdir string) (string, error) {
+	real, err := p.CheckWorkdir(workdir)
+	if err != nil {
+		return "", err
+	}
+	profile := p.DefaultProfile
+	bestLen := -1
+	for root, candidate := range p.ProjectProfiles {
+		rel, err := filepath.Rel(root, real)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		if len(root) > bestLen {
+			bestLen = len(root)
+			profile = candidate
+		}
+	}
+	if len(p.Profiles) > 0 {
+		if _, ok := p.Profiles[profile]; !ok {
+			return "", fmt.Errorf("unknown role profile %q", profile)
+		}
+	}
+	return profile, nil
 }
 
 func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {

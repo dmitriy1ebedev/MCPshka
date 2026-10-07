@@ -156,17 +156,17 @@ func (m *Manager) Start(command string, args []string, workdir string) (Snapshot
 }
 
 func (m *Manager) StartWithOptions(command string, args []string, workdir string, opts StartOptions) (Snapshot, error) {
-	decision, err := m.policy.DecideCommand(command, args)
-	if err != nil {
-		m.log(audit.Event{
-			Type: "job_rejected", Command: command, Args: args, Workdir: workdir, Result: err.Error(),
-			Details: map[string]any{"command_class": decision.Class, "policy_reason": decision.Reason},
-		})
-		return Snapshot{}, err
-	}
 	cwd, err := m.policy.CheckWorkdir(workdir)
 	if err != nil {
 		m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: workdir, Result: err.Error()})
+		return Snapshot{}, err
+	}
+	decision, err := m.policy.DecideCommandForWorkdir(command, args, cwd)
+	if err != nil {
+		m.log(audit.Event{
+			Type: "job_rejected", Command: command, Args: args, Workdir: cwd, Result: err.Error(),
+			Details: map[string]any{"command_class": decision.Class, "policy_reason": decision.Reason, "role_profile": decision.Profile},
+		})
 		return Snapshot{}, err
 	}
 	outputLimit := opts.OutputLimitBytes

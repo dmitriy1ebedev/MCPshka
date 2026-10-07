@@ -396,6 +396,40 @@ func TestDefaultPolicyClassIsReturnedAndDestructiveRejectedBeforeStart(t *testin
 	}
 }
 
+func TestProjectRoleProfileEnforcedBeforeStart(t *testing.T) {
+	root := t.TempDir()
+	locked := filepath.Join(root, "locked")
+	open := filepath.Join(root, "open")
+	for _, dir := range []string{locked, open} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := policy.Default()
+	p.AllowedWorkdirs = []string{root}
+	if err := p.SetProjectProfile(locked, policy.ProfileReader); err != nil {
+		t.Fatal(err)
+	}
+	m, err := New(t.TempDir(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trueBin, err := exec.LookPath("true")
+	if err != nil {
+		t.Skip("true not found")
+	}
+	if _, err := m.Start(trueBin, nil, locked); err == nil {
+		t.Fatal("reader project started mutating-class command")
+	}
+	job, err := m.Start(trueBin, nil, open)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := waitForTerminal(t, m, job.ID); s.State != Done {
+		t.Fatalf("operator project job failed: %+v", s)
+	}
+}
+
 func TestSnapshotReportsQuietTimeAndOutputActivity(t *testing.T) {
 	started := time.Now().UTC().Add(-3 * time.Second)
 	j := &Job{ID: "quiet", State: Running, StartedAt: started, quota: &outputQuota{limit: 1024}}

@@ -28,13 +28,14 @@ import (
 	"mcpshka/internal/systeminfo"
 )
 
-const Version = "0.1.a.23"
+const Version = "0.1.a.24"
 
 type EmptyInput struct{}
 
 type ExecClassifyInput struct {
 	Command string   "json:\"command\" jsonschema:\"Executable name or absolute path.\""
 	Args    []string "json:\"args,omitempty\" jsonschema:\"Arguments used for risk classification.\""
+	Workdir string   "json:\"workdir,omitempty\" jsonschema:\"Optional project workdir used to resolve a role profile.\""
 }
 
 type ExecStartInput struct {
@@ -179,7 +180,19 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Classify a command as read_only, mutating, destructive or privileged and report whether current policy allows it. This is risk routing, not a sandbox.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ExecClassifyInput) (*mcp.CallToolResult, policy.CommandDecision, error) {
-		decision, err := manager.Policy().DecideCommand(in.Command, in.Args)
+		var (
+			decision policy.CommandDecision
+			err      error
+		)
+		if strings.TrimSpace(in.Workdir) == "" {
+			decision, err = manager.Policy().DecideCommand(in.Command, in.Args)
+		} else {
+			cwd, resolveErr := manager.Policy().CheckWorkdir(in.Workdir)
+			if resolveErr != nil {
+				return nil, decision, resolveErr
+			}
+			decision, err = manager.Policy().DecideCommandForWorkdir(in.Command, in.Args, cwd)
+		}
 		if err != nil && decision.Class == "" {
 			return nil, decision, err
 		}
@@ -648,6 +661,22 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, func(), error) {
 		return nil, nil, nil, err
 	}
 	p := policy.Default()
+	if profile := strings.TrimSpace(os.Getenv("MCPSHKA_DEFAULT_ROLE_PROFILE")); profile != "" {
+		if err := p.SetDefaultProfile(profile); err != nil {
+			return nil, nil, nil, fmt.Errorf("MCPSHKA_DEFAULT_ROLE_PROFILE: %w", err)
+		}
+	}
+	if raw := strings.TrimSpace(os.Getenv("MCPSHKA_PROJECT_PROFILES")); raw != "" {
+		var overrides map[string]string
+		if err := json.Unmarshal([]byte(raw), &overrides); err != nil {
+			return nil, nil, nil, fmt.Errorf("MCPSHKA_PROJECT_PROFILES: %w", err)
+		}
+		for root, profile := range overrides {
+			if err := p.SetProjectProfile(root, profile); err != nil {
+				return nil, nil, nil, fmt.Errorf("MCPSHKA_PROJECT_PROFILES %q: %w", root, err)
+			}
+		}
+	}
 	manager, err := jobs.NewWithAudit(stateDir, p, logger)
 	if err != nil {
 		return nil, nil, nil, err

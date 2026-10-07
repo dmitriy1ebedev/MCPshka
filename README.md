@@ -21,7 +21,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.22
+## Current alpha: 0.1.a.24
 
 Implemented:
 
@@ -43,6 +43,9 @@ Implemented:
 - default working-directory roots
 - exec_classify preflight for read_only / mutating / destructive / privileged commands
 - default execution policy allows read_only/mutating and rejects destructive/privileged classes
+- built-in reader/operator role profiles; profiles can only narrow the global command-class ceiling
+- optional per-project role overrides resolved by canonical workdir, with most-specific project root winning
+- exec_classify can evaluate the effective role profile for a supplied workdir
 - explicit denylist remains as defense in depth for machine power/filesystem formatting commands
 - command class persisted in job metadata and audit records
 - minimal child environment
@@ -88,6 +91,16 @@ MCPshka is deployed on the H96 Max X3 and validated end to end from ChatGPT thro
     mcpshka mcp-stdio
     MCPSHKA_TOKEN=... mcpshka mcp-http
 
+## Policy configuration
+
+The default role is `operator`, which preserves the global read_only/mutating ceiling. Set `MCPSHKA_DEFAULT_ROLE_PROFILE=reader` to make the whole agent read-only by default.
+
+Per-project overrides are supplied as a JSON object in `MCPSHKA_PROJECT_PROFILES`, for example:
+
+    MCPSHKA_PROJECT_PROFILES='{"/root/repos/diag":"reader","/root/repos/mcpshka":"operator"}'
+
+Project paths are resolved through the same allowed-root and symlink checks as job workdirs. An override never enables a command class that the global policy already rejects.
+
 ## Repository layout
 
     cmd/mcpshka          CLI entry point
@@ -112,7 +125,7 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.22 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.24 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
 Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. The project still needs approvals for destructive work, a dedicated service identity/sandbox boundary, OAuth-capable authentication and a hardened outbound relay before remote deployment.
 

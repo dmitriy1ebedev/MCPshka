@@ -33,6 +33,81 @@ func TestExtendEnv(t *testing.T) {
 	}
 }
 
+func TestRoleProfilesAndPerProjectPolicy(t *testing.T) {
+	root := t.TempDir()
+	locked := filepath.Join(root, "locked")
+	child := filepath.Join(locked, "child")
+	open := filepath.Join(root, "open")
+	for _, dir := range []string{locked, child, open} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	p := Default()
+	p.AllowedWorkdirs = []string{root}
+	if err := p.SetProjectProfile(locked, ProfileReader); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetProjectProfile(child, ProfileOperator); err != nil {
+		t.Fatal(err)
+	}
+
+	decision, err := p.DecideCommandForWorkdir("git", []string{"commit", "-m", "x"}, locked)
+	if err == nil {
+		t.Fatal("reader profile accepted mutating command")
+	}
+	if decision.Profile != ProfileReader || decision.Class != ClassMutating || decision.Allowed {
+		t.Fatalf("unexpected reader decision: %+v", decision)
+	}
+
+	decision, err = p.DecideCommandForWorkdir("git", []string{"status"}, locked)
+	if err != nil || !decision.Allowed || decision.Profile != ProfileReader {
+		t.Fatalf("reader rejected read-only command: decision=%+v err=%v", decision, err)
+	}
+
+	decision, err = p.DecideCommandForWorkdir("git", []string{"commit", "-m", "x"}, child)
+	if err != nil || !decision.Allowed || decision.Profile != ProfileOperator {
+		t.Fatalf("most-specific project profile not applied: decision=%+v err=%v", decision, err)
+	}
+
+	decision, err = p.DecideCommandForWorkdir("git", []string{"commit", "-m", "x"}, open)
+	if err != nil || !decision.Allowed || decision.Profile != ProfileOperator {
+		t.Fatalf("default operator profile rejected command: decision=%+v err=%v", decision, err)
+	}
+
+	if err := p.SetDefaultProfile("missing"); err == nil {
+		t.Fatal("accepted unknown default profile")
+	}
+	if err := p.SetProjectProfile(open, "missing"); err == nil {
+		t.Fatal("accepted unknown project profile")
+	}
+}
+
+func TestRoleProfileCannotBypassGlobalClassCeiling(t *testing.T) {
+	root := t.TempDir()
+	p := Default()
+	p.AllowedWorkdirs = []string{root}
+	p.Profiles["unsafe"] = RoleProfile{AllowedCommandClasses: map[CommandClass]bool{
+		ClassReadOnly: true, ClassMutating: true, ClassPrivileged: true, ClassDestructive: true,
+	}}
+	if err := p.SetProjectProfile(root, "unsafe"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		command string
+		args    []string
+	}{
+		{command: "systemctl", args: []string{"restart", "ssh"}},
+		{command: "rm", args: []string{"-rf", "x"}},
+	} {
+		decision, err := p.DecideCommandForWorkdir(tt.command, tt.args, root)
+		if err == nil || decision.Allowed {
+			t.Fatalf("global class ceiling bypassed by profile: %+v", decision)
+		}
+	}
+}
+
 func TestWorkdirContainmentAndSymlinkEscape(t *testing.T) {
 	root := t.TempDir()
 	inside := filepath.Join(root, "project")
