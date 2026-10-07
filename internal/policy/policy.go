@@ -176,6 +176,9 @@ func (p *Policy) ProfileForWorkdir(workdir string) (string, error) {
 func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {
 	base := strings.ToLower(filepath.Base(command))
 
+	if strings.HasPrefix(base, "mcpshka") && len(args) > 0 && args[0] == "approval-grant" {
+		return ClassPrivileged
+	}
 	if strings.HasPrefix(base, "mkfs.") {
 		return ClassDestructive
 	}

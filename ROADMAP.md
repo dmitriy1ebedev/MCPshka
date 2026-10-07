@@ -35,7 +35,7 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 - [x] Replace denylist-only execution gating with command-class policy plus explicit denylist defense.
 - [x] read-only / mutating / destructive / privileged classes with exec_classify preflight.
 - [x] role profiles and per-project policy.
-- [ ] approval token for destructive operations.
+- [x] approval token for destructive operations.
 - [x] minimal environment allowlist plus explicit per-command additions.
 - [x] concurrent-job, output-disk and wall-clock limits.
 - [x] CPU/memory/cgroup and descendant process-count limits.

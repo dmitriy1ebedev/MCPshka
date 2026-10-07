@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"mcpshka/internal/approval"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/mcpserver"
 	"mcpshka/internal/policy"
@@ -75,10 +76,20 @@ func main() {
 		if err := enc.Encode(result); err != nil {
 			log.Fatal(err)
 		}
+	case "approval-grant":
+		if len(os.Args) != 3 {
+			fmt.Fprintln(os.Stderr, "usage: mcpshka approval-grant <approval_id>")
+			os.Exit(2)
+		}
+		token, _, err := approval.New("/var/lib/mcpshka/approvals").Grant(os.Args[2])
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(token)
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|verify-production|deploy-self|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|verify-production|deploy-self|approval-grant|version]\n")
 		os.Exit(2)
 	}
 }

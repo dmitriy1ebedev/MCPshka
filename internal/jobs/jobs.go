@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"mcpshka/internal/approval"
 	"mcpshka/internal/audit"
 	"mcpshka/internal/policy"
 )
@@ -58,6 +59,7 @@ type StartOptions struct {
 	CPUTimeLimit     time.Duration
 	ProcessLimit     int
 	CPUQuotaPercent  int
+	ApprovalToken    string
 }
 
 type Job struct {
@@ -148,6 +150,7 @@ type Manager struct {
 	defaultProcessLimit int
 	clockTicksPerSecond uint64
 	scopeEnabled        bool
+	approvals           *approval.Store
 	closing             bool
 }
 
@@ -197,6 +200,21 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		return Snapshot{}, err
 	}
 	decision, err := m.policy.DecideCommandForWorkdir(command, args, cwd)
+	approvalID := ""
+	if err != nil && decision.Class == policy.ClassDestructive &&
+		decision.Reason == "command class is not enabled" &&
+		decision.Profile == policy.ProfileOperator &&
+		opts.ApprovalToken != "" && m.approvals != nil {
+		approved, approvalErr := m.approvals.Validate(opts.ApprovalToken, command, args, cwd)
+		if approvalErr == nil {
+			approvalID = approved.ID
+			decision.Allowed = true
+			decision.Reason = "one-time destructive approval"
+			err = nil
+		} else {
+			err = fmt.Errorf("destructive approval rejected: %w", approvalErr)
+		}
+	}
 	if err != nil {
 		m.log(audit.Event{
 			Type: "job_rejected", Command: command, Args: args, Workdir: cwd, Result: err.Error(),
@@ -322,6 +340,16 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	cmd.Stderr = &quotaWriter{dst: stderr, quota: quota}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
+	if approvalID != "" {
+		if _, err := m.approvals.Consume(opts.ApprovalToken, command, args, cwd); err != nil {
+			releaseReservation()
+			_ = stdout.Close()
+			_ = stderr.Close()
+			_ = os.RemoveAll(jobDir)
+			return Snapshot{}, fmt.Errorf("consume destructive approval: %w", err)
+		}
+	}
+
 	j := &Job{
 		ID: id, Command: command, CommandClass: decision.Class,
 		Args: append([]string(nil), args...), Workdir: cwd,
@@ -391,6 +419,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 			"process_limit":          processLimit,
 			"cpu_quota_percent":      cpuQuotaPercent,
 			"scope_unit":             scopeUnit,
+			"approval_id":            approvalID,
 		},
 	})
 
@@ -872,6 +901,18 @@ func (m *Manager) AuditLogger() *audit.Logger {
 
 func (m *Manager) StateDir() string {
 	return m.root
+}
+
+func (m *Manager) SetApprovalStore(store *approval.Store) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.approvals = store
+}
+
+func (m *Manager) ApprovalStore() *approval.Store {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.approvals
 }
 
 type outputQuota struct {

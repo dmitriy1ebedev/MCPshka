@@ -16,6 +16,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"mcpshka/internal/approval"
 	"mcpshka/internal/artifacts"
 	"mcpshka/internal/audit"
 	"mcpshka/internal/deploy"
@@ -31,7 +32,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.30"
+const Version = "0.1.a.31"
 
 type EmptyInput struct{}
 
@@ -39,6 +40,17 @@ type ExecClassifyInput struct {
 	Command string   "json:\"command\" jsonschema:\"Executable name or absolute path.\""
 	Args    []string "json:\"args,omitempty\" jsonschema:\"Arguments used for risk classification.\""
 	Workdir string   "json:\"workdir,omitempty\" jsonschema:\"Optional project workdir used to resolve a role profile.\""
+}
+
+type ApprovalRequestInput struct {
+	Command    string   "json:\"command\" jsonschema:\"Destructive executable to approve.\""
+	Args       []string "json:\"args,omitempty\" jsonschema:\"Exact arguments bound to the approval.\""
+	Workdir    string   "json:\"workdir,omitempty\" jsonschema:\"Exact canonical working directory bound to the approval.\""
+	TTLSeconds int64    "json:\"ttl_seconds,omitempty\" jsonschema:\"Approval lifetime in seconds; defaults to 600 and is capped at 1800.\""
+}
+
+type ApprovalStatusInput struct {
+	ApprovalID string "json:\"approval_id\" jsonschema:\"Approval request identifier.\""
 }
 
 type ExecStartInput struct {
@@ -51,6 +63,7 @@ type ExecStartInput struct {
 	CPUTimeSeconds   int64             "json:\"cpu_time_seconds,omitempty\" jsonschema:\"Aggregate CPU-time ceiling in seconds; defaults to 1800 and is capped at 21600.\""
 	ProcessLimit     int               "json:\"process_limit,omitempty\" jsonschema:\"Maximum processes in the job group; defaults to 64 and is capped at 256.\""
 	CPUQuotaPercent  int               "json:\"cpu_quota_percent,omitempty\" jsonschema:\"Optional cgroup CPU quota percent when systemd scopes are enabled; defaults to 200 and is capped at 400.\""
+	ApprovalToken    string            "json:\"approval_token,omitempty\" jsonschema:\"One-time token bound to this exact destructive command, arguments and workdir.\""
 	Env              map[string]string `json:"env,omitempty" jsonschema:"Explicit additional environment variables; baseline keys cannot be overridden."`
 	IdempotencyKey   string            "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key. Reusing it with the same request returns the original job; a different request is rejected.\""
 }
@@ -205,6 +218,11 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	verifier := verify.New(manager.Policy())
 	leases := projectlease.New(filepath.Join(filepath.Dir(manager.StateDir()), "leases"), manager.Policy())
 	idempotencyStore := idempotency.New(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"))
+	approvalStore := manager.ApprovalStore()
+	if approvalStore == nil {
+		approvalStore = approval.New(filepath.Join(filepath.Dir(manager.StateDir()), "approvals"))
+		manager.SetApprovalStore(approvalStore)
+	}
 	closed := false
 	destructive := true
 	nonDestructive := false
@@ -243,6 +261,45 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
+		Name:        "approval_request",
+		Description: "Create a pending one-time approval request for an exact destructive command, arguments and canonical workdir. This never grants the approval.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ApprovalRequestInput) (*mcp.CallToolResult, approval.Request, error) {
+		cwd, err := manager.Policy().CheckWorkdir(in.Workdir)
+		if err != nil {
+			return nil, approval.Request{}, err
+		}
+		decision, policyErr := manager.Policy().DecideCommandForWorkdir(in.Command, in.Args, cwd)
+		if decision.Class != policy.ClassDestructive {
+			return nil, approval.Request{}, fmt.Errorf("approval_request only accepts destructive operations, got %s", decision.Class)
+		}
+		if decision.Reason == "explicit denylist" {
+			return nil, approval.Request{}, fmt.Errorf("explicitly denied command cannot be approved")
+		}
+		if decision.Profile != policy.ProfileOperator {
+			return nil, approval.Request{}, fmt.Errorf("destructive approvals require operator profile")
+		}
+		if policyErr == nil {
+			return nil, approval.Request{}, fmt.Errorf("destructive operation is already allowed and does not need approval")
+		}
+		ttl := time.Duration(in.TTLSeconds) * time.Second
+		if in.TTLSeconds <= 0 {
+			ttl = approval.DefaultTTL
+		}
+		out, err := approvalStore.Request(in.Command, in.Args, cwd, ttl)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "approval_status",
+		Description: "Inspect a destructive approval request without exposing its secret token.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ApprovalStatusInput) (*mcp.CallToolResult, approval.Request, error) {
+		out, err := approvalStore.Status(in.ApprovalID)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
 		Name:        "idempotency_status",
 		Description: "Inspect durable PENDING, COMPLETED or FAILED state for a retry key. PENDING after an interrupted request is UNKNOWN outcome and must be reconciled rather than blindly replayed.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -274,6 +331,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 				MemoryLimitBytes: in.MemoryLimitBytes,
 				ProcessLimit:     in.ProcessLimit,
 				CPUQuotaPercent:  in.CPUQuotaPercent,
+				ApprovalToken:    in.ApprovalToken,
 				Env:              in.Env,
 			}
 			if in.CPUTimeSeconds > 0 {

@@ -21,7 +21,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.30
+## Current alpha: 0.1.a.31
 
 Implemented:
 
@@ -53,6 +53,8 @@ Implemented:
 - optional per-project role overrides resolved by canonical workdir, with most-specific project root winning
 - exec_classify can evaluate the effective role profile for a supplied workdir
 - explicit denylist remains as defense in depth for machine power/filesystem formatting commands
+- destructive commands remain blocked by default but can use a short-lived, one-time approval token bound to exact command, argv and canonical workdir
+- approval_request and approval_status never expose a granted token; approval-grant is a separate privileged CLI action and tokens are stored only as hashes
 - command class persisted in job metadata and audit records
 - minimal child environment
 - persistent job metadata with atomic writes
@@ -104,6 +106,7 @@ MCPshka is deployed on the H96 Max X3 and validated end to end from ChatGPT thro
     mcpshka status
     mcpshka verify-production
     mcpshka deploy-self <candidate_path> <expected_version>
+    mcpshka approval-grant <approval_id>
     mcpshka mcp-stdio
     MCPSHKA_TOKEN=... mcpshka mcp-http
 
@@ -143,6 +146,7 @@ Profile commands are direct executable+argv definitions, not shell strings. They
 
     cmd/mcpshka          CLI entry point
     internal/jobs         asynchronous process lifecycle and bounded output
+    internal/approval     durable one-time destructive-operation approvals
     internal/artifacts    short-lived streaming download tickets
     internal/audit        rotated JSONL audit trail and redaction
     internal/deploy       guarded self-deployment scheduling and durable status
@@ -166,9 +170,9 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.30 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.31 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
-Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. The project still needs approvals for destructive work, a dedicated service identity/sandbox boundary, OAuth-capable authentication and a hardened outbound relay before remote deployment.
+Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. Destructive commands now require a separate one-time approval capability, while explicitly denied commands remain unapprovable. The project still needs a dedicated service identity/sandbox boundary and OAuth-capable authentication before wider remote deployment.
 
 Claude Free is an explicit compatibility target through its single custom remote MCP connector; see docs/CLIENT_COMPATIBILITY.md.
 

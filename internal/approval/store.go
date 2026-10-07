@@ -1,0 +1,316 @@
+package approval
+
+import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+type State string
+
+const (
+	StatePending  State = "pending"
+	StateGranted  State = "granted"
+	StateConsumed State = "consumed"
+	StateExpired  State = "expired"
+
+	DefaultTTL = 10 * time.Minute
+	MaxTTL     = 30 * time.Minute
+)
+
+type Request struct {
+	ID         string    `json:"id"`
+	Command    string    `json:"command"`
+	Args       []string  `json:"args,omitempty"`
+	Workdir    string    `json:"workdir"`
+	State      State     `json:"state"`
+	CreatedAt  time.Time `json:"created_at"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	GrantedAt  time.Time `json:"granted_at,omitempty"`
+	ConsumedAt time.Time `json:"consumed_at,omitempty"`
+}
+
+type record struct {
+	Request
+	TokenHash string `json:"token_hash,omitempty"`
+}
+
+type Store struct {
+	root string
+	mu   sync.Mutex
+}
+
+func New(root string) *Store {
+	return &Store{root: filepath.Clean(root)}
+}
+
+func (s *Store) Root() string { return s.root }
+
+func (s *Store) Request(command string, args []string, workdir string, ttl time.Duration) (Request, error) {
+	command = strings.TrimSpace(command)
+	workdir = strings.TrimSpace(workdir)
+	if command == "" || workdir == "" {
+		return Request{}, errors.New("command and workdir are required")
+	}
+	if ttl <= 0 {
+		ttl = DefaultTTL
+	}
+	if ttl > MaxTTL {
+		ttl = MaxTTL
+	}
+	id, err := randomHex(12)
+	if err != nil {
+		return Request{}, err
+	}
+	now := time.Now().UTC()
+	rec := record{Request: Request{
+		ID: id, Command: command, Args: append([]string(nil), args...), Workdir: workdir,
+		State: StatePending, CreatedAt: now, ExpiresAt: now.Add(ttl),
+	}}
+	err = s.locked(func() error {
+		path := s.path(id)
+		if _, err := os.Lstat(path); err == nil {
+			return errors.New("approval id collision")
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		return writeRecord(path, rec)
+	})
+	if err != nil {
+		return Request{}, err
+	}
+	return rec.Request, nil
+}
+
+func (s *Store) Status(id string) (Request, error) {
+	if !validID(id) {
+		return Request{}, errors.New("invalid approval id")
+	}
+	var rec record
+	err := s.locked(func() error {
+		var err error
+		rec, err = readRecord(s.path(id))
+		return err
+	})
+	if err != nil {
+		return Request{}, err
+	}
+	return public(rec, time.Now().UTC()), nil
+}
+
+func (s *Store) Grant(id string) (string, Request, error) {
+	if !validID(id) {
+		return "", Request{}, errors.New("invalid approval id")
+	}
+	var token string
+	var out Request
+	err := s.locked(func() error {
+		rec, err := readRecord(s.path(id))
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		if rec.State != StatePending {
+			return fmt.Errorf("approval %s is %s", id, rec.State)
+		}
+		if !now.Before(rec.ExpiresAt) {
+			return fmt.Errorf("approval %s expired", id)
+		}
+		secret, err := randomHex(32)
+		if err != nil {
+			return err
+		}
+		sum := sha256.Sum256([]byte(secret))
+		rec.TokenHash = hex.EncodeToString(sum[:])
+		rec.State = StateGranted
+		rec.GrantedAt = now
+		if err := writeRecord(s.path(id), rec); err != nil {
+			return err
+		}
+		token = id + "." + secret
+		out = public(rec, now)
+		return nil
+	})
+	return token, out, err
+}
+
+func (s *Store) Validate(token, command string, args []string, workdir string) (Request, error) {
+	return s.check(token, command, args, workdir, false)
+}
+
+func (s *Store) Consume(token, command string, args []string, workdir string) (Request, error) {
+	return s.check(token, command, args, workdir, true)
+}
+
+func (s *Store) check(token, command string, args []string, workdir string, consume bool) (Request, error) {
+	id, secret, err := parseToken(token)
+	if err != nil {
+		return Request{}, err
+	}
+	var out Request
+	err = s.locked(func() error {
+		rec, err := readRecord(s.path(id))
+		if err != nil {
+			return err
+		}
+		now := time.Now().UTC()
+		if rec.State != StateGranted {
+			return fmt.Errorf("approval %s is %s", id, rec.State)
+		}
+		if !now.Before(rec.ExpiresAt) {
+			return fmt.Errorf("approval %s expired", id)
+		}
+		sum := sha256.Sum256([]byte(secret))
+		got := hex.EncodeToString(sum[:])
+		if len(got) != len(rec.TokenHash) || subtle.ConstantTimeCompare([]byte(got), []byte(rec.TokenHash)) != 1 {
+			return errors.New("invalid approval token")
+		}
+		if rec.Command != command || rec.Workdir != workdir || !equalStrings(rec.Args, args) {
+			return errors.New("approval token does not match requested operation")
+		}
+		if consume {
+			rec.State = StateConsumed
+			rec.ConsumedAt = now
+			rec.TokenHash = ""
+			if err := writeRecord(s.path(id), rec); err != nil {
+				return err
+			}
+		}
+		out = public(rec, now)
+		return nil
+	})
+	return out, err
+}
+
+func (s *Store) locked(fn func() error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := os.MkdirAll(s.root, 0700); err != nil {
+		return err
+	}
+	if err := os.Chmod(s.root, 0700); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(filepath.Join(s.root, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	return fn()
+}
+
+func (s *Store) path(id string) string {
+	return filepath.Join(s.root, id+".json")
+}
+
+func readRecord(path string) (record, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return record{}, err
+	}
+	if len(data) > 64*1024 {
+		return record{}, errors.New("approval record exceeds limit")
+	}
+	var rec record
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&rec); err != nil {
+		return record{}, err
+	}
+	if !validID(rec.ID) || rec.Command == "" || rec.Workdir == "" {
+		return record{}, errors.New("invalid approval record")
+	}
+	return rec, nil
+}
+
+func writeRecord(path string, rec record) error {
+	data, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".approval-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	if err := tmp.Chmod(0600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
+}
+
+func public(rec record, now time.Time) Request {
+	out := rec.Request
+	out.Args = append([]string(nil), rec.Args...)
+	if out.State != StateConsumed && !now.Before(out.ExpiresAt) {
+		out.State = StateExpired
+	}
+	return out
+}
+
+func parseToken(token string) (string, string, error) {
+	id, secret, ok := strings.Cut(strings.TrimSpace(token), ".")
+	if !ok || !validID(id) || len(secret) != 64 {
+		return "", "", errors.New("invalid approval token")
+	}
+	if _, err := hex.DecodeString(secret); err != nil {
+		return "", "", errors.New("invalid approval token")
+	}
+	return id, secret, nil
+}
+
+func validID(id string) bool {
+	if len(id) != 24 {
+		return false
+	}
+	_, err := hex.DecodeString(id)
+	return err == nil
+}
+
+func randomHex(n int) (string, error) {
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
