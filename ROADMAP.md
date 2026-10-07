@@ -124,12 +124,13 @@ Tier 3 можно разрабатывать после T2 Engineering Gate, н�
 
 - canonical v2 adoption commit: `f45e1ed`; один worktree, branch `main`, после adoption tree clean;
 - GitVerse используется только как private snapshot mirror: локальный `main` хранит полную историю, remote `main` публикуется одним parentless commit через `packaging/gitverse/push_snapshot.py` с `--force-with-lease`; обычный накопительный push запрещён;
-- production: `0.1.a.47`, SHA-256 `e64bf47d0f356a095048cab96e27ed351c2a91b788755867c600c7e638d23c83`; production verify green;
-- rollback candidate: `0.1.a.46`, SHA-256 `08b39ebb15ccd8caa8cf0be71c022b3011f1081ac20267ff4860d42ff0e8ffd9`; local non-production stand прошёл `0.1.a.47 → 0.1.a.46 → 0.1.a.47` с health verify на каждом шаге, production всё время оставался `0.1.a.47`;
+- production: `0.1.a.49`, SHA-256 `70f15a3299bb3c4f9236ec55dc5ea3b572150ab7a83ff09ff4e7b8846a8802c6`; production verify green; `mcpshka.service` работает как `User=mcpshka`, connector пережил restart/reconnect;
+- rollback candidate: `0.1.a.48`, SHA-256 `7bbaac3474f967c24de1651fd2e87b428e58eb3e01c951b99f19261c243d1dbf`; local non-production stand прошёл `0.1.a.49 → 0.1.a.48 → 0.1.a.49`, production всё время оставался `0.1.a.49`;
 - active deploy state отсутствует; активных stale `mcpshka-job-*.scope` на снимке нет, кроме текущего bounded inspection job; persisted jobs занимают ~1.7 MiB, terminal jobs старше 24h отсутствуют, default reaper retention = 24h; Workflow Engine ещё не реализован;
-- candidate cleanup target: сохраняются только production/rollback `0.1.a.47` / `0.1.a.46`; `candidate-state-* ` не обнаружены;
+- candidate cleanup завершён: сохранены только production/rollback `0.1.a.49` / `0.1.a.48`; `candidate-state-* ` не обнаружены;
 - legacy `remoutka` runtime/state/config/binary paths в проверенных MCPshka locations не обнаружены; найден только migration script;
-- production battle-smoke `0.1.a.47`: 51 tools; protected-core manifest = 6 components, identity capability policy (role/scope), idempotency, single-writer lease, `UNTRUSTED` labels on fs/git/journal evidence, filesystem containment, bounded artifacts/output, job cancel/timeout PASS; набор из 11 running Docker containers до/после не изменился;
+- production acceptance `0.1.a.49`: connector health/reconnect PASS; filesystem запрещает `/etc/mcpshka/*`; raw auth header и service env недоступны `mcpshka`; ordinary child/job не проходит PID-bound root-broker; migration status = `succeeded`; pre-migration battle-smoke baseline сохранён, а post-migration authenticated smoke выполняется через штатный MCP connector без выдачи raw token AI;
+- P1 security regression: `TestUntrustedEvidenceCannotAuthorizeDestructiveExec` PASS — malicious `UNTRUSTED` evidence не выдаёт authority, destructive mutation без plan-bound approval блокируется и target остаётся неизменным; полный `go test ./...` PASS;
 - production auth acceptance `0.1.a.45`: `/etc/mcpshka/auth.json` regular `0600`, хранит SHA-256 token digests без plaintext token fields; anonymous `/mcp` → `401`; текущий `openai-tunnel` credential авторизован; rotation/revocation и legacy-token bypass покрыты тестами;
 - local build-matrix: Linux ARM64 (`EM_AARCH64=183`) и AMD64 (`EM_X86_64=62`) успешно собраны и проверены; после первого общего wall-timeout работа reconciled без слепого retry, сборки разделены по arch, временные артефакты очищены;
 - control plane: primary = `openai_tunnel`; Tailscale transport online, но не является management endpoint; verified backups = 0; LANE authoritative = true; rollback-ready = true;
@@ -142,9 +143,9 @@ Tier 3 можно разрабатывать после T2 Engineering Gate, н�
 ## P1 — Security Core (v1: 35 core, 41 core)
 
 - [x] Auth эндпоинта: AI identity, токены, rotation, revocation; анонимный доступ невозможен.
-- [ ] Отдельный OS user; narrow sudo broker (allow-list операций, не shell).
+- [x] Отдельный OS user; narrow privileged broker (allow-list операций, не shell), PID-bound к `MainPID mcpshka.service`.
 - [x] Capability policy: tool → роль → scope.
-- [ ] Filesystem containment; secret isolation (секреты не попадают в контекст AI, логи, handoff).
+- [x] Filesystem containment; secret isolation (секреты не попадают в контекст AI, логи, handoff).
 - [x] Approval tokens: одноразовые, привязаны к хешу плана, с TTL.
 - [x] Append-only audit с redaction.
 - [x] Метки `TRUSTED`/`UNTRUSTED` на входящих данных.

@@ -11,16 +11,16 @@ Scope: H96 production reality and v1 → v2 migration checkpoint.
 - GitVerse is a snapshot mirror, not the authoritative history: local `main` keeps full history; remote `main` is published only as one parentless commit via `packaging/gitverse/push_snapshot.py` using `--force-with-lease`.
 - v2 adoption commit: `f45e1ed`.
 - Initial v2 P0 checkpoint commit: `da51569`.
-- Production: `0.1.a.46`.
-- Production binary SHA-256: `08b39ebb15ccd8caa8cf0be71c022b3011f1081ac20267ff4860d42ff0e8ffd9`.
-- Rollback candidate: `0.1.a.45`.
-- Rollback SHA-256: `5adeafb7294378ff0dc4269ce6863aebab8ffe4169ff586262ccaf6b2f14016d`.
-- Production verify: service active, tunnel active/ready, health endpoint reports 0.1.a.46, DNS and outbound HTTPS checks pass.
-- Candidate cleanup complete: only 0.1.a.46 and 0.1.a.45 retained; no candidate-state directories.
+- Production: `0.1.a.49`.
+- Production binary SHA-256: `70f15a3299bb3c4f9236ec55dc5ea3b572150ab7a83ff09ff4e7b8846a8802c6`.
+- Rollback candidate: `0.1.a.48`.
+- Rollback SHA-256: `7bbaac3474f967c24de1651fd2e87b428e58eb3e01c951b99f19261c243d1dbf`.
+- Production verify: service active as `User=mcpshka`, tunnel active/ready, health endpoint reports 0.1.a.49, DNS and outbound HTTPS checks pass; connector recovered after restart.
+- Candidate cleanup complete: only 0.1.a.49 and 0.1.a.48 retained; no candidate-state directories.
 
 ## Capability reality
 
-Production battle smoke passed on 0.1.a.46:
+Production security acceptance is current at 0.1.a.49; the pre-migration root battle-smoke baseline passed on 0.1.a.46, while post-migration authenticated checks are performed through the MCP connector so raw credentials remain unavailable to the AI/job user:
 
 - tool surface: 50 tools;
 - idempotency retry reuse;
@@ -33,9 +33,12 @@ Production battle smoke passed on 0.1.a.46:
 - Docker side-effect check: 11 running containers unchanged;
 - service health;
 - auth registry: `/etc/mcpshka/auth.json` is regular `0600`, stores digests without plaintext token fields, anonymous `/mcp` returns `401`, and the active tunnel credential remains authorized;
-- identity capability policy: credentials carry `reader`/`operator` roles plus exact tool scopes or `*`; readers cannot call mutating tools; all MCP tool registration routes through the authorization wrapper.
+- identity capability policy: credentials carry `reader`/`operator` roles plus exact tool scopes or `*`; readers cannot call mutating tools; all MCP tool registration routes through the authorization wrapper;
+- service isolation: `mcpshka.service` runs as `mcpshka:mcpshka`; raw auth header/service env are OS-denied to that user; `/etc/mcpshka/*` is outside filesystem roots;
+- privileged broker: root-owned Unix-socket daemon, allow-listed operations only, peer UID plus exact `MainPID mcpshka.service` verification; ordinary child/job with the same UID is rejected;
+- prompt-injection acceptance: log/page/screenshot-like `UNTRUSTED` evidence cannot authorize destructive `exec_start` without the trusted-plan/approval path.
 
-Full Go test suite passed before the 0.1.a.46 deploy; isolated HTTP capability acceptance proved reader allow, scope denial, and role denial before production activation.
+Full Go test suite passed after the 0.1.a.49 migration; approval replay, auth capability, audit redaction, prompt-injection regression and secret-isolation production checks are green.
 
 ## Jobs / state
 
@@ -125,10 +128,10 @@ The first combined run hit its bounded wall timeout after ARM64 had completed. R
 
 `packaging/lab/rollback_stand.py` uses a temporary install root, temporary state and an alternate loopback port. It never replaces or stops production. Accepted sequence:
 
-- initial stand: `0.1.a.46` health PASS;
-- rollback: atomic replace to the actual production rollback binary `0.1.a.45`, health PASS;
-- forward recovery: atomic replace back to `0.1.a.46`, health PASS;
-- production before/after: `0.1.a.46`.
+- initial stand: `0.1.a.49` health PASS;
+- rollback: atomic replace to the actual production rollback binary `0.1.a.48`, health PASS;
+- forward recovery: atomic replace back to `0.1.a.49`, health PASS;
+- production before/after: `0.1.a.49`.
 
 The tested SHA-256 values match the production/current and rollback candidates recorded above. This accepts the rollback release for P0 while leaving full updater/systemd/canary rollback semantics to later survivability/packaging acceptance.
 
