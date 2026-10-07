@@ -123,6 +123,7 @@ Tier 3 можно разрабатывать после T2 Engineering Gate, н�
 ### Migration baseline — 2026-10-07
 
 - canonical v2 adoption commit: `f45e1ed`; один worktree, branch `main`, после adoption tree clean;
+- GitVerse используется только как private snapshot mirror: локальный `main` хранит полную историю, remote `main` публикуется одним parentless commit через `packaging/gitverse/push_snapshot.py` с `--force-with-lease`; обычный накопительный push запрещён;
 - production: `0.1.a.41`, SHA-256 `52c55c7b1844b20966be63f75a35511675aaac049a234b68183dc145f610cef5`; production verify green;
 - rollback candidate: `0.1.a.40`, SHA-256 `3e8e33dccf4951dd535aed416d1b4e8a53bd6b1f8762c5a514a617cd1b03f8b5`; local non-production stand прошёл `0.1.a.41 → 0.1.a.40 → 0.1.a.41` с health verify на каждом шаге, production всё время оставался `0.1.a.41`;
 - active deploy state отсутствует; активных stale `mcpshka-job-*.scope` на снимке нет, кроме текущего bounded inspection job; persisted jobs занимают ~1.7 MiB, terminal jobs старше 24h отсутствуют, default reaper retention = 24h; Workflow Engine ещё не реализован;

@@ -8,6 +8,7 @@ Scope: H96 production reality and v1 → v2 migration checkpoint.
 
 - Repository: `/root/repos/mcpshka`, branch `main`, single worktree.
 - Git remote `origin`: private GitVerse repository; SSH push verified.
+- GitVerse is a snapshot mirror, not the authoritative history: local `main` keeps full history; remote `main` is published only as one parentless commit via `packaging/gitverse/push_snapshot.py` using `--force-with-lease`.
 - v2 adoption commit: `f45e1ed`.
 - Initial v2 P0 checkpoint commit: `da51569`.
 - Production: `0.1.a.41`.
