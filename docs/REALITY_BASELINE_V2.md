@@ -116,13 +116,23 @@ Production `/healthz` returned HTTP 200 before and after the run. This validates
 
 The first combined run hit its bounded wall timeout after ARM64 had completed. Reality was reconciled, the finished ARM64 binary was verified, no compiler processes remained, stale temp output was removed, and the harness was changed to support per-architecture runs instead of blindly retrying both builds. External CI integration remains open.
 
+## Local rollback stand
+
+`packaging/lab/rollback_stand.py` uses a temporary install root, temporary state and an alternate loopback port. It never replaces or stops production. Accepted sequence:
+
+- initial stand: `0.1.a.41` health PASS;
+- rollback: atomic replace to `0.1.a.40`, health PASS;
+- forward recovery: atomic replace back to `0.1.a.41`, health PASS;
+- production before/after: `0.1.a.41`.
+
+The tested SHA-256 values match the production/current and rollback candidates recorded above. This accepts the rollback release for P0 while leaving full updater/systemd/canary rollback semantics to later survivability/packaging acceptance.
+
 ## P0 acceptance still open
 
-1. Restore `0.1.a.40` on a non-production stand and verify forward recovery to `0.1.a.41`.
-2. Establish a reproducible netns/VM + canary environment for destructive/remote fault injection.
-3. Re-run the required fault scenarios against that stand and validate recovery semantics, not only fault reproduction.
-4. Wire the verified ARM64/AMD64 build-matrix harness into external CI for the v2 acceptance path.
-5. Fix final H96 admission/alert budget thresholds from the recorded baseline and enforce them in the later Health/Resource Discipline layers.
-6. Establish/verify independent OOB management paths required by v2.
+1. Establish a reproducible netns/VM + canary environment for destructive/remote fault injection.
+2. Re-run the required fault scenarios against that stand and validate recovery semantics, not only fault reproduction.
+3. Wire the verified ARM64/AMD64 build-matrix harness into external CI for the v2 acceptance path.
+4. Fix final H96 admission/alert budget thresholds from the recorded baseline and enforce them in the later Health/Resource Discipline layers.
+5. Establish/verify independent OOB management paths required by v2 (implementation belongs to P4).
 
 Production H96 must not be used as the destructive fault-injection stand.
