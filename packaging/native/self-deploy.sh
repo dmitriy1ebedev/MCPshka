@@ -14,6 +14,7 @@ PREVIOUS=/usr/local/bin/mcpshka.previous
 SERVICE=mcpshka.service
 TUNNEL=mcpshka-tunnel.service
 LOCK=/run/mcpshka-self-deploy.lock
+AUTH_MIGRATOR=/root/repos/mcpshka/packaging/native/migrate-auth-registry.py
 STARTED_AT="$(date -u +%FT%TZ)"
 
 [[ "$MODE" == "deploy" ]] || { echo "invalid mode" >&2; exit 2; }
@@ -120,6 +121,9 @@ systemctl -q is-active "$SERVICE" || fail_before_swap "service is not active"
 systemctl -q is-active "$TUNNEL" || fail_before_swap "tunnel is not active"
 getent ahostsv4 api.openai.com >/dev/null 2>&1 || fail_before_swap "DNS is not working"
 curl -sS -o /dev/null --connect-timeout 4 --max-time 8 https://api.openai.com/ || fail_before_swap "HTTPS is not working"
+
+[[ -x "$AUTH_MIGRATOR" ]] || fail_before_swap "auth registry migrator is missing"
+python3 "$AUTH_MIGRATOR" prepare >/dev/null || fail_before_swap "auth registry preparation failed"
 
 prev_tmp="$(mktemp /usr/local/bin/.mcpshka.previous.XXXXXX)" || fail_before_swap "cannot allocate rollback temp"
 if ! cp -p "$TARGET" "$prev_tmp"; then
