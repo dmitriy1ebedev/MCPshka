@@ -83,6 +83,11 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 			return nil, err
 		}
 		bin = "/usr/bin/docker"
+	case "systemd-run":
+		if err := validateSystemdRun(args); err != nil {
+			return nil, err
+		}
+		bin = "/usr/bin/systemd-run"
 	default:
 		return nil, fmt.Errorf("unsupported broker family %q", family)
 	}
@@ -245,6 +250,88 @@ func validateDocker(cfg Config, args []string) error {
 		}
 	}
 	return fmt.Errorf("unsupported docker arguments: %q", args)
+}
+
+func validateSystemdRun(args []string) error {
+	if len(args) < 7 {
+		return errors.New("unsupported systemd-run form")
+	}
+	if !strings.HasPrefix(args[0], "--unit=") ||
+		args[1] != "--collect" ||
+		args[2] != "--no-block" ||
+		args[3] != "--property=Type=oneshot" ||
+		args[5] != "--property=UMask=0077" {
+		return errors.New("unsupported systemd-run form")
+	}
+
+	unit := strings.TrimPrefix(args[0], "--unit=")
+	helper := args[6]
+	switch helper {
+	case "/root/repos/mcpshka/packaging/native/install-broker.sh":
+		if len(args) != 7 ||
+			args[4] != "--property=TimeoutStartSec=90s" ||
+			!validTransientUnit(unit, "mcpshka-broker-install-") {
+			return errors.New("unsupported broker installer transient")
+		}
+		return nil
+	case "/root/repos/mcpshka/packaging/native/self-deploy.sh":
+		if len(args) != 13 ||
+			args[4] != "--property=TimeoutStartSec=120s" ||
+			args[7] != "deploy" {
+			return errors.New("unsupported self-deploy transient")
+		}
+		id := args[8]
+		if !validTransientID(id) || unit != "mcpshka-deploy-"+id {
+			return errors.New("invalid self-deploy identity")
+		}
+		candidate := filepath.Clean(args[9])
+		if filepath.Dir(candidate) != "/root/repos/mcpshka/bin" ||
+			!strings.HasPrefix(filepath.Base(candidate), "mcpshka-") ||
+			!strings.HasSuffix(filepath.Base(candidate), ".candidate") {
+			return errors.New("invalid self-deploy candidate")
+		}
+		if !validBareVersion(args[10]) || !validBareVersion(args[11]) {
+			return errors.New("invalid self-deploy version")
+		}
+		if filepath.Clean(args[12]) != "/var/lib/mcpshka/deploys/"+id+".json" {
+			return errors.New("invalid self-deploy status path")
+		}
+		return nil
+	default:
+		return errors.New("unsupported systemd-run helper")
+	}
+}
+
+func validTransientUnit(unit, prefix string) bool {
+	if !strings.HasPrefix(unit, prefix) {
+		return false
+	}
+	return validTransientID(strings.TrimPrefix(unit, prefix))
+}
+
+func validTransientID(id string) bool {
+	if len(id) < 8 || len(id) > 64 {
+		return false
+	}
+	for _, r := range id {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || r == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validBareVersion(v string) bool {
+	if v == "" || len(v) > 64 {
+		return false
+	}
+	for _, r := range v {
+		if r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == '/' || r == '\\' {
+			return false
+		}
+	}
+	return true
 }
 
 func safeDockerTemplate(v string) bool {

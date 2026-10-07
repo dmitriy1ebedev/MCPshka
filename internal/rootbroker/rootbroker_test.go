@@ -94,6 +94,45 @@ func TestDockerValidation(t *testing.T) {
 	}
 }
 
+func TestSystemdRunValidation(t *testing.T) {
+	id := "1791375474638-afa82bd97354"
+	ok := [][]string{
+		{
+			"--unit=mcpshka-broker-install-" + id,
+			"--collect", "--no-block", "--property=Type=oneshot",
+			"--property=TimeoutStartSec=90s", "--property=UMask=0077",
+			"/root/repos/mcpshka/packaging/native/install-broker.sh",
+		},
+		{
+			"--unit=mcpshka-deploy-" + id,
+			"--collect", "--no-block", "--property=Type=oneshot",
+			"--property=TimeoutStartSec=120s", "--property=UMask=0077",
+			"/root/repos/mcpshka/packaging/native/self-deploy.sh",
+			"deploy", id,
+			"/root/repos/mcpshka/bin/mcpshka-0.1.a.49.candidate",
+			"0.1.a.49", "0.1.a.48",
+			"/var/lib/mcpshka/deploys/" + id + ".json",
+		},
+	}
+	for _, args := range ok {
+		if err := validateSystemdRun(args); err != nil {
+			t.Fatalf("accepted systemd-run rejected %v: %v", args, err)
+		}
+	}
+
+	bad := [][]string{
+		{"--unit=x", "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=90s", "--property=UMask=0077", "/bin/sh"},
+		{"--unit=mcpshka-broker-install-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=90s", "--property=UMask=0077", "/root/repos/mcpshka/packaging/native/install-broker.sh", "extra"},
+		{"--unit=mcpshka-deploy-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=120s", "--property=UMask=0077", "/root/repos/mcpshka/packaging/native/self-deploy.sh", "deploy", id, "/tmp/evil", "0.1.a.49", "0.1.a.48", "/var/lib/mcpshka/deploys/" + id + ".json"},
+		{"--unit=mcpshka-deploy-" + id, "--collect", "--no-block", "--property=Type=oneshot", "--property=TimeoutStartSec=120s", "--property=UMask=0077", "/root/repos/mcpshka/packaging/native/self-deploy.sh", "deploy", id, "/root/repos/mcpshka/bin/mcpshka-0.1.a.49.candidate", "0.1.a.49", "0.1.a.48", "/tmp/status.json"},
+	}
+	for _, args := range bad {
+		if err := validateSystemdRun(args); err == nil {
+			t.Fatalf("unsafe systemd-run accepted: %v", args)
+		}
+	}
+}
+
 func TestLoadConfigRejectsBroadPermissionsAndSymlink(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "broker.json")

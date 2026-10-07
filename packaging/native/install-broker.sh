@@ -12,6 +12,7 @@ SUDOERS_FILE="/etc/sudoers.d/mcpshka-broker"
 UNIT_SOURCE="$ROOT_DIR/packaging/systemd/mcpshka-broker.service"
 UNIT_TARGET="/etc/systemd/system/mcpshka-broker.service"
 MCPSHKA_USER="mcpshka"
+BROKER_SOCKET="/run/mcpshka-broker/broker.sock"
 
 if [[ $EUID -ne 0 ]]; then echo "install-broker.sh must run as root" >&2; exit 1; fi
 if [[ ! -x "$BROKER_SOURCE" ]]; then echo "missing broker binary: $BROKER_SOURCE" >&2; exit 1; fi
@@ -50,7 +51,7 @@ if env_path.exists():
         key, value = raw.split('=', 1)
         if key in wanted:
             wanted[key] = [x.strip() for x in value.split(',') if x.strip()]
-status = ["mcpshka.service", "mcpshka-tunnel.service"]
+status = ["mcpshka.service", "mcpshka-tunnel.service", "mcpshka-broker.service"]
 for name in wanted["MCPSHKA_SYSTEMD_SERVICES"] + wanted["MCPSHKA_SYSTEMD_RESTART_SERVICES"] + wanted["MCPSHKA_SYSTEMD_MUTATION_SERVICES"]:
     if name not in status:
         status.append(name)
@@ -74,7 +75,19 @@ systemctl enable mcpshka-broker.service >/dev/null
 systemctl restart mcpshka-broker.service
 systemctl --quiet is-active mcpshka-broker.service
 
-runuser -u "$MCPSHKA_USER" -- "$BROKER_TARGET" call systemctl show --no-pager --property=Id,ActiveState mcpshka.service >/dev/null
+broker_ready=0
+for _ in {1..25}; do
+  if [[ -S "$BROKER_SOCKET" ]] &&
+     runuser -u "$MCPSHKA_USER" -- "$BROKER_TARGET" call systemctl show --no-pager --property=Id,ActiveState mcpshka.service >/dev/null 2>&1; then
+    broker_ready=1
+    break
+  fi
+  sleep 0.2
+done
+if [[ "$broker_ready" != 1 ]]; then
+  echo "broker socket did not become usable for $MCPSHKA_USER" >&2
+  exit 1
+fi
 
 # Legacy bootstrap transport is removed only after the Unix-socket broker is proven usable.
 rm -f "$SUDOERS_FILE"

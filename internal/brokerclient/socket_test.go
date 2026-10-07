@@ -11,6 +11,58 @@ import (
 	"mcpshka/internal/rootbroker"
 )
 
+func TestUnixSocketBrokerAllowsSystemdRunFamily(t *testing.T) {
+	dir := t.TempDir()
+	socket := filepath.Join(dir, "broker.sock")
+	addr := &net.UnixAddr{Name: socket, Net: "unix"}
+	ln, err := net.ListenUnix("unix", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	old := brokerSocketPath
+	brokerSocketPath = socket
+	t.Cleanup(func() { brokerSocketPath = old })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv := &rootbroker.Server{
+		Config:        rootbroker.Config{},
+		AllowedUID:    uint32(os.Getuid()),
+		MaxConcurrent: 1,
+		Run: func(_ context.Context, _ rootbroker.Config, family string, args []string) ([]byte, error) {
+			if family != "systemd-run" || len(args) != 1 || args[0] != "sentinel" {
+				t.Fatalf("unexpected request family=%q args=%v", family, args)
+			}
+			return []byte("accepted\n"), nil
+		},
+	}
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(ctx, ln) }()
+
+	callCtx, callCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer callCancel()
+	out, err := Run(callCtx, "systemd-run", "sentinel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != "accepted\n" {
+		t.Fatalf("unexpected broker output %q", out)
+	}
+
+	cancel()
+	_ = ln.Close()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("broker server did not stop")
+	}
+}
+
 func TestUnixSocketBrokerRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	socket := filepath.Join(dir, "broker.sock")

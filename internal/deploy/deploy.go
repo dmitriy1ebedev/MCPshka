@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/policy"
 )
 
@@ -80,7 +81,16 @@ func New(p *policy.Policy, stateDir string) *Service {
 	if p == nil {
 		p = policy.Default()
 	}
-	return newService(p, stateDir, DefaultRepoRoot, DefaultTarget, DefaultSystemdRun, runCommand)
+	run := commandRunner(runCommand)
+	if brokerclient.Enabled() {
+		run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+			if filepath.Clean(name) != DefaultSystemdRun {
+				return nil, fmt.Errorf("privileged broker supports only %s", DefaultSystemdRun)
+			}
+			return brokerclient.Run(ctx, "systemd-run", args...)
+		}
+	}
+	return newService(p, stateDir, DefaultRepoRoot, DefaultTarget, DefaultSystemdRun, run)
 }
 
 func newService(p *policy.Policy, stateDir, repoRoot, target, systemdRun string, run commandRunner) *Service {
