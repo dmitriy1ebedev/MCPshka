@@ -107,14 +107,27 @@ Tier 3 можно разрабатывать после T2 Engineering Gate, н�
 
 ## P0 — Reality Baseline & Lab (v1: 0)
 
-- [ ] Repo/worktrees, HEAD/status/history, незавершённые изменения, dirty tree.
-- [ ] Production version/hash, jobs/workflows/deploy state.
+- [x] Repo/worktrees, HEAD/status/history, незавершённые изменения, dirty tree.
+- [x] Production version/hash, jobs/workflows/deploy state.
 - [ ] Фактически реализованные capabilities; legacy paths/state; stale jobs; obsolete candidates; temp artifacts.
 - [ ] Rollback release существует и проверен.
-- [ ] Сверить ROADMAP с реальным состоянием; зафиксировать hash роадмапа.
-- [ ] Инвентарь реальных control paths (как AI достаёт MCP через CGNAT: каким туннелем, через какой VPS).
+- [x] Сверить ROADMAP с реальным состоянием; зафиксировать hash роадмапа.
+- [x] Инвентарь реальных control paths (как AI достаёт MCP через CGNAT: каким туннелем, через какой VPS).
 - [ ] Baseline H96: idle CPU/RAM, диск, нагрузка соседних сервисов.
 - [ ] Стенд: netns/VM + canary-узел (VPS) для fault-injection; CI-сборка ARM64/AMD64.
+
+### Migration baseline — 2026-10-07
+
+- canonical v2 adoption commit: `f45e1ed`; один worktree, branch `main`, после adoption tree clean;
+- production: `0.1.a.41`, SHA-256 `52c55c7b1844b20966be63f75a35511675aaac049a234b68183dc145f610cef5`; production verify green;
+- rollback candidate: `0.1.a.40`, SHA-256 `3e8e33dccf4951dd535aed416d1b4e8a53bd6b1f8762c5a514a617cd1b03f8b5`; наличие проверено, но restore на стенде ещё не принят;
+- active deploy state отсутствует; активных stale `mcpshka-job-*.scope` на снимке нет, кроме текущего bounded inspection job; Workflow Engine ещё не реализован;
+- candidate cleanup завершён: сохранены только production/rollback `0.1.a.41` / `0.1.a.40`; `candidate-state-* ` не обнаружены;
+- legacy `remoutka` runtime/state/config/binary paths в проверенных MCPshka locations не обнаружены; найден только migration script;
+- control plane: primary = `openai_tunnel`; Tailscale transport online, но не является management endpoint; verified backups = 0; LANE authoritative = true; rollback-ready = true;
+- критический gap P0/P4: независимый verified OOB management path пока не подтверждён;
+- текущий H96 snapshot: RAM available ~1.45 GiB из ~3.68 GiB, disk free ~6.25 GiB из ~56.4 GiB, CPU ~54°C; это рабочий snapshot, не принятый idle baseline;
+- hash pin финальной версии этого ROADMAP фиксируется Git blob hash в commit message baseline-коммита.
 
 **DONE:** отчёт «reality baseline»; rollback release восстановлен на стенде; числа baseline записаны; стенд воспроизводит минимум 3 fault-сценария (обрыв туннеля, kill процесса, disk full).
 
