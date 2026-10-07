@@ -7,6 +7,7 @@ Scope: H96 production reality and v1 → v2 migration checkpoint.
 ## Git / production
 
 - Repository: `/root/repos/mcpshka`, branch `main`, single worktree.
+- Git remotes: none configured; therefore no external repository CI can be activated yet without choosing/configuring a remote.
 - v2 adoption commit: `f45e1ed`.
 - Initial v2 P0 checkpoint commit: `da51569`.
 - Production: `0.1.a.41`.
