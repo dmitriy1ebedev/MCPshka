@@ -11,28 +11,30 @@ Scope: H96 production reality and v1 → v2 migration checkpoint.
 - GitVerse is a snapshot mirror, not the authoritative history: local `main` keeps full history; remote `main` is published only as one parentless commit via `packaging/gitverse/push_snapshot.py` using `--force-with-lease`.
 - v2 adoption commit: `f45e1ed`.
 - Initial v2 P0 checkpoint commit: `da51569`.
-- Production: `0.1.a.43`.
-- Production binary SHA-256: `e5a89cddf35ba51cd3b64da6347317530f4cb4da33e65b1fd9a7134b9ae32c1f`.
-- Rollback candidate: `0.1.a.42`.
-- Rollback SHA-256: `bdbf04a895ccefac858b45aadee5a562c3cff1ed462a2a4d4f575ac56a918e1d`.
-- Production verify: service active, tunnel active/ready, health endpoint reports 0.1.a.43, DNS and outbound HTTPS checks pass.
-- Candidate cleanup complete: only 0.1.a.43 and 0.1.a.42 retained; no candidate-state directories.
+- Production: `0.1.a.45`.
+- Production binary SHA-256: `5adeafb7294378ff0dc4269ce6863aebab8ffe4169ff586262ccaf6b2f14016d`.
+- Rollback candidate: `0.1.a.44`.
+- Rollback SHA-256: `2ef63a81ab07b5af53d4546b0ad11e112a7ac307090baebb4e90b862832d4bf9`.
+- Production verify: service active, tunnel active/ready, health endpoint reports 0.1.a.45, DNS and outbound HTTPS checks pass.
+- Candidate cleanup complete: only 0.1.a.45 and 0.1.a.44 retained; no candidate-state directories.
 
 ## Capability reality
 
-Production battle smoke passed on 0.1.a.43:
+Production battle smoke passed on 0.1.a.45:
 
 - tool surface: 50 tools;
 - idempotency retry reuse;
 - single-writer project lease + token release;
+- `UNTRUSTED` labels on fs/git/journal evidence outputs;
 - filesystem read/hash/atomic patch and symlink containment;
 - bounded artifact range and bounded job output;
 - process observation, job cancel and timeout;
 - project detection;
 - Docker side-effect check: 11 running containers unchanged;
-- service health.
+- service health;
+- auth registry: `/etc/mcpshka/auth.json` is regular `0600`, stores digests without plaintext token fields, anonymous `/mcp` returns `401`, and the active tunnel credential remains authorized.
 
-Full Go test suite for the 0.1.a.43 source passed before deploy.
+Full Go test suite for the taint/auth source passed before deploy; targeted `internal/mcpserver` tests passed again after the 0.1.a.45 version bump.
 
 ## Jobs / state
 
@@ -122,10 +124,10 @@ The first combined run hit its bounded wall timeout after ARM64 had completed. R
 
 `packaging/lab/rollback_stand.py` uses a temporary install root, temporary state and an alternate loopback port. It never replaces or stops production. Accepted sequence:
 
-- initial stand: `0.1.a.43` health PASS;
-- rollback: atomic replace to `0.1.a.42`, health PASS;
-- forward recovery: atomic replace back to `0.1.a.43`, health PASS;
-- production before/after: `0.1.a.43`.
+- initial stand: `0.1.a.45` health PASS;
+- rollback: atomic replace to the actual production rollback binary `0.1.a.44`, health PASS;
+- forward recovery: atomic replace back to `0.1.a.45`, health PASS;
+- production before/after: `0.1.a.45`.
 
 The tested SHA-256 values match the production/current and rollback candidates recorded above. This accepts the rollback release for P0 while leaving full updater/systemd/canary rollback semantics to later survivability/packaging acceptance.
 

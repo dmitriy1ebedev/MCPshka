@@ -125,7 +125,7 @@ Tier 3 можно разрабатывать после T2 Engineering Gate, н�
 - canonical v2 adoption commit: `f45e1ed`; один worktree, branch `main`, после adoption tree clean;
 - GitVerse используется только как private snapshot mirror: локальный `main` хранит полную историю, remote `main` публикуется одним parentless commit через `packaging/gitverse/push_snapshot.py` с `--force-with-lease`; обычный накопительный push запрещён;
 - production: `0.1.a.45`, SHA-256 `5adeafb7294378ff0dc4269ce6863aebab8ffe4169ff586262ccaf6b2f14016d`; production verify green;
-- rollback candidate: `0.1.a.44`, SHA-256 `e7116d458241bc6fca7bd2c5212fcf4be78e6a40162d4580388d61e329fdead6`; local non-production stand прошёл `0.1.a.45 → 0.1.a.44 → 0.1.a.45` с health verify на каждом шаге, production всё время оставался `0.1.a.45`;
+- rollback candidate: `0.1.a.44`, SHA-256 `2ef63a81ab07b5af53d4546b0ad11e112a7ac307090baebb4e90b862832d4bf9`; local non-production stand прошёл `0.1.a.45 → 0.1.a.44 → 0.1.a.45` с health verify на каждом шаге, production всё время оставался `0.1.a.45`;
 - active deploy state отсутствует; активных stale `mcpshka-job-*.scope` на снимке нет, кроме текущего bounded inspection job; persisted jobs занимают ~1.7 MiB, terminal jobs старше 24h отсутствуют, default reaper retention = 24h; Workflow Engine ещё не реализован;
 - candidate cleanup завершён: сохранены только production/rollback `0.1.a.45` / `0.1.a.44`; `candidate-state-* ` не обнаружены;
 - legacy `remoutka` runtime/state/config/binary paths в проверенных MCPshka locations не обнаружены; найден только migration script;
