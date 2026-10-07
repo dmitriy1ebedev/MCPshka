@@ -21,7 +21,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.27
+## Current alpha: 0.1.a.28
 
 Implemented:
 
@@ -37,6 +37,9 @@ Implemented:
 - new jobs are atomically rejected once shutdown begins
 - 32 MiB default combined stdout/stderr disk quota per job (64 MiB hard cap)
 - 30 minute default wall-clock timeout per job (6 hour hard cap)
+- default per-job resource ceilings: 1 GiB aggregate RSS, 30 minutes aggregate CPU time, 64 descendant processes
+- hard resource caps exposed by exec_start: 2 GiB RSS, 6 hours CPU time and 256 processes
+- resource watchdog terminates the full process group and records the exact limit violation
 - maximum 4 concurrent jobs
 - dropped-output accounting without blocking the child process
 - isolated job HOME/cache under MCPshka state instead of /root
@@ -160,7 +163,7 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.27 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.28 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
 Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. The project still needs approvals for destructive work, a dedicated service identity/sandbox boundary, OAuth-capable authentication and a hardened outbound relay before remote deployment.
 

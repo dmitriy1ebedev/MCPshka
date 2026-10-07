@@ -31,7 +31,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.27"
+const Version = "0.1.a.28"
 
 type EmptyInput struct{}
 
@@ -47,6 +47,9 @@ type ExecStartInput struct {
 	Workdir          string            "json:\"workdir,omitempty\" jsonschema:\"Working directory inside an allowed root.\""
 	TimeoutSeconds   int64             "json:\"timeout_seconds,omitempty\" jsonschema:\"Wall-clock timeout in seconds; defaults to 1800 and is capped at 21600.\""
 	OutputLimitBytes int64             "json:\"output_limit_bytes,omitempty\" jsonschema:\"Combined stdout+stderr bytes stored on disk; defaults to 33554432 and is capped at 67108864.\""
+	MemoryLimitBytes int64             "json:\"memory_limit_bytes,omitempty\" jsonschema:\"Aggregate RSS ceiling in bytes; defaults to 1 GiB and is capped at 2 GiB.\""
+	CPUTimeSeconds   int64             "json:\"cpu_time_seconds,omitempty\" jsonschema:\"Aggregate CPU-time ceiling in seconds; defaults to 1800 and is capped at 21600.\""
+	ProcessLimit     int               "json:\"process_limit,omitempty\" jsonschema:\"Maximum processes in the job group; defaults to 64 and is capped at 256.\""
 	Env              map[string]string `json:"env,omitempty" jsonschema:"Explicit additional environment variables; baseline keys cannot be overridden."`
 	IdempotencyKey   string            "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key. Reusing it with the same request returns the original job; a different request is rejected.\""
 }
@@ -258,10 +261,21 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 			Workdir          string
 			TimeoutSeconds   int64
 			OutputLimitBytes int64
+			MemoryLimitBytes int64
+			CPUTimeSeconds   int64
+			ProcessLimit     int
 			Env              map[string]string
-		}{in.Command, in.Args, in.Workdir, in.TimeoutSeconds, in.OutputLimitBytes, in.Env}
+		}{in.Command, in.Args, in.Workdir, in.TimeoutSeconds, in.OutputLimitBytes, in.MemoryLimitBytes, in.CPUTimeSeconds, in.ProcessLimit, in.Env}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "exec_start", payload, func() (jobs.Snapshot, error) {
-			opts := jobs.StartOptions{OutputLimitBytes: in.OutputLimitBytes, Env: in.Env}
+			opts := jobs.StartOptions{
+				OutputLimitBytes: in.OutputLimitBytes,
+				MemoryLimitBytes: in.MemoryLimitBytes,
+				ProcessLimit:     in.ProcessLimit,
+				Env:              in.Env,
+			}
+			if in.CPUTimeSeconds > 0 {
+				opts.CPUTimeLimit = time.Duration(in.CPUTimeSeconds) * time.Second
+			}
 			if in.TimeoutSeconds > 0 {
 				maxSeconds := int64(jobs.MaxJobTimeout / time.Second)
 				if in.TimeoutSeconds > maxSeconds {

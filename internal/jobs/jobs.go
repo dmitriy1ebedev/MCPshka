@@ -26,6 +26,14 @@ const (
 	DefaultJobTimeout     = 30 * time.Minute
 	MaxJobTimeout         = 6 * time.Hour
 	DefaultMaxConcurrent  = 4
+	DefaultMemoryLimit    = int64(1024 * 1024 * 1024)
+	MaxMemoryLimit        = int64(2 * 1024 * 1024 * 1024)
+	DefaultCPUTimeLimit   = 30 * time.Minute
+	MaxCPUTimeLimit       = 6 * time.Hour
+	DefaultProcessLimit   = 64
+	MaxProcessLimit       = 256
+	ResourcePollInterval  = 500 * time.Millisecond
+	defaultClockTicks     = uint64(100)
 	metadataName          = "metadata.json"
 )
 
@@ -44,26 +52,33 @@ type StartOptions struct {
 	OutputLimitBytes int64
 	Timeout          time.Duration
 	Env              map[string]string
+	MemoryLimitBytes int64
+	CPUTimeLimit     time.Duration
+	ProcessLimit     int
 }
 
 type Job struct {
-	ID                 string              "json:\"id\""
-	Command            string              "json:\"command\""
-	CommandClass       policy.CommandClass "json:\"command_class\""
-	Args               []string            "json:\"args\""
-	Workdir            string              "json:\"workdir\""
-	State              State               "json:\"state\""
-	PID                int                 "json:\"pid\""
-	ExitCode           *int                "json:\"exit_code,omitempty\""
-	Error              string              "json:\"error,omitempty\""
-	StartedAt          time.Time           "json:\"started_at\""
-	FinishedAt         time.Time           "json:\"finished_at,omitempty\""
-	TimeoutSeconds     int64               "json:\"timeout_seconds\""
-	OutputLimitBytes   int64               "json:\"output_limit_bytes\""
-	OutputStoredBytes  int64               "json:\"output_stored_bytes\""
-	OutputDroppedBytes int64               "json:\"output_dropped_bytes\""
-	LastOutputAt       time.Time           "json:\"last_output_at,omitempty\""
-	QuietSeconds       int64               "json:\"quiet_seconds\""
+	ID                  string              "json:\"id\""
+	Command             string              "json:\"command\""
+	CommandClass        policy.CommandClass "json:\"command_class\""
+	Args                []string            "json:\"args\""
+	Workdir             string              "json:\"workdir\""
+	State               State               "json:\"state\""
+	PID                 int                 "json:\"pid\""
+	ExitCode            *int                "json:\"exit_code,omitempty\""
+	Error               string              "json:\"error,omitempty\""
+	StartedAt           time.Time           "json:\"started_at\""
+	FinishedAt          time.Time           "json:\"finished_at,omitempty\""
+	TimeoutSeconds      int64               "json:\"timeout_seconds\""
+	OutputLimitBytes    int64               "json:\"output_limit_bytes\""
+	OutputStoredBytes   int64               "json:\"output_stored_bytes\""
+	OutputDroppedBytes  int64               "json:\"output_dropped_bytes\""
+	LastOutputAt        time.Time           "json:\"last_output_at,omitempty\""
+	QuietSeconds        int64               "json:\"quiet_seconds\""
+	MemoryLimitBytes    int64               "json:\"memory_limit_bytes\""
+	CPUTimeLimitSeconds int64               "json:\"cpu_time_limit_seconds\""
+	ProcessLimit        int                 "json:\"process_limit\""
+	ResourceViolation   string              "json:\"resource_violation,omitempty\""
 
 	cmd        *exec.Cmd
 	stdoutPath string
@@ -74,24 +89,28 @@ type Job struct {
 }
 
 type Snapshot struct {
-	ID                 string              "json:\"id\""
-	Command            string              "json:\"command\""
-	CommandClass       policy.CommandClass "json:\"command_class\""
-	Args               []string            "json:\"args\""
-	Workdir            string              "json:\"workdir\""
-	State              State               "json:\"state\""
-	PID                int                 "json:\"pid\""
-	ExitCode           *int                "json:\"exit_code,omitempty\""
-	Error              string              "json:\"error,omitempty\""
-	StartedAt          time.Time           "json:\"started_at\""
-	FinishedAt         time.Time           "json:\"finished_at,omitempty\""
-	TimeoutSeconds     int64               "json:\"timeout_seconds\""
-	OutputLimitBytes   int64               "json:\"output_limit_bytes\""
-	OutputStoredBytes  int64               "json:\"output_stored_bytes\""
-	OutputDroppedBytes int64               "json:\"output_dropped_bytes\""
-	LastOutputAt       time.Time           "json:\"last_output_at,omitempty\""
-	QuietSeconds       int64               "json:\"quiet_seconds\""
-	Process            *ProcessObservation "json:\"process,omitempty\""
+	ID                  string              "json:\"id\""
+	Command             string              "json:\"command\""
+	CommandClass        policy.CommandClass "json:\"command_class\""
+	Args                []string            "json:\"args\""
+	Workdir             string              "json:\"workdir\""
+	State               State               "json:\"state\""
+	PID                 int                 "json:\"pid\""
+	ExitCode            *int                "json:\"exit_code,omitempty\""
+	Error               string              "json:\"error,omitempty\""
+	StartedAt           time.Time           "json:\"started_at\""
+	FinishedAt          time.Time           "json:\"finished_at,omitempty\""
+	TimeoutSeconds      int64               "json:\"timeout_seconds\""
+	OutputLimitBytes    int64               "json:\"output_limit_bytes\""
+	OutputStoredBytes   int64               "json:\"output_stored_bytes\""
+	OutputDroppedBytes  int64               "json:\"output_dropped_bytes\""
+	LastOutputAt        time.Time           "json:\"last_output_at,omitempty\""
+	QuietSeconds        int64               "json:\"quiet_seconds\""
+	MemoryLimitBytes    int64               "json:\"memory_limit_bytes\""
+	CPUTimeLimitSeconds int64               "json:\"cpu_time_limit_seconds\""
+	ProcessLimit        int                 "json:\"process_limit\""
+	ResourceViolation   string              "json:\"resource_violation,omitempty\""
+	Process             *ProcessObservation "json:\"process,omitempty\""
 }
 
 type Output struct {
@@ -106,18 +125,22 @@ type Output struct {
 }
 
 type Manager struct {
-	mu               sync.RWMutex
-	jobs             map[string]*Job
-	root             string
-	policy           *policy.Policy
-	audit            *audit.Logger
-	home             string
-	seq              uint64
-	starting         int
-	maxConcurrent    int
-	defaultOutputCap int64
-	defaultTimeout   time.Duration
-	closing          bool
+	mu                  sync.RWMutex
+	jobs                map[string]*Job
+	root                string
+	policy              *policy.Policy
+	audit               *audit.Logger
+	home                string
+	seq                 uint64
+	starting            int
+	maxConcurrent       int
+	defaultOutputCap    int64
+	defaultTimeout      time.Duration
+	defaultMemoryLimit  int64
+	defaultCPUTimeLimit time.Duration
+	defaultProcessLimit int
+	clockTicksPerSecond uint64
+	closing             bool
 }
 
 func New(root string, p *policy.Policy) (*Manager, error) {
@@ -136,14 +159,18 @@ func NewWithAudit(root string, p *policy.Policy, logger *audit.Logger) (*Manager
 		return nil, err
 	}
 	m := &Manager{
-		jobs:             make(map[string]*Job),
-		root:             root,
-		policy:           p,
-		audit:            logger,
-		home:             home,
-		maxConcurrent:    DefaultMaxConcurrent,
-		defaultOutputCap: DefaultJobOutputLimit,
-		defaultTimeout:   DefaultJobTimeout,
+		jobs:                make(map[string]*Job),
+		root:                root,
+		policy:              p,
+		audit:               logger,
+		home:                home,
+		maxConcurrent:       DefaultMaxConcurrent,
+		defaultOutputCap:    DefaultJobOutputLimit,
+		defaultTimeout:      DefaultJobTimeout,
+		defaultMemoryLimit:  DefaultMemoryLimit,
+		defaultCPUTimeLimit: DefaultCPUTimeLimit,
+		defaultProcessLimit: DefaultProcessLimit,
+		clockTicksPerSecond: defaultClockTicks,
 	}
 	if err := m.loadExisting(); err != nil {
 		return nil, err
@@ -182,6 +209,27 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	}
 	if timeout > MaxJobTimeout {
 		timeout = MaxJobTimeout
+	}
+	memoryLimit := opts.MemoryLimitBytes
+	if memoryLimit <= 0 {
+		memoryLimit = m.defaultMemoryLimit
+	}
+	if memoryLimit > MaxMemoryLimit {
+		memoryLimit = MaxMemoryLimit
+	}
+	cpuTimeLimit := opts.CPUTimeLimit
+	if cpuTimeLimit <= 0 {
+		cpuTimeLimit = m.defaultCPUTimeLimit
+	}
+	if cpuTimeLimit > MaxCPUTimeLimit {
+		cpuTimeLimit = MaxCPUTimeLimit
+	}
+	processLimit := opts.ProcessLimit
+	if processLimit <= 0 {
+		processLimit = m.defaultProcessLimit
+	}
+	if processLimit > MaxProcessLimit {
+		processLimit = MaxProcessLimit
 	}
 
 	m.mu.Lock()
@@ -259,8 +307,11 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		State: Running, StartedAt: time.Now().UTC(), cmd: cmd,
 		stdoutPath: stdoutPath, stderrPath: stderrPath,
 		quota: quota, done: make(chan struct{}),
-		TimeoutSeconds:   int64(timeout / time.Second),
-		OutputLimitBytes: outputLimit,
+		TimeoutSeconds:      int64(timeout / time.Second),
+		OutputLimitBytes:    outputLimit,
+		MemoryLimitBytes:    memoryLimit,
+		CPUTimeLimitSeconds: int64(cpuTimeLimit / time.Second),
+		ProcessLimit:        processLimit,
 	}
 	m.mu.Lock()
 	if m.closing {
@@ -306,13 +357,17 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		Type: "job_started", JobID: id, Command: command, Args: args,
 		Workdir: cwd, Result: string(Running),
 		Details: map[string]any{
-			"command_class":      decision.Class,
-			"timeout_seconds":    timeout / time.Second,
-			"output_limit_bytes": outputLimit,
+			"command_class":          decision.Class,
+			"timeout_seconds":        timeout / time.Second,
+			"output_limit_bytes":     outputLimit,
+			"memory_limit_bytes":     memoryLimit,
+			"cpu_time_limit_seconds": cpuTimeLimit / time.Second,
+			"process_limit":          processLimit,
 		},
 	})
 
 	go m.watchTimeout(j, timeout)
+	go m.watchResources(j)
 	go m.wait(j, stdout, stderr)
 	return initial, nil
 }
@@ -345,6 +400,61 @@ func (m *Manager) watchTimeout(j *Job, timeout time.Duration) {
 	m.terminateGroup(pid, j.done)
 }
 
+func (m *Manager) watchResources(j *Job) {
+	ticker := time.NewTicker(ResourcePollInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-j.done:
+			return
+		case <-ticker.C:
+		}
+
+		obs := observeProcessGroup(j.PID)
+		if !obs.Alive {
+			continue
+		}
+		violation := resourceViolation(j, obs, m.clockTicksPerSecond)
+		if violation == "" {
+			continue
+		}
+
+		m.mu.Lock()
+		if j.State != Running {
+			m.mu.Unlock()
+			return
+		}
+		j.ResourceViolation = violation
+		j.State = Cancelling
+		s := snapshot(j)
+		pid := j.PID
+		m.mu.Unlock()
+
+		_ = m.persist(s)
+		m.log(audit.Event{
+			Type: "job_resource_limit", JobID: s.ID, Command: s.Command, Args: s.Args,
+			Workdir: s.Workdir, Result: "termination_requested",
+			Details: map[string]any{"violation": violation},
+		})
+		m.terminateGroup(pid, j.done)
+		return
+	}
+}
+
+func resourceViolation(j *Job, obs ProcessObservation, clockTicksPerSecond uint64) string {
+	switch {
+	case j.MemoryLimitBytes > 0 && obs.RSSBytes > uint64(j.MemoryLimitBytes):
+		return fmt.Sprintf("memory rss %d > %d bytes", obs.RSSBytes, j.MemoryLimitBytes)
+	case j.ProcessLimit > 0 && obs.ProcessCount > j.ProcessLimit:
+		return fmt.Sprintf("process count %d > %d", obs.ProcessCount, j.ProcessLimit)
+	case j.CPUTimeLimitSeconds > 0 && clockTicksPerSecond > 0 &&
+		obs.CPUTicks > uint64(j.CPUTimeLimitSeconds)*clockTicksPerSecond:
+		return fmt.Sprintf("cpu time ticks %d > %d", obs.CPUTicks, uint64(j.CPUTimeLimitSeconds)*clockTicksPerSecond)
+	default:
+		return ""
+	}
+}
+
 func (m *Manager) wait(j *Job, stdout, stderr *os.File) {
 	err := j.cmd.Wait()
 	_ = stdout.Close()
@@ -358,6 +468,9 @@ func (m *Manager) wait(j *Job, stdout, stderr *os.File) {
 		if err != nil {
 			j.Error = "job exceeded wall-clock timeout"
 		}
+	case j.ResourceViolation != "":
+		j.State = Failed
+		j.Error = "job exceeded resource limit: " + j.ResourceViolation
 	case j.State == Cancelling:
 		j.State = Cancelled
 	case err == nil:
@@ -611,6 +724,8 @@ func (m *Manager) loadExisting() error {
 			TimeoutSeconds: s.TimeoutSeconds, OutputLimitBytes: s.OutputLimitBytes,
 			OutputStoredBytes: s.OutputStoredBytes, OutputDroppedBytes: s.OutputDroppedBytes,
 			LastOutputAt: s.LastOutputAt, QuietSeconds: s.QuietSeconds,
+			MemoryLimitBytes: s.MemoryLimitBytes, CPUTimeLimitSeconds: s.CPUTimeLimitSeconds,
+			ProcessLimit: s.ProcessLimit, ResourceViolation: s.ResourceViolation,
 			stdoutPath: filepath.Join(m.root, s.ID, "stdout.log"),
 			stderrPath: filepath.Join(m.root, s.ID, "stderr.log"),
 		}
@@ -674,6 +789,8 @@ func snapshot(j *Job) Snapshot {
 		TimeoutSeconds: j.TimeoutSeconds, OutputLimitBytes: j.OutputLimitBytes,
 		OutputStoredBytes: stored, OutputDroppedBytes: dropped,
 		LastOutputAt: lastOutputAt, QuietSeconds: quietSeconds,
+		MemoryLimitBytes: j.MemoryLimitBytes, CPUTimeLimitSeconds: j.CPUTimeLimitSeconds,
+		ProcessLimit: j.ProcessLimit, ResourceViolation: j.ResourceViolation,
 	}
 }
 

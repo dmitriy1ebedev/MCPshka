@@ -38,7 +38,7 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 - [ ] approval token for destructive operations.
 - [x] minimal environment allowlist plus explicit per-command additions.
 - [x] concurrent-job, output-disk and wall-clock limits.
-- [ ] CPU/memory/cgroup and descendant process-count limits.
+- [x] CPU/memory/cgroup and descendant process-count limits.
 - [x] service-level cgroup limits and KillMode containment via systemd.
 - [ ] optional per-job systemd transient scopes.
 - [ ] dedicated mcpshka OS user and narrow sudo broker.
