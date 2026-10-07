@@ -8,13 +8,21 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 const (
-	systemctlPath  = "/usr/bin/systemctl"
-	commandTimeout = 15 * time.Second
-	maxErrorBytes  = 2048
+	systemctlPath   = "/usr/bin/systemctl"
+	journalctlPath  = "/usr/bin/journalctl"
+	commandTimeout  = 15 * time.Second
+	maxErrorBytes   = 2048
+	DefaultLogLines = 100
+	MaxLogLines     = 500
+	DefaultLogBytes = 32 * 1024
+	MaxLogBytes     = 64 * 1024
+	DefaultLogSince = 15 * time.Minute
+	MaxLogSince     = 24 * time.Hour
 )
 
 type Status struct {
@@ -28,12 +36,22 @@ type Status struct {
 	ExecMainStatus int    `json:"exec_main_status,omitempty"`
 }
 
+type Logs struct {
+	Service      string   `json:"service"`
+	SinceSeconds int64    `json:"since_seconds"`
+	Lines        []string `json:"lines"`
+	Bytes        int      `json:"bytes"`
+	Truncated    bool     `json:"truncated"`
+}
+
 type runner func(context.Context, ...string) ([]byte, error)
+type journalRunner func(context.Context, int, ...string) ([]byte, bool, error)
 
 type Service struct {
 	statusAllowed  map[string]struct{}
 	restartAllowed map[string]struct{}
 	run            runner
+	journal        journalRunner
 }
 
 func NewFromEnvironment() *Service {
@@ -51,17 +69,22 @@ func NewFromEnvironment() *Service {
 	return newService(status, restart, runSystemctl)
 }
 
-func newService(statusAllowed, restartAllowed map[string]struct{}, run runner) *Service {
+func newService(statusAllowed, restartAllowed map[string]struct{}, run runner, journal ...journalRunner) *Service {
 	if statusAllowed == nil {
 		statusAllowed = map[string]struct{}{}
 	}
 	if restartAllowed == nil {
 		restartAllowed = map[string]struct{}{}
 	}
+	jr := runJournalctl
+	if len(journal) > 0 && journal[0] != nil {
+		jr = journal[0]
+	}
 	return &Service{
 		statusAllowed:  cloneSet(statusAllowed),
 		restartAllowed: cloneSet(restartAllowed),
 		run:            run,
+		journal:        jr,
 	}
 }
 
@@ -111,6 +134,53 @@ func (s *Service) Status(ctx context.Context, name string) (Status, error) {
 		return Status{}, errors.New("systemctl status response is incomplete")
 	}
 	return status, nil
+}
+
+func (s *Service) Logs(ctx context.Context, name string, since time.Duration, lines, maxBytes int) (Logs, error) {
+	if err := s.requireAllowed(name, false); err != nil {
+		return Logs{}, err
+	}
+	if since <= 0 {
+		since = DefaultLogSince
+	}
+	if since > MaxLogSince {
+		since = MaxLogSince
+	}
+	if lines <= 0 {
+		lines = DefaultLogLines
+	}
+	if lines > MaxLogLines {
+		lines = MaxLogLines
+	}
+	if maxBytes <= 0 {
+		maxBytes = DefaultLogBytes
+	}
+	if maxBytes > MaxLogBytes {
+		maxBytes = MaxLogBytes
+	}
+
+	child, cancel := context.WithTimeout(ctx, commandTimeout)
+	defer cancel()
+	sinceUnix := time.Now().Add(-since).Unix()
+	out, truncated, err := s.journal(child, maxBytes,
+		"--no-pager",
+		"--output=short-iso-precise",
+		"--unit="+name,
+		"--since=@"+strconv.FormatInt(sinceUnix, 10),
+		"--lines="+strconv.Itoa(lines),
+	)
+	if err != nil {
+		return Logs{}, fmt.Errorf("journalctl %s: %w: %s", name, err, bounded(out))
+	}
+	text := strings.TrimRight(string(out), "\n")
+	var entries []string
+	if text != "" {
+		entries = strings.Split(text, "\n")
+	}
+	return Logs{
+		Service: name, SinceSeconds: int64(since / time.Second),
+		Lines: entries, Bytes: len(out), Truncated: truncated,
+	}, nil
 }
 
 func (s *Service) Restart(ctx context.Context, name string) (Status, error) {
@@ -179,6 +249,39 @@ func cloneSet(src map[string]struct{}) map[string]struct{} {
 func runSystemctl(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, systemctlPath, args...)
 	return cmd.CombinedOutput()
+}
+
+type cappedBuffer struct {
+	mu        sync.Mutex
+	limit     int
+	buf       []byte
+	truncated bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	remaining := b.limit - len(b.buf)
+	if remaining > 0 {
+		keep := len(p)
+		if keep > remaining {
+			keep = remaining
+		}
+		b.buf = append(b.buf, p[:keep]...)
+	}
+	if remaining <= 0 || len(p) > remaining {
+		b.truncated = true
+	}
+	return len(p), nil
+}
+
+func runJournalctl(ctx context.Context, maxBytes int, args ...string) ([]byte, bool, error) {
+	buf := &cappedBuffer{limit: maxBytes}
+	cmd := exec.CommandContext(ctx, journalctlPath, args...)
+	cmd.Stdout = buf
+	cmd.Stderr = buf
+	err := cmd.Run()
+	return append([]byte(nil), buf.buf...), buf.truncated, err
 }
 
 func bounded(data []byte) string {

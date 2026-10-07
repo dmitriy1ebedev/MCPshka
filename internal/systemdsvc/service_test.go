@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestStatusParsesBoundedShow(t *testing.T) {
@@ -67,6 +68,37 @@ func TestSelfRestartAndInvalidNamesAreRejected(t *testing.T) {
 		if validServiceName(name) {
 			t.Fatalf("invalid name accepted: %q", name)
 		}
+	}
+}
+
+func TestLogsAreAllowlistedAndBounded(t *testing.T) {
+	var gotMax int
+	var gotArgs []string
+	journal := func(ctx context.Context, maxBytes int, args ...string) ([]byte, bool, error) {
+		gotMax = maxBytes
+		gotArgs = append([]string(nil), args...)
+		return []byte("line1\nline2\n"), true, nil
+	}
+	s := newService(
+		map[string]struct{}{"demo.service": {}},
+		nil,
+		func(context.Context, ...string) ([]byte, error) { return nil, nil },
+		journal,
+	)
+	out, err := s.Logs(context.Background(), "demo.service", 48*time.Hour, 9999, 999999)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotMax != MaxLogBytes || out.SinceSeconds != int64(MaxLogSince/time.Second) || len(out.Lines) != 2 || !out.Truncated {
+		t.Fatalf("unexpected logs result: %+v max=%d", out, gotMax)
+	}
+	for _, want := range []string{"--unit=demo.service", "--lines=500"} {
+		if !slices.Contains(gotArgs, want) {
+			t.Fatalf("missing journal arg %q in %#v", want, gotArgs)
+		}
+	}
+	if _, err := s.Logs(context.Background(), "blocked.service", time.Minute, 10, 1024); err == nil {
+		t.Fatal("logs for non-allowlisted service accepted")
 	}
 }
 

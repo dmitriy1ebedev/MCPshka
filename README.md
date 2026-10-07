@@ -21,7 +21,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.32
+## Current alpha: 0.1.a.33
 
 Implemented:
 
@@ -93,6 +93,7 @@ Implemented:
 - authenticated streaming artifact downloads with HTTP Range and stale-file rejection
 - native status and version CLI commands
 - service_status returns fixed bounded systemd properties only for allowlisted .service units
+- service_logs returns recent journal lines for an allowlisted service with hard time, line and byte caps
 - service_restart requires a separate restart allowlist plus idempotency; mcpshka.service self-restart remains reserved for guarded self-deploy
 - systemd allowlists are extended with MCPSHKA_SYSTEMD_SERVICES and MCPSHKA_SYSTEMD_RESTART_SERVICES
 - hardened systemd service packaging with atomic install, uninstall and rollback

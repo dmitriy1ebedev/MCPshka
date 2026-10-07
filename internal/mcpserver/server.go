@@ -33,7 +33,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.32"
+const Version = "0.1.a.33"
 
 type EmptyInput struct{}
 
@@ -61,6 +61,13 @@ type ServiceStatusInput struct {
 type ServiceRestartInput struct {
 	Service        string "json:\"service\" jsonschema:\"Restart-allowlisted systemd .service unit name.\""
 	IdempotencyKey string "json:\"idempotency_key\" jsonschema:\"Required retry key so reconnects cannot restart a service twice.\""
+}
+
+type ServiceLogsInput struct {
+	Service      string "json:\"service\" jsonschema:\"Allowlisted systemd .service unit name.\""
+	SinceSeconds int64  "json:\"since_seconds,omitempty\" jsonschema:\"Lookback window in seconds; defaults to 900 and is capped at 86400.\""
+	Lines        int    "json:\"lines,omitempty\" jsonschema:\"Maximum journal lines; defaults to 100 and is capped at 500.\""
+	MaxBytes     int    "json:\"max_bytes,omitempty\" jsonschema:\"Maximum returned journal bytes; defaults to 32768 and is capped at 65536.\""
 }
 
 type ExecStartInput struct {
@@ -316,6 +323,16 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ServiceStatusInput) (*mcp.CallToolResult, systemdsvc.Status, error) {
 		out, err := systemdServices.Status(ctx, in.Service)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "service_logs",
+		Description: "Return bounded recent journal lines for an allowlisted systemd service. Time, line count and bytes are hard-capped.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ServiceLogsInput) (*mcp.CallToolResult, systemdsvc.Logs, error) {
+		since := time.Duration(in.SinceSeconds) * time.Second
+		out, err := systemdServices.Logs(ctx, in.Service, since, in.Lines, in.MaxBytes)
 		return nil, out, err
 	})
 
