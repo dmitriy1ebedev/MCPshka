@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+MODE="${1:-}"
+ID="${2:-}"
+CANDIDATE="${3:-}"
+EXPECTED_NEW="${4:-}"
+EXPECTED_OLD="${5:-}"
+STATUS="${6:-}"
+
+TARGET=/usr/local/bin/mcpshka
+PREVIOUS=/usr/local/bin/mcpshka.previous
+SERVICE=mcpshka.service
+TUNNEL=mcpshka-tunnel.service
+LOCK=/run/mcpshka-self-deploy.lock
+STARTED_AT="$(date -u +%FT%TZ)"
+
+[[ "$MODE" == "deploy" ]] || { echo "invalid mode" >&2; exit 2; }
+case "$ID" in
+  ""|*[!0-9a-f-]*) echo "invalid deployment id" >&2; exit 2 ;;
+esac
+[[ "$(dirname -- "$CANDIDATE")" == "/root/repos/mcpshka/bin" ]] || { echo "invalid candidate directory" >&2; exit 2; }
+case "$(basename -- "$CANDIDATE")" in
+  mcpshka-*.candidate) ;;
+  *) echo "invalid candidate name" >&2; exit 2 ;;
+esac
+[[ "$(dirname -- "$STATUS")" == "/var/lib/mcpshka/deploys" ]] || { echo "invalid status path" >&2; exit 2; }
+
+write_status() {
+  local state="$1"
+  local installed="${2:-}"
+  local rollback="${3:-}"
+  local finished="${4:-}"
+  local tmp
+  mkdir -p "$(dirname -- "$STATUS")"
+  chmod 700 "$(dirname -- "$STATUS")"
+  tmp="$(mktemp "${STATUS}.tmp.XXXXXX")"
+  printf '{"deployment_id":"%s","state":"%s","target_version":"%s","current_version":"%s","installed_version":"%s","rollback_version":"%s","started_at":"%s","finished_at":"%s"}\n' \
+    "$ID" "$state" "$EXPECTED_NEW" "$EXPECTED_OLD" "$installed" "$rollback" "$STARTED_AT" "$finished" >"$tmp"
+  chmod 600 "$tmp"
+  mv -f "$tmp" "$STATUS"
+}
+
+version_of() {
+  local out
+  out="$("$1" version)" || return 1
+  [[ "$out" == mcpshka\ * ]] || return 1
+  printf '%s' "${out#mcpshka }"
+}
+
+verify_runtime() {
+  local want="$1"
+  local i health ready
+  for i in $(seq 1 15); do
+    health="$(curl -fsS --max-time 3 http://127.0.0.1:8765/healthz 2>/dev/null || true)"
+    ready="$(curl -fsS --max-time 3 http://127.0.0.1:8768/readyz 2>/dev/null || true)"
+    if systemctl -q is-active "$SERVICE" &&
+       systemctl -q is-active "$TUNNEL" &&
+       [[ "$health" == *"\"version\":\"$want\""* ]] &&
+       [[ "$ready" == "ready" ]] &&
+       getent ahostsv4 api.openai.com >/dev/null 2>&1 &&
+       curl -sS -o /dev/null --connect-timeout 4 --max-time 8 https://api.openai.com/; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+fail_before_swap() {
+  echo "self-deploy failed before swap: $1" >&2
+  write_status failed "" "" "$(date -u +%FT%TZ)" || true
+  exit 1
+}
+
+rollback_after_swap() {
+  local reason="$1"
+  local tmp
+  echo "self-deploy verification failed: $reason; rolling back" >&2
+  if [[ ! -x "$PREVIOUS" ]] || [[ "$(version_of "$PREVIOUS" || true)" != "$EXPECTED_OLD" ]]; then
+    write_status rollback_failed "$(version_of "$TARGET" || true)" "" "$(date -u +%FT%TZ)" || true
+    exit 1
+  fi
+  tmp="$(mktemp /usr/local/bin/.mcpshka.rollback.XXXXXX)" || {
+    write_status rollback_failed "$(version_of "$TARGET" || true)" "$EXPECTED_OLD" "$(date -u +%FT%TZ)" || true
+    exit 1
+  }
+  if ! install -m 0755 "$PREVIOUS" "$tmp"; then
+    rm -f "$tmp"
+    write_status rollback_failed "$(version_of "$TARGET" || true)" "$EXPECTED_OLD" "$(date -u +%FT%TZ)" || true
+    exit 1
+  fi
+  mv -f "$tmp" "$TARGET"
+  systemctl restart "$SERVICE" || true
+  if verify_runtime "$EXPECTED_OLD"; then
+    write_status rolled_back "$EXPECTED_OLD" "$EXPECTED_OLD" "$(date -u +%FT%TZ)" || true
+  else
+    write_status rollback_failed "$(version_of "$TARGET" || true)" "$EXPECTED_OLD" "$(date -u +%FT%TZ)" || true
+  fi
+  exit 1
+}
+
+exec 9>"$LOCK"
+if ! flock -n 9; then
+  echo "another MCPshka deployment is active" >&2
+  write_status failed "" "" "$(date -u +%FT%TZ)" || true
+  exit 75
+fi
+
+# Give the MCP response enough time to reach the caller before the agent restarts.
+sleep 3
+write_status running
+
+[[ -x "$CANDIDATE" ]] || fail_before_swap "candidate is not executable"
+[[ -x "$TARGET" ]] || fail_before_swap "current binary is missing"
+[[ "$(version_of "$CANDIDATE" || true)" == "$EXPECTED_NEW" ]] || fail_before_swap "candidate version mismatch"
+[[ "$(version_of "$TARGET" || true)" == "$EXPECTED_OLD" ]] || fail_before_swap "current version changed"
+systemctl -q is-active "$SERVICE" || fail_before_swap "service is not active"
+systemctl -q is-active "$TUNNEL" || fail_before_swap "tunnel is not active"
+getent ahostsv4 api.openai.com >/dev/null 2>&1 || fail_before_swap "DNS is not working"
+curl -sS -o /dev/null --connect-timeout 4 --max-time 8 https://api.openai.com/ || fail_before_swap "HTTPS is not working"
+
+prev_tmp="$(mktemp /usr/local/bin/.mcpshka.previous.XXXXXX)" || fail_before_swap "cannot allocate rollback temp"
+if ! cp -p "$TARGET" "$prev_tmp"; then
+  rm -f "$prev_tmp"
+  fail_before_swap "cannot copy rollback binary"
+fi
+chmod 755 "$prev_tmp"
+[[ "$(version_of "$prev_tmp" || true)" == "$EXPECTED_OLD" ]] || {
+  rm -f "$prev_tmp"
+  fail_before_swap "rollback binary validation failed"
+}
+mv -f "$prev_tmp" "$PREVIOUS"
+
+new_tmp="$(mktemp /usr/local/bin/.mcpshka.new.XXXXXX)" || fail_before_swap "cannot allocate install temp"
+if ! install -m 0755 "$CANDIDATE" "$new_tmp"; then
+  rm -f "$new_tmp"
+  fail_before_swap "cannot stage candidate"
+fi
+[[ "$(version_of "$new_tmp" || true)" == "$EXPECTED_NEW" ]] || {
+  rm -f "$new_tmp"
+  fail_before_swap "staged candidate validation failed"
+}
+mv -f "$new_tmp" "$TARGET"
+
+if ! systemctl restart "$SERVICE"; then
+  rollback_after_swap "service restart failed"
+fi
+if ! verify_runtime "$EXPECTED_NEW"; then
+  rollback_after_swap "runtime verification failed"
+fi
+
+write_status succeeded "$EXPECTED_NEW" "$EXPECTED_OLD" "$(date -u +%FT%TZ)"
+echo "deployed mcpshka $EXPECTED_NEW; rollback=$EXPECTED_OLD"

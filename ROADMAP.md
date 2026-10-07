@@ -64,7 +64,7 @@ No calendar deadlines. Work proceeds in small deployable checkpoints.
 - [x] project_detect.
 - [x] project_test with marker-based argv planning and bounded job execution.
 - [x] project_build with marker-based Make/Node/Go/Rust argv planning and bounded job execution.
-- [ ] project_deploy.
+- [x] project_deploy.
 - [ ] project_verify.
 - [x] project lease to prevent two chats editing the same worktree.
 - [x] idempotency keys for retried write operations.

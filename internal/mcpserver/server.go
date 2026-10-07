@@ -18,6 +18,7 @@ import (
 
 	"mcpshka/internal/artifacts"
 	"mcpshka/internal/audit"
+	"mcpshka/internal/deploy"
 	"mcpshka/internal/filesystem"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/idempotency"
@@ -28,7 +29,7 @@ import (
 	"mcpshka/internal/systeminfo"
 )
 
-const Version = "0.1.a.24"
+const Version = "0.1.a.25"
 
 type EmptyInput struct{}
 
@@ -148,6 +149,17 @@ type ProjectBuildResult struct {
 	Job  jobs.Snapshot     "json:\"job\""
 }
 
+type ProjectDeployInput struct {
+	Path            string "json:\"path\" jsonschema:\"Project path. The initial deploy profile is pinned to the MCPshka repository.\""
+	CandidatePath   string "json:\"candidate_path\" jsonschema:\"Executable MCPshka candidate under the repository bin directory.\""
+	ExpectedVersion string "json:\"expected_version\" jsonschema:\"Bare candidate version, for example 0.1.a.25.\""
+	IdempotencyKey  string "json:\"idempotency_key\" jsonschema:\"Required retry key so reconnects cannot schedule duplicate deployments.\""
+}
+
+type ProjectDeployStatusInput struct {
+	DeploymentID string "json:\"deployment_id\" jsonschema:\"Deployment identifier returned by project_deploy.\""
+}
+
 type ArtifactGetInput struct {
 	Path string "json:\"path\" jsonschema:\"Regular file inside an allowed filesystem root. Returns a short-lived download ticket instead of file bytes.\""
 }
@@ -160,6 +172,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	s := mcp.NewServer(&mcp.Implementation{Name: "MCPshka", Version: Version}, nil)
 	git := gitops.New(manager.Policy())
 	projects := project.New(manager.Policy())
+	deploys := deploy.New(manager.Policy(), filepath.Join(filepath.Dir(manager.StateDir()), "deploys"))
 	leases := projectlease.New(filepath.Join(filepath.Dir(manager.StateDir()), "leases"), manager.Policy())
 	idempotencyStore := idempotency.New(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"))
 	closed := false
@@ -429,6 +442,47 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 			job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
 			return ProjectBuildResult{Plan: plan, Job: job}, err
 		})
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "project_deploy",
+		Description: "Schedule a guarded MCPshka self-deployment through a detached transient helper. The helper atomically preserves rollback, restarts only MCPshka, verifies local health/tunnel/DNS/HTTPS, and rolls back on failure. idempotency_key is required.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectDeployInput) (*mcp.CallToolResult, deploy.Result, error) {
+		if strings.TrimSpace(in.IdempotencyKey) == "" {
+			return nil, deploy.Result{}, errors.New("idempotency_key is required for project_deploy")
+		}
+		payload := struct {
+			Path            string
+			CandidatePath   string
+			ExpectedVersion string
+		}{in.Path, in.CandidatePath, in.ExpectedVersion}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_deploy", payload, func() (deploy.Result, error) {
+			return deploys.Start(ctx, in.Path, in.CandidatePath, in.ExpectedVersion)
+		})
+		if logger := manager.AuditLogger(); logger != nil {
+			result := "accepted"
+			if err != nil {
+				result = err.Error()
+			}
+			_ = logger.Log(audit.Event{
+				Type: "project_deploy", Workdir: in.Path, Result: result,
+				Details: map[string]any{
+					"deployment_id":  out.DeploymentID,
+					"target_version": in.ExpectedVersion,
+				},
+			})
+		}
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "project_deploy_status",
+		Description: "Read the durable bounded status of a deployment previously scheduled by project_deploy.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectDeployStatusInput) (*mcp.CallToolResult, deploy.Status, error) {
+		out, err := deploys.Status(in.DeploymentID)
 		return nil, out, err
 	})
 

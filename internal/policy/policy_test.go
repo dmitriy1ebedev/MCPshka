@@ -159,6 +159,7 @@ func TestDefaultCommandClassesAndEnforcement(t *testing.T) {
 		{name: "sudo", command: "sudo", args: []string{"id"}, class: ClassPrivileged, allowed: false},
 		{name: "systemctl status", command: "systemctl", args: []string{"status", "ssh"}, class: ClassReadOnly, allowed: true},
 		{name: "systemctl restart", command: "systemctl", args: []string{"restart", "ssh"}, class: ClassPrivileged, allowed: false},
+		{name: "systemd-run", command: "systemd-run", args: []string{"--wait", "/usr/bin/true"}, class: ClassPrivileged, allowed: false},
 		{name: "unknown executable", command: "my-project-tool", class: ClassMutating, allowed: true},
 	}
 	for _, tt := range tests {

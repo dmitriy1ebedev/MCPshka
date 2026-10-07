@@ -193,7 +193,7 @@ func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {
 
 	case "sudo", "su", "doas", "pkexec", "mount", "umount", "chown", "chgrp",
 		"iptables", "ip6tables", "nft", "sysctl", "service", "apt", "apt-get",
-		"dpkg", "dnf", "yum", "pacman", "docker", "podman":
+		"dpkg", "dnf", "yum", "pacman", "docker", "podman", "systemd-run":
 		return ClassPrivileged
 
 	case "systemctl":
