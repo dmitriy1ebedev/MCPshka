@@ -37,7 +37,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.42"
+const Version = "0.1.a.43"
 
 type EmptyInput struct{}
 
@@ -95,6 +95,7 @@ type ApprovalRequestInput struct {
 	Command    string   "json:\"command\" jsonschema:\"Destructive executable to approve.\""
 	Args       []string "json:\"args,omitempty\" jsonschema:\"Exact arguments bound to the approval.\""
 	Workdir    string   "json:\"workdir,omitempty\" jsonschema:\"Exact canonical working directory bound to the approval.\""
+	PlanHash   string   "json:\"plan_hash\" jsonschema:\"SHA-256 hex digest of the trusted approved plan this destructive operation belongs to.\""
 	TTLSeconds int64    "json:\"ttl_seconds,omitempty\" jsonschema:\"Approval lifetime in seconds; defaults to 600 and is capped at 1800.\""
 }
 
@@ -168,7 +169,8 @@ type ExecStartInput struct {
 	CPUTimeSeconds   int64             "json:\"cpu_time_seconds,omitempty\" jsonschema:\"Aggregate CPU-time ceiling in seconds; defaults to 1800 and is capped at 21600.\""
 	ProcessLimit     int               "json:\"process_limit,omitempty\" jsonschema:\"Maximum processes in the job group; defaults to 64 and is capped at 256.\""
 	CPUQuotaPercent  int               "json:\"cpu_quota_percent,omitempty\" jsonschema:\"Optional cgroup CPU quota percent when systemd scopes are enabled; defaults to 200 and is capped at 400.\""
-	ApprovalToken    string            "json:\"approval_token,omitempty\" jsonschema:\"One-time token bound to this exact destructive command, arguments and workdir.\""
+	ApprovalToken    string            "json:\"approval_token,omitempty\" jsonschema:\"One-time token bound to this exact destructive command, arguments, workdir and plan_hash.\""
+	PlanHash         string            "json:\"plan_hash,omitempty\" jsonschema:\"SHA-256 trusted plan digest required when consuming a destructive approval token.\""
 	Env              map[string]string `json:"env,omitempty" jsonschema:"Explicit additional environment variables; baseline keys cannot be overridden."`
 	IdempotencyKey   string            "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key. Reusing it with the same request returns the original job; a different request is rejected.\""
 }
@@ -584,7 +586,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "approval_request",
-		Description: "Create a pending one-time approval request for an exact destructive command, arguments and canonical workdir. This never grants the approval.",
+		Description: "Create a pending one-time approval request for an exact destructive command, arguments, canonical workdir and trusted plan SHA-256. This never grants the approval.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ApprovalRequestInput) (*mcp.CallToolResult, approval.Request, error) {
 		cwd, err := manager.Policy().CheckWorkdir(in.Workdir)
@@ -604,11 +606,14 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		if policyErr == nil {
 			return nil, approval.Request{}, fmt.Errorf("destructive operation is already allowed and does not need approval")
 		}
+		if strings.TrimSpace(in.PlanHash) == "" {
+			return nil, approval.Request{}, errors.New("plan_hash is required for approval_request")
+		}
 		ttl := time.Duration(in.TTLSeconds) * time.Second
 		if in.TTLSeconds <= 0 {
 			ttl = approval.DefaultTTL
 		}
-		out, err := approvalStore.Request(in.Command, in.Args, cwd, ttl)
+		out, err := approvalStore.RequestWithPlan(in.Command, in.Args, cwd, in.PlanHash, ttl)
 		return nil, out, err
 	})
 
@@ -850,8 +855,9 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 			CPUTimeSeconds   int64
 			ProcessLimit     int
 			CPUQuotaPercent  int
+			PlanHash         string
 			Env              map[string]string
-		}{in.Command, in.Args, in.Workdir, in.TimeoutSeconds, in.OutputLimitBytes, in.MemoryLimitBytes, in.CPUTimeSeconds, in.ProcessLimit, in.CPUQuotaPercent, in.Env}
+		}{in.Command, in.Args, in.Workdir, in.TimeoutSeconds, in.OutputLimitBytes, in.MemoryLimitBytes, in.CPUTimeSeconds, in.ProcessLimit, in.CPUQuotaPercent, in.PlanHash, in.Env}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "exec_start", payload, func() (jobs.Snapshot, error) {
 			opts := jobs.StartOptions{
 				OutputLimitBytes: in.OutputLimitBytes,
@@ -859,6 +865,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 				ProcessLimit:     in.ProcessLimit,
 				CPUQuotaPercent:  in.CPUQuotaPercent,
 				ApprovalToken:    in.ApprovalToken,
+				PlanHash:         in.PlanHash,
 				Env:              in.Env,
 			}
 			if in.CPUTimeSeconds > 0 {

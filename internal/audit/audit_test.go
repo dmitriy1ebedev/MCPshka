@@ -1,7 +1,6 @@
 package audit
 
 import (
-	"bufio"
 	"os"
 	"path/filepath"
 	"strings"
@@ -25,33 +24,36 @@ func TestRotationAndPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := l.Log(Event{Type: "first", Args: []string{"token=secret"}}); err != nil {
-		t.Fatal(err)
+	for _, event := range []Event{
+		{Type: "first", Args: []string{"token=secret"}},
+		{Type: "second"},
+		{Type: "third"},
+	} {
+		if err := l.Log(event); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := l.Log(Event{Type: "second"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(path + ".1"); err != nil {
-		t.Fatalf("rotation missing: %v", err)
-	}
-	info, err := os.Stat(path)
+	segments, err := filepath.Glob(path + ".*")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0600 {
-		t.Fatalf("audit permissions = %o", info.Mode().Perm())
+	if len(segments) != 2 {
+		t.Fatalf("append-only segments=%d want=2: %v", len(segments), segments)
 	}
-	f, err := os.Open(path + ".1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	var text string
-	for sc.Scan() {
-		text += sc.Text()
-	}
-	if strings.Contains(text, "secret") {
-		t.Fatalf("rotated log contains secret: %q", text)
+	for _, candidate := range append([]string{path}, segments...) {
+		info, err := os.Stat(candidate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0600 {
+			t.Fatalf("audit permissions for %s = %o", candidate, info.Mode().Perm())
+		}
+		data, err := os.ReadFile(candidate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), "secret") {
+			t.Fatalf("audit segment contains secret: %q", data)
+		}
 	}
 }

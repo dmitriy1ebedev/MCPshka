@@ -2,6 +2,7 @@ package audit
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -69,9 +70,17 @@ func (l *Logger) rotateIfNeeded() error {
 	if info.Size() < l.maxBytes {
 		return nil
 	}
-	rotated := l.path + ".1"
-	_ = os.Remove(rotated)
-	return os.Rename(l.path, rotated)
+	base := time.Now().UTC().UnixNano()
+	for i := int64(0); i < 100; i++ {
+		rotated := fmt.Sprintf("%s.%d", l.path, base+i)
+		if _, err := os.Lstat(rotated); err == nil {
+			continue
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		return os.Rename(l.path, rotated)
+	}
+	return fmt.Errorf("unable to allocate append-only audit segment")
 }
 
 func RedactArgs(args []string) []string {

@@ -10,6 +10,8 @@ import (
 	"time"
 )
 
+func testPlanHash() string { return strings.Repeat("a", 64) }
+
 func TestGrantConsumeIsBoundAndSingleUse(t *testing.T) {
 	store := New(t.TempDir())
 	req, err := store.Request("rm", []string{"-f", "target"}, "/root/repos/test", time.Minute)
@@ -75,6 +77,32 @@ func TestExpiredApprovalRejected(t *testing.T) {
 	}
 	if status.State != StateExpired {
 		t.Fatalf("state=%s", status.State)
+	}
+}
+
+func TestApprovalIsBoundToTrustedPlanHash(t *testing.T) {
+	store := New(t.TempDir())
+	planA := strings.Repeat("a", 64)
+	planB := strings.Repeat("b", 64)
+	req, err := store.RequestWithPlan("rm", []string{"x"}, "/tmp", planA, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.PlanHash != planA {
+		t.Fatalf("plan_hash=%q", req.PlanHash)
+	}
+	token, _, err := store.Grant(req.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ValidateWithPlan(token, "rm", []string{"x"}, "/tmp", planB); err == nil {
+		t.Fatal("approval accepted a different plan hash")
+	}
+	if _, err := store.ConsumeWithPlan(token, "rm", []string{"x"}, "/tmp", planA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.RequestWithPlan("rm", []string{"x"}, "/tmp", "not-a-hash", time.Minute); err == nil {
+		t.Fatal("invalid plan hash accepted")
 	}
 }
 

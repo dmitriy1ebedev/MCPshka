@@ -60,6 +60,7 @@ type StartOptions struct {
 	ProcessLimit     int
 	CPUQuotaPercent  int
 	ApprovalToken    string
+	PlanHash         string
 }
 
 type Job struct {
@@ -205,7 +206,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		decision.Reason == "command class is not enabled" &&
 		decision.Profile == policy.ProfileOperator &&
 		opts.ApprovalToken != "" && m.approvals != nil {
-		approved, approvalErr := m.approvals.Validate(opts.ApprovalToken, command, args, cwd)
+		approved, approvalErr := m.approvals.ValidateWithPlan(opts.ApprovalToken, command, args, cwd, opts.PlanHash)
 		if approvalErr == nil {
 			approvalID = approved.ID
 			decision.Allowed = true
@@ -341,7 +342,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if approvalID != "" {
-		if _, err := m.approvals.Consume(opts.ApprovalToken, command, args, cwd); err != nil {
+		if _, err := m.approvals.ConsumeWithPlan(opts.ApprovalToken, command, args, cwd, opts.PlanHash); err != nil {
 			releaseReservation()
 			_ = stdout.Close()
 			_ = stderr.Close()

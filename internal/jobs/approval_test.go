@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -33,7 +34,8 @@ func TestDestructiveApprovalIsBoundAndConsumed(t *testing.T) {
 	if _, err := m.Start(rmdir, []string{target}, work); err == nil {
 		t.Fatal("destructive command started without approval")
 	}
-	req, err := store.Request(rmdir, []string{target}, work, time.Minute)
+	planHash := strings.Repeat("a", 64)
+	req, err := store.RequestWithPlan(rmdir, []string{target}, work, planHash, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +43,10 @@ func TestDestructiveApprovalIsBoundAndConsumed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	started, err := m.StartWithOptions(rmdir, []string{target}, work, StartOptions{ApprovalToken: token})
+	if _, err := m.StartWithOptions(rmdir, []string{target}, work, StartOptions{ApprovalToken: token, PlanHash: strings.Repeat("b", 64)}); err == nil {
+		t.Fatal("destructive approval accepted a different plan hash")
+	}
+	started, err := m.StartWithOptions(rmdir, []string{target}, work, StartOptions{ApprovalToken: token, PlanHash: planHash})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,7 +56,7 @@ func TestDestructiveApprovalIsBoundAndConsumed(t *testing.T) {
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatalf("target still exists: %v", err)
 	}
-	if _, err := m.StartWithOptions(rmdir, []string{target}, work, StartOptions{ApprovalToken: token}); err == nil {
+	if _, err := m.StartWithOptions(rmdir, []string{target}, work, StartOptions{ApprovalToken: token, PlanHash: planHash}); err == nil {
 		t.Fatal("consumed approval token reused")
 	}
 }

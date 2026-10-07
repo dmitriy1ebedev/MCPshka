@@ -33,6 +33,7 @@ type Request struct {
 	Command    string    `json:"command"`
 	Args       []string  `json:"args,omitempty"`
 	Workdir    string    `json:"workdir"`
+	PlanHash   string    `json:"plan_hash,omitempty"`
 	State      State     `json:"state"`
 	CreatedAt  time.Time `json:"created_at"`
 	ExpiresAt  time.Time `json:"expires_at"`
@@ -57,10 +58,22 @@ func New(root string) *Store {
 func (s *Store) Root() string { return s.root }
 
 func (s *Store) Request(command string, args []string, workdir string, ttl time.Duration) (Request, error) {
+	return s.request(command, args, workdir, "", ttl, false)
+}
+
+func (s *Store) RequestWithPlan(command string, args []string, workdir, planHash string, ttl time.Duration) (Request, error) {
+	return s.request(command, args, workdir, planHash, ttl, true)
+}
+
+func (s *Store) request(command string, args []string, workdir, planHash string, ttl time.Duration, requirePlan bool) (Request, error) {
 	command = strings.TrimSpace(command)
 	workdir = strings.TrimSpace(workdir)
+	planHash = strings.ToLower(strings.TrimSpace(planHash))
 	if command == "" || workdir == "" {
 		return Request{}, errors.New("command and workdir are required")
+	}
+	if requirePlan && !validPlanHash(planHash) {
+		return Request{}, errors.New("plan_hash must be a SHA-256 hex digest")
 	}
 	if ttl <= 0 {
 		ttl = DefaultTTL
@@ -74,7 +87,7 @@ func (s *Store) Request(command string, args []string, workdir string, ttl time.
 	}
 	now := time.Now().UTC()
 	rec := record{Request: Request{
-		ID: id, Command: command, Args: append([]string(nil), args...), Workdir: workdir,
+		ID: id, Command: command, Args: append([]string(nil), args...), Workdir: workdir, PlanHash: planHash,
 		State: StatePending, CreatedAt: now, ExpiresAt: now.Add(ttl),
 	}}
 	err = s.locked(func() error {
@@ -145,14 +158,31 @@ func (s *Store) Grant(id string) (string, Request, error) {
 }
 
 func (s *Store) Validate(token, command string, args []string, workdir string) (Request, error) {
-	return s.check(token, command, args, workdir, false)
+	return s.check(token, command, args, workdir, "", false)
+}
+
+func (s *Store) ValidateWithPlan(token, command string, args []string, workdir, planHash string) (Request, error) {
+	planHash = strings.ToLower(strings.TrimSpace(planHash))
+	if !validPlanHash(planHash) {
+		return Request{}, errors.New("plan_hash must be a SHA-256 hex digest")
+	}
+	return s.check(token, command, args, workdir, planHash, false)
 }
 
 func (s *Store) Consume(token, command string, args []string, workdir string) (Request, error) {
-	return s.check(token, command, args, workdir, true)
+	return s.check(token, command, args, workdir, "", true)
 }
 
-func (s *Store) check(token, command string, args []string, workdir string, consume bool) (Request, error) {
+func (s *Store) ConsumeWithPlan(token, command string, args []string, workdir, planHash string) (Request, error) {
+	planHash = strings.ToLower(strings.TrimSpace(planHash))
+	if !validPlanHash(planHash) {
+		return Request{}, errors.New("plan_hash must be a SHA-256 hex digest")
+	}
+	return s.check(token, command, args, workdir, planHash, true)
+}
+
+func (s *Store) check(token, command string, args []string, workdir, planHash string, consume bool) (Request, error) {
+	planHash = strings.ToLower(strings.TrimSpace(planHash))
 	id, secret, err := parseToken(token)
 	if err != nil {
 		return Request{}, err
@@ -177,6 +207,9 @@ func (s *Store) check(token, command string, args []string, workdir string, cons
 		}
 		if rec.Command != command || rec.Workdir != workdir || !equalStrings(rec.Args, args) {
 			return errors.New("approval token does not match requested operation")
+		}
+		if rec.PlanHash != planHash {
+			return errors.New("approval token does not match plan_hash")
 		}
 		if consume {
 			rec.State = StateConsumed
@@ -292,6 +325,14 @@ func validID(id string) bool {
 		return false
 	}
 	_, err := hex.DecodeString(id)
+	return err == nil
+}
+
+func validPlanHash(planHash string) bool {
+	if len(planHash) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(planHash)
 	return err == nil
 }
 
