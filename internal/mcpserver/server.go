@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +18,7 @@ import (
 	"mcpshka/internal/approval"
 	"mcpshka/internal/artifacts"
 	"mcpshka/internal/audit"
+	"mcpshka/internal/authn"
 	"mcpshka/internal/controlplane"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/dockerops"
@@ -37,7 +37,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.43"
+const Version = "0.1.a.44"
 
 type EmptyInput struct{}
 
@@ -1303,14 +1303,19 @@ func RunStdio(ctx context.Context) error {
 }
 
 func RunHTTP(ctx context.Context, addr, token string) error {
-	if strings.TrimSpace(token) == "" {
-		return errors.New("MCPSHKA_TOKEN is required for mcp-http")
-	}
 	if addr == "" {
 		addr = "127.0.0.1:8765"
 	}
 	if err := requireLoopbackAddr(addr); err != nil {
 		return err
+	}
+	authFile := strings.TrimSpace(os.Getenv("MCPSHKA_AUTH_FILE"))
+	if authFile == "" && strings.TrimSpace(token) == "" {
+		return errors.New("MCPSHKA_TOKEN or MCPSHKA_AUTH_FILE is required for mcp-http")
+	}
+	authenticator, err := authn.New(authFile, token)
+	if err != nil {
+		return fmt.Errorf("configure MCP HTTP authentication: %w", err)
 	}
 
 	manager, files, stop, err := newServicesFromEnv()
@@ -1321,7 +1326,7 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           HTTPHandler(manager, files, token),
+		Handler:           httpHandlerWithAuthenticator(manager, files, authenticator, artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive)),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       90 * time.Second,
 	}
@@ -1365,6 +1370,16 @@ func HTTPHandler(manager *jobs.Manager, args ...any) http.Handler {
 }
 
 func httpHandlerWithArtifacts(manager *jobs.Manager, files *filesystem.Service, token string, artifactManager *artifacts.Manager) http.Handler {
+	authenticator, err := authn.New("", token)
+	if err != nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+		})
+	}
+	return httpHandlerWithAuthenticator(manager, files, authenticator, artifactManager)
+}
+
+func httpHandlerWithAuthenticator(manager *jobs.Manager, files *filesystem.Service, authenticator *authn.Authenticator, artifactManager *artifacts.Manager) http.Handler {
 	server := newServer(manager, files, artifactManager)
 	mcpHandler := mcp.NewStreamableHTTPHandler(
 		func(r *http.Request) *mcp.Server { return server },
@@ -1384,8 +1399,8 @@ func httpHandlerWithArtifacts(manager *jobs.Manager, files *filesystem.Service, 
 			"version": Version,
 		})
 	})
-	mux.Handle("/mcp", bearerAuth(token, mcpHandler))
-	mux.Handle("/artifacts/", bearerAuth(token, artifactDownloadHandler(artifactManager)))
+	mux.Handle("/mcp", bearerAuth(authenticator, mcpHandler))
+	mux.Handle("/artifacts/", bearerAuth(authenticator, artifactDownloadHandler(artifactManager)))
 	return mux
 }
 
@@ -1421,17 +1436,22 @@ func artifactDownloadHandler(manager *artifacts.Manager) http.Handler {
 	})
 }
 
-func bearerAuth(token string, next http.Handler) http.Handler {
-	expected := []byte("Bearer " + token)
+func bearerAuth(authenticator *authn.Authenticator, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		got := []byte(r.Header.Get("Authorization"))
-		if token == "" || len(got) != len(expected) ||
-			subtle.ConstantTimeCompare(got, expected) != 1 {
+		header := r.Header.Get("Authorization")
+		token, ok := strings.CutPrefix(header, "Bearer ")
+		if !ok || authenticator == nil {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		next.ServeHTTP(w, r)
+		identity, err := authenticator.Authenticate(token)
+		if err != nil {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(authn.WithIdentity(r.Context(), identity)))
 	})
 }
 

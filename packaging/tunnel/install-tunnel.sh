@@ -16,15 +16,23 @@ if [[ $EUID -ne 0 ]]; then
   exit 1
 fi
 command -v tunnel-client >/dev/null
-[[ -r "$MCPSHKA_ENV" ]]
-
-token="$(sed -n 's/^MCPSHKA_TOKEN=//p' "$MCPSHKA_ENV" | head -1)"
-[[ -n "$token" ]] || { echo "MCPSHKA_TOKEN missing" >&2; exit 1; }
 
 mkdir -p "$CONFIG_DIR"
 chmod 700 "$CONFIG_DIR"
 install -m 0600 "$CONFIG_SRC" "$CONFIG_DST"
-printf 'Bearer %s\n' "$token" >"$AUTH_DST"
+
+if [[ -r "$AUTH_DST" ]]; then
+  auth_header="$(head -1 "$AUTH_DST")"
+  [[ "$auth_header" == "Bearer "* && -n "${auth_header#Bearer }" ]] || {
+    echo "invalid existing mcp-auth-header" >&2
+    exit 1
+  }
+else
+  [[ -r "$MCPSHKA_ENV" ]]
+  token="$(sed -n 's/^MCPSHKA_TOKEN=//p' "$MCPSHKA_ENV" | head -1)"
+  [[ -n "$token" ]] || { echo "MCP bearer credential missing" >&2; exit 1; }
+  printf 'Bearer %s\n' "$token" >"$AUTH_DST"
+fi
 chmod 600 "$AUTH_DST"
 
 if [[ ! -f "$ENV_DST" ]]; then

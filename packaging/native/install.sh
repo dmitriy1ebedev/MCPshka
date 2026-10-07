@@ -10,6 +10,8 @@ UNIT_SOURCE="$ROOT_DIR/packaging/systemd/mcpshka.service"
 UNIT_TARGET="/etc/systemd/system/mcpshka.service"
 CONFIG_DIR="/etc/mcpshka"
 ENV_FILE="$CONFIG_DIR/mcpshka.env"
+AUTH_FILE="$CONFIG_DIR/auth.json"
+AUTH_HEADER_FILE="$CONFIG_DIR/mcp-auth-header"
 
 if [[ $EUID -ne 0 ]]; then
   echo "install.sh must run as root" >&2
@@ -30,14 +32,19 @@ mkdir -p "$CONFIG_DIR"
 chmod 700 "$CONFIG_DIR"
 if [[ ! -f "$ENV_FILE" ]]; then
   token="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+  token_hash="$(printf '%s' "$token" | sha256sum | awk '{print $1}')"
   {
     printf 'MCPSHKA_HTTP_ADDR=127.0.0.1:8765\n'
-    printf 'MCPSHKA_TOKEN=%s\n' "$token"
+    printf 'MCPSHKA_AUTH_FILE=%s\n' "$AUTH_FILE"
     printf 'MCPSHKA_STATE_DIR=/var/lib/mcpshka/jobs\n'
     printf 'MCPSHKA_AUDIT_PATH=/var/lib/mcpshka/audit.jsonl\n'
   } >"$ENV_FILE"
+  printf 'Bearer %s\n' "$token" >"$AUTH_HEADER_FILE"
+  printf '{"version":1,"credentials":[{"id":"openai-tunnel","token_sha256":"%s"}]}\n' "$token_hash" >"$AUTH_FILE"
 fi
 chmod 600 "$ENV_FILE"
+[[ ! -e "$AUTH_FILE" ]] || chmod 600 "$AUTH_FILE"
+[[ ! -e "$AUTH_HEADER_FILE" ]] || chmod 600 "$AUTH_HEADER_FILE"
 
 if [[ -x "$TARGET_BIN" ]]; then
   "$TARGET_BIN" version >/dev/null
@@ -65,4 +72,5 @@ systemctl --quiet is-active mcpshka.service
 installed_version="$("$TARGET_BIN" version)"
 printf 'installed: %s\n' "$installed_version"
 printf 'listen: 127.0.0.1:8765\n'
-printf 'token file: %s (0600)\n' "$ENV_FILE"
+printf 'auth registry: %s (0600)\n' "$AUTH_FILE"
+printf 'tunnel auth header: %s (0600)\n' "$AUTH_HEADER_FILE"

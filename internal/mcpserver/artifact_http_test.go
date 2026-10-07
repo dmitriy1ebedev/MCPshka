@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mcpshka/internal/artifacts"
+	"mcpshka/internal/authn"
 	"mcpshka/internal/filesystem"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
@@ -35,7 +36,11 @@ func TestArtifactDownloadRequiresAuthAndSupportsRange(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	ts := httptest.NewServer(httpHandlerWithArtifacts(manager, files, "secret-token", artifactManager))
+	authenticator, err := authn.New("", "secret-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(httpHandlerWithAuthenticator(manager, files, authenticator, artifactManager))
 	defer ts.Close()
 
 	resp, err := http.Get(ts.URL + ticket.DownloadPath)

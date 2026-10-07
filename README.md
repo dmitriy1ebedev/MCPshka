@@ -134,6 +134,12 @@ MCPshka is deployed on the H96 Max X3 and validated end to end from ChatGPT thro
     mcpshka mcp-stdio
     MCPSHKA_TOKEN=... mcpshka mcp-http
 
+## HTTP authentication
+
+For production HTTP transport, prefer `MCPSHKA_AUTH_FILE` over a single shared bearer token. The registry is a regular non-symlink JSON file with mode `0600`; it stores identity IDs and SHA-256 token digests, not plaintext tokens. Registry entries may be added for rotation, revoked, or given an expiry time, and the registry is re-read on authentication so rotation/revocation does not require an MCPshka restart.
+
+If `MCPSHKA_AUTH_FILE` is unset, the legacy `MCPSHKA_TOKEN` bearer remains supported for compatibility. If neither is configured, `mcp-http` fails closed before listening. When a registry is configured, the legacy token cannot bypass it.
+
 ## Policy configuration
 
 The default role is `operator`, which preserves the global read_only/mutating ceiling. Set `MCPSHKA_DEFAULT_ROLE_PROFILE=reader` to make the whole agent read-only by default.

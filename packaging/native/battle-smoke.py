@@ -16,6 +16,7 @@ import urllib.request
 
 BASE = "http://127.0.0.1:8765"
 ENV_FILE = "/etc/mcpshka/mcpshka.env"
+AUTH_HEADER_FILE = "/etc/mcpshka/mcp-auth-header"
 
 
 class MCPClient:
@@ -109,13 +110,23 @@ class MCPClient:
 
 
 def read_token():
+    try:
+        with open(AUTH_HEADER_FILE, "r") as f:
+            header = f.read(4096).strip()
+        if header.startswith("Bearer "):
+            token = header[len("Bearer "):].strip()
+            if token:
+                return token
+    except OSError:
+        pass
+
     with open(ENV_FILE, "r") as f:
         for line in f:
             if line.startswith("MCPSHKA_TOKEN="):
                 token = line.split("=", 1)[1].strip()
                 if token:
                     return token
-    raise RuntimeError("MCPSHKA_TOKEN not found")
+    raise RuntimeError("MCP bearer credential not found")
 
 
 def wait_job(client, job_id, timeout=15):
