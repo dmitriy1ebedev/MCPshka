@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/trust"
 )
 
@@ -94,12 +95,18 @@ type Service struct {
 	mutationAllowed map[string]struct{}
 	run             runner
 	mutationMu      sync.Mutex
+	brokered        bool
 }
 
 func NewFromEnvironment() *Service {
 	restart := parseContainerList(os.Getenv("MCPSHKA_DOCKER_RESTART_CONTAINERS"))
 	mutation := parseContainerList(os.Getenv("MCPSHKA_DOCKER_MUTATION_CONTAINERS"))
-	return newService(restart, mutation, runDocker)
+	svc := newService(restart, mutation, runDocker)
+	if brokerclient.Enabled() {
+		svc.run = runBrokerDocker
+		svc.brokered = true
+	}
+	return svc
 }
 
 func newService(restartAllowed, mutationAllowed map[string]struct{}, run runner) *Service {
@@ -452,6 +459,12 @@ func runDocker(ctx context.Context, maxBytes int, args ...string) ([]byte, bool,
 	cmd.Stderr = buf
 	err := cmd.Run()
 	return append([]byte(nil), buf.buf...), buf.truncated, err
+}
+
+func runBrokerDocker(ctx context.Context, maxBytes int, args ...string) ([]byte, bool, error) {
+	raw, err := brokerclient.Run(ctx, "docker", args...)
+	out, truncated := brokerclient.Cap(raw, maxBytes)
+	return out, truncated, err
 }
 
 func bounded(data []byte) string {

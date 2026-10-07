@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/trust"
 )
 
@@ -82,6 +83,7 @@ type Service struct {
 	mutationAllowed map[string]struct{}
 	run             runner
 	journal         journalRunner
+	brokered        bool
 }
 
 func NewFromEnvironment() *Service {
@@ -102,7 +104,13 @@ func NewFromEnvironment() *Service {
 	}
 	delete(restart, "mcpshka.service")
 	delete(mutation, "mcpshka.service")
-	return newService(status, restart, mutation, runSystemctl)
+	svc := newService(status, restart, mutation, runSystemctl)
+	if brokerclient.Enabled() {
+		svc.run = runBrokerSystemctl
+		svc.journal = runBrokerJournalctl
+		svc.brokered = true
+	}
+	return svc
 }
 
 func newService(statusAllowed, restartAllowed, mutationAllowed map[string]struct{}, run runner, journal ...journalRunner) *Service {
@@ -496,6 +504,10 @@ func runSystemctl(ctx context.Context, args ...string) ([]byte, error) {
 	return cmd.CombinedOutput()
 }
 
+func runBrokerSystemctl(ctx context.Context, args ...string) ([]byte, error) {
+	return brokerclient.Run(ctx, "systemctl", args...)
+}
+
 type cappedBuffer struct {
 	mu        sync.Mutex
 	limit     int
@@ -527,6 +539,12 @@ func runJournalctl(ctx context.Context, maxBytes int, args ...string) ([]byte, b
 	cmd.Stderr = buf
 	err := cmd.Run()
 	return append([]byte(nil), buf.buf...), buf.truncated, err
+}
+
+func runBrokerJournalctl(ctx context.Context, maxBytes int, args ...string) ([]byte, bool, error) {
+	raw, err := brokerclient.Run(ctx, "journalctl", args...)
+	out, truncated := brokerclient.Cap(raw, maxBytes)
+	return out, truncated, err
 }
 
 func bounded(data []byte) string {
