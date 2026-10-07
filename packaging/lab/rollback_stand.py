@@ -116,10 +116,10 @@ def run_health(binary, state_dir, audit_path, port, expected):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--current", default="/root/repos/mcpshka/bin/mcpshka-0.1.a.41.candidate")
-    parser.add_argument("--rollback", default="/root/repos/mcpshka/bin/mcpshka-0.1.a.40.candidate")
-    parser.add_argument("--current-version", default="0.1.a.41")
-    parser.add_argument("--rollback-version", default="0.1.a.40")
+    parser.add_argument("--current", default="/root/repos/mcpshka/bin/mcpshka-0.1.a.42.candidate")
+    parser.add_argument("--rollback", default="/root/repos/mcpshka/bin/mcpshka-0.1.a.41.candidate")
+    parser.add_argument("--current-version", default="0.1.a.42")
+    parser.add_argument("--rollback-version", default="0.1.a.41")
     parser.add_argument("--port", type=int, default=18770)
     args = parser.parse_args()
 

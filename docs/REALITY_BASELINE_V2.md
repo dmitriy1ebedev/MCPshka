@@ -11,16 +11,16 @@ Scope: H96 production reality and v1 → v2 migration checkpoint.
 - GitVerse is a snapshot mirror, not the authoritative history: local `main` keeps full history; remote `main` is published only as one parentless commit via `packaging/gitverse/push_snapshot.py` using `--force-with-lease`.
 - v2 adoption commit: `f45e1ed`.
 - Initial v2 P0 checkpoint commit: `da51569`.
-- Production: `0.1.a.41`.
-- Production binary SHA-256: `52c55c7b1844b20966be63f75a35511675aaac049a234b68183dc145f610cef5`.
-- Rollback candidate: `0.1.a.40`.
-- Rollback SHA-256: `3e8e33dccf4951dd535aed416d1b4e8a53bd6b1f8762c5a514a617cd1b03f8b5`.
-- Production verify: service active, tunnel active/ready, health endpoint reports 0.1.a.41, DNS and outbound HTTPS checks pass.
-- Candidate cleanup: only 0.1.a.41 and 0.1.a.40 retained; no candidate-state directories.
+- Production: `0.1.a.42`.
+- Production binary SHA-256: `bdbf04a895ccefac858b45aadee5a562c3cff1ed462a2a4d4f575ac56a918e1d`.
+- Rollback candidate: `0.1.a.41`.
+- Rollback SHA-256: `52c55c7b1844b20966be63f75a35511675aaac049a234b68183dc145f610cef5`.
+- Production verify: service active, tunnel active/ready, health endpoint reports 0.1.a.42, DNS and outbound HTTPS checks pass.
+- Candidate cleanup target: only 0.1.a.42 and 0.1.a.41 retained; no candidate-state directories.
 
 ## Capability reality
 
-Production battle smoke passed on 0.1.a.41:
+Production battle smoke passed on 0.1.a.42:
 
 - tool surface: 50 tools;
 - idempotency retry reuse;
@@ -32,7 +32,7 @@ Production battle smoke passed on 0.1.a.41:
 - Docker side-effect check: 11 running containers unchanged;
 - service health.
 
-Full Go test suite for the 0.1.a.41 source passed before deploy.
+Full Go test suite for the 0.1.a.42 source passed before deploy.
 
 ## Jobs / state
 
@@ -122,12 +122,14 @@ The first combined run hit its bounded wall timeout after ARM64 had completed. R
 
 `packaging/lab/rollback_stand.py` uses a temporary install root, temporary state and an alternate loopback port. It never replaces or stops production. Accepted sequence:
 
-- initial stand: `0.1.a.41` health PASS;
-- rollback: atomic replace to `0.1.a.40`, health PASS;
-- forward recovery: atomic replace back to `0.1.a.41`, health PASS;
-- production before/after: `0.1.a.41`.
+- initial stand: `0.1.a.42` health PASS;
+- rollback: atomic replace to `0.1.a.41`, health PASS;
+- forward recovery: atomic replace back to `0.1.a.42`, health PASS;
+- production before/after: `0.1.a.42`.
 
 The tested SHA-256 values match the production/current and rollback candidates recorded above. This accepts the rollback release for P0 while leaving full updater/systemd/canary rollback semantics to later survivability/packaging acceptance.
+
+Canary discovery on 2026-10-07 found one online external Linux peer in Tailscale, but TCP/22 was unavailable and no other SSH-accessible VPS endpoint was exposed by the existing control-plane/LANE public runtime state. GigaIDE Cloud was evaluated as an optional external dev/debug workspace, but it requires Cloud.ru account/offer activation and is not currently accepted as a privileged destructive-fault canary.
 
 ## P0 acceptance still open
 
