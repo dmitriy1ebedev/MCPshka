@@ -21,7 +21,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.37
+## Current alpha: 0.1.a.38
 
 Implemented:
 
@@ -101,6 +101,8 @@ Implemented:
 - docker_list/docker_status expose bounded compact container state; docker_logs has hard time/line/byte caps
 - docker_restart requires MCPSHKA_DOCKER_RESTART_CONTAINERS plus idempotency; generic docker execution remains privileged
 - network_snapshot returns bounded links/addresses, routes, resolver configuration and listening TCP/UDP sockets using fixed read-only commands
+- control_path_status identifies the active outbound MCP path, transport-only fallbacks, verified backups, LANE authority, rollback readiness and emergency state
+- mutation_preflight assesses blast radius and blocks loss of the only verified management path; LANE-managed network mutations must be provider-owned, staged and rollback-bounded
 - hardened systemd service packaging with atomic install, uninstall and rollback
 - production systemd deployment on the H96 Max X3
 - pinned official OpenAI tunnel-client packaging for ARM64/AMD64 with SHA-256 verification
@@ -113,6 +115,7 @@ MCPshka is deployed on the H96 Max X3 and validated end to end from ChatGPT thro
 
     mcpshka version
     mcpshka status
+    mcpshka control-status
     mcpshka verify-production
     mcpshka deploy-self <candidate_path> <expected_version>
     mcpshka cleanup-candidates [expected_fingerprint]
@@ -183,7 +186,7 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.37 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+0.1.a.38 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
 
 Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. Destructive commands now require a separate one-time approval capability, while explicitly denied commands remain unapprovable. The project still needs a dedicated service identity/sandbox boundary and OAuth-capable authentication before wider remote deployment.
 

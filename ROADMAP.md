@@ -150,18 +150,18 @@ MCPshka объединяет специализированные проекты
 
 Критический фундамент.
 
-- [ ] Определять текущий control path.
-- [ ] Определять backup paths.
+- [x] Определять текущий control path.
+- [x] Определять backup paths.
 - [x] Проверять MCP/tunnel health.
-- [ ] Blast-radius assessment.
-- [ ] Mutation preflight.
-- [ ] Не трогать единственный путь доступа без recovery path.
+- [x] Blast-radius assessment.
+- [x] Mutation preflight.
+- [x] Не трогать единственный путь доступа без recovery path.
 - [ ] Staged VPN/network changes.
 - [ ] Timed rollback.
-- [ ] Verify нового path до отключения старого.
+- [x] Verify нового path до отключения старого.
 - [x] Safe MCPshka restart.
 - [x] Tunnel reconnect.
-- [ ] Emergency recovery state.
+- [x] Emergency recovery state.
 - [x] Reconciliation после потери связи.
 
 ### DONE

@@ -1,0 +1,164 @@
+package controlplane
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"testing"
+)
+
+const activeServices = "Id=mcpshka.service\nLoadState=loaded\nActiveState=active\nSubState=running\n\n" +
+	"Id=mcpshka-tunnel.service\nLoadState=loaded\nActiveState=active\nSubState=running\n\n" +
+	"Id=tailscaled.service\nLoadState=loaded\nActiveState=active\nSubState=running\n\n" +
+	"Id=laned.service\nLoadState=loaded\nActiveState=active\nSubState=running\n"
+
+func testControlService(t *testing.T) *Service {
+	t.Helper()
+	run := func(ctx context.Context, path string, args ...string) ([]byte, bool, error) {
+		switch path {
+		case "/fake/systemctl":
+			return []byte(activeServices), false, nil
+		case "/fake/tailscale":
+			return []byte(`{"BackendState":"Running","TailscaleIPs":["100.89.153.22"],"Self":{"Online":true}}`), false, nil
+		default:
+			return nil, false, errors.New("unexpected command")
+		}
+	}
+	probe := func(ctx context.Context, url string) (bool, string) {
+		switch url {
+		case "http://127.0.0.1:8765/healthz":
+			return true, "http=200"
+		case "http://127.0.0.1:8768/readyz":
+			return true, "http=200 body=ready"
+		default:
+			return false, "unexpected"
+		}
+	}
+	s := newService(run, probe, func() ([]string, error) {
+		return []string{"192.168.0.173"}, nil
+	}, "/fake/systemctl", "/fake/tailscale")
+	s.rollback = func() bool { return true }
+	return s
+}
+
+func TestSnapshotIdentifiesPrimaryAndUnverifiedBackups(t *testing.T) {
+	s := testControlService(t)
+	out, err := s.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Primary != "openai_tunnel" || out.EmergencyState != "healthy" || !out.LANEAuthoritative || !out.RollbackReady {
+		t.Fatalf("unexpected snapshot: %+v", out)
+	}
+	if len(out.VerifiedBackups) != 0 {
+		t.Fatalf("unexpected verified backups: %+v", out.VerifiedBackups)
+	}
+	ts, ok := findPath(out, "tailscale")
+	if !ok || !ts.TransportReady || ts.ManagementReady || ts.Verified {
+		t.Fatalf("unexpected tailscale path: %+v", ts)
+	}
+	lan, ok := findPath(out, "lan")
+	if !ok || !lan.TransportReady || lan.ManagementReady {
+		t.Fatalf("unexpected LAN path: %+v", lan)
+	}
+}
+
+func TestPreflightProtectsOnlyVerifiedExternalPath(t *testing.T) {
+	s := testControlService(t)
+
+	self, err := s.Preflight(context.Background(), MutationRequest{Kind: "self_deploy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !self.Allowed || self.Decision != DecisionGuarded {
+		t.Fatalf("self deploy: %+v", self)
+	}
+
+	directNet, err := s.Preflight(context.Background(), MutationRequest{
+		Kind: "dns", ViaProvider: "direct", AffectedPaths: []string{"openai_tunnel"},
+		Staged: true, RollbackSeconds: 60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if directNet.Decision != DecisionForbidden || directNet.Allowed {
+		t.Fatalf("direct network mutation: %+v", directNet)
+	}
+
+	laneNet, err := s.Preflight(context.Background(), MutationRequest{
+		Kind: "dns", ViaProvider: "lane", AffectedPaths: []string{"openai_tunnel"},
+		Staged: true, RollbackSeconds: 60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if laneNet.Decision != DecisionForbidden || !laneNet.BlastRadius.ControlLossPossible {
+		t.Fatalf("unsafe lane mutation: %+v", laneNet)
+	}
+
+	tunnel, err := s.Preflight(context.Background(), MutationRequest{
+		Kind: "tunnel_restart", Staged: true, RollbackSeconds: 60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tunnel.Decision != DecisionForbidden {
+		t.Fatalf("tunnel restart without backup: %+v", tunnel)
+	}
+}
+
+func TestPreflightRequiresProviderPlanAndVerifiedCutover(t *testing.T) {
+	s := testControlService(t)
+	unknown, err := s.Preflight(context.Background(), MutationRequest{
+		Kind: "vpn", ViaProvider: "lane", Staged: true, RollbackSeconds: 60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unknown.Decision != DecisionApprovalRequired ||
+		!slices.Contains(unknown.Requirements, "obtain provider plan with affected management paths") {
+		t.Fatalf("unknown blast radius: %+v", unknown)
+	}
+
+	cutover, err := s.Preflight(context.Background(), MutationRequest{
+		Kind: "vpn", ViaProvider: "lane", AffectedPaths: []string{"lan"},
+		Staged: true, RollbackSeconds: 60, DisableOldPath: true, NewPath: "tailscale",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cutover.Decision != DecisionForbidden {
+		t.Fatalf("unverified cutover accepted: %+v", cutover)
+	}
+}
+
+func TestDegradedStateAllowsRecoveryOnly(t *testing.T) {
+	s := testControlService(t)
+	s.probe = func(ctx context.Context, url string) (bool, string) {
+		if url == "http://127.0.0.1:8765/healthz" {
+			return true, "http=200"
+		}
+		return false, "down"
+	}
+	blocked, err := s.Preflight(context.Background(), MutationRequest{Kind: "self_deploy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blocked.Decision != DecisionForbidden {
+		t.Fatalf("mutation allowed while degraded: %+v", blocked)
+	}
+	recovery, err := s.Preflight(context.Background(), MutationRequest{Kind: "recovery"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !recovery.Allowed || recovery.Decision != DecisionGuarded {
+		t.Fatalf("recovery blocked: %+v", recovery)
+	}
+}
+
+func TestParseServiceStates(t *testing.T) {
+	got := parseServiceStates([]byte(activeServices))
+	if !isActive(got["mcpshka.service"]) || !isActive(got["laned.service"]) {
+		t.Fatalf("unexpected states: %#v", got)
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"mcpshka/internal/approval"
 	"mcpshka/internal/artifacts"
 	"mcpshka/internal/audit"
+	"mcpshka/internal/controlplane"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/dockerops"
 	"mcpshka/internal/filesystem"
@@ -35,9 +36,19 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.37"
+const Version = "0.1.a.38"
 
 type EmptyInput struct{}
+
+type MutationPreflightInput struct {
+	Kind            string   "json:\"kind\" jsonschema:\"Mutation kind: self_deploy, agent_restart, tunnel_restart, network, vpn, dns, routes, firewall, or recovery.\""
+	ViaProvider     string   "json:\"via_provider,omitempty\" jsonschema:\"Authoritative provider for the mutation; persistent network changes on a LANE-managed node must use lane.\""
+	AffectedPaths   []string "json:\"affected_paths,omitempty\" jsonschema:\"Management path IDs the provider plan says may be affected.\""
+	Staged          bool     "json:\"staged,omitempty\" jsonschema:\"Whether the change is staged rather than immediate cutover.\""
+	RollbackSeconds int      "json:\"rollback_seconds,omitempty\" jsonschema:\"Armed rollback window in seconds; risky control-path changes require 30..900.\""
+	NewPath         string   "json:\"new_path,omitempty\" jsonschema:\"New management path that will replace an old path.\""
+	DisableOldPath  bool     "json:\"disable_old_path,omitempty\" jsonschema:\"Whether the change disables an existing management path.\""
+}
 
 type ExecClassifyInput struct {
 	Command string   "json:\"command\" jsonschema:\"Executable name or absolute path.\""
@@ -274,6 +285,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	systemdServices := systemdsvc.NewFromEnvironment()
 	dockerService := dockerops.NewFromEnvironment()
 	networkService := networkops.New()
+	controlService := controlplane.New()
 	approvalStore := manager.ApprovalStore()
 	if approvalStore == nil {
 		approvalStore = approval.New(filepath.Join(filepath.Dir(manager.StateDir()), "approvals"))
@@ -290,6 +302,28 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in EmptyInput) (*mcp.CallToolResult, systeminfo.Info, error) {
 		info, err := systeminfo.Read()
 		return nil, info, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "control_path_status",
+		Description: "Return bounded control-plane survivability state: active primary MCP path, transport-only fallbacks, verified backups, LANE authority, rollback readiness and emergency state.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in EmptyInput) (*mcp.CallToolResult, controlplane.Snapshot, error) {
+		out, err := controlService.Snapshot(ctx)
+		return nil, out, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "mutation_preflight",
+		Description: "Assess control-plane blast radius before risky mutations. It blocks direct network writes on LANE-managed nodes, protects the only verified management path, requires verified cutover paths and enforces staged/timed rollback requirements.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in MutationPreflightInput) (*mcp.CallToolResult, controlplane.Preflight, error) {
+		out, err := controlService.Preflight(ctx, controlplane.MutationRequest{
+			Kind: in.Kind, ViaProvider: in.ViaProvider, AffectedPaths: in.AffectedPaths,
+			Staged: in.Staged, RollbackSeconds: in.RollbackSeconds,
+			NewPath: in.NewPath, DisableOldPath: in.DisableOldPath,
+		})
+		return nil, out, err
 	})
 
 	mcp.AddTool(s, &mcp.Tool{

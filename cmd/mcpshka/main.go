@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"mcpshka/internal/approval"
+	"mcpshka/internal/controlplane"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/mcpserver"
 	"mcpshka/internal/policy"
@@ -45,6 +46,16 @@ func main() {
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		if err := enc.Encode(info); err != nil {
+			log.Fatal(err)
+		}
+	case "control-status":
+		result, err := controlplane.New().Snapshot(ctx)
+		if err != nil {
+			log.Fatal(err)
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(result); err != nil {
 			log.Fatal(err)
 		}
 	case "verify-production":
@@ -109,7 +120,7 @@ func main() {
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|verify-production|deploy-self|cleanup-candidates|approval-grant|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|verify-production|deploy-self|cleanup-candidates|approval-grant|version]\n")
 		os.Exit(2)
 	}
 }
