@@ -109,6 +109,7 @@ Implemented:
 - VPN awareness identifies Tailscale, WireGuard and generic tunnel interfaces without reading private VPN keys
 - control_path_status identifies the active outbound MCP path, transport-only fallbacks, verified backups, Tailscale transport state, LANE authority, rollback readiness and emergency state
 - mutation_preflight assesses blast radius and blocks loss of the only verified management path; LANE-managed network mutations must be provider-owned, staged and rollback-bounded
+- generic direct network-control CLIs (ip/route/ifconfig/tc/ethtool/nmcli/networkctl/resolvectl/tailscale/wg/wg-quick/openvpn) are privileged by default; normal inspection uses bounded dedicated tools and persistent writes use LANE
 - bounded local LANE provider uses the trusted `/run/lane/api.sock` business API instead of duplicating routes/firewall/VPN writers
 - network_stage_apply requires explicit affected management paths and idempotency, captures compact before/after network state, then creates/applies only a LANE plan that returns `PENDING_COMMIT` with an armed 30..900 second rollback timer
 - network_stage_commit verifies both live LANE state and the MCPshka control path before LANE disarms rollback; network_stage_rollback remains an explicit recovery path
