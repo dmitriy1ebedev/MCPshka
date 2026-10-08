@@ -71,6 +71,9 @@ func LoadConfig(path string) (Config, error) {
 }
 
 func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte, error) {
+	if family == "rootledger-reap" {
+		return runRootLedgerReap(ctx, args)
+	}
 	var bin string
 	switch family {
 	case "systemctl":

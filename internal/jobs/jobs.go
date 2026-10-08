@@ -74,6 +74,10 @@ type Job struct {
 	Workdir             string              "json:\"workdir\""
 	State               State               "json:\"state\""
 	PID                 int                 "json:\"pid\""
+	BootID              string              `json:"boot_id,omitempty"`
+	StartTicks          uint64              `json:"start_ticks,omitempty"`
+	ResourcesReleased   bool                `json:"resources_released,omitempty"`
+	ReconciledAt        time.Time           `json:"reconciled_at,omitempty"`
 	ExitCode            *int                "json:\"exit_code,omitempty\""
 	Error               string              "json:\"error,omitempty\""
 	StartedAt           time.Time           "json:\"started_at\""
@@ -107,6 +111,10 @@ type Snapshot struct {
 	Workdir             string              "json:\"workdir\""
 	State               State               "json:\"state\""
 	PID                 int                 "json:\"pid\""
+	BootID              string              `json:"boot_id,omitempty"`
+	StartTicks          uint64              `json:"start_ticks,omitempty"`
+	ResourcesReleased   bool                `json:"resources_released,omitempty"`
+	ReconciledAt        time.Time           `json:"reconciled_at,omitempty"`
 	ExitCode            *int                "json:\"exit_code,omitempty\""
 	Error               string              "json:\"error,omitempty\""
 	StartedAt           time.Time           "json:\"started_at\""
@@ -275,6 +283,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		cpuQuotaPercent = MaxCPUQuotaPercent
 	}
 
+	m.ReconcileUnknown(16)
 	m.mu.Lock()
 	if m.closing {
 		m.mu.Unlock()
@@ -284,7 +293,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	}
 	active := m.starting
 	for _, j := range m.jobs {
-		if j.State == Running || j.State == Cancelling || j.State == Unknown {
+		if j.State == Running || j.State == Cancelling || (j.State == Unknown && !j.ResourcesReleased) {
 			active++
 		}
 	}
@@ -396,6 +405,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		return Snapshot{}, err
 	}
 	j.PID = cmd.Process.Pid
+	j.BootID, j.StartTicks, _ = processIdentity(j.PID)
 	if m.starting > 0 {
 		m.starting--
 	}
@@ -864,6 +874,7 @@ func (m *Manager) loadExisting() error {
 			ID: s.ID, Command: s.Command, CommandClass: s.CommandClass,
 			Args:    append([]string(nil), s.Args...),
 			Workdir: s.Workdir, State: s.State, PID: s.PID, ExitCode: s.ExitCode,
+			BootID: s.BootID, StartTicks: s.StartTicks, ResourcesReleased: s.ResourcesReleased, ReconciledAt: s.ReconciledAt,
 			Error: s.Error, StartedAt: s.StartedAt, FinishedAt: s.FinishedAt,
 			TimeoutSeconds: s.TimeoutSeconds, OutputLimitBytes: s.OutputLimitBytes,
 			OutputStoredBytes: s.OutputStoredBytes, OutputDroppedBytes: s.OutputDroppedBytes,
@@ -933,6 +944,7 @@ func snapshot(j *Job) Snapshot {
 		ID: j.ID, Command: j.Command, CommandClass: j.CommandClass,
 		Args:    append([]string(nil), j.Args...),
 		Workdir: j.Workdir, State: j.State, PID: j.PID, ExitCode: j.ExitCode,
+		BootID: j.BootID, StartTicks: j.StartTicks, ResourcesReleased: j.ResourcesReleased, ReconciledAt: j.ReconciledAt,
 		Error: j.Error, StartedAt: j.StartedAt, FinishedAt: j.FinishedAt,
 		TimeoutSeconds: j.TimeoutSeconds, OutputLimitBytes: j.OutputLimitBytes,
 		OutputStoredBytes: stored, OutputDroppedBytes: dropped,
@@ -1195,7 +1207,7 @@ func (m *Manager) ProjectActivity(root string, limit int) ProjectActivity {
 	m.mu.RLock()
 	for _, j := range m.jobs {
 		work := filepath.Clean(j.Workdir)
-		if work != root && !strings.HasPrefix(work, root+string(os.PathSeparator)) {
+		if work != root && !strings.HasPrefix(work, strings.TrimRight(root, string(os.PathSeparator))+string(os.PathSeparator)) {
 			continue
 		}
 		state := j.State
@@ -1218,4 +1230,101 @@ func (m *Manager) ProjectActivity(root string, limit int) ProjectActivity {
 		out.Truncated = true
 	}
 	return out
+}
+
+// StoreReceipt persists a bounded control-plane response without consuming a
+// process slot. A receipt completing does not mean the detached operation did.
+func (m *Manager) StoreReceipt(command string, args []string, workdir, output string) (Snapshot, error) {
+	cwd, err := m.policy.CheckWorkdir(workdir)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if len(output) > MaxReadLimit {
+		return Snapshot{}, errors.New("receipt output exceeds cap")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closing {
+		return Snapshot{}, errors.New("job manager is shutting down")
+	}
+	m.seq++
+	id := strconv.FormatInt(time.Now().UnixMilli(), 36) + "-" + strconv.FormatUint(m.seq, 36)
+	dir := filepath.Join(m.root, id)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return Snapshot{}, err
+	}
+	stdout, stderr := filepath.Join(dir, "stdout.log"), filepath.Join(dir, "stderr.log")
+	if err := os.WriteFile(stdout, []byte(output), 0600); err != nil {
+		_ = os.RemoveAll(dir)
+		return Snapshot{}, err
+	}
+	if err := os.WriteFile(stderr, nil, 0600); err != nil {
+		_ = os.RemoveAll(dir)
+		return Snapshot{}, err
+	}
+	now := time.Now().UTC()
+	j := &Job{ID: id, Command: command, CommandClass: policy.ClassReadOnly, Args: append([]string(nil), args...),
+		Workdir: cwd, State: Done, StartedAt: now, FinishedAt: now, OutputLimitBytes: MaxReadLimit,
+		OutputStoredBytes: int64(len(output)), stdoutPath: stdout, stderrPath: stderr}
+	s := snapshot(j)
+	if err := m.persist(s); err != nil {
+		_ = os.RemoveAll(dir)
+		return Snapshot{}, err
+	}
+	m.jobs[id] = j
+	return s, nil
+}
+
+func (m *Manager) Reconcile(id string) (Snapshot, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	j, ok := m.jobs[id]
+	if !ok {
+		return Snapshot{}, errors.New("job not found")
+	}
+	if j.State != Unknown {
+		return Snapshot{}, errors.New("only unknown jobs can be reconciled")
+	}
+	if j.ResourcesReleased {
+		return snapshot(j), nil
+	}
+	gone, err := unknownGroupGone(j)
+	if err != nil || !gone {
+		return Snapshot{}, err
+	}
+	before := j.ReconciledAt
+	j.ResourcesReleased = true
+	j.ReconciledAt = time.Now().UTC()
+	s := snapshot(j)
+	if err := m.persist(s); err != nil {
+		j.ResourcesReleased = false
+		j.ReconciledAt = before
+		return Snapshot{}, err
+	}
+	return s, nil
+}
+
+// RegistrySummary has no commands, arguments, environment or holder secrets.
+func (m *Manager) RegistrySummary(limit int) ProjectActivity {
+	return m.ProjectActivity(string(os.PathSeparator), limit)
+}
+
+func (m *Manager) ReconcileUnknown(limit int) {
+	if limit < 1 || limit > 64 {
+		limit = 16
+	}
+	m.mu.RLock()
+	ids := make([]string, 0, limit)
+	for id, j := range m.jobs {
+		if j.State == Unknown && !j.ResourcesReleased {
+			ids = append(ids, id)
+			if len(ids) == limit {
+				break
+			}
+		}
+	}
+	m.mu.RUnlock()
+	for _, id := range ids {
+		_, _ = m.Reconcile(id)
+	}
 }

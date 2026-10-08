@@ -1232,6 +1232,57 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Start one executable without shell interpretation after command-class policy checks. Optional idempotency_key makes transport retries return the original job instead of launching a duplicate. Compatibility: command=mcpshka with args beginning traffic-route is handled in-process through the bounded DIAG root-broker bridge so older cached MCP tool schemas remain usable without granting generic sudo.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ExecStartInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && (in.Args[0] == "jobs-reconcile" || in.Args[0] == "jobs-audit") {
+			if len(in.Env) > 0 || in.ApprovalToken != "" || in.PlanHash != "" || strings.TrimSpace(in.IdempotencyKey) == "" {
+				return nil, jobs.Snapshot{}, errors.New("control-plane recovery does not accept overrides and requires retry key")
+			}
+			if _, err := manager.Policy().CheckWorkdir(in.Workdir); err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			if in.Args[0] == "jobs-reconcile" {
+				if len(in.Args) != 2 {
+					return nil, jobs.Snapshot{}, errors.New("jobs-reconcile requires one job id")
+				}
+				out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "jobs-reconcile", in.Args, func() (jobs.Snapshot, error) { return manager.Reconcile(in.Args[1]) })
+				return nil, out, err
+			}
+			if len(in.Args) != 1 {
+				return nil, jobs.Snapshot{}, errors.New("jobs-audit accepts no arguments")
+			}
+			data, err := json.Marshal(manager.RegistrySummary(64))
+			if err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			out, err := manager.StoreReceipt(in.Command, in.Args, in.Workdir, string(data))
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "rootledger-reap" {
+			if len(in.Args) != 3 || len(in.Env) > 0 || in.ApprovalToken != "" || in.PlanHash != "" || strings.TrimSpace(in.IdempotencyKey) == "" {
+				return nil, jobs.Snapshot{}, errors.New("rootledger-reap requires operation, 16-hex identity and retry key; no environment or approval overrides")
+			}
+			if _, err := manager.Policy().CheckWorkdir(in.Workdir); err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			if !brokerclient.Enabled() {
+				return nil, jobs.Snapshot{}, errors.New("rootledger-reap requires PID-bound broker")
+			}
+			invoke := func() (string, error) {
+				data, err := brokerclient.Run(ctx, "rootledger-reap", in.Args[1:]...)
+				return string(data), err
+			}
+			var output string
+			var err error
+			if in.Args[1] == "status" {
+				output, err = invoke()
+			} else {
+				output, err = runIdempotent(idempotencyStore, in.IdempotencyKey, "rootledger-reap", in.Args, invoke)
+			}
+			if err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			out, err := manager.StoreReceipt(in.Command, in.Args, in.Workdir, output)
+			return nil, out, err
+		}
 		if plan, compat, parseErr := parseTrafficRouteCompat(in.Command, in.Args); compat {
 			if parseErr != nil {
 				return nil, jobs.Snapshot{}, parseErr

@@ -549,3 +549,36 @@ func TestProjectActivityIsBoundedAndDoesNotExposeSecrets(t *testing.T) {
 		t.Fatalf("secret leaked: %v", err)
 	}
 }
+
+func TestUnknownReconcileAndReceiptRemainAvailable(t *testing.T) {
+	m, work := testManager(t)
+	m.maxConcurrent = 1
+	m.jobs["old"] = &Job{ID: "old", State: Unknown, Workdir: work, PID: 1, BootID: "previous-boot", StartTicks: 1}
+	receipt, err := m.StoreReceipt("mcpshka", []string{"jobs-audit"}, work, "{}")
+	if err != nil || receipt.State != Done {
+		t.Fatalf("recovery receipt blocked: %v", err)
+	}
+	s, err := m.Reconcile("old")
+	if err != nil || s.State != Unknown || !s.ResourcesReleased || s.ReconciledAt.IsZero() {
+		t.Fatalf("unsafe reconcile: %+v %v", s, err)
+	}
+	if _, err := m.Start("printf", []string{"ok"}, work); err != nil {
+		t.Fatalf("verified gone resources still block admission: %v", err)
+	}
+	m.jobs["legacy"] = &Job{ID: "legacy", State: Unknown, Workdir: work, PID: 1}
+	if _, err := m.Reconcile("legacy"); err == nil {
+		t.Fatal("legacy identity was guessed")
+	}
+	boot, start, err := processIdentity(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.jobs["live"] = &Job{ID: "live", State: Unknown, Workdir: work, PID: os.Getpid(), BootID: boot, StartTicks: start}
+	if _, err := m.Reconcile("live"); err == nil {
+		t.Fatal("live owner resources released")
+	}
+	summary := m.RegistrySummary(64)
+	if summary.Count < 3 {
+		t.Fatalf("root registry summary skipped active evidence: %+v", summary)
+	}
+}
