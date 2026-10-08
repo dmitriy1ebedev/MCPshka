@@ -42,6 +42,10 @@ Read-only `mcpshka roadmap-scan <allowed-root/ROADMAP.md> [sha256-pin]` reuses t
 
 `TestManagedWorkflowHandoffAcrossMCPSessions` uses real MCP in-memory client/server sessions backed by a dedicated SQLite authority. After AI client disconnect, a second client retries the *same* managed key and receives the original job ID. A competing writer gets HOLD; that failed idempotency key remains failed even after the original job exits, preventing surprise execution. After verified lease recovery, a **new** key is accepted with a different job ID; both jobs reach DONE. This is one canary-level P7 vertical slice, not acceptance of the whole multistep Workflow Engine.
 
+## P7 failed-job HOLD reconciliation (0.1.76)
+
+A terminal failed, cancelled or timed-out bounded job receipt now durably fences its running checkpoint in HOLD; UNKNOWN checkpoints are reconciled to HOLD with a bounded evidence receipt. Running/UNKNOWN job outcomes still block any transition. An integration test runs a real failing bounded job and verifies durable HOLD instead of retry or false DONE. Automated multi-stage execution and compensation remain outstanding.
+
 ## P7 real bounded-job receipt verification (0.1.75)
 
 `ReconcileCheckpointJob` reads the actual MCPshka jobs manager receipt for the job ID durably bound to a running or UNKNOWN workflow step. Only a terminal DONE with exit code 0 may advance the stage; missing, running, UNKNOWN, failed, cancelled or timed-out jobs are HOLD. An integration test runs a real bounded `true` job and verifies the recorded receipt and rejection of replay. This does not yet implement autonomous multi-stage orchestration or compensation.

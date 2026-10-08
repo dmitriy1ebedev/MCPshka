@@ -382,7 +382,10 @@ func ReconcileCheckpointJob(db *statestore.DB, current Checkpoint, manager *jobs
 		return Checkpoint{}, false, errors.New("job not terminal: HOLD")
 	}
 	if job.State != jobs.Done || job.ExitCode == nil || *job.ExitCode != 0 {
-		return Checkpoint{}, false, errors.New("job did not complete successfully: HOLD")
+		if current.Status == "unknown" {
+			return ReconcileCheckpoint(db, current, "verified failed job receipt "+job.ID, "hold")
+		}
+		return AdvanceCheckpoint(db, current, current.Step, "hold")
 	}
 	if current.Status == "unknown" {
 		return ReconcileCheckpoint(db, current, "verified bounded job receipt "+job.ID, "done")

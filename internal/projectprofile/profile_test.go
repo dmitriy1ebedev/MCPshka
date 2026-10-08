@@ -230,6 +230,57 @@ func TestWorkflowJobReceiptReconciliation(t *testing.T) {
 	}
 }
 
+func TestWorkflowFailedJobReceiptHolds(t *testing.T) {
+	root := t.TempDir()
+	db, err := statestore.Open(filepath.Join(root, "failed.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := jobs.New(filepath.Join(root, "jobs"), &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	cp, _, err := StartCheckpoint(db, "p7-failed-job", hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, ok, err := AdvanceCheckpoint(db, cp, "inspect", "running")
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	job, err := manager.StartWithOptions("false", nil, root, jobs.StartOptions{Timeout: 10 * time.Second, OutputLimitBytes: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, ok, err = BindCheckpointJob(db, cp, job.ID)
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		s, err := manager.Get(job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.State == jobs.Failed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("failed job did not finish")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	held, ok, err := ReconcileCheckpointJob(db, cp, manager)
+	if err != nil || !ok || held.Status != "hold" {
+		t.Fatalf("failed job not fenced: %+v %v", held, err)
+	}
+	restored, err := LoadCheckpoint(db, cp.WorkflowID)
+	if err != nil || restored != held {
+		t.Fatalf("failed receipt not durable: %+v %v", restored, err)
+	}
+}
+
 func TestBuiltinDIAGProfile(t *testing.T) {
 	root := t.TempDir()
 	writeProject(t, root, "gitverse.ru/dmitriy_1ebedev/diag")
