@@ -40,6 +40,7 @@ type ContainerSummary struct {
 
 type ListResult struct {
 	Containers []ContainerSummary `json:"containers"`
+	Warnings   []string           `json:"warnings,omitempty"`
 	Truncated  bool               `json:"truncated"`
 }
 
@@ -159,7 +160,23 @@ func (s *Service) List(ctx context.Context, maxEntries int) (ListResult, error) 
 	}
 	result := ListResult{Truncated: outputTruncated}
 	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
-		if strings.TrimSpace(line) == "" {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		// The broker combines stdout and stderr. Docker CLI warnings can
+		// precede JSON rows; retain them as bounded diagnostic evidence.
+		// Any other non-JSON line is still a hard parse error.
+		if strings.HasPrefix(line, "WARNING:") || strings.HasPrefix(line, "WARN[") {
+			if len(result.Warnings) >= 8 {
+				result.Truncated = true
+				continue
+			}
+			if len(line) > 256 {
+				line = line[:256]
+				result.Truncated = true
+			}
+			result.Warnings = append(result.Warnings, line)
 			continue
 		}
 		if len(result.Containers) >= maxEntries {
