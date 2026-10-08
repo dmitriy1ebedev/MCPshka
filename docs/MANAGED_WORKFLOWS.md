@@ -42,6 +42,10 @@ Read-only `mcpshka roadmap-scan <allowed-root/ROADMAP.md> [sha256-pin]` reuses t
 
 `TestManagedWorkflowHandoffAcrossMCPSessions` uses real MCP in-memory client/server sessions backed by a dedicated SQLite authority. After AI client disconnect, a second client retries the *same* managed key and receives the original job ID. A competing writer gets HOLD; that failed idempotency key remains failed even after the original job exits, preventing surprise execution. After verified lease recovery, a **new** key is accepted with a different job ID; both jobs reach DONE. This is one canary-level P7 vertical slice, not acceptance of the whole multistep Workflow Engine.
 
+## P7 durable job identity association (0.1.74)
+
+`BindCheckpointJob` atomically binds a real bounded job identity to a running workflow step, rejecting stale writers and duplicate bindings. Advancing to a new stage clears the previous job identity. The CAS test checks that a second AI cannot replace the first job. The managed executor is not yet wired to this journal, and automated compensation is not yet provided; this release does not claim P7 DONE.
+
 ## P7 fail-closed resume and completion guard (0.1.73)
 
 `ResumeCheckpoint` atomically moves an interrupted RUNNING stage to UNKNOWN and blocks replay until external job/deploy evidence is reconciled. `FinishCheckpoint` permits terminal success only after the pinned CLEANUP stage is DONE. A SQLite canary covers every ordered stage and simulated interruption, stale-writer rejection, plan drift and evidence-backed reconciliation. This tests the state machine, not autonomous command execution, compensation or live deploy interruption.

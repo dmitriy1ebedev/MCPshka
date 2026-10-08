@@ -165,6 +165,7 @@ type Checkpoint struct {
 	Status                 string `json:"status"`
 	Revision               uint64 `json:"revision"`
 	ReconciliationEvidence string `json:"reconciliation_evidence,omitempty"`
+	JobID                  string `json:"job_id,omitempty"`
 }
 
 func checkpointKey(id string) (string, error) {
@@ -278,6 +279,10 @@ func AdvanceCheckpoint(db *statestore.DB, current Checkpoint, step, status strin
 	}
 	next := current
 	next.Step, next.Status, next.Revision = step, status, current.Revision+1
+	if step != current.Step {
+		next.JobID = ""
+		next.ReconciliationEvidence = ""
+	}
 	nextRaw, err := json.Marshal(next)
 	if err != nil {
 		return Checkpoint{}, false, err
@@ -316,6 +321,40 @@ func ReconcileCheckpoint(db *statestore.DB, current Checkpoint, evidence, outcom
 	next := current
 	next.Status = outcome
 	next.ReconciliationEvidence = evidence
+	next.Revision++
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	ok, err := db.Replace(key, raw, encoded)
+	return next, ok, err
+}
+
+// BindCheckpointJob atomically binds a launched job to its running stage.
+func BindCheckpointJob(db *statestore.DB, current Checkpoint, jobID string) (Checkpoint, bool, error) {
+	if len(jobID) < 3 || len(jobID) > 96 || strings.ContainsAny(jobID, "/\\\x00\r\n") {
+		return Checkpoint{}, false, errors.New("invalid job identity")
+	}
+	if current.Status != "running" || current.JobID != "" {
+		return Checkpoint{}, false, errors.New("stage is not available for job binding")
+	}
+	key, err := checkpointKey(current.WorkflowID)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	raw, err := db.Get(key)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	var actual Checkpoint
+	if err := json.Unmarshal(raw, &actual); err != nil {
+		return Checkpoint{}, false, err
+	}
+	if actual != current || current.Revision == ^uint64(0) {
+		return Checkpoint{}, false, errors.New("stale job association")
+	}
+	next := current
+	next.JobID = jobID
 	next.Revision++
 	encoded, err := json.Marshal(next)
 	if err != nil {

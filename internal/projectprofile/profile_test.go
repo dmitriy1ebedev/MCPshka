@@ -143,6 +143,37 @@ func TestWorkflowResumeFailClosedAndFullCanary(t *testing.T) {
 	}
 }
 
+func TestWorkflowJobBindingCAS(t *testing.T) {
+	db, err := statestore.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	cp, _, err := StartCheckpoint(db, "p7-job-bind", hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, ok, err := AdvanceCheckpoint(db, cp, "inspect", "running")
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	bound, ok, err := BindCheckpointJob(db, cp, "workflow-job-1")
+	if err != nil || !ok || bound.JobID != "workflow-job-1" {
+		t.Fatalf("binding: %+v %v", bound, err)
+	}
+	if _, _, err := BindCheckpointJob(db, cp, "workflow-job-2"); err == nil {
+		t.Fatal("stale job owner accepted")
+	}
+	done, ok, err := AdvanceCheckpoint(db, bound, "inspect", "done")
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	next, ok, err := AdvanceCheckpoint(db, done, "modify", "pending")
+	if err != nil || !ok || next.JobID != "" {
+		t.Fatalf("job leaked to next stage: %+v %v", next, err)
+	}
+}
+
 func TestBuiltinDIAGProfile(t *testing.T) {
 	root := t.TempDir()
 	writeProject(t, root, "gitverse.ru/dmitriy_1ebedev/diag")
