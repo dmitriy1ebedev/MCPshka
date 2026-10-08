@@ -203,7 +203,7 @@ func TestJobMetadataSurvivesManagerRestart(t *testing.T) {
 	}
 }
 
-func TestLoadMarksInterruptedJobFailed(t *testing.T) {
+func TestLoadPreservesInterruptedJobUnknown(t *testing.T) {
 	state := t.TempDir()
 	work := t.TempDir()
 	id := "interrupted"
@@ -239,11 +239,21 @@ func TestLoadMarksInterruptedJobFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.State != Failed || got.FinishedAt.IsZero() {
-		t.Fatalf("interrupted job not recovered as failed: %+v", got)
+	if got.State != Unknown || !got.FinishedAt.IsZero() {
+		t.Fatalf("interrupted job must retain unknown outcome: %+v", got)
 	}
 	if !strings.Contains(got.Error, "restarted") {
 		t.Fatalf("unexpected recovery error: %q", got.Error)
+	}
+	if _, err := m.Cancel(id); err == nil || !strings.Contains(err.Error(), "reconcile") {
+		t.Fatalf("unknown ownership cancellation accepted: %v", err)
+	}
+	if removed, err := m.Reap(0, time.Now().Add(time.Hour)); err != nil || removed != 0 {
+		t.Fatalf("unknown job evidence deleted: removed=%d err=%v", removed, err)
+	}
+	m.maxConcurrent = 1
+	if _, err := m.Start("printf", []string{"x"}, work); err == nil || !strings.Contains(err.Error(), "concurrent job limit") {
+		t.Fatalf("unknown job did not reserve capacity: %v", err)
 	}
 }
 
@@ -519,4 +529,23 @@ func TestTerminateJobHardCleansProcessGroupAfterLeaderExit(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatalf("process group %d survived hard-cleanup grace period", pid)
+}
+
+func TestProjectActivityIsBoundedAndDoesNotExposeSecrets(t *testing.T) {
+	m, work := testManager(t)
+	m.jobs["b"] = &Job{ID: "b", Workdir: filepath.Join(work, "nested"), State: Unknown, Args: []string{"SECRET"}}
+	m.jobs["a"] = &Job{ID: "a", Workdir: work, State: Failed, Error: "mcpshka restarted while job was active", FinishedAt: time.Now().Add(-time.Hour)}
+	if n, err := m.Reap(0, time.Now()); err != nil || n != 0 {
+		t.Fatalf("legacy unknown evidence was reaped: %d, %v", n, err)
+	}
+	m.jobs["neighbor"] = &Job{ID: "neighbor", Workdir: work + "-other", State: Unknown}
+	m.jobs["done"] = &Job{ID: "done", Workdir: work, State: Done}
+	got := m.ProjectActivity(work, 1)
+	if got.Count != 2 || got.UnknownCount != 2 || !got.Truncated || len(got.Jobs) != 1 || got.Jobs[0].ID != "a" {
+		t.Fatalf("unsafe activity summary: %+v", got)
+	}
+	b, err := json.Marshal(m.ProjectActivity(work, 64))
+	if err != nil || strings.Contains(string(b), "SECRET") {
+		t.Fatalf("secret leaked: %v", err)
+	}
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -50,6 +51,7 @@ const (
 	Cancelling State = "cancelling"
 	Cancelled  State = "cancelled"
 	TimedOut   State = "timed_out"
+	Unknown    State = "unknown"
 )
 
 type StartOptions struct {
@@ -282,7 +284,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	}
 	active := m.starting
 	for _, j := range m.jobs {
-		if j.State == Running || j.State == Cancelling {
+		if j.State == Running || j.State == Cancelling || j.State == Unknown {
 			active++
 		}
 	}
@@ -666,6 +668,10 @@ func (m *Manager) Cancel(id string) (Snapshot, error) {
 		m.mu.Unlock()
 		return Snapshot{}, errors.New("job not found")
 	}
+	if j.State == Unknown {
+		m.mu.Unlock()
+		return Snapshot{}, errors.New("job ownership is unknown: reconcile before cancellation")
+	}
 	if j.State != Running {
 		s := snapshot(j)
 		m.mu.Unlock()
@@ -716,7 +722,7 @@ func (m *Manager) Reap(retention time.Duration, now time.Time) (int, error) {
 
 	m.mu.RLock()
 	for id, j := range m.jobs {
-		if isTerminal(j.State) && !j.FinishedAt.IsZero() && !j.FinishedAt.After(cutoff) {
+		if isTerminal(j.State) && j.Error != "mcpshka restarted while job was active" && !j.FinishedAt.IsZero() && !j.FinishedAt.After(cutoff) {
 			doomed = append(doomed, id)
 		}
 	}
@@ -844,9 +850,9 @@ func (m *Manager) loadExisting() error {
 			return fmt.Errorf("invalid persisted job id in %s", path)
 		}
 		if s.State == Running || s.State == Cancelling {
-			s.State = Failed
-			s.Error = "mcpshka restarted while job was active"
-			s.FinishedAt = time.Now().UTC()
+			s.State = Unknown
+			s.Error = "mcpshka restarted while job was active: outcome and process ownership require reconciliation"
+			s.FinishedAt = time.Time{}
 			if err := m.persist(s); err != nil {
 				return err
 			}
@@ -1164,3 +1170,52 @@ func doneClosed(done <-chan struct{}) bool {
 }
 
 func (m *Manager) Database() *statestore.DB { return m.database }
+
+// ProjectActivity exposes bounded, sanitized reconciliation evidence. A live
+// job is evidence against recovery; an empty list never proves owner death.
+type ProjectActivity struct {
+	Count        int           `json:"count"`
+	UnknownCount int           `json:"unknown_count"`
+	Truncated    bool          `json:"truncated"`
+	Jobs         []JobActivity `json:"jobs"`
+}
+type JobActivity struct {
+	ID            string `json:"id"`
+	State         State  `json:"state"`
+	PID           int    `json:"pid"`
+	CurrentWaiter bool   `json:"current_waiter"`
+}
+
+func (m *Manager) ProjectActivity(root string, limit int) ProjectActivity {
+	root = filepath.Clean(root)
+	if limit < 1 || limit > 64 {
+		limit = 16
+	}
+	out := ProjectActivity{Jobs: []JobActivity{}}
+	m.mu.RLock()
+	for _, j := range m.jobs {
+		work := filepath.Clean(j.Workdir)
+		if work != root && !strings.HasPrefix(work, root+string(os.PathSeparator)) {
+			continue
+		}
+		state := j.State
+		if state == Failed && j.Error == "mcpshka restarted while job was active" {
+			state = Unknown
+		}
+		if state != Running && state != Cancelling && state != Unknown {
+			continue
+		}
+		out.Count++
+		if state == Unknown {
+			out.UnknownCount++
+		}
+		out.Jobs = append(out.Jobs, JobActivity{ID: j.ID, State: state, PID: j.PID, CurrentWaiter: j.cmd != nil})
+	}
+	m.mu.RUnlock()
+	sort.Slice(out.Jobs, func(i, j int) bool { return out.Jobs[i].ID < out.Jobs[j].ID })
+	if len(out.Jobs) > limit {
+		out.Jobs = out.Jobs[:limit]
+		out.Truncated = true
+	}
+	return out
+}

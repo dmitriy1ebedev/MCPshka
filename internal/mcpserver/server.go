@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.62"
+const Version = "0.1.63"
 
 type EmptyInput struct{}
 
@@ -265,6 +265,27 @@ type ProjectLeaseAcquireInput struct {
 
 type ProjectLeaseStatusInput struct {
 	Path string "json:\"path\" jsonschema:\"Project path whose canonical repository lease should be inspected.\""
+}
+
+type ProjectLeaseRecoveryStatus struct {
+	projectlease.Status
+	Activity         jobs.ProjectActivity `json:"activity"`
+	RecoveryBlockers []string             `json:"recovery_blockers"`
+}
+
+func leaseRecoveryStatus(status projectlease.Status, activity jobs.ProjectActivity) ProjectLeaseRecoveryStatus {
+	out := ProjectLeaseRecoveryStatus{Status: status, Activity: activity, RecoveryBlockers: []string{}}
+	out.Reclaimable = false
+	if status.Held {
+		out.RecoveryBlockers = append(out.RecoveryBlockers, "owner_identity_unverified", "pid_start_time_binding_missing", "deployment_state_unverified")
+		if status.ExecutionID == "" {
+			out.RecoveryBlockers = append(out.RecoveryBlockers, "legacy_lease_untracked")
+		}
+	}
+	if activity.Count > 0 {
+		out.RecoveryBlockers = append(out.RecoveryBlockers, "project_jobs_pending")
+	}
+	return out
 }
 
 type ProjectLeaseHeartbeatInput struct {
@@ -1425,9 +1446,12 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Name:        "project_lease_status",
 		Description: "Inspect the single-writer lease for a project's canonical Git root without exposing the secret release token.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectLeaseStatusInput) (*mcp.CallToolResult, projectlease.Status, error) {
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectLeaseStatusInput) (*mcp.CallToolResult, ProjectLeaseRecoveryStatus, error) {
 		out, err := leases.Status(in.Path)
-		return nil, out, err
+		if err != nil {
+			return nil, ProjectLeaseRecoveryStatus{}, err
+		}
+		return nil, leaseRecoveryStatus(out, manager.ProjectActivity(out.ProjectRoot, 16)), nil
 	})
 
 	addTool(registry, &mcp.Tool{
