@@ -26,18 +26,39 @@ type Service struct {
 	stateErr error
 }
 
+// A lease never expires automatically. A heartbeat is evidence of owner
+// activity, not permission for another writer to take over.
+const leaseReviewAfter = 30 * time.Minute
+
 type record struct {
-	ProjectRoot string    `json:"project_root"`
-	Owner       string    `json:"owner"`
-	Token       string    `json:"token"`
-	AcquiredAt  time.Time `json:"acquired_at"`
+	ProjectRoot     string    `json:"project_root"`
+	Owner           string    `json:"owner"`
+	Token           string    `json:"token"`
+	AcquiredAt      time.Time `json:"acquired_at"`
+	ExecutionID     string    `json:"execution_id,omitempty"`
+	HeartbeatAt     time.Time `json:"heartbeat_at,omitempty"`
+	OwnerJobID      string    `json:"owner_job_id,omitempty"`
+	OwnerPID        int       `json:"owner_pid,omitempty"`
+	OwnerStartTicks uint64    `json:"owner_start_ticks,omitempty"`
+	OwnerBootID     string    `json:"owner_boot_id,omitempty"`
 }
 
 type Status struct {
-	Held        bool      `json:"held"`
-	ProjectRoot string    `json:"project_root"`
-	Owner       string    `json:"owner,omitempty"`
-	AcquiredAt  time.Time `json:"acquired_at,omitempty"`
+	OwnerJobID             string     `json:"owner_job_id,omitempty"`
+	OwnerPID               int        `json:"owner_pid,omitempty"`
+	OwnerStartTicks        uint64     `json:"owner_start_ticks,omitempty"`
+	OwnerBootID            string     `json:"owner_boot_id,omitempty"`
+	Held                   bool       `json:"held"`
+	ProjectRoot            string     `json:"project_root"`
+	Owner                  string     `json:"owner,omitempty"`
+	AcquiredAt             time.Time  `json:"acquired_at,omitempty"`
+	ExecutionID            string     `json:"execution_id,omitempty"`
+	HeartbeatAt            time.Time  `json:"heartbeat_at,omitempty"`
+	LastHeartbeatAt        *time.Time `json:"last_heartbeat_at,omitempty"`
+	AgeSeconds             int64      `json:"age_seconds,omitempty"`
+	ReconciliationRequired bool       `json:"reconciliation_required"`
+	OwnerLiveness          string     `json:"owner_liveness,omitempty"`
+	Reclaimable            bool       `json:"reclaimable"`
 }
 
 type AcquireResult struct {
@@ -50,6 +71,10 @@ type ReleaseResult struct {
 	Released    bool   `json:"released"`
 }
 
+type HeartbeatResult struct {
+	Status Status `json:"status"`
+}
+
 func New(dir string, p *policy.Policy) *Service {
 	if p == nil {
 		p = policy.Default()
@@ -59,6 +84,20 @@ func New(dir string, p *policy.Policy) *Service {
 }
 
 func (s *Service) Acquire(path, owner string) (AcquireResult, error) {
+	return s.AcquireTracked(path, owner, "")
+}
+
+// AcquireTracked records a stable operation identity alongside a single-writer
+// lease. Legacy Acquire remains compatible, but untracked leases must never be
+// automatically reclaimed on elapsed time alone.
+func (s *Service) AcquireTracked(path, owner, executionID string) (AcquireResult, error) {
+	return s.acquire(path, owner, executionID, "")
+}
+
+func (s *Service) acquire(path, owner, executionID, ownerJobID string) (AcquireResult, error) {
+	if executionID != "" && !validExecutionID(executionID) {
+		return AcquireResult{}, errors.New("invalid lease execution id")
+	}
 	if s.stateErr != nil {
 		return AcquireResult{}, s.stateErr
 	}
@@ -77,11 +116,15 @@ func (s *Service) Acquire(path, owner string) (AcquireResult, error) {
 	if err != nil {
 		return AcquireResult{}, err
 	}
+	now := time.Now().UTC()
 	r := record{
 		ProjectRoot: root,
 		Owner:       owner,
 		Token:       token,
-		AcquiredAt:  time.Now().UTC(),
+		AcquiredAt:  now,
+		ExecutionID: executionID,
+		OwnerJobID:  ownerJobID,
+		HeartbeatAt: now,
 	}
 	data, err := json.Marshal(r)
 	if err != nil {
@@ -137,6 +180,16 @@ func (s *Service) Acquire(path, owner string) (AcquireResult, error) {
 		Status: publicStatus(r),
 		Token:  token,
 	}, nil
+}
+
+// Heartbeat retains the older API while using the tracked, token-bound
+// SQLite CAS heartbeat implementation. Legacy leases remain fail-closed.
+func (s *Service) Heartbeat(path, token string) (HeartbeatResult, error) {
+	status, err := s.HeartbeatRefresh(path, token)
+	if err != nil {
+		return HeartbeatResult{}, err
+	}
+	return HeartbeatResult{Status: status}, nil
 }
 
 func (s *Service) Status(path string) (Status, error) {
@@ -244,11 +297,38 @@ func (s *Service) readRecord(path string) (record, error) {
 }
 
 func publicStatus(r record) Status {
+	return publicStatusAt(r, time.Now().UTC())
+}
+
+func publicStatusAt(r record, now time.Time) Status {
+	last := r.AcquiredAt
+	var heartbeat *time.Time
+	if !r.HeartbeatAt.IsZero() {
+		t := r.HeartbeatAt
+		heartbeat = &t
+		if t.After(last) {
+			last = t
+		}
+	}
+	age := now.Sub(last)
+	if age < 0 {
+		age = 0
+	}
+	// This is an advisory signal only: age does not prove owner death.
+	review := now.Sub(last) >= leaseReviewAfter || last.After(now.Add(5*time.Minute))
 	return Status{
-		Held:        true,
-		ProjectRoot: r.ProjectRoot,
-		Owner:       r.Owner,
-		AcquiredAt:  r.AcquiredAt,
+		Held:       true,
+		OwnerJobID: r.OwnerJobID, OwnerPID: r.OwnerPID, OwnerStartTicks: r.OwnerStartTicks, OwnerBootID: r.OwnerBootID,
+		ProjectRoot:            r.ProjectRoot,
+		Owner:                  r.Owner,
+		AcquiredAt:             r.AcquiredAt,
+		ExecutionID:            r.ExecutionID,
+		HeartbeatAt:            r.HeartbeatAt,
+		LastHeartbeatAt:        heartbeat,
+		AgeSeconds:             int64(age / time.Second),
+		ReconciliationRequired: review,
+		OwnerLiveness:          "unverified",
+		Reclaimable:            false,
 	}
 }
 
@@ -267,4 +347,21 @@ func syncDir(path string) error {
 	}
 	defer f.Close()
 	return f.Sync()
+}
+
+// ValidateHolder prevents a cached acquisition receipt from resurrecting a
+// released/replaced lease. Owner names alone are not fencing identities.
+func (s *Service) ValidateHolder(path, token string) (Status, error) {
+	root, err := s.projectRoot(path)
+	if err != nil {
+		return Status{}, err
+	}
+	r, err := s.readRecord(s.leasePath(root))
+	if err != nil {
+		return Status{}, errors.New("lease receipt is stale: reconcile and use a new acquisition key")
+	}
+	if token == "" || len(token) != len(r.Token) || subtle.ConstantTimeCompare([]byte(token), []byte(r.Token)) != 1 {
+		return Status{}, errors.New("lease receipt belongs to a previous holder: reconcile")
+	}
+	return publicStatus(r), nil
 }

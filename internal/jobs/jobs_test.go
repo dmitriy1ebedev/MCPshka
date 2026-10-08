@@ -3,6 +3,8 @@ package jobs
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -203,7 +205,7 @@ func TestJobMetadataSurvivesManagerRestart(t *testing.T) {
 	}
 }
 
-func TestLoadMarksInterruptedJobFailed(t *testing.T) {
+func TestLoadPreservesInterruptedJobUnknown(t *testing.T) {
 	state := t.TempDir()
 	work := t.TempDir()
 	id := "interrupted"
@@ -239,11 +241,21 @@ func TestLoadMarksInterruptedJobFailed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.State != Failed || got.FinishedAt.IsZero() {
-		t.Fatalf("interrupted job not recovered as failed: %+v", got)
+	if got.State != Unknown || !got.FinishedAt.IsZero() {
+		t.Fatalf("interrupted job must retain unknown outcome: %+v", got)
 	}
 	if !strings.Contains(got.Error, "restarted") {
 		t.Fatalf("unexpected recovery error: %q", got.Error)
+	}
+	if _, err := m.Cancel(id); err == nil || !strings.Contains(err.Error(), "reconcile") {
+		t.Fatalf("unknown ownership cancellation accepted: %v", err)
+	}
+	if removed, err := m.Reap(0, time.Now().Add(time.Hour)); err != nil || removed != 0 {
+		t.Fatalf("unknown job evidence deleted: removed=%d err=%v", removed, err)
+	}
+	m.maxConcurrent = 1
+	if _, err := m.Start("printf", []string{"x"}, work); err == nil || !strings.Contains(err.Error(), "concurrent job limit") {
+		t.Fatalf("unknown job did not reserve capacity: %v", err)
 	}
 }
 
@@ -519,4 +531,274 @@ func TestTerminateJobHardCleansProcessGroupAfterLeaderExit(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatalf("process group %d survived hard-cleanup grace period", pid)
+}
+
+func TestProjectActivityIsBoundedAndDoesNotExposeSecrets(t *testing.T) {
+	m, work := testManager(t)
+	m.jobs["b"] = &Job{ID: "b", Workdir: filepath.Join(work, "nested"), State: Unknown, Args: []string{"SECRET"}}
+	m.jobs["a"] = &Job{ID: "a", Workdir: work, State: Failed, Error: "mcpshka restarted while job was active", FinishedAt: time.Now().Add(-time.Hour)}
+	if n, err := m.Reap(0, time.Now()); err != nil || n != 0 {
+		t.Fatalf("legacy unknown evidence was reaped: %d, %v", n, err)
+	}
+	m.jobs["neighbor"] = &Job{ID: "neighbor", Workdir: work + "-other", State: Unknown}
+	m.jobs["done"] = &Job{ID: "done", Workdir: work, State: Done}
+	got := m.ProjectActivity(work, 1)
+	if got.Count != 2 || got.UnknownCount != 2 || !got.Truncated || len(got.Jobs) != 1 || got.Jobs[0].ID != "a" {
+		t.Fatalf("unsafe activity summary: %+v", got)
+	}
+	b, err := json.Marshal(m.ProjectActivity(work, 64))
+	if err != nil || strings.Contains(string(b), "SECRET") {
+		t.Fatalf("secret leaked: %v", err)
+	}
+}
+
+func TestUnknownReconcileAndReceiptRemainAvailable(t *testing.T) {
+	m, work := testManager(t)
+	m.maxConcurrent = 1
+	m.jobs["old"] = &Job{ID: "old", State: Unknown, Workdir: work, PID: 1, BootID: "previous-boot", StartTicks: 1}
+	receipt, err := m.StoreReceipt("mcpshka", []string{"jobs-audit"}, work, "{}")
+	if err != nil || receipt.State != Done {
+		t.Fatalf("recovery receipt blocked: %v", err)
+	}
+	s, err := m.Reconcile("old")
+	if err != nil || s.State != Unknown || !s.ResourcesReleased || s.ReconciledAt.IsZero() {
+		t.Fatalf("unsafe reconcile: %+v %v", s, err)
+	}
+	if _, err := m.Start("printf", []string{"ok"}, work); err != nil {
+		t.Fatalf("verified gone resources still block admission: %v", err)
+	}
+	m.jobs["legacy"] = &Job{ID: "legacy", State: Unknown, Workdir: work, PID: 1}
+	if _, err := m.Reconcile("legacy"); err == nil {
+		t.Fatal("legacy identity was guessed")
+	}
+	boot, start, err := processIdentity(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.jobs["live"] = &Job{ID: "live", State: Unknown, Workdir: work, PID: os.Getpid(), BootID: boot, StartTicks: start}
+	if _, err := m.Reconcile("live"); err == nil {
+		t.Fatal("live owner resources released")
+	}
+	summary := m.RegistrySummary(64)
+	if summary.Count < 3 {
+		t.Fatalf("root registry summary skipped active evidence: %+v", summary)
+	}
+}
+
+func TestP6TunnelAndSessionLossKeepsDurableJob(t *testing.T) {
+	// Test an isolated transport, not the production tunnel or network routes.
+	for iteration := 0; iteration < 3; iteration++ {
+		t.Run(fmt.Sprintf("transport-%d", iteration), func(t *testing.T) {
+			m, work := testManager(t)
+			left, right := net.Pipe()
+			sleep, err := exec.LookPath("sleep")
+			if err != nil {
+				t.Skip("sleep not found")
+			}
+			job, err := m.StartWithOptions(sleep, []string{"0.25"}, work, StartOptions{Timeout: 5 * time.Second})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Losing both the tunnel and the AI client is not a job-cancel request.
+			_ = right.Close()
+			_ = left.Close()
+			done := waitForTerminal(t, m, job.ID)
+			if done.State != Done || done.ExitCode == nil || *done.ExitCode != 0 {
+				t.Fatalf("transport disconnect changed job outcome: %+v", done)
+			}
+			p := &policy.Policy{AllowedWorkdirs: []string{work}, DeniedCommands: map[string]struct{}{}}
+			fresh, err := New(m.root, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := fresh.Get(job.ID)
+			if err != nil || got.State != Done || got.ExitCode == nil || *got.ExitCode != 0 {
+				t.Fatalf("session reconnection lost job evidence: %+v %v", got, err)
+			}
+		})
+	}
+}
+
+func TestP6ChaosChild(t *testing.T) {
+	mode := os.Getenv("MCPSHKA_P6_CHAOS_MODE")
+	if mode == "" {
+		return
+	}
+	work := os.Getenv("MCPSHKA_P6_CHAOS_WORK")
+	state := os.Getenv("MCPSHKA_P6_CHAOS_STATE")
+	marker := os.Getenv("MCPSHKA_P6_CHAOS_MARKER")
+	switch mode {
+	case "worker":
+		f, err := os.OpenFile(marker, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.WriteString("effect\\n"); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(15 * time.Second)
+	case "supervisor":
+		p := &policy.Policy{AllowedWorkdirs: []string{work}, DeniedCommands: map[string]struct{}{}}
+		m, err := New(state, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		j, err := m.StartWithOptions(exe, []string{"-test.run=^TestP6ChaosChild$"}, work, StartOptions{
+			Timeout: 20 * time.Second,
+			Env: map[string]string{
+				"MCPSHKA_P6_CHAOS_MODE":   "worker",
+				"MCPSHKA_P6_CHAOS_WORK":   work,
+				"MCPSHKA_P6_CHAOS_STATE":  state,
+				"MCPSHKA_P6_CHAOS_MARKER": marker,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err := json.Marshal(j)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(os.Getenv("MCPSHKA_P6_CHAOS_READY"), payload, 0600); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(20 * time.Second)
+	default:
+		t.Fatalf("unexpected chaos mode: %s", mode)
+	}
+}
+
+// A Linux subreaper owns the isolated worker after the supervisor is killed.
+// The test reaps every child, never touching the production daemon or tunnel.
+func TestP6ChaosSupervisorCrashUnknownNoDuplicate(t *testing.T) {
+	if _, _, errno := syscall.RawSyscall6(syscall.SYS_PRCTL, 36, 1, 0, 0, 0, 0); errno != 0 {
+		t.Skipf("subreaper unavailable: %v", errno)
+	}
+	defer syscall.RawSyscall6(syscall.SYS_PRCTL, 36, 0, 0, 0, 0, 0)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for iteration := 0; iteration < 3; iteration++ {
+		t.Run(fmt.Sprintf("crash-%d", iteration), func(t *testing.T) {
+			parent := t.TempDir()
+			work := filepath.Join(parent, "work")
+			state := filepath.Join(parent, "state", "jobs")
+			if err := os.MkdirAll(work, 0700); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(parent, "effect.txt")
+			ready := filepath.Join(parent, "ready.json")
+			supervisor := exec.Command(exe, "-test.run=^TestP6ChaosChild$")
+			supervisor.Env = append(os.Environ(),
+				"MCPSHKA_P6_CHAOS_MODE=supervisor",
+				"MCPSHKA_P6_CHAOS_WORK="+work,
+				"MCPSHKA_P6_CHAOS_STATE="+state,
+				"MCPSHKA_P6_CHAOS_MARKER="+marker,
+				"MCPSHKA_P6_CHAOS_READY="+ready,
+			)
+			if err := supervisor.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				_ = supervisor.Process.Kill()
+				_ = supervisor.Wait()
+			}()
+			var started Snapshot
+			deadline := time.Now().Add(6 * time.Second)
+			for time.Now().Before(deadline) {
+				b, e1 := os.ReadFile(ready)
+				effect, e2 := os.ReadFile(marker)
+				if e1 == nil && e2 == nil && string(effect) == "effect\\n" && json.Unmarshal(b, &started) == nil && started.PID > 0 {
+					break
+				}
+				time.Sleep(20 * time.Millisecond)
+			}
+			if started.PID == 0 {
+				t.Fatal("isolated worker did not persist its start before crash")
+			}
+			defer func() { _ = syscall.Kill(-started.PID, syscall.SIGKILL) }()
+			if err := supervisor.Process.Kill(); err != nil {
+				t.Fatal(err)
+			}
+			_ = supervisor.Wait()
+			p := &policy.Policy{AllowedWorkdirs: []string{work}, DeniedCommands: map[string]struct{}{}}
+			recovered, err := New(state, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s, err := recovered.Get(started.ID)
+			if err != nil || s.State != Unknown || s.ResourcesReleased {
+				t.Fatalf("unexpected crash recovery state: %+v, %v", s, err)
+			}
+			if _, err := recovered.Reconcile(started.ID); err == nil {
+				t.Fatal("live, PID-bound orphan falsely reconciled")
+			}
+			recovered.maxConcurrent = 1
+			if _, err := recovered.Start("printf", []string{"duplicate"}, work); err == nil {
+				t.Fatal("replayed an unknown mutation while worker was alive")
+			}
+			if err := syscall.Kill(-started.PID, syscall.SIGKILL); err != nil {
+				t.Fatal(err)
+			}
+			var status syscall.WaitStatus
+			if _, err := syscall.Wait4(started.PID, &status, 0, nil); err != nil {
+				t.Fatalf("orphan worker was not safely reaped: %v", err)
+			}
+			got, err := recovered.Reconcile(started.ID)
+			if err != nil || got.State != Unknown || !got.ResourcesReleased || got.ReconciledAt.IsZero() {
+				t.Fatalf("resource reconciliation forged an outcome: %+v, %v", got, err)
+			}
+			contents, err := os.ReadFile(marker)
+			if err != nil || string(contents) != "effect\\n" {
+				t.Fatalf("effect not exactly once: %q, %v", contents, err)
+			}
+			third, err := New(state, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			final, err := third.Get(started.ID)
+			if err != nil || final.State != Unknown || !final.ResourcesReleased {
+				t.Fatalf("recovery not durable after second restart: %+v, %v", final, err)
+			}
+		})
+	}
+}
+
+func TestReconcileUnknownRotatesAcrossHeldJobs(t *testing.T) {
+	m, work := testManager(t)
+	for i := 0; i < 33; i++ {
+		id := fmt.Sprintf("hold-%02d", i)
+		m.jobs[id] = &Job{ID: id, State: Unknown, Workdir: work}
+	}
+	m.jobs["z-recoverable"] = &Job{
+		ID: "z-recoverable", State: Unknown, Workdir: work,
+		PID: 1, BootID: "previous-boot", StartTicks: 1,
+	}
+	m.ReconcileUnknown(16)
+	if m.reconcileCursor != "hold-15" {
+		t.Fatalf("first page cursor = %q", m.reconcileCursor)
+	}
+	m.ReconcileUnknown(16)
+	if m.reconcileCursor != "hold-31" {
+		t.Fatalf("second page cursor = %q", m.reconcileCursor)
+	}
+	m.ReconcileUnknown(16)
+	got, err := m.Get("z-recoverable")
+	if err != nil || !got.ResourcesReleased || got.State != Unknown {
+		t.Fatalf("recoverable job starved behind HOLD entries: %+v, %v", got, err)
+	}
+	for i := 0; i < 33; i++ {
+		id := fmt.Sprintf("hold-%02d", i)
+		if m.jobs[id].ResourcesReleased {
+			t.Fatalf("unverified HOLD resource released: %s", id)
+		}
+	}
 }

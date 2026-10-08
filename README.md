@@ -106,6 +106,7 @@ Implemented:
 - docker_restart remains available for MCPSHKA_DOCKER_RESTART_CONTAINERS plus idempotency; the restart-only allowlist does not grant start/stop
 - network_snapshot returns bounded links/addresses, routes, resolver configuration, listening TCP/UDP sockets, VPN interface awareness and a stable state fingerprint using fixed read-only commands
 - network_connectivity runs fixed-target bounded DNS and HTTPS probes; it accepts no arbitrary destination from the caller
+- traffic_route_start/status/report bridge to the root-owned DIAG traffic observer through the PID-bound broker: explicit client IPv4+MAC, 10..900 second bounded sessions, fixed `/var/lib/diag/traffic-runs`, idempotent start, no generic privileged shell or network mutation
 - VPN awareness identifies Tailscale, WireGuard and generic tunnel interfaces without reading private VPN keys
 - control_path_status identifies the active outbound MCP path, transport-only fallbacks, verified backups, bounded Tailscale peer summaries (host/DNS/IP/online/active/exit-node only; no node keys), LANE authority, rollback readiness and emergency state
 - mutation_preflight assesses blast radius and blocks loss of the only verified management path; LANE-managed network mutations must be provider-owned, staged and rollback-bounded

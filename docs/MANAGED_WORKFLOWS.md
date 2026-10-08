@@ -1,0 +1,91 @@
+# Managed bounded workflows
+
+MCPshka 0.1.64 adds an opt-in job-owned writer lease. Existing interactive leases remain explicit-holder leases; they never expire solely by age.
+
+For clients with cached MCP tool schemas, use `exec_start`:
+
+```json
+{"command":"mcpshka","args":["project-task","/path/to/project","test"],"workdir":"/path/to/project","idempotency_key":"unique-task-key"}
+```
+
+The path must satisfy the existing policy and the named workflow must resolve from the existing project profile. No shell, approval or environment overrides are accepted. This returns the actual bounded job, not an acceptance-only wrapper. New clients may also call `project_run` with `managed: true`.
+
+The control plane atomically acquires a declared deterministic owner identity before starting the job. The private holder token stays in authority, never in argv or job output. Managed tasks are capped at 512 MiB, 32 processes, 300 seconds and 16 KiB output; Go uses GOMAXPROCS=1/GOMEMLIMIT=384MiB. CPU quota requires the existing systemd scope mode; native jobs retain process-group resource monitoring.
+
+Every ten seconds, and after reconnect/restart, the authority reconciles up to 16 managed leases. It binds and verifies job ID, PID, process start ticks, boot ID, heartbeat, other project jobs and deployment records. A fresh PID/process-group disappearance proof plus SQLite compare-and-swap releases the lease. Concurrent native admission is fenced at the shared jobs.Manager entry point; MCP fs_patch also rejects a held managed writer. Resource disappearance does not change an UNKNOWN job into success and does not authorize replaying an interrupted task.
+
+Explicit reconciliation through cached schemas:
+
+```json
+{"command":"mcpshka","args":["lease-reconcile","/path/to/project"],"workdir":"/path/to/project","idempotency_key":"unique-reconcile-key"}
+```
+
+Read the returned bounded receipt via `job_output` using `limit`, then inspect `project_lease_status`. Replay keys describe the original operation; fresh status is authoritative.
+
+HOLD is intentional when owner binding is missing/mismatched, another job/deploy remains pending, scope ownership needs independent reconciliation, authority cannot be read, or a start was interrupted before durable process identity existed. Manual/legacy leases require the holder's token-bound release or an explicitly authorized administrative reconciliation. Do not delete SQL records, infer death from age, kill foreign processes or retry UNKNOWN work with a fresh key.
+
+Both acquisition caches validate the current holder token, including the outer mutation-contract receipt. A released or replaced lease cannot be resurrected by replaying an old acquisition key.
+
+## P6 recovery fairness (0.1.65)
+
+Bounded background UNKNOWN reconciliation now rotates deterministically through pending records. A persistent HOLD (missing process identity, active owner, or scoped ownership) no longer repeatedly occupies the same bounded inspection page while later records wait. Each attempt still requires independent process-disappearance evidence; reconciliation never fabricates an exit result, releases an unverified owner, or retries its mutation. This is one P6 recovery improvement, not the P6 chaos acceptance gate.
+
+## P6 isolated fault-injection acceptance (0.1.66)
+
+Tests `TestP6ChaosSupervisorCrashUnknownNoDuplicate` and `TestP6TunnelAndSessionLossKeepsDurableJob` run 3 isolated trials each. The first kills a real supervisor subprocess mid-job, keeps the bounded worker alive, verifies PID/boot/start-time identity, refuses replay while the owner is live, reaps it through a Linux subreaper, persists UNKNOWN with verified resource release, and confirms the external side effect happened exactly once after a second manager restart. The second disconnects an independent in-memory transport and AI session while a real bounded job completes, then verifies the committed result persists after reopening the state store. Tests never kill the production MCP server or tunnel.
+
+These six trials prove local P6 recovery behavior; they do **not** prove redundant off-box control paths or production tunnel failover. Those require the separately deferred P0/P4 external OOB canary and cannot safely be simulated by severing the only verified MCP management path.
+
+## P7 managed workflow handoff and roadmap evidence (0.1.67)
+
+Read-only `mcpshka roadmap-scan <allowed-root/ROADMAP.md> [sha256-pin]` reuses the bounded scanner and returns a compact untrusted candidate; a ROADMAP checkbox is not authority to mark any phase DONE or execute a mutation. A wrong SHA pin, oversized file, symlink or ambiguous markdown fails closed.
+
+`TestManagedWorkflowHandoffAcrossMCPSessions` uses real MCP in-memory client/server sessions backed by a dedicated SQLite authority. After AI client disconnect, a second client retries the *same* managed key and receives the original job ID. A competing writer gets HOLD; that failed idempotency key remains failed even after the original job exits, preventing surprise execution. After verified lease recovery, a **new** key is accepted with a different job ID; both jobs reach DONE. This is one canary-level P7 vertical slice, not acceptance of the whole multistep Workflow Engine.
+
+## P7 immutable bounded handoff artifacts (0.1.78)
+
+The projectprofile core now implements bounded (8 MiB) content-addressed handoff artifacts: exclusive publish into a persistent per-workflow directory, SHA-256 receipts, verification of type/size/hash, and fail-closed rejection of tampering, overwrite, oversize and path traversal. Caller must authorize the persistent root using the existing policy; this core is not yet exposed as a standalone MCP tool. Cross-session operational canary and automatic workflow executor remain outstanding.
+
+## Cross-session artifact and fs_read interruption acceptance
+
+Codex-local `/tmp` is not a shared filesystem contract. AI handoff must use a policy-allowed persistent project artifact location, scoped per workflow and job, with atomic publish (temporary file followed by rename), restricted permissions, SHA-256, size cap and durable metadata. Consumers must verify the hash and pinned workflow identity; missing files are HOLD, not empty results. A failed read-only `fs_read` may be retried after reconnect with bounded output and content hash verification; a failed mutation requires reconciliation before retry. These are **outstanding operational acceptance tests**, not DONE.
+
+## P7 pinned job receipt identity (0.1.77)
+
+`ReconcilePlannedJob` validates the recorded bounded job against the pinned plan fingerprint, command, argument vector and canonical worktree before accepting a terminal receipt. Integration tests reject unrelated commands, worktrees and plan drift. This is a safety guard, not a complete autonomous workflow executor; P7 acceptance remains open.
+
+## P7 failed-job HOLD reconciliation (0.1.76)
+
+A terminal failed, cancelled or timed-out bounded job receipt now durably fences its running checkpoint in HOLD; UNKNOWN checkpoints are reconciled to HOLD with a bounded evidence receipt. Running/UNKNOWN job outcomes still block any transition. An integration test runs a real failing bounded job and verifies durable HOLD instead of retry or false DONE. Automated multi-stage execution and compensation remain outstanding.
+
+## P7 real bounded-job receipt verification (0.1.75)
+
+`ReconcileCheckpointJob` reads the actual MCPshka jobs manager receipt for the job ID durably bound to a running or UNKNOWN workflow step. Only a terminal DONE with exit code 0 may advance the stage; missing, running, UNKNOWN, failed, cancelled or timed-out jobs are HOLD. An integration test runs a real bounded `true` job and verifies the recorded receipt and rejection of replay. This does not yet implement autonomous multi-stage orchestration or compensation.
+
+## P7 durable job identity association (0.1.74)
+
+`BindCheckpointJob` atomically binds a real bounded job identity to a running workflow step, rejecting stale writers and duplicate bindings. Advancing to a new stage clears the previous job identity. The CAS test checks that a second AI cannot replace the first job. The managed executor is not yet wired to this journal, and automated compensation is not yet provided; this release does not claim P7 DONE.
+
+## P7 fail-closed resume and completion guard (0.1.73)
+
+`ResumeCheckpoint` atomically moves an interrupted RUNNING stage to UNKNOWN and blocks replay until external job/deploy evidence is reconciled. `FinishCheckpoint` permits terminal success only after the pinned CLEANUP stage is DONE. A SQLite canary covers every ordered stage and simulated interruption, stale-writer rejection, plan drift and evidence-backed reconciliation. This tests the state machine, not autonomous command execution, compensation or live deploy interruption.
+
+## P7 pinned workflow start through MCP (0.1.72)
+
+The `workflow_checkpoint_start` MCP mutation resolves a named project workflow through the trusted profile resolver, pins the resulting plan fingerprint to a durable SQLite workflow identity, and rejects conflicts with a different plan. The mutation contract uses a read-only state probe before creation and a workflow checkpoint probe afterward; idempotency prevents duplicate starts. It does not execute the plan. The MCP integration test checks repeated starts and the pinned identity. End-to-end workflow execution, recovery, compensation and canary remain outstanding.
+
+## P7 evidence-backed reconciliation primitive (0.1.71)
+
+The internal `ReconcileCheckpoint` operation accepts only UNKNOWN/HOLD/FAILED checkpoints, requires bounded nonempty reconciliation evidence, and atomically records either DONE or HOLD without rerunning a job or advancing a stage. Stale writers are rejected. This is a foundation for a future guarded MCP reconciliation tool; the evidence is not yet independently verified by a trusted provider and therefore the operation is deliberately not exposed as a public mutation endpoint. Targeted and full Go tests cover this state transition.
+
+## P7 checkpoint visibility through MCP (0.1.70)
+
+The read-only `workflow_checkpoint_status` MCP tool loads one durable workflow checkpoint from the existing SQLite authority without claiming, executing or replaying the step. The in-memory MCP transport test verifies two successive AI sessions see the same pinned workflow identity and revision. Same-step transitions now enforce pending→running and running→done/failed/unknown/hold, rejecting pending→done and stale writes. No automatic execution or rollback is claimed; a separate guarded workflow executor remains necessary.
+
+## P7 durable step checkpoint foundation (0.1.69)
+
+The projectprofile checkpoint API now stores a workflow identity, pinned execution-plan fingerprint, step, status and monotonically increasing revision in the existing SQLite WAL authority. Create is idempotent only for an identical pinned plan. A step transition uses a compare-and-swap record update: stale writers and conflicting plans fail closed. The fixed stage order is inspect → modify → test → review → commit → build → deploy → reconnect → verify → cleanup. Steps cannot be skipped, and UNKNOWN/HOLD/FAILED block forward progress pending an explicit reconciler. A test reopens the SQLite database to verify AI handoff durability, stale-writer rejection, and UNKNOWN hold. This foundation is not yet wired into the MCP execution entrypoint and does not provide automatic compensation or end-to-end P7 acceptance.
+
+## P7 pinned execution plan fingerprint (0.1.68)
+
+Resolved project workflow plans include a deterministic SHA-256 fingerprint of the canonical JSON execution contract (project root, profile source/name, workflow, command, arguments and resource limits). A fresh AI session can compare this fingerprint against its earlier plan before starting work, detecting profile or scope drift instead of silently trusting a stale description. The hash is evidence, not an authorization token; the runtime must still enforce lease, policy, idempotency and deploy checks. This is an incremental P7 slice, not a completed multistep workflow/recovery engine.

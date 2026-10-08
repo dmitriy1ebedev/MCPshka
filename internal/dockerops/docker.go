@@ -295,9 +295,30 @@ func (s *Service) Inspect(ctx context.Context, name string) (Inspect, error) {
 	if truncated {
 		return Inspect{}, errors.New("docker inspect metadata exceeded bounded output")
 	}
-	lines := strings.Split(strings.TrimRight(string(raw), "\n"), "\n")
-	if len(lines) < 6 {
-		return Inspect{}, errors.New("docker inspect metadata response is incomplete")
+	// The broker combines stdout and stderr. Docker may emit CLI warnings
+	// before, between or after the six JSON metadata rows. Ignore only
+	// bounded warning lines; unexpected text and extra rows fail closed.
+	lines := make([]string, 0, 6)
+	warnings := 0
+	for _, line := range strings.Split(strings.TrimRight(string(raw), "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "WARNING:") || strings.HasPrefix(line, "WARN[") {
+			warnings++
+			if warnings > 8 || len(line) > 256 {
+				return Inspect{}, errors.New("docker inspect metadata warnings exceed limits")
+			}
+			continue
+		}
+		if len(lines) >= 6 {
+			return Inspect{}, errors.New("docker inspect metadata has extra rows")
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) != 6 {
+		return Inspect{}, errors.New("docker inspect metadata requires exactly six rows")
 	}
 	out := Inspect{Name: name}
 	if err := json.Unmarshal([]byte(lines[0]), &out.ID); err != nil {
@@ -313,34 +334,37 @@ func (s *Service) Inspect(ctx context.Context, name string) (Inspect, error) {
 		return Inspect{}, fmt.Errorf("decode docker restart policy: %w", err)
 	}
 	var labels map[string]string
-	if err := json.Unmarshal([]byte(lines[3]), &labels); err == nil {
-		out.ComposeProject = labels["com.docker.compose.project"]
-		out.ComposeService = labels["com.docker.compose.service"]
+	if err := json.Unmarshal([]byte(lines[3]), &labels); err != nil {
+		return Inspect{}, fmt.Errorf("decode docker labels: %w", err)
 	}
+	out.ComposeProject = labels["com.docker.compose.project"]
+	out.ComposeService = labels["com.docker.compose.service"]
 	var networks map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(lines[4]), &networks); err == nil {
-		for network := range networks {
-			if len(out.Networks) >= 32 {
-				break
-			}
-			out.Networks = append(out.Networks, network)
-		}
-		sort.Strings(out.Networks)
+	if err := json.Unmarshal([]byte(lines[4]), &networks); err != nil {
+		return Inspect{}, fmt.Errorf("decode docker networks: %w", err)
 	}
+	for network := range networks {
+		if len(out.Networks) >= 32 {
+			break
+		}
+		out.Networks = append(out.Networks, network)
+	}
+	sort.Strings(out.Networks)
 	var mounts []struct {
 		Type        string
 		Destination string
 	}
-	if err := json.Unmarshal([]byte(lines[5]), &mounts); err == nil {
-		for _, mount := range mounts {
-			if len(out.Mounts) >= 32 {
-				break
-			}
-			if mount.Destination == "" {
-				continue
-			}
-			out.Mounts = append(out.Mounts, mount.Type+":"+mount.Destination)
+	if err := json.Unmarshal([]byte(lines[5]), &mounts); err != nil {
+		return Inspect{}, fmt.Errorf("decode docker mounts: %w", err)
+	}
+	for _, mount := range mounts {
+		if len(out.Mounts) >= 32 {
+			break
 		}
+		if mount.Destination == "" {
+			continue
+		}
+		out.Mounts = append(out.Mounts, mount.Type+":"+mount.Destination)
 	}
 	return out, nil
 }
@@ -369,8 +393,35 @@ func (s *Service) Resources(ctx context.Context, name string) (Resources, error)
 		BlockIO  string
 		PIDs     string
 	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(string(raw))), &row); err != nil {
+	// The privileged Docker adapter merges CLI warnings and JSON output.
+	// Require one unambiguous stats row, never accept warnings-only data.
+	var statsJSON string
+	warnings := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "WARNING:") || strings.HasPrefix(line, "WARN[") {
+			warnings++
+			if warnings > 8 || len(line) > 256 {
+				return Resources{}, errors.New("docker stats warnings exceed limits")
+			}
+			continue
+		}
+		if statsJSON != "" {
+			return Resources{}, errors.New("docker stats returned multiple data rows")
+		}
+		statsJSON = line
+	}
+	if statsJSON == "" {
+		return Resources{}, errors.New("docker stats did not return a data row")
+	}
+	if err := json.Unmarshal([]byte(statsJSON), &row); err != nil {
 		return Resources{}, fmt.Errorf("decode docker stats: %w", err)
+	}
+	if row.Name == "" {
+		return Resources{}, errors.New("docker stats missing container identity")
 	}
 	if row.Name != "" && row.Name != name {
 		return Resources{}, fmt.Errorf("docker stats returned unexpected container %q", row.Name)

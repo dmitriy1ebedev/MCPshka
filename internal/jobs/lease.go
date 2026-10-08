@@ -1,0 +1,79 @@
+package jobs
+
+import (
+	"errors"
+	"path/filepath"
+	"strings"
+)
+
+func validReservedID(id string) bool {
+	if len(id) != 41 || !strings.HasPrefix(id, "workflow-") {
+		return false
+	}
+	for _, c := range id[9:] {
+		if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *Manager) SetLeaseGuard(guard func(string, string) error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.leaseGuard = guard
+}
+
+func pendingWriter(j *Job) bool {
+	return j.State == Running || j.State == Cancelling || j.State == Unknown || (j.State == Failed && j.Error == "mcpshka restarted while job was active")
+}
+
+func inProject(work, root string) bool {
+	return work == root || strings.HasPrefix(work, strings.TrimRight(root, string(filepath.Separator))+string(filepath.Separator))
+}
+
+// Admission and lease CAS share the manager lock. No second native job can
+// pass its lease check between observing an idle project and acquiring its lease.
+func (m *Manager) WithIdleProject(root string, action func() error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.starting != 0 {
+		return errors.New("job admission in progress: HOLD")
+	}
+	for _, j := range m.jobs {
+		if inProject(j.Workdir, root) && pendingWriter(j) {
+			return errors.New("project job still pending: HOLD")
+		}
+	}
+	return action()
+}
+
+// The callback runs only after fresh, non-signalling process/group verification.
+// UNKNOWN remains UNKNOWN; releasing a writer lease does not accept its outcome.
+func (m *Manager) WithGoneOwner(root, id string, action func(Snapshot) error) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.starting != 0 {
+		return errors.New("job admission in progress: HOLD")
+	}
+	j, ok := m.jobs[id]
+	if !ok || !inProject(j.Workdir, root) {
+		return errors.New("owner job not verifiable: HOLD")
+	}
+	if j.State == Running || j.State == Cancelling {
+		return errors.New("owner job still active: HOLD")
+	}
+	for _, other := range m.jobs {
+		if other.ID != id && inProject(other.Workdir, root) && pendingWriter(other) {
+			return errors.New("other project job pending: HOLD")
+		}
+	}
+	gone, err := unknownGroupGone(j)
+	if err != nil {
+		return err
+	}
+	if !gone {
+		return errors.New("owner resources not verifiably gone: HOLD")
+	}
+	return action(snapshot(j))
+}

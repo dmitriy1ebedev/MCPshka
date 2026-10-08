@@ -27,7 +27,7 @@ func TestSQLiteJobRecoveryUsesSoleAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := m.Get("persisted")
-	if err != nil || got.State != Failed {
+	if err != nil || got.State != Unknown {
 		t.Fatalf("recovery state=%s err=%v", got.State, err)
 	}
 	if _, err = os.Stat(filepath.Join(root, "jobs/persisted/metadata.json")); !os.IsNotExist(err) {
@@ -38,7 +38,7 @@ func TestSQLiteJobRecoveryUsesSoleAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err = m2.Get("persisted")
-	if err != nil || got.State != Failed {
+	if err != nil || got.State != Unknown {
 		t.Fatal("restart durability", err)
 	}
 }

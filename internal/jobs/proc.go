@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -21,12 +22,13 @@ type ProcessObservation struct {
 }
 
 type procStat struct {
-	pid      int
-	pgrp     int
-	state    string
-	utime    uint64
-	stime    uint64
-	rssPages int64
+	pid        int
+	pgrp       int
+	state      string
+	utime      uint64
+	stime      uint64
+	rssPages   int64
+	startTicks uint64
 }
 
 func observeProcessGroup(pgid int) ProcessObservation {
@@ -97,17 +99,22 @@ func parseProcStat(raw string) (procStat, error) {
 	if err != nil {
 		return procStat{}, err
 	}
+	startTicks, err := strconv.ParseUint(fields[19], 10, 64)
+	if err != nil {
+		return procStat{}, err
+	}
 	rssPages, err := strconv.ParseInt(fields[21], 10, 64)
 	if err != nil {
 		return procStat{}, err
 	}
 	return procStat{
-		pid:      pid,
-		pgrp:     pgrp,
-		state:    fields[0],
-		utime:    utime,
-		stime:    stime,
-		rssPages: rssPages,
+		pid:        pid,
+		pgrp:       pgrp,
+		state:      fields[0],
+		utime:      utime,
+		stime:      stime,
+		rssPages:   rssPages,
+		startTicks: startTicks,
 	}, nil
 }
 
@@ -134,4 +141,69 @@ func readProcIO(pid int) (uint64, uint64) {
 		}
 	}
 	return readBytes, writeBytes
+}
+
+func bootIdentity() (string, error) {
+	data, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return "", err
+	}
+	id := strings.TrimSpace(string(data))
+	if len(id) != 36 {
+		return "", errors.New("invalid kernel boot identity")
+	}
+	return id, nil
+}
+func processIdentity(pid int) (string, uint64, error) {
+	boot, err := bootIdentity()
+	if err != nil {
+		return "", 0, err
+	}
+	raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return "", 0, err
+	}
+	stat, err := parseProcStat(string(raw))
+	if err != nil || stat.pid != pid || stat.startTicks == 0 {
+		return "", 0, errors.New("process identity unavailable")
+	}
+	return boot, stat.startTicks, nil
+}
+
+// Only prove resource disappearance. Never infer exit status or signal an
+// unowned process; a reused PID must not turn reconciliation into cancellation.
+func unknownGroupGone(j *Job) (bool, error) {
+	if j.PID <= 0 || j.BootID == "" || j.StartTicks == 0 {
+		return false, errors.New("legacy job lacks PID/start-time/boot binding: HOLD")
+	}
+	boot, err := bootIdentity()
+	if err != nil {
+		return false, err
+	}
+	if boot != j.BootID {
+		return true, nil
+	}
+	if j.ScopeUnit != "" {
+		return false, errors.New("scope ownership needs independent reconciliation: HOLD")
+	}
+	raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(j.PID), "stat"))
+	if err == nil {
+		st, parseErr := parseProcStat(string(raw))
+		if parseErr != nil {
+			return false, parseErr
+		}
+		if st.startTicks == j.StartTicks {
+			return false, errors.New("bound process still exists: HOLD")
+		}
+	} else if !os.IsNotExist(err) {
+		return false, err
+	}
+	err = syscall.Kill(-j.PID, 0)
+	if errors.Is(err, syscall.ESRCH) {
+		return true, nil
+	}
+	if err != nil && !errors.Is(err, syscall.EPERM) {
+		return false, err
+	}
+	return false, errors.New("process group still exists or cannot be inspected: HOLD")
 }
