@@ -29,3 +29,9 @@ Both acquisition caches validate the current holder token, including the outer m
 ## P6 recovery fairness (0.1.65)
 
 Bounded background UNKNOWN reconciliation now rotates deterministically through pending records. A persistent HOLD (missing process identity, active owner, or scoped ownership) no longer repeatedly occupies the same bounded inspection page while later records wait. Each attempt still requires independent process-disappearance evidence; reconciliation never fabricates an exit result, releases an unverified owner, or retries its mutation. This is one P6 recovery improvement, not the P6 chaos acceptance gate.
+
+## P6 isolated fault-injection acceptance (0.1.66)
+
+Tests `TestP6ChaosSupervisorCrashUnknownNoDuplicate` and `TestP6TunnelAndSessionLossKeepsDurableJob` run 3 isolated trials each. The first kills a real supervisor subprocess mid-job, keeps the bounded worker alive, verifies PID/boot/start-time identity, refuses replay while the owner is live, reaps it through a Linux subreaper, persists UNKNOWN with verified resource release, and confirms the external side effect happened exactly once after a second manager restart. The second disconnects an independent in-memory transport and AI session while a real bounded job completes, then verifies the committed result persists after reopening the state store. Tests never kill the production MCP server or tunnel.
+
+These six trials prove local P6 recovery behavior; they do **not** prove redundant off-box control paths or production tunnel failover. Those require the separately deferred P0/P4 external OOB canary and cannot safely be simulated by severing the only verified MCP management path.
