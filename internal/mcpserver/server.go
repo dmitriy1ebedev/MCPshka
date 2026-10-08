@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.58"
+const Version = "0.1.59"
 
 type EmptyInput struct{}
 
@@ -567,6 +567,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	}
 	registry := &toolRegistry{audit: manager.AuditLogger(), server: s, store: idempotencyStore, approvals: approvalStore, readers: map[string]probeHandler{}, tools: map[string]bool{}}
 	registerContractTools(registry)
+	registerRescueTools(registry)
 	registerCodexTools(registry, idempotencyStore)
 	registerStateTools(registry, manager, idempotencyStore)
 	closed := false

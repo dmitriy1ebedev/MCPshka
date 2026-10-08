@@ -248,3 +248,17 @@ func TestCodexBridgeCannotRunArbitraryProtocolOrShell(t *testing.T) {
 		}
 	}
 }
+
+func TestRescueValidationRejectsWorkersShellAndForeignUnits(t *testing.T) {
+	id := strings.Repeat("a", 32)
+	for _, args := range [][]string{{"status"}, {"status", id}, {"start", "reconnect", id}, {"start", "restart", id}, {"start", "rollback", id}} {
+		if err := validateRescue(args); err != nil {
+			t.Fatalf("safe request rejected %v: %v", args, err)
+		}
+	}
+	for _, args := range [][]string{{"watch"}, {"worker", "restart", id}, {"start", "ssh.service", id}, {"start", "restart; rm", id}, {"start", "restart", "../bad"}, {"status", id, "extra"}} {
+		if validateRescue(args) == nil {
+			t.Fatalf("unsafe request accepted: %v", args)
+		}
+	}
+}

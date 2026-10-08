@@ -37,7 +37,7 @@ LockPersonality=true
 RestrictSUIDSGID=true
 CapabilityBoundingSet=
 AmbientCapabilities=
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 
 ReadWritePaths=-/root/repos/mcpshka
 ReadWritePaths=-/root/repos/lane

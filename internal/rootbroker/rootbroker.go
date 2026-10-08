@@ -101,6 +101,14 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		if err := validateRootOwnedExecutable(bin); err != nil {
 			return nil, err
 		}
+	case "rescue":
+		if err := validateRescue(args); err != nil {
+			return nil, err
+		}
+		bin = "/usr/local/libexec/mcpshka-rescue.py"
+		if err := validateRootOwnedExecutable(bin); err != nil {
+			return nil, err
+		}
 	case "state-backup":
 		if err := validateStateBackup(args); err != nil {
 			return nil, err
@@ -123,12 +131,15 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	child, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(child, bin, args...)
-	if family == "codex" || family == "state-backup" {
+	if family == "codex" || family == "state-backup" || family == "rescue" {
 		// Keep the broker's ProtectHome/PrivateTmp/read-only filesystem intact.
 		// Only pinned short-lived capability clients run in bounded transient units.
 		digest := sha256.Sum256([]byte(family + "\x00" + strings.Join(args, "\x00")))
 		unit := fmt.Sprintf("mcpshka-cap-%x", digest[:12])
 		argv := []string{"--quiet", "--collect", "--wait", "--pipe", "--unit=" + unit, "--property=Type=exec", "--property=RuntimeMaxSec=30s", "--property=TimeoutStartSec=30s", "--property=MemoryMax=256M", "--property=CPUQuota=50%", "--property=TasksMax=32", "--property=UMask=0077", "--property=NoNewPrivileges=yes", "/usr/bin/python3", bin, args[0]}
+		if family == "rescue" {
+			argv = append(argv, args[1:]...)
+		}
 		if family == "state-backup" {
 			argv = append(argv, args[1])
 		}
@@ -614,6 +625,34 @@ func validateCodexBridge(args []string) error {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(args[1]), &fields); err != nil || fields == nil {
 		return errors.New("Codex object required")
+	}
+	return nil
+}
+
+func validateRescue(args []string) error {
+	if len(args) == 1 && args[0] == "status" {
+		return nil
+	}
+	var id string
+	if len(args) == 2 && args[0] == "status" {
+		id = args[1]
+	} else if len(args) == 3 && args[0] == "start" {
+		switch args[1] {
+		case "reconnect", "restart", "rollback":
+		default:
+			return errors.New("unsupported rescue mode")
+		}
+		id = args[2]
+	} else {
+		return errors.New("unsupported rescue request")
+	}
+	if len(id) != 32 {
+		return errors.New("invalid rescue identity")
+	}
+	for _, c := range id {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return errors.New("invalid rescue identity")
+		}
 	}
 	return nil
 }
