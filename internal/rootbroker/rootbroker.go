@@ -125,6 +125,22 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 			return nil, fmt.Errorf("diag traffic helper: %w", err)
 		}
 		bin = diagTrafficHelper
+	case "diag-smoke":
+		if err := validateDiagSmoke(args); err != nil {
+			return nil, err
+		}
+		if err := validateRootOwnedExecutable(diagSmokeHelper); err != nil {
+			return nil, fmt.Errorf("diag smoke helper not installed: %w", err)
+		}
+		bin = diagSmokeHelper
+	case "diag-release":
+		if err := validateDiagRelease(args); err != nil {
+			return nil, err
+		}
+		if err := validateRootOwnedExecutable(diagReleaseHelper); err != nil {
+			return nil, fmt.Errorf("diag release helper not installed: %w", err)
+		}
+		bin = diagReleaseHelper
 	default:
 		return nil, fmt.Errorf("unsupported broker family %q", family)
 	}
@@ -147,6 +163,12 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		if family == "codex" {
 			cmd.Stdin = strings.NewReader(args[1])
 		}
+	}
+	if family == "diag-smoke" || family == "diag-release" {
+		// Only a root-owned, pinned helper may SCHEDULE a durable DIAG job.
+		// No arbitrary executable, flags, Docker socket, shell or OAuth path
+		// can be supplied by an MCP client. The helper must return quickly.
+		cmd = exec.CommandContext(child, "/usr/bin/systemd-run", diagBoundedExecArgs(family, bin, args)...)
 	}
 	cmd.Env = []string{
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
