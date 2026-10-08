@@ -325,6 +325,38 @@ func ReconcileCheckpoint(db *statestore.DB, current Checkpoint, evidence, outcom
 	return next, ok, err
 }
 
+// ResumeCheckpoint is a fail-closed restart decision: an in-flight step
+// becomes UNKNOWN and requires independent job/deploy evidence before retry.
+func ResumeCheckpoint(db *statestore.DB, id, expectedFingerprint string) (Checkpoint, bool, error) {
+	current, err := LoadCheckpoint(db, id)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	if current.PlanFingerprint != expectedFingerprint {
+		return Checkpoint{}, false, errors.New("pinned workflow plan changed; HOLD")
+	}
+	if current.Status != "running" {
+		return current, false, nil
+	}
+	return AdvanceCheckpoint(db, current, current.Step, "unknown")
+}
+
+// FinishCheckpoint marks a completed cleanup as the only terminal success.
+// No caller can skip any intermediate workflow stage.
+func FinishCheckpoint(db *statestore.DB, id, expectedFingerprint string) (Checkpoint, error) {
+	current, err := LoadCheckpoint(db, id)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	if current.PlanFingerprint != expectedFingerprint {
+		return Checkpoint{}, errors.New("pinned workflow plan changed; HOLD")
+	}
+	if current.Step != "cleanup" || current.Status != "done" {
+		return Checkpoint{}, errors.New("workflow cannot finish before verified cleanup")
+	}
+	return current, nil
+}
+
 func readProfile(path string) (Profile, error) {
 	f, err := os.Open(path)
 	if err != nil {

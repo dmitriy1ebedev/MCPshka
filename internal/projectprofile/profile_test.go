@@ -91,6 +91,58 @@ func TestDurableWorkflowCheckpointCASAndHandoff(t *testing.T) {
 	}
 }
 
+func TestWorkflowResumeFailClosedAndFullCanary(t *testing.T) {
+	db, err := statestore.Open(filepath.Join(t.TempDir(), "workflow.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	current, _, err := StartCheckpoint(db, "p7-full-canary", hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ResumeCheckpoint(db, current.WorkflowID, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"); err == nil {
+		t.Fatal("accepted changed plan")
+	}
+	running, ok, err := AdvanceCheckpoint(db, current, current.Step, "running")
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	unknown, changed, err := ResumeCheckpoint(db, current.WorkflowID, hash)
+	if err != nil || !changed || unknown.Status != "unknown" {
+		t.Fatalf("interrupted step: %+v %v %v", unknown, changed, err)
+	}
+	if _, _, err := ResumeCheckpoint(db, current.WorkflowID, hash); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := AdvanceCheckpoint(db, running, "inspect", "done"); err == nil {
+		t.Fatal("stale owner advanced interrupted step")
+	}
+	current, ok, err = ReconcileCheckpoint(db, unknown, "independent inspect job receipt verified", "done")
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	steps := []string{"modify", "test", "review", "commit", "build", "deploy", "reconnect", "verify", "cleanup"}
+	for _, step := range steps {
+		current, ok, err = AdvanceCheckpoint(db, current, step, "pending")
+		if err != nil || !ok {
+			t.Fatalf("pending %s: %v", step, err)
+		}
+		current, ok, err = AdvanceCheckpoint(db, current, step, "running")
+		if err != nil || !ok {
+			t.Fatalf("running %s: %v", step, err)
+		}
+		current, ok, err = AdvanceCheckpoint(db, current, step, "done")
+		if err != nil || !ok {
+			t.Fatalf("done %s: %v", step, err)
+		}
+	}
+	finished, err := FinishCheckpoint(db, current.WorkflowID, hash)
+	if err != nil || finished != current {
+		t.Fatalf("finish: %+v %v", finished, err)
+	}
+}
+
 func TestBuiltinDIAGProfile(t *testing.T) {
 	root := t.TempDir()
 	writeProject(t, root, "gitverse.ru/dmitriy_1ebedev/diag")
