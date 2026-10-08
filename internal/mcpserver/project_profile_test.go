@@ -14,6 +14,7 @@ import (
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectprofile"
+	"mcpshka/internal/statestore"
 )
 
 func TestProjectProfileAndRunTools(t *testing.T) {
@@ -139,6 +140,163 @@ func TestProjectProfileAndRunTools(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("profile workflow did not finish")
+}
+
+func TestManagedWorkflowHandoffAcrossMCPSessions(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.test/handoff\n\ngo 1.26\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, ".mcpshka"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	profile := projectprofile.Profile{
+		Schema: projectprofile.SchemaV1, Name: "handoff",
+		Match: projectprofile.Match{Module: "example.test/handoff", Markers: []string{"go.mod"}},
+		Workflows: map[string]projectprofile.Workflow{
+			"check": {Command: "sleep", Args: []string{"1"}, TimeoutSeconds: 10, OutputLimitBytes: 2048},
+		},
+	}
+	b, err := json.Marshal(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".mcpshka", "profile.json"), b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+	stateRoot := t.TempDir()
+	if _, err := statestore.Open(filepath.Join(stateRoot, "state.db")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateRoot, "state.mode"), []byte("sqlite-v1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := jobs.New(filepath.Join(stateRoot, "jobs"), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := New(manager, filesystem.New(p))
+	client1 := mcp.NewClient(&mcp.Implementation{Name: "ai-one", Version: "1"}, nil)
+	st1, ct1 := mcp.NewInMemoryTransports()
+	ss1, err := server.Connect(ctx, st1, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs1, err := client1.Connect(ctx, ct1, nil)
+	if err != nil {
+		_ = ss1.Close()
+		t.Fatal(err)
+	}
+	args := map[string]any{
+		"path": root, "workflow": "check", "managed": true,
+		"timeout_seconds": 5, "output_limit_bytes": 1024,
+		"idempotency_key": "p7-handoff-same-identity",
+	}
+	res, err := cs1.CallTool(ctx, &mcp.CallToolParams{Name: "project_run", Arguments: args})
+	if err != nil || res.IsError {
+		payload, _ := json.Marshal(res.Content)
+		t.Fatalf("first session failed to submit: %s %v", payload, err)
+	}
+	raw, _ := json.Marshal(res.StructuredContent)
+	var first ProjectRunResult
+	if err := json.Unmarshal(raw, &first); err != nil || first.Job.ID == "" {
+		t.Fatalf("invalid job receipt: %+v, %v", first, err)
+	}
+	_ = cs1.Close()
+	_ = ss1.Close()
+
+	client2 := mcp.NewClient(&mcp.Implementation{Name: "ai-two", Version: "1"}, nil)
+	st2, ct2 := mcp.NewInMemoryTransports()
+	ss2, err := server.Connect(ctx, st2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss2.Close()
+	cs2, err := client2.Connect(ctx, ct2, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs2.Close()
+	retry, err := cs2.CallTool(ctx, &mcp.CallToolParams{Name: "project_run", Arguments: args})
+	if err != nil || retry.IsError {
+		t.Fatalf("handoff replay failed: %+v %v", retry, err)
+	}
+	raw, _ = json.Marshal(retry.StructuredContent)
+	var same ProjectRunResult
+	if err := json.Unmarshal(raw, &same); err != nil || same.Job.ID != first.Job.ID {
+		t.Fatalf("handoff created a duplicate worker: first=%s next=%s err=%v", first.Job.ID, same.Job.ID, err)
+	}
+	other := map[string]any{
+		"path": root, "workflow": "check", "managed": true,
+		"timeout_seconds": 5, "output_limit_bytes": 1024,
+		"idempotency_key": "p7-handoff-competing-writer",
+	}
+	blocked, err := cs2.CallTool(ctx, &mcp.CallToolParams{Name: "project_run", Arguments: other})
+	if err != nil || !blocked.IsError {
+		t.Fatalf("competing writer not fenced: %+v %v", blocked, err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		s, err := manager.Get(first.Job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.State == jobs.Done {
+			break
+		}
+		if s.State != jobs.Running {
+			t.Fatalf("first job terminated unexpectedly: %+v", s)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	finished, err := manager.Get(first.Job.ID)
+	if err != nil || finished.State != jobs.Done {
+		t.Fatalf("handoff job did not complete: %+v %v", finished, err)
+	}
+	leases, deployments := managedServices(manager)
+	rec, err := leases.RecoverManaged(root, manager, deployments)
+	if err != nil || !rec.Released {
+		t.Fatalf("lease was not recovered after actual job exit: %+v %v", rec, err)
+	}
+	// A rejected request retains its idempotent failure receipt; it must never
+	// turn into an unreviewed mutation merely because the lease later expired.
+	failedReplay, err := cs2.CallTool(ctx, &mcp.CallToolParams{Name: "project_run", Arguments: other})
+	if err != nil || !failedReplay.IsError {
+		t.Fatalf("previously rejected retry was silently activated: %+v %v", failedReplay, err)
+	}
+	nextArgs := map[string]any{
+		"path": root, "workflow": "check", "managed": true,
+		"timeout_seconds": 5, "output_limit_bytes": 1024,
+		"idempotency_key": "p7-handoff-new-authorized-attempt",
+	}
+	next, err := cs2.CallTool(ctx, &mcp.CallToolParams{Name: "project_run", Arguments: nextArgs})
+	if err != nil || next.IsError {
+		payload, _ := json.Marshal(next.Content)
+		t.Fatalf("new writer not admitted after verified release: %s %v", payload, err)
+	}
+	raw, _ = json.Marshal(next.StructuredContent)
+	var second ProjectRunResult
+	if err := json.Unmarshal(raw, &second); err != nil || second.Job.ID == first.Job.ID {
+		t.Fatalf("new writer must have unique job identity: first=%s next=%s err=%v", first.Job.ID, second.Job.ID, err)
+	}
+	// Do not leave background jobs running when the test fixture is removed.
+	deadline = time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		s, err := manager.Get(second.Job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.State == jobs.Done {
+			return
+		}
+		if s.State != jobs.Running {
+			t.Fatalf("second writer failed: %+v", s)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("second writer never completed")
 }
 
 func TestProfileJobOptionsCannotRaiseLimits(t *testing.T) {
