@@ -393,8 +393,35 @@ func (s *Service) Resources(ctx context.Context, name string) (Resources, error)
 		BlockIO  string
 		PIDs     string
 	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(string(raw))), &row); err != nil {
+	// The privileged Docker adapter merges CLI warnings and JSON output.
+	// Require one unambiguous stats row, never accept warnings-only data.
+	var statsJSON string
+	warnings := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "WARNING:") || strings.HasPrefix(line, "WARN[") {
+			warnings++
+			if warnings > 8 || len(line) > 256 {
+				return Resources{}, errors.New("docker stats warnings exceed limits")
+			}
+			continue
+		}
+		if statsJSON != "" {
+			return Resources{}, errors.New("docker stats returned multiple data rows")
+		}
+		statsJSON = line
+	}
+	if statsJSON == "" {
+		return Resources{}, errors.New("docker stats did not return a data row")
+	}
+	if err := json.Unmarshal([]byte(statsJSON), &row); err != nil {
 		return Resources{}, fmt.Errorf("decode docker stats: %w", err)
+	}
+	if row.Name == "" {
+		return Resources{}, errors.New("docker stats missing container identity")
 	}
 	if row.Name != "" && row.Name != name {
 		return Resources{}, fmt.Errorf("docker stats returned unexpected container %q", row.Name)
