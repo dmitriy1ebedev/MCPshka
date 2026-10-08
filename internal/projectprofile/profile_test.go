@@ -351,6 +351,20 @@ func TestHandoffArtifactBetweenSessions(t *testing.T) {
 	}
 }
 
+func TestHandoffSymlinkDirectoryRejected(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "workflow")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PublishHandoffArtifact(root, "workflow", "payload", strings.NewReader("secret")); err == nil {
+		t.Fatal("symlinked handoff directory accepted")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "payload")); !os.IsNotExist(err) {
+		t.Fatalf("escaped artifact: %v", err)
+	}
+}
+
 func TestBuiltinDIAGProfile(t *testing.T) {
 	root := t.TempDir()
 	writeProject(t, root, "gitverse.ru/dmitriy_1ebedev/diag")

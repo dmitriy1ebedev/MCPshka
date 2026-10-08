@@ -433,6 +433,10 @@ func PublishHandoffArtifact(root, workflowID, name string, source io.Reader) (Ha
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return HandoffArtifact{}, err
 	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return HandoffArtifact{}, errors.New("handoff directory must be a real directory")
+	}
 	f, err := os.CreateTemp(dir, ".handoff-*")
 	if err != nil {
 		return HandoffArtifact{}, err
