@@ -38,6 +38,9 @@ func TestDurableWorkflowCheckpointCASAndHandoff(t *testing.T) {
 	if _, _, err := StartCheckpoint(db, "p7-canary", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"); err == nil {
 		t.Fatal("accepted changed plan on same workflow identity")
 	}
+	if _, _, err := AdvanceCheckpoint(db, first, "inspect", "done"); err == nil {
+		t.Fatal("accepted pending-to-done without running")
+	}
 	running, ok, err := AdvanceCheckpoint(db, first, "inspect", "running")
 	if err != nil || !ok {
 		t.Fatalf("claim: %v %v", ok, err)
@@ -65,7 +68,11 @@ func TestDurableWorkflowCheckpointCASAndHandoff(t *testing.T) {
 	if err != nil || !ok || next.Revision != done.Revision+1 {
 		t.Fatalf("next: %+v %v %v", next, ok, err)
 	}
-	unknown, ok, err := AdvanceCheckpoint(db, next, "modify", "unknown")
+	claimed, ok, err := AdvanceCheckpoint(db, next, "modify", "running")
+	if err != nil || !ok {
+		t.Fatalf("claim next: %v %v", ok, err)
+	}
+	unknown, ok, err := AdvanceCheckpoint(db, claimed, "modify", "unknown")
 	if err != nil || !ok {
 		t.Fatalf("unknown: %v %v", ok, err)
 	}

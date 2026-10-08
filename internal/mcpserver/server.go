@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.69"
+const Version = "0.1.70"
 
 type EmptyInput struct{}
 
@@ -242,6 +242,10 @@ type ProjectDetectInput struct {
 
 type ProjectProfileInput struct {
 	Path string "json:\"path\" jsonschema:\"Project path whose reusable workflow profile should be resolved.\""
+}
+
+type WorkflowCheckpointInput struct {
+	WorkflowID string `json:"workflow_id" jsonschema:"Validated durable workflow identity to inspect."`
 }
 
 type ProjectRunInput struct {
@@ -1489,6 +1493,19 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectProfileInput) (*mcp.CallToolResult, projectprofile.Resolution, error) {
 		out, err := profiles.Resolve(in.Path)
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "workflow_checkpoint_status",
+		Description: "Read one durable P7 workflow step checkpoint from the SQLite authority. A missing or invalid checkpoint fails closed; this read-only tool never claims or replays a step.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in WorkflowCheckpointInput) (*mcp.CallToolResult, projectprofile.Checkpoint, error) {
+		db := manager.Database()
+		if db == nil {
+			return nil, projectprofile.Checkpoint{}, errors.New("durable SQLite authority unavailable")
+		}
+		out, err := projectprofile.LoadCheckpoint(db, in.WorkflowID)
 		return nil, out, err
 	})
 

@@ -268,8 +268,12 @@ func AdvanceCheckpoint(db *statestore.DB, current Checkpoint, step, status strin
 	if step != current.Step && (current.Status != "done" || status != "pending" || !nextWorkflowStep(current.Step, step)) {
 		return Checkpoint{}, false, errors.New("step must complete before advancing")
 	}
-	if step == current.Step && current.Status == "done" {
-		return Checkpoint{}, false, errors.New("completed step is immutable")
+	if step == current.Step {
+		allowed := (current.Status == "pending" && (status == "running" || status == "hold")) ||
+			(current.Status == "running" && (status == "done" || status == "failed" || status == "unknown" || status == "hold"))
+		if !allowed {
+			return Checkpoint{}, false, errors.New("invalid same-step status transition")
+		}
 	}
 	next := current
 	next.Step, next.Status, next.Revision = step, status, current.Revision+1

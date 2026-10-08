@@ -42,6 +42,10 @@ Read-only `mcpshka roadmap-scan <allowed-root/ROADMAP.md> [sha256-pin]` reuses t
 
 `TestManagedWorkflowHandoffAcrossMCPSessions` uses real MCP in-memory client/server sessions backed by a dedicated SQLite authority. After AI client disconnect, a second client retries the *same* managed key and receives the original job ID. A competing writer gets HOLD; that failed idempotency key remains failed even after the original job exits, preventing surprise execution. After verified lease recovery, a **new** key is accepted with a different job ID; both jobs reach DONE. This is one canary-level P7 vertical slice, not acceptance of the whole multistep Workflow Engine.
 
+## P7 checkpoint visibility through MCP (0.1.70)
+
+The read-only `workflow_checkpoint_status` MCP tool loads one durable workflow checkpoint from the existing SQLite authority without claiming, executing or replaying the step. The in-memory MCP transport test verifies two successive AI sessions see the same pinned workflow identity and revision. Same-step transitions now enforce pending→running and running→done/failed/unknown/hold, rejecting pending→done and stale writes. No automatic execution or rollback is claimed; a separate guarded workflow executor remains necessary.
+
 ## P7 durable step checkpoint foundation (0.1.69)
 
 The projectprofile checkpoint API now stores a workflow identity, pinned execution-plan fingerprint, step, status and monotonically increasing revision in the existing SQLite WAL authority. Create is idempotent only for an identical pinned plan. A step transition uses a compare-and-swap record update: stale writers and conflicting plans fail closed. The fixed stage order is inspect → modify → test → review → commit → build → deploy → reconnect → verify → cleanup. Steps cannot be skipped, and UNKNOWN/HOLD/FAILED block forward progress pending an explicit reconciler. A test reopens the SQLite database to verify AI handoff durability, stale-writer rejection, and UNKNOWN hold. This foundation is not yet wired into the MCP execution entrypoint and does not provide automatic compensation or end-to-end P7 acceptance.

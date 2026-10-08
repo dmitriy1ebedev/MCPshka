@@ -17,6 +17,53 @@ import (
 	"mcpshka/internal/statestore"
 )
 
+func TestWorkflowCheckpointStatusAcrossAIReconnection(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+	stateRoot := t.TempDir()
+	db, err := statestore.Open(filepath.Join(stateRoot, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stateRoot, "state.mode"), []byte("sqlite-v1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	hash := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	first, created, err := projectprofile.StartCheckpoint(db, "p7-mcp-canary", hash)
+	if err != nil || !created {
+		t.Fatalf("start: %v %v", created, err)
+	}
+	manager, err := jobs.New(filepath.Join(stateRoot, "jobs"), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := New(manager, filesystem.New(p))
+	for i := 0; i < 2; i++ {
+		client := mcp.NewClient(&mcp.Implementation{Name: "handoff-ai", Version: "1"}, nil)
+		st, ct := mcp.NewInMemoryTransports()
+		ss, err := server.Connect(ctx, st, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cs, err := client.Connect(ctx, ct, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "workflow_checkpoint_status", Arguments: map[string]any{"workflow_id": "p7-mcp-canary"}})
+		if err != nil || res.IsError {
+			t.Fatalf("MCP status: %+v %v", res, err)
+		}
+		raw, _ := json.Marshal(res.StructuredContent)
+		var got projectprofile.Checkpoint
+		if err := json.Unmarshal(raw, &got); err != nil || got != first {
+			t.Fatalf("lost handoff checkpoint: %+v %v", got, err)
+		}
+		_ = cs.Close()
+		_ = ss.Close()
+	}
+}
+
 func TestProjectProfileAndRunTools(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
