@@ -123,7 +123,7 @@ func Parse(content, sha string) (Snapshot, error) {
 		return Snapshot{}, errors.New("no roadmap phases")
 	}
 	for _, phase := range result.Phases {
-		if !phase.DeclaredDone && !phase.Deferred && phase.Completed < phase.Total {
+		if !phase.DeclaredDone && !phase.Deferred && (phase.Total == 0 || phase.Completed < phase.Total) {
 			p := phase
 			result.Next = &p
 			break

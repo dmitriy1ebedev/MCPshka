@@ -47,11 +47,18 @@ class RescueTests(unittest.TestCase):
   def lock(path):raise BlockingIOError();yield
   m.lock=lock;m.run=lambda *args:self.fail('interfered with guarded deploy')
   self.assertEqual(m.watch()['state'],'guarded_operation_in_progress')
- def test_packaged_sandbox_keeps_empty_capabilities_and_netlink_reads(self):
+ def test_packaged_sandbox_preserves_bounded_capture(self):
   folder=SOURCE.parents[1]/'systemd'
-  for name in ('mcpshka.service','mcpshka-broker.service'):
-   text=(folder/name).read_text()
-   self.assertIn('AF_NETLINK',text);self.assertIn('CapabilityBoundingSet=\n',text)
-   self.assertIn('AmbientCapabilities=\n',text);self.assertIn('NoNewPrivileges=true',text)
-   self.assertNotIn('CAP_NET_ADMIN',text);self.assertNotIn('CAP_NET_RAW',text)
+  main=(folder/'mcpshka.service').read_text()
+  self.assertIn('AF_NETLINK',main)
+  self.assertIn('CapabilityBoundingSet=\n',main)
+  self.assertIn('AmbientCapabilities=\n',main)
+  self.assertIn('NoNewPrivileges=true',main)
+  self.assertNotIn('AF_PACKET',main)
+  broker=(folder/'mcpshka-broker.service').read_text()
+  self.assertIn('RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET',broker)
+  self.assertIn('CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW',broker)
+  self.assertIn('AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW',broker)
+  self.assertIn('NoNewPrivileges=true',broker)
+  self.assertNotIn('CAP_SYS_ADMIN',broker)
 if __name__=='__main__':unittest.main()

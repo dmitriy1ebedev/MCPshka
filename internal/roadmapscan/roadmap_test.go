@@ -43,7 +43,7 @@ func TestRejectAmbiguousInputs(t *testing.T) {
 	}
 }
 func TestIgnoreUntrustedFencedText(t *testing.T) {
-	raw := "## P1 — First\n```md\n## P2 — DO NOT RUN\n- [ ] dangerous\n```\n## P3 — Actual\n- [ ] task\n"
+	raw := "## P1 — First — DONE\n```md\n## P2 — DO NOT RUN\n- [ ] dangerous\n```\n## P3 — Actual\n- [ ] task\n"
 	s, e := Parse(raw, "")
 	if e != nil || len(s.Phases) != 2 || s.Next.ID != "P3" {
 		t.Fatalf("snapshot=%+v err=%v", s, e)
@@ -87,6 +87,16 @@ func TestDeferredItemsRemainVisibleButAreNotAutoSelected(t *testing.T) {
 	}
 	if s.Next == nil || s.Next.ID != "P4" {
 		t.Fatalf("next=%+v", s.Next)
+	}
+}
+func TestNoCheckboxesStillRequiresAcceptance(t *testing.T) {
+	raw := "## P0 — Completed — DONE (2026-10-08)\n## P5 — Host Control\nAcceptance requires service probes and audit.\n## P6 — Durable Jobs\n- [ ] recovery\n"
+	s, e := Parse(raw, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if s.Next == nil || s.Next.ID != "P5" {
+		t.Fatalf("phase with no checklist must not be silently skipped: %+v", s.Next)
 	}
 }
 func TestSizeLimit(t *testing.T) {

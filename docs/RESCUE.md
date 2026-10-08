@@ -25,9 +25,11 @@ management paths are actually verified and their combined failure recovery is
 accepted. P0 VPS acceptance stays deferred. A healthy local watchdog is not proof
 of remote OOB management.
 
-Read-only netlink discovery is allowed in main/broker under empty capability
-sets. No CAP_NET_ADMIN, CAP_NET_RAW or packet-socket authority is introduced.
-Main/broker NoNewPrivileges and UID/MainPID-bound broker authentication remain.
+Read-only netlink discovery is allowed in the main process with empty capability
+sets. The root broker retains the previously accepted AF_PACKET, CAP_NET_ADMIN and
+CAP_NET_RAW allowlist needed for the bounded DIAG traffic-capture helper; P4 does
+not grant any additional broker authority. Main/broker NoNewPrivileges and
+UID/MainPID-bound broker authentication remain.
 
 Isolated process tests kill three test main/tunnel processes, recover their
 control path, reject restart with active jobs, and honor an active deployment
