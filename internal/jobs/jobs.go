@@ -17,6 +17,7 @@ import (
 	"mcpshka/internal/approval"
 	"mcpshka/internal/audit"
 	"mcpshka/internal/policy"
+	"mcpshka/internal/statestore"
 )
 
 const (
@@ -153,6 +154,7 @@ type Manager struct {
 	scopeEnabled        bool
 	approvals           *approval.Store
 	closing             bool
+	database            *statestore.DB
 }
 
 func New(root string, p *policy.Policy) (*Manager, error) {
@@ -170,7 +172,12 @@ func NewWithAudit(root string, p *policy.Policy, logger *audit.Logger) (*Manager
 	if err := os.MkdirAll(home, 0700); err != nil {
 		return nil, err
 	}
+	db, err := statestore.Active(filepath.Dir(root))
+	if err != nil {
+		return nil, err
+	}
 	m := &Manager{
+		database:            db,
 		jobs:                make(map[string]*Job),
 		root:                root,
 		policy:              p,
@@ -726,10 +733,28 @@ func (m *Manager) Reap(retention time.Duration, now time.Time) (int, error) {
 		delete(m.jobs, id)
 		m.mu.Unlock()
 
+		var deleted []byte
+		key := "jobs/" + id + "/" + metadataName
+		restoreMemory := func() { m.mu.Lock(); m.jobs[id] = j; m.mu.Unlock() }
+		if m.database != nil {
+			data, err := m.database.Get(key)
+			if err != nil {
+				restoreMemory()
+				return removed, err
+			}
+			if ok, err := m.database.Delete(key, data); err != nil || !ok {
+				restoreMemory()
+				return removed, errors.New("job metadata changed during reap")
+			}
+			deleted = data
+		}
 		if err := os.RemoveAll(filepath.Join(m.root, id)); err != nil {
-			m.mu.Lock()
-			m.jobs[id] = j
-			m.mu.Unlock()
+			restoreMemory()
+			if m.database != nil {
+				if restoreErr := m.database.Put(key, deleted); restoreErr != nil {
+					return removed, errors.New("job cleanup failed; durable recovery required")
+				}
+			}
 			return removed, err
 		}
 		removed++
@@ -767,16 +792,44 @@ func (m *Manager) StartReaper(interval, retention time.Duration) func() {
 }
 
 func (m *Manager) loadExisting() error {
-	entries, err := os.ReadDir(m.root)
-	if err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
+	var names []string
+	scanned := map[string][]byte{}
+	if m.database != nil {
+		err := m.database.Scan("jobs/", func(key string, payload []byte) error {
+			if !strings.HasSuffix(key, "/"+metadataName) {
+				return errors.New("unexpected job state key")
+			}
+			name := strings.TrimSuffix(strings.TrimPrefix(key, "jobs/"), "/"+metadataName)
+			if name == "" || strings.Contains(name, "/") {
+				return errors.New("invalid persisted job path")
+			}
+			names = append(names, name)
+			scanned[name] = payload
+			return nil
+		})
+		if err != nil {
+			return err
 		}
-		path := filepath.Join(m.root, entry.Name(), metadataName)
-		b, err := os.ReadFile(path)
+	} else {
+		entries, err := os.ReadDir(m.root)
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				names = append(names, entry.Name())
+			}
+		}
+	}
+	for _, name := range names {
+		path := filepath.Join(m.root, name, metadataName)
+		var b []byte
+		var err error
+		if m.database != nil {
+			b = scanned[name]
+		} else {
+			b, err = os.ReadFile(path)
+		}
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
@@ -787,7 +840,7 @@ func (m *Manager) loadExisting() error {
 		if err := json.Unmarshal(b, &s); err != nil {
 			return fmt.Errorf("decode %s: %w", path, err)
 		}
-		if s.ID == "" || s.ID != entry.Name() {
+		if s.ID == "" || s.ID != name {
 			return fmt.Errorf("invalid persisted job id in %s", path)
 		}
 		if s.State == Running || s.State == Cancelling {
@@ -829,6 +882,9 @@ func (m *Manager) persist(s Snapshot) error {
 		return err
 	}
 	b = append(b, '\n')
+	if m.database != nil {
+		return m.database.Put("jobs/"+s.ID+"/"+metadataName, b)
+	}
 	tmp := filepath.Join(dir, metadataName+".tmp")
 	final := filepath.Join(dir, metadataName)
 	if err := os.WriteFile(tmp, b, 0600); err != nil {
@@ -1106,3 +1162,5 @@ func doneClosed(done <-chan struct{}) bool {
 		return false
 	}
 }
+
+func (m *Manager) Database() *statestore.DB { return m.database }

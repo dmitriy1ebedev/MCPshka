@@ -92,6 +92,22 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 			return nil, err
 		}
 		bin = "/usr/bin/systemd-run"
+	case "codex":
+		if err := validateCodexBridge(args); err != nil {
+			return nil, err
+		}
+		bin = "/usr/local/libexec/mcpshka-codex-bridge.py"
+		if err := validateRootOwnedExecutable(bin); err != nil {
+			return nil, err
+		}
+	case "state-backup":
+		if err := validateStateBackup(args); err != nil {
+			return nil, err
+		}
+		bin = "/usr/local/libexec/mcpshka-state-backup.py"
+		if err := validateRootOwnedExecutable(bin); err != nil {
+			return nil, err
+		}
 	case "diag-traffic":
 		if err := validateDiagTraffic(args); err != nil {
 			return nil, err
@@ -106,6 +122,10 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	child, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(child, bin, args...)
+	if family == "codex" {
+		cmd = exec.CommandContext(child, bin, args[0])
+		cmd.Stdin = strings.NewReader(args[1])
+	}
 	cmd.Env = []string{
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 		"LANG=C.UTF-8", "LC_ALL=C.UTF-8",
@@ -552,4 +572,37 @@ func ConfigPathFromEnv() string {
 		return filepath.Clean(v)
 	}
 	return DefaultConfigPath
+}
+
+func validateStateBackup(args []string) error {
+	if len(args) != 2 || len(args[1]) != 32 {
+		return errors.New("invalid state backup operation")
+	}
+	switch args[0] {
+	case "start", "probe", "restore":
+	default:
+		return errors.New("unsupported state backup action")
+	}
+	for _, c := range args[1] {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return errors.New("invalid backup identity")
+		}
+	}
+	return nil
+}
+
+func validateCodexBridge(args []string) error {
+	if len(args) != 2 || len(args[1]) > 12000 || !json.Valid([]byte(args[1])) {
+		return errors.New("invalid Codex request")
+	}
+	switch args[0] {
+	case "sessions_list", "session_read", "task_submit", "task_status", "task_cancel":
+	default:
+		return errors.New("unsupported Codex action")
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(args[1]), &fields); err != nil || fields == nil {
+		return errors.New("Codex object required")
+	}
+	return nil
 }

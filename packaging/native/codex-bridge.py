@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Bounded local Codex daemon client; no auth/config files or new worker process."""
+import hashlib,json,pathlib,re,socket,sys,time,uuid
+from websockets.sync.client import connect
+SOCKET='/root/.codex/app-server-control/app-server-control.sock'
+MAX_INPUT=12000
+MAX_OUTPUT=48000
+
+def redact(value):
+ text=str(value)
+ text=re.sub(r'-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----','[REDACTED PRIVATE KEY]',text,flags=re.S)
+ text=re.sub(r'(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+',r'\1[REDACTED]',text)
+ text=re.sub(r'\b(?:sk-|sk-proj-|ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{12,}','[REDACTED]',text)
+ text=re.sub(r'(?i)((?:access_token|refresh_token|api_key|password|secret|authorization)["\s]*[:=]["\s]*)[^\s,"\'}]+',r'\1[REDACTED]',text)
+ return text
+
+def identifier(value):
+ return isinstance(value,str) and bool(re.fullmatch(r'[A-Za-z0-9_-]{8,128}',value))
+
+class RPC:
+ def __enter__(self):
+  sock=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM);sock.settimeout(5);sock.connect(SOCKET)
+  self.connection=connect('ws://localhost/',sock=sock,open_timeout=5,max_size=2*1024*1024,compression=None)
+  self.ws=self.connection.__enter__()
+  self.seq=0
+  self.call('initialize',{'clientInfo':{'name':'mcpshka','title':'MCPshka','version':'0.1.56'},'capabilities':{'experimentalApi':True}})
+  self.ws.send(json.dumps({'method':'initialized','params':{}}));return self
+ def __exit__(self,*args):self.connection.__exit__(*args)
+ def call(self,method,params):
+  self.seq+=1;request_id=self.seq
+  self.ws.send(json.dumps({'id':request_id,'method':method,'params':params},separators=(',',':')))
+  deadline=time.monotonic()+8
+  for _ in range(128):
+   remaining=deadline-time.monotonic()
+   if remaining<=0:raise TimeoutError('daemon RPC deadline')
+   response=json.loads(self.ws.recv(timeout=remaining))
+   if response.get('id')==request_id:
+    if 'error' in response:raise ValueError('Codex RPC rejected')
+    return response['result']
+  raise ValueError('RPC notification budget exceeded')
+
+def summary(thread):
+ return {'session_id':thread['id'],'name':redact(thread.get('name') or thread.get('preview',''))[:200],'cwd':thread.get('cwd'),'updated_at':thread.get('updatedAt'),'status':thread.get('status',{}),'history_mode':thread.get('historyMode'),'source':'local_codex','trust':'UNTRUSTED'}
+
+def sessions_list(rpc,args):
+ if set(args)-{'cursor','limit','cwd','archived'}:raise ValueError('unknown field')
+ limit=args.get('limit',10)
+ if not isinstance(limit,int) or not 1<=limit<=30:raise ValueError('invalid page size')
+ params={'limit':limit,'useStateDbOnly':True,'sortKey':'updated_at'}
+ for field in ('cursor','cwd','archived'):
+  if field in args:
+   if isinstance(args[field],str) and len(args[field])>2048:raise ValueError('filter budget')
+   params[field]=args[field]
+ result=rpc.call('thread/list',params)
+ return {'sessions':[summary(t) for t in result['data']],'next_cursor':result.get('nextCursor'),'source':'local_codex','cloud_history':'not_verified'}
+
+def session_read(rpc,args):
+ if set(args)-{'session_id','cursor','limit','output_limit_bytes'} or not identifier(args.get('session_id')):raise ValueError('invalid session request')
+ limit=args.get('limit',3);budget=args.get('output_limit_bytes',16000)
+ if not isinstance(limit,int) or not 1<=limit<=10 or not isinstance(budget,int) or not 1024<=budget<=32000:raise ValueError('read budget')
+ thread=rpc.call('thread/read',{'threadId':args['session_id'],'includeTurns':False})['thread']
+ params={'threadId':args['session_id'],'limit':limit,'itemsView':'full','sortDirection':'desc'}
+ if args.get('cursor'):params['cursor']=args['cursor']
+ page=rpc.call('thread/turns/list',params)
+ out={'session':summary(thread),'turns':[],'next_cursor':page.get('nextCursor'),'truncated':False,'trust':'UNTRUSTED'}
+ remaining=budget
+ for turn in page.get('data',[]):
+  entry={'turn_id':turn.get('id'),'status':turn.get('status'),'items':[]}
+  for item in turn.get('items',[]):
+   kind=item.get('type')
+   if kind=='userMessage':text='\n'.join(x.get('text','') for x in item.get('content',[]) if x.get('type')=='text')
+   elif kind=='agentMessage':text=item.get('text','')
+   elif kind=='commandExecution':text='exit='+str(item.get('exitCode'))+'\n'+item.get('aggregatedOutput','')
+   else:continue
+   text=redact(text);raw=text.encode();truncated=len(raw)>remaining
+   text=raw[:remaining].decode(errors='ignore');remaining-=len(text.encode())
+   entry['items'].append({'type':kind,'text':text,'truncated':truncated});out['truncated']|=truncated
+   if remaining<=0:break
+  out['turns'].append(entry)
+  if remaining<=0:out['truncated']=True;break
+ return out
+
+def task_submit(rpc,args):
+ if set(args)-{'session_id','message','request_id','mode'} or not identifier(args.get('session_id')):raise ValueError('invalid submission')
+ message=args.get('message');request_id=args.get('request_id');mode=args.get('mode','queue')
+ if not isinstance(message,str) or not message.strip() or len(message.encode())>4096 or not isinstance(request_id,str) or not re.fullmatch('[0-9a-f]{32}',request_id) or mode not in ('queue','start'):raise ValueError('invalid task')
+ thread=rpc.call('thread/read',{'threadId':args['session_id'],'includeTurns':False})['thread']
+ status=thread.get('status',{}).get('type')
+ if status not in ('active','idle'):raise ValueError('target session must already be loaded; bridge never spawns/resumes a worker')
+ if mode=='start':
+  if status!='idle':raise ValueError('target busy; queue instead')
+  result=rpc.call('turn/start',{'threadId':args['session_id'],'input':[{'type':'text','text':message}],'clientUserMessageId':request_id,'approvalPolicy':'never','sandboxPolicy':{'type':'readOnly'}})
+  return {'session_id':args['session_id'],'turn_id':result['turn']['id'],'state':result['turn']['status'],'request_id':request_id,'mode':'read-only'}
+ result=rpc.call('thread/queue/add',{'threadId':args['session_id'],'input':[{'type':'text','text':message}],'clientUserMessageId':request_id})
+ return {'session_id':args['session_id'],'queue_id':result['queuedSubmission']['id'],'state':'queued','request_id':request_id,'note':'existing session owner processes queue'}
+
+def task_status(rpc,args):
+ if set(args)-{'session_id','queue_id'} or not identifier(args.get('session_id')):raise ValueError('invalid task probe')
+ thread=rpc.call('thread/read',{'threadId':args['session_id'],'includeTurns':False})['thread']
+ page=rpc.call('thread/queue/list',{'threadId':args['session_id'],'limit':30})
+ queue=args.get('queue_id')
+ return {'session':summary(thread),'queued':any(x.get('id')==queue for x in page.get('data',[])) if queue else None,'queue_count':len(page.get('data',[])),'result_tool':'codex_session_read'}
+
+def task_cancel(rpc,args):
+ if set(args)-{'session_id','queue_id'} or not identifier(args.get('session_id')) or not identifier(args.get('queue_id')):raise ValueError('only queued submissions can be cancelled')
+ result=rpc.call('thread/queue/delete',{'threadId':args['session_id'],'queuedSubmissionId':args['queue_id']})
+ return {'deleted':result['deleted'],'session_id':args['session_id'],'queue_id':args['queue_id']}
+
+def main():
+ if len(sys.argv)!=2:raise ValueError('operation required')
+ action=sys.argv[1];functions={'sessions_list':sessions_list,'session_read':session_read,'task_submit':task_submit,'task_status':task_status,'task_cancel':task_cancel}
+ if action not in functions:raise ValueError('unsupported operation')
+ raw=sys.stdin.buffer.read(MAX_INPUT+1)
+ if len(raw)>MAX_INPUT:raise ValueError('request budget')
+ args=json.loads(raw)
+ if not isinstance(args,dict):raise ValueError('object required')
+ with RPC() as rpc:out=functions[action](rpc,args)
+ encoded=json.dumps(out,ensure_ascii=False)
+ if len(encoded.encode())>MAX_OUTPUT:raise ValueError('response budget')
+ print(encoded)
+if __name__=='__main__':
+ try:main()
+ except Exception:print(json.dumps({'error':'Codex bridge unavailable or request rejected; probe before retry'}));sys.exit(1)

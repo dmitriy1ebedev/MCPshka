@@ -39,7 +39,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.55"
+const Version = "0.1.56"
 
 type EmptyInput struct{}
 
@@ -407,7 +407,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	deploys := deploy.New(manager.Policy(), filepath.Join(filepath.Dir(manager.StateDir()), "deploys"))
 	verifier := verify.New(manager.Policy())
 	leases := projectlease.New(filepath.Join(filepath.Dir(manager.StateDir()), "leases"), manager.Policy())
-	idempotencyStore := idempotency.New(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"))
+	idempotencyStore := idempotency.NewWithDatabase(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"), manager.Database())
 	systemdServices := systemdsvc.NewFromEnvironment()
 	dockerService := dockerops.NewFromEnvironment()
 	networkService := networkops.New()
@@ -418,6 +418,8 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		approvalStore = approval.New(filepath.Join(filepath.Dir(manager.StateDir()), "approvals"))
 		manager.SetApprovalStore(approvalStore)
 	}
+	registerCodexTools(s, idempotencyStore)
+	registerStateTools(s, manager, idempotencyStore)
 	closed := false
 	destructive := true
 	nonDestructive := false

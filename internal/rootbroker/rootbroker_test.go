@@ -3,6 +3,7 @@ package rootbroker
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
@@ -218,5 +219,32 @@ func TestLoadConfigRejectsBroadPermissionsAndSymlink(t *testing.T) {
 	}
 	if _, err := LoadConfig(link); err == nil {
 		t.Fatal("symlink config accepted")
+	}
+}
+
+func TestStateBackupBrokerHasNoPathOrWorkerAuthority(t *testing.T) {
+	id := "0123456789abcdef0123456789abcdef"
+	for _, action := range []string{"start", "probe", "restore"} {
+		if err := validateStateBackup([]string{action, id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"worker", id}, {"start", "../escape"}, {"restore", id, "/root/.ssh/id"}, {"probe", strings.Repeat("z", 32)}, {"activate", id}} {
+		if err := validateStateBackup(args); err == nil {
+			t.Fatalf("unsafe backup request accepted: %v", args)
+		}
+	}
+}
+
+func TestCodexBridgeCannotRunArbitraryProtocolOrShell(t *testing.T) {
+	for _, action := range []string{"sessions_list", "session_read", "task_submit", "task_status", "task_cancel"} {
+		if err := validateCodexBridge([]string{action, "{}"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"thread/start", "{}"}, {"shell", "{}"}, {"session_read", "[]"}, {"session_read", strings.Repeat("x", 12001)}, {"sessions_list", "{}", "extra"}} {
+		if err := validateCodexBridge(args); err == nil {
+			t.Fatal("unsafe Codex operation accepted")
+		}
 	}
 }

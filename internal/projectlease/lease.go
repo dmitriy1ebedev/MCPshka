@@ -15,12 +15,15 @@ import (
 
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/policy"
+	"mcpshka/internal/statestore"
 )
 
 type Service struct {
-	dir    string
-	policy *policy.Policy
-	git    *gitops.Service
+	dir      string
+	policy   *policy.Policy
+	git      *gitops.Service
+	database *statestore.DB
+	stateErr error
 }
 
 type record struct {
@@ -51,10 +54,14 @@ func New(dir string, p *policy.Policy) *Service {
 	if p == nil {
 		p = policy.Default()
 	}
-	return &Service{dir: dir, policy: p, git: gitops.New(p)}
+	db, err := statestore.Active(filepath.Dir(dir))
+	return &Service{dir: dir, policy: p, git: gitops.New(p), database: db, stateErr: err}
 }
 
 func (s *Service) Acquire(path, owner string) (AcquireResult, error) {
+	if s.stateErr != nil {
+		return AcquireResult{}, s.stateErr
+	}
 	owner = strings.TrimSpace(owner)
 	if owner == "" {
 		return AcquireResult{}, errors.New("lease owner is required")
@@ -81,6 +88,16 @@ func (s *Service) Acquire(path, owner string) (AcquireResult, error) {
 		return AcquireResult{}, err
 	}
 	data = append(data, '\n')
+	if s.database != nil {
+		ok, err := s.database.PutIfAbsent("leases/"+filepath.Base(s.leasePath(root)), data)
+		if err != nil {
+			return AcquireResult{}, err
+		}
+		if !ok {
+			return AcquireResult{}, errors.New("project lease already held")
+		}
+		return AcquireResult{Status: publicStatus(r), Token: token}, nil
+	}
 
 	tmp, err := os.CreateTemp(s.dir, ".lease-")
 	if err != nil {
@@ -153,6 +170,24 @@ func (s *Service) Release(path, token string) (ReleaseResult, error) {
 	if len(token) != len(r.Token) || subtle.ConstantTimeCompare([]byte(token), []byte(r.Token)) != 1 {
 		return ReleaseResult{}, errors.New("lease token does not match current holder")
 	}
+	if s.database != nil {
+		data, err := s.database.Get("leases/" + filepath.Base(final))
+		if err != nil {
+			return ReleaseResult{}, err
+		}
+		var current record
+		if err = json.Unmarshal(data, &current); err != nil {
+			return ReleaseResult{}, err
+		}
+		if len(token) != len(current.Token) || subtle.ConstantTimeCompare([]byte(token), []byte(current.Token)) != 1 {
+			return ReleaseResult{}, errors.New("lease token changed")
+		}
+		ok, err := s.database.Delete("leases/"+filepath.Base(final), data)
+		if err != nil || !ok {
+			return ReleaseResult{}, errors.New("lease changed during release")
+		}
+		return ReleaseResult{ProjectRoot: root, Released: true}, nil
+	}
 	if err := os.Remove(final); err != nil {
 		return ReleaseResult{}, fmt.Errorf("release project lease: %w", err)
 	}
@@ -185,7 +220,16 @@ func (s *Service) leasePath(root string) string {
 }
 
 func (s *Service) readRecord(path string) (record, error) {
-	data, err := os.ReadFile(path)
+	if s.stateErr != nil {
+		return record{}, s.stateErr
+	}
+	var data []byte
+	var err error
+	if s.database != nil {
+		data, err = s.database.Get("leases/" + filepath.Base(path))
+	} else {
+		data, err = os.ReadFile(path)
+	}
 	if err != nil {
 		return record{}, err
 	}

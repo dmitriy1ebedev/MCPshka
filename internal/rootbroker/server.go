@@ -58,6 +58,9 @@ func (s *Server) Serve(ctx context.Context, ln *net.UnixListener) error {
 	sem := make(chan struct{}, limit)
 	for {
 		if err := ln.SetDeadline(time.Now().Add(time.Second)); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
 			return err
 		}
 		conn, err := ln.AcceptUnix()

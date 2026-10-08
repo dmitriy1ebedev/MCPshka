@@ -14,6 +14,7 @@ PREVIOUS=/usr/local/bin/mcpshka.previous
 SERVICE=mcpshka.service
 TUNNEL=mcpshka-tunnel.service
 LOCK=/run/mcpshka-self-deploy.lock
+STATE_HELPER=/usr/local/libexec/mcpshka-state-store.py
 AUTH_MIGRATOR=/usr/local/libexec/mcpshka-migrate-auth-registry.py
 STARTED_AT="$(date -u +%FT%TZ)"
 
@@ -34,6 +35,10 @@ write_status() {
   local rollback="${3:-}"
   local finished="${4:-}"
   local tmp
+  if [[ -f /var/lib/mcpshka/state.mode ]]; then
+    printf '{"deployment_id":"%s","state":"%s","target_version":"%s","current_version":"%s","installed_version":"%s","rollback_version":"%s","started_at":"%s","finished_at":"%s"}\n' "$ID" "$state" "$EXPECTED_NEW" "$EXPECTED_OLD" "$installed" "$rollback" "$STARTED_AT" "$finished" | python3 "$STATE_HELPER" write /var/lib/mcpshka "deploys/$ID.json" >/dev/null
+    return
+  fi
   mkdir -p "$(dirname -- "$STATUS")"
   chmod 700 "$(dirname -- "$STATUS")"
   tmp="$(mktemp "${STATUS}.tmp.XXXXXX")"
@@ -119,6 +124,7 @@ rollback_after_swap() {
   local reason="$1"
   local tmp
   echo "self-deploy verification failed: $reason; rolling back" >&2
+  systemctl stop "$SERVICE" || { write_status rollback_failed "" "" "$(date -u +%FT%TZ)"; exit 1; }
   if [[ ! -x "$PREVIOUS" ]] || [[ "$(version_of "$PREVIOUS" || true)" != "$EXPECTED_OLD" ]]; then
     write_status rollback_failed "$(version_of "$TARGET" || true)" "" "$(date -u +%FT%TZ)" || true
     exit 1
@@ -133,6 +139,9 @@ rollback_after_swap() {
     exit 1
   fi
   mv -f "$tmp" "$TARGET"
+  if [[ -f /var/lib/mcpshka/state.mode ]] && [[ "$("$TARGET" state-store-support 2>/dev/null || true)" != "sqlite-v1" ]]; then
+    python3 "$STATE_HELPER" deactivate /var/lib/mcpshka >/dev/null || { write_status rollback_failed "" "$EXPECTED_OLD" "$(date -u +%FT%TZ)"; exit 1; }
+  fi
   systemctl restart "$SERVICE" || true
   if verify_runtime "$EXPECTED_OLD"; then
     write_status rolled_back "$EXPECTED_OLD" "$EXPECTED_OLD" "$(date -u +%FT%TZ)" || true
@@ -185,6 +194,17 @@ fi
   rm -f "$new_tmp"
   fail_before_swap "staged candidate validation failed"
 }
+# Change authority only while the server is quiescent. No auth/broker changes.
+if [[ "$("$new_tmp" state-store-support 2>/dev/null || true)" == "sqlite-v1" ]]; then
+  systemctl stop "$SERVICE" || fail_before_swap "cannot quiesce state"
+  if ! python3 "$STATE_HELPER" activate /var/lib/mcpshka >/dev/null; then
+    if [[ -f /var/lib/mcpshka/state.mode ]]; then
+      python3 "$STATE_HELPER" deactivate /var/lib/mcpshka >/dev/null || { write_status rollback_failed "" "$EXPECTED_OLD" "$(date -u +%FT%TZ)"; exit 1; }
+    fi
+    systemctl start "$SERVICE" || true
+    fail_before_swap "state migration failed"
+  fi
+fi
 mv -f "$new_tmp" "$TARGET"
 
 if ! systemctl restart "$SERVICE"; then

@@ -210,6 +210,13 @@ func (db *DB) run(sql string) ([]byte, error) {
 	// Each connection enforces a 64 MiB database ceiling. WAL and a snapshot
 	// can add another two bounded copies; output artifacts stay outside SQLite.
 	cmd := exec.CommandContext(ctx, "/usr/bin/sqlite3", "-safe", "-batch", "-bail", "-noheader", "-cmd", ".timeout 4000", "-cmd", ".limit length 8396800", "-cmd", "PRAGMA max_page_count=16384;", db.file)
+	if os.Geteuid() == 0 {
+		if info, err := os.Stat(db.file); err == nil {
+			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != 0 {
+				cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: st.Uid, Gid: st.Gid}}
+			}
+		}
+	}
 	cmd.Stdin = strings.NewReader("PRAGMA trusted_schema=OFF; " + sql)
 	cmd.Stderr = io.Discard
 	var out limitedBuffer

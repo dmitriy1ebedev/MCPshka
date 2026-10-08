@@ -128,6 +128,8 @@ func main() {
 			log.Fatal(err)
 		}
 		fmt.Println(token)
+	case "state-store-support":
+		fmt.Println("sqlite-v1")
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:

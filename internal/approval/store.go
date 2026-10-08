@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mcpshka/internal/statestore"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,12 +67,15 @@ type record struct {
 }
 
 type Store struct {
-	root string
-	mu   sync.Mutex
+	root     string
+	database *statestore.DB
+	stateErr error
+	mu       sync.Mutex
 }
 
 func New(root string) *Store {
-	return &Store{root: filepath.Clean(root)}
+	db, err := statestore.Active(filepath.Dir(root))
+	return &Store{root: filepath.Clean(root), database: db, stateErr: err}
 }
 
 func (s *Store) Root() string { return s.root }
@@ -111,12 +115,12 @@ func (s *Store) request(command string, args []string, workdir, planHash string,
 	}}
 	err = s.locked(func() error {
 		path := s.path(id)
-		if _, err := os.Lstat(path); err == nil {
+		if _, err := s.read(path); err == nil {
 			return errors.New("approval id collision")
 		} else if !os.IsNotExist(err) {
 			return err
 		}
-		return writeRecord(path, rec)
+		return s.write(path, rec)
 	})
 	if err != nil {
 		return Request{}, err
@@ -131,7 +135,7 @@ func (s *Store) Status(id string) (Request, error) {
 	var rec record
 	err := s.locked(func() error {
 		var err error
-		rec, err = readRecord(s.path(id))
+		rec, err = s.read(s.path(id))
 		return err
 	})
 	if err != nil {
@@ -182,7 +186,7 @@ func (s *Store) Grant(id string) (string, Request, error) {
 	var token string
 	var out Request
 	err := s.locked(func() error {
-		rec, err := readRecord(s.path(id))
+		rec, err := s.read(s.path(id))
 		if err != nil {
 			return err
 		}
@@ -201,7 +205,7 @@ func (s *Store) Grant(id string) (string, Request, error) {
 		rec.TokenHash = hex.EncodeToString(sum[:])
 		rec.State = StateGranted
 		rec.GrantedAt = now
-		if err := writeRecord(s.path(id), rec); err != nil {
+		if err := s.write(s.path(id), rec); err != nil {
 			return err
 		}
 		token = id + "." + secret
@@ -243,7 +247,7 @@ func (s *Store) check(token, command string, args []string, workdir, planHash st
 	}
 	var out Request
 	err = s.locked(func() error {
-		rec, err := readRecord(s.path(id))
+		rec, err := s.read(s.path(id))
 		if err != nil {
 			return err
 		}
@@ -269,7 +273,7 @@ func (s *Store) check(token, command string, args []string, workdir, planHash st
 			rec.State = StateConsumed
 			rec.ConsumedAt = now
 			rec.TokenHash = ""
-			if err := writeRecord(s.path(id), rec); err != nil {
+			if err := s.write(s.path(id), rec); err != nil {
 				return err
 			}
 		}
@@ -282,6 +286,9 @@ func (s *Store) check(token, command string, args []string, workdir, planHash st
 func (s *Store) locked(fn func() error) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.stateErr != nil {
+		return s.stateErr
+	}
 	if err := os.MkdirAll(s.root, 0700); err != nil {
 		return err
 	}
@@ -291,6 +298,20 @@ func (s *Store) locked(fn func() error) error {
 	lock, err := os.OpenFile(filepath.Join(s.root, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
+	}
+	if os.Geteuid() == 0 && s.database != nil {
+		info, err := os.Stat(filepath.Dir(s.root))
+		if err != nil {
+			return err
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			if err := os.Chown(s.root, int(st.Uid), int(st.Gid)); err != nil {
+				return err
+			}
+			if err := lock.Chown(int(st.Uid), int(st.Gid)); err != nil {
+				return err
+			}
+		}
 	}
 	defer lock.Close()
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
@@ -309,6 +330,10 @@ func readRecord(path string) (record, error) {
 	if err != nil {
 		return record{}, err
 	}
+	return decodeRecord(data)
+}
+
+func decodeRecord(data []byte) (record, error) {
 	if len(data) > 64*1024 {
 		return record{}, errors.New("approval record exceeds limit")
 	}
@@ -408,4 +433,25 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func (s *Store) read(path string) (record, error) {
+	if s.database == nil {
+		return readRecord(path)
+	}
+	data, err := s.database.Get("approvals/" + filepath.Base(path))
+	if err != nil {
+		return record{}, err
+	}
+	return decodeRecord(data)
+}
+func (s *Store) write(path string, rec record) error {
+	if s.database == nil {
+		return writeRecord(path, rec)
+	}
+	data, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	return s.database.Put("approvals/"+filepath.Base(path), append(data, '\n'))
 }

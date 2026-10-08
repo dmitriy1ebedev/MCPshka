@@ -17,6 +17,7 @@ import (
 
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/policy"
+	"mcpshka/internal/statestore"
 )
 
 const (
@@ -602,7 +603,16 @@ func (s *Service) Status(id string) (Status, error) {
 		return Status{}, fmt.Errorf("invalid deployment_id")
 	}
 	path := filepath.Join(s.stateDir, id+".json")
-	data, err := os.ReadFile(path)
+	db, err := statestore.Active(filepath.Dir(s.stateDir))
+	if err != nil {
+		return Status{}, err
+	}
+	var data []byte
+	if db != nil {
+		data, err = db.Get("deploys/" + filepath.Base(path))
+	} else {
+		data, err = os.ReadFile(path)
+	}
 	if err != nil {
 		return Status{}, err
 	}
@@ -685,6 +695,13 @@ func writeStatus(path string, status Status) error {
 		return err
 	}
 	data = append(data, '\n')
+	db, err := statestore.Active(filepath.Dir(filepath.Dir(path)))
+	if err != nil {
+		return err
+	}
+	if db != nil {
+		return db.Put("deploys/"+filepath.Base(path), data)
+	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".deploy-status-*")
 	if err != nil {
 		return err
