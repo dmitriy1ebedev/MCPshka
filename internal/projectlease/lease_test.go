@@ -141,3 +141,37 @@ func TestLegacyHeartbeatFailsClosedAndStatusNeverReclaims(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestValidateHolderRejectsReleasedAndReplacedReceipts(t *testing.T) {
+	root := t.TempDir()
+	s := testService(t, root)
+	first, err := s.Acquire(root, "same-owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ValidateHolder(root, first.Token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ValidateHolder(root, "wrong"); err == nil {
+		t.Fatal("accepted wrong token")
+	}
+	if _, err := s.Release(root, first.Token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ValidateHolder(root, first.Token); err == nil {
+		t.Fatal("accepted released receipt")
+	}
+	second, err := s.Acquire(root, "same-owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ValidateHolder(root, first.Token); err == nil {
+		t.Fatal("accepted previous token for same owner")
+	}
+	if _, err := s.ValidateHolder(root, second.Token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Release(root, second.Token); err != nil {
+		t.Fatal(err)
+	}
+}

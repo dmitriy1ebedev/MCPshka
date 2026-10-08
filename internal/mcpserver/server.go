@@ -1483,6 +1483,13 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 			sum := sha256.Sum256([]byte(in.IdempotencyKey))
 			return leases.AcquireTracked(in.Path, in.Owner, hex.EncodeToString(sum[:16]))
 		})
+		if err == nil {
+			current, checkErr := leases.ValidateHolder(in.Path, out.Token)
+			if checkErr != nil {
+				return nil, projectlease.AcquireResult{}, checkErr
+			}
+			out.Status = current
+		}
 		if logger := manager.AuditLogger(); logger != nil {
 			result := "acquired"
 			if err != nil {

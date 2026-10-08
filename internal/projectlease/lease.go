@@ -334,3 +334,20 @@ func syncDir(path string) error {
 	defer f.Close()
 	return f.Sync()
 }
+
+// ValidateHolder prevents a cached acquisition receipt from resurrecting a
+// released/replaced lease. Owner names alone are not fencing identities.
+func (s *Service) ValidateHolder(path, token string) (Status, error) {
+	root, err := s.projectRoot(path)
+	if err != nil {
+		return Status{}, err
+	}
+	r, err := s.readRecord(s.leasePath(root))
+	if err != nil {
+		return Status{}, errors.New("lease receipt is stale: reconcile and use a new acquisition key")
+	}
+	if token == "" || len(token) != len(r.Token) || subtle.ConstantTimeCompare([]byte(token), []byte(r.Token)) != 1 {
+		return Status{}, errors.New("lease receipt belongs to a previous holder: reconcile")
+	}
+	return publicStatus(r), nil
+}
