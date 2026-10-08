@@ -199,6 +199,11 @@ func (s *Service) List(ctx context.Context, maxEntries int) (ListResult, error) 
 			Name: row.Names, Image: row.Image, State: row.State, Status: row.Status,
 		})
 	}
+	// Combined stdout/stderr containing only warnings is not a verifiable
+	// inventory. Never report zero containers when Docker returned no rows.
+	if len(result.Warnings) > 0 && len(result.Containers) == 0 {
+		return ListResult{}, errors.New("docker warnings without verifiable container inventory")
+	}
 	return result, nil
 }
 
