@@ -61,7 +61,7 @@ func TestListUnknownTextFailsClosed(t *testing.T) {
 
 func TestListBoundsWarningEvidence(t *testing.T) {
 	run := func(context.Context, int, ...string) ([]byte, bool, error) {
-		return []byte(strings.Repeat("WARNING: "+strings.Repeat("a", 500)+"\n", 10)), false, nil
+		return []byte(strings.Repeat("WARNING: "+strings.Repeat("a", 500)+"\n", 10) + "{\"Names\":\"demo\",\"State\":\"running\"}\n"), false, nil
 	}
 	out, err := newService(nil, nil, run).List(context.Background(), 10)
 	if err != nil {
@@ -69,6 +69,25 @@ func TestListBoundsWarningEvidence(t *testing.T) {
 	}
 	if !out.Truncated || len(out.Warnings) != 8 || len(out.Warnings[0]) != 256 {
 		t.Fatalf("warning limits: %+v", out)
+	}
+}
+
+func TestListWarningsOnlyCannotMasqueradeAsEmptyInventory(t *testing.T) {
+	for _, raw := range []string{
+		"WARNING: Docker daemon notice\n",
+		"WARN[0000] no usable data\n",
+		"WARNING: Docker warning\n{\"Names\":\"../invalid\",\"State\":\"running\"}\n",
+	} {
+		run := func(context.Context, int, ...string) ([]byte, bool, error) { return []byte(raw), false, nil }
+		out, err := newService(nil, nil, run).List(context.Background(), 10)
+		if err == nil || len(out.Containers) != 0 {
+			t.Fatalf("accepted warning-only/invalid inventory %q: %+v", raw, out)
+		}
+	}
+	// A legitimate empty output with no warnings remains a valid empty inventory.
+	run := func(context.Context, int, ...string) ([]byte, bool, error) { return nil, false, nil }
+	if out, err := newService(nil, nil, run).List(context.Background(), 10); err != nil || len(out.Containers) != 0 {
+		t.Fatalf("rejected empty verified stdout: %+v, %v", out, err)
 	}
 }
 
