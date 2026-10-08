@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"mcpshka/internal/policy"
+	"mcpshka/internal/statestore"
 )
 
 func writeProject(t *testing.T, root, module string) {
@@ -16,6 +17,60 @@ func writeProject(t *testing.T, root, module string) {
 	}
 	if err := os.WriteFile(filepath.Join(root, "Makefile"), []byte("test:\n\t@true\nbuild:\n\t@true\nvet:\n\t@true\n"), 0600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDurableWorkflowCheckpointCASAndHandoff(t *testing.T) {
+	dbFile := filepath.Join(t.TempDir(), "state.db")
+	db, err := statestore.Open(dbFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	first, created, err := StartCheckpoint(db, "p7-canary", hash)
+	if err != nil || !created {
+		t.Fatalf("start: %v %v", created, err)
+	}
+	same, created, err := StartCheckpoint(db, "p7-canary", hash)
+	if err != nil || created || same != first {
+		t.Fatalf("duplicate start: %+v %v %v", same, created, err)
+	}
+	if _, _, err := StartCheckpoint(db, "p7-canary", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"); err == nil {
+		t.Fatal("accepted changed plan on same workflow identity")
+	}
+	running, ok, err := AdvanceCheckpoint(db, first, "inspect", "running")
+	if err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	if _, _, err := AdvanceCheckpoint(db, first, "inspect", "done"); err == nil {
+		t.Fatal("accepted stale writer")
+	}
+	done, ok, err := AdvanceCheckpoint(db, running, "inspect", "done")
+	if err != nil || !ok {
+		t.Fatalf("complete: %v %v", ok, err)
+	}
+	// Simulate a new AI session reopening the same SQLite authority.
+	reopened, err := statestore.Open(dbFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := LoadCheckpoint(reopened, "p7-canary")
+	if err != nil || restored != done {
+		t.Fatalf("handoff lost checkpoint: %+v %v", restored, err)
+	}
+	if _, _, err := AdvanceCheckpoint(reopened, restored, "deploy", "pending"); err == nil {
+		t.Fatal("skipped workflow stages")
+	}
+	next, ok, err := AdvanceCheckpoint(reopened, restored, "modify", "pending")
+	if err != nil || !ok || next.Revision != done.Revision+1 {
+		t.Fatalf("next: %+v %v %v", next, ok, err)
+	}
+	unknown, ok, err := AdvanceCheckpoint(db, next, "modify", "unknown")
+	if err != nil || !ok {
+		t.Fatalf("unknown: %v %v", ok, err)
+	}
+	if _, _, err := AdvanceCheckpoint(db, unknown, "deploy", "pending"); err == nil {
+		t.Fatal("replayed unknown mutation without reconciliation")
 	}
 }
 

@@ -14,6 +14,7 @@ import (
 
 	"mcpshka/internal/policy"
 	"mcpshka/internal/project"
+	"mcpshka/internal/statestore"
 )
 
 const (
@@ -153,6 +154,131 @@ func (s *Service) Plan(path, workflow string) (Plan, error) {
 	digest := sha256.Sum256(encoded)
 	plan.Fingerprint = hex.EncodeToString(digest[:])
 	return plan, nil
+}
+
+// Checkpoint is a compare-and-swap workflow step journal entry. A checkpoint is
+// evidence of a step transition, not permission to run an arbitrary command.
+type Checkpoint struct {
+	WorkflowID      string `json:"workflow_id"`
+	PlanFingerprint string `json:"plan_fingerprint"`
+	Step            string `json:"step"`
+	Status          string `json:"status"`
+	Revision        uint64 `json:"revision"`
+}
+
+func checkpointKey(id string) (string, error) {
+	if !validToken(id) {
+		return "", errors.New("invalid workflow identity")
+	}
+	return "workflows/v1/" + id, nil
+}
+
+// StartCheckpoint creates one durable workflow identity and pins its plan.
+// Duplicate starts never overwrite an existing workflow.
+func StartCheckpoint(db *statestore.DB, id, fingerprint string) (Checkpoint, bool, error) {
+	key, err := checkpointKey(id)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	if len(fingerprint) != 64 {
+		return Checkpoint{}, false, errors.New("invalid plan fingerprint")
+	}
+	if _, err := hex.DecodeString(fingerprint); err != nil {
+		return Checkpoint{}, false, errors.New("invalid plan fingerprint")
+	}
+	c := Checkpoint{WorkflowID: id, PlanFingerprint: fingerprint, Step: "inspect", Status: "pending", Revision: 1}
+	raw, err := json.Marshal(c)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	created, err := db.PutIfAbsent(key, raw)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	if !created {
+		current, err := LoadCheckpoint(db, id)
+		if err != nil {
+			return Checkpoint{}, false, err
+		}
+		if current.PlanFingerprint != fingerprint {
+			return Checkpoint{}, false, errors.New("workflow identity conflicts with pinned plan")
+		}
+		return current, false, nil
+	}
+	return c, true, nil
+}
+
+func LoadCheckpoint(db *statestore.DB, id string) (Checkpoint, error) {
+	key, err := checkpointKey(id)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	raw, err := db.Get(key)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	var c Checkpoint
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return Checkpoint{}, err
+	}
+	if c.WorkflowID != id || c.Revision == 0 || len(c.PlanFingerprint) != 64 {
+		return Checkpoint{}, errors.New("invalid durable workflow checkpoint")
+	}
+	return c, nil
+}
+
+var workflowSteps = []string{"inspect", "modify", "test", "review", "commit", "build", "deploy", "reconnect", "verify", "cleanup"}
+
+func nextWorkflowStep(current, next string) bool {
+	for i := 0; i+1 < len(workflowSteps); i++ {
+		if workflowSteps[i] == current {
+			return workflowSteps[i+1] == next
+		}
+	}
+	return false
+}
+
+// AdvanceCheckpoint refuses stale writers, plan drift and invalid transitions.
+// Recovery from UNKNOWN must be reconciled before a later step is claimed.
+func AdvanceCheckpoint(db *statestore.DB, current Checkpoint, step, status string) (Checkpoint, bool, error) {
+	key, err := checkpointKey(current.WorkflowID)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	if !validToken(step) || !validToken(status) {
+		return Checkpoint{}, false, errors.New("invalid step transition")
+	}
+	if status != "pending" && status != "running" && status != "done" && status != "failed" && status != "unknown" && status != "hold" {
+		return Checkpoint{}, false, errors.New("unsupported workflow status")
+	}
+	raw, err := db.Get(key)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	var actual Checkpoint
+	if err := json.Unmarshal(raw, &actual); err != nil {
+		return Checkpoint{}, false, err
+	}
+	if actual != current || current.Revision == ^uint64(0) {
+		return Checkpoint{}, false, errors.New("stale workflow checkpoint or plan mismatch")
+	}
+	if current.Status == "unknown" || current.Status == "hold" || current.Status == "failed" {
+		return Checkpoint{}, false, errors.New("workflow requires explicit reconciliation")
+	}
+	if step != current.Step && (current.Status != "done" || status != "pending" || !nextWorkflowStep(current.Step, step)) {
+		return Checkpoint{}, false, errors.New("step must complete before advancing")
+	}
+	if step == current.Step && current.Status == "done" {
+		return Checkpoint{}, false, errors.New("completed step is immutable")
+	}
+	next := current
+	next.Step, next.Status, next.Revision = step, status, current.Revision+1
+	nextRaw, err := json.Marshal(next)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	ok, err := db.Replace(key, raw, nextRaw)
+	return next, ok, err
 }
 
 func readProfile(path string) (Profile, error) {
