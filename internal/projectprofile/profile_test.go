@@ -76,6 +76,16 @@ func TestDurableWorkflowCheckpointCASAndHandoff(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("unknown: %v %v", ok, err)
 	}
+	if _, _, err := ReconcileCheckpoint(db, unknown, "short", "done"); err == nil {
+		t.Fatal("accepted insufficient evidence")
+	}
+	reconciled, ok, err := ReconcileCheckpoint(db, unknown, "verified job outcome: completed", "done")
+	if err != nil || !ok || reconciled.Status != "done" || reconciled.ReconciliationEvidence == "" {
+		t.Fatalf("reconcile: %+v %v %v", reconciled, ok, err)
+	}
+	if _, _, err := ReconcileCheckpoint(db, unknown, "verified job outcome: completed", "done"); err == nil {
+		t.Fatal("accepted stale reconciliation")
+	}
 	if _, _, err := AdvanceCheckpoint(db, unknown, "deploy", "pending"); err == nil {
 		t.Fatal("replayed unknown mutation without reconciliation")
 	}

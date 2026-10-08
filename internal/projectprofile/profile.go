@@ -159,11 +159,12 @@ func (s *Service) Plan(path, workflow string) (Plan, error) {
 // Checkpoint is a compare-and-swap workflow step journal entry. A checkpoint is
 // evidence of a step transition, not permission to run an arbitrary command.
 type Checkpoint struct {
-	WorkflowID      string `json:"workflow_id"`
-	PlanFingerprint string `json:"plan_fingerprint"`
-	Step            string `json:"step"`
-	Status          string `json:"status"`
-	Revision        uint64 `json:"revision"`
+	WorkflowID             string `json:"workflow_id"`
+	PlanFingerprint        string `json:"plan_fingerprint"`
+	Step                   string `json:"step"`
+	Status                 string `json:"status"`
+	Revision               uint64 `json:"revision"`
+	ReconciliationEvidence string `json:"reconciliation_evidence,omitempty"`
 }
 
 func checkpointKey(id string) (string, error) {
@@ -282,6 +283,45 @@ func AdvanceCheckpoint(db *statestore.DB, current Checkpoint, step, status strin
 		return Checkpoint{}, false, err
 	}
 	ok, err := db.Replace(key, raw, nextRaw)
+	return next, ok, err
+}
+
+// ReconcileCheckpoint records an explicit, evidence-backed outcome after an
+// interrupted step. It never re-executes the step and cannot advance the stage.
+func ReconcileCheckpoint(db *statestore.DB, current Checkpoint, evidence, outcome string) (Checkpoint, bool, error) {
+	if len(evidence) < 8 || len(evidence) > 512 || strings.ContainsAny(evidence, "\x00\r\n") {
+		return Checkpoint{}, false, errors.New("bounded reconciliation evidence required")
+	}
+	if current.Status != "unknown" && current.Status != "hold" && current.Status != "failed" {
+		return Checkpoint{}, false, errors.New("only blocked workflow steps can be reconciled")
+	}
+	if outcome != "done" && outcome != "hold" {
+		return Checkpoint{}, false, errors.New("reconciliation outcome must be done or hold")
+	}
+	key, err := checkpointKey(current.WorkflowID)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	raw, err := db.Get(key)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	var actual Checkpoint
+	if err := json.Unmarshal(raw, &actual); err != nil {
+		return Checkpoint{}, false, err
+	}
+	if actual != current || current.Revision == ^uint64(0) {
+		return Checkpoint{}, false, errors.New("stale reconciliation or plan mismatch")
+	}
+	next := current
+	next.Status = outcome
+	next.ReconciliationEvidence = evidence
+	next.Revision++
+	encoded, err := json.Marshal(next)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	ok, err := db.Replace(key, raw, encoded)
 	return next, ok, err
 }
 
