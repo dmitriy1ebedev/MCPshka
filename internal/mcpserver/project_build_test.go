@@ -49,6 +49,7 @@ func TestProjectBuildToolStartsAndCompletesBoundedGoBuild(t *testing.T) {
 	res, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
 		Name: "project_build",
 		Arguments: map[string]any{
+			"idempotency_key":    "bounded-build",
 			"path":               root,
 			"timeout_seconds":    30,
 			"output_limit_bytes": 1024 * 1024,

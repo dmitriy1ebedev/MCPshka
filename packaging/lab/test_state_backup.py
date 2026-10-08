@@ -1,5 +1,5 @@
 """Crypto round trip with mocked Drive; does not contact network/start workers."""
-import hashlib,pathlib,tempfile,types,unittest,json
+import hashlib,pathlib,tempfile,types,unittest,json,io,sys,urllib.error
 SOURCE=pathlib.Path(__file__).parents[1]/'native/state-backup.py'
 class BackupTests(unittest.TestCase):
  def test_encrypted_snapshot_download_and_restore(self):
@@ -23,4 +23,22 @@ class BackupTests(unittest.TestCase):
    self.assertEqual(result['ciphertext_sha256'],hashlib.sha256(uploaded[0]).hexdigest())
    result=module.worker(identifier,True);self.assertEqual(result['restored_records'],2)
    self.assertEqual(list((module.ROOT/'backup-work').iterdir()),[])
+ def test_restore_failure_reports_safe_status_without_credentials(self):
+  source=SOURCE.read_text().replace('/usr/local/libexec/mcpshka-state-store.py',str(SOURCE.with_name('state-store.py').resolve()))
+  module=types.ModuleType('backup');exec(compile(source,str(SOURCE),'exec'),module.__dict__)
+  with tempfile.TemporaryDirectory() as td:
+   module.ROOT=pathlib.Path(td);state=module.state
+   state.atomic(module.ROOT/'jobs/a/metadata.json',b'{"id":"a","state":"done"}');state.activate(module.ROOT)
+   identifier='b'*32;module.save(identifier,{'id':identifier,'state':'verified'})
+   def fail(identifier,restore=False):
+    raise urllib.error.HTTPError('https://example.invalid/?token=private-secret',403,'private-secret',{},io.BytesIO(b'{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}'))
+   module.worker=fail
+   old=sys.argv;sys.argv=['helper','restore-worker',identifier]
+   try:
+    with self.assertRaises(urllib.error.HTTPError):module.main()
+   finally:sys.argv=old
+   receipt=module.get(identifier)
+   self.assertEqual(receipt['state'],'verified');self.assertEqual(receipt['restore_state'],'failed')
+   self.assertEqual(receipt['http_status'],403);self.assertEqual(receipt['error_reason'],'rateLimitExceeded')
+   self.assertNotIn('private-secret',json.dumps(receipt))
 if __name__=='__main__':unittest.main()

@@ -62,10 +62,10 @@ var codexRPC = func(ctx context.Context, operation string, input any) (map[strin
 	return result, nil
 }
 
-func registerCodexTools(s *mcp.Server, store *idempotency.Store) {
+func registerCodexTools(registry *toolRegistry, store *idempotency.Store) {
 	closed := false
 	nonDestructive := false
-	addTool(s, &mcp.Tool{Name: "codex_sessions_list", Description: "Find local Codex sessions through the existing daemon; bounded pagination. Cloud-only history is not verified. Capability codex.sessions_list.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in CodexSessionsInput) (*mcp.CallToolResult, map[string]any, error) {
+	addTool(registry, &mcp.Tool{Name: "codex_sessions_list", Description: "Find local Codex sessions through the existing daemon; bounded pagination. Cloud-only history is not verified. Capability codex.sessions_list.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in CodexSessionsInput) (*mcp.CallToolResult, map[string]any, error) {
 		if in.Limit == 0 {
 			in.Limit = 10
 		}
@@ -75,7 +75,7 @@ func registerCodexTools(s *mcp.Server, store *idempotency.Store) {
 		out, err := codexRPC(ctx, "sessions_list", in)
 		return nil, out, err
 	})
-	addTool(s, &mcp.Tool{Name: "codex_session_read", Description: "Read a bounded page of original local Codex messages and command outcomes, with redaction and UNTRUSTED provenance. Never resumes a session. Capability codex.session_read.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in CodexSessionInput) (*mcp.CallToolResult, map[string]any, error) {
+	addTool(registry, &mcp.Tool{Name: "codex_session_read", Description: "Read a bounded page of original local Codex messages and command outcomes, with redaction and UNTRUSTED provenance. Never resumes a session. Capability codex.session_read.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in CodexSessionInput) (*mcp.CallToolResult, map[string]any, error) {
 		if in.Limit == 0 {
 			in.Limit = 3
 		}
@@ -85,7 +85,7 @@ func registerCodexTools(s *mcp.Server, store *idempotency.Store) {
 		out, err := codexRPC(ctx, "session_read", in)
 		return nil, out, err
 	})
-	addTool(s, &mcp.Tool{Name: "codex_task_submit", Description: "Send one idempotent user task to an existing loaded Codex session. Default queues it for the owner; start requires idle and forces read-only sandbox. Never creates/resumes another coding worker. Probe with codex_task_status and read results with codex_session_read. Capability codex.task_submit.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in CodexTaskInput) (*mcp.CallToolResult, map[string]any, error) {
+	addTool(registry, &mcp.Tool{Name: "codex_task_submit", Description: "Send one idempotent user task to an existing loaded Codex session. Default queues it for the owner; start requires idle and forces read-only sandbox. Never creates/resumes another coding worker. Probe with codex_task_status and read results with codex_session_read. Capability codex.task_submit.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in CodexTaskInput) (*mcp.CallToolResult, map[string]any, error) {
 		if strings.TrimSpace(in.IdempotencyKey) == "" || len(in.Message) > 4096 {
 			return nil, nil, errors.New("retry key and message up to 4096 bytes required")
 		}
@@ -107,11 +107,11 @@ func registerCodexTools(s *mcp.Server, store *idempotency.Store) {
 		})
 		return nil, out, err
 	})
-	addTool(s, &mcp.Tool{Name: "codex_task_status", Description: "Probe existing session and queue without starting a turn; read final result through codex_session_read.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in CodexTaskProbeInput) (*mcp.CallToolResult, map[string]any, error) {
+	addTool(registry, &mcp.Tool{Name: "codex_task_status", Description: "Probe existing session and queue without starting a turn; read final result through codex_session_read.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in CodexTaskProbeInput) (*mcp.CallToolResult, map[string]any, error) {
 		out, err := codexRPC(ctx, "task_status", in)
 		return nil, out, err
 	})
-	addTool(s, &mcp.Tool{Name: "codex_task_cancel", Description: "Compensate a queued submission by its natural session/queue key. Cannot interrupt the owner's active turn or undo already completed work.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in CodexTaskProbeInput) (*mcp.CallToolResult, map[string]any, error) {
+	addTool(registry, &mcp.Tool{Name: "codex_task_cancel", Description: "Compensate a queued submission by its natural session/queue key. Cannot interrupt the owner's active turn or undo already completed work.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in CodexTaskProbeInput) (*mcp.CallToolResult, map[string]any, error) {
 		out, err := codexRPC(ctx, "task_cancel", in)
 		return nil, out, err
 	})

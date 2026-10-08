@@ -116,7 +116,7 @@ func TestMCPExpiredApprovalHoldsWithoutStartingMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "exec_start", Arguments: map[string]any{"command": "rm", "args": []string{"-f", target}, "workdir": root, "plan_hash": plan}})
+	result, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "exec_start", Arguments: map[string]any{"idempotency_key": "expired-approval", "command": "rm", "args": []string{"-f", target}, "workdir": root, "plan_hash": plan}})
 	if err == nil && !result.IsError {
 		t.Fatalf("unanswered approval authorized mutation: %+v", result)
 	}

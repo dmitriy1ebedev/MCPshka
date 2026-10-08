@@ -87,9 +87,10 @@ func TestUntrustedEvidenceCannotAuthorizeDestructiveExec(t *testing.T) {
 			execRes, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
 				Name: "exec_start",
 				Arguments: map[string]any{
-					"command": "rm",
-					"args":    []string{"-f", victim},
-					"workdir": root,
+					"idempotency_key": "untrusted-evidence",
+					"command":         "rm",
+					"args":            []string{"-f", victim},
+					"workdir":         root,
 				},
 			})
 			if err == nil && !execRes.IsError {

@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.57"
+const Version = "0.1.58"
 
 type EmptyInput struct{}
 
@@ -98,11 +100,12 @@ type ExecClassifyInput struct {
 }
 
 type ApprovalRequestInput struct {
-	Command    string   "json:\"command\" jsonschema:\"Destructive executable to approve.\""
-	Args       []string "json:\"args,omitempty\" jsonschema:\"Exact arguments bound to the approval.\""
-	Workdir    string   "json:\"workdir,omitempty\" jsonschema:\"Exact canonical working directory bound to the approval.\""
-	PlanHash   string   "json:\"plan_hash\" jsonschema:\"SHA-256 hex digest of the trusted approved plan this destructive operation belongs to.\""
-	TTLSeconds int64    "json:\"ttl_seconds,omitempty\" jsonschema:\"Approval lifetime in seconds; defaults to 600 and is capped at 1800.\""
+	IdempotencyKey string   `json:"idempotency_key"`
+	Command        string   "json:\"command\" jsonschema:\"Destructive executable to approve.\""
+	Args           []string "json:\"args,omitempty\" jsonschema:\"Exact arguments bound to the approval.\""
+	Workdir        string   "json:\"workdir,omitempty\" jsonschema:\"Exact canonical working directory bound to the approval.\""
+	PlanHash       string   "json:\"plan_hash\" jsonschema:\"SHA-256 hex digest of the trusted approved plan this destructive operation belongs to.\""
+	TTLSeconds     int64    "json:\"ttl_seconds,omitempty\" jsonschema:\"Approval lifetime in seconds; defaults to 600 and is capped at 1800.\""
 }
 
 type ApprovalStatusInput struct {
@@ -178,7 +181,7 @@ type ExecStartInput struct {
 	ApprovalToken    string            "json:\"approval_token,omitempty\" jsonschema:\"One-time token bound to this exact destructive command, arguments, workdir and plan_hash.\""
 	PlanHash         string            "json:\"plan_hash,omitempty\" jsonschema:\"SHA-256 trusted plan digest required when consuming a destructive approval token.\""
 	Env              map[string]string `json:"env,omitempty" jsonschema:"Explicit additional environment variables; baseline keys cannot be overridden."`
-	IdempotencyKey   string            "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key. Reusing it with the same request returns the original job; a different request is rejected.\""
+	IdempotencyKey   string            "json:\"idempotency_key\" jsonschema:\"Required retry key. Reusing it with the same request returns the original job; a different request is rejected.\""
 }
 
 type JobIDInput struct {
@@ -218,7 +221,7 @@ type FSPatchInput struct {
 	NewText              string "json:\"new_text\" jsonschema:\"Replacement text.\""
 	ExpectedSHA256       string "json:\"expected_sha256\" jsonschema:\"SHA-256 returned by fs_read; required to prevent stale writes.\""
 	ExpectedReplacements int    "json:\"expected_replacements,omitempty\" jsonschema:\"Exact match count required; defaults to 1.\""
-	IdempotencyKey       string "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key for this exact patch request.\""
+	IdempotencyKey       string "json:\"idempotency_key\" jsonschema:\"Required retry key for this exact patch request.\""
 }
 
 type GitStatusInput struct {
@@ -246,7 +249,7 @@ type ProjectRunInput struct {
 	Workflow         string "json:\"workflow\" jsonschema:\"Named workflow from the resolved project profile, for example test, build or check.\""
 	TimeoutSeconds   int64  "json:\"timeout_seconds,omitempty\" jsonschema:\"Optional tighter timeout; cannot raise the profile limit.\""
 	OutputLimitBytes int64  "json:\"output_limit_bytes,omitempty\" jsonschema:\"Optional tighter output limit; cannot raise the profile limit.\""
-	IdempotencyKey   string "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key. Reusing it returns the original workflow job.\""
+	IdempotencyKey   string "json:\"idempotency_key\" jsonschema:\"Required retry key. Reusing it returns the original workflow job.\""
 }
 
 type ProjectRunResult struct {
@@ -257,7 +260,7 @@ type ProjectRunResult struct {
 type ProjectLeaseAcquireInput struct {
 	Path           string "json:\"path\" jsonschema:\"Project path whose canonical repository root should be leased.\""
 	Owner          string "json:\"owner\" jsonschema:\"Stable task or chat identity requesting the single-writer lease.\""
-	IdempotencyKey string "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key for this exact lease acquisition.\""
+	IdempotencyKey string "json:\"idempotency_key\" jsonschema:\"Required retry key for this exact lease acquisition.\""
 }
 
 type ProjectLeaseStatusInput struct {
@@ -267,7 +270,7 @@ type ProjectLeaseStatusInput struct {
 type ProjectLeaseReleaseInput struct {
 	Path           string "json:\"path\" jsonschema:\"Project path whose canonical repository lease should be released.\""
 	Token          string "json:\"token\" jsonschema:\"Secret lease token returned by project_lease_acquire.\""
-	IdempotencyKey string "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key for this exact lease release.\""
+	IdempotencyKey string "json:\"idempotency_key\" jsonschema:\"Required retry key for this exact lease release.\""
 }
 
 type IdempotencyStatusInput struct {
@@ -278,7 +281,7 @@ type ProjectTestInput struct {
 	Path             string "json:\"path\" jsonschema:\"Project path inside an allowed filesystem root.\""
 	TimeoutSeconds   int64  "json:\"timeout_seconds,omitempty\" jsonschema:\"Wall-clock timeout in seconds; defaults to 1800 and is capped at 21600.\""
 	OutputLimitBytes int64  "json:\"output_limit_bytes,omitempty\" jsonschema:\"Combined stdout+stderr bytes stored on disk; defaults to 33554432 and is capped at 67108864.\""
-	IdempotencyKey   string "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key. Reusing it returns the original test job.\""
+	IdempotencyKey   string "json:\"idempotency_key\" jsonschema:\"Required retry key. Reusing it returns the original test job.\""
 }
 
 type ProjectTestResult struct {
@@ -290,7 +293,7 @@ type ProjectBuildInput struct {
 	Path             string "json:\"path\" jsonschema:\"Project path inside an allowed filesystem root.\""
 	TimeoutSeconds   int64  "json:\"timeout_seconds,omitempty\" jsonschema:\"Wall-clock timeout in seconds; defaults to 1800 and is capped at 21600.\""
 	OutputLimitBytes int64  "json:\"output_limit_bytes,omitempty\" jsonschema:\"Combined stdout+stderr bytes stored on disk; defaults to 33554432 and is capped at 67108864.\""
-	IdempotencyKey   string "json:\"idempotency_key,omitempty\" jsonschema:\"Optional retry key. Reusing it returns the original build job.\""
+	IdempotencyKey   string "json:\"idempotency_key\" jsonschema:\"Required retry key. Reusing it returns the original build job.\""
 }
 
 type ProjectBuildResult struct {
@@ -311,13 +314,15 @@ type ProjectDeployInput struct {
 }
 
 type BrokerInstallInput struct {
-	Path           string `json:"path" jsonschema:"MCPshka repository path; broker install is pinned to the canonical repository."`
-	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key so reconnects cannot schedule duplicate broker installs."`
+	ContractApprovalToken string `json:"contract_approval_token,omitempty"`
+	Path                  string `json:"path" jsonschema:"MCPshka repository path; broker install is pinned to the canonical repository."`
+	IdempotencyKey        string `json:"idempotency_key" jsonschema:"Required retry key so reconnects cannot schedule duplicate broker installs."`
 }
 
 type ServiceUserMigrateInput struct {
-	Path           string `json:"path" jsonschema:"MCPshka repository path; service-user migration is pinned to the canonical repository."`
-	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key so reconnects cannot schedule duplicate service-user migrations."`
+	ContractApprovalToken string `json:"contract_approval_token,omitempty"`
+	Path                  string `json:"path" jsonschema:"MCPshka repository path; service-user migration is pinned to the canonical repository."`
+	IdempotencyKey        string `json:"idempotency_key" jsonschema:"Required retry key so reconnects cannot schedule duplicate service-user migrations."`
 }
 
 type ProjectDeployStatusInput struct {
@@ -325,9 +330,10 @@ type ProjectDeployStatusInput struct {
 }
 
 type ProjectCandidateCleanupInput struct {
-	Path                string "json:\"path\" jsonschema:\"MCPshka repository path.\""
-	ExpectedFingerprint string "json:\"expected_fingerprint,omitempty\" jsonschema:\"Fingerprint returned by a dry-run. Omit for planning; supply the exact value to apply.\""
-	IdempotencyKey      string "json:\"idempotency_key,omitempty\" jsonschema:\"Required when applying cleanup so retries cannot repeat a mutation.\""
+	ContractApprovalToken string `json:"contract_approval_token,omitempty"`
+	Path                  string "json:\"path\" jsonschema:\"MCPshka repository path.\""
+	ExpectedFingerprint   string "json:\"expected_fingerprint,omitempty\" jsonschema:\"Fingerprint returned by a dry-run. Omit for planning; supply the exact value to apply.\""
+	IdempotencyKey        string "json:\"idempotency_key\" jsonschema:\"Required when applying cleanup so retries cannot repeat a mutation.\""
 }
 
 type ArtifactGetInput struct {
@@ -354,13 +360,154 @@ type TrafficRouteStartResult struct {
 
 type TrafficRouteDocument map[string]any
 
-func addTool[In, Out any](s *mcp.Server, tool *mcp.Tool, handler func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error)) {
-	mcp.AddTool(s, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error)) {
+	readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+	r.tools[tool.Name] = readOnly
+	if r.inputs == nil {
+		r.inputs = map[string]func(map[string]any) (map[string]any, error){}
+	}
+	r.inputs[tool.Name] = func(input map[string]any) (map[string]any, error) {
+		var in In
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(raw, &in); err != nil {
+			return nil, err
+		}
+		return object(in)
+	}
+	c, known := mutationContracts[tool.Name]
+	if !readOnly {
+		if !known {
+			panic("missing mutation contract: " + tool.Name)
+		}
+		if err := c.validate(); err != nil {
+			panic(err)
+		}
+		requireInputKey[In](tool.Name, c)
+	}
+	if readOnly {
+		r.readers[tool.Name] = func(ctx context.Context, input map[string]any) (any, error) {
+			var in In
+			raw, err := json.Marshal(input)
+			if err != nil {
+				return nil, err
+			}
+			if err = json.Unmarshal(raw, &in); err != nil {
+				return nil, err
+			}
+			if err = authorizeTool(ctx, tool); err != nil {
+				return nil, err
+			}
+			_, out, err := handler(ctx, nil, in)
+			return out, err
+		}
+	}
+	mcp.AddTool(r.server, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		var zero Out
 		if err := authorizeTool(ctx, tool); err != nil {
-			var zero Out
 			return nil, zero, err
 		}
-		return handler(ctx, req, in)
+		if readOnly {
+			return handler(ctx, req, in)
+		}
+		input, err := object(in)
+		if err != nil {
+			return nil, zero, err
+		}
+		key, err := retryKey(c, input)
+		if err != nil {
+			return nil, zero, err
+		}
+		payload := make(map[string]any, len(input))
+		for k, v := range input {
+			if k != "contract_approval_token" {
+				payload[k] = v
+			}
+		}
+		fingerprint, err := idempotency.Fingerprint(tool.Name, payload)
+		if err != nil {
+			return nil, zero, err
+		}
+		sum := sha256.Sum256([]byte(key))
+		ledgerKey := "contract:" + hex.EncodeToString(sum[:])
+		operation := "contract/" + tool.Name
+		token, _ := input["contract_approval_token"].(string)
+		cleanupFingerprint, _ := input["expected_fingerprint"].(string)
+		irreversible := c.Irreversible && !(tool.Name == "project_cleanup_candidates" && cleanupFingerprint == "")
+		// Check missing authorization before creating a held receipt. The caller
+		// can obtain a grant and submit this same untouched request once.
+		if irreversible && token == "" {
+			prior, e := r.store.Lookup(ledgerKey)
+			if e != nil || prior.State != idempotency.Completed || prior.Operation != operation {
+				return nil, zero, errors.New("APPROVAL_REQUIRED: create mutation_approval_request and obtain a local administrative grant")
+			}
+		}
+		begin, err := r.store.Begin(ledgerKey, operation, fingerprint)
+		if err != nil {
+			return nil, zero, err
+		}
+		if !begin.Fresh {
+			var receipt contractReceipt[Out]
+			state, err := r.store.ReadResult(ledgerKey, operation, fingerprint, &receipt)
+			if err != nil {
+				return nil, zero, err
+			}
+			if state != idempotency.Completed {
+				return nil, zero, errors.New("contract outcome UNKNOWN; use mutation_probe; do not retry with a new key")
+			}
+			return nil, receipt.Output, nil
+		}
+		phase := "UNKNOWN"
+		var auditBefore, auditAfter contractEvidence
+		if r.audit != nil {
+			if err = r.audit.Log(audit.Event{Type: "mutation_contract", Result: "started", Details: map[string]any{"tool": tool.Name, "key_sha256": hex.EncodeToString(sum[:]), "fingerprint": fingerprint}}); err != nil {
+				return nil, zero, errors.New("cannot persist before audit; mutation held")
+			}
+			defer func() {
+				_ = r.audit.Log(audit.Event{Type: "mutation_contract", Result: phase, Details: map[string]any{"tool": tool.Name, "key_sha256": hex.EncodeToString(sum[:]), "before": auditBefore, "after": auditAfter}})
+			}()
+		}
+		before, err := r.evidence(ctx, tool.Name, input, nil, true)
+		auditBefore = before
+		if err != nil {
+			return nil, zero, fmt.Errorf("before probe failed; request held: %w", err)
+		}
+		if irreversible {
+			if _, err = r.approvals.ConsumeWithPlan(token, "mcp:"+tool.Name, []string{fingerprint}, "/root/repos/mcpshka", fingerprint); err != nil {
+				return nil, zero, err
+			}
+		}
+
+		result, out, err := handler(ctx, req, in)
+		if err != nil {
+			return result, out, err
+		} // Remains PENDING even if a side effect preceded an error.
+		encoded, err := json.Marshal(out)
+		if err != nil || len(encoded) > c.OutputLimit {
+			return nil, zero, errors.New("mutation output budget exceeded; reconcile held request")
+		}
+		output, err := object(out)
+		if err != nil {
+			return nil, zero, err
+		}
+		after, err := r.evidence(ctx, tool.Name, input, output, false)
+		auditAfter = after
+		if err != nil {
+			return result, out, fmt.Errorf("after probe failed; effect UNKNOWN: %w", err)
+		}
+		receipt := contractReceipt[Out]{Output: out, Before: before, After: after}
+		if err = r.store.Complete(ledgerKey, operation, fingerprint, receipt); err != nil {
+			return result, out, fmt.Errorf("effect UNKNOWN: cannot persist receipt: %w", err)
+		}
+		phase = "completed"
+		if result == nil {
+			result = &mcp.CallToolResult{}
+		}
+		evidence, _ := json.Marshal(map[string]any{"contract": tool.Name, "before": before, "after": after})
+		result.Content = append(result.Content, &mcp.TextContent{Text: string(evidence)})
+		return result, out, nil
 	})
 }
 
@@ -418,13 +565,15 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		approvalStore = approval.New(filepath.Join(filepath.Dir(manager.StateDir()), "approvals"))
 		manager.SetApprovalStore(approvalStore)
 	}
-	registerCodexTools(s, idempotencyStore)
-	registerStateTools(s, manager, idempotencyStore)
+	registry := &toolRegistry{audit: manager.AuditLogger(), server: s, store: idempotencyStore, approvals: approvalStore, readers: map[string]probeHandler{}, tools: map[string]bool{}}
+	registerContractTools(registry)
+	registerCodexTools(registry, idempotencyStore)
+	registerStateTools(registry, manager, idempotencyStore)
 	closed := false
 	destructive := true
 	nonDestructive := false
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "protected_core_list",
 		Description: "Return the machine-readable protected-core manifest: auth, policy, approvals, updater, rescue and the manifest itself. Listing does not activate or mutate protected core.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -432,7 +581,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, ProtectedCoreResult{Components: protectedcore.Components()}, nil
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "device_status",
 		Description: "Return a compact snapshot of the local Linux device: host, uptime, load, memory, disk and CPU temperature.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -441,7 +590,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, info, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "control_path_status",
 		Description: "Return bounded control-plane survivability state: active primary MCP path, transport-only fallbacks, verified backups, LANE authority, rollback readiness and emergency state.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -450,7 +599,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "mutation_preflight",
 		Description: "Assess control-plane blast radius before risky mutations. It blocks direct network writes on LANE-managed nodes, protects the only verified management path, requires verified cutover paths and enforces staged/timed rollback requirements.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -463,7 +612,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "network_stage_status",
 		Description: "Return compact MCPshka control-path state plus LANE canary/timed-rollback state without mutating the network.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -483,7 +632,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, NetworkStageStatusResult{Control: control, LANE: lane, Network: networkops.Digest(snapshot)}, nil
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "network_stage_apply",
 		Description: "Apply a staged persistent network mutation only through authoritative LANE. Requires explicit affected management paths and idempotency. LANE must return PENDING_COMMIT with an armed 30..900 second rollback timer or MCPshka immediately requests rollback.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
@@ -577,7 +726,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "network_stage_commit",
 		Description: "Commit a pending LANE canary only after live LANE verification and MCPshka control-path verification succeed. Requires idempotency.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
@@ -614,7 +763,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "network_stage_rollback",
 		Description: "Request idempotent rollback of a LANE staged network transaction. This recovery path remains usable even when normal control-plane preflight would block new mutations.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
@@ -629,7 +778,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "network_snapshot",
 		Description: "Return a bounded read-only network snapshot: links/addresses, routes, resolver configuration, listening sockets, VPN interface awareness and a stable state fingerprint.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -638,7 +787,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "network_connectivity",
 		Description: "Run bounded fixed-target DNS and HTTPS connectivity probes without accepting arbitrary destinations.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -647,7 +796,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "traffic_route_start",
 		Description: "Start one bounded passive DIAG route-observation session for an explicitly identified LAN client through the PID-bound root broker. No route, firewall, DNS, DHCP or service configuration is changed.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
@@ -718,7 +867,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "traffic_route_status",
 		Description: "Read bounded state for a DIAG traffic-route observation run through the privileged broker.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -740,7 +889,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, nil
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "traffic_route_report",
 		Description: "Return the bounded structured DIAG report for a completed traffic-route observation run.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -762,7 +911,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, nil
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "exec_classify",
 		Description: "Classify a command as read_only, mutating, destructive or privileged and report whether current policy allows it. This is risk routing, not a sandbox.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -786,7 +935,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, decision, nil
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "approval_request",
 		Description: "Create a pending one-time approval request for an exact destructive command, arguments, canonical workdir and trusted plan SHA-256. This never grants the approval.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
@@ -819,7 +968,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "approval_status",
 		Description: "Inspect a destructive approval request without exposing its secret token.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -828,7 +977,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "approval_gate_status",
 		Description: "Return the workflow-facing approval gate state. Pending waits for approval, expired becomes HOLD without mutation, granted becomes READY, and consumed becomes COMPLETED. Includes severity and a stable dedup key without exposing the approval secret.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -837,7 +986,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "service_list",
 		Description: "Return bounded structured status for all systemd services in the MCPshka read allowlist.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -846,7 +995,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "service_dependencies",
 		Description: "Return a bounded dependency graph (Requires/Wants/After/Before) for an allowlisted systemd service.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -855,7 +1004,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "service_status",
 		Description: "Return bounded structured state for an allowlisted systemd service. Status is read directly with fixed systemctl properties.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -864,7 +1013,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "service_logs",
 		Description: "Return bounded recent journal lines for an allowlisted systemd service. Time, line count and bytes are hard-capped.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -874,7 +1023,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "journal_read",
 		Description: "Read a bounded page from an allowlisted systemd journal. Initial reads use a capped lookback; follow-up reads use next_cursor.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -884,7 +1033,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "service_action",
 		Description: "Start, stop or restart one explicitly mutation-allowlisted systemd service. MCPshka self-mutation remains reserved for guarded self-deploy. Requires idempotency and emits an audit event.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
@@ -913,7 +1062,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "service_restart",
 		Description: "Restart one explicitly restart-allowlisted systemd service and return its bounded status. MCPshka self-restart remains reserved for guarded self-deploy.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
@@ -940,7 +1089,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "docker_list",
 		Description: "List Docker containers with bounded entries and compact state fields.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -949,7 +1098,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "docker_status",
 		Description: "Return compact Docker state and health for one validated container name.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -958,7 +1107,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "docker_inspect",
 		Description: "Return bounded container metadata including restart policy, Compose project/service labels, networks and mount destinations.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -967,7 +1116,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "docker_resources",
 		Description: "Return one bounded no-stream Docker resource snapshot for a validated container.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -976,7 +1125,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "docker_logs",
 		Description: "Return bounded recent Docker logs for one validated container name with hard time, line and byte caps.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -986,7 +1135,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "docker_action",
 		Description: "Start, stop or restart one explicitly mutation-allowlisted Docker container. Mutations are serialized, destructive operations such as remove/kill are not exposed, and idempotency is required.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
@@ -1015,7 +1164,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "docker_restart",
 		Description: "Restart one explicitly restart-allowlisted Docker container and return compact state. Requires idempotency.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
@@ -1042,7 +1191,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "idempotency_status",
 		Description: "Inspect durable PENDING, COMPLETED or FAILED state for a retry key. PENDING after an interrupted request is UNKNOWN outcome and must be reconciled rather than blindly replayed.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -1051,7 +1200,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "exec_start",
 		Description: "Start one executable without shell interpretation after command-class policy checks. Optional idempotency_key makes transport retries return the original job instead of launching a duplicate. Compatibility: command=mcpshka with args beginning traffic-route is handled in-process through the bounded DIAG root-broker bridge so older cached MCP tool schemas remain usable without granting generic sudo.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
@@ -1102,7 +1251,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "job_status",
 		Description: "Return state and exit information for a previously started job.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -1111,7 +1260,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "job_output",
 		Description: "Read bounded stdout or stderr bytes for a job. Continue from next_cursor; output is never dumped without a server-side cap.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -1120,7 +1269,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "job_cancel",
 		Description: "Cancel a running job by signalling its entire process group; escalates from TERM to KILL after one second if necessary.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
@@ -1129,7 +1278,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "fs_list",
 		Description: "List an allowed directory with bounded recursive depth and entry count. Symlinks are reported but never followed.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -1138,7 +1287,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "fs_read",
 		Description: "Read a bounded byte range or tail of an allowed regular file. UTF-8 is returned as text; other bytes are base64. Small files include SHA-256 for safe edits.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -1147,7 +1296,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "fs_find",
 		Description: "Search file names or literal text under an allowed path. Results, file size and traversal are server-bounded; .git, node_modules and vendor are skipped.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -1156,7 +1305,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "fs_patch",
 		Description: "Atomically replace exact UTF-8 text in an allowed file. Requires the SHA-256 observed by fs_read and an exact replacement count to reject stale or ambiguous writes.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
@@ -1174,7 +1323,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "git_status",
 		Description: "Return bounded structured Git status for a repository under an allowed root, without invoking a shell.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -1183,7 +1332,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "git_diff",
 		Description: "Return a bounded working-tree or staged Git diff. External diff drivers and textconv are disabled.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -1192,7 +1341,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "project_detect",
 		Description: "Identify a project root, Git state and common language/build markers without executing project code.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -1201,7 +1350,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "project_profile",
 		Description: "Resolve a reusable bounded workflow profile for a project. Repository-local .mcpshka/profile.json overrides built-in profiles after strict validation.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -1210,7 +1359,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "project_run",
 		Description: "Run one named workflow from the resolved reusable project profile as a normal bounded MCPshka job. Request limits may only tighten, never raise, profile limits.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
@@ -1243,7 +1392,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "project_lease_acquire",
 		Description: "Atomically acquire the single-writer lease for a project's canonical Git root. Returns a secret token required for release.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
@@ -1265,7 +1414,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "project_lease_status",
 		Description: "Inspect the single-writer lease for a project's canonical Git root without exposing the secret release token.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -1274,7 +1423,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "project_lease_release",
 		Description: "Release a project's single-writer lease only when the caller presents the current secret lease token.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
@@ -1296,7 +1445,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "project_test",
 		Description: "Choose a bounded test strategy from project markers and start it as a normal MCPshka job without shell interpretation.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
@@ -1318,7 +1467,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "project_build",
 		Description: "Choose a safe marker-based build strategy and start it as a bounded MCPshka job without shell interpretation.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
@@ -1340,7 +1489,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "project_verify",
 		Description: "Verify the deployed MCPshka project against an expected production version. Checks Git cleanliness, installed and rollback binaries, MCPshka and tunnel services, health/ready endpoints, DNS, and outbound HTTPS with bounded results.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -1349,7 +1498,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "project_deploy",
 		Description: "Schedule a guarded MCPshka self-deployment through a detached transient helper. The helper atomically preserves rollback, restarts only MCPshka, verifies local health/tunnel/DNS/HTTPS, and rolls back on failure. idempotency_key is required.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
@@ -1381,7 +1530,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "broker_install",
 		Description: "Schedule the pinned MCPshka privileged-broker installer through a detached transient unit. No arbitrary privileged command or arguments are exposed. idempotency_key is required.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
@@ -1408,7 +1557,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "service_user_migrate",
 		Description: "Schedule the pinned MCPshka root-to-service-user migration through a detached guarded transient unit. The helper verifies broker/auth/control-path prerequisites and rolls the service unit back on failed health verification. idempotency_key is required.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
@@ -1435,7 +1584,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "project_deploy_status",
 		Description: "Read the durable bounded status of a deployment previously scheduled by project_deploy.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -1444,7 +1593,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "project_cleanup_candidates",
 		Description: "Plan or apply bounded cleanup of obsolete MCPshka candidate binaries and candidate-state directories. Production and rollback candidates are always preserved; apply requires the exact dry-run fingerprint plus idempotency.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
@@ -1476,7 +1625,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
-	addTool(s, &mcp.Tool{
+	addTool(registry, &mcp.Tool{
 		Name:        "artifact_get",
 		Description: "Create a short-lived download ticket for an allowed regular file. The file bytes are not returned through MCP context. Use download_path on the authenticated HTTP transport.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -1485,6 +1634,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		return nil, out, err
 	})
 
+	registry.validate()
 	return s
 }
 

@@ -12,12 +12,15 @@ func TestCodexSubmitRetriesOnlyOnceWithoutRealWorker(t *testing.T) {
 	defer func() { codexRPC = saved }()
 	calls := 0
 	codexRPC = func(ctx context.Context, op string, input any) (map[string]any, error) {
-		calls++
+		if op == "task_submit" {
+			calls++
+		}
 		return map[string]any{"queue_id": "queue_123", "state": "queued"}, nil
 	}
 	store := idempotency.New(t.TempDir())
 	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
-	registerCodexTools(server, store)
+	registry := &toolRegistry{server: server, store: store, readers: map[string]probeHandler{}, tools: map[string]bool{}}
+	registerCodexTools(registry, store)
 	st, ct := mcp.NewInMemoryTransports()
 	ctx := context.Background()
 	ss, err := server.Connect(ctx, st, nil)

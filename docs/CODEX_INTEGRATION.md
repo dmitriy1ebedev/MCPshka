@@ -56,3 +56,10 @@ Unknown README changes were preserved; repository cleanliness was assessed
 separately under its owner, rather than bypassing Git ownership protection.
 Task submission/replay/compensation were tested against protocol mocks; a real
 model turn was deliberately not started under the no-second-worker constraint.
+
+ChatGPT discovery is separate from deployment. Existing app connections can
+retain a frozen action snapshot. Refresh MCPshka in ChatGPT app/workspace
+settings, review changed definitions, and enable new actions (disabled by
+default). Starting a new chat alone is not a confirmed refresh mechanism.
+The agent cannot change ChatGPT workspace settings through this server.
+See [OpenAI app management documentation](https://help.openai.com/en/articles/12584461-developer-mode-and-full-mcp-connectors-in-chatgpt).

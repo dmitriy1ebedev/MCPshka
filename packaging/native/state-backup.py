@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Pinned root helper. Broker can only start/probe/verify an opaque backup ID."""
-import configparser, hashlib, importlib.util, json, os, pathlib, re, shutil, sqlite3, subprocess, sys, tarfile, tempfile, time, urllib.request
+import configparser, hashlib, importlib.util, json, os, pathlib, re, shutil, sqlite3, subprocess, sys, tarfile, tempfile, time, urllib.request, urllib.error
 sys.dont_write_bytecode=True
 ROOT=pathlib.Path('/var/lib/mcpshka')
 PROFILE=pathlib.Path('/etc/mcpshka/state-backup.json')
@@ -102,13 +102,18 @@ def verify(identifier,cfg,receipt,temp):
  return restored
 
 def worker(identifier,restore=False):
- receipt=get(identifier);cfg=profile();scratch=ROOT/'backup-work';scratch.mkdir(mode=0o700,exist_ok=True)
+ receipt=get(identifier);cfg=profile();
+ if restore:receipt.update(restore_state='running')
+ else:receipt.update(state='running')
+ save(identifier,receipt)
+ scratch=ROOT/'backup-work';scratch.mkdir(mode=0o700,exist_ok=True)
  with tempfile.TemporaryDirectory(prefix=identifier+'-',dir=scratch) as td:
   temp=pathlib.Path(td)
   if restore:
    result=verify(identifier,cfg,receipt,temp)
    # No overwrite/activation: restore verifies a fresh isolated destination.
-   receipt.update(restore_verified_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),restored_records=result['records'])
+   receipt.update(restore_state='verified',restore_verified_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),restored_records=result['records'])
+   for field in ('restore_error','error_class','http_status','error_reason'):receipt.pop(field,None)
   else:
    source=temp/'snapshot';source.mkdir(mode=0o700);summary=snapshot(source)
    archive=temp/'backup.tar.gz'
@@ -157,9 +162,16 @@ def main():
  elif action=='probe':out=get(identifier)
  else:
   try:out=worker(identifier,action=='restore-worker')
-  except Exception:
+  except Exception as error:
    receipt=get(identifier)
-   if action=='restore-worker':receipt['restore_error']='restore verification failed'
+   receipt["error_class"]=type(error).__name__
+   if isinstance(error,urllib.error.HTTPError):
+    receipt["http_status"]=error.code
+    try:
+     reason=json.loads(error.read(8192)).get("error",{}).get("errors",[{}])[0].get("reason","")
+     if re.fullmatch("[A-Za-z0-9_]{1,64}",reason):receipt["error_reason"]=reason
+    except Exception:pass
+   if action=='restore-worker':receipt.update(restore_state='failed',restore_error='restore verification failed')
    else:receipt.update(state='unknown' if receipt.get('state')=='upload_pending' else 'failed',error='backup failed; probe before retry')
    save(identifier,receipt);raise
  print(json.dumps(out))

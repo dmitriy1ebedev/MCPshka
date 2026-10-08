@@ -39,9 +39,10 @@ func TestApprovalRequestRequiresTrustedPlanHash(t *testing.T) {
 	missing, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
 		Name: "approval_request",
 		Arguments: map[string]any{
-			"command": "rm",
-			"args":    []string{"-f", "target"},
-			"workdir": root,
+			"idempotency_key": "missing-plan",
+			"command":         "rm",
+			"args":            []string{"-f", "target"},
+			"workdir":         root,
 		},
 	})
 	if err == nil && !missing.IsError {
@@ -51,10 +52,11 @@ func TestApprovalRequestRequiresTrustedPlanHash(t *testing.T) {
 	valid, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
 		Name: "approval_request",
 		Arguments: map[string]any{
-			"command":   "rm",
-			"args":      []string{"-f", "target"},
-			"workdir":   root,
-			"plan_hash": strings.Repeat("a", 64),
+			"idempotency_key": "valid-plan",
+			"command":         "rm",
+			"args":            []string{"-f", "target"},
+			"workdir":         root,
+			"plan_hash":       strings.Repeat("a", 64),
 		},
 	})
 	if err != nil {
