@@ -42,6 +42,14 @@ Read-only `mcpshka roadmap-scan <allowed-root/ROADMAP.md> [sha256-pin]` reuses t
 
 `TestManagedWorkflowHandoffAcrossMCPSessions` uses real MCP in-memory client/server sessions backed by a dedicated SQLite authority. After AI client disconnect, a second client retries the *same* managed key and receives the original job ID. A competing writer gets HOLD; that failed idempotency key remains failed even after the original job exits, preventing surprise execution. After verified lease recovery, a **new** key is accepted with a different job ID; both jobs reach DONE. This is one canary-level P7 vertical slice, not acceptance of the whole multistep Workflow Engine.
 
+## Cross-session artifact and fs_read interruption acceptance
+
+Codex-local `/tmp` is not a shared filesystem contract. AI handoff must use a policy-allowed persistent project artifact location, scoped per workflow and job, with atomic publish (temporary file followed by rename), restricted permissions, SHA-256, size cap and durable metadata. Consumers must verify the hash and pinned workflow identity; missing files are HOLD, not empty results. A failed read-only `fs_read` may be retried after reconnect with bounded output and content hash verification; a failed mutation requires reconciliation before retry. These are **outstanding operational acceptance tests**, not DONE.
+
+## P7 pinned job receipt identity (0.1.77)
+
+`ReconcilePlannedJob` validates the recorded bounded job against the pinned plan fingerprint, command, argument vector and canonical worktree before accepting a terminal receipt. Integration tests reject unrelated commands, worktrees and plan drift. This is a safety guard, not a complete autonomous workflow executor; P7 acceptance remains open.
+
 ## P7 failed-job HOLD reconciliation (0.1.76)
 
 A terminal failed, cancelled or timed-out bounded job receipt now durably fences its running checkpoint in HOLD; UNKNOWN checkpoints are reconciled to HOLD with a bounded evidence receipt. Running/UNKNOWN job outcomes still block any transition. An integration test runs a real failing bounded job and verifies durable HOLD instead of retry or false DONE. Automated multi-stage execution and compensation remain outstanding.

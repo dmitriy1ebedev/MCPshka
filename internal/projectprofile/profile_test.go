@@ -281,6 +281,49 @@ func TestWorkflowFailedJobReceiptHolds(t *testing.T) {
 	}
 }
 
+func TestPinnedJobReceiptRejectsUnrelatedCommand(t *testing.T) {
+	root := t.TempDir()
+	db, err := statestore.Open(filepath.Join(root, "pinned.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manager, err := jobs.New(filepath.Join(root, "jobs"), &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	cp, _, err := StartCheckpoint(db, "p7-pinned-receipt", hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, ok, err := AdvanceCheckpoint(db, cp, "inspect", "running")
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	job, err := manager.StartWithOptions("true", nil, root, jobs.StartOptions{Timeout: 10 * time.Second, OutputLimitBytes: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, ok, err = BindCheckpointJob(db, cp, job.ID)
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	wrong := Plan{Fingerprint: hash, Root: root, Command: "false"}
+	if _, _, err := ReconcilePlannedJob(db, cp, wrong, manager); err == nil {
+		t.Fatal("accepted wrong command")
+	}
+	wrong.Command = "true"
+	wrong.Root = filepath.Join(root, "other")
+	if _, _, err := ReconcilePlannedJob(db, cp, wrong, manager); err == nil {
+		t.Fatal("accepted wrong worktree")
+	}
+	wrong.Root = root
+	wrong.Fingerprint = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	if _, _, err := ReconcilePlannedJob(db, cp, wrong, manager); err == nil {
+		t.Fatal("accepted changed plan")
+	}
+}
+
 func TestBuiltinDIAGProfile(t *testing.T) {
 	root := t.TempDir()
 	writeProject(t, root, "gitverse.ru/dmitriy_1ebedev/diag")

@@ -393,6 +393,28 @@ func ReconcileCheckpointJob(db *statestore.DB, current Checkpoint, manager *jobs
 	return AdvanceCheckpoint(db, current, current.Step, "done")
 }
 
+// ReconcilePlannedJob refuses to accept a successful receipt from an unrelated
+// command, worktree, or workflow plan. The checkpoint and plan are pinned.
+func ReconcilePlannedJob(db *statestore.DB, current Checkpoint, plan Plan, manager *jobs.Manager) (Checkpoint, bool, error) {
+	if manager == nil || current.PlanFingerprint != plan.Fingerprint || current.JobID == "" {
+		return Checkpoint{}, false, errors.New("workflow plan or job identity mismatch: HOLD")
+	}
+	job, err := manager.Get(current.JobID)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	if job.Command != plan.Command || filepath.Clean(job.Workdir) != filepath.Clean(plan.Root) ||
+		len(job.Args) != len(plan.Args) {
+		return Checkpoint{}, false, errors.New("job receipt does not match pinned execution plan: HOLD")
+	}
+	for i := range job.Args {
+		if job.Args[i] != plan.Args[i] {
+			return Checkpoint{}, false, errors.New("job arguments do not match pinned plan: HOLD")
+		}
+	}
+	return ReconcileCheckpointJob(db, current, manager)
+}
+
 // ResumeCheckpoint is a fail-closed restart decision: an in-flight step
 // becomes UNKNOWN and requires independent job/deploy evidence before retry.
 func ResumeCheckpoint(db *statestore.DB, id, expectedFingerprint string) (Checkpoint, bool, error) {
