@@ -25,3 +25,7 @@ Read the returned bounded receipt via `job_output` using `limit`, then inspect `
 HOLD is intentional when owner binding is missing/mismatched, another job/deploy remains pending, scope ownership needs independent reconciliation, authority cannot be read, or a start was interrupted before durable process identity existed. Manual/legacy leases require the holder's token-bound release or an explicitly authorized administrative reconciliation. Do not delete SQL records, infer death from age, kill foreign processes or retry UNKNOWN work with a fresh key.
 
 Both acquisition caches validate the current holder token, including the outer mutation-contract receipt. A released or replaced lease cannot be resurrected by replaying an old acquisition key.
+
+## P6 recovery fairness (0.1.65)
+
+Bounded background UNKNOWN reconciliation now rotates deterministically through pending records. A persistent HOLD (missing process identity, active owner, or scoped ownership) no longer repeatedly occupies the same bounded inspection page while later records wait. Each attempt still requires independent process-disappearance evidence; reconciliation never fabricates an exit result, releases an unverified owner, or retries its mutation. This is one P6 recovery improvement, not the P6 chaos acceptance gate.

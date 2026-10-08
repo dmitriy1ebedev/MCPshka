@@ -156,6 +156,7 @@ type Manager struct {
 	home                string
 	seq                 uint64
 	starting            int
+	reconcileCursor     string
 	maxConcurrent       int
 	defaultOutputCap    int64
 	defaultTimeout      time.Duration
@@ -1332,18 +1333,32 @@ func (m *Manager) ReconcileUnknown(limit int) {
 	if limit < 1 || limit > 64 {
 		limit = 16
 	}
-	m.mu.RLock()
-	ids := make([]string, 0, limit)
+	m.mu.Lock()
+	// Rotate a bounded page through all UNKNOWN entries. A persistent HOLD
+	// must not starve later entries during periodic reconciliation.
+	ids := make([]string, 0)
 	for id, j := range m.jobs {
 		if j.State == Unknown && !j.ResourcesReleased {
 			ids = append(ids, id)
-			if len(ids) == limit {
-				break
-			}
 		}
 	}
-	m.mu.RUnlock()
-	for _, id := range ids {
+	sort.Strings(ids)
+	start := sort.SearchStrings(ids, m.reconcileCursor)
+	if start < len(ids) && ids[start] == m.reconcileCursor {
+		start++
+	}
+	if start >= len(ids) {
+		start = 0
+	}
+	selected := make([]string, 0, limit)
+	for i := 0; i < len(ids) && i < limit; i++ {
+		selected = append(selected, ids[(start+i)%len(ids)])
+	}
+	if len(selected) > 0 {
+		m.reconcileCursor = selected[len(selected)-1]
+	}
+	m.mu.Unlock()
+	for _, id := range selected {
 		_, _ = m.Reconcile(id)
 	}
 }

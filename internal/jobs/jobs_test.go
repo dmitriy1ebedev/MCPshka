@@ -3,6 +3,7 @@ package jobs
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -580,5 +581,36 @@ func TestUnknownReconcileAndReceiptRemainAvailable(t *testing.T) {
 	summary := m.RegistrySummary(64)
 	if summary.Count < 3 {
 		t.Fatalf("root registry summary skipped active evidence: %+v", summary)
+	}
+}
+
+func TestReconcileUnknownRotatesAcrossHeldJobs(t *testing.T) {
+	m, work := testManager(t)
+	for i := 0; i < 33; i++ {
+		id := fmt.Sprintf("hold-%02d", i)
+		m.jobs[id] = &Job{ID: id, State: Unknown, Workdir: work}
+	}
+	m.jobs["z-recoverable"] = &Job{
+		ID: "z-recoverable", State: Unknown, Workdir: work,
+		PID: 1, BootID: "previous-boot", StartTicks: 1,
+	}
+	m.ReconcileUnknown(16)
+	if m.reconcileCursor != "hold-15" {
+		t.Fatalf("first page cursor = %q", m.reconcileCursor)
+	}
+	m.ReconcileUnknown(16)
+	if m.reconcileCursor != "hold-31" {
+		t.Fatalf("second page cursor = %q", m.reconcileCursor)
+	}
+	m.ReconcileUnknown(16)
+	got, err := m.Get("z-recoverable")
+	if err != nil || !got.ResourcesReleased || got.State != Unknown {
+		t.Fatalf("recoverable job starved behind HOLD entries: %+v, %v", got, err)
+	}
+	for i := 0; i < 33; i++ {
+		id := fmt.Sprintf("hold-%02d", i)
+		if m.jobs[id].ResourcesReleased {
+			t.Fatalf("unverified HOLD resource released: %s", id)
+		}
 	}
 }
