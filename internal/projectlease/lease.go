@@ -31,15 +31,23 @@ type Service struct {
 const leaseReviewAfter = 30 * time.Minute
 
 type record struct {
-	ProjectRoot string    `json:"project_root"`
-	Owner       string    `json:"owner"`
-	Token       string    `json:"token"`
-	AcquiredAt  time.Time `json:"acquired_at"`
-	ExecutionID string    `json:"execution_id,omitempty"`
-	HeartbeatAt time.Time `json:"heartbeat_at,omitempty"`
+	ProjectRoot     string    `json:"project_root"`
+	Owner           string    `json:"owner"`
+	Token           string    `json:"token"`
+	AcquiredAt      time.Time `json:"acquired_at"`
+	ExecutionID     string    `json:"execution_id,omitempty"`
+	HeartbeatAt     time.Time `json:"heartbeat_at,omitempty"`
+	OwnerJobID      string    `json:"owner_job_id,omitempty"`
+	OwnerPID        int       `json:"owner_pid,omitempty"`
+	OwnerStartTicks uint64    `json:"owner_start_ticks,omitempty"`
+	OwnerBootID     string    `json:"owner_boot_id,omitempty"`
 }
 
 type Status struct {
+	OwnerJobID             string     `json:"owner_job_id,omitempty"`
+	OwnerPID               int        `json:"owner_pid,omitempty"`
+	OwnerStartTicks        uint64     `json:"owner_start_ticks,omitempty"`
+	OwnerBootID            string     `json:"owner_boot_id,omitempty"`
 	Held                   bool       `json:"held"`
 	ProjectRoot            string     `json:"project_root"`
 	Owner                  string     `json:"owner,omitempty"`
@@ -83,6 +91,10 @@ func (s *Service) Acquire(path, owner string) (AcquireResult, error) {
 // lease. Legacy Acquire remains compatible, but untracked leases must never be
 // automatically reclaimed on elapsed time alone.
 func (s *Service) AcquireTracked(path, owner, executionID string) (AcquireResult, error) {
+	return s.acquire(path, owner, executionID, "")
+}
+
+func (s *Service) acquire(path, owner, executionID, ownerJobID string) (AcquireResult, error) {
 	if executionID != "" && !validExecutionID(executionID) {
 		return AcquireResult{}, errors.New("invalid lease execution id")
 	}
@@ -111,6 +123,7 @@ func (s *Service) AcquireTracked(path, owner, executionID string) (AcquireResult
 		Token:       token,
 		AcquiredAt:  now,
 		ExecutionID: executionID,
+		OwnerJobID:  ownerJobID,
 		HeartbeatAt: now,
 	}
 	data, err := json.Marshal(r)
@@ -304,7 +317,8 @@ func publicStatusAt(r record, now time.Time) Status {
 	// This is an advisory signal only: age does not prove owner death.
 	review := now.Sub(last) >= leaseReviewAfter || last.After(now.Add(5*time.Minute))
 	return Status{
-		Held:                   true,
+		Held:       true,
+		OwnerJobID: r.OwnerJobID, OwnerPID: r.OwnerPID, OwnerStartTicks: r.OwnerStartTicks, OwnerBootID: r.OwnerBootID,
 		ProjectRoot:            r.ProjectRoot,
 		Owner:                  r.Owner,
 		AcquiredAt:             r.AcquiredAt,

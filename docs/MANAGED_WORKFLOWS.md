@@ -1,0 +1,27 @@
+# Managed bounded workflows
+
+MCPshka 0.1.64 adds an opt-in job-owned writer lease. Existing interactive leases remain explicit-holder leases; they never expire solely by age.
+
+For clients with cached MCP tool schemas, use `exec_start`:
+
+```json
+{"command":"mcpshka","args":["project-task","/path/to/project","test"],"workdir":"/path/to/project","idempotency_key":"unique-task-key"}
+```
+
+The path must satisfy the existing policy and the named workflow must resolve from the existing project profile. No shell, approval or environment overrides are accepted. This returns the actual bounded job, not an acceptance-only wrapper. New clients may also call `project_run` with `managed: true`.
+
+The control plane atomically acquires a declared deterministic owner identity before starting the job. The private holder token stays in authority, never in argv or job output. Managed tasks are capped at 512 MiB, 32 processes, 300 seconds and 16 KiB output; Go uses GOMAXPROCS=1/GOMEMLIMIT=384MiB. CPU quota requires the existing systemd scope mode; native jobs retain process-group resource monitoring.
+
+Every ten seconds, and after reconnect/restart, the authority reconciles up to 16 managed leases. It binds and verifies job ID, PID, process start ticks, boot ID, heartbeat, other project jobs and deployment records. A fresh PID/process-group disappearance proof plus SQLite compare-and-swap releases the lease. Concurrent native admission is fenced at the shared jobs.Manager entry point; MCP fs_patch also rejects a held managed writer. Resource disappearance does not change an UNKNOWN job into success and does not authorize replaying an interrupted task.
+
+Explicit reconciliation through cached schemas:
+
+```json
+{"command":"mcpshka","args":["lease-reconcile","/path/to/project"],"workdir":"/path/to/project","idempotency_key":"unique-reconcile-key"}
+```
+
+Read the returned bounded receipt via `job_output` using `limit`, then inspect `project_lease_status`. Replay keys describe the original operation; fresh status is authoritative.
+
+HOLD is intentional when owner binding is missing/mismatched, another job/deploy remains pending, scope ownership needs independent reconciliation, authority cannot be read, or a start was interrupted before durable process identity existed. Manual/legacy leases require the holder's token-bound release or an explicitly authorized administrative reconciliation. Do not delete SQL records, infer death from age, kill foreign processes or retry UNKNOWN work with a fresh key.
+
+Both acquisition caches validate the current holder token, including the outer mutation-contract receipt. A released or replaced lease cannot be resurrected by replaying an old acquisition key.

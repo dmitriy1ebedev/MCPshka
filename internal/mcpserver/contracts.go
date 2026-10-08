@@ -15,6 +15,7 @@ import (
 	"mcpshka/internal/approval"
 	"mcpshka/internal/audit"
 	"mcpshka/internal/idempotency"
+	"mcpshka/internal/projectlease"
 )
 
 type mutationContract struct {
@@ -75,6 +76,7 @@ type toolRegistry struct {
 	audit     *audit.Logger
 	store     *idempotency.Store
 	approvals *approval.Store
+	leases    *projectlease.Service
 	readers   map[string]probeHandler
 	tools     map[string]bool
 	inputs    map[string]func(map[string]any) (map[string]any, error)

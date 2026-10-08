@@ -55,6 +55,7 @@ const (
 )
 
 type StartOptions struct {
+	ReservedID       string // Internal managed workflow identity; never supplied by exec_start.
 	OutputLimitBytes int64
 	Timeout          time.Duration
 	Env              map[string]string
@@ -147,6 +148,7 @@ type Output struct {
 
 type Manager struct {
 	mu                  sync.RWMutex
+	leaseGuard          func(string, string) error
 	jobs                map[string]*Job
 	root                string
 	policy              *policy.Policy
@@ -303,9 +305,22 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: cwd, Result: err.Error()})
 		return Snapshot{}, err
 	}
+	if m.leaseGuard != nil {
+		if err := m.leaseGuard(cwd, opts.ReservedID); err != nil {
+			m.mu.Unlock()
+			return Snapshot{}, err
+		}
+	}
+	if opts.ReservedID != "" && !validReservedID(opts.ReservedID) {
+		m.mu.Unlock()
+		return Snapshot{}, errors.New("invalid managed job identity")
+	}
 	m.starting++
 	m.seq++
 	id := strconv.FormatInt(time.Now().UnixMilli(), 36) + "-" + strconv.FormatUint(m.seq, 36)
+	if opts.ReservedID != "" {
+		id = opts.ReservedID
+	}
 	m.mu.Unlock()
 
 	releaseReservation := func() {
@@ -743,6 +758,10 @@ func (m *Manager) Reap(retention time.Duration, now time.Time) (int, error) {
 		m.mu.Lock()
 		j, ok := m.jobs[id]
 		if !ok || !isTerminal(j.State) {
+			m.mu.Unlock()
+			continue
+		}
+		if m.leaseGuard != nil && m.leaseGuard(j.Workdir, "") != nil {
 			m.mu.Unlock()
 			continue
 		}

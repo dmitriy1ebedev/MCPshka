@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.63"
+const Version = "0.1.64"
 
 type EmptyInput struct{}
 
@@ -245,6 +245,7 @@ type ProjectProfileInput struct {
 }
 
 type ProjectRunInput struct {
+	Managed          bool   `json:"managed,omitempty" jsonschema:"Own a job-bound lease and recover it automatically after verified process exit; requires SQLite authority."`
 	Path             string "json:\"path\" jsonschema:\"Project path whose reusable profile workflow should run.\""
 	Workflow         string "json:\"workflow\" jsonschema:\"Named workflow from the resolved project profile, for example test, build or check.\""
 	TimeoutSeconds   int64  "json:\"timeout_seconds,omitempty\" jsonschema:\"Optional tighter timeout; cannot raise the profile limit.\""
@@ -277,7 +278,11 @@ func leaseRecoveryStatus(status projectlease.Status, activity jobs.ProjectActivi
 	out := ProjectLeaseRecoveryStatus{Status: status, Activity: activity, RecoveryBlockers: []string{}}
 	out.Reclaimable = false
 	if status.Held {
-		out.RecoveryBlockers = append(out.RecoveryBlockers, "owner_identity_unverified", "pid_start_time_binding_missing", "deployment_state_unverified")
+		if status.OwnerJobID != "" {
+			out.RecoveryBlockers = append(out.RecoveryBlockers, "managed_owner_requires_live_verification")
+		} else {
+			out.RecoveryBlockers = append(out.RecoveryBlockers, "owner_identity_unverified", "pid_start_time_binding_missing", "deployment_state_unverified")
+		}
 		if status.ExecutionID == "" {
 			out.RecoveryBlockers = append(out.RecoveryBlockers, "legacy_lease_untracked")
 		}
@@ -484,6 +489,17 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 			if state != idempotency.Completed {
 				return nil, zero, errors.New("contract outcome UNKNOWN; use mutation_probe; do not retry with a new key")
 			}
+			if tool.Name == "project_lease_acquire" {
+				cached, e := object(receipt.Output)
+				if e != nil {
+					return nil, zero, e
+				}
+				path, _ := input["path"].(string)
+				token, _ := cached["token"].(string)
+				if _, e = r.leases.ValidateHolder(path, token); e != nil {
+					return nil, zero, e
+				}
+			}
 			return nil, receipt.Output, nil
 		}
 		phase := "UNKNOWN"
@@ -581,6 +597,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	deploys := deploy.New(manager.Policy(), filepath.Join(filepath.Dir(manager.StateDir()), "deploys"))
 	verifier := verify.New(manager.Policy())
 	leases := projectlease.New(filepath.Join(filepath.Dir(manager.StateDir()), "leases"), manager.Policy())
+	manager.SetLeaseGuard(leases.Guard)
 	idempotencyStore := idempotency.NewWithDatabase(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"), manager.Database())
 	systemdServices := systemdsvc.NewFromEnvironment()
 	dockerService := dockerops.NewFromEnvironment()
@@ -592,7 +609,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		approvalStore = approval.New(filepath.Join(filepath.Dir(manager.StateDir()), "approvals"))
 		manager.SetApprovalStore(approvalStore)
 	}
-	registry := &toolRegistry{audit: manager.AuditLogger(), server: s, store: idempotencyStore, approvals: approvalStore, readers: map[string]probeHandler{}, tools: map[string]bool{}}
+	registry := &toolRegistry{audit: manager.AuditLogger(), server: s, store: idempotencyStore, approvals: approvalStore, leases: leases, readers: map[string]probeHandler{}, tools: map[string]bool{}}
 	registerContractTools(registry)
 	registerCodexTools(registry, idempotencyStore)
 	registerStateTools(registry, manager, idempotencyStore)
@@ -1232,6 +1249,41 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Start one executable without shell interpretation after command-class policy checks. Optional idempotency_key makes transport retries return the original job instead of launching a duplicate. Compatibility: command=mcpshka with args beginning traffic-route is handled in-process through the bounded DIAG root-broker bridge so older cached MCP tool schemas remain usable without granting generic sudo.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ExecStartInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && (in.Args[0] == "project-task" || in.Args[0] == "lease-reconcile") {
+			if len(in.Env) > 0 || in.ApprovalToken != "" || in.PlanHash != "" || strings.TrimSpace(in.IdempotencyKey) == "" {
+				return nil, jobs.Snapshot{}, errors.New("managed recovery requires retry key and no overrides")
+			}
+			if _, err := manager.Policy().CheckWorkdir(in.Workdir); err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			var data any
+			if in.Args[0] == "project-task" {
+				if len(in.Args) != 3 {
+					return nil, jobs.Snapshot{}, errors.New("project-task requires project path and workflow")
+				}
+				out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project-task", in.Args, func() (ProjectRunResult, error) {
+					return startManagedWorkflow(manager, leases, deploys, profiles, ProjectRunInput{Path: in.Args[1], Workflow: in.Args[2], Managed: true, IdempotencyKey: in.IdempotencyKey})
+				})
+				if err != nil {
+					return nil, jobs.Snapshot{}, err
+				}
+				return nil, out.Job, nil
+			}
+			if len(in.Args) != 2 {
+				return nil, jobs.Snapshot{}, errors.New("lease-reconcile requires project path")
+			}
+			out, err := leases.RecoverManaged(in.Args[1], manager, deploys)
+			if err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			data = out
+			raw, err := json.Marshal(data)
+			if err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			receipt, err := manager.StoreReceipt(in.Command, in.Args, in.Workdir, string(raw))
+			return nil, receipt, err
+		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && (in.Args[0] == "jobs-reconcile" || in.Args[0] == "jobs-audit") {
 			if len(in.Env) > 0 || in.ApprovalToken != "" || in.PlanHash != "" || strings.TrimSpace(in.IdempotencyKey) == "" {
 				return nil, jobs.Snapshot{}, errors.New("control-plane recovery does not accept overrides and requires retry key")
@@ -1396,6 +1448,9 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 			ExpectedReplacements int
 		}{in.Path, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "fs_patch", payload, func() (filesystem.PatchResult, error) {
+			if err := leases.Guard(filepath.Dir(in.Path), ""); err != nil {
+				return filesystem.PatchResult{}, err
+			}
 			return files.Patch(in.Path, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements)
 		})
 		return nil, out, err
@@ -1447,8 +1502,12 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 			Workflow         string
 			TimeoutSeconds   int64
 			OutputLimitBytes int64
-		}{in.Path, in.Workflow, in.TimeoutSeconds, in.OutputLimitBytes}
+			Managed          bool
+		}{in.Path, in.Workflow, in.TimeoutSeconds, in.OutputLimitBytes, in.Managed}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_run", payload, func() (ProjectRunResult, error) {
+			if in.Managed {
+				return startManagedWorkflow(manager, leases, deploys, profiles, in)
+			}
 			plan, err := profiles.Plan(in.Path, in.Workflow)
 			if err != nil {
 				return ProjectRunResult{}, err
@@ -2127,7 +2186,24 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, func(), error) {
 	}
 	files := filesystem.NewWithAudit(p, logger)
 	stopReaper := manager.StartReaper(10*time.Minute, 24*time.Hour)
+	leases, deployments := managedServices(manager)
+	manager.SetLeaseGuard(leases.Guard)
+	maintenanceCtx, stopMaintenance := context.WithCancel(context.Background())
+	go func() {
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		leases.MaintainManaged(manager, deployments)
+		for {
+			select {
+			case <-maintenanceCtx.Done():
+				return
+			case <-ticker.C:
+				leases.MaintainManaged(manager, deployments)
+			}
+		}
+	}()
 	stop := func() {
+		stopMaintenance()
 		stopReaper()
 		if err := manager.Close(5 * time.Second); err != nil {
 			_ = logger.Log(audit.Event{Type: "manager_shutdown_error", Result: err.Error()})
