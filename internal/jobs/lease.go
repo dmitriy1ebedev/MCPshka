@@ -25,7 +25,7 @@ func (m *Manager) SetLeaseGuard(guard func(string, string) error) {
 }
 
 func pendingWriter(j *Job) bool {
-	return j.State == Running || j.State == Cancelling || j.State == Unknown || (j.State == Failed && j.Error == "mcpshka restarted while job was active")
+	return j.State == Running || j.State == Cancelling || (j.State == Unknown && !j.ResourcesReleased) || (j.State == Failed && j.Error == "mcpshka restarted while job was active")
 }
 
 func inProject(work, root string) bool {

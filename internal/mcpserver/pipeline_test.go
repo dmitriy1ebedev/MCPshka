@@ -1,0 +1,102 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/filesystem"
+	"mcpshka/internal/jobs"
+	"mcpshka/internal/policy"
+	"mcpshka/internal/projectprofile"
+	"mcpshka/internal/roadmapscan"
+	"mcpshka/internal/statestore"
+)
+
+func TestPipelineMCPContractsAndWriterFences(t *testing.T) {
+	root, state := t.TempDir(), t.TempDir()
+	for name, data := range map[string]string{"go.mod": "module pipeline.test\n\ngo 1.26\n", "ROADMAP.md": "## P7 — Canary\n- [ ] execution\n"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Mkdir(filepath.Join(root, ".mcpshka"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	stages := []string{"inspect", "modify", "test", "review", "commit", "build", "deploy", "reconnect", "verify", "cleanup"}
+	profile := projectprofile.Profile{Schema: projectprofile.SchemaV1, Name: "canary", Match: projectprofile.Match{Module: "pipeline.test"}, Workflows: map[string]projectprofile.Workflow{}, Pipelines: map[string]projectprofile.Pipeline{"release": {Stages: stages, Rollback: "rollback", Finalizer: "finalizer"}}}
+	for _, name := range append(stages, "rollback", "finalizer") {
+		profile.Workflows[name] = projectprofile.Workflow{Command: "python3", Args: []string{"-c", "pass"}, TimeoutSeconds: 5, OutputLimitBytes: 1024}
+	}
+	raw, err := json.Marshal(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(root, ".mcpshka/profile.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"-c", "user.name=Canary", "-c", "user.email=canary@localhost", "commit", "-qm", "seed"}} {
+		c := exec.Command("git", args...)
+		c.Dir = root
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("seed: %s %v", out, err)
+		}
+	}
+	if _, err := statestore.Open(filepath.Join(state, "state.db")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "state.mode"), []byte("sqlite-v1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+	manager, err := jobs.New(filepath.Join(state, "jobs"), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := New(manager, filesystem.New(p))
+	ctx := context.Background()
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "canary", Version: "1"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	scan, err := roadmapscan.Load(filepath.Join(root, "ROADMAP.md"), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{"id": "mcp-canary", "path": root, "pipeline": "release", "roadmap_sha256": scan.SHA256, "scope": "P7", "idempotency_key": "start-canary"}
+	for i := 0; i < 2; i++ {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "workflow_start", Arguments: args})
+		if err != nil || res.IsError {
+			t.Fatalf("start/retry: %+v %v", res, err)
+		}
+	}
+	probes := []struct {
+		name string
+		args map[string]any
+	}{
+		{"project_lease_acquire", map[string]any{"path": root, "owner": "other", "idempotency_key": "other-lease"}},
+		{"exec_start", map[string]any{"command": "python3", "args": []string{"-c", "pass"}, "workdir": root, "idempotency_key": "other-job"}},
+		{"fs_patch", map[string]any{"path": filepath.Join(root, "ROADMAP.md"), "old_text": "execution", "new_text": "changed", "expected_sha256": scan.SHA256, "idempotency_key": "other-patch"}},
+	}
+	for _, probe := range probes {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: probe.name, Arguments: probe.args})
+		if err == nil && !res.IsError {
+			t.Fatalf("writer bypass: %s", probe.name)
+		}
+	}
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "workflow_status", Arguments: map[string]any{"id": "mcp-canary"}})
+	if err != nil || res.IsError {
+		t.Fatalf("status: %+v %v", res, err)
+	}
+}

@@ -1,7 +1,11 @@
 package jobs
 
 import (
+	"bytes"
+	"context"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +14,79 @@ import (
 	"syscall"
 	"time"
 )
+
+// scopeGone requires both a fresh systemd state and kernel cgroup evidence.
+// A failed query or unreadable membership is never evidence of disappearance.
+func scopeGone(j *Job) (bool, error) {
+	if !validScopeUnit(j.ScopeUnit) || j.ScopeUnit != "mcpshka-job-"+j.ID+".scope" {
+		return false, errors.New("scope identity mismatch: HOLD")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	c := exec.CommandContext(ctx, systemctlPath, "show", "--property=LoadState", "--property=ActiveState", "--property=ControlGroup", "--", j.ScopeUnit)
+	var out bytes.Buffer
+	q := &outputQuota{limit: 4096}
+	c.Stdout = &quotaWriter{dst: &out, quota: q}
+	c.Stderr = &quotaWriter{dst: io.Discard, quota: q}
+	if err := c.Run(); err != nil {
+		return false, errors.New("scope status unavailable: HOLD")
+	}
+	_, dropped := q.stats()
+	if dropped != 0 {
+		return false, errors.New("scope status exceeded budget: HOLD")
+	}
+	return scopeStateGone(j.ScopeUnit, out.String())
+}
+
+func scopeStateGone(unit, raw string) (bool, error) {
+	fields := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			return false, errors.New("invalid scope status")
+		}
+		if _, duplicate := fields[key]; duplicate {
+			return false, errors.New("duplicate scope property")
+		}
+		fields[key] = value
+	}
+	if len(fields) != 3 {
+		return false, errors.New("incomplete scope status")
+	}
+	load, active, group := fields["LoadState"], fields["ActiveState"], fields["ControlGroup"]
+	if active != "inactive" && active != "failed" {
+		return false, errors.New("scope still active: HOLD")
+	}
+	if load != "loaded" && load != "not-found" {
+		return false, errors.New("scope load state unknown: HOLD")
+	}
+	expected := "/system.slice/" + unit
+	if group != "" && group != expected {
+		return false, errors.New("scope cgroup binding mismatch")
+	}
+	if load == "not-found" && group != "" {
+		return false, errors.New("missing scope has cgroup binding")
+	}
+	rawEvents, err := os.ReadFile(filepath.Join(systemSliceCgroup, unit, "cgroup.events"))
+	if os.IsNotExist(err) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if len(rawEvents) > 4096 {
+		return false, errors.New("cgroup events exceeded budget")
+	}
+	for _, line := range strings.Split(string(rawEvents), "\n") {
+		if line == "populated 0" {
+			return true, nil
+		}
+		if line == "populated 1" {
+			return false, errors.New("scope descendants remain: HOLD")
+		}
+	}
+	return false, errors.New("cgroup population unknown: HOLD")
+}
 
 const (
 	systemdRunPath    = "/usr/bin/systemd-run"

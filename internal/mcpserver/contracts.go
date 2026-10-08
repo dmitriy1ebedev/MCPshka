@@ -41,6 +41,8 @@ func contract(probe, recovery, key string) mutationContract {
 }
 
 var mutationContracts = map[string]mutationContract{
+	"workflow_start":             contract("workflow_status", "workflow_resume", "idempotency_key"),
+	"workflow_resume":            contract("workflow_status", "workflow_resume", "idempotency_key"),
 	"rescue_start":               contract("rescue_status", "rescue_start", "idempotency_key"),
 	"network_stage_apply":        contract("network_stage_status", "network_stage_rollback", "idempotency_key"),
 	"network_stage_commit":       contract("network_stage_status", "network_stage_rollback", "idempotency_key"),
@@ -177,6 +179,12 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 			probe = "state_status"
 		} else {
 			args["workflow_id"] = in["workflow_id"]
+		}
+	case "workflow_status":
+		if before && name == "workflow_start" {
+			probe = "state_status"
+		} else {
+			args["id"] = in["id"]
 		}
 	case "codex_task_status":
 		args["session_id"] = in["session_id"]

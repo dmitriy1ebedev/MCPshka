@@ -53,6 +53,18 @@ func TestScopeUnitValidation(t *testing.T) {
 	}
 }
 
+func TestScopeDisappearanceFailsClosed(t *testing.T) {
+	unit := "mcpshka-job-scope-disappearance-test.scope"
+	for _, raw := range []string{"LoadState=loaded\nActiveState=active\nControlGroup=/system.slice/" + unit, "LoadState=loaded\nActiveState=inactive\nControlGroup=/system.slice/other.scope", "LoadState=loaded\nActiveState=inactive", "LoadState=not-found\nActiveState=inactive\nControlGroup=/system.slice/" + unit, "LoadState=loaded\nActiveState=inactive\nControlGroup=\nActiveState=inactive"} {
+		if gone, err := scopeStateGone(unit, raw); gone || err == nil {
+			t.Fatalf("unsafe scope accepted: %q %v", raw, err)
+		}
+	}
+	if gone, err := scopeStateGone(unit, "LoadState=not-found\nActiveState=inactive\nControlGroup="); !gone || err != nil {
+		t.Fatalf("collected scope rejected: %v %v", gone, err)
+	}
+}
+
 func TestSystemdScopeIntegration(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("systemd scope integration requires root")
@@ -89,6 +101,9 @@ func TestSystemdScopeIntegration(t *testing.T) {
 	}
 	if stdout.Text != "scope-ok" {
 		t.Fatalf("scoped stdout=%q", stdout.Text)
+	}
+	if err := m.WithGoneOwner(work, started.ID, func(Snapshot) error { return nil }); err != nil {
+		t.Fatalf("completed scope could not release: %v", err)
 	}
 }
 

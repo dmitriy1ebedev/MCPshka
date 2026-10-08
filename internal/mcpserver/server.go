@@ -39,9 +39,10 @@ import (
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/systeminfo"
 	"mcpshka/internal/verify"
+	"mcpshka/internal/workflow"
 )
 
-const Version = "0.1.79"
+const Version = "0.1.80"
 
 type EmptyInput struct{}
 
@@ -608,7 +609,31 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	deploys := deploy.New(manager.Policy(), filepath.Join(filepath.Dir(manager.StateDir()), "deploys"))
 	verifier := verify.New(manager.Policy())
 	leases := projectlease.New(filepath.Join(filepath.Dir(manager.StateDir()), "leases"), manager.Policy())
-	manager.SetLeaseGuard(leases.Guard)
+	pipelines := workflow.New(manager)
+	pipelines.Admission = func(root string) error {
+		pending, err := deploys.Pending()
+		if err != nil {
+			return err
+		}
+		if pending {
+			return errors.New("deployment pending: HOLD")
+		}
+		status, err := leases.Status(root)
+		if err != nil {
+			return err
+		}
+		if status.Held {
+			return errors.New("project lease already held: HOLD")
+		}
+		return nil
+	}
+	guard := func(path, id string) error {
+		if err := pipelines.Guard(path, id); err != nil {
+			return err
+		}
+		return leases.Guard(path, id)
+	}
+	manager.SetLeaseGuard(guard)
 	idempotencyStore := idempotency.NewWithDatabase(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"), manager.Database())
 	systemdServices := systemdsvc.NewFromEnvironment()
 	dockerService := dockerops.NewFromEnvironment()
@@ -625,6 +650,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	registerRescueTools(registry)
 	registerCodexTools(registry, idempotencyStore)
 	registerStateTools(registry, manager, idempotencyStore)
+	registerPipelineTools(registry, pipelines)
 	closed := false
 	destructive := true
 	nonDestructive := false
@@ -1261,6 +1287,13 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Start one executable without shell interpretation after command-class policy checks. Optional idempotency_key makes transport retries return the original job instead of launching a duplicate. Compatibility: command=mcpshka with args beginning traffic-route is handled in-process through the bounded DIAG root-broker bridge so older cached MCP tool schemas remain usable without granting generic sudo.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ExecStartInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "pipeline" {
+			if _, err := manager.Policy().CheckWorkdir(in.Workdir); err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			out, err := pipelineCompat(pipelines, manager, in)
+			return nil, out, err
+		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && (in.Args[0] == "project-task" || in.Args[0] == "lease-reconcile") {
 			if len(in.Env) > 0 || in.ApprovalToken != "" || in.PlanHash != "" || strings.TrimSpace(in.IdempotencyKey) == "" {
 				return nil, jobs.Snapshot{}, errors.New("managed recovery requires retry key and no overrides")
@@ -1460,10 +1493,16 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 			ExpectedReplacements int
 		}{in.Path, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "fs_patch", payload, func() (filesystem.PatchResult, error) {
-			if err := leases.Guard(filepath.Dir(in.Path), ""); err != nil {
-				return filesystem.PatchResult{}, err
-			}
-			return files.Patch(in.Path, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements)
+			var out filesystem.PatchResult
+			err := manager.WithIdleProject(filepath.Dir(in.Path), func() error {
+				if err := guard(filepath.Dir(in.Path), ""); err != nil {
+					return err
+				}
+				var err error
+				out, err = files.Patch(in.Path, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements)
+				return err
+			})
+			return out, err
 		})
 		return nil, out, err
 	})
@@ -1588,8 +1627,17 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 			Owner string
 		}{in.Path, in.Owner}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_lease_acquire", payload, func() (projectlease.AcquireResult, error) {
-			sum := sha256.Sum256([]byte(in.IdempotencyKey))
-			return leases.AcquireTracked(in.Path, in.Owner, hex.EncodeToString(sum[:16]))
+			var out projectlease.AcquireResult
+			err := manager.WithIdleProject(in.Path, func() error {
+				if err := pipelines.Guard(in.Path, ""); err != nil {
+					return err
+				}
+				sum := sha256.Sum256([]byte(in.IdempotencyKey))
+				var err error
+				out, err = leases.AcquireTracked(in.Path, in.Owner, hex.EncodeToString(sum[:16]))
+				return err
+			})
+			return out, err
 		})
 		if err == nil {
 			current, checkErr := leases.ValidateHolder(in.Path, out.Token)
@@ -2267,6 +2315,9 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, func(), error) {
 				return
 			case <-ticker.C:
 				leases.MaintainManaged(manager, deployments)
+				if err := workflow.New(manager).Maintain(); err != nil {
+					_ = logger.Log(audit.Event{Type: "workflow_maintenance", Result: err.Error()})
+				}
 			}
 		}
 	}()

@@ -49,6 +49,14 @@ type Profile struct {
 	Description string              `json:"description,omitempty"`
 	Match       Match               `json:"match,omitempty"`
 	Workflows   map[string]Workflow `json:"workflows"`
+	Pipelines   map[string]Pipeline `json:"pipelines,omitempty"`
+}
+
+// Pipeline references trusted workflows; it never contains executable evidence.
+type Pipeline struct {
+	Stages    []string `json:"stages"`
+	Rollback  string   `json:"rollback"`
+	Finalizer string   `json:"finalizer"`
 }
 
 type Resolution struct {
@@ -127,6 +135,32 @@ func (s *Service) Plan(path, workflow string) (Plan, error) {
 	if err != nil {
 		return Plan{}, err
 	}
+	return planResolved(resolved, workflow)
+}
+
+// PipelinePlans resolves the profile once so one stage poll does not repeat
+// twelve Git/project probes. All references were checked by validateProfile.
+func (s *Service) PipelinePlans(path, name string) (Resolution, []Plan, error) {
+	resolved, err := s.Resolve(path)
+	if err != nil {
+		return resolved, nil, err
+	}
+	p, ok := resolved.Profile.Pipelines[name]
+	if !ok {
+		return resolved, nil, errors.New("pipeline not defined by trusted profile")
+	}
+	var plans []Plan
+	for _, stage := range append(append([]string(nil), p.Stages...), p.Rollback, p.Finalizer) {
+		plan, err := planResolved(resolved, stage)
+		if err != nil {
+			return resolved, nil, err
+		}
+		plans = append(plans, plan)
+	}
+	return resolved, plans, nil
+}
+
+func planResolved(resolved Resolution, workflow string) (Plan, error) {
 	item, ok := resolved.Profile.Workflows[workflow]
 	if !ok {
 		names := make([]string, 0, len(resolved.Profile.Workflows))
@@ -580,6 +614,32 @@ func validateProfile(profile Profile) error {
 			return err
 		}
 	}
+	if len(profile.Pipelines) > 4 {
+		return errors.New("too many pipelines")
+	}
+	for name, pipeline := range profile.Pipelines {
+		if !validToken(name) || len(pipeline.Stages) != len(workflowSteps) {
+			return errors.New("invalid pipeline")
+		}
+		for i, stage := range pipeline.Stages {
+			if stage != workflowSteps[i] {
+				return errors.New("pipeline must follow the ten workflow steps")
+			}
+		}
+		for _, stage := range append(append([]string(nil), pipeline.Stages...), pipeline.Rollback, pipeline.Finalizer) {
+			if _, ok := profile.Workflows[stage]; !ok {
+				return fmt.Errorf("pipeline workflow %q missing", stage)
+			}
+		}
+		if pipeline.Rollback == pipeline.Finalizer {
+			return errors.New("rollback and finalizer must differ")
+		}
+		for _, stage := range pipeline.Stages {
+			if stage == pipeline.Rollback || stage == pipeline.Finalizer {
+				return errors.New("recovery workflows must be separate")
+			}
+		}
+	}
 	for _, marker := range profile.Match.Markers {
 		if marker == "" || marker != filepath.Base(marker) || marker == "." || marker == ".." {
 			return fmt.Errorf("invalid profile marker %q", marker)
@@ -665,6 +725,11 @@ func cloneProfile(in Profile) Profile {
 	for name, workflow := range in.Workflows {
 		workflow.Args = append([]string(nil), workflow.Args...)
 		out.Workflows[name] = workflow
+	}
+	out.Pipelines = make(map[string]Pipeline, len(in.Pipelines))
+	for name, pipeline := range in.Pipelines {
+		pipeline.Stages = append([]string(nil), pipeline.Stages...)
+		out.Pipelines[name] = pipeline
 	}
 	return out
 }

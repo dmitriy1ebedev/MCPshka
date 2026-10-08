@@ -21,7 +21,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
-## Current alpha: 0.1.a.42
+## Current alpha: 0.1.80
 
 Implemented:
 
@@ -78,6 +78,7 @@ Implemented:
 - project_build launches through the same bounded job manager without shell-string interpretation
 - project_profile resolves reusable bounded workflow profiles; DIAG has a built-in test/build/check profile
 - project_run launches a named profile workflow through the normal policy/job/idempotency path; caller limits can only tighten profile limits
+- workflow_start/status/resume coordinate trusted ten-stage profile pipelines with durable worktree claims, bounded jobs, compensation and receipt-based recovery; see docs/MANAGED_WORKFLOWS.md for limits and remaining P7 acceptance
 - repositories can override or add a profile with a strictly validated non-symlink .mcpshka/profile.json using schema mcpshka.project-profile/v1
 - project_deploy provides a pinned MCPshka self-deploy profile with required idempotency, detached transient execution, atomic rollback preservation and durable deploy status
 - project_deploy_status reads bounded durable deployment state after MCP reconnects

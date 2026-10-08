@@ -1,5 +1,44 @@
 # Managed bounded workflows
 
+## Durable profile pipelines (0.1.80)
+
+A trusted project profile may define `pipelines.release` with `stages` equal to
+`inspect, modify, test, review, commit, build, deploy, reconnect, verify, cleanup`
+and separate `rollback` and `finalizer` workflow names. Each name references an
+existing validated command workflow. No commands are taken from evidence or logs.
+Profiles retain their 64 KiB cap; all resolved pipeline plans together fit 32 KiB.
+
+`workflow_start` takes `id`, `path`, `pipeline`, exact `roadmap_sha256`, ROADMAP
+phase `scope` and `idempotency_key`. Admission requires a clean canonical Git
+worktree, no active project job, no existing lease and no pending deployment.
+Pins, inspection and durable worktree claim share the native admission lock.
+Ordinary jobs, leases and fs_patch cannot bypass the claim. `workflow_status`
+returns durable progress; `workflow_resume` reconciles HOLD without replaying a
+reserved mutation. Background maintenance advances a rotating bounded page of
+ten claims every ten seconds, independently of the client connection.
+
+Cached clients use `exec_start` with `command=mcpshka`, a retry key and args
+`["pipeline","start",ID,PATH,PIPELINE,ROADMAP_SHA,SCOPE]`, or
+`["pipeline","status",ID]` / `["pipeline","resume",ID]`. Read the returned job
+receipt using `job_output`; its completion describes the control request, not
+completion of the pipeline. Use a fresh key for a fresh status observation.
+
+Each stage has a deterministic job ID and durable admission before spawn. A
+known failed exit invokes rollback then finalizer once. After restart, a lost
+exit remains UNKNOWN; verified process-group/scope disappearance permits the
+trusted compensation chain, never fabrication of success or stage replay.
+Live descendants, missing receipts, unavailable authority, changed pins and
+uncertain recovery outcomes retain ownership. Missing pre-spawn receipts require
+explicit reconciliation: absence of a record cannot prove absence of an effect.
+Scope disappearance requires fresh bounded systemd and kernel cgroup evidence.
+
+Stage zero exit is the profile's declared postcondition; semantic assertions
+belong in its test/review/verify workflows. The isolated semantic canary changes,
+tests, commits, builds, installs, verifies and cleans a private artifact; it does
+not deploy the host daemon. Host self-deployment remains owned by the guarded
+updater. Automatic project profile selection and general AI-handoff acceptance
+are separate from this executor; P7 is not declared fully DONE by these tests.
+
 MCPshka 0.1.64 adds an opt-in job-owned writer lease. Existing interactive leases remain explicit-holder leases; they never expire solely by age.
 
 For clients with cached MCP tool schemas, use `exec_start`:

@@ -184,7 +184,10 @@ func unknownGroupGone(j *Job) (bool, error) {
 		return true, nil
 	}
 	if j.ScopeUnit != "" {
-		return false, errors.New("scope ownership needs independent reconciliation: HOLD")
+		gone, err := scopeGone(j)
+		if err != nil || !gone {
+			return false, err
+		}
 	}
 	raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(j.PID), "stat"))
 	if err == nil {
