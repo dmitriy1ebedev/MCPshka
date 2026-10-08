@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"mcpshka/internal/policy"
 )
@@ -112,6 +113,31 @@ func TestLeaseIsAtomicAcrossServiceInstances(t *testing.T) {
 		t.Fatalf("errors=%d want %d", len(errs), contenders-1)
 	}
 	if _, err := New(dir, p).Release(root, winners[0].Token); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLegacyHeartbeatFailsClosedAndStatusNeverReclaims(t *testing.T) {
+	root := t.TempDir()
+	s := testService(t, root)
+	held, err := s.Acquire(root, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Heartbeat(root, held.Token); err == nil {
+		t.Fatal("legacy heartbeat must fail without cross-process CAS")
+	}
+	r := record{ProjectRoot: root, Owner: "owner", Token: held.Token, AcquiredAt: time.Now().UTC().Add(-time.Hour)}
+	status := publicStatusAt(r, time.Now().UTC())
+	if !status.Held || !status.ReconciliationRequired || status.Reclaimable || status.OwnerLiveness != "unverified" {
+		t.Fatalf("old lease should require owner reconciliation, not takeover: %+v", status)
+	}
+	future := r
+	future.AcquiredAt = time.Now().UTC().Add(10 * time.Minute)
+	if got := publicStatusAt(future, time.Now().UTC()); !got.ReconciliationRequired || got.Reclaimable {
+		t.Fatalf("future timestamp should fail closed: %+v", got)
+	}
+	if _, err := s.Release(root, held.Token); err != nil {
 		t.Fatal(err)
 	}
 }

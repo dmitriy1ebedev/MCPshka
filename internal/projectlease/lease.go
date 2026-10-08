@@ -26,6 +26,10 @@ type Service struct {
 	stateErr error
 }
 
+// A lease never expires automatically. A heartbeat is evidence of owner
+// activity, not permission for another writer to take over.
+const leaseReviewAfter = 30 * time.Minute
+
 type record struct {
 	ProjectRoot string    `json:"project_root"`
 	Owner       string    `json:"owner"`
@@ -36,12 +40,17 @@ type record struct {
 }
 
 type Status struct {
-	Held        bool      `json:"held"`
-	ProjectRoot string    `json:"project_root"`
-	Owner       string    `json:"owner,omitempty"`
-	AcquiredAt  time.Time `json:"acquired_at,omitempty"`
-	ExecutionID string    `json:"execution_id,omitempty"`
-	HeartbeatAt time.Time `json:"heartbeat_at,omitempty"`
+	Held                   bool       `json:"held"`
+	ProjectRoot            string     `json:"project_root"`
+	Owner                  string     `json:"owner,omitempty"`
+	AcquiredAt             time.Time  `json:"acquired_at,omitempty"`
+	ExecutionID            string     `json:"execution_id,omitempty"`
+	HeartbeatAt            time.Time  `json:"heartbeat_at,omitempty"`
+	LastHeartbeatAt        *time.Time `json:"last_heartbeat_at,omitempty"`
+	AgeSeconds             int64      `json:"age_seconds,omitempty"`
+	ReconciliationRequired bool       `json:"reconciliation_required"`
+	OwnerLiveness          string     `json:"owner_liveness,omitempty"`
+	Reclaimable            bool       `json:"reclaimable"`
 }
 
 type AcquireResult struct {
@@ -52,6 +61,10 @@ type AcquireResult struct {
 type ReleaseResult struct {
 	ProjectRoot string `json:"project_root"`
 	Released    bool   `json:"released"`
+}
+
+type HeartbeatResult struct {
+	Status Status `json:"status"`
 }
 
 func New(dir string, p *policy.Policy) *Service {
@@ -154,6 +167,16 @@ func (s *Service) AcquireTracked(path, owner, executionID string) (AcquireResult
 		Status: publicStatus(r),
 		Token:  token,
 	}, nil
+}
+
+// Heartbeat retains the older API while using the tracked, token-bound
+// SQLite CAS heartbeat implementation. Legacy leases remain fail-closed.
+func (s *Service) Heartbeat(path, token string) (HeartbeatResult, error) {
+	status, err := s.HeartbeatRefresh(path, token)
+	if err != nil {
+		return HeartbeatResult{}, err
+	}
+	return HeartbeatResult{Status: status}, nil
 }
 
 func (s *Service) Status(path string) (Status, error) {
@@ -261,13 +284,37 @@ func (s *Service) readRecord(path string) (record, error) {
 }
 
 func publicStatus(r record) Status {
+	return publicStatusAt(r, time.Now().UTC())
+}
+
+func publicStatusAt(r record, now time.Time) Status {
+	last := r.AcquiredAt
+	var heartbeat *time.Time
+	if !r.HeartbeatAt.IsZero() {
+		t := r.HeartbeatAt
+		heartbeat = &t
+		if t.After(last) {
+			last = t
+		}
+	}
+	age := now.Sub(last)
+	if age < 0 {
+		age = 0
+	}
+	// This is an advisory signal only: age does not prove owner death.
+	review := now.Sub(last) >= leaseReviewAfter || last.After(now.Add(5*time.Minute))
 	return Status{
-		Held:        true,
-		ProjectRoot: r.ProjectRoot,
-		Owner:       r.Owner,
-		AcquiredAt:  r.AcquiredAt,
-		ExecutionID: r.ExecutionID,
-		HeartbeatAt: r.HeartbeatAt,
+		Held:                   true,
+		ProjectRoot:            r.ProjectRoot,
+		Owner:                  r.Owner,
+		AcquiredAt:             r.AcquiredAt,
+		ExecutionID:            r.ExecutionID,
+		HeartbeatAt:            r.HeartbeatAt,
+		LastHeartbeatAt:        heartbeat,
+		AgeSeconds:             int64(age / time.Second),
+		ReconciliationRequired: review,
+		OwnerLiveness:          "unverified",
+		Reclaimable:            false,
 	}
 }
 
