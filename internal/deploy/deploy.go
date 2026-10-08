@@ -231,7 +231,7 @@ func (s *Service) Start(ctx context.Context, path, candidate, expectedVersion st
 		"--collect",
 		"--no-block",
 		"--property=Type=oneshot",
-		"--property=TimeoutStartSec=120s",
+		"--property=TimeoutStartSec=300s",
 		"--property=UMask=0077",
 		helperReal,
 		"deploy",

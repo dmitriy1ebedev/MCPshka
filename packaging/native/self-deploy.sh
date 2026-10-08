@@ -143,6 +143,7 @@ rollback_after_swap() {
     python3 "$STATE_HELPER" deactivate /var/lib/mcpshka >/dev/null || { write_status rollback_failed "" "$EXPECTED_OLD" "$(date -u +%FT%TZ)"; exit 1; }
   fi
   systemctl restart "$SERVICE" || true
+  systemctl start "$TUNNEL" || true
   if verify_runtime "$EXPECTED_OLD"; then
     write_status rolled_back "$EXPECTED_OLD" "$EXPECTED_OLD" "$(date -u +%FT%TZ)" || true
   else
@@ -210,6 +211,7 @@ mv -f "$new_tmp" "$TARGET"
 if ! systemctl restart "$SERVICE"; then
   rollback_after_swap "service restart failed"
 fi
+systemctl start "$TUNNEL" || rollback_after_swap "tunnel start failed"
 if ! verify_runtime "$EXPECTED_NEW"; then
   rollback_after_swap "runtime verification failed"
 fi

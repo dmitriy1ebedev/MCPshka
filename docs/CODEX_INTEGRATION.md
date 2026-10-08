@@ -3,7 +3,9 @@
 MCPshka connects to the existing local Codex app-server daemon. It does not
 read auth/config files, expose its socket, spawn a second worker or resume an
 unloaded session. The bridge pins the Unix socket and limits methods, input,
-response size and request duration. Root broker remains UID/MainPID-bound.
+response size and request duration. Root broker remains UID/MainPID-bound. Pinned clients run in short bounded
+transient units; the broker keeps ProtectHome/PrivateTmp and its read-only
+filesystem. No auth files are opened by the Codex bridge.
 
 Capabilities and MCP tools:
 

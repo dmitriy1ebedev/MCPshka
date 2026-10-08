@@ -3,6 +3,7 @@ package rootbroker
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -122,9 +123,19 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	child, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(child, bin, args...)
-	if family == "codex" {
-		cmd = exec.CommandContext(child, bin, args[0])
-		cmd.Stdin = strings.NewReader(args[1])
+	if family == "codex" || family == "state-backup" {
+		// Keep the broker's ProtectHome/PrivateTmp/read-only filesystem intact.
+		// Only pinned short-lived capability clients run in bounded transient units.
+		digest := sha256.Sum256([]byte(family + "\x00" + strings.Join(args, "\x00")))
+		unit := fmt.Sprintf("mcpshka-cap-%x", digest[:12])
+		argv := []string{"--quiet", "--collect", "--wait", "--pipe", "--unit=" + unit, "--property=Type=exec", "--property=RuntimeMaxSec=30s", "--property=TimeoutStartSec=30s", "--property=MemoryMax=256M", "--property=CPUQuota=50%", "--property=TasksMax=32", "--property=UMask=0077", "--property=NoNewPrivileges=yes", "/usr/bin/python3", bin, args[0]}
+		if family == "state-backup" {
+			argv = append(argv, args[1])
+		}
+		cmd = exec.CommandContext(child, "/usr/bin/systemd-run", argv...)
+		if family == "codex" {
+			cmd.Stdin = strings.NewReader(args[1])
+		}
 	}
 	cmd.Env = []string{
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -301,7 +312,7 @@ func validateSystemdRun(args []string) error {
 	switch helper {
 	case "/usr/local/libexec/mcpshka-self-deploy":
 		if len(args) != 13 ||
-			args[4] != "--property=TimeoutStartSec=120s" ||
+			(args[4] != "--property=TimeoutStartSec=120s" && args[4] != "--property=TimeoutStartSec=300s") ||
 			args[7] != "deploy" {
 			return errors.New("unsupported self-deploy transient")
 		}
