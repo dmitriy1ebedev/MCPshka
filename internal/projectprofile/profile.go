@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
@@ -90,7 +91,7 @@ func New(p *policy.Policy) *Service {
 	return &Service{
 		policy:   p,
 		projects: project.New(p),
-		builtins: []Profile{diagProfile()},
+		builtins: []Profile{diagProfile(), mcpshkaProfile()},
 	}
 }
 
@@ -562,11 +563,19 @@ func FinishCheckpoint(db *statestore.DB, id, expectedFingerprint string) (Checkp
 }
 
 func readProfile(path string) (Profile, error) {
-	f, err := os.Open(path)
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return Profile{}, err
 	}
+	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return Profile{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return Profile{}, errors.New("profile requires regular file")
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxProfileBytes+1))
 	if err != nil {
 		return Profile{}, err
@@ -758,4 +767,12 @@ func diagProfile() Profile {
 			},
 		},
 	}
+}
+
+func mcpshkaProfile() Profile {
+	return Profile{Schema: SchemaV1, Name: "mcpshka", Description: "Bounded MCPshka development workflows.", Match: Match{Module: "mcpshka", Markers: []string{"go.mod"}}, Workflows: map[string]Workflow{
+		"test":  {Command: "go", Args: []string{"test", "-p", "1", "./..."}, TimeoutSeconds: 600, OutputLimitBytes: 32768},
+		"build": {Command: "go", Args: []string{"build", "-p", "1", "-buildvcs=false", "./..."}, TimeoutSeconds: 300, OutputLimitBytes: 16384},
+		"check": {Command: "go", Args: []string{"vet", "-p", "1", "./..."}, TimeoutSeconds: 300, OutputLimitBytes: 16384},
+	}}
 }

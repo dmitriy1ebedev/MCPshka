@@ -1,5 +1,20 @@
 # Managed bounded workflows
 
+## Read-only project handoff (0.1.81)
+
+`project_context` takes `path` and optional `expected_roadmap_sha256` and returns
+at most 32 KiB of UNTRUSTED evidence: canonical Git root/revision, dirty status,
+ROADMAP/current item, durable claim, writer lease, jobs, pending deployment and
+available test/build/deploy/verify profiles. A nested project cannot hide the
+parent worktree claim. Missing capabilities produce warnings; a copied module
+does not claim the host deployment capability. Metadata reads are bounded and
+reject FIFO/symlink inputs without blocking. No ownership is transferred.
+
+Cached clients use `exec_start` with command `mcpshka`, args
+`["project-context",PATH]` or `["project-context",PATH,ROADMAP_SHA]`, a fresh
+observation key and then `job_output`. This receipt is evidence, not permission
+to replay an UNKNOWN mutation or destroy another session's work.
+
 ## Durable profile pipelines (0.1.80)
 
 A trusted project profile may define `pipelines.release` with `stages` equal to

@@ -3,17 +3,14 @@
 package workflow
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
-	"strings"
 	"time"
 
 	"mcpshka/internal/deploy"
@@ -82,6 +79,27 @@ func (e *Engine) Get(id string) (Run, error) {
 	err = json.Unmarshal(raw, &r)
 	return r, err
 }
+
+func (e *Engine) ProjectClaim(root string) (*Run, error) {
+	if e.db == nil {
+		return nil, nil
+	}
+	id, err := e.db.Get(claimKey(root))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	r, err := e.Get(string(id))
+	if err != nil {
+		return nil, err
+	}
+	if r.Root != root {
+		return nil, errors.New("claim root mismatch")
+	}
+	return &r, nil
+}
 func (e *Engine) save(old Run, next Run) (Run, error) {
 	a, _ := json.Marshal(old)
 	b, _ := json.Marshal(next)
@@ -90,20 +108,6 @@ func (e *Engine) save(old Run, next Run) (Run, error) {
 		err = errors.New("pipeline changed concurrently: reconcile")
 	}
 	return next, err
-}
-func revision(root string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	c := exec.CommandContext(ctx, "git", "-C", root, "rev-parse", "--verify", "HEAD")
-	b, err := c.Output()
-	v := strings.TrimSpace(string(b))
-	if err != nil || len(v) != 40 && len(v) != 64 {
-		return "", errors.New("Git revision unavailable")
-	}
-	if _, err := hex.DecodeString(v); err != nil {
-		return "", err
-	}
-	return v, nil
 }
 func (e *Engine) plans(path, name string) (string, []projectprofile.Plan, error) {
 	resolved, plans, err := e.profiles.PipelinePlans(path, name)
@@ -157,7 +161,7 @@ func (e *Engine) Start(path, name, id, roadmapSHA, scope string) (Run, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Run{}, err
 	}
-	rev, err := revision(root)
+	rev, err := gitops.New(e.manager.Policy()).Revision(root)
 	if err != nil {
 		return Run{}, err
 	}
@@ -179,7 +183,7 @@ func (e *Engine) Start(path, name, id, roadmapSHA, scope string) (Run, error) {
 		if err != nil || status.Dirty || status.Truncated {
 			return errors.New("starting worktree changed: HOLD")
 		}
-		current, err := revision(root)
+		current, err := gitops.New(e.manager.Policy()).Revision(root)
 		if err != nil || current != rev {
 			return errors.New("starting revision changed: HOLD")
 		}
@@ -365,7 +369,7 @@ func (e *Engine) Tick(id string) (Run, error) {
 		return e.hold(r, "roadmap changed: "+err.Error())
 	}
 	if r.Index == 0 {
-		rev, err := revision(r.Root)
+		rev, err := gitops.New(e.manager.Policy()).Revision(r.Root)
 		if err != nil || rev != r.Revision {
 			return e.hold(r, "starting Git revision changed")
 		}

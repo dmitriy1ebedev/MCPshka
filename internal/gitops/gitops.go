@@ -3,6 +3,7 @@ package gitops
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -144,6 +145,26 @@ func (s *Service) RepoRoot(path string) (string, error) {
 		dir = parent
 	}
 	return "", fmt.Errorf("no git repository found for %q", path)
+}
+
+// Revision reads one bounded immutable Git identity through the same policy.
+func (s *Service) Revision(path string) (string, error) {
+	root, err := s.RepoRoot(path)
+	if err != nil {
+		return "", err
+	}
+	out, stderr, _, truncated, err := runBounded(root, 3*time.Second, 128, "git", "rev-parse", "--verify", "HEAD")
+	if err != nil {
+		return "", commandError("git revision", err, stderr)
+	}
+	value := strings.TrimSpace(string(out))
+	if truncated || len(value) != 40 && len(value) != 64 {
+		return "", errors.New("invalid Git revision")
+	}
+	if _, err := hex.DecodeString(value); err != nil {
+		return "", errors.New("invalid Git revision")
+	}
+	return value, nil
 }
 
 func parseStatus(root, text string) StatusResult {

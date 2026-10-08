@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/policy"
@@ -89,7 +90,7 @@ func (s *Service) Detect(path string) (Result, error) {
 			}
 		}
 	}
-	if b, err := os.ReadFile(filepath.Join(result.Root, "go.mod")); err == nil {
+	if b, err := readSmallFile(filepath.Join(result.Root, "go.mod"), 65536); err == nil {
 		line := strings.SplitN(string(b), "\n", 2)[0]
 		if strings.HasPrefix(line, "module ") {
 			result.Description = strings.TrimPrefix(line, "module ")
@@ -207,11 +208,19 @@ func hasMakeTestTarget(path string) bool {
 }
 
 func readSmallFile(path string, max int64) ([]byte, error) {
-	f, err := os.Open(path)
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
 	}
+	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("planning requires regular file")
+	}
 	b, err := io.ReadAll(io.LimitReader(f, max+1))
 	if err != nil {
 		return nil, err

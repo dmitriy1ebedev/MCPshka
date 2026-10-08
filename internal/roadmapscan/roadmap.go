@@ -41,7 +41,7 @@ type Snapshot struct {
 // expectedSHA256 is required for a previously approved/pinned plan.
 // The returned Next is advisory only: DONE still requires acceptance evidence.
 func Load(path, expectedSHA256 string) (Snapshot, error) {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NOFOLLOW, 0)
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("open roadmap: %w", err)
 	}

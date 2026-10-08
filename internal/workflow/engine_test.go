@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"mcpshka/internal/gitops"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectprofile"
@@ -315,7 +316,7 @@ events=p/'events'; events.write_text((events.read_text() if events.exists() else
 	if done.State != "done" {
 		t.Fatalf("canary failed: %+v", done)
 	}
-	rev, err := revision(root)
+	rev, err := gitops.New(e.manager.Policy()).Revision(root)
 	if err != nil || rev == r.Revision {
 		t.Fatal("canary did not commit")
 	}
