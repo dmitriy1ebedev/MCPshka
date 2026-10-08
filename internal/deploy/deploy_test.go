@@ -263,3 +263,17 @@ func TestStatusRejectsInvalidID(t *testing.T) {
 		}
 	}
 }
+
+// The new release numbering must deploy over a legacy alpha version without
+// renaming or interpreting the previous binary's identity.
+func TestStartAcceptsStageTierReleaseVersion(t *testing.T) {
+	s, repo, candidate, _ := testService(t, nil)
+	writeVersionBinary(t, candidate, "0.1.55")
+	out, err := s.Start(context.Background(), repo, candidate, "0.1.55")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.CurrentVersion != "0.1.a.24" || out.TargetVersion != "0.1.55" {
+		t.Fatalf("unexpected identities: current=%q target=%q", out.CurrentVersion, out.TargetVersion)
+	}
+}

@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"mcpshka/internal/statestore"
 )
 
 type State string
@@ -48,11 +50,18 @@ type Status struct {
 }
 
 type Store struct {
-	dir string
+	dir      string
+	database *statestore.DB
 }
 
 func New(dir string) *Store {
 	return &Store{dir: dir}
+}
+
+// NewWithDatabase selects SQLite as the sole record authority. Legacy JSON must
+// be migrated before selection; a missing SQL record never falls back to JSON.
+func NewWithDatabase(dir string, database *statestore.DB) *Store {
+	return &Store{dir: dir, database: database}
 }
 
 func Fingerprint(operation string, payload any) (string, error) {
@@ -81,8 +90,10 @@ func (s *Store) Begin(key, operation, fingerprint string) (BeginResult, error) {
 	if operation == "" || fingerprint == "" {
 		return BeginResult{}, errors.New("operation and fingerprint are required")
 	}
-	if err := os.MkdirAll(s.dir, 0700); err != nil {
-		return BeginResult{}, fmt.Errorf("create idempotency directory: %w", err)
+	if s.database == nil {
+		if err := os.MkdirAll(s.dir, 0700); err != nil {
+			return BeginResult{}, fmt.Errorf("create idempotency directory: %w", err)
+		}
 	}
 
 	entry := Entry{
@@ -95,6 +106,23 @@ func (s *Store) Begin(key, operation, fingerprint string) (BeginResult, error) {
 	data, err := encodeEntry(entry)
 	if err != nil {
 		return BeginResult{}, err
+	}
+	if s.database != nil {
+		fresh, err := s.database.PutIfAbsent(s.databaseKey(s.pathForKey(key)), data)
+		if err != nil {
+			return BeginResult{}, err
+		}
+		if fresh {
+			return BeginResult{Entry: entry, Fresh: true}, nil
+		}
+		existing, err := s.read(s.pathForKey(key))
+		if err != nil {
+			return BeginResult{}, err
+		}
+		if existing.KeyHash != hashKey(key) || existing.Operation != operation || existing.Fingerprint != fingerprint {
+			return BeginResult{}, ErrConflict
+		}
+		return BeginResult{Entry: existing, Fresh: false}, nil
 	}
 	tmp, err := writeTemp(s.dir, data)
 	if err != nil {
@@ -160,7 +188,11 @@ func (s *Store) Lookup(key string) (Status, error) {
 
 func (s *Store) finish(key, operation, fingerprint string, state State, result json.RawMessage, message string) error {
 	final := s.pathForKey(key)
-	entry, err := s.read(final)
+	previous, err := s.readData(final)
+	if err != nil {
+		return err
+	}
+	entry, err := decodeEntry(previous)
 	if err != nil {
 		return err
 	}
@@ -180,6 +212,16 @@ func (s *Store) finish(key, operation, fingerprint string, state State, result j
 	data, err := encodeEntry(entry)
 	if err != nil {
 		return err
+	}
+	if s.database != nil {
+		changed, err := s.database.Replace(s.databaseKey(final), previous, data)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			return ErrConflict
+		}
+		return nil
 	}
 	tmp, err := writeTemp(s.dir, data)
 	if err != nil {
@@ -220,10 +262,23 @@ func (s *Store) pathForKey(key string) string {
 }
 
 func (s *Store) read(path string) (Entry, error) {
-	data, err := os.ReadFile(path)
+	data, err := s.readData(path)
 	if err != nil {
 		return Entry{}, err
 	}
+	return decodeEntry(data)
+}
+
+func (s *Store) readData(path string) ([]byte, error) {
+	if s.database != nil {
+		return s.database.Get(s.databaseKey(path))
+	}
+	return os.ReadFile(path)
+}
+
+func (s *Store) databaseKey(path string) string { return "idempotency/" + filepath.Base(path) }
+
+func decodeEntry(data []byte) (Entry, error) {
 	var entry Entry
 	if err := json.Unmarshal(data, &entry); err != nil {
 		return Entry{}, fmt.Errorf("decode idempotency record: %w", err)

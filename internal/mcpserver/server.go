@@ -39,7 +39,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.a.54"
+const Version = "0.1.55"
 
 type EmptyInput struct{}
 

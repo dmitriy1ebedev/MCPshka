@@ -20,6 +20,23 @@ Drive folder: https://drive.google.com/drive/folders/1dmGZnMvzAWIfOmBeYmOHq6-CmW
 
 The existing rclone shared-client profile receives HTTP 403 on root/name listing. Supplying the verified folder ID enabled upload; `rclone backend copyid` with the observed file ID enabled download without name listing. The connected Google Drive connector independently confirmed the file exists and is not shared. Downloaded ciphertext matched the upload's SHA-256; decrypted database matched the source; clean restoration reproduced all nine original files exactly. No duplicate retry uploads were made.
 
+## Native runtime-store preparation
+
+The `internal/statestore` backend uses the existing fixed `/usr/bin/sqlite3`
+CLI with SQLite WAL, private files, atomic insert and compare-and-swap,
+SHA-256 validation, a five-second process deadline, a 64 MiB database ceiling
+and bounded records/output. SQL containing state is sent through stdin.
+Safe CLI mode, disabled trusted schema and exact schema-column checks reject
+injected triggers and filesystem functions. Schema 1 and 2 are supported.
+
+An explicit `idempotency.NewWithDatabase` adapter selects SQLite as the sole
+record authority. It never falls back to, or mirrors, legacy JSON. Tests cover
+concurrent inserts, restart durability, stale compare-and-swap, corruption,
+unknown schema, symlinks, schema 2 and injected triggers; idempotency tests
+cover replay and deliberate legacy-data import. Runtime activation remains
+pending migration and rollback acceptance; the server still uses its existing
+store by default.
+
 ## Remaining P3 work
 
 - Registration audit: existing `project_deploy`, staged network, service and Docker action tools already require request idempotency keys. `exec_start`, `fs_patch`, project jobs and lease operations retain optional legacy keys; `approval_request` needs request deduplication; `job_cancel` needs a declared natural-key contract and irreversible-action handling. A declaration alone must not disguise these gaps. Bind every declared probe/recovery/before-after obligation to actual handlers, then enable registration rejection only after coverage and compatibility tests.
