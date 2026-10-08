@@ -2,9 +2,11 @@ package projectprofile
 
 import (
 	"encoding/json"
+	"mcpshka/internal/jobs"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"mcpshka/internal/policy"
 	"mcpshka/internal/statestore"
@@ -171,6 +173,60 @@ func TestWorkflowJobBindingCAS(t *testing.T) {
 	next, ok, err := AdvanceCheckpoint(db, done, "modify", "pending")
 	if err != nil || !ok || next.JobID != "" {
 		t.Fatalf("job leaked to next stage: %+v %v", next, err)
+	}
+}
+
+func TestWorkflowJobReceiptReconciliation(t *testing.T) {
+	root := t.TempDir()
+	db, err := statestore.Open(filepath.Join(root, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobRoot := filepath.Join(root, "jobs")
+	manager, err := jobs.New(jobRoot, &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	cp, _, err := StartCheckpoint(db, "p7-job-receipt", hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, ok, err := AdvanceCheckpoint(db, cp, "inspect", "running")
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	if _, _, err := ReconcileCheckpointJob(db, cp, manager); err == nil {
+		t.Fatal("accepted unbound job")
+	}
+	job, err := manager.StartWithOptions("true", nil, root, jobs.StartOptions{Timeout: 10 * time.Second, OutputLimitBytes: 1024})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp, ok, err = BindCheckpointJob(db, cp, job.ID)
+	if err != nil || !ok {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		s, err := manager.Get(job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.State == jobs.Done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("job did not finish")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cp, ok, err = ReconcileCheckpointJob(db, cp, manager)
+	if err != nil || !ok || cp.Status != "done" {
+		t.Fatalf("receipt: %+v %v", cp, err)
+	}
+	if _, _, err := ReconcileCheckpointJob(db, cp, manager); err == nil {
+		t.Fatal("replayed terminal receipt")
 	}
 }
 

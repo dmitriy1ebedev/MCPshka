@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/project"
 	"mcpshka/internal/statestore"
@@ -362,6 +363,31 @@ func BindCheckpointJob(db *statestore.DB, current Checkpoint, jobID string) (Che
 	}
 	ok, err := db.Replace(key, raw, encoded)
 	return next, ok, err
+}
+
+// ReconcileCheckpointJob verifies the recorded bounded job's actual terminal
+// receipt before advancing. UNKNOWN or missing jobs are never treated as success.
+func ReconcileCheckpointJob(db *statestore.DB, current Checkpoint, manager *jobs.Manager) (Checkpoint, bool, error) {
+	if manager == nil || current.JobID == "" {
+		return Checkpoint{}, false, errors.New("recorded job and manager required")
+	}
+	if current.Status != "running" && current.Status != "unknown" {
+		return Checkpoint{}, false, errors.New("job stage not eligible for receipt reconciliation")
+	}
+	job, err := manager.Get(current.JobID)
+	if err != nil {
+		return Checkpoint{}, false, err
+	}
+	if job.State == jobs.Unknown || job.State == jobs.Running || job.State == jobs.Cancelling {
+		return Checkpoint{}, false, errors.New("job not terminal: HOLD")
+	}
+	if job.State != jobs.Done || job.ExitCode == nil || *job.ExitCode != 0 {
+		return Checkpoint{}, false, errors.New("job did not complete successfully: HOLD")
+	}
+	if current.Status == "unknown" {
+		return ReconcileCheckpoint(db, current, "verified bounded job receipt "+job.ID, "done")
+	}
+	return AdvanceCheckpoint(db, current, current.Step, "done")
 }
 
 // ResumeCheckpoint is a fail-closed restart decision: an in-flight step
