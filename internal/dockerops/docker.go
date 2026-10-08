@@ -167,7 +167,7 @@ func (s *Service) List(ctx context.Context, maxEntries int) (ListResult, error) 
 		// The broker combines stdout and stderr. Docker CLI warnings can
 		// precede JSON rows; retain them as bounded diagnostic evidence.
 		// Any other non-JSON line is still a hard parse error.
-		if strings.HasPrefix(line, "WARNING:") || strings.HasPrefix(line, "WARN[") {
+		if strings.HasPrefix(line, "WARNING:") || strings.HasPrefix(line, "WARNING ") || strings.HasPrefix(line, "WARN[") {
 			if len(result.Warnings) >= 8 {
 				result.Truncated = true
 				continue

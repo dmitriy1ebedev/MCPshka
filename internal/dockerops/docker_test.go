@@ -75,6 +75,7 @@ func TestListBoundsWarningEvidence(t *testing.T) {
 func TestListWarningsOnlyCannotMasqueradeAsEmptyInventory(t *testing.T) {
 	for _, raw := range []string{
 		"WARNING: Docker daemon notice\n",
+		"WARNING Docker daemon notice\n",
 		"WARN[0000] no usable data\n",
 		"WARNING: Docker warning\n{\"Names\":\"../invalid\",\"State\":\"running\"}\n",
 	} {
