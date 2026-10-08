@@ -26,18 +26,28 @@ type Service struct {
 	stateErr error
 }
 
+// A lease never expires automatically. A heartbeat is evidence of owner
+// activity, not permission for another writer to take over.
+const leaseReviewAfter = 30 * time.Minute
+
 type record struct {
 	ProjectRoot string    `json:"project_root"`
 	Owner       string    `json:"owner"`
 	Token       string    `json:"token"`
 	AcquiredAt  time.Time `json:"acquired_at"`
+	HeartbeatAt time.Time `json:"heartbeat_at,omitempty"`
 }
 
 type Status struct {
-	Held        bool      `json:"held"`
-	ProjectRoot string    `json:"project_root"`
-	Owner       string    `json:"owner,omitempty"`
-	AcquiredAt  time.Time `json:"acquired_at,omitempty"`
+	Held                   bool       `json:"held"`
+	ProjectRoot            string     `json:"project_root"`
+	Owner                  string     `json:"owner,omitempty"`
+	AcquiredAt             time.Time  `json:"acquired_at,omitempty"`
+	LastHeartbeatAt        *time.Time `json:"last_heartbeat_at,omitempty"`
+	AgeSeconds             int64      `json:"age_seconds,omitempty"`
+	ReconciliationRequired bool       `json:"reconciliation_required"`
+	OwnerLiveness          string     `json:"owner_liveness,omitempty"`
+	Reclaimable            bool       `json:"reclaimable"`
 }
 
 type AcquireResult struct {
@@ -48,6 +58,10 @@ type AcquireResult struct {
 type ReleaseResult struct {
 	ProjectRoot string `json:"project_root"`
 	Released    bool   `json:"released"`
+}
+
+type HeartbeatResult struct {
+	Status Status `json:"status"`
 }
 
 func New(dir string, p *policy.Policy) *Service {
@@ -137,6 +151,58 @@ func (s *Service) Acquire(path, owner string) (AcquireResult, error) {
 		Status: publicStatus(r),
 		Token:  token,
 	}, nil
+}
+
+// Heartbeat renews evidence only for the current token holder. It never
+// reclaims an old lease, and a concurrent release cannot be resurrected.
+func (s *Service) Heartbeat(path, token string) (HeartbeatResult, error) {
+	if s.stateErr != nil {
+		return HeartbeatResult{}, s.stateErr
+	}
+	if token == "" {
+		return HeartbeatResult{}, errors.New("lease token is required")
+	}
+	// Legacy file records have no cross-process compare-and-swap operation.
+	if s.database == nil {
+		return HeartbeatResult{}, errors.New("lease heartbeat requires SQLite CAS")
+	}
+	root, err := s.projectRoot(path)
+	if err != nil {
+		return HeartbeatResult{}, err
+	}
+	key := "leases/" + filepath.Base(s.leasePath(root))
+	data, err := s.database.Get(key)
+	if err != nil {
+		return HeartbeatResult{}, err
+	}
+	var r record
+	if err := json.Unmarshal(data, &r); err != nil {
+		return HeartbeatResult{}, fmt.Errorf("decode lease: %w", err)
+	}
+	if r.ProjectRoot != root || r.Owner == "" || r.AcquiredAt.IsZero() || r.Token == "" {
+		return HeartbeatResult{}, errors.New("invalid lease record")
+	}
+	if len(token) != len(r.Token) || subtle.ConstantTimeCompare([]byte(token), []byte(r.Token)) != 1 {
+		return HeartbeatResult{}, errors.New("lease token does not match current holder")
+	}
+	now := time.Now().UTC()
+	if now.Before(r.AcquiredAt) || (!r.HeartbeatAt.IsZero() && now.Before(r.HeartbeatAt)) {
+		return HeartbeatResult{}, errors.New("clock moved backwards; lease requires reconciliation")
+	}
+	r.HeartbeatAt = now
+	updated, err := json.Marshal(r)
+	if err != nil {
+		return HeartbeatResult{}, err
+	}
+	updated = append(updated, '\n')
+	ok, err := s.database.Replace(key, data, updated)
+	if err != nil {
+		return HeartbeatResult{}, err
+	}
+	if !ok {
+		return HeartbeatResult{}, errors.New("lease changed during heartbeat")
+	}
+	return HeartbeatResult{Status: publicStatus(r)}, nil
 }
 
 func (s *Service) Status(path string) (Status, error) {
@@ -244,11 +310,35 @@ func (s *Service) readRecord(path string) (record, error) {
 }
 
 func publicStatus(r record) Status {
+	return publicStatusAt(r, time.Now().UTC())
+}
+
+func publicStatusAt(r record, now time.Time) Status {
+	last := r.AcquiredAt
+	var heartbeat *time.Time
+	if !r.HeartbeatAt.IsZero() {
+		t := r.HeartbeatAt
+		heartbeat = &t
+		if t.After(last) {
+			last = t
+		}
+	}
+	age := now.Sub(last)
+	if age < 0 {
+		age = 0
+	}
+	// This is an advisory signal only: age does not prove owner death.
+	review := now.Sub(last) >= leaseReviewAfter || last.After(now.Add(5*time.Minute))
 	return Status{
-		Held:        true,
-		ProjectRoot: r.ProjectRoot,
-		Owner:       r.Owner,
-		AcquiredAt:  r.AcquiredAt,
+		Held:                   true,
+		ProjectRoot:            r.ProjectRoot,
+		Owner:                  r.Owner,
+		AcquiredAt:             r.AcquiredAt,
+		LastHeartbeatAt:        heartbeat,
+		AgeSeconds:             int64(age / time.Second),
+		ReconciliationRequired: review,
+		OwnerLiveness:          "unverified",
+		Reclaimable:            false,
 	}
 }
 
