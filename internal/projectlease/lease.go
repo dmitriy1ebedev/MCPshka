@@ -31,6 +31,8 @@ type record struct {
 	Owner       string    `json:"owner"`
 	Token       string    `json:"token"`
 	AcquiredAt  time.Time `json:"acquired_at"`
+	ExecutionID string    `json:"execution_id,omitempty"`
+	HeartbeatAt time.Time `json:"heartbeat_at,omitempty"`
 }
 
 type Status struct {
@@ -38,6 +40,8 @@ type Status struct {
 	ProjectRoot string    `json:"project_root"`
 	Owner       string    `json:"owner,omitempty"`
 	AcquiredAt  time.Time `json:"acquired_at,omitempty"`
+	ExecutionID string    `json:"execution_id,omitempty"`
+	HeartbeatAt time.Time `json:"heartbeat_at,omitempty"`
 }
 
 type AcquireResult struct {
@@ -59,6 +63,16 @@ func New(dir string, p *policy.Policy) *Service {
 }
 
 func (s *Service) Acquire(path, owner string) (AcquireResult, error) {
+	return s.AcquireTracked(path, owner, "")
+}
+
+// AcquireTracked records a stable operation identity alongside a single-writer
+// lease. Legacy Acquire remains compatible, but untracked leases must never be
+// automatically reclaimed on elapsed time alone.
+func (s *Service) AcquireTracked(path, owner, executionID string) (AcquireResult, error) {
+	if executionID != "" && !validExecutionID(executionID) {
+		return AcquireResult{}, errors.New("invalid lease execution id")
+	}
 	if s.stateErr != nil {
 		return AcquireResult{}, s.stateErr
 	}
@@ -77,11 +91,14 @@ func (s *Service) Acquire(path, owner string) (AcquireResult, error) {
 	if err != nil {
 		return AcquireResult{}, err
 	}
+	now := time.Now().UTC()
 	r := record{
 		ProjectRoot: root,
 		Owner:       owner,
 		Token:       token,
-		AcquiredAt:  time.Now().UTC(),
+		AcquiredAt:  now,
+		ExecutionID: executionID,
+		HeartbeatAt: now,
 	}
 	data, err := json.Marshal(r)
 	if err != nil {
@@ -249,6 +266,8 @@ func publicStatus(r record) Status {
 		ProjectRoot: r.ProjectRoot,
 		Owner:       r.Owner,
 		AcquiredAt:  r.AcquiredAt,
+		ExecutionID: r.ExecutionID,
+		HeartbeatAt: r.HeartbeatAt,
 	}
 }
 

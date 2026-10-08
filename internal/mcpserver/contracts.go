@@ -58,6 +58,7 @@ var mutationContracts = map[string]mutationContract{
 	"project_build":              contract("job_status", "job_cancel", "idempotency_key"),
 	"project_lease_acquire":      contract("project_lease_status", "project_lease_release", "idempotency_key"),
 	"project_lease_release":      contract("project_lease_status", "project_lease_acquire", "idempotency_key"),
+	"project_lease_heartbeat":    contract("project_lease_status", "project_lease_release", "idempotency_key"),
 	"project_deploy":             contract("project_deploy_status", "project_deploy", "idempotency_key"),
 	"broker_install":             contract("control_path_status", "APPROVAL_REQUIRED", "idempotency_key"),
 	"service_user_migrate":       contract("control_path_status", "APPROVAL_REQUIRED", "idempotency_key"),
