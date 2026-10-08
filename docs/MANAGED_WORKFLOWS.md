@@ -42,6 +42,10 @@ Read-only `mcpshka roadmap-scan <allowed-root/ROADMAP.md> [sha256-pin]` reuses t
 
 `TestManagedWorkflowHandoffAcrossMCPSessions` uses real MCP in-memory client/server sessions backed by a dedicated SQLite authority. After AI client disconnect, a second client retries the *same* managed key and receives the original job ID. A competing writer gets HOLD; that failed idempotency key remains failed even after the original job exits, preventing surprise execution. After verified lease recovery, a **new** key is accepted with a different job ID; both jobs reach DONE. This is one canary-level P7 vertical slice, not acceptance of the whole multistep Workflow Engine.
 
+## P7 immutable bounded handoff artifacts (0.1.78)
+
+The projectprofile core now implements bounded (8 MiB) content-addressed handoff artifacts: exclusive publish into a persistent per-workflow directory, SHA-256 receipts, verification of type/size/hash, and fail-closed rejection of tampering, overwrite, oversize and path traversal. Caller must authorize the persistent root using the existing policy; this core is not yet exposed as a standalone MCP tool. Cross-session operational canary and automatic workflow executor remain outstanding.
+
 ## Cross-session artifact and fs_read interruption acceptance
 
 Codex-local `/tmp` is not a shared filesystem contract. AI handoff must use a policy-allowed persistent project artifact location, scoped per workflow and job, with atomic publish (temporary file followed by rename), restricted permissions, SHA-256, size cap and durable metadata. Consumers must verify the hash and pinned workflow identity; missing files are HOLD, not empty results. A failed read-only `fs_read` may be retried after reconnect with bounded output and content hash verification; a failed mutation requires reconciliation before retry. These are **outstanding operational acceptance tests**, not DONE.

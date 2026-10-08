@@ -5,6 +5,7 @@ import (
 	"mcpshka/internal/jobs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -321,6 +322,32 @@ func TestPinnedJobReceiptRejectsUnrelatedCommand(t *testing.T) {
 	wrong.Fingerprint = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 	if _, _, err := ReconcilePlannedJob(db, cp, wrong, manager); err == nil {
 		t.Fatal("accepted changed plan")
+	}
+}
+
+func TestHandoffArtifactBetweenSessions(t *testing.T) {
+	root := t.TempDir()
+	receipt, err := PublishHandoffArtifact(root, "p7-handoff", "result", strings.NewReader("verified result"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyHandoffArtifact(root, receipt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PublishHandoffArtifact(root, "p7-handoff", "result", strings.NewReader("overwrite")); err == nil {
+		t.Fatal("overwrote immutable artifact")
+	}
+	if err := os.WriteFile(filepath.Join(root, "p7-handoff", "result"), []byte("tampered result"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyHandoffArtifact(root, receipt); err == nil {
+		t.Fatal("accepted tampered artifact")
+	}
+	if _, err := PublishHandoffArtifact(root, "p7-handoff", "too-large", strings.NewReader(strings.Repeat("x", 8<<20+1))); err == nil {
+		t.Fatal("accepted oversized artifact")
+	}
+	if _, err := PublishHandoffArtifact(root, "../escape", "bad", strings.NewReader("x")); err == nil {
+		t.Fatal("accepted path traversal")
 	}
 }
 
