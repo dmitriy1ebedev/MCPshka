@@ -1640,6 +1640,25 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	})
 
 	addTool(registry, &mcp.Tool{
+		Name:        "project_lease_heartbeat",
+		Description: "Renew a tracked SQLite project lease with its holder token. Legacy leases cannot be auto-recovered. Use a NEW retry key per heartbeat.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectLeaseHeartbeatInput) (*mcp.CallToolResult, projectlease.Status, error) {
+		payload := struct{ Path, Token string }{in.Path, in.Token}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_lease_heartbeat", payload, func() (projectlease.Status, error) {
+			return leases.HeartbeatRefresh(in.Path, in.Token)
+		})
+		if logger := manager.AuditLogger(); logger != nil {
+			result := "heartbeat_ok"
+			if err != nil {
+				result = err.Error()
+			}
+			_ = logger.Log(audit.Event{Type: "project_lease_heartbeat", Workdir: in.Path, Result: result})
+		}
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
 		Name:        "project_lease_release",
 		Description: "Release a project's single-writer lease only when the caller presents the current secret lease token.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
