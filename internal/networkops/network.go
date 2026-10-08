@@ -380,6 +380,8 @@ func detectVPNs(links []Link) []VPN {
 		kind := strings.ToLower(link.Kind)
 		vpnKind := ""
 		switch {
+		case kind == "amneziawg" || strings.HasPrefix(name, "awg"):
+			vpnKind = "amneziawg"
 		case kind == "wireguard" || strings.HasPrefix(name, "wg"):
 			vpnKind = "wireguard"
 		case strings.HasPrefix(name, "tailscale"):

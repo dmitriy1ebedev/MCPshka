@@ -40,6 +40,7 @@ func contract(probe, recovery, key string) mutationContract {
 }
 
 var mutationContracts = map[string]mutationContract{
+	"rescue_start":               contract("rescue_status", "rescue_start", "idempotency_key"),
 	"network_stage_apply":        contract("network_stage_status", "network_stage_rollback", "idempotency_key"),
 	"network_stage_commit":       contract("network_stage_status", "network_stage_rollback", "idempotency_key"),
 	"network_stage_rollback":     contract("network_stage_status", "network_stage_rollback", "idempotency_key"),
@@ -144,6 +145,19 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 	probe := c.Probe
 	args := map[string]any{}
 	switch probe {
+	case "rescue_status":
+		if !before {
+			id, _ := out["id"].(string)
+			if id == "" {
+				if key, ok := in["idempotency_key"].(string); ok {
+					sum := sha256.Sum256([]byte(key))
+					id = hex.EncodeToString(sum[:16])
+				}
+			}
+			if id != "" {
+				args["request_id"] = id
+			}
+		}
 	case "network_stage_status", "control_path_status", "state_status":
 	case "service_status":
 		args["service"] = in["service"]

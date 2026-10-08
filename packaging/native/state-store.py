@@ -4,7 +4,7 @@ import argparse, contextlib, hashlib, json, os, pathlib, sqlite3, stat, sys, tem
 MAX_BYTES=64*1024*1024
 MAX_RECORD=4*1024*1024
 MAX_RECORDS=10000
-NAMES=('jobs','approvals','leases','idempotency','deploys','backups')
+NAMES=('jobs','approvals','leases','idempotency','deploys','backups','rescues')
 
 def safe_path(value):
  p=pathlib.Path(value).absolute()

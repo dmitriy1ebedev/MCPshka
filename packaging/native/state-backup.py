@@ -8,14 +8,20 @@ SELF='/usr/local/libexec/mcpshka-state-backup.py'
 spec=importlib.util.spec_from_file_location('state','/usr/local/libexec/mcpshka-state-store.py');state=importlib.util.module_from_spec(spec);spec.loader.exec_module(state)
 LIMIT=96*1024*1024
 
+def require_active():
+ marker=state.safe_path(ROOT/'state.mode')
+ if not marker.is_file() or marker.read_bytes().strip()!=b'sqlite-v1':raise ValueError('active SQLite authority required')
+
 def get(identifier):
+ require_active()
  with state.connect(ROOT/'state.db') as db:
   row=db.execute('SELECT payload,sha256 FROM records WHERE path=?',('backups/'+identifier+'.json',)).fetchone()
- if not row:raise ValueError('backup not found')
+ if not row:raise FileNotFoundError('backup not found')
  if hashlib.sha256(row[0]).hexdigest()!=row[1]:raise ValueError('backup checksum mismatch')
  return json.loads(row[0])
 
-def save(identifier,data):state.write(ROOT,'backups/'+identifier+'.json',(json.dumps(data,sort_keys=True)+'\n').encode())
+def save(identifier,data):
+ require_active();state.write(ROOT,'backups/'+identifier+'.json',(json.dumps(data,sort_keys=True)+'\n').encode())
 
 def api(url,token,data=None,content_type=None):
  headers={'Authorization':'Bearer '+token}
@@ -142,7 +148,7 @@ def worker(identifier,restore=False):
 
 def start(identifier,restore=False):
  try:receipt=get(identifier)
- except ValueError:
+ except FileNotFoundError:
   if restore:raise
   receipt={'id':identifier,'state':'queued','created_at':time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())};save(identifier,receipt)
  else:
