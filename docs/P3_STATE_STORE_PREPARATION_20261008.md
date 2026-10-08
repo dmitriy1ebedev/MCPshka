@@ -46,4 +46,4 @@ store by default.
 - Register mutation contracts with actual idempotency, probe, recovery, bounded output and before/after evidence; reject missing contracts at registration.
 - Validate full production-state migration and restore on an isolated copy, then build from committed source, deploy through the guarded helper, reconnect and perform production acceptance before P3 DONE.
 
-P0 VPS acceptance remains deferred. Production remains the accepted P2 release 0.1.a.54 with rollback 0.1.a.52.
+P0 VPS acceptance remains deferred. Production is 0.1.55 with rollback 0.1.a.54; see RELEASE_0.1.55.md. P2 acceptance remains valid.
