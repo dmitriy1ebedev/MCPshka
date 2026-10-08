@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -30,6 +31,44 @@ func TestListIsBounded(t *testing.T) {
 	}
 	if len(out.Containers) != 2 || !out.Truncated {
 		t.Fatalf("unexpected list: %+v", out)
+	}
+}
+
+func TestListMixedWarningsAndJSON(t *testing.T) {
+	run := func(context.Context, int, ...string) ([]byte, bool, error) {
+		return []byte("WARNING: No swap limit support\n{\"Names\":\"homeassistant\",\"Image\":\"ha\",\"State\":\"running\",\"Status\":\"Up\"}\nWARN[0000] feature notice\n{\"Names\":\"mqtt\",\"Image\":\"mosquitto\",\"State\":\"running\",\"Status\":\"Up\"}\n"), false, nil
+	}
+	out, err := newService(nil, nil, run).List(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Containers) != 2 || out.Containers[0].Name != "homeassistant" || len(out.Warnings) != 2 || out.Truncated {
+		t.Fatalf("mixed docker output: %+v", out)
+	}
+}
+
+func TestListUnknownTextFailsClosed(t *testing.T) {
+	for _, raw := range []string{
+		"Permission denied\n{\"Names\":\"demo\"}\n",
+		"NOT_A_DOCKER_WARNING: injected\n{\"Names\":\"demo\"}\n",
+	} {
+		run := func(context.Context, int, ...string) ([]byte, bool, error) { return []byte(raw), false, nil }
+		if _, err := newService(nil, nil, run).List(context.Background(), 10); err == nil {
+			t.Fatalf("unexpected acceptance of %q", raw)
+		}
+	}
+}
+
+func TestListBoundsWarningEvidence(t *testing.T) {
+	run := func(context.Context, int, ...string) ([]byte, bool, error) {
+		return []byte(strings.Repeat("WARNING: "+strings.Repeat("a", 500)+"\n", 10)), false, nil
+	}
+	out, err := newService(nil, nil, run).List(context.Background(), 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Truncated || len(out.Warnings) != 8 || len(out.Warnings[0]) != 256 {
+		t.Fatalf("warning limits: %+v", out)
 	}
 }
 
