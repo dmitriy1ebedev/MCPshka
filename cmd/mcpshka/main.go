@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"mcpshka/internal/approval"
@@ -15,6 +16,7 @@ import (
 	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/mcpserver"
 	"mcpshka/internal/policy"
+	"mcpshka/internal/roadmapscan"
 	"mcpshka/internal/systeminfo"
 	"mcpshka/internal/verify"
 )
@@ -128,12 +130,44 @@ func main() {
 			log.Fatal(err)
 		}
 		fmt.Println(token)
+	case "roadmap-scan":
+		if len(os.Args) < 3 || len(os.Args) > 4 || filepath.Base(os.Args[2]) != "ROADMAP.md" {
+			fmt.Fprintln(os.Stderr, "usage: mcpshka roadmap-scan <allowed-root/ROADMAP.md> [sha256-pin]")
+			os.Exit(2)
+		}
+		path, err := policy.Default().ResolveExisting(os.Args[2])
+		if err != nil {
+			log.Fatal(err)
+		}
+		pin := ""
+		if len(os.Args) == 4 {
+			pin = os.Args[3]
+		}
+		result, err := roadmapscan.Load(path, pin)
+		if err != nil {
+			log.Fatal(err)
+		}
+		deferred := 0
+		for _, phase := range result.Phases {
+			if phase.Deferred {
+				deferred++
+			}
+		}
+		compact := struct {
+			SHA256        string             `json:"sha256"`
+			PhaseCount    int                `json:"phase_count"`
+			DeferredCount int                `json:"deferred_count"`
+			Next          *roadmapscan.Phase `json:"next,omitempty"`
+		}{SHA256: result.SHA256, PhaseCount: len(result.Phases), DeferredCount: deferred, Next: result.Next}
+		if err := json.NewEncoder(os.Stdout).Encode(compact); err != nil {
+			log.Fatal(err)
+		}
 	case "state-store-support":
 		fmt.Println("sqlite-v1")
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deploy-self|cleanup-candidates|approval-grant|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|version]\n")
 		os.Exit(2)
 	}
 }
