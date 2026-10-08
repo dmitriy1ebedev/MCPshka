@@ -104,6 +104,46 @@ func TestStatusParsesHealth(t *testing.T) {
 	}
 }
 
+func TestStatusHandlesBoundedWarnings(t *testing.T) {
+	const row = "{\"Status\":\"running\",\"Running\":true,\"Pid\":42,\"Health\":{\"Status\":\"healthy\"}}"
+	for _, raw := range []string{
+		"WARNING: Docker daemon warning\\n" + row,
+		row + "\\nWARN[0000] daemon notice",
+		"WARNING: first\\n" + row + "\\nWARNING: last",
+	} {
+		// Replace escaped line breaks in this test fixture with actual newlines.
+		raw = strings.ReplaceAll(raw, "\\n", "\n")
+		s := newService(nil, nil, func(context.Context, int, ...string) ([]byte, bool, error) {
+			return []byte(raw), false, nil
+		})
+		got, err := s.Status(context.Background(), "homeassistant")
+		if err != nil || !got.Running || got.PID != 42 || got.HealthStatus != "healthy" {
+			t.Fatalf("unexpected state %+v, err %v", got, err)
+		}
+	}
+}
+
+func TestStatusRejectsAmbiguousDockerOutput(t *testing.T) {
+	const row = "{\"Status\":\"running\",\"Running\":true}"
+	for _, raw := range []string{
+		"WARNING: only a warning",
+		"WARNING: issue\\nnot JSON",
+		row + "\\n" + row,
+		"UNKNOWN_WARNING: injected\\n" + row,
+		"WARNING: problem\\nnull",
+		strings.Repeat("WARNING: notice\\n", 9) + row,
+		"WARNING: " + strings.Repeat("x", 300) + "\\n" + row,
+	} {
+		raw = strings.ReplaceAll(raw, "\\n", "\n")
+		s := newService(nil, nil, func(context.Context, int, ...string) ([]byte, bool, error) {
+			return []byte(raw), false, nil
+		})
+		if got, err := s.Status(context.Background(), "homeassistant"); err == nil {
+			t.Fatalf("unexpectedly accepted %q: %+v", raw, got)
+		}
+	}
+}
+
 func TestLogsClampLimits(t *testing.T) {
 	var gotMax int
 	var gotArgs []string

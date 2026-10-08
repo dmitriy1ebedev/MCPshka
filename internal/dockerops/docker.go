@@ -237,8 +237,35 @@ func (s *Service) Status(ctx context.Context, name string) (Status, error) {
 			Status string
 		}
 	}
-	if err := json.Unmarshal([]byte(strings.TrimSpace(string(raw))), &state); err != nil {
+	// The narrow broker combines Docker stdout/stderr. Accept bounded CLI
+	// diagnostics, but require exactly one verifiable JSON state object.
+	var stateJSON string
+	warnings := 0
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "WARNING:") || strings.HasPrefix(line, "WARN[") {
+			warnings++
+			if warnings > 8 || len(line) > 256 {
+				return Status{}, errors.New("docker inspect warnings exceed limits")
+			}
+			continue
+		}
+		if stateJSON != "" {
+			return Status{}, errors.New("docker inspect returned multiple state rows")
+		}
+		stateJSON = line
+	}
+	if stateJSON == "" {
+		return Status{}, errors.New("docker inspect did not return a state row")
+	}
+	if err := json.Unmarshal([]byte(stateJSON), &state); err != nil {
 		return Status{}, fmt.Errorf("decode docker state: %w", err)
+	}
+	if state.Status == "" {
+		return Status{}, errors.New("docker inspect state missing status")
 	}
 	out := Status{
 		Name: name, Status: state.Status, Running: state.Running, Restarting: state.Restarting,
