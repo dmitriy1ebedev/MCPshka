@@ -1,6 +1,8 @@
 package projectprofile
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,6 +56,7 @@ type Resolution struct {
 }
 
 type Plan struct {
+	Fingerprint      string   `json:"fingerprint"`
 	Root             string   `json:"root"`
 	Profile          string   `json:"profile"`
 	Source           string   `json:"source"`
@@ -131,7 +134,7 @@ func (s *Service) Plan(path, workflow string) (Plan, error) {
 		sort.Strings(names)
 		return Plan{}, fmt.Errorf("workflow %q is not defined by profile %q; available=%s", workflow, resolved.Profile.Name, strings.Join(names, ","))
 	}
-	return Plan{
+	plan := Plan{
 		Root:             resolved.Root,
 		Profile:          resolved.Profile.Name,
 		Source:           resolved.Source,
@@ -140,7 +143,16 @@ func (s *Service) Plan(path, workflow string) (Plan, error) {
 		Args:             append([]string(nil), item.Args...),
 		TimeoutSeconds:   item.TimeoutSeconds,
 		OutputLimitBytes: item.OutputLimitBytes,
-	}, nil
+	}
+	// Bind an AI handoff to the exact resolved execution plan. The hash
+	// excludes itself and changes whenever command, arguments or limits change.
+	encoded, err := json.Marshal(plan)
+	if err != nil {
+		return Plan{}, fmt.Errorf("encode workflow plan: %w", err)
+	}
+	digest := sha256.Sum256(encoded)
+	plan.Fingerprint = hex.EncodeToString(digest[:])
+	return plan, nil
 }
 
 func readProfile(path string) (Profile, error) {

@@ -45,6 +45,37 @@ func TestBuiltinDIAGProfile(t *testing.T) {
 	}
 }
 
+func TestPlanFingerprintDetectsProfileDrift(t *testing.T) {
+	root := t.TempDir()
+	writeProject(t, root, "gitverse.ru/dmitriy_1ebedev/diag")
+	s := New(&policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}})
+	first, err := s.Plan(root, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := s.Plan(root, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Fingerprint) != 64 || first.Fingerprint != again.Fingerprint {
+		t.Fatalf("plan hash is missing or unstable: %q %q", first.Fingerprint, again.Fingerprint)
+	}
+	if err := os.Mkdir(filepath.Join(root, ".mcpshka"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"schema":"mcpshka.project-profile/v1","name":"diag","match":{"module":"gitverse.ru/dmitriy_1ebedev/diag"},"workflows":{"test":{"command":"make","args":["test"],"timeout_seconds":60,"output_limit_bytes":1048576}}}`)
+	if err := os.WriteFile(filepath.Join(root, ".mcpshka", "profile.json"), body, 0600); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := s.Plan(root, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changed.Fingerprint == first.Fingerprint {
+		t.Fatal("profile drift did not change pinned execution fingerprint")
+	}
+}
+
 func TestRepositoryProfileOverridesBuiltin(t *testing.T) {
 	root := t.TempDir()
 	writeProject(t, root, "gitverse.ru/dmitriy_1ebedev/diag")
