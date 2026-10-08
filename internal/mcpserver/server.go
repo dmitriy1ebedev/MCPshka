@@ -267,6 +267,12 @@ type ProjectLeaseStatusInput struct {
 	Path string "json:\"path\" jsonschema:\"Project path whose canonical repository lease should be inspected.\""
 }
 
+type ProjectLeaseHeartbeatInput struct {
+	Path           string "json:\"path\" jsonschema:\"Project path whose tracked lease should be renewed.\""
+	Token          string "json:\"token\" jsonschema:\"Current secret holder token. Never log or expose.\""
+	IdempotencyKey string "json:\"idempotency_key\" jsonschema:\"Use a unique retry key for each heartbeat attempt.\""
+}
+
 type ProjectLeaseReleaseInput struct {
 	Path           string "json:\"path\" jsonschema:\"Project path whose canonical repository lease should be released.\""
 	Token          string "json:\"token\" jsonschema:\"Secret lease token returned by project_lease_acquire.\""
@@ -1402,7 +1408,8 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 			Owner string
 		}{in.Path, in.Owner}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_lease_acquire", payload, func() (projectlease.AcquireResult, error) {
-			return leases.Acquire(in.Path, in.Owner)
+			sum := sha256.Sum256([]byte(in.IdempotencyKey))
+			return leases.AcquireTracked(in.Path, in.Owner, hex.EncodeToString(sum[:16]))
 		})
 		if logger := manager.AuditLogger(); logger != nil {
 			result := "acquired"
@@ -1420,6 +1427,25 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectLeaseStatusInput) (*mcp.CallToolResult, projectlease.Status, error) {
 		out, err := leases.Status(in.Path)
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "project_lease_heartbeat",
+		Description: "Renew a tracked SQLite project lease with its holder token. Legacy leases cannot be auto-recovered. Use a NEW retry key per heartbeat.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectLeaseHeartbeatInput) (*mcp.CallToolResult, projectlease.Status, error) {
+		payload := struct{ Path, Token string }{in.Path, in.Token}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_lease_heartbeat", payload, func() (projectlease.Status, error) {
+			return leases.HeartbeatRefresh(in.Path, in.Token)
+		})
+		if logger := manager.AuditLogger(); logger != nil {
+			result := "heartbeat_ok"
+			if err != nil {
+				result = err.Error()
+			}
+			_ = logger.Log(audit.Event{Type: "project_lease_heartbeat", Workdir: in.Path, Result: result})
+		}
 		return nil, out, err
 	})
 
