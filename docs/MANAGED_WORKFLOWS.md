@@ -42,6 +42,10 @@ Read-only `mcpshka roadmap-scan <allowed-root/ROADMAP.md> [sha256-pin]` reuses t
 
 `TestManagedWorkflowHandoffAcrossMCPSessions` uses real MCP in-memory client/server sessions backed by a dedicated SQLite authority. After AI client disconnect, a second client retries the *same* managed key and receives the original job ID. A competing writer gets HOLD; that failed idempotency key remains failed even after the original job exits, preventing surprise execution. After verified lease recovery, a **new** key is accepted with a different job ID; both jobs reach DONE. This is one canary-level P7 vertical slice, not acceptance of the whole multistep Workflow Engine.
 
+## P7 pinned workflow start through MCP (0.1.72)
+
+The `workflow_checkpoint_start` MCP mutation resolves a named project workflow through the trusted profile resolver, pins the resulting plan fingerprint to a durable SQLite workflow identity, and rejects conflicts with a different plan. The mutation contract uses a read-only state probe before creation and a workflow checkpoint probe afterward; idempotency prevents duplicate starts. It does not execute the plan. The MCP integration test checks repeated starts and the pinned identity. End-to-end workflow execution, recovery, compensation and canary remain outstanding.
+
 ## P7 evidence-backed reconciliation primitive (0.1.71)
 
 The internal `ReconcileCheckpoint` operation accepts only UNKNOWN/HOLD/FAILED checkpoints, requires bounded nonempty reconciliation evidence, and atomically records either DONE or HOLD without rerunning a job or advancing a stage. Stale writers are rejected. This is a foundation for a future guarded MCP reconciliation tool; the evidence is not yet independently verified by a trusted provider and therefore the operation is deliberately not exposed as a public mutation endpoint. Targeted and full Go tests cover this state transition.

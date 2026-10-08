@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.71"
+const Version = "0.1.72"
 
 type EmptyInput struct{}
 
@@ -242,6 +242,13 @@ type ProjectDetectInput struct {
 
 type ProjectProfileInput struct {
 	Path string "json:\"path\" jsonschema:\"Project path whose reusable workflow profile should be resolved.\""
+}
+
+type WorkflowCheckpointStartInput struct {
+	WorkflowID     string `json:"workflow_id" jsonschema:"Unique durable workflow identity."`
+	Path           string `json:"path" jsonschema:"Allowed project path used to resolve the pinned plan."`
+	Workflow       string `json:"workflow" jsonschema:"Named project profile workflow."`
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required stable retry key for the same start request."`
 }
 
 type WorkflowCheckpointInput struct {
@@ -1493,6 +1500,30 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectProfileInput) (*mcp.CallToolResult, projectprofile.Resolution, error) {
 		out, err := profiles.Resolve(in.Path)
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "workflow_checkpoint_start",
+		Description: "Create a durable P7 workflow checkpoint from a policy-resolved named project profile plan, pinned by SHA-256. Duplicate starts with the same workflow identity and plan are safe; a changed plan is rejected. This does not execute any step.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in WorkflowCheckpointStartInput) (*mcp.CallToolResult, projectprofile.Checkpoint, error) {
+		if strings.TrimSpace(in.IdempotencyKey) == "" {
+			return nil, projectprofile.Checkpoint{}, errors.New("idempotency_key required")
+		}
+		payload := struct{ WorkflowID, Path, Workflow string }{in.WorkflowID, in.Path, in.Workflow}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "workflow_checkpoint_start", payload, func() (projectprofile.Checkpoint, error) {
+			db := manager.Database()
+			if db == nil {
+				return projectprofile.Checkpoint{}, errors.New("durable SQLite authority unavailable")
+			}
+			plan, err := profiles.Plan(in.Path, in.Workflow)
+			if err != nil {
+				return projectprofile.Checkpoint{}, err
+			}
+			checkpoint, _, err := projectprofile.StartCheckpoint(db, in.WorkflowID, plan.Fingerprint)
+			return checkpoint, err
+		})
 		return nil, out, err
 	})
 

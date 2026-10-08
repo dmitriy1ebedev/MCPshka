@@ -64,6 +64,62 @@ func TestWorkflowCheckpointStatusAcrossAIReconnection(t *testing.T) {
 	}
 }
 
+func TestWorkflowCheckpointStartOverMCP(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.test/p7start\n\ngo 1.26\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, ".mcpshka"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	profile := projectprofile.Profile{Schema: projectprofile.SchemaV1, Name: "start-test", Match: projectprofile.Match{Module: "example.test/p7start", Markers: []string{"go.mod"}}, Workflows: map[string]projectprofile.Workflow{"check": {Command: "printf", Args: []string{"ok"}, TimeoutSeconds: 10, OutputLimitBytes: 1024}}}
+	data, err := json.Marshal(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".mcpshka", "profile.json"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+	state := t.TempDir()
+	if _, err := statestore.Open(filepath.Join(state, "state.db")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "state.mode"), []byte("sqlite-v1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	manager, err := jobs.New(filepath.Join(state, "jobs"), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := New(manager, filesystem.New(p))
+	client := mcp.NewClient(&mcp.Implementation{Name: "ai-one", Version: "1"}, nil)
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := client.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	args := map[string]any{"workflow_id": "p7-start-canary", "path": root, "workflow": "check", "idempotency_key": "p7-start-canary-key"}
+	for i := 0; i < 2; i++ {
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "workflow_checkpoint_start", Arguments: args})
+		if err != nil || res.IsError {
+			t.Fatalf("start %d: %+v %v", i, res, err)
+		}
+		raw, _ := json.Marshal(res.StructuredContent)
+		var cp projectprofile.Checkpoint
+		if err := json.Unmarshal(raw, &cp); err != nil || cp.WorkflowID != "p7-start-canary" || len(cp.PlanFingerprint) != 64 || cp.Revision != 1 {
+			t.Fatalf("bad pinned start: %+v %v", cp, err)
+		}
+	}
+}
+
 func TestProjectProfileAndRunTools(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
