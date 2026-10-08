@@ -166,6 +166,49 @@ func TestLogsClampLimits(t *testing.T) {
 	}
 }
 
+func TestInspectMetadataWarningsAreBoundedAndRowsAreStrict(t *testing.T) {
+	const rows = "\"abcdef1234567890\"\n\"ghcr.io/demo:latest\"\n\"unless-stopped\"\n" +
+		"{\"com.docker.compose.project\":\"stack\"}\n{\"bridge\":{}}\n" +
+		"[{\"Type\":\"bind\",\"Destination\":\"/data\"}]\n"
+	cases := []struct {
+		name    string
+		raw     string
+		wantErr bool
+	}{
+		{name: "normal", raw: rows},
+		{name: "warning prefix", raw: "WARNING: config read denied\n" + rows},
+		{name: "warning middle", raw: "\"abcdef1234567890\"\nWARN[0000] config read denied\n" + strings.TrimPrefix(rows, "\"abcdef1234567890\"\n")},
+		{name: "warning suffix", raw: rows + "WARNING: config read denied\n"},
+		{name: "warnings only", raw: "WARNING: config read denied\n", wantErr: true},
+		{name: "unknown text", raw: "permission denied\n" + rows, wantErr: true},
+		{name: "too many warnings", raw: strings.Repeat("WARNING: notice\n", 9) + rows, wantErr: true},
+		{name: "oversized warning", raw: "WARNING: " + strings.Repeat("x", 300) + "\n" + rows, wantErr: true},
+		{name: "extra row", raw: rows + "\"unexpected\"\n", wantErr: true},
+		{name: "missing row", raw: strings.TrimSuffix(rows, "[{\"Type\":\"bind\",\"Destination\":\"/data\"}]\n"), wantErr: true},
+		{name: "invalid labels", raw: strings.Replace(rows, "{\"com.docker.compose.project\":\"stack\"}", "not-json", 1), wantErr: true},
+		{name: "invalid networks", raw: strings.Replace(rows, "{\"bridge\":{}}", "not-json", 1), wantErr: true},
+		{name: "invalid mounts", raw: strings.Replace(rows, "[{\"Type\":\"bind\",\"Destination\":\"/data\"}]", "not-json", 1), wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			run := func(context.Context, int, ...string) ([]byte, bool, error) {
+				return []byte(tc.raw), false, nil
+			}
+			got, err := newService(nil, nil, run).Inspect(context.Background(), "demo")
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("accepted invalid Docker inspect metadata: %+v", got)
+				}
+				return
+			}
+			if err != nil || got.ID != "abcdef123456" || got.ComposeProject != "stack" ||
+				!slices.Contains(got.Networks, "bridge") || !slices.Contains(got.Mounts, "bind:/data") {
+				t.Fatalf("unexpected inspect result %+v, err=%v", got, err)
+			}
+		})
+	}
+}
+
 func TestInspectResourcesAndAction(t *testing.T) {
 	var calls [][]string
 	run := func(ctx context.Context, maxBytes int, args ...string) ([]byte, bool, error) {
