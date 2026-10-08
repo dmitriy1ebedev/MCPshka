@@ -39,8 +39,9 @@ type ContainerSummary struct {
 }
 
 type ListResult struct {
-	Containers []ContainerSummary `json:"containers"`
-	Truncated  bool               `json:"truncated"`
+	Containers   []ContainerSummary `json:"containers"`
+	Truncated    bool               `json:"truncated"`
+	WarningCount int                `json:"warning_count,omitempty"`
 }
 
 type Status struct {
@@ -162,6 +163,15 @@ func (s *Service) List(ctx context.Context, maxEntries int) (ListResult, error) 
 		if strings.TrimSpace(line) == "" {
 			continue
 		}
+		// Docker sometimes writes daemon warnings to stderr; the bounded broker
+		// combines streams. Ignore only its diagnostic prefix, never arbitrary text.
+		if strings.HasPrefix(line, "WARNING:") || strings.HasPrefix(line, "WARNING ") {
+			result.WarningCount++
+			if result.WarningCount > 8 {
+				return ListResult{}, errors.New("excessive docker warnings")
+			}
+			continue
+		}
 		if len(result.Containers) >= maxEntries {
 			result.Truncated = true
 			break
@@ -181,6 +191,9 @@ func (s *Service) List(ctx context.Context, maxEntries int) (ListResult, error) 
 		result.Containers = append(result.Containers, ContainerSummary{
 			Name: row.Names, Image: row.Image, State: row.State, Status: row.Status,
 		})
+	}
+	if result.WarningCount > 0 && len(result.Containers) == 0 {
+		return ListResult{}, errors.New("docker warnings without verifiable container inventory")
 	}
 	return result, nil
 }

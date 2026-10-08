@@ -33,6 +33,27 @@ func TestListIsBounded(t *testing.T) {
 	}
 }
 
+func TestListHandlesBoundedDockerWarnings(t *testing.T) {
+	row := `{"Names":"homeassistant","Image":"ha:latest","State":"running","Status":"Up"}`
+	for _, raw := range []string{
+		"WARNING: No swap limit support\n" + row + "\n",
+		row + "\nWARNING: daemon capacity notice\n",
+	} {
+		svc := newService(nil, nil, func(context.Context, int, ...string) ([]byte, bool, error) { return []byte(raw), false, nil })
+		got, err := svc.List(context.Background(), 12)
+		if err != nil || len(got.Containers) != 1 || got.WarningCount != 1 || got.Containers[0].Name != "homeassistant" {
+			t.Fatalf("warning result %+v err=%v", got, err)
+		}
+	}
+}
+func TestListDoesNotHideInvalidOrWarningOnlyOutput(t *testing.T) {
+	for _, raw := range []string{"WARNING: no usable output\n", "NOT A JSON ROW\n", "WARNING: one\nWARNING: two\n"} {
+		svc := newService(nil, nil, func(context.Context, int, ...string) ([]byte, bool, error) { return []byte(raw), false, nil })
+		if _, err := svc.List(context.Background(), 12); err == nil {
+			t.Fatalf("accepted ambiguous inventory %q", raw)
+		}
+	}
+}
 func TestStatusParsesHealth(t *testing.T) {
 	run := func(context.Context, int, ...string) ([]byte, bool, error) {
 		return []byte(`{"Status":"running","Running":true,"Restarting":false,"OOMKilled":false,"Dead":false,"Pid":42,"ExitCode":0,"Health":{"Status":"healthy"}}`), false, nil
