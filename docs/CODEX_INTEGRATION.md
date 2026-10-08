@@ -42,3 +42,17 @@ metadata or diffs as complete conversations.
 Protocol source: [official Codex app-server documentation](https://learn.chatgpt.com/docs/app-server).
 Unix transport uses HTTP Upgrade/WebSocket; the installed protocol schemas
 confirm thread/list, thread/read, thread/turns/list and queue methods.
+
+Production acceptance (2026-10-08): release `0.1.57`, source
+`7677be7f0a90a6bdc3f85aa13cfd4523137ba942`, installed SHA-256
+`1bc71e484441d97030c2c9295e6f72df2dc86c8102078ec2cfb26c05b6596181`.
+Authenticated production MCP calls returned two local sessions and a bounded
+page of original history. Broker retained ProtectHome, PrivateTmp and
+NoNewPrivileges; main retained NoNewPrivileges. Health, tunnel ready, DNS,
+HTTPS and all eleven neighboring containers passed. Rollback binary
+`0.1.55` remains available, SHA-256
+`8e092ad1423a6c47770cbeae73f2a69bc14f58d4d325e4636890b37b146e3473`.
+Unknown README changes were preserved; repository cleanliness was assessed
+separately under its owner, rather than bypassing Git ownership protection.
+Task submission/replay/compensation were tested against protocol mocks; a real
+model turn was deliberately not started under the no-second-worker constraint.
