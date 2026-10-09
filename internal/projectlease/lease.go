@@ -71,6 +71,34 @@ type ReleaseResult struct {
 	Released    bool   `json:"released"`
 }
 
+// AdministrativeReview reports the evidence required before an operator may
+// authorize transferring a writer lock. It never changes ownership.
+type AdministrativeReview struct {
+	ProjectRoot           string `json:"project_root"`
+	Owner                 string `json:"owner"`
+	ExecutionID           string `json:"execution_id"`
+	OwnerBound            bool   `json:"owner_bound"`
+	RequiresAdministrator bool   `json:"requires_administrator"`
+	Reason                string `json:"reason"`
+}
+
+func (s *Service) ReviewAdministrativeTransfer(path string) (AdministrativeReview, error) {
+	root, err := s.projectRoot(path)
+	if err != nil {
+		return AdministrativeReview{}, err
+	}
+	r, err := s.readRecord(s.leasePath(root))
+	if err != nil {
+		return AdministrativeReview{}, err
+	}
+	bound := r.OwnerJobID != "" && r.OwnerPID > 0 && r.OwnerStartTicks > 0 && r.OwnerBootID != ""
+	reason := "verify bound process, job and deployment before administrative transfer"
+	if !bound {
+		reason = "legacy/unbound owner: require explicit administrator reconciliation and deployment probe"
+	}
+	return AdministrativeReview{ProjectRoot: root, Owner: r.Owner, ExecutionID: r.ExecutionID, OwnerBound: bound, RequiresAdministrator: true, Reason: reason}, nil
+}
+
 type HeartbeatResult struct {
 	Status Status `json:"status"`
 }
