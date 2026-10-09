@@ -40,3 +40,29 @@ func TestCLIProbeOutputOverflow(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCLIProbeTimeout(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "diag")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nsleep 3\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	p := CLIProbe{Binary: bin, Timeout: 50 * time.Millisecond}
+	if _, err := p.Capabilities(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+}
+func TestCLIProbeRealDIAGOptional(t *testing.T) {
+	if os.Getenv("DIAG_REAL_PROBE") != "1" {
+		t.Skip("opt-in read-only host probe")
+	}
+	p := CLIProbe{Binary: "/usr/local/bin/diag", Timeout: 15 * time.Second}
+	c, err := p.Capabilities(context.Background())
+	if err != nil || c.Version != DIAGCapabilitiesSchema || c.Protocol != 0 {
+		t.Fatalf("%+v %v", c, err)
+	}
+	ev, err := p.AgentEvidence(context.Background(), 16384)
+	if err != nil || len(ev.Data) == 0 || !ev.Untrusted {
+		t.Fatalf("evidence bytes=%d err=%v", len(ev.Data), err)
+	}
+}
