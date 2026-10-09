@@ -54,7 +54,7 @@ func TestKnowledgeProjectionRevisionForgetAndColdReindex(t *testing.T) {
 }
 func TestSearchOutputByteLimitAndImmutableEvidence(t *testing.T) {
 	var i Index
-	r := Record{ID: "a", Source: "diag", Provenance: "probe", Text: strings.Repeat("x", 4096), EvidenceRefs: []string{"e"}}
+	r := Record{ID: "a", Revision: "1", Timestamp: time.Now(), Source: "diag", Provenance: "probe", Text: strings.Repeat("x", 4096), EvidenceRefs: []string{"e"}}
 	if e := i.Reindex(context.Background(), fixture{r}, 10, DefaultMaxBytes); e != nil {
 		t.Fatal(e)
 	}

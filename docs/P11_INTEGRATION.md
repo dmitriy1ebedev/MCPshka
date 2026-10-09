@@ -6,3 +6,5 @@ Index.Reindex deterministically sorts IDs and computes a digest before publishin
 Native knowledge_search and search_reindex expose retrieval/reindex; index_health stores only digest/count/size/revision metadata in searchindex/v1/health. No persistent text index, second knowledge store, embeddings or remote model calls. Cached clients use the bounded knowledge compatibility route. Query and body facts are not retained in receipt argv or disk stdout.
 
 Tests cover reproducible cold reindex, immutable evidence, stale-source rejection, private fields, forget and supersession. Aggregate Health wiring belongs to P8; P11 remains NOT DONE until that gate and production acceptance are verified.
+
+Merged P11 hardening retains the canonical SQLite store and metadata export opt-in. P10Source uses a coherent bounded revision-pinned exported snapshot; it cannot bypass private metadata, credential redaction, forget or supersession. Reindex additionally requires record revision and timestamp. Retrieval readiness and deep-copy capture share the same index lock.

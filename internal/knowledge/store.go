@@ -481,3 +481,37 @@ func (s *Store) Revision(ctx context.Context) (string, error) {
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:]), nil
 }
+
+// SnapshotExportedVersion filters active retrieval from the canonical projection.
+// Visibility and revision come from the same bounded SQLite snapshot.
+func (s *Store) SnapshotExportedVersion(ctx context.Context, maxRecords, maxBytes int) ([]Record, string, error) {
+	if e := ctx.Err(); e != nil {
+		return nil, "", e
+	}
+	records, revision, e := s.Projection(ctx, maxRecords, maxBytes)
+	if e != nil {
+		return nil, "", e
+	}
+	out := make([]Record, 0, len(records))
+	for _, r := range records {
+		if e := ctx.Err(); e != nil {
+			return nil, "", e
+		}
+		if r.SupersededBy != "" {
+			continue
+		}
+		raw, e := json.Marshal(r)
+		if e != nil {
+			return nil, "", e
+		}
+		if len(raw) > 65536 {
+			return nil, "", ErrLimit
+		}
+		out = append(out, r)
+	}
+	return out, revision, nil
+}
+func (s *Store) SnapshotExported(ctx context.Context, maxRecords, maxBytes int) ([]Record, error) {
+	records, _, e := s.SnapshotExportedVersion(ctx, maxRecords, maxBytes)
+	return records, e
+}

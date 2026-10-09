@@ -69,6 +69,9 @@ func Search(ctx context.Context, src Source, q Query, budget int) ([]Hit, error)
 	if q.Limit < 1 || q.Limit > 100 {
 		return nil, ErrInvalidLimit
 	}
+	if len(q.Kind) > 256 || len(q.Project) > 256 || len(q.Artifact) > 256 || len(q.Device) > 256 {
+		return nil, ErrInvalidBudget
+	}
 	if budget < 1 || budget > 10000 {
 		return nil, ErrInvalidBudget
 	}
@@ -237,7 +240,7 @@ func (i *Index) Reindex(ctx context.Context, src Source, maxRecords, maxBytes in
 	}
 	sort.Slice(ordered, func(a, b int) bool { return ordered[a].ID < ordered[b].ID })
 	for j, r := range ordered {
-		if r.ID == "" || r.Source == "" || r.Provenance == "" {
+		if r.ID == "" || r.Source == "" || r.Provenance == "" || r.Revision == "" || r.Timestamp.IsZero() {
 			return fmt.Errorf("searchindex: missing provenance at %d", j)
 		}
 		if j > 0 && r.ID == ordered[j-1].ID {
@@ -257,6 +260,14 @@ func (i *Index) Reindex(ctx context.Context, src Source, maxRecords, maxBytes in
 	i.bytes = n
 	i.digest = hex.EncodeToString(sum[:])
 	return nil
+}
+
+func cloneRecords(in []Record) []Record {
+	out := append([]Record(nil), in...)
+	for j := range out {
+		out[j].EvidenceRefs = append([]string(nil), in[j].EvidenceRefs...)
+	}
+	return out
 }
 
 type indexSource struct{ records []Record }
@@ -305,7 +316,11 @@ func (i *Index) Search(ctx context.Context, q Query) ([]Hit, error) {
 		return nil, ErrNoSource
 	}
 	i.mu.RLock()
-	records := append([]Record(nil), i.records...)
+	if i.digest == "" {
+		i.mu.RUnlock()
+		return nil, ErrNoSource
+	}
+	records := cloneRecords(i.records)
 	src, rev := i.source, i.revision
 	i.mu.RUnlock()
 	if e := i.checkRevision(ctx, src, rev); e != nil {
