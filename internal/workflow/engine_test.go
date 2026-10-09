@@ -402,6 +402,104 @@ func TestLostLaunchReceiptNeverReplaysOrUnlocks(t *testing.T) {
 	}
 }
 
+func TestGatedMissingReceiptAutomaticallyCompensatesWithoutReplay(t *testing.T) {
+	for _, launched := range []bool{false, true} {
+		t.Run(fmt.Sprint(launched), func(t *testing.T) {
+			e, m, root, sha := canary(t, "")
+			// A real completed process supplies a non-reusable dead identity.
+			probe, err := m.Start("sleep", []string{"0.05"}, root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for deadline := time.Now().Add(5 * time.Second); ; {
+				got, err := m.Get(probe.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got.State == jobs.Done {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("probe pending")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			r, err := e.Start(root, "release", "missing-gated", sha, "P7")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if launched {
+				r, err = e.Tick(r.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for deadline := time.Now().Add(5 * time.Second); ; {
+					got, err := m.Get(r.JobID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got.State == jobs.Done {
+						break
+					}
+					if time.Now().After(deadline) {
+						t.Fatal("stage pending")
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				key := "jobs/" + r.JobID + "/metadata.json"
+				raw, err := e.db.Get(key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = e.db.Delete(key, raw); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				n := r
+				n.LaunchClaimed = true
+				n.JobID = "workflow-" + strings.Repeat("b", 32)
+				n.LaunchProtocol = jobs.ManagedLaunchProtocol
+				n.Supervisor = jobs.OwnerIdentity{PID: probe.PID, BootID: probe.BootID, StartTicks: probe.StartTicks}
+				r, err = e.save(r, n)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			n := r
+			n.LaunchAt = time.Now().Add(-time.Minute)
+			r, err = e.save(r, n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Close(time.Second); err != nil {
+				t.Fatal(err)
+			}
+			cold, err := jobs.New(m.StateDir(), m.Policy())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cold.Close(time.Second)
+			resumed := New(cold)
+			cold.SetLeaseGuard(resumed.Guard)
+			got := finish(t, resumed, r.ID)
+			if got.State != "rolled_back" {
+				t.Fatalf("missing receipt did not recover: %+v", got)
+			}
+			b, err := os.ReadFile(filepath.Join(root, "events"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "rollback\nfinalizer\n"
+			if launched {
+				want = "inspect\n" + want
+			}
+			if string(b) != want {
+				t.Fatalf("replayed unknown stage: %q", b)
+			}
+		})
+	}
+}
+
 func TestDamagedGitDoesNotEraseWriterFence(t *testing.T) {
 	e, _, root, sha := canary(t, "")
 	if _, err := e.Start(root, "release", "damaged-git", sha, "P7"); err != nil {

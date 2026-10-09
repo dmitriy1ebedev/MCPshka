@@ -42,9 +42,16 @@ Each stage has a deterministic job ID and durable admission before spawn. A
 known failed exit invokes rollback then finalizer once. After restart, a lost
 exit remains UNKNOWN; verified process-group/scope disappearance permits the
 trusted compensation chain, never fabrication of success or stage replay.
-Live descendants, missing receipts, unavailable authority, changed pins and
-uncertain recovery outcomes retain ownership. Missing pre-spawn receipts require
-explicit reconciliation: absence of a record cannot prove absence of an effect.
+Live descendants, unavailable authority, changed pins and uncertain recovery
+outcomes retain ownership. In 0.1.82, a fixed isolated pipe gate waits until the
+job receipt and immutable process-owner proof are durable before executing the
+command. Pre-permit supervisor death kills the gate in the kernel. A missing
+mutable receipt is reconciled using the immutable proof and fresh resource
+checks; an absent proof is reread after the supervisor-death fence. Verified
+resource disappearance advances rollback/finalizer without replaying the stage.
+Legacy launches without this protocol still retain HOLD; absence of an old
+record does not prove absence of an effect. Unknown compensation outcomes also
+retain HOLD rather than inventing rollback success.
 Scope disappearance requires fresh bounded systemd and kernel cgroup evidence.
 
 Stage zero exit is the profile's declared postcondition; semantic assertions

@@ -22,20 +22,23 @@ import (
 )
 
 type Run struct {
-	ID            string                `json:"id"`
-	Root          string                `json:"root"`
-	Pipeline      string                `json:"pipeline"`
-	Revision      string                `json:"revision"`
-	Scope         string                `json:"scope"`
-	RoadmapSHA    string                `json:"roadmap_sha256"`
-	Fingerprint   string                `json:"fingerprint"`
-	State         string                `json:"state"`
-	Reason        string                `json:"reason,omitempty"`
-	Index         int                   `json:"index"`
-	JobID         string                `json:"job_id,omitempty"`
-	LaunchClaimed bool                  `json:"launch_claimed,omitempty"`
-	LaunchAt      time.Time             `json:"launch_at,omitempty"`
-	Plans         []projectprofile.Plan `json:"plans"`
+	ID             string                `json:"id"`
+	Root           string                `json:"root"`
+	Pipeline       string                `json:"pipeline"`
+	Revision       string                `json:"revision"`
+	Scope          string                `json:"scope"`
+	RoadmapSHA     string                `json:"roadmap_sha256"`
+	Fingerprint    string                `json:"fingerprint"`
+	State          string                `json:"state"`
+	Reason         string                `json:"reason,omitempty"`
+	Index          int                   `json:"index"`
+	JobID          string                `json:"job_id,omitempty"`
+	LaunchClaimed  bool                  `json:"launch_claimed,omitempty"`
+	LaunchAt       time.Time             `json:"launch_at,omitempty"`
+	LaunchProtocol string                `json:"launch_protocol,omitempty"`
+	Supervisor     jobs.OwnerIdentity    `json:"launch_supervisor,omitempty"`
+	LaunchAborted  bool                  `json:"launch_aborted,omitempty"`
+	Plans          []projectprofile.Plan `json:"plans"`
 }
 
 type Engine struct {
@@ -287,6 +290,9 @@ func (e *Engine) Tick(id string) (Run, error) {
 			if !r.LaunchAt.IsZero() && time.Since(r.LaunchAt) < 30*time.Second {
 				return r, nil
 			}
+			if r.LaunchProtocol == jobs.ManagedLaunchProtocol {
+				return e.recoverMissingReceipt(r)
+			}
 			return e.hold(r, "launch receipt missing; reconcile before any retry")
 		}
 		plan := r.Plans[r.Index]
@@ -378,6 +384,12 @@ func (e *Engine) Tick(id string) (Run, error) {
 	n := r
 	n.LaunchClaimed = true
 	n.LaunchAt = time.Now().UTC()
+	n.LaunchProtocol = jobs.ManagedLaunchProtocol
+	n.LaunchAborted = false
+	n.Supervisor, err = jobs.CurrentOwnerIdentity()
+	if err != nil {
+		return e.hold(r, "launch supervisor cannot be bound")
+	}
 	n.JobID = "workflow-" + digest([]byte(fmt.Sprintf("%s:%d", r.ID, r.Index)))[:32]
 	n.State = "running"
 	if r.Index >= 10 {
@@ -387,12 +399,55 @@ func (e *Engine) Tick(id string) (Run, error) {
 	if err != nil {
 		return n, err
 	}
-	// Persist admission before spawn. A crash in this gap is intentionally HOLD.
+	// A pipe gate cannot execute until immutable owner proof is committed.
 	_, err = e.manager.StartWithOptions(plan.Command, plan.Args, r.Root, jobs.StartOptions{ReservedID: n.JobID, Timeout: time.Duration(min(plan.TimeoutSeconds, 300)) * time.Second, OutputLimitBytes: min(plan.OutputLimitBytes, 16384), MemoryLimitBytes: 512 * 1024 * 1024, CPUQuotaPercent: 50, CPUTimeLimit: 300 * time.Second, ProcessLimit: 32, Env: map[string]string{"GOMAXPROCS": "1", "GOMEMLIMIT": "384MiB"}})
 	if err != nil {
-		return e.hold(n, "launch failed or unknown: "+err.Error())
+		aborted := n
+		aborted.LaunchAborted = true
+		aborted.State = "reconciling"
+		aborted.Reason = "launch returned without acceptance: " + err.Error()
+		return e.save(n, aborted)
 	}
 	return n, nil
+}
+
+func (e *Engine) recoverMissingReceipt(r Run) (Run, error) {
+	n := r
+	err := e.manager.WithMissingReceipt(r.Root, r.JobID, r.Supervisor, r.LaunchAborted, func(proof *jobs.Snapshot) error {
+		if proof != nil {
+			plan := r.Plans[r.Index]
+			a, _ := json.Marshal(proof.Args)
+			b, _ := json.Marshal(plan.Args)
+			if proof.Command != plan.Command || string(a) != string(b) {
+				return errors.New("launch proof differs from pinned plan")
+			}
+		}
+		if r.Index >= 10 {
+			return errors.New("recovery outcome missing; HOLD")
+		}
+		n.LaunchClaimed = false
+		n.JobID = ""
+		n.LaunchAborted = false
+		n.Index = 10
+		n.State = "rollback"
+		n.Reason = "missing exit: original stage never replayed; verified compensation"
+		var err error
+		n, err = e.save(r, n)
+		return err
+	})
+	if err == nil {
+		return n, nil
+	}
+	if r.Index >= 10 {
+		return e.hold(r, err.Error())
+	}
+	n = r
+	n.State = "reconciling"
+	n.Reason = "missing receipt: " + err.Error()
+	if n.State == r.State && n.Reason == r.Reason {
+		return r, nil
+	}
+	return e.save(r, n)
 }
 
 func (e *Engine) release(r Run) error {

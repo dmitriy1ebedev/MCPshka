@@ -316,6 +316,10 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		m.mu.Unlock()
 		return Snapshot{}, errors.New("invalid managed job identity")
 	}
+	if opts.ReservedID != "" && m.database == nil {
+		m.mu.Unlock()
+		return Snapshot{}, errors.New("managed launch requires SQLite")
+	}
 	m.starting++
 	m.seq++
 	id := strconv.FormatInt(time.Now().UnixMilli(), 36) + "-" + strconv.FormatUint(m.seq, 36)
@@ -361,6 +365,16 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	} else {
 		cmd = exec.Command(command, args...)
 	}
+	cmd, gateReader, gateWriter, err := permitCommand(cmd)
+	if err != nil {
+		releaseReservation()
+		_ = stdout.Close()
+		_ = stderr.Close()
+		_ = os.RemoveAll(jobDir)
+		return Snapshot{}, err
+	}
+	defer gateReader.Close()
+	defer gateWriter.Close()
 	cmd.Dir = cwd
 	env, err := policy.ExtendEnv(policy.MinimalEnv(m.home), opts.Env)
 	if err != nil {
@@ -373,7 +387,6 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	cmd.Env = env
 	cmd.Stdout = &quotaWriter{dst: stdout, quota: quota}
 	cmd.Stderr = &quotaWriter{dst: stderr, quota: quota}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 
 	if approvalID != "" {
 		if _, err := m.approvals.ConsumeWithPlan(opts.ApprovalToken, command, args, cwd, opts.PlanHash); err != nil {
@@ -421,7 +434,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		return Snapshot{}, err
 	}
 	j.PID = cmd.Process.Pid
-	j.BootID, j.StartTicks, _ = processIdentity(j.PID)
+	j.BootID, j.StartTicks, err = processIdentity(j.PID)
 	if m.starting > 0 {
 		m.starting--
 	}
@@ -429,7 +442,16 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	initial := snapshot(j)
 	m.mu.Unlock()
 
-	if err := m.persist(initial); err != nil {
+	if err == nil {
+		err = m.persist(initial)
+	}
+	if err == nil && opts.ReservedID != "" {
+		err = m.persistLaunch(initial)
+	}
+	if err == nil {
+		_, err = gateWriter.Write([]byte{'1'})
+	}
+	if err != nil {
 		if j.ScopeUnit != "" {
 			terminateScope(j.ScopeUnit, syscall.SIGKILL)
 		}
