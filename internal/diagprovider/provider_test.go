@@ -87,3 +87,19 @@ func TestRejectFutureEvidence(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestBoundedIdentifiersAndScopeText(t *testing.T) {
+	f := &fake{cap: Capabilities{Protocol: 1, ReadOnly: true}}
+	p := New(f)
+	if _, e := p.Start(context.Background(), strings.Repeat("k", 129), scope()); !errors.Is(e, ErrUnsafe) {
+		t.Fatal(e)
+	}
+	s := scope()
+	s.Reason = strings.Repeat("r", 513)
+	if _, e := p.Start(context.Background(), "k", s); !errors.Is(e, ErrUnsafe) {
+		t.Fatal(e)
+	}
+	if f.starts != 0 {
+		t.Fatal("backend called for rejected input")
+	}
+}

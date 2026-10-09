@@ -136,13 +136,13 @@ func (p *Provider) Health(ctx context.Context) (Capabilities, error) {
 	return c, nil
 }
 func validate(s Scope) error {
-	if s.Target == "" || s.Reason == "" || s.Risk == "" || s.Duration <= 0 || s.Duration > 10*time.Minute || s.MaxBytes < 1 || s.MaxBytes > 1<<20 || s.MaxCPUPercent < 1 || s.MaxCPUPercent > 50 || s.MaxMemoryBytes < 1 || s.MaxMemoryBytes > 256<<20 {
+	if s.Target == "" || len(s.Target) > 256 || s.Reason == "" || len(s.Reason) > 512 || s.Risk == "" || len(s.Risk) > 128 || s.Duration <= 0 || s.Duration > 10*time.Minute || s.MaxBytes < 1 || s.MaxBytes > 1<<20 || s.MaxCPUPercent < 1 || s.MaxCPUPercent > 50 || s.MaxMemoryBytes < 1 || s.MaxMemoryBytes > 256<<20 {
 		return ErrUnsafe
 	}
 	return nil
 }
 func (p *Provider) Start(ctx context.Context, key string, s Scope) (string, error) {
-	if key == "" {
+	if len(key) == 0 || len(key) > 128 {
 		return "", ErrUnsafe
 	}
 	if e := validate(s); e != nil {
@@ -168,7 +168,7 @@ func (p *Provider) Start(ctx context.Context, key string, s Scope) (string, erro
 	if e != nil {
 		return "", fmt.Errorf("%w: %v", ErrUnknown, e)
 	}
-	if id == "" {
+	if id == "" || len(id) > 256 {
 		return "", ErrUnknown
 	}
 	p.runs[key] = id
