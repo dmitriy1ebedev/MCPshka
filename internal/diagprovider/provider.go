@@ -78,6 +78,11 @@ func NewDurable(b Backend, path string) (*Provider, error) {
 	if p.runs == nil {
 		p.runs = map[string]string{}
 	}
+	for k, v := range p.runs {
+		if len(k) == 0 || len(k) > 128 || len(v) > 256 {
+			return nil, ErrUnsafe
+		}
+	}
 	return p, nil
 }
 func (p *Provider) persist() error {

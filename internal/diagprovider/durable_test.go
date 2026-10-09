@@ -3,6 +3,7 @@ package diagprovider
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -57,6 +58,16 @@ func TestStrictScope(t *testing.T) {
 	s := scope()
 	s.Duration = 11 * time.Minute
 	if e := validate(s); !errors.Is(e, ErrUnsafe) {
+		t.Fatal(e)
+	}
+}
+
+func TestRejectCorruptLedgerIdentifiers(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runs.json")
+	if e := os.WriteFile(path, []byte(`{"":"run"}`), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := NewDurable(&fake{}, path); !errors.Is(e, ErrUnsafe) {
 		t.Fatal(e)
 	}
 }
