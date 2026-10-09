@@ -193,7 +193,7 @@ func (i *Index) Reindex(ctx context.Context, src Source, maxRecords, maxBytes in
 	if err != nil {
 		return err
 	}
-	ordered := append([]Record(nil), records...)
+	ordered := cloneRecords(records)
 	sort.Slice(ordered, func(a, b int) bool { return ordered[a].ID < ordered[b].ID })
 	for j, r := range ordered {
 		if r.ID == "" || r.Source == "" || r.Revision == "" || r.Timestamp.IsZero() {
@@ -216,6 +216,14 @@ func (i *Index) Reindex(ctx context.Context, src Source, maxRecords, maxBytes in
 	return nil
 }
 
+func cloneRecords(in []Record) []Record {
+	out := append([]Record(nil), in...)
+	for j := range out {
+		out[j].EvidenceRefs = append([]string(nil), in[j].EvidenceRefs...)
+	}
+	return out
+}
+
 type indexSource struct{ records []Record }
 
 func (s indexSource) Snapshot(ctx context.Context, n int) ([]Record, error) {
@@ -232,7 +240,7 @@ func (i *Index) Search(ctx context.Context, q Query) ([]Hit, error) {
 		return nil, ErrNoSource
 	}
 	i.mu.RLock()
-	records := append([]Record(nil), i.records...)
+	records := cloneRecords(i.records)
 	i.mu.RUnlock()
 	return Search(ctx, indexSource{records}, q, max(1, len(records)))
 }

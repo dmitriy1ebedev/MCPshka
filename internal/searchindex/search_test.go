@@ -12,6 +12,25 @@ import (
 type fixture []Record
 
 func (f fixture) Snapshot(_ context.Context, _ int) ([]Record, error) { return f, nil }
+func TestIndexEvidenceIsolation(t *testing.T) {
+	original := fixture{{ID: "a", Source: "p10", Revision: "1", Timestamp: time.Now(), EvidenceRefs: []string{"proof-original"}, Text: "route"}}
+	var idx Index
+	if err := idx.Reindex(context.Background(), original, 1, 4096); err != nil {
+		t.Fatal(err)
+	}
+	initial := idx.Health().Digest
+	original[0].EvidenceRefs[0] = "tampered-source"
+	hits, err := idx.Search(context.Background(), Query{Limit: 1})
+	if err != nil || len(hits) != 1 || hits[0].Record.EvidenceRefs[0] != "proof-original" {
+		t.Fatalf("source mutated index: %+v %v", hits, err)
+	}
+	hits[0].Record.EvidenceRefs[0] = "tampered-result"
+	again, err := idx.Search(context.Background(), Query{Limit: 1})
+	if err != nil || again[0].Record.EvidenceRefs[0] != "proof-original" || idx.Health().Digest != initial {
+		t.Fatalf("result mutated index: %+v %v", again, err)
+	}
+}
+
 func TestBoundedSearch(t *testing.T) {
 	f := fixture{{ID: "b", Text: "network route", Source: "diag", Kind: "incident", Project: "lane"}, {ID: "a", Text: "network network route", Source: "audit", Kind: "incident", Project: "lane"}, {ID: "c", Text: "network", Source: "audit", Superseded: true}, {ID: "d", Text: "network", Source: ""}}
 	hits, err := Search(context.Background(), f, Query{Text: "NETWORK", Kind: "incident", Project: "lane", Limit: 1}, 4)
