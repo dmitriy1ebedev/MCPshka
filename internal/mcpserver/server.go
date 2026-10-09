@@ -1700,6 +1700,15 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	})
 
 	addTool(registry, &mcp.Tool{
+		Name:        "project_lease_admin_review",
+		Description: "Inspect administrative takeover prerequisites without changing writer ownership. A review is not an authorization or a transfer receipt.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectLeaseStatusInput) (*mcp.CallToolResult, projectlease.AdministrativeReview, error) {
+		out, err := leases.ReviewAdministrativeTransfer(in.Path)
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
 		Name:        "project_lease_heartbeat",
 		Description: "Renew a tracked SQLite project lease with its holder token. Legacy leases cannot be auto-recovered. Use a NEW retry key per heartbeat.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
