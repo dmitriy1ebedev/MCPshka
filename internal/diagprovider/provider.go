@@ -2,8 +2,11 @@ package diagprovider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"time"
 )
@@ -46,9 +49,82 @@ type Provider struct {
 	mu      sync.Mutex
 	backend Backend
 	runs    map[string]string
+	ledger  string
 }
 
 func New(b Backend) *Provider { return &Provider{backend: b, runs: map[string]string{}} }
+
+// NewDurable stores an UNKNOWN intent before contacting DIAG. A lost response is
+// never automatically replayed, including after a process restart.
+func NewDurable(b Backend, path string) (*Provider, error) {
+	if path == "" {
+		return nil, ErrUnsafe
+	}
+	p := New(b)
+	p.ledger = path
+	data, e := os.ReadFile(path)
+	if os.IsNotExist(e) {
+		return p, nil
+	}
+	if e != nil {
+		return nil, e
+	}
+	if len(data) > 1<<20 {
+		return nil, ErrUnsafe
+	}
+	if e = json.Unmarshal(data, &p.runs); e != nil {
+		return nil, e
+	}
+	if p.runs == nil {
+		p.runs = map[string]string{}
+	}
+	return p, nil
+}
+func (p *Provider) persist() error {
+	if p.ledger == "" {
+		return nil
+	}
+	data, e := json.Marshal(p.runs)
+	if e != nil {
+		return e
+	}
+	if len(data) > 1<<20 {
+		return ErrUnsafe
+	}
+	dir := filepath.Dir(p.ledger)
+	if e = os.MkdirAll(dir, 0700); e != nil {
+		return e
+	}
+	f, e := os.CreateTemp(dir, ".diag-runs-")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	if e = f.Chmod(0600); e != nil {
+		f.Close()
+		return e
+	}
+	if _, e = f.Write(data); e != nil {
+		f.Close()
+		return e
+	}
+	if e = f.Sync(); e != nil {
+		f.Close()
+		return e
+	}
+	if e = f.Close(); e != nil {
+		return e
+	}
+	if e = os.Rename(f.Name(), p.ledger); e != nil {
+		return e
+	}
+	d, e := os.Open(dir)
+	if e == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
+}
 func (p *Provider) Health(ctx context.Context) (Capabilities, error) {
 	c, e := p.backend.Capabilities(ctx)
 	if e != nil {
@@ -84,6 +160,10 @@ func (p *Provider) Start(ctx context.Context, key string, s Scope) (string, erro
 		return id, nil
 	}
 	p.runs[key] = ""
+	if e := p.persist(); e != nil {
+		delete(p.runs, key)
+		return "", e
+	}
 	id, e := p.backend.Start(ctx, key, s)
 	if e != nil {
 		return "", fmt.Errorf("%w: %v", ErrUnknown, e)
@@ -92,6 +172,10 @@ func (p *Provider) Start(ctx context.Context, key string, s Scope) (string, erro
 		return "", ErrUnknown
 	}
 	p.runs[key] = id
+	if e := p.persist(); e != nil {
+		p.runs[key] = ""
+		return "", fmt.Errorf("%w: %v", ErrUnknown, e)
+	}
 	return id, nil
 }
 func (p *Provider) Status(ctx context.Context, id string) (Status, error) {
