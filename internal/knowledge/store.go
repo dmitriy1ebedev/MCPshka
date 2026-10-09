@@ -242,6 +242,14 @@ func (s *Store) Search(ctx context.Context, q Query) ([]Record, error) {
 			}
 		}
 		if match {
+			// Search results cross trust boundaries: never return secret field values.
+			public := make(map[string]Field, len(r.Fields))
+			for name, field := range r.Fields {
+				if !field.Secret {
+					public[name] = field
+				}
+			}
+			r.Fields = public
 			out = append(out, r)
 			if len(out) == q.Limit {
 				break
