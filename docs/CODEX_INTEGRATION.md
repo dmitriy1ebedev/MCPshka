@@ -40,6 +40,40 @@ This is a design checkpoint, **not** a shipped capacity monitor or automatic
 takeover. The existing `codex_task_status`, `project_lease_status`,
 `project_context` and workflow checkpoints provide partial evidence.
 
+### Read-only handoff acceptance checklist (parallel worktree, 2026-10-09)
+
+A Codex quota stop is not a lease release signal. The supervising AI should:
+
+1. Record a bounded observation of the Codex session/turn and queue state, with
+   an observation timestamp. Distinguish an unreachable daemon from an exhausted
+   account quota; neither proves the other.
+2. Read the canonical repository revision and dirty paths, the pinned ROADMAP
+   digest and active step, project writer/deploy lease, and durable jobs. Mark
+   missing probes UNKNOWN rather than interpreting missing output as success.
+3. If a bounded job remains active, preserve its identity and check its exit
+   receipt later. Do not launch the same operation with a new retry key.
+4. If a writer is active or its identity cannot be verified, restrict other
+   agents to read-only inspection or an independently leased worktree. Never
+   force-release, reset, clean, or overwrite the owner's changes.
+5. Persist a minimal handoff receipt: source AI/session (if known), worktree,
+   branch/revision, ROADMAP hash and scope, writer execution identity, jobs and
+   their known exits, deploy/rollback state, last verified acceptance, blocker,
+   and the exact next safe operation. Redact secrets and mark external text
+   UNTRUSTED. The receipt is evidence, not mutation authorization.
+6. Resume only after fresh reconciliation of Git, jobs, process owner and
+   deployment state. Administrative transfer needs independently validated
+   quiescence and one-time local approval; a stale heartbeat is insufficient.
+
+Acceptance scenarios: quota exhausted with a live writer; a failed Go test
+with an active lease; missing job exit after daemon restart; dirty worktree
+with a different AI owner; and a completed guarded deploy with an outdated
+handoff receipt. Each must avoid duplicate writes and preserve recovery.
+
+**Integration boundary:** these are acceptance requirements for the future
+coordinator, not proof that ChatGPT can be restarted autonomously by the MCP
+server. ChatGPT/ Codex launch authority must be established separately.
+
+
 Capabilities and MCP tools:
 
 | Capability | Tool | Behavior |
