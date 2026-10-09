@@ -186,11 +186,14 @@ func (p *Provider) Status(ctx context.Context, id string) (Status, error) {
 	if e != nil {
 		return st, e
 	}
+	if st.RunID != id || (st.Evidence.RunID != "" && st.Evidence.RunID != id) {
+		return Status{}, ErrUnsafe
+	}
 	if len(st.Evidence.Data) > 1<<20 {
 		return Status{}, ErrUnsafe
 	}
 	if len(st.Evidence.Data) > 0 {
-		if st.Evidence.Source == "" || st.Evidence.Provenance == "" || st.Evidence.CapturedAt.IsZero() {
+		if st.Evidence.Source == "" || st.Evidence.Provenance == "" || st.Evidence.CapturedAt.IsZero() || st.Evidence.CapturedAt.After(time.Now().Add(time.Minute)) {
 			return Status{}, ErrUnsafe
 		}
 		st.Evidence.Untrusted = true

@@ -62,3 +62,28 @@ func TestFailClosed(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+// A backend may be stale or compromised: evidence must match the requested run.
+type mismatched struct{ fake }
+
+func (m *mismatched) Status(context.Context, string) (Status, error) {
+	return Status{RunID: "other", Evidence: Evidence{Source: "diag", Provenance: "capture", CapturedAt: time.Now(), Data: []byte("payload")}}, nil
+}
+func TestRejectMismatchedRun(t *testing.T) {
+	p := New(&mismatched{})
+	if _, e := p.Status(context.Background(), "expected"); !errors.Is(e, ErrUnsafe) {
+		t.Fatal(e)
+	}
+}
+
+type futureEvidence struct{ fake }
+
+func (m *futureEvidence) Status(_ context.Context, id string) (Status, error) {
+	return Status{RunID: id, Evidence: Evidence{Source: "diag", Provenance: "capture", CapturedAt: time.Now().Add(time.Hour), Data: []byte("payload")}}, nil
+}
+func TestRejectFutureEvidence(t *testing.T) {
+	p := New(&futureEvidence{})
+	if _, e := p.Status(context.Background(), "expected"); !errors.Is(e, ErrUnsafe) {
+		t.Fatal(e)
+	}
+}
