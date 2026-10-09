@@ -42,7 +42,7 @@ import (
 	"mcpshka/internal/workflow"
 )
 
-const Version = "0.1.85"
+const Version = "0.1.86"
 
 type EmptyInput struct{}
 
@@ -480,6 +480,10 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 				payload[k] = v
 			}
 		}
+		if isArtifactUploadMutation(tool.Name, input) {
+			payload["_artifact_owner"] = uploadOwner(ctx)
+			key = uploadReceiptKey(ctx, tool.Name, key, input)
+		}
 		fingerprint, err := idempotency.Fingerprint(tool.Name, payload)
 		if err != nil {
 			return nil, zero, err
@@ -519,6 +523,15 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 				path, _ := input["path"].(string)
 				token, _ := cached["token"].(string)
 				if _, e = r.leases.ValidateHolder(path, token); e != nil {
+					return nil, zero, e
+				}
+			}
+			if isArtifactUploadMutation(tool.Name, input) {
+				cached, e := object(receipt.Output)
+				if e != nil {
+					return nil, zero, e
+				}
+				if e = validateCachedUpload(ctx, r, tool.Name, input, cached); e != nil {
 					return nil, zero, e
 				}
 			}
@@ -663,6 +676,8 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	registerPipelineTools(registry, pipelines)
 	registerProjectContext(registry, manager)
 	registerKnowledgeDIAG(registry, manager)
+	inbox := artifactInbox(manager)
+	registerArtifactUploads(registry, manager, inbox)
 	closed := false
 	destructive := true
 	nonDestructive := false
@@ -1299,6 +1314,10 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Start one executable without shell interpretation after command-class policy checks. Optional idempotency_key makes transport retries return the original job instead of launching a duplicate. Compatibility: command=mcpshka with args beginning traffic-route is handled in-process through the bounded DIAG root-broker bridge so older cached MCP tool schemas remain usable without granting generic sudo.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ExecStartInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "artifact-upload" {
+			out, err := artifactUploadCompat(ctx, manager, inbox, in)
+			return nil, out, err
+		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "lease-review" {
 			out, err := leaseReviewCompat(manager, leases, in)
 			return nil, out, err
@@ -1462,6 +1481,9 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Return state and exit information for a previously started job.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in JobIDInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		if e := authorizeUploadReceipt(ctx, manager, in.JobID); e != nil {
+			return nil, jobs.Snapshot{}, e
+		}
 		out, err := manager.Get(in.JobID)
 		return nil, out, err
 	})
@@ -1471,6 +1493,9 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Read bounded stdout or stderr bytes for a job. Continue from next_cursor; output is never dumped without a server-side cap.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in JobOutputInput) (*mcp.CallToolResult, jobs.Output, error) {
+		if e := authorizeUploadReceipt(ctx, manager, in.JobID); e != nil {
+			return nil, jobs.Output{}, e
+		}
 		out, err := manager.Read(in.JobID, in.Stream, in.Cursor, in.Limit)
 		return nil, out, err
 	})

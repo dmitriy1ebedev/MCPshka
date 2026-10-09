@@ -41,6 +41,10 @@ func contract(probe, recovery, key string) mutationContract {
 }
 
 var mutationContracts = map[string]mutationContract{
+	"artifact_upload_begin":      contract("artifact_upload_status", "artifact_upload_cancel", "idempotency_key"),
+	"artifact_upload_chunk":      contract("artifact_upload_status", "artifact_upload_status", "idempotency_key"),
+	"artifact_upload_finish":     contract("artifact_upload_status", "artifact_upload_status", "idempotency_key"),
+	"artifact_upload_cancel":     contract("artifact_upload_status", "artifact_upload_status", "idempotency_key"),
 	"knowledge_write":            contract("knowledge_health", "knowledge_health", "idempotency_key"),
 	"search_reindex":             contract("index_health", "index_health", "idempotency_key"),
 	"diag_investigation_start":   contract("diag_investigation_status", "diag_investigation_cancel", "idempotency_key"),
@@ -132,7 +136,7 @@ func retryKey(c mutationContract, in map[string]any) (string, error) {
 		values = append(values, v)
 	}
 	key := strings.Join(values, "\n")
-	if len(key) > 256 {
+	if len(key) > 256 || strings.ContainsRune(key, 0) {
 		return "", errors.New("mutation retry key exceeds 256 bytes")
 	}
 	return key, nil
@@ -176,6 +180,15 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 			}
 			if id != "" {
 				args["request_id"] = id
+			}
+		}
+	case "artifact_upload_status":
+		if before && name == "artifact_upload_begin" {
+			probe = "state_status"
+		} else {
+			args["id"] = in["id"]
+			if !before && name == "artifact_upload_begin" {
+				args["id"] = out["id"]
 			}
 		}
 	case "network_stage_status", "control_path_status", "state_status":
@@ -328,10 +341,10 @@ func registerContractTools(r *toolRegistry) {
 		if _, ok := mutationContracts[in.Tool]; !ok {
 			return nil, nil, errors.New("unknown mutation tool")
 		}
-		if strings.TrimSpace(in.Key) == "" || len(in.Key) > 256 {
+		if strings.TrimSpace(in.Key) == "" || len(in.Key) > 256 || strings.ContainsRune(in.Key, 0) {
 			return nil, nil, errors.New("valid retry key required")
 		}
-		sum := sha256.Sum256([]byte(in.Key))
+		sum := sha256.Sum256([]byte(uploadReceiptKey(ctx, in.Tool, in.Key, in.Input)))
 		key := "contract:" + hex.EncodeToString(sum[:])
 		status, err := r.store.Lookup(key)
 		if err != nil {
