@@ -2,10 +2,26 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/idempotency"
 	"testing"
 )
+
+func TestCodexCapacityResponseDoesNotInventQuota(t *testing.T) {
+	v := CodexCapacityStatus{Source: "codex_task_status", SessionID: "s", TurnState: "running", Confidence: "session-only; account-quota-unknown"}
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(b, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded["quota_remaining"] != nil || decoded["reset_at"] != nil || decoded["handoff_required"] != false {
+		t.Fatalf("unexpected quota or handoff inference: %s", b)
+	}
+}
 
 func TestCodexSubmitRetriesOnlyOnceWithoutRealWorker(t *testing.T) {
 	saved := codexRPC

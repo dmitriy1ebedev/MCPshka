@@ -36,8 +36,7 @@ Reclaim requires independent process/job/deploy reconciliation and a locally
 authorized, audited administrative transfer. If the owner resumes, it must
 reconcile the checkpoint before writing; stale execution IDs fail closed.
 
-This is a design checkpoint, **not** a shipped capacity monitor or automatic
-takeover. The existing `codex_task_status`, `project_lease_status`,
+The independent `chatgpt/codex-handoff-support-20261009` branch implements a read-only `codex_capacity_status` session-state probe. It deliberately reports account quota and reset time as null, and never infers handoff from unknown token counters. This is a development candidate, not a deployed monitor or automatic takeover. The existing `codex_task_status`, `project_lease_status`,
 `project_context` and workflow checkpoints provide partial evidence.
 
 ### Read-only handoff acceptance checklist (parallel worktree, 2026-10-09)
