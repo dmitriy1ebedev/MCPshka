@@ -36,9 +36,42 @@ Reclaim requires independent process/job/deploy reconciliation and a locally
 authorized, audited administrative transfer. If the owner resumes, it must
 reconcile the checkpoint before writing; stale execution IDs fail closed.
 
-This is a design checkpoint, **not** a shipped capacity monitor or automatic
-takeover. The existing `codex_task_status`, `project_lease_status`,
+MCPshka 0.1.87 integrates the independently authored read-only `codex_capacity_status` session-state probe. It deliberately reports account quota and reset time as null, and never infers handoff from unknown token counters. This reports session evidence only; it does not monitor authenticated account quota or authorize automatic takeover. The existing `codex_task_status`, `project_lease_status`,
 `project_context` and workflow checkpoints provide partial evidence.
+
+### Read-only handoff acceptance checklist (parallel worktree, 2026-10-09)
+
+A Codex quota stop is not a lease release signal. The supervising AI should:
+
+1. Record a bounded observation of the Codex session/turn and queue state, with
+   an observation timestamp. Distinguish an unreachable daemon from an exhausted
+   account quota; neither proves the other.
+2. Read the canonical repository revision and dirty paths, the pinned ROADMAP
+   digest and active step, project writer/deploy lease, and durable jobs. Mark
+   missing probes UNKNOWN rather than interpreting missing output as success.
+3. If a bounded job remains active, preserve its identity and check its exit
+   receipt later. Do not launch the same operation with a new retry key.
+4. If a writer is active or its identity cannot be verified, restrict other
+   agents to read-only inspection or an independently leased worktree. Never
+   force-release, reset, clean, or overwrite the owner's changes.
+5. Persist a minimal handoff receipt: source AI/session (if known), worktree,
+   branch/revision, ROADMAP hash and scope, writer execution identity, jobs and
+   their known exits, deploy/rollback state, last verified acceptance, blocker,
+   and the exact next safe operation. Redact secrets and mark external text
+   UNTRUSTED. The receipt is evidence, not mutation authorization.
+6. Resume only after fresh reconciliation of Git, jobs, process owner and
+   deployment state. Administrative transfer needs independently validated
+   quiescence and one-time local approval; a stale heartbeat is insufficient.
+
+Acceptance scenarios: quota exhausted with a live writer; a failed Go test
+with an active lease; missing job exit after daemon restart; dirty worktree
+with a different AI owner; and a completed guarded deploy with an outdated
+handoff receipt. Each must avoid duplicate writes and preserve recovery.
+
+**Integration boundary:** these are acceptance requirements for the future
+coordinator, not proof that ChatGPT can be restarted autonomously by the MCP
+server. ChatGPT/ Codex launch authority must be established separately.
+
 
 Capabilities and MCP tools:
 
@@ -96,3 +129,6 @@ settings, review changed definitions, and enable new actions (disabled by
 default). Starting a new chat alone is not a confirmed refresh mechanism.
 The agent cannot change ChatGPT workspace settings through this server.
 See [OpenAI app management documentation](https://help.openai.com/en/articles/12584461-developer-mode-and-full-mcp-connectors-in-chatgpt).
+
+Capacity status accepts the current bridge session.status.type only for the exact requested session ID. Recognized values are active, idle, notLoaded and systemError; malformed or unknown nested data stays unknown. active may include approval/input waits and never proves account quota or writer ownership.
+Source: https://github.com/openai/codex/blob/main/codex-rs/app-server/src/thread_status.rs

@@ -37,6 +37,19 @@ type CodexTaskProbeInput struct {
 	QueueID   string `json:"queue_id,omitempty"`
 }
 
+// CodexCapacityStatus reports only observable session state. Account-wide quota
+// is intentionally omitted: the bridge has no authenticated quota source.
+type CodexCapacityStatus struct {
+	Source          string  `json:"source"`
+	ObservedAt      string  `json:"observed_at"`
+	SessionID       string  `json:"session_id"`
+	TurnState       string  `json:"turn_state"`
+	QuotaRemaining  *int64  `json:"quota_remaining"`
+	ResetAt         *string `json:"reset_at"`
+	Confidence      string  `json:"confidence"`
+	HandoffRequired bool    `json:"handoff_required"`
+}
+
 type codexUnknownError struct{ error }
 
 func (codexUnknownError) UnknownOutcome() bool { return true }
@@ -107,6 +120,17 @@ func registerCodexTools(registry *toolRegistry, store *idempotency.Store) {
 		})
 		return nil, out, err
 	})
+	addTool(registry, &mcp.Tool{Name: "codex_capacity_status", Description: "Read-only Codex session capacity evidence. Account quota is unknown unless a verified quota API exists; never infer it from turn usage. No takeover or lease mutation.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in CodexTaskProbeInput) (*mcp.CallToolResult, CodexCapacityStatus, error) {
+		if strings.TrimSpace(in.SessionID) == "" {
+			return nil, CodexCapacityStatus{}, errors.New("session_id required")
+		}
+		out, err := codexRPC(ctx, "task_status", in)
+		if err != nil {
+			return nil, CodexCapacityStatus{}, err
+		}
+		state := codexCapacityState(out, in.SessionID)
+		return nil, CodexCapacityStatus{Source: "codex_task_status", ObservedAt: time.Now().UTC().Format(time.RFC3339), SessionID: in.SessionID, TurnState: state, QuotaRemaining: nil, ResetAt: nil, Confidence: "session-only; account-quota-unknown", HandoffRequired: false}, nil
+	})
 	addTool(registry, &mcp.Tool{Name: "codex_task_status", Description: "Probe existing session and queue without starting a turn; read final result through codex_session_read.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in CodexTaskProbeInput) (*mcp.CallToolResult, map[string]any, error) {
 		out, err := codexRPC(ctx, "task_status", in)
 		return nil, out, err
@@ -115,4 +139,30 @@ func registerCodexTools(registry *toolRegistry, store *idempotency.Store) {
 		out, err := codexRPC(ctx, "task_cancel", in)
 		return nil, out, err
 	})
+}
+
+func codexCapacityState(out map[string]any, sessionID string) string {
+	if raw, present := out["session"]; present {
+		session, ok := raw.(map[string]any)
+		if !ok || session["session_id"] != sessionID {
+			return "unknown"
+		}
+		status, ok := session["status"].(map[string]any)
+		if !ok {
+			return "unknown"
+		}
+		state, _ := status["type"].(string)
+		switch state {
+		case "active", "idle", "notLoaded", "systemError":
+			return state
+		}
+		return "unknown"
+	}
+	if state, ok := out["state"].(string); ok {
+		switch state {
+		case "running", "queued", "idle", "completed", "failed", "cancelled", "blocked":
+			return state
+		}
+	}
+	return "unknown"
 }
