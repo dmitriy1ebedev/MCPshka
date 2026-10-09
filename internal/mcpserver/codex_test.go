@@ -8,6 +8,51 @@ import (
 	"testing"
 )
 
+func TestCodexCapacityToolUsesReadOnlyProbeAndRejectsFakeQuota(t *testing.T) {
+	saved := codexRPC
+	defer func() { codexRPC = saved }()
+	calls := 0
+	codexRPC = func(ctx context.Context, op string, input any) (map[string]any, error) {
+		calls++
+		if op != "task_status" {
+			t.Fatalf("unexpected operation: %s", op)
+		}
+		return map[string]any{"state": "running", "quota_remaining": 900, "reset_at": "tomorrow"}, nil
+	}
+	store := idempotency.New(t.TempDir())
+	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	registry := &toolRegistry{server: server, store: store, readers: map[string]probeHandler{}, tools: map[string]bool{}}
+	registerCodexTools(registry, store)
+	st, ct := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	ss, err := server.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	cs, err := client.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	out, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "codex_capacity_status", Arguments: map[string]any{"session_id": "session_123"}})
+	if err != nil || out.IsError {
+		t.Fatalf("capacity call: %v %+v", err, out)
+	}
+	b, err := json.Marshal(out.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var data map[string]any
+	if err := json.Unmarshal(b, &data); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 || data["quota_remaining"] != nil || data["reset_at"] != nil || data["handoff_required"] != false || data["turn_state"] != "running" {
+		t.Fatalf("unsafe capacity output or calls=%d: %s", calls, b)
+	}
+}
+
 func TestCodexCapacityResponseDoesNotInventQuota(t *testing.T) {
 	v := CodexCapacityStatus{Source: "codex_task_status", SessionID: "s", TurnState: "running", Confidence: "session-only; account-quota-unknown"}
 	b, err := json.Marshal(v)
