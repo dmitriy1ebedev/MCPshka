@@ -41,6 +41,7 @@ func contract(probe, recovery, key string) mutationContract {
 }
 
 var mutationContracts = map[string]mutationContract{
+	"project_work_yield":         contract("project_lease_status", "project_work_yield_status", "idempotency_key"),
 	"artifact_upload_begin":      contract("artifact_upload_status", "artifact_upload_cancel", "idempotency_key"),
 	"artifact_upload_chunk":      contract("artifact_upload_status", "artifact_upload_status", "idempotency_key"),
 	"artifact_upload_finish":     contract("artifact_upload_status", "artifact_upload_status", "idempotency_key"),
@@ -84,14 +85,16 @@ var mutationContracts = map[string]mutationContract{
 
 type probeHandler func(context.Context, map[string]any) (any, error)
 type toolRegistry struct {
-	server    *mcp.Server
-	audit     *audit.Logger
-	store     *idempotency.Store
-	approvals *approval.Store
-	leases    *projectlease.Service
-	readers   map[string]probeHandler
-	tools     map[string]bool
-	inputs    map[string]func(map[string]any) (map[string]any, error)
+	gate          mutationGate
+	yieldRecovery func(context.Context, string, string, map[string]any) (WorkYieldResult, error)
+	server        *mcp.Server
+	audit         *audit.Logger
+	store         *idempotency.Store
+	approvals     *approval.Store
+	leases        *projectlease.Service
+	readers       map[string]probeHandler
+	tools         map[string]bool
+	inputs        map[string]func(map[string]any) (map[string]any, error)
 }
 
 func (r *toolRegistry) validate() {
@@ -344,7 +347,7 @@ func registerContractTools(r *toolRegistry) {
 		if strings.TrimSpace(in.Key) == "" || len(in.Key) > 256 || strings.ContainsRune(in.Key, 0) {
 			return nil, nil, errors.New("valid retry key required")
 		}
-		sum := sha256.Sum256([]byte(uploadReceiptKey(ctx, in.Tool, in.Key, in.Input)))
+		sum := sha256.Sum256([]byte(mutationReceiptKey(ctx, in.Tool, in.Key, in.Input)))
 		key := "contract:" + hex.EncodeToString(sum[:])
 		status, err := r.store.Lookup(key)
 		if err != nil {
@@ -372,8 +375,26 @@ func registerContractTools(r *toolRegistry) {
 				}
 			}
 		}
+		recoveryInputMatches := false
+		if exclusiveYield(in.Tool, in.Input) && len(in.Input) > 0 {
+			if normalize := r.inputs[in.Tool]; normalize != nil {
+				if exact, e := normalize(in.Input); e == nil {
+					delete(exact, "contract_approval_token")
+					exact["_yield_owner"] = uploadOwner(ctx)
+					fp, e := idempotency.Fingerprint(in.Tool, exact)
+					recoveryInputMatches = e == nil && fp == status.Fingerprint
+				}
+			}
+		}
+		if status.State != idempotency.Completed && exclusiveYield(in.Tool, in.Input) && r.yieldRecovery != nil && recoveryInputMatches {
+			if proof, e := r.yieldRecovery(ctx, in.Tool, in.Key, in.Input); e == nil {
+				receipt.Output, _ = object(proof)
+				out["handler_receipt"] = "atomic_yield_proof"
+				out["outcome"] = "release_committed"
+			}
+		}
 		handles := map[string]any{}
-		for _, field := range []string{"id", "deployment_id", "run_id", "backup_id", "queue_id", "session_id"} {
+		for _, field := range []string{"id", "deployment_id", "run_id", "backup_id", "queue_id", "session_id", "yield_id"} {
 			if value, ok := receipt.Output[field].(string); ok && len(value) <= 128 {
 				handles[field] = value
 			}
@@ -430,4 +451,11 @@ func registerContractTools(r *toolRegistry) {
 		out, err := r.approvals.RequestWithPlan("mcp:"+in.Tool, []string{fp}, "/root/repos/mcpshka", fp, approval.DefaultTTL)
 		return nil, out, err
 	})
+}
+
+func mutationReceiptKey(ctx context.Context, name, key string, input map[string]any) string {
+	if exclusiveYield(name, input) {
+		return yieldHash(uploadOwner(ctx) + "\x00" + name + "\x00" + key)
+	}
+	return uploadReceiptKey(ctx, name, key, input)
 }

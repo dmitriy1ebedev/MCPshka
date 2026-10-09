@@ -470,6 +470,11 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		if err != nil {
 			return nil, zero, err
 		}
+		releaseAdmission, err := r.gate.enter(ctx, exclusiveYield(tool.Name, input))
+		if err != nil {
+			return nil, zero, err
+		}
+		defer releaseAdmission()
 		key, err := retryKey(c, input)
 		if err != nil {
 			return nil, zero, err
@@ -480,10 +485,13 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 				payload[k] = v
 			}
 		}
+		if exclusiveYield(tool.Name, input) {
+			payload["_yield_owner"] = uploadOwner(ctx)
+		}
 		if isArtifactUploadMutation(tool.Name, input) {
 			payload["_artifact_owner"] = uploadOwner(ctx)
-			key = uploadReceiptKey(ctx, tool.Name, key, input)
 		}
+		key = mutationReceiptKey(ctx, tool.Name, key, input)
 		fingerprint, err := idempotency.Fingerprint(tool.Name, payload)
 		if err != nil {
 			return nil, zero, err
@@ -675,6 +683,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	registerStateTools(registry, manager, idempotencyStore)
 	registerPipelineTools(registry, pipelines)
 	registerProjectContext(registry, manager)
+	registerWorkYield(registry, manager, leases)
 	registerKnowledgeDIAG(registry, manager)
 	inbox := artifactInbox(manager)
 	registerArtifactUploads(registry, manager, inbox)
@@ -1322,6 +1331,10 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 			out, err := leaseReviewCompat(manager, leases, in)
 			return nil, out, err
 		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "work-yield" {
+			out, err := workYieldCompat(ctx, manager, leases, in)
+			return nil, out, err
+		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "lease-heartbeat" {
 			out, err := leaseHeartbeatCompat(manager, leases, in)
 			return nil, out, err
@@ -1481,6 +1494,9 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Return state and exit information for a previously started job.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in JobIDInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		if e := authorizeYieldReceipt(ctx, manager, in.JobID); e != nil {
+			return nil, jobs.Snapshot{}, e
+		}
 		if e := authorizeUploadReceipt(ctx, manager, in.JobID); e != nil {
 			return nil, jobs.Snapshot{}, e
 		}
@@ -1493,6 +1509,9 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Read bounded stdout or stderr bytes for a job. Continue from next_cursor; output is never dumped without a server-side cap.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in JobOutputInput) (*mcp.CallToolResult, jobs.Output, error) {
+		if e := authorizeYieldReceipt(ctx, manager, in.JobID); e != nil {
+			return nil, jobs.Output{}, e
+		}
 		if e := authorizeUploadReceipt(ctx, manager, in.JobID); e != nil {
 			return nil, jobs.Output{}, e
 		}
