@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -143,6 +144,7 @@ func validateRecords(records []Record, maxBytes int) (int, error) {
 // Index is an ephemeral, deterministic projection, never a second knowledge store.
 // Rebuild always reads the P10 Source; the index can be discarded at any time.
 type Index struct {
+	mu      sync.RWMutex
 	records []Record
 	digest  string
 	bytes   int
@@ -158,6 +160,8 @@ func (i *Index) Health() Health {
 	if i == nil {
 		return Health{}
 	}
+	i.mu.RLock()
+	defer i.mu.RUnlock()
 	return Health{Ready: i.digest != "", Records: len(i.records), Bytes: i.bytes, Digest: i.digest}
 }
 
@@ -201,6 +205,8 @@ func (i *Index) Reindex(ctx context.Context, src Source, maxRecords, maxBytes in
 		return err
 	}
 	sum := sha256.Sum256(data)
+	i.mu.Lock()
+	defer i.mu.Unlock()
 	i.records = ordered
 	i.bytes = n
 	i.digest = hex.EncodeToString(sum[:])
@@ -222,5 +228,8 @@ func (i *Index) Search(ctx context.Context, q Query) ([]Hit, error) {
 	if i == nil {
 		return nil, ErrNoSource
 	}
-	return Search(ctx, indexSource{i.records}, q, max(1, len(i.records)))
+	i.mu.RLock()
+	records := append([]Record(nil), i.records...)
+	i.mu.RUnlock()
+	return Search(ctx, indexSource{records}, q, max(1, len(records)))
 }

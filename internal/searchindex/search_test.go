@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -87,6 +88,33 @@ func TestOversizeAndInvalidProvenance(t *testing.T) {
 }
 
 func TestEmptyIndexNotReady(t *testing.T) {
- var i Index
- if i.Health().Ready {t.Fatal("unbuilt index reported ready")}
+	var i Index
+	if i.Health().Ready {
+		t.Fatal("unbuilt index reported ready")
+	}
+}
+
+func TestConcurrentIndexReadAndRebuild(t *testing.T) {
+	var idx Index
+	var wg sync.WaitGroup
+	for n := 0; n < 4; n++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			for j := 0; j < 30; j++ {
+				if n == 0 {
+					if e := idx.Reindex(context.Background(), fixture{{ID: "a", Source: "p10", Text: "health"}}, 1, 4096); e != nil {
+						t.Error(e)
+					}
+				} else {
+					_, _ = idx.Search(context.Background(), Query{Text: "health", Limit: 1})
+					_ = idx.Health()
+				}
+			}
+		}(n)
+	}
+	wg.Wait()
+	if !idx.Health().Ready {
+		t.Fatal("not ready")
+	}
 }
