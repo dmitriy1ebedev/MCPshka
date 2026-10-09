@@ -35,6 +35,15 @@ func TestPersistenceExportForget(t *testing.T) {
 	if e != nil || len(q) != 2 {
 		t.Fatalf("%v %v", q, e)
 	}
+	for _, result := range q {
+		if _, leaked := result.Fields["secret"]; leaked {
+			t.Fatalf("search exposed secret field in %s", result.ID)
+		}
+	}
+	stored, e := s.Inspect("a")
+	if e != nil || stored.Fields["secret"].Value != "token" {
+		t.Fatalf("search mutated stored record: %v", e)
+	}
 	if e = s.Forget("a"); e != nil {
 		t.Fatal(e)
 	}
