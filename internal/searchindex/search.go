@@ -239,10 +239,11 @@ func (i *Index) Search(ctx context.Context, q Query) ([]Hit, error) {
 	if i == nil {
 		return nil, ErrNoSource
 	}
-	if !i.Health().Ready {
+	i.mu.RLock()
+	if i.digest == "" {
+		i.mu.RUnlock()
 		return nil, ErrNoSource
 	}
-	i.mu.RLock()
 	records := cloneRecords(i.records)
 	i.mu.RUnlock()
 	return Search(ctx, indexSource{records}, q, max(1, len(records)))
