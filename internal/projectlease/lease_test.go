@@ -1,9 +1,12 @@
 package projectlease
 
 import (
+	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -231,5 +234,222 @@ func TestValidateHolderRejectsReleasedAndReplacedReceipts(t *testing.T) {
 	}
 	if _, err := s.Release(root, second.Token); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestAdministrativeTransferRejectsChangedOwnerBeforeFencing(t *testing.T) {
+	s, root := heartbeatSQLiteService(t)
+	old, err := s.AcquireTracked(root, "current-owner", "0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fenceCalls := 0
+	proof := TransferProof{
+		ExpectedOwner: "outdated-owner", ExpectedExecutionID: old.Status.ExecutionID,
+		Authorized: true, JobsQuiescent: true, ProcessesQuiescent: true,
+		DeploymentQuiescent: true, AuditRecorded: true,
+		writerFence: func(action func() error) error { fenceCalls++; return action() },
+	}
+	if _, err := s.TransferAdministrative(root, "next-owner", proof); err == nil {
+		t.Fatal("changed owner accepted")
+	}
+	if fenceCalls != 0 {
+		t.Fatal("fenced a writer whose identity did not match the approved transfer")
+	}
+	if _, err := s.ValidateHolder(root, old.Token); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestLeasePublicIdentitySurvivesHeartbeatAndChangesOnReacquire(t *testing.T) {
+	s, root := heartbeatSQLiteService(t)
+	first, err := s.AcquireTracked(root, "owner", "0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(first.Status)
+	var identity map[string]any
+	if err := json.Unmarshal(raw, &identity); err != nil {
+		t.Fatal(err)
+	}
+	id, ok := identity["lease_id"].(string)
+	if !ok || len(id) != 32 || identity["generation"] != float64(1) {
+		t.Fatal("new lease lacks pinned public identity and generation")
+	}
+	renewed, err := s.HeartbeatRefresh(root, first.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = json.Marshal(renewed)
+	var after map[string]any
+	_ = json.Unmarshal(raw, &after)
+	if after["lease_id"] != id || after["generation"] != float64(1) {
+		t.Fatal("heartbeat changed lease identity")
+	}
+	if _, err := s.Release(root, first.Token); err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.AcquireTracked(root, "owner", "0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = json.Marshal(second.Status)
+	_ = json.Unmarshal(raw, &after)
+	if after["lease_id"] == id {
+		t.Fatal("same owner and execution resurrected the previous lease identity")
+	}
+}
+
+func boundTransferFixture(t *testing.T) (*Service, string, AcquireResult) {
+	t.Helper()
+	s, root := heartbeatSQLiteService(t)
+	old, err := s.AcquireTracked(root, "workflow:0123456789abcdef0123456789abcdef", "0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := "leases/" + filepath.Base(s.leasePath(root))
+	raw, err := s.database.Get(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r record
+	if err := json.Unmarshal(raw, &r); err != nil {
+		t.Fatal(err)
+	}
+	r.OwnerJobID = "workflow-" + r.ExecutionID
+	r.OwnerPID, r.OwnerStartTicks, r.OwnerBootID = 123, 456, "fixture-boot"
+	raw, _ = json.Marshal(r)
+	if err := s.database.Put(key, raw); err != nil {
+		t.Fatal(err)
+	}
+	old.Status, err = s.Status(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, root, old
+}
+
+func transferProofFor(old AcquireResult) TransferProof {
+	return TransferProof{
+		ExpectedOwner: old.Status.Owner, ExpectedExecutionID: old.Status.ExecutionID,
+		ExpectedLeaseID: old.Status.LeaseID, ExpectedGeneration: old.Status.Generation,
+		Authorized: true, JobsQuiescent: true, ProcessesQuiescent: true,
+		DeploymentQuiescent: true, AuditRecorded: true,
+	}
+}
+
+func TestAdministrativeTransferCommitsWithinFenceAndInvalidatesOldCredentials(t *testing.T) {
+	s, root, old := boundTransferFixture(t)
+	proof := transferProofFor(old)
+	proof.writerFence = func(commit func() error) error {
+		if _, err := s.ValidateHolder(root, old.Token); err != nil {
+			return err
+		}
+		if err := commit(); err != nil {
+			return err
+		}
+		inside, err := s.Status(root)
+		if err != nil {
+			return err
+		}
+		if inside.Owner != "next-owner" || inside.Generation != 2 {
+			t.Fatal("writer fence ended before ownership CAS")
+		}
+		return nil
+	}
+	next, err := s.TransferAdministrative(root, "next-owner", proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Status.LeaseID != old.Status.LeaseID || next.Status.Generation != 2 ||
+		next.Status.ExecutionID == old.Status.ExecutionID || next.Token == old.Token {
+		t.Fatal("handoff did not preserve lease ID and advance holder credentials")
+	}
+	if _, err := s.HeartbeatRefresh(root, old.Token); err == nil {
+		t.Fatal("old holder renewed new lease")
+	}
+	if _, err := s.Release(root, old.Token); err == nil {
+		t.Fatal("old holder released new lease")
+	}
+	if _, err := s.ValidateHolder(root, next.Token); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	proof.writerFence = func(commit func() error) error { calls++; return commit() }
+	if _, err := s.TransferAdministrative(root, "third-owner", proof); err == nil || calls != 0 {
+		t.Fatal("stale transfer reached fencing")
+	}
+}
+
+func TestAdministrativeTransferRejectsABAAndGenerationBeforeFencing(t *testing.T) {
+	for _, change := range []string{"generation", "reacquire", "unbound"} {
+		t.Run(change, func(t *testing.T) {
+			s, root, old := boundTransferFixture(t)
+			proof := transferProofFor(old)
+			calls := 0
+			proof.writerFence = func(commit func() error) error { calls++; return commit() }
+			switch change {
+			case "generation":
+				proof.ExpectedGeneration++
+			case "reacquire":
+				if _, err := s.Release(root, old.Token); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.AcquireTracked(root, old.Status.Owner, old.Status.ExecutionID); err != nil {
+					t.Fatal(err)
+				}
+			case "unbound":
+				key := "leases/" + filepath.Base(s.leasePath(root))
+				raw, _ := s.database.Get(key)
+				var r record
+				_ = json.Unmarshal(raw, &r)
+				r.OwnerPID = 0
+				raw, _ = json.Marshal(r)
+				if err := s.database.Put(key, raw); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.TransferAdministrative(root, "next-owner", proof); err == nil || calls != 0 {
+				t.Fatal("unsafe request reached writer fence")
+			}
+		})
+	}
+}
+
+func TestAdministrativeTransferCASRejectsHeartbeatRace(t *testing.T) {
+	s, root, old := boundTransferFixture(t)
+	proof := transferProofFor(old)
+	proof.writerFence = func(commit func() error) error {
+		if _, err := s.HeartbeatRefresh(root, old.Token); err != nil {
+			return err
+		}
+		return commit()
+	}
+	if _, err := s.TransferAdministrative(root, "next-owner", proof); err == nil {
+		t.Fatal("transfer ignored an authority change during reconciliation")
+	}
+	if _, err := s.ValidateHolder(root, old.Token); err != nil {
+		t.Fatal("CAS race changed ownership", err)
+	}
+}
+
+func TestAdministrativeTransferPostCommitFailureIsUnknown(t *testing.T) {
+	s, root, old := boundTransferFixture(t)
+	proof := transferProofFor(old)
+	proof.writerFence = func(commit func() error) error {
+		if err := commit(); err != nil {
+			return err
+		}
+		return errors.New("fence finalization unavailable")
+	}
+	if _, err := s.TransferAdministrative(root, "next-owner", proof); err == nil || !strings.Contains(err.Error(), "UNKNOWN") {
+		t.Fatal("post-commit failure was not classified UNKNOWN")
+	}
+	status, err := s.Status(root)
+	if err != nil || status.Owner != "next-owner" || status.Generation != 2 {
+		t.Fatal("lost committed authority", err)
+	}
+	if _, err := s.ValidateHolder(root, old.Token); err == nil {
+		t.Fatal("old authority resurrected")
 	}
 }

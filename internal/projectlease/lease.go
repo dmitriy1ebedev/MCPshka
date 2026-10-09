@@ -31,6 +31,8 @@ type Service struct {
 const leaseReviewAfter = 30 * time.Minute
 
 type record struct {
+	LeaseID         string    `json:"lease_id,omitempty"`
+	Generation      uint64    `json:"generation,omitempty"`
 	ProjectRoot     string    `json:"project_root"`
 	Owner           string    `json:"owner"`
 	Token           string    `json:"token"`
@@ -44,6 +46,8 @@ type record struct {
 }
 
 type Status struct {
+	LeaseID                string     `json:"lease_id,omitempty"`
+	Generation             uint64     `json:"generation"`
 	OwnerJobID             string     `json:"owner_job_id,omitempty"`
 	OwnerPID               int        `json:"owner_pid,omitempty"`
 	OwnerStartTicks        uint64     `json:"owner_start_ticks,omitempty"`
@@ -74,6 +78,8 @@ type ReleaseResult struct {
 // AdministrativeReview reports the evidence required before an operator may
 // authorize transferring a writer lock. It never changes ownership.
 type AdministrativeReview struct {
+	LeaseID               string `json:"lease_id,omitempty"`
+	Generation            uint64 `json:"generation"`
 	State                 string `json:"state"`
 	FencingState          string `json:"fencing_state"`
 	ProjectRoot           string `json:"project_root"`
@@ -105,15 +111,19 @@ func (s *Service) ReviewAdministrativeTransfer(path string) (AdministrativeRevie
 	if publicStatus(r).ReconciliationRequired {
 		state = "SUSPECT"
 	}
-	return AdministrativeReview{State: state, FencingState: "not_verified", ProjectRoot: root, Owner: r.Owner, ExecutionID: r.ExecutionID, OwnerBound: bound, RequiresAdministrator: true, Reason: reason}, nil
+	return AdministrativeReview{LeaseID: leaseIdentity(r), Generation: r.Generation, State: state, FencingState: "not_verified", ProjectRoot: root, Owner: r.Owner, ExecutionID: r.ExecutionID, OwnerBound: bound, RequiresAdministrator: true, Reason: reason}, nil
 }
 
 // TransferProof is supplied by an authorized administrative controller only
 // after independently reconciling jobs, processes, deployment and audit policy.
 // A caller cannot infer these facts from lock age or an absent heartbeat.
 type TransferProof struct {
-	// Only a future trusted in-package controller may provide an enforceable fence.
-	writerFence         func() error
+	// Only a trusted in-package controller may supply this critical section.
+	// It must verify the pinned writer, hold admission/process fencing through
+	// commit, and invoke commit synchronously exactly once. Nil always HOLDs.
+	writerFence         func(func() error) error
+	ExpectedLeaseID     string
+	ExpectedGeneration  uint64
 	ExpectedExecutionID string
 	ExpectedOwner       string
 	Authorized          bool
@@ -142,9 +152,6 @@ func (s *Service) TransferAdministrative(path, newOwner string, proof TransferPr
 	if proof.writerFence == nil {
 		return AcquireResult{}, errors.New("administrative transfer HOLD: enforceable writer fence unavailable")
 	}
-	if err := proof.writerFence(); err != nil {
-		return AcquireResult{}, err
-	}
 	newOwner = strings.TrimSpace(newOwner)
 	if newOwner == "" || proof.ExpectedOwner == "" || !validExecutionID(proof.ExpectedExecutionID) {
 		return AcquireResult{}, errors.New("administrative transfer requires pinned owner, execution and new owner")
@@ -162,11 +169,14 @@ func (s *Service) TransferAdministrative(path, newOwner string, proof TransferPr
 	if err := json.Unmarshal(previous, &old); err != nil {
 		return AcquireResult{}, errors.New("invalid existing writer lock")
 	}
-	if old.ProjectRoot != root || old.Owner != proof.ExpectedOwner || old.ExecutionID != proof.ExpectedExecutionID {
+	if old.ProjectRoot != root || old.Owner != proof.ExpectedOwner || old.ExecutionID != proof.ExpectedExecutionID || leaseIdentity(old) != proof.ExpectedLeaseID || old.Generation != proof.ExpectedGeneration {
 		return AcquireResult{}, errors.New("administrative transfer HOLD: writer identity changed")
 	}
 	if old.OwnerJobID == "" || old.OwnerPID <= 0 || old.OwnerStartTicks == 0 || old.OwnerBootID == "" {
 		return AcquireResult{}, errors.New("administrative transfer HOLD: unbound writer cannot be fenced")
+	}
+	if old.Generation == ^uint64(0) {
+		return AcquireResult{}, errors.New("administrative transfer HOLD: generation exhausted")
 	}
 	token, err := randomToken()
 	if err != nil {
@@ -178,18 +188,36 @@ func (s *Service) TransferAdministrative(path, newOwner string, proof TransferPr
 	}
 	// Execution identity is 32 hex chars; the holder secret remains 48.
 	now := time.Now().UTC()
-	next := record{ProjectRoot: root, Owner: newOwner, Token: token, ExecutionID: executionID[:32], AcquiredAt: now, HeartbeatAt: now}
+	next := record{LeaseID: leaseIdentity(old), Generation: old.Generation + 1, ProjectRoot: root, Owner: newOwner, Token: token, ExecutionID: executionID[:32], AcquiredAt: now, HeartbeatAt: now}
 	replacement, err := json.Marshal(next)
 	if err != nil {
 		return AcquireResult{}, err
 	}
 	replacement = append(replacement, '\n')
-	ok, err := s.database.Replace(key, previous, replacement)
+	committed := false
+	err = proof.writerFence(func() error {
+		if committed {
+			return errors.New("administrative transfer HOLD: fence callback repeated")
+		}
+		ok, err := s.database.Replace(key, previous, replacement)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("administrative transfer HOLD: writer changed during transfer")
+		}
+		committed = true
+		return nil
+	})
 	if err != nil {
+		// A post-CAS error is an UNKNOWN outcome, never permission to replay.
+		if committed {
+			return AcquireResult{}, fmt.Errorf("administrative transfer outcome UNKNOWN: ownership committed; reconcile before retry: %w", err)
+		}
 		return AcquireResult{}, err
 	}
-	if !ok {
-		return AcquireResult{}, errors.New("administrative transfer HOLD: writer changed during transfer")
+	if !committed {
+		return AcquireResult{}, errors.New("administrative transfer HOLD: fence did not commit")
 	}
 	return AcquireResult{Status: publicStatus(next), Token: token}, nil
 }
@@ -244,6 +272,7 @@ func (s *Service) acquire(path, owner, executionID, ownerJobID string) (AcquireR
 		ProjectRoot: root,
 		Owner:       owner,
 		Token:       token,
+		Generation:  1,
 		AcquiredAt:  now,
 		ExecutionID: executionID,
 		OwnerJobID:  ownerJobID,
@@ -440,7 +469,8 @@ func publicStatusAt(r record, now time.Time) Status {
 	// This is an advisory signal only: age does not prove owner death.
 	review := now.Sub(last) >= leaseReviewAfter || last.After(now.Add(5*time.Minute))
 	return Status{
-		Held:       true,
+		Held:    true,
+		LeaseID: leaseIdentity(r), Generation: r.Generation,
 		OwnerJobID: r.OwnerJobID, OwnerPID: r.OwnerPID, OwnerStartTicks: r.OwnerStartTicks, OwnerBootID: r.OwnerBootID,
 		ProjectRoot:            r.ProjectRoot,
 		Owner:                  r.Owner,
@@ -453,6 +483,16 @@ func publicStatusAt(r record, now time.Time) Status {
 		OwnerLiveness:          "unverified",
 		Reclaimable:            false,
 	}
+}
+
+// Legacy records get a stable non-secret identity without rewriting authority.
+// New acquisitions have fresh holder entropy; handoffs retain this ID and advance generation.
+func leaseIdentity(r record) string {
+	if r.LeaseID != "" {
+		return r.LeaseID
+	}
+	sum := sha256.Sum256([]byte(r.Token))
+	return hex.EncodeToString(sum[:16])
 }
 
 func randomToken() (string, error) {

@@ -42,7 +42,7 @@ import (
 	"mcpshka/internal/workflow"
 )
 
-const Version = "0.1.84"
+const Version = "0.1.85"
 
 type EmptyInput struct{}
 
