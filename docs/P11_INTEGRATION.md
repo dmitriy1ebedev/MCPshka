@@ -12,4 +12,4 @@ Use Index.Reindex(ctx, source, maxRecords, maxBytes), then Index.Search(ctx, que
 
 ## Known integration gates
 
-P10 API is not present on main at the time of this preparation. Wire an adapter only after its schema and authorization policy land. Add integration tests for supersession/forget, visibility, source revisions and large-stream rejection. Do not expose the API as an MCP tool until capability and redaction review.
+A P10Source adapter is implemented against knowledge.Store.SnapshotExported, but runtime wiring, capability/redaction review, production Health exposure and end-to-end acceptance remain separate integration gates. Add integration tests for supersession/forget, visibility, source revisions and large-stream rejection. Do not expose the API as an MCP tool until capability and redaction review.
