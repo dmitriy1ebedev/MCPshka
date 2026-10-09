@@ -7,6 +7,39 @@ response size and request duration. Root broker remains UID/MainPID-bound. Pinne
 transient units; the broker keeps ProtectHome/PrivateTmp and its read-only
 filesystem. No auth files are opened by the Codex bridge.
 
+## Codex token exhaustion and writer handoff policy (draft, 2026-10-09)
+
+MCPshka must **not** claim to know Codex account quotas or remaining tokens
+unless the Codex daemon exposes an authenticated, documented usage source.
+The existing bridge does not provide such a quota API. The reliable safety
+signals are session/turn state, queue state, durable jobs, owner heartbeat and
+writer identity. Usage telemetry, when available, must distinguish per-turn
+token consumption from account-wide remaining quota and reset time; missing
+data is `unknown`, never `unlimited`.
+
+Proposed `codex_capacity_status` is read-only and bounded. It should return
+`source`, `observed_at`, `session_id`, `turn_state`, `usage_tokens`
+(optional), `quota_remaining` (optional), `reset_at` (optional),
+`confidence` and `handoff_required`. It must never parse Codex auth tokens
+or transmit private credentials. Do not infer quotas from a rolling token
+counter or a chat transcript. If no reliable quota API is present, return
+`quota_remaining: null` and use a conservative, configurable heartbeat/turn
+stall threshold only as a *handoff warning*, not proof of exhaustion.
+
+Before a long mutation, persist a concise durable checkpoint: repository and
+branch, owner execution identity, active jobs, current step, expected commit,
+deployment state, rollback plan, and next safe operation. Keep the lease while
+the owner is active; on quota exhaustion, pause **new writes**, allow already
+started bounded jobs to complete, and mark the owner `handoff_required`.
+A timeout or token exhaustion never automatically releases a writer lease.
+Reclaim requires independent process/job/deploy reconciliation and a locally
+authorized, audited administrative transfer. If the owner resumes, it must
+reconcile the checkpoint before writing; stale execution IDs fail closed.
+
+This is a design checkpoint, **not** a shipped capacity monitor or automatic
+takeover. The existing `codex_task_status`, `project_lease_status`,
+`project_context` and workflow checkpoints provide partial evidence.
+
 Capabilities and MCP tools:
 
 | Capability | Tool | Behavior |
