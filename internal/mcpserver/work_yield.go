@@ -252,16 +252,25 @@ func workYieldCompat(ctx context.Context, m *jobs.Manager, s *projectlease.Servi
 	return m.StoreReceipt("mcpshka", []string{"work-yield", out.YieldID, "owner-sha256:" + yieldHash(uploadOwner(ctx))}, in.Workdir, string(raw))
 }
 
-func authorizeYieldReceipt(ctx context.Context, m *jobs.Manager, id string) error {
+func authorizeScopedWorkReceipt(ctx context.Context, m *jobs.Manager, id string) error {
 	snapshot, e := m.Get(id)
 	if e != nil {
 		return e
 	}
-	if snapshot.Command != "mcpshka" || len(snapshot.Args) == 0 || snapshot.Args[0] != "work-yield" {
+	if snapshot.Command != "mcpshka" || len(snapshot.Args) == 0 {
 		return nil
 	}
-	if len(snapshot.Args) != 3 || snapshot.Args[2] != "owner-sha256:"+yieldHash(uploadOwner(ctx)) {
-		return errors.New("yield receipt owner mismatch")
+	expected := 0
+	switch snapshot.Args[0] {
+	case "work-yield":
+		expected = 3
+	case "recovery-diagnose":
+		expected = 4
+	default:
+		return nil
+	}
+	if len(snapshot.Args) != expected || snapshot.Args[2] != "owner-sha256:"+yieldHash(uploadOwner(ctx)) {
+		return errors.New("work receipt owner mismatch")
 	}
 	return nil
 }

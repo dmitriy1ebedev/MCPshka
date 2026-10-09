@@ -454,7 +454,7 @@ func registerContractTools(r *toolRegistry) {
 }
 
 func mutationReceiptKey(ctx context.Context, name, key string, input map[string]any) string {
-	if exclusiveYield(name, input) {
+	if exclusiveYield(name, input) || isRecoveryCompat(name, input) {
 		return yieldHash(uploadOwner(ctx) + "\x00" + name + "\x00" + key)
 	}
 	return uploadReceiptKey(ctx, name, key, input)

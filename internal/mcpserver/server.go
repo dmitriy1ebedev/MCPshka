@@ -42,7 +42,7 @@ import (
 	"mcpshka/internal/workflow"
 )
 
-const Version = "0.1.87"
+const Version = "0.1.88"
 
 type EmptyInput struct{}
 
@@ -488,6 +488,9 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		if exclusiveYield(tool.Name, input) {
 			payload["_yield_owner"] = uploadOwner(ctx)
 		}
+		if isRecoveryCompat(tool.Name, input) {
+			payload["_diagnostic_owner"] = uploadOwner(ctx)
+		}
 		if isArtifactUploadMutation(tool.Name, input) {
 			payload["_artifact_owner"] = uploadOwner(ctx)
 		}
@@ -684,6 +687,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	registerPipelineTools(registry, pipelines)
 	registerProjectContext(registry, manager)
 	registerWorkYield(registry, manager, leases)
+	registerRecoveryDiagnosis(registry, manager, leases)
 	registerKnowledgeDIAG(registry, manager)
 	inbox := artifactInbox(manager)
 	registerArtifactUploads(registry, manager, inbox)
@@ -1331,6 +1335,10 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 			out, err := leaseReviewCompat(manager, leases, in)
 			return nil, out, err
 		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "recovery-diagnose" {
+			out, e := recoveryDiagnosisCompat(ctx, manager, leases, in)
+			return nil, out, e
+		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "work-yield" {
 			out, err := workYieldCompat(ctx, manager, leases, in)
 			return nil, out, err
@@ -1494,7 +1502,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Return state and exit information for a previously started job.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in JobIDInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
-		if e := authorizeYieldReceipt(ctx, manager, in.JobID); e != nil {
+		if e := authorizeScopedWorkReceipt(ctx, manager, in.JobID); e != nil {
 			return nil, jobs.Snapshot{}, e
 		}
 		if e := authorizeUploadReceipt(ctx, manager, in.JobID); e != nil {
@@ -1509,7 +1517,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Read bounded stdout or stderr bytes for a job. Continue from next_cursor; output is never dumped without a server-side cap.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in JobOutputInput) (*mcp.CallToolResult, jobs.Output, error) {
-		if e := authorizeYieldReceipt(ctx, manager, in.JobID); e != nil {
+		if e := authorizeScopedWorkReceipt(ctx, manager, in.JobID); e != nil {
 			return nil, jobs.Output{}, e
 		}
 		if e := authorizeUploadReceipt(ctx, manager, in.JobID); e != nil {
