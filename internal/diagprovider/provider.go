@@ -2,6 +2,8 @@ package diagprovider
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,14 +47,25 @@ type Backend interface {
 	Status(context.Context, string) (Status, error)
 	Cancel(context.Context, string) error
 }
+type runEntry struct {
+	ID        string `json:"id"`
+	ScopeHash string `json:"scope_hash"`
+}
+
+func scopeHash(s Scope) string {
+	b, _ := json.Marshal(s)
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
 type Provider struct {
 	mu      sync.Mutex
 	backend Backend
-	runs    map[string]string
+	runs    map[string]runEntry
 	ledger  string
 }
 
-func New(b Backend) *Provider { return &Provider{backend: b, runs: map[string]string{}} }
+func New(b Backend) *Provider { return &Provider{backend: b, runs: map[string]runEntry{}} }
 
 // NewDurable stores an UNKNOWN intent before contacting DIAG. A lost response is
 // never automatically replayed, including after a process restart.
@@ -73,17 +86,31 @@ func NewDurable(b Backend, path string) (*Provider, error) {
 		return nil, ErrUnsafe
 	}
 	if e = json.Unmarshal(data, &p.runs); e != nil {
-		return nil, e
+		// Legacy ledgers lack a scope binding. Preserve their run IDs but fail
+		// closed on replay rather than accepting an unrelated request.
+		var legacy map[string]string
+		if e = json.Unmarshal(data, &legacy); e != nil {
+			return nil, e
+		}
+		p.runs = map[string]runEntry{}
+		for k, id := range legacy {
+			p.runs[k] = runEntry{ID: id}
+		}
 	}
 	if p.runs == nil {
-		p.runs = map[string]string{}
+		p.runs = map[string]runEntry{}
 	}
 	for k, v := range p.runs {
-		if len(k) == 0 || len(k) > 128 || len(v) > 256 {
+		if len(k) == 0 || len(k) > 128 || len(v.ID) > 256 ||
+			(v.ScopeHash != "" && (len(v.ScopeHash) != 64 || !isHex(v.ScopeHash))) {
 			return nil, ErrUnsafe
 		}
 	}
 	return p, nil
+}
+func isHex(s string) bool {
+	_, e := hex.DecodeString(s)
+	return e == nil
 }
 func (p *Provider) persist() error {
 	if p.ledger == "" {
@@ -153,18 +180,25 @@ func (p *Provider) Start(ctx context.Context, key string, s Scope) (string, erro
 	if e := validate(s); e != nil {
 		return "", e
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	digest := scopeHash(s)
+	if prior, ok := p.runs[key]; ok {
+		if prior.ScopeHash == "" {
+			return "", ErrUnknown
+		}
+		if prior.ScopeHash != digest {
+			return "", ErrUnsafe
+		}
+		if prior.ID == "" {
+			return "", ErrUnknown
+		}
+		return prior.ID, nil
+	}
 	if _, e := p.Health(ctx); e != nil {
 		return "", e
 	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if id, ok := p.runs[key]; ok {
-		if id == "" {
-			return "", ErrUnknown
-		}
-		return id, nil
-	}
-	p.runs[key] = ""
+	p.runs[key] = runEntry{ScopeHash: digest}
 	if e := p.persist(); e != nil {
 		delete(p.runs, key)
 		return "", e
@@ -176,9 +210,9 @@ func (p *Provider) Start(ctx context.Context, key string, s Scope) (string, erro
 	if id == "" || len(id) > 256 {
 		return "", ErrUnknown
 	}
-	p.runs[key] = id
+	p.runs[key] = runEntry{ID: id, ScopeHash: digest}
 	if e := p.persist(); e != nil {
-		p.runs[key] = ""
+		p.runs[key] = runEntry{ScopeHash: digest}
 		return "", fmt.Errorf("%w: %v", ErrUnknown, e)
 	}
 	return id, nil
