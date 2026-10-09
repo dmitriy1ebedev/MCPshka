@@ -1,5 +1,26 @@
 # Managed bounded workflows
 
+## Administrative writer transfer — development checkpoint (2026-10-09)
+
+Branch `chatgpt/admin-lease-transfer-20261009` in isolated worktree
+`bin/p7-lease-freshness-wt`. The read-only MCP tool
+`project_lease_admin_review` reports owner binding and fail-closed transfer
+requirements. `projectlease.TransferAdministrative` is a SQLite CAS primitive
+that replaces the writer token and fences the old owner; it requires an explicit
+proof and is **not** exposed as a remotely callable mutation. Regression tests
+verify missing proof and stale-owner rejection. Full tests, vet and build passed
+on this branch as of this checkpoint.
+
+**Not DONE:** a trusted administrative controller must independently verify
+process/job/deployment quiescence, bind a one-time locally granted approval to
+an exact owner/execution/repository identity, record audit evidence before
+transfer, and expose a bounded, idempotent MCP administrative operation. Do not
+accept caller-supplied booleans as proof. Do not merge into the main branch or
+deploy while its Codex writer lease is held. After integration, repeat tests,
+review, guarded deploy, reconnect and production verification. The main lease
+was held by `codex-roadmap-p7-p10-20261008` with unverified owner identity.
+
+
 ## Read-only project handoff (0.1.81)
 
 `project_context` takes `path` and optional `expected_roadmap_sha256` and returns
