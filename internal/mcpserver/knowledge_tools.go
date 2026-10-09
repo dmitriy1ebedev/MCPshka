@@ -183,7 +183,7 @@ func indexHealth(ctx context.Context, m *jobs.Manager) (IndexHealth, error) {
 	if m.Database() == nil {
 		return out, knowledge.ErrInvalid
 	}
-	raw, e := m.Database().Get(indexHealthKey)
+	raw, e := m.Database().GetContext(ctx, indexHealthKey)
 	if e != nil {
 		if errors.Is(e, os.ErrNotExist) {
 			return out, nil
@@ -196,7 +196,7 @@ func indexHealth(ctx context.Context, m *jobs.Manager) (IndexHealth, error) {
 	if e = json.Unmarshal(raw, &out); e != nil {
 		return out, e
 	}
-	s, e := knowledgeStore(m)
+	s, e := knowledge.FromDatabaseContext(ctx, m.Database())
 	if e != nil {
 		return out, e
 	}

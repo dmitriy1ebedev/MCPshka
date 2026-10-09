@@ -3,6 +3,7 @@
 package workflow
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -84,17 +85,28 @@ func (e *Engine) Get(id string) (Run, error) {
 }
 
 func (e *Engine) ProjectClaim(root string) (*Run, error) {
+	return e.ProjectClaimContext(context.Background(), root)
+}
+
+func (e *Engine) ProjectClaimContext(ctx context.Context, root string) (*Run, error) {
 	if e.db == nil {
 		return nil, nil
 	}
-	id, err := e.db.Get(claimKey(root))
+	id, err := e.db.GetContext(ctx, claimKey(root))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	r, err := e.Get(string(id))
+	if !validID(string(id)) {
+		return nil, errors.New("invalid pipeline ID")
+	}
+	raw, err := e.db.GetContext(ctx, runKey(string(id)))
+	var r Run
+	if err == nil {
+		err = json.Unmarshal(raw, &r)
+	}
 	if err != nil {
 		return nil, err
 	}

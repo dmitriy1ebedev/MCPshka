@@ -115,15 +115,21 @@ func Open(path string) (*Store, error) {
 	return FromDatabase(db)
 }
 func FromDatabase(db *statestore.DB) (*Store, error) {
+	return FromDatabaseContext(context.Background(), db)
+}
+
+func FromDatabaseContext(ctx context.Context, db *statestore.DB) (*Store, error) {
 	if db == nil {
 		return nil, ErrInvalid
 	}
 	s := &Store{db: db}
-	_, _, e := s.load()
+	_, _, e := s.loadContext(ctx)
 	return s, e
 }
-func (s *Store) load() (map[string]Record, []byte, error) {
-	b, e := s.db.Get(stateKey)
+func (s *Store) load() (map[string]Record, []byte, error) { return s.loadContext(context.Background()) }
+
+func (s *Store) loadContext(ctx context.Context) (map[string]Record, []byte, error) {
+	b, e := s.db.GetContext(ctx, stateKey)
 	if os.IsNotExist(e) {
 		return map[string]Record{}, nil, nil
 	}
@@ -142,6 +148,9 @@ func (s *Store) load() (map[string]Record, []byte, error) {
 	}
 	m := make(map[string]Record, len(rs))
 	for _, r := range rs {
+		if e := ctx.Err(); e != nil {
+			return nil, nil, e
+		}
 		if e = valid(r); e != nil {
 			return nil, nil, e
 		}
@@ -474,7 +483,7 @@ func (s *Store) Revision(ctx context.Context) (string, error) {
 	if e := ctx.Err(); e != nil {
 		return "", e
 	}
-	_, raw, e := s.load()
+	_, raw, e := s.loadContext(ctx)
 	if e != nil {
 		return "", e
 	}

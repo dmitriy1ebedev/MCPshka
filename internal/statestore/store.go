@@ -105,10 +105,18 @@ func blob(value []byte) string     { return "X'" + hex.EncodeToString(value) + "
 func checksum(value []byte) string { sum := sha256.Sum256(value); return hex.EncodeToString(sum[:]) }
 
 func (db *DB) Get(key string) ([]byte, error) {
+	return db.GetContext(context.Background(), key)
+}
+
+// GetContext preserves the caller deadline through the SQLite subprocess.
+func (db *DB) GetContext(ctx context.Context, key string) ([]byte, error) {
+	if e := ctx.Err(); e != nil {
+		return nil, e
+	}
 	if !validKey(key) {
 		return nil, errors.New("invalid state key")
 	}
-	out, err := db.run("SELECT hex(payload)||'|'||sha256 FROM records WHERE path=" + text(key) + ";")
+	out, err := db.runContext(ctx, "SELECT hex(payload)||'|'||sha256 FROM records WHERE path="+text(key)+";")
 	if err != nil {
 		return nil, err
 	}
@@ -204,8 +212,13 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 
-func (db *DB) run(sql string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+func (db *DB) run(sql string) ([]byte, error) { return db.runContext(context.Background(), sql) }
+
+func (db *DB) runContext(parent context.Context, sql string) ([]byte, error) {
+	if e := parent.Err(); e != nil {
+		return nil, e
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	// Each connection enforces a 64 MiB database ceiling. WAL and a snapshot
 	// can add another two bounded copies; output artifacts stay outside SQLite.
