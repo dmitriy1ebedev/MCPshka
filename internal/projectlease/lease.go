@@ -99,6 +99,79 @@ func (s *Service) ReviewAdministrativeTransfer(path string) (AdministrativeRevie
 	return AdministrativeReview{ProjectRoot: root, Owner: r.Owner, ExecutionID: r.ExecutionID, OwnerBound: bound, RequiresAdministrator: true, Reason: reason}, nil
 }
 
+// TransferProof is supplied by an authorized administrative controller only
+// after independently reconciling jobs, processes, deployment and audit policy.
+// A caller cannot infer these facts from lock age or an absent heartbeat.
+type TransferProof struct {
+	ExpectedExecutionID string
+	ExpectedOwner       string
+	Authorized          bool
+	JobsQuiescent       bool
+	ProcessesQuiescent  bool
+	DeploymentQuiescent bool
+	AuditRecorded       bool
+}
+
+// TransferAdministrative atomically fences the old writer and installs a new
+// token in one SQLite CAS. A stale old token cannot renew or release it.
+// This primitive deliberately does not expose an MCP endpoint: the trusted
+// administrative controller must obtain and verify the proof independently.
+func (s *Service) TransferAdministrative(path, newOwner string, proof TransferProof) (AcquireResult, error) {
+	if s.stateErr != nil {
+		return AcquireResult{}, s.stateErr
+	}
+	if s.database == nil {
+		return AcquireResult{}, errors.New("administrative transfer requires SQLite CAS authority")
+	}
+	if !proof.Authorized || !proof.JobsQuiescent || !proof.ProcessesQuiescent || !proof.DeploymentQuiescent || !proof.AuditRecorded {
+		return AcquireResult{}, errors.New("administrative transfer HOLD: incomplete authorization or reconciliation")
+	}
+	newOwner = strings.TrimSpace(newOwner)
+	if newOwner == "" || proof.ExpectedOwner == "" || !validExecutionID(proof.ExpectedExecutionID) {
+		return AcquireResult{}, errors.New("administrative transfer requires pinned owner, execution and new owner")
+	}
+	root, err := s.projectRoot(path)
+	if err != nil {
+		return AcquireResult{}, err
+	}
+	key := "leases/" + filepath.Base(s.leasePath(root))
+	previous, err := s.database.Get(key)
+	if err != nil {
+		return AcquireResult{}, err
+	}
+	var old record
+	if err := json.Unmarshal(previous, &old); err != nil {
+		return AcquireResult{}, errors.New("invalid existing writer lock")
+	}
+	if old.ProjectRoot != root || old.Owner != proof.ExpectedOwner || old.ExecutionID != proof.ExpectedExecutionID {
+		return AcquireResult{}, errors.New("administrative transfer HOLD: writer identity changed")
+	}
+	token, err := randomToken()
+	if err != nil {
+		return AcquireResult{}, err
+	}
+	executionID, err := randomToken()
+	if err != nil {
+		return AcquireResult{}, err
+	}
+	// Execution identity is 32 hex chars; the holder secret remains 48.
+	now := time.Now().UTC()
+	next := record{ProjectRoot: root, Owner: newOwner, Token: token, ExecutionID: executionID[:32], AcquiredAt: now, HeartbeatAt: now}
+	replacement, err := json.Marshal(next)
+	if err != nil {
+		return AcquireResult{}, err
+	}
+	replacement = append(replacement, '\n')
+	ok, err := s.database.Replace(key, previous, replacement)
+	if err != nil {
+		return AcquireResult{}, err
+	}
+	if !ok {
+		return AcquireResult{}, errors.New("administrative transfer HOLD: writer changed during transfer")
+	}
+	return AcquireResult{Status: publicStatus(next), Token: token}, nil
+}
+
 type HeartbeatResult struct {
 	Status Status `json:"status"`
 }

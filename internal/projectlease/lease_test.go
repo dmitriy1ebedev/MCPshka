@@ -9,12 +9,51 @@ import (
 	"time"
 
 	"mcpshka/internal/policy"
+	"mcpshka/internal/statestore"
 )
 
 func testService(t *testing.T, root string) *Service {
 	t.Helper()
 	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
 	return New(filepath.Join(root, ".lease-state"), p)
+}
+
+func TestAdministrativeTransferFencesOldOwner(t *testing.T) {
+	root := t.TempDir()
+	if _, err := statestore.Open(filepath.Join(root, "state.db")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "state.mode"), []byte("sqlite-v1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	s := testService(t, root)
+	old, err := s.AcquireTracked(root, "codex", "0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	proof := TransferProof{ExpectedOwner: "codex", ExpectedExecutionID: old.Status.ExecutionID, Authorized: true, JobsQuiescent: true, ProcessesQuiescent: true, DeploymentQuiescent: true, AuditRecorded: true}
+	if _, err := s.TransferAdministrative(root, "chatgpt", TransferProof{ExpectedOwner: proof.ExpectedOwner, ExpectedExecutionID: proof.ExpectedExecutionID}); err == nil {
+		t.Fatal("unverified administrative transfer accepted")
+	}
+	transferred, err := s.TransferAdministrative(root, "chatgpt", proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if transferred.Status.Owner != "chatgpt" || transferred.Token == old.Token {
+		t.Fatalf("invalid new holder: %+v", transferred.Status)
+	}
+	if _, err := s.Release(root, old.Token); err == nil {
+		t.Fatal("old holder released replacement")
+	}
+	if _, err := s.HeartbeatRefresh(root, old.Token); err == nil {
+		t.Fatal("old holder renewed replacement")
+	}
+	if _, err := s.TransferAdministrative(root, "third", proof); err == nil {
+		t.Fatal("stale proof transferred replacement")
+	}
+	if _, err := s.Release(root, transferred.Token); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestLeaseAcquireStatusRelease(t *testing.T) {
