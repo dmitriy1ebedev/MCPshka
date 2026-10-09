@@ -40,15 +40,14 @@ type CodexTaskProbeInput struct {
 // CodexCapacityStatus reports only observable session state. Account-wide quota
 // is intentionally omitted: the bridge has no authenticated quota source.
 type CodexCapacityStatus struct {
-	Source          string         `json:"source"`
-	ObservedAt      string         `json:"observed_at"`
-	SessionID       string         `json:"session_id"`
-	TurnState       string         `json:"turn_state"`
-	QuotaRemaining  *int64         `json:"quota_remaining"`
-	ResetAt         *string        `json:"reset_at"`
-	Confidence      string         `json:"confidence"`
-	HandoffRequired bool           `json:"handoff_required"`
-	SessionProbe    map[string]any `json:"session_probe,omitempty"`
+	Source          string  `json:"source"`
+	ObservedAt      string  `json:"observed_at"`
+	SessionID       string  `json:"session_id"`
+	TurnState       string  `json:"turn_state"`
+	QuotaRemaining  *int64  `json:"quota_remaining"`
+	ResetAt         *string `json:"reset_at"`
+	Confidence      string  `json:"confidence"`
+	HandoffRequired bool    `json:"handoff_required"`
 }
 
 type codexUnknownError struct{ error }
@@ -130,8 +129,13 @@ func registerCodexTools(registry *toolRegistry, store *idempotency.Store) {
 			return nil, CodexCapacityStatus{}, err
 		}
 		state := "unknown"
-		if s, ok := out["state"].(string); ok && len(s) <= 80 {
-			state = s
+		// Only accept a bounded, documented top-level state string as evidence.
+		// Never echo arbitrary daemon text into a trusted status field.
+		if s, ok := out["state"].(string); ok {
+			switch s {
+			case "running", "queued", "idle", "completed", "failed", "cancelled", "blocked":
+				state = s
+			}
 		}
 		return nil, CodexCapacityStatus{Source: "codex_task_status", ObservedAt: time.Now().UTC().Format(time.RFC3339), SessionID: in.SessionID, TurnState: state, QuotaRemaining: nil, ResetAt: nil, Confidence: "session-only; account-quota-unknown", HandoffRequired: false}, nil
 	})

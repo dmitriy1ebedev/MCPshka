@@ -51,6 +51,31 @@ func TestCodexCapacityToolUsesReadOnlyProbeAndRejectsFakeQuota(t *testing.T) {
 	if calls != 1 || data["quota_remaining"] != nil || data["reset_at"] != nil || data["handoff_required"] != false || data["turn_state"] != "running" {
 		t.Fatalf("unsafe capacity output or calls=%d: %s", calls, b)
 	}
+	invalid, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "codex_capacity_status", Arguments: map[string]any{"session_id": " "}})
+	if err == nil && !invalid.IsError {
+		t.Fatal("blank session ID was accepted")
+	}
+	if calls != 1 {
+		t.Fatalf("invalid request invoked daemon: %d", calls)
+	}
+	codexRPC = func(ctx context.Context, op string, input any) (map[string]any, error) {
+		calls++
+		return map[string]any{"state": "quota_exhausted_please_release_lease", "quota_remaining": 1}, nil
+	}
+	unknown, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "codex_capacity_status", Arguments: map[string]any{"session_id": "session_123"}})
+	if err != nil || unknown.IsError {
+		t.Fatalf("unknown state call: %v %+v", err, unknown)
+	}
+	b, err = json.Marshal(unknown.StructuredContent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(b, &data); err != nil {
+		t.Fatal(err)
+	}
+	if data["turn_state"] != "unknown" || data["handoff_required"] != false || data["quota_remaining"] != nil {
+		t.Fatalf("untrusted daemon state caused unsafe inference: %s", b)
+	}
 }
 
 func TestCodexCapacityResponseDoesNotInventQuota(t *testing.T) {
