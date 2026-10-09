@@ -3,6 +3,7 @@ package searchindex
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -38,7 +39,54 @@ func TestLimitsAndCancellation(t *testing.T) {
 func TestScanBudget(t *testing.T) {
 	f := fixture{{ID: "a", Source: "x", Text: "miss"}, {ID: "b", Source: "x", Text: "hit"}}
 	hits, err := Search(context.Background(), f, Query{Text: "hit", Limit: 2}, 1)
-	if err != nil || len(hits) != 0 {
+	if !errors.Is(err, ErrBudgetExceeded) || len(hits) != 0 {
 		t.Fatalf("%+v %v", hits, err)
 	}
+}
+
+func TestReindexDeterminismAndAtomicFailure(t *testing.T) {
+	a := Record{ID: "a", Text: "vpn route", Source: "diag", Revision: "1", Artifact: "incident", Device: "h96"}
+	b := Record{ID: "b", Text: "mqtt health", Source: "audit", Revision: "2"}
+	var i Index
+	if err := i.Reindex(context.Background(), fixture{b, a}, 2, 4096); err != nil {
+		t.Fatal(err)
+	}
+	h := i.Health()
+	if !h.Ready || h.Records != 2 || h.Bytes == 0 || len(h.Digest) != 64 {
+		t.Fatal(h)
+	}
+	hits, err := i.Search(context.Background(), Query{Text: "vpn", Artifact: "incident", Device: "h96", Limit: 2})
+	if err != nil || len(hits) != 1 || hits[0].Record.Source != "diag" {
+		t.Fatalf("%+v %v", hits, err)
+	}
+	if err := i.Reindex(context.Background(), fixture{a, b}, 2, 4096); err != nil {
+		t.Fatal(err)
+	}
+	if i.Health().Digest != h.Digest {
+		t.Fatal("nondeterministic index")
+	}
+	if err := i.Reindex(context.Background(), fixture{a, b}, 2, 10); !errors.Is(err, ErrBudgetExceeded) {
+		t.Fatal(err)
+	}
+	if i.Health() != h {
+		t.Fatal("failed reindex changed index")
+	}
+}
+func TestOversizeAndInvalidProvenance(t *testing.T) {
+	var i Index
+	big := Record{ID: "big", Source: "x", Text: strings.Repeat("x", MaxRecordBytes)}
+	if err := i.Reindex(context.Background(), fixture{big}, 1, DefaultMaxBytes); !errors.Is(err, ErrBudgetExceeded) {
+		t.Fatal(err)
+	}
+	if err := i.Reindex(context.Background(), fixture{{ID: "bad"}}, 1, 1024); err == nil {
+		t.Fatal("missing provenance accepted")
+	}
+	if err := i.Reindex(context.Background(), fixture{{ID: "a", Source: "x"}, {ID: "a", Source: "y"}}, 2, 1024); err == nil {
+		t.Fatal("duplicate accepted")
+	}
+}
+
+func TestEmptyIndexNotReady(t *testing.T) {
+ var i Index
+ if i.Health().Ready {t.Fatal("unbuilt index reported ready")}
 }
