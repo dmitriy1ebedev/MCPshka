@@ -102,13 +102,29 @@ func NewDurable(b Backend, path string) (*Provider, error) {
 		return nil, ErrUnsafe
 	}
 	if e = json.Unmarshal(data, &p.runs); e != nil {
-		return nil, errors.Join(ErrUnsafe, e)
+		var legacy map[string]string
+		if e = json.Unmarshal(data, &legacy); e != nil {
+			return nil, errors.Join(ErrUnsafe, e)
+		}
+		p.runs = map[string]runRef{}
+		for key, id := range legacy {
+			p.runs[key] = runRef{ID: id}
+		}
 	}
 	if p.runs == nil {
 		p.runs = map[string]runRef{}
 	}
 	for k, v := range p.runs {
-		if len(k) == 0 || len(k) > 128 || len(v.ID) > 256 || len(v.Fingerprint) != 64 || v.MaxBytes < 1 || v.MaxBytes > 1<<20 {
+		if len(k) == 0 || len(k) > 128 || len(v.ID) > 256 {
+			return nil, ErrUnsafe
+		}
+		if v.Fingerprint == "" && v.MaxBytes == 0 {
+			continue
+		} // Unbound legacy entries never replay.
+		if len(v.Fingerprint) != 64 || v.MaxBytes < 1 || v.MaxBytes > 1<<20 {
+			return nil, ErrUnsafe
+		}
+		if _, e := hex.DecodeString(v.Fingerprint); e != nil {
 			return nil, ErrUnsafe
 		}
 	}
@@ -185,12 +201,12 @@ func (p *Provider) Start(ctx context.Context, key string, s Scope) (string, erro
 	if e := validate(s); e != nil {
 		return "", e
 	}
-	if _, e := p.Health(ctx); e != nil {
-		return "", e
-	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if prior, ok := p.runs[key]; ok {
+		if prior.Fingerprint == "" {
+			return "", ErrUnknown
+		}
 		if prior.Fingerprint != scopeFingerprint(s) {
 			return "", ErrUnsafe
 		}
@@ -198,6 +214,9 @@ func (p *Provider) Start(ctx context.Context, key string, s Scope) (string, erro
 			return "", ErrUnknown
 		}
 		return prior.ID, nil
+	}
+	if _, e := p.Health(ctx); e != nil {
+		return "", e
 	}
 	p.runs[key] = runRef{Fingerprint: scopeFingerprint(s), MaxBytes: s.MaxBytes}
 	if e := p.persist(); e != nil {
