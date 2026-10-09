@@ -112,6 +112,9 @@ func TestEmptyIndexNotReady(t *testing.T) {
 	if i.Health().Ready {
 		t.Fatal("unbuilt index reported ready")
 	}
+	if _, err := i.Search(context.Background(), Query{Limit: 1}); !errors.Is(err, ErrNoSource) {
+		t.Fatalf("unbuilt index searchable: %v", err)
+	}
 }
 
 func TestConcurrentIndexReadAndRebuild(t *testing.T) {
