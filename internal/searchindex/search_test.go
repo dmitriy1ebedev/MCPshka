@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type fixture []Record
@@ -46,8 +47,8 @@ func TestScanBudget(t *testing.T) {
 }
 
 func TestReindexDeterminismAndAtomicFailure(t *testing.T) {
-	a := Record{ID: "a", Text: "vpn route", Source: "diag", Revision: "1", Artifact: "incident", Device: "h96"}
-	b := Record{ID: "b", Text: "mqtt health", Source: "audit", Revision: "2"}
+	a := Record{ID: "a", Text: "vpn route", Source: "diag", Revision: "1", Timestamp: time.Now(), Artifact: "incident", Device: "h96"}
+	b := Record{ID: "b", Text: "mqtt health", Source: "audit", Revision: "2", Timestamp: time.Now()}
 	var i Index
 	if err := i.Reindex(context.Background(), fixture{b, a}, 2, 4096); err != nil {
 		t.Fatal(err)
@@ -82,7 +83,7 @@ func TestOversizeAndInvalidProvenance(t *testing.T) {
 	if err := i.Reindex(context.Background(), fixture{{ID: "bad"}}, 1, 1024); err == nil {
 		t.Fatal("missing provenance accepted")
 	}
-	if err := i.Reindex(context.Background(), fixture{{ID: "a", Source: "x"}, {ID: "a", Source: "y"}}, 2, 1024); err == nil {
+	if err := i.Reindex(context.Background(), fixture{{ID: "a", Source: "x", Revision: "1", Timestamp: time.Now()}, {ID: "a", Source: "y", Revision: "1", Timestamp: time.Now()}}, 2, 1024); err == nil {
 		t.Fatal("duplicate accepted")
 	}
 }
@@ -103,7 +104,7 @@ func TestConcurrentIndexReadAndRebuild(t *testing.T) {
 			defer wg.Done()
 			for j := 0; j < 30; j++ {
 				if n == 0 {
-					if e := idx.Reindex(context.Background(), fixture{{ID: "a", Source: "p10", Text: "health"}}, 1, 4096); e != nil {
+					if e := idx.Reindex(context.Background(), fixture{{ID: "a", Source: "p10", Revision: "1", Timestamp: time.Now(), Text: "health"}}, 1, 4096); e != nil {
 						t.Error(e)
 					}
 				} else {
@@ -116,5 +117,20 @@ func TestConcurrentIndexReadAndRebuild(t *testing.T) {
 	wg.Wait()
 	if !idx.Health().Ready {
 		t.Fatal("not ready")
+	}
+}
+
+func TestQueryInputBound(t *testing.T) {
+	_, err := Search(context.Background(), fixture{}, Query{Limit: 1, Text: strings.Repeat("x", 4097)}, 1)
+	if !errors.Is(err, ErrInvalidBudget) {
+		t.Fatal(err)
+	}
+}
+func TestReindexRequiresRevisionAndTimestamp(t *testing.T) {
+	var idx Index
+	for _, r := range []Record{{ID: "a", Source: "p10", Timestamp: time.Now()}, {ID: "a", Source: "p10", Revision: "1"}} {
+		if err := idx.Reindex(context.Background(), fixture{r}, 1, 4096); err == nil {
+			t.Fatal("accepted missing revision/timestamp")
+		}
 	}
 }
