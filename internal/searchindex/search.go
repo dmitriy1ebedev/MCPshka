@@ -11,10 +11,13 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 )
 
 type Record struct {
+	Provenance   string
+	Freshness    string
 	ID           string
 	Kind         string
 	Project      string
@@ -29,12 +32,13 @@ type Record struct {
 	Superseded   bool
 }
 type Query struct {
-	Text     string
-	Kind     string
-	Project  string
-	Artifact string
-	Device   string
-	Limit    int
+	Text     string `json:"text,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	Project  string `json:"project,omitempty"`
+	Artifact string `json:"artifact,omitempty"`
+	Device   string `json:"device,omitempty"`
+	MaxBytes int    `json:"max_bytes,omitempty"`
+	Limit    int    `json:"limit"`
 }
 type Hit struct {
 	Record Record
@@ -47,11 +51,18 @@ type Source interface {
 var ErrInvalidLimit = errors.New("searchindex: limit must be between 1 and 100")
 var ErrInvalidBudget = errors.New("searchindex: budget must be between 1 and 10000")
 var ErrBudgetExceeded = errors.New("searchindex: byte or record budget exceeded")
+var ErrStale = errors.New("searchindex: source changed; reindex required")
 var ErrNoSource = errors.New("searchindex: missing P10 source")
 
 // Search caps both input scanned and output returned. A caller must pass an
 // explicit scan budget; results cannot silently escape their source provenance.
 func Search(ctx context.Context, src Source, q Query, budget int) ([]Hit, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(q.Text) > 1024 || len(strings.Fields(q.Text)) > 32 || q.MaxBytes < 0 || q.MaxBytes > 65536 {
+		return nil, ErrBudgetExceeded
+	}
 	if src == nil {
 		return nil, ErrNoSource
 	}
@@ -77,7 +88,7 @@ func Search(ctx context.Context, src Source, q Query, budget int) ([]Hit, error)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		if r.ID == "" || r.Source == "" || r.Superseded {
+		if r.ID == "" || r.Source == "" || r.Provenance == "" || r.Superseded {
 			continue
 		}
 		if q.Kind != "" && r.Kind != q.Kind {
@@ -103,7 +114,7 @@ func Search(ctx context.Context, src Source, q Query, budget int) ([]Hit, error)
 			score += strings.Count(body, term)
 		}
 		if matched {
-			hits = append(hits, Hit{Record: r, Score: score})
+			hits = append(hits, Hit{Record: cloneRecord(r), Score: score})
 		}
 	}
 	sort.Slice(hits, func(i, j int) bool {
@@ -114,6 +125,17 @@ func Search(ctx context.Context, src Source, q Query, budget int) ([]Hit, error)
 	})
 	if len(hits) > q.Limit {
 		hits = hits[:q.Limit]
+	}
+	maxBytes := q.MaxBytes
+	if maxBytes == 0 {
+		maxBytes = 32768
+	}
+	raw, err := json.Marshal(hits)
+	if err != nil {
+		return nil, err
+	}
+	if len(raw) > maxBytes {
+		return nil, ErrBudgetExceeded
 	}
 	return hits, nil
 }
@@ -128,6 +150,16 @@ func validateRecords(records []Record, maxBytes int) (int, error) {
 	}
 	total := 0
 	for _, r := range records {
+		if len(r.EvidenceRefs) > 64 {
+			return 0, ErrBudgetExceeded
+		}
+		size := len(r.ID) + len(r.Kind) + len(r.Project) + len(r.Text) + len(r.Source) + len(r.Revision) + len(r.Artifact) + len(r.Device) + len(r.Confidence) + len(r.Provenance) + len(r.Freshness)
+		for _, ref := range r.EvidenceRefs {
+			size += len(ref)
+		}
+		if size > MaxRecordBytes {
+			return 0, ErrBudgetExceeded
+		}
 		b, e := json.Marshal(r)
 		if e != nil {
 			return 0, e
@@ -143,9 +175,12 @@ func validateRecords(records []Record, maxBytes int) (int, error) {
 // Index is an ephemeral, deterministic projection, never a second knowledge store.
 // Rebuild always reads the P10 Source; the index can be discarded at any time.
 type Index struct {
-	records []Record
-	digest  string
-	bytes   int
+	mu       sync.RWMutex
+	source   versionedSource
+	revision string
+	records  []Record
+	digest   string
+	bytes    int
 }
 type Health struct {
 	Ready   bool
@@ -158,6 +193,8 @@ func (i *Index) Health() Health {
 	if i == nil {
 		return Health{}
 	}
+	i.mu.RLock()
+	defer i.mu.RUnlock()
 	return Health{Ready: i.digest != "", Records: len(i.records), Bytes: i.bytes, Digest: i.digest}
 }
 
@@ -172,7 +209,15 @@ func (i *Index) Reindex(ctx context.Context, src Source, maxRecords, maxBytes in
 	if maxRecords < 1 || maxRecords > 10000 || maxBytes < 1 || maxBytes > DefaultMaxBytes {
 		return ErrInvalidBudget
 	}
-	records, err := src.Snapshot(ctx, maxRecords)
+	var records []Record
+	var revision string
+	var err error
+	vs, _ := src.(versionedSource)
+	if vs != nil {
+		records, revision, err = vs.SnapshotVersion(ctx, maxRecords)
+	} else {
+		records, err = src.Snapshot(ctx, maxRecords)
+	}
 	if err != nil {
 		return err
 	}
@@ -186,10 +231,13 @@ func (i *Index) Reindex(ctx context.Context, src Source, maxRecords, maxBytes in
 	if err != nil {
 		return err
 	}
-	ordered := append([]Record(nil), records...)
+	ordered := make([]Record, len(records))
+	for n, r := range records {
+		ordered[n] = cloneRecord(r)
+	}
 	sort.Slice(ordered, func(a, b int) bool { return ordered[a].ID < ordered[b].ID })
 	for j, r := range ordered {
-		if r.ID == "" || r.Source == "" {
+		if r.ID == "" || r.Source == "" || r.Provenance == "" {
 			return fmt.Errorf("searchindex: missing provenance at %d", j)
 		}
 		if j > 0 && r.ID == ordered[j-1].ID {
@@ -201,6 +249,10 @@ func (i *Index) Reindex(ctx context.Context, src Source, maxRecords, maxBytes in
 		return err
 	}
 	sum := sha256.Sum256(data)
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.source = vs
+	i.revision = revision
 	i.records = ordered
 	i.bytes = n
 	i.digest = hex.EncodeToString(sum[:])
@@ -218,9 +270,55 @@ func (s indexSource) Snapshot(ctx context.Context, n int) ([]Record, error) {
 	}
 	return s.records, nil
 }
+
+type versionedSource interface {
+	SnapshotVersion(context.Context, int) ([]Record, string, error)
+	CurrentRevision(context.Context) (string, error)
+}
+
+func cloneRecord(r Record) Record {
+	r.EvidenceRefs = append([]string(nil), r.EvidenceRefs...)
+	return r
+}
+func (i *Index) checkRevision(ctx context.Context, source versionedSource, revision string) error {
+	if source == nil {
+		return nil
+	}
+	current, e := source.CurrentRevision(ctx)
+	if e != nil {
+		return e
+	}
+	if current == revision {
+		return nil
+	}
+	i.mu.Lock()
+	if i.revision == revision {
+		i.records = nil
+		i.digest = ""
+		i.bytes = 0
+	}
+	i.mu.Unlock()
+	return ErrStale
+}
 func (i *Index) Search(ctx context.Context, q Query) ([]Hit, error) {
 	if i == nil {
 		return nil, ErrNoSource
 	}
-	return Search(ctx, indexSource{i.records}, q, max(1, len(i.records)))
+	i.mu.RLock()
+	records := append([]Record(nil), i.records...)
+	src, rev := i.source, i.revision
+	i.mu.RUnlock()
+	if e := i.checkRevision(ctx, src, rev); e != nil {
+		return nil, e
+	}
+	out, e := Search(ctx, indexSource{records}, q, max(1, len(records)))
+	if e != nil {
+		return nil, e
+	}
+	if e = i.checkRevision(ctx, src, rev); e != nil {
+		return nil, e
+	}
+	return out, nil
 }
+
+func (i *Index) SourceRevision() string { i.mu.RLock(); defer i.mu.RUnlock(); return i.revision }

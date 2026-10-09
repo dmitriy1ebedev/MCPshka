@@ -11,14 +11,14 @@ type fixture []Record
 
 func (f fixture) Snapshot(_ context.Context, _ int) ([]Record, error) { return f, nil }
 func TestBoundedSearch(t *testing.T) {
-	f := fixture{{ID: "b", Text: "network route", Source: "diag", Kind: "incident", Project: "lane"}, {ID: "a", Text: "network network route", Source: "audit", Kind: "incident", Project: "lane"}, {ID: "c", Text: "network", Source: "audit", Superseded: true}, {ID: "d", Text: "network", Source: ""}}
+	f := fixture{{ID: "b", Text: "network route", Provenance: "probe", Source: "diag", Kind: "incident", Project: "lane"}, {ID: "a", Text: "network network route", Provenance: "probe", Source: "audit", Kind: "incident", Project: "lane"}, {ID: "c", Text: "network", Provenance: "probe", Source: "audit", Superseded: true}, {ID: "d", Text: "network", Provenance: "probe", Source: ""}}
 	hits, err := Search(context.Background(), f, Query{Text: "NETWORK", Kind: "incident", Project: "lane", Limit: 1}, 4)
 	if err != nil || len(hits) != 1 || hits[0].Record.ID != "a" {
 		t.Fatalf("hits=%+v err=%v", hits, err)
 	}
 }
 func TestLimitsAndCancellation(t *testing.T) {
-	f := fixture{{ID: "a", Source: "x", Text: "ok"}}
+	f := fixture{{ID: "a", Provenance: "probe", Source: "x", Text: "ok"}}
 	for _, q := range []Query{{Limit: 0}, {Limit: 101}} {
 		if _, err := Search(context.Background(), f, q, 2); !errors.Is(err, ErrInvalidLimit) {
 			t.Fatal(err)
@@ -37,7 +37,7 @@ func TestLimitsAndCancellation(t *testing.T) {
 	}
 }
 func TestScanBudget(t *testing.T) {
-	f := fixture{{ID: "a", Source: "x", Text: "miss"}, {ID: "b", Source: "x", Text: "hit"}}
+	f := fixture{{ID: "a", Provenance: "probe", Source: "x", Text: "miss"}, {ID: "b", Provenance: "probe", Source: "x", Text: "hit"}}
 	hits, err := Search(context.Background(), f, Query{Text: "hit", Limit: 2}, 1)
 	if !errors.Is(err, ErrBudgetExceeded) || len(hits) != 0 {
 		t.Fatalf("%+v %v", hits, err)
@@ -45,8 +45,8 @@ func TestScanBudget(t *testing.T) {
 }
 
 func TestReindexDeterminismAndAtomicFailure(t *testing.T) {
-	a := Record{ID: "a", Text: "vpn route", Source: "diag", Revision: "1", Artifact: "incident", Device: "h96"}
-	b := Record{ID: "b", Text: "mqtt health", Source: "audit", Revision: "2"}
+	a := Record{ID: "a", Text: "vpn route", Provenance: "probe", Source: "diag", Revision: "1", Artifact: "incident", Device: "h96"}
+	b := Record{ID: "b", Text: "mqtt health", Provenance: "probe", Source: "audit", Revision: "2"}
 	var i Index
 	if err := i.Reindex(context.Background(), fixture{b, a}, 2, 4096); err != nil {
 		t.Fatal(err)
@@ -74,19 +74,21 @@ func TestReindexDeterminismAndAtomicFailure(t *testing.T) {
 }
 func TestOversizeAndInvalidProvenance(t *testing.T) {
 	var i Index
-	big := Record{ID: "big", Source: "x", Text: strings.Repeat("x", MaxRecordBytes)}
+	big := Record{ID: "big", Provenance: "probe", Source: "x", Text: strings.Repeat("x", MaxRecordBytes)}
 	if err := i.Reindex(context.Background(), fixture{big}, 1, DefaultMaxBytes); !errors.Is(err, ErrBudgetExceeded) {
 		t.Fatal(err)
 	}
 	if err := i.Reindex(context.Background(), fixture{{ID: "bad"}}, 1, 1024); err == nil {
 		t.Fatal("missing provenance accepted")
 	}
-	if err := i.Reindex(context.Background(), fixture{{ID: "a", Source: "x"}, {ID: "a", Source: "y"}}, 2, 1024); err == nil {
+	if err := i.Reindex(context.Background(), fixture{{ID: "a", Provenance: "probe", Source: "x"}, {ID: "a", Provenance: "probe", Source: "y"}}, 2, 1024); err == nil {
 		t.Fatal("duplicate accepted")
 	}
 }
 
 func TestEmptyIndexNotReady(t *testing.T) {
- var i Index
- if i.Health().Ready {t.Fatal("unbuilt index reported ready")}
+	var i Index
+	if i.Health().Ready {
+		t.Fatal("unbuilt index reported ready")
+	}
 }

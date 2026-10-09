@@ -10,7 +10,7 @@ import (
 )
 
 func record(id string) Record {
-	return Record{ID: id, Kind: "device", Source: "diag", Scope: "h96", Provenance: "probe", Timestamp: time.Now().UTC(), Fields: map[string]Field{"public": {Value: "mqtt ready", Export: true}, "secret": {Value: "token", Secret: true, Export: true}}}
+	return Record{ID: id, Kind: "device", Source: "diag", Scope: "h96", Provenance: "probe", Timestamp: time.Now().UTC(), ExportMetadata: true, Fields: map[string]Field{"public": {Value: "mqtt ready", Export: true}, "secret": {Value: "token", Secret: true, Export: true}}}
 }
 func TestPersistenceExportForget(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "store.json")

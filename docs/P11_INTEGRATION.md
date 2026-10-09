@@ -1,15 +1,8 @@
-# P11 integration contract (not ROADMAP DONE)
+# P11 — search integration
+KnowledgeSource adapts one coherent, revision-pinned P10 projection. P10 remains the only durable knowledge authority. The adapter retains source, provenance, confidence, freshness, timestamp and evidence references; superseded records are excluded from active retrieval.
 
-P11 provides a disposable read-only search projection in internal/searchindex. It does not create or migrate a knowledge database. P10 is the authoritative owner of records, updates, supersession and forget/delete.
+Index.Reindex deterministically sorts IDs and computes a digest before publishing a complete immutable in-memory projection. Record/aggregate/output/query budgets and context cancellation are enforced. Search ranks lexical matches and filters kind/project/artifact/device. Results carry provenance. Every search checks the fresh authoritative source revision before and after; forget/update invalidate stale projections.
 
-## P10 adapter required
+Native knowledge_search and search_reindex expose retrieval/reindex; index_health stores only digest/count/size/revision metadata in searchindex/v1/health. No persistent text index, second knowledge store, embeddings or remote model calls. Cached clients use the bounded knowledge compatibility route. Query and body facts are not retained in receipt argv or disk stdout.
 
-Implement searchindex.Source.Snapshot(ctx, maxRecords) over P10's authorized record enumeration. The adapter MUST enforce maxRecords and an upstream byte budget before materializing results; P11 validates 64 KiB per record and 4 MiB aggregate as a second defensive check. Return an error instead of silently truncating a snapshot. Populate ID, Source, Revision, Kind, Project, Artifact, Device, EvidenceRefs, Confidence and Timestamp from P10 metadata. Preserve P10 visibility/export policies. A source snapshot must be coherent and revision-pinned; partial reads must fail closed.
-
-## Retrieval and reindex
-
-Use Index.Reindex(ctx, source, maxRecords, maxBytes), then Index.Search(ctx, query). Reindex is deterministic (ID order + SHA-256 digest) and atomic on validation errors; Health returns readiness, count, byte size and digest. Search returns provenance with every hit and filters by kind/project/artifact/device. No embeddings, no network calls, no independent durable state.
-
-## Known integration gates
-
-P10 API is not present on main at the time of this preparation. Wire an adapter only after its schema and authorization policy land. Add integration tests for supersession/forget, visibility, source revisions and large-stream rejection. Do not expose the API as an MCP tool until capability and redaction review.
+Tests cover reproducible cold reindex, immutable evidence, stale-source rejection, private fields, forget and supersession. Aggregate Health wiring belongs to P8; P11 remains NOT DONE until that gate and production acceptance are verified.

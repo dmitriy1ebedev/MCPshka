@@ -2,12 +2,16 @@ package diagprovider
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -45,14 +49,26 @@ type Backend interface {
 	Status(context.Context, string) (Status, error)
 	Cancel(context.Context, string) error
 }
+type runRef struct {
+	ID          string
+	Fingerprint string
+	MaxBytes    int
+}
+
+func scopeFingerprint(s Scope) string {
+	raw, _ := json.Marshal(s)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
 type Provider struct {
 	mu      sync.Mutex
 	backend Backend
-	runs    map[string]string
+	runs    map[string]runRef
 	ledger  string
 }
 
-func New(b Backend) *Provider { return &Provider{backend: b, runs: map[string]string{}} }
+func New(b Backend) *Provider { return &Provider{backend: b, runs: map[string]runRef{}} }
 
 // NewDurable stores an UNKNOWN intent before contacting DIAG. A lost response is
 // never automatically replayed, including after a process restart.
@@ -62,7 +78,20 @@ func NewDurable(b Backend, path string) (*Provider, error) {
 	}
 	p := New(b)
 	p.ledger = path
-	data, e := os.ReadFile(path)
+	fd, e := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if os.IsNotExist(e) {
+		return p, nil
+	}
+	if e != nil {
+		return nil, e
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	info, e := f.Stat()
+	if e != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		return nil, ErrUnsafe
+	}
+	data, e := io.ReadAll(io.LimitReader(f, (1<<20)+1))
 	if os.IsNotExist(e) {
 		return p, nil
 	}
@@ -73,13 +102,13 @@ func NewDurable(b Backend, path string) (*Provider, error) {
 		return nil, ErrUnsafe
 	}
 	if e = json.Unmarshal(data, &p.runs); e != nil {
-		return nil, e
+		return nil, errors.Join(ErrUnsafe, e)
 	}
 	if p.runs == nil {
-		p.runs = map[string]string{}
+		p.runs = map[string]runRef{}
 	}
 	for k, v := range p.runs {
-		if len(k) == 0 || len(k) > 128 || len(v) > 256 {
+		if len(k) == 0 || len(k) > 128 || len(v.ID) > 256 || len(v.Fingerprint) != 64 || v.MaxBytes < 1 || v.MaxBytes > 1<<20 {
 			return nil, ErrUnsafe
 		}
 	}
@@ -131,6 +160,9 @@ func (p *Provider) persist() error {
 	return nil
 }
 func (p *Provider) Health(ctx context.Context) (Capabilities, error) {
+	if p == nil || p.backend == nil {
+		return Capabilities{}, ErrIncompatible
+	}
 	c, e := p.backend.Capabilities(ctx)
 	if e != nil {
 		return c, e
@@ -158,13 +190,16 @@ func (p *Provider) Start(ctx context.Context, key string, s Scope) (string, erro
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if id, ok := p.runs[key]; ok {
-		if id == "" {
+	if prior, ok := p.runs[key]; ok {
+		if prior.Fingerprint != scopeFingerprint(s) {
+			return "", ErrUnsafe
+		}
+		if prior.ID == "" {
 			return "", ErrUnknown
 		}
-		return id, nil
+		return prior.ID, nil
 	}
-	p.runs[key] = ""
+	p.runs[key] = runRef{Fingerprint: scopeFingerprint(s), MaxBytes: s.MaxBytes}
 	if e := p.persist(); e != nil {
 		delete(p.runs, key)
 		return "", e
@@ -176,9 +211,12 @@ func (p *Provider) Start(ctx context.Context, key string, s Scope) (string, erro
 	if id == "" || len(id) > 256 {
 		return "", ErrUnknown
 	}
-	p.runs[key] = id
+	prior := p.runs[key]
+	prior.ID = id
+	p.runs[key] = prior
 	if e := p.persist(); e != nil {
-		p.runs[key] = ""
+		prior.ID = ""
+		p.runs[key] = prior
 		return "", fmt.Errorf("%w: %v", ErrUnknown, e)
 	}
 	return id, nil
@@ -194,7 +232,15 @@ func (p *Provider) Status(ctx context.Context, id string) (Status, error) {
 	if st.RunID != id || (st.Evidence.RunID != "" && st.Evidence.RunID != id) {
 		return Status{}, ErrUnsafe
 	}
-	if len(st.Evidence.Data) > 1<<20 {
+	limit := 1 << 20
+	p.mu.Lock()
+	for _, r := range p.runs {
+		if r.ID == id {
+			limit = min(limit, r.MaxBytes)
+		}
+	}
+	p.mu.Unlock()
+	if len(st.Evidence.Data) > limit {
 		return Status{}, ErrUnsafe
 	}
 	if len(st.Evidence.Data) > 0 {

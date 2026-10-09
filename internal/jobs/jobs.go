@@ -150,6 +150,7 @@ type Manager struct {
 	mu                  sync.RWMutex
 	leaseGuard          func(string, string) error
 	jobs                map[string]*Job
+	ephemeral           map[string]*ephemeralReceipt
 	root                string
 	policy              *policy.Policy
 	audit               *audit.Logger
@@ -661,6 +662,7 @@ func (m *Manager) Read(id, stream string, cursor int64, limit int) (Output, erro
 		return Output{}, errors.New("job not found")
 	}
 	state := j.State
+	ephemeralView := j.Command == "mcpshka-knowledge-view"
 	path := j.stdoutPath
 	if stream == "stderr" {
 		path = j.stderrPath
@@ -669,6 +671,9 @@ func (m *Manager) Read(id, stream string, cursor int64, limit int) (Output, erro
 		return Output{}, errors.New("stream must be stdout or stderr")
 	}
 	m.mu.RUnlock()
+	if ephemeralView {
+		return m.readEphemeral(id, stream, cursor, limit, state)
+	}
 
 	if cursor < 0 {
 		return Output{}, errors.New("cursor must be >= 0")
@@ -1100,6 +1105,10 @@ func (m *Manager) Close(grace time.Duration) error {
 
 	m.mu.Lock()
 	m.closing = true
+	for id, v := range m.ephemeral {
+		wipeReceipt(v)
+		delete(m.ephemeral, id)
+	}
 	targets := make([]shutdownTarget, 0)
 	snapshots := make([]Snapshot, 0)
 	for _, j := range m.jobs {

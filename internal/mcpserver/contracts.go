@@ -41,6 +41,10 @@ func contract(probe, recovery, key string) mutationContract {
 }
 
 var mutationContracts = map[string]mutationContract{
+	"knowledge_write":            contract("knowledge_health", "knowledge_health", "idempotency_key"),
+	"search_reindex":             contract("index_health", "index_health", "idempotency_key"),
+	"diag_investigation_start":   contract("diag_investigation_status", "diag_investigation_cancel", "idempotency_key"),
+	"diag_investigation_cancel":  contract("diag_investigation_status", "diag_investigation_status", "idempotency_key"),
 	"workflow_start":             contract("workflow_status", "workflow_resume", "idempotency_key"),
 	"workflow_resume":            contract("workflow_status", "workflow_resume", "idempotency_key"),
 	"rescue_start":               contract("rescue_status", "rescue_start", "idempotency_key"),
@@ -151,6 +155,16 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 	probe := c.Probe
 	args := map[string]any{}
 	switch probe {
+	case "diag_investigation_status":
+		id, _ := in["id"].(string)
+		if !before && id == "" {
+			id, _ = out["id"].(string)
+		}
+		if id == "" {
+			probe = "state_status"
+		} else {
+			args["id"] = id
+		}
 	case "rescue_status":
 		if !before {
 			id, _ := out["id"].(string)

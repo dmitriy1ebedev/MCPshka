@@ -42,7 +42,7 @@ import (
 	"mcpshka/internal/workflow"
 )
 
-const Version = "0.1.82"
+const Version = "0.1.83"
 
 type EmptyInput struct{}
 
@@ -284,12 +284,20 @@ type ProjectLeaseRecoveryStatus struct {
 	projectlease.Status
 	Activity         jobs.ProjectActivity `json:"activity"`
 	RecoveryBlockers []string             `json:"recovery_blockers"`
+	WriterScopeState string               `json:"writer_scope_state"`
+	ParallelWork     string               `json:"parallel_work"`
+	NextAction       string               `json:"next_action"`
 }
 
 func leaseRecoveryStatus(status projectlease.Status, activity jobs.ProjectActivity) ProjectLeaseRecoveryStatus {
 	out := ProjectLeaseRecoveryStatus{Status: status, Activity: activity, RecoveryBlockers: []string{}}
 	out.Reclaimable = false
+	out.WriterScopeState = "lease_free"
+	out.ParallelWork = "independent_project_or_sibling_worktree"
+	out.NextAction = "probe_workflow_claim_and_deploy_then_acquire_this_scope"
 	if status.Held {
+		out.WriterScopeState = "busy"
+		out.NextAction = "use_independent_scope_or_wait_for_holder_release"
 		if status.OwnerJobID != "" {
 			out.RecoveryBlockers = append(out.RecoveryBlockers, "managed_owner_requires_live_verification")
 		} else {
@@ -300,6 +308,8 @@ func leaseRecoveryStatus(status projectlease.Status, activity jobs.ProjectActivi
 		}
 	}
 	if activity.Count > 0 {
+		out.WriterScopeState = "busy"
+		out.NextAction = "wait_for_project_jobs_or_use_independent_scope"
 		out.RecoveryBlockers = append(out.RecoveryBlockers, "project_jobs_pending")
 	}
 	return out
@@ -652,6 +662,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	registerStateTools(registry, manager, idempotencyStore)
 	registerPipelineTools(registry, pipelines)
 	registerProjectContext(registry, manager)
+	registerKnowledgeDIAG(registry, manager)
 	closed := false
 	destructive := true
 	nonDestructive := false
@@ -1288,6 +1299,10 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Start one executable without shell interpretation after command-class policy checks. Optional idempotency_key makes transport retries return the original job instead of launching a duplicate. Compatibility: command=mcpshka with args beginning traffic-route is handled in-process through the bounded DIAG root-broker bridge so older cached MCP tool schemas remain usable without granting generic sudo.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ExecStartInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "lease-heartbeat" {
+			out, err := leaseHeartbeatCompat(manager, leases, in)
+			return nil, out, err
+		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "project-context" {
 			if _, err := manager.Policy().CheckWorkdir(in.Workdir); err != nil {
 				return nil, jobs.Snapshot{}, err
@@ -1336,6 +1351,10 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 			}
 			receipt, err := manager.StoreReceipt(in.Command, in.Args, in.Workdir, string(raw))
 			return nil, receipt, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && (in.Args[0] == "knowledge" || in.Args[0] == "diag") {
+			out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "knowledge-diag-compat", in.Args, func() (jobs.Snapshot, error) { return knowledgeDIAGCompat(ctx, manager, in) })
+			return nil, out, err
 		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && (in.Args[0] == "jobs-reconcile" || in.Args[0] == "jobs-audit") {
 			if len(in.Env) > 0 || in.ApprovalToken != "" || in.PlanHash != "" || strings.TrimSpace(in.IdempotencyKey) == "" {
@@ -1673,26 +1692,11 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		if err != nil {
 			return nil, ProjectLeaseRecoveryStatus{}, err
 		}
-		return nil, leaseRecoveryStatus(out, manager.ProjectActivity(out.ProjectRoot, 16)), nil
-	})
-
-	addTool(registry, &mcp.Tool{
-		Name:        "project_lease_heartbeat",
-		Description: "Renew a tracked SQLite project lease with its holder token. Legacy leases cannot be auto-recovered. Use a NEW retry key per heartbeat.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectLeaseHeartbeatInput) (*mcp.CallToolResult, projectlease.Status, error) {
-		payload := struct{ Path, Token string }{in.Path, in.Token}
-		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_lease_heartbeat", payload, func() (projectlease.Status, error) {
-			return leases.HeartbeatRefresh(in.Path, in.Token)
-		})
-		if logger := manager.AuditLogger(); logger != nil {
-			result := "heartbeat_ok"
-			if err != nil {
-				result = err.Error()
-			}
-			_ = logger.Log(audit.Event{Type: "project_lease_heartbeat", Workdir: in.Path, Result: result})
+		claim, claimErr := pipelines.ProjectClaim(out.ProjectRoot)
+		if manager.Database() == nil {
+			claimErr = errors.New("SQLite authority unavailable")
 		}
-		return nil, out, err
+		return nil, leaseSchedulingStatus(out, manager.ProjectActivity(out.ProjectRoot, 16), claim, claimErr), nil
 	})
 
 	addTool(registry, &mcp.Tool{
