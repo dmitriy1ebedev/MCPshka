@@ -18,6 +18,32 @@ func testService(t *testing.T, root string) *Service {
 	return New(filepath.Join(root, ".lease-state"), p)
 }
 
+func TestAdministrativeReviewDoesNotChangeWriter(t *testing.T) {
+	root := t.TempDir()
+	s := testService(t, root)
+	held, err := s.AcquireTracked(root, "codex", "0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.ReviewAdministrativeTransfer(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Owner != "codex" || before.ExecutionID != held.Status.ExecutionID || !before.RequiresAdministrator || before.OwnerBound {
+		t.Fatalf("unsafe review result: %+v", before)
+	}
+	after, err := s.Status(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !after.Held || after.Owner != "codex" || after.ExecutionID != held.Status.ExecutionID {
+		t.Fatalf("review mutated writer: %+v", after)
+	}
+	if _, err := s.Release(root, held.Token); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAdministrativeTransferFencesOldOwner(t *testing.T) {
 	root := t.TempDir()
 	if _, err := statestore.Open(filepath.Join(root, "state.db")); err != nil {
