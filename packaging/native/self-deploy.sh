@@ -199,10 +199,14 @@ fi
 if [[ "$("$new_tmp" state-store-support 2>/dev/null || true)" == "sqlite-v1" ]]; then
   systemctl stop "$SERVICE" || fail_before_swap "cannot quiesce state"
   if ! python3 "$STATE_HELPER" activate /var/lib/mcpshka >/dev/null; then
-    if [[ -f /var/lib/mcpshka/state.mode ]]; then
-      python3 "$STATE_HELPER" deactivate /var/lib/mcpshka >/dev/null || { write_status rollback_failed "" "$EXPECTED_OLD" "$(date -u +%FT%TZ)"; exit 1; }
-    fi
+    # Activation validation failure must never switch an existing authority.
+    rm -f "$new_tmp"
     systemctl start "$SERVICE" || true
+    systemctl start "$TUNNEL" || true
+    if ! verify_runtime "$EXPECTED_OLD"; then
+      write_status rollback_failed "$EXPECTED_OLD" "$EXPECTED_OLD" "$(date -u +%FT%TZ)" || true
+      exit 1
+    fi
     fail_before_swap "state migration failed"
   fi
 fi

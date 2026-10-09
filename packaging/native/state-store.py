@@ -15,7 +15,7 @@ def safe_path(value):
 
 def key_ok(key):
  p=pathlib.PurePosixPath(key)
- return bool(key) and not p.is_absolute() and '..' not in p.parts and str(p)==key and '\x00' not in key and len(key)<=4096 and p.parts[0] in NAMES and key.endswith('.json')
+ return bool(key) and key!='.' and not p.is_absolute() and '..' not in p.parts and str(p)==key and '\x00' not in key and len(key)<=4096
 
 def atomic(path, data, owner=None):
  path=safe_path(path);path.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
@@ -140,6 +140,7 @@ def deactivate(root):
  quiescent(root)
  if not (root/'state.mode').exists():return {'mode':'legacy'}
  with connect(root/'state.db') as db:data=records(db)
+ if any(pathlib.PurePosixPath(key).parts[0] not in NAMES or not key.endswith('.json') for key,_,_ in data):raise ValueError('legacy runtime cannot represent current namespaces; preserve SQLite authority')
  # Export validates all bytes first, then writes under quiescence. Keep stale
  # records as private recovery material, never as active legacy state.
  desired={key for key,_,_ in data};uidgid=owner(root)
