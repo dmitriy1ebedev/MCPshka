@@ -74,6 +74,8 @@ type ReleaseResult struct {
 // AdministrativeReview reports the evidence required before an operator may
 // authorize transferring a writer lock. It never changes ownership.
 type AdministrativeReview struct {
+	State                 string `json:"state"`
+	FencingState          string `json:"fencing_state"`
 	ProjectRoot           string `json:"project_root"`
 	Owner                 string `json:"owner"`
 	ExecutionID           string `json:"execution_id"`
@@ -88,6 +90,9 @@ func (s *Service) ReviewAdministrativeTransfer(path string) (AdministrativeRevie
 		return AdministrativeReview{}, err
 	}
 	r, err := s.readRecord(s.leasePath(root))
+	if errors.Is(err, os.ErrNotExist) {
+		return AdministrativeReview{ProjectRoot: root, State: "RELEASED", FencingState: "not_required"}, nil
+	}
 	if err != nil {
 		return AdministrativeReview{}, err
 	}
@@ -96,13 +101,19 @@ func (s *Service) ReviewAdministrativeTransfer(path string) (AdministrativeRevie
 	if !bound {
 		reason = "legacy/unbound owner: require explicit administrator reconciliation and deployment probe"
 	}
-	return AdministrativeReview{ProjectRoot: root, Owner: r.Owner, ExecutionID: r.ExecutionID, OwnerBound: bound, RequiresAdministrator: true, Reason: reason}, nil
+	state := "UNKNOWN"
+	if publicStatus(r).ReconciliationRequired {
+		state = "SUSPECT"
+	}
+	return AdministrativeReview{State: state, FencingState: "not_verified", ProjectRoot: root, Owner: r.Owner, ExecutionID: r.ExecutionID, OwnerBound: bound, RequiresAdministrator: true, Reason: reason}, nil
 }
 
 // TransferProof is supplied by an authorized administrative controller only
 // after independently reconciling jobs, processes, deployment and audit policy.
 // A caller cannot infer these facts from lock age or an absent heartbeat.
 type TransferProof struct {
+	// Only a future trusted in-package controller may provide an enforceable fence.
+	writerFence         func() error
 	ExpectedExecutionID string
 	ExpectedOwner       string
 	Authorized          bool
@@ -112,7 +123,9 @@ type TransferProof struct {
 	AuditRecorded       bool
 }
 
-// TransferAdministrative atomically fences the old writer and installs a new
+// TransferAdministrative rotates holder credentials, not process write rights.
+// It must HOLD for unbound interactive owners without an enforceable fence.
+// This internal primitive installs a new
 // token in one SQLite CAS. A stale old token cannot renew or release it.
 // This primitive deliberately does not expose an MCP endpoint: the trusted
 // administrative controller must obtain and verify the proof independently.
@@ -125,6 +138,12 @@ func (s *Service) TransferAdministrative(path, newOwner string, proof TransferPr
 	}
 	if !proof.Authorized || !proof.JobsQuiescent || !proof.ProcessesQuiescent || !proof.DeploymentQuiescent || !proof.AuditRecorded {
 		return AcquireResult{}, errors.New("administrative transfer HOLD: incomplete authorization or reconciliation")
+	}
+	if proof.writerFence == nil {
+		return AcquireResult{}, errors.New("administrative transfer HOLD: enforceable writer fence unavailable")
+	}
+	if err := proof.writerFence(); err != nil {
+		return AcquireResult{}, err
 	}
 	newOwner = strings.TrimSpace(newOwner)
 	if newOwner == "" || proof.ExpectedOwner == "" || !validExecutionID(proof.ExpectedExecutionID) {
@@ -145,6 +164,9 @@ func (s *Service) TransferAdministrative(path, newOwner string, proof TransferPr
 	}
 	if old.ProjectRoot != root || old.Owner != proof.ExpectedOwner || old.ExecutionID != proof.ExpectedExecutionID {
 		return AcquireResult{}, errors.New("administrative transfer HOLD: writer identity changed")
+	}
+	if old.OwnerJobID == "" || old.OwnerPID <= 0 || old.OwnerStartTicks == 0 || old.OwnerBootID == "" {
+		return AcquireResult{}, errors.New("administrative transfer HOLD: unbound writer cannot be fenced")
 	}
 	token, err := randomToken()
 	if err != nil {

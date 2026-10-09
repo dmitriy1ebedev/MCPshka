@@ -44,7 +44,7 @@ func TestAdministrativeReviewDoesNotChangeWriter(t *testing.T) {
 	}
 }
 
-func TestAdministrativeTransferFencesOldOwner(t *testing.T) {
+func TestAdministrativeTransferHoldsWithoutWriterFencing(t *testing.T) {
 	root := t.TempDir()
 	if _, err := statestore.Open(filepath.Join(root, "state.db")); err != nil {
 		t.Fatal(err)
@@ -53,32 +53,25 @@ func TestAdministrativeTransferFencesOldOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := testService(t, root)
-	old, err := s.AcquireTracked(root, "codex", "0123456789abcdef0123456789abcdef")
+	old, err := s.AcquireTracked(root, "chatgpt-diag-p02-20261009", "0123456789abcdef0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
-	proof := TransferProof{ExpectedOwner: "codex", ExpectedExecutionID: old.Status.ExecutionID, Authorized: true, JobsQuiescent: true, ProcessesQuiescent: true, DeploymentQuiescent: true, AuditRecorded: true}
-	if _, err := s.TransferAdministrative(root, "chatgpt", TransferProof{ExpectedOwner: proof.ExpectedOwner, ExpectedExecutionID: proof.ExpectedExecutionID}); err == nil {
-		t.Fatal("unverified administrative transfer accepted")
+	proof := TransferProof{ExpectedOwner: old.Status.Owner, ExpectedExecutionID: old.Status.ExecutionID, Authorized: true, JobsQuiescent: true, ProcessesQuiescent: true, DeploymentQuiescent: true, AuditRecorded: true}
+	if _, err := s.TransferAdministrative(root, "codex", proof); err == nil {
+		t.Fatal("unbound writer transferred without enforceable fencing")
 	}
-	transferred, err := s.TransferAdministrative(root, "chatgpt", proof)
-	if err != nil {
-		t.Fatal(err)
+	if _, err := s.ValidateHolder(root, old.Token); err != nil {
+		t.Fatal("HOLD changed owner:", err)
 	}
-	if transferred.Status.Owner != "chatgpt" || transferred.Token == old.Token {
-		t.Fatalf("invalid new holder: %+v", transferred.Status)
-	}
-	if _, err := s.Release(root, old.Token); err == nil {
-		t.Fatal("old holder released replacement")
-	}
-	if _, err := s.HeartbeatRefresh(root, old.Token); err == nil {
-		t.Fatal("old holder renewed replacement")
-	}
-	if _, err := s.TransferAdministrative(root, "third", proof); err == nil {
-		t.Fatal("stale proof transferred replacement")
-	}
-	if _, err := s.Release(root, transferred.Token); err != nil {
-		t.Fatal(err)
+}
+
+func TestAdministrativeReviewReleasedScope(t *testing.T) {
+	root := t.TempDir()
+	s := testService(t, root)
+	review, err := s.ReviewAdministrativeTransfer(root)
+	if err != nil || review.State != "RELEASED" {
+		t.Fatalf("released review: %+v %v", review, err)
 	}
 }
 
