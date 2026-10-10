@@ -455,6 +455,40 @@ func TestAdministrativeTransferCASRejectsHeartbeatRace(t *testing.T) {
 	}
 }
 
+func TestAdministrativeTransferFenceMustInvokeCommit(t *testing.T) {
+	s, root, old := boundTransferFixture(t)
+	proof := transferProofFor(old)
+	proof.writerFence = func(commit func() error) error { return nil }
+	if _, err := s.TransferAdministrative(root, "next-owner", proof); err == nil || !strings.Contains(err.Error(), "fence did not commit") {
+		t.Fatalf("empty fencing callback must HOLD, got %v", err)
+	}
+	if _, err := s.ValidateHolder(root, old.Token); err != nil {
+		t.Fatalf("failed fence invalidated original writer: %v", err)
+	}
+}
+
+func TestAdministrativeTransferRejectsDoubleCommitWithoutReplayingCAS(t *testing.T) {
+	s, root, old := boundTransferFixture(t)
+	proof := transferProofFor(old)
+	proof.writerFence = func(commit func() error) error {
+		if err := commit(); err != nil {
+			return err
+		}
+		return commit()
+	}
+	_, err := s.TransferAdministrative(root, "next-owner", proof)
+	if err == nil || !strings.Contains(err.Error(), "UNKNOWN") {
+		t.Fatalf("repeated callback after CAS must be UNKNOWN, got %v", err)
+	}
+	status, err := s.Status(root)
+	if err != nil || status.Generation != old.Status.Generation+1 || status.Owner != "next-owner" {
+		t.Fatalf("double callback changed committed writer identity: %+v %v", status, err)
+	}
+	if _, err := s.ValidateHolder(root, old.Token); err == nil {
+		t.Fatal("stale owner retained authority after committed transfer")
+	}
+}
+
 func TestAdministrativeTransferPostCommitFailureIsUnknown(t *testing.T) {
 	s, root, old := boundTransferFixture(t)
 	proof := transferProofFor(old)
