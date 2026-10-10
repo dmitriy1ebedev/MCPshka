@@ -63,10 +63,12 @@ var components = []Component{
 			"/etc/systemd/system/mcpshka-broker.service",
 			"/run/mcpshka-broker",
 			"/var/lib/diag/traffic-runs",
+			"/var/lib/mcpshka-executor",
 		},
 		SourcePrefixes: []string{
 			"cmd/mcpshka-broker/",
 			"internal/rootbroker/",
+			"internal/executor/",
 			"internal/brokerclient/",
 			"packaging/native/install-broker.sh",
 			"packaging/native/diag-traffic-route-observe.py",

@@ -46,6 +46,7 @@ if ! id -u "$MCPSHKA_USER" >/dev/null 2>&1; then
   useradd --system --gid "$MCPSHKA_USER" --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin "$MCPSHKA_USER"
 fi
 
+install -d -o root -g root -m 0700 /var/lib/mcpshka-executor
 install -d -o root -g root -m 0755 /usr/local/libexec
 install -o root -g root -m 0755 "$BROKER_SOURCE" "$BROKER_TARGET"
 install -o root -g root -m 0755 "$DIAG_TRAFFIC_SOURCE" "$DIAG_TRAFFIC_TARGET"

@@ -42,7 +42,7 @@ import (
 	"mcpshka/internal/workflow"
 )
 
-const Version = "0.1.89"
+const Version = "0.1.90"
 
 type EmptyInput struct{}
 
@@ -1329,6 +1329,10 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Start one executable without shell interpretation after command-class policy checks. Optional idempotency_key makes transport retries return the original job instead of launching a duplicate. Compatibility: command=mcpshka with args beginning traffic-route is handled in-process through the bounded DIAG root-broker bridge so older cached MCP tool schemas remain usable without granting generic sudo.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ExecStartInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "executor-canary" {
+			out, e := executorCanaryCompat(ctx, manager, in)
+			return nil, out, e
+		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "health-snapshot" {
 			out, e := healthSnapshotCompat(ctx, manager, healthCollector, in)
 			return nil, out, e

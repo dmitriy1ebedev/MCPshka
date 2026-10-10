@@ -1,0 +1,26 @@
+package rootbroker
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestExecutorContractRejectsCallerCommandAndPaths(t *testing.T) {
+	id := strings.Repeat("a", 32)
+	for _, args := range [][]string{{"launch", id, id}, {"status", id, id}, {"fence", id, id}} {
+		if e := validateExecutor(args); e != nil {
+			t.Fatal(e)
+		}
+	}
+	for _, args := range [][]string{{"launch", id, id, "/bin/sh"}, {"launch", "../root", id}, {"fence", id, "1"}, {"issue", id, id}, {"launch", strings.ToUpper(id), id}} {
+		if validateExecutor(args) == nil {
+			t.Fatalf("unsafe contract accepted: %v", args)
+		}
+	}
+	raw := strings.Join(executorUnitArgs(id, id), " ")
+	for _, wanted := range []string{"--no-block", "Restart=no", "KillMode=control-group", "RestrictSUIDSGID=no", "NoNewPrivileges=yes", "MemoryMax=512M", "CPUQuota=25%", "TasksMax=32", "ProtectControlGroups=yes", "executor-worker"} {
+		if !strings.Contains(raw, wanted) {
+			t.Fatalf("profile missing %s", wanted)
+		}
+	}
+}

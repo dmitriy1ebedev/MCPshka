@@ -1,0 +1,97 @@
+package rootbroker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"mcpshka/internal/executor"
+	"os/exec"
+	"regexp"
+)
+
+var executorID = regexp.MustCompile("^[0-9a-f]{32}$")
+
+const executorHelper = "/usr/local/libexec/mcpshka-broker"
+
+func validateExecutor(args []string) error {
+	if len(args) != 3 || !executorID.MatchString(args[1]) || !executorID.MatchString(args[2]) {
+		return errors.New("executor requires fixed action, permit and execution identities")
+	}
+	switch args[0] {
+	case "launch", "status", "fence", "canary-fence":
+		return nil
+	}
+	return errors.New("unsupported executor operation")
+}
+func executorUnitArgs(permitID, launchID string) []string {
+	return []string{"--quiet", "--no-block", "--unit=mcpshka-executor-" + launchID + ".service", "--property=Type=exec", "--property=Restart=no", "--property=KillMode=control-group", "--property=RuntimeMaxSec=180s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=512M", "--property=CPUQuota=25%", "--property=TasksMax=32", "--property=UMask=0077", "--property=NoNewPrivileges=yes", "--property=RestrictSUIDSGID=no", "--property=User=root", "--property=Group=root", "--property=PrivateNetwork=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=ProtectSystem=strict", "--property=ProtectHome=yes", "--property=ProtectControlGroups=yes", "--property=ProtectKernelTunables=yes", "--property=ProtectKernelModules=yes", "--property=CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_KILL", "--property=ReadWritePaths=" + executor.AuthorityRoot, executorHelper, "executor-worker", permitID, launchID}
+}
+func runExecutor(ctx context.Context, args []string) ([]byte, error) {
+	if e := validateExecutor(args); e != nil {
+		return nil, e
+	}
+	c, m, e := executor.OpenPermit(args[1])
+	if e != nil {
+		return nil, e
+	}
+	// All exposed operations remain synthetic-only until general admission exists.
+	if m.Purpose != "canary-v1" {
+		return nil, executor.ErrHold
+	}
+	if args[0] == "status" {
+		s, e := c.Inspect(ctx, m.Pin)
+		if e != nil {
+			return nil, e
+		}
+		return json.Marshal(s)
+	}
+	if args[0] == "canary-fence" {
+		if m.Purpose != "canary-v1" {
+			return nil, executor.ErrHold
+		}
+		if _, ok := m.Runs[args[2]]; !ok {
+			return nil, executor.ErrHold
+		}
+		e = c.WithPermitLock(ctx, m.Pin, func() error { return c.Fence(ctx, m.Pin, executor.SystemdFence{}) })
+		if e != nil {
+			return nil, e
+		}
+		s, e := c.Inspect(ctx, m.Pin)
+		if e != nil {
+			return nil, e
+		}
+		return json.Marshal(s)
+	}
+	if args[0] == "fence" {
+		// Administrative fencing is not exposed until one-use approval, durable
+		// audit and native writer admission are integrated. Never infer consent from
+		// a syntactically valid fence ID or a root-authenticated broker peer.
+		return nil, errors.New("executor fence HOLD: administrative approval controller unavailable")
+	}
+	if _, ok := m.Runs[args[2]]; !ok {
+		return nil, executor.ErrHold
+	}
+	if e = validateRootOwnedExecutable(executorHelper); e != nil {
+		return nil, e
+	}
+	e = c.WithPermitLock(ctx, m.Pin, func() error {
+		if e := c.Reserve(ctx, m.Pin, args[2]); e != nil {
+			return e
+		}
+		cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", executorUnitArgs(args[1], args[2])...)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
+		var out limitedBuffer
+		out.limit = 4096
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		if e := cmd.Run(); e != nil || out.truncated {
+			return executor.ErrHold
+		}
+		return nil
+	})
+	if e != nil {
+		return nil, e
+	}
+	// Accepted means durable scheduling intent, not registered/running/success.
+	return json.Marshal(map[string]string{"state": "LAUNCH_INTENT", "permit_id": args[1], "launch_id": args[2]})
+}

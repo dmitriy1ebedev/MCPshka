@@ -154,7 +154,7 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 	})
 }
 func registerHealthTools(r *toolRegistry, collector *healthlayer.Collector) {
-	addTool(r, &mcp.Tool{Name: "health_snapshot", Description: "Bounded on-demand read-only P8 aggregate. Fixed sources, one concurrent collection, 15s cache, 16s collection deadline and 16KiB output. Missing/stale data stays explicit; consecutive failures are process-local. LANE health is read without probes or network changes. No background monitor, retries or repairs.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, healthlayer.Report, error) {
+	addTool(r, &mcp.Tool{Name: "health_snapshot", OutputSchema: healthOutputSchema(), Description: "Bounded on-demand read-only P8 aggregate. Fixed sources, one concurrent collection, 15s cache, 16s collection deadline and 16KiB output. Missing/stale data stays explicit; consecutive failures are process-local. LANE health is read without probes or network changes. No background monitor, retries or repairs.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, healthlayer.Report, error) {
 		out, e := collector.Read(ctx)
 		return nil, out, e
 	})
@@ -176,4 +176,26 @@ func healthSnapshotCompat(ctx context.Context, m *jobs.Manager, c *healthlayer.C
 		return jobs.Snapshot{}, e
 	}
 	return m.StoreReceipt("mcpshka", []string{"health-snapshot"}, in.Workdir, string(raw))
+}
+
+// The MCP SDK infers json.RawMessage as []byte (an array), although each
+// source supplies validated JSON. Declare the protocol schema explicitly.
+func healthOutputSchema() map[string]any {
+	fields := map[string]any{
+		"trust":                  map[string]any{"type": "string", "enum": []string{"UNTRUSTED"}},
+		"captured_at":            map[string]any{"type": "string"},
+		"cached":                 map[string]any{"type": "boolean"},
+		"age_ms":                 map[string]any{"type": "integer"},
+		"duration_ms":            map[string]any{"type": "integer"},
+		"cache_ttl_ms":           map[string]any{"type": "integer"},
+		"collection_deadline_ms": map[string]any{"type": "integer"},
+		"items": map[string]any{"type": "array", "minItems": 1, "maxItems": healthlayer.MaxProbes, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"name", "state", "captured_at", "consecutive_failures"}, "properties": map[string]any{
+			"name":                 map[string]any{"type": "string", "maxLength": 64},
+			"state":                map[string]any{"type": "string", "enum": []string{"ok", "degraded", "unknown", "stale"}},
+			"captured_at":          map[string]any{"type": "string"},
+			"consecutive_failures": map[string]any{"type": "integer", "minimum": 0, "maximum": 255},
+			"data":                 map[string]any{},
+		}}},
+	}
+	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"trust", "captured_at", "cached", "age_ms", "duration_ms", "cache_ttl_ms", "collection_deadline_ms", "items"}, "properties": fields}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/executor"
 	"mcpshka/internal/rootbroker"
 )
 
@@ -24,6 +26,32 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "executor-prepare-canary":
+		if len(os.Args) != 3 {
+			os.Exit(2)
+		}
+		m, err := executor.PrepareCanary(os.Args[2])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "executor canary:", err)
+			os.Exit(1)
+		}
+		json.NewEncoder(os.Stdout).Encode(map[string]any{"pin": m.Pin, "runs": func() []string {
+			var ids []string
+			for id := range m.Runs {
+				ids = append(ids, id)
+			}
+			return ids
+		}()})
+	case "executor-worker":
+		if len(os.Args) != 4 {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 170*time.Second)
+		defer cancel()
+		if err := executor.Worker(ctx, os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, "executor worker:", err)
+			os.Exit(1)
+		}
 	case "serve":
 		if err := serve(); err != nil {
 			fmt.Fprintln(os.Stderr, "broker serve:", err)
