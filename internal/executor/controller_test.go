@@ -272,3 +272,15 @@ func TestDeletedCgroupEvidenceRejectsReplacementAndLiveDirectory(t *testing.T) {
 		t.Fatal("unverified disappearance accepted")
 	}
 }
+
+func TestAbsentUnitEvidenceRejectsReincarnationAndIncompleteEvidence(t *testing.T) {
+	raw := "LoadState=not-found\nActiveState=inactive\nMainPID=0\nInvocationID=\nControlGroup=\nRestart=no\nKillMode=control-group\n"
+	if !absentUnitEvidence(raw) {
+		t.Fatal("complete unit GC evidence rejected")
+	}
+	for _, bad := range []string{strings.Replace(raw, "InvocationID=\n", "Unknown=\n", 1), strings.Replace(raw, "ControlGroup=\n", "Unknown=\n", 1), strings.Replace(raw, "MainPID=0", "MainPID=77", 1), strings.Replace(raw, "InvocationID=\n", "InvocationID=abc\n", 1), strings.Replace(raw, "LoadState=not-found", "LoadState=loaded", 1), raw + "MainPID=0\n", strings.Replace(raw, "ControlGroup=\n", "ControlGroup=/system.slice/replacement.service\n", 1)} {
+		if absentUnitEvidence(bad) {
+			t.Fatal("unsafe disappearance evidence accepted")
+		}
+	}
+}

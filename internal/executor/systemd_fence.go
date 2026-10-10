@@ -153,7 +153,7 @@ func (SystemdFence) StopAndVerify(ctx context.Context, id string, i Identity) er
 	if e != nil {
 		return e
 	}
-	if e = verifyUnit(raw, i, true); e != nil {
+	if e = verifyStoppedFenceUnit(raw, i, fd, st); e != nil {
 		return e
 	}
 	ticks, e = processTicks(i.PID)
@@ -176,7 +176,7 @@ func (SystemdFence) StopAndVerify(ctx context.Context, id string, i Identity) er
 		if e != nil {
 			return e
 		}
-		return verifyUnit(raw, i, true)
+		return verifyStoppedFenceUnit(raw, i, fd, st)
 	}
 	populated := false
 	seen := false
@@ -200,9 +200,49 @@ func (SystemdFence) StopAndVerify(ctx context.Context, id string, i Identity) er
 	if e != nil {
 		return e
 	}
-	return verifyUnit(raw, i, true)
+	return verifyStoppedFenceUnit(raw, i, fd, st)
 }
 
 func verifiedDeletedCgroup(original, current syscall.Stat_t, pathMissing bool) bool {
 	return pathMissing && original.Dev == current.Dev && original.Ino == current.Ino && current.Nlink == 0
+}
+
+// Unit GC is accepted only after an acknowledged stop of the previously pinned
+// invocation, with the original cgroup inode deleted and no replacement path.
+func verifyStoppedFenceUnit(raw string, i Identity, fd int, original syscall.Stat_t) error {
+	if verifyUnit(raw, i, true) == nil {
+		return nil
+	}
+	if !absentUnitEvidence(raw) {
+		return ErrHold
+	}
+	var current syscall.Stat_t
+	_, pathErr := os.Lstat("/sys/fs/cgroup" + i.Cgroup)
+	if syscall.Fstat(fd, &current) != nil || !verifiedDeletedCgroup(original, current, os.IsNotExist(pathErr)) {
+		return ErrHold
+	}
+	return nil
+}
+func absentUnitEvidence(raw string) bool {
+	if len(raw) > 8192 {
+		return false
+	}
+	m := map[string]string{}
+	for _, l := range strings.Split(strings.TrimSpace(raw), "\n") {
+		k, v, ok := strings.Cut(l, "=")
+		if !ok {
+			return false
+		}
+		if _, dup := m[k]; dup {
+			return false
+		}
+		m[k] = v
+	}
+	if _, ok := m["InvocationID"]; !ok {
+		return false
+	}
+	if _, ok := m["ControlGroup"]; !ok {
+		return false
+	}
+	return len(m) == 7 && m["LoadState"] == "not-found" && m["ActiveState"] == "inactive" && m["MainPID"] == "0" && m["InvocationID"] == "" && m["ControlGroup"] == "" && m["Restart"] == "no" && m["KillMode"] == "control-group"
 }
