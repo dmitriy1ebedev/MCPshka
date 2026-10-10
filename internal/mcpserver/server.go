@@ -43,7 +43,7 @@ import (
 	"mcpshka/internal/workflow"
 )
 
-const Version = "0.1.92"
+const Version = "0.1.93"
 
 type EmptyInput struct{}
 
@@ -471,6 +471,15 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		if err != nil {
 			return nil, zero, err
 		}
+		if tool.Name == "exec_start" {
+			command, _ := input["command"].(string)
+			args, _ := input["args"].([]any)
+			if (command == "mcpshka" || command == "/usr/local/bin/mcpshka") && len(args) > 0 && args[0] == "executor-fence" {
+				if err := authorizeTool(ctx, &mcp.Tool{Name: "executor_fence", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}); err != nil {
+					return nil, zero, err
+				}
+			}
+		}
 		if tool.Name == "exec_start" && isIntegrationMutation(tool.Name, input) {
 			args, _ := input["args"].([]any)
 			if len(args) < 2 {
@@ -704,6 +713,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	registerPipelineTools(registry, pipelines)
 	integrations := integrationqueue.NewRuntime(manager.Database(), manager.Policy())
 	registerIntegrationTools(registry, integrations)
+	registerExecutorFenceTools(registry, manager)
 	registerProjectContext(registry, manager)
 	registerWorkYield(registry, manager, leases)
 	registerRecoveryDiagnosis(registry, manager, leases)
@@ -1348,6 +1358,10 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 		Description: "Start one executable without shell interpretation after command-class policy checks. Optional idempotency_key makes transport retries return the original job instead of launching a duplicate. Compatibility: command=mcpshka with args beginning traffic-route is handled in-process through the bounded DIAG root-broker bridge so older cached MCP tool schemas remain usable without granting generic sudo.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ExecStartInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "executor-fence" {
+			out, e := executorFenceCompat(ctx, manager, in)
+			return nil, out, e
+		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "executor-canary" {
 			out, e := executorCanaryCompat(ctx, manager, in)
 			return nil, out, e

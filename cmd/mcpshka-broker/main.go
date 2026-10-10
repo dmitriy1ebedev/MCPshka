@@ -54,6 +54,21 @@ func main() {
 			os.Exit(1)
 		}
 		json.NewEncoder(os.Stdout).Encode(m)
+	case "executor-approve-fence":
+		if len(os.Args) != 5 || os.Geteuid() != 0 {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		c, m, err := executor.OpenPermit(os.Args[2])
+		if err == nil {
+			err = c.ApproveAdministrativeFence(ctx, m.Pin, os.Args[3], os.Args[4], time.Now().Add(5*time.Minute))
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "executor administrative approval:", err)
+			os.Exit(1)
+		}
+		json.NewEncoder(os.Stdout).Encode(map[string]string{"state": "APPROVED", "permit_id": os.Args[2], "approval_id": os.Args[3]})
 	case "executor-worker":
 		if len(os.Args) != 4 {
 			os.Exit(2)

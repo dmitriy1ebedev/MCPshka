@@ -18,7 +18,7 @@ func validateExecutor(args []string) error {
 		return errors.New("executor requires fixed action, permit and execution identities")
 	}
 	switch args[0] {
-	case "launch", "status", "fence", "canary-fence":
+	case "launch", "status", "fence", "fence-status", "canary-fence":
 		return nil
 	}
 	return errors.New("unsupported executor operation")
@@ -68,11 +68,24 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 		s.Source = m.Source
 		return json.Marshal(s)
 	}
-	if args[0] == "fence" {
-		// Administrative fencing is not exposed until one-use approval, durable
-		// audit and native writer admission are integrated. Never infer consent from
-		// a syntactically valid fence ID or a root-authenticated broker peer.
-		return nil, errors.New("executor fence HOLD: administrative approval controller unavailable")
+	if args[0] == "fence" || args[0] == "fence-status" {
+		// The last argument is a root-issued one-use approval ID, not a PID,
+		// unit name, holder secret or authorization boolean from the caller.
+		if args[0] == "fence" {
+			if e := c.AdministrativeFence(ctx, m.Pin, args[2]); e != nil {
+				return nil, e
+			}
+		}
+		a, e := c.AdministrativeFenceStatus(ctx, m.Pin, args[2])
+		if e != nil {
+			return nil, e
+		}
+		s, e := c.Inspect(ctx, m.Pin)
+		if e != nil {
+			return nil, e
+		}
+		s.Source = m.Source
+		return json.Marshal(map[string]any{"state": a.State, "approval": a, "executor": s})
 	}
 	if _, ok := m.Runs[args[2]]; !ok {
 		return nil, executor.ErrHold

@@ -41,6 +41,7 @@ func contract(probe, recovery, key string) mutationContract {
 }
 
 var mutationContracts = map[string]mutationContract{
+	"executor_fence":             contract("executor_fence_status", "executor_fence_status", "idempotency_key"),
 	"integration_enqueue":        contract("integration_status", "integration_status", "idempotency_key"),
 	"integration_cancel":         contract("integration_status", "integration_status", "idempotency_key"),
 	"project_work_yield":         contract("project_lease_status", "project_work_yield_status", "idempotency_key"),
@@ -262,6 +263,10 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		} else {
 			args["run_id"] = id
 		}
+	case "executor_fence_status":
+		args["permit_id"] = in["permit_id"]
+		args["approval_id"] = in["approval_id"]
+		args["workdir"] = in["workdir"]
 	case "integration_status":
 		args["path"] = in["path"]
 		args["id"] = in["id"]
