@@ -69,6 +69,28 @@ func TestAdministrativeTransferHoldsWithoutWriterFencing(t *testing.T) {
 	}
 }
 
+func TestAdministrativeReviewNeverClaimsLegacyWriterIsFenced(t *testing.T) {
+	root := t.TempDir()
+	s, root := heartbeatSQLiteService(t)
+	held, err := s.AcquireTracked(root, "legacy-owner", "0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := s.ReviewAdministrativeTransfer(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if review.OwnerBound || review.FencingState != "not_verified" || !review.RequiresAdministrator {
+		t.Fatalf("unbound owner was treated as safely transferable: %+v", review)
+	}
+	if review.LeaseID != held.Status.LeaseID || review.Generation != held.Status.Generation {
+		t.Fatalf("review lost pinned lease identity: %+v", review)
+	}
+	if _, err := s.ValidateHolder(root, held.Token); err != nil {
+		t.Fatalf("read-only review invalidated current holder: %v", err)
+	}
+}
+
 func TestAdministrativeReviewReleasedScope(t *testing.T) {
 	root := t.TempDir()
 	s := testService(t, root)
