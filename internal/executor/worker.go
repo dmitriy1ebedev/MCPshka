@@ -27,12 +27,13 @@ type Manifest struct {
 	Purpose string             `json:"purpose"`
 	Pin     Pin                `json:"pin"`
 	Runs    map[string]RunSpec `json:"runs"`
+	Source  *SourceSnapshot    `json:"source,omitempty"`
 }
 
 var pkgPattern = regexp.MustCompile("^\\./internal/[a-z][a-z0-9]*(/\\.\\.\\.)?$")
 
 func (s RunSpec) validate() error {
-	if s.Profile != "isolated-v1" || s.WorkspaceDevice == 0 || s.WorkspaceInode == 0 || len(s.Command) < 2 || len(s.Command) > 12 {
+	if (s.Profile != "isolated-v1" && s.Profile != "project-test-v1") || s.WorkspaceDevice == 0 || s.WorkspaceInode == 0 || len(s.Command) < 2 || len(s.Command) > 12 {
 		return ErrHold
 	}
 	total := 0
@@ -45,7 +46,7 @@ func (s RunSpec) validate() error {
 	if total > 16384 {
 		return ErrHold
 	}
-	if len(s.Command) == 4 && s.Command[0] == "python3" && s.Command[1] == "-I" && s.Command[2] == "-c" {
+	if s.Profile == "isolated-v1" && len(s.Command) == 4 && s.Command[0] == "python3" && s.Command[1] == "-I" && s.Command[2] == "-c" {
 		return nil
 	}
 	if len(s.Command) >= 5 && s.Command[0] == "go" && s.Command[1] == "test" && s.Command[2] == "-p" && s.Command[3] == "1" {
@@ -79,10 +80,22 @@ func readManifest(id string) (Manifest, error) {
 	var m Manifest
 	d := json.NewDecoder(strings.NewReader(string(b)))
 	d.DisallowUnknownFields()
-	if d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || !validPin(m.Pin) || m.Pin.PermitID != id || m.Purpose != "canary-v1" || len(m.Runs) == 0 || len(m.Runs) > 32 {
+	if d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || !validPin(m.Pin) || m.Pin.PermitID != id || (m.Purpose != "canary-v1" && m.Purpose != "project-test-v1") || len(m.Runs) == 0 || len(m.Runs) > 32 {
+		return Manifest{}, ErrHold
+	}
+	if m.Purpose == "project-test-v1" && (!validSource(m.Source) || len(m.Runs) != 1) {
+		return Manifest{}, ErrHold
+	}
+	if m.Purpose == "canary-v1" && m.Source != nil {
 		return Manifest{}, ErrHold
 	}
 	for id, s := range m.Runs {
+		if m.Purpose == "project-test-v1" && (s.Profile != "project-test-v1" || strings.Join(s.Command, " ") != "go test -p 1 ./"+m.Source.Package) {
+			return Manifest{}, ErrHold
+		}
+		if m.Purpose == "canary-v1" && s.Profile != "isolated-v1" {
+			return Manifest{}, ErrHold
+		}
 		if !idPattern.MatchString(id) || s.validate() != nil {
 			return Manifest{}, ErrHold
 		}
@@ -91,6 +104,26 @@ func readManifest(id string) (Manifest, error) {
 }
 func workerArgs(_ string, s RunSpec) []string {
 	args := []string{"--unshare-all", "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run", "--bind-fd", "3", "/workspace", "--chdir", "/workspace", "--setenv", "PATH", "/usr/local/go/bin:/usr/bin:/bin", "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C", "--setenv", "GOMAXPROCS", "1", "--setenv", "GOTOOLCHAIN", "local", "--setenv", "GOWORK", "off", "--setenv", "GOPROXY", "off", "--setenv", "GOCACHE", "/tmp/go-cache", "--setenv", "GOMODCACHE", "/tmp/go-mod", "--"}
+	if s.Profile == "project-test-v1" {
+		for i, a := range args {
+			if a == "--bind-fd" {
+				args[i] = "--ro-bind-fd"
+			}
+		}
+		// Kernel tmpfs size and cgroup memory jointly bound all writable guest files.
+		for i := 0; i < len(args); i++ {
+			if args[i] == "--tmpfs" {
+				size := "16777216"
+				if args[i+1] == "/tmp" {
+					size = "268435456"
+				}
+				args = append(args[:i], append([]string{"--size", size}, args[i:]...)...)
+				i += 3
+			}
+		}
+		args = args[:len(args)-1]
+		args = append(args, "--setenv", "GOMEMLIMIT", "96MiB", "--setenv", "GOGC", "30", "--")
+	}
 	return append(args, s.Command...)
 }
 
@@ -193,6 +226,12 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	}); e != nil {
 		return e
 	}
+	if m.Source != nil {
+		digest, e := snapshotDigest(path)
+		if e != nil || digest != m.Source.Digest {
+			return ErrHold
+		}
+	}
 	// Keep launch admission locked through registration and child start. A
 	// revoker cannot mark this generation fenced before this process is visible.
 	var cmd *exec.Cmd
@@ -229,8 +268,23 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	if e != nil {
 		return e
 	}
-	if e := cmd.Wait(); e != nil {
-		return fmt.Errorf("worker execution failed: %w: %s", e, strings.TrimSpace(string(out.data)))
+	waitErr := cmd.Wait()
+	if m.Purpose == "project-test-v1" {
+		code := -1
+		if cmd.ProcessState != nil {
+			code = cmd.ProcessState.ExitCode()
+		}
+		result := ExecutionResult{Pin: m.Pin, LaunchID: launchID, Identity: identity, ExitCode: code, WaitFailed: waitErr != nil, Output: strings.ToValidUTF8(string(out.data), "?"), ObservedAt: time.Now().UTC(), State: "EXITED_UNFENCED", Trust: "UNTRUSTED"}
+		if e := c.WithPermitLock(ctx, m.Pin, func() error { return c.recordResult(ctx, result) }); e != nil {
+			return e
+		}
+		// Keep the trusted registered leader alive until the broker drains the exact
+		// cgroup. A successful test process alone must never release write admission.
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if waitErr != nil {
+		return fmt.Errorf("worker execution failed: %w: %s", waitErr, strings.TrimSpace(string(out.data)))
 	}
 	return nil
 }

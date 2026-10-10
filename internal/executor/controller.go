@@ -36,10 +36,12 @@ type Launch struct {
 	Identity *Identity `json:"identity,omitempty"`
 }
 type Snapshot struct {
-	Pin      Pin      `json:"pin"`
-	Revision uint64   `json:"revision"`
-	State    string   `json:"state"`
-	Launches []Launch `json:"launches"`
+	Pin      Pin              `json:"pin"`
+	Revision uint64           `json:"revision"`
+	State    string           `json:"state"`
+	Launches []Launch         `json:"launches"`
+	Result   *ExecutionResult `json:"result,omitempty"`
+	Source   *SourceSnapshot  `json:"source,omitempty"`
 }
 type Controller struct {
 	db        *statestore.DB
@@ -130,6 +132,9 @@ func (c *Controller) read(ctx context.Context, p Pin) (Snapshot, []byte, error) 
 }
 func (c *Controller) Inspect(ctx context.Context, p Pin) (Snapshot, error) {
 	s, _, e := c.read(ctx, p)
+	if e == nil {
+		e = c.attachResult(ctx, &s)
+	}
 	return s, e
 }
 func (c *Controller) change(ctx context.Context, p Pin, f func(*Snapshot) error) error {

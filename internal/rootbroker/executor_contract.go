@@ -37,8 +37,9 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	if e != nil {
 		return nil, e
 	}
-	// All exposed operations remain synthetic-only until general admission exists.
-	if m.Purpose != "canary-v1" {
+	// Permits are root-prepared: synthetic runtime or read-only committed tests.
+	// Administrative project lease fencing is still unavailable.
+	if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" {
 		return nil, executor.ErrHold
 	}
 	if args[0] == "status" {
@@ -46,10 +47,11 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 		if e != nil {
 			return nil, e
 		}
+		s.Source = m.Source
 		return json.Marshal(s)
 	}
 	if args[0] == "canary-fence" {
-		if m.Purpose != "canary-v1" {
+		if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" {
 			return nil, executor.ErrHold
 		}
 		if _, ok := m.Runs[args[2]]; !ok {
@@ -63,6 +65,7 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 		if e != nil {
 			return nil, e
 		}
+		s.Source = m.Source
 		return json.Marshal(s)
 	}
 	if args[0] == "fence" {
@@ -81,7 +84,15 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 		if e := c.Reserve(ctx, m.Pin, args[2]); e != nil {
 			return e
 		}
-		cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", executorUnitArgs(args[1], args[2])...)
+		unitArgs := executorUnitArgs(args[1], args[2])
+		if m.Purpose == "project-test-v1" {
+			for i, a := range unitArgs {
+				if a == "--property=RuntimeMaxSec=180s" {
+					unitArgs[i] = "--property=RuntimeMaxSec=600s"
+				}
+			}
+		}
+		cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", unitArgs...)
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 		var out limitedBuffer
 		out.limit = 4096

@@ -42,11 +42,23 @@ func main() {
 			}
 			return ids
 		}()})
+	case "executor-prepare-test":
+		if len(os.Args) != 6 {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		m, err := executor.PrepareProjectTest(ctx, os.Args[2], os.Args[3], os.Args[4], os.Args[5])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "executor test:", err)
+			os.Exit(1)
+		}
+		json.NewEncoder(os.Stdout).Encode(m)
 	case "executor-worker":
 		if len(os.Args) != 4 {
 			os.Exit(2)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 170*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 590*time.Second)
 		defer cancel()
 		if err := executor.Worker(ctx, os.Args[2], os.Args[3]); err != nil {
 			fmt.Fprintln(os.Stderr, "executor worker:", err)
