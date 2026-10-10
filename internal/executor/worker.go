@@ -14,6 +14,9 @@ import (
 	"time"
 )
 
+// WorkspaceMountPath is a fixed per-unit namespace mount prepared by PID 1.
+const WorkspaceMountPath = "/run/mcpshka-executor-workspace"
+
 type RunSpec struct {
 	Profile         string   `json:"profile"`
 	Command         []string `json:"command"`
@@ -143,7 +146,7 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	if !validIdentity(identity) || verifyUnit(unit, identity, false) != nil {
 		return ErrHold
 	}
-	path := filepath.Join(AuthorityRoot, "workspaces", permitID)
+	path := WorkspaceMountPath
 	fd, e := syscall.Open(path, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if e != nil {
 		return ErrHold
