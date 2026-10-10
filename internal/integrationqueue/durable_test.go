@@ -65,3 +65,22 @@ func TestLoadRejectsUnknownVersion(t *testing.T) {
 		t.Fatal("unknown version accepted")
 	}
 }
+
+func TestLoadRejectsTrailingJSON(t *testing.T) {
+	q := new(Queue)
+	path := filepath.Join(t.TempDir(), "queue.json")
+	if err := q.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.WriteString("\n{}"); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if err := new(Queue).Load(path); err == nil {
+		t.Fatal("trailing JSON accepted")
+	}
+}

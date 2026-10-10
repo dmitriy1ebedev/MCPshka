@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -129,6 +130,10 @@ func (q *Queue) Load(path string) error {
 	decoder.DisallowUnknownFields()
 	if err = decoder.Decode(&saved); err != nil {
 		return fmt.Errorf("invalid snapshot: %w", err)
+	}
+	var trailing any
+	if err = decoder.Decode(&trailing); err != io.EOF {
+		return errors.New("snapshot has trailing data")
 	}
 	if saved.Version != snapshotVersion {
 		return errors.New("unsupported snapshot version")
