@@ -261,14 +261,14 @@ func TestLaunchIdentityCannotMoveToAnotherPermit(t *testing.T) {
 func TestDeletedCgroupEvidenceRejectsReplacementAndLiveDirectory(t *testing.T) {
 	original := syscall.Stat_t{Dev: 1, Ino: 2, Nlink: 2}
 	deleted := original
-	deleted.Nlink = 0
-	if !verifiedDeletedCgroup(original, deleted, true) {
+	deleted.Nlink = 2 // kernfs preserves nlink after deletion on target kernel
+	if !verifiedDeletedCgroup(original, deleted, true, true) {
 		t.Fatal("pinned deleted cgroup rejected")
 	}
 	live := original
 	replacement := deleted
 	replacement.Ino = 3
-	if verifiedDeletedCgroup(original, live, true) || verifiedDeletedCgroup(original, replacement, true) || verifiedDeletedCgroup(original, deleted, false) {
+	if verifiedDeletedCgroup(original, live, true, false) || verifiedDeletedCgroup(original, replacement, true, true) || verifiedDeletedCgroup(original, deleted, false, true) {
 		t.Fatal("unverified disappearance accepted")
 	}
 }

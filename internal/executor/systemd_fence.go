@@ -167,7 +167,7 @@ func (SystemdFence) StopAndVerify(ctx context.Context, id string, i Identity) er
 	if e != nil || len(b) > 4096 {
 		var deleted syscall.Stat_t
 		_, pathErr := os.Lstat("/sys/fs/cgroup" + i.Cgroup)
-		if syscall.Fstat(fd, &deleted) != nil || !verifiedDeletedCgroup(st, deleted, os.IsNotExist(pathErr)) {
+		if syscall.Fstat(fd, &deleted) != nil || !verifiedDeletedCgroup(st, deleted, os.IsNotExist(pathErr), pinnedFdDeleted(fd, i.Cgroup)) {
 			return ErrHold
 		}
 		// The same stopped unit was verified above. A replacement path, unreadable
@@ -203,8 +203,12 @@ func (SystemdFence) StopAndVerify(ctx context.Context, id string, i Identity) er
 	return verifyStoppedFenceUnit(raw, i, fd, st)
 }
 
-func verifiedDeletedCgroup(original, current syscall.Stat_t, pathMissing bool) bool {
-	return pathMissing && original.Dev == current.Dev && original.Ino == current.Ino && current.Nlink == 0
+func verifiedDeletedCgroup(original, current syscall.Stat_t, pathMissing, fdDeleted bool) bool {
+	return pathMissing && fdDeleted && original.Dev == current.Dev && original.Ino == current.Ino
+}
+func pinnedFdDeleted(fd int, cgroup string) bool {
+	link, e := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", fd))
+	return e == nil && link == "/sys/fs/cgroup"+cgroup+" (deleted)"
 }
 
 // Unit GC is accepted only after an acknowledged stop of the previously pinned
@@ -218,7 +222,7 @@ func verifyStoppedFenceUnit(raw string, i Identity, fd int, original syscall.Sta
 	}
 	var current syscall.Stat_t
 	_, pathErr := os.Lstat("/sys/fs/cgroup" + i.Cgroup)
-	if syscall.Fstat(fd, &current) != nil || !verifiedDeletedCgroup(original, current, os.IsNotExist(pathErr)) {
+	if syscall.Fstat(fd, &current) != nil || !verifiedDeletedCgroup(original, current, os.IsNotExist(pathErr), pinnedFdDeleted(fd, i.Cgroup)) {
 		return ErrHold
 	}
 	return nil
