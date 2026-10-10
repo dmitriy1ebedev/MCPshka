@@ -18,6 +18,9 @@ func TestExecutorContractRejectsCallerCommandAndPaths(t *testing.T) {
 		}
 	}
 	raw := strings.Join(executorUnitArgs(id, id), " ")
+	if strings.Contains(raw, "ProtectKernelTunables=yes") {
+		t.Fatal("outer proc masking prevents private sandbox proc mount")
+	}
 	for _, wanted := range []string{"--no-block", "Restart=no", "KillMode=control-group", "RestrictSUIDSGID=no", "NoNewPrivileges=yes", "BindPaths=/var/lib/mcpshka-executor/workspaces/" + id + ":/run/mcpshka-executor-workspace", "AmbientCapabilities=CAP_SETUID CAP_SETGID", "MemoryMax=512M", "CPUQuota=25%", "TasksMax=32", "ProtectControlGroups=yes", "executor-worker"} {
 		if !strings.Contains(raw, wanted) {
 			t.Fatalf("profile missing %s", wanted)
