@@ -43,3 +43,24 @@ func TestMergePlanFastForwardAndDivergence(t *testing.T) {
 		t.Fatal("unsafe ref accepted")
 	}
 }
+
+func TestMergePlanAlreadyMerged(t *testing.T) {
+	dir := t.TempDir()
+	gitTest(t, dir, "init", "-b", "main")
+	gitTest(t, dir, "config", "user.name", "Integration Test")
+	gitTest(t, dir, "config", "user.email", "test@example.invalid")
+	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("base"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, dir, "add", "file")
+	gitTest(t, dir, "commit", "-m", "base")
+	base := gitTest(t, dir, "rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gitTest(t, dir, "commit", "-am", "new")
+	plan, err := PlanMerge(context.Background(), dir, "main", base)
+	if err != nil || !plan.AlreadyMerged || plan.FastForward || plan.Diverged {
+		t.Fatalf("unexpected: %+v %v", plan, err)
+	}
+}
