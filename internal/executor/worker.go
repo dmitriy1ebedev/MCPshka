@@ -193,6 +193,7 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	// Keep launch admission locked through registration and child start. A
 	// revoker cannot mark this generation fenced before this process is visible.
 	var cmd *exec.Cmd
+	var out boundedOutput
 	e = c.WithPermitLock(ctx, m.Pin, func() error {
 		if e := c.Register(ctx, m.Pin, launchID, identity); e != nil {
 			return e
@@ -207,7 +208,6 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 		cmd.ExtraFiles = []*os.File{workspace}
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 994, Gid: 994, NoSetGroups: false}}
 		// Fixed bounded parent output; no authority descriptor is inherited.
-		var out boundedOutput
 		cmd.Stdout = &out
 		cmd.Stderr = &out
 		cmd.WaitDelay = 3 * time.Second
@@ -226,7 +226,10 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	if e != nil {
 		return e
 	}
-	return cmd.Wait()
+	if e := cmd.Wait(); e != nil {
+		return fmt.Errorf("worker execution failed: %w: %s", e, strings.TrimSpace(string(out.data)))
+	}
+	return nil
 }
 
 // OpenPermit reads only root-owned immutable authority; it never issues a permit.
