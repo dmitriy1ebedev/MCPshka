@@ -18,7 +18,7 @@ func TestExecutorContractRejectsCallerCommandAndPaths(t *testing.T) {
 		}
 	}
 	raw := strings.Join(executorUnitArgs(id, id), " ")
-	for _, wanted := range []string{"--no-block", "Restart=no", "KillMode=control-group", "RestrictSUIDSGID=no", "NoNewPrivileges=yes", "MemoryMax=512M", "CPUQuota=25%", "TasksMax=32", "ProtectControlGroups=yes", "executor-worker"} {
+	for _, wanted := range []string{"--no-block", "Restart=no", "KillMode=control-group", "RestrictSUIDSGID=no", "NoNewPrivileges=yes", "AmbientCapabilities=CAP_SETUID CAP_SETGID", "MemoryMax=512M", "CPUQuota=25%", "TasksMax=32", "ProtectControlGroups=yes", "executor-worker"} {
 		if !strings.Contains(raw, wanted) {
 			t.Fatalf("profile missing %s", wanted)
 		}
