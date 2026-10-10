@@ -65,10 +65,12 @@ type runtimeRecord struct {
 // worktrees share atomic admission, capacity and cancellation without owning
 // one another's writer leases. External mutations are deliberately not admitted.
 type Runtime struct {
-	db       *statestore.DB
-	policy   *policy.Policy
-	git      *gitops.Service
-	capacity int
+	db            *statestore.DB
+	policy        *policy.Policy
+	git           *gitops.Service
+	capacity      int
+	withAuthority func(context.Context, RuntimeItem, func() error) error
+	beforeGit     func() error // crash-boundary injection; never set by API callers
 }
 
 func NewRuntime(db *statestore.DB, p *policy.Policy) *Runtime {
@@ -127,7 +129,7 @@ func (s *Runtime) read(ctx context.Context, key string) (runtimeRecord, []byte, 
 	}
 	seen := map[string]bool{}
 	for _, item := range record.Items {
-		if !validRequest(item.Request) || seen[item.Request.ID] || item.ExecutionID != executionID(key, item.Request.ID) || (item.State != Pending && item.State != Cancelled) {
+		if !validRequest(item.Request) || seen[item.Request.ID] || item.ExecutionID != executionID(key, item.Request.ID) || (item.State != Pending && item.State != Cancelled && item.State != Integrating && item.State != Integrated) {
 			return runtimeRecord{}, nil, errors.New("invalid durable integration item: HOLD")
 		}
 		seen[item.Request.ID] = true
