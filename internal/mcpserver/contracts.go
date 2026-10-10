@@ -41,6 +41,8 @@ func contract(probe, recovery, key string) mutationContract {
 }
 
 var mutationContracts = map[string]mutationContract{
+	"integration_enqueue":        contract("integration_status", "integration_status", "idempotency_key"),
+	"integration_cancel":         contract("integration_status", "integration_status", "idempotency_key"),
 	"project_work_yield":         contract("project_lease_status", "project_work_yield_status", "idempotency_key"),
 	"artifact_upload_begin":      contract("artifact_upload_status", "artifact_upload_cancel", "idempotency_key"),
 	"artifact_upload_chunk":      contract("artifact_upload_status", "artifact_upload_status", "idempotency_key"),
@@ -260,6 +262,9 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		} else {
 			args["run_id"] = id
 		}
+	case "integration_status":
+		args["path"] = in["path"]
+		args["id"] = in["id"]
 	case "project_deploy_status":
 		id, _ := out["deployment_id"].(string)
 		if before || id == "" {
@@ -454,7 +459,7 @@ func registerContractTools(r *toolRegistry) {
 }
 
 func mutationReceiptKey(ctx context.Context, name, key string, input map[string]any) string {
-	if exclusiveYield(name, input) || isRecoveryCompat(name, input) {
+	if exclusiveYield(name, input) || isRecoveryCompat(name, input) || isIntegrationMutation(name, input) {
 		return yieldHash(uploadOwner(ctx) + "\x00" + name + "\x00" + key)
 	}
 	return uploadReceiptKey(ctx, name, key, input)

@@ -18,6 +18,7 @@ const (
 	Integrating State = "integrating"
 	Integrated  State = "integrated"
 	Failed      State = "failed"
+	Cancelled   State = "cancelled"
 )
 
 type Item struct {

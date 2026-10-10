@@ -28,6 +28,7 @@ import (
 	"mcpshka/internal/filesystem"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/idempotency"
+	"mcpshka/internal/integrationqueue"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/networkops"
@@ -42,7 +43,7 @@ import (
 	"mcpshka/internal/workflow"
 )
 
-const Version = "0.1.91"
+const Version = "0.1.92"
 
 type EmptyInput struct{}
 
@@ -470,6 +471,19 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		if err != nil {
 			return nil, zero, err
 		}
+		if tool.Name == "exec_start" && isIntegrationMutation(tool.Name, input) {
+			args, _ := input["args"].([]any)
+			if len(args) < 2 {
+				return nil, zero, errors.New("integration action missing")
+			}
+			action, _ := args[1].(string)
+			if action != "enqueue" && action != "cancel" && action != "status" {
+				return nil, zero, errors.New("invalid integration action")
+			}
+			if err := authorizeTool(ctx, &mcp.Tool{Name: "integration_" + action, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: action == "status"}}); err != nil {
+				return nil, zero, err
+			}
+		}
 		releaseAdmission, err := r.gate.enter(ctx, exclusiveYield(tool.Name, input))
 		if err != nil {
 			return nil, zero, err
@@ -493,6 +507,9 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		}
 		if isArtifactUploadMutation(tool.Name, input) {
 			payload["_artifact_owner"] = uploadOwner(ctx)
+		}
+		if isIntegrationMutation(tool.Name, input) {
+			payload["_integration_owner"] = uploadOwner(ctx)
 		}
 		key = mutationReceiptKey(ctx, tool.Name, key, input)
 		fingerprint, err := idempotency.Fingerprint(tool.Name, payload)
@@ -685,6 +702,8 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	registerCodexTools(registry, idempotencyStore)
 	registerStateTools(registry, manager, idempotencyStore)
 	registerPipelineTools(registry, pipelines)
+	integrations := integrationqueue.NewRuntime(manager.Database(), manager.Policy())
+	registerIntegrationTools(registry, integrations)
 	registerProjectContext(registry, manager)
 	registerWorkYield(registry, manager, leases)
 	registerRecoveryDiagnosis(registry, manager, leases)
@@ -1362,6 +1381,13 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 				return nil, jobs.Snapshot{}, err
 			}
 			out, err := projectContextCompat(manager, in)
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "integration" {
+			if _, err := manager.Policy().CheckWorkdir(in.Workdir); err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			out, err := integrationCompat(ctx, integrations, manager, in)
 			return nil, out, err
 		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "pipeline" {

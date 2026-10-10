@@ -435,6 +435,21 @@ func (e *Engine) Tick(id string) (Run, error) {
 	if err != nil {
 		return r, err
 	}
+	if reason, ok := e.rememberedAbort(r); ok && r.State != "hold" {
+		if r.LaunchAborted {
+			e.forgottenAbort(r)
+		} else {
+			aborted := r
+			aborted.LaunchAborted = true
+			aborted.State = "reconciling"
+			aborted.Reason = reason
+			next, err := e.save(r, aborted)
+			if err == nil {
+				e.forgottenAbort(r)
+			}
+			return next, err
+		}
+	}
 	if r.State == "hold" {
 		return r, nil
 	}
@@ -452,7 +467,7 @@ func (e *Engine) Tick(id string) (Run, error) {
 	if r.LaunchClaimed {
 		job, err := e.manager.Get(r.JobID)
 		if err != nil {
-			if !r.LaunchAt.IsZero() && time.Since(r.LaunchAt) < 30*time.Second {
+			if !r.LaunchAborted && !r.LaunchAt.IsZero() && time.Since(r.LaunchAt) < 30*time.Second {
 				return r, nil
 			}
 			if r.LaunchProtocol == jobs.ManagedLaunchProtocol {
@@ -572,7 +587,12 @@ func (e *Engine) Tick(id string) (Run, error) {
 		aborted.LaunchAborted = true
 		aborted.State = "reconciling"
 		aborted.Reason = "launch returned without acceptance: " + err.Error()
-		return e.save(n, aborted)
+		e.rememberAbort(n, aborted.Reason)
+		saved, saveErr := e.save(n, aborted)
+		if saveErr == nil {
+			e.forgottenAbort(n)
+		}
+		return saved, saveErr
 	}
 	return n, nil
 }
