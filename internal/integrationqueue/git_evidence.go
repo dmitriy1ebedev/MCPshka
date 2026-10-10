@@ -12,7 +12,7 @@ import (
 // Callers must hold a valid integration lease when using these facts to
 // transition persistent queue state.
 func ObserveGitEvidence(ctx context.Context, repo, targetRef, candidate string) (RecoveryEvidence, error) {
-	if !safeBranch(targetRef) || !hexCommit.MatchString(candidate) {
+	if !safeTargetBranch(targetRef) || !hexCommit.MatchString(candidate) {
 		return RecoveryEvidence{}, errors.New("invalid Git evidence request")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)

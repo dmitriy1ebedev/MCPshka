@@ -16,11 +16,10 @@ type MergePlan struct {
 	Diverged      bool
 }
 
-// PlanMerge is read-only and pins both refs to immutable commits.
-// The caller must re-check TargetHead while holding the integration lock
-// immediately before any actual mutation.
+// PlanMerge inspects commit ancestry without mutating any Git reference.
+// TargetHead must be revalidated under an integration lock before applying.
 func PlanMerge(ctx context.Context, repo, targetBranch, candidate string) (MergePlan, error) {
-	if !(safeBranch(targetBranch) || targetBranch == "main" || targetBranch == "master") || !hexCommit.MatchString(candidate) {
+	if !safeTargetBranch(targetBranch) || !hexCommit.MatchString(candidate) {
 		return MergePlan{}, errors.New("invalid merge request")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -36,7 +35,7 @@ func PlanMerge(ctx context.Context, repo, targetBranch, candidate string) (Merge
 		return MergePlan{}, errors.New("target branch unavailable")
 	}
 	if _, err = run("cat-file", "-e", candidate+"^{commit}"); err != nil {
-		return MergePlan{}, errors.New("candidate commit unavailable")
+		return MergePlan{}, errors.New("candidate unavailable")
 	}
 	plan := MergePlan{TargetHead: head, Candidate: candidate}
 	if _, err = run("merge-base", "--is-ancestor", candidate, head); err == nil {

@@ -120,3 +120,12 @@ func (q *Queue) Snapshot() []Item {
 	defer q.mu.Unlock()
 	return append([]Item(nil), q.items...)
 }
+
+// safeTargetBranch accepts the reserved integration target while preserving
+// all syntax restrictions applied to feature branch names.
+func safeTargetBranch(v string) bool {
+	if v == "main" || v == "master" {
+		return true
+	}
+	return safeBranch(v)
+}
