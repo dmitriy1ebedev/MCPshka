@@ -382,7 +382,7 @@ func TestLostLaunchReceiptNeverReplaysOrUnlocks(t *testing.T) {
 	}
 	claimed := r
 	claimed.LaunchClaimed = true
-	claimed.JobID = "workflow-" + strings.Repeat("a", 32)
+	claimed.JobID = stageJobID(r.ID, r.Index)
 	claimed.LaunchAt = time.Now().Add(-time.Minute)
 	if _, err = e.save(r, claimed); err != nil {
 		t.Fatal(err)
@@ -457,7 +457,7 @@ func TestGatedMissingReceiptAutomaticallyCompensatesWithoutReplay(t *testing.T) 
 			} else {
 				n := r
 				n.LaunchClaimed = true
-				n.JobID = "workflow-" + strings.Repeat("b", 32)
+				n.JobID = stageJobID(r.ID, r.Index)
 				n.LaunchProtocol = jobs.ManagedLaunchProtocol
 				n.Supervisor = jobs.OwnerIdentity{PID: probe.PID, BootID: probe.BootID, StartTicks: probe.StartTicks}
 				r, err = e.save(r, n)
@@ -539,9 +539,14 @@ func TestProfileDriftAndOtherWriterAreRejected(t *testing.T) {
 
 func TestHeldClaimsCannotStarveLaterRun(t *testing.T) {
 	e, _, root, sha := canary(t, "")
+	seed, err := e.Start(root, "release", "fair-canary", sha, "P7")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := 0; i < 10; i++ {
 		id := fmt.Sprintf("held-%d", i)
-		r := Run{ID: id, State: "hold"}
+		r := seed
+		r.ID, r.State = id, "hold"
 		raw, err := json.Marshal(r)
 		if err != nil {
 			t.Fatal(err)
@@ -566,5 +571,127 @@ func TestHeldClaimsCannotStarveLaterRun(t *testing.T) {
 	r, err = e.Get(r.ID)
 	if err != nil || r.Index == 0 && !r.LaunchClaimed {
 		t.Fatalf("run starved: state=%s index=%d reason=%s %v", r.State, r.Index, r.Reason, err)
+	}
+}
+
+func TestCorruptedDurableSnapshotNeverExecutesOrDropsClaim(t *testing.T) {
+	cases := []struct {
+		name   string
+		damage func(*Run)
+	}{
+		{"negative index", func(r *Run) { r.Index = -1 }},
+		{"index past plans", func(r *Run) { r.Index = 12 }},
+		{"unproven rollback", func(r *Run) { r.Index = 10 }},
+		{"unproven finalizer", func(r *Run) { r.Index = 11 }},
+		{"skipped prerequisite", func(r *Run) { r.Index = 1 }},
+		{"substituted stage receipt", func(r *Run) {
+			r.LaunchClaimed = true
+			r.JobID = "workflow-" + strings.Repeat("a", 32)
+			r.LaunchAt = time.Now()
+		}},
+		{"missing plans", func(r *Run) { r.Plans = nil }},
+		{"record identity", func(r *Run) { r.ID = "other-run" }},
+		{"unknown state", func(r *Run) { r.State = "unexpected" }},
+		{"changed plan", func(r *Run) { r.Plans[0].Args = []string{"-c", "raise SystemExit(0)"} }},
+		{"wrong plan root", func(r *Run) { r.Plans[0].Root = filepath.Dir(r.Root) }},
+		{"unbound launch", func(r *Run) { r.LaunchClaimed = true; r.JobID = "unrelated-job" }},
+		{"false completion", func(r *Run) { r.State = "done" }},
+		{"missing completion receipt", func(r *Run) { r.State = "done"; r.Index = 9 }},
+		{"missing recovery receipt", func(r *Run) { r.State = "rolled_back"; r.Index = 11 }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _, root, sha := canary(t, "")
+			r, err := e.Start(root, "release", "corrupt-run", sha, "P7")
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := e.db.Get(runKey(r.ID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.damage(&r)
+			after, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := e.db.Replace(runKey("corrupt-run"), before, after); err != nil || !ok {
+				t.Fatalf("damage snapshot: %v %v", ok, err)
+			}
+			if _, err = e.Tick("corrupt-run"); err == nil {
+				t.Error("corrupted snapshot admitted a transition")
+			}
+			claim, err := e.db.Get(claimKey(root))
+			if err != nil || string(claim) != "corrupt-run" {
+				t.Fatalf("corrupt snapshot released writer fence: %s %v", claim, err)
+			}
+			if _, err = os.Stat(filepath.Join(root, "events")); !os.IsNotExist(err) {
+				t.Fatalf("corrupt snapshot executed a stage: %v", err)
+			}
+		})
+	}
+}
+
+func TestCompletedTickSurvivesReceiptReaping(t *testing.T) {
+	e, m, root, sha := canary(t, "")
+	r, err := e.Start(root, "release", "reaped-completion", sha, "P7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := finish(t, e, r.ID)
+	if done.State != "done" {
+		t.Fatalf("not done: %+v", done)
+	}
+	count, err := m.Reap(0, time.Now().Add(time.Hour))
+	if err != nil || count == 0 {
+		t.Fatalf("reap: %d %v", count, err)
+	}
+	got, err := e.Tick(r.ID)
+	if err != nil || got.State != "done" {
+		t.Fatalf("completed tick: %+v %v", got, err)
+	}
+}
+
+func TestMissingReceiptCauseCannotOverrideSuccessfulReceipt(t *testing.T) {
+	e, m, root, sha := canary(t, "")
+	r, err := e.Start(root, "release", "restored-success", sha, "P7")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err = e.Tick(r.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		job, err := m.Get(r.JobID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if job.State == jobs.Done {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("stage did not finish")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	n := r
+	n.Recovery = &RecoveryCause{Index: r.Index, JobID: r.JobID, Supervisor: r.Supervisor, MissingReceipt: true}
+	n.Index, n.State, n.JobID, n.LaunchClaimed = 10, "rollback", "", false
+	n, err = e.save(r, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := e.Tick(n.ID)
+	if err != nil || got.State != "hold" || got.LaunchClaimed {
+		t.Fatalf("successful receipt permitted recovery: state=%s launch=%v err=%v", got.State, got.LaunchClaimed, err)
+	}
+	events, err := os.ReadFile(filepath.Join(root, "events"))
+	if err != nil || string(events) != "inspect\n" {
+		t.Fatalf("unexpected mutation: %q %v", events, err)
+	}
+	claim, err := e.db.Get(claimKey(root))
+	if err != nil || string(claim) != n.ID {
+		t.Fatalf("claim lost: %q %v", claim, err)
 	}
 }

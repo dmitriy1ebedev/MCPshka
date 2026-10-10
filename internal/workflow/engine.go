@@ -22,6 +22,15 @@ import (
 	"mcpshka/internal/statestore"
 )
 
+// RecoveryCause pins the failed original stage before any compensation effect.
+type RecoveryCause struct {
+	Index          int                `json:"index"`
+	JobID          string             `json:"job_id"`
+	Supervisor     jobs.OwnerIdentity `json:"supervisor"`
+	LaunchAborted  bool               `json:"launch_aborted,omitempty"`
+	MissingReceipt bool               `json:"missing_receipt,omitempty"`
+}
+
 type Run struct {
 	ID             string                `json:"id"`
 	Root           string                `json:"root"`
@@ -39,6 +48,7 @@ type Run struct {
 	LaunchProtocol string                `json:"launch_protocol,omitempty"`
 	Supervisor     jobs.OwnerIdentity    `json:"launch_supervisor,omitempty"`
 	LaunchAborted  bool                  `json:"launch_aborted,omitempty"`
+	Recovery       *RecoveryCause        `json:"recovery,omitempty"`
 	Plans          []projectprofile.Plan `json:"plans"`
 }
 
@@ -80,8 +90,143 @@ func (e *Engine) Get(id string) (Run, error) {
 		return Run{}, err
 	}
 	var r Run
-	err = json.Unmarshal(raw, &r)
-	return r, err
+	if err = decodeRun(raw, id, &r); err != nil {
+		return Run{}, err
+	}
+	return r, nil
+}
+
+func decodeRun(raw []byte, id string, r *Run) error {
+	if len(raw) > 65536 || json.Unmarshal(raw, r) != nil || r.ID != id ||
+		!validID(r.ID) || !filepath.IsAbs(r.Root) || filepath.Clean(r.Root) != r.Root ||
+		r.Pipeline == "" || len(r.Pipeline) > 64 || r.Scope == "" || len(r.Scope) > 64 || !validDigest(r.Revision, 40) ||
+		!validDigest(r.RoadmapSHA, 64) || !validDigest(r.Fingerprint, 64) ||
+		len(r.Plans) != 12 || r.Index < 0 || r.Index >= len(r.Plans) {
+		return errors.New("invalid durable workflow snapshot: HOLD")
+	}
+	plans, err := json.Marshal(r.Plans)
+	if err != nil || digest(plans) != r.Fingerprint {
+		return errors.New("durable workflow plan fingerprint mismatch: HOLD")
+	}
+	for _, plan := range r.Plans {
+		pinned := plan.Fingerprint
+		plan.Fingerprint = ""
+		rawPlan, err := json.Marshal(plan)
+		if err != nil || digest(rawPlan) != pinned || plan.Root != r.Root ||
+			plan.Command == "" || plan.TimeoutSeconds <= 0 || plan.OutputLimitBytes <= 0 {
+			return errors.New("invalid durable workflow stage: HOLD")
+		}
+	}
+	switch r.State {
+	case "pending", "running", "reconciling", "hold":
+	case "rollback":
+		if r.Index != 10 {
+			return errors.New("invalid rollback stage: HOLD")
+		}
+	case "finalizing":
+		if r.Index != 11 {
+			return errors.New("invalid finalizer stage: HOLD")
+		}
+	case "done":
+		if r.Index != 9 || r.LaunchClaimed {
+			return errors.New("unverified workflow completion: HOLD")
+		}
+	case "rolled_back":
+		if r.Index != 11 || r.LaunchClaimed {
+			return errors.New("unverified recovery completion: HOLD")
+		}
+	default:
+		return errors.New("unknown durable workflow state: HOLD")
+	}
+	if r.Index >= 10 {
+		cause := r.Recovery
+		if cause == nil || cause.Index < 0 || cause.Index > 9 || cause.JobID != stageJobID(r.ID, cause.Index) ||
+			(cause.MissingReceipt && (cause.Supervisor.PID <= 0 || cause.Supervisor.StartTicks == 0 || cause.Supervisor.BootID == "")) {
+			return errors.New("unverified recovery cause: HOLD")
+		}
+	} else if r.Recovery != nil {
+		return errors.New("unexpected recovery cause: HOLD")
+	}
+	if r.LaunchClaimed {
+		if r.JobID != stageJobID(r.ID, r.Index) ||
+			r.LaunchAt.IsZero() || (r.LaunchProtocol != "" && r.LaunchProtocol != jobs.ManagedLaunchProtocol) {
+			return errors.New("invalid durable workflow launch: HOLD")
+		}
+		if r.LaunchProtocol == jobs.ManagedLaunchProtocol &&
+			(r.Supervisor.PID <= 0 || r.Supervisor.StartTicks == 0 || r.Supervisor.BootID == "") {
+			return errors.New("unbound durable workflow supervisor: HOLD")
+		}
+	} else if r.JobID != "" || r.State == "running" || r.State == "reconciling" {
+		return errors.New("missing durable workflow launch: HOLD")
+	}
+	return nil
+}
+
+func validDigest(value string, size int) bool {
+	if len(value) != size {
+		return false
+	}
+	for _, c := range value {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func stageJobID(id string, index int) string {
+	return "workflow-" + digest([]byte(fmt.Sprintf("%s:%d", id, index)))[:32]
+}
+
+func (e *Engine) verifyPrerequisites(r Run) error {
+	start := 0
+	if r.Index >= 10 {
+		start = 10
+	}
+	for i := start; i < r.Index; i++ {
+		job, err := e.manager.Get(stageJobID(r.ID, i))
+		plan := r.Plans[i]
+		args, _ := json.Marshal(job.Args)
+		want, _ := json.Marshal(plan.Args)
+		if err != nil || job.State != jobs.Done || job.ExitCode == nil || *job.ExitCode != 0 ||
+			job.Workdir != r.Root || job.Command != plan.Command || string(args) != string(want) {
+			return errors.New("workflow prerequisite receipt unverified: HOLD")
+		}
+	}
+	return nil
+}
+
+func (e *Engine) verifyRecoveryCause(r Run) error {
+	cause := r.Recovery
+	if cause == nil {
+		return errors.New("missing recovery cause")
+	}
+	plan := r.Plans[cause.Index]
+	matches := func(job jobs.Snapshot) error {
+		got, _ := json.Marshal(job.Args)
+		want, _ := json.Marshal(plan.Args)
+		if job.Workdir != r.Root || job.Command != plan.Command || string(got) != string(want) {
+			return errors.New("original stage identity mismatch")
+		}
+		return nil
+	}
+	if _, err := e.manager.Get(cause.JobID); cause.MissingReceipt && err != nil {
+		return e.manager.WithMissingReceipt(r.Root, cause.JobID, cause.Supervisor, cause.LaunchAborted, func(proof *jobs.Snapshot) error {
+			if proof != nil {
+				return matches(*proof)
+			}
+			return nil
+		})
+	}
+	return e.manager.WithGoneOwner(r.Root, cause.JobID, func(job jobs.Snapshot) error {
+		if err := matches(job); err != nil {
+			return err
+		}
+		if job.State == jobs.Done && job.ExitCode != nil && *job.ExitCode == 0 {
+			return errors.New("original stage succeeded")
+		}
+		return nil
+	})
 }
 
 func (e *Engine) ProjectClaim(root string) (*Run, error) {
@@ -105,7 +250,7 @@ func (e *Engine) ProjectClaimContext(ctx context.Context, root string) (*Run, er
 	raw, err := e.db.GetContext(ctx, runKey(string(id)))
 	var r Run
 	if err == nil {
-		err = json.Unmarshal(raw, &r)
+		err = decodeRun(raw, string(id), &r)
 	}
 	if err != nil {
 		return nil, err
@@ -296,6 +441,14 @@ func (e *Engine) Tick(id string) (Run, error) {
 	if r.State == "done" || r.State == "rolled_back" {
 		return r, e.release(r)
 	}
+	if err := e.verifyPrerequisites(r); err != nil {
+		return r, err
+	}
+	if r.Index == 10 && !r.LaunchClaimed {
+		if err := e.verifyRecoveryCause(r); err != nil {
+			return e.hold(r, "recovery cause unavailable: "+err.Error())
+		}
+	}
 	if r.LaunchClaimed {
 		job, err := e.manager.Get(r.JobID)
 		if err != nil {
@@ -345,6 +498,7 @@ func (e *Engine) Tick(id string) (Run, error) {
 		case !success && r.Index >= 10:
 			return e.hold(r, "recovery workflow failed")
 		case !success:
+			n.Recovery = &RecoveryCause{Index: r.Index, JobID: r.JobID, Supervisor: r.Supervisor, LaunchAborted: r.LaunchAborted}
 			n.Index = 10
 			n.State = "rollback"
 		case r.Index == 10:
@@ -402,7 +556,7 @@ func (e *Engine) Tick(id string) (Run, error) {
 	if err != nil {
 		return e.hold(r, "launch supervisor cannot be bound")
 	}
-	n.JobID = "workflow-" + digest([]byte(fmt.Sprintf("%s:%d", r.ID, r.Index)))[:32]
+	n.JobID = stageJobID(r.ID, r.Index)
 	n.State = "running"
 	if r.Index >= 10 {
 		n.State = r.State
@@ -437,6 +591,7 @@ func (e *Engine) recoverMissingReceipt(r Run) (Run, error) {
 		if r.Index >= 10 {
 			return errors.New("recovery outcome missing; HOLD")
 		}
+		n.Recovery = &RecoveryCause{Index: r.Index, JobID: r.JobID, Supervisor: r.Supervisor, LaunchAborted: r.LaunchAborted, MissingReceipt: true}
 		n.LaunchClaimed = false
 		n.JobID = ""
 		n.LaunchAborted = false
@@ -463,7 +618,23 @@ func (e *Engine) recoverMissingReceipt(r Run) (Run, error) {
 }
 
 func (e *Engine) release(r Run) error {
-	return e.manager.WithIdleProject(r.Root, func() error {
+	if _, err := e.db.Get(claimKey(r.Root)); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := e.verifyPrerequisites(r); err != nil {
+		return err
+	}
+	id := stageJobID(r.ID, r.Index)
+	return e.manager.WithGoneOwner(r.Root, id, func(job jobs.Snapshot) error {
+		plan := r.Plans[r.Index]
+		gotArgs, _ := json.Marshal(job.Args)
+		wantArgs, _ := json.Marshal(plan.Args)
+		if job.State != jobs.Done || job.ExitCode == nil || *job.ExitCode != 0 ||
+			job.Workdir != r.Root || job.Command != plan.Command || string(gotArgs) != string(wantArgs) {
+			return errors.New("terminal stage receipt unverified: HOLD")
+		}
 		owner, err := e.db.Get(claimKey(r.Root))
 		if errors.Is(err, os.ErrNotExist) {
 			return nil

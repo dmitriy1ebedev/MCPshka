@@ -126,7 +126,7 @@ func TestRecoveryDiagnosisUnknownJobAndProjectScope(t *testing.T) {
 	}
 }
 
-func TestRecoveryDiagnosisWorkflowClaimWithoutJobs(t *testing.T) {
+func TestRecoveryDiagnosisMalformedWorkflowClaimWithoutJobs(t *testing.T) {
 	m, s, in := yieldFixture(t)
 	id := "diagnosis-held-workflow"
 	raw, _ := json.Marshal(workflow.Run{ID: id, Root: in.Path, State: "running"})
@@ -143,15 +143,21 @@ func TestRecoveryDiagnosisWorkflowClaimWithoutJobs(t *testing.T) {
 	}
 	found := false
 	for _, f := range out.Findings {
-		found = found || f.Code == "WORKFLOW_ACTIVE"
+		found = found || f.Code == "CHECKPOINT_INCOMPLETE"
 	}
-	if !found || out.ActiveJobs != 0 || out.WorkflowID != id || out.RetryAllowed {
+	if !found || out.ActiveJobs != 0 || out.WorkflowID != "" || out.RetryAllowed {
 		t.Fatalf("claim lost: %+v", out)
 	}
 	if _, e := s.ValidateHolder(in.Path, in.Token); e != nil {
 		t.Fatal("diagnosis released holder")
 	}
-	if claim, e := workflow.New(m).ProjectClaim(in.Path); e != nil || claim == nil {
-		t.Fatal("diagnosis changed claim")
+	if _, e := workflow.New(m).ProjectClaim(in.Path); e == nil {
+		t.Fatal("malformed claim admitted as executable")
+	}
+	if claim, e := m.Database().Get(key); e != nil || string(claim) != id {
+		t.Fatal("diagnosis discarded unknown claim")
+	}
+	if record, e := m.Database().Get("pipelines/v1/runs/" + id); e != nil || string(record) != string(raw) {
+		t.Fatal("diagnosis rewrote unknown workflow")
 	}
 }
