@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"mcpshka/internal/gitops"
@@ -195,7 +196,17 @@ func (s *Service) TransferAdministrative(path, newOwner string, proof TransferPr
 	}
 	replacement = append(replacement, '\n')
 	committed := false
+	// The controller must not retain the commit closure and invoke it after
+	// the writer fence has been released. Guard both state and CAS under one
+	// mutex so late callbacks cannot race the return path.
+	var fenceMu sync.Mutex
+	fenceActive := true
 	err = proof.writerFence(func() error {
+		fenceMu.Lock()
+		defer fenceMu.Unlock()
+		if !fenceActive {
+			return errors.New("administrative transfer HOLD: fence callback expired")
+		}
 		if committed {
 			return errors.New("administrative transfer HOLD: fence callback repeated")
 		}
@@ -209,6 +220,9 @@ func (s *Service) TransferAdministrative(path, newOwner string, proof TransferPr
 		committed = true
 		return nil
 	})
+	fenceMu.Lock()
+	fenceActive = false
+	fenceMu.Unlock()
 	if err != nil {
 		// A post-CAS error is an UNKNOWN outcome, never permission to replay.
 		if committed {

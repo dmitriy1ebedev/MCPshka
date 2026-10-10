@@ -489,6 +489,28 @@ func TestAdministrativeTransferRejectsDoubleCommitWithoutReplayingCAS(t *testing
 	}
 }
 
+func TestAdministrativeTransferRejectsDeferredCommitOutsideFence(t *testing.T) {
+	s, root, old := boundTransferFixture(t)
+	proof := transferProofFor(old)
+	var deferred func() error
+	proof.writerFence = func(commit func() error) error {
+		deferred = commit
+		return nil
+	}
+	if _, err := s.TransferAdministrative(root, "next-owner", proof); err == nil || !strings.Contains(err.Error(), "fence did not commit") {
+		t.Fatalf("deferred callback must HOLD: %v", err)
+	}
+	if deferred == nil {
+		t.Fatal("missing captured callback")
+	}
+	if err := deferred(); err == nil || !strings.Contains(err.Error(), "expired") {
+		t.Fatalf("late callback must not commit: %v", err)
+	}
+	if _, err := s.ValidateHolder(root, old.Token); err != nil {
+		t.Fatalf("late callback changed original authority: %v", err)
+	}
+}
+
 func TestAdministrativeTransferPostCommitFailureIsUnknown(t *testing.T) {
 	s, root, old := boundTransferFixture(t)
 	proof := transferProofFor(old)
