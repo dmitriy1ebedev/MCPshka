@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -57,7 +58,10 @@ func TestPipelineMCPContractsAndWriterFences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := New(manager, filesystem.New(p))
+	coordinator := newWorkflowCoordinator(manager)
+	admission := coordinator.pipelines.Admission
+	coordinator.pipelines.Admission = func(string) error { return errors.New("controller admission closed") }
+	server := newServerWithCoordinator(manager, filesystem.New(p), nil, coordinator)
 	ctx := context.Background()
 	st, ct := mcp.NewInMemoryTransports()
 	ss, err := server.Connect(ctx, st, nil)
@@ -75,6 +79,12 @@ func TestPipelineMCPContractsAndWriterFences(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := map[string]any{"id": "mcp-canary", "path": root, "pipeline": "release", "roadmap_sha256": scan.SHA256, "scope": "P7", "idempotency_key": "start-canary"}
+	deniedArgs := map[string]any{"id": "denied-canary", "path": root, "pipeline": "release", "roadmap_sha256": scan.SHA256, "scope": "P7", "idempotency_key": "denied-start"}
+	resDenied, denyErr := cs.CallTool(ctx, &mcp.CallToolParams{Name: "workflow_start", Arguments: deniedArgs})
+	if denyErr == nil && !resDenied.IsError {
+		t.Fatal("API discarded configured controller admission")
+	}
+	coordinator.pipelines.Admission = admission
 	for i := 0; i < 2; i++ {
 		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "workflow_start", Arguments: args})
 		if err != nil || res.IsError {

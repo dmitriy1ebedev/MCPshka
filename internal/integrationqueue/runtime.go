@@ -104,7 +104,9 @@ func (s *Runtime) queue(ctx context.Context, path string) (string, string, error
 	return root, "integration/v1/queues/" + runtimeDigest(common), nil
 }
 
-func validRequest(r Request) bool {
+// ValidRequest shares candidate pin validation with trusted permit issuers.
+// Passing validation conveys no execution or review authority.
+func ValidRequest(r Request) bool {
 	return len(r.Owner) > 0 && len(r.Owner) <= 256 && !strings.ContainsAny(r.Owner, "\x00\r\n") && filepath.IsAbs(r.Path) && filepath.Clean(r.Path) == r.Path && len(r.Path) <= 4096 &&
 		requestID.MatchString(r.ID) && safeBranch(r.Branch) && hexCommit.MatchString(r.Commit) &&
 		safeTargetBranch(r.TargetBranch) && r.Branch != r.TargetBranch && hexCommit.MatchString(r.TargetHead) &&
@@ -129,7 +131,7 @@ func (s *Runtime) read(ctx context.Context, key string) (runtimeRecord, []byte, 
 	}
 	seen := map[string]bool{}
 	for _, item := range record.Items {
-		if !validRequest(item.Request) || seen[item.Request.ID] || item.ExecutionID != executionID(key, item.Request.ID) || (item.State != Pending && item.State != Cancelled && item.State != Integrating && item.State != Integrated) {
+		if !ValidRequest(item.Request) || seen[item.Request.ID] || item.ExecutionID != executionID(key, item.Request.ID) || (item.State != Pending && item.State != Cancelled && item.State != Integrating && item.State != Integrated) {
 			return runtimeRecord{}, nil, errors.New("invalid durable integration item: HOLD")
 		}
 		seen[item.Request.ID] = true
@@ -218,7 +220,7 @@ func (s *Runtime) Enqueue(ctx context.Context, request Request) (RuntimeStatus, 
 		return RuntimeStatus{}, err
 	}
 	request.Path = root
-	if !validRequest(request) {
+	if !ValidRequest(request) {
 		return RuntimeStatus{}, errors.New("invalid pinned integration request")
 	}
 	verified := false

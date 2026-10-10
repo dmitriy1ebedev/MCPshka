@@ -28,7 +28,6 @@ import (
 	"mcpshka/internal/filesystem"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/idempotency"
-	"mcpshka/internal/integrationqueue"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/networkops"
@@ -40,7 +39,6 @@ import (
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/systeminfo"
 	"mcpshka/internal/verify"
-	"mcpshka/internal/workflow"
 )
 
 const Version = "0.1.93"
@@ -662,38 +660,22 @@ func New(manager *jobs.Manager, files *filesystem.Service) *mcp.Server {
 }
 
 func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager *artifacts.Manager) *mcp.Server {
+	return newServerWithCoordinator(manager, files, artifactManager, newWorkflowCoordinator(manager))
+}
+
+func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, artifactManager *artifacts.Manager, c *workflowCoordinator) *mcp.Server {
+	if artifactManager == nil {
+		artifactManager = artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive)
+	}
 	s := mcp.NewServer(&mcp.Implementation{Name: "MCPshka", Version: Version}, nil)
 	git := gitops.New(manager.Policy())
 	projects := project.New(manager.Policy())
 	profiles := projectprofile.New(manager.Policy())
-	deploys := deploy.New(manager.Policy(), filepath.Join(filepath.Dir(manager.StateDir()), "deploys"))
+	deploys := c.deploys
 	verifier := verify.New(manager.Policy())
-	leases := projectlease.New(filepath.Join(filepath.Dir(manager.StateDir()), "leases"), manager.Policy())
-	pipelines := workflow.New(manager)
-	pipelines.Admission = func(root string) error {
-		pending, err := deploys.Pending()
-		if err != nil {
-			return err
-		}
-		if pending {
-			return errors.New("deployment pending: HOLD")
-		}
-		status, err := leases.Status(root)
-		if err != nil {
-			return err
-		}
-		if status.Held {
-			return errors.New("project lease already held: HOLD")
-		}
-		return nil
-	}
-	guard := func(path, id string) error {
-		if err := pipelines.Guard(path, id); err != nil {
-			return err
-		}
-		return leases.Guard(path, id)
-	}
-	manager.SetLeaseGuard(guard)
+	leases := c.leases
+	pipelines := c.pipelines
+	guard := c.Guard
 	idempotencyStore := idempotency.NewWithDatabase(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"), manager.Database())
 	systemdServices := systemdsvc.NewFromEnvironment()
 	dockerService := dockerops.NewFromEnvironment()
@@ -711,7 +693,7 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 	registerCodexTools(registry, idempotencyStore)
 	registerStateTools(registry, manager, idempotencyStore)
 	registerPipelineTools(registry, pipelines)
-	integrations := integrationqueue.NewRuntime(manager.Database(), manager.Policy())
+	integrations := c.integrations
 	registerIntegrationTools(registry, integrations)
 	registerExecutorFenceTools(registry, manager)
 	registerProjectContext(registry, manager)
@@ -2226,12 +2208,12 @@ func profileJobOptions(plan projectprofile.Plan, requestedTimeout, requestedOutp
 }
 
 func RunStdio(ctx context.Context) error {
-	manager, files, stop, err := newServicesFromEnv()
+	manager, files, coordinator, stop, err := newServicesFromEnv()
 	if err != nil {
 		return err
 	}
 	defer stop()
-	return New(manager, files).Run(ctx, &mcp.StdioTransport{})
+	return newServerWithCoordinator(manager, files, nil, coordinator).Run(ctx, &mcp.StdioTransport{})
 }
 
 func RunHTTP(ctx context.Context, addr, token string) error {
@@ -2250,7 +2232,7 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 		return fmt.Errorf("configure MCP HTTP authentication: %w", err)
 	}
 
-	manager, files, stop, err := newServicesFromEnv()
+	manager, files, coordinator, stop, err := newServicesFromEnv()
 	if err != nil {
 		return err
 	}
@@ -2258,7 +2240,7 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           httpHandlerWithAuthenticator(manager, files, authenticator, artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive)),
+		Handler:           httpHandlerWithCoordinator(manager, files, authenticator, artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive), coordinator),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       90 * time.Second,
 	}
@@ -2312,7 +2294,11 @@ func httpHandlerWithArtifacts(manager *jobs.Manager, files *filesystem.Service, 
 }
 
 func httpHandlerWithAuthenticator(manager *jobs.Manager, files *filesystem.Service, authenticator *authn.Authenticator, artifactManager *artifacts.Manager) http.Handler {
-	server := newServer(manager, files, artifactManager)
+	return httpHandlerWithCoordinator(manager, files, authenticator, artifactManager, newWorkflowCoordinator(manager))
+}
+
+func httpHandlerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, authenticator *authn.Authenticator, artifactManager *artifacts.Manager, c *workflowCoordinator) http.Handler {
+	server := newServerWithCoordinator(manager, files, artifactManager, c)
 	mcpHandler := mcp.NewStreamableHTTPHandler(
 		func(r *http.Request) *mcp.Server { return server },
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true},
@@ -2387,7 +2373,7 @@ func bearerAuth(authenticator *authn.Authenticator, next http.Handler) http.Hand
 	})
 }
 
-func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, func(), error) {
+func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordinator, func(), error) {
 	stateDir := os.Getenv("MCPSHKA_STATE_DIR")
 	if stateDir == "" {
 		stateDir = "/var/lib/mcpshka/jobs"
@@ -2398,64 +2384,52 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, func(), error) {
 	}
 	logger, err := audit.New(auditPath, 2*1024*1024)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	p := policy.Default()
 	if profile := strings.TrimSpace(os.Getenv("MCPSHKA_DEFAULT_ROLE_PROFILE")); profile != "" {
 		if err := p.SetDefaultProfile(profile); err != nil {
-			return nil, nil, nil, fmt.Errorf("MCPSHKA_DEFAULT_ROLE_PROFILE: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("MCPSHKA_DEFAULT_ROLE_PROFILE: %w", err)
 		}
 	}
 	if raw := strings.TrimSpace(os.Getenv("MCPSHKA_PROJECT_PROFILES")); raw != "" {
 		var overrides map[string]string
 		if err := json.Unmarshal([]byte(raw), &overrides); err != nil {
-			return nil, nil, nil, fmt.Errorf("MCPSHKA_PROJECT_PROFILES: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("MCPSHKA_PROJECT_PROFILES: %w", err)
 		}
 		for root, profile := range overrides {
 			if err := p.SetProjectProfile(root, profile); err != nil {
-				return nil, nil, nil, fmt.Errorf("MCPSHKA_PROJECT_PROFILES %q: %w", root, err)
+				return nil, nil, nil, nil, fmt.Errorf("MCPSHKA_PROJECT_PROFILES %q: %w", root, err)
 			}
 		}
 	}
 	manager, err := jobs.NewWithAudit(stateDir, p, logger)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	scopeMode := strings.ToLower(strings.TrimSpace(os.Getenv("MCPSHKA_JOB_SCOPES")))
 	if scopeMode != "0" && scopeMode != "false" && scopeMode != "off" {
 		if err := manager.EnableSystemdScopes(); err != nil {
-			return nil, nil, nil, fmt.Errorf("enable per-job systemd scopes: %w", err)
+			return nil, nil, nil, nil, fmt.Errorf("enable per-job systemd scopes: %w", err)
 		}
 	}
 	files := filesystem.NewWithAudit(p, logger)
 	stopReaper := manager.StartReaper(10*time.Minute, 24*time.Hour)
-	leases, deployments := managedServices(manager)
-	manager.SetLeaseGuard(leases.Guard)
-	maintenanceCtx, stopMaintenance := context.WithCancel(context.Background())
-	go func() {
-		ticker := time.NewTicker(10 * time.Second)
-		defer ticker.Stop()
-		leases.MaintainManaged(manager, deployments)
-		for {
-			select {
-			case <-maintenanceCtx.Done():
-				return
-			case <-ticker.C:
-				leases.MaintainManaged(manager, deployments)
-				if err := workflow.New(manager).Maintain(); err != nil {
-					_ = logger.Log(audit.Event{Type: "workflow_maintenance", Result: err.Error()})
-				}
-			}
-		}
-	}()
+	coordinator := newWorkflowCoordinator(manager)
+	coordinator.leases.MaintainManaged(manager, coordinator.deploys)
+	stopMaintenance := startWorkflowMaintenance(10*time.Second, coordinator.Maintain, func(err error) {
+		_ = logger.Log(audit.Event{Type: "workflow_maintenance", Result: err.Error()})
+	})
 	stop := func() {
-		stopMaintenance()
+		if err := stopMaintenance(5 * time.Second); err != nil {
+			_ = logger.Log(audit.Event{Type: "workflow_maintenance_shutdown", Result: err.Error()})
+		}
 		stopReaper()
 		if err := manager.Close(5 * time.Second); err != nil {
 			_ = logger.Log(audit.Event{Type: "manager_shutdown_error", Result: err.Error()})
 		}
 	}
-	return manager, files, stop, nil
+	return manager, files, coordinator, stop, nil
 }
 
 func requireLoopbackAddr(addr string) error {

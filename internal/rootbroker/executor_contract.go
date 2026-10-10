@@ -10,10 +10,14 @@ import (
 )
 
 var executorID = regexp.MustCompile("^[0-9a-f]{32}$")
+var integrationApprovalID = regexp.MustCompile("^[0-9a-f]{64}$")
 
 const executorHelper = "/usr/local/libexec/mcpshka-broker"
 
 func validateExecutor(args []string) error {
+	if len(args) == 3 && args[0] == "integration-status" && executorID.MatchString(args[1]) && integrationApprovalID.MatchString(args[2]) {
+		return nil
+	}
 	if len(args) != 3 || !executorID.MatchString(args[1]) || !executorID.MatchString(args[2]) {
 		return errors.New("executor requires fixed action, permit and execution identities")
 	}
@@ -41,6 +45,13 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	// Administrative project lease fencing is still unavailable.
 	if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" {
 		return nil, executor.ErrHold
+	}
+	if args[0] == "integration-status" {
+		a, err := executor.IntegrationApprovalStatus(ctx, args[2])
+		if err != nil || a.TestPin != m.Pin {
+			return nil, executor.ErrHold
+		}
+		return json.Marshal(a)
 	}
 	if args[0] == "status" {
 		s, e := c.Inspect(ctx, m.Pin)

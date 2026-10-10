@@ -50,6 +50,7 @@ func executorFenceCall(ctx context.Context, m *jobs.Manager, in ExecutorFenceInp
 }
 
 func registerExecutorFenceTools(r *toolRegistry, m *jobs.Manager) {
+	registerIntegrationApprovalTool(r, m)
 	addTool(r, &mcp.Tool{Name: "executor_fence_status", Description: "Inspect the root-issued administrative fencing approval and durable execution state. FENCING means an unresolved mutation, not proof of stopped writers.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in ExecutorFenceInput) (*mcp.CallToolResult, ExecutorFenceStatus, error) {
 		out, err := executorFenceCall(ctx, m, in, true)
 		return nil, out, err

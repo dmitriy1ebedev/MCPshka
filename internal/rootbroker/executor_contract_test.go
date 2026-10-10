@@ -27,3 +27,15 @@ func TestExecutorContractRejectsCallerCommandAndPaths(t *testing.T) {
 		}
 	}
 }
+
+func TestIntegrationApprovalBrokerAcceptsOnlyPinnedReadonlyLookup(t *testing.T) {
+	permit, approval := strings.Repeat("a", 32), strings.Repeat("b", 64)
+	if err := validateExecutor([]string{"integration-status", permit, approval}); err != nil {
+		t.Fatalf("fixed approval status unavailable: %v", err)
+	}
+	for _, args := range [][]string{{"integration-status", permit, approval, "true"}, {"integration-status", permit, "../state.db"}, {"integration-status", permit, strings.ToUpper(approval)}, {"integration-approve", permit, approval}, {"integration-execute", permit, approval}, {"integration-status", approval, approval}} {
+		if validateExecutor(args) == nil {
+			t.Fatalf("caller authority accepted: %v", args)
+		}
+	}
+}
