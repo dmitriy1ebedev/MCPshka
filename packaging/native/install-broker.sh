@@ -59,7 +59,12 @@ install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/codex-bridge.py" /us
 install -o root -g root -m 0755 "$MIGRATION_SOURCE" "$MIGRATION_TARGET"
 install -o root -g root -m 0755 "$AUTH_MIGRATOR_SOURCE" "$AUTH_MIGRATOR_TARGET"
 install -o root -g root -m 0644 "$USER_UNIT_SOURCE" "$USER_UNIT_TARGET"
-install -d -o root -g root -m 0700 "$CONFIG_DIR"
+# Preserve service-user auth traversal when refreshing the broker.
+if [[ -e "$CONFIG_DIR" || -L "$CONFIG_DIR" ]]; then
+  [[ -d "$CONFIG_DIR" && ! -L "$CONFIG_DIR" ]] || { echo "unsafe config directory" >&2; exit 1; }
+else
+  install -d -o root -g root -m 0700 "$CONFIG_DIR"
+fi
 
 config_tmp="$(mktemp "$CONFIG_DIR/.broker.json.XXXXXX")"
 unit_tmp="$(mktemp /etc/systemd/system/.mcpshka-broker.XXXXXX)"

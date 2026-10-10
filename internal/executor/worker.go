@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -210,7 +211,17 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 		cmd.Stdout = &out
 		cmd.Stderr = &out
 		cmd.WaitDelay = 3 * time.Second
-		return cmd.Start()
+		if e := cmd.Start(); e != nil {
+			status, _ := readSmall("/proc/self/status")
+			evidence := []string{}
+			for _, line := range strings.Split(string(status), "\n") {
+				if strings.HasPrefix(line, "CapEff:") || strings.HasPrefix(line, "NoNewPrivs:") || strings.HasPrefix(line, "Seccomp:") {
+					evidence = append(evidence, line)
+				}
+			}
+			return fmt.Errorf("worker start failed (uid=%d, %s): %w", os.Geteuid(), strings.Join(evidence, "; "), e)
+		}
+		return nil
 	})
 	if e != nil {
 		return e
