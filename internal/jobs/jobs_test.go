@@ -802,3 +802,62 @@ func TestReconcileUnknownRotatesAcrossHeldJobs(t *testing.T) {
 		}
 	}
 }
+
+func TestJobPrivateTemporaryDirectory(t *testing.T) {
+	m, work := testManager(t)
+	defer m.Close(time.Second)
+	job, err := m.StartWithOptions("python3", []string{"-I", "-S", "-c", "import os,tempfile; from pathlib import Path; p=Path(tempfile.gettempdir()); print(p,flush=True); f=tempfile.NamedTemporaryFile(); f.write(b'job-private'); f.flush(); print(oct(p.stat().st_mode & 0o777),flush=True)"}, work, StartOptions{PrivateTemp: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := waitForTerminal(t, m, job.ID); s.State != Done {
+		t.Fatalf("private temp job: %+v", s)
+	}
+	out, err := m.Read(job.ID, "stdout", 0, MaxReadLimit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(m.StateDir(), job.ID, "tmp") + "\n0o700\n"
+	if out.Text != want {
+		t.Fatalf("temporary files escaped job directory: got %q want %q", out.Text, want)
+	}
+	if _, err := m.StartWithOptions("env", nil, work, StartOptions{PrivateTemp: true, Env: map[string]string{"TMPDIR": work}}); err == nil {
+		t.Fatal("caller overrode managed temporary directory")
+	}
+}
+
+func TestReapPreservesExitedJobWithLiveDescendant(t *testing.T) {
+	m, work := testManager(t)
+	defer m.Close(time.Second)
+	job, err := m.StartWithOptions("python3", []string{"-I", "-S", "-c", "import subprocess; subprocess.Popen(['sleep','10'],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)"}, work, StartOptions{PrivateTemp: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer syscall.Kill(-job.PID, syscall.SIGKILL)
+	s := waitForTerminal(t, m, job.ID)
+	if s.State != Done {
+		t.Fatalf("parent did not exit: %+v", s)
+	}
+	if n, err := m.Reap(0, time.Now().Add(time.Hour)); err != nil || n != 0 {
+		t.Fatalf("deleted live descendant evidence: removed=%d error=%v", n, err)
+	}
+	if _, err := m.Get(job.ID); err != nil {
+		t.Fatal("owner receipt lost", err)
+	}
+	if _, err := os.Stat(filepath.Join(m.StateDir(), job.ID, "tmp")); err != nil {
+		t.Fatal("live descendant temp removed", err)
+	}
+	_ = syscall.Kill(-job.PID, syscall.SIGKILL)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		n, err := m.Reap(0, time.Now().Add(time.Hour))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n == 1 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatal("job not reaped after descendant exit")
+}

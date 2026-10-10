@@ -39,6 +39,7 @@ func startManagedWorkflow(manager *jobs.Manager, leases *projectlease.Service, d
 	}
 	opts := profileJobOptions(plan, in.TimeoutSeconds, in.OutputLimitBytes)
 	opts.ReservedID = "workflow-" + executionID
+	opts.PrivateTemp = true
 	if opts.MemoryLimitBytes <= 0 || opts.MemoryLimitBytes > 512*1024*1024 {
 		opts.MemoryLimitBytes = 512 * 1024 * 1024
 	}

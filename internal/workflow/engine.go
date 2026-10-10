@@ -581,7 +581,7 @@ func (e *Engine) Tick(id string) (Run, error) {
 		return n, err
 	}
 	// A pipe gate cannot execute until immutable owner proof is committed.
-	_, err = e.manager.StartWithOptions(plan.Command, plan.Args, r.Root, jobs.StartOptions{ReservedID: n.JobID, Timeout: time.Duration(min(plan.TimeoutSeconds, 300)) * time.Second, OutputLimitBytes: min(plan.OutputLimitBytes, 16384), MemoryLimitBytes: 512 * 1024 * 1024, CPUQuotaPercent: 50, CPUTimeLimit: 300 * time.Second, ProcessLimit: 32, Env: map[string]string{"GOMAXPROCS": "1", "GOMEMLIMIT": "384MiB"}})
+	_, err = e.manager.StartWithOptions(plan.Command, plan.Args, r.Root, jobs.StartOptions{ReservedID: n.JobID, PrivateTemp: true, Timeout: time.Duration(min(plan.TimeoutSeconds, 300)) * time.Second, OutputLimitBytes: min(plan.OutputLimitBytes, 16384), MemoryLimitBytes: 512 * 1024 * 1024, CPUQuotaPercent: 50, CPUTimeLimit: 300 * time.Second, ProcessLimit: 32, Env: map[string]string{"GOMAXPROCS": "1", "GOMEMLIMIT": "384MiB"}})
 	if err != nil {
 		aborted := n
 		aborted.LaunchAborted = true

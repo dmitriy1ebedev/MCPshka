@@ -108,6 +108,90 @@ func gitSnapshotRead(ctx context.Context, repo string, args ...string) ([]byte, 
 	return out.data, nil
 }
 
+func projectTestTree(ctx context.Context, repo, commit, pkg string) ([]byte, error) {
+	// Internal imports must resolve from the same immutable commit. No root
+	// documents, instructions or unrelated worktree files enter the snapshot.
+	return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "internal")
+}
+
+func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, list []byte) (string, error) {
+	total := 0
+	entries := map[string]bool{}
+	files := 0
+	mod := false
+	source := false
+	for _, entry := range strings.Split(string(list), "\x00") {
+		if entry == "" {
+			continue
+		}
+		meta, name, ok := strings.Cut(entry, "\t")
+		parts := strings.Fields(meta)
+		if !ok || len(parts) != 3 || parts[0] != "100644" || parts[1] != "blob" || !commitPattern.MatchString(parts[2]) || filepath.Clean(name) != name || strings.Contains(name, "\\") || (name != "go.mod" && name != "go.sum" && !strings.HasPrefix(name, "internal/")) {
+			return "", ErrHold
+		}
+		if len(name) > 512 || len(strings.Split(name, "/")) > 16 {
+			return "", ErrHold
+		}
+		for at := name; at != "."; at = filepath.Dir(at) {
+			entries[at] = true
+			if len(entries) > 10000 {
+				return "", ErrHold
+			}
+		}
+		for _, part := range strings.Split(name, "/") {
+			if part == ".git" {
+				return "", ErrHold
+			}
+		}
+		if files >= 10000 {
+			return "", ErrHold
+		}
+		files++
+		b, e := gitSnapshotRead(ctx, repo, "cat-file", "blob", parts[2])
+		if e != nil {
+			return "", e
+		}
+		total += len(b)
+		if total > 64<<20 {
+			return "", ErrHold
+		}
+		dest := filepath.Join(base, name)
+		if e = os.MkdirAll(filepath.Dir(dest), 0755); e != nil {
+			return "", e
+		}
+		for dir := filepath.Dir(dest); dir != base; dir = filepath.Dir(dir) {
+			if e = os.Chmod(dir, 0755); e != nil {
+				return "", e
+			}
+		}
+		f, e := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0444)
+		if e != nil {
+			return "", e
+		}
+		if e = f.Chmod(0444); e != nil {
+			f.Close()
+			return "", e
+		}
+		_, e = f.Write(b)
+		if e == nil {
+			e = f.Sync()
+		}
+		ce := f.Close()
+		if e != nil {
+			return "", e
+		}
+		if ce != nil {
+			return "", ce
+		}
+		mod = mod || name == "go.mod"
+		source = source || (strings.HasPrefix(name, pkg+"/") && strings.HasSuffix(name, ".go"))
+	}
+	if !mod || !source {
+		return "", ErrHold
+	}
+	return snapshotDigest(base)
+}
+
 // Root-only committed-source bootstrap. No repository mutation or project lease transfer.
 // Partial preparations are retained as HOLD, never silently reminted.
 func PrepareProjectTest(ctx context.Context, bootstrapID, repo, commit, pkg string) (Manifest, error) {
@@ -153,7 +237,7 @@ func PrepareProjectTest(ctx context.Context, bootstrapID, repo, commit, pkg stri
 	if e != nil || string(kind) != "commit\n" {
 		return Manifest{}, ErrHold
 	}
-	list, e := gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", pkg)
+	list, e := projectTestTree(ctx, repo, commit, pkg)
 	if e != nil {
 		return Manifest{}, e
 	}
@@ -172,81 +256,7 @@ func PrepareProjectTest(ctx context.Context, bootstrapID, repo, commit, pkg stri
 	if e = os.Mkdir(base, 0700); e != nil {
 		return Manifest{}, e
 	}
-	total := 0
-	entries := map[string]bool{}
-	files := 0
-	mod := false
-	source := false
-	for _, entry := range strings.Split(string(list), "\x00") {
-		if entry == "" {
-			continue
-		}
-		meta, name, ok := strings.Cut(entry, "\t")
-		parts := strings.Fields(meta)
-		if !ok || len(parts) != 3 || parts[0] != "100644" || parts[1] != "blob" || !commitPattern.MatchString(parts[2]) || filepath.Clean(name) != name || strings.Contains(name, "\\") || (name != "go.mod" && name != "go.sum" && !strings.HasPrefix(name, pkg+"/")) {
-			return Manifest{}, ErrHold
-		}
-		if len(name) > 512 || len(strings.Split(name, "/")) > 16 {
-			return Manifest{}, ErrHold
-		}
-		for at := name; at != "."; at = filepath.Dir(at) {
-			entries[at] = true
-			if len(entries) > 10000 {
-				return Manifest{}, ErrHold
-			}
-		}
-		for _, part := range strings.Split(name, "/") {
-			if part == ".git" {
-				return Manifest{}, ErrHold
-			}
-		}
-		if files >= 10000 {
-			return Manifest{}, ErrHold
-		}
-		files++
-		b, e := gitSnapshotRead(ctx, repo, "cat-file", "blob", parts[2])
-		if e != nil {
-			return Manifest{}, e
-		}
-		total += len(b)
-		if total > 64<<20 {
-			return Manifest{}, ErrHold
-		}
-		dest := filepath.Join(base, name)
-		if e = os.MkdirAll(filepath.Dir(dest), 0755); e != nil {
-			return Manifest{}, e
-		}
-		for dir := filepath.Dir(dest); dir != base; dir = filepath.Dir(dir) {
-			if e = os.Chmod(dir, 0755); e != nil {
-				return Manifest{}, e
-			}
-		}
-		f, e := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0444)
-		if e != nil {
-			return Manifest{}, e
-		}
-		if e = f.Chmod(0444); e != nil {
-			f.Close()
-			return Manifest{}, e
-		}
-		_, e = f.Write(b)
-		if e == nil {
-			e = f.Sync()
-		}
-		ce := f.Close()
-		if e != nil {
-			return Manifest{}, e
-		}
-		if ce != nil {
-			return Manifest{}, ce
-		}
-		mod = mod || name == "go.mod"
-		source = source || (strings.HasPrefix(name, pkg+"/") && strings.HasSuffix(name, ".go"))
-	}
-	if !mod || !source {
-		return Manifest{}, ErrHold
-	}
-	digest, e := snapshotDigest(base)
+	digest, e := materializeProjectTestSource(ctx, repo, pkg, base, list)
 	if e != nil {
 		return Manifest{}, e
 	}

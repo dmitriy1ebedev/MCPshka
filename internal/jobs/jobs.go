@@ -56,6 +56,7 @@ const (
 
 type StartOptions struct {
 	ReservedID       string // Internal managed workflow identity; never supplied by exec_start.
+	PrivateTemp      bool   // Internal: temporary files live within the durable job directory.
 	OutputLimitBytes int64
 	Timeout          time.Duration
 	Env              map[string]string
@@ -377,7 +378,30 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	defer gateReader.Close()
 	defer gateWriter.Close()
 	cmd.Dir = cwd
-	env, err := policy.ExtendEnv(policy.MinimalEnv(m.home), opts.Env)
+	jobEnv := opts.Env
+	if opts.PrivateTemp {
+		if _, supplied := opts.Env["TMPDIR"]; supplied {
+			releaseReservation()
+			_ = stdout.Close()
+			_ = stderr.Close()
+			_ = os.RemoveAll(jobDir)
+			return Snapshot{}, errors.New("managed temporary directory cannot be overridden")
+		}
+		tmpDir := filepath.Join(jobDir, "tmp")
+		if err := os.Mkdir(tmpDir, 0700); err != nil {
+			releaseReservation()
+			_ = stdout.Close()
+			_ = stderr.Close()
+			_ = os.RemoveAll(jobDir)
+			return Snapshot{}, err
+		}
+		jobEnv = make(map[string]string, len(opts.Env)+1)
+		for key, value := range opts.Env {
+			jobEnv[key] = value
+		}
+		jobEnv["TMPDIR"] = tmpDir
+	}
+	env, err := policy.ExtendEnv(policy.MinimalEnv(m.home), jobEnv)
 	if err != nil {
 		releaseReservation()
 		_ = stdout.Close()
@@ -792,6 +816,15 @@ func (m *Manager) Reap(retention time.Duration, now time.Time) (int, error) {
 		if m.leaseGuard != nil && m.leaseGuard(j.Workdir, "") != nil {
 			m.mu.Unlock()
 			continue
+		}
+		// Wait proves only leader exit. Keep receipts and private temporary
+		// files until the bound process group and scope are proven gone.
+		if j.PID > 0 || j.ScopeUnit != "" {
+			gone, err := unknownGroupGone(j)
+			if err != nil || !gone {
+				m.mu.Unlock()
+				continue
+			}
 		}
 		delete(m.jobs, id)
 		m.mu.Unlock()
