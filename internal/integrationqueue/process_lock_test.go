@@ -50,3 +50,17 @@ func TestProcessLockRejectsWorldWritableDirectory(t *testing.T) {
 		t.Fatal("unsafe directory accepted")
 	}
 }
+
+func TestProcessLockRejectsPermissiveFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "lock")
+	if err := os.WriteFile(path, []byte("x"), 0666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0666); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AcquireProcessLock(path); err == nil {
+		t.Fatal("permissive lock file accepted")
+	}
+}
