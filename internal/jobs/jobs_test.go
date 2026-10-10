@@ -380,11 +380,13 @@ func TestConcurrentJobLimit(t *testing.T) {
 }
 
 func TestDefaultPolicyClassIsReturnedAndDestructiveRejectedBeforeStart(t *testing.T) {
-	m, err := New(t.TempDir(), policy.Default())
+	work := t.TempDir()
+	p := policy.Default()
+	p.AllowedWorkdirs = []string{work}
+	m, err := New(t.TempDir(), p)
 	if err != nil {
 		t.Fatal(err)
 	}
-	work := t.TempDir()
 
 	printf, err := exec.LookPath("printf")
 	if err != nil {

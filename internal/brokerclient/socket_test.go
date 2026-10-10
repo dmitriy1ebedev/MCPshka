@@ -2,9 +2,9 @@ package brokerclient
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -12,8 +12,7 @@ import (
 )
 
 func TestUnixSocketBrokerAllowsSystemdRunFamily(t *testing.T) {
-	dir := t.TempDir()
-	socket := filepath.Join(dir, "broker.sock")
+	socket := fmt.Sprintf("@mcpshka-broker-test-%d-%d", os.Getpid(), time.Now().UnixNano())
 	addr := &net.UnixAddr{Name: socket, Net: "unix"}
 	ln, err := net.ListenUnix("unix", addr)
 	if err != nil {
@@ -65,8 +64,7 @@ func TestUnixSocketBrokerAllowsSystemdRunFamily(t *testing.T) {
 }
 
 func TestUnixSocketBrokerRoundTrip(t *testing.T) {
-	dir := t.TempDir()
-	socket := filepath.Join(dir, "broker.sock")
+	socket := fmt.Sprintf("@mcpshka-broker-test-%d-%d", os.Getpid(), time.Now().UnixNano())
 	addr := &net.UnixAddr{Name: socket, Net: "unix"}
 	ln, err := net.ListenUnix("unix", addr)
 	if err != nil {
