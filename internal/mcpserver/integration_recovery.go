@@ -70,7 +70,7 @@ func integrationRecoveryWithApproval(ctx context.Context, m *jobs.Manager, in In
 	if err := decodeIntegrationInput(string(raw), &claim); err != nil {
 		return executor.IntegrationClaim{}, err
 	}
-	if claim.Version != 1 || claim.ApprovalID != a.ID || claim.Repository != a.Repository || claim.ExecutionID != a.ExecutionID || claim.Candidate != a.Request.Commit || claim.Owner != a.Request.Owner || claim.Generation == 0 || claim.CreatedAt.IsZero() || (claim.State != "HELD" && claim.State != "EFFECT_INTENT" && claim.State != "RELEASED") || (!status && claim.State != "RELEASED") {
+	if claim.Version != 1 || claim.ApprovalID != a.ID || claim.Repository != a.Repository || claim.ExecutionID != a.ExecutionID || claim.Candidate != a.Request.Commit || claim.Owner != a.Request.Owner || claim.Generation == 0 || claim.CreatedAt.IsZero() || !validIntegrationRecoveryState(claim.State, status) || (!status && claim.State != "RELEASED") {
 		return executor.IntegrationClaim{}, errors.New("integration recovery evidence pins differ: HOLD")
 	}
 	return claim, nil
@@ -124,4 +124,11 @@ func integrationRecoveryCompat(ctx context.Context, m *jobs.Manager, in ExecStar
 	owner := sha256.Sum256([]byte(uploadOwner(ctx)))
 	request := sha256.Sum256([]byte(in.Args[1]))
 	return m.StoreReceipt(in.Command, []string{"integration-recover", "request-sha256:" + hex.EncodeToString(request[:]), "owner-sha256:" + hex.EncodeToString(owner[:])}, in.Workdir, string(raw))
+}
+
+func validIntegrationRecoveryState(state string, status bool) bool {
+	if !status {
+		return state == "RELEASED"
+	}
+	return state == "HELD" || state == "EFFECT_INTENT" || state == "RELEASED" || state == "FAILED"
 }

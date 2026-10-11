@@ -69,6 +69,16 @@ func main() {
 			os.Exit(1)
 		}
 		json.NewEncoder(os.Stdout).Encode(map[string]string{"state": "APPROVED", "permit_id": os.Args[2], "approval_id": os.Args[3]})
+	case "executor-integration-worker":
+		if len(os.Args) != 4 || os.Geteuid() != 0 {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		defer cancel()
+		if err := executor.IntegrationWorker(ctx, os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, "executor integration worker:", err)
+			os.Exit(1)
+		}
 	case "executor-worker":
 		if len(os.Args) != 4 {
 			os.Exit(2)

@@ -53,7 +53,7 @@ func integrationCompletionKey(execution string) string {
 func validIntegrationClaim(c IntegrationClaim, common string) bool {
 	return c.Version == 1 && c.Repository.CommonDir == common && filepath.IsAbs(common) && filepath.Clean(common) == common && strings.HasPrefix(common, "/root/repos/") &&
 		c.Repository.Device != 0 && c.Repository.Inode != 0 && digestPattern.MatchString(c.ApprovalID) && idPattern.MatchString(c.ExecutionID) && commitPattern.MatchString(c.Candidate) && c.Owner != "" && len(c.Owner) <= 256 && !strings.ContainsAny(c.Owner, "\x00\r\n") && c.Generation > 0 &&
-		(c.State == "HELD" || c.State == "EFFECT_INTENT" || c.State == "RELEASED") && !c.CreatedAt.IsZero() && !c.CreatedAt.After(time.Now().Add(time.Minute))
+		(c.State == "HELD" || c.State == "EFFECT_INTENT" || c.State == "RELEASED" || c.State == "FAILED") && !c.CreatedAt.IsZero() && !c.CreatedAt.After(time.Now().Add(time.Minute))
 }
 
 func (c *Controller) readIntegrationClaim(ctx context.Context, common string) (IntegrationClaim, []byte, error) {
@@ -65,7 +65,7 @@ func (c *Controller) readIntegrationClaim(ctx context.Context, common string) (I
 		return IntegrationClaim{}, nil, err
 	}
 	claim, err := decodeIntegrationClaim(raw, common)
-	if err == nil && claim.State == "RELEASED" {
+	if err == nil && (claim.State == "RELEASED" || claim.State == "FAILED") {
 		completed, readErr := c.db.GetContext(ctx, integrationCompletionKey(claim.ExecutionID))
 		if readErr != nil || !bytes.Equal(completed, raw) {
 			return IntegrationClaim{}, nil, ErrHold
@@ -119,7 +119,7 @@ func (c *Controller) reserveIntegrationClaim(ctx context.Context, a IntegrationA
 		completedRaw, completionErr := c.db.GetContext(ctx, integrationCompletionKey(a.ExecutionID))
 		if completionErr == nil {
 			completed, decodeErr := decodeIntegrationClaim(completedRaw, a.Repository.CommonDir)
-			if decodeErr != nil || completed.State != "RELEASED" || completed.ApprovalID != a.ID || completed.Repository != a.Repository || completed.Owner != a.Request.Owner || completed.ExecutionID != a.ExecutionID || completed.Candidate != a.Request.Commit || err != nil || previous.Repository != a.Repository || previous.Generation < completed.Generation || (previous.Generation == completed.Generation && !sameIntegrationClaim(previous, completed)) {
+			if decodeErr != nil || (completed.State != "RELEASED" && completed.State != "FAILED") || completed.ApprovalID != a.ID || completed.Repository != a.Repository || completed.Owner != a.Request.Owner || completed.ExecutionID != a.ExecutionID || completed.Candidate != a.Request.Commit || err != nil || previous.Repository != a.Repository || previous.Generation < completed.Generation || (previous.Generation == completed.Generation && !sameIntegrationClaim(previous, completed)) {
 				return IntegrationClaim{}, ErrHold
 			}
 			if sameIntegrationClaim(previous, completed) {
@@ -142,7 +142,7 @@ func (c *Controller) reserveIntegrationClaim(ctx context.Context, a IntegrationA
 			if previous.ApprovalID == a.ID && previous.Owner == a.Request.Owner && previous.ExecutionID == a.ExecutionID && previous.Candidate == a.Request.Commit {
 				return previous, nil
 			}
-			if previous.State != "RELEASED" || previous.Generation == ^uint64(0) {
+			if (previous.State != "RELEASED" && previous.State != "FAILED") || previous.Generation == ^uint64(0) {
 				return IntegrationClaim{}, ErrHold
 			}
 			generation = previous.Generation + 1

@@ -41,6 +41,10 @@ func contract(probe, recovery, key string) mutationContract {
 }
 
 var mutationContracts = map[string]mutationContract{
+	"integration_worker_launch":  contract("integration_approval_status", "integration_worker_status", "idempotency_key"),
+	"integration_worker_fence":   contract("integration_worker_status", "integration_worker_status", "idempotency_key"),
+	"integration_worker_recover": contract("integration_worker_status", "integration_worker_status", "idempotency_key"),
+	"integration_worker_abort":   contract("integration_recovery_status", "integration_recovery_status", "idempotency_key"),
 	"executor_fence":             contract("executor_fence_status", "executor_fence_status", "idempotency_key"),
 	"integration_enqueue":        contract("integration_status", "integration_status", "idempotency_key"),
 	"integration_cancel":         contract("integration_status", "integration_status", "idempotency_key"),
@@ -179,6 +183,20 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 			probe = "executor_runtime_status"
 			in = map[string]any{"permit_id": request.PermitID, "launch_id": request.LaunchID, "workdir": request.Workdir}
 		}
+		if (command.Command == "mcpshka" || command.Command == "/usr/local/bin/mcpshka") && len(command.Args) > 0 && command.Args[0] == "integration-worker" {
+			request, err := integrationWorkerCompatInput(command)
+			if err != nil {
+				return contractEvidence{}, err
+			}
+			probe = "integration_worker_status"
+			if request.Action == "launch" {
+				probe = "integration_approval_status"
+			}
+			if request.Action == "abort" {
+				probe = "integration_recovery_status"
+			}
+			in = map[string]any{"permit_id": request.PermitID, "approval_id": request.ApprovalID, "workdir": request.Workdir}
+		}
 		if (command.Command == "mcpshka" || command.Command == "/usr/local/bin/mcpshka") && len(command.Args) > 0 && command.Args[0] == "integration-recover" {
 			request, err := integrationRecoveryCompatInput(command)
 			if err != nil {
@@ -293,7 +311,7 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		args["permit_id"] = in["permit_id"]
 		args["launch_id"] = in["launch_id"]
 		args["workdir"] = in["workdir"]
-	case "executor_fence_status", "integration_recovery_status":
+	case "executor_fence_status", "integration_recovery_status", "integration_worker_status", "integration_approval_status":
 		args["permit_id"] = in["permit_id"]
 		args["approval_id"] = in["approval_id"]
 		args["workdir"] = in["workdir"]

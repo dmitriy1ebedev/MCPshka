@@ -51,6 +51,9 @@ func registerIntegrationTools(r *toolRegistry, e *integrationqueue.Runtime) {
 }
 
 func isIntegrationMutation(name string, input map[string]any) bool {
+	if name == "integration_worker_launch" || name == "integration_worker_fence" || name == "integration_worker_recover" || name == "integration_worker_abort" {
+		return true
+	}
 	if name == "integration_enqueue" || name == "integration_cancel" || name == "integration_recover" {
 		return true
 	}
@@ -59,7 +62,7 @@ func isIntegrationMutation(name string, input map[string]any) bool {
 	}
 	command, _ := input["command"].(string)
 	args, _ := input["args"].([]any)
-	return (command == "mcpshka" || command == "/usr/local/bin/mcpshka") && len(args) > 0 && (args[0] == "integration" || args[0] == "integration-recover")
+	return (command == "mcpshka" || command == "/usr/local/bin/mcpshka") && len(args) > 0 && (args[0] == "integration" || args[0] == "integration-recover" || args[0] == "integration-worker")
 }
 
 func decodeIntegrationInput(raw string, out any) error {

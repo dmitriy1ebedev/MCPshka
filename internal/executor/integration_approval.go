@@ -115,7 +115,7 @@ func IntegrationApprovalStatus(ctx context.Context, id string) (IntegrationAppro
 	if err != nil {
 		return IntegrationApproval{}, ErrHold
 	}
-	repo, err := integrationRepository(ctx, a.Request.Path)
+	repo, err := c.integrationApprovalRepository(ctx, a)
 	if err != nil {
 		return IntegrationApproval{}, ErrHold
 	}
@@ -222,4 +222,54 @@ func (c *Controller) inspectIntegrationApproval(ctx context.Context, item integr
 		return IntegrationApproval{}, ErrHold
 	}
 	return a, nil
+}
+
+// ApproveProtectedIntegration keeps tested source identity separate from the
+// root-born integration destination. This root-only producer is not an MCP
+// endpoint and does not import objects, update refs or grant an execution.
+func ApproveProtectedIntegration(ctx context.Context, testPermitID string, item integrationqueue.RuntimeItem, review IntegrationReview, storeID string) (IntegrationApproval, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if os.Geteuid() != 0 || !idPattern.MatchString(storeID) {
+		return IntegrationApproval{}, ErrHold
+	}
+	c, err := OpenAuthority()
+	if err != nil {
+		return IntegrationApproval{}, err
+	}
+	m, err := readManifest(testPermitID)
+	if err != nil {
+		return IntegrationApproval{}, err
+	}
+	// Preserve validation of the source worktree; it is not the destination.
+	if _, err := integrationRepository(ctx, item.Request.Path); err != nil {
+		return IntegrationApproval{}, ErrHold
+	}
+	repo, err := protectedDirectoryIdentity(filepath.Join(ProtectedRepositoryRoot, storeID+".git"), 0)
+	if err != nil {
+		return IntegrationApproval{}, ErrHold
+	}
+	if _, err := c.protectedRepositoryBirth(ctx, ProtectedRepositoryRoot, repo, 0); err != nil {
+		return IntegrationApproval{}, ErrHold
+	}
+	if err := verifyProtectedRepositoryStorage(ctx, repo); err != nil {
+		return IntegrationApproval{}, ErrHold
+	}
+	return c.recordIntegrationApproval(ctx, m, item, repo, review)
+}
+
+func (c *Controller) integrationApprovalRepository(ctx context.Context, a IntegrationApproval) (RepositoryIdentity, error) {
+	if filepath.Dir(a.Repository.CommonDir) == ProtectedRepositoryRoot {
+		if !c.authority || os.Geteuid() != 0 {
+			return RepositoryIdentity{}, ErrHold
+		}
+		if _, err := c.protectedRepositoryBirth(ctx, ProtectedRepositoryRoot, a.Repository, 0); err != nil {
+			return RepositoryIdentity{}, ErrHold
+		}
+		if err := verifyProtectedRepositoryStorage(ctx, a.Repository); err != nil {
+			return RepositoryIdentity{}, ErrHold
+		}
+		return a.Repository, nil
+	}
+	return integrationRepository(ctx, a.Request.Path)
 }

@@ -182,3 +182,27 @@ func TestIntegrationRecoveryCompatRejectsOverridesAndInputAuthority(t *testing.T
 		}
 	}
 }
+
+func TestIntegrationRecoveryFailedStatusDoesNotBecomeSuccessfulRecovery(t *testing.T) {
+	a := executor.IntegrationApproval{ID: strings.Repeat("b", 64), TestPin: executor.Pin{PermitID: strings.Repeat("a", 32)}, ExecutionID: strings.Repeat("c", 32), Repository: executor.RepositoryIdentity{CommonDir: "/root/repos/controlled.git", Device: 1, Inode: 2}, Request: integrationqueue.Request{Owner: "owner", Commit: strings.Repeat("d", 40)}}
+	claim := executor.IntegrationClaim{Version: 1, ApprovalID: a.ID, Repository: a.Repository, ExecutionID: a.ExecutionID, Candidate: a.Request.Commit, Owner: a.Request.Owner, Generation: 1, CreatedAt: time.Now(), State: "FAILED"}
+	raw, _ := json.Marshal(claim)
+	in := IntegrationRecoveryInput{PermitID: a.TestPin.PermitID, ApprovalID: a.ID}
+	got, e := integrationRecoveryWithApproval(context.Background(), nil, in, true, a, func(_ context.Context, action, permit, approval string) ([]byte, error) {
+		if action != "integration-recovery-status" || permit != in.PermitID || approval != in.ApprovalID {
+			t.Fatal("status authority pins lost")
+		}
+		return raw, nil
+	})
+	if e != nil || got.State != "FAILED" {
+		t.Fatal("FAILED root evidence rejected", e)
+	}
+	if validIntegrationRecoveryState("FAILED", false) {
+		t.Fatal("FAILED accepted as successful mutation")
+	}
+	for _, state := range []string{"HELD", "EFFECT_INTENT", "RELEASED", "FAILED", "UNKNOWN", "DONE", ""} {
+		if validIntegrationRecoveryState(state, false) != (state == "RELEASED") {
+			t.Fatal("mutation success state changed", state)
+		}
+	}
+}

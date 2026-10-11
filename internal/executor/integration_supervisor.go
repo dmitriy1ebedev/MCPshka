@@ -84,7 +84,7 @@ func (c *Controller) integrationClaimForApproval(ctx context.Context, a Integrat
 	}
 	raw, err := c.db.GetContext(ctx, integrationCompletionKey(a.ExecutionID))
 	completed, decodeErr := decodeIntegrationClaim(raw, a.Repository.CommonDir)
-	if err != nil || decodeErr != nil || completed.State != "RELEASED" || !claimMatchesApproval(completed, a) || current.Repository != completed.Repository || current.Generation <= completed.Generation {
+	if err != nil || decodeErr != nil || (completed.State != "RELEASED" && completed.State != "FAILED") || !claimMatchesApproval(completed, a) || current.Repository != completed.Repository || current.Generation <= completed.Generation {
 		return IntegrationClaim{}, ErrHold
 	}
 	return completed, nil
@@ -142,16 +142,33 @@ func (c *Controller) recoverIntegrationClaim(ctx context.Context, a IntegrationA
 	})
 }
 
-type liveIntegrationRecovery struct{ SystemdFence }
-
-func (liveIntegrationRecovery) WithWriterFence(context.Context, IntegrationApproval, func() error) error {
-	// The existing per-permit/common supervisor locks do not fence native or
-	// legacy Git writers. No production consumer may mistake them for that
-	// authority. Keep UNKNOWN held until native admission fencing is installed.
-	return ErrHold
+type liveIntegrationRecovery struct {
+	SystemdFence
+	controller *Controller
 }
 
-func (liveIntegrationRecovery) Observe(ctx context.Context, a IntegrationApproval) (integrationObservation, error) {
+func (b liveIntegrationRecovery) WithWriterFence(ctx context.Context, a IntegrationApproval, fn func() error) error {
+	// Called under the root integration lock. Only newly born root-private stores
+	// can exclude inherited native UID descriptors. Legacy Git remains HOLD.
+	if b.controller == nil || !b.controller.authority || os.Geteuid() != 0 || fn == nil {
+		return ErrHold
+	}
+	if _, err := b.controller.protectedRepositoryBirth(ctx, ProtectedRepositoryRoot, a.Repository, 0); err != nil {
+		return ErrHold
+	}
+	if err := verifyProtectedRepositoryStorage(ctx, a.Repository); err != nil {
+		return ErrHold
+	}
+	return fn()
+}
+
+func (b liveIntegrationRecovery) Observe(ctx context.Context, a IntegrationApproval) (integrationObservation, error) {
+	if filepath.Dir(a.Repository.CommonDir) == ProtectedRepositoryRoot {
+		if b.controller == nil || !b.controller.authority || os.Geteuid() != 0 {
+			return integrationObservation{}, ErrHold
+		}
+		return b.controller.observeProtectedIntegration(ctx, ProtectedRepositoryRoot, a, 0)
+	}
 	repo, err := integrationRepository(ctx, a.Request.Path)
 	if err != nil || repo != a.Repository {
 		return integrationObservation{}, ErrHold
@@ -195,7 +212,7 @@ func RecoverIntegration(ctx context.Context, id string) (IntegrationClaim, error
 	if err != nil {
 		return IntegrationClaim{}, err
 	}
-	err = c.withIntegrationLock(ctx, a.Repository, func() error { return c.recoverIntegrationClaim(ctx, a, liveIntegrationRecovery{}) })
+	err = c.withIntegrationLock(ctx, a.Repository, func() error { return c.recoverIntegrationClaim(ctx, a, liveIntegrationRecovery{controller: c}) })
 	if err != nil {
 		return IntegrationClaim{}, err
 	}

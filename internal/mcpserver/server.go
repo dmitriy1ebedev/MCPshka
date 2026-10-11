@@ -485,7 +485,18 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 			}
 			name := "integration_recover"
 			readOnly := false
-			if args[0] != "integration-recover" {
+			if args[0] == "integration-worker" {
+				raw, _ := json.Marshal(input)
+				var command ExecStartInput
+				if json.Unmarshal(raw, &command) != nil {
+					return nil, zero, errors.New("invalid integration worker request")
+				}
+				request, err := integrationWorkerCompatInput(command)
+				if err != nil {
+					return nil, zero, err
+				}
+				name, readOnly = integrationWorkerAction(request.Action)
+			} else if args[0] != "integration-recover" {
 				action, _ := args[1].(string)
 				if action != "enqueue" && action != "cancel" && action != "status" {
 					return nil, zero, errors.New("invalid integration action")
@@ -704,6 +715,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerExecutorFenceTools(registry, manager)
 	registerExecutorRuntimeStatus(registry, manager)
 	registerIntegrationRecoveryTools(registry, manager)
+	registerIntegrationWorkerTools(registry, manager)
 	registerProjectContext(registry, manager)
 	registerWorkYield(registry, manager, leases)
 	registerRecoveryDiagnosis(registry, manager, leases)
@@ -1385,6 +1397,10 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 				return nil, jobs.Snapshot{}, err
 			}
 			out, err := projectContextCompat(manager, in)
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "integration-worker" {
+			out, err := integrationWorkerCompat(ctx, manager, in)
 			return nil, out, err
 		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "integration-recover" {
