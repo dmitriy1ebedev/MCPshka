@@ -48,6 +48,9 @@ func (s *Service) Guard(path, reservedID string) error {
 	if err != nil {
 		return err
 	}
+	if err := s.writerAdmission(root); err != nil {
+		return err
+	}
 	r, err := s.readRecord(s.leasePath(root))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -116,7 +119,7 @@ func (s *Service) RecoverManaged(path string, m *jobs.Manager, deployments *depl
 			return out, e
 		}
 		replacement = append(replacement, '\n')
-		ok, e := s.database.Replace(key, previous, replacement)
+		ok, e := s.database.ReplaceUnlessGate(key, previous, replacement, s.unprivilegedWriterGate(root))
 		if e != nil {
 			return out, e
 		}

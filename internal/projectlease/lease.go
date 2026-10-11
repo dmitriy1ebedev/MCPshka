@@ -210,7 +210,7 @@ func (s *Service) TransferAdministrative(path, newOwner string, proof TransferPr
 		if committed {
 			return errors.New("administrative transfer HOLD: fence callback repeated")
 		}
-		ok, err := s.database.Replace(key, previous, replacement)
+		ok, err := s.database.ReplaceUnlessGate(key, previous, replacement, s.unprivilegedWriterGate(root))
 		if err != nil {
 			return err
 		}
@@ -274,6 +274,9 @@ func (s *Service) acquire(path, owner, executionID, ownerJobID string) (AcquireR
 	if err != nil {
 		return AcquireResult{}, err
 	}
+	if err := s.writerAdmission(root); err != nil {
+		return AcquireResult{}, err
+	}
 	if err := os.MkdirAll(s.dir, 0700); err != nil {
 		return AcquireResult{}, fmt.Errorf("create lease directory: %w", err)
 	}
@@ -298,7 +301,7 @@ func (s *Service) acquire(path, owner, executionID, ownerJobID string) (AcquireR
 	}
 	data = append(data, '\n')
 	if s.database != nil {
-		ok, err := s.database.PutIfAbsent("leases/"+filepath.Base(s.leasePath(root)), data)
+		ok, err := s.database.PutIfAbsentUnlessGate("leases/"+filepath.Base(s.leasePath(root)), data, s.unprivilegedWriterGate(root))
 		if err != nil {
 			return AcquireResult{}, err
 		}

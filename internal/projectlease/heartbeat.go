@@ -23,6 +23,9 @@ func (s *Service) HeartbeatRefresh(path, token string) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
+	if err := s.writerAdmission(root); err != nil {
+		return Status{}, err
+	}
 	if s.database == nil {
 		return Status{}, errors.New("lease heartbeat requires SQLite authority")
 	}
@@ -54,7 +57,7 @@ func (s *Service) HeartbeatRefresh(path, token string) (Status, error) {
 		return Status{}, err
 	}
 	replacement = append(replacement, '\n')
-	ok, err := s.database.Replace(key, previous, replacement)
+	ok, err := s.database.ReplaceUnlessGate(key, previous, replacement, s.unprivilegedWriterGate(root))
 	if err != nil {
 		return Status{}, err
 	}

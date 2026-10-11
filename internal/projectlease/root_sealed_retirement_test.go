@@ -1,0 +1,236 @@
+package projectlease
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"mcpshka/internal/policy"
+	"mcpshka/internal/statestore"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func sealedRetirementFixture(t *testing.T) (*Service, RootSealedRetirement) {
+	t.Helper()
+	if os.Geteuid() != 0 {
+		t.Skip("isolated root-only acceptance runs separately")
+	}
+	base := t.TempDir()
+	root := filepath.Join(base, "repo")
+	state := filepath.Join(base, "state")
+	for _, p := range []string{root, state} {
+		if e := os.Mkdir(p, 0700); e != nil {
+			t.Fatal(e)
+		}
+	}
+	run := func(a ...string) string {
+		t.Helper()
+		c := exec.Command("git", append([]string{"-C", root}, a...)...)
+		b, e := c.CombinedOutput()
+		if e != nil {
+			t.Fatal(string(b), e)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	run("init", "-q")
+	run("read-tree", "--empty")
+	tree := run("write-tree")
+	if _, e := statestore.Open(filepath.Join(state, "state.db")); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(filepath.Join(state, "state.mode"), []byte("sqlite-v1\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	s := New(filepath.Join(state, "leases"), &policy.Policy{AllowedWorkdirs: []string{base}, DeniedCommands: map[string]struct{}{}})
+	a, e := s.AcquireTracked(root, "legacy-owner", strings.Repeat("a", 32))
+	if e != nil {
+		t.Fatal(e)
+	}
+	raw, e := s.database.Get("leases/" + filepath.Base(s.leasePath(root)))
+	if e != nil {
+		t.Fatal(e)
+	}
+	sum := sha256.Sum256(raw)
+	p := RootSealedRetirement{Path: root, FenceRoot: root, GitCommonDir: filepath.Join(root, ".git"), LeaseID: a.Status.LeaseID, Generation: a.Status.Generation, ExecutionID: a.Status.ExecutionID, Owner: a.Status.Owner, RecordSHA256: hex.EncodeToString(sum[:]), SnapshotTree: tree, JournalID: strings.Repeat("b", 64), Authorization: "isolated operator acceptance"}
+	for _, d := range []string{root, p.GitCommonDir} {
+		if e := os.Chmod(d, 0500); e != nil {
+			t.Fatal(e)
+		}
+	}
+	return s, p
+}
+func TestRootSealedRetirementRejectsUnprivileged(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("non-root acceptance runs through managed job")
+	}
+	if _, e := (&Service{}).RetireRootSealed(RootSealedRetirement{}); e == nil {
+		t.Fatal("unprivileged retirement admitted")
+	}
+}
+func TestRootSealedRetirementRevokesOldTokenAndPreservesNewOwner(t *testing.T) {
+	s, p := sealedRetirementFixture(t)
+	old, e := s.readRecord(s.leasePath(p.Path))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.RetireRootSealed(p); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.Heartbeat(p.Path, old.Token); e == nil {
+		t.Fatal("old token survived retirement")
+	}
+	if _, e = s.AcquireTracked(p.Path, "new-owner", strings.Repeat("c", 32)); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = s.RetireRootSealed(p); e != nil {
+		t.Fatal("idempotent retirement receipt lost", e)
+	}
+	got, e := s.Status(p.Path)
+	if e != nil || !got.Held || got.Owner != "new-owner" {
+		t.Fatal("replay removed new owner", got, e)
+	}
+}
+func TestRootSealedRetirementHoldsUnsealedChangedAndLiveScopes(t *testing.T) {
+	for _, kind := range []string{"unsealed", "changed-generation", "heartbeat", "live-fd", "symlink"} {
+		t.Run(kind, func(t *testing.T) {
+			s, p := sealedRetirementFixture(t)
+			switch kind {
+			case "unsealed":
+				if e := os.Chmod(p.Path, 0700); e != nil {
+					t.Fatal(e)
+				}
+			case "changed-generation":
+				p.Generation++
+			case "heartbeat":
+				r, e := s.readRecord(s.leasePath(p.Path))
+				if e != nil {
+					t.Fatal(e)
+				}
+				if _, e = s.Heartbeat(p.Path, r.Token); e != nil {
+					t.Fatal(e)
+				}
+			case "live-fd":
+				f, e := os.Open(filepath.Join(p.GitCommonDir, "config"))
+				if e != nil {
+					t.Fatal(e)
+				}
+				defer f.Close()
+			case "symlink":
+				alias := filepath.Join(filepath.Dir(p.Path), "alias")
+				if e := os.Symlink(p.Path, alias); e != nil {
+					t.Fatal(e)
+				}
+				p.Path = alias
+			}
+			if _, e := s.RetireRootSealed(p); e == nil {
+				t.Fatal("unsafe retirement admitted")
+			}
+			root := p.FenceRoot
+			got, e := s.Status(root)
+			if e != nil || !got.Held {
+				t.Fatal("holder lost on HOLD", got, e)
+			}
+		})
+	}
+}
+
+func TestRootSealedAdmissionClosesAcquireHeartbeatAndJobs(t *testing.T) {
+	_, p := sealedRetirementFixture(t)
+	if e := rootSealedWriterAdmissionForUID(p.Path, 994); e == nil {
+		t.Fatal("unprivileged claim entered a sealed scope")
+	}
+	if e := rootSealedWriterAdmissionForUID(p.Path, 0); e != nil {
+		t.Fatal("trusted operator cannot finish maintenance", e)
+	}
+}
+
+func TestRootMaintenanceGateBlocksUnprivilegedLeaseAdmission(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("non-root gate acceptance runs through managed job")
+	}
+	s, root := heartbeatSQLiteService(t)
+	a, e := s.AcquireTracked(root, "before-gate", strings.Repeat("d", 32))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if ok, e := s.database.PutIfAbsent(s.writerGateKey(root), []byte("operator gate")); e != nil || !ok {
+		t.Fatal(ok, e)
+	}
+	if _, e := s.HeartbeatRefresh(root, a.Token); e == nil {
+		t.Fatal("heartbeat passed closed gate")
+	}
+	if e := s.Guard(root, ""); e == nil {
+		t.Fatal("native job passed closed gate")
+	}
+	if _, e := s.Release(root, a.Token); e != nil {
+		t.Fatal("voluntary release denied", e)
+	}
+	if _, e := s.AcquireTracked(root, "late-owner", strings.Repeat("e", 32)); e == nil {
+		t.Fatal("late claim passed closed gate")
+	}
+}
+
+func TestRootGateOpeningRequiresPinnedOperatorSuccessor(t *testing.T) {
+	s, p := sealedRetirementFixture(t)
+	if _, e := s.RetireRootSealed(p); e != nil {
+		t.Fatal(e)
+	}
+	a, e := s.AcquireTracked(p.Path, "operator-root:mcpshka-one-tree-test", strings.Repeat("f", 32))
+	if e != nil {
+		t.Fatal(e)
+	}
+	raw, e := s.database.Get(s.writerGateKey(p.Path))
+	if e != nil {
+		t.Fatal(e)
+	}
+	sum := sha256.Sum256(raw)
+	pin := hex.EncodeToString(sum[:])
+	if e := s.OpenRootWriterGate(p.Path, "wrong", pin, strings.Repeat("e", 64)); e == nil {
+		t.Fatal("wrong holder opened gate")
+	}
+	if e := s.OpenRootWriterGate(p.Path, a.Token, strings.Repeat("0", 64), strings.Repeat("e", 64)); e == nil {
+		t.Fatal("wrong pin opened gate")
+	}
+	if e := s.OpenRootWriterGate(p.Path, a.Token, pin, strings.Repeat("e", 64)); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := s.database.Get(s.writerGateKey(p.Path)); !os.IsNotExist(e) {
+		t.Fatal("gate survived", e)
+	}
+}
+
+func TestRootSealedRetirementAllowsInertUnprivilegedControlCWD(t *testing.T) {
+	s, p := sealedRetirementFixture(t)
+	if _, e := exec.LookPath("setpriv"); e != nil {
+		t.Skip("setpriv unavailable")
+	}
+	if e := os.Chmod(filepath.Dir(p.Path), 0755); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Chmod(p.Path, 0755); e != nil {
+		t.Fatal(e)
+	}
+	c := exec.Command("setpriv", "--no-new-privs", "--reuid=65534", "--regid=65534", "--clear-groups", "/usr/bin/sleep", "30")
+	c.Dir = p.Path
+	if e := c.Start(); e != nil {
+		t.Fatal(e)
+	}
+	defer func() { _ = c.Process.Kill(); _ = c.Wait() }()
+	prefix := fmt.Sprintf("/proc/%d", c.Process.Pid)
+	for i := 0; i < 100 && !unprivilegedSealedCWD(prefix); i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !unprivilegedSealedCWD(prefix) {
+		t.Fatal("child is not safely unprivileged")
+	}
+	if e := os.Chmod(p.Path, 0500); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := s.RetireRootSealed(p); e != nil {
+		t.Fatal("inert control cwd blocked retirement", e)
+	}
+}

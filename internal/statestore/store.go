@@ -136,7 +136,11 @@ func (db *DB) GetContext(ctx context.Context, key string) ([]byte, error) {
 }
 
 func (db *DB) PutIfAbsent(key string, payload []byte) (bool, error) {
-	if !validKey(key) || len(payload) > maxRecord {
+	return db.PutIfAbsentUnlessGate(key, payload, "")
+}
+
+func (db *DB) PutIfAbsentUnlessGate(key string, payload []byte, gate string) (bool, error) {
+	if !validKey(key) || len(payload) > maxRecord || (gate != "" && !validKey(gate)) {
 		return false, errors.New("state record rejected")
 	}
 	columns := "path,payload,sha256"
@@ -145,18 +149,30 @@ func (db *DB) PutIfAbsent(key string, payload []byte) (bool, error) {
 		columns += ",size_bytes"
 		values += "," + strconv.Itoa(len(payload))
 	}
-	return db.changed("INSERT OR IGNORE INTO records (" + columns + ") VALUES (" + values + ");")
+	condition := ""
+	if gate != "" {
+		condition = " WHERE NOT EXISTS (SELECT 1 FROM records WHERE path=" + text(gate) + ")"
+	}
+	return db.changed("INSERT OR IGNORE INTO records (" + columns + ") SELECT " + values + condition + ";")
 }
 
 func (db *DB) Replace(key string, expected, payload []byte) (bool, error) {
-	if !validKey(key) || len(payload) > maxRecord || len(expected) > maxRecord {
+	return db.ReplaceUnlessGate(key, expected, payload, "")
+}
+
+func (db *DB) ReplaceUnlessGate(key string, expected, payload []byte, gate string) (bool, error) {
+	if !validKey(key) || len(payload) > maxRecord || len(expected) > maxRecord || (gate != "" && !validKey(gate)) {
 		return false, errors.New("state record rejected")
 	}
 	set := "payload=" + blob(payload) + ",sha256=" + text(checksum(payload))
 	if db.version == 2 {
 		set += ",size_bytes=" + strconv.Itoa(len(payload))
 	}
-	return db.changed("UPDATE records SET " + set + " WHERE path=" + text(key) + " AND payload=" + blob(expected) + " AND sha256=" + text(checksum(expected)) + ";")
+	condition := ""
+	if gate != "" {
+		condition = " AND NOT EXISTS (SELECT 1 FROM records WHERE path=" + text(gate) + ")"
+	}
+	return db.changed("UPDATE records SET " + set + " WHERE path=" + text(key) + " AND payload=" + blob(expected) + " AND sha256=" + text(checksum(expected)) + condition + ";")
 }
 
 func (db *DB) Delete(key string, expected []byte) (bool, error) {
