@@ -179,6 +179,12 @@ func serve() error {
 		cancelMaintenance()
 		<-maintenanceDone
 	}()
+	integrationDone := make(chan struct{})
+	go func() {
+		defer close(integrationDone)
+		executor.RunIntegrationMaintenance(maintenanceCtx, func(err error) { fmt.Fprintf(os.Stderr, "integration executor recovery: %.512s\n", err) })
+	}()
+	defer func() { cancelMaintenance(); <-integrationDone }()
 	srv := &rootbroker.Server{Config: cfg, AllowedUID: uint32(uid64), AllowedPID: mcpshkaMainPID, MaxConcurrent: 8}
 	return srv.Serve(ctx, ln)
 }
