@@ -55,8 +55,11 @@ func (s *Service) Guard(path, reservedID string) error {
 	if err != nil {
 		return err
 	}
-	if r.OwnerJobID != "" && reservedID != r.OwnerJobID {
-		return errors.New("managed project writer is active: HOLD")
+	if r.OwnerJobID == "" {
+		return errors.New("interactive or legacy project lease held: HOLD")
+	}
+	if reservedID != r.OwnerJobID || r.Owner != "workflow:"+r.ExecutionID || !validExecutionID(r.ExecutionID) {
+		return errors.New("managed project writer is active or owner identity invalid: HOLD")
 	}
 	return nil
 }
