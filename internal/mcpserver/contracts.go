@@ -171,6 +171,14 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		if err != nil || json.Unmarshal(raw, &command) != nil {
 			return contractEvidence{}, errors.New("invalid compatibility probe input")
 		}
+		if (command.Command == "mcpshka" || command.Command == "/usr/local/bin/mcpshka") && len(command.Args) > 0 && command.Args[0] == "executor-canary" {
+			_, request, err := executorCanaryRequest(command)
+			if err != nil {
+				return contractEvidence{}, err
+			}
+			probe = "executor_runtime_status"
+			in = map[string]any{"permit_id": request.PermitID, "launch_id": request.LaunchID, "workdir": request.Workdir}
+		}
 		if (command.Command == "mcpshka" || command.Command == "/usr/local/bin/mcpshka") && len(command.Args) > 0 && command.Args[0] == "integration-recover" {
 			request, err := integrationRecoveryCompatInput(command)
 			if err != nil {
@@ -281,6 +289,10 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		} else {
 			args["run_id"] = id
 		}
+	case "executor_runtime_status":
+		args["permit_id"] = in["permit_id"]
+		args["launch_id"] = in["launch_id"]
+		args["workdir"] = in["workdir"]
 	case "executor_fence_status", "integration_recovery_status":
 		args["permit_id"] = in["permit_id"]
 		args["approval_id"] = in["approval_id"]

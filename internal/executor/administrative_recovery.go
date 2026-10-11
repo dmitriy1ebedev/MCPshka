@@ -30,11 +30,11 @@ func (c *Controller) reconcileAdministrativeFence(ctx context.Context, p Pin, r 
 	if len(s.Launches) != 1 || s.Launches[0].ID != r.LaunchID || s.Launches[0].Identity == nil || *s.Launches[0].Identity != r.Identity {
 		return ErrHold
 	}
+	observer, ok := b.(stoppedObserver)
+	if !ok || observer.VerifyStopped(ctx, r.LaunchID, r.Identity) != nil {
+		return ErrHold
+	}
 	if s.Launches[0].State != "FENCED" {
-		observer, ok := b.(stoppedObserver)
-		if !ok || observer.VerifyStopped(ctx, r.LaunchID, r.Identity) != nil {
-			return ErrHold
-		}
 		if err = c.change(ctx, p, func(s *Snapshot) error {
 			if s.State != "REVOKING" || len(s.Launches) != 1 || s.Launches[0].State != "REGISTERED" || s.Launches[0].ID != r.LaunchID || s.Launches[0].Identity == nil || *s.Launches[0].Identity != r.Identity {
 				return ErrHold

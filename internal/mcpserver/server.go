@@ -702,6 +702,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	integrations := c.integrations
 	registerIntegrationTools(registry, integrations)
 	registerExecutorFenceTools(registry, manager)
+	registerExecutorRuntimeStatus(registry, manager)
 	registerIntegrationRecoveryTools(registry, manager)
 	registerProjectContext(registry, manager)
 	registerWorkYield(registry, manager, leases)

@@ -275,7 +275,9 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 			code = cmd.ProcessState.ExitCode()
 		}
 		result := ExecutionResult{Pin: m.Pin, LaunchID: launchID, Identity: identity, ExitCode: code, WaitFailed: waitErr != nil, Output: strings.ToValidUTF8(string(out.data), "?"), ObservedAt: time.Now().UTC(), State: "EXITED_UNFENCED", Trust: "UNTRUSTED"}
-		if e := c.WithPermitLock(ctx, m.Pin, func() error { return c.recordResult(ctx, result) }); e != nil {
+		if e := persistWorkerExit(ctx, func(export context.Context) error {
+			return c.WithPermitLock(export, m.Pin, func() error { return c.recordResult(export, result) })
+		}); e != nil {
 			return e
 		}
 		// Keep the trusted registered leader alive until the broker drains the exact

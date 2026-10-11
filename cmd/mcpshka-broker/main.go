@@ -73,7 +73,7 @@ func main() {
 		if len(os.Args) != 4 {
 			os.Exit(2)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 590*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 1790*time.Second)
 		defer cancel()
 		if err := executor.Worker(ctx, os.Args[2], os.Args[3]); err != nil {
 			fmt.Fprintln(os.Stderr, "executor worker:", err)
@@ -159,6 +159,16 @@ func serve() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	maintenanceCtx, cancelMaintenance := context.WithCancel(ctx)
+	maintenanceDone := make(chan struct{})
+	go func() {
+		defer close(maintenanceDone)
+		executor.RunReadonlyMaintenance(maintenanceCtx, func(err error) { fmt.Fprintf(os.Stderr, "readonly executor recovery: %.512s\n", err) })
+	}()
+	defer func() {
+		cancelMaintenance()
+		<-maintenanceDone
+	}()
 	srv := &rootbroker.Server{Config: cfg, AllowedUID: uint32(uid64), AllowedPID: mcpshkaMainPID, MaxConcurrent: 8}
 	return srv.Serve(ctx, ln)
 }

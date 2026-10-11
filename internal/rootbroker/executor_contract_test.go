@@ -53,3 +53,24 @@ func TestIntegrationSupervisorBrokerRequiresFixedApprovalIdentities(t *testing.T
 		}
 	}
 }
+
+func TestStoppedReadonlyWorkerRecoveryContract(t *testing.T) {
+	id := strings.Repeat("a", 32)
+	if err := validateExecutor([]string{"canary-recover", id, id}); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"canary-recover", "../permit", id}, {"canary-recover", id, id, "true"}, {"canary-recover", id, "123"}} {
+		if validateExecutor(args) == nil {
+			t.Fatalf("unbound recovery accepted: %v", args)
+		}
+	}
+}
+func TestColdProjectTestRuntimeBudget(t *testing.T) {
+	id := strings.Repeat("a", 32)
+	raw := strings.Join(projectTestUnitArgs(id, id), " ")
+	for _, want := range []string{"RuntimeMaxSec=1800s", "MemoryMax=512M", "CPUQuota=25%", "TasksMax=32", "PrivateNetwork=yes", "KillMode=control-group", "Restart=no"} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("missing runtime bound %s", want)
+		}
+	}
+}

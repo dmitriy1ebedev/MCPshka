@@ -22,7 +22,7 @@ func validateExecutor(args []string) error {
 		return errors.New("executor requires fixed action, permit and execution identities")
 	}
 	switch args[0] {
-	case "launch", "status", "fence", "fence-status", "canary-fence":
+	case "launch", "status", "fence", "fence-status", "canary-fence", "canary-recover":
 		return nil
 	}
 	return errors.New("unsupported executor operation")
@@ -69,6 +69,9 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 		}
 	}
 	if args[0] == "status" {
+		if _, ok := m.Runs[args[2]]; !ok {
+			return nil, executor.ErrHold
+		}
 		s, e := c.Inspect(ctx, m.Pin)
 		if e != nil {
 			return nil, e
@@ -76,14 +79,19 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 		s.Source = m.Source
 		return json.Marshal(s)
 	}
-	if args[0] == "canary-fence" {
+	if args[0] == "canary-fence" || args[0] == "canary-recover" {
 		if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" {
 			return nil, executor.ErrHold
 		}
 		if _, ok := m.Runs[args[2]]; !ok {
 			return nil, executor.ErrHold
 		}
-		e = c.WithPermitLock(ctx, m.Pin, func() error { return c.Fence(ctx, m.Pin, executor.SystemdFence{}) })
+		e = c.WithPermitLock(ctx, m.Pin, func() error {
+			if args[0] == "canary-recover" {
+				return c.RecoverFence(ctx, m.Pin, executor.SystemdFence{})
+			}
+			return c.Fence(ctx, m.Pin, executor.SystemdFence{})
+		})
 		if e != nil {
 			return nil, e
 		}
@@ -125,11 +133,7 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 		}
 		unitArgs := executorUnitArgs(args[1], args[2])
 		if m.Purpose == "project-test-v1" {
-			for i, a := range unitArgs {
-				if a == "--property=RuntimeMaxSec=180s" {
-					unitArgs[i] = "--property=RuntimeMaxSec=600s"
-				}
-			}
+			unitArgs = projectTestUnitArgs(args[1], args[2])
 		}
 		cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", unitArgs...)
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
@@ -147,4 +151,14 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	}
 	// Accepted means durable scheduling intent, not registered/running/success.
 	return json.Marshal(map[string]string{"state": "LAUNCH_INTENT", "permit_id": args[1], "launch_id": args[2]})
+}
+
+func projectTestUnitArgs(permitID, launchID string) []string {
+	args := executorUnitArgs(permitID, launchID)
+	for i, a := range args {
+		if a == "--property=RuntimeMaxSec=180s" {
+			args[i] = "--property=RuntimeMaxSec=1800s"
+		}
+	}
+	return args
 }
