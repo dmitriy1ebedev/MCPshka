@@ -118,7 +118,7 @@ func noSealedProcessReferences(roots []string) error {
 			if e != nil {
 				return errors.New("process reference inspection unavailable")
 			}
-			if match(dest) && !(entry == prefix+"/cwd" && unprivilegedSealedCWD(prefix)) {
+			if match(dest) && !(entry == prefix+"/cwd" && unprivilegedSealedCWD(prefix)) && !detachedReadOnlyFD(entry, dest) {
 				return fmt.Errorf("live process reference: pid %s", p.Name())
 			}
 		}
@@ -390,4 +390,53 @@ func unprivilegedSealedCWD(prefix string) bool {
 		}
 	}
 	return uidOK && prmOK && effOK && inhOK && ambOK && nnpOK
+}
+
+// Old read handles to unlinked regular inodes cannot address current source files.
+func detachedReadOnlyFD(entry, dest string) bool {
+	if !strings.Contains(entry, "/fd/") || !strings.HasSuffix(dest, " (deleted)") {
+		return false
+	}
+	path := strings.TrimSuffix(dest, " (deleted)")
+	if strings.HasPrefix(filepath.Base(path), "#") {
+		return false
+	}
+	info, e := os.Stat(entry)
+	if e != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	old, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || old.Nlink != 0 {
+		return false
+	}
+	b, e := os.ReadFile(strings.Replace(entry, "/fd/", "/fdinfo/", 1))
+	if e != nil || len(b) > 8192 {
+		return false
+	}
+	readonly := false
+	for _, line := range strings.Split(string(b), "\n") {
+		f := strings.Fields(line)
+		if len(f) == 2 && f[0] == "flags:" {
+			flags, e := strconv.ParseUint(f[1], 8, 64)
+			readonly = e == nil && flags&uint64(syscall.O_ACCMODE) == uint64(syscall.O_RDONLY)
+		}
+	}
+	if !readonly {
+		return false
+	}
+	current, e := os.Stat(path)
+	if e == nil {
+		st, ok := current.Sys().(*syscall.Stat_t)
+		if !ok || (st.Dev == old.Dev && st.Ino == old.Ino) {
+			return false
+		}
+	} else if !os.IsNotExist(e) {
+		return false
+	}
+	again, e := os.Stat(entry)
+	if e != nil {
+		return false
+	}
+	st, ok := again.Sys().(*syscall.Stat_t)
+	return ok && st.Dev == old.Dev && st.Ino == old.Ino && st.Nlink == 0
 }

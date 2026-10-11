@@ -234,3 +234,87 @@ func TestRootSealedRetirementAllowsInertUnprivilegedControlCWD(t *testing.T) {
 		t.Fatal("inert control cwd blocked retirement", e)
 	}
 }
+
+func TestDetachedReadOnlyFDDoesNotFenceCurrentFiles(t *testing.T) {
+	d := t.TempDir()
+	p := filepath.Join(d, "expired-reader")
+	if e := os.WriteFile(p, []byte("old"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	f, e := os.Open(p)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer f.Close()
+	entry := fmt.Sprintf("/proc/self/fd/%d", f.Fd())
+	dest, e := os.Readlink(entry)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if detachedReadOnlyFD(entry, dest) {
+		t.Fatal("live file ignored")
+	}
+	if e := os.Remove(p); e != nil {
+		t.Fatal(e)
+	}
+	dest, e = os.Readlink(entry)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if !detachedReadOnlyFD(entry, dest) {
+		t.Fatal("detached readonly inode treated as a writer")
+	}
+	if e := os.WriteFile(p, []byte("new"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if !detachedReadOnlyFD(entry, dest) {
+		t.Fatal("replacement inode confused with old reader")
+	}
+	if e := os.Remove(p); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.Symlink(entry, p); e != nil {
+		t.Fatal(e)
+	}
+	if detachedReadOnlyFD(entry, dest) {
+		t.Fatal("live inode alias ignored")
+	}
+}
+func TestDetachedWritableFDStillHolds(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "writer")
+	f, e := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0600)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer f.Close()
+	if e := os.Remove(p); e != nil {
+		t.Fatal(e)
+	}
+	entry := fmt.Sprintf("/proc/self/fd/%d", f.Fd())
+	dest, e := os.Readlink(entry)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if detachedReadOnlyFD(entry, dest) {
+		t.Fatal("writable descriptor ignored")
+	}
+}
+
+func TestRootSealedRetirementAllowsOnlyDetachedReadOnlyReader(t *testing.T) {
+	s, p := sealedRetirementFixture(t)
+	name := filepath.Join(p.Path, "expired-reader")
+	if e := os.WriteFile(name, []byte("old"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	f, e := os.Open(name)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer f.Close()
+	if e := os.Remove(name); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := s.RetireRootSealed(p); e != nil {
+		t.Fatal("deleted readonly inode blocked retirement", e)
+	}
+}
