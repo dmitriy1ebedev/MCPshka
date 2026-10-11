@@ -103,7 +103,7 @@ func readManifest(id string) (Manifest, error) {
 	return m, nil
 }
 func workerArgs(_ string, s RunSpec) []string {
-	args := []string{"--unshare-all", "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run", "--bind-fd", "3", "/workspace", "--chdir", "/workspace", "--setenv", "PATH", "/usr/local/go/bin:/usr/bin:/bin", "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C", "--setenv", "GOMAXPROCS", "1", "--setenv", "GOTOOLCHAIN", "local", "--setenv", "GOWORK", "off", "--setenv", "GOPROXY", "off", "--setenv", "GOCACHE", "/tmp/go-cache", "--setenv", "GOMODCACHE", "/tmp/go-mod", "--"}
+	args := []string{"--unshare-all", "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run", "--bind-fd", "3", "/workspace", "--chdir", "/workspace", "--setenv", "PATH", "/usr/bin:/bin:/usr/local/go/bin", "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C", "--setenv", "GOMAXPROCS", "1", "--setenv", "GOTOOLCHAIN", "local", "--setenv", "GOWORK", "off", "--setenv", "GOPROXY", "off", "--setenv", "GOCACHE", "/tmp/go-cache", "--setenv", "GOMODCACHE", "/tmp/go-mod", "--"}
 	if s.Profile == "project-test-v1" {
 		for i, a := range args {
 			if a == "--bind-fd" {

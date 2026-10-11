@@ -9,9 +9,11 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 )
@@ -98,7 +100,12 @@ func gitSnapshotRead(ctx context.Context, repo string, args ...string) ([]byte, 
 	cmd := exec.CommandContext(ctx, "/usr/bin/git", fixed...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_LAZY_FETCH=1"}
 	if os.Geteuid() == 0 {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 994, Gid: 994, NoSetGroups: false}}
+		account, lookupErr := user.Lookup("mcpshka")
+		credential, err := snapshotGitCredential(account, lookupErr)
+		if err != nil {
+			return nil, err
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: credential}
 	}
 	var out snapshotBuffer
 	cmd.Stdout = &out
@@ -300,4 +307,15 @@ func PrepareProjectTest(ctx context.Context, bootstrapID, repo, commit, pkg stri
 		return Manifest{}, e
 	}
 	return m, nil
+}
+
+func snapshotGitCredential(account *user.User, lookupErr error) (*syscall.Credential, error) {
+	if lookupErr != nil || account == nil || account.Uid != "994" {
+		return nil, ErrHold
+	}
+	gid, err := strconv.ParseUint(account.Gid, 10, 32)
+	if err != nil || gid == 0 || gid == uint64(^uint32(0)) {
+		return nil, ErrHold
+	}
+	return &syscall.Credential{Uid: 994, Gid: uint32(gid), NoSetGroups: false}, nil
 }

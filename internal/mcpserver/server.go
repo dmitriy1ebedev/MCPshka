@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.93"
+const Version = "0.1.94"
 
 type EmptyInput struct{}
 
@@ -483,11 +483,17 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 			if len(args) < 2 {
 				return nil, zero, errors.New("integration action missing")
 			}
-			action, _ := args[1].(string)
-			if action != "enqueue" && action != "cancel" && action != "status" {
-				return nil, zero, errors.New("invalid integration action")
+			name := "integration_recover"
+			readOnly := false
+			if args[0] != "integration-recover" {
+				action, _ := args[1].(string)
+				if action != "enqueue" && action != "cancel" && action != "status" {
+					return nil, zero, errors.New("invalid integration action")
+				}
+				name = "integration_" + action
+				readOnly = action == "status"
 			}
-			if err := authorizeTool(ctx, &mcp.Tool{Name: "integration_" + action, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: action == "status"}}); err != nil {
+			if err := authorizeTool(ctx, &mcp.Tool{Name: name, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly}}); err != nil {
 				return nil, zero, err
 			}
 		}
@@ -696,6 +702,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	integrations := c.integrations
 	registerIntegrationTools(registry, integrations)
 	registerExecutorFenceTools(registry, manager)
+	registerIntegrationRecoveryTools(registry, manager)
 	registerProjectContext(registry, manager)
 	registerWorkYield(registry, manager, leases)
 	registerRecoveryDiagnosis(registry, manager, leases)
@@ -1377,6 +1384,10 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 				return nil, jobs.Snapshot{}, err
 			}
 			out, err := projectContextCompat(manager, in)
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "integration-recover" {
+			out, err := integrationRecoveryCompat(ctx, manager, in)
 			return nil, out, err
 		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "integration" {

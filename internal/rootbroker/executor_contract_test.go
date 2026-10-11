@@ -39,3 +39,17 @@ func TestIntegrationApprovalBrokerAcceptsOnlyPinnedReadonlyLookup(t *testing.T) 
 		}
 	}
 }
+
+func TestIntegrationSupervisorBrokerRequiresFixedApprovalIdentities(t *testing.T) {
+	permit, approval := strings.Repeat("a", 32), strings.Repeat("b", 64)
+	for _, action := range []string{"integration-recovery-status", "integration-recover"} {
+		if err := validateExecutor([]string{action, permit, approval}); err != nil {
+			t.Fatalf("fixed supervisor action unavailable: %v", err)
+		}
+		for _, args := range [][]string{{action, permit, "true"}, {action, permit, "../state.db"}, {action, permit, approval, "123"}, {action, approval, approval}} {
+			if validateExecutor(args) == nil {
+				t.Fatalf("caller-supplied recovery authority accepted: %v", args)
+			}
+		}
+	}
+}

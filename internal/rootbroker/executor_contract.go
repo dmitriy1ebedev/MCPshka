@@ -15,7 +15,7 @@ var integrationApprovalID = regexp.MustCompile("^[0-9a-f]{64}$")
 const executorHelper = "/usr/local/libexec/mcpshka-broker"
 
 func validateExecutor(args []string) error {
-	if len(args) == 3 && args[0] == "integration-status" && executorID.MatchString(args[1]) && integrationApprovalID.MatchString(args[2]) {
+	if len(args) == 3 && (args[0] == "integration-status" || args[0] == "integration-recovery-status" || args[0] == "integration-recover") && executorID.MatchString(args[1]) && integrationApprovalID.MatchString(args[2]) {
 		return nil
 	}
 	if len(args) != 3 || !executorID.MatchString(args[1]) || !executorID.MatchString(args[2]) {
@@ -46,12 +46,27 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" {
 		return nil, executor.ErrHold
 	}
-	if args[0] == "integration-status" {
+	if args[0] == "integration-status" || args[0] == "integration-recovery-status" || args[0] == "integration-recover" {
 		a, err := executor.IntegrationApprovalStatus(ctx, args[2])
 		if err != nil || a.TestPin != m.Pin {
 			return nil, executor.ErrHold
 		}
-		return json.Marshal(a)
+		switch args[0] {
+		case "integration-recover":
+			claim, err := executor.RecoverIntegration(ctx, a.ID)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(claim)
+		case "integration-recovery-status":
+			claim, err := executor.IntegrationRecoveryStatus(ctx, a.ID)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(claim)
+		default:
+			return json.Marshal(a)
+		}
 	}
 	if args[0] == "status" {
 		s, e := c.Inspect(ctx, m.Pin)

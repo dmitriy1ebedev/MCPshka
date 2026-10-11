@@ -44,6 +44,7 @@ var mutationContracts = map[string]mutationContract{
 	"executor_fence":             contract("executor_fence_status", "executor_fence_status", "idempotency_key"),
 	"integration_enqueue":        contract("integration_status", "integration_status", "idempotency_key"),
 	"integration_cancel":         contract("integration_status", "integration_status", "idempotency_key"),
+	"integration_recover":        contract("integration_recovery_status", "integration_recovery_status", "idempotency_key"),
 	"project_work_yield":         contract("project_lease_status", "project_work_yield_status", "idempotency_key"),
 	"artifact_upload_begin":      contract("artifact_upload_status", "artifact_upload_cancel", "idempotency_key"),
 	"artifact_upload_chunk":      contract("artifact_upload_status", "artifact_upload_status", "idempotency_key"),
@@ -164,6 +165,23 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 	c := mutationContracts[name]
 	probe := c.Probe
 	args := map[string]any{}
+	if name == "exec_start" {
+		raw, err := json.Marshal(in)
+		var command ExecStartInput
+		if err != nil || json.Unmarshal(raw, &command) != nil {
+			return contractEvidence{}, errors.New("invalid compatibility probe input")
+		}
+		if (command.Command == "mcpshka" || command.Command == "/usr/local/bin/mcpshka") && len(command.Args) > 0 && command.Args[0] == "integration-recover" {
+			request, err := integrationRecoveryCompatInput(command)
+			if err != nil {
+				return contractEvidence{}, err
+			}
+			// A transport receipt is not the integration outcome. The same
+			// fixed root claim is observed before, after and on cold probes.
+			probe = "integration_recovery_status"
+			in = map[string]any{"permit_id": request.PermitID, "approval_id": request.ApprovalID, "workdir": request.Workdir}
+		}
+	}
 	switch probe {
 	case "diag_investigation_status":
 		id, _ := in["id"].(string)
@@ -263,7 +281,7 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		} else {
 			args["run_id"] = id
 		}
-	case "executor_fence_status":
+	case "executor_fence_status", "integration_recovery_status":
 		args["permit_id"] = in["permit_id"]
 		args["approval_id"] = in["approval_id"]
 		args["workdir"] = in["workdir"]
