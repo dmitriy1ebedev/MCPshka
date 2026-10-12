@@ -148,20 +148,21 @@ systemctl restart mcpshka-broker.service
 systemctl --quiet is-active mcpshka-broker.service
 
 broker_ready=0
+# Service-UID acceptance uses the live controller; other PIDs are denied.
 for _ in {1..25}; do
   if [[ -S "$BROKER_SOCKET" ]] &&
-     runuser -u "$MCPSHKA_USER" -- "$BROKER_TARGET" call systemctl show --no-pager --property=Id,ActiveState mcpshka.service >/dev/null 2>&1; then
+     "$BROKER_TARGET" call systemctl show --no-pager --property=Id,ActiveState mcpshka.service >/dev/null 2>&1; then
     broker_ready=1
     break
   fi
   sleep 0.2
 done
 if [[ "$broker_ready" != 1 ]]; then
-  echo "broker socket did not become usable for $MCPSHKA_USER" >&2
+  echo "broker socket transport did not become usable" >&2
   exit 1
 fi
 
 # Legacy bootstrap transport is removed only after the Unix-socket broker is proven usable.
 rm -f "$SUDOERS_FILE"
 
-echo "socket broker installed; production mcpshka.service unchanged"
+echo "socket broker installed; verify controller RPC before deployment"

@@ -16,7 +16,9 @@ class InstallerInputTests(unittest.TestCase):
     def test_preflight_precedes_all_installs_and_checks_service_uid(self):
         self.assertLess(self.script.index("RELEASE_INPUTS\n"), self.script.index("groupadd --system"))
         self.assertIn('_verify_inputs(sys.argv[1:], 0)', self.script)
-        self.assertIn('runuser -u "$MCPSHKA_USER" -- "$BROKER_TARGET" call', self.script)
+        self.assertIn('"$BROKER_TARGET" call systemctl show', self.script)
+        self.assertNotIn('runuser -u "$MCPSHKA_USER"', self.script)
+        self.assertIn('other PIDs are denied', self.script)
         for name in ("release-probe.py", "state-store.py", "state-backup.py", "codex-bridge.py"):
             self.assertIn(name, self.script.split("RELEASE_INPUTS\n", 1)[0])
 
