@@ -56,11 +56,7 @@ write_status() {
 
 version_of() {
   local out
-  if id -u mcpshka >/dev/null 2>&1; then
-    out="$(runuser -u mcpshka -- "$1" version)" || return 1
-  else
-    out="$("$1" version)" || return 1
-  fi
+  out="$(python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$1" version)" || return 1
   [[ "$out" == mcpshka\ * ]] || return 1
   printf '%s' "${out#mcpshka }"
 }
@@ -139,7 +135,7 @@ rollback_after_swap() {
     exit 1
   fi
   mv -f "$tmp" "$TARGET"
-  if [[ -f /var/lib/mcpshka/state.mode ]] && [[ "$("$TARGET" state-store-support 2>/dev/null || true)" != "sqlite-v1" ]]; then
+  if [[ -f /var/lib/mcpshka/state.mode ]] && [[ "$(python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$TARGET" state-store-support 2>/dev/null || true)" != "sqlite-v1" ]]; then
     python3 "$STATE_HELPER" deactivate /var/lib/mcpshka >/dev/null || { write_status rollback_failed "" "$EXPECTED_OLD" "$(date -u +%FT%TZ)"; exit 1; }
   fi
   systemctl restart "$SERVICE" || true
@@ -215,7 +211,7 @@ fi
   fail_before_swap "staged candidate validation failed"
 }
 # Change authority only while the server is quiescent. No auth/broker changes.
-if [[ "$("$new_tmp" state-store-support 2>/dev/null || true)" == "sqlite-v1" ]]; then
+if [[ "$(python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$new_tmp" state-store-support 2>/dev/null || true)" == "sqlite-v1" ]]; then
   systemctl stop "$SERVICE" || fail_before_swap "cannot quiesce state"
   if ! python3 "$STATE_HELPER" activate /var/lib/mcpshka >/dev/null; then
     # Activation validation failure must never switch an existing authority.

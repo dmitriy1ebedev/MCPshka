@@ -162,7 +162,7 @@ git diff --check
 mkdir -p bin
 rm -f bin/remoutka bin/mspshka bin/mcpshka
 go build -trimpath -o bin/mcpshka ./cmd/mcpshka
-[[ "$(./bin/mcpshka version)" == "mcpshka 0.1.a.18" ]]
+[[ "$(python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$SOURCE_BIN" version)" == "mcpshka 0.1.a.18" ]]
 
 git add -A
 if ! git diff --cached --quiet; then
@@ -172,7 +172,7 @@ fi
 log "MCPshka source tested and committed"
 
 [[ -x "$SOURCE_BIN" ]] || { echo "missing new binary" >&2; exit 1; }
-[[ "$("$SOURCE_BIN" version)" == mcpshka* ]] || { echo "invalid MCPshka binary" >&2; exit 1; }
+[[ "$(python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$SOURCE_BIN" version)" == mcpshka* ]] || { echo "invalid MCPshka binary" >&2; exit 1; }
 [[ -f "$OLD_CFG/remoutka.env" ]] || { echo "missing legacy env" >&2; exit 1; }
 [[ -d "$NEW_REPO" ]] || { echo "new repo path missing" >&2; exit 1; }
 [[ ! -e "$NEW_STATE" ]] || { echo "new state path already exists" >&2; exit 1; }

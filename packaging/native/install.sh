@@ -24,7 +24,7 @@ if [[ ! -x "$SOURCE_BIN" ]]; then
   exit 1
 fi
 
-new_version="$("$SOURCE_BIN" version)"
+new_version="$(python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$SOURCE_BIN" version)"
 if [[ "$new_version" != mcpshka* ]]; then
   echo "source binary failed version check" >&2
   exit 1
@@ -49,7 +49,7 @@ chmod 600 "$ENV_FILE"
 [[ ! -e "$AUTH_HEADER_FILE" ]] || chmod 600 "$AUTH_HEADER_FILE"
 
 if [[ -x "$TARGET_BIN" ]]; then
-  "$TARGET_BIN" version >/dev/null
+  python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$TARGET_BIN" version >/dev/null
   prev_tmp="$(mktemp /usr/local/bin/.mcpshka.previous.XXXXXX)"
   cp -p "$TARGET_BIN" "$prev_tmp"
   chmod 755 "$prev_tmp"
@@ -58,7 +58,7 @@ fi
 
 new_tmp="$(mktemp /usr/local/bin/.mcpshka.new.XXXXXX)"
 install -m 0755 "$SOURCE_BIN" "$new_tmp"
-"$new_tmp" version >/dev/null
+python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$new_tmp" version >/dev/null
 mv -f "$new_tmp" "$TARGET_BIN"
 
 systemd-analyze verify "$UNIT_SOURCE" >/dev/null
@@ -71,7 +71,7 @@ systemctl enable mcpshka.service >/dev/null
 systemctl restart mcpshka.service
 systemctl --quiet is-active mcpshka.service
 
-installed_version="$("$TARGET_BIN" version)"
+installed_version="$(python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$TARGET_BIN" version)"
 printf 'installed: %s\n' "$installed_version"
 printf 'listen: 127.0.0.1:8765\n'
 printf 'auth registry: %s (0600)\n' "$AUTH_FILE"

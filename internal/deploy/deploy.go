@@ -564,11 +564,20 @@ func validateRootOwnedHelper(path string) error {
 }
 
 func binaryVersion(parent context.Context, path string) (string, error) {
-	ctx, cancel := context.WithTimeout(parent, 3*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, path, "version")
-	cmd.Env = policy.MinimalEnv("/var/lib/mcpshka/home")
-	out, err := cmd.Output()
+	var out []byte
+	var err error
+	if brokerclient.Enabled() {
+		out, err = brokerclient.Run(ctx, "release-probe", path, "version")
+	} else {
+		if os.Geteuid() == 0 {
+			return "", fmt.Errorf("root binary execution denied: isolated release probe required")
+		}
+		cmd := exec.CommandContext(ctx, path, "version")
+		cmd.Env = policy.MinimalEnv("/var/lib/mcpshka/home")
+		out, err = cmd.Output()
+	}
 	if err != nil {
 		return "", err
 	}

@@ -107,6 +107,14 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		if err := validateRootOwnedExecutable(bin); err != nil {
 			return nil, err
 		}
+	case "release-probe":
+		if err := validateReleaseProbe(args); err != nil {
+			return nil, err
+		}
+		bin = "/usr/local/libexec/mcpshka-release-probe.py"
+		if err := validateRootOwnedExecutable(bin); err != nil {
+			return nil, err
+		}
 	case "rescue":
 		if err := validateRescue(args); err != nil {
 			return nil, err
@@ -153,7 +161,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	child, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(child, bin, args...)
-	if family == "codex" || family == "state-backup" || family == "rescue" {
+	if family == "codex" || family == "state-backup" || family == "rescue" || family == "release-probe" {
 		// Keep the broker's ProtectHome/PrivateTmp/read-only filesystem intact.
 		// Only pinned short-lived capability clients run in bounded transient units.
 		digest := sha256.Sum256([]byte(family + "\x00" + strings.Join(args, "\x00")))
@@ -164,6 +172,9 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		}
 		if family == "state-backup" {
 			argv = append(argv, args[1])
+		}
+		if family == "release-probe" {
+			argv = append(argv[:len(argv)-3], "--property=CapabilityBoundingSet=CAP_DAC_READ_SEARCH", "--property=ProtectSystem=strict", "--property=ProtectHome=read-only", "--property=ReadWritePaths=/usr/local/bin", "/usr/bin/python3", "-I", "-S", bin, args[0], args[1])
 		}
 		cmd = exec.CommandContext(child, "/usr/bin/systemd-run", argv...)
 		if family == "codex" {

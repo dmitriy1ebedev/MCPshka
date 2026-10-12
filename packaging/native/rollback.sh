@@ -16,10 +16,10 @@ if [[ ! -x "$PREVIOUS" ]]; then
   exit 1
 fi
 
-"$PREVIOUS" version >/dev/null
+python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$PREVIOUS" version >/dev/null
 current_tmp=""
 if [[ -x "$TARGET" ]]; then
-  "$TARGET" version >/dev/null
+  python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$TARGET" version >/dev/null
   current_tmp="$(mktemp /usr/local/bin/.mcpshka.rollback.XXXXXX)"
   cp -p "$TARGET" "$current_tmp"
   chmod 755 "$current_tmp"
@@ -28,7 +28,7 @@ fi
 restore_tmp="$(mktemp /usr/local/bin/.mcpshka.restore.XXXXXX)"
 cp -p "$PREVIOUS" "$restore_tmp"
 chmod 755 "$restore_tmp"
-"$restore_tmp" version >/dev/null
+python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$restore_tmp" version >/dev/null
 mv -f "$restore_tmp" "$TARGET"
 
 if ! systemctl restart mcpshka.service || ! systemctl --quiet is-active mcpshka.service; then
@@ -43,4 +43,4 @@ fi
 if [[ -n "$current_tmp" && -x "$current_tmp" ]]; then
   mv -f "$current_tmp" "$PREVIOUS"
 fi
-printf 'rolled back to: %s\n' "$("$TARGET" version)"
+printf 'rolled back to: %s\n' "$(python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$TARGET" version)"
