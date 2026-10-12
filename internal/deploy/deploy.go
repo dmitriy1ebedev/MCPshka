@@ -36,6 +36,8 @@ type Status struct {
 	RollbackVersion  string `json:"rollback_version,omitempty"`
 	StartedAt        string `json:"started_at,omitempty"`
 	FinishedAt       string `json:"finished_at,omitempty"`
+	ExternalDNS      string `json:"external_dns,omitempty"`
+	ExternalHTTPS    string `json:"external_https,omitempty"`
 }
 
 type Result struct {

@@ -102,7 +102,7 @@ func TestVerifyMCPshkaProductionHealthy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !result.OK || !result.GitClean || result.Profile != "mcpshka-native" {
+	if !result.OK || !result.ExternalConnectivityOK || !result.GitClean || result.Profile != "mcpshka-native" {
 		t.Fatalf("unexpected result: %+v", result)
 	}
 	if result.InstalledVersion != "0.1.a.25" || result.RollbackVersion != "0.1.a.24" {
@@ -164,5 +164,31 @@ func TestVerifyRejectsUnsupportedProjectAndBadVersion(t *testing.T) {
 		if _, err := s.Verify(context.Background(), repo, version); err == nil {
 			t.Fatalf("accepted invalid expected version %q", version)
 		}
+	}
+}
+
+func TestVerifyExternalFailureKeepsLocalHealthButTunnelFailureDoesNot(t *testing.T) {
+	for _, tunnelReady := range []bool{true, false} {
+		t.Run(fmt.Sprint(tunnelReady), func(t *testing.T) {
+			s, repo := testVerifier(t)
+			get := s.get
+			s.get = func(ctx context.Context, url string) (int, string, error) {
+				if url == "https://api.openai.com/" {
+					return 0, "", fmt.Errorf("external HTTPS unavailable")
+				}
+				if url == "http://127.0.0.1:8768/readyz" && !tunnelReady {
+					return 503, "not ready", nil
+				}
+				return get(ctx, url)
+			}
+			s.lookup = func(context.Context, string) ([]string, error) { return nil, fmt.Errorf("external DNS unavailable") }
+			r, err := s.Verify(context.Background(), repo, "0.1.a.25")
+			if err != nil || r.OK != tunnelReady {
+				t.Fatalf("local health=%v tunnel ready=%v err=%v", r.OK, tunnelReady, err)
+			}
+			if r.ExternalConnectivityOK || findCheck(t, r, "dns").OK || findCheck(t, r, "outbound_https").OK {
+				t.Fatal("external failures hidden")
+			}
+		})
 	}
 }

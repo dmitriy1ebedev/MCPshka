@@ -1,0 +1,37 @@
+"""Exercise the actual deploy health functions with bounded dependency fixtures."""
+from pathlib import Path
+import subprocess
+import unittest
+
+SOURCE = Path(__file__).with_name("self-deploy.sh").read_text()
+
+def function(name):
+    return name + "() {" + SOURCE.split(name + "() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
+
+class DeployHealthTests(unittest.TestCase):
+    def test_external_outage_does_not_mask_local_or_tunnel_result(self):
+        for ready in (True, False):
+            with self.subTest(ready=ready):
+                script = r'''
+SERVICE=mcpshka.service
+TUNNEL=mcpshka-tunnel.service
+systemctl() { return 0; }
+sleep() { :; }
+timeout() { return 1; }
+curl() {
+  case "${*: -1}" in
+    http://127.0.0.1:8765/healthz) echo '{"status":"ok","version":"0.1.99"}' ;;
+    http://127.0.0.1:8768/readyz) echo "$READY" ;;
+    https://api.openai.com/) return 1 ;;
+    *) return 99 ;;
+  esac
+}
+'''
+                script += "READY=" + ("ready" if ready else "unavailable") + "\n"
+                script += function("observe_external_connectivity") + function("verify_runtime")
+                script += 'observe_external_connectivity\n[[ "$EXTERNAL_DNS" == unavailable && "$EXTERNAL_HTTPS" == unavailable ]] || exit 99\nverify_runtime 0.1.99\n'
+                result = subprocess.run(["/bin/bash", "-c", script], capture_output=True, timeout=3)
+                self.assertEqual(result.returncode, 0 if ready else 1, result.stderr.decode())
+
+if __name__ == "__main__":
+    unittest.main()

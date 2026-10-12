@@ -17,6 +17,8 @@ LOCK=/run/mcpshka-self-deploy.lock
 STATE_HELPER=/usr/local/libexec/mcpshka-state-store.py
 AUTH_MIGRATOR=/usr/local/libexec/mcpshka-migrate-auth-registry.py
 STARTED_AT="$(date -u +%FT%TZ)"
+EXTERNAL_DNS=unknown
+EXTERNAL_HTTPS=unknown
 
 [[ "$MODE" == "deploy" ]] || { echo "invalid mode" >&2; exit 2; }
 case "$ID" in
@@ -36,14 +38,14 @@ write_status() {
   local finished="${4:-}"
   local tmp
   if [[ -f /var/lib/mcpshka/state.mode ]]; then
-    printf '{"deployment_id":"%s","state":"%s","target_version":"%s","current_version":"%s","installed_version":"%s","rollback_version":"%s","started_at":"%s","finished_at":"%s"}\n' "$ID" "$state" "$EXPECTED_NEW" "$EXPECTED_OLD" "$installed" "$rollback" "$STARTED_AT" "$finished" | python3 "$STATE_HELPER" write /var/lib/mcpshka "deploys/$ID.json" >/dev/null
+    printf '{"deployment_id":"%s","state":"%s","target_version":"%s","current_version":"%s","installed_version":"%s","rollback_version":"%s","started_at":"%s","finished_at":"%s","external_dns":"%s","external_https":"%s"}\n' "$ID" "$state" "$EXPECTED_NEW" "$EXPECTED_OLD" "$installed" "$rollback" "$STARTED_AT" "$finished" "$EXTERNAL_DNS" "$EXTERNAL_HTTPS" | python3 "$STATE_HELPER" write /var/lib/mcpshka "deploys/$ID.json" >/dev/null
     return
   fi
   mkdir -p "$(dirname -- "$STATUS")"
   chmod 700 "$(dirname -- "$STATUS")"
   tmp="$(mktemp "${STATUS}.tmp.XXXXXX")"
-  printf '{"deployment_id":"%s","state":"%s","target_version":"%s","current_version":"%s","installed_version":"%s","rollback_version":"%s","started_at":"%s","finished_at":"%s"}\n' \
-    "$ID" "$state" "$EXPECTED_NEW" "$EXPECTED_OLD" "$installed" "$rollback" "$STARTED_AT" "$finished" >"$tmp"
+  printf '{"deployment_id":"%s","state":"%s","target_version":"%s","current_version":"%s","installed_version":"%s","rollback_version":"%s","started_at":"%s","finished_at":"%s","external_dns":"%s","external_https":"%s"}\n' \
+    "$ID" "$state" "$EXPECTED_NEW" "$EXPECTED_OLD" "$installed" "$rollback" "$STARTED_AT" "$finished" "$EXTERNAL_DNS" "$EXTERNAL_HTTPS" >"$tmp"
   if getent group mcpshka >/dev/null 2>&1; then
     chown root:mcpshka "$tmp"
     chmod 0640 "$tmp"
@@ -91,6 +93,13 @@ finally:
 PY
 }
 
+observe_external_connectivity() {
+  EXTERNAL_DNS=unavailable
+  EXTERNAL_HTTPS=unavailable
+  if timeout 4 getent ahostsv4 api.openai.com >/dev/null 2>&1; then EXTERNAL_DNS=available; fi
+  if curl -sS -o /dev/null --connect-timeout 4 --max-time 8 https://api.openai.com/; then EXTERNAL_HTTPS=available; fi
+}
+
 verify_runtime() {
   local want="$1"
   local i health ready
@@ -100,9 +109,8 @@ verify_runtime() {
     if systemctl -q is-active "$SERVICE" &&
        systemctl -q is-active "$TUNNEL" &&
        [[ "$health" == *"\"version\":\"$want\""* ]] &&
-       [[ "$ready" == "ready" ]] &&
-       getent ahostsv4 api.openai.com >/dev/null 2>&1 &&
-       curl -sS -o /dev/null --connect-timeout 4 --max-time 8 https://api.openai.com/; then
+       [[ "$health" == *'"status":"ok"'* ]] &&
+       [[ "$ready" == "ready" ]]; then
       return 0
     fi
     sleep 2
@@ -183,8 +191,8 @@ write_status running
 [[ "$(version_of "$TARGET" || true)" == "$EXPECTED_OLD" ]] || fail_before_swap "current version changed"
 systemctl -q is-active "$SERVICE" || fail_before_swap "service is not active"
 systemctl -q is-active "$TUNNEL" || fail_before_swap "tunnel is not active"
-getent ahostsv4 api.openai.com >/dev/null 2>&1 || fail_before_swap "DNS is not working"
-curl -sS -o /dev/null --connect-timeout 4 --max-time 8 https://api.openai.com/ || fail_before_swap "HTTPS is not working"
+observe_external_connectivity
+write_status running
 
 [[ -f "$AUTH_MIGRATOR" && ! -L "$AUTH_MIGRATOR" ]] || fail_before_swap "auth registry migrator is missing/unsafe"
 python3 "$AUTH_MIGRATOR" prepare >/dev/null || fail_before_swap "auth registry preparation failed"
@@ -235,5 +243,6 @@ if ! verify_runtime "$EXPECTED_NEW"; then
   rollback_after_swap "runtime verification failed"
 fi
 
+observe_external_connectivity
 write_status succeeded "$EXPECTED_NEW" "$EXPECTED_OLD" "$(date -u +%FT%TZ)"
 echo "deployed mcpshka $EXPECTED_NEW; rollback=$EXPECTED_OLD"

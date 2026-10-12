@@ -30,15 +30,16 @@ type Check struct {
 }
 
 type Result struct {
-	Root             string  `json:"root"`
-	Profile          string  `json:"profile"`
-	OK               bool    `json:"ok"`
-	ExpectedVersion  string  `json:"expected_version"`
-	InstalledVersion string  `json:"installed_version,omitempty"`
-	RollbackVersion  string  `json:"rollback_version,omitempty"`
-	Branch           string  `json:"branch,omitempty"`
-	GitClean         bool    `json:"git_clean"`
-	Checks           []Check `json:"checks"`
+	Root                   string  `json:"root"`
+	Profile                string  `json:"profile"`
+	OK                     bool    `json:"ok"`
+	ExpectedVersion        string  `json:"expected_version"`
+	InstalledVersion       string  `json:"installed_version,omitempty"`
+	RollbackVersion        string  `json:"rollback_version,omitempty"`
+	Branch                 string  `json:"branch,omitempty"`
+	GitClean               bool    `json:"git_clean"`
+	Checks                 []Check `json:"checks"`
+	ExternalConnectivityOK bool    `json:"external_connectivity_ok"`
 }
 
 type commandRunner func(context.Context, string, ...string) ([]byte, error)
@@ -183,11 +184,13 @@ func (s *Service) Verify(ctx context.Context, path, expectedVersion string) (Res
 	}
 
 	result.OK = true
+	result.ExternalConnectivityOK = true
 	for _, check := range result.Checks {
-		if !check.OK {
-			result.OK = false
-			break
+		if check.Name == "dns" || check.Name == "outbound_https" {
+			result.ExternalConnectivityOK = result.ExternalConnectivityOK && check.OK
+			continue
 		}
+		result.OK = result.OK && check.OK
 	}
 	return result, nil
 }
