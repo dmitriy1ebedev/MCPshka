@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -73,10 +74,24 @@ func PrepareOwnedGitBranch(ctx context.Context, storeID, id, permitID, branch st
 // Caller holds the root repository lock before the permit lock. The private
 // parent/UID/observer parameters permit real filesystem tests without root.
 func (c *Controller) prepareOwnedGitBranch(ctx context.Context, parent, id string, repo RepositoryIdentity, branch string, owner CandidateOwner, uid uint32, observer stoppedObserver, afterPublish func() error) (OwnedGitBranch, error) {
+	if !integrationqueue.ValidSourceBranch(branch) {
+		return OwnedGitBranch{}, ErrHold
+	}
+	return c.prepareOwnedGitRef(ctx, parent, id, repo, "refs/heads/"+branch, owner, uid, observer, afterPublish)
+}
+
+func validOwnedGitRef(ref string) bool {
+	return (strings.HasPrefix(ref, "refs/heads/") && integrationqueue.ValidSourceBranch(strings.TrimPrefix(ref, "refs/heads/"))) ||
+		(strings.HasPrefix(ref, "refs/mcpshka/recovery/owned-branches/") && idPattern.MatchString(strings.TrimPrefix(ref, "refs/mcpshka/recovery/owned-branches/")))
+}
+
+// Recovery refs use the same inode-before-publication journal. They cannot
+// match an integration source branch and therefore cannot acquire cleanup authority.
+func (c *Controller) prepareOwnedGitRef(ctx context.Context, parent, id string, repo RepositoryIdentity, ref string, owner CandidateOwner, uid uint32, observer stoppedObserver, afterPublish func() error) (OwnedGitBranch, error) {
 	if ctx.Err() != nil {
 		return OwnedGitBranch{}, ctx.Err()
 	}
-	if c.db == nil || !idPattern.MatchString(id) || !integrationqueue.ValidSourceBranch(branch) {
+	if c.db == nil || !idPattern.MatchString(id) || !validOwnedGitRef(ref) {
 		return OwnedGitBranch{}, ErrHold
 	}
 	if _, err := c.protectedRepositoryBirth(ctx, parent, repo, uid); err != nil {
@@ -93,7 +108,7 @@ func (c *Controller) prepareOwnedGitBranch(ctx context.Context, parent, id strin
 	if err := validateProtectedObjects(ctx, root, owner.PermitCommit); err != nil {
 		return OwnedGitBranch{}, ErrHold
 	}
-	want := OwnedGitBranch{Version: 1, ID: id, Repository: repo, Ref: "refs/heads/" + branch, Commit: owner.PermitCommit, Owner: owner, State: "CREATE_INTENT"}
+	want := OwnedGitBranch{Version: 1, ID: id, Repository: repo, Ref: ref, Commit: owner.PermitCommit, Owner: owner, State: "CREATE_INTENT"}
 	// A lost birth must reserve the name even before the ref exists.
 	reservationKey := ownedGitBranchNameKey(repo.CommonDir, want.Ref)
 	reservation, _ := json.Marshal(want)

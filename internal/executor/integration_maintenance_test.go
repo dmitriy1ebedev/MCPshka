@@ -14,6 +14,8 @@ type integrationMaintenanceFixture struct {
 	success                                 bool
 	ambiguous                               bool
 	stops, observations, recoveries, aborts int
+	retirements                             int
+	retireErr                               error
 }
 
 func (b *integrationMaintenanceFixture) Status(context.Context, string) (IntegrationRuntime, error) {
@@ -48,6 +50,10 @@ func (b *integrationMaintenanceFixture) Abort(context.Context, string) (Integrat
 	}
 	b.runtime.Claim.State = "FAILED"
 	return b.runtime.Claim, nil
+}
+func (b *integrationMaintenanceFixture) Retire(context.Context, string) error {
+	b.retirements++
+	return b.retireErr
 }
 func integrationMaintenanceTestFixture() (*integrationMaintenanceFixture, string) {
 	id := strings.Repeat("a", 64)
@@ -94,6 +100,28 @@ func TestIntegrationMaintenanceResultThenFenceThenGitCompletion(t *testing.T) {
 	}
 	if b.stops != 1 || b.recoveries != 1 {
 		t.Fatal("terminal mutation repeated")
+	}
+	if b.retirements != 2 {
+		t.Fatal("released integration did not run idempotent retirement", b.retirements)
+	}
+}
+
+func TestIntegrationMaintenanceRetirementHoldNeverUndoesCompletion(t *testing.T) {
+	b, id := integrationMaintenanceTestFixture()
+	b.runtime.Claim.State = "RELEASED"
+	b.retireErr = ErrHold
+	if err := maintainIntegrationWorker(context.Background(), id, b); !errors.Is(err, ErrHold) {
+		t.Fatal(err)
+	}
+	if b.retirements != 1 || b.recoveries != 0 || b.stops != 0 || b.runtime.Claim.State != "RELEASED" {
+		t.Fatal("cleanup hold changed completed integration", b)
+	}
+	b.runtime.Claim.State = "FAILED"
+	if err := maintainIntegrationWorker(context.Background(), id, b); err != nil {
+		t.Fatal(err)
+	}
+	if b.retirements != 1 {
+		t.Fatal("failed branch was retired")
 	}
 }
 func TestIntegrationMaintenanceLostExitDoesNotManufactureSuccess(t *testing.T) {

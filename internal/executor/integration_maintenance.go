@@ -13,6 +13,7 @@ type integrationMaintenanceBackend interface {
 	RecoverFence(context.Context, string) (IntegrationRuntime, error)
 	Recover(context.Context, string) (IntegrationClaim, error)
 	Abort(context.Context, string) (IntegrationClaim, error)
+	Retire(context.Context, string) error
 }
 type liveIntegrationMaintenance struct{}
 
@@ -30,6 +31,10 @@ func (liveIntegrationMaintenance) Recover(ctx context.Context, id string) (Integ
 }
 func (liveIntegrationMaintenance) Abort(ctx context.Context, id string) (IntegrationClaim, error) {
 	return AbortProtectedIntegration(ctx, id)
+}
+func (liveIntegrationMaintenance) Retire(ctx context.Context, id string) error {
+	_, err := RetireOwnedGitBranch(ctx, id)
+	return err
 }
 
 // Only already-dispatched, root-sealed integrations are continued. Neither
@@ -93,7 +98,10 @@ func maintainIntegrationWorker(ctx context.Context, id string, b integrationMain
 	if runtime.Claim.ApprovalID != id || runtime.Launch.ApprovalID != id || !sameIntegrationClaim(runtime.Claim, runtime.Launch.Claim) || runtime.Worker.Pin != runtime.Launch.Pin || len(runtime.Worker.Launches) != 1 || runtime.Worker.Launches[0].ID != runtime.Launch.LaunchID {
 		return ErrHold
 	}
-	if runtime.Claim.State == "RELEASED" || runtime.Claim.State == "FAILED" {
+	if runtime.Claim.State == "RELEASED" {
+		return b.Retire(ctx, id)
+	}
+	if runtime.Claim.State == "FAILED" {
 		return nil
 	}
 	if !runtime.Dispatched || (runtime.Claim.State != "HELD" && runtime.Claim.State != "EFFECT_INTENT") {
@@ -124,7 +132,7 @@ func maintainIntegrationWorker(ctx context.Context, id string, b integrationMain
 		if claim.State != "RELEASED" || !sameIntegrationClaim(claim, runtime.Claim) {
 			return ErrHold
 		}
-		return nil
+		return b.Retire(ctx, id)
 	}
 	if !errors.Is(err, ErrHold) {
 		return err

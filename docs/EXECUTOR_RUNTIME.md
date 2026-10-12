@@ -65,3 +65,13 @@ resource is reserved to one approval ID; retries of that approval are allowed,
 while another task receives HOLD. Ownership participates in the approval digest.
 Cold inspection keeps immutable birth/reservation pins readable independently
 of the ref, so a future journaled retirement cannot erase historical evidence.
+
+After a successful integration reaches `RELEASED`, root maintenance retires its
+owned development branch only after fresh writer fencing and ancestry checks.
+It first publishes an inode-pinned recovery ref with a verified object graph,
+then journals `DELETE_INTENT` before removing the exact original ref inode.
+Replay completes the journal without repeating deletion; replaced refs, missing
+recovery objects, active writers and unknown ownership stay HOLD. Failed
+integrations preserve their branch. Birth and approval evidence remain readable.
+This retires protected owned branches only; linked worktree cleanup is not
+supported by the protected bare-store layout.
