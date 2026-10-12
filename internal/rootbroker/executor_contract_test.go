@@ -28,6 +28,23 @@ func TestExecutorContractRejectsCallerCommandAndPaths(t *testing.T) {
 	}
 }
 
+func TestCandidateRetirementContract(t *testing.T) {
+	id, fingerprint := strings.Repeat("a", 32), strings.Repeat("b", 64)
+	for _, pin := range []string{"", fingerprint} {
+		if err := validateExecutor([]string{"candidate-retire", id, pin}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := validateExecutor([]string{"candidate-publish", id}); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"candidate-retire", "../candidate", fingerprint}, {"candidate-retire", id, "true"}, {"candidate-retire", id, fingerprint, "/usr/local/bin/other"}, {"candidate-publish", id, fingerprint}, {"candidate-publish", "../approval"}} {
+		if validateExecutor(args) == nil {
+			t.Fatalf("caller authority accepted: %v", args)
+		}
+	}
+}
+
 func TestIntegrationApprovalBrokerAcceptsOnlyPinnedReadonlyLookup(t *testing.T) {
 	permit, approval := strings.Repeat("a", 32), strings.Repeat("b", 64)
 	if err := validateExecutor([]string{"integration-status", permit, approval}); err != nil {

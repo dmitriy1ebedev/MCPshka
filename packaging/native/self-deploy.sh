@@ -159,6 +159,25 @@ if ! flock -n 9; then
   exit 75
 fi
 
+# Lock order matches candidate retirement: deployment, then private store.
+python3 -I -S - <<'PY'
+import os, stat
+parent = "/var/lib/mcpshka-executor/candidates"
+for path in ("/var/lib/mcpshka-executor", parent):
+    s = os.lstat(path)
+    if not stat.S_ISDIR(s.st_mode) or s.st_uid != 0 or stat.S_IMODE(s.st_mode) != 0o700:
+        raise SystemExit("candidate store is unverified: HOLD")
+fd = os.open(parent + "/.store.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+try:
+    s = os.fstat(fd)
+    if not stat.S_ISREG(s.st_mode) or s.st_uid != 0 or stat.S_IMODE(s.st_mode) != 0o600 or s.st_nlink != 1:
+        raise SystemExit("candidate store lock is unverified: HOLD")
+finally:
+    os.close(fd)
+PY
+exec 8>>/var/lib/mcpshka-executor/candidates/.store.lock
+flock -n 8 || { echo "candidate store busy: HOLD" >&2; exit 75; }
+
 # Give the MCP response enough time to reach the caller before the agent restarts.
 sleep 3
 write_status running

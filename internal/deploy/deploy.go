@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/executor"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/statestore"
 )
@@ -74,16 +75,17 @@ type ServiceUserMigrationStatus struct {
 }
 
 type CandidateCleanup struct {
-	Root            string   `json:"root"`
-	CurrentVersion  string   `json:"current_version"`
-	RollbackVersion string   `json:"rollback_version,omitempty"`
-	Keep            []string `json:"keep"`
-	Remove          []string `json:"remove"`
-	RemoveBytes     int64    `json:"remove_bytes"`
-	Fingerprint     string   `json:"fingerprint"`
-	Applied         bool     `json:"applied"`
-	Unknown         []string `json:"unknown,omitempty"`
-	HoldReason      string   `json:"hold_reason,omitempty"`
+	Root            string                        `json:"root"`
+	CurrentVersion  string                        `json:"current_version"`
+	RollbackVersion string                        `json:"rollback_version,omitempty"`
+	Keep            []string                      `json:"keep"`
+	Remove          []string                      `json:"remove"`
+	RemoveBytes     int64                         `json:"remove_bytes"`
+	Fingerprint     string                        `json:"fingerprint"`
+	Applied         bool                          `json:"applied"`
+	Unknown         []string                      `json:"unknown,omitempty"`
+	HoldReason      string                        `json:"hold_reason,omitempty"`
+	Receipt         *executor.CandidateRetirement `json:"receipt,omitempty"`
 }
 
 type commandRunner func(context.Context, string, ...string) ([]byte, error)
@@ -487,6 +489,28 @@ func (s *Service) CleanupCandidates(ctx context.Context, path, expectedFingerpri
 		return out, fmt.Errorf("candidate cleanup HOLD: %s", out.HoldReason)
 	}
 	out.Applied = true
+	return out, nil
+}
+
+func (s *Service) CleanupOwnedCandidate(ctx context.Context, path, id, fingerprint string) (CandidateCleanup, error) {
+	root, err := s.policy.ResolveExisting(path)
+	if err != nil || filepath.Clean(root) != s.repoRoot || len(id) != 32 || strings.ToLower(id) != id {
+		return CandidateCleanup{}, fmt.Errorf("owned candidate scope invalid: HOLD")
+	}
+	if _, err := hex.DecodeString(id); err != nil {
+		return CandidateCleanup{}, fmt.Errorf("candidate identity invalid: HOLD")
+	}
+	raw, err := brokerclient.Run(ctx, "executor", "candidate-retire", id, fingerprint)
+	if err != nil {
+		return CandidateCleanup{}, err
+	}
+	var receipt executor.CandidateRetirement
+	if err := json.Unmarshal(raw, &receipt); err != nil || receipt.Version != 1 || receipt.Candidate.ID != id || receipt.Candidate.Parent.CommonDir != executor.CandidateArtifactRoot || receipt.Fingerprint == "" || fingerprint != "" && fingerprint != receipt.Fingerprint || receipt.State != "PLANNED" && receipt.State != "DELETE_INTENT" && receipt.State != "DELETED" {
+		return CandidateCleanup{}, fmt.Errorf("candidate receipt invalid: HOLD")
+	}
+	out := CandidateCleanup{Root: root, Fingerprint: receipt.Fingerprint, Keep: []string{}, Remove: []string{}, Receipt: &receipt, Applied: receipt.State == "DELETED"}
+	out.Remove = []string{id + ".candidate"}
+	out.RemoveBytes = receipt.Candidate.Size
 	return out, nil
 }
 

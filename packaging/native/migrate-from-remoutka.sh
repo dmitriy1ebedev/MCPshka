@@ -2,6 +2,10 @@
 set -euo pipefail
 umask 077
 
+[[ $EUID -eq 0 ]] || { echo "must run as root" >&2; exit 1; }
+exec 9>/run/mcpshka-self-deploy.lock
+flock -n 9 || { echo "deployment busy: HOLD" >&2; exit 75; }
+
 export HOME=/root
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export GOPATH=/root/go

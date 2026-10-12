@@ -26,6 +26,18 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "executor-approve-candidate":
+		if len(os.Args) != 7 || os.Geteuid() != 0 {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		r, err := executor.ApproveCandidateCopy(ctx, os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "candidate approval:", err)
+			os.Exit(1)
+		}
+		json.NewEncoder(os.Stdout).Encode(r)
 	case "executor-prepare-canary":
 		if len(os.Args) != 3 {
 			os.Exit(2)

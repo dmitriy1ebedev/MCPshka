@@ -9,6 +9,8 @@ if [[ $EUID -ne 0 ]]; then
   echo "rollback.sh must run as root" >&2
   exit 1
 fi
+exec 9>/run/mcpshka-self-deploy.lock
+flock -n 9 || { echo "deployment busy: HOLD" >&2; exit 75; }
 if [[ ! -x "$PREVIOUS" ]]; then
   echo "no rollback binary: $PREVIOUS" >&2
   exit 1

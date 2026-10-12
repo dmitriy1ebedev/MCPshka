@@ -385,6 +385,7 @@ type ProjectDeployStatusInput struct {
 type ProjectCandidateCleanupInput struct {
 	ContractApprovalToken string `json:"contract_approval_token,omitempty"`
 	Path                  string "json:\"path\" jsonschema:\"MCPshka repository path.\""
+	CandidateID           string `json:"candidate_id,omitempty" jsonschema:"Optional root-issued private candidate ID. Without it, only the legacy inbox is inspected and UNKNOWN objects are preserved."`
 	ExpectedFingerprint   string "json:\"expected_fingerprint,omitempty\" jsonschema:\"Fingerprint returned by a dry-run. Omit for planning; supply the exact value to apply.\""
 	IdempotencyKey        string "json:\"idempotency_key\" jsonschema:\"Required when applying cleanup so retries cannot repeat a mutation.\""
 }
@@ -1360,6 +1361,10 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 		Description: "Start one executable without shell interpretation after command-class policy checks. Optional idempotency_key makes transport retries return the original job instead of launching a duplicate. Compatibility: command=mcpshka with args beginning traffic-route is handled in-process through the bounded DIAG root-broker bridge so older cached MCP tool schemas remain usable without granting generic sudo.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ExecStartInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "candidate-image" {
+			out, err := candidatePublishCompat(ctx, manager, leases, in)
+			return nil, out, err
+		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "executor-fence" {
 			out, e := executorFenceCompat(ctx, manager, in)
 			return nil, out, e
@@ -2022,8 +2027,19 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 		Description: "Snapshot bounded candidate content and actual production/rollback identities. UNKNOWN ownership or writer exclusion returns HOLD; filename/state-directory prefixes never authorize deletion. Apply requires the exact fingerprint and idempotency.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectCandidateCleanupInput) (*mcp.CallToolResult, deploy.CandidateCleanup, error) {
+		leaseView, err := leases.Status(in.Path)
+		if err != nil {
+			return nil, deploy.CandidateCleanup{}, err
+		}
+		in.Path = leaseView.ProjectRoot
+		cleanup := func(fingerprint string) (deploy.CandidateCleanup, error) {
+			if in.CandidateID != "" {
+				return deploys.CleanupOwnedCandidate(ctx, in.Path, in.CandidateID, fingerprint)
+			}
+			return deploys.CleanupCandidates(ctx, in.Path, fingerprint)
+		}
 		if strings.TrimSpace(in.ExpectedFingerprint) == "" {
-			out, err := deploys.CleanupCandidates(ctx, in.Path, "")
+			out, err := cleanup("")
 			return nil, out, err
 		}
 		if strings.TrimSpace(in.IdempotencyKey) == "" {
@@ -2032,9 +2048,12 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 		payload := struct {
 			Path        string
 			Fingerprint string
-		}{in.Path, in.ExpectedFingerprint}
+			CandidateID string
+		}{in.Path, in.ExpectedFingerprint, in.CandidateID}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_cleanup_candidates", payload, func() (deploy.CandidateCleanup, error) {
-			return deploys.CleanupCandidates(ctx, in.Path, in.ExpectedFingerprint)
+			var out deploy.CandidateCleanup
+			err := candidateCleanupAdmission(manager, leases, in.Path, func() error { var e error; out, e = cleanup(in.ExpectedFingerprint); return e })
+			return out, err
 		})
 		if logger := manager.AuditLogger(); logger != nil {
 			result := "applied"

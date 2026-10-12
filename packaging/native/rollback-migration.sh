@@ -11,6 +11,8 @@ else
 fi
 [[ -d "$BACKUP" ]] || { echo "backup not found: $BACKUP" >&2; exit 1; }
 [[ $EUID -eq 0 ]] || { echo "must run as root" >&2; exit 1; }
+exec 9>/run/mcpshka-self-deploy.lock
+flock -n 9 || { echo "deployment busy: HOLD" >&2; exit 75; }
 
 systemctl stop mcpshka-tunnel.service >/dev/null 2>&1 || true
 systemctl stop mcpshka.service >/dev/null 2>&1 || true

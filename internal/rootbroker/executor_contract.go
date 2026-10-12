@@ -15,6 +15,12 @@ var integrationApprovalID = regexp.MustCompile("^[0-9a-f]{64}$")
 const executorHelper = "/usr/local/libexec/mcpshka-broker"
 
 func validateExecutor(args []string) error {
+	if len(args) == 2 && args[0] == "candidate-publish" && executorID.MatchString(args[1]) {
+		return nil
+	}
+	if len(args) == 3 && args[0] == "candidate-retire" && executorID.MatchString(args[1]) && (args[2] == "" || integrationApprovalID.MatchString(args[2])) {
+		return nil
+	}
 	if len(args) == 3 && (integrationExecutorAction(args[0])) && executorID.MatchString(args[1]) && integrationApprovalID.MatchString(args[2]) {
 		return nil
 	}
@@ -36,6 +42,20 @@ func executorUnitArgs(permitID, launchID string) []string {
 func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	if e := validateExecutor(args); e != nil {
 		return nil, e
+	}
+	if args[0] == "candidate-publish" {
+		r, err := executor.PublishApprovedCandidate(ctx, args[1])
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(r)
+	}
+	if args[0] == "candidate-retire" {
+		r, err := executor.RetireCandidateImage(ctx, args[1], args[2])
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(r)
 	}
 	c, m, e := executor.OpenPermit(args[1])
 	if e != nil {
