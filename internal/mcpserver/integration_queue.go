@@ -21,6 +21,7 @@ type IntegrationEnqueueInput struct {
 	TargetBranch   string `json:"target_branch"`
 	TargetHead     string `json:"target_head"`
 	RoadmapSHA     string `json:"roadmap_sha256"`
+	OwnedBranchID  string `json:"owned_branch_id,omitempty"`
 	Scope          string `json:"scope"`
 	IdempotencyKey string `json:"idempotency_key"`
 }
@@ -41,7 +42,7 @@ func registerIntegrationTools(r *toolRegistry, e *integrationqueue.Runtime) {
 		return nil, out, err
 	})
 	addTool(r, &mcp.Tool{Name: "integration_enqueue", Description: "Durably admit an authenticated owner's fixed commit, target HEAD and ROADMAP scope. Atomic bounded admission shared by linked worktrees; no Git mutation or automatic approval.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in IntegrationEnqueueInput) (*mcp.CallToolResult, integrationqueue.RuntimeStatus, error) {
-		out, err := e.Enqueue(ctx, integrationqueue.Request{Owner: uploadOwner(ctx), Path: in.Path, ID: in.ID, Branch: in.Branch, Commit: in.Commit, TargetBranch: in.TargetBranch, TargetHead: in.TargetHead, RoadmapSHA: in.RoadmapSHA, Scope: in.Scope})
+		out, err := e.Enqueue(ctx, integrationqueue.Request{Owner: uploadOwner(ctx), Path: in.Path, ID: in.ID, Branch: in.Branch, Commit: in.Commit, TargetBranch: in.TargetBranch, TargetHead: in.TargetHead, RoadmapSHA: in.RoadmapSHA, Scope: in.Scope, OwnedBranchID: in.OwnedBranchID})
 		return nil, out, err
 	})
 	addTool(r, &mcp.Tool{Name: "integration_cancel", Description: "Cancel the authenticated owner's pending integration intent using its exact commit. Idempotent cancellation never changes Git.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in IntegrationCancelInput) (*mcp.CallToolResult, integrationqueue.RuntimeStatus, error) {
@@ -97,7 +98,7 @@ func integrationCompat(ctx context.Context, e *integrationqueue.Runtime, m *jobs
 	case action == "enqueue" && len(in.Args) == 3:
 		var v IntegrationEnqueueInput
 		if err = decodeIntegrationInput(in.Args[2], &v); err == nil {
-			out, err = e.Enqueue(ctx, integrationqueue.Request{Owner: uploadOwner(ctx), Path: v.Path, ID: v.ID, Branch: v.Branch, Commit: v.Commit, TargetBranch: v.TargetBranch, TargetHead: v.TargetHead, RoadmapSHA: v.RoadmapSHA, Scope: v.Scope})
+			out, err = e.Enqueue(ctx, integrationqueue.Request{Owner: uploadOwner(ctx), Path: v.Path, ID: v.ID, Branch: v.Branch, Commit: v.Commit, TargetBranch: v.TargetBranch, TargetHead: v.TargetHead, RoadmapSHA: v.RoadmapSHA, Scope: v.Scope, OwnedBranchID: v.OwnedBranchID})
 		}
 	case action == "cancel" && len(in.Args) == 3:
 		var v IntegrationCancelInput

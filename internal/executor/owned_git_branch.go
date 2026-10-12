@@ -31,6 +31,11 @@ type OwnedGitBranch struct {
 
 func ownedGitBranchKey(id string) string { return "executor/owned-git-branches/" + id + ".json" }
 
+func ownedGitBranchNameKey(repo, ref string) string {
+	sum := sha256.Sum256([]byte(repo + "\x00" + ref))
+	return "executor/owned-git-branch-names/" + hex.EncodeToString(sum[:]) + ".json"
+}
+
 // PrepareOwnedGitBranch is an operator action for a requested development
 // branch in an existing protected store. It creates no worktree and grants no
 // execution, integration, deletion, or authority over legacy source branches.
@@ -90,8 +95,7 @@ func (c *Controller) prepareOwnedGitBranch(ctx context.Context, parent, id strin
 	}
 	want := OwnedGitBranch{Version: 1, ID: id, Repository: repo, Ref: "refs/heads/" + branch, Commit: owner.PermitCommit, Owner: owner, State: "CREATE_INTENT"}
 	// A lost birth must reserve the name even before the ref exists.
-	sum := sha256.Sum256([]byte(repo.CommonDir + "\x00" + want.Ref))
-	reservationKey := "executor/owned-git-branch-names/" + hex.EncodeToString(sum[:]) + ".json"
+	reservationKey := ownedGitBranchNameKey(repo.CommonDir, want.Ref)
 	reservation, _ := json.Marshal(want)
 	reserved, err := c.db.PutIfAbsent(reservationKey, reservation)
 	if err != nil {

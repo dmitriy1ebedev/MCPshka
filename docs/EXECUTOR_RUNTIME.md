@@ -57,3 +57,11 @@ Creation records the new ref inode before publication, then confirms `READY`;
 replay checks the inode and commit without recreating or adopting another ref.
 An interrupted unrecorded inode remains HOLD. No legacy branch or worktree is
 adopted. This constructor grants no integration or cleanup permission.
+
+Integration intent may carry `owned_branch_id`. It remains untrusted at MCP
+admission. Root approval requires the exact sealed repository, ref, commit,
+test permit and launch, live inode provenance and fresh stopped fencing. The
+resource is reserved to one approval ID; retries of that approval are allowed,
+while another task receives HOLD. Ownership participates in the approval digest.
+Cold inspection keeps immutable birth/reservation pins readable independently
+of the ref, so a future journaled retirement cannot erase historical evidence.

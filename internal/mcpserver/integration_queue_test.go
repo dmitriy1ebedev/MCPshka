@@ -76,7 +76,7 @@ func TestIntegrationQueueMCPColdAdmissionAndCancel(t *testing.T) {
 		return cs, func() { cs.Close(); ss.Close(); manager.Close(time.Second) }
 	}
 	cs, closeFirst := startClient("controller-a")
-	args := map[string]any{"path": root, "id": "candidate-1", "branch": "feature", "commit": commit, "target_branch": "main", "target_head": base, "roadmap_sha256": scan.SHA256, "scope": "P7", "idempotency_key": "enqueue-1"}
+	args := map[string]any{"path": root, "id": "candidate-1", "branch": "feature", "commit": commit, "target_branch": "main", "target_head": base, "roadmap_sha256": scan.SHA256, "scope": "P7", "idempotency_key": "enqueue-1", "owned_branch_id": strings.Repeat("a", 32)}
 	for i := 0; i < 2; i++ {
 		res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "integration_enqueue", Arguments: args})
 		if err != nil || res.IsError {
@@ -98,6 +98,9 @@ func TestIntegrationQueueMCPColdAdmissionAndCancel(t *testing.T) {
 	var status integrationqueue.RuntimeStatus
 	if err := json.Unmarshal(raw, &status); err != nil || !status.Found || status.Pending != 1 {
 		t.Fatalf("durable status: %s %v", raw, err)
+	}
+	if status.Item == nil || status.Item.Request.OwnedBranchID != strings.Repeat("a", 32) {
+		t.Fatal("MCP dropped resource binding")
 	}
 	cancel := map[string]any{"path": root, "id": "candidate-1", "commit": commit, "idempotency_key": "cancel-1"}
 	res, err = cold.CallTool(context.Background(), &mcp.CallToolParams{Name: "integration_cancel", Arguments: cancel})

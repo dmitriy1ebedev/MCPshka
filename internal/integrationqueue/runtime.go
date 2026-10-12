@@ -25,18 +25,20 @@ const runtimeRecordLimit = 4 << 20
 
 var roadmapDigest = regexp.MustCompile(`^[0-9a-f]{64}$`)
 var phaseScope = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+var ownedBranchID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 // Request pins intent only. Admission never approves tests, review or Git mutation.
 type Request struct {
-	Owner        string `json:"owner"`
-	Path         string `json:"path"`
-	ID           string `json:"id"`
-	Branch       string `json:"branch"`
-	Commit       string `json:"commit"`
-	TargetBranch string `json:"target_branch"`
-	TargetHead   string `json:"target_head"`
-	RoadmapSHA   string `json:"roadmap_sha256"`
-	Scope        string `json:"scope"`
+	Owner         string `json:"owner"`
+	Path          string `json:"path"`
+	ID            string `json:"id"`
+	Branch        string `json:"branch"`
+	Commit        string `json:"commit"`
+	TargetBranch  string `json:"target_branch"`
+	TargetHead    string `json:"target_head"`
+	RoadmapSHA    string `json:"roadmap_sha256"`
+	Scope         string `json:"scope"`
+	OwnedBranchID string `json:"owned_branch_id,omitempty"`
 }
 
 type RuntimeItem struct {
@@ -110,7 +112,8 @@ func ValidRequest(r Request) bool {
 	return len(r.Owner) > 0 && len(r.Owner) <= 256 && !strings.ContainsAny(r.Owner, "\x00\r\n") && filepath.IsAbs(r.Path) && filepath.Clean(r.Path) == r.Path && len(r.Path) <= 4096 &&
 		requestID.MatchString(r.ID) && safeBranch(r.Branch) && hexCommit.MatchString(r.Commit) &&
 		safeTargetBranch(r.TargetBranch) && r.Branch != r.TargetBranch && hexCommit.MatchString(r.TargetHead) &&
-		roadmapDigest.MatchString(r.RoadmapSHA) && phaseScope.MatchString(r.Scope)
+		roadmapDigest.MatchString(r.RoadmapSHA) && phaseScope.MatchString(r.Scope) &&
+		(r.OwnedBranchID == "" || ownedBranchID.MatchString(r.OwnedBranchID))
 }
 
 func executionID(key, id string) string { return runtimeDigest(key + ":" + id)[:32] }

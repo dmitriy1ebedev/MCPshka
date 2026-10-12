@@ -184,7 +184,17 @@ func (c *Controller) recordIntegrationApproval(ctx context.Context, m Manifest, 
 	if !ok || spec.Profile != "project-test-v1" || spec.validate() != nil || strings.Join(spec.Command, " ") != "go test -p 1 ./"+m.Source.Package {
 		return IntegrationApproval{}, ErrHold
 	}
+	if item.Request.OwnedBranchID != "" {
+		if err := c.validateOwnedBranchBinding(ctx, ProtectedRepositoryRoot, 0, item.Request, repo, m.Pin, s.Result.LaunchID, SystemdFence{}); err != nil {
+			return IntegrationApproval{}, ErrHold
+		}
+	}
 	a := IntegrationApproval{Version: 1, ID: integrationApprovalID(item), Request: item.Request, ExecutionID: item.ExecutionID, Repository: repo, TestPin: m.Pin, Source: *m.Source, LaunchID: s.Result.LaunchID, Identity: s.Result.Identity, Review: review, IssuedAt: time.Now().UTC()}
+	if a.Request.OwnedBranchID != "" {
+		if err := c.reserveOwnedBranchApproval(ctx, a.Request.OwnedBranchID, a.ID); err != nil {
+			return IntegrationApproval{}, ErrHold
+		}
+	}
 	raw, err := json.Marshal(a)
 	if err != nil {
 		return IntegrationApproval{}, err
@@ -216,6 +226,16 @@ func (c *Controller) inspectIntegrationApproval(ctx context.Context, item integr
 	dec.DisallowUnknownFields()
 	if len(raw) > 16384 || dec.Decode(&a) != nil || dec.Decode(new(any)) != io.EOF || a.Version != 1 || a.ID != integrationApprovalID(item) || a.Request != item.Request || a.ExecutionID != item.ExecutionID || a.Repository != repo || !validIntegrationPins(item, repo, a.Review) || !validSource(&a.Source) || a.Source.Repo != item.Request.Path || a.Source.Commit != item.Request.Commit || a.IssuedAt.IsZero() || a.IssuedAt.After(time.Now().Add(time.Minute)) {
 		return IntegrationApproval{}, ErrHold
+	}
+	// Historical approvals remain inspectable after journaled retirement;
+	// issuance requires live provenance, inspection verifies immutable pins.
+	if a.Request.OwnedBranchID != "" {
+		if err := c.inspectOwnedBranchApproval(ctx, a.Request.OwnedBranchID, a.ID); err != nil {
+			return IntegrationApproval{}, ErrHold
+		}
+		if _, err := c.ownedBranchApprovalPins(ctx, a.Request, repo, a.TestPin, a.LaunchID); err != nil {
+			return IntegrationApproval{}, ErrHold
+		}
 	}
 	s, err := c.Inspect(ctx, a.TestPin)
 	if err != nil || s.State != "FENCED" || s.Result == nil || s.Result.State != "SUCCEEDED" || s.Result.LaunchID != a.LaunchID || s.Result.Identity != a.Identity {
