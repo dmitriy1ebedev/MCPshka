@@ -1881,6 +1881,10 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 				return ProjectTestResult{}, err
 			}
 			opts := projectJobOptions(in.TimeoutSeconds, in.OutputLimitBytes)
+			if plan.Kind == "go" {
+				opts.PrivateTemp = true
+				opts.Env = map[string]string{"GOMAXPROCS": "2"}
+			}
 			job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
 			return ProjectTestResult{Plan: plan, Job: job}, err
 		})
@@ -2232,7 +2236,12 @@ func profileJobOptions(plan projectprofile.Plan, requestedTimeout, requestedOutp
 	if requestedOutput > 0 && requestedOutput < output {
 		output = requestedOutput
 	}
-	return projectJobOptions(timeout, output)
+	opts := projectJobOptions(timeout, output)
+	if plan.Profile == "mcpshka" {
+		opts.PrivateTemp = true
+		opts.Env = map[string]string{"GOMAXPROCS": "2"}
+	}
+	return opts
 }
 
 func RunStdio(ctx context.Context) error {

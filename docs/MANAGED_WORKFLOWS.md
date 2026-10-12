@@ -1,5 +1,23 @@
 # Managed bounded workflows
 
+## Reproducible Go test storage
+
+Native `project_test` Go jobs and ordinary built-in MCPshka `project_run`
+workflows use job-owned `PrivateTemp` storage and `GOMAXPROCS=2`. Managed
+workflow execution keeps `GOMAXPROCS=1` and its stricter resource limits.
+Temporary files remain
+inside the durable job directory; the existing job reaper owns their lifecycle.
+The job-state filesystem must satisfy the disk reserve; moving temporary
+files does not waive admission or fencing.
+
+On H96, `/tmp` is a 1.9 GiB tmpfs and cannot satisfy the mandatory 3 GiB reserve.
+Artifact upload fixtures and protected executor import/ref fixtures therefore
+fail there by design. Direct bounded `exec_start` Go tests must explicitly use
+`TMPDIR=/var/tmp`, `GOMAXPROCS=2` and `-p=1`, or use the native project runner.
+Keep test output, terminal job state and exit code as evidence. A timeout or
+HOLD is not a successful test. Run targeted, full, race and vet checks separately
+within host budgets; production reserve/security checks must remain enabled.
+
 ## Administrative writer transfer — development checkpoint (2026-10-09)
 
 Branch `chatgpt/admin-lease-transfer-20261009` in isolated worktree

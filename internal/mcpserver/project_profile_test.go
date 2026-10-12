@@ -403,8 +403,11 @@ func TestManagedWorkflowHandoffAcrossMCPSessions(t *testing.T) {
 }
 
 func TestProfileJobOptionsCannotRaiseLimits(t *testing.T) {
-	plan := projectprofile.Plan{TimeoutSeconds: 30, OutputLimitBytes: 4096}
+	plan := projectprofile.Plan{Profile: "mcpshka", TimeoutSeconds: 30, OutputLimitBytes: 4096}
 	opts := profileJobOptions(plan, 300, 65536)
+	if !opts.PrivateTemp || opts.Env["GOMAXPROCS"] != "2" {
+		t.Fatal("MCPshka workflow lacks managed disk-backed temporary storage or bounded Go parallelism")
+	}
 	if got := int64(opts.Timeout / time.Second); got != 30 {
 		t.Fatalf("timeout=%d want=30", got)
 	}

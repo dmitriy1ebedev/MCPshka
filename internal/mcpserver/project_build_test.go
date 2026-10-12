@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -93,4 +95,71 @@ func TestProjectBuildToolStartsAndCompletesBoundedGoBuild(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatal("project_build job did not finish before test deadline")
+}
+
+func TestProjectTestGoUsesManagedTemporaryStorage(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	root, state := t.TempDir(), t.TempDir()
+	for name, body := range map[string]string{
+		"go.mod": "module fixture.test\n\ngo 1.26\n",
+		"environment_test.go": `package fixture
+import ("os"; "path/filepath"; "testing")
+func TestEnvironment(t *testing.T) {
+ if err := os.WriteFile(filepath.Join(os.TempDir(), "environment"), []byte(os.Getenv("GOMAXPROCS")+"\n"+os.TempDir()), 0600); err != nil { t.Fatal(err) }
+}
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}, AllowedCommandClasses: map[policy.CommandClass]bool{policy.ClassReadOnly: true, policy.ClassMutating: true}}
+	manager, err := jobs.New(state, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close(time.Second)
+	// Reuse the suite's standard-library cache rather than rebuild it in a fixture.
+	cache, err := exec.CommandContext(ctx, "go", "env", "GOCACHE").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cacheDir := filepath.Join(state, ".home", ".cache")
+	if err := os.MkdirAll(cacheDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(strings.TrimSpace(string(cache)), filepath.Join(cacheDir, "go-build")); err != nil {
+		t.Fatal(err)
+	}
+	client := uploadClient(t, manager, "test-runner", "operator")
+	res, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "project_test", Arguments: map[string]any{"path": root, "timeout_seconds": 80, "idempotency_key": "go-test-storage"}})
+	if err != nil || res.IsError {
+		t.Fatalf("project_test: %+v %v", res, err)
+	}
+	raw, _ := json.Marshal(res.StructuredContent)
+	var out ProjectTestResult
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		s, err := manager.Get(out.Job.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.State == jobs.Done {
+			break
+		}
+		if s.State != jobs.Running || ctx.Err() != nil {
+			stdout, _ := manager.Read(out.Job.ID, "stdout", 0, 4096)
+			stderr, _ := manager.Read(out.Job.ID, "stderr", 0, 4096)
+			t.Fatalf("Go fixture did not succeed: %+v stdout=%q stderr=%q", s, stdout.Text, stderr.Text)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	tmp := filepath.Join(state, out.Job.ID, "tmp")
+	got, err := os.ReadFile(filepath.Join(tmp, "environment"))
+	if err != nil || string(got) != "2\n"+tmp {
+		t.Fatalf("unmanaged Go environment: %q %v", got, err)
+	}
 }
