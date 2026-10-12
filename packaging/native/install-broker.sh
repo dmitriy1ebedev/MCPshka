@@ -28,14 +28,44 @@ MCPSHKA_USER="mcpshka"
 BROKER_SOCKET="/run/mcpshka-broker/broker.sock"
 
 if [[ $EUID -ne 0 ]]; then echo "install-broker.sh must run as root" >&2; exit 1; fi
+# Only an independently reviewed root-owned snapshot may feed this installer.
+python3 -I -S - "$BROKER_SOURCE" "$UNIT_SOURCE" "$DIAG_TRAFFIC_SOURCE" \
+  "$SELF_DEPLOY_SOURCE" "$MIGRATION_SOURCE" "$AUTH_MIGRATOR_SOURCE" \
+  "$USER_UNIT_SOURCE" "$ROOT_DIR/packaging/native/install-broker.sh" \
+  "$ROOT_DIR/packaging/native/release-probe.py" \
+  "$ROOT_DIR/packaging/native/state-store.py" \
+  "$ROOT_DIR/packaging/native/state-backup.py" \
+  "$ROOT_DIR/packaging/native/codex-bridge.py" <<'RELEASE_INPUTS'
+import os, pathlib, stat, sys
+
+def _verify_inputs(paths, owner_uid):
+    for name in paths:
+        path = pathlib.Path(name)
+        if not path.is_absolute() or str(path) != os.path.abspath(name):
+            raise ValueError("noncanonical release input: HOLD")
+        for parent in path.parents:
+            st = parent.lstat()
+            sticky = st.st_uid == 0 and st.st_mode & stat.S_ISVTX
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid not in (0, owner_uid) or (st.st_mode & 0o022 and not sticky):
+                raise ValueError("writable or aliased release parent: HOLD")
+        st = path.lstat()
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != owner_uid or st.st_nlink != 1 or st.st_mode & 0o7022 or not 0 < st.st_size <= 128 << 20:
+            raise ValueError("unsafe release input: HOLD")
+        if path.suffix == ".py":
+            if st.st_size > 1 << 20:
+                raise ValueError("oversized release helper: HOLD")
+            compile(path.read_bytes(), str(path), "exec")
+
+_verify_inputs(sys.argv[1:], 0)
+RELEASE_INPUTS
 if [[ ! -x "$BROKER_SOURCE" ]]; then echo "missing broker binary: $BROKER_SOURCE" >&2; exit 1; fi
 if [[ ! -f "$UNIT_SOURCE" || -L "$UNIT_SOURCE" ]]; then echo "missing/unsafe broker unit: $UNIT_SOURCE" >&2; exit 1; fi
 if [[ ! -f "$DIAG_TRAFFIC_SOURCE" || -L "$DIAG_TRAFFIC_SOURCE" ]]; then echo "missing/unsafe DIAG traffic helper: $DIAG_TRAFFIC_SOURCE" >&2; exit 1; fi
 actual_diag_sha256="$(sha256sum "$DIAG_TRAFFIC_SOURCE" | awk '{print $1}')"
 [[ "$actual_diag_sha256" == "$DIAG_TRAFFIC_SHA256" ]] || { echo "DIAG traffic helper checksum mismatch: $actual_diag_sha256" >&2; exit 1; }
-python3 -m py_compile "$DIAG_TRAFFIC_SOURCE"
 for helper in "$SELF_DEPLOY_SOURCE" "$MIGRATION_SOURCE" "$ROOT_DIR/packaging/native/install-broker.sh"; do
   [[ -f "$helper" && ! -L "$helper" && -x "$helper" ]] || { echo "missing/unsafe root helper: $helper" >&2; exit 1; }
+  bash -n "$helper"
 done
 [[ -f "$AUTH_MIGRATOR_SOURCE" && ! -L "$AUTH_MIGRATOR_SOURCE" ]] || { echo "missing/unsafe auth migrator" >&2; exit 1; }
 [[ -f "$USER_UNIT_SOURCE" && ! -L "$USER_UNIT_SOURCE" ]] || { echo "missing/unsafe user service unit" >&2; exit 1; }
@@ -120,7 +150,7 @@ systemctl --quiet is-active mcpshka-broker.service
 broker_ready=0
 for _ in {1..25}; do
   if [[ -S "$BROKER_SOCKET" ]] &&
-     "$BROKER_TARGET" call systemctl show --no-pager --property=Id,ActiveState mcpshka.service >/dev/null 2>&1; then
+     runuser -u "$MCPSHKA_USER" -- "$BROKER_TARGET" call systemctl show --no-pager --property=Id,ActiveState mcpshka.service >/dev/null 2>&1; then
     broker_ready=1
     break
   fi
