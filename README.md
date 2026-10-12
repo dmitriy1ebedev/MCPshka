@@ -103,6 +103,7 @@ Implemented:
 - systemd read, restart-only and mutation allowlists are configured independently with MCPSHKA_SYSTEMD_SERVICES, MCPSHKA_SYSTEMD_RESTART_SERVICES and MCPSHKA_SYSTEMD_MUTATION_SERVICES
 - docker_list/docker_status expose bounded compact container state; docker_logs has hard time/line/byte caps
 - docker_inspect reports bounded image/restart/Compose/network/mount metadata and docker_resources returns one bounded no-stream resource snapshot
+- broker Docker reads require an explicit MCPSHKA_DOCKER_READ_CONTAINERS list; logs, inspect, stats and status expose only exact listed names. Restart/mutation permissions do not grant reads. An empty list denies Docker reads. Refresh the root-owned broker configuration through the approved installer before activation.
 - docker_action provides idempotent audited start/stop/restart only for MCPSHKA_DOCKER_MUTATION_CONTAINERS; destructive remove/kill operations are not exposed
 - docker_restart remains available for MCPSHKA_DOCKER_RESTART_CONTAINERS plus idempotency; the restart-only allowlist does not grant start/stop
 - network_snapshot returns bounded links/addresses, routes, resolver configuration, listening TCP/UDP sockets, VPN interface awareness and a stable state fingerprint using fixed read-only commands

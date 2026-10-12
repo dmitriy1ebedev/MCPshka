@@ -81,6 +81,7 @@ wanted = {
     "MCPSHKA_SYSTEMD_SERVICES": [],
     "MCPSHKA_SYSTEMD_RESTART_SERVICES": [],
     "MCPSHKA_SYSTEMD_MUTATION_SERVICES": [],
+    "MCPSHKA_DOCKER_READ_CONTAINERS": [],
     "MCPSHKA_DOCKER_RESTART_CONTAINERS": [],
     "MCPSHKA_DOCKER_MUTATION_CONTAINERS": [],
 }
@@ -99,6 +100,7 @@ payload = {
     "systemd_status": status,
     "systemd_restart": wanted["MCPSHKA_SYSTEMD_RESTART_SERVICES"],
     "systemd_mutation": wanted["MCPSHKA_SYSTEMD_MUTATION_SERVICES"],
+    "docker_read": wanted["MCPSHKA_DOCKER_READ_CONTAINERS"],
     "docker_restart": wanted["MCPSHKA_DOCKER_RESTART_CONTAINERS"],
     "docker_mutation": wanted["MCPSHKA_DOCKER_MUTATION_CONTAINERS"],
 }

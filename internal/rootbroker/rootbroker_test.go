@@ -13,6 +13,7 @@ func testConfig() Config {
 		SystemdStatus:   []string{"mcpshka.service", "ssh.service", "cron.service"},
 		SystemdRestart:  []string{"cron.service"},
 		SystemdMutation: []string{"ssh.service"},
+		DockerRead:      []string{"homeassistant"},
 		DockerRestart:   []string{"mosquitto"},
 		DockerMutation:  []string{"homeassistant"},
 	}
@@ -82,6 +83,9 @@ func TestDockerValidation(t *testing.T) {
 		}
 	}
 	bad := [][]string{
+		{"inspect", "--format", "{{json .State}}", "mosquitto"},
+		{"stats", "--no-stream", "--format", "{{json .}}", "mosquitto"},
+		{"logs", "--since", "60s", "--tail", "10", "mosquitto"},
 		{"run", "--privileged", "alpine"},
 		{"exec", "homeassistant", "sh"},
 		{"start", "mosquitto"},

@@ -29,6 +29,7 @@ type Config struct {
 	SystemdStatus   []string `json:"systemd_status"`
 	SystemdRestart  []string `json:"systemd_restart"`
 	SystemdMutation []string `json:"systemd_mutation"`
+	DockerRead      []string `json:"docker_read"`
 	DockerRestart   []string `json:"docker_restart"`
 	DockerMutation  []string `json:"docker_mutation"`
 }
@@ -61,7 +62,7 @@ func LoadConfig(path string) (Config, error) {
 			return Config{}, fmt.Errorf("invalid systemd unit %q", name)
 		}
 	}
-	dockerNames := append(append([]string{}, cfg.DockerRestart...), cfg.DockerMutation...)
+	dockerNames := append(append(append([]string{}, cfg.DockerRead...), cfg.DockerRestart...), cfg.DockerMutation...)
 	for _, name := range dockerNames {
 		if !validContainer(name) {
 			return Config{}, fmt.Errorf("invalid docker container %q", name)
@@ -196,6 +197,18 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	cmd.Stdout = &out
 	cmd.Stderr = &out
 	err := cmd.Run()
+	if family == "docker" && args[0] == "ps" {
+		if child.Err() != nil {
+			return nil, child.Err()
+		}
+		if out.truncated {
+			return nil, errors.New("broker output exceeded limit")
+		}
+		if err != nil {
+			return nil, err
+		}
+		return filterDockerStatus(cfg.DockerRead, out.Bytes())
+	}
 	if child.Err() != nil {
 		return out.Bytes(), child.Err()
 	}
@@ -314,20 +327,20 @@ func validateDocker(cfg Config, args []string) error {
 	}
 	switch args[0] {
 	case "ps":
-		if len(args) == 5 && args[1] == "-a" && args[2] == "--no-trunc" && args[3] == "--format" && args[4] == "{{json .}}" {
+		if len(args) == 5 && args[1] == "-a" && args[2] == "--no-trunc" && args[3] == "--format" && args[4] == "{{json .}}" && len(cfg.DockerRead) > 0 {
 			return nil
 		}
 	case "inspect":
-		if len(args) == 4 && args[1] == "--format" && validContainer(args[3]) && safeDockerTemplate(args[2]) {
+		if len(args) == 4 && args[1] == "--format" && validContainer(args[3]) && contains(cfg.DockerRead, args[3]) && safeDockerTemplate(args[2]) {
 			return nil
 		}
 	case "stats":
-		if len(args) == 5 && args[1] == "--no-stream" && args[2] == "--format" && args[3] == "{{json .}}" && validContainer(args[4]) {
+		if len(args) == 5 && args[1] == "--no-stream" && args[2] == "--format" && args[3] == "{{json .}}" && validContainer(args[4]) && contains(cfg.DockerRead, args[4]) {
 			return nil
 		}
 	case "logs":
 		if len(args) == 6 && args[1] == "--since" && validDurationSeconds(args[2]) &&
-			args[3] == "--tail" && validTail(args[4]) && validContainer(args[5]) {
+			args[3] == "--tail" && validTail(args[4]) && validContainer(args[5]) && contains(cfg.DockerRead, args[5]) {
 			return nil
 		}
 	case "start":
