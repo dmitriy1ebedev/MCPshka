@@ -51,3 +51,20 @@ Receipt completion means the handler completed and both probes were captured;
 it does not assert reversal of arbitrary external effects. Generic exec and
 project jobs retain their command policy and destructive-operation gate. The
 job contract covers durable launch/cancellation, not transactional shell effects.
+
+### Candidate cleanup snapshot boundary
+
+`project_cleanup_candidates` selects direct `bin/mcpshka-*.candidate` files and
+`bin/candidate-state-*` entries. Other build assets are outside its scope and
+remain untouched. Production and rollback copies are recognized by actual
+SHA-256 content, including aliases with version suffixes or misleading names.
+
+The current implementation only snapshots and preserves artifacts. Unverified
+ownership, symlinks, hardlinks and state directories remain UNKNOWN and applying
+a plan returns HOLD. Snapshot reads reject nonregular descriptors without
+blocking on FIFOs, enforce entry/content limits and revalidate pinned descriptors,
+public paths and mount identities. A successful apply is a verified no-op;
+`remove` stays empty. No deletion executor or ownership/fencing proof exists yet.
+Sequential snapshot checks do not establish writer exclusion, and protected
+version commands separately reopen their paths. Destructive cleanup requires a
+sealed ownership boundary and durable intent/recovery receipts before activation.

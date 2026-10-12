@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"mcpshka/internal/policy"
@@ -222,37 +223,22 @@ func TestCleanupCandidatesKeepsProductionAndRollback(t *testing.T) {
 	if plan.Applied || plan.Fingerprint == "" {
 		t.Fatalf("unexpected plan: %+v", plan)
 	}
-	for _, want := range []string{filepath.Base(candidate), "candidate-state-old"} {
-		if !slices.Contains(plan.Remove, want) {
-			t.Fatalf("remove plan missing %q: %+v", want, plan)
+	for _, want := range []string{filepath.Base(candidate), "candidate-state-old", filepath.Base(keepCurrent), filepath.Base(keepRollback)} {
+		if !slices.Contains(plan.Keep, want) || slices.Contains(plan.Remove, want) {
+			t.Fatalf("unverified removal: %s", want)
 		}
 	}
-	for _, want := range []string{filepath.Base(keepCurrent), filepath.Base(keepRollback)} {
-		if !slices.Contains(plan.Keep, want) {
-			t.Fatalf("keep plan missing %q: %+v", want, plan)
+	for i := 0; i < 2; i++ {
+		if _, err := s.CleanupCandidates(context.Background(), repo, plan.Fingerprint); err == nil {
+			t.Fatal("unverified ownership/fence allowed cleanup")
+		}
+	}
+	for _, path := range []string{candidate, stateDir, keepCurrent, keepRollback} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("HOLD removed artifact: %s: %v", path, err)
 		}
 	}
 
-	applied, err := s.CleanupCandidates(context.Background(), repo, plan.Fingerprint)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !applied.Applied {
-		t.Fatalf("cleanup not applied: %+v", applied)
-	}
-	for _, path := range []string{candidate, stateDir} {
-		if _, err := os.Stat(path); !os.IsNotExist(err) {
-			t.Fatalf("obsolete artifact still exists: %s err=%v", path, err)
-		}
-	}
-	for _, path := range []string{keepCurrent, keepRollback} {
-		if _, err := os.Stat(path); err != nil {
-			t.Fatalf("kept candidate missing: %s err=%v", path, err)
-		}
-	}
-	if _, err := s.CleanupCandidates(context.Background(), repo, plan.Fingerprint); err == nil {
-		t.Fatal("stale cleanup fingerprint accepted")
-	}
 }
 
 func TestStatusRejectsInvalidID(t *testing.T) {
@@ -280,28 +266,131 @@ func TestCleanupCandidatesKeepsProductionAndRollbackVersionSuffixes(t *testing.T
 	for _, version := range []string{"0.1.a.24", "0.1.a.23"} {
 		for _, suffix := range []string{"-build", "-tests", "-20261012-arm64"} {
 			name := "mcpshka-" + version + suffix + ".candidate"
-			if !slices.Contains(plan.Keep, name) || slices.Contains(plan.Remove, name) {
+			if !slices.Contains(plan.Keep, name) || slices.Contains(plan.Remove, name) || slices.Contains(plan.Unknown, name) {
 				t.Fatalf("protected version suffix selected for removal: %s", name)
 			}
 		}
 	}
 }
 
-func TestCandidateVersionMatchRequiresExactReleaseBoundary(t *testing.T) {
-	for _, tc := range []struct {
-		candidate, version string
-		want               bool
-	}{
-		{"0.1.98", "0.1.98", true},
-		{"0.1.98-build", "0.1.98", true},
-		{"0.1.98-rc1-build", "0.1.98-rc1", true},
-		{"0.1.980-build", "0.1.98", false},
-		{"0.1.97-build", "0.1.98", false},
-		{"-build", "", false},
-	} {
-		if got := candidateMatchesVersion(tc.candidate, tc.version); got != tc.want {
-			t.Fatalf("candidate %q version %q: got %t want %t", tc.candidate, tc.version, got, tc.want)
+func TestCleanupProtectsActualBinaryIdentityAndUnknownState(t *testing.T) {
+	s, repo, _, _ := testService(t, nil)
+	writeVersionBinary(t, s.target+".previous", "0.1.a.23")
+	for _, source := range []string{s.target, s.target + ".previous"} {
+		body, err := os.ReadFile(source)
+		if err != nil {
+			t.Fatal(err)
 		}
+		name := "mcpshka-0.1.a.1-" + filepath.Base(source) + ".candidate"
+		if err := os.WriteFile(filepath.Join(repo, "bin", name), body, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state := filepath.Join(repo, "bin", "candidate-state-unknown")
+	if err := os.Mkdir(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := s.CleanupCandidates(context.Background(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"mcpshka-0.1.a.1-current-mcpshka.candidate", "mcpshka-0.1.a.1-current-mcpshka.previous.candidate", "candidate-state-unknown"} {
+		if !slices.Contains(plan.Keep, name) || slices.Contains(plan.Remove, name) || name != "candidate-state-unknown" && slices.Contains(plan.Unknown, name) {
+			t.Fatalf("unverified removal: %s", name)
+		}
+	}
+}
+
+func TestCleanupFingerprintIncludesContentDespiteRestoredMtime(t *testing.T) {
+	s, repo, candidate, _ := testService(t, nil)
+	writeVersionBinary(t, s.target+".previous", "0.1.a.23")
+	before, err := s.CleanupCandidates(context.Background(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body[len(body)-2] ^= 1
+	if err := os.WriteFile(candidate, body, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(candidate, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.CleanupCandidates(context.Background(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before.Fingerprint == after.Fingerprint {
+		t.Fatal("same-size content replacement escaped fingerprint")
+	}
+}
+
+func TestCleanupSymlinkRemainsUnknownAndCannotReadOutside(t *testing.T) {
+	s, repo, _, _ := testService(t, nil)
+	writeVersionBinary(t, s.target+".previous", "0.1.a.23")
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.WriteFile(outside, []byte("private one"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	name := "mcpshka-0.1.a.24-link.candidate"
+	if err := os.Symlink(outside, filepath.Join(repo, "bin", name)); err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.CleanupCandidates(context.Background(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(a.Unknown, name) {
+		t.Fatal("symlink classified as trusted")
+	}
+	if err := os.WriteFile(outside, []byte("private two"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.CleanupCandidates(context.Background(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.Fingerprint != b.Fingerprint {
+		t.Fatal("snapshot followed outside symlink")
+	}
+	if _, err := s.CleanupCandidates(context.Background(), repo, a.Fingerprint); err == nil {
+		t.Fatal("UNKNOWN allowed apply")
+	}
+}
+
+func TestCleanupVerifiedNoopIsIdempotent(t *testing.T) {
+	s, repo, candidate, _ := testService(t, nil)
+	writeVersionBinary(t, s.target+".previous", "0.1.a.23")
+	if err := os.Remove(candidate); err != nil {
+		t.Fatal(err)
+	}
+	body, err := os.ReadFile(s.target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := filepath.Join(repo, "bin", "mcpshka-unknown-name.candidate")
+	if err := os.WriteFile(name, body, 0700); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.CleanupCandidates(context.Background(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		a, err := s.CleanupCandidates(context.Background(), repo, p.Fingerprint)
+		if err != nil || !a.Applied || len(a.Remove) != 0 || a.Fingerprint != p.Fingerprint {
+			t.Fatalf("no-op replay: %+v %v", a, err)
+		}
+	}
+	if _, err := os.Stat(name); err != nil {
+		t.Fatal("protected binary removed")
 	}
 }
 
@@ -316,5 +405,105 @@ func TestStartAcceptsStageTierReleaseVersion(t *testing.T) {
 	}
 	if out.CurrentVersion != "0.1.a.24" || out.TargetVersion != "0.1.55" {
 		t.Fatalf("unexpected identities: current=%q target=%q", out.CurrentVersion, out.TargetVersion)
+	}
+}
+
+func TestCandidateSnapshotRejectsFIFO(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fifo")
+	if err := syscall.Mkfifo(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	budget := int64(1024)
+	if pin, err := protectedCandidate(context.Background(), path, &budget); err == nil {
+		pin.file.Close()
+		t.Fatal("FIFO accepted")
+	}
+	// A candidate changed to a FIFO between Lstat and open reaches this same validator.
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	f, err := root.OpenFile("fifo", os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := snapshotCandidate(context.Background(), "fifo", f, &budget); err == nil {
+		t.Fatal("nonregular descriptor accepted")
+	}
+}
+
+func TestCandidateSnapshotRevalidationDetectsLaterMutation(t *testing.T) {
+	for _, replace := range []bool{false, true} {
+		t.Run(map[bool]string{false: "in-place", true: "replacement"}[replace], func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "binary")
+			if err := os.WriteFile(path, []byte("first"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			budget := int64(1024)
+			pin, err := protectedCandidate(context.Background(), path, &budget)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pin.file.Close()
+			if replace {
+				if err := os.Rename(path, path+".old"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(path, []byte("other"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			current, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer current.Close()
+			if err := pin.revalidate(info, current); err == nil {
+				t.Fatal("mutation after hashing accepted")
+			}
+		})
+	}
+}
+
+func TestCleanupHardlinksUnknownAndParentSymlinkRejected(t *testing.T) {
+	s, repo, candidate, _ := testService(t, nil)
+	writeVersionBinary(t, s.target+".previous", "0.1.a.23")
+	name := "mcpshka-hardlink.candidate"
+	if err := os.Link(candidate, filepath.Join(repo, "bin", name)); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := s.CleanupCandidates(context.Background(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(plan.Unknown, name) {
+		t.Fatal("hardlink trusted")
+	}
+	if err := os.Rename(filepath.Join(repo, "bin"), filepath.Join(repo, "real-bin")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real-bin", filepath.Join(repo, "bin")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CleanupCandidates(context.Background(), repo, ""); err == nil {
+		t.Fatal("symlink parent accepted")
+	}
+}
+
+func TestCandidateSnapshotBudget(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "binary")
+	if err := os.WriteFile(path, []byte("12345"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	budget := int64(4)
+	if pin, err := protectedCandidate(context.Background(), path, &budget); err == nil {
+		pin.file.Close()
+		t.Fatal("budget exceeded")
 	}
 }

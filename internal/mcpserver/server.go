@@ -2019,7 +2019,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 
 	addTool(registry, &mcp.Tool{
 		Name:        "project_cleanup_candidates",
-		Description: "Plan or apply bounded cleanup of obsolete MCPshka candidate binaries and candidate-state directories. Production and rollback candidates are always preserved; apply requires the exact dry-run fingerprint plus idempotency.",
+		Description: "Snapshot bounded candidate content and actual production/rollback identities. UNKNOWN ownership or writer exclusion returns HOLD; filename/state-directory prefixes never authorize deletion. Apply requires the exact fingerprint and idempotency.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectCandidateCleanupInput) (*mcp.CallToolResult, deploy.CandidateCleanup, error) {
 		if strings.TrimSpace(in.ExpectedFingerprint) == "" {
