@@ -37,3 +37,12 @@ Results survive controller restart. Unknown operations require reconciliation.
 
 These test permits do not transfer a project lease or authorize a project writer.
 Administrative lease transfer and legacy writer fencing remain HOLD.
+
+The local root operator can prepare a private bare Git store with
+`mcpshka-broker executor-prepare-repository REPOSITORY_ID`. The ID is exactly
+32 lowercase hexadecimal characters. The approved installer must first prepare
+the fixed root-only parent `/root/repos/mcpshka-controlled` and executor authority.
+The constructor journals creation and returns the sealed storage identity;
+replay verifies that identity and never adopts an existing unknown directory.
+It creates no worktree and grants no worker, integration or cleanup permission.
+There is no MCP route for this operator action.

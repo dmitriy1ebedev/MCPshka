@@ -26,6 +26,18 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "executor-prepare-repository":
+		if len(os.Args) != 3 || os.Geteuid() != 0 {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		r, err := executor.PrepareProtectedRepository(ctx, os.Args[2])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "protected repository:", err)
+			os.Exit(1)
+		}
+		json.NewEncoder(os.Stdout).Encode(r)
 	case "executor-approve-candidate":
 		if len(os.Args) != 7 || os.Geteuid() != 0 {
 			os.Exit(2)
