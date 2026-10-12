@@ -471,6 +471,10 @@ func (s *Service) RollbackServiceUser(ctx context.Context, path, id string) (Ser
 	}, nil
 }
 
+func candidateMatchesVersion(candidate, version string) bool {
+	return version != "" && (candidate == version || strings.HasPrefix(candidate, version+"-"))
+}
+
 func (s *Service) CleanupCandidates(ctx context.Context, path, expectedFingerprint string) (CandidateCleanup, error) {
 	root, err := s.policy.ResolveExisting(path)
 	if err != nil {
@@ -536,7 +540,7 @@ func (s *Service) CleanupCandidates(ctx context.Context, path, expectedFingerpri
 		if !info.Mode().IsRegular() {
 			continue
 		}
-		remove := version != currentVersion && version != rollbackVersion
+		remove := !candidateMatchesVersion(version, currentVersion) && !candidateMatchesVersion(version, rollbackVersion)
 		items = append(items, observed{name: name, size: info.Size(), mtime: info.ModTime().UnixNano(), remove: remove})
 		if remove {
 			out.Remove = append(out.Remove, name)

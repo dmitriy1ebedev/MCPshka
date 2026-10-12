@@ -264,6 +264,47 @@ func TestStatusRejectsInvalidID(t *testing.T) {
 	}
 }
 
+func TestCleanupCandidatesKeepsProductionAndRollbackVersionSuffixes(t *testing.T) {
+	s, repo, _, _ := testService(t, nil)
+	writeVersionBinary(t, s.target+".previous", "0.1.a.23")
+	for _, version := range []string{"0.1.a.24", "0.1.a.23"} {
+		for _, suffix := range []string{"-build", "-tests", "-20261012-arm64"} {
+			name := "mcpshka-" + version + suffix + ".candidate"
+			writeVersionBinary(t, filepath.Join(repo, "bin", name), version)
+		}
+	}
+	plan, err := s.CleanupCandidates(context.Background(), repo, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"0.1.a.24", "0.1.a.23"} {
+		for _, suffix := range []string{"-build", "-tests", "-20261012-arm64"} {
+			name := "mcpshka-" + version + suffix + ".candidate"
+			if !slices.Contains(plan.Keep, name) || slices.Contains(plan.Remove, name) {
+				t.Fatalf("protected version suffix selected for removal: %s", name)
+			}
+		}
+	}
+}
+
+func TestCandidateVersionMatchRequiresExactReleaseBoundary(t *testing.T) {
+	for _, tc := range []struct {
+		candidate, version string
+		want               bool
+	}{
+		{"0.1.98", "0.1.98", true},
+		{"0.1.98-build", "0.1.98", true},
+		{"0.1.98-rc1-build", "0.1.98-rc1", true},
+		{"0.1.980-build", "0.1.98", false},
+		{"0.1.97-build", "0.1.98", false},
+		{"-build", "", false},
+	} {
+		if got := candidateMatchesVersion(tc.candidate, tc.version); got != tc.want {
+			t.Fatalf("candidate %q version %q: got %t want %t", tc.candidate, tc.version, got, tc.want)
+		}
+	}
+}
+
 // The new release numbering must deploy over a legacy alpha version without
 // renaming or interpreting the previous binary's identity.
 func TestStartAcceptsStageTierReleaseVersion(t *testing.T) {
