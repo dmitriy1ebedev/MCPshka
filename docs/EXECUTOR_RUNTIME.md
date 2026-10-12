@@ -46,3 +46,14 @@ The constructor journals creation and returns the sealed storage identity;
 replay verifies that identity and never adopts an existing unknown directory.
 It creates no worktree and grants no worker, integration or cleanup permission.
 There is no MCP route for this operator action.
+
+`mcpshka-broker executor-prepare-branch STORE_ID RESOURCE_ID TEST_PERMIT_ID BRANCH`
+creates a requested development branch in an existing protected store. Its
+commit must already have a verified object graph there. The owner is derived
+from the sealed successful test permit and freshly verified stopped incarnation.
+The root repository lock serializes creation; main/master and invalid Git refs
+are rejected. The name remains reserved to the exact birth request after crash.
+Creation records the new ref inode before publication, then confirms `READY`;
+replay checks the inode and commit without recreating or adopting another ref.
+An interrupted unrecorded inode remains HOLD. No legacy branch or worktree is
+adopted. This constructor grants no integration or cleanup permission.

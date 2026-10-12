@@ -43,12 +43,15 @@ func safeBranch(v string) bool {
 		return false
 	}
 	for _, part := range strings.Split(v, "/") {
-		if part == "" || part == "." || part == ".." || strings.HasSuffix(part, ".lock") {
+		if part == "" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") {
 			return false
 		}
 	}
 	return true
 }
+
+// ValidSourceBranch validates a disposable development branch, never main.
+func ValidSourceBranch(v string) bool { return safeBranch(v) }
 
 func (q *Queue) Enqueue(id, branch, commit string) error {
 	if !requestID.MatchString(id) || !safeBranch(branch) || !hexCommit.MatchString(commit) {

@@ -26,6 +26,18 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "executor-prepare-branch":
+		if len(os.Args) != 6 || os.Geteuid() != 0 {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		r, err := executor.PrepareOwnedGitBranch(ctx, os.Args[2], os.Args[3], os.Args[4], os.Args[5])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "owned branch:", err)
+			os.Exit(1)
+		}
+		json.NewEncoder(os.Stdout).Encode(r)
 	case "executor-prepare-repository":
 		if len(os.Args) != 3 || os.Geteuid() != 0 {
 			os.Exit(2)
