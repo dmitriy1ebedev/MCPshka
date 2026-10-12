@@ -25,7 +25,8 @@ class ReleaseProbeTests(unittest.TestCase):
         for property in ("DynamicUser=yes", "User=mcpshka-probe-0123456789abcdef", "NoNewPrivileges=yes", "CapabilityBoundingSet=", "PrivateNetwork=yes", "ProtectHome=yes", "ProtectSystem=strict", "MemoryMax=128M", "CPUQuota=25%", "TasksMax=24", "RuntimeMaxSec=5s", "LimitFSIZE=4096", "KillMode=control-group"):
             self.assertIn("--property=" + property, args)
         self.assertNotIn("--property=User=root", args)
-        self.assertEqual(args[-7:], ["/usr/bin/env", "-i", "HOME=/nonexistent", "PATH=/usr/bin:/bin", "LANG=C", "/usr/local/bin/.mcpshka.probe.abc", "version"])
+        self.assertIn("--property=BindReadOnlyPaths=/usr/local/bin/.mcpshka.probe.abc:/run/mcpshka-probe-image", args)
+        self.assertEqual(args[-7:], ["/usr/bin/env", "-i", "HOME=/nonexistent", "PATH=/usr/bin:/bin", "LANG=C", "/run/mcpshka-probe-image", "version"])
 
     def test_stage_rejects_aliases_and_copies_independent_inode(self):
         with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
@@ -54,7 +55,7 @@ class ReleaseProbeTests(unittest.TestCase):
                     if args[0] == "/usr/bin/systemd-run":
                         kwargs["stdout"].write(b"mcpshka 0.1.99\n")
                     return SimpleNamespace(returncode=0)
-                with patch.object(probe, "stage_image", return_value=str(image)), patch.object(probe, "stopped", return_value=fenced), patch.object(probe.subprocess, "run", side_effect=run), patch.object(probe.pwd, "getpwnam", side_effect=KeyError):
+                with patch.object(probe, "PROBE_ROOT", tmp), patch.object(probe, "stage_image", return_value=str(image)), patch.object(probe, "stopped", return_value=fenced), patch.object(probe.subprocess, "run", side_effect=run), patch.object(probe.pwd, "getpwnam", side_effect=KeyError):
                     if fenced:
                         self.assertEqual(probe.run_probe("source", "version"), "mcpshka 0.1.99")
                     else:
@@ -70,10 +71,28 @@ class ReleaseProbeTests(unittest.TestCase):
                 if args[0] == "/usr/bin/systemd-run":
                     raise subprocess.TimeoutExpired(args, 10)
                 return SimpleNamespace(returncode=0)
-            with patch.object(probe,"stage_image",return_value=str(image)), patch.object(probe,"stopped",return_value=True), patch.object(probe.subprocess,"run",side_effect=run), patch.object(probe.pwd,"getpwnam",side_effect=KeyError):
+            with patch.object(probe,"PROBE_ROOT",tmp), patch.object(probe,"stage_image",return_value=str(image)), patch.object(probe,"stopped",return_value=True), patch.object(probe.subprocess,"run",side_effect=run), patch.object(probe.pwd,"getpwnam",side_effect=KeyError):
                 with self.assertRaises(subprocess.TimeoutExpired):
                     probe.run_probe("source","version")
             self.assertTrue(image.exists())
+
+    def test_private_storage_rejects_wrong_owner_permissions_and_alias(self):
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
+            scratch = Path(tmp) / "probe"
+            with patch.object(probe, "PROBE_ROOT", str(scratch)), patch.object(probe, "run_probe", return_value="mcpshka 0.1.99"):
+                if os.getuid() != 0:
+                    with self.assertRaisesRegex(ValueError, "storage unverified"):
+                        probe.probe("source", "version")
+                    return
+                self.assertEqual(probe.probe("source", "version"), "mcpshka 0.1.99")
+                scratch.chmod(0o755)
+                with self.assertRaisesRegex(ValueError, "storage unverified"):
+                    probe.probe("source", "version")
+                scratch.chmod(0o700)
+                scratch.rename(Path(tmp) / "original")
+                scratch.symlink_to(Path(tmp) / "original", target_is_directory=True)
+                with self.assertRaisesRegex(ValueError, "storage unverified"):
+                    probe.probe("source", "version")
 
 if __name__ == "__main__":
     unittest.main()

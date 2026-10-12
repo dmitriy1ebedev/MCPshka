@@ -12,6 +12,8 @@ import tempfile
 
 ENV = {"PATH": "/usr/bin:/bin", "LANG": "C", "LC_ALL": "C"}
 MAX_IMAGE = 128 << 20
+PROBE_ROOT = "/usr/local/bin/.mcpshka-probe-images"
+PROBE_IMAGE = "/run/mcpshka-probe-image"
 
 def allowed_source(path):
     if path in ("/usr/local/bin/mcpshka", "/usr/local/bin/mcpshka.previous", "/root/repos/mcpshka/bin/mcpshka"):
@@ -25,6 +27,7 @@ def unit_args(unit, image, operation):
         raise ValueError("invalid probe unit or operation: HOLD")
     properties = ["DynamicUser=yes", "User=" + unit.removesuffix(".service"), "NoNewPrivileges=yes", "CapabilityBoundingSet=",
                   "PrivateNetwork=yes", "PrivateDevices=yes", "ProtectHome=yes", "ProtectSystem=strict",
+                  "BindReadOnlyPaths=" + image + ":" + PROBE_IMAGE,
                   "ProtectProc=invisible", "ProcSubset=pid", "ProtectKernelTunables=yes",
                   "ProtectKernelModules=yes", "ProtectControlGroups=yes", "RestrictSUIDSGID=yes",
                   "RestrictNamespaces=yes", "RestrictAddressFamilies=AF_UNIX", "LockPersonality=yes",
@@ -34,7 +37,7 @@ def unit_args(unit, image, operation):
                   "TimeoutStartSec=5s", "TimeoutStopSec=1s", "KillMode=control-group", "Restart=no", "UMask=0077"]
     return ["/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--service-type=exec",
             "--unit=" + unit] + ["--property=" + p for p in properties] + [
-                "/usr/bin/env", "-i", "HOME=/nonexistent", "PATH=/usr/bin:/bin", "LANG=C", image, operation]
+                "/usr/bin/env", "-i", "HOME=/nonexistent", "PATH=/usr/bin:/bin", "LANG=C", PROBE_IMAGE, operation]
 
 def stage_image(source, directory):
     if os.path.realpath(source) != source:
@@ -127,7 +130,17 @@ def stopped(unit):
         return True
 
 def probe(source, operation):
-    fd = os.open("/usr/local/bin/.mcpshka.release-probe.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    for directory in (os.path.dirname(PROBE_ROOT), PROBE_ROOT):
+        if directory == PROBE_ROOT:
+            try:
+                os.mkdir(directory, 0o700)
+            except FileExistsError:
+                pass
+        s = os.lstat(directory)
+        private = directory == PROBE_ROOT
+        if not stat.S_ISDIR(s.st_mode) or s.st_uid != 0 or s.st_mode & 0o022 or (private and stat.S_IMODE(s.st_mode) != 0o700) or os.path.realpath(directory) != directory:
+            raise ValueError("probe private storage unverified: HOLD")
+    fd = os.open(PROBE_ROOT + "/.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         s = os.fstat(fd)
         if not stat.S_ISREG(s.st_mode) or s.st_uid != 0 or stat.S_IMODE(s.st_mode) != 0o600 or s.st_nlink != 1:
@@ -138,7 +151,7 @@ def probe(source, operation):
         os.close(fd)
 
 def run_probe(source, operation):
-    image = stage_image(source, "/usr/local/bin")
+    image = stage_image(source, PROBE_ROOT)
     unit = "mcpshka-probe-" + os.urandom(8).hex() + ".service"
     fenced = False
     try:
@@ -149,7 +162,7 @@ def run_probe(source, operation):
         else:
             fenced = True
             raise ValueError("probe identity already exists: HOLD")
-        with tempfile.TemporaryFile() as output:
+        with tempfile.TemporaryFile(dir=PROBE_ROOT) as output:
             try:
                 p = subprocess.run(unit_args(unit, image, operation), stdin=subprocess.DEVNULL, stdout=output,
                                    stderr=subprocess.DEVNULL, timeout=10, env=ENV, preexec_fn=output_limit)
