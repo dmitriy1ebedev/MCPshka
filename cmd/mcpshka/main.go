@@ -27,6 +27,12 @@ func main() {
 		cmd = os.Args[1]
 	}
 
+	if cmd == "mcp-stdio" || cmd == "mcp-http" {
+		if err := protectControllerProcess(); err != nil {
+			log.Fatal(err)
+		}
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
