@@ -195,7 +195,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	}
 	cmd.Env = []string{
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-		"LANG=C.UTF-8", "LC_ALL=C.UTF-8",
+		"LANG=C.UTF-8", "LC_ALL=C.UTF-8", "HOME=/nonexistent",
 	}
 	var out limitedBuffer
 	out.limit = maxOutputBytes
