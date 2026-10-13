@@ -1,0 +1,400 @@
+package rootbroker
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/go-webauthn/webauthn/protocol"
+	"github.com/go-webauthn/webauthn/webauthn"
+)
+
+const (
+	passkeyOriginFile = "/etc/mcpshka/passkey-origin"
+	passkeyStoreFile  = "/var/lib/mcpshka-executor/passkey-credentials.json"
+	passkeyEnrollFile = "/var/lib/mcpshka-executor/passkey-enroll.json"
+	passkeySessionTTL = 5 * time.Minute
+)
+
+type passkeyUser struct {
+	ID          []byte                `json:"id"`
+	Credentials []webauthn.Credential `json:"credentials"`
+}
+
+func (u passkeyUser) WebAuthnID() []byte                         { return u.ID }
+func (u passkeyUser) WebAuthnName() string                       { return "MCPshka owner" }
+func (u passkeyUser) WebAuthnDisplayName() string                { return "MCPshka root approvals" }
+func (u passkeyUser) WebAuthnCredentials() []webauthn.Credential { return u.Credentials }
+
+type passkeySession struct {
+	ID        string               `json:"id"`
+	Owner     string               `json:"owner"`
+	Scope     string               `json:"scope"`
+	LiveSHA   string               `json:"live_sha"`
+	StagedSHA string               `json:"staged_sha"`
+	ExpiresAt time.Time            `json:"expires_at"`
+	Data      webauthn.SessionData `json:"data"`
+	Options   json.RawMessage      `json:"options"`
+}
+type passkeyPublic struct {
+	TaskID    string          `json:"task_id,omitempty"`
+	State     string          `json:"state"`
+	Origin    string          `json:"origin"`
+	Options   json.RawMessage `json:"options,omitempty"`
+	ExpiresAt time.Time       `json:"expires_at,omitempty"`
+	Scope     string          `json:"scope,omitempty"`
+	LiveSHA   string          `json:"live_sha,omitempty"`
+	StagedSHA string          `json:"staged_sha,omitempty"`
+}
+
+func passkeySessionPath(id string) string { return filepath.Join(taskRoot, "passkey-"+id+".json") }
+
+func passkeyConfig() (*webauthn.WebAuthn, string, error) {
+	raw, _, e := readFixedRegular(passkeyOriginFile)
+	if e != nil {
+		return nil, "", errors.New("passkey HTTPS origin not provisioned")
+	}
+	origin := strings.TrimSpace(string(raw))
+	u, e := url.Parse(origin)
+	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return nil, "", errors.New("passkey origin must be a fixed HTTPS origin")
+	}
+	rp, e := webauthn.New(&webauthn.Config{RPID: u.Hostname(), RPDisplayName: "MCPshka", RPOrigins: []string{origin}})
+	if e != nil {
+		return nil, "", fmt.Errorf("passkey relying party configuration invalid: %w", e)
+	}
+	return rp, origin, nil
+}
+func readPasskeyUser() (passkeyUser, error) {
+	raw, _, e := readFixedRegular(passkeyStoreFile)
+	if e != nil {
+		return passkeyUser{}, errors.New("passkey not enrolled")
+	}
+	var u passkeyUser
+	if e = json.Unmarshal(raw, &u); e != nil || len(u.ID) < 16 || len(u.Credentials) < 1 || len(u.Credentials) > 4 {
+		return passkeyUser{}, errors.New("invalid passkey credential store")
+	}
+	return u, nil
+}
+func writeRootOnly(path string, obj any, exclusive bool) error {
+	raw, e := json.Marshal(obj)
+	if e != nil {
+		return e
+	}
+	raw = append(raw, '\n')
+	if len(raw) > 65536 {
+		return errors.New("passkey record too large")
+	}
+	if exclusive {
+		fd, e := syscall.Open(path, syscall.O_WRONLY|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
+		if e != nil {
+			return e
+		}
+		f := os.NewFile(uintptr(fd), path)
+		if _, e = f.Write(raw); e == nil {
+			e = f.Sync()
+		}
+		c := f.Close()
+		if e != nil {
+			return e
+		}
+		return c
+	}
+	dir := filepath.Dir(path)
+	f, e := os.CreateTemp(dir, ".mcpshka-passkey-*")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	if e = f.Chmod(0600); e != nil {
+		f.Close()
+		return e
+	}
+	if _, e = f.Write(raw); e == nil {
+		e = f.Sync()
+	}
+	if c := f.Close(); e == nil {
+		e = c
+	}
+	if e != nil {
+		return e
+	}
+	if e = os.Rename(f.Name(), path); e != nil {
+		return e
+	}
+	if d, e := os.Open(dir); e == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
+}
+func readPasskeySession(path string) (passkeySession, error) {
+	var p passkeySession
+	raw, _, e := readFixedRegular(path)
+	if e != nil {
+		return p, e
+	}
+	if e = json.Unmarshal(raw, &p); e != nil {
+		return p, errors.New("invalid passkey session")
+	}
+	if !validHex(p.ID, 32) || !time.Now().Before(p.ExpiresAt) {
+		return p, errors.New("passkey session invalid or expired")
+	}
+	return p, nil
+}
+func passkeyEnrollBegin(code string) (passkeyPublic, error) {
+	rp, origin, e := passkeyConfig()
+	if e != nil {
+		return passkeyPublic{}, e
+	}
+	if _, e = readPasskeyUser(); e == nil {
+		return passkeyPublic{}, errors.New("passkey already enrolled: no browser re-enrollment")
+	}
+	// Expired enrollment challenges may be replaced without a terminal session.
+	// Valid sessions and corrupted records are never silently overwritten.
+	if existing, _, readErr := readFixedRegular(passkeyEnrollFile); readErr == nil {
+		var previous passkeySession
+		if json.Unmarshal(existing, &previous) != nil || previous.ID != "00000000000000000000000000000001" || previous.ExpiresAt.IsZero() || time.Now().Before(previous.ExpiresAt) {
+			return passkeyPublic{}, errors.New("existing enrollment is active or unsafe")
+		}
+		if e = os.Remove(passkeyEnrollFile); e != nil {
+			return passkeyPublic{}, e
+		}
+	} else if !os.IsNotExist(readErr) {
+		return passkeyPublic{}, errors.New("enrollment state cannot be inspected")
+	}
+	// A code is entered directly in the HTTPS browser, not in ChatGPT.
+	if e = consumeTOTP(code, time.Now(), totpSeedFile, totpLedgerFile); e != nil {
+		return passkeyPublic{}, e
+	}
+	u := passkeyUser{ID: []byte("mcpshka-owner-passkey-v1")}
+	options, session, e := rp.BeginRegistration(u, webauthn.WithAuthenticatorSelection(protocol.AuthenticatorSelection{UserVerification: protocol.VerificationRequired, ResidentKey: protocol.ResidentKeyRequirementRequired}))
+	if e != nil {
+		return passkeyPublic{}, e
+	}
+	raw, e := json.Marshal(options)
+	if e != nil {
+		return passkeyPublic{}, e
+	}
+	p := passkeySession{ID: "00000000000000000000000000000001", ExpiresAt: time.Now().Add(passkeySessionTTL), Data: *session, Options: raw}
+	if e = writeRootOnly(passkeyEnrollFile, p, false); e != nil {
+		return passkeyPublic{}, errors.New("unable to persist passkey enrollment challenge")
+	}
+	return passkeyPublic{State: "enroll_pending", Origin: origin, Options: raw, ExpiresAt: p.ExpiresAt}, nil
+}
+func passkeyEnrollFinish(blob string) (passkeyPublic, error) {
+	rp, origin, e := passkeyConfig()
+	if e != nil {
+		return passkeyPublic{}, e
+	}
+	p, e := readPasskeySession(passkeyEnrollFile)
+	if e != nil {
+		return passkeyPublic{}, e
+	}
+	if _, e = readPasskeyUser(); e == nil {
+		return passkeyPublic{}, errors.New("passkey already enrolled")
+	}
+	u := passkeyUser{ID: []byte("mcpshka-owner-passkey-v1")}
+	req, _ := http.NewRequest(http.MethodPost, origin+"/passkey/enroll/finish", strings.NewReader(blob))
+	req.Header.Set("Content-Type", "application/json")
+	cred, e := rp.FinishRegistration(u, p.Data, req)
+	if e != nil {
+		return passkeyPublic{}, errors.New("WebAuthn registration verification failed")
+	}
+	u.Credentials = []webauthn.Credential{*cred}
+	if e = writeRootOnly(passkeyStoreFile, u, true); e != nil {
+		return passkeyPublic{}, e
+	}
+	_ = os.Remove(passkeyEnrollFile)
+	return passkeyPublic{State: "enrolled", Origin: origin}, nil
+}
+func passkeyBegin(id, owner, liveHash, stageHash string) (passkeyPublic, error) {
+	rp, origin, e := passkeyConfig()
+	if e != nil {
+		return passkeyPublic{}, e
+	}
+	if !validHex(id, 32) || !safeOwner(owner) || !validHash(liveHash) || !validHash(stageHash) || liveHash == stageHash {
+		return passkeyPublic{}, errors.New("invalid prepared task")
+	}
+	u, e := readPasskeyUser()
+	if e != nil {
+		return passkeyPublic{}, e
+	}
+	live, _, e := readFixedRegular(haAutomations)
+	if e != nil {
+		return passkeyPublic{}, e
+	}
+	if shaHex(live) != liveHash {
+		return passkeyPublic{}, errors.New("production changed since preview")
+	}
+	options, session, e := rp.BeginLogin(u, webauthn.WithUserVerification(protocol.VerificationRequired), webauthn.WithLoginOrigin(origin))
+	if e != nil {
+		return passkeyPublic{}, e
+	}
+	raw, e := json.Marshal(options)
+	if e != nil {
+		return passkeyPublic{}, e
+	}
+	p := passkeySession{ID: id, Owner: owner, Scope: "homeassistant_automations", LiveSHA: liveHash, StagedSHA: stageHash, ExpiresAt: time.Now().Add(passkeySessionTTL), Data: *session, Options: raw}
+	if e = writeRootOnly(passkeySessionPath(id), p, true); e != nil {
+		return passkeyPublic{}, errors.New("task passkey session already exists")
+	}
+	return passkeyPublic{TaskID: id, State: "pending", Origin: origin, Options: raw, ExpiresAt: p.ExpiresAt, Scope: p.Scope, LiveSHA: liveHash, StagedSHA: stageHash}, nil
+}
+func passkeyOptions(id string) (passkeyPublic, error) {
+	_, origin, e := passkeyConfig()
+	if e != nil {
+		return passkeyPublic{}, e
+	}
+	if !validHex(id, 32) {
+		return passkeyPublic{}, errors.New("invalid task id")
+	}
+	p, e := readPasskeySession(passkeySessionPath(id))
+	if e != nil {
+		return passkeyPublic{}, e
+	}
+	return passkeyPublic{TaskID: p.ID, State: "pending", Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, LiveSHA: p.LiveSHA, StagedSHA: p.StagedSHA}, nil
+}
+func passkeyFinish(ctx context.Context, id, blob string) (rootTaskResult, error) {
+	rp, origin, e := passkeyConfig()
+	if e != nil {
+		return rootTaskResult{}, e
+	}
+	if !validHex(id, 32) || len(blob) > 12000 {
+		return rootTaskResult{}, errors.New("invalid passkey assertion")
+	}
+	p, e := readPasskeySession(passkeySessionPath(id))
+	if e != nil {
+		return rootTaskResult{}, e
+	}
+	if p.ID != id || p.Scope != "homeassistant_automations" || !validHash(p.LiveSHA) || !validHash(p.StagedSHA) || !safeOwner(p.Owner) {
+		return rootTaskResult{}, errors.New("invalid passkey task binding")
+	}
+	u, e := readPasskeyUser()
+	if e != nil {
+		return rootTaskResult{}, e
+	}
+	req, _ := http.NewRequest(http.MethodPost, origin+"/approval/"+id+"/finish", bytes.NewBufferString(blob))
+	req.Header.Set("Content-Type", "application/json")
+	cred, e := rp.FinishLogin(u, p.Data, req)
+	if e != nil {
+		return rootTaskResult{}, errors.New("WebAuthn signature or origin validation failed")
+	}
+	updated := false
+	for i := range u.Credentials {
+		if bytes.Equal(u.Credentials[i].ID, cred.ID) {
+			u.Credentials[i] = *cred
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		return rootTaskResult{}, errors.New("passkey credential not registered")
+	}
+	// Fail closed if previously authorized, production changed, or session replaced.
+	live, _, e := readFixedRegular(haAutomations)
+	if e != nil {
+		return rootTaskResult{}, e
+	}
+	if shaHex(live) != p.LiveSHA {
+		return rootTaskResult{}, errors.New("production changed since prepared passkey approval")
+	}
+	if _, e = os.Stat(taskPath(id)); e == nil {
+		return rootTaskResult{}, errors.New("task already authorized")
+	}
+	if e = writeRootOnly(passkeyStoreFile, u, false); e != nil {
+		return rootTaskResult{}, e
+	}
+	grant := rootTaskPermit{ID: id, Owner: p.Owner, Scope: p.Scope, LiveSHA: p.LiveSHA, StagedSHA: p.StagedSHA, State: "authorized", ExpiresAt: time.Now().Add(rootTaskTTL)}
+	if e = writeRootOnly(taskPath(id), grant, true); e != nil {
+		return rootTaskResult{}, e
+	}
+	// A verified Face ID assertion approves precisely the staged YAML bytes.
+	// The root broker itself applies the approved change; ChatGPT never receives a root session.
+	staged, _, e := readFixedRegular("/var/lib/chatops/ha-bridge/automations.yaml")
+	if e != nil {
+		return rootTaskResult{}, e
+	}
+	if shaHex(staged) != grant.StagedSHA {
+		return rootTaskResult{}, errors.New("staged file changed before approval")
+	}
+	encoded := base64.StdEncoding.EncodeToString(staged)
+	parts := make([]string, 0, (len(encoded)+2799)/2800)
+	for len(encoded) > 0 {
+		n := len(encoded)
+		if n > 2800 {
+			n = 2800
+		}
+		parts = append(parts, encoded[:n])
+		encoded = encoded[n:]
+	}
+	if e = applyHA(ctx, grant, parts); e != nil {
+		return rootTaskResult{}, e
+	}
+	grant.State = "applied"
+	f, e := openPermit(id, false)
+	if e != nil {
+		return rootTaskResult{}, fmt.Errorf("HA applied but approval receipt unavailable: %w", e)
+	}
+	e = saveJSONState(f, grant)
+	_ = f.Close()
+	if e != nil {
+		return rootTaskResult{}, fmt.Errorf("HA applied but approval receipt failed: %w", e)
+	}
+	_ = os.Remove(passkeySessionPath(id))
+	result := permitResult(grant)
+	result.BackupCreated = true
+	result.ReloadRequired = true
+	return result, nil
+}
+func RunPasskey(ctx context.Context, args []string) ([]byte, error) {
+	_ = ctx
+	if len(args) == 0 {
+		return nil, errors.New("passkey action required")
+	}
+	var out any
+	var e error
+	switch args[0] {
+	case "enroll-begin":
+		if len(args) != 2 {
+			return nil, errors.New("enrollment requires one browser TOTP")
+		}
+		out, e = passkeyEnrollBegin(args[1])
+	case "enroll-finish":
+		if len(args) != 2 {
+			return nil, errors.New("invalid enrollment assertion")
+		}
+		out, e = passkeyEnrollFinish(args[1])
+	case "begin":
+		if len(args) != 5 {
+			return nil, errors.New("begin requires id owner production SHA staged SHA")
+		}
+		out, e = passkeyBegin(args[1], args[2], args[3], args[4])
+	case "options":
+		if len(args) != 2 {
+			return nil, errors.New("options requires task id")
+		}
+		out, e = passkeyOptions(args[1])
+	case "finish":
+		if len(args) != 3 {
+			return nil, errors.New("finish requires task id and assertion")
+		}
+		out, e = passkeyFinish(ctx, args[1], args[2])
+	default:
+		return nil, errors.New("unsupported passkey action")
+	}
+	if e != nil {
+		return nil, e
+	}
+	return json.Marshal(out)
+}

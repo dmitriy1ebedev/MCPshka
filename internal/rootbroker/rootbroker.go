@@ -77,6 +77,9 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	if family == "root-task" {
 		return RunRootTask(ctx, args)
 	}
+	if family == "passkey" {
+		return RunPasskey(ctx, args)
+	}
 	if family == "docker-terminal" {
 		return runDockerTerminal(ctx, cfg, args)
 	}

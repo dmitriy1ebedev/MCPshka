@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.101"
+const Version = "0.1.102"
 
 type EmptyInput struct{}
 
@@ -2302,6 +2302,21 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 	}
 	defer stop()
 
+	// Optional Face ID portal has a separate socket: never expose the MCP API
+	// through Tailscale Serve. A missing origin disables the listener entirely.
+	portalListener, err := openPasskeyListener()
+	if err != nil {
+		return fmt.Errorf("passkey listener setup: %w", err)
+	}
+	var portalServer *http.Server
+	var portalErrors chan error
+	if portalListener != nil {
+		portalServer = &http.Server{Handler: passkeyOnlyHandler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
+		portalErrors = make(chan error, 1)
+		go func() { portalErrors <- portalServer.Serve(portalListener) }()
+		defer portalServer.Close()
+	}
+
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           httpHandlerWithCoordinator(manager, files, authenticator, artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive), coordinator),
@@ -2312,6 +2327,12 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 	go func() { errCh <- srv.ListenAndServe() }()
 
 	select {
+	case err := <-portalErrors:
+		_ = srv.Close()
+		if errors.Is(err, http.ErrServerClosed) {
+			return errors.New("passkey portal stopped unexpectedly")
+		}
+		return fmt.Errorf("passkey portal: %w", err)
 	case err := <-errCh:
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
@@ -2320,6 +2341,11 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		if portalServer != nil {
+			if err := portalServer.Shutdown(shutdownCtx); err != nil {
+				return err
+			}
+		}
 		if err := srv.Shutdown(shutdownCtx); err != nil {
 			return err
 		}

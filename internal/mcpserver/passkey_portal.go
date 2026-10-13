@@ -1,0 +1,222 @@
+package mcpserver
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"mcpshka/internal/brokerclient"
+)
+
+const passkeyHTML = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MCPshka — подтверждение</title>
+<style>body{font:16px -apple-system,system-ui,sans-serif;background:#101317;color:#eee;max-width:520px;margin:0 auto;padding:30px 20px}h1{font-size:25px}section{background:#20252b;border-radius:14px;padding:19px;line-height:1.6}small{color:#afb8c2}button{border:0;border-radius:12px;padding:15px;font-size:17px;margin-top:15px;background:#d8e8ff;color:#101317;font-weight:650;width:100%}button:disabled{opacity:.5}input{box-sizing:border-box;width:100%;font-size:20px;padding:15px;border-radius:12px;border:1px solid #667;background:#101317;color:white}#status{margin-top:20px;white-space:pre-wrap}</style>
+</head><body><h1>Подтверждение MCPshka</h1><section id="details">Загрузка плана…</section><div id="enroll" hidden><p>Первичная привязка Apple «Пароли». Одноразовый TOTP вводится только на этой странице.</p><input id="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Код из Apple «Пароли»"><button id="setup">Подготовить привязку</button><button id="register" hidden>Создать passkey через Face ID</button></div><button id="approve" hidden>Подтвердить через Face ID</button><div id="status" role="status"></div>
+<script>
+const detail=document.getElementById('details'), status=document.getElementById('status');
+const isEnroll=location.pathname==='/passkey/enroll';
+const id=isEnroll?'':location.pathname.split('/')[2];
+const btn=document.getElementById('approve'), enroll=document.getElementById('enroll');
+const b64bytes=x=>{const s=x.replace(/-/g,'+').replace(/_/g,'/');const a=atob(s+'='.repeat((4-s.length%4)%4));return Uint8Array.from(a,c=>c.charCodeAt(0));};
+const bytesb64=x=>{const b=new Uint8Array(x);let s='';for(const v of b)s+=String.fromCharCode(v);return btoa(s).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_');};
+const unwrap=o=>o.publicKey||o;
+const createOptions=o=>{let p=unwrap(o);p.challenge=b64bytes(p.challenge);p.user.id=b64bytes(p.user.id);for(const x of (p.excludeCredentials||[]))x.id=b64bytes(x.id);return {publicKey:p};};
+const getOptions=o=>{let p=unwrap(o);p.challenge=b64bytes(p.challenge);for(const x of (p.allowCredentials||[]))x.id=b64bytes(x.id);return {publicKey:p};};
+const serialize=c=>({id:c.id,rawId:bytesb64(c.rawId),type:c.type,authenticatorAttachment:c.authenticatorAttachment,clientExtensionResults:c.getClientExtensionResults(),response:Object.fromEntries(['clientDataJSON','attestationObject','authenticatorData','signature','userHandle'].filter(k=>c.response[k]).map(k=>[k,bytesb64(c.response[k])]))});
+async function request(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'same-origin'});const d=await r.json();if(!r.ok)throw Error(d.error||'Ошибка подтверждения');return d;}
+function show(e){status.textContent=String(e.message||e);}
+let opts;
+if(isEnroll){
+  detail.textContent='Однократная первичная настройка. Код TOTP не сохраняется в ChatGPT.';
+  enroll.hidden=false;
+  document.getElementById('setup').onclick=async()=>{try{const code=document.getElementById('otp').value;if(!/^\d{6}$/.test(code))throw Error('Нужны шесть цифр');const r=await request('/passkey/enroll/begin',{code});opts=r.options;document.getElementById('otp').value='';document.getElementById('setup').hidden=true;document.getElementById('register').hidden=false;status.textContent='Теперь создайте ключ доступа через Face ID.';}catch(e){show(e);}};
+  document.getElementById('register').onclick=async()=>{try{const c=await navigator.credentials.create(createOptions(opts));await request('/passkey/enroll/finish',{credential:serialize(c)});enroll.hidden=true;status.textContent='Passkey создан. Вернитесь в ChatGPT.';}catch(e){show(e);}};
+} else if(/^[0-9a-f]{32}$/.test(id)) {
+  (async()=>{try{const data=await request('/approval/'+id+'/options');opts=data.options;detail.textContent='Действие: изменение автоматизаций Home Assistant (весь automations.yaml).\nИсходный SHA-256: '+data.live_sha+'\nНовый SHA-256: '+data.staged_sha+'\nРазрешение действует только для этой задачи.';btn.hidden=false;}catch(e){show(e);detail.textContent='Подтверждение недоступно';}})();
+  btn.onclick=async()=>{btn.disabled=true;try{const c=await navigator.credentials.get(getOptions(opts));const result=await request('/approval/'+id+'/finish',{credential:serialize(c)});detail.textContent='Задача '+id;status.textContent='Подтверждено через Face ID. Статус: '+result.state+'. Вернитесь в ChatGPT.';btn.hidden=true;}catch(e){show(e);btn.disabled=false;}};
+} else {detail.textContent='Некорректная ссылка.';}
+</script></body></html>`
+
+func originConfigured() (string, error) {
+	v := strings.TrimSuffix(strings.TrimSpace(os.Getenv("MCPSHKA_PASSKEY_ORIGIN")), "/")
+	u, e := url.Parse(v)
+	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" {
+		return "", errors.New("passkey HTTPS origin is not configured")
+	}
+	return v, nil
+}
+func portalGuard(w http.ResponseWriter, r *http.Request) bool {
+	origin, e := originConfigured()
+	if e != nil {
+		http.NotFound(w, r)
+		return false
+	}
+	u, _ := url.Parse(origin)
+	if r.Host != u.Host {
+		http.Error(w, "invalid host", http.StatusForbidden)
+		return false
+	}
+	if r.Method == http.MethodPost && r.Header.Get("Origin") != origin {
+		http.Error(w, "origin mismatch", http.StatusForbidden)
+		return false
+	}
+	w.Header().Set("Cache-Control", "no-store, max-age=0")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	return true
+}
+func portalJSON(w http.ResponseWriter, v any, status int) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+func portalBroker(ctx context.Context, args ...string) (json.RawMessage, error) {
+	raw, e := brokerclient.Run(ctx, "passkey", args...)
+	if e != nil {
+		return nil, e
+	}
+	if !json.Valid(raw) {
+		return nil, errors.New("invalid broker response")
+	}
+	return raw, nil
+}
+func portalBody(r *http.Request) (string, error) {
+	if r.ContentLength > 16384 {
+		return "", errors.New("request too large")
+	}
+	b, e := io.ReadAll(io.LimitReader(r.Body, 16385))
+	if e != nil || len(b) > 16384 {
+		return "", errors.New("invalid JSON body")
+	}
+	var data struct {
+		Code       string          `json:"code"`
+		Credential json.RawMessage `json:"credential"`
+	}
+	if e = json.Unmarshal(b, &data); e != nil {
+		return "", errors.New("malformed JSON")
+	}
+	if data.Code != "" {
+		return data.Code, nil
+	}
+	if len(data.Credential) > 12000 || len(data.Credential) == 0 {
+		return "", errors.New("missing credential")
+	}
+	return string(data.Credential), nil
+}
+
+// The public HTTPS origin is served on a separate loopback socket.
+// /mcp, /artifacts and the control-plane health API are NEVER mounted here.
+func passkeyOnlyHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/approval/", passkeyPortal)
+	mux.HandleFunc("/passkey/enroll", passkeyPortal)
+	mux.HandleFunc("/passkey/enroll/begin", passkeyPortal)
+	mux.HandleFunc("/passkey/enroll/finish", passkeyPortal)
+	return mux
+}
+func openPasskeyListener() (net.Listener, error) {
+	if strings.TrimSpace(os.Getenv("MCPSHKA_PASSKEY_ORIGIN")) == "" {
+		return nil, nil
+	}
+	if _, err := originConfigured(); err != nil {
+		return nil, err
+	}
+	addr := strings.TrimSpace(os.Getenv("MCPSHKA_PASSKEY_LISTEN"))
+	if addr == "" {
+		addr = "127.0.0.1:8799"
+	}
+	if err := requireLoopbackAddr(addr); err != nil {
+		return nil, err
+	}
+	return net.Listen("tcp", addr)
+}
+
+func passkeyPortal(w http.ResponseWriter, r *http.Request) {
+	if !portalGuard(w, r) {
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	path := r.URL.Path
+	if (path == "/passkey/enroll" || strings.HasPrefix(path, "/approval/")) && r.Method == http.MethodGet && !strings.HasSuffix(path, "/options") {
+		nonceBytes := make([]byte, 18)
+		if _, e := rand.Read(nonceBytes); e != nil {
+			http.Error(w, "secure random unavailable", 503)
+			return
+		}
+		nonce := base64.RawStdEncoding.EncodeToString(nonceBytes)
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = io.WriteString(w, strings.Replace(passkeyHTML, "<script>", "<script nonce=\""+nonce+"\">", 1))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	var out json.RawMessage
+	var err error
+	switch {
+	case path == "/passkey/enroll/begin" && r.Method == http.MethodPost:
+		var code string
+		code, err = portalBody(r)
+		if err == nil && len(code) == 6 {
+			out, err = portalBroker(ctx, "enroll-begin", code)
+		} else if err == nil {
+			err = errors.New("six digits required")
+		}
+	case path == "/passkey/enroll/finish" && r.Method == http.MethodPost:
+		var body string
+		body, err = portalBody(r)
+		if err == nil {
+			out, err = portalBroker(ctx, "enroll-finish", body)
+		}
+	case strings.HasPrefix(path, "/approval/"):
+		tail := strings.TrimPrefix(path, "/approval/")
+		parts := strings.Split(tail, "/")
+		if len(parts) != 2 || len(parts[0]) != 32 {
+			http.NotFound(w, r)
+			return
+		}
+		id := parts[0]
+		for _, c := range id {
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		switch {
+		case parts[1] == "options" && r.Method == http.MethodGet:
+			out, err = portalBroker(ctx, "options", id)
+		case parts[1] == "finish" && r.Method == http.MethodPost:
+			var body string
+			body, err = portalBody(r)
+			if err == nil {
+				out, err = portalBroker(ctx, "finish", id, body)
+			}
+		default:
+			http.NotFound(w, r)
+			return
+		}
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		portalJSON(w, map[string]string{"error": err.Error()}, http.StatusForbidden)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write(out)
+}
