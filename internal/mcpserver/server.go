@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.102"
+const Version = "0.1.103"
 
 type EmptyInput struct{}
 
@@ -469,6 +469,12 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		input, err := object(in)
 		if err != nil {
 			return nil, zero, err
+		}
+		// A post-migration service user cannot install the privileged broker.
+		// Reject this before allocating a mutation receipt or consuming a local
+		// administrator approval token. Bootstrap is an independent root action.
+		if tool.Name == "broker_install" && (brokerclient.Enabled() || os.Geteuid() != 0) {
+			return nil, zero, errors.New("broker_install is unavailable after service-user activation; use the reviewed root-owned maintenance bootstrap")
 		}
 		if tool.Name == "exec_start" {
 			command, _ := input["command"].(string)

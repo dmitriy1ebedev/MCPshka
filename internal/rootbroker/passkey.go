@@ -187,7 +187,7 @@ func passkeyEnrollBegin(code string) (passkeyPublic, error) {
 		return passkeyPublic{}, e
 	}
 	p := passkeySession{ID: "00000000000000000000000000000001", ExpiresAt: time.Now().Add(passkeySessionTTL), Data: *session, Options: raw}
-	if e = writeRootOnly(passkeyEnrollFile, p, false); e != nil {
+	if e = writeRootOnly(passkeyEnrollFile, p, true); e != nil {
 		return passkeyPublic{}, errors.New("unable to persist passkey enrollment challenge")
 	}
 	return passkeyPublic{State: "enroll_pending", Origin: origin, Options: raw, ExpiresAt: p.ExpiresAt}, nil

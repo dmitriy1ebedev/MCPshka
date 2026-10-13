@@ -118,7 +118,7 @@ func TestIrreversibleContractRequiresBoundOneTimeGrant(t *testing.T) {
 	r := &toolRegistry{server: server, store: store, approvals: approvals, readers: map[string]probeHandler{}, tools: map[string]bool{}}
 	effects := 0
 	r.readers["control_path_status"] = func(context.Context, map[string]any) (any, error) { return map[string]any{"effects": effects}, nil }
-	addTool(r, &mcp.Tool{Name: "broker_install"}, func(context.Context, *mcp.CallToolRequest, BrokerInstallInput) (*mcp.CallToolResult, map[string]any, error) {
+	addTool(r, &mcp.Tool{Name: "service_user_migrate"}, func(context.Context, *mcp.CallToolRequest, ServiceUserMigrateInput) (*mcp.CallToolResult, map[string]any, error) {
 		effects++
 		return nil, map[string]any{"ok": true}, nil
 	})
@@ -135,15 +135,15 @@ func TestIrreversibleContractRequiresBoundOneTimeGrant(t *testing.T) {
 	}
 	defer cs.Close()
 	args := map[string]any{"path": "/root/repos/mcpshka", "idempotency_key": "install-once"}
-	out, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "broker_install", Arguments: args})
+	out, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "service_user_migrate", Arguments: args})
 	if err != nil || !out.IsError || effects != 0 {
 		t.Fatal("irreversible effect without approval", err)
 	}
-	fp, err := idempotency.Fingerprint("broker_install", args)
+	fp, err := idempotency.Fingerprint("service_user_migrate", args)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, err := approvals.RequestWithPlan("mcp:broker_install", []string{fp}, "/root/repos/mcpshka", fp, time.Minute)
+	req, err := approvals.RequestWithPlan("mcp:service_user_migrate", []string{fp}, "/root/repos/mcpshka", fp, time.Minute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -152,12 +152,12 @@ func TestIrreversibleContractRequiresBoundOneTimeGrant(t *testing.T) {
 		t.Fatal(err)
 	}
 	args["contract_approval_token"] = token
-	out, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "broker_install", Arguments: args})
+	out, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "service_user_migrate", Arguments: args})
 	if err != nil || out.IsError {
 		t.Fatalf("approved mutation failed: %v %+v", err, out)
 	}
 	delete(args, "contract_approval_token")
-	out, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "broker_install", Arguments: args})
+	out, err = cs.CallTool(ctx, &mcp.CallToolParams{Name: "service_user_migrate", Arguments: args})
 	if err != nil || out.IsError || effects != 1 {
 		t.Fatal("approved effect replayed", err)
 	}
