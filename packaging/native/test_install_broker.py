@@ -1,4 +1,6 @@
 import os
+import json
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -54,6 +56,29 @@ class InstallerInputTests(unittest.TestCase):
                 source.write_text("pass\n")
                 with self.assertRaises(ValueError):
                     self.verify([str(source)], 0)
+
+    def test_docker_scopes_are_persistent_exact_and_separate(self):
+        code = self.script.split('python3 - "$ENV_FILE" "$config_tmp" <<\'PY\'\n', 1)[1].split('\nPY', 1)[0]
+        with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
+            env = Path(tmp) / "env"
+            out = Path(tmp) / "broker.json"
+            env.write_text("MCPSHKA_DOCKER_READ_CONTAINERS=homeassistant,torrserver\nMCPSHKA_DOCKER_TERMINAL_CONTAINERS=homeassistant,torrserver\n")
+            previous = sys.argv
+            try:
+                sys.argv = ["fixture", str(env), str(out)]
+                exec(compile(code, "installer-config", "exec"), {})
+                config = json.loads(out.read_text())
+                self.assertEqual(config["docker_read"], ["homeassistant", "torrserver"])
+                self.assertEqual(config["docker_terminal"], ["homeassistant", "torrserver"])
+                self.assertEqual(config["docker_mutation"], [])
+                self.assertEqual(config["docker_restart"], [])
+                env.write_text("")
+                exec(compile(code, "installer-config", "exec"), {})
+                config = json.loads(out.read_text())
+                self.assertEqual(config["docker_read"], [])
+                self.assertEqual(config["docker_terminal"], [])
+            finally:
+                sys.argv = previous
 
 
 if __name__ == "__main__":

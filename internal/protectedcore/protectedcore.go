@@ -71,6 +71,7 @@ var components = []Component{
 		Name: "privileged-broker",
 		RuntimePaths: []string{
 			"/usr/local/libexec/mcpshka-broker",
+			"/usr/local/libexec/mcpshka-container-terminal",
 			"/usr/local/libexec/mcpshka-install-broker",
 			"/usr/local/libexec/mcpshka-codex-bridge.py",
 			"/usr/local/libexec/diag-traffic-route-observe",
@@ -82,6 +83,8 @@ var components = []Component{
 		},
 		SourcePrefixes: []string{
 			"cmd/mcpshka-broker/",
+			"cmd/mcpshka-container-terminal/",
+			"internal/containerterminal/",
 			"internal/rootbroker/",
 			"internal/executor/",
 			"internal/brokerclient/",

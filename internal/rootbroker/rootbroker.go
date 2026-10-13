@@ -32,6 +32,7 @@ type Config struct {
 	DockerRead      []string `json:"docker_read"`
 	DockerRestart   []string `json:"docker_restart"`
 	DockerMutation  []string `json:"docker_mutation"`
+	DockerTerminal  []string `json:"docker_terminal"`
 }
 
 func LoadConfig(path string) (Config, error) {
@@ -63,6 +64,7 @@ func LoadConfig(path string) (Config, error) {
 		}
 	}
 	dockerNames := append(append(append([]string{}, cfg.DockerRead...), cfg.DockerRestart...), cfg.DockerMutation...)
+	dockerNames = append(dockerNames, cfg.DockerTerminal...)
 	for _, name := range dockerNames {
 		if !validContainer(name) {
 			return Config{}, fmt.Errorf("invalid docker container %q", name)
@@ -72,6 +74,9 @@ func LoadConfig(path string) (Config, error) {
 }
 
 func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte, error) {
+	if family == "docker-terminal" {
+		return runDockerTerminal(ctx, cfg, args)
+	}
 	if family == "executor" {
 		return runExecutor(ctx, args)
 	}
@@ -327,7 +332,10 @@ func validateDocker(cfg Config, args []string) error {
 	}
 	switch args[0] {
 	case "ps":
-		if len(args) == 5 && args[1] == "-a" && args[2] == "--no-trunc" && args[3] == "--format" && args[4] == "{{json .}}" && len(cfg.DockerRead) > 0 {
+		if len(args) == 5 && args[1] == "-a" && args[2] == "--no-trunc" && args[3] == "--format" && args[4] == "{{json .}}" {
+			if len(cfg.DockerRead) == 0 {
+				return errors.New("Docker read allowlist is empty; configure MCPSHKA_DOCKER_READ_CONTAINERS and refresh the broker: HOLD")
+			}
 			return nil
 		}
 	case "inspect":

@@ -82,6 +82,8 @@ var mutationContracts = map[string]mutationContract{
 	"project_lease_heartbeat":    contract("project_lease_status", "project_lease_release", "idempotency_key"),
 	"project_deploy":             contract("project_deploy_status", "project_deploy", "idempotency_key"),
 	"broker_install":             contract("control_path_status", "APPROVAL_REQUIRED", "idempotency_key"),
+	"docker_terminal_open":       contract("docker_terminal_status", "APPROVAL_REQUIRED", "idempotency_key"),
+	"docker_terminal_io":         contract("docker_terminal_status", "bounded_expiry", "idempotency_key"),
 	"service_user_migrate":       contract("control_path_status", "APPROVAL_REQUIRED", "idempotency_key"),
 	"project_cleanup_candidates": contract("state_status", "APPROVAL_REQUIRED", "idempotency_key"),
 	"codex_task_submit":          contract("codex_task_status", "codex_task_cancel", "idempotency_key"),
@@ -265,6 +267,12 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		}
 	case "codex_task_status":
 		args["session_id"] = in["session_id"]
+	case "docker_terminal_status":
+		args["id"] = in["id"]
+		args["container"] = in["container"]
+		if !before && name == "docker_terminal_open" {
+			args["id"] = out["id"]
+		}
 	case "state_backup_status":
 		id, _ := in["backup_id"].(string)
 		if id == "" && !before {
@@ -495,6 +503,9 @@ func registerContractTools(r *toolRegistry) {
 				payload[k] = v
 			}
 		}
+		if isDockerTerminal(in.Tool) {
+			payload["_terminal_owner"] = uploadOwner(ctx)
+		}
 		raw, err := json.Marshal(payload)
 		if err != nil || len(raw) > 32768 {
 			return nil, approval.Request{}, errors.New("approval payload budget exceeded")
@@ -512,6 +523,9 @@ func registerContractTools(r *toolRegistry) {
 }
 
 func mutationReceiptKey(ctx context.Context, name, key string, input map[string]any) string {
+	if isDockerTerminal(name) {
+		return yieldHash(uploadOwner(ctx) + "\x00" + name + "\x00" + key)
+	}
 	if exclusiveYield(name, input) || isRecoveryCompat(name, input) || isIntegrationMutation(name, input) {
 		return yieldHash(uploadOwner(ctx) + "\x00" + name + "\x00" + key)
 	}

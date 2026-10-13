@@ -4,6 +4,7 @@ umask 077
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 BROKER_SOURCE="$ROOT_DIR/bin/mcpshka-broker"
+TERMINAL_SOURCE="$ROOT_DIR/bin/mcpshka-container-terminal"
 BROKER_TARGET="/usr/local/libexec/mcpshka-broker"
 DIAG_TRAFFIC_SOURCE="$ROOT_DIR/packaging/native/diag-traffic-route-observe.py"
 DIAG_TRAFFIC_TARGET="/usr/local/libexec/diag-traffic-route-observe"
@@ -29,7 +30,7 @@ BROKER_SOCKET="/run/mcpshka-broker/broker.sock"
 
 if [[ $EUID -ne 0 ]]; then echo "install-broker.sh must run as root" >&2; exit 1; fi
 # Only an independently reviewed root-owned snapshot may feed this installer.
-python3 -I -S - "$BROKER_SOURCE" "$UNIT_SOURCE" "$DIAG_TRAFFIC_SOURCE" \
+python3 -I -S - "$BROKER_SOURCE" "$TERMINAL_SOURCE" "$UNIT_SOURCE" "$DIAG_TRAFFIC_SOURCE" \
   "$SELF_DEPLOY_SOURCE" "$MIGRATION_SOURCE" "$AUTH_MIGRATOR_SOURCE" \
   "$USER_UNIT_SOURCE" "$ROOT_DIR/packaging/native/install-broker.sh" \
   "$ROOT_DIR/packaging/native/release-probe.py" \
@@ -80,6 +81,7 @@ install -d -o root -g root -m 0700 /var/lib/mcpshka-executor
 install -d -o root -g root -m 0700 /var/lib/mcpshka-executor/candidates
 install -d -o root -g root -m 0755 /usr/local/libexec
 install -o root -g root -m 0755 "$BROKER_SOURCE" "$BROKER_TARGET"
+install -o root -g root -m 0755 "$TERMINAL_SOURCE" /usr/local/libexec/mcpshka-container-terminal
 install -o root -g root -m 0755 "$DIAG_TRAFFIC_SOURCE" "$DIAG_TRAFFIC_TARGET"
 install -d -o root -g mcpshka -m 2770 "$TRAFFIC_RUNS_ROOT"
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/install-broker.sh" "$INSTALLER_TARGET"
@@ -114,6 +116,7 @@ wanted = {
     "MCPSHKA_DOCKER_READ_CONTAINERS": [],
     "MCPSHKA_DOCKER_RESTART_CONTAINERS": [],
     "MCPSHKA_DOCKER_MUTATION_CONTAINERS": [],
+    "MCPSHKA_DOCKER_TERMINAL_CONTAINERS": [],
 }
 if env_path.exists():
     for raw in env_path.read_text(errors='replace').splitlines():
@@ -133,6 +136,7 @@ payload = {
     "docker_read": wanted["MCPSHKA_DOCKER_READ_CONTAINERS"],
     "docker_restart": wanted["MCPSHKA_DOCKER_RESTART_CONTAINERS"],
     "docker_mutation": wanted["MCPSHKA_DOCKER_MUTATION_CONTAINERS"],
+    "docker_terminal": wanted["MCPSHKA_DOCKER_TERMINAL_CONTAINERS"],
 }
 out_path.write_text(json.dumps(payload, sort_keys=True) + '\n', encoding='utf-8')
 PY

@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.99"
+const Version = "0.1.100"
 
 type EmptyInput struct{}
 
@@ -536,6 +536,9 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		if isIntegrationMutation(tool.Name, input) {
 			payload["_integration_owner"] = uploadOwner(ctx)
 		}
+		if isDockerTerminal(tool.Name) {
+			payload["_terminal_owner"] = uploadOwner(ctx)
+		}
 		key = mutationReceiptKey(ctx, tool.Name, key, input)
 		fingerprint, err := idempotency.Fingerprint(tool.Name, payload)
 		if err != nil {
@@ -709,6 +712,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerContractTools(registry)
 	registerRescueTools(registry)
 	registerCodexTools(registry, idempotencyStore)
+	registerDockerTerminalTools(registry)
 	registerStateTools(registry, manager, idempotencyStore)
 	registerPipelineTools(registry, pipelines)
 	integrations := c.integrations
