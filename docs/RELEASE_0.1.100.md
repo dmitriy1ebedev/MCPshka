@@ -7,7 +7,9 @@ the approved home services. Missing configuration returns an actionable HOLD.
 The Docker socket remains exclusive to the privileged broker; jobs do not gain
 Docker-group membership.
 
-Three tools provide interactive Engine exec/TTY sessions: open, IO and status.
+Three tools implement interactive Engine exec/TTY sessions: open, IO and status.
+Live terminal acceptance on H96 is BLOCKED: its kernel lacks Landlock. The
+production terminal allowlist remains empty; interactive access is not enabled.
 Sessions have authenticated owners, immutable container identities, byte cursors,
 bounded resources, durable dispatch intents and idempotent input. Default shells
 are non-root and filesystem-read-only. Closing requests shutdown; only confirmed

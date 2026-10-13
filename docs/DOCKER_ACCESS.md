@@ -7,8 +7,13 @@ The persistent operator configuration is `/etc/mcpshka/mcpshka.env`:
 
 ```ini
 MCPSHKA_DOCKER_READ_CONTAINERS=homeassistant,torrserver,mosquitto,zigbee2mqtt,go2rtc,matter-server,lampac
-MCPSHKA_DOCKER_TERMINAL_CONTAINERS=homeassistant,torrserver
+MCPSHKA_DOCKER_TERMINAL_CONTAINERS=
 ```
+
+On H96 the current kernel has `CONFIG_SECURITY_LANDLOCK` disabled (the syscall
+returns ENOSYS). Terminal admission remains disabled; enabling the terminal
+requires a supported kernel and real sandbox/TTY/teardown acceptance. Do not
+remove the sandbox check or enable the allowlist as a workaround.
 
 Refresh the broker from the reviewed release using the administrative security
 gate. The installer writes the exact names to root-owned `broker.json`; restarting
