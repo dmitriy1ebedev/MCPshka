@@ -81,9 +81,19 @@ def session_read(rpc,args):
  return out
 
 def task_submit(rpc,args):
- if set(args)-{'session_id','message','request_id','mode'} or not identifier(args.get('session_id')):raise ValueError('invalid submission')
+ if set(args)-{'session_id','message','request_id','mode','model','reasoning_effort'} or not identifier(args.get('session_id')):raise ValueError('invalid submission')
  message=args.get('message');request_id=args.get('request_id');mode=args.get('mode','queue')
  if not isinstance(message,str) or not message.strip() or len(message.encode())>4096 or not isinstance(request_id,str) or not re.fullmatch('[0-9a-f]{32}',request_id) or mode not in ('queue','start'):raise ValueError('invalid task')
+ model=args.get('model');effort=args.get('reasoning_effort')
+ if model is not None or effort is not None:
+  if mode!='start' or not isinstance(model,str) or not re.fullmatch(r'[A-Za-z0-9._-]{1,80}',model):raise ValueError('model settings require read-only start and explicit model')
+  if effort is not None and effort not in ('minimal','low','medium','high','xhigh'):raise ValueError('invalid reasoning effort')
+  catalog=rpc.call('model/list',{'limit':100,'includeHidden':False})
+  matches=[item for item in catalog.get('data',[]) if item.get('model')==model and not item.get('hidden')]
+  if len(matches)!=1:raise ValueError('model not present in bounded live catalog')
+  supported=[item.get('reasoningEffort') for item in matches[0].get('supportedReasoningEfforts',[]) if isinstance(item,dict)]
+  if effort is not None and effort not in supported:raise ValueError('effort unsupported by selected model')
+  raise ValueError('per-turn model override is not enabled in this bridge release')
  thread=rpc.call('thread/read',{'threadId':args['session_id'],'includeTurns':False})['thread']
  status=thread.get('status',{}).get('type')
  if status not in ('active','idle'):raise ValueError('target session must already be loaded; bridge never spawns/resumes a worker')

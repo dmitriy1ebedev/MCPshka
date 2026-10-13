@@ -27,10 +27,12 @@ type CodexSessionInput struct {
 	OutputLimitBytes int    `json:"output_limit_bytes,omitempty"`
 }
 type CodexTaskInput struct {
-	SessionID      string `json:"session_id"`
-	Message        string `json:"message"`
-	Mode           string `json:"mode,omitempty" jsonschema:"queue (default) for existing session owner, or start a read-only turn in an already loaded idle session."`
-	IdempotencyKey string `json:"idempotency_key"`
+	SessionID       string `json:"session_id"`
+	Message         string `json:"message"`
+	Mode            string `json:"mode,omitempty" jsonschema:"queue (default) for existing session owner, or start a read-only turn in an already loaded idle session."`
+	Model           string `json:"model,omitempty" jsonschema:"Optional live Codex model identifier; only supported by read-only start, not owner-managed queue."`
+	ReasoningEffort string `json:"reasoning_effort,omitempty" jsonschema:"Model-supported reasoning effort for read-only start; requires model."`
+	IdempotencyKey  string `json:"idempotency_key"`
 }
 type CodexTaskProbeInput struct {
 	SessionID string `json:"session_id"`
@@ -108,9 +110,29 @@ func registerCodexTools(registry *toolRegistry, store *idempotency.Store) {
 		if in.Mode != "queue" && in.Mode != "start" {
 			return nil, nil, errors.New("mode must be queue or start")
 		}
+		if in.ReasoningEffort != "" && in.Model == "" {
+			return nil, nil, errors.New("reasoning_effort requires a model")
+		}
+		if in.Model != "" && !codexModelIDValid(in.Model) {
+			return nil, nil, errors.New("invalid model id")
+		}
+		switch in.ReasoningEffort {
+		case "", "minimal", "low", "medium", "high", "xhigh":
+		default:
+			return nil, nil, errors.New("unsupported reasoning effort")
+		}
+		if in.Mode != "start" && (in.Model != "" || in.ReasoningEffort != "") {
+			return nil, nil, errors.New("model and reasoning override require an idle read-only turn; owner queue cannot pin per-task settings")
+		}
 		sum := sha256.Sum256([]byte(in.IdempotencyKey))
 		requestID := hex.EncodeToString(sum[:16])
 		payload := map[string]any{"session_id": in.SessionID, "message": in.Message, "request_id": requestID, "mode": in.Mode}
+		if in.Model != "" {
+			payload["model"] = in.Model
+		}
+		if in.ReasoningEffort != "" {
+			payload["reasoning_effort"] = in.ReasoningEffort
+		}
 		out, err := runIdempotent(store, in.IdempotencyKey, "codex_task_submit", payload, func() (map[string]any, error) {
 			out, err := codexRPC(ctx, "task_submit", payload)
 			if err != nil {
@@ -139,6 +161,21 @@ func registerCodexTools(registry *toolRegistry, store *idempotency.Store) {
 		out, err := codexRPC(ctx, "task_cancel", in)
 		return nil, out, err
 	})
+}
+
+// codexModelIDValid accepts only literal model identifiers. The live model
+// catalog is verified by the backend before any Codex turn is started.
+func codexModelIDValid(model string) bool {
+	if len(model) == 0 || len(model) > 80 {
+		return false
+	}
+	for _, ch := range model {
+		if (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '.' || ch == '_' || ch == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 func codexCapacityState(out map[string]any, sessionID string) string {

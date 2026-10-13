@@ -132,3 +132,22 @@ See [OpenAI app management documentation](https://help.openai.com/en/articles/12
 
 Capacity status accepts the current bridge session.status.type only for the exact requested session ID. Recognized values are active, idle, notLoaded and systemError; malformed or unknown nested data stays unknown. active may include approval/input waits and never proves account quota or writer ownership.
 Source: https://github.com/openai/codex/blob/main/codex-rs/app-server/src/thread_status.rs
+
+## R3 — Task routing, model and reasoning control (2026-10-13)
+
+User scope: MCPshka is the only active control plane for this release; **do not invoke Codex during development or acceptance**. The Tailscale/Face ID/passkey workflow is a separate protected concurrent scope. Do not modify its origin, broker activation, tunnel, Tailscale configuration, services or worktree.
+
+Requirements consolidated from ROADMAP P7/P12/P13/P26/P29 and the 2026-10-08 AI coordination draft:
+
+- Distinct task identities, owner/actor identities, precise worktree and ROADMAP SHA, idempotency, provider/model/effort selection, bounded budgets, progress, test/review evidence and durable checkpoints.
+- Native MCPshka queue accepts multiple independent tasks without blocking MCP requests. A task is scheduled only when its exact pinned owner/session and resource scope are available; a busy session remains queued, and independent scopes may proceed.
+- Per-task model/effort are **not** global Codex settings. Discover the live model catalog, supported reasoning efforts and capability constraints; reject unknown model/effort. Never infer account quota from turn-token usage or silently downgrade the selected model.
+- Safe switching: selection can change while a task is still queued. For a live turn, use an owner-bound, explicitly authorized `turn/settings/update` **only** if the installed daemon independently advertises and accepts this experimental method; require the exact thread/turn IDs and retain an auditable response. The upstream schema supports per-turn `model`/`effort` changes for subsequent captured steps, but availability on the installed 0.162.1 daemon is UNVERIFIED. Otherwise record a **pending next-turn configuration** or authorized handoff. Never silently swap a foreign active turn or claim an unverified setting was applied. An active turn cannot lose context, ownership or its writers.
+- Persist enqueue/start/finish/error events and worker receipts before considering a task completed. UNKNOWN requires exact queue/turn/job/deploy reconciliation; no blind repeat, no false DONE.
+- Conflicting writers or deployment owners remain HOLD. ChatGPT, Codex and future AI providers use an interchangeable adapter; an advisory AI review never replaces deterministic test/release gates.
+- Separate broker and protected-core activation approval is required. Existing local app-server connection is not evidence of permission to create/write new worker sessions.
+- Resource envelope for isolated canaries: at most one writer per worktree, no auto-spawned Codex workers, Go builds/tests serialized at -p 1 on H96 and bounded CPU/memory/time/output; unchanged production services.
+
+**Implementation status:** Existing production 0.1.103 exposes sessions/read, queue/start(status-only) and capacity probing. The first Go schema update accepts task model/reasoning input only for `mode=start`, validates values and passes the requested settings to the bounded bridge. Queue-specific overrides are deliberately rejected because `thread/queue/add` does not pin them. The bridge currently rejects any such override pending a fully verified turn/start implementation: a request must never report the desired model while silently using the default. Do not claim live switching, model discovery or worker orchestration done.
+
+**Acceptance for R3:** three sequential independent scoped canary tasks with different supported model/effort configurations, each with a durable task ID, no duplicate write/turn, model/effort verified against the execution receipt; switch queued-task settings without altering a live turn; simulate daemon loss and recover without double dispatch; ensure lease, security gate, full/race/vet/review, integration and guarded release/rollback acceptance. Face ID continues unaffected, with its own later browser enrollment test. No production enablement before these criteria and an authorized protected-core gate.

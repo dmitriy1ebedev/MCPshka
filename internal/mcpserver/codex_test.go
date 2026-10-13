@@ -137,6 +137,87 @@ func TestCodexSubmitRetriesOnlyOnceWithoutRealWorker(t *testing.T) {
 	}
 }
 
+func TestCodexTaskModelAndReasoningAreScopedToIdleReadOnlyTurn(t *testing.T) {
+	saved := codexRPC
+	defer func() { codexRPC = saved }()
+	calls := 0
+	badPayload := false
+	codexRPC = func(_ context.Context, operation string, input any) (map[string]any, error) {
+		if operation == "task_status" {
+			return map[string]any{"state": "idle"}, nil
+		}
+		if operation != "task_submit" {
+			badPayload = true
+			return map[string]any{"state": "unknown"}, nil
+		}
+		calls++
+		m, ok := input.(map[string]any)
+		if !ok || m["mode"] != "start" || m["model"] != "sample-model" || m["reasoning_effort"] != "high" {
+			badPayload = true
+		}
+		return map[string]any{"state": "queued"}, nil
+	}
+	store := idempotency.New(t.TempDir())
+	server := mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	registry := &toolRegistry{server: server, store: store, readers: map[string]probeHandler{}, tools: map[string]bool{}}
+	registerCodexTools(registry, store)
+	st, ct := mcp.NewInMemoryTransports()
+	ctx := context.Background()
+	ss, err := server.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	cs, err := client.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	base := map[string]any{"session_id": "session_123", "message": "inspect only", "model": "sample-model", "reasoning_effort": "high", "idempotency_key": "r3-mock-turn"}
+	for _, tc := range []struct {
+		name   string
+		change map[string]any
+	}{
+		{"queue_rejects_model", map[string]any{"mode": "queue"}},
+		{"effort_requires_model", map[string]any{"mode": "start", "model": ""}},
+		{"invalid_effort", map[string]any{"mode": "start", "reasoning_effort": "ultra-infinite"}},
+		{"invalid_model", map[string]any{"mode": "start", "model": "../../bad"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args := map[string]any{}
+			for k, v := range base {
+				args[k] = v
+			}
+			for k, v := range tc.change {
+				args[k] = v
+			}
+			args["idempotency_key"] = "r3-invalid-" + tc.name
+			out, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "codex_task_submit", Arguments: args})
+			if err == nil && !out.IsError {
+				t.Fatalf("unsafe request accepted: %#v", args)
+			}
+		})
+	}
+	if calls != 0 {
+		t.Fatalf("invalid settings invoked daemon %d times", calls)
+	}
+	for i := 0; i < 2; i++ {
+		args := map[string]any{}
+		for k, v := range base {
+			args[k] = v
+		}
+		args["mode"] = "start"
+		out, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "codex_task_submit", Arguments: args})
+		if err != nil || out.IsError {
+			t.Fatalf("valid scoped request %d: %v", i, err)
+		}
+	}
+	if calls != 1 || badPayload {
+		t.Fatalf("idempotency or scoped model payload mismatch: calls=%d bad=%v", calls, badPayload)
+	}
+}
+
 func TestCodexCapacityReadsBoundSessionStatus(t *testing.T) {
 	saved := codexRPC
 	defer func() { codexRPC = saved }()
