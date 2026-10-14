@@ -64,8 +64,20 @@ remains 0.1.107, with 0.1.106 rollback; this cloud work is not deployed as 0.1.1
 
 ## Cost
 
-Use only free resources. GitVerse CI is free with a private-repository allowance
-of 500 minutes per month; actual account remaining time is unknown. GigaIDE uses
-separate Cloud.ru compute, memory and storage allowances; the screenshot is not
-proof of billing settings or unlimited free usage. Do not enable paid capacity.
-See https://gitverse.ru/docs/cicd/docs/limits and the workspace billing settings.
+Use only free resources. GitVerse's CI limits documentation says 500 private
+repository minutes, while its current Free pricing page advertises 2,000 minutes.
+These published values conflict: use the account's Limits page as authority;
+remaining quota is unknown until observed. GigaIDE uses separate Cloud.ru compute,
+memory and storage allowances; a workspace screenshot does not prove billing
+settings or unlimited free usage. Do not enable paid capacity.
+See https://gitverse.ru/docs/cicd/docs/limits and
+https://gitverse.ru/home/pricing/ and the workspace billing settings.
+
+Copilot Free includes limited coding assistance; Copilot cloud agent requires a
+paid Copilot plan and is excluded from this free-only deployment. GigaCode's
+personal IDE product is advertised as free, while GitVerse Free advertises its
+integrated AI assistant for public repositories and Pro for private repositories.
+Do not make MCPshka public to obtain AI access. Private cloud-agent entitlement
+and remaining AI quota must be proven independently before dispatch.
+See https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent/start-copilot-sessions
+and https://gitverse.ru/features/gigacode/pricing/.
