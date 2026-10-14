@@ -85,3 +85,20 @@ Verify that device clock is synchronized before using TOTP.
 
 The code is not a Linux root password. Other privileged tasks require
 explicit audited scope implementations, not free-form root access.
+## Concurrency and durability
+
+The Face ID completion path uses the same task execution function as TOTP-scoped
+operations. The task permit stays locked through application and receipt saving.
+Apply and rollback also share a private, nonblocking resource lock across task IDs;
+a busy target returns HOLD. Apply rechecks the approved production hash immediately
+before replacement. These locks cover broker participants; independent writers
+outside this protocol still require reconciliation.
+
+Approval receipts, TOTP replay state, and passkey records synchronize their parent
+directories as well as file contents. The task backup is synchronized before
+production replacement. A directory-sync error after replacement is an uncertain
+outcome: inspect actual task/config/backup hashes, never blindly repeat the mutation.
+
+Unit coverage verifies competing lock rejection, lock release, unsafe links and
+permissions, and exclusive receipt replay. It does not substitute for WebAuthn
+owner acceptance, reload verification, a real rollback, or power-loss testing.
