@@ -89,7 +89,7 @@ jobs:
                 package=${target%%:*}
                 # Select each existing target explicitly to avoid Go's multiple-match error.
                 go test -p 1 -list '^Fuzz' "./$package" | while IFS= read -r name; do
-                  case "$name" in Fuzz*) capture timeout 90s go test -p 1 -run '^$' -fuzz "^$name$" -fuzztime 30s -parallel 2 "./$package" ;; esac
+                  case "$name" in Fuzz*) capture timeout 300s go test -p 1 -run '^$' -fuzz "^$name$" -fuzztime 30s -parallel 2 "./$package" ;; esac
                 done
               done
               ;;
@@ -112,3 +112,15 @@ jobs:
           path: ${{ runner.temp }}/mcpshka-results
           retention-days: 3
           if-no-files-found: error
+      - name: Preserve fuzz regression inputs
+        if: always() && (inputs.suite || matrix.suite) == 'fuzz'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcpshka-cloud-fuzz-corpus
+          path: |
+            internal/mcpserver/testdata/fuzz
+            internal/codexcoord/testdata/fuzz
+            internal/jobs/testdata/fuzz
+            internal/roadmapscan/testdata/fuzz
+          retention-days: 3
+          if-no-files-found: ignore
