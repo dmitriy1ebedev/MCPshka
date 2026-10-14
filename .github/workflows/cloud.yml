@@ -18,13 +18,18 @@ on:
 
 jobs:
   checks:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        suite: ${{ fromJSON(github.head_ref == 'ci/cloud-heavy' && '["release", "race", "fuzz", "build"]' || '["release"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       GOMAXPROCS: "4"
       GOMEMLIMIT: 1400MiB
       EXPECTED_SHA: ${{ inputs.expected_sha }}
-      SUITE: ${{ inputs.suite }}
+      SUITE: ${{ inputs.suite || matrix.suite }}
     steps:
       - name: Checkout isolated source
         uses: actions/checkout@v5
@@ -57,18 +62,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          ulimit -f 32768
           SUITE="${SUITE:-release}"
           out="$RUNNER_TEMP/mcpshka-results"
+          : > "$out/checks.log"
+          capture() {
+            # Bound the log writer, not compiler objects or fuzz instrumentation.
+            "$@" 2>&1 | (ulimit -c 0; ulimit -f 32768; cat >> "$out/checks.log")
+          }
           case "$SUITE" in
             build)
-              timeout 420s python3 packaging/lab/build_matrix.py > "$out/checks.log" 2>&1
+              capture timeout 420s python3 packaging/lab/build_matrix.py
               ;;
             release)
-              timeout 1600s python3 packaging/native/test-plan.py RELEASE --run --timeout 1500 > "$out/checks.log" 2>&1
+              capture timeout 1600s python3 packaging/native/test-plan.py RELEASE --run --timeout 1500
               ;;
             race)
-              timeout 1600s go test -race -count=1 -p 1 -json ./... > "$out/checks.log" 2>&1
+              capture timeout 1600s go test -race -count=1 -p 1 -json ./...
               ;;
             fuzz)
               : > "$out/checks.log"
@@ -80,7 +89,7 @@ jobs:
                 package=${target%%:*}
                 # Select each existing target explicitly to avoid Go's multiple-match error.
                 go test -p 1 -list '^Fuzz' "./$package" | while IFS= read -r name; do
-                  case "$name" in Fuzz*) timeout 90s go test -p 1 -run '^$' -fuzz "^$name$" -fuzztime 30s -parallel 2 "./$package" >> "$out/checks.log" 2>&1 ;; esac
+                  case "$name" in Fuzz*) capture timeout 300s go test -p 1 -run '^$' -fuzz "^$name$" -fuzztime 30s -parallel 2 "./$package" ;; esac
                 done
               done
               ;;
@@ -99,7 +108,19 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mcpshka-cloud-results
+          name: mcpshka-cloud-${{ inputs.suite || matrix.suite }}-results
           path: ${{ runner.temp }}/mcpshka-results
           retention-days: 3
           if-no-files-found: error
+      - name: Preserve fuzz regression inputs
+        if: always() && (inputs.suite || matrix.suite) == 'fuzz'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcpshka-cloud-fuzz-corpus
+          path: |
+            internal/mcpserver/testdata/fuzz
+            internal/codexcoord/testdata/fuzz
+            internal/jobs/testdata/fuzz
+            internal/roadmapscan/testdata/fuzz
+          retention-days: 3
+          if-no-files-found: ignore
