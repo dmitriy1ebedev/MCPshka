@@ -1,0 +1,105 @@
+name: MCPshka bounded cloud checks
+
+permissions:
+  contents: read
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Exact reviewed commit to test
+        required: true
+      suite:
+        description: release, race, fuzz, or build
+        required: true
+        default: release
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GOMAXPROCS: "4"
+      GOMEMLIMIT: 1400MiB
+      EXPECTED_SHA: ${{ inputs.expected_sha }}
+      SUITE: ${{ inputs.suite }}
+    steps:
+      - name: Checkout isolated source
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify pinned source and runner
+        run: |
+          set -eu
+          EXPECTED_SHA="${EXPECTED_SHA:-${GITHUB_SHA:-}}"
+          SUITE="${SUITE:-release}"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain)"
+          test "$(id -u)" != 0
+          case "$SUITE" in release|race|fuzz|build) ;; *) exit 2 ;; esac
+          mkdir -p "$RUNNER_TEMP/mcpshka-results"
+          git rev-parse HEAD > "$RUNNER_TEMP/mcpshka-results/source-sha.txt"
+          go version > "$RUNNER_TEMP/mcpshka-results/toolchain.txt"
+      - name: Install native test dependencies
+        run: |
+          set -eu
+          python3 -m venv "$RUNNER_TEMP/mcpshka-python"
+          "$RUNNER_TEMP/mcpshka-python/bin/python" -m pip install --disable-pip-version-check -r packaging/native/requirements-cloud.txt
+          echo "$RUNNER_TEMP/mcpshka-python/bin" >> "$GITHUB_PATH"
+      - name: Run checks with bounded logs
+        shell: bash
+        run: |
+          set -euo pipefail
+          ulimit -f 32768
+          SUITE="${SUITE:-release}"
+          out="$RUNNER_TEMP/mcpshka-results"
+          case "$SUITE" in
+            build)
+              timeout 420s python3 packaging/lab/build_matrix.py > "$out/checks.log" 2>&1
+              ;;
+            release)
+              timeout 1600s python3 packaging/native/test-plan.py RELEASE --run --timeout 1500 > "$out/checks.log" 2>&1
+              ;;
+            race)
+              timeout 1600s go test -race -count=1 -p 1 -json ./... > "$out/checks.log" 2>&1
+              ;;
+            fuzz)
+              : > "$out/checks.log"
+              for target in \
+                internal/mcpserver:Fuzz \
+                internal/codexcoord:Fuzz \
+                internal/jobs:Fuzz \
+                internal/roadmapscan:Fuzz; do
+                package=${target%%:*}
+                # Select each existing target explicitly to avoid Go's multiple-match error.
+                go test -p 1 -list '^Fuzz' "./$package" | while IFS= read -r name; do
+                  case "$name" in Fuzz*) timeout 90s go test -p 1 -run '^$' -fuzz "^$name$" -fuzztime 30s -parallel 2 "./$package" >> "$out/checks.log" 2>&1 ;; esac
+                done
+              done
+              ;;
+          esac
+          test "$(stat -c %s "$out/checks.log")" -le 33554432
+      - name: Summarize release observations
+        if: always()
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/mcpshka-results"
+          if [ -f "$out/checks.log" ] && [ -f "$out/source-sha.txt" ] && [ "${SUITE:-release}" = release ]; then
+            python3 packaging/native/cloud-results.py --log "$out/checks.log" --expected-sha "$(cat "$out/source-sha.txt")" > "$out/summary.json"
+            cat "$out/summary.json"
+          fi
+      - name: Preserve bounded results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcpshka-cloud-results
+          path: ${{ runner.temp }}/mcpshka-results
+          retention-days: 3
+          if-no-files-found: error

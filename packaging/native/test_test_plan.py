@@ -29,9 +29,16 @@ class TestSelection(unittest.TestCase):
         self.assertEqual(packages,['internal/queue','internal/server'])
 
     def test_toolchain_or_planner_change_selects_every_package(self):
-        for path in ('go.mod','go.sum','packaging/native/test-plan.py'):
+        for path in ('go.mod','go.sum','packaging/native/test-plan.py',
+                     '.github/workflows/cloud.yml','.gitverse/workflows/cloud.yml'):
             packages,_=self.plan.select([path],self.graph())
             self.assertEqual(packages,sorted(self.graph()))
+
+    def test_workflow_changes_include_native_integration_contracts(self):
+        for path in ('.github/workflows/cloud.yml', '.gitverse/workflows/cloud.yml'):
+            packages,reasons=self.plan.select([path],self.graph())
+            steps=self.plan.commands('INTEGRATION',packages,reasons,[path])
+            self.assertTrue(any('test_*.py' in step['argv'] for step in steps))
 
     def test_removed_package_still_selects_existing_consumer(self):
         packages,_=self.plan.select(['internal/deleted/old.go'],{'internal/server':['internal/deleted']})

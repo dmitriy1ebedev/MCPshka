@@ -17,7 +17,7 @@ GLOBAL={'go.mod','go.sum','packaging/native/test-plan.py','.gitverse/workflows/c
 
 def select(changed,graph):
     reasons={}
-    if any(p in GLOBAL for p in changed):
+    if any(p in GLOBAL or p.startswith(('.github/workflows/', '.gitverse/workflows/')) for p in changed):
         return sorted(graph),{p:['toolchain_or_gate_changed'] for p in graph}
     if any(p.startswith('packaging/') and not p.startswith('packaging/native/test_') for p in changed):
         return sorted(graph),{p:['packaging_contract_dependencies:conservative_full_suite'] for p in graph}
@@ -51,7 +51,7 @@ def commands(tier,packages,reasons,changed):
         if full:
             add(['go','test','-count=1','-race','-p','1','./internal/statestore','./internal/mcpserver','./internal/codexcoord'],
                 'mandatory existing targeted race gate; extended race remains cloud-only')
-    native=[p for p in changed if p.startswith('packaging/native/') or p in GLOBAL]
+    native=[p for p in changed if p.startswith(('packaging/native/', '.github/workflows/', '.gitverse/workflows/')) or p in GLOBAL]
     if full or tier=='INTEGRATION' and native or 'packaging/native/test-plan.py' in changed:
         add(['python3','-I','-B','-m','unittest','discover','-s','packaging/native','-p','test_*.py'],
             'full native release contracts' if full else 'native helper or test gate changed')
