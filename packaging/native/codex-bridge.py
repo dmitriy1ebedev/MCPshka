@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Bounded local Codex daemon client; no auth/config files or new worker process."""
-import hashlib,json,pathlib,re,socket,sys,time,uuid
+import hashlib,json,pathlib,re,shlex,socket,sys,time,uuid
 from websockets.sync.client import connect
 SOCKET='/root/.codex/app-server-control/app-server-control.sock'
 MAX_INPUT=12000
@@ -12,10 +12,24 @@ def redact(value):
  text=re.sub(r'(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+',r'\1[REDACTED]',text)
  text=re.sub(r'\b(?:sk-|sk-proj-|ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{12,}','[REDACTED]',text)
  text=re.sub(r'(?i)((?:access_token|refresh_token|api_key|password|secret|authorization)["\s]*[:=]["\s]*)[^\s,"\'}]+',r'\1[REDACTED]',text)
+ text=re.sub(r'(?i)((?:--(?:password|token|api-key|secret|user)|-u)\s+)(?:"[^"\n]*"|\x27[^\x27\n]*\x27|[^\s]+)',r'\1[REDACTED]',text)
+ text=re.sub(r'(?i)(\btoken\s*=\s*)(?:"[^"\n]*"|\x27[^\x27\n]*\x27|[^\s,;]+)',r'\1[REDACTED]',text)
  return text
 
 def identifier(value):
  return isinstance(value,str) and bool(re.fullmatch(r'[A-Za-z0-9_-]{8,128}',value))
+
+def command_identity(command):
+ # Arbitrary arguments can contain credentials with no recognizable secret label.
+ try:parts=shlex.split(command)
+ except (ValueError,TypeError):return '[unparsed command]'
+ if not parts:return '[empty command]'
+ name=pathlib.PurePath(parts[0]).name
+ allowed={'go':{'test','build','vet','list','version'},'git':{'status','diff','log','show'},
+          'python3':set(),'python':set(),'bash':set(),'sh':set(),'make':set(),
+          'node':set(),'npm':{'test','run','install'},'curl':set(),'docker':{'ps','inspect'},'sleep':set()}
+ if name not in allowed:return '[command arguments withheld]'
+ return name+(' '+parts[1] if len(parts)>1 and parts[1] in allowed[name] else '')
 
 class RPC:
  def __enter__(self):
@@ -66,16 +80,20 @@ def session_read(rpc,args):
  remaining=budget
  for turn in page.get('data',[]):
   entry={'turn_id':turn.get('id'),'status':turn.get('status'),'items':[]}
-  for item in turn.get('items',[]):
+  items=turn.get('items',[])
+  if len(items)>64:out['truncated']=True
+  # Reserve the bounded view for newest evidence, then retain chronological display.
+  for item in reversed(items[-64:]):
    kind=item.get('type')
    if kind=='userMessage':text='\n'.join(x.get('text','') for x in item.get('content',[]) if x.get('type')=='text')
    elif kind=='agentMessage':text=item.get('text','')
-   elif kind=='commandExecution':text='exit='+str(item.get('exitCode'))+'\n'+item.get('aggregatedOutput','')
+   elif kind=='commandExecution':text='status='+str(item.get('status',''))+'\nexit='+str(item.get('exitCode'))+'\ncommand='+command_identity(item.get('command',''))+'\n'+item.get('aggregatedOutput','')
    else:continue
    text=redact(text);raw=text.encode();truncated=len(raw)>remaining
    text=raw[:remaining].decode(errors='ignore');remaining-=len(text.encode())
    entry['items'].append({'type':kind,'text':text,'truncated':truncated});out['truncated']|=truncated
    if remaining<=0:break
+  entry['items'].reverse()
   out['turns'].append(entry)
   if remaining<=0:out['truncated']=True;break
  return out

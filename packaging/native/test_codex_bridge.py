@@ -38,6 +38,37 @@ BASE = {
 }
 
 class BridgePolicyTests(unittest.TestCase):
+    def read(self, items):
+        class ReadRPC:
+            def call(self, name, params):
+                if name=='thread/read':
+                    return {'thread':{'id':BASE['session_id'],'status':{'type':'active'}}}
+                if name=='thread/turns/list':
+                    return {'data':[{'id':'turn_latest','status':'inProgress','items':items}]}
+                raise AssertionError(name)
+        return BRIDGE.session_read(ReadRPC(),{'session_id':BASE['session_id'],'output_limit_bytes':1024})
+
+    def test_latest_activity_survives_long_initial_prompt(self):
+        out=self.read([{'type':'userMessage','content':[{'type':'text','text':'initial '*1000}]},
+                       {'type':'agentMessage','text':'latest proven checkpoint'}])
+        self.assertTrue(any('latest proven checkpoint' in i['text'] for i in out['turns'][0]['items']))
+        self.assertTrue(out['truncated'])
+
+    def test_running_command_has_redacted_identity_and_status(self):
+        out=self.read([{'type':'commandExecution','command':'go test ./... api_key=private-fixture',
+                       'status':'inProgress','exitCode':None,'aggregatedOutput':''}])
+        text=out['turns'][0]['items'][0]['text']
+        self.assertIn('go test',text)
+        self.assertIn('inProgress',text)
+        self.assertNotIn('private-fixture',text)
+
+    def test_command_credentials_remain_private(self):
+        for command in ('curl --user owner:private-fixture', 'tool --password private-fixture',
+                        'tool token=private-fixture', 'curl -u "owner:private-fixture"',
+                        'go test private-fixture', 'PRIVATE_DATA=private-fixture python3 script.py'):
+            out=self.read([{'type':'commandExecution','command':command,'status':'inProgress'}])
+            self.assertNotIn('private-fixture',out['turns'][0]['items'][0]['text'])
+
     def test_existing_owner_queue_still_works(self):
         rpc=FakeRPC()
         out=BRIDGE.task_submit(rpc,dict(BASE,mode="queue"))

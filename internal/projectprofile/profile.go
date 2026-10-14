@@ -771,8 +771,12 @@ func diagProfile() Profile {
 
 func mcpshkaProfile() Profile {
 	return Profile{Schema: SchemaV1, Name: "mcpshka", Description: "Bounded MCPshka development workflows.", Match: Match{Module: "mcpshka", Markers: []string{"go.mod"}}, Workflows: map[string]Workflow{
-		"test":  {Command: "go", Args: []string{"test", "-p", "1", "./..."}, TimeoutSeconds: 600, OutputLimitBytes: 32768},
-		"build": {Command: "go", Args: []string{"build", "-p", "1", "-buildvcs=false", "./..."}, TimeoutSeconds: 300, OutputLimitBytes: 16384},
-		"check": {Command: "go", Args: []string{"vet", "-p", "1", "./..."}, TimeoutSeconds: 300, OutputLimitBytes: 16384},
+		"test":        {Command: "go", Args: []string{"test", "-p", "1", "./..."}, TimeoutSeconds: 600, OutputLimitBytes: 32768},
+		"build":       {Command: "go", Args: []string{"build", "-p", "1", "-buildvcs=false", "./..."}, TimeoutSeconds: 300, OutputLimitBytes: 16384},
+		"check":       {Command: "go", Args: []string{"vet", "-p", "1", "./..."}, TimeoutSeconds: 300, OutputLimitBytes: 16384},
+		"fast":        {Command: "python3", Args: []string{"-I", "-B", "packaging/native/test-plan.py", "FAST", "--run", "--timeout", "300"}, TimeoutSeconds: 600, OutputLimitBytes: 4 * 1024 * 1024},
+		"integration": {Command: "python3", Args: []string{"-I", "-B", "packaging/native/test-plan.py", "INTEGRATION", "--run", "--timeout", "600"}, TimeoutSeconds: 1200, OutputLimitBytes: 8 * 1024 * 1024},
+		"release":     {Command: "python3", Args: []string{"-I", "-B", "packaging/native/test-plan.py", "RELEASE", "--run", "--timeout", "1200"}, TimeoutSeconds: 3600, OutputLimitBytes: 8 * 1024 * 1024},
+		"production":  {Command: "python3", Args: []string{"-I", "-B", "packaging/native/test-plan.py", "PRODUCTION", "--run"}, TimeoutSeconds: 120, OutputLimitBytes: 32768},
 	}}
 }

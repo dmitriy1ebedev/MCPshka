@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 )
 
 const MaxBytes = 128 * 1024
@@ -72,6 +73,12 @@ func Load(path, expectedSHA256 string) (Snapshot, error) {
 // Parse keeps interpretation deliberately narrow. Unknown or ambiguous data
 // fail closed rather than selecting or marking roadmap phases automatically.
 func Parse(content, sha string) (Snapshot, error) {
+	if len(content) > MaxBytes {
+		return Snapshot{}, errors.New("roadmap exceeds size limit")
+	}
+	if !utf8.ValidString(content) || !utf8.ValidString(sha) {
+		return Snapshot{}, errors.New("roadmap evidence must be valid UTF-8")
+	}
 	result := Snapshot{SHA256: sha, Phases: make([]Phase, 0, 24)}
 	seen := make(map[string]bool)
 	inFence := false
