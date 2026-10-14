@@ -38,6 +38,88 @@ BASE = {
 }
 
 class BridgePolicyTests(unittest.TestCase):
+    def status(self, queued=None, turns=None, flags=None, cursor=None, **extra):
+        class StatusRPC:
+            def call(self,name,params):
+                if name=='thread/read':return {'thread':{'id':BASE['session_id'],'status':{'type':'active','activeFlags':flags or []}}}
+                if name=='thread/queue/list':return {'data':queued or [],'nextCursor':cursor}
+                if name=='thread/turns/list':return {'data':turns or [],'nextCursor':None}
+                raise AssertionError(name)
+        return BRIDGE.task_status(StatusRPC(),dict({'session_id':BASE['session_id'],'request_id':BASE['request_id']},**extra))
+
+    def turn(self,status='inProgress',client=None):
+        return {'id':'turn_abcdefgh','status':status,'items':[{'type':'userMessage','clientId':client or BASE['request_id']}]}
+
+    def test_request_identity_finds_queued_task_after_lost_reply(self):
+        out=self.status(queued=[{'id':'queue_abcdefgh','clientUserMessageId':BASE['request_id']}])
+        self.assertEqual(out['state'],'queued')
+        self.assertEqual(out['queue_id'],'queue_abcdefgh')
+
+    def test_queue_absence_does_not_prove_completion(self):
+        self.assertEqual(self.status()['state'],'unknown')
+        self.assertIsNone(self.status(cursor='more')['queued'])
+        self.assertIsNone(self.status(queue_cursor='last-page')['queued'])
+
+    def test_exact_client_identity_recovers_turn_lifecycle(self):
+        for status,state in (('inProgress','running'),('completed','completed'),('failed','failed'),('interrupted','blocked')):
+            out=self.status(turns=[self.turn(status)])
+            self.assertEqual(out['state'],state)
+            self.assertEqual(out['turn_id'],'turn_abcdefgh')
+        self.assertEqual(self.status(turns=[self.turn('completed','b'*32)])['state'],'unknown')
+
+    def test_approval_wait_is_bound_to_active_task(self):
+        self.assertEqual(self.status(turns=[self.turn()],flags=['waitingOnApproval'])['state'],'blocked')
+        self.assertEqual(self.status(turns=[self.turn('completed')],flags=['waitingOnApproval'])['state'],'completed')
+
+    def test_newest_linked_continuation_prevents_false_completion(self):
+        continuation={'id':'turn_continued','rootTurnId':'turn_abcdefgh','status':'inProgress','items':[]}
+        self.assertEqual(self.status(turns=[continuation,self.turn('completed')])['state'],'running')
+        self.assertEqual(self.status(turns=[continuation,self.turn('completed')],turn_id='turn_continued')['state'],'running')
+        self.assertEqual(self.status(turns=[continuation,self.turn('completed')],turn_id='turn_foreign_123')['state'],'unknown')
+
+    def test_old_cursor_rechecks_latest_continuation(self):
+        initial=self.turn('completed')
+        latest={'id':'turn_continued','rootTurnId':initial['id'],'status':'inProgress','items':[]}
+        class HistoryRPC:
+            def call(self,name,params):
+                if name=='thread/read':return {'thread':{'id':BASE['session_id'],'status':{'type':'active','activeFlags':[]}}}
+                if name=='thread/queue/list':return {'data':[]}
+                if name=='thread/turns/list':return {'data':[initial] if params.get('cursor') else [latest]}
+                raise AssertionError(name)
+        out=BRIDGE.task_status(HistoryRPC(),{'session_id':BASE['session_id'],'request_id':BASE['request_id'],'turn_cursor':'old'})
+        self.assertEqual(out['state'],'running')
+
+    def read(self, items):
+        class ReadRPC:
+            def call(self, name, params):
+                if name=='thread/read':
+                    return {'thread':{'id':BASE['session_id'],'status':{'type':'active'}}}
+                if name=='thread/turns/list':
+                    return {'data':[{'id':'turn_latest','status':'inProgress','items':items}]}
+                raise AssertionError(name)
+        return BRIDGE.session_read(ReadRPC(),{'session_id':BASE['session_id'],'output_limit_bytes':1024})
+
+    def test_latest_activity_survives_long_initial_prompt(self):
+        out=self.read([{'type':'userMessage','content':[{'type':'text','text':'initial '*1000}]},
+                       {'type':'agentMessage','text':'latest proven checkpoint'}])
+        self.assertTrue(any('latest proven checkpoint' in i['text'] for i in out['turns'][0]['items']))
+        self.assertTrue(out['truncated'])
+
+    def test_running_command_has_redacted_identity_and_status(self):
+        out=self.read([{'type':'commandExecution','command':'go test ./... api_key=private-fixture',
+                       'status':'inProgress','exitCode':None,'aggregatedOutput':''}])
+        text=out['turns'][0]['items'][0]['text']
+        self.assertIn('go test',text)
+        self.assertIn('inProgress',text)
+        self.assertNotIn('private-fixture',text)
+
+    def test_command_credentials_remain_private(self):
+        for command in ('curl --user owner:private-fixture', 'tool --password private-fixture',
+                        'tool token=private-fixture', 'curl -u "owner:private-fixture"',
+                        'go test private-fixture', 'PRIVATE_DATA=private-fixture python3 script.py'):
+            out=self.read([{'type':'commandExecution','command':command,'status':'inProgress'}])
+            self.assertNotIn('private-fixture',out['turns'][0]['items'][0]['text'])
+
     def test_existing_owner_queue_still_works(self):
         rpc=FakeRPC()
         out=BRIDGE.task_submit(rpc,dict(BASE,mode="queue"))

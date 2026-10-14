@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Bounded local Codex daemon client; no auth/config files or new worker process."""
-import hashlib,json,pathlib,re,socket,sys,time,uuid
+import hashlib,json,pathlib,re,shlex,socket,sys,time,uuid
 from websockets.sync.client import connect
 SOCKET='/root/.codex/app-server-control/app-server-control.sock'
 MAX_INPUT=12000
@@ -12,10 +12,24 @@ def redact(value):
  text=re.sub(r'(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+',r'\1[REDACTED]',text)
  text=re.sub(r'\b(?:sk-|sk-proj-|ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{12,}','[REDACTED]',text)
  text=re.sub(r'(?i)((?:access_token|refresh_token|api_key|password|secret|authorization)["\s]*[:=]["\s]*)[^\s,"\'}]+',r'\1[REDACTED]',text)
+ text=re.sub(r'(?i)((?:--(?:password|token|api-key|secret|user)|-u)\s+)(?:"[^"\n]*"|\x27[^\x27\n]*\x27|[^\s]+)',r'\1[REDACTED]',text)
+ text=re.sub(r'(?i)(\btoken\s*=\s*)(?:"[^"\n]*"|\x27[^\x27\n]*\x27|[^\s,;]+)',r'\1[REDACTED]',text)
  return text
 
 def identifier(value):
  return isinstance(value,str) and bool(re.fullmatch(r'[A-Za-z0-9_-]{8,128}',value))
+
+def command_identity(command):
+ # Arbitrary arguments can contain credentials with no recognizable secret label.
+ try:parts=shlex.split(command)
+ except (ValueError,TypeError):return '[unparsed command]'
+ if not parts:return '[empty command]'
+ name=pathlib.PurePath(parts[0]).name
+ allowed={'go':{'test','build','vet','list','version'},'git':{'status','diff','log','show'},
+          'python3':set(),'python':set(),'bash':set(),'sh':set(),'make':set(),
+          'node':set(),'npm':{'test','run','install'},'curl':set(),'docker':{'ps','inspect'},'sleep':set()}
+ if name not in allowed:return '[command arguments withheld]'
+ return name+(' '+parts[1] if len(parts)>1 and parts[1] in allowed[name] else '')
 
 class RPC:
  def __enter__(self):
@@ -66,16 +80,20 @@ def session_read(rpc,args):
  remaining=budget
  for turn in page.get('data',[]):
   entry={'turn_id':turn.get('id'),'status':turn.get('status'),'items':[]}
-  for item in turn.get('items',[]):
+  items=turn.get('items',[])
+  if len(items)>64:out['truncated']=True
+  # Reserve the bounded view for newest evidence, then retain chronological display.
+  for item in reversed(items[-64:]):
    kind=item.get('type')
    if kind=='userMessage':text='\n'.join(x.get('text','') for x in item.get('content',[]) if x.get('type')=='text')
    elif kind=='agentMessage':text=item.get('text','')
-   elif kind=='commandExecution':text='exit='+str(item.get('exitCode'))+'\n'+item.get('aggregatedOutput','')
+   elif kind=='commandExecution':text='status='+str(item.get('status',''))+'\nexit='+str(item.get('exitCode'))+'\ncommand='+command_identity(item.get('command',''))+'\n'+item.get('aggregatedOutput','')
    else:continue
    text=redact(text);raw=text.encode();truncated=len(raw)>remaining
    text=raw[:remaining].decode(errors='ignore');remaining-=len(text.encode())
    entry['items'].append({'type':kind,'text':text,'truncated':truncated});out['truncated']|=truncated
    if remaining<=0:break
+  entry['items'].reverse()
   out['turns'].append(entry)
   if remaining<=0:out['truncated']=True;break
  return out
@@ -105,11 +123,50 @@ def task_submit(rpc,args):
  return {'session_id':args['session_id'],'queue_id':result['queuedSubmission']['id'],'state':'queued','request_id':request_id,'note':'existing session owner processes queue'}
 
 def task_status(rpc,args):
- if set(args)-{'session_id','queue_id'} or not identifier(args.get('session_id')):raise ValueError('invalid task probe')
+ if set(args)-{'session_id','queue_id','request_id','turn_id','queue_cursor','turn_cursor'} or not identifier(args.get('session_id')):raise ValueError('invalid task probe')
+ for name in ('queue_id','turn_id'):
+  if args.get(name) and not identifier(args[name]):raise ValueError('invalid task identity')
+ request=args.get('request_id')
+ if request is not None and (not isinstance(request,str) or not re.fullmatch('[0-9a-f]{32}',request)):raise ValueError('invalid request identity')
+ for name in ('queue_cursor','turn_cursor'):
+  if args.get(name) and (not isinstance(args[name],str) or len(args[name])>2048):raise ValueError('cursor budget')
  thread=rpc.call('thread/read',{'threadId':args['session_id'],'includeTurns':False})['thread']
- page=rpc.call('thread/queue/list',{'threadId':args['session_id'],'limit':30})
- queue=args.get('queue_id')
- return {'session':summary(thread),'queued':any(x.get('id')==queue for x in page.get('data',[])) if queue else None,'queue_count':len(page.get('data',[])),'result_tool':'codex_session_read'}
+ if thread.get('id')!=args['session_id']:raise ValueError('session identity mismatch')
+ params={'threadId':args['session_id'],'limit':30}
+ if args.get('queue_cursor'):params['cursor']=args['queue_cursor']
+ page=rpc.call('thread/queue/list',params);data=page.get('data',[])
+ queue=args.get('queue_id');turn_id=args.get('turn_id')
+ matches=[x for x in data if (queue or request) and (not queue or x.get('id')==queue) and (not request or x.get('clientUserMessageId')==request)]
+ out={'session':summary(thread),'state':'unknown','queued':None,'queue_count':len(data),
+      'queue_next_cursor':page.get('nextCursor'),'result_tool':'codex_session_read','trust':'UNTRUSTED',
+      'request_id':request,'observation_scope':'submission and linked turns; not workflow DONE or writer authorization'}
+ if len(matches)>1:raise ValueError('ambiguous submission identity')
+ if matches:
+  out.update(state='queued',queued=True,queue_id=matches[0]['id']);return out
+ if queue or request:out['queued']=None if page.get('nextCursor') or args.get('queue_cursor') else False
+ if not request and not turn_id:return out
+ params={'threadId':args['session_id'],'limit':10,'itemsView':'full','sortDirection':'desc'}
+ latest_page=rpc.call('thread/turns/list',params)
+ history=latest_page
+ if args.get('turn_cursor'):
+  params['cursor']=args['turn_cursor'];history=rpc.call('thread/turns/list',params)
+ turns=latest_page.get('data',[])
+ known={t.get('id') for t in turns}
+ turns=turns+[t for t in history.get('data',[]) if t.get('id') not in known]
+ out['turn_next_cursor']=history.get('nextCursor')
+ matched=[t for t in turns if (not request and t.get('id')==turn_id) or
+          (request and any(i.get('type')=='userMessage' and i.get('clientId')==request for i in t.get('items',[])))]
+ if len(matched)>1:raise ValueError('ambiguous turn identity')
+ if not matched:return out
+ root=matched[0].get('rootTurnId') or matched[0]['id']
+ if turn_id and not any(t.get('id')==turn_id and (t.get('id')==matched[0]['id'] or t.get('rootTurnId')==root) for t in turns):return out
+ linked=[t for t in latest_page.get('data',[]) if t.get('id')==matched[0]['id'] or t.get('rootTurnId')==root]
+ if not linked:return out
+ latest=linked[0];state={'inProgress':'running','completed':'completed','failed':'failed','interrupted':'blocked'}.get(latest.get('status'),'unknown')
+ flags=thread.get('status',{}).get('activeFlags',[])
+ if state=='running' and any(x in flags for x in ('waitingOnApproval','waitingOnUserInput')):state='blocked'
+ out.update(state=state,turn_id=latest['id'],root_turn_id=root,turn_status=latest.get('status'))
+ return out
 
 def task_cancel(rpc,args):
  if set(args)-{'session_id','queue_id'} or not identifier(args.get('session_id')) or not identifier(args.get('queue_id')):raise ValueError('only queued submissions can be cancelled')

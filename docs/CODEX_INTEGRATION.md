@@ -109,6 +109,17 @@ Protocol source: [official Codex app-server documentation](https://learn.chatgpt
 Unix transport uses HTTP Upgrade/WebSocket; the installed protocol schemas
 confirm thread/list, thread/read, thread/turns/list and queue methods.
 
+Recovery probes now accept the deterministic `request_id` returned by submission,
+in addition to queue/turn IDs. The before/after mutation evidence preserves that
+identity even when a submission reply is lost. Probes correlate queued
+`clientUserMessageId` with persisted user-item `clientId`, follow linked
+`rootTurnId` continuations, and expose bounded queue/turn cursors. A missing queue
+item or an incomplete page is not proof of completion. Older turn cursors
+recheck recent continuations before reporting a terminal state. A returned state
+describes the submission/turn evidence, never workflow DONE, account quota,
+writer ownership, or permission to release a lease. Approval/input waits remain
+owner-controlled; the bridge never answers them.
+
 Production acceptance (2026-10-08): release `0.1.57`, source
 `7677be7f0a90a6bdc3f85aa13cfd4523137ba942`, installed SHA-256
 `1bc71e484441d97030c2c9295e6f72df2dc86c8102078ec2cfb26c05b6596181`.

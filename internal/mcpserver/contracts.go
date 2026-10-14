@@ -272,6 +272,22 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		}
 	case "codex_task_status":
 		args["session_id"] = in["session_id"]
+		if name == "codex_task_submit" {
+			if key, ok := in["idempotency_key"].(string); ok {
+				sum := sha256.Sum256([]byte(key))
+				args["request_id"] = hex.EncodeToString(sum[:16])
+			}
+		}
+		if id, ok := in["queue_id"].(string); ok && id != "" {
+			args["queue_id"] = id
+		}
+		if !before {
+			for _, field := range []string{"queue_id", "turn_id"} {
+				if id, ok := out[field].(string); ok && id != "" {
+					args[field] = id
+				}
+			}
+		}
 	case "docker_terminal_status":
 		args["id"] = in["id"]
 		args["container"] = in["container"]

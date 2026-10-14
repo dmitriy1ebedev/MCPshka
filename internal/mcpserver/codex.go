@@ -39,6 +39,15 @@ type CodexTaskProbeInput struct {
 	QueueID   string `json:"queue_id,omitempty"`
 }
 
+type CodexTaskStatusInput struct {
+	SessionID   string `json:"session_id"`
+	QueueID     string `json:"queue_id,omitempty"`
+	RequestID   string `json:"request_id,omitempty"`
+	TurnID      string `json:"turn_id,omitempty"`
+	QueueCursor string `json:"queue_cursor,omitempty"`
+	TurnCursor  string `json:"turn_cursor,omitempty"`
+}
+
 // CodexCapacityStatus reports only observable session state. Account-wide quota
 // is intentionally omitted: the bridge has no authenticated quota source.
 type CodexCapacityStatus struct {
@@ -153,7 +162,7 @@ func registerCodexTools(registry *toolRegistry, store *idempotency.Store) {
 		state := codexCapacityState(out, in.SessionID)
 		return nil, CodexCapacityStatus{Source: "codex_task_status", ObservedAt: time.Now().UTC().Format(time.RFC3339), SessionID: in.SessionID, TurnState: state, QuotaRemaining: nil, ResetAt: nil, Confidence: "session-only; account-quota-unknown", HandoffRequired: false}, nil
 	})
-	addTool(registry, &mcp.Tool{Name: "codex_task_status", Description: "Probe existing session and queue without starting a turn; read final result through codex_session_read.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in CodexTaskProbeInput) (*mcp.CallToolResult, map[string]any, error) {
+	addTool(registry, &mcp.Tool{Name: "codex_task_status", Description: "Read-only bounded reconciliation by queue ID, request ID or turn ID. Returns queued/running/completed/failed/blocked/unknown from exact submission and linked turn evidence. Queue absence alone is unknown; completion is not workflow DONE or writer authorization. Follow returned queue/turn cursors for older evidence.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in CodexTaskStatusInput) (*mcp.CallToolResult, map[string]any, error) {
 		out, err := codexRPC(ctx, "task_status", in)
 		return nil, out, err
 	})
