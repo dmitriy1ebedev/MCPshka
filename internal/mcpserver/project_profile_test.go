@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -254,11 +255,31 @@ func TestManagedWorkflowHandoffAcrossMCPSessions(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, ".mcpshka"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	pipePath := filepath.Join(root, "worker.fifo")
+	if err := syscall.Mkfifo(pipePath, 0600); err != nil {
+		t.Fatal(err)
+	}
+	releaseWorker := func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			fd, err := syscall.Open(pipePath, syscall.O_WRONLY|syscall.O_NONBLOCK, 0)
+			if err == nil {
+				if err := syscall.Close(fd); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			if err != syscall.ENXIO || time.Now().After(deadline) {
+				t.Fatalf("worker did not open its gate: %v", err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
 	profile := projectprofile.Profile{
 		Schema: projectprofile.SchemaV1, Name: "handoff",
 		Match: projectprofile.Match{Module: "example.test/handoff", Markers: []string{"go.mod"}},
 		Workflows: map[string]projectprofile.Workflow{
-			"check": {Command: "sleep", Args: []string{"1"}, TimeoutSeconds: 10, OutputLimitBytes: 2048},
+			"check": {Command: "cat", Args: []string{pipePath}, TimeoutSeconds: 10, OutputLimitBytes: 2048},
 		},
 	}
 	b, err := json.Marshal(profile)
@@ -280,6 +301,7 @@ func TestManagedWorkflowHandoffAcrossMCPSessions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = manager.Close(time.Second) })
 	server := New(manager, filesystem.New(p))
 	client1 := mcp.NewClient(&mcp.Implementation{Name: "ai-one", Version: "1"}, nil)
 	st1, ct1 := mcp.NewInMemoryTransports()
@@ -340,6 +362,8 @@ func TestManagedWorkflowHandoffAcrossMCPSessions(t *testing.T) {
 	if err != nil || !blocked.IsError {
 		t.Fatalf("competing writer not fenced: %+v %v", blocked, err)
 	}
+	// Release the worker only after the competing writer has been fenced.
+	releaseWorker()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		s, err := manager.Get(first.Job.ID)
@@ -384,6 +408,7 @@ func TestManagedWorkflowHandoffAcrossMCPSessions(t *testing.T) {
 	if err := json.Unmarshal(raw, &second); err != nil || second.Job.ID == first.Job.ID {
 		t.Fatalf("new writer must have unique job identity: first=%s next=%s err=%v", first.Job.ID, second.Job.ID, err)
 	}
+	releaseWorker()
 	// Do not leave background jobs running when the test fixture is removed.
 	deadline = time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
