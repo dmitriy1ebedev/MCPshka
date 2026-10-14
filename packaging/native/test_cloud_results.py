@@ -47,6 +47,12 @@ class Results(unittest.TestCase):
         for raw in (report(PLAN, PLAN), report(PLAN, {'argv': [], 'exit': True})):
             with self.assertRaises(ValueError): m.summary(raw, SHA)
 
+    def test_invalid_check_commands_rejected(self):
+        for argv in (None, [], 'go test', [123], ['']):
+            with self.subTest(argv=argv), self.assertRaises(ValueError):
+                plan = dict(PLAN, steps=[{'argv': argv}])
+                m.summary(report(plan, {'argv': argv, 'exit': 0}), SHA)
+
     def test_missing_identity_rejected(self):
         with self.assertRaises(ValueError): m.summary(b'garbage\n', SHA)
 
