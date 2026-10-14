@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"mcpshka/internal/statestore"
 )
@@ -72,15 +74,33 @@ func catalogAccepts(catalog []Model, model, effort string) bool {
 	return false
 }
 
-func validTask(t Task, catalog []Model) error {
+// ValidateShape checks only syntax and pin completeness. It does not prove
+// model availability, session ownership, worktree ownership or write authority.
+func ValidateShape(t Task) error {
 	if !validID.MatchString(t.ID) || t.Provider != "codex" || !validSession.MatchString(t.SessionID) {
 		return errors.New("invalid task identity or provider")
 	}
-	if !filepath.IsAbs(t.Worktree) || filepath.Clean(t.Worktree) != t.Worktree || !validHex.MatchString(t.RoadmapSHA) {
+	if t.Worktree == "/" || !utf8.ValidString(t.Worktree) || strings.ContainsRune(t.Worktree, 0) || !filepath.IsAbs(t.Worktree) || filepath.Clean(t.Worktree) != t.Worktree || !validHex.MatchString(t.RoadmapSHA) {
 		return errors.New("missing pinned worktree or roadmap")
 	}
-	if len(t.Message) == 0 || len(t.Message) > 4096 || !catalogAccepts(catalog, t.Model, t.Effort) {
-		return errors.New("invalid task message or unsupported model/effort")
+	if len(t.Message) == 0 || len(t.Message) > 4096 || !utf8.ValidString(t.Message) || strings.TrimSpace(t.Message) == "" || strings.ContainsRune(t.Message, 0) || !validModel.MatchString(t.Model) {
+		return errors.New("invalid task message or model syntax")
+	}
+	if t.Effort != "" && !slices.Contains([]string{"minimal", "low", "medium", "high", "xhigh"}, t.Effort) {
+		return errors.New("unsupported reasoning effort syntax")
+	}
+	if t.DispatchID != "" || t.Revision != 0 || (t.State != "" && t.State != Queued) {
+		return errors.New("plan must not claim existing execution")
+	}
+	return nil
+}
+
+func validTask(t Task, catalog []Model) error {
+	if err := ValidateShape(t); err != nil {
+		return err
+	}
+	if !catalogAccepts(catalog, t.Model, t.Effort) {
+		return errors.New("model/effort not present in supplied catalog")
 	}
 	return nil
 }
@@ -172,7 +192,7 @@ func (q *Queue) Reconfigure(id string, expected uint64, model, effort string, ca
 	if err != nil {
 		return Task{}, err
 	}
-	if t.Revision != expected || t.State != Queued || !catalogAccepts(catalog, model, effort) {
+	if expected == ^uint64(0) || t.Revision != expected || t.State != Queued || !catalogAccepts(catalog, model, effort) {
 		return Task{}, errors.New("queued task reconfiguration precondition failed")
 	}
 	prev, err := json.Marshal(t)
@@ -201,7 +221,7 @@ func (q *Queue) Suspend(id string, expected uint64) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
-	if t.Revision != expected || t.State != Queued {
+	if expected == ^uint64(0) || t.Revision != expected || t.State != Queued {
 		return Task{}, errors.New("HOLD transition precondition failed")
 	}
 	prev, _ := json.Marshal(t)
@@ -267,7 +287,7 @@ func (q *Queue) Reserve(id string, expected uint64, dispatchID string) (Task, er
 		}
 		return t, nil
 	}
-	if t.State != Queued || t.Revision != expected {
+	if expected == ^uint64(0) || t.State != Queued || t.Revision != expected {
 		return Task{}, errors.New("task is not eligible for dispatch reservation: HOLD")
 	}
 	owner := t.ID + "\n" + dispatchID

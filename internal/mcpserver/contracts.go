@@ -91,6 +91,9 @@ var mutationContracts = map[string]mutationContract{
 	"project_cleanup_candidates": contract("state_status", "APPROVAL_REQUIRED", "idempotency_key"),
 	"codex_task_submit":          contract("codex_task_status", "codex_task_cancel", "idempotency_key"),
 	"codex_task_cancel":          contract("codex_task_status", "codex_task_cancel", "session_id+queue_id"),
+	"codex_intent_create":        contract("codex_intent_status", "codex_intent_cancel", "idempotency_key"),
+	"codex_intent_update":        contract("codex_intent_status", "codex_intent_cancel", "idempotency_key"),
+	"codex_intent_cancel":        contract("codex_intent_status", "codex_intent_cancel", "idempotency_key"),
 	"state_backup":               contract("state_backup_status", "APPROVAL_REQUIRED", "idempotency_key"),
 	"state_restore_verify":       contract("state_backup_status", "state_restore_verify", "idempotency_key"),
 	"mutation_approval_request":  contract("approval_status", "bounded_expiry", "idempotency_key"),
@@ -270,6 +273,8 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		} else {
 			args["id"] = in["id"]
 		}
+	case "codex_intent_status":
+		args["id"] = in["id"]
 	case "codex_task_status":
 		args["session_id"] = in["session_id"]
 		if name == "codex_task_submit" {

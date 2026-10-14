@@ -13,6 +13,8 @@ TRAFFIC_RUNS_ROOT="/var/lib/diag/traffic-runs"
 INSTALLER_TARGET="/usr/local/libexec/mcpshka-install-broker"
 SELF_DEPLOY_SOURCE="$ROOT_DIR/packaging/native/self-deploy.sh"
 SELF_DEPLOY_TARGET="/usr/local/libexec/mcpshka-self-deploy"
+RESCUE_SOURCE="$ROOT_DIR/packaging/native/rescue.py"
+RESCUE_TARGET="/usr/local/libexec/mcpshka-rescue.py"
 MIGRATION_SOURCE="$ROOT_DIR/packaging/native/migrate-service-user.sh"
 MIGRATION_TARGET="/usr/local/libexec/mcpshka-migrate-service-user"
 AUTH_MIGRATOR_SOURCE="$ROOT_DIR/packaging/native/migrate-auth-registry.py"
@@ -36,7 +38,8 @@ python3 -I -S - "$BROKER_SOURCE" "$TERMINAL_SOURCE" "$UNIT_SOURCE" "$DIAG_TRAFFI
   "$ROOT_DIR/packaging/native/release-probe.py" \
   "$ROOT_DIR/packaging/native/state-store.py" \
   "$ROOT_DIR/packaging/native/state-backup.py" \
-  "$ROOT_DIR/packaging/native/codex-bridge.py" <<'RELEASE_INPUTS'
+  "$ROOT_DIR/packaging/native/codex-bridge.py" \
+  "$RESCUE_SOURCE" <<'RELEASE_INPUTS'
 import os, pathlib, stat, sys
 
 def _verify_inputs(paths, owner_uid):
@@ -90,6 +93,7 @@ install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/release-probe.py" /u
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/state-store.py" /usr/local/libexec/mcpshka-state-store.py
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/state-backup.py" /usr/local/libexec/mcpshka-state-backup.py
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/codex-bridge.py" /usr/local/libexec/mcpshka-codex-bridge.py
+install -o root -g root -m 0755 "$RESCUE_SOURCE" "$RESCUE_TARGET"
 install -o root -g root -m 0755 "$MIGRATION_SOURCE" "$MIGRATION_TARGET"
 install -o root -g root -m 0755 "$AUTH_MIGRATOR_SOURCE" "$AUTH_MIGRATOR_TARGET"
 install -o root -g root -m 0644 "$USER_UNIT_SOURCE" "$USER_UNIT_TARGET"
