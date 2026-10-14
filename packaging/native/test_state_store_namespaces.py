@@ -27,6 +27,27 @@ class NamespaceTest(unittest.TestCase):
             self.assertTrue((root / "state.mode").exists())
             self.assertEqual(store.status(root)["records"], 1)
 
+    def test_large_authority_status_preserves_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            store.activate(root)
+            payload = b"canary"
+            digest = store.hashlib.sha256(payload).hexdigest()
+            with store.connect(root / "state.db") as db:
+                db.executemany("INSERT INTO records VALUES(?,?,?)",
+                               ((f"jobs/{i:05d}", payload, digest) for i in range(10001)))
+            self.assertEqual(store.status(root)["records"], 10001)
+            self.assertEqual(store.activate(root)["records"], 10001)
+            self.assertEqual(store.status(root)["payload_bytes"], 60006)
+            with store.connect(root / "state.db") as db:
+                with self.assertRaisesRegex(ValueError, "record budget"):
+                    store.records(db)
+                db.execute("UPDATE records SET sha256='invalid' WHERE path='jobs/10000'")
+            with self.assertRaisesRegex(ValueError, "invalid record"):
+                store.status(root)
+            with self.assertRaisesRegex(ValueError, "invalid record"):
+                store.activate(root)
+
     def test_unsafe_keys_fail(self):
         for key in ("", ".", "../x", "/x", "x/../y", "x//y", "x\x00y"):
             self.assertFalse(store.key_ok(key), key)

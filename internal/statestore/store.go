@@ -182,6 +182,22 @@ func (db *DB) Delete(key string, expected []byte) (bool, error) {
 	return db.changed("DELETE FROM records WHERE path=" + text(key) + " AND payload=" + blob(expected) + " AND sha256=" + text(checksum(expected)) + ";")
 }
 
+// Count returns the exact record count without materializing the keys.
+func (db *DB) Count(prefix string) (int64, error) {
+	if prefix != "" && !validKey(strings.TrimSuffix(prefix, "/")) {
+		return 0, errors.New("invalid state prefix")
+	}
+	out, err := db.run("SELECT count(*) FROM records WHERE substr(path,1,length(" + text(prefix) + "))=" + text(prefix) + ";")
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil || n < 0 {
+		return 0, errors.New("invalid state record count")
+	}
+	return n, nil
+}
+
 func (db *DB) List(prefix string) ([]string, error) {
 	if prefix != "" && !validKey(strings.TrimSuffix(prefix, "/")) {
 		return nil, errors.New("invalid state prefix")

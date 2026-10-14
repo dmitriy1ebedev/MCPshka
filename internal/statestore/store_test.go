@@ -143,6 +143,37 @@ func TestUntrustedSchemaCannotBecomeFilesystemAuthority(t *testing.T) {
 	}
 }
 
+// Regression: status must be able to count records after the bounded
+// List guard is exceeded, without widening the guard for callers.
+func TestCountBeyondListBudget(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A single SQLite transaction avoids 10k CLI launches.
+	_, err = db.run("WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<10001) " +
+		"INSERT INTO records(path,payload,sha256) " +
+		"SELECT 'bulk/'||printf('%05d', n), x'61', 'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb' FROM seq;")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := db.Count(""); err != nil || n != 10001 {
+		t.Fatalf("all count=%d err=%v", n, err)
+	}
+	if n, err := db.Count("bulk/"); err != nil || n != 10001 {
+		t.Fatalf("prefix count=%d err=%v", n, err)
+	}
+	if n, err := db.Count("missing/"); err != nil || n != 0 {
+		t.Fatalf("missing count=%d err=%v", n, err)
+	}
+	if _, err := db.Count("../bad"); err == nil {
+		t.Fatal("unsafe count prefix accepted")
+	}
+	if _, err := db.List(""); err == nil {
+		t.Fatal("bounded List unexpectedly accepted >10k records")
+	}
+}
+
 func TestSafeConnectionRejectsTriggerAddedAfterOpen(t *testing.T) {
 	root := t.TempDir()
 	file := filepath.Join(root, "state.db")

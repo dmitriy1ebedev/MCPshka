@@ -48,8 +48,8 @@ func registerStateTools(registry *toolRegistry, m *jobs.Manager, store *idempote
 		if db == nil {
 			return nil, map[string]any{"mode": "legacy"}, nil
 		}
-		keys, err := db.List("")
-		return nil, map[string]any{"mode": "sqlite-v1", "records": len(keys)}, err
+		count, err := db.Count("")
+		return nil, map[string]any{"mode": "sqlite-v1", "records": count}, err
 	})
 	addTool(registry, &mcp.Tool{Name: "state_backup", Description: "Start a bounded encrypted off-node state/artifact backup to the pinned private Drive folder. Probe before retry; worker verifies download, decrypt and clean restore. No arbitrary destination or key.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in StateBackupInput) (*mcp.CallToolResult, map[string]any, error) {
 		if strings.TrimSpace(in.IdempotencyKey) == "" {

@@ -71,6 +71,14 @@ def records(db):
   result.append((key,payload,digest))
  return result
 
+def summary(db):
+ count=0;total=0
+ for key,payload,digest in db.execute('SELECT path,payload,sha256 FROM records ORDER BY path'):
+  if not key_ok(key) or not isinstance(payload,bytes) or len(payload)>MAX_RECORD or hashlib.sha256(payload).hexdigest()!=digest:raise ValueError('invalid record')
+  count+=1;total+=len(payload)
+  if total>MAX_BYTES:raise ValueError('record budget exceeded')
+ return {'records':count,'payload_bytes':total}
+
 def legacy(root):
  result=[];total=0;deadline=time.monotonic()+30
  for name in NAMES:
@@ -111,7 +119,7 @@ def quiescent(root):
 def activate(root):
  quiescent(root)
  if (root/'state.mode').exists():
-  with connect(root/'state.db') as db:return {'mode':'sqlite-v1','records':len(records(db))}
+  with connect(root/'state.db') as db:return {'mode':'sqlite-v1','records':summary(db)['records']}
  data=legacy(root);uidgid=owner(root)
  fd,tmp=tempfile.mkstemp(prefix='.state-db-',dir=root);os.close(fd)
  try:
@@ -157,8 +165,8 @@ def status(root):
  if not (root/'state.mode').exists():return {'mode':'legacy','schema':0}
  if (root/'state.mode').read_text().strip()!='sqlite-v1':raise ValueError('bad authority marker')
  with connect(root/'state.db') as db:
-  data=records(db);version=db.execute('PRAGMA user_version').fetchone()[0]
- return {'mode':'sqlite-v1','schema':version,'records':len(data),'payload_bytes':sum(len(x[1]) for x in data),'database_bytes':(root/'state.db').stat().st_size}
+  data=summary(db);version=db.execute('PRAGMA user_version').fetchone()[0]
+ return {'mode':'sqlite-v1','schema':version,**data,'database_bytes':(root/'state.db').stat().st_size}
 
 def migrate(root,version):
  quiescent(root)
