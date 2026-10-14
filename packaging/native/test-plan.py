@@ -17,7 +17,7 @@ GLOBAL={'go.mod','go.sum','packaging/native/test-plan.py','.gitverse/workflows/c
 
 def select(changed,graph):
     reasons={}
-    if any(p in GLOBAL for p in changed):
+    if any(p in GLOBAL or p.startswith(('.github/workflows/', '.gitverse/workflows/')) for p in changed):
         return sorted(graph),{p:['toolchain_or_gate_changed'] for p in graph}
     if any(p.startswith('packaging/') and not p.startswith('packaging/native/test_') for p in changed):
         return sorted(graph),{p:['packaging_contract_dependencies:conservative_full_suite'] for p in graph}

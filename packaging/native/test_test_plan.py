@@ -29,7 +29,8 @@ class TestSelection(unittest.TestCase):
         self.assertEqual(packages,['internal/queue','internal/server'])
 
     def test_toolchain_or_planner_change_selects_every_package(self):
-        for path in ('go.mod','go.sum','packaging/native/test-plan.py'):
+        for path in ('go.mod','go.sum','packaging/native/test-plan.py',
+                     '.github/workflows/cloud.yml','.gitverse/workflows/cloud.yml'):
             packages,_=self.plan.select([path],self.graph())
             self.assertEqual(packages,sorted(self.graph()))
 

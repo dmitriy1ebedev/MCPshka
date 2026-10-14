@@ -7,9 +7,12 @@ root broker authorization or deployment rights.
 ## GitVerse CI
 
 The existing CI and historical runs are independent of GigaIDE Cloud workspaces.
-The manual `.gitverse/workflows/cloud.yml` runs a pinned, clean commit with one
-of three explicit suites: release (existing full gate), extended race, or bounded
-fuzzing of the existing targets. It requires an unprivileged runner; a root-only
+The manual `.github/workflows/cloud.yml` runs a pinned, clean commit with one
+of four explicit suites: release (existing full gate), extended race, bounded
+fuzzing of the existing targets, or the existing ARM64/AMD64 lab cross-build.
+The shared workflow resides in `.github/workflows`, a directory also supported
+by GitVerse; provider execution remains unverified. GitHub token permissions are
+read-only. Cross-build results are diagnostics, not production SQLite binaries. It requires an unprivileged runner; a root-only
 runner is blocked rather than bypassing the test planner gate. Logs are limited
 to 32 MiB; jobs to 30 minutes; report artifacts expire after three days. Checkout
 does not persist credentials. Compiler caching does not cache passing verdicts.

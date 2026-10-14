@@ -1,5 +1,8 @@
 name: MCPshka bounded cloud checks
 
+permissions:
+  contents: read
+
 on:
   workflow_dispatch:
     inputs:
@@ -7,7 +10,7 @@ on:
         description: Exact reviewed commit to test
         required: true
       suite:
-        description: release, race, or fuzz
+        description: release, race, fuzz, or build
         required: true
         default: release
 
@@ -36,7 +39,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           test -z "$(git status --porcelain)"
           test "$(id -u)" != 0
-          case "$SUITE" in release|race|fuzz) ;; *) exit 2 ;; esac
+          case "$SUITE" in release|race|fuzz|build) ;; *) exit 2 ;; esac
           mkdir -p "$RUNNER_TEMP/mcpshka-results"
           git rev-parse HEAD > "$RUNNER_TEMP/mcpshka-results/source-sha.txt"
           go version > "$RUNNER_TEMP/mcpshka-results/toolchain.txt"
@@ -47,6 +50,9 @@ jobs:
           ulimit -f 32768
           out="$RUNNER_TEMP/mcpshka-results"
           case "$SUITE" in
+            build)
+              timeout 420s python3 packaging/lab/build_matrix.py > "$out/checks.log" 2>&1
+              ;;
             release)
               timeout 1600s python3 packaging/native/test-plan.py RELEASE --run --timeout 1500 > "$out/checks.log" 2>&1
               ;;
