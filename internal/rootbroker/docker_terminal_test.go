@@ -20,6 +20,9 @@ import (
 func terminalFixture(t *testing.T) (*terminalManager, Config, terminalReceipt) {
 	t.Helper()
 	parent := t.TempDir()
+	if e := os.Chmod(parent, 0700); e != nil {
+		t.Fatal(e)
+	}
 	m := &terminalManager{root: filepath.Join(parent, "terminals"), uid: uint32(os.Getuid()), live: map[string]*liveTerminal{}}
 	if e := m.privateDir(); e != nil {
 		t.Fatal(e)
@@ -139,6 +142,16 @@ func TestTerminalReceiptRejectsSymlinkAndDirectoryAlias(t *testing.T) {
 	}
 	if _, e = m.load(r.Status.ID); e == nil {
 		t.Fatal("receipt alias admitted")
+	}
+	parent := filepath.Dir(m.root)
+	if e = os.Chmod(parent, 0755); e != nil {
+		t.Fatal(e)
+	}
+	if e = m.privateDir(); e == nil {
+		t.Fatal("readable terminal parent admitted")
+	}
+	if e = os.Chmod(parent, 0700); e != nil {
+		t.Fatal(e)
 	}
 	if e = os.Chmod(m.root, 0777); e != nil {
 		t.Fatal(e)
