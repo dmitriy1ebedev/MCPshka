@@ -112,3 +112,15 @@ jobs:
           path: ${{ runner.temp }}/mcpshka-results
           retention-days: 3
           if-no-files-found: error
+      - name: Preserve fuzz regression inputs
+        if: always() && (inputs.suite || matrix.suite) == 'fuzz'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcpshka-cloud-fuzz-corpus
+          path: |
+            internal/mcpserver/testdata/fuzz
+            internal/codexcoord/testdata/fuzz
+            internal/jobs/testdata/fuzz
+            internal/roadmapscan/testdata/fuzz
+          retention-days: 3
+          if-no-files-found: ignore
