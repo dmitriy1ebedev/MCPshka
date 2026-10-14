@@ -72,6 +72,15 @@ func readFixedRegular(path string) ([]byte, os.FileInfo, error) {
 	return data, st, nil
 }
 func shaHex(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+
+func syncRootParent(path string) error {
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
 func safeOwner(owner string) bool {
 	if len(owner) < 1 || len(owner) > 160 {
 		return false
@@ -235,7 +244,37 @@ if len(ids)!=len(obj) or not all(isinstance(x,str) and x for x in ids) or len(id
 	}
 	return nil
 }
+
+// Both apply and rollback hold the same resource lock, even across task IDs.
+func openMutationLock(path string) (*os.File, error) {
+	fd, err := syscall.Open(path, syscall.O_RDWR|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid != uint32(os.Geteuid()) || st.Nlink != 1 || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		f.Close()
+		return nil, errors.New("unsafe mutation lock")
+	}
+	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, errors.New("configuration mutation busy: HOLD")
+	}
+	return f, nil
+}
+
 func applyHA(ctx context.Context, p rootTaskPermit, b64parts []string) error {
+	lock, err := openMutationLock(filepath.Join(taskRoot, "ha-automations.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	if len(b64parts) < 1 || len(b64parts) > 20 {
 		return errors.New("invalid content chunks")
 	}
@@ -282,6 +321,9 @@ func applyHA(ctx context.Context, p rootTaskPermit, b64parts []string) error {
 	if closeErr != nil {
 		return closeErr
 	}
+	if e = syncRootParent(taskBackup(p.ID)); e != nil {
+		return e
+	}
 	// Recheck after backup to refuse a concurrent, independently changed config.
 	fresh, _, e := readFixedRegular(haAutomations)
 	if e != nil {
@@ -317,16 +359,21 @@ func applyHA(ctx context.Context, p rootTaskPermit, b64parts []string) error {
 	if e = f.Close(); e != nil {
 		return e
 	}
+	fresh, _, e = readFixedRegular(haAutomations)
+	if e != nil || shaHex(fresh) != p.LiveSHA {
+		return errors.New("production changed before apply: HOLD")
+	}
 	if e = os.Rename(tmp, haAutomations); e != nil {
 		return e
 	}
-	if dir, e := os.Open(filepath.Dir(haAutomations)); e == nil {
-		_ = dir.Sync()
-		_ = dir.Close()
-	}
-	return nil
+	return syncRootParent(haAutomations)
 }
 func rollbackHA(p rootTaskPermit) error {
+	lock, err := openMutationLock(filepath.Join(taskRoot, "ha-automations.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	current, meta, err := readFixedRegular(haAutomations)
 	if err != nil {
 		return err
@@ -378,11 +425,7 @@ func rollbackHA(p rootTaskPermit) error {
 	if err = os.Rename(tmp, haAutomations); err != nil {
 		return err
 	}
-	if d, err := os.Open(filepath.Dir(haAutomations)); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
+	return syncRootParent(haAutomations)
 }
 
 func executeRootTask(ctx context.Context, args []string, now time.Time) (rootTaskResult, error) {

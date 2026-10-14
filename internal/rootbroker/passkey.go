@@ -108,7 +108,10 @@ func writeRootOnly(path string, obj any, exclusive bool) error {
 		if e != nil {
 			return e
 		}
-		return c
+		if c != nil {
+			return c
+		}
+		return syncRootParent(path)
 	}
 	dir := filepath.Dir(path)
 	f, e := os.CreateTemp(dir, ".mcpshka-passkey-*")
@@ -132,11 +135,7 @@ func writeRootOnly(path string, obj any, exclusive bool) error {
 	if e = os.Rename(f.Name(), path); e != nil {
 		return e
 	}
-	if d, e := os.Open(dir); e == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
+	return syncRootParent(path)
 }
 func readPasskeySession(path string) (passkeySession, error) {
 	var p passkeySession
@@ -338,23 +337,12 @@ func passkeyFinish(ctx context.Context, id, blob string) (rootTaskResult, error)
 		parts = append(parts, encoded[:n])
 		encoded = encoded[n:]
 	}
-	if e = applyHA(ctx, grant, parts); e != nil {
+	args := append([]string{"execute", "apply", id, grant.Owner}, parts...)
+	result, e := executeRootTask(ctx, args, time.Now())
+	if e != nil {
 		return rootTaskResult{}, e
 	}
-	grant.State = "applied"
-	f, e := openPermit(id, false)
-	if e != nil {
-		return rootTaskResult{}, fmt.Errorf("HA applied but approval receipt unavailable: %w", e)
-	}
-	e = saveJSONState(f, grant)
-	_ = f.Close()
-	if e != nil {
-		return rootTaskResult{}, fmt.Errorf("HA applied but approval receipt failed: %w", e)
-	}
 	_ = os.Remove(passkeySessionPath(id))
-	result := permitResult(grant)
-	result.BackupCreated = true
-	result.ReloadRequired = true
 	return result, nil
 }
 func RunPasskey(ctx context.Context, args []string) ([]byte, error) {
