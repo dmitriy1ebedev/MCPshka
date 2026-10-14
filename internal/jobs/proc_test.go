@@ -42,8 +42,17 @@ func TestGetReportsRunningProcessGroupObservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.mu.RLock()
+	done := m.jobs[started.ID].done
+	m.mu.RUnlock()
 	defer func() {
 		_, _ = m.Cancel(started.ID)
+		// Cancel is asynchronous; wait for persistence before TempDir cleanup.
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("cancelled job did not finish persisting")
+		}
 	}()
 
 	var got Snapshot
