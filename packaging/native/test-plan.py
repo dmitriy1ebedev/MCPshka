@@ -51,7 +51,7 @@ def commands(tier,packages,reasons,changed):
         if full:
             add(['go','test','-count=1','-race','-p','1','./internal/statestore','./internal/mcpserver','./internal/codexcoord'],
                 'mandatory existing targeted race gate; extended race remains cloud-only')
-    native=[p for p in changed if p.startswith('packaging/native/') or p in GLOBAL]
+    native=[p for p in changed if p.startswith(('packaging/native/', '.github/workflows/', '.gitverse/workflows/')) or p in GLOBAL]
     if full or tier=='INTEGRATION' and native or 'packaging/native/test-plan.py' in changed:
         add(['python3','-I','-B','-m','unittest','discover','-s','packaging/native','-p','test_*.py'],
             'full native release contracts' if full else 'native helper or test gate changed')

@@ -4,6 +4,8 @@ permissions:
   contents: read
 
 on:
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       expected_sha:
@@ -36,6 +38,8 @@ jobs:
       - name: Verify pinned source and runner
         run: |
           set -eu
+          EXPECTED_SHA="${EXPECTED_SHA:-${GITHUB_SHA:-}}"
+          SUITE="${SUITE:-release}"
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           test -z "$(git status --porcelain)"
           test "$(id -u)" != 0
@@ -48,6 +52,7 @@ jobs:
         run: |
           set -euo pipefail
           ulimit -f 32768
+          SUITE="${SUITE:-release}"
           out="$RUNNER_TEMP/mcpshka-results"
           case "$SUITE" in
             build)
