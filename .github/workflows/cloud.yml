@@ -47,6 +47,12 @@ jobs:
           mkdir -p "$RUNNER_TEMP/mcpshka-results"
           git rev-parse HEAD > "$RUNNER_TEMP/mcpshka-results/source-sha.txt"
           go version > "$RUNNER_TEMP/mcpshka-results/toolchain.txt"
+      - name: Install native test dependencies
+        run: |
+          set -eu
+          python3 -m venv "$RUNNER_TEMP/mcpshka-python"
+          "$RUNNER_TEMP/mcpshka-python/bin/python" -m pip install --disable-pip-version-check -r packaging/native/requirements-cloud.txt
+          echo "$RUNNER_TEMP/mcpshka-python/bin" >> "$GITHUB_PATH"
       - name: Run checks with bounded logs
         shell: bash
         run: |
@@ -80,6 +86,15 @@ jobs:
               ;;
           esac
           test "$(stat -c %s "$out/checks.log")" -le 33554432
+      - name: Summarize release observations
+        if: always()
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/mcpshka-results"
+          if [ -f "$out/checks.log" ] && [ -f "$out/source-sha.txt" ] && [ "${SUITE:-release}" = release ]; then
+            python3 packaging/native/cloud-results.py --log "$out/checks.log" --expected-sha "$(cat "$out/source-sha.txt")" > "$out/summary.json"
+            cat "$out/summary.json"
+          fi
       - name: Preserve bounded results
         if: always()
         uses: actions/upload-artifact@v4
