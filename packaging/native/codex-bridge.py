@@ -123,11 +123,50 @@ def task_submit(rpc,args):
  return {'session_id':args['session_id'],'queue_id':result['queuedSubmission']['id'],'state':'queued','request_id':request_id,'note':'existing session owner processes queue'}
 
 def task_status(rpc,args):
- if set(args)-{'session_id','queue_id'} or not identifier(args.get('session_id')):raise ValueError('invalid task probe')
+ if set(args)-{'session_id','queue_id','request_id','turn_id','queue_cursor','turn_cursor'} or not identifier(args.get('session_id')):raise ValueError('invalid task probe')
+ for name in ('queue_id','turn_id'):
+  if args.get(name) and not identifier(args[name]):raise ValueError('invalid task identity')
+ request=args.get('request_id')
+ if request is not None and (not isinstance(request,str) or not re.fullmatch('[0-9a-f]{32}',request)):raise ValueError('invalid request identity')
+ for name in ('queue_cursor','turn_cursor'):
+  if args.get(name) and (not isinstance(args[name],str) or len(args[name])>2048):raise ValueError('cursor budget')
  thread=rpc.call('thread/read',{'threadId':args['session_id'],'includeTurns':False})['thread']
- page=rpc.call('thread/queue/list',{'threadId':args['session_id'],'limit':30})
- queue=args.get('queue_id')
- return {'session':summary(thread),'queued':any(x.get('id')==queue for x in page.get('data',[])) if queue else None,'queue_count':len(page.get('data',[])),'result_tool':'codex_session_read'}
+ if thread.get('id')!=args['session_id']:raise ValueError('session identity mismatch')
+ params={'threadId':args['session_id'],'limit':30}
+ if args.get('queue_cursor'):params['cursor']=args['queue_cursor']
+ page=rpc.call('thread/queue/list',params);data=page.get('data',[])
+ queue=args.get('queue_id');turn_id=args.get('turn_id')
+ matches=[x for x in data if (queue or request) and (not queue or x.get('id')==queue) and (not request or x.get('clientUserMessageId')==request)]
+ out={'session':summary(thread),'state':'unknown','queued':None,'queue_count':len(data),
+      'queue_next_cursor':page.get('nextCursor'),'result_tool':'codex_session_read','trust':'UNTRUSTED',
+      'request_id':request,'observation_scope':'submission and linked turns; not workflow DONE or writer authorization'}
+ if len(matches)>1:raise ValueError('ambiguous submission identity')
+ if matches:
+  out.update(state='queued',queued=True,queue_id=matches[0]['id']);return out
+ if queue or request:out['queued']=None if page.get('nextCursor') or args.get('queue_cursor') else False
+ if not request and not turn_id:return out
+ params={'threadId':args['session_id'],'limit':10,'itemsView':'full','sortDirection':'desc'}
+ latest_page=rpc.call('thread/turns/list',params)
+ history=latest_page
+ if args.get('turn_cursor'):
+  params['cursor']=args['turn_cursor'];history=rpc.call('thread/turns/list',params)
+ turns=latest_page.get('data',[])
+ known={t.get('id') for t in turns}
+ turns=turns+[t for t in history.get('data',[]) if t.get('id') not in known]
+ out['turn_next_cursor']=history.get('nextCursor')
+ matched=[t for t in turns if (not request and t.get('id')==turn_id) or
+          (request and any(i.get('type')=='userMessage' and i.get('clientId')==request for i in t.get('items',[])))]
+ if len(matched)>1:raise ValueError('ambiguous turn identity')
+ if not matched:return out
+ root=matched[0].get('rootTurnId') or matched[0]['id']
+ if turn_id and not any(t.get('id')==turn_id and (t.get('id')==matched[0]['id'] or t.get('rootTurnId')==root) for t in turns):return out
+ linked=[t for t in latest_page.get('data',[]) if t.get('id')==matched[0]['id'] or t.get('rootTurnId')==root]
+ if not linked:return out
+ latest=linked[0];state={'inProgress':'running','completed':'completed','failed':'failed','interrupted':'blocked'}.get(latest.get('status'),'unknown')
+ flags=thread.get('status',{}).get('activeFlags',[])
+ if state=='running' and any(x in flags for x in ('waitingOnApproval','waitingOnUserInput')):state='blocked'
+ out.update(state=state,turn_id=latest['id'],root_turn_id=root,turn_status=latest.get('status'))
+ return out
 
 def task_cancel(rpc,args):
  if set(args)-{'session_id','queue_id'} or not identifier(args.get('session_id')) or not identifier(args.get('queue_id')):raise ValueError('only queued submissions can be cancelled')

@@ -2,11 +2,42 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/idempotency"
 	"testing"
 )
+
+func TestCodexMutationEvidencePinsLostReplyIdentity(t *testing.T) {
+	var observed map[string]any
+	r := &toolRegistry{readers: map[string]probeHandler{
+		"codex_task_status": func(_ context.Context, in map[string]any) (any, error) {
+			observed = in
+			return map[string]any{"state": "unknown"}, nil
+		},
+	}}
+	input := map[string]any{"session_id": "session_123", "idempotency_key": "task-once"}
+	sum := sha256.Sum256([]byte("task-once"))
+	for _, before := range []bool{true, false} {
+		if _, err := r.evidence(context.Background(), "codex_task_submit", input, map[string]any{"turn_id": "turn_123"}, before); err != nil {
+			t.Fatal(err)
+		}
+		if observed["session_id"] != "session_123" || observed["request_id"] != hex.EncodeToString(sum[:16]) {
+			t.Fatalf("lost reply cannot be reconciled: %#v", observed)
+		}
+		if !before && observed["turn_id"] != "turn_123" {
+			t.Fatal("accepted turn receipt was lost")
+		}
+	}
+	if _, err := r.evidence(context.Background(), "codex_task_cancel", map[string]any{"session_id": "session_123", "queue_id": "queue_123"}, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if observed["queue_id"] != "queue_123" {
+		t.Fatal("cancel probe omitted its natural queue identity")
+	}
+}
 
 func TestCodexCapacityToolUsesReadOnlyProbeAndRejectsFakeQuota(t *testing.T) {
 	saved := codexRPC
