@@ -1,0 +1,269 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"os/signal"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/executor"
+	"mcpshka/internal/rootbroker"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		usage()
+		os.Exit(2)
+	}
+	switch os.Args[1] {
+	case "executor-prepare-branch":
+		if len(os.Args) != 6 || os.Geteuid() != 0 {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		r, err := executor.PrepareOwnedGitBranch(ctx, os.Args[2], os.Args[3], os.Args[4], os.Args[5])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "owned branch:", err)
+			os.Exit(1)
+		}
+		json.NewEncoder(os.Stdout).Encode(r)
+	case "executor-prepare-repository":
+		if len(os.Args) != 3 || os.Geteuid() != 0 {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		r, err := executor.PrepareProtectedRepository(ctx, os.Args[2])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "protected repository:", err)
+			os.Exit(1)
+		}
+		json.NewEncoder(os.Stdout).Encode(r)
+	case "executor-approve-candidate":
+		if len(os.Args) != 7 || os.Geteuid() != 0 {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		r, err := executor.ApproveCandidateCopy(ctx, os.Args[2], os.Args[3], os.Args[4], os.Args[5], os.Args[6])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "candidate approval:", err)
+			os.Exit(1)
+		}
+		json.NewEncoder(os.Stdout).Encode(r)
+	case "executor-prepare-canary":
+		if len(os.Args) != 3 {
+			os.Exit(2)
+		}
+		m, err := executor.PrepareCanary(os.Args[2])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "executor canary:", err)
+			os.Exit(1)
+		}
+		json.NewEncoder(os.Stdout).Encode(map[string]any{"pin": m.Pin, "runs": func() []string {
+			var ids []string
+			for id := range m.Runs {
+				ids = append(ids, id)
+			}
+			return ids
+		}()})
+	case "executor-prepare-test":
+		if len(os.Args) != 6 {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		m, err := executor.PrepareProjectTest(ctx, os.Args[2], os.Args[3], os.Args[4], os.Args[5])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "executor test:", err)
+			os.Exit(1)
+		}
+		json.NewEncoder(os.Stdout).Encode(m)
+	case "executor-approve-fence":
+		if len(os.Args) != 5 || os.Geteuid() != 0 {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		c, m, err := executor.OpenPermit(os.Args[2])
+		if err == nil {
+			err = c.ApproveAdministrativeFence(ctx, m.Pin, os.Args[3], os.Args[4], time.Now().Add(5*time.Minute))
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "executor administrative approval:", err)
+			os.Exit(1)
+		}
+		json.NewEncoder(os.Stdout).Encode(map[string]string{"state": "APPROVED", "permit_id": os.Args[2], "approval_id": os.Args[3]})
+	case "executor-integration-worker":
+		if len(os.Args) != 4 || os.Geteuid() != 0 {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		defer cancel()
+		if err := executor.IntegrationWorker(ctx, os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, "executor integration worker:", err)
+			os.Exit(1)
+		}
+	case "executor-worker":
+		if len(os.Args) != 4 {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 1790*time.Second)
+		defer cancel()
+		if err := executor.Worker(ctx, os.Args[2], os.Args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, "executor worker:", err)
+			os.Exit(1)
+		}
+	case "serve":
+		if err := serve(); err != nil {
+			fmt.Fprintln(os.Stderr, "broker serve:", err)
+			os.Exit(1)
+		}
+	case "call":
+		if len(os.Args) < 4 {
+			usage()
+			os.Exit(2)
+		}
+		out, err := brokerclient.Run(context.Background(), os.Args[2], os.Args[3:]...)
+		if len(out) > 0 {
+			_, _ = os.Stdout.Write(out)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "broker call:", err)
+			os.Exit(1)
+		}
+	default:
+		runDirect()
+	}
+}
+
+func serve() error {
+	if os.Geteuid() != 0 {
+		return fmt.Errorf("serve mode must run as root")
+	}
+	cfg, err := rootbroker.LoadConfig(rootbroker.ConfigPathFromEnv())
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	account, err := user.Lookup("mcpshka")
+	if err != nil {
+		return fmt.Errorf("lookup mcpshka user: %w", err)
+	}
+	uid64, err := strconv.ParseUint(account.Uid, 10, 32)
+	if err != nil {
+		return fmt.Errorf("parse mcpshka uid: %w", err)
+	}
+	gid64, err := strconv.ParseInt(account.Gid, 10, 32)
+	if err != nil {
+		return fmt.Errorf("parse mcpshka gid: %w", err)
+	}
+
+	socketPath := rootbroker.DefaultSocketPath
+	if err := os.MkdirAll(filepath.Dir(socketPath), 0750); err != nil {
+		return err
+	}
+	if err := os.Chown(filepath.Dir(socketPath), 0, int(gid64)); err != nil {
+		return err
+	}
+	if info, err := os.Lstat(socketPath); err == nil {
+		if info.Mode()&os.ModeSocket == 0 {
+			return fmt.Errorf("refusing to replace non-socket at %s", socketPath)
+		}
+		if err := os.Remove(socketPath); err != nil {
+			return err
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+
+	addr := &net.UnixAddr{Name: socketPath, Net: "unix"}
+	ln, err := net.ListenUnix("unix", addr)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = ln.Close()
+		_ = os.Remove(socketPath)
+	}()
+	if err := os.Chown(socketPath, 0, int(gid64)); err != nil {
+		return err
+	}
+	if err := os.Chmod(socketPath, 0660); err != nil {
+		return err
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	maintenanceCtx, cancelMaintenance := context.WithCancel(ctx)
+	maintenanceDone := make(chan struct{})
+	go func() {
+		defer close(maintenanceDone)
+		executor.RunReadonlyMaintenance(maintenanceCtx, func(err error) { fmt.Fprintf(os.Stderr, "readonly executor recovery: %.512s\n", err) })
+	}()
+	defer func() {
+		cancelMaintenance()
+		<-maintenanceDone
+	}()
+	integrationDone := make(chan struct{})
+	go func() {
+		defer close(integrationDone)
+		executor.RunIntegrationMaintenance(maintenanceCtx, func(err error) { fmt.Fprintf(os.Stderr, "integration executor recovery: %.512s\n", err) })
+	}()
+	defer func() { cancelMaintenance(); <-integrationDone }()
+	srv := &rootbroker.Server{Config: cfg, AllowedUID: uint32(uid64), AllowedPID: mcpshkaMainPID, MaxConcurrent: 8}
+	return srv.Serve(ctx, ln)
+}
+
+func mcpshkaMainPID() (int32, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "--no-pager", "--property=MainPID", "--value", "mcpshka.service")
+	out, err := cmd.Output()
+	if err != nil {
+		return 0, err
+	}
+	pid, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 32)
+	if err != nil || pid <= 0 {
+		return 0, fmt.Errorf("invalid mcpshka.service MainPID")
+	}
+	return int32(pid), nil
+}
+
+func runDirect() {
+	if os.Geteuid() != 0 {
+		fmt.Fprintln(os.Stderr, "direct broker mode must run as root")
+		os.Exit(1)
+	}
+	if len(os.Args) < 3 {
+		usage()
+		os.Exit(2)
+	}
+	cfg, err := rootbroker.LoadConfig(rootbroker.ConfigPathFromEnv())
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "broker config:", err)
+		os.Exit(1)
+	}
+	out, err := rootbroker.Run(context.Background(), cfg, os.Args[1], os.Args[2:])
+	if len(out) > 0 {
+		_, _ = os.Stdout.Write(out)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "broker:", err)
+		os.Exit(1)
+	}
+}
+
+func usage() {
+	fmt.Fprintln(os.Stderr, "usage: mcpshka-broker serve | call <family> <args...> | <family> <args...>")
+}

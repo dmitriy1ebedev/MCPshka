@@ -1,0 +1,280 @@
+// Package statestore provides a bounded SQLite WAL record store compatible with
+// the offline snapshot/migration harness. SQL is sent on stdin, never argv.
+package statestore
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const maxRecord = 4 * 1024 * 1024
+
+type DB struct {
+	file    string
+	version int
+}
+
+func Open(file string) (*DB, error) {
+	file, err := filepath.Abs(file)
+	if err != nil {
+		return nil, err
+	}
+	for p := file; ; p = filepath.Dir(p) {
+		info, err := os.Lstat(p)
+		if err != nil && !(p == file && os.IsNotExist(err)) {
+			return nil, errors.New("state database path unavailable")
+		}
+		if err == nil && info.Mode()&os.ModeSymlink != 0 {
+			return nil, errors.New("state database symlink rejected")
+		}
+		if filepath.Dir(p) == p {
+			break
+		}
+	}
+	parent, err := os.Stat(filepath.Dir(file))
+	if err != nil || !parent.IsDir() || parent.Mode().Perm()&0022 != 0 {
+		return nil, errors.New("state database requires a private writable parent")
+	}
+	fd, err := syscall.Open(file, syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
+	if err != nil {
+		return nil, errors.New("state database open failed")
+	}
+	f := os.NewFile(uintptr(fd), file)
+	info, err := f.Stat()
+	f.Close()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("state database must be a private regular file")
+	}
+	db := &DB{file: file}
+	out, err := db.run("PRAGMA user_version;")
+	if err != nil {
+		return nil, err
+	}
+	db.version, err = strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return nil, errors.New("invalid state schema")
+	}
+	if db.version == 0 {
+		out, err = db.run("SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%';")
+		if err != nil || strings.TrimSpace(string(out)) != "0" {
+			return nil, errors.New("unrecognized database; initialization refused")
+		}
+		_, err = db.run("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS records (path TEXT PRIMARY KEY, payload BLOB NOT NULL, sha256 TEXT NOT NULL); PRAGMA user_version=1; COMMIT;")
+		if err != nil {
+			return nil, err
+		}
+		db.version = 1
+	}
+	if db.version != 1 && db.version != 2 {
+		return nil, errors.New("unsupported state schema")
+	}
+	out, err = db.run("PRAGMA journal_mode;")
+	if err != nil || strings.TrimSpace(string(out)) != "wal" {
+		return nil, errors.New("state database must use WAL")
+	}
+	columns := "path:TEXT:0:1,payload:BLOB:1:0,sha256:TEXT:1:0"
+	if db.version == 2 {
+		columns += ",size_bytes:INTEGER:1:0"
+	}
+	out, err = db.run("SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND NOT (type='table' AND name='records'); SELECT group_concat(name||':'||type||':'||\"notnull\"||':'||pk, ',') FROM pragma_table_info('records'); PRAGMA page_size;")
+	if err != nil || strings.TrimSpace(string(out)) != "0\n"+columns+"\n4096" {
+		return nil, errors.New("unrecognized state schema")
+	}
+	return db, nil
+}
+
+func validKey(key string) bool {
+	return key != "" && len(key) <= 4096 && !strings.ContainsRune(key, 0) && !strings.HasPrefix(key, "/") && path.Clean(key) == key && key != "." && key != ".." && !strings.HasPrefix(key, "../")
+}
+
+func text(value string) string     { return "CAST(X'" + hex.EncodeToString([]byte(value)) + "' AS TEXT)" }
+func blob(value []byte) string     { return "X'" + hex.EncodeToString(value) + "'" }
+func checksum(value []byte) string { sum := sha256.Sum256(value); return hex.EncodeToString(sum[:]) }
+
+func (db *DB) Get(key string) ([]byte, error) {
+	return db.GetContext(context.Background(), key)
+}
+
+// GetContext preserves the caller deadline through the SQLite subprocess.
+func (db *DB) GetContext(ctx context.Context, key string) ([]byte, error) {
+	if e := ctx.Err(); e != nil {
+		return nil, e
+	}
+	if !validKey(key) {
+		return nil, errors.New("invalid state key")
+	}
+	out, err := db.runContext(ctx, "SELECT hex(payload)||'|'||sha256 FROM records WHERE path="+text(key)+";")
+	if err != nil {
+		return nil, err
+	}
+	line := strings.TrimSpace(string(out))
+	if line == "" {
+		return nil, os.ErrNotExist
+	}
+	parts := strings.Split(line, "|")
+	if len(parts) != 2 {
+		return nil, errors.New("invalid state record")
+	}
+	payload, err := hex.DecodeString(parts[0])
+	if err != nil || len(payload) > maxRecord || checksum(payload) != parts[1] {
+		return nil, errors.New("state record checksum mismatch")
+	}
+	return payload, nil
+}
+
+func (db *DB) PutIfAbsent(key string, payload []byte) (bool, error) {
+	return db.PutIfAbsentUnlessGate(key, payload, "")
+}
+
+func (db *DB) PutIfAbsentUnlessGate(key string, payload []byte, gate string) (bool, error) {
+	if !validKey(key) || len(payload) > maxRecord || (gate != "" && !validKey(gate)) {
+		return false, errors.New("state record rejected")
+	}
+	columns := "path,payload,sha256"
+	values := text(key) + "," + blob(payload) + "," + text(checksum(payload))
+	if db.version == 2 {
+		columns += ",size_bytes"
+		values += "," + strconv.Itoa(len(payload))
+	}
+	condition := ""
+	if gate != "" {
+		condition = " WHERE NOT EXISTS (SELECT 1 FROM records WHERE path=" + text(gate) + ")"
+	}
+	return db.changed("INSERT OR IGNORE INTO records (" + columns + ") SELECT " + values + condition + ";")
+}
+
+func (db *DB) Replace(key string, expected, payload []byte) (bool, error) {
+	return db.ReplaceUnlessGate(key, expected, payload, "")
+}
+
+func (db *DB) ReplaceUnlessGate(key string, expected, payload []byte, gate string) (bool, error) {
+	if !validKey(key) || len(payload) > maxRecord || len(expected) > maxRecord || (gate != "" && !validKey(gate)) {
+		return false, errors.New("state record rejected")
+	}
+	set := "payload=" + blob(payload) + ",sha256=" + text(checksum(payload))
+	if db.version == 2 {
+		set += ",size_bytes=" + strconv.Itoa(len(payload))
+	}
+	condition := ""
+	if gate != "" {
+		condition = " AND NOT EXISTS (SELECT 1 FROM records WHERE path=" + text(gate) + ")"
+	}
+	return db.changed("UPDATE records SET " + set + " WHERE path=" + text(key) + " AND payload=" + blob(expected) + " AND sha256=" + text(checksum(expected)) + condition + ";")
+}
+
+func (db *DB) Delete(key string, expected []byte) (bool, error) {
+	if !validKey(key) || len(expected) > maxRecord {
+		return false, errors.New("state record rejected")
+	}
+	return db.changed("DELETE FROM records WHERE path=" + text(key) + " AND payload=" + blob(expected) + " AND sha256=" + text(checksum(expected)) + ";")
+}
+
+// Count returns the exact record count without materializing the keys.
+func (db *DB) Count(prefix string) (int64, error) {
+	if prefix != "" && !validKey(strings.TrimSuffix(prefix, "/")) {
+		return 0, errors.New("invalid state prefix")
+	}
+	out, err := db.run("SELECT count(*) FROM records WHERE substr(path,1,length(" + text(prefix) + "))=" + text(prefix) + ";")
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
+	if err != nil || n < 0 {
+		return 0, errors.New("invalid state record count")
+	}
+	return n, nil
+}
+
+func (db *DB) List(prefix string) ([]string, error) {
+	if prefix != "" && !validKey(strings.TrimSuffix(prefix, "/")) {
+		return nil, errors.New("invalid state prefix")
+	}
+	out, err := db.run("SELECT hex(path) FROM records WHERE substr(path,1,length(" + text(prefix) + "))=" + text(prefix) + " ORDER BY path LIMIT 10001;")
+	if err != nil {
+		return nil, err
+	}
+	var keys []string
+	for _, line := range strings.Fields(string(out)) {
+		key, err := hex.DecodeString(line)
+		if err != nil || !validKey(string(key)) {
+			return nil, errors.New("invalid stored state key")
+		}
+		keys = append(keys, string(key))
+	}
+	if len(keys) > 10000 {
+		return nil, errors.New("state listing budget exceeded")
+	}
+	return keys, nil
+}
+
+func (db *DB) changed(sql string) (bool, error) {
+	out, err := db.run(sql + " SELECT changes();")
+	if err != nil {
+		return false, err
+	}
+	switch strings.TrimSpace(string(out)) {
+	case "0":
+		return false, nil
+	case "1":
+		return true, nil
+	default:
+		return false, errors.New("invalid state mutation result")
+	}
+}
+
+type limitedBuffer struct{ bytes.Buffer }
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	if b.Len()+len(p) > 2*maxRecord+8192 {
+		return 0, errors.New("state output budget exceeded")
+	}
+	return b.Buffer.Write(p)
+}
+
+func (db *DB) run(sql string) ([]byte, error) { return db.runContext(context.Background(), sql) }
+
+func (db *DB) runContext(parent context.Context, sql string) ([]byte, error) {
+	if e := parent.Err(); e != nil {
+		return nil, e
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	defer cancel()
+	// Each connection enforces a 64 MiB database ceiling. WAL and a snapshot
+	// can add another two bounded copies; output artifacts stay outside SQLite.
+	cmd := exec.CommandContext(ctx, "/usr/bin/sqlite3", "-safe", "-batch", "-bail", "-noheader", "-cmd", ".timeout 4000", "-cmd", ".limit length 8396800", "-cmd", "PRAGMA max_page_count=16384;", db.file)
+	if os.Geteuid() == 0 {
+		if info, err := os.Stat(db.file); err == nil {
+			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != 0 {
+				cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: st.Uid, Gid: st.Gid}}
+			}
+		}
+	}
+	cmd.Stdin = strings.NewReader("PRAGMA trusted_schema=OFF; " + sql)
+	cmd.Stderr = io.Discard
+	var out limitedBuffer
+	cmd.Stdout = &out
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("state operation interrupted: %w", ctx.Err())
+		}
+		return nil, errors.New("SQLite state operation failed")
+	}
+	lines := bytes.SplitN(out.Bytes(), []byte("\n"), 3)
+	if len(lines) != 3 || strings.TrimSpace(string(lines[0])) != "length 8396800" || strings.TrimSpace(string(lines[1])) != "16384" {
+		return nil, errors.New("SQLite state budget initialization failed")
+	}
+	return lines[2], nil
+}

@@ -1,0 +1,140 @@
+// Package roadmapscan provides a bounded, read-only roadmap inventory.
+// A parsed ROADMAP is UNTRUSTED evidence, never an authorization to mutate.
+package roadmapscan
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"strings"
+	"syscall"
+	"unicode/utf8"
+)
+
+const MaxBytes = 128 * 1024
+const MaxPhases = 100
+const MaxChecks = 1000
+
+var heading = regexp.MustCompile(`^## (P[0-9]{1,2}) [—-] (.+)$`)
+var checkbox = regexp.MustCompile(`^- \[([xX ])\] \S`)
+
+var ErrPinMismatch = errors.New("roadmap digest changed: HOLD for reconciliation")
+
+type Phase struct {
+	ID           string `json:"id"`
+	Title        string `json:"title"`
+	Completed    int    `json:"completed"`
+	Total        int    `json:"total"`
+	DeclaredDone bool   `json:"declared_done"`
+	Deferred     bool   `json:"deferred"`
+}
+type Snapshot struct {
+	SHA256 string  `json:"sha256"`
+	Phases []Phase `json:"phases"`
+	Next   *Phase  `json:"next,omitempty"`
+}
+
+// Load does not modify files or derive permissions from their contents.
+// expectedSHA256 is required for a previously approved/pinned plan.
+// The returned Next is advisory only: DONE still requires acceptance evidence.
+func Load(path, expectedSHA256 string) (Snapshot, error) {
+	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("open roadmap: %w", err)
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return Snapshot{}, errors.New("roadmap must be a regular file")
+	}
+	if info.Size() > MaxBytes {
+		return Snapshot{}, errors.New("roadmap exceeds size limit")
+	}
+	b, err := io.ReadAll(io.LimitReader(f, MaxBytes+1))
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if len(b) > MaxBytes {
+		return Snapshot{}, errors.New("roadmap exceeds size limit")
+	}
+	digest := sha256.Sum256(b)
+	sha := hex.EncodeToString(digest[:])
+	if expectedSHA256 != "" && expectedSHA256 != sha {
+		return Snapshot{}, ErrPinMismatch
+	}
+	return Parse(string(b), sha)
+}
+
+// Parse keeps interpretation deliberately narrow. Unknown or ambiguous data
+// fail closed rather than selecting or marking roadmap phases automatically.
+func Parse(content, sha string) (Snapshot, error) {
+	if len(content) > MaxBytes {
+		return Snapshot{}, errors.New("roadmap exceeds size limit")
+	}
+	if !utf8.ValidString(content) || !utf8.ValidString(sha) {
+		return Snapshot{}, errors.New("roadmap evidence must be valid UTF-8")
+	}
+	result := Snapshot{SHA256: sha, Phases: make([]Phase, 0, 24)}
+	seen := make(map[string]bool)
+	inFence := false
+	checks := 0
+	for _, raw := range strings.Split(content, "\n") {
+		line := strings.TrimSuffix(raw, "\r")
+		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		if m := heading.FindStringSubmatch(line); m != nil {
+			if seen[m[1]] {
+				return Snapshot{}, fmt.Errorf("duplicate roadmap phase %s", m[1])
+			}
+			if len(result.Phases) >= MaxPhases {
+				return Snapshot{}, errors.New("too many roadmap phases")
+			}
+			seen[m[1]] = true
+			title := strings.TrimSpace(m[2])
+			if len(title) > 320 {
+				return Snapshot{}, errors.New("phase title too long")
+			}
+			declared := strings.Contains(title, " — DONE") || strings.HasSuffix(title, " DONE")
+			result.Phases = append(result.Phases, Phase{ID: m[1], Title: title, DeclaredDone: declared})
+			continue
+		}
+		if len(result.Phases) > 0 && strings.Contains(line, "DEFERRED") {
+			result.Phases[len(result.Phases)-1].Deferred = true
+		}
+		if len(result.Phases) > 0 && checkbox.MatchString(line) {
+			checks++
+			if checks > MaxChecks {
+				return Snapshot{}, errors.New("too many roadmap checkboxes")
+			}
+			n := len(result.Phases) - 1
+			result.Phases[n].Total++
+			if line[3] == 'x' || line[3] == 'X' {
+				result.Phases[n].Completed++
+			}
+		}
+	}
+	if inFence {
+		return Snapshot{}, errors.New("unterminated fenced code")
+	}
+	if len(result.Phases) == 0 {
+		return Snapshot{}, errors.New("no roadmap phases")
+	}
+	for _, phase := range result.Phases {
+		if !phase.DeclaredDone && !phase.Deferred && (phase.Total == 0 || phase.Completed < phase.Total) {
+			p := phase
+			result.Next = &p
+			break
+		}
+	}
+	return result, nil
+}

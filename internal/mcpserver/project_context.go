@@ -1,0 +1,177 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/deploy"
+	"mcpshka/internal/gitops"
+	"mcpshka/internal/jobs"
+	"mcpshka/internal/project"
+	"mcpshka/internal/projectlease"
+	"mcpshka/internal/projectprofile"
+	"mcpshka/internal/roadmapscan"
+	"mcpshka/internal/workflow"
+)
+
+type ProjectContextInput struct {
+	Path               string `json:"path"`
+	ExpectedRoadmapSHA string `json:"expected_roadmap_sha256,omitempty"`
+}
+type ProjectClaim struct {
+	ID          string `json:"id"`
+	Scope       string `json:"scope"`
+	State       string `json:"state"`
+	Index       int    `json:"index"`
+	JobID       string `json:"job_id,omitempty"`
+	Fingerprint string `json:"fingerprint"`
+	Revision    string `json:"revision"`
+}
+type ProjectContext struct {
+	Trust             string                `json:"trust"`
+	CapturedAt        time.Time             `json:"captured_at"`
+	Root              string                `json:"root"`
+	Revision          string                `json:"revision,omitempty"`
+	Git               gitops.StatusResult   `json:"git"`
+	Roadmap           *roadmapscan.Snapshot `json:"roadmap,omitempty"`
+	CurrentItem       *roadmapscan.Phase    `json:"current_item,omitempty"`
+	Claim             *ProjectClaim         `json:"claim,omitempty"`
+	Profile           string                `json:"profile,omitempty"`
+	ProfileSource     string                `json:"profile_source,omitempty"`
+	Workflows         []string              `json:"workflows,omitempty"`
+	Test              *project.TestPlan     `json:"test,omitempty"`
+	Build             *project.BuildPlan    `json:"build,omitempty"`
+	DeployProfile     string                `json:"deploy_profile,omitempty"`
+	VerifyProfile     string                `json:"verify_profile,omitempty"`
+	Lease             projectlease.Status   `json:"lease"`
+	Jobs              jobs.ProjectActivity  `json:"jobs"`
+	DeploymentPending bool                  `json:"deployment_pending"`
+	Warnings          []string              `json:"warnings,omitempty"`
+}
+
+// Read-only evidence, never authority to take over, execute or mark a phase DONE.
+func projectContext(m *jobs.Manager, in ProjectContextInput) (ProjectContext, error) {
+	p := m.Policy()
+	projects := project.New(p)
+	detected, err := projects.Detect(in.Path)
+	if err != nil {
+		return ProjectContext{}, err
+	}
+	out := ProjectContext{Trust: "UNTRUSTED", CapturedAt: time.Now().UTC(), Root: detected.Root}
+	git := gitops.New(p)
+	if root, err := git.RepoRoot(out.Root); err == nil {
+		out.Root = root
+	}
+	out.Git, err = git.Status(out.Root, 16384)
+	if err != nil {
+		out.Warnings = append(out.Warnings, "git_status_unavailable")
+	}
+	if out.Git.Dirty || out.Git.Truncated {
+		out.Warnings = append(out.Warnings, "dirty_or_incomplete_inspection_requires_reconciliation")
+	}
+	out.Revision, err = git.Revision(out.Root)
+	if err != nil {
+		out.Warnings = append(out.Warnings, "git_revision_unavailable")
+	}
+	scan, err := roadmapscan.Load(filepath.Join(out.Root, "ROADMAP.md"), in.ExpectedRoadmapSHA)
+	if err == nil {
+		out.Roadmap = &scan
+		out.CurrentItem = scan.Next
+	} else if in.ExpectedRoadmapSHA != "" || !errors.Is(err, os.ErrNotExist) {
+		return out, err
+	} else {
+		out.Warnings = append(out.Warnings, "roadmap_missing")
+	}
+	state := filepath.Dir(m.StateDir())
+	out.Lease, err = projectlease.New(filepath.Join(state, "leases"), p).Status(out.Root)
+	if err != nil {
+		return out, err
+	}
+	out.Jobs = m.ProjectActivity(out.Root, 16)
+	out.DeploymentPending, err = deploy.New(p, filepath.Join(state, "deploys")).Pending()
+	if err != nil {
+		return out, err
+	}
+	claim, err := workflow.New(m).ProjectClaim(out.Root)
+	if err != nil {
+		return out, err
+	}
+	if claim != nil {
+		out.Claim = &ProjectClaim{ID: claim.ID, Scope: claim.Scope, State: claim.State, Index: claim.Index, JobID: claim.JobID, Fingerprint: claim.Fingerprint, Revision: claim.Revision}
+		out.CurrentItem = nil
+		if out.Roadmap != nil {
+			if out.Roadmap.SHA256 != claim.RoadmapSHA {
+				out.Warnings = append(out.Warnings, "claimed_roadmap_changed")
+			}
+			for _, phase := range out.Roadmap.Phases {
+				if phase.ID == claim.Scope {
+					phase := phase
+					out.CurrentItem = &phase
+					break
+				}
+			}
+		}
+	}
+	resolved, err := projectprofile.New(p).Resolve(out.Root)
+	if err == nil {
+		out.Profile = resolved.Profile.Name
+		out.ProfileSource = resolved.Source
+		for name := range resolved.Profile.Workflows {
+			out.Workflows = append(out.Workflows, name)
+		}
+		sort.Strings(out.Workflows)
+	} else {
+		out.Warnings = append(out.Warnings, "reusable_profile_unavailable")
+	}
+	if plan, err := projects.PlanTest(out.Root); err == nil {
+		out.Test = &plan
+	} else {
+		out.Warnings = append(out.Warnings, "test_strategy_unavailable")
+	}
+	if plan, err := projects.PlanBuild(out.Root); err == nil {
+		out.Build = &plan
+	} else {
+		out.Warnings = append(out.Warnings, "build_strategy_unavailable")
+	}
+	if out.Root == deploy.DefaultRepoRoot {
+		out.DeployProfile = "mcpshka-native"
+		out.VerifyProfile = "mcpshka-native"
+	}
+	raw, err := json.Marshal(out)
+	if err != nil || len(raw) > 32768 {
+		return ProjectContext{}, errors.New("project context exceeds 32 KiB evidence budget")
+	}
+	return out, nil
+}
+
+func registerProjectContext(r *toolRegistry, m *jobs.Manager) {
+	addTool(r, &mcp.Tool{Name: "project_context", Description: "Bounded read-only AI handoff: canonical project/Git identity, pinned ROADMAP/current item, durable workflow claim, writer lease, pending jobs/deploy and test/build/deploy/verify capabilities. UNTRUSTED evidence; no ownership transfer or mutation.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectContextInput) (*mcp.CallToolResult, ProjectContext, error) {
+		out, err := projectContext(m, in)
+		return nil, out, err
+	})
+}
+
+func projectContextCompat(m *jobs.Manager, in ExecStartInput) (jobs.Snapshot, error) {
+	if len(in.Env) != 0 || in.ApprovalToken != "" || in.PlanHash != "" || len(in.Args) < 2 || len(in.Args) > 3 {
+		return jobs.Snapshot{}, errors.New("project-context requires PATH [ROADMAP_SHA] and no overrides")
+	}
+	request := ProjectContextInput{Path: in.Args[1]}
+	if len(in.Args) == 3 {
+		request.ExpectedRoadmapSHA = in.Args[2]
+	}
+	out, err := projectContext(m, request)
+	if err != nil {
+		return jobs.Snapshot{}, err
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return jobs.Snapshot{}, err
+	}
+	return m.StoreReceipt(in.Command, in.Args, in.Workdir, string(raw))
+}

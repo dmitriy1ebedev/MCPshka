@@ -1,0 +1,321 @@
+package executor
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+type SourceSnapshot struct {
+	Repo    string `json:"repo"`
+	Commit  string `json:"commit"`
+	Package string `json:"package"`
+	Digest  string `json:"digest"`
+}
+
+var commitPattern = regexp.MustCompile("^[0-9a-f]{40}$")
+var packageSnapshotPattern = regexp.MustCompile("^internal/[a-z][a-z0-9]*$")
+var digestPattern = regexp.MustCompile("^[0-9a-f]{64}$")
+
+func validSource(s *SourceSnapshot) bool {
+	return s != nil && filepath.Clean(s.Repo) == s.Repo && strings.HasPrefix(s.Repo, "/root/repos/") && commitPattern.MatchString(s.Commit) && packageSnapshotPattern.MatchString(s.Package) && digestPattern.MatchString(s.Digest)
+}
+func snapshotDigest(path string) (string, error) {
+	paths := []string{}
+	var total int64
+	e := filepath.WalkDir(path, func(p string, d os.DirEntry, e error) error {
+		if e != nil || d.Type()&os.ModeSymlink != 0 || d.Name() == ".git" {
+			return ErrHold
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if len(paths) >= 10000 {
+			return ErrHold
+		}
+		info, e := d.Info()
+		if e != nil || !info.Mode().IsRegular() {
+			return ErrHold
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || st.Nlink != 1 {
+			return ErrHold
+		}
+		total += info.Size()
+		if total > 64<<20 {
+			return ErrHold
+		}
+		paths = append(paths, p)
+		return nil
+	})
+	if e != nil {
+		return "", e
+	}
+	sort.Strings(paths)
+	h := sha256.New()
+	for _, p := range paths {
+		rel, e := filepath.Rel(path, p)
+		if e != nil {
+			return "", e
+		}
+		f, e := os.Open(p)
+		if e != nil {
+			return "", e
+		}
+		part := sha256.New()
+		_, e = io.Copy(part, io.LimitReader(f, (64<<20)+1))
+		f.Close()
+		if e != nil {
+			return "", e
+		}
+		fmt.Fprintf(h, "%s%c%x%c", filepath.ToSlash(rel), 0, part.Sum(nil), 0)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+type snapshotBuffer struct{ data []byte }
+
+func (b *snapshotBuffer) Write(p []byte) (int, error) {
+	if len(b.data)+len(p) > 64<<20 {
+		return 0, ErrHold
+	}
+	b.data = append(b.data, p...)
+	return len(p), nil
+}
+func gitSnapshotRead(ctx context.Context, repo string, args ...string) ([]byte, error) {
+	fixed := []string{"--no-replace-objects", "--no-lazy-fetch", "-c", "safe.directory=" + repo, "-c", "protocol.allow=never", "-C", repo}
+	fixed = append(fixed, args...)
+	cmd := exec.CommandContext(ctx, "/usr/bin/git", fixed...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_LAZY_FETCH=1"}
+	if os.Geteuid() == 0 {
+		account, lookupErr := user.Lookup("mcpshka")
+		credential, err := snapshotGitCredential(account, lookupErr)
+		if err != nil {
+			return nil, err
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: credential}
+	}
+	var out snapshotBuffer
+	cmd.Stdout = &out
+	if cmd.Run() != nil {
+		return nil, ErrHold
+	}
+	return out.data, nil
+}
+
+func projectTestTree(ctx context.Context, repo, commit, pkg string) ([]byte, error) {
+	// Internal imports must resolve from the same immutable commit. No root
+	// documents, instructions or unrelated worktree files enter the snapshot.
+	return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "internal")
+}
+
+func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, list []byte) (string, error) {
+	total := 0
+	entries := map[string]bool{}
+	files := 0
+	mod := false
+	source := false
+	for _, entry := range strings.Split(string(list), "\x00") {
+		if entry == "" {
+			continue
+		}
+		meta, name, ok := strings.Cut(entry, "\t")
+		parts := strings.Fields(meta)
+		if !ok || len(parts) != 3 || parts[0] != "100644" || parts[1] != "blob" || !commitPattern.MatchString(parts[2]) || filepath.Clean(name) != name || strings.Contains(name, "\\") || (name != "go.mod" && name != "go.sum" && !strings.HasPrefix(name, "internal/")) {
+			return "", ErrHold
+		}
+		if len(name) > 512 || len(strings.Split(name, "/")) > 16 {
+			return "", ErrHold
+		}
+		for at := name; at != "."; at = filepath.Dir(at) {
+			entries[at] = true
+			if len(entries) > 10000 {
+				return "", ErrHold
+			}
+		}
+		for _, part := range strings.Split(name, "/") {
+			if part == ".git" {
+				return "", ErrHold
+			}
+		}
+		if files >= 10000 {
+			return "", ErrHold
+		}
+		files++
+		b, e := gitSnapshotRead(ctx, repo, "cat-file", "blob", parts[2])
+		if e != nil {
+			return "", e
+		}
+		total += len(b)
+		if total > 64<<20 {
+			return "", ErrHold
+		}
+		dest := filepath.Join(base, name)
+		if e = os.MkdirAll(filepath.Dir(dest), 0755); e != nil {
+			return "", e
+		}
+		for dir := filepath.Dir(dest); dir != base; dir = filepath.Dir(dir) {
+			if e = os.Chmod(dir, 0755); e != nil {
+				return "", e
+			}
+		}
+		f, e := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0444)
+		if e != nil {
+			return "", e
+		}
+		if e = f.Chmod(0444); e != nil {
+			f.Close()
+			return "", e
+		}
+		_, e = f.Write(b)
+		if e == nil {
+			e = f.Sync()
+		}
+		ce := f.Close()
+		if e != nil {
+			return "", e
+		}
+		if ce != nil {
+			return "", ce
+		}
+		mod = mod || name == "go.mod"
+		source = source || (strings.HasPrefix(name, pkg+"/") && strings.HasSuffix(name, ".go"))
+	}
+	if !mod || !source {
+		return "", ErrHold
+	}
+	return snapshotDigest(base)
+}
+
+// Root-only committed-source bootstrap. No repository mutation or project lease transfer.
+// Partial preparations are retained as HOLD, never silently reminted.
+func PrepareProjectTest(ctx context.Context, bootstrapID, repo, commit, pkg string) (Manifest, error) {
+	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || !packageSnapshotPattern.MatchString(pkg) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") {
+		return Manifest{}, ErrHold
+	}
+	var fs syscall.Statfs_t
+	if syscall.Statfs(AuthorityRoot, &fs) != nil {
+		return Manifest{}, ErrHold
+	}
+	reserve := uint64(3) << 30
+	tenPercent := fs.Blocks * uint64(fs.Bsize) / 10
+	if tenPercent > reserve {
+		reserve = tenPercent
+	}
+	if fs.Bavail*uint64(fs.Bsize) < reserve+(128<<20) {
+		return Manifest{}, ErrHold
+	}
+	resolved, e := filepath.EvalSymlinks(repo)
+	if e != nil || resolved != repo {
+		return Manifest{}, ErrHold
+	}
+	c, e := OpenAuthority()
+	if e != nil {
+		return Manifest{}, e
+	}
+	derive := func(label string) string {
+		sum := sha256.Sum256([]byte("project-test-v1:" + bootstrapID + ":" + label))
+		return hex.EncodeToString(sum[:16])
+	}
+	p := Pin{PermitID: derive("permit"), LeaseID: derive("lease"), Generation: 1, ExecutionID: derive("execution")}
+	launch := derive("launch")
+	if m, e := readManifest(p.PermitID); e == nil {
+		if m.Pin != p || m.Source == nil || m.Source.Repo != repo || m.Source.Commit != commit || m.Source.Package != pkg {
+			return Manifest{}, ErrHold
+		}
+		if _, e = c.Inspect(ctx, p); e != nil {
+			return Manifest{}, e
+		}
+		return m, nil
+	}
+	kind, e := gitSnapshotRead(ctx, repo, "cat-file", "-t", commit)
+	if e != nil || string(kind) != "commit\n" {
+		return Manifest{}, ErrHold
+	}
+	list, e := projectTestTree(ctx, repo, commit, pkg)
+	if e != nil {
+		return Manifest{}, e
+	}
+	claim, _ := json.Marshal(map[string]string{"permit_id": p.PermitID, "repo": repo, "commit": commit, "package": pkg})
+	ok, e := c.db.PutIfAbsent("executor/bootstrap/"+bootstrapID+".json", claim)
+	if e != nil {
+		return Manifest{}, e
+	}
+	if !ok {
+		return Manifest{}, ErrHold
+	}
+	base := filepath.Join(AuthorityRoot, "workspaces", p.PermitID)
+	if e = os.MkdirAll(filepath.Dir(base), 0700); e != nil {
+		return Manifest{}, e
+	}
+	if e = os.Mkdir(base, 0700); e != nil {
+		return Manifest{}, e
+	}
+	digest, e := materializeProjectTestSource(ctx, repo, pkg, base, list)
+	if e != nil {
+		return Manifest{}, e
+	}
+	if e = os.Chown(base, 994, 994); e != nil {
+		return Manifest{}, e
+	}
+	if e = os.Chmod(base, 0555); e != nil {
+		return Manifest{}, e
+	}
+	info, e := os.Stat(base)
+	if e != nil {
+		return Manifest{}, e
+	}
+	st := info.Sys().(*syscall.Stat_t)
+	m := Manifest{Purpose: "project-test-v1", Pin: p, Source: &SourceSnapshot{Repo: repo, Commit: commit, Package: pkg, Digest: digest}, Runs: map[string]RunSpec{launch: {Profile: "project-test-v1", Command: []string{"go", "test", "-p", "1", "./" + pkg}, WorkspaceDevice: uint64(st.Dev), WorkspaceInode: st.Ino}}}
+	if e = c.Create(p); e != nil {
+		return Manifest{}, e
+	}
+	b, _ := json.Marshal(m)
+	f, e := os.OpenFile(filepath.Join(AuthorityRoot, p.PermitID+".manifest.json"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if e != nil {
+		return Manifest{}, e
+	}
+	_, e = f.Write(b)
+	if e == nil {
+		e = f.Sync()
+	}
+	ce := f.Close()
+	if e != nil {
+		return Manifest{}, e
+	}
+	if ce != nil {
+		return Manifest{}, ce
+	}
+	d, e := os.Open(AuthorityRoot)
+	if e != nil {
+		return Manifest{}, e
+	}
+	defer d.Close()
+	if e = d.Sync(); e != nil {
+		return Manifest{}, e
+	}
+	return m, nil
+}
+
+func snapshotGitCredential(account *user.User, lookupErr error) (*syscall.Credential, error) {
+	if lookupErr != nil || account == nil || account.Uid != "994" {
+		return nil, ErrHold
+	}
+	gid, err := strconv.ParseUint(account.Gid, 10, 32)
+	if err != nil || gid == 0 || gid == uint64(^uint32(0)) {
+		return nil, ErrHold
+	}
+	return &syscall.Credential{Uid: 994, Gid: uint32(gid), NoSetGroups: false}, nil
+}

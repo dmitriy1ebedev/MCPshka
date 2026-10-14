@@ -1,0 +1,308 @@
+package executor
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// WorkspaceMountPath is a fixed per-unit namespace mount prepared by PID 1.
+const WorkspaceMountPath = "/run/mcpshka-executor-workspace"
+
+type RunSpec struct {
+	Profile         string   `json:"profile"`
+	Command         []string `json:"command"`
+	WorkspaceDevice uint64   `json:"workspace_device"`
+	WorkspaceInode  uint64   `json:"workspace_inode"`
+}
+type Manifest struct {
+	Purpose string             `json:"purpose"`
+	Pin     Pin                `json:"pin"`
+	Runs    map[string]RunSpec `json:"runs"`
+	Source  *SourceSnapshot    `json:"source,omitempty"`
+}
+
+var pkgPattern = regexp.MustCompile("^\\./internal/[a-z][a-z0-9]*(/\\.\\.\\.)?$")
+
+func (s RunSpec) validate() error {
+	if (s.Profile != "isolated-v1" && s.Profile != "project-test-v1") || s.WorkspaceDevice == 0 || s.WorkspaceInode == 0 || len(s.Command) < 2 || len(s.Command) > 12 {
+		return ErrHold
+	}
+	total := 0
+	for _, a := range s.Command {
+		total += len(a)
+		if strings.ContainsRune(a, 0) {
+			return ErrHold
+		}
+	}
+	if total > 16384 {
+		return ErrHold
+	}
+	if s.Profile == "isolated-v1" && len(s.Command) == 4 && s.Command[0] == "python3" && s.Command[1] == "-I" && s.Command[2] == "-c" {
+		return nil
+	}
+	if len(s.Command) >= 5 && s.Command[0] == "go" && s.Command[1] == "test" && s.Command[2] == "-p" && s.Command[3] == "1" {
+		for _, p := range s.Command[4:] {
+			if !pkgPattern.MatchString(p) {
+				return ErrHold
+			}
+		}
+		return nil
+	}
+	return ErrHold
+}
+func readManifest(id string) (Manifest, error) {
+	if os.Geteuid() != 0 || !idPattern.MatchString(id) {
+		return Manifest{}, ErrHold
+	}
+	fd, e := syscall.Open(filepath.Join(AuthorityRoot, id+".manifest.json"), syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if e != nil {
+		return Manifest{}, ErrHold
+	}
+	f := os.NewFile(uintptr(fd), "executor-manifest")
+	defer f.Close()
+	var st syscall.Stat_t
+	if syscall.Fstat(fd, &st) != nil || st.Uid != 0 || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Mode&0077 != 0 || st.Nlink != 1 {
+		return Manifest{}, ErrHold
+	}
+	b, e := io.ReadAll(io.LimitReader(f, 65537))
+	if e != nil || len(b) > 65536 {
+		return Manifest{}, ErrHold
+	}
+	var m Manifest
+	d := json.NewDecoder(strings.NewReader(string(b)))
+	d.DisallowUnknownFields()
+	if d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || !validPin(m.Pin) || m.Pin.PermitID != id || (m.Purpose != "canary-v1" && m.Purpose != "project-test-v1") || len(m.Runs) == 0 || len(m.Runs) > 32 {
+		return Manifest{}, ErrHold
+	}
+	if m.Purpose == "project-test-v1" && (!validSource(m.Source) || len(m.Runs) != 1) {
+		return Manifest{}, ErrHold
+	}
+	if m.Purpose == "canary-v1" && m.Source != nil {
+		return Manifest{}, ErrHold
+	}
+	for id, s := range m.Runs {
+		if m.Purpose == "project-test-v1" && (s.Profile != "project-test-v1" || strings.Join(s.Command, " ") != "go test -p 1 ./"+m.Source.Package) {
+			return Manifest{}, ErrHold
+		}
+		if m.Purpose == "canary-v1" && s.Profile != "isolated-v1" {
+			return Manifest{}, ErrHold
+		}
+		if !idPattern.MatchString(id) || s.validate() != nil {
+			return Manifest{}, ErrHold
+		}
+	}
+	return m, nil
+}
+func workerArgs(_ string, s RunSpec) []string {
+	args := []string{"--unshare-all", "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run", "--bind-fd", "3", "/workspace", "--chdir", "/workspace", "--setenv", "PATH", "/usr/bin:/bin:/usr/local/go/bin", "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C", "--setenv", "GOMAXPROCS", "1", "--setenv", "GOTOOLCHAIN", "local", "--setenv", "GOWORK", "off", "--setenv", "GOPROXY", "off", "--setenv", "GOCACHE", "/tmp/go-cache", "--setenv", "GOMODCACHE", "/tmp/go-mod", "--"}
+	if s.Profile == "project-test-v1" {
+		for i, a := range args {
+			if a == "--bind-fd" {
+				args[i] = "--ro-bind-fd"
+			}
+		}
+		// Kernel tmpfs size and cgroup memory jointly bound all writable guest files.
+		for i := 0; i < len(args); i++ {
+			if args[i] == "--tmpfs" {
+				size := "16777216"
+				if args[i+1] == "/tmp" {
+					size = "268435456"
+				}
+				args = append(args[:i], append([]string{"--size", size}, args[i:]...)...)
+				i += 3
+			}
+		}
+		args = args[:len(args)-1]
+		args = append(args, "--setenv", "GOMEMLIMIT", "96MiB", "--setenv", "GOGC", "30", "--")
+	}
+	return append(args, s.Command...)
+}
+
+// Worker runs only as the fixed root-owned helper in its private systemd unit.
+// It registers the unit before starting any user code. User code always starts
+// as UID/GID 994 in a new bubblewrap namespace, never as host root.
+func Worker(ctx context.Context, permitID, launchID string) error {
+	c, e := OpenAuthority()
+	if e != nil {
+		return e
+	}
+	m, e := readManifest(permitID)
+	if e != nil {
+		return e
+	}
+	spec, ok := m.Runs[launchID]
+	if !ok {
+		return ErrHold
+	}
+	unit, e := unitEvidence(ctx, launchID)
+	if e != nil {
+		return e
+	}
+	props := map[string]string{}
+	for _, l := range strings.Split(strings.TrimSpace(unit), "\n") {
+		k, v, ok := strings.Cut(l, "=")
+		if !ok {
+			return ErrHold
+		}
+		if _, dup := props[k]; dup {
+			return ErrHold
+		}
+		props[k] = v
+	}
+	boot, e := readSmall("/proc/sys/kernel/random/boot_id")
+	if e != nil {
+		return e
+	}
+	ticks, e := processTicks(os.Getpid())
+	if e != nil {
+		return e
+	}
+	cg := "/system.slice/mcpshka-executor-" + launchID + ".service"
+	info, e := os.Stat("/sys/fs/cgroup" + cg)
+	if e != nil {
+		return ErrHold
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return ErrHold
+	}
+	identity := Identity{BootID: strings.TrimSpace(string(boot)), InvocationID: props["InvocationID"], Cgroup: cg, CgroupDevice: uint64(st.Dev), CgroupInode: st.Ino, PID: os.Getpid(), StartTicks: ticks}
+	if !validIdentity(identity) || verifyUnit(unit, identity, false) != nil {
+		return ErrHold
+	}
+	path := WorkspaceMountPath
+	fd, e := syscall.Open(path, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if e != nil {
+		return ErrHold
+	}
+	workspace := os.NewFile(uintptr(fd), "private-workspace")
+	defer workspace.Close()
+	if syscall.Fstat(fd, st) != nil || uint64(st.Dev) != spec.WorkspaceDevice || st.Ino != spec.WorkspaceInode || st.Uid != 994 || st.Gid != 994 {
+		return ErrHold
+	}
+	// Workspace preparation must omit shared Git metadata and copy writable
+	// inodes. Refuse symlinks and hard links even inside the private workspace.
+	files := 0
+	var bytes int64
+	if e = filepath.WalkDir(path, func(p string, d os.DirEntry, e error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		files++
+		if files > 10000 {
+			return ErrHold
+		}
+		if e != nil {
+			return ErrHold
+		}
+		if d.Name() == ".git" || d.Type()&os.ModeSymlink != 0 {
+			return ErrHold
+		}
+		i, e := d.Info()
+		if e != nil {
+			return ErrHold
+		}
+		bytes += i.Size()
+		if bytes > 64*1024*1024 {
+			return ErrHold
+		}
+		s, ok := i.Sys().(*syscall.Stat_t)
+		if !ok {
+			return ErrHold
+		}
+		if !d.IsDir() && (!i.Mode().IsRegular() || s.Nlink != 1) {
+			return ErrHold
+		}
+		return nil
+	}); e != nil {
+		return e
+	}
+	if m.Source != nil {
+		digest, e := snapshotDigest(path)
+		if e != nil || digest != m.Source.Digest {
+			return ErrHold
+		}
+	}
+	// Keep launch admission locked through registration and child start. A
+	// revoker cannot mark this generation fenced before this process is visible.
+	var cmd *exec.Cmd
+	var out boundedOutput
+	e = c.WithPermitLock(ctx, m.Pin, func() error {
+		if e := c.Register(ctx, m.Pin, launchID, identity); e != nil {
+			return e
+		}
+		s, e := c.Inspect(ctx, m.Pin)
+		if e != nil || s.State != "ACTIVE" {
+			return ErrHold
+		}
+		cmd = exec.CommandContext(ctx, "/usr/bin/bwrap", workerArgs(permitID, spec)...)
+		cmd.Dir = "/"
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
+		cmd.ExtraFiles = []*os.File{workspace}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 994, Gid: 994, NoSetGroups: false}}
+		// Fixed bounded parent output; no authority descriptor is inherited.
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		cmd.WaitDelay = 3 * time.Second
+		if e := cmd.Start(); e != nil {
+			status, _ := readSmall("/proc/self/status")
+			evidence := []string{}
+			for _, line := range strings.Split(string(status), "\n") {
+				if strings.HasPrefix(line, "CapEff:") || strings.HasPrefix(line, "NoNewPrivs:") || strings.HasPrefix(line, "Seccomp:") {
+					evidence = append(evidence, line)
+				}
+			}
+			return fmt.Errorf("worker start failed (uid=%d, %s): %w", os.Geteuid(), strings.Join(evidence, "; "), e)
+		}
+		return nil
+	})
+	if e != nil {
+		return e
+	}
+	waitErr := cmd.Wait()
+	if m.Purpose == "project-test-v1" {
+		code := -1
+		if cmd.ProcessState != nil {
+			code = cmd.ProcessState.ExitCode()
+		}
+		result := ExecutionResult{Pin: m.Pin, LaunchID: launchID, Identity: identity, ExitCode: code, WaitFailed: waitErr != nil, Output: strings.ToValidUTF8(string(out.data), "?"), ObservedAt: time.Now().UTC(), State: "EXITED_UNFENCED", Trust: "UNTRUSTED"}
+		if e := persistWorkerExit(ctx, func(export context.Context) error {
+			return c.WithPermitLock(export, m.Pin, func() error { return c.recordResult(export, result) })
+		}); e != nil {
+			return e
+		}
+		// Keep the trusted registered leader alive until the broker drains the exact
+		// cgroup. A successful test process alone must never release write admission.
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	if waitErr != nil {
+		return fmt.Errorf("worker execution failed: %w: %s", waitErr, strings.TrimSpace(string(out.data)))
+	}
+	return nil
+}
+
+// OpenPermit reads only root-owned immutable authority; it never issues a permit.
+func OpenPermit(id string) (*Controller, Manifest, error) {
+	c, e := OpenAuthority()
+	if e != nil {
+		return nil, Manifest{}, e
+	}
+	m, e := readManifest(id)
+	if e != nil {
+		return nil, Manifest{}, e
+	}
+	if _, e = c.Inspect(context.Background(), m.Pin); e != nil {
+		return nil, Manifest{}, e
+	}
+	return c, m, nil
+}

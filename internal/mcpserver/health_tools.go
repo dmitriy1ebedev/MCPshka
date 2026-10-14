@@ -1,0 +1,201 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/controlplane"
+	"mcpshka/internal/deploy"
+	"mcpshka/internal/dockerops"
+	"mcpshka/internal/healthlayer"
+	"mcpshka/internal/jobs"
+	"mcpshka/internal/knowledge"
+	"mcpshka/internal/laneprovider"
+	"mcpshka/internal/systemdsvc"
+	"mcpshka/internal/systeminfo"
+	"mcpshka/internal/workflow"
+	"strings"
+	"time"
+)
+
+func healthSample(state string, v any) (healthlayer.Sample, error) {
+	raw, e := json.Marshal(v)
+	return healthlayer.Sample{State: state, Data: raw}, e
+}
+func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *systemdsvc.Service, docker *dockerops.Service, lane *laneprovider.Service) *healthlayer.Collector {
+	return healthlayer.New([]healthlayer.Probe{
+		{Name: "control_path", Read: func(ctx context.Context) (healthlayer.Sample, error) {
+			v, e := control.Snapshot(ctx)
+			if e != nil {
+				return healthlayer.Sample{}, e
+			}
+			state := "degraded"
+			if v.EmergencyState == "healthy" && v.Primary != "" {
+				state = "ok"
+			}
+			return healthSample(state, map[string]any{"primary": v.Primary, "state": v.EmergencyState, "rollback_ready": v.RollbackReady, "captured_at": v.CapturedAt})
+		}},
+		{Name: "resources", Read: func(ctx context.Context) (healthlayer.Sample, error) {
+			v, e := systeminfo.Read()
+			if e != nil {
+				return healthlayer.Sample{}, e
+			}
+			state := "ok"
+			if v.MemoryTotalKB == 0 || v.DiskTotalBytes == 0 || v.LoadAverage == "" {
+				state = "unknown"
+			} else if v.MemoryAvailKB < 128*1024 || v.DiskFreeBytes < 3*1024*1024*1024 || v.DiskFreeBytes < v.DiskTotalBytes/10 || v.CPUTempC > 80 {
+				state = "degraded"
+			}
+			return healthSample(state, v)
+		}},
+		{Name: "critical_services", Read: func(ctx context.Context) (healthlayer.Sample, error) {
+			state := "ok"
+			summary := map[string]string{}
+			for _, name := range []string{"mcpshka.service", "mcpshka-tunnel.service", "laned.service", "docker.service"} {
+				v, e := units.Status(ctx, name)
+				if e != nil {
+					summary[name] = "unknown"
+					state = "unknown"
+					continue
+				}
+				summary[name] = v.ActiveState
+				if v.ActiveState != "active" && state == "ok" {
+					state = "degraded"
+				}
+			}
+			return healthSample(state, summary)
+		}},
+		{Name: "containers", Read: func(ctx context.Context) (healthlayer.Sample, error) {
+			v, e := docker.List(ctx, 16)
+			if e != nil {
+				return healthlayer.Sample{}, e
+			}
+			state := "ok"
+			summary := map[string]string{}
+			for _, c := range v.Containers {
+				status := c.State
+				if len(status) > 64 {
+					status = "unknown"
+				}
+				summary[c.Name] = status
+				if status != "running" || strings.Contains(strings.ToLower(c.Status), "unhealthy") {
+					state = "degraded"
+				}
+			}
+			for _, name := range []string{"homeassistant", "zigbee2mqtt", "mosquitto"} {
+				if _, ok := summary[name]; !ok {
+					summary[name] = "missing"
+					state = "degraded"
+				}
+			}
+			if v.Truncated {
+				state = "unknown"
+			}
+			return healthSample(state, map[string]any{"states": summary, "truncated": v.Truncated})
+		}},
+		{Name: "jobs_workflow", Read: func(ctx context.Context) (healthlayer.Sample, error) {
+			if m.Database() == nil {
+				return healthlayer.Sample{}, errors.New("SQLite authority unavailable")
+			}
+			a := m.RegistrySummary(16)
+			claim, e := workflow.New(m).ProjectClaimContext(ctx, deploy.DefaultRepoRoot)
+			if e != nil {
+				return healthlayer.Sample{}, e
+			}
+			state := "ok"
+			if a.UnknownCount > 0 || a.Truncated {
+				state = "unknown"
+			}
+			data := map[string]any{"pending_jobs": a.Count, "unknown_jobs": a.UnknownCount, "truncated": a.Truncated, "workflow_scope": deploy.DefaultRepoRoot}
+			if claim != nil {
+				data["workflow_id"] = claim.ID
+				data["workflow_state"] = claim.State
+			}
+			return healthSample(state, data)
+		}},
+		{Name: "knowledge_core", Read: func(ctx context.Context) (healthlayer.Sample, error) {
+			s, e := knowledge.FromDatabaseContext(ctx, m.Database())
+			if e != nil {
+				return healthlayer.Sample{}, e
+			}
+			revision, e := s.Revision(ctx)
+			if e != nil {
+				return healthlayer.Sample{}, e
+			}
+			return healthSample("ok", map[string]any{"revision": revision, "authority": "canonical_sqlite", "records": "not_returned"})
+		}},
+		{Name: "search_index", Read: func(ctx context.Context) (healthlayer.Sample, error) {
+			v, e := indexHealth(ctx, m)
+			if e != nil {
+				return healthlayer.Sample{}, e
+			}
+			state := "ok"
+			if v.CapturedAt.IsZero() {
+				state = "unknown"
+			} else if !v.Ready || time.Since(v.CapturedAt) > 5*time.Minute || v.CapturedAt.After(time.Now().Add(time.Second)) {
+				state = "stale"
+			}
+			return healthSample(state, v)
+		}},
+		{Name: "lane_network", Read: func(ctx context.Context) (healthlayer.Sample, error) {
+			v, e := lane.Health(ctx)
+			if e != nil {
+				return healthlayer.Sample{}, e
+			}
+			state := "unknown"
+			if v.UpdatedAt.IsZero() {
+				state = "unknown"
+			} else if time.Since(v.UpdatedAt) > 5*time.Minute || v.UpdatedAt.After(time.Now().Add(time.Second)) {
+				state = "stale"
+			}
+			return healthSample(state, map[string]any{"snapshot": v, "network_state": "unknown", "interpretation": "freshness_only"})
+		}},
+	})
+}
+func registerHealthTools(r *toolRegistry, collector *healthlayer.Collector) {
+	addTool(r, &mcp.Tool{Name: "health_snapshot", OutputSchema: healthOutputSchema(), Description: "Bounded on-demand read-only P8 aggregate. Fixed sources, one concurrent collection, 15s cache, 16s collection deadline and 16KiB output. Missing/stale data stays explicit; consecutive failures are process-local. LANE health is read without probes or network changes. No background monitor, retries or repairs.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, healthlayer.Report, error) {
+		out, e := collector.Read(ctx)
+		return nil, out, e
+	})
+}
+
+func healthSnapshotCompat(ctx context.Context, m *jobs.Manager, c *healthlayer.Collector, in ExecStartInput) (jobs.Snapshot, error) {
+	if len(in.Args) != 1 || len(in.Env) != 0 || in.ApprovalToken != "" || in.PlanHash != "" || strings.TrimSpace(in.IdempotencyKey) == "" {
+		return jobs.Snapshot{}, errors.New("health-snapshot requires no arguments or overrides and a retry key")
+	}
+	if _, e := m.Policy().CheckWorkdir(in.Workdir); e != nil {
+		return jobs.Snapshot{}, e
+	}
+	out, e := c.Read(ctx)
+	if e != nil {
+		return jobs.Snapshot{}, e
+	}
+	raw, e := json.Marshal(out)
+	if e != nil {
+		return jobs.Snapshot{}, e
+	}
+	return m.StoreReceipt("mcpshka", []string{"health-snapshot"}, in.Workdir, string(raw))
+}
+
+// The MCP SDK infers json.RawMessage as []byte (an array), although each
+// source supplies validated JSON. Declare the protocol schema explicitly.
+func healthOutputSchema() map[string]any {
+	fields := map[string]any{
+		"trust":                  map[string]any{"type": "string", "enum": []string{"UNTRUSTED"}},
+		"captured_at":            map[string]any{"type": "string"},
+		"cached":                 map[string]any{"type": "boolean"},
+		"age_ms":                 map[string]any{"type": "integer"},
+		"duration_ms":            map[string]any{"type": "integer"},
+		"cache_ttl_ms":           map[string]any{"type": "integer"},
+		"collection_deadline_ms": map[string]any{"type": "integer"},
+		"items": map[string]any{"type": "array", "minItems": 1, "maxItems": healthlayer.MaxProbes, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"name", "state", "captured_at", "consecutive_failures"}, "properties": map[string]any{
+			"name":                 map[string]any{"type": "string", "maxLength": 64},
+			"state":                map[string]any{"type": "string", "enum": []string{"ok", "degraded", "unknown", "stale"}},
+			"captured_at":          map[string]any{"type": "string"},
+			"consecutive_failures": map[string]any{"type": "integer", "minimum": 0, "maximum": 255},
+			"data":                 map[string]any{},
+		}}},
+	}
+	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"trust", "captured_at", "cached", "age_ms", "duration_ms", "cache_ttl_ms", "collection_deadline_ms", "items"}, "properties": fields}
+}

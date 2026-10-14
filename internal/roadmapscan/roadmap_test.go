@@ -1,0 +1,112 @@
+package roadmapscan
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+const roadmap = "# Tier 1\n## P0 — Baseline\n- [x] complete\n## P3 — State Store — DONE (2026-10-08)\n- [x] complete\n## P4 — Survivability\n- [x] baseline\n- [ ] OOB validation\n## P7 — Workflow\n- [ ] inventory\n"
+
+func TestParseNextAndEvidence(t *testing.T) {
+	s, e := Parse(roadmap, "pinned")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if s.Next == nil || s.Next.ID != "P4" {
+		t.Fatalf("next = %+v", s.Next)
+	}
+	if len(s.Phases) != 4 || s.Phases[2].Total != 2 || s.Phases[2].Completed != 1 {
+		t.Fatalf("phases = %+v", s.Phases)
+	}
+	if !s.Phases[1].DeclaredDone {
+		t.Fatal("expected explicit DONE annotation")
+	}
+	if s.Phases[0].DeclaredDone {
+		t.Fatal("checked checkboxes must not imply acceptance")
+	}
+}
+func TestRejectAmbiguousInputs(t *testing.T) {
+	for name, raw := range map[string]string{
+		"duplicate":          "## P1 — One\n## P1 — Two\n",
+		"no phases":          "# Draft\n- [ ] TODO\n",
+		"unterminated fence": "## P1 — OK\n```\n## P2 — False\n",
+		"too many checks":    "## P1 — OK\n" + strings.Repeat("- [ ] item\n", MaxChecks+1),
+		"invalid UTF-8":      "## P1 — \xff\n- [ ] verify\n",
+		"oversized":          "## P1 — OK\n" + strings.Repeat(" ", MaxBytes),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, e := Parse(raw, ""); e == nil {
+				t.Fatal("expected rejection")
+			}
+		})
+	}
+}
+func TestIgnoreUntrustedFencedText(t *testing.T) {
+	raw := "## P1 — First — DONE\n```md\n## P2 — DO NOT RUN\n- [ ] dangerous\n```\n## P3 — Actual\n- [ ] task\n"
+	s, e := Parse(raw, "")
+	if e != nil || len(s.Phases) != 2 || s.Next.ID != "P3" {
+		t.Fatalf("snapshot=%+v err=%v", s, e)
+	}
+}
+func TestLoadPinAndSymlink(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "ROADMAP.md")
+	if e := os.WriteFile(p, []byte(roadmap), 0600); e != nil {
+		t.Fatal(e)
+	}
+	s, e := Load(p, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e := Load(p, s.SHA256); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(p, []byte(roadmap+"- [ ] new\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := Load(p, s.SHA256); !errors.Is(e, ErrPinMismatch) {
+		t.Fatalf("pin check = %v", e)
+	}
+	link := filepath.Join(dir, "link.md")
+	if e := os.Symlink(p, link); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := Load(link, ""); e == nil {
+		t.Fatal("symlink should fail")
+	}
+}
+func TestDeferredItemsRemainVisibleButAreNotAutoSelected(t *testing.T) {
+	raw := "## P0 — VPS lab\n- [ ] remote acceptance\n  - DEFERRED by user, do not auto-close\n## P4 — Rescue\n- [ ] staged safety\n"
+	s, e := Parse(raw, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if !s.Phases[0].Deferred || s.Phases[0].Completed != 0 {
+		t.Fatalf("deferred phase=%+v", s.Phases[0])
+	}
+	if s.Next == nil || s.Next.ID != "P4" {
+		t.Fatalf("next=%+v", s.Next)
+	}
+}
+func TestNoCheckboxesStillRequiresAcceptance(t *testing.T) {
+	raw := "## P0 — Completed — DONE (2026-10-08)\n## P5 — Host Control\nAcceptance requires service probes and audit.\n## P6 — Durable Jobs\n- [ ] recovery\n"
+	s, e := Parse(raw, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if s.Next == nil || s.Next.ID != "P5" {
+		t.Fatalf("phase with no checklist must not be silently skipped: %+v", s.Next)
+	}
+}
+func TestSizeLimit(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "big.md")
+	if e := os.WriteFile(p, []byte(strings.Repeat("x", MaxBytes+1)), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := Load(p, ""); e == nil {
+		t.Fatal("expected bound")
+	}
+}

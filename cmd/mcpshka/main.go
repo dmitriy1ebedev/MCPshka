@@ -1,0 +1,179 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"syscall"
+
+	"mcpshka/internal/approval"
+	"mcpshka/internal/controlplane"
+	"mcpshka/internal/deploy"
+	"mcpshka/internal/laneprovider"
+	"mcpshka/internal/mcpserver"
+	"mcpshka/internal/policy"
+	"mcpshka/internal/roadmapscan"
+	"mcpshka/internal/systeminfo"
+	"mcpshka/internal/verify"
+)
+
+func main() {
+	cmd := "mcp-stdio"
+	if len(os.Args) > 1 {
+		cmd = os.Args[1]
+	}
+
+	if cmd == "mcp-stdio" || cmd == "mcp-http" {
+		if err := protectControllerProcess(); err != nil {
+			log.Fatal(err)
+		}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	switch cmd {
+	case "mcp-stdio":
+		if err := mcpserver.RunStdio(ctx); err != nil && err != context.Canceled {
+			log.Fatal(err)
+		}
+	case "mcp-http":
+		addr := os.Getenv("MCPSHKA_HTTP_ADDR")
+		token := os.Getenv("MCPSHKA_TOKEN")
+		if err := mcpserver.RunHTTP(ctx, addr, token); err != nil && err != context.Canceled {
+			log.Fatal(err)
+		}
+	case "status":
+		info, err := systeminfo.Read()
+		if err != nil {
+			log.Fatal(err)
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(info); err != nil {
+			log.Fatal(err)
+		}
+	case "control-status":
+		result, err := controlplane.New().Snapshot(ctx)
+		if err != nil {
+			log.Fatal(err)
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(result); err != nil {
+			log.Fatal(err)
+		}
+	case "lane-status":
+		result, err := laneprovider.New().Status(ctx)
+		if err != nil {
+			log.Fatal(err)
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(result); err != nil {
+			log.Fatal(err)
+		}
+	case "verify-production":
+		result, err := verify.New(policy.Default()).Verify(ctx, "/root/repos/mcpshka", mcpserver.Version)
+		if err != nil {
+			log.Fatal(err)
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(result); err != nil {
+			log.Fatal(err)
+		}
+		if !result.OK {
+			os.Exit(1)
+		}
+	case "deploy-self":
+		if len(os.Args) != 4 {
+			fmt.Fprintln(os.Stderr, "usage: mcpshka deploy-self <candidate_path> <expected_version>")
+			os.Exit(2)
+		}
+		result, err := deploy.New(policy.Default(), "/var/lib/mcpshka/deploys").Start(
+			ctx, "/root/repos/mcpshka", os.Args[2], os.Args[3],
+		)
+		if err != nil {
+			log.Fatal(err)
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(result); err != nil {
+			log.Fatal(err)
+		}
+	case "cleanup-candidates":
+		if len(os.Args) > 3 {
+			fmt.Fprintln(os.Stderr, "usage: mcpshka cleanup-candidates [expected_fingerprint]")
+			os.Exit(2)
+		}
+		fingerprint := ""
+		if len(os.Args) == 3 {
+			fingerprint = os.Args[2]
+		}
+		result, err := deploy.New(policy.Default(), "/var/lib/mcpshka/deploys").CleanupCandidates(
+			ctx, "/root/repos/mcpshka", fingerprint,
+		)
+		if err != nil {
+			log.Fatal(err)
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(result); err != nil {
+			log.Fatal(err)
+		}
+	case "approval-grant":
+		if len(os.Args) != 3 {
+			fmt.Fprintln(os.Stderr, "usage: mcpshka approval-grant <approval_id>")
+			os.Exit(2)
+		}
+		token, _, err := approval.New("/var/lib/mcpshka/approvals").Grant(os.Args[2])
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Println(token)
+	case "roadmap-scan":
+		if len(os.Args) < 3 || len(os.Args) > 4 || filepath.Base(os.Args[2]) != "ROADMAP.md" {
+			fmt.Fprintln(os.Stderr, "usage: mcpshka roadmap-scan <allowed-root/ROADMAP.md> [sha256-pin]")
+			os.Exit(2)
+		}
+		path, err := policy.Default().ResolveExisting(os.Args[2])
+		if err != nil {
+			log.Fatal(err)
+		}
+		pin := ""
+		if len(os.Args) == 4 {
+			pin = os.Args[3]
+		}
+		result, err := roadmapscan.Load(path, pin)
+		if err != nil {
+			log.Fatal(err)
+		}
+		deferred := 0
+		for _, phase := range result.Phases {
+			if phase.Deferred {
+				deferred++
+			}
+		}
+		compact := struct {
+			SHA256        string             `json:"sha256"`
+			PhaseCount    int                `json:"phase_count"`
+			DeferredCount int                `json:"deferred_count"`
+			Next          *roadmapscan.Phase `json:"next,omitempty"`
+		}{SHA256: result.SHA256, PhaseCount: len(result.Phases), DeferredCount: deferred, Next: result.Next}
+		if err := json.NewEncoder(os.Stdout).Encode(compact); err != nil {
+			log.Fatal(err)
+		}
+	case "state-store-support":
+		fmt.Println("sqlite-v1")
+	case "version":
+		fmt.Printf("mcpshka %s\n", mcpserver.Version)
+	default:
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|version]\n")
+		os.Exit(2)
+	}
+}
