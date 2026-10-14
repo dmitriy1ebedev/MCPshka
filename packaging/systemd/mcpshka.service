@@ -1,0 +1,56 @@
+[Unit]
+Description=MCPshka MCP remote-control agent
+Documentation=file:/root/repos/mcpshka/README.md
+After=network-online.target mcpshka-broker.service
+Wants=network-online.target
+Requires=mcpshka-broker.service
+
+[Service]
+Type=simple
+User=mcpshka
+Group=mcpshka
+UMask=0077
+EnvironmentFile=/etc/mcpshka/mcpshka.env
+Environment=MCPSHKA_PRIVILEGED_BROKER=1
+Environment=MCPSHKA_JOB_SCOPES=off
+ExecStart=/usr/local/bin/mcpshka mcp-http
+WorkingDirectory=/root/repos/mcpshka
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=10s
+KillMode=mixed
+
+StateDirectory=mcpshka
+StateDirectoryMode=0700
+
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+LockPersonality=true
+RestrictSUIDSGID=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+
+ReadWritePaths=-/root/repos/mcpshka
+ReadWritePaths=-/root/repos/lane
+ReadWritePaths=-/root/repos/diag
+ReadWritePaths=-/var/lib/chatops
+ReadWritePaths=/var/lib/mcpshka
+InaccessiblePaths=-/etc/mcpshka/mcp-auth-header
+InaccessiblePaths=-/root/.ssh
+InaccessiblePaths=-/root/.config
+
+MemoryMax=1536M
+TasksMax=128
+CPUQuota=250%
+
+[Install]
+WantedBy=multi-user.target

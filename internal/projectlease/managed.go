@@ -1,0 +1,198 @@
+package projectlease
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+
+	"mcpshka/internal/audit"
+	"mcpshka/internal/deploy"
+	"mcpshka/internal/jobs"
+)
+
+type Recovery struct {
+	ProjectRoot string `json:"project_root"`
+	OwnerJobID  string `json:"owner_job_id,omitempty"`
+	Released    bool   `json:"released"`
+	Hold        string `json:"hold,omitempty"`
+}
+
+// Managed leases belong exclusively to one deterministic bounded workflow job,
+// never to an interactive chat or to the MCP daemon PID.
+func (s *Service) AcquireManaged(path, executionID string, m *jobs.Manager) (AcquireResult, error) {
+	if s.database == nil || s.stateErr != nil {
+		return AcquireResult{}, errors.New("managed leases require SQLite authority")
+	}
+	if !validExecutionID(executionID) {
+		return AcquireResult{}, errors.New("invalid execution identity")
+	}
+	root, err := s.projectRoot(path)
+	if err != nil {
+		return AcquireResult{}, err
+	}
+	var out AcquireResult
+	err = m.WithIdleProject(root, func() error {
+		var e error
+		out, e = s.acquire(root, "workflow:"+executionID, executionID, "workflow-"+executionID)
+		return e
+	})
+	return out, err
+}
+
+// Guard applies at the shared native-job admission point. Reserved identities
+// are internal only; ordinary exec_start cannot impersonate a managed owner.
+func (s *Service) Guard(path, reservedID string) error {
+	root, err := s.projectRoot(path)
+	if err != nil {
+		return err
+	}
+	if err := s.writerAdmission(root); err != nil {
+		return err
+	}
+	r, err := s.readRecord(s.leasePath(root))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if r.OwnerJobID == "" {
+		return errors.New("interactive or legacy project lease held: HOLD")
+	}
+	if reservedID != r.OwnerJobID || r.Owner != "workflow:"+r.ExecutionID || !validExecutionID(r.ExecutionID) {
+		return errors.New("managed project writer is active or owner identity invalid: HOLD")
+	}
+	return nil
+}
+
+func (s *Service) RecoverManaged(path string, m *jobs.Manager, deployments *deploy.Service) (Recovery, error) {
+	root, err := s.projectRoot(path)
+	if err != nil {
+		return Recovery{}, err
+	}
+	out := Recovery{ProjectRoot: root}
+	if s.database == nil || s.stateErr != nil {
+		out.Hold = "SQLite authority unavailable"
+		return out, nil
+	}
+	key := "leases/" + filepath.Base(s.leasePath(root))
+	previous, err := s.database.Get(key)
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return out, err
+	}
+	var r record
+	if err := json.Unmarshal(previous, &r); err != nil {
+		return out, err
+	}
+	out.OwnerJobID = r.OwnerJobID
+	if r.OwnerJobID != "workflow-"+r.ExecutionID || !validExecutionID(r.ExecutionID) || r.Owner == "" || r.Token == "" || r.ProjectRoot != root || r.AcquiredAt.IsZero() || r.HeartbeatAt.IsZero() {
+		out.Hold = "unbound or legacy owner: explicit holder/admin reconciliation required"
+		return out, nil
+	}
+	if r.HeartbeatAt.After(time.Now().UTC().Add(5 * time.Minute)) {
+		out.Hold = "future heartbeat: HOLD"
+		return out, nil
+	}
+	job, err := m.Get(r.OwnerJobID)
+	if err != nil {
+		out.Hold = "owner job unavailable: outcome UNKNOWN"
+		return out, nil
+	}
+	jobRoot, err := s.projectRoot(job.Workdir)
+	if err != nil || jobRoot != root || job.PID <= 0 || job.StartTicks == 0 || job.BootID == "" {
+		out.Hold = "owner PID/start-time/boot binding unavailable"
+		return out, nil
+	}
+	if r.OwnerPID != 0 && (r.OwnerPID != job.PID || r.OwnerStartTicks != job.StartTicks || r.OwnerBootID != job.BootID) {
+		out.Hold = "owner process identity changed"
+		return out, nil
+	}
+	if r.OwnerPID == 0 {
+		r.OwnerPID, r.OwnerStartTicks, r.OwnerBootID = job.PID, job.StartTicks, job.BootID
+		replacement, e := json.Marshal(r)
+		if e != nil {
+			return out, e
+		}
+		replacement = append(replacement, '\n')
+		ok, e := s.database.ReplaceUnlessGate(key, previous, replacement, s.unprivilegedWriterGate(root))
+		if e != nil {
+			return out, e
+		}
+		if !ok {
+			out.Hold = "lease changed while binding owner"
+			return out, nil
+		}
+		previous = replacement
+	}
+	if job.State == jobs.Running || job.State == jobs.Cancelling {
+		if _, err := s.HeartbeatRefresh(root, r.Token); err != nil {
+			return out, err
+		}
+		out.Hold = "owner job active"
+		return out, nil
+	}
+	err = m.WithGoneOwner(root, r.OwnerJobID, func(bound jobs.Snapshot) error {
+		if bound.PID != r.OwnerPID || bound.StartTicks != r.OwnerStartTicks || bound.BootID != r.OwnerBootID {
+			return errors.New("owner binding changed: HOLD")
+		}
+		pending, e := deployments.Pending()
+		if e != nil {
+			return e
+		}
+		if pending {
+			return errors.New("deployment pending: HOLD")
+		}
+		if logger := m.AuditLogger(); logger != nil {
+			if e := logger.Log(audit.Event{Type: "project_lease_recovery", Workdir: root, JobID: r.OwnerJobID, Result: "owner resources verified gone"}); e != nil {
+				return e
+			}
+		}
+		ok, e := s.database.Delete(key, previous)
+		if e != nil {
+			return e
+		}
+		if !ok {
+			return errors.New("lease changed during recovery: HOLD")
+		}
+		out.Released = true
+		if logger := m.AuditLogger(); logger != nil {
+			_ = logger.Log(audit.Event{Type: "project_lease_recovery", Workdir: root, JobID: r.OwnerJobID, Result: "released"})
+		}
+		return nil
+	})
+	if err != nil {
+		out.Hold = err.Error()
+	}
+	return out, nil
+}
+
+func (s *Service) MaintainManaged(m *jobs.Manager, deployments *deploy.Service) {
+	if s.database == nil || s.stateErr != nil {
+		return
+	}
+	keys, err := s.database.List("leases/")
+	if err != nil || len(keys) > 128 {
+		return
+	}
+	processed := 0
+	for _, key := range keys {
+		data, err := s.database.Get(key)
+		if err != nil {
+			continue
+		}
+		var r record
+		if json.Unmarshal(data, &r) != nil || r.OwnerJobID == "" {
+			continue
+		}
+		if processed >= 16 {
+			return
+		}
+		processed++
+		_, _ = s.RecoverManaged(r.ProjectRoot, m, deployments)
+	}
+}

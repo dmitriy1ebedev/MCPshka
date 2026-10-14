@@ -1,0 +1,40 @@
+[Unit]
+Description=MCPshka narrow privileged broker
+After=systemd-journald.service docker.service
+Wants=systemd-journald.service
+
+[Service]
+Type=simple
+User=root
+Group=mcpshka
+UMask=0007
+ExecStart=/usr/local/libexec/mcpshka-broker serve
+Restart=on-failure
+RestartSec=2s
+RuntimeDirectory=mcpshka-broker
+RuntimeDirectoryMode=0750
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/diag/traffic-runs /var/lib/mcpshka-executor /opt/homeassistant/config
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectKernelLogs=true
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_PTRACE
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_PTRACE
+MemoryMax=128M
+TasksMax=32
+CPUQuota=50%
+
+[Install]
+WantedBy=multi-user.target

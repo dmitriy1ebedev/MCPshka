@@ -1,0 +1,10 @@
+# P9 — native DIAG integration
+The production adapter uses the installed fixed /usr/local/bin/diag CLI: version, capabilities --json and agent --json --scope host|self --budget-bytes. It translates diag.capabilities/v1alpha1 and validates diag.agent/v1alpha1. It does not claim the future DIAG P55 protocol.
+
+Native MCP tools: diag_health, diag_investigation_start, diag_investigation_status and diag_investigation_cancel. Cached schemas use exec_start with command=mcpshka, args=["diag", action, JSON], a retry key and allowed workdir. Target host/self, risk read_only, reason, timeout 1–30 seconds, output 2048–16384 bytes, memory 64–256 MiB and CPU time 1–5 seconds are mandatory. Process cap is 16. CPU-rate quota is reported as enforced only when native systemd scopes are enabled; CPU-time enforcement is independent.
+
+Run identity and requested scope are committed to the existing SQLite authority before the fixed native job is dispatched. A retry cannot rebind scope or launch a duplicate. Lost receipts remain UNKNOWN. Status binds native argv/workdir/owner identity; DONE requires fresh process-group/scope disappearance. Cancel only signals the bound native job. Evidence is UNTRUSTED, version/scope/timestamp/redaction checked, and cannot become a command. Router administration, snapshots, healing and network mutations are outside this adapter.
+
+The generic Provider/NewDurable prototype remains a backend interface for tests and external adapters; production uses Native and P7 durable jobs, not its file ledger. Phase DONE still requires production acceptance and anomaly/Health integration; candidate code and targeted tests alone do not close it.
+
+Merged backend-prototype hardening: exact scope fingerprint before any replay or DIAG contact; bounded evidence byte limit retained. Legacy run-ID ledgers can be inspected but unbound entries always remain UNKNOWN and never restart an investigation. The standalone CLIProbe is bounded read-only inspection, not another production investigation executor.

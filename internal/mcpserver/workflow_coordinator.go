@@ -1,0 +1,57 @@
+package mcpserver
+
+import (
+	"errors"
+	"mcpshka/internal/deploy"
+	"mcpshka/internal/integrationqueue"
+	"mcpshka/internal/jobs"
+	"mcpshka/internal/projectlease"
+	"mcpshka/internal/workflow"
+)
+
+// One configured coordinator belongs to one daemon lifetime. API registration,
+// job admission and background maintenance share its exact engines; maintenance
+// must not reconstruct a default engine and discard configured authority.
+type workflowCoordinator struct {
+	manager      *jobs.Manager
+	leases       *projectlease.Service
+	deploys      *deploy.Service
+	pipelines    *workflow.Engine
+	integrations *integrationqueue.Runtime
+}
+
+func newWorkflowCoordinator(manager *jobs.Manager) *workflowCoordinator {
+	leases, deploys := managedServices(manager)
+	c := &workflowCoordinator{manager: manager, leases: leases, deploys: deploys, pipelines: workflow.New(manager), integrations: integrationqueue.NewRuntime(manager.Database(), manager.Policy())}
+	c.pipelines.Admission = func(root string) error {
+		pending, err := deploys.Pending()
+		if err != nil {
+			return err
+		}
+		if pending {
+			return errors.New("deployment pending: HOLD")
+		}
+		status, err := leases.Status(root)
+		if err != nil {
+			return err
+		}
+		if status.Held {
+			return errors.New("project lease already held: HOLD")
+		}
+		return nil
+	}
+	manager.SetLeaseGuard(c.Guard)
+	return c
+}
+
+func (c *workflowCoordinator) Guard(path, id string) error {
+	if err := c.pipelines.Guard(path, id); err != nil {
+		return err
+	}
+	return c.leases.Guard(path, id)
+}
+
+func (c *workflowCoordinator) Maintain() error {
+	c.leases.MaintainManaged(c.manager, c.deploys)
+	return c.pipelines.Maintain()
+}

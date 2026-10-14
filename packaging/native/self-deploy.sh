@@ -1,0 +1,248 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+MODE="${1:-}"
+ID="${2:-}"
+CANDIDATE="${3:-}"
+EXPECTED_NEW="${4:-}"
+EXPECTED_OLD="${5:-}"
+STATUS="${6:-}"
+
+TARGET=/usr/local/bin/mcpshka
+PREVIOUS=/usr/local/bin/mcpshka.previous
+SERVICE=mcpshka.service
+TUNNEL=mcpshka-tunnel.service
+LOCK=/run/mcpshka-self-deploy.lock
+STATE_HELPER=/usr/local/libexec/mcpshka-state-store.py
+AUTH_MIGRATOR=/usr/local/libexec/mcpshka-migrate-auth-registry.py
+STARTED_AT="$(date -u +%FT%TZ)"
+EXTERNAL_DNS=unknown
+EXTERNAL_HTTPS=unknown
+
+[[ "$MODE" == "deploy" ]] || { echo "invalid mode" >&2; exit 2; }
+case "$ID" in
+  ""|*[!0-9a-f-]*) echo "invalid deployment id" >&2; exit 2 ;;
+esac
+[[ "$(dirname -- "$CANDIDATE")" == "/root/repos/mcpshka/bin" ]] || { echo "invalid candidate directory" >&2; exit 2; }
+case "$(basename -- "$CANDIDATE")" in
+  mcpshka-*.candidate) ;;
+  *) echo "invalid candidate name" >&2; exit 2 ;;
+esac
+[[ "$(dirname -- "$STATUS")" == "/var/lib/mcpshka/deploys" ]] || { echo "invalid status path" >&2; exit 2; }
+
+write_status() {
+  local state="$1"
+  local installed="${2:-}"
+  local rollback="${3:-}"
+  local finished="${4:-}"
+  local tmp
+  if [[ -f /var/lib/mcpshka/state.mode ]]; then
+    printf '{"deployment_id":"%s","state":"%s","target_version":"%s","current_version":"%s","installed_version":"%s","rollback_version":"%s","started_at":"%s","finished_at":"%s","external_dns":"%s","external_https":"%s"}\n' "$ID" "$state" "$EXPECTED_NEW" "$EXPECTED_OLD" "$installed" "$rollback" "$STARTED_AT" "$finished" "$EXTERNAL_DNS" "$EXTERNAL_HTTPS" | python3 "$STATE_HELPER" write /var/lib/mcpshka "deploys/$ID.json" >/dev/null
+    return
+  fi
+  mkdir -p "$(dirname -- "$STATUS")"
+  chmod 700 "$(dirname -- "$STATUS")"
+  tmp="$(mktemp "${STATUS}.tmp.XXXXXX")"
+  printf '{"deployment_id":"%s","state":"%s","target_version":"%s","current_version":"%s","installed_version":"%s","rollback_version":"%s","started_at":"%s","finished_at":"%s","external_dns":"%s","external_https":"%s"}\n' \
+    "$ID" "$state" "$EXPECTED_NEW" "$EXPECTED_OLD" "$installed" "$rollback" "$STARTED_AT" "$finished" "$EXTERNAL_DNS" "$EXTERNAL_HTTPS" >"$tmp"
+  if getent group mcpshka >/dev/null 2>&1; then
+    chown root:mcpshka "$tmp"
+    chmod 0640 "$tmp"
+  else
+    chown root:root "$tmp"
+    chmod 0600 "$tmp"
+  fi
+  mv -f "$tmp" "$STATUS"
+}
+
+version_of() {
+  local out
+  out="$(python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$1" version)" || return 1
+  [[ "$out" == mcpshka\ * ]] || return 1
+  printf '%s' "${out#mcpshka }"
+}
+
+stage_candidate_nofollow() {
+  local src="$1" dst="$2"
+  python3 - "$src" "$dst" <<'PY'
+import os, stat, sys
+src, dst = sys.argv[1:]
+flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+fd = os.open(src, flags)
+try:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        raise SystemExit("candidate is not a regular file")
+    out = os.open(dst, os.O_WRONLY | os.O_TRUNC)
+    try:
+        while True:
+            chunk = os.read(fd, 1024 * 1024)
+            if not chunk:
+                break
+            view = memoryview(chunk)
+            while view:
+                n = os.write(out, view)
+                view = view[n:]
+        os.fchmod(out, 0o755)
+        os.fsync(out)
+    finally:
+        os.close(out)
+finally:
+    os.close(fd)
+PY
+}
+
+observe_external_connectivity() {
+  EXTERNAL_DNS=unavailable
+  EXTERNAL_HTTPS=unavailable
+  if timeout 4 getent ahostsv4 api.openai.com >/dev/null 2>&1; then EXTERNAL_DNS=available; fi
+  if curl -sS -o /dev/null --connect-timeout 4 --max-time 8 https://api.openai.com/; then EXTERNAL_HTTPS=available; fi
+}
+
+verify_runtime() {
+  local want="$1"
+  local i health ready
+  for i in $(seq 1 15); do
+    health="$(curl -fsS --max-time 3 http://127.0.0.1:8765/healthz 2>/dev/null || true)"
+    ready="$(curl -fsS --max-time 3 http://127.0.0.1:8768/readyz 2>/dev/null || true)"
+    if systemctl -q is-active "$SERVICE" &&
+       systemctl -q is-active "$TUNNEL" &&
+       [[ "$health" == *"\"version\":\"$want\""* ]] &&
+       [[ "$health" == *'"status":"ok"'* ]] &&
+       [[ "$ready" == "ready" ]]; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+
+fail_before_swap() {
+  echo "self-deploy failed before swap: $1" >&2
+  write_status failed "" "" "$(date -u +%FT%TZ)" || true
+  exit 1
+}
+
+rollback_after_swap() {
+  local reason="$1"
+  local tmp
+  echo "self-deploy verification failed: $reason; rolling back" >&2
+  systemctl stop "$SERVICE" || { write_status rollback_failed "" "" "$(date -u +%FT%TZ)"; exit 1; }
+  if [[ ! -x "$PREVIOUS" ]] || [[ "$(version_of "$PREVIOUS" || true)" != "$EXPECTED_OLD" ]]; then
+    write_status rollback_failed "$(version_of "$TARGET" || true)" "" "$(date -u +%FT%TZ)" || true
+    exit 1
+  fi
+  tmp="$(mktemp /usr/local/bin/.mcpshka.rollback.XXXXXX)" || {
+    write_status rollback_failed "$(version_of "$TARGET" || true)" "$EXPECTED_OLD" "$(date -u +%FT%TZ)" || true
+    exit 1
+  }
+  if ! install -m 0755 "$PREVIOUS" "$tmp"; then
+    rm -f "$tmp"
+    write_status rollback_failed "$(version_of "$TARGET" || true)" "$EXPECTED_OLD" "$(date -u +%FT%TZ)" || true
+    exit 1
+  fi
+  mv -f "$tmp" "$TARGET"
+  if [[ -f /var/lib/mcpshka/state.mode ]] && [[ "$(python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$TARGET" state-store-support 2>/dev/null || true)" != "sqlite-v1" ]]; then
+    python3 "$STATE_HELPER" deactivate /var/lib/mcpshka >/dev/null || { write_status rollback_failed "" "$EXPECTED_OLD" "$(date -u +%FT%TZ)"; exit 1; }
+  fi
+  systemctl restart "$SERVICE" || true
+  systemctl start "$TUNNEL" || true
+  if verify_runtime "$EXPECTED_OLD"; then
+    write_status rolled_back "$EXPECTED_OLD" "$EXPECTED_OLD" "$(date -u +%FT%TZ)" || true
+  else
+    write_status rollback_failed "$(version_of "$TARGET" || true)" "$EXPECTED_OLD" "$(date -u +%FT%TZ)" || true
+  fi
+  exit 1
+}
+
+exec 9>"$LOCK"
+if ! flock -n 9; then
+  echo "another MCPshka deployment is active" >&2
+  write_status failed "" "" "$(date -u +%FT%TZ)" || true
+  exit 75
+fi
+
+# Lock order matches candidate retirement: deployment, then private store.
+python3 -I -S - <<'PY'
+import os, stat
+parent = "/var/lib/mcpshka-executor/candidates"
+for path in ("/var/lib/mcpshka-executor", parent):
+    s = os.lstat(path)
+    if not stat.S_ISDIR(s.st_mode) or s.st_uid != 0 or stat.S_IMODE(s.st_mode) != 0o700:
+        raise SystemExit("candidate store is unverified: HOLD")
+fd = os.open(parent + "/.store.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+try:
+    s = os.fstat(fd)
+    if not stat.S_ISREG(s.st_mode) or s.st_uid != 0 or stat.S_IMODE(s.st_mode) != 0o600 or s.st_nlink != 1:
+        raise SystemExit("candidate store lock is unverified: HOLD")
+finally:
+    os.close(fd)
+PY
+exec 8>>/var/lib/mcpshka-executor/candidates/.store.lock
+flock -n 8 || { echo "candidate store busy: HOLD" >&2; exit 75; }
+
+# Give the MCP response enough time to reach the caller before the agent restarts.
+sleep 3
+write_status running
+
+[[ -x "$CANDIDATE" ]] || fail_before_swap "candidate is not executable"
+[[ -x "$TARGET" ]] || fail_before_swap "current binary is missing"
+[[ "$(version_of "$TARGET" || true)" == "$EXPECTED_OLD" ]] || fail_before_swap "current version changed"
+systemctl -q is-active "$SERVICE" || fail_before_swap "service is not active"
+systemctl -q is-active "$TUNNEL" || fail_before_swap "tunnel is not active"
+observe_external_connectivity
+write_status running
+
+[[ -f "$AUTH_MIGRATOR" && ! -L "$AUTH_MIGRATOR" ]] || fail_before_swap "auth registry migrator is missing/unsafe"
+python3 "$AUTH_MIGRATOR" prepare >/dev/null || fail_before_swap "auth registry preparation failed"
+
+prev_tmp="$(mktemp /usr/local/bin/.mcpshka.previous.XXXXXX)" || fail_before_swap "cannot allocate rollback temp"
+if ! cp -p "$TARGET" "$prev_tmp"; then
+  rm -f "$prev_tmp"
+  fail_before_swap "cannot copy rollback binary"
+fi
+chmod 755 "$prev_tmp"
+[[ "$(version_of "$prev_tmp" || true)" == "$EXPECTED_OLD" ]] || {
+  rm -f "$prev_tmp"
+  fail_before_swap "rollback binary validation failed"
+}
+mv -f "$prev_tmp" "$PREVIOUS"
+
+new_tmp="$(mktemp /usr/local/bin/.mcpshka.new.XXXXXX)" || fail_before_swap "cannot allocate install temp"
+if ! stage_candidate_nofollow "$CANDIDATE" "$new_tmp"; then
+  rm -f "$new_tmp"
+  fail_before_swap "cannot safely stage candidate"
+fi
+[[ "$(version_of "$new_tmp" || true)" == "$EXPECTED_NEW" ]] || {
+  rm -f "$new_tmp"
+  fail_before_swap "staged candidate validation failed"
+}
+# Change authority only while the server is quiescent. No auth/broker changes.
+if [[ "$(python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$new_tmp" state-store-support 2>/dev/null || true)" == "sqlite-v1" ]]; then
+  systemctl stop "$SERVICE" || fail_before_swap "cannot quiesce state"
+  if ! python3 "$STATE_HELPER" activate /var/lib/mcpshka >/dev/null; then
+    # Activation validation failure must never switch an existing authority.
+    rm -f "$new_tmp"
+    systemctl start "$SERVICE" || true
+    systemctl start "$TUNNEL" || true
+    if ! verify_runtime "$EXPECTED_OLD"; then
+      write_status rollback_failed "$EXPECTED_OLD" "$EXPECTED_OLD" "$(date -u +%FT%TZ)" || true
+      exit 1
+    fi
+    fail_before_swap "state migration failed"
+  fi
+fi
+mv -f "$new_tmp" "$TARGET"
+
+if ! systemctl restart "$SERVICE"; then
+  rollback_after_swap "service restart failed"
+fi
+systemctl start "$TUNNEL" || rollback_after_swap "tunnel start failed"
+if ! verify_runtime "$EXPECTED_NEW"; then
+  rollback_after_swap "runtime verification failed"
+fi
+
+observe_external_connectivity
+write_status succeeded "$EXPECTED_NEW" "$EXPECTED_OLD" "$(date -u +%FT%TZ)"
+echo "deployed mcpshka $EXPECTED_NEW; rollback=$EXPECTED_OLD"
