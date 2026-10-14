@@ -172,7 +172,7 @@ func (q *Queue) Reconfigure(id string, expected uint64, model, effort string, ca
 	if err != nil {
 		return Task{}, err
 	}
-	if t.Revision != expected || t.State != Queued || !catalogAccepts(catalog, model, effort) {
+	if expected == ^uint64(0) || t.Revision != expected || t.State != Queued || !catalogAccepts(catalog, model, effort) {
 		return Task{}, errors.New("queued task reconfiguration precondition failed")
 	}
 	prev, err := json.Marshal(t)
@@ -201,7 +201,7 @@ func (q *Queue) Suspend(id string, expected uint64) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
-	if t.Revision != expected || t.State != Queued {
+	if expected == ^uint64(0) || t.Revision != expected || t.State != Queued {
 		return Task{}, errors.New("HOLD transition precondition failed")
 	}
 	prev, _ := json.Marshal(t)
@@ -267,7 +267,7 @@ func (q *Queue) Reserve(id string, expected uint64, dispatchID string) (Task, er
 		}
 		return t, nil
 	}
-	if t.State != Queued || t.Revision != expected {
+	if expected == ^uint64(0) || t.State != Queued || t.Revision != expected {
 		return Task{}, errors.New("task is not eligible for dispatch reservation: HOLD")
 	}
 	owner := t.ID + "\n" + dispatchID

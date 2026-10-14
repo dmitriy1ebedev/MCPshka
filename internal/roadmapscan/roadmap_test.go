@@ -34,6 +34,8 @@ func TestRejectAmbiguousInputs(t *testing.T) {
 		"no phases":          "# Draft\n- [ ] TODO\n",
 		"unterminated fence": "## P1 — OK\n```\n## P2 — False\n",
 		"too many checks":    "## P1 — OK\n" + strings.Repeat("- [ ] item\n", MaxChecks+1),
+		"invalid UTF-8":      "## P1 — \xff\n- [ ] verify\n",
+		"oversized":          "## P1 — OK\n" + strings.Repeat(" ", MaxBytes),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, e := Parse(raw, ""); e == nil {
