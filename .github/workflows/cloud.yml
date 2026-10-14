@@ -18,13 +18,18 @@ on:
 
 jobs:
   checks:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        suite: ${{ fromJSON(github.head_ref == 'ci/cloud-heavy' && '["release", "race", "fuzz", "build"]' || '["release"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       GOMAXPROCS: "4"
       GOMEMLIMIT: 1400MiB
       EXPECTED_SHA: ${{ inputs.expected_sha }}
-      SUITE: ${{ inputs.suite }}
+      SUITE: ${{ inputs.suite || matrix.suite }}
     steps:
       - name: Checkout isolated source
         uses: actions/checkout@v5
@@ -99,7 +104,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mcpshka-cloud-results
+          name: mcpshka-cloud-${{ inputs.suite || matrix.suite }}-results
           path: ${{ runner.temp }}/mcpshka-results
           retention-days: 3
           if-no-files-found: error
