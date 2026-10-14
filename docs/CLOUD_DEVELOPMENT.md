@@ -1,4 +1,4 @@
-# Cloud development (0.1.108 preparation; not released)
+# Cloud development — 0.1.108
 
 H96 owns production policy, approvals and deployment. Cloud environments receive
 reviewed code and checks only; never production credentials, Tailscale identity,
@@ -59,8 +59,10 @@ Extended race, fuzz and cross-build dispatch remain unverified. GitVerse reads
 work, but the attempted source write returned transport AccessBlocked; no new
 GitVerse run is proven. GigaIDE authentication, current-source transfer and result
 collection remain unverified. Codespaces and cloud Codex handoff remain unverified;
-local Codex session IDs are not proof of cloud-provider task visibility. Production
-remains 0.1.107, with 0.1.106 rollback; this cloud work is not deployed as 0.1.108.
+local Codex session IDs are not proof of cloud-provider task visibility. The
+old cloud helper UUID is absent from local Codex SQLite and returns `thread not
+loaded` through the local app-server. Use a published cloud environment and
+provider task identity; do not resume or manufacture a local replacement writer.
 
 ## Cost
 
@@ -81,3 +83,25 @@ Do not make MCPshka public to obtain AI access. Private cloud-agent entitlement
 and remaining AI quota must be proven independently before dispatch.
 See https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent/start-copilot-sessions
 and https://gitverse.ru/features/gigacode/pricing/.
+
+## Production receipt — 2026-10-14
+
+0.1.108 was deployed through guarded deployment `1792004978258-e75f20f78a7a`
+in 29 seconds. Native production verification passed health, tunnel, DNS, HTTPS
+and rollback readiness. Installed SHA-256:
+`d3362d32083d28ddbbece2704b3f4d2da67dca3a8d581ac277e0d6d59d21f8c1`.
+Rollback 0.1.107 SHA-256:
+`8058a33e373de8416e0b6cc7a28393161ae90f9453ce83cadce00661b8626a2a`.
+Source commit `f6d24eb1c3bd929fac595ffc658de055e6b010b8`; tree
+`3f3730ae040d3b4cb8038922eb99f2cd89ae1056` matched the GitHub source tree.
+The final full RELEASE gate passed in run `38620360406`, job `116045980068`,
+checkout `b5fafc0eee68be4e1d1c02df4386e0cd7c369992`, with four zero exit
+codes in 101.051 seconds. Artifact `11921656997` was downloaded and verified:
+SHA-256 `a1dec2e1909c235c465a2f7466fe8f305a5b208c65ce5109e7d7d8932f030cfb`.
+The warm compiler cache speeds compilation; test verdicts are never cached.
+GitHub PR #1 is merged into main. Production uses the pinned release source;
+main separately retains unfinished R3 and Face ID code for future releases.
+
+The cloud skill is installed in the local Codex skill directory and validated.
+Existing lifecycle hooks passed private hint/persistence checks; runtime hook
+trust and actual cloud installation remain separate, unproven prerequisites.
