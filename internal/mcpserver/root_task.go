@@ -48,7 +48,7 @@ type RootTaskPasskeyResult struct {
 }
 type RootTaskExecuteInput struct {
 	TaskID         string `json:"task_id"`
-	Action         string `json:"action" jsonschema:"apply or close the approved task; no arbitrary shell commands."`
+	Action         string `json:"action" jsonschema:"apply, rollback, or close the approved task; no arbitrary shell commands."`
 	IdempotencyKey string `json:"idempotency_key"`
 }
 type RootTaskResult struct {
@@ -87,7 +87,7 @@ func getStagedAutomations(files *filesystem.Service) ([]byte, string, error) {
 		return nil, "", e
 	}
 	if doc.Encoding != "utf-8" || doc.Truncated || doc.TotalBytes <= 0 || doc.TotalBytes > maxRootTaskPayload {
-		return nil, "", errors.New("staged HA YAML must be UTF-8 and under 46KB")
+		return nil, "", errors.New("staged HA YAML must be UTF-8 and at most 10 KiB")
 	}
 	b := []byte(doc.Text)
 	h := sha256.Sum256(b)
@@ -95,7 +95,7 @@ func getStagedAutomations(files *filesystem.Service) ([]byte, string, error) {
 }
 func registerRootTaskTools(r *toolRegistry, files *filesystem.Service) {
 	closed := false
-	addTool(r, &mcp.Tool{Name: "root_task_prepare", Description: "Prepare a task-scoped privileged Home Assistant automation update. Reports the exact current/staged SHA-256 and task ID before asking for one Apple Passwords code. No elevation, code, or root password needed for preview.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, RootTaskResult, error) {
+	addTool(r, &mcp.Tool{Name: "root_task_prepare", Description: "Prepare a task-scoped privileged Home Assistant automation update. Reports the exact current/staged SHA-256 and task ID for Face ID confirmation; existing TOTP authorization remains a fallback. Preview needs no code or root password.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, RootTaskResult, error) {
 		var out RootTaskResult
 		_, stage, e := getStagedAutomations(files)
 		if e != nil {
@@ -111,7 +111,7 @@ func registerRootTaskTools(r *toolRegistry, files *filesystem.Service) {
 		}
 		out.TaskID = id
 		out.StagedSHA = stage
-		out.Instructions = "Review task scope and hashes, then supply one current six-digit TOTP code from Apple Passwords. Do not provide the TOTP enrollment secret."
+		out.Instructions = "Review the Home Assistant automation replacement and pinned hashes, then call root_task_begin_passkey for the owner Face ID link. The broker applies the confirmed task automatically; observe root_task_status without another user command. Authorized task steps include rollback and close. Existing TOTP authorization remains available; never share its enrollment secret."
 		return nil, out, nil
 	})
 	addTool(r, &mcp.Tool{Name: "root_task_status", Description: "Read the current task-scoped root authorization state, expiration and pinned content hashes, without disclosing secrets.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in RootTaskInput) (*mcp.CallToolResult, RootTaskResult, error) {
@@ -166,7 +166,7 @@ func registerRootTaskTools(r *toolRegistry, files *filesystem.Service) {
 		out, e := decodeRootTask(ctx, "authorize", in.TaskID, in.Scope, in.LiveSHA, in.StagedSHA, uploadOwner(ctx), in.Code)
 		return nil, out, e
 	})
-	addTool(r, &mcp.Tool{Name: "root_task_execute", Description: "Perform a fixed allowlisted step of a previously TOTP-approved root task (HA automations: apply or close). Never asks for another OTP while task authorization is active. SHA-guarded apply makes a root-owned backup. Does not permit arbitrary commands.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in RootTaskExecuteInput) (*mcp.CallToolResult, RootTaskResult, error) {
+	addTool(r, &mcp.Tool{Name: "root_task_execute", Description: "Perform a fixed allowlisted step of an owner-approved root task (Face ID or TOTP; HA automations: apply, rollback, or close). No new OTP is needed while the task authorization remains active. SHA-guarded apply makes a root-owned backup. Does not permit arbitrary commands.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in RootTaskExecuteInput) (*mcp.CallToolResult, RootTaskResult, error) {
 		if in.Action != "apply" && in.Action != "rollback" && in.Action != "close" {
 			return nil, RootTaskResult{}, errors.New("unsupported task action")
 		}
