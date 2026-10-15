@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -337,6 +338,18 @@ func (q *Queue) InspectReservation(id string) (Reservation, error) {
 		}
 		r.ClaimsVerified = true
 		r.NextSafeAction = "owner_authorization_and_protocol_acceptance_required"
+	} else {
+		// Claims commit before the task CAS; queued/HOLD does not prove no dispatch attempt.
+		for _, path := range []string{"codexcoord/claims/session/" + t.SessionID, worktreeClaim(t.Worktree)} {
+			_, err := q.db.Get(path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return r, err
+			}
+			r.NextSafeAction = "reconcile_dispatch_claims_without_replay"
+		}
 	}
 	return r, nil
 }
