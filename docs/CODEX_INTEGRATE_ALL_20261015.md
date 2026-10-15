@@ -20,6 +20,32 @@ Known work as of handoff (only a starting inventory; enumerate the rest):
 - Local `release110-20261015`, `cloud-fanin-20261015`, `cloud-agents-20261015`, `cloud-task-journal-20261015`, `t1-p8-rollup-20261015`, `r3-dispatch-recovery-20261015`, `r3-intents-20261013`, `r3-readonly`, `release-tests-20261014`, and ANY other worktrees/branches discovered. Examine independent commits not yet represented by PR.
 - Local main last observed `3c8dd64acb739b6ca56bf41f50bdbc4a0a2cdbc2` with two **foreign dirty changes** `internal/mcpserver/contracts.go` and `internal/mcpserver/idempotency_unknown_test.go`; remote GitHub main was behind local production. Both facts require fresh verification.
 
+## Pinned branch/PR inventory at 2026-10-15 — revalidate before merge
+
+| Local worktree / branch | Observed HEAD | Condition |
+| --- | --- | --- |
+| `release110-20261015` / `release/0.1.110-20261015` | `bf0c0465e17ab1ba6a07c95324f5b1aec15837f9` | clean; PROTECTED CORE |
+| `cloud-fanin-20261015` / `feat/cloud-fanin-20261015` | `6ba423a197d6accafdbd8cc1e080e3bbf28bde8d` | clean |
+| `cloud-agents-20261015` / `feat/cloud-agents-20261015` | `3d417566d77e0ad2247a3eb1b9e0c0ec31ef0988` | clean |
+| `cloud-task-journal-20261015` / `feat/cloud-task-journal-20261015` | `c896eac61d9d8c108c9c7eafc4bb80dbc8f56915` | clean |
+| `code-audit-20261015` / `audit/source-digest-stream-20261015` | `cfe8d35ef28b5251d9b3c685068961ad61c94355` | clean at inspection; new handoff commit may follow |
+| `t1-p8-rollup-20261015` / `tier1/p8-health-rollup-20261015` | `2c61345d34a84e485cdac6a1af4e66e0b7ab68fe` | clean |
+| `r3-dispatch-recovery-20261015` / `r3/dispatch-recovery-20261015` | `69d59cf30105112aae017cee4eb6b692f1a23f0a` | **dirty; preserve all changes** |
+| `r3-intents-20261013` / `r3/intents-20261013` | `66a03be57434fabcec52d9c19e0b51f6bf7096dc` | **dirty; preserve all changes** |
+| `r3-readonly` / `r3/readonly-queue-20261013` | `cf87dd043d952508018c66d756d707d4a722092c` | **dirty; preserve all changes** |
+| `release-tests-20261014` / `release/tests-20261014` | `d90e1a21507f6539a6f192188061ec3745f83931` | clean |
+
+GitHub draft PR snapshots:
+- #4 head `e7cbc4f15c6c0faaf4bb26037ecc6930443aeba8`, base `main`.
+- #7 head `8426dae33dc74915cc56ceab80337ea62e5abfc6`, base `feat/cloud-fanin-20261015`.
+- #8 head `f57688347ff223c8edd61b503f8637c20dd2d740`, base `feat/cloud-agents-20261015`.
+- #5 head `4c9cc91382994b29370653cf7f840db658675d79`, base `main`.
+- #6 head `16bd78246f88c7044061e80adfb9323ec49c145e`, base `main`, protected scope.
+
+All five PRs were open and draft when inspected; a successful old GitHub RELEASE run on any individual branch is NOT an integrated-main or production acceptance. Local SHA and GitHub SHA may differ; match by tree and content rather than assuming identical ancestry. The audit source-digest optimization should remain included even though the earlier connector publication was blocked.
+
+**Explicit acceptance:** maintain a commit-by-commit disposition table with source branch/commit, destination commit/tree, test and review evidence, merge or skip rationale. Capture *every* uncommitted change in R3 and main before using or excluding it. A broad goal to merge "everything" does not override source integrity, security approval, or protected-core gates.
+
 ## Required project capabilities/unfinished acceptance
 
 Finish durable workflow executor, queue/admission/recovery, Codex session/task handoff, idempotent dispatch and safe resume, AI-to-AI coordination, independent remote gates and ARM64 builds, GitHub/GitVerse/Mos.Hub adapters where authorized, Codex Cloud and Copilot Cloud Agent connections where provider permissions/entitlements exist, hooks/skills/MCP tools, authentic provenance/signatures, approval gate and guarded artifact deployment. Cover Tier 1 ROADMAP priorities before opportunistic scope. Avoid claiming cloud provider access or successful AI dispatch from static configuration or untrusted receipts. Record missing rights/quota/runner/API as external BLOCKED and proceed to independent safe tasks.
