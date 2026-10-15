@@ -9,6 +9,27 @@ def function(name):
     return name + "() {" + SOURCE.split(name + "() {", 1)[1].split("\n}\n", 1)[0] + "\n}\n"
 
 class DeployHealthTests(unittest.TestCase):
+    def test_tunnel_waits_for_matching_controller_health(self):
+        for version in ('0.1.109', '0.1.108'):
+            with self.subTest(version=version):
+                script = '''
+TUNNEL=mcpshka-tunnel.service
+HTTP_READY=no
+sleep() { HTTP_READY=yes; }
+curl() {
+  [[ "$HTTP_READY" == yes ]] || return 7
+  echo '{"status":"ok","version":"''' + version + '''"}'
+}
+systemctl() {
+  [[ "$HTTP_READY" == yes && "$*" == 'start mcpshka-tunnel.service' ]] || exit 99
+  echo TUNNEL_STARTED
+}
+'''
+                script += function('start_tunnel_after_http') + 'start_tunnel_after_http 0.1.109\n'
+                result = subprocess.run(['/bin/bash', '-c', script], capture_output=True, timeout=3)
+                self.assertEqual(result.returncode, 0 if version == '0.1.109' else 1, result.stderr.decode())
+                self.assertEqual(result.stdout.strip(), b'TUNNEL_STARTED' if version == '0.1.109' else b'')
+
     def test_external_outage_does_not_mask_local_or_tunnel_result(self):
         for ready in (True, False):
             with self.subTest(ready=ready):
