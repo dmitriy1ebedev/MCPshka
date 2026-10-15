@@ -42,6 +42,7 @@ func contract(probe, recovery, key string) mutationContract {
 }
 
 var mutationContracts = map[string]mutationContract{
+	"release_prepare":            contract("job_status", "job_cancel", "idempotency_key"),
 	"integration_worker_launch":  contract("integration_approval_status", "integration_worker_status", "idempotency_key"),
 	"integration_worker_fence":   contract("integration_worker_status", "integration_worker_status", "idempotency_key"),
 	"integration_worker_recover": contract("integration_worker_status", "integration_worker_status", "idempotency_key"),

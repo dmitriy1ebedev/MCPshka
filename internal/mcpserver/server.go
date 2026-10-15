@@ -747,6 +747,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerKnowledgeDIAG(registry, manager)
 	inbox := artifactInbox(manager)
 	registerArtifactUploads(registry, manager, inbox)
+	registerReleases(registry, manager, idempotencyStore)
 	closed := false
 	destructive := true
 	nonDestructive := false
@@ -1399,6 +1400,10 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 			out, e := healthSnapshotCompat(ctx, manager, healthCollector, in)
 			return nil, out, e
 		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "release-prepare" {
+			out, err := releasePrepareCompat(ctx, manager, idempotencyStore, in)
+			return nil, out, err
+		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "artifact-upload" {
 			out, err := artifactUploadCompat(ctx, manager, inbox, in)
 			return nil, out, err
@@ -1951,7 +1956,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 
 	addTool(registry, &mcp.Tool{
 		Name:        "project_deploy",
-		Description: "Schedule a guarded MCPshka self-deployment through a detached transient helper. The helper atomically preserves rollback, restarts only MCPshka, verifies local health/tunnel/DNS/HTTPS, and rolls back on failure. idempotency_key is required.",
+		Description: "Schedule a guarded MCPshka self-deployment from an authenticated operator chat workflow. Signed admission requires the SHA-named candidate plus .release-plan.json and .ci-receipt.json companions prepared after independent CI verification; see docs/RELEASE_PROMOTION.md. The detached fixed root helper preserves rollback, verifies exact hashes and health/tunnel/DNS/HTTPS, and rolls back on failure. idempotency_key is required.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectDeployInput) (*mcp.CallToolResult, deploy.Result, error) {
 		if strings.TrimSpace(in.IdempotencyKey) == "" {

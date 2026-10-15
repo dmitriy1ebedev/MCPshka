@@ -1,4 +1,4 @@
-#!/usr/bin/python3
+#!/usr/bin/python3 -I
 """Root-only, one-use signed release approval; no daemon grant endpoint."""
 import argparse
 import fcntl
@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import secrets
 import stat
 import subprocess
@@ -15,6 +16,7 @@ import time
 
 REPO = Path('/root/repos/mcpshka')
 AUTHORITY = Path('/var/lib/mcpshka-release-gates')
+HELPER = Path('/usr/local/libexec/mcpshka-self-deploy-guarded')
 ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C', 'OPENSSL_CONF': '/dev/null'}
 FIELDS = {'schema', 'version', 'current_version', 'candidate_sha256', 'current_sha256',
           'source_tree', 'source_digest', 'ci_run', 'ci_receipt_sha256', 'helper_sha256'}
@@ -137,14 +139,17 @@ def candidate_path(plan):
     return REPO / 'bin' / ('mcpshka-' + plan['version'] + '.' + plan['candidate_sha256'][:12] + '.candidate')
 
 
-def approve_and_deploy(plan_file, receipt_file, approved_plan_sha256):
+def approve_and_deploy(plan_file, receipt_file, approved_plan_sha256, broker_args=None):
     require_operator()
     os.umask(0o077)
     plan = strict_json(read_regular(plan_file, 16384))
     validate_plan(plan)
+    if broker_args is not None:
+        validate_broker_request(broker_args, plan)
     receipt = read_regular(receipt_file, 131072)
+    validate_receipt(strict_json(receipt), plan)
     candidate = read_regular(candidate_path(plan), LIMIT)
-    helper = read_regular(REPO / 'packaging/native/self-deploy.sh', 131072)
+    helper = read_regular(HELPER, 131072, owner=0)
     if (sha(receipt) != plan['ci_receipt_sha256'] or sha(candidate) != plan['candidate_sha256'] or
             sha(helper) != plan['helper_sha256'] or
             sha(read_regular('/usr/local/bin/mcpshka', LIMIT, owner=0)) != plan['current_sha256']):
@@ -191,10 +196,16 @@ def approve_and_deploy(plan_file, receipt_file, approved_plan_sha256):
         if (saved != record or sha(read_regular(directory / 'candidate', LIMIT, owner=0)) != plan['candidate_sha256'] or
                 sha(read_regular(directory / 'helper.sh', 131072, owner=0)) != plan['helper_sha256']):
             raise ValueError('sealed release changed: HOLD')
-        deployment = str(int(time.time() * 1000)) + '-' + secrets.token_hex(6)
+        deployment = broker_args[1] if broker_args is not None else str(int(time.time() * 1000)) + '-' + secrets.token_hex(6)
         status = '/var/lib/mcpshka/deploys/' + deployment + '.json'
         # Consume before launch. Lost replies remain UNKNOWN; never authorize a retry.
         write_new(directory / 'consumed.json', canonical(dict(deployment_id=deployment, consumed_at=int(time.time()))))
+        if broker_args is not None:
+            os.execve(str(directory / 'helper.sh'),
+                      [str(directory / 'helper.sh'), 'deploy', deployment, str(candidate_path(plan)),
+                       plan['version'], plan['current_version'], status,
+                       plan['candidate_sha256'], plan['current_sha256']], ENV)
+            raise RuntimeError('exec unexpectedly returned')
         command = ['/usr/bin/systemd-run', '--unit=mcpshka-deploy-' + deployment, '--collect', '--no-block',
                    '--property=Type=oneshot', '--property=TimeoutStartSec=300s', '--property=UMask=0077',
                    '--property=MemoryMax=256M', '--property=CPUQuota=100%', '--property=TasksMax=64',
@@ -210,7 +221,78 @@ def approve_and_deploy(plan_file, receipt_file, approved_plan_sha256):
         os.close(lock)
 
 
+def validate_receipt(receipt, plan):
+    fields = {'schema', 'provider', 'repository', 'run_id', 'source_sha', 'head_sha', 'tree',
+              'source_digest', 'conclusion', 'suites', 'artifact_id', 'artifact_archive_sha256', 'binary_sha256'}
+    suites = {'release', 'race', 'fuzz', 'build', 'release-arm64'}
+    if (not isinstance(receipt, dict) or set(receipt) != fields or
+            receipt['schema'] != 'mcpshka.operator-verified-ci/v1' or
+            receipt['provider'] != 'github' or receipt['repository'] != 'dmitriy1ebedev/mcpshka' or
+            type(receipt['run_id']) is not int or receipt['run_id'] != plan['ci_run'] or
+            receipt['tree'] != plan['source_tree'] or receipt['source_digest'] != plan['source_digest'] or
+            receipt['binary_sha256'] != plan['candidate_sha256'] or receipt['conclusion'] != 'success' or
+            receipt['suites'] != {name: 'success' for name in suites} or
+            type(receipt['artifact_id']) is not int or receipt['artifact_id'] <= 0):
+        raise ValueError('CI gates, source or artifact mismatch: HOLD')
+    for field, size in [('source_sha', 40), ('head_sha', 40), ('artifact_archive_sha256', 64)]:
+        if not isinstance(receipt[field], str) or not re.fullmatch('[a-f0-9]{' + str(size) + '}', receipt[field]):
+            raise ValueError('invalid CI identity: HOLD')
+
+
+def validate_broker_shape(args):
+    if (len(args) != 6 or args[0] != 'deploy' or
+            not re.fullmatch('[0-9]{13}-[a-f0-9]{12}', args[1]) or
+            Path(args[2]).parent != REPO / 'bin' or
+            not re.fullmatch(r'mcpshka-0\.1\.[0-9]{1,6}\.[a-f0-9]{12}\.candidate', Path(args[2]).name) or
+            args[5] != '/var/lib/mcpshka/deploys/' + args[1] + '.json'):
+        raise ValueError('invalid fixed native deploy request: HOLD')
+
+
+def validate_broker_request(args, plan):
+    validate_broker_shape(args)
+    validate_plan(plan)
+    if (args[2] != str(candidate_path(plan)) or args[3] != plan['version'] or
+            args[4] != plan['current_version']):
+        raise ValueError('native deploy differs from approved plan: HOLD')
+    return args[1]
+
+
+def broker_deploy(args):
+    require_operator()
+    validate_broker_shape(args)
+    resource.setrlimit(resource.RLIMIT_AS, (384 << 20, 384 << 20))
+    resource.setrlimit(resource.RLIMIT_CPU, (120, 120))
+    plan_file = Path(args[2] + '.release-plan.json')
+    plan = strict_json(read_regular(plan_file, 16384))
+    validate_broker_request(args, plan)
+    # This fixed broker request carries delegated operator authority. Companion
+    # evidence alone cannot trigger a grant or choose privileged executable code.
+    return approve_and_deploy(plan_file, Path(args[2] + '.ci-receipt.json'),
+                              sha(canonical(plan)), broker_args=args)
+
+
+def write_broker_failure(args):
+    validate_broker_shape(args)
+    helper = Path('/usr/local/libexec/mcpshka-state-store.py')
+    read_regular(helper, 131072, owner=0)
+    record = dict(deployment_id=args[1], state='failed', target_version=args[3],
+                  current_version=args[4], finished_at=time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()))
+    subprocess.run(['/usr/bin/python3', '-I', '-S', str(helper), 'write', '/var/lib/mcpshka',
+                    'deploys/' + args[1] + '.json'], input=canonical(record), check=True, timeout=10,
+                   env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == 'deploy':
+        try:
+            broker_deploy(sys.argv[1:])
+        except (OSError, ValueError, subprocess.SubprocessError):
+            try:
+                write_broker_failure(sys.argv[1:])
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass  # The original accepted status remains UNKNOWN; inspect its unit.
+            raise
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['check-plan', 'approve-deploy'])
     parser.add_argument('--plan', required=True, type=Path)
