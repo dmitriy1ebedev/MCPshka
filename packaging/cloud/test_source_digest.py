@@ -1,4 +1,6 @@
 import importlib.util
+import hashlib
+import io
 from pathlib import Path
 import os
 import subprocess
@@ -46,6 +48,46 @@ class SourceDigestTests(unittest.TestCase):
             self.run_git(root, "add", ".")
             self.run_git(root, "commit", "-qm", "code")
             self.assertNotEqual(second["source_digest"], module.source_digest(root)["source_digest"])
+    def test_bounded_hash_matches_reference_and_rejects_truncation(self):
+        data = (b"source-digest" * 200000) + b"ending"
+        class BoundedStream(io.BytesIO):
+            max_read = 0
+            def read(self, n=-1):
+                self.max_read = max(self.max_read, n)
+                if n < 0 or n > module.CHUNK_SIZE:
+                    raise AssertionError("hash tried to allocate an oversized buffer")
+                return super().read(n)
+        stream = BoundedStream(data)
+        digest = module.hash_stream(stream, len(data))
+        self.assertEqual(digest, hashlib.sha256(data).digest())
+        self.assertEqual(stream.max_read, module.CHUNK_SIZE)
+        self.assertEqual(stream.tell(), len(data))
+        with self.assertRaises(module.InvalidSource):
+            module.hash_stream(io.BytesIO(b"short"), 128)
+        with self.assertRaises(module.InvalidSource):
+            module.hash_stream(io.BytesIO(), module.MAX_FILE + 1)
+
+    def test_large_committed_file_keeps_source_identity(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            self.run_git(root, "init", "-q")
+            self.run_git(root, "config", "user.name", "Test")
+            self.run_git(root, "config", "user.email", "test@example.invalid")
+            go_mod = b"module example.com/large\\n\\ngo 1.26\\n"
+            payload = b"package large\\n/*" + b"data" * 400000 + b"*/\\n"
+            (root / "go.mod").write_bytes(go_mod)
+            (root / "internal").mkdir()
+            (root / "internal" / "large.go").write_bytes(payload)
+            self.run_git(root, "add", ".")
+            self.run_git(root, "commit", "-qm", "large fixture")
+            result = module.source_digest(root)
+            expected = hashlib.sha256(b"mcpshka-release-source/v1\0")
+            for name, content in sorted((("go.mod", go_mod), ("internal/large.go", payload))):
+                expected.update(name.encode() + b"\0" + hashlib.sha256(content).digest())
+            self.assertEqual(result["source_digest"], expected.hexdigest())
+            self.assertEqual(result["file_count"], 2)
+            self.assertEqual(result["total_bytes"], len(go_mod)+len(payload))
+
     def test_uncommitted_changes_do_not_contaminate_digest(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

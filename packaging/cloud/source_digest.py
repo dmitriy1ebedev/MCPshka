@@ -10,17 +10,34 @@ import tarfile
 SOURCE_PATHS = ("cmd/", "internal/", "packaging/", "skills/", ".github/workflows/", ".gitverse/workflows/")
 SOURCE_FILES = {"go.mod", "go.sum", "Makefile"}
 MAX_FILE = 16 << 20
+CHUNK_SIZE = 64 << 10  # fixed-size hashing buffer; avoid allocating whole artifacts
 MAX_TOTAL = 128 << 20
 MAX_FILES = 20000
 
 class InvalidSource(ValueError):
     pass
 
+
+def hash_stream(stream, size):
+    """Hash exactly size bytes with constant-memory reads; reject short sources."""
+    if not 0 <= size <= MAX_FILE:
+        raise InvalidSource("source entry exceeds budget")
+    digest = hashlib.sha256()
+    while size:
+        chunk = stream.read(min(CHUNK_SIZE, size))
+        if not chunk:
+            raise InvalidSource("truncated source entry")
+        digest.update(chunk)
+        size -= len(chunk)
+    return digest.digest()
+
+
 def source_digest(repo="."):
     proc = subprocess.Popen(["git", "-C", str(repo), "archive", "--format=tar", "HEAD"],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     files = []
     total = 0
+    completed_stream = False
     try:
         with tarfile.open(fileobj=proc.stdout, mode="r|") as archive:
             for member in archive:
@@ -37,19 +54,25 @@ def source_digest(repo="."):
                 if total > MAX_TOTAL or len(files) >= MAX_FILES:
                     raise InvalidSource("source budget exceeded")
                 with archive.extractfile(member) as stream:
-                    contents = stream.read(MAX_FILE + 1)
-                if len(contents) != member.size:
-                    raise InvalidSource("truncated source entry")
-                files.append((path, hashlib.sha256(contents).digest()))
+                    digest = hash_stream(stream, member.size)
+                files.append((path, digest))
+        completed_stream = True
     except (tarfile.TarError, OSError) as e:
-        proc.kill()
-        proc.wait()
         raise InvalidSource("invalid git archive") from e
     finally:
+        # A rejected archive must not leave a git child running on H96.
         proc.stdout.close()
+        if not completed_stream and proc.poll() is None:
+            proc.kill()
+        try:
+            proc.wait(timeout=20)
+        except subprocess.TimeoutExpired as e:
+            proc.kill()
+            proc.wait()
+            raise InvalidSource("git archive timeout") from e
     error = proc.stderr.read(2048)
     proc.stderr.close()
-    if proc.wait(timeout=20) != 0:
+    if proc.returncode != 0:
         raise InvalidSource("git archive failure: " + error.decode("utf-8", "replace")[:120])
     if not files or not any(name == "go.mod" for name, _ in files):
         raise InvalidSource("empty or invalid release source")
