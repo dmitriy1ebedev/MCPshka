@@ -18,6 +18,8 @@ Durable event hooks: candidate.created -> dispatch; ci.changed -> reconcile; gat
 
 Developer preview: packaging/cloud/fanin.py --plan PLAN.json --receipts-dir DIR. The plan has schema mcpshka.cloud-plan/v1, release_id, source_digest (sha256) and required mapping of provider to suites. Receipts have schema mcpshka.cloud-observation/v1, same IDs, provider, suite, run_id and status. The result is UNTRUSTED even if it says observed_pass; deploy_authorized is always false. Strict invalid/missing/repeated/mismatched records HOLD or FAIL; these records must be independently verified with authenticated provider API and artifact provenance.
 
+The GitHub opt-in `release-arm64` suite cross-compiles an actual Linux ARM64 CGO-enabled executable with the AArch64 GCC toolchain and saves its SHA-256/build metadata. This artifact is explicitly diagnostic and UNSIGNED; it is not eligible for automated promotion until authenticated provenance, exact source matching, gate verification and the guarded download contract exist. No H96 compilation is needed for that check.
+
 Never assume parentless GitVerse snapshot SHA equals local Git SHA. Canonical release identity is deterministic source content digest shared across mirrors. The canonical ARM64 binary must be CGO-enabled and linked as expected for SQLite; prior cross-build harness emits *diagnostic* binaries, not deployable release candidates.
 
 Acceptance: three independent verified providers; signatures/provenance; exactly pinned source/artifact digests; bounded retry and recovery; no production credentials outside H96; production deploy + reconnect + smoke + rollback readiness; measured reduction of H96 compute. No DONE or ROADMAP checkbox until those proofs exist.
