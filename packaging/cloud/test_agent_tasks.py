@@ -1,5 +1,8 @@
 import importlib.util
+import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -87,6 +90,19 @@ class CloudAgentObservations(unittest.TestCase):
              "title": "Build", "status": "in_progress", "updated_at": "2026-10-15T10:00:00Z",
              "environment_id": "env-1", "is_review": False, "attempt_total": 1}]})
         self.assertEqual(result["state"], "hold")
+
+    def test_agent_hook_events_are_read_only(self):
+        hook = module_path.with_name("hooks.py")
+        for event in ("agent.task.changed", "agent.handoff.ready"):
+            with self.subTest(event=event):
+                run = subprocess.run([sys.executable, "-B", str(hook),
+                                      "--event", event, "--release-id", "source-123"],
+                                     capture_output=True, text=True, check=True, timeout=5)
+                payload = json.loads(run.stdout)
+                self.assertEqual(payload["event"], event)
+                self.assertEqual(payload["effect"], "none")
+                self.assertEqual(payload["trust"], "UNTRUSTED")
+                self.assertFalse(payload["deploy_authorized"])
 
 
 if __name__ == "__main__":
