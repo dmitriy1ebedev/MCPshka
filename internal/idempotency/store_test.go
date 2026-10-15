@@ -2,10 +2,18 @@ package idempotency
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 )
+
+func TestLookupMissingPreservesNotFound(t *testing.T) {
+	s := New(filepath.Join(t.TempDir(), "idem"))
+	if _, err := s.Lookup("absent"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing receipt must preserve not-found identity: %v", err)
+	}
+}
 
 func TestBeginIsAtomicAndReplayable(t *testing.T) {
 	store := New(filepath.Join(t.TempDir(), "idem"))
