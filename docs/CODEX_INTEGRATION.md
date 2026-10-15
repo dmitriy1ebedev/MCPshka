@@ -161,4 +161,11 @@ Requirements consolidated from ROADMAP P7/P12/P13/P26/P29 and the 2026-10-08 AI 
 
 **Implementation status:** Existing production 0.1.103 exposes sessions/read, queue/start(status-only) and capacity probing. The first Go schema update accepts task model/reasoning input only for `mode=start`, validates values and passes the requested settings to the bounded bridge. Queue-specific overrides are deliberately rejected because `thread/queue/add` does not pin them. The bridge currently rejects any such override pending a fully verified turn/start implementation: a request must never report the desired model while silently using the default. Do not claim live switching, model discovery or worker orchestration done.
 
+Durable reservation inspection also checks session and worktree claims for queued
+and HOLD tasks. A supervisor can stop after committing a claim but before the task
+reservation CAS; the unchanged task state does not prove its scope is free.
+Existing claims return `reconcile_dispatch_claims_without_replay`, including
+after restart. This read-only probe preserves the task and claims, hides claim
+payloads, and never enables dispatch or authorizes claim deletion.
+
 **Acceptance for R3:** three sequential independent scoped canary tasks with different supported model/effort configurations, each with a durable task ID, no duplicate write/turn, model/effort verified against the execution receipt; switch queued-task settings without altering a live turn; simulate daemon loss and recover without double dispatch; ensure lease, security gate, full/race/vet/review, integration and guarded release/rollback acceptance. Face ID continues unaffected, with its own later browser enrollment test. No production enablement before these criteria and an authorized protected-core gate.
