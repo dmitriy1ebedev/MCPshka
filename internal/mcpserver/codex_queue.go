@@ -102,17 +102,14 @@ func registerCodexQueueTools(registry *toolRegistry, db *statestore.DB) {
 		if err != nil {
 			return nil, CodexQueueReadResult{}, err
 		}
-		t, err := q.Get(in.ID)
+		receipt, err := q.InspectReservation(in.ID)
 		if err != nil {
 			return nil, CodexQueueReadResult{}, err
 		}
-		next := "catalog_and_owner_checks_required"
-		if t.State == codexcoord.Reserved {
-			receipt, err := q.InspectReservation(in.ID)
-			if err != nil {
-				return nil, CodexQueueReadResult{}, err
-			}
-			next = receipt.NextSafeAction
+		t := receipt.Task
+		next := receipt.NextSafeAction
+		if next == "read_only_reconcile" {
+			next = "catalog_and_owner_checks_required"
 		}
 		return nil, CodexQueueReadResult{
 			Source: "sqlite", Trust: "UNTRUSTED", DispatchEnabled: false,

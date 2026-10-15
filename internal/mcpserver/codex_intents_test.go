@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/codexcoord"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/statestore"
 )
@@ -82,5 +83,43 @@ func TestCodexIntentAPIOfflineNoCodexCalls(t *testing.T) {
 	cancel := call("codex_intent_cancel", map[string]any{"id": "alpha", "expected_revision": 2, "idempotency_key": "cancel-alpha"})
 	if cancel["state"] != "cancelled" || cancel["dispatch_enabled"] != false {
 		t.Fatal(cancel)
+	}
+
+	// A supervisor can stop after claiming the session, before the task CAS.
+	q, e := codexcoord.New(db)
+	if e != nil {
+		t.Fatal(e)
+	}
+	task := codexcoord.Task{ID: "partial", Provider: "codex", SessionID: "session_partial123",
+		Worktree: "/tmp/r3-partial", RoadmapSHA: strings.Repeat("b", 64),
+		Message: "private dispatch context", Model: "fast-model", Effort: "low"}
+	if _, e = q.Enqueue(task, []codexcoord.Model{{ID: "fast-model", Efforts: []string{"low"}}}); e != nil {
+		t.Fatal(e)
+	}
+	clean := call("codex_queue_status", map[string]any{"id": task.ID})
+	if clean["next_safe_action"] != "catalog_and_owner_checks_required" {
+		t.Fatal(clean)
+	}
+	if _, e = db.PutIfAbsent("codexcoord/claims/session/"+task.SessionID, []byte(task.ID+"\noriginal-dispatch")); e != nil {
+		t.Fatal(e)
+	}
+	for _, state := range []string{"queued", "hold"} {
+		if state == "hold" {
+			if _, e = q.Suspend(task.ID, 1); e != nil {
+				t.Fatal(e)
+			}
+		}
+		status := call("codex_queue_status", map[string]any{"id": task.ID})
+		if status["dispatch_enabled"] != false || status["next_safe_action"] != "reconcile_dispatch_claims_without_replay" {
+			t.Fatalf("hidden unresolved dispatch: %v", status)
+		}
+		row := status["task"].(map[string]any)
+		if row["state"] != state || row["dispatch_id"] != nil {
+			t.Fatal(row)
+		}
+		raw, e := json.Marshal(status)
+		if e != nil || strings.Contains(string(raw), task.Message) || strings.Contains(string(raw), "original-dispatch") {
+			t.Fatalf("status leaked private context: %s %v", raw, e)
+		}
 	}
 }

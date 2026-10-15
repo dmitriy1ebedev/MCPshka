@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.109"
+const Version = "0.1.110"
 
 type EmptyInput struct{}
 
@@ -736,6 +736,10 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerIntegrationRecoveryTools(registry, manager)
 	registerIntegrationWorkerTools(registry, manager)
 	registerProjectContext(registry, manager)
+	registerCloudFanIn(registry)
+	registerCloudAgent(registry)
+	registerCloudTaskStatus(registry, manager.Database())
+	registerCloudCodex(registry)
 	registerWorkYield(registry, manager, leases)
 	registerRecoveryDiagnosis(registry, manager, leases)
 	healthCollector := newHealthCollector(manager, controlService, systemdServices, dockerService, laneService)

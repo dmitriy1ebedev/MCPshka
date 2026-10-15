@@ -12,7 +12,7 @@ on:
         description: Exact reviewed commit to test
         required: true
       suite:
-        description: release, race, fuzz, or build
+        description: release, race, fuzz, build, or release-arm64
         required: true
         default: release
 
@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        suite: ${{ fromJSON(github.head_ref == 'ci/cloud-heavy' && '["release", "race", "fuzz", "build"]' || '["release"]') }}
+        suite: ${{ fromJSON(github.head_ref == 'ci/integrate-all-20261015' && '["release", "race", "fuzz", "build", "release-arm64"]' || github.head_ref == 'ci/cloud-heavy' && '["release", "race", "fuzz", "build"]' || github.head_ref == 'feat/cloud-fanin-20261015' && '["release", "release-arm64"]' || '["release"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -48,7 +48,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
           test -z "$(git status --porcelain)"
           test "$(id -u)" != 0
-          case "$SUITE" in release|race|fuzz|build) ;; *) exit 2 ;; esac
+          case "$SUITE" in release|race|fuzz|build|release-arm64) ;; *) exit 2 ;; esac
           mkdir -p "$RUNNER_TEMP/mcpshka-results"
           git rev-parse HEAD > "$RUNNER_TEMP/mcpshka-results/source-sha.txt"
           go version > "$RUNNER_TEMP/mcpshka-results/toolchain.txt"
@@ -58,6 +58,12 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/mcpshka-python"
           "$RUNNER_TEMP/mcpshka-python/bin/python" -m pip install --disable-pip-version-check -r packaging/native/requirements-cloud.txt
           echo "$RUNNER_TEMP/mcpshka-python/bin" >> "$GITHUB_PATH"
+      - name: Validate distributed CI tools and source identity
+        shell: bash
+        run: |
+          python3 -B -m unittest discover -s packaging/cloud -p 'test_*.py'
+          python3 -B -m unittest discover -s packaging/gitverse -p 'test_*.py'
+          python3 packaging/cloud/source_digest.py --repo . > "$RUNNER_TEMP/mcpshka-results/source-identity.json"
       - name: Run checks with bounded logs
         shell: bash
         run: |
@@ -70,6 +76,16 @@ jobs:
             "$@" 2>&1 | (ulimit -c 0; ulimit -f 32768; cat >> "$out/checks.log")
           }
           case "$SUITE" in
+            release-arm64)
+              # Cloud-only, diagnostic prebuilt candidate: no signing or deploy authority.
+              capture timeout 240s sudo apt-get update -qq
+              capture timeout 240s sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+              capture timeout 900s env GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=aarch64-linux-gnu-gcc go build -p 2 -trimpath -buildvcs=false -o "$out/mcpshka-linux-arm64" ./cmd/mcpshka
+              capture aarch64-linux-gnu-readelf -h "$out/mcpshka-linux-arm64"
+              aarch64-linux-gnu-readelf -h "$out/mcpshka-linux-arm64" | grep -q 'Machine:.*AArch64'
+              sha256sum "$out/mcpshka-linux-arm64" > "$out/release-arm64-sha256.txt"
+              go version -m "$out/mcpshka-linux-arm64" > "$out/release-arm64-buildinfo.txt"
+              ;;
             build)
               capture timeout 420s python3 packaging/lab/build_matrix.py
               ;;
