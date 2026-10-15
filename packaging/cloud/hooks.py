@@ -7,6 +7,8 @@ import re
 NEXT = {
     "candidate.created": "publish_pinned_source_after_review",
     "ci.changed": "probe_run_against_authenticated_provider",
+    "agent.task.changed": "probe_cloud_agent_task_and_verify_pr_source_identity",
+    "agent.handoff.ready": "reconcile_writer_lease_review_and_independent_ci",
     "gates.observed": "verify_independent_attestation_and_artifact_provenance",
     "deploy.completed": "verify_production_hash_smoke_and_rollback",
 }
