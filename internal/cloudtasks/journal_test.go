@@ -66,8 +66,8 @@ func TestCloudJournalStageRecoverAndReplay(t *testing.T) {
 func TestCloudJournalRejectsStaleAndForeignAndTampered(t *testing.T) {
 	j := fixture(t)
 	_, _ = j.Stage(plan("a"))
-	o := event("one", 1, "completed")
-	if _, err := j.Observe("a", Observation{EventID: o.EventID, ExpectedRevision: 1, ProviderTaskID: o.ProviderTaskID, ProviderState: "completed", SourceDigest: strings.Repeat("b", 64)}); err == nil {
+	o := event("one", 1, "running")
+	if _, err := j.Observe("a", Observation{EventID: o.EventID, ExpectedRevision: 1, ProviderTaskID: o.ProviderTaskID, ProviderState: "running", SourceDigest: strings.Repeat("b", 64)}); err == nil {
 		t.Fatal("wrong source accepted")
 	}
 	first, err := j.Observe("a", o)
@@ -168,6 +168,39 @@ func TestCloudJournalReopenSQLiteAndRejectForeignEvent(t *testing.T) {
 	}
 	if _, err = restored.Observe("reopen", event("forged", 1, "completed")); err == nil {
 		t.Fatal("stale event after restart accepted")
+	}
+}
+
+func TestCloudJournalHistoricalEventIDsAndTerminalStateHold(t *testing.T) {
+	j := fixture(t)
+	if _, err := j.Stage(plan("history")); err != nil {
+		t.Fatal(err)
+	}
+	for _, pair := range []struct {
+		id       string
+		revision uint64
+		state    string
+	}{
+		{"one", 1, "running"}, {"two", 2, "in_progress"},
+	} {
+		if _, err := j.Observe("history", event(pair.id, pair.revision, pair.state)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := event("one", 3, "running")
+	if _, err := j.Observe("history", old); err == nil {
+		t.Fatal("reused historical event ID with new revision accepted")
+	}
+	done, err := j.Observe("history", event("three", 3, "completed"))
+	if err != nil || done.State != "observed_completed" {
+		t.Fatalf("%+v %v", done, err)
+	}
+	replay, err := j.Observe("history", event("three", 3, "completed"))
+	if err != nil || replay != done {
+		t.Fatalf("terminal replay must be idempotent %+v %v", replay, err)
+	}
+	if _, err := j.Observe("history", event("four", 4, "running")); err == nil {
+		t.Fatal("terminal task silently reopened")
 	}
 }
 

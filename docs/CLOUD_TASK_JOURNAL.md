@@ -10,9 +10,12 @@ operations. It is deliberately not a second Git or deployment authority.
   separate bounded request-ID claim prevents two task records from reusing one
   external dispatch identity, and reads verify that durable claim.
 - `cloudtasks.Observe`: save a provider task ID and untrusted status with
-  bounded event ID, monotonic CAS revision and exact source match. A replay of
-  the same last event is safe. Foreign worker IDs, stale revisions, conflicting
-  event reuse and missing evidence HOLD.
+  bounded event ID, monotonic CAS revision and exact source match. Immutable
+  bounded event-ID fingerprints prevent historical replay after later updates;
+  the last event is independently checked on every read. Identical retries
+  interrupted before the local CAS may complete safely. A terminal status
+  cannot silently return to running. Foreign worker IDs, stale revisions,
+  conflicting event reuse and missing evidence HOLD.
 - `cloud_task_status` / `cloud_task_list`: read-only MCP tools backed by the
   existing SQLite state authority. They never return task instructions,
   credentials, provider-derived source code or deploy permissions.

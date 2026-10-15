@@ -16,7 +16,9 @@ import (
 
 const prefix = "cloudtasks/tasks/"
 const requestPrefix = "cloudtasks/requests/"
+const eventPrefix = "cloudtasks/events/"
 const maxRecords = 64
+const maxEventReceipts = 1024
 
 var validID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 var validRepo = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$`)
@@ -95,6 +97,12 @@ func (j *Journal) Get(id string) (Receipt, error) {
 	if claimErr != nil || string(claim) != out.ID+"\n"+out.SourceDigest {
 		return Receipt{}, errors.New("cloud request ownership not verified: HOLD")
 	}
+	if out.Revision > 1 {
+		claimedEvent, eventErr := j.db.Get(eventPrefix + out.ID + "/" + out.LastEventID)
+		if eventErr != nil || string(claimedEvent) != out.LastEventSHA256 {
+			return Receipt{}, errors.New("cloud event fingerprint unavailable: HOLD")
+		}
+	}
 	return out, nil
 }
 
@@ -156,8 +164,8 @@ func (j *Journal) Stage(p Plan) (Receipt, error) {
 }
 
 // Observe never verifies the provider; caller-provided status is strictly
-// untrusted progress. Replay of the LAST identical event is idempotent; a
-// changed payload or stale revision is a hard HOLD, never a silent overwrite.
+// untrusted progress. Exact event replay is idempotent; a changed payload,
+// historical event-ID reuse or stale revision is a hard HOLD.
 func (j *Journal) Observe(id string, o Observation) (Receipt, error) {
 	if !validID.MatchString(id) || !validID.MatchString(o.EventID) || !validID.MatchString(o.ProviderTaskID) ||
 		!validDigest.MatchString(o.SourceDigest) || len(o.ProviderState) > 50 {
@@ -194,6 +202,25 @@ func (j *Journal) Observe(id string, o Observation) (Receipt, error) {
 	}
 	if old.ProviderTaskID != "" && old.ProviderTaskID != o.ProviderTaskID {
 		return Receipt{}, errors.New("cloud provider task rebound: HOLD")
+	}
+	// A terminal cloud task remains terminal: a new attempt must have a new
+	// pinned plan and provider task identity, not rewrite previous evidence.
+	if old.State == "observed_completed" || old.State == "observed_failed" {
+		return Receipt{}, errors.New("cloud task already terminal: HOLD")
+	}
+	// Immutable bounded event fingerprints prevent reuse of a historical event
+	// ID after later observations. If a crash occurs after claiming but before
+	// CAS, an identical retry at the same revision may safely finish locally.
+	eventKey := eventPrefix + id + "/" + o.EventID
+	createdEvent, claimErr := j.db.PutIfAbsentBounded(eventKey, []byte(digest), eventPrefix, maxEventReceipts)
+	if claimErr != nil {
+		return Receipt{}, claimErr
+	}
+	if !createdEvent {
+		previousDigest, claimErr := j.db.Get(eventKey)
+		if claimErr != nil || string(previousDigest) != digest {
+			return Receipt{}, errors.New("cloud event ID already bound to other evidence: HOLD")
+		}
 	}
 	previous, _ := json.Marshal(old)
 	next := old
