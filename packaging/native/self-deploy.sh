@@ -8,6 +8,8 @@ CANDIDATE="${3:-}"
 EXPECTED_NEW="${4:-}"
 EXPECTED_OLD="${5:-}"
 STATUS="${6:-}"
+EXPECTED_NEW_SHA="${7:-}"
+EXPECTED_OLD_SHA="${8:-}"
 
 TARGET=/usr/local/bin/mcpshka
 PREVIOUS=/usr/local/bin/mcpshka.previous
@@ -54,6 +56,13 @@ write_status() {
     chmod 0600 "$tmp"
   fi
   mv -f "$tmp" "$STATUS"
+}
+
+verify_hash_pin() {
+  [[ "$2" =~ ^[a-f0-9]{64}$ ]] || return 1
+  local observed
+  observed="$(sha256sum -- "$1")" || return 1
+  [[ "${observed%% *}" == "$2" ]]
 }
 
 version_of() {
@@ -202,6 +211,9 @@ write_status running
 
 [[ -x "$CANDIDATE" ]] || fail_before_swap "candidate is not executable"
 [[ -x "$TARGET" ]] || fail_before_swap "current binary is missing"
+if [[ -n "$EXPECTED_OLD_SHA" ]]; then
+  verify_hash_pin "$TARGET" "$EXPECTED_OLD_SHA" || fail_before_swap "current binary hash changed"
+fi
 [[ "$(version_of "$TARGET" || true)" == "$EXPECTED_OLD" ]] || fail_before_swap "current version changed"
 systemctl -q is-active "$SERVICE" || fail_before_swap "service is not active"
 systemctl -q is-active "$TUNNEL" || fail_before_swap "tunnel is not active"
@@ -211,6 +223,20 @@ write_status running
 [[ -f "$AUTH_MIGRATOR" && ! -L "$AUTH_MIGRATOR" ]] || fail_before_swap "auth registry migrator is missing/unsafe"
 python3 "$AUTH_MIGRATOR" prepare >/dev/null || fail_before_swap "auth registry preparation failed"
 
+new_tmp="$(mktemp /usr/local/bin/.mcpshka.new.XXXXXX)" || fail_before_swap "cannot allocate install temp"
+trap 'rm -f -- "$new_tmp"' EXIT
+if ! stage_candidate_nofollow "$CANDIDATE" "$new_tmp"; then
+  rm -f "$new_tmp"
+  fail_before_swap "cannot safely stage candidate"
+fi
+if [[ -n "$EXPECTED_NEW_SHA" ]] && ! verify_hash_pin "$new_tmp" "$EXPECTED_NEW_SHA"; then
+  rm -f "$new_tmp"
+  fail_before_swap "staged candidate hash changed"
+fi
+[[ "$(version_of "$new_tmp" || true)" == "$EXPECTED_NEW" ]] || {
+  rm -f "$new_tmp"
+  fail_before_swap "staged candidate validation failed"
+}
 prev_tmp="$(mktemp /usr/local/bin/.mcpshka.previous.XXXXXX)" || fail_before_swap "cannot allocate rollback temp"
 if ! cp -p "$TARGET" "$prev_tmp"; then
   rm -f "$prev_tmp"
@@ -223,15 +249,6 @@ chmod 755 "$prev_tmp"
 }
 mv -f "$prev_tmp" "$PREVIOUS"
 
-new_tmp="$(mktemp /usr/local/bin/.mcpshka.new.XXXXXX)" || fail_before_swap "cannot allocate install temp"
-if ! stage_candidate_nofollow "$CANDIDATE" "$new_tmp"; then
-  rm -f "$new_tmp"
-  fail_before_swap "cannot safely stage candidate"
-fi
-[[ "$(version_of "$new_tmp" || true)" == "$EXPECTED_NEW" ]] || {
-  rm -f "$new_tmp"
-  fail_before_swap "staged candidate validation failed"
-}
 # Change authority only while the server is quiescent. No auth/broker changes.
 if [[ "$(python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$new_tmp" state-store-support 2>/dev/null || true)" == "sqlite-v1" ]]; then
   systemctl stop "$SERVICE" || fail_before_swap "cannot quiesce state"
