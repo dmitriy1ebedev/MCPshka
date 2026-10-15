@@ -25,3 +25,9 @@ stream deadlines, and additional SSH host-key trust. Regressions failed before
 each fix. Local cloud Python (21), SSH preflight (6), full healthlayer/cloudtasks/
 codexcoord and focused MCP tests passed. Full remote gates and production
 acceptance remain pending; no historical CI result is substituted for them.
+
+Signed root-only release admission now seals exact human-authorized plans with
+short-lived Ed25519 approval, one-use launch fencing and detached guarded
+deployment. The helper verifies current/staged binary SHA pins before mutation
+or candidate execution. This is local root approval, not cloud attestation;
+see RELEASE_PROMOTION.md. Fresh integrated CI and activation remain required.

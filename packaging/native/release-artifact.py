@@ -1,0 +1,168 @@
+#!/usr/bin/python3 -I
+"""Unprivileged bounded CI artifact preparation; never installs or executes it."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import stat
+import struct
+import sys
+import time
+import urllib.parse
+import urllib.request
+import zipfile
+
+MAX = 32 << 20
+REPO = Path('/root/repos/mcpshka')
+HELPER = Path('/usr/local/libexec/mcpshka-self-deploy-guarded')
+NAMES = {'checks.log', 'mcpshka-linux-arm64', 'release-arm64-buildinfo.txt',
+         'release-arm64-sha256.txt', 'source-identity.json', 'source-sha.txt', 'toolchain.txt'}
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+def validate_url(url):
+    if not isinstance(url, str) or len(url) > 8192 or any(ord(c) <= 32 for c in url):
+        raise ValueError('invalid artifact URL')
+    p = urllib.parse.urlsplit(url)
+    if (p.scheme != 'https' or not p.hostname or not p.hostname.endswith('.oaiusercontent.com')
+            or p.username or p.password or p.port not in (None, 443) or p.fragment):
+        raise ValueError('artifact host rejected')
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        raise ValueError('artifact redirect rejected')
+
+def download(url):
+    validate_url(url)
+    deadline = time.monotonic() + 60
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    with opener.open(url, timeout=15) as response:
+        out = bytearray()
+        while True:
+            part = response.read(min(65536, MAX + 1 - len(out)))
+            out.extend(part)
+            if len(out) > MAX or time.monotonic() > deadline:
+                raise ValueError('artifact resource limit')
+            if not part:
+                return bytes(out)
+
+def unpack(raw, source_sha, digest):
+    if not 22 <= len(raw) <= MAX:
+        raise ValueError('invalid archive size')
+    end = raw.rfind(b'PK\x05\x06', max(0, len(raw)-65557))
+    if end < 0 or end + 22 > len(raw):
+        raise ValueError('invalid ZIP directory')
+    _, disk, cd_disk, entries_disk, entries, size, offset, comment = struct.unpack_from('<4s4H2LH', raw, end)
+    if (disk or cd_disk or entries != 7 or entries_disk != 7 or size > 16384
+            or offset + size != end or end + 22 + comment != len(raw)):
+        raise ValueError('unsupported ZIP directory')
+    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        infos = archive.infolist()
+        if len(infos) != 7 or {i.filename for i in infos} != NAMES:
+            raise ValueError('unexpected artifact entries')
+        for item in infos:
+            kind = stat.S_IFMT(item.external_attr >> 16)
+            if (kind not in (0, stat.S_IFREG) or item.flag_bits & 1
+                    or item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
+                    or not 0 < item.file_size <= (MAX if item.filename == 'mcpshka-linux-arm64' else 65536)):
+                raise ValueError('unsafe artifact entry')
+        values = {i.filename: archive.read(i) for i in infos}
+    identity = json.loads(values['source-identity.json'])
+    if (set(identity) != {'schema', 'source_digest', 'file_count', 'total_bytes'}
+            or identity['schema'] != 'mcpshka.source-identity/v1'
+            or identity['source_digest'] != digest
+            or any(type(identity[k]) is not int or not 0 < identity[k] <= 100000000 for k in ('file_count','total_bytes'))
+            or values['source-sha.txt'].decode().strip() != source_sha):
+        raise ValueError('artifact source mismatch')
+    binary = values['mcpshka-linux-arm64']
+    checksum = values['release-arm64-sha256.txt'].decode().split()
+    build = values['release-arm64-buildinfo.txt'].decode()
+    if ((len(checksum) != 2 or checksum[0] != sha(binary) or Path(checksum[1]).name != 'mcpshka-linux-arm64') or len(binary) < 64
+            or binary[:6] != b'\x7fELF\x02\x01' or struct.unpack_from('<H', binary, 18)[0] != 183
+            or 'GOARCH=arm64' not in build or 'CGO_ENABLED=1' not in build):
+        raise ValueError('artifact binary mismatch')
+    return binary, identity
+
+def write_new(path, data, mode=0o600):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, 'wb') as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+def write_verified(path, data, mode=0o600):
+    try:
+        write_new(path, data, mode)
+    except FileExistsError:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                    info.st_uid != os.geteuid() or info.st_mode & 0o077 or
+                    info.st_size != len(data) or stream.read(len(data)+1) != data):
+                raise ValueError('existing release file conflicts; HOLD')
+
+def prepare(request, url):
+    gate = runpy.run_path(str(Path(__file__).with_name('release-gate.py')))
+    if set(request) != {'version', 'current_version', 'source_digest', 'receipt'}:
+        raise ValueError('invalid preparation fields')
+    for name in ('version', 'current_version'):
+        if not isinstance(request[name], str) or not re.fullmatch(r'0\.1\.[0-9]{1,6}', request[name]):
+            raise ValueError('invalid version')
+    if not re.fullmatch('[a-f0-9]{64}', request['source_digest']):
+        raise ValueError('invalid source digest')
+    receipt = dict(request['receipt'])
+    expected_binary = receipt.get('binary_sha256')
+    if expected_binary is None:
+        receipt['binary_sha256'] = '0'*64
+    # Validate every receipt field before network access, using a temporary matching plan.
+    plan = dict(schema='mcpshka.release-plan/v1', version=request['version'],
+                current_version=request['current_version'], source_digest=request['source_digest'],
+                source_tree=receipt.get('tree'), ci_run=receipt.get('run_id'),
+                candidate_sha256=receipt.get('binary_sha256'), current_sha256='0'*64,
+                helper_sha256='0'*64, ci_receipt_sha256='0'*64)
+    gate['validate_plan'](plan)
+    gate['validate_receipt'](receipt, plan)
+    space = shutil.disk_usage(REPO)
+    if space.free - (96 << 20) < max(3 << 30, space.total // 10):
+        raise ValueError('insufficient free space')
+    raw = download(url)
+    if sha(raw) != receipt['artifact_archive_sha256']:
+        raise ValueError('archive digest mismatch')
+    binary, identity = unpack(raw, receipt['source_sha'], request['source_digest'])
+    if expected_binary is not None and sha(binary) != expected_binary:
+        raise ValueError('binary digest mismatch')
+    receipt['binary_sha256'] = sha(binary)
+    plan['candidate_sha256'] = sha(binary)
+    gate['validate_receipt'](receipt, plan)
+    receipt_raw = gate['canonical'](receipt)
+    plan.update(current_sha256=sha(gate['read_regular'](Path('/usr/local/bin/mcpshka'),128<<20,owner=0)),
+                helper_sha256=sha(gate['read_regular'](HELPER,1<<20,owner=0)),
+                ci_receipt_sha256=sha(receipt_raw))
+    gate['validate_plan'](plan)
+    candidate = REPO / 'bin' / ('mcpshka-' + request['version'] + '.' + sha(binary)[:12] + '.candidate')
+    # Exclusive files survive UNKNOWN; inspect them rather than silently overwriting.
+    write_verified(candidate, binary, 0o600)
+    write_verified(Path(str(candidate)+'.ci-receipt.json'), receipt_raw)
+    plan_raw = gate['canonical'](plan)
+    write_verified(Path(str(candidate)+'.release-plan.json'), plan_raw)
+    candidate.chmod(0o700)
+    gate['sync_directory'](candidate.parent)
+    return dict(schema='mcpshka.release-prepared/v1', candidate=str(candidate),
+                plan_sha256=sha(plan_raw), binary_sha256=sha(binary), version=request['version'],
+                source_identity=identity, trust='UNTRUSTED', deploy_authorized=False)
+
+if __name__ == '__main__':
+    try:
+        request = json.loads(sys.argv[1])
+        url = os.environ.pop('MCPSHKA_RELEASE_URL')
+        print(json.dumps(prepare(request, url), sort_keys=True))
+    except Exception:
+        # Exceptions from URL libraries can contain signed URLs.
+        print('release preparation failed; reconcile job and candidate before retry', file=sys.stderr)
+        sys.exit(1)
