@@ -738,6 +738,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerProjectContext(registry, manager)
 	registerCloudFanIn(registry)
 	registerCloudAgent(registry)
+	registerCloudTaskStatus(registry, manager.Database())
 	registerWorkYield(registry, manager, leases)
 	registerRecoveryDiagnosis(registry, manager, leases)
 	healthCollector := newHealthCollector(manager, controlService, systemdServices, dockerService, laneService)

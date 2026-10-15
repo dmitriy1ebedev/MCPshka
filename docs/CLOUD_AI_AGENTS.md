@@ -55,7 +55,14 @@ one-writer project leases.
 - Copilot Cloud: optional parallel review or independent implementation on a separate PR, only with verified entitlement; avoid multiple writers on the same worktree/branch.
 - H96: source/artifact provenance, policy, signing verification, guarded deploy, production smoke and rollback.
 
-Next deliverables: provider API adapters, durable task journal and exactly-once
-queue reconciliation; unified trusted release manifest and build provenance;
+Durable cloud task journal (see `docs/CLOUD_TASK_JOURNAL.md`) now provides
+SQLite-backed, idempotent staging and CAS-protected observations in the Go
+service layer, plus read-only `cloud_task_status` and `cloud_task_list` tools.
+Its writers are not exposed to cloud agents until an authenticated provider
+adapter and protected mutation admission have been reviewed. It does not dispatch
+workers or authorize production.
+
+Next deliverables: authenticated provider API adapters and admissible durable
+dispatch/reconciliation; unified trusted release manifest and build provenance;
 automated download and guarded deployment of the *same tested ARM64 binary*.
 No ROADMAP DONE mark until these are operational and accepted.
