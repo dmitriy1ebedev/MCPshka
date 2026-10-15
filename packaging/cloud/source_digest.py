@@ -7,8 +7,8 @@ from pathlib import Path
 import subprocess
 import tarfile
 
-SOURCE_PATHS = ("cmd/", "internal/", "packaging/")
-SOURCE_FILES = {"go.mod", "go.sum"}
+SOURCE_PATHS = ("cmd/", "internal/", "packaging/", ".github/workflows/", ".gitverse/workflows/")
+SOURCE_FILES = {"go.mod", "go.sum", "Makefile"}
 MAX_FILE = 16 << 20
 MAX_TOTAL = 128 << 20
 MAX_FILES = 20000

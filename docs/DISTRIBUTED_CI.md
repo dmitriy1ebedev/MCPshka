@@ -10,7 +10,9 @@
 
 ## Proposed MCP tools and hooks
 
-MCP tools: cloud_dispatch, cloud_status, cloud_reconcile, release_gate, release_artifact, release_promote. They should use existing durable jobs, idempotency, policy, lease and deploy. Provider adapters isolate auth tokens and enforce egress/response caps.
+The first native Go MCP tool is `cloud_fanin` (read-only, schema-validated, bounded in-memory observations). It never authenticates provider claims or authorizes deployment. The independent Python `fanin.py` is its CI-side analogue; the provider-facing API is not implemented yet.
+
+Planned MCP tools: cloud_dispatch, cloud_status, cloud_reconcile, release_gate, release_artifact, release_promote. They should use existing durable jobs, idempotency, policy, lease and deploy. Provider adapters isolate auth tokens and enforce egress/response caps.
 
 Durable event hooks: candidate.created -> dispatch; ci.changed -> reconcile; gates.verified -> artifact promotion; deploy.completed -> production verification. Hooks must not execute commands from remote webhook payloads. Current packaging/cloud/hooks.py emits only safe, read-only hints, not events wired into MCPshka.
 
