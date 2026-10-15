@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.108"
+const Version = "0.1.110"
 
 type EmptyInput struct{}
 
@@ -722,6 +722,10 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerRootTaskTools(registry, files)
 	registerRescueTools(registry)
 	registerCodexTools(registry, idempotencyStore)
+	registerCodexIntentTools(registry, manager.Database())
+	registerCodexQueueTools(registry, manager.Database())
+	registerCodexAdmissionTools(registry)
+	registerCodexRoutePreview(registry)
 	registerDockerTerminalTools(registry)
 	registerStateTools(registry, manager, idempotencyStore)
 	registerPipelineTools(registry, pipelines)
@@ -732,6 +736,10 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerIntegrationRecoveryTools(registry, manager)
 	registerIntegrationWorkerTools(registry, manager)
 	registerProjectContext(registry, manager)
+	registerCloudFanIn(registry)
+	registerCloudAgent(registry)
+	registerCloudTaskStatus(registry, manager.Database())
+	registerCloudCodex(registry)
 	registerWorkYield(registry, manager, leases)
 	registerRecoveryDiagnosis(registry, manager, leases)
 	healthCollector := newHealthCollector(manager, controlService, systemdServices, dockerService, laneService)

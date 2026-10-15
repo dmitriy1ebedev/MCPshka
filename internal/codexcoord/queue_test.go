@@ -126,8 +126,14 @@ func TestInvalidTasksNeverPersist(t *testing.T) {
 		func(task *Task) { task.Provider = "other" },
 		func(task *Task) { task.SessionID = "bad" },
 		func(task *Task) { task.Worktree = "relative" },
+		func(task *Task) { task.Worktree = "/" },
+		func(task *Task) { task.Worktree = "/repo\x00hidden" },
+		func(task *Task) { task.Worktree = "/repo\xff" },
 		func(task *Task) { task.RoadmapSHA = "unknown" },
 		func(task *Task) { task.Message = "" },
+		func(task *Task) { task.Message = " \n " },
+		func(task *Task) { task.Message = "hidden\x00action" },
+		func(task *Task) { task.Message = "invalid\xff" },
 		func(task *Task) { task.Model = "not-in-catalog" },
 		func(task *Task) { task.Effort = "xhigh" },
 		func(task *Task) { task.DispatchID = "fake-dispatch" },
@@ -242,5 +248,86 @@ func TestReserveConflictsAndCrashRecoveryHold(t *testing.T) {
 	}
 	if _, err := q.Reconfigure(d.ID, 2, "model", "low", catalog); err == nil {
 		t.Fatal("reserved task model silently changed during possible dispatch")
+	}
+}
+
+func TestInspectPartialReservationAfterRestartRequiresReconciliation(t *testing.T) {
+	for _, stage := range []string{"session", "worktree", "both", "foreign", "held"} {
+		t.Run(stage, func(t *testing.T) {
+			database := filepath.Join(t.TempDir(), "state.db")
+			db, err := statestore.Open(database)
+			if err != nil {
+				t.Fatal(err)
+			}
+			q, err := New(db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			task := testTask("crashed", "model", "low")
+			if _, err := q.Enqueue(task, []Model{{ID: "model", Efforts: []string{"low"}}}); err != nil {
+				t.Fatal(err)
+			}
+			// The claims commit before the task CAS; a lost supervisor leaves it queued.
+			owner := task.ID + "\noriginal-dispatch"
+			if stage == "foreign" {
+				owner = "another-task\nforeign-dispatch"
+			}
+			claimPath := "codexcoord/claims/session/" + task.SessionID
+			if stage == "worktree" {
+				claimPath = worktreeClaim(task.Worktree)
+			}
+			if err := q.bindClaim(claimPath, owner); err != nil {
+				t.Fatal(err)
+			}
+			if stage == "both" {
+				if err := q.bindClaim(worktreeClaim(task.Worktree), owner); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if stage == "held" {
+				if _, err := q.Suspend(task.ID, 1); err != nil {
+					t.Fatal(err)
+				}
+			}
+			reopened, err := statestore.Open(database)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recovered, err := New(reopened)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, err := recovered.Get(task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			receipt, err := recovered.InspectReservation(task.ID)
+			if err != nil || receipt.NextSafeAction != "reconcile_dispatch_claims_without_replay" || receipt.ClaimsVerified || receipt.DispatchEnabled {
+				t.Fatalf("orphan claims hidden after restart: %+v %v", receipt, err)
+			}
+			after, err := recovered.Get(task.ID)
+			if err != nil || before != after {
+				t.Fatalf("inspection mutated durable task: %+v %v", after, err)
+			}
+			actual, err := reopened.Get(claimPath)
+			if err != nil || string(actual) != owner {
+				t.Fatalf("inspection changed claim: %q %v", actual, err)
+			}
+			if _, err := recovered.Reserve(task.ID, before.Revision, "replacement-dispatch"); err == nil {
+				t.Fatal("restart replay replaced unresolved dispatch identity")
+			}
+		})
+	}
+}
+
+func TestInspectUnreservedTaskDoesNotInventRecovery(t *testing.T) {
+	q := testQueue(t)
+	task := testTask("unreserved", "model", "low")
+	if _, err := q.Enqueue(task, []Model{{ID: "model", Efforts: []string{"low"}}}); err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := q.InspectReservation(task.ID)
+	if err != nil || receipt.NextSafeAction != "read_only_reconcile" || receipt.ClaimsVerified || receipt.DispatchEnabled {
+		t.Fatalf("false reservation evidence: %+v %v", receipt, err)
 	}
 }

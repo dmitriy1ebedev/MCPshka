@@ -36,4 +36,8 @@ func TestHealthNativeProtocolAcceptsObjectEvidence(t *testing.T) {
 	if e != nil || !json.Valid(raw) {
 		t.Fatal("invalid native evidence")
 	}
+	var evidence healthlayer.Report
+	if e := json.Unmarshal(raw, &evidence); e != nil || evidence.State != "ok" || evidence.Counts.OK != 1 || evidence.Counts.Unknown != 0 {
+		t.Fatalf("rollup missing from MCP structured response: %+v %v", evidence, e)
+	}
 }

@@ -55,7 +55,8 @@ The native suite passed 61 tests locally. `cloud-results.py` validates the pinne
 SHA, plan/check correspondence and exit codes; incomplete evidence is UNKNOWN.
 Its report is UNTRUSTED and never authorizes production deployment.
 
-Extended race, fuzz and cross-build dispatch remain unverified. GitVerse reads
+Extended race, fuzz and cross-build execution are now verified; see the
+heavy validation receipt below. GitVerse reads
 work, but the attempted source write returned transport AccessBlocked; no new
 GitVerse run is proven. GigaIDE authentication, current-source transfer and result
 collection remain unverified. Codespaces and cloud Codex handoff remain unverified;
@@ -114,3 +115,26 @@ with at most two hosted runners active. Manual dispatch still selects one suite.
 Result artifacts include the suite name to prevent parallel upload collisions.
 Read each job and artifact identity independently; one passing suite never proves
 another. This opt-in path does not move production authority to the cloud.
+
+## Heavy validation receipt — 2026-10-14
+
+GitHub run `38626278978` passed RELEASE, full-project race, fuzz and both
+cross-build architectures. All four downloaded result ZIP digests and checkout
+`f7601122d4034e6e36ee04fa008bbb8af7d81372` were verified. RELEASE ran four
+checks with zero exit codes in 153.588 seconds. Five fuzz targets passed for
+30 seconds each, covering 1,983,902 generated inputs; no failing input was found.
+Diagnostic ARM64/AMD64 builds passed; these CGO-disabled lab binaries were
+removed by the existing build tool and are not production SQLite candidates.
+
+PR #2 merged as `f4a0e2172e4d47a247551d53706f383d0be9401d`.
+CI head `668ad472d78f5977745420dc9db7120e1c6c5855`; tree
+`eb9e6b5ed022ddbd67e6144a459cdfd0d15ed305`. Result artifacts:
+release `11923598732`, race `11923029954`, fuzz `11923489560`, build
+`11924471195`. The durable checkpoint retains their verified SHA-256 digests.
+Earlier fuzz attempts correctly failed on a compiler file-size cap and a cold
+instrumentation timeout; both harness faults were reproduced and fixed. Log
+limits now apply only to the log writer, compile/run timeout is 300 seconds per
+target, and exploration remains 30 seconds. Failure corpus has a separate
+three-day artifact so report ZIP paths stay stable.
+
+This receipt covers the pinned CI snapshot, not pending Face ID 109 changes.

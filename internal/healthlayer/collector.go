@@ -33,15 +33,24 @@ type Item struct {
 	CapturedAt time.Time `json:"captured_at"`
 	Failures   int       `json:"consecutive_failures"`
 }
+type StateCounts struct {
+	OK       int `json:"ok"`
+	Degraded int `json:"degraded"`
+	Unknown  int `json:"unknown"`
+	Stale    int `json:"stale"`
+}
+
 type Report struct {
-	Trust                string    `json:"trust"`
-	CapturedAt           time.Time `json:"captured_at"`
-	Cached               bool      `json:"cached"`
-	AgeMS                int64     `json:"age_ms"`
-	DurationMS           int64     `json:"duration_ms"`
-	CacheTTLMS           int64     `json:"cache_ttl_ms"`
-	CollectionDeadlineMS int64     `json:"collection_deadline_ms"`
-	Items                []Item    `json:"items"`
+	Trust                string      `json:"trust"`
+	State                string      `json:"state"`
+	Counts               StateCounts `json:"counts"`
+	CapturedAt           time.Time   `json:"captured_at"`
+	Cached               bool        `json:"cached"`
+	AgeMS                int64       `json:"age_ms"`
+	DurationMS           int64       `json:"duration_ms"`
+	CacheTTLMS           int64       `json:"cache_ttl_ms"`
+	CollectionDeadlineMS int64       `json:"collection_deadline_ms"`
+	Items                []Item      `json:"items"`
 }
 type Collector struct {
 	probes   []Probe
@@ -66,6 +75,42 @@ func New(p []Probe) *Collector {
 	}
 	return c
 }
+
+// summarize is fail-closed: an unobserved or malformed source cannot produce OK.
+// The state describes the aggregate; counts preserve the distinct failure modes.
+func summarize(items []Item) (string, StateCounts) {
+	state := "ok"
+	counts := StateCounts{}
+	if len(items) == 0 {
+		return "unknown", counts
+	}
+	for _, item := range items {
+		switch item.State {
+		case "ok":
+			counts.OK++
+		case "stale":
+			counts.Stale++
+			if state == "ok" {
+				state = "stale"
+			}
+		case "unknown":
+			counts.Unknown++
+			if state != "degraded" {
+				state = "unknown"
+			}
+		case "degraded":
+			counts.Degraded++
+			state = "degraded"
+		default:
+			counts.Unknown++
+			if state != "degraded" {
+				state = "unknown"
+			}
+		}
+	}
+	return state, counts
+}
+
 func copyReport(r Report) Report {
 	r.Items = append([]Item(nil), r.Items...)
 	for i := range r.Items {
@@ -148,6 +193,7 @@ func (c *Collector) Read(ctx context.Context) (Report, error) {
 	if e := ctx.Err(); e != nil {
 		return Report{}, e
 	}
+	r.State, r.Counts = summarize(r.Items)
 	r.DurationMS = time.Since(r.CapturedAt).Milliseconds()
 	c.failures = nextFailures
 	c.mu.Lock()

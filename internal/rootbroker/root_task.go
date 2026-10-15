@@ -25,16 +25,22 @@ const (
 )
 
 type rootTaskPermit struct {
-	ID        string    `json:"id"`
-	Owner     string    `json:"owner"`
-	Scope     string    `json:"scope"`
-	LiveSHA   string    `json:"live_sha"`
-	StagedSHA string    `json:"staged_sha"`
-	State     string    `json:"state"`
-	ExpiresAt time.Time `json:"expires_at"`
+	AuthMethod   string    `json:"auth_method,omitempty"`
+	AuthorizedAt string    `json:"authorized_at,omitempty"`
+	PlanVersion  int       `json:"plan_version,omitempty"`
+	ID           string    `json:"id"`
+	Owner        string    `json:"owner"`
+	Scope        string    `json:"scope"`
+	LiveSHA      string    `json:"live_sha"`
+	StagedSHA    string    `json:"staged_sha"`
+	State        string    `json:"state"`
+	ExpiresAt    time.Time `json:"expires_at"`
 }
 
 type rootTaskResult struct {
+	AuthMethod     string    `json:"auth_method,omitempty"`
+	AuthorizedAt   string    `json:"authorized_at,omitempty"`
+	PlanVersion    int       `json:"plan_version,omitempty"`
 	TaskID         string    `json:"task_id"`
 	Scope          string    `json:"scope"`
 	State          string    `json:"state"`
@@ -72,6 +78,15 @@ func readFixedRegular(path string) ([]byte, os.FileInfo, error) {
 	return data, st, nil
 }
 func shaHex(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+
+func syncRootParent(path string) error {
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
 func safeOwner(owner string) bool {
 	if len(owner) < 1 || len(owner) > 160 {
 		return false
@@ -84,7 +99,7 @@ func safeOwner(owner string) bool {
 	return true
 }
 func permitResult(p rootTaskPermit) rootTaskResult {
-	return rootTaskResult{TaskID: p.ID, Scope: p.Scope, State: p.State, ExpiresAt: p.ExpiresAt, LiveSHA: p.LiveSHA, StagedSHA: p.StagedSHA}
+	return rootTaskResult{AuthMethod: p.AuthMethod, AuthorizedAt: p.AuthorizedAt, PlanVersion: p.PlanVersion, TaskID: p.ID, Scope: p.Scope, State: p.State, ExpiresAt: p.ExpiresAt, LiveSHA: p.LiveSHA, StagedSHA: p.StagedSHA}
 }
 func openPermit(id string, create bool) (*os.File, error) {
 	if !validHex(id, 32) {
@@ -141,6 +156,14 @@ func loadPermit(f *os.File) (rootTaskPermit, error) {
 	if !validHex(p.ID, 32) || !safeOwner(p.Owner) || p.Scope != "homeassistant_automations" || !validHash(p.LiveSHA) || !validHash(p.StagedSHA) {
 		return p, errors.New("invalid task data")
 	}
+	if p.PlanVersion == rootTaskPlanVersion {
+		if p.AuthMethod != "totp" && p.AuthMethod != "webauthn" {
+			return p, errors.New("invalid authorization receipt method")
+		}
+		if _, err := time.Parse(time.RFC3339Nano, p.AuthorizedAt); err != nil {
+			return p, errors.New("invalid authorization receipt timestamp")
+		}
+	}
 	return p, nil
 }
 func validateTaskAccess(p rootTaskPermit, owner string, now time.Time) error {
@@ -166,6 +189,11 @@ func authorizeRootTask(args []string, now time.Time) (rootTaskResult, error) {
 	if !safeOwner(owner) {
 		return rootTaskResult{}, errors.New("invalid owner identity")
 	}
+	lock, e := openMutationLock(filepath.Join(taskRoot, "ha-automations.lock"))
+	if e != nil {
+		return rootTaskResult{}, e
+	}
+	defer lock.Close()
 	live, _, e := readFixedRegular(haAutomations)
 	if e != nil {
 		return rootTaskResult{}, e
@@ -179,13 +207,16 @@ func authorizeRootTask(args []string, now time.Time) (rootTaskResult, error) {
 	if e = consumeTOTP(code, now, totpSeedFile, totpLedgerFile); e != nil {
 		return rootTaskResult{}, e
 	}
-	p := rootTaskPermit{ID: id, Scope: scope, Owner: owner, LiveSHA: liveHash, StagedSHA: stagedHash, State: "authorized", ExpiresAt: now.Add(rootTaskTTL)}
+	p := rootTaskPermit{AuthMethod: "totp", AuthorizedAt: now.UTC().Format(time.RFC3339Nano), PlanVersion: rootTaskPlanVersion, ID: id, Scope: scope, Owner: owner, LiveSHA: liveHash, StagedSHA: stagedHash, State: "authorized", ExpiresAt: now.Add(rootTaskTTL)}
 	f, e := openPermit(id, true)
 	if e != nil {
 		return rootTaskResult{}, e
 	}
 	defer f.Close()
 	if e = saveJSONState(f, p); e != nil {
+		return rootTaskResult{}, e
+	}
+	if e = saveRootApproval(p); e != nil {
 		return rootTaskResult{}, e
 	}
 	return permitResult(p), nil
@@ -212,6 +243,8 @@ func readRootTask(args []string, now time.Time) (rootTaskResult, error) {
 	result := permitResult(p)
 	if !now.Before(p.ExpiresAt) {
 		result.State = "expired"
+	} else if p.State == "authorized" && requireRootApproval(p) != nil {
+		result.State = "blocked"
 	}
 	return result, nil
 }
@@ -235,7 +268,40 @@ if len(ids)!=len(obj) or not all(isinstance(x,str) and x for x in ids) or len(id
 	}
 	return nil
 }
+
+// Both apply and rollback hold the same resource lock, even across task IDs.
+func openMutationLock(path string) (*os.File, error) {
+	fd, err := syscall.Open(path, syscall.O_RDWR|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, err
+	}
+	f := os.NewFile(uintptr(fd), path)
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid != uint32(os.Geteuid()) || st.Nlink != 1 || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		f.Close()
+		return nil, errors.New("unsafe mutation lock")
+	}
+	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		return nil, errors.New("configuration mutation busy: HOLD")
+	}
+	return f, nil
+}
+
 func applyHA(ctx context.Context, p rootTaskPermit, b64parts []string) error {
+	lock, err := openMutationLock(filepath.Join(taskRoot, "ha-automations.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := requireRootApproval(p); err != nil {
+		return err
+	}
 	if len(b64parts) < 1 || len(b64parts) > 20 {
 		return errors.New("invalid content chunks")
 	}
@@ -282,6 +348,9 @@ func applyHA(ctx context.Context, p rootTaskPermit, b64parts []string) error {
 	if closeErr != nil {
 		return closeErr
 	}
+	if e = syncRootParent(taskBackup(p.ID)); e != nil {
+		return e
+	}
 	// Recheck after backup to refuse a concurrent, independently changed config.
 	fresh, _, e := readFixedRegular(haAutomations)
 	if e != nil {
@@ -317,16 +386,24 @@ func applyHA(ctx context.Context, p rootTaskPermit, b64parts []string) error {
 	if e = f.Close(); e != nil {
 		return e
 	}
+	fresh, _, e = readFixedRegular(haAutomations)
+	if e != nil || shaHex(fresh) != p.LiveSHA {
+		return errors.New("production changed before apply: HOLD")
+	}
 	if e = os.Rename(tmp, haAutomations); e != nil {
 		return e
 	}
-	if dir, e := os.Open(filepath.Dir(haAutomations)); e == nil {
-		_ = dir.Sync()
-		_ = dir.Close()
-	}
-	return nil
+	return syncRootParent(haAutomations)
 }
 func rollbackHA(p rootTaskPermit) error {
+	lock, err := openMutationLock(filepath.Join(taskRoot, "ha-automations.lock"))
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := requireRootApproval(p); err != nil {
+		return err
+	}
 	current, meta, err := readFixedRegular(haAutomations)
 	if err != nil {
 		return err
@@ -378,11 +455,7 @@ func rollbackHA(p rootTaskPermit) error {
 	if err = os.Rename(tmp, haAutomations); err != nil {
 		return err
 	}
-	if d, err := os.Open(filepath.Dir(haAutomations)); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
+	return syncRootParent(haAutomations)
 }
 
 func executeRootTask(ctx context.Context, args []string, now time.Time) (rootTaskResult, error) {
@@ -404,6 +477,9 @@ func executeRootTask(ctx context.Context, args []string, now time.Time) (rootTas
 	}
 	if e = validateTaskAccess(p, owner, now); e != nil {
 		return rootTaskResult{}, e
+	}
+	if p.PlanVersion != rootTaskPlanVersion {
+		return rootTaskResult{}, errors.New("unsupported approval plan version; prepare a new task")
 	}
 	switch action {
 	case "apply":
@@ -466,7 +542,7 @@ func RunRootTask(ctx context.Context, args []string) ([]byte, error) {
 		var live []byte
 		live, _, err = readFixedRegular(haAutomations)
 		if err == nil {
-			out = rootTaskResult{Scope: "homeassistant_automations", State: "available", LiveSHA: shaHex(live)}
+			out = rootTaskResult{PlanVersion: rootTaskPlanVersion, Scope: "homeassistant_automations", State: "available", LiveSHA: shaHex(live)}
 		}
 	case "authorize":
 		out, err = authorizeRootTask(args, time.Now())

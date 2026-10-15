@@ -8,9 +8,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"mcpshka/internal/statestore"
 )
@@ -72,15 +75,33 @@ func catalogAccepts(catalog []Model, model, effort string) bool {
 	return false
 }
 
-func validTask(t Task, catalog []Model) error {
+// ValidateShape checks only syntax and pin completeness. It does not prove
+// model availability, session ownership, worktree ownership or write authority.
+func ValidateShape(t Task) error {
 	if !validID.MatchString(t.ID) || t.Provider != "codex" || !validSession.MatchString(t.SessionID) {
 		return errors.New("invalid task identity or provider")
 	}
-	if !filepath.IsAbs(t.Worktree) || filepath.Clean(t.Worktree) != t.Worktree || !validHex.MatchString(t.RoadmapSHA) {
+	if t.Worktree == "/" || !utf8.ValidString(t.Worktree) || strings.ContainsRune(t.Worktree, 0) || !filepath.IsAbs(t.Worktree) || filepath.Clean(t.Worktree) != t.Worktree || !validHex.MatchString(t.RoadmapSHA) {
 		return errors.New("missing pinned worktree or roadmap")
 	}
-	if len(t.Message) == 0 || len(t.Message) > 4096 || !catalogAccepts(catalog, t.Model, t.Effort) {
-		return errors.New("invalid task message or unsupported model/effort")
+	if len(t.Message) == 0 || len(t.Message) > 4096 || !utf8.ValidString(t.Message) || strings.TrimSpace(t.Message) == "" || strings.ContainsRune(t.Message, 0) || !validModel.MatchString(t.Model) {
+		return errors.New("invalid task message or model syntax")
+	}
+	if t.Effort != "" && !slices.Contains([]string{"minimal", "low", "medium", "high", "xhigh"}, t.Effort) {
+		return errors.New("unsupported reasoning effort syntax")
+	}
+	if t.DispatchID != "" || t.Revision != 0 || (t.State != "" && t.State != Queued) {
+		return errors.New("plan must not claim existing execution")
+	}
+	return nil
+}
+
+func validTask(t Task, catalog []Model) error {
+	if err := ValidateShape(t); err != nil {
+		return err
+	}
+	if !catalogAccepts(catalog, t.Model, t.Effort) {
+		return errors.New("model/effort not present in supplied catalog")
 	}
 	return nil
 }
@@ -317,6 +338,18 @@ func (q *Queue) InspectReservation(id string) (Reservation, error) {
 		}
 		r.ClaimsVerified = true
 		r.NextSafeAction = "owner_authorization_and_protocol_acceptance_required"
+	} else {
+		// Claims commit before the task CAS; queued/HOLD does not prove no dispatch attempt.
+		for _, path := range []string{"codexcoord/claims/session/" + t.SessionID, worktreeClaim(t.Worktree)} {
+			_, err := q.db.Get(path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return r, err
+			}
+			r.NextSafeAction = "reconcile_dispatch_claims_without_replay"
+		}
 	}
 	return r, nil
 }
