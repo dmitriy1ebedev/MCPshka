@@ -2,7 +2,9 @@
 
 This layer extends cloud-agent observations with a bounded SQLite WAL ledger,
 reusing MCPshka's existing `statestore.DB` and its atomic CAS/PutIfAbsentBounded
-operations. It is deliberately not a second Git or deployment authority.
+operations. The cloud PR must include a minimal `PutIfAbsentBounded` method on
+GitHub until the newer state-store branch is integrated; do not copy unrelated
+protected-release changes into this feature branch. It is deliberately not a second Git or deployment authority.
 
 - `cloudtasks.Stage`: pin task ID, provider, repository, source-content SHA-256
   and stable request ID, before a future authorized external dispatch.
