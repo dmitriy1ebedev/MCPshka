@@ -1,4 +1,5 @@
 import datetime as dt
+from contextlib import contextmanager
 import importlib.util
 import json
 import os
@@ -13,7 +14,22 @@ upgrade = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(upgrade)
 
 
+@contextmanager
+def simulated_root():
+    # Exercise root-only logic on private fixtures; host commands stay mocked.
+    real_fstat, real_lstat = os.fstat, Path.lstat
+    def root_owned(info):
+        fields = {name: getattr(info, name) for name in dir(info) if name.startswith('st_')}
+        fields['st_uid'] = 0
+        return SimpleNamespace(**fields)
+    with patch.object(upgrade.os, 'geteuid', return_value=0), \
+            patch.object(upgrade.os, 'fstat', side_effect=lambda fd: root_owned(real_fstat(fd))), \
+            patch.object(Path, 'lstat', autospec=True, side_effect=lambda path: root_owned(real_lstat(path))):
+        yield
+
+
 class UpgradeTests(unittest.TestCase):
+    @simulated_root()
     def test_requires_dependency_is_started_after_upgrade_and_rollback(self):
         for rollback in (False, True):
             with self.subTest(rollback=rollback), tempfile.TemporaryDirectory() as d:
@@ -93,6 +109,7 @@ class UpgradeTests(unittest.TestCase):
             self.assertEqual((root / 'receipt.json').stat().st_mode & 0o777, 0o600)
             self.assertFalse(list(root.glob('.broker109-*')))
 
+    @simulated_root()
     def test_quiet_check_holds_active_and_malformed_tasks(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -126,6 +143,7 @@ class UpgradeTests(unittest.TestCase):
             self.assertEqual(p.read_bytes(), b'previous')
             self.assertFalse(list(root.glob('.broker109-*')))
 
+    @simulated_root()
     def test_pending_passkey_challenge_blocks_upgrade(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
@@ -146,6 +164,7 @@ class UpgradeTests(unittest.TestCase):
                 self.assertEqual(health.call_count, 1)
                 sleep.assert_called_once_with(1)
 
+    @simulated_root()
     def test_active_task_does_not_stop_the_running_broker(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
