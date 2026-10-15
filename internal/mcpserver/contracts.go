@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"time"
@@ -442,6 +443,15 @@ func registerContractTools(r *toolRegistry) {
 		sum := sha256.Sum256([]byte(mutationReceiptKey(ctx, in.Tool, in.Key, in.Input)))
 		key := "contract:" + hex.EncodeToString(sum[:])
 		status, err := r.store.Lookup(key)
+		if errors.Is(err, os.ErrNotExist) {
+			// A principal-scoped receipt must not be distinguishable from a
+			// foreign principal's receipt through this read-only probe.
+			// Keep explicit not_found only for ordinary unscoped operations.
+			if exclusiveYield(in.Tool, in.Input) || isRecoveryCompat(in.Tool, in.Input) || isIntegrationMutation(in.Tool, in.Input) {
+				return nil, nil, errors.New("principal-scoped mutation receipt unavailable")
+			}
+			return nil, map[string]any{"outcome": "not_found", "retry_allowed": false, "message": "No durable receipt found; reconcile the resource before any mutation."}, nil
+		}
 		if err != nil {
 			return nil, nil, err
 		}
