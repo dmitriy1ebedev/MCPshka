@@ -37,24 +37,26 @@ func (u passkeyUser) WebAuthnDisplayName() string                { return "MCPsh
 func (u passkeyUser) WebAuthnCredentials() []webauthn.Credential { return u.Credentials }
 
 type passkeySession struct {
-	ID        string               `json:"id"`
-	Owner     string               `json:"owner"`
-	Scope     string               `json:"scope"`
-	LiveSHA   string               `json:"live_sha"`
-	StagedSHA string               `json:"staged_sha"`
-	ExpiresAt time.Time            `json:"expires_at"`
-	Data      webauthn.SessionData `json:"data"`
-	Options   json.RawMessage      `json:"options"`
+	PlanVersion int                  `json:"plan_version,omitempty"`
+	ID          string               `json:"id"`
+	Owner       string               `json:"owner"`
+	Scope       string               `json:"scope"`
+	LiveSHA     string               `json:"live_sha"`
+	StagedSHA   string               `json:"staged_sha"`
+	ExpiresAt   time.Time            `json:"expires_at"`
+	Data        webauthn.SessionData `json:"data"`
+	Options     json.RawMessage      `json:"options"`
 }
 type passkeyPublic struct {
-	TaskID    string          `json:"task_id,omitempty"`
-	State     string          `json:"state"`
-	Origin    string          `json:"origin"`
-	Options   json.RawMessage `json:"options,omitempty"`
-	ExpiresAt time.Time       `json:"expires_at,omitempty"`
-	Scope     string          `json:"scope,omitempty"`
-	LiveSHA   string          `json:"live_sha,omitempty"`
-	StagedSHA string          `json:"staged_sha,omitempty"`
+	PlanVersion int             `json:"plan_version,omitempty"`
+	TaskID      string          `json:"task_id,omitempty"`
+	State       string          `json:"state"`
+	Origin      string          `json:"origin"`
+	Options     json.RawMessage `json:"options,omitempty"`
+	ExpiresAt   time.Time       `json:"expires_at,omitempty"`
+	Scope       string          `json:"scope,omitempty"`
+	LiveSHA     string          `json:"live_sha,omitempty"`
+	StagedSHA   string          `json:"staged_sha,omitempty"`
 }
 
 func passkeySessionPath(id string) string { return filepath.Join(taskRoot, "passkey-"+id+".json") }
@@ -244,11 +246,11 @@ func passkeyBegin(id, owner, liveHash, stageHash string) (passkeyPublic, error) 
 	if e != nil {
 		return passkeyPublic{}, e
 	}
-	p := passkeySession{ID: id, Owner: owner, Scope: "homeassistant_automations", LiveSHA: liveHash, StagedSHA: stageHash, ExpiresAt: time.Now().Add(passkeySessionTTL), Data: *session, Options: raw}
+	p := passkeySession{PlanVersion: rootTaskPlanVersion, ID: id, Owner: owner, Scope: "homeassistant_automations", LiveSHA: liveHash, StagedSHA: stageHash, ExpiresAt: time.Now().Add(passkeySessionTTL), Data: *session, Options: raw}
 	if e = writeRootOnly(passkeySessionPath(id), p, true); e != nil {
 		return passkeyPublic{}, errors.New("task passkey session already exists")
 	}
-	return passkeyPublic{TaskID: id, State: "pending", Origin: origin, Options: raw, ExpiresAt: p.ExpiresAt, Scope: p.Scope, LiveSHA: liveHash, StagedSHA: stageHash}, nil
+	return passkeyPublic{PlanVersion: rootTaskPlanVersion, TaskID: id, State: "pending", Origin: origin, Options: raw, ExpiresAt: p.ExpiresAt, Scope: p.Scope, LiveSHA: liveHash, StagedSHA: stageHash}, nil
 }
 func passkeyOptions(id string) (passkeyPublic, error) {
 	_, origin, e := passkeyConfig()
@@ -262,7 +264,10 @@ func passkeyOptions(id string) (passkeyPublic, error) {
 	if e != nil {
 		return passkeyPublic{}, e
 	}
-	return passkeyPublic{TaskID: p.ID, State: "pending", Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, LiveSHA: p.LiveSHA, StagedSHA: p.StagedSHA}, nil
+	if p.PlanVersion != rootTaskPlanVersion {
+		return passkeyPublic{}, errors.New("unsupported approval plan version; prepare a new task")
+	}
+	return passkeyPublic{PlanVersion: p.PlanVersion, TaskID: p.ID, State: "pending", Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, LiveSHA: p.LiveSHA, StagedSHA: p.StagedSHA}, nil
 }
 func passkeyFinish(ctx context.Context, id, blob string) (rootTaskResult, error) {
 	rp, origin, e := passkeyConfig()
@@ -272,11 +277,16 @@ func passkeyFinish(ctx context.Context, id, blob string) (rootTaskResult, error)
 	if !validHex(id, 32) || len(blob) > 12000 {
 		return rootTaskResult{}, errors.New("invalid passkey assertion")
 	}
+	lock, e := openMutationLock(filepath.Join(taskRoot, "ha-automations.lock"))
+	if e != nil {
+		return rootTaskResult{}, e
+	}
+	defer lock.Close()
 	p, e := readPasskeySession(passkeySessionPath(id))
 	if e != nil {
 		return rootTaskResult{}, e
 	}
-	if p.ID != id || p.Scope != "homeassistant_automations" || !validHash(p.LiveSHA) || !validHash(p.StagedSHA) || !safeOwner(p.Owner) {
+	if p.PlanVersion != rootTaskPlanVersion || p.ID != id || p.Scope != "homeassistant_automations" || !validHash(p.LiveSHA) || !validHash(p.StagedSHA) || !safeOwner(p.Owner) {
 		return rootTaskResult{}, errors.New("invalid passkey task binding")
 	}
 	u, e := readPasskeyUser()
@@ -311,21 +321,24 @@ func passkeyFinish(ctx context.Context, id, blob string) (rootTaskResult, error)
 	if _, e = os.Stat(taskPath(id)); e == nil {
 		return rootTaskResult{}, errors.New("task already authorized")
 	}
+	staged, _, e := readFixedRegular("/var/lib/chatops/ha-bridge/automations.yaml")
+	if e != nil {
+		return rootTaskResult{}, e
+	}
+	if shaHex(staged) != p.StagedSHA {
+		return rootTaskResult{}, errors.New("staged file changed before approval")
+	}
 	if e = writeRootOnly(passkeyStoreFile, u, false); e != nil {
 		return rootTaskResult{}, e
 	}
-	grant := rootTaskPermit{ID: id, Owner: p.Owner, Scope: p.Scope, LiveSHA: p.LiveSHA, StagedSHA: p.StagedSHA, State: "authorized", ExpiresAt: time.Now().Add(rootTaskTTL)}
+	grant := rootTaskPermit{AuthMethod: "webauthn", AuthorizedAt: time.Now().UTC().Format(time.RFC3339Nano), PlanVersion: rootTaskPlanVersion, ID: id, Owner: p.Owner, Scope: p.Scope, LiveSHA: p.LiveSHA, StagedSHA: p.StagedSHA, State: "authorized", ExpiresAt: time.Now().Add(rootTaskTTL)}
 	if e = writeRootOnly(taskPath(id), grant, true); e != nil {
 		return rootTaskResult{}, e
 	}
 	// A verified Face ID assertion approves precisely the staged YAML bytes.
 	// The root broker itself applies the approved change; ChatGPT never receives a root session.
-	staged, _, e := readFixedRegular("/var/lib/chatops/ha-bridge/automations.yaml")
-	if e != nil {
+	if e = saveRootApproval(grant); e != nil {
 		return rootTaskResult{}, e
-	}
-	if shaHex(staged) != grant.StagedSHA {
-		return rootTaskResult{}, errors.New("staged file changed before approval")
 	}
 	encoded := base64.StdEncoding.EncodeToString(staged)
 	parts := make([]string, 0, (len(encoded)+2799)/2800)
@@ -338,6 +351,9 @@ func passkeyFinish(ctx context.Context, id, blob string) (rootTaskResult, error)
 		encoded = encoded[n:]
 	}
 	args := append([]string{"execute", "apply", id, grant.Owner}, parts...)
+	if e = lock.Close(); e != nil {
+		return rootTaskResult{}, e
+	}
 	result, e := executeRootTask(ctx, args, time.Now())
 	if e != nil {
 		return rootTaskResult{}, e

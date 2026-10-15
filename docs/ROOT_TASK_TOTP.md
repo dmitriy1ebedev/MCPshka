@@ -73,15 +73,36 @@ Verify that device clock is synchronized before using TOTP.
 
 ## Task flow
 
-1. User asks ChatGPT to carry out a defined task. Assistant presents its
-   scope, affected resources, and expected result using `root_task_prepare`.
-2. User enters a current six-digit code from Apple Passwords into chat.
-   Unlike the enrollment seed, that short-lived code is allowed to be passed
-   to `root_task_authorize`, but chat history can retain it. Do not reuse it.
-3. The assistant completes the approved steps using the task ID, with no
-   more OTP prompts, then closes the task.
-4. Unexpected resource changes, expiry or a different identity stop privileged
-   work; the assistant reports HOLD instead of silently enlarging scope.
+1. User asks for a defined operation. The assistant uses `root_task_prepare`
+   and explains the affected resources, reviewed change and expected result.
+2. Prefer `root_task_begin_passkey`: the owner opens the task-specific HTTPS
+   page and confirms with a passkey requiring user verification. The broker
+   verifies the assertion and automatically applies the exact approved bytes;
+   no additional chat message or execution command is needed.
+3. TOTP remains an alternative through `root_task_authorize`. A six-digit
+   code can be retained in chat history; never send the enrollment seed.
+   Subsequent allowed task actions do not consume another code.
+4. Inspect the durable result and actual configuration, then close the task.
+   Unexpected changes, expiry or a different identity stop privileged work.
+
+### Versioned approval and upgrade order
+
+Plan version 1 receipts record `auth_method` (`webauthn` or `totp`) and
+`authorized_at`. A root-owned current-approval record pins the task ID and
+staged content hash. Issuing a newer approval supersedes earlier permits for
+this resource, including their rollback permission. A new approval must be
+prepared if an older backup needs to be restored. Backups are retained.
+
+Approval issuance, apply and rollback share the same resource lock. The
+current approval is checked while holding that lock through replacement.
+Historical unversioned receipts remain readable but cannot authorize a new
+mutation. Missing or malformed current-approval state fails closed.
+
+Install and verify the compatible broker before deploying the version 1 MCP
+frontend. The frontend checks the broker protocol before preparing or starting
+a privileged action. The existing service-user installation restriction is
+preserved; broker replacement requires the authorized operator upgrade path,
+with a pinned candidate, backup, receipt and verified rollback.
 
 The code is not a Linux root password. Other privileged tasks require
 explicit audited scope implementations, not free-form root access.
