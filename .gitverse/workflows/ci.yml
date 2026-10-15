@@ -19,6 +19,10 @@ jobs:
           cache: true
       - name: Go tests
         run: go test ./...
+      - name: Cloud fan-in contracts and deterministic source identity
+        run: |
+          python3 -B -m unittest discover -s packaging/cloud -p 'test_*.py'
+          python3 packaging/cloud/source_digest.py --repo .
 
   build-arm64:
     runs-on: ubuntu-latest
