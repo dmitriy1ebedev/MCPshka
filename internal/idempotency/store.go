@@ -172,7 +172,7 @@ func (s *Store) Lookup(key string) (Status, error) {
 	entry, err := s.read(s.pathForKey(key))
 	if err != nil {
 		if os.IsNotExist(err) {
-			return Status{}, errors.New("idempotency key not found")
+			return Status{}, fmt.Errorf("idempotency key not found: %w", os.ErrNotExist)
 		}
 		return Status{}, err
 	}

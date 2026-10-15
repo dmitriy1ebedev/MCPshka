@@ -182,7 +182,14 @@ func healthSnapshotCompat(ctx context.Context, m *jobs.Manager, c *healthlayer.C
 // source supplies validated JSON. Declare the protocol schema explicitly.
 func healthOutputSchema() map[string]any {
 	fields := map[string]any{
-		"trust":                  map[string]any{"type": "string", "enum": []string{"UNTRUSTED"}},
+		"trust": map[string]any{"type": "string", "enum": []string{"UNTRUSTED"}},
+		"state": map[string]any{"type": "string", "enum": []string{"ok", "degraded", "unknown", "stale"}},
+		"counts": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"ok", "degraded", "unknown", "stale"}, "properties": map[string]any{
+			"ok":       map[string]any{"type": "integer", "minimum": 0, "maximum": healthlayer.MaxProbes},
+			"degraded": map[string]any{"type": "integer", "minimum": 0, "maximum": healthlayer.MaxProbes},
+			"unknown":  map[string]any{"type": "integer", "minimum": 0, "maximum": healthlayer.MaxProbes},
+			"stale":    map[string]any{"type": "integer", "minimum": 0, "maximum": healthlayer.MaxProbes},
+		}},
 		"captured_at":            map[string]any{"type": "string"},
 		"cached":                 map[string]any{"type": "boolean"},
 		"age_ms":                 map[string]any{"type": "integer"},
@@ -197,5 +204,5 @@ func healthOutputSchema() map[string]any {
 			"data":                 map[string]any{},
 		}}},
 	}
-	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"trust", "captured_at", "cached", "age_ms", "duration_ms", "cache_ttl_ms", "collection_deadline_ms", "items"}, "properties": fields}
+	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"trust", "state", "counts", "captured_at", "cached", "age_ms", "duration_ms", "cache_ttl_ms", "collection_deadline_ms", "items"}, "properties": fields}
 }

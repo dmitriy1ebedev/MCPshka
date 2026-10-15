@@ -5,6 +5,8 @@ resources, allowlisted critical services, bounded container inventory,
 jobs/workflow claim, canonical Knowledge Core, persisted search index health,
 and the existing LANE healthd snapshot through the laned READ API.
 
+Aggregate Health now includes a deterministic `state` and per-state `counts` for every fixed source: `degraded` takes precedence over `unknown`, then `stale`, then `ok`. `ok` is returned only when every sampled source is `ok`; malformed/missing evidence stays unknown. Counts and state remain consistent in cached responses and native MCP structured output. This is on-demand triage evidence, not continuous detection or release acceptance.
+
 One collector is shared by native and cached-client routes. Concurrent callers
 share collection; waiters honor cancellation. Cache TTL is 15 seconds, collection
 deadline 16 seconds, source deadline 2 seconds, maximum probes 10, individual

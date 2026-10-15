@@ -118,7 +118,10 @@ func saveJSONState(f *os.File, value any) error {
 	if _, e = f.Write(raw); e != nil {
 		return e
 	}
-	return f.Sync()
+	if e = f.Sync(); e != nil {
+		return e
+	}
+	return syncRootParent(f.Name())
 }
 
 func consumeTOTP(code string, now time.Time, secretPath, ledgerPath string) error {

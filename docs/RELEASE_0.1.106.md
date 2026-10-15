@@ -1,6 +1,6 @@
 # 0.1.106 — test workflow optimization
 
-Candidate scope only; production acceptance is pending.
+Deployed and verified on 2026-10-14. Production subsequently advanced to 0.1.107; 0.1.106 is the immediate rollback image.
 
 This release follows deployed recovery 0.1.105. It introduces FAST,
 INTEGRATION, RELEASE, and PRODUCTION workflows, with dependency-aware Go test

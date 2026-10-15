@@ -29,8 +29,8 @@ const btn=document.getElementById('approve'), enroll=document.getElementById('en
 const b64bytes=x=>{const s=x.replace(/-/g,'+').replace(/_/g,'/');const a=atob(s+'='.repeat((4-s.length%4)%4));return Uint8Array.from(a,c=>c.charCodeAt(0));};
 const bytesb64=x=>{const b=new Uint8Array(x);let s='';for(const v of b)s+=String.fromCharCode(v);return btoa(s).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_');};
 const unwrap=o=>o.publicKey||o;
-const createOptions=o=>{let p=unwrap(o);p.challenge=b64bytes(p.challenge);p.user.id=b64bytes(p.user.id);for(const x of (p.excludeCredentials||[]))x.id=b64bytes(x.id);return {publicKey:p};};
-const getOptions=o=>{let p=unwrap(o);p.challenge=b64bytes(p.challenge);for(const x of (p.allowCredentials||[]))x.id=b64bytes(x.id);return {publicKey:p};};
+const createOptions=o=>{const p=structuredClone(unwrap(o));p.challenge=b64bytes(p.challenge);p.user.id=b64bytes(p.user.id);for(const x of (p.excludeCredentials||[]))x.id=b64bytes(x.id);return {publicKey:p};};
+const getOptions=o=>{const p=structuredClone(unwrap(o));p.challenge=b64bytes(p.challenge);for(const x of (p.allowCredentials||[]))x.id=b64bytes(x.id);return {publicKey:p};};
 const serialize=c=>({id:c.id,rawId:bytesb64(c.rawId),type:c.type,authenticatorAttachment:c.authenticatorAttachment,clientExtensionResults:c.getClientExtensionResults(),response:Object.fromEntries(['clientDataJSON','attestationObject','authenticatorData','signature','userHandle'].filter(k=>c.response[k]).map(k=>[k,bytesb64(c.response[k])]))});
 async function request(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'same-origin'});const d=await r.json();if(!r.ok)throw Error(d.error||'Ошибка подтверждения');return d;}
 function show(e){status.textContent=String(e.message||e);}
@@ -41,7 +41,7 @@ if(isEnroll){
   document.getElementById('setup').onclick=async()=>{try{const code=document.getElementById('otp').value;if(!/^\d{6}$/.test(code))throw Error('Нужны шесть цифр');const r=await request('/passkey/enroll/begin',{code});opts=r.options;document.getElementById('otp').value='';document.getElementById('setup').hidden=true;document.getElementById('register').hidden=false;status.textContent='Теперь создайте ключ доступа через Face ID.';}catch(e){show(e);}};
   document.getElementById('register').onclick=async()=>{try{const c=await navigator.credentials.create(createOptions(opts));await request('/passkey/enroll/finish',{credential:serialize(c)});enroll.hidden=true;status.textContent='Passkey создан. Вернитесь в ChatGPT.';}catch(e){show(e);}};
 } else if(/^[0-9a-f]{32}$/.test(id)) {
-  (async()=>{try{const data=await request('/approval/'+id+'/options');opts=data.options;detail.textContent='Действие: изменение автоматизаций Home Assistant (весь automations.yaml).\nИсходный SHA-256: '+data.live_sha+'\nНовый SHA-256: '+data.staged_sha+'\nРазрешение действует только для этой задачи.';btn.hidden=false;}catch(e){show(e);detail.textContent='Подтверждение недоступно';}})();
+  (async()=>{try{const data=await request('/approval/'+id+'/options');opts=data.options;detail.textContent='Версия плана: '+data.plan_version+'\nДействие: изменение автоматизаций Home Assistant (весь automations.yaml).\nИсходный SHA-256: '+data.live_sha+'\nНовый SHA-256: '+data.staged_sha+'\nРазрешение действует только для этой задачи.';btn.hidden=false;}catch(e){show(e);detail.textContent='Подтверждение недоступно';}})();
   btn.onclick=async()=>{btn.disabled=true;try{const c=await navigator.credentials.get(getOptions(opts));const result=await request('/approval/'+id+'/finish',{credential:serialize(c)});detail.textContent='Задача '+id;status.textContent='Подтверждено через Face ID. Статус: '+result.state+'. Вернитесь в ChatGPT.';btn.hidden=true;}catch(e){show(e);btn.disabled=false;}};
 } else {detail.textContent='Некорректная ссылка.';}
 </script></body></html>`

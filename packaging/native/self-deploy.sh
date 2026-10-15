@@ -100,6 +100,20 @@ observe_external_connectivity() {
   if curl -sS -o /dev/null --connect-timeout 4 --max-time 8 https://api.openai.com/; then EXTERNAL_HTTPS=available; fi
 }
 
+start_tunnel_after_http() {
+  local want="$1" i health
+  # The tunnel's startup handshake can fail permanently if HTTP starts late.
+  for i in $(seq 1 15); do
+    health="$(curl -fsS --max-time 3 http://127.0.0.1:8765/healthz 2>/dev/null || true)"
+    if [[ "$health" == *"\"version\":\"$want\""* && "$health" == *'"status":"ok"'* ]]; then
+      systemctl start "$TUNNEL"
+      return $?
+    fi
+    sleep 2
+  done
+  return 1
+}
+
 verify_runtime() {
   local want="$1"
   local i health ready
@@ -147,7 +161,7 @@ rollback_after_swap() {
     python3 "$STATE_HELPER" deactivate /var/lib/mcpshka >/dev/null || { write_status rollback_failed "" "$EXPECTED_OLD" "$(date -u +%FT%TZ)"; exit 1; }
   fi
   systemctl restart "$SERVICE" || true
-  systemctl start "$TUNNEL" || true
+  start_tunnel_after_http "$EXPECTED_OLD" || true
   if verify_runtime "$EXPECTED_OLD"; then
     write_status rolled_back "$EXPECTED_OLD" "$EXPECTED_OLD" "$(date -u +%FT%TZ)" || true
   else
@@ -225,7 +239,7 @@ if [[ "$(python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$new_tmp" st
     # Activation validation failure must never switch an existing authority.
     rm -f "$new_tmp"
     systemctl start "$SERVICE" || true
-    systemctl start "$TUNNEL" || true
+    start_tunnel_after_http "$EXPECTED_OLD" || true
     if ! verify_runtime "$EXPECTED_OLD"; then
       write_status rollback_failed "$EXPECTED_OLD" "$EXPECTED_OLD" "$(date -u +%FT%TZ)" || true
       exit 1
@@ -238,7 +252,7 @@ mv -f "$new_tmp" "$TARGET"
 if ! systemctl restart "$SERVICE"; then
   rollback_after_swap "service restart failed"
 fi
-systemctl start "$TUNNEL" || rollback_after_swap "tunnel start failed"
+start_tunnel_after_http "$EXPECTED_NEW" || rollback_after_swap "controller startup or tunnel start failed"
 if ! verify_runtime "$EXPECTED_NEW"; then
   rollback_after_swap "runtime verification failed"
 fi

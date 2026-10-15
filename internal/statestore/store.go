@@ -140,7 +140,28 @@ func (db *DB) PutIfAbsent(key string, payload []byte) (bool, error) {
 }
 
 func (db *DB) PutIfAbsentUnlessGate(key string, payload []byte, gate string) (bool, error) {
-	if !validKey(key) || len(payload) > maxRecord || (gate != "" && !validKey(gate)) {
+	if gate != "" && !validKey(gate) {
+		return false, errors.New("state record rejected")
+	}
+	condition := ""
+	if gate != "" {
+		condition = " WHERE NOT EXISTS (SELECT 1 FROM records WHERE path=" + text(gate) + ")"
+	}
+	return db.putIfAbsentWhere(key, payload, condition)
+}
+
+// PutIfAbsentBounded checks namespace capacity and inserts in one SQLite write
+// statement, fencing concurrent clients and independent DB handles alike.
+func (db *DB) PutIfAbsentBounded(key string, payload []byte, prefix string, capacity int) (bool, error) {
+	if prefix == "" || !validKey(strings.TrimSuffix(prefix, "/")) || !strings.HasPrefix(key, prefix) || capacity < 1 || capacity > 10000 {
+		return false, errors.New("invalid bounded state namespace")
+	}
+	condition := " WHERE (SELECT count(*) FROM records WHERE substr(path,1,length(" + text(prefix) + "))=" + text(prefix) + ")<" + strconv.Itoa(capacity)
+	return db.putIfAbsentWhere(key, payload, condition)
+}
+
+func (db *DB) putIfAbsentWhere(key string, payload []byte, condition string) (bool, error) {
+	if !validKey(key) || len(payload) > maxRecord {
 		return false, errors.New("state record rejected")
 	}
 	columns := "path,payload,sha256"
@@ -148,10 +169,6 @@ func (db *DB) PutIfAbsentUnlessGate(key string, payload []byte, gate string) (bo
 	if db.version == 2 {
 		columns += ",size_bytes"
 		values += "," + strconv.Itoa(len(payload))
-	}
-	condition := ""
-	if gate != "" {
-		condition = " WHERE NOT EXISTS (SELECT 1 FROM records WHERE path=" + text(gate) + ")"
 	}
 	return db.changed("INSERT OR IGNORE INTO records (" + columns + ") SELECT " + values + condition + ";")
 }

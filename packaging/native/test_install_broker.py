@@ -21,8 +21,17 @@ class InstallerInputTests(unittest.TestCase):
         self.assertIn('"$BROKER_TARGET" call systemctl show', self.script)
         self.assertNotIn('runuser -u "$MCPSHKA_USER"', self.script)
         self.assertIn('other PIDs are denied', self.script)
-        for name in ("release-probe.py", "state-store.py", "state-backup.py", "codex-bridge.py"):
+        for name in ("release-probe.py", "state-store.py", "state-backup.py", "codex-bridge.py", "rescue.py"):
             self.assertIn(name, self.script.split("RELEASE_INPUTS\n", 1)[0])
+
+    def test_rescue_helper_is_preflighted_and_installed_without_enabling_timer(self):
+        self.assertTrue(Path(__file__).with_name("rescue.py").is_file())
+        preflight=self.script.split("RELEASE_INPUTS\n",1)[0]
+        self.assertIn('"$RESCUE_SOURCE"',preflight)
+        self.assertIn('RESCUE_TARGET="/usr/local/libexec/mcpshka-rescue.py"',self.script)
+        self.assertIn('install -o root -g root -m 0755 "$RESCUE_SOURCE" "$RESCUE_TARGET"',self.script)
+        self.assertNotIn('enable mcpshka-rescue.timer',self.script)
+        self.assertNotIn('start mcpshka-rescue.timer',self.script)
 
     def test_real_inputs_reject_aliases_links_permissions_and_bad_python(self):
         with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:

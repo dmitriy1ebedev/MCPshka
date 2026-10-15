@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"time"
@@ -91,6 +92,9 @@ var mutationContracts = map[string]mutationContract{
 	"project_cleanup_candidates": contract("state_status", "APPROVAL_REQUIRED", "idempotency_key"),
 	"codex_task_submit":          contract("codex_task_status", "codex_task_cancel", "idempotency_key"),
 	"codex_task_cancel":          contract("codex_task_status", "codex_task_cancel", "session_id+queue_id"),
+	"codex_intent_create":        contract("codex_intent_status", "codex_intent_cancel", "idempotency_key"),
+	"codex_intent_update":        contract("codex_intent_status", "codex_intent_cancel", "idempotency_key"),
+	"codex_intent_cancel":        contract("codex_intent_status", "codex_intent_cancel", "idempotency_key"),
 	"state_backup":               contract("state_backup_status", "APPROVAL_REQUIRED", "idempotency_key"),
 	"state_restore_verify":       contract("state_backup_status", "state_restore_verify", "idempotency_key"),
 	"mutation_approval_request":  contract("approval_status", "bounded_expiry", "idempotency_key"),
@@ -270,6 +274,8 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		} else {
 			args["id"] = in["id"]
 		}
+	case "codex_intent_status":
+		args["id"] = in["id"]
 	case "codex_task_status":
 		args["session_id"] = in["session_id"]
 		if name == "codex_task_submit" {
@@ -437,6 +443,15 @@ func registerContractTools(r *toolRegistry) {
 		sum := sha256.Sum256([]byte(mutationReceiptKey(ctx, in.Tool, in.Key, in.Input)))
 		key := "contract:" + hex.EncodeToString(sum[:])
 		status, err := r.store.Lookup(key)
+		if errors.Is(err, os.ErrNotExist) {
+			// A principal-scoped receipt must not be distinguishable from a
+			// foreign principal's receipt through this read-only probe.
+			// Keep explicit not_found only for ordinary unscoped operations.
+			if exclusiveYield(in.Tool, in.Input) || isRecoveryCompat(in.Tool, in.Input) || isIntegrationMutation(in.Tool, in.Input) {
+				return nil, nil, errors.New("principal-scoped mutation receipt unavailable")
+			}
+			return nil, map[string]any{"outcome": "not_found", "retry_allowed": false, "message": "No durable receipt found; reconcile the resource before any mutation."}, nil
+		}
 		if err != nil {
 			return nil, nil, err
 		}
