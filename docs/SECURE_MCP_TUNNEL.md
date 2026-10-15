@@ -54,3 +54,11 @@ The tunnel service is separately sandboxed by systemd and has no filesystem writ
 ## Final rename
 
 The legacy Remoutka identity is migrated to MCPshka with an explicit production upgrade/rollback test; new installations use only MCPshka names and paths.
+
+## Transport failures and truthful readiness
+
+A local `readyz` response proves local tunnel readiness, not availability of the remote OpenAI control plane. On 2026-10-15, authenticated loopback MCP `project_context` succeeded while the chat connector returned generic `-32603 Internal error`; the tunnel journal showed upstream503/504 and `tunnel_transport_unavailable`. Classify this as degraded external transport, not a successful remote management-path check.
+
+Inspect bounded recent tunnel logs and local authenticated MCP/health before changing anything. The tunnel already backs off and reconnects; an upstream5xx alone does not justify rotating credentials, disabling auth, changing networking or restarting healthy services. Mutating calls with lost responses remain UNKNOWN and require their original receipt/job/deployment probes before retry. Read-only probes may be retried with bounded backoff.
+
+When an independently authorized local recovery channel exists, use the same existing MCP HTTP identity on loopback for bounded diagnosis/work; do not expose its bearer, create a second identity, or bypass roles/policy. Verify actual chat connector calls again after the remote transport recovers. A local fallback does not prove chat transport recovery.

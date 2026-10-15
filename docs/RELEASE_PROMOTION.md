@@ -1,0 +1,54 @@
+# Signed release admission through MCP
+
+An authenticated operator can complete a release from chat using the existing `project_deploy` tool. The wire schema and root broker command remain unchanged. The operator's call is the explicitly delegated release authority; caller-written CI observations or hook events alone never authorize execution. Reader identities cannot invoke the mutation.
+
+## Workflow
+
+1. Work in the managed project with one writer. Finish the requested ROADMAP/task slice, review and commit it.
+2. Run the full independent remote release/race/fuzz/build/ARM64 CGO gates. Authenticate provider results, confirm the exact tested source tree/digest and artifact SHA-256, and retain their receipts.
+3. Stage the verified binary in `/root/repos/mcpshka/bin/mcpshka-VERSION.SHA12.candidate` using existing bounded MCP file/job capabilities. Prepare the two JSON companion files below. Evidence preparation grants no additional authority.
+4. Call `project_deploy` with that candidate, expected version, repository path and a fresh retry key. The existing authenticated operator call authorizes only the bounded MCPshka release transition. Missing/mismatched evidence fails closed.
+5. Reconnect after the detached helper restarts MCPshka. Read `project_deploy_status`, verify actual installed/running identity, health, tunnel, DNS/HTTPS and rollback, then discover the updated MCP tools. Do not replay an UNKNOWN mutation.
+6. Only after acceptance remove proven covered idle source branches/worktrees and temporary downloads.
+
+No shell or new root bootstrap is needed for subsequent chat releases after the one-time reviewed wrapper installation.
+
+## Companion contracts
+
+`CANDIDATE.release-plan.json` is a strict JSON object:
+- `schema`: `mcpshka.release-plan/v1`
+- `version`, `current_version`: different bare `0.1.N` versions
+- `candidate_sha256`, `current_sha256`: exact binary SHA-256
+- `source_tree`: 40-character Git tree; `source_digest`: canonical release source SHA-256
+- `ci_run`: positive authenticated GitHub run ID
+- `ci_receipt_sha256`: SHA-256 of the exact receipt companion bytes
+- `helper_sha256`: SHA-256 of the installed fixed root-owned guarded helper
+
+`CANDIDATE.ci-receipt.json` has schema `mcpshka.operator-verified-ci/v1`, provider `github`, repository `dmitriy1ebedev/mcpshka`, `run_id`, `source_sha`, `head_sha`, `tree`, `source_digest`, conclusion `success`, exact `suites` mapping of release/race/fuzz/build/release-arm64 to `success`, plus `artifact_id`, `artifact_archive_sha256` and `binary_sha256`.
+
+The gate rejects duplicate/extra JSON fields, missing gates, mismatched source/artifact identities and unsafe files. Receipt semantics and byte identity are checked locally; provider authentication is the operator workflow's separate responsibility. These fields are never a substitute for checking actual provider results.
+
+## Root boundary
+
+The one-time human-authorized bootstrap installs the reviewed isolated-Python `release-gate.py` at the existing `/usr/local/libexec/mcpshka-self-deploy` path, preserving its previous image, and the reviewed shell helper at fixed `/usr/local/libexec/mcpshka-self-deploy-guarded`. Both are immutable to the service user. The wrapper's existing six broker arguments are validated against fixed paths, versions, deployment ID and plan before authority writes. It reuses the original detached unit, deployment ID and status.
+
+Only that fixed root-owned guarded helper can be sealed or executed. A repository script or caller-chosen helper hash cannot select privileged executable code. Updating either installed root helper remains a separate protected bootstrap operation; ordinary chat release admission promotes only MCPshka binaries.
+
+The wrapper seals an Ed25519-signed approval and public verification key, candidate evidence copy, fixed helper and CI receipt in a private root-owned directory. The ephemeral signing secret is deleted. This signature authenticates the local delegated-root approval record; it is not a WebAuthn identity or independent cloud build signature.
+
+The plan directory is exclusive and stable by full plan SHA. A 10-minute approval is verified and durably consumed before execution. Retrying the same plan after success, failure or UNKNOWN cannot mint another approval. Lost replies require status/unit reconciliation, never a new key alone.
+
+The sealed fixed helper receives both binary SHA pins, checks current production under the deployment lock, and hashes the root-staged candidate before any candidate execution or rollback replacement. The sealed candidate copy is retained evidence; a mutable-inbox replacement can cause HOLD but cannot execute different bytes. The underlying shell helper retains legacy six-argument compatibility; signed MCP admission requires the SHA-named candidate and both companions.
+
+The helper preserves production as rollback, restarts only MCPshka and its tunnel as needed, verifies local health/tunnel/DNS/HTTPS and rolls back on failed acceptance. Original deployment status records admission failures. Root wrapper work has CPU/address-space bounds; the existing detached unit has a hard timeout.
+
+For offline plan validation only:
+```text
+python3 -I -S packaging/native/release-gate.py check-plan --plan PLAN.json
+```
+
+No new broker privileges, persistent signing key, authentication override or network listener is introduced.
+
+## Compact chat workflow
+
+Use release_prepare for bounded unprivileged artifact preparation and release_status for one-call polling. Both reuse native jobs; project_deploy remains the only promotion API. See [release skill](../skills/mcpshka-release/SKILL.md) for parameters, UNKNOWN recovery and partial-file reconciliation. Root admission independently verifies the exact plan and sealed fixed helper before consuming one-use authority.

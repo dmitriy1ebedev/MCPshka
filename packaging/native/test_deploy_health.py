@@ -54,5 +54,21 @@ curl() {
                 result = subprocess.run(["/bin/bash", "-c", script], capture_output=True, timeout=3)
                 self.assertEqual(result.returncode, 0 if ready else 1, result.stderr.decode())
 
+    def test_hash_pin_rejects_same_version_replaced_bytes(self):
+        import hashlib
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'candidate'
+            image.write_bytes(b'approved')
+            expected = hashlib.sha256(b'approved').hexdigest()
+            script = 'set -eu\n' + function('verify_hash_pin')
+            good = subprocess.run(['/bin/bash', '-c', script + 'verify_hash_pin "$1" "$2"', 'test',
+                                   str(image), expected], capture_output=True, timeout=3)
+            self.assertEqual(good.returncode, 0, good.stderr.decode())
+            image.write_bytes(b'same-version-evil')
+            changed = subprocess.run(['/bin/bash', '-c', script + 'verify_hash_pin "$1" "$2"', 'test',
+                                      str(image), expected], capture_output=True, timeout=3)
+            self.assertNotEqual(changed.returncode, 0)
+
 if __name__ == "__main__":
     unittest.main()

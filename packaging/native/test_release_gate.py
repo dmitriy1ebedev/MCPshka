@@ -1,0 +1,262 @@
+import importlib.util
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+spec = importlib.util.spec_from_file_location('release_gate', Path(__file__).with_name('release-gate.py'))
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+
+
+class ReleaseGateTests(unittest.TestCase):
+    def plan(self):
+        return dict(schema='mcpshka.release-plan/v1', version='0.1.110',
+                    candidate_sha256='a' * 64, current_sha256='b' * 64,
+                    current_version='0.1.109', source_tree='c' * 40,
+                    source_digest='d' * 64, ci_run=38743038805,
+                    ci_receipt_sha256='e' * 64, helper_sha256='f' * 64)
+
+    def test_plan_strict_identity(self):
+        p = self.plan()
+        gate.validate_plan(p)
+        for field, value in [('candidate_sha256', 'A' * 64), ('ci_run', True),
+                             ('version', '../evil'), ('schema', 'other'),
+                             ('current_version', p['version']), ('source_tree', 'a' * 39)]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                gate.validate_plan(dict(p, **{field: value}))
+        with self.assertRaises(ValueError):
+            gate.validate_plan(dict(p, command='/bin/sh'))
+
+    def test_regular_file_rejects_alias_permissions_and_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / 'image'
+            p.write_bytes(b'candidate')
+            p.chmod(0o600)
+            self.assertEqual(gate.read_regular(p, 100), b'candidate')
+            with self.assertRaises(ValueError):
+                gate.read_regular(p, 2)
+            with self.assertRaises(ValueError):
+                gate.read_regular(p, 100, owner=os.geteuid() + 1)
+            p.chmod(0o660)
+            with self.assertRaises(ValueError):
+                gate.read_regular(p, 100, owner=os.geteuid())
+            p.chmod(0o666)
+            with self.assertRaises(ValueError):
+                gate.read_regular(p, 100)
+            p.chmod(0o600)
+            alias = Path(tmp) / 'alias'
+            alias.symlink_to(p)
+            with self.assertRaises(OSError):
+                gate.read_regular(alias, 100)
+            alias.unlink()
+            os.link(p, alias)
+            with self.assertRaises(ValueError):
+                gate.read_regular(p, 100)
+
+    def test_signature_rejects_changed_plan_signature_and_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            key, public = root / 'key', root / 'public'
+            subprocess.run(['/usr/bin/openssl', 'genpkey', '-algorithm', 'ED25519',
+                            '-out', str(key)], check=True, capture_output=True)
+            subprocess.run(['/usr/bin/openssl', 'pkey', '-in', str(key), '-pubout',
+                            '-out', str(public)], check=True, capture_output=True)
+            payload = root / 'plan'
+            payload.write_bytes(gate.canonical(self.plan()))
+            sig = root / 'sig'
+            subprocess.run(['/usr/bin/openssl', 'pkeyutl', '-sign', '-rawin',
+                            '-inkey', str(key), '-in', str(payload), '-out', str(sig)],
+                           check=True, capture_output=True)
+            gate.verify_signature(public, payload, sig)
+            payload.write_bytes(gate.canonical(dict(self.plan(), ci_run=123)))
+            with self.assertRaises(ValueError):
+                gate.verify_signature(public, payload, sig)
+            payload.write_bytes(gate.canonical(self.plan()))
+            sig.write_bytes(b'bad')
+            with self.assertRaises(ValueError):
+                gate.verify_signature(public, payload, sig)
+
+    def test_approval_is_expiring_one_time_and_plan_bound(self):
+        p = self.plan()
+        record = dict(plan=p, plan_sha256=gate.sha(gate.canonical(p)), approved_at=100,
+                      expires_at=700, schema='mcpshka.release-approval/v1')
+        gate.validate_approval(record, now=101, consumed=False)
+        for modified, now, consumed in [
+                (record, 700, False), (record, 99, False), (record, 101, True),
+                (dict(record, plan_sha256='0' * 64), 101, False),
+                (dict(record, expires_at=10000), 101, False)]:
+            with self.subTest(now=now, consumed=consumed), self.assertRaises(ValueError):
+                gate.validate_approval(modified, now=now, consumed=consumed)
+
+    def test_non_root_cannot_authorize_or_launch(self):
+        from unittest.mock import patch
+        with patch.object(gate.os, 'geteuid', return_value=994):
+            with self.assertRaisesRegex(ValueError, 'authorized root'):
+                gate.require_operator()
+
+    def test_duplicate_json_is_rejected(self):
+        with self.assertRaises(ValueError):
+            gate.strict_json(b'{"version":"0.1.110","version":"0.1.999"}')
+
+    def test_launch_is_once_even_after_unknown_result(self):
+        from unittest.mock import patch
+        for lost, native in ((False, False), (True, False), (False, True)):
+            with self.subTest(lost=lost, native=native), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / 'bin').mkdir()
+                (root / 'packaging/native').mkdir(parents=True)
+                helper = root / 'packaging/native/self-deploy.sh'
+                helper.write_bytes(b'fixture-helper')
+                helper.chmod(0o600)
+                p = self.plan()
+                p['candidate_sha256'] = gate.sha(b'fixture-candidate')
+                p['current_sha256'] = gate.sha(b'fixture-installed')
+                p['helper_sha256'] = gate.sha(helper.read_bytes())
+                receipt = root / 'receipt'
+                receipt.write_bytes(gate.canonical(self.receipt(p)))
+                receipt.chmod(0o600)
+                p['ci_receipt_sha256'] = gate.sha(receipt.read_bytes())
+                planfile = root / 'plan'
+                planfile.write_bytes(gate.canonical(p))
+                planfile.chmod(0o600)
+                real_read, real_run, uid = gate.read_regular, gate.run, os.geteuid()
+                calls = []
+                real_fstat = os.fstat
+                def fstat(fd):
+                    info = real_fstat(fd)
+                    if os.readlink('/proc/self/fd/' + str(fd)) == str(root / 'authority/.lock'):
+                        from types import SimpleNamespace
+                        fields = {name: getattr(info, name) for name in dir(info) if name.startswith('st_')}
+                        fields['st_uid'] = 0
+                        return SimpleNamespace(**fields)
+                    return info
+                def read(path, limit, owner=None):
+                    if str(path) == '/usr/local/bin/mcpshka':
+                        return b'fixture-installed'
+                    return real_read(path, limit, owner=uid if owner == 0 else owner)
+                def run(*args):
+                    if args[0] == '/usr/bin/systemd-run':
+                        calls.append(args)
+                        if lost:
+                            raise subprocess.TimeoutExpired(args, 30)
+                        return b''
+                    return real_run(*args)
+                def directory(path):
+                    path.mkdir(mode=0o700, exist_ok=True)
+                def execve(path, argv, env):
+                    calls.append(tuple(argv))
+                    raise RuntimeError('NATIVE_EXEC_INTERCEPTED')
+                previous_umask = os.umask(0o077)
+                try:
+                    with patch.object(gate, 'REPO', root), patch.object(gate, 'AUTHORITY', root / 'authority'), \
+                            patch.object(gate, 'HELPER', helper), \
+                            patch.object(gate, 'require_operator'), patch.object(gate, 'private_directory', side_effect=directory), \
+                            patch.object(gate, 'read_regular', side_effect=read), patch.object(gate, 'run', side_effect=run), \
+                            patch.object(gate.os, 'fstat', side_effect=fstat), \
+                            patch.object(gate.os, 'execve', side_effect=execve):
+                        image = gate.candidate_path(p)
+                        image.write_bytes(b'fixture-candidate')
+                        image.chmod(0o600)
+                        pin = gate.sha(gate.canonical(p))
+                        deployment = '1792087000000-abcdef123456'
+                        kwargs = {'broker_args': ['deploy', deployment, str(image), p['version'], p['current_version'],
+                                                  '/var/lib/mcpshka/deploys/' + deployment + '.json']} if native else {}
+                        with self.assertRaisesRegex(ValueError, 'approved plan'):
+                            gate.approve_and_deploy(planfile, receipt, '0' * 64, **kwargs)
+                        self.assertFalse(calls)
+                        if native:
+                            with self.assertRaisesRegex(RuntimeError, 'NATIVE_EXEC_INTERCEPTED'):
+                                gate.approve_and_deploy(planfile, receipt, pin, **kwargs)
+                            self.assertEqual(calls[0][2], deployment)
+                            self.assertTrue(calls[0][0].endswith('/helper.sh'))
+                        elif lost:
+                            with self.assertRaisesRegex(ValueError, 'UNKNOWN'):
+                                gate.approve_and_deploy(planfile, receipt, pin, **kwargs)
+                        else:
+                            self.assertEqual(gate.approve_and_deploy(planfile, receipt, pin, **kwargs)['state'], 'accepted')
+                        self.assertEqual(len(calls), 1)
+                        self.assertEqual(calls[0][-2:], (p['candidate_sha256'], p['current_sha256']))
+                        with self.assertRaises(FileExistsError):
+                            gate.approve_and_deploy(planfile, receipt, pin, **kwargs)
+                        self.assertEqual(len(calls), 1)
+                        self.assertTrue((root / 'authority' / pin / 'consumed.json').is_file())
+                        self.assertFalse((root / 'authority' / pin / 'signing-key.pem').exists())
+                finally:
+                    os.umask(previous_umask)
+
+
+    def test_broker_request_is_bound_to_fixed_native_deploy(self):
+        p = self.plan()
+        deployment = '1792087000000-abcdef123456'
+        candidate = str(gate.candidate_path(p))
+        status = '/var/lib/mcpshka/deploys/' + deployment + '.json'
+        args = ['deploy', deployment, candidate, p['version'], p['current_version'], status]
+        self.assertEqual(gate.validate_broker_request(args, p), deployment)
+        for index, replacement in [(0, 'rm'), (1, '../evil'), (2, '/tmp/other'),
+                                   (3, '0.1.999'), (4, '0.1.100'), (5, '/tmp/status')]:
+            modified = list(args)
+            modified[index] = replacement
+            with self.subTest(index=index), self.assertRaises(ValueError):
+                gate.validate_broker_request(modified, p)
+        with self.assertRaises(ValueError):
+            gate.validate_broker_request(args + ['--arbitrary'], p)
+
+
+    def receipt(self, p):
+        return dict(schema='mcpshka.operator-verified-ci/v1', provider='github',
+                    repository='dmitriy1ebedev/mcpshka', run_id=p['ci_run'],
+                    source_sha='1' * 40, head_sha='2' * 40, tree=p['source_tree'],
+                    source_digest=p['source_digest'], conclusion='success',
+                    suites={name: 'success' for name in ('release', 'race', 'fuzz', 'build', 'release-arm64')},
+                    artifact_id=123, artifact_archive_sha256='3' * 64,
+                    binary_sha256=p['candidate_sha256'])
+
+    def test_ci_receipt_matches_all_required_gates_source_and_artifact(self):
+        p = self.plan()
+        r = self.receipt(p)
+        gate.validate_receipt(r, p)
+        for field, value in [('run_id', 999), ('conclusion', 'pending'),
+                             ('tree', '0' * 40), ('binary_sha256', '0' * 64),
+                             ('artifact_id', True), ('provider', 'untrusted')]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                gate.validate_receipt(dict(r, **{field: value}), p)
+        for suite in r['suites']:
+            changed = dict(r, suites=dict(r['suites'], **{suite: 'failure'}))
+            with self.subTest(suite=suite), self.assertRaises(ValueError):
+                gate.validate_receipt(changed, p)
+        with self.assertRaises(ValueError):
+            gate.validate_receipt(dict(r, extra='execute this'), p)
+
+
+    def test_repo_helper_cannot_select_privileged_executable(self):
+        from unittest.mock import patch
+        p = self.plan()
+        p['candidate_sha256'] = gate.sha(b'candidate')
+        p['current_sha256'] = gate.sha(b'current')
+        p['helper_sha256'] = gate.sha(b'hostile-repository-helper')
+        receipt = gate.canonical(self.receipt(p))
+        p['ci_receipt_sha256'] = gate.sha(receipt)
+        seen = []
+        def read(path, limit, owner=None):
+            seen.append((str(path), owner))
+            if str(path) == '/fixture-plan':
+                return gate.canonical(p)
+            if str(path) == '/fixture-receipt':
+                return receipt
+            if path == gate.HELPER:
+                return b'trusted-installed-helper'
+            if str(path) == '/usr/local/bin/mcpshka':
+                return b'current'
+            if path == gate.candidate_path(p):
+                return b'candidate'
+            raise AssertionError('unexpected privileged read')
+        with patch.object(gate, 'require_operator'), patch.object(gate, 'read_regular', side_effect=read), \
+                patch.object(gate, 'private_directory') as authority:
+            with self.assertRaisesRegex(ValueError, 'inputs differ'):
+                gate.approve_and_deploy(Path('/fixture-plan'), Path('/fixture-receipt'), gate.sha(gate.canonical(p)))
+            authority.assert_not_called()
+        self.assertIn((str(gate.HELPER), 0), seen)
+        self.assertFalse(any(path == str(gate.REPO / 'packaging/native/self-deploy.sh') for path, _ in seen))
+
