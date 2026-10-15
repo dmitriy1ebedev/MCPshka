@@ -4,6 +4,8 @@ import io
 from pathlib import Path
 import os
 import subprocess
+import sys
+import signal
 import tempfile
 import unittest
 
@@ -100,6 +102,43 @@ class SourceDigestTests(unittest.TestCase):
             old = module.source_digest(root)["source_digest"]
             (root / "go.mod").write_text("changed")
             self.assertEqual(old, module.source_digest(root)["source_digest"])
+
+
+
+    def test_stalled_archive_is_killed_and_reaped(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            runner = """import importlib.util, pathlib, subprocess, sys
+sp = importlib.util.spec_from_file_location('digest', sys.argv[1])
+m = importlib.util.module_from_spec(sp)
+sp.loader.exec_module(m)
+real_popen = subprocess.Popen
+def stalled_archive(argv, **kwargs):
+    assert argv[0] == 'git' and argv[3] == 'archive'
+    child = real_popen([sys.executable, '-c', 'import time; time.sleep(30)'], **kwargs)
+    pathlib.Path(sys.argv[2], 'archive.pid').write_text(str(child.pid))
+    return child
+m.subprocess.Popen = stalled_archive
+m.ARCHIVE_TIMEOUT = 0.1
+try:
+    m.source_digest(sys.argv[2])
+except m.InvalidSource:
+    sys.exit(0)
+sys.exit(1)
+"""
+            worker = subprocess.Popen([sys.executable, "-c", runner, str(Path(module.__file__)), d],
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      start_new_session=True)
+            try:
+                _, errors = worker.communicate(timeout=3)
+            except subprocess.TimeoutExpired:
+                os.killpg(worker.pid, signal.SIGKILL)
+                worker.communicate()
+                self.fail("archive streaming exceeded deadline")
+            self.assertEqual(worker.returncode, 0, errors.decode())
+            pid = int((root / "archive.pid").read_text())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
 
 if __name__ == "__main__":
     unittest.main()

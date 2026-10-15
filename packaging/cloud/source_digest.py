@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import subprocess
 import tarfile
+import threading
+import time
 
 SOURCE_PATHS = ("cmd/", "internal/", "packaging/", "skills/", ".github/workflows/", ".gitverse/workflows/")
 SOURCE_FILES = {"go.mod", "go.sum", "Makefile"}
@@ -13,6 +15,7 @@ MAX_FILE = 16 << 20
 CHUNK_SIZE = 64 << 10  # fixed-size hashing buffer; avoid allocating whole artifacts
 MAX_TOTAL = 128 << 20
 MAX_FILES = 20000
+ARCHIVE_TIMEOUT = 20
 
 class InvalidSource(ValueError):
     pass
@@ -35,6 +38,10 @@ def hash_stream(stream, size):
 def source_digest(repo="."):
     proc = subprocess.Popen(["git", "-C", str(repo), "archive", "--format=tar", "HEAD"],
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    deadline = time.monotonic() + ARCHIVE_TIMEOUT
+    timer = threading.Timer(ARCHIVE_TIMEOUT, proc.kill)
+    timer.daemon = True
+    timer.start()
     files = []
     total = 0
     completed_stream = False
@@ -65,11 +72,13 @@ def source_digest(repo="."):
         if not completed_stream and proc.poll() is None:
             proc.kill()
         try:
-            proc.wait(timeout=20)
+            proc.wait(timeout=max(0.001, deadline - time.monotonic()))
         except subprocess.TimeoutExpired as e:
             proc.kill()
             proc.wait()
             raise InvalidSource("git archive timeout") from e
+        finally:
+            timer.cancel()
     error = proc.stderr.read(2048)
     proc.stderr.close()
     if proc.returncode != 0:

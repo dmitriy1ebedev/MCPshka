@@ -1,6 +1,7 @@
 package cloudtasks
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -236,5 +237,48 @@ func TestCloudJournalConcurrentObservationSingleWriter(t *testing.T) {
 	final, err := j.Get("a")
 	if err != nil || final.Revision != 2 || final.DeployAuthorized {
 		t.Fatalf("%+v %v", final, err)
+	}
+}
+
+func TestCloudJournalInterruptedClaimPinsCompletePlan(t *testing.T) {
+	for _, field := range []string{"provider", "repository"} {
+		t.Run(field, func(t *testing.T) {
+			j := fixture(t)
+			original := plan("interrupted")
+			if _, err := j.Stage(original); err != nil {
+				t.Fatal(err)
+			}
+			claim, err := j.db.Get(requestPrefix + original.RequestID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Simulate the durable request claim surviving an interrupted task write.
+			recovery := fixture(t)
+			if _, err := recovery.db.PutIfAbsent(requestPrefix+original.RequestID, claim); err != nil {
+				t.Fatal(err)
+			}
+			changed := original
+			if field == "provider" {
+				changed.Provider = "copilot_cloud"
+			} else {
+				changed.Repository = "another/repo"
+			}
+			if _, err := recovery.Stage(changed); err == nil {
+				t.Fatal("interrupted claim rebound to changed plan")
+			}
+			got, err := recovery.Stage(original)
+			if err != nil || got.Plan != original {
+				t.Fatalf("original recovery: %+v %v", got, err)
+			}
+			previous, _ := json.Marshal(got)
+			got.Provider = "copilot_cloud"
+			raw, _ := json.Marshal(got)
+			if won, err := recovery.db.Replace(key(got.ID), previous, raw); err != nil || !won {
+				t.Fatal(err)
+			}
+			if _, err := recovery.Get(got.ID); err == nil {
+				t.Fatal("changed durable plan accepted with original request claim")
+			}
+		})
 	}
 }

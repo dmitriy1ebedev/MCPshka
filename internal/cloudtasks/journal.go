@@ -65,8 +65,8 @@ func validPlan(p Plan) bool {
 		validDigest.MatchString(p.SourceDigest) && validID.MatchString(p.RequestID)
 }
 func key(id string) string { return prefix + id }
-func hashEvent(o Observation) string {
-	raw, _ := json.Marshal(o)
+func hashIdentity(value any) string {
+	raw, _ := json.Marshal(value)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
@@ -94,7 +94,7 @@ func (j *Journal) Get(id string) (Receipt, error) {
 		return Receipt{}, errors.New("invalid observed cloud task receipt: HOLD")
 	}
 	claim, claimErr := j.db.Get(requestPrefix + out.RequestID)
-	if claimErr != nil || string(claim) != out.ID+"\n"+out.SourceDigest {
+	if claimErr != nil || string(claim) != hashIdentity(out.Plan) {
 		return Receipt{}, errors.New("cloud request ownership not verified: HOLD")
 	}
 	if out.Revision > 1 {
@@ -127,7 +127,7 @@ func (j *Journal) Stage(p Plan) (Receipt, error) {
 	// Reserve the request identity before writing a task. Conflicting plans or
 	// interrupted writes fail closed; no worker has been dispatched.
 	claimKey := requestPrefix + p.RequestID
-	claimValue := []byte(p.ID + "\n" + p.SourceDigest)
+	claimValue := []byte(hashIdentity(p))
 	createdClaim, claimErr := j.db.PutIfAbsentBounded(claimKey, claimValue, requestPrefix, maxRecords)
 	if claimErr != nil {
 		return Receipt{}, claimErr
@@ -190,7 +190,7 @@ func (j *Journal) Observe(id string, o Observation) (Receipt, error) {
 	if old.SourceDigest != o.SourceDigest {
 		return Receipt{}, errors.New("cloud source digest mismatch: HOLD")
 	}
-	digest := hashEvent(o)
+	digest := hashIdentity(o)
 	if old.LastEventID == o.EventID {
 		if old.LastEventSHA256 != digest {
 			return Receipt{}, errors.New("cloud event identity conflict: HOLD")

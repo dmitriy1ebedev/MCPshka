@@ -22,4 +22,12 @@ The GitHub opt-in `release-arm64` suite cross-compiles an actual Linux ARM64 CGO
 
 Never assume parentless GitVerse snapshot SHA equals local Git SHA. Canonical release identity is deterministic source content digest shared across mirrors. The canonical ARM64 binary must be CGO-enabled and linked as expected for SQLite; prior cross-build harness emits *diagnostic* binaries, not deployable release candidates.
 
+## Codex Cloud task handoff
+
+The native read-only `codex_cloud_observe` tool accepts at most 64 KiB of externally supplied `codex cloud list --json` output. It checks a caller-pinned cloud environment and source digest, accepts at most 20 tasks, hashes titles, rejects duplicates/foreign environments and treats unrecognized statuses as UNKNOWN. A pagination cursor makes `complete_page=false`.
+
+These observations are UNTRUSTED. They do not authenticate the cloud account, verify its checkout/source, claim a local session, infer token quota, grant a writer lease, dispatch Codex, apply a diff or authorize deployment. A task seen in Codex Cloud is not equivalent to a local `codex_sessions_list` identity.
+
+Authenticated Codex Cloud dispatch/apply requires a separate provider adapter, pinned source identity, explicit budget and owner/writer policy. The `codex` CLI was not found in MCPshka's executable PATH in this check; do not work around the policy by reading credential stores or starting competing workers. Copilot cloud agent access and paid entitlement are not verified; GitVerse writes are blocked; Mos.Hub account CI is unverified.
+
 Acceptance: three independent verified providers; signatures/provenance; exactly pinned source/artifact digests; bounded retry and recovery; no production credentials outside H96; production deploy + reconnect + smoke + rollback readiness; measured reduction of H96 compute. No DONE or ROADMAP checkbox until those proofs exist.
