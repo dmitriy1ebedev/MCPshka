@@ -73,3 +73,35 @@ func TestDockerEnvironmentIsKeyValueBased(t *testing.T) {
 		t.Fatal("ambiguous duplicate accepted")
 	}
 }
+
+func TestHostMountEvidenceFindsSameDeviceBindAndEscapedPaths(t *testing.T) {
+	evidence := []byte("11 1 0:7 / / rw - tmpfs tmpfs rw\n" +
+		"12 11 0:7 / /srv/work\\040space/cache rw - tmpfs tmpfs rw\n")
+	nested, err := hasNestedHostMount("/srv/work space", evidence)
+	if err != nil || !nested {
+		t.Fatalf("same-device bind must block inventory: nested=%v err=%v", nested, err)
+	}
+	nested, err = hasNestedHostMount("/srv/work space/cache", evidence)
+	if err != nil || nested {
+		t.Fatalf("mount exactly at inventory root is not nested: nested=%v err=%v", nested, err)
+	}
+	nested, err = hasNestedHostMount("/srv/other", evidence)
+	if err != nil || nested {
+		t.Fatalf("sibling mount incorrectly matched: nested=%v err=%v", nested, err)
+	}
+}
+
+func TestHostMountEvidenceFailsClosedOnMalformedAndOversize(t *testing.T) {
+	cases := [][]byte{
+		nil,
+		[]byte("incomplete\n"),
+		[]byte("11 1 0:7 / /srv/work\\09x rw - tmpfs tmpfs rw\n"),
+		[]byte("11 1 0:7 / relative rw - tmpfs tmpfs rw\n"),
+		make([]byte, hostMountInfoMaxBytes+1),
+	}
+	for _, evidence := range cases {
+		if _, err := hasNestedHostMount("/srv/work", evidence); err == nil {
+			t.Fatalf("invalid mount evidence accepted (bytes=%d)", len(evidence))
+		}
+	}
+}
