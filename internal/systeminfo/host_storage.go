@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -65,6 +67,27 @@ func scanHostPath(ctx context.Context, p *policy.Policy, path, purpose string) H
 	}
 	if !st.IsDir() {
 		result.Reason = "special_object; not eligible for cleanup"
+		return result
+	}
+	// Device IDs alone do not catch same-device bind mounts. The current
+	// namespace mount table is necessary but not sufficient evidence: Docker
+	// may have a distinct mount namespace, therefore cleanup still HOLDS.
+	if ctx.Err() != nil {
+		result.State, result.Reason = "partial", "cancelled"
+		return result
+	}
+	mountInfo, mountErr := readHostMountInfo()
+	if mountErr != nil {
+		result.State, result.Reason = "partial", "mount_evidence_unavailable"
+		return result
+	}
+	nested, mountErr := hasNestedHostMount(real, mountInfo)
+	if mountErr != nil {
+		result.State, result.Reason = "partial", "mount_evidence_invalid"
+		return result
+	}
+	if nested {
+		result.State, result.Reason = "partial", "filesystem_mount_boundary"
 		return result
 	}
 	rootDevice := uint64(0)
@@ -218,4 +241,87 @@ func PlanHostHousekeeping(inv HostStorageInventory) HostHousekeepingPlan {
 		}
 	}
 	return plan
+}
+
+const hostMountInfoMaxBytes = 1 << 20
+const hostMountInfoMaxEntries = 8192
+
+// readHostMountInfo is bounded. A failed or partial namespace inventory is
+// UNKNOWN, not proof that a path contains no mounts.
+func readHostMountInfo() ([]byte, error) {
+	f, err := os.Open("/proc/self/mountinfo")
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, hostMountInfoMaxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 || len(data) > hostMountInfoMaxBytes {
+		return nil, errors.New("mountinfo empty or over budget")
+	}
+	return data, nil
+}
+
+// hasNestedHostMount refuses even bind mounts sharing the parent's device.
+// This checks only the caller's namespace. A clean result never certifies
+// absence of Docker mount references or other namespaces.
+func hasNestedHostMount(root string, data []byte) (bool, error) {
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root || len(data) == 0 || len(data) > hostMountInfoMaxBytes {
+		return false, errors.New("invalid mount evidence")
+	}
+	lines := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+	if len(lines) > hostMountInfoMaxEntries {
+		return false, errors.New("mount table exceeds entry budget")
+	}
+	for _, line := range lines {
+		parts := strings.Fields(line)
+		if len(parts) < 10 {
+			return false, errors.New("incomplete mountinfo record")
+		}
+		separator := false
+		for _, part := range parts[6:] {
+			if part == "-" {
+				separator = true
+				break
+			}
+		}
+		if !separator {
+			return false, errors.New("mountinfo separator missing")
+		}
+		point, err := decodeMountInfoPath(parts[4])
+		if err != nil || !filepath.IsAbs(point) || filepath.Clean(point) != point {
+			return false, errors.New("invalid mountpoint in evidence")
+		}
+		rel, err := filepath.Rel(root, point)
+		if err != nil {
+			return false, err
+		}
+		if rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func decodeMountInfoPath(raw string) (string, error) {
+	var result strings.Builder
+	for i := 0; i < len(raw); {
+		if raw[i] != '\\' {
+			result.WriteByte(raw[i])
+			i++
+			continue
+		}
+		if i+4 > len(raw) {
+			return "", errors.New("truncated mountinfo escape")
+		}
+		value, err := strconv.ParseUint(raw[i+1:i+4], 8, 8)
+		if err != nil || value == 0 {
+			return "", errors.New("invalid mountinfo escape")
+		}
+		result.WriteByte(byte(value))
+		i += 4
+	}
+	return result.String(), nil
 }
