@@ -77,6 +77,9 @@ type Inspect struct {
 	ComposeService string   `json:"compose_service,omitempty"`
 	Networks       []string `json:"networks,omitempty"`
 	Mounts         []string `json:"mounts,omitempty"`
+	// Internal-only exact host sources for checking live bind-mount conflicts.
+	// Never expose paths outside an allowed filesystem root to MCP callers.
+	MountSources []string `json:"-"`
 }
 
 type Resources struct {
@@ -352,19 +355,23 @@ func (s *Service) Inspect(ctx context.Context, name string) (Inspect, error) {
 	sort.Strings(out.Networks)
 	var mounts []struct {
 		Type        string
+		Source      string
 		Destination string
 	}
 	if err := json.Unmarshal([]byte(lines[5]), &mounts); err != nil {
 		return Inspect{}, fmt.Errorf("decode docker mounts: %w", err)
 	}
+	if len(mounts) > 32 {
+		return Inspect{}, errors.New("docker mount list exceeded 32 entries; inventory is UNKNOWN")
+	}
 	for _, mount := range mounts {
-		if len(out.Mounts) >= 32 {
-			break
-		}
 		if mount.Destination == "" {
 			continue
 		}
 		out.Mounts = append(out.Mounts, mount.Type+":"+mount.Destination)
+		if mount.Source != "" {
+			out.MountSources = append(out.MountSources, mount.Source)
+		}
 	}
 	return out, nil
 }

@@ -311,6 +311,20 @@ func TestEnvironmentMutationListIsSeparate(t *testing.T) {
 	}
 }
 
+func TestMountSourceEvidenceIsNotPublicJSON(t *testing.T) {
+	run := func(context.Context, int, ...string) ([]byte, bool, error) {
+		return []byte("\"1234567890123456\"\n\"image\"\n\"unless-stopped\"\n{}\n{}\n[{\"Type\":\"bind\",\"Source\":\"/root/repos/mcpshka\",\"Destination\":\"/data\"}]\n"), false, nil
+	}
+	inspect, err := newService(nil, nil, run).Inspect(context.Background(), "demo")
+	if err != nil || len(inspect.MountSources) != 1 || inspect.MountSources[0] != "/root/repos/mcpshka" {
+		t.Fatalf("missing internal mount source %+v %v", inspect, err)
+	}
+	raw, err := json.Marshal(inspect)
+	if err != nil || strings.Contains(string(raw), "/root/repos/mcpshka") {
+		t.Fatalf("raw host mounts escaped: %s %v", raw, err)
+	}
+}
+
 func TestContainerNameValidation(t *testing.T) {
 	for _, name := range []string{"homeassistant", "rootledger-app-1", "a.b_c"} {
 		if !validContainerName(name) {
