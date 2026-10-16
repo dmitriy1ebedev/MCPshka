@@ -305,6 +305,24 @@ func TestPinnedJobReceiptRejectsUnrelatedCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The fast process may still be writing its durable receipt while the
+	// test assertions complete. Wait before TempDir's cleanup removes it.
+	t.Cleanup(func() {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			snapshot, getErr := manager.Get(job.ID)
+			if getErr == nil && (snapshot.State == jobs.Done || snapshot.State == jobs.Failed ||
+				snapshot.State == jobs.Cancelled || snapshot.State == jobs.TimedOut) {
+				return
+			}
+			if time.Now().After(deadline) {
+				_, _ = manager.Cancel(job.ID)
+				t.Error("background job did not release its receipt directory")
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
 	cp, ok, err = BindCheckpointJob(db, cp, job.ID)
 	if err != nil || !ok {
 		t.Fatal(err)
