@@ -40,6 +40,14 @@ does not disable ownership, fencing, explicit approval, or rollback gates.
       candidate cleanup HELD -> inspect active writer and pinned rollback;
       DIAG budget too low -> report minimum accepted RAM/CPU/wall time.
 
+## 2026-10-16 integration checkpoint / release candidate
+
+- [x] PR #13 merged to GitHub `main` at `d243e50c8c5f48812b6f1cf81c35a2d69a7277e3` after exact head `99e1d76dd2407b94a3078dafe1da25e1e4159a96` passed five cloud checks (release, race, fuzz, build, ARM64). Local `main` fast-forwarded to source tree `5f7880a1f8afeca897b2c79473cc09d3bbdbdbd6`.
+- [ ] Versioned release `0.1.113`: pinned source, all five fresh cloud checks, verified ARM64 artifact, guarded deployment and production/rollback acceptance. This document's check is NOT release evidence.
+- [ ] Restore independent Codex review via an authenticated loaded session. Previous local session is `notLoaded`; queued review rejected; executable absent in MCPshka job PATH. Do not claim Codex review completed or bypass another session owner.
+- [ ] Fix interactive lease mutation admission: an owner-acquired interactive lease blocks its own `fs_patch` and `exec_start`; use a separately reviewed token-bound capability admitting only exact owner/generation, rejecting stale/foreign leases, before relying on this for autonomous edit pipelines. Existing managed-workflow lease guard is not to be weakened.
+- [ ] P4 survivability: no independent verified OOB backup; do not run production network/tunnel fault injection. Work on isolated canary and safe read-only proof instead.
+
 ## Required acceptance
 
 Simulated crash after every relocate phase; files in use, Docker bind mounts,
