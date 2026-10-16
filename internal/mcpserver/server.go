@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.122"
+const Version = "0.1.123"
 
 type EmptyInput struct{}
 
@@ -82,9 +82,32 @@ type NetworkStageApplyResult struct {
 }
 
 type NetworkStageStatusResult struct {
-	Control controlplane.Snapshot  `json:"control"`
-	LANE    laneprovider.Status    `json:"lane"`
-	Network networkops.StateDigest `json:"network"`
+	Control      controlplane.Snapshot   `json:"control"`
+	LANE         *laneprovider.Status    `json:"lane,omitempty"`
+	Network      *networkops.StateDigest `json:"network,omitempty"`
+	LANEState    string                  `json:"lane_observation"`
+	NetworkState string                  `json:"network_observation"`
+	Partial      bool                    `json:"partial"`
+	Warnings     []string                `json:"warnings,omitempty"`
+}
+
+func makeNetworkStageStatus(control controlplane.Snapshot, lane laneprovider.Status, laneErr error, network networkops.StateDigest, networkErr error) NetworkStageStatusResult {
+	out := NetworkStageStatusResult{Control: control, LANEState: "unknown", NetworkState: "unknown"}
+	if laneErr == nil {
+		out.LANE = &lane
+		out.LANEState = "observed"
+	} else {
+		out.Partial = true
+		out.Warnings = append(out.Warnings, "LANE status unavailable; network mutation remains gated")
+	}
+	if networkErr == nil {
+		out.Network = &network
+		out.NetworkState = "observed"
+	} else {
+		out.Partial = true
+		out.Warnings = append(out.Warnings, "local network snapshot unavailable; no network state inferred")
+	}
+	return out
 }
 
 type NetworkStageCommitResult struct {
@@ -820,15 +843,15 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 		if err != nil {
 			return nil, NetworkStageStatusResult{}, err
 		}
-		lane, err := laneService.Status(ctx)
-		if err != nil {
-			return nil, NetworkStageStatusResult{Control: control, LANE: lane}, err
+		// Status is read-only: report independent observations even if LANE
+		// cannot be reached. Mutating LANE calls still fail closed separately.
+		lane, laneErr := laneService.Status(ctx)
+		snapshot, networkErr := networkService.Snapshot(ctx)
+		var networkDigest networkops.StateDigest
+		if networkErr == nil {
+			networkDigest = networkops.Digest(snapshot)
 		}
-		snapshot, err := networkService.Snapshot(ctx)
-		if err != nil {
-			return nil, NetworkStageStatusResult{Control: control, LANE: lane}, err
-		}
-		return nil, NetworkStageStatusResult{Control: control, LANE: lane, Network: networkops.Digest(snapshot)}, nil
+		return nil, makeNetworkStageStatus(control, lane, laneErr, networkDigest, networkErr), nil
 	})
 
 	addTool(registry, &mcp.Tool{
