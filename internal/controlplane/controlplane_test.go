@@ -71,6 +71,42 @@ func TestSnapshotIdentifiesPrimaryAndUnverifiedBackups(t *testing.T) {
 	}
 }
 
+func TestLANInventoryUnknownFailsClosedWithoutFalselyReportingDown(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		reader     addressReader
+		wantState  string
+		wantReason string
+	}{
+		{name: "unavailable provider", reader: nil, wantState: "unknown", wantReason: "LAN address inventory unavailable; management path unverified"},
+		{name: "netlink failed", reader: func() ([]string, error) { return nil, errors.New("address family not supported by protocol") }, wantState: "unknown", wantReason: "LAN address inventory unavailable; management path unverified"},
+		{name: "confirmed no addresses", reader: func() ([]string, error) { return []string{}, nil }, wantState: "down", wantReason: "no non-loopback LAN addresses observed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testControlService(t)
+			s.addresses = tc.reader
+			result, err := s.Snapshot(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			lan, ok := findPath(result, "lan")
+			if !ok || lan.State != tc.wantState || lan.Reason != tc.wantReason ||
+				lan.TransportReady || lan.ManagementReady || lan.Verified || len(result.VerifiedBackups) != 0 {
+				t.Fatalf("unverified LAN observation promoted: %+v backups=%+v", lan, result.VerifiedBackups)
+			}
+			preflight, err := s.Preflight(context.Background(), MutationRequest{
+				Kind: "tunnel_restart", Staged: true, RollbackSeconds: 60,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if preflight.Allowed || preflight.Decision != DecisionForbidden || preflight.BlastRadius.VerifiedBackupExists {
+				t.Fatalf("unknown LAN incorrectly authorizes tunnel restart: %+v", preflight)
+			}
+		})
+	}
+}
+
 func TestPreflightProtectsOnlyVerifiedExternalPath(t *testing.T) {
 	s := testControlService(t)
 
