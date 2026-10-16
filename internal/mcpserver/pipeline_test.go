@@ -18,6 +18,32 @@ import (
 	"mcpshka/internal/statestore"
 )
 
+func TestRescueStatusDistinguishesMissingAndUntrustedHelper(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rescue.py")
+	status, missing, err := rescueUnavailable(path)
+	if err != nil || !missing || status["state"] != "unconfigured" ||
+		status["helper_installed"] != false || status["recovery_ready"] != false ||
+		status["verified_independent_oob"] != 0 {
+		t.Fatalf("missing helper falsely declared healthy: %+v %t %v", status, missing, err)
+	}
+	if err := os.WriteFile(path, []byte("candidate"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	status, missing, err = rescueUnavailable(path)
+	if err != nil || missing || status != nil {
+		t.Fatalf("existing helper bypassed broker verification: %+v %t %v", status, missing, err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(t.TempDir(), "target"), path); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := rescueUnavailable(path); err == nil {
+		t.Fatal("untrusted symlink helper path accepted")
+	}
+}
+
 func TestInteractiveLeaseAllowsOnlyItsOwnerToPatch(t *testing.T) {
 	root, state := t.TempDir(), t.TempDir()
 	target := filepath.Join(root, "note.txt")

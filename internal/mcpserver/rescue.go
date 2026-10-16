@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/brokerclient"
 )
@@ -31,6 +33,29 @@ var rescueCall = func(ctx context.Context, args ...string) (map[string]any, erro
 	return out, err
 }
 
+// rescueUnavailable reports only the locally observed absence of the fixed
+// helper. A missing helper is not a successful rescue or an OOB control path.
+// All other errors and existing helpers continue through the trusted broker.
+func rescueUnavailable(path string) (map[string]any, bool, error) {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]any{
+			"state":                    "unconfigured",
+			"helper_installed":         false,
+			"recovery_ready":           false,
+			"verified_independent_oob": 0,
+			"reason":                   "root-owned independent rescue helper not provisioned; operator action required",
+		}, true, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, false, errors.New("rescue helper path is not a regular file: HOLD")
+	}
+	return nil, false, nil
+}
+
 func registerRescueTools(r *toolRegistry) {
 	closed := false
 	addTool(r, &mcp.Tool{Name: "rescue_status", Description: "Bounded fixed-unit health or durable recovery receipt. No overlay transport is mislabeled as independent OOB management. Status never replays a mutation.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in RescueStatusInput) (*mcp.CallToolResult, map[string]any, error) {
@@ -43,6 +68,15 @@ func registerRescueTools(r *toolRegistry) {
 				return nil, nil, err
 			}
 			args = append(args, in.RequestID)
+		}
+		if in.RequestID == "" {
+			status, unconfigured, err := rescueUnavailable("/usr/local/libexec/mcpshka-rescue.py")
+			if err != nil {
+				return nil, nil, err
+			}
+			if unconfigured {
+				return nil, status, nil
+			}
 		}
 		out, err := rescueCall(ctx, args...)
 		return nil, out, err
