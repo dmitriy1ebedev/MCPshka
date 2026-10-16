@@ -114,14 +114,14 @@ func TestManagedLeaseHoldsOnDeploymentAndIdentityMismatch(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if err := s.database.Put("deploys/test.json", []byte(`{"state":"accepted"}`)); err != nil {
+	if err := s.database.Put("deploys/1792159092900-1e327387d562.json", []byte(`{"deployment_id":"1792159092900-1e327387d562","state":"accepted"}`)); err != nil {
 		t.Fatal(err)
 	}
 	held, err := s.RecoverManaged(root, m, d)
 	if err != nil || held.Released || !strings.Contains(held.Hold, "deployment") {
 		t.Fatalf("deployment guard %+v %v", held, err)
 	}
-	if err := s.database.Put("deploys/test.json", []byte(`{"state":"succeeded"}`)); err != nil {
+	if err := s.database.Put("deploys/1792159092900-1e327387d562.json", []byte(`{"deployment_id":"1792159092900-1e327387d562","state":"succeeded"}`)); err != nil {
 		t.Fatal(err)
 	}
 	key := "leases/" + filepath.Base(s.leasePath(root))

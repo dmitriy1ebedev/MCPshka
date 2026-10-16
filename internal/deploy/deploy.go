@@ -28,16 +28,20 @@ const (
 )
 
 type Status struct {
-	DeploymentID     string `json:"deployment_id"`
-	State            string `json:"state"`
-	TargetVersion    string `json:"target_version,omitempty"`
-	CurrentVersion   string `json:"current_version,omitempty"`
-	InstalledVersion string `json:"installed_version,omitempty"`
-	RollbackVersion  string `json:"rollback_version,omitempty"`
-	StartedAt        string `json:"started_at,omitempty"`
-	FinishedAt       string `json:"finished_at,omitempty"`
-	ExternalDNS      string `json:"external_dns,omitempty"`
-	ExternalHTTPS    string `json:"external_https,omitempty"`
+	CorrelationID          string `json:"correlation_id,omitempty"`
+	DeploymentID           string `json:"deployment_id"`
+	State                  string `json:"state"`
+	TargetVersion          string `json:"target_version,omitempty"`
+	CurrentVersion         string `json:"current_version,omitempty"`
+	InstalledVersion       string `json:"installed_version,omitempty"`
+	RollbackVersion        string `json:"rollback_version,omitempty"`
+	StartedAt              string `json:"started_at,omitempty"`
+	FinishedAt             string `json:"finished_at,omitempty"`
+	ExternalDNS            string `json:"external_dns,omitempty"`
+	ExternalHTTPS          string `json:"external_https,omitempty"`
+	ReconciliationRequired bool   `json:"reconciliation_required,omitempty"`
+	ReasonCode             string `json:"reason_code,omitempty"`
+	NextAction             string `json:"next_action,omitempty"`
 }
 
 type Result struct {
@@ -92,6 +96,11 @@ type CandidateCleanup struct {
 
 type commandRunner func(context.Context, string, ...string) ([]byte, error)
 
+type launchUnknownError struct{ error }
+
+func (launchUnknownError) UnknownOutcome() bool { return true }
+func (e launchUnknownError) Unwrap() error      { return e.error }
+
 type Service struct {
 	policy     *policy.Policy
 	stateDir   string
@@ -129,6 +138,14 @@ func newService(p *policy.Policy, stateDir, repoRoot, target, systemdRun string,
 }
 
 func (s *Service) Start(ctx context.Context, path, candidate, expectedVersion string) (Result, error) {
+	return s.StartReserved(ctx, path, candidate, expectedVersion, "")
+}
+
+// StartReserved uses an identity reserved by the durable MCP retry receipt.
+func (s *Service) StartReserved(ctx context.Context, path, candidate, expectedVersion, reservedID string) (Result, error) {
+	if reservedID != "" && !validID(reservedID) {
+		return Result{}, fmt.Errorf("invalid reserved deployment identity")
+	}
 	expectedVersion = strings.TrimSpace(expectedVersion)
 	if expectedVersion == "" || strings.ContainsAny(expectedVersion, " \t\r\n/") {
 		return Result{}, fmt.Errorf("expected_version must be a bare MCPshka version")
@@ -215,9 +232,12 @@ func (s *Service) Start(ctx context.Context, path, candidate, expectedVersion st
 		return Result{}, fmt.Errorf("candidate version %q is already installed", targetVersion)
 	}
 
-	id, err := deploymentID()
-	if err != nil {
-		return Result{}, err
+	id := reservedID
+	if id == "" {
+		id, err = deploymentID()
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	if err := os.MkdirAll(s.stateDir, 0700); err != nil {
 		return Result{}, err
@@ -234,7 +254,7 @@ func (s *Service) Start(ctx context.Context, path, candidate, expectedVersion st
 		CurrentVersion: currentVersion,
 		StartedAt:      startedAt,
 	}
-	if err := writeStatus(statusPath, initial); err != nil {
+	if err := writeStatusMode(statusPath, initial, true); err != nil {
 		return Result{}, err
 	}
 
@@ -256,11 +276,8 @@ func (s *Service) Start(ctx context.Context, path, candidate, expectedVersion st
 	}
 	output, err := s.run(ctx, s.systemdRun, args...)
 	if err != nil {
-		failed := initial
-		failed.State = "failed"
-		failed.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		_ = writeStatus(statusPath, failed)
-		return Result{}, fmt.Errorf("start transient deploy helper: %w: %s", err, boundedText(output, 2048))
+		// A lost launch reply can follow a successful start; only the helper owns terminal state.
+		return Result{}, launchUnknownError{fmt.Errorf("deployment %s launch UNKNOWN; reconcile project_deploy_status before retry: %w: %s", id, err, boundedText(output, 2048))}
 	}
 
 	return Result{
@@ -553,7 +570,7 @@ func (s *Service) Status(id string) (Status, error) {
 	if status.DeploymentID != id {
 		return Status{}, fmt.Errorf("deployment status id mismatch")
 	}
-	return status, nil
+	return observeStatus(status, time.Now().UTC())
 }
 
 func validateRootOwnedHelper(path string) error {
@@ -626,6 +643,10 @@ func validID(id string) bool {
 }
 
 func writeStatus(path string, status Status) error {
+	return writeStatusMode(path, status, false)
+}
+
+func writeStatusMode(path string, status Status, initial bool) error {
 	data, err := json.Marshal(status)
 	if err != nil {
 		return err
@@ -636,6 +657,16 @@ func writeStatus(path string, status Status) error {
 		return err
 	}
 	if db != nil {
+		if initial {
+			ok, err := db.PutIfAbsent("deploys/"+filepath.Base(path), data)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("deployment receipt already exists: HOLD")
+			}
+			return nil
+		}
 		return db.Put("deploys/"+filepath.Base(path), data)
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".deploy-status-*")
@@ -659,10 +690,21 @@ func writeStatus(path string, status Status) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if initial {
+		if err := os.Link(tmpName, path); err != nil {
+			return err
+		}
+	} else {
+		if err := os.Rename(tmpName, path); err != nil {
+			return err
+		}
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
 		return err
 	}
-	return nil
+	defer dir.Close()
+	return dir.Sync()
 }
 
 func runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
