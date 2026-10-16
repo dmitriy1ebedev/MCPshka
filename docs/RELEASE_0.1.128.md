@@ -49,3 +49,8 @@ launcher delayed before dispatch, direct execution after its execute bits are
 removed, helper lock conflicts and admission before effects. Cloud Go checks
 remain mandatory; production retirement and physical Face ID acceptance remain
 separate live gates.
+
+The fuzz suite uses Go 1.27.2 to include the upstream fix for Go #75804, a
+coordinator cancellation race that can report a normal fuzztime expiry as a
+test failure. Its 30-second target budgets, worker limits and failure handling
+are unchanged. Other suites retain the module-selected release toolchain.

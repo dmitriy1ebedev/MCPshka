@@ -76,7 +76,6 @@ class DeploymentFences(unittest.TestCase):
             root = Path(tmp)
             receipt = b'{"deployment_id":"' + ID.encode() + b'","state":"accepted"}'
             helper = b'flock -n 9\n' + gate.FENCE_CHECK + b'\n'
-            uid = os.geteuid()
             real_read, real_fstat = gate.read_regular, os.fstat
             def read(path, limit, owner=None):
                 if path == gate.INSTALLED_GATE:
@@ -85,7 +84,8 @@ class DeploymentFences(unittest.TestCase):
                     return helper
                 if str(path) == '/usr/local/bin/mcpshka':
                     return b'production'
-                return real_read(path, limit, owner=uid if owner == 0 else owner)
+                with patch.object(gate.os, 'fstat', real_fstat):
+                    return real_read(path, limit, owner=os.geteuid() if owner == 0 else owner)
             def fstat(fd):
                 info = real_fstat(fd)
                 from types import SimpleNamespace
@@ -159,9 +159,9 @@ class DeploymentFences(unittest.TestCase):
             (sealed / 'consumed.json').write_bytes(gate.canonical(dict(deployment_id=ID)))
             (sealed / 'consumed.json').chmod(0o600)
             real_read, real_fstat = gate.read_regular, os.fstat
-            uid = os.geteuid()
             def read(path, limit, owner=None):
-                return real_read(path, limit, owner=uid if owner == 0 else owner)
+                with patch.object(gate.os, 'fstat', real_fstat):
+                    return real_read(path, limit, owner=os.geteuid() if owner == 0 else owner)
             def fstat(fd):
                 info = real_fstat(fd)
                 from types import SimpleNamespace
