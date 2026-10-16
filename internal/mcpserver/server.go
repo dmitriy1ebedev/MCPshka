@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.117"
+const Version = "0.1.118"
 
 type EmptyInput struct{}
 
@@ -222,6 +222,7 @@ type FSPatchInput struct {
 	ExpectedSHA256       string "json:\"expected_sha256\" jsonschema:\"SHA-256 returned by fs_read; required to prevent stale writes.\""
 	ExpectedReplacements int    "json:\"expected_replacements,omitempty\" jsonschema:\"Exact match count required; defaults to 1.\""
 	IdempotencyKey       string "json:\"idempotency_key\" jsonschema:\"Required retry key for this exact patch request.\""
+	LeaseToken           string "json:\"lease_token,omitempty\" jsonschema:\"Optional current tracked interactive lease token; only the exact holder may patch under an active lease.\""
 }
 
 type HostRelocatePlanInput struct {
@@ -1679,22 +1680,36 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 		Description: "Atomically replace exact UTF-8 text in an allowed file. Requires the SHA-256 observed by fs_read and an exact replacement count to reject stale or ambiguous writes.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in FSPatchInput) (*mcp.CallToolResult, filesystem.PatchResult, error) {
+		// Bind retry identity to the holder secret without recording the secret
+		// itself in durable idempotency metadata, logs or audit.
+		holderDigest := sha256.Sum256([]byte(in.LeaseToken))
 		payload := struct {
 			Path                 string
 			OldText              string
 			NewText              string
 			ExpectedSHA256       string
 			ExpectedReplacements int
-		}{in.Path, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements}
+			LeaseTokenSHA256     string
+		}{in.Path, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements, hex.EncodeToString(holderDigest[:])}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "fs_patch", payload, func() (filesystem.PatchResult, error) {
 			var out filesystem.PatchResult
 			err := manager.WithIdleProject(filepath.Dir(in.Path), func() error {
-				if err := guard(filepath.Dir(in.Path), ""); err != nil {
-					return err
+				apply := func() error {
+					var e error
+					out, e = files.Patch(in.Path, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements)
+					return e
 				}
-				var err error
-				out, err = files.Patch(in.Path, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements)
-				return err
+				if in.LeaseToken == "" {
+					if e := guard(filepath.Dir(in.Path), ""); e != nil {
+						return e
+					}
+					return apply()
+				}
+				// A holder token does not override workflow/deployment fencing.
+				if e := pipelines.Guard(filepath.Dir(in.Path), ""); e != nil {
+					return e
+				}
+				return leases.WithInteractiveHolder(filepath.Dir(in.Path), in.LeaseToken, apply)
 			})
 			return out, err
 		})

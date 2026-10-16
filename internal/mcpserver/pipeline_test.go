@@ -18,6 +18,83 @@ import (
 	"mcpshka/internal/statestore"
 )
 
+func TestInteractiveLeaseAllowsOnlyItsOwnerToPatch(t *testing.T) {
+	root, state := t.TempDir(), t.TempDir()
+	target := filepath.Join(root, "note.txt")
+	if err := os.WriteFile(target, []byte("before"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := statestore.Open(filepath.Join(state, "state.db")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "state.mode"), []byte("sqlite-v1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+	manager, err := jobs.New(filepath.Join(state, "jobs"), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator := newWorkflowCoordinator(manager)
+	files := filesystem.New(p)
+	server := newServerWithCoordinator(manager, files, nil, coordinator)
+	ctx := context.Background()
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "lease-test", Version: "1"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	holder, err := coordinator.leases.AcquireTracked(root, "operator", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read, err := files.Read(target, 0, 1024, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := map[string]any{"path": target, "old_text": "before", "new_text": "after", "expected_sha256": read.SHA256, "idempotency_key": "patch-with-holder"}
+	check := func(args map[string]any, wantError bool) {
+		t.Helper()
+		result, callErr := cs.CallTool(ctx, &mcp.CallToolParams{Name: "fs_patch", Arguments: args})
+		if (callErr != nil || result.IsError) != wantError {
+			t.Fatalf("patch status error=%v receipt=%+v wantError=%v", callErr, result, wantError)
+		}
+	}
+	wrong := make(map[string]any, len(patch)+1)
+	for k, v := range patch {
+		wrong[k] = v
+	}
+	wrong["lease_token"], wrong["idempotency_key"] = "invalid", "patch-with-wrong-holder"
+	check(wrong, true)
+	none := make(map[string]any, len(patch))
+	for k, v := range patch {
+		none[k] = v
+	}
+	none["idempotency_key"] = "patch-tokenless"
+	check(none, true)
+	patch["lease_token"] = holder.Token
+	check(patch, false)
+	content, err := os.ReadFile(target)
+	if err != nil || string(content) != "after" {
+		t.Fatalf("patch result: %q %v", content, err)
+	}
+	if _, err := coordinator.leases.Release(root, holder.Token); err != nil {
+		t.Fatal(err)
+	}
+	read, err = files.Read(target, 0, 1024, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch["old_text"], patch["new_text"], patch["expected_sha256"], patch["idempotency_key"] = "after", "stale", read.SHA256, "patch-stale-token"
+	check(patch, true)
+}
+
 func TestPipelineMCPContractsAndWriterFences(t *testing.T) {
 	root, state := t.TempDir(), t.TempDir()
 	for name, data := range map[string]string{"go.mod": "module pipeline.test\n\ngo 1.26\n", "ROADMAP.md": "## P7 — Canary\n- [ ] execution\n"} {

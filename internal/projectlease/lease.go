@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"mcpshka/internal/gitops"
@@ -20,11 +21,12 @@ import (
 )
 
 type Service struct {
-	dir      string
-	policy   *policy.Policy
-	git      *gitops.Service
-	database *statestore.DB
-	stateErr error
+	dir           string
+	policy        *policy.Policy
+	git           *gitops.Service
+	database      *statestore.DB
+	stateErr      error
+	interactiveMu sync.Mutex // Serializes an interactive effect against lease release in this daemon.
 }
 
 // A lease never expires automatically. A heartbeat is evidence of owner
@@ -376,13 +378,63 @@ func (s *Service) Status(path string) (Status, error) {
 	return publicStatus(r), nil
 }
 
+// lockInteractiveFence protects a synchronous holder effect and lease release
+// across distinct Service instances and OS processes. It is advisory by
+// design: native project jobs remain fenced separately by Guard and SQLite.
+func (s *Service) lockInteractiveFence(root string) (*os.File, error) {
+	if s.database == nil || s.stateErr != nil {
+		return nil, errors.New("interactive fencing requires SQLite authority: HOLD")
+	}
+	dir, err := os.Lstat(s.dir)
+	if err != nil || !dir.IsDir() || dir.Mode().Perm()&0022 != 0 {
+		return nil, errors.New("private lease directory unavailable: HOLD")
+	}
+	name := s.leasePath(root) + ".effect.lock"
+	fd, err := syscall.Open(name, syscall.O_RDWR|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
+	if err != nil {
+		return nil, errors.New("interactive fence unavailable: HOLD")
+	}
+	f := os.NewFile(uintptr(fd), name)
+	fail := func() (*os.File, error) {
+		_ = f.Close()
+		return nil, errors.New("interactive fence untrusted or busy: HOLD")
+	}
+	actual, err := f.Stat()
+	if err != nil || !actual.Mode().IsRegular() || actual.Mode().Perm()&0077 != 0 {
+		return fail()
+	}
+	identity, ok := actual.Sys().(*syscall.Stat_t)
+	if !ok || identity.Nlink != 1 || identity.Uid != uint32(os.Geteuid()) {
+		return fail()
+	}
+	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return fail()
+	}
+	linked, err := os.Lstat(name)
+	if err != nil || !os.SameFile(actual, linked) {
+		return fail()
+	}
+	return f, nil // close releases flock on error, completion, or process death
+}
+
 func (s *Service) Release(path, token string) (ReleaseResult, error) {
+	s.interactiveMu.Lock()
+	defer s.interactiveMu.Unlock()
 	if token == "" {
 		return ReleaseResult{}, errors.New("lease token is required")
 	}
 	root, err := s.projectRoot(path)
 	if err != nil {
 		return ReleaseResult{}, err
+	}
+	// Legacy file-only leases cannot authorize interactive effects. Preserve
+	// their token-checked release without pretending SQLite fencing exists.
+	if s.database != nil {
+		fence, err := s.lockInteractiveFence(root)
+		if err != nil {
+			return ReleaseResult{}, err
+		}
+		defer fence.Close()
 	}
 	final := s.leasePath(root)
 	r, err := s.readRecord(final)
