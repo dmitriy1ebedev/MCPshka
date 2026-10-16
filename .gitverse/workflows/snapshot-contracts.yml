@@ -1,0 +1,30 @@
+name: MCPshka GitVerse snapshot contracts
+
+on:
+  push:
+    branches:
+      - 'mcpshka-snapshots/**'
+
+jobs:
+  snapshot-contracts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout snapshot tree
+        uses: actions/checkout@v4
+      - name: Setup pinned Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Verify immutable source identity
+        run: |
+          test -z "$(git status --porcelain --untracked-files=no)"
+          git rev-parse HEAD^{tree}
+          python3 packaging/cloud/source_digest.py --repo .
+      - name: Bounded independent host and policy regression
+        run: go test -p 1 -count=1 ./internal/systeminfo ./internal/policy
+      - name: Offline GitVerse and CI contracts
+        run: |
+          python3 -B -m unittest discover -s packaging/gitverse -p 'test_*.py'
+          git diff --check
