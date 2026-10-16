@@ -31,3 +31,11 @@ These observations are UNTRUSTED. They do not authenticate the cloud account, ve
 Authenticated Codex Cloud dispatch/apply requires a separate provider adapter, pinned source identity, explicit budget and owner/writer policy. The `codex` CLI was not found in MCPshka's executable PATH in this check; do not work around the policy by reading credential stores or starting competing workers. Copilot cloud agent access and paid entitlement are not verified; GitVerse writes are blocked; Mos.Hub account CI is unverified.
 
 Acceptance: three independent verified providers; signatures/provenance; exactly pinned source/artifact digests; bounded retry and recovery; no production credentials outside H96; production deploy + reconnect + smoke + rollback readiness; measured reduction of H96 compute. No DONE or ROADMAP checkbox until those proofs exist.
+
+## MosHub snapshot adapter checkpoint — 2026-10-16
+
+- **Network discovery:** H96 reached the MosHub HTTPS origin. Without credentials, `/api/v4/version` yielded HTTP 401 and `/projects/my` redirected repeatedly to login. This is not proof of full GitLab API compatibility.
+- **Existing remotes:** `github`, `origin`; no authenticated MosHub remote, project path, deploy key, API token or pinned known_hosts was established. **No remote write was attempted.**
+- **New isolated development branch:** `feat/moshub-snapshots-20261016`; `packaging/moshub/snapshot.py` creates a future private-only immutable, source-SHA-pinned snapshot ref, never a forced `main` rewrite. Untrusted public visibility, missing credentials, symlinks, changed source and ref collision fail closed. `plan` does no network or mutation.
+- **Offline regression:** `python3 -I packaging/moshub/test_snapshot.py` passed 5 tests on 2026-10-16; include repeat acceptance after review. See `packaging/moshub/README.md` for verified setup steps, security contracts and recovery.
+- **External setup gate:** owner signs into <https://hub.mos.ru/projects/my>, selects/creates private repo and provisions a dedicated scoped SSH credential and API credential via a local secure approval flow. A real publish requires authenticated private visibility and pinned SSH host key, then read-back SHA and independent CI job evidence. Existing GitHub CI remains the authoritative build gate; do not claim MosHub runner tested until it really runs.
