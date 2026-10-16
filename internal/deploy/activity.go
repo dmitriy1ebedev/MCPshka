@@ -12,6 +12,7 @@ import (
 type Reconciliation struct {
 	Pending                bool     `json:"pending"`
 	NonterminalCount       int      `json:"nonterminal_count"`
+	FencedCount            int      `json:"fenced_count"`
 	ReconciliationRequired bool     `json:"reconciliation_required"`
 	Deployments            []Status `json:"deployments"`
 	Truncated              bool     `json:"truncated"`
@@ -28,6 +29,7 @@ func observeStatus(s Status, now time.Time) (Status, error) {
 		return Status{}, errors.New("invalid deployment status: HOLD")
 	}
 	s.CorrelationID = s.DeploymentID
+	s.Blocking, s.Fenced, s.FenceSHA256 = !terminal(s.State), false, ""
 	s.ReconciliationRequired, s.ReasonCode, s.NextAction = false, "", ""
 	if terminal(s.State) {
 		s.NextAction = "verify_production_and_rollback_identity"
@@ -81,14 +83,17 @@ func (s *Service) Reconcile() (Reconciliation, error) {
 		if key != "deploys/"+state.DeploymentID+".json" {
 			return out, errors.New("deployment status id mismatch: HOLD")
 		}
-		state, err = observeStatus(state, now)
+		state, err = observeStoredStatus(state, raw, now)
 		if err != nil {
 			return out, err
 		}
 		if terminal(state.State) {
 			continue
 		}
-		out.Pending = true
+		out.Pending = out.Pending || state.Blocking
+		if state.Fenced {
+			out.FencedCount++
+		}
 		out.NonterminalCount++
 		out.ReconciliationRequired = out.ReconciliationRequired || state.ReconciliationRequired
 		encoded, err := json.Marshal(state)
