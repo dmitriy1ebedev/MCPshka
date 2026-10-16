@@ -231,75 +231,87 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 		out.Primary = tunnel.ID
 	}
 
-	tsPath := Path{ID: "tailscale", Kind: "overlay_transport", External: true, State: "down"}
-	if tailscaleActive && s.tailscale != "" {
-		tsRaw, tsTruncated, tsErr := s.run(child, s.tailscale, "status", "--json")
-		if tsErr != nil {
-			out.Warnings = append(out.Warnings, "tailscale status: "+tsErr.Error())
-		} else if tsTruncated {
-			out.Warnings = append(out.Warnings, "tailscale status truncated")
+	tsPath := Path{ID: "tailscale", Kind: "overlay_transport", External: true,
+		State: "down", Reason: "tailscaled service inactive"}
+	if tailscaleActive {
+		// Service liveness alone does not prove overlay transport is reachable.
+		// A missing CLI, failed probe, or malformed result is UNKNOWN, not DOWN.
+		tsPath.State = "unknown"
+		tsPath.Reason = "tailscale transport status unavailable; MCP backup unverified"
+		if s.tailscale == "" {
+			out.Warnings = append(out.Warnings, "tailscale status CLI unavailable")
 		} else {
-			var status struct {
-				BackendState string
-				TailscaleIPs []string
-				Self         struct {
-					Online bool
-				}
-				Peer map[string]struct {
-					HostName     string
-					DNSName      string
-					OS           string
-					TailscaleIPs []string
-					Online       bool
-					Active       bool
-					ExitNode     bool
-				}
-			}
-			if err := json.Unmarshal(tsRaw, &status); err != nil {
-				out.Warnings = append(out.Warnings, "tailscale decode: "+err.Error())
+			tsRaw, tsTruncated, tsErr := s.run(child, s.tailscale, "status", "--json")
+			if tsErr != nil {
+				out.Warnings = append(out.Warnings, "tailscale status: "+tsErr.Error())
+			} else if tsTruncated {
+				out.Warnings = append(out.Warnings, "tailscale status truncated")
 			} else {
-				tsPath.TransportReady = status.BackendState == "Running" && status.Self.Online
-				tsPath.State = stateWord(tsPath.TransportReady)
-				if len(status.TailscaleIPs) > 0 {
-					tsPath.Address = status.TailscaleIPs[0]
-				}
-				if tsPath.TransportReady {
-					tsPath.Reason = "transport online; direct MCP management endpoint is not configured"
-				}
-				for _, peer := range status.Peer {
-					item := TailscalePeer{
-						HostName: peer.HostName,
-						DNSName:  peer.DNSName,
-						OS:       peer.OS,
-						Online:   peer.Online,
-						Active:   peer.Active,
-						ExitNode: peer.ExitNode,
+				var status struct {
+					BackendState string
+					TailscaleIPs []string
+					Self         struct {
+						Online bool
 					}
-					for _, rawIP := range peer.TailscaleIPs {
-						if len(item.TailscaleIPs) >= 4 {
+					Peer map[string]struct {
+						HostName     string
+						DNSName      string
+						OS           string
+						TailscaleIPs []string
+						Online       bool
+						Active       bool
+						ExitNode     bool
+					}
+				}
+				if err := json.Unmarshal(tsRaw, &status); err != nil {
+					out.Warnings = append(out.Warnings, "tailscale decode: "+err.Error())
+				} else if status.BackendState == "" {
+					out.Warnings = append(out.Warnings, "tailscale status missing backend state")
+				} else {
+					tsPath.TransportReady = status.BackendState == "Running" && status.Self.Online
+					tsPath.State = stateWord(tsPath.TransportReady)
+					tsPath.Reason = "tailscale transport not ready; MCP backup unverified"
+					if len(status.TailscaleIPs) > 0 {
+						tsPath.Address = status.TailscaleIPs[0]
+					}
+					if tsPath.TransportReady {
+						tsPath.Reason = "transport online; direct MCP management endpoint is not configured"
+					}
+					for _, peer := range status.Peer {
+						item := TailscalePeer{
+							HostName: peer.HostName,
+							DNSName:  peer.DNSName,
+							OS:       peer.OS,
+							Online:   peer.Online,
+							Active:   peer.Active,
+							ExitNode: peer.ExitNode,
+						}
+						for _, rawIP := range peer.TailscaleIPs {
+							if len(item.TailscaleIPs) >= 4 {
+								break
+							}
+							if net.ParseIP(rawIP) != nil {
+								item.TailscaleIPs = append(item.TailscaleIPs, rawIP)
+							}
+						}
+						if item.DNSName == "" && item.OS == "" {
+							continue
+						}
+						out.TailscalePeers = append(out.TailscalePeers, item)
+						if len(out.TailscalePeers) >= 64 {
 							break
 						}
-						if net.ParseIP(rawIP) != nil {
-							item.TailscaleIPs = append(item.TailscaleIPs, rawIP)
+					}
+					sort.Slice(out.TailscalePeers, func(i, j int) bool {
+						if out.TailscalePeers[i].HostName != out.TailscalePeers[j].HostName {
+							return out.TailscalePeers[i].HostName < out.TailscalePeers[j].HostName
 						}
-					}
-					if item.DNSName == "" && item.OS == "" {
-						continue
-					}
-					out.TailscalePeers = append(out.TailscalePeers, item)
-					if len(out.TailscalePeers) >= 64 {
-						break
-					}
+						if out.TailscalePeers[i].DNSName != out.TailscalePeers[j].DNSName {
+							return out.TailscalePeers[i].DNSName < out.TailscalePeers[j].DNSName
+						}
+						return strings.Join(out.TailscalePeers[i].TailscaleIPs, ",") < strings.Join(out.TailscalePeers[j].TailscaleIPs, ",")
+					})
 				}
-				sort.Slice(out.TailscalePeers, func(i, j int) bool {
-					if out.TailscalePeers[i].HostName != out.TailscalePeers[j].HostName {
-						return out.TailscalePeers[i].HostName < out.TailscalePeers[j].HostName
-					}
-					if out.TailscalePeers[i].DNSName != out.TailscalePeers[j].DNSName {
-						return out.TailscalePeers[i].DNSName < out.TailscalePeers[j].DNSName
-					}
-					return strings.Join(out.TailscalePeers[i].TailscaleIPs, ",") < strings.Join(out.TailscalePeers[j].TailscaleIPs, ",")
-				})
 			}
 		}
 	}
