@@ -231,6 +231,99 @@ func TestPreflightRequiresProviderPlanAndVerifiedCutover(t *testing.T) {
 	}
 }
 
+func TestNetworkMutationRejectsUnknownAndEmptyAffectedPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		paths      []string
+		wantReason string
+	}{
+		{name: "empty strings do not establish blast radius", paths: []string{" ", ""}, wantReason: "network blast radius is unknown"},
+		{name: "unknown claimed path cannot hide affected primary", paths: []string{"imaginary_backup"}, wantReason: "network blast radius contains an unknown control path"},
+		{name: "known and unknown mix is still unknown", paths: []string{"lan", "imaginary_backup"}, wantReason: "network blast radius contains an unknown control path"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := testControlService(t).Preflight(context.Background(), MutationRequest{
+				Kind: "vpn", ViaProvider: "lane", AffectedPaths: tc.paths,
+				Staged: true, RollbackSeconds: 60,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if result.Decision != DecisionApprovalRequired || result.Allowed || result.Reason != tc.wantReason {
+				t.Fatalf("unverified blast radius accepted: %+v", result)
+			}
+		})
+	}
+}
+
+func TestCutoverCannotVerifyAPathItAlsoMutates(t *testing.T) {
+	s := testControlService(t)
+	unsafe, err := s.Preflight(context.Background(), MutationRequest{
+		Kind: "dns", ViaProvider: "lane", AffectedPaths: []string{"openai_tunnel"},
+		DisableOldPath: true, NewPath: "openai_tunnel", Staged: true, RollbackSeconds: 60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unsafe.Decision != DecisionForbidden || unsafe.Allowed ||
+		unsafe.Reason != "new management path is inside the affected blast radius" {
+		t.Fatalf("self-affected cutover accepted: %+v", unsafe)
+	}
+	upstream, err := s.Preflight(context.Background(), MutationRequest{
+		Kind: "dns", ViaProvider: "lane", AffectedPaths: []string{"local_loopback"},
+		DisableOldPath: true, NewPath: "openai_tunnel", Staged: true, RollbackSeconds: 60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if upstream.Decision != DecisionForbidden || upstream.Allowed ||
+		upstream.Reason != "new management path is inside the affected blast radius" ||
+		!upstream.BlastRadius.PrimaryAffected || !upstream.BlastRadius.ControlLossPossible {
+		t.Fatalf("MCP tunnel reused while its local upstream is affected: %+v", upstream)
+	}
+	// A provider-declared disjoint plan passes this preflight, but remains
+	// subject to LANE staged verification and rollback; this is not proof
+	// of the physical underlay or authorization to change network state.
+	safe, err := s.Preflight(context.Background(), MutationRequest{
+		Kind: "dns", ViaProvider: "lane", AffectedPaths: []string{"lan"},
+		DisableOldPath: true, NewPath: "openai_tunnel", Staged: true, RollbackSeconds: 60,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if safe.Decision != DecisionGuarded || !safe.Allowed || safe.BlastRadius.PrimaryAffected {
+		t.Fatalf("safe disjoint staged cutover refused: %+v", safe)
+	}
+}
+
+func TestBlastRadiusExcludesPrimaryAndAffectedMCPBackups(t *testing.T) {
+	snapshot := Snapshot{
+		Primary: "openai_tunnel",
+		Paths: []Path{
+			{ID: "local_loopback", Kind: "local", ManagementReady: true, Verified: true},
+			{ID: "openai_tunnel", Kind: "outbound_mcp_tunnel", External: true, ManagementReady: true, Verified: true},
+			{ID: "second_mcp", Kind: "outbound_mcp_tunnel", External: true, ManagementReady: true, Verified: true},
+		},
+	}
+	blast := blastRadius(snapshot, []string{"local_loopback"})
+	if !blast.PrimaryAffected || !blast.ControlLossPossible || blast.VerifiedBackupExists {
+		t.Fatalf("affected local MCP service falsely keeps tunnel backup: %+v", blast)
+	}
+	// A separately verified, independent OOB channel can remain a backup.
+	snapshot.Paths = append(snapshot.Paths, Path{
+		ID: "independent_oob", Kind: "oob_management", External: true,
+		ManagementReady: true, Verified: true,
+	})
+	blast = blastRadius(snapshot, []string{"local_loopback"})
+	if !blast.PrimaryAffected || blast.ControlLossPossible || !blast.VerifiedBackupExists {
+		t.Fatalf("independent OOB backup not distinguished: %+v", blast)
+	}
+	blast = blastRadius(snapshot, []string{"local_loopback", "independent_oob"})
+	if !blast.PrimaryAffected || !blast.ControlLossPossible || blast.VerifiedBackupExists {
+		t.Fatalf("mutated OOB path counted as backup: %+v", blast)
+	}
+}
+
 func TestDegradedStateAllowsRecoveryOnly(t *testing.T) {
 	s := testControlService(t)
 	s.probe = func(ctx context.Context, url string) (bool, string) {
