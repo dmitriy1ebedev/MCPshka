@@ -155,6 +155,15 @@ func (s *Service) Start(ctx context.Context, path, candidate, expectedVersion st
 	if !strings.HasPrefix(base, "mcpshka-") || !strings.HasSuffix(base, ".candidate") {
 		return Result{}, fmt.Errorf("candidate name must match mcpshka-*.candidate")
 	}
+	// The installed release gate requires sealed CI evidence, not a raw binary.
+	// Fail before recording an accepted deploy that cannot run.
+	if brokerclient.Enabled() {
+		for _, suffix := range []string{".release-plan.json", ".ci-receipt.json"} {
+			if _, err := os.Stat(candidateReal + suffix); err != nil {
+				return Result{}, fmt.Errorf("guarded release evidence missing (%s): HOLD: %w", suffix, err)
+			}
+		}
+	}
 	info, err := os.Stat(candidateReal)
 	if err != nil {
 		return Result{}, err
