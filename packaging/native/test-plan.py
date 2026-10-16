@@ -13,6 +13,24 @@ import signal
 import stat
 
 TIERS=('FAST','INTEGRATION','RELEASE','PRODUCTION')
+# CI owns compiler-heavy suites. Avoid resource contention with HA/Zigbee/MQTT on H96.
+# The local allowlist is deliberately small and measurable; everything else
+# is accepted only by the pinned cloud jobs, not silently marked as tested.
+HOST_SMOKE_PACKAGES={'internal/filesystem','internal/policy','internal/audit','internal/trust'}
+def constrained_arm_host():
+    import platform
+    if platform.machine().lower() not in ('aarch64','arm64'):
+        return False
+    try:
+        with open('/proc/meminfo',encoding='ascii') as source:
+            for line in source:
+                if line.startswith('MemTotal:'):
+                    return int(line.split()[1]) < 5*1024*1024
+    except OSError:
+        pass
+    # Missing memory evidence must not authorize heavy compilation on ARM.
+    return True
+
 GLOBAL={'go.mod','go.sum','packaging/native/test-plan.py','.gitverse/workflows/ci.yml'}
 
 def select(changed,graph):
@@ -48,9 +66,8 @@ def commands(tier,packages,reasons,changed):
             'complete fixed release SHA' if full else reasons)
         if tier in ('INTEGRATION','RELEASE'):
             add(['go','vet','-p','1',*selected],'static checks of selected dependency closure')
-        if full:
-            add(['go','test','-count=1','-race','-p','1','./internal/statestore','./internal/mcpserver','./internal/codexcoord'],
-                'mandatory existing targeted race gate; extended race remains cloud-only')
+        # Do not duplicate race in RELEASE: a separate mandatory pinned cloud
+        # job owns it and the release is incomplete until all five jobs pass.
     native=[p for p in changed if p.startswith(('packaging/native/', '.github/workflows/', '.gitverse/workflows/')) or p in GLOBAL]
     if full or tier=='INTEGRATION' and native or 'packaging/native/test-plan.py' in changed:
         add(['python3','-I','-B','-m','unittest','discover','-s','packaging/native','-p','test_*.py'],
@@ -122,6 +139,13 @@ def main():
     changed.update(p.decode() for p in capture(['git','ls-files','-z','--others','--exclude-standard'],root).split(b'\0') if p)
     dependencies={} if args.tier in ('RELEASE','PRODUCTION') else graph(root)
     packages,reasons=select(sorted(changed),dependencies)
+    host_constrained=constrained_arm_host()
+    if host_constrained and args.tier=='RELEASE' and args.run:
+        raise ValueError('H96 is a production host: RELEASE must run on pinned cloud CI; local release tests are prohibited')
+    deferred_remote=[]
+    if host_constrained and args.tier in ('FAST','INTEGRATION'):
+        deferred_remote=sorted(set(packages)-HOST_SMOKE_PACKAGES)
+        packages=[package for package in packages if package in HOST_SMOKE_PACKAGES]
     steps=commands(args.tier,packages,reasons,sorted(changed))
     inputs=capture(['git','ls-files','-z'],root).split(b'\0')
     fingerprint=hashlib.sha256()
@@ -135,7 +159,10 @@ def main():
     report={'tier':args.tier,'head':head,'dirty':bool(dirty),'input_sha256':fingerprint.hexdigest(),
             'changed':sorted(changed),'packages':packages,'steps':steps,
             'cache':'Go content/toolchain/flag keyed compilation only; test results always rerun',
-            'heavy_tests':'extended race/fuzz/chaos use isolated cloud CI; never enabled by local tiers'}
+            'heavy_tests':'extended race/fuzz/chaos use isolated cloud CI; never enabled by local tiers',
+            'constrained_host':host_constrained,'deferred_remote':deferred_remote,
+            'acceptance':'cloud_release_required' if host_constrained and args.tier=='RELEASE' else 'local_smoke_only_cloud_required' if deferred_remote else 'selected_local_checks_only',
+            'cloud_release_jobs':['release','race','fuzz','build','release-arm64']}
     print(json.dumps(report),flush=True)
     if not args.run:return
     signal.signal(signal.SIGTERM,interrupted)

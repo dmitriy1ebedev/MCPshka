@@ -224,6 +224,16 @@ type FSPatchInput struct {
 	IdempotencyKey       string "json:\"idempotency_key\" jsonschema:\"Required retry key for this exact patch request.\""
 }
 
+type FSStatInput struct {
+	Path string `json:"path" jsonschema:"Allowed file or directory path to inspect without following the final symlink."`
+}
+type FSWriteInput struct {
+	Path           string `json:"path" jsonschema:"File within allowed filesystem roots."`
+	ContentBase64  string `json:"content_base64" jsonschema:"Canonical base64 file content, max 64 KiB."`
+	ExpectedSHA256 string `json:"expected_sha256,omitempty" jsonschema:"Existing file SHA-256 from fs_read; omit only when creating a new file."`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
 type GitStatusInput struct {
 	Path  string "json:\"path\" jsonschema:\"Path inside a Git repository under an allowed filesystem root.\""
 	Limit int    "json:\"limit,omitempty\" jsonschema:\"Maximum captured git status bytes, capped at 131072.\""
@@ -1678,6 +1688,36 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 				return err
 			})
 			return out, err
+		})
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "fs_stat",
+		Description: "Inspect file, directory or symlink metadata without following the final symlink; a missing entry is reported explicitly.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in FSStatInput) (*mcp.CallToolResult, filesystem.Entry, error) {
+		out, err := files.StatPath(in.Path)
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "fs_write",
+		Description: "Create or SHA-pinned atomic replacement of a regular file within allowed roots. Accepts base64 data up to 64 KiB; refuses symlink destination or stale file. No delete or chmod.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in FSWriteInput) (*mcp.CallToolResult, filesystem.AtomicWriteResult, error) {
+		payload := struct{ Path, ContentBase64, ExpectedSHA256 string }{in.Path, in.ContentBase64, in.ExpectedSHA256}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "fs_write", payload, func() (filesystem.AtomicWriteResult, error) {
+			var result filesystem.AtomicWriteResult
+			err := manager.WithIdleProject(filepath.Dir(in.Path), func() error {
+				if err := guard(filepath.Dir(in.Path), ""); err != nil {
+					return err
+				}
+				var writeErr error
+				result, writeErr = files.AtomicWrite(in.Path, in.ContentBase64, in.ExpectedSHA256)
+				return writeErr
+			})
+			return result, err
 		})
 		return nil, out, err
 	})

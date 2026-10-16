@@ -75,6 +75,7 @@ var mutationContracts = map[string]mutationContract{
 	"exec_start":                 contract("job_status", "job_cancel", "idempotency_key"),
 	"job_cancel":                 contract("job_status", "job_cancel", "job_id"),
 	"fs_patch":                   contract("fs_read", "fs_patch", "idempotency_key"),
+	"fs_write":                   contract("fs_stat", "fs_write", "idempotency_key"),
 	"root_task_begin_passkey":    contract("root_task_status", "bounded_expiry", "idempotency_key"),
 	"root_task_authorize":        contract("root_task_status", "bounded_expiry", "idempotency_key"),
 	"root_task_execute":          contract("root_task_status", "bounded_expiry", "idempotency_key"),
@@ -261,6 +262,8 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 	case "fs_read":
 		args["path"] = in["path"]
 		args["limit"] = 1024
+	case "fs_stat":
+		args["path"] = in["path"]
 	case "project_lease_status":
 		args["path"] = in["path"]
 	case "workflow_checkpoint_status":

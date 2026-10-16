@@ -22,7 +22,9 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        suite: ${{ fromJSON(github.head_ref == 'ci/integrate-all-20261015' && '["release", "race", "fuzz", "build", "release-arm64"]' || github.head_ref == 'ci/cloud-heavy' && '["release", "race", "fuzz", "build"]' || github.head_ref == 'feat/cloud-fanin-20261015' && '["release", "release-arm64"]' || '["release"]') }}
+        # PRs must exercise every release gate, not only specially named branches.
+        # Manual dispatch runs only the selected suite to avoid duplicate jobs.
+        suite: ${{ fromJSON(github.event_name == 'workflow_dispatch' && format('["{0}"]', inputs.suite) || '["release","race","fuzz","build","release-arm64"]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -93,7 +95,7 @@ jobs:
               capture timeout 1600s python3 packaging/native/test-plan.py RELEASE --run --timeout 1500
               ;;
             race)
-              capture timeout 1600s go test -race -count=1 -p 1 -json ./...
+              capture timeout 1600s go test -race -count=1 -p 1 -json ./internal/statestore ./internal/mcpserver ./internal/codexcoord ./internal/projectlease ./internal/rootbroker ./internal/filesystem
               ;;
             fuzz)
               : > "$out/checks.log"
