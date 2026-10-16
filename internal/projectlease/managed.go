@@ -55,6 +55,11 @@ func (s *Service) WithInteractiveHolder(path, token string, effect func() error)
 	if err != nil {
 		return err
 	}
+	fence, err := s.lockInteractiveFence(root)
+	if err != nil {
+		return err
+	}
+	defer fence.Close()
 	if err := s.writerAdmission(root); err != nil {
 		return err
 	}

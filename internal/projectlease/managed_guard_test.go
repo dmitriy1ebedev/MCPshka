@@ -2,10 +2,15 @@ package projectlease
 
 import (
 	"encoding/json"
-	"mcpshka/internal/jobs"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"mcpshka/internal/jobs"
+	"mcpshka/internal/policy"
 )
 
 func TestInteractiveLeaseDoesNotAdmitTokenlessNativeJobs(t *testing.T) {
@@ -122,6 +127,147 @@ func TestInteractiveHolderRefusesUntrackedOrManagedLease(t *testing.T) {
 	}
 	if called {
 		t.Fatal("managed effect executed")
+	}
+}
+
+// An independent Service uses a distinct file descriptor and SQLite handle.
+// Releasing or reusing a lease must HOLD until the first effect has returned.
+func TestInteractiveHolderFencesSeparateServices(t *testing.T) {
+	s, root := heartbeatSQLiteService(t)
+	holder, err := s.AcquireTracked(root, "writer", strings.Repeat("a", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := New(s.dir, s.policy)
+	entered := make(chan struct{})
+	unblock := make(chan struct{})
+	finished := make(chan error, 1)
+	go func() {
+		finished <- s.WithInteractiveHolder(root, holder.Token, func() error {
+			close(entered)
+			<-unblock
+			return nil
+		})
+	}()
+	select {
+	case <-entered:
+	case err := <-finished:
+		t.Fatalf("effect did not enter: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("effect did not acquire fence")
+	}
+	// An untrusted caller cannot force release while the effect is in flight.
+	if _, err := second.Release(root, holder.Token); err == nil {
+		close(unblock)
+		t.Fatal("second service released an active holder")
+	}
+	if err := second.WithInteractiveHolder(root, holder.Token, func() error {
+		t.Error("second service executed concurrently")
+		return nil
+	}); err == nil {
+		close(unblock)
+		t.Fatal("concurrent effect admitted")
+	}
+	close(unblock)
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("fenced operation did not finish")
+	}
+	if _, err := second.Release(root, holder.Token); err != nil {
+		t.Fatalf("legitimate release refused after effect: %v", err)
+	}
+}
+
+// Prove the lease fence also applies across independent processes; a mutex
+// shared only by one in-memory Service would not pass this test.
+func TestInteractiveFenceAcrossProcesses(t *testing.T) {
+	if os.Getenv("MCPSHKA_FENCE_CHILD_TEST") == "1" {
+		root := os.Getenv("MCPSHKA_FENCE_CHILD_ROOT")
+		token := os.Getenv("MCPSHKA_FENCE_CHILD_TOKEN")
+		p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+		child := New(filepath.Join(root, "leases"), p)
+		if _, err := child.Release(root, token); err == nil {
+			t.Fatal("child released active holder while parent effect runs")
+		}
+		if err := child.WithInteractiveHolder(root, token, func() error {
+			t.Fatal("child concurrently entered effect")
+			return nil
+		}); err == nil {
+			t.Fatal("child admitted while parent effect runs")
+		}
+		return
+	}
+	s, root := heartbeatSQLiteService(t)
+	holder, err := s.AcquireTracked(root, "writer", strings.Repeat("b", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	unblock := make(chan struct{})
+	finished := make(chan error, 1)
+	go func() {
+		finished <- s.WithInteractiveHolder(root, holder.Token, func() error {
+			close(entered)
+			<-unblock
+			return nil
+		})
+	}()
+	select {
+	case <-entered:
+	case err := <-finished:
+		t.Fatalf("effect not admitted: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("parent did not enter effect")
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestInteractiveFenceAcrossProcesses$")
+	cmd.Env = append(os.Environ(), "MCPSHKA_FENCE_CHILD_TEST=1", "MCPSHKA_FENCE_CHILD_ROOT="+root, "MCPSHKA_FENCE_CHILD_TOKEN="+holder.Token)
+	output, childErr := cmd.CombinedOutput()
+	close(unblock)
+	select {
+	case err := <-finished:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("parent effect remained stuck")
+	}
+	if childErr != nil {
+		t.Fatalf("independent child failed: %v (%s)", childErr, output)
+	}
+	if _, err := s.Release(root, holder.Token); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestInteractiveFenceRejectsSymlink(t *testing.T) {
+	s, root := heartbeatSQLiteService(t)
+	holder, err := s.AcquireTracked(root, "writer", strings.Repeat("a", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockPath := s.leasePath(root) + ".effect.lock"
+	if err := os.Symlink(filepath.Join(root, "target"), lockPath); err != nil {
+		t.Fatal(err)
+	}
+	executed := false
+	if err := s.WithInteractiveHolder(root, holder.Token, func() error {
+		executed = true
+		return nil
+	}); err == nil || executed {
+		t.Fatal("followed untrusted lock symlink")
+	}
+	if _, err := s.Release(root, holder.Token); err == nil {
+		t.Fatal("released holder without a trusted fence")
+	}
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Release(root, holder.Token); err != nil {
+		t.Fatal(err)
 	}
 }
 
