@@ -539,3 +539,156 @@ func (s *Service) Patch(path, oldText, newText, expectedSHA256 string, expectedR
 	}
 	return result, nil
 }
+
+// StatPath returns bounded metadata without following the last component.
+func (s *Service) StatPath(path string) (Entry, error) {
+	if path == "" {
+		return Entry{}, errors.New("path required")
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return Entry{}, err
+	}
+	parent, err := s.policy.CheckWorkdir(filepath.Dir(abs))
+	if err != nil {
+		if _, rootErr := s.policy.ResolveExisting(abs); rootErr != nil {
+			return Entry{}, err
+		}
+		parent = filepath.Dir(abs)
+	}
+	real := filepath.Join(parent, filepath.Base(abs))
+	info, err := os.Lstat(real)
+	if os.IsNotExist(err) {
+		return Entry{Path: real, Type: "missing"}, nil
+	}
+	if err != nil {
+		return Entry{}, err
+	}
+	kind := "other"
+	switch {
+	case info.Mode()&os.ModeSymlink != 0:
+		kind = "symlink"
+	case info.IsDir():
+		kind = "directory"
+	case info.Mode().IsRegular():
+		kind = "file"
+	}
+	return Entry{Path: real, Type: kind, Size: info.Size(), Mode: info.Mode().String(), ModTime: info.ModTime().UTC()}, nil
+}
+
+type AtomicWriteResult struct {
+	Path      string `json:"path"`
+	Created   bool   `json:"created"`
+	OldSHA256 string `json:"old_sha256,omitempty"`
+	NewSHA256 string `json:"new_sha256"`
+	Bytes     int    `json:"bytes"`
+}
+
+// AtomicWrite creates a new file or replaces an existing regular file only
+// when its observed SHA matches. It never accepts symlink endpoints.
+func (s *Service) AtomicWrite(path, encoded, expectedSHA string) (AtomicWriteResult, error) {
+	if len(encoded) == 0 || len(encoded) > 90000 {
+		return AtomicWriteResult{}, errors.New("bounded base64 content required")
+	}
+	data, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(data) == 0 || len(data) > MaxReadLimit {
+		return AtomicWriteResult{}, errors.New("invalid content or file exceeds 64 KiB")
+	}
+	if expectedSHA != "" {
+		if len(expectedSHA) != 64 {
+			return AtomicWriteResult{}, errors.New("expected_sha256 must be a SHA-256 hex digest")
+		}
+		if _, err = hex.DecodeString(expectedSHA); err != nil {
+			return AtomicWriteResult{}, err
+		}
+	}
+	real, err := s.policy.ResolveForWrite(path)
+	if err != nil {
+		return AtomicWriteResult{}, err
+	}
+	original, err := os.Lstat(path)
+	if err == nil && (!original.Mode().IsRegular() || original.Mode()&os.ModeSymlink != 0) {
+		return AtomicWriteResult{}, errors.New("destination must be a regular non-symlink file")
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return AtomicWriteResult{}, err
+	}
+	created := os.IsNotExist(err)
+	oldSHA := ""
+	mode := os.FileMode(0600)
+	if created {
+		if expectedSHA != "" {
+			return AtomicWriteResult{}, errors.New("expected existing file is absent")
+		}
+	} else {
+		if expectedSHA == "" || original.Size() > MaxPatchFileSize {
+			return AtomicWriteResult{}, errors.New("expected_sha256 required to replace bounded file")
+		}
+		prev, readErr := os.ReadFile(real)
+		if readErr != nil {
+			return AtomicWriteResult{}, readErr
+		}
+		sum := sha256.Sum256(prev)
+		oldSHA = hex.EncodeToString(sum[:])
+		if !strings.EqualFold(oldSHA, expectedSHA) {
+			return AtomicWriteResult{}, errors.New("SHA mismatch: HOLD")
+		}
+		mode = original.Mode().Perm()
+	}
+	temp, err := os.CreateTemp(filepath.Dir(real), ".mcpshka-atomic-*")
+	if err != nil {
+		return AtomicWriteResult{}, err
+	}
+	defer os.Remove(temp.Name())
+	if err = temp.Chmod(mode); err != nil {
+		temp.Close()
+		return AtomicWriteResult{}, err
+	}
+	if _, err = temp.Write(data); err == nil {
+		err = temp.Sync()
+	}
+	closeErr := temp.Close()
+	if err != nil {
+		return AtomicWriteResult{}, err
+	}
+	if closeErr != nil {
+		return AtomicWriteResult{}, closeErr
+	}
+	if created {
+		// Publish by link, never clobber an independently created file.
+		if err = os.Link(temp.Name(), real); err != nil {
+			return AtomicWriteResult{}, err
+		}
+	} else {
+		fresh, statErr := os.Lstat(real)
+		if statErr != nil || !fresh.Mode().IsRegular() || !os.SameFile(original, fresh) {
+			return AtomicWriteResult{}, errors.New("file identity changed: HOLD")
+		}
+		now, readErr := os.ReadFile(real)
+		if readErr != nil {
+			return AtomicWriteResult{}, readErr
+		}
+		sum := sha256.Sum256(now)
+		if !strings.EqualFold(hex.EncodeToString(sum[:]), expectedSHA) {
+			return AtomicWriteResult{}, errors.New("file changed during write: HOLD")
+		}
+		if err = os.Rename(temp.Name(), real); err != nil {
+			return AtomicWriteResult{}, err
+		}
+	}
+	d, err := os.Open(filepath.Dir(real))
+	if err != nil {
+		return AtomicWriteResult{}, err
+	}
+	err = d.Sync()
+	_ = d.Close()
+	if err != nil {
+		return AtomicWriteResult{}, fmt.Errorf("published but directory sync unknown: %w", err)
+	}
+	sum := sha256.Sum256(data)
+	out := AtomicWriteResult{Path: real, Created: created, OldSHA256: oldSHA, NewSHA256: hex.EncodeToString(sum[:]), Bytes: len(data)}
+	if s.audit != nil {
+		_ = s.audit.Log(audit.Event{Type: "fs_write", Result: "done", Details: map[string]any{"path": real, "created": created, "old_sha256": oldSHA, "new_sha256": out.NewSHA256}})
+	}
+	return out, nil
+}

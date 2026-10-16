@@ -2,6 +2,7 @@ package filesystem
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"os"
 	"path/filepath"
@@ -139,5 +140,54 @@ func TestOutsideRootRejected(t *testing.T) {
 	}
 	if _, err := s.Read(link, 0, 100, false); err == nil {
 		t.Fatal("expected symlink escape rejection")
+	}
+}
+
+func TestAtomicWriteCreateCompareAndRefuseSymlink(t *testing.T) {
+	s, root := testService(t)
+	target := filepath.Join(root, "new.bin")
+	check, err := s.StatPath(target)
+	if err != nil || check.Type != "missing" {
+		t.Fatalf("missing stat: %+v %v", check, err)
+	}
+	encoded := base64.StdEncoding.EncodeToString([]byte{0, 1, 2, 3})
+	first, err := s.AtomicWrite(target, encoded, "")
+	if err != nil || !first.Created || first.Bytes != 4 {
+		t.Fatalf("create: %+v %v", first, err)
+	}
+	second, err := s.AtomicWrite(target, base64.StdEncoding.EncodeToString([]byte("updated")), first.NewSHA256)
+	if err != nil || second.Created || second.OldSHA256 != first.NewSHA256 {
+		t.Fatalf("CAS: %+v %v", second, err)
+	}
+	if _, err = s.AtomicWrite(target, encoded, first.NewSHA256); err == nil {
+		t.Fatal("stale SHA accepted")
+	}
+	if _, err = s.AtomicWrite(target, encoded, ""); err == nil {
+		t.Fatal("overwrote existing without SHA")
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || string(got) != "updated" {
+		t.Fatalf("contents %q %v", got, err)
+	}
+	link := filepath.Join(root, "link")
+	if err = os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.AtomicWrite(link, encoded, second.NewSHA256); err == nil {
+		t.Fatal("symlink target accepted")
+	}
+	metadata, err := s.StatPath(link)
+	if err != nil || metadata.Type != "symlink" {
+		t.Fatalf("symlink stat: %+v %v", metadata, err)
+	}
+}
+func TestAtomicWriteRejectsEscapedTarget(t *testing.T) {
+	s, root := testService(t)
+	dir := filepath.Join(root, "outside")
+	if err := os.Symlink(t.TempDir(), dir); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AtomicWrite(filepath.Join(dir, "bad"), base64.StdEncoding.EncodeToString([]byte("secret")), ""); err == nil {
+		t.Fatal("escaped allowed root")
 	}
 }

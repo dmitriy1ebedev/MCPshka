@@ -2,6 +2,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
+from unittest import mock
 import os
 import subprocess
 import sys
@@ -86,11 +87,20 @@ else:
         with self.assertRaises(subprocess.TimeoutExpired):self.plan.wait_bounded(process,0.1)
         self.assertIsNotNone(process.poll())
 
+    def test_host_budget_moves_expensive_go_compile_to_cloud(self):
+        with mock.patch('platform.machine',return_value='aarch64'):
+            with mock.patch('builtins.open',mock.mock_open(read_data='MemTotal:       3853884 kB\\n')):
+                self.assertTrue(self.plan.constrained_arm_host())
+            with mock.patch('builtins.open',mock.mock_open(read_data='MemTotal:       8388608 kB\\n')):
+                self.assertFalse(self.plan.constrained_arm_host())
+        with mock.patch('platform.machine',return_value='x86_64'):
+            self.assertFalse(self.plan.constrained_arm_host())
+
     def test_release_always_has_full_uncached_gate(self):
         plan=self.plan.commands('RELEASE',[],{},[])
         self.assertIn(['go','test','-count=1','-p','1','-json','./...'],[s['argv'] for s in plan])
         self.assertIn(['go','vet','-p','1','./...'],[s['argv'] for s in plan])
         self.assertTrue(any('test_*.py' in s['argv'] for s in plan))
-        self.assertTrue(any('-race' in s['argv'] for s in plan))
+        self.assertFalse(any('-race' in s['argv'] for s in plan), 'race has its own mandatory cloud job')
 
 if __name__=='__main__':unittest.main()
