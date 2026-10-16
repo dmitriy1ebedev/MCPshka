@@ -107,6 +107,61 @@ func TestLANInventoryUnknownFailsClosedWithoutFalselyReportingDown(t *testing.T)
 	}
 }
 
+func TestTailscaleProbeUnavailableCannotBecomeBackup(t *testing.T) {
+	cases := []struct {
+		name, payload, wantState string
+		missingCLI, truncated    bool
+		probeErr                 error
+	}{
+		{name: "no CLI", missingCLI: true, wantState: "unknown"},
+		{name: "CLI error", probeErr: errors.New("unavailable"), wantState: "unknown"},
+		{name: "truncated response", payload: "{}", truncated: true, wantState: "unknown"},
+		{name: "malformed JSON", payload: "{", wantState: "unknown"},
+		{name: "missing backend state", payload: "{}", wantState: "unknown"},
+		{name: "confirmed offline", payload: `{"BackendState":"Stopped","Self":{"Online":false}}`, wantState: "down"},
+		{name: "confirmed transport", payload: `{"BackendState":"Running","Self":{"Online":true}}`, wantState: "ready"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := testControlService(t)
+			if tc.missingCLI {
+				s.tailscale = ""
+			} else {
+				s.run = func(_ context.Context, command string, _ ...string) ([]byte, bool, error) {
+					if command == "/fake/systemctl" {
+						return []byte(activeServices), false, nil
+					}
+					if command == "/fake/tailscale" {
+						return []byte(tc.payload), tc.truncated, tc.probeErr
+					}
+					return nil, false, errors.New("unexpected command")
+				}
+			}
+			snap, err := s.Snapshot(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			path, ok := findPath(snap, "tailscale")
+			if !ok || path.State != tc.wantState || path.ManagementReady ||
+				path.Verified || len(snap.VerifiedBackups) != 0 {
+				t.Fatalf("unverified overlay promoted: %+v backups=%+v", path, snap.VerifiedBackups)
+			}
+			if path.TransportReady != (tc.wantState == "ready") {
+				t.Fatalf("incorrect transport readiness: %+v", path)
+			}
+			if tc.wantState == "unknown" && path.Reason == "" {
+				t.Fatal("unknown overlay missing reason")
+			}
+			rule, err := s.Preflight(context.Background(), MutationRequest{
+				Kind: "tunnel_restart", Staged: true, RollbackSeconds: 60,
+			})
+			if err != nil || rule.Allowed || rule.Decision != DecisionForbidden {
+				t.Fatalf("unsafe tunnel mutation admitted: %+v %v", rule, err)
+			}
+		})
+	}
+}
+
 func TestPreflightProtectsOnlyVerifiedExternalPath(t *testing.T) {
 	s := testControlService(t)
 
