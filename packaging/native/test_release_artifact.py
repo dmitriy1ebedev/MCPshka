@@ -6,7 +6,7 @@ spec.loader.exec_module(module)
 class ReleaseArtifactTests(unittest.TestCase):
  def archive(self, extra=None, binary=None):
   binary=binary or b'\x7fELF'+bytes([2,1])+b'\0'*12+struct.pack('<H',183)+b'\0'*64
-  entries={'checks.log':b'PASS','mcpshka-linux-arm64':binary,'release-arm64-buildinfo.txt':b'GOARCH=arm64\nCGO_ENABLED=1\n','release-arm64-sha256.txt':(module.sha(binary)+'  /home/runner/work/_temp/mcpshka-results/mcpshka-linux-arm64\n').encode(),'source-sha.txt':b'a'*40+b'\n','source-identity.json':json.dumps({'schema':'mcpshka.source-identity/v1','source_digest':'b'*64,'file_count':1,'total_bytes':10}).encode(),'toolchain.txt':b'go'}
+  entries={'checks.log':b'PASS','mcpshka-linux-arm64':binary,'release-arm64-buildinfo.txt':b'GOARCH=arm64\nCGO_ENABLED=1\n','release-arm64-sha256.txt':(module.sha(binary)+'  /home/runner/work/_temp/mcpshka-results/mcpshka-linux-arm64\n').encode(),'source-sha.txt':b'a'*40+b'\n','source-tree.txt':b'd'*40+b'\n','source-identity.json':json.dumps({'schema':'mcpshka.source-identity/v1','source_digest':'b'*64,'file_count':1,'total_bytes':10}).encode(),'toolchain.txt':b'go'}
   entries.update(extra or {})
   raw=io.BytesIO()
   with zipfile.ZipFile(raw,'w',zipfile.ZIP_DEFLATED) as z:
@@ -14,15 +14,16 @@ class ReleaseArtifactTests(unittest.TestCase):
   return raw.getvalue()
  def test_verified_archive_and_identity(self):
   raw=self.archive()
-  self.assertTrue(module.unpack(raw,'a'*40,'b'*64)[0].startswith(b'\x7fELF'))
+  self.assertTrue(module.unpack(raw,'a'*40,'b'*64,'d'*40)[0].startswith(b'\x7fELF'))
+  with self.assertRaises(ValueError): module.unpack(raw,'a'*40,'b'*64,'e'*40)
   for source,digest in [('c'*40,'b'*64),('a'*40,'c'*64)]:
-   with self.assertRaises(ValueError): module.unpack(raw,source,digest)
+   with self.assertRaises(ValueError): module.unpack(raw,source,digest,'d'*40)
  def test_archive_rejects_extra_duplicate_and_wrong_arch(self):
   for raw in [self.archive({'../escape':b'x'}),self.archive(binary=b'not-an-elf')]:
-   with self.assertRaises(ValueError): module.unpack(raw,'a'*40,'b'*64)
+   with self.assertRaises(ValueError): module.unpack(raw,'a'*40,'b'*64,'d'*40)
   raw=io.BytesIO(self.archive())
   with zipfile.ZipFile(raw,'a') as z: z.writestr('checks.log',b'override')
-  with self.assertRaises(ValueError): module.unpack(raw.getvalue(),'a'*40,'b'*64)
+  with self.assertRaises(ValueError): module.unpack(raw.getvalue(),'a'*40,'b'*64,'d'*40)
  def test_network_boundary(self):
   module.validate_url('https://files.oaiusercontent.com/file?sig=private')
   for url in ['http://files.oaiusercontent.com/f','https://127.0.0.1/f','https://evil.example/f','https://u@files.oaiusercontent.com/f','https://files.oaiusercontent.com:444/f','https://files.oaiusercontent.com/f#x']:

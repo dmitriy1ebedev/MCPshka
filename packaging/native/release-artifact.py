@@ -20,7 +20,7 @@ MAX = 32 << 20
 REPO = Path('/root/repos/mcpshka')
 HELPER = Path('/usr/local/libexec/mcpshka-self-deploy-guarded')
 NAMES = {'checks.log', 'mcpshka-linux-arm64', 'release-arm64-buildinfo.txt',
-         'release-arm64-sha256.txt', 'source-identity.json', 'source-sha.txt', 'toolchain.txt'}
+         'release-arm64-sha256.txt', 'source-identity.json', 'source-sha.txt', 'source-tree.txt', 'toolchain.txt'}
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
@@ -51,19 +51,19 @@ def download(url):
             if not part:
                 return bytes(out)
 
-def unpack(raw, source_sha, digest):
+def unpack(raw, source_sha, digest, tree):
     if not 22 <= len(raw) <= MAX:
         raise ValueError('invalid archive size')
     end = raw.rfind(b'PK\x05\x06', max(0, len(raw)-65557))
     if end < 0 or end + 22 > len(raw):
         raise ValueError('invalid ZIP directory')
     _, disk, cd_disk, entries_disk, entries, size, offset, comment = struct.unpack_from('<4s4H2LH', raw, end)
-    if (disk or cd_disk or entries != 7 or entries_disk != 7 or size > 16384
+    if (disk or cd_disk or entries != 8 or entries_disk != 8 or size > 16384
             or offset + size != end or end + 22 + comment != len(raw)):
         raise ValueError('unsupported ZIP directory')
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         infos = archive.infolist()
-        if len(infos) != 7 or {i.filename for i in infos} != NAMES:
+        if len(infos) != 8 or {i.filename for i in infos} != NAMES:
             raise ValueError('unexpected artifact entries')
         for item in infos:
             kind = stat.S_IFMT(item.external_attr >> 16)
@@ -77,7 +77,9 @@ def unpack(raw, source_sha, digest):
             or identity['schema'] != 'mcpshka.source-identity/v1'
             or identity['source_digest'] != digest
             or any(type(identity[k]) is not int or not 0 < identity[k] <= 100000000 for k in ('file_count','total_bytes'))
-            or values['source-sha.txt'].decode().strip() != source_sha):
+            or values['source-sha.txt'].decode().strip() != source_sha
+            or values['source-tree.txt'].decode().strip() != tree
+            or not re.fullmatch('[a-f0-9]{40}', tree)):
         raise ValueError('artifact source mismatch')
     binary = values['mcpshka-linux-arm64']
     checksum = values['release-arm64-sha256.txt'].decode().split()
@@ -151,7 +153,7 @@ def prepare(request, url):
         raw = download(url)
     if sha(raw) != receipt['artifact_archive_sha256']:
         raise ValueError('archive digest mismatch')
-    binary, identity = unpack(raw, receipt['source_sha'], request['source_digest'])
+    binary, identity = unpack(raw, receipt['source_sha'], request['source_digest'], receipt['tree'])
     if expected_binary is not None and sha(binary) != expected_binary:
         raise ValueError('binary digest mismatch')
     receipt['binary_sha256'] = sha(binary)

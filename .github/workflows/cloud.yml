@@ -53,6 +53,7 @@ jobs:
           case "$SUITE" in release|race|fuzz|build|release-arm64) ;; *) exit 2 ;; esac
           mkdir -p "$RUNNER_TEMP/mcpshka-results"
           git rev-parse HEAD > "$RUNNER_TEMP/mcpshka-results/source-sha.txt"
+          git rev-parse HEAD^{tree} > "$RUNNER_TEMP/mcpshka-results/source-tree.txt"
           go version > "$RUNNER_TEMP/mcpshka-results/toolchain.txt"
       - name: Install native test dependencies
         run: |
