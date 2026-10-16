@@ -305,12 +305,18 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 	}
 	out.Paths = append(out.Paths, tsPath)
 
-	lan := Path{ID: "lan", Kind: "lan_transport", External: true, State: "down"}
+	// A failed address inventory is UNKNOWN, not proof that LAN is down.
+	// Neither a LAN address nor Tailscale transport proves an MCP backup path.
+	lan := Path{ID: "lan", Kind: "lan_transport", External: true, State: "unknown",
+		Reason: "LAN address inventory unavailable; management path unverified"}
 	if s.addresses != nil {
 		addrs, err := s.addresses()
 		if err != nil {
 			out.Warnings = append(out.Warnings, "local addresses: "+err.Error())
-		} else if len(addrs) > 0 {
+		} else if len(addrs) == 0 {
+			lan.State = "down"
+			lan.Reason = "no non-loopback LAN addresses observed"
+		} else {
 			sort.Strings(addrs)
 			lan.Address = addrs[0]
 			lan.TransportReady = true
