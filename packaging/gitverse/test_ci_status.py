@@ -11,38 +11,71 @@ BRANCH = "mcpshka-snapshots/" + "a" * 40
 SHA = "b" * 40
 
 
-def result(state="completed", conclusion="success", head=SHA, branch=BRANCH, ident=42):
-    return {"workflow_runs": [{"id": ident, "head_branch": branch, "head_sha": head,
-                               "status": state, "conclusion": conclusion}]}
+def result(state="completed", conclusion=None, head=SHA, branch=BRANCH,
+           ident=42, event="push", include_conclusion=False):
+    run = {"id": ident, "ref": "refs/heads/" + branch, "commit_sha": head,
+           "event": event, "status": state}
+    if include_conclusion:
+        run["conclusion"] = conclusion
+    return {"total_count": 1, "workflow_runs": [run]}
 
 
 class TestCIStatus(unittest.TestCase):
-    def test_exact_success_not_deploy_permission(self):
+    def test_documented_gitverse_completed_is_not_success(self):
         value = m.interpret(result(), BRANCH, SHA)
-        self.assertEqual(value["state"], "observed_pass")
+        self.assertEqual(value["state"], "HOLD")
+        self.assertEqual(value["runs"][0]["status"], "completed")
+        self.assertIsNone(value["runs"][0]["conclusion"])
         self.assertFalse(value["deploy_authorized"])
         self.assertEqual(value["trust"], "UNTRUSTED")
         self.assertTrue(value["complete_page"])
 
-    def test_wrong_branch_or_head_holds(self):
-        for payload in (result(branch="main"), result(head="c" * 40)):
+    def test_explicit_success_still_not_deploy_permission(self):
+        value = m.interpret(result(conclusion="success", include_conclusion=True), BRANCH, SHA)
+        self.assertEqual(value["state"], "observed_pass")
+        self.assertFalse(value["deploy_authorized"])
+
+    def test_live_gitverse_terminal_status_is_conclusion(self):
+        value = m.interpret(result(state="success"), BRANCH, SHA)
+        self.assertEqual(value["state"], "observed_pass")
+        self.assertEqual(value["runs"][0]["conclusion"], "success")
+        self.assertFalse(value["deploy_authorized"])
+        failure = m.interpret(result(state="failure"), BRANCH, SHA)
+        self.assertEqual(failure["state"], "HOLD")
+        with self.assertRaisesRegex(ValueError, "unknown_run_state"):
+            m.interpret(result(state="success", conclusion="failure",
+                               include_conclusion=True), BRANCH, SHA)
+
+    def test_wrong_branch_head_or_event_holds(self):
+        for payload in (result(branch="main"), result(head="c" * 40),
+                        result(event="workflow_dispatch")):
             self.assertEqual(m.interpret(payload, BRANCH, SHA)["state"], "HOLD")
 
     def test_running_failed_and_unknown_fail_closed(self):
-        for payload in (result("queued", None), result("in_progress", None),
-                        result("completed", "failure")):
+        for payload in (result("queued"), result("in_progress"),
+                        result("completed", "failure", include_conclusion=True)):
             self.assertEqual(m.interpret(payload, BRANCH, SHA)["state"], "HOLD")
         with self.assertRaisesRegex(ValueError, "unknown_run_state"):
-            m.interpret(result("completed", "unexpected"), BRANCH, SHA)
+            m.interpret(result("completed", "unexpected", include_conclusion=True), BRANCH, SHA)
 
-    def test_partial_page_holds_when_no_exact_matches(self):
-        payload = {"workflow_runs": [result(branch="main")["workflow_runs"][0] for _ in range(30)]}
+    def test_incomplete_or_unfiltered_page_holds(self):
+        payload = result(conclusion="success", include_conclusion=True)
+        payload["total_count"] = 31
         evidence = m.interpret(payload, BRANCH, SHA)
         self.assertFalse(evidence["complete_page"])
         self.assertEqual(evidence["state"], "HOLD")
 
     def test_malformed_or_oversized_fail(self):
-        for payload in ({}, {"workflow_runs": [None]}, {"workflow_runs": [result()["workflow_runs"][0]] * 31},
+        many = result()
+        many["workflow_runs"] *= 31
+        many["total_count"] = 31
+        missing_count = result()
+        del missing_count["total_count"]
+        duplicate = result()
+        duplicate["workflow_runs"] *= 2
+        duplicate["total_count"] = 2
+        for payload in ({}, {"workflow_runs": [None], "total_count": 1},
+                        many, missing_count, duplicate,
                         result(ident=-1), result(head="invalid")):
             with self.assertRaises(ValueError):
                 m.interpret(payload, BRANCH, SHA)
