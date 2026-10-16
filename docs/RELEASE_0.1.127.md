@@ -5,6 +5,14 @@ its deployment ID with UNKNOWN. It cannot overwrite a helper's independently
 persisted success or rollback result. Never retry an uncertain deployment with a
 new key.
 
+For new MCP attempts, the existing durable PENDING receipt reserves a gate-compatible
+deployment ID before any launch (receipt timestamp plus a domain-separated hash of
+its retry key and fingerprint). `mutation_probe` recovers that exact handle after a
+controller restart, even when the helper has already finished. The versioned inner
+operation prevents guessing IDs for legacy random-ID attempts. Observation leaves
+PENDING unchanged; a recovered handle never grants replay. Initial deployment
+receipts are exclusive and cannot overwrite an existing deployment identity.
+
 `project_deploy_reconcile`, `project_context.deployment_reconciliation` and
 `mcpshka deployment-status [deployment_id]` expose bounded durable observations.
 Every observation includes the original deployment ID as its correlation ID.

@@ -138,6 +138,14 @@ func newService(p *policy.Policy, stateDir, repoRoot, target, systemdRun string,
 }
 
 func (s *Service) Start(ctx context.Context, path, candidate, expectedVersion string) (Result, error) {
+	return s.StartReserved(ctx, path, candidate, expectedVersion, "")
+}
+
+// StartReserved uses an identity reserved by the durable MCP retry receipt.
+func (s *Service) StartReserved(ctx context.Context, path, candidate, expectedVersion, reservedID string) (Result, error) {
+	if reservedID != "" && !validID(reservedID) {
+		return Result{}, fmt.Errorf("invalid reserved deployment identity")
+	}
 	expectedVersion = strings.TrimSpace(expectedVersion)
 	if expectedVersion == "" || strings.ContainsAny(expectedVersion, " \t\r\n/") {
 		return Result{}, fmt.Errorf("expected_version must be a bare MCPshka version")
@@ -224,9 +232,12 @@ func (s *Service) Start(ctx context.Context, path, candidate, expectedVersion st
 		return Result{}, fmt.Errorf("candidate version %q is already installed", targetVersion)
 	}
 
-	id, err := deploymentID()
-	if err != nil {
-		return Result{}, err
+	id := reservedID
+	if id == "" {
+		id, err = deploymentID()
+		if err != nil {
+			return Result{}, err
+		}
 	}
 	if err := os.MkdirAll(s.stateDir, 0700); err != nil {
 		return Result{}, err
@@ -243,7 +254,7 @@ func (s *Service) Start(ctx context.Context, path, candidate, expectedVersion st
 		CurrentVersion: currentVersion,
 		StartedAt:      startedAt,
 	}
-	if err := writeStatus(statusPath, initial); err != nil {
+	if err := writeStatusMode(statusPath, initial, true); err != nil {
 		return Result{}, err
 	}
 
@@ -632,6 +643,10 @@ func validID(id string) bool {
 }
 
 func writeStatus(path string, status Status) error {
+	return writeStatusMode(path, status, false)
+}
+
+func writeStatusMode(path string, status Status, initial bool) error {
 	data, err := json.Marshal(status)
 	if err != nil {
 		return err
@@ -642,6 +657,16 @@ func writeStatus(path string, status Status) error {
 		return err
 	}
 	if db != nil {
+		if initial {
+			ok, err := db.PutIfAbsent("deploys/"+filepath.Base(path), data)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("deployment receipt already exists: HOLD")
+			}
+			return nil
+		}
 		return db.Put("deploys/"+filepath.Base(path), data)
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".deploy-status-*")
@@ -665,10 +690,21 @@ func writeStatus(path string, status Status) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmpName, path); err != nil {
+	if initial {
+		if err := os.Link(tmpName, path); err != nil {
+			return err
+		}
+	} else {
+		if err := os.Rename(tmpName, path); err != nil {
+			return err
+		}
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
 		return err
 	}
-	return nil
+	defer dir.Close()
+	return dir.Sync()
 }
 
 func runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {

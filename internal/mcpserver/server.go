@@ -2117,8 +2117,16 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 			CandidatePath   string
 			ExpectedVersion string
 		}{in.Path, in.CandidatePath, in.ExpectedVersion}
-		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_deploy", payload, func() (deploy.Result, error) {
-			return deploys.Start(ctx, in.Path, in.CandidatePath, in.ExpectedVersion)
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, reservedDeployOperation, payload, func() (deploy.Result, error) {
+			receipt, err := idempotencyStore.Lookup(in.IdempotencyKey)
+			if err != nil {
+				return deploy.Result{}, err
+			}
+			id, err := reservedDeploymentID(in.IdempotencyKey, receipt)
+			if err != nil {
+				return deploy.Result{}, err
+			}
+			return deploys.StartReserved(ctx, in.Path, in.CandidatePath, in.ExpectedVersion, id)
 		})
 		if logger := manager.AuditLogger(); logger != nil {
 			result := "accepted"

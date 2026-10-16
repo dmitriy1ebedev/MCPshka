@@ -475,6 +475,13 @@ func registerContractTools(r *toolRegistry) {
 		// before the outer receipt, recover only safe resource handles. Never
 		// rerun the handler or expose its result/lease/approval secrets.
 		if status.State != idempotency.Completed {
+			if in.Tool == "project_deploy" {
+				if inner, e := r.store.Lookup(in.Key); e == nil && inner.Operation == reservedDeployOperation {
+					if id, e := reservedDeploymentID(in.Key, inner); e == nil {
+						receipt.Output = map[string]any{"deployment_id": id}
+					}
+				}
+			}
 			if inner, e := r.store.Lookup(in.Key); e == nil && inner.Operation == in.Tool && inner.State == idempotency.Completed {
 				if _, e = r.store.ReadResult(in.Key, inner.Operation, inner.Fingerprint, &receipt.Output); e == nil {
 					out["handler_receipt"] = "completed"
