@@ -23,6 +23,38 @@ func TestReleaseJobKeepsURLPrivateAndBounded(t *testing.T) {
 		}
 	}
 }
+func TestReleaseJobAcceptsPinnedInboxArtifact(t *testing.T) {
+	in := ReleasePrepareInput{
+		ArtifactPath: "/var/lib/mcpshka/artifact-inbox/" + strings.Repeat("a", 32) + ".blob",
+		Version:      "0.1.125", CurrentVersion: "0.1.123",
+		SourceDigest: strings.Repeat("b", 64), Receipt: map[string]any{},
+		IdempotencyKey: "inbox",
+	}
+	args, opts, err := releaseJobInput(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(args)
+	if strings.Contains(string(raw), in.ArtifactPath) || opts.Env["MCPSHKA_RELEASE_FILE"] != in.ArtifactPath {
+		t.Fatal("inbox source leaked into job arguments")
+	}
+	for _, bad := range []string{
+		"/tmp/" + strings.Repeat("a", 32) + ".blob",
+		"/var/lib/mcpshka/artifact-inbox/../" + strings.Repeat("a", 32) + ".blob",
+		"/var/lib/mcpshka/artifact-inbox/" + strings.Repeat("A", 32) + ".blob",
+	} {
+		in.ArtifactPath = bad
+		if _, _, err = releaseJobInput(in); err == nil {
+			t.Fatalf("accepted unsafe inbox path %q", bad)
+		}
+	}
+	in.ArtifactPath = "/var/lib/mcpshka/artifact-inbox/" + strings.Repeat("a", 32) + ".blob"
+	in.ArtifactURL = "https://files.oaiusercontent.com/file"
+	if _, _, err = releaseJobInput(in); err == nil {
+		t.Fatal("accepted ambiguous artifact sources")
+	}
+}
+
 func TestReleaseStatusRejectsUnrelatedJob(t *testing.T) {
 	m := uploadManager(t)
 	s, e := m.StoreReceipt("unrelated", nil, m.StateDir(), "{}")

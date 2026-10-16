@@ -19,6 +19,7 @@ const releaseRunner = releaseRoot + "/packaging/native/release-artifact.py"
 
 type ReleasePrepareInput struct {
 	ArtifactURL    string         `json:"artifact_url"`
+	ArtifactPath   string         `json:"artifact_path,omitempty"`
 	Version        string         `json:"version"`
 	CurrentVersion string         `json:"current_version"`
 	SourceDigest   string         `json:"source_digest"`
@@ -41,9 +42,28 @@ func releaseJobInput(in ReleasePrepareInput) ([]string, jobs.StartOptions, error
 	if strings.TrimSpace(in.IdempotencyKey) == "" {
 		return nil, jobs.StartOptions{}, errors.New("release_prepare requires retry key")
 	}
-	u, e := url.Parse(in.ArtifactURL)
-	if e != nil || len(in.ArtifactURL) > 8192 || strings.ContainsAny(in.ArtifactURL, "\r\n\t ") || u.Scheme != "https" || u.User != nil || u.Fragment != "" || !strings.HasSuffix(u.Hostname(), ".oaiusercontent.com") || (u.Port() != "" && u.Port() != "443") {
-		return nil, jobs.StartOptions{}, errors.New("release artifact URL rejected")
+	if (in.ArtifactURL == "") == (in.ArtifactPath == "") {
+		return nil, jobs.StartOptions{}, errors.New("exactly one release artifact source required")
+	}
+	env := map[string]string{}
+	if in.ArtifactURL != "" {
+		u, e := url.Parse(in.ArtifactURL)
+		if e != nil || len(in.ArtifactURL) > 8192 || strings.ContainsAny(in.ArtifactURL, "\r\n\t ") || u.Scheme != "https" || u.User != nil || u.Fragment != "" || !strings.HasSuffix(u.Hostname(), ".oaiusercontent.com") || (u.Port() != "" && u.Port() != "443") {
+			return nil, jobs.StartOptions{}, errors.New("release artifact URL rejected")
+		}
+		env["MCPSHKA_RELEASE_URL"] = in.ArtifactURL
+	} else {
+		const prefix = "/var/lib/mcpshka/artifact-inbox/"
+		name := strings.TrimPrefix(in.ArtifactPath, prefix)
+		if !strings.HasPrefix(in.ArtifactPath, prefix) || len(name) != 37 || !strings.HasSuffix(name, ".blob") {
+			return nil, jobs.StartOptions{}, errors.New("release artifact inbox path rejected")
+		}
+		for _, c := range name[:32] {
+			if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+				return nil, jobs.StartOptions{}, errors.New("release artifact inbox ID rejected")
+			}
+		}
+		env["MCPSHKA_RELEASE_FILE"] = in.ArtifactPath
 	}
 	payload := map[string]any{"version": in.Version, "current_version": in.CurrentVersion, "source_digest": in.SourceDigest, "receipt": in.Receipt}
 	raw, e := json.Marshal(payload)
@@ -53,7 +73,7 @@ func releaseJobInput(in ReleasePrepareInput) ([]string, jobs.StartOptions, error
 	return []string{"-I", releaseRunner, string(raw)}, jobs.StartOptions{
 		Timeout: 120 * time.Second, OutputLimitBytes: 8192, MemoryLimitBytes: 256 << 20,
 		CPUTimeLimit: 60 * time.Second, CPUQuotaPercent: 100, ProcessLimit: 8, PrivateTemp: true,
-		Env: map[string]string{"MCPSHKA_RELEASE_URL": in.ArtifactURL},
+		Env: env,
 	}, nil
 }
 func startRelease(m *jobs.Manager, store *idempotency.Store, in ReleasePrepareInput) (jobs.Snapshot, error) {

@@ -131,7 +131,24 @@ def prepare(request, url):
     space = shutil.disk_usage(REPO)
     if space.free - (96 << 20) < max(3 << 30, space.total // 10):
         raise ValueError('insufficient free space')
-    raw = download(url)
+    if url is None:
+        source = os.environ.pop('MCPSHKA_RELEASE_FILE')
+        if not re.fullmatch(r'/var/lib/mcpshka/artifact-inbox/[a-f0-9]{32}\.blob', source):
+            raise ValueError('invalid artifact inbox path')
+        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o077 or not 22 <= info.st_size <= MAX:
+                raise ValueError('unsafe artifact inbox file')
+            with os.fdopen(fd, 'rb', closefd=False) as stream:
+                raw = stream.read(MAX + 1)
+            after = os.fstat(fd)
+            if len(raw) != info.st_size or (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns) != (after.st_dev, after.st_ino, after.st_mtime_ns, after.st_ctime_ns):
+                raise ValueError('artifact inbox file changed')
+        finally:
+            os.close(fd)
+    else:
+        raw = download(url)
     if sha(raw) != receipt['artifact_archive_sha256']:
         raise ValueError('archive digest mismatch')
     binary, identity = unpack(raw, receipt['source_sha'], request['source_digest'])
@@ -160,7 +177,9 @@ def prepare(request, url):
 if __name__ == '__main__':
     try:
         request = json.loads(sys.argv[1])
-        url = os.environ.pop('MCPSHKA_RELEASE_URL')
+        url = os.environ.pop('MCPSHKA_RELEASE_URL', None)
+        if (url is None) == ('MCPSHKA_RELEASE_FILE' not in os.environ):
+            raise ValueError('exactly one artifact source required')
         print(json.dumps(prepare(request, url), sort_keys=True))
     except Exception:
         # Exceptions from URL libraries can contain signed URLs.
