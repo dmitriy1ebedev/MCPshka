@@ -10,13 +10,54 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/controlplane"
 	"mcpshka/internal/filesystem"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/laneprovider"
+	"mcpshka/internal/networkops"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectprofile"
 	"mcpshka/internal/roadmapscan"
 	"mcpshka/internal/statestore"
 )
+
+func TestNetworkStageStatusKeepsPartialEvidenceWhenLANEUnavailable(t *testing.T) {
+	control := controlplane.Snapshot{Primary: "openai_tunnel", EmergencyState: "healthy"}
+	lane := laneprovider.Status{}
+	network := networkops.StateDigest{}
+
+	partial := makeNetworkStageStatus(control, lane, errors.New("permission denied"), network, nil)
+	if !partial.Partial || partial.Control.Primary != control.Primary ||
+		partial.LANE != nil || partial.LANEState != "unknown" ||
+		partial.Network == nil || partial.NetworkState != "observed" || len(partial.Warnings) != 1 {
+		t.Fatalf("LANE failure erased good control/network evidence: %+v", partial)
+	}
+	encoded, err := json.Marshal(partial)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := fields["lane"]; present {
+		t.Fatalf("unknown LANE status serialized as verified zero value: %s", encoded)
+	}
+	if _, present := fields["network"]; !present {
+		t.Fatalf("valid independent network observation omitted: %s", encoded)
+	}
+
+	unavailable := makeNetworkStageStatus(control, lane, errors.New("denied"), network, errors.New("network unavailable"))
+	if !unavailable.Partial || unavailable.LANE != nil || unavailable.Network != nil ||
+		unavailable.LANEState != "unknown" || unavailable.NetworkState != "unknown" || len(unavailable.Warnings) != 2 {
+		t.Fatalf("unknown observations incorrectly promoted: %+v", unavailable)
+	}
+	complete := makeNetworkStageStatus(control, lane, nil, network, nil)
+	if complete.Partial || complete.LANE == nil || complete.Network == nil ||
+		complete.LANEState != "observed" || complete.NetworkState != "observed" || len(complete.Warnings) != 0 {
+		t.Fatalf("healthy status no longer complete: %+v", complete)
+	}
+}
 
 func TestRescueStatusDistinguishesMissingAndUntrustedHelper(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rescue.py")
