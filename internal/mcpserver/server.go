@@ -224,6 +224,11 @@ type FSPatchInput struct {
 	IdempotencyKey       string "json:\"idempotency_key\" jsonschema:\"Required retry key for this exact patch request.\""
 }
 
+type HostRelocatePlanInput struct {
+	Source      string `json:"source" jsonschema:"Canonical existing source path within allowed scope."`
+	Destination string `json:"destination" jsonschema:"Canonical absent destination path in allowed scope."`
+}
+
 type HostStorageInventoryInput struct {
 	Path string `json:"path" jsonschema:"Project directory within an allowed filesystem root."`
 }
@@ -1720,6 +1725,12 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 				result.Leases = "known: no writer lease"
 			}
 		}
+		activity := manager.ProjectActivity(path, 64)
+		if activity.Truncated || activity.UnknownCount > 0 {
+			result.ActiveJobs = fmt.Sprintf("unknown: %d active/uncertain jobs, %d unknown, truncated=%t", activity.Count, activity.UnknownCount, activity.Truncated)
+		} else {
+			result.ActiveJobs = fmt.Sprintf("known: %d tracked active jobs", activity.Count)
+		}
 		return result, nil
 	}
 	addTool(registry, &mcp.Tool{
@@ -1740,6 +1751,15 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 			return nil, systeminfo.HostHousekeepingPlan{}, err
 		}
 		return nil, systeminfo.PlanHostHousekeeping(inventory), nil
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "host_relocate_plan",
+		Description: "Read-only evidence and dependency review for a proposed filesystem relocation. Returns HOLD until fixed source identity, systemd, Docker, Git worktrees, Python environments, jobs and rollback are all verified. Does not move data.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in HostRelocatePlanInput) (*mcp.CallToolResult, systeminfo.HostRelocatePlan, error) {
+		out, err := systeminfo.PlanHostRelocate(ctx, manager.Policy(), in.Source, in.Destination)
+		return nil, out, err
 	})
 
 	addTool(registry, &mcp.Tool{

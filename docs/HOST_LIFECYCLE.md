@@ -24,7 +24,10 @@ does not disable ownership, fencing, explicit approval, or rollback gates.
       each deletion recheck fingerprints, process and Docker mounts, leases,
       concurrent builds, source changes and immutable production pins. Any
       UNKNOWN yields HOLD and never retries destructive work blindly.
-- [ ] `host_relocate_plan/apply/status`: enumerate systemd, Docker compose
+- [x] `host_relocate_plan` (read-only): validates canonical paths, rejects aliases,
+      existing/nested destinations and pins inode/device, size and bounded SHA;
+      unknown dependencies remain explicit HOLD.
+- [ ] `host_relocate_apply/status`: enumerate systemd, Docker compose
       binds, symlinks, Python venv references, Git worktrees and installation
       scripts. Prove source and destination identities, preserve ownership and
       metadata. Journal transition stages, copy + fsync, revalidate, guarded
