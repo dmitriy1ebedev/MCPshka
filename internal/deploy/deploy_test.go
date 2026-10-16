@@ -3,6 +3,7 @@ package deploy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"testing"
 
 	"mcpshka/internal/policy"
+	"mcpshka/internal/statestore"
 )
 
 func writeVersionBinary(t *testing.T, path, version string) {
@@ -536,5 +538,47 @@ func TestCandidateSnapshotBudget(t *testing.T) {
 	if pin, err := protectedCandidate(context.Background(), path, &budget); err == nil {
 		pin.file.Close()
 		t.Fatal("budget exceeded")
+	}
+}
+
+func TestStartReservedUsesDurableIdentityAndNeverOverwritesReceipt(t *testing.T) {
+	for _, sqlite := range []bool{false, true} {
+		t.Run(fmt.Sprint(sqlite), func(t *testing.T) {
+			calls := 0
+			id := "1792159092900-1e327387d562"
+			s, repo, candidate, stateDir := testService(t, func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				calls++
+				if args[len(args)-5] != id {
+					t.Fatalf("runner lost reserved identity: %v", args)
+				}
+				return nil, nil
+			})
+			if sqlite {
+				if err := os.MkdirAll(filepath.Dir(stateDir), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := statestore.Open(filepath.Join(filepath.Dir(stateDir), "state.db")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(filepath.Dir(stateDir), "state.mode"), []byte("sqlite-v1\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			out, err := s.StartReserved(context.Background(), repo, candidate, "0.1.a.25", id)
+			if err != nil || out.DeploymentID != id || calls != 1 {
+				t.Fatalf("reserved start=%+v calls=%d err=%v", out, calls, err)
+			}
+			terminal := Status{DeploymentID: id, State: "succeeded", FinishedAt: "2026-10-16T00:00:00Z"}
+			if err := writeStatus(out.StatusPath, terminal); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.StartReserved(context.Background(), repo, candidate, "0.1.a.25", id); err == nil {
+				t.Fatal("existing identity was launched again")
+			}
+			after, err := s.Status(id)
+			if err != nil || after.State != "succeeded" || after.FinishedAt != terminal.FinishedAt || calls != 1 {
+				t.Fatalf("terminal overwritten: %+v calls=%d err=%v", after, calls, err)
+			}
+		})
 	}
 }
