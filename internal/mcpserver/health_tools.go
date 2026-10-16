@@ -60,7 +60,7 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 					continue
 				}
 				summary[name] = v.ActiveState
-				if v.ActiveState != "active" && state == "ok" {
+				if v.ActiveState != "active" && state != "unknown" {
 					state = "degraded"
 				}
 			}
