@@ -7,10 +7,11 @@ import re
 import stat
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 TOKEN = "/var/lib/mcpshka/gitverse/api_token"
-URL = "https://api.gitverse.ru/repos/dmitriy_1ebedev/mcpshka/actions/runs?per_page=30"
+URL = "https://api.gitverse.ru/repos/dmitriy_1ebedev/mcpshka/actions/runs"
 LIMIT = 128 * 1024
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 BRANCH = re.compile(r"mcpshka-snapshots/[0-9a-f]{40}\Z")
@@ -38,37 +39,53 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def interpret(payload, branch, expected):
+    # GitVerse run records use ref/commit_sha, not GitHub's head_branch/head_sha.
+    # The documented GitVerse result has status=completed but no conclusion:
+    # completion alone must NEVER be promoted to an observed CI success.
     if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
         raise ValueError("invalid_provider_result")
     runs = payload["workflow_runs"]
-    if len(runs) > 30:
-        raise ValueError("result_budget")
+    count = payload.get("total_count")
+    if type(count) is not int or count < len(runs) or len(runs) > 30:
+        raise ValueError("invalid_result_count")
     matched = []
+    seen = set()
     for item in runs:
         if not isinstance(item, dict):
             raise ValueError("invalid_run")
-        if item.get("head_branch") != branch:
+        if item.get("ref") != "refs/heads/" + branch or item.get("event") != "push":
             continue
-        head = item.get("head_sha")
+        head = item.get("commit_sha")
         if not isinstance(head, str) or not SHA.fullmatch(head):
             raise ValueError("invalid_head")
         if expected and head != expected:
             continue
         ident = item.get("id")
-        if type(ident) is not int or ident <= 0:
+        if type(ident) is not int or ident <= 0 or ident in seen:
             raise ValueError("invalid_run_id")
+        seen.add(ident)
         status = item.get("status")
-        result = item.get("conclusion")
-        if status not in ("queued", "in_progress", "completed") or result not in (
+        conclusion = item.get("conclusion")
+        # Live GitVerse returns terminal status "success"/"failure", unlike
+        # the documented example using "completed" without a conclusion.
+        if status in ("success", "failure"):
+            if conclusion is not None and conclusion != status:
+                raise ValueError("unknown_run_state")
+            conclusion = status
+        elif status not in ("queued", "in_progress", "completed") or conclusion not in (
                 None, "success", "failure", "cancelled", "timed_out", "skipped", "neutral"):
             raise ValueError("unknown_run_state")
-        matched.append({"id": ident, "head_sha": head, "status": status, "conclusion": result})
+        # A documented "completed" without a conclusion remains UNKNOWN.
+        matched.append({"id": ident, "head_sha": head, "status": status,
+                        "conclusion": conclusion})
+    complete = count == len(runs)
     state = "HOLD"
-    if len(runs) < 30 and matched and all(x["status"] == "completed" and x["conclusion"] == "success" for x in matched):
+    if complete and matched and all(x["status"] in ("completed", "success")
+                                    and x["conclusion"] == "success" for x in matched):
         state = "observed_pass"
     return {"schema": "mcpshka.gitverse-ci-observation/v1", "state": state,
             "branch": branch, "expected_head": expected, "runs": matched,
-            "complete_page": len(runs) < 30,
+            "complete_page": complete,
             "trust": "UNTRUSTED", "deploy_authorized": False}
 
 
@@ -81,7 +98,10 @@ def main():
         return fail("invalid_source_identity")
     try:
         secret = token_bytes()
-        req = urllib.request.Request(URL, headers={
+        # GitVerse currently responds HTTP 400 to slash-containing snapshot
+        # branch filters. Filter exact ref and SHA locally; incomplete pages HOLD.
+        query = urllib.parse.urlencode({"event": "push", "per_page": "30", "page": "1"})
+        req = urllib.request.Request(URL + "?" + query, headers={
             "Authorization": "Bearer " + secret,
             "Accept": "application/vnd.gitverse.object+json;version=latest"})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
