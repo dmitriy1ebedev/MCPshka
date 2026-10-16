@@ -41,6 +41,38 @@ func (s *Service) AcquireManaged(path, executionID string, m *jobs.Manager) (Acq
 	return out, err
 }
 
+// WithInteractiveHolder admits only the current tracked interactive owner for
+// one synchronous filesystem effect. It never admits tokenless jobs or managed
+// lease tokens. Local release is serialized with the effect; a different
+// daemon still needs the root writer gate and SQLite holder proof.
+func (s *Service) WithInteractiveHolder(path, token string, effect func() error) error {
+	if token == "" || effect == nil || s.database == nil || s.stateErr != nil {
+		return errors.New("tracked interactive holder and SQLite authority required: HOLD")
+	}
+	s.interactiveMu.Lock()
+	defer s.interactiveMu.Unlock()
+	root, err := s.projectRoot(path)
+	if err != nil {
+		return err
+	}
+	fence, err := s.lockInteractiveFence(root)
+	if err != nil {
+		return err
+	}
+	defer fence.Close()
+	if err := s.writerAdmission(root); err != nil {
+		return err
+	}
+	holder, err := s.ValidateHolder(root, token)
+	if err != nil {
+		return err
+	}
+	if holder.OwnerJobID != "" || !validExecutionID(holder.ExecutionID) || holder.Generation == 0 || holder.ReconciliationRequired {
+		return errors.New("interactive holder identity requires reconciliation: HOLD")
+	}
+	return effect()
+}
+
 // Guard applies at the shared native-job admission point. Reserved identities
 // are internal only; ordinary exec_start cannot impersonate a managed owner.
 func (s *Service) Guard(path, reservedID string) error {
