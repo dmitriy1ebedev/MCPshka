@@ -247,13 +247,12 @@ func (s *Service) Start(ctx context.Context, path, candidate, expectedVersion st
 		"--property=TimeoutStartSec=300s",
 		"--property=UMask=0077",
 		helperReal,
-	}
-	if brokerclient.Enabled() {
-		// The installed root-owned release gate accepts a sealed candidate path.
-		// Legacy positional deploy arguments are not supported by that helper.
-		args = append(args, candidateReal)
-	} else {
-		args = append(args, "deploy", id, candidateReal, targetVersion, currentVersion, statusPath)
+		"deploy",
+		id,
+		candidateReal,
+		targetVersion,
+		currentVersion,
+		statusPath,
 	}
 	output, err := s.run(ctx, s.systemdRun, args...)
 	if err != nil {
