@@ -224,6 +224,10 @@ type FSPatchInput struct {
 	IdempotencyKey       string "json:\"idempotency_key\" jsonschema:\"Required retry key for this exact patch request.\""
 }
 
+type HostStorageInventoryInput struct {
+	Path string `json:"path" jsonschema:"Project directory within an allowed filesystem root."`
+}
+
 type FSStatInput struct {
 	Path string `json:"path" jsonschema:"Allowed file or directory path to inspect without following the final symlink."`
 }
@@ -1690,6 +1694,52 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 			return out, err
 		})
 		return nil, out, err
+	})
+
+	// Housekeeping starts with evidence only: no filenames or ages authorize deletion.
+	makeHostInventory := func(ctx context.Context, path string) (systeminfo.HostStorageInventory, error) {
+		result, err := systeminfo.InventoryHostStorage(ctx, manager.Policy(), path)
+		if err != nil {
+			return result, err
+		}
+		if status, e := git.Status(path, 8192); e == nil {
+			if status.Truncated {
+				result.Git = "unknown: Git status truncated"
+			} else if status.Dirty {
+				result.Git = "known: uncommitted changes"
+			} else {
+				result.Git = "known: clean"
+			}
+		}
+		if lease, e := leases.Status(path); e == nil {
+			if lease.Held {
+				result.Leases = "known: writer lease active"
+			} else if lease.ReconciliationRequired {
+				result.Leases = "unknown: owner reconciliation required"
+			} else {
+				result.Leases = "known: no writer lease"
+			}
+		}
+		return result, nil
+	}
+	addTool(registry, &mcp.Tool{
+		Name:        "host_storage_inventory",
+		Description: "Inspect storage purposes, bounded sizes and Git/writer evidence. Inaccessible production, mounts, processes and jobs are explicitly UNKNOWN; never interpreted as disposable.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in HostStorageInventoryInput) (*mcp.CallToolResult, systeminfo.HostStorageInventory, error) {
+		out, err := makeHostInventory(ctx, in.Path)
+		return nil, out, err
+	})
+	addTool(registry, &mcp.Tool{
+		Name:        "host_housekeeping_plan",
+		Description: "Conservative KEEP/REVIEW storage plan with exact zero verified reclaim until process, Docker mounts, jobs, leases and pinned production/rollback evidence are available. Never deletes files.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in HostStorageInventoryInput) (*mcp.CallToolResult, systeminfo.HostHousekeepingPlan, error) {
+		inventory, err := makeHostInventory(ctx, in.Path)
+		if err != nil {
+			return nil, systeminfo.HostHousekeepingPlan{}, err
+		}
+		return nil, systeminfo.PlanHostHousekeeping(inventory), nil
 	})
 
 	addTool(registry, &mcp.Tool{
