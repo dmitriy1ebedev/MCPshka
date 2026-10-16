@@ -142,10 +142,19 @@ def main():
     host_constrained=constrained_arm_host()
     if host_constrained and args.tier=='RELEASE' and args.run:
         raise ValueError('H96 is a production host: RELEASE must run on pinned cloud CI; local release tests are prohibited')
+    # Full repository validation is deferred to cloud CI below. The local
+    # package allowlist is applied before constructing runnable steps.
     deferred_remote=[]
     if host_constrained and args.tier in ('FAST','INTEGRATION'):
         deferred_remote=sorted(set(packages)-HOST_SMOKE_PACKAGES)
         packages=[package for package in packages if package in HOST_SMOKE_PACKAGES]
+    # Production ARM hosts must not compile the entire repository locally.
+    # Heavy full-repository test and vet remain cloud release responsibilities.
+    if host_constrained and args.run and args.tier in ('FAST', 'INTEGRATION'):
+        os.environ['GOMAXPROCS'] = '1'
+        os.environ['GOFLAGS'] = '-p=1'
+        # Keep compiler heap pressure bounded even when Go's cache is cold.
+        os.environ['GOMEMLIMIT'] = '320MiB'
     steps=commands(args.tier,packages,reasons,sorted(changed))
     inputs=capture(['git','ls-files','-z'],root).split(b'\0')
     fingerprint=hashlib.sha256()
