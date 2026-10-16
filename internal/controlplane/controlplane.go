@@ -393,6 +393,16 @@ func (s *Service) Preflight(ctx context.Context, req MutationRequest) (Preflight
 			return decide(out, DecisionForbidden, false, "new management path is not independently verified",
 				"verify the new management path before disabling the old path"), nil
 		}
+		// A verified endpoint is not a safe cutover target when the same
+		// staged mutation also changes or removes that endpoint.
+		affectedSet := map[string]struct{}{}
+		for _, id := range affected {
+			affectedSet[id] = struct{}{}
+		}
+		if managementPathAffected(newPath, affectedSet) {
+			return decide(out, DecisionForbidden, false, "new management path is inside the affected blast radius",
+				"keep the verified new management path outside the provider change plan"), nil
+		}
 	}
 
 	switch req.Kind {
@@ -427,9 +437,17 @@ func (s *Service) Preflight(ctx context.Context, req MutationRequest) (Preflight
 			return decide(out, DecisionForbidden, false, "LANE is authoritative for persistent network state on this node",
 				"obtain lane.plan and apply through lane/laned"), nil
 		}
-		if len(req.AffectedPaths) == 0 {
+		if len(affected) == 0 {
 			return decide(out, DecisionApprovalRequired, false, "network blast radius is unknown",
 				"obtain provider plan with affected management paths"), nil
+		}
+		// A supplied but empty or unrecognized path name cannot attest the
+		// blast radius. Accept only identities from the observed control paths.
+		for _, id := range affected {
+			if _, ok := findPath(snap, id); !ok {
+				return decide(out, DecisionApprovalRequired, false, "network blast radius contains an unknown control path",
+					"obtain provider plan using known control_path_status identities"), nil
+			}
 		}
 		if blast.PrimaryAffected && !blast.VerifiedBackupExists {
 			return decide(out, DecisionForbidden, false, "mutation can affect the only verified external management path",
@@ -511,20 +529,34 @@ func recoveryEvidence(s Snapshot, req MutationRequest, blast BlastRadius) Recove
 	}
 }
 
+// managementPathAffected models known dependencies, not merely identical path
+// IDs. Outbound MCP tunnels depend on this node's local MCP service; a change
+// to local_loopback also affects them. Independent OOB paths do not.
+func managementPathAffected(path Path, affected map[string]struct{}) bool {
+	if _, ok := affected[path.ID]; ok {
+		return true
+	}
+	if path.Kind == "outbound_mcp_tunnel" {
+		_, localAffected := affected["local_loopback"]
+		return localAffected
+	}
+	return false
+}
+
 func blastRadius(s Snapshot, affected []string) BlastRadius {
 	out := BlastRadius{AffectedPaths: append([]string(nil), affected...)}
 	affectedSet := map[string]struct{}{}
 	for _, id := range affected {
 		affectedSet[id] = struct{}{}
-		if id == s.Primary {
-			out.PrimaryAffected = true
-		}
+	}
+	if primary, found := findPath(s, s.Primary); found {
+		out.PrimaryAffected = managementPathAffected(primary, affectedSet)
 	}
 	for _, p := range s.Paths {
-		if !p.External || !p.ManagementReady || !p.Verified {
+		if p.ID == s.Primary || !p.External || !p.ManagementReady || !p.Verified {
 			continue
 		}
-		if _, hit := affectedSet[p.ID]; hit {
+		if managementPathAffected(p, affectedSet) {
 			continue
 		}
 		out.VerifiedBackupExists = true
