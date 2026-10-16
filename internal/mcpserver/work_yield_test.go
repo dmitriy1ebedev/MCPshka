@@ -153,11 +153,11 @@ func TestWorkYieldHoldsPendingAndUnknownDeployments(t *testing.T) {
 	for _, state := range []string{"running", "unknown", "corrupt"} {
 		t.Run(state, func(t *testing.T) {
 			m, s, in := yieldFixture(t)
-			data := []byte("{\"state\":\"" + state + "\"}")
+			data := []byte("{\"deployment_id\":\"1792159092900-1e327387d562\",\"state\":\"" + state + "\"}")
 			if state == "corrupt" {
 				data = []byte("{")
 			}
-			if e := m.Database().Put("deploys/canary.json", data); e != nil {
+			if e := m.Database().Put("deploys/1792159092900-1e327387d562.json", data); e != nil {
 				t.Fatal(e)
 			}
 			out, e := workYield(context.Background(), m, s, in)

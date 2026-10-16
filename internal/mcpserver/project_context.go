@@ -34,25 +34,26 @@ type ProjectClaim struct {
 	Revision    string `json:"revision"`
 }
 type ProjectContext struct {
-	Trust             string                `json:"trust"`
-	CapturedAt        time.Time             `json:"captured_at"`
-	Root              string                `json:"root"`
-	Revision          string                `json:"revision,omitempty"`
-	Git               gitops.StatusResult   `json:"git"`
-	Roadmap           *roadmapscan.Snapshot `json:"roadmap,omitempty"`
-	CurrentItem       *roadmapscan.Phase    `json:"current_item,omitempty"`
-	Claim             *ProjectClaim         `json:"claim,omitempty"`
-	Profile           string                `json:"profile,omitempty"`
-	ProfileSource     string                `json:"profile_source,omitempty"`
-	Workflows         []string              `json:"workflows,omitempty"`
-	Test              *project.TestPlan     `json:"test,omitempty"`
-	Build             *project.BuildPlan    `json:"build,omitempty"`
-	DeployProfile     string                `json:"deploy_profile,omitempty"`
-	VerifyProfile     string                `json:"verify_profile,omitempty"`
-	Lease             projectlease.Status   `json:"lease"`
-	Jobs              jobs.ProjectActivity  `json:"jobs"`
-	DeploymentPending bool                  `json:"deployment_pending"`
-	Warnings          []string              `json:"warnings,omitempty"`
+	Trust                    string                `json:"trust"`
+	CapturedAt               time.Time             `json:"captured_at"`
+	Root                     string                `json:"root"`
+	Revision                 string                `json:"revision,omitempty"`
+	Git                      gitops.StatusResult   `json:"git"`
+	Roadmap                  *roadmapscan.Snapshot `json:"roadmap,omitempty"`
+	CurrentItem              *roadmapscan.Phase    `json:"current_item,omitempty"`
+	Claim                    *ProjectClaim         `json:"claim,omitempty"`
+	Profile                  string                `json:"profile,omitempty"`
+	ProfileSource            string                `json:"profile_source,omitempty"`
+	Workflows                []string              `json:"workflows,omitempty"`
+	Test                     *project.TestPlan     `json:"test,omitempty"`
+	Build                    *project.BuildPlan    `json:"build,omitempty"`
+	DeployProfile            string                `json:"deploy_profile,omitempty"`
+	VerifyProfile            string                `json:"verify_profile,omitempty"`
+	Lease                    projectlease.Status   `json:"lease"`
+	Jobs                     jobs.ProjectActivity  `json:"jobs"`
+	DeploymentPending        bool                  `json:"deployment_pending"`
+	DeploymentReconciliation deploy.Reconciliation `json:"deployment_reconciliation"`
+	Warnings                 []string              `json:"warnings,omitempty"`
 }
 
 // Read-only evidence, never authority to take over, execute or mark a phase DONE.
@@ -94,7 +95,8 @@ func projectContext(m *jobs.Manager, in ProjectContextInput) (ProjectContext, er
 		return out, err
 	}
 	out.Jobs = m.ProjectActivity(out.Root, 16)
-	out.DeploymentPending, err = deploy.New(p, filepath.Join(state, "deploys")).Pending()
+	out.DeploymentReconciliation, err = deploy.New(p, filepath.Join(state, "deploys")).Reconcile()
+	out.DeploymentPending = out.DeploymentReconciliation.Pending
 	if err != nil {
 		return out, err
 	}

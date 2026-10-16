@@ -90,6 +90,24 @@ func main() {
 		if !result.OK {
 			os.Exit(1)
 		}
+	case "deployment-status":
+		if len(os.Args) > 3 {
+			log.Fatal("usage: mcpshka deployment-status [deployment_id]")
+		}
+		svc := deploy.New(policy.Default(), "/var/lib/mcpshka/deploys")
+		var result any
+		var err error
+		if len(os.Args) == 3 {
+			result, err = svc.Status(os.Args[2])
+		} else {
+			result, err = svc.Reconcile()
+		}
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
+			log.Fatal(err)
+		}
 	case "deploy-self":
 		if len(os.Args) != 4 {
 			fmt.Fprintln(os.Stderr, "usage: mcpshka deploy-self <candidate_path> <expected_version>")
@@ -173,7 +191,7 @@ func main() {
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|version]\n")
 		os.Exit(2)
 	}
 }

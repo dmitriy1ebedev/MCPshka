@@ -114,7 +114,7 @@ func TestStartRejectsUnsafeCandidateAndVersionMismatch(t *testing.T) {
 	}
 }
 
-func TestStartRunnerFailurePersistsFailedStatus(t *testing.T) {
+func TestStartLostLaunchReplyPreservesUnknownStatus(t *testing.T) {
 	s, repo, candidate, stateDir := testService(t, func(context.Context, string, ...string) ([]byte, error) {
 		return []byte("denied"), errors.New("runner failed")
 	})
@@ -122,6 +122,7 @@ func TestStartRunnerFailurePersistsFailedStatus(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "runner failed") {
 		t.Fatalf("unexpected error: %v", err)
 	}
+	launchErr := err
 	entries, err := os.ReadDir(stateDir)
 	if err != nil {
 		t.Fatal(err)
@@ -134,8 +135,38 @@ func TestStartRunnerFailurePersistsFailedStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status.State != "failed" {
-		t.Fatalf("state=%q want failed", status.State)
+	if status.State != "accepted" || status.FinishedAt != "" {
+		t.Fatalf("uncertain launch became terminal: %+v", status)
+	}
+	if !strings.Contains(launchErr.Error(), id) || !strings.Contains(launchErr.Error(), "UNKNOWN") {
+		t.Fatalf("lost reply does not identify reconciliation target: %v", launchErr)
+	}
+	var unknown interface{ UnknownOutcome() bool }
+	if !errors.As(launchErr, &unknown) || !unknown.UnknownOutcome() {
+		t.Fatal("idempotency would record false terminal failure")
+	}
+}
+
+func TestStartLostReplyCannotOverwriteHelperSuccess(t *testing.T) {
+	s, repo, candidate, _ := testService(t, func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		id := args[len(args)-5]
+		path := args[len(args)-1]
+		if err := writeStatus(path, Status{DeploymentID: id, State: "succeeded"}); err != nil {
+			t.Fatal(err)
+		}
+		return nil, context.DeadlineExceeded
+	})
+	_, err := s.Start(context.Background(), repo, candidate, "0.1.a.25")
+	if err == nil {
+		t.Fatal("lost reply reported success")
+	}
+	files, err := os.ReadDir(s.stateDir)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("receipts=%v err=%v", files, err)
+	}
+	status, err := s.Status(strings.TrimSuffix(files[0].Name(), ".json"))
+	if err != nil || status.State != "succeeded" {
+		t.Fatalf("helper success overwritten: %+v err=%v", status, err)
 	}
 }
 

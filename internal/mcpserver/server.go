@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.126"
+const Version = "0.1.127"
 
 type EmptyInput struct{}
 
@@ -81,6 +81,8 @@ type NetworkStageApplyResult struct {
 	After     networkops.StateDigest   `json:"after"`
 }
 
+// A read-only status remains usable during a LANE socket outage. Missing
+// evidence is omitted, never converted to zero-valued "inactive" evidence.
 type NetworkStageStatusResult struct {
 	Control      controlplane.Snapshot   `json:"control"`
 	LANE         *laneprovider.Status    `json:"lane,omitempty"`
@@ -2185,6 +2187,15 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 				Details: map[string]any{"operation_id": out.OperationID, "unit": out.Unit, "status_path": out.StatusPath},
 			})
 		}
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "project_deploy_reconcile",
+		Description: "Read bounded durable deployment evidence, correlation IDs and stale/UNKNOWN blockers after restart or lost replies. Never rewrites terminal state, retries, deploys or grants authority. Pending remains HOLD until independently reconciled.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in EmptyInput) (*mcp.CallToolResult, deploy.Reconciliation, error) {
+		out, err := deploys.Reconcile()
 		return nil, out, err
 	})
 

@@ -28,16 +28,20 @@ const (
 )
 
 type Status struct {
-	DeploymentID     string `json:"deployment_id"`
-	State            string `json:"state"`
-	TargetVersion    string `json:"target_version,omitempty"`
-	CurrentVersion   string `json:"current_version,omitempty"`
-	InstalledVersion string `json:"installed_version,omitempty"`
-	RollbackVersion  string `json:"rollback_version,omitempty"`
-	StartedAt        string `json:"started_at,omitempty"`
-	FinishedAt       string `json:"finished_at,omitempty"`
-	ExternalDNS      string `json:"external_dns,omitempty"`
-	ExternalHTTPS    string `json:"external_https,omitempty"`
+	CorrelationID          string `json:"correlation_id,omitempty"`
+	DeploymentID           string `json:"deployment_id"`
+	State                  string `json:"state"`
+	TargetVersion          string `json:"target_version,omitempty"`
+	CurrentVersion         string `json:"current_version,omitempty"`
+	InstalledVersion       string `json:"installed_version,omitempty"`
+	RollbackVersion        string `json:"rollback_version,omitempty"`
+	StartedAt              string `json:"started_at,omitempty"`
+	FinishedAt             string `json:"finished_at,omitempty"`
+	ExternalDNS            string `json:"external_dns,omitempty"`
+	ExternalHTTPS          string `json:"external_https,omitempty"`
+	ReconciliationRequired bool   `json:"reconciliation_required,omitempty"`
+	ReasonCode             string `json:"reason_code,omitempty"`
+	NextAction             string `json:"next_action,omitempty"`
 }
 
 type Result struct {
@@ -91,6 +95,11 @@ type CandidateCleanup struct {
 }
 
 type commandRunner func(context.Context, string, ...string) ([]byte, error)
+
+type launchUnknownError struct{ error }
+
+func (launchUnknownError) UnknownOutcome() bool { return true }
+func (e launchUnknownError) Unwrap() error      { return e.error }
 
 type Service struct {
 	policy     *policy.Policy
@@ -256,11 +265,8 @@ func (s *Service) Start(ctx context.Context, path, candidate, expectedVersion st
 	}
 	output, err := s.run(ctx, s.systemdRun, args...)
 	if err != nil {
-		failed := initial
-		failed.State = "failed"
-		failed.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		_ = writeStatus(statusPath, failed)
-		return Result{}, fmt.Errorf("start transient deploy helper: %w: %s", err, boundedText(output, 2048))
+		// A lost launch reply can follow a successful start; only the helper owns terminal state.
+		return Result{}, launchUnknownError{fmt.Errorf("deployment %s launch UNKNOWN; reconcile project_deploy_status before retry: %w: %s", id, err, boundedText(output, 2048))}
 	}
 
 	return Result{
@@ -553,7 +559,7 @@ func (s *Service) Status(id string) (Status, error) {
 	if status.DeploymentID != id {
 		return Status{}, fmt.Errorf("deployment status id mismatch")
 	}
-	return status, nil
+	return observeStatus(status, time.Now().UTC())
 }
 
 func validateRootOwnedHelper(path string) error {
