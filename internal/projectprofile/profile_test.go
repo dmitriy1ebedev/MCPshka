@@ -440,6 +440,19 @@ func TestPlanFingerprintDetectsProfileDrift(t *testing.T) {
 	}
 }
 
+func TestMCPshkaBuiltinChecksUseBoundedPlanner(t *testing.T) {
+	p := mcpshkaProfile()
+	for _, name := range []string{"test", "check"} {
+		w := p.Workflows[name]
+		if w.Command != "python3" || len(w.Args) < 4 || w.Args[2] != "packaging/native/test-plan.py" {
+			t.Fatalf("%s bypasses bounded test planner: %+v", name, w)
+		}
+		if w.Args[3] == "RELEASE" || w.Args[3] == "PRODUCTION" {
+			t.Fatalf("%s must not use privileged/full release tier", name)
+		}
+	}
+}
+
 func TestRepositoryProfileOverridesBuiltin(t *testing.T) {
 	root := t.TempDir()
 	writeProject(t, root, "gitverse.ru/dmitriy_1ebedev/diag")
