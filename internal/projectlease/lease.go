@@ -20,11 +20,12 @@ import (
 )
 
 type Service struct {
-	dir      string
-	policy   *policy.Policy
-	git      *gitops.Service
-	database *statestore.DB
-	stateErr error
+	dir           string
+	policy        *policy.Policy
+	git           *gitops.Service
+	database      *statestore.DB
+	stateErr      error
+	interactiveMu sync.Mutex // Serializes an interactive effect against lease release in this daemon.
 }
 
 // A lease never expires automatically. A heartbeat is evidence of owner
@@ -377,6 +378,8 @@ func (s *Service) Status(path string) (Status, error) {
 }
 
 func (s *Service) Release(path, token string) (ReleaseResult, error) {
+	s.interactiveMu.Lock()
+	defer s.interactiveMu.Unlock()
 	if token == "" {
 		return ReleaseResult{}, errors.New("lease token is required")
 	}
