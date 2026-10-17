@@ -40,6 +40,8 @@ jobs:
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
+          # Go #75804 leaks the fuzztime deadline as failure before 1.27.
+          go-version: ${{ (inputs.suite || matrix.suite) == 'fuzz' && '1.27.2' || '' }}
           go-version-file: go.mod
           cache: true
       - name: Verify pinned source and runner
