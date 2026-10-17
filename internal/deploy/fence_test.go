@@ -97,3 +97,48 @@ func TestRootFenceEvidenceRejectsAliasesAndUnsafeModes(t *testing.T) {
 		t.Fatal("symlink evidence accepted")
 	}
 }
+
+func TestBrokerHistoricalFenceProofRequiresExactSourceAndNoReplay(t *testing.T) {
+	id := "1792159092900-1e327387d562"
+	receipt := digest([]byte("old persisted receipt"))
+	fence := digest([]byte("old root fence"))
+	good := map[string]string{
+		"schema":         "mcpshka.historical-fence-proof/v1",
+		"state":          "VERIFIED_NONREPLAYABLE",
+		"deployment_id":  id,
+		"receipt_sha256": receipt,
+		"fence_sha256":   fence,
+		"upgrade_id":     "b738d46dd7322e50e3768769fcd360a9",
+	}
+	raw, _ := json.Marshal(good)
+	if e := verifyHistoricalProof(raw, id, receipt, fence); e != nil {
+		t.Fatalf("root proof rejected: %v", e)
+	}
+	for key, value := range map[string]string{
+		"schema": "foreign", "state": "AVAILABLE", "deployment_id": "1792159092900-1e327387d563",
+		"receipt_sha256": strings.Repeat("a", 64), "fence_sha256": strings.Repeat("b", 64),
+		"upgrade_id": strings.Repeat("e", 32),
+	} {
+		changed := map[string]string{}
+		for k, v := range good {
+			changed[k] = v
+		}
+		changed[key] = value
+		body, _ := json.Marshal(changed)
+		if e := verifyHistoricalProof(body, id, receipt, fence); e == nil {
+			t.Fatalf("accepted %s mismatch", key)
+		}
+	}
+	for _, changed := range [][]byte{
+		append(append([]byte{}, raw...), []byte("{}")...),
+		[]byte(strings.Replace(string(raw), `"state":`, `"unknown":"yes","state":`, 1)),
+		[]byte("{}"),
+	} {
+		if e := verifyHistoricalProof(changed, id, receipt, fence); e == nil {
+			t.Fatal("accepted malformed root proof")
+		}
+	}
+	if e := verifyHistoricalProof(raw, "1792159092900-1e327387d563", receipt, fence); e == nil {
+		t.Fatal("foreign deployment accepted")
+	}
+}
