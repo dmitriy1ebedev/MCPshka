@@ -1,0 +1,393 @@
+package rootbroker
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"syscall"
+	"time"
+)
+
+var adminDeploymentID = regexp.MustCompile(`^[0-9]{13}-[a-f0-9]{12}$`)
+
+const (
+	AdminSessionSchema      = "mcpshka.admin-session/v1"
+	AdminSessionPolicy      = "mcpshka-administration/v1"
+	adminSessionScope       = "mcpshka_administration"
+	adminSessionPlanVersion = 2
+	adminSessionFile        = "admin-session-current.json"
+	adminSessionLock        = "admin-session.lock"
+)
+
+type AdminSession struct {
+	Schema       string `json:"schema"`
+	ID           string `json:"id"`
+	Owner        string `json:"owner"`
+	Policy       string `json:"policy"`
+	AuthMethod   string `json:"auth_method"`
+	AuthorizedAt string `json:"authorized_at"`
+	Generation   int64  `json:"generation"`
+	State        string `json:"state"`
+}
+
+type AdminSessionView struct {
+	AdminSession
+	ChallengeExpiresAt *time.Time `json:"challenge_expires_at,omitempty"`
+}
+
+func validateAdminSession(p AdminSession, now time.Time) error {
+	issued, err := time.Parse(time.RFC3339Nano, p.AuthorizedAt)
+	if p.Schema != AdminSessionSchema || p.Policy != AdminSessionPolicy || !validHex(p.ID, 32) || !safeOwner(p.Owner) || p.Owner == "local-stdio" || p.AuthMethod != "webauthn" || p.Generation <= 0 || p.Generation >= 1<<53 || err != nil || issued.IsZero() || issued.After(now) || (p.State != "active" && p.State != "revoked" && p.State != "closed") {
+		return errors.New("invalid administrative session: HOLD")
+	}
+	return nil
+}
+
+func readAdminRecord(path string, limit int) ([]byte, error) {
+	raw, info, err := readFixedRegular(path)
+	if err != nil {
+		return nil, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || st.Uid != uint32(os.Geteuid()) || st.Nlink != 1 || info.Mode().Perm() != 0600 || len(raw) > limit {
+		return nil, errors.New("unsafe administrative session record: HOLD")
+	}
+	return raw, nil
+}
+
+func readAdminSession(root string, now time.Time) (AdminSession, error) {
+	raw, err := readAdminRecord(filepath.Join(root, adminSessionFile), 4096)
+	if os.IsNotExist(err) {
+		return AdminSession{Schema: AdminSessionSchema, Policy: AdminSessionPolicy, State: "not_found"}, nil
+	}
+	if err != nil {
+		return AdminSession{}, err
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	first, err := dec.Token()
+	if err != nil || first != json.Delim('{') {
+		return AdminSession{}, errors.New("invalid administrative session JSON: HOLD")
+	}
+	allowed := map[string]bool{"schema": true, "id": true, "owner": true, "policy": true, "auth_method": true, "authorized_at": true, "generation": true, "state": true}
+	seen := map[string]bool{}
+	for dec.More() {
+		token, err := dec.Token()
+		key, ok := token.(string)
+		if err != nil || !ok || !allowed[key] || seen[key] {
+			return AdminSession{}, errors.New("unknown or duplicate administrative session field: HOLD")
+		}
+		seen[key] = true
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return AdminSession{}, err
+		}
+	}
+	if _, err = dec.Token(); err != nil {
+		return AdminSession{}, err
+	}
+	var extra any
+	if len(seen) != 8 || dec.Decode(&extra) != io.EOF {
+		return AdminSession{}, errors.New("incomplete or trailing administrative session data: HOLD")
+	}
+	var p AdminSession
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return p, err
+	}
+	return p, validateAdminSession(p, now)
+}
+
+func requireAdminSession(p AdminSession, id, owner string, generation int64, now time.Time) error {
+	if err := validateAdminSession(p, now); err != nil {
+		return err
+	}
+	if !safeOwner(owner) || owner == "local-stdio" || p.ID != id || p.Owner != owner || p.Generation != generation || p.State != "active" {
+		return errors.New("administrative session inactive, foreign or superseded: HOLD")
+	}
+	return nil
+}
+
+func auditAdminSession(root, phase string, p AdminSession) error {
+	raw, err := json.Marshal(struct {
+		Phase   string       `json:"phase"`
+		At      string       `json:"at"`
+		Session AdminSession `json:"session"`
+	}{phase, time.Now().UTC().Format(time.RFC3339Nano), p})
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+	fd, err := syscall.Open(filepath.Join(root, "admin-session-audit.jsonl"), syscall.O_WRONLY|syscall.O_APPEND|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
+	if err != nil {
+		return err
+	}
+	f := os.NewFile(uintptr(fd), "administrative session audit")
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || !info.Mode().IsRegular() || st.Uid != uint32(os.Geteuid()) || st.Nlink != 1 || info.Mode().Perm() != 0600 || info.Size()+int64(len(raw)) > 4<<20 {
+		return errors.New("administrative audit unsafe or full: HOLD")
+	}
+	if _, err := f.Write(raw); err != nil {
+		return err
+	}
+	return f.Sync()
+}
+
+// The same lock is used by Python release retirement and every session-bound effect.
+func openAdminSessionLock(root string) (*os.File, error) {
+	info, err := os.Lstat(root)
+	if err != nil {
+		return nil, err
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil || real != root || !info.IsDir() || !ok || st.Uid != uint32(os.Geteuid()) || info.Mode().Perm() != 0700 {
+		return nil, errors.New("unsafe administrative state directory: HOLD")
+	}
+	return openMutationLock(filepath.Join(root, adminSessionLock))
+}
+
+func saveAdminSession(root string, p AdminSession, now time.Time) error {
+	if err := validateAdminSession(p, now); err != nil {
+		return err
+	}
+	if err := auditAdminSession(root, "transition_started", p); err != nil {
+		return err
+	}
+	if err := writeRootOnly(filepath.Join(root, adminSessionFile), p, false); err != nil {
+		return err
+	}
+	if err := auditAdminSession(root, "transition_committed", p); err != nil {
+		return fmt.Errorf("session state saved; reconcile status: %w", err)
+	}
+	return nil
+}
+
+func endAdminSession(root, id, owner, state string, now time.Time) (AdminSession, error) {
+	if state != "revoked" && state != "closed" {
+		return AdminSession{}, errors.New("invalid administrative session end action")
+	}
+	lock, err := openAdminSessionLock(root)
+	if err != nil {
+		return AdminSession{}, err
+	}
+	defer lock.Close()
+	p, err := readAdminSession(root, now)
+	if err != nil {
+		return p, err
+	}
+	if !validHex(id, 32) || !safeOwner(owner) || owner == "local-stdio" {
+		return p, errors.New("administrative session owner/ID mismatch")
+	}
+	if p.ID != id {
+		path := filepath.Join(root, "passkey-"+id+".json")
+		raw, err := readAdminRecord(path, 65536)
+		if err != nil {
+			return AdminSession{}, err
+		}
+		var challenge passkeySession
+		if json.Unmarshal(raw, &challenge) != nil || challenge.ID != id || challenge.Owner != owner || challenge.PlanVersion != adminSessionPlanVersion || challenge.Scope != adminSessionScope || challenge.Policy != AdminSessionPolicy {
+			return AdminSession{}, errors.New("administrative challenge owner/purpose mismatch")
+		}
+		out := AdminSession{Schema: AdminSessionSchema, Policy: AdminSessionPolicy, ID: id, Owner: owner, Generation: challenge.Generation, State: "revoked"}
+		if challenge.Cancelled {
+			return out, nil
+		}
+		if err := auditAdminSession(root, "challenge_cancellation_started", out); err != nil {
+			return out, err
+		}
+		challenge.Cancelled = true
+		if err := writeRootOnly(path, challenge, false); err != nil {
+			return out, err
+		}
+		return out, auditAdminSession(root, "challenge_cancellation_committed", out)
+	}
+	if p.Owner != owner {
+		return p, errors.New("administrative session owner/ID mismatch")
+	}
+	if p.State != "active" {
+		return p, nil
+	}
+	p.State, p.Generation = state, p.Generation+1
+	return p, saveAdminSession(root, p, now)
+}
+
+func adminSessionStatus(id, owner string, now time.Time) (AdminSessionView, error) {
+	if !safeOwner(owner) || owner == "local-stdio" || (id != "" && !validHex(id, 32)) {
+		return AdminSessionView{}, errors.New("authenticated administrative owner required")
+	}
+	p, err := readAdminSession(taskRoot, now)
+	if err != nil {
+		return AdminSessionView{}, err
+	}
+	if id == "" || p.ID == id {
+		if p.ID != "" && p.Owner != owner {
+			return AdminSessionView{}, errors.New("administrative session belongs to another owner")
+		}
+		return AdminSessionView{AdminSession: p}, nil
+	}
+	raw, err := readAdminRecord(passkeySessionPath(id), 65536)
+	if os.IsNotExist(err) {
+		return AdminSessionView{AdminSession: AdminSession{Schema: AdminSessionSchema, Policy: AdminSessionPolicy, ID: id, State: "not_found"}}, nil
+	}
+	if err != nil {
+		return AdminSessionView{}, err
+	}
+	var challenge passkeySession
+	if json.Unmarshal(raw, &challenge) != nil || challenge.ID != id || challenge.Owner != owner || challenge.Scope != adminSessionScope || challenge.PlanVersion != adminSessionPlanVersion || challenge.Policy != AdminSessionPolicy {
+		return AdminSessionView{}, errors.New("invalid administrative challenge binding: HOLD")
+	}
+	state := "pending"
+	if challenge.Cancelled {
+		state = "revoked"
+	} else if !now.Before(challenge.ExpiresAt) {
+		state = "expired"
+	} else if challenge.Generation != p.Generation {
+		state = "superseded"
+	}
+	return AdminSessionView{AdminSession: AdminSession{Schema: AdminSessionSchema, Policy: AdminSessionPolicy, ID: id, Owner: owner, State: state, Generation: challenge.Generation}, ChallengeExpiresAt: &challenge.ExpiresAt}, nil
+}
+
+func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
+	if os.Geteuid() != 0 {
+		return nil, errors.New("administrative session broker must run as root")
+	}
+	if len(args) == 0 {
+		return nil, errors.New("administrative session action required")
+	}
+	var out any
+	var err error
+	switch args[0] {
+	case "inspect":
+		if len(args) != 1 {
+			return nil, errors.New("unexpected inspect arguments")
+		}
+		out = map[string]any{"schema": AdminSessionSchema, "policy": AdminSessionPolicy, "protocol": 1, "state": "available"}
+	case "begin":
+		if len(args) != 3 {
+			return nil, errors.New("begin requires session ID and authenticated owner")
+		}
+		out, err = adminPasskeyBegin(args[1], args[2])
+	case "status":
+		if len(args) != 3 {
+			return nil, errors.New("status requires session ID and authenticated owner")
+		}
+		out, err = adminSessionStatus(args[1], args[2], time.Now())
+	case "revoke", "close":
+		if len(args) != 3 {
+			return nil, errors.New("end requires session ID and authenticated owner")
+		}
+		state := "revoked"
+		if args[0] == "close" {
+			state = "closed"
+		}
+		out, err = endAdminSession(taskRoot, args[1], args[2], state, time.Now())
+	case "authorize-task":
+		out, err = authorizeAdminTask(args, time.Now())
+	case "retire-deployment":
+		if len(args) != 7 || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" || !adminDeploymentID.MatchString(args[3]) || !validHash(args[4]) || !validHash(args[5]) || len(args[6]) < 1 || len(args[6]) > 200 {
+			return nil, errors.New("invalid fixed deployment retirement")
+		}
+		if err := validateRootOwnedExecutable("/usr/local/libexec/mcpshka-self-deploy"); err != nil {
+			return nil, err
+		}
+		cmd := exec.CommandContext(ctx, "/usr/bin/python3", "-I", "-S", "/usr/local/libexec/mcpshka-self-deploy", "retire-deployment", "--session-id", args[1], "--owner", args[2], "--deployment-id", args[3], "--expected-receipt-sha256", args[4], "--expected-current-sha256", args[5], "--reason", args[6])
+		raw, e := cmd.Output()
+		if e != nil {
+			return nil, errors.New("retirement not confirmed; inspect deployment and administrative session; do not replay")
+		}
+		if len(raw) > 65536 || !json.Valid(raw) {
+			return nil, errors.New("retirement result invalid: UNKNOWN")
+		}
+		return raw, nil
+	default:
+		return nil, errors.New("unsupported administrative session action")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(out)
+}
+
+func authorizeAdminTask(args []string, now time.Time) (rootTaskResult, error) {
+	if len(args) != 6 {
+		return rootTaskResult{}, errors.New("authorize-task requires session/owner/task/current/staged hashes")
+	}
+	sessionID, owner, id, liveSHA, stagedSHA := args[1], args[2], args[3], args[4], args[5]
+	if !validHex(sessionID, 32) || !safeOwner(owner) || owner == "local-stdio" || liveSHA == stagedSHA {
+		return rootTaskResult{}, errors.New("invalid administrative task binding")
+	}
+	if err := validateTaskFields(id, "homeassistant_automations", liveSHA, stagedSHA); err != nil {
+		return rootTaskResult{}, err
+	}
+	lock, err := openAdminSessionLock(taskRoot)
+	if err != nil {
+		return rootTaskResult{}, err
+	}
+	defer lock.Close()
+	current, err := readAdminSession(taskRoot, now)
+	if err != nil {
+		return rootTaskResult{}, err
+	}
+	if err := requireAdminSession(current, sessionID, owner, current.Generation, now); err != nil {
+		return rootTaskResult{}, err
+	}
+	haLock, err := openMutationLock(filepath.Join(taskRoot, "ha-automations.lock"))
+	if err != nil {
+		return rootTaskResult{}, err
+	}
+	defer haLock.Close()
+	if f, err := openPermit(id, false); err == nil {
+		defer f.Close()
+		p, err := loadPermit(f)
+		if err != nil {
+			return rootTaskResult{}, err
+		}
+		if p.AdminSessionID != sessionID || p.AdminGeneration != current.Generation || p.Owner != owner || p.LiveSHA != liveSHA || p.StagedSHA != stagedSHA {
+			return rootTaskResult{}, errors.New("task ID already bound to different administrative request")
+		}
+		if err := requireRootApproval(p); err != nil {
+			return rootTaskResult{}, errors.New("task approval incomplete or superseded: HOLD; inspect task and prepare a new pinned task, do not restore an older approval head")
+		}
+		return permitResult(p), nil
+	} else if !os.IsNotExist(err) {
+		return rootTaskResult{}, err
+	}
+	live, _, err := readFixedRegular(haAutomations)
+	if err != nil {
+		return rootTaskResult{}, err
+	}
+	staged, _, err := readFixedRegular("/var/lib/chatops/ha-bridge/automations.yaml")
+	if err != nil {
+		return rootTaskResult{}, err
+	}
+	if shaHex(live) != liveSHA || shaHex(staged) != stagedSHA {
+		return rootTaskResult{}, errors.New("administrative task hashes changed: HOLD")
+	}
+	p := rootTaskPermit{PlanVersion: rootTaskPlanVersion, ID: id, Owner: owner, Scope: "homeassistant_automations", LiveSHA: liveSHA, StagedSHA: stagedSHA, State: "authorized", AuthMethod: "webauthn", AuthorizedAt: current.AuthorizedAt, AdminSessionID: sessionID, AdminGeneration: current.Generation}
+	f, err := openPermit(id, true)
+	if err != nil {
+		return rootTaskResult{}, err
+	}
+	defer f.Close()
+	if err := saveJSONState(f, p); err != nil {
+		return rootTaskResult{}, err
+	}
+	if err := syncRootParent(taskPath(id)); err != nil {
+		return rootTaskResult{}, err
+	}
+	if err := saveRootApproval(p); err != nil {
+		return rootTaskResult{}, err
+	}
+	return permitResult(p), nil
+}

@@ -17,6 +17,35 @@ SESSION = 'e' * 32
 
 
 class DeploymentFences(unittest.TestCase):
+    def test_new_session_admitted_within_its_authorization_second(self):
+        now = 1792170759.75
+        permit = dict(schema='mcpshka.admin-session/v1', id=SESSION, owner='owner',
+                      auth_method='webauthn', policy='mcpshka-administration/v1',
+                      state='active', generation=1,
+                      authorized_at='2026-10-16T17:12:39.500000Z')
+        # Exercise admission's actual timestamp argument, not just the reader.
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(gate, 'SESSION_ROOT', Path(tmp)), \
+                patch.object(gate, 'require_operator'), \
+                patch.object(gate.time, 'time', return_value=now), \
+                patch.object(gate, 'retirement_approval', wraps=gate.retirement_approval), \
+                patch.object(gate, 'read_regular', return_value=gate.canonical(permit)), \
+                patch.object(gate, 'fence_deployment', return_value={'state': 'FENCED'}):
+            if os.geteuid() != 0:
+                from types import SimpleNamespace
+                real_fstat = os.fstat
+                def fstat(fd):
+                    info = real_fstat(fd)
+                    values = {k: getattr(info, k) for k in dir(info) if k.startswith('st_')}
+                    values['st_uid'] = 0
+                    return SimpleNamespace(**values)
+                with patch.object(gate.os, 'fstat', side_effect=fstat):
+                    self.assertEqual(gate.retire_deployment(ID, 'a'*64, 'b'*64,
+                                     'reviewed', SESSION, 'owner')['state'], 'FENCED')
+            else:
+                self.assertEqual(gate.retire_deployment(ID, 'a'*64, 'b'*64,
+                                 'reviewed', SESSION, 'owner')['state'], 'FENCED')
+
     def fence(self):
         return dict(schema='mcpshka.deployment-fence/v1', deployment_id=ID,
                     receipt_sha256='a' * 64, observed_current_sha256='b' * 64,
