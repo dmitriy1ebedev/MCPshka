@@ -440,3 +440,252 @@ func detachedReadOnlyFD(entry, dest string) bool {
 	st, ok := again.Sys().(*syscall.Stat_t)
 	return ok && st.Dev == old.Dev && st.Ino == old.Ino && st.Nlink == 0
 }
+
+// RootSealedRecovery transfers a legacy, unbound lease to a root-owned
+// maintenance holder. An authenticated operator must first seal the source
+// and common Git authority (root-owned 0500) and pin a durable Git tree.
+// The fence and database writer gate remain CLOSED after handoff.
+type RootSealedRecovery struct {
+	RootSealedRetirement
+	NewOwner string
+}
+
+type RootRecoveryJournal struct {
+	Schema         string `json:"schema"`
+	At             string `json:"at"`
+	Path           string `json:"path"`
+	OldLeaseID     string `json:"old_lease_id"`
+	OldGeneration  uint64 `json:"old_generation"`
+	NewGeneration  uint64 `json:"new_generation"`
+	OldOwner       string `json:"old_owner"`
+	NewOwner       string `json:"new_owner"`
+	OldExecutionID string `json:"old_execution_id"`
+	NewExecutionID string `json:"new_execution_id"`
+	PreviousSHA256 string `json:"previous_sha256"`
+	SnapshotTree   string `json:"snapshot_tree"`
+	Authorization  string `json:"authorization"`
+}
+
+// RecoverRootSealed executes one root-only, process-checked, journaled SQLite
+// CAS. A lost response is UNKNOWN: inspect the new holder and journal rather
+// than retrying. No token is persisted in the immutable audit journal.
+func (s *Service) RecoverRootSealed(p RootSealedRecovery) (AcquireResult, error) {
+	hold := func(err error) (AcquireResult, error) {
+		return AcquireResult{}, fmt.Errorf("root-sealed legacy recovery HOLD: %w", err)
+	}
+	if os.Geteuid() != 0 || s == nil || s.stateErr != nil || s.database == nil {
+		return hold(errors.New("trusted root SQLite operator required"))
+	}
+	if p.LeaseID == "" || p.Owner == "" || !validExecutionID(p.ExecutionID) ||
+		!retirementHex(p.RecordSHA256, 64) || !retirementHex(p.SnapshotTree, 40) ||
+		!retirementHex(p.JournalID, 64) || strings.TrimSpace(p.Authorization) == "" ||
+		len(p.Authorization) > 1024 ||
+		!strings.HasPrefix(p.NewOwner, "operator-root:mcpshka-one-tree-") ||
+		len(p.NewOwner) > 128 || p.NewOwner == p.Owner {
+		return hold(errors.New("invalid operator recovery plan"))
+	}
+	if !filepath.IsAbs(p.Path) || filepath.Clean(p.Path) != p.Path ||
+		!filepath.IsAbs(p.FenceRoot) || filepath.Clean(p.FenceRoot) != p.FenceRoot ||
+		!filepath.IsAbs(p.GitCommonDir) || filepath.Clean(p.GitCommonDir) != p.GitCommonDir ||
+		(p.Path != p.FenceRoot && !strings.HasPrefix(p.Path, p.FenceRoot+"/")) {
+		return hold(errors.New("noncanonical or uncontained recovery scope"))
+	}
+	if _, err := s.policy.CheckWorkdir(p.Path); err != nil {
+		return hold(err)
+	}
+	if err := rootSealedDirectory(p.FenceRoot); err != nil {
+		return hold(err)
+	}
+	if err := rootSealedDirectory(p.GitCommonDir); err != nil {
+		return hold(err)
+	}
+	info, err := os.Lstat(p.Path)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return hold(errors.New("Git scope unavailable"))
+	}
+	if real, err := filepath.EvalSymlinks(p.Path); err != nil || real != p.Path {
+		return hold(errors.New("Git scope is an alias"))
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	root, err := retirementGit(ctx, p.Path, "rev-parse", "--show-toplevel")
+	if err != nil || root != p.Path {
+		return hold(errors.New("Git root differs"))
+	}
+	common, err := retirementGit(ctx, p.Path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil || common != p.GitCommonDir {
+		return hold(errors.New("common Git authority differs"))
+	}
+	kind, err := retirementGit(ctx, p.Path, "cat-file", "-t", p.SnapshotTree)
+	if err != nil || kind != "tree" {
+		return hold(errors.New("durable Git recovery tree unavailable"))
+	}
+	key := "leases/" + filepath.Base(s.leasePath(p.Path))
+	previous, err := s.database.Get(key)
+	if err != nil {
+		return hold(err)
+	}
+	digest := sha256.Sum256(previous)
+	if hex.EncodeToString(digest[:]) != p.RecordSHA256 {
+		return hold(errors.New("legacy record SHA changed"))
+	}
+	var old record
+	if err := json.Unmarshal(previous, &old); err != nil {
+		return hold(err)
+	}
+	if old.ProjectRoot != p.Path || old.Owner != p.Owner ||
+		old.ExecutionID != p.ExecutionID || leaseIdentity(old) != p.LeaseID ||
+		old.Generation != p.Generation || old.Generation == ^uint64(0) ||
+		old.OwnerJobID != "" || old.OwnerPID != 0 ||
+		old.OwnerStartTicks != 0 || old.OwnerBootID != "" {
+		return hold(errors.New("legacy holder identity changed or bound owner"))
+	}
+	gatePlan := p
+	gatePlan.RecordSHA256 = ""
+	gateBody, err := json.Marshal(gatePlan)
+	if err != nil {
+		return hold(err)
+	}
+	gateKey := s.writerGateKey(p.Path)
+	created, err := s.database.PutIfAbsent(gateKey, gateBody)
+	if err != nil {
+		return hold(err)
+	}
+	if !created {
+		existing, err := s.database.Get(gateKey)
+		if err != nil || !bytes.Equal(existing, gateBody) {
+			return hold(errors.New("writer gate differs"))
+		}
+	}
+	if err := noSealedProcessReferences([]string{p.FenceRoot, p.GitCommonDir}); err != nil {
+		return hold(err)
+	}
+	if err := rootSealedDirectory(p.FenceRoot); err != nil {
+		return hold(err)
+	}
+	if err := rootSealedDirectory(p.GitCommonDir); err != nil {
+		return hold(err)
+	}
+	// Re-pin the exact Git snapshot after the process fence is verified.
+	// A preview alone cannot certify that HEAD and the worktree stayed put.
+	currentTree, err := retirementGit(ctx, p.Path, "rev-parse", "HEAD^{tree}")
+	if err != nil || currentTree != p.SnapshotTree {
+		return hold(errors.New("Git HEAD tree changed after recovery preview"))
+	}
+	worktree, err := retirementGit(ctx, p.Path, "status", "--porcelain", "-uall")
+	if err != nil || worktree != "" {
+		return hold(errors.New("uncommitted source changed after recovery preview"))
+	}
+	token, err := randomToken()
+	if err != nil {
+		return hold(err)
+	}
+	execution, err := randomToken()
+	if err != nil {
+		return hold(err)
+	}
+	now := time.Now().UTC()
+	next := record{LeaseID: leaseIdentity(old), Generation: old.Generation + 1,
+		ProjectRoot: p.Path, Owner: p.NewOwner, Token: token,
+		ExecutionID: execution[:32], AcquiredAt: now, HeartbeatAt: now}
+	nextRaw, err := json.Marshal(next)
+	if err != nil {
+		return hold(err)
+	}
+	nextRaw = append(nextRaw, '\n')
+	journal := RootRecoveryJournal{Schema: "mcpshka.lease-recovery/v1",
+		At: now.Format(time.RFC3339Nano), Path: p.Path,
+		OldLeaseID: leaseIdentity(old), OldGeneration: old.Generation,
+		NewGeneration: next.Generation, OldOwner: old.Owner, NewOwner: next.Owner,
+		OldExecutionID: old.ExecutionID, NewExecutionID: next.ExecutionID,
+		PreviousSHA256: p.RecordSHA256, SnapshotTree: p.SnapshotTree,
+		Authorization: p.Authorization}
+	receipt, err := json.Marshal(journal)
+	if err != nil {
+		return hold(err)
+	}
+	ok, err := s.database.ReplaceWithJournal(key, previous, nextRaw,
+		"project-lease-recoveries/v1/"+p.JournalID, receipt)
+	if err != nil {
+		return hold(fmt.Errorf("CAS outcome UNKNOWN; reconcile holder and journal: %w", err))
+	}
+	if !ok {
+		return hold(errors.New("holder changed or audit journal already exists"))
+	}
+	// The operator must preserve the sealed OS boundary until every old
+	// writer is independently fenced and the successor opens its pinned gate.
+	return AcquireResult{Status: publicStatus(next), Token: token}, nil
+}
+
+type RootSealedRecoveryPreview struct {
+	Plan         RootSealedRecovery `json:"plan"`
+	FencingState string             `json:"fencing_state"`
+	Ready        bool               `json:"ready"`
+	Reason       string             `json:"reason,omitempty"`
+}
+
+// PreviewRootSealedRecovery pins the existing legacy holder and a durable
+// clean Git tree. It does not fence, authorize or alter the lease.
+func (s *Service) PreviewRootSealedRecovery(path string) (RootSealedRecoveryPreview, error) {
+	if s == nil || s.stateErr != nil || s.database == nil {
+		return RootSealedRecoveryPreview{}, errors.New("SQLite lease authority required")
+	}
+	root, err := s.projectRoot(path)
+	if err != nil {
+		return RootSealedRecoveryPreview{}, err
+	}
+	r, err := s.readRecord(s.leasePath(root))
+	if err != nil {
+		return RootSealedRecoveryPreview{}, err
+	}
+	if r.OwnerJobID != "" || r.OwnerPID != 0 || r.OwnerStartTicks != 0 || r.OwnerBootID != "" ||
+		!validExecutionID(r.ExecutionID) {
+		return RootSealedRecoveryPreview{}, errors.New("legacy recovery HOLD: expected unbound execution identity")
+	}
+	raw, err := s.database.Get("leases/" + filepath.Base(s.leasePath(root)))
+	if err != nil {
+		return RootSealedRecoveryPreview{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	clean, err := retirementGit(ctx, root, "status", "--porcelain", "-uall")
+	if err != nil || clean != "" {
+		return RootSealedRecoveryPreview{}, errors.New("legacy recovery HOLD: source tree is dirty or unavailable; preserve work")
+	}
+	common, err := retirementGit(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return RootSealedRecoveryPreview{}, err
+	}
+	tree, err := retirementGit(ctx, root, "rev-parse", "HEAD^{tree}")
+	if err != nil || !retirementHex(tree, 40) {
+		return RootSealedRecoveryPreview{}, errors.New("durable Git tree unavailable")
+	}
+	nonce, err := randomToken()
+	if err != nil {
+		return RootSealedRecoveryPreview{}, err
+	}
+	idSum := sha256.Sum256([]byte(nonce))
+	id := hex.EncodeToString(idSum[:])
+	sum := sha256.Sum256(raw)
+	p := RootSealedRecovery{RootSealedRetirement: RootSealedRetirement{
+		Path: root, FenceRoot: root, GitCommonDir: common,
+		LeaseID: leaseIdentity(r), Generation: r.Generation, ExecutionID: r.ExecutionID,
+		Owner: r.Owner, RecordSHA256: hex.EncodeToString(sum[:]),
+		SnapshotTree: tree, JournalID: id,
+	}, NewOwner: "operator-root:mcpshka-one-tree-" + id[:16]}
+	result := RootSealedRecoveryPreview{Plan: p, FencingState: "not_verified"}
+	if err := rootSealedDirectory(p.FenceRoot); err != nil {
+		result.Reason = "source must be root-owned and sealed 0500 by an independent operator"
+		return result, nil
+	}
+	if err := rootSealedDirectory(p.GitCommonDir); err != nil {
+		result.Reason = "common Git authority must be root-owned and sealed 0500"
+		return result, nil
+	}
+	if err := noSealedProcessReferences([]string{p.FenceRoot, p.GitCommonDir}); err != nil {
+		result.Reason = "live process references or incomplete process evidence: HOLD"
+		return result, nil
+	}
+	result.FencingState, result.Ready = "verified_sealed", true
+	return result, nil
+}

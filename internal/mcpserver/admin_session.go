@@ -9,6 +9,7 @@ import (
 	"mcpshka/internal/authn"
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/filesystem"
+	"mcpshka/internal/projectlease"
 	"mcpshka/internal/rootbroker"
 )
 
@@ -39,6 +40,17 @@ type AdminSessionRetireInput struct {
 	Reason                string `json:"reason"`
 	IdempotencyKey        string `json:"idempotency_key"`
 }
+type AdminLegacyLeasePreviewInput struct {
+	SessionID string `json:"session_id"`
+	Path      string `json:"path"`
+}
+type AdminLegacyLeaseRecoverInput struct {
+	Path           string                          `json:"path"`
+	SessionID      string                          `json:"session_id"`
+	Plan           projectlease.RootSealedRecovery `json:"plan"`
+	IdempotencyKey string                          `json:"idempotency_key"`
+}
+
 type AdminSessionBeginResult struct {
 	SessionID          string `json:"session_id"`
 	Policy             string `json:"policy"`
@@ -154,6 +166,37 @@ func registerAdminSessionTools(r *toolRegistry, files *filesystem.Service) {
 		}
 		args := append([]string{"authorize-task", in.SessionID, owner, in.TaskID, in.LiveSHA, in.StagedSHA}, parts...)
 		out, err := runAdminSession[RootTaskResult](ctx, args...)
+		return nil, out, err
+	})
+	addTool(r, &mcp.Tool{Name: "project_lease_admin_recovery_status", Description: "Root-broker read-only current legacy lease holder observation under the active Face ID admin session; never discloses the current secret token.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminLegacyLeasePreviewInput) (*mcp.CallToolResult, projectlease.Status, error) {
+		owner, err := adminOwner(ctx)
+		if err != nil {
+			return nil, projectlease.Status{}, err
+		}
+		out, err := runAdminSession[projectlease.Status](ctx, "status-legacy-lease", in.SessionID, owner, in.Path)
+		return nil, out, err
+	})
+	addTool(r, &mcp.Tool{Name: "project_lease_admin_recovery_preview", Description: "Prepare a pinned legacy lease recovery plan under an active owner-bound Face ID administrative session. Reports required root-sealed OS fencing and live process inspection. Read-only; no transfer.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminLegacyLeasePreviewInput) (*mcp.CallToolResult, projectlease.RootSealedRecoveryPreview, error) {
+		owner, err := adminOwner(ctx)
+		if err != nil {
+			return nil, projectlease.RootSealedRecoveryPreview{}, err
+		}
+		out, err := runAdminSession[projectlease.RootSealedRecoveryPreview](ctx, "preview-legacy-lease", in.SessionID, owner, in.Path)
+		return nil, out, err
+	})
+	addTool(r, &mcp.Tool{Name: "project_lease_admin_recover", Description: "Recover one unbound legacy lease only with active Face ID admin session, SHA- and Git-tree-pinned plan, root-sealed repository/common-Git fence, no live process references, and atomic SQLite ownership rotation plus immutable audit journal. Fail closed; an UNKNOWN outcome must be inspected, never retried.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminLegacyLeaseRecoverInput) (*mcp.CallToolResult, projectlease.AcquireResult, error) {
+		owner, err := adminOwner(ctx)
+		if err != nil {
+			return nil, projectlease.AcquireResult{}, err
+		}
+		if in.IdempotencyKey == "" || in.Path == "" || in.Path != in.Plan.Path {
+			return nil, projectlease.AcquireResult{}, errors.New("pinned path and idempotency key required")
+		}
+		raw, err := json.Marshal(in.Plan)
+		if err != nil {
+			return nil, projectlease.AcquireResult{}, err
+		}
+		out, err := runAdminSession[projectlease.AcquireResult](ctx, "recover-legacy-lease", in.SessionID, owner, string(raw))
 		return nil, out, err
 	})
 	addTool(r, &mcp.Tool{Name: "admin_session_retire_deployment", Description: "Permanently fence an inspected stale UNKNOWN deployment using the administrative work session and exact receipt/current hashes. Preserves original outcome and receipt; never retries deployment. Conflicting evidence remains HOLD.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminSessionRetireInput) (*mcp.CallToolResult, map[string]any, error) {

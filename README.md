@@ -21,6 +21,14 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 - Linux and Astra Linux are primary targets.
 - Remote transport must not require opening an inbound router port.
 
+## Legacy lease administrative recovery (0.1.133 candidate)
+
+Normal release remains `project_lease_release(path, token, idempotency_key)` by the existing holder with the current secret token. Age, missing heartbeats, a chat administrator's consent, or a supposedly idle session are **not** a safe takeover proof.
+
+A root-owned, Face-ID-authorized recovery path for an **unbound, execution-tracked** legacy lease uses `project_lease_admin_recovery_preview(session_id, path)`, `project_lease_admin_recovery_status(session_id, path)`, and `project_lease_admin_recover(session_id, path, plan, idempotency_key)`. Preview pins the lease's identity, record SHA-256, current Git tree, common Git directory and a unique immutable audit journal ID. Recovery rejects a dirty repository, changed lease identity, live process references, unsupported/unknown process evidence, missing root-owned 0500 fences, and inactive or foreign Face ID sessions. The privileged root broker performs a process re-check, writes a closed writer-admission gate, then atomically rotates the holder's token and generation together with an immutable SQLite audit receipt; an old token cannot heartbeat or release the successor.
+
+The root operator must **independently** prepare and retain a sealed source and shared-Git boundary before recovery and must reconcile/deploy/open the gate in the existing authorized maintenance workflow. The new holder is an operator-root maintenance identity, not an automatically activated interactive writer. A failed or lost reply is UNKNOWN: inspect the lease and audit records; do not retry with a new plan. Managed PID-bound leases and legacy records without the required execution identity remain HOLD. This does not grant the AI arbitrary root permissions or bypass broker installation/security gates.
+
 ## Current alpha: 0.1.82
 
 Implemented:

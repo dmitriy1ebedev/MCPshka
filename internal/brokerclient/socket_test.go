@@ -2,115 +2,77 @@ package brokerclient
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
 	"testing"
 	"time"
-
-	"mcpshka/internal/rootbroker"
 )
 
-func TestUnixSocketBrokerAllowsSystemdRunFamily(t *testing.T) {
+// This is a wire-protocol test. Importing rootbroker here would create a
+// production dependency cycle (rootbroker -> projectlease -> brokerclient).
+func testBrokerWire(t *testing.T, wantFamily string, wantArgs []string, response brokerResponse) {
+	t.Helper()
 	socket := fmt.Sprintf("@mcpshka-broker-test-%d-%d", os.Getpid(), time.Now().UnixNano())
-	addr := &net.UnixAddr{Name: socket, Net: "unix"}
-	ln, err := net.ListenUnix("unix", addr)
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: socket, Net: "unix"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-
 	old := brokerSocketPath
 	brokerSocketPath = socket
 	t.Cleanup(func() { brokerSocketPath = old })
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	srv := &rootbroker.Server{
-		Config:        rootbroker.Config{},
-		AllowedUID:    uint32(os.Getuid()),
-		AllowedPID:    func() (int32, error) { return int32(os.Getpid()), nil },
-		MaxConcurrent: 1,
-		Run: func(_ context.Context, _ rootbroker.Config, family string, args []string) ([]byte, error) {
-			if family != "systemd-run" || len(args) != 1 || args[0] != "sentinel" {
-				t.Fatalf("unexpected request family=%q args=%v", family, args)
-			}
-			return []byte("accepted\n"), nil
-		},
-	}
 	done := make(chan error, 1)
-	go func() { done <- srv.Serve(ctx, ln) }()
-
-	callCtx, callCancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer callCancel()
-	out, err := Run(callCtx, "systemd-run", "sentinel")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(out) != "accepted\n" {
-		t.Fatalf("unexpected broker output %q", out)
-	}
-
-	cancel()
-	_ = ln.Close()
-	select {
-	case err := <-done:
+	go func() {
+		conn, err := ln.AcceptUnix()
 		if err != nil {
-			t.Fatal(err)
+			done <- err
+			return
 		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("broker server did not stop")
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+		var req brokerRequest
+		if err := json.NewDecoder(conn).Decode(&req); err != nil {
+			done <- err
+			return
+		}
+		if req.Family != wantFamily || len(req.Args) != len(wantArgs) {
+			done <- fmt.Errorf("unexpected request %+v", req)
+			return
+		}
+		for i := range wantArgs {
+			if req.Args[i] != wantArgs[i] {
+				done <- fmt.Errorf("unexpected argument %d: %q", i, req.Args[i])
+				return
+			}
+		}
+		done <- json.NewEncoder(conn).Encode(response)
+	}()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := Run(ctx, wantFamily, wantArgs...)
+	if response.OK {
+		if err != nil || string(out) != string(response.Output) {
+			t.Fatalf("broker round trip: %q %v", out, err)
+		}
+	} else if err == nil {
+		t.Fatal("broker error response was accepted")
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }
 
+func TestUnixSocketBrokerAllowsSystemdRunFamily(t *testing.T) {
+	testBrokerWire(t, "systemd-run", []string{"sentinel"}, brokerResponse{OK: true, Output: []byte("accepted\n")})
+}
+
 func TestUnixSocketBrokerRoundTrip(t *testing.T) {
-	socket := fmt.Sprintf("@mcpshka-broker-test-%d-%d", os.Getpid(), time.Now().UnixNano())
-	addr := &net.UnixAddr{Name: socket, Net: "unix"}
-	ln, err := net.ListenUnix("unix", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ln.Close()
+	testBrokerWire(t, "systemctl", []string{"is-active", "mcpshka.service"}, brokerResponse{OK: true, Output: []byte("active\n")})
+}
 
-	old := brokerSocketPath
-	brokerSocketPath = socket
-	t.Cleanup(func() { brokerSocketPath = old })
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	srv := &rootbroker.Server{
-		Config:        rootbroker.Config{},
-		AllowedUID:    uint32(os.Getuid()),
-		AllowedPID:    func() (int32, error) { return int32(os.Getpid()), nil },
-		MaxConcurrent: 2,
-		Run: func(_ context.Context, _ rootbroker.Config, family string, args []string) ([]byte, error) {
-			if family != "systemctl" || len(args) != 2 || args[0] != "is-active" || args[1] != "mcpshka.service" {
-				t.Fatalf("unexpected request family=%q args=%v", family, args)
-			}
-			return []byte("active\n"), nil
-		},
-	}
-	done := make(chan error, 1)
-	go func() { done <- srv.Serve(ctx, ln) }()
-
-	callCtx, callCancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer callCancel()
-	out, err := Run(callCtx, "systemctl", "is-active", "mcpshka.service")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(out) != "active\n" {
-		t.Fatalf("unexpected broker output %q", out)
-	}
-
-	cancel()
-	_ = ln.Close()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("broker server did not stop")
-	}
+func TestUnixSocketBrokerErrorResponse(t *testing.T) {
+	testBrokerWire(t, "journalctl", []string{"-n", "1"}, brokerResponse{OK: false, Error: "permission denied"})
 }
