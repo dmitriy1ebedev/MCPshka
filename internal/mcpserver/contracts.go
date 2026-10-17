@@ -83,6 +83,7 @@ var mutationContracts = map[string]mutationContract{
 	"admin_session_end":               contract("admin_session_status", "admin_session_end", "idempotency_key"),
 	"admin_session_authorize_task":    contract("root_task_status", "admin_session_end", "idempotency_key"),
 	"admin_session_retire_deployment": contract("project_deploy_status", "admin_session_end", "idempotency_key"),
+	"project_lease_admin_recover":     contract("project_lease_admin_recovery_status", "project_lease_admin_recovery_status", "idempotency_key"),
 	"project_run":                     contract("job_status", "job_cancel", "idempotency_key"),
 	"workflow_checkpoint_start":       contract("workflow_checkpoint_status", "workflow_checkpoint_start", "idempotency_key"),
 	"project_test":                    contract("job_status", "job_cancel", "idempotency_key"),
@@ -263,6 +264,9 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		args["container"] = in["container"]
 	case "root_task_status":
 		args["task_id"] = in["task_id"]
+	case "project_lease_admin_recovery_status":
+		args["path"] = in["path"]
+		args["session_id"] = in["session_id"]
 	case "admin_session_status":
 		args["session_id"] = in["session_id"]
 		if !before {
