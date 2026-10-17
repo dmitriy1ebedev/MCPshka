@@ -103,9 +103,17 @@ def read_deployment(deployment):
         "SELECT hex(payload)||'|'||sha256 FROM records WHERE path=CAST(X'" + key + "' AS TEXT);"],
         user=info.st_uid, group=info.st_gid, extra_groups=[], env=ENV, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=8, check=True)
-    if not 0 < len(result.stdout) < 132000:
+    return decode_deployment_query(result.stdout)
+
+
+def decode_deployment_query(output):
+    if not 0 < len(output) < 132000:
         raise ValueError('deployment receipt budget: HOLD')
-    payload, digest = result.stdout.decode('ascii').strip().split('|')
+    # SQLite reports the effective .limit before the query's single row.
+    lines = output.decode('ascii').splitlines()
+    if len(lines) != 2 or not re.fullmatch(r'\s*length\s+262144', lines[0]):
+        raise ValueError('deployment query limit or row count mismatch: HOLD')
+    payload, digest = lines[1].split('|')
     raw = bytes.fromhex(payload)
     if not 0 < len(raw) <= 65536 or sha(raw) != digest:
         raise ValueError('deployment receipt integrity: HOLD')
