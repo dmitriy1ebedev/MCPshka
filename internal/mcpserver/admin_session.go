@@ -141,14 +141,19 @@ func registerAdminSessionTools(r *toolRegistry, files *filesystem.Service) {
 		if err != nil {
 			return nil, RootTaskResult{}, err
 		}
-		_, staged, err := getStagedAutomations(files)
+		content, staged, err := getStagedAutomations(files)
 		if err != nil {
 			return nil, RootTaskResult{}, err
 		}
 		if staged != in.StagedSHA {
 			return nil, RootTaskResult{}, errors.New("staged SHA changed since preview")
 		}
-		out, err := runAdminSession[RootTaskResult](ctx, "authorize-task", in.SessionID, owner, in.TaskID, in.LiveSHA, in.StagedSHA)
+		parts, err := taskContentChunks(content)
+		if err != nil {
+			return nil, RootTaskResult{}, err
+		}
+		args := append([]string{"authorize-task", in.SessionID, owner, in.TaskID, in.LiveSHA, in.StagedSHA}, parts...)
+		out, err := runAdminSession[RootTaskResult](ctx, args...)
 		return nil, out, err
 	})
 	addTool(r, &mcp.Tool{Name: "admin_session_retire_deployment", Description: "Permanently fence an inspected stale UNKNOWN deployment using the administrative work session and exact receipt/current hashes. Preserves original outcome and receipt; never retries deployment. Conflicting evidence remains HOLD.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminSessionRetireInput) (*mcp.CallToolResult, map[string]any, error) {

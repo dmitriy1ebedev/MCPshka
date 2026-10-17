@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"syscall"
@@ -295,21 +294,7 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 	case "authorize-task":
 		out, err = authorizeAdminTask(args, time.Now())
 	case "retire-deployment":
-		if len(args) != 7 || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" || !adminDeploymentID.MatchString(args[3]) || !validHash(args[4]) || !validHash(args[5]) || len(args[6]) < 1 || len(args[6]) > 200 {
-			return nil, errors.New("invalid fixed deployment retirement")
-		}
-		if err := validateRootOwnedExecutable("/usr/local/libexec/mcpshka-self-deploy"); err != nil {
-			return nil, err
-		}
-		cmd := exec.CommandContext(ctx, "/usr/bin/python3", "-I", "-S", "/usr/local/libexec/mcpshka-self-deploy", "retire-deployment", "--session-id", args[1], "--owner", args[2], "--deployment-id", args[3], "--expected-receipt-sha256", args[4], "--expected-current-sha256", args[5], "--reason", args[6])
-		raw, e := cmd.Output()
-		if e != nil {
-			return nil, errors.New("retirement not confirmed; inspect deployment and administrative session; do not replay")
-		}
-		if len(raw) > 65536 || !json.Valid(raw) {
-			return nil, errors.New("retirement result invalid: UNKNOWN")
-		}
-		return raw, nil
+		return runAdministrativeRetirement(ctx, args)
 	default:
 		return nil, errors.New("unsupported administrative session action")
 	}
@@ -320,8 +305,8 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 }
 
 func authorizeAdminTask(args []string, now time.Time) (rootTaskResult, error) {
-	if len(args) != 6 {
-		return rootTaskResult{}, errors.New("authorize-task requires session/owner/task/current/staged hashes")
+	if len(args) < 7 {
+		return rootTaskResult{}, errors.New("authorize-task requires session/owner/task/current/staged hashes and inline content")
 	}
 	sessionID, owner, id, liveSHA, stagedSHA := args[1], args[2], args[3], args[4], args[5]
 	if !validHex(sessionID, 32) || !safeOwner(owner) || owner == "local-stdio" || liveSHA == stagedSHA {
@@ -329,6 +314,10 @@ func authorizeAdminTask(args []string, now time.Time) (rootTaskResult, error) {
 	}
 	if err := validateTaskFields(id, "homeassistant_automations", liveSHA, stagedSHA); err != nil {
 		return rootTaskResult{}, err
+	}
+	staged, err := decodeTaskContent(args[6:], stagedSHA)
+	if err != nil || len(staged) == 0 || len(staged) > 10240 {
+		return rootTaskResult{}, errors.New("invalid bounded inline staging content")
 	}
 	lock, err := openAdminSessionLock(taskRoot)
 	if err != nil {
@@ -367,11 +356,7 @@ func authorizeAdminTask(args []string, now time.Time) (rootTaskResult, error) {
 	if err != nil {
 		return rootTaskResult{}, err
 	}
-	staged, _, err := readFixedRegular("/var/lib/chatops/ha-bridge/automations.yaml")
-	if err != nil {
-		return rootTaskResult{}, err
-	}
-	if shaHex(live) != liveSHA || shaHex(staged) != stagedSHA {
+	if shaHex(live) != liveSHA {
 		return rootTaskResult{}, errors.New("administrative task hashes changed: HOLD")
 	}
 	p := rootTaskPermit{PlanVersion: rootTaskPlanVersion, ID: id, Owner: owner, Scope: "homeassistant_automations", LiveSHA: liveSHA, StagedSHA: stagedSHA, State: "authorized", AuthMethod: "webauthn", AuthorizedAt: current.AuthorizedAt, AdminSessionID: sessionID, AdminGeneration: current.Generation}
