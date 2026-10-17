@@ -26,6 +26,7 @@ DEPLOY_LOCK = Path('/run/mcpshka-self-deploy.lock')
 ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C', 'OPENSSL_CONF': '/dev/null'}
 FIELDS = {'schema', 'version', 'current_version', 'candidate_sha256', 'current_sha256',
           'source_tree', 'source_digest', 'ci_run', 'ci_receipt_sha256', 'helper_sha256'}
+PAIRED_FIELDS = FIELDS | {'broker_sha256', 'current_broker_sha256'}
 LIMIT = 128 << 20
 
 class DeploymentFenced(ValueError):
@@ -301,9 +302,10 @@ def strict_json(raw):
 
 
 def validate_plan(plan):
-    if not isinstance(plan, dict) or set(plan) != FIELDS or plan['schema'] != 'mcpshka.release-plan/v1':
+    expected = (PAIRED_FIELDS if isinstance(plan,dict) and plan.get('schema') == 'mcpshka.release-plan/v2' else FIELDS)
+    if not isinstance(plan, dict) or set(plan) != expected or plan['schema'] not in ('mcpshka.release-plan/v1','mcpshka.release-plan/v2'):
         raise ValueError('invalid release plan: HOLD')
-    for field in FIELDS - {'schema', 'ci_run', 'version', 'current_version'}:
+    for field in expected - {'schema', 'ci_run', 'version', 'current_version'}:
         width = 40 if field == 'source_tree' else 64
         if not isinstance(plan[field], str) or not re.fullmatch('[a-f0-9]{' + str(width) + '}', plan[field]):
             raise ValueError('invalid release digest: HOLD')
@@ -408,13 +410,21 @@ def approve_and_deploy(plan_file, receipt_file, approved_plan_sha256, broker_arg
     receipt = read_regular(receipt_file, 131072)
     validate_receipt(strict_json(receipt), plan)
     candidate = read_regular(candidate_path(plan), LIMIT)
+    paired = plan['schema'] == 'mcpshka.release-plan/v2'
+    broker = None
+    if paired:
+        broker_name = 'mcpshka-broker-' + plan['version'] + '.' + plan['broker_sha256'][:12] + '.candidate'
+        broker = read_regular(REPO / 'bin' / broker_name, LIMIT)
+        if (sha(broker) != plan['broker_sha256'] or
+                sha(read_regular('/usr/local/libexec/mcpshka-broker',LIMIT,owner=0)) != plan['current_broker_sha256']):
+            raise ValueError('privileged broker candidate/current SHA mismatch: HOLD')
     helper = read_regular(HELPER, 131072, owner=0)
     if (sha(receipt) != plan['ci_receipt_sha256'] or sha(candidate) != plan['candidate_sha256'] or
             sha(helper) != plan['helper_sha256'] or
             sha(read_regular('/usr/local/bin/mcpshka', LIMIT, owner=0)) != plan['current_sha256']):
         raise ValueError('release inputs differ from plan: HOLD')
     space = os.statvfs('/var/lib')
-    if space.f_bavail * space.f_frsize - len(candidate) < max(3 << 30, space.f_blocks * space.f_frsize // 10):
+    if space.f_bavail * space.f_frsize - len(candidate) - (len(broker) if broker is not None else 0) < max(3 << 30, space.f_blocks * space.f_frsize // 10):
         raise ValueError('release disk reserve insufficient: HOLD')
     # The root launcher supplies this pin only after explicit human authorization.
     # A CI receipt or chat log cannot itself provide launch authority.
@@ -438,6 +448,8 @@ def approve_and_deploy(plan_file, receipt_file, approved_plan_sha256, broker_arg
         write_new(directory / 'approval.json', canonical(record))
         write_new(directory / 'ci-receipt.json', receipt)
         write_new(directory / 'candidate', candidate)
+        if paired:
+            write_new(directory / 'broker-candidate', broker)
         write_new(directory / 'helper.sh', helper, 0o700)
         key = directory / 'signing-key.pem'
         try:
@@ -447,30 +459,32 @@ def approve_and_deploy(plan_file, receipt_file, approved_plan_sha256, broker_arg
                 '-in', str(directory / 'approval.json'), '-out', str(directory / 'approval.sig'))
         finally:
             key.unlink(missing_ok=True)
-        for name in ('approval.json', 'ci-receipt.json', 'candidate', 'helper.sh', 'public.pem', 'approval.sig'):
+        for name in ('approval.json', 'ci-receipt.json', 'candidate', 'helper.sh', 'public.pem', 'approval.sig') + (('broker-candidate',) if paired else ()):
             read_regular(directory / name, LIMIT, owner=0)
         verify_signature(directory / 'public.pem', directory / 'approval.json', directory / 'approval.sig')
         saved = strict_json(read_regular(directory / 'approval.json', 16384, owner=0))
         validate_approval(saved, now=int(time.time()), consumed=(directory / 'consumed.json').exists())
         if (saved != record or sha(read_regular(directory / 'candidate', LIMIT, owner=0)) != plan['candidate_sha256'] or
-                sha(read_regular(directory / 'helper.sh', 131072, owner=0)) != plan['helper_sha256']):
+                sha(read_regular(directory / 'helper.sh', 131072, owner=0)) != plan['helper_sha256'] or
+                (paired and sha(read_regular(directory / 'broker-candidate', LIMIT, owner=0)) != plan['broker_sha256'])):
             raise ValueError('sealed release changed: HOLD')
         deployment = broker_args[1] if broker_args is not None else str(int(time.time() * 1000)) + '-' + secrets.token_hex(6)
         require_unfenced(deployment)
         status = '/var/lib/mcpshka/deploys/' + deployment + '.json'
         # Consume before launch. Lost replies remain UNKNOWN; never authorize a retry.
         write_new(directory / 'consumed.json', canonical(dict(deployment_id=deployment, consumed_at=int(time.time()))))
+        extra = ([str(directory / 'broker-candidate'), plan['broker_sha256'], plan['current_broker_sha256']] if paired else [])
         if broker_args is not None:
             os.execve(str(directory / 'helper.sh'),
                       [str(directory / 'helper.sh'), 'deploy', deployment, str(candidate_path(plan)),
                        plan['version'], plan['current_version'], status,
-                       plan['candidate_sha256'], plan['current_sha256']], ENV)
+                       plan['candidate_sha256'], plan['current_sha256']] + extra, ENV)
             raise RuntimeError('exec unexpectedly returned')
         command = ['/usr/bin/systemd-run', '--unit=mcpshka-deploy-' + deployment, '--collect', '--no-block',
                    '--property=Type=oneshot', '--property=TimeoutStartSec=300s', '--property=UMask=0077',
                    '--property=MemoryMax=256M', '--property=CPUQuota=100%', '--property=TasksMax=64',
                    str(directory / 'helper.sh'), 'deploy', deployment, str(candidate_path(plan)),
-                   plan['version'], plan['current_version'], status, plan['candidate_sha256'], plan['current_sha256']]
+                   plan['version'], plan['current_version'], status, plan['candidate_sha256'], plan['current_sha256']] + extra
         try:
             run(*command)
         except (subprocess.SubprocessError, OSError) as error:
@@ -484,13 +498,18 @@ def approve_and_deploy(plan_file, receipt_file, approved_plan_sha256, broker_arg
 def validate_receipt(receipt, plan):
     fields = {'schema', 'provider', 'repository', 'run_id', 'source_sha', 'head_sha', 'tree',
               'source_digest', 'conclusion', 'suites', 'artifact_id', 'artifact_archive_sha256', 'binary_sha256'}
+    paired = plan.get('schema') == 'mcpshka.release-plan/v2'
+    if paired:
+        fields.add('broker_binary_sha256')
     suites = {'release', 'race', 'fuzz', 'build', 'release-arm64'}
     if (not isinstance(receipt, dict) or set(receipt) != fields or
-            receipt['schema'] != 'mcpshka.operator-verified-ci/v1' or
+            receipt['schema'] != ('mcpshka.operator-verified-ci/v2' if paired else 'mcpshka.operator-verified-ci/v1') or
             receipt['provider'] != 'github' or receipt['repository'] != 'dmitriy1ebedev/mcpshka' or
             type(receipt['run_id']) is not int or receipt['run_id'] != plan['ci_run'] or
             receipt['tree'] != plan['source_tree'] or receipt['source_digest'] != plan['source_digest'] or
-            receipt['binary_sha256'] != plan['candidate_sha256'] or receipt['conclusion'] != 'success' or
+            receipt['binary_sha256'] != plan['candidate_sha256'] or
+            (paired and receipt['broker_binary_sha256'] != plan['broker_sha256']) or
+            receipt['conclusion'] != 'success' or
             receipt['suites'] != {name: 'success' for name in suites} or
             type(receipt['artifact_id']) is not int or receipt['artifact_id'] <= 0):
         raise ValueError('CI gates, source or artifact mismatch: HOLD')

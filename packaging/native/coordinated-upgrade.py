@@ -1,0 +1,438 @@
+#!/usr/bin/python3 -I
+"""One-shot, independently root-authorized paired MCPshka and broker upgrade.
+
+No generic root shell, service arguments, network mutations or auto-unlock.
+Version+SHA-pinned images and current hashes, durable intent, backups, rollback.
+"""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import tempfile
+import time
+import urllib.request
+
+BIN = Path("/root/repos/mcpshka/bin")
+PLAN = BIN / "mcpshka-coordinated-release.json"
+TARGETS = (Path("/usr/local/bin/mcpshka"), Path("/usr/local/libexec/mcpshka-broker"))
+SERVICES = ("mcpshka-broker.service", "mcpshka.service", "mcpshka-tunnel.service")
+ROOT = Path("/var/lib/mcpshka-executor")
+AUDIT = ROOT / "coordinated-upgrades"
+LOCK = Path("/run/mcpshka-self-deploy.lock")
+HELPER_TARGET = Path("/usr/local/libexec/mcpshka-coordinated-upgrade")
+GATE_TARGET = Path("/usr/local/libexec/mcpshka-self-deploy")
+GUARDED_TARGET = Path("/usr/local/libexec/mcpshka-self-deploy-guarded")
+GATE_SOURCE = Path("/root/repos/mcpshka/packaging/native/release-gate.py")
+GUARDED_SOURCE = Path("/root/repos/mcpshka/packaging/native/self-deploy.sh")
+FIELDS = {"schema", "operation_id", "version", "current_version", "ci_run", "source_tree",
+          "controller_sha256", "broker_sha256", "current_controller_sha256",
+          "current_broker_sha256", "controller_candidate", "broker_candidate", "helper_sha256",
+          "gate_sha256", "guarded_helper_sha256", "current_gate_sha256", "current_guarded_sha256"}
+
+def sha(v):
+    return hashlib.sha256(v).hexdigest()
+
+def parse(v):
+    def unique(pairs):
+        d = {}
+        for k, x in pairs:
+            if k in d:
+                raise ValueError("duplicate field: HOLD")
+            d[k] = x
+        return d
+    return json.loads(v, object_pairs_hook=unique)
+
+def read(p, owner=None, limit=128 << 20):
+    fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        a = os.fstat(fd)
+        if not stat.S_ISREG(a.st_mode) or a.st_nlink != 1 or not 0 < a.st_size <= limit or a.st_mode & 0o002 or (owner is not None and (a.st_uid != owner or a.st_mode & 0o022)):
+            raise ValueError("unsafe binary/manifest: HOLD")
+        b = os.read(fd, limit + 1)
+        c = os.fstat(fd)
+        if len(b) != a.st_size or (a.st_dev, a.st_ino, a.st.mtime_ns if False else a.st_mtime_ns, a.st_ctime_ns) != (c.st_dev, c.st_ino, c.st_mtime_ns, c.st_ctime_ns):
+            raise ValueError("changed input: HOLD")
+        return b
+    finally:
+        os.close(fd)
+
+def validate(p):
+    if not isinstance(p, dict) or set(p) != FIELDS or p["schema"] != "mcpshka.coordinated-upgrade/v1":
+        raise ValueError("invalid fixed plan")
+    if not re.fullmatch("[a-f0-9]{32}", p["operation_id"]) or not re.fullmatch(r"0\.1\.[0-9]{1,6}", p["version"]) or not re.fullmatch(r"0\.1\.[0-9]{1,6}", p["current_version"]) or p["version"] == p["current_version"]:
+        raise ValueError("invalid operation/version")
+    if type(p["ci_run"]) is not int or p["ci_run"] <= 0 or not re.fullmatch("[a-f0-9]{40}", p["source_tree"]):
+        raise ValueError("unverified source")
+    for name in ("controller_sha256", "broker_sha256", "current_controller_sha256", "current_broker_sha256"):
+        if not isinstance(p[name], str) or not re.fullmatch("[a-f0-9]{64}", p[name]):
+            raise ValueError("invalid binary pin")
+    for name in ("helper_sha256","gate_sha256","guarded_helper_sha256","current_gate_sha256","current_guarded_sha256"):
+        if not isinstance(p[name], str) or not re.fullmatch("[a-f0-9]{64}", p[name]):
+            raise ValueError("untrusted root helper pin")
+    for kind in ("controller", "broker"):
+        name = "mcpshka-" + ("broker-" if kind == "broker" else "") + p["version"] + "." + p[kind + "_sha256"][:12] + ".candidate"
+        if p[kind + "_candidate"] != str(BIN / name):
+            raise ValueError("unpinned image path")
+    return p
+
+def root_dir(p):
+    st = p.lstat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or stat.S_IMODE(st.st_mode) != 0o700 or p.resolve() != p:
+        raise ValueError("unsafe root-owned state: HOLD")
+
+def sync_dir(p):
+    fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+def create(p, b):
+    fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd,"wb") as f:
+        f.write(b)
+        f.flush()
+        os.fchmod(f.fileno(),0o600)
+        os.fsync(f.fileno())
+    sync_dir(p.parent)
+
+def record(p, state):
+    when = str(time.time_ns())
+    create(p / (when + "-" + state + ".json"), json.dumps({"schema":"mcpshka.paired-upgrade-audit/v1","state":state,"at_ns":when},sort_keys=True).encode())
+
+def command(*args):
+    proc = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+                          env={"PATH":"/usr/bin:/bin","LANG":"C","LC_ALL":"C"})
+    if proc.returncode or len(proc.stdout)>4096:
+        raise RuntimeError("fixed systemd operation failed: " + args[0])
+    return proc.stdout
+
+def active(unit):
+    try:
+        command("/usr/bin/systemctl","is-active","--quiet",unit)
+        return True
+    except RuntimeError:
+        return False
+
+def health(version):
+    for i in range(35):
+        try:
+            if not all(active(x) for x in SERVICES):
+                raise ValueError("critical service stopped")
+            opener=urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open("http://127.0.0.1:8765/healthz",timeout=2) as f:
+                h=parse(f.read(2048))
+            with opener.open("http://127.0.0.1:8768/readyz",timeout=2) as f:
+                ready=f.read(32)
+            if h.get("version")==version and h.get("status")=="ok" and ready.strip()==b"ready":
+                return
+        except (OSError,ValueError,RuntimeError,subprocess.TimeoutExpired):
+            time.sleep(1)
+    raise RuntimeError("controller/tunnel health timed out")
+
+def replace(target, data):
+    fd, tmp = tempfile.mkstemp(prefix=".mcpshka-pair-",dir=target.parent)
+    try:
+        with os.fdopen(fd,"wb") as f:
+            f.write(data)
+            f.flush()
+            os.fchmod(f.fileno(),0o755)
+            os.fsync(f.fileno())
+        os.replace(tmp,target)
+        sync_dir(target.parent)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+def validate_images(p):
+    images=tuple(read(Path(p[k+"_candidate"])) for k in ("controller","broker"))
+    old=tuple(read(t,owner=0) for t in TARGETS)
+    expected=(p["controller_sha256"],p["broker_sha256"],p["current_controller_sha256"],p["current_broker_sha256"])
+    if tuple(map(sha,images+old))!=expected:
+        raise ValueError("current or candidate SHA changed: HOLD")
+    return images,old
+
+def safe_deploy_lock(st, uid=0):
+    return stat.S_ISREG(st.st_mode) and st.st_uid == uid and st.st_nlink == 1 and not st.st_mode & 0o022
+
+def running_broker_hash():
+    # PID comes from PID1. The procfs executable link is inspected explicitly;
+    # ordinary pinned file inputs still require O_NOFOLLOW.
+    pid = int(command("/usr/bin/systemctl", "show", "--value", "--property=MainPID", SERVICES[0]).strip())
+    if pid <= 0:
+        raise ValueError("root broker process unavailable")
+    proc = Path("/proc") / str(pid) / "exe"
+    if not os.readlink(proc).startswith(str(TARGETS[1])):
+        raise ValueError("broker process image differs from target")
+    fd = os.open(proc, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 128 << 20:
+            raise ValueError("broker process image invalid")
+        chunks=[]
+        while True:
+            chunk=os.read(fd,65536)
+            if not chunk: break
+            chunks.append(chunk)
+            if sum(map(len,chunks)) > 128 << 20:
+                raise ValueError("broker image too large")
+        return sha(b"".join(chunks))
+    finally:
+        os.close(fd)
+
+def upgrade(check_only):
+    if os.geteuid()!=0:
+        raise ValueError("independent human root authorization required")
+    p=validate(parse(read(PLAN,limit=16384)))
+    if not re.fullmatch(r"0\.1\.[0-9]{1,6}", p["version"]) or not str(PLAN).endswith("mcpshka-coordinated-release-" + p["version"] + ".json"):
+        raise ValueError("manifest version differs from invocation: HOLD")
+    if sha(read(Path(__file__))) != p["helper_sha256"]:
+        raise ValueError("coordinated root updater digest differs from approved plan")
+    root_dir(ROOT)
+    fs=os.statvfs(ROOT)
+    if fs.f_bavail*fs.f_frsize < max(3<<30,fs.f_blocks*fs.f_frsize//10)+(512<<20):
+        raise ValueError("insufficient rollback disk reserve: HOLD")
+    fd=os.open(LOCK,os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+    task_fd=None
+    try:
+        st=os.fstat(fd)
+        if not safe_deploy_lock(st):
+            raise ValueError("unsafe deploy lock")
+        fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        task_fd=os.open(ROOT/"ha-automations.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+        if not safe_deploy_lock(os.fstat(task_fd)):
+            raise ValueError("untrusted privileged task exclusion lock: HOLD")
+        fcntl.flock(task_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        images,old=validate_images(p)
+        gate_candidate=read(GATE_SOURCE)
+        guarded_candidate=read(GUARDED_SOURCE)
+        previous_gate=read(GATE_TARGET,owner=0)
+        previous_guarded=read(GUARDED_TARGET,owner=0)
+        if (sha(gate_candidate),sha(guarded_candidate),sha(previous_gate),sha(previous_guarded)) != (
+            p["gate_sha256"],p["guarded_helper_sha256"],p["current_gate_sha256"],p["current_guarded_sha256"]):
+            raise ValueError("release authority helper/source hash mismatch: HOLD")
+        if not all(active(x) for x in SERVICES):
+            raise ValueError("critical service not running")
+        if check_only:
+            return {"state":"READY","operation_id":p["operation_id"],"version":p["version"]}
+        AUDIT.mkdir(mode=0o700,exist_ok=True)
+        root_dir(AUDIT)
+        work=AUDIT/p["operation_id"]
+        work.mkdir(mode=0o700) # replay or UNKNOWN must fail
+        sync_dir(AUDIT)
+        record(work,"PREPARED")
+        create(work/"controller.previous",old[0])
+        create(work/"broker.previous",old[1])
+        create(work/"gate.previous",previous_gate)
+        create(work/"guarded.previous",previous_guarded)
+        record(work,"BACKED_UP")
+        if validate_images(p)[0]!=images:
+            raise ValueError("candidate changed since backup")
+        # One-time physical-root bootstrap: seal the exact reviewed helper before
+        # service transition. Future broker admin sessions execute only this copy.
+        helper_target=HELPER_TARGET
+        try:
+            if sha(read(helper_target,owner=0)) != p["helper_sha256"]:
+                raise ValueError("installed root helper differs: HOLD")
+        except FileNotFoundError:
+            replace(helper_target,read(Path(__file__)))
+            if sha(read(helper_target,owner=0)) != p["helper_sha256"]:
+                raise ValueError("root helper installation failed: HOLD")
+        record(work,"HELPER_SEALED")
+        swapped=False
+        try:
+            for s in reversed(SERVICES):
+                command("/usr/bin/systemctl","stop",s)
+            if any(active(s) for s in SERVICES):
+                raise RuntimeError("old writer still live")
+            record(work,"FENCED")
+            record(work,"SWAPPING")
+            swapped=True
+            replace(GATE_TARGET,gate_candidate)
+            replace(GUARDED_TARGET,guarded_candidate)
+            replace(TARGETS[1],images[1])
+            replace(TARGETS[0],images[0])
+            for s in SERVICES:
+                command("/usr/bin/systemctl","start",s)
+            health(p["version"])
+            if running_broker_hash() != p["broker_sha256"]:
+                raise RuntimeError("running broker executable hash mismatch")
+            if (sha(read(TARGETS[1],owner=0))!=p["broker_sha256"] or
+                    sha(read(TARGETS[0],owner=0))!=p["controller_sha256"] or
+                    sha(read(GATE_TARGET,owner=0))!=p["gate_sha256"] or
+                    sha(read(GUARDED_TARGET,owner=0))!=p["guarded_helper_sha256"]):
+                raise RuntimeError("installed controller/broker/gate/helper checksum mismatch")
+            record(work,"SUCCEEDED")
+            return {"state":"SUCCEEDED","version":p["version"],"operation_id":p["operation_id"]}
+        except BaseException:
+            try:
+                if swapped:
+                    for i,k in ((0,"controller"),(1,"broker")):
+                        if sha(read(TARGETS[i],owner=0)) not in (p[k+"_sha256"],p["current_"+k+"_sha256"]):
+                            raise ValueError("foreign installed binary: HOLD")
+                        restore=read(work/(k+".previous"),owner=0)
+                        if sha(restore)!=p["current_"+k+"_sha256"]:
+                            raise ValueError("untrusted backup")
+                        replace(TARGETS[i],restore)
+                if swapped:
+                    for target,backup,now,was in (
+                        (GATE_TARGET,"gate.previous",p["gate_sha256"],p["current_gate_sha256"]),
+                        (GUARDED_TARGET,"guarded.previous",p["guarded_helper_sha256"],p["current_guarded_sha256"])):
+                        if sha(read(target,owner=0)) not in (now,was):
+                            raise ValueError("foreign root authority helper during rollback: HOLD")
+                        saved=read(work/backup,owner=0)
+                        if sha(saved)!=was:
+                            raise ValueError("root helper rollback checksum mismatch")
+                        replace(target,saved)
+                for s in SERVICES:
+                    command("/usr/bin/systemctl","start",s)
+                health(p["current_version"])
+                if running_broker_hash() != p["current_broker_sha256"]:
+                    raise RuntimeError("rollback broker executable hash mismatch")
+                record(work,"ROLLED_BACK")
+            except BaseException:
+                record(work,"ROLLBACK_FAILED")
+                raise RuntimeError("rollback UNKNOWN; keep journal and inspect root host") from None
+            raise RuntimeError("paired upgrade failed; rollback verified") from None
+    finally:
+        if task_fd is not None: os.close(task_fd)
+        os.close(fd)
+
+
+
+def journal_status(plan):
+    opdir = AUDIT / plan["operation_id"]
+    if not opdir.exists():
+        return {"state":"NOT_STARTED","operation_id":plan["operation_id"]}
+    root_dir(AUDIT)
+    root_dir(opdir)
+    entries = sorted(opdir.glob("*.json"))
+    if not entries or len(entries) > 128:
+        raise ValueError("unknown or oversized root recovery history: HOLD")
+    last = entries[-1]
+    event = parse(read(last,owner=0,limit=2048))
+    if event.get("schema") != "mcpshka.paired-upgrade-audit/v1" or not isinstance(event.get("state"),str):
+        raise ValueError("corrupt immutable maintenance journal: HOLD")
+    state = event["state"]
+    observed = [sha(read(target,owner=0)) for target in TARGETS + (GATE_TARGET,GUARDED_TARGET)]
+    expected_new = [plan["controller_sha256"],plan["broker_sha256"],plan["gate_sha256"],plan["guarded_helper_sha256"]]
+    expected_old = [plan["current_controller_sha256"],plan["current_broker_sha256"],plan["current_gate_sha256"],plan["current_guarded_sha256"]]
+    if state == "SUCCEEDED" and observed == expected_new:
+        return {"state":"SUCCEEDED","version":plan["version"],"operation_id":plan["operation_id"]}
+    if state == "ROLLED_BACK" and observed == expected_old:
+        return {"state":"ROLLED_BACK","version":plan["current_version"],"operation_id":plan["operation_id"]}
+    return {"state":"UNKNOWN_HOLD","last_phase":state,"observed_sha256":observed,
+            "operation_id":plan["operation_id"],"next_action":"independent_root_reconcile_or_explicit_rollback"}
+
+
+def explicit_rollback():
+    if os.geteuid() != 0:
+        raise ValueError("root operator required")
+    plan = validate(parse(read(PLAN,limit=16384)))
+    if sha(read(Path(__file__))) != plan["helper_sha256"]:
+        raise ValueError("operator helper identity changed: HOLD")
+    root_dir(ROOT)
+    fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    task_fd=None
+    try:
+        st = os.fstat(fd)
+        if not safe_deploy_lock(st):
+            raise ValueError("unsafe rollback admission lock")
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        task_fd=os.open(ROOT/"ha-automations.lock",os.O_CREAT|os.O_RDWR|os.O_NOFOLLOW,0o600)
+        if not safe_deploy_lock(os.fstat(task_fd)):
+            raise ValueError("unsafe privileged rollback exclusion lock: HOLD")
+        fcntl.flock(task_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        state = journal_status(plan)
+        if state["state"] == "ROLLED_BACK":
+            return state
+        if state["state"] not in ("SUCCEEDED","UNKNOWN_HOLD"):
+            raise ValueError("cannot rollback before a journalled swap: HOLD")
+        opdir = AUDIT / plan["operation_id"]
+        past = [read(opdir / "controller.previous",owner=0),
+                read(opdir / "broker.previous",owner=0)]
+        root_past=[read(opdir/"gate.previous",owner=0),read(opdir/"guarded.previous",owner=0)]
+        if [sha(x) for x in root_past] != [plan["current_gate_sha256"],plan["current_guarded_sha256"]]:
+            raise ValueError("untrusted root helper backup")
+        if [sha(x) for x in past] != [plan["current_controller_sha256"],plan["current_broker_sha256"]]:
+            raise ValueError("rollback images do not match immutable pins: HOLD")
+        for i in (0,1):
+            observed = sha(read(TARGETS[i],owner=0))
+            if observed not in ((plan["current_controller_sha256"],plan["controller_sha256"]) if i==0
+                                else (plan["current_broker_sha256"],plan["broker_sha256"])):
+                raise ValueError("foreign installed binary: HOLD")
+        record(opdir,"ROLLBACK_INTENT")
+        try:
+            for service in reversed(SERVICES):
+                command("/usr/bin/systemctl","stop",service)
+            if any(active(x) for x in SERVICES):
+                raise ValueError("previous writer still alive: HOLD")
+            replace(TARGETS[1],past[1])
+            replace(TARGETS[0],past[0])
+            for target,raw,current,previous in (
+                (GATE_TARGET,root_past[0],plan["gate_sha256"],plan["current_gate_sha256"]),
+                (GUARDED_TARGET,root_past[1],plan["guarded_helper_sha256"],plan["current_guarded_sha256"])):
+                if sha(read(target,owner=0)) not in (current,previous):
+                    raise ValueError("foreign installed root helper: HOLD")
+                replace(target,raw)
+            for service in SERVICES:
+                command("/usr/bin/systemctl","start",service)
+            health(plan["current_version"])
+            if running_broker_hash()!=plan["current_broker_sha256"]:
+                raise ValueError("restored root broker process checksum changed: HOLD")
+            record(opdir,"ROLLED_BACK")
+            return journal_status(plan)
+        except BaseException:
+            record(opdir,"ROLLBACK_FAILED")
+            raise RuntimeError("rollback status UNKNOWN; preserve evidence and inspect host") from None
+    finally:
+        if task_fd is not None: os.close(task_fd)
+        os.close(fd)
+
+if __name__=="__main__":
+    ap=argparse.ArgumentParser()
+    a=ap.add_mutually_exclusive_group(required=True)
+    a.add_argument("--check",action="store_true")
+    a.add_argument("--apply",action="store_true")
+    a.add_argument("--status",action="store_true")
+    a.add_argument("--rollback",action="store_true")
+    ap.add_argument("--plan-sha256", default="", help="Pinned plan digest for Face ID broker invocation")
+    ap.add_argument("--session-id", default="")
+    ap.add_argument("--owner", default="")
+    ap.add_argument("--generation", type=int, default=0)
+    ap.add_argument("--version", required=True, help="Exact reviewed 0.1.N release version")
+    args=ap.parse_args()
+    if not re.fullmatch(r"0\.1\.[0-9]{1,6}", args.version):
+        ap.error("invalid version")
+    PLAN = BIN / ("mcpshka-coordinated-release-" + args.version + ".json")
+    globals()["PLAN"] = PLAN
+    if args.plan_sha256:
+        if (not re.fullmatch("[a-f0-9]{64}", args.plan_sha256) or
+                sha(read(PLAN,limit=16384)) != args.plan_sha256 or
+                not re.fullmatch("[a-f0-9]{32}",args.session_id) or
+                not re.fullmatch("[a-zA-Z0-9_.-]{1,64}",args.owner) or
+                args.generation <= 0):
+            raise ValueError("invalid Face ID-pinned upgrade request")
+        session=Path("/var/lib/mcpshka-executor/admin-session-current.json")
+        current=parse(read(session, owner=0, limit=4096))
+        if (current.get("state")!="active" or current.get("id")!=args.session_id or
+                current.get("owner")!=args.owner or
+                current.get("generation")!=args.generation or
+                current.get("policy")!="mcpshka-administration/v1" or
+                current.get("auth_method")!="webauthn"):
+            raise ValueError("Face ID administration revoked or superseded: HOLD")
+    elif args.session_id or args.owner or args.generation:
+        raise ValueError("incomplete administrative operation")
+    if args.status:
+        if os.geteuid()!=0: raise ValueError("root only status")
+        info=validate(parse(read(PLAN,limit=16384)))
+        print(json.dumps(journal_status(info),sort_keys=True))
+    elif args.rollback:
+        print(json.dumps(explicit_rollback(),sort_keys=True))
+    else:
+        print(json.dumps(upgrade(args.check),sort_keys=True))

@@ -54,6 +54,21 @@ class ReleaseGateTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate.validate_plan(dict(p, command='/bin/sh'))
 
+    def test_paired_v2_plan_and_broker_ci_binding(self):
+        p=self.plan()
+        p.update(schema='mcpshka.release-plan/v2',broker_sha256='1'*64,current_broker_sha256='2'*64)
+        gate.validate_plan(p)
+        receipt=self.receipt(p)
+        receipt.update(schema='mcpshka.operator-verified-ci/v2',broker_binary_sha256=p['broker_sha256'])
+        gate.validate_receipt(receipt,p)
+        for k,v in [('broker_binary_sha256','9'*64),('schema','mcpshka.operator-verified-ci/v1')]:
+            with self.subTest(key=k), self.assertRaises(ValueError):
+                gate.validate_receipt(dict(receipt,**{k:v}),p)
+        with self.assertRaises(ValueError):
+            gate.validate_plan(dict(p,broker_sha256='invalid'))
+        with self.assertRaises(ValueError):
+            gate.validate_plan(dict(p,unexpected='root'))
+
     def test_regular_file_rejects_alias_permissions_and_budget(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / 'image'

@@ -52,3 +52,56 @@ No new broker privileges, persistent signing key, authentication override or net
 ## Compact chat workflow
 
 Use release_prepare for bounded unprivileged artifact preparation and release_status for one-call polling. Both reuse native jobs; project_deploy remains the only promotion API. See [release skill](../skills/mcpshka-release/SKILL.md) for parameters, UNKNOWN recovery and partial-file reconciliation. Root admission independently verifies the exact plan and sealed fixed helper before consuming one-use authority.
+
+
+## Paired controller + root broker release (0.1.134 candidate)
+
+This is a **separate explicitly human-root-authorized bootstrap**. It does not
+weaken Face ID, expand the daemon's UID or allow an agent to overwrite the
+protected broker from the unprivileged service. The legacy v1 `project_deploy` path updates only the controller.
+**After the reviewed manual root bootstrap installs the v2 gate and guarded
+helper**, a signed v2 `project_deploy` seals and upgrades both the controller
+and broker in the same guarded deployment, verifies the running broker binary
+and preserves both rollback images. A v1 plan never acquires broker authority.
+
+The cloud `release-arm64` suite now packages two independent CGO-enabled
+AArch64 executables from the same pinned source tree. The unprivileged
+`packaging/native/release-artifact.py` validates both ELF identities,
+buildinfo, SHA-256 and source metadata, stages:
+`bin/mcpshka-VERSION.SHA12.candidate`,
+`bin/mcpshka-broker-VERSION.SHA12.candidate`, and a
+`bin/mcpshka-coordinated-release-VERSION.json` plan containing current and
+candidate hashes and the exact reviewed installer digest.
+
+**Physical root maintenance:** before an initial paired installation, an
+independent operator must review the script/source hash, authenticate the exact
+CI provenance, verify no other deployment/privileged task or root operation is
+active, preserve access to the H96 host outside the MCP tunnel and ensure
+rollback storage. Run the staged script with `--version VERSION --check`;
+only then the **same reviewed script** with `--version VERSION --apply`
+in a physical/authorized root terminal. Never paste arbitrary URLs into a
+root shell. The command is not provided as a ready-to-run production command
+until the candidate and verified CI receipt are staged and checked.
+
+The operator must launch the initial bootstrap as a detached bounded
+systemd unit from an independently authorized root terminal; running the
+update foreground in a fragile SSH connection is not production acceptance.
+The source script must first be hash-verified against reviewed CI source,
+copied into a root-only immutable location and hash-verified again. The
+first transition also pins and installs the new root-owned release-gate and
+guarded helper. Thereafter only verified signed v2 release plans promote both
+binaries through the existing `project_deploy` admission.
+
+The paired helper takes the existing deployment lock, fails on replay/UNKNOWN,
+uses atomic file replacement, keeps *both* previous executables and a
+root-owned append-only phase journal, restarts only the broker/controller/tunnel
+units, probes controller/tunnel and running broker hash, and reverts both on
+a failed bounded health gate. Interrupted/UNKNOWN transitions must be
+inspected from the root journal; no blind second `--apply`.
+
+**Still open:** an authenticated Face ID-scoped broker-maintenance RPC with
+root-owned dispatch/intent, independent fence/rollback acceptance and trusted
+secondary management access. Until those are accepted, paired upgrades
+require the explicit one-time root-terminal path above. Do not claim P4/P7 or
+the administrative legacy-lease feature production-DONE merely because this
+candidate and its tests pass.
