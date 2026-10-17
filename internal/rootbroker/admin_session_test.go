@@ -15,8 +15,17 @@ func testAdminSession(now time.Time) AdminSession {
 	return AdminSession{Schema: AdminSessionSchema, ID: strings.Repeat("a", 32), Owner: "owner:test", Policy: AdminSessionPolicy, AuthMethod: "webauthn", AuthorizedAt: now.UTC().Format(time.RFC3339Nano), Generation: 1, State: "active"}
 }
 
+func adminTestRoot(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
 func TestAdminSessionSurvivesRestartAndLongTests(t *testing.T) {
-	root, now := t.TempDir(), time.Now().UTC()
+	root, now := adminTestRoot(t), time.Now().UTC()
 	p := testAdminSession(now)
 	if err := saveAdminSession(root, p, now); err != nil {
 		t.Fatal(err)
@@ -45,7 +54,7 @@ func TestAdminSessionSurvivesRestartAndLongTests(t *testing.T) {
 func TestAdminSessionRevocationIsDurableAndIdempotent(t *testing.T) {
 	for _, state := range []string{"revoked", "closed"} {
 		t.Run(state, func(t *testing.T) {
-			root, now := t.TempDir(), time.Now().UTC()
+			root, now := adminTestRoot(t), time.Now().UTC()
 			p := testAdminSession(now)
 			if err := saveAdminSession(root, p, now); err != nil {
 				t.Fatal(err)
@@ -91,7 +100,7 @@ func TestAdminSessionOwnerAndGenerationFence(t *testing.T) {
 }
 
 func TestAdminPendingChallengeCanBeCancelledBeforeFaceID(t *testing.T) {
-	root, now := t.TempDir(), time.Now().UTC()
+	root, now := adminTestRoot(t), time.Now().UTC()
 	p := passkeySession{PlanVersion: adminSessionPlanVersion, ID: strings.Repeat("a", 32), Owner: "owner:test", Scope: adminSessionScope, Policy: AdminSessionPolicy, ExpiresAt: now.Add(time.Minute)}
 	p.Data.UserVerification = protocol.VerificationRequired
 	path := filepath.Join(root, "passkey-"+p.ID+".json")
@@ -169,7 +178,7 @@ func TestAdminSessionCorruptAndUnsafeStateHolds(t *testing.T) {
 }
 
 func TestAdminSessionLockConflictPreservesGrant(t *testing.T) {
-	root, now := t.TempDir(), time.Now().UTC()
+	root, now := adminTestRoot(t), time.Now().UTC()
 	p := testAdminSession(now)
 	if err := saveAdminSession(root, p, now); err != nil {
 		t.Fatal(err)
@@ -189,7 +198,7 @@ func TestAdminSessionLockConflictPreservesGrant(t *testing.T) {
 }
 
 func TestAdminSessionUnsafeAuditCannotPublishGrant(t *testing.T) {
-	root, now := t.TempDir(), time.Now().UTC()
+	root, now := adminTestRoot(t), time.Now().UTC()
 	target := filepath.Join(root, "audit-target")
 	if err := os.WriteFile(target, []byte("preserve"), 0600); err != nil {
 		t.Fatal(err)

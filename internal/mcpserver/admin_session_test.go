@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -64,7 +65,7 @@ func TestAdminSessionMutationReceiptCannotCrossOwners(t *testing.T) {
 		return nil, map[string]any{"state": "closed"}, nil
 	})
 	for _, owner := range []string{"owner-a", "owner-a", "owner-b"} {
-		ctx := authn.WithIdentity(context.Background(), authn.Identity{ID: owner, Role: "operator"})
+		ctx := authn.WithIdentity(context.Background(), authn.Identity{ID: owner, Role: "operator", Scopes: []string{"admin_session_end"}})
 		st, ct := mcp.NewInMemoryTransports()
 		ss, err := server.Connect(ctx, st, nil)
 		if err != nil {
@@ -82,7 +83,8 @@ func TestAdminSessionMutationReceiptCannotCrossOwners(t *testing.T) {
 			t.Fatal(err)
 		}
 		if result.IsError != (owner == "owner-b") {
-			t.Fatalf("owner %s got %+v", owner, result)
+			content, _ := json.Marshal(result.Content)
+			t.Fatalf("owner %s got error=%v content=%s", owner, result.IsError, content)
 		}
 	}
 	if effects != 1 {
