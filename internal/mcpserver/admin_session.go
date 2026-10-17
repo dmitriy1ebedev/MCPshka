@@ -13,7 +13,7 @@ import (
 )
 
 type AdminSessionInput struct {
-	SessionID string `json:"session_id"`
+	SessionID string `json:"session_id,omitempty"`
 }
 type AdminSessionBeginInput struct {
 	SessionID      string `json:"session_id"`
