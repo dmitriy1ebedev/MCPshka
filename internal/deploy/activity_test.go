@@ -44,7 +44,11 @@ func TestReconcileSurvivesRestartWithoutReplayingOrClearingStaleAccepted(t *test
 	if err = os.WriteFile(filepath.Join(root, "state.mode"), []byte("sqlite-v1\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	id := "1792159092900-1e327387d562"
+	// Never bind a unit fixture to an actual production root-owned fence ID.
+	id, err := deploymentID()
+	if err != nil {
+		t.Fatal(err)
+	}
 	key := "deploys/" + id + ".json"
 	raw, _ := json.Marshal(Status{DeploymentID: id, State: "accepted", StartedAt: "2026-01-01T00:00:00Z"})
 	if err = db.Put(key, raw); err != nil {
