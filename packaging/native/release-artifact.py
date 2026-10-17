@@ -21,6 +21,7 @@ REPO = Path('/root/repos/mcpshka')
 HELPER = Path('/usr/local/libexec/mcpshka-self-deploy-guarded')
 NAMES = {'checks.log', 'mcpshka-linux-arm64', 'release-arm64-buildinfo.txt',
          'release-arm64-sha256.txt', 'source-identity.json', 'source-sha.txt', 'source-tree.txt', 'toolchain.txt'}
+PAIRED = {'mcpshka-broker-linux-arm64', 'broker-arm64-sha256.txt', 'broker-arm64-buildinfo.txt'}
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
@@ -58,18 +59,18 @@ def unpack(raw, source_sha, digest, tree):
     if end < 0 or end + 22 > len(raw):
         raise ValueError('invalid ZIP directory')
     _, disk, cd_disk, entries_disk, entries, size, offset, comment = struct.unpack_from('<4s4H2LH', raw, end)
-    if (disk or cd_disk or entries != 8 or entries_disk != 8 or size > 16384
+    if (disk or cd_disk or entries not in (8, 11) or entries_disk != entries or size > 16384
             or offset + size != end or end + 22 + comment != len(raw)):
         raise ValueError('unsupported ZIP directory')
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         infos = archive.infolist()
-        if len(infos) != 8 or {i.filename for i in infos} != NAMES:
+        if len(infos) not in (8, 11) or {i.filename for i in infos} not in (NAMES, NAMES | PAIRED):
             raise ValueError('unexpected artifact entries')
         for item in infos:
             kind = stat.S_IFMT(item.external_attr >> 16)
             if (kind not in (0, stat.S_IFREG) or item.flag_bits & 1
                     or item.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED)
-                    or not 0 < item.file_size <= (MAX if item.filename == 'mcpshka-linux-arm64' else 65536)):
+                    or not 0 < item.file_size <= (MAX if item.filename in ('mcpshka-linux-arm64', 'mcpshka-broker-linux-arm64') else 65536)):
                 raise ValueError('unsafe artifact entry')
         values = {i.filename: archive.read(i) for i in infos}
     identity = json.loads(values['source-identity.json'])
@@ -88,7 +89,18 @@ def unpack(raw, source_sha, digest, tree):
             or binary[:6] != b'\x7fELF\x02\x01' or struct.unpack_from('<H', binary, 18)[0] != 183
             or 'GOARCH=arm64' not in build or 'CGO_ENABLED=1' not in build):
         raise ValueError('artifact binary mismatch')
-    return binary, identity
+    broker = None
+    if 'mcpshka-broker-linux-arm64' in values:
+        broker = values['mcpshka-broker-linux-arm64']
+        broker_sum = values['broker-arm64-sha256.txt'].decode().split()
+        broker_build = values['broker-arm64-buildinfo.txt'].decode()
+        if (len(broker_sum) != 2 or broker_sum[0] != sha(broker)
+                or Path(broker_sum[1]).name != 'mcpshka-broker-linux-arm64'
+                or len(broker) < 64 or broker[:6] != b'\x7fELF\x02\x01'
+                or struct.unpack_from('<H', broker, 18)[0] != 183
+                or 'GOARCH=arm64' not in broker_build or 'CGO_ENABLED=1' not in broker_build):
+            raise ValueError('privileged broker binary mismatch')
+    return binary, identity, broker
 
 def write_new(path, data, mode=0o600):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
@@ -119,15 +131,24 @@ def prepare(request, url):
     if not re.fullmatch('[a-f0-9]{64}', request['source_digest']):
         raise ValueError('invalid source digest')
     receipt = dict(request['receipt'])
+    paired = int(request['version'].split('.')[-1]) >= 134
     expected_binary = receipt.get('binary_sha256')
+    expected_broker = receipt.get('broker_binary_sha256')
     if expected_binary is None:
         receipt['binary_sha256'] = '0'*64
+    if paired:
+        if receipt.get('schema') != 'mcpshka.operator-verified-ci/v2':
+            raise ValueError('paired release requires operator-verified v2 receipt')
+        if expected_broker is None:
+            receipt['broker_binary_sha256'] = '0'*64
     # Validate every receipt field before network access, using a temporary matching plan.
-    plan = dict(schema='mcpshka.release-plan/v1', version=request['version'],
+    plan = dict(schema='mcpshka.release-plan/v2' if paired else 'mcpshka.release-plan/v1', version=request['version'],
                 current_version=request['current_version'], source_digest=request['source_digest'],
                 source_tree=receipt.get('tree'), ci_run=receipt.get('run_id'),
                 candidate_sha256=receipt.get('binary_sha256'), current_sha256='0'*64,
                 helper_sha256='0'*64, ci_receipt_sha256='0'*64)
+    if paired:
+        plan.update(broker_sha256=receipt['broker_binary_sha256'], current_broker_sha256='0'*64)
     gate['validate_plan'](plan)
     gate['validate_receipt'](receipt, plan)
     space = shutil.disk_usage(REPO)
@@ -153,16 +174,25 @@ def prepare(request, url):
         raw = download(url)
     if sha(raw) != receipt['artifact_archive_sha256']:
         raise ValueError('archive digest mismatch')
-    binary, identity = unpack(raw, receipt['source_sha'], request['source_digest'], receipt['tree'])
+    binary, identity, broker = unpack(raw, receipt['source_sha'], request['source_digest'], receipt['tree'])
+    if int(request['version'].split('.')[-1]) >= 134 and broker is None:
+        raise ValueError('paired release requires same-tree broker binary')
     if expected_binary is not None and sha(binary) != expected_binary:
         raise ValueError('binary digest mismatch')
+    if paired and (broker is None or expected_broker is not None and sha(broker) != expected_broker):
+        raise ValueError('paired broker artifact mismatch')
     receipt['binary_sha256'] = sha(binary)
     plan['candidate_sha256'] = sha(binary)
+    if paired:
+        receipt['broker_binary_sha256'] = sha(broker)
+        plan['broker_sha256'] = sha(broker)
     gate['validate_receipt'](receipt, plan)
     receipt_raw = gate['canonical'](receipt)
     plan.update(current_sha256=sha(gate['read_regular'](Path('/usr/local/bin/mcpshka'),128<<20,owner=0)),
                 helper_sha256=sha(gate['read_regular'](HELPER,1<<20,owner=0)),
                 ci_receipt_sha256=sha(receipt_raw))
+    if paired:
+        plan['current_broker_sha256'] = sha(gate['read_regular'](Path('/usr/local/libexec/mcpshka-broker'),128<<20,owner=0))
     gate['validate_plan'](plan)
     candidate = REPO / 'bin' / ('mcpshka-' + request['version'] + '.' + sha(binary)[:12] + '.candidate')
     # Exclusive files survive UNKNOWN; inspect them rather than silently overwriting.
@@ -171,6 +201,25 @@ def prepare(request, url):
     plan_raw = gate['canonical'](plan)
     write_verified(Path(str(candidate)+'.release-plan.json'), plan_raw)
     candidate.chmod(0o700)
+    if broker is not None:
+        broker_path = REPO / 'bin' / ('mcpshka-broker-' + request['version'] + '.' + sha(broker)[:12] + '.candidate')
+        write_verified(broker_path, broker)
+        broker_path.chmod(0o700)
+        paired = dict(schema='mcpshka.coordinated-upgrade/v1',
+                      operation_id=sha((receipt['source_sha']+receipt['artifact_archive_sha256']).encode())[:32],
+                      version=request['version'], current_version=request['current_version'],
+                      ci_run=receipt['run_id'], source_tree=receipt['tree'],
+                      controller_sha256=sha(binary), broker_sha256=sha(broker),
+                      helper_sha256=sha(gate['read_regular'](Path(__file__).with_name('coordinated-upgrade.py'), 65536)),
+                      gate_sha256=sha(gate['read_regular'](Path(__file__).with_name('release-gate.py'), 65536)),
+                      guarded_helper_sha256=sha(gate['read_regular'](Path(__file__).with_name('self-deploy.sh'), 65536)),
+                      current_controller_sha256=plan['current_sha256'],
+                      current_broker_sha256=sha(gate['read_regular'](Path('/usr/local/libexec/mcpshka-broker'),128<<20,owner=0)),
+                      current_gate_sha256=sha(gate['read_regular'](Path('/usr/local/libexec/mcpshka-self-deploy'), 65536,owner=0)),
+                      current_guarded_sha256=sha(gate['read_regular'](HELPER, 65536,owner=0)),
+                      controller_candidate=str(candidate), broker_candidate=str(broker_path))
+        paired_path = REPO / 'bin' / ('mcpshka-coordinated-release-' + request['version'] + '.json')
+        write_verified(paired_path, gate['canonical'](paired))
     gate['sync_directory'](candidate.parent)
     return dict(schema='mcpshka.release-prepared/v1', candidate=str(candidate),
                 plan_sha256=sha(plan_raw), binary_sha256=sha(binary), version=request['version'],

@@ -10,6 +10,18 @@ EXPECTED_OLD="${5:-}"
 STATUS="${6:-}"
 EXPECTED_NEW_SHA="${7:-}"
 EXPECTED_OLD_SHA="${8:-}"
+BROKER_CANDIDATE="${9:-}"
+BROKER_NEW_SHA="${10:-}"
+BROKER_OLD_SHA="${11:-}"
+BROKER_TARGET=/usr/local/libexec/mcpshka-broker
+BROKER_PREVIOUS=/usr/local/libexec/mcpshka-broker.previous
+BROKER_SERVICE=mcpshka-broker.service
+PAIRED=0
+if [[ -n "$BROKER_CANDIDATE" || -n "$BROKER_NEW_SHA" || -n "$BROKER_OLD_SHA" ]]; then
+  PAIRED=1
+  [[ "$BROKER_CANDIDATE" =~ ^/var/lib/mcpshka-release-gates/[a-f0-9]{64}/broker-candidate$ ]] || exit 75
+  [[ "$BROKER_NEW_SHA" =~ ^[a-f0-9]{64}$ && "$BROKER_OLD_SHA" =~ ^[a-f0-9]{64}$ ]] || exit 75
+fi
 
 TARGET=/usr/local/bin/mcpshka
 PREVIOUS=/usr/local/bin/mcpshka.previous
@@ -125,7 +137,8 @@ start_tunnel_after_http() {
 
 verify_runtime() {
   local want="$1"
-  local i health ready
+  local broker_want="${2:-$BROKER_NEW_SHA}"
+  local i health ready running_sha pid
   for i in $(seq 1 15); do
     health="$(curl -fsS --max-time 3 http://127.0.0.1:8765/healthz 2>/dev/null || true)"
     ready="$(curl -fsS --max-time 3 http://127.0.0.1:8768/readyz 2>/dev/null || true)"
@@ -134,6 +147,15 @@ verify_runtime() {
        [[ "$health" == *"\"version\":\"$want\""* ]] &&
        [[ "$health" == *'"status":"ok"'* ]] &&
        [[ "$ready" == "ready" ]]; then
+      if [[ "$PAIRED" == 1 ]]; then
+        systemctl -q is-active "$BROKER_SERVICE" || return 1
+        pid="$(systemctl show --value --property=MainPID "$BROKER_SERVICE" 2>/dev/null || true)"
+        [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+        running_sha="$(sha256sum -- "/proc/$pid/exe" 2>/dev/null || true)"
+        if [[ "${running_sha%% *}" != "$broker_want" ]]; then
+          return 1
+        fi
+      fi
       return 0
     fi
     sleep 2
@@ -151,7 +173,20 @@ rollback_after_swap() {
   local reason="$1"
   local tmp
   echo "self-deploy verification failed: $reason; rolling back" >&2
+  systemctl stop "$TUNNEL" || true
   systemctl stop "$SERVICE" || { write_status rollback_failed "" "" "$(date -u +%FT%TZ)"; exit 1; }
+  if [[ "$PAIRED" == 1 ]]; then
+    systemctl stop "$BROKER_SERVICE" || { write_status rollback_failed "" "" "$(date -u +%FT%TZ)"; exit 1; }
+    if [[ ! -f "$BROKER_PREVIOUS" ]] || ! verify_hash_pin "$BROKER_PREVIOUS" "$BROKER_OLD_SHA"; then
+      write_status rollback_failed "" "" "$(date -u +%FT%TZ)" || true
+      exit 1
+    fi
+    local broker_restore
+    broker_restore="$(mktemp /usr/local/libexec/.mcpshka-broker.rollback.XXXXXX)" || exit 1
+    install -m 0755 "$BROKER_PREVIOUS" "$broker_restore" || exit 1
+    mv -f "$broker_restore" "$BROKER_TARGET" || exit 1
+    systemctl start "$BROKER_SERVICE" || exit 1
+  fi
   if [[ ! -x "$PREVIOUS" ]] || [[ "$(version_of "$PREVIOUS" || true)" != "$EXPECTED_OLD" ]]; then
     write_status rollback_failed "$(version_of "$TARGET" || true)" "" "$(date -u +%FT%TZ)" || true
     exit 1
@@ -171,7 +206,7 @@ rollback_after_swap() {
   fi
   systemctl restart "$SERVICE" || true
   start_tunnel_after_http "$EXPECTED_OLD" || true
-  if verify_runtime "$EXPECTED_OLD"; then
+  if verify_runtime "$EXPECTED_OLD" "$BROKER_OLD_SHA"; then
     write_status rolled_back "$EXPECTED_OLD" "$EXPECTED_OLD" "$(date -u +%FT%TZ)" || true
   else
     write_status rollback_failed "$(version_of "$TARGET" || true)" "$EXPECTED_OLD" "$(date -u +%FT%TZ)" || true
@@ -207,6 +242,19 @@ PY
 exec 8>>/var/lib/mcpshka-executor/candidates/.store.lock
 flock -n 8 || { echo "candidate store busy: HOLD" >&2; exit 75; }
 
+# A broker replacement must exclude concurrent Face ID/HA privileged writes.
+# Root-owned lock, never a service-user grant or privilege bypass.
+if [[ "$PAIRED" == 1 ]]; then
+  exec 7>>/var/lib/mcpshka-executor/ha-automations.lock
+  python3 -I -S - <<'PY'
+import os,stat
+s=os.fstat(7)
+if not stat.S_ISREG(s.st_mode) or s.st_uid!=0 or s.st_nlink!=1 or stat.S_IMODE(s.st_mode)!=0o600:
+    raise SystemExit("untrusted privileged task exclusion lock: HOLD")
+PY
+  flock -n 7 || { echo "privileged HA task is active: HOLD" >&2; exit 75; }
+fi
+
 # Give the MCP response enough time to reach the caller before the agent restarts.
 sleep 3
 write_status running
@@ -239,6 +287,19 @@ fi
   rm -f "$new_tmp"
   fail_before_swap "staged candidate validation failed"
 }
+if [[ "$PAIRED" == 1 ]]; then
+  [[ -f "$BROKER_CANDIDATE" && -x "$BROKER_TARGET" ]] || fail_before_swap "missing pinned broker candidate/current"
+  verify_hash_pin "$BROKER_CANDIDATE" "$BROKER_NEW_SHA" || fail_before_swap "new broker hash mismatch"
+  verify_hash_pin "$BROKER_TARGET" "$BROKER_OLD_SHA" || fail_before_swap "installed broker hash changed"
+  broker_tmp="$(mktemp /usr/local/libexec/.mcpshka-broker.new.XXXXXX)" || fail_before_swap "cannot stage broker"
+  stage_candidate_nofollow "$BROKER_CANDIDATE" "$broker_tmp" || fail_before_swap "broker staging failed"
+  verify_hash_pin "$broker_tmp" "$BROKER_NEW_SHA" || fail_before_swap "staged broker mismatch"
+  broker_previous_tmp="$(mktemp /usr/local/libexec/.mcpshka-broker.previous.XXXXXX)" || fail_before_swap "cannot backup broker"
+  cp -p "$BROKER_TARGET" "$broker_previous_tmp" || fail_before_swap "cannot preserve broker"
+  chmod 0755 "$broker_previous_tmp"
+  verify_hash_pin "$broker_previous_tmp" "$BROKER_OLD_SHA" || fail_before_swap "broker rollback pin differs"
+  mv -f "$broker_previous_tmp" "$BROKER_PREVIOUS"
+fi
 prev_tmp="$(mktemp /usr/local/bin/.mcpshka.previous.XXXXXX)" || fail_before_swap "cannot allocate rollback temp"
 if ! cp -p "$TARGET" "$prev_tmp"; then
   rm -f "$prev_tmp"
@@ -251,10 +312,18 @@ chmod 755 "$prev_tmp"
 }
 mv -f "$prev_tmp" "$PREVIOUS"
 
-# Change authority only while the server is quiescent. No auth/broker changes.
+# Paired v2 release fences both writers before any binary swap.
+if [[ "$PAIRED" == 1 ]]; then
+  systemctl stop "$TUNNEL" || rollback_after_swap "cannot stop tunnel"
+  systemctl stop "$SERVICE" || rollback_after_swap "cannot stop controller"
+  systemctl stop "$BROKER_SERVICE" || rollback_after_swap "cannot stop broker"
+  if systemctl -q is-active "$BROKER_SERVICE"; then rollback_after_swap "old broker still active"; fi
+fi
+# Change authority only while the server is quiescent.
 if [[ "$(python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$new_tmp" state-store-support 2>/dev/null || true)" == "sqlite-v1" ]]; then
-  systemctl stop "$SERVICE" || fail_before_swap "cannot quiesce state"
+  systemctl stop "$SERVICE" || { if [[ "$PAIRED" == 1 ]]; then rollback_after_swap "cannot quiesce state"; else fail_before_swap "cannot quiesce state"; fi; }
   if ! python3 "$STATE_HELPER" activate /var/lib/mcpshka >/dev/null; then
+    if [[ "$PAIRED" == 1 ]]; then rollback_after_swap "state migration failed"; fi
     # Activation validation failure must never switch an existing authority.
     rm -f "$new_tmp"
     systemctl start "$SERVICE" || true
@@ -266,7 +335,11 @@ if [[ "$(python3 -I -S /usr/local/libexec/mcpshka-release-probe.py "$new_tmp" st
     fail_before_swap "state migration failed"
   fi
 fi
-mv -f "$new_tmp" "$TARGET"
+mv -f "$new_tmp" "$TARGET" || rollback_after_swap "controller binary replacement failed"
+if [[ "$PAIRED" == 1 ]]; then
+  mv -f "$broker_tmp" "$BROKER_TARGET" || rollback_after_swap "broker binary replacement failed"
+  systemctl start "$BROKER_SERVICE" || rollback_after_swap "broker startup failed"
+fi
 
 if ! systemctl restart "$SERVICE"; then
   rollback_after_swap "service restart failed"

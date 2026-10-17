@@ -1,0 +1,158 @@
+import importlib.util
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+FILE = Path(__file__).with_name("coordinated-upgrade.py")
+spec = importlib.util.spec_from_file_location("paired", FILE)
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+class PairedUpgradeTests(unittest.TestCase):
+    def plan(self, root):
+        d = {"schema":"mcpshka.coordinated-upgrade/v1",
+             "operation_id":"a"*32,"version":"0.1.134",
+             "current_version":"0.1.133","ci_run":123,"source_tree":"d"*40,
+             "controller_sha256":m.sha(b"controller-new"),
+             "broker_sha256":m.sha(b"broker-new"),
+             "current_controller_sha256":m.sha(b"controller-old"),
+             "current_broker_sha256":m.sha(b"broker-old"), "helper_sha256":m.sha(FILE.read_bytes()),
+             "gate_sha256":m.sha(b"gate-new"), "guarded_helper_sha256":m.sha(b"guarded-new"),
+             "current_gate_sha256":m.sha(b"gate-old"), "current_guarded_sha256":m.sha(b"guarded-old")}
+        d["controller_candidate"]=str(root / ("mcpshka-"+d["version"]+"."+d["controller_sha256"][:12]+".candidate"))
+        d["broker_candidate"]=str(root / ("mcpshka-broker-"+d["version"]+"."+d["broker_sha256"][:12]+".candidate"))
+        return d
+
+    def test_reject_duplicate_and_foreign_path(self):
+        with self.assertRaises(ValueError):
+            m.parse(b'{"a":1,"a":2}')
+        with tempfile.TemporaryDirectory() as name, mock.patch.object(m,"BIN",Path(name)):
+            p=self.plan(Path(name))
+            self.assertIs(m.validate(p),p)
+            for key,value in (("operation_id","x"),("ci_run",True),("source_tree","invalid"),("version","v134"),("broker_candidate","/tmp/hijack"),("unexpected",None)):
+                d=dict(p);d[key]=value
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    m.validate(d)
+
+    def test_read_refuses_symlink(self):
+        with tempfile.TemporaryDirectory() as name:
+            d=Path(name);(d/"real").write_bytes(b"content");(d/"alias").symlink_to(d/"real")
+            with self.assertRaises(OSError):
+                m.read(d/"alias")
+
+    def test_fixed_paths_and_shas(self):
+        with tempfile.TemporaryDirectory() as name:
+            root=Path(name);p=self.plan(root)
+            old=(root/"old-controller",root/"old-broker")
+            for file,data in zip(old,(b"controller-old",b"broker-old")): file.write_bytes(data)
+            for file,data in zip((Path(p["controller_candidate"]),Path(p["broker_candidate"])),(b"controller-new",b"broker-new")):file.write_bytes(data)
+            with mock.patch.object(m,"BIN",root),mock.patch.object(m,"TARGETS",old),mock.patch.object(m,"read",side_effect=lambda path, owner=None, limit=128<<20:Path(path).read_bytes()):
+                images,previous=m.validate_images(p)
+                self.assertEqual(images[1],b"broker-new")
+                self.assertEqual(previous[0],b"controller-old")
+                Path(p["broker_candidate"]).write_bytes(b"altered")
+                with self.assertRaisesRegex(ValueError,"SHA changed"):
+                    m.validate_images(p)
+
+    def test_recovery_is_idempotent_fail_closed(self):
+        with tempfile.TemporaryDirectory() as name:
+            root=Path(name)
+            root.chmod(0o700)
+            plan=self.plan(root)
+            targets=(root/"controller",root/"broker")
+            for path,data in zip(targets,(b"controller-old",b"broker-old")):path.write_bytes(data)
+            for path,data in zip((Path(plan["controller_candidate"]),Path(plan["broker_candidate"])),(b"controller-new",b"broker-new")):path.write_bytes(data)
+            (root/"mcpshka-coordinated-release-0.1.134.json").write_text(json.dumps(plan))
+            for name,data in (("gate",b"gate-old"),("guarded",b"guarded-old"),
+                              ("new-gate",b"gate-new"),("new-guarded",b"guarded-new")):
+                (root/name).write_bytes(data)
+            statuses={x:True for x in m.SERVICES}
+            def fake_command(*args):
+                if args[1] == "is-active":
+                    if not statuses[args[-1]]: raise RuntimeError("not active")
+                elif args[1] == "stop": statuses[args[-1]]=False
+                elif args[1] == "start": statuses[args[-1]]=True
+                return b""
+            with ExitStack() as stack:
+                stack.enter_context(mock.patch.object(m,"BIN",root))
+                stack.enter_context(mock.patch.object(m,"PLAN",root/"mcpshka-coordinated-release-0.1.134.json"))
+                stack.enter_context(mock.patch.object(m,"ROOT",root))
+                stack.enter_context(mock.patch.object(m,"AUDIT",root/"coordinated-upgrades"))
+                stack.enter_context(mock.patch.object(m,"LOCK",root/"lock"))
+                stack.enter_context(mock.patch.object(m,"HELPER_TARGET",root/"installed-helper"))
+                stack.enter_context(mock.patch.object(m,"GATE_TARGET",root/"gate"))
+                stack.enter_context(mock.patch.object(m,"GUARDED_TARGET",root/"guarded"))
+                stack.enter_context(mock.patch.object(m,"GATE_SOURCE",root/"new-gate"))
+                stack.enter_context(mock.patch.object(m,"GUARDED_SOURCE",root/"new-guarded"))
+                stack.enter_context(mock.patch.object(m,"TARGETS",targets))
+                stack.enter_context(mock.patch.object(m,"root_dir",lambda _:None))
+                stack.enter_context(mock.patch.object(m,"safe_deploy_lock",lambda _:True))
+                stack.enter_context(mock.patch.object(m,"running_broker_hash",side_effect=lambda: m.sha(targets[1].read_bytes())))
+                stack.enter_context(mock.patch.object(m,"read",side_effect=lambda path, owner=None, limit=128<<20:Path(path).read_bytes()))
+                stack.enter_context(mock.patch.object(m.os,"statvfs",return_value=type("Space",(),{"f_bavail":100000000,"f_frsize":4096,"f_blocks":150000000})()))
+                stack.enter_context(mock.patch.object(m,"command",side_effect=fake_command))
+                stack.enter_context(mock.patch.object(m,"health",lambda version:None))
+                stack.enter_context(mock.patch.object(m.os,"geteuid",return_value=0))
+                self.assertEqual(m.upgrade(True)["state"],"READY")
+                self.assertEqual(m.upgrade(False)["state"],"SUCCEEDED")
+                self.assertEqual(targets[0].read_bytes(),b"controller-new")
+                self.assertEqual(targets[1].read_bytes(),b"broker-new")
+                with self.assertRaises((FileExistsError,ValueError)):
+                    m.upgrade(False)
+                audit=root/"coordinated-upgrades"/plan["operation_id"]
+                self.assertEqual((audit/"broker.previous").read_bytes(),b"broker-old")
+                self.assertTrue(list(audit.glob("*SUCCEEDED.json")))
+                self.assertEqual(m.journal_status(plan)["state"],"SUCCEEDED")
+                self.assertEqual(m.explicit_rollback()["state"],"ROLLED_BACK")
+                self.assertEqual([p.read_bytes() for p in targets],[b"controller-old",b"broker-old"])
+                self.assertEqual(m.explicit_rollback()["state"],"ROLLED_BACK")
+
+    def test_failure_rolls_back_both(self):
+        with tempfile.TemporaryDirectory() as name:
+            root=Path(name);root.chmod(0o700)
+            plan=self.plan(root)
+            targets=(root/"controller",root/"broker")
+            for path,data in zip(targets,(b"controller-old",b"broker-old")):path.write_bytes(data)
+            for path,data in zip((Path(plan["controller_candidate"]),Path(plan["broker_candidate"])),(b"controller-new",b"broker-new")):path.write_bytes(data)
+            (root/"mcpshka-coordinated-release-0.1.134.json").write_text(json.dumps(plan))
+            for name,data in (("gate",b"gate-old"),("guarded",b"guarded-old"),
+                              ("new-gate",b"gate-new"),("new-guarded",b"guarded-new")):
+                (root/name).write_bytes(data)
+            live={x:True for x in m.SERVICES}
+            def command(*a):
+                if a[1]=="is-active":
+                    if not live[a[-1]]:raise RuntimeError("not active")
+                elif a[1]=="stop":live[a[-1]]=False
+                elif a[1]=="start":live[a[-1]]=True
+                return b""
+            def fail_new(version):
+                if version=="0.1.134":raise RuntimeError("not ready")
+            with ExitStack() as stack:
+                stack.enter_context(mock.patch.object(m,"BIN",root))
+                stack.enter_context(mock.patch.object(m,"PLAN",root/"mcpshka-coordinated-release-0.1.134.json"))
+                stack.enter_context(mock.patch.object(m,"ROOT",root))
+                stack.enter_context(mock.patch.object(m,"AUDIT",root/"coordinated-upgrades"))
+                stack.enter_context(mock.patch.object(m,"LOCK",root/"lock"))
+                stack.enter_context(mock.patch.object(m,"HELPER_TARGET",root/"installed-helper"))
+                stack.enter_context(mock.patch.object(m,"GATE_TARGET",root/"gate"))
+                stack.enter_context(mock.patch.object(m,"GUARDED_TARGET",root/"guarded"))
+                stack.enter_context(mock.patch.object(m,"GATE_SOURCE",root/"new-gate"))
+                stack.enter_context(mock.patch.object(m,"GUARDED_SOURCE",root/"new-guarded"))
+                stack.enter_context(mock.patch.object(m,"TARGETS",targets))
+                stack.enter_context(mock.patch.object(m,"root_dir",lambda _:None))
+                stack.enter_context(mock.patch.object(m,"safe_deploy_lock",lambda _:True))
+                stack.enter_context(mock.patch.object(m,"running_broker_hash",side_effect=lambda: m.sha(targets[1].read_bytes())))
+                stack.enter_context(mock.patch.object(m,"read",side_effect=lambda path, owner=None, limit=128<<20:Path(path).read_bytes()))
+                stack.enter_context(mock.patch.object(m.os,"statvfs",return_value=type("Space",(),{"f_bavail":100000000,"f_frsize":4096,"f_blocks":150000000})()))
+                stack.enter_context(mock.patch.object(m,"command",side_effect=command))
+                stack.enter_context(mock.patch.object(m,"health",side_effect=fail_new))
+                stack.enter_context(mock.patch.object(m.os,"geteuid",return_value=0))
+                with self.assertRaisesRegex(RuntimeError,"rollback verified"):m.upgrade(False)
+                self.assertEqual([p.read_bytes() for p in targets],[b"controller-old",b"broker-old"])
+                self.assertTrue(list((root/"coordinated-upgrades"/plan["operation_id"]).glob("*ROLLED_BACK.json")))
+
+if __name__=="__main__":
+    unittest.main()
