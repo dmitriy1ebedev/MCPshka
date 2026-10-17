@@ -37,6 +37,9 @@ func (u passkeyUser) WebAuthnDisplayName() string                { return "MCPsh
 func (u passkeyUser) WebAuthnCredentials() []webauthn.Credential { return u.Credentials }
 
 type passkeySession struct {
+	Cancelled   bool                 `json:"cancelled,omitempty"`
+	Policy      string               `json:"policy,omitempty"`
+	Generation  int64                `json:"generation,omitempty"`
 	PlanVersion int                  `json:"plan_version,omitempty"`
 	ID          string               `json:"id"`
 	Owner       string               `json:"owner"`
@@ -48,6 +51,7 @@ type passkeySession struct {
 	Options     json.RawMessage      `json:"options"`
 }
 type passkeyPublic struct {
+	Policy      string          `json:"policy,omitempty"`
 	PlanVersion int             `json:"plan_version,omitempty"`
 	TaskID      string          `json:"task_id,omitempty"`
 	State       string          `json:"state"`
@@ -264,7 +268,20 @@ func passkeyOptions(id string) (passkeyPublic, error) {
 	if e != nil {
 		return passkeyPublic{}, e
 	}
-	if p.PlanVersion != rootTaskPlanVersion {
+	if p.PlanVersion == adminSessionPlanVersion && p.Scope == adminSessionScope {
+		current, err := readAdminSession(taskRoot, time.Now())
+		if err != nil {
+			return passkeyPublic{}, err
+		}
+		if current.ID == id && current.State == "active" && current.Owner == p.Owner {
+			return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "active", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin}, nil
+		}
+		if err := validateAdminChallenge(p, current, time.Now()); err != nil {
+			return passkeyPublic{}, err
+		}
+		return passkeyPublic{PlanVersion: p.PlanVersion, TaskID: p.ID, State: "pending", Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, Policy: p.Policy}, nil
+	}
+	if p.PlanVersion != rootTaskPlanVersion || p.Scope != "homeassistant_automations" {
 		return passkeyPublic{}, errors.New("unsupported approval plan version; prepare a new task")
 	}
 	return passkeyPublic{PlanVersion: p.PlanVersion, TaskID: p.ID, State: "pending", Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, LiveSHA: p.LiveSHA, StagedSHA: p.StagedSHA}, nil
@@ -393,7 +410,22 @@ func RunPasskey(ctx context.Context, args []string) ([]byte, error) {
 		if len(args) != 3 {
 			return nil, errors.New("finish requires task id and assertion")
 		}
-		out, e = passkeyFinish(ctx, args[1], args[2])
+		if !validHex(args[1], 32) {
+			return nil, errors.New("invalid approval ID")
+		}
+		raw, _, err := readFixedRegular(passkeySessionPath(args[1]))
+		if err != nil {
+			return nil, err
+		}
+		var prepared passkeySession
+		if json.Unmarshal(raw, &prepared) != nil {
+			return nil, errors.New("invalid approval purpose")
+		}
+		if prepared.Scope == adminSessionScope {
+			out, e = adminPasskeyFinish(args[1], args[2])
+		} else {
+			out, e = passkeyFinish(ctx, args[1], args[2])
+		}
 	default:
 		return nil, errors.New("unsupported passkey action")
 	}

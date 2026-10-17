@@ -25,30 +25,35 @@ const (
 )
 
 type rootTaskPermit struct {
-	AuthMethod   string    `json:"auth_method,omitempty"`
-	AuthorizedAt string    `json:"authorized_at,omitempty"`
-	PlanVersion  int       `json:"plan_version,omitempty"`
-	ID           string    `json:"id"`
-	Owner        string    `json:"owner"`
-	Scope        string    `json:"scope"`
-	LiveSHA      string    `json:"live_sha"`
-	StagedSHA    string    `json:"staged_sha"`
-	State        string    `json:"state"`
-	ExpiresAt    time.Time `json:"expires_at"`
+	AdminSessionID  string    `json:"admin_session_id,omitempty"`
+	AdminGeneration int64     `json:"admin_generation,omitempty"`
+	AuthMethod      string    `json:"auth_method,omitempty"`
+	AuthorizedAt    string    `json:"authorized_at,omitempty"`
+	PlanVersion     int       `json:"plan_version,omitempty"`
+	ID              string    `json:"id"`
+	Owner           string    `json:"owner"`
+	Scope           string    `json:"scope"`
+	LiveSHA         string    `json:"live_sha"`
+	StagedSHA       string    `json:"staged_sha"`
+	State           string    `json:"state"`
+	ExpiresAt       time.Time `json:"expires_at"`
 }
 
 type rootTaskResult struct {
-	AuthMethod     string    `json:"auth_method,omitempty"`
-	AuthorizedAt   string    `json:"authorized_at,omitempty"`
-	PlanVersion    int       `json:"plan_version,omitempty"`
-	TaskID         string    `json:"task_id"`
-	Scope          string    `json:"scope"`
-	State          string    `json:"state"`
-	ExpiresAt      time.Time `json:"expires_at,omitempty"`
-	LiveSHA        string    `json:"live_sha,omitempty"`
-	StagedSHA      string    `json:"staged_sha,omitempty"`
-	BackupCreated  bool      `json:"backup_created,omitempty"`
-	ReloadRequired bool      `json:"reload_required,omitempty"`
+	AdminSessionID     string    `json:"admin_session_id,omitempty"`
+	AdminGeneration    int64     `json:"admin_generation,omitempty"`
+	AuthorizationState string    `json:"authorization_state,omitempty"`
+	AuthMethod         string    `json:"auth_method,omitempty"`
+	AuthorizedAt       string    `json:"authorized_at,omitempty"`
+	PlanVersion        int       `json:"plan_version,omitempty"`
+	TaskID             string    `json:"task_id"`
+	Scope              string    `json:"scope"`
+	State              string    `json:"state"`
+	ExpiresAt          time.Time `json:"expires_at,omitempty"`
+	LiveSHA            string    `json:"live_sha,omitempty"`
+	StagedSHA          string    `json:"staged_sha,omitempty"`
+	BackupCreated      bool      `json:"backup_created,omitempty"`
+	ReloadRequired     bool      `json:"reload_required,omitempty"`
 }
 
 func taskPath(id string) string   { return filepath.Join(taskRoot, "task-"+id+".json") }
@@ -99,7 +104,7 @@ func safeOwner(owner string) bool {
 	return true
 }
 func permitResult(p rootTaskPermit) rootTaskResult {
-	return rootTaskResult{AuthMethod: p.AuthMethod, AuthorizedAt: p.AuthorizedAt, PlanVersion: p.PlanVersion, TaskID: p.ID, Scope: p.Scope, State: p.State, ExpiresAt: p.ExpiresAt, LiveSHA: p.LiveSHA, StagedSHA: p.StagedSHA}
+	return rootTaskResult{AdminSessionID: p.AdminSessionID, AdminGeneration: p.AdminGeneration, AuthMethod: p.AuthMethod, AuthorizedAt: p.AuthorizedAt, PlanVersion: p.PlanVersion, TaskID: p.ID, Scope: p.Scope, State: p.State, ExpiresAt: p.ExpiresAt, LiveSHA: p.LiveSHA, StagedSHA: p.StagedSHA}
 }
 func openPermit(id string, create bool) (*os.File, error) {
 	if !validHex(id, 32) {
@@ -164,13 +169,22 @@ func loadPermit(f *os.File) (rootTaskPermit, error) {
 			return p, errors.New("invalid authorization receipt timestamp")
 		}
 	}
+	if p.AdminSessionID != "" || p.AdminGeneration != 0 {
+		if !validHex(p.AdminSessionID, 32) || p.AdminGeneration <= 0 || p.AuthMethod != "webauthn" || p.PlanVersion != rootTaskPlanVersion {
+			return p, errors.New("invalid administrative task receipt")
+		}
+	}
 	return p, nil
 }
 func validateTaskAccess(p rootTaskPermit, owner string, now time.Time) error {
 	if !safeOwner(owner) || p.Owner != owner {
 		return errors.New("task owner not authorized")
 	}
-	if !now.Before(p.ExpiresAt) {
+	if p.AdminSessionID != "" {
+		if !validHex(p.AdminSessionID, 32) || p.AdminGeneration <= 0 || p.AuthMethod != "webauthn" || p.PlanVersion != rootTaskPlanVersion {
+			return errors.New("invalid administrative task binding")
+		}
+	} else if p.AdminGeneration != 0 || !now.Before(p.ExpiresAt) {
 		return errors.New("root task expired")
 	}
 	if p.State == "revoked" {
@@ -241,9 +255,19 @@ func readRootTask(args []string, now time.Time) (rootTaskResult, error) {
 		return rootTaskResult{}, errors.New("task owner not authorized")
 	}
 	result := permitResult(p)
-	if !now.Before(p.ExpiresAt) {
+	if p.AdminSessionID != "" {
+		current, err := readAdminSession(taskRoot, now)
+		if err != nil {
+			result.AuthorizationState = "unknown"
+		} else if requireAdminSession(current, p.AdminSessionID, p.Owner, p.AdminGeneration, now) != nil {
+			result.AuthorizationState = "blocked"
+		} else {
+			result.AuthorizationState = "active"
+		}
+	} else if !now.Before(p.ExpiresAt) {
 		result.State = "expired"
-	} else if p.State == "authorized" && requireRootApproval(p) != nil {
+	}
+	if result.State == "authorized" && requireRootApproval(p) != nil {
 		result.State = "blocked"
 	}
 	return result, nil
@@ -466,6 +490,11 @@ func executeRootTask(ctx context.Context, args []string, now time.Time) (rootTas
 	if !validHex(id, 32) || !safeOwner(owner) {
 		return rootTaskResult{}, errors.New("invalid task identity")
 	}
+	sessionLock, e := openAdminSessionLock(taskRoot)
+	if e != nil {
+		return rootTaskResult{}, e
+	}
+	defer sessionLock.Close()
 	f, e := openPermit(id, false)
 	if e != nil {
 		return rootTaskResult{}, e
@@ -480,6 +509,15 @@ func executeRootTask(ctx context.Context, args []string, now time.Time) (rootTas
 	}
 	if p.PlanVersion != rootTaskPlanVersion {
 		return rootTaskResult{}, errors.New("unsupported approval plan version; prepare a new task")
+	}
+	if p.AdminSessionID != "" {
+		current, err := readAdminSession(taskRoot, now)
+		if err != nil {
+			return rootTaskResult{}, err
+		}
+		if err := requireAdminSession(current, p.AdminSessionID, owner, p.AdminGeneration, now); err != nil {
+			return rootTaskResult{}, err
+		}
 	}
 	switch action {
 	case "apply":

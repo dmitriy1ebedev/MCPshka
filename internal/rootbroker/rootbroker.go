@@ -74,6 +74,9 @@ func LoadConfig(path string) (Config, error) {
 }
 
 func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte, error) {
+	if family == "admin-session" {
+		return RunAdminSession(ctx, args)
+	}
 	if family == "root-task" {
 		return RunRootTask(ctx, args)
 	}

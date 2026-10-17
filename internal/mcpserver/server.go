@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.128"
+const Version = "0.1.129"
 
 type EmptyInput struct{}
 
@@ -578,6 +578,13 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		if tool.Name == "root_task_authorize" || tool.Name == "root_task_execute" {
 			payload["_root_task_owner"] = uploadOwner(ctx)
 		}
+		if strings.HasPrefix(tool.Name, "admin_session_") {
+			owner, err := adminOwner(ctx)
+			if err != nil {
+				return nil, zero, err
+			}
+			payload["_admin_session_owner"] = owner
+		}
 		if exclusiveYield(tool.Name, input) {
 			payload["_yield_owner"] = uploadOwner(ctx)
 		}
@@ -765,6 +772,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registry := &toolRegistry{audit: manager.AuditLogger(), server: s, store: idempotencyStore, approvals: approvalStore, leases: leases, readers: map[string]probeHandler{}, tools: map[string]bool{}}
 	registerContractTools(registry)
 	registerRootTaskTools(registry, files)
+	registerAdminSessionTools(registry, files)
 	registerRescueTools(registry)
 	registerCodexTools(registry, idempotencyStore)
 	registerCodexIntentTools(registry, manager.Database())

@@ -42,64 +42,68 @@ func contract(probe, recovery, key string) mutationContract {
 }
 
 var mutationContracts = map[string]mutationContract{
-	"release_prepare":            contract("job_status", "job_cancel", "idempotency_key"),
-	"integration_worker_launch":  contract("integration_approval_status", "integration_worker_status", "idempotency_key"),
-	"integration_worker_fence":   contract("integration_worker_status", "integration_worker_status", "idempotency_key"),
-	"integration_worker_recover": contract("integration_worker_status", "integration_worker_status", "idempotency_key"),
-	"integration_worker_abort":   contract("integration_recovery_status", "integration_recovery_status", "idempotency_key"),
-	"executor_fence":             contract("executor_fence_status", "executor_fence_status", "idempotency_key"),
-	"integration_enqueue":        contract("integration_status", "integration_status", "idempotency_key"),
-	"integration_cancel":         contract("integration_status", "integration_status", "idempotency_key"),
-	"integration_recover":        contract("integration_recovery_status", "integration_recovery_status", "idempotency_key"),
-	"project_work_yield":         contract("project_lease_status", "project_work_yield_status", "idempotency_key"),
-	"artifact_upload_begin":      contract("artifact_upload_status", "artifact_upload_cancel", "idempotency_key"),
-	"artifact_upload_chunk":      contract("artifact_upload_status", "artifact_upload_status", "idempotency_key"),
-	"artifact_upload_finish":     contract("artifact_upload_status", "artifact_upload_status", "idempotency_key"),
-	"artifact_upload_cancel":     contract("artifact_upload_status", "artifact_upload_status", "idempotency_key"),
-	"knowledge_write":            contract("knowledge_health", "knowledge_health", "idempotency_key"),
-	"search_reindex":             contract("index_health", "index_health", "idempotency_key"),
-	"diag_investigation_start":   contract("diag_investigation_status", "diag_investigation_cancel", "idempotency_key"),
-	"diag_investigation_cancel":  contract("diag_investigation_status", "diag_investigation_status", "idempotency_key"),
-	"workflow_start":             contract("workflow_status", "workflow_resume", "idempotency_key"),
-	"workflow_resume":            contract("workflow_status", "workflow_resume", "idempotency_key"),
-	"rescue_start":               contract("rescue_status", "rescue_start", "idempotency_key"),
-	"network_stage_apply":        contract("network_stage_status", "network_stage_rollback", "idempotency_key"),
-	"network_stage_commit":       contract("network_stage_status", "network_stage_rollback", "idempotency_key"),
-	"network_stage_rollback":     contract("network_stage_status", "network_stage_rollback", "idempotency_key"),
-	"traffic_route_start":        contract("traffic_route_status", "bounded_expiry", "idempotency_key"),
-	"approval_request":           contract("approval_status", "bounded_expiry", "idempotency_key"),
-	"service_action":             contract("service_status", "service_action", "idempotency_key"),
-	"service_restart":            contract("service_status", "service_action", "idempotency_key"),
-	"docker_action":              contract("docker_status", "docker_action", "idempotency_key"),
-	"docker_restart":             contract("docker_status", "docker_action", "idempotency_key"),
-	"exec_start":                 contract("job_status", "job_cancel", "idempotency_key"),
-	"job_cancel":                 contract("job_status", "job_cancel", "job_id"),
-	"fs_patch":                   contract("fs_read", "fs_patch", "idempotency_key"),
-	"fs_write":                   contract("fs_stat", "fs_write", "idempotency_key"),
-	"root_task_begin_passkey":    contract("root_task_status", "bounded_expiry", "idempotency_key"),
-	"root_task_authorize":        contract("root_task_status", "bounded_expiry", "idempotency_key"),
-	"root_task_execute":          contract("root_task_status", "bounded_expiry", "idempotency_key"),
-	"project_run":                contract("job_status", "job_cancel", "idempotency_key"),
-	"workflow_checkpoint_start":  contract("workflow_checkpoint_status", "workflow_checkpoint_start", "idempotency_key"),
-	"project_test":               contract("job_status", "job_cancel", "idempotency_key"),
-	"project_build":              contract("job_status", "job_cancel", "idempotency_key"),
-	"project_lease_acquire":      contract("project_lease_status", "project_lease_release", "idempotency_key"),
-	"project_lease_release":      contract("project_lease_status", "project_lease_acquire", "idempotency_key"),
-	"project_lease_heartbeat":    contract("project_lease_status", "project_lease_release", "idempotency_key"),
-	"project_deploy":             contract("project_deploy_status", "project_deploy", "idempotency_key"),
-	"broker_install":             contract("control_path_status", "APPROVAL_REQUIRED", "idempotency_key"),
-	"docker_terminal_open":       contract("docker_terminal_status", "APPROVAL_REQUIRED", "idempotency_key"),
-	"docker_terminal_io":         contract("docker_terminal_status", "bounded_expiry", "idempotency_key"),
-	"service_user_migrate":       contract("control_path_status", "APPROVAL_REQUIRED", "idempotency_key"),
-	"project_cleanup_candidates": contract("state_status", "APPROVAL_REQUIRED", "idempotency_key"),
-	"codex_task_submit":          contract("codex_task_status", "codex_task_cancel", "idempotency_key"),
-	"codex_task_cancel":          contract("codex_task_status", "codex_task_cancel", "session_id+queue_id"),
-	"codex_intent_create":        contract("codex_intent_status", "codex_intent_cancel", "idempotency_key"),
-	"codex_intent_update":        contract("codex_intent_status", "codex_intent_cancel", "idempotency_key"),
-	"codex_intent_cancel":        contract("codex_intent_status", "codex_intent_cancel", "idempotency_key"),
-	"state_backup":               contract("state_backup_status", "APPROVAL_REQUIRED", "idempotency_key"),
-	"state_restore_verify":       contract("state_backup_status", "state_restore_verify", "idempotency_key"),
-	"mutation_approval_request":  contract("approval_status", "bounded_expiry", "idempotency_key"),
+	"release_prepare":                 contract("job_status", "job_cancel", "idempotency_key"),
+	"integration_worker_launch":       contract("integration_approval_status", "integration_worker_status", "idempotency_key"),
+	"integration_worker_fence":        contract("integration_worker_status", "integration_worker_status", "idempotency_key"),
+	"integration_worker_recover":      contract("integration_worker_status", "integration_worker_status", "idempotency_key"),
+	"integration_worker_abort":        contract("integration_recovery_status", "integration_recovery_status", "idempotency_key"),
+	"executor_fence":                  contract("executor_fence_status", "executor_fence_status", "idempotency_key"),
+	"integration_enqueue":             contract("integration_status", "integration_status", "idempotency_key"),
+	"integration_cancel":              contract("integration_status", "integration_status", "idempotency_key"),
+	"integration_recover":             contract("integration_recovery_status", "integration_recovery_status", "idempotency_key"),
+	"project_work_yield":              contract("project_lease_status", "project_work_yield_status", "idempotency_key"),
+	"artifact_upload_begin":           contract("artifact_upload_status", "artifact_upload_cancel", "idempotency_key"),
+	"artifact_upload_chunk":           contract("artifact_upload_status", "artifact_upload_status", "idempotency_key"),
+	"artifact_upload_finish":          contract("artifact_upload_status", "artifact_upload_status", "idempotency_key"),
+	"artifact_upload_cancel":          contract("artifact_upload_status", "artifact_upload_status", "idempotency_key"),
+	"knowledge_write":                 contract("knowledge_health", "knowledge_health", "idempotency_key"),
+	"search_reindex":                  contract("index_health", "index_health", "idempotency_key"),
+	"diag_investigation_start":        contract("diag_investigation_status", "diag_investigation_cancel", "idempotency_key"),
+	"diag_investigation_cancel":       contract("diag_investigation_status", "diag_investigation_status", "idempotency_key"),
+	"workflow_start":                  contract("workflow_status", "workflow_resume", "idempotency_key"),
+	"workflow_resume":                 contract("workflow_status", "workflow_resume", "idempotency_key"),
+	"rescue_start":                    contract("rescue_status", "rescue_start", "idempotency_key"),
+	"network_stage_apply":             contract("network_stage_status", "network_stage_rollback", "idempotency_key"),
+	"network_stage_commit":            contract("network_stage_status", "network_stage_rollback", "idempotency_key"),
+	"network_stage_rollback":          contract("network_stage_status", "network_stage_rollback", "idempotency_key"),
+	"traffic_route_start":             contract("traffic_route_status", "bounded_expiry", "idempotency_key"),
+	"approval_request":                contract("approval_status", "bounded_expiry", "idempotency_key"),
+	"service_action":                  contract("service_status", "service_action", "idempotency_key"),
+	"service_restart":                 contract("service_status", "service_action", "idempotency_key"),
+	"docker_action":                   contract("docker_status", "docker_action", "idempotency_key"),
+	"docker_restart":                  contract("docker_status", "docker_action", "idempotency_key"),
+	"exec_start":                      contract("job_status", "job_cancel", "idempotency_key"),
+	"job_cancel":                      contract("job_status", "job_cancel", "job_id"),
+	"fs_patch":                        contract("fs_read", "fs_patch", "idempotency_key"),
+	"fs_write":                        contract("fs_stat", "fs_write", "idempotency_key"),
+	"root_task_begin_passkey":         contract("root_task_status", "bounded_expiry", "idempotency_key"),
+	"root_task_authorize":             contract("root_task_status", "bounded_expiry", "idempotency_key"),
+	"root_task_execute":               contract("root_task_status", "bounded_expiry", "idempotency_key"),
+	"admin_session_begin":             contract("admin_session_status", "admin_session_end", "idempotency_key"),
+	"admin_session_end":               contract("admin_session_status", "admin_session_end", "idempotency_key"),
+	"admin_session_authorize_task":    contract("root_task_status", "admin_session_end", "idempotency_key"),
+	"admin_session_retire_deployment": contract("project_deploy_status", "admin_session_end", "idempotency_key"),
+	"project_run":                     contract("job_status", "job_cancel", "idempotency_key"),
+	"workflow_checkpoint_start":       contract("workflow_checkpoint_status", "workflow_checkpoint_start", "idempotency_key"),
+	"project_test":                    contract("job_status", "job_cancel", "idempotency_key"),
+	"project_build":                   contract("job_status", "job_cancel", "idempotency_key"),
+	"project_lease_acquire":           contract("project_lease_status", "project_lease_release", "idempotency_key"),
+	"project_lease_release":           contract("project_lease_status", "project_lease_acquire", "idempotency_key"),
+	"project_lease_heartbeat":         contract("project_lease_status", "project_lease_release", "idempotency_key"),
+	"project_deploy":                  contract("project_deploy_status", "project_deploy", "idempotency_key"),
+	"broker_install":                  contract("control_path_status", "APPROVAL_REQUIRED", "idempotency_key"),
+	"docker_terminal_open":            contract("docker_terminal_status", "APPROVAL_REQUIRED", "idempotency_key"),
+	"docker_terminal_io":              contract("docker_terminal_status", "bounded_expiry", "idempotency_key"),
+	"service_user_migrate":            contract("control_path_status", "APPROVAL_REQUIRED", "idempotency_key"),
+	"project_cleanup_candidates":      contract("state_status", "APPROVAL_REQUIRED", "idempotency_key"),
+	"codex_task_submit":               contract("codex_task_status", "codex_task_cancel", "idempotency_key"),
+	"codex_task_cancel":               contract("codex_task_status", "codex_task_cancel", "session_id+queue_id"),
+	"codex_intent_create":             contract("codex_intent_status", "codex_intent_cancel", "idempotency_key"),
+	"codex_intent_update":             contract("codex_intent_status", "codex_intent_cancel", "idempotency_key"),
+	"codex_intent_cancel":             contract("codex_intent_status", "codex_intent_cancel", "idempotency_key"),
+	"state_backup":                    contract("state_backup_status", "APPROVAL_REQUIRED", "idempotency_key"),
+	"state_restore_verify":            contract("state_backup_status", "state_restore_verify", "idempotency_key"),
+	"mutation_approval_request":       contract("approval_status", "bounded_expiry", "idempotency_key"),
 }
 
 type probeHandler func(context.Context, map[string]any) (any, error)
@@ -259,6 +263,13 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		args["container"] = in["container"]
 	case "root_task_status":
 		args["task_id"] = in["task_id"]
+	case "admin_session_status":
+		args["session_id"] = in["session_id"]
+		if !before {
+			if id, ok := out["session_id"].(string); ok && id != "" {
+				args["session_id"] = id
+			}
+		}
 	case "fs_read":
 		args["path"] = in["path"]
 		args["limit"] = 1024
@@ -359,7 +370,9 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		args["id"] = in["id"]
 	case "project_deploy_status":
 		id, _ := out["deployment_id"].(string)
-		if before || id == "" {
+		if name == "admin_session_retire_deployment" {
+			args["deployment_id"] = in["deployment_id"]
+		} else if before || id == "" {
 			probe = "control_path_status"
 		} else {
 			args["deployment_id"] = id

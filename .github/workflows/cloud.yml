@@ -90,6 +90,13 @@ jobs:
               aarch64-linux-gnu-readelf -h "$out/mcpshka-linux-arm64" | grep -q 'Machine:.*AArch64'
               sha256sum "$out/mcpshka-linux-arm64" > "$out/release-arm64-sha256.txt"
               go version -m "$out/mcpshka-linux-arm64" > "$out/release-arm64-buildinfo.txt"
+              broker_out="$RUNNER_TEMP/mcpshka-broker-results"
+              mkdir -p "$broker_out"
+              capture timeout 600s env GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=aarch64-linux-gnu-gcc go build -p 2 -trimpath -buildvcs=false -o "$broker_out/mcpshka-broker-linux-arm64" ./cmd/mcpshka-broker
+              aarch64-linux-gnu-readelf -h "$broker_out/mcpshka-broker-linux-arm64" | grep -q 'Machine:.*AArch64'
+              sha256sum "$broker_out/mcpshka-broker-linux-arm64" > "$broker_out/sha256.txt"
+              go version -m "$broker_out/mcpshka-broker-linux-arm64" > "$broker_out/buildinfo.txt"
+              cp "$out/source-sha.txt" "$out/source-tree.txt" "$out/source-identity.json" "$out/toolchain.txt" "$broker_out/"
               ;;
             build)
               capture timeout 420s python3 packaging/lab/build_matrix.py
@@ -145,3 +152,11 @@ jobs:
             internal/roadmapscan/testdata/fuzz
           retention-days: 3
           if-no-files-found: ignore
+      - name: Preserve privileged broker candidate separately
+        if: success() && (inputs.suite || matrix.suite) == 'release-arm64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcpshka-cloud-broker-arm64-candidate
+          path: ${{ runner.temp }}/mcpshka-broker-results
+          retention-days: 3
+          if-no-files-found: error

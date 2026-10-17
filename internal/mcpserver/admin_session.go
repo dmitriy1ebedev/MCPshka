@@ -1,0 +1,162 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/authn"
+	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/filesystem"
+	"mcpshka/internal/rootbroker"
+)
+
+type AdminSessionInput struct {
+	SessionID string `json:"session_id"`
+}
+type AdminSessionBeginInput struct {
+	SessionID      string `json:"session_id"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+type AdminSessionEndInput struct {
+	SessionID      string `json:"session_id"`
+	Action         string `json:"action" jsonschema:"close or revoke"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+type AdminSessionTaskInput struct {
+	SessionID      string `json:"session_id"`
+	TaskID         string `json:"task_id"`
+	LiveSHA        string `json:"live_sha"`
+	StagedSHA      string `json:"staged_sha"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+type AdminSessionRetireInput struct {
+	SessionID             string `json:"session_id"`
+	DeploymentID          string `json:"deployment_id"`
+	ExpectedReceiptSHA256 string `json:"expected_receipt_sha256"`
+	ExpectedCurrentSHA256 string `json:"expected_current_sha256"`
+	Reason                string `json:"reason"`
+	IdempotencyKey        string `json:"idempotency_key"`
+}
+type AdminSessionBeginResult struct {
+	SessionID          string `json:"session_id"`
+	Policy             string `json:"policy"`
+	State              string `json:"state"`
+	URL                string `json:"url,omitempty"`
+	ChallengeExpiresAt string `json:"challenge_expires_at,omitempty"`
+}
+
+func adminOwner(ctx context.Context) (string, error) {
+	identity, ok := authn.IdentityFromContext(ctx)
+	if !ok || identity.ID == "" || identity.ID == "local-stdio" {
+		return "", errors.New("authenticated administrative owner required")
+	}
+	return identity.ID, nil
+}
+
+func runAdminSession[T any](ctx context.Context, args ...string) (T, error) {
+	var out T
+	raw, err := brokerclient.Run(ctx, "admin-session", args...)
+	if err != nil {
+		return out, err
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return out, errors.New("invalid administrative broker response")
+	}
+	return out, nil
+}
+
+func registerAdminSessionTools(r *toolRegistry, files *filesystem.Service) {
+	closed := false
+	addTool(r, &mcp.Tool{Name: "admin_session_prepare", Description: "Prepare one owner-bound administrative Face ID session for related tasks. The work grant has no mandatory clock expiry; explicit close/revoke ends it. Existing operation allowlists, hash pins and release gates still apply.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, AdminSessionBeginResult, error) {
+		if _, err := adminOwner(ctx); err != nil {
+			return nil, AdminSessionBeginResult{}, err
+		}
+		protocol, err := runAdminSession[struct {
+			Protocol int    `json:"protocol"`
+			Policy   string `json:"policy"`
+		}](ctx, "inspect")
+		if err != nil {
+			return nil, AdminSessionBeginResult{}, err
+		}
+		if protocol.Protocol != 1 || protocol.Policy != rootbroker.AdminSessionPolicy {
+			return nil, AdminSessionBeginResult{}, errors.New("compatible administrative broker must be installed")
+		}
+		id, err := newTaskID()
+		return nil, AdminSessionBeginResult{SessionID: id, Policy: protocol.Policy, State: "prepared"}, err
+	})
+	addTool(r, &mcp.Tool{Name: "admin_session_status", Description: "Inspect the authenticated owner's administrative session or pending challenge. A missing session_id reads the current grant. Does not return credentials or challenge data.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminSessionInput) (*mcp.CallToolResult, rootbroker.AdminSessionView, error) {
+		owner, err := adminOwner(ctx)
+		if err != nil {
+			return nil, rootbroker.AdminSessionView{}, err
+		}
+		out, err := runAdminSession[rootbroker.AdminSessionView](ctx, "status", in.SessionID, owner)
+		return nil, out, err
+	})
+	addTool(r, &mcp.Tool{Name: "admin_session_begin", Description: "Create a purpose-specific Face ID link for one administrative work session. Reuses an active grant owned by this authenticated identity without another prompt. Only the challenge expires after five minutes.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminSessionBeginInput) (*mcp.CallToolResult, AdminSessionBeginResult, error) {
+		owner, err := adminOwner(ctx)
+		if err != nil {
+			return nil, AdminSessionBeginResult{}, err
+		}
+		prepared, err := runAdminSession[struct {
+			PlanVersion int    `json:"plan_version"`
+			TaskID      string `json:"task_id"`
+			State       string `json:"state"`
+			Scope       string `json:"scope"`
+			Policy      string `json:"policy"`
+			Origin      string `json:"origin"`
+			ExpiresAt   string `json:"expires_at"`
+		}](ctx, "begin", in.SessionID, owner)
+		if err != nil {
+			return nil, AdminSessionBeginResult{}, err
+		}
+		if prepared.PlanVersion != 2 || prepared.Policy != rootbroker.AdminSessionPolicy || prepared.Scope != "mcpshka_administration" || (prepared.State != "pending" && prepared.State != "active") {
+			return nil, AdminSessionBeginResult{}, errors.New("untrusted administrative preparation")
+		}
+		out := AdminSessionBeginResult{SessionID: prepared.TaskID, Policy: prepared.Policy, State: prepared.State}
+		if prepared.State == "pending" {
+			origin, err := originConfigured()
+			if err != nil || origin != prepared.Origin || prepared.TaskID != in.SessionID {
+				return nil, out, errors.New("administrative approval origin or ID mismatch")
+			}
+			out.URL = origin + "/approval/" + prepared.TaskID
+			out.ChallengeExpiresAt = prepared.ExpiresAt
+		}
+		return nil, out, nil
+	})
+	addTool(r, &mcp.Tool{Name: "admin_session_end", Description: "Explicitly close or revoke the owner's administrative work session. Durable generation fencing prevents old tasks or old Face ID challenges from restoring authority. Inspect status after a lost response.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminSessionEndInput) (*mcp.CallToolResult, rootbroker.AdminSession, error) {
+		owner, err := adminOwner(ctx)
+		if err != nil {
+			return nil, rootbroker.AdminSession{}, err
+		}
+		if in.Action != "close" && in.Action != "revoke" {
+			return nil, rootbroker.AdminSession{}, errors.New("close or revoke required")
+		}
+		out, err := runAdminSession[rootbroker.AdminSession](ctx, in.Action, in.SessionID, owner)
+		return nil, out, err
+	})
+	addTool(r, &mcp.Tool{Name: "admin_session_authorize_task", Description: "Bind an exact prepared HA task and content hashes to the active administrative work session without another Face ID prompt. Execute, inspect or rollback with existing root_task tools.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminSessionTaskInput) (*mcp.CallToolResult, RootTaskResult, error) {
+		owner, err := adminOwner(ctx)
+		if err != nil {
+			return nil, RootTaskResult{}, err
+		}
+		_, staged, err := getStagedAutomations(files)
+		if err != nil {
+			return nil, RootTaskResult{}, err
+		}
+		if staged != in.StagedSHA {
+			return nil, RootTaskResult{}, errors.New("staged SHA changed since preview")
+		}
+		out, err := runAdminSession[RootTaskResult](ctx, "authorize-task", in.SessionID, owner, in.TaskID, in.LiveSHA, in.StagedSHA)
+		return nil, out, err
+	})
+	addTool(r, &mcp.Tool{Name: "admin_session_retire_deployment", Description: "Permanently fence an inspected stale UNKNOWN deployment using the administrative work session and exact receipt/current hashes. Preserves original outcome and receipt; never retries deployment. Conflicting evidence remains HOLD.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminSessionRetireInput) (*mcp.CallToolResult, map[string]any, error) {
+		owner, err := adminOwner(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		out, err := runAdminSession[map[string]any](ctx, "retire-deployment", in.SessionID, owner, in.DeploymentID, in.ExpectedReceiptSHA256, in.ExpectedCurrentSHA256, in.Reason)
+		return nil, out, err
+	})
+}
