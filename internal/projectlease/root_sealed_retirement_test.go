@@ -3,6 +3,7 @@ package projectlease
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/statestore"
@@ -39,6 +40,10 @@ func sealedRetirementFixture(t *testing.T) (*Service, RootSealedRetirement) {
 	run("init", "-q")
 	run("read-tree", "--empty")
 	tree := run("write-tree")
+	// Recovery previews require an immutable committed HEAD tree.
+	run("config", "user.name", "MCPshka Test")
+	run("config", "user.email", "mcpshka-test@example.invalid")
+	run("commit", "--allow-empty", "-q", "-m", "fixture snapshot")
 	if _, e := statestore.Open(filepath.Join(state, "state.db")); e != nil {
 		t.Fatal(e)
 	}
@@ -316,5 +321,98 @@ func TestRootSealedRetirementAllowsOnlyDetachedReadOnlyReader(t *testing.T) {
 	}
 	if _, e := s.RetireRootSealed(p); e != nil {
 		t.Fatal("deleted readonly inode blocked retirement", e)
+	}
+}
+
+func TestRootSealedLegacyRecoveryAtomicJournalAndStaleToken(t *testing.T) {
+	s, pinned := sealedRetirementFixture(t)
+	old, err := s.readRecord(s.leasePath(pinned.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := s.PreviewRootSealedRecovery(pinned.Path)
+	if err != nil || !preview.Ready || preview.FencingState != "verified_sealed" {
+		t.Fatalf("safe preview failed: %+v %v", preview, err)
+	}
+	if preview.Plan.RecordSHA256 != pinned.RecordSHA256 || preview.Plan.Generation != pinned.Generation {
+		t.Fatal("preview did not pin actual previous holder")
+	}
+	plan := RootSealedRecovery{RootSealedRetirement: pinned,
+		NewOwner: "operator-root:mcpshka-one-tree-test"}
+	got, err := s.RecoverRootSealed(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Status.Held || got.Status.LeaseID != pinned.LeaseID ||
+		got.Status.Generation != pinned.Generation+1 || got.Status.Owner != plan.NewOwner ||
+		got.Token == old.Token {
+		t.Fatalf("invalid successor: %+v", got.Status)
+	}
+	if _, err := s.Heartbeat(pinned.Path, old.Token); err == nil {
+		t.Fatal("legacy token retained authority")
+	}
+	if _, err := s.Release(pinned.Path, old.Token); err == nil {
+		t.Fatal("legacy token released successor")
+	}
+	if _, err := s.RecoverRootSealed(plan); err == nil {
+		t.Fatal("replayed recovery granted another token")
+	}
+	receipt, err := s.database.Get("project-lease-recoveries/v1/" + pinned.JournalID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(receipt), old.Token) || strings.Contains(string(receipt), got.Token) {
+		t.Fatal("audit leaks secret holder tokens")
+	}
+	if _, err := s.database.Get(s.writerGateKey(pinned.Path)); err != nil {
+		t.Fatal("OS handoff lifted writer gate", err)
+	}
+	current, err := s.ValidateHolder(pinned.Path, got.Token)
+	if err != nil || current.Owner != plan.NewOwner {
+		t.Fatal("successor token lost", err)
+	}
+}
+
+func TestRootSealedLegacyRecoveryRefusesLiveProcessAndChangedOwner(t *testing.T) {
+	for _, kind := range []string{"live-fd", "changed-generation", "bound-owner"} {
+		t.Run(kind, func(t *testing.T) {
+			s, pinned := sealedRetirementFixture(t)
+			plan := RootSealedRecovery{RootSealedRetirement: pinned,
+				NewOwner: "operator-root:mcpshka-one-tree-test"}
+			switch kind {
+			case "live-fd":
+				fd, err := os.Open(filepath.Join(pinned.GitCommonDir, "config"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer fd.Close()
+			case "changed-generation":
+				plan.Generation++
+			case "bound-owner":
+				old, err := s.readRecord(s.leasePath(pinned.Path))
+				if err != nil {
+					t.Fatal(err)
+				}
+				old.OwnerPID = 100
+				raw, err := s.database.Get("leases/" + filepath.Base(s.leasePath(pinned.Path)))
+				if err != nil {
+					t.Fatal(err)
+				}
+				encoded, err := json.Marshal(old)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ok, err := s.database.Replace("leases/"+filepath.Base(s.leasePath(pinned.Path)), raw, encoded); err != nil || !ok {
+					t.Fatal(ok, err)
+				}
+			}
+			if _, err := s.RecoverRootSealed(plan); err == nil {
+				t.Fatal("unsafe recovery succeeded")
+			}
+			state, err := s.Status(pinned.Path)
+			if err != nil || state.Owner != pinned.Owner || state.Generation != pinned.Generation {
+				t.Fatal("HOLD lost old lease", state, err)
+			}
+		})
 	}
 }

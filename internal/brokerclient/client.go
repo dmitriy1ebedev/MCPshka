@@ -9,13 +9,24 @@ import (
 	"os"
 	"strings"
 	"time"
-
-	"mcpshka/internal/rootbroker"
 )
 
 const maxBytes = 64 * 1024
 
-var brokerSocketPath = rootbroker.DefaultSocketPath
+// The broker wire protocol is mirrored here without a dependency on rootbroker.
+const maxBrokerResponseBytes = 128 * 1024
+
+type brokerRequest struct {
+	Family string   `json:"family"`
+	Args   []string `json:"args"`
+}
+type brokerResponse struct {
+	OK     bool   `json:"ok"`
+	Output []byte `json:"output,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+var brokerSocketPath = "/run/mcpshka-broker/broker.sock"
 
 func Enabled() bool {
 	v := strings.ToLower(strings.TrimSpace(os.Getenv("MCPSHKA_PRIVILEGED_BROKER")))
@@ -40,7 +51,7 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 		_ = conn.SetDeadline(time.Now().Add(35 * time.Second))
 	}
 
-	req := rootbroker.Request{Family: family, Args: append([]string(nil), args...)}
+	req := brokerRequest{Family: family, Args: append([]string(nil), args...)}
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
@@ -53,14 +64,14 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 		_ = unix.CloseWrite()
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(conn, rootbroker.MaxResponseBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(conn, maxBrokerResponseBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) == 0 || len(raw) > rootbroker.MaxResponseBytes {
+	if len(raw) == 0 || len(raw) > maxBrokerResponseBytes {
 		return nil, errors.New("invalid broker response size")
 	}
-	var resp rootbroker.Response
+	var resp brokerResponse
 	if err := json.Unmarshal(raw, &resp); err != nil {
 		return nil, err
 	}

@@ -28,3 +28,27 @@ Required regression gates: live owner; PID reuse; boot change; inaccessible
 race; CAS conflict; restart before/after apply; duplicate idempotency request;
 legacy untracked lease. Activation is HOLD until this enrollment/verifier path
 is implemented and tested. No recovery mutation was attempted in this audit.
+
+
+## Root-sealed administrative exception (0.1.133 candidate)
+
+This is a separate, root-authorized maintenance transfer for an unbound,
+execution-tracked SQLite legacy lease, not automatic remote owner-death
+inference. The operator must keep both the project root and common Git
+authority root-owned at mode 0500 and maintain a closed SQLite writer gate.
+An active authenticated Face ID administrative session is checked by the root
+broker; a read-only preview pins owner, execution ID, record SHA, committed
+Git tree and immutable journal ID. Apply rechecks process references, Git
+identity, tree and worktree, rejects active/unknown deployments and does a
+single SQLite compare-and-swap of generation, token and an audit receipt.
+The old token cannot release the successor. An unbound record without a
+tracked execution ID, a dirty tree, missing process evidence, and a writer
+without enforceable root sealing remain HOLD.
+
+**Operational boundary:** the admin tool does not create the OS seal or
+grant root permission to the MCP daemon. A trusted root operator must arrange
+the seal independently and retain it through integration, successor claim and
+explicit gate opening. The root broker binary must first be updated through
+the protected broker installation workflow. An UNKNOWN result is inspected,
+not retried. The normal preferred release is still a token-bound
+`project_lease_release` executed by the original holder.

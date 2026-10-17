@@ -12,6 +12,10 @@ import (
 	"regexp"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/deploy"
+	"mcpshka/internal/policy"
+	"mcpshka/internal/projectlease"
 )
 
 var adminDeploymentID = regexp.MustCompile(`^[0-9]{13}-[a-f0-9]{12}$`)
@@ -295,6 +299,12 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		out, err = authorizeAdminTask(args, time.Now())
 	case "retire-deployment":
 		return runAdministrativeRetirement(ctx, args)
+	case "preview-legacy-lease":
+		out, err = adminLegacyLeasePreview(args, time.Now())
+	case "status-legacy-lease":
+		out, err = adminLegacyLeaseStatus(args, time.Now())
+	case "recover-legacy-lease":
+		out, err = adminLegacyLeaseRecover(args, time.Now())
 	default:
 		return nil, errors.New("unsupported administrative session action")
 	}
@@ -375,4 +385,82 @@ func authorizeAdminTask(args []string, now time.Time) (rootTaskResult, error) {
 		return rootTaskResult{}, err
 	}
 	return permitResult(p), nil
+}
+
+func adminLegacyLeaseSession(args []string, now time.Time) (*os.File, AdminSession, error) {
+	if len(args) < 3 || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" {
+		return nil, AdminSession{}, errors.New("invalid legacy recovery administrative identity")
+	}
+	lock, err := openAdminSessionLock(taskRoot)
+	if err != nil {
+		return nil, AdminSession{}, err
+	}
+	current, err := readAdminSession(taskRoot, now)
+	if err == nil {
+		err = requireAdminSession(current, args[1], args[2], current.Generation, now)
+	}
+	if err != nil {
+		lock.Close()
+		return nil, AdminSession{}, err
+	}
+	return lock, current, nil
+}
+
+func adminLegacyLeasePreview(args []string, now time.Time) (projectlease.RootSealedRecoveryPreview, error) {
+	if len(args) != 4 || len(args[3]) > 4096 {
+		return projectlease.RootSealedRecoveryPreview{}, errors.New("invalid fixed recovery preview request")
+	}
+	lock, _, err := adminLegacyLeaseSession(args, now)
+	if err != nil {
+		return projectlease.RootSealedRecoveryPreview{}, err
+	}
+	defer lock.Close()
+	s := projectlease.New("/var/lib/mcpshka/leases", policy.Default())
+	return s.PreviewRootSealedRecovery(args[3])
+}
+
+func adminLegacyLeaseRecover(args []string, now time.Time) (projectlease.AcquireResult, error) {
+	if len(args) != 4 || len(args[3]) > 8192 {
+		return projectlease.AcquireResult{}, errors.New("invalid fixed recovery request")
+	}
+	lock, session, err := adminLegacyLeaseSession(args, now)
+	if err != nil {
+		return projectlease.AcquireResult{}, err
+	}
+	defer lock.Close()
+	decoder := json.NewDecoder(bytes.NewReader([]byte(args[3])))
+	decoder.DisallowUnknownFields()
+	var p projectlease.RootSealedRecovery
+	if err := decoder.Decode(&p); err != nil {
+		return projectlease.AcquireResult{}, errors.New("invalid pinned recovery plan")
+	}
+	var extra any
+	if decoder.Decode(&extra) != io.EOF {
+		return projectlease.AcquireResult{}, errors.New("invalid trailing recovery content")
+	}
+	if p.Authorization != "" || len(p.JournalID) != 64 ||
+		p.NewOwner != "operator-root:mcpshka-one-tree-"+p.JournalID[:16] {
+		return projectlease.AcquireResult{}, errors.New("untrusted root successor or authorization")
+	}
+	p.Authorization = fmt.Sprintf("admin-session:%s:generation:%d", session.ID, session.Generation)
+	pending, err := deploy.New(policy.Default(), "/var/lib/mcpshka/deploy").Pending()
+	if err != nil || pending {
+		return projectlease.AcquireResult{}, errors.New("legacy recovery HOLD: deployment authority unavailable or deployment active")
+	}
+	s := projectlease.New("/var/lib/mcpshka/leases", policy.Default())
+	// Session lock stays held across the process scan and atomic journal CAS.
+	return s.RecoverRootSealed(p)
+}
+
+func adminLegacyLeaseStatus(args []string, now time.Time) (projectlease.Status, error) {
+	if len(args) != 4 || len(args[3]) > 4096 {
+		return projectlease.Status{}, errors.New("invalid legacy lease status request")
+	}
+	lock, _, err := adminLegacyLeaseSession(args, now)
+	if err != nil {
+		return projectlease.Status{}, err
+	}
+	defer lock.Close()
+	service := projectlease.New("/var/lib/mcpshka/leases", policy.Default())
+	return service.Status(args[3])
 }
