@@ -1,6 +1,7 @@
 #!/usr/bin/python3 -I
 """Root-only, one-use signed release approval; no daemon grant endpoint."""
 import argparse
+import datetime
 import fcntl
 import hashlib
 import json
@@ -17,10 +18,259 @@ import time
 REPO = Path('/root/repos/mcpshka')
 AUTHORITY = Path('/var/lib/mcpshka-release-gates')
 HELPER = Path('/usr/local/libexec/mcpshka-self-deploy-guarded')
+FENCES = Path('/var/lib/mcpshka-deploy-fences')
+SESSION_ROOT = Path('/var/lib/mcpshka-executor')
+INSTALLED_GATE = Path('/usr/local/libexec/mcpshka-self-deploy')
+FENCE_CHECK = b'python3 -I -S /usr/local/libexec/mcpshka-self-deploy check-fence --deployment-id "$ID" || exit 75'
+DEPLOY_LOCK = Path('/run/mcpshka-self-deploy.lock')
 ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C', 'OPENSSL_CONF': '/dev/null'}
 FIELDS = {'schema', 'version', 'current_version', 'candidate_sha256', 'current_sha256',
           'source_tree', 'source_digest', 'ci_run', 'ci_receipt_sha256', 'helper_sha256'}
 LIMIT = 128 << 20
+
+class DeploymentFenced(ValueError):
+    pass
+
+
+def fence_directory(create=False):
+    if os.path.realpath(FENCES) != str(FENCES):
+        raise ValueError('aliased deployment fences: HOLD')
+    if create:
+        try:
+            FENCES.mkdir(mode=0o755)
+        except FileExistsError:
+            pass
+        else:
+            os.chmod(FENCES, 0o755, follow_symlinks=False)
+            sync_directory(FENCES.parent)
+    info = FENCES.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o755:
+        raise ValueError('unsafe deployment fence directory: HOLD')
+
+
+def validate_fence(record, deployment):
+    fields = {'schema', 'deployment_id', 'receipt_sha256', 'fenced_at', 'reason',
+              'gate_sha256', 'helper_sha256', 'observed_current_sha256', 'authorization_session_id'}
+    if (not isinstance(record, dict) or set(record) != fields or
+            record['schema'] != 'mcpshka.deployment-fence/v1' or
+            record['deployment_id'] != deployment or
+            not isinstance(record['authorization_session_id'], str) or not re.fullmatch('[a-f0-9]{32}', record['authorization_session_id']) or
+            not re.fullmatch('[0-9]{13}-[a-f0-9]{12}', deployment) or
+            type(record['fenced_at']) is not int or not 0 < record['fenced_at'] <= int(time.time()) or
+            not isinstance(record['reason'], str) or not record['reason'].strip() or not 1 <= len(record['reason'].encode()) <= 200 or
+            any(ord(c) < 32 for c in record['reason'])):
+        raise ValueError('invalid deployment fence: HOLD')
+    for field in ('receipt_sha256', 'gate_sha256', 'helper_sha256', 'observed_current_sha256'):
+        if not isinstance(record[field], str) or not re.fullmatch('[a-f0-9]{64}', record[field]):
+            raise ValueError('invalid deployment fence digest: HOLD')
+
+
+def deployment_fenced(deployment):
+    if not re.fullmatch('[0-9]{13}-[a-f0-9]{12}', deployment):
+        raise ValueError('invalid deployment identity: HOLD')
+    try:
+        fence_directory()
+    except FileNotFoundError:
+        return False
+    try:
+        record = strict_json(read_regular(FENCES / (deployment + '.json'), 8192, owner=0))
+    except FileNotFoundError:
+        return False
+    validate_fence(record, deployment)
+    return True
+
+
+def require_unfenced(deployment):
+    try:
+        fenced = deployment_fenced(deployment)
+    except (OSError, ValueError) as error:
+        raise DeploymentFenced('deployment fence inspection failed: HOLD; original receipt retained') from error
+    if fenced:
+        raise DeploymentFenced('deployment permanently FENCED; original outcome UNKNOWN; do not replay')
+
+
+def read_deployment(deployment):
+    # Read SQLite as its service owner; an untrusted DB never runs with root access.
+    key = ('deploys/' + deployment + '.json').encode().hex()
+    database = Path('/var/lib/mcpshka/state.db')
+    if read_regular('/var/lib/mcpshka/state.mode', 64).strip() != b'sqlite-v1':
+        raise ValueError('deployment authority marker mismatch: HOLD')
+    info = database.lstat()
+    if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid == 0:
+        raise ValueError('deployment authority unavailable: HOLD')
+    result = subprocess.run(['/usr/bin/sqlite3', '-readonly', '-safe', '-batch', '-bail',
+        '-noheader', '-cmd', '.timeout 4000', '-cmd', '.limit length 262144', str(database),
+        "SELECT hex(payload)||'|'||sha256 FROM records WHERE path=CAST(X'" + key + "' AS TEXT);"],
+        user=info.st_uid, group=info.st_gid, extra_groups=[], env=ENV, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=8, check=True)
+    if not 0 < len(result.stdout) < 132000:
+        raise ValueError('deployment receipt budget: HOLD')
+    payload, digest = result.stdout.decode('ascii').strip().split('|')
+    raw = bytes.fromhex(payload)
+    if not 0 < len(raw) <= 65536 or sha(raw) != digest:
+        raise ValueError('deployment receipt integrity: HOLD')
+    return raw
+
+
+def retirement_approval(session_id, owner, now):
+    if not re.fullmatch('[a-f0-9]{32}', session_id or '') or not owner:
+        raise ValueError('Face ID administrative session required: HOLD')
+    permit = strict_json(read_regular(SESSION_ROOT / 'admin-session-current.json', 4096, owner=0))
+    if (not isinstance(permit, dict) or permit.get('schema') != 'mcpshka.admin-session/v1' or
+            permit.get('id') != session_id or permit.get('owner') != owner or
+            permit.get('auth_method') != 'webauthn' or permit.get('policy') != 'mcpshka-administration/v1' or
+            permit.get('state') != 'active' or type(permit.get('generation')) is not int or permit['generation'] <= 0 or
+            not isinstance(permit.get('authorized_at'), str)):
+        raise ValueError('administrative session inactive or owner/policy mismatch: HOLD')
+    issued = datetime.datetime.fromisoformat(permit['authorized_at'].replace('Z', '+00:00'))
+    if issued.tzinfo is None or not 0 < issued.timestamp() <= now:
+        raise ValueError('administrative session timestamp invalid: HOLD')
+    return permit
+
+
+def retire_deployment(deployment, receipt_sha256, current_sha256, reason, session_id, owner):
+    require_operator()
+    if not re.fullmatch('[0-9]{13}-[a-f0-9]{12}', deployment):
+        raise ValueError('invalid deployment identity: HOLD')
+    session_lock = os.open(SESSION_ROOT / 'admin-session.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(session_lock)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or info.st_mode & 0o077:
+            raise ValueError('unsafe administrative session lock: HOLD')
+        fcntl.flock(session_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        retirement_approval(session_id, owner, int(time.time()))
+        return fence_deployment(deployment, receipt_sha256, current_sha256, reason, session_id)
+    finally:
+        os.close(session_lock)
+
+
+def fence_deployment(deployment, receipt_sha256, current_sha256, reason, session_id):
+    if Path(__file__).resolve() != INSTALLED_GATE:
+        raise ValueError('retirement requires installed fence-aware gate: HOLD')
+    helper = read_regular(HELPER, 131072, owner=0)
+    if FENCE_CHECK not in helper or helper.index(FENCE_CHECK) < helper.index(b'flock -n 9'):
+        raise ValueError('installed helper lacks fence admission under lock: HOLD')
+    private_directory(AUTHORITY)
+    admission = os.open(AUTHORITY / '.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(admission)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600:
+            raise ValueError('unsafe approval lock: HOLD')
+        fcntl.flock(admission, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        assert_no_legacy_launchers()
+        return fence_under_admission(deployment, receipt_sha256, current_sha256, reason, session_id, helper)
+    finally:
+        os.close(admission)
+
+
+def assert_no_legacy_launchers(proc=Path('/proc')):
+    entries = list(proc.iterdir())
+    if len(entries) > 4096:
+        raise ValueError('launcher observation budget: HOLD')
+    names = {'mcpshka-self-deploy', 'release-gate.py', 'self-deploy.sh', 'mcpshka-self-deploy-guarded'}
+    for entry in entries:
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            with (entry / 'cmdline').open('rb') as stream:
+                raw = stream.read(32769)
+        except FileNotFoundError:
+            continue
+        if len(raw) > 32768:
+            raise ValueError('launcher arguments observation budget: HOLD')
+        for argument in raw.split(b'\0'):
+            arg = os.fsdecode(argument)
+            if Path(arg).name in names or (arg.startswith(str(AUTHORITY) + '/') and arg.endswith('/helper.sh')):
+                raise ValueError('legacy deployment launcher still present: HOLD')
+
+
+def disable_legacy_helpers(deployment):
+    entries = list(AUTHORITY.iterdir())
+    if len(entries) > 128:
+        raise ValueError('sealed helper inventory budget: HOLD')
+    inventory = []
+    for entry in entries:
+        if entry.name == '.lock':
+            continue
+        if not re.fullmatch('[a-f0-9]{64}', entry.name):
+            raise ValueError('unknown approval authority entry: HOLD')
+        private_directory(entry)
+        path = entry / 'helper.sh'
+        try:
+            raw = read_regular(path, 131072, owner=0)
+        except FileNotFoundError:
+            continue
+        if FENCE_CHECK in raw:
+            continue
+        try:
+            consumed = strict_json(read_regular(entry / 'consumed.json', 4096, owner=0))
+        except FileNotFoundError:
+            consumed = None
+        if consumed is not None:
+            other = consumed.get('deployment_id')
+            if not isinstance(other, str) or not re.fullmatch('[0-9]{13}-[a-f0-9]{12}', other):
+                raise ValueError('sealed deployment identity unknown: HOLD')
+            if other != deployment and strict_json(read_deployment(other)).get('state') not in ('succeeded', 'failed', 'rolled_back'):
+                raise ValueError('another legacy deployment is pending: HOLD')
+        inventory.append(dict(path=str(path), sha256=sha(raw)))
+    # Direct legacy execve/ExecStart cannot execute these paths, even if PID1 has a queued request.
+    for item in inventory:
+        fd = os.open(item['path'], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or info.st_mode & 0o022:
+                raise ValueError('unsafe legacy execution entry: HOLD')
+            os.fchmod(fd, 0o600)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        sync_directory(Path(item['path']).parent)
+    return inventory
+
+
+def fence_under_admission(deployment, receipt_sha256, current_sha256, reason, session_id, helper):
+    lock = os.open(DEPLOY_LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(lock)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or info.st_mode & 0o022:
+            raise ValueError('unsafe deployment lock: HOLD')
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if deployment_fenced(deployment):
+            previous = strict_json(read_regular(FENCES / (deployment + '.json'), 8192, owner=0))
+            if (previous['receipt_sha256'] != receipt_sha256 or previous['observed_current_sha256'] != current_sha256 or
+                    previous['reason'] != reason or previous['authorization_session_id'] != session_id):
+                raise ValueError('deployment already fenced with different pins: HOLD')
+            return fence_result(previous)
+        unit = run('/usr/bin/systemctl', 'show', '--no-pager',
+                   '--property=LoadState,ActiveState,SubState', 'mcpshka-deploy-' + deployment + '.service')
+        if len(unit) > 1024 or dict(line.split('=', 1) for line in unit.decode().splitlines()) != {
+                'LoadState': 'not-found', 'ActiveState': 'inactive', 'SubState': 'dead'}:
+            raise ValueError('deployment unit not proven absent: HOLD')
+        raw = read_deployment(deployment)
+        record = strict_json(raw)
+        if (sha(raw) != receipt_sha256 or record.get('deployment_id') != deployment or
+                record.get('state') not in ('accepted', 'running', 'UNKNOWN', 'unknown', 'rollback_failed') or
+                sha(read_regular('/usr/local/bin/mcpshka', LIMIT, owner=0)) != current_sha256):
+            raise ValueError('deployment retirement pin mismatch: HOLD')
+        fence = dict(schema='mcpshka.deployment-fence/v1', deployment_id=deployment,
+            receipt_sha256=receipt_sha256, observed_current_sha256=current_sha256,
+            fenced_at=int(time.time()), reason=reason, authorization_session_id=session_id,
+            gate_sha256=sha(read_regular(INSTALLED_GATE, 131072, owner=0)),
+            helper_sha256=sha(helper))
+        validate_fence(fence, deployment)
+        disabled = disable_legacy_helpers(deployment)
+        assert_no_legacy_launchers()
+        fence_directory(create=True)
+        write_new(FENCES / (deployment + '.json'), canonical(fence), 0o644)
+        return dict(fence_result(fence), legacy_helpers_disabled=disabled)
+    finally:
+        os.close(lock)
+
+
+def fence_result(fence):
+    return dict(state='FENCED', deployment_id=fence['deployment_id'], historical_outcome='UNKNOWN',
+                original_receipt_retained=True, retry_allowed=False, fence_sha256=sha(canonical(fence)),
+                authorization_session_id=fence['authorization_session_id'])
 
 
 def sha(raw):
@@ -129,6 +379,7 @@ def sync_directory(path):
 def write_new(path, raw, mode=0o600):
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
     with os.fdopen(fd, 'wb') as stream:
+        os.fchmod(stream.fileno(), mode)
         stream.write(raw)
         stream.flush()
         os.fsync(stream.fileno())
@@ -197,6 +448,7 @@ def approve_and_deploy(plan_file, receipt_file, approved_plan_sha256, broker_arg
                 sha(read_regular(directory / 'helper.sh', 131072, owner=0)) != plan['helper_sha256']):
             raise ValueError('sealed release changed: HOLD')
         deployment = broker_args[1] if broker_args is not None else str(int(time.time() * 1000)) + '-' + secrets.token_hex(6)
+        require_unfenced(deployment)
         status = '/var/lib/mcpshka/deploys/' + deployment + '.json'
         # Consume before launch. Lost replies remain UNKNOWN; never authorize a retry.
         write_new(directory / 'consumed.json', canonical(dict(deployment_id=deployment, consumed_at=int(time.time()))))
@@ -260,6 +512,7 @@ def validate_broker_request(args, plan):
 def broker_deploy(args):
     require_operator()
     validate_broker_shape(args)
+    require_unfenced(args[1])
     resource.setrlimit(resource.RLIMIT_AS, (384 << 20, 384 << 20))
     resource.setrlimit(resource.RLIMIT_CPU, (120, 120))
     plan_file = Path(args[2] + '.release-plan.json')
@@ -286,6 +539,8 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == 'deploy':
         try:
             broker_deploy(sys.argv[1:])
+        except DeploymentFenced:
+            raise  # Keep the original historical receipt intact.
         except (OSError, ValueError, subprocess.SubprocessError):
             try:
                 write_broker_failure(sys.argv[1:])
@@ -294,11 +549,31 @@ def main():
             raise
         return
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['check-plan', 'approve-deploy'])
-    parser.add_argument('--plan', required=True, type=Path)
+    parser.add_argument('action', choices=['check-plan', 'approve-deploy', 'check-fence', 'retire-deployment'])
+    parser.add_argument('--plan', type=Path)
+    parser.add_argument('--deployment-id')
+    parser.add_argument('--expected-receipt-sha256')
+    parser.add_argument('--expected-current-sha256')
+    parser.add_argument('--reason')
+    parser.add_argument('--session-id')
+    parser.add_argument('--owner')
     parser.add_argument('--ci-receipt', type=Path)
     parser.add_argument('--approved-plan-sha256')
     args = parser.parse_args()
+    if args.action in ('check-fence', 'retire-deployment'):
+        if not args.deployment_id:
+            parser.error('--deployment-id is required')
+        if args.action == 'check-fence':
+            if deployment_fenced(args.deployment_id):
+                raise DeploymentFenced('deployment permanently FENCED: HOLD')
+            return
+        if not all((args.expected_receipt_sha256, args.expected_current_sha256, args.reason, args.session_id, args.owner)):
+            parser.error('exact receipt/current pins, reason and Face ID administrative session/owner required')
+        print(json.dumps(retire_deployment(args.deployment_id, args.expected_receipt_sha256,
+                                         args.expected_current_sha256, args.reason, args.session_id, args.owner)))
+        return
+    if args.plan is None:
+        parser.error('--plan is required')
     if args.action == 'check-plan':
         plan = strict_json(read_regular(args.plan, 16384))
         validate_plan(plan)

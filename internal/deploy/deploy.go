@@ -42,6 +42,9 @@ type Status struct {
 	ReconciliationRequired bool   `json:"reconciliation_required,omitempty"`
 	ReasonCode             string `json:"reason_code,omitempty"`
 	NextAction             string `json:"next_action,omitempty"`
+	Blocking               bool   `json:"blocking"`
+	Fenced                 bool   `json:"fenced,omitempty"`
+	FenceSHA256            string `json:"fence_sha256,omitempty"`
 }
 
 type Result struct {
@@ -570,7 +573,7 @@ func (s *Service) Status(id string) (Status, error) {
 	if status.DeploymentID != id {
 		return Status{}, fmt.Errorf("deployment status id mismatch")
 	}
-	return observeStatus(status, time.Now().UTC())
+	return observeStoredStatus(status, data, time.Now().UTC())
 }
 
 func validateRootOwnedHelper(path string) error {

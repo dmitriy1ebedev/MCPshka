@@ -182,9 +182,11 @@ rollback_after_swap() {
 exec 9>"$LOCK"
 if ! flock -n 9; then
   echo "another MCPshka deployment is active" >&2
-  write_status failed "" "" "$(date -u +%FT%TZ)" || true
   exit 75
 fi
+
+# Installed root gate enforces permanent retirement even for delayed launches.
+python3 -I -S /usr/local/libexec/mcpshka-self-deploy check-fence --deployment-id "$ID" || exit 75
 
 # Lock order matches candidate retirement: deployment, then private store.
 python3 -I -S - <<'PY'
