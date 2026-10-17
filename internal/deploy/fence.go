@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +15,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/brokerclient"
 )
 
 const deploymentFences = "/var/lib/mcpshka-deploy-fences"
@@ -158,9 +161,58 @@ func observeStoredStatus(s Status, raw []byte, now time.Time) (Status, error) {
 	return withVerifiedFence(s, raw, fence, gate, helper, now)
 }
 
+// The exact 0.1.134 root upgrade preserved a previous gate and helper in a
+// protected success journal. Ask the privileged broker to authenticate those
+// historical root images instead of treating a legitimate upgrade as a revoked
+// fence. No assertion from the unprivileged daemon or the receipt can do this.
+func verifyRootHistoricalFence(s Status, raw, fence []byte) error {
+	if s.DeploymentID != "1792159092900-1e327387d562" || !brokerclient.Enabled() {
+		return errors.New("historical root attestation unavailable: HOLD")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	proof, err := brokerclient.Run(ctx, "historical-fence", s.DeploymentID, digest(raw), digest(fence))
+	if err != nil {
+		return fmt.Errorf("historical root attestation failed: HOLD: %w", err)
+	}
+	return verifyHistoricalProof(proof, s.DeploymentID, digest(raw), digest(fence))
+}
+
+func verifyHistoricalProof(raw []byte, id, receiptHash, fenceHash string) error {
+	if len(raw) == 0 || len(raw) > 2048 {
+		return errors.New("historical attestation size: HOLD")
+	}
+	var result struct {
+		Schema        string `json:"schema"`
+		State         string `json:"state"`
+		DeploymentID  string `json:"deployment_id"`
+		ReceiptSHA256 string `json:"receipt_sha256"`
+		FenceSHA256   string `json:"fence_sha256"`
+		UpgradeID     string `json:"upgrade_id"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&result); err != nil {
+		return fmt.Errorf("invalid historical root attestation: %w", err)
+	}
+	var extra any
+	if dec.Decode(&extra) != io.EOF ||
+		result.Schema != "mcpshka.historical-fence-proof/v1" ||
+		result.State != "VERIFIED_NONREPLAYABLE" ||
+		result.DeploymentID != id || id != "1792159092900-1e327387d562" ||
+		result.ReceiptSHA256 != receiptHash ||
+		result.FenceSHA256 != fenceHash ||
+		result.UpgradeID != "b738d46dd7322e50e3768769fcd360a9" {
+		return errors.New("historical root attestation identity mismatch: HOLD")
+	}
+	return nil
+}
+
 func withVerifiedFence(s Status, raw, fence, gate, helper []byte, now time.Time) (Status, error) {
 	if err := validateFence(fence, s.DeploymentID, digest(raw), digest(gate), digest(helper), now); err != nil {
-		return s, fmt.Errorf("deployment fence: %w", err)
+		if historicalErr := verifyRootHistoricalFence(s, raw, fence); historicalErr != nil {
+			return s, fmt.Errorf("deployment fence: %w; %v", err, historicalErr)
+		}
 	}
 	s.Blocking = false
 	s.Fenced = true

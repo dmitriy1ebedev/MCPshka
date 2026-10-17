@@ -105,3 +105,29 @@ secondary management access. Until those are accepted, paired upgrades
 require the explicit one-time root-terminal path above. Do not claim P4/P7 or
 the administrative legacy-lease feature production-DONE merely because this
 candidate and its tests pass.
+
+## Historical fence bridge (0.1.136, exact scope)
+
+The human-authorized paired 0.1.134 transition completed successfully in
+root-owned journal `b738d46dd7322e50e3768769fcd360a9`. One earlier
+deployment, `1792159092900-1e327387d562`, has an immutable root fence
+created while the previous gate/helper were installed. Replacing those binaries
+must not erase or replay the historical UNKNOWN operation.
+
+The root broker offers a read-only `historical-fence` verification for **only
+that exact deployment**. It compares the original root-owned fence/receipt and
+WebAuthn owner to hard-pinned release identities, the root-owned previous
+gate/helper binary images, the currently installed gate/helper binaries, and the
+root-owned terminal `SUCCEEDED` journal event with a later timestamp. Any
+missing, aliased, modified, wrong-owner or mismatched evidence remains HOLD.
+Successful proof means `FENCED_HISTORICAL_OUTCOME_UNKNOWN`, *not* success of
+the original deployment. No root file is written, no approval widened, no
+writer lease transferred, and no pending operation replayed.
+
+The unprivileged controller accepts the bounded proof only over its existing
+privileged broker socket and only with matching deployment, receipt, fence and
+release-operation identities. Other deployments retain the strict current-gate
+check and fail closed. The bridge is a temporary, exact-release compatibility
+gate; future gate changes require a root-owned, version-independent signed
+transition ledger with full replay and rollback acceptance. P4 independent OOB
+access and general Face ID broker-maintenance admission remain separately open.
