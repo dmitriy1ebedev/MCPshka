@@ -96,6 +96,11 @@ jobs:
               aarch64-linux-gnu-readelf -h "$broker_out/mcpshka-broker-linux-arm64" | grep -q 'Machine:.*AArch64'
               sha256sum "$broker_out/mcpshka-broker-linux-arm64" > "$broker_out/sha256.txt"
               go version -m "$broker_out/mcpshka-broker-linux-arm64" > "$broker_out/buildinfo.txt"
+              # Release-arm64 now carries both same-tree executables.
+              # A paired upgrade must verify both independently.
+              cp "$broker_out/mcpshka-broker-linux-arm64" "$out/mcpshka-broker-linux-arm64"
+              cp "$broker_out/sha256.txt" "$out/broker-arm64-sha256.txt"
+              cp "$broker_out/buildinfo.txt" "$out/broker-arm64-buildinfo.txt"
               cp "$out/source-sha.txt" "$out/source-tree.txt" "$out/source-identity.json" "$out/toolchain.txt" "$broker_out/"
               ;;
             build)

@@ -24,6 +24,20 @@ class ReleaseArtifactTests(unittest.TestCase):
   raw=io.BytesIO(self.archive())
   with zipfile.ZipFile(raw,'a') as z: z.writestr('checks.log',b'override')
   with self.assertRaises(ValueError): module.unpack(raw.getvalue(),'a'*40,'b'*64,'d'*40)
+ def test_paired_broker_from_same_tree(self):
+  controller=b'\x7fELF'+bytes([2,1])+b'\0'*12+struct.pack('<H',183)+b'\0'*64
+  broker=controller+b'broker'
+  entries={
+   'mcpshka-broker-linux-arm64':broker,
+   'broker-arm64-sha256.txt':(module.sha(broker)+'  mcpshka-broker-linux-arm64\n').encode(),
+   'broker-arm64-buildinfo.txt':b'GOARCH=arm64\nCGO_ENABLED=1\n'
+  }
+  unpacked=module.unpack(self.archive(entries),'a'*40,'b'*64,'d'*40)
+  self.assertEqual(unpacked[2],broker)
+  self.assertIsNone(module.unpack(self.archive(),'a'*40,'b'*64,'d'*40)[2])
+  entries['broker-arm64-sha256.txt']=b'0'*64+b'  mcpshka-broker-linux-arm64\n'
+  with self.assertRaises(ValueError):
+   module.unpack(self.archive(entries),'a'*40,'b'*64,'d'*40)
  def test_network_boundary(self):
   module.validate_url('https://files.oaiusercontent.com/file?sig=private')
   for url in ['http://files.oaiusercontent.com/f','https://127.0.0.1/f','https://evil.example/f','https://u@files.oaiusercontent.com/f','https://files.oaiusercontent.com:444/f','https://files.oaiusercontent.com/f#x']:
