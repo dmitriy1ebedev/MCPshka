@@ -1,12 +1,14 @@
 package mcpserver
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
 	"testing"
 
+	"mcpshka/internal/deploy"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/roadmapscan"
@@ -81,5 +83,29 @@ func TestProjectContextFindsNextItemProfilesAndPreservesDirtyWork(t *testing.T) 
 	}
 	if _, err := projectContext(m, ProjectContextInput{Path: root}); err == nil {
 		t.Fatal("FIFO roadmap accepted")
+	}
+}
+
+func TestProjectContextDeploymentReconciliationHOLDDoesNotHideEvidence(t *testing.T) {
+	out := ProjectContext{}
+	observed := deploy.Reconciliation{Trust: "UNTRUSTED", Pending: false}
+	applyDeploymentReconciliation(&out, observed, errors.New("historical deployment fence pin mismatch: HOLD"))
+	if !out.DeploymentPending || !out.DeploymentReconciliation.Pending ||
+		!out.DeploymentReconciliation.ReconciliationRequired ||
+		out.DeploymentReconciliation.Trust != "UNTRUSTED" ||
+		len(out.Warnings) != 1 || out.Warnings[0] != "deployment_reconciliation_hold" {
+		t.Fatalf("broken historical fence improperly treated as idle: %+v", out)
+	}
+	// The failure is surfaced only as a generic, bounded warning; no privileged
+	// receipt, root path, or credential is copied into read-only handoff output.
+	out = ProjectContext{}
+	applyDeploymentReconciliation(&out, deploy.Reconciliation{Trust: "UNTRUSTED", Pending: true, ReconciliationRequired: true}, nil)
+	if !out.DeploymentPending || len(out.Warnings) != 0 {
+		t.Fatalf("known pending state lost: %+v", out)
+	}
+	out = ProjectContext{}
+	applyDeploymentReconciliation(&out, deploy.Reconciliation{Trust: "UNTRUSTED", Pending: false}, nil)
+	if out.DeploymentPending || len(out.Warnings) != 0 {
+		t.Fatalf("verified idle state was blocked: %+v", out)
 	}
 }
