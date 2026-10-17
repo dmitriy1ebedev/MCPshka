@@ -1,4 +1,5 @@
 import importlib.util
+from contextlib import ExitStack
 import json
 from pathlib import Path
 import tempfile
@@ -75,7 +76,26 @@ class PairedUpgradeTests(unittest.TestCase):
                 elif args[1] == "stop": statuses[args[-1]]=False
                 elif args[1] == "start": statuses[args[-1]]=True
                 return b""
-            with mock.patch.object(m,"BIN",root),mock.patch.object(m,"PLAN",root/"mcpshka-coordinated-release-0.1.134.json"),mock.patch.object(m,"ROOT",root),mock.patch.object(m,"AUDIT",root/"coordinated-upgrades"),mock.patch.object(m,"LOCK",root/"lock"),mock.patch.object(m,"HELPER_TARGET",root/"installed-helper"),mock.patch.object(m,"GATE_TARGET",root/"gate"),mock.patch.object(m,"GUARDED_TARGET",root/"guarded"),mock.patch.object(m,"GATE_SOURCE",root/"new-gate"),mock.patch.object(m,"GUARDED_SOURCE",root/"new-guarded"),mock.patch.object(m,"TARGETS",targets),mock.patch.object(m,"root_dir",lambda _:None),mock.patch.object(m,"safe_deploy_lock",lambda _:True),mock.patch.object(m,"running_broker_hash",side_effect=lambda: m.sha(targets[1].read_bytes())),mock.patch.object(m,"read",side_effect=lambda path, owner=None, limit=128<<20:Path(path).read_bytes()),mock.patch.object(m.os,"statvfs",return_value=type("Space",(),{"f_bavail":100000000,"f_frsize":4096,"f_blocks":150000000})()),mock.patch.object(m,"command",side_effect=fake_command),mock.patch.object(m,"health",lambda version:None),mock.patch.object(m.os,"geteuid",return_value=0):
+            with ExitStack() as stack:
+                stack.enter_context(mock.patch.object(m,"BIN",root))
+                stack.enter_context(mock.patch.object(m,"PLAN",root/"mcpshka-coordinated-release-0.1.134.json"))
+                stack.enter_context(mock.patch.object(m,"ROOT",root))
+                stack.enter_context(mock.patch.object(m,"AUDIT",root/"coordinated-upgrades"))
+                stack.enter_context(mock.patch.object(m,"LOCK",root/"lock"))
+                stack.enter_context(mock.patch.object(m,"HELPER_TARGET",root/"installed-helper"))
+                stack.enter_context(mock.patch.object(m,"GATE_TARGET",root/"gate"))
+                stack.enter_context(mock.patch.object(m,"GUARDED_TARGET",root/"guarded"))
+                stack.enter_context(mock.patch.object(m,"GATE_SOURCE",root/"new-gate"))
+                stack.enter_context(mock.patch.object(m,"GUARDED_SOURCE",root/"new-guarded"))
+                stack.enter_context(mock.patch.object(m,"TARGETS",targets))
+                stack.enter_context(mock.patch.object(m,"root_dir",lambda _:None))
+                stack.enter_context(mock.patch.object(m,"safe_deploy_lock",lambda _:True))
+                stack.enter_context(mock.patch.object(m,"running_broker_hash",side_effect=lambda: m.sha(targets[1].read_bytes())))
+                stack.enter_context(mock.patch.object(m,"read",side_effect=lambda path, owner=None, limit=128<<20:Path(path).read_bytes()))
+                stack.enter_context(mock.patch.object(m.os,"statvfs",return_value=type("Space",(),{"f_bavail":100000000,"f_frsize":4096,"f_blocks":150000000})()))
+                stack.enter_context(mock.patch.object(m,"command",side_effect=fake_command))
+                stack.enter_context(mock.patch.object(m,"health",lambda version:None))
+                stack.enter_context(mock.patch.object(m.os,"geteuid",return_value=0))
                 self.assertEqual(m.upgrade(True)["state"],"READY")
                 self.assertEqual(m.upgrade(False)["state"],"SUCCEEDED")
                 self.assertEqual(targets[0].read_bytes(),b"controller-new")
@@ -110,7 +130,26 @@ class PairedUpgradeTests(unittest.TestCase):
                 return b""
             def fail_new(version):
                 if version=="0.1.134":raise RuntimeError("not ready")
-            with mock.patch.object(m,"BIN",root),mock.patch.object(m,"PLAN",root/"mcpshka-coordinated-release-0.1.134.json"),mock.patch.object(m,"ROOT",root),mock.patch.object(m,"AUDIT",root/"coordinated-upgrades"),mock.patch.object(m,"LOCK",root/"lock"),mock.patch.object(m,"HELPER_TARGET",root/"installed-helper"),mock.patch.object(m,"GATE_TARGET",root/"gate"),mock.patch.object(m,"GUARDED_TARGET",root/"guarded"),mock.patch.object(m,"GATE_SOURCE",root/"new-gate"),mock.patch.object(m,"GUARDED_SOURCE",root/"new-guarded"),mock.patch.object(m,"TARGETS",targets),mock.patch.object(m,"root_dir",lambda _:None),mock.patch.object(m,"safe_deploy_lock",lambda _:True),mock.patch.object(m,"running_broker_hash",side_effect=lambda: m.sha(targets[1].read_bytes())),mock.patch.object(m,"read",side_effect=lambda path, owner=None, limit=128<<20:Path(path).read_bytes()),mock.patch.object(m.os,"statvfs",return_value=type("Space",(),{"f_bavail":100000000,"f_frsize":4096,"f_blocks":150000000})()),mock.patch.object(m,"command",side_effect=command),mock.patch.object(m,"health",side_effect=fail_new),mock.patch.object(m.os,"geteuid",return_value=0):
+            with ExitStack() as stack:
+                stack.enter_context(mock.patch.object(m,"BIN",root))
+                stack.enter_context(mock.patch.object(m,"PLAN",root/"mcpshka-coordinated-release-0.1.134.json"))
+                stack.enter_context(mock.patch.object(m,"ROOT",root))
+                stack.enter_context(mock.patch.object(m,"AUDIT",root/"coordinated-upgrades"))
+                stack.enter_context(mock.patch.object(m,"LOCK",root/"lock"))
+                stack.enter_context(mock.patch.object(m,"HELPER_TARGET",root/"installed-helper"))
+                stack.enter_context(mock.patch.object(m,"GATE_TARGET",root/"gate"))
+                stack.enter_context(mock.patch.object(m,"GUARDED_TARGET",root/"guarded"))
+                stack.enter_context(mock.patch.object(m,"GATE_SOURCE",root/"new-gate"))
+                stack.enter_context(mock.patch.object(m,"GUARDED_SOURCE",root/"new-guarded"))
+                stack.enter_context(mock.patch.object(m,"TARGETS",targets))
+                stack.enter_context(mock.patch.object(m,"root_dir",lambda _:None))
+                stack.enter_context(mock.patch.object(m,"safe_deploy_lock",lambda _:True))
+                stack.enter_context(mock.patch.object(m,"running_broker_hash",side_effect=lambda: m.sha(targets[1].read_bytes())))
+                stack.enter_context(mock.patch.object(m,"read",side_effect=lambda path, owner=None, limit=128<<20:Path(path).read_bytes()))
+                stack.enter_context(mock.patch.object(m.os,"statvfs",return_value=type("Space",(),{"f_bavail":100000000,"f_frsize":4096,"f_blocks":150000000})()))
+                stack.enter_context(mock.patch.object(m,"command",side_effect=command))
+                stack.enter_context(mock.patch.object(m,"health",side_effect=fail_new))
+                stack.enter_context(mock.patch.object(m.os,"geteuid",return_value=0))
                 with self.assertRaisesRegex(RuntimeError,"rollback verified"):m.upgrade(False)
                 self.assertEqual([p.read_bytes() for p in targets],[b"controller-old",b"broker-old"])
                 self.assertTrue(list((root/"coordinated-upgrades"/plan["operation_id"]).glob("*ROLLED_BACK.json")))
