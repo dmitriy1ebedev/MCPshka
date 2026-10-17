@@ -1,6 +1,9 @@
 import importlib.util
+import hashlib
+from contextlib import closing
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -11,6 +14,28 @@ spec.loader.exec_module(gate)
 
 
 class ReleaseGateTests(unittest.TestCase):
+    def test_sqlite_receipt_with_real_limit_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            database = Path(tmp) / 'fixture.db'
+            raw = b'{"state":"accepted"}'
+            with closing(sqlite3.connect(database)) as connection:
+                connection.execute('CREATE TABLE records(payload BLOB, sha256 TEXT)')
+                connection.execute('INSERT INTO records VALUES (?,?)', (raw, hashlib.sha256(raw).hexdigest()))
+                connection.commit()
+            result = subprocess.run(['/usr/bin/sqlite3', '-readonly', '-safe', '-batch', '-bail',
+                '-noheader', '-cmd', '.limit length 262144', str(database),
+                "SELECT hex(payload)||'|'||sha256 FROM records;"], check=True, capture_output=True, timeout=5)
+            self.assertEqual(gate.decode_deployment_query(result.stdout), raw)
+
+    def test_sqlite_receipt_rejects_changed_limits_rows_and_hashes(self):
+        raw = b'{"state":"accepted"}'
+        row = raw.hex().encode() + b'|' + hashlib.sha256(raw).hexdigest().encode()
+        for output in (row, b'length 524288\n' + row,
+                       b'length 262144\n' + row + b'\n' + row,
+                       b'length 262144\n' + row[:-1] + b'x'):
+            with self.subTest(output=output), self.assertRaises(ValueError):
+                gate.decode_deployment_query(output)
+
     def plan(self):
         return dict(schema='mcpshka.release-plan/v1', version='0.1.110',
                     candidate_sha256='a' * 64, current_sha256='b' * 64,
