@@ -26,6 +26,18 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "retirement-worker":
+		if os.Geteuid() != 0 {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		raw, err := rootbroker.RunRetirementWorker(ctx, os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "retirement worker:", err)
+			os.Exit(1)
+		}
+		os.Stdout.Write(raw)
 	case "executor-prepare-branch":
 		if len(os.Args) != 6 || os.Geteuid() != 0 {
 			os.Exit(2)

@@ -110,6 +110,24 @@ func getStagedAutomations(files *filesystem.Service) ([]byte, string, error) {
 	h := sha256.Sum256(b)
 	return b, hex.EncodeToString(h[:]), nil
 }
+
+func taskContentChunks(content []byte) ([]string, error) {
+	if len(content) == 0 || len(content) > maxRootTaskPayload {
+		return nil, errors.New("automation content exceeds broker payload bound")
+	}
+	encoded := base64.StdEncoding.EncodeToString(content)
+	var parts []string
+	for len(encoded) > 0 {
+		n := len(encoded)
+		if n > 2800 {
+			n = 2800
+		}
+		parts = append(parts, encoded[:n])
+		encoded = encoded[n:]
+	}
+	return parts, nil
+}
+
 func registerRootTaskTools(r *toolRegistry, files *filesystem.Service) {
 	closed := false
 	addTool(r, &mcp.Tool{Name: "root_task_prepare", Description: "Prepare a task-scoped privileged Home Assistant automation update. Reports the exact current/staged SHA-256 and task ID for Face ID confirmation; existing TOTP authorization remains a fallback. Preview needs no code or root password.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, RootTaskResult, error) {
@@ -206,18 +224,11 @@ func registerRootTaskTools(r *toolRegistry, files *filesystem.Service) {
 			if e != nil {
 				return nil, RootTaskResult{}, e
 			}
-			encoded := base64.StdEncoding.EncodeToString(content)
-			if len(encoded) > 65536 {
-				return nil, RootTaskResult{}, errors.New("too many automation bytes for broker request")
+			parts, e := taskContentChunks(content)
+			if e != nil {
+				return nil, RootTaskResult{}, e
 			}
-			for len(encoded) > 0 {
-				n := len(encoded)
-				if n > 2800 {
-					n = 2800
-				}
-				argv = append(argv, encoded[:n])
-				encoded = encoded[n:]
-			}
+			argv = append(argv, parts...)
 		}
 		out, e := decodeRootTask(ctx, argv...)
 		return nil, out, e

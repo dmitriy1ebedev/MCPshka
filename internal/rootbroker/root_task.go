@@ -317,6 +317,30 @@ func openMutationLock(path string) (*os.File, error) {
 	return f, nil
 }
 
+func decodeTaskContent(b64parts []string, stagedSHA string) ([]byte, error) {
+	if len(b64parts) < 1 || len(b64parts) > 20 {
+		return nil, errors.New("invalid content chunks")
+	}
+	var base strings.Builder
+	for _, part := range b64parts {
+		if len(part) < 1 || len(part) > 3000 {
+			return nil, errors.New("invalid content chunk")
+		}
+		base.WriteString(part)
+	}
+	if base.Len() > 65536 {
+		return nil, errors.New("automation payload too large")
+	}
+	data, err := base64.StdEncoding.DecodeString(base.String())
+	if err != nil {
+		return nil, errors.New("invalid staging encoding")
+	}
+	if shaHex(data) != stagedSHA {
+		return nil, errors.New("staging SHA mismatched approved plan")
+	}
+	return data, nil
+}
+
 func applyHA(ctx context.Context, p rootTaskPermit, b64parts []string) error {
 	lock, err := openMutationLock(filepath.Join(taskRoot, "ha-automations.lock"))
 	if err != nil {
@@ -326,26 +350,9 @@ func applyHA(ctx context.Context, p rootTaskPermit, b64parts []string) error {
 	if err := requireRootApproval(p); err != nil {
 		return err
 	}
-	if len(b64parts) < 1 || len(b64parts) > 20 {
-		return errors.New("invalid content chunks")
-	}
-	var base strings.Builder
-	for _, part := range b64parts {
-		if len(part) < 1 || len(part) > 3000 {
-			return errors.New("invalid content chunk")
-		}
-		base.WriteString(part)
-	}
-	encoded := base.String()
-	if len(encoded) > 65536 {
-		return errors.New("automation payload too large")
-	}
-	data, e := base64.StdEncoding.DecodeString(encoded)
+	data, e := decodeTaskContent(b64parts, p.StagedSHA)
 	if e != nil {
-		return errors.New("invalid staging encoding")
-	}
-	if shaHex(data) != p.StagedSHA {
-		return errors.New("staging SHA mismatched approved plan")
+		return e
 	}
 	if e = validateHAContent(ctx, data); e != nil {
 		return e

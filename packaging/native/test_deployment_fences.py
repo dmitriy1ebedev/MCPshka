@@ -206,6 +206,21 @@ class DeploymentFences(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 subprocess.run([str(helper)], capture_output=True, timeout=3)
 
+    def test_waiting_retirement_worker_keeps_gate_scanner_enforced(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            parent = proc / '999999999'
+            parent.mkdir()
+            arguments = [b'/usr/bin/systemd-run', b'--wait',
+                         b'/usr/local/libexec/mcpshka-broker', b'retirement-worker',
+                         b'retire-deployment']
+            (parent / 'cmdline').write_bytes(b'\0'.join(arguments) + b'\0')
+            gate.assert_no_legacy_launchers(proc)
+            arguments[2] = b'/usr/local/libexec/mcpshka-self-deploy'
+            (parent / 'cmdline').write_bytes(b'\0'.join(arguments) + b'\0')
+            with self.assertRaisesRegex(ValueError, 'legacy deployment launcher'):
+                gate.assert_no_legacy_launchers(proc)
+
     def test_old_sealed_launcher_blocks_retirement_even_before_unit_exists(self):
         with tempfile.TemporaryDirectory() as tmp:
             authority = Path(tmp) / 'authority'
