@@ -56,6 +56,21 @@ type ProjectContext struct {
 	Warnings                 []string              `json:"warnings,omitempty"`
 }
 
+// A deployment evidence failure must not blind the read-only AI handoff.
+// Unknown or broken privileged fence evidence remains a HOLD, never idle.
+func applyDeploymentReconciliation(out *ProjectContext, observed deploy.Reconciliation, reconcileErr error) {
+	out.DeploymentReconciliation = observed
+	if reconcileErr != nil {
+		out.DeploymentReconciliation.Pending = true
+		out.DeploymentReconciliation.ReconciliationRequired = true
+		out.DeploymentReconciliation.Trust = "UNTRUSTED"
+		out.DeploymentPending = true
+		out.Warnings = append(out.Warnings, "deployment_reconciliation_hold")
+		return
+	}
+	out.DeploymentPending = observed.Pending
+}
+
 // Read-only evidence, never authority to take over, execute or mark a phase DONE.
 func projectContext(m *jobs.Manager, in ProjectContextInput) (ProjectContext, error) {
 	p := m.Policy()
@@ -95,11 +110,8 @@ func projectContext(m *jobs.Manager, in ProjectContextInput) (ProjectContext, er
 		return out, err
 	}
 	out.Jobs = m.ProjectActivity(out.Root, 16)
-	out.DeploymentReconciliation, err = deploy.New(p, filepath.Join(state, "deploys")).Reconcile()
-	out.DeploymentPending = out.DeploymentReconciliation.Pending
-	if err != nil {
-		return out, err
-	}
+	reconciliation, reconcileErr := deploy.New(p, filepath.Join(state, "deploys")).Reconcile()
+	applyDeploymentReconciliation(&out, reconciliation, reconcileErr)
 	claim, err := workflow.New(m).ProjectClaim(out.Root)
 	if err != nil {
 		return out, err
