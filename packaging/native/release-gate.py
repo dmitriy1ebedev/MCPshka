@@ -138,7 +138,7 @@ def retire_deployment(deployment, receipt_sha256, current_sha256, reason, sessio
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1 or info.st_mode & 0o077:
             raise ValueError('unsafe administrative session lock: HOLD')
         fcntl.flock(session_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        retirement_approval(session_id, owner, int(time.time()))
+        retirement_approval(session_id, owner, time.time())
         return fence_deployment(deployment, receipt_sha256, current_sha256, reason, session_id)
     finally:
         os.close(session_lock)

@@ -53,18 +53,21 @@ type RootTaskExecuteInput struct {
 	IdempotencyKey string `json:"idempotency_key"`
 }
 type RootTaskResult struct {
-	AuthMethod     string `json:"auth_method,omitempty"`
-	AuthorizedAt   string `json:"authorized_at,omitempty"`
-	PlanVersion    int    `json:"plan_version,omitempty"`
-	TaskID         string `json:"task_id,omitempty"`
-	Scope          string `json:"scope"`
-	State          string `json:"state"`
-	LiveSHA        string `json:"live_sha,omitempty"`
-	StagedSHA      string `json:"staged_sha,omitempty"`
-	ExpiresAt      string `json:"expires_at,omitempty"`
-	BackupCreated  bool   `json:"backup_created,omitempty"`
-	ReloadRequired bool   `json:"reload_required,omitempty"`
-	Instructions   string `json:"instructions,omitempty"`
+	AdminSessionID     string `json:"admin_session_id,omitempty"`
+	AdminGeneration    int64  `json:"admin_generation,omitempty"`
+	AuthorizationState string `json:"authorization_state,omitempty"`
+	AuthMethod         string `json:"auth_method,omitempty"`
+	AuthorizedAt       string `json:"authorized_at,omitempty"`
+	PlanVersion        int    `json:"plan_version,omitempty"`
+	TaskID             string `json:"task_id,omitempty"`
+	Scope              string `json:"scope"`
+	State              string `json:"state"`
+	LiveSHA            string `json:"live_sha,omitempty"`
+	StagedSHA          string `json:"staged_sha,omitempty"`
+	ExpiresAt          string `json:"expires_at,omitempty"`
+	BackupCreated      bool   `json:"backup_created,omitempty"`
+	ReloadRequired     bool   `json:"reload_required,omitempty"`
+	Instructions       string `json:"instructions,omitempty"`
 }
 
 func decodeRootTask(ctx context.Context, args ...string) (RootTaskResult, error) {
