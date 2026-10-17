@@ -537,6 +537,120 @@ func TestProfileDriftAndOtherWriterAreRejected(t *testing.T) {
 	}
 }
 
+func TestLostOrSubstitutedWorkflowClaimCannotExecuteOrResume(t *testing.T) {
+	for _, substitution := range []string{"missing", "foreign"} {
+		t.Run(substitution, func(t *testing.T) {
+			e, _, root, sha := canary(t, "")
+			r, err := e.Start(root, "release", "orphan-canary", sha, "P7")
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := claimKey(root)
+			owner, err := e.db.Get(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if substitution == "missing" {
+				ok, err := e.db.Delete(key, owner)
+				if err != nil || !ok {
+					t.Fatalf("delete claim: %v %v", ok, err)
+				}
+			} else {
+				ok, err := e.db.Replace(key, owner, []byte("foreign-run"))
+				if err != nil || !ok {
+					t.Fatalf("replace claim: %v %v", ok, err)
+				}
+			}
+			if _, err := e.Tick(r.ID); err == nil {
+				t.Fatal("unowned workflow stage was executed")
+			}
+			if _, err := e.Start(root, "release", r.ID, sha, "P7"); err == nil {
+				t.Fatal("idempotent start accepted stale ownership")
+			}
+			// A held workflow cannot be revived without its original writer claim.
+			held := r
+			held.State = "hold"
+			if _, err := e.save(r, held); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := e.Resume(r.ID); err == nil {
+				t.Fatal("orphaned workflow resumed without original owner")
+			}
+			if _, err := os.Stat(filepath.Join(root, "events")); !os.IsNotExist(err) {
+				t.Fatalf("orphaned workflow wrote to source: %v", err)
+			}
+		})
+	}
+}
+
+func TestMaintenanceCursorGenerationAndLegacyMigration(t *testing.T) {
+	key := "pipelines/v1/claims/first"
+	legacy := []byte(key)
+	name, generation, err := decodeMaintenanceCursor(legacy)
+	if err != nil || name != key || generation != 0 {
+		t.Fatalf("legacy claim rejected: %q %d %v", name, generation, err)
+	}
+	first, err := nextMaintenanceCursor(legacy, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := nextMaintenanceCursor(first, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(first) == string(second) {
+		t.Fatal("single-claim pass reused the same CAS value")
+	}
+	got, gen, err := decodeMaintenanceCursor(second)
+	if err != nil || got != key || gen != 2 {
+		t.Fatalf("cursor generation missing: %q %d %v", got, gen, err)
+	}
+	for _, bad := range [][]byte{
+		[]byte("unrecognized"),
+		[]byte(maintenanceCursorPrefix + "garbage"),
+		[]byte(maintenanceCursorPrefix + "0000000000000000:" + key),
+		[]byte(maintenanceCursorPrefix + "ffffffffffffffff:" + key),
+		[]byte("pipelines/v1/claims/bad path"),
+	} {
+		if _, err := nextMaintenanceCursor(bad, key); err == nil {
+			t.Fatalf("unsafe cursor admitted: %q", bad)
+		}
+	}
+}
+
+func TestMaintenanceCursorRequiresExclusiveCAS(t *testing.T) {
+	e, _, _, _ := canary(t, "")
+	const key = "pipelines/v1/maintenance_cursor"
+	first := []byte("pipelines/v1/claims/first")
+	second := []byte("pipelines/v1/claims/second")
+	third := []byte("pipelines/v1/claims/third")
+	if err := e.advanceMaintenanceCursor(key, nil, first); err != nil {
+		t.Fatal(err)
+	}
+	// A racing initial writer must not treat the lost PutIfAbsent as success.
+	if err := e.advanceMaintenanceCursor(key, nil, second); err == nil {
+		t.Fatal("concurrent first maintenance writer was admitted")
+	}
+	// A stale generation must not progress even when the key still exists.
+	if err := e.advanceMaintenanceCursor(key, []byte("wrong-generation"), second); err == nil {
+		t.Fatal("stale maintenance cursor was admitted")
+	}
+	got, err := e.db.Get(key)
+	if err != nil || string(got) != string(first) {
+		t.Fatalf("failed CAS changed cursor: %q %v", got, err)
+	}
+	if err := e.advanceMaintenanceCursor(key, first, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.advanceMaintenanceCursor(key, first, third); err == nil {
+		t.Fatal("replayed writer advanced over a different successful writer")
+	}
+	got, err = e.db.Get(key)
+	if err != nil || string(got) != string(second) {
+		t.Fatalf("replayed cursor displaced winner: %q %v", got, err)
+	}
+}
+
 func TestHeldClaimsCannotStarveLaterRun(t *testing.T) {
 	e, _, root, sha := canary(t, "")
 	seed, err := e.Start(root, "release", "fair-canary", sha, "P7")
