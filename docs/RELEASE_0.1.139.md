@@ -1,5 +1,11 @@
 # 0.1.139 — Durable Codex session creation and owned loading
 
+The bounded ROADMAP reader now accepts up to 256 KiB, accommodating the updated
+operator-supplied roadmap and its pending-work notes. SHA pinning, phase/check
+limits and advisory-only acceptance semantics remain enforced; larger documents
+are rejected. The installed 128 KiB reader rejected that document before this
+compatibility fix.
+
 `codex_session_create`, `codex_session_creation_status` and `codex_session_load`
 add a native lifecycle for a new Codex session in `/root/repos/mcpshka`.
 The caller supplies its active `admin_session_id`, one stable 32-hex

@@ -1,7 +1,9 @@
 package roadmapscan
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +11,31 @@ import (
 )
 
 const roadmap = "# Tier 1\n## P0 — Baseline\n- [x] complete\n## P3 — State Store — DONE (2026-10-08)\n- [x] complete\n## P4 — Survivability\n- [x] baseline\n- [ ] OOB validation\n## P7 — Workflow\n- [ ] inventory\n"
+
+func TestLoadExpandedRoadmapRetainsPinAndAcceptanceSemantics(t *testing.T) {
+	content := strings.Repeat("# advisory context\n", 12000) + roadmap
+	if len(content) <= 128*1024 || len(content) > 256*1024 {
+		t.Fatal("fixture must exercise the expanded bounded document range")
+	}
+	path := filepath.Join(t.TempDir(), "ROADMAP.md")
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("%x", sha256.Sum256([]byte(content)))
+	snapshot, err := Load(path, want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.SHA256 != want || len(snapshot.Phases) != 4 || snapshot.Next == nil || snapshot.Next.ID != "P4" || snapshot.Phases[2].DeclaredDone {
+		t.Fatalf("expanded document changed acceptance or evidence: %+v", snapshot)
+	}
+	if err := os.WriteFile(path, []byte(content+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path, want); !errors.Is(err, ErrPinMismatch) {
+		t.Fatalf("lost stale-pin rejection: %v", err)
+	}
+}
 
 func TestParseNextAndEvidence(t *testing.T) {
 	s, e := Parse(roadmap, "pinned")
