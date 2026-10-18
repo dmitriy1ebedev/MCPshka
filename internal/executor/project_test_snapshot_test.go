@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -107,5 +108,82 @@ func TestCommittedTestSnapshotRejectsDependencySymlinks(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(snapshot, "internal/shared/leak")); !os.IsNotExist(err) {
 		t.Fatal("dependency symlink materialized")
+	}
+}
+
+func TestCommittedSnapshotCannotWriteThroughDestinationSymlink(t *testing.T) {
+	repo := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo}, args...)...)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-b", "main")
+	git("config", "user.name", "Snapshot Test")
+	git("config", "user.email", "snapshot@example.invalid")
+	for name, body := range map[string]string{
+		"go.mod":                      "module snapshot.test\n\ngo 1.26\n",
+		"internal/consumer/source.go": "package consumer\n",
+	} {
+		path := filepath.Join(repo, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", ".")
+	git("commit", "-m", "destination containment")
+	list, err := projectTestTree(context.Background(), repo, git("rev-parse", "HEAD"), "internal/consumer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		component string
+		relative  bool
+	}{
+		{"internal", false}, {"internal/consumer", false},
+		{"internal", true}, {"internal/consumer", true},
+	} {
+		t.Run(fmt.Sprintf("%s/relative=%t", tc.component, tc.relative), func(t *testing.T) {
+			base, outside := t.TempDir(), t.TempDir()
+			if err := os.Chmod(outside, 0700); err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(base, tc.component)
+			if err := os.MkdirAll(filepath.Dir(link), 0755); err != nil {
+				t.Fatal(err)
+			}
+			target := outside
+			if tc.relative {
+				target, err = filepath.Rel(filepath.Dir(link), outside)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			_, materializeErr := materializeProjectTestSource(context.Background(), repo, "internal/consumer", base, list)
+			entries, err := os.ReadDir(outside)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Fatal("snapshot wrote outside its workspace before rejection")
+			}
+			info, err := os.Stat(outside)
+			if err != nil || info.Mode().Perm() != 0700 {
+				t.Fatalf("outside permissions changed: %v %v", info, err)
+			}
+			if materializeErr == nil {
+				t.Fatal("destination symlink accepted")
+			}
+		})
 	}
 }

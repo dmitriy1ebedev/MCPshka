@@ -25,9 +25,11 @@ func TestProjectBuildToolStartsAndCompletesBoundedGoBuild(t *testing.T) {
 	}
 
 	p := &policy.Policy{
-		AllowedWorkdirs:       []string{root},
-		DeniedCommands:        map[string]struct{}{},
-		AllowedCommandClasses: map[policy.CommandClass]bool{policy.ClassReadOnly: true, policy.ClassMutating: true},
+		AllowedWorkdirs: []string{root},
+		DeniedCommands:  map[string]struct{}{},
+		// A temporary Makefile is executed only inside this isolated test fixture.
+		// Production policy denies unsandboxed recipe execution by default.
+		AllowedCommandClasses: map[policy.CommandClass]bool{policy.ClassReadOnly: true, policy.ClassMutating: true, policy.ClassPrivileged: true},
 	}
 	manager, err := jobs.New(t.TempDir(), p)
 	if err != nil {
