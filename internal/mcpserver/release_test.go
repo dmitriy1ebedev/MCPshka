@@ -71,7 +71,7 @@ func TestReleaseStatusRejectsUnrelatedJob(t *testing.T) {
 	}
 }
 
-func TestReleaseStatusRecognizesNativeAndHistoricalJobs(t *testing.T) {
+func TestReleaseStatusRecognizesNativeAndHistoricalControlReceipts(t *testing.T) {
 	m := uploadManager(t)
 	for _, job := range []struct {
 		command string
@@ -85,7 +85,8 @@ func TestReleaseStatusRecognizesNativeAndHistoricalJobs(t *testing.T) {
 			t.Fatal(e)
 		}
 		out, e := readRelease(m, s.ID)
-		if e != nil || out.Prepared["schema"] != "mcpshka.release-prepared/v1" || out.Trust != "UNTRUSTED" {
+		// A control receipt has no process exit and must not fabricate preparation success.
+		if e != nil || out.JobID != s.ID || out.State != "done" || out.ExitCode != nil || out.Prepared != nil || out.Trust != "UNTRUSTED" {
 			t.Fatalf("valid preparation receipt not recognized: %+v %v", out, e)
 		}
 	}
