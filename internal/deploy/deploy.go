@@ -44,6 +44,7 @@ type Status struct {
 	NextAction             string `json:"next_action,omitempty"`
 	Blocking               bool   `json:"blocking"`
 	Fenced                 bool   `json:"fenced,omitempty"`
+	Retired                bool   `json:"retired,omitempty"`
 	FenceSHA256            string `json:"fence_sha256,omitempty"`
 }
 

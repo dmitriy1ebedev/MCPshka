@@ -150,6 +150,14 @@ func observeStoredStatus(s Status, raw []byte, now time.Time) (Status, error) {
 	if err != nil {
 		return s, err
 	}
+	// An existing retirement must verify; corrupt evidence cannot fall back to
+	// a matching old installer after rollback.
+	if _, err := os.Lstat(filepath.Join(deploymentFences, s.DeploymentID+".retired.json")); err == nil {
+		proof, err := rootHistoricalProof(s, raw, fence)
+		return permanentFenceStatus(s, fence, proof, err)
+	} else if !os.IsNotExist(err) {
+		return s, err
+	}
 	gate, err := rootEvidence(InstalledSelfDeploy, 131072)
 	if err != nil {
 		return s, err
@@ -161,21 +169,40 @@ func observeStoredStatus(s Status, raw []byte, now time.Time) (Status, error) {
 	return withVerifiedFence(s, raw, fence, gate, helper, now)
 }
 
+func permanentFenceStatus(s Status, fence []byte, schema string, proofErr error) (Status, error) {
+	if proofErr != nil {
+		return s, proofErr
+	}
+	if schema != "mcpshka.historical-fence-proof/v2" {
+		return s, errors.New("permanent retirement proof unavailable: HOLD")
+	}
+	return fencedStatus(s, fence, true), nil
+}
+
 // The exact 0.1.134 root upgrade preserved a previous gate and helper in a
 // protected success journal. Ask the privileged broker to authenticate those
 // historical root images instead of treating a legitimate upgrade as a revoked
 // fence. No assertion from the unprivileged daemon or the receipt can do this.
-func verifyRootHistoricalFence(s Status, raw, fence []byte) error {
-	if s.DeploymentID != "1792159092900-1e327387d562" || !brokerclient.Enabled() {
-		return errors.New("historical root attestation unavailable: HOLD")
+func rootHistoricalProof(s Status, raw, fence []byte) (string, error) {
+	if !fenceDeploymentID.MatchString(s.DeploymentID) || !brokerclient.Enabled() {
+		return "", errors.New("historical root attestation unavailable: HOLD")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	proof, err := brokerclient.Run(ctx, "historical-fence", s.DeploymentID, digest(raw), digest(fence))
 	if err != nil {
-		return fmt.Errorf("historical root attestation failed: HOLD: %w", err)
+		return "", fmt.Errorf("historical root attestation failed: HOLD: %w", err)
 	}
-	return verifyHistoricalProof(proof, s.DeploymentID, digest(raw), digest(fence))
+	if err := verifyHistoricalProof(proof, s.DeploymentID, digest(raw), digest(fence)); err != nil {
+		return "", err
+	}
+	var result struct {
+		Schema string `json:"schema"`
+	}
+	if err := json.Unmarshal(proof, &result); err != nil {
+		return "", err
+	}
+	return result.Schema, nil
 }
 
 func verifyHistoricalProof(raw []byte, id, receiptHash, fenceHash string) error {
@@ -183,12 +210,40 @@ func verifyHistoricalProof(raw []byte, id, receiptHash, fenceHash string) error 
 		return errors.New("historical attestation size: HOLD")
 	}
 	var result struct {
-		Schema        string `json:"schema"`
-		State         string `json:"state"`
-		DeploymentID  string `json:"deployment_id"`
-		ReceiptSHA256 string `json:"receipt_sha256"`
-		FenceSHA256   string `json:"fence_sha256"`
-		UpgradeID     string `json:"upgrade_id"`
+		Schema           string `json:"schema"`
+		State            string `json:"state"`
+		DeploymentID     string `json:"deployment_id"`
+		ReceiptSHA256    string `json:"receipt_sha256"`
+		FenceSHA256      string `json:"fence_sha256"`
+		UpgradeID        string `json:"upgrade_id"`
+		RetirementSHA256 string `json:"retirement_sha256"`
+	}
+	// Count tokens before decoding: encoding/json otherwise accepts duplicate keys.
+	keys := json.NewDecoder(bytes.NewReader(raw))
+	first, err := keys.Token()
+	if err != nil || first != json.Delim('{') {
+		return errors.New("invalid root proof object: HOLD")
+	}
+	seen := map[string]bool{}
+	for keys.More() {
+		key, err := keys.Token()
+		name, ok := key.(string)
+		if err != nil || !ok || seen[name] {
+			return errors.New("duplicate root proof field: HOLD")
+		}
+		seen[name] = true
+		var value json.RawMessage
+		if err := keys.Decode(&value); err != nil {
+			return err
+		}
+	}
+	if _, err := keys.Token(); err != nil {
+		return err
+	}
+	for _, name := range []string{"schema", "state", "deployment_id", "receipt_sha256", "fence_sha256"} {
+		if !seen[name] {
+			return errors.New("root proof field missing: HOLD")
+		}
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -197,28 +252,52 @@ func verifyHistoricalProof(raw []byte, id, receiptHash, fenceHash string) error 
 	}
 	var extra any
 	if dec.Decode(&extra) != io.EOF ||
-		result.Schema != "mcpshka.historical-fence-proof/v1" ||
 		result.State != "VERIFIED_NONREPLAYABLE" ||
-		result.DeploymentID != id || id != "1792159092900-1e327387d562" ||
+		result.DeploymentID != id || !fenceDeploymentID.MatchString(id) ||
 		result.ReceiptSHA256 != receiptHash ||
-		result.FenceSHA256 != fenceHash ||
-		result.UpgradeID != "b738d46dd7322e50e3768769fcd360a9" {
+		result.FenceSHA256 != fenceHash || len(seen) != 6 {
 		return errors.New("historical root attestation identity mismatch: HOLD")
+	}
+	switch result.Schema {
+	case "mcpshka.historical-fence-proof/v1":
+		if !seen["upgrade_id"] || id != "1792159092900-1e327387d562" || result.UpgradeID != "b738d46dd7322e50e3768769fcd360a9" {
+			return errors.New("legacy root upgrade mismatch: HOLD")
+		}
+	case "mcpshka.historical-fence-proof/v2":
+		if !seen["retirement_sha256"] || len(result.RetirementSHA256) != 64 || strings.Trim(result.RetirementSHA256, "0123456789abcdef") != "" {
+			return errors.New("permanent root proof mismatch: HOLD")
+		}
+	default:
+		return errors.New("unknown root proof schema: HOLD")
 	}
 	return nil
 }
 
 func withVerifiedFence(s Status, raw, fence, gate, helper []byte, now time.Time) (Status, error) {
 	if err := validateFence(fence, s.DeploymentID, digest(raw), digest(gate), digest(helper), now); err != nil {
-		if historicalErr := verifyRootHistoricalFence(s, raw, fence); historicalErr != nil {
+		schema, historicalErr := rootHistoricalProof(s, raw, fence)
+		if historicalErr != nil {
 			return s, fmt.Errorf("deployment fence: %w; %v", err, historicalErr)
 		}
+		if schema == "mcpshka.historical-fence-proof/v2" {
+			return fencedStatus(s, fence, true), nil
+		}
 	}
+	return fencedStatus(s, fence, false), nil
+}
+
+func fencedStatus(s Status, fence []byte, retired bool) Status {
 	s.Blocking = false
 	s.Fenced = true
 	s.FenceSHA256 = digest(fence)
 	s.ReconciliationRequired = true
 	s.ReasonCode = "FENCED_HISTORICAL_OUTCOME_UNKNOWN"
 	s.NextAction = "retain_original_receipt_and_fence_never_replay"
-	return s, nil
+	s.Retired = retired
+	if retired {
+		s.ReconciliationRequired = false
+		s.ReasonCode = "PERMANENTLY_RETIRED_OUTCOME_UNKNOWN"
+		s.NextAction = "none_retain_nonreplay_record"
+	}
+	return s
 }

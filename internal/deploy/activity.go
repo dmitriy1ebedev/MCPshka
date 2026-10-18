@@ -13,6 +13,7 @@ type Reconciliation struct {
 	Pending                bool     `json:"pending"`
 	NonterminalCount       int      `json:"nonterminal_count"`
 	FencedCount            int      `json:"fenced_count"`
+	RetiredCount           int      `json:"retired_count"`
 	ReconciliationRequired bool     `json:"reconciliation_required"`
 	Deployments            []Status `json:"deployments"`
 	Truncated              bool     `json:"truncated"`
@@ -30,6 +31,7 @@ func observeStatus(s Status, now time.Time) (Status, error) {
 	}
 	s.CorrelationID = s.DeploymentID
 	s.Blocking, s.Fenced, s.FenceSHA256 = !terminal(s.State), false, ""
+	s.Retired = false
 	s.ReconciliationRequired, s.ReasonCode, s.NextAction = false, "", ""
 	if terminal(s.State) {
 		s.NextAction = "verify_production_and_rollback_identity"
@@ -103,7 +105,11 @@ func (out *Reconciliation) add(state Status, remaining *int) error {
 	if state.Fenced {
 		out.FencedCount++
 	}
-	out.NonterminalCount++
+	if state.Retired {
+		out.RetiredCount++
+	} else {
+		out.NonterminalCount++
+	}
 	// A verified permanent fence retires active recovery, not the unknown audit outcome.
 	out.ReconciliationRequired = out.ReconciliationRequired || (state.Blocking && state.ReconciliationRequired)
 	encoded, err := json.Marshal(state)
