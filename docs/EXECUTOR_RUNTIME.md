@@ -12,6 +12,11 @@ Two bootstrap profiles exist. Only a local root administrator can prepare them:
   snapshot, including go.mod/go.sum. It excludes shared Git metadata and rejects
   symbolic links, hard links and unsupported Git modes. Snapshot preparation is
   bounded to 10,000 files and 64 MiB. Its digest is verified before execution.
+  Materialization anchors creation to the fresh private base using os.Root;
+  directory modes are set through opened descriptors. An escaping destination
+  symlink is rejected before files or permissions outside that base can change.
+  This assumes the trusted root-only constructor and its private mount topology;
+  it does not accept caller-controlled base paths or claim bind-mount isolation.
 
 The test profile mounts its source read-only. Writable /tmp and /run are separate
 tmpfs mounts capped at 256 MiB and 16 MiB, with a 512 MiB cgroup memory ceiling.
