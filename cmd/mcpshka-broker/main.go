@@ -26,6 +26,18 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "codex-session-worker":
+		if os.Geteuid() != 0 {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+		defer cancel()
+		out, err := rootbroker.RunCodexSessionWorker(ctx, os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "Codex session worker:", err)
+			os.Exit(1)
+		}
+		json.NewEncoder(os.Stdout).Encode(out)
 	case "archive-worker":
 		if os.Geteuid() != 0 {
 			os.Exit(2)

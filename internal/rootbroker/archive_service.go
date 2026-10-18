@@ -38,9 +38,13 @@ func archiveRequest(args []string) (archiveSpec, string, string, error) {
 func archiveUnit(id string) string { return "mcpshka-archive-" + id + ".service" }
 
 func archiveWorkerAlive(ctx context.Context, id string) (bool, error) {
+	return administrativeWorkerAlive(ctx, archiveUnit(id))
+}
+
+func administrativeWorkerAlive(ctx context.Context, unit string) (bool, error) {
 	child, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(child, "/usr/bin/systemctl", "show", "--property=LoadState,ActiveState,MainPID", archiveUnit(id))
+	cmd := exec.CommandContext(child, "/usr/bin/systemctl", "show", "--property=LoadState,ActiveState,MainPID", unit)
 	raw, err := cmd.Output()
 	if err != nil {
 		var exit *exec.ExitError
