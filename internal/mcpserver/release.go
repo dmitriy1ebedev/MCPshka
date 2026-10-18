@@ -12,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/releaseprep"
 )
 
 const releaseRoot = "/root/repos/mcpshka"
@@ -45,7 +46,7 @@ func releaseJobInput(in ReleasePrepareInput) ([]string, jobs.StartOptions, error
 	if (in.ArtifactURL == "") == (in.ArtifactPath == "") {
 		return nil, jobs.StartOptions{}, errors.New("exactly one release artifact source required")
 	}
-	env := map[string]string{}
+	env := map[string]string{"GOMAXPROCS": "1", "GOMEMLIMIT": "160MiB"}
 	if in.ArtifactURL != "" {
 		u, e := url.Parse(in.ArtifactURL)
 		if e != nil || len(in.ArtifactURL) > 8192 || strings.ContainsAny(in.ArtifactURL, "\r\n\t ") || u.Scheme != "https" || u.User != nil || u.Fragment != "" || !strings.HasSuffix(u.Hostname(), ".oaiusercontent.com") || (u.Port() != "" && u.Port() != "443") {
@@ -70,7 +71,7 @@ func releaseJobInput(in ReleasePrepareInput) ([]string, jobs.StartOptions, error
 	if e != nil || len(raw) > 8192 {
 		return nil, jobs.StartOptions{}, errors.New("invalid bounded release metadata")
 	}
-	return []string{"-I", releaseRunner, string(raw)}, jobs.StartOptions{
+	return []string{"release-artifact", string(raw)}, jobs.StartOptions{
 		Timeout: 120 * time.Second, OutputLimitBytes: 8192, MemoryLimitBytes: 256 << 20,
 		CPUTimeLimit: 60 * time.Second, CPUQuotaPercent: 100, ProcessLimit: 8, PrivateTemp: true,
 		Env: env,
@@ -82,7 +83,7 @@ func startRelease(m *jobs.Manager, store *idempotency.Store, in ReleasePrepareIn
 		return jobs.Snapshot{}, e
 	}
 	return runIdempotent(store, in.IdempotencyKey, "release_prepare", in, func() (jobs.Snapshot, error) {
-		return m.StartWithOptions("python3", args, releaseRoot, opts)
+		return m.StartWithOptions(releaseprep.Command, args, releaseRoot, opts)
 	})
 }
 func readRelease(m *jobs.Manager, id string) (ReleaseStatus, error) {
@@ -90,7 +91,9 @@ func readRelease(m *jobs.Manager, id string) (ReleaseStatus, error) {
 	if e != nil {
 		return ReleaseStatus{}, e
 	}
-	if filepath.Base(s.Command) != "python3" || len(s.Args) != 3 || s.Args[0] != "-I" || s.Args[1] != releaseRunner {
+	legacy := filepath.Base(s.Command) == "python3" && len(s.Args) == 3 && s.Args[0] == "-I" && s.Args[1] == releaseRunner
+	native := s.Command == releaseprep.Command && len(s.Args) == 2 && s.Args[0] == "release-artifact"
+	if !legacy && !native {
 		return ReleaseStatus{}, errors.New("job is not release preparation")
 	}
 	out := ReleaseStatus{JobID: id, State: s.State, ExitCode: s.ExitCode, Error: s.Error, Trust: "UNTRUSTED"}

@@ -2,6 +2,8 @@ package mcpserver
 
 import (
 	"encoding/json"
+	"mcpshka/internal/policy"
+	"mcpshka/internal/releaseprep"
 	"strings"
 	"testing"
 )
@@ -13,6 +15,9 @@ func TestReleaseJobKeepsURLPrivateAndBounded(t *testing.T) {
 		t.Fatal(e)
 	}
 	raw, _ := json.Marshal(args)
+	if len(args) != 2 || args[0] != "release-artifact" || policy.Default().ClassifyCommand(releaseprep.Command, args) == policy.ClassPrivileged {
+		t.Fatal("native release job requires a forbidden interpreter")
+	}
 	if strings.Contains(string(raw), "secret") || opts.Env["MCPSHKA_RELEASE_URL"] != in.ArtifactURL || opts.MemoryLimitBytes != 256<<20 || opts.Timeout.Seconds() != 120 || opts.OutputLimitBytes != 8192 {
 		t.Fatal("release privacy or limits lost")
 	}
@@ -63,5 +68,26 @@ func TestReleaseStatusRejectsUnrelatedJob(t *testing.T) {
 	}
 	if _, e = readRelease(m, s.ID); e == nil {
 		t.Fatal("unrelated job accepted")
+	}
+}
+
+func TestReleaseStatusRecognizesNativeAndHistoricalControlReceipts(t *testing.T) {
+	m := uploadManager(t)
+	for _, job := range []struct {
+		command string
+		args    []string
+	}{
+		{releaseprep.Command, []string{"release-artifact", "{}"}},
+		{"python3", []string{"-I", releaseRunner, "{}"}},
+	} {
+		s, e := m.StoreReceipt(job.command, job.args, m.StateDir(), `{"schema":"mcpshka.release-prepared/v1","deploy_authorized":false}`)
+		if e != nil {
+			t.Fatal(e)
+		}
+		out, e := readRelease(m, s.ID)
+		// A control receipt has no process exit and must not fabricate preparation success.
+		if e != nil || out.JobID != s.ID || out.State != "done" || out.ExitCode != nil || out.Prepared != nil || out.Trust != "UNTRUSTED" {
+			t.Fatalf("valid preparation receipt not recognized: %+v %v", out, e)
+		}
 	}
 }

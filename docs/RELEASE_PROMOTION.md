@@ -53,6 +53,22 @@ No new broker privileges, persistent signing key, authentication override or net
 
 Use release_prepare for bounded unprivileged artifact preparation and release_status for one-call polling. Both reuse native jobs; project_deploy remains the only promotion API. See [release skill](../skills/mcpshka-release/SKILL.md) for parameters, UNKNOWN recovery and partial-file reconciliation. Root admission independently verifies the exact plan and sealed fixed helper before consuming one-use authority.
 
+From 0.1.145, preparation runs the installed `mcpshka release-artifact` native
+worker. It downloads only the fixed artifact host or reads the private inbox,
+validates the bounded ZIP and pinned source/ELF/SHA-256 identities, then stages
+exclusive private files. It never evaluates repository scripts, executes the
+candidate, installs binaries or grants deployment authority. Source tickets stay
+in the private job environment. Historical Python job receipts remain readable;
+an old UNKNOWN request is never cleared or replayed during migration.
+
+For a controller that still requires the now-forbidden Python preparer, the
+same reviewed Go worker is also available as `cmd/mcpshka-release-prep`. Build
+that small bootstrap from committed, CI-verified source and run it as an
+ordinary bounded unprivileged MCP job. This leaves interpreter policy and the
+separate signed `project_deploy` admission intact. Retain its original job ID
+and inspect output/status after interruption; never silently rerun it. Remove
+only the owned bootstrap executable after the new installed worker is verified.
+
 
 ## Paired controller + root broker release (0.1.134 candidate)
 
@@ -65,8 +81,8 @@ and broker in the same guarded deployment, verifies the running broker binary
 and preserves both rollback images. A v1 plan never acquires broker authority.
 
 The cloud `release-arm64` suite now packages two independent CGO-enabled
-AArch64 executables from the same pinned source tree. The unprivileged
-`packaging/native/release-artifact.py` validates both ELF identities,
+AArch64 executables from the same pinned source tree. The unprivileged native
+`mcpshka release-artifact` worker validates both ELF identities,
 buildinfo, SHA-256 and source metadata, stages:
 `bin/mcpshka-VERSION.SHA12.candidate`,
 `bin/mcpshka-broker-VERSION.SHA12.candidate`, and a

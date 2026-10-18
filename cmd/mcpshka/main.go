@@ -16,6 +16,7 @@ import (
 	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/mcpserver"
 	"mcpshka/internal/policy"
+	"mcpshka/internal/releaseprep"
 	"mcpshka/internal/roadmapscan"
 	"mcpshka/internal/systeminfo"
 	"mcpshka/internal/verify"
@@ -37,6 +38,17 @@ func main() {
 	defer stop()
 
 	switch cmd {
+	case "release-artifact":
+		if len(os.Args) != 3 {
+			log.Fatal("release-artifact requires bounded metadata")
+		}
+		result, err := releaseprep.Run(ctx, []byte(os.Args[2]))
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
+			log.Fatal("release artifact result unavailable; reconcile original job")
+		}
 	case "mcp-stdio":
 		if err := mcpserver.RunStdio(ctx); err != nil && err != context.Canceled {
 			log.Fatal(err)
