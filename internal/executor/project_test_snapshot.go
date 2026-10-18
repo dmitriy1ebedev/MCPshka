@@ -122,6 +122,11 @@ func projectTestTree(ctx context.Context, repo, commit, pkg string) ([]byte, err
 }
 
 func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, list []byte) (string, error) {
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
 	total := 0
 	entries := map[string]bool{}
 	files := 0
@@ -162,16 +167,24 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 		if total > 64<<20 {
 			return "", ErrHold
 		}
-		dest := filepath.Join(base, name)
-		if e = os.MkdirAll(filepath.Dir(dest), 0755); e != nil {
+		if e = root.MkdirAll(filepath.Dir(name), 0755); e != nil {
 			return "", e
 		}
-		for dir := filepath.Dir(dest); dir != base; dir = filepath.Dir(dir) {
-			if e = os.Chmod(dir, 0755); e != nil {
+		for dir := filepath.Dir(name); dir != "."; dir = filepath.Dir(dir) {
+			d, err := root.Open(dir)
+			if err != nil {
+				return "", err
+			}
+			e = d.Chmod(0755)
+			closeErr := d.Close()
+			if e != nil {
 				return "", e
 			}
+			if closeErr != nil {
+				return "", closeErr
+			}
 		}
-		f, e := os.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0444)
+		f, e := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0444)
 		if e != nil {
 			return "", e
 		}

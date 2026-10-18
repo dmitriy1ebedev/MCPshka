@@ -195,3 +195,91 @@ func TestLegacyCustomPolicyWithoutClassMapDoesNotImplicitlyDeny(t *testing.T) {
 		t.Fatalf("unexpected decision: %+v", decision)
 	}
 }
+
+func TestTransitiveCommandEffectsAreNotReadOnly(t *testing.T) {
+	for _, tt := range []struct {
+		name, command string
+		args          []string
+		class         CommandClass
+	}{
+		{"find print", "find", []string{".", "-type", "f", "-print"}, ClassReadOnly},
+		{"find exec", "find", []string{".", "-exec", "sh", "-c", "echo probe", ";"}, ClassPrivileged},
+		{"find execdir", "/usr/bin/find", []string{".", "-execdir", "true", "+"}, ClassPrivileged},
+		{"find ok", "find", []string{".", "-ok", "true", ";"}, ClassPrivileged},
+		{"find okdir", "find", []string{".", "-okdir", "true", ";"}, ClassPrivileged},
+		{"find fprint", "find", []string{".", "-fprint", "output"}, ClassMutating},
+		{"find fprint0", "find", []string{".", "-fprint0", "output"}, ClassMutating},
+		{"find fprintf", "find", []string{".", "-fprintf", "output", "%p"}, ClassMutating},
+		{"find fls", "find", []string{".", "-fls", "output"}, ClassMutating},
+		{"find literal delete", "find", []string{".", "-name", "-delete", "-print"}, ClassReadOnly},
+		{"find literal exec", "find", []string{".", "-path", "-exec", "-print"}, ClassReadOnly},
+		{"find literal output", "find", []string{".", "-printf", "-delete"}, ClassReadOnly},
+		{"find exec argument", "find", []string{".", "-exec", "echo", "-delete", ";"}, ClassPrivileged},
+		{"find output filename", "find", []string{".", "-fprint", "-delete"}, ClassMutating},
+		{"find fprintf format", "find", []string{".", "-fprintf", "output", "-delete"}, ClassMutating},
+		{"find delete", "find", []string{".", "-delete"}, ClassDestructive},
+		{"find delete after exec", "find", []string{".", "-exec", "true", ";", "-delete"}, ClassDestructive},
+		{"find delete before exec", "find", []string{".", "-delete", "-exec", "true", ";"}, ClassDestructive},
+		{"rg search", "rg", []string{"needle", "."}, ClassReadOnly},
+		{"rg end of options", "rg", []string{"--", "--pre", "file"}, ClassReadOnly},
+		{"rg literal pattern", "rg", []string{"-e", "--pre", "file"}, ClassReadOnly},
+		{"rg long literal pattern", "rg", []string{"--regexp", "--pre=python3", "file"}, ClassReadOnly},
+		{"rg clustered literal pattern", "rg", []string{"-ne", "--pre", "file"}, ClassReadOnly},
+		{"rg literal glob", "rg", []string{"--glob", "--pre=python3", "needle"}, ClassReadOnly},
+		{"rg effect after pattern", "rg", []string{"-e", "needle", "--pre=python3", "file"}, ClassPrivileged},
+		{"rg preprocessor", "rg", []string{"--pre", "python3", "needle", "."}, ClassPrivileged},
+		{"rg attached preprocessor", "/usr/bin/rg", []string{"--pre=python3", "needle", "."}, ClassPrivileged},
+		{"find exec then fprint does not downgrade", "find", []string{".", "-exec", "sh", "-c", "echo x", ";", "-fprint", "output"}, ClassPrivileged},
+		{"bash compact c option", "bash", []string{"-lc", "systemctl stop mcpshka"}, ClassPrivileged},
+		{"dash inline", "dash", []string{"-c", "rm -rf protected"}, ClassPrivileged},
+		{"python module", "python3", []string{"-I", "-B", "-m", "dangerous.module"}, ClassPrivileged},
+		{"python versioned inline", "python3.12", []string{"-c", "import os"}, ClassPrivileged},
+		{"node eval", "node", []string{"--eval=process.exit()"}, ClassPrivileged},
+		{"npx arbitrary script", "npx", []string{"tool"}, ClassPrivileged},
+		{"shell substitution", "bash", []string{"-lc", "echo $(touch marker)"}, ClassPrivileged},
+		{"python", "python3", []string{"-c", "print(1)"}, ClassPrivileged},
+		{"make recipe", "make", []string{"test"}, ClassPrivileged},
+		{"npm script", "npm", []string{"test"}, ClassPrivileged},
+		{"pip build", "pip", []string{"install", "."}, ClassPrivileged},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := Default()
+			if got := p.ClassifyCommand(tt.command, tt.args); got != tt.class {
+				t.Fatalf("class=%s want=%s", got, tt.class)
+			}
+			if err := p.SetDefaultProfile(ProfileReader); err != nil {
+				t.Fatal(err)
+			}
+			decision, err := p.DecideCommand(tt.command, tt.args)
+			if tt.class == ClassReadOnly {
+				if err != nil || !decision.Allowed {
+					t.Fatalf("read-only command rejected: %+v %v", decision, err)
+				}
+			} else if err == nil || decision.Allowed {
+				t.Fatalf("reader admitted transitive effects: %+v", decision)
+			}
+		})
+	}
+}
+
+// A safe-looking outer argv is insufficient to grant operator execution when
+// it invokes an interpreter, package hook, find -exec, or ripgrep preprocessor.
+func TestOperatorRejectsKnownTransitiveExecution(t *testing.T) {
+	p := Default()
+	for _, tc := range []struct {
+		command string
+		args    []string
+	}{
+		{"bash", []string{"-lc", "echo ok; rm -rf /protected"}},
+		{"python3", []string{"-c", "import os"}},
+		{"find", []string{".", "-exec", "sh", "-c", "echo run", ";"}},
+		{"rg", []string{"--pre", "sh", "needle", "."}},
+		{"make", []string{"test"}},
+		{"npm", []string{"run", "test"}},
+	} {
+		decision, err := p.DecideCommand(tc.command, tc.args)
+		if err == nil || decision.Allowed || decision.Class != ClassPrivileged {
+			t.Fatalf("operator admitted transitive execution %q %q: %+v err=%v", tc.command, tc.args, decision, err)
+		}
+	}
+}

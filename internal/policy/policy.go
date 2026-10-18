@@ -182,9 +182,95 @@ func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {
 	if strings.HasPrefix(base, "mkfs.") {
 		return ClassDestructive
 	}
+	// An argv-only classifier cannot inspect code evaluated by interpreters.
+	// Route known inline execution to the privileged (deny-by-default) class;
+	// only a separately enforced sandbox may safely run untrusted code.
+	if inlineCodeExecution(base, args) || scriptInterpreter(base) {
+		return ClassPrivileged
+	}
 
 	switch base {
-	case "ls", "cat", "pwd", "grep", "rg", "find", "stat", "head", "tail",
+	case "find":
+		class := ClassReadOnly
+		for i := 0; i < len(args); i++ {
+			arg := args[i]
+			switch arg {
+			case "-delete":
+				return ClassDestructive
+			case "-exec", "-execdir", "-ok", "-okdir":
+				class = ClassPrivileged
+				for i+1 < len(args) {
+					i++
+					if args[i] == ";" || args[i] == "+" {
+						break
+					}
+				}
+			case "-fprintf":
+				if class == ClassReadOnly {
+					class = ClassMutating
+				}
+				i += 2
+			case "-fprint", "-fprint0", "-fls":
+				if class == ClassReadOnly {
+					class = ClassMutating
+				}
+				i++
+			case "-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename",
+				"-lname", "-ilname", "-regex", "-iregex", "-printf", "-regextype",
+				"-fstype", "-type", "-xtype", "-uid", "-gid", "-user", "-group",
+				"-perm", "-size", "-links", "-inum", "-samefile", "-used",
+				"-mmin", "-amin", "-cmin", "-mtime", "-atime", "-ctime",
+				"-maxdepth", "-mindepth", "-newer", "-anewer", "-cnewer",
+				"-files0-from", "-D":
+				i++
+			default:
+				if strings.HasPrefix(arg, "-newer") {
+					i++
+				}
+			}
+		}
+		return class
+
+	case "rg":
+		for i := 0; i < len(args); i++ {
+			arg := args[i]
+			if arg == "--" {
+				break
+			}
+			if arg == "--pre" || strings.HasPrefix(arg, "--pre=") {
+				return ClassPrivileged
+			}
+			switch arg {
+			case "--regexp", "--file", "--glob", "--iglob", "--type", "--type-not",
+				"--type-add", "--type-clear", "--replace", "--encoding", "--color",
+				"--colors", "--engine", "--sort", "--sortr", "--max-count",
+				"--max-columns", "--max-depth", "--max-filesize", "--threads",
+				"--after-context", "--before-context", "--context", "--context-separator",
+				"--field-match-separator", "--field-context-separator", "--path-separator",
+				"--ignore-file", "--pre-glob", "--dfa-size-limit", "--regex-size-limit",
+				"--hyperlink-format":
+				i++
+			default:
+				if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") {
+					for j := 1; j < len(arg); j++ {
+						if strings.ContainsRune("ABCEefgjmMrtT", rune(arg[j])) {
+							if j == len(arg)-1 {
+								i++
+							}
+							break
+						}
+					}
+				}
+			}
+		}
+		return ClassReadOnly
+
+	// Recipes, package hooks and arbitrary embedded scripts are not verified
+	// by static argv inspection. They must run in an enforced Workbench.
+	case "make", "gmake", "npm", "npx", "pnpm", "yarn", "pip", "pip3":
+		return ClassPrivileged
+
+	case "ls", "cat", "pwd", "grep", "stat", "head", "tail",
 		"wc", "file", "uname", "id", "whoami", "ps", "pgrep", "free", "df",
 		"du", "date", "readlink", "realpath", "which", "type", "printf", "echo",
 		"journalctl":
@@ -232,6 +318,42 @@ func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {
 	// Unknown executables are conservatively treated as mutating. This is risk
 	// routing, not a sandbox: interpreters and build tools can execute arbitrary code.
 	return ClassMutating
+}
+
+// Script files and stdin are executable code too; inspecting argv cannot
+// establish their effects. Until Workbench isolation is enforced, fail closed.
+func scriptInterpreter(base string) bool {
+	if base == "python" || base == "python3" || base == "pypy" || base == "pypy3" || strings.HasPrefix(base, "python3.") {
+		return true
+	}
+	switch base {
+	case "sh", "bash", "dash", "zsh", "ksh", "node", "nodejs", "perl", "ruby", "env", "busybox":
+		return true
+	}
+	return false
+}
+
+// inlineCodeExecution identifies code-entry flags, not the effects of the
+// content. Unrecognized interpreter modes are still untrusted (mutating).
+func inlineCodeExecution(base string, args []string) bool {
+	isPython := base == "python" || base == "python3" || base == "pypy" || base == "pypy3" || strings.HasPrefix(base, "python3.")
+	for _, arg := range args {
+		switch {
+		case base == "sh" || base == "bash" || base == "dash" || base == "zsh" || base == "ksh":
+			if len(arg) > 1 && strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg[1:], "c") {
+				return true
+			}
+		case isPython:
+			if arg == "-c" || strings.HasPrefix(arg, "-c") || arg == "-m" || strings.HasPrefix(arg, "-m") {
+				return true
+			}
+		case base == "node" || base == "nodejs" || base == "perl" || base == "ruby":
+			if arg == "-e" || strings.HasPrefix(arg, "-e") || arg == "--eval" || strings.HasPrefix(arg, "--eval=") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (p *Policy) CheckWorkdir(dir string) (string, error) {
