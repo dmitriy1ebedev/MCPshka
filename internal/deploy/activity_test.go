@@ -35,6 +35,50 @@ func TestStatusObservationPreservesAuthority(t *testing.T) {
 	}
 }
 
+func TestReconciliationSummarySeparatesFencedHistoryFromActiveUnknown(t *testing.T) {
+	now := time.Now().UTC()
+	id := "1792159092900-1e327387d562"
+	raw := []byte(`{"deployment_id":"1792159092900-1e327387d562","state":"accepted"}`)
+	gate, helper := []byte("gate"), []byte("helper")
+	fence, _ := json.Marshal(deploymentFence{Schema: "mcpshka.deployment-fence/v1", DeploymentID: id,
+		AuthorizationSessionID: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", ReceiptSHA256: digest(raw),
+		GateSHA256: digest(gate), HelperSHA256: digest(helper), ObservedCurrentSHA256: digest([]byte("current")),
+		FencedAt: now.Unix(), Reason: "retired historical unknown; never replay"})
+	history, err := observeStatus(Status{DeploymentID: id, State: "accepted"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err = withVerifiedFence(history, raw, fence, gate, helper, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		// Rebuilding the view never changes the original nonterminal receipt.
+		out := Reconciliation{Deployments: []Status{}, Trust: "UNTRUSTED"}
+		remaining := 16 * 1024
+		if err := out.add(history, &remaining); err != nil {
+			t.Fatal(err)
+		}
+		if out.Pending || out.ReconciliationRequired || out.FencedCount != 1 || out.NonterminalCount != 1 ||
+			len(out.Deployments) != 1 || !out.Deployments[0].ReconciliationRequired || out.Deployments[0].State != "accepted" || out.Deployments[0].FinishedAt != "" {
+			t.Fatalf("historical unknown presented as active work or fabricated success: %+v", out)
+		}
+		active, err := observeStatus(Status{DeploymentID: "1792159092901-1e327387d563", State: "UNKNOWN"}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := out.add(active, &remaining); err != nil {
+			t.Fatal(err)
+		}
+		if !out.Pending || !out.ReconciliationRequired || out.FencedCount != 1 || out.NonterminalCount != 2 {
+			t.Fatalf("history hid an active unknown: %+v", out)
+		}
+	}
+	if string(raw) != `{"deployment_id":"1792159092900-1e327387d562","state":"accepted"}` {
+		t.Fatal("summary rewrote original receipt")
+	}
+}
+
 func TestReconcileSurvivesRestartWithoutReplayingOrClearingStaleAccepted(t *testing.T) {
 	root := t.TempDir()
 	db, err := statestore.Open(filepath.Join(root, "state.db"))
