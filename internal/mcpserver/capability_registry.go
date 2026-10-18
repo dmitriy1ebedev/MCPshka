@@ -212,8 +212,11 @@ var capabilityAliases = map[string]string{
 
 func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveInput) (ToolResolveResult, error) {
 	out := ToolResolveResult{Candidates: []CapabilityCandidate{}}
+	if len(in.Goal) > 256 || !utf8.ValidString(in.Goal) {
+		return out, errors.New("goal must contain 1..256 valid UTF-8 bytes")
+	}
 	goal := strings.ToLower(strings.TrimSpace(in.Goal))
-	if goal == "" || len(in.Goal) > 256 || !utf8.ValidString(in.Goal) {
+	if goal == "" {
 		return out, errors.New("goal must contain 1..256 valid UTF-8 bytes")
 	}
 	if in.ExpectedRevision != "" {
