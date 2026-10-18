@@ -83,6 +83,9 @@ var mutationContracts = map[string]mutationContract{
 	"admin_session_end":               contract("admin_session_status", "admin_session_end", "idempotency_key"),
 	"admin_session_authorize_task":    contract("root_task_status", "admin_session_end", "idempotency_key"),
 	"admin_session_retire_deployment": contract("project_deploy_status", "admin_session_end", "idempotency_key"),
+	"admin_archive_prepare":           contract("admin_archive_status", "admin_archive_status", "idempotency_key"),
+	"admin_archive_execute":           contract("admin_archive_status", "admin_archive_status", "idempotency_key"),
+	"admin_archive_reconcile":         contract("admin_archive_status", "admin_archive_status", "idempotency_key"),
 	"project_lease_admin_recover":     contract("project_lease_admin_recovery_status", "project_lease_admin_recovery_status", "idempotency_key"),
 	"project_run":                     contract("job_status", "job_cancel", "idempotency_key"),
 	"workflow_checkpoint_start":       contract("workflow_checkpoint_status", "workflow_checkpoint_start", "idempotency_key"),
@@ -190,6 +193,14 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		var command ExecStartInput
 		if err != nil || json.Unmarshal(raw, &command) != nil {
 			return contractEvidence{}, errors.New("invalid compatibility probe input")
+		}
+		if isArchiveCompat(name, in) {
+			request, err := archiveCompatRequest(command)
+			if err != nil {
+				return contractEvidence{}, err
+			}
+			probe = "admin_archive_status"
+			in = map[string]any{"session_id": request.SessionID, "scope": request.Scope}
 		}
 		if (command.Command == "mcpshka" || command.Command == "/usr/local/bin/mcpshka") && len(command.Args) > 0 && command.Args[0] == "executor-canary" {
 			_, request, err := executorCanaryRequest(command)
@@ -381,6 +392,9 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		} else {
 			args["deployment_id"] = id
 		}
+	case "admin_archive_status":
+		args["session_id"] = in["session_id"]
+		args["scope"] = in["scope"]
 	}
 	handler := r.readers[probe]
 	if handler == nil {
