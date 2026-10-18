@@ -90,24 +90,33 @@ func (s *Service) Reconcile() (Reconciliation, error) {
 		if terminal(state.State) {
 			continue
 		}
-		out.Pending = out.Pending || state.Blocking
-		if state.Fenced {
-			out.FencedCount++
-		}
-		out.NonterminalCount++
-		out.ReconciliationRequired = out.ReconciliationRequired || state.ReconciliationRequired
-		encoded, err := json.Marshal(state)
-		if err != nil {
+		if err := out.add(state, &remaining); err != nil {
 			return out, err
-		}
-		if len(out.Deployments) < 16 && len(encoded) <= remaining {
-			out.Deployments = append(out.Deployments, state)
-			remaining -= len(encoded)
-		} else {
-			out.Truncated = true
 		}
 	}
 	return out, nil
+}
+
+// add accepts only statuses already observed against the stored root fence.
+func (out *Reconciliation) add(state Status, remaining *int) error {
+	out.Pending = out.Pending || state.Blocking
+	if state.Fenced {
+		out.FencedCount++
+	}
+	out.NonterminalCount++
+	// A verified permanent fence retires active recovery, not the unknown audit outcome.
+	out.ReconciliationRequired = out.ReconciliationRequired || (state.Blocking && state.ReconciliationRequired)
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	if len(out.Deployments) < 16 && len(encoded) <= *remaining {
+		out.Deployments = append(out.Deployments, state)
+		*remaining -= len(encoded)
+	} else {
+		out.Truncated = true
+	}
+	return nil
 }
 
 // Failure to enumerate/decode authority is a blocker, never evidence of idleness.
