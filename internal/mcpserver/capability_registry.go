@@ -1,0 +1,302 @@
+package mcpserver
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/authn"
+	"mcpshka/internal/brokerclient"
+)
+
+const capabilityInstructions = "Start with capabilities_bootstrap for a compact authorized server catalog, then tool_resolve(goal) for exact schemas. These tools do not execute a plan. Server registration does not prove client exposure, provider authentication, backend health or approval. For CLIENT_SCHEMA_STALE repeat tools/list with pagination and refresh the connector if the client snapshot is stale."
+
+type CapabilityBootstrap struct {
+	ServerVersion         string         `json:"server_version"`
+	BuildSHA256           string         `json:"build_sha256"`
+	Revision              string         `json:"revision"`
+	RegisteredCount       int            `json:"registered_count"`
+	AuthorizedCount       int            `json:"authorized_count"`
+	Categories            map[string]int `json:"categories"`
+	ClientExposed         string         `json:"client_exposed"`
+	BackendHealthy        string         `json:"backend_healthy"`
+	ProviderAuthenticated string         `json:"provider_authenticated"`
+	Instructions          string         `json:"instructions"`
+	CapturedAt            string         `json:"captured_at"`
+}
+
+type ToolResolveInput struct {
+	Goal             string `json:"goal" jsonschema:"Tool name or short RU/EN goal; 1..256 UTF-8 bytes. Recommendations only, never execution."`
+	ExpectedRevision string `json:"expected_revision,omitempty" jsonschema:"Optional SHA-256 from capabilities_bootstrap. A mismatch requires client schema refresh."`
+}
+
+type CapabilityCandidate struct {
+	Name                  string            `json:"name"`
+	Description           string            `json:"description"`
+	InputSchema           any               `json:"input_schema"`
+	OutputSchema          any               `json:"output_schema,omitempty"`
+	Confidence            string            `json:"confidence"`
+	Why                   string            `json:"why"`
+	Effect                string            `json:"effect"`
+	RequiredPermission    string            `json:"required_permission"`
+	PermissionGranted     bool              `json:"permission_granted"`
+	ServerCapability      string            `json:"server_capability"`
+	ClientExposed         string            `json:"client_exposed"`
+	ProviderAuthenticated string            `json:"provider_authenticated"`
+	BackendHealthy        string            `json:"backend_healthy"`
+	Ready                 string            `json:"ready"`
+	Constraints           string            `json:"constraints"`
+	Mutation              *mutationContract `json:"mutation,omitempty"`
+}
+
+type ToolResolveResult struct {
+	Revision           string                `json:"revision"`
+	Code               string                `json:"code"`
+	Candidates         []CapabilityCandidate `json:"candidates"`
+	EstimatedToolCalls int                   `json:"estimated_tool_calls"`
+	Instructions       string                `json:"instructions,omitempty"`
+}
+
+// Match the pinned SDK's generic schema inference without changing its nil-output handling.
+func capabilitySchema[T any](provided any, input bool) any {
+	if provided != nil {
+		return provided
+	}
+	t := reflect.TypeFor[T]()
+	if t == reflect.TypeFor[any]() {
+		if input {
+			return &jsonschema.Schema{Type: "object"}
+		}
+		return nil
+	}
+	if t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	s, err := jsonschema.ForType(t, &jsonschema.ForOptions{})
+	if err != nil {
+		panic(fmt.Errorf("capability schema %v: %w", t, err))
+	}
+	return s
+}
+
+func captureCapability[In, Out any](r *toolRegistry, t *mcp.Tool) {
+	if r.catalog == nil {
+		r.catalog = map[string]*mcp.Tool{}
+	}
+	tt := *t
+	tt.InputSchema = capabilitySchema[In](t.InputSchema, true)
+	tt.OutputSchema = capabilitySchema[Out](t.OutputSchema, false)
+	r.catalog[t.Name] = &tt
+}
+
+func capabilityHash(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil {
+		panic(fmt.Errorf("capability metadata: %w", err))
+	}
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:])
+}
+
+var capabilityBuild = sync.OnceValues(func() (string, error) {
+	// /proc/self/exe pins this running image even while the installed pathname changes.
+	f, err := os.Open("/proc/self/exe")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	const max = 128 << 20
+	h := sha256.New()
+	n, err := io.CopyBuffer(h, io.LimitReader(f, max+1), make([]byte, 64<<10))
+	if err != nil {
+		return "", err
+	}
+	if n > max {
+		return "", errors.New("running image exceeds capability identity budget")
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+})
+
+func (r *toolRegistry) capabilityRevision(ctx context.Context) (string, string, error) {
+	build, err := capabilityBuild()
+	if err != nil {
+		return "", "", err
+	}
+	role := "trusted_in_process"
+	var scopes []string
+	if id, ok := authn.IdentityFromContext(ctx); ok {
+		role = strings.ToLower(strings.TrimSpace(id.Role))
+		if role == "" {
+			role = "operator"
+		}
+		scopes = slices.Clone(id.Scopes)
+		slices.Sort(scopes)
+		scopes = slices.Compact(scopes)
+	}
+	return capabilityHash(struct {
+		Catalog, Policy, Build, Version, Role string
+		Scopes                                []string
+		Broker                                bool
+		UID                                   int
+	}{r.catalogRevision, r.policyRevision, build, Version, role, scopes, brokerclient.Enabled(), os.Geteuid()}), build, nil
+}
+
+func (r *toolRegistry) capabilityAvailable(ctx context.Context, t *mcp.Tool) bool {
+	return authorizeTool(ctx, t) == nil && !(t.Name == "broker_install" && (brokerclient.Enabled() || os.Geteuid() != 0))
+}
+
+func (r *toolRegistry) capabilityNames() []string {
+	names := make([]string, 0, len(r.catalog))
+	for name := range r.catalog {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names
+}
+
+func registerCapabilityTools(r *toolRegistry, policy any) {
+	r.policyRevision = capabilityHash(policy)
+	addTool(r, &mcp.Tool{Name: "capabilities_bootstrap", Description: "Compact authorized MCPshka server capability revision and categories. Does not prove client exposure or backend readiness. Start discovery here.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, _ EmptyInput) (*mcp.CallToolResult, CapabilityBootstrap, error) {
+		revision, build, err := r.capabilityRevision(ctx)
+		if err != nil {
+			return nil, CapabilityBootstrap{}, err
+		}
+		out := CapabilityBootstrap{ServerVersion: Version, BuildSHA256: build, Revision: revision, RegisteredCount: len(r.catalog), Categories: map[string]int{}, ClientExposed: "unknown", BackendHealthy: "unknown", ProviderAuthenticated: "unknown", Instructions: capabilityInstructions, CapturedAt: time.Now().UTC().Format(time.RFC3339)}
+		for _, t := range r.catalog {
+			if r.capabilityAvailable(ctx, t) {
+				out.AuthorizedCount++
+				category, _, _ := strings.Cut(t.Name, "_")
+				out.Categories[category]++
+			}
+		}
+		return nil, out, nil
+	})
+	addTool(r, &mcp.Tool{Name: "tool_resolve", Description: "Recommend up to three authorized existing native MCPshka tools for a short RU/EN goal; return exact schemas and constraints without executing actions. Optional expected_revision detects stale clients.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in ToolResolveInput) (*mcp.CallToolResult, ToolResolveResult, error) {
+		out, err := r.resolveCapabilities(ctx, in)
+		return nil, out, err
+	})
+	tools := make([]*mcp.Tool, 0, len(r.catalog))
+	for _, name := range r.capabilityNames() {
+		tools = append(tools, r.catalog[name])
+	}
+	r.catalogRevision = capabilityHash(struct {
+		Tools     []*mcp.Tool
+		Contracts map[string]mutationContract
+		Aliases   map[string]string
+	}{tools, mutationContracts, capabilityAliases})
+}
+
+var capabilityAliases = map[string]string{
+	"fs_find":             "find files search files найти файл поиск файлов",
+	"git_status":          "git status состояние гит",
+	"project_context":     "project context контекст проекта",
+	"project_run":         "project task задача проекта",
+	"project_test":        "project test run tests тесты проекта",
+	"job_status":          "job status статус задания",
+	"job_output":          "job output вывод задания",
+	"state_backup_status": "backup status состояние резервной копии",
+}
+
+func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveInput) (ToolResolveResult, error) {
+	out := ToolResolveResult{Candidates: []CapabilityCandidate{}}
+	goal := strings.ToLower(strings.TrimSpace(in.Goal))
+	if goal == "" || len(in.Goal) > 256 || !utf8.ValidString(in.Goal) {
+		return out, errors.New("goal must contain 1..256 valid UTF-8 bytes")
+	}
+	if in.ExpectedRevision != "" {
+		if len(in.ExpectedRevision) != 64 {
+			return out, errors.New("expected_revision must be a lowercase SHA-256")
+		}
+		b, err := hex.DecodeString(in.ExpectedRevision)
+		if err != nil || len(b) != 32 || strings.ToLower(in.ExpectedRevision) != in.ExpectedRevision {
+			return out, errors.New("expected_revision must be a lowercase SHA-256")
+		}
+	}
+	revision, _, err := r.capabilityRevision(ctx)
+	if err != nil {
+		return out, err
+	}
+	out.Revision = revision
+	if in.ExpectedRevision != "" && in.ExpectedRevision != revision {
+		out.Code, out.Instructions = "CLIENT_SCHEMA_STALE", capabilityInstructions
+		return out, nil
+	}
+	type match struct {
+		name  string
+		score int
+	}
+	var matches []match
+	for _, name := range r.capabilityNames() {
+		t := r.catalog[name]
+		if !r.capabilityAvailable(ctx, t) {
+			continue
+		}
+		score := 0
+		if goal == name {
+			matches = []match{{name, 10000}}
+			break
+		}
+		words := strings.Fields(strings.ToLower(name + " " + t.Description + " " + capabilityAliases[name]))
+		for _, word := range strings.Fields(goal) {
+			if len([]rune(word)) < 3 {
+				continue
+			}
+			if slices.Contains(words, word) {
+				score++
+			}
+		}
+		if score > 0 {
+			matches = append(matches, match{name, score})
+		}
+	}
+	slices.SortStableFunc(matches, func(a, b match) int { return b.score - a.score })
+	if len(matches) > 3 {
+		matches = matches[:3]
+	}
+	for _, m := range matches {
+		t := r.catalog[m.name]
+		c := CapabilityCandidate{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, OutputSchema: t.OutputSchema, Confidence: "lexical", Why: "Matched registered name, description or RU/EN alias; recommendation only.", Effect: "read_only", RequiredPermission: t.Name, PermissionGranted: true, ServerCapability: "registered", ClientExposed: "unknown", ProviderAuthenticated: "unknown", BackendHealthy: "unknown", Ready: "unknown", Constraints: "Native MCPshka entrypoint. Client exposure and backend health are not probed. Original argument, policy, lease, approval and deployment gates still apply."}
+		if m.score == 10000 {
+			c.Confidence = "exact_name"
+		}
+		if !r.tools[t.Name] {
+			c.Effect = "gated_mutation"
+			contract := mutationContracts[t.Name]
+			c.Mutation = &contract
+		}
+		out.Candidates = append(out.Candidates, c)
+	}
+	out.Code = "OK"
+	if len(out.Candidates) == 0 {
+		out.Code = "NO_AUTHORIZED_MATCH"
+	}
+	// A single large schema must fall back to standard discovery, never be truncated.
+	for len(out.Candidates) > 0 {
+		b, err := json.Marshal(out)
+		if err != nil {
+			return out, err
+		}
+		if len(b) <= 32<<10 {
+			break
+		}
+		out.Candidates = out.Candidates[:len(out.Candidates)-1]
+		out.Code, out.Instructions = "SCHEMA_OUTPUT_LIMIT", "Use standard tools/list with pagination for full schemas."
+	}
+	if len(out.Candidates) > 0 {
+		out.EstimatedToolCalls = 1
+	}
+	return out, nil
+}
