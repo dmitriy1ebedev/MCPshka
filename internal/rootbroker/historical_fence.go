@@ -1,8 +1,7 @@
 package rootbroker
 
-// Temporary, exact-release historical fence attestation. No mutation, generic
-// executable, caller-chosen filesystem path, or administrative lease transfer.
-// Extend this with root-sealed transition records for future release lineages.
+// Read-only root attestation, with an exact-release bootstrap bridge for fences
+// not yet migrated to permanent retirement records.
 import (
 	"context"
 	"crypto/sha256"
@@ -59,12 +58,13 @@ type historicalJournalEvent struct {
 	AtNS   string `json:"at_ns"`
 }
 type historicalFenceProof struct {
-	Schema        string `json:"schema"`
-	State         string `json:"state"`
-	DeploymentID  string `json:"deployment_id"`
-	ReceiptSHA256 string `json:"receipt_sha256"`
-	FenceSHA256   string `json:"fence_sha256"`
-	UpgradeID     string `json:"upgrade_id"`
+	Schema           string `json:"schema"`
+	State            string `json:"state"`
+	DeploymentID     string `json:"deployment_id"`
+	ReceiptSHA256    string `json:"receipt_sha256"`
+	FenceSHA256      string `json:"fence_sha256"`
+	UpgradeID        string `json:"upgrade_id,omitempty"`
+	RetirementSHA256 string `json:"retirement_sha256,omitempty"`
 }
 
 func historicSHA(b []byte) string {
@@ -154,6 +154,10 @@ func historicalRootDir(path string, mode os.FileMode) error {
 	return nil
 }
 func historicalRootRead(path string, limit int64) ([]byte, error) {
+	return historicalRootReadOwned(path, limit, 0)
+}
+
+func historicalRootReadOwned(path string, limit int64, owner uint32) ([]byte, error) {
 	fd, e := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if e != nil {
 		return nil, e
@@ -165,7 +169,7 @@ func historicalRootRead(path string, limit int64) ([]byte, error) {
 		return nil, e
 	}
 	st, ok := a.Sys().(*syscall.Stat_t)
-	if !ok || !a.Mode().IsRegular() || st.Uid != 0 || st.Nlink != 1 ||
+	if !ok || !a.Mode().IsRegular() || st.Uid != owner || st.Nlink != 1 ||
 		a.Mode().Perm()&0022 != 0 || a.Size() <= 0 || a.Size() > limit {
 		return nil, errors.New("unsafe historical root file: HOLD")
 	}
@@ -185,20 +189,28 @@ func historicalRootRead(path string, limit int64) ([]byte, error) {
 	return raw, nil
 }
 
-// Only the exact historical ID from the verified 0.1.134 root transition is
-// admitted. The immutable fence/receipt remains UNKNOWN but NONREPLAYABLE.
+// Permanent records need no installer images. The pre-migration bridge admits
+// only the exact verified 0.1.134 transition; outcomes remain UNKNOWN.
 func runHistoricalFenceProof(ctx context.Context, args []string) ([]byte, error) {
 	if os.Geteuid() != 0 {
 		return nil, errors.New("root broker required: HOLD")
 	}
-	if len(args) != 3 || args[0] != legacyFenceID || args[1] != legacyReceiptSHA ||
-		!regexp.MustCompile(`^[a-f0-9]{64}$`).MatchString(args[2]) {
+	if len(args) != 3 || !adminDeploymentID.MatchString(args[0]) || !validHash(args[1]) || !validHash(args[2]) {
 		return nil, errors.New("unknown historical operation: HOLD")
 	}
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
 	const fenceDir = "/var/lib/mcpshka-deploy-fences"
+	if e := historicalRootDir(fenceDir, 0755); e != nil {
+		return nil, e
+	}
+	if proof, e := readPermanentRetirement(fenceDir, args, time.Now(), historicalRootRead); !errors.Is(e, os.ErrNotExist) {
+		return proof, e
+	}
+	if args[0] != legacyFenceID || args[1] != legacyReceiptSHA {
+		return nil, errors.New("unsealed historical operation: HOLD")
+	}
 	const ledger = "/var/lib/mcpshka-executor"
 	audit := filepath.Join(ledger, "coordinated-upgrades")
 	work := filepath.Join(audit, legacyUpgradeID)

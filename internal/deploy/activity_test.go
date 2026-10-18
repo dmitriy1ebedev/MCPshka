@@ -35,6 +35,29 @@ func TestStatusObservationPreservesAuthority(t *testing.T) {
 	}
 }
 
+func TestPermanentRetirementHasNoUnfinishedRecovery(t *testing.T) {
+	id := "1792159092900-1e327387d562"
+	s := fencedStatus(Status{DeploymentID: id, State: "accepted"}, []byte("root fence"), true)
+	out := Reconciliation{}
+	remaining := 16384
+	if err := out.add(s, &remaining); err != nil {
+		t.Fatal(err)
+	}
+	if out.Pending || out.ReconciliationRequired || out.NonterminalCount != 0 || out.RetiredCount != 1 || out.FencedCount != 1 || s.ReconciliationRequired || s.State != "accepted" || s.FinishedAt != "" {
+		t.Fatalf("retirement fabricated an outcome or left unfinished work: %+v / %+v", s, out)
+	}
+	active, err := observeStatus(Status{DeploymentID: "1792159092901-aaaaaaaaaaaa", State: "UNKNOWN"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := out.add(active, &remaining); err != nil {
+		t.Fatal(err)
+	}
+	if !out.Pending || !out.ReconciliationRequired || out.NonterminalCount != 1 || out.RetiredCount != 1 {
+		t.Fatalf("retirement hid active UNKNOWN: %+v", out)
+	}
+}
+
 func TestReconciliationSummarySeparatesFencedHistoryFromActiveUnknown(t *testing.T) {
 	now := time.Now().UTC()
 	id := "1792159092900-1e327387d562"
