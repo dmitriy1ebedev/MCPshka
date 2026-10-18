@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.138"
+const Version = "0.1.139"
 
 type EmptyInput struct{}
 
@@ -522,6 +522,21 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 			return nil, zero, errors.New("broker_install is unavailable after service-user activation; use the reviewed root-owned maintenance bootstrap")
 		}
 		if tool.Name == "exec_start" {
+			if isCodexSessionCompat(tool.Name, input) {
+				raw, _ := json.Marshal(input)
+				var command ExecStartInput
+				if json.Unmarshal(raw, &command) != nil {
+					return nil, zero, errors.New("invalid Codex session compatibility input")
+				}
+				request, err := codexSessionCompatRequest(command)
+				if err != nil {
+					return nil, zero, err
+				}
+				name, readOnly := codexSessionTool(request.Action)
+				if err := authorizeTool(ctx, &mcp.Tool{Name: name, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly}}); err != nil {
+					return nil, zero, err
+				}
+			}
 			if isArchiveCompat(tool.Name, input) {
 				raw, _ := json.Marshal(input)
 				var command ExecStartInput
@@ -592,7 +607,7 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		if tool.Name == "root_task_authorize" || tool.Name == "root_task_execute" {
 			payload["_root_task_owner"] = uploadOwner(ctx)
 		}
-		if strings.HasPrefix(tool.Name, "admin_session_") || strings.HasPrefix(tool.Name, "admin_archive_") || isArchiveCompat(tool.Name, input) {
+		if strings.HasPrefix(tool.Name, "admin_session_") || strings.HasPrefix(tool.Name, "admin_archive_") || strings.HasPrefix(tool.Name, "codex_session_") || isArchiveCompat(tool.Name, input) || isCodexSessionCompat(tool.Name, input) {
 			owner, err := adminOwner(ctx)
 			if err != nil {
 				return nil, zero, err
@@ -1473,6 +1488,10 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "admin-archive" {
 			out, err := adminArchiveCompat(ctx, manager, in)
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "codex-session" {
+			out, err := codexSessionCompat(ctx, manager, in)
 			return nil, out, err
 		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "artifact-upload" {

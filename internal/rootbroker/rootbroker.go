@@ -121,6 +121,14 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		if err := validateCodexBridge(args); err != nil {
 			return nil, err
 		}
+		if args[0] == "task_submit" {
+			// Serialize native task admission with owner-bound session load/resume.
+			lock, err := openMutationLock(filepath.Join(taskRoot, "codex-admission.lock"))
+			if err != nil {
+				return nil, err
+			}
+			defer lock.Close()
+		}
 		bin = "/usr/local/libexec/mcpshka-codex-bridge.py"
 		if err := validateRootOwnedExecutable(bin); err != nil {
 			return nil, err

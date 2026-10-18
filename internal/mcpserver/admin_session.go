@@ -81,6 +81,7 @@ func runAdminSession[T any](ctx context.Context, args ...string) (T, error) {
 
 func registerAdminSessionTools(r *toolRegistry, files *filesystem.Service) {
 	registerAdminArchiveTools(r)
+	registerCodexSessionCreateTools(r)
 	closed := false
 	addTool(r, &mcp.Tool{Name: "admin_session_prepare", Description: "Prepare one owner-bound administrative Face ID session for related tasks. The work grant has no mandatory clock expiry; explicit close/revoke ends it. Existing operation allowlists, hash pins and release gates still apply.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, AdminSessionBeginResult, error) {
 		if _, err := adminOwner(ctx); err != nil {
