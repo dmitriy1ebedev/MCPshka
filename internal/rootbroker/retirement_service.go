@@ -52,6 +52,9 @@ func RunRetirementWorker(ctx context.Context, args []string) ([]byte, error) {
 	if os.Geteuid() != 0 {
 		return nil, errors.New("authorized root retirement worker required")
 	}
+	if args[3] == legacyFenceID {
+		return sealLegacyRetirement(ctx, args)
+	}
 	if err := validateRootOwnedExecutable("/usr/local/libexec/mcpshka-self-deploy"); err != nil {
 		return nil, err
 	}

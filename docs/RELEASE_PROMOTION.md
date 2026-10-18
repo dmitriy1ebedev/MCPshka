@@ -147,3 +147,26 @@ check and fail closed. The bridge is a temporary, exact-release compatibility
 gate; future gate changes require a root-owned, version-independent signed
 transition ledger with full replay and rollback acceptance. P4 independent OOB
 access and general Face ID broker-maintenance admission remain separately open.
+
+## Permanent historical retirement (0.1.146)
+
+The old 0.1.124 receipt remains UNKNOWN and its original root fence is never
+rewritten. The existing owner-authenticated `admin_session_retire_deployment`
+operation can now seal that exact legacy operation into a private, exclusive,
+fsynced root record, after rechecking the active administrative owner, current
+controller SHA, deployment lock and complete historical root chain. No read-only
+probe performs this migration. The existing bounded retirement worker and its
+sandbox remain unchanged.
+
+Once sealed, the broker returns `mcpshka.historical-fence-proof/v2` bound to the
+original receipt, original fence and permanent retirement digest. It reads no
+archived or installed installer images. The controller observes `retired=true`,
+no remaining reconciliation action and zero unfinished deployments for this
+retirement; it preserves the original outcome and audit identity. Closing the
+administrative session does not revoke a completed nonreplayable retirement.
+
+Missing, changed, aliased, writable, duplicate-field or partial retirement records
+never authorize replay or overwrite. Reconcile the original request and root
+record after a lost response. The original v1 bridge remains for the one-time
+pre-migration compatibility path; changing installers before a verified permanent
+record remains HOLD. Root evidence and approval policy are not removed.

@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,8 +47,8 @@ func TestFenceBindsOriginalReceiptAndInstalledRootHelpers(t *testing.T) {
 
 func TestStatusCannotClaimFenceWithoutRootEvidence(t *testing.T) {
 	now := time.Now().UTC()
-	s, err := observeStatus(Status{DeploymentID: "1792159092900-1e327387d562", State: "accepted", StartedAt: now.Add(-time.Hour).Format(time.RFC3339Nano), Fenced: true, Blocking: false, FenceSHA256: strings.Repeat("a", 64)}, now)
-	if err != nil || !s.Blocking || s.Fenced || s.FenceSHA256 != "" {
+	s, err := observeStatus(Status{DeploymentID: "1792159092900-1e327387d562", State: "accepted", StartedAt: now.Add(-time.Hour).Format(time.RFC3339Nano), Fenced: true, Retired: true, Blocking: false, FenceSHA256: strings.Repeat("a", 64)}, now)
+	if err != nil || !s.Blocking || s.Fenced || s.Retired || s.FenceSHA256 != "" {
 		t.Fatalf("untrusted receipt bypassed fence verification: %+v %v", s, err)
 	}
 }
@@ -140,5 +141,59 @@ func TestBrokerHistoricalFenceProofRequiresExactSourceAndNoReplay(t *testing.T) 
 	}
 	if e := verifyHistoricalProof(raw, "1792159092900-1e327387d563", receipt, fence); e == nil {
 		t.Fatal("foreign deployment accepted")
+	}
+}
+
+func TestPermanentFenceProofSurvivesInstallerReplacement(t *testing.T) {
+	id := "1792159092900-1e327387d562"
+	receipt, fence := digest([]byte("original receipt")), digest([]byte("original fence"))
+	good := map[string]string{"schema": "mcpshka.historical-fence-proof/v2", "state": "VERIFIED_NONREPLAYABLE", "deployment_id": id, "receipt_sha256": receipt, "fence_sha256": fence, "retirement_sha256": digest([]byte("root sealed retirement"))}
+	raw, _ := json.Marshal(good)
+	if err := verifyHistoricalProof(raw, id, receipt, fence); err != nil {
+		t.Fatalf("permanent root proof rejected: %v", err)
+	}
+	for _, bad := range [][]byte{
+		[]byte(strings.Replace(string(raw), `"state":`, `"state":"VERIFIED_NONREPLAYABLE","state":`, 1)),
+		[]byte(strings.Replace(string(raw), `"schema":`, `"Schema":`, 1)),
+		[]byte(strings.Replace(string(raw), `"retirement_sha256":`, `"upgrade_id":`, 1)),
+		append(append([]byte{}, raw...), []byte("{}")...),
+	} {
+		if verifyHistoricalProof(bad, id, receipt, fence) == nil {
+			t.Fatal("malformed permanent proof accepted")
+		}
+	}
+	if verifyHistoricalProof(raw, id, receipt, digest([]byte("changed fence"))) == nil {
+		t.Fatal("changed original fence accepted")
+	}
+}
+
+func TestInvalidPermanentRetirementCannotFallBackToMatchingInstallers(t *testing.T) {
+	now := time.Now()
+	id := "1792159092900-1e327387d562"
+	raw, gate, helper := []byte("original receipt"), []byte("original gate"), []byte("original helper")
+	fence, _ := json.Marshal(deploymentFence{Schema: "mcpshka.deployment-fence/v1", DeploymentID: id, AuthorizationSessionID: strings.Repeat("e", 32), ReceiptSHA256: digest(raw), GateSHA256: digest(gate), HelperSHA256: digest(helper), ObservedCurrentSHA256: strings.Repeat("d", 64), FencedAt: now.Unix(), Reason: "original retirement"})
+	if err := validateFence(fence, id, digest(raw), digest(gate), digest(helper), now); err != nil {
+		t.Fatal(err)
+	}
+	s, err := observeStatus(Status{DeploymentID: id, State: "accepted"}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []struct {
+		schema string
+		err    error
+	}{
+		{"", errors.New("corrupt root retirement: HOLD")},
+		{"", errors.New("aliased root retirement: HOLD")},
+		{"mcpshka.historical-fence-proof/v1", nil},
+	} {
+		got, err := permanentFenceStatus(s, fence, bad.schema, bad.err)
+		if err == nil || !got.Blocking || got.Retired {
+			t.Fatalf("existing retirement failed open with valid old installers: %+v %v", got, err)
+		}
+	}
+	got, err := permanentFenceStatus(s, fence, "mcpshka.historical-fence-proof/v2", nil)
+	if err != nil || got.Blocking || !got.Retired {
+		t.Fatalf("sealed retirement rejected: %+v %v", got, err)
 	}
 }
