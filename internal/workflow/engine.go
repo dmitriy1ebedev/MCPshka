@@ -12,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"mcpshka/internal/deploy"
@@ -260,6 +262,14 @@ func (e *Engine) ProjectClaimContext(ctx context.Context, root string) (*Run, er
 	}
 	return &r, nil
 }
+func (e *Engine) requireWorkflowClaim(r Run) error {
+	owner, err := e.db.Get(claimKey(r.Root))
+	if err != nil || string(owner) != r.ID {
+		return errors.New("workflow ownership missing or changed: HOLD")
+	}
+	return nil
+}
+
 func (e *Engine) save(old Run, next Run) (Run, error) {
 	a, _ := json.Marshal(old)
 	b, _ := json.Marshal(next)
@@ -316,6 +326,11 @@ func (e *Engine) Start(path, name, id, roadmapSHA, scope string) (Run, error) {
 	if existing, err := e.Get(id); err == nil {
 		if existing.Root != root || existing.Pipeline != name || existing.Fingerprint != fingerprint || existing.Scope != scope || existing.RoadmapSHA != roadmapSHA {
 			return Run{}, errors.New("pipeline identity reused with different plan")
+		}
+		if existing.State != "done" && existing.State != "rolled_back" {
+			if err := e.requireWorkflowClaim(existing); err != nil {
+				return Run{}, err
+			}
 		}
 		return existing, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -434,6 +449,13 @@ func (e *Engine) Tick(id string) (Run, error) {
 	r, err := e.Get(id)
 	if err != nil {
 		return r, err
+	}
+	// A lost or substituted claim never authorizes stage execution after reconnect.
+	// HOLD is read-only and terminal runs may already have released their claim.
+	if r.State != "hold" && r.State != "done" && r.State != "rolled_back" {
+		if err := e.requireWorkflowClaim(r); err != nil {
+			return r, err
+		}
 	}
 	if reason, ok := e.rememberedAbort(r); ok && r.State != "hold" {
 		if r.LaunchAborted {
@@ -673,6 +695,77 @@ func (e *Engine) release(r Run) error {
 	})
 }
 
+const maintenanceCursorPrefix = "mcpshka-maintenance-v2:"
+
+// Legacy cursors contain only the claim key. v2 persists a monotonically
+// increasing generation so repeated passes over a single claim still have
+// distinct CAS operands. Corrupt cursors are HOLD rather than reset-to-start.
+func decodeMaintenanceCursor(raw []byte) (string, uint64, error) {
+	if len(raw) == 0 {
+		return "", 0, nil
+	}
+	stored := string(raw)
+	var generation uint64
+	if strings.HasPrefix(stored, maintenanceCursorPrefix) {
+		payload := strings.TrimPrefix(stored, maintenanceCursorPrefix)
+		if len(payload) <= 17 || payload[16] != ':' {
+			return "", 0, errors.New("invalid workflow maintenance cursor: HOLD")
+		}
+		var err error
+		generation, err = strconv.ParseUint(payload[:16], 16, 64)
+		if err != nil || fmt.Sprintf("%016x", generation) != payload[:16] || generation == 0 {
+			return "", 0, errors.New("invalid workflow maintenance generation: HOLD")
+		}
+		stored = payload[17:]
+	}
+	if !strings.HasPrefix(stored, "pipelines/v1/claims/") ||
+		len(stored) > 256 || len(stored) == len("pipelines/v1/claims/") {
+		return "", 0, errors.New("invalid workflow maintenance claim: HOLD")
+	}
+	for _, char := range stored[len("pipelines/v1/claims/"):] {
+		if !(char >= '0' && char <= '9' || char >= 'a' && char <= 'z' || char == '-' || char == '_') {
+			return "", 0, errors.New("invalid workflow maintenance cursor suffix: HOLD")
+		}
+	}
+	return stored, generation, nil
+}
+
+func nextMaintenanceCursor(previous []byte, key string) ([]byte, error) {
+	_, generation, err := decodeMaintenanceCursor(previous)
+	if err != nil {
+		return nil, err
+	}
+	if generation == ^uint64(0) {
+		return nil, errors.New("workflow maintenance cursor overflow: HOLD")
+	}
+	if _, _, err := decodeMaintenanceCursor([]byte(key)); err != nil {
+		return nil, err
+	}
+	return []byte(fmt.Sprintf("%s%016x:%s", maintenanceCursorPrefix, generation+1, key)), nil
+}
+
+// advanceMaintenanceCursor must acquire the exact SQLite cursor generation
+// before allowing a stage to Tick. A second maintenance worker observing a
+// stale cursor loses admission: the cursor is not merely advisory pagination.
+func (e *Engine) advanceMaintenanceCursor(key string, previous, next []byte) error {
+	var (
+		advanced bool
+		err      error
+	)
+	if previous == nil {
+		advanced, err = e.db.PutIfAbsent(key, next)
+	} else {
+		advanced, err = e.db.Replace(key, previous, next)
+	}
+	if err != nil {
+		return err
+	}
+	if !advanced {
+		return errors.New("pipeline maintenance cursor changed: HOLD")
+	}
+	return nil
+}
+
 // Maintain advances at most one transition per active run and ten runs per pass.
 // Durable admission prevents restarting an effect after a lost server response.
 func (e *Engine) Maintain() error {
@@ -691,20 +784,22 @@ func (e *Engine) Maintain() error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	start := sort.SearchStrings(keys, string(previous))
-	if start < len(keys) && keys[start] == string(previous) {
+	lastKey, _, err := decodeMaintenanceCursor(previous)
+	if err != nil {
+		return err
+	}
+	start := sort.SearchStrings(keys, lastKey)
+	if start < len(keys) && keys[start] == lastKey {
 		start++
 	}
 	var firstError error
 	for i := 0; i < min(len(keys), 10); i++ {
 		key := keys[(start+i)%len(keys)]
-		next := []byte(key)
-		if previous == nil {
-			_, err = e.db.PutIfAbsent(cursorKey, next)
-		} else {
-			_, err = e.db.Replace(cursorKey, previous, next)
-		}
+		next, err := nextMaintenanceCursor(previous, key)
 		if err != nil {
+			return err
+		}
+		if err := e.advanceMaintenanceCursor(cursorKey, previous, next); err != nil {
 			return err
 		}
 		previous = next
@@ -729,6 +824,9 @@ func (e *Engine) Maintain() error {
 func (e *Engine) Resume(id string) (Run, error) {
 	r, err := e.Get(id)
 	if err != nil || r.State != "hold" {
+		return r, err
+	}
+	if err := e.requireWorkflowClaim(r); err != nil {
 		return r, err
 	}
 	_, plans, err := e.plans(r.Root, r.Pipeline)
