@@ -47,8 +47,10 @@ func TestProcessLimitTerminatesJob(t *testing.T) {
 		t.Skip("sh not found")
 	}
 	work := t.TempDir()
-	p := policy.Default()
-	p.AllowedWorkdirs = []string{work}
+	// Isolated resource-limit fixture runs shell code intentionally. Normal
+	// operator policy still rejects unsandboxed shell -c execution.
+	p := &policy.Policy{AllowedWorkdirs: []string{work}, DeniedCommands: map[string]struct{}{},
+		AllowedCommandClasses: map[policy.CommandClass]bool{policy.ClassReadOnly: true, policy.ClassMutating: true, policy.ClassPrivileged: true}}
 	m, err := New(t.TempDir(), p)
 	if err != nil {
 		t.Fatal(err)

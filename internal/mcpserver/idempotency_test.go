@@ -27,9 +27,11 @@ func TestExecStartIdempotencyPreventsDuplicateMutation(t *testing.T) {
 	script := "import sys; open(sys.argv[1], 'a').write('x\\n')"
 
 	p := &policy.Policy{
-		AllowedWorkdirs:       []string{root},
-		DeniedCommands:        map[string]struct{}{},
-		AllowedCommandClasses: map[policy.CommandClass]bool{policy.ClassReadOnly: true, policy.ClassMutating: true},
+		AllowedWorkdirs: []string{root},
+		DeniedCommands:  map[string]struct{}{},
+		// This isolated idempotency fixture intentionally exercises inline code;
+		// production Default policy rejects ClassPrivileged without sandboxing.
+		AllowedCommandClasses: map[policy.CommandClass]bool{policy.ClassReadOnly: true, policy.ClassMutating: true, policy.ClassPrivileged: true},
 	}
 	manager, err := jobs.New(stateDir, p)
 	if err != nil {
