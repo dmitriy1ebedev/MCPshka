@@ -182,6 +182,12 @@ func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {
 	if strings.HasPrefix(base, "mkfs.") {
 		return ClassDestructive
 	}
+	// An argv-only classifier cannot inspect code evaluated by interpreters.
+	// Route known inline execution to the privileged (deny-by-default) class;
+	// only a separately enforced sandbox may safely run untrusted code.
+	if inlineCodeExecution(base, args) {
+		return ClassPrivileged
+	}
 
 	switch base {
 	case "find":
@@ -192,7 +198,7 @@ func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {
 			case "-delete":
 				return ClassDestructive
 			case "-exec", "-execdir", "-ok", "-okdir":
-				class = ClassMutating
+				class = ClassPrivileged
 				for i+1 < len(args) {
 					i++
 					if args[i] == ";" || args[i] == "+" {
@@ -200,10 +206,14 @@ func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {
 					}
 				}
 			case "-fprintf":
-				class = ClassMutating
+				if class == ClassReadOnly {
+					class = ClassMutating
+				}
 				i += 2
 			case "-fprint", "-fprint0", "-fls":
-				class = ClassMutating
+				if class == ClassReadOnly {
+					class = ClassMutating
+				}
 				i++
 			case "-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename",
 				"-lname", "-ilname", "-regex", "-iregex", "-printf", "-regextype",
@@ -228,7 +238,7 @@ func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {
 				break
 			}
 			if arg == "--pre" || strings.HasPrefix(arg, "--pre=") {
-				return ClassMutating
+				return ClassPrivileged
 			}
 			switch arg {
 			case "--regexp", "--file", "--glob", "--iglob", "--type", "--type-not",
@@ -254,6 +264,11 @@ func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {
 			}
 		}
 		return ClassReadOnly
+
+	// Recipes, package hooks and arbitrary embedded scripts are not verified
+	// by static argv inspection. They must run in an enforced Workbench.
+	case "make", "gmake", "npm", "npx", "pnpm", "yarn", "pip", "pip3":
+		return ClassPrivileged
 
 	case "ls", "cat", "pwd", "grep", "stat", "head", "tail",
 		"wc", "file", "uname", "id", "whoami", "ps", "pgrep", "free", "df",
@@ -303,6 +318,29 @@ func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {
 	// Unknown executables are conservatively treated as mutating. This is risk
 	// routing, not a sandbox: interpreters and build tools can execute arbitrary code.
 	return ClassMutating
+}
+
+// inlineCodeExecution identifies code-entry flags, not the effects of the
+// content. Unrecognized interpreter modes are still untrusted (mutating).
+func inlineCodeExecution(base string, args []string) bool {
+	isPython := base == "python" || base == "python3" || base == "pypy" || base == "pypy3" || strings.HasPrefix(base, "python3.")
+	for _, arg := range args {
+		switch {
+		case base == "sh" || base == "bash" || base == "dash" || base == "zsh" || base == "ksh":
+			if len(arg) > 1 && strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg[1:], "c") {
+				return true
+			}
+		case isPython:
+			if arg == "-c" || strings.HasPrefix(arg, "-c") || arg == "-m" || strings.HasPrefix(arg, "-m") {
+				return true
+			}
+		case base == "node" || base == "nodejs" || base == "perl" || base == "ruby":
+			if arg == "-e" || strings.HasPrefix(arg, "-e") || arg == "--eval" || strings.HasPrefix(arg, "--eval=") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (p *Policy) CheckWorkdir(dir string) (string, error) {
