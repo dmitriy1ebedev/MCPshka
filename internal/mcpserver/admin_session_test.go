@@ -35,6 +35,9 @@ func TestAdminSessionProbesUseActualSessionAndDeployment(t *testing.T) {
 		{"admin_session_end", "admin_session_status", "session_id", "requested", false, map[string]any{"session_id": "requested"}, nil},
 		{"admin_session_retire_deployment", "project_deploy_status", "deployment_id", "original", true, map[string]any{"deployment_id": "original"}, nil},
 		{"admin_session_retire_deployment", "project_deploy_status", "deployment_id", "original", false, map[string]any{"deployment_id": "original"}, nil},
+		{"admin_archive_prepare", "admin_archive_status", "session_id", "original", true, map[string]any{"session_id": "original", "scope": "bootstrap-110"}, nil},
+		{"admin_archive_execute", "admin_archive_status", "scope", "bootstrap-110", true, map[string]any{"session_id": "original", "scope": "bootstrap-110"}, nil},
+		{"admin_archive_reconcile", "admin_archive_status", "session_id", "original", false, map[string]any{"session_id": "original", "scope": "bootstrap-110"}, nil},
 	} {
 		t.Run(tc.name+tc.want, func(t *testing.T) {
 			called := false

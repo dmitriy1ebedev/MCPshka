@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.137"
+const Version = "0.1.138"
 
 type EmptyInput struct{}
 
@@ -522,6 +522,20 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 			return nil, zero, errors.New("broker_install is unavailable after service-user activation; use the reviewed root-owned maintenance bootstrap")
 		}
 		if tool.Name == "exec_start" {
+			if isArchiveCompat(tool.Name, input) {
+				raw, _ := json.Marshal(input)
+				var command ExecStartInput
+				if json.Unmarshal(raw, &command) != nil {
+					return nil, zero, errors.New("invalid archive compatibility request")
+				}
+				request, err := archiveCompatRequest(command)
+				if err != nil {
+					return nil, zero, err
+				}
+				if err := authorizeTool(ctx, &mcp.Tool{Name: "admin_archive_" + request.Action, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: request.Action == "status"}}); err != nil {
+					return nil, zero, err
+				}
+			}
 			command, _ := input["command"].(string)
 			args, _ := input["args"].([]any)
 			if (command == "mcpshka" || command == "/usr/local/bin/mcpshka") && len(args) > 0 && args[0] == "executor-fence" {
@@ -578,7 +592,7 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		if tool.Name == "root_task_authorize" || tool.Name == "root_task_execute" {
 			payload["_root_task_owner"] = uploadOwner(ctx)
 		}
-		if strings.HasPrefix(tool.Name, "admin_session_") {
+		if strings.HasPrefix(tool.Name, "admin_session_") || strings.HasPrefix(tool.Name, "admin_archive_") || isArchiveCompat(tool.Name, input) {
 			owner, err := adminOwner(ctx)
 			if err != nil {
 				return nil, zero, err
@@ -1455,6 +1469,10 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "release-prepare" {
 			out, err := releasePrepareCompat(ctx, manager, idempotencyStore, in)
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "admin-archive" {
+			out, err := adminArchiveCompat(ctx, manager, in)
 			return nil, out, err
 		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "artifact-upload" {

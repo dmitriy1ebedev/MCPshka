@@ -299,6 +299,8 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		out, err = authorizeAdminTask(args, time.Now())
 	case "retire-deployment":
 		return runAdministrativeRetirement(ctx, args)
+	case "archive-prepare", "archive-status", "archive-execute", "archive-reconcile":
+		out, err = runAdminArchive(ctx, args)
 	case "preview-legacy-lease":
 		out, err = adminLegacyLeasePreview(args, time.Now())
 	case "status-legacy-lease":
