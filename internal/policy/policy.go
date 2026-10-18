@@ -185,7 +185,7 @@ func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {
 	// An argv-only classifier cannot inspect code evaluated by interpreters.
 	// Route known inline execution to the privileged (deny-by-default) class;
 	// only a separately enforced sandbox may safely run untrusted code.
-	if inlineCodeExecution(base, args) {
+	if inlineCodeExecution(base, args) || scriptInterpreter(base) {
 		return ClassPrivileged
 	}
 
@@ -318,6 +318,19 @@ func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {
 	// Unknown executables are conservatively treated as mutating. This is risk
 	// routing, not a sandbox: interpreters and build tools can execute arbitrary code.
 	return ClassMutating
+}
+
+// Script files and stdin are executable code too; inspecting argv cannot
+// establish their effects. Until Workbench isolation is enforced, fail closed.
+func scriptInterpreter(base string) bool {
+	if base == "python" || base == "python3" || base == "pypy" || base == "pypy3" || strings.HasPrefix(base, "python3.") {
+		return true
+	}
+	switch base {
+	case "sh", "bash", "dash", "zsh", "ksh", "node", "nodejs", "perl", "ruby", "env", "busybox":
+		return true
+	}
+	return false
 }
 
 // inlineCodeExecution identifies code-entry flags, not the effects of the
