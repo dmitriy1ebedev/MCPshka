@@ -232,7 +232,11 @@ if __name__ == '__main__':
         if (url is None) == ('MCPSHKA_RELEASE_FILE' not in os.environ):
             raise ValueError('exactly one artifact source required')
         print(json.dumps(prepare(request, url), sort_keys=True))
-    except Exception:
-        # Exceptions from URL libraries can contain signed URLs.
-        print('release preparation failed; reconcile job and candidate before retry', file=sys.stderr)
+    except Exception as error:
+        # Never print exception strings: URL errors may embed signed artifact URLs.
+        # Emit only a fixed, audited stage and exception class for diagnosis.
+        allowed = (ValueError, OSError, KeyError, TypeError, zipfile.BadZipFile,
+                   json.JSONDecodeError)
+        kind = type(error).__name__ if type(error) in allowed else 'OtherError'
+        print('release preparation failed [' + kind + ']; reconcile job and candidate before retry', file=sys.stderr)
         sys.exit(1)
