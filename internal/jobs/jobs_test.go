@@ -863,3 +863,43 @@ func TestReapPreservesExitedJobWithLiveDescendant(t *testing.T) {
 	}
 	t.Fatal("job not reaped after descendant exit")
 }
+
+func TestReaderFindEffectsRejectedBeforeLaunch(t *testing.T) {
+	for _, action := range []string{"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"} {
+		t.Run(action, func(t *testing.T) {
+			work := t.TempDir()
+			target := filepath.Join(work, "target")
+			if err := os.WriteFile(target, []byte("preserve"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			p := policy.Default()
+			p.AllowedWorkdirs = []string{work}
+			if err := p.SetDefaultProfile(policy.ProfileReader); err != nil {
+				t.Fatal(err)
+			}
+			m, err := New(t.TempDir(), p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := []string{target, action}
+			switch action {
+			case "-exec", "-execdir", "-ok", "-okdir":
+				args = append(args, "touch", filepath.Join(work, "marker"), ";")
+			case "-fprint", "-fprint0", "-fls":
+				args = append(args, filepath.Join(work, "marker"))
+			case "-fprintf":
+				args = append(args, filepath.Join(work, "marker"), "%p")
+			}
+			if job, err := m.Start("find", args, work); err == nil {
+				waitForTerminal(t, m, job.ID)
+				t.Fatal("reader started find with side effects")
+			}
+			if data, err := os.ReadFile(target); err != nil || string(data) != "preserve" {
+				t.Fatalf("target changed: %q %v", data, err)
+			}
+			if _, err := os.Lstat(filepath.Join(work, "marker")); !os.IsNotExist(err) {
+				t.Fatalf("unexpected effect: %v", err)
+			}
+		})
+	}
+}

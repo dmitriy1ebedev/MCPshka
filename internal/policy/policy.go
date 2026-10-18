@@ -184,7 +184,78 @@ func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {
 	}
 
 	switch base {
-	case "ls", "cat", "pwd", "grep", "rg", "find", "stat", "head", "tail",
+	case "find":
+		class := ClassReadOnly
+		for i := 0; i < len(args); i++ {
+			arg := args[i]
+			switch arg {
+			case "-delete":
+				return ClassDestructive
+			case "-exec", "-execdir", "-ok", "-okdir":
+				class = ClassMutating
+				for i+1 < len(args) {
+					i++
+					if args[i] == ";" || args[i] == "+" {
+						break
+					}
+				}
+			case "-fprintf":
+				class = ClassMutating
+				i += 2
+			case "-fprint", "-fprint0", "-fls":
+				class = ClassMutating
+				i++
+			case "-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename",
+				"-lname", "-ilname", "-regex", "-iregex", "-printf", "-regextype",
+				"-fstype", "-type", "-xtype", "-uid", "-gid", "-user", "-group",
+				"-perm", "-size", "-links", "-inum", "-samefile", "-used",
+				"-mmin", "-amin", "-cmin", "-mtime", "-atime", "-ctime",
+				"-maxdepth", "-mindepth", "-newer", "-anewer", "-cnewer",
+				"-files0-from", "-D":
+				i++
+			default:
+				if strings.HasPrefix(arg, "-newer") {
+					i++
+				}
+			}
+		}
+		return class
+
+	case "rg":
+		for i := 0; i < len(args); i++ {
+			arg := args[i]
+			if arg == "--" {
+				break
+			}
+			if arg == "--pre" || strings.HasPrefix(arg, "--pre=") {
+				return ClassMutating
+			}
+			switch arg {
+			case "--regexp", "--file", "--glob", "--iglob", "--type", "--type-not",
+				"--type-add", "--type-clear", "--replace", "--encoding", "--color",
+				"--colors", "--engine", "--sort", "--sortr", "--max-count",
+				"--max-columns", "--max-depth", "--max-filesize", "--threads",
+				"--after-context", "--before-context", "--context", "--context-separator",
+				"--field-match-separator", "--field-context-separator", "--path-separator",
+				"--ignore-file", "--pre-glob", "--dfa-size-limit", "--regex-size-limit",
+				"--hyperlink-format":
+				i++
+			default:
+				if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") {
+					for j := 1; j < len(arg); j++ {
+						if strings.ContainsRune("ABCEefgjmMrtT", rune(arg[j])) {
+							if j == len(arg)-1 {
+								i++
+							}
+							break
+						}
+					}
+				}
+			}
+		}
+		return ClassReadOnly
+
+	case "ls", "cat", "pwd", "grep", "stat", "head", "tail",
 		"wc", "file", "uname", "id", "whoami", "ps", "pgrep", "free", "df",
 		"du", "date", "readlink", "realpath", "which", "type", "printf", "echo",
 		"journalctl":
