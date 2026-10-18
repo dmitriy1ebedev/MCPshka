@@ -15,7 +15,7 @@ import (
 	"unicode/utf8"
 )
 
-const MaxBytes = 128 * 1024
+const MaxBytes = 256 * 1024
 const MaxPhases = 100
 const MaxChecks = 1000
 

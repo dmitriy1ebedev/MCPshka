@@ -101,6 +101,8 @@ var mutationContracts = map[string]mutationContract{
 	"service_user_migrate":            contract("control_path_status", "APPROVAL_REQUIRED", "idempotency_key"),
 	"project_cleanup_candidates":      contract("state_status", "APPROVAL_REQUIRED", "idempotency_key"),
 	"codex_task_submit":               contract("codex_task_status", "codex_task_cancel", "idempotency_key"),
+	"codex_session_create":            contract("codex_session_creation_status", "codex_session_creation_status", "idempotency_key"),
+	"codex_session_load":              contract("codex_session_creation_status", "codex_session_creation_status", "idempotency_key"),
 	"codex_task_cancel":               contract("codex_task_status", "codex_task_cancel", "session_id+queue_id"),
 	"codex_intent_create":             contract("codex_intent_status", "codex_intent_cancel", "idempotency_key"),
 	"codex_intent_update":             contract("codex_intent_status", "codex_intent_cancel", "idempotency_key"),
@@ -201,6 +203,14 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 			}
 			probe = "admin_archive_status"
 			in = map[string]any{"session_id": request.SessionID, "scope": request.Scope}
+		}
+		if isCodexSessionCompat(name, in) {
+			request, err := codexSessionCompatRequest(command)
+			if err != nil {
+				return contractEvidence{}, err
+			}
+			probe = "codex_session_creation_status"
+			in = map[string]any{"admin_session_id": request.AdminSessionID, "creation_key": request.CreationKey, "load_key": request.LoadKey}
 		}
 		if (command.Command == "mcpshka" || command.Command == "/usr/local/bin/mcpshka") && len(command.Args) > 0 && command.Args[0] == "executor-canary" {
 			_, request, err := executorCanaryRequest(command)
@@ -395,6 +405,12 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 	case "admin_archive_status":
 		args["session_id"] = in["session_id"]
 		args["scope"] = in["scope"]
+	case "codex_session_creation_status":
+		args["admin_session_id"] = in["admin_session_id"]
+		args["creation_key"] = in["creation_key"]
+		if in["load_key"] != nil {
+			args["load_key"] = in["load_key"]
+		}
 	}
 	handler := r.readers[probe]
 	if handler == nil {
