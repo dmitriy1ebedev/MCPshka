@@ -1,5 +1,16 @@
 # Managed bounded workflows
 
+## Historical deployment receipts
+
+`project_deploy_reconcile` and `project_context` retain fenced nonterminal
+receipts as audit evidence. `nonterminal_count` includes those historical
+unknown outcomes; `fenced_count` identifies receipts independently retired by
+the root-owned fence. The aggregate `reconciliation_required` describes only
+active blocking receipts. A historical receipt still reports its original
+state and its own `reconciliation_required`, because its past outcome has not
+been established. It must never be replayed or relabeled as a successful deploy.
+Missing or invalid fence evidence continues to return HOLD.
+
 ## Reproducible Go test storage
 
 Native `project_test` Go jobs and ordinary built-in MCPshka `project_run`
