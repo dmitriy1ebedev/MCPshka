@@ -50,6 +50,13 @@ func main() {
 			os.Exit(1)
 		}
 		json.NewEncoder(os.Stdout).Encode(out)
+	case "lease-recovery-worker":
+		raw, err := rootbroker.RunLegacyLeaseWorker(os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "lease recovery worker:", err)
+			os.Exit(1)
+		}
+		os.Stdout.Write(raw)
 	case "retirement-worker":
 		if os.Geteuid() != 0 {
 			os.Exit(2)
