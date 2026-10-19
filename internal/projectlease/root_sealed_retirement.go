@@ -64,10 +64,19 @@ func rootSealedDirectory(path string) error {
 	}
 	return nil
 }
-func retirementGit(ctx context.Context, path string, args ...string) (string, error) {
+func retirementGitCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
 	fixed := []string{"-c", "safe.directory=*", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", path}
 	c := exec.CommandContext(ctx, "/usr/bin/git", append(fixed, args...)...)
 	c.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1"}
+	return c
+}
+func retirementGit(ctx context.Context, path string, args ...string) (string, error) {
+	if len(args) > 0 && args[0] == "status" {
+		if err := rejectRecoveryGitExecutables(ctx, path); err != nil {
+			return "", err
+		}
+	}
+	c := retirementGitCommand(ctx, path, args...)
 	var out bytes.Buffer
 	c.Stdout = &out
 	if e := c.Run(); e != nil {
@@ -648,13 +657,25 @@ func (s *Service) PreviewRootSealedRecovery(path string) (RootSealedRecoveryPrev
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	clean, err := retirementGit(ctx, root, "status", "--porcelain", "-uall")
-	if err != nil || clean != "" {
-		return RootSealedRecoveryPreview{}, errors.New("legacy recovery HOLD: source tree is dirty or unavailable; preserve work")
+	unready := func(reason string) (RootSealedRecoveryPreview, error) {
+		return RootSealedRecoveryPreview{FencingState: "not_verified", Reason: reason}, nil
+	}
+	if err := rootSealedDirectory(root); err != nil {
+		return unready("source must be root-owned and sealed 0500 by an independent operator")
 	}
 	common, err := retirementGit(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil {
 		return RootSealedRecoveryPreview{}, err
+	}
+	if err := rootSealedDirectory(common); err != nil {
+		return unready("common Git authority must be root-owned and sealed 0500")
+	}
+	if err := noSealedProcessReferences([]string{root, common}); err != nil {
+		return unready("live process references or incomplete process evidence: HOLD")
+	}
+	clean, err := retirementGit(ctx, root, "status", "--porcelain", "-uall")
+	if err != nil || clean != "" {
+		return RootSealedRecoveryPreview{}, errors.New("legacy recovery HOLD: source tree is dirty or unavailable; preserve work")
 	}
 	tree, err := retirementGit(ctx, root, "rev-parse", "HEAD^{tree}")
 	if err != nil || !retirementHex(tree, 40) {
