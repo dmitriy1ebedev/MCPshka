@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.146"
+const Version = "0.1.147"
 
 type EmptyInput struct{}
 
@@ -461,6 +461,7 @@ type TrafficRouteDocument map[string]any
 
 func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error)) {
 	readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+	captureCapability[In, Out](r, tool)
 	r.tools[tool.Name] = readOnly
 	if r.inputs == nil {
 		r.inputs = map[string]func(map[string]any) (map[string]any, error){}
@@ -637,6 +638,9 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		sum := sha256.Sum256([]byte(key))
 		ledgerKey := "contract:" + hex.EncodeToString(sum[:])
 		operation := "contract/" + tool.Name
+		if err := r.retirementPreflight(tool.Name, input, ledgerKey, operation, fingerprint); err != nil {
+			return nil, zero, err
+		}
 		token, _ := input["contract_approval_token"].(string)
 		cleanupFingerprint, _ := input["expected_fingerprint"].(string)
 		irreversible := c.Irreversible && !(tool.Name == "project_cleanup_candidates" && cleanupFingerprint == "")
@@ -778,7 +782,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	if artifactManager == nil {
 		artifactManager = artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive)
 	}
-	s := mcp.NewServer(&mcp.Implementation{Name: "MCPshka", Version: Version}, nil)
+	s := mcp.NewServer(&mcp.Implementation{Name: "MCPshka", Version: Version}, &mcp.ServerOptions{Instructions: capabilityInstructions})
 	git := gitops.New(manager.Policy())
 	projects := project.New(manager.Policy())
 	profiles := projectprofile.New(manager.Policy())
@@ -2316,6 +2320,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 		return nil, out, err
 	})
 
+	registerCapabilityTools(registry, manager.Policy())
 	registry.validate()
 	return s
 }

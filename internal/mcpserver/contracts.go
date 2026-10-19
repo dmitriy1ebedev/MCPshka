@@ -114,16 +114,19 @@ var mutationContracts = map[string]mutationContract{
 
 type probeHandler func(context.Context, map[string]any) (any, error)
 type toolRegistry struct {
-	gate          mutationGate
-	yieldRecovery func(context.Context, string, string, map[string]any) (WorkYieldResult, error)
-	server        *mcp.Server
-	audit         *audit.Logger
-	store         *idempotency.Store
-	approvals     *approval.Store
-	leases        *projectlease.Service
-	readers       map[string]probeHandler
-	tools         map[string]bool
-	inputs        map[string]func(map[string]any) (map[string]any, error)
+	catalog         map[string]*mcp.Tool
+	catalogRevision string
+	policyRevision  string
+	gate            mutationGate
+	yieldRecovery   func(context.Context, string, string, map[string]any) (WorkYieldResult, error)
+	server          *mcp.Server
+	audit           *audit.Logger
+	store           *idempotency.Store
+	approvals       *approval.Store
+	leases          *projectlease.Service
+	readers         map[string]probeHandler
+	tools           map[string]bool
+	inputs          map[string]func(map[string]any) (map[string]any, error)
 }
 
 func (r *toolRegistry) validate() {
@@ -510,6 +513,9 @@ func registerContractTools(r *toolRegistry) {
 			return nil, nil, errors.New("receipt tool mismatch")
 		}
 		out := map[string]any{"receipt": status, "outcome": "UNKNOWN", "retry_allowed": false}
+		if in.Tool == "admin_session_retire_deployment" && status.State == idempotency.Failed && strings.HasPrefix(status.Error, retirementRejectedBeforeWorker) {
+			out["outcome"] = "rejected_before_execution"
+		}
 		if status.State == idempotency.Completed {
 			out["outcome"] = "handler_completed"
 		}

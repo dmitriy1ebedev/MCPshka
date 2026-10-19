@@ -170,3 +170,20 @@ never authorize replay or overwrite. Reconcile the original request and root
 record after a lost response. The original v1 bridge remains for the one-time
 pre-migration compatibility path; changing installers before a verified permanent
 record remains HOLD. Root evidence and approval policy are not removed.
+# Retirement request rejection (0.1.147)
+
+The fixed retirement V1 protocol requires a nonblank reason of at most 200 bytes,
+without CR/LF/NUL or a leading dash. Validate it before allocating a mutation
+receipt. These original broker checks run before worker launch.
+
+An existing PENDING retirement with an exactly matching authenticated owner,
+operation and payload fingerprint can be classified as rejected before execution
+only when its reason violates those immutable V1 rules. SQLite compare-and-swap
+records FAILED without invoking the broker. Conflicting, completed, valid UNKNOWN
+or legacy file-backed records remain held. This is not a general error-to-FAILED
+conversion and does not change deployment outcomes or fences.
+
+`mutation_probe` reports `rejected_before_execution` only for this specific trusted
+rejection marker; `retry_allowed` remains false. Inspect the rejection and resource
+state before submitting a different corrected request. Never replay an UNKNOWN
+deployment or use a new key to bypass a pending valid request.
