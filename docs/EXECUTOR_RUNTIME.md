@@ -88,3 +88,27 @@ recovery objects, active writers and unknown ownership stay HOLD. Failed
 integrations preserve their branch. Birth and approval evidence remain readable.
 This retires protected owned branches only; linked worktree cleanup is not
 supported by the protected bare-store layout.
+
+## Real namespace acceptance
+
+The `MCPshka real Workbench isolation` cloud workflow requires a non-root runner
+and builds non-setuid bubblewrap 0.12.0 from a pinned upstream commit and SHA-256.
+It does not disable host protections or install anything on H96. The explicit
+`MCPSHKA_SANDBOX_E2E=1` test uses real `workerArgs` namespaces and synthetic host
+files/listeners. Python, Bash command substitution, Make and npm scripts must
+fail to access outside files, host process roots, broker/Docker paths and host
+sockets; guest capabilities, environment and snapshot permissions are checked.
+Named broker/Docker paths are absence checks in this synthetic runner; live
+canaries/listeners supply the positive controls. The procfs view must match the
+guest PID namespace. Deliberately exposing the host canary, host network or
+host procfs must fail the intended
+assertion, proving the harness detects these faults.
+
+The project-test mount case substitutes a trusted guest probe after the command
+delimiter. It verifies real mount properties, not the Go toolchain or root
+constructor/permit admission. Root systemd cgroup limits, descendant fencing,
+concurrent project leases and native H96 end-to-end execution need their own
+acceptance. This workflow supplements the five release gates and does not mark
+full P2 complete. Default unit runs explicitly skip this cloud-only test;
+opted-in runs fail if the sandbox is unavailable. The workflow additionally
+requires all eleven real workload/fault subcases to pass without skips.
