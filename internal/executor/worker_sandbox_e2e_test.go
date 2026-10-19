@@ -37,6 +37,7 @@ denied(lambda: Path('/proc/1/root'+C['outside']).read_bytes(),'proc root escape'
 os.symlink(C['outside'],'/tmp/escape')
 denied(lambda: Path('/tmp/escape').read_bytes(),'symlink read')
 denied(lambda: Path('/tmp/escape').write_text('escaped'),'symlink write')
+os.unlink('/tmp/escape')
 for p in ('/root/repos/mcpshka','/var/lib/mcpshka-executor/state.db','/run/mcpshka-broker/broker.sock','/var/run/docker.sock'):
  denied(lambda p=p: Path(p).read_bytes(),'authority '+p)
 with socket.socket(socket.AF_UNIX) as s:
@@ -58,8 +59,8 @@ print('guest-probe-ok',flush=True)
 `
 
 // This runs real workerArgs namespaces, with synthetic host canaries only.
-// The project-test mount case substitutes a trusted probe after the delimiter;
-// it does not test the Go toolchain, root admission or systemd cgroup fencing.
+// The project-test case executes the unchanged Go command and nested workloads;
+// root admission and systemd cgroup fencing need separate acceptance.
 func TestWorkerSandboxIsolationE2E(t *testing.T) {
 	enabled := os.Getenv("MCPSHKA_SANDBOX_E2E")
 	if enabled == "" {
@@ -123,8 +124,31 @@ func TestWorkerSandboxIsolationE2E(t *testing.T) {
 			"make":   {"make", "--no-print-directory", "probe"},
 			"npm":    {"npm", "--offline", "--cache", "/tmp/npm-cache", "--loglevel=error", "run", "probe"},
 		}
-		command, _ := json.Marshal(commands[mode])
-		program := fmt.Sprintf("import json,subprocess\nsubprocess.run(json.loads(%q),check=True,timeout=10)\n", string(command))
+		nested := [][]string{commands[mode]}
+		if profile == "project-test-v1" {
+			nested = [][]string{commands["python"], commands["bash"], commands["make"], commands["npm"]}
+		}
+		command, _ := json.Marshal(nested)
+		program := fmt.Sprintf("import json,subprocess\nfor argv in json.loads(%q): subprocess.run(argv,check=True,timeout=10)\n", string(command))
+		if profile == "project-test-v1" {
+			pkg := filepath.Join(work, "internal", "probe")
+			if err := os.MkdirAll(pkg, 0700); err != nil {
+				t.Fatal(err)
+			}
+			fixture := fmt.Sprintf(`package probe
+import ("bytes"; "os/exec"; "testing")
+func TestNestedWorkloads(t *testing.T) {
+ out, err := exec.Command("python3", "-I", "-c", %q).CombinedOutput()
+ if err != nil { t.Fatalf("nested workloads: %%v\n%%s", err, out) }
+ if bytes.Count(out, []byte("guest-probe-ok")) != 4 { t.Fatalf("missing workload probes: %%s", out) }
+}
+`, program)
+			for path, body := range map[string]string{filepath.Join(work, "go.mod"): "module mcpshka.sandbox/fixture\n\ngo 1.25.0\n", filepath.Join(pkg, "probe_test.go"): fixture} {
+				if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 		workspace, err := os.Open(work)
 		if err != nil {
 			t.Fatal(err)
@@ -143,9 +167,6 @@ func TestWorkerSandboxIsolationE2E(t *testing.T) {
 			t.Fatal(err)
 		}
 		argv := workerArgs("", spec)
-		if profile == "project-test-v1" {
-			argv = append(argv[:len(argv)-len(spec.Command)], "python3", "-I", "-c", program)
-		}
 		end := -1
 		for i, a := range argv {
 			if a == "--" {
@@ -176,7 +197,11 @@ func TestWorkerSandboxIsolationE2E(t *testing.T) {
 			failure = "procfs PID namespace mismatch"
 		}
 		argv = append(append(append([]string{}, argv[:end]...), extra...), argv[end:]...)
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		deadline := 20 * time.Second
+		if profile == "project-test-v1" {
+			deadline = 180 * time.Second
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), deadline)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, bwrap, argv...)
 		cmd.Dir = "/"
@@ -200,6 +225,11 @@ func TestWorkerSandboxIsolationE2E(t *testing.T) {
 			if err == nil || !strings.Contains(out, failure) {
 				t.Fatalf("fault not detected by intended assertion: %v\n%s", err, out)
 			}
+		} else if profile == "project-test-v1" {
+			if err != nil || !strings.Contains(out, "ok  \tmcpshka.sandbox/fixture/internal/probe\t") || strings.Contains(out, "(cached)") || strings.Contains(out, "[no test files]") {
+				t.Fatalf("real Go sandbox failed: %v\n%s", err, out)
+			}
+			t.Log("unchanged go test executed all four nested workload probes")
 		} else if err != nil || !strings.Contains(out, "guest-probe-ok") {
 			t.Fatalf("real sandbox failed: %v\n%s", err, out)
 		}
@@ -226,11 +256,10 @@ func TestWorkerSandboxIsolationE2E(t *testing.T) {
 			}
 		}
 	}
-	for _, profile := range []string{"isolated-v1", "project-test-v1"} {
-		for _, mode := range []string{"python", "bash", "make", "npm"} {
-			t.Run(profile+"/"+mode, func(t *testing.T) { run(t, profile, mode, "") })
-		}
+	for _, mode := range []string{"python", "bash", "make", "npm"} {
+		t.Run("isolated-v1/"+mode, func(t *testing.T) { run(t, "isolated-v1", mode, "") })
 	}
+	t.Run("project-test-v1/go-test", func(t *testing.T) { run(t, "project-test-v1", "", "") })
 	for _, fault := range []string{"host_mount", "host_network", "host_proc"} {
 		t.Run("fault/"+fault, func(t *testing.T) { run(t, "isolated-v1", "python", fault) })
 	}
