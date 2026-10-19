@@ -104,11 +104,18 @@ guest PID namespace. Deliberately exposing the host canary, host network or
 host procfs must fail the intended
 assertion, proving the harness detects these faults.
 
-The project-test mount case substitutes a trusted guest probe after the command
-delimiter. It verifies real mount properties, not the Go toolchain or root
-constructor/permit admission. Root systemd cgroup limits, descendant fencing,
+The project-test case executes the unchanged `go test -p 1 ./internal/probe`
+command. A minimal offline Go package calls Python, Bash, Make and npm and
+requires all four namespace, read-only source and host-access probes to pass.
+The Go build starts with empty private tmpfs caches under the existing 256 MiB
+limit. CI places its pinned Go toolchain under `/usr/local/go` on the disposable
+runner so the existing `/usr` mount exposes it; no sandbox mount or command is
+substituted. Its version and bounded copy size/free space are checked.
+
+Root constructor/permit admission, systemd cgroup limits, descendant fencing,
 concurrent project leases and native H96 end-to-end execution need their own
 acceptance. This workflow supplements the five release gates and does not mark
 full P2 complete. Default unit runs explicitly skip this cloud-only test;
-opted-in runs fail if the sandbox is unavailable. The workflow additionally
-requires all eleven real workload/fault subcases to pass without skips.
+opted-in runs fail if the sandbox is unavailable. The workflow requires all
+eight workload/fault subcases to pass without skips, including the actual Go
+package run with all four nested workloads. A cached/no-tests result is rejected.

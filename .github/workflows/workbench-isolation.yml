@@ -54,6 +54,20 @@ jobs:
           timeout 60s meson compile -C "$dep/build" -j 2
           "$dep/build/bwrap" --version > "$RUNNER_TEMP/mcpshka-isolation-results/bubblewrap-version.txt"
           sha256sum "$dep/build/bwrap" > "$RUNNER_TEMP/mcpshka-isolation-results/bubblewrap-sha256.txt"
+      - name: Place the pinned Go toolchain inside the existing usr mount
+        run: |
+          set -eu
+          toolchain="$(go env GOROOT)"
+          bytes="$(du -sb "$toolchain" | cut -f1)"
+          test "$bytes" -le 536870912
+          available="$(df -PB1 /usr/local | awk 'NR==2 {print $4}')"
+          test "$available" -ge "$((bytes + 3221225472))"
+          if test "$(readlink -f "$toolchain")" != /usr/local/go; then
+            test ! -e /usr/local/go
+            timeout 60s sudo cp -a "$toolchain" /usr/local/go
+          fi
+          test "$(/usr/local/go/bin/go version)" = "$(go version)"
+          /usr/local/go/bin/go version >> "$RUNNER_TEMP/mcpshka-isolation-results/toolchain.txt"
       - name: Execute actual namespace and nested-code acceptance
         shell: bash
         run: |
@@ -61,7 +75,7 @@ jobs:
           # No sudo, sysctl changes, setuid helper or fallback to unconfined execution.
           export MCPSHKA_SANDBOX_E2E=1
           export MCPSHKA_SANDBOX_E2E_BWRAP="$RUNNER_TEMP/mcpshka-isolation-dependency/build/bwrap"
-          timeout 240s go test -p 1 -count=1 -json ./internal/executor -run '^TestWorkerSandboxIsolationE2E$' -timeout 180s 2>&1 | (ulimit -f 16384; tee "$RUNNER_TEMP/mcpshka-isolation-results/checks.jsonl")
+          timeout 360s go test -p 1 -count=1 -json ./internal/executor -run '^TestWorkerSandboxIsolationE2E$' -timeout 300s 2>&1 | (ulimit -f 16384; tee "$RUNNER_TEMP/mcpshka-isolation-results/checks.jsonl")
       - name: Require all real cases and fault controls to pass
         run: |
           python3 - <<'PYCASE'
@@ -70,7 +84,8 @@ jobs:
           log=Path(os.environ['RUNNER_TEMP'])/'mcpshka-isolation-results/checks.jsonl'
           events=[json.loads(line) for line in log.read_text().splitlines() if line.startswith('{')]
           name='TestWorkerSandboxIsolationE2E'
-          cases={name+'/'+profile+'/'+mode for profile in ('isolated-v1','project-test-v1') for mode in ('python','bash','make','npm')}
+          cases={name+'/isolated-v1/'+mode for mode in ('python','bash','make','npm')}
+          cases.add(name+'/project-test-v1/go-test')
           cases|={name+'/fault/'+fault for fault in ('host_mount','host_network','host_proc')}
           passed={e.get('Test') for e in events if e.get('Action')=='pass'}
           assert cases|{name} <= passed, 'missing real acceptance cases: '+str(cases-passed)
