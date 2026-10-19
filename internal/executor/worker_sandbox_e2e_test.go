@@ -138,7 +138,9 @@ func TestWorkerSandboxIsolationE2E(t *testing.T) {
 			fixture := fmt.Sprintf(`package probe
 import ("bytes"; "os/exec"; "testing")
 func TestNestedWorkloads(t *testing.T) {
- out, err := exec.Command("python3", "-I", "-c", %q).CombinedOutput()
+ cmd := exec.Command("python3", "-I", "-c", %q)
+ cmd.Dir = "/workspace"
+ out, err := cmd.CombinedOutput()
  if err != nil { t.Fatalf("nested workloads: %%v\n%%s", err, out) }
  if bytes.Count(out, []byte("guest-probe-ok")) != 4 { t.Fatalf("missing workload probes: %%s", out) }
 }
