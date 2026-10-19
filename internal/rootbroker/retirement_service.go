@@ -12,8 +12,16 @@ import (
 )
 
 func validateRetirementRequest(args []string) error {
-	if len(args) != 7 || args[0] != "retire-deployment" || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" || !adminDeploymentID.MatchString(args[3]) || !validHash(args[4]) || !validHash(args[5]) || len(args[6]) > 200 || strings.TrimSpace(args[6]) == "" || strings.ContainsAny(args[6], "\r\n\x00") || strings.HasPrefix(args[6], "-") {
+	if len(args) != 7 || args[0] != "retire-deployment" || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" || !adminDeploymentID.MatchString(args[3]) || !validHash(args[4]) || !validHash(args[5]) || ValidateRetirementReasonV1(args[6]) != nil {
 		return errors.New("invalid fixed deployment retirement")
+	}
+	return nil
+}
+
+// Keep these original protocol rules immutable: they prove rejection before any worker.
+func ValidateRetirementReasonV1(reason string) error {
+	if len(reason) > 200 || strings.TrimSpace(reason) == "" || strings.ContainsAny(reason, "\r\n\x00") || strings.HasPrefix(reason, "-") {
+		return errors.New("retirement reason requires 1..200 bytes, no CR/LF/NUL or leading dash")
 	}
 	return nil
 }

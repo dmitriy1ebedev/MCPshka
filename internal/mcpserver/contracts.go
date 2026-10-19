@@ -513,6 +513,9 @@ func registerContractTools(r *toolRegistry) {
 			return nil, nil, errors.New("receipt tool mismatch")
 		}
 		out := map[string]any{"receipt": status, "outcome": "UNKNOWN", "retry_allowed": false}
+		if in.Tool == "admin_session_retire_deployment" && status.State == idempotency.Failed && strings.HasPrefix(status.Error, retirementRejectedBeforeWorker) {
+			out["outcome"] = "rejected_before_execution"
+		}
 		if status.State == idempotency.Completed {
 			out["outcome"] = "handler_completed"
 		}

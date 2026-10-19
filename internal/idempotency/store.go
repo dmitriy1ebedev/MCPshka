@@ -164,6 +164,14 @@ func (s *Store) Fail(key, operation, fingerprint string, operationErr error) err
 	return s.finish(key, operation, fingerprint, Failed, nil, message)
 }
 
+// Reconciliation must not use the legacy file backend's unconditional rename.
+func (s *Store) FailPendingCAS(key, operation, fingerprint string, operationErr error) error {
+	if s.database == nil {
+		return errors.New("pending reconciliation requires SQLite compare-and-swap")
+	}
+	return s.Fail(key, operation, fingerprint, operationErr)
+}
+
 func (s *Store) Lookup(key string) (Status, error) {
 	key = strings.TrimSpace(key)
 	if key == "" {
