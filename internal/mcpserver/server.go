@@ -638,6 +638,9 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		sum := sha256.Sum256([]byte(key))
 		ledgerKey := "contract:" + hex.EncodeToString(sum[:])
 		operation := "contract/" + tool.Name
+		if err := r.retirementPreflight(tool.Name, input, ledgerKey, operation, fingerprint); err != nil {
+			return nil, zero, err
+		}
 		token, _ := input["contract_approval_token"].(string)
 		cleanupFingerprint, _ := input["expected_fingerprint"].(string)
 		irreversible := c.Irreversible && !(tool.Name == "project_cleanup_candidates" && cleanupFingerprint == "")
