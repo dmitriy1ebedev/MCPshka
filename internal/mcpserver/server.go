@@ -41,7 +41,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.1.147"
+const Version = "0.1.148"
 
 type EmptyInput struct{}
 
@@ -1667,6 +1667,9 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 				PlanHash:         in.PlanHash,
 				Env:              in.Env,
 			}
+			// Match project_test: disk-backed test fixtures must retain the disk reserve.
+			_, customTemp := in.Env["TMPDIR"]
+			opts.PrivateTemp = filepath.Base(in.Command) == "go" && len(in.Args) > 0 && in.Args[0] == "test" && !customTemp
 			if in.CPUTimeSeconds > 0 {
 				opts.CPUTimeLimit = time.Duration(in.CPUTimeSeconds) * time.Second
 			}
