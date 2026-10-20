@@ -74,6 +74,10 @@ func legacyLeaseServiceArgs(args []string) (string, []string, error) {
 		"--property=BindReadOnlyPaths=" + bind,
 		"--property=ReadWritePaths=/var/lib/mcpshka /var/lib/mcpshka-executor",
 		"--property=CapabilityBoundingSet=" + capabilities,
+		// statestore drops sqlite3 to the database owner. With NoNewPrivileges
+		// and seccomp sandboxing PID1 otherwise denies that setresuid (EPERM),
+		// leaving the worker without SQLite lease authority.
+		"--property=AmbientCapabilities=CAP_SETUID CAP_SETGID",
 		"--property=RestrictAddressFamilies=AF_UNIX", "--property=RestrictNamespaces=yes",
 		"--property=ProtectKernelTunables=yes", "--property=ProtectKernelModules=yes", "--property=ProtectControlGroups=yes",
 		"/usr/local/libexec/mcpshka-broker", "lease-recovery-worker"}

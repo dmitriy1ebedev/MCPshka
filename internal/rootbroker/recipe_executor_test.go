@@ -25,7 +25,7 @@ func TestRecipePrepareContractAndUnit(t *testing.T) {
 		t.Fatal("prepare action not routed")
 	}
 	text := strings.Join(args, "\n")
-	for _, wanted := range []string{"--wait", "--pipe", "RuntimeMaxSec=45s", "MemoryMax=256M", "TasksMax=16", "CPUQuota=50%", "KillMode=control-group", "ProtectHome=tmpfs", "BindReadOnlyPaths=/root/repos", "ReadWritePaths=/var/lib/mcpshka-executor", "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX", "RestrictNamespaces=yes", "recipe-prepare-worker"} {
+	for _, wanted := range []string{"--wait", "--pipe", "RuntimeMaxSec=45s", "MemoryMax=256M", "TasksMax=16", "CPUQuota=50%", "KillMode=control-group", "ProtectHome=tmpfs", "BindReadOnlyPaths=/root/repos", "ReadWritePaths=/var/lib/mcpshka-executor", "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX", "RestrictNamespaces=yes", "AmbientCapabilities=CAP_SETUID CAP_SETGID", "recipe-prepare-worker"} {
 		if !strings.Contains(text, wanted) {
 			t.Fatal("missing boundary", wanted)
 		}

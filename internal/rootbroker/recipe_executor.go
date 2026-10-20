@@ -67,7 +67,11 @@ func recipePrepareServiceArgs(args []string) (string, []string, error) {
 		"--property=RuntimeMaxSec=45s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=256M", "--property=CPUQuota=50%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=134217728",
 		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=PrivateNetwork=yes",
 		"--property=ProtectSystem=strict", "--property=ProtectHome=tmpfs", "--property=BindReadOnlyPaths=/root/repos", "--property=ReadWritePaths=" + executor.AuthorityRoot,
-		"--property=CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID", "--property=RestrictAddressFamilies=AF_UNIX", "--property=RestrictNamespaces=yes",
+		"--property=CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID",
+		// Git probes drop to the service UID; NoNewPrivileges plus seccomp
+		// sandboxing makes PID1 deny that setresuid without ambient caps.
+		"--property=AmbientCapabilities=CAP_SETUID CAP_SETGID",
+		"--property=RestrictAddressFamilies=AF_UNIX", "--property=RestrictNamespaces=yes",
 		"--property=ProtectKernelTunables=yes", "--property=ProtectKernelModules=yes", "--property=ProtectControlGroups=yes",
 		executorHelper, "recipe-prepare-worker"}
 	return unit, append(command, args...), nil

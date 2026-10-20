@@ -24,7 +24,7 @@ func TestLegacyLeaseWorkerBoundaries(t *testing.T) {
 		t.Fatal("unstable request identity")
 	}
 	joined := strings.Join(command, "\n")
-	for _, required := range []string{"--pipe", "--wait", "RuntimeMaxSec=45s", "MemoryMax=128M", "CPUQuota=50%", "TasksMax=16", "KillMode=control-group", "NoNewPrivileges=yes", "PrivateNetwork=yes", "ProtectHome=tmpfs", "ProtectSystem=strict", "BindReadOnlyPaths=/root/repos/mcpshka", "ReadWritePaths=/var/lib/mcpshka /var/lib/mcpshka-executor", "CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_SYS_PTRACE", "RestrictAddressFamilies=AF_UNIX"} {
+	for _, required := range []string{"--pipe", "--wait", "RuntimeMaxSec=45s", "MemoryMax=128M", "CPUQuota=50%", "TasksMax=16", "KillMode=control-group", "NoNewPrivileges=yes", "PrivateNetwork=yes", "ProtectHome=tmpfs", "ProtectSystem=strict", "BindReadOnlyPaths=/root/repos/mcpshka", "ReadWritePaths=/var/lib/mcpshka /var/lib/mcpshka-executor", "CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_SYS_PTRACE", "AmbientCapabilities=CAP_SETUID CAP_SETGID", "RestrictAddressFamilies=AF_UNIX"} {
 		if !strings.Contains(joined, required) {
 			t.Fatalf("missing worker boundary: %s", required)
 		}
