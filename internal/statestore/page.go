@@ -17,7 +17,7 @@ func (db *DB) ListPage(ctx context.Context, prefix, after string, limit int) ([]
 	if limit < 1 || limit > 128 || (prefix != "" && !validKey(strings.TrimSuffix(prefix, "/"))) || (after != "" && (!validKey(after) || !strings.HasPrefix(after, prefix))) {
 		return nil, errors.New("invalid bounded state scan")
 	}
-	sql := "SELECT hex(path) FROM records WHERE substr(path,1,length(" + text(prefix) + "))=" + text(prefix) + " AND path>" + text(after) + " ORDER BY path LIMIT " + strconv.Itoa(limit) + ";"
+	sql := "SELECT hex(path) FROM records WHERE " + prefixWhere(prefix) + " AND path>" + text(after) + " ORDER BY path LIMIT " + strconv.Itoa(limit) + ";"
 	out, err := db.runContext(ctx, sql)
 	if err != nil {
 		return nil, err

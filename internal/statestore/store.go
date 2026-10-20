@@ -156,7 +156,7 @@ func (db *DB) PutIfAbsentBounded(key string, payload []byte, prefix string, capa
 	if prefix == "" || !validKey(strings.TrimSuffix(prefix, "/")) || !strings.HasPrefix(key, prefix) || capacity < 1 || capacity > 10000 {
 		return false, errors.New("invalid bounded state namespace")
 	}
-	condition := " WHERE (SELECT count(*) FROM records WHERE substr(path,1,length(" + text(prefix) + "))=" + text(prefix) + ")<" + strconv.Itoa(capacity)
+	condition := " WHERE (SELECT count(*) FROM records WHERE " + prefixWhere(prefix) + ")<" + strconv.Itoa(capacity)
 	return db.putIfAbsentWhere(key, payload, condition)
 }
 
@@ -204,7 +204,7 @@ func (db *DB) Count(prefix string) (int64, error) {
 	if prefix != "" && !validKey(strings.TrimSuffix(prefix, "/")) {
 		return 0, errors.New("invalid state prefix")
 	}
-	out, err := db.run("SELECT count(*) FROM records WHERE substr(path,1,length(" + text(prefix) + "))=" + text(prefix) + ";")
+	out, err := db.run("SELECT count(*) FROM records WHERE " + prefixWhere(prefix) + ";")
 	if err != nil {
 		return 0, err
 	}
@@ -219,7 +219,7 @@ func (db *DB) List(prefix string) ([]string, error) {
 	if prefix != "" && !validKey(strings.TrimSuffix(prefix, "/")) {
 		return nil, errors.New("invalid state prefix")
 	}
-	out, err := db.run("SELECT hex(path) FROM records WHERE substr(path,1,length(" + text(prefix) + "))=" + text(prefix) + " ORDER BY path LIMIT 10001;")
+	out, err := db.run("SELECT hex(path) FROM records WHERE " + prefixWhere(prefix) + " ORDER BY path LIMIT 10001;")
 	if err != nil {
 		return nil, err
 	}

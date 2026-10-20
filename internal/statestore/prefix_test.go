@@ -1,0 +1,73 @@
+package statestore
+
+import (
+	"bytes"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestPrefixRangeMatchesBytePrefixOnly(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"job", "jobs", "jobs/a", "jobs/b/c", "jobs0", "jobs.x", "jobsz/a", "jobs/я"} {
+		if err := db.Put(key, []byte(key)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keys, err := db.List("jobs/")
+	if err != nil || strings.Join(keys, ",") != "jobs/a,jobs/b/c,jobs/я" {
+		t.Fatalf("keys=%v err=%v", keys, err)
+	}
+	if n, err := db.Count("jobs/"); err != nil || n != 3 {
+		t.Fatalf("count=%d err=%v", n, err)
+	}
+	if n, err := db.Count(""); err != nil || n != 8 {
+		t.Fatalf("all=%d err=%v", n, err)
+	}
+	if got := prefixWhere("a\xff\xff"); !strings.Contains(got, "path<"+text("b")) {
+		t.Fatalf("upper bound %q", got)
+	}
+	if got := prefixWhere("\xff"); strings.Contains(got, "path<") {
+		t.Fatalf("unbounded prefix %q", got)
+	}
+}
+
+func TestScanPagesByBytesAndVisitsEveryRecordInOrder(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	big := bytes.Repeat([]byte("x"), maxRecord)
+	var want []string
+	for i := 0; i < 300; i++ {
+		key := fmt.Sprintf("jobs/%04d", i)
+		payload := []byte(key)
+		if i == 5 || i == 6 || i == 270 {
+			payload = big
+		}
+		if err := db.Put(key, payload); err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, key)
+	}
+	if err := db.Put("jobsx", []byte("outside")); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	if err := db.Scan("jobs/", func(key string, payload []byte) error {
+		if len(payload) != maxRecord && string(payload) != key {
+			return fmt.Errorf("payload mismatch for %s", key)
+		}
+		got = append(got, key)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("scan visited %d keys, want %d", len(got), len(want))
+	}
+}
