@@ -336,8 +336,6 @@ func TestFailedPipelineCompensatesAndFinalizesOnce(t *testing.T) {
 	stages := []string{"inspect", "modify", "test", "review", "commit", "build", "deploy", "reconnect", "verify", "cleanup"}
 	for index, stage := range stages {
 		t.Run(stage, func(t *testing.T) {
-			// Each stage owns its repository, state and job manager.
-			t.Parallel()
 			e, _, root, sha := canary(t, stage)
 			r, err := e.Start(root, "release", "failed-canary", sha, "P7")
 			if err != nil {
