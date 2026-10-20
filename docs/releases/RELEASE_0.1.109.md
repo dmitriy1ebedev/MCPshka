@@ -12,6 +12,6 @@ The compatible broker must be installed through the independently authorized ope
 
 The initial privileged scope remains Home Assistant automations.yaml. Applying the file reports reload_required; Home Assistant reload is a separate action. No generic root shell, arbitrary operation catalog, public MCP endpoint or cloud production credential is introduced.
 
-Operational maintenance is committed separately in `42f5aa2`: a fixed SHA-pinned broker updater and HTTP-before-tunnel startup ordering. All 73 native tests passed, including nine updater tests; merged main rootbroker and MCP server tests passed. An initial startup-race deployment rolled back to 108 successfully before the corrected deployment succeeded. See [broker maintenance](BROKER_UPGRADE_109.md).
+Operational maintenance is committed separately in `42f5aa2`: a fixed SHA-pinned broker updater and HTTP-before-tunnel startup ordering. All 73 native tests passed, including nine updater tests; merged main rootbroker and MCP server tests passed. An initial startup-race deployment rolled back to 108 successfully before the corrected deployment succeeded. See [broker maintenance](../history/BROKER_UPGRADE_109.md).
 
 Installed agent SHA-256: `8a24658c67242f439abde6d64db00e6bb2254a64ef70ede643da5f539c3e415c`. Rollback 108 SHA-256: `d3362d32083d28ddbbece2704b3f4d2da67dca3a8d581ac277e0d6d59d21f8c1`. Broker SHA-256: `03fa67e1a2cb873f3aada0957b334a922e8be22a3808a7eb13c336f10fcd0aba`.

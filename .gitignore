@@ -7,6 +7,6 @@ AGENTS.override.md
 ROADMAP.md
 .agents/
 error.log
-docs/AI_COORDINATION_ROADMAP.md
+/roadmap/
 /.mcpshka/profile.json
 /docs/CODEX_INTEGRATE_ALL_*.md

@@ -2,7 +2,7 @@
 
 Controller-only release on top of 0.1.152 (`claude/workbench-wiring`, PR #67).
 No broker, auth, policy or approval contract changes; the root updater helpers
-change in source and are installed separately (`UPDATER_HELPERS_REFRESH.md`).
+change in source and are installed separately (`docs/UPDATER_HELPERS_REFRESH.md`).
 
 ## Fixes
 
