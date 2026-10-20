@@ -1,6 +1,7 @@
 package rootbroker
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -82,6 +83,10 @@ func TestArchiveNamespaceDriftAlwaysHoldsWithoutOverwrite(t *testing.T) {
 				}
 			case "hardlink":
 				err = os.Link(p, filepath.Join(s.Root, "linked"))
+			}
+			if errors.Is(err, os.ErrPermission) && (kind == "special-file" || kind == "special-dir") {
+				// RestrictSUIDSGID sandboxes (e.g. MCPshka jobs) forbid the fixture itself.
+				t.Skip("setuid/setgid fixture forbidden by sandbox")
 			}
 			if err != nil {
 				t.Fatal(err)
