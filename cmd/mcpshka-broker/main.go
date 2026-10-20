@@ -57,6 +57,13 @@ func main() {
 			os.Exit(1)
 		}
 		os.Stdout.Write(raw)
+	case "integration-admin-worker":
+		raw, err := rootbroker.RunIntegrationAdminWorker(os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "integration admin worker:", err)
+			os.Exit(1)
+		}
+		os.Stdout.Write(raw)
 	case "lease-recovery-worker":
 		raw, err := rootbroker.RunLegacyLeaseWorker(os.Args[2:])
 		if err != nil {

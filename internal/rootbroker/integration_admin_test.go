@@ -1,0 +1,91 @@
+package rootbroker
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"mcpshka/internal/executor"
+	"mcpshka/internal/integrationqueue"
+)
+
+func pendingItemJSON(t *testing.T) string {
+	t.Helper()
+	item := integrationqueue.RuntimeItem{
+		Request: integrationqueue.Request{Owner: "owner:test", Path: "/root/repos/mcpshka", ID: "claude-0-1-153", Branch: "claude/0.1.153", Commit: strings.Repeat("a", 40),
+			TargetBranch: "main", TargetHead: strings.Repeat("b", 40), RoadmapSHA: strings.Repeat("c", 64), Scope: "P7"},
+		ExecutionID: strings.Repeat("d", 32), State: integrationqueue.Pending}
+	raw, err := json.Marshal(item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestIntegrationAdminRequiresSessionAndFixedIdentities(t *testing.T) {
+	session, owner := strings.Repeat("e", 32), "owner:test"
+	prepare := []string{"integration-test-prepare", session, owner, "/root/repos/mcpshka", strings.Repeat("a", 40)}
+	if err := validateIntegrationAdmin(prepare); err != nil {
+		t.Fatal(err)
+	}
+	approve := []string{"integration-approve", session, owner, strings.Repeat("1", 32), strings.Repeat("2", 32), pendingItemJSON(t)}
+	if err := validateIntegrationAdmin(approve); err != nil {
+		t.Fatal(err)
+	}
+	bad := [][]string{
+		{"integration-test-prepare", session, "local-stdio", "/root/repos/mcpshka", strings.Repeat("a", 40)},
+		{"integration-test-prepare", "short", owner, "/root/repos/mcpshka", strings.Repeat("a", 40)},
+		{"integration-test-prepare", session, owner, "/root/repos/../etc", strings.Repeat("a", 40)},
+		{"integration-test-prepare", session, owner, "/root/repos/mcpshka/sub", strings.Repeat("a", 40)},
+		{"integration-test-prepare", session, owner, "/root/repos/mcpshka", "HEAD"},
+		{"integration-approve", session, owner, "store", strings.Repeat("2", 32), pendingItemJSON(t)},
+		{"integration-approve", session, owner, strings.Repeat("1", 32), strings.Repeat("2", 32), `{"request":{}}`},
+		{"integration-approve", session, owner, strings.Repeat("1", 32), strings.Repeat("2", 32), strings.Replace(pendingItemJSON(t), `"pending"`, `"integrated"`, 1)},
+		{"integration-approve", session, owner, strings.Repeat("1", 32), strings.Repeat("2", 32), strings.Replace(pendingItemJSON(t), `{"request"`, `{"manifest":{},"request"`, 1)},
+		{"integration-merge", session, owner},
+	}
+	for _, args := range bad {
+		if validateIntegrationAdmin(args) == nil {
+			t.Fatal("accepted", args)
+		}
+	}
+}
+
+func TestIntegrationAdminUnitsKeepFixedBoundaries(t *testing.T) {
+	session, owner := strings.Repeat("e", 32), "owner:test"
+	unit, prepare, err := integrationAdminServiceArgs([]string{"integration-test-prepare", session, owner, "/root/repos/mcpshka", strings.Repeat("a", 40)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Join(prepare, "\n")
+	for _, want := range []string{"--no-block", "BindReadOnlyPaths=/root/repos " + executor.ModuleCacheRoot, "ReadWritePaths=" + executor.AuthorityRoot, "PrivateNetwork=yes", "ProtectHome=tmpfs", "NoNewPrivileges=yes", "integration-admin-worker\nintegration-test-prepare\n/root/repos/mcpshka\n"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("prepare unit missing %q", want)
+		}
+	}
+	if strings.Contains(text, "--wait") || strings.Contains(text, session) || strings.Contains(text, owner) {
+		t.Fatal("prepare must not block the broker or pass grant identities to the worker")
+	}
+	again, _, _ := integrationAdminServiceArgs([]string{"integration-test-prepare", session, owner, "/root/repos/mcpshka", strings.Repeat("a", 40)})
+	if again != unit {
+		t.Fatal("unstable preparation unit name")
+	}
+	_, approve, err := integrationAdminServiceArgs([]string{"integration-approve", session, owner, strings.Repeat("1", 32), strings.Repeat("2", 32), pendingItemJSON(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text = strings.Join(approve, "\n")
+	if !strings.Contains(text, "--wait") || strings.Contains(text, "--no-block") || strings.Contains(text, executor.ModuleCacheRoot) || !strings.Contains(text, "integration-approve\n"+owner+"\n") {
+		t.Fatal("approval unit boundaries changed", text)
+	}
+}
+
+func TestModuleTestBootstrapIsPerRepositoryAndCommit(t *testing.T) {
+	a := ModuleTestBootstrap("/root/repos/mcpshka", strings.Repeat("a", 40))
+	if a != ModuleTestBootstrap("/root/repos/mcpshka", strings.Repeat("a", 40)) || a == ModuleTestBootstrap("/root/repos/mcpshka", strings.Repeat("b", 40)) || a == ModuleTestBootstrap("/root/repos/other", strings.Repeat("a", 40)) || len(a) != 32 {
+		t.Fatal("bootstrap must be stable per repository and commit")
+	}
+	if _, _, err := executor.ModuleTestIdentity(a); err != nil {
+		t.Fatal(err)
+	}
+}

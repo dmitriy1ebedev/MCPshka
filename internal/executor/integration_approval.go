@@ -124,11 +124,11 @@ func IntegrationApprovalStatus(ctx context.Context, id string) (IntegrationAppro
 
 func (c *Controller) inspectIntegrationApprovalManifest(ctx context.Context, m Manifest, item integrationqueue.RuntimeItem, repo RepositoryIdentity) (IntegrationApproval, error) {
 	a, err := c.inspectIntegrationApproval(ctx, item, repo)
-	if err != nil || m.Purpose != "project-test-v1" || m.Pin != a.TestPin || !validSource(m.Source) || *m.Source != a.Source || len(m.Runs) != 1 {
+	if err != nil || !integrationTestPurpose(m.Purpose) || m.Pin != a.TestPin || !validSource(m.Source) || *m.Source != a.Source || len(m.Runs) != 1 {
 		return IntegrationApproval{}, ErrHold
 	}
 	spec, ok := m.Runs[a.LaunchID]
-	if !ok || spec.Profile != "project-test-v1" || spec.validate() != nil || strings.Join(spec.Command, " ") != "go test -p 1 ./"+a.Source.Package {
+	if !ok || !integrationTestRun(m, spec) {
 		return IntegrationApproval{}, ErrHold
 	}
 	return a, nil
@@ -173,7 +173,7 @@ func (c *Controller) recordIntegrationApproval(ctx context.Context, m Manifest, 
 	if ctx.Err() != nil {
 		return IntegrationApproval{}, ctx.Err()
 	}
-	if !validIntegrationPins(item, repo, review) || m.Purpose != "project-test-v1" || !validSource(m.Source) || m.Source.Repo != item.Request.Path || m.Source.Commit != item.Request.Commit || len(m.Runs) != 1 {
+	if !validIntegrationPins(item, repo, review) || !integrationTestPurpose(m.Purpose) || !validSource(m.Source) || m.Source.Repo != item.Request.Path || m.Source.Commit != item.Request.Commit || len(m.Runs) != 1 {
 		return IntegrationApproval{}, ErrHold
 	}
 	s, err := c.Inspect(ctx, m.Pin)
@@ -181,7 +181,7 @@ func (c *Controller) recordIntegrationApproval(ctx context.Context, m Manifest, 
 		return IntegrationApproval{}, ErrHold
 	}
 	spec, ok := m.Runs[s.Result.LaunchID]
-	if !ok || spec.Profile != "project-test-v1" || spec.validate() != nil || strings.Join(spec.Command, " ") != "go test -p 1 ./"+m.Source.Package {
+	if !ok || !integrationTestRun(m, spec) {
 		return IntegrationApproval{}, ErrHold
 	}
 	if item.Request.OwnedBranchID != "" {
@@ -292,4 +292,20 @@ func (c *Controller) integrationApprovalRepository(ctx context.Context, a Integr
 		return a.Repository, nil
 	}
 	return integrationRepository(ctx, a.Request.Path)
+}
+
+// Integration evidence is either the historical single-package permit or the
+// whole-module gate; both need the exact sealed command of their profile.
+func integrationTestPurpose(purpose string) bool {
+	return purpose == "project-test-v1" || purpose == ModuleTestPurpose
+}
+
+func integrationTestRun(m Manifest, spec RunSpec) bool {
+	if spec.validate() != nil || m.Source == nil {
+		return false
+	}
+	if m.Purpose == ModuleTestPurpose {
+		return spec.Profile == ModuleTestProfile && m.Source.Package == moduleTestPackage && moduleTestCommandMatches(spec.Command)
+	}
+	return m.Purpose == "project-test-v1" && spec.Profile == "project-test-v1" && strings.Join(spec.Command, " ") == "go test -p 1 ./"+m.Source.Package
 }

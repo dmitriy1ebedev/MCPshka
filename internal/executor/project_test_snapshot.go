@@ -281,12 +281,7 @@ func prepareSnapshotTest(ctx context.Context, bootstrapID, repo, commit, pkg, pu
 	if e != nil {
 		return Manifest{}, e
 	}
-	derive := func(label string) string {
-		sum := sha256.Sum256([]byte(purpose + ":" + bootstrapID + ":" + label))
-		return hex.EncodeToString(sum[:16])
-	}
-	p := Pin{PermitID: derive("permit"), LeaseID: derive("lease"), Generation: 1, ExecutionID: derive("execution")}
-	launch := derive("launch")
+	p, launch := snapshotIdentity(purpose, bootstrapID)
 	if m, e := readManifest(p.PermitID); e == nil {
 		if m.Purpose != purpose || m.Pin != p || m.Source == nil || m.Source.Repo != repo || m.Source.Commit != commit || m.Source.Package != pkg || m.Runs[launch].TimeoutSeconds != timeoutSeconds {
 			return Manifest{}, ErrHold
@@ -383,4 +378,14 @@ func snapshotGitCredential(account *user.User, lookupErr error) (*syscall.Creden
 		return nil, ErrHold
 	}
 	return &syscall.Credential{Uid: 994, Gid: uint32(gid), NoSetGroups: false}, nil
+}
+
+// snapshotIdentity derives the permit pin and launch from purpose and
+// bootstrap only, so observers can name a preparation without replaying it.
+func snapshotIdentity(purpose, bootstrapID string) (Pin, string) {
+	derive := func(label string) string {
+		sum := sha256.Sum256([]byte(purpose + ":" + bootstrapID + ":" + label))
+		return hex.EncodeToString(sum[:16])
+	}
+	return Pin{PermitID: derive("permit"), LeaseID: derive("lease"), Generation: 1, ExecutionID: derive("execution")}, derive("launch")
 }

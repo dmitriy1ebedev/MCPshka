@@ -197,3 +197,41 @@ func TestEscapeModulePathUsesCacheCaseEncoding(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestIntegrationEvidenceAcceptsOnlyExactTestProfiles(t *testing.T) {
+	module := Manifest{Purpose: ModuleTestPurpose, Source: &SourceSnapshot{Package: moduleTestPackage}}
+	spec := RunSpec{Profile: ModuleTestProfile, Command: append([]string(nil), moduleTestCommand...), WorkspaceDevice: 1, WorkspaceInode: 1}
+	if !integrationTestRun(module, spec) {
+		t.Fatal("whole-module evidence rejected")
+	}
+	single := Manifest{Purpose: "project-test-v1", Source: &SourceSnapshot{Package: "internal/probe"}}
+	if !integrationTestRun(single, RunSpec{Profile: "project-test-v1", Command: []string{"go", "test", "-p", "1", "./internal/probe"}, WorkspaceDevice: 1, WorkspaceInode: 1}) {
+		t.Fatal("historical single-package evidence rejected")
+	}
+	for _, m := range []Manifest{
+		{Purpose: ModuleTestPurpose, Source: &SourceSnapshot{Package: "internal/probe"}},
+		{Purpose: "project-recipe-test-v1", Source: &SourceSnapshot{Package: moduleTestPackage}},
+		{Purpose: ModuleTestPurpose},
+	} {
+		if integrationTestRun(m, spec) {
+			t.Fatal("mismatched evidence accepted", m.Purpose)
+		}
+	}
+	if integrationTestRun(module, RunSpec{Profile: "project-test-v1", Command: spec.Command, WorkspaceDevice: 1, WorkspaceInode: 1}) {
+		t.Fatal("module evidence accepted under another profile")
+	}
+	if !integrationTestPurpose(ModuleTestPurpose) || integrationTestPurpose("canary-v1") {
+		t.Fatal("integration purposes")
+	}
+}
+
+func TestModuleTestIdentityMatchesSnapshotDerivation(t *testing.T) {
+	p, launch, err := ModuleTestIdentity(strings.Repeat("a", 32))
+	want, wantLaunch := snapshotIdentity(ModuleTestPurpose, strings.Repeat("a", 32))
+	if err != nil || p != want || launch != wantLaunch {
+		t.Fatal("observer identity differs from preparation")
+	}
+	if _, _, err := ModuleTestIdentity("../x"); err == nil {
+		t.Fatal("invalid bootstrap accepted")
+	}
+}

@@ -389,3 +389,12 @@ func memAvailable() (uint64, error) {
 	}
 	return 0, ErrHold
 }
+
+// ModuleTestIdentity names an asynchronous preparation without replaying it.
+func ModuleTestIdentity(bootstrapID string) (Pin, string, error) {
+	if !idPattern.MatchString(bootstrapID) {
+		return Pin{}, "", ErrHold
+	}
+	p, launch := snapshotIdentity(ModuleTestPurpose, bootstrapID)
+	return p, launch, nil
+}

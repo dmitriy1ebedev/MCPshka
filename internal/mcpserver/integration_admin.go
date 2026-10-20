@@ -1,0 +1,61 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/integrationqueue"
+)
+
+type IntegrationTestPrepareInput struct {
+	SessionID string `json:"admin_session_id" jsonschema:"Active Face ID administrative session that covers this task."`
+	Path      string `json:"path" jsonschema:"Canonical repository root, for example /root/repos/mcpshka."`
+	Commit    string `json:"commit" jsonschema:"Full commit SHA of the integration candidate."`
+	// Preparation is idempotent per repository and commit; the key only
+	// satisfies the mutation contract's replay ledger.
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+type IntegrationApproveInput struct {
+	SessionID      string `json:"admin_session_id" jsonschema:"Active Face ID administrative session that covers this task."`
+	Path           string `json:"path" jsonschema:"Repository root of the pending integration item."`
+	ID             string `json:"id" jsonschema:"Pending integration item ID."`
+	StoreID        string `json:"store_id" jsonschema:"Protected repository store ID (32 hex)."`
+	PermitID       string `json:"permit_id" jsonschema:"Fenced successful whole-module test permit for the item's commit."`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+// Both actions need the owner's live Face ID grant; root re-checks Git
+// identities and test evidence itself. Neither runs Git effects or deploys.
+func registerIntegrationAdminTools(r *toolRegistry, e *integrationqueue.Runtime) {
+	closed := false
+	addTool(r, &mcp.Tool{Name: "integration_test_prepare", Description: "Seal a whole-module offline test permit (go test ./...) for an integration candidate commit under the active Face ID session. Asynchronous and idempotent per commit: returns PREPARING or the SEALED manifest with permit/launch IDs; poll with a new retry key (a repeated key replays the first reply). Launch, observe and fence it with exec_start command=mcpshka args=[executor-canary, launch|status|canary-fence, permit, launch].", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in IntegrationTestPrepareInput) (*mcp.CallToolResult, map[string]any, error) {
+		owner, err := adminOwner(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		out, err := runAdminSession[map[string]any](ctx, "integration-test-prepare", in.SessionID, owner, in.Path, in.Commit)
+		return nil, out, err
+	})
+	addTool(r, &mcp.Tool{Name: "integration_approve", Description: "Issue the root-sealed protected integration approval for a pending item under the active Face ID session. Root verifies the live branch and target heads, the fenced successful whole-module test of the exact commit and the protected store; the reviewer is the Face ID owner and the review digest covers the target..candidate diff. Then use integration_worker_launch.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in IntegrationApproveInput) (*mcp.CallToolResult, map[string]any, error) {
+		owner, err := adminOwner(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		status, err := e.Status(ctx, in.Path, in.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !status.Found || status.Item == nil || status.Item.State != integrationqueue.Pending {
+			return nil, nil, errors.New("pending integration item not found: HOLD")
+		}
+		item, err := json.Marshal(status.Item)
+		if err != nil {
+			return nil, nil, err
+		}
+		out, err := runAdminSession[map[string]any](ctx, "integration-approve", in.SessionID, owner, in.StoreID, in.PermitID, string(item))
+		return nil, out, err
+	})
+}

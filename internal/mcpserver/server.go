@@ -40,7 +40,7 @@ import (
 	"mcpshka/internal/workbenchruntime"
 )
 
-const Version = "0.1.153"
+const Version = "0.1.154"
 
 type EmptyInput struct{}
 
@@ -829,10 +829,12 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerPipelineTools(registry, pipelines)
 	integrations := c.integrations
 	registerIntegrationTools(registry, integrations)
+	registerIntegrationAdminTools(registry, integrations)
 	registerExecutorFenceTools(registry, manager)
 	registerExecutorRuntimeStatus(registry, manager)
 	registerIntegrationRecoveryTools(registry, manager)
 	registerIntegrationWorkerTools(registry, manager)
+	registerIntegrationPublishTool(registry, manager, c.Guard)
 	registerProjectContext(registry, manager)
 	registerCloudFanIn(registry)
 	registerCloudAgent(registry)

@@ -1,0 +1,271 @@
+package rootbroker
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"mcpshka/internal/executor"
+	"mcpshka/internal/integrationqueue"
+)
+
+// Integration actions run under the owner's active Face ID grant. The broker
+// checks the grant, then hands fixed arguments to a short root unit; the
+// daemon never supplies a manifest, test result, diff digest or reviewer.
+
+// integration-test-prepare SESSION OWNER REPO COMMIT
+// integration-approve SESSION OWNER STORE PERMIT ITEM_JSON
+func validateIntegrationAdmin(args []string) error {
+	if len(args) < 3 || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" {
+		return errors.New("integration action requires the administrative session and owner")
+	}
+	switch args[0] {
+	case "integration-test-prepare":
+		if len(args) != 5 || !recipeRepository.MatchString(args[3]) || filepath.Clean(args[3]) != args[3] || !validHex(args[4], 40) {
+			return errors.New("module test preparation requires an immediate repository and commit")
+		}
+		return nil
+	case "integration-approve":
+		if len(args) != 6 || !validHex(args[3], 32) || !validHex(args[4], 32) {
+			return errors.New("approval requires protected store and test permit identities")
+		}
+		_, err := decodeIntegrationItem(args[5])
+		return err
+	}
+	return errors.New("unsupported integration action")
+}
+
+func decodeIntegrationItem(raw string) (integrationqueue.RuntimeItem, error) {
+	var item integrationqueue.RuntimeItem
+	if len(raw) > 8192 {
+		return item, errors.New("integration item exceeds budget")
+	}
+	d := json.NewDecoder(strings.NewReader(raw))
+	d.DisallowUnknownFields()
+	if d.Decode(&item) != nil || d.Decode(new(any)) != io.EOF || !integrationqueue.ValidRequest(item.Request) || !validHex(item.ExecutionID, 32) || item.State != integrationqueue.Pending {
+		return item, errors.New("invalid pending integration item")
+	}
+	return item, nil
+}
+
+// ModuleTestBootstrap derives one permit per repository and commit, so a lost
+// reply is reconciled by preparing again: the sealed manifest is replayed.
+func ModuleTestBootstrap(repo, commit string) string {
+	return shaHex([]byte("integration-module:" + repo + ":" + commit))[:32]
+}
+
+func integrationAdminServiceArgs(args []string) (string, []string, error) {
+	if err := validateIntegrationAdmin(args); err != nil {
+		return "", nil, err
+	}
+	raw, _ := json.Marshal(args)
+	unit := "mcpshka-integration-admin-" + shaHex(raw)[:32]
+	worker := []string{executorHelper, "integration-admin-worker", args[0]}
+	binds := "/root/repos"
+	switch args[0] {
+	case "integration-test-prepare":
+		binds += " " + executor.ModuleCacheRoot
+		worker = append(worker, args[3], args[4])
+	case "integration-approve":
+		worker = append(worker, args[2], args[3], args[4], args[5])
+	}
+	// Preparation copies the module and its dependencies and may outlast the
+	// broker's 30s request budget, so it starts without waiting; callers
+	// observe the derived permit. Approval is small and stays synchronous.
+	mode := []string{"--wait", "--pipe"}
+	if args[0] == "integration-test-prepare" {
+		mode = []string{"--no-block"}
+	}
+	command := append([]string{"--unit=" + unit, "--collect", "--quiet"}, mode...)
+	command = append(command,
+		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
+		"--property=RuntimeMaxSec=170s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=512M", "--property=CPUQuota=50%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=1073741824",
+		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=PrivateNetwork=yes",
+		"--property=ProtectSystem=strict", "--property=ProtectHome=tmpfs", "--property=BindReadOnlyPaths="+binds, "--property=ReadWritePaths="+executor.AuthorityRoot,
+		"--property=CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER",
+		// Git reads drop to the service UID; ambient caps let PID1-sandboxed
+		// setresuid succeed under NoNewPrivileges, as for recipe preparation.
+		"--property=AmbientCapabilities=CAP_SETUID CAP_SETGID",
+		"--property=RestrictAddressFamilies=AF_UNIX", "--property=RestrictNamespaces=yes",
+		"--property=ProtectKernelTunables=yes", "--property=ProtectKernelModules=yes", "--property=ProtectControlGroups=yes")
+	return unit, append(command, worker...), nil
+}
+
+func runIntegrationAdmin(ctx context.Context, args []string) ([]byte, error) {
+	unit, command, err := integrationAdminServiceArgs(args)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateRootOwnedExecutable(executorHelper); err != nil {
+		return nil, err
+	}
+	lock, _, err := adminLegacyLeaseSession(args, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	lock.Close()
+	if args[0] == "integration-test-prepare" {
+		return startModulePrepare(ctx, args, unit, command)
+	}
+	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
+	out, stderr := &limitedBuffer{limit: 65536}, &limitedBuffer{limit: 4096}
+	cmd.Stdout, cmd.Stderr = out, stderr
+	if err := cmd.Run(); err != nil || out.truncated || stderr.truncated {
+		return nil, fmt.Errorf("integration %s outcome UNKNOWN; inspect unit %s and executor status before any retry: %.4096s", args[0], unit, stderr.Bytes())
+	}
+	if !json.Valid(out.Bytes()) {
+		return nil, errors.New("invalid integration worker result: UNKNOWN")
+	}
+	return out.Bytes(), nil
+}
+
+// RunIntegrationAdminWorker runs inside the fixed unit above as root.
+func RunIntegrationAdminWorker(args []string) ([]byte, error) {
+	if os.Geteuid() != 0 || len(args) == 0 {
+		return nil, executor.ErrHold
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 160*time.Second)
+	defer cancel()
+	switch args[0] {
+	case "integration-test-prepare":
+		if len(args) != 3 || !recipeRepository.MatchString(args[1]) || !validHex(args[2], 40) {
+			return nil, executor.ErrHold
+		}
+		m, err := executor.PrepareModuleTest(ctx, ModuleTestBootstrap(args[1], args[2]), args[1], args[2])
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(m)
+	case "integration-approve":
+		if len(args) != 5 || !safeOwner(args[1]) || !validHex(args[2], 32) || !validHex(args[3], 32) {
+			return nil, executor.ErrHold
+		}
+		item, err := decodeIntegrationItem(args[4])
+		if err != nil {
+			return nil, err
+		}
+		digest, err := integrationReviewDigest(ctx, item.Request)
+		if err != nil {
+			return nil, err
+		}
+		review := executor.IntegrationReview{Reviewer: "webauthn:" + args[1], Digest: digest}
+		a, err := executor.ApproveProtectedIntegration(ctx, args[3], item, review, args[2])
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(a)
+	}
+	return nil, executor.ErrHold
+}
+
+// integrationReviewDigest proves the approval covers the exact live branch and
+// target, and binds the reviewed change set: target..candidate diff bytes.
+func integrationReviewDigest(ctx context.Context, r integrationqueue.Request) (string, error) {
+	account, err := user.Lookup("mcpshka")
+	if err != nil || account.Uid != "994" {
+		return "", executor.ErrHold
+	}
+	gid, err := strconv.ParseUint(account.Gid, 10, 32)
+	if err != nil || gid == 0 {
+		return "", executor.ErrHold
+	}
+	git := func(out io.Writer, args ...string) error {
+		fixed := []string{"--no-replace-objects", "--no-lazy-fetch", "-c", "safe.directory=" + r.Path, "-c", "protocol.allow=never", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "diff.external=", "-C", r.Path}
+		cmd := exec.CommandContext(ctx, "/usr/bin/git", append(fixed, args...)...)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0"}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 994, Gid: uint32(gid)}}
+		cmd.Stdout = out
+		if cmd.Run() != nil {
+			return executor.ErrHold
+		}
+		return nil
+	}
+	ref := func(name string) (string, error) {
+		var b bytes.Buffer
+		if err := git(&limitedBuffer{limit: 128}, "check-ref-format", "refs/heads/"+name); err != nil {
+			return "", err
+		}
+		if err := git(&b, "rev-parse", "--verify", "refs/heads/"+name+"^{commit}"); err != nil {
+			return "", err
+		}
+		return strings.TrimSpace(b.String()), nil
+	}
+	if head, err := ref(r.Branch); err != nil || head != r.Commit {
+		return "", errors.New("candidate branch moved since admission: HOLD")
+	}
+	if target, err := ref(r.TargetBranch); err != nil || target != r.TargetHead {
+		return "", errors.New("integration target moved since admission: HOLD")
+	}
+	sum := sha256.New()
+	diff := &boundedHash{h: sum, limit: 256 << 20}
+	if err := git(diff, "diff", "--binary", "--no-color", "--no-ext-diff", r.TargetHead, r.Commit); err != nil || diff.exceeded {
+		return "", executor.ErrHold
+	}
+	return hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+type boundedHash struct {
+	h        io.Writer
+	n, limit int64
+	exceeded bool
+}
+
+func (b *boundedHash) Write(p []byte) (int, error) {
+	b.n += int64(len(p))
+	if b.n > b.limit {
+		b.exceeded = true
+		return 0, errors.New("diff budget exceeded")
+	}
+	return b.h.Write(p)
+}
+
+type modulePrepareState struct {
+	State    string             `json:"state"`
+	Unit     string             `json:"unit,omitempty"`
+	PermitID string             `json:"permit_id"`
+	LaunchID string             `json:"launch_id"`
+	Manifest *executor.Manifest `json:"manifest,omitempty"`
+}
+
+// startModulePrepare returns a sealed manifest when one exists; otherwise it
+// schedules the fixed unit once. A second call while it runs reports progress.
+func startModulePrepare(ctx context.Context, args []string, unit string, command []string) ([]byte, error) {
+	pin, launch, err := executor.ModuleTestIdentity(ModuleTestBootstrap(args[3], args[4]))
+	if err != nil {
+		return nil, err
+	}
+	out := modulePrepareState{State: "PREPARING", Unit: unit, PermitID: pin.PermitID, LaunchID: launch}
+	if _, m, err := executor.OpenPermit(pin.PermitID); err == nil {
+		if m.Purpose != executor.ModuleTestPurpose || m.Source == nil || m.Source.Repo != args[3] || m.Source.Commit != args[4] {
+			return nil, executor.ErrHold
+		}
+		out.State, out.Unit, out.Manifest = "SEALED", "", &m
+		return json.Marshal(out)
+	}
+	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
+	stderr := &limitedBuffer{limit: 4096}
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil {
+		// An existing unit with this exact name is the same preparation.
+		if strings.Contains(string(stderr.Bytes()), "already") {
+			return json.Marshal(out)
+		}
+		return nil, fmt.Errorf("module test preparation not scheduled; inspect unit %s: %.4096s", unit, stderr.Bytes())
+	}
+	return json.Marshal(out)
+}
