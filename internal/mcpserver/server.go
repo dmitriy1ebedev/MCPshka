@@ -39,9 +39,10 @@ import (
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/systeminfo"
 	"mcpshka/internal/verify"
+	"mcpshka/internal/workbenchruntime"
 )
 
-const Version = "0.1.149"
+const Version = "0.1.150"
 
 type EmptyInput struct{}
 
@@ -2737,6 +2738,8 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordina
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
+	// DIAG `make test` runs only through the sealed root Workbench recipe.
+	manager.SetExternalRuntime(workbenchruntime.New(p))
 	scopeMode := strings.ToLower(strings.TrimSpace(os.Getenv("MCPSHKA_JOB_SCOPES")))
 	if scopeMode != "0" && scopeMode != "false" && scopeMode != "off" {
 		if err := manager.EnableSystemdScopes(); err != nil {

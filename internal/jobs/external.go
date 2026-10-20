@@ -38,6 +38,15 @@ func (m *Manager) SetExternalRuntime(r ExternalRuntime) {
 	m.ReconcileUnknown(16)
 }
 
+func (m *Manager) ExternalRuntimeName() string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.external == nil {
+		return ""
+	}
+	return m.external.Name()
+}
+
 // Caller owns the admission reservation. No backend effect precedes persistence.
 func (m *Manager) startExternal(r ExternalRuntime, id, command string, args []string, cwd string, opts StartOptions) (Snapshot, error) {
 	reservation := true

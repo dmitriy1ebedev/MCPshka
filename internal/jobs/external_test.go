@@ -111,6 +111,9 @@ func TestExternalCancelAndRuntimeMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	m.SetExternalRuntime(&fakeExternal{name: "other"})
+	if m.ExternalRuntimeName() != "other" {
+		t.Fatalf("runtime name = %q", m.ExternalRuntimeName())
+	}
 	if _, err = m.Cancel(s.ID); err == nil {
 		t.Fatal("different runtime accepted binding")
 	}
