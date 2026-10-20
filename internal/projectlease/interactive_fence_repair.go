@@ -136,6 +136,10 @@ func (s *Service) PreviewInteractiveFenceRepair(path string, targetUID, targetGI
 	if err := s.writerAdmission(path); err != nil {
 		return InteractiveFenceRepairPlan{}, err
 	}
+	// writerAdmission trusts root; a fresh plan must still see any writer gate.
+	if _, err := s.database.Get(s.writerGateKey(path)); !errors.Is(err, os.ErrNotExist) {
+		return InteractiveFenceRepairPlan{}, errors.New("writer gate held or authority unavailable")
+	}
 	directory, fence, err := s.openRepairFence(targetUID, targetGID, path)
 	if err != nil {
 		return InteractiveFenceRepairPlan{}, err

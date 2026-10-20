@@ -172,8 +172,9 @@ func TestInteractiveFenceRepairHoldsBusyAuthority(t *testing.T) {
 				t.Fatal("HOLD changed fence ownership")
 			}
 			if problem == "live-project-reference" {
-				if err := s.writerAdmission(root); err == nil {
-					t.Fatal("partial repair lost its writer gate")
+				// writerAdmission trusts root, so prove the retained gate directly.
+				if gate, err := s.database.Get(s.writerGateKey(root)); err != nil || len(gate) == 0 {
+					t.Fatal("partial repair lost its writer gate", err)
 				}
 				key := "leases/" + filepath.Base(s.leasePath(root))
 				if claimed, err := s.database.PutIfAbsentUnlessGate(key, []byte("late holder"), s.writerGateKey(root)); err != nil || claimed {

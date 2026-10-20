@@ -51,6 +51,10 @@ func (r *Runtime) Match(command string, args []string, root string) bool {
 	if (command != "make" && command != "/usr/bin/make") || len(args) != 1 || args[0] != "test" {
 		return false
 	}
+	// Profile resolution probes Git without hook hardening; reject scope first.
+	if filepath.Dir(root) != "/root/repos" || filepath.Clean(root) != root {
+		return false
+	}
 	resolved, err := projectprofile.New(r.policy).Resolve(root)
 	// These sealed inputs implement the existing DIAG profile, not arbitrary recipes.
 	return err == nil && resolved.Source == "builtin" && resolved.Profile.Name == "diag"
