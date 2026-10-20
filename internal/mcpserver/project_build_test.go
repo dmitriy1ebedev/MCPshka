@@ -159,6 +159,9 @@ func TestEnvironment(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
+	if out.Job.MemoryLimitBytes != goTestMemoryLimit || out.Job.CPUTimeLimitSeconds != int64(goTestCPUTimeLimit/time.Second) {
+		t.Fatalf("Go test limits: memory=%d cpu=%d", out.Job.MemoryLimitBytes, out.Job.CPUTimeLimitSeconds)
+	}
 	tmp := filepath.Join(state, out.Job.ID, "tmp")
 	got, err := os.ReadFile(filepath.Join(tmp, "environment"))
 	if err != nil || string(got) != "2\n"+tmp {

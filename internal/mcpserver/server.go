@@ -2119,7 +2119,11 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 			opts := projectJobOptions(in.TimeoutSeconds, in.OutputLimitBytes)
 			if plan.Kind == "go" {
 				opts.PrivateTemp = true
-				opts.Env = map[string]string{"GOMAXPROCS": "2"}
+				// Linking large test binaries alongside the go command peaks just
+				// over 1 GiB on H96; a full suite also needs more than 30m CPU.
+				opts.Env = map[string]string{"GOMAXPROCS": "2", "GOMEMLIMIT": "640MiB"}
+				opts.MemoryLimitBytes = goTestMemoryLimit
+				opts.CPUTimeLimit = goTestCPUTimeLimit
 			}
 			job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
 			return ProjectTestResult{Plan: plan, Job: job}, err
@@ -2480,6 +2484,11 @@ func runIdempotent[T any](store *idempotency.Store, key, operation string, paylo
 	}
 	return out, nil
 }
+
+const (
+	goTestMemoryLimit  = int64(1536 * 1024 * 1024)
+	goTestCPUTimeLimit = time.Hour
+)
 
 func projectJobOptions(timeoutSeconds, outputLimitBytes int64) jobs.StartOptions {
 	opts := jobs.StartOptions{OutputLimitBytes: outputLimitBytes}
