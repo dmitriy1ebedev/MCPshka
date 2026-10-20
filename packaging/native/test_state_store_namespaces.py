@@ -40,13 +40,28 @@ class NamespaceTest(unittest.TestCase):
             self.assertEqual(store.activate(root)["records"], 10001)
             self.assertEqual(store.status(root)["payload_bytes"], 60006)
             with store.connect(root / "state.db") as db:
-                with self.assertRaisesRegex(ValueError, "record budget"):
-                    store.records(db)
+                # Production already holds >16k records; export must work.
+                self.assertEqual(len(store.records(db)), 10001)
+                limit = store.MAX_RECORDS
+                store.MAX_RECORDS = 10000
+                try:
+                    with self.assertRaisesRegex(ValueError, "record budget"):
+                        store.records(db)
+                finally:
+                    store.MAX_RECORDS = limit
                 db.execute("UPDATE records SET sha256='invalid' WHERE path='jobs/10000'")
             with self.assertRaisesRegex(ValueError, "invalid record"):
                 store.status(root)
             with self.assertRaisesRegex(ValueError, "invalid record"):
                 store.activate(root)
+
+    def test_deadline_scales_with_database_size(self):
+        mib = 1 << 20
+        self.assertEqual(store.deadline_seconds(0), 15)
+        self.assertEqual(store.deadline_seconds(1), 17)
+        self.assertEqual(store.deadline_seconds(32 * mib), 79)
+        self.assertEqual(store.deadline_seconds(store.MAX_BYTES), 143)
+        self.assertEqual(store.deadline_seconds(1 << 40), store.MAX_SECONDS)
 
     def test_unsafe_keys_fail(self):
         for key in ("", ".", "../x", "/x", "x/../y", "x//y", "x\x00y"):

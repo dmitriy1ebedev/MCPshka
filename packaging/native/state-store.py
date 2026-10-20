@@ -3,8 +3,16 @@
 import argparse, contextlib, hashlib, json, os, pathlib, sqlite3, stat, sys, tempfile, time
 MAX_BYTES=64*1024*1024
 MAX_RECORD=4*1024*1024
-MAX_RECORDS=10000
+MAX_RECORDS=250000
+# Validation time grows with the database: a fixed 15 s window rolled back a
+# deploy at 16k records. Base plus a per-MiB allowance, hard-capped.
+BASE_SECONDS=15
+SECONDS_PER_MIB=2
+MAX_SECONDS=300
 NAMES=('jobs','approvals','leases','idempotency','deploys','backups','rescues')
+
+def deadline_seconds(size):
+ return min(MAX_SECONDS,BASE_SECONDS+SECONDS_PER_MIB*((size+(1<<20)-1)//(1<<20)))
 
 def safe_path(value):
  p=pathlib.Path(value).absolute()
@@ -32,8 +40,9 @@ def atomic(path, data, owner=None):
 
 def _connect(path):
  path=safe_path(path)
- if not path.is_file() or path.stat().st_size>MAX_BYTES or path.stat().st_mode & 0o077:raise ValueError('private database required')
- uid=path.stat().st_uid;original=os.geteuid()
+ info=path.stat() if path.is_file() else None
+ if info is None or info.st_size>MAX_BYTES or info.st_mode & 0o077:raise ValueError('private database required')
+ uid=info.st_uid;original=os.geteuid()
  if original==0 and uid!=0:os.seteuid(uid)
  try:
   db=sqlite3.connect(path,timeout=4)
@@ -43,7 +52,7 @@ def _connect(path):
   if os.geteuid()!=original:os.seteuid(original)
  db.execute('PRAGMA trusted_schema=OFF')
  db.setlimit(sqlite3.SQLITE_LIMIT_LENGTH,2*MAX_RECORD+8192)
- deadline=time.monotonic()+15
+ deadline=time.monotonic()+deadline_seconds(info.st_size)
  db.set_progress_handler(lambda:time.monotonic()>deadline,1000)
  version=db.execute('PRAGMA user_version').fetchone()[0]
  if version not in (1,2):db.close();raise ValueError('unsupported schema')
@@ -73,7 +82,8 @@ def records(db):
 
 def summary(db):
  count=0;total=0
- for key,payload,digest in db.execute('SELECT path,payload,sha256 FROM records ORDER BY path'):
+ # Order is irrelevant for a count; skipping the sort keeps status cheap.
+ for key,payload,digest in db.execute('SELECT path,payload,sha256 FROM records'):
   if not key_ok(key) or not isinstance(payload,bytes) or len(payload)>MAX_RECORD or hashlib.sha256(payload).hexdigest()!=digest:raise ValueError('invalid record')
   count+=1;total+=len(payload)
   if total>MAX_BYTES:raise ValueError('record budget exceeded')
