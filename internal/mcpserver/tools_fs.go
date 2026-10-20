@@ -104,16 +104,26 @@ func registerFilesystemTools(registry *toolRegistry, d *serverDeps) {
 		Description: "Create or SHA-pinned atomic replacement of a regular file within allowed roots. Accepts base64 data up to 64 KiB; refuses symlink destination or stale file. No delete or chmod.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in FSWriteInput) (*mcp.CallToolResult, filesystem.AtomicWriteResult, error) {
-		payload := struct{ Path, ContentBase64, ExpectedSHA256 string }{in.Path, in.ContentBase64, in.ExpectedSHA256}
+		payload := struct{ Path, ContentBase64, ExpectedSHA256, LeaseTokenSHA256 string }{in.Path, in.ContentBase64, in.ExpectedSHA256, holderTokenDigest(in.LeaseToken)}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "fs_write", payload, func() (filesystem.AtomicWriteResult, error) {
 			var result filesystem.AtomicWriteResult
 			err := manager.WithIdleProject(filepath.Dir(in.Path), func() error {
-				if err := guard(filepath.Dir(in.Path), ""); err != nil {
+				apply := func() error {
+					var writeErr error
+					result, writeErr = files.AtomicWrite(in.Path, in.ContentBase64, in.ExpectedSHA256)
+					return writeErr
+				}
+				if in.LeaseToken == "" {
+					if err := guard(filepath.Dir(in.Path), ""); err != nil {
+						return err
+					}
+					return apply()
+				}
+				// Same holder path as fs_patch: workflow fencing still applies.
+				if err := pipelines.Guard(filepath.Dir(in.Path), ""); err != nil {
 					return err
 				}
-				var writeErr error
-				result, writeErr = files.AtomicWrite(in.Path, in.ContentBase64, in.ExpectedSHA256)
-				return writeErr
+				return leases.WithInteractiveHolder(filepath.Dir(in.Path), in.LeaseToken, apply)
 			})
 			return result, err
 		})
@@ -128,4 +138,14 @@ func registerFilesystemTools(registry *toolRegistry, d *serverDeps) {
 		out, err := artifactManager.Create(in.Path)
 		return nil, out, err
 	})
+}
+
+// holderTokenDigest keeps lease tokens out of idempotency receipts; an empty
+// token stays empty so tokenless requests keep their original fingerprint.
+func holderTokenDigest(token string) string {
+	if token == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
 }

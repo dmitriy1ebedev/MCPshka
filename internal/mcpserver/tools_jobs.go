@@ -216,7 +216,8 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 			CPUQuotaPercent  int
 			PlanHash         string
 			Env              map[string]string
-		}{in.Command, in.Args, in.Workdir, in.TimeoutSeconds, in.OutputLimitBytes, in.MemoryLimitBytes, in.CPUTimeSeconds, in.ProcessLimit, in.CPUQuotaPercent, in.PlanHash, in.Env}
+			LeaseTokenSHA256 string
+		}{in.Command, in.Args, in.Workdir, in.TimeoutSeconds, in.OutputLimitBytes, in.MemoryLimitBytes, in.CPUTimeSeconds, in.ProcessLimit, in.CPUQuotaPercent, in.PlanHash, in.Env, holderTokenDigest(in.LeaseToken)}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "exec_start", payload, func() (jobs.Snapshot, error) {
 			opts := jobs.StartOptions{
 				OutputLimitBytes: in.OutputLimitBytes,
@@ -226,6 +227,7 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 				ApprovalToken:    in.ApprovalToken,
 				PlanHash:         in.PlanHash,
 				Env:              in.Env,
+				HolderToken:      in.LeaseToken,
 			}
 			// Match project_test: disk-backed test fixtures must retain the disk reserve.
 			_, customTemp := in.Env["TMPDIR"]

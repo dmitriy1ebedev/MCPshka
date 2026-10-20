@@ -73,6 +73,30 @@ func (s *Service) WithInteractiveHolder(path, token string, effect func() error)
 	return effect()
 }
 
+// GuardHolder admits a job for the exact current interactive holder. The
+// holder already owns the project's writes; workflow and deployment fencing
+// still apply through the caller's pipeline guard.
+func (s *Service) GuardHolder(path, token string) error {
+	if token == "" || s.database == nil || s.stateErr != nil {
+		return errors.New("tracked interactive holder and SQLite authority required: HOLD")
+	}
+	root, err := s.projectRoot(path)
+	if err != nil {
+		return err
+	}
+	if err := s.writerAdmission(root); err != nil {
+		return err
+	}
+	holder, err := s.ValidateHolder(root, token)
+	if err != nil {
+		return err
+	}
+	if holder.OwnerJobID != "" || !validExecutionID(holder.ExecutionID) || holder.Generation == 0 || holder.ReconciliationRequired {
+		return errors.New("interactive holder identity requires reconciliation: HOLD")
+	}
+	return nil
+}
+
 // Guard applies at the shared native-job admission point. Reserved identities
 // are internal only; ordinary exec_start cannot impersonate a managed owner.
 func (s *Service) Guard(path, reservedID string) error {

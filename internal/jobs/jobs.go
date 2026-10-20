@@ -66,6 +66,9 @@ type StartOptions struct {
 	CPUQuotaPercent  int
 	ApprovalToken    string
 	PlanHash         string
+	// HolderToken lets the current interactive lease holder run jobs in its
+	// own project; it is checked at admission and never persisted.
+	HolderToken string
 }
 
 type Job struct {
@@ -154,6 +157,7 @@ type Manager struct {
 	external            ExternalRuntime
 	mu                  sync.RWMutex
 	leaseGuard          func(string, string) error
+	holderGuard         func(string, string) error
 	reapReferences      func() (map[string]bool, error)
 	jobs                map[string]*Job
 	ephemeral           map[string]*ephemeralReceipt
@@ -320,7 +324,16 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: cwd, Result: err.Error()})
 		return Snapshot{}, err
 	}
-	if m.leaseGuard != nil {
+	if opts.HolderToken != "" {
+		if opts.ReservedID != "" || m.holderGuard == nil {
+			m.mu.Unlock()
+			return Snapshot{}, errors.New("lease holder admission unavailable: HOLD")
+		}
+		if err := m.holderGuard(cwd, opts.HolderToken); err != nil {
+			m.mu.Unlock()
+			return Snapshot{}, err
+		}
+	} else if m.leaseGuard != nil {
 		if err := m.leaseGuard(cwd, opts.ReservedID); err != nil {
 			m.mu.Unlock()
 			return Snapshot{}, err

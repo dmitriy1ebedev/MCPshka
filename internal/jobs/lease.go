@@ -25,6 +25,14 @@ func (m *Manager) SetLeaseGuard(guard func(string, string) error) {
 	m.leaseGuard = guard
 }
 
+// SetHolderGuard admits jobs presented with the current interactive lease
+// token. Without it a held lease blocks every tokenless and token job alike.
+func (m *Manager) SetHolderGuard(guard func(string, string) error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.holderGuard = guard
+}
+
 // SetReapReferences supplies job IDs whose receipts other authorities (managed
 // leases) still depend on. Without it the reaper keeps every guarded job.
 func (m *Manager) SetReapReferences(references func() (map[string]bool, error)) {

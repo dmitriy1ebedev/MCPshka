@@ -336,3 +336,36 @@ func TestInteractiveAcquireRejectsUnusableFenceWithoutClaiming(t *testing.T) {
 		})
 	}
 }
+
+func TestInteractiveHolderMayRunItsOwnJobs(t *testing.T) {
+	s, root := heartbeatSQLiteService(t)
+	first, err := s.AcquireTracked(root, "operator-a", strings.Repeat("a", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.GuardHolder(root, ""); err == nil {
+		t.Fatal("job admitted without a holder token")
+	}
+	if err := s.GuardHolder(root, "wrong"); err == nil {
+		t.Fatal("foreign token admitted")
+	}
+	if err := s.GuardHolder(root, first.Token); err != nil {
+		t.Fatal("current holder could not run its own job", err)
+	}
+	if err := s.Guard(root, ""); err == nil {
+		t.Fatal("holder admission opened tokenless jobs")
+	}
+	if _, err := s.Release(root, first.Token); err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.AcquireTracked(root, "operator-b", strings.Repeat("b", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.GuardHolder(root, first.Token); err == nil {
+		t.Fatal("previous holder kept job admission")
+	}
+	if err := s.GuardHolder(root, second.Token); err != nil {
+		t.Fatal(err)
+	}
+}

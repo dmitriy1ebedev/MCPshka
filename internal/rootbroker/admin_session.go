@@ -27,6 +27,9 @@ const (
 	adminSessionPlanVersion = 2
 	adminSessionFile        = "admin-session-current.json"
 	adminSessionLock        = "admin-session.lock"
+	// One Face ID covers one task; closing the task ends it earlier. A grant
+	// nobody closed must not outlive a working day.
+	AdminSessionMaxAge = 24 * time.Hour
 )
 
 type AdminSession struct {
@@ -43,11 +46,12 @@ type AdminSession struct {
 type AdminSessionView struct {
 	AdminSession
 	ChallengeExpiresAt *time.Time `json:"challenge_expires_at,omitempty"`
+	GrantExpiresAt     *time.Time `json:"grant_expires_at,omitempty"`
 }
 
 func validateAdminSession(p AdminSession, now time.Time) error {
 	issued, err := time.Parse(time.RFC3339Nano, p.AuthorizedAt)
-	if p.Schema != AdminSessionSchema || p.Policy != AdminSessionPolicy || !validHex(p.ID, 32) || !safeOwner(p.Owner) || p.Owner == "local-stdio" || p.AuthMethod != "webauthn" || p.Generation <= 0 || p.Generation >= 1<<53 || err != nil || issued.IsZero() || issued.After(now) || (p.State != "active" && p.State != "revoked" && p.State != "closed") {
+	if p.Schema != AdminSessionSchema || p.Policy != AdminSessionPolicy || !validHex(p.ID, 32) || !safeOwner(p.Owner) || p.Owner == "local-stdio" || p.AuthMethod != "webauthn" || p.Generation <= 0 || p.Generation >= 1<<53 || err != nil || issued.IsZero() || issued.After(now) || (p.State != "active" && p.State != "revoked" && p.State != "closed" && p.State != "expired") {
 		return errors.New("invalid administrative session: HOLD")
 	}
 	return nil
@@ -103,7 +107,20 @@ func readAdminSession(root string, now time.Time) (AdminSession, error) {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return p, err
 	}
-	return p, validateAdminSession(p, now)
+	if err := validateAdminSession(p, now); err != nil {
+		return p, err
+	}
+	// Expiry is derived, not written: the record stays the audit of the grant,
+	// and a fresh Face ID can begin the next generation.
+	if p.State == "active" && !now.Before(adminSessionExpiry(p)) {
+		p.State = "expired"
+	}
+	return p, nil
+}
+
+func adminSessionExpiry(p AdminSession) time.Time {
+	issued, _ := time.Parse(time.RFC3339Nano, p.AuthorizedAt)
+	return issued.Add(AdminSessionMaxAge)
 }
 
 func requireAdminSession(p AdminSession, id, owner string, generation int64, now time.Time) error {
@@ -237,7 +254,12 @@ func adminSessionStatus(id, owner string, now time.Time) (AdminSessionView, erro
 		if p.ID != "" && p.Owner != owner {
 			return AdminSessionView{}, errors.New("administrative session belongs to another owner")
 		}
-		return AdminSessionView{AdminSession: p}, nil
+		view := AdminSessionView{AdminSession: p}
+		if p.State == "active" || p.State == "expired" {
+			expires := adminSessionExpiry(p)
+			view.GrantExpiresAt = &expires
+		}
+		return view, nil
 	}
 	raw, err := readAdminRecord(passkeySessionPath(id), 65536)
 	if os.IsNotExist(err) {

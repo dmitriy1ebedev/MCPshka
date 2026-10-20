@@ -205,6 +205,7 @@ type ExecStartInput struct {
 	ApprovalToken    string            "json:\"approval_token,omitempty\" jsonschema:\"One-time token bound to this exact destructive command, arguments, workdir and plan_hash.\""
 	PlanHash         string            "json:\"plan_hash,omitempty\" jsonschema:\"SHA-256 trusted plan digest required when consuming a destructive approval token.\""
 	Env              map[string]string `json:"env,omitempty" jsonschema:"Explicit additional environment variables; baseline keys cannot be overridden."`
+	LeaseToken       string            "json:\"lease_token,omitempty\" jsonschema:\"Optional current interactive lease token: the holder may run jobs in its own leased project.\""
 	IdempotencyKey   string            "json:\"idempotency_key\" jsonschema:\"Required retry key. Reusing it with the same request returns the original job; a different request is rejected.\""
 }
 
@@ -265,6 +266,7 @@ type FSWriteInput struct {
 	Path           string `json:"path" jsonschema:"File within allowed filesystem roots."`
 	ContentBase64  string `json:"content_base64" jsonschema:"Canonical base64 file content, max 64 KiB."`
 	ExpectedSHA256 string `json:"expected_sha256,omitempty" jsonschema:"Existing file SHA-256 from fs_read; omit only when creating a new file."`
+	LeaseToken     string `json:"lease_token,omitempty" jsonschema:"Optional current tracked interactive lease token; only the exact holder may write under an active lease."`
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
@@ -378,6 +380,7 @@ type ProjectTestInput struct {
 	Path             string "json:\"path\" jsonschema:\"Project path inside an allowed filesystem root.\""
 	TimeoutSeconds   int64  "json:\"timeout_seconds,omitempty\" jsonschema:\"Wall-clock timeout in seconds; defaults to 1800 and is capped at 21600.\""
 	OutputLimitBytes int64  "json:\"output_limit_bytes,omitempty\" jsonschema:\"Combined stdout+stderr bytes stored on disk; defaults to 33554432 and is capped at 67108864.\""
+	LeaseToken       string "json:\"lease_token,omitempty\" jsonschema:\"Optional current interactive lease token: the holder may test its own leased project.\""
 	IdempotencyKey   string "json:\"idempotency_key\" jsonschema:\"Required retry key. Reusing it returns the original test job.\""
 }
 
@@ -390,6 +393,7 @@ type ProjectBuildInput struct {
 	Path             string "json:\"path\" jsonschema:\"Project path inside an allowed filesystem root.\""
 	TimeoutSeconds   int64  "json:\"timeout_seconds,omitempty\" jsonschema:\"Wall-clock timeout in seconds; defaults to 1800 and is capped at 21600.\""
 	OutputLimitBytes int64  "json:\"output_limit_bytes,omitempty\" jsonschema:\"Combined stdout+stderr bytes stored on disk; defaults to 33554432 and is capped at 67108864.\""
+	LeaseToken       string "json:\"lease_token,omitempty\" jsonschema:\"Optional current interactive lease token: the holder may build its own leased project.\""
 	IdempotencyKey   string "json:\"idempotency_key\" jsonschema:\"Required retry key. Reusing it returns the original build job.\""
 }
 

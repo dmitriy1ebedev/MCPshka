@@ -6,6 +6,7 @@ import (
 	"mcpshka/internal/policy"
 	"mcpshka/internal/statestore"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -309,5 +310,28 @@ func TestExternalStartingDoesNotLockControlPlane(t *testing.T) {
 		if j.State != Unknown || j.externalStarting {
 			t.Fatalf("shutdown job revived: %+v", snapshot(j))
 		}
+	}
+}
+
+func TestHolderTokenUsesHolderGuardOnly(t *testing.T) {
+	m, w, f := externalManager(t)
+	m.SetLeaseGuard(func(string, string) error { return errors.New("held") })
+	if _, err := m.StartWithOptions("make", []string{"test"}, w, StartOptions{HolderToken: "token"}); err == nil || f.starts != 0 {
+		t.Fatal("holder token admitted without a holder guard")
+	}
+	var seen string
+	m.SetHolderGuard(func(_, token string) error { seen = token; return errors.New("foreign") })
+	if _, err := m.StartWithOptions("make", []string{"test"}, w, StartOptions{HolderToken: "token"}); err == nil || seen != "token" || f.starts != 0 {
+		t.Fatal("foreign holder admitted or token not checked")
+	}
+	if _, err := m.StartWithOptions("make", []string{"test"}, w, StartOptions{HolderToken: "token", ReservedID: "workflow-" + strings.Repeat("a", 32)}); err == nil {
+		t.Fatal("holder token combined with a managed identity")
+	}
+	m.SetHolderGuard(func(string, string) error { return nil })
+	if _, err := m.StartWithOptions("make", []string{"test"}, w, StartOptions{HolderToken: "token"}); err != nil {
+		t.Fatal("current holder blocked by its own lease", err)
+	}
+	if _, err := m.Start("make", []string{"test"}, w); err == nil {
+		t.Fatal("tokenless job admitted under held lease")
 	}
 }

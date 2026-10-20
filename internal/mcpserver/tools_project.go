@@ -145,13 +145,15 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 			Path             string
 			TimeoutSeconds   int64
 			OutputLimitBytes int64
-		}{in.Path, in.TimeoutSeconds, in.OutputLimitBytes}
+			LeaseTokenSHA256 string
+		}{in.Path, in.TimeoutSeconds, in.OutputLimitBytes, holderTokenDigest(in.LeaseToken)}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_test", payload, func() (ProjectTestResult, error) {
 			plan, err := projects.PlanTest(in.Path)
 			if err != nil {
 				return ProjectTestResult{}, err
 			}
 			opts := projectJobOptions(in.TimeoutSeconds, in.OutputLimitBytes)
+			opts.HolderToken = in.LeaseToken
 			if plan.Kind == "go" {
 				opts.PrivateTemp = true
 				// Linking large test binaries alongside the go command peaks just
@@ -175,13 +177,15 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 			Path             string
 			TimeoutSeconds   int64
 			OutputLimitBytes int64
-		}{in.Path, in.TimeoutSeconds, in.OutputLimitBytes}
+			LeaseTokenSHA256 string
+		}{in.Path, in.TimeoutSeconds, in.OutputLimitBytes, holderTokenDigest(in.LeaseToken)}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_build", payload, func() (ProjectBuildResult, error) {
 			plan, err := projects.PlanBuild(in.Path)
 			if err != nil {
 				return ProjectBuildResult{}, err
 			}
 			opts := projectJobOptions(in.TimeoutSeconds, in.OutputLimitBytes)
+			opts.HolderToken = in.LeaseToken
 			job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
 			return ProjectBuildResult{Plan: plan, Job: job}, err
 		})

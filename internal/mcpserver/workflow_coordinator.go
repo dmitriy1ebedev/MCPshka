@@ -41,6 +41,7 @@ func newWorkflowCoordinator(manager *jobs.Manager) *workflowCoordinator {
 		return nil
 	}
 	manager.SetLeaseGuard(c.Guard)
+	manager.SetHolderGuard(c.HolderGuard)
 	manager.SetReapReferences(c.leases.ReferencedJobs)
 	return c
 }
@@ -50,6 +51,15 @@ func (c *workflowCoordinator) Guard(path, id string) error {
 		return err
 	}
 	return c.leases.Guard(path, id)
+}
+
+// HolderGuard keeps workflow fencing; only the interactive lease check is
+// replaced by proof of the exact current holder token.
+func (c *workflowCoordinator) HolderGuard(path, token string) error {
+	if err := c.pipelines.Guard(path, ""); err != nil {
+		return err
+	}
+	return c.leases.GuardHolder(path, token)
 }
 
 func (c *workflowCoordinator) Maintain() error {

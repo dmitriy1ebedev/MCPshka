@@ -25,14 +25,14 @@ func adminTestRoot(t *testing.T) string {
 	return root
 }
 
-func TestAdminSessionSurvivesRestartAndLongTests(t *testing.T) {
+func TestAdminSessionSurvivesRestartWithinItsTaskWindow(t *testing.T) {
 	root, now := adminTestRoot(t), time.Now().UTC()
 	p := testAdminSession(now)
 	if err := saveAdminSession(root, p, now); err != nil {
 		t.Fatal(err)
 	}
 	// A fresh read models another broker process after a restart or lost tunnel.
-	later := now.Add(90 * 24 * time.Hour)
+	later := now.Add(20 * time.Hour)
 	got, err := readAdminSession(root, later)
 	if err != nil {
 		t.Fatal(err)
@@ -48,7 +48,37 @@ func TestAdminSessionSurvivesRestartAndLongTests(t *testing.T) {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(raw), "expires") {
-		t.Fatal("work grant acquired a wall-clock expiry")
+		t.Fatal("expiry must be derived, not written into the grant record")
+	}
+}
+
+func TestAdminSessionExpiresAfterItsCapAndAllowsANewFaceID(t *testing.T) {
+	root, now := adminTestRoot(t), time.Now().UTC()
+	p := testAdminSession(now)
+	if err := saveAdminSession(root, p, now); err != nil {
+		t.Fatal(err)
+	}
+	late := now.Add(AdminSessionMaxAge + time.Hour)
+	got, err := readAdminSession(root, late)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.State != "expired" {
+		t.Fatalf("forgotten grant still active after cap: %+v", got)
+	}
+	if err := requireAdminSession(got, p.ID, p.Owner, p.Generation, late); err == nil {
+		t.Fatal("expired grant authorized work")
+	}
+	if ended, err := endAdminSession(root, p.ID, p.Owner, "closed", late); err != nil || ended.State != "expired" {
+		t.Fatal("closing an expired grant must be a no-op", ended, err)
+	}
+	next := testAdminSession(late)
+	next.ID, next.Generation = strings.Repeat("b", 32), p.Generation+1
+	if err := saveAdminSession(root, next, late); err != nil {
+		t.Fatal("new Face ID grant could not follow an expired one", err)
+	}
+	if got, err := readAdminSession(root, late); err != nil || got.State != "active" {
+		t.Fatal("fresh grant not active", got, err)
 	}
 }
 
