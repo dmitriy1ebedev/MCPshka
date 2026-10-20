@@ -40,7 +40,7 @@ import (
 	"mcpshka/internal/workbenchruntime"
 )
 
-const Version = "0.1.152"
+const Version = "0.1.153"
 
 type EmptyInput struct{}
 
