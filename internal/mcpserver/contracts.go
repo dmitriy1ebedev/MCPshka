@@ -26,6 +26,9 @@ type mutationContract struct {
 	OutputLimit  int    `json:"output_limit_bytes"`
 	BeforeAfter  bool   `json:"before_after"`
 	Irreversible bool   `json:"irreversible,omitempty"`
+	// ReplayPending lets the same retry key re-run a handler whose backend
+	// replays its own journaled outcome, so a lost response is not UNKNOWN.
+	ReplayPending bool `json:"replay_pending,omitempty"`
 }
 
 func (c mutationContract) validate() error {
@@ -39,6 +42,11 @@ func (c mutationContract) validate() error {
 }
 func contract(probe, recovery, key string) mutationContract {
 	return mutationContract{Probe: probe, Recovery: recovery, Key: key, OutputLimit: 131072, BeforeAfter: true, Irreversible: recovery == "APPROVAL_REQUIRED"}
+}
+
+func replayable(c mutationContract) mutationContract {
+	c.ReplayPending = true
+	return c
 }
 
 var mutationContracts = map[string]mutationContract{
@@ -87,7 +95,7 @@ var mutationContracts = map[string]mutationContract{
 	"admin_archive_prepare":            contract("admin_archive_status", "admin_archive_status", "idempotency_key"),
 	"admin_archive_execute":            contract("admin_archive_status", "admin_archive_status", "idempotency_key"),
 	"admin_archive_reconcile":          contract("admin_archive_status", "admin_archive_status", "idempotency_key"),
-	"project_lease_admin_recover":      contract("project_lease_admin_recovery_status", "project_lease_admin_recovery_status", "idempotency_key"),
+	"project_lease_admin_recover":      replayable(contract("project_lease_admin_recovery_status", "project_lease_admin_recovery_status", "idempotency_key")),
 	"project_run":                      contract("job_status", "job_cancel", "idempotency_key"),
 	"workflow_checkpoint_start":        contract("workflow_checkpoint_status", "workflow_checkpoint_start", "idempotency_key"),
 	"project_test":                     contract("job_status", "job_cancel", "idempotency_key"),

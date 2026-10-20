@@ -87,69 +87,6 @@ func retirementGit(ctx context.Context, path string, args ...string) (string, er
 	}
 	return strings.TrimSpace(out.String()), nil
 }
-func noSealedProcessReferences(roots []string) error {
-	pids, e := os.ReadDir("/proc")
-	if e != nil {
-		return e
-	}
-	match := func(s string) bool {
-		for _, r := range roots {
-			if s == r || strings.HasPrefix(s, r+"/") {
-				return true
-			}
-		}
-		return false
-	}
-	for _, p := range pids {
-		if _, e := strconv.Atoi(p.Name()); e != nil {
-			continue
-		}
-		prefix := "/proc/" + p.Name()
-		fds, e := os.ReadDir(prefix + "/fd")
-		if os.IsNotExist(e) {
-			continue
-		}
-		if e != nil {
-			return errors.New("process descriptor inspection unavailable")
-		}
-		if len(fds) > 65536 {
-			return errors.New("descriptor inspection budget exceeded")
-		}
-		entries := []string{prefix + "/cwd", prefix + "/root"}
-		for _, fd := range fds {
-			entries = append(entries, prefix+"/fd/"+fd.Name())
-		}
-		for _, entry := range entries {
-			dest, e := os.Readlink(entry)
-			if os.IsNotExist(e) {
-				continue
-			}
-			if e != nil {
-				return errors.New("process reference inspection unavailable")
-			}
-			if match(dest) && !(entry == prefix+"/cwd" && unprivilegedSealedCWD(prefix)) && !detachedReadOnlyFD(entry, dest) {
-				return fmt.Errorf("live process reference: pid %s", p.Name())
-			}
-		}
-		maps, e := os.ReadFile(prefix + "/maps")
-		if os.IsNotExist(e) {
-			continue
-		}
-		if e != nil {
-			return errors.New("mapped-file inspection unavailable")
-		}
-		if len(maps) > 4<<20 {
-			return errors.New("mapped-file inspection budget exceeded")
-		}
-		for _, line := range strings.Split(string(maps), "\n") {
-			fields := strings.Fields(line)
-			if len(fields) >= 6 && match(strings.Join(fields[5:], " ")) {
-				return fmt.Errorf("live mapped file: pid %s", p.Name())
-			}
-		}
-	}
-	return nil
-}
 
 // RetireRootSealed is deliberately unavailable to the unprivileged MCP daemon.
 // It retires the pinned old lease, never authorizes a new writer. OS fencing must
@@ -534,6 +471,11 @@ func (s *Service) RecoverRootSealed(p RootSealedRecovery) (AcquireResult, error)
 	if err != nil {
 		return hold(err)
 	}
+	// A lost response after the journaled CAS must not strand the successor:
+	// the same pinned plan replays the untouched successor instead of HOLD.
+	if out, done, err := s.replayRootSealed(p, previous); done {
+		return out, err
+	}
 	digest := sha256.Sum256(previous)
 	if hex.EncodeToString(digest[:]) != p.RecordSHA256 {
 		return hold(errors.New("legacy record SHA changed"))
@@ -626,11 +568,43 @@ func (s *Service) RecoverRootSealed(p RootSealedRecovery) (AcquireResult, error)
 	return AcquireResult{Status: publicStatus(next), Token: token}, nil
 }
 
+// replayRootSealed reports done=true when this plan's journal already exists.
+// It returns the current successor only while it is exactly the holder that
+// journal installed; any later change stays HOLD and never re-rotates.
+func (s *Service) replayRootSealed(p RootSealedRecovery, current []byte) (AcquireResult, bool, error) {
+	raw, err := s.database.Get("project-lease-recoveries/v1/" + p.JournalID)
+	if errors.Is(err, os.ErrNotExist) {
+		return AcquireResult{}, false, nil
+	}
+	hold := func(reason string) (AcquireResult, bool, error) {
+		return AcquireResult{}, true, fmt.Errorf("root-sealed legacy recovery HOLD: %s", reason)
+	}
+	if err != nil {
+		return hold("recovery journal unavailable")
+	}
+	var j RootRecoveryJournal
+	var next record
+	if json.Unmarshal(raw, &j) != nil || json.Unmarshal(current, &next) != nil {
+		return hold("recovery journal or holder unreadable")
+	}
+	if j.Schema != "mcpshka.lease-recovery/v1" || j.Path != p.Path || j.OldLeaseID != p.LeaseID ||
+		j.OldGeneration != p.Generation || j.OldOwner != p.Owner || j.OldExecutionID != p.ExecutionID ||
+		j.PreviousSHA256 != p.RecordSHA256 || j.SnapshotTree != p.SnapshotTree || j.NewOwner != p.NewOwner {
+		return hold("journal belongs to a different recovery plan")
+	}
+	if next.ProjectRoot != p.Path || next.Owner != j.NewOwner || next.Generation != j.NewGeneration ||
+		next.ExecutionID != j.NewExecutionID || leaseIdentity(next) != j.OldLeaseID || next.Token == "" || next.OwnerJobID != "" {
+		return hold("recovery already completed and the successor has since changed")
+	}
+	return AcquireResult{Status: publicStatus(next), Token: next.Token}, true, nil
+}
+
 type RootSealedRecoveryPreview struct {
 	Plan         RootSealedRecovery `json:"plan"`
 	FencingState string             `json:"fencing_state"`
 	Ready        bool               `json:"ready"`
 	Reason       string             `json:"reason,omitempty"`
+	Holders      []ProcessHolder    `json:"holders,omitempty"`
 }
 
 // PreviewRootSealedRecovery pins the existing legacy holder and a durable
@@ -670,8 +644,14 @@ func (s *Service) PreviewRootSealedRecovery(path string) (RootSealedRecoveryPrev
 	if err := rootSealedDirectory(common); err != nil {
 		return unready("common Git authority must be root-owned and sealed 0500")
 	}
-	if err := noSealedProcessReferences([]string{root, common}); err != nil {
-		return unready("live process references or incomplete process evidence: HOLD")
+	holders, err := sealedProcessHolders([]string{root, common})
+	if err != nil {
+		return unready("incomplete process evidence: HOLD")
+	}
+	if len(holders) > 0 {
+		out, err := unready("live process references: HOLD; " + summarizeHolders(holders))
+		out.Holders = holders
+		return out, err
 	}
 	clean, err := retirementGit(ctx, root, "status", "--porcelain", "-uall")
 	if err != nil || clean != "" {

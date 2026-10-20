@@ -354,8 +354,15 @@ func TestRootSealedLegacyRecoveryAtomicJournalAndStaleToken(t *testing.T) {
 	if _, err := s.Release(pinned.Path, old.Token); err == nil {
 		t.Fatal("legacy token released successor")
 	}
-	if _, err := s.RecoverRootSealed(plan); err == nil {
-		t.Fatal("replayed recovery granted another token")
+	// A lost response replays the same successor; it never rotates again.
+	replay, err := s.RecoverRootSealed(plan)
+	if err != nil || replay.Token != got.Token || replay.Status.Generation != got.Status.Generation {
+		t.Fatalf("replay must return the journaled successor: %+v %v", replay.Status, err)
+	}
+	other := plan
+	other.SnapshotTree = strings.Repeat("0", 40)
+	if _, err := s.RecoverRootSealed(other); err == nil {
+		t.Fatal("different plan reused the recovery journal")
 	}
 	receipt, err := s.database.Get("project-lease-recoveries/v1/" + pinned.JournalID)
 	if err != nil {
@@ -370,6 +377,12 @@ func TestRootSealedLegacyRecoveryAtomicJournalAndStaleToken(t *testing.T) {
 	current, err := s.ValidateHolder(pinned.Path, got.Token)
 	if err != nil || current.Owner != plan.NewOwner {
 		t.Fatal("successor token lost", err)
+	}
+	if _, err := s.Release(pinned.Path, got.Token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RecoverRootSealed(plan); err == nil {
+		t.Fatal("replay resurrected a released successor")
 	}
 }
 
