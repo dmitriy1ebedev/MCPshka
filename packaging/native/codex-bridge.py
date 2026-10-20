@@ -145,7 +145,8 @@ def task_status(rpc,args):
   out.update(state='queued',queued=True,queue_id=matches[0]['id']);return out
  if queue or request:out['queued']=None if page.get('nextCursor') or args.get('queue_cursor') else False
  if not request and not turn_id:return out
- params={'threadId':args['session_id'],'limit':10,'itemsView':'full','sortDirection':'desc'}
+ # Summary keeps userMessage.clientId; full items of a long session exceed the 2 MiB frame.
+ params={'threadId':args['session_id'],'limit':10,'itemsView':'summary','sortDirection':'desc'}
  latest_page=rpc.call('thread/turns/list',params)
  history=latest_page
  if args.get('turn_cursor'):
@@ -173,6 +174,11 @@ def task_cancel(rpc,args):
  result=rpc.call('thread/queue/delete',{'threadId':args['session_id'],'queuedSubmissionId':args['queue_id']})
  return {'deleted':result['deleted'],'session_id':args['session_id'],'queue_id':args['queue_id']}
 
+def failure_class(e):
+ # A fixed class name only: messages may echo session content or paths.
+ name=type(e).__name__
+ return name if re.fullmatch('[A-Za-z][A-Za-z0-9_]{0,63}',name) else 'Exception'
+
 def main():
  if len(sys.argv)!=2:raise ValueError('operation required')
  action=sys.argv[1];functions={'sessions_list':sessions_list,'session_read':session_read,'task_submit':task_submit,'task_status':task_status,'task_cancel':task_cancel}
@@ -187,4 +193,4 @@ def main():
  print(encoded)
 if __name__=='__main__':
  try:main()
- except Exception:print(json.dumps({'error':'Codex bridge unavailable or request rejected; probe before retry'}));sys.exit(1)
+ except Exception as e:print(json.dumps({'error':'Codex bridge unavailable or request rejected; probe before retry','reason':failure_class(e)}));sys.exit(1)

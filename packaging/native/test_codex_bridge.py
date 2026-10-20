@@ -55,6 +55,23 @@ class BridgePolicyTests(unittest.TestCase):
         self.assertEqual(out['state'],'queued')
         self.assertEqual(out['queue_id'],'queue_abcdefgh')
 
+    def test_turn_probe_uses_bounded_summary_items(self):
+        seen=[]
+        class SummaryRPC:
+            def call(self,name,params):
+                if name=='thread/read':return {'thread':{'id':BASE['session_id'],'status':{'type':'notLoaded'}}}
+                if name=='thread/queue/list':return {'data':[],'nextCursor':None}
+                if name=='thread/turns/list':
+                    seen.append(params.get('itemsView'))
+                    return {'data':[{'id':'turn_abcdefgh','status':'completed','items':[{'type':'userMessage','clientId':BASE['request_id']}]}],'nextCursor':None}
+                raise AssertionError(name)
+        out=BRIDGE.task_status(SummaryRPC(),{'session_id':BASE['session_id'],'request_id':BASE['request_id']})
+        self.assertEqual(seen,['summary'])
+        self.assertEqual(out['state'],'completed')
+
+    def test_failure_reports_only_exception_class(self):
+        self.assertEqual(BRIDGE.failure_class(ValueError('secret /root/path')),'ValueError')
+
     def test_queue_absence_does_not_prove_completion(self):
         self.assertEqual(self.status()['state'],'unknown')
         self.assertIsNone(self.status(cursor='more')['queued'])
