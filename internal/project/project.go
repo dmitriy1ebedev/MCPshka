@@ -127,8 +127,8 @@ func (s *Service) PlanTest(path string) (TestPlan, error) {
 
 	if fileExists(filepath.Join(root, "go.mod")) {
 		return TestPlan{
-			Root: root, Kind: "go", Command: "go", Args: []string{"test", "./..."},
-			Reason: "go.mod detected",
+			Root: root, Kind: "go", Command: "go", Args: []string{"test", "-p", "1", "./..."},
+			Reason: "go.mod detected; one package at a time to stay within the job memory limit",
 		}, nil
 	}
 
@@ -282,7 +282,7 @@ func (s *Service) PlanBuild(path string) (BuildPlan, error) {
 
 	if fileExists(filepath.Join(root, "go.mod")) {
 		return BuildPlan{
-			Root: root, Kind: "go", Command: "go", Args: []string{"build", "-buildvcs=false", "./..."},
+			Root: root, Kind: "go", Command: "go", Args: []string{"build", "-p", "1", "-buildvcs=false", "./..."},
 			Reason: "go.mod detected; VCS stamping disabled for deterministic isolated builds",
 		}, nil
 	}

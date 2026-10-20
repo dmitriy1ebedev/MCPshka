@@ -83,7 +83,7 @@ func TestPlanTestStrategies(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if plan.Kind != "go" || plan.Command != "go" || len(plan.Args) != 2 || plan.Args[0] != "test" {
+		if plan.Kind != "go" || plan.Command != "go" || len(plan.Args) != 4 || plan.Args[0] != "test" || plan.Args[1] != "-p" || plan.Args[2] != "1" {
 			t.Fatalf("unexpected plan: %+v", plan)
 		}
 	})
@@ -176,7 +176,7 @@ func TestPlanBuildStrategies(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if plan.Kind != "go" || plan.Command != "go" || len(plan.Args) != 3 || plan.Args[0] != "build" || plan.Args[1] != "-buildvcs=false" {
+		if plan.Kind != "go" || plan.Command != "go" || len(plan.Args) != 5 || plan.Args[0] != "build" || plan.Args[1] != "-p" || plan.Args[2] != "1" || plan.Args[3] != "-buildvcs=false" {
 			t.Fatalf("unexpected plan: %+v", plan)
 		}
 	})
