@@ -250,6 +250,10 @@ func TestInteractiveFenceRejectsSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	lockPath := s.leasePath(root) + ".effect.lock"
+	// The acquired fixture now owns an existing fence; simulate path replacement.
+	if err := os.Remove(lockPath); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(filepath.Join(root, "target"), lockPath); err != nil {
 		t.Fatal(err)
 	}
@@ -295,5 +299,40 @@ func TestManagedGuardRejectsMalformedOwnerIdentity(t *testing.T) {
 	}
 	if err := s.Guard(root, "workflow-"+id); err == nil {
 		t.Fatal("malformed display-owner binding admitted")
+	}
+}
+
+func TestInteractiveAcquireRejectsUnusableFenceWithoutClaiming(t *testing.T) {
+	for _, bad := range []string{"symlink", "shared", "permissions"} {
+		t.Run(bad, func(t *testing.T) {
+			s, root := heartbeatSQLiteService(t)
+			if err := os.MkdirAll(s.dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			lock := s.leasePath(root) + ".effect.lock"
+			if bad == "symlink" {
+				if err := os.Symlink(filepath.Join(root, "outside"), lock); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := os.WriteFile(lock, nil, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if bad == "shared" {
+					if err := os.Link(lock, filepath.Join(root, "alias")); err != nil {
+						t.Fatal(err)
+					}
+				} else if err := os.Chmod(lock, 0666); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.AcquireTracked(root, "writer", strings.Repeat("a", 32)); err == nil {
+				t.Fatal("issued a lease whose interactive fence cannot be used")
+			}
+			status, err := s.Status(root)
+			if err != nil || status.Held {
+				t.Fatalf("failed admission claimed a writer: %+v %v", status, err)
+			}
+		})
 	}
 }

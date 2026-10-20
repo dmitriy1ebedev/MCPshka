@@ -69,6 +69,8 @@ type StartOptions struct {
 }
 
 type Job struct {
+	externalStarting    bool
+	External            *ExternalBinding    `json:"external,omitempty"`
 	ID                  string              "json:\"id\""
 	Command             string              "json:\"command\""
 	CommandClass        policy.CommandClass "json:\"command_class\""
@@ -106,6 +108,7 @@ type Job struct {
 }
 
 type Snapshot struct {
+	External            *ExternalBinding    `json:"external,omitempty"`
 	ID                  string              "json:\"id\""
 	Command             string              "json:\"command\""
 	CommandClass        policy.CommandClass "json:\"command_class\""
@@ -148,6 +151,7 @@ type Output struct {
 }
 
 type Manager struct {
+	external            ExternalRuntime
 	mu                  sync.RWMutex
 	leaseGuard          func(string, string) error
 	jobs                map[string]*Job
@@ -222,7 +226,14 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: workdir, Result: err.Error()})
 		return Snapshot{}, err
 	}
+	m.mu.RLock()
+	external := m.external
+	m.mu.RUnlock()
+	matchedExternal := external != nil && external.Match(command, args, cwd)
 	decision, err := m.policy.DecideCommandForWorkdir(command, args, cwd)
+	if matchedExternal {
+		decision, err = m.policy.DecideIsolatedProjectTest(command, args, cwd)
+	}
 	approvalID := ""
 	if err != nil && decision.Class == policy.ClassDestructive &&
 		decision.Reason == "command class is not enabled" &&
@@ -298,7 +309,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	}
 	active := m.starting
 	for _, j := range m.jobs {
-		if j.State == Running || j.State == Cancelling || (j.State == Unknown && !j.ResourcesReleased) {
+		if pendingWriter(j) {
 			active++
 		}
 	}
@@ -336,6 +347,16 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 			m.starting--
 		}
 		m.mu.Unlock()
+	}
+
+	if matchedExternal {
+		opts.OutputLimitBytes = outputLimit
+		opts.Timeout = timeout
+		opts.MemoryLimitBytes = memoryLimit
+		opts.CPUTimeLimit = cpuTimeLimit
+		opts.ProcessLimit = processLimit
+		opts.CPUQuotaPercent = cpuQuotaPercent
+		return m.startExternal(external, id, command, args, cwd, opts)
 	}
 
 	jobDir := filepath.Join(m.root, id)
@@ -651,6 +672,13 @@ func (m *Manager) wait(j *Job, stdout, stderr *os.File) {
 }
 
 func (m *Manager) Get(id string) (Snapshot, error) {
+	m.mu.Lock()
+	if j := m.jobs[id]; j != nil && j.External != nil {
+		s, e := m.observeExternal(j, false)
+		m.mu.Unlock()
+		return s, e
+	}
+	m.mu.Unlock()
 	m.mu.RLock()
 	j, ok := m.jobs[id]
 	if !ok {
@@ -679,6 +707,14 @@ func (m *Manager) Get(id string) (Snapshot, error) {
 }
 
 func (m *Manager) Read(id, stream string, cursor int64, limit int) (Output, error) {
+	m.mu.Lock()
+	if j := m.jobs[id]; j != nil && j.External != nil {
+		if _, err := m.observeExternal(j, false); err != nil {
+			m.mu.Unlock()
+			return Output{}, err
+		}
+	}
+	m.mu.Unlock()
 	m.mu.RLock()
 	j, ok := m.jobs[id]
 	if !ok {
@@ -745,6 +781,11 @@ func (m *Manager) Cancel(id string) (Snapshot, error) {
 		m.mu.Unlock()
 		return Snapshot{}, errors.New("job not found")
 	}
+	if j.External != nil {
+		s, e := m.observeExternal(j, true)
+		m.mu.Unlock()
+		return s, e
+	}
 	if j.State == Unknown {
 		m.mu.Unlock()
 		return Snapshot{}, errors.New("job ownership is unknown: reconcile before cancellation")
@@ -809,13 +850,19 @@ func (m *Manager) Reap(retention time.Duration, now time.Time) (int, error) {
 	for _, id := range doomed {
 		m.mu.Lock()
 		j, ok := m.jobs[id]
-		if !ok || !isTerminal(j.State) {
+		if !ok || !isTerminal(j.State) || (j.External != nil && !j.ResourcesReleased) {
 			m.mu.Unlock()
 			continue
 		}
 		if m.leaseGuard != nil && m.leaseGuard(j.Workdir, "") != nil {
 			m.mu.Unlock()
 			continue
+		}
+		if j.External != nil {
+			if _, err := m.observeExternal(j, false); err != nil || !isTerminal(j.State) || !j.ResourcesReleased {
+				m.mu.Unlock()
+				continue
+			}
 		}
 		// Wait proves only leader exit. Keep receipts and private temporary
 		// files until the bound process group and scope are proven gone.
@@ -875,6 +922,7 @@ func (m *Manager) StartReaper(interval, retention time.Duration) func() {
 		for {
 			select {
 			case now := <-ticker.C:
+				m.ReconcileUnknown(16)
 				_, _ = m.Reap(retention, now)
 			case <-stop:
 				return
@@ -951,7 +999,7 @@ func (m *Manager) loadExisting() error {
 			s.CommandClass = m.policy.ClassifyCommand(s.Command, s.Args)
 		}
 		m.jobs[s.ID] = &Job{
-			ID: s.ID, Command: s.Command, CommandClass: s.CommandClass,
+			External: s.External, ID: s.ID, Command: s.Command, CommandClass: s.CommandClass,
 			Args:    append([]string(nil), s.Args...),
 			Workdir: s.Workdir, State: s.State, PID: s.PID, ExitCode: s.ExitCode,
 			BootID: s.BootID, StartTicks: s.StartTicks, ResourcesReleased: s.ResourcesReleased, ReconciledAt: s.ReconciledAt,
@@ -1021,7 +1069,7 @@ func snapshot(j *Job) Snapshot {
 		quietSeconds = int64(quietUntil.Sub(quietFrom) / time.Second)
 	}
 	return Snapshot{
-		ID: j.ID, Command: j.Command, CommandClass: j.CommandClass,
+		External: cloneExternal(j.External), ID: j.ID, Command: j.Command, CommandClass: j.CommandClass,
 		Args:    append([]string(nil), j.Args...),
 		Workdir: j.Workdir, State: j.State, PID: j.PID, ExitCode: j.ExitCode,
 		BootID: j.BootID, StartTicks: j.StartTicks, ResourcesReleased: j.ResourcesReleased, ReconciledAt: j.ReconciledAt,
@@ -1145,6 +1193,14 @@ func (m *Manager) Close(grace time.Duration) error {
 	targets := make([]shutdownTarget, 0)
 	snapshots := make([]Snapshot, 0)
 	for _, j := range m.jobs {
+		if j.External != nil {
+			if !isTerminal(j.State) {
+				j.State = Unknown
+				j.Error = "external runtime detached during shutdown"
+				snapshots = append(snapshots, snapshot(j))
+			}
+			continue
+		}
 		if j.State != Running && j.State != Cancelling {
 			continue
 		}
@@ -1283,6 +1339,7 @@ type JobActivity struct {
 }
 
 func (m *Manager) ProjectActivity(root string, limit int) ProjectActivity {
+	m.ReconcileUnknown(16)
 	root = filepath.Clean(root)
 	if limit < 1 || limit > 64 {
 		limit = 16
@@ -1295,7 +1352,7 @@ func (m *Manager) ProjectActivity(root string, limit int) ProjectActivity {
 			continue
 		}
 		state := j.State
-		if state == Failed && j.Error == "mcpshka restarted while job was active" {
+		if (j.External != nil && !j.ResourcesReleased && isTerminal(state)) || (state == Failed && j.Error == "mcpshka restarted while job was active") {
 			state = Unknown
 		}
 		if state != Running && state != Cancelling && state != Unknown {
@@ -1366,6 +1423,9 @@ func (m *Manager) Reconcile(id string) (Snapshot, error) {
 	if !ok {
 		return Snapshot{}, errors.New("job not found")
 	}
+	if j.External != nil {
+		return m.observeExternal(j, false)
+	}
 	if j.State != Unknown {
 		return Snapshot{}, errors.New("only unknown jobs can be reconciled")
 	}
@@ -1402,7 +1462,7 @@ func (m *Manager) ReconcileUnknown(limit int) {
 	// must not starve later entries during periodic reconciliation.
 	ids := make([]string, 0)
 	for id, j := range m.jobs {
-		if j.State == Unknown && !j.ResourcesReleased {
+		if (j.State == Unknown && !j.ResourcesReleased) || (j.External != nil && !isTerminal(j.State)) {
 			ids = append(ids, id)
 		}
 	}

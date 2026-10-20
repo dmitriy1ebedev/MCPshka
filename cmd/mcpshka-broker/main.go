@@ -50,6 +50,13 @@ func main() {
 			os.Exit(1)
 		}
 		json.NewEncoder(os.Stdout).Encode(out)
+	case "recipe-prepare-worker":
+		raw, err := rootbroker.RunRecipePrepareWorker(os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "recipe prepare worker:", err)
+			os.Exit(1)
+		}
+		os.Stdout.Write(raw)
 	case "lease-recovery-worker":
 		raw, err := rootbroker.RunLegacyLeaseWorker(os.Args[2:])
 		if err != nil {

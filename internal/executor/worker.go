@@ -18,6 +18,7 @@ import (
 const WorkspaceMountPath = "/run/mcpshka-executor-workspace"
 
 type RunSpec struct {
+	TimeoutSeconds  int64    `json:"timeout_seconds,omitempty"`
 	Profile         string   `json:"profile"`
 	Command         []string `json:"command"`
 	WorkspaceDevice uint64   `json:"workspace_device"`
@@ -33,7 +34,7 @@ type Manifest struct {
 var pkgPattern = regexp.MustCompile("^\\./internal/[a-z][a-z0-9]*(/\\.\\.\\.)?$")
 
 func (s RunSpec) validate() error {
-	if (s.Profile != "isolated-v1" && s.Profile != "project-test-v1") || s.WorkspaceDevice == 0 || s.WorkspaceInode == 0 || len(s.Command) < 2 || len(s.Command) > 12 {
+	if (s.Profile != "isolated-v1" && s.Profile != "project-test-v1" && s.Profile != "recipe-test-v1") || s.WorkspaceDevice == 0 || s.WorkspaceInode == 0 || len(s.Command) < 2 || len(s.Command) > 12 {
 		return ErrHold
 	}
 	total := 0
@@ -44,6 +45,18 @@ func (s RunSpec) validate() error {
 		}
 	}
 	if total > 16384 {
+		return ErrHold
+	}
+	if s.Profile != "recipe-test-v1" && s.TimeoutSeconds != 0 {
+		return ErrHold
+	}
+	if s.Profile == "recipe-test-v1" {
+		if s.TimeoutSeconds < 1 || s.TimeoutSeconds > 1800 {
+			return ErrHold
+		}
+		if len(s.Command) == 2 && s.Command[0] == "make" && s.Command[1] == "test" {
+			return nil
+		}
 		return ErrHold
 	}
 	if s.Profile == "isolated-v1" && len(s.Command) == 4 && s.Command[0] == "python3" && s.Command[1] == "-I" && s.Command[2] == "-c" {
@@ -80,10 +93,16 @@ func readManifest(id string) (Manifest, error) {
 	var m Manifest
 	d := json.NewDecoder(strings.NewReader(string(b)))
 	d.DisallowUnknownFields()
-	if d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || !validPin(m.Pin) || m.Pin.PermitID != id || (m.Purpose != "canary-v1" && m.Purpose != "project-test-v1") || len(m.Runs) == 0 || len(m.Runs) > 32 {
+	if d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || !validPin(m.Pin) || m.Pin.PermitID != id || (m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1") || len(m.Runs) == 0 || len(m.Runs) > 32 {
 		return Manifest{}, ErrHold
 	}
-	if m.Purpose == "project-test-v1" && (!validSource(m.Source) || len(m.Runs) != 1) {
+	if (m.Purpose == "project-test-v1" || m.Purpose == "project-recipe-test-v1") && (!validSource(m.Source) || len(m.Runs) != 1) {
+		return Manifest{}, ErrHold
+	}
+	if m.Purpose == "project-test-v1" && !packageSnapshotPattern.MatchString(m.Source.Package) {
+		return Manifest{}, ErrHold
+	}
+	if m.Purpose == "project-recipe-test-v1" && m.Source.Package != recipeTestPackage {
 		return Manifest{}, ErrHold
 	}
 	if m.Purpose == "canary-v1" && m.Source != nil {
@@ -91,6 +110,9 @@ func readManifest(id string) (Manifest, error) {
 	}
 	for id, s := range m.Runs {
 		if m.Purpose == "project-test-v1" && (s.Profile != "project-test-v1" || strings.Join(s.Command, " ") != "go test -p 1 ./"+m.Source.Package) {
+			return Manifest{}, ErrHold
+		}
+		if m.Purpose == "project-recipe-test-v1" && (s.Profile != "recipe-test-v1" || len(s.Command) != 2 || s.Command[0] != "make" || s.Command[1] != "test") {
 			return Manifest{}, ErrHold
 		}
 		if m.Purpose == "canary-v1" && s.Profile != "isolated-v1" {
@@ -104,7 +126,7 @@ func readManifest(id string) (Manifest, error) {
 }
 func workerArgs(_ string, s RunSpec) []string {
 	args := []string{"--unshare-all", "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run", "--bind-fd", "3", "/workspace", "--chdir", "/workspace", "--setenv", "PATH", "/usr/bin:/bin:/usr/local/go/bin", "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C", "--setenv", "GOMAXPROCS", "1", "--setenv", "GOTOOLCHAIN", "local", "--setenv", "GOWORK", "off", "--setenv", "GOPROXY", "off", "--setenv", "GOCACHE", "/tmp/go-cache", "--setenv", "GOMODCACHE", "/tmp/go-mod", "--"}
-	if s.Profile == "project-test-v1" {
+	if s.Profile == "project-test-v1" || s.Profile == "recipe-test-v1" {
 		for i, a := range args {
 			if a == "--bind-fd" {
 				args[i] = "--ro-bind-fd"
@@ -269,7 +291,7 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 		return e
 	}
 	waitErr := cmd.Wait()
-	if m.Purpose == "project-test-v1" {
+	if m.Purpose == "project-test-v1" || m.Purpose == "project-recipe-test-v1" {
 		code := -1
 		if cmd.ProcessState != nil {
 			code = cmd.ProcessState.ExitCode()

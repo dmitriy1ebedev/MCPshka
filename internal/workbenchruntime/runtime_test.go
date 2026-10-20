@@ -1,0 +1,367 @@
+package workbenchruntime
+
+import (
+	"context"
+	"crypto/sha1"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"mcpshka/internal/executor"
+	"mcpshka/internal/jobs"
+	"mcpshka/internal/policy"
+	"mcpshka/internal/rootbroker"
+)
+
+func testBinding(t *testing.T, ttl int64) (binding, json.RawMessage) {
+	t.Helper()
+	b := binding{Schema: runtimeName, JobID: "test-job", Root: "/root/repos/diag", Commit: strings.Repeat("a", 40), TimeoutSeconds: ttl, StartedAt: time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)}
+	b.Bootstrap = bootstrap(b)
+	var err error
+	b.Pin, b.Launch, err = rootbroker.RecipePrepareIdentity(b.Bootstrap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b, raw
+}
+
+func testSnapshot(b binding) executor.Snapshot {
+	identity := executor.Identity{BootID: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", InvocationID: strings.Repeat("b", 32), Cgroup: "/system.slice/mcpshka-executor-" + b.Launch + ".service", CgroupDevice: 1, CgroupInode: 2, PID: 123, StartTicks: 4}
+	return executor.Snapshot{Pin: b.Pin, Revision: 1, State: "ACTIVE", Launches: []executor.Launch{{ID: b.Launch, State: "REGISTERED", Identity: &identity}}, Source: &executor.SourceSnapshot{Repo: b.Root, Commit: b.Commit, Package: "make:test", Digest: strings.Repeat("c", 64)}}
+}
+
+func testManifest(b binding) executor.Manifest {
+	return executor.Manifest{Purpose: "project-recipe-test-v1", Pin: b.Pin, Source: testSnapshot(b).Source, Runs: map[string]executor.RunSpec{b.Launch: {Profile: "recipe-test-v1", Command: []string{"make", "test"}, TimeoutSeconds: b.TimeoutSeconds, WorkspaceDevice: 1, WorkspaceInode: 2}}}
+}
+
+func reply(t *testing.T, v any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func boundedCall(t *testing.T, ctx context.Context, action string, args []string) {
+	t.Helper()
+	deadline, ok := ctx.Deadline()
+	if !ok || time.Until(deadline) <= 0 || time.Until(deadline) > 51*time.Second || action != "executor" || len(args) == 0 {
+		t.Fatal("unbounded or foreign broker call", action, args)
+	}
+}
+
+func TestStartPinsSourceAndPassesExactRootTTL(t *testing.T) {
+	for _, ttl := range []int64{1, 37, 1800} {
+		t.Run(strconv.FormatInt(ttl, 10), func(t *testing.T) {
+			b, raw := testBinding(t, ttl)
+			calls := [][]string{}
+			r := &Runtime{now: func() time.Time { return b.StartedAt }}
+			r.call = func(ctx context.Context, action string, args ...string) ([]byte, error) {
+				boundedCall(t, ctx, action, args)
+				calls = append(calls, append([]string(nil), args...))
+				if args[0] == "prepare-recipe" {
+					return reply(t, testManifest(b)), nil
+				}
+				return []byte(`{"state":"LAUNCH_INTENT"}`), nil
+			}
+			if err := r.Start(raw); err != nil {
+				t.Fatal(err)
+			}
+			want := [][]string{{"prepare-recipe", b.Bootstrap, b.Root, b.Commit, strconv.FormatInt(ttl, 10)}, {"launch", b.Pin.PermitID, b.Launch}}
+			if !reflect.DeepEqual(calls, want) {
+				t.Fatalf("wrong bounded root requests: %v", calls)
+			}
+		})
+	}
+}
+
+func TestStartRejectsDifferentRootPreparation(t *testing.T) {
+	for _, field := range []string{"pin", "source", "repo", "commit", "package", "purpose", "timeout", "launch"} {
+		t.Run(field, func(t *testing.T) {
+			b, raw := testBinding(t, 60)
+			m := testManifest(b)
+			switch field {
+			case "pin":
+				m.Pin.Generation++
+			case "source":
+				m.Source = nil
+			case "repo":
+				m.Source.Repo = "/root/repos/other"
+			case "commit":
+				m.Source.Commit = strings.Repeat("f", 40)
+			case "package":
+				m.Source.Package = "internal/other"
+			case "purpose":
+				m.Purpose = "project-test-v1"
+			case "timeout":
+				spec := m.Runs[b.Launch]
+				spec.TimeoutSeconds++
+				m.Runs[b.Launch] = spec
+			case "launch":
+				m.Runs[strings.Repeat("f", 32)] = m.Runs[b.Launch]
+				delete(m.Runs, b.Launch)
+			}
+			calls := 0
+			r := &Runtime{call: func(_ context.Context, action string, args ...string) ([]byte, error) {
+				calls++
+				if action != "executor" || args[0] != "prepare-recipe" {
+					t.Fatal("mismatched preparation launched a worker")
+				}
+				return reply(t, m), nil
+			}}
+			if err := r.Start(raw); err == nil || calls != 1 {
+				t.Fatal("foreign root preparation accepted", err, calls)
+			}
+		})
+	}
+}
+
+func TestObserveRejectsDifferentRootSnapshot(t *testing.T) {
+	for _, field := range []string{"pin", "source", "repo", "commit", "package", "launch", "multiple-launches"} {
+		t.Run(field, func(t *testing.T) {
+			b, raw := testBinding(t, 60)
+			s := testSnapshot(b)
+			switch field {
+			case "pin":
+				s.Pin.ExecutionID = strings.Repeat("f", 32)
+			case "source":
+				s.Source = nil
+			case "repo":
+				s.Source.Repo = "/root/repos/other"
+			case "commit":
+				s.Source.Commit = strings.Repeat("f", 40)
+			case "package":
+				s.Source.Package = "internal/other"
+			case "launch":
+				s.Launches[0].ID = strings.Repeat("f", 32)
+			case "multiple-launches":
+				s.Launches = append(s.Launches, s.Launches[0])
+			}
+			r := &Runtime{now: func() time.Time { return b.StartedAt }}
+			r.call = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if args[0] != "status" {
+					t.Fatal("untrusted snapshot caused mutation")
+				}
+				return reply(t, s), nil
+			}
+			if o, err := r.Observe(raw, false); err == nil || o.ResourcesReleased || o.State == jobs.Done {
+				t.Fatal("different root snapshot accepted", o, err)
+			}
+		})
+	}
+}
+
+func TestExitRequiresRootFenceBeforeDone(t *testing.T) {
+	for _, fenceOK := range []bool{false, true} {
+		t.Run(strconv.FormatBool(fenceOK), func(t *testing.T) {
+			b, raw := testBinding(t, 60)
+			s := testSnapshot(b)
+			s.Result = &executor.ExecutionResult{Pin: b.Pin, LaunchID: b.Launch, State: "EXITED_UNFENCED", ExitCode: 0, Identity: *s.Launches[0].Identity, ObservedAt: b.StartedAt, Trust: "UNTRUSTED", Output: "PASS"}
+			calls := []string{}
+			r := &Runtime{now: func() time.Time { return b.StartedAt }}
+			r.call = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				calls = append(calls, args[0])
+				if args[0] == "canary-fence" {
+					if !fenceOK {
+						return nil, errors.New("fence observation lost")
+					}
+					s.State, s.Launches[0].State, s.Result.State = "FENCED", "FENCED", "SUCCEEDED"
+					return []byte(`{}`), nil
+				}
+				return reply(t, s), nil
+			}
+			o, err := r.Observe(raw, false)
+			if fenceOK {
+				if err != nil || o.State != jobs.Done || !o.ResourcesReleased || o.ExitCode == nil || *o.ExitCode != 0 || o.Output != "PASS" || !reflect.DeepEqual(calls, []string{"status", "canary-fence", "status"}) {
+					t.Fatal("verified root result not accepted", o, err, calls)
+				}
+			} else if err == nil || o.State == jobs.Done || o.ResourcesReleased {
+				t.Fatal("unfenced exit became success", o, err)
+			}
+		})
+	}
+}
+
+func TestLostPreparationReconcilesWithoutRepeatingPrepare(t *testing.T) {
+	b, raw := testBinding(t, 60)
+	s := testSnapshot(b)
+	s.Launches = nil
+	calls := []string{}
+	r := &Runtime{now: func() time.Time { return b.StartedAt }}
+	r.call = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		calls = append(calls, args[0])
+		switch args[0] {
+		case "prepare-recipe":
+			return nil, errors.New("response lost after seal")
+		case "launch":
+			s.Launches = []executor.Launch{{ID: b.Launch, State: "LAUNCH_INTENT"}}
+			return []byte(`{}`), nil
+		case "status":
+			return reply(t, s), nil
+		default:
+			t.Fatal("unexpected mutation", args)
+			return nil, nil
+		}
+	}
+	if err := r.Start(raw); err == nil {
+		t.Fatal("lost preparation response was not unknown")
+	}
+	for range 2 {
+		if o, err := r.Observe(raw, false); err != nil || o.State != jobs.Running {
+			t.Fatal("sealed permit failed reconciliation", o, err)
+		}
+	}
+	if !reflect.DeepEqual(calls, []string{"prepare-recipe", "status", "launch", "status"}) {
+		t.Fatal("replayed preparation or one-use launch", calls)
+	}
+}
+
+func TestLostLaunchReservationNeverReplays(t *testing.T) {
+	b, raw := testBinding(t, 60)
+	s := testSnapshot(b)
+	s.Launches = nil
+	launches := 0
+	r := &Runtime{now: func() time.Time { return b.StartedAt }}
+	r.call = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if args[0] == "launch" {
+			launches++
+			s.Launches = []executor.Launch{{ID: b.Launch, State: "LAUNCH_INTENT"}}
+			return nil, errors.New("response lost after root Reserve")
+		}
+		if args[0] != "status" {
+			t.Fatal("observation repeated preparation")
+		}
+		return reply(t, s), nil
+	}
+	if _, err := r.Observe(raw, false); err == nil {
+		t.Fatal("lost reservation response not reported")
+	}
+	if o, err := r.Observe(raw, false); err != nil || o.State != jobs.Running || launches != 1 {
+		t.Fatal("accepted root reservation replayed", o, err, launches)
+	}
+}
+
+func TestCancelAndDeadlineWithoutResultNeverInventDone(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		t.Run(strconv.FormatBool(cancel), func(t *testing.T) {
+			b, raw := testBinding(t, 37)
+			s := testSnapshot(b)
+			s.Launches = nil
+			now := b.StartedAt.Add(37 * time.Second)
+			if cancel {
+				now = b.StartedAt
+			}
+			calls := []string{}
+			r := &Runtime{now: func() time.Time { return now }}
+			r.call = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				calls = append(calls, args[0])
+				if args[0] == "canary-fence" {
+					s.State = "FENCED"
+				} else if args[0] != "status" {
+					t.Fatal("expired/cancelled empty permit launched", args)
+				}
+				return reply(t, s), nil
+			}
+			o, err := r.Observe(raw, cancel)
+			want, code := jobs.TimedOut, 124
+			if cancel {
+				want, code = jobs.Cancelled, 130
+			}
+			if err != nil || o.State != want || !o.ResourcesReleased || o.ExitCode == nil || *o.ExitCode != code || o.Error == "" || !reflect.DeepEqual(calls, []string{"status", "canary-fence", "status"}) {
+				t.Fatal("missing result fabricated success or lost fence", o, err, calls)
+			}
+		})
+	}
+}
+
+func TestMalformedBindingFailsBeforeBroker(t *testing.T) {
+	_, valid := testBinding(t, 60)
+	for _, field := range []string{"unknown", "trailing", "pin", "bootstrap", "commit", "root", "timeout", "started"} {
+		t.Run(field, func(t *testing.T) {
+			b, _ := testBinding(t, 60)
+			var raw []byte
+			switch field {
+			case "pin":
+				b.Pin.Generation++
+			case "bootstrap":
+				b.Bootstrap = strings.Repeat("f", 32)
+			case "commit":
+				b.Commit = strings.Repeat("z", 40)
+			case "root":
+				b.Root = "/root/repos/diag/nested"
+			case "timeout":
+				b.TimeoutSeconds = 1801
+			case "started":
+				b.StartedAt = time.Time{}
+			}
+			raw = reply(t, b)
+			if field == "unknown" {
+				raw = append(append([]byte(nil), valid[:len(valid)-1]...), []byte(`,"unexpected":true}`)...)
+			} else if field == "trailing" {
+				raw = append(append([]byte(nil), valid...), []byte(` {}`)...)
+			}
+			r := &Runtime{call: func(context.Context, string, ...string) ([]byte, error) {
+				t.Fatal("malformed binding reached root broker")
+				return nil, nil
+			}}
+			if err := r.Start(raw); err == nil {
+				t.Fatal("malformed start binding accepted")
+			}
+			if _, err := r.Observe(raw, false); err == nil {
+				t.Fatal("malformed observation binding accepted")
+			}
+		})
+	}
+}
+
+func TestPlanRejectsScopeBeforeRepositoryHooks(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{".git", ".git/objects", ".git/refs"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sentinel := filepath.Join(t.TempDir(), "hook-executed")
+	hook := filepath.Join(t.TempDir(), "fsmonitor")
+	files := map[string]string{
+		"go.mod":      "module gitverse.ru/dmitriy_1ebedev/diag\n\ngo 1.26\n",
+		"Makefile":    "test:\n\t@true\n",
+		".git/HEAD":   "ref: refs/heads/main\n",
+		".git/config": "[core]\nrepositoryformatversion = 0\nbare = false\nfsmonitor = " + hook + "\n[filter \"fixture\"]\nclean = touch " + sentinel + "\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\ntouch '"+sentinel+"'\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	// An empty index lets status consult fsmonitor without any Git mutation.
+	index := make([]byte, 12)
+	copy(index, "DIRC")
+	binary.BigEndian.PutUint32(index[4:8], 2)
+	sum := sha1.Sum(index)
+	if err := os.WriteFile(filepath.Join(root, ".git/index"), append(index, sum[:]...), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r := New(&policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}})
+	if _, err := r.Plan("test-job", "make", []string{"test"}, root, jobs.StartOptions{Timeout: time.Minute}); err == nil {
+		t.Fatal("non-immediate repository admitted")
+	}
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatal("scope/profile inspection executed a repository hook before sandbox admission")
+	}
+}

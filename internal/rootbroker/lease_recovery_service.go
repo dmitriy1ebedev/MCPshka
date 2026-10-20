@@ -25,6 +25,14 @@ func validateLegacyLeaseRequest(args []string) error {
 		if args[3] != legacyLeaseRepository {
 			return errors.New("fixed main repository required")
 		}
+	case "preview-interactive-fence":
+		if !fenceRepairRepository(args[3]) {
+			return errors.New("fixed fence repository required")
+		}
+	case "repair-interactive-fence":
+		if _, err := decodeFenceRepairPlan(args[3]); err != nil {
+			return err
+		}
 	case "recover-legacy-lease":
 		if len(args[3]) > 8192 {
 			return errors.New("lease recovery plan exceeds budget")
@@ -50,14 +58,22 @@ func legacyLeaseServiceArgs(args []string) (string, []string, error) {
 		return "", nil, err
 	}
 	unit := "mcpshka-lease-recovery-" + shaHex(raw)[:32]
+	repair := args[0] == "preview-interactive-fence" || args[0] == "repair-interactive-fence"
+	bind := legacyLeaseRepository
+	capabilities := "CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_SYS_PTRACE"
+	if repair {
+		// The fixed parent bind preserves evidence of child aliases. No project code runs here.
+		bind = "/root/repos"
+		capabilities += " CAP_CHOWN"
+	}
 	command := []string{"--unit=" + unit, "--collect", "--wait", "--pipe", "--quiet",
 		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
 		"--property=RuntimeMaxSec=45s", "--property=MemoryMax=128M", "--property=CPUQuota=50%", "--property=TasksMax=16", "--property=KillMode=control-group",
 		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=PrivateNetwork=yes",
 		"--property=ProtectSystem=strict", "--property=ProtectHome=tmpfs",
-		"--property=BindReadOnlyPaths=" + legacyLeaseRepository,
+		"--property=BindReadOnlyPaths=" + bind,
 		"--property=ReadWritePaths=/var/lib/mcpshka /var/lib/mcpshka-executor",
-		"--property=CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_SYS_PTRACE",
+		"--property=CapabilityBoundingSet=" + capabilities,
 		"--property=RestrictAddressFamilies=AF_UNIX", "--property=RestrictNamespaces=yes",
 		"--property=ProtectKernelTunables=yes", "--property=ProtectKernelModules=yes", "--property=ProtectControlGroups=yes",
 		"/usr/local/libexec/mcpshka-broker", "lease-recovery-worker"}
@@ -109,6 +125,8 @@ func RunLegacyLeaseWorker(args []string) ([]byte, error) {
 		out, err = adminLegacyLeaseStatus(args, time.Now())
 	case "recover-legacy-lease":
 		out, err = adminLegacyLeaseRecover(args, time.Now())
+	case "preview-interactive-fence", "repair-interactive-fence":
+		out, err = adminInteractiveFence(args, time.Now())
 	}
 	if err != nil {
 		return nil, err

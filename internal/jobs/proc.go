@@ -173,6 +173,9 @@ func processIdentity(pid int) (string, uint64, error) {
 // Only prove resource disappearance. Never infer exit status or signal an
 // unowned process; a reused PID must not turn reconciliation into cancellation.
 func unknownGroupGone(j *Job) (bool, error) {
+	if j.External != nil {
+		return false, errors.New("external resource ownership requires runtime reconciliation: HOLD")
+	}
 	if j.PID <= 0 || j.BootID == "" || j.StartTicks == 0 {
 		return false, errors.New("legacy job lacks PID/start-time/boot binding: HOLD")
 	}

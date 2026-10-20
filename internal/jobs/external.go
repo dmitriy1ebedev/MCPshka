@@ -1,0 +1,194 @@
+package jobs
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+
+	"mcpshka/internal/audit"
+	"mcpshka/internal/policy"
+)
+
+// Plan must be read-only. Start is invoked once, only after its binding is durable.
+type ExternalRuntime interface {
+	Name() string
+	Match(command string, args []string, root string) bool
+	Plan(id, command string, args []string, root string, opts StartOptions) (json.RawMessage, error)
+	Start(binding json.RawMessage) error
+	Observe(binding json.RawMessage, cancel bool) (ExternalObservation, error)
+}
+type ExternalObservation struct {
+	State             State
+	ExitCode          *int
+	Output            string
+	ResourcesReleased bool
+	Error             string
+}
+type ExternalBinding struct {
+	Runtime string          `json:"runtime"`
+	Binding json.RawMessage `json:"binding"`
+}
+
+func (m *Manager) SetExternalRuntime(r ExternalRuntime) {
+	m.mu.Lock()
+	m.external = r
+	m.mu.Unlock()
+	m.ReconcileUnknown(16)
+}
+
+// Caller owns the admission reservation. No backend effect precedes persistence.
+func (m *Manager) startExternal(r ExternalRuntime, id, command string, args []string, cwd string, opts StartOptions) (Snapshot, error) {
+	reservation := true
+	defer func() {
+		if reservation {
+			m.mu.Lock()
+			m.starting--
+			m.mu.Unlock()
+		}
+	}()
+	binding, err := r.Plan(id, command, args, cwd, opts)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if !validExternal(&ExternalBinding{Runtime: r.Name(), Binding: binding}) {
+		return Snapshot{}, errors.New("invalid external binding")
+	}
+	dir := filepath.Join(m.root, id)
+	if err = os.Mkdir(dir, 0700); err != nil {
+		return Snapshot{}, err
+	}
+	for _, name := range []string{"stdout.log", "stderr.log"} {
+		if err = os.WriteFile(filepath.Join(dir, name), nil, 0600); err != nil {
+			return Snapshot{}, err
+		}
+	}
+	j := &Job{ID: id, Command: command, CommandClass: policy.ClassPrivileged, Args: append([]string(nil), args...), Workdir: cwd, State: Unknown, StartedAt: time.Now().UTC(), External: &ExternalBinding{Runtime: r.Name(), Binding: append(json.RawMessage(nil), binding...)}, stdoutPath: filepath.Join(dir, "stdout.log"), stderrPath: filepath.Join(dir, "stderr.log"), OutputLimitBytes: opts.OutputLimitBytes, TimeoutSeconds: int64(opts.Timeout / time.Second), MemoryLimitBytes: opts.MemoryLimitBytes, CPUTimeLimitSeconds: int64(opts.CPUTimeLimit / time.Second), ProcessLimit: opts.ProcessLimit, CPUQuotaPercent: opts.CPUQuotaPercent}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closing {
+		return Snapshot{}, errors.New("job manager is shutting down")
+	}
+	if err = m.persist(snapshot(j)); err != nil {
+		return Snapshot{}, err
+	}
+	if m.database == nil {
+		for _, path := range []string{filepath.Join(dir, metadataName), dir, m.root} {
+			f, e := os.Open(path)
+			if e != nil {
+				return Snapshot{}, e
+			}
+			e = f.Sync()
+			f.Close()
+			if e != nil {
+				return Snapshot{}, e
+			}
+		}
+	}
+	m.jobs[id] = j
+	if opts.ReservedID != "" {
+		if err = m.persistLaunch(snapshot(j)); err != nil {
+			return snapshot(j), err
+		}
+	}
+	// Registration replaces the admission reservation before the bounded RPC.
+	j.externalStarting = true
+	m.starting--
+	reservation = false
+	m.mu.Unlock()
+	startErr := r.Start(binding)
+	m.mu.Lock()
+	j.externalStarting = false
+	if m.closing {
+		j.State = Unknown
+		j.ResourcesReleased = false
+		j.Error = "external runtime detached during shutdown"
+	} else if j.State == Unknown && !j.ResourcesReleased {
+		if startErr != nil {
+			j.Error = "external start outcome unknown: " + startErr.Error()
+		} else {
+			j.State = Running
+			j.Error = ""
+		}
+	}
+	if err = m.persist(snapshot(j)); err != nil {
+		j.State = Unknown
+		j.Error = "external state persistence failed"
+		return snapshot(j), err
+	}
+	m.log(audit.Event{Type: "job_started", JobID: id, Command: command, Args: args, Workdir: cwd, Result: string(j.State)})
+	return snapshot(j), nil
+}
+
+// Caller holds m.mu. Runtime observations must be bounded by the backend.
+func (m *Manager) observeExternal(j *Job, cancel bool) (Snapshot, error) {
+	if j.externalStarting {
+		return snapshot(j), nil
+	}
+	if m.external == nil || m.external.Name() != j.External.Runtime {
+		return snapshot(j), errors.New("external runtime unavailable or identity mismatch: HOLD")
+	}
+	o, err := m.external.Observe(append(json.RawMessage(nil), j.External.Binding...), cancel && !isTerminal(j.State))
+	before := snapshot(j)
+	j.ReconciledAt = time.Now().UTC()
+	j.FinishedAt = time.Time{}
+	if err != nil {
+		j.State = Unknown
+		j.ResourcesReleased = false
+		j.Error = "external observation unknown: " + err.Error()
+	} else {
+		j.State = Unknown
+		j.ExitCode = nil
+		j.ResourcesReleased = false
+		j.Error = o.Error
+		if isTerminal(o.State) && !o.ResourcesReleased {
+			j.Error = "external exit observed; resource fence unverified: HOLD"
+		}
+		if o.State == Running || o.State == Cancelling {
+			j.State = o.State
+		}
+		if isTerminal(o.State) && o.ResourcesReleased && o.ExitCode != nil && ((o.State == Done && *o.ExitCode == 0) || (o.State != Done && *o.ExitCode != 0)) {
+			j.State = o.State
+			j.ExitCode = o.ExitCode
+			j.ResourcesReleased = true
+			j.FinishedAt = time.Now().UTC()
+			if before.State == j.State && !before.FinishedAt.IsZero() {
+				j.FinishedAt = before.FinishedAt
+			}
+		}
+		if len(o.Output) > int(j.OutputLimitBytes) {
+			o.Output = o.Output[:j.OutputLimitBytes]
+		}
+		if writeErr := os.WriteFile(j.stdoutPath, []byte(o.Output), 0600); writeErr != nil {
+			j.State = Unknown
+			j.ResourcesReleased = false
+			j.Error = "external output persistence failed"
+			err = writeErr
+		} else {
+			j.OutputStoredBytes = int64(len(o.Output))
+		}
+	}
+	if persistErr := m.persist(snapshot(j)); persistErr != nil {
+		j.State = Unknown
+		j.ResourcesReleased = false
+		j.ExitCode = nil
+		j.FinishedAt = before.FinishedAt
+		return snapshot(j), persistErr
+	}
+	if before.State != j.State {
+		m.log(audit.Event{Type: "job_external_observed", JobID: j.ID, Command: j.Command, Workdir: j.Workdir, Result: string(j.State), Details: map[string]any{"resources_released": j.ResourcesReleased}})
+	}
+	return snapshot(j), err
+}
+
+func cloneExternal(b *ExternalBinding) *ExternalBinding {
+	if b == nil {
+		return nil
+	}
+	return &ExternalBinding{Runtime: b.Runtime, Binding: append(json.RawMessage(nil), b.Binding...)}
+}
+
+func validExternal(b *ExternalBinding) bool {
+	return b != nil && b.Runtime != "" && len(b.Runtime) <= 128 && len(b.Binding) > 0 && len(b.Binding) <= MaxReadLimit && json.Valid(b.Binding)
+}

@@ -30,7 +30,7 @@ var packageSnapshotPattern = regexp.MustCompile("^internal/[a-z][a-z0-9]*$")
 var digestPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 
 func validSource(s *SourceSnapshot) bool {
-	return s != nil && filepath.Clean(s.Repo) == s.Repo && strings.HasPrefix(s.Repo, "/root/repos/") && commitPattern.MatchString(s.Commit) && packageSnapshotPattern.MatchString(s.Package) && digestPattern.MatchString(s.Digest)
+	return s != nil && filepath.Clean(s.Repo) == s.Repo && strings.HasPrefix(s.Repo, "/root/repos/") && commitPattern.MatchString(s.Commit) && (packageSnapshotPattern.MatchString(s.Package) || s.Package == recipeTestPackage) && digestPattern.MatchString(s.Digest)
 }
 func snapshotDigest(path string) (string, error) {
 	paths := []string{}
@@ -118,6 +118,9 @@ func gitSnapshotRead(ctx context.Context, repo string, args ...string) ([]byte, 
 func projectTestTree(ctx context.Context, repo, commit, pkg string) ([]byte, error) {
 	// Internal imports must resolve from the same immutable commit. No root
 	// documents, instructions or unrelated worktree files enter the snapshot.
+	if pkg == recipeTestPackage {
+		return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "Makefile", "cmd", "internal", "schemas")
+	}
 	return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "internal")
 }
 
@@ -132,13 +135,18 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 	files := 0
 	mod := false
 	source := false
+	makefile, schema := false, false
 	for _, entry := range strings.Split(string(list), "\x00") {
 		if entry == "" {
 			continue
 		}
 		meta, name, ok := strings.Cut(entry, "\t")
 		parts := strings.Fields(meta)
-		if !ok || len(parts) != 3 || parts[0] != "100644" || parts[1] != "blob" || !commitPattern.MatchString(parts[2]) || filepath.Clean(name) != name || strings.Contains(name, "\\") || (name != "go.mod" && name != "go.sum" && !strings.HasPrefix(name, "internal/")) {
+		allowed := name == "go.mod" || name == "go.sum" || strings.HasPrefix(name, "internal/")
+		if pkg == recipeTestPackage {
+			allowed = recipeTestPath(name)
+		}
+		if !ok || len(parts) != 3 || parts[0] != "100644" || parts[1] != "blob" || !commitPattern.MatchString(parts[2]) || filepath.Clean(name) != name || strings.Contains(name, "\\") || !allowed {
 			return "", ErrHold
 		}
 		if len(name) > 512 || len(strings.Split(name, "/")) > 16 {
@@ -204,9 +212,11 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 			return "", ce
 		}
 		mod = mod || name == "go.mod"
-		source = source || (strings.HasPrefix(name, pkg+"/") && strings.HasSuffix(name, ".go"))
+		source = source || (strings.HasSuffix(name, ".go") && (strings.HasPrefix(name, pkg+"/") || (pkg == recipeTestPackage && (strings.HasPrefix(name, "internal/") || strings.HasPrefix(name, "cmd/")))))
+		makefile = makefile || name == "Makefile"
+		schema = schema || name == "schemas/report-v1alpha1.schema.json"
 	}
-	if !mod || !source {
+	if !mod || !source || (pkg == recipeTestPackage && (!makefile || !schema)) {
 		return "", ErrHold
 	}
 	return snapshotDigest(base)
@@ -215,7 +225,17 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 // Root-only committed-source bootstrap. No repository mutation or project lease transfer.
 // Partial preparations are retained as HOLD, never silently reminted.
 func PrepareProjectTest(ctx context.Context, bootstrapID, repo, commit, pkg string) (Manifest, error) {
-	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || !packageSnapshotPattern.MatchString(pkg) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") {
+	if !packageSnapshotPattern.MatchString(pkg) {
+		return Manifest{}, ErrHold
+	}
+	return prepareSnapshotTest(ctx, bootstrapID, repo, commit, pkg, "project-test-v1", "project-test-v1", []string{"go", "test", "-p", "1", "./" + pkg}, 0)
+}
+
+func prepareSnapshotTest(ctx context.Context, bootstrapID, repo, commit, pkg, purpose, profile string, command []string, timeoutSeconds int64) (Manifest, error) {
+	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || (!packageSnapshotPattern.MatchString(pkg) && pkg != recipeTestPackage) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") {
+		return Manifest{}, ErrHold
+	}
+	if (RunSpec{Profile: profile, Command: command, WorkspaceDevice: 1, WorkspaceInode: 1, TimeoutSeconds: timeoutSeconds}).validate() != nil {
 		return Manifest{}, ErrHold
 	}
 	var fs syscall.Statfs_t
@@ -239,13 +259,13 @@ func PrepareProjectTest(ctx context.Context, bootstrapID, repo, commit, pkg stri
 		return Manifest{}, e
 	}
 	derive := func(label string) string {
-		sum := sha256.Sum256([]byte("project-test-v1:" + bootstrapID + ":" + label))
+		sum := sha256.Sum256([]byte(purpose + ":" + bootstrapID + ":" + label))
 		return hex.EncodeToString(sum[:16])
 	}
 	p := Pin{PermitID: derive("permit"), LeaseID: derive("lease"), Generation: 1, ExecutionID: derive("execution")}
 	launch := derive("launch")
 	if m, e := readManifest(p.PermitID); e == nil {
-		if m.Pin != p || m.Source == nil || m.Source.Repo != repo || m.Source.Commit != commit || m.Source.Package != pkg {
+		if m.Purpose != purpose || m.Pin != p || m.Source == nil || m.Source.Repo != repo || m.Source.Commit != commit || m.Source.Package != pkg || m.Runs[launch].TimeoutSeconds != timeoutSeconds {
 			return Manifest{}, ErrHold
 		}
 		if _, e = c.Inspect(ctx, p); e != nil {
@@ -261,7 +281,11 @@ func PrepareProjectTest(ctx context.Context, bootstrapID, repo, commit, pkg stri
 	if e != nil {
 		return Manifest{}, e
 	}
-	claim, _ := json.Marshal(map[string]string{"permit_id": p.PermitID, "repo": repo, "commit": commit, "package": pkg})
+	claimFields := map[string]string{"permit_id": p.PermitID, "repo": repo, "commit": commit, "package": pkg}
+	if timeoutSeconds != 0 {
+		claimFields["timeout_seconds"] = strconv.FormatInt(timeoutSeconds, 10)
+	}
+	claim, _ := json.Marshal(claimFields)
 	ok, e := c.db.PutIfAbsent("executor/bootstrap/"+bootstrapID+".json", claim)
 	if e != nil {
 		return Manifest{}, e
@@ -291,7 +315,7 @@ func PrepareProjectTest(ctx context.Context, bootstrapID, repo, commit, pkg stri
 		return Manifest{}, e
 	}
 	st := info.Sys().(*syscall.Stat_t)
-	m := Manifest{Purpose: "project-test-v1", Pin: p, Source: &SourceSnapshot{Repo: repo, Commit: commit, Package: pkg, Digest: digest}, Runs: map[string]RunSpec{launch: {Profile: "project-test-v1", Command: []string{"go", "test", "-p", "1", "./" + pkg}, WorkspaceDevice: uint64(st.Dev), WorkspaceInode: st.Ino}}}
+	m := Manifest{Purpose: purpose, Pin: p, Source: &SourceSnapshot{Repo: repo, Commit: commit, Package: pkg, Digest: digest}, Runs: map[string]RunSpec{launch: {Profile: profile, Command: command, TimeoutSeconds: timeoutSeconds, WorkspaceDevice: uint64(st.Dev), WorkspaceInode: st.Ino}}}
 	if e = c.Create(p); e != nil {
 		return Manifest{}, e
 	}

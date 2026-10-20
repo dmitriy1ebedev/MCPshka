@@ -303,7 +303,7 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		out, err = runAdminArchive(ctx, args)
 	case "codex-create", "codex-status", "codex-load":
 		out, err = runAdminCodexSession(ctx, args)
-	case "preview-legacy-lease", "status-legacy-lease", "recover-legacy-lease":
+	case "preview-legacy-lease", "status-legacy-lease", "recover-legacy-lease", "preview-interactive-fence", "repair-interactive-fence":
 		return runAdministrativeLeaseRecovery(ctx, args)
 	default:
 		return nil, errors.New("unsupported administrative session action")

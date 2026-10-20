@@ -282,6 +282,14 @@ func (s *Service) acquire(path, owner, executionID, ownerJobID string) (AcquireR
 	if err := os.MkdirAll(s.dir, 0700); err != nil {
 		return AcquireResult{}, fmt.Errorf("create lease directory: %w", err)
 	}
+	// Never issue an interactive holder that cannot use or release its fence.
+	if s.database != nil && ownerJobID == "" {
+		fence, err := s.lockInteractiveFence(root)
+		if err != nil {
+			return AcquireResult{}, err
+		}
+		defer fence.Close()
+	}
 	token, err := randomToken()
 	if err != nil {
 		return AcquireResult{}, err
@@ -390,11 +398,26 @@ func (s *Service) lockInteractiveFence(root string) (*os.File, error) {
 		return nil, errors.New("private lease directory unavailable: HOLD")
 	}
 	name := s.leasePath(root) + ".effect.lock"
-	fd, err := syscall.Open(name, syscall.O_RDWR|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
+	owner, ok := dir.Sys().(*syscall.Stat_t)
+	if !ok || (os.Geteuid() != 0 && owner.Uid != uint32(os.Geteuid())) {
+		return nil, errors.New("private lease directory owner unavailable: HOLD")
+	}
+	fd, err := syscall.Open(name, syscall.O_RDWR|syscall.O_CREAT|syscall.O_EXCL|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
+	created := err == nil
+	if errors.Is(err, syscall.EEXIST) {
+		fd, err = syscall.Open(name, syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	}
 	if err != nil {
 		return nil, errors.New("interactive fence unavailable: HOLD")
 	}
 	f := os.NewFile(uintptr(fd), name)
+	// Root constructors must not leave new locks inaccessible to the service.
+	if created && os.Geteuid() == 0 && owner.Uid != 0 {
+		if err := f.Chown(int(owner.Uid), int(owner.Gid)); err != nil {
+			f.Close()
+			return nil, errors.New("new interactive fence ownership failed: HOLD")
+		}
+	}
 	fail := func() (*os.File, error) {
 		_ = f.Close()
 		return nil, errors.New("interactive fence untrusted or busy: HOLD")
@@ -404,7 +427,7 @@ func (s *Service) lockInteractiveFence(root string) (*os.File, error) {
 		return fail()
 	}
 	identity, ok := actual.Sys().(*syscall.Stat_t)
-	if !ok || identity.Nlink != 1 || identity.Uid != uint32(os.Geteuid()) {
+	if !ok || identity.Nlink != 1 || identity.Uid != owner.Uid {
 		return fail()
 	}
 	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {

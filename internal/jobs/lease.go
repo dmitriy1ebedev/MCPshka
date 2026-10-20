@@ -25,7 +25,7 @@ func (m *Manager) SetLeaseGuard(guard func(string, string) error) {
 }
 
 func pendingWriter(j *Job) bool {
-	return j.State == Running || j.State == Cancelling || (j.State == Unknown && !j.ResourcesReleased) || (j.State == Failed && j.Error == "mcpshka restarted while job was active")
+	return (j.External != nil && !j.ResourcesReleased) || j.State == Running || j.State == Cancelling || (j.State == Unknown && !j.ResourcesReleased) || (j.State == Failed && j.Error == "mcpshka restarted while job was active")
 }
 
 func inProject(work, root string) bool {
@@ -35,6 +35,7 @@ func inProject(work, root string) bool {
 // Admission and lease CAS share the manager lock. No second native job can
 // pass its lease check between observing an idle project and acquiring its lease.
 func (m *Manager) WithIdleProject(root string, action func() error) error {
+	m.ReconcileUnknown(16)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.starting != 0 {
@@ -60,6 +61,14 @@ func (m *Manager) WithGoneOwner(root, id string, action func(Snapshot) error) er
 	if !ok || !inProject(j.Workdir, root) {
 		return errors.New("owner job not verifiable: HOLD")
 	}
+	if j.External != nil {
+		if _, err := m.observeExternal(j, false); err != nil {
+			return err
+		}
+		if !isTerminal(j.State) || !j.ResourcesReleased {
+			return errors.New("external owner not terminal and fenced: HOLD")
+		}
+	}
 	if j.State == Running || j.State == Cancelling {
 		return errors.New("owner job still active: HOLD")
 	}
@@ -67,6 +76,9 @@ func (m *Manager) WithGoneOwner(root, id string, action func(Snapshot) error) er
 		if other.ID != id && inProject(other.Workdir, root) && pendingWriter(other) {
 			return errors.New("other project job pending: HOLD")
 		}
+	}
+	if j.External != nil {
+		return action(snapshot(j))
 	}
 	gone, err := unknownGroupGone(j)
 	if err != nil {

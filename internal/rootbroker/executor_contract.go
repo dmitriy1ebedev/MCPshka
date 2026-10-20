@@ -15,6 +15,9 @@ var integrationApprovalID = regexp.MustCompile("^[0-9a-f]{64}$")
 const executorHelper = "/usr/local/libexec/mcpshka-broker"
 
 func validateExecutor(args []string) error {
+	if len(args) > 0 && args[0] == "prepare-recipe" {
+		return validateRecipePrepare(args)
+	}
 	if len(args) == 2 && args[0] == "candidate-publish" && executorID.MatchString(args[1]) {
 		return nil
 	}
@@ -43,6 +46,9 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	if e := validateExecutor(args); e != nil {
 		return nil, e
 	}
+	if args[0] == "prepare-recipe" {
+		return runRecipePrepare(ctx, args)
+	}
 	if args[0] == "candidate-publish" {
 		r, err := executor.PublishApprovedCandidate(ctx, args[1])
 		if err != nil {
@@ -63,7 +69,7 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	}
 	// Permits are root-prepared: synthetic runtime or read-only committed tests.
 	// Administrative project lease fencing is still unavailable.
-	if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" {
+	if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" {
 		return nil, executor.ErrHold
 	}
 	if integrationExecutorAction(args[0]) {
@@ -85,7 +91,7 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 		return json.Marshal(s)
 	}
 	if args[0] == "canary-fence" || args[0] == "canary-recover" {
-		if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" {
+		if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" {
 			return nil, executor.ErrHold
 		}
 		if _, ok := m.Runs[args[2]]; !ok {
@@ -139,6 +145,13 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 		unitArgs := executorUnitArgs(args[1], args[2])
 		if m.Purpose == "project-test-v1" {
 			unitArgs = projectTestUnitArgs(args[1], args[2])
+		}
+		if m.Purpose == "project-recipe-test-v1" {
+			var err error
+			unitArgs, err = recipeTestUnitArgs(args[1], args[2], m.Runs[args[2]])
+			if err != nil {
+				return err
+			}
 		}
 		cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", unitArgs...)
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}

@@ -1,0 +1,164 @@
+package executor
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestRecipeSnapshotUsesCommittedMakeAndFixtures(t *testing.T) {
+	repo := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-b", "main")
+	git("config", "user.name", "Recipe Test")
+	git("config", "user.email", "recipe@example.invalid")
+	files := map[string]string{"go.mod": "module recipe.test\n\ngo 1.21\n", "Makefile": "test:\n\tCGO_ENABLED=0 go test ./...\n", "cmd/diag/main.go": "package main\nfunc main() {}\n", "internal/report/schema_test.go": "package report\n", "schemas/report-v1alpha1.schema.json": "{}", ".env": "must not copy", "docs/note": "must not copy"}
+	for name, body := range files {
+		path := filepath.Join(repo, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", ".")
+	git("commit", "-m", "committed recipe")
+	commit := git("rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(repo, "Makefile"), []byte("dirty work"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	list, err := projectTestTree(context.Background(), repo, commit, recipeTestPackage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	if _, err := materializeProjectTestSource(context.Background(), repo, recipeTestPackage, base, list); err != nil {
+		t.Fatal(err)
+	}
+	for name, body := range files {
+		got, err := os.ReadFile(filepath.Join(base, name))
+		if name == ".env" || strings.HasPrefix(name, "docs/") {
+			if !os.IsNotExist(err) {
+				t.Fatal("unrelated source copied", name, err)
+			}
+		} else if err != nil || string(got) != body {
+			t.Fatal("committed recipe input missing or changed", name, err)
+		}
+	}
+	var withoutSchema []byte
+	for _, entry := range strings.Split(string(list), "\x00") {
+		if entry != "" && !strings.HasSuffix(entry, "\tschemas/report-v1alpha1.schema.json") {
+			withoutSchema = append(withoutSchema, []byte(entry+"\x00")...)
+		}
+	}
+	if _, err := materializeProjectTestSource(context.Background(), repo, recipeTestPackage, t.TempDir(), withoutSchema); err == nil {
+		t.Fatal("required schema missing but accepted")
+	}
+}
+
+func TestRecipeProfileKeepsMakeInsideReadonlySandbox(t *testing.T) {
+	s := RunSpec{TimeoutSeconds: 300, Profile: "recipe-test-v1", WorkspaceDevice: 1, WorkspaceInode: 2, Command: []string{"make", "test"}}
+	if err := s.validate(); err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(workerArgs("", s), " ")
+	for _, want := range []string{"--ro-bind-fd 3 /workspace", "--size 268435456 --tmpfs /tmp", "--size 16777216 --tmpfs /run", "GOMEMLIMIT 96MiB", "-- make test"} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("missing %s", want)
+		}
+	}
+	for _, command := range [][]string{{"make", "build"}, {"make", "test", "GO=/evil"}, {"go", "test", "-p", "1", "./internal/probe"}, {"python3", "-I", "-c", "print(1)"}} {
+		s.Command = command
+		if s.validate() == nil {
+			t.Fatalf("recipe accepted %v", command)
+		}
+	}
+	s.Command = []string{"make", "test"}
+	s.TimeoutSeconds = 0
+	for _, profile := range []string{"project-test-v1", "isolated-v1"} {
+		s.Profile = profile
+		if s.validate() == nil {
+			t.Fatalf("Make admitted to %s", profile)
+		}
+	}
+}
+
+func TestRecipeSnapshotPathBoundary(t *testing.T) {
+	for _, name := range []string{"go.mod", "go.sum", "Makefile", "cmd/diag/main.go", "internal/report/schema_test.go", "schemas/report-v1alpha1.schema.json"} {
+		if !recipeTestPath(name) {
+			t.Fatalf("required input rejected: %s", name)
+		}
+	}
+	for _, name := range []string{"/etc/passwd", "../go.mod", "cmd/../secret", "cmd/.git/config", "docs/file", ".env", "AGENTS.md", "schemas\\secret"} {
+		if recipeTestPath(name) {
+			t.Fatalf("outside input accepted: %s", name)
+		}
+	}
+	for _, mode := range []string{"120000", "100755", "160000"} {
+		list := []byte(mode + " blob " + strings.Repeat("a", 40) + "\tMakefile\x00")
+		if _, err := materializeProjectTestSource(context.Background(), t.TempDir(), recipeTestPackage, t.TempDir(), list); err == nil {
+			t.Fatal("unsafe mode accepted", mode)
+		}
+	}
+	base := t.TempDir()
+	if _, err := materializeProjectTestSource(context.Background(), t.TempDir(), recipeTestPackage, base, nil); err == nil {
+		t.Fatal("empty recipe accepted")
+	}
+	if entries, _ := os.ReadDir(base); len(entries) != 0 {
+		t.Fatal("invalid snapshot wrote files")
+	}
+}
+
+func TestRecipeConstructorRejectsUnpinnedSources(t *testing.T) {
+	for _, in := range [][3]string{{"bad", "/root/repos/diag", strings.Repeat("a", 40)}, {strings.Repeat("b", 32), "/tmp/repo", strings.Repeat("a", 40)}, {strings.Repeat("b", 32), "/root/repos/diag", "HEAD"}, {strings.Repeat("b", 32), "/root/repos/diag/../diag", strings.Repeat("a", 40)}} {
+		if _, err := PrepareRecipeTest(context.Background(), in[0], in[1], in[2]); err == nil {
+			t.Fatalf("unpinned recipe accepted %v", in)
+		}
+	}
+	s := &SourceSnapshot{Repo: "/root/repos/diag", Commit: strings.Repeat("a", 40), Package: recipeTestPackage, Digest: strings.Repeat("b", 64)}
+	if !validSource(s) {
+		t.Fatal("recipe source rejected")
+	}
+	s.Package = "make:build"
+	if validSource(s) {
+		t.Fatal("arbitrary recipe accepted")
+	}
+}
+
+func TestRecipeTimeoutBoundaries(t *testing.T) {
+	s := RunSpec{Profile: "recipe-test-v1", Command: []string{"make", "test"}, WorkspaceDevice: 1, WorkspaceInode: 1}
+	for _, timeout := range []int64{-1, 0, 1801} {
+		s.TimeoutSeconds = timeout
+		if s.validate() == nil {
+			t.Fatal("invalid sealed timeout", timeout)
+		}
+		if _, err := PrepareRecipeTest(context.Background(), strings.Repeat("a", 32), "/root/repos/diag", strings.Repeat("b", 40), timeout); err == nil {
+			t.Fatal("invalid constructor timeout", timeout)
+		}
+	}
+	for _, timeout := range []int64{1, 300, 1800} {
+		s.TimeoutSeconds = timeout
+		if err := s.validate(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Profile = "project-test-v1"
+	s.Command = []string{"go", "test", "-p", "1", "./internal/probe"}
+	if s.validate() == nil {
+		t.Fatal("old profile accepted caller TTL")
+	}
+	if _, err := PrepareRecipeTest(context.Background(), "bad", "/root/repos/diag", "HEAD", 1, 2); err == nil {
+		t.Fatal("multiple TTLs accepted")
+	}
+}

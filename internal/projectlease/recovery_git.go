@@ -7,6 +7,12 @@ import (
 	"strings"
 )
 
+// ValidateGitStatusInputs rejects external filters and gitlinks before a trusted
+// constructor uses status. Its own Git commands disable hooks and fsmonitor.
+func ValidateGitStatusInputs(ctx context.Context, path string) error {
+	return rejectRecoveryGitExecutables(ctx, path)
+}
+
 // Call status only after the sealed directories and process fence are verified.
 func rejectRecoveryGitExecutables(ctx context.Context, path string) error {
 	cmd := retirementGitCommand(ctx, path, "config", "--get-regexp", `^filter\..*\.(clean|process)$`)

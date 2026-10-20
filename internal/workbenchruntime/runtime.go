@@ -1,0 +1,236 @@
+// Package workbenchruntime binds ordinary jobs to the sealed root executor.
+package workbenchruntime
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/executor"
+	"mcpshka/internal/jobs"
+	"mcpshka/internal/policy"
+	"mcpshka/internal/projectlease"
+	"mcpshka/internal/projectprofile"
+	"mcpshka/internal/rootbroker"
+)
+
+const runtimeName = "mcpshka-workbench/v1"
+
+type Runtime struct {
+	policy *policy.Policy
+	call   func(context.Context, string, ...string) ([]byte, error)
+	now    func() time.Time
+}
+type binding struct {
+	Schema         string       `json:"schema"`
+	JobID          string       `json:"job_id"`
+	Root           string       `json:"root"`
+	Commit         string       `json:"commit"`
+	Bootstrap      string       `json:"bootstrap"`
+	Pin            executor.Pin `json:"pin"`
+	Launch         string       `json:"launch"`
+	TimeoutSeconds int64        `json:"timeout_seconds"`
+	StartedAt      time.Time    `json:"started_at"`
+}
+
+func New(p *policy.Policy) *Runtime {
+	return &Runtime{policy: p, call: brokerclient.Run, now: time.Now}
+}
+func (r *Runtime) Name() string { return runtimeName }
+func (r *Runtime) Match(command string, args []string, root string) bool {
+	if (command != "make" && command != "/usr/bin/make") || len(args) != 1 || args[0] != "test" {
+		return false
+	}
+	resolved, err := projectprofile.New(r.policy).Resolve(root)
+	// These sealed inputs implement the existing DIAG profile, not arbitrary recipes.
+	return err == nil && resolved.Source == "builtin" && resolved.Profile.Name == "diag"
+}
+func bootstrap(b binding) string {
+	raw, _ := json.Marshal([]any{b.Schema, b.JobID, b.Root, b.Commit, b.TimeoutSeconds, b.StartedAt})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:16])
+}
+func decode(raw []byte) (binding, error) {
+	var b binding
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if len(raw) > 16384 || d.Decode(&b) != nil || d.Decode(new(any)) != io.EOF || b.Schema != runtimeName || b.JobID == "" || len(b.JobID) > 64 || filepath.Dir(b.Root) != "/root/repos" || filepath.Clean(b.Root) != b.Root || len(b.Commit) != 40 || b.TimeoutSeconds < 1 || b.TimeoutSeconds > 1800 || b.StartedAt.IsZero() || bootstrap(b) != b.Bootstrap {
+		return b, errors.New("invalid Workbench binding: HOLD")
+	}
+	commit, err := hex.DecodeString(b.Commit)
+	if err != nil || len(commit) != 20 || hex.EncodeToString(commit) != b.Commit {
+		return b, errors.New("invalid source identity")
+	}
+	pin, launch, err := rootbroker.RecipePrepareIdentity(b.Bootstrap)
+	if err != nil || pin != b.Pin || launch != b.Launch {
+		return b, errors.New("runtime identity changed: HOLD")
+	}
+	return b, nil
+}
+
+type cappedBuffer struct{ bytes.Buffer }
+
+func (b *cappedBuffer) Write(v []byte) (int, error) {
+	if b.Len()+len(v) > 16384 {
+		return 0, errors.New("Git evidence exceeds budget")
+	}
+	return b.Buffer.Write(v)
+}
+func safeGit(ctx context.Context, root string, args ...string) (string, error) {
+	fixed := []string{"--no-replace-objects", "--no-lazy-fetch", "-c", "safe.directory=" + root, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-C", root}
+	c := exec.CommandContext(ctx, "/usr/bin/git", append(fixed, args...)...)
+	c.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_LAZY_FETCH=1", "LANG=C"}
+	var out cappedBuffer
+	c.Stdout = &out
+	c.Stderr = io.Discard
+	if err := c.Run(); err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out.String()), nil
+}
+func (r *Runtime) Plan(id, command string, args []string, root string, opts jobs.StartOptions) (json.RawMessage, error) {
+	if !r.Match(command, args, root) || filepath.Dir(root) != "/root/repos" {
+		return nil, errors.New("unsupported sealed recipe scope")
+	}
+	resolved, err := filepath.EvalSymlinks(root)
+	if err != nil || resolved != root {
+		return nil, errors.New("repository alias unavailable: HOLD")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := projectlease.ValidateGitStatusInputs(ctx, root); err != nil {
+		return nil, err
+	}
+	top, err := safeGit(ctx, root, "rev-parse", "--show-toplevel")
+	if err != nil || top != root {
+		return nil, errors.New("canonical Git root required")
+	}
+	dirty, err := safeGit(ctx, root, "status", "--porcelain=v1", "--untracked-files=normal")
+	if err != nil || dirty != "" {
+		return nil, errors.New("commit the exact test inputs before Workbench admission: HOLD")
+	}
+	commit, err := safeGit(ctx, root, "rev-parse", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	b := binding{Schema: runtimeName, JobID: id, Root: root, Commit: commit, TimeoutSeconds: int64(opts.Timeout / time.Second), StartedAt: r.now().UTC()}
+	b.Bootstrap = bootstrap(b)
+	b.Pin, b.Launch, err = rootbroker.RecipePrepareIdentity(b.Bootstrap)
+	if err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		return nil, err
+	}
+	_, err = decode(raw)
+	return raw, err
+}
+func (r *Runtime) broker(timeout time.Duration, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return r.call(ctx, "executor", args...)
+}
+func (r *Runtime) Start(raw json.RawMessage) error {
+	b, err := decode(raw)
+	if err != nil {
+		return err
+	}
+	data, err := r.broker(50*time.Second, "prepare-recipe", b.Bootstrap, b.Root, b.Commit, strconv.FormatInt(b.TimeoutSeconds, 10))
+	if err != nil {
+		return err
+	}
+	var m executor.Manifest
+	if json.Unmarshal(data, &m) != nil || m.Pin != b.Pin || m.Purpose != "project-recipe-test-v1" || m.Source == nil || m.Source.Repo != b.Root || m.Source.Commit != b.Commit || m.Source.Package != "make:test" || len(m.Runs) != 1 || m.Runs[b.Launch].TimeoutSeconds != b.TimeoutSeconds {
+		return errors.New("sealed preparation differs: UNKNOWN")
+	}
+	_, err = r.broker(15*time.Second, "launch", b.Pin.PermitID, b.Launch)
+	return err
+}
+func (r *Runtime) status(b binding) (executor.Snapshot, error) {
+	var s executor.Snapshot
+	data, err := r.broker(10*time.Second, "status", b.Pin.PermitID, b.Launch)
+	if err != nil {
+		return s, err
+	}
+	if json.Unmarshal(data, &s) != nil || s.Pin != b.Pin || s.Source == nil || s.Source.Repo != b.Root || s.Source.Commit != b.Commit || s.Source.Package != "make:test" || len(s.Launches) > 1 {
+		return s, errors.New("root executor observation differs: HOLD")
+	}
+	for _, l := range s.Launches {
+		if l.ID != b.Launch {
+			return s, errors.New("foreign launch observation: HOLD")
+		}
+	}
+	return s, nil
+}
+func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObservation, error) {
+	b, err := decode(raw)
+	if err != nil {
+		return jobs.ExternalObservation{}, err
+	}
+	s, err := r.status(b)
+	if err != nil {
+		return jobs.ExternalObservation{}, err
+	}
+	expired := !r.now().Before(b.StartedAt.Add(time.Duration(b.TimeoutSeconds) * time.Second))
+	if s.State == "ACTIVE" && len(s.Launches) == 0 && !cancel && !expired {
+		// A sealed permit without a reservation proves no launch effect exists.
+		// Reserve is an atomic one-use root CAS, including across two observers.
+		if _, err := r.broker(15*time.Second, "launch", b.Pin.PermitID, b.Launch); err != nil {
+			return jobs.ExternalObservation{}, err
+		}
+		return jobs.ExternalObservation{State: jobs.Running}, nil
+	}
+	if s.State != "FENCED" && (cancel || expired || s.Result != nil || s.State == "REVOKING") {
+		action := "canary-fence"
+		if s.State == "REVOKING" {
+			action = "canary-recover"
+		}
+		if _, err := r.broker(15*time.Second, action, b.Pin.PermitID, b.Launch); err != nil {
+			return jobs.ExternalObservation{}, err
+		}
+		s, err = r.status(b)
+		if err != nil {
+			return jobs.ExternalObservation{}, err
+		}
+	}
+	if s.State != "FENCED" {
+		return jobs.ExternalObservation{State: jobs.Running}, nil
+	}
+	if s.Result == nil {
+		// This is failure of the controlling job, not an invented project exit.
+		code := 1
+		state := jobs.Failed
+		if cancel {
+			code = 130
+			state = jobs.Cancelled
+		} else if expired {
+			code = 124
+			state = jobs.TimedOut
+		}
+		return jobs.ExternalObservation{State: state, ExitCode: &code, ResourcesReleased: true, Error: "root fence verified; project exit result unavailable"}, nil
+	}
+	result := s.Result
+	if result.Pin != b.Pin || result.LaunchID != b.Launch || (result.State != "SUCCEEDED" && result.State != "FAILED") {
+		return jobs.ExternalObservation{}, errors.New("unverified execution result: HOLD")
+	}
+	state := jobs.Failed
+	if result.State == "SUCCEEDED" && result.ExitCode == 0 && !result.WaitFailed {
+		state = jobs.Done
+	}
+	code := result.ExitCode
+	if state == jobs.Failed && code == 0 {
+		code = 1
+	}
+	return jobs.ExternalObservation{State: state, ExitCode: &code, ResourcesReleased: true, Output: result.Output}, nil
+}

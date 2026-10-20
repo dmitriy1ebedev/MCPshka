@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"syscall"
+	"time"
 )
 
 const ManagedLaunchProtocol = "pipe-permit-v1"
@@ -73,8 +75,11 @@ func (m *Manager) persistLaunch(s Snapshot) error {
 	if m.database == nil {
 		return errors.New("managed launch requires SQLite")
 	}
-	if s.PID <= 0 || s.BootID == "" || s.StartTicks == 0 {
+	if s.External == nil && (s.PID <= 0 || s.BootID == "" || s.StartTicks == 0) {
 		return errors.New("managed launch owner unbound")
+	}
+	if s.External != nil && (!validExternal(s.External) || s.PID != 0 || s.BootID != "" || s.StartTicks != 0) {
+		return errors.New("invalid external launch owner binding")
 	}
 	raw, err := json.Marshal(s)
 	if err != nil {
@@ -129,6 +134,36 @@ func (m *Manager) withMissingReceipt(root, id string, supervisorGone func() (boo
 		}
 		if s.ID != id || s.Workdir != root {
 			return errors.New("launch owner identity mismatch")
+		}
+		if s.External != nil {
+			if !validExternal(s.External) || s.PID != 0 || s.BootID != "" || s.StartTicks != 0 {
+				return errors.New("invalid external launch proof: HOLD")
+			}
+			j := &Job{ID: s.ID, Command: s.Command, CommandClass: s.CommandClass, Args: append([]string(nil), s.Args...), Workdir: s.Workdir, State: Unknown, StartedAt: s.StartedAt, External: cloneExternal(s.External), OutputLimitBytes: s.OutputLimitBytes, TimeoutSeconds: s.TimeoutSeconds, MemoryLimitBytes: s.MemoryLimitBytes, CPUTimeLimitSeconds: s.CPUTimeLimitSeconds, ProcessLimit: s.ProcessLimit, CPUQuotaPercent: s.CPUQuotaPercent, stdoutPath: filepath.Join(m.root, s.ID, "stdout.log"), stderrPath: filepath.Join(m.root, s.ID, "stderr.log")}
+			if j.OutputLimitBytes <= 0 || j.OutputLimitBytes > MaxJobOutputLimit {
+				return errors.New("invalid external proof output bound: HOLD")
+			}
+			if err = m.persist(snapshot(j)); err != nil {
+				return err
+			}
+			m.jobs[id] = j
+			for _, path := range []string{j.stdoutPath, j.stderrPath} {
+				f, openErr := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, 0600)
+				if openErr != nil {
+					return openErr
+				}
+				if closeErr := f.Close(); closeErr != nil {
+					return closeErr
+				}
+			}
+			observed, err := m.observeExternal(j, false)
+			if err != nil {
+				return err
+			}
+			if !isTerminal(observed.State) || !observed.ResourcesReleased || observed.ReconciledAt.IsZero() || time.Since(observed.ReconciledAt) > time.Minute {
+				return errors.New("external launch resources not terminal and fenced: HOLD")
+			}
+			return action(&observed)
 		}
 		j := &Job{ID: s.ID, PID: s.PID, BootID: s.BootID, StartTicks: s.StartTicks, ScopeUnit: s.ScopeUnit}
 		gone, err := unknownGroupGone(j)

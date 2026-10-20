@@ -1,0 +1,227 @@
+package rootbroker
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"mcpshka/internal/executor"
+	"mcpshka/internal/projectlease"
+)
+
+var recipeRepository = regexp.MustCompile(`^/root/repos/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+
+func validateRecipePrepare(args []string) error {
+	if len(args) != 5 || args[0] != "prepare-recipe" || !validHex(args[1], 32) || !recipeRepository.MatchString(args[2]) || filepath.Clean(args[2]) != args[2] || !validHex(args[3], 40) {
+		return errors.New("recipe preparation requires fixed bootstrap, immediate repository and commit identities")
+	}
+	if _, err := recipePrepareTimeout(args[4]); err != nil {
+		return err
+	}
+	return nil
+}
+
+func recipePrepareTimeout(raw string) (int64, error) {
+	timeout, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || timeout < 1 || timeout > 1800 || strconv.FormatInt(timeout, 10) != raw {
+		return 0, executor.ErrHold
+	}
+	return timeout, nil
+}
+
+// RecipePrepareIdentity lets observers reconcile a lost preparation response
+// through existing executor status, without replaying preparation or launch.
+func RecipePrepareIdentity(bootstrapID string) (executor.Pin, string, error) {
+	if !validHex(bootstrapID, 32) {
+		return executor.Pin{}, "", executor.ErrHold
+	}
+	derive := func(label string) string {
+		sum := sha256.Sum256([]byte("project-recipe-test-v1:" + bootstrapID + ":" + label))
+		return hex.EncodeToString(sum[:16])
+	}
+	return executor.Pin{PermitID: derive("permit"), LeaseID: derive("lease"), ExecutionID: derive("execution"), Generation: 1}, derive("launch"), nil
+}
+
+func recipePrepareServiceArgs(args []string) (string, []string, error) {
+	if err := validateRecipePrepare(args); err != nil {
+		return "", nil, err
+	}
+	raw, _ := json.Marshal(args)
+	unit := "mcpshka-recipe-prepare-" + shaHex(raw)[:32]
+	// The fixed parent bind preserves evidence of child symlinks. Only the
+	// trusted constructor sees these read-only repositories; it runs no recipe.
+	command := []string{"--unit=" + unit, "--wait", "--pipe", "--quiet",
+		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
+		"--property=RuntimeMaxSec=45s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=256M", "--property=CPUQuota=50%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=134217728",
+		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=PrivateNetwork=yes",
+		"--property=ProtectSystem=strict", "--property=ProtectHome=tmpfs", "--property=BindReadOnlyPaths=/root/repos", "--property=ReadWritePaths=" + executor.AuthorityRoot,
+		"--property=CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID", "--property=RestrictAddressFamilies=AF_UNIX", "--property=RestrictNamespaces=yes",
+		"--property=ProtectKernelTunables=yes", "--property=ProtectKernelModules=yes", "--property=ProtectControlGroups=yes",
+		executorHelper, "recipe-prepare-worker"}
+	return unit, append(command, args...), nil
+}
+
+func preparedRecipeManifest(args []string) (executor.Manifest, error) {
+	p, _, err := RecipePrepareIdentity(args[1])
+	if err != nil {
+		return executor.Manifest{}, err
+	}
+	_, m, err := executor.OpenPermit(p.PermitID)
+	if err != nil {
+		return executor.Manifest{}, err
+	}
+	if !recipePreparedManifestMatches(m, args) {
+		return executor.Manifest{}, executor.ErrHold
+	}
+	return m, nil
+}
+
+func recipePreparedManifestMatches(m executor.Manifest, args []string) bool {
+	if validateRecipePrepare(args) != nil {
+		return false
+	}
+	p, launch, _ := RecipePrepareIdentity(args[1])
+	timeout, _ := recipePrepareTimeout(args[4])
+	spec, ok := m.Runs[launch]
+	if m.Pin != p || m.Purpose != "project-recipe-test-v1" || m.Source == nil || m.Source.Repo != args[2] || m.Source.Commit != args[3] || m.Source.Package != "make:test" || len(m.Runs) != 1 || !ok || spec.Profile != "recipe-test-v1" || len(spec.Command) != 2 || spec.Command[0] != "make" || spec.Command[1] != "test" || spec.TimeoutSeconds != timeout {
+		return false
+	}
+	return true
+}
+
+func runRecipePrepare(ctx context.Context, args []string) ([]byte, error) {
+	unit, command, err := recipePrepareServiceArgs(args)
+	if err != nil {
+		return nil, err
+	}
+	if m, err := preparedRecipeManifest(args); err == nil {
+		return json.Marshal(m)
+	}
+	if err := validateRootOwnedExecutable(executorHelper); err != nil {
+		return nil, err
+	}
+	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
+	out, stderr := &limitedBuffer{limit: 65536}, &limitedBuffer{limit: 4096}
+	cmd.Stdout, cmd.Stderr = out, stderr
+	if err := cmd.Run(); err != nil || out.truncated || stderr.truncated {
+		p, launch, _ := RecipePrepareIdentity(args[1])
+		return nil, fmt.Errorf("recipe preparation UNKNOWN; inspect unit %s and executor status permit=%s launch=%s; do not replay: %.4096s", unit, p.PermitID, launch, stderr.Bytes())
+	}
+	var m executor.Manifest
+	if json.Unmarshal(out.Bytes(), &m) != nil {
+		return nil, errors.New("invalid preparation response: UNKNOWN; inspect sealed executor status")
+	}
+	sealed, err := preparedRecipeManifest(args)
+	if err != nil {
+		return nil, fmt.Errorf("preparation seal unresolved: %w", err)
+	}
+	a, _ := json.Marshal(m)
+	b, _ := json.Marshal(sealed)
+	if string(a) != string(b) {
+		return nil, executor.ErrHold
+	}
+	return b, nil
+}
+
+func recipeSourceClean(ctx context.Context, repo, commit string) error {
+	if err := projectlease.ValidateGitStatusInputs(ctx, repo); err != nil {
+		return err
+	}
+	account, err := user.Lookup("mcpshka")
+	if err != nil || account.Uid != "994" {
+		return executor.ErrHold
+	}
+	gid, err := strconv.ParseUint(account.Gid, 10, 32)
+	if err != nil || gid == 0 || gid == uint64(^uint32(0)) {
+		return executor.ErrHold
+	}
+	git := func(args ...string) (string, error) {
+		fixed := []string{"--no-replace-objects", "--no-lazy-fetch", "-c", "safe.directory=" + repo, "-c", "protocol.allow=never", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", repo}
+		cmd := exec.CommandContext(ctx, "/usr/bin/git", append(fixed, args...)...)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0"}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 994, Gid: uint32(gid), NoSetGroups: false}}
+		out := &limitedBuffer{limit: 8192}
+		cmd.Stdout = out
+		if cmd.Run() != nil || out.truncated {
+			return "", executor.ErrHold
+		}
+		return string(out.Bytes()), nil
+	}
+	root, err := git("rev-parse", "--show-toplevel")
+	if err != nil || strings.TrimSpace(root) != repo {
+		return executor.ErrHold
+	}
+	head, err := git("rev-parse", "--verify", "HEAD")
+	if err != nil || strings.TrimSpace(head) != commit {
+		return executor.ErrHold
+	}
+	dirty, err := git("status", "--porcelain=v1", "--untracked-files=no", "--ignore-submodules=all")
+	if err != nil || dirty != "" {
+		return executor.ErrHold
+	}
+	return nil
+}
+
+// RunRecipePrepareWorker is dispatched only by the installed fixed PID1 helper.
+// Missing authority storage remains HOLD; initialization belongs to installation.
+func RunRecipePrepareWorker(args []string) ([]byte, error) {
+	if os.Geteuid() != 0 {
+		return nil, executor.ErrHold
+	}
+	if err := validateRecipePrepare(args); err != nil {
+		return nil, err
+	}
+	for _, path := range []string{"/root/repos", args[2]} {
+		info, err := os.Lstat(path)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return nil, executor.ErrHold
+		}
+		if path == "/root/repos" {
+			st, ok := info.Sys().(*syscall.Stat_t)
+			if !ok || st.Uid != 0 || info.Mode().Perm()&0022 != 0 {
+				return nil, executor.ErrHold
+			}
+		}
+	}
+	resolved, err := filepath.EvalSymlinks(args[2])
+	if err != nil || resolved != args[2] {
+		return nil, executor.ErrHold
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+	if err := recipeSourceClean(ctx, args[2], args[3]); err != nil {
+		return nil, err
+	}
+	timeout, _ := recipePrepareTimeout(args[4])
+	m, err := executor.PrepareRecipeTest(ctx, args[1], args[2], args[3], timeout)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(m)
+}
+
+func recipeTestUnitArgs(permitID, launchID string, spec executor.RunSpec) ([]string, error) {
+	if !executorID.MatchString(permitID) || !executorID.MatchString(launchID) || spec.Profile != "recipe-test-v1" || len(spec.Command) != 2 || spec.Command[0] != "make" || spec.Command[1] != "test" || spec.TimeoutSeconds < 1 || spec.TimeoutSeconds > 1800 {
+		return nil, executor.ErrHold
+	}
+	args := executorUnitArgs(permitID, launchID)
+	for i, a := range args {
+		if a == "--property=RuntimeMaxSec=180s" {
+			args[i] = "--property=RuntimeMaxSec=" + strconv.FormatInt(spec.TimeoutSeconds, 10) + "s"
+		}
+	}
+	return args, nil
+}

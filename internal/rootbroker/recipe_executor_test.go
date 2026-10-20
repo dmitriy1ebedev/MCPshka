@@ -1,0 +1,96 @@
+package rootbroker
+
+import (
+	"mcpshka/internal/executor"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+func recipePrepareArgs() []string {
+	return []string{"prepare-recipe", strings.Repeat("a", 32), "/root/repos/diag", strings.Repeat("b", 40), "300"}
+}
+
+func TestRecipePrepareContractAndUnit(t *testing.T) {
+	a := recipePrepareArgs()
+	unit, args, err := recipePrepareServiceArgs(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, again, err := recipePrepareServiceArgs(a)
+	if err != nil || other != unit || !reflect.DeepEqual(args, again) {
+		t.Fatal("unstable preparation identity")
+	}
+	if validateExecutor(a) != nil {
+		t.Fatal("prepare action not routed")
+	}
+	text := strings.Join(args, "\n")
+	for _, wanted := range []string{"--wait", "--pipe", "RuntimeMaxSec=45s", "MemoryMax=256M", "TasksMax=16", "CPUQuota=50%", "KillMode=control-group", "ProtectHome=tmpfs", "BindReadOnlyPaths=/root/repos", "ReadWritePaths=/var/lib/mcpshka-executor", "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX", "RestrictNamespaces=yes", "recipe-prepare-worker"} {
+		if !strings.Contains(text, wanted) {
+			t.Fatal("missing boundary", wanted)
+		}
+	}
+	for _, forbidden := range []string{"--collect", "CAP_SYS_ADMIN", "ProtectHome=no", "lease-recovery-worker"} {
+		if strings.Contains(text, forbidden) {
+			t.Fatal("unexpected preparation authority", forbidden)
+		}
+	}
+	want := append([]string{executorHelper, "recipe-prepare-worker"}, a...)
+	if !reflect.DeepEqual(args[len(args)-len(want):], want) {
+		t.Fatal("arbitrary worker entry")
+	}
+	p, launch, err := RecipePrepareIdentity(a[1])
+	if err != nil || p.PermitID == launch || p.Generation != 1 {
+		t.Fatal("invalid sealed identity")
+	}
+	a[3] = strings.Repeat("c", 40)
+	changed, _, err := recipePrepareServiceArgs(a)
+	if err != nil || changed == unit {
+		t.Fatal("different source reused unit")
+	}
+}
+
+func TestRecipePrepareRejectsCallerAuthority(t *testing.T) {
+	for _, change := range []struct {
+		i int
+		v string
+	}{{0, "prepare"}, {1, "../bootstrap"}, {1, strings.Repeat("A", 32)}, {2, "/root/repos"}, {2, "/root/repos/diag/"}, {2, "/root/repos/a/../diag"}, {2, "/root/repos/diag/child"}, {2, "/root/repos/diag:rw"}, {2, "/root/repos/diag%h"}, {2, "/etc"}, {3, "HEAD"}, {3, strings.Repeat("B", 40)}, {4, "0"}, {4, "-1"}, {4, "1801"}, {4, "0300"}, {4, "+300"}, {4, "300 "}} {
+		a := recipePrepareArgs()
+		a[change.i] = change.v
+		if validateRecipePrepare(a) == nil || validateExecutor(a) == nil {
+			t.Fatal("unsafe preparation accepted", a)
+		}
+	}
+	for _, a := range [][]string{nil, append(recipePrepareArgs(), "make")} {
+		if validateRecipePrepare(a) == nil {
+			t.Fatal("arbitrary command accepted")
+		}
+	}
+	if _, _, err := RecipePrepareIdentity("bad"); err == nil {
+		t.Fatal("invalid bootstrap accepted")
+	}
+}
+
+func TestRecipeSealedTimeoutCannotChangeOnReplay(t *testing.T) {
+	a := recipePrepareArgs()
+	p, launch, _ := RecipePrepareIdentity(a[1])
+	spec := executor.RunSpec{Profile: "recipe-test-v1", Command: []string{"make", "test"}, TimeoutSeconds: 300, WorkspaceDevice: 1, WorkspaceInode: 1}
+	m := executor.Manifest{Purpose: "project-recipe-test-v1", Pin: p, Source: &executor.SourceSnapshot{Repo: a[2], Commit: a[3], Package: "make:test"}, Runs: map[string]executor.RunSpec{launch: spec}}
+	if !recipePreparedManifestMatches(m, a) {
+		t.Fatal("matching sealed timeout rejected")
+	}
+	a[4] = "301"
+	if recipePreparedManifestMatches(m, a) {
+		t.Fatal("changed timeout reused same bootstrap")
+	}
+	args, err := recipeTestUnitArgs(p.PermitID, launch, spec)
+	if err != nil || !strings.Contains(strings.Join(args, " "), "RuntimeMaxSec=300s") || strings.Contains(strings.Join(args, " "), "RuntimeMaxSec=1800s") {
+		t.Fatal("unit ignored sealed TTL", err, args)
+	}
+	for _, ttl := range []int64{0, -1, 1801} {
+		spec.TimeoutSeconds = ttl
+		if _, err := recipeTestUnitArgs(p.PermitID, launch, spec); err == nil {
+			t.Fatal("invalid unit TTL", ttl)
+		}
+	}
+}
