@@ -268,7 +268,10 @@ func (db *DB) runContext(parent context.Context, sql string) ([]byte, error) {
 		return nil, e
 	}
 	if coprocessEnabled() {
-		return coprocessFor(db.file).run(parent, sql)
+		out, err := coprocessFor(db.file).run(parent, sql)
+		if err != errNoCoprocessSlot {
+			return out, err
+		}
 	}
 	return db.runOnce(parent, sql)
 }

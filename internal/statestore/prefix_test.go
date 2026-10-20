@@ -73,3 +73,29 @@ func TestScanPagesByBytesAndVisitsEveryRecordInOrder(t *testing.T) {
 		t.Fatalf("scan visited %d keys, want %d", len(got), len(want))
 	}
 }
+
+func TestCoprocessesStayBoundedAcrossManyDatabases(t *testing.T) {
+	if !coprocessEnabled() {
+		t.Skip("coprocess disabled")
+	}
+	for i := 0; i < 3*maxCoprocesses; i++ {
+		db, err := Open(filepath.Join(t.TempDir(), "state.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Put("k", []byte("v")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	live := 0
+	coprocesses.Lock()
+	for _, c := range coprocesses.byFile {
+		if c.alive() {
+			live++
+		}
+	}
+	coprocesses.Unlock()
+	if live > maxCoprocesses {
+		t.Fatalf("%d live sqlite3 coprocesses, limit %d", live, maxCoprocesses)
+	}
+}

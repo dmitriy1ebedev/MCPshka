@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"sort"
 	"strings"
 	"sync"
 	"syscall"
@@ -28,6 +29,10 @@ import (
 // transaction behind. Idle processes exit after coprocessIdle.
 
 const coprocessIdle = 30 * time.Second
+
+// maxCoprocesses bounds live sqlite3 processes per daemon. Tests and tools
+// touch many short-lived databases; job process limits must not see them pile up.
+const maxCoprocesses = 4
 
 var coprocesses = struct {
 	sync.Mutex
@@ -52,6 +57,53 @@ type coprocess struct {
 	dev   uint64
 	idle  *time.Timer
 	calls uint64
+	used  time.Time
+}
+
+// errNoCoprocessSlot sends a request down the one-shot path when every live
+// coprocess is busy.
+var errNoCoprocessSlot = errors.New("no coprocess slot")
+
+// reserveSlot stops the least recently used idle coprocess while the live
+// count is at the limit. It never waits for a busy one.
+func reserveSlot(self *coprocess) bool {
+	coprocesses.Lock()
+	var live []*coprocess
+	for _, c := range coprocesses.byFile {
+		if c != self && c.alive() {
+			live = append(live, c)
+		}
+	}
+	coprocesses.Unlock()
+	sort.Slice(live, func(i, j int) bool { return live[i].lastUsed().Before(live[j].lastUsed()) })
+	count := len(live)
+	for _, victim := range live {
+		if count < maxCoprocesses {
+			break
+		}
+		if victim.mu.TryLock() {
+			if victim.cmd != nil {
+				victim.stop()
+				count--
+			}
+			victim.mu.Unlock()
+		}
+	}
+	return count < maxCoprocesses
+}
+
+var liveMu sync.Mutex
+
+func (c *coprocess) alive() bool {
+	liveMu.Lock()
+	defer liveMu.Unlock()
+	return c.cmd != nil
+}
+
+func (c *coprocess) lastUsed() time.Time {
+	liveMu.Lock()
+	defer liveMu.Unlock()
+	return c.used
 }
 
 func coprocessFor(file string) *coprocess {
@@ -87,7 +139,9 @@ func (c *coprocess) stop() {
 		_ = c.cmd.Process.Kill()
 	}
 	_ = c.cmd.Wait()
+	liveMu.Lock()
 	c.cmd, c.in, c.out = nil, nil, nil
+	liveMu.Unlock()
 }
 
 func (c *coprocess) start() error {
@@ -115,7 +169,9 @@ func (c *coprocess) start() error {
 	if err := cmd.Start(); err != nil {
 		return errors.New("SQLite state operation failed")
 	}
+	liveMu.Lock()
 	c.cmd, c.in, c.out, c.dev, c.ino = cmd, in, bufio.NewReaderSize(stdout, 64<<10), dev, ino
+	liveMu.Unlock()
 	// Budget lines are printed by -cmd before stdin is read.
 	init, err := c.exchange(context.Background(), "PRAGMA trusted_schema=OFF;", 5*time.Second)
 	lines := bytes.SplitN(init.prefix, []byte("\n"), 3)
@@ -202,11 +258,17 @@ func (c *coprocess) run(ctx context.Context, sql string) ([]byte, error) {
 		}
 	}
 	if c.cmd == nil {
+		if !reserveSlot(c) {
+			return nil, errNoCoprocessSlot
+		}
 		if err := c.start(); err != nil {
 			return nil, err
 		}
 	}
 	c.calls++
+	liveMu.Lock()
+	c.used = time.Now()
+	liveMu.Unlock()
 	deadline := 5 * time.Second
 	r, err := c.exchange(ctx, sql, deadline)
 	if err != nil {
