@@ -2,6 +2,7 @@ package jobs
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -22,6 +23,52 @@ func (m *Manager) SetLeaseGuard(guard func(string, string) error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.leaseGuard = guard
+}
+
+// SetReapReferences supplies job IDs whose receipts other authorities (managed
+// leases) still depend on. Without it the reaper keeps every guarded job.
+func (m *Manager) SetReapReferences(references func() (map[string]bool, error)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.reapReferences = references
+}
+
+// reapReferencedJobs loads lease references once per pass, and only when a
+// candidate's workdir has vanished. A failed read yields nil: keep everything.
+func (m *Manager) reapReferencedJobs(ids []string) map[string]bool {
+	m.mu.RLock()
+	references := m.reapReferences
+	vanished := false
+	for _, id := range ids {
+		if j, ok := m.jobs[id]; ok && workdirVanished(j.Workdir) {
+			vanished = true
+			break
+		}
+	}
+	m.mu.RUnlock()
+	if references == nil || !vanished {
+		return nil
+	}
+	refs, err := references()
+	if err != nil {
+		return nil
+	}
+	return refs
+}
+
+// A deleted worktree can no longer be resolved by the lease guard, which kept
+// its finished jobs forever. Such a job may go unless a lease names it or it
+// is a workflow stage whose pipeline may still need the receipt.
+func vanishedUnreferenced(j *Job, referenced map[string]bool) bool {
+	return referenced != nil && !referenced[j.ID] && !strings.HasPrefix(j.ID, "workflow-") && workdirVanished(j.Workdir)
+}
+
+func workdirVanished(dir string) bool {
+	if !filepath.IsAbs(dir) {
+		return false
+	}
+	_, err := os.Lstat(dir)
+	return errors.Is(err, os.ErrNotExist)
 }
 
 func pendingWriter(j *Job) bool {

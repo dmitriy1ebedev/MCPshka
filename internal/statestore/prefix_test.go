@@ -41,7 +41,9 @@ func TestScanPagesByBytesAndVisitsEveryRecordInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	big := bytes.Repeat([]byte("x"), maxRecord)
+	defer func(n int) { scanPageBytes = n }(scanPageBytes)
+	scanPageBytes = 4096
+	big := bytes.Repeat([]byte("x"), 3000)
 	var want []string
 	for i := 0; i < 300; i++ {
 		key := fmt.Sprintf("jobs/%04d", i)
@@ -59,7 +61,7 @@ func TestScanPagesByBytesAndVisitsEveryRecordInOrder(t *testing.T) {
 	}
 	var got []string
 	if err := db.Scan("jobs/", func(key string, payload []byte) error {
-		if len(payload) != maxRecord && string(payload) != key {
+		if len(payload) != len(big) && string(payload) != key {
 			return fmt.Errorf("payload mismatch for %s", key)
 		}
 		got = append(got, key)

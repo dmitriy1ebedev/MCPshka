@@ -2757,6 +2757,16 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordina
 	}
 	files := filesystem.NewWithAudit(p, logger)
 	stopReaper := manager.StartReaper(10*time.Minute, 24*time.Hour)
+	stopPruner := func() {}
+	if db := manager.Database(); db != nil {
+		stopPruner = idempotency.StartPruner(db, 10*time.Minute, func(n int, err error) {
+			result := fmt.Sprintf("%d expired receipts removed", n)
+			if err != nil {
+				result = err.Error()
+			}
+			_ = logger.Log(audit.Event{Type: "idempotency_pruned", Result: result})
+		})
+	}
 	coordinator := newWorkflowCoordinator(manager)
 	coordinator.leases.MaintainManaged(manager, coordinator.deploys)
 	stopMaintenance := startWorkflowMaintenance(10*time.Second, coordinator.Maintain, func(err error) {
@@ -2767,6 +2777,7 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordina
 			_ = logger.Log(audit.Event{Type: "workflow_maintenance_shutdown", Result: err.Error()})
 		}
 		stopReaper()
+		stopPruner()
 		if err := manager.Close(5 * time.Second); err != nil {
 			_ = logger.Log(audit.Event{Type: "manager_shutdown_error", Result: err.Error()})
 		}

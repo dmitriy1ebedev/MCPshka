@@ -207,24 +207,51 @@ func (s *Service) MaintainManaged(m *jobs.Manager, deployments *deploy.Service) 
 	if s.database == nil || s.stateErr != nil {
 		return
 	}
-	keys, err := s.database.List("leases/")
-	if err != nil || len(keys) > 128 {
-		return
-	}
-	processed := 0
-	for _, key := range keys {
-		data, err := s.database.Get(key)
-		if err != nil {
-			continue
+	// One paged scan replaces a listing plus one SQLite round trip per lease.
+	var roots []string
+	seen := 0
+	err := s.database.Scan("leases/", func(_ string, data []byte) error {
+		if seen++; seen > 128 {
+			return errLeaseScanBudget
 		}
 		var r record
-		if json.Unmarshal(data, &r) != nil || r.OwnerJobID == "" {
-			continue
+		if json.Unmarshal(data, &r) == nil && r.OwnerJobID != "" {
+			roots = append(roots, r.ProjectRoot)
 		}
-		if processed >= 16 {
+		return nil
+	})
+	if err != nil {
+		return
+	}
+	for i, root := range roots {
+		if i >= 16 {
 			return
 		}
-		processed++
-		_, _ = s.RecoverManaged(r.ProjectRoot, m, deployments)
+		_, _ = s.RecoverManaged(root, m, deployments)
 	}
+}
+
+var errLeaseScanBudget = errors.New("lease scan budget exceeded")
+
+// ReferencedJobs returns job IDs that own a managed lease. Their receipts stay
+// authoritative for recovery, so the job reaper must keep them.
+func (s *Service) ReferencedJobs() (map[string]bool, error) {
+	if s.stateErr != nil {
+		return nil, s.stateErr
+	}
+	if s.database == nil {
+		return nil, errors.New("SQLite authority unavailable")
+	}
+	out := map[string]bool{}
+	err := s.database.Scan("leases/", func(_ string, data []byte) error {
+		var r record
+		if err := json.Unmarshal(data, &r); err != nil {
+			return err
+		}
+		if r.OwnerJobID != "" {
+			out[r.OwnerJobID] = true
+		}
+		return nil
+	})
+	return out, err
 }

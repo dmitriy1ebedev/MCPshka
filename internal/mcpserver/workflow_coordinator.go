@@ -41,6 +41,7 @@ func newWorkflowCoordinator(manager *jobs.Manager) *workflowCoordinator {
 		return nil
 	}
 	manager.SetLeaseGuard(c.Guard)
+	manager.SetReapReferences(c.leases.ReferencedJobs)
 	return c
 }
 

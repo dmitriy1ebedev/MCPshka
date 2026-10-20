@@ -7,12 +7,11 @@ import (
 	"strings"
 )
 
-const (
-	// scanPageRows and scanPageBytes bound one SQLite CLI round trip. The first
-	// row of a page is always returned so a single maximal record still advances.
-	scanPageRows  = 256
-	scanPageBytes = 2 * 1024 * 1024
-)
+// scanPageRows and scanPageBytes bound one SQLite CLI round trip. The first
+// row of a page is always returned so a single maximal record still advances.
+const scanPageRows = 256
+
+var scanPageBytes = 2 * 1024 * 1024
 
 // scanPageSQL selects up to scanPageRows keys after cursor, then joins back
 // only the payloads whose running size fits scanPageBytes. Lengths come from

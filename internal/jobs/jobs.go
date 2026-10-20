@@ -154,6 +154,7 @@ type Manager struct {
 	external            ExternalRuntime
 	mu                  sync.RWMutex
 	leaseGuard          func(string, string) error
+	reapReferences      func() (map[string]bool, error)
 	jobs                map[string]*Job
 	ephemeral           map[string]*ephemeralReceipt
 	root                string
@@ -846,6 +847,7 @@ func (m *Manager) Reap(retention time.Duration, now time.Time) (int, error) {
 	}
 	m.mu.RUnlock()
 
+	referenced := m.reapReferencedJobs(doomed)
 	removed := 0
 	for _, id := range doomed {
 		m.mu.Lock()
@@ -854,7 +856,7 @@ func (m *Manager) Reap(retention time.Duration, now time.Time) (int, error) {
 			m.mu.Unlock()
 			continue
 		}
-		if m.leaseGuard != nil && m.leaseGuard(j.Workdir, "") != nil {
+		if m.leaseGuard != nil && m.leaseGuard(j.Workdir, "") != nil && !vanishedUnreferenced(j, referenced) {
 			m.mu.Unlock()
 			continue
 		}
