@@ -179,17 +179,39 @@ func permanentFenceStatus(s Status, fence []byte, schema string, proofErr error)
 	return fencedStatus(s, fence, true), nil
 }
 
+var errHistoricalProofUnavailable = errors.New("historical proof source unavailable")
+
+// The unprivileged daemon asks the root broker for historical attestation.
+// Root broker workers have no broker socket and answer in-process instead.
+var historicalProofSource = func(ctx context.Context, id, raw, fence string) ([]byte, error) {
+	if !brokerclient.Enabled() {
+		return nil, errHistoricalProofUnavailable
+	}
+	return brokerclient.Run(ctx, "historical-fence", id, raw, fence)
+}
+
+// UseRootHistoricalProof binds attestation to the root broker's own verifier.
+// Only root broker worker entrypoints may call it, before any deploy reads.
+func UseRootHistoricalProof(prove func(context.Context, []string) ([]byte, error)) {
+	historicalProofSource = func(ctx context.Context, id, raw, fence string) ([]byte, error) {
+		return prove(ctx, []string{id, raw, fence})
+	}
+}
+
 // The exact 0.1.134 root upgrade preserved a previous gate and helper in a
 // protected success journal. Ask the privileged broker to authenticate those
 // historical root images instead of treating a legitimate upgrade as a revoked
 // fence. No assertion from the unprivileged daemon or the receipt can do this.
 func rootHistoricalProof(s Status, raw, fence []byte) (string, error) {
-	if !fenceDeploymentID.MatchString(s.DeploymentID) || !brokerclient.Enabled() {
+	if !fenceDeploymentID.MatchString(s.DeploymentID) {
 		return "", errors.New("historical root attestation unavailable: HOLD")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	proof, err := brokerclient.Run(ctx, "historical-fence", s.DeploymentID, digest(raw), digest(fence))
+	proof, err := historicalProofSource(ctx, s.DeploymentID, digest(raw), digest(fence))
+	if errors.Is(err, errHistoricalProofUnavailable) {
+		return "", errors.New("historical root attestation unavailable: HOLD")
+	}
 	if err != nil {
 		return "", fmt.Errorf("historical root attestation failed: HOLD: %w", err)
 	}

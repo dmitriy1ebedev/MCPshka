@@ -52,6 +52,8 @@ func observeStatus(s Status, now time.Time) (Status, error) {
 }
 
 // Reconcile returns bounded durable evidence, never permission to retry a mutation.
+const maxDeploymentRecords = 4096
+
 func (s *Service) Reconcile() (Reconciliation, error) {
 	out := Reconciliation{Deployments: []Status{}, Trust: "UNTRUSTED"}
 	db, err := statestore.Active(filepath.Dir(s.stateDir))
@@ -61,42 +63,35 @@ func (s *Service) Reconcile() (Reconciliation, error) {
 	if db == nil {
 		return out, errors.New("deployment verification requires SQLite authority: HOLD")
 	}
-	keys, err := db.List("deploys/")
-	if err != nil {
-		return out, err
-	}
-	if len(keys) > 128 {
-		return out, errors.New("deployment verification budget exceeded: HOLD")
-	}
 	now := time.Now().UTC()
 	remaining := 16 * 1024
-	for _, key := range keys {
-		raw, err := db.Get(key)
-		if err != nil {
-			return out, err
+	count := 0
+	// One paged scan instead of a sqlite3 process per record: history grows
+	// with every release, and a fixed 128-record cap would block admission.
+	err = db.Scan("deploys/", func(key string, raw []byte) error {
+		if count++; count > maxDeploymentRecords {
+			return errors.New("deployment verification budget exceeded: HOLD")
 		}
 		if len(raw) > 64*1024 {
-			return out, errors.New("deployment status exceeds limit: HOLD")
+			return errors.New("deployment status exceeds limit: HOLD")
 		}
 		var state Status
 		if err := json.Unmarshal(raw, &state); err != nil {
-			return out, err
+			return err
 		}
 		if key != "deploys/"+state.DeploymentID+".json" {
-			return out, errors.New("deployment status id mismatch: HOLD")
+			return errors.New("deployment status id mismatch: HOLD")
 		}
-		state, err = observeStoredStatus(state, raw, now)
+		state, err := observeStoredStatus(state, raw, now)
 		if err != nil {
-			return out, err
+			return err
 		}
 		if terminal(state.State) {
-			continue
+			return nil
 		}
-		if err := out.add(state, &remaining); err != nil {
-			return out, err
-		}
-	}
-	return out, nil
+		return out.add(state, &remaining)
+	})
+	return out, err
 }
 
 // add accepts only statuses already observed against the stored root fence.

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"time"
 
+	"mcpshka/internal/deploy"
 	"mcpshka/internal/projectlease"
 )
 
@@ -120,6 +121,9 @@ func RunLegacyLeaseWorker(args []string) ([]byte, error) {
 	if err := validateLegacyLeaseRequest(args); err != nil {
 		return nil, err
 	}
+	// Recovery checks deployment activity; a retired historical deployment
+	// needs root attestation, and this worker is the root broker itself.
+	deploy.UseRootHistoricalProof(runHistoricalFenceProof)
 	var out any
 	var err error
 	switch args[0] {
