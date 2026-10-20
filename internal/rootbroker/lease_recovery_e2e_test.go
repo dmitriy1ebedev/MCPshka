@@ -173,8 +173,15 @@ func TestLegacyLeaseWorkerSystemdE2E(t *testing.T) {
 	if err != nil || strings.Contains(string(journal), old.Token) || strings.Contains(string(journal), next.Token) {
 		t.Fatal("missing atomic journal or secret leaked", err)
 	}
-	if _, err := call("recover-legacy-lease", string(plan)); err == nil {
-		t.Fatal("stale CAS replay granted a second successor")
+	// A lost response is replayed from the journal: the same successor comes
+	// back and the holder never rotates a second time.
+	raw, err = call("recover-legacy-lease", string(plan))
+	var replay projectlease.AcquireResult
+	if err != nil || json.Unmarshal(raw, &replay) != nil || replay.Token != next.Token || replay.Status.Generation != next.Status.Generation {
+		t.Fatal("journal replay must return the same successor", err)
+	}
+	if current, err := service.ValidateHolder(legacyLeaseRepository, next.Token); err != nil || current.Generation != next.Status.Generation {
+		t.Fatal("replay rotated the holder again", err)
 	}
 	session.State = "revoked"
 	if err := saveAdminSession(taskRoot, session, time.Now()); err != nil {
@@ -183,5 +190,5 @@ func TestLegacyLeaseWorkerSystemdE2E(t *testing.T) {
 	if _, err := RunLegacyLeaseWorker([]string{"status-legacy-lease", session.ID, session.Owner, legacyLeaseRepository}); err == nil {
 		t.Fatal("worker accepted revoked session")
 	}
-	t.Log("real PID1 status/preview/transfer passed with service-owned SQLite, sealed Git, live-FD hold, stale-token/CAS rejection, journal and revoked-grant check")
+	t.Log("real PID1 status/preview/transfer passed with service-owned SQLite, sealed Git, live-FD hold, stale-token rejection, journal replay without re-rotation and revoked-grant check")
 }
