@@ -39,7 +39,14 @@ var coprocesses = struct {
 	byFile map[string]*coprocess
 }{byFile: map[string]*coprocess{}}
 
+// coprocessEnabled keeps root processes (broker, recovery workers) on the
+// one-shot path: a long-lived root connection keeps WAL side files open, and
+// if the database changes owner meanwhile (service-user migration, fixtures)
+// the new owner cannot open them. The unprivileged daemon is the hot path.
 func coprocessEnabled() bool {
+	if os.Geteuid() == 0 {
+		return false
+	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("MCPSHKA_SQLITE_COPROCESS"))) {
 	case "0", "false", "off":
 		return false
@@ -117,6 +124,8 @@ func coprocessFor(file string) *coprocess {
 	return c
 }
 
+// fileIdentity covers device, inode and owner so a replaced or re-owned
+// database never keeps being served by a stale connection.
 func fileIdentity(file string) (uint64, uint64, bool) {
 	info, err := os.Stat(file)
 	if err != nil {
@@ -126,7 +135,7 @@ func fileIdentity(file string) (uint64, uint64, bool) {
 	if !ok {
 		return 0, 0, false
 	}
-	return uint64(st.Dev), st.Ino, true
+	return uint64(st.Dev) ^ uint64(st.Uid)<<32 ^ uint64(st.Gid)<<48, st.Ino, true
 }
 
 // stop discards the process; callers hold c.mu.

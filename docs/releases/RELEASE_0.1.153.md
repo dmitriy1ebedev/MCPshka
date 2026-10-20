@@ -27,8 +27,10 @@ change in source and are installed separately (`docs/UPDATER_HELPERS_REFRESH.md`
 
 ## Performance
 
-- One long-lived hardened `sqlite3` per state database instead of one process
-  per query (`MCPSHKA_SQLITE_COPROCESS=0` restores the old path).
+- One long-lived hardened `sqlite3` per state database (at most four per
+  process) instead of one process per query, for the unprivileged daemon only;
+  root broker processes keep the one-shot path so WAL side files never outlive
+  an ownership change (`MCPSHKA_SQLITE_COPROCESS=0` restores it everywhere).
 - Prefix reads use the primary-key index (21 ms -> <1 ms per query on the
   production snapshot); scans fetch up to 256 records / 2 MiB per round trip.
 - `newServerWithCoordinator` (1553 lines) split into per-domain `tools_*.go`

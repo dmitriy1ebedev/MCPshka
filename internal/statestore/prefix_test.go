@@ -3,6 +3,7 @@ package statestore
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -97,5 +98,11 @@ func TestCoprocessesStayBoundedAcrossManyDatabases(t *testing.T) {
 	coprocesses.Unlock()
 	if live > maxCoprocesses {
 		t.Fatalf("%d live sqlite3 coprocesses, limit %d", live, maxCoprocesses)
+	}
+}
+
+func TestRootProcessesNeverHoldACoprocess(t *testing.T) {
+	if os.Geteuid() == 0 && coprocessEnabled() {
+		t.Fatal("root must use one-shot SQLite so WAL side files never outlive an ownership change")
 	}
 }
