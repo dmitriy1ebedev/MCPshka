@@ -267,6 +267,15 @@ func (db *DB) runContext(parent context.Context, sql string) ([]byte, error) {
 	if e := parent.Err(); e != nil {
 		return nil, e
 	}
+	if coprocessEnabled() {
+		return coprocessFor(db.file).run(parent, sql)
+	}
+	return db.runOnce(parent, sql)
+}
+
+// runOnce is the original one-process-per-query path, kept as the
+// MCPSHKA_SQLITE_COPROCESS=0 fallback.
+func (db *DB) runOnce(parent context.Context, sql string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	// Each connection enforces a 64 MiB database ceiling. WAL and a snapshot

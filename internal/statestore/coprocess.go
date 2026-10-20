@@ -1,0 +1,219 @@
+package statestore
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+)
+
+// A long-lived sqlite3 CLI per database file replaces one process per query
+// (~20-30 ms each on the H96 box). The connection keeps the same hardening as
+// the one-shot path: -safe, -bail, length and page limits, trusted_schema=OFF
+// and the database owner's UID. SQL still travels on stdin, never argv.
+//
+// One request runs at a time per file. A caller deadline, any SQL error
+// (-bail exits) or a replaced database file discards the process; the next
+// request starts a fresh one, so a failed script never leaves an open
+// transaction behind. Idle processes exit after coprocessIdle.
+
+const coprocessIdle = 30 * time.Second
+
+var coprocesses = struct {
+	sync.Mutex
+	byFile map[string]*coprocess
+}{byFile: map[string]*coprocess{}}
+
+func coprocessEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("MCPSHKA_SQLITE_COPROCESS"))) {
+	case "0", "false", "off":
+		return false
+	}
+	return true
+}
+
+type coprocess struct {
+	mu    sync.Mutex
+	file  string
+	cmd   *exec.Cmd
+	in    io.WriteCloser
+	out   *bufio.Reader
+	ino   uint64
+	dev   uint64
+	idle  *time.Timer
+	calls uint64
+}
+
+func coprocessFor(file string) *coprocess {
+	coprocesses.Lock()
+	defer coprocesses.Unlock()
+	c := coprocesses.byFile[file]
+	if c == nil {
+		c = &coprocess{file: file}
+		coprocesses.byFile[file] = c
+	}
+	return c
+}
+
+func fileIdentity(file string) (uint64, uint64, bool) {
+	info, err := os.Stat(file)
+	if err != nil {
+		return 0, 0, false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return 0, 0, false
+	}
+	return uint64(st.Dev), st.Ino, true
+}
+
+// stop discards the process; callers hold c.mu.
+func (c *coprocess) stop() {
+	if c.cmd == nil {
+		return
+	}
+	_ = c.in.Close()
+	if c.cmd.Process != nil {
+		_ = c.cmd.Process.Kill()
+	}
+	_ = c.cmd.Wait()
+	c.cmd, c.in, c.out = nil, nil, nil
+}
+
+func (c *coprocess) start() error {
+	dev, ino, ok := fileIdentity(c.file)
+	if !ok {
+		return errors.New("SQLite state operation failed")
+	}
+	cmd := exec.Command("/usr/bin/sqlite3", "-safe", "-batch", "-bail", "-noheader", "-cmd", ".timeout 4000", "-cmd", ".limit length 8396800", "-cmd", "PRAGMA max_page_count=16384;", c.file)
+	if os.Geteuid() == 0 {
+		if info, err := os.Stat(c.file); err == nil {
+			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != 0 {
+				cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: st.Uid, Gid: st.Gid}}
+			}
+		}
+	}
+	cmd.Stderr = io.Discard
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return errors.New("SQLite state operation failed")
+	}
+	c.cmd, c.in, c.out, c.dev, c.ino = cmd, in, bufio.NewReaderSize(stdout, 64<<10), dev, ino
+	// Budget lines are printed by -cmd before stdin is read.
+	init, err := c.exchange(context.Background(), "PRAGMA trusted_schema=OFF;", 5*time.Second)
+	lines := bytes.SplitN(init.prefix, []byte("\n"), 3)
+	if err != nil || len(lines) != 3 || strings.TrimSpace(string(lines[0])) != "length 8396800" || strings.TrimSpace(string(lines[1])) != "16384" || len(bytes.TrimSpace(lines[2])) != 0 {
+		c.stop()
+		return errors.New("SQLite state budget initialization failed")
+	}
+	return nil
+}
+
+type exchangeResult struct {
+	prefix []byte
+}
+
+// exchange writes sql followed by a nonce sentinel and returns stdout up to it.
+func (c *coprocess) exchange(ctx context.Context, sql string, limit time.Duration) (exchangeResult, error) {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return exchangeResult{}, err
+	}
+	marker := "mcpshka-end-" + hex.EncodeToString(nonce[:])
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	type reply struct {
+		out []byte
+		err error
+	}
+	done := make(chan reply, 1)
+	reader := c.out
+	go func() {
+		var out limitedBuffer
+		for {
+			line, err := reader.ReadBytes('\n')
+			if err != nil {
+				done <- reply{err: errors.New("SQLite state operation failed")}
+				return
+			}
+			if strings.TrimRight(string(line), "\r\n") == marker {
+				done <- reply{out: out.Bytes()}
+				return
+			}
+			if _, err := out.Write(line); err != nil {
+				done <- reply{err: err}
+				return
+			}
+		}
+	}()
+	if _, err := io.WriteString(c.in, sql+"\nSELECT '"+marker+"';\n"); err != nil {
+		c.stop()
+		<-done
+		return exchangeResult{}, errors.New("SQLite state operation failed")
+	}
+	select {
+	case r := <-done:
+		if r.err != nil {
+			c.stop()
+			return exchangeResult{}, r.err
+		}
+		return exchangeResult{prefix: r.out}, nil
+	case <-ctx.Done():
+		c.stop()
+		<-done
+		return exchangeResult{}, fmt.Errorf("state operation interrupted: %w", ctx.Err())
+	}
+}
+
+func (c *coprocess) run(ctx context.Context, sql string) ([]byte, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.idle != nil {
+		c.idle.Stop()
+	}
+	defer func() {
+		c.idle = time.AfterFunc(coprocessIdle, func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.stop()
+		})
+	}()
+	if c.cmd != nil {
+		// A replaced file (activation, restore) must not be served stale.
+		if dev, ino, ok := fileIdentity(c.file); !ok || dev != c.dev || ino != c.ino {
+			c.stop()
+		}
+	}
+	if c.cmd == nil {
+		if err := c.start(); err != nil {
+			return nil, err
+		}
+	}
+	c.calls++
+	deadline := 5 * time.Second
+	r, err := c.exchange(ctx, sql, deadline)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("state operation interrupted: %w", ctx.Err())
+		}
+		return nil, err
+	}
+	return r.prefix, nil
+}
