@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -38,6 +39,14 @@ func runtimeFixture(t *testing.T) (*Runtime, Request, string) {
 	sum := sha256.Sum256(roadmap)
 	request := Request{Owner: "test-controller", Path: root, ID: "request-1", Branch: "feature", Commit: commit, TargetBranch: "main", TargetHead: base, RoadmapSHA: hex.EncodeToString(sum[:]), Scope: "P7"}
 	return NewRuntime(db, &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}), request, file
+}
+
+func TestRuntimeEnqueueNamesInvalidPin(t *testing.T) {
+	r, request, _ := runtimeFixture(t)
+	request.Commit = request.Commit[:7]
+	if _, err := r.Enqueue(context.Background(), request); err == nil || !strings.Contains(err.Error(), "commit (full 40-hex SHA required)") {
+		t.Fatalf("short commit error = %v", err)
+	}
 }
 
 func TestRuntimeColdRetryAndCancellation(t *testing.T) {

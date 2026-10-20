@@ -108,12 +108,33 @@ func (s *Runtime) queue(ctx context.Context, path string) (string, string, error
 
 // ValidRequest shares candidate pin validation with trusted permit issuers.
 // Passing validation conveys no execution or review authority.
-func ValidRequest(r Request) bool {
-	return len(r.Owner) > 0 && len(r.Owner) <= 256 && !strings.ContainsAny(r.Owner, "\x00\r\n") && filepath.IsAbs(r.Path) && filepath.Clean(r.Path) == r.Path && len(r.Path) <= 4096 &&
-		requestID.MatchString(r.ID) && safeBranch(r.Branch) && hexCommit.MatchString(r.Commit) &&
-		safeTargetBranch(r.TargetBranch) && r.Branch != r.TargetBranch && hexCommit.MatchString(r.TargetHead) &&
-		roadmapDigest.MatchString(r.RoadmapSHA) && phaseScope.MatchString(r.Scope) &&
-		(r.OwnedBranchID == "" || ownedBranchID.MatchString(r.OwnedBranchID))
+func ValidRequest(r Request) bool { return RequestProblem(r) == "" }
+
+// RequestProblem names the first invalid field so callers can correct a pin.
+func RequestProblem(r Request) string {
+	switch {
+	case len(r.Owner) == 0 || len(r.Owner) > 256 || strings.ContainsAny(r.Owner, "\x00\r\n"):
+		return "owner"
+	case !filepath.IsAbs(r.Path) || filepath.Clean(r.Path) != r.Path || len(r.Path) > 4096:
+		return "path"
+	case !requestID.MatchString(r.ID):
+		return "id"
+	case !safeBranch(r.Branch) || r.Branch == r.TargetBranch:
+		return "branch"
+	case !hexCommit.MatchString(r.Commit):
+		return "commit (full 40-hex SHA required)"
+	case !safeTargetBranch(r.TargetBranch):
+		return "target_branch"
+	case !hexCommit.MatchString(r.TargetHead):
+		return "target_head (full 40-hex SHA required)"
+	case !roadmapDigest.MatchString(r.RoadmapSHA):
+		return "roadmap_sha256"
+	case !phaseScope.MatchString(r.Scope):
+		return "scope"
+	case r.OwnedBranchID != "" && !ownedBranchID.MatchString(r.OwnedBranchID):
+		return "owned_branch_id"
+	}
+	return ""
 }
 
 func executionID(key, id string) string { return runtimeDigest(key + ":" + id)[:32] }
@@ -223,8 +244,8 @@ func (s *Runtime) Enqueue(ctx context.Context, request Request) (RuntimeStatus, 
 		return RuntimeStatus{}, err
 	}
 	request.Path = root
-	if !ValidRequest(request) {
-		return RuntimeStatus{}, errors.New("invalid pinned integration request")
+	if problem := RequestProblem(request); problem != "" {
+		return RuntimeStatus{}, errors.New("invalid pinned integration request: " + problem)
 	}
 	verified := false
 	for range 32 {
