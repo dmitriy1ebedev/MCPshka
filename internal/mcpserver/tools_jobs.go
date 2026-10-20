@@ -1,0 +1,287 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/jobs"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+func registerJobTools(registry *toolRegistry, d *serverDeps) {
+	manager := d.manager
+	profiles := d.profiles
+	deploys := d.deploys
+	leases := d.leases
+	pipelines := d.pipelines
+	idempotencyStore := d.idempotencyStore
+	healthCollector := d.healthCollector
+	inbox := d.inbox
+	integrations := d.integrations
+	closed := false
+	destructive := true
+
+	addTool(registry, &mcp.Tool{
+		Name:        "exec_start",
+		Description: "Start one executable without shell interpretation after command-class policy checks. Optional idempotency_key makes transport retries return the original job instead of launching a duplicate. Compatibility: command=mcpshka with args beginning traffic-route is handled in-process through the bounded DIAG root-broker bridge so older cached MCP tool schemas remain usable without granting generic sudo.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ExecStartInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "candidate-image" {
+			out, err := candidatePublishCompat(ctx, manager, leases, in)
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "executor-fence" {
+			out, e := executorFenceCompat(ctx, manager, in)
+			return nil, out, e
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "executor-canary" {
+			out, e := executorCanaryCompat(ctx, manager, in)
+			return nil, out, e
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "health-snapshot" {
+			out, e := healthSnapshotCompat(ctx, manager, healthCollector, in)
+			return nil, out, e
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "release-prepare" {
+			out, err := releasePrepareCompat(ctx, manager, idempotencyStore, in)
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "admin-archive" {
+			out, err := adminArchiveCompat(ctx, manager, in)
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "codex-session" {
+			out, err := codexSessionCompat(ctx, manager, in)
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "artifact-upload" {
+			out, err := artifactUploadCompat(ctx, manager, inbox, in)
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "lease-review" {
+			out, err := leaseReviewCompat(manager, leases, in)
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "recovery-diagnose" {
+			out, e := recoveryDiagnosisCompat(ctx, manager, leases, in)
+			return nil, out, e
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "work-yield" {
+			out, err := workYieldCompat(ctx, manager, leases, in)
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "lease-heartbeat" {
+			out, err := leaseHeartbeatCompat(manager, leases, in)
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "project-context" {
+			if _, err := manager.Policy().CheckWorkdir(in.Workdir); err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			out, err := projectContextCompat(manager, in)
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "integration-worker" {
+			out, err := integrationWorkerCompat(ctx, manager, in)
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "integration-recover" {
+			out, err := integrationRecoveryCompat(ctx, manager, in)
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "integration" {
+			if _, err := manager.Policy().CheckWorkdir(in.Workdir); err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			out, err := integrationCompat(ctx, integrations, manager, in)
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "pipeline" {
+			if _, err := manager.Policy().CheckWorkdir(in.Workdir); err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			out, err := pipelineCompat(pipelines, manager, in)
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && (in.Args[0] == "project-task" || in.Args[0] == "lease-reconcile") {
+			if len(in.Env) > 0 || in.ApprovalToken != "" || in.PlanHash != "" || strings.TrimSpace(in.IdempotencyKey) == "" {
+				return nil, jobs.Snapshot{}, errors.New("managed recovery requires retry key and no overrides")
+			}
+			if _, err := manager.Policy().CheckWorkdir(in.Workdir); err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			var data any
+			if in.Args[0] == "project-task" {
+				if len(in.Args) != 3 {
+					return nil, jobs.Snapshot{}, errors.New("project-task requires project path and workflow")
+				}
+				out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project-task", in.Args, func() (ProjectRunResult, error) {
+					return startManagedWorkflow(manager, leases, deploys, profiles, ProjectRunInput{Path: in.Args[1], Workflow: in.Args[2], Managed: true, IdempotencyKey: in.IdempotencyKey})
+				})
+				if err != nil {
+					return nil, jobs.Snapshot{}, err
+				}
+				return nil, out.Job, nil
+			}
+			if len(in.Args) != 2 {
+				return nil, jobs.Snapshot{}, errors.New("lease-reconcile requires project path")
+			}
+			out, err := leases.RecoverManaged(in.Args[1], manager, deploys)
+			if err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			data = out
+			raw, err := json.Marshal(data)
+			if err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			receipt, err := manager.StoreReceipt(in.Command, in.Args, in.Workdir, string(raw))
+			return nil, receipt, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && (in.Args[0] == "knowledge" || in.Args[0] == "diag") {
+			out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "knowledge-diag-compat", in.Args, func() (jobs.Snapshot, error) { return knowledgeDIAGCompat(ctx, manager, in) })
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && (in.Args[0] == "jobs-reconcile" || in.Args[0] == "jobs-audit") {
+			if len(in.Env) > 0 || in.ApprovalToken != "" || in.PlanHash != "" || strings.TrimSpace(in.IdempotencyKey) == "" {
+				return nil, jobs.Snapshot{}, errors.New("control-plane recovery does not accept overrides and requires retry key")
+			}
+			if _, err := manager.Policy().CheckWorkdir(in.Workdir); err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			if in.Args[0] == "jobs-reconcile" {
+				if len(in.Args) != 2 {
+					return nil, jobs.Snapshot{}, errors.New("jobs-reconcile requires one job id")
+				}
+				out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "jobs-reconcile", in.Args, func() (jobs.Snapshot, error) { return manager.Reconcile(in.Args[1]) })
+				return nil, out, err
+			}
+			if len(in.Args) != 1 {
+				return nil, jobs.Snapshot{}, errors.New("jobs-audit accepts no arguments")
+			}
+			data, err := json.Marshal(manager.RegistrySummary(64))
+			if err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			out, err := manager.StoreReceipt(in.Command, in.Args, in.Workdir, string(data))
+			return nil, out, err
+		}
+		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "rootledger-reap" {
+			if len(in.Args) != 3 || len(in.Env) > 0 || in.ApprovalToken != "" || in.PlanHash != "" || strings.TrimSpace(in.IdempotencyKey) == "" {
+				return nil, jobs.Snapshot{}, errors.New("rootledger-reap requires operation, 16-hex identity and retry key; no environment or approval overrides")
+			}
+			if _, err := manager.Policy().CheckWorkdir(in.Workdir); err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			if !brokerclient.Enabled() {
+				return nil, jobs.Snapshot{}, errors.New("rootledger-reap requires PID-bound broker")
+			}
+			invoke := func() (string, error) {
+				data, err := brokerclient.Run(ctx, "rootledger-reap", in.Args[1:]...)
+				return string(data), err
+			}
+			var output string
+			var err error
+			if in.Args[1] == "status" {
+				output, err = invoke()
+			} else {
+				output, err = runIdempotent(idempotencyStore, in.IdempotencyKey, "rootledger-reap", in.Args, invoke)
+			}
+			if err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			out, err := manager.StoreReceipt(in.Command, in.Args, in.Workdir, output)
+			return nil, out, err
+		}
+		if plan, compat, parseErr := parseTrafficRouteCompat(in.Command, in.Args); compat {
+			if parseErr != nil {
+				return nil, jobs.Snapshot{}, parseErr
+			}
+			out, err := runTrafficRouteCompat(ctx, manager, idempotencyStore, in, plan)
+			return nil, out, err
+		}
+		payload := struct {
+			Command          string
+			Args             []string
+			Workdir          string
+			TimeoutSeconds   int64
+			OutputLimitBytes int64
+			MemoryLimitBytes int64
+			CPUTimeSeconds   int64
+			ProcessLimit     int
+			CPUQuotaPercent  int
+			PlanHash         string
+			Env              map[string]string
+		}{in.Command, in.Args, in.Workdir, in.TimeoutSeconds, in.OutputLimitBytes, in.MemoryLimitBytes, in.CPUTimeSeconds, in.ProcessLimit, in.CPUQuotaPercent, in.PlanHash, in.Env}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "exec_start", payload, func() (jobs.Snapshot, error) {
+			opts := jobs.StartOptions{
+				OutputLimitBytes: in.OutputLimitBytes,
+				MemoryLimitBytes: in.MemoryLimitBytes,
+				ProcessLimit:     in.ProcessLimit,
+				CPUQuotaPercent:  in.CPUQuotaPercent,
+				ApprovalToken:    in.ApprovalToken,
+				PlanHash:         in.PlanHash,
+				Env:              in.Env,
+			}
+			// Match project_test: disk-backed test fixtures must retain the disk reserve.
+			_, customTemp := in.Env["TMPDIR"]
+			opts.PrivateTemp = filepath.Base(in.Command) == "go" && len(in.Args) > 0 && in.Args[0] == "test" && !customTemp
+			if in.CPUTimeSeconds > 0 {
+				opts.CPUTimeLimit = time.Duration(in.CPUTimeSeconds) * time.Second
+			}
+			if in.TimeoutSeconds > 0 {
+				maxSeconds := int64(jobs.MaxJobTimeout / time.Second)
+				if in.TimeoutSeconds > maxSeconds {
+					opts.Timeout = jobs.MaxJobTimeout
+				} else {
+					opts.Timeout = time.Duration(in.TimeoutSeconds) * time.Second
+				}
+			}
+			return manager.StartWithOptions(in.Command, in.Args, in.Workdir, opts)
+		})
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "job_status",
+		Description: "Return state and exit information for a previously started job.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in JobIDInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		if e := authorizeScopedWorkReceipt(ctx, manager, in.JobID); e != nil {
+			return nil, jobs.Snapshot{}, e
+		}
+		if e := authorizeUploadReceipt(ctx, manager, in.JobID); e != nil {
+			return nil, jobs.Snapshot{}, e
+		}
+		out, err := manager.Get(in.JobID)
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "job_output",
+		Description: "Read bounded stdout or stderr bytes for a job. Continue from next_cursor; output is never dumped without a server-side cap.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in JobOutputInput) (*mcp.CallToolResult, jobs.Output, error) {
+		if e := authorizeScopedWorkReceipt(ctx, manager, in.JobID); e != nil {
+			return nil, jobs.Output{}, e
+		}
+		if e := authorizeUploadReceipt(ctx, manager, in.JobID); e != nil {
+			return nil, jobs.Output{}, e
+		}
+		out, err := manager.Read(in.JobID, in.Stream, in.Cursor, in.Limit)
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "job_cancel",
+		Description: "Cancel a running job by signalling its entire process group; escalates from TERM to KILL after one second if necessary.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in JobIDInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		out, err := manager.Cancel(in.JobID)
+		return nil, out, err
+	})
+}

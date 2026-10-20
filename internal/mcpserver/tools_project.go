@@ -1,0 +1,245 @@
+package mcpserver
+
+import (
+	"context"
+	"errors"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/audit"
+	"mcpshka/internal/deploy"
+	"mcpshka/internal/gitops"
+	"mcpshka/internal/project"
+	"mcpshka/internal/projectprofile"
+	"mcpshka/internal/verify"
+	"strings"
+)
+
+func registerProjectTools(registry *toolRegistry, d *serverDeps) {
+	manager := d.manager
+	git := d.git
+	projects := d.projects
+	profiles := d.profiles
+	deploys := d.deploys
+	verifier := d.verifier
+	leases := d.leases
+	idempotencyStore := d.idempotencyStore
+	closed := false
+	destructive := true
+	nonDestructive := false
+
+	addTool(registry, &mcp.Tool{
+		Name:        "git_status",
+		Description: "Return bounded structured Git status for a repository under an allowed root, without invoking a shell.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in GitStatusInput) (*mcp.CallToolResult, gitops.StatusResult, error) {
+		out, err := git.Status(in.Path, in.Limit)
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "git_diff",
+		Description: "Return a bounded working-tree or staged Git diff. External diff drivers and textconv are disabled.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in GitDiffInput) (*mcp.CallToolResult, gitops.DiffResult, error) {
+		out, err := git.Diff(in.Path, in.Cached, in.ContextLines, in.Limit)
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "project_detect",
+		Description: "Identify a project root, Git state and common language/build markers without executing project code.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectDetectInput) (*mcp.CallToolResult, project.Result, error) {
+		out, err := projects.Detect(in.Path)
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "project_profile",
+		Description: "Resolve a reusable bounded workflow profile for a project. Repository-local .mcpshka/profile.json overrides built-in profiles after strict validation.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectProfileInput) (*mcp.CallToolResult, projectprofile.Resolution, error) {
+		out, err := profiles.Resolve(in.Path)
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "workflow_checkpoint_start",
+		Description: "Create a durable P7 workflow checkpoint from a policy-resolved named project profile plan, pinned by SHA-256. Duplicate starts with the same workflow identity and plan are safe; a changed plan is rejected. This does not execute any step.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in WorkflowCheckpointStartInput) (*mcp.CallToolResult, projectprofile.Checkpoint, error) {
+		if strings.TrimSpace(in.IdempotencyKey) == "" {
+			return nil, projectprofile.Checkpoint{}, errors.New("idempotency_key required")
+		}
+		payload := struct{ WorkflowID, Path, Workflow string }{in.WorkflowID, in.Path, in.Workflow}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "workflow_checkpoint_start", payload, func() (projectprofile.Checkpoint, error) {
+			db := manager.Database()
+			if db == nil {
+				return projectprofile.Checkpoint{}, errors.New("durable SQLite authority unavailable")
+			}
+			plan, err := profiles.Plan(in.Path, in.Workflow)
+			if err != nil {
+				return projectprofile.Checkpoint{}, err
+			}
+			checkpoint, _, err := projectprofile.StartCheckpoint(db, in.WorkflowID, plan.Fingerprint)
+			return checkpoint, err
+		})
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "workflow_checkpoint_status",
+		Description: "Read one durable P7 workflow step checkpoint from the SQLite authority. A missing or invalid checkpoint fails closed; this read-only tool never claims or replays a step.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in WorkflowCheckpointInput) (*mcp.CallToolResult, projectprofile.Checkpoint, error) {
+		db := manager.Database()
+		if db == nil {
+			return nil, projectprofile.Checkpoint{}, errors.New("durable SQLite authority unavailable")
+		}
+		out, err := projectprofile.LoadCheckpoint(db, in.WorkflowID)
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "project_run",
+		Description: "Run one named workflow from the resolved reusable project profile as a normal bounded MCPshka job. Request limits may only tighten, never raise, profile limits.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectRunInput) (*mcp.CallToolResult, ProjectRunResult, error) {
+		payload := struct {
+			Path             string
+			Workflow         string
+			TimeoutSeconds   int64
+			OutputLimitBytes int64
+			Managed          bool
+		}{in.Path, in.Workflow, in.TimeoutSeconds, in.OutputLimitBytes, in.Managed}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_run", payload, func() (ProjectRunResult, error) {
+			if in.Managed {
+				return startManagedWorkflow(manager, leases, deploys, profiles, in)
+			}
+			plan, err := profiles.Plan(in.Path, in.Workflow)
+			if err != nil {
+				return ProjectRunResult{}, err
+			}
+			opts := profileJobOptions(plan, in.TimeoutSeconds, in.OutputLimitBytes)
+			job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
+			return ProjectRunResult{Plan: plan, Job: job}, err
+		})
+		if logger := manager.AuditLogger(); logger != nil {
+			result := "started"
+			if err != nil {
+				result = err.Error()
+			}
+			_ = logger.Log(audit.Event{
+				Type: "project_run", Workdir: in.Path, Result: result,
+				Details: map[string]any{"workflow": in.Workflow, "profile": out.Plan.Profile},
+			})
+		}
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "project_test",
+		Description: "Choose a bounded test strategy from project markers and start it as a normal MCPshka job without shell interpretation.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectTestInput) (*mcp.CallToolResult, ProjectTestResult, error) {
+		payload := struct {
+			Path             string
+			TimeoutSeconds   int64
+			OutputLimitBytes int64
+		}{in.Path, in.TimeoutSeconds, in.OutputLimitBytes}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_test", payload, func() (ProjectTestResult, error) {
+			plan, err := projects.PlanTest(in.Path)
+			if err != nil {
+				return ProjectTestResult{}, err
+			}
+			opts := projectJobOptions(in.TimeoutSeconds, in.OutputLimitBytes)
+			if plan.Kind == "go" {
+				opts.PrivateTemp = true
+				// Linking large test binaries alongside the go command peaks just
+				// over 1 GiB on H96; a full suite also needs more than 30m CPU.
+				opts.Env = map[string]string{"GOMAXPROCS": "2", "GOMEMLIMIT": "640MiB"}
+				opts.MemoryLimitBytes = goTestMemoryLimit
+				opts.CPUTimeLimit = goTestCPUTimeLimit
+			}
+			job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
+			return ProjectTestResult{Plan: plan, Job: job}, err
+		})
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "project_build",
+		Description: "Choose a safe marker-based build strategy and start it as a bounded MCPshka job without shell interpretation.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectBuildInput) (*mcp.CallToolResult, ProjectBuildResult, error) {
+		payload := struct {
+			Path             string
+			TimeoutSeconds   int64
+			OutputLimitBytes int64
+		}{in.Path, in.TimeoutSeconds, in.OutputLimitBytes}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_build", payload, func() (ProjectBuildResult, error) {
+			plan, err := projects.PlanBuild(in.Path)
+			if err != nil {
+				return ProjectBuildResult{}, err
+			}
+			opts := projectJobOptions(in.TimeoutSeconds, in.OutputLimitBytes)
+			job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
+			return ProjectBuildResult{Plan: plan, Job: job}, err
+		})
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "project_verify",
+		Description: "Verify the deployed MCPshka project against an expected production version. Checks Git cleanliness, installed and rollback binaries, MCPshka and tunnel services, health/ready endpoints, DNS, and outbound HTTPS with bounded results.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectVerifyInput) (*mcp.CallToolResult, verify.Result, error) {
+		out, err := verifier.Verify(ctx, in.Path, in.ExpectedVersion)
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "project_cleanup_candidates",
+		Description: "Snapshot bounded candidate content and actual production/rollback identities. UNKNOWN ownership or writer exclusion returns HOLD; filename/state-directory prefixes never authorize deletion. Apply requires the exact fingerprint and idempotency.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectCandidateCleanupInput) (*mcp.CallToolResult, deploy.CandidateCleanup, error) {
+		leaseView, err := leases.Status(in.Path)
+		if err != nil {
+			return nil, deploy.CandidateCleanup{}, err
+		}
+		in.Path = leaseView.ProjectRoot
+		cleanup := func(fingerprint string) (deploy.CandidateCleanup, error) {
+			if in.CandidateID != "" {
+				return deploys.CleanupOwnedCandidate(ctx, in.Path, in.CandidateID, fingerprint)
+			}
+			return deploys.CleanupCandidates(ctx, in.Path, fingerprint)
+		}
+		if strings.TrimSpace(in.ExpectedFingerprint) == "" {
+			out, err := cleanup("")
+			return nil, out, err
+		}
+		if strings.TrimSpace(in.IdempotencyKey) == "" {
+			return nil, deploy.CandidateCleanup{}, errors.New("idempotency_key is required when applying project_cleanup_candidates")
+		}
+		payload := struct {
+			Path        string
+			Fingerprint string
+			CandidateID string
+		}{in.Path, in.ExpectedFingerprint, in.CandidateID}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_cleanup_candidates", payload, func() (deploy.CandidateCleanup, error) {
+			var out deploy.CandidateCleanup
+			err := candidateCleanupAdmission(manager, leases, in.Path, func() error { var e error; out, e = cleanup(in.ExpectedFingerprint); return e })
+			return out, err
+		})
+		if logger := manager.AuditLogger(); logger != nil {
+			result := "applied"
+			if err != nil {
+				result = err.Error()
+			}
+			_ = logger.Log(audit.Event{
+				Type: "project_cleanup_candidates", Workdir: in.Path, Result: result,
+				Details: map[string]any{"removed": len(out.Remove), "removed_bytes": out.RemoveBytes},
+			})
+		}
+		return nil, out, err
+	})
+}
