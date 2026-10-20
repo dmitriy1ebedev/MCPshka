@@ -69,7 +69,7 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	}
 	// Permits are root-prepared: synthetic runtime or read-only committed tests.
 	// Administrative project lease fencing is still unavailable.
-	if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" {
+	if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != executor.ModuleTestPurpose {
 		return nil, executor.ErrHold
 	}
 	if integrationExecutorAction(args[0]) {
@@ -91,7 +91,7 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 		return json.Marshal(s)
 	}
 	if args[0] == "canary-fence" || args[0] == "canary-recover" {
-		if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" {
+		if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != executor.ModuleTestPurpose {
 			return nil, executor.ErrHold
 		}
 		if _, ok := m.Runs[args[2]]; !ok {
@@ -138,6 +138,11 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	if e = validateRootOwnedExecutable(executorHelper); e != nil {
 		return nil, e
 	}
+	if m.Purpose == executor.ModuleTestPurpose {
+		if e := executor.ModuleLaunchAdmission(args[1]); e != nil {
+			return nil, e
+		}
+	}
 	e = c.WithPermitLock(ctx, m.Pin, func() error {
 		if e := c.Reserve(ctx, m.Pin, args[2]); e != nil {
 			return e
@@ -145,6 +150,9 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 		unitArgs := executorUnitArgs(args[1], args[2])
 		if m.Purpose == "project-test-v1" {
 			unitArgs = projectTestUnitArgs(args[1], args[2])
+		}
+		if m.Purpose == executor.ModuleTestPurpose {
+			unitArgs = moduleTestUnitArgs(args[1], args[2])
 		}
 		if m.Purpose == "project-recipe-test-v1" {
 			var err error
@@ -176,6 +184,26 @@ func projectTestUnitArgs(permitID, launchID string) []string {
 	for i, a := range args {
 		if a == "--property=RuntimeMaxSec=180s" {
 			args[i] = "--property=RuntimeMaxSec=1800s"
+		}
+	}
+	return args
+}
+
+// Whole-module tests compile every package: two CPUs, room for the linker and
+// go vet, and one hour. The disk scratch lives under the existing writable
+// authority root, so no new path is exposed to the unit.
+func moduleTestUnitArgs(permitID, launchID string) []string {
+	args := executorUnitArgs(permitID, launchID)
+	for i, a := range args {
+		switch a {
+		case "--property=RuntimeMaxSec=180s":
+			args[i] = "--property=RuntimeMaxSec=3600s"
+		case "--property=MemoryMax=512M":
+			args[i] = "--property=MemoryMax=1600M"
+		case "--property=CPUQuota=25%":
+			args[i] = "--property=CPUQuota=200%"
+		case "--property=TasksMax=32":
+			args[i] = "--property=TasksMax=256"
 		}
 	}
 	return args

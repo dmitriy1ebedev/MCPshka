@@ -30,9 +30,13 @@ var packageSnapshotPattern = regexp.MustCompile("^internal/[a-z][a-z0-9]*$")
 var digestPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 
 func validSource(s *SourceSnapshot) bool {
-	return s != nil && filepath.Clean(s.Repo) == s.Repo && strings.HasPrefix(s.Repo, "/root/repos/") && commitPattern.MatchString(s.Commit) && (packageSnapshotPattern.MatchString(s.Package) || s.Package == recipeTestPackage) && digestPattern.MatchString(s.Digest)
+	return s != nil && filepath.Clean(s.Repo) == s.Repo && strings.HasPrefix(s.Repo, "/root/repos/") && commitPattern.MatchString(s.Commit) && (packageSnapshotPattern.MatchString(s.Package) || s.Package == recipeTestPackage || s.Package == moduleTestPackage) && digestPattern.MatchString(s.Digest)
 }
 func snapshotDigest(path string) (string, error) {
+	return snapshotDigestLimited(path, 10000, 64<<20)
+}
+
+func snapshotDigestLimited(path string, maxFiles int, maxBytes int64) (string, error) {
 	paths := []string{}
 	var total int64
 	e := filepath.WalkDir(path, func(p string, d os.DirEntry, e error) error {
@@ -42,7 +46,7 @@ func snapshotDigest(path string) (string, error) {
 		if d.IsDir() {
 			return nil
 		}
-		if len(paths) >= 10000 {
+		if len(paths) >= maxFiles {
 			return ErrHold
 		}
 		info, e := d.Info()
@@ -54,7 +58,7 @@ func snapshotDigest(path string) (string, error) {
 			return ErrHold
 		}
 		total += info.Size()
-		if total > 64<<20 {
+		if total > maxBytes {
 			return ErrHold
 		}
 		paths = append(paths, p)
@@ -75,7 +79,7 @@ func snapshotDigest(path string) (string, error) {
 			return "", e
 		}
 		part := sha256.New()
-		_, e = io.Copy(part, io.LimitReader(f, (64<<20)+1))
+		_, e = io.Copy(part, io.LimitReader(f, maxBytes+1))
 		f.Close()
 		if e != nil {
 			return "", e
@@ -121,6 +125,9 @@ func projectTestTree(ctx context.Context, repo, commit, pkg string) ([]byte, err
 	if pkg == recipeTestPackage {
 		return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "Makefile", "cmd", "internal", "schemas")
 	}
+	if pkg == moduleTestPackage {
+		return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "cmd", "internal")
+	}
 	return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "internal")
 }
 
@@ -146,6 +153,9 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 		if pkg == recipeTestPackage {
 			allowed = recipeTestPath(name)
 		}
+		if pkg == moduleTestPackage {
+			allowed = moduleTestPath(name)
+		}
 		if !ok || len(parts) != 3 || parts[0] != "100644" || parts[1] != "blob" || !commitPattern.MatchString(parts[2]) || filepath.Clean(name) != name || strings.Contains(name, "\\") || !allowed {
 			return "", ErrHold
 		}
@@ -163,7 +173,7 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 				return "", ErrHold
 			}
 		}
-		if files >= 10000 {
+		if maxFiles, _ := snapshotLimits(pkg); files >= maxFiles {
 			return "", ErrHold
 		}
 		files++
@@ -172,7 +182,7 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 			return "", e
 		}
 		total += len(b)
-		if total > 64<<20 {
+		if _, maxBytes := snapshotLimits(pkg); int64(total) > maxBytes {
 			return "", ErrHold
 		}
 		if e = root.MkdirAll(filepath.Dir(name), 0755); e != nil {
@@ -212,14 +222,23 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 			return "", ce
 		}
 		mod = mod || name == "go.mod"
-		source = source || (strings.HasSuffix(name, ".go") && (strings.HasPrefix(name, pkg+"/") || (pkg == recipeTestPackage && (strings.HasPrefix(name, "internal/") || strings.HasPrefix(name, "cmd/")))))
+		source = source || (strings.HasSuffix(name, ".go") && (strings.HasPrefix(name, pkg+"/") || ((pkg == recipeTestPackage || pkg == moduleTestPackage) && (strings.HasPrefix(name, "internal/") || strings.HasPrefix(name, "cmd/")))))
 		makefile = makefile || name == "Makefile"
 		schema = schema || name == "schemas/report-v1alpha1.schema.json"
 	}
 	if !mod || !source || (pkg == recipeTestPackage && (!makefile || !schema)) {
 		return "", ErrHold
 	}
-	return snapshotDigest(base)
+	if pkg == moduleTestPackage {
+		if e := copyModuleDeps(ctx, root, moduleCacheSource); e != nil {
+			return "", e
+		}
+		if e := sealModuleDeps(root); e != nil {
+			return "", e
+		}
+	}
+	maxFiles, maxBytes := snapshotLimits(pkg)
+	return snapshotDigestLimited(base, maxFiles, maxBytes)
 }
 
 // Root-only committed-source bootstrap. No repository mutation or project lease transfer.
@@ -232,7 +251,7 @@ func PrepareProjectTest(ctx context.Context, bootstrapID, repo, commit, pkg stri
 }
 
 func prepareSnapshotTest(ctx context.Context, bootstrapID, repo, commit, pkg, purpose, profile string, command []string, timeoutSeconds int64) (Manifest, error) {
-	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || (!packageSnapshotPattern.MatchString(pkg) && pkg != recipeTestPackage) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") {
+	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || (!packageSnapshotPattern.MatchString(pkg) && pkg != recipeTestPackage && pkg != moduleTestPackage) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") {
 		return Manifest{}, ErrHold
 	}
 	if (RunSpec{Profile: profile, Command: command, WorkspaceDevice: 1, WorkspaceInode: 1, TimeoutSeconds: timeoutSeconds}).validate() != nil {
@@ -247,7 +266,11 @@ func prepareSnapshotTest(ctx context.Context, bootstrapID, repo, commit, pkg, pu
 	if tenPercent > reserve {
 		reserve = tenPercent
 	}
-	if fs.Bavail*uint64(fs.Bsize) < reserve+(128<<20) {
+	need := uint64(128 << 20)
+	if pkg == moduleTestPackage {
+		need = moduleScratchFree + moduleMaxBytes
+	}
+	if fs.Bavail*uint64(fs.Bsize) < reserve+need {
 		return Manifest{}, ErrHold
 	}
 	resolved, e := filepath.EvalSymlinks(repo)
@@ -303,6 +326,11 @@ func prepareSnapshotTest(ctx context.Context, bootstrapID, repo, commit, pkg, pu
 	digest, e := materializeProjectTestSource(ctx, repo, pkg, base, list)
 	if e != nil {
 		return Manifest{}, e
+	}
+	if pkg == moduleTestPackage {
+		if e = prepareModuleScratch(p.PermitID); e != nil {
+			return Manifest{}, e
+		}
 	}
 	if e = os.Chown(base, 994, 994); e != nil {
 		return Manifest{}, e

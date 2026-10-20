@@ -34,7 +34,7 @@ type Manifest struct {
 var pkgPattern = regexp.MustCompile("^\\./internal/[a-z][a-z0-9]*(/\\.\\.\\.)?$")
 
 func (s RunSpec) validate() error {
-	if (s.Profile != "isolated-v1" && s.Profile != "project-test-v1" && s.Profile != "recipe-test-v1") || s.WorkspaceDevice == 0 || s.WorkspaceInode == 0 || len(s.Command) < 2 || len(s.Command) > 12 {
+	if (s.Profile != "isolated-v1" && s.Profile != "project-test-v1" && s.Profile != "recipe-test-v1" && s.Profile != ModuleTestProfile) || s.WorkspaceDevice == 0 || s.WorkspaceInode == 0 || len(s.Command) < 2 || len(s.Command) > 12 {
 		return ErrHold
 	}
 	total := 0
@@ -55,6 +55,12 @@ func (s RunSpec) validate() error {
 			return ErrHold
 		}
 		if len(s.Command) == 2 && s.Command[0] == "make" && s.Command[1] == "test" {
+			return nil
+		}
+		return ErrHold
+	}
+	if s.Profile == ModuleTestProfile {
+		if moduleTestCommandMatches(s.Command) {
 			return nil
 		}
 		return ErrHold
@@ -93,10 +99,10 @@ func readManifest(id string) (Manifest, error) {
 	var m Manifest
 	d := json.NewDecoder(strings.NewReader(string(b)))
 	d.DisallowUnknownFields()
-	if d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || !validPin(m.Pin) || m.Pin.PermitID != id || (m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1") || len(m.Runs) == 0 || len(m.Runs) > 32 {
+	if d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || !validPin(m.Pin) || m.Pin.PermitID != id || (m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != ModuleTestPurpose) || len(m.Runs) == 0 || len(m.Runs) > 32 {
 		return Manifest{}, ErrHold
 	}
-	if (m.Purpose == "project-test-v1" || m.Purpose == "project-recipe-test-v1") && (!validSource(m.Source) || len(m.Runs) != 1) {
+	if (m.Purpose == "project-test-v1" || m.Purpose == "project-recipe-test-v1" || m.Purpose == ModuleTestPurpose) && (!validSource(m.Source) || len(m.Runs) != 1) {
 		return Manifest{}, ErrHold
 	}
 	if m.Purpose == "project-test-v1" && !packageSnapshotPattern.MatchString(m.Source.Package) {
@@ -105,11 +111,17 @@ func readManifest(id string) (Manifest, error) {
 	if m.Purpose == "project-recipe-test-v1" && m.Source.Package != recipeTestPackage {
 		return Manifest{}, ErrHold
 	}
+	if m.Purpose == ModuleTestPurpose && m.Source.Package != moduleTestPackage {
+		return Manifest{}, ErrHold
+	}
 	if m.Purpose == "canary-v1" && m.Source != nil {
 		return Manifest{}, ErrHold
 	}
 	for id, s := range m.Runs {
 		if m.Purpose == "project-test-v1" && (s.Profile != "project-test-v1" || strings.Join(s.Command, " ") != "go test -p 1 ./"+m.Source.Package) {
+			return Manifest{}, ErrHold
+		}
+		if m.Purpose == ModuleTestPurpose && (s.Profile != ModuleTestProfile || !moduleTestCommandMatches(s.Command)) {
 			return Manifest{}, ErrHold
 		}
 		if m.Purpose == "project-recipe-test-v1" && (s.Profile != "recipe-test-v1" || len(s.Command) != 2 || s.Command[0] != "make" || s.Command[1] != "test") {
@@ -146,6 +158,47 @@ func workerArgs(_ string, s RunSpec) []string {
 		args = args[:len(args)-1]
 		args = append(args, "--setenv", "GOMEMLIMIT", "96MiB", "--setenv", "GOGC", "30", "--")
 	}
+	if s.Profile == ModuleTestProfile {
+		return moduleWorkerArgs(args, s)
+	}
+	return append(args, s.Command...)
+}
+
+// moduleWorkerArgs keeps the shared namespace flags and changes only what a
+// whole-module offline test needs: a read-only source and module cache, a
+// disk-backed scratch (fd 4) for build cache and temp files, two CPUs.
+func moduleWorkerArgs(base []string, s RunSpec) []string {
+	args := make([]string, 0, len(base)+16)
+	for i := 0; i < len(base); i++ {
+		switch base[i] {
+		case "--bind-fd":
+			args = append(args, "--ro-bind-fd")
+			continue
+		case "--tmpfs":
+			size := "16777216"
+			if base[i+1] == "/tmp" {
+				size = "67108864"
+			}
+			args = append(args, "--size", size, "--tmpfs")
+			continue
+		case "GOMAXPROCS":
+			args = append(args, base[i], "2")
+			i++
+			continue
+		case "GOCACHE":
+			args = append(args, base[i], "/scratch/go-cache")
+			i++
+			continue
+		case "GOMODCACHE":
+			args = append(args, base[i], "/workspace/"+moduleDepsDir)
+			i++
+			continue
+		case "--":
+			continue
+		}
+		args = append(args, base[i])
+	}
+	args = append(args, "--bind-fd", "4", "/scratch", "--setenv", "TMPDIR", "/scratch/tmp", "--setenv", "GOTMPDIR", "/scratch/tmp", "--setenv", "GOFLAGS", "-mod=readonly", "--setenv", "GOSUMDB", "off", "--setenv", "GOMEMLIMIT", "1200MiB", "--")
 	return append(args, s.Command...)
 }
 
@@ -211,6 +264,17 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	if syscall.Fstat(fd, st) != nil || uint64(st.Dev) != spec.WorkspaceDevice || st.Ino != spec.WorkspaceInode || st.Uid != 994 || st.Gid != 994 {
 		return ErrHold
 	}
+	maxFiles, maxBytes := 10000, int64(64*1024*1024)
+	if m.Source != nil {
+		maxFiles, maxBytes = snapshotLimits(m.Source.Package)
+	}
+	var scratch *os.File
+	if m.Purpose == ModuleTestPurpose {
+		if scratch, e = openModuleScratch(permitID); e != nil {
+			return e
+		}
+		defer scratch.Close()
+	}
 	// Workspace preparation must omit shared Git metadata and copy writable
 	// inodes. Refuse symlinks and hard links even inside the private workspace.
 	files := 0
@@ -220,7 +284,7 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 			return ctx.Err()
 		}
 		files++
-		if files > 10000 {
+		if files > maxFiles {
 			return ErrHold
 		}
 		if e != nil {
@@ -234,7 +298,7 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 			return ErrHold
 		}
 		bytes += i.Size()
-		if bytes > 64*1024*1024 {
+		if bytes > maxBytes {
 			return ErrHold
 		}
 		s, ok := i.Sys().(*syscall.Stat_t)
@@ -249,7 +313,7 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 		return e
 	}
 	if m.Source != nil {
-		digest, e := snapshotDigest(path)
+		digest, e := snapshotDigestLimited(path, maxFiles, maxBytes)
 		if e != nil || digest != m.Source.Digest {
 			return ErrHold
 		}
@@ -270,6 +334,9 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 		cmd.Dir = "/"
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
 		cmd.ExtraFiles = []*os.File{workspace}
+		if scratch != nil {
+			cmd.ExtraFiles = append(cmd.ExtraFiles, scratch)
+		}
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 994, Gid: 994, NoSetGroups: false}}
 		// Fixed bounded parent output; no authority descriptor is inherited.
 		cmd.Stdout = &out
@@ -291,7 +358,11 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 		return e
 	}
 	waitErr := cmd.Wait()
-	if m.Purpose == "project-test-v1" || m.Purpose == "project-recipe-test-v1" {
+	if scratch != nil {
+		// Build cache and temp files are disposable; evidence is the result below.
+		clearModuleScratch(permitID)
+	}
+	if m.Purpose == "project-test-v1" || m.Purpose == "project-recipe-test-v1" || m.Purpose == ModuleTestPurpose {
 		code := -1
 		if cmd.ProcessState != nil {
 			code = cmd.ProcessState.ExitCode()
