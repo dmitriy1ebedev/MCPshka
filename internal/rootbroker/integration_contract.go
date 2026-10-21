@@ -18,7 +18,7 @@ func integrationExecutorAction(action string) bool {
 func integrationUnitArgs(m executor.IntegrationLaunch) []string {
 	return []string{"--quiet", "--no-block", "--unit=mcpshka-executor-" + m.LaunchID + ".service",
 		"--property=Type=exec", "--property=Restart=no", "--property=KillMode=control-group",
-		"--property=RuntimeMaxSec=180s", "--property=TimeoutStopSec=5s",
+		"--property=RuntimeMaxSec=780s", "--property=TimeoutStopSec=5s",
 		"--property=MemoryMax=512M", "--property=CPUQuota=25%", "--property=TasksMax=32",
 		"--property=UMask=0077", "--property=NoNewPrivileges=yes", "--property=RestrictSUIDSGID=yes",
 		"--property=User=root", "--property=Group=root", "--property=PrivateNetwork=yes",

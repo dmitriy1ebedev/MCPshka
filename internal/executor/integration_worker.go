@@ -26,7 +26,7 @@ func IntegrationWorker(ctx context.Context, permit, launch string) error {
 	if err != nil {
 		return ErrHold
 	}
-	work, cancel := context.WithTimeout(ctx, 120*time.Second)
+	work, cancel := context.WithTimeout(ctx, 660*time.Second)
 	defer cancel()
 	registered := false
 	err = c.WithPermitLock(work, m.Pin, func() error {

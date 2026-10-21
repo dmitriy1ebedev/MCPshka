@@ -34,7 +34,9 @@ func protectedImportKey(id string) string { return "executor/protected-imports/"
 // Git parsing runs as mcpshka, not root. A sealed intent precedes root writes;
 // interruption may replay identical objects without repeating any ref effect.
 func ImportProtectedIntegration(ctx context.Context, id string) (ProtectedImport, error) {
-	ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+	// One fsync per object and directory: ~25 objects/s on H96 eMMC, so a
+	// 4.5k-object history outlasted 120 s. Resume keeps retries cheap.
+	ctx, cancel := context.WithTimeout(ctx, 600*time.Second)
 	defer cancel()
 	a, err := IntegrationApprovalStatus(ctx, id)
 	if err != nil {
@@ -205,6 +207,20 @@ func copyProtectedObjectBatch(ctx context.Context, root *os.Root, oids []string,
 		n, err := strconv.ParseInt(parts[2], 10, 64)
 		if err != nil || n < 0 || strconv.FormatInt(n, 10) != parts[2] || n > 64<<20 || n > remaining {
 			return ErrHold
+		}
+		// Resume: an already published, verified object of the same kind and
+		// size is not rewritten. The stream is still hashed against the oid,
+		// so a skipped object cannot hide a corrupted batch.
+		if kind, _, size, err := readProtectedObject(ctx, root, oid, protectedObjectBytes); err == nil && kind == parts[1] && size == n {
+			h := sha1.New()
+			io.WriteString(h, parts[1]+" "+parts[2]+"\x00")
+			copied, copyErr := io.CopyBuffer(h, io.LimitReader(r, n), make([]byte, 32768))
+			newline, nlErr := r.ReadByte()
+			if copyErr != nil || copied != n || hex.EncodeToString(h.Sum(nil)) != oid || nlErr != nil || newline != '\n' {
+				return ErrHold
+			}
+			remaining -= n
+			continue
 		}
 		if err := protectedImportSpace(root, uint64(remaining)+(384<<20)); err != nil {
 			return err

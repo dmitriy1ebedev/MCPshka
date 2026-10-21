@@ -60,8 +60,24 @@ func TestProtectedImportRealBatchAndReplay(t *testing.T) {
 	}
 	defer root.Close()
 	for i := 0; i < 2; i++ {
+		if i == 1 {
+			// Resume must verify published objects without rewriting them:
+			// read-only object directories refuse any new temp file.
+			for _, oid := range oids {
+				dir := filepath.Join(born.Repository.CommonDir, "objects", oid[:2])
+				if err := os.Chmod(dir, 0500); err != nil {
+					t.Fatal(err)
+				}
+				defer os.Chmod(dir, 0700)
+			}
+		}
 		if err := copyProtectedObjectBatch(context.Background(), root, oids, bytes.NewReader(stream.Bytes())); err != nil {
 			t.Fatal(err)
+		}
+		if i == 1 {
+			for _, oid := range oids {
+				os.Chmod(filepath.Join(born.Repository.CommonDir, "objects", oid[:2]), 0700)
+			}
 		}
 		if err := validateProtectedObjects(context.Background(), root, commit); err != nil {
 			t.Fatal(err)

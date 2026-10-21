@@ -166,7 +166,8 @@ func main() {
 		if len(os.Args) != 4 || os.Geteuid() != 0 {
 			os.Exit(2)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		// Nested bounds: import 600 s < work 660 s < this 720 s < unit 780 s.
+		ctx, cancel := context.WithTimeout(context.Background(), 720*time.Second)
 		defer cancel()
 		if err := executor.IntegrationWorker(ctx, os.Args[2], os.Args[3]); err != nil {
 			fmt.Fprintln(os.Stderr, "executor integration worker:", err)
