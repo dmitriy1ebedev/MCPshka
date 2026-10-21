@@ -205,6 +205,7 @@ var capabilityAliases = map[string]string{
 	"project_context":     "project context контекст проекта",
 	"project_run":         "project task задача проекта",
 	"project_test":        "project test run tests тесты проекта",
+	"job_wait":            "job wait await completion ожидание задания",
 	"job_status":          "job status статус задания",
 	"job_output":          "job output вывод задания",
 	"state_backup_status": "backup status состояние резервной копии",

@@ -197,7 +197,7 @@ func TestArtifactCompatReceiptOwnerEnforced(t *testing.T) {
 	if e = json.Unmarshal(raw, &j); e != nil {
 		t.Fatal(e)
 	}
-	for _, tool := range []string{"job_output", "job_status"} {
+	for _, tool := range []string{"job_output", "job_status", "job_wait"} {
 		res, e = b.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: map[string]any{"job_id": j.ID}})
 		if e == nil && !res.IsError {
 			t.Fatalf("foreign principal read %s receipt", tool)

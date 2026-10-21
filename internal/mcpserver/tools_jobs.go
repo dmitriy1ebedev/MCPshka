@@ -250,16 +250,35 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 
 	addTool(registry, &mcp.Tool{
 		Name:        "job_status",
-		Description: "Return state and exit information for a previously started job.",
+		Description: "Return compact job state and exit information; verbose=true includes internal identities and default limits.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in JobIDInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in JobStatusInput) (*mcp.CallToolResult, map[string]any, error) {
 		if e := authorizeScopedWorkReceipt(ctx, manager, in.JobID); e != nil {
-			return nil, jobs.Snapshot{}, e
+			return nil, nil, e
 		}
 		if e := authorizeUploadReceipt(ctx, manager, in.JobID); e != nil {
-			return nil, jobs.Snapshot{}, e
+			return nil, nil, e
 		}
 		out, err := manager.Get(in.JobID)
+		if err != nil {
+			return nil, nil, err
+		}
+		view, err := jobStatusView(out, in.Verbose)
+		return nil, view, err
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "job_wait",
+		Description: "Wait up to 120 seconds for job state change or exit; return compact status and at most 2 KiB of output tails.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in JobWaitInput) (*mcp.CallToolResult, JobWaitResult, error) {
+		if e := authorizeScopedWorkReceipt(ctx, manager, in.JobID); e != nil {
+			return nil, JobWaitResult{}, e
+		}
+		if e := authorizeUploadReceipt(ctx, manager, in.JobID); e != nil {
+			return nil, JobWaitResult{}, e
+		}
+		out, err := waitJob(ctx, manager, in.JobID, in.TimeoutSeconds)
 		return nil, out, err
 	})
 

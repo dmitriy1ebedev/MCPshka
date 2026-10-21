@@ -227,7 +227,7 @@ func TestWorkYieldNativeMCPAndCachedCompatibility(t *testing.T) {
 					t.Fatal(e)
 				}
 				foreign := uploadClient(t, m, "other", "operator")
-				for _, tool := range []string{"job_status", "job_output"} {
+				for _, tool := range []string{"job_status", "job_wait", "job_output"} {
 					res, e := foreign.CallTool(context.Background(), &mcp.CallToolParams{Name: tool, Arguments: map[string]any{"job_id": snap.ID}})
 					if e == nil && !res.IsError {
 						t.Fatal("foreign identity read yield receipt")
