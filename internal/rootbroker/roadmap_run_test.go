@@ -25,9 +25,13 @@ func TestRoadmapRunContract(t *testing.T) {
 			t.Fatal("path accepted", path)
 		}
 	}
-	id := roadmapRunID("/root/repos/diag", time.Date(2026, 10, 21, 23, 5, 0, 0, time.UTC))
+	at := time.Date(2026, 10, 21, 23, 5, 7, 0, time.UTC)
+	id := roadmapRunID("/root/repos/diag", at)
+	if !strings.HasPrefix(id, "diag-20261021-230507-") || id == roadmapRunID("/root/repos/diag", at) {
+		t.Fatal("run ids must be unique per start", id)
+	}
 	args := strings.Join(roadmapRunServiceArgs(ok, id), " ")
-	for _, want := range []string{"--unit=mcpshka-roadmap-diag-20261021-2305", "RuntimeMaxSec=29400s", "Nice=10", installedMCPshka + " roadmap-run " + id + " /root/repos/diag 5 8"} {
+	for _, want := range []string{"--unit=mcpshka-roadmap-" + id, "RuntimeMaxSec=29400s", "Nice=10", installedMCPshka + " roadmap-run " + id + " /root/repos/diag 5 8"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("unit lacks %q: %s", want, args)
 		}

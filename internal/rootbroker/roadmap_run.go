@@ -2,6 +2,8 @@ package rootbroker
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,9 +34,13 @@ func validateRoadmapRun(args []string) error {
 	return nil
 }
 
-// roadmapRunID names one run per repository and start minute.
+// roadmapRunID names one run uniquely: repository, UTC start second and a
+// random tail (a minute-only id collided with a manually scheduled run and
+// overwrote its journal, BUG-20261022-45).
 func roadmapRunID(repo string, now time.Time) string {
-	return filepath.Base(repo) + "-" + now.UTC().Format("20060102-1504")
+	tail := make([]byte, 2)
+	_, _ = rand.Read(tail)
+	return filepath.Base(repo) + "-" + now.UTC().Format("20060102-150405") + "-" + hex.EncodeToString(tail)
 }
 
 func roadmapRunServiceArgs(args []string, id string) []string {
