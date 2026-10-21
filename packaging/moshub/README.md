@@ -1,64 +1,53 @@
-# MosHub snapshot adapter — initial fail-closed integration
+# MosHub CI snapshots
 
-## Purpose and current status (2026-10-16)
+MosHub is the third CI provider, alongside GitHub and GitVerse. The private
+project is `lda6994/mcpshka` (87912), accessed only through verified HTTPS.
+SSH is not used: its host identity has not been established.
 
-MosHub is a **secondary independent** build/scanning host. GitHub remains the
-verified release gate and production authority. A MosHub snapshot is a
-*parentless commit of the approved Git main tree*, not a history mirror, and is
-published under an immutable branch `mcpshka-snapshots/<source SHA>`. Existing
-MosHub main is never overwritten. All remote data is UNTRUSTED until verified.
+`python3 -B packaging/moshub/snapshot.py plan` reports the clean committed
+HEAD and tree without reading credentials or accessing the network.
+`publish` publishes a deterministic parentless commit with that exact tree to
+`mcpshka-snapshots/<source SHA>`. Any clean source branch is accepted.
+Existing refs must match exactly; remote `main` is never modified.
+The source SHA and tree are recorded in the snapshot commit message.
 
-Current live observations from the H96 host:
+Run publication as the owner of `/var/lib/mcpshka/moshub/api_token` (mode 0600).
+The API uses a PRIVATE-TOKEN header without redirects. Git uses an ephemeral
+askpass script in a 0700 directory; the script reads the token from its file.
+Tokens are never placed in URLs, arguments, logs or Git configuration.
+An authenticated API ref readback verifies publication. After an interrupted
+push, retrying the same source reconciles the immutable ref without replacing it.
 
-- TLS endpoint reachable; unauthenticated `/api/v4/version` => HTTP 401.
-- `/projects/my` redirects to login without an authenticated session.
-- Git remotes named `github` and `origin`; there is no MosHub remote.
-- Verified MosHub namespace, private repository, API credential, SSH key and
-  known-host fingerprint are **missing / UNKNOWN**. No push has taken place.
-- Native Codex, Claude Code and GigaChat integration are separate AI-provider
-  tasks; this MosHub adapter is a Git/CI mirror, not a model provider.
+Offline checks:
+`python3 -B -m unittest discover -s packaging/moshub -p 'test_*.py'`.
+CI evidence does not authorize deployment.
 
-## Setup gate (owner-authenticated, one time)
+## Pipeline status and live validation
 
-1. Through <https://hub.mos.ru/projects/my>, sign in with Mos ID and create a
-   private repository for MCPshka. Do not put secrets or runtime data in it.
-2. Verify the real SSH clone URL, API v4 compatibility, project namespace and
-   **private** visibility; if the provider differs from GitLab's API schema,
-   adapt and test the provider contract. Do not assume a GitLab API because
-   unauthenticated `/api/v4/version` returns 401.
-3. Provision a dedicated write-limited deploy key and API token using a
-   reviewed credentials flow under `/var/lib/mcpshka/moshub/`. Files are
-   owner-only mode 0600: `id_ed25519`, `known_hosts`, `api_token`,
-   and `project` (namespace/name, no URL or embedded credential). Obtain
-   the SSH host-key fingerprint from a trusted independent channel before
-   pinning it. MCPshka must not disclose credential contents in MCP output.
-4. Verify authenticated private visibility via API, then an exact ref
-   conflict/read-only check; only after that attempt one idempotent snapshot
-   publication from a clean Git main tree.
-5. Check remote ref SHA and source-tree equality, CI job status, scan results,
-   latency, quota and retention. No Git/MosHub reported success counts as a
-   release gate until authenticated CI and artifact provenance are integrated.
+`python3 -B packaging/moshub/ci_status.py <full source SHA>` reads the source
+commit from this local repository and verifies the immutable snapshot identity,
+pipeline ref/SHA and required job statuses. Output states are `passed`, `failed`,
+`running`, or `missing`; only `passed` exits zero. API errors, unknown statuses,
+truncated pagination and incomplete success evidence fail closed.
 
-## Tool behavior
+CI uses Go 1.26.0, the `appsechub` shared-runner tag, SQLite and an unprivileged
+user. The arm64 matrix gets a 720-second timeout; other matrix callers retain
+the 180-second default. Artifacts are the binary SHA-256 and a source/tree-bound
+`mcpshka.cloud-results/v1` summary, retained for seven days.
 
-`python3 -I packaging/moshub/snapshot.py plan` is read-only and reports
-source HEAD/tree/ref and missing setup prerequisites (no secret material).
+Live observation, 2026-10-21:
 
-`python3 -I packaging/moshub/snapshot.py publish` fails closed unless private
-project identity is authenticated, the dedicated SSH identity is isolated,
-host keys are pinned, and the tracked main tree is clean. It creates only a
-new content-bound branch and uses an **empty expected-ref lease**, never a
-force update of an existing branch. On lost results reconcile `ls-remote`
-against the same ref; do not create a new task or replay an UNKNOWN blindly.
-No destructive cleanup of existing remote branches is implemented.
+- Source: `894c7285100c4734975c9f5d34be98e589a56d6c`.
+- Tree: `54163388d0b46498e69706affa0b300bc52cee6d`.
+- Snapshot: `f8521048aa7acbd5256c3c48b48bb3a32796b519`; API ref readback matched.
+- Pipeline **89536**, job **346047**: **failed** during dependency setup.
+  The shared runner could not connect to `deb.debian.org:443`, leaving SQLite
+  unavailable. No test/build artifacts were produced by this final run.
+- Earlier pipeline 89531 was canceled after revealing the required runner tag.
+  Pipeline 89532 exercised tests and artifact upload, exposing missing SQLite,
+  root restrictions and the cold-build timeout. Its failed summary was read
+  back and matched its source/tree. Pipeline 89535 failed on Debian HTTP access.
+- Fifteen offline adapter tests passed. A successful full cloud run remains
+  unverified; retry the existing final pipeline once runner egress is restored.
 
-Offline tests: `python3 -I packaging/moshub/test_snapshot.py`.
-No production Git credentials or secrets are required for tests.
-
-## ROADMAP dependencies
-
-P26/P30 distributed providers: provider admission, receipt journaling,
-signed source/tree identity, independent SAST/SCA job(s), quota observation,
-API/SSH credential lifecycle, authenticated CI status and cleanup retention.
-P7/P12: owner-bound durable task, idempotency and UNKNOWN reconciliation.
-Never use MosHub as a substitute for P4 OOB management connectivity.
+No remote main branch is updated, and no production Go tests/builds run locally.

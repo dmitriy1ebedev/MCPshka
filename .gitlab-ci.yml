@@ -1,0 +1,15 @@
+workflow:
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^mcpshka-snapshots\/[0-9a-f]{40}$/'
+    - when: never
+
+moshub-network-diagnostic:
+  image: golang:1.26.0-bookworm
+  tags: [appsechub]
+  timeout: 5m
+  script:
+    - |
+      for url in https://proxy.golang.org/ https://dl-cdn.alpinelinux.org/alpine/ https://github.com/ https://sqlite.org/ https://deb.debian.org/debian/; do
+        printf '%s ' "$url"
+        curl -4 -L -sS -o /dev/null --connect-timeout 8 --max-time 15 -w 'http=%{http_code} remote=%{remote_ip}\n' "$url" || true
+      done
