@@ -23,6 +23,7 @@ class CITests(unittest.TestCase):
         self.assertIn("- when: never", yaml)
         self.assertIn("when: always", yaml)
         self.assertIn("tags: [appsechub]", yaml)
+        self.assertIn("https://deb.debian.org", yaml)
         self.assertIn("python3 sqlite3", yaml)
         self.assertIn("runuser -u moshub --", yaml)
 
