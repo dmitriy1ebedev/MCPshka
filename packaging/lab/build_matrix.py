@@ -46,7 +46,7 @@ def elf_machine(path):
     return struct.unpack(endian + "H", header[18:20])[0]
 
 
-def build_one(root, out_dir, arch):
+def build_one(root, out_dir, arch, timeout=180):
     target = pathlib.Path(out_dir) / ("mcpshka-linux-" + arch)
     env = os.environ.copy()
     env.update({
@@ -62,7 +62,7 @@ def build_one(root, out_dir, arch):
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         universal_newlines=True,
-        timeout=180,
+        timeout=timeout,
     )
     if proc.returncode != 0:
         detail = (proc.stderr or proc.stdout or "build failed").strip()
@@ -86,7 +86,10 @@ def main():
     parser.add_argument("--root", default=str(pathlib.Path(__file__).resolve().parents[2]))
     parser.add_argument("--output-dir", default="")
     parser.add_argument("--arch", choices=("all", "arm64", "amd64"), default="all")
+    parser.add_argument("--timeout", type=int, default=180, help="Per-architecture build timeout, 1–780 seconds")
     args = parser.parse_args()
+    if not 1 <= args.timeout <= 780:
+        parser.error("--timeout must be between 1 and 780 seconds")
 
     root = pathlib.Path(args.root).resolve()
     if not (root / "go.mod").is_file():
@@ -102,7 +105,7 @@ def main():
 
     try:
         selected = ("arm64", "amd64") if args.arch == "all" else (args.arch,)
-        builds = [build_one(root, out_dir, arch) for arch in selected]
+        builds = [build_one(root, out_dir, arch, args.timeout) for arch in selected]
         print(json.dumps({
             "schema": "mcpshka.build-matrix/v1",
             "ok": True,

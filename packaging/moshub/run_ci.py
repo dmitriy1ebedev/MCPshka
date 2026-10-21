@@ -22,7 +22,7 @@ def run_checks(source_sha, tree, output):
     started = time.monotonic()
     commands = [["go", "test", "-p", "2", "./..."],
                 ["python3", "packaging/lab/build_matrix.py", "--arch", "arm64",
-                 "--output-dir", str(output)]]
+                 "--output-dir", str(output), "--timeout", "720"]]
     codes = []
     for command in commands:
         try:

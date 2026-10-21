@@ -49,3 +49,20 @@ class CITests(unittest.TestCase):
                 self.assertEqual((out / "mcpshka-linux-arm64.sha256").exists(), codes[1] == 0)
                 self.assertEqual(report["source_sha"], "a" * 40)
                 self.assertEqual(report["tree"], "b" * 40)
+
+    def test_cloud_build_timeout_preserves_local_default(self):
+        path = Path(__file__).resolve().parents[1] / "lab" / "build_matrix.py"
+        spec = importlib.util.spec_from_file_location("build_matrix", path)
+        matrix = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(matrix)
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            (out / "mcpshka-linux-arm64").write_bytes(b"fixture")
+            with patch.object(matrix, "elf_machine", return_value=183), patch.object(matrix.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+                matrix.build_one(out, out, "arm64")
+                self.assertEqual(run.call_args.kwargs["timeout"], 180)
+                matrix.build_one(out, out, "arm64", 720)
+                self.assertEqual(run.call_args.kwargs["timeout"], 720)
+        for invalid in ("0", "781"):
+            result = subprocess.run(["python3", "-B", str(path), "--timeout", invalid], capture_output=True)
+            self.assertEqual(result.returncode, 2)
