@@ -274,8 +274,8 @@ func PrepareProjectTest(ctx context.Context, bootstrapID, repo, commit, pkg stri
 	return prepareSnapshotTest(ctx, bootstrapID, repo, commit, pkg, "project-test-v1", "project-test-v1", []string{"go", "test", "-p", "1", "./" + pkg}, 0)
 }
 
-func prepareSnapshotTest(ctx context.Context, bootstrapID, repo, commit, pkg, purpose, profile string, command []string, timeoutSeconds int64) (Manifest, error) {
-	return prepareSealedTest(ctx, bootstrapID, repo, commit, pkg, purpose, profile, command, timeoutSeconds, func(ctx context.Context) (func(string) (string, error), error) {
+func prepareSnapshotTest(ctx context.Context, bootstrapID, repo, commit, pkg, purpose, profile string, command []string, timeoutSeconds int64, extend ...func(*RunSpec)) (Manifest, error) {
+	return prepareSealedTestWith(ctx, bootstrapID, repo, commit, pkg, purpose, profile, command, timeoutSeconds, extend, func(ctx context.Context) (func(string) (string, error), error) {
 		list, e := projectTestTree(ctx, repo, commit, pkg)
 		if e != nil {
 			return nil, e
@@ -289,6 +289,12 @@ func prepareSnapshotTest(ctx context.Context, bootstrapID, repo, commit, pkg, pu
 // everything else (identity, replay, ownership, manifest) is shared by every
 // integration evidence kind.
 func prepareSealedTest(ctx context.Context, bootstrapID, repo, commit, pkg, purpose, profile string, command []string, timeoutSeconds int64, stage func(context.Context) (func(string) (string, error), error)) (Manifest, error) {
+	return prepareSealedTestWith(ctx, bootstrapID, repo, commit, pkg, purpose, profile, command, timeoutSeconds, nil, stage)
+}
+
+// prepareSealedTestWith lets a caller add run-spec fields (runtime binds,
+// environment) that are sealed into the manifest with everything else.
+func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, purpose, profile string, command []string, timeoutSeconds int64, extend []func(*RunSpec), stage func(context.Context) (func(string) (string, error), error)) (Manifest, error) {
 	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || (!packageSnapshotPattern.MatchString(pkg) && pkg != recipeTestPackage && pkg != treeTestPackage && pkg != moduleTestPackage && pkg != ciEvidencePackage) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") {
 		return Manifest{}, ErrHold
 	}
@@ -379,7 +385,14 @@ func prepareSealedTest(ctx context.Context, bootstrapID, repo, commit, pkg, purp
 		return Manifest{}, e
 	}
 	st := info.Sys().(*syscall.Stat_t)
-	m := Manifest{Purpose: purpose, Pin: p, Source: &SourceSnapshot{Repo: repo, Commit: commit, Package: pkg, Digest: digest}, Runs: map[string]RunSpec{launch: {Profile: profile, Command: command, TimeoutSeconds: timeoutSeconds, WorkspaceDevice: uint64(st.Dev), WorkspaceInode: st.Ino}}}
+	spec := RunSpec{Profile: profile, Command: command, TimeoutSeconds: timeoutSeconds, WorkspaceDevice: uint64(st.Dev), WorkspaceInode: st.Ino}
+	for _, f := range extend {
+		f(&spec)
+	}
+	if spec.validate() != nil {
+		return Manifest{}, ErrHold
+	}
+	m := Manifest{Purpose: purpose, Pin: p, Source: &SourceSnapshot{Repo: repo, Commit: commit, Package: pkg, Digest: digest}, Runs: map[string]RunSpec{launch: spec}}
 	if e = c.Create(p); e != nil {
 		return Manifest{}, e
 	}

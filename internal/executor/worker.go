@@ -23,6 +23,10 @@ type RunSpec struct {
 	Command         []string `json:"command"`
 	WorkspaceDevice uint64   `json:"workspace_device"`
 	WorkspaceInode  uint64   `json:"workspace_inode"`
+	// Runtime and Env carry a registered suite's out-of-commit dependencies
+	// (resolved, allowlisted, read-only) and environment; recipe profile only.
+	Runtime []RuntimeBind     `json:"runtime,omitempty"`
+	Env     map[string]string `json:"env,omitempty"`
 }
 type Manifest struct {
 	Purpose string             `json:"purpose"`
@@ -39,6 +43,9 @@ func (s RunSpec) validate() error {
 		minArgs = 1 // a registered argv may be a single committed script
 	}
 	if (s.Profile != "isolated-v1" && s.Profile != "project-test-v1" && s.Profile != "recipe-test-v1" && s.Profile != ModuleTestProfile && s.Profile != CIEvidenceProfile) || s.WorkspaceDevice == 0 || s.WorkspaceInode == 0 || len(s.Command) < minArgs || len(s.Command) > 12 {
+		return ErrHold
+	}
+	if (len(s.Runtime) > 0 || len(s.Env) > 0) && (s.Profile != "recipe-test-v1" || !validRuntimeBinds(s.Runtime) || !validRuntimeEnv(s.Env)) {
 		return ErrHold
 	}
 	total := 0
@@ -221,7 +228,10 @@ func recipeWorkerArgs(base []string, s RunSpec) []string {
 		}
 		args = append(args, base[i])
 	}
-	args = append(args, "--bind-fd", "4", "/scratch", "--setenv", "TMPDIR", "/scratch/tmp", "--setenv", "GOTMPDIR", "/scratch/tmp", "--setenv", "GOFLAGS", "-mod=readonly", "--setenv", "GOSUMDB", "off", "--setenv", "GOMEMLIMIT", "1200MiB", "--setenv", "PYTHONDONTWRITEBYTECODE", "1", "--")
+	args = append(args, "--bind-fd", "4", "/scratch", "--setenv", "TMPDIR", "/scratch/tmp", "--setenv", "GOTMPDIR", "/scratch/tmp", "--setenv", "GOFLAGS", "-mod=readonly", "--setenv", "GOSUMDB", "off", "--setenv", "GOMEMLIMIT", "1200MiB", "--setenv", "PYTHONDONTWRITEBYTECODE", "1")
+	// Descriptors 3 (workspace) and 4 (scratch) precede the runtime binds.
+	args = append(args, runtimeSandboxArgs(s.Runtime, s.Env, 5)...)
+	args = append(args, "--")
 	return append(args, s.Command...)
 }
 
@@ -385,6 +395,15 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	if m.Purpose == CIEvidencePurpose {
 		return runCIEvidence(ctx, c, m, launchID, identity, path)
 	}
+	runtimeFiles, e := openRuntimeBinds(spec.Runtime)
+	if e != nil {
+		return e
+	}
+	defer func() {
+		for _, f := range runtimeFiles {
+			f.Close()
+		}
+	}()
 	var cmd *exec.Cmd
 	var out boundedOutput
 	// A sealed suite stops itself shortly before the unit's RuntimeMaxSec, so
@@ -413,6 +432,10 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 		if scratch != nil {
 			cmd.ExtraFiles = append(cmd.ExtraFiles, scratch)
 		}
+		if len(spec.Runtime) > 0 && scratch == nil {
+			return ErrHold // runtime descriptors are numbered after the scratch
+		}
+		cmd.ExtraFiles = append(cmd.ExtraFiles, runtimeFiles...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 994, Gid: 994, NoSetGroups: false}}
 		// Fixed bounded parent output; no authority descriptor is inherited.
 		cmd.Stdout = &out

@@ -46,6 +46,9 @@ type binding struct {
 	// Argv is the registered test command of a whole-tree snapshot; empty
 	// means the legacy DIAG `make test` snapshot.
 	Argv []string `json:"argv,omitempty"`
+	// Paths and Env are the profile's runtime dependencies (tree only).
+	Paths []string          `json:"paths,omitempty"`
+	Env   map[string]string `json:"env,omitempty"`
 }
 
 // New resolves project profiles through profiles (registered, repository or
@@ -61,6 +64,16 @@ func (r *Runtime) Name() string { return runtimeName }
 func (r *Runtime) Match(command string, args []string, root string) bool {
 	_, ok := r.sealedArgv(command, args, root)
 	return ok
+}
+
+// sealedExtras returns the resolved test workflow's runtime paths and env.
+func (r *Runtime) sealedExtras(root string) ([]string, map[string]string) {
+	resolved, err := r.resolve(root)
+	if err != nil || resolved.Source == "builtin" {
+		return nil, nil
+	}
+	test := resolved.Profile.Workflows["test"]
+	return test.RuntimePaths, test.Env
 }
 
 // sealedArgv admits exactly the resolved profile's test workflow. The builtin
@@ -91,6 +104,9 @@ func bootstrap(b binding) string {
 	if len(b.Argv) > 0 {
 		fields = append(fields, b.Argv)
 	}
+	if len(b.Paths) > 0 || len(b.Env) > 0 {
+		fields = append(fields, b.Paths, b.Env)
+	}
 	raw, _ := json.Marshal(fields)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:16])
@@ -105,7 +121,11 @@ func (b binding) source() (string, []string) {
 }
 func (b binding) recipeArgs(action string) []string {
 	_, argv := b.source()
-	return append([]string{action, b.Bootstrap, b.Root, b.Commit, strconv.FormatInt(b.TimeoutSeconds, 10)}, argv...)
+	args := []string{action, b.Bootstrap, b.Root, b.Commit, strconv.FormatInt(b.TimeoutSeconds, 10)}
+	if extras := rootbroker.EncodeRecipeExtras(b.Paths, b.Env); extras != "" {
+		args = append(args, extras)
+	}
+	return append(args, argv...)
 }
 func decode(raw []byte) (binding, error) {
 	var b binding
@@ -172,6 +192,9 @@ func (r *Runtime) Plan(id, command string, args []string, root string, opts jobs
 		return nil, err
 	}
 	b := binding{Schema: runtimeName, JobID: id, Root: root, Commit: commit, TimeoutSeconds: int64(opts.Timeout / time.Second), StartedAt: r.now().UTC(), Argv: argv}
+	if len(argv) > 0 {
+		b.Paths, b.Env = r.sealedExtras(root)
+	}
 	b.Bootstrap = bootstrap(b)
 	b.Pin, b.Launch, err = rootbroker.RecipePrepareIdentity(b.Bootstrap)
 	if err != nil {

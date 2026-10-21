@@ -42,6 +42,10 @@ type Workflow struct {
 	Args             []string `json:"args,omitempty"`
 	TimeoutSeconds   int64    `json:"timeout_seconds,omitempty"`
 	OutputLimitBytes int64    `json:"output_limit_bytes,omitempty"`
+	// RuntimePaths are host directories outside the commit a sealed test
+	// needs (a project venv); root admits only owner-allowlisted prefixes.
+	RuntimePaths []string          `json:"runtime_paths,omitempty"`
+	Env          map[string]string `json:"env,omitempty"`
 }
 
 type Profile struct {
@@ -689,6 +693,19 @@ func validateWorkflow(name string, workflow Workflow) error {
 	if workflow.OutputLimitBytes <= 0 || workflow.OutputLimitBytes > maxOutputBytes {
 		return fmt.Errorf("workflow %q output_limit_bytes must be 1..%d", name, maxOutputBytes)
 	}
+	if len(workflow.RuntimePaths) > 8 || len(workflow.Env) > 16 {
+		return fmt.Errorf("workflow %q has too many runtime_paths or env entries", name)
+	}
+	for _, p := range workflow.RuntimePaths {
+		if !filepath.IsAbs(p) || filepath.Clean(p) != p || p == "/" || strings.ContainsAny(p, "\x00\r\n:") {
+			return fmt.Errorf("workflow %q runtime path %q must be a clean absolute path", name, p)
+		}
+	}
+	for k, v := range workflow.Env {
+		if !validEnvKey(k) || len(v) > 4096 || strings.ContainsAny(v, "\x00\r\n") {
+			return fmt.Errorf("workflow %q has invalid env %q", name, k)
+		}
+	}
 	return nil
 }
 
@@ -744,6 +761,14 @@ func cloneProfile(in Profile) Profile {
 	out.Workflows = make(map[string]Workflow, len(in.Workflows))
 	for name, workflow := range in.Workflows {
 		workflow.Args = append([]string(nil), workflow.Args...)
+		workflow.RuntimePaths = append([]string(nil), workflow.RuntimePaths...)
+		if workflow.Env != nil {
+			env := make(map[string]string, len(workflow.Env))
+			for k, v := range workflow.Env {
+				env[k] = v
+			}
+			workflow.Env = env
+		}
 		out.Workflows[name] = workflow
 	}
 	out.Pipelines = make(map[string]Pipeline, len(in.Pipelines))
@@ -790,4 +815,16 @@ func mcpshkaProfile() Profile {
 		"release":     {Command: "python3", Args: []string{"-I", "-B", "packaging/native/test-plan.py", "RELEASE", "--run", "--timeout", "1200"}, TimeoutSeconds: 3600, OutputLimitBytes: 8 * 1024 * 1024},
 		"production":  {Command: "python3", Args: []string{"-I", "-B", "packaging/native/test-plan.py", "PRODUCTION", "--run"}, TimeoutSeconds: 120, OutputLimitBytes: 32768},
 	}}
+}
+
+func validEnvKey(k string) bool {
+	if k == "" || len(k) > 64 || k[0] < 'A' || k[0] > 'Z' {
+		return false
+	}
+	for _, r := range k {
+		if !(r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_') {
+			return false
+		}
+	}
+	return true
 }

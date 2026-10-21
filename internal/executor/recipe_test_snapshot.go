@@ -70,11 +70,18 @@ func treeTestPath(name string) bool {
 }
 
 // PrepareTreeTest seals all tracked files of a commit with a registered argv.
-func PrepareTreeTest(ctx context.Context, bootstrapID, repo, commit string, timeout int64, argv []string) (Manifest, error) {
-	if timeout < 1 || timeout > 1800 || !ValidTreeCommand(argv) {
+func PrepareTreeTest(ctx context.Context, bootstrapID, repo, commit string, timeout int64, argv []string, runtimePaths []string, env map[string]string) (Manifest, error) {
+	if timeout < 1 || timeout > 1800 || !ValidTreeCommand(argv) || !validRuntimeEnv(env) {
 		return Manifest{}, ErrHold
 	}
-	return prepareSnapshotTest(ctx, bootstrapID, repo, commit, treeTestPackage, "project-recipe-test-v1", "recipe-test-v1", append([]string(nil), argv...), timeout)
+	binds, err := ResolveRuntimeBinds(runtimePaths, RuntimeAllowlist)
+	if err != nil {
+		return Manifest{}, err
+	}
+	m, err := prepareSnapshotTest(ctx, bootstrapID, repo, commit, treeTestPackage, "project-recipe-test-v1", "recipe-test-v1", append([]string(nil), argv...), timeout, func(spec *RunSpec) {
+		spec.Runtime, spec.Env = binds, env
+	})
+	return m, err
 }
 
 // PrepareRecipeTest seals committed Make test inputs, never a host Make command.

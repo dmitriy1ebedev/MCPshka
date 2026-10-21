@@ -126,3 +126,28 @@ func TestRecipeSealedTimeoutCannotChangeOnReplay(t *testing.T) {
 		}
 	}
 }
+
+func TestRecipeExtrasRoundTripAndBoundary(t *testing.T) {
+	extra := EncodeRecipeExtras([]string{"/opt/lane/venv-current"}, map[string]string{"LANE_TEST_PYTHON": "/opt/lane/venv-current/bin/python"})
+	args := append(recipePrepareArgs(), extra, "sh", "tests/run_safe.sh")
+	if validateExecutor(args) != nil {
+		t.Fatal("extras not routed")
+	}
+	got, argv, err := recipeTail(args)
+	if err != nil || got.Paths[0] != "/opt/lane/venv-current" || got.Env["LANE_TEST_PYTHON"] == "" || len(argv) != 2 || argv[0] != "sh" {
+		t.Fatal("extras round trip", got, argv, err)
+	}
+	if EncodeRecipeExtras(nil, nil) != "" {
+		t.Fatal("empty extras must add no argument")
+	}
+	for _, bad := range []string{"spec=!!", "spec=" + "e30"} {
+		if validateExecutor(append(recipePrepareArgs(), bad, "sh")) == nil {
+			t.Fatal("bad extras accepted", bad)
+		}
+	}
+	unitA, _, _ := recipePrepareServiceArgs(args)
+	unitB, _, _ := recipePrepareServiceArgs(append(recipePrepareArgs(), "sh", "tests/run_safe.sh"))
+	if unitA == unitB {
+		t.Fatal("extras not bound into constructor identity")
+	}
+}

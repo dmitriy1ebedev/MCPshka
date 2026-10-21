@@ -3,10 +3,12 @@ package rootbroker
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"os/user"
@@ -34,10 +36,47 @@ func validateRecipePrepare(args []string) error {
 	if _, err := recipePrepareTimeout(args[4]); err != nil {
 		return err
 	}
-	if len(args) > 5 && !executor.ValidTreeCommand(args[5:]) {
-		return errors.New("registered test argv is outside the sealed command boundary")
+	if len(args) > 5 {
+		extras, argv, err := recipeTail(args)
+		if err != nil || !executor.ValidTreeCommand(argv) || len(extras.Paths) > 8 {
+			return errors.New("registered test argv is outside the sealed command boundary")
+		}
 	}
 	return nil
+}
+
+// RecipeExtras are a registered suite's runtime paths and environment, sent
+// as one "spec=<base64url JSON>" argument ahead of the argv.
+type RecipeExtras struct {
+	Paths []string          `json:"paths,omitempty"`
+	Env   map[string]string `json:"env,omitempty"`
+}
+
+// EncodeRecipeExtras returns the broker argument for extras, or "" if empty.
+func EncodeRecipeExtras(paths []string, env map[string]string) string {
+	if len(paths) == 0 && len(env) == 0 {
+		return ""
+	}
+	raw, _ := json.Marshal(RecipeExtras{Paths: paths, Env: env})
+	return "spec=" + base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func recipeTail(args []string) (RecipeExtras, []string, error) {
+	var extras RecipeExtras
+	tail := args[5:]
+	if len(tail) > 0 && strings.HasPrefix(tail[0], "spec=") {
+		raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(tail[0], "spec="))
+		if err != nil || len(raw) > 8192 {
+			return extras, nil, errors.New("invalid recipe extras")
+		}
+		d := json.NewDecoder(strings.NewReader(string(raw)))
+		d.DisallowUnknownFields()
+		if d.Decode(&extras) != nil || (len(extras.Paths) == 0 && len(extras.Env) == 0) {
+			return extras, nil, errors.New("invalid recipe extras")
+		}
+		tail = tail[1:]
+	}
+	return extras, append([]string(nil), tail...), nil
 }
 
 // recipeSource names the sealed snapshot kind and argv implied by validated args.
@@ -45,7 +84,8 @@ func recipeSource(args []string) (string, []string) {
 	if len(args) == 5 {
 		return "make:test", []string{"make", "test"}
 	}
-	return executor.TreeTestPackage, append([]string(nil), args[5:]...)
+	_, argv, _ := recipeTail(args)
+	return executor.TreeTestPackage, argv
 }
 
 func recipePrepareTimeout(raw string) (int64, error) {
@@ -118,6 +158,18 @@ func recipePreparedManifestMatches(m executor.Manifest, args []string) bool {
 	spec, ok := m.Runs[launch]
 	if m.Pin != p || m.Purpose != "project-recipe-test-v1" || m.Source == nil || m.Source.Repo != args[2] || m.Source.Commit != args[3] || m.Source.Package != pkg || len(m.Runs) != 1 || !ok || spec.Profile != "recipe-test-v1" || !slices.Equal(spec.Command, argv) || spec.TimeoutSeconds != timeout {
 		return false
+	}
+	extras := RecipeExtras{}
+	if len(args) > 5 {
+		extras, _, _ = recipeTail(args)
+	}
+	if len(spec.Runtime) != len(extras.Paths) || !maps.Equal(spec.Env, extras.Env) {
+		return false
+	}
+	for i, b := range spec.Runtime {
+		if b.Path != extras.Paths[i] {
+			return false
+		}
 	}
 	return true
 }
@@ -260,8 +312,9 @@ func RunRecipePrepareWorker(args []string) ([]byte, error) {
 		return executor.PrepareRecipeTest(ctx, args[1], args[2], args[3], timeout)
 	}
 	if pkg, argv := recipeSource(args); pkg == executor.TreeTestPackage {
+		extras, _, _ := recipeTail(args)
 		prepare = func() (executor.Manifest, error) {
-			return executor.PrepareTreeTest(ctx, args[1], args[2], args[3], timeout, argv)
+			return executor.PrepareTreeTest(ctx, args[1], args[2], args[3], timeout, argv, extras.Paths, extras.Env)
 		}
 	}
 	m, err := prepare()
