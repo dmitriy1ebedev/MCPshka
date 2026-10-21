@@ -1,0 +1,166 @@
+package mcpserver
+
+import (
+	"context"
+	"fmt"
+	"os/exec"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"mcpshka/internal/dockerops"
+	"mcpshka/internal/jobs"
+	"mcpshka/internal/systemdsvc"
+)
+
+// host_triage answers «разберись» from a chat: what is wrong on the host, the
+// evidence, and the exact MCPshka call that fixes it. It never acts itself;
+// the chat runs the actions, then calls host_triage again to re-check.
+
+type TriageAction struct {
+	Tool     string         `json:"tool"`
+	Args     map[string]any `json:"args,omitempty"`
+	Approval string         `json:"approval"` // none, face_id, owner
+}
+
+type TriageProblem struct {
+	Severity string        `json:"severity"` // critical, warning, info
+	Kind     string        `json:"kind"`
+	Subject  string        `json:"subject"`
+	Evidence string        `json:"evidence"`
+	Action   *TriageAction `json:"action,omitempty"`
+	Note     string        `json:"note,omitempty"`
+}
+
+type HostTriageResult struct {
+	CheckedAt  time.Time       `json:"checked_at"`
+	Healthy    bool            `json:"healthy"`
+	Problems   []TriageProblem `json:"problems"`
+	Pressure   PhaseGateCheck  `json:"pressure"`
+	NextAction string          `json:"next_action"`
+}
+
+var severityRank = map[string]int{"critical": 0, "warning": 1, "info": 2}
+
+func failedUnits(ctx context.Context) ([]string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "list-units", "--failed", "--no-legend", "--plain", "--no-pager").Output()
+	if err != nil {
+		return nil, err
+	}
+	var units []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if f := strings.Fields(line); len(f) > 0 && len(units) < 64 {
+			units = append(units, f[0])
+		}
+	}
+	return units, nil
+}
+
+func hostTriage(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Service, manager *jobs.Manager) HostTriageResult {
+	out := HostTriageResult{CheckedAt: time.Now().UTC(), Problems: []TriageProblem{}}
+	add := func(p TriageProblem) { out.Problems = append(out.Problems, p) }
+
+	if list, err := docker.List(ctx, dockerops.MaxListEntries); err != nil {
+		add(TriageProblem{Severity: "warning", Kind: "docker", Subject: "docker", Evidence: "container list unavailable: " + err.Error(), Action: &TriageAction{Tool: "docker_status", Approval: "none"}})
+	} else {
+		for _, c := range list.Containers {
+			status := strings.ToLower(c.Status)
+			bad := ""
+			switch {
+			case strings.Contains(status, "unhealthy"):
+				bad = "unhealthy"
+			case c.State == "restarting":
+				bad = "restart loop"
+			case c.State == "exited" || c.State == "dead":
+				bad = c.State
+			}
+			if bad == "" {
+				continue
+			}
+			p := TriageProblem{Severity: "critical", Kind: "container", Subject: c.Name, Evidence: bad + ": " + c.Status}
+			if docker.RestartAllowed(c.Name) {
+				p.Action = &TriageAction{Tool: "docker_restart", Args: map[string]any{"name": c.Name}, Approval: "none"}
+				p.Note = "read docker_logs first if it fails again within minutes"
+			} else {
+				p.Action = &TriageAction{Tool: "docker_logs", Args: map[string]any{"name": c.Name}, Approval: "none"}
+				p.Note = "not in the restart allowlist; the owner decides"
+			}
+			add(p)
+		}
+	}
+
+	if list, err := services.List(ctx); err == nil {
+		for _, s := range list.Services {
+			if s.ActiveState == "active" || s.LoadState == "not-found" {
+				continue
+			}
+			p := TriageProblem{Severity: "critical", Kind: "service", Subject: s.Service, Evidence: fmt.Sprintf("%s/%s result=%s", s.ActiveState, s.SubState, s.Result)}
+			if services.RestartAllowed(s.Service) {
+				p.Action = &TriageAction{Tool: "service_restart", Args: map[string]any{"name": s.Service}, Approval: "none"}
+			} else {
+				p.Action = &TriageAction{Tool: "service_logs", Args: map[string]any{"name": s.Service}, Approval: "none"}
+				p.Note = "not in the restart allowlist; the owner decides"
+			}
+			add(p)
+		}
+	}
+
+	if units, err := failedUnits(ctx); err == nil {
+		for _, u := range units {
+			p := TriageProblem{Severity: "warning", Kind: "failed_unit", Subject: u, Evidence: "systemd unit in failed state"}
+			if strings.HasPrefix(u, "mcpshka-executor-") || strings.HasPrefix(u, "mcpshka-recipe-prepare-") || strings.HasPrefix(u, "mcpshka-lease-recovery-") {
+				p.Severity, p.Note = "info", "finished MCPshka worker unit; evidence only, cleared on the next fence"
+			} else {
+				p.Action = &TriageAction{Tool: "journal_read", Args: map[string]any{"service": u}, Approval: "none"}
+			}
+			add(p)
+		}
+	}
+
+	activity := manager.RegistrySummary(32)
+	for _, j := range activity.Jobs {
+		if j.State == jobs.Unknown {
+			add(TriageProblem{Severity: "warning", Kind: "job", Subject: j.ID, Evidence: "MCPshka job in UNKNOWN", Action: &TriageAction{Tool: "job_status", Args: map[string]any{"job_id": j.ID}, Approval: "none"}, Note: "job_status reconciles; never replay the original call"})
+		}
+	}
+
+	out.Pressure = hostPressure()
+	if out.Pressure.Status != "PASS" {
+		add(TriageProblem{Severity: "warning", Kind: "pressure", Subject: "host", Evidence: out.Pressure.Detail, Action: &TriageAction{Tool: "docker_resources", Approval: "none"}, Note: "find the heaviest container; defer heavy jobs meanwhile"})
+	}
+
+	sort.SliceStable(out.Problems, func(i, j int) bool {
+		return severityRank[out.Problems[i].Severity] < severityRank[out.Problems[j].Severity]
+	})
+	out.Healthy = true
+	for _, p := range out.Problems {
+		if p.Severity != "info" {
+			out.Healthy = false
+		}
+	}
+	switch {
+	case out.Healthy:
+		out.NextAction = "nothing to fix"
+	case out.Problems[0].Action != nil:
+		a := out.Problems[0].Action
+		out.NextAction = fmt.Sprintf("%s %v for %s, then call host_triage again", a.Tool, a.Args, out.Problems[0].Subject)
+	default:
+		out.NextAction = "report " + out.Problems[0].Subject + " to the owner"
+	}
+	return out
+}
+
+func registerHostTriageTool(registry *toolRegistry, docker *dockerops.Service, services *systemdsvc.Service, manager *jobs.Manager) {
+	closed := false
+	addTool(registry, &mcp.Tool{
+		Name:        "host_triage",
+		Description: "«Разберись»: one read-only pass over the host — unhealthy/exited/restarting containers, inactive allowlisted services, failed systemd units, UNKNOWN MCPshka jobs, pressure per CPU — each with evidence and the exact MCPshka call to fix it (restart where allowlisted). Run the actions, then call host_triage again to verify; report what stayed broken.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, HostTriageResult, error) {
+		return nil, hostTriage(ctx, docker, services, manager), nil
+	})
+}

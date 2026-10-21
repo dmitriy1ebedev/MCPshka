@@ -39,9 +39,9 @@ CapabilityBoundingSet=
 AmbientCapabilities=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 
-ReadWritePaths=-/root/repos/mcpshka
-ReadWritePaths=-/root/repos/lane
-ReadWritePaths=-/root/repos/diag
+# Any repository: file ownership decides (root 0700 stores stay closed);
+# onboard a root-owned repository with packaging/native/adopt-repo.sh.
+ReadWritePaths=-/root/repos
 ReadWritePaths=-/var/lib/chatops
 ReadWritePaths=/var/lib/mcpshka
 InaccessiblePaths=-/etc/mcpshka/mcp-auth-header

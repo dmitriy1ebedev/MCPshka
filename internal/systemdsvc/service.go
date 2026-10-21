@@ -553,3 +553,9 @@ func bounded(data []byte) string {
 	}
 	return strings.TrimSpace(string(data))
 }
+
+// RestartAllowed reports whether service_restart may act on name.
+func (s *Service) RestartAllowed(name string) bool {
+	_, ok := s.restartAllowed[name]
+	return ok
+}

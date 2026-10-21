@@ -85,7 +85,7 @@ func capabilitySchema[T any](provided any, input bool) any {
 	if t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	s, err := jsonschema.ForType(t, &jsonschema.ForOptions{})
+	s, err := jsonschema.ForType(t, &jsonschema.ForOptions{TypeSchemas: rawJSONSchemas})
 	if err != nil {
 		panic(fmt.Errorf("capability schema %v: %w", t, err))
 	}
@@ -204,6 +204,9 @@ var capabilityAliases = map[string]string{
 	"git_status":          "git status состояние гит",
 	"project_context":     "project context контекст проекта",
 	"phase_gate":          "phase gate verdict гейт фазы готовность закрыть этап roadmap",
+	"host_triage":         "triage разберись что сломалось проблемы хоста health fix",
+	"ha_states":           "home assistant entities сущности умный дом states",
+	"ha_service_call":     "home assistant service call вызвать сервис включить выключить reload",
 	"project_onboard":     "onboard register project profile подключить проект репозиторий",
 	"project_run":         "project task задача проекта",
 	"project_test":        "project test run tests тесты проекта",

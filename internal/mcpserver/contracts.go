@@ -101,6 +101,7 @@ var mutationContracts = map[string]mutationContract{
 	"project_lease_admin_recover":      replayable(contract("project_lease_admin_recovery_status", "project_lease_admin_recovery_status", "idempotency_key")),
 	"project_run":                      contract("job_status", "job_cancel", "idempotency_key"),
 	"project_onboard":                  contract("project_profile", "project_onboard", "idempotency_key"),
+	"ha_service_call":                  contract("ha_check_config", "ha_service_call", "idempotency_key"),
 	"workflow_checkpoint_start":        contract("workflow_checkpoint_status", "workflow_checkpoint_start", "idempotency_key"),
 	"project_test":                     contract("job_status", "job_cancel", "idempotency_key"),
 	"project_build":                    contract("job_status", "job_cancel", "idempotency_key"),
