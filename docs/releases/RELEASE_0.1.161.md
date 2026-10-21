@@ -15,3 +15,9 @@ so every PR base looks diverged and CI tests the commit merged with it.
   base that adds changes or conflicts holds with its reason; a base missing
   locally holds with "fetch the GitHub remote first". The GitHub compare call
   is no longer used.
+- **Publishing closes the queue item.** The protected pipeline (approval, root
+  worker, publish) never ran the queue's own executor, so integrated items
+  stayed `pending` forever. `integration_publish_main` now marks the exact
+  request and execution `integrated` once the target is at its commit;
+  repeating publish retries the bookkeeping.
+

@@ -836,7 +836,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerExecutorRuntimeStatus(registry, manager)
 	registerIntegrationRecoveryTools(registry, manager)
 	registerIntegrationWorkerTools(registry, manager)
-	registerIntegrationPublishTool(registry, manager, c.Guard)
+	registerIntegrationPublishTool(registry, manager, c.Guard, integrations)
 	registerProjectContext(registry, manager)
 	registerCloudFanIn(registry)
 	registerCloudAgent(registry)

@@ -192,3 +192,32 @@ func TestRuntimeExpiredContextCannotAdmitOrCancel(t *testing.T) {
 		t.Fatalf("expired cancellation mutated queue: %+v %v", status, err)
 	}
 }
+
+func TestMarkPublishedClosesOnlyThePublishedItem(t *testing.T) {
+	s, request, _ := runtimeFixture(t)
+	ctx := context.Background()
+	status, err := s.Enqueue(ctx, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution := status.Item.ExecutionID
+	// Not yet published: the target still points at the admitted head.
+	if err := s.MarkPublished(ctx, request, execution); err == nil {
+		t.Fatal("item closed before the target moved")
+	}
+	gitTest(t, request.Path, "checkout", "-q", "main")
+	gitTest(t, request.Path, "merge", "--ff-only", "-q", request.Commit)
+	if err := s.MarkPublished(ctx, request, strings.Repeat("0", 32)); err == nil {
+		t.Fatal("foreign execution closed the item")
+	}
+	if err := s.MarkPublished(ctx, request, execution); err != nil {
+		t.Fatal(err)
+	}
+	after, err := s.Status(ctx, request.Path, request.ID)
+	if err != nil || after.Item == nil || after.Item.State != Integrated {
+		t.Fatalf("item not integrated: %+v %v", after, err)
+	}
+	if err := s.MarkPublished(ctx, request, execution); err != nil {
+		t.Fatal("repeat must be a no-op", err)
+	}
+}

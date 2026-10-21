@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -336,4 +337,56 @@ func (s *Runtime) CancelAs(ctx context.Context, path, id, commit, owner string) 
 		}
 	}
 	return RuntimeStatus{}, errors.New("integration cancellation CAS contention: reconcile")
+}
+
+// MarkPublished closes a pending item after the protected pipeline (approval,
+// root worker, publish) moved the target to its commit. That path does not
+// run Execute, so without this the item stayed pending forever. Only the exact
+// request and execution identity, observed at the candidate, are closed.
+func (s *Runtime) MarkPublished(ctx context.Context, request Request, executionID string) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	root, key, err := s.queue(ctx, request.Path)
+	if err != nil {
+		return err
+	}
+	head, err := directTargetHead(ctx, root, "refs/heads/"+request.TargetBranch)
+	if err != nil || head != request.Commit {
+		return errors.New("target is not at the published candidate: HOLD")
+	}
+	for range 32 {
+		current, previous, err := s.read(ctx, key)
+		if err != nil {
+			return err
+		}
+		found := false
+		for i := range current.Items {
+			item := &current.Items[i]
+			if item.Request.ID != request.ID {
+				continue
+			}
+			if item.Request != request || item.ExecutionID != executionID {
+				return errors.New("published item identity changed: HOLD")
+			}
+			if item.State == Integrated {
+				return nil
+			}
+			if item.State != Pending && item.State != Integrating {
+				return fmt.Errorf("published item is %s: HOLD", item.State)
+			}
+			item.State = Integrated
+			found = true
+		}
+		if !found {
+			return errors.New("published item missing from queue: HOLD")
+		}
+		ok, err := s.write(key, previous, current)
+		if err != nil {
+			return err
+		}
+		if ok {
+			return nil
+		}
+	}
+	return errors.New("queue completion contention: HOLD")
 }
