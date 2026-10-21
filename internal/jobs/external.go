@@ -228,3 +228,23 @@ func (m *Manager) SealedTestEvidence(root, commit string) (Snapshot, bool) {
 	}
 	return snapshot(best), true
 }
+
+// LastSealedSuccess returns how long the newest passing sealed job of root
+// ran, so callers can refuse a budget shorter than a known-good suite.
+func (m *Manager) LastSealedSuccess(root string) (time.Duration, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var best *Job
+	for _, j := range m.jobs {
+		if j.External == nil || j.Workdir != root || j.State != Done || j.FinishedAt.IsZero() {
+			continue
+		}
+		if best == nil || j.FinishedAt.After(best.FinishedAt) {
+			best = j
+		}
+	}
+	if best == nil {
+		return 0, false
+	}
+	return best.FinishedAt.Sub(best.StartedAt), true
+}

@@ -844,6 +844,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerPhaseGateTool(registry, manager)
 	registerHostTriageTool(registry, dockerService, systemdServices, manager)
 	registerHATools(registry, idempotencyStore)
+	registerGuideTool(registry)
 	registerRescueTools(registry)
 	registerCodexTools(registry, idempotencyStore)
 	registerCodexIntentTools(registry, manager.Database())

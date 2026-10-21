@@ -100,7 +100,7 @@ var mutationContracts = map[string]mutationContract{
 	"admin_archive_reconcile":          contract("admin_archive_status", "admin_archive_status", "idempotency_key"),
 	"project_lease_admin_recover":      replayable(contract("project_lease_admin_recovery_status", "project_lease_admin_recovery_status", "idempotency_key")),
 	"project_run":                      contract("job_status", "job_cancel", "idempotency_key"),
-	"project_onboard":                  contract("project_profile", "project_onboard", "idempotency_key"),
+	"project_onboard":                  contract("project_onboard_preview", "project_onboard", "idempotency_key"),
 	"ha_service_call":                  contract("ha_check_config", "ha_service_call", "idempotency_key"),
 	"workflow_checkpoint_start":        contract("workflow_checkpoint_status", "workflow_checkpoint_start", "idempotency_key"),
 	"project_test":                     contract("job_status", "job_cancel", "idempotency_key"),
@@ -317,7 +317,7 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		args["limit"] = 1024
 	case "fs_stat":
 		args["path"] = in["path"]
-	case "project_lease_status":
+	case "project_lease_status", "project_onboard_preview":
 		args["path"] = in["path"]
 	case "workflow_checkpoint_status":
 		if before {

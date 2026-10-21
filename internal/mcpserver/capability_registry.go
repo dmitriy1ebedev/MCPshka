@@ -22,7 +22,7 @@ import (
 	"mcpshka/internal/brokerclient"
 )
 
-const capabilityInstructions = "Start with capabilities_bootstrap for a compact authorized server catalog, then tool_resolve(goal) for exact schemas. These tools do not execute a plan. Server registration does not prove client exposure, provider authentication, backend health or approval. For CLIENT_SCHEMA_STALE repeat tools/list with pagination and refresh the connector if the client snapshot is stale."
+const capabilityInstructions = "AI agents: read mcpshka_guide topic=rules once per session (Russian operating rules: do not stop for progress reports, take verdicts from phase_gate/host_triage, retry lost replies with the same idempotency_key, wait for tests with job_wait). Start with capabilities_bootstrap for a compact authorized server catalog, then tool_resolve(goal) for exact schemas. These tools do not execute a plan. Server registration does not prove client exposure, provider authentication, backend health or approval. For CLIENT_SCHEMA_STALE repeat tools/list with pagination and refresh the connector if the client snapshot is stale."
 
 type CapabilityBootstrap struct {
 	ServerVersion         string         `json:"server_version"`
@@ -204,6 +204,7 @@ var capabilityAliases = map[string]string{
 	"git_status":          "git status состояние гит",
 	"project_context":     "project context контекст проекта",
 	"phase_gate":          "phase gate verdict гейт фазы готовность закрыть этап roadmap",
+	"mcpshka_guide":       "guide help справка правила инструкция как работать индекс инструментов",
 	"host_triage":         "triage разберись что сломалось проблемы хоста health fix",
 	"ha_states":           "home assistant entities сущности умный дом states",
 	"ha_service_call":     "home assistant service call вызвать сервис включить выключить reload",

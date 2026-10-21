@@ -155,6 +155,11 @@ func readManifest(id string) (Manifest, error) {
 	}
 	return m, nil
 }
+
+// suiteRecordMargin leaves time to record a stopped suite's result before
+// systemd's RuntimeMaxSec ends the worker unit.
+const suiteRecordMargin = 20 * time.Second
+
 func workerArgs(_ string, s RunSpec) []string {
 	args := []string{"--unshare-all", "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run", "--bind-fd", "3", "/workspace", "--chdir", "/workspace", "--setenv", "PATH", "/usr/bin:/bin:/usr/local/go/bin", "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C", "--setenv", "GOMAXPROCS", "1", "--setenv", "GOTOOLCHAIN", "local", "--setenv", "GOWORK", "off", "--setenv", "GOPROXY", "off", "--setenv", "GOCACHE", "/tmp/go-cache", "--setenv", "GOMODCACHE", "/tmp/go-mod", "--"}
 	if s.Profile == "recipe-test-v1" {
@@ -382,6 +387,17 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	}
 	var cmd *exec.Cmd
 	var out boundedOutput
+	// A sealed suite stops itself shortly before the unit's RuntimeMaxSec, so
+	// its output and a timeout exit are recorded instead of lost with the unit.
+	childCtx, stopChild := ctx, context.CancelFunc(func() {})
+	if spec.TimeoutSeconds > 0 {
+		budget := time.Duration(spec.TimeoutSeconds)*time.Second - suiteRecordMargin
+		if budget < 10*time.Second {
+			budget = 10 * time.Second
+		}
+		childCtx, stopChild = context.WithTimeout(ctx, budget)
+	}
+	defer stopChild()
 	e = c.WithPermitLock(ctx, m.Pin, func() error {
 		if e := c.Register(ctx, m.Pin, launchID, identity); e != nil {
 			return e
@@ -390,7 +406,7 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 		if e != nil || s.State != "ACTIVE" {
 			return ErrHold
 		}
-		cmd = exec.CommandContext(ctx, "/usr/bin/bwrap", workerArgs(permitID, spec)...)
+		cmd = exec.CommandContext(childCtx, "/usr/bin/bwrap", workerArgs(permitID, spec)...)
 		cmd.Dir = "/"
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
 		cmd.ExtraFiles = []*os.File{workspace}
@@ -427,7 +443,12 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 		if cmd.ProcessState != nil {
 			code = cmd.ProcessState.ExitCode()
 		}
-		result := ExecutionResult{Pin: m.Pin, LaunchID: launchID, Identity: identity, ExitCode: code, WaitFailed: waitErr != nil, Output: strings.ToValidUTF8(string(out.data), "?"), ObservedAt: time.Now().UTC(), State: "EXITED_UNFENCED", Trust: "UNTRUSTED"}
+		output := strings.ToValidUTF8(string(out.data), "?")
+		if childCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+			code = 124
+			output += fmt.Sprintf("\n[mcpshka] suite stopped at its %ds timeout; output above is partial — rerun with a longer timeout_seconds\n", spec.TimeoutSeconds)
+		}
+		result := ExecutionResult{Pin: m.Pin, LaunchID: launchID, Identity: identity, ExitCode: code, WaitFailed: waitErr != nil, Output: output, ObservedAt: time.Now().UTC(), State: "EXITED_UNFENCED", Trust: "UNTRUSTED"}
 		if e := persistWorkerExit(ctx, func(export context.Context) error {
 			return c.WithPermitLock(export, m.Pin, func() error { return c.recordResult(export, result) })
 		}); e != nil {

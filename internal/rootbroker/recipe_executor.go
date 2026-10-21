@@ -177,6 +177,11 @@ func runRecipeAbandon(ctx context.Context, args []string) ([]byte, error) {
 	if err := executor.AbandonRecipePreparation(args[1], args[2], args[3], pkg, timeout); err != nil {
 		return nil, err
 	}
+	// The failed constructor unit was the evidence for this proof; clear it so
+	// it does not linger in systemctl --failed (BUG-20261021-31).
+	reset, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_ = exec.CommandContext(reset, "/usr/bin/systemctl", "reset-failed", unit+".service").Run()
 	p, _, _ := RecipePrepareIdentity(args[1])
 	return json.Marshal(map[string]string{"state": "ABANDONED", "permit_id": p.PermitID})
 }

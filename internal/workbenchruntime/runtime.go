@@ -305,5 +305,8 @@ func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObserv
 	if state == jobs.Failed && code == 0 {
 		code = 1
 	}
+	if state == jobs.Failed && code == 124 {
+		state = jobs.TimedOut // the worker stopped the suite at its budget
+	}
 	return jobs.ExternalObservation{State: state, ExitCode: &code, ResourcesReleased: true, Output: result.Output}, nil
 }
