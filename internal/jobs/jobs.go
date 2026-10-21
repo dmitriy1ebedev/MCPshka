@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -154,6 +155,7 @@ type Output struct {
 }
 
 type Manager struct {
+	cacheMaintenance    bool
 	external            ExternalRuntime
 	mu                  sync.RWMutex
 	leaseGuard          func(string, string) error
@@ -311,6 +313,10 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		err := errors.New("job manager is shutting down")
 		m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: cwd, Result: err.Error()})
 		return Snapshot{}, err
+	}
+	if m.cacheMaintenance {
+		m.mu.Unlock()
+		return Snapshot{}, errors.New("Go cache maintenance in progress: retry later")
 	}
 	active := m.starting
 	for _, j := range m.jobs {
@@ -939,6 +945,7 @@ func (m *Manager) StartReaper(interval, retention time.Duration) func() {
 			case now := <-ticker.C:
 				m.ReconcileUnknown(16)
 				_, _ = m.Reap(retention, now)
+				_ = m.maintainGoCache(context.Background())
 			case <-stop:
 				return
 			}
