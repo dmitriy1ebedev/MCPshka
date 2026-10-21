@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/jobs"
@@ -21,7 +22,33 @@ func executorCanaryCompat(ctx context.Context, m *jobs.Manager, in ExecStartInpu
 	if _, e := m.Policy().CheckWorkdir(in.Workdir); e != nil {
 		return jobs.Snapshot{}, e
 	}
-	out, e := brokerclient.Run(ctx, "executor", action, in.Args[2], in.Args[3])
+	brokerAction := action
+	switch action {
+	case "canary-abort":
+		// Explicit abort keeps the old fence semantics: stop now, no result.
+		brokerAction = "canary-fence"
+	case "canary-fence":
+		// Fencing an active launch before its result is recorded discards the
+		// evidence (BUG-20261021-34); wait instead, or abort deliberately.
+		raw, e := brokerclient.Run(ctx, "executor", "status", in.Args[2], in.Args[3])
+		if e != nil {
+			return jobs.Snapshot{}, e
+		}
+		var s struct {
+			State    string          `json:"state"`
+			Result   json.RawMessage `json:"result"`
+			Launches []struct {
+				State string `json:"state"`
+			} `json:"launches"`
+		}
+		if json.Unmarshal(raw, &s) != nil {
+			return jobs.Snapshot{}, errors.New("executor status unreadable: HOLD")
+		}
+		if s.State == "ACTIVE" && len(s.Launches) > 0 && (len(s.Result) == 0 || string(s.Result) == "null") {
+			return jobs.Snapshot{}, errors.New("launch has no recorded result yet: poll executor_runtime_status (or action status) until result appears, then canary-fence; use canary-abort to stop it deliberately")
+		}
+	}
+	out, e := brokerclient.Run(ctx, "executor", brokerAction, in.Args[2], in.Args[3])
 	if e != nil {
 		return jobs.Snapshot{}, e
 	}
@@ -33,7 +60,7 @@ func executorCanaryRequest(in ExecStartInput) (string, ExecutorRuntimeInput, err
 		return "", ExecutorRuntimeInput{}, errors.New("executor-canary requires action, permit, launch, retry key and no overrides")
 	}
 	action := in.Args[1]
-	if action != "launch" && action != "status" && action != "canary-fence" && action != "canary-recover" {
+	if action != "launch" && action != "status" && action != "canary-fence" && action != "canary-abort" && action != "canary-recover" {
 		return "", ExecutorRuntimeInput{}, errors.New("unsupported synthetic executor action")
 	}
 	if !executorCanaryID.MatchString(in.Args[2]) || !executorCanaryID.MatchString(in.Args[3]) {

@@ -85,6 +85,9 @@ func httpProbe(url, header, tokenFile string) probe {
 			}
 			req.Header.Set(header, value)
 		}
+		if strings.Contains(url, "gitverse.ru") {
+			req.Header.Set("Accept", "application/vnd.gitverse.object+json;version=1") // BUG-20261021-32
+		}
 		resp, err := (&http.Client{Timeout: 8 * time.Second}).Do(req)
 		if err != nil {
 			return "no", err.Error()

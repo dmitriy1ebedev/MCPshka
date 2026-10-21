@@ -168,7 +168,9 @@ func reindexKnowledge(ctx context.Context, m *jobs.Manager, in KnowledgeSearchIn
 	}
 	src := &searchindex.KnowledgeSource{Store: s}
 	i := &searchindex.Index{}
-	if e = i.Reindex(ctx, src, in.MaxRecords, searchindex.DefaultMaxBytes); e != nil {
+	// The index always covers the whole store; max_records bounds the reply,
+	// never the scan (a small value failed every search, BUG-27).
+	if e = i.Reindex(ctx, src, 10000, searchindex.DefaultMaxBytes); e != nil {
 		return nil, IndexHealth{}, e
 	}
 	h := IndexHealth{Trust: "UNTRUSTED", Health: i.Health(), SourceRevision: i.SourceRevision(), CapturedAt: time.Now().UTC()}
@@ -216,6 +218,9 @@ func knowledgeSearchWithRevision(ctx context.Context, m *jobs.Manager, in Knowle
 	}
 	if in.Query.Limit == 0 {
 		in.Query.Limit = 10
+	}
+	if in.MaxRecords > 0 && in.Query.Limit > in.MaxRecords {
+		in.Query.Limit = in.MaxRecords
 	}
 	if in.MaxBytes == 0 {
 		in.MaxBytes = 32768
