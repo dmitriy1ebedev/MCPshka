@@ -155,6 +155,7 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 				return ProjectTestResult{}, err
 			}
 			opts := projectJobOptions(in.TimeoutSeconds, in.OutputLimitBytes)
+			opts.LowPriority = true
 			opts.HolderToken = in.LeaseToken
 			if plan.Kind == "go" {
 				opts.PrivateTemp = true
@@ -187,6 +188,7 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 				return ProjectBuildResult{}, err
 			}
 			opts := projectJobOptions(in.TimeoutSeconds, in.OutputLimitBytes)
+			opts.LowPriority = true
 			opts.HolderToken = in.LeaseToken
 			job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
 			return ProjectBuildResult{Plan: plan, Job: job}, err

@@ -56,17 +56,19 @@ const (
 )
 
 type StartOptions struct {
-	ReservedID       string // Internal managed workflow identity; never supplied by exec_start.
-	PrivateTemp      bool   // Internal: temporary files live within the durable job directory.
-	OutputLimitBytes int64
-	Timeout          time.Duration
-	Env              map[string]string
-	MemoryLimitBytes int64
-	CPUTimeLimit     time.Duration
-	ProcessLimit     int
-	CPUQuotaPercent  int
-	ApprovalToken    string
-	PlanHash         string
+	LowPriority        bool   // Internal: project test/build wrappers also run at low priority.
+	DisableLowPriority bool   // Internal escape hatch; never exposed by MCP inputs.
+	ReservedID         string // Internal managed workflow identity; never supplied by exec_start.
+	PrivateTemp        bool   // Internal: temporary files live within the durable job directory.
+	OutputLimitBytes   int64
+	Timeout            time.Duration
+	Env                map[string]string
+	MemoryLimitBytes   int64
+	CPUTimeLimit       time.Duration
+	ProcessLimit       int
+	CPUQuotaPercent    int
+	ApprovalToken      string
+	PlanHash           string
 	// HolderToken lets the current interactive lease holder run jobs in its
 	// own project; it is checked at admission and never persisted.
 	HolderToken string
@@ -401,13 +403,20 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	}
 
 	quota := &outputQuota{limit: outputLimit}
-	var cmd *exec.Cmd
+	cmd := exec.Command(command, args...)
 	scopeUnit := ""
-	if m.SystemdScopesEnabled() {
-		scopeUnit, cmd = buildScopedCommand(id, command, args, memoryLimit, cpuQuotaPercent, processLimit)
-	} else {
-		cmd = exec.Command(command, args...)
+	if cmd.Err == nil {
+		launchCommand, launchArgs := cmd.Path, args
+		if heavyJobPriority(command, args, opts) {
+			launchCommand, launchArgs = lowPriorityCommand(cmd.Path, args)
+		}
+		if m.SystemdScopesEnabled() {
+			scopeUnit, cmd = buildScopedCommand(id, launchCommand, launchArgs, memoryLimit, cpuQuotaPercent, processLimit)
+		} else {
+			cmd = exec.Command(launchCommand, launchArgs...)
+		}
 	}
+
 	cmd, gateReader, gateWriter, err := permitCommand(cmd)
 	if err != nil {
 		releaseReservation()
