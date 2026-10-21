@@ -69,7 +69,7 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	}
 	// Permits are root-prepared: synthetic runtime or read-only committed tests.
 	// Administrative project lease fencing is still unavailable.
-	if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != executor.ModuleTestPurpose {
+	if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != executor.ModuleTestPurpose && m.Purpose != executor.CIEvidencePurpose {
 		return nil, executor.ErrHold
 	}
 	if integrationExecutorAction(args[0]) {
@@ -91,7 +91,7 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 		return json.Marshal(s)
 	}
 	if args[0] == "canary-fence" || args[0] == "canary-recover" {
-		if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != executor.ModuleTestPurpose {
+		if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != executor.ModuleTestPurpose && m.Purpose != executor.CIEvidencePurpose {
 			return nil, executor.ErrHold
 		}
 		if _, ok := m.Runs[args[2]]; !ok {

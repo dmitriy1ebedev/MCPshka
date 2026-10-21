@@ -294,10 +294,11 @@ func (c *Controller) integrationApprovalRepository(ctx context.Context, a Integr
 	return integrationRepository(ctx, a.Request.Path)
 }
 
-// Integration evidence is either the historical single-package permit or the
-// whole-module gate; both need the exact sealed command of their profile.
+// Integration evidence is the historical single-package permit, the
+// whole-module gate or sealed GitHub CI evidence; each needs the exact sealed
+// command of its profile.
 func integrationTestPurpose(purpose string) bool {
-	return purpose == "project-test-v1" || purpose == ModuleTestPurpose
+	return purpose == "project-test-v1" || purpose == ModuleTestPurpose || purpose == CIEvidencePurpose
 }
 
 func integrationTestRun(m Manifest, spec RunSpec) bool {
@@ -306,6 +307,9 @@ func integrationTestRun(m Manifest, spec RunSpec) bool {
 	}
 	if m.Purpose == ModuleTestPurpose {
 		return spec.Profile == ModuleTestProfile && m.Source.Package == moduleTestPackage && moduleTestCommandMatches(spec.Command)
+	}
+	if m.Purpose == CIEvidencePurpose {
+		return spec.Profile == CIEvidenceProfile && m.Source.Package == ciEvidencePackage && ciEvidenceCommandMatches(spec.Command)
 	}
 	return m.Purpose == "project-test-v1" && spec.Profile == "project-test-v1" && strings.Join(spec.Command, " ") == "go test -p 1 ./"+m.Source.Package
 }

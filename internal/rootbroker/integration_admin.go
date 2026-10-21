@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/user"
@@ -18,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"mcpshka/internal/cievidence"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/integrationqueue"
 )
@@ -27,13 +29,14 @@ import (
 // daemon never supplies a manifest, test result, diff digest or reviewer.
 
 // integration-test-prepare SESSION OWNER REPO COMMIT [ATTEMPT]
+// integration-ci-prepare SESSION OWNER REPO COMMIT [ATTEMPT]
 // integration-approve SESSION OWNER STORE PERMIT ITEM_JSON
 func validateIntegrationAdmin(args []string) error {
 	if len(args) < 3 || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" {
 		return errors.New("integration action requires the administrative session and owner")
 	}
 	switch args[0] {
-	case "integration-test-prepare":
+	case "integration-test-prepare", "integration-ci-prepare":
 		if (len(args) != 5 && len(args) != 6) || !recipeRepository.MatchString(args[3]) || filepath.Clean(args[3]) != args[3] || !validHex(args[4], 40) || (len(args) == 6 && !validAttempt(args[5])) {
 			return errors.New("module test preparation requires an immediate repository, commit and optional attempt 1-9")
 		}
@@ -72,6 +75,20 @@ func ModuleTestBootstrap(repo, commit, attempt string) string {
 	return shaHex([]byte(seed))[:32]
 }
 
+// CIEvidenceBootstrap is ModuleTestBootstrap for the CI evidence kind: a new
+// attempt re-reads GitHub, e.g. after a rerun of a failed job.
+func CIEvidenceBootstrap(repo, commit, attempt string) string {
+	seed := "integration-ci:" + repo + ":" + commit
+	if attempt != "" && attempt != "1" {
+		seed += ":attempt-" + attempt
+	}
+	return shaHex([]byte(seed))[:32]
+}
+
+func preparesEvidence(action string) bool {
+	return action == "integration-test-prepare" || action == "integration-ci-prepare"
+}
+
 func validAttempt(a string) bool { return len(a) == 1 && a[0] >= '1' && a[0] <= '9' }
 
 func prepareAttempt(args []string) string {
@@ -89,9 +106,16 @@ func integrationAdminServiceArgs(args []string) (string, []string, error) {
 	unit := "mcpshka-integration-admin-" + shaHex(raw)[:32]
 	worker := []string{executorHelper, "integration-admin-worker", args[0]}
 	binds := "/root/repos"
+	// Only CI preparation talks to the network: HTTPS to the GitHub API with
+	// the root-only token bound read-only. Module preparation stays offline.
+	network := []string{"--property=PrivateNetwork=yes", "--property=RestrictAddressFamilies=AF_UNIX"}
 	switch args[0] {
 	case "integration-test-prepare":
 		binds += " " + executor.ModuleCacheRoot
+		worker = append(worker, args[3], args[4], prepareAttempt(args))
+	case "integration-ci-prepare":
+		binds += " " + cievidence.TokenPath
+		network = []string{"--property=PrivateNetwork=no", "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"}
 		worker = append(worker, args[3], args[4], prepareAttempt(args))
 	case "integration-approve":
 		worker = append(worker, args[2], args[3], args[4], args[5])
@@ -100,20 +124,20 @@ func integrationAdminServiceArgs(args []string) (string, []string, error) {
 	// broker's 30s request budget, so it starts without waiting; callers
 	// observe the derived permit. Approval is small and stays synchronous.
 	mode := []string{"--wait", "--pipe"}
-	if args[0] == "integration-test-prepare" {
+	if preparesEvidence(args[0]) {
 		mode = []string{"--no-block"}
 	}
 	command := append([]string{"--unit=" + unit, "--collect", "--quiet"}, mode...)
 	command = append(command,
 		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
 		"--property=RuntimeMaxSec=170s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=512M", "--property=CPUQuota=50%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=1073741824",
-		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=PrivateNetwork=yes",
+		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", network[0],
 		"--property=ProtectSystem=strict", "--property=TemporaryFileSystem=/root:mode=0711 /home /run/user", "--property=BindReadOnlyPaths="+binds, "--property=ReadWritePaths="+executor.AuthorityRoot,
 		"--property=CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER",
 		// Git reads drop to the service UID; ambient caps let PID1-sandboxed
 		// setresuid succeed under NoNewPrivileges, as for recipe preparation.
 		"--property=AmbientCapabilities=CAP_SETUID CAP_SETGID",
-		"--property=RestrictAddressFamilies=AF_UNIX", "--property=RestrictNamespaces=yes",
+		network[1], "--property=RestrictNamespaces=yes",
 		"--property=ProtectKernelTunables=yes", "--property=ProtectKernelModules=yes", "--property=ProtectControlGroups=yes")
 	return unit, append(command, worker...), nil
 }
@@ -131,7 +155,7 @@ func runIntegrationAdmin(ctx context.Context, args []string) ([]byte, error) {
 		return nil, err
 	}
 	lock.Close()
-	if args[0] == "integration-test-prepare" {
+	if preparesEvidence(args[0]) {
 		return startModulePrepare(ctx, args, unit, command)
 	}
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...)
@@ -160,6 +184,24 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 			return nil, executor.ErrHold
 		}
 		m, err := executor.PrepareModuleTest(ctx, ModuleTestBootstrap(args[1], args[2], args[3]), args[1], args[2])
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(m)
+	case "integration-ci-prepare":
+		if len(args) != 4 || !recipeRepository.MatchString(args[1]) || !validHex(args[2], 40) || !validAttempt(args[3]) {
+			return nil, executor.ErrHold
+		}
+		token, err := os.ReadFile(cievidence.TokenPath)
+		if err != nil || len(token) > 512 {
+			return nil, executor.ErrHold
+		}
+		h := &http.Client{Timeout: 30 * time.Second}
+		ev, err := cievidence.Fetch(ctx, h, cievidence.APIBase, strings.TrimSpace(string(token)), args[2])
+		if err != nil {
+			return nil, err
+		}
+		m, err := executor.PrepareCIEvidence(ctx, CIEvidenceBootstrap(args[1], args[2], args[3]), args[1], args[2], ev)
 		if err != nil {
 			return nil, err
 		}
@@ -259,12 +301,17 @@ type modulePrepareState struct {
 // schedules the fixed unit once. A second call while it runs reports progress.
 func startModulePrepare(ctx context.Context, args []string, unit string, command []string) ([]byte, error) {
 	pin, launch, err := executor.ModuleTestIdentity(ModuleTestBootstrap(args[3], args[4], prepareAttempt(args)))
+	purpose := executor.ModuleTestPurpose
+	if args[0] == "integration-ci-prepare" {
+		pin, launch, err = executor.CIEvidenceIdentity(CIEvidenceBootstrap(args[3], args[4], prepareAttempt(args)))
+		purpose = executor.CIEvidencePurpose
+	}
 	if err != nil {
 		return nil, err
 	}
 	out := modulePrepareState{State: "PREPARING", Unit: unit, PermitID: pin.PermitID, LaunchID: launch}
 	if _, m, err := executor.OpenPermit(pin.PermitID); err == nil {
-		if m.Purpose != executor.ModuleTestPurpose || m.Source == nil || m.Source.Repo != args[3] || m.Source.Commit != args[4] {
+		if m.Purpose != purpose || m.Source == nil || m.Source.Repo != args[3] || m.Source.Commit != args[4] {
 			return nil, executor.ErrHold
 		}
 		out.State, out.Unit, out.Manifest = "SEALED", "", &m
@@ -279,7 +326,7 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 		if strings.Contains(string(stderr.Bytes()), "already") {
 			return json.Marshal(out)
 		}
-		return nil, fmt.Errorf("module test preparation not scheduled; inspect unit %s: %.4096s", unit, stderr.Bytes())
+		return nil, fmt.Errorf("integration evidence preparation not scheduled; inspect unit %s: %.4096s", unit, stderr.Bytes())
 	}
 	return json.Marshal(out)
 }

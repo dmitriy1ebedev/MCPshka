@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"mcpshka/internal/cievidence"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/integrationqueue"
 )
@@ -106,5 +107,44 @@ func TestModuleTestUnitBindsScratchAndYieldsToTheHost(t *testing.T) {
 	tail := args[len(args)-4:]
 	if tail[0] != executorHelper || tail[1] != "executor-worker" || tail[2] != permit || tail[3] != launch {
 		t.Fatal("helper invocation must stay last and unchanged", tail)
+	}
+}
+
+func TestIntegrationCIPrepareIsTheOnlyNetworkedUnit(t *testing.T) {
+	session, owner, commit := strings.Repeat("e", 32), "owner:test", strings.Repeat("a", 40)
+	ci := []string{"integration-ci-prepare", session, owner, "/root/repos/mcpshka", commit}
+	if err := validateIntegrationAdmin(ci); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][]string{
+		{"integration-ci-prepare", session, "local-stdio", "/root/repos/mcpshka", commit},
+		{"integration-ci-prepare", session, owner, "/root/repos/../etc", commit},
+		{"integration-ci-prepare", session, owner, "/root/repos/mcpshka", "main"},
+		{"integration-ci-prepare", session, owner, "/root/repos/mcpshka", commit, "0"},
+	} {
+		if validateIntegrationAdmin(bad) == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+	_, args, err := integrationAdminServiceArgs(ci)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Join(args, "\n")
+	for _, want := range []string{"--no-block", "PrivateNetwork=no", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6", "BindReadOnlyPaths=/root/repos " + cievidence.TokenPath, "TemporaryFileSystem=/root:mode=0711", "NoNewPrivileges=yes", "integration-admin-worker\nintegration-ci-prepare\n/root/repos/mcpshka\n" + commit + "\n1"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("CI prepare unit missing %q", want)
+		}
+	}
+	if strings.Contains(text, executor.ModuleCacheRoot) || strings.Contains(text, session) {
+		t.Fatal("CI prepare unit gained module cache or grant identity")
+	}
+	_, module, _ := integrationAdminServiceArgs([]string{"integration-test-prepare", session, owner, "/root/repos/mcpshka", commit})
+	text = strings.Join(module, "\n")
+	if strings.Contains(text, "AF_INET") || strings.Contains(text, "PrivateNetwork=no") || strings.Contains(text, cievidence.TokenPath) {
+		t.Fatal("module preparation gained network or the GitHub token")
+	}
+	if CIEvidenceBootstrap("/root/repos/mcpshka", commit, "1") == ModuleTestBootstrap("/root/repos/mcpshka", commit, "1") {
+		t.Fatal("CI and module evidence share a permit identity")
 	}
 }

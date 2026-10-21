@@ -87,6 +87,7 @@ var components = []Component{
 			"internal/containerterminal/",
 			"internal/rootbroker/",
 			"internal/executor/",
+			"internal/cievidence/",
 			"internal/brokerclient/",
 			"packaging/native/install-broker.sh",
 			"packaging/native/codex-bridge.py",

@@ -34,7 +34,7 @@ type Manifest struct {
 var pkgPattern = regexp.MustCompile("^\\./internal/[a-z][a-z0-9]*(/\\.\\.\\.)?$")
 
 func (s RunSpec) validate() error {
-	if (s.Profile != "isolated-v1" && s.Profile != "project-test-v1" && s.Profile != "recipe-test-v1" && s.Profile != ModuleTestProfile) || s.WorkspaceDevice == 0 || s.WorkspaceInode == 0 || len(s.Command) < 2 || len(s.Command) > 12 {
+	if (s.Profile != "isolated-v1" && s.Profile != "project-test-v1" && s.Profile != "recipe-test-v1" && s.Profile != ModuleTestProfile && s.Profile != CIEvidenceProfile) || s.WorkspaceDevice == 0 || s.WorkspaceInode == 0 || len(s.Command) < 2 || len(s.Command) > 12 {
 		return ErrHold
 	}
 	total := 0
@@ -61,6 +61,12 @@ func (s RunSpec) validate() error {
 	}
 	if s.Profile == ModuleTestProfile {
 		if moduleTestCommandMatches(s.Command) {
+			return nil
+		}
+		return ErrHold
+	}
+	if s.Profile == CIEvidenceProfile {
+		if ciEvidenceCommandMatches(s.Command) {
 			return nil
 		}
 		return ErrHold
@@ -99,10 +105,10 @@ func readManifest(id string) (Manifest, error) {
 	var m Manifest
 	d := json.NewDecoder(strings.NewReader(string(b)))
 	d.DisallowUnknownFields()
-	if d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || !validPin(m.Pin) || m.Pin.PermitID != id || (m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != ModuleTestPurpose) || len(m.Runs) == 0 || len(m.Runs) > 32 {
+	if d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || !validPin(m.Pin) || m.Pin.PermitID != id || (m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != ModuleTestPurpose && m.Purpose != CIEvidencePurpose) || len(m.Runs) == 0 || len(m.Runs) > 32 {
 		return Manifest{}, ErrHold
 	}
-	if (m.Purpose == "project-test-v1" || m.Purpose == "project-recipe-test-v1" || m.Purpose == ModuleTestPurpose) && (!validSource(m.Source) || len(m.Runs) != 1) {
+	if (m.Purpose == "project-test-v1" || m.Purpose == "project-recipe-test-v1" || m.Purpose == ModuleTestPurpose || m.Purpose == CIEvidencePurpose) && (!validSource(m.Source) || len(m.Runs) != 1) {
 		return Manifest{}, ErrHold
 	}
 	if m.Purpose == "project-test-v1" && !packageSnapshotPattern.MatchString(m.Source.Package) {
@@ -112,6 +118,9 @@ func readManifest(id string) (Manifest, error) {
 		return Manifest{}, ErrHold
 	}
 	if m.Purpose == ModuleTestPurpose && m.Source.Package != moduleTestPackage {
+		return Manifest{}, ErrHold
+	}
+	if m.Purpose == CIEvidencePurpose && m.Source.Package != ciEvidencePackage {
 		return Manifest{}, ErrHold
 	}
 	if m.Purpose == "canary-v1" && m.Source != nil {
@@ -124,7 +133,13 @@ func readManifest(id string) (Manifest, error) {
 		if m.Purpose == ModuleTestPurpose && (s.Profile != ModuleTestProfile || !moduleTestCommandMatches(s.Command)) {
 			return Manifest{}, ErrHold
 		}
+		if m.Purpose == CIEvidencePurpose && (s.Profile != CIEvidenceProfile || !ciEvidenceCommandMatches(s.Command)) {
+			return Manifest{}, ErrHold
+		}
 		if m.Purpose == "project-recipe-test-v1" && (s.Profile != "recipe-test-v1" || len(s.Command) != 2 || s.Command[0] != "make" || s.Command[1] != "test") {
+			return Manifest{}, ErrHold
+		}
+		if m.Purpose != CIEvidencePurpose && s.Profile == CIEvidenceProfile {
 			return Manifest{}, ErrHold
 		}
 		if m.Purpose == "canary-v1" && s.Profile != "isolated-v1" {
@@ -321,6 +336,9 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	}
 	// Keep launch admission locked through registration and child start. A
 	// revoker cannot mark this generation fenced before this process is visible.
+	if m.Purpose == CIEvidencePurpose {
+		return runCIEvidence(ctx, c, m, launchID, identity, path)
+	}
 	var cmd *exec.Cmd
 	var out boundedOutput
 	e = c.WithPermitLock(ctx, m.Pin, func() error {

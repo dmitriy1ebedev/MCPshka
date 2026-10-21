@@ -65,6 +65,7 @@ func TestProtectedPathClassification(t *testing.T) {
 		"internal/deploy/deploy.go",
 		"internal/rootbroker/rootbroker.go",
 		"internal/executor/worker.go",
+		"internal/cievidence/cievidence.go",
 		"internal/brokerclient/client.go",
 		"packaging/native/install-broker.sh",
 		"packaging/native/release-probe.py",

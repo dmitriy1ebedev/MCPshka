@@ -74,6 +74,9 @@ func snapshotLimits(pkg string) (int, int64) {
 	if pkg == moduleTestPackage {
 		return moduleMaxFiles, moduleMaxBytes
 	}
+	if pkg == ciEvidencePackage {
+		return 2, ciEvidenceMaxBytes
+	}
 	return 10000, 64 << 20
 }
 

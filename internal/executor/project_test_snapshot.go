@@ -30,7 +30,7 @@ var packageSnapshotPattern = regexp.MustCompile("^internal/[a-z][a-z0-9]*$")
 var digestPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 
 func validSource(s *SourceSnapshot) bool {
-	return s != nil && filepath.Clean(s.Repo) == s.Repo && strings.HasPrefix(s.Repo, "/root/repos/") && commitPattern.MatchString(s.Commit) && (packageSnapshotPattern.MatchString(s.Package) || s.Package == recipeTestPackage || s.Package == moduleTestPackage) && digestPattern.MatchString(s.Digest)
+	return s != nil && filepath.Clean(s.Repo) == s.Repo && strings.HasPrefix(s.Repo, "/root/repos/") && commitPattern.MatchString(s.Commit) && (packageSnapshotPattern.MatchString(s.Package) || s.Package == recipeTestPackage || s.Package == moduleTestPackage || s.Package == ciEvidencePackage) && digestPattern.MatchString(s.Digest)
 }
 func snapshotDigest(path string) (string, error) {
 	return snapshotDigestLimited(path, 10000, 64<<20)
@@ -254,7 +254,21 @@ func PrepareProjectTest(ctx context.Context, bootstrapID, repo, commit, pkg stri
 }
 
 func prepareSnapshotTest(ctx context.Context, bootstrapID, repo, commit, pkg, purpose, profile string, command []string, timeoutSeconds int64) (Manifest, error) {
-	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || (!packageSnapshotPattern.MatchString(pkg) && pkg != recipeTestPackage && pkg != moduleTestPackage) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") {
+	return prepareSealedTest(ctx, bootstrapID, repo, commit, pkg, purpose, profile, command, timeoutSeconds, func(ctx context.Context) (func(string) (string, error), error) {
+		list, e := projectTestTree(ctx, repo, commit, pkg)
+		if e != nil {
+			return nil, e
+		}
+		return func(base string) (string, error) { return materializeProjectTestSource(ctx, repo, pkg, base, list) }, nil
+	})
+}
+
+// prepareSealedTest seals one permit around a root-built workspace. stage runs
+// before the bootstrap claim and returns the writer for the private workspace;
+// everything else (identity, replay, ownership, manifest) is shared by every
+// integration evidence kind.
+func prepareSealedTest(ctx context.Context, bootstrapID, repo, commit, pkg, purpose, profile string, command []string, timeoutSeconds int64, stage func(context.Context) (func(string) (string, error), error)) (Manifest, error) {
+	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || (!packageSnapshotPattern.MatchString(pkg) && pkg != recipeTestPackage && pkg != moduleTestPackage && pkg != ciEvidencePackage) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") {
 		return Manifest{}, ErrHold
 	}
 	if (RunSpec{Profile: profile, Command: command, WorkspaceDevice: 1, WorkspaceInode: 1, TimeoutSeconds: timeoutSeconds}).validate() != nil {
@@ -298,7 +312,7 @@ func prepareSnapshotTest(ctx context.Context, bootstrapID, repo, commit, pkg, pu
 	if e != nil || string(kind) != "commit\n" {
 		return Manifest{}, ErrHold
 	}
-	list, e := projectTestTree(ctx, repo, commit, pkg)
+	materialize, e := stage(ctx)
 	if e != nil {
 		return Manifest{}, e
 	}
@@ -321,7 +335,7 @@ func prepareSnapshotTest(ctx context.Context, bootstrapID, repo, commit, pkg, pu
 	if e = os.Mkdir(base, 0700); e != nil {
 		return Manifest{}, e
 	}
-	digest, e := materializeProjectTestSource(ctx, repo, pkg, base, list)
+	digest, e := materialize(base)
 	if e != nil {
 		return Manifest{}, e
 	}

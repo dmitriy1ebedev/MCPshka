@@ -1,0 +1,166 @@
+// Package cievidence reads GitHub CI results for one exact commit so the
+// integration gate can accept the cloud test run instead of rebuilding the
+// whole module on the host. It only reads; the caller seals what it returns.
+package cievidence
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"regexp"
+	"sort"
+	"time"
+)
+
+const (
+	Schema     = "mcpshka.ci-evidence/v1"
+	Repository = "dmitriy1ebedev/mcpshka"
+	APIBase    = "https://api.github.com"
+	// TokenPath is root-only; the preparation unit binds it read-only.
+	TokenPath = "/root/.config/gh-mcpshka.token"
+	maxBody   = 4 << 20
+)
+
+// RequiredChecks are the CI jobs that together run the release suite
+// (go test ./...), race, fuzz and both builds on the exact commit.
+var RequiredChecks = []string{"admin-recovery", "checks (build)", "checks (fuzz)", "checks (race)", "checks (release)", "checks (release-arm64)", "isolated-workbench"}
+
+var sha = regexp.MustCompile(`^[a-f0-9]{40}$`)
+
+// ErrHold marks evidence that does not prove a passing run for the commit.
+var ErrHold = errors.New("CI evidence incomplete or failing: HOLD")
+
+type Evidence struct {
+	Schema     string            `json:"schema"`
+	Repository string            `json:"repository"`
+	HeadSHA    string            `json:"head_sha"`
+	Tree       string            `json:"tree"`
+	BaseSHA    string            `json:"base_sha"`
+	Checks     map[string]string `json:"checks"`
+	CheckedAt  time.Time         `json:"checked_at"`
+}
+
+// Verify accepts only a complete, all-success record for this commit and tree.
+func (e Evidence) Verify(commit, tree string) error {
+	if e.Schema != Schema || e.Repository != Repository || !sha.MatchString(commit) || !sha.MatchString(tree) ||
+		e.HeadSHA != commit || e.Tree != tree || !sha.MatchString(e.BaseSHA) || e.CheckedAt.IsZero() || len(e.Checks) != len(RequiredChecks) {
+		return ErrHold
+	}
+	for _, name := range RequiredChecks {
+		if e.Checks[name] != "success" {
+			return fmt.Errorf("%w: %s=%q", ErrHold, name, e.Checks[name])
+		}
+	}
+	return nil
+}
+
+type client struct {
+	http  *http.Client
+	base  string
+	token string
+}
+
+func (c client) get(ctx context.Context, path string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	req.Header.Set("User-Agent", "mcpshka-ci-evidence")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("github %s: HTTP %d", path, resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+	if err != nil || len(body) > maxBody {
+		return errors.New("github response exceeds budget")
+	}
+	return json.Unmarshal(body, out)
+}
+
+type checkRun struct {
+	ID           int64  `json:"id"`
+	Name         string `json:"name"`
+	HeadSHA      string `json:"head_sha"`
+	Status       string `json:"status"`
+	Conclusion   string `json:"conclusion"`
+	PullRequests []struct {
+		Base struct {
+			SHA string `json:"sha"`
+		} `json:"base"`
+	} `json:"pull_requests"`
+}
+
+// Fetch reads the latest run of every required check for commit, the commit's
+// tree and whether the PR base the runs merged with is an ancestor of commit.
+// GitHub tests a pull request merged into its base; integration is
+// fast-forward only, so an ancestor base means the tested tree is the commit's.
+func Fetch(ctx context.Context, h *http.Client, base, token, commit string) (Evidence, error) {
+	if !sha.MatchString(commit) || token == "" {
+		return Evidence{}, ErrHold
+	}
+	c := client{http: h, base: base, token: token}
+	var runs struct {
+		CheckRuns []checkRun `json:"check_runs"`
+	}
+	if err := c.get(ctx, "/repos/"+Repository+"/commits/"+commit+"/check-runs?per_page=100", &runs); err != nil {
+		return Evidence{}, err
+	}
+	sort.Slice(runs.CheckRuns, func(i, j int) bool { return runs.CheckRuns[i].ID > runs.CheckRuns[j].ID })
+	ev := Evidence{Schema: Schema, Repository: Repository, HeadSHA: commit, Checks: map[string]string{}}
+	required := map[string]bool{}
+	for _, name := range RequiredChecks {
+		required[name] = true
+	}
+	for _, r := range runs.CheckRuns {
+		if !required[r.Name] || r.HeadSHA != commit {
+			continue
+		}
+		if _, seen := ev.Checks[r.Name]; seen {
+			continue // older rerun of the same job
+		}
+		conclusion := r.Conclusion
+		if r.Status != "completed" {
+			conclusion = r.Status
+		}
+		ev.Checks[r.Name] = conclusion
+		for _, pr := range r.PullRequests {
+			if sha.MatchString(pr.Base.SHA) && ev.BaseSHA == "" {
+				ev.BaseSHA = pr.Base.SHA
+			}
+		}
+	}
+	if len(ev.Checks) != len(RequiredChecks) || ev.BaseSHA == "" {
+		return Evidence{}, ErrHold
+	}
+	var commitObj struct {
+		Tree struct {
+			SHA string `json:"sha"`
+		} `json:"tree"`
+	}
+	if err := c.get(ctx, "/repos/"+Repository+"/git/commits/"+commit, &commitObj); err != nil {
+		return Evidence{}, err
+	}
+	ev.Tree = commitObj.Tree.SHA
+	var compare struct {
+		Status   string `json:"status"`
+		BehindBy int    `json:"behind_by"`
+	}
+	if err := c.get(ctx, "/repos/"+Repository+"/compare/"+ev.BaseSHA+"..."+commit, &compare); err != nil {
+		return Evidence{}, err
+	}
+	if (compare.Status != "ahead" && compare.Status != "identical") || compare.BehindBy != 0 {
+		return Evidence{}, fmt.Errorf("%w: PR base is not an ancestor (%s)", ErrHold, compare.Status)
+	}
+	ev.CheckedAt = time.Now().UTC()
+	return ev, nil
+}
