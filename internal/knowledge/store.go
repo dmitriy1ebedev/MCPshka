@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"mcpshka/internal/statestore"
 	"os"
 	"regexp"
@@ -81,32 +82,90 @@ func normalize(r Record) Record {
 	r.Timestamp = r.Timestamp.UTC()
 	return r
 }
+
+// Validation errors contain schema paths and fixed reasons, never supplied values.
+type validationError struct{ field, reason string }
+
+func (e validationError) Error() string  { return "metadata." + e.field + ": " + e.reason }
+func (e validationError) Unwrap() error  { return ErrInvalid }
+func invalid(field, reason string) error { return validationError{field, reason} }
+func validateText(field, value string, max int) error {
+	if value == "" {
+		return invalid(field, "required")
+	}
+	if len(value) > max {
+		return invalid(field, fmt.Sprintf("exceeds %d bytes", max))
+	}
+	if !utf8.ValidString(value) {
+		return invalid(field, "invalid UTF-8")
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) {
+			return invalid(field, "contains control characters")
+		}
+	}
+	return nil
+}
 func valid(r Record) error {
-	if !safeText(r.ID, 128) || !safeText(r.Kind, 64) || !safeText(r.Source, 256) || !safeText(r.Scope, 256) || !safeText(r.Provenance, 512) || !safeText(r.Confidence, 64) || !safeText(r.Freshness, 64) || r.Timestamp.IsZero() || r.Timestamp.After(time.Now().Add(time.Minute)) || len(r.Fields) == 0 || len(r.Fields) > 128 || len(r.EvidenceRefs) > 64 {
-		return ErrInvalid
+	for _, f := range []struct {
+		name, value string
+		max         int
+	}{
+		{"id", r.ID, 128}, {"kind", r.Kind, 64}, {"source", r.Source, 256}, {"scope", r.Scope, 256},
+		{"provenance", r.Provenance, 512}, {"confidence", r.Confidence, 64}, {"freshness", r.Freshness, 64},
+	} {
+		if err := validateText(f.name, f.value, f.max); err != nil {
+			return err
+		}
 	}
-	if r.SupersededBy != "" && !safeText(r.SupersededBy, 128) {
-		return ErrInvalid
+	if r.Timestamp.IsZero() {
+		return invalid("timestamp", "required")
 	}
-	for _, v := range r.EvidenceRefs {
-		if !safeText(v, 256) {
-			return ErrInvalid
+	if delta := time.Until(r.Timestamp); delta > time.Minute {
+		rounded := delta.Round(time.Second)
+		duration := rounded.String()
+		if rounded%time.Minute == 0 {
+			duration = strings.TrimSuffix(duration, "0s")
+		}
+		return invalid("timestamp", "in the future by "+duration+" (limit 1m)")
+	}
+	if len(r.Fields) == 0 || len(r.Fields) > 128 {
+		return invalid("fields", "requires 1 to 128 entries")
+	}
+	if len(r.EvidenceRefs) > 64 {
+		return invalid("evidence_refs", "exceeds 64 entries")
+	}
+	if r.SupersededBy != "" {
+		if err := validateText("superseded_by", r.SupersededBy, 128); err != nil {
+			return err
+		}
+	}
+	for i, v := range r.EvidenceRefs {
+		if err := validateText(fmt.Sprintf("evidence_refs[%d]", i), v, 256); err != nil {
+			return err
 		}
 	}
 	for k, v := range r.Fields {
-		if !safeText(k, 128) || len(v.Value) > 32768 || !utf8.ValidString(v.Value) {
-			return ErrInvalid
+		if err := validateText("fields.key", k, 128); err != nil {
+			return err
+		}
+		if len(v.Value) > 32768 {
+			return invalid("fields.value", "exceeds 32768 bytes")
+		}
+		if !utf8.ValidString(v.Value) {
+			return invalid("fields.value", "invalid UTF-8")
 		}
 	}
 	b, e := json.Marshal(r)
 	if e != nil {
-		return ErrInvalid
+		return invalid("record", "cannot encode JSON")
 	}
 	if len(b) > 65536 {
 		return ErrLimit
 	}
 	return nil
 }
+
 func Open(path string) (*Store, error) {
 	db, e := statestore.Open(path)
 	if e != nil {

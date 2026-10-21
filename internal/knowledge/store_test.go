@@ -2,6 +2,7 @@ package knowledge
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,7 +67,7 @@ func TestProvenanceAndAtomicImport(t *testing.T) {
 	s, _ := Open(filepath.Join(t.TempDir(), "store.json"))
 	r := record("bad")
 	r.Provenance = ""
-	if e := s.Add(r); e != ErrInvalid {
+	if e := s.Add(r); !errors.Is(e, ErrInvalid) {
 		t.Fatal(e)
 	}
 	if e := s.Import([]byte("not json")); e == nil {
@@ -79,7 +80,7 @@ func TestProvenanceAndAtomicImport(t *testing.T) {
 	if e := s.Add(r); e != nil {
 		t.Fatal(e)
 	}
-	if e := s.Add(r); e != ErrInvalid {
+	if e := s.Add(r); !errors.Is(e, ErrInvalid) {
 		t.Fatal(e)
 	}
 	replacement := record("new")
