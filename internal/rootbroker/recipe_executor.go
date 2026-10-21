@@ -335,6 +335,11 @@ func recipeTestUnitArgs(permitID, launchID, pkg string, spec executor.RunSpec) (
 		if a == "--property=RuntimeMaxSec=3600s" {
 			args[i] = "--property=RuntimeMaxSec=" + strconv.FormatInt(spec.TimeoutSeconds, 10) + "s"
 		}
+		// A dependency environment may need its networked build sandbox; the
+		// suite's own sandbox stays without network (--unshare-all).
+		if a == "--property=PrivateNetwork=yes" && spec.EnvBuild != nil {
+			args[i] = "--property=PrivateNetwork=no"
+		}
 	}
 	return args, nil
 }

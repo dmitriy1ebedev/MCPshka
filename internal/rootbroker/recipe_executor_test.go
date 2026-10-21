@@ -114,6 +114,14 @@ func TestRecipeSealedTimeoutCannotChangeOnReplay(t *testing.T) {
 	if err != nil || !strings.Contains(strings.Join(args, " "), "RuntimeMaxSec=300s") || strings.Contains(strings.Join(args, " "), "RuntimeMaxSec=1800s") {
 		t.Fatal("unit ignored sealed TTL", err, args)
 	}
+	if !strings.Contains(strings.Join(args, " "), "PrivateNetwork=yes") {
+		t.Fatal("suite without a dependency environment must stay off the network")
+	}
+	envSpec := spec
+	envSpec.EnvBuild = &executor.EnvSpec{Kind: "python", Key: strings.Repeat("a", 32), Files: []string{"requirements.txt"}}
+	if envArgs, _ := recipeTestUnitArgs(p.PermitID, launch, "make:test", envSpec); !strings.Contains(strings.Join(envArgs, " "), "PrivateNetwork=no") {
+		t.Fatal("environment build unit lacks network")
+	}
 	for _, want := range []string{"CPUQuota=200%", "MemoryMax=1600M", "Nice=19", "IOSchedulingClass=idle", "BindPaths=" + executor.ModuleScratchRoot + "/" + p.PermitID} {
 		if !strings.Contains(strings.Join(args, " "), want) {
 			t.Fatal("recipe unit lacks build budget", want)

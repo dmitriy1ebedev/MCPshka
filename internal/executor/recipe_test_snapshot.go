@@ -78,8 +78,12 @@ func PrepareTreeTest(ctx context.Context, bootstrapID, repo, commit string, time
 	if err != nil {
 		return Manifest{}, err
 	}
+	project, err := detectEnv(ctx, repo, commit)
+	if err != nil {
+		return Manifest{}, err
+	}
 	m, err := prepareSnapshotTest(ctx, bootstrapID, repo, commit, treeTestPackage, "project-recipe-test-v1", "recipe-test-v1", append([]string(nil), argv...), timeout, func(spec *RunSpec) {
-		spec.Runtime, spec.Env = binds, env
+		spec.Runtime, spec.Env, spec.EnvBuild = binds, env, project
 	})
 	return m, err
 }

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -27,6 +28,9 @@ type RunSpec struct {
 	// (resolved, allowlisted, read-only) and environment; recipe profile only.
 	Runtime []RuntimeBind     `json:"runtime,omitempty"`
 	Env     map[string]string `json:"env,omitempty"`
+	// EnvBuild is the project's dependency environment, built by the worker
+	// (networked sandbox) when not cached and mounted read-only at /env.
+	EnvBuild *EnvSpec `json:"env_build,omitempty"`
 }
 type Manifest struct {
 	Purpose string             `json:"purpose"`
@@ -45,7 +49,7 @@ func (s RunSpec) validate() error {
 	if (s.Profile != "isolated-v1" && s.Profile != "project-test-v1" && s.Profile != "recipe-test-v1" && s.Profile != ModuleTestProfile && s.Profile != CIEvidenceProfile) || s.WorkspaceDevice == 0 || s.WorkspaceInode == 0 || len(s.Command) < minArgs || len(s.Command) > 12 {
 		return ErrHold
 	}
-	if (len(s.Runtime) > 0 || len(s.Env) > 0) && (s.Profile != "recipe-test-v1" || !validRuntimeBinds(s.Runtime) || !validRuntimeEnv(s.Env)) {
+	if (len(s.Runtime) > 0 || len(s.Env) > 0 || s.EnvBuild != nil) && (s.Profile != "recipe-test-v1" || !validRuntimeBinds(s.Runtime) || !validRuntimeEnv(s.Env) || !s.EnvBuild.valid()) {
 		return ErrHold
 	}
 	total := 0
@@ -229,8 +233,14 @@ func recipeWorkerArgs(base []string, s RunSpec) []string {
 		args = append(args, base[i])
 	}
 	args = append(args, "--bind-fd", "4", "/scratch", "--setenv", "TMPDIR", "/scratch/tmp", "--setenv", "GOTMPDIR", "/scratch/tmp", "--setenv", "GOFLAGS", "-mod=readonly", "--setenv", "GOSUMDB", "off", "--setenv", "GOMEMLIMIT", "1200MiB", "--setenv", "PYTHONDONTWRITEBYTECODE", "1")
-	// Descriptors 3 (workspace) and 4 (scratch) precede the runtime binds.
+	// Descriptors 3 (workspace) and 4 (scratch) precede the runtime binds;
+	// the built environment, if any, comes last.
 	args = append(args, runtimeSandboxArgs(s.Runtime, s.Env, 5)...)
+	if s.EnvBuild != nil {
+		args = append(args, "--ro-bind-fd", strconv.Itoa(5+len(s.Runtime)), EnvMount,
+			"--setenv", "PATH", EnvMount+"/bin:"+EnvMount+"/node_modules/.bin:/usr/bin:/bin:/usr/local/go/bin",
+			"--setenv", "VIRTUAL_ENV", EnvMount)
+	}
 	args = append(args, "--")
 	return append(args, s.Command...)
 }
@@ -399,13 +409,38 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	if e != nil {
 		return e
 	}
+	var out boundedOutput
+	registered := false
+	if spec.EnvBuild != nil {
+		// Register first: the environment build is part of this launch, and a
+		// failed build must be recorded as its result, not lost.
+		if e := c.WithPermitLock(ctx, m.Pin, func() error { return c.Register(ctx, m.Pin, launchID, identity) }); e != nil {
+			return e
+		}
+		registered = true
+		envFile, buildErr := ensureProjectEnv(ctx, spec.EnvBuild, workspace, &out)
+		if buildErr != nil {
+			for _, f := range runtimeFiles {
+				f.Close()
+			}
+			fmt.Fprintf(&out, "\n[mcpshka] environment build failed: %v\n", buildErr)
+			result := ExecutionResult{Pin: m.Pin, LaunchID: launchID, Identity: identity, ExitCode: 1, Output: strings.ToValidUTF8(string(out.data), "?"), ObservedAt: time.Now().UTC(), State: "EXITED_UNFENCED", Trust: "UNTRUSTED"}
+			if e := persistWorkerExit(ctx, func(export context.Context) error {
+				return c.WithPermitLock(export, m.Pin, func() error { return c.recordResult(export, result) })
+			}); e != nil {
+				return e
+			}
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		runtimeFiles = append(runtimeFiles, envFile)
+	}
 	defer func() {
 		for _, f := range runtimeFiles {
 			f.Close()
 		}
 	}()
 	var cmd *exec.Cmd
-	var out boundedOutput
 	// A sealed suite stops itself shortly before the unit's RuntimeMaxSec, so
 	// its output and a timeout exit are recorded instead of lost with the unit.
 	childCtx, stopChild := ctx, context.CancelFunc(func() {})
@@ -418,8 +453,10 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	}
 	defer stopChild()
 	e = c.WithPermitLock(ctx, m.Pin, func() error {
-		if e := c.Register(ctx, m.Pin, launchID, identity); e != nil {
-			return e
+		if !registered {
+			if e := c.Register(ctx, m.Pin, launchID, identity); e != nil {
+				return e
+			}
 		}
 		s, e := c.Inspect(ctx, m.Pin)
 		if e != nil || s.State != "ACTIVE" {
