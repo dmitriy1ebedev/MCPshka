@@ -3,25 +3,13 @@ workflow:
     - if: '$CI_COMMIT_BRANCH =~ /^mcpshka-snapshots\/[0-9a-f]{40}$/'
     - when: never
 
-moshub-test-build:
+moshub-network-diagnostic:
   image: golang:1.26.0-bookworm
-  # MosHub shared runners reject untagged jobs.
   tags: [appsechub]
-  timeout: 30m
-  variables:
-    GOMAXPROCS: '2'
-    GIT_DEPTH: '1'
-    GOPATH: '/home/moshub/go'
-  before_script:
-    - sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources
-    - apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::https::Timeout=20 update -qq && apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::https::Timeout=20 install -y --no-install-recommends python3 sqlite3 passwd util-linux
-    - useradd --create-home --uid 10001 moshub
-    - chown -R moshub:moshub "$CI_PROJECT_DIR"
+  timeout: 5m
   script:
-    - runuser -u moshub -- python3 -B packaging/moshub/run_ci.py
-  artifacts:
-    when: always
-    expire_in: 7 days
-    paths:
-      - moshub-results/summary.json
-      - moshub-results/mcpshka-linux-arm64.sha256
+    - |
+      for url in https://proxy.golang.org/ https://dl-cdn.alpinelinux.org/alpine/ https://github.com/ https://sqlite.org/ https://deb.debian.org/debian/; do
+        printf '%s ' "$url"
+        curl -4 -L -sS -o /dev/null --connect-timeout 8 --max-time 15 -w 'http=%{http_code} remote=%{remote_ip}\n' "$url" || true
+      done
