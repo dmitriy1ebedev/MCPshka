@@ -2,11 +2,11 @@
 """Fail-closed, private-only MosHub Git snapshot publisher.
 
 No production credentials are read during plan. Publish requires a verified
-private MosHub API project, pinned SSH host key and a dedicated deploy key.
+private MosHub API project and HTTPS with verified TLS.
 The snapshot ref is immutable and never modifies remote main.
 """
 import argparse
-import hashlib
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -14,14 +14,15 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
+import urllib.error
 import urllib.parse
 import urllib.request
 
 REPO = Path(__file__).resolve().parents[2]
-KEY = Path("/var/lib/mcpshka/moshub/id_ed25519")
-KNOWN = Path("/var/lib/mcpshka/moshub/known_hosts")
 TOKEN = Path("/var/lib/mcpshka/moshub/api_token")
-PROJECT = Path("/var/lib/mcpshka/moshub/project")
+PROJECT = "lda6994/mcpshka"
+PROJECT_ID = 87912
 LIMIT = 32768
 PROJECT_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\Z")
 SHA_RE = re.compile(r"[0-9a-f]{40}\Z")
@@ -45,8 +46,6 @@ def git(root, *args, env=None, data=None):
 
 
 def source_identity(root):
-    if git(root, "symbolic-ref", "--quiet", "--short", "HEAD") != "main":
-        raise RuntimeError("source_branch_not_main")
     if git(root, "status", "--porcelain", "--untracked-files=no"):
         raise RuntimeError("source_tracked_changes_present")
     sha = git(root, "rev-parse", "HEAD")
@@ -59,11 +58,11 @@ def source_identity(root):
 def remote(project):
     if not PROJECT_RE.fullmatch(project) or ".." in project.split("/"):
         raise RuntimeError("invalid_project_name")
-    return "git@hub.mos.ru:" + project + ".git"
+    return "https://hub.mos.ru/" + project + ".git"
 
 
 def private_file(path, maximum=8192):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
         if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
@@ -83,49 +82,118 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise RuntimeError("moshub_unexpected_redirect")
 
 
-def verify_private_project(project):
-    # Never print a response or token. No proxies/redirects to untrusted hosts.
+def api(path, missing_ok=False):
+    # Fixed origin, no proxies or redirects; never expose response bodies/errors.
     token = private_file(TOKEN, 4096).strip()
     if not token or b"\n" in token or b"\r" in token:
         raise RuntimeError("credential_invalid")
-    path = urllib.parse.quote(project, safe="")
-    req = urllib.request.Request("https://hub.mos.ru/api/v4/projects/" + path,
+    req = urllib.request.Request("https://hub.mos.ru/api/v4/projects/87912" + path,
                                  headers={"PRIVATE-TOKEN": token.decode("ascii")})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     try:
         with opener.open(req, timeout=12) as response:
-            if response.status != 200:
-                raise RuntimeError("moshub_api_not_verified")
+            if response.status != 200 or response.headers.get("X-Next-Page"):
+                raise RuntimeError("moshub_api_incomplete")
             payload = response.read(LIMIT + 1)
+    except urllib.error.HTTPError as exc:
+        if missing_ok and exc.code == 404:
+            return None
+        raise RuntimeError("moshub_api_unavailable_or_unauthorized") from None
     except Exception:
         raise RuntimeError("moshub_api_unavailable_or_unauthorized") from None
     if len(payload) > LIMIT:
         raise RuntimeError("moshub_api_over_budget")
     try:
-        obj = json.loads(payload)
+        return json.loads(payload)
     except Exception:
         raise RuntimeError("moshub_api_invalid") from None
-    if (not isinstance(obj, dict) or obj.get("path_with_namespace") != project
+
+
+def verify_private_project(project=PROJECT):
+    obj = api("")
+    if (not isinstance(obj, dict) or obj.get("id") != PROJECT_ID
+            or obj.get("path_with_namespace") != project
             or obj.get("visibility") != "private"
-            or obj.get("ssh_url_to_repo") != remote(project)
-            or obj.get("archived") is True):
+            or obj.get("http_url_to_repo") != remote(project)
+            or obj.get("archived") is not False or obj.get("jobs_enabled") is not True):
         raise RuntimeError("project_identity_or_privacy_unverified")
-    return obj.get("id")
+    return PROJECT_ID
 
 
-def ssh_environment():
-    private_file(KEY, 16384)
-    known = private_file(KNOWN, 16384).decode("ascii")
-    if not any(line.startswith("hub.mos.ru ") for line in known.splitlines()):
-        raise RuntimeError("moshub_host_pin_missing")
+def branch_commit(sha):
+    name = "mcpshka-snapshots/" + sha
+    obj = api("/repository/branches/" + urllib.parse.quote(name, safe=""), missing_ok=True)
+    if obj is None:
+        return None
+    if (not isinstance(obj, dict) or obj.get("name") != name
+            or not isinstance(obj.get("commit"), dict)
+            or not SHA_RE.fullmatch(str(obj["commit"].get("id", "")))):
+        raise RuntimeError("remote_ref_invalid")
+    return obj["commit"]["id"]
+
+
+@contextmanager
+def https_environment():
+    private_file(TOKEN, 4096)
+    with tempfile.TemporaryDirectory(prefix="mcpshka-moshub-") as directory:
+        os.chmod(directory, 0o700)
+        askpass = Path(directory) / "askpass"
+        askpass.write_text(
+            "#!/usr/bin/python3\nimport sys\nfrom pathlib import Path\n"
+            "prompt = sys.argv[1]\n"
+            "if prompt.startswith(\"Username for 'https://hub.mos.ru\"):\n"
+            "    print('oauth2')\n"
+            "elif prompt.startswith(\"Password for 'https://oauth2@hub.mos.ru\"):\n"
+            "    print(Path(" + repr(str(TOKEN)) + ").read_text().strip())\n"
+            "else:\n    sys.exit(1)\n")
+        askpass.chmod(0o700)
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("GIT_") and k.lower() not in
+               ("https_proxy", "http_proxy", "all_proxy")}
+        env.update(GIT_ASKPASS=str(askpass), GIT_TERMINAL_PROMPT="0",
+                   GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null",
+                   GIT_CONFIG_COUNT="5", GIT_CONFIG_KEY_0="http.sslVerify",
+                   GIT_CONFIG_VALUE_0="true", GIT_CONFIG_KEY_1="credential.helper",
+                   GIT_CONFIG_VALUE_1="", GIT_CONFIG_KEY_2="http.followRedirects",
+                   GIT_CONFIG_VALUE_2="false", GIT_CONFIG_KEY_3="http.proxy",
+                   GIT_CONFIG_VALUE_3="", GIT_CONFIG_KEY_4="core.hooksPath",
+                   GIT_CONFIG_VALUE_4="/dev/null")
+        yield env
+
+
+def snapshot_commit(sha, tree):
+    dates = git(REPO, "show", "-s", "--format=%aI%n%cI", sha).splitlines()
+    if len(dates) != 2:
+        raise RuntimeError("git_dates_unverified")
     env = os.environ.copy()
-    env["GIT_TERMINAL_PROMPT"] = "0"
-    env["GIT_SSH_COMMAND"] = (
-        "ssh -F /dev/null -i " + str(KEY)
-        + " -o IdentitiesOnly=yes -o BatchMode=yes"
-        + " -o UserKnownHostsFile=" + str(KNOWN)
-        + " -o StrictHostKeyChecking=yes -o ConnectTimeout=10")
-    return env
+    env.update(GIT_AUTHOR_NAME="MCPshka Snapshot", GIT_AUTHOR_EMAIL="snapshot@mcpshka.local",
+               GIT_COMMITTER_NAME="MCPshka Snapshot", GIT_COMMITTER_EMAIL="snapshot@mcpshka.local",
+               GIT_AUTHOR_DATE=dates[0], GIT_COMMITTER_DATE=dates[1])
+    message = ("MCPshka MosHub snapshot\n\nSource-Commit: " + sha
+               + "\nSource-Tree: " + tree + "\n").encode()
+    snap = git(REPO, "commit-tree", tree, env=env, data=message)
+    if (not SHA_RE.fullmatch(snap)
+            or git(REPO, "rev-list", "--parents", "-n", "1", snap) != snap
+            or git(REPO, "rev-parse", snap + "^{tree}") != tree):
+        raise RuntimeError("snapshot_identity_invalid")
+    return snap
+
+
+def publish(sha, tree):
+    verify_private_project()
+    snap = snapshot_commit(sha, tree)
+    before = branch_commit(sha)
+    if before is not None and before != snap:
+        raise RuntimeError("remote_ref_conflict")
+    if before is None:
+        ref = "refs/heads/mcpshka-snapshots/" + sha
+        with https_environment() as env:
+            # Empty expected lease refuses replacement, including concurrent creation.
+            git(REPO, "push", "--force-with-lease=" + ref + ":", remote(PROJECT),
+                snap + ":" + ref, env=env)
+    if branch_commit(sha) != snap:
+        raise RuntimeError("remote_verification_failed")
+    return snap, "ALREADY_PRESENT" if before else "PUBLISHED"
 
 
 def main():
@@ -139,44 +207,15 @@ def main():
                 "source_commit": sha, "source_tree": tree,
                 "remote_ref": ref, "published": False, "trust": "UNTRUSTED"}
         if args.mode == "plan":
-            missing = [name for name, path in (("project", PROJECT), ("ssh_identity", KEY),
-                        ("known_hosts", KNOWN), ("api_token", TOKEN)) if not path.is_file()]
+            missing = [] if TOKEN.is_file() else ["api_token"]
             plan.update(state="HOLD" if missing else "CONFIG_PRESENT_UNVERIFIED",
                         missing=missing,
                         next_step="verify private project via authenticated API before publish")
             print(json.dumps(plan, sort_keys=True))
             return 0
-        project = private_file(PROJECT, 256).decode("ascii").strip()
-        target = remote(project)
-        verify_private_project(project)
-        env = ssh_environment()
-        dates = git(REPO, "show", "-s", "--format=%aI%n%cI", sha).splitlines()
-        if len(dates) != 2:
-            raise RuntimeError("git_dates_unverified")
-        env.update(GIT_AUTHOR_NAME="MCPshka Snapshot", GIT_AUTHOR_EMAIL="snapshot@mcpshka.local",
-                   GIT_COMMITTER_NAME="MCPshka Snapshot", GIT_COMMITTER_EMAIL="snapshot@mcpshka.local",
-                   GIT_AUTHOR_DATE=dates[0], GIT_COMMITTER_DATE=dates[1])
-        message = ("MCPshka MosHub snapshot\n\nSource-Commit: " + sha
-                   + "\nSource-Tree: " + tree + "\n").encode()
-        snap = git(REPO, "commit-tree", tree, env=env, data=message)
-        if not SHA_RE.fullmatch(snap):
-            raise RuntimeError("snapshot_identity_invalid")
-        before = git(REPO, "ls-remote", "--heads", target, ref, env=env)
-        if before:
-            existing = before.split()[0]
-            if existing != snap:
-                raise RuntimeError("remote_ref_conflict")
-            state = "ALREADY_PRESENT"
-        else:
-            # Empty expected lease: concurrent first writer must not be replaced.
-            git(REPO, "push", "--force-with-lease=" + ref + ":", target,
-                snap + ":" + ref, env=env)
-            state = "PUBLISHED"
-        after = git(REPO, "ls-remote", "--heads", target, ref, env=env)
-        if not after or after.split()[0] != snap:
-            raise RuntimeError("remote_verification_failed")
+        snap, state = publish(sha, tree)
         plan.update(state=state, snapshot_commit=snap, published=True,
-                    project=project, source_verified=True,
+                    project=PROJECT, source_verified=True,
                     deploy_authorized=False)
         print(json.dumps(plan, sort_keys=True))
         return 0

@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).with_name("snapshot.py")
 spec = importlib.util.spec_from_file_location("moshub_snapshot", SCRIPT)
@@ -39,18 +40,17 @@ class SnapshotTests(unittest.TestCase):
         (root / "untracked").write_text("not exported")
         self.assertEqual((sha, tree), m.source_identity(root))
 
-    def test_dirty_tracked_and_non_main_refused(self):
+    def test_dirty_tracked_refused_feature_branch_allowed(self):
         root, git = self.make_repo()
         (root / "go.mod").write_text("tampered")
         with self.assertRaisesRegex(RuntimeError, "source_tracked_changes_present"):
             m.source_identity(root)
         git("checkout", "--", "go.mod")
         git("switch", "-c", "feature")
-        with self.assertRaisesRegex(RuntimeError, "source_branch_not_main"):
-            m.source_identity(root)
+        self.assertEqual(m.source_identity(root)[0], git("rev-parse", "HEAD"))
 
     def test_remote_host_allowlist_and_slugs(self):
-        self.assertEqual(m.remote("team/project"), "git@hub.mos.ru:team/project.git")
+        self.assertEqual(m.remote("team/project"), "https://hub.mos.ru/team/project.git")
         for invalid in ("", "../escape", "https://evil.test", "group//project",
                         "team/a b", "team/project;evil", "/absolute"):
             with self.subTest(invalid=invalid):
@@ -71,6 +71,49 @@ class SnapshotTests(unittest.TestCase):
             link.symlink_to(path)
             with self.assertRaises(OSError):
                 m.private_file(link)
+
+    def test_parentless_same_tree_deterministic(self):
+        root, git = self.make_repo()
+        with patch.object(m, "REPO", root):
+            sha, tree = m.source_identity(root)
+            snap = m.snapshot_commit(sha, tree)
+            self.assertEqual(snap, m.snapshot_commit(sha, tree))
+            self.assertEqual(git("rev-list", "--parents", "-n", "1", snap), snap)
+            self.assertEqual(git("rev-parse", snap + "^{tree}"), tree)
+            self.assertEqual(git("rev-parse", "HEAD"), sha)
+
+    def test_publish_conflict_idempotency_and_readback(self):
+        sha, tree, snap = "a" * 40, "b" * 40, "c" * 40
+        with patch.object(m, "verify_private_project"), patch.object(m, "snapshot_commit", return_value=snap), patch.object(m, "git") as git:
+            with patch.object(m, "branch_commit", return_value="d" * 40):
+                with self.assertRaisesRegex(RuntimeError, "remote_ref_conflict"):
+                    m.publish(sha, tree)
+            git.assert_not_called()
+            with patch.object(m, "branch_commit", return_value=snap):
+                self.assertEqual(m.publish(sha, tree), (snap, "ALREADY_PRESENT"))
+            git.assert_not_called()
+            with patch.object(m, "branch_commit", side_effect=[None, snap]), patch.object(m, "https_environment") as env:
+                m.publish(sha, tree)
+                args = git.call_args.args
+                self.assertIn("--force-with-lease=refs/heads/mcpshka-snapshots/" + sha + ":", args)
+                self.assertIn(snap + ":refs/heads/mcpshka-snapshots/" + sha, args)
+            with patch.object(m, "branch_commit", side_effect=[snap, None]):
+                with self.assertRaisesRegex(RuntimeError, "remote_verification_failed"):
+                    m.publish(sha, tree)
+
+    def test_askpass_is_private_reads_file_and_is_removed(self):
+        with tempfile.TemporaryDirectory() as d:
+            token = Path(d) / "token"
+            token.write_text("test-secret")
+            token.chmod(0o600)
+            with patch.object(m, "TOKEN", token), m.https_environment() as env:
+                script = Path(env["GIT_ASKPASS"])
+                self.assertEqual(script.parent.stat().st_mode & 0o777, 0o700)
+                self.assertNotIn("test-secret", script.read_text())
+                result = subprocess.check_output([str(script), "Password for 'https://oauth2@hub.mos.ru':"])
+                self.assertEqual(result.strip(), b"test-secret")
+                self.assertEqual(env["GIT_CONFIG_VALUE_0"], "true")
+            self.assertFalse(script.exists())
 
     def test_no_live_publish_without_config(self):
         root, git = self.make_repo()
