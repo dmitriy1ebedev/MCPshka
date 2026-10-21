@@ -135,7 +135,7 @@ func TestEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := uploadClient(t, manager, "test-runner", "operator")
-	res, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "project_test", Arguments: map[string]any{"path": root, "timeout_seconds": 80, "idempotency_key": "go-test-storage"}})
+	res, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "project_test", Arguments: map[string]any{"path": root, "timeout_seconds": 80, "idempotency_key": "go-test-storage", "packages": []string{"./..."}, "run": "^TestEnvironment$"}})
 	if err != nil || res.IsError {
 		t.Fatalf("project_test: %+v %v", res, err)
 	}
@@ -143,6 +143,13 @@ func TestEnvironment(t *testing.T) {
 	var out ProjectTestResult
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatal(err)
+	}
+	if strings.Join(out.Plan.Args, " ") != "test -p 1 -run ^TestEnvironment$ ./..." {
+		t.Fatalf("filters lost: %+v", out.Plan)
+	}
+	conflict, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "project_test", Arguments: map[string]any{"path": root, "timeout_seconds": 80, "idempotency_key": "go-test-storage", "packages": []string{"./..."}, "run": "Other"}})
+	if err != nil || !conflict.IsError {
+		t.Fatalf("changed filters replayed: %+v %v", conflict, err)
 	}
 	for {
 		s, err := manager.Get(out.Job.ID)
@@ -166,5 +173,25 @@ func TestEnvironment(t *testing.T) {
 	got, err := os.ReadFile(filepath.Join(tmp, "environment"))
 	if err != nil || string(got) != "2\n"+tmp {
 		t.Fatalf("unmanaged Go environment: %q %v", got, err)
+	}
+}
+
+func TestProjectTestRejectsUnsafeTargets(t *testing.T) {
+	root := t.TempDir()
+	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}}
+	manager, err := jobs.New(t.TempDir(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer manager.Close(time.Second)
+	client := uploadClient(t, manager, "test-targets", "operator")
+	for _, pkg := range []string{"-exec=sh", "../outside", "./x;id"} {
+		res, err := client.CallTool(context.Background(), &mcp.CallToolParams{Name: "project_test", Arguments: map[string]any{"path": root, "packages": []string{pkg}, "idempotency_key": "invalid-" + pkg}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !res.IsError {
+			t.Fatalf("accepted unsafe target %q", pkg)
+		}
 	}
 }

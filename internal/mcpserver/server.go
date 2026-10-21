@@ -377,11 +377,13 @@ type IdempotencyStatusInput struct {
 }
 
 type ProjectTestInput struct {
-	Path             string "json:\"path\" jsonschema:\"Project path inside an allowed filesystem root.\""
-	TimeoutSeconds   int64  "json:\"timeout_seconds,omitempty\" jsonschema:\"Wall-clock timeout in seconds; defaults to 1800 and is capped at 21600.\""
-	OutputLimitBytes int64  "json:\"output_limit_bytes,omitempty\" jsonschema:\"Combined stdout+stderr bytes stored on disk; defaults to 33554432 and is capped at 67108864.\""
-	LeaseToken       string "json:\"lease_token,omitempty\" jsonschema:\"Optional current interactive lease token: the holder may test its own leased project.\""
-	IdempotencyKey   string "json:\"idempotency_key\" jsonschema:\"Required retry key. Reusing it returns the original test job.\""
+	Packages         []string `json:"packages,omitempty" jsonschema:"Optional module-relative Go packages, for example ./internal/jobs."`
+	Run              string   `json:"run,omitempty" jsonschema:"Optional Go test name regular expression."`
+	Path             string   "json:\"path\" jsonschema:\"Project path inside an allowed filesystem root.\""
+	TimeoutSeconds   int64    "json:\"timeout_seconds,omitempty\" jsonschema:\"Wall-clock timeout in seconds; defaults to 1800 and is capped at 21600.\""
+	OutputLimitBytes int64    "json:\"output_limit_bytes,omitempty\" jsonschema:\"Combined stdout+stderr bytes stored on disk; defaults to 33554432 and is capped at 67108864.\""
+	LeaseToken       string   "json:\"lease_token,omitempty\" jsonschema:\"Optional current interactive lease token: the holder may test its own leased project.\""
+	IdempotencyKey   string   "json:\"idempotency_key\" jsonschema:\"Required retry key. Reusing it returns the original test job.\""
 }
 
 type ProjectTestResult struct {

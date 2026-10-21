@@ -142,13 +142,15 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectTestInput) (*mcp.CallToolResult, ProjectTestResult, error) {
 		payload := struct {
+			Packages         []string
+			Run              string
 			Path             string
 			TimeoutSeconds   int64
 			OutputLimitBytes int64
 			LeaseTokenSHA256 string
-		}{in.Path, in.TimeoutSeconds, in.OutputLimitBytes, holderTokenDigest(in.LeaseToken)}
+		}{in.Packages, in.Run, in.Path, in.TimeoutSeconds, in.OutputLimitBytes, holderTokenDigest(in.LeaseToken)}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_test", payload, func() (ProjectTestResult, error) {
-			plan, err := projects.PlanTest(in.Path)
+			plan, err := projects.PlanTargetedTest(in.Path, in.Packages, in.Run)
 			if err != nil {
 				return ProjectTestResult{}, err
 			}
