@@ -139,3 +139,53 @@ func TestRunSwitchesAgentOnQuotaAndWaitsWhenAllOut(t *testing.T) {
 		t.Fatalf("wait: %+v slept=%v", j, slept)
 	}
 }
+
+type fakeLease struct {
+	acquired, released int
+	owner              string
+	fail               bool
+}
+
+func (f *fakeLease) Acquire(ctx context.Context, path, owner, key string) (string, error) {
+	if f.fail {
+		return "", context.DeadlineExceeded
+	}
+	f.acquired++
+	f.owner = owner
+	return "tok-123", nil
+}
+func (f *fakeLease) Heartbeat(ctx context.Context, path, token, key string) error { return nil }
+func (f *fakeLease) Release(ctx context.Context, path, token, key string) error {
+	f.released++
+	return nil
+}
+
+func TestRunnerHoldsAndLendsTheLease(t *testing.T) {
+	withStateDir(t)
+	roadmap := filepath.Join(t.TempDir(), "ROADMAP.md")
+	if err := os.WriteFile(roadmap, []byte("## P11 — z\n- [ ] a\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	var prompt string
+	run := func(ctx context.Context, name, dir, p string) (string, error) {
+		prompt = p
+		_ = os.WriteFile(roadmap, []byte("## P11 — z\n- [x] a\n"), 0644)
+		return "", nil
+	}
+	gate := func(ctx context.Context, path, phase string) (string, string, string, error) { return "PASS", "h", "", nil }
+	lease := &fakeLease{}
+	j, _ := Run(context.Background(), Config{ID: "r6", Path: "/p", Roadmap: roadmap, MaxPhases: 1, Budget: time.Hour, RunAgent: run, Gate: gate, Lease: lease}, "")
+	if j.State != "done" || lease.acquired != 1 || lease.released != 1 || lease.owner != "roadmap-run:r6" {
+		t.Fatalf("lease not held for the run: %+v %+v", j, lease)
+	}
+	if !strings.Contains(prompt, "lease_token=tok-123") || !strings.Contains(prompt, "НЕ вызывай project_lease_acquire") {
+		t.Fatal("agent not given the runner's lease", prompt)
+	}
+	if err := os.WriteFile(roadmap, []byte("## P12 — z\n- [ ] a\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	j, _ = Run(context.Background(), Config{ID: "r7", Path: "/p", Roadmap: roadmap, MaxPhases: 1, Budget: time.Hour, RunAgent: run, Gate: gate, Lease: &fakeLease{fail: true}}, "")
+	if j.State != "stopped" || !strings.Contains(j.StopReason, "lease") {
+		t.Fatalf("busy lease not reported: %+v", j)
+	}
+}

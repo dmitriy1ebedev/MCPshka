@@ -66,11 +66,21 @@ type Config struct {
 	RunAgent func(ctx context.Context, agent, dir, prompt string) (string, error)
 	Sleep    func(ctx context.Context, d time.Duration) error
 	Gate     Gate
-	Now      func() time.Time
+	// Lease is held by the runner for the whole run and lent to every agent:
+	// an agent that dies (usage limit) can no longer strand the project.
+	Lease Lease
+	Now   func() time.Time
 }
 
 // Gate returns MCPshka's phase_gate verdict and next action.
 type Gate func(ctx context.Context, path, phase string) (verdict, head, next string, err error)
+
+// Lease is the project's single-writer lease as the runner uses it.
+type Lease interface {
+	Acquire(ctx context.Context, path, owner, key string) (token string, err error)
+	Heartbeat(ctx context.Context, path, token, key string) error
+	Release(ctx context.Context, path, token, key string) error
+}
 
 var blockedLine = regexp.MustCompile(`(?m)^BLOCKED:\s*(.+)$`)
 
@@ -97,7 +107,7 @@ func (c Config) save(j *Journal) error {
 }
 
 // Prompt is everything a fresh agent needs for one phase; no prior context.
-func Prompt(path string, it roadmapnext.Item, rules, blocker string) string {
+func Prompt(path string, it roadmapnext.Item, rules, blocker, token string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Ты исполнитель MCPshka. Проект: %s. Задача — довести до PASS одну фазу roadmap: %s (%s).\n\n", path, it.ID, it.Title)
 	b.WriteString("Открытые пункты фазы:\n")
@@ -111,7 +121,8 @@ func Prompt(path string, it roadmapnext.Item, rules, blocker string) string {
 		fmt.Fprintf(&b, "\nПрошлая попытка остановилась так: %s\nУстрани это и продолжай.\n", blocker)
 	}
 	b.WriteString(`
-Порядок (инструменты MCPshka подключены): project_lease_acquire (сохрани ключ и токен) → реализация минимальными изменениями с тестами → коммит → project_test path=<проект> без timeout_seconds → job_wait до конца → при падении исправь и повтори → phase_gate path=<проект> phase=` + it.ID + ` → при PASS отметь пункты фазы [x] в ROADMAP проекта и закоммить → project_lease_release.
+Lease проекта уже держит ночной драйвер MCPshka: lease_token=` + token + ` — передавай его в fs_write/fs_patch/exec_start/project_test/project_git_unlock. НЕ вызывай project_lease_acquire и project_lease_release.
+Порядок (инструменты MCPshka подключены): реализация минимальными изменениями с тестами → коммит (если git пишет про index.lock — project_git_unlock) → project_test path=<проект> без timeout_seconds → job_wait до конца → при падении исправь и повтори → phase_gate path=<проект> phase=` + it.ID + ` → при PASS отметь пункты фазы [x] в ROADMAP проекта и закоммить.
 Не останавливайся ради отчётов. Не трогай прод и чужие файлы вне задачи. Защиту MCPshka не обходи.
 Последней строкой ответа выведи ровно одно: "PHASE_DONE ` + it.ID + `" или "BLOCKED: <настоящая причина>" (Face ID/подтверждение владельца, недоступный внешний сервис, повторный провал после исправления).
 
@@ -166,6 +177,29 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 	if err := c.save(j); err != nil {
 		return j, err
 	}
+	token := ""
+	if c.Lease != nil {
+		var err error
+		token, err = c.Lease.Acquire(ctx, c.Path, "roadmap-run:"+c.ID, "roadmap-run-"+c.ID+"-acquire")
+		if err != nil {
+			return stop("lease проекта занят или недоступен: " + err.Error())
+		}
+		beat, stopBeat := context.WithCancel(ctx)
+		defer func() {
+			stopBeat()
+			_ = c.Lease.Release(context.Background(), c.Path, token, "roadmap-run-"+c.ID+"-release")
+		}()
+		go func() {
+			for n := 1; ; n++ {
+				select {
+				case <-beat.Done():
+					return
+				case <-time.After(time.Minute):
+					_ = c.Lease.Heartbeat(beat, c.Path, token, fmt.Sprintf("roadmap-run-%s-beat-%d", c.ID, n))
+				}
+			}
+		}()
+	}
 	passed := 0
 	for {
 		if passed >= c.MaxPhases {
@@ -217,7 +251,7 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 			}
 			ph.Agent = agent
 			actx, cancel := context.WithTimeout(ctx, left)
-			tail, aerr := c.RunAgent(actx, agent, c.Path, Prompt(c.Path, it, rules, blocker))
+			tail, aerr := c.RunAgent(actx, agent, c.Path, Prompt(c.Path, it, rules, blocker, token))
 			cancel()
 			if q, ok := agents.IsQuota(aerr); ok {
 				reset := q.Reset
@@ -375,4 +409,25 @@ func MainRoadmap(path string) string {
 	}
 	common := filepath.Clean(filepath.Join(gitdir, "..", ".."))
 	return filepath.Join(filepath.Dir(common), "ROADMAP.md")
+}
+
+// HTTPLease drives the project lease through the local MCPshka tools.
+type HTTPLease struct{ URL, Auth string }
+
+func (l HTTPLease) Acquire(ctx context.Context, path, owner, key string) (string, error) {
+	var out struct {
+		Token string `json:"token"`
+	}
+	err := callTool(ctx, l.URL, l.Auth, "project_lease_acquire", map[string]any{"path": path, "owner": owner, "idempotency_key": key}, &out)
+	return out.Token, err
+}
+
+func (l HTTPLease) Heartbeat(ctx context.Context, path, token, key string) error {
+	var out map[string]any
+	return callTool(ctx, l.URL, l.Auth, "project_lease_heartbeat", map[string]any{"path": path, "token": token, "idempotency_key": key}, &out)
+}
+
+func (l HTTPLease) Release(ctx context.Context, path, token, key string) error {
+	var out map[string]any
+	return callTool(ctx, l.URL, l.Auth, "project_lease_release", map[string]any{"path": path, "token": token, "idempotency_key": key}, &out)
 }

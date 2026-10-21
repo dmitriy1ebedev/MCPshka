@@ -252,7 +252,8 @@ func runRoadmap(args []string) {
 	}
 	report := filepath.Join(roadmaprun.StateDir, args[0]+".agent")
 	cfg := roadmaprun.Config{ID: args[0], Path: args[1], Roadmap: roadmaprun.MainRoadmap(args[1]), MaxPhases: maxPhases, Budget: time.Duration(hours) * time.Hour,
-		RunAgent: roadmaprun.AgentRunner(report), Gate: roadmaprun.HTTPGate("http://127.0.0.1:8765/mcp", strings.TrimSpace(string(auth)))}
+		RunAgent: roadmaprun.AgentRunner(report), Gate: roadmaprun.HTTPGate("http://127.0.0.1:8765/mcp", strings.TrimSpace(string(auth))),
+		Lease: roadmaprun.HTTPLease{URL: "http://127.0.0.1:8765/mcp", Auth: strings.TrimSpace(string(auth))}}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	j, err := roadmaprun.Run(ctx, cfg, rules.String())
