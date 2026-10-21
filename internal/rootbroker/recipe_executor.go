@@ -67,7 +67,8 @@ func recipePrepareServiceArgs(args []string) (string, []string, error) {
 		"--property=RuntimeMaxSec=45s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=256M", "--property=CPUQuota=50%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=134217728",
 		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=PrivateNetwork=yes",
 		"--property=ProtectSystem=strict", "--property=TemporaryFileSystem=/root:mode=0711 /home /run/user", "--property=BindReadOnlyPaths=/root/repos", "--property=ReadWritePaths=" + executor.AuthorityRoot,
-		"--property=CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID",
+		// The sealed workspace is handed to the service UID before sealing.
+		"--property=CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER",
 		// Git probes drop to the service UID; NoNewPrivileges plus seccomp
 		// sandboxing makes PID1 deny that setresuid without ambient caps.
 		"--property=AmbientCapabilities=CAP_SETUID CAP_SETGID",
@@ -138,6 +139,29 @@ func runRecipePrepare(ctx context.Context, args []string) ([]byte, error) {
 		return nil, executor.ErrHold
 	}
 	return b, nil
+}
+
+// runRecipeAbandon settles a preparation that failed before sealing a permit,
+// so its job can terminate instead of holding the project forever.
+func runRecipeAbandon(ctx context.Context, args []string) ([]byte, error) {
+	prepare := append([]string{"prepare-recipe"}, args[1:]...)
+	unit, _, err := recipePrepareServiceArgs(prepare)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := preparedRecipeManifest(prepare); err == nil {
+		return nil, errors.New("recipe permit exists; observe executor status: HOLD")
+	}
+	alive, err := administrativeWorkerAlive(ctx, unit+".service")
+	if err != nil || alive {
+		return nil, executor.ErrHold
+	}
+	timeout, _ := recipePrepareTimeout(args[4])
+	if err := executor.AbandonRecipePreparation(args[1], args[2], args[3], timeout); err != nil {
+		return nil, err
+	}
+	p, _, _ := RecipePrepareIdentity(args[1])
+	return json.Marshal(map[string]string{"state": "ABANDONED", "permit_id": p.PermitID})
 }
 
 func recipeSourceClean(ctx context.Context, repo, commit string) error {

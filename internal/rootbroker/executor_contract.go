@@ -15,8 +15,8 @@ var integrationApprovalID = regexp.MustCompile("^[0-9a-f]{64}$")
 const executorHelper = "/usr/local/libexec/mcpshka-broker"
 
 func validateExecutor(args []string) error {
-	if len(args) > 0 && args[0] == "prepare-recipe" {
-		return validateRecipePrepare(args)
+	if len(args) > 0 && (args[0] == "prepare-recipe" || args[0] == "abandon-recipe") {
+		return validateRecipePrepare(append([]string{"prepare-recipe"}, args[1:]...))
 	}
 	if len(args) == 2 && args[0] == "candidate-publish" && executorID.MatchString(args[1]) {
 		return nil
@@ -48,6 +48,9 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	}
 	if args[0] == "prepare-recipe" {
 		return runRecipePrepare(ctx, args)
+	}
+	if args[0] == "abandon-recipe" {
+		return runRecipeAbandon(ctx, args)
 	}
 	if args[0] == "candidate-publish" {
 		r, err := executor.PublishApprovedCandidate(ctx, args[1])

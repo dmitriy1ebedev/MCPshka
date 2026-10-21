@@ -25,7 +25,7 @@ func TestRecipePrepareContractAndUnit(t *testing.T) {
 		t.Fatal("prepare action not routed")
 	}
 	text := strings.Join(args, "\n")
-	for _, wanted := range []string{"--wait", "--pipe", "RuntimeMaxSec=45s", "MemoryMax=256M", "TasksMax=16", "CPUQuota=50%", "KillMode=control-group", "TemporaryFileSystem=/root:mode=0711", "BindReadOnlyPaths=/root/repos", "ReadWritePaths=/var/lib/mcpshka-executor", "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX", "RestrictNamespaces=yes", "AmbientCapabilities=CAP_SETUID CAP_SETGID", "recipe-prepare-worker"} {
+	for _, wanted := range []string{"--wait", "--pipe", "RuntimeMaxSec=45s", "MemoryMax=256M", "TasksMax=16", "CPUQuota=50%", "KillMode=control-group", "TemporaryFileSystem=/root:mode=0711", "BindReadOnlyPaths=/root/repos", "ReadWritePaths=/var/lib/mcpshka-executor", "PrivateNetwork=yes", "RestrictAddressFamilies=AF_UNIX", "RestrictNamespaces=yes", "AmbientCapabilities=CAP_SETUID CAP_SETGID", "CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER", "recipe-prepare-worker"} {
 		if !strings.Contains(text, wanted) {
 			t.Fatal("missing boundary", wanted)
 		}
@@ -60,6 +60,13 @@ func TestRecipePrepareRejectsCallerAuthority(t *testing.T) {
 		if validateRecipePrepare(a) == nil || validateExecutor(a) == nil {
 			t.Fatal("unsafe preparation accepted", a)
 		}
+	}
+	abandon := append([]string{"abandon-recipe"}, recipePrepareArgs()[1:]...)
+	if validateExecutor(abandon) != nil {
+		t.Fatal("abandon action not routed")
+	}
+	if validateExecutor(append(abandon, "make")) == nil {
+		t.Fatal("abandon accepted extra authority")
 	}
 	for _, a := range [][]string{nil, append(recipePrepareArgs(), "make")} {
 		if validateRecipePrepare(a) == nil {

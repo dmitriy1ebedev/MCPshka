@@ -177,6 +177,29 @@ func (r *Runtime) status(b binding) (executor.Snapshot, error) {
 	}
 	return s, nil
 }
+
+// prepareWindow outlasts the constructor unit (RuntimeMaxSec=45s) and the
+// bounded preparation RPC, after which no unobserved permit can still appear.
+const prepareWindow = 2 * time.Minute
+
+// abandoned turns a preparation that never sealed a permit into a verified
+// failure; any other status error stays unresolved.
+func (r *Runtime) abandoned(b binding, statusErr error) (jobs.ExternalObservation, error) {
+	if r.now().Before(b.StartedAt.Add(prepareWindow)) {
+		return jobs.ExternalObservation{}, statusErr
+	}
+	data, err := r.broker(30*time.Second, "abandon-recipe", b.Bootstrap, b.Root, b.Commit, strconv.FormatInt(b.TimeoutSeconds, 10))
+	var out struct {
+		State    string `json:"state"`
+		PermitID string `json:"permit_id"`
+	}
+	if err != nil || json.Unmarshal(data, &out) != nil || out.State != "ABANDONED" || out.PermitID != b.Pin.PermitID {
+		return jobs.ExternalObservation{}, statusErr
+	}
+	code := 1
+	return jobs.ExternalObservation{State: jobs.Failed, ExitCode: &code, ResourcesReleased: true, Error: "sealed preparation failed before any permit; nothing was launched"}, nil
+}
+
 func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObservation, error) {
 	b, err := decode(raw)
 	if err != nil {
@@ -184,7 +207,7 @@ func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObserv
 	}
 	s, err := r.status(b)
 	if err != nil {
-		return jobs.ExternalObservation{}, err
+		return r.abandoned(b, err)
 	}
 	expired := !r.now().Before(b.StartedAt.Add(time.Duration(b.TimeoutSeconds) * time.Second))
 	if s.State == "ACTIVE" && len(s.Launches) == 0 && !cancel && !expired {

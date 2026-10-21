@@ -286,6 +286,59 @@ func TestCancelAndDeadlineWithoutResultNeverInventDone(t *testing.T) {
 	}
 }
 
+func TestPermitlessPreparationFailsOnlyWithRootAbandonProof(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		elapsed time.Duration
+		reply   string
+		failed  bool
+	}{
+		{"inside-window", time.Minute, "ABANDONED", false},
+		{"root-refused", 3 * time.Minute, "", false},
+		{"foreign-permit", 3 * time.Minute, "FOREIGN", false},
+		{"abandoned", 3 * time.Minute, "ABANDONED", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, raw := testBinding(t, 60)
+			calls := [][]string{}
+			r := &Runtime{now: func() time.Time { return b.StartedAt.Add(tc.elapsed) }}
+			r.call = func(ctx context.Context, action string, args ...string) ([]byte, error) {
+				boundedCall(t, ctx, action, args)
+				calls = append(calls, append([]string(nil), args...))
+				switch {
+				case args[0] == "status":
+					return nil, executor.ErrHold
+				case args[0] == "abandon-recipe" && tc.reply == "ABANDONED":
+					return reply(t, map[string]string{"state": "ABANDONED", "permit_id": b.Pin.PermitID}), nil
+				case args[0] == "abandon-recipe" && tc.reply == "FOREIGN":
+					return reply(t, map[string]string{"state": "ABANDONED", "permit_id": strings.Repeat("f", 32)}), nil
+				case args[0] == "abandon-recipe":
+					return nil, executor.ErrHold
+				}
+				t.Fatal("permitless preparation caused a mutation", args)
+				return nil, nil
+			}
+			o, err := r.Observe(raw, false)
+			if tc.failed {
+				if err != nil || o.State != jobs.Failed || !o.ResourcesReleased || o.ExitCode == nil || *o.ExitCode != 1 {
+					t.Fatal("proven permitless preparation stayed unresolved", o, err)
+				}
+				want := []string{"abandon-recipe", b.Bootstrap, b.Root, b.Commit, "60"}
+				if !reflect.DeepEqual(calls[len(calls)-1], want) {
+					t.Fatal("abandon request not pinned to the binding", calls)
+				}
+				return
+			}
+			if err == nil || o.ResourcesReleased || o.State == jobs.Failed {
+				t.Fatal("unproven permitless preparation resolved", o, err)
+			}
+			if tc.elapsed < prepareWindow && len(calls) != 1 {
+				t.Fatal("abandon probed while the constructor may still run", calls)
+			}
+		})
+	}
+}
+
 func TestMalformedBindingFailsBeforeBroker(t *testing.T) {
 	_, valid := testBinding(t, 60)
 	for _, field := range []string{"unknown", "trailing", "pin", "bootstrap", "commit", "root", "timeout", "started"} {
