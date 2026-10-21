@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Read authenticated MosHub CI state, bound to a local source SHA and tree."""
+import argparse
+import json
+import re
+import sys
+import urllib.parse
+
+from snapshot import REPO, SHA_RE, api, git, snapshot_commit, verify_private_project
+
+RUNNING = {"created", "waiting_for_resource", "preparing", "pending", "running", "scheduled"}
+FAILED = {"failed", "canceled", "skipped", "manual"}
+STATUSES = RUNNING | FAILED | {"success"}
+JOB = "moshub-test-build"
+
+
+def require(condition):
+    if not condition:
+        raise RuntimeError("moshub_ci_evidence_invalid")
+
+
+def evaluate(source_sha, tree, snapshot_sha, pipelines, jobs):
+    """Pure fixture-testable evaluation; unknown or incomplete success is rejected."""
+    require(all(isinstance(s, str) and SHA_RE.fullmatch(s) for s in (source_sha, tree, snapshot_sha)))
+    result = {"provider": "moshub", "source_sha": source_sha, "tree": tree,
+              "state": "missing", "jobs": {}}
+    require(isinstance(pipelines, list))
+    if not pipelines:
+        return result
+    ref = "mcpshka-snapshots/" + source_sha
+    ids = []
+    for pipeline in pipelines:
+        require(isinstance(pipeline, dict))
+        require(pipeline.get("ref") == ref and pipeline.get("sha") == snapshot_sha)
+        require(type(pipeline.get("id")) is int and pipeline["id"] > 0)
+        require(pipeline.get("status") in STATUSES)
+        ids.append(pipeline["id"])
+    require(ids == sorted(set(ids), reverse=True))
+    pipeline = pipelines[0]
+    require(isinstance(jobs, list))
+    for job in jobs:
+        require(isinstance(job, dict) and job.get("name") == JOB)
+        require(job["name"] not in result["jobs"] and job.get("status") in STATUSES)
+        require(job.get("allow_failure") is False and job.get("ref") == ref)
+        require(isinstance(job.get("commit"), dict) and job["commit"].get("id") == snapshot_sha)
+        require(isinstance(job.get("pipeline"), dict) and job["pipeline"].get("id") == pipeline["id"])
+        result["jobs"][job["name"]] = job["status"]
+    status = pipeline["status"]
+    if status == "success":
+        require(result["jobs"] == {JOB: "success"})
+        state = "passed"
+    elif status in FAILED or any(s in FAILED for s in result["jobs"].values()):
+        state = "failed"
+    else:
+        state = "running"
+    result.update(state=state, pipeline_id=pipeline["id"])
+    return result
+
+
+def observe(source_sha, tree, snapshot_sha, request=api):
+    ref = "mcpshka-snapshots/" + source_sha
+    query = urllib.parse.urlencode({"ref": ref, "order_by": "id", "sort": "desc", "per_page": 100})
+    pipelines = request("/pipelines?" + query)
+    # Validate pipeline identity before using its ID to form another API request.
+    if not pipelines:
+        return evaluate(source_sha, tree, snapshot_sha, pipelines, [])
+    require(isinstance(pipelines, list) and isinstance(pipelines[0], dict))
+    latest = pipelines[0]
+    require(type(latest.get("id")) is int and latest["id"] > 0)
+    branch = request("/repository/branches/" + urllib.parse.quote(ref, safe=""))
+    require(isinstance(branch, dict) and branch.get("name") == ref)
+    require(isinstance(branch.get("commit"), dict) and branch["commit"].get("id") == snapshot_sha)
+    jobs = request(f"/pipelines/{latest['id']}/jobs?per_page=100&include_retried=false")
+    return evaluate(source_sha, tree, snapshot_sha, pipelines, jobs)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source_sha")
+    args = parser.parse_args()
+    result = {"provider": "moshub", "source_sha": args.source_sha, "tree": None,
+              "state": "failed", "jobs": {}}
+    try:
+        require(SHA_RE.fullmatch(args.source_sha) is not None)
+        tree = git(REPO, "rev-parse", args.source_sha + "^{tree}")
+        result["tree"] = tree
+        snap = snapshot_commit(args.source_sha, tree)
+        verify_private_project()
+        result = observe(args.source_sha, tree, snap)
+    except Exception:
+        result["error"] = "moshub_ci_unverified"
+    print(json.dumps(result, sort_keys=True))
+    return 0 if result["state"] == "passed" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
