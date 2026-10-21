@@ -97,10 +97,13 @@ func FetchGitVerse(ctx context.Context, h *http.Client, base, token, commit, tre
 	}
 	// The API offers no reliable ref filter: read bounded pages, match locally.
 	for page := 1; page <= 3; page++ {
-		var runs []gitverseRun
-		if err := c.gitverseGet(ctx, gitverseRepoPath+"/actions/runs?event=push&per_page=50&page="+strconv.Itoa(page), &runs); err != nil {
+		var listing struct {
+			WorkflowRuns []gitverseRun `json:"workflow_runs"`
+		}
+		if err := c.gitverseGet(ctx, gitverseRepoPath+"/actions/runs?event=push&per_page=50&page="+strconv.Itoa(page), &listing); err != nil {
 			return Evidence{}, err
 		}
+		runs := listing.WorkflowRuns
 		for _, r := range runs {
 			if r.Ref != ref || r.CommitSHA != snapshot {
 				continue

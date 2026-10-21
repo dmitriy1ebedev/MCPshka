@@ -19,10 +19,11 @@ func TestFetchGitVerseBindsSnapshotAndJobs(t *testing.T) {
 		}
 		switch {
 		case strings.HasSuffix(r.URL.Path, "/actions/runs"):
-			json.NewEncoder(w).Encode([]gitverseRun{
+			// The real API wraps runs: {"total_count": n, "workflow_runs": [...]}.
+			json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "workflow_runs": []gitverseRun{
 				{ID: 2, Ref: "refs/heads/mcpshka-snapshots/" + commit, CommitSHA: other, Status: "success"},
 				{ID: 1, Ref: "refs/heads/mcpshka-snapshots/" + commit, CommitSHA: snap, Status: "success"},
-			})
+			}})
 		case strings.HasSuffix(r.URL.Path, "/runs/1/jobs"):
 			var out struct {
 				Jobs []gitverseJob `json:"jobs"`
