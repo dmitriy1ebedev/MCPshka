@@ -299,10 +299,14 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		}
 		out = map[string]any{"schema": AdminSessionSchema, "policy": AdminSessionPolicy, "protocol": 1, "state": "available"}
 	case "begin":
-		if len(args) != 3 {
-			return nil, errors.New("begin requires session ID and authenticated owner")
+		if len(args) != 3 && len(args) != 4 {
+			return nil, errors.New("begin requires session ID, authenticated owner and optional purpose")
 		}
-		out, err = adminPasskeyBegin(args[1], args[2])
+		purpose := ""
+		if len(args) == 4 {
+			purpose = args[3]
+		}
+		out, err = adminPasskeyBegin(args[1], args[2], purpose)
 	case "status":
 		if len(args) != 3 {
 			return nil, errors.New("status requires session ID and authenticated owner")

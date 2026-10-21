@@ -49,6 +49,8 @@ type passkeySession struct {
 	ExpiresAt   time.Time            `json:"expires_at"`
 	Data        webauthn.SessionData `json:"data"`
 	Options     json.RawMessage      `json:"options"`
+	// Purpose is the operator-facing reason shown on the Face ID page.
+	Purpose string `json:"purpose,omitempty"`
 }
 type passkeyPublic struct {
 	Policy      string          `json:"policy,omitempty"`
@@ -61,6 +63,7 @@ type passkeyPublic struct {
 	Scope       string          `json:"scope,omitempty"`
 	LiveSHA     string          `json:"live_sha,omitempty"`
 	StagedSHA   string          `json:"staged_sha,omitempty"`
+	Purpose     string          `json:"purpose,omitempty"`
 }
 
 func passkeySessionPath(id string) string { return filepath.Join(taskRoot, "passkey-"+id+".json") }
@@ -279,7 +282,7 @@ func passkeyOptions(id string) (passkeyPublic, error) {
 		if err := validateAdminChallenge(p, current, time.Now()); err != nil {
 			return passkeyPublic{}, err
 		}
-		return passkeyPublic{PlanVersion: p.PlanVersion, TaskID: p.ID, State: "pending", Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, Policy: p.Policy}, nil
+		return passkeyPublic{PlanVersion: p.PlanVersion, TaskID: p.ID, State: "pending", Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, Policy: p.Policy, Purpose: p.Purpose}, nil
 	}
 	if p.PlanVersion != rootTaskPlanVersion || p.Scope != "homeassistant_automations" {
 		return passkeyPublic{}, errors.New("unsupported approval plan version; prepare a new task")

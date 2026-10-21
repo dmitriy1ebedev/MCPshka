@@ -22,6 +22,7 @@ type AdminSessionInput struct {
 }
 type AdminSessionBeginInput struct {
 	SessionID      string `json:"session_id"`
+	Purpose        string `json:"purpose,omitempty" jsonschema:"What this Face ID is for, shown on the approval page, e.g. 'Влить 0.1.155 в main: 3 коммита, CI 7/7'. Up to 300 characters."`
 	IdempotencyKey string `json:"idempotency_key"`
 }
 type AdminSessionEndInput struct {
@@ -168,7 +169,7 @@ func registerAdminSessionTools(r *toolRegistry, files *filesystem.Service) {
 			Policy      string `json:"policy"`
 			Origin      string `json:"origin"`
 			ExpiresAt   string `json:"expires_at"`
-		}](ctx, "begin", in.SessionID, owner)
+		}](ctx, append([]string{"begin"}, adminBeginArgs(in.SessionID, owner, in.Purpose)...)...)
 		if err != nil {
 			return nil, AdminSessionBeginResult{}, err
 		}
@@ -256,4 +257,11 @@ func registerAdminSessionTools(r *toolRegistry, files *filesystem.Service) {
 		out, err := runAdminSession[map[string]any](ctx, "retire-deployment", in.SessionID, owner, in.DeploymentID, in.ExpectedReceiptSHA256, in.ExpectedCurrentSHA256, in.Reason)
 		return nil, out, err
 	})
+}
+
+func adminBeginArgs(id, owner, purpose string) []string {
+	if purpose == "" {
+		return []string{id, owner}
+	}
+	return []string{id, owner, purpose}
 }

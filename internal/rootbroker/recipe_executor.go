@@ -66,7 +66,7 @@ func recipePrepareServiceArgs(args []string) (string, []string, error) {
 		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
 		"--property=RuntimeMaxSec=45s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=256M", "--property=CPUQuota=50%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=134217728",
 		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=PrivateNetwork=yes",
-		"--property=ProtectSystem=strict", "--property=ProtectHome=tmpfs", "--property=BindReadOnlyPaths=/root/repos", "--property=ReadWritePaths=" + executor.AuthorityRoot,
+		"--property=ProtectSystem=strict", "--property=TemporaryFileSystem=/root:mode=0711 /home /run/user", "--property=BindReadOnlyPaths=/root/repos", "--property=ReadWritePaths=" + executor.AuthorityRoot,
 		"--property=CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID",
 		// Git probes drop to the service UID; NoNewPrivileges plus seccomp
 		// sandboxing makes PID1 deny that setresuid without ambient caps.

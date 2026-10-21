@@ -58,7 +58,7 @@ func TestIntegrationAdminUnitsKeepFixedBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := strings.Join(prepare, "\n")
-	for _, want := range []string{"--no-block", "BindReadOnlyPaths=/root/repos " + executor.ModuleCacheRoot, "ReadWritePaths=" + executor.AuthorityRoot, "PrivateNetwork=yes", "ProtectHome=tmpfs", "NoNewPrivileges=yes", "integration-admin-worker\nintegration-test-prepare\n/root/repos/mcpshka\n"} {
+	for _, want := range []string{"--no-block", "BindReadOnlyPaths=/root/repos " + executor.ModuleCacheRoot, "ReadWritePaths=" + executor.AuthorityRoot, "PrivateNetwork=yes", "TemporaryFileSystem=/root:mode=0711", "NoNewPrivileges=yes", "integration-admin-worker\nintegration-test-prepare\n/root/repos/mcpshka\n"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("prepare unit missing %q", want)
 		}
@@ -87,5 +87,22 @@ func TestModuleTestBootstrapIsPerRepositoryAndCommit(t *testing.T) {
 	}
 	if _, _, err := executor.ModuleTestIdentity(a); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestModuleTestUnitBindsScratchAndYieldsToTheHost(t *testing.T) {
+	permit, launch := strings.Repeat("1", 32), strings.Repeat("2", 32)
+	args := moduleTestUnitArgs(permit, launch)
+	text := strings.Join(args, "\n")
+	for _, want := range []string{"BindPaths=" + executor.ModuleScratchRoot + "/" + permit + ":" + executor.ScratchMountPath,
+		"BindPaths=" + executor.AuthorityRoot + "/workspaces/" + permit + ":" + executor.WorkspaceMountPath,
+		"Nice=19", "IOSchedulingClass=idle", "CPUWeight=1", "RuntimeMaxSec=3600s", "MemoryMax=1600M", "CPUQuota=200%", "PrivateNetwork=yes"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("module unit missing %q", want)
+		}
+	}
+	tail := args[len(args)-4:]
+	if tail[0] != executorHelper || tail[1] != "executor-worker" || tail[2] != permit || tail[3] != launch {
+		t.Fatal("helper invocation must stay last and unchanged", tail)
 	}
 }

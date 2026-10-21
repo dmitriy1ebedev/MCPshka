@@ -206,5 +206,10 @@ func moduleTestUnitArgs(permitID, launchID string) []string {
 			args[i] = "--property=TasksMax=256"
 		}
 	}
-	return args
+	// Insert the scratch bind and background priority before the helper and
+	// its fixed arguments: H96 services keep CPU and IO; the test just waits.
+	tail := len(args) - 4
+	extra := []string{"--property=BindPaths=" + executor.ModuleScratchRoot + "/" + permitID + ":" + executor.ScratchMountPath,
+		"--property=Nice=19", "--property=IOSchedulingClass=idle", "--property=CPUWeight=1"}
+	return append(args[:tail:tail], append(extra, args[tail:]...)...)
 }

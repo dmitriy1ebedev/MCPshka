@@ -8,14 +8,19 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 )
 
-func adminPasskeyBegin(id, owner string) (passkeyPublic, error) {
+func adminPasskeyBegin(id, owner, purpose string) (passkeyPublic, error) {
 	if !validHex(id, 32) || !safeOwner(owner) || owner == "local-stdio" {
 		return passkeyPublic{}, errors.New("authenticated session ID and owner required")
+	}
+	if !validPurpose(purpose) {
+		return passkeyPublic{}, errors.New("purpose must be up to 300 printable characters")
 	}
 	rp, origin, err := passkeyConfig()
 	if err != nil {
@@ -57,7 +62,7 @@ func adminPasskeyBegin(id, owner string) (passkeyPublic, error) {
 	if err != nil {
 		return passkeyPublic{}, err
 	}
-	p := passkeySession{PlanVersion: adminSessionPlanVersion, ID: id, Owner: owner, Scope: adminSessionScope, Policy: AdminSessionPolicy, Generation: current.Generation, ExpiresAt: time.Now().Add(passkeySessionTTL), Data: *data, Options: raw}
+	p := passkeySession{PlanVersion: adminSessionPlanVersion, ID: id, Owner: owner, Scope: adminSessionScope, Policy: AdminSessionPolicy, Generation: current.Generation, ExpiresAt: time.Now().Add(passkeySessionTTL), Data: *data, Options: raw, Purpose: purpose}
 	if err := writeRootOnly(passkeySessionPath(id), p, true); err != nil {
 		return passkeyPublic{}, errors.New("administrative challenge already exists; inspect status")
 	}
@@ -139,4 +144,18 @@ func adminPasskeyFinish(id, blob string) (AdminSession, error) {
 		return AdminSession{}, err
 	}
 	return grant, nil
+}
+
+// validPurpose bounds the operator text shown on the Face ID page; the page
+// renders it as text, never markup.
+func validPurpose(s string) bool {
+	if !utf8.ValidString(s) || utf8.RuneCountInString(s) > 300 {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
 }

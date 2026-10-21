@@ -198,7 +198,8 @@ func moduleWorkerArgs(base []string, s RunSpec) []string {
 		}
 		args = append(args, base[i])
 	}
-	args = append(args, "--bind-fd", "4", "/scratch", "--setenv", "TMPDIR", "/scratch/tmp", "--setenv", "GOTMPDIR", "/scratch/tmp", "--setenv", "GOFLAGS", "-mod=readonly", "--setenv", "GOSUMDB", "off", "--setenv", "GOMEMLIMIT", "1200MiB", "--")
+	// Go creates GOCACHE; TMPDIR is the scratch root so it exists after cleanup.
+	args = append(args, "--bind-fd", "4", "/scratch", "--setenv", "TMPDIR", "/scratch", "--setenv", "GOTMPDIR", "/scratch", "--setenv", "GOFLAGS", "-mod=readonly", "--setenv", "GOSUMDB", "off", "--setenv", "GOMEMLIMIT", "1200MiB", "--")
 	return append(args, s.Command...)
 }
 
@@ -360,7 +361,7 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	waitErr := cmd.Wait()
 	if scratch != nil {
 		// Build cache and temp files are disposable; evidence is the result below.
-		clearModuleScratch(permitID)
+		clearModuleScratch()
 	}
 	if m.Purpose == "project-test-v1" || m.Purpose == "project-recipe-test-v1" || m.Purpose == ModuleTestPurpose {
 		code := -1

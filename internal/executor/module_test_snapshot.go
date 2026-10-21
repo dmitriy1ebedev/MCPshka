@@ -29,9 +29,12 @@ const (
 	moduleDepsDir   = "gomodcache"
 	// Disk-backed per-permit GOCACHE/TMPDIR; tmpfs would spend host RAM.
 	ModuleScratchRoot = AuthorityRoot + "/scratch"
+	// PID1 binds the permit scratch here, like the workspace: the guest UID
+	// cannot traverse the root-only authority directory to reach it.
+	ScratchMountPath  = "/run/mcpshka-executor-scratch"
 	moduleMaxFiles    = 30000
 	moduleMaxBytes    = 512 << 20
-	moduleScratchFree = 4 << 30
+	moduleScratchFree = 2 << 30
 )
 
 // moduleCacheSource is the fixed root cache; tests point it at a fixture.
@@ -285,13 +288,13 @@ func prepareModuleScratch(permit string) error {
 	return os.Chown(dir, 994, 994)
 }
 
-// openModuleScratch pins the permit scratch the guest may write: a real
-// directory owned by the guest UID, never a symlink.
+// openModuleScratch pins the permit scratch the guest may write: the unit's
+// fixed bind of a real directory owned by the guest UID, never a symlink.
 func openModuleScratch(permit string) (*os.File, error) {
 	if !idPattern.MatchString(permit) {
 		return nil, ErrHold
 	}
-	fd, err := syscall.Open(filepath.Join(ModuleScratchRoot, permit), syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	fd, err := syscall.Open(ScratchMountPath, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return nil, ErrHold
 	}
@@ -305,8 +308,8 @@ func openModuleScratch(permit string) (*os.File, error) {
 
 // clearModuleScratch empties the scratch through os.Root, so guest-created
 // symlinks cannot redirect removal outside it. Failure leaves files for cleanup.
-func clearModuleScratch(permit string) {
-	root, err := os.OpenRoot(filepath.Join(ModuleScratchRoot, permit))
+func clearModuleScratch() {
+	root, err := os.OpenRoot(ScratchMountPath)
 	if err != nil {
 		return
 	}
