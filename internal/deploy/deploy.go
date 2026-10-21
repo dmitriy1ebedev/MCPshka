@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -595,13 +597,24 @@ func validateRootOwnedHelper(path string) error {
 	return nil
 }
 
+// releaseProbeBudget covers the isolated probe's start under host load: at
+// load 15-25 a 15 s budget timed out almost every first deploy attempt
+// (BUG-20261022-37). The probe only reads a version, so one retry is safe.
+const releaseProbeBudget = 45 * time.Second
+
 func binaryVersion(parent context.Context, path string) (string, error) {
-	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	ctx, cancel := context.WithTimeout(parent, releaseProbeBudget)
 	defer cancel()
 	var out []byte
 	var err error
 	if brokerclient.Enabled() {
 		out, err = brokerclient.Run(ctx, "release-probe", path, "version")
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() && parent.Err() == nil {
+			retry, stop := context.WithTimeout(parent, releaseProbeBudget)
+			out, err = brokerclient.Run(retry, "release-probe", path, "version")
+			stop()
+		}
 	} else {
 		if os.Geteuid() == 0 {
 			return "", fmt.Errorf("root binary execution denied: isolated release probe required")

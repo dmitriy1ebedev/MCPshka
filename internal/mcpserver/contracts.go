@@ -104,6 +104,7 @@ var mutationContracts = map[string]mutationContract{
 	"ha_service_call":                   contract("ha_check_config", "ha_service_call", "idempotency_key"),
 	"roadmap_run":                       contract("roadmap_run_status", "roadmap_run_status", "idempotency_key"),
 	"agent_task":                        contract("state_status", "agent_task_status", "idempotency_key"),
+	"project_git_unlock":                contract("project_lease_status", "project_lease_status", "idempotency_key"),
 	"project_lease_admin_stale_release": contract("project_lease_status", "project_lease_status", "idempotency_key"),
 	"workflow_checkpoint_start":         contract("workflow_checkpoint_status", "workflow_checkpoint_start", "idempotency_key"),
 	"project_test":                      contract("job_status", "job_cancel", "idempotency_key"),

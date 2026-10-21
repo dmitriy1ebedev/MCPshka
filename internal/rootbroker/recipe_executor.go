@@ -340,6 +340,11 @@ func recipeTestUnitArgs(permitID, launchID, pkg string, spec executor.RunSpec) (
 		if a == "--property=PrivateNetwork=yes" && spec.EnvBuild != nil {
 			args[i] = "--property=PrivateNetwork=no"
 		}
+		// The root worker hands the environment build directory to the guest
+		// UID and publishes it; without CAP_CHOWN the build failed at chown.
+		if a == "--property=CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_KILL" && spec.EnvBuild != nil {
+			args[i] = "--property=CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_KILL CAP_CHOWN CAP_FOWNER"
+		}
 	}
 	return args, nil
 }

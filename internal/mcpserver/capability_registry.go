@@ -208,6 +208,7 @@ var capabilityAliases = map[string]string{
 	"providers_status":    "providers sites ci площадки квоты github gitverse moshub gigaide vps",
 	"roadmap_next":        "roadmap next следующий пункт фаза этап",
 	"agent_task":          "delegate agent codex claude поручить задачу другому агенту",
+	"project_git_unlock":  "git index.lock stale unlock снять блокировку git",
 	"roadmap_run":         "night run autonomous roadmap ночной режим развивай проект до конца",
 	"roadmap_run_status":  "night run report journal утренний отчёт ночной прогон",
 	"host_triage":         "triage разберись что сломалось проблемы хоста health fix",

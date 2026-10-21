@@ -119,8 +119,12 @@ func TestRecipeSealedTimeoutCannotChangeOnReplay(t *testing.T) {
 	}
 	envSpec := spec
 	envSpec.EnvBuild = &executor.EnvSpec{Kind: "python", Key: strings.Repeat("a", 32), Files: []string{"requirements.txt"}}
-	if envArgs, _ := recipeTestUnitArgs(p.PermitID, launch, "make:test", envSpec); !strings.Contains(strings.Join(envArgs, " "), "PrivateNetwork=no") {
-		t.Fatal("environment build unit lacks network")
+	envArgs, _ := recipeTestUnitArgs(p.PermitID, launch, "make:test", envSpec)
+	if joined := strings.Join(envArgs, " "); !strings.Contains(joined, "PrivateNetwork=no") || !strings.Contains(joined, "CAP_CHOWN CAP_FOWNER") {
+		t.Fatal("environment build unit lacks network or chown authority", joined)
+	}
+	if strings.Contains(strings.Join(args, " "), "CAP_CHOWN") {
+		t.Fatal("suite without an environment must not gain chown authority")
 	}
 	for _, want := range []string{"CPUQuota=200%", "MemoryMax=1600M", "Nice=19", "IOSchedulingClass=idle", "BindPaths=" + executor.ModuleScratchRoot + "/" + p.PermitID} {
 		if !strings.Contains(strings.Join(args, " "), want) {
