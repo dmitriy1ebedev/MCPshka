@@ -12,9 +12,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"mcpshka/internal/approval"
@@ -519,6 +521,13 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 			}
 			_, out, err := handler(ctx, nil, in)
 			return out, err
+		}
+	}
+	if tool.OutputSchema == nil {
+		// Default inference maps json.RawMessage to a byte array, so outputs
+		// carrying raw JSON (job external bindings) failed validation.
+		if s, err := jsonschema.For[Out](&jsonschema.ForOptions{TypeSchemas: rawJSONSchemas}); err == nil && s.Type == "object" {
+			tool.OutputSchema = s
 		}
 	}
 	mcp.AddTool(r.server, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
@@ -1350,3 +1359,6 @@ func requireLoopbackAddr(addr string) error {
 	}
 	return nil
 }
+
+// rawJSONSchemas describes embedded raw JSON as any JSON value.
+var rawJSONSchemas = map[reflect.Type]*jsonschema.Schema{reflect.TypeFor[json.RawMessage](): {}}

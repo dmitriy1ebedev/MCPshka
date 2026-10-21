@@ -20,7 +20,7 @@ type InteractiveFenceRepairInput struct {
 
 func registerInteractiveFenceRepairTools(r *toolRegistry, manager *jobs.Manager) {
 	closed := false
-	addTool(r, &mcp.Tool{Name: "project_lease_admin_fence_preview", Description: "Inspect the fixed repository's interactive fence under the authenticated owner's Face ID grant. Return exact repair pins or service-owned state; no ownership change or lease transfer.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminLegacyLeasePreviewInput) (*mcp.CallToolResult, rootbroker.InteractiveFencePreview, error) {
+	addTool(r, &mcp.Tool{Name: "project_lease_admin_fence_preview", Description: "Inspect an immediate /root/repos repository's interactive fence under the authenticated owner's Face ID grant. Return exact repair pins or service-owned state; no ownership change or lease transfer.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminLegacyLeasePreviewInput) (*mcp.CallToolResult, rootbroker.InteractiveFencePreview, error) {
 		owner, err := adminOwner(ctx)
 		if err != nil {
 			return nil, rootbroker.InteractiveFencePreview{}, err
@@ -28,7 +28,7 @@ func registerInteractiveFenceRepairTools(r *toolRegistry, manager *jobs.Manager)
 		out, err := runAdminSession[rootbroker.InteractiveFencePreview](ctx, "preview-interactive-fence", in.SessionID, owner, in.Path)
 		return nil, out, err
 	})
-	addTool(r, &mcp.Tool{Name: "project_lease_admin_fence_repair", Description: "Repair only a pinned root-owned empty interactive fence for an idle fixed repository, preserving its inode and flock. Active owner-bound Face ID grant, lease-absent writer gate, durable journal and stopped-writer proof are required. UNKNOWN requires exact reconciliation; never removes a lock or takes over a lease.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in InteractiveFenceRepairInput) (*mcp.CallToolResult, projectlease.InteractiveFenceRepairResult, error) {
+	addTool(r, &mcp.Tool{Name: "project_lease_admin_fence_repair", Description: "Repair only a pinned root-owned empty interactive fence for an idle immediate /root/repos repository, preserving its inode and flock. Active owner-bound Face ID grant, lease-absent writer gate, durable journal and stopped-writer proof are required. UNKNOWN requires exact reconciliation; never removes a lock or takes over a lease.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in InteractiveFenceRepairInput) (*mcp.CallToolResult, projectlease.InteractiveFenceRepairResult, error) {
 		var out projectlease.InteractiveFenceRepairResult
 		owner, err := adminOwner(ctx)
 		if err != nil {

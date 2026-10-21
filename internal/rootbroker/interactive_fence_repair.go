@@ -48,8 +48,11 @@ func healthyInteractiveFence(path string, uid, gid uint32) (InteractiveFencePrev
 	return InteractiveFencePreview{State: "service_owned", FenceInode: st.Ino}, nil
 }
 
+// fenceRepairRepository admits any immediate repository under /root/repos; the
+// plan still pins directory and fence inodes and requires an idle project.
+// The root-only protected integration store is never a writer project.
 func fenceRepairRepository(path string) bool {
-	return path == "/root/repos/diag" || path == legacyLeaseRepository
+	return recipeRepository.MatchString(path) && filepath.Clean(path) == path && path != "/root/repos/mcpshka-controlled"
 }
 
 func decodeFenceRepairPlan(raw string) (projectlease.InteractiveFenceRepairPlan, error) {

@@ -14,7 +14,7 @@ func fenceRepairTestPlan(path string) projectlease.InteractiveFenceRepairPlan {
 }
 
 func TestInteractiveFenceRepairFixedScopeAndPlanDecoder(t *testing.T) {
-	for _, path := range []string{legacyLeaseRepository, "/root/repos/diag"} {
+	for _, path := range []string{legacyLeaseRepository, "/root/repos/diag", "/root/repos/lane", "/root/repos/kopilka"} {
 		plan := fenceRepairTestPlan(path)
 		raw, _ := json.Marshal(plan)
 		got, err := decodeFenceRepairPlan(string(raw))
@@ -32,7 +32,9 @@ func TestInteractiveFenceRepairFixedScopeAndPlanDecoder(t *testing.T) {
 		}
 	}
 	for _, alter := range []func(*projectlease.InteractiveFenceRepairPlan){
-		func(p *projectlease.InteractiveFenceRepairPlan) { p.Path = "/root/repos/lane" },
+		func(p *projectlease.InteractiveFenceRepairPlan) { p.Path = "/root/repos/mcpshka-controlled" },
+		func(p *projectlease.InteractiveFenceRepairPlan) { p.Path = "/root/repos" },
+		func(p *projectlease.InteractiveFenceRepairPlan) { p.Path = "/etc" },
 		func(p *projectlease.InteractiveFenceRepairPlan) { p.Path = "/root/repos/diag/../diag" },
 		func(p *projectlease.InteractiveFenceRepairPlan) { p.Path = "/root/repos/diag/sub" },
 		func(p *projectlease.InteractiveFenceRepairPlan) { p.BeforeUID = 994 },
