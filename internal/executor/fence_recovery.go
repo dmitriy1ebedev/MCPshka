@@ -19,5 +19,27 @@ func (c *Controller) RecoverFence(ctx context.Context, p Pin, backend FenceBacke
 	if _, ok := backend.(stoppedObserver); !ok {
 		return ErrHold
 	}
-	return c.reconcileAdministrativeFence(ctx, p, FenceApproval{LaunchID: s.Launches[0].ID, Identity: *s.Launches[0].Identity}, backend)
+	if err := c.reconcileAdministrativeFence(ctx, p, FenceApproval{LaunchID: s.Launches[0].ID, Identity: *s.Launches[0].Identity}, backend); err != nil {
+		return err
+	}
+	releaseFencedUnits(ctx, backend, s.Launches)
+	return nil
+}
+
+// unitReleaser drops a stopped unit's leftover systemd state once its
+// fence is recorded; the permit, not the unit, carries the evidence.
+type unitReleaser interface {
+	ReleaseUnit(context.Context, string)
+}
+
+// releaseFencedUnits is best effort and runs only after the fence is durable:
+// a failed exit otherwise stays listed as a failed unit forever (BUG-16).
+func releaseFencedUnits(ctx context.Context, b FenceBackend, launches []Launch) {
+	r, ok := b.(unitReleaser)
+	if !ok {
+		return
+	}
+	for _, l := range launches {
+		r.ReleaseUnit(ctx, l.ID)
+	}
 }

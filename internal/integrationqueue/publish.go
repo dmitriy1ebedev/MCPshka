@@ -3,6 +3,10 @@ package integrationqueue
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
 )
 
 // PublishFastForward moves the working checkout of the target branch to a
@@ -40,11 +44,46 @@ func PublishFastForward(ctx context.Context, repo, targetBranch, targetHead, can
 	if dirty, err := readGit(ctx, repo, "status", "--porcelain=v1", "--untracked-files=no", "--ignore-submodules=all"); err != nil || dirty != "" {
 		return "", errors.New("target checkout has tracked changes: HOLD")
 	}
+	// A leftover index.lock made the first live publish fail with no reason
+	// given (BUG-15). Name it; clear it only when it is clearly abandoned.
+	state := "PUBLISHED"
+	if cleared, err := clearAbandonedIndexLock(ctx, repo, time.Now()); err != nil {
+		return "", err
+	} else if cleared {
+		state = "PUBLISHED_STALE_LOCK_CLEARED"
+	}
 	if _, err := readGit(ctx, repo, "merge", "--ff-only", "--no-edit", candidate); err != nil {
 		return "", errors.New("fast-forward outcome UNKNOWN; inspect checkout before retry")
 	}
 	if head, err := directTargetHead(ctx, repo, ref); err != nil || head != candidate {
 		return "", errors.New("fast-forward outcome UNKNOWN; inspect checkout before retry")
 	}
-	return "PUBLISHED", nil
+	return state, nil
+}
+
+// staleIndexLockAge is far beyond any Git operation on this checkout; a
+// younger lock may belong to a running command and is reported, not touched.
+const staleIndexLockAge = 30 * time.Minute
+
+func clearAbandonedIndexLock(ctx context.Context, repo string, now time.Time) (bool, error) {
+	gitDir, err := readGit(ctx, repo, "rev-parse", "--absolute-git-dir")
+	if err != nil || !filepath.IsAbs(gitDir) {
+		return false, errors.New("checkout Git directory unverified: HOLD")
+	}
+	lock := filepath.Join(gitDir, "index.lock")
+	info, err := os.Lstat(lock)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return false, errors.New("checkout index lock unreadable: HOLD")
+	}
+	age := now.Sub(info.ModTime()).Round(time.Second)
+	if age < staleIndexLockAge {
+		return false, fmt.Errorf("checkout index is locked by another Git operation (%s old): HOLD; retry after it finishes", age)
+	}
+	if err := os.Remove(lock); err != nil && !os.IsNotExist(err) {
+		return false, fmt.Errorf("abandoned index lock (%s old) could not be cleared: HOLD", age)
+	}
+	return true, nil
 }

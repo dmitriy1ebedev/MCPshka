@@ -293,5 +293,9 @@ func (c *Controller) Fence(ctx context.Context, p Pin, b FenceBackend) error {
 			return e
 		}
 	}
-	return c.CompleteFence(ctx, p)
+	if e = c.CompleteFence(ctx, p); e != nil {
+		return e
+	}
+	releaseFencedUnits(ctx, b, s.Launches)
+	return nil
 }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func publishFixture(t *testing.T) (repo, base, candidate string, git func(...string) string) {
@@ -81,5 +82,28 @@ func TestPublishHoldsOnDirtyMovedOrDivergedTarget(t *testing.T) {
 	git("checkout", "feature")
 	if _, err := PublishFastForward(context.Background(), repo, "main", moved, candidate); err == nil {
 		t.Fatal("published while checkout is on another branch")
+	}
+}
+
+func TestPublishNamesFreshIndexLockAndClearsAbandonedOne(t *testing.T) {
+	repo, base, candidate, git := publishFixture(t)
+	lock := filepath.Join(repo, ".git", "index.lock")
+	if err := os.WriteFile(lock, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := PublishFastForward(context.Background(), repo, "main", base, candidate)
+	if err == nil || !strings.Contains(err.Error(), "index is locked") || git("rev-parse", "HEAD") != base {
+		t.Fatal("fresh lock must hold with its reason", err)
+	}
+	if _, err := os.Stat(lock); err != nil {
+		t.Fatal("fresh lock must not be removed", err)
+	}
+	old := time.Now().Add(-staleIndexLockAge - time.Minute)
+	if err := os.Chtimes(lock, old, old); err != nil {
+		t.Fatal(err)
+	}
+	state, err := PublishFastForward(context.Background(), repo, "main", base, candidate)
+	if err != nil || state != "PUBLISHED_STALE_LOCK_CLEARED" || git("rev-parse", "HEAD") != candidate {
+		t.Fatal("abandoned lock blocked publication", state, err)
 	}
 }

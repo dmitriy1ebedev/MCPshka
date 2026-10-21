@@ -250,3 +250,16 @@ func absentUnitEvidence(raw string) bool {
 	}
 	return len(m) == 7 && m["LoadState"] == "not-found" && m["ActiveState"] == "inactive" && m["MainPID"] == "0" && m["InvocationID"] == "" && m["ControlGroup"] == "" && m["Restart"] == "no" && m["KillMode"] == "control-group"
 }
+
+// ReleaseUnit clears a fenced unit's failed state. Fixed argv, bounded time;
+// an already collected or inactive unit makes it a no-op.
+func (SystemdFence) ReleaseUnit(ctx context.Context, id string) {
+	if os.Geteuid() != 0 || !idPattern.MatchString(id) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", "reset-failed", "mcpshka-executor-"+id+".service")
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
+	_ = cmd.Run()
+}
