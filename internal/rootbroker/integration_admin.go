@@ -36,7 +36,7 @@ func validateIntegrationAdmin(args []string) error {
 		return errors.New("integration action requires the administrative session and owner")
 	}
 	switch args[0] {
-	case "integration-test-prepare", "integration-ci-prepare":
+	case "integration-test-prepare", "integration-ci-prepare", "integration-gitverse-prepare":
 		if (len(args) != 5 && len(args) != 6) || !recipeRepository.MatchString(args[3]) || filepath.Clean(args[3]) != args[3] || !validHex(args[4], 40) || (len(args) == 6 && !validAttempt(args[5])) {
 			return errors.New("module test preparation requires an immediate repository, commit and optional attempt 1-9")
 		}
@@ -77,6 +77,12 @@ func ModuleTestBootstrap(repo, commit, attempt string) string {
 
 // CIEvidenceBootstrap is ModuleTestBootstrap for the CI evidence kind: a new
 // attempt re-reads GitHub, e.g. after a rerun of a failed job.
+// GitVerseEvidenceBootstrap names GitVerse evidence apart from GitHub's, so
+// both may be sealed for one commit without sharing a permit.
+func GitVerseEvidenceBootstrap(repo, commit, attempt string) string {
+	return CIEvidenceBootstrap("gitverse:"+repo, commit, attempt)
+}
+
 func CIEvidenceBootstrap(repo, commit, attempt string) string {
 	seed := "integration-ci:" + repo + ":" + commit
 	if attempt != "" && attempt != "1" {
@@ -86,7 +92,7 @@ func CIEvidenceBootstrap(repo, commit, attempt string) string {
 }
 
 func preparesEvidence(action string) bool {
-	return action == "integration-test-prepare" || action == "integration-ci-prepare"
+	return action == "integration-test-prepare" || action == "integration-ci-prepare" || action == "integration-gitverse-prepare"
 }
 
 func validAttempt(a string) bool { return len(a) == 1 && a[0] >= '1' && a[0] <= '9' }
@@ -115,6 +121,10 @@ func integrationAdminServiceArgs(args []string) (string, []string, error) {
 		worker = append(worker, args[3], args[4], prepareAttempt(args))
 	case "integration-ci-prepare":
 		binds += " " + cievidence.TokenPath
+		network = []string{"--property=PrivateNetwork=no", "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"}
+		worker = append(worker, args[3], args[4], prepareAttempt(args))
+	case "integration-gitverse-prepare":
+		binds += " " + cievidence.GitVerseTokenPath
 		network = []string{"--property=PrivateNetwork=no", "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"}
 		worker = append(worker, args[3], args[4], prepareAttempt(args))
 	case "integration-approve":
@@ -202,6 +212,22 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 			return nil, err
 		}
 		m, err := executor.PrepareCIEvidence(ctx, CIEvidenceBootstrap(args[1], args[2], args[3]), args[1], args[2], ev)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(m)
+	case "integration-gitverse-prepare":
+		if len(args) != 4 || !recipeRepository.MatchString(args[1]) || !validHex(args[2], 40) || !validAttempt(args[3]) {
+			return nil, executor.ErrHold
+		}
+		token, err := os.ReadFile(cievidence.GitVerseTokenPath)
+		if err != nil || len(token) > 512 {
+			return nil, executor.ErrHold
+		}
+		h := &http.Client{Timeout: 30 * time.Second}
+		m, err := executor.PrepareGitVerseEvidence(ctx, GitVerseEvidenceBootstrap(args[1], args[2], args[3]), args[1], args[2], func(tree, snapshot string) (cievidence.Evidence, error) {
+			return cievidence.FetchGitVerse(ctx, h, cievidence.GitVerseAPIBase, strings.TrimSpace(string(token)), args[2], tree, snapshot)
+		})
 		if err != nil {
 			return nil, err
 		}
@@ -304,6 +330,10 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 	purpose := executor.ModuleTestPurpose
 	if args[0] == "integration-ci-prepare" {
 		pin, launch, err = executor.CIEvidenceIdentity(CIEvidenceBootstrap(args[3], args[4], prepareAttempt(args)))
+		purpose = executor.CIEvidencePurpose
+	}
+	if args[0] == "integration-gitverse-prepare" {
+		pin, launch, err = executor.CIEvidenceIdentity(GitVerseEvidenceBootstrap(args[3], args[4], prepareAttempt(args)))
 		purpose = executor.CIEvidencePurpose
 	}
 	if err != nil {

@@ -34,7 +34,10 @@ var sha = regexp.MustCompile(`^[a-f0-9]{40}$`)
 var ErrHold = errors.New("CI evidence incomplete or failing: HOLD")
 
 type Evidence struct {
-	Schema     string            `json:"schema"`
+	Schema string `json:"schema"`
+	// Provider is empty for GitHub (sealed before providers existed) or
+	// "gitverse"; it selects the repository and required check set.
+	Provider   string            `json:"provider,omitempty"`
 	Repository string            `json:"repository"`
 	HeadSHA    string            `json:"head_sha"`
 	Tree       string            `json:"tree"`
@@ -45,11 +48,11 @@ type Evidence struct {
 
 // Verify accepts only a complete, all-success record for this commit and tree.
 func (e Evidence) Verify(commit, tree string) error {
-	if e.Schema != Schema || e.Repository != Repository || !sha.MatchString(commit) || !sha.MatchString(tree) ||
-		e.HeadSHA != commit || e.Tree != tree || !sha.MatchString(e.BaseSHA) || e.CheckedAt.IsZero() || len(e.Checks) != len(RequiredChecks) {
+	if (e.Provider != "" && e.Provider != GitVerseProvider) || e.Schema != Schema || e.Repository != e.repository() || !sha.MatchString(commit) || !sha.MatchString(tree) ||
+		e.HeadSHA != commit || e.Tree != tree || !sha.MatchString(e.BaseSHA) || e.CheckedAt.IsZero() || len(e.Checks) != len(e.required()) {
 		return ErrHold
 	}
-	for _, name := range RequiredChecks {
+	for _, name := range e.required() {
 		if e.Checks[name] != "success" {
 			return fmt.Errorf("%w: %s=%q", ErrHold, name, e.Checks[name])
 		}

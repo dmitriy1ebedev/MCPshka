@@ -3,11 +3,14 @@ package executor
 import (
 	"bytes"
 	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -53,7 +56,13 @@ func PrepareCIEvidence(ctx context.Context, bootstrapID, repo, commit string, ev
 		if ev.Verify(commit, strings.TrimSpace(string(tree))) != nil {
 			return nil, ErrHold
 		}
-		if e := ciTestedTreeMatches(ctx, repo, ev.BaseSHA, commit, strings.TrimSpace(string(tree))); e != nil {
+		if ev.Provider == cievidence.GitVerseProvider {
+			// GitVerse ran on the recomputed snapshot of this exact tree.
+			snap, e := gitverseSnapshotSHA(ctx, repo, commit, strings.TrimSpace(string(tree)))
+			if e != nil || snap != ev.BaseSHA {
+				return nil, fmt.Errorf("GitVerse evidence is not for the snapshot of %s: HOLD", commit)
+			}
+		} else if e := ciTestedTreeMatches(ctx, repo, ev.BaseSHA, commit, strings.TrimSpace(string(tree))); e != nil {
 			return nil, e
 		}
 		raw, e := json.Marshal(ev)
@@ -166,5 +175,74 @@ func verifyCIEvidenceWorkspace(path string, source *SourceSnapshot) (int, string
 	if err := ev.Verify(source.Commit, ev.Tree); err != nil {
 		return 1, err.Error()
 	}
+	if ev.Provider == cievidence.GitVerseProvider {
+		return 0, "GitVerse CI passed for " + source.Commit + " (tree " + ev.Tree + ", snapshot " + ev.BaseSHA + ")"
+	}
 	return 0, "GitHub CI passed for " + source.Commit + " (tree " + ev.Tree + ", base " + ev.BaseSHA + ")"
+}
+
+// gitverseSnapshotSHA recomputes the immutable GitVerse snapshot of commit
+// (packaging/gitverse/snapshot_immutable.py): a parentless commit of the same
+// tree with fixed identity, the source's own timestamps and a fixed message.
+// Pure hashing, no Git write; it pins evidence to exactly this tree.
+func gitverseSnapshotSHA(ctx context.Context, repo, commit, tree string) (string, error) {
+	raw, err := gitSnapshotRead(ctx, repo, "cat-file", "commit", commit)
+	if err != nil {
+		return "", ErrHold
+	}
+	var author, committer string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if line == "" {
+			break
+		}
+		if rest, ok := strings.CutPrefix(line, "author "); ok {
+			author = gitIdentityTime(rest)
+		}
+		if rest, ok := strings.CutPrefix(line, "committer "); ok {
+			committer = gitIdentityTime(rest)
+		}
+	}
+	if author == "" || committer == "" {
+		return "", ErrHold
+	}
+	const who = "MCPshka Snapshot <snapshot@mcpshka.local> "
+	body := "tree " + tree + "\nauthor " + who + author + "\ncommitter " + who + committer + "\n\n" +
+		"MCPshka immutable snapshot\n\nSource-Commit: " + commit + "\nSource-Tree: " + tree + "\n"
+	sum := sha1.Sum([]byte("commit " + strconv.Itoa(len(body)) + "\x00" + body))
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// gitIdentityTime returns "<epoch> <tz>" from "Name <mail> <epoch> <tz>".
+func gitIdentityTime(s string) string {
+	f := strings.Fields(s)
+	if len(f) < 2 {
+		return ""
+	}
+	epoch, tz := f[len(f)-2], f[len(f)-1]
+	if _, err := strconv.ParseInt(epoch, 10, 64); err != nil || len(tz) != 5 || (tz[0] != '+' && tz[0] != '-') {
+		return ""
+	}
+	return epoch + " " + tz
+}
+
+// PrepareGitVerseEvidence reads the commit's tree, recomputes its GitVerse
+// snapshot, fetches the runs on exactly that snapshot and seals them.
+func PrepareGitVerseEvidence(ctx context.Context, bootstrapID, repo, commit string, fetch func(tree, snapshot string) (cievidence.Evidence, error)) (Manifest, error) {
+	if os.Geteuid() != 0 || !commitPattern.MatchString(commit) {
+		return Manifest{}, ErrHold
+	}
+	raw, e := gitSnapshotRead(ctx, repo, "rev-parse", "--verify", commit+"^{tree}")
+	if e != nil {
+		return Manifest{}, ErrHold
+	}
+	tree := strings.TrimSpace(string(raw))
+	snap, e := gitverseSnapshotSHA(ctx, repo, commit, tree)
+	if e != nil {
+		return Manifest{}, e
+	}
+	ev, e := fetch(tree, snap)
+	if e != nil {
+		return Manifest{}, e
+	}
+	return PrepareCIEvidence(ctx, bootstrapID, repo, commit, ev)
 }

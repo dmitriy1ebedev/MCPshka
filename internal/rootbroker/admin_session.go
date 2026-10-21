@@ -331,7 +331,7 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		out, err = runAdminCodexSession(ctx, args)
 	case "preview-legacy-lease", "status-legacy-lease", "recover-legacy-lease", "preview-interactive-fence", "repair-interactive-fence":
 		return runAdministrativeLeaseRecovery(ctx, args)
-	case "integration-test-prepare", "integration-ci-prepare", "integration-approve":
+	case "integration-test-prepare", "integration-ci-prepare", "integration-gitverse-prepare", "integration-approve":
 		return runIntegrationAdmin(ctx, args)
 	default:
 		return nil, errors.New("unsupported administrative session action")

@@ -28,3 +28,23 @@ jobs:
         run: |
           python3 -B -m unittest discover -s packaging/gitverse -p 'test_*.py'
           git diff --check
+
+  # Full release suite on the exact snapshot tree: the second CI the MCPshka
+  # integration gate accepts (evidence=gitverse) when GitHub is unavailable.
+  release-suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout snapshot tree
+        uses: actions/checkout@v4
+      - name: Setup pinned Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Go vet and full tests
+        run: |
+          go vet ./...
+          go test -p 2 -count=1 ./...
+      - name: Linux ARM64 cross-build
+        run: python3 packaging/lab/build_matrix.py --arch arm64
