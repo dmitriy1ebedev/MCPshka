@@ -22,6 +22,7 @@ class CITests(unittest.TestCase):
         self.assertIn(r"/^mcpshka-snapshots\/[0-9a-f]{40}$/", yaml)
         self.assertIn("- when: never", yaml)
         self.assertIn("when: always", yaml)
+        self.assertIn("tags: [appsechub]", yaml)
 
     def test_source_identity(self):
         sha, tree = "a" * 40, "b" * 40

@@ -5,6 +5,8 @@ workflow:
 
 moshub-test-build:
   image: golang:1.26.0-bookworm
+  # MosHub shared runners reject untagged jobs.
+  tags: [appsechub]
   timeout: 30m
   variables:
     GOMAXPROCS: '2'
