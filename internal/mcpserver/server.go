@@ -841,6 +841,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerRootTaskTools(registry, files)
 	registerAdminSessionTools(registry, files)
 	registerInteractiveFenceRepairTools(registry, manager)
+	registerPhaseGateTool(registry, manager)
 	registerRescueTools(registry)
 	registerCodexTools(registry, idempotencyStore)
 	registerCodexIntentTools(registry, manager.Database())

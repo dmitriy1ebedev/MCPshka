@@ -270,9 +270,11 @@ func recipeTestUnitArgs(permitID, launchID, pkg string, spec executor.RunSpec) (
 	if !executorID.MatchString(permitID) || !executorID.MatchString(launchID) || spec.Profile != "recipe-test-v1" || !executor.RecipeCommandMatches(pkg, spec.Command) || spec.TimeoutSeconds < 1 || spec.TimeoutSeconds > 1800 {
 		return nil, executor.ErrHold
 	}
-	args := executorUnitArgs(permitID, launchID)
+	// Same budget as a module test (scratch, 200% CPU at Nice 19, idle IO),
+	// bounded by the registered timeout instead of the module hour.
+	args := moduleTestUnitArgs(permitID, launchID)
 	for i, a := range args {
-		if a == "--property=RuntimeMaxSec=180s" {
+		if a == "--property=RuntimeMaxSec=3600s" {
 			args[i] = "--property=RuntimeMaxSec=" + strconv.FormatInt(spec.TimeoutSeconds, 10) + "s"
 		}
 	}

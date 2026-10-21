@@ -157,7 +157,10 @@ func readManifest(id string) (Manifest, error) {
 }
 func workerArgs(_ string, s RunSpec) []string {
 	args := []string{"--unshare-all", "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run", "--bind-fd", "3", "/workspace", "--chdir", "/workspace", "--setenv", "PATH", "/usr/bin:/bin:/usr/local/go/bin", "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C", "--setenv", "GOMAXPROCS", "1", "--setenv", "GOTOOLCHAIN", "local", "--setenv", "GOWORK", "off", "--setenv", "GOPROXY", "off", "--setenv", "GOCACHE", "/tmp/go-cache", "--setenv", "GOMODCACHE", "/tmp/go-mod", "--"}
-	if s.Profile == "project-test-v1" || s.Profile == "recipe-test-v1" {
+	if s.Profile == "recipe-test-v1" {
+		return recipeWorkerArgs(args, s)
+	}
+	if s.Profile == "project-test-v1" {
 		for i, a := range args {
 			if a == "--bind-fd" {
 				args[i] = "--ro-bind-fd"
@@ -175,16 +178,45 @@ func workerArgs(_ string, s RunSpec) []string {
 			}
 		}
 		args = args[:len(args)-1]
-		args = append(args, "--setenv", "GOMEMLIMIT", "96MiB", "--setenv", "GOGC", "30")
-		if s.Profile == "recipe-test-v1" {
-			// Non-Go suites see a read-only tree: no bytecode, temp in /tmp.
-			args = append(args, "--setenv", "PYTHONDONTWRITEBYTECODE", "1", "--setenv", "TMPDIR", "/tmp")
-		}
-		args = append(args, "--")
+		args = append(args, "--setenv", "GOMEMLIMIT", "96MiB", "--setenv", "GOGC", "30", "--")
 	}
 	if s.Profile == ModuleTestProfile {
 		return moduleWorkerArgs(args, s)
 	}
+	return append(args, s.Command...)
+}
+
+// recipeWorkerArgs runs a project's own suite like a module test: read-only
+// source, disk-backed scratch (fd 4) for build cache and temp, two CPUs. A
+// tmpfs cache inside the 512 MiB cgroup timed DIAG's go test out at 30 min.
+func recipeWorkerArgs(base []string, s RunSpec) []string {
+	args := make([]string, 0, len(base)+16)
+	for i := 0; i < len(base); i++ {
+		switch base[i] {
+		case "--bind-fd":
+			args = append(args, "--ro-bind-fd")
+			continue
+		case "--tmpfs":
+			size := "16777216"
+			if base[i+1] == "/tmp" {
+				size = "67108864"
+			}
+			args = append(args, "--size", size, "--tmpfs")
+			continue
+		case "GOMAXPROCS":
+			args = append(args, base[i], "2")
+			i++
+			continue
+		case "GOCACHE":
+			args = append(args, base[i], "/scratch/go-cache")
+			i++
+			continue
+		case "--":
+			continue
+		}
+		args = append(args, base[i])
+	}
+	args = append(args, "--bind-fd", "4", "/scratch", "--setenv", "TMPDIR", "/scratch/tmp", "--setenv", "GOTMPDIR", "/scratch/tmp", "--setenv", "GOFLAGS", "-mod=readonly", "--setenv", "GOSUMDB", "off", "--setenv", "GOMEMLIMIT", "1200MiB", "--setenv", "PYTHONDONTWRITEBYTECODE", "1", "--")
 	return append(args, s.Command...)
 }
 
@@ -294,7 +326,7 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 		maxFiles, maxBytes = snapshotLimits(m.Source.Package)
 	}
 	var scratch *os.File
-	if m.Purpose == ModuleTestPurpose {
+	if m.Purpose == ModuleTestPurpose || m.Purpose == "project-recipe-test-v1" {
 		if scratch, e = openModuleScratch(permitID); e != nil {
 			return e
 		}

@@ -73,7 +73,7 @@ func TestRecipeProfileKeepsMakeInsideReadonlySandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := strings.Join(workerArgs("", s), " ")
-	for _, want := range []string{"--ro-bind-fd 3 /workspace", "--size 268435456 --tmpfs /tmp", "--size 16777216 --tmpfs /run", "GOMEMLIMIT 96MiB", "-- make test"} {
+	for _, want := range []string{"--ro-bind-fd 3 /workspace", "--size 67108864 --tmpfs /tmp", "--size 16777216 --tmpfs /run", "--bind-fd 4 /scratch", "GOCACHE /scratch/go-cache", "GOMAXPROCS 2", "GOMEMLIMIT 1200MiB", "-- make test"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("missing %s", want)
 		}

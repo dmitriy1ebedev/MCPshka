@@ -203,6 +203,8 @@ var capabilityAliases = map[string]string{
 	"fs_find":             "find files search files найти файл поиск файлов",
 	"git_status":          "git status состояние гит",
 	"project_context":     "project context контекст проекта",
+	"phase_gate":          "phase gate verdict гейт фазы готовность закрыть этап roadmap",
+	"project_onboard":     "onboard register project profile подключить проект репозиторий",
 	"project_run":         "project task задача проекта",
 	"project_test":        "project test run tests тесты проекта",
 	"job_wait":            "job wait await completion ожидание задания",

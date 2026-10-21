@@ -114,6 +114,11 @@ func TestRecipeSealedTimeoutCannotChangeOnReplay(t *testing.T) {
 	if err != nil || !strings.Contains(strings.Join(args, " "), "RuntimeMaxSec=300s") || strings.Contains(strings.Join(args, " "), "RuntimeMaxSec=1800s") {
 		t.Fatal("unit ignored sealed TTL", err, args)
 	}
+	for _, want := range []string{"CPUQuota=200%", "MemoryMax=1600M", "Nice=19", "IOSchedulingClass=idle", "BindPaths=" + executor.ModuleScratchRoot + "/" + p.PermitID} {
+		if !strings.Contains(strings.Join(args, " "), want) {
+			t.Fatal("recipe unit lacks build budget", want)
+		}
+	}
 	for _, ttl := range []int64{0, -1, 1801} {
 		spec.TimeoutSeconds = ttl
 		if _, err := recipeTestUnitArgs(p.PermitID, launch, "make:test", spec); err == nil {

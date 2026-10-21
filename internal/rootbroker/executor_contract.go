@@ -141,7 +141,9 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	if e = validateRootOwnedExecutable(executorHelper); e != nil {
 		return nil, e
 	}
-	if m.Purpose == executor.ModuleTestPurpose {
+	if m.Purpose == executor.ModuleTestPurpose || m.Purpose == "project-recipe-test-v1" {
+		// One heavy suite at a time, refused on a saturated host; a sealed
+		// permit stays ACTIVE and the observer retries the launch later.
 		if e := executor.ModuleLaunchAdmission(args[1]); e != nil {
 			return nil, e
 		}

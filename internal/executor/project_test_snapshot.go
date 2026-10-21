@@ -308,6 +308,9 @@ func prepareSealedTest(ctx context.Context, bootstrapID, repo, commit, pkg, purp
 	if pkg == moduleTestPackage {
 		need = moduleScratchFree + moduleMaxBytes
 	}
+	if pkg == recipeTestPackage || pkg == treeTestPackage {
+		need = moduleScratchFree + 64<<20
+	}
 	if fs.Bavail*uint64(fs.Bsize) < reserve+need {
 		return Manifest{}, ErrHold
 	}
@@ -360,7 +363,7 @@ func prepareSealedTest(ctx context.Context, bootstrapID, repo, commit, pkg, purp
 	if e != nil {
 		return Manifest{}, e
 	}
-	if pkg == moduleTestPackage {
+	if usesScratch(pkg) {
 		if e = prepareModuleScratch(p.PermitID); e != nil {
 			return Manifest{}, e
 		}
@@ -426,4 +429,10 @@ func snapshotIdentity(purpose, bootstrapID string) (Pin, string) {
 		return hex.EncodeToString(sum[:16])
 	}
 	return Pin{PermitID: derive("permit"), LeaseID: derive("lease"), Generation: 1, ExecutionID: derive("execution")}, derive("launch")
+}
+
+// usesScratch marks snapshots whose suites build: Go needs a disk-backed
+// cache and temp area, a tmpfs inside the memory cgroup cannot hold it.
+func usesScratch(pkg string) bool {
+	return pkg == moduleTestPackage || pkg == recipeTestPackage || pkg == treeTestPackage
 }

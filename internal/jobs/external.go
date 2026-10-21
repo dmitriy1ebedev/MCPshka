@@ -201,3 +201,30 @@ func cloneExternal(b *ExternalBinding) *ExternalBinding {
 func validExternal(b *ExternalBinding) bool {
 	return b != nil && b.Runtime != "" && len(b.Runtime) <= 128 && len(b.Binding) > 0 && len(b.Binding) <= MaxReadLimit && json.Valid(b.Binding)
 }
+
+// SealedTestEvidence returns the newest externally sealed job whose binding
+// names exactly root and commit, so gates can cite a committed test result.
+func (m *Manager) SealedTestEvidence(root, commit string) (Snapshot, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var best *Job
+	for _, j := range m.jobs {
+		if j.External == nil || j.Workdir != root {
+			continue
+		}
+		var b struct {
+			Root   string `json:"root"`
+			Commit string `json:"commit"`
+		}
+		if json.Unmarshal(j.External.Binding, &b) != nil || b.Root != root || b.Commit != commit {
+			continue
+		}
+		if best == nil || j.StartedAt.After(best.StartedAt) {
+			best = j
+		}
+	}
+	if best == nil {
+		return Snapshot{}, false
+	}
+	return snapshot(best), true
+}
