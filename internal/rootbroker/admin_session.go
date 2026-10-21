@@ -335,6 +335,8 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		return runIntegrationAdmin(ctx, args)
 	case "roadmap-run":
 		return runRoadmapRun(ctx, args)
+	case "agent-task":
+		return runAgentTask(ctx, args)
 	default:
 		return nil, errors.New("unsupported administrative session action")
 	}

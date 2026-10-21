@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"time"
+
+	"mcpshka/internal/agents"
 )
 
 // roadmap-run SESSION OWNER REPO MAX_PHASES HOURS starts the night runner for
@@ -81,4 +83,51 @@ func runRoadmapRun(ctx context.Context, args []string) ([]byte, error) {
 		return nil, fmt.Errorf("roadmap run start UNKNOWN; inspect unit %s: %.4096s", unit, stderr.Bytes())
 	}
 	return json.Marshal(RoadmapRunStart{ID: id, Unit: unit, State: "STARTED"})
+}
+
+// agent-task SESSION OWNER ID AGENT REPO runs one delegated prompt (written by
+// the service to agents.TaskDir/<id>.prompt) with Codex or Claude Code, so
+// either agent can hand work to the other through MCPshka.
+func validateAgentTask(args []string) error {
+	if len(args) != 6 || args[0] != "agent-task" || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" ||
+		!agents.ValidTaskID(args[3]) || (args[4] != agents.Codex && args[4] != agents.Claude) ||
+		!recipeRepository.MatchString(args[5]) || filepath.Clean(args[5]) != args[5] || args[5] == "/root/repos/mcpshka-controlled" {
+		return errors.New("agent-task requires session, owner, task id, codex|claude and an immediate repository")
+	}
+	return nil
+}
+
+func agentTaskServiceArgs(args []string) []string {
+	return []string{"--unit=mcpshka-agent-task-" + args[3], "--collect", "--no-block", "--quiet",
+		"--property=Type=exec", "--property=User=root", "--property=Group=root",
+		"--property=RuntimeMaxSec=10800s", "--property=Nice=10", "--property=IOSchedulingClass=best-effort", "--property=IOSchedulingPriority=7",
+		"--property=MemoryMax=3G", "--property=TasksMax=512", "--property=KillMode=control-group",
+		"--setenv=HOME=/root", "--setenv=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
+		installedMCPshka, "agent-task", args[3], args[4], args[5]}
+}
+
+func runAgentTask(ctx context.Context, args []string) ([]byte, error) {
+	if err := validateAgentTask(args); err != nil {
+		return nil, err
+	}
+	if err := validateRootOwnedExecutable(installedMCPshka); err != nil {
+		return nil, err
+	}
+	lock, _, err := adminLegacyLeaseSession(args, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	lock.Close()
+	unit := "mcpshka-agent-task-" + args[3]
+	if alive, err := administrativeWorkerAlive(ctx, unit+".service"); err != nil || alive {
+		return nil, fmt.Errorf("agent task %s already active or unobservable: HOLD", args[3])
+	}
+	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", agentTaskServiceArgs(args)...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
+	stderr := &limitedBuffer{limit: 4096}
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil || stderr.truncated {
+		return nil, fmt.Errorf("agent task start UNKNOWN; inspect unit %s: %.4096s", unit, stderr.Bytes())
+	}
+	return json.Marshal(RoadmapRunStart{ID: args[3], Unit: unit, State: "STARTED"})
 }

@@ -33,3 +33,21 @@ func TestRoadmapRunContract(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentTaskContract(t *testing.T) {
+	ok := []string{"agent-task", strings.Repeat("a", 32), "owner", "0123456789abcdef", "claude", "/root/repos/diag"}
+	if err := validateAgentTask(ok); err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range map[int]string{3: "../x", 4: "gpt", 5: "/root/repos/mcpshka-controlled", 2: "local-stdio"} {
+		bad := append([]string(nil), ok...)
+		bad[i] = v
+		if validateAgentTask(bad) == nil {
+			t.Fatal("unsafe agent task accepted", bad)
+		}
+	}
+	args := strings.Join(agentTaskServiceArgs(ok), " ")
+	if !strings.Contains(args, installedMCPshka+" agent-task 0123456789abcdef claude /root/repos/diag") || !strings.Contains(args, "RuntimeMaxSec=10800s") {
+		t.Fatal(args)
+	}
+}

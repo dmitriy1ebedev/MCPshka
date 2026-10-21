@@ -1,0 +1,127 @@
+// Package agents runs a coding agent non-interactively for MCPshka: Codex CLI
+// or Claude Code. Both reach the same MCPshka tools, so either can take a
+// task the other started; when one hits its usage limit the caller can switch
+// to the other or wait for the reported reset.
+package agents
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"regexp"
+	"strings"
+	"time"
+)
+
+const (
+	Codex  = "codex"
+	Claude = "claude"
+)
+
+// Known lists the supported agents in default preference order.
+var Known = []string{Codex, Claude}
+
+// QuotaError reports an agent usage limit and, when the agent said so, when
+// it resets.
+type QuotaError struct {
+	Agent string
+	Reset time.Time // zero when unknown
+}
+
+func (e *QuotaError) Error() string {
+	if e.Reset.IsZero() {
+		return e.Agent + " usage limit reached"
+	}
+	return e.Agent + " usage limit reached until " + e.Reset.Format("15:04")
+}
+
+// IsQuota reports whether err is an agent usage limit.
+func IsQuota(err error) (*QuotaError, bool) {
+	var q *QuotaError
+	ok := errors.As(err, &q)
+	return q, ok
+}
+
+var (
+	codexReset  = regexp.MustCompile(`try again at (\d{1,2}):(\d{2})\s*([AP]M)`)
+	claudeReset = regexp.MustCompile(`(?i)resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)`)
+	quotaText   = regexp.MustCompile(`(?i)usage limit|rate limit reached|limit reached`)
+)
+
+// parseReset turns "10:17 PM" style times into the next such moment.
+func parseReset(text string, now time.Time) time.Time {
+	m := codexReset.FindStringSubmatch(text)
+	if m == nil {
+		if c := claudeReset.FindStringSubmatch(text); c != nil {
+			m = []string{c[0], c[1], c[2], strings.ToUpper(c[3])}
+		}
+	}
+	if m == nil {
+		return time.Time{}
+	}
+	h, min := atoi(m[1]), atoi(m[2])
+	if m[3] == "PM" && h != 12 {
+		h += 12
+	}
+	if m[3] == "AM" && h == 12 {
+		h = 0
+	}
+	t := time.Date(now.Year(), now.Month(), now.Day(), h, min, 0, 0, now.Location())
+	if !t.After(now) {
+		t = t.Add(24 * time.Hour)
+	}
+	return t
+}
+
+func atoi(s string) int {
+	n := 0
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			n = n*10 + int(r-'0')
+		}
+	}
+	return n
+}
+
+// Command builds the non-interactive invocation for an agent. Codex runs with
+// full access in dir (as the existing operator sessions do); Claude Code runs
+// in auto permission mode with MCPshka tools allowed.
+func Command(ctx context.Context, agent, dir, prompt, report string) (*exec.Cmd, error) {
+	switch agent {
+	case Codex:
+		return exec.CommandContext(ctx, "codex", "exec", "-s", "danger-full-access", "-c", "model_reasoning_effort=medium", "-C", dir, "-o", report, prompt), nil
+	case Claude:
+		cmd := exec.CommandContext(ctx, "claude", "-p", prompt, "--permission-mode", "auto", "--allowedTools", "mcp__mcpshka", "--output-format", "text")
+		cmd.Dir = dir
+		return cmd, nil
+	}
+	return nil, errors.New("unknown agent " + agent)
+}
+
+// Run executes one agent session and returns its output tail. A usage limit
+// comes back as *QuotaError with the reset time when the agent printed one.
+func Run(ctx context.Context, agent, dir, prompt, report string) (string, error) {
+	cmd, err := Command(ctx, agent, dir, prompt, report)
+	if err != nil {
+		return "", err
+	}
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	runErr := cmd.Run()
+	tail := out.String()
+	if agent == Claude && report != "" {
+		_ = os.WriteFile(report, out.Bytes(), 0640)
+	}
+	if last, err := os.ReadFile(report); err == nil && agent == Codex {
+		tail += "\n" + string(last)
+	}
+	if len(tail) > 64<<10 {
+		tail = tail[len(tail)-64<<10:]
+	}
+	if quotaText.MatchString(tail) && (runErr != nil || strings.Contains(strings.ToLower(tail), "usage limit")) {
+		return tail, &QuotaError{Agent: agent, Reset: parseReset(tail, time.Now())}
+	}
+	return tail, runErr
+}

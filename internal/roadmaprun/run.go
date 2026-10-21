@@ -14,12 +14,12 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
 
+	"mcpshka/internal/agents"
 	"mcpshka/internal/roadmapnext"
 )
 
@@ -36,6 +36,7 @@ type Phase struct {
 	Attempts   int       `json:"attempts"`
 	Verdict    string    `json:"verdict,omitempty"` // PASS, BLOCKED, ERROR
 	Head       string    `json:"head,omitempty"`
+	Agent      string    `json:"agent,omitempty"`
 	Note       string    `json:"note,omitempty"`
 }
 
@@ -59,19 +60,17 @@ type Config struct {
 	MaxPhases int           // stop after this many PASS phases
 	Budget    time.Duration // whole-run time budget
 	PhaseMax  time.Duration // one agent attempt
-	Agent     Agent
-	Gate      Gate
-	Now       func() time.Time
+	// Agents are tried in order; one that hits its usage limit is skipped
+	// until its reset, and the run waits only when all are exhausted.
+	Agents   []string
+	RunAgent func(ctx context.Context, agent, dir, prompt string) (string, error)
+	Sleep    func(ctx context.Context, d time.Duration) error
+	Gate     Gate
+	Now      func() time.Time
 }
-
-// Agent implements one phase and returns its transcript tail.
-type Agent func(ctx context.Context, dir, prompt string) (string, error)
 
 // Gate returns MCPshka's phase_gate verdict and next action.
 type Gate func(ctx context.Context, path, phase string) (verdict, head, next string, err error)
-
-// ErrQuota marks an agent that hit its usage limit: stop, resume later.
-var ErrQuota = errors.New("agent usage limit reached")
 
 var blockedLine = regexp.MustCompile(`(?m)^BLOCKED:\s*(.+)$`)
 
@@ -130,6 +129,35 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 	if c.PhaseMax <= 0 {
 		c.PhaseMax = 2 * time.Hour
 	}
+	if len(c.Agents) == 0 {
+		c.Agents = agents.Known
+	}
+	if c.Sleep == nil {
+		c.Sleep = func(ctx context.Context, d time.Duration) error {
+			t := time.NewTimer(d)
+			defer t.Stop()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-t.C:
+				return nil
+			}
+		}
+	}
+	exhausted := map[string]time.Time{}
+	pick := func() (string, time.Time) {
+		var earliest time.Time
+		for _, a := range c.Agents {
+			reset, out := exhausted[a]
+			if !out || !c.Now().Before(reset) {
+				return a, time.Time{}
+			}
+			if earliest.IsZero() || reset.Before(earliest) {
+				earliest = reset
+			}
+		}
+		return "", earliest
+	}
 	j := &Journal{ID: c.ID, Path: c.Path, Roadmap: c.Roadmap, StartedAt: c.Now().UTC(), Deadline: c.Now().Add(c.Budget).UTC(), MaxPhases: c.MaxPhases, State: "running"}
 	stop := func(reason string) (*Journal, error) {
 		j.State, j.StopReason = "stopped", reason
@@ -170,13 +198,35 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 			if left > c.PhaseMax {
 				left = c.PhaseMax
 			}
-			actx, cancel := context.WithTimeout(ctx, left)
-			tail, aerr := c.Agent(actx, c.Path, Prompt(c.Path, it, rules, blocker))
-			cancel()
-			if errors.Is(aerr, ErrQuota) {
-				ph.Verdict, ph.Note, ph.FinishedAt = "ERROR", "лимит агента", c.Now().UTC()
+			agent, wait := pick()
+			if agent == "" {
+				if wait.IsZero() || !wait.Before(j.Deadline) {
+					ph.Verdict, ph.Note, ph.FinishedAt = "ERROR", "лимиты всех агентов", c.Now().UTC()
+					j.Phases = append(j.Phases, ph)
+					return stop("лимиты всех агентов исчерпаны дольше бюджета прогона")
+				}
+				ph.Attempts--
+				ph.Note = "ждём сброса лимитов агентов до " + wait.Local().Format("15:04")
 				j.Phases = append(j.Phases, ph)
-				return stop("исчерпан лимит Codex — продолжить после сброса тем же roadmap_run")
+				_ = c.save(j)
+				j.Phases = j.Phases[:len(j.Phases)-1]
+				if err := c.Sleep(ctx, wait.Sub(c.Now())+time.Minute); err != nil {
+					return stop("прогон прерван во время ожидания сброса лимита")
+				}
+				continue
+			}
+			ph.Agent = agent
+			actx, cancel := context.WithTimeout(ctx, left)
+			tail, aerr := c.RunAgent(actx, agent, c.Path, Prompt(c.Path, it, rules, blocker))
+			cancel()
+			if q, ok := agents.IsQuota(aerr); ok {
+				reset := q.Reset
+				if reset.IsZero() {
+					reset = c.Now().Add(time.Hour)
+				}
+				exhausted[agent] = reset
+				ph.Attempts-- // a limit is not an attempt at the phase
+				continue
 			}
 			verdict, head, next, gerr := c.Gate(ctx, c.Path, it.ID)
 			ph.Head = head
@@ -211,25 +261,10 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 	}
 }
 
-// CodexAgent runs one non-interactive Codex CLI session in dir.
-func CodexAgent(report string) Agent {
-	return func(ctx context.Context, dir, prompt string) (string, error) {
-		cmd := exec.CommandContext(ctx, "codex", "exec", "-s", "danger-full-access", "-c", "model_reasoning_effort=medium", "-C", dir, "-o", report, prompt)
-		var out bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &out, &out
-		cmd.Stdin = nil
-		err := cmd.Run()
-		tail := out.String()
-		if len(tail) > 64<<10 {
-			tail = tail[len(tail)-64<<10:]
-		}
-		if last, rerr := os.ReadFile(report); rerr == nil {
-			tail += "\n" + string(last)
-		}
-		if strings.Contains(tail, "usage limit") {
-			return tail, ErrQuota
-		}
-		return tail, err
+// AgentRunner runs agents through internal/agents, one report per agent.
+func AgentRunner(reportPrefix string) func(ctx context.Context, agent, dir, prompt string) (string, error) {
+	return func(ctx context.Context, agent, dir, prompt string) (string, error) {
+		return agents.Run(ctx, agent, dir, prompt, reportPrefix+"."+agent+".md")
 	}
 }
 

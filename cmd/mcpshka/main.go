@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"mcpshka/internal/agentguide"
+	"mcpshka/internal/agents"
 	"mcpshka/internal/approval"
 	"mcpshka/internal/controlplane"
 	"mcpshka/internal/deploy"
@@ -204,6 +205,18 @@ func main() {
 		}
 	case "roadmap-run":
 		runRoadmap(os.Args[2:])
+	case "agent-task":
+		if len(os.Args) != 5 {
+			fmt.Fprintln(os.Stderr, "usage: mcpshka agent-task <id> <codex|claude> <repo>")
+			os.Exit(2)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		t, err := agents.RunTask(ctx, os.Args[2], os.Args[3], os.Args[4], agents.Run)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("%s: %s %s\n", t.ID, t.State, t.Error)
 	case "state-store-support":
 		fmt.Println("sqlite-v1")
 	case "version":
@@ -237,9 +250,9 @@ func runRoadmap(args []string) {
 		text, _ := agentguide.Read(topic)
 		rules.WriteString(text + "\n")
 	}
-	report := filepath.Join(roadmaprun.StateDir, args[0]+".agent.md")
+	report := filepath.Join(roadmaprun.StateDir, args[0]+".agent")
 	cfg := roadmaprun.Config{ID: args[0], Path: args[1], Roadmap: roadmaprun.MainRoadmap(args[1]), MaxPhases: maxPhases, Budget: time.Duration(hours) * time.Hour,
-		Agent: roadmaprun.CodexAgent(report), Gate: roadmaprun.HTTPGate("http://127.0.0.1:8765/mcp", strings.TrimSpace(string(auth)))}
+		RunAgent: roadmaprun.AgentRunner(report), Gate: roadmaprun.HTTPGate("http://127.0.0.1:8765/mcp", strings.TrimSpace(string(auth)))}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	j, err := roadmaprun.Run(ctx, cfg, rules.String())
