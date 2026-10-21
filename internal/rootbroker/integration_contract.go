@@ -25,6 +25,10 @@ func integrationUnitArgs(m executor.IntegrationLaunch) []string {
 		"--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=ProtectSystem=strict",
 		"--property=ProtectHome=read-only", "--property=ProtectControlGroups=yes", "--property=ProtectKernelModules=yes",
 		"--property=CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_KILL",
+		// Under NoNewPrivileges with seccomp-backed sandboxing systemd leaves
+		// CAP_SETUID out of root's effective set; the import reads the source
+		// repository as the service user, so keep it ambient like other units.
+		"--property=AmbientCapabilities=CAP_SETUID CAP_SETGID",
 		"--property=ReadWritePaths=" + executor.AuthorityRoot + " " + m.Claim.Repository.CommonDir,
 		"--property=InaccessiblePaths=-" + DefaultSocketPath,
 		executorHelper, "executor-integration-worker", m.Pin.PermitID, m.LaunchID}
