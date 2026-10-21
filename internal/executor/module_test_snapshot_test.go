@@ -29,7 +29,11 @@ func moduleFixtureRepo(t *testing.T, files map[string]string) (string, string) {
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte(body), 0644); err != nil {
+		mode := os.FileMode(0644)
+		if strings.HasSuffix(name, ".sh") {
+			mode = 0755
+		}
+		if err := os.WriteFile(path, []byte(body), mode); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -64,13 +68,15 @@ func writeFixture(t *testing.T, root string, files map[string]string) {
 
 func TestModuleSnapshotCopiesSourceAndListedDependenciesOnly(t *testing.T) {
 	files := map[string]string{
-		"go.mod":                     "module module.test\n\ngo 1.21\n\nrequire example.com/Dep v1.2.3\n",
-		"go.sum":                     "example.com/Dep v1.2.3 h1:abc=\nexample.com/Dep v1.2.3/go.mod h1:def=\nexample.com/absent v0.1.0 h1:ghi=\n",
-		"cmd/tool/main.go":           "package main\nfunc main() {}\n",
-		"internal/core/core.go":      "package core\n",
-		"internal/core/core_test.go": "package core\n",
-		"docs/README.md":             "must not copy",
-		".env":                       "must not copy",
+		"go.mod":                      "module module.test\n\ngo 1.21\n\nrequire example.com/Dep v1.2.3\n",
+		"go.sum":                      "example.com/Dep v1.2.3 h1:abc=\nexample.com/Dep v1.2.3/go.mod h1:def=\nexample.com/absent v0.1.0 h1:ghi=\n",
+		"cmd/tool/main.go":            "package main\nfunc main() {}\n",
+		"internal/core/core.go":       "package core\n",
+		"internal/core/core_test.go":  "package core\n",
+		"packaging/native/deploy.sh":  "#!/bin/sh\n",
+		"packaging/systemd/x.service": "[Unit]\n",
+		"docs/README.md":              "must not copy",
+		".env":                        "must not copy",
 	}
 	repo, commit := moduleFixtureRepo(t, files)
 	cache := t.TempDir()
@@ -95,7 +101,7 @@ func TestModuleSnapshotCopiesSourceAndListedDependenciesOnly(t *testing.T) {
 	if err != nil || !digestPattern.MatchString(digest) {
 		t.Fatal("module snapshot", digest, err)
 	}
-	for _, name := range []string{"go.mod", "go.sum", "cmd/tool/main.go", "internal/core/core_test.go",
+	for _, name := range []string{"go.mod", "go.sum", "cmd/tool/main.go", "internal/core/core_test.go", "packaging/native/deploy.sh", "packaging/systemd/x.service",
 		"gomodcache/example.com/!dep@v1.2.3/dep.go", "gomodcache/cache/download/example.com/!dep/@v/v1.2.3.mod", "gomodcache/cache/download/example.com/!dep/@v/v1.2.3.ziphash"} {
 		if _, err := os.Stat(filepath.Join(base, name)); err != nil {
 			t.Fatal("expected module input missing", name, err)
@@ -106,9 +112,25 @@ func TestModuleSnapshotCopiesSourceAndListedDependenciesOnly(t *testing.T) {
 			t.Fatal("unexpected input copied", name, err)
 		}
 	}
+	if info, err := os.Stat(filepath.Join(base, "packaging/native/deploy.sh")); err != nil || info.Mode().Perm() != 0444 {
+		t.Fatal("committed executable helpers must be materialized read-only", info, err)
+	}
 	info, err := os.Stat(filepath.Join(base, "gomodcache/example.com/!dep@v1.2.3"))
 	if err != nil || info.Mode().Perm() != 0555 {
 		t.Fatal("dependency directories must be sealed read-only", info, err)
+	}
+}
+
+func TestModuleSnapshotRejectsExecutableSourceOutsidePackaging(t *testing.T) {
+	repo, commit := moduleFixtureRepo(t, map[string]string{"go.mod": "module module.test\n\ngo 1.21\n", "internal/core/core.go": "package core\n", "internal/core/run.sh": "#!/bin/sh\n"})
+	list, err := projectTestTree(context.Background(), repo, commit, moduleTestPackage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	t.Cleanup(func() { unsealForCleanup(base) })
+	if _, err := materializeProjectTestSource(context.Background(), repo, moduleTestPackage, base, list); err != ErrHold {
+		t.Fatal("executable outside packaging accepted", err)
 	}
 }
 

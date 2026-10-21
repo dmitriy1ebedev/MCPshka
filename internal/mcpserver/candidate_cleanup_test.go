@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCandidateCleanupAdmissionCanonicalJobAndLease(t *testing.T) {
@@ -22,7 +23,8 @@ func TestCandidateCleanupAdmissionCanonicalJobAndLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { m.Cancel(job.ID) })
+	// Close waits for the job's final persist; Cancel alone races TempDir cleanup.
+	t.Cleanup(func() { m.Cancel(job.ID); m.Close(5 * time.Second) })
 	called := false
 	if err := candidateCleanupAdmission(m, leases, alternate, func() error { called = true; return nil }); err == nil || !strings.Contains(err.Error(), "job still pending") || called {
 		t.Fatalf("canonical job bypass: %v called=%v", err, called)

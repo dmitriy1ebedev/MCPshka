@@ -126,7 +126,7 @@ func projectTestTree(ctx context.Context, repo, commit, pkg string) ([]byte, err
 		return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "Makefile", "cmd", "internal", "schemas")
 	}
 	if pkg == moduleTestPackage {
-		return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "cmd", "internal")
+		return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "cmd", "internal", "packaging")
 	}
 	return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "internal")
 }
@@ -156,7 +156,10 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 		if pkg == moduleTestPackage {
 			allowed = moduleTestPath(name)
 		}
-		if !ok || len(parts) != 3 || parts[0] != "100644" || parts[1] != "blob" || !commitPattern.MatchString(parts[2]) || filepath.Clean(name) != name || strings.Contains(name, "\\") || !allowed {
+		// Packaging helpers are committed executable; tests only read them and
+		// every snapshot file is materialized read-only 0444 regardless.
+		mode := len(parts) == 3 && (parts[0] == "100644" || (pkg == moduleTestPackage && parts[0] == "100755" && strings.HasPrefix(name, "packaging/")))
+		if !ok || len(parts) != 3 || !mode || parts[1] != "blob" || !commitPattern.MatchString(parts[2]) || filepath.Clean(name) != name || strings.Contains(name, "\\") || !allowed {
 			return "", ErrHold
 		}
 		if len(name) > 512 || len(strings.Split(name, "/")) > 16 {

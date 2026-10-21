@@ -62,7 +62,7 @@ func moduleTestPath(name string) bool {
 			return false
 		}
 	}
-	return name == "go.mod" || name == "go.sum" || strings.HasPrefix(name, "cmd/") || strings.HasPrefix(name, "internal/")
+	return name == "go.mod" || name == "go.sum" || strings.HasPrefix(name, "cmd/") || strings.HasPrefix(name, "internal/") || strings.HasPrefix(name, "packaging/")
 }
 
 func moduleTestCommandMatches(command []string) bool {
