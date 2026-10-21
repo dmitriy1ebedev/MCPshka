@@ -15,7 +15,7 @@
 ## Как вести
 
 1. Новый релиз → `docs/releases/RELEASE_<версия>.md` + строка в «Релизах» `ROADMAP.md` + запись сверху в `roadmap/EVIDENCE_LOG.md`.
-2. Найден дефект → строка `BUG-ГГГГММДД-N` в «Реестре багов» `ROADMAP.md`; при исправлении статус `FIX-CANDIDATE vX` → `FIXED vX` после `project_verify`.
+2. Найден дефект → строка `BUG-ГГГГММДД-N` в «Реестре багов» `ROADMAP.md`; статусы, закрытие и готовые диагнозы — [BUGS.md](BUGS.md).
 3. Документ перестал быть действующим (отчёт, разовая процедура) → `git mv` в `docs/history/`.
 
 ## Действующие документы
@@ -23,6 +23,7 @@
 | Файл | Тема |
 |---|---|
 | [ADMIN_LEASE_RECOVERY.md](ADMIN_LEASE_RECOVERY.md) | Administrative main-repository lease recovery |
+| [BUGS.md](BUGS.md) | Баги: как распознать, завести, закрыть; готовые диагнозы |
 | [CAPABILITIES.md](CAPABILITIES.md) | Capability discovery |
 | [CLIENT_COMPATIBILITY.md](CLIENT_COMPATIBILITY.md) | Client compatibility |
 | [CLOUD_AI_AGENTS.md](CLOUD_AI_AGENTS.md) | Cloud AI workers for MCPshka: explicit trust and deployment boundaries |
