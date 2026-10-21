@@ -31,12 +31,15 @@ func TestBrokerPackagingAllowsOnlyBoundedTrafficCapture(t *testing.T) {
 		"CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW",
 		"AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW",
 		"NoNewPrivileges=true",
+		// Only the protected integration store is exposed from /root, read-only.
+		"ProtectHome=tmpfs",
+		"BindReadOnlyPaths=-/root/repos/mcpshka-controlled\n",
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("broker unit missing %q", want)
 		}
 	}
-	for _, forbidden := range []string{"AF_INET ", "AF_INET6", "CAP_SYS_ADMIN", "ReadWritePaths=/ "} {
+	for _, forbidden := range []string{"AF_INET ", "AF_INET6", "CAP_SYS_ADMIN", "ReadWritePaths=/ ", "ProtectHome=true", "ProtectHome=read-only", "BindPaths=", "ReadWritePaths=/root"} {
 		if strings.Contains(text, forbidden) {
 			t.Fatalf("broker unit unexpectedly contains %q", forbidden)
 		}

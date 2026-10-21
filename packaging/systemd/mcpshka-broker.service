@@ -17,7 +17,10 @@ NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true
 ProtectSystem=strict
-ProtectHome=true
+# /root stays hidden; only the root-born protected integration store is
+# visible, read-only, for integration status/launch/fence (workers get RW).
+ProtectHome=tmpfs
+BindReadOnlyPaths=-/root/repos/mcpshka-controlled
 ReadWritePaths=/var/lib/diag/traffic-runs /var/lib/mcpshka-executor /opt/homeassistant/config
 ProtectKernelTunables=true
 ProtectKernelModules=true
