@@ -7,7 +7,7 @@ MAX_INPUT=12000
 MAX_OUTPUT=48000
 
 def redact(value):
- text=str(value)
+ text='' if value is None else str(value)
  text=re.sub(r'-----BEGIN [^-]*PRIVATE KEY-----.*?-----END [^-]*PRIVATE KEY-----','[REDACTED PRIVATE KEY]',text,flags=re.S)
  text=re.sub(r'(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+',r'\1[REDACTED]',text)
  text=re.sub(r'\b(?:sk-|sk-proj-|ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{12,}','[REDACTED]',text)
@@ -85,9 +85,9 @@ def session_read(rpc,args):
   # Reserve the bounded view for newest evidence, then retain chronological display.
   for item in reversed(items[-64:]):
    kind=item.get('type')
-   if kind=='userMessage':text='\n'.join(x.get('text','') for x in item.get('content',[]) if x.get('type')=='text')
+   if kind=='userMessage':text='\n'.join((x.get('text') or '') for x in item.get('content',[]) if x.get('type')=='text')
    elif kind=='agentMessage':text=item.get('text','')
-   elif kind=='commandExecution':text='status='+str(item.get('status',''))+'\nexit='+str(item.get('exitCode'))+'\ncommand='+command_identity(item.get('command',''))+'\n'+item.get('aggregatedOutput','')
+   elif kind=='commandExecution':text='status='+redact(item.get('status'))+'\nexit='+redact(item.get('exitCode'))+'\ncommand='+command_identity(item.get('command') or '')+'\n'+(item.get('aggregatedOutput') or '')
    else:continue
    text=redact(text);raw=text.encode();truncated=len(raw)>remaining
    text=raw[:remaining].decode(errors='ignore');remaining-=len(text.encode())
