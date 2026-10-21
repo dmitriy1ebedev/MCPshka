@@ -123,6 +123,15 @@ func TestRecipeSealedTimeoutCannotChangeOnReplay(t *testing.T) {
 	if joined := strings.Join(envArgs, " "); !strings.Contains(joined, "PrivateNetwork=no") || !strings.Contains(joined, "CAP_CHOWN CAP_FOWNER") {
 		t.Fatal("environment build unit lacks network or chown authority", joined)
 	}
+	joined := strings.Join(envArgs, " ")
+	for _, want := range []string{"BindPaths=-" + executor.EnvRoot + "/" + strings.Repeat("a", 32) + ":" + executor.EnvReadyMountPath, "BindPaths=-" + executor.EnvRoot + "/" + strings.Repeat("a", 32) + ".partial:" + executor.EnvBuildMountPath} {
+		if !strings.Contains(joined, want) {
+			t.Fatal("environment bind missing", want)
+		}
+	}
+	if !strings.HasSuffix(joined, "executor-worker "+p.PermitID+" "+launch) {
+		t.Fatal("binds must precede the fixed helper arguments", joined)
+	}
 	if strings.Contains(strings.Join(args, " "), "CAP_CHOWN") {
 		t.Fatal("suite without an environment must not gain chown authority")
 	}

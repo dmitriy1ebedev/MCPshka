@@ -31,6 +31,14 @@ const EnvMount = "/env"
 
 const envReady = ".mcpshka-env-ready"
 
+// The worker unit binds the environment directories here (as PID 1 does for
+// the workspace and scratch): the guest UID cannot traverse the 0700
+// executor authority, so bwrap could not reach /proc/self/fd paths into it.
+const (
+	EnvReadyMountPath = "/run/mcpshka-executor-env"
+	EnvBuildMountPath = "/run/mcpshka-executor-env-build"
+)
+
 // EnvSpec describes how to build one environment.
 type EnvSpec struct {
 	Kind    string   `json:"kind"` // python, node
@@ -210,13 +218,12 @@ func envBuildArgs(e *EnvSpec) []string {
 // building it first in the networked sandbox when the cache lacks it. Build
 // output goes to out so a failure explains itself.
 func ensureProjectEnv(ctx context.Context, e *EnvSpec, workspace *os.File, out io.Writer) (*os.File, error) {
-	dir, ready := envReadyDir(e.Key)
+	_, ready := envReadyDir(e.Key)
+	mount := EnvReadyMountPath
 	if !ready {
-		partial, err := prepareEnvBuild(e.Key)
-		if err != nil {
-			return nil, err
-		}
-		pf, err := os.OpenFile(partial, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+		// The constructor created the partial directory; the unit bound it.
+		mount = EnvBuildMountPath
+		pf, err := openEnvMount(EnvBuildMountPath, false)
 		if err != nil {
 			return nil, err
 		}
@@ -233,17 +240,48 @@ func ensureProjectEnv(ctx context.Context, e *EnvSpec, workspace *os.File, out i
 		cancel()
 		pf.Close()
 		if runErr != nil {
-			_ = os.RemoveAll(partial)
+			// The next constructor discards the partial directory.
 			return nil, fmt.Errorf("%s environment build: %w", e.Kind, runErr)
 		}
-		if dir, err = sealEnvBuild(e.Key); err != nil {
+		if _, err = sealEnvBuild(e.Key); err != nil {
 			return nil, err
 		}
 		fmt.Fprintf(out, "[mcpshka] environment %s ready\n", e.Key)
 	} else {
 		fmt.Fprintf(out, "[mcpshka] using cached %s environment %s\n", e.Kind, e.Key)
 	}
-	return os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	// After sealing, the build bind still names the same (renamed) inode.
+	return openEnvMount(mount, true)
+}
+
+// openEnvMount opens a unit-bound environment directory: a real directory
+// owned by the guest UID; ready ones carry the completion marker.
+func openEnvMount(path string, ready bool) (*os.File, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("environment mount %s unavailable: %w", path, err)
+	}
+	var st syscall.Stat_t
+	if syscall.Fstat(int(f.Fd()), &st) != nil || st.Uid != 994 {
+		f.Close()
+		return nil, ErrHold
+	}
+	if ready {
+		if info, err := os.Lstat(filepath.Join(path, envReady)); err != nil || !info.Mode().IsRegular() {
+			f.Close()
+			return nil, errors.New("environment is not sealed: HOLD")
+		}
+	}
+	return f, nil
+}
+
+// EnvUnitBinds are the optional unit binds for an environment key.
+func EnvUnitBinds(key string) []string {
+	if !envKeyPattern.MatchString(key) {
+		return nil
+	}
+	return []string{"--property=BindPaths=-" + filepath.Join(EnvRoot, key) + ":" + EnvReadyMountPath,
+		"--property=BindPaths=-" + filepath.Join(EnvRoot, key+".partial") + ":" + EnvBuildMountPath}
 }
 
 // envBuildTimeout bounds one dependency install.

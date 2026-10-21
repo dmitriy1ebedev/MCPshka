@@ -346,5 +346,10 @@ func recipeTestUnitArgs(permitID, launchID, pkg string, spec executor.RunSpec) (
 			args[i] = "--property=CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_KILL CAP_CHOWN CAP_FOWNER"
 		}
 	}
+	if spec.EnvBuild != nil {
+		// Bind the environment directories before the fixed helper arguments.
+		tail := len(args) - 4
+		args = append(args[:tail:tail], append(executor.EnvUnitBinds(spec.EnvBuild.Key), args[tail:]...)...)
+	}
 	return args, nil
 }

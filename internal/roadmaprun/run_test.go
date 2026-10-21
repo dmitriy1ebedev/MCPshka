@@ -172,7 +172,9 @@ func TestRunnerHoldsAndLendsTheLease(t *testing.T) {
 		_ = os.WriteFile(roadmap, []byte("## P11 — z\n- [x] a\n"), 0644)
 		return "", nil
 	}
-	gate := func(ctx context.Context, path, phase string) (string, string, string, error) { return "PASS", "h", "", nil }
+	gate := func(ctx context.Context, path, phase string) (string, string, string, error) {
+		return "PASS", "h", "", nil
+	}
 	lease := &fakeLease{}
 	j, _ := Run(context.Background(), Config{ID: "r6", Path: "/p", Roadmap: roadmap, MaxPhases: 1, Budget: time.Hour, RunAgent: run, Gate: gate, Lease: lease}, "")
 	if j.State != "done" || lease.acquired != 1 || lease.released != 1 || lease.owner != "roadmap-run:r6" {

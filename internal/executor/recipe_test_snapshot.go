@@ -82,6 +82,14 @@ func PrepareTreeTest(ctx context.Context, bootstrapID, repo, commit string, time
 	if err != nil {
 		return Manifest{}, err
 	}
+	if project != nil {
+		// The worker unit binds this directory; it must exist before launch.
+		if _, ready := envReadyDir(project.Key); !ready {
+			if _, err := prepareEnvBuild(project.Key); err != nil {
+				return Manifest{}, err
+			}
+		}
+	}
 	m, err := prepareSnapshotTest(ctx, bootstrapID, repo, commit, treeTestPackage, "project-recipe-test-v1", "recipe-test-v1", append([]string(nil), argv...), timeout, func(spec *RunSpec) {
 		spec.Runtime, spec.Env, spec.EnvBuild = binds, env, project
 	})
