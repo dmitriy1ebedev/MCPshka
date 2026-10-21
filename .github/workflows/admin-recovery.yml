@@ -2,10 +2,17 @@ name: MCPshka administrative recovery acceptance
 on:
   pull_request:
     branches: [main]
+    # Draft PRs (WIP, Codex) do not spend Actions minutes; mark ready to gate.
+    types: [opened, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   admin-recovery:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     env:

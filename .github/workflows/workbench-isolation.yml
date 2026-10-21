@@ -6,14 +6,21 @@ permissions:
 on:
   pull_request:
     branches: [main]
+    # Draft PRs (WIP, Codex) do not spend Actions minutes; mark ready to gate.
+    types: [opened, synchronize, reopened, ready_for_review]
   workflow_dispatch:
     inputs:
       expected_sha:
         description: Exact reviewed commit to test
         required: true
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   isolated-workbench:
+    if: github.event_name != 'pull_request' || github.event.pull_request.draft == false
     runs-on: ubuntu-22.04
     timeout-minutes: 10
     env:
