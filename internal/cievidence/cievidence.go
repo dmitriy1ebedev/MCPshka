@@ -101,9 +101,9 @@ type checkRun struct {
 }
 
 // Fetch reads the latest run of every required check for commit, the commit's
-// tree and whether the PR base the runs merged with is an ancestor of commit.
-// GitHub tests a pull request merged into its base; integration is
-// fast-forward only, so an ancestor base means the tested tree is the commit's.
+// tree and the PR base the runs merged with. GitHub tests a pull request
+// merged into that base; the caller proves locally that the merge equals the
+// commit's tree (an ancestor base trivially does).
 func Fetch(ctx context.Context, h *http.Client, base, token, commit string) (Evidence, error) {
 	if !sha.MatchString(commit) || token == "" {
 		return Evidence{}, ErrHold
@@ -151,16 +151,6 @@ func Fetch(ctx context.Context, h *http.Client, base, token, commit string) (Evi
 		return Evidence{}, err
 	}
 	ev.Tree = commitObj.Tree.SHA
-	var compare struct {
-		Status   string `json:"status"`
-		BehindBy int    `json:"behind_by"`
-	}
-	if err := c.get(ctx, "/repos/"+Repository+"/compare/"+ev.BaseSHA+"..."+commit, &compare); err != nil {
-		return Evidence{}, err
-	}
-	if (compare.Status != "ahead" && compare.Status != "identical") || compare.BehindBy != 0 {
-		return Evidence{}, fmt.Errorf("%w: PR base is not an ancestor (%s)", ErrHold, compare.Status)
-	}
 	ev.CheckedAt = time.Now().UTC()
 	return ev, nil
 }

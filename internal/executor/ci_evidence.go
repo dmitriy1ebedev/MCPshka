@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -52,6 +53,9 @@ func PrepareCIEvidence(ctx context.Context, bootstrapID, repo, commit string, ev
 		if ev.Verify(commit, strings.TrimSpace(string(tree))) != nil {
 			return nil, ErrHold
 		}
+		if e := ciTestedTreeMatches(ctx, repo, ev.BaseSHA, commit, strings.TrimSpace(string(tree))); e != nil {
+			return nil, e
+		}
 		raw, e := json.Marshal(ev)
 		if e != nil || len(raw) > ciEvidenceMaxBytes {
 			return nil, ErrHold
@@ -74,6 +78,43 @@ func PrepareCIEvidence(ctx context.Context, bootstrapID, repo, commit string, ev
 			return snapshotDigestLimited(base, 2, ciEvidenceMaxBytes)
 		}, nil
 	})
+}
+
+// ciTestedTreeMatches proves that what CI tested is the commit's own tree.
+// GitHub tests a pull request merged into its base. When the base is an
+// ancestor that merge is the commit; otherwise (main also advanced on GitHub
+// through its own merge commits) root merges base and commit locally into a
+// private object directory and requires a clean merge with the same tree.
+func ciTestedTreeMatches(ctx context.Context, repo, base, commit, tree string) error {
+	if _, e := gitSnapshotRead(ctx, repo, "cat-file", "-e", base+"^{commit}"); e != nil {
+		return fmt.Errorf("CI base %s is not in %s; fetch the GitHub remote first: HOLD", base, repo)
+	}
+	if _, e := gitSnapshotRead(ctx, repo, "merge-base", "--is-ancestor", base, commit); e == nil {
+		return nil
+	}
+	gitDir, e := gitSnapshotRead(ctx, repo, "rev-parse", "--absolute-git-dir")
+	if e != nil {
+		return ErrHold
+	}
+	scratch, e := os.MkdirTemp("", "mcpshka-ci-merge-")
+	if e != nil {
+		return e
+	}
+	defer os.RemoveAll(scratch)
+	if os.Geteuid() == 0 {
+		if e := os.Chown(scratch, 994, 994); e != nil {
+			return e
+		}
+	}
+	env := []string{"GIT_OBJECT_DIRECTORY=" + scratch, "GIT_ALTERNATE_OBJECT_DIRECTORIES=" + filepath.Join(strings.TrimSpace(string(gitDir)), "objects")}
+	merged, e := gitSnapshotReadEnv(ctx, repo, env, "merge-tree", "--write-tree", "--no-messages", base, commit)
+	if e != nil {
+		return fmt.Errorf("CI merged the commit with diverged base %s with conflicts: HOLD", base)
+	}
+	if got := strings.TrimSpace(strings.SplitN(string(merged), "\n", 2)[0]); got != tree {
+		return fmt.Errorf("CI tested tree %s, not the commit tree %s (base %s adds changes): HOLD", got, tree, base)
+	}
+	return nil
 }
 
 // runCIEvidence mirrors a sandboxed run without a child process: register the

@@ -101,8 +101,12 @@ func TestFetchRejectsIncompleteRunsAndForeignBase(t *testing.T) {
 	if _, err := fetch(t, fixture{runs: other, compare: "ahead"}); !errors.Is(err, ErrHold) {
 		t.Fatal("check for another commit counted", err)
 	}
-	if _, err := fetch(t, fixture{runs: passing(), compare: "diverged", behind: 2}); !errors.Is(err, ErrHold) {
-		t.Fatal("non-ancestor base accepted", err)
+	noBase := passing()
+	for _, r := range noBase {
+		delete(r, "pull_requests")
+	}
+	if _, err := fetch(t, fixture{runs: noBase}); !errors.Is(err, ErrHold) {
+		t.Fatal("run without a PR base accepted", err)
 	}
 }
 

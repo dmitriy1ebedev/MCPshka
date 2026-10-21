@@ -99,10 +99,16 @@ func (b *snapshotBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 func gitSnapshotRead(ctx context.Context, repo string, args ...string) ([]byte, error) {
+	return gitSnapshotReadEnv(ctx, repo, nil, args...)
+}
+
+// gitSnapshotReadEnv adds fixed environment (e.g. a private object directory)
+// to the same service-user Git read.
+func gitSnapshotReadEnv(ctx context.Context, repo string, env []string, args ...string) ([]byte, error) {
 	fixed := []string{"--no-replace-objects", "--no-lazy-fetch", "-c", "safe.directory=" + repo, "-c", "protocol.allow=never", "-C", repo}
 	fixed = append(fixed, args...)
 	cmd := exec.CommandContext(ctx, "/usr/bin/git", fixed...)
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_LAZY_FETCH=1"}
+	cmd.Env = append([]string{"PATH=/usr/bin:/bin", "LANG=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_LAZY_FETCH=1"}, env...)
 	if os.Geteuid() == 0 {
 		account, lookupErr := user.Lookup("mcpshka")
 		credential, err := snapshotGitCredential(account, lookupErr)
