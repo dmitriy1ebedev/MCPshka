@@ -1,0 +1,21 @@
+workflow:
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^mcpshka-snapshots\/[0-9a-f]{40}$/'
+    - when: never
+
+moshub-test-build:
+  image: golang:1.26.0-bookworm
+  timeout: 30m
+  variables:
+    GOMAXPROCS: '2'
+    GIT_DEPTH: '1'
+  before_script:
+    - apt-get update -qq && apt-get install -y --no-install-recommends python3
+  script:
+    - python3 -B packaging/moshub/run_ci.py
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths:
+      - moshub-results/summary.json
+      - moshub-results/mcpshka-linux-arm64.sha256

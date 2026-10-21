@@ -1,0 +1,48 @@
+"""Offline CI contract checks; never execute Go or a build on the host."""
+import importlib.util
+import json
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+spec = importlib.util.spec_from_file_location("run_ci", Path(__file__).with_name("run_ci.py"))
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+
+
+class CITests(unittest.TestCase):
+    def test_image_matches_go_mod_and_snapshot_only(self):
+        root = Path(__file__).resolve().parents[2]
+        version = re.search(r"^go (\S+)$", (root / "go.mod").read_text(), re.M)[1]
+        yaml = (root / ".gitlab-ci.yml").read_text()
+        self.assertIn("image: golang:" + version + "-bookworm", yaml)
+        self.assertIn(r"/^mcpshka-snapshots\/[0-9a-f]{40}$/", yaml)
+        self.assertIn("- when: never", yaml)
+        self.assertIn("when: always", yaml)
+
+    def test_source_identity(self):
+        sha, tree = "a" * 40, "b" * 40
+        msg = f"Source-Commit: {sha}\nSource-Tree: {tree}\n"
+        self.assertEqual(m.identity("mcpshka-snapshots/" + sha, msg, tree), sha)
+        for branch, message, expected in [("main", msg, tree), ("mcpshka-snapshots/" + sha, msg, sha), ("mcpshka-snapshots/" + sha, msg + msg, tree)]:
+            with self.assertRaises(ValueError):
+                m.identity(branch, message, expected)
+
+    def test_success_failure_timeout_and_digest(self):
+        for codes in ([0, 0], [1, 0], [0, 1], [124, 0]):
+            with self.subTest(codes=codes), tempfile.TemporaryDirectory() as folder:
+                out = Path(folder)
+                (out / "mcpshka-linux-arm64").write_bytes(b"fixture binary")
+                effects = [subprocess.TimeoutExpired("go", 780) if code == 124 else subprocess.CompletedProcess([], code) for code in codes]
+                with patch.object(m.subprocess, "run", side_effect=effects) as run:
+                    self.assertEqual(m.run_checks("a" * 40, "b" * 40, out), int(any(codes)))
+                report = json.loads((out / "summary.json").read_text())
+                self.assertEqual(report["exit_codes"], codes)
+                self.assertEqual(report["schema"], "mcpshka.cloud-results/v1")
+                self.assertEqual(run.call_args_list[0].args[0], ["go", "test", "-p", "2", "./..."])
+                self.assertEqual((out / "mcpshka-linux-arm64.sha256").exists(), codes[1] == 0)
+                self.assertEqual(report["source_sha"], "a" * 40)
+                self.assertEqual(report["tree"], "b" * 40)
