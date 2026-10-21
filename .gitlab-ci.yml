@@ -11,10 +11,13 @@ moshub-test-build:
   variables:
     GOMAXPROCS: '2'
     GIT_DEPTH: '1'
+    GOPATH: '/home/moshub/go'
   before_script:
-    - apt-get update -qq && apt-get install -y --no-install-recommends python3
+    - apt-get update -qq && apt-get install -y --no-install-recommends python3 sqlite3 passwd util-linux
+    - useradd --create-home --uid 10001 moshub
+    - chown -R moshub:moshub "$CI_PROJECT_DIR"
   script:
-    - python3 -B packaging/moshub/run_ci.py
+    - runuser -u moshub -- python3 -B packaging/moshub/run_ci.py
   artifacts:
     when: always
     expire_in: 7 days
