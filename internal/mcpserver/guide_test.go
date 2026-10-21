@@ -5,11 +5,13 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"mcpshka/internal/agentguide"
 )
 
 func TestGuideTopicsAndToolIndex(t *testing.T) {
 	for _, topic := range []string{"index", "rules", "roadmap", "recovery", "tests", "host", "providers"} {
-		raw, err := guideFiles.ReadFile("guide/" + topic + ".md")
+		raw, err := agentguide.Read(topic)
 		if err != nil || len(raw) < 200 {
 			t.Fatal("guide topic missing", topic, err)
 		}

@@ -1,0 +1,35 @@
+package rootbroker
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestRoadmapRunContract(t *testing.T) {
+	ok := []string{"roadmap-run", strings.Repeat("a", 32), "owner", "/root/repos/diag", "5", "8"}
+	if err := validateRoadmapRun(ok); err != nil {
+		t.Fatal(err)
+	}
+	for i, v := range map[int]string{3: "/root/repos/mcpshka-controlled", 4: "0", 5: "25", 2: "local-stdio"} {
+		bad := append([]string(nil), ok...)
+		bad[i] = v
+		if validateRoadmapRun(bad) == nil {
+			t.Fatal("unsafe roadmap run accepted", bad)
+		}
+	}
+	for _, path := range []string{"/root/repos", "/etc", "/root/repos/diag/sub", "/root/repos/../x"} {
+		bad := append([]string(nil), ok...)
+		bad[3] = path
+		if validateRoadmapRun(bad) == nil {
+			t.Fatal("path accepted", path)
+		}
+	}
+	id := roadmapRunID("/root/repos/diag", time.Date(2026, 10, 21, 23, 5, 0, 0, time.UTC))
+	args := strings.Join(roadmapRunServiceArgs(ok, id), " ")
+	for _, want := range []string{"--unit=mcpshka-roadmap-diag-20261021-2305", "RuntimeMaxSec=29400s", "Nice=10", installedMCPshka + " roadmap-run " + id + " /root/repos/diag 5 8"} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("unit lacks %q: %s", want, args)
+		}
+	}
+}

@@ -8,8 +8,11 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
+	"time"
 
+	"mcpshka/internal/agentguide"
 	"mcpshka/internal/approval"
 	"mcpshka/internal/controlplane"
 	"mcpshka/internal/deploy"
@@ -17,6 +20,7 @@ import (
 	"mcpshka/internal/mcpserver"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/releaseprep"
+	"mcpshka/internal/roadmaprun"
 	"mcpshka/internal/roadmapscan"
 	"mcpshka/internal/systeminfo"
 	"mcpshka/internal/verify"
@@ -198,6 +202,8 @@ func main() {
 		if err := json.NewEncoder(os.Stdout).Encode(compact); err != nil {
 			log.Fatal(err)
 		}
+	case "roadmap-run":
+		runRoadmap(os.Args[2:])
 	case "state-store-support":
 		fmt.Println("sqlite-v1")
 	case "version":
@@ -206,4 +212,39 @@ func main() {
 		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|version]\n")
 		os.Exit(2)
 	}
+}
+
+// runRoadmap is the night runner: mcpshka roadmap-run ID PATH MAX_PHASES HOURS.
+// It is started by the broker under the owner's Face ID window.
+func runRoadmap(args []string) {
+	if len(args) != 4 {
+		fmt.Fprintln(os.Stderr, "usage: mcpshka roadmap-run <id> <repo> <max-phases> <hours>")
+		os.Exit(2)
+	}
+	var maxPhases, hours int
+	if _, err := fmt.Sscan(args[2], &maxPhases); err != nil || maxPhases < 1 || maxPhases > 62 {
+		log.Fatal("max-phases must be 1..62")
+	}
+	if _, err := fmt.Sscan(args[3], &hours); err != nil || hours < 1 || hours > 24 {
+		log.Fatal("hours must be 1..24")
+	}
+	auth, err := os.ReadFile("/etc/mcpshka/mcp-auth-header")
+	if err != nil {
+		log.Fatal(err)
+	}
+	var rules strings.Builder
+	for _, topic := range []string{"rules", "tests", "recovery"} {
+		text, _ := agentguide.Read(topic)
+		rules.WriteString(text + "\n")
+	}
+	report := filepath.Join(roadmaprun.StateDir, args[0]+".agent.md")
+	cfg := roadmaprun.Config{ID: args[0], Path: args[1], Roadmap: roadmaprun.MainRoadmap(args[1]), MaxPhases: maxPhases, Budget: time.Duration(hours) * time.Hour,
+		Agent: roadmaprun.CodexAgent(report), Gate: roadmaprun.HTTPGate("http://127.0.0.1:8765/mcp", strings.TrimSpace(string(auth)))}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	j, err := roadmaprun.Run(ctx, cfg, rules.String())
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("%s: %s (%d phases) %s\n", j.ID, j.State, len(j.Phases), j.StopReason)
 }

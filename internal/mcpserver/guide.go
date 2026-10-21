@@ -2,19 +2,17 @@ package mcpserver
 
 import (
 	"context"
-	"embed"
 	"fmt"
 	"sort"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"mcpshka/internal/agentguide"
 )
 
-// The agent guide ships inside the binary so every AI client reads the same
-// operating rules from MCPshka itself, not from a chat's memory.
-//
-//go:embed guide/*.md
-var guideFiles embed.FS
+// The agent guide ships inside the binary (internal/agentguide) so every AI
+// client reads the same operating rules from MCPshka itself.
 
 type GuideInput struct {
 	Topic string `json:"topic,omitempty" jsonschema:"index (default), rules, roadmap, recovery, tests, host, providers, tools."`
@@ -102,11 +100,11 @@ func registerGuideTool(r *toolRegistry) {
 			out.Text = r.toolIndex()
 			return nil, out, nil
 		}
-		raw, err := guideFiles.ReadFile("guide/" + topic + ".md")
+		text, err := agentguide.Read(topic)
 		if err != nil {
 			return nil, GuideResult{}, fmt.Errorf("unknown topic %q; topics: %s", topic, strings.Join(topics, ", "))
 		}
-		out.Text = string(raw)
+		out.Text = text
 		return nil, out, nil
 	})
 }

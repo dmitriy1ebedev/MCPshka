@@ -333,6 +333,8 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		return runAdministrativeLeaseRecovery(ctx, args)
 	case "integration-test-prepare", "integration-ci-prepare", "integration-gitverse-prepare", "integration-approve":
 		return runIntegrationAdmin(ctx, args)
+	case "roadmap-run":
+		return runRoadmapRun(ctx, args)
 	default:
 		return nil, errors.New("unsupported administrative session action")
 	}
