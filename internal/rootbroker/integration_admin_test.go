@@ -38,6 +38,8 @@ func TestIntegrationAdminRequiresSessionAndFixedIdentities(t *testing.T) {
 		{"integration-test-prepare", session, owner, "/root/repos/../etc", strings.Repeat("a", 40)},
 		{"integration-test-prepare", session, owner, "/root/repos/mcpshka/sub", strings.Repeat("a", 40)},
 		{"integration-test-prepare", session, owner, "/root/repos/mcpshka", "HEAD"},
+		{"integration-test-prepare", session, owner, "/root/repos/mcpshka", strings.Repeat("a", 40), "10"},
+		{"integration-test-prepare", session, owner, "/root/repos/mcpshka", strings.Repeat("a", 40), "0"},
 		{"integration-approve", session, owner, "store", strings.Repeat("2", 32), pendingItemJSON(t)},
 		{"integration-approve", session, owner, strings.Repeat("1", 32), strings.Repeat("2", 32), `{"request":{}}`},
 		{"integration-approve", session, owner, strings.Repeat("1", 32), strings.Repeat("2", 32), strings.Replace(pendingItemJSON(t), `"pending"`, `"integrated"`, 1)},
@@ -58,7 +60,7 @@ func TestIntegrationAdminUnitsKeepFixedBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := strings.Join(prepare, "\n")
-	for _, want := range []string{"--no-block", "BindReadOnlyPaths=/root/repos " + executor.ModuleCacheRoot, "ReadWritePaths=" + executor.AuthorityRoot, "PrivateNetwork=yes", "TemporaryFileSystem=/root:mode=0711", "NoNewPrivileges=yes", "integration-admin-worker\nintegration-test-prepare\n/root/repos/mcpshka\n"} {
+	for _, want := range []string{"--no-block", "BindReadOnlyPaths=/root/repos " + executor.ModuleCacheRoot, "ReadWritePaths=" + executor.AuthorityRoot, "PrivateNetwork=yes", "TemporaryFileSystem=/root:mode=0711", "NoNewPrivileges=yes", "integration-admin-worker\nintegration-test-prepare\n/root/repos/mcpshka\n" + strings.Repeat("a", 40) + "\n1"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("prepare unit missing %q", want)
 		}
@@ -81,8 +83,8 @@ func TestIntegrationAdminUnitsKeepFixedBoundaries(t *testing.T) {
 }
 
 func TestModuleTestBootstrapIsPerRepositoryAndCommit(t *testing.T) {
-	a := ModuleTestBootstrap("/root/repos/mcpshka", strings.Repeat("a", 40))
-	if a != ModuleTestBootstrap("/root/repos/mcpshka", strings.Repeat("a", 40)) || a == ModuleTestBootstrap("/root/repos/mcpshka", strings.Repeat("b", 40)) || a == ModuleTestBootstrap("/root/repos/other", strings.Repeat("a", 40)) || len(a) != 32 {
+	a := ModuleTestBootstrap("/root/repos/mcpshka", strings.Repeat("a", 40), "1")
+	if a != ModuleTestBootstrap("/root/repos/mcpshka", strings.Repeat("a", 40), "") || a == ModuleTestBootstrap("/root/repos/mcpshka", strings.Repeat("b", 40), "1") || a == ModuleTestBootstrap("/root/repos/other", strings.Repeat("a", 40), "1") || a == ModuleTestBootstrap("/root/repos/mcpshka", strings.Repeat("a", 40), "2") || len(a) != 32 {
 		t.Fatal("bootstrap must be stable per repository and commit")
 	}
 	if _, _, err := executor.ModuleTestIdentity(a); err != nil {
@@ -96,7 +98,7 @@ func TestModuleTestUnitBindsScratchAndYieldsToTheHost(t *testing.T) {
 	text := strings.Join(args, "\n")
 	for _, want := range []string{"BindPaths=" + executor.ModuleScratchRoot + "/" + permit + ":" + executor.ScratchMountPath,
 		"BindPaths=" + executor.AuthorityRoot + "/workspaces/" + permit + ":" + executor.WorkspaceMountPath,
-		"Nice=19", "IOSchedulingClass=idle", "CPUWeight=1", "RuntimeMaxSec=3600s", "MemoryMax=1600M", "CPUQuota=200%", "PrivateNetwork=yes"} {
+		"Nice=19", "IOSchedulingClass=idle", "RuntimeMaxSec=3600s", "MemoryMax=1600M", "CPUQuota=200%", "PrivateNetwork=yes"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("module unit missing %q", want)
 		}

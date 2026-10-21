@@ -26,7 +26,7 @@ import (
 // checks the grant, then hands fixed arguments to a short root unit; the
 // daemon never supplies a manifest, test result, diff digest or reviewer.
 
-// integration-test-prepare SESSION OWNER REPO COMMIT
+// integration-test-prepare SESSION OWNER REPO COMMIT [ATTEMPT]
 // integration-approve SESSION OWNER STORE PERMIT ITEM_JSON
 func validateIntegrationAdmin(args []string) error {
 	if len(args) < 3 || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" {
@@ -34,8 +34,8 @@ func validateIntegrationAdmin(args []string) error {
 	}
 	switch args[0] {
 	case "integration-test-prepare":
-		if len(args) != 5 || !recipeRepository.MatchString(args[3]) || filepath.Clean(args[3]) != args[3] || !validHex(args[4], 40) {
-			return errors.New("module test preparation requires an immediate repository and commit")
+		if (len(args) != 5 && len(args) != 6) || !recipeRepository.MatchString(args[3]) || filepath.Clean(args[3]) != args[3] || !validHex(args[4], 40) || (len(args) == 6 && !validAttempt(args[5])) {
+			return errors.New("module test preparation requires an immediate repository, commit and optional attempt 1-9")
 		}
 		return nil
 	case "integration-approve":
@@ -61,10 +61,24 @@ func decodeIntegrationItem(raw string) (integrationqueue.RuntimeItem, error) {
 	return item, nil
 }
 
-// ModuleTestBootstrap derives one permit per repository and commit, so a lost
-// reply is reconciled by preparing again: the sealed manifest is replayed.
-func ModuleTestBootstrap(repo, commit string) string {
-	return shaHex([]byte("integration-module:" + repo + ":" + commit))[:32]
+// ModuleTestBootstrap derives one permit per repository, commit and attempt,
+// so a lost reply is reconciled by preparing again: the sealed manifest is
+// replayed. A permit runs once; a later attempt is an explicit new run.
+func ModuleTestBootstrap(repo, commit, attempt string) string {
+	seed := "integration-module:" + repo + ":" + commit
+	if attempt != "" && attempt != "1" {
+		seed += ":attempt-" + attempt
+	}
+	return shaHex([]byte(seed))[:32]
+}
+
+func validAttempt(a string) bool { return len(a) == 1 && a[0] >= '1' && a[0] <= '9' }
+
+func prepareAttempt(args []string) string {
+	if len(args) == 6 {
+		return args[5]
+	}
+	return "1"
 }
 
 func integrationAdminServiceArgs(args []string) (string, []string, error) {
@@ -78,7 +92,7 @@ func integrationAdminServiceArgs(args []string) (string, []string, error) {
 	switch args[0] {
 	case "integration-test-prepare":
 		binds += " " + executor.ModuleCacheRoot
-		worker = append(worker, args[3], args[4])
+		worker = append(worker, args[3], args[4], prepareAttempt(args))
 	case "integration-approve":
 		worker = append(worker, args[2], args[3], args[4], args[5])
 	}
@@ -142,10 +156,10 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 	defer cancel()
 	switch args[0] {
 	case "integration-test-prepare":
-		if len(args) != 3 || !recipeRepository.MatchString(args[1]) || !validHex(args[2], 40) {
+		if len(args) != 4 || !recipeRepository.MatchString(args[1]) || !validHex(args[2], 40) || !validAttempt(args[3]) {
 			return nil, executor.ErrHold
 		}
-		m, err := executor.PrepareModuleTest(ctx, ModuleTestBootstrap(args[1], args[2]), args[1], args[2])
+		m, err := executor.PrepareModuleTest(ctx, ModuleTestBootstrap(args[1], args[2], args[3]), args[1], args[2])
 		if err != nil {
 			return nil, err
 		}
@@ -244,7 +258,7 @@ type modulePrepareState struct {
 // startModulePrepare returns a sealed manifest when one exists; otherwise it
 // schedules the fixed unit once. A second call while it runs reports progress.
 func startModulePrepare(ctx context.Context, args []string, unit string, command []string) ([]byte, error) {
-	pin, launch, err := executor.ModuleTestIdentity(ModuleTestBootstrap(args[3], args[4]))
+	pin, launch, err := executor.ModuleTestIdentity(ModuleTestBootstrap(args[3], args[4], prepareAttempt(args)))
 	if err != nil {
 		return nil, err
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/integrationqueue"
@@ -13,6 +14,7 @@ type IntegrationTestPrepareInput struct {
 	SessionID string `json:"admin_session_id" jsonschema:"Active Face ID administrative session that covers this task."`
 	Path      string `json:"path" jsonschema:"Canonical repository root, for example /root/repos/mcpshka."`
 	Commit    string `json:"commit" jsonschema:"Full commit SHA of the integration candidate."`
+	Attempt   int    `json:"attempt,omitempty" jsonschema:"Run number 1-9 for this commit (default 1). A permit runs once; use the next attempt to test the same commit again."`
 	// Preparation is idempotent per repository and commit; the key only
 	// satisfies the mutation contract's replay ledger.
 	IdempotencyKey string `json:"idempotency_key"`
@@ -36,7 +38,14 @@ func registerIntegrationAdminTools(r *toolRegistry, e *integrationqueue.Runtime)
 		if err != nil {
 			return nil, nil, err
 		}
-		out, err := runAdminSession[map[string]any](ctx, "integration-test-prepare", in.SessionID, owner, in.Path, in.Commit)
+		args := []string{"integration-test-prepare", in.SessionID, owner, in.Path, in.Commit}
+		if in.Attempt > 1 {
+			if in.Attempt > 9 {
+				return nil, nil, errors.New("attempt must be 1-9")
+			}
+			args = append(args, strconv.Itoa(in.Attempt))
+		}
+		out, err := runAdminSession[map[string]any](ctx, args...)
 		return nil, out, err
 	})
 	addTool(r, &mcp.Tool{Name: "integration_approve", Description: "Issue the root-sealed protected integration approval for a pending item under the active Face ID session. Root verifies the live branch and target heads, the fenced successful whole-module test of the exact commit and the protected store; the reviewer is the Face ID owner and the review digest covers the target..candidate diff. Then use integration_worker_launch.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in IntegrationApproveInput) (*mcp.CallToolResult, map[string]any, error) {
