@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"mcpshka/internal/deploy"
+	"mcpshka/internal/policy"
 	"mcpshka/internal/projectlease"
 )
 
@@ -32,6 +33,14 @@ func validateLegacyLeaseRequest(args []string) error {
 		}
 	case "repair-interactive-fence":
 		if _, err := decodeFenceRepairPlan(args[3]); err != nil {
+			return err
+		}
+	case "preview-stale-lease":
+		if !fenceRepairRepository(args[3]) {
+			return errors.New("immediate repository required")
+		}
+	case "release-stale-lease":
+		if _, err := decodeStaleReleasePlan(args[3]); err != nil {
 			return err
 		}
 	case "recover-legacy-lease":
@@ -59,7 +68,7 @@ func legacyLeaseServiceArgs(args []string) (string, []string, error) {
 		return "", nil, err
 	}
 	unit := "mcpshka-lease-recovery-" + shaHex(raw)[:32]
-	repair := args[0] == "preview-interactive-fence" || args[0] == "repair-interactive-fence"
+	repair := args[0] == "preview-interactive-fence" || args[0] == "repair-interactive-fence" || args[0] == "preview-stale-lease" || args[0] == "release-stale-lease"
 	bind := legacyLeaseRepository
 	capabilities := "CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_SYS_PTRACE"
 	if repair {
@@ -135,9 +144,40 @@ func RunLegacyLeaseWorker(args []string) ([]byte, error) {
 		out, err = adminLegacyLeaseRecover(args, time.Now())
 	case "preview-interactive-fence", "repair-interactive-fence":
 		out, err = adminInteractiveFence(args, time.Now())
+	case "preview-stale-lease", "release-stale-lease":
+		out, err = adminStaleLease(args, time.Now())
 	}
 	if err != nil {
 		return nil, err
 	}
 	return json.Marshal(out)
+}
+
+func decodeStaleReleasePlan(raw string) (projectlease.StaleReleasePlan, error) {
+	var p projectlease.StaleReleasePlan
+	d := json.NewDecoder(bytes.NewReader([]byte(raw)))
+	d.DisallowUnknownFields()
+	if len(raw) > 4096 || d.Decode(&p) != nil || d.Decode(new(any)) != io.EOF || !fenceRepairRepository(p.Path) || p.LeaseID == "" || p.Owner == "" || !validHash(p.RecordSHA256) || p.LastHeartbeat.IsZero() {
+		return p, errors.New("invalid stale lease release plan")
+	}
+	return p, nil
+}
+
+// adminStaleLease previews or releases a lease whose holder is provably
+// gone, under the owner's active Face ID window (BUG-20261020-20).
+func adminStaleLease(args []string, now time.Time) (any, error) {
+	lock, _, err := adminLegacyLeaseSession(args, now)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	s := projectlease.New("/var/lib/mcpshka/leases", policy.Default())
+	if args[0] == "preview-stale-lease" {
+		return s.PreviewStaleRelease(args[3], now)
+	}
+	p, err := decodeStaleReleasePlan(args[3])
+	if err != nil {
+		return nil, err
+	}
+	return s.ReleaseStale(p, now)
 }
