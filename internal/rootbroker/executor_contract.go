@@ -159,7 +159,7 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 		}
 		if m.Purpose == "project-recipe-test-v1" {
 			var err error
-			unitArgs, err = recipeTestUnitArgs(args[1], args[2], m.Runs[args[2]])
+			unitArgs, err = recipeTestUnitArgs(args[1], args[2], m.Source.Package, m.Runs[args[2]])
 			if err != nil {
 				return err
 			}

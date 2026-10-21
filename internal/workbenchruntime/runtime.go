@@ -11,6 +11,7 @@ import (
 	"io"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -27,9 +28,10 @@ import (
 const runtimeName = "mcpshka-workbench/v1"
 
 type Runtime struct {
-	policy *policy.Policy
-	call   func(context.Context, string, ...string) ([]byte, error)
-	now    func() time.Time
+	policy  *policy.Policy
+	call    func(context.Context, string, ...string) ([]byte, error)
+	now     func() time.Time
+	resolve func(string) (projectprofile.Resolution, error)
 }
 type binding struct {
 	Schema         string       `json:"schema"`
@@ -41,34 +43,75 @@ type binding struct {
 	Launch         string       `json:"launch"`
 	TimeoutSeconds int64        `json:"timeout_seconds"`
 	StartedAt      time.Time    `json:"started_at"`
+	// Argv is the registered test command of a whole-tree snapshot; empty
+	// means the legacy DIAG `make test` snapshot.
+	Argv []string `json:"argv,omitempty"`
 }
 
-func New(p *policy.Policy) *Runtime {
-	return &Runtime{policy: p, call: brokerclient.Run, now: time.Now}
+// New resolves project profiles through profiles (registered, repository or
+// builtin); nil falls back to repository and builtin profiles only.
+func New(p *policy.Policy, profiles ...*projectprofile.Service) *Runtime {
+	service := projectprofile.New(p)
+	if len(profiles) == 1 && profiles[0] != nil {
+		service = profiles[0]
+	}
+	return &Runtime{policy: p, call: brokerclient.Run, now: time.Now, resolve: service.Resolve}
 }
 func (r *Runtime) Name() string { return runtimeName }
 func (r *Runtime) Match(command string, args []string, root string) bool {
-	if (command != "make" && command != "/usr/bin/make") || len(args) != 1 || args[0] != "test" {
-		return false
-	}
+	_, ok := r.sealedArgv(command, args, root)
+	return ok
+}
+
+// sealedArgv admits exactly the resolved profile's test workflow. The builtin
+// DIAG profile keeps its legacy Make snapshot (nil argv); a registered or
+// repository profile seals the whole tree with its own argv.
+func (r *Runtime) sealedArgv(command string, args []string, root string) ([]string, bool) {
 	// Profile resolution probes Git without hook hardening; reject scope first.
-	if filepath.Dir(root) != "/root/repos" || filepath.Clean(root) != root {
-		return false
+	if filepath.Dir(root) != "/root/repos" || filepath.Clean(root) != root || r.resolve == nil {
+		return nil, false
 	}
-	resolved, err := projectprofile.New(r.policy).Resolve(root)
-	// These sealed inputs implement the existing DIAG profile, not arbitrary recipes.
-	return err == nil && resolved.Source == "builtin" && resolved.Profile.Name == "diag"
+	resolved, err := r.resolve(root)
+	if err != nil {
+		return nil, false
+	}
+	test, ok := resolved.Profile.Workflows["test"]
+	if !ok || !slices.Equal(args, test.Args) {
+		return nil, false
+	}
+	if resolved.Source == "builtin" {
+		legacy := resolved.Profile.Name == "diag" && (command == "make" || command == "/usr/bin/make") && test.Command == "make" && len(args) == 1 && args[0] == "test"
+		return nil, legacy
+	}
+	argv := append([]string{test.Command}, test.Args...)
+	return argv, command == test.Command && executor.ValidTreeCommand(argv)
 }
 func bootstrap(b binding) string {
-	raw, _ := json.Marshal([]any{b.Schema, b.JobID, b.Root, b.Commit, b.TimeoutSeconds, b.StartedAt})
+	fields := []any{b.Schema, b.JobID, b.Root, b.Commit, b.TimeoutSeconds, b.StartedAt}
+	if len(b.Argv) > 0 {
+		fields = append(fields, b.Argv)
+	}
+	raw, _ := json.Marshal(fields)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:16])
+}
+
+// source is the sealed snapshot kind and broker argument tail of a binding.
+func (b binding) source() (string, []string) {
+	if len(b.Argv) == 0 {
+		return "make:test", nil
+	}
+	return executor.TreeTestPackage, b.Argv
+}
+func (b binding) recipeArgs(action string) []string {
+	_, argv := b.source()
+	return append([]string{action, b.Bootstrap, b.Root, b.Commit, strconv.FormatInt(b.TimeoutSeconds, 10)}, argv...)
 }
 func decode(raw []byte) (binding, error) {
 	var b binding
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if len(raw) > 16384 || d.Decode(&b) != nil || d.Decode(new(any)) != io.EOF || b.Schema != runtimeName || b.JobID == "" || len(b.JobID) > 64 || filepath.Dir(b.Root) != "/root/repos" || filepath.Clean(b.Root) != b.Root || len(b.Commit) != 40 || b.TimeoutSeconds < 1 || b.TimeoutSeconds > 1800 || b.StartedAt.IsZero() || bootstrap(b) != b.Bootstrap {
+	if len(raw) > 16384 || d.Decode(&b) != nil || d.Decode(new(any)) != io.EOF || b.Schema != runtimeName || b.JobID == "" || len(b.JobID) > 64 || filepath.Dir(b.Root) != "/root/repos" || filepath.Clean(b.Root) != b.Root || len(b.Commit) != 40 || b.TimeoutSeconds < 1 || b.TimeoutSeconds > 1800 || b.StartedAt.IsZero() || bootstrap(b) != b.Bootstrap || (len(b.Argv) > 0 && !executor.ValidTreeCommand(b.Argv)) {
 		return b, errors.New("invalid Workbench binding: HOLD")
 	}
 	commit, err := hex.DecodeString(b.Commit)
@@ -103,7 +146,8 @@ func safeGit(ctx context.Context, root string, args ...string) (string, error) {
 	return strings.TrimSpace(out.String()), nil
 }
 func (r *Runtime) Plan(id, command string, args []string, root string, opts jobs.StartOptions) (json.RawMessage, error) {
-	if !r.Match(command, args, root) || filepath.Dir(root) != "/root/repos" {
+	argv, ok := r.sealedArgv(command, args, root)
+	if !ok || filepath.Dir(root) != "/root/repos" {
 		return nil, errors.New("unsupported sealed recipe scope")
 	}
 	resolved, err := filepath.EvalSymlinks(root)
@@ -127,7 +171,7 @@ func (r *Runtime) Plan(id, command string, args []string, root string, opts jobs
 	if err != nil {
 		return nil, err
 	}
-	b := binding{Schema: runtimeName, JobID: id, Root: root, Commit: commit, TimeoutSeconds: int64(opts.Timeout / time.Second), StartedAt: r.now().UTC()}
+	b := binding{Schema: runtimeName, JobID: id, Root: root, Commit: commit, TimeoutSeconds: int64(opts.Timeout / time.Second), StartedAt: r.now().UTC(), Argv: argv}
 	b.Bootstrap = bootstrap(b)
 	b.Pin, b.Launch, err = rootbroker.RecipePrepareIdentity(b.Bootstrap)
 	if err != nil {
@@ -150,12 +194,13 @@ func (r *Runtime) Start(raw json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	data, err := r.broker(50*time.Second, "prepare-recipe", b.Bootstrap, b.Root, b.Commit, strconv.FormatInt(b.TimeoutSeconds, 10))
+	data, err := r.broker(50*time.Second, b.recipeArgs("prepare-recipe")...)
 	if err != nil {
 		return err
 	}
+	pkg, _ := b.source()
 	var m executor.Manifest
-	if json.Unmarshal(data, &m) != nil || m.Pin != b.Pin || m.Purpose != "project-recipe-test-v1" || m.Source == nil || m.Source.Repo != b.Root || m.Source.Commit != b.Commit || m.Source.Package != "make:test" || len(m.Runs) != 1 || m.Runs[b.Launch].TimeoutSeconds != b.TimeoutSeconds {
+	if json.Unmarshal(data, &m) != nil || m.Pin != b.Pin || m.Purpose != "project-recipe-test-v1" || m.Source == nil || m.Source.Repo != b.Root || m.Source.Commit != b.Commit || m.Source.Package != pkg || len(m.Runs) != 1 || m.Runs[b.Launch].TimeoutSeconds != b.TimeoutSeconds {
 		return errors.New("sealed preparation differs: UNKNOWN")
 	}
 	_, err = r.broker(15*time.Second, "launch", b.Pin.PermitID, b.Launch)
@@ -167,7 +212,8 @@ func (r *Runtime) status(b binding) (executor.Snapshot, error) {
 	if err != nil {
 		return s, err
 	}
-	if json.Unmarshal(data, &s) != nil || s.Pin != b.Pin || s.Source == nil || s.Source.Repo != b.Root || s.Source.Commit != b.Commit || s.Source.Package != "make:test" || len(s.Launches) > 1 {
+	pkg, _ := b.source()
+	if json.Unmarshal(data, &s) != nil || s.Pin != b.Pin || s.Source == nil || s.Source.Repo != b.Root || s.Source.Commit != b.Commit || s.Source.Package != pkg || len(s.Launches) > 1 {
 		return s, errors.New("root executor observation differs: HOLD")
 	}
 	for _, l := range s.Launches {
@@ -188,7 +234,7 @@ func (r *Runtime) abandoned(b binding, statusErr error) (jobs.ExternalObservatio
 	if r.now().Before(b.StartedAt.Add(prepareWindow)) {
 		return jobs.ExternalObservation{}, statusErr
 	}
-	data, err := r.broker(30*time.Second, "abandon-recipe", b.Bootstrap, b.Root, b.Commit, strconv.FormatInt(b.TimeoutSeconds, 10))
+	data, err := r.broker(30*time.Second, b.recipeArgs("abandon-recipe")...)
 	var out struct {
 		State    string `json:"state"`
 		PermitID string `json:"permit_id"`

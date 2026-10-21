@@ -79,10 +79,25 @@ func TestRecipeProfileKeepsMakeInsideReadonlySandbox(t *testing.T) {
 		}
 	}
 	for _, command := range [][]string{{"make", "build"}, {"make", "test", "GO=/evil"}, {"go", "test", "-p", "1", "./internal/probe"}, {"python3", "-I", "-c", "print(1)"}} {
-		s.Command = command
-		if s.validate() == nil {
-			t.Fatalf("recipe accepted %v", command)
+		if RecipeCommandMatches(recipeTestPackage, command) {
+			t.Fatalf("Make snapshot accepted %v", command)
 		}
+		if !RecipeCommandMatches(treeTestPackage, command) {
+			t.Fatalf("registered tree argv rejected %v", command)
+		}
+	}
+	for _, command := range [][]string{{"/usr/bin/make", "test"}, {"../x"}, {"./../x"}, {"./.git/hooks/x"}, {"sh", "a\nb"}, {""}, {}} {
+		s.Command = command
+		if s.validate() == nil || RecipeCommandMatches(treeTestPackage, command) {
+			t.Fatalf("unsafe argv accepted %q", command)
+		}
+	}
+	s.Command = []string{"./tests/run_safe.sh"}
+	if err := s.validate(); err != nil {
+		t.Fatal("committed script rejected", err)
+	}
+	if args := strings.Join(workerArgs("", s), " "); !strings.Contains(args, "PYTHONDONTWRITEBYTECODE 1") || !strings.HasSuffix(args, "-- ./tests/run_safe.sh") {
+		t.Fatal("tree sandbox environment missing", args)
 	}
 	s.Command = []string{"make", "test"}
 	s.TimeoutSeconds = 0
@@ -90,6 +105,25 @@ func TestRecipeProfileKeepsMakeInsideReadonlySandbox(t *testing.T) {
 		s.Profile = profile
 		if s.validate() == nil {
 			t.Fatalf("Make admitted to %s", profile)
+		}
+	}
+}
+
+func TestTreeSnapshotPathAndModeBoundary(t *testing.T) {
+	for _, name := range []string{"AGENTS.md", "tests/run_safe.sh", "lane/core.py"} {
+		if !treeTestPath(name) {
+			t.Fatalf("tracked file rejected: %s", name)
+		}
+	}
+	for _, name := range []string{".git/config", "a/.git/x", "../x", "/etc/passwd", "a/../b", "a\\b", "."} {
+		if treeTestPath(name) {
+			t.Fatalf("outside input accepted: %s", name)
+		}
+	}
+	for _, mode := range []string{"120000", "160000"} {
+		bad := []byte(mode + " blob " + strings.Repeat("a", 40) + "\tlink\x00")
+		if _, err := materializeProjectTestSource(context.Background(), t.TempDir(), treeTestPackage, t.TempDir(), bad); err == nil {
+			t.Fatal("link or submodule accepted", mode)
 		}
 	}
 }

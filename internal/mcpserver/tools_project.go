@@ -63,6 +63,43 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 	})
 
 	addTool(registry, &mcp.Tool{
+		Name:        "project_onboard_preview",
+		Description: "Draft a reusable workflow profile for any repository from its markers (Make/Go/Python/Node). Read-only; review and override, then register with project_onboard.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectProfileInput) (*mcp.CallToolResult, ProjectOnboardPreview, error) {
+		out := ProjectOnboardPreview{}
+		if current, err := profiles.Resolve(in.Path); err == nil {
+			out.Current = &current
+		}
+		proposed, err := profiles.Propose(in.Path)
+		if err != nil {
+			out.ProposalError = err.Error()
+		} else {
+			out.Proposed = &proposed
+		}
+		return nil, out, nil
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "project_onboard",
+		Description: "Register (or replace) the reviewed workflow profile of any repository under /root/repos, shared by all its worktrees. project_test/project_run then use its test workflow; a registered test runs sealed: every tracked file of the committed HEAD, offline, read-only, bounded. Without profile the drafted proposal is registered.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectOnboardInput) (*mcp.CallToolResult, projectprofile.Resolution, error) {
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_onboard", in, func() (projectprofile.Resolution, error) {
+			profile := in.Profile
+			if profile == nil {
+				proposed, err := profiles.Propose(in.Path)
+				if err != nil {
+					return projectprofile.Resolution{}, err
+				}
+				profile = &proposed
+			}
+			return profiles.Register(in.Path, *profile)
+		})
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
 		Name:        "workflow_checkpoint_start",
 		Description: "Create a durable P7 workflow checkpoint from a policy-resolved named project profile plan, pinned by SHA-256. Duplicate starts with the same workflow identity and plan are safe; a changed plan is rejected. This does not execute any step.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
@@ -151,6 +188,12 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 		}{in.Packages, in.Run, in.Path, in.TimeoutSeconds, in.OutputLimitBytes, holderTokenDigest(in.LeaseToken)}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_test", payload, func() (ProjectTestResult, error) {
 			plan, err := projects.PlanTargetedTest(in.Path, in.Packages, in.Run)
+			if len(in.Packages) == 0 && in.Run == "" {
+				// An onboarded repository's own test workflow wins over marker guesses.
+				if p, perr := profiles.Plan(in.Path, "test"); perr == nil && p.Source != "builtin" {
+					plan, err = project.TestPlan{Root: p.Root, Kind: "profile", Command: p.Command, Args: p.Args, Reason: p.Source + " profile " + p.Profile + " test workflow"}, nil
+				}
+			}
 			if err != nil {
 				return ProjectTestResult{}, err
 			}

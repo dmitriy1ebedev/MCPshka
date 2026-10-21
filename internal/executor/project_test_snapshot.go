@@ -30,7 +30,7 @@ var packageSnapshotPattern = regexp.MustCompile("^internal/[a-z][a-z0-9]*$")
 var digestPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 
 func validSource(s *SourceSnapshot) bool {
-	return s != nil && filepath.Clean(s.Repo) == s.Repo && strings.HasPrefix(s.Repo, "/root/repos/") && commitPattern.MatchString(s.Commit) && (packageSnapshotPattern.MatchString(s.Package) || s.Package == recipeTestPackage || s.Package == moduleTestPackage || s.Package == ciEvidencePackage) && digestPattern.MatchString(s.Digest)
+	return s != nil && filepath.Clean(s.Repo) == s.Repo && strings.HasPrefix(s.Repo, "/root/repos/") && commitPattern.MatchString(s.Commit) && (packageSnapshotPattern.MatchString(s.Package) || s.Package == recipeTestPackage || s.Package == treeTestPackage || s.Package == moduleTestPackage || s.Package == ciEvidencePackage) && digestPattern.MatchString(s.Digest)
 }
 func snapshotDigest(path string) (string, error) {
 	return snapshotDigestLimited(path, 10000, 64<<20)
@@ -131,6 +131,9 @@ func projectTestTree(ctx context.Context, repo, commit, pkg string) ([]byte, err
 	if pkg == recipeTestPackage {
 		return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "Makefile", "cmd", "internal", "schemas")
 	}
+	if pkg == treeTestPackage {
+		return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit)
+	}
 	if pkg == moduleTestPackage {
 		return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "cmd", "internal", "packaging")
 	}
@@ -162,9 +165,14 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 		if pkg == moduleTestPackage {
 			allowed = moduleTestPath(name)
 		}
+		if pkg == treeTestPackage {
+			allowed = treeTestPath(name)
+		}
 		// Packaging helpers are committed executable; tests only read them and
-		// every snapshot file is materialized read-only 0444 regardless.
-		mode := len(parts) == 3 && (parts[0] == "100644" || (pkg == moduleTestPackage && parts[0] == "100755" && strings.HasPrefix(name, "packaging/")))
+		// every snapshot file is materialized read-only 0444 regardless. A whole
+		// tree keeps committed executables runnable as read-only 0555.
+		executable := len(parts) == 3 && parts[0] == "100755"
+		mode := len(parts) == 3 && (parts[0] == "100644" || (pkg == moduleTestPackage && executable && strings.HasPrefix(name, "packaging/")) || (pkg == treeTestPackage && executable))
 		if !ok || len(parts) != 3 || !mode || parts[1] != "blob" || !commitPattern.MatchString(parts[2]) || filepath.Clean(name) != name || strings.Contains(name, "\\") || !allowed {
 			return "", ErrHold
 		}
@@ -211,11 +219,15 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 				return "", closeErr
 			}
 		}
-		f, e := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0444)
+		perm := os.FileMode(0444)
+		if pkg == treeTestPackage && executable {
+			perm = 0555
+		}
+		f, e := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 		if e != nil {
 			return "", e
 		}
-		if e = f.Chmod(0444); e != nil {
+		if e = f.Chmod(perm); e != nil {
 			f.Close()
 			return "", e
 		}
@@ -234,6 +246,9 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 		source = source || (strings.HasSuffix(name, ".go") && (strings.HasPrefix(name, pkg+"/") || ((pkg == recipeTestPackage || pkg == moduleTestPackage) && (strings.HasPrefix(name, "internal/") || strings.HasPrefix(name, "cmd/")))))
 		makefile = makefile || name == "Makefile"
 		schema = schema || name == "schemas/report-v1alpha1.schema.json"
+	}
+	if pkg == treeTestPackage {
+		mod, source = files > 0, files > 0
 	}
 	if !mod || !source || (pkg == recipeTestPackage && (!makefile || !schema)) {
 		return "", ErrHold
@@ -274,7 +289,7 @@ func prepareSnapshotTest(ctx context.Context, bootstrapID, repo, commit, pkg, pu
 // everything else (identity, replay, ownership, manifest) is shared by every
 // integration evidence kind.
 func prepareSealedTest(ctx context.Context, bootstrapID, repo, commit, pkg, purpose, profile string, command []string, timeoutSeconds int64, stage func(context.Context) (func(string) (string, error), error)) (Manifest, error) {
-	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || (!packageSnapshotPattern.MatchString(pkg) && pkg != recipeTestPackage && pkg != moduleTestPackage && pkg != ciEvidencePackage) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") {
+	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || (!packageSnapshotPattern.MatchString(pkg) && pkg != recipeTestPackage && pkg != treeTestPackage && pkg != moduleTestPackage && pkg != ciEvidencePackage) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") {
 		return Manifest{}, ErrHold
 	}
 	if (RunSpec{Profile: profile, Command: command, WorkspaceDevice: 1, WorkspaceInode: 1, TimeoutSeconds: timeoutSeconds}).validate() != nil {

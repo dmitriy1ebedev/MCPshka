@@ -17,6 +17,7 @@ import (
 	"mcpshka/internal/executor"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
+	"mcpshka/internal/projectprofile"
 	"mcpshka/internal/rootbroker"
 )
 
@@ -283,6 +284,64 @@ func TestCancelAndDeadlineWithoutResultNeverInventDone(t *testing.T) {
 				t.Fatal("missing result fabricated success or lost fence", o, err, calls)
 			}
 		})
+	}
+}
+
+func TestRegisteredProfileSealsWholeTreeWithItsArgv(t *testing.T) {
+	registered := projectprofile.Resolution{Root: "/root/repos/lane", Source: "registered", Profile: projectprofile.Profile{Name: "lane", Workflows: map[string]projectprofile.Workflow{"test": {Command: "sh", Args: []string{"tests/run_safe.sh"}}}}}
+	r := &Runtime{resolve: func(string) (projectprofile.Resolution, error) { return registered, nil }}
+	if !r.Match("sh", []string{"tests/run_safe.sh"}, "/root/repos/lane") {
+		t.Fatal("registered test workflow not sealed")
+	}
+	for _, c := range []struct {
+		command string
+		args    []string
+		root    string
+	}{{"sh", []string{"other.sh"}, "/root/repos/lane"}, {"bash", []string{"tests/run_safe.sh"}, "/root/repos/lane"}, {"sh", []string{"tests/run_safe.sh"}, "/root/repos/lane/sub"}} {
+		if r.Match(c.command, c.args, c.root) {
+			t.Fatal("non-workflow command sealed", c)
+		}
+	}
+	builtin := registered
+	builtin.Source = "builtin"
+	r.resolve = func(string) (projectprofile.Resolution, error) { return builtin, nil }
+	if r.Match("sh", []string{"tests/run_safe.sh"}, "/root/repos/lane") {
+		t.Fatal("non-DIAG builtin sealed as a tree")
+	}
+
+	b, _ := testBinding(t, 60)
+	b.Argv = []string{"sh", "tests/run_safe.sh"}
+	b.Bootstrap = bootstrap(b)
+	b.Pin, b.Launch, _ = rootbroker.RecipePrepareIdentity(b.Bootstrap)
+	raw := reply(t, b)
+	if _, err := decode(raw); err != nil {
+		t.Fatal(err)
+	}
+	m := testManifest(b)
+	m.Source.Package = executor.TreeTestPackage
+	spec := m.Runs[b.Launch]
+	spec.Command = b.Argv
+	m.Runs[b.Launch] = spec
+	calls := [][]string{}
+	r.now = func() time.Time { return b.StartedAt }
+	r.call = func(ctx context.Context, action string, args ...string) ([]byte, error) {
+		boundedCall(t, ctx, action, args)
+		calls = append(calls, append([]string(nil), args...))
+		if args[0] == "prepare-recipe" {
+			return reply(t, m), nil
+		}
+		return []byte(`{}`), nil
+	}
+	if err := r.Start(raw); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"prepare-recipe", b.Bootstrap, b.Root, b.Commit, "60", "sh", "tests/run_safe.sh"}
+	if !reflect.DeepEqual(calls[0], want) {
+		t.Fatal("tree argv not pinned into root preparation", calls)
+	}
+	legacy, _ := testBinding(t, 60)
+	if bootstrap(legacy) == b.Bootstrap {
+		t.Fatal("argv not bound into bootstrap identity")
 	}
 }
 

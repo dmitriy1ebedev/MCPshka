@@ -12,6 +12,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -23,14 +24,28 @@ import (
 
 var recipeRepository = regexp.MustCompile(`^/root/repos/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 
+// validateRecipePrepare accepts the legacy fixed `make test` form (five
+// arguments) or a whole-tree form whose trailing arguments are the project's
+// registered test argv.
 func validateRecipePrepare(args []string) error {
-	if len(args) != 5 || args[0] != "prepare-recipe" || !validHex(args[1], 32) || !recipeRepository.MatchString(args[2]) || filepath.Clean(args[2]) != args[2] || !validHex(args[3], 40) {
+	if len(args) < 5 || args[0] != "prepare-recipe" || !validHex(args[1], 32) || !recipeRepository.MatchString(args[2]) || filepath.Clean(args[2]) != args[2] || !validHex(args[3], 40) {
 		return errors.New("recipe preparation requires fixed bootstrap, immediate repository and commit identities")
 	}
 	if _, err := recipePrepareTimeout(args[4]); err != nil {
 		return err
 	}
+	if len(args) > 5 && !executor.ValidTreeCommand(args[5:]) {
+		return errors.New("registered test argv is outside the sealed command boundary")
+	}
 	return nil
+}
+
+// recipeSource names the sealed snapshot kind and argv implied by validated args.
+func recipeSource(args []string) (string, []string) {
+	if len(args) == 5 {
+		return "make:test", []string{"make", "test"}
+	}
+	return executor.TreeTestPackage, append([]string(nil), args[5:]...)
 }
 
 func recipePrepareTimeout(raw string) (int64, error) {
@@ -99,8 +114,9 @@ func recipePreparedManifestMatches(m executor.Manifest, args []string) bool {
 	}
 	p, launch, _ := RecipePrepareIdentity(args[1])
 	timeout, _ := recipePrepareTimeout(args[4])
+	pkg, argv := recipeSource(args)
 	spec, ok := m.Runs[launch]
-	if m.Pin != p || m.Purpose != "project-recipe-test-v1" || m.Source == nil || m.Source.Repo != args[2] || m.Source.Commit != args[3] || m.Source.Package != "make:test" || len(m.Runs) != 1 || !ok || spec.Profile != "recipe-test-v1" || len(spec.Command) != 2 || spec.Command[0] != "make" || spec.Command[1] != "test" || spec.TimeoutSeconds != timeout {
+	if m.Pin != p || m.Purpose != "project-recipe-test-v1" || m.Source == nil || m.Source.Repo != args[2] || m.Source.Commit != args[3] || m.Source.Package != pkg || len(m.Runs) != 1 || !ok || spec.Profile != "recipe-test-v1" || !slices.Equal(spec.Command, argv) || spec.TimeoutSeconds != timeout {
 		return false
 	}
 	return true
@@ -157,7 +173,8 @@ func runRecipeAbandon(ctx context.Context, args []string) ([]byte, error) {
 		return nil, executor.ErrHold
 	}
 	timeout, _ := recipePrepareTimeout(args[4])
-	if err := executor.AbandonRecipePreparation(args[1], args[2], args[3], timeout); err != nil {
+	pkg, _ := recipeSource(prepare)
+	if err := executor.AbandonRecipePreparation(args[1], args[2], args[3], pkg, timeout); err != nil {
 		return nil, err
 	}
 	p, _, _ := RecipePrepareIdentity(args[1])
@@ -234,15 +251,23 @@ func RunRecipePrepareWorker(args []string) ([]byte, error) {
 		return nil, err
 	}
 	timeout, _ := recipePrepareTimeout(args[4])
-	m, err := executor.PrepareRecipeTest(ctx, args[1], args[2], args[3], timeout)
+	prepare := func() (executor.Manifest, error) {
+		return executor.PrepareRecipeTest(ctx, args[1], args[2], args[3], timeout)
+	}
+	if pkg, argv := recipeSource(args); pkg == executor.TreeTestPackage {
+		prepare = func() (executor.Manifest, error) {
+			return executor.PrepareTreeTest(ctx, args[1], args[2], args[3], timeout, argv)
+		}
+	}
+	m, err := prepare()
 	if err != nil {
 		return nil, err
 	}
 	return json.Marshal(m)
 }
 
-func recipeTestUnitArgs(permitID, launchID string, spec executor.RunSpec) ([]string, error) {
-	if !executorID.MatchString(permitID) || !executorID.MatchString(launchID) || spec.Profile != "recipe-test-v1" || len(spec.Command) != 2 || spec.Command[0] != "make" || spec.Command[1] != "test" || spec.TimeoutSeconds < 1 || spec.TimeoutSeconds > 1800 {
+func recipeTestUnitArgs(permitID, launchID, pkg string, spec executor.RunSpec) ([]string, error) {
+	if !executorID.MatchString(permitID) || !executorID.MatchString(launchID) || spec.Profile != "recipe-test-v1" || !executor.RecipeCommandMatches(pkg, spec.Command) || spec.TimeoutSeconds < 1 || spec.TimeoutSeconds > 1800 {
 		return nil, executor.ErrHold
 	}
 	args := executorUnitArgs(permitID, launchID)

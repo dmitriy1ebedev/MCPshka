@@ -61,14 +61,34 @@ func TestRecipePrepareRejectsCallerAuthority(t *testing.T) {
 			t.Fatal("unsafe preparation accepted", a)
 		}
 	}
+	tree := append(recipePrepareArgs(), "sh", "tests/run_safe.sh")
+	if validateExecutor(tree) != nil {
+		t.Fatal("registered tree argv not routed")
+	}
+	if pkg, argv := recipeSource(tree); pkg != executor.TreeTestPackage || !reflect.DeepEqual(argv, []string{"sh", "tests/run_safe.sh"}) {
+		t.Fatal("tree source misread", pkg, argv)
+	}
+	if pkg, argv := recipeSource(recipePrepareArgs()); pkg != "make:test" || !reflect.DeepEqual(argv, []string{"make", "test"}) {
+		t.Fatal("legacy source changed", pkg, argv)
+	}
+	for _, bad := range [][]string{{"/bin/sh"}, {"./../x"}, {"sh", "a\nb"}} {
+		if validateExecutor(append(recipePrepareArgs(), bad...)) == nil {
+			t.Fatal("unsafe tree argv accepted", bad)
+		}
+	}
+	unitA, _, _ := recipePrepareServiceArgs(tree)
+	unitB, _, _ := recipePrepareServiceArgs(recipePrepareArgs())
+	if unitA == unitB {
+		t.Fatal("argv not bound into constructor unit identity")
+	}
 	abandon := append([]string{"abandon-recipe"}, recipePrepareArgs()[1:]...)
 	if validateExecutor(abandon) != nil {
 		t.Fatal("abandon action not routed")
 	}
-	if validateExecutor(append(abandon, "make")) == nil {
+	if validateExecutor(append(abandon, "/bin/sh")) == nil {
 		t.Fatal("abandon accepted extra authority")
 	}
-	for _, a := range [][]string{nil, append(recipePrepareArgs(), "make")} {
+	for _, a := range [][]string{nil, append(recipePrepareArgs(), "/usr/bin/make")} {
 		if validateRecipePrepare(a) == nil {
 			t.Fatal("arbitrary command accepted")
 		}
@@ -90,13 +110,13 @@ func TestRecipeSealedTimeoutCannotChangeOnReplay(t *testing.T) {
 	if recipePreparedManifestMatches(m, a) {
 		t.Fatal("changed timeout reused same bootstrap")
 	}
-	args, err := recipeTestUnitArgs(p.PermitID, launch, spec)
+	args, err := recipeTestUnitArgs(p.PermitID, launch, "make:test", spec)
 	if err != nil || !strings.Contains(strings.Join(args, " "), "RuntimeMaxSec=300s") || strings.Contains(strings.Join(args, " "), "RuntimeMaxSec=1800s") {
 		t.Fatal("unit ignored sealed TTL", err, args)
 	}
 	for _, ttl := range []int64{0, -1, 1801} {
 		spec.TimeoutSeconds = ttl
-		if _, err := recipeTestUnitArgs(p.PermitID, launch, spec); err == nil {
+		if _, err := recipeTestUnitArgs(p.PermitID, launch, "make:test", spec); err == nil {
 			t.Fatal("invalid unit TTL", ttl)
 		}
 	}

@@ -290,6 +290,18 @@ type ProjectProfileInput struct {
 	Path string "json:\"path\" jsonschema:\"Project path whose reusable workflow profile should be resolved.\""
 }
 
+type ProjectOnboardPreview struct {
+	Current       *projectprofile.Resolution `json:"current,omitempty"`
+	Proposed      *projectprofile.Profile    `json:"proposed,omitempty"`
+	ProposalError string                     `json:"proposal_error,omitempty"`
+}
+
+type ProjectOnboardInput struct {
+	Path           string                  `json:"path" jsonschema:"Repository path under /root/repos."`
+	Profile        *projectprofile.Profile `json:"profile,omitempty" jsonschema:"Reviewed profile (schema, name, workflows with command/args/timeout_seconds/output_limit_bytes). Omit to register the drafted proposal."`
+	IdempotencyKey string                  `json:"idempotency_key" jsonschema:"Required retry key."`
+}
+
 type WorkflowCheckpointStartInput struct {
 	WorkflowID     string `json:"workflow_id" jsonschema:"Unique durable workflow identity."`
 	Path           string `json:"path" jsonschema:"Allowed project path used to resolve the pinned plan."`
@@ -1284,7 +1296,9 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordina
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	// DIAG `make test` runs only through the sealed root Workbench recipe.
+	// Project tests run only through the sealed root Workbench recipe.
+	// Registered profiles let any onboarded repository run its sealed test.
+	projectprofile.SetRegistry(manager.Database())
 	manager.SetExternalRuntime(workbenchruntime.New(p))
 	scopeMode := strings.ToLower(strings.TrimSpace(os.Getenv("MCPSHKA_JOB_SCOPES")))
 	if scopeMode != "0" && scopeMode != "false" && scopeMode != "off" {

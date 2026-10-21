@@ -119,6 +119,17 @@ func (s *Service) Resolve(path string) (Resolution, error) {
 		return Resolution{}, err
 	}
 
+	if profile, ok, err := lookupRegistered(root); err != nil {
+		return Resolution{}, err
+	} else if ok {
+		if profile.Match.Module != "" || len(profile.Match.Markers) > 0 {
+			if err := validateMatch(profile.Match, detected); err != nil {
+				return Resolution{}, fmt.Errorf("registered profile does not match project: %w", err)
+			}
+		}
+		return Resolution{Root: root, Source: "registered", Profile: profile}, nil
+	}
+
 	for _, profile := range s.builtins {
 		if validateMatch(profile.Match, detected) == nil {
 			return Resolution{Root: root, Source: "builtin", Profile: cloneProfile(profile)}, nil

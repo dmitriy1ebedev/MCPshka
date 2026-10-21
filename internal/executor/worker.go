@@ -34,7 +34,11 @@ type Manifest struct {
 var pkgPattern = regexp.MustCompile("^\\./internal/[a-z][a-z0-9]*(/\\.\\.\\.)?$")
 
 func (s RunSpec) validate() error {
-	if (s.Profile != "isolated-v1" && s.Profile != "project-test-v1" && s.Profile != "recipe-test-v1" && s.Profile != ModuleTestProfile && s.Profile != CIEvidenceProfile) || s.WorkspaceDevice == 0 || s.WorkspaceInode == 0 || len(s.Command) < 2 || len(s.Command) > 12 {
+	minArgs := 2
+	if s.Profile == "recipe-test-v1" {
+		minArgs = 1 // a registered argv may be a single committed script
+	}
+	if (s.Profile != "isolated-v1" && s.Profile != "project-test-v1" && s.Profile != "recipe-test-v1" && s.Profile != ModuleTestProfile && s.Profile != CIEvidenceProfile) || s.WorkspaceDevice == 0 || s.WorkspaceInode == 0 || len(s.Command) < minArgs || len(s.Command) > 12 {
 		return ErrHold
 	}
 	total := 0
@@ -54,7 +58,7 @@ func (s RunSpec) validate() error {
 		if s.TimeoutSeconds < 1 || s.TimeoutSeconds > 1800 {
 			return ErrHold
 		}
-		if len(s.Command) == 2 && s.Command[0] == "make" && s.Command[1] == "test" {
+		if ValidTreeCommand(s.Command) {
 			return nil
 		}
 		return ErrHold
@@ -114,7 +118,7 @@ func readManifest(id string) (Manifest, error) {
 	if m.Purpose == "project-test-v1" && !packageSnapshotPattern.MatchString(m.Source.Package) {
 		return Manifest{}, ErrHold
 	}
-	if m.Purpose == "project-recipe-test-v1" && m.Source.Package != recipeTestPackage {
+	if m.Purpose == "project-recipe-test-v1" && m.Source.Package != recipeTestPackage && m.Source.Package != treeTestPackage {
 		return Manifest{}, ErrHold
 	}
 	if m.Purpose == ModuleTestPurpose && m.Source.Package != moduleTestPackage {
@@ -136,7 +140,7 @@ func readManifest(id string) (Manifest, error) {
 		if m.Purpose == CIEvidencePurpose && (s.Profile != CIEvidenceProfile || !ciEvidenceCommandMatches(s.Command)) {
 			return Manifest{}, ErrHold
 		}
-		if m.Purpose == "project-recipe-test-v1" && (s.Profile != "recipe-test-v1" || len(s.Command) != 2 || s.Command[0] != "make" || s.Command[1] != "test") {
+		if m.Purpose == "project-recipe-test-v1" && (s.Profile != "recipe-test-v1" || !RecipeCommandMatches(m.Source.Package, s.Command)) {
 			return Manifest{}, ErrHold
 		}
 		if m.Purpose != CIEvidencePurpose && s.Profile == CIEvidenceProfile {
@@ -171,7 +175,12 @@ func workerArgs(_ string, s RunSpec) []string {
 			}
 		}
 		args = args[:len(args)-1]
-		args = append(args, "--setenv", "GOMEMLIMIT", "96MiB", "--setenv", "GOGC", "30", "--")
+		args = append(args, "--setenv", "GOMEMLIMIT", "96MiB", "--setenv", "GOGC", "30")
+		if s.Profile == "recipe-test-v1" {
+			// Non-Go suites see a read-only tree: no bytecode, temp in /tmp.
+			args = append(args, "--setenv", "PYTHONDONTWRITEBYTECODE", "1", "--setenv", "TMPDIR", "/tmp")
+		}
+		args = append(args, "--")
 	}
 	if s.Profile == ModuleTestProfile {
 		return moduleWorkerArgs(args, s)

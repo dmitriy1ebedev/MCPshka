@@ -20,6 +20,16 @@ func TestIsolatedProjectTestDoesNotEnableNativeMake(t *testing.T) {
 	if _, err := p.DecideIsolatedProjectTest("/tmp/make", []string{"test"}, root); err == nil {
 		t.Fatal("untrusted executable admitted")
 	}
+	for _, argv := range [][]string{{"sh", "tests/run_safe.sh"}, {"./tests/run_safe.sh"}, {"python3", "-m", "pytest", "-q"}} {
+		if d, err := p.DecideIsolatedProjectTest(argv[0], argv[1:], root); err != nil || !d.Allowed {
+			t.Fatalf("registered sealed argv denied %v: %v", argv, err)
+		}
+	}
+	for _, command := range []string{"/usr/bin/python3", "./../x", "a/b", ""} {
+		if _, err := p.DecideIsolatedProjectTest(command, nil, root); err == nil {
+			t.Fatal("unsafe sealed command admitted", command)
+		}
+	}
 	p.DefaultProfile = ProfileReader
 	if _, err := p.DecideIsolatedProjectTest("make", []string{"test"}, root); err == nil {
 		t.Fatal("reader admitted")

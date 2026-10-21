@@ -12,6 +12,71 @@ import (
 
 const recipeTestPackage = "make:test"
 
+// treeTestPackage seals every tracked file of a commit and runs the project's
+// own registered test argv; the sandbox, not the argv, is the boundary.
+const treeTestPackage = "tree:all"
+
+// TreeTestPackage names the whole-tree source snapshot for observers.
+const TreeTestPackage = treeTestPackage
+
+// ValidTreeCommand bounds a registered test argv: a bare command found on the
+// sandbox PATH or a committed relative executable, plain arguments.
+func ValidTreeCommand(argv []string) bool {
+	if len(argv) < 1 || len(argv) > 12 {
+		return false
+	}
+	total := 0
+	for _, a := range argv {
+		total += len(a)
+		if a == "" || len(a) > 4096 || strings.ContainsAny(a, "\x00\r\n") {
+			return false
+		}
+	}
+	if total > 16384 {
+		return false
+	}
+	name := argv[0]
+	if strings.HasPrefix(name, "./") {
+		rel := strings.TrimPrefix(name, "./")
+		return rel != "" && treeTestPath(rel)
+	}
+	for _, r := range name {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.' || r == '+') {
+			return false
+		}
+	}
+	return name != "." && name != ".."
+}
+
+// RecipeCommandMatches pins the legacy Make snapshot to `make test`; a whole
+// tree carries its registered argv.
+func RecipeCommandMatches(pkg string, argv []string) bool {
+	if pkg == recipeTestPackage {
+		return len(argv) == 2 && argv[0] == "make" && argv[1] == "test"
+	}
+	return pkg == treeTestPackage && ValidTreeCommand(argv)
+}
+
+func treeTestPath(name string) bool {
+	if filepath.Clean(name) != name || strings.Contains(name, "\\") || filepath.IsAbs(name) || name == "." {
+		return false
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == ".git" || part == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+// PrepareTreeTest seals all tracked files of a commit with a registered argv.
+func PrepareTreeTest(ctx context.Context, bootstrapID, repo, commit string, timeout int64, argv []string) (Manifest, error) {
+	if timeout < 1 || timeout > 1800 || !ValidTreeCommand(argv) {
+		return Manifest{}, ErrHold
+	}
+	return prepareSnapshotTest(ctx, bootstrapID, repo, commit, treeTestPackage, "project-recipe-test-v1", "recipe-test-v1", append([]string(nil), argv...), timeout)
+}
+
 // PrepareRecipeTest seals committed Make test inputs, never a host Make command.
 // The returned permit still needs bounded broker launch and verified fencing.
 func PrepareRecipeTest(ctx context.Context, bootstrapID, repo, commit string, timeoutSeconds ...int64) (Manifest, error) {
@@ -32,8 +97,8 @@ func PrepareRecipeTest(ctx context.Context, bootstrapID, repo, commit string, ti
 // its manifest is absent and its one-use claim is held, claimed here as a
 // tombstone when the constructor never reached it. The caller must first prove
 // that no constructor unit for this bootstrap is still running.
-func AbandonRecipePreparation(bootstrapID, repo, commit string, timeoutSeconds int64) error {
-	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") || timeoutSeconds < 1 || timeoutSeconds > 1800 {
+func AbandonRecipePreparation(bootstrapID, repo, commit, pkg string, timeoutSeconds int64) error {
+	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") || timeoutSeconds < 1 || timeoutSeconds > 1800 || (pkg != recipeTestPackage && pkg != treeTestPackage) {
 		return ErrHold
 	}
 	p, _ := snapshotIdentity("project-recipe-test-v1", bootstrapID)
@@ -45,7 +110,7 @@ func AbandonRecipePreparation(bootstrapID, repo, commit string, timeoutSeconds i
 	if e != nil {
 		return e
 	}
-	return abandonRecipeClaim(c, bootstrapID, map[string]string{"permit_id": p.PermitID, "repo": repo, "commit": commit, "package": recipeTestPackage, "timeout_seconds": strconv.FormatInt(timeoutSeconds, 10)}, manifest)
+	return abandonRecipeClaim(c, bootstrapID, map[string]string{"permit_id": p.PermitID, "repo": repo, "commit": commit, "package": pkg, "timeout_seconds": strconv.FormatInt(timeoutSeconds, 10)}, manifest)
 }
 
 func abandonRecipeClaim(c *Controller, bootstrapID string, fields map[string]string, manifest string) error {
