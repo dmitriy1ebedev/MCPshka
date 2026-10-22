@@ -67,7 +67,7 @@ func classifyFailure(err error) error {
 	text := strings.ToLower(err.Error())
 	for _, rule := range failureRules {
 		for _, mark := range rule.marks {
-			if strings.Contains(text, mark) {
+			if containsMark(text, mark) {
 				return &classifiedError{class: rule.class, next: rule.next, err: err}
 			}
 		}
@@ -81,4 +81,26 @@ func classifyHandler[In, Out any](h func(context.Context, *mcp.CallToolRequest, 
 		res, out, err := h(ctx, req, in)
 		return res, out, classifyFailure(err)
 	}
+}
+
+// containsMark finds mark as a whole word or phrase: "release" must not read
+// as "lease" (an invalid release request was classified OWNER_BUSY,
+// BUG-20261023-64).
+func containsMark(text, mark string) bool {
+	for from := 0; ; {
+		i := strings.Index(text[from:], mark)
+		if i < 0 {
+			return false
+		}
+		i += from
+		end := i + len(mark)
+		if (i == 0 || !wordByte(text[i-1])) && (end == len(text) || !wordByte(text[end])) {
+			return true
+		}
+		from = i + 1
+	}
+}
+
+func wordByte(b byte) bool {
+	return b == '_' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9'
 }

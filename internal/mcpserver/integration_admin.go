@@ -21,6 +21,17 @@ type IntegrationTestPrepareInput struct {
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
+// ReleaseBuildPrepareInput has no evidence: the build is sealed alone and
+// the test permit is passed to release_local (sharing the test input type
+// advertised an evidence argument the tool then refused, BUG-20261023-65).
+type ReleaseBuildPrepareInput struct {
+	SessionID      string `json:"admin_session_id" jsonschema:"Active Face ID administrative session that covers this task."`
+	Path           string `json:"path" jsonschema:"Canonical repository root, for example /root/repos/mcpshka."`
+	Commit         string `json:"commit" jsonschema:"Full commit SHA already published to main."`
+	Attempt        int    `json:"attempt,omitempty" jsonschema:"Build number 1-9 for this commit (default 1)."`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
 type IntegrationApproveInput struct {
 	SessionID      string `json:"admin_session_id" jsonschema:"Active Face ID administrative session that covers this task."`
 	Path           string `json:"path" jsonschema:"Repository root of the pending integration item."`

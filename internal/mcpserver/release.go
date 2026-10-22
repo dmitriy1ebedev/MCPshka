@@ -146,13 +146,13 @@ func registerReleases(r *toolRegistry, m *jobs.Manager, store *idempotency.Store
 		out, err := releaseprep.StepLocal(ctx, raw)
 		return nil, out, err
 	})
-	addTool(r, &mcp.Tool{Name: "release_build_prepare", Description: "Seal an offline paired ARM64 build from an immutable commit under the active Face ID administrative session. Does not launch or deploy. Poll with a new retry key until SEALED; pass permit_id and launch_id to release_prepare source=local alongside an already successful fenced gitverse/module test permit.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in IntegrationTestPrepareInput) (*mcp.CallToolResult, map[string]any, error) {
+	addTool(r, &mcp.Tool{Name: "release_build_prepare", Description: "Seal an offline paired ARM64 build from an immutable commit under the active Face ID administrative session. Does not launch or deploy. Poll with a new retry key until SEALED; pass permit_id, launch_id and manifest.source.release_digest to release_local with the fenced successful gitverse/module test permit of the same commit.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in ReleaseBuildPrepareInput) (*mcp.CallToolResult, map[string]any, error) {
 		owner, e := adminOwner(ctx)
 		if e != nil {
 			return nil, nil, e
 		}
-		if in.Evidence != "" || in.Attempt < 0 || in.Attempt > 9 {
-			return nil, nil, errors.New("invalid release build preparation")
+		if in.Attempt < 0 || in.Attempt > 9 {
+			return nil, nil, errors.New("release build attempt must be 1-9")
 		}
 		args := []string{"release-build-prepare", in.SessionID, owner, in.Path, in.Commit}
 		if in.Attempt > 1 {

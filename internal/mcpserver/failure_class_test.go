@@ -53,3 +53,18 @@ func TestClassifyFailureKeepsCauseAndDoesNotRelabel(t *testing.T) {
 		t.Fatal("nil became an error")
 	}
 }
+
+func TestFailureMarksMatchWholeWords(t *testing.T) {
+	for text, want := range map[string]FailureClass{
+		"invalid release build preparation":           FailVerified,
+		"project lease is held by another writer":     FailOwnerBusy,
+		"lease recovery preview-stale-lease refused":  FailOwnerBusy,
+		"the release gate is unavailable":             FailDisconnected,
+		"approval token required for release_prepare": FailApprovalRequired,
+	} {
+		var c *classifiedError
+		if !errors.As(classifyFailure(errors.New(text)), &c) || c.class != want {
+			t.Fatalf("%q: got %v, want %s", text, c, want)
+		}
+	}
+}
