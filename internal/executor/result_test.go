@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"mcpshka/internal/statestore"
 	"os"
@@ -47,6 +48,12 @@ func TestResultSurvivesRestartAndNeedsFence(t *testing.T) {
 	s, e := c.Inspect(ctx, p)
 	if e != nil || s.Result == nil || s.Result.State != "EXITED_UNFENCED" {
 		t.Fatalf("premature completion or lost result %+v %v", s, e)
+	}
+	raw, _ := json.Marshal(s)
+	var status map[string]any
+	_ = json.Unmarshal(raw, &status)
+	if status["next_action"] != "canary-fence "+p.PermitID+" "+id {
+		t.Fatalf("missing fence action: %s", raw)
 	}
 	if e = c.Close(ctx, p); e != nil {
 		t.Fatal(e)

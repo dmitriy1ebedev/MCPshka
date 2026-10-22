@@ -326,11 +326,13 @@ func (b *boundedHash) Write(p []byte) (int, error) {
 }
 
 type modulePrepareState struct {
-	State    string             `json:"state"`
-	Unit     string             `json:"unit,omitempty"`
-	PermitID string             `json:"permit_id"`
-	LaunchID string             `json:"launch_id"`
-	Manifest *executor.Manifest `json:"manifest,omitempty"`
+	NextAction string             `json:"next_action,omitempty"`
+	Executor   *executor.Snapshot `json:"executor,omitempty"`
+	State      string             `json:"state"`
+	Unit       string             `json:"unit,omitempty"`
+	PermitID   string             `json:"permit_id"`
+	LaunchID   string             `json:"launch_id"`
+	Manifest   *executor.Manifest `json:"manifest,omitempty"`
 }
 
 // startModulePrepare returns a sealed manifest when one exists; otherwise it
@@ -354,12 +356,11 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 		return nil, err
 	}
 	out := modulePrepareState{State: "PREPARING", Unit: unit, PermitID: pin.PermitID, LaunchID: launch}
-	if _, m, err := executor.OpenPermit(pin.PermitID); err == nil {
+	if c, m, err := executor.OpenPermit(pin.PermitID); err == nil {
 		if m.Purpose != purpose || m.Source == nil || m.Source.Repo != args[3] || m.Source.Commit != args[4] {
 			return nil, executor.ErrHold
 		}
-		out.State, out.Unit, out.Manifest = "SEALED", "", &m
-		return json.Marshal(out)
+		return sealedModulePrepareState(ctx, c, m, launch)
 	}
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
@@ -373,4 +374,12 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 		return nil, fmt.Errorf("integration evidence preparation not scheduled; inspect unit %s: %.4096s", unit, stderr.Bytes())
 	}
 	return json.Marshal(out)
+}
+
+func sealedModulePrepareState(ctx context.Context, c *executor.Controller, m executor.Manifest, launch string) ([]byte, error) {
+	s, err := c.Inspect(ctx, m.Pin)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(modulePrepareState{State: "SEALED", PermitID: m.Pin.PermitID, LaunchID: launch, Manifest: &m, Executor: &s, NextAction: s.NextAction})
 }

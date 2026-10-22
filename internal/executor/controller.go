@@ -36,12 +36,13 @@ type Launch struct {
 	Identity *Identity `json:"identity,omitempty"`
 }
 type Snapshot struct {
-	Pin      Pin              `json:"pin"`
-	Revision uint64           `json:"revision"`
-	State    string           `json:"state"`
-	Launches []Launch         `json:"launches"`
-	Result   *ExecutionResult `json:"result,omitempty"`
-	Source   *SourceSnapshot  `json:"source,omitempty"`
+	NextAction string           `json:"next_action,omitempty"`
+	Pin        Pin              `json:"pin"`
+	Revision   uint64           `json:"revision"`
+	State      string           `json:"state"`
+	Launches   []Launch         `json:"launches"`
+	Result     *ExecutionResult `json:"result,omitempty"`
+	Source     *SourceSnapshot  `json:"source,omitempty"`
 }
 type Controller struct {
 	db        *statestore.DB
@@ -259,10 +260,17 @@ func (c *Controller) Fence(ctx context.Context, p Pin, b FenceBackend) error {
 	if b == nil {
 		return ErrHold
 	}
+	s, e := c.Inspect(ctx, p)
+	if e != nil {
+		return e
+	}
+	if s.State == "FENCED" {
+		return nil
+	}
 	if e := c.Close(ctx, p); e != nil {
 		return e
 	}
-	s, e := c.Inspect(ctx, p)
+	s, e = c.Inspect(ctx, p)
 	if e != nil {
 		return e
 	}

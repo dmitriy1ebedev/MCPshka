@@ -74,6 +74,9 @@ func (c *Controller) attachResult(ctx context.Context, s *Snapshot) error {
 			r.State = "SUCCEEDED"
 		}
 	}
+	if s.State != "FENCED" {
+		s.NextAction = "canary-fence " + s.Pin.PermitID + " " + r.LaunchID
+	}
 	s.Result = &r
 	return nil
 }

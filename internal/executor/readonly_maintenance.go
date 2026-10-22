@@ -9,7 +9,8 @@ import (
 )
 
 // MaintainReadonlyWorkers reconciles only sealed, root-prepared committed test
-// workers. It cannot prepare/launch code, approve integration, stop a live unit,
+// workers. A recorded result permits fencing the exact registered incarnation.
+// It cannot prepare/launch code, approve integration,
 // release a project lease, or manufacture an exit result. The cursor is just
 // fair scan position: losing it never authorizes repeating an external effect.
 func MaintainReadonlyWorkers(ctx context.Context, after string) (string, error) {
@@ -87,6 +88,26 @@ func (c *Controller) maintainReadonlyPermit(ctx context.Context, m Manifest, b F
 	if _, ok := m.Runs[l.ID]; !ok || (l.State != "REGISTERED" && l.State != "FENCED") {
 		return ErrHold
 	}
+	// A result is not terminal until the existing fence verifies the cgroup.
+	// Recheck under the launch lock; a lost stop reply is observation-only recovery.
+	if s.State == "ACTIVE" && s.Result != nil {
+		return lock(ctx, m.Pin, func() error {
+			fresh, err := c.Inspect(ctx, m.Pin)
+			if err != nil {
+				return err
+			}
+			if fresh.State == "FENCED" {
+				return nil
+			}
+			if len(fresh.Launches) != 1 || fresh.Launches[0].ID != l.ID || fresh.Launches[0].Identity == nil || *fresh.Launches[0].Identity != *l.Identity || fresh.Result == nil || fresh.Result.LaunchID != l.ID {
+				return ErrHold
+			}
+			if fresh.State != "ACTIVE" {
+				return c.RecoverFence(ctx, m.Pin, b)
+			}
+			return c.Fence(ctx, m.Pin, b)
+		})
+	}
 	observer, ok := b.(stoppedObserver)
 	if !ok {
 		return ErrHold
@@ -99,7 +120,7 @@ func (c *Controller) maintainReadonlyPermit(ctx context.Context, m Manifest, b F
 }
 
 // RunReadonlyMaintenance belongs to the broker service, independent of MCP/AI.
-// Every sweep is bounded; shutdown drains the current non-signalling sweep.
+// Every sweep is bounded; shutdown drains the current sweep.
 func RunReadonlyMaintenance(ctx context.Context, report func(error)) {
 	runReadonlyMaintenance(ctx, 30*time.Second, MaintainReadonlyWorkers, report)
 }
