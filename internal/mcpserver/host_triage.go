@@ -99,7 +99,12 @@ func hostTriage(ctx context.Context, docker *dockerops.Service, services *system
 				continue
 			}
 			p := TriageProblem{Severity: "critical", Kind: "service", Subject: s.Service, Evidence: fmt.Sprintf("%s/%s result=%s", s.ActiveState, s.SubState, s.Result)}
-			if services.RestartAllowed(s.Service) {
+			if cause := lastJournalError(ctx, services, s.Service); cause != "" {
+				// A restart loop repeats this failure: show the cause, not a restart.
+				p.Evidence += "; last error: " + cause
+				p.Action = &TriageAction{Tool: "journal_read", Args: map[string]any{"service": s.Service}, Approval: "none"}
+				p.Note = "the unit keeps failing on start; fix the cause above before restarting"
+			} else if services.RestartAllowed(s.Service) {
 				p.Action = &TriageAction{Tool: "service_restart", Args: map[string]any{"name": s.Service}, Approval: "none"}
 			} else {
 				p.Action = &TriageAction{Tool: "service_logs", Args: map[string]any{"name": s.Service}, Approval: "none"}
@@ -114,8 +119,13 @@ func hostTriage(ctx context.Context, docker *dockerops.Service, services *system
 			p := TriageProblem{Severity: "warning", Kind: "failed_unit", Subject: u, Evidence: "systemd unit in failed state"}
 			if strings.HasPrefix(u, "mcpshka-executor-") || strings.HasPrefix(u, "mcpshka-recipe-prepare-") || strings.HasPrefix(u, "mcpshka-lease-recovery-") {
 				p.Severity, p.Note = "info", "finished MCPshka worker unit; evidence only, cleared on the next fence"
-			} else {
+			} else if services.StatusAllowed(u) {
 				p.Action = &TriageAction{Tool: "journal_read", Args: map[string]any{"service": u}, Approval: "none"}
+				if cause := lastJournalError(ctx, services, u); cause != "" {
+					p.Evidence += "; last error: " + cause
+				}
+			} else {
+				p.Note = "outside the MCPshka journal allowlist; the owner reads it or adds the unit to MCPSHKA_SYSTEMD_SERVICES"
 			}
 			add(p)
 		}
@@ -163,4 +173,33 @@ func registerHostTriageTool(registry *toolRegistry, docker *dockerops.Service, s
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, HostTriageResult, error) {
 		return nil, hostTriage(ctx, docker, services, manager), nil
 	})
+}
+
+// lastJournalError returns the newest failure line of an allowlisted unit in
+// the last ten minutes, trimmed for evidence; empty when none or unreadable.
+func lastJournalError(ctx context.Context, services *systemdsvc.Service, unit string) string {
+	if !services.StatusAllowed(unit) {
+		return ""
+	}
+	page, err := services.JournalRead(ctx, unit, 10*time.Minute, 40, 16384, "")
+	if err != nil {
+		return ""
+	}
+	for i := len(page.Lines) - 1; i >= 0; i-- {
+		line := page.Lines[i]
+		low := strings.ToLower(line)
+		if strings.Contains(low, "systemd[1]") {
+			continue
+		}
+		if strings.Contains(low, "fail") || strings.Contains(low, "error") || strings.Contains(low, "in use") || strings.Contains(low, "denied") {
+			if _, msg, ok := strings.Cut(line, "]: "); ok {
+				line = msg
+			}
+			if len(line) > 200 {
+				line = line[:200]
+			}
+			return line
+		}
+	}
+	return ""
 }
