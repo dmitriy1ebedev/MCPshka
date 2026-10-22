@@ -36,7 +36,7 @@ class TestCIStatus(unittest.TestCase):
         self.assertFalse(value["deploy_authorized"])
 
     def test_queued_waiting_is_pending_not_unknown(self):
-        for state in ("waiting", "pending", "queued", "in_progress"):
+        for state in ("waiting", "pending", "queued", "running", "in_progress"):
             value = m.interpret(result(state=state), BRANCH, SHA)
             self.assertEqual(value["state"], "HOLD")
             self.assertEqual(value["runs"][0]["status"], state)

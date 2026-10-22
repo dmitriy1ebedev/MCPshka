@@ -72,7 +72,7 @@ def interpret(payload, branch, expected):
             if conclusion is not None and conclusion != status:
                 raise ValueError("unknown_run_state")
             conclusion = status
-        elif status not in ("queued", "waiting", "pending", "requested", "in_progress", "completed") or conclusion not in (
+        elif status not in ("queued", "waiting", "pending", "requested", "running", "in_progress", "completed") or conclusion not in (
                 None, "success", "failure", "cancelled", "timed_out", "skipped", "neutral"):
             # Name the state (live GitVerse queues runs as "waiting", BUG-39).
             raise ValueError("unknown_run_state_" + re.sub("[^a-z_]", "", str(status).lower())[:24])
