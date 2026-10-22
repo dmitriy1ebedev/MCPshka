@@ -24,6 +24,9 @@ import (
 // finished job whose output job_output returns.
 const toolInvokeCompatHint = "client tools/list is stale: refresh the connector, or call exec_start command=mcpshka args=[\"tool-invoke\",\"<tool>\",\"<arguments JSON>\"] (also [\"guide\",\"rules\"] and [\"resolve\",\"<goal>\"]) and read the result with job_output"
 
+// execStartRefusalHint follows every exec_start refusal.
+const execStartRefusalHint = "a typed MCPshka tool may fit: exec_start command=mcpshka args=[\"resolve\",\"<goal>\"] finds it and args=[\"tool-invoke\",\"<tool>\",\"<arguments JSON>\"] calls it even when it is missing from your tools/list"
+
 func isToolInvokeCompat(name string, input map[string]any) bool {
 	if name != "exec_start" {
 		return false

@@ -98,6 +98,10 @@ func TestStaleSnapshotClientReachesEveryToolThroughExecStart(t *testing.T) {
 	if _, errText = c.run("invoke-4", "tool-invoke", "tool_invoke", `{"name":"mcpshka_guide"}`); errText == "" {
 		t.Fatal("tool_invoke recursion accepted")
 	}
+	// A refused ordinary command names the typed path.
+	if errText, isErr := callText(t, c.session, "exec_start", map[string]any{"command": "bash", "args": []string{"-c", "id"}, "workdir": c.workdir, "idempotency_key": "refused-1"}); !isErr || !strings.Contains(errText, `"tool-invoke"`) {
+		t.Fatal("exec_start refusal has no tool-invoke hint", errText)
+	}
 	if _, errText = c.run("invoke-5", "tool-invoke", "mcpshka_guide", "[1]"); !strings.Contains(errText, "JSON object") {
 		t.Fatal("non-object arguments", errText)
 	}

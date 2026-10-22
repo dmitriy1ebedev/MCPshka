@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/jobs"
@@ -246,6 +247,11 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 			}
 			return manager.StartWithOptions(in.Command, in.Args, in.Workdir, opts)
 		})
+		if err != nil {
+			// Clients that know only exec_start keep retrying shell-like
+			// commands; name the typed path in every refusal.
+			err = fmt.Errorf("%w; %s", err, execStartRefusalHint)
+		}
 		return nil, out, err
 	})
 
