@@ -5,7 +5,7 @@ import py_compile
 import tempfile
 import unittest
 
-SOURCE = Path(__file__).with_name('mcpshka-codex-bridge.py')
+SOURCE = Path(__file__).with_name('codex-bridge.py')
 spec = importlib.util.spec_from_file_location('daemon_bridge', SOURCE)
 bridge = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bridge)

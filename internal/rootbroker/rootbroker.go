@@ -129,7 +129,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 			}
 			defer lock.Close()
 		}
-		bin = "/usr/local/libexec/mcpshka-codex-bridge.py"
+		bin = codexBridgePath()
 		if err := validateRootOwnedExecutable(bin); err != nil {
 			return nil, err
 		}
