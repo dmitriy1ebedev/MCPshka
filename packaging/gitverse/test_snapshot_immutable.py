@@ -81,6 +81,14 @@ if __name__ == "__main__":
 
 
 class FailureReasonTests(unittest.TestCase):
+    def setUp(self):
+        # run() uses REPO as cwd; CI runners have no /root/repos/mcpshka.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.original = m.REPO
+        m.REPO = Path(tmp.name)
+        self.addCleanup(lambda: setattr(m, "REPO", self.original))
+
     def test_failed_step_is_named_and_remote_hidden(self):
         e = m.classify("push", b"ssh: connect to host gitverse.ru port 22: Connection timed out\r\nfatal: Could not read from remote repository.\n")
         self.assertEqual(str(e), "push_network")

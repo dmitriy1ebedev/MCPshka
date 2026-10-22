@@ -302,7 +302,9 @@ func (m *terminalManager) shellSlot() (int, error) {
 			continue
 		}
 		b, e := os.ReadFile(filepath.Join("/proc", entry.Name(), "status"))
-		if os.IsNotExist(e) {
+		// A process exiting between ReadDir and ReadFile answers ESRCH, not
+		// ENOENT (seen on a busy GitVerse runner, BUG-20261023-63).
+		if os.IsNotExist(e) || errors.Is(e, syscall.ESRCH) {
 			continue
 		}
 		if e != nil {
