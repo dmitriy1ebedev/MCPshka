@@ -228,6 +228,9 @@ func main() {
 			log.Fatal(err)
 		}
 		fmt.Printf("%s: %s %s\n", t.ID, t.State, t.Error)
+	case "project-adopt":
+		// Run by the root broker in a bounded unit under the Face ID window.
+		runProjectAdopt(os.Args[2:])
 	case "state-store-support":
 		fmt.Println("sqlite-v1")
 	case "version":

@@ -337,6 +337,8 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		return runRoadmapRun(ctx, args)
 	case "agent-task":
 		return runAgentTask(ctx, args)
+	case "project-adopt":
+		return runProjectAdopt(ctx, args)
 	default:
 		return nil, errors.New("unsupported administrative session action")
 	}

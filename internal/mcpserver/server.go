@@ -863,6 +863,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerGuideTool(registry)
 	registerProvidersTool(registry)
 	registerRoadmapTools(registry, manager)
+	registerProjectRepoTools(registry)
 	registerAgentTools(registry)
 	registerGitUnlockTool(registry, manager, leases)
 	registerRescueTools(registry)
