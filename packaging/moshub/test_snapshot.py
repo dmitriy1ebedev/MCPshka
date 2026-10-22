@@ -49,6 +49,19 @@ class SnapshotTests(unittest.TestCase):
         git("switch", "-c", "feature")
         self.assertEqual(m.source_identity(root)[0], git("rev-parse", "HEAD"))
 
+    def test_explicit_commit_of_any_branch(self):
+        root, git = self.make_repo()
+        git("switch", "-c", "feature")
+        (root / "go.mod").write_text("module example.invalid/feature\n")
+        git("commit", "-am", "feature")
+        sha = git("rev-parse", "HEAD")
+        git("switch", "main")
+        (root / "go.mod").write_text("dirty main is irrelevant")
+        self.assertEqual(m.source_identity(root, sha), (sha, git("rev-parse", sha + "^{tree}")))
+        for bad in ("0" * 40, git("rev-parse", sha + "^{tree}"), "HEAD", sha[:12]):
+            with self.assertRaisesRegex(RuntimeError, "source_commit_unknown"):
+                m.source_identity(root, bad)
+
     def test_remote_host_allowlist_and_slugs(self):
         self.assertEqual(m.remote("team/project"), "https://hub.mos.ru/team/project.git")
         for invalid in ("", "../escape", "https://evil.test", "group//project",

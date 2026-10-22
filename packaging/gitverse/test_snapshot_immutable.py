@@ -46,6 +46,18 @@ class ImmutableSnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "source_not_main"):
             m.source_identity()
 
+    def test_explicit_commit_of_any_branch(self):
+        self.g("switch", "-c", "feature")
+        (self.root / "README.md").write_text("feature\n")
+        self.g("commit", "-am", "feature")
+        sha = self.g("rev-parse", "HEAD")
+        self.g("switch", "main")
+        (self.root / "README.md").write_text("dirty main is irrelevant")
+        self.assertEqual(m.source_identity(sha), (sha, self.g("rev-parse", sha + "^{tree}")))
+        for bad in ("0" * 40, self.g("rev-parse", sha + "^{tree}"), "HEAD", sha[:12]):
+            with self.assertRaisesRegex(RuntimeError, "source_commit_unknown"):
+                m.source_identity(bad)
+
     def test_dirty_tracked_denied_without_mutation(self):
         (self.root / "README.md").write_text("changed")
         with self.assertRaisesRegex(RuntimeError, "source_dirty"):

@@ -35,7 +35,14 @@ def git(*args, env=None, data=None):
     return run(["git", "-C", str(REPO), *args], env=env, data=data).stdout.decode("utf-8", "strict").strip()
 
 
-def source_identity():
+def source_identity(commit=""):
+    if commit:
+        # Any commit of the canonical object store (worktree branches too): a
+        # commit is immutable, so only its existence and identity are checked.
+        if not re.fullmatch(r"[a-f0-9]{40}", commit) or run(
+                ["git", "-C", str(REPO), "cat-file", "-t", commit], allow_fail=True).stdout.strip() != b"commit":
+            raise RuntimeError("source_commit_unknown")
+        return commit, git("rev-parse", commit + "^{tree}")
     if git("symbolic-ref", "--quiet", "--short", "HEAD") != "main":
         raise RuntimeError("source_not_main")
     if git("status", "--porcelain", "--untracked-files=no"):
@@ -110,9 +117,10 @@ def remote_ref(ref, env):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["plan", "publish"])
+    parser.add_argument("--commit", default="")
     args = parser.parse_args()
     try:
-        sha, tree = source_identity()
+        sha, tree = source_identity(args.commit)
         ref = "refs/heads/mcpshka-snapshots/" + sha
         result = {"schema": "mcpshka.gitverse-immutable/v1", "source_commit": sha,
                   "source_tree": tree, "remote_ref": ref, "published": False,

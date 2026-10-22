@@ -22,7 +22,7 @@ import (
 	"mcpshka/internal/brokerclient"
 )
 
-const capabilityInstructions = "AI agents: read mcpshka_guide topic=rules once per session (Russian operating rules: do not stop for progress reports, take verdicts from phase_gate/host_triage, retry lost replies with the same idempotency_key, wait for tests with job_wait). Start with capabilities_bootstrap for a compact authorized server catalog, then tool_resolve(goal) for exact schemas. These tools do not execute a plan. Server registration does not prove client exposure, provider authentication, backend health or approval. For CLIENT_SCHEMA_STALE repeat tools/list with pagination and refresh the connector if the client snapshot is stale."
+const capabilityInstructions = "AI agents: read mcpshka_guide topic=rules once per session (Russian operating rules: do not stop for progress reports, take verdicts from phase_gate/host_triage, retry lost replies with the same idempotency_key, wait for tests with job_wait). Start with capabilities_bootstrap for a compact authorized server catalog, then tool_resolve(goal) for exact schemas. These tools do not execute a plan. Server registration does not prove client exposure, provider authentication, backend health or approval. If a needed tool is missing from this client's tools/list (stale or truncated snapshot, CLIENT_SCHEMA_STALE), call it through tool_invoke(name, arguments) with the schema from tool_resolve; refreshing the connector is optional."
 
 type CapabilityBootstrap struct {
 	ServerVersion         string         `json:"server_version"`
@@ -188,6 +188,7 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 		out, err := r.resolveCapabilities(ctx, in)
 		return nil, out, err
 	})
+	registerToolInvoke(r)
 	tools := make([]*mcp.Tool, 0, len(r.catalog))
 	for _, name := range r.capabilityNames() {
 		tools = append(tools, r.catalog[name])
@@ -206,6 +207,8 @@ var capabilityAliases = map[string]string{
 	"phase_gate":          "phase gate verdict гейт фазы готовность закрыть этап roadmap",
 	"mcpshka_guide":       "guide help справка правила инструкция как работать индекс инструментов",
 	"providers_status":    "providers sites ci площадки квоты github gitverse moshub gigaide vps",
+	"tool_invoke":         "invoke call tool by name missing tool not in tools list chatgpt вызвать инструмент по имени нет в списке",
+	"forge_ci":            "test on gitverse moshub snapshot publish ci status прогнать тесты на другой площадке без github",
 	"roadmap_next":        "roadmap next следующий пункт фаза этап",
 	"agent_task":          "delegate agent codex claude поручить задачу другому агенту",
 	"project_git_unlock":  "git index.lock stale unlock снять блокировку git",

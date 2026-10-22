@@ -45,7 +45,19 @@ def git(root, *args, env=None, data=None):
     return p.stdout.decode("utf-8", errors="strict").strip()
 
 
-def source_identity(root):
+def source_identity(root, commit=""):
+    if commit:
+        # Any commit of the canonical object store (worktree branches too).
+        try:
+            kind = git(root, "cat-file", "-t", commit) if SHA_RE.fullmatch(commit) else ""
+        except RuntimeError:
+            kind = ""
+        if kind != "commit":
+            raise RuntimeError("source_commit_unknown")
+        tree = git(root, "rev-parse", commit + "^{tree}")
+        if not SHA_RE.fullmatch(tree):
+            raise RuntimeError("invalid_git_source")
+        return commit, tree
     if git(root, "status", "--porcelain", "--untracked-files=no"):
         raise RuntimeError("source_tracked_changes_present")
     sha = git(root, "rev-parse", "HEAD")
@@ -199,9 +211,10 @@ def publish(sha, tree):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["plan", "publish"])
+    parser.add_argument("--commit", default="")
     args = parser.parse_args()
     try:
-        sha, tree = source_identity(REPO)
+        sha, tree = source_identity(REPO, args.commit)
         ref = "refs/heads/mcpshka-snapshots/" + sha
         plan = {"schema": "mcpshka.moshub-snapshot/v1",
                 "source_commit": sha, "source_tree": tree,

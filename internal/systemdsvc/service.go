@@ -554,6 +554,12 @@ func bounded(data []byte) string {
 	return strings.TrimSpace(string(data))
 }
 
+// StatusAllowed reports whether service_status and journal_read may read name.
+func (s *Service) StatusAllowed(name string) bool {
+	_, ok := s.statusAllowed[name]
+	return ok
+}
+
 // RestartAllowed reports whether service_restart may act on name.
 func (s *Service) RestartAllowed(name string) bool {
 	_, ok := s.restartAllowed[name]
