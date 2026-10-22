@@ -3,7 +3,9 @@ package mcpserver
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -40,6 +42,30 @@ type HostTriageResult struct {
 	Problems   []TriageProblem `json:"problems"`
 	Pressure   PhaseGateCheck  `json:"pressure"`
 	NextAction string          `json:"next_action"`
+}
+
+// procSysRoot is swapped by tests.
+var procSysRoot = "/proc/sys"
+
+// kernelLinkProtection flags fs.protected_* switched off: any local user can
+// then plant links in sticky world-writable directories (/tmp) that root
+// follows, and a hard link to a foreign file survives a root chown walk. The
+// stock kernel ships them on; this box's vendor kernel had all four at 0.
+func kernelLinkProtection(root string) []TriageProblem {
+	want := map[string]string{"protected_hardlinks": "1", "protected_symlinks": "1", "protected_fifos": "1", "protected_regular": "1"}
+	var off []string
+	for _, name := range []string{"protected_hardlinks", "protected_symlinks", "protected_fifos", "protected_regular"} {
+		raw, err := os.ReadFile(filepath.Join(root, "fs", name))
+		if err == nil && strings.TrimSpace(string(raw)) < want[name] {
+			off = append(off, "fs."+name+"="+strings.TrimSpace(string(raw)))
+		}
+	}
+	if len(off) == 0 {
+		return nil
+	}
+	return []TriageProblem{{Severity: "warning", Kind: "kernel-hardening", Subject: "fs.protected_*", Evidence: strings.Join(off, ", "),
+		Action: &TriageAction{Tool: "owner", Approval: "owner", Args: map[string]any{"run": "bash /root/mcpshka-run/harden-links.sh"}},
+		Note: "root-only sysctl; the script writes /etc/sysctl.d/60-mcpshka-links.conf and applies it"}}
 }
 
 var severityRank = map[string]int{"critical": 0, "warning": 1, "info": 2}
@@ -154,6 +180,10 @@ func hostTriage(ctx context.Context, docker *dockerops.Service, services *system
 		if j.State == jobs.Unknown {
 			add(TriageProblem{Severity: "warning", Kind: "job", Subject: j.ID, Evidence: "MCPshka job in UNKNOWN", Action: &TriageAction{Tool: "job_status", Args: map[string]any{"job_id": j.ID}, Approval: "none"}, Note: "job_status reconciles; never replay the original call"})
 		}
+	}
+
+	for _, p := range kernelLinkProtection(procSysRoot) {
+		add(p)
 	}
 
 	out.Pressure = hostPressure()
