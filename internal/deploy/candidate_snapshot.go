@@ -5,11 +5,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -166,7 +168,7 @@ func (s *Service) candidatePlan(ctx context.Context, path string) (CandidateClea
 	if filepath.Clean(root) != s.repoRoot {
 		return CandidateCleanup{}, fmt.Errorf("candidate cleanup currently supports only %s", s.repoRoot)
 	}
-	budget := int64(1 << 30)
+	budget := int64(2 << 30)
 	installed, err := protectedCandidate(ctx, s.target, &budget)
 	if err != nil {
 		return CandidateCleanup{}, err
@@ -182,6 +184,10 @@ func (s *Service) candidatePlan(ctx context.Context, path string) (CandidateClea
 		return CandidateCleanup{}, err
 	}
 	previous, err := binaryVersion(ctx, s.target+".previous")
+	if err != nil {
+		return CandidateCleanup{}, err
+	}
+	brokers, err := installedBrokerHashes(ctx, &budget)
 	if err != nil {
 		return CandidateCleanup{}, err
 	}
@@ -224,6 +230,7 @@ func (s *Service) candidatePlan(ctx context.Context, path string) (CandidateClea
 		return CandidateCleanup{}, fmt.Errorf("candidate enumeration budget exceeded: HOLD")
 	}
 	out := CandidateCleanup{Root: root, CurrentVersion: version, RollbackVersion: previous, Keep: []string{}, Remove: []string{}}
+	released := releaseProvenance(directory, entries)
 	items := []candidateIdentity{}
 	pins := []candidatePin{}
 	defer func() {
@@ -256,6 +263,15 @@ func (s *Service) candidatePlan(ctx context.Context, path string) (CandidateClea
 		pin := candidatePin{identity: item}
 		if st.Mode().IsRegular() && item.Links == 1 {
 			child, err := directory.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+			if errors.Is(err, os.ErrPermission) {
+				// A root-staged candidate (0700) cannot be hashed: keep it, the
+				// rest of the plan stands (BUG-20261020-14).
+				pins = append(pins, pin)
+				items = append(items, item)
+				out.Keep = append(out.Keep, name)
+				out.Unknown = append(out.Unknown, name)
+				continue
+			}
 			if err != nil {
 				return CandidateCleanup{}, err
 			}
@@ -274,10 +290,18 @@ func (s *Service) candidatePlan(ctx context.Context, path string) (CandidateClea
 			}
 			item = observed
 			pin = candidatePin{item, child}
-			protected = item.SHA256 == installed.identity.SHA256 || item.SHA256 == rollback.identity.SHA256
+			protected = item.SHA256 == installed.identity.SHA256 || item.SHA256 == rollback.identity.SHA256 || brokers[item.SHA256]
 		}
 		pins = append(pins, pin)
 		items = append(items, item)
+		if v, ok := released[item.SHA256]; ok && !protected && item.SHA256 != "" && versionBefore(v, previous) {
+			// MCPshka's own release receipt names this exact content for a
+			// release older than the rollback: it can never be deployed again.
+			out.Remove = append(out.Remove, name)
+			out.RemoveBytes += item.Size
+			out.removeItems = append(out.removeItems, item)
+			continue
+		}
 		out.Keep = append(out.Keep, name)
 		if !protected {
 			out.Unknown = append(out.Unknown, name)
@@ -331,6 +355,7 @@ func (s *Service) candidatePlan(ctx context.Context, path string) (CandidateClea
 		return CandidateCleanup{}, fmt.Errorf("candidate parent changed during snapshot: HOLD")
 	}
 	sort.Strings(out.Keep)
+	sort.Strings(out.Remove)
 	sort.Strings(out.Unknown)
 	sort.Slice(items, func(i, j int) bool { return items[i].Name < items[j].Name })
 	raw, err := json.Marshal(struct {
@@ -343,8 +368,124 @@ func (s *Service) candidatePlan(ctx context.Context, path string) (CandidateClea
 	}
 	sum := sha256.Sum256(raw)
 	out.Fingerprint = hex.EncodeToString(sum[:])
-	if len(out.Unknown) > 0 {
+	if len(out.Unknown) > 0 && len(out.Remove) == 0 {
 		out.HoldReason = "verified candidate ownership and writer exclusion unavailable"
 	}
 	return out, nil
+}
+
+// installedBrokerPaths are the root broker and its rollback; candidates with
+// their content are never removed.
+var installedBrokerPaths = []string{"/usr/local/libexec/mcpshka-broker", "/usr/local/libexec/mcpshka-broker.previous"}
+
+func installedBrokerHashes(ctx context.Context, budget *int64) (map[string]bool, error) {
+	out := map[string]bool{}
+	for _, path := range installedBrokerPaths {
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		pin, err := protectedCandidate(ctx, path, budget)
+		if err != nil {
+			return nil, err
+		}
+		_ = pin.file.Close()
+		out[pin.identity.SHA256] = true
+	}
+	return out, nil
+}
+
+// releaseProvenance maps content SHA-256 to release version from the receipts
+// MCPshka's release worker writes beside its candidates (*.release-plan.json,
+// mcpshka-coordinated-release-*.json). Unreadable or malformed receipts prove
+// nothing and are skipped.
+func releaseProvenance(dir *os.Root, entries []os.DirEntry) map[string]string {
+	out := map[string]string{}
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, ".release-plan.json") && !(strings.HasPrefix(name, "mcpshka-coordinated-release-") && strings.HasSuffix(name, ".json")) {
+			continue
+		}
+		f, err := dir.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			continue
+		}
+		st, err := f.Stat()
+		if err != nil || !st.Mode().IsRegular() || st.Size() > 64<<10 {
+			_ = f.Close()
+			continue
+		}
+		raw, err := io.ReadAll(io.LimitReader(f, 64<<10))
+		_ = f.Close()
+		if err != nil {
+			continue
+		}
+		var r struct {
+			Schema     string `json:"schema"`
+			Version    string `json:"version"`
+			Candidate  string `json:"candidate_sha256"`
+			Controller string `json:"controller_sha256"`
+			Broker     string `json:"broker_sha256"`
+		}
+		if json.Unmarshal(raw, &r) != nil || r.Version == "" || !strings.HasPrefix(r.Schema, "mcpshka.") {
+			continue
+		}
+		for _, sum := range []string{r.Candidate, r.Controller, r.Broker} {
+			if len(sum) == 64 {
+				// A broker that two releases shared belongs to the newer one.
+				if old, ok := out[sum]; !ok || versionBefore(old, r.Version) {
+					out[sum] = r.Version
+				}
+			}
+		}
+	}
+	return out
+}
+
+// versionBefore compares dotted numeric versions; anything else is not
+// comparable and never counts as older.
+func versionBefore(a, b string) bool {
+	pa, pb := strings.Split(a, "."), strings.Split(b, ".")
+	if len(pa) != len(pb) {
+		return false
+	}
+	for i := range pa {
+		x, errA := strconv.Atoi(pa[i])
+		y, errB := strconv.Atoi(pb[i])
+		if errA != nil || errB != nil {
+			return false
+		}
+		if x != y {
+			return x < y
+		}
+	}
+	return false
+}
+
+// removeCandidates unlinks exactly the planned candidates, each only while
+// its path still names the snapshotted file.
+func (s *Service) removeCandidates(root string, items []candidateIdentity) error {
+	dir, err := os.OpenRoot(filepath.Join(root, "bin"))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	for _, item := range items {
+		st, err := dir.Lstat(item.Name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		observed, err := candidateMetadata(item.Name, st)
+		expected := item
+		expected.SHA256 = ""
+		if err != nil || observed != expected {
+			return fmt.Errorf("candidate %s changed before removal: HOLD", item.Name)
+		}
+		if err := dir.Remove(item.Name); err != nil {
+			return err
+		}
+	}
+	return nil
 }

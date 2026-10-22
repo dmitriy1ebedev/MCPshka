@@ -261,7 +261,7 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 
 	addTool(registry, &mcp.Tool{
 		Name:        "project_cleanup_candidates",
-		Description: "Snapshot bounded candidate content and actual production/rollback identities. UNKNOWN ownership or writer exclusion returns HOLD; filename/state-directory prefixes never authorize deletion. Apply requires the exact fingerprint and idempotency.",
+		Description: "Snapshot bounded candidate content and actual production/rollback identities (controller and broker). A candidate is removed only when MCPshka's own release receipt (release-plan / coordinated-release JSON) names its exact content for a release older than the rollback; everything else — unreceipted, unreadable, current or newer — is kept as UNKNOWN. Filenames never authorize deletion. Apply requires the exact fingerprint and idempotency.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectCandidateCleanupInput) (*mcp.CallToolResult, deploy.CandidateCleanup, error) {
 		leaseView, err := leases.Status(in.Path)

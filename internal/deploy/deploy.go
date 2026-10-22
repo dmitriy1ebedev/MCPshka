@@ -98,6 +98,7 @@ type CandidateCleanup struct {
 	Unknown         []string                      `json:"unknown,omitempty"`
 	HoldReason      string                        `json:"hold_reason,omitempty"`
 	Receipt         *executor.CandidateRetirement `json:"receipt,omitempty"`
+	removeItems     []candidateIdentity
 }
 
 type commandRunner func(context.Context, string, ...string) ([]byte, error)
@@ -521,6 +522,9 @@ func (s *Service) CleanupCandidates(ctx context.Context, path, expectedFingerpri
 	}
 	if out.HoldReason != "" {
 		return out, fmt.Errorf("candidate cleanup HOLD: %s", out.HoldReason)
+	}
+	if err := s.removeCandidates(out.Root, out.removeItems); err != nil {
+		return out, err
 	}
 	out.Applied = true
 	return out, nil
