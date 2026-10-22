@@ -1,0 +1,297 @@
+package mcpserver
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// integration_ship drives one commit through the whole integration conveyor:
+// enqueue → sealed test → launch → fence → (explicit integration_approve) →
+// worker → recover → publish. Each call performs the next safe step through the same wrapped
+// tools as a direct call (tool_invoke), so authorization, Face ID, retry keys,
+// receipts and admission run exactly as before. Retry keys are derived from
+// the commit and step, so a lost reply or a restart is just another call.
+
+type IntegrationShipInput struct {
+	Path           string `json:"path" jsonschema:"Canonical repository root, e.g. /root/repos/mcpshka."`
+	Branch         string `json:"branch" jsonschema:"Branch that holds the candidate commit."`
+	Commit         string `json:"commit" jsonschema:"Full 40-hex candidate commit."`
+	TargetBranch   string `json:"target_branch,omitempty" jsonschema:"Default main."`
+	AdminSessionID string `json:"admin_session_id" jsonschema:"Active Face ID administrative session."`
+	ApprovalID     string `json:"approval_id,omitempty" jsonschema:"ID from integration_approve; ship stops at READY_FOR_APPROVAL until it is given."`
+	Evidence       string `json:"evidence,omitempty" jsonschema:"module (default), gitverse or ci — passed to integration_test_prepare."`
+	Attempt        int    `json:"attempt,omitempty" jsonschema:"Test run 1-9 (default 1); raise it to retest the same commit after a failed run."`
+	Scope          string `json:"scope,omitempty" jsonschema:"ROADMAP scope of the integration item (default P7)."`
+	ID             string `json:"id,omitempty" jsonschema:"Integration item ID; default ship-<commit[:12]>."`
+}
+
+type IntegrationShipResult struct {
+	Stage      string `json:"stage"`
+	Done       bool   `json:"done"`
+	Commit     string `json:"commit"`
+	ItemID     string `json:"item_id"`
+	PermitID   string `json:"permit_id,omitempty"`
+	LaunchID   string `json:"launch_id,omitempty"`
+	ApprovalID string `json:"approval_id,omitempty"`
+	Detail     string `json:"detail,omitempty"`
+	NextAction string `json:"next_action"`
+}
+
+var shipCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// shipEnv isolates the two host reads ship needs, for tests.
+type shipEnv struct {
+	head    func(ctx context.Context, repo, branch string) (string, error)
+	roadmap func(repo string) (string, error)
+	active  func(ctx context.Context, unit string) bool
+	now     func() time.Time
+}
+
+func defaultShipEnv() shipEnv {
+	return shipEnv{
+		head: func(ctx context.Context, repo, branch string) (string, error) {
+			out, err := exec.CommandContext(ctx, "/usr/bin/git", "-C", repo, "rev-parse", "--verify", "refs/heads/"+branch).Output()
+			return strings.TrimSpace(string(out)), err
+		},
+		roadmap: func(repo string) (string, error) {
+			raw, err := os.ReadFile(filepath.Join(repo, "ROADMAP.md"))
+			if err != nil {
+				return "", err
+			}
+			sum := sha256.Sum256(raw)
+			return hex.EncodeToString(sum[:]), nil
+		},
+		active: func(ctx context.Context, unit string) bool {
+			return exec.CommandContext(ctx, "/usr/bin/systemctl", "is-active", "--quiet", unit).Run() == nil
+		},
+		now: time.Now,
+	}
+}
+
+func registerIntegrationShip(r *toolRegistry) {
+	closed := false
+	tool := &mcp.Tool{
+		Name:        "integration_ship",
+		Description: "Move one commit through the whole integration conveyor with repeated calls: each call performs the next safe step (enqueue, sealed test prepare/launch/fence, then — after the explicit integration_approve review, whose approval_id you pass back — worker, recover, publish main) and returns stage, every ID and next_action. Same gates as calling those tools directly; retry keys are derived from commit and step, so repeat the same call after a lost reply, restart or wait. Never merges, rebases or deploys.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed},
+	}
+	captureCapability[IntegrationShipInput, IntegrationShipResult](r, tool)
+	env := defaultShipEnv()
+	mcp.AddTool(r.server, tool, func(ctx context.Context, req *mcp.CallToolRequest, in IntegrationShipInput) (*mcp.CallToolResult, IntegrationShipResult, error) {
+		out, err := r.ship(ctx, env, in)
+		return nil, out, err
+	})
+}
+
+// call runs one wrapped tool and returns its structured output as a map.
+func (r *toolRegistry) call(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
+	res, err := r.invoke(ctx, ToolInvokeInput{Name: name, Arguments: args})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	raw, err := json.Marshal(res.Output)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{}
+	if len(raw) > 0 && string(raw) != "null" {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			return nil, fmt.Errorf("%s: unexpected output", name)
+		}
+	}
+	return out, nil
+}
+
+// canary runs executor-canary <action> and decodes its JSON reply.
+func (r *toolRegistry) canary(ctx context.Context, workdir, action, permit, launch, key string) (map[string]any, error) {
+	job, err := r.call(ctx, "exec_start", map[string]any{"command": "mcpshka", "args": []any{"executor-canary", action, permit, launch}, "workdir": workdir, "idempotency_key": key})
+	if err != nil {
+		return nil, err
+	}
+	id, _ := job["id"].(string)
+	if id == "" {
+		return nil, errors.New("executor-canary: no job id")
+	}
+	text, err := r.call(ctx, "job_output", map[string]any{"job_id": id})
+	if err != nil {
+		return nil, err
+	}
+	body, _ := text["text"].(string)
+	out := map[string]any{}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(body)), &out); err != nil {
+		return nil, fmt.Errorf("executor-canary %s: %s", action, strings.TrimSpace(body))
+	}
+	return out, nil
+}
+
+func str(m map[string]any, keys ...string) string {
+	var cur any = m
+	for _, k := range keys {
+		mm, ok := cur.(map[string]any)
+		if !ok {
+			return ""
+		}
+		cur = mm[k]
+	}
+	s, _ := cur.(string)
+	return s
+}
+
+func (r *toolRegistry) ship(ctx context.Context, env shipEnv, in IntegrationShipInput) (IntegrationShipResult, error) {
+	if !shipCommit.MatchString(in.Commit) || in.Path == "" || in.Branch == "" || in.AdminSessionID == "" {
+		return IntegrationShipResult{}, errors.New("integration_ship needs path, branch, full commit and admin_session_id")
+	}
+	if in.TargetBranch == "" {
+		in.TargetBranch = "main"
+	}
+	if in.Evidence == "" {
+		in.Evidence = "module"
+	}
+	if in.Attempt == 0 {
+		in.Attempt = 1
+	}
+	if in.Scope == "" {
+		in.Scope = "P7"
+	}
+	if in.ID == "" {
+		in.ID = "ship-" + in.Commit[:12]
+	}
+	out := IntegrationShipResult{Commit: in.Commit, ItemID: in.ID}
+	key := func(step string) string { return "ship:" + in.Commit + ":" + strconv.Itoa(in.Attempt) + ":" + step }
+	again := func(stage, detail string) (IntegrationShipResult, error) {
+		out.Stage, out.Detail, out.NextAction = stage, detail, "call integration_ship again with the same arguments in ~60 s"
+		return out, nil
+	}
+
+	// 1. Admission: an integration item pinned to the live target head.
+	status, err := r.call(ctx, "integration_status", map[string]any{"path": in.Path, "id": in.ID})
+	if err != nil {
+		return out, err
+	}
+	switch item, _ := status["item"].(map[string]any); {
+	case status["found"] != true:
+		head, err := env.head(ctx, in.Path, in.TargetBranch)
+		if err != nil || !shipCommit.MatchString(head) {
+			return out, errors.New("target branch head unreadable: HOLD")
+		}
+		sum, err := env.roadmap(in.Path)
+		if err != nil {
+			return out, errors.New("ROADMAP.md unreadable: HOLD")
+		}
+		if _, err := r.call(ctx, "integration_enqueue", map[string]any{"path": in.Path, "id": in.ID, "branch": in.Branch, "commit": in.Commit, "target_branch": in.TargetBranch, "target_head": head, "roadmap_sha256": sum, "scope": in.Scope, "idempotency_key": key("enqueue")}); err != nil {
+			return out, err
+		}
+	case str(item, "state") == "published":
+		out.Stage, out.Done, out.NextAction = "PUBLISHED", true, "integration complete; deploy separately"
+		return out, nil
+	case str(item, "state") == "cancelled":
+		return out, errors.New("integration item is cancelled: use a new id")
+	case str(item, "request", "commit") != in.Commit:
+		return out, errors.New("integration item belongs to another commit: use a new id")
+	}
+
+	// 2. Sealed test evidence for the exact commit. Polling needs a fresh key.
+	bucket := strconv.FormatInt(env.now().Unix()/20, 10)
+	prep, err := r.call(ctx, "integration_test_prepare", map[string]any{"admin_session_id": in.AdminSessionID, "path": in.Path, "commit": in.Commit, "evidence": in.Evidence, "attempt": in.Attempt, "idempotency_key": key("prepare:" + bucket)})
+	if err != nil {
+		return out, err
+	}
+	out.PermitID, out.LaunchID = str(prep, "permit_id"), str(prep, "launch_id")
+	if str(prep, "state") != "SEALED" {
+		return again("TEST_PREPARING", "sealed test is being prepared ("+str(prep, "state")+")")
+	}
+	st, err := r.canary(ctx, in.Path, "status", out.PermitID, out.LaunchID, key("status:"+bucket))
+	if err != nil {
+		return out, err
+	}
+	launches, _ := st["launches"].([]any)
+	result, _ := st["result"].(map[string]any)
+	switch {
+	case str(st, "state") == "ACTIVE" && len(launches) == 0:
+		if _, err := r.canary(ctx, in.Path, "launch", out.PermitID, out.LaunchID, key("launch")); err != nil {
+			return out, err
+		}
+		return again("TEST_LAUNCHED", "sealed test started")
+	case str(st, "state") == "ACTIVE" && result == nil:
+		return again("TEST_RUNNING", "sealed test is running")
+	case str(st, "state") == "ACTIVE":
+		if _, err := r.canary(ctx, in.Path, "canary-fence", out.PermitID, out.LaunchID, key("fence")); err != nil {
+			return out, err
+		}
+		return again("TEST_FENCING", "result recorded; fence requested")
+	case str(st, "state") != "FENCED":
+		return again("TEST_"+str(st, "state"), "waiting for the executor")
+	case str(st, "result", "state") != "SUCCEEDED":
+		out.Stage, out.NextAction = "TEST_FAILED", "fix the commit, or repeat with attempt "+strconv.Itoa(in.Attempt+1)+" for a flaky run"
+		out.Detail = "sealed test " + str(st, "result", "state")
+		return out, nil
+	}
+
+	// 3. Review stays an explicit act: ship never approves. The owner (or the
+	// agent acting in the owner's Face ID window) calls integration_approve
+	// after reading the target..candidate diff and passes its id back here.
+	if in.ApprovalID == "" {
+		out.Stage = "READY_FOR_APPROVAL"
+		out.Detail = "sealed test SUCCEEDED; review the diff " + in.TargetBranch + ".." + in.Commit
+		out.NextAction = "call integration_approve(path, id=" + in.ID + ", store_id, permit_id=" + out.PermitID + "), then integration_ship again with approval_id"
+		return out, nil
+	}
+	if !regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(in.ApprovalID) {
+		return out, errors.New("approval_id must be the 64-hex id returned by integration_approve")
+	}
+	out.ApprovalID = in.ApprovalID
+	ids := map[string]any{"permit_id": out.PermitID, "approval_id": out.ApprovalID, "workdir": in.Path}
+	with := func(k, v string) map[string]any {
+		m := map[string]any{k: v}
+		for a, b := range ids {
+			m[a] = b
+		}
+		if k == "action" {
+			m["idempotency_key"] = key("worker")
+		}
+		return m
+	}
+
+	// 4. Integration worker, then root reconciliation once its unit stopped.
+	launch, err := r.call(ctx, "integration_worker_launch", with("action", "launch"))
+	if err != nil {
+		return out, err
+	}
+	if id := str(launch, "runtime", "launch", "launch_id"); id != "" && env.active(ctx, "mcpshka-executor-"+id+".service") {
+		return again("WORKER_RUNNING", "integration worker is applying the fast-forward")
+	}
+	claim, err := r.call(ctx, "integration_recovery_status", ids)
+	if err != nil {
+		return out, err
+	}
+	if str(claim, "state") != "RELEASED" {
+		if claim, err = r.call(ctx, "integration_recover", with("idempotency_key", key("recover:"+bucket))); err != nil {
+			return out, err
+		}
+		if str(claim, "state") != "RELEASED" {
+			return again("WORKER_RECONCILING", "claim "+str(claim, "state"))
+		}
+	}
+
+	// 5. Fast-forward the working checkout; a repeat after success is a no-op.
+	pub, err := r.call(ctx, "integration_publish_main", with("idempotency_key", key("publish")))
+	if err != nil {
+		return out, err
+	}
+	out.Stage, out.Done, out.Detail = "PUBLISHED", true, str(pub, "state")
+	out.NextAction = "integration complete; prepare the release separately"
+	return out, nil
+}

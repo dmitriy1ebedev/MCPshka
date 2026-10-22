@@ -1,0 +1,198 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// fakeConveyor plays the integration tools: every call is recorded, and the
+// sealed test and the worker advance only when the test moves them on.
+type fakeConveyor struct {
+	t         *testing.T
+	calls     []string
+	keys      map[string]int
+	enqueued  bool
+	prepared  int // polls until SEALED
+	exec      string
+	launched  bool
+	result    string // "" running, else SUCCEEDED/FAILED
+	fenced    bool
+	approved  bool
+	worker    bool
+	unitAlive bool
+	released  bool
+	published bool
+}
+
+func (f *fakeConveyor) registry() *toolRegistry {
+	r := &toolRegistry{invokers: map[string]toolInvoker{}}
+	add := func(name string, fn func(map[string]any) any) {
+		r.invokers[name] = func(_ context.Context, args map[string]any) (*mcp.CallToolResult, any, error) {
+			f.calls = append(f.calls, name)
+			if k, ok := args["idempotency_key"].(string); ok {
+				f.keys[name+"|"+k]++
+			}
+			return nil, fn(args), nil
+		}
+	}
+	add("integration_status", func(map[string]any) any {
+		if !f.enqueued {
+			return map[string]any{"found": false}
+		}
+		state := "pending"
+		if f.published {
+			state = "published"
+		}
+		return map[string]any{"found": true, "item": map[string]any{"state": state, "request": map[string]any{"commit": shipTestCommit}}}
+	})
+	add("integration_enqueue", func(args map[string]any) any {
+		if args["target_head"] != strings.Repeat("e", 40) || args["roadmap_sha256"] != strings.Repeat("d", 64) {
+			f.t.Fatalf("enqueue pinned to the wrong target: %v", args)
+		}
+		f.enqueued = true
+		return map[string]any{}
+	})
+	add("integration_test_prepare", func(map[string]any) any {
+		f.prepared++
+		state := "PREPARING"
+		if f.prepared > 1 {
+			state = "SEALED"
+		}
+		return map[string]any{"state": state, "permit_id": strings.Repeat("1", 32), "launch_id": strings.Repeat("2", 32)}
+	})
+	add("exec_start", func(args map[string]any) any {
+		action := args["args"].([]any)[1].(string)
+		switch action {
+		case "launch":
+			f.launched = true
+		case "canary-fence":
+			if f.result == "" {
+				f.t.Fatal("fence before a recorded result")
+			}
+			f.fenced = true
+		}
+		st := map[string]any{"state": "ACTIVE", "launches": []any{}}
+		if f.launched {
+			st["launches"] = []any{map[string]any{"state": "REGISTERED"}}
+		}
+		if f.result != "" {
+			st["result"] = map[string]any{"state": "EXITED_UNFENCED"}
+		}
+		if f.fenced {
+			st["state"], st["result"] = "FENCED", map[string]any{"state": f.result}
+		}
+		raw, _ := json.Marshal(st)
+		f.exec = string(raw)
+		return map[string]any{"id": "job-1"}
+	})
+	add("job_output", func(map[string]any) any { return map[string]any{"text": f.exec} })
+	add("integration_approve", func(map[string]any) any {
+		f.t.Fatal("ship must never approve")
+		return nil
+	})
+	add("integration_worker_launch", func(map[string]any) any {
+		if !f.worker {
+			f.worker, f.unitAlive = true, true
+		}
+		return map[string]any{"runtime": map[string]any{"launch": map[string]any{"launch_id": strings.Repeat("3", 32)}}}
+	})
+	add("integration_recovery_status", func(map[string]any) any {
+		if f.released {
+			return map[string]any{"state": "RELEASED"}
+		}
+		return map[string]any{"state": "EFFECT_INTENT"}
+	})
+	add("integration_recover", func(map[string]any) any {
+		if f.unitAlive {
+			f.t.Fatal("recover while the worker unit is alive")
+		}
+		f.released = true
+		return map[string]any{"state": "RELEASED"}
+	})
+	add("integration_publish_main", func(map[string]any) any {
+		if !f.released {
+			f.t.Fatal("publish before root released the claim")
+		}
+		f.published = true
+		return map[string]any{"state": "PUBLISHED"}
+	})
+	return r
+}
+
+const shipTestCommit = "0123456789abcdef0123456789abcdef01234567"
+
+func shipTestEnv(f *fakeConveyor, now *time.Time) shipEnv {
+	return shipEnv{
+		head:    func(context.Context, string, string) (string, error) { return strings.Repeat("e", 40), nil },
+		roadmap: func(string) (string, error) { return strings.Repeat("d", 64), nil },
+		active: func(_ context.Context, unit string) bool {
+			return f.unitAlive && unit == "mcpshka-executor-"+strings.Repeat("3", 32)+".service"
+		},
+		now: func() time.Time { *now = now.Add(time.Minute); return *now },
+	}
+}
+
+func TestIntegrationShipWalksTheConveyorAndStopsForReview(t *testing.T) {
+	f := &fakeConveyor{t: t, keys: map[string]int{}}
+	r := f.registry()
+	now := time.Unix(1_800_000_000, 0)
+	env := shipTestEnv(f, &now)
+	in := IntegrationShipInput{Path: "/root/repos/demo", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32)}
+	step := func(want string) IntegrationShipResult {
+		t.Helper()
+		out, err := r.ship(context.Background(), env, in)
+		if err != nil || out.Stage != want {
+			t.Fatalf("want %s, got %+v %v", want, out, err)
+		}
+		return out
+	}
+	step("TEST_PREPARING")
+	step("TEST_LAUNCHED")
+	step("TEST_RUNNING")
+	f.result = "SUCCEEDED"
+	step("TEST_FENCING")
+	ready := step("READY_FOR_APPROVAL")
+	if ready.PermitID != strings.Repeat("1", 32) || !strings.Contains(ready.NextAction, "integration_approve") {
+		t.Fatalf("approval hand-off unclear: %+v", ready)
+	}
+	step("READY_FOR_APPROVAL") // still no approval: nothing advances
+	in.ApprovalID = strings.Repeat("b", 64)
+	step("WORKER_RUNNING")
+	f.unitAlive = false
+	done := step("PUBLISHED")
+	if !done.Done || done.ApprovalID != in.ApprovalID {
+		t.Fatalf("not done: %+v", done)
+	}
+	if again := step("PUBLISHED"); !again.Done {
+		t.Fatal("repeat after success must report done")
+	}
+	for k, n := range f.keys {
+		if n > 1 && (strings.HasPrefix(k, "integration_enqueue|") || strings.HasPrefix(k, "integration_publish_main|")) {
+			t.Fatalf("%s sent %d times", k, n)
+		}
+	}
+}
+
+func TestIntegrationShipReportsFailedTestAndBadApproval(t *testing.T) {
+	f := &fakeConveyor{t: t, keys: map[string]int{}, enqueued: true, prepared: 5, launched: true, result: "FAILED", fenced: true}
+	r := f.registry()
+	now := time.Unix(1_800_000_000, 0)
+	in := IntegrationShipInput{Path: "/root/repos/demo", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32), Attempt: 2}
+	out, err := r.ship(context.Background(), shipTestEnv(f, &now), in)
+	if err != nil || out.Stage != "TEST_FAILED" || !strings.Contains(out.NextAction, "attempt 3") {
+		t.Fatalf("failed test not reported: %+v %v", out, err)
+	}
+	f.result = "SUCCEEDED"
+	in.ApprovalID = "not-an-approval"
+	if _, err := r.ship(context.Background(), shipTestEnv(f, &now), in); err == nil {
+		t.Fatal("malformed approval id accepted")
+	}
+	if _, err := r.ship(context.Background(), shipTestEnv(f, &now), IntegrationShipInput{Path: "/x", Branch: "b", Commit: "HEAD", AdminSessionID: "s"}); err == nil {
+		t.Fatal("short commit accepted")
+	}
+}

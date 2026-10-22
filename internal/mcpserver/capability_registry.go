@@ -189,6 +189,7 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 		return nil, out, err
 	})
 	registerToolInvoke(r)
+	registerIntegrationShip(r)
 	tools := make([]*mcp.Tool, 0, len(r.catalog))
 	for _, name := range r.capabilityNames() {
 		tools = append(tools, r.catalog[name])
@@ -207,6 +208,7 @@ var capabilityAliases = map[string]string{
 	"phase_gate":          "phase gate verdict гейт фазы готовность закрыть этап roadmap",
 	"mcpshka_guide":       "guide help справка правила инструкция как работать индекс инструментов",
 	"providers_status":    "providers sites ci площадки квоты github gitverse moshub gigaide vps",
+	"integration_ship":    "ship integration conveyor test then publish main влить в main конвейер вливания по шагам",
 	"tool_invoke":         "invoke call tool by name missing tool not in tools list chatgpt вызвать инструмент по имени нет в списке",
 	"forge_ci":            "test on gitverse moshub snapshot publish ci status прогнать тесты на другой площадке без github",
 	"roadmap_next":        "roadmap next следующий пункт фаза этап",
