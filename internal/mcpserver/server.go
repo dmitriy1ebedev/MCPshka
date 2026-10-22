@@ -530,7 +530,7 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 			tool.OutputSchema = s
 		}
 	}
-	mcp.AddTool(r.server, tool, func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+	wrapped := func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		var zero Out
 		if err := authorizeTool(ctx, tool); err != nil {
 			return nil, zero, err
@@ -770,7 +770,12 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		evidence, _ := json.Marshal(map[string]any{"contract": tool.Name, "before": before, "after": after})
 		result.Content = append(result.Content, &mcp.TextContent{Text: string(evidence)})
 		return result, out, nil
-	})
+	}
+	if r.invokers == nil {
+		r.invokers = map[string]toolInvoker{}
+	}
+	r.invokers[tool.Name] = invokerFor(wrapped)
+	mcp.AddTool(r.server, tool, wrapped)
 }
 
 func authorizeTool(ctx context.Context, tool *mcp.Tool) error {

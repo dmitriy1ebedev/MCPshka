@@ -146,6 +146,8 @@ type toolRegistry struct {
 	readers         map[string]probeHandler
 	tools           map[string]bool
 	inputs          map[string]func(map[string]any) (map[string]any, error)
+	// invokers hold each tool's fully wrapped handler for tool_invoke.
+	invokers map[string]toolInvoker
 }
 
 func (r *toolRegistry) validate() {
