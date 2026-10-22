@@ -1,5 +1,6 @@
 import importlib.util
 import hashlib
+import json
 from contextlib import closing
 import os
 from pathlib import Path
@@ -253,9 +254,55 @@ class ReleaseGateTests(unittest.TestCase):
                     artifact_id=123, artifact_archive_sha256='3' * 64,
                     binary_sha256=p['candidate_sha256'])
 
+    def sealed_local_build(self, receipt, controller=b'controller-binary', broker=b'broker-binary'):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        old = gate.LOCAL_RELEASES, gate.LOCAL_OWNER
+        self.addCleanup(lambda: (setattr(gate, 'LOCAL_RELEASES', old[0]), setattr(gate, 'LOCAL_OWNER', old[1])))
+        gate.LOCAL_RELEASES, gate.LOCAL_OWNER = Path(tmp.name), os.geteuid()
+        d = Path(tmp.name) / receipt['build_permit']
+        d.mkdir(mode=0o700)
+        # Go writes the build receipt with a zero test_evidence; the broker fills it later.
+        sealed = dict(receipt, test_evidence=dict(kind='', id='', tree='', conclusion='', suites=None))
+        for name, raw in (('receipt.json', json.dumps(sealed).encode()), ('controller', controller), ('broker', broker)):
+            (d / name).write_bytes(raw)
+            os.chmod(d / name, 0o400)
+        return d
+
+    def test_local_receipt_needs_the_sealed_build(self):
+        p = dict(self.plan(), schema='mcpshka.release-plan/v2', ci_run=0,
+                 candidate_sha256=hashlib.sha256(b'controller-binary').hexdigest(),
+                 broker_sha256=hashlib.sha256(b'broker-binary').hexdigest(), current_broker_sha256='9' * 64)
+        r = dict(schema='mcpshka.operator-verified-local/v1', provider='h96-local',
+                 repository='dmitriy1ebedev/mcpshka', source_sha='1' * 40,
+                 head_sha='1' * 40, tree=p['source_tree'], source_digest=p['source_digest'],
+                 build_permit='a' * 32, build_env_digest='b' * 64,
+                 binary_sha256=p['candidate_sha256'], broker_binary_sha256=p['broker_sha256'],
+                 test_evidence=dict(kind='module', id='c' * 32, tree=p['source_tree'],
+                                    conclusion='success', suites={'module': 'success'}))
+        d = self.sealed_local_build(r)
+        gate.validate_receipt(r, p)
+        with self.assertRaisesRegex(ValueError, 'own test evidence: HOLD'):
+            gate.validate_receipt(dict(r, test_evidence=dict(r['test_evidence'], id=r['build_permit'])), p)
+        os.chmod(d / 'controller', 0o600)
+        (d / 'controller').write_bytes(b'tampered')
+        os.chmod(d / 'controller', 0o400)
+        with self.assertRaisesRegex(ValueError, 'binary mismatch: HOLD'):
+            gate.validate_receipt(r, p)
+        d = self.sealed_local_build(dict(r, build_env_digest='e' * 64))
+        with self.assertRaisesRegex(ValueError, 'differs from sealed: HOLD|differs from sealed local build: HOLD'):
+            gate.validate_receipt(r, p)
+        os.chmod(d, 0o755)
+        with self.assertRaisesRegex(ValueError, 'unsafe sealed local build: HOLD'):
+            gate.validate_receipt(r, p)
+        with self.assertRaisesRegex(ValueError, 'sealed local build missing: HOLD'):
+            gate.validate_receipt(dict(r, build_permit='d' * 32), p)
+
     def test_local_receipt_paired_and_strict(self):
         p = dict(self.plan(), schema='mcpshka.release-plan/v2', ci_run=0,
                  broker_sha256='8' * 64, current_broker_sha256='9' * 64)
+        self.addCleanup(setattr, gate, 'verify_local_authority', gate.verify_local_authority)
+        gate.verify_local_authority = lambda receipt: None  # authority is covered above
         r = dict(schema='mcpshka.operator-verified-local/v1', provider='h96-local',
                  repository='dmitriy1ebedev/mcpshka', source_sha='1' * 40,
                  head_sha='1' * 40, tree=p['source_tree'], source_digest=p['source_digest'],

@@ -20,6 +20,9 @@ AUTHORITY = Path('/var/lib/mcpshka-release-gates')
 HELPER = Path('/usr/local/libexec/mcpshka-self-deploy-guarded')
 FENCES = Path('/var/lib/mcpshka-deploy-fences')
 SESSION_ROOT = Path('/var/lib/mcpshka-executor')
+# Root executor seals local builds here (0700 dir, 0400 files); tests patch both.
+LOCAL_RELEASES = SESSION_ROOT / 'release-artifacts'
+LOCAL_OWNER = 0
 INSTALLED_GATE = Path('/usr/local/libexec/mcpshka-self-deploy')
 FENCE_CHECK = b'python3 -I -S /usr/local/libexec/mcpshka-self-deploy check-fence --deployment-id "$ID" || exit 75'
 DEPLOY_LOCK = Path('/run/mcpshka-self-deploy.lock')
@@ -546,6 +549,29 @@ def validate_local_receipt(receipt, plan):
     suites = ('release-suite', 'snapshot-contracts') if ev['kind'] == 'gitverse' else ('module',)
     if ev['suites'] != {name: 'success' for name in suites}:
         raise ValueError('local test suites incomplete: HOLD')
+    if ev['id'] == receipt['build_permit']:
+        raise ValueError('build permit cannot be its own test evidence: HOLD')
+    verify_local_authority(receipt)
+
+
+def verify_local_authority(receipt):
+    """The receipt is only a claim: the root executor's sealed copy and the
+    binaries it built must say the same, or nothing is deployed."""
+    directory = LOCAL_RELEASES / receipt['build_permit']
+    try:
+        info = os.lstat(directory)
+    except OSError as error:
+        raise ValueError('sealed local build missing: HOLD') from error
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != LOCAL_OWNER or
+            stat.S_IMODE(info.st_mode) != 0o700):
+        raise ValueError('unsafe sealed local build: HOLD')
+    sealed = strict_json(read_regular(directory / 'receipt.json', 8192, owner=LOCAL_OWNER))
+    if not isinstance(sealed, dict) or set(sealed) != set(receipt) or any(
+            sealed[k] != receipt[k] for k in receipt if k != 'test_evidence'):
+        raise ValueError('receipt differs from sealed local build: HOLD')
+    for name, field in (('controller', 'binary_sha256'), ('broker', 'broker_binary_sha256')):
+        if sha(read_regular(directory / name, LIMIT, owner=LOCAL_OWNER)) != receipt[field]:
+            raise ValueError('sealed local binary mismatch: HOLD')
 
 
 def validate_broker_shape(args):
