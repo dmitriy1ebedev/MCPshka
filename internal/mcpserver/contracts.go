@@ -52,6 +52,7 @@ func replayable(c mutationContract) mutationContract {
 var mutationContracts = map[string]mutationContract{
 	"project_lease_admin_fence_repair":  contract("project_lease_admin_fence_preview", "project_lease_admin_fence_preview", "idempotency_key"),
 	"release_prepare":                   contract("job_status", "job_cancel", "idempotency_key"),
+	"forge_ci":                          contract("job_status", "job_cancel", "idempotency_key"),
 	"integration_worker_launch":         contract("integration_approval_status", "integration_worker_status", "idempotency_key"),
 	"integration_worker_fence":          contract("integration_worker_status", "integration_worker_status", "idempotency_key"),
 	"integration_worker_recover":        contract("integration_worker_status", "integration_worker_status", "idempotency_key"),

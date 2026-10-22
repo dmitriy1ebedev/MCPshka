@@ -17,6 +17,7 @@ import (
 	"mcpshka/internal/approval"
 	"mcpshka/internal/controlplane"
 	"mcpshka/internal/deploy"
+	"mcpshka/internal/forgeci"
 	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/mcpserver"
 	"mcpshka/internal/policy"
@@ -54,6 +55,16 @@ func main() {
 		if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
 			log.Fatal("release artifact result unavailable; reconcile original job")
 		}
+	case forgeci.Sub:
+		if len(os.Args) != 5 {
+			log.Fatal("forge-ci requires provider, mode and commit")
+		}
+		out, code, err := forgeci.Run(ctx, os.Args[2], os.Args[3], os.Args[4])
+		if err != nil {
+			log.Fatal(err)
+		}
+		os.Stdout.Write(append(out, '\n'))
+		os.Exit(code)
 	case "mcp-stdio":
 		if err := mcpserver.RunStdio(ctx); err != nil && err != context.Canceled {
 			log.Fatal(err)

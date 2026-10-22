@@ -206,6 +206,7 @@ var capabilityAliases = map[string]string{
 	"phase_gate":          "phase gate verdict гейт фазы готовность закрыть этап roadmap",
 	"mcpshka_guide":       "guide help справка правила инструкция как работать индекс инструментов",
 	"providers_status":    "providers sites ci площадки квоты github gitverse moshub gigaide vps",
+	"forge_ci":            "test on gitverse moshub snapshot publish ci status прогнать тесты на другой площадке без github",
 	"roadmap_next":        "roadmap next следующий пункт фаза этап",
 	"agent_task":          "delegate agent codex claude поручить задачу другому агенту",
 	"project_git_unlock":  "git index.lock stale unlock снять блокировку git",

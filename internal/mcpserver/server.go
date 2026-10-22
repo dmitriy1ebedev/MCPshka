@@ -880,6 +880,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	inbox := artifactInbox(manager)
 	registerArtifactUploads(registry, manager, inbox)
 	registerReleases(registry, manager, idempotencyStore)
+	registerForgeCI(registry, manager, idempotencyStore)
 	deps := &serverDeps{manager: manager, files: files, artifactManager: artifactManager, git: git, projects: projects,
 		profiles: profiles, deploys: deploys, verifier: verifier, leases: leases, pipelines: pipelines, guard: guard,
 		idempotencyStore: idempotencyStore, systemdServices: systemdServices, dockerService: dockerService,

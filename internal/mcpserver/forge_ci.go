@@ -1,0 +1,52 @@
+package mcpserver
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/forgeci"
+	"mcpshka/internal/idempotency"
+	"mcpshka/internal/jobs"
+)
+
+type ForgeCIInput struct {
+	Provider       string `json:"provider" jsonschema:"gitverse or moshub."`
+	Mode           string `json:"mode" jsonschema:"plan (local identity only), publish (push the immutable snapshot mcpshka-snapshots/<commit>, which starts that site's CI) or status (read that site's CI for the snapshot)."`
+	Commit         string `json:"commit" jsonschema:"Full 40-hex SHA of any commit in the canonical MCPshka repository, including worktree branches."`
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key; reusing it returns the original job."`
+}
+
+func forgeJobInput(in ForgeCIInput) ([]string, jobs.StartOptions, error) {
+	if strings.TrimSpace(in.IdempotencyKey) == "" {
+		return nil, jobs.StartOptions{}, errors.New("forge_ci requires retry key")
+	}
+	if _, err := forgeci.Argv(in.Provider, in.Mode, in.Commit); err != nil {
+		return nil, jobs.StartOptions{}, err
+	}
+	return []string{forgeci.Sub, in.Provider, in.Mode, in.Commit}, jobs.StartOptions{
+		Timeout: 120 * time.Second, OutputLimitBytes: 32768, MemoryLimitBytes: 256 << 20,
+		CPUTimeLimit: 60 * time.Second, CPUQuotaPercent: 100, ProcessLimit: 16, PrivateTemp: true,
+	}, nil
+}
+
+func registerForgeCI(r *toolRegistry, m *jobs.Manager, store *idempotency.Store) {
+	closed := false
+	addTool(r, &mcp.Tool{
+		Name:        "forge_ci",
+		Description: "Test any MCPshka commit on another CI site without GitHub minutes: publish its immutable snapshot to GitVerse or MosHub (their CI starts on the snapshot branch), then read that CI with mode=status. One bounded job; wait with job_wait, result is the JSON line of job_output. A passing GitVerse run is sealed for integration with integration_test_prepare evidence=gitverse. UNTRUSTED observation; never authorizes deployment.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ForgeCIInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		args, opts, err := forgeJobInput(in)
+		if err != nil {
+			return nil, jobs.Snapshot{}, err
+		}
+		key := uploadOwner(ctx) + "\x00" + in.IdempotencyKey
+		out, err := runIdempotent(store, key, "forge_ci", in, func() (jobs.Snapshot, error) {
+			return m.StartWithOptions(forgeci.Command, args, forgeci.Root, opts)
+		})
+		return nil, out, err
+	})
+}
