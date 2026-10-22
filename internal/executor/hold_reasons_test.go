@@ -40,7 +40,8 @@ func TestFenceHoldReasons(t *testing.T) {
 	if !errors.Is(err, ErrHold) || !strings.Contains(err.Error(), "launch not registered") {
 		t.Fatalf("fence reason: %v", err)
 	}
-	p.PermitID = strings.Repeat("e", 32)
+	// A second permit needs its own lease and execution identity.
+	p = Pin{PermitID: strings.Repeat("e", 32), LeaseID: strings.Repeat("f", 32), ExecutionID: strings.Repeat("1", 32), Generation: 1}
 	if err := c.Create(p); err != nil {
 		t.Fatal(err)
 	}
