@@ -102,3 +102,66 @@ func TestLocalBuildDoesNotReplayUnknownOrAcceptOtherPurpose(t *testing.T) {
 		t.Fatal("UNKNOWN did not remain non-replayed", err, count)
 	}
 }
+
+func TestStepLocalWalksBuildToStagedOnce(t *testing.T) {
+	archive, ci := fixture(t, nil, false)
+	image, broker, _, err := unpack(archive, ci)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := LocalRequest{Source: "local", Version: "0.1.169", CurrentVersion: "0.1.168", SourceDigest: ci.SourceDigest, BuildPermit: strings.Repeat("d", 32), LaunchID: strings.Repeat("e", 32), TestPermit: strings.Repeat("f", 32)}
+	receipt := LocalReceipt{Schema: LocalSchema, Provider: "h96-local", Repository: "dmitriy1ebedev/mcpshka", SourceSHA: ci.Receipt.SourceSHA, HeadSHA: ci.Receipt.SourceSHA, Tree: ci.Receipt.Tree, SourceDigest: ci.SourceDigest, BuildPermit: in.BuildPermit, BuildEnvDigest: strings.Repeat("1", 64), BinarySHA: sum(image), BrokerSHA: sum(broker), TestEvidence: TestEvidence{Kind: "module", ID: in.TestPermit, Tree: ci.Receipt.Tree, Conclusion: "success", Suites: map[string]string{"module": "success"}}}
+	launched, result, fenced, launches := false, false, false, 0
+	calls := func(_ context.Context, family string, args ...string) ([]byte, error) {
+		src := map[string]string{"package": "release:paired", "release_digest": in.SourceDigest}
+		switch args[0] {
+		case "status":
+			st := map[string]any{"state": "ACTIVE", "source": src, "launches": []any{}}
+			if launched {
+				st["launches"] = []any{map[string]any{}}
+			}
+			if result {
+				st["result"] = map[string]any{"state": "EXITED_UNFENCED", "exit_code": 0}
+			}
+			if fenced {
+				st["state"], st["result"] = "FENCED", map[string]any{"state": "SUCCEEDED", "exit_code": 0, "wait_failed": false}
+			}
+			return canonical(st), nil
+		case "launch":
+			launched, launches = true, launches+1
+		case "canary-fence":
+			fenced = true
+		case "release-receipt":
+			return canonical(receipt), nil
+		case "release-read":
+			data := image
+			if args[2] == "broker" {
+				data = broker
+			}
+			return canonical(map[string]any{"data": data, "eof": true}), nil
+		}
+		return []byte("{}"), nil
+	}
+	env := stagingFixture(t)
+	step := func(want string) LocalProgress {
+		t.Helper()
+		out, err := stepLocal(context.Background(), in, env, calls)
+		if err != nil || out.Stage != want {
+			t.Fatalf("want %s, got %+v %v", want, out, err)
+		}
+		return out
+	}
+	step("BUILD_LAUNCHED")
+	step("BUILD_RUNNING")
+	result = true
+	step("BUILD_FENCING")
+	staged := step("STAGED")
+	again := step("STAGED")
+	if launches != 1 || staged.Prepared["candidate"] == nil || again.Prepared["candidate"] != staged.Prepared["candidate"] {
+		t.Fatalf("not staged exactly once: launches=%d %+v", launches, staged)
+	}
+	fenced, receipt.BrokerSHA = true, strings.Repeat("0", 64)
+	if _, err := stepLocal(context.Background(), in, env, calls); err == nil {
+		t.Fatal("changed broker accepted")
+	}
+}

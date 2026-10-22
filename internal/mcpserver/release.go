@@ -49,17 +49,9 @@ func releaseJobInput(in ReleasePrepareInput) ([]string, jobs.StartOptions, error
 		return nil, jobs.StartOptions{}, errors.New("release_prepare requires retry key")
 	}
 	if in.Source == "local" {
-		if in.ArtifactURL != "" || in.ArtifactPath != "" || in.Receipt != nil {
-			return nil, jobs.StartOptions{}, errors.New("local release requires sealed permits, not caller receipt or artifact")
-		}
-		raw, e := json.Marshal(releaseprep.LocalRequest{Source: in.Source, Version: in.Version, CurrentVersion: in.CurrentVersion, SourceDigest: in.SourceDigest, BuildPermit: in.BuildPermit, LaunchID: in.LaunchID, TestPermit: in.TestPermit})
-		if e != nil {
-			return nil, jobs.StartOptions{}, e
-		}
-		if _, e = releaseprep.ParseLocalRequest(raw); e != nil {
-			return nil, jobs.StartOptions{}, e
-		}
-		return []string{"release-artifact", string(raw)}, jobs.StartOptions{Timeout: 3700 * time.Second, OutputLimitBytes: 8192, MemoryLimitBytes: 256 << 20, CPUTimeLimit: 60 * time.Second, CPUQuotaPercent: 25, ProcessLimit: 8, PrivateTemp: true, Env: map[string]string{"GOMAXPROCS": "1", "GOMEMLIMIT": "160MiB"}}, nil
+		// A job is a separate process and the root broker accepts only the
+		// controller's own PID: local releases run step by step in-process.
+		return nil, jobs.StartOptions{}, errors.New("source=local runs through release_local (one step per call), not a job")
 	}
 	if (in.Source != "" && in.Source != "github") || in.BuildPermit != "" || in.LaunchID != "" || in.TestPermit != "" {
 		return nil, jobs.StartOptions{}, errors.New("invalid release source")
@@ -131,8 +123,29 @@ func readRelease(m *jobs.Manager, id string) (ReleaseStatus, error) {
 	}
 	return out, nil
 }
+
+type ReleaseLocalInput struct {
+	Version        string `json:"version"`
+	CurrentVersion string `json:"current_version"`
+	SourceDigest   string `json:"source_digest" jsonschema:"manifest.source.release_digest from release_build_prepare."`
+	BuildPermit    string `json:"build_permit" jsonschema:"permit_id from release_build_prepare."`
+	LaunchID       string `json:"launch_id" jsonschema:"launch_id from release_build_prepare."`
+	TestPermit     string `json:"test_permit" jsonschema:"Fenced successful module or GitVerse test permit of the same commit."`
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"A new key per call (each call is one step)."`
+}
+
 func registerReleases(r *toolRegistry, m *jobs.Manager, store *idempotency.Store) {
 	closed := false
+	addTool(r, &mcp.Tool{Name: "release_local", Description: "Prepare a paired candidate from a sealed local build without GitHub, one step per call: launch the release_build_prepare permit, wait (BUILD_RUNNING), fence it, then fetch the root-sealed receipt and both images and stage candidate, broker, plan, receipt and coordinated manifest in bin/ (STAGED, prepared metadata). Use a new idempotency_key per call. No installation; promote with project_deploy.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in ReleaseLocalInput) (*mcp.CallToolResult, releaseprep.LocalProgress, error) {
+		raw, err := json.Marshal(releaseprep.LocalRequest{Source: "local", Version: in.Version, CurrentVersion: in.CurrentVersion, SourceDigest: in.SourceDigest, BuildPermit: in.BuildPermit, LaunchID: in.LaunchID, TestPermit: in.TestPermit})
+		if err != nil {
+			return nil, releaseprep.LocalProgress{}, err
+		}
+		ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+		defer cancel()
+		out, err := releaseprep.StepLocal(ctx, raw)
+		return nil, out, err
+	})
 	addTool(r, &mcp.Tool{Name: "release_build_prepare", Description: "Seal an offline paired ARM64 build from an immutable commit under the active Face ID administrative session. Does not launch or deploy. Poll with a new retry key until SEALED; pass permit_id and launch_id to release_prepare source=local alongside an already successful fenced gitverse/module test permit.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in IntegrationTestPrepareInput) (*mcp.CallToolResult, map[string]any, error) {
 		owner, e := adminOwner(ctx)
 		if e != nil {

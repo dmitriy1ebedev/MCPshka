@@ -92,23 +92,12 @@ func TestReleaseStatusRecognizesNativeAndHistoricalControlReceipts(t *testing.T)
 	}
 }
 
-func TestLocalReleaseJobRequiresSealedIdentities(t *testing.T) {
+func TestLocalReleaseIsNotAJob(t *testing.T) {
+	// The root broker accepts only the controller's PID; a job could never
+	// reach it, so source=local is redirected to the in-process release_local.
 	in := ReleasePrepareInput{Source: "local", Version: "0.1.169", CurrentVersion: "0.1.168", SourceDigest: strings.Repeat("a", 64), BuildPermit: strings.Repeat("b", 32), LaunchID: strings.Repeat("c", 32), TestPermit: strings.Repeat("d", 32), IdempotencyKey: "local"}
-	args, opts, err := releaseJobInput(in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if args[0] != "release-artifact" || opts.Timeout.Seconds() < 3600 || len(opts.Env) != 2 {
-		t.Fatal("local job bounds", opts)
-	}
-	in.ArtifactURL = "https://files.oaiusercontent.com/file"
-	if _, _, err = releaseJobInput(in); err == nil {
-		t.Fatal("mixed artifact/local accepted")
-	}
-	in.ArtifactURL = ""
-	in.BuildPermit = "../permit"
-	if _, _, err = releaseJobInput(in); err == nil {
-		t.Fatal("unsafe permit accepted")
+	if _, _, err := releaseJobInput(in); err == nil || !strings.Contains(err.Error(), "release_local") {
+		t.Fatalf("local release still started as a job: %v", err)
 	}
 }
 

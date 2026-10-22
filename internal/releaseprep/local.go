@@ -177,6 +177,74 @@ func runLocal(ctx context.Context, r LocalRequest, env environment, call localCa
 	if err := awaitLocalBuild(ctx, r, call); err != nil {
 		return nil, err
 	}
+	return collectAndStage(ctx, r, env, call)
+}
+
+// LocalProgress is one step of a local release: the root broker only accepts
+// the controller's own PID, so every broker call happens in the MCPshka
+// process, one non-blocking step per tool call (release_local).
+type LocalProgress struct {
+	Stage    string         `json:"stage"`
+	Detail   string         `json:"detail,omitempty"`
+	Prepared map[string]any `json:"prepared,omitempty"`
+}
+
+func StepLocal(ctx context.Context, raw []byte) (LocalProgress, error) {
+	r, err := ParseLocalRequest(raw)
+	if err != nil {
+		return LocalProgress{}, err
+	}
+	return stepLocal(ctx, r, production(), brokerclient.Run)
+}
+
+func stepLocal(ctx context.Context, r LocalRequest, env environment, call localCall) (LocalProgress, error) {
+	raw, err := call(ctx, "executor", "status", r.BuildPermit, r.LaunchID)
+	if err != nil {
+		return LocalProgress{}, err
+	}
+	var s struct {
+		State  string `json:"state"`
+		Source *struct {
+			Package       string `json:"package"`
+			ReleaseDigest string `json:"release_digest"`
+		} `json:"source"`
+		Launches []json.RawMessage `json:"launches"`
+		Result   *struct {
+			State      string `json:"state"`
+			ExitCode   int    `json:"exit_code"`
+			WaitFailed bool   `json:"wait_failed"`
+		} `json:"result"`
+	}
+	if json.Unmarshal(raw, &s) != nil || s.Source == nil || s.Source.Package != "release:paired" || s.Source.ReleaseDigest != r.SourceDigest {
+		return LocalProgress{}, errInvalid
+	}
+	switch {
+	case s.State == "ACTIVE" && len(s.Launches) == 0:
+		if _, err = call(ctx, "executor", "launch", r.BuildPermit, r.LaunchID); err != nil {
+			return LocalProgress{}, err
+		}
+		return LocalProgress{Stage: "BUILD_LAUNCHED", Detail: "sealed paired build started"}, nil
+	case s.State == "ACTIVE" && s.Result == nil:
+		return LocalProgress{Stage: "BUILD_RUNNING", Detail: "sealed paired build is running"}, nil
+	case s.State == "ACTIVE":
+		if _, err = call(ctx, "executor", "canary-fence", r.BuildPermit, r.LaunchID); err != nil {
+			return LocalProgress{}, err
+		}
+		return LocalProgress{Stage: "BUILD_FENCING", Detail: "build result recorded; fence requested"}, nil
+	case s.State != "FENCED":
+		return LocalProgress{}, errInvalid
+	case s.Result == nil || s.Result.State != "SUCCEEDED" || s.Result.ExitCode != 0 || s.Result.WaitFailed:
+		return LocalProgress{}, errors.New("local build not successful: HOLD")
+	}
+	// Staging rewrites identical bytes idempotently, so a repeat is a no-op.
+	prepared, err := collectAndStage(ctx, r, env, call)
+	if err != nil {
+		return LocalProgress{}, err
+	}
+	return LocalProgress{Stage: "STAGED", Detail: "candidate, broker, plan, receipt and coordinated manifest staged", Prepared: prepared}, nil
+}
+
+func collectAndStage(ctx context.Context, r LocalRequest, env environment, call localCall) (map[string]any, error) {
 	raw, err := call(ctx, "executor", "release-receipt", r.BuildPermit, r.TestPermit)
 	if err != nil {
 		return nil, err
@@ -193,8 +261,6 @@ func runLocal(ctx context.Context, r LocalRequest, env environment, call localCa
 	if err != nil {
 		return nil, err
 	}
-	// Nested objects must be maps too: the gate hashes sort_keys JSON at every
-	// level, while a struct (test_evidence) marshals in field order.
 	var receiptMap map[string]any
 	if json.Unmarshal(canonical(c), &receiptMap) != nil {
 		return nil, errInvalid
