@@ -97,6 +97,42 @@ func TestCapabilityCatalogCompletenessAndBudget(t *testing.T) {
 	t.Logf("bootstrap=%d bytes; full tools/list=%d bytes", len(a), len(b))
 }
 
+func TestToolResolveCompactKeepsInputSchemaAndSavesTokens(t *testing.T) {
+	c := catalogClient(t, nil)
+	var full, compact int
+	for _, tool := range catalogTools(t, c) {
+		if tool.Name == "broker_install" && os.Geteuid() != 0 {
+			continue
+		}
+		long := catalogCall(t, c, "tool_resolve", map[string]any{"goal": tool.Name})
+		short := catalogCall(t, c, "tool_resolve", map[string]any{"goal": tool.Name, "compact": true})
+		if long["code"] == "SCHEMA_OUTPUT_LIMIT" {
+			continue
+		}
+		got := short["candidates"].([]any)[0].(map[string]any)
+		if _, ok := got["output_schema"]; ok || got["name"] != tool.Name {
+			t.Fatalf("%s compact candidate carries output schema or wrong tool: %v", tool.Name, got["name"])
+		}
+		a, _ := json.Marshal(got["input_schema"])
+		b, _ := json.Marshal(tool.InputSchema)
+		if string(a) != string(b) {
+			t.Fatalf("%s compact input schema drift", tool.Name)
+		}
+		for _, field := range []string{"constraints", "why", "client_exposed"} {
+			if _, ok := got[field]; ok {
+				t.Fatalf("%s compact keeps %s", tool.Name, field)
+			}
+		}
+		l, _ := json.Marshal(long)
+		s, _ := json.Marshal(short)
+		full, compact = full+len(l), compact+len(s)
+	}
+	if compact*2 > full {
+		t.Fatalf("compact resolve saves too little: %d vs %d bytes", compact, full)
+	}
+	t.Logf("tool_resolve over the catalog: full=%d compact=%d bytes", full, compact)
+}
+
 func TestCapabilityAuthorizationAliasesAndValidation(t *testing.T) {
 	c := catalogClient(t, &authn.Identity{ID: "reader", Role: "reader", Scopes: []string{"capabilities_bootstrap", "tool_resolve", "fs_find", "exec_start"}})
 	b := catalogCall(t, c, "capabilities_bootstrap", map[string]any{})
