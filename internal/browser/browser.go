@@ -58,10 +58,10 @@ type Step struct {
 
 // Spec is one run.
 type Spec struct {
-	ID      string            `json:"id"`
-	Site    string            `json:"site"`
-	Steps   []Step            `json:"steps"`
-	Cookies []json.RawMessage `json:"cookies,omitempty"`
+	ID      string           `json:"id"`
+	Site    string           `json:"site"`
+	Steps   []Step           `json:"steps"`
+	Cookies []map[string]any `json:"cookies,omitempty"`
 }
 
 type StepResult struct {

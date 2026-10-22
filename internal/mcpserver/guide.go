@@ -26,18 +26,19 @@ type GuideResult struct {
 
 // guideCategories groups tools for the generated "tools" index; the first
 // matching prefix wins, unmatched tools land in "other".
-var guideCategories = []struct{ name, prefixes string }{
-	{"Проект и roadmap", "project_ phase_gate workflow_ roadmap_"},
-	{"Файлы и git", "fs_ git_"},
-	{"Задания и тесты", "job_ exec_"},
-	{"Интеграция в main", "integration_ executor_"},
-	{"Деплой и релиз", "release_ broker_install state_"},
-	{"Хост", "host_ service_ docker_ journal_ health_ network_ device_ control_path traffic_ rescue_"},
-	{"Умный дом", "ha_"},
-	{"Провайдеры и облако", "providers_ cloud_ codex_"},
-	{"Администрирование (Face ID)", "admin_ root_task_ approval_ mutation_"},
-	{"Знания и поиск", "knowledge_ search_ index_"},
-	{"Справка", "mcpshka_guide capabilities_ tool_resolve"},
+var guideCategories = []struct{ name, prefixes, words string }{
+	{"Проект и roadmap", "project_ phase_gate workflow_ roadmap_", "проект репозиторий репо фаза этап план роадмап сборка собрать тест проверка деплой выкатить блокировка аренда лиз lease ночной"},
+	{"Файлы и git", "fs_ git_ artifact_", "файл файлы папка каталог прочитать записать правка патч гит коммит дифф изменения загрузить загрузка выгрузить артефакт"},
+	{"Задания и тесты", "job_ exec_", "задание задача команда запустить выполнить вывод результат ожидать отменить тесты прогон"},
+	{"Интеграция в main", "integration_ executor_ forge_ci", "интеграция влить вливание ветка мейн main одобрить конвейер очередь gitverse гитверс moshub мосхаб ci снимок"},
+	{"Деплой и релиз", "release_ broker_install state_ protected_core", "релиз выпуск версия деплой выкатить откат состояние бэкап резервная копия восстановить защищённое ядро брокер"},
+	{"Хост", "host_ service_ docker_ journal_ health_ network_ device_ control_path traffic_ rescue_ diag_", "хост приставка сервер сервис служба контейнер докер журнал логи перезапуск перезапустить здоровье сеть интернет диск память нагрузка устройство трафик спасение диагностика диаг разберись"},
+	{"Умный дом", "ha_", "умный дом home assistant хоум ассистант свет лампа датчик автоматизация сущность выключатель"},
+	{"Агенты и облако", "providers_ cloud_ codex_ agent_", "агент кодекс codex claude клод нейросеть поручить делегировать облако квота лимит провайдер сессия"},
+	{"Сайты без API", "browser_", "браузер сайт страница кнопка нажать войти скриншот снимок экрана веб"},
+	{"Администрирование (Face ID)", "admin_ root_task_ approval_ mutation_ idempotency_ interaction_recovery", "администрирование админ face фейс подтверждение одобрение разрешение права root рут восстановление повтор потерянный ответ"},
+	{"Знания и поиск", "knowledge_ search_ index_", "знания база заметка запомнить найти поиск индекс"},
+	{"Справка", "mcpshka_guide capabilities_ tool_", "справка помощь правила инструмент инструменты каталог найти вызвать"},
 }
 
 func (r *toolRegistry) toolIndex() string {

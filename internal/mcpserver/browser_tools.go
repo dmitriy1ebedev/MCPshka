@@ -18,11 +18,11 @@ import (
 )
 
 type BrowserRunInput struct {
-	Site           string            `json:"site" jsonschema:"Host name the run is pinned to, e.g. gitverse.ru (subdomains included). Leaving it stops the run."`
-	Steps          []browser.Step    `json:"steps" jsonschema:"Up to 40 steps; end with screenshot to see the result (browser_screenshot)."`
-	Cookies        []json.RawMessage `json:"cookies,omitempty" jsonschema:"Optional CDP cookie objects (name, value, domain, path, secure, httpOnly, expires) exported once from the owner's browser; stored only in the site's profile, never returned."`
-	SessionID      string            `json:"admin_session_id,omitempty" jsonschema:"Active Face ID window; required for click, type and cookie import (actions as the owner on that site)."`
-	IdempotencyKey string            `json:"idempotency_key" jsonschema:"Required retry key."`
+	Site           string           `json:"site" jsonschema:"Host name the run is pinned to, e.g. gitverse.ru (subdomains included). Leaving it stops the run."`
+	Steps          []browser.Step   `json:"steps" jsonschema:"Up to 40 steps; end with screenshot to see the result (browser_screenshot)."`
+	Cookies        []map[string]any `json:"cookies,omitempty" jsonschema:"Optional CDP cookie objects (name, value, domain, path, secure, httpOnly, expires) exported once from the owner's browser; stored only in the site's profile, never returned."`
+	SessionID      string           `json:"admin_session_id,omitempty" jsonschema:"Active Face ID window; required for click, type and cookie import (actions as the owner on that site)."`
+	IdempotencyKey string           `json:"idempotency_key" jsonschema:"Required retry key."`
 }
 
 type BrowserScreenshotInput struct {

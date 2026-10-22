@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -275,15 +276,7 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 			matches = []match{{name, 10000}}
 			break
 		}
-		words := strings.Fields(strings.ToLower(name + " " + t.Description + " " + capabilityAliases[name]))
-		for _, word := range strings.Fields(goal) {
-			if len([]rune(word)) < 3 {
-				continue
-			}
-			if slices.Contains(words, word) {
-				score++
-			}
-		}
+		score = capabilityScore(capabilityWords(goal), capabilityWords(name+" "+strings.ReplaceAll(name, "_", " ")+" "+t.Description+" "+capabilityAliases[name]+" "+toolAliasesRU[name]), capabilityWords(categoryAliases(name)))
 		if score > 0 {
 			matches = append(matches, match{name, score})
 		}
@@ -343,4 +336,75 @@ func firstSentence(s string) string {
 		return s[:200] + "…"
 	}
 	return s
+}
+
+// capabilityWords lowercases s and splits it on everything but letters,
+// digits and underscores, so "tool," and "(Face" still match.
+func capabilityWords(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
+	})
+}
+
+// capabilityScore weighs each goal word: 3 for a word of the tool itself
+// (name, description, aliases), 2 for the same stem, 1 when only the tool's
+// guide category has it. Russian goals inflect ("перезапусти", "логов",
+// "задачу") while descriptions use another form, so words sharing a 6-rune
+// prefix, or all but the last rune of a shorter word, count as one stem.
+func capabilityScore(goal, own, category []string) int {
+	score := 0
+	for _, g := range goal {
+		gr := []rune(g)
+		if len(gr) < 3 || capabilityStopWords[g] {
+			continue
+		}
+		best := 0
+		for _, w := range own {
+			if w == g {
+				best = 3
+				break
+			}
+			if best == 0 && sameStem(gr, []rune(w)) {
+				best = 2
+			}
+		}
+		if best == 0 {
+			for _, w := range category {
+				if w == g || sameStem(gr, []rune(w)) {
+					best = 1
+					break
+				}
+			}
+		}
+		score += best
+	}
+	return score
+}
+
+// capabilityStopWords carry no intent ("что в журнале", "how to ...").
+var capabilityStopWords = map[string]bool{"что": true, "как": true, "это": true, "для": true, "где": true, "все": true, "всё": true, "или": true, "the": true, "and": true, "for": true, "how": true, "what": true, "with": true, "mcpshka": true, "мцпшка": true}
+
+func sameStem(a, b []rune) bool {
+	short := min(len(a), len(b))
+	if short < 4 {
+		return false
+	}
+	cp := 0
+	for cp < short && a[cp] == b[cp] {
+		cp++
+	}
+	return cp >= 6 || cp >= short-1
+}
+
+// categoryAliases gives every tool the Russian words of its guide category,
+// so a Russian goal reaches tools that have no alias of their own.
+func categoryAliases(name string) string {
+	for _, c := range guideCategories {
+		for _, p := range strings.Fields(c.prefixes) {
+			if strings.HasPrefix(name, p) {
+				return c.name + " " + c.words
+			}
+		}
+	}
+	return ""
 }
