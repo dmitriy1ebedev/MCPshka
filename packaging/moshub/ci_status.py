@@ -6,7 +6,16 @@ import re
 import sys
 import urllib.parse
 
-from snapshot import REPO, SHA_RE, api, git, snapshot_commit, verify_private_project
+import importlib.util
+from pathlib import Path
+
+# forge_ci runs this with python3 -I, which leaves the script directory off
+# sys.path; load the sibling by its fixed path instead of a plain import.
+_spec = importlib.util.spec_from_file_location("moshub_snapshot", Path(__file__).resolve().with_name("snapshot.py"))
+_snapshot = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_snapshot)
+REPO, SHA_RE, api, git = _snapshot.REPO, _snapshot.SHA_RE, _snapshot.api, _snapshot.git
+snapshot_commit, verify_private_project = _snapshot.snapshot_commit, _snapshot.verify_private_project
 
 RUNNING = {"created", "waiting_for_resource", "preparing", "pending", "running", "scheduled"}
 FAILED = {"failed", "canceled", "skipped", "manual"}

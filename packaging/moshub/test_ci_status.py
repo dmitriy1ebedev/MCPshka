@@ -16,6 +16,14 @@ JOB = {"name": m.JOB, "status": "success", "ref": REF, "allow_failure": False,
 
 
 class StatusTests(unittest.TestCase):
+    def test_runs_isolated_without_script_dir_on_path(self):
+        # forge_ci starts it with python3 -I: the sibling must still load.
+        import subprocess
+        out = subprocess.run([sys.executable, "-I", "-B", str(Path(__file__).with_name("ci_status.py")), "x"],
+                             capture_output=True, text=True, timeout=30)
+        self.assertNotIn("ModuleNotFoundError", out.stderr)
+        self.assertIn('"moshub_ci_unverified"', out.stdout)
+
     def test_states(self):
         self.assertEqual(m.evaluate(SHA, TREE, SNAP, [], [])["state"], "missing")
         for status, state in [("success", "passed"), ("failed", "failed"), ("running", "running"), ("pending", "running"), ("canceled", "failed"), ("manual", "failed"), ("skipped", "failed")]:

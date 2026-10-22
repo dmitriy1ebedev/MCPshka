@@ -35,6 +35,14 @@ class TestCIStatus(unittest.TestCase):
         self.assertEqual(value["state"], "observed_pass")
         self.assertFalse(value["deploy_authorized"])
 
+    def test_queued_waiting_is_pending_not_unknown(self):
+        for state in ("waiting", "pending", "queued", "in_progress"):
+            value = m.interpret(result(state=state), BRANCH, SHA)
+            self.assertEqual(value["state"], "HOLD")
+            self.assertEqual(value["runs"][0]["status"], state)
+        with self.assertRaisesRegex(ValueError, "^unknown_run_state_paused$"):
+            m.interpret(result(state="Paused!"), BRANCH, SHA)
+
     def test_live_gitverse_terminal_status_is_conclusion(self):
         value = m.interpret(result(state="success"), BRANCH, SHA)
         self.assertEqual(value["state"], "observed_pass")
