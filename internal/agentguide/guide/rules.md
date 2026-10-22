@@ -10,3 +10,4 @@
 8. **Секреты не печатать** (токены, remote URL с учётными данными, env-значения).
 9. **Защиту не обходить.** HOLD — сигнал прочитать `next_action`/`recovery`, а не искать обходной путь через shell.
 10. **Нет инструмента в списке клиента — `tool_invoke`.** ChatGPT видит не весь каталог: найди схему через `tool_resolve` и вызови `tool_invoke(name, arguments)` — права и защиты те же, что у прямого вызова.
+11. **Вливание — `integration_ship`.** Повторяй один и тот же вызов: он сам делает следующий шаг и называет его; на `READY_FOR_APPROVAL` проверь дифф, вызови `integration_approve` и передай `approval_id`. Выпуск без GitHub — `release_build_prepare` + `release_local` (по шагу за вызов) + `project_deploy`.
