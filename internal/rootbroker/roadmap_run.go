@@ -113,6 +113,9 @@ func agentTaskServiceArgs(args []string) []string {
 		"--property=Type=exec", "--property=User=root", "--property=Group=root",
 		"--property=RuntimeMaxSec=10800s", "--property=Nice=10", "--property=IOSchedulingClass=best-effort", "--property=IOSchedulingPriority=7",
 		"--property=MemoryMax=3G", "--property=TasksMax=512", "--property=KillMode=control-group",
+		// Same bounds as the night driver's unit (BUG-20261022-50).
+		"--property=MemoryHigh=2G", "--property=CPUWeight=20",
+		"--setenv=GOMAXPROCS=2", "--setenv=GOFLAGS=-p=1", "--setenv=GOMEMLIMIT=768MiB",
 		"--setenv=HOME=/root", "--setenv=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
 		installedMCPshka, "agent-task", args[3], args[4], args[5]}
 }
