@@ -314,7 +314,7 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	}
 	spec, ok := m.Runs[launchID]
 	if !ok {
-		return ErrHold
+		return fmt.Errorf("%w: launch absent from sealed manifest", ErrHold)
 	}
 	unit, e := unitEvidence(ctx, launchID)
 	if e != nil {
@@ -475,8 +475,11 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 			}
 		}
 		s, e := c.Inspect(ctx, m.Pin)
-		if e != nil || s.State != "ACTIVE" {
-			return ErrHold
+		if e != nil {
+			return e
+		}
+		if s.State != "ACTIVE" {
+			return fmt.Errorf("%w: worker launch requires ACTIVE permit", ErrHold)
 		}
 		cmd = exec.CommandContext(childCtx, "/usr/bin/bwrap", workerArgs(permitID, spec)...)
 		cmd.Dir = "/"

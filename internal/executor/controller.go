@@ -188,7 +188,7 @@ func (c *Controller) Reserve(ctx context.Context, p Pin, id string) error {
 	}
 	return c.change(ctx, p, func(s *Snapshot) error {
 		if s.State != "ACTIVE" || len(s.Launches) > 0 {
-			return ErrHold
+			return fmt.Errorf("%w: launch requires ACTIVE permit without prior launch", ErrHold)
 		}
 		for _, l := range s.Launches {
 			if l.ID == id {
@@ -202,7 +202,7 @@ func (c *Controller) Reserve(ctx context.Context, p Pin, id string) error {
 func (c *Controller) Close(ctx context.Context, p Pin) error {
 	return c.change(ctx, p, func(s *Snapshot) error {
 		if s.State == "FENCED" {
-			return ErrHold
+			return fmt.Errorf("%w: permit already FENCED", ErrHold)
 		}
 		s.State = "REVOKING"
 		return nil
@@ -213,11 +213,11 @@ func (c *Controller) Close(ctx context.Context, p Pin) error {
 func (c *Controller) CompleteFence(ctx context.Context, p Pin) error {
 	return c.change(ctx, p, func(s *Snapshot) error {
 		if s.State != "REVOKING" {
-			return ErrHold
+			return fmt.Errorf("%w: fence requires REVOKING permit", ErrHold)
 		}
 		for _, l := range s.Launches {
 			if l.State != "FENCED" {
-				return ErrHold
+				return fmt.Errorf("%w: fence: launch not fenced", ErrHold)
 			}
 		}
 		s.State = "FENCED"
@@ -232,11 +232,11 @@ func validIdentity(i Identity) bool {
 // still gated. Late registration remains accounted for during revocation.
 func (c *Controller) Register(ctx context.Context, p Pin, id string, i Identity) error {
 	if !idPattern.MatchString(id) || !validIdentity(i) || i.Cgroup != "/system.slice/mcpshka-executor-"+id+".service" {
-		return ErrHold
+		return fmt.Errorf("%w: registration: invalid launch identity", ErrHold)
 	}
 	return c.change(ctx, p, func(s *Snapshot) error {
 		if s.State == "FENCED" {
-			return ErrHold
+			return fmt.Errorf("%w: permit already FENCED", ErrHold)
 		}
 		for n, l := range s.Launches {
 			if l.ID == id && l.State == "LAUNCH_INTENT" {
@@ -246,7 +246,7 @@ func (c *Controller) Register(ctx context.Context, p Pin, id string, i Identity)
 				return nil
 			}
 		}
-		return ErrHold
+		return fmt.Errorf("%w: launch not registered: matching launch intent absent", ErrHold)
 	})
 }
 
@@ -279,10 +279,10 @@ func (c *Controller) Fence(ctx context.Context, p Pin, b FenceBackend) error {
 			continue
 		}
 		if l.State != "REGISTERED" || l.Identity == nil {
-			return ErrHold
+			return fmt.Errorf("%w: fence: launch not registered; identity unverified", ErrHold)
 		}
 		if e = b.StopAndVerify(ctx, l.ID, *l.Identity); e != nil {
-			return fmt.Errorf("%w: %v", ErrHold, e)
+			return fmt.Errorf("%w: fence: stop or identity verification failed", ErrHold)
 		}
 		id := l.ID
 		identity := *l.Identity

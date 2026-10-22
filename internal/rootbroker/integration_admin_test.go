@@ -172,3 +172,15 @@ func TestLocalBuildAndModuleTestNeverShareBootstrapClaim(t *testing.T) {
 		}
 	}
 }
+
+func TestPrepareRetainsFailedUnit(t *testing.T) {
+	_, args, err := integrationAdminServiceArgs([]string{"integration-test-prepare", strings.Repeat("a", 32), "owner", "/root/repos/mcpshka", strings.Repeat("b", 40)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, arg := range args {
+		if arg == "--collect" {
+			t.Fatal("failed preparation would be collected")
+		}
+	}
+}

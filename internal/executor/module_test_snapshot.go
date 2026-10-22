@@ -3,7 +3,7 @@ package executor
 import (
 	"bufio"
 	"context"
-	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -270,8 +270,11 @@ func sealModuleDeps(base *os.Root) error {
 // Only the guest UID may write it; the worker empties it after the run.
 func prepareModuleScratch(permit string) error {
 	var st syscall.Statfs_t
-	if syscall.Statfs(AuthorityRoot, &st) != nil || st.Bavail*uint64(st.Bsize) < moduleScratchFree {
-		return ErrHold
+	if syscall.Statfs(AuthorityRoot, &st) != nil {
+		return fmt.Errorf("%w: scratch: filesystem statistics unavailable", ErrHold)
+	}
+	if available := st.Bavail * uint64(st.Bsize); available < moduleScratchFree {
+		return fmt.Errorf("%w: scratch: need %d bytes free, have %d", ErrHold, uint64(moduleScratchFree), available)
 	}
 	if err := os.MkdirAll(ModuleScratchRoot, 0700); err != nil {
 		return err
@@ -295,16 +298,16 @@ func prepareModuleScratch(permit string) error {
 // fixed bind of a real directory owned by the guest UID, never a symlink.
 func openModuleScratch(permit string) (*os.File, error) {
 	if !idPattern.MatchString(permit) {
-		return nil, ErrHold
+		return nil, fmt.Errorf("%w: scratch: invalid permit identity", ErrHold)
 	}
 	fd, err := syscall.Open(ScratchMountPath, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, ErrHold
+		return nil, fmt.Errorf("%w: scratch: directory unavailable", ErrHold)
 	}
 	var st syscall.Stat_t
 	if syscall.Fstat(fd, &st) != nil || st.Uid != 994 || st.Gid != 994 || st.Mode&0777 != 0700 {
 		syscall.Close(fd)
-		return nil, ErrHold
+		return nil, fmt.Errorf("%w: scratch: ownership or mode mismatch", ErrHold)
 	}
 	return os.NewFile(uintptr(fd), "module-scratch"), nil
 }
@@ -332,24 +335,32 @@ func clearModuleScratch() {
 // entries untouched for longer than the unit deadline are stale leftovers.
 func ModuleLaunchAdmission(permit string) error {
 	if !idPattern.MatchString(permit) {
-		return ErrHold
+		return fmt.Errorf("%w: admission: invalid permit identity", ErrHold)
 	}
 	if err := moduleScratchBusy(ModuleScratchRoot, permit, time.Now()); err != nil {
 		return err
 	}
 	load, err := os.ReadFile("/proc/loadavg")
 	if err != nil {
-		return ErrHold
+		return fmt.Errorf("%w: load: reading unavailable", ErrHold)
 	}
 	fields := strings.Fields(string(load))
 	if len(fields) == 0 {
-		return ErrHold
+		return fmt.Errorf("%w: load: empty reading", ErrHold)
 	}
-	if one, err := strconv.ParseFloat(fields[0], 64); err != nil || one > moduleMaxLoad {
-		return errModuleBusy
+	one, err := strconv.ParseFloat(fields[0], 64)
+	if err != nil {
+		return fmt.Errorf("%w: load: invalid reading", ErrHold)
 	}
-	if available, err := memAvailable(); err != nil || available < moduleMinAvailable {
-		return errModuleBusy
+	if one > moduleMaxLoad {
+		return fmt.Errorf("%w: load %.2f exceeds limit %.2f", errModuleBusy, one, moduleMaxLoad)
+	}
+	available, err := memAvailable()
+	if err != nil {
+		return fmt.Errorf("%w: memory: reading unavailable", ErrHold)
+	}
+	if available < moduleMinAvailable {
+		return fmt.Errorf("%w: memory: need %d bytes available, have %d", errModuleBusy, uint64(moduleMinAvailable), available)
 	}
 	return nil
 }
@@ -357,7 +368,7 @@ func ModuleLaunchAdmission(permit string) error {
 func moduleScratchBusy(root, permit string, now time.Time) error {
 	entries, err := os.ReadDir(root)
 	if err != nil {
-		return ErrHold
+		return fmt.Errorf("%w: scratch: cannot inspect active workspaces", ErrHold)
 	}
 	for _, e := range entries {
 		if e.Name() == permit || !e.IsDir() {
@@ -369,7 +380,7 @@ func moduleScratchBusy(root, permit string, now time.Time) error {
 			continue
 		}
 		if inner, err := os.ReadDir(cache); err == nil && len(inner) > 0 {
-			return errModuleBusy
+			return fmt.Errorf("%w: scratch: another module workspace is busy", errModuleBusy)
 		}
 	}
 	return nil
@@ -380,7 +391,7 @@ const (
 	moduleMinAvailable = 700 << 20
 )
 
-var errModuleBusy = errors.New("host busy: another whole-module test or high load/memory pressure; retry later: HOLD")
+var errModuleBusy = fmt.Errorf("%w: host busy; retry later", ErrHold)
 
 func memAvailable() (uint64, error) {
 	raw, err := os.ReadFile("/proc/meminfo")

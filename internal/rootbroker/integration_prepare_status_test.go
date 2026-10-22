@@ -57,3 +57,35 @@ func TestSealedModulePrepareReportsPendingFence(t *testing.T) {
 type prepareStatusFence struct{}
 
 func (prepareStatusFence) StopAndVerify(context.Context, string, executor.Identity) error { return nil }
+
+func TestPrepareUnitStatus(t *testing.T) {
+	for _, tc := range []struct{ name, props, want string }{
+		{"running", "LoadState=loaded\nActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0", "PREPARING"},
+		{"queued", "LoadState=loaded\nActiveState=activating\nSubState=start\nResult=success\nExecMainStatus=0", "PREPARING"},
+		{"failed", "LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\nExecMainStatus=1", "FAILED"},
+		{"timeout", "LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=timeout\nExecMainStatus=0", "FAILED"},
+		{"exited", "LoadState=loaded\nActiveState=inactive\nSubState=dead\nResult=success\nExecMainStatus=0", "FAILED"},
+		{"retained", "LoadState=loaded\nActiveState=active\nSubState=exited\nResult=success\nExecMainStatus=0", "FAILED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, found, err := prepareUnitState(modulePrepareState{State: "PREPARING"}, "2", []byte(tc.props))
+			if err != nil || !found || out.State != tc.want {
+				t.Fatalf("state %+v found %v err %v", out, found, err)
+			}
+			if tc.want == "FAILED" && (out.Reason == "" || !strings.Contains(out.NextAction, "attempt 3")) {
+				t.Fatalf("missing recovery: %+v", out)
+			}
+		})
+	}
+	out, found, err := prepareUnitState(modulePrepareState{State: "PREPARING"}, "1", []byte("LoadState=not-found\nActiveState=inactive"))
+	if err != nil || found || out.State != "PREPARING" {
+		t.Fatalf("absent: %+v %v %v", out, found, err)
+	}
+	if _, _, err := prepareUnitState(modulePrepareState{}, "1", []byte("garbage")); err == nil {
+		t.Fatal("malformed status accepted")
+	}
+	out, _, err = prepareUnitState(modulePrepareState{}, "9", []byte("LoadState=loaded\nActiveState=failed\nSubState=failed\nResult=/secret/token\nExecMainStatus=1"))
+	if err != nil || strings.Contains(out.Reason, "secret") || strings.Contains(out.NextAction, "attempt 10") {
+		t.Fatalf("unsafe result: %+v %v", out, err)
+	}
+}
