@@ -2,7 +2,8 @@
 // takes the next open item, hands it to a coding agent (Codex CLI) with the
 // MCPshka operating rules, then asks MCPshka's own phase_gate for the verdict.
 // It stops on the owner's terms: a real blocker, a repeated failure, agent
-// quota, the time budget or the phase count. The journal is the morning report.
+// quota without a usable reset, the time budget or the phase count.
+// The journal is the morning report.
 package roadmaprun
 
 import (
@@ -38,6 +39,7 @@ type Phase struct {
 	Head       string    `json:"head,omitempty"`
 	Agent      string    `json:"agent,omitempty"`
 	Note       string    `json:"note,omitempty"`
+	QuotaWaits []string  `json:"quota_waits,omitempty"`
 }
 
 type Journal struct {
@@ -160,10 +162,10 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 		var earliest time.Time
 		for _, a := range c.Agents {
 			reset, out := exhausted[a]
-			if !out || !c.Now().Before(reset) {
+			if !out || (!reset.IsZero() && !c.Now().Before(reset)) {
 				return a, time.Time{}
 			}
-			if earliest.IsZero() || reset.Before(earliest) {
+			if !reset.IsZero() && (earliest.IsZero() || reset.Before(earliest)) {
 				earliest = reset
 			}
 		}
@@ -221,42 +223,58 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 		if n := len(j.Phases); n > 0 && j.Phases[n-1].ID == it.ID && j.Phases[n-1].Verdict == "PASS" {
 			return stop(it.ID + " прошла гейт, но осталась открытой в ROADMAP — агент не отметил пункты")
 		}
-		ph := Phase{ID: it.ID, Title: it.Title, StartedAt: c.Now().UTC()}
+		j.Phases = append(j.Phases, Phase{ID: it.ID, Title: it.Title, StartedAt: c.Now().UTC()})
+		ph := &j.Phases[len(j.Phases)-1]
+		stopPhase := func(reason string) (*Journal, error) {
+			ph.Verdict, ph.Note, ph.FinishedAt = "ERROR", reason, c.Now().UTC()
+			return stop(reason)
+		}
 		blocker := ""
 		for ph.Attempts < 2 {
-			ph.Attempts++
-			j.Phases = append(j.Phases[:len(j.Phases):len(j.Phases)], ph)
-			_ = c.save(j)
-			j.Phases = j.Phases[:len(j.Phases)-1]
-			left := time.Until(j.Deadline)
-			if left > c.PhaseMax {
-				left = c.PhaseMax
+			if ctx.Err() != nil {
+				return stopPhase("прогон прерван: " + ctx.Err().Error())
+			}
+			if !c.Now().Before(j.Deadline) {
+				return stopPhase("исчерпан бюджет времени прогона")
 			}
 			agent, wait := pick()
 			if agent == "" {
-				if wait.IsZero() || !wait.Before(j.Deadline) {
-					ph.Verdict, ph.Note, ph.FinishedAt = "ERROR", "лимиты всех агентов", c.Now().UTC()
-					j.Phases = append(j.Phases, ph)
-					return stop("лимиты всех агентов исчерпаны дольше бюджета прогона")
+				if wait.IsZero() {
+					return stopPhase("лимиты всех агентов исчерпаны; время сброса неизвестно")
 				}
-				ph.Attempts--
-				ph.Note = "ждём сброса лимитов агентов до " + wait.Local().Format("15:04")
-				j.Phases = append(j.Phases, ph)
-				_ = c.save(j)
-				j.Phases = j.Phases[:len(j.Phases)-1]
-				if err := c.Sleep(ctx, wait.Sub(c.Now())+time.Minute); err != nil {
-					return stop("прогон прерван во время ожидания сброса лимита")
+				if !wait.Before(j.Deadline) {
+					return stopPhase("лимиты всех агентов исчерпаны; сброс с запасом 1 мин позже или на границе бюджета прогона: " + wait.Format(time.RFC3339))
+				}
+				ph.Note = "ждём до " + wait.Format(time.RFC3339) + " (сброс лимита агента + 1 мин)"
+				ph.QuotaWaits = append(ph.QuotaWaits, ph.Note)
+				if err := c.save(j); err != nil {
+					return j, err
+				}
+				if err := c.Sleep(ctx, wait.Sub(c.Now())); err != nil {
+					return stopPhase("прогон прерван во время ожидания сброса лимита: " + err.Error())
 				}
 				continue
 			}
+			left := j.Deadline.Sub(c.Now())
+			if left > c.PhaseMax {
+				left = c.PhaseMax
+			}
 			ph.Agent = agent
+			ph.Attempts++
+			if err := c.save(j); err != nil {
+				return j, err
+			}
 			actx, cancel := context.WithTimeout(ctx, left)
 			tail, aerr := c.RunAgent(actx, agent, c.Path, Prompt(c.Path, it, rules, blocker, token))
 			cancel()
 			if q, ok := agents.IsQuota(aerr); ok {
 				reset := q.Reset
-				if reset.IsZero() {
-					reset = c.Now().Add(time.Hour)
+				if !reset.IsZero() {
+					reset = reset.Add(time.Minute)
+					// A stale reset must not cause a tight loop of quota retries.
+					if !reset.After(c.Now()) {
+						reset = time.Time{}
+					}
 				}
 				exhausted[agent] = reset
 				ph.Attempts-- // a limit is not an attempt at the phase
@@ -284,7 +302,6 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 			blocker = ph.Note
 		}
 		ph.FinishedAt = c.Now().UTC()
-		j.Phases = append(j.Phases, ph)
 		if ph.Verdict != "PASS" {
 			return stop(ph.ID + " не прошла после двух попыток: " + ph.Note)
 		}

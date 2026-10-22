@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"mcpshka/internal/agents"
@@ -189,5 +191,181 @@ func TestRunnerHoldsAndLendsTheLease(t *testing.T) {
 	j, _ = Run(context.Background(), Config{ID: "r7", Path: "/p", Roadmap: roadmap, MaxPhases: 1, Budget: time.Hour, RunAgent: run, Gate: gate, Lease: &fakeLease{fail: true}}, "")
 	if j.State != "stopped" || !strings.Contains(j.StopReason, "lease") {
 		t.Fatalf("busy lease not reported: %+v", j)
+	}
+}
+
+// BUG-20261021-33: quota waits preserve the phase, attempts and run budget.
+func TestQuotaWaitBudgetAndJournal(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		resets            []time.Duration // zero means unknown
+		budget            time.Duration
+		cancel, oversleep bool
+		wantSleep         time.Duration
+		wantState, reason string
+	}{
+		{name: "known reset", resets: []time.Duration{10 * time.Minute}, budget: time.Hour, wantSleep: 11 * time.Minute, wantState: "done"},
+		{name: "stale reset", resets: []time.Duration{-2 * time.Minute}, budget: time.Hour, wantState: "stopped", reason: "неизвестно"},
+		{name: "unknown reset", resets: []time.Duration{0}, budget: 2 * time.Hour, wantState: "stopped", reason: "неизвестно"},
+		{name: "reset beyond budget", resets: []time.Duration{2 * time.Hour}, budget: time.Hour, wantState: "stopped", reason: "бюджет"},
+		{name: "buffer beyond budget", resets: []time.Duration{time.Hour - 30*time.Second}, budget: time.Hour, wantState: "stopped", reason: "бюджет"},
+		{name: "buffer at deadline", resets: []time.Duration{time.Hour - time.Minute}, budget: time.Hour, wantState: "stopped", reason: "бюджет"},
+		{name: "unknown and known", resets: []time.Duration{0, 10 * time.Minute}, budget: time.Hour, wantSleep: 11 * time.Minute, wantState: "done"},
+		{name: "cancel wait", resets: []time.Duration{10 * time.Minute}, budget: time.Hour, cancel: true, wantSleep: 11 * time.Minute, wantState: "stopped", reason: "прерван"},
+		{name: "late wakeup", resets: []time.Duration{10 * time.Minute}, budget: time.Hour, oversleep: true, wantSleep: 11 * time.Minute, wantState: "stopped", reason: "бюджет"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := withStateDir(t)
+			roadmap := filepath.Join(state, "ROADMAP.md")
+			if err := os.WriteFile(roadmap, []byte("## P33 — quota\n- [ ] work\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+			start := now
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			calls, gates := 0, 0
+			var slept time.Duration
+			cfg := Config{ID: "quota", Roadmap: roadmap, MaxPhases: 1, Budget: tc.budget, Agents: agents.Known[:len(tc.resets)], Now: func() time.Time { return now }}
+			cfg.RunAgent = func(ctx context.Context, name, dir, prompt string) (string, error) {
+				calls++
+				if calls <= len(tc.resets) {
+					var reset time.Time
+					if d := tc.resets[calls-1]; d != 0 {
+						reset = start.Add(d)
+					}
+					return "", &agents.QuotaError{Agent: name, Reset: reset}
+				}
+				if ctx.Err() != nil {
+					t.Fatalf("agent received expired context: %v", ctx.Err())
+				}
+				if !strings.Contains(prompt, "фазу roadmap: P33") {
+					t.Fatal("phase changed", prompt)
+				}
+				return "PHASE_DONE P33", nil
+			}
+			cfg.Gate = func(context.Context, string, string) (string, string, string, error) {
+				gates++
+				return "PASS", "head", "", nil
+			}
+			cfg.Sleep = func(ctx context.Context, d time.Duration) error {
+				slept += d
+				if slept > tc.budget {
+					t.Fatal("repeated or unbounded wait")
+				}
+				raw, err := os.ReadFile(filepath.Join(state, "quota.json"))
+				var saved Journal
+				if err != nil || json.Unmarshal(raw, &saved) != nil || len(saved.Phases) != 1 {
+					t.Fatalf("missing waiting phase: %s (%v)", raw, err)
+				}
+				if saved.Phases[0].Attempts != 0 || !strings.Contains(saved.Phases[0].Note, "ждём") {
+					t.Fatalf("waiting phase: %+v", saved.Phases[0])
+				}
+				if tc.cancel {
+					cancel()
+					return ctx.Err()
+				}
+				now = now.Add(d)
+				if tc.oversleep {
+					now = start.Add(tc.budget)
+				}
+				return nil
+			}
+			j, err := Run(ctx, cfg, "")
+			if err != nil || j.State != tc.wantState || !strings.Contains(j.StopReason, tc.reason) || slept != tc.wantSleep {
+				t.Fatalf("journal=%+v err=%v slept=%v", j, err, slept)
+			}
+			if len(j.Phases) != 1 {
+				t.Fatalf("lost phase: %+v", j)
+			}
+			wantAttempts := 0
+			if tc.wantState == "done" {
+				wantAttempts = 1
+			}
+			if tc.wantSleep > 0 && len(j.Phases[0].QuotaWaits) != 1 {
+				t.Fatalf("wait history lost: %+v", j.Phases[0])
+			}
+			if j.Phases[0].Attempts != wantAttempts || gates != wantAttempts || calls != len(tc.resets)+wantAttempts {
+				t.Fatalf("phase=%+v calls=%d gates=%d", j.Phases[0], calls, gates)
+			}
+		})
+	}
+}
+
+type quotaLease struct {
+	fakeLease
+	beats atomic.Int32
+}
+
+func (l *quotaLease) Heartbeat(context.Context, string, string, string) error {
+	l.beats.Add(1)
+	return nil
+}
+
+func TestQuotaWaitKeepsLeaseHeartbeat(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		state := withStateDir(t)
+		roadmap := filepath.Join(state, "ROADMAP.md")
+		if err := os.WriteFile(roadmap, []byte("## P33 — quota\n- [ ] work\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		lease := &quotaLease{}
+		calls := 0
+		start := time.Now()
+		j, err := Run(context.Background(), Config{
+			ID: "heartbeat", Roadmap: roadmap, MaxPhases: 1, Budget: time.Hour,
+			Agents: []string{agents.Claude}, Lease: lease,
+			RunAgent: func(ctx context.Context, name, dir, prompt string) (string, error) {
+				calls++
+				if calls == 1 {
+					return "", &agents.QuotaError{Agent: name, Reset: start.Add(2 * time.Minute)}
+				}
+				if lease.beats.Load() < 2 || lease.released != 0 {
+					t.Fatal("lease not maintained during quota wait")
+				}
+				return "", nil
+			},
+			Gate: func(context.Context, string, string) (string, string, string, error) { return "PASS", "head", "", nil },
+		}, "")
+		if err != nil || j.State != "done" || calls != 2 || j.Phases[0].Attempts != 1 || time.Since(start) != 3*time.Minute || lease.released != 1 {
+			t.Fatalf("journal=%+v err=%v calls=%d elapsed=%v", j, err, calls, time.Since(start))
+		}
+	})
+}
+
+func TestQuotaFallbackPreservesRemainingAttempt(t *testing.T) {
+	for _, order := range [][]string{{agents.Codex, agents.Claude}, {agents.Claude, agents.Codex}} {
+		t.Run(order[0], func(t *testing.T) {
+			state := withStateDir(t)
+			roadmap := filepath.Join(state, "ROADMAP.md")
+			if err := os.WriteFile(roadmap, []byte("## P33 — quota\n- [ ] work\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			calls, gates := 0, 0
+			j, err := Run(context.Background(), Config{
+				ID: "fallback", Roadmap: roadmap, MaxPhases: 1, Budget: time.Hour, Agents: order,
+				RunAgent: func(ctx context.Context, name, dir, prompt string) (string, error) {
+					calls++
+					if calls == 2 {
+						return "", &agents.QuotaError{Agent: name}
+					}
+					if calls == 3 && (name != order[1] || !strings.Contains(prompt, "repair needed")) {
+						t.Fatal("fallback lost agent or blocker", name, prompt)
+					}
+					return "", nil
+				},
+				Sleep: func(context.Context, time.Duration) error { t.Fatal("available fallback must not wait"); return nil },
+				Gate: func(context.Context, string, string) (string, string, string, error) {
+					gates++
+					if gates == 1 {
+						return "BLOCKED", "", "repair needed", nil
+					}
+					return "PASS", "head", "", nil
+				},
+			}, "")
+			if err != nil || j.State != "done" || calls != 3 || gates != 2 || j.Phases[0].Attempts != 2 {
+				t.Fatalf("journal=%+v err=%v calls=%d gates=%d", j, err, calls, gates)
+			}
+		})
 	}
 }
