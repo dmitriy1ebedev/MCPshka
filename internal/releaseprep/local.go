@@ -193,7 +193,9 @@ func runLocal(ctx context.Context, r LocalRequest, env environment, call localCa
 	if err != nil {
 		return nil, err
 	}
-	var receiptMap map[string]json.RawMessage
+	// Nested objects must be maps too: the gate hashes sort_keys JSON at every
+	// level, while a struct (test_evidence) marshals in field order.
+	var receiptMap map[string]any
 	if json.Unmarshal(canonical(c), &receiptMap) != nil {
 		return nil, errInvalid
 	}

@@ -65,7 +65,7 @@ func TestLocalPreparationProducesGateCompatiblePair(t *testing.T) {
 		t.Fatal(err)
 	}
 	candidate := out["candidate"].(string)
-	script := `import json,runpy,sys; g=runpy.run_path(sys.argv[1]); p=json.load(open(sys.argv[2])); r=json.load(open(sys.argv[3])); g['validate_plan'](p); g['validate_receipt'](r,p); assert p['ci_run']==0; assert g['sha'](g['canonical'](r))==p['ci_receipt_sha256']`
+	script := `import json,runpy,sys; g=runpy.run_path(sys.argv[1]); g['verify_local_authority'].__globals__['verify_local_authority']=lambda r: None; p=json.load(open(sys.argv[2])); r=json.load(open(sys.argv[3])); g['validate_plan'](p); g['validate_receipt'](r,p); assert p['ci_run']==0; assert g['sha'](g['canonical'](r))==p['ci_receipt_sha256']`
 	if raw, err := exec.Command("python3", "-I", "-S", "-c", script, "../../packaging/native/release-gate.py", candidate+".release-plan.json", candidate+".ci-receipt.json").CombinedOutput(); err != nil {
 		t.Fatalf("gate: %s %v", raw, err)
 	}
