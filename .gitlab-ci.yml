@@ -3,8 +3,14 @@ workflow:
     - if: '$CI_COMMIT_BRANCH =~ /^mcpshka-snapshots\/[0-9a-f]{40}$/'
     - when: never
 
+variables:
+  # Set the project CI variable MOSHUB_CI_IMAGE to the pinned offline image
+  # (registry-hub.mos.ru/lda6994/mcpshka/ci@sha256:..., built by GitVerse CI)
+  # so jobs need no Internet; without it the stock image installs packages.
+  MOSHUB_CI_IMAGE: golang:1.26.0-bookworm
+
 moshub-test-build:
-  image: golang:1.26.0-bookworm
+  image: $MOSHUB_CI_IMAGE
   # MosHub shared runners reject untagged jobs.
   tags: [appsechub]
   timeout: 30m
@@ -16,9 +22,13 @@ moshub-test-build:
     GOPROXY: 'https://proxy.golang.org|https://goproxy.io|direct'
   before_script:
     # deb.debian.org (fastly) is unreachable from MosHub runners; use the Yandex mirror.
-    - sed -i 's|http://deb.debian.org|https://mirror.yandex.ru|g' /etc/apt/sources.list.d/debian.sources
-    - apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::https::Timeout=20 update -qq && apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::https::Timeout=20 install -y --no-install-recommends python3 sqlite3 passwd util-linux
-    - useradd --create-home --uid 10001 moshub
+    # The offline image has the packages and the moshub user already.
+    - |
+      if ! id moshub >/dev/null 2>&1; then
+        sed -i 's|http://deb.debian.org|https://mirror.yandex.ru|g' /etc/apt/sources.list.d/debian.sources
+        apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::https::Timeout=20 update -qq && apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::https::Timeout=20 install -y --no-install-recommends python3 sqlite3 passwd util-linux
+        useradd --create-home --uid 10001 moshub
+      fi
     - chown -R moshub:moshub "$CI_PROJECT_DIR"
   script:
     - runuser -u moshub -- python3 -B packaging/moshub/run_ci.py

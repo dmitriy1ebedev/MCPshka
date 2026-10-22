@@ -18,14 +18,25 @@ class CITests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         version = re.search(r"^go (\S+)$", (root / "go.mod").read_text(), re.M)[1]
         yaml = (root / ".gitlab-ci.yml").read_text()
-        self.assertIn("image: golang:" + version + "-bookworm", yaml)
+        self.assertIn("MOSHUB_CI_IMAGE: golang:" + version + "-bookworm", yaml)
+        self.assertIn("image: $MOSHUB_CI_IMAGE", yaml)
+        self.assertIn("if ! id moshub", yaml)
         self.assertIn(r"/^mcpshka-snapshots\/[0-9a-f]{40}$/", yaml)
         self.assertIn("- when: never", yaml)
         self.assertIn("when: always", yaml)
         self.assertIn("tags: [appsechub]", yaml)
-        self.assertIn("https://deb.debian.org", yaml)
+        self.assertIn("https://mirror.yandex.ru", yaml)
         self.assertIn("python3 sqlite3", yaml)
         self.assertIn("runuser -u moshub --", yaml)
+
+    def test_offline_image_is_built_off_snapshot_branches(self):
+        root = Path(__file__).resolve().parents[2]
+        flow = (root / ".gitverse" / "workflows" / "moshub-ci-image.yml").read_text()
+        self.assertNotIn("mcpshka-snapshots", flow.split("jobs:")[0].replace("Never on mcpshka-snapshots", ""))
+        self.assertIn("secrets.MOSHUB_REGISTRY_TOKEN", flow)
+        self.assertIn("--password-stdin", flow)
+        build = (root / "packaging" / "moshub" / "ci-image" / "build.sh").read_text()
+        self.assertIn('${PLATFORMS:-linux/amd64}', build)
 
     def test_source_identity(self):
         sha, tree = "a" * 40, "b" * 40

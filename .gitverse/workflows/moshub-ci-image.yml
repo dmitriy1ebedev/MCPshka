@@ -1,0 +1,47 @@
+name: MosHub offline CI image
+
+# MosHub runners are x86 without Internet egress; the image with Go modules,
+# python3 and sqlite3 baked in is built here (x86, Internet) instead of on
+# the ARM H96. Never on mcpshka-snapshots/**: snapshot CI verdicts read every
+# run on those branches.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - go.sum
+      - packaging/moshub/ci-image/**
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Registry token present
+        id: gate
+        env:
+          TOKEN: ${{ secrets.MOSHUB_REGISTRY_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "MOSHUB_REGISTRY_TOKEN is not set: nothing to push"
+            echo "skip=1" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build and push
+        if: steps.gate.outputs.skip != '1'
+        env:
+          TOKEN: ${{ secrets.MOSHUB_REGISTRY_TOKEN }}
+          REGISTRY_USER: ${{ secrets.MOSHUB_REGISTRY_USER }}
+          PLATFORMS: linux/amd64
+        run: |
+          echo "$TOKEN" | docker login registry-hub.mos.ru -u "${REGISTRY_USER:-lda6994}" --password-stdin
+          docker buildx create --use >/dev/null
+          packaging/moshub/ci-image/build.sh | tee moshub-ci-image.txt
+          docker logout registry-hub.mos.ru
+      - name: Pinned image reference
+        if: steps.gate.outputs.skip != '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: moshub-ci-image
+          path: moshub-ci-image.txt
