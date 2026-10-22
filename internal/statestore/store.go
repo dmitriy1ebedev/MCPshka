@@ -22,6 +22,11 @@ import (
 
 const maxRecord = 4 * 1024 * 1024
 
+const (
+	operationTimeout = 5 * time.Second
+	openTimeout      = 30 * time.Second
+)
+
 type DB struct {
 	file    string
 	version int
@@ -59,7 +64,13 @@ func Open(file string) (*DB, error) {
 		return nil, errors.New("state database must be a private regular file")
 	}
 	db := &DB{file: file}
-	out, err := db.run("PRAGMA user_version;")
+	// Opening checks and initializes the schema before publishing the DB handle.
+	// One shared budget tolerates cold starts without extending ordinary queries
+	// or entering the coprocess path with its independent startup timeout.
+	ctx, cancel := context.WithTimeout(context.Background(), openTimeout)
+	defer cancel()
+	run := func(sql string) ([]byte, error) { return db.runOnceBudget(ctx, sql, openTimeout) }
+	out, err := run("PRAGMA user_version;")
 	if err != nil {
 		return nil, err
 	}
@@ -68,11 +79,11 @@ func Open(file string) (*DB, error) {
 		return nil, errors.New("invalid state schema")
 	}
 	if db.version == 0 {
-		out, err = db.run("SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%';")
+		out, err = run("SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%';")
 		if err != nil || strings.TrimSpace(string(out)) != "0" {
 			return nil, errors.New("unrecognized database; initialization refused")
 		}
-		_, err = db.run("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS records (path TEXT PRIMARY KEY, payload BLOB NOT NULL, sha256 TEXT NOT NULL); PRAGMA user_version=1; COMMIT;")
+		_, err = run("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS records (path TEXT PRIMARY KEY, payload BLOB NOT NULL, sha256 TEXT NOT NULL); PRAGMA user_version=1; COMMIT;")
 		if err != nil {
 			return nil, err
 		}
@@ -81,7 +92,7 @@ func Open(file string) (*DB, error) {
 	if db.version != 1 && db.version != 2 {
 		return nil, errors.New("unsupported state schema")
 	}
-	out, err = db.run("PRAGMA journal_mode;")
+	out, err = run("PRAGMA journal_mode;")
 	if err != nil || strings.TrimSpace(string(out)) != "wal" {
 		return nil, errors.New("state database must use WAL")
 	}
@@ -89,7 +100,7 @@ func Open(file string) (*DB, error) {
 	if db.version == 2 {
 		columns += ",size_bytes:INTEGER:1:0"
 	}
-	out, err = db.run("SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND NOT (type='table' AND name='records'); SELECT group_concat(name||':'||type||':'||\"notnull\"||':'||pk, ',') FROM pragma_table_info('records'); PRAGMA page_size;")
+	out, err = run("SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND NOT (type='table' AND name='records'); SELECT group_concat(name||':'||type||':'||\"notnull\"||':'||pk, ',') FROM pragma_table_info('records'); PRAGMA page_size;")
 	if err != nil || strings.TrimSpace(string(out)) != "0\n"+columns+"\n4096" {
 		return nil, errors.New("unrecognized state schema")
 	}
@@ -279,7 +290,11 @@ func (db *DB) runContext(parent context.Context, sql string) ([]byte, error) {
 // runOnce is the original one-process-per-query path, kept as the
 // MCPSHKA_SQLITE_COPROCESS=0 fallback.
 func (db *DB) runOnce(parent context.Context, sql string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
+	return db.runOnceBudget(parent, sql, operationTimeout)
+}
+
+func (db *DB) runOnceBudget(parent context.Context, sql string, budget time.Duration) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
 	// Each connection enforces a 64 MiB database ceiling. WAL and a snapshot
 	// can add another two bounded copies; output artifacts stay outside SQLite.
