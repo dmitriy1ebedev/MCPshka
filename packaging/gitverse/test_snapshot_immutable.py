@@ -78,3 +78,19 @@ class ImmutableSnapshotTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FailureReasonTests(unittest.TestCase):
+    def test_failed_step_is_named_and_remote_hidden(self):
+        e = m.classify("push", b"ssh: connect to host gitverse.ru port 22: Connection timed out\r\nfatal: Could not read from remote repository.\n")
+        self.assertEqual(str(e), "push_network")
+        e = m.classify("push", b"remote: error: denied by hook\nTo git@gitverse.ru:owner/repo.git\n ! [remote rejected]\n")
+        self.assertEqual(str(e), "push_remote_rejected")
+        self.assertNotIn("git@gitverse.ru:", e.detail)
+        self.assertEqual(str(m.classify("ls_remote", b"git@gitverse.ru: Permission denied (publickey).")), "ls_remote_auth")
+        with self.assertRaises(m.StepFailed) as cm:
+            m.run(["git", "-C", "/nonexistent-repo-for-test", "status"])
+        self.assertRegex(str(cm.exception), r"^[a-z_]{3,60}$")
+        with self.assertRaises(m.StepFailed) as cm:
+            m.run(["sleep", "5"], timeout=0.2)
+        self.assertEqual(str(cm.exception), "sleep_timeout")

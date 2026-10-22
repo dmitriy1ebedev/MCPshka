@@ -17,22 +17,58 @@ FINGERPRINT = "SHA256:IL4khwaSrT4uHCu9LTUW7dRJyMB5XkOJnFrP0nmdMXU"
 MAX_OUTPUT = 8192
 
 
-def hold(code):
-    print(json.dumps({"schema": "mcpshka.gitverse-immutable/v1", "state": "HOLD",
-                      "reason_code": code, "published": False, "deploy_authorized": False}))
+def hold(code, detail=""):
+    out = {"schema": "mcpshka.gitverse-immutable/v1", "state": "HOLD",
+           "reason_code": code, "published": False, "deploy_authorized": False}
+    if detail:
+        out["detail"] = detail
+    print(json.dumps(out))
     return 2
 
 
-def run(args, env=None, data=None, allow_fail=False):
-    proc = subprocess.run(args, cwd=REPO, input=data, stdout=subprocess.PIPE,
-                          stderr=subprocess.DEVNULL, timeout=20, env=env, check=False)
-    if len(proc.stdout) > MAX_OUTPUT or (proc.returncode != 0 and not allow_fail):
-        raise RuntimeError("provider_operation_failed")
+class StepFailed(RuntimeError):
+    """A failed git/ssh step: a reason code plus a sanitized stderr tail."""
+
+    def __init__(self, code, detail=""):
+        super().__init__(code)
+        self.detail = detail
+
+
+def classify(step, stderr):
+    # The generic provider_operation_failed hid why a push failed twice in a
+    # row (BUG-20261022-59); the class and the stderr tail now say it.
+    text = stderr.decode("utf-8", "replace")
+    tail = re.sub(r"[^\x20-\x7e]+", " ", text)[-300:].strip()
+    tail = re.sub(r"\S+@[\w.-]+:", "<remote>:", tail)
+    low = text.lower()
+    if "permission denied" in low or "host key" in low:
+        kind = "auth"
+    elif any(m in low for m in ("could not resolve", "timed out", "connection refused", "connection reset", "connection closed", "broken pipe", "early eof", "remote end hung up")):
+        kind = "network"
+    elif any(m in low for m in ("rejected", "declined", "denied", "protected branch")):
+        kind = "remote_rejected"
+    else:
+        kind = "failed"
+    return StepFailed(step + "_" + kind, tail)
+
+
+def run(args, env=None, data=None, allow_fail=False, timeout=20):
+    step = args[3] if args[:1] == ["git"] and len(args) > 3 else os.path.basename(args[0])
+    step = re.sub(r"[^a-z]+", "_", step.lower()).strip("_") or "step"
+    try:
+        proc = subprocess.run(args, cwd=REPO, input=data, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=timeout, env=env, check=False)
+    except subprocess.TimeoutExpired:
+        raise StepFailed(step + "_timeout")
+    if len(proc.stdout) > MAX_OUTPUT:
+        raise StepFailed(step + "_output_limit")
+    if proc.returncode != 0 and not allow_fail:
+        raise classify(step, proc.stderr)
     return proc
 
 
-def git(*args, env=None, data=None):
-    return run(["git", "-C", str(REPO), *args], env=env, data=data).stdout.decode("utf-8", "strict").strip()
+def git(*args, env=None, data=None, timeout=20):
+    return run(["git", "-C", str(REPO), *args], env=env, data=data, timeout=timeout).stdout.decode("utf-8", "strict").strip()
 
 
 def source_identity(commit=""):
@@ -136,7 +172,7 @@ def main():
             raise RuntimeError("immutable_ref_conflict")
         if existing is None:
             # Git refuses a simultaneous conflicting creation: never use -f.
-            git("push", REMOTE, snap + ":" + ref, env=env)
+            git("push", REMOTE, snap + ":" + ref, env=env, timeout=90)
         after = remote_ref(ref, env)
         if after != snap:
             raise RuntimeError("remote_readback_not_proven")
@@ -148,7 +184,7 @@ def main():
         code = str(e)
         if not re.fullmatch(r"[a-z_]{3,60}", code):
             code = "provider_unknown"
-        return hold(code)
+        return hold(code, getattr(e, "detail", ""))
 
 
 if __name__ == "__main__":
