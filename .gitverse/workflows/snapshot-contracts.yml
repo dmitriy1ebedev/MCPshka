@@ -42,9 +42,16 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Go vet and full tests
+      # The runner container is root; MCPshka's tests guard root-only paths and
+      # must run unprivileged, as in the H96 sandbox and on MosHub.
+      - name: Go vet and full tests (unprivileged)
         run: |
-          go vet ./...
-          go test -p 2 -count=1 ./...
+          id ci >/dev/null 2>&1 || useradd --create-home --uid 10001 ci
+          chown -R ci:ci "$GITHUB_WORKSPACE"
+          gobin="$(dirname "$(command -v go)")"
+          as_ci() { runuser -u ci -- env -i PATH="$gobin:/usr/bin:/bin" HOME=/home/ci LANG=C \
+            GOCACHE=/home/ci/.cache/go-build GOMODCACHE=/home/ci/go/pkg/mod GOFLAGS=-mod=readonly "$@"; }
+          as_ci go vet ./...
+          as_ci go test -p 2 -count=1 ./...
       - name: Linux ARM64 cross-build
         run: python3 packaging/lab/build_matrix.py --arch arm64
