@@ -51,6 +51,12 @@ func TestCIEvidenceProfileAcceptsOnlyTheFixedVerifier(t *testing.T) {
 	if !integrationTestPurpose(m.Purpose) || !integrationTestRun(m, ok) {
 		t.Fatal("approval rejects sealed CI evidence")
 	}
+	if m.Source.Package = ciEvidencePackageFor(cievidence.GitVerseProvider); m.Source.Package != "ci:gitverse" || !integrationTestRun(m, ok) {
+		t.Fatal("GitVerse evidence is not labelled ci:gitverse or is rejected", m.Source.Package)
+	}
+	if ciEvidencePackageFor("github") != "ci:github" {
+		t.Fatal("GitHub evidence label changed")
+	}
 	m.Source.Package = moduleTestPackage
 	if integrationTestRun(m, ok) {
 		t.Fatal("CI profile accepted for a module snapshot")

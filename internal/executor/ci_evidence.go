@@ -23,9 +23,11 @@ import (
 // and records the usual fenced result, so approval and the protected worker
 // keep one evidence path for both kinds.
 const (
-	CIEvidencePurpose  = "project-ci-evidence-v1"
-	CIEvidenceProfile  = "ci-evidence-v1"
-	ciEvidencePackage  = "ci:github"
+	CIEvidencePurpose = "project-ci-evidence-v1"
+	CIEvidenceProfile = "ci-evidence-v1"
+	ciEvidencePackage = "ci:github"
+	// GitVerse evidence is labelled with its own site (roadmap 0.1.172 (4)).
+	ciGitVersePackage  = "ci:gitverse"
 	ciEvidenceFile     = "evidence.json"
 	ciEvidenceMaxBytes = 64 << 10
 )
@@ -45,10 +47,21 @@ func CIEvidenceIdentity(bootstrapID string) (Pin, string, error) {
 	return p, launch, nil
 }
 
+func ciEvidencePackageFor(provider string) string {
+	if provider == cievidence.GitVerseProvider {
+		return ciGitVersePackage
+	}
+	return ciEvidencePackage
+}
+
+func ciEvidencePackageValid(pkg string) bool {
+	return pkg == ciEvidencePackage || pkg == ciGitVersePackage
+}
+
 // PrepareCIEvidence seals evidence for commit after checking it against the
 // commit's tree as read by the service user from the local repository.
 func PrepareCIEvidence(ctx context.Context, bootstrapID, repo, commit string, ev cievidence.Evidence) (Manifest, error) {
-	return prepareSealedTest(ctx, bootstrapID, repo, commit, ciEvidencePackage, CIEvidencePurpose, CIEvidenceProfile, append([]string(nil), ciEvidenceCommand...), 0, func(ctx context.Context) (func(string) (string, error), error) {
+	return prepareSealedTest(ctx, bootstrapID, repo, commit, ciEvidencePackageFor(ev.Provider), CIEvidencePurpose, CIEvidenceProfile, append([]string(nil), ciEvidenceCommand...), 0, func(ctx context.Context) (func(string) (string, error), error) {
 		tree, e := gitSnapshotRead(ctx, repo, "rev-parse", "--verify", commit+"^{tree}")
 		if e != nil {
 			return nil, ErrHold

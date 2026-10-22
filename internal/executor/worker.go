@@ -141,7 +141,7 @@ func readManifest(id string) (Manifest, error) {
 	if m.Purpose == ModuleTestPurpose && m.Source.Package != moduleTestPackage {
 		return Manifest{}, ErrHold
 	}
-	if m.Purpose == CIEvidencePurpose && m.Source.Package != ciEvidencePackage {
+	if m.Purpose == CIEvidencePurpose && !ciEvidencePackageValid(m.Source.Package) {
 		return Manifest{}, ErrHold
 	}
 	if m.Purpose == "canary-v1" && m.Source != nil {

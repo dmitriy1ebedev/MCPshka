@@ -309,7 +309,7 @@ func integrationTestRun(m Manifest, spec RunSpec) bool {
 		return spec.Profile == ModuleTestProfile && m.Source.Package == moduleTestPackage && moduleTestCommandMatches(spec.Command)
 	}
 	if m.Purpose == CIEvidencePurpose {
-		return spec.Profile == CIEvidenceProfile && m.Source.Package == ciEvidencePackage && ciEvidenceCommandMatches(spec.Command)
+		return spec.Profile == CIEvidenceProfile && ciEvidencePackageValid(m.Source.Package) && ciEvidenceCommandMatches(spec.Command)
 	}
 	return m.Purpose == "project-test-v1" && spec.Profile == "project-test-v1" && strings.Join(spec.Command, " ") == "go test -p 1 ./"+m.Source.Package
 }
