@@ -39,27 +39,40 @@ type CapabilityBootstrap struct {
 }
 
 type ToolResolveInput struct {
+	Compact          bool   `json:"compact,omitempty" jsonschema:"Return only name, effect, input_schema, mutation key/probe/recovery and permission."`
 	Goal             string `json:"goal" jsonschema:"Tool name or short RU/EN goal; 1..256 UTF-8 bytes. Recommendations only, never execution."`
 	ExpectedRevision string `json:"expected_revision,omitempty" jsonschema:"Optional SHA-256 from capabilities_bootstrap. A mismatch requires client schema refresh."`
 }
 
 type CapabilityCandidate struct {
-	Name                  string            `json:"name"`
-	Description           string            `json:"description"`
-	InputSchema           any               `json:"input_schema"`
-	OutputSchema          any               `json:"output_schema,omitempty"`
-	Confidence            string            `json:"confidence"`
-	Why                   string            `json:"why"`
-	Effect                string            `json:"effect"`
-	RequiredPermission    string            `json:"required_permission"`
-	PermissionGranted     bool              `json:"permission_granted"`
-	ServerCapability      string            `json:"server_capability"`
-	ClientExposed         string            `json:"client_exposed"`
-	ProviderAuthenticated string            `json:"provider_authenticated"`
-	BackendHealthy        string            `json:"backend_healthy"`
-	Ready                 string            `json:"ready"`
-	Constraints           string            `json:"constraints"`
-	Mutation              *mutationContract `json:"mutation,omitempty"`
+	Name                  string              `json:"name"`
+	Description           string              `json:"description,omitempty"`
+	InputSchema           any                 `json:"input_schema"`
+	OutputSchema          any                 `json:"output_schema,omitempty"`
+	Confidence            string              `json:"confidence,omitempty"`
+	Why                   string              `json:"why,omitempty"`
+	Effect                string              `json:"effect"`
+	RequiredPermission    string              `json:"required_permission,omitempty"`
+	PermissionGranted     bool                `json:"permission_granted,omitempty"`
+	ServerCapability      string              `json:"server_capability,omitempty"`
+	ClientExposed         string              `json:"client_exposed,omitempty"`
+	ProviderAuthenticated string              `json:"provider_authenticated,omitempty"`
+	BackendHealthy        string              `json:"backend_healthy,omitempty"`
+	Ready                 string              `json:"ready,omitempty"`
+	Constraints           string              `json:"constraints,omitempty"`
+	Mutation              *capabilityMutation `json:"mutation,omitempty"`
+	Permission            string              `json:"permission,omitempty"`
+}
+
+// Compact discovery retains the native mutation recovery contract.
+type capabilityMutation struct {
+	Key           string `json:"key"`
+	Probe         string `json:"probe"`
+	Recovery      string `json:"recovery"`
+	OutputLimit   int    `json:"output_limit_bytes,omitempty"`
+	BeforeAfter   bool   `json:"before_after,omitempty"`
+	Irreversible  bool   `json:"irreversible,omitempty"`
+	ReplayPending bool   `json:"replay_pending,omitempty"`
 }
 
 type ToolResolveResult struct {
@@ -294,7 +307,14 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 		if !r.tools[t.Name] {
 			c.Effect = "gated_mutation"
 			contract := mutationContracts[t.Name]
-			c.Mutation = &contract
+			c.Mutation = &capabilityMutation{Key: contract.Key, Probe: contract.Probe, Recovery: contract.Recovery, OutputLimit: contract.OutputLimit, BeforeAfter: contract.BeforeAfter, Irreversible: contract.Irreversible, ReplayPending: contract.ReplayPending}
+		}
+		if in.Compact {
+			mutation := c.Mutation
+			if mutation != nil {
+				mutation = &capabilityMutation{Key: mutation.Key, Probe: mutation.Probe, Recovery: mutation.Recovery}
+			}
+			c = CapabilityCandidate{Name: c.Name, Effect: c.Effect, InputSchema: c.InputSchema, Permission: c.RequiredPermission, Mutation: mutation}
 		}
 		out.Candidates = append(out.Candidates, c)
 	}

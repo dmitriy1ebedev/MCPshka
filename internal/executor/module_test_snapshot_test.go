@@ -2,6 +2,7 @@ package executor
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -206,7 +207,7 @@ func TestModuleScratchBusySerializesWholeModuleTests(t *testing.T) {
 		t.Fatal("own or idle scratch reported busy", err)
 	}
 	writeFixture(t, root, map[string]string{"other/go-cache/y": "running build"})
-	if err := moduleScratchBusy(root, "self", now); err != errModuleBusy {
+	if err := moduleScratchBusy(root, "self", now); !errors.Is(err, errModuleBusy) {
 		t.Fatal("concurrent whole-module build not detected", err)
 	}
 	if err := moduleScratchBusy(root, "self", now.Add(3*time.Hour)); err != nil {

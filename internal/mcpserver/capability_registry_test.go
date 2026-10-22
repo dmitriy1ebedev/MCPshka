@@ -250,3 +250,44 @@ func TestCapabilityBootstrapAndResolveUseRegisteredSchemas(t *testing.T) {
 		t.Fatalf("stale client accepted: %+v", stale)
 	}
 }
+
+func TestToolResolveCompact(t *testing.T) {
+	c := catalogClient(t, nil)
+	for _, name := range []string{"git_status", "integration_test_prepare"} {
+		full := catalogCall(t, c, "tool_resolve", map[string]any{"goal": name})
+		compact := catalogCall(t, c, "tool_resolve", map[string]any{"goal": name, "compact": true})
+		f := full["candidates"].([]any)[0].(map[string]any)
+		got := compact["candidates"].([]any)[0].(map[string]any)
+		for k := range got {
+			if k != "name" && k != "effect" && k != "input_schema" && k != "mutation" && k != "permission" {
+				t.Errorf("unexpected compact field %s", k)
+			}
+		}
+		for _, k := range []string{"name", "effect", "input_schema"} {
+			a, _ := json.Marshal(f[k])
+			b, _ := json.Marshal(got[k])
+			if string(a) != string(b) {
+				t.Errorf("%s changed", k)
+			}
+		}
+		if got["permission"] != f["required_permission"] {
+			t.Errorf("permission lost: %v", got)
+		}
+		if m, ok := f["mutation"].(map[string]any); ok {
+			cm := got["mutation"].(map[string]any)
+			if len(cm) != 3 {
+				t.Fatalf("compact mutation: %v", cm)
+			}
+			for _, k := range []string{"key", "probe", "recovery"} {
+				if cm[k] != m[k] {
+					t.Errorf("mutation %s changed", k)
+				}
+			}
+		}
+		a, _ := json.Marshal(full)
+		b, _ := json.Marshal(compact)
+		if len(b) >= len(a) {
+			t.Error("compact did not shrink response")
+		}
+	}
+}

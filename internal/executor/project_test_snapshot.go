@@ -304,33 +304,21 @@ func prepareSealedTest(ctx context.Context, bootstrapID, repo, commit, pkg, purp
 // environment) that are sealed into the manifest with everything else.
 func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, purpose, profile string, command []string, timeoutSeconds int64, extend []func(*RunSpec), stage func(context.Context) (func(string) (string, error), error)) (Manifest, error) {
 	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || (!packageSnapshotPattern.MatchString(pkg) && pkg != recipeTestPackage && pkg != treeTestPackage && !moduleSnapshot(pkg) && pkg != ciEvidencePackage) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") {
-		return Manifest{}, ErrHold
+		return Manifest{}, fmt.Errorf("%w: prepare: invalid identity, repository path or privilege", ErrHold)
 	}
 	if (RunSpec{Profile: profile, Command: command, WorkspaceDevice: 1, WorkspaceInode: 1, TimeoutSeconds: timeoutSeconds}).validate() != nil {
-		return Manifest{}, ErrHold
+		return Manifest{}, fmt.Errorf("%w: prepare: invalid run specification", ErrHold)
 	}
 	var fs syscall.Statfs_t
 	if syscall.Statfs(AuthorityRoot, &fs) != nil {
-		return Manifest{}, ErrHold
+		return Manifest{}, fmt.Errorf("%w: disk reserve: filesystem statistics unavailable", ErrHold)
 	}
-	reserve := uint64(3) << 30
-	tenPercent := fs.Blocks * uint64(fs.Bsize) / 10
-	if tenPercent > reserve {
-		reserve = tenPercent
-	}
-	need := uint64(128 << 20)
-	if moduleSnapshot(pkg) {
-		need = moduleScratchFree + moduleMaxBytes
-	}
-	if pkg == recipeTestPackage || pkg == treeTestPackage {
-		need = moduleScratchFree + 64<<20
-	}
-	if fs.Bavail*uint64(fs.Bsize) < reserve+need {
-		return Manifest{}, ErrHold
+	if err := checkSnapshotDisk(fs.Blocks*uint64(fs.Bsize), fs.Bavail*uint64(fs.Bsize), pkg); err != nil {
+		return Manifest{}, err
 	}
 	resolved, e := filepath.EvalSymlinks(repo)
 	if e != nil || resolved != repo {
-		return Manifest{}, ErrHold
+		return Manifest{}, fmt.Errorf("%w: prepare: repository path is not canonical", ErrHold)
 	}
 	c, e := OpenAuthority()
 	if e != nil {
@@ -339,7 +327,7 @@ func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, 
 	p, launch := snapshotIdentity(purpose, bootstrapID)
 	if m, e := readManifest(p.PermitID); e == nil {
 		if m.Purpose != purpose || m.Pin != p || m.Source == nil || m.Source.Repo != repo || m.Source.Commit != commit || m.Source.Package != pkg || m.Runs[launch].TimeoutSeconds != timeoutSeconds {
-			return Manifest{}, ErrHold
+			return Manifest{}, fmt.Errorf("%w: prepare: manifest identity mismatch", ErrHold)
 		}
 		if _, e = c.Inspect(ctx, p); e != nil {
 			return Manifest{}, e
@@ -348,7 +336,7 @@ func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, 
 	}
 	kind, e := gitSnapshotRead(ctx, repo, "cat-file", "-t", commit)
 	if e != nil || string(kind) != "commit\n" {
-		return Manifest{}, ErrHold
+		return Manifest{}, fmt.Errorf("%w: prepare: source commit unavailable", ErrHold)
 	}
 	materialize, e := stage(ctx)
 	if e != nil {
@@ -364,7 +352,7 @@ func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, 
 		return Manifest{}, e
 	}
 	if !ok {
-		return Manifest{}, ErrHold
+		return Manifest{}, fmt.Errorf("%w: prepare: bootstrap already claimed; retry with a new attempt", ErrHold)
 	}
 	base := filepath.Join(AuthorityRoot, "workspaces", p.PermitID)
 	if e = os.MkdirAll(filepath.Dir(base), 0700); e != nil {
@@ -398,13 +386,13 @@ func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, 
 		f(&spec)
 	}
 	if spec.validate() != nil {
-		return Manifest{}, ErrHold
+		return Manifest{}, fmt.Errorf("%w: prepare: sealed run specification invalid", ErrHold)
 	}
 	m := Manifest{Purpose: purpose, Pin: p, Source: &SourceSnapshot{Repo: repo, Commit: commit, Package: pkg, Digest: digest}, Runs: map[string]RunSpec{launch: spec}}
 	if purpose == LocalReleasePurpose {
 		tree, err := gitSnapshotRead(ctx, repo, "rev-parse", "--verify", commit+"^{tree}")
 		if err != nil || !commitPattern.MatchString(strings.TrimSpace(string(tree))) {
-			return Manifest{}, ErrHold
+			return Manifest{}, fmt.Errorf("%w: prepare: release tree identity unavailable", ErrHold)
 		}
 		sourceDigest, err := releaseSourceDigest(base)
 		if err != nil {
@@ -468,4 +456,23 @@ func snapshotIdentity(purpose, bootstrapID string) (Pin, string) {
 // cache and temp area, a tmpfs inside the memory cgroup cannot hold it.
 func usesScratch(pkg string) bool {
 	return moduleSnapshot(pkg) || pkg == recipeTestPackage || pkg == treeTestPackage
+}
+
+func checkSnapshotDisk(total, available uint64, pkg string) error {
+	reserve := uint64(3) << 30
+	tenPercent := total / 10
+	if tenPercent > reserve {
+		reserve = tenPercent
+	}
+	need := uint64(128 << 20)
+	if moduleSnapshot(pkg) {
+		need = moduleScratchFree + moduleMaxBytes
+	}
+	if pkg == recipeTestPackage || pkg == treeTestPackage {
+		need = moduleScratchFree + 64<<20
+	}
+	if available < reserve+need {
+		return fmt.Errorf("%w: disk reserve: need %d bytes free, have %d (reserve %d + scratch/source %d)", ErrHold, reserve+need, available, reserve, need)
+	}
+	return nil
 }

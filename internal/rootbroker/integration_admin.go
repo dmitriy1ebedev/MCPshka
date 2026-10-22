@@ -141,7 +141,12 @@ func integrationAdminServiceArgs(args []string) (string, []string, error) {
 	if preparesEvidence(args[0]) {
 		mode = []string{"--no-block"}
 	}
-	command := append([]string{"--unit=" + unit, "--collect", "--quiet"}, mode...)
+	base := []string{"--unit=" + unit, "--quiet"}
+	// Retain failed preparation units so polling can report their result.
+	if !preparesEvidence(args[0]) {
+		base = append(base, "--collect")
+	}
+	command := append(base, mode...)
 	command = append(command,
 		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
 		"--property=RuntimeMaxSec=170s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=512M", "--property=CPUQuota=50%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=1073741824",
@@ -326,6 +331,7 @@ func (b *boundedHash) Write(p []byte) (int, error) {
 }
 
 type modulePrepareState struct {
+	Reason     string             `json:"reason,omitempty"`
 	NextAction string             `json:"next_action,omitempty"`
 	Executor   *executor.Snapshot `json:"executor,omitempty"`
 	State      string             `json:"state"`
@@ -362,18 +368,107 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 		}
 		return sealedModulePrepareState(ctx, c, m, launch)
 	}
+	probe := func() (modulePrepareState, bool, error) {
+		child, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(child, "/usr/bin/systemctl", "show", "--no-pager", "--property=LoadState,ActiveState,SubState,Result,ExecMainStatus", unit+".service")
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
+		raw := &limitedBuffer{limit: 4096}
+		cmd.Stdout = raw
+		runErr := cmd.Run()
+		state, found, err := prepareUnitState(out, prepareAttempt(args), raw.Bytes())
+		if err != nil || (runErr != nil && found) {
+			return out, false, errors.New("preparation unit status unavailable; inspect before retry")
+		}
+		return state, found, nil
+	}
+	finish := func(state modulePrepareState) ([]byte, error) {
+		// The worker may have sealed the manifest between our first read and show.
+		if state.State == "FAILED" {
+			if c, m, err := executor.OpenPermit(pin.PermitID); err == nil {
+				if m.Purpose != purpose || m.Source == nil || m.Source.Repo != args[3] || m.Source.Commit != args[4] {
+					return nil, executor.ErrHold
+				}
+				return sealedModulePrepareState(ctx, c, m, launch)
+			}
+		}
+		return json.Marshal(state)
+	}
+	state, found, err := probe()
+	if err != nil {
+		return nil, err
+	}
+	if found {
+		return finish(state)
+	}
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	stderr := &limitedBuffer{limit: 4096}
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
-		// An existing unit with this exact name is the same preparation.
 		if strings.Contains(string(stderr.Bytes()), "already") {
-			return json.Marshal(out)
+			state, found, err := probe()
+			if err != nil {
+				return nil, err
+			}
+			if !found {
+				state = failedPreparation(out, prepareAttempt(args))
+			}
+			return finish(state)
 		}
-		return nil, fmt.Errorf("integration evidence preparation not scheduled; inspect unit %s: %.4096s", unit, stderr.Bytes())
+		return nil, errors.New("integration evidence preparation not scheduled; inspect preparation unit before retry")
 	}
 	return json.Marshal(out)
+}
+
+func failedPreparation(out modulePrepareState, attempt string) modulePrepareState {
+	out.State = "FAILED"
+	n, _ := strconv.Atoi(attempt)
+	out.Reason = "preparation unit exited without a sealed manifest"
+	if n < 9 {
+		out.NextAction = fmt.Sprintf("inspect preparation failure; retry with attempt %d and a new idempotency_key", n+1)
+	} else {
+		out.NextAction = "attempt limit reached; inspect preparation failure before preparing a new candidate"
+	}
+	return out
+}
+
+func prepareUnitState(out modulePrepareState, attempt string, raw []byte) (modulePrepareState, bool, error) {
+	props := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+		k, v, ok := strings.Cut(line, "=")
+		if _, dup := props[k]; !ok || dup {
+			return out, false, errors.New("invalid preparation unit status")
+		}
+		props[k] = v
+	}
+	if props["LoadState"] == "not-found" {
+		return out, false, nil
+	}
+	if props["LoadState"] != "loaded" {
+		return out, false, errors.New("preparation unit load state unknown")
+	}
+	switch props["ActiveState"] {
+	case "activating", "reloading", "deactivating":
+		return out, true, nil
+	case "active":
+		if props["SubState"] != "exited" {
+			return out, true, nil
+		}
+	case "failed", "inactive":
+	default:
+		return out, true, errors.New("preparation unit active state unknown")
+	}
+	out = failedPreparation(out, attempt)
+	// Only fixed systemd result labels and numeric status escape the broker.
+	switch result := props["Result"]; result {
+	case "exit-code", "signal", "core-dump", "timeout", "watchdog", "oom-kill", "resources", "start-limit-hit", "protocol":
+		out.Reason += "; result=" + result
+	}
+	if status, err := strconv.ParseUint(props["ExecMainStatus"], 10, 32); err == nil {
+		out.Reason += fmt.Sprintf("; exit_status=%d", status)
+	}
+	return out, true, nil
 }
 
 func sealedModulePrepareState(ctx context.Context, c *executor.Controller, m executor.Manifest, launch string) ([]byte, error) {
