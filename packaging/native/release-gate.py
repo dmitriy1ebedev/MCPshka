@@ -312,7 +312,7 @@ def validate_plan(plan):
     for field in ('version', 'current_version'):
         if not isinstance(plan[field], str) or not re.fullmatch(r'0\.1\.[0-9]{1,6}', plan[field]):
             raise ValueError('invalid release version: HOLD')
-    if plan['version'] == plan['current_version'] or type(plan['ci_run']) is not int or plan['ci_run'] <= 0:
+    if plan['version'] == plan['current_version'] or type(plan['ci_run']) is not int or plan['ci_run'] < 0 or (plan['ci_run'] == 0 and plan['schema'] != 'mcpshka.release-plan/v2'):
         raise ValueError('invalid release transition: HOLD')
 
 
@@ -496,6 +496,8 @@ def approve_and_deploy(plan_file, receipt_file, approved_plan_sha256, broker_arg
 
 
 def validate_receipt(receipt, plan):
+    if isinstance(receipt, dict) and receipt.get('schema') == 'mcpshka.operator-verified-local/v1':
+        return validate_local_receipt(receipt, plan)
     fields = {'schema', 'provider', 'repository', 'run_id', 'source_sha', 'head_sha', 'tree',
               'source_digest', 'conclusion', 'suites', 'artifact_id', 'artifact_archive_sha256', 'binary_sha256'}
     paired = plan.get('schema') == 'mcpshka.release-plan/v2'
@@ -505,7 +507,7 @@ def validate_receipt(receipt, plan):
     if (not isinstance(receipt, dict) or set(receipt) != fields or
             receipt['schema'] != ('mcpshka.operator-verified-ci/v2' if paired else 'mcpshka.operator-verified-ci/v1') or
             receipt['provider'] != 'github' or receipt['repository'] != 'dmitriy1ebedev/mcpshka' or
-            type(receipt['run_id']) is not int or receipt['run_id'] != plan['ci_run'] or
+            type(receipt['run_id']) is not int or receipt['run_id'] <= 0 or receipt['run_id'] != plan['ci_run'] or
             receipt['tree'] != plan['source_tree'] or receipt['source_digest'] != plan['source_digest'] or
             receipt['binary_sha256'] != plan['candidate_sha256'] or
             (paired and receipt['broker_binary_sha256'] != plan['broker_sha256']) or
@@ -516,6 +518,34 @@ def validate_receipt(receipt, plan):
     for field, size in [('source_sha', 40), ('head_sha', 40), ('artifact_archive_sha256', 64)]:
         if not isinstance(receipt[field], str) or not re.fullmatch('[a-f0-9]{' + str(size) + '}', receipt[field]):
             raise ValueError('invalid CI identity: HOLD')
+
+
+def validate_local_receipt(receipt, plan):
+    fields = {'schema', 'provider', 'repository', 'source_sha', 'head_sha', 'tree',
+              'source_digest', 'build_permit', 'build_env_digest', 'binary_sha256',
+              'broker_binary_sha256', 'test_evidence'}
+    if (set(receipt) != fields or plan.get('schema') != 'mcpshka.release-plan/v2' or
+            plan.get('ci_run') != 0 or receipt['provider'] != 'h96-local' or
+            receipt['repository'] != 'dmitriy1ebedev/mcpshka' or
+            receipt['head_sha'] != receipt['source_sha'] or
+            receipt['tree'] != plan['source_tree'] or receipt['source_digest'] != plan['source_digest'] or
+            receipt['binary_sha256'] != plan['candidate_sha256'] or
+            receipt['broker_binary_sha256'] != plan['broker_sha256']):
+        raise ValueError('local source or paired artifact mismatch: HOLD')
+    for field, size in [('source_sha', 40), ('head_sha', 40), ('tree', 40),
+                        ('source_digest', 64), ('build_permit', 32), ('build_env_digest', 64),
+                        ('binary_sha256', 64), ('broker_binary_sha256', 64)]:
+        if not isinstance(receipt[field], str) or not re.fullmatch('[a-f0-9]{' + str(size) + '}', receipt[field]):
+            raise ValueError('invalid local identity: HOLD')
+    ev = receipt['test_evidence']
+    if (not isinstance(ev, dict) or set(ev) != {'kind', 'id', 'tree', 'conclusion', 'suites'} or
+            not isinstance(ev['kind'], str) or ev['kind'] not in ('gitverse', 'module') or
+            not isinstance(ev['id'], str) or not re.fullmatch('[a-f0-9]{32}', ev['id']) or
+            ev['tree'] != plan['source_tree'] or ev['conclusion'] != 'success'):
+        raise ValueError('local test evidence mismatch: HOLD')
+    suites = ('release-suite', 'snapshot-contracts') if ev['kind'] == 'gitverse' else ('module',)
+    if ev['suites'] != {name: 'success' for name in suites}:
+        raise ValueError('local test suites incomplete: HOLD')
 
 
 def validate_broker_shape(args):

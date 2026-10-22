@@ -58,7 +58,7 @@ func MaintainReadonlyWorkers(ctx context.Context, after string) (string, error) 
 			failed = ErrHold
 			continue
 		}
-		if !integrationTestPurpose(m.Purpose) {
+		if !integrationTestPurpose(m.Purpose) && m.Purpose != LocalReleasePurpose {
 			continue
 		}
 		err = c.maintainReadonlyPermit(ctx, m, SystemdFence{}, c.WithPermitLock)
@@ -70,7 +70,7 @@ func MaintainReadonlyWorkers(ctx context.Context, after string) (string, error) 
 }
 
 func (c *Controller) maintainReadonlyPermit(ctx context.Context, m Manifest, b FenceBackend, lock func(context.Context, Pin, func() error) error) error {
-	if !integrationTestPurpose(m.Purpose) || len(m.Runs) != 1 || lock == nil {
+	if (!integrationTestPurpose(m.Purpose) && m.Purpose != LocalReleasePurpose) || len(m.Runs) != 1 || lock == nil {
 		return ErrHold
 	}
 	s, err := c.Inspect(ctx, m.Pin)

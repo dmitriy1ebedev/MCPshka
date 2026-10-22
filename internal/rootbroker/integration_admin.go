@@ -36,7 +36,7 @@ func validateIntegrationAdmin(args []string) error {
 		return errors.New("integration action requires the administrative session and owner")
 	}
 	switch args[0] {
-	case "integration-test-prepare", "integration-ci-prepare", "integration-gitverse-prepare":
+	case "integration-test-prepare", "integration-ci-prepare", "integration-gitverse-prepare", "release-build-prepare":
 		if (len(args) != 5 && len(args) != 6) || !recipeRepository.MatchString(args[3]) || filepath.Clean(args[3]) != args[3] || !validHex(args[4], 40) || (len(args) == 6 && !validAttempt(args[5])) {
 			return errors.New("module test preparation requires an immediate repository, commit and optional attempt 1-9")
 		}
@@ -67,6 +67,10 @@ func decodeIntegrationItem(raw string) (integrationqueue.RuntimeItem, error) {
 // ModuleTestBootstrap derives one permit per repository, commit and attempt,
 // so a lost reply is reconciled by preparing again: the sealed manifest is
 // replayed. A permit runs once; a later attempt is an explicit new run.
+func LocalReleaseBootstrap(repo, commit, attempt string) string {
+	return ModuleTestBootstrap("local-release:"+repo, commit, attempt)
+}
+
 func ModuleTestBootstrap(repo, commit, attempt string) string {
 	seed := "integration-module:" + repo + ":" + commit
 	if attempt != "" && attempt != "1" {
@@ -92,7 +96,7 @@ func CIEvidenceBootstrap(repo, commit, attempt string) string {
 }
 
 func preparesEvidence(action string) bool {
-	return action == "integration-test-prepare" || action == "integration-ci-prepare" || action == "integration-gitverse-prepare"
+	return action == "integration-test-prepare" || action == "integration-ci-prepare" || action == "integration-gitverse-prepare" || action == "release-build-prepare"
 }
 
 func validAttempt(a string) bool { return len(a) == 1 && a[0] >= '1' && a[0] <= '9' }
@@ -116,7 +120,7 @@ func integrationAdminServiceArgs(args []string) (string, []string, error) {
 	// the root-only token bound read-only. Module preparation stays offline.
 	network := []string{"--property=PrivateNetwork=yes", "--property=RestrictAddressFamilies=AF_UNIX"}
 	switch args[0] {
-	case "integration-test-prepare":
+	case "integration-test-prepare", "release-build-prepare":
 		binds += " " + executor.ModuleCacheRoot
 		worker = append(worker, args[3], args[4], prepareAttempt(args))
 	case "integration-ci-prepare":
@@ -189,11 +193,17 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 160*time.Second)
 	defer cancel()
 	switch args[0] {
-	case "integration-test-prepare":
+	case "integration-test-prepare", "release-build-prepare":
 		if len(args) != 4 || !recipeRepository.MatchString(args[1]) || !validHex(args[2], 40) || !validAttempt(args[3]) {
 			return nil, executor.ErrHold
 		}
-		m, err := executor.PrepareModuleTest(ctx, ModuleTestBootstrap(args[1], args[2], args[3]), args[1], args[2])
+		bootstrap := ModuleTestBootstrap(args[1], args[2], args[3])
+		prepare := executor.PrepareModuleTest
+		if args[0] == "release-build-prepare" {
+			prepare = executor.PrepareLocalRelease
+			bootstrap = LocalReleaseBootstrap(args[1], args[2], args[3])
+		}
+		m, err := prepare(ctx, bootstrap, args[1], args[2])
 		if err != nil {
 			return nil, err
 		}
@@ -328,6 +338,10 @@ type modulePrepareState struct {
 func startModulePrepare(ctx context.Context, args []string, unit string, command []string) ([]byte, error) {
 	pin, launch, err := executor.ModuleTestIdentity(ModuleTestBootstrap(args[3], args[4], prepareAttempt(args)))
 	purpose := executor.ModuleTestPurpose
+	if args[0] == "release-build-prepare" {
+		pin, launch, err = executor.LocalReleaseIdentity(LocalReleaseBootstrap(args[3], args[4], prepareAttempt(args)))
+		purpose = executor.LocalReleasePurpose
+	}
 	if args[0] == "integration-ci-prepare" {
 		pin, launch, err = executor.CIEvidenceIdentity(CIEvidenceBootstrap(args[3], args[4], prepareAttempt(args)))
 		purpose = executor.CIEvidencePurpose

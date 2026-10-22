@@ -1,0 +1,104 @@
+package releaseprep
+
+import (
+	"context"
+	"encoding/json"
+	"os/exec"
+	"strings"
+	"testing"
+)
+
+func TestLocalReceiptStrict(t *testing.T) {
+	raw := []byte(`{"schema":"mcpshka.operator-verified-local/v1","provider":"h96-local","repository":"dmitriy1ebedev/mcpshka","source_sha":"` + strings.Repeat("a", 40) + `","head_sha":"` + strings.Repeat("a", 40) + `","tree":"` + strings.Repeat("b", 40) + `","source_digest":"` + strings.Repeat("c", 64) + `","build_permit":"` + strings.Repeat("d", 32) + `","build_env_digest":"` + strings.Repeat("e", 64) + `","binary_sha256":"` + strings.Repeat("f", 64) + `","broker_binary_sha256":"` + strings.Repeat("1", 64) + `","test_evidence":{"kind":"module","id":"` + strings.Repeat("2", 32) + `","tree":"` + strings.Repeat("b", 40) + `","conclusion":"success","suites":{"module":"success"}}}`)
+	if _, err := ParseLocalReceipt(raw); err != nil {
+		t.Fatal(err)
+	}
+	var v map[string]any
+	json.Unmarshal(raw, &v)
+	for _, key := range []string{"extra", "tree", "build_permit", "build_env_digest", "binary_sha256", "head_sha"} {
+		json.Unmarshal(raw, &v)
+		v[key] = "invalid"
+		if _, err := ParseLocalReceipt(canonical(v)); err == nil {
+			t.Fatalf("accepted %s", key)
+		}
+	}
+	for _, key := range []string{"extra", "kind", "tree", "conclusion", "id", "suites"} {
+		json.Unmarshal(raw, &v)
+		v["test_evidence"].(map[string]any)[key] = "invalid"
+		if _, err := ParseLocalReceipt(canonical(v)); err == nil {
+			t.Fatalf("accepted evidence %s", key)
+		}
+	}
+	if _, err := ParseLocalReceipt([]byte(strings.Replace(string(raw), `"provider":"h96-local"`, `"provider":"github","provider":"h96-local"`, 1))); err == nil {
+		t.Fatal("duplicate accepted")
+	}
+}
+
+func TestLocalPreparationProducesGateCompatiblePair(t *testing.T) {
+	archive, ci := fixture(t, nil, false)
+	image, broker, _, err := unpack(archive, ci)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := LocalRequest{Source: "local", Version: "0.1.169", CurrentVersion: "0.1.168", SourceDigest: ci.SourceDigest, BuildPermit: strings.Repeat("d", 32), LaunchID: strings.Repeat("e", 32), TestPermit: strings.Repeat("f", 32)}
+	receipt := LocalReceipt{Schema: LocalSchema, Provider: "h96-local", Repository: "dmitriy1ebedev/mcpshka", SourceSHA: ci.Receipt.SourceSHA, HeadSHA: ci.Receipt.SourceSHA, Tree: ci.Receipt.Tree, SourceDigest: ci.SourceDigest, BuildPermit: in.BuildPermit, BuildEnvDigest: strings.Repeat("1", 64), BinarySHA: sum(image), BrokerSHA: sum(broker), TestEvidence: TestEvidence{Kind: "module", ID: in.TestPermit, Tree: ci.Receipt.Tree, Conclusion: "success", Suites: map[string]string{"module": "success"}}}
+	calls := func(_ context.Context, family string, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "status":
+			return canonical(map[string]any{"state": "FENCED", "source": map[string]string{"package": "release:paired", "release_digest": in.SourceDigest}, "result": map[string]any{"state": "SUCCEEDED", "exit_code": 0, "wait_failed": false}}), nil
+		case "release-receipt":
+			return canonical(receipt), nil
+		case "release-read":
+			data := image
+			if args[2] == "broker" {
+				data = broker
+			}
+			return canonical(map[string]any{"data": data, "eof": true}), nil
+		default:
+			t.Fatalf("unexpected build replay: %v", args)
+			return nil, nil
+		}
+	}
+	env := stagingFixture(t)
+	out, err := runLocal(context.Background(), in, env, calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate := out["candidate"].(string)
+	script := `import json,runpy,sys; g=runpy.run_path(sys.argv[1]); p=json.load(open(sys.argv[2])); r=json.load(open(sys.argv[3])); g['validate_plan'](p); g['validate_receipt'](r,p); assert p['ci_run']==0; assert g['sha'](g['canonical'](r))==p['ci_receipt_sha256']`
+	if raw, err := exec.Command("python3", "-I", "-S", "-c", script, "../../packaging/native/release-gate.py", candidate+".release-plan.json", candidate+".ci-receipt.json").CombinedOutput(); err != nil {
+		t.Fatalf("gate: %s %v", raw, err)
+	}
+	receipt.BrokerSHA = strings.Repeat("0", 64)
+	if _, err = runLocal(context.Background(), in, env, calls); err == nil {
+		t.Fatal("changed broker accepted")
+	}
+}
+
+func TestLocalBuildDoesNotReplayUnknownOrAcceptOtherPurpose(t *testing.T) {
+	in := LocalRequest{SourceDigest: strings.Repeat("a", 64)}
+	for _, state := range []string{`{"state":"ACTIVE","launches":[{}]}`, `{"state":"FENCED","result":{"state":"FAILED"}}`, `{"state":"ACTIVE","source":{"package":"module:all"}}`} {
+		err := awaitLocalBuild(context.Background(), in, func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if args[0] != "status" {
+				t.Fatal("unexpected launch", args)
+			}
+			return []byte(state), nil
+		})
+		if err == nil {
+			t.Fatal("unbound state accepted")
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	count := 0
+	err := awaitLocalBuild(ctx, in, func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		count++
+		if args[0] != "status" {
+			t.Fatal("relaunch", args)
+		}
+		return canonical(map[string]any{"state": "ACTIVE", "source": map[string]string{"package": "release:paired", "release_digest": in.SourceDigest}, "launches": []any{map[string]any{}}}), nil
+	})
+	if err != context.Canceled || count != 1 {
+		t.Fatal("UNKNOWN did not remain non-replayed", err, count)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,12 +20,16 @@ const releaseRoot = "/root/repos/mcpshka"
 const releaseRunner = releaseRoot + "/packaging/native/release-artifact.py"
 
 type ReleasePrepareInput struct {
-	ArtifactURL    string         `json:"artifact_url"`
+	Source         string         `json:"source,omitempty"`
+	BuildPermit    string         `json:"build_permit,omitempty"`
+	LaunchID       string         `json:"launch_id,omitempty"`
+	TestPermit     string         `json:"test_permit,omitempty"`
+	ArtifactURL    string         `json:"artifact_url,omitempty"`
 	ArtifactPath   string         `json:"artifact_path,omitempty"`
 	Version        string         `json:"version"`
 	CurrentVersion string         `json:"current_version"`
 	SourceDigest   string         `json:"source_digest"`
-	Receipt        map[string]any `json:"receipt"`
+	Receipt        map[string]any `json:"receipt,omitempty"`
 	IdempotencyKey string         `json:"idempotency_key"`
 }
 type ReleaseStatusInput struct {
@@ -42,6 +47,22 @@ type ReleaseStatus struct {
 func releaseJobInput(in ReleasePrepareInput) ([]string, jobs.StartOptions, error) {
 	if strings.TrimSpace(in.IdempotencyKey) == "" {
 		return nil, jobs.StartOptions{}, errors.New("release_prepare requires retry key")
+	}
+	if in.Source == "local" {
+		if in.ArtifactURL != "" || in.ArtifactPath != "" || in.Receipt != nil {
+			return nil, jobs.StartOptions{}, errors.New("local release requires sealed permits, not caller receipt or artifact")
+		}
+		raw, e := json.Marshal(releaseprep.LocalRequest{Source: in.Source, Version: in.Version, CurrentVersion: in.CurrentVersion, SourceDigest: in.SourceDigest, BuildPermit: in.BuildPermit, LaunchID: in.LaunchID, TestPermit: in.TestPermit})
+		if e != nil {
+			return nil, jobs.StartOptions{}, e
+		}
+		if _, e = releaseprep.ParseLocalRequest(raw); e != nil {
+			return nil, jobs.StartOptions{}, e
+		}
+		return []string{"release-artifact", string(raw)}, jobs.StartOptions{Timeout: 3700 * time.Second, OutputLimitBytes: 8192, MemoryLimitBytes: 256 << 20, CPUTimeLimit: 60 * time.Second, CPUQuotaPercent: 25, ProcessLimit: 8, PrivateTemp: true, Env: map[string]string{"GOMAXPROCS": "1", "GOMEMLIMIT": "160MiB"}}, nil
+	}
+	if (in.Source != "" && in.Source != "github") || in.BuildPermit != "" || in.LaunchID != "" || in.TestPermit != "" {
+		return nil, jobs.StartOptions{}, errors.New("invalid release source")
 	}
 	if (in.ArtifactURL == "") == (in.ArtifactPath == "") {
 		return nil, jobs.StartOptions{}, errors.New("exactly one release artifact source required")
@@ -112,7 +133,22 @@ func readRelease(m *jobs.Manager, id string) (ReleaseStatus, error) {
 }
 func registerReleases(r *toolRegistry, m *jobs.Manager, store *idempotency.Store) {
 	closed := false
-	addTool(r, &mcp.Tool{Name: "release_prepare", Description: "Prepare a source/digest-pinned GitHub ARM64 artifact as one bounded unprivileged job. artifact_url is a short-lived oaiusercontent HTTPS download; receipt is operator-verified CI evidence for all five suites. URL is environment-only, never job arguments. No installation or candidate execution. Probe release_status before retry; promote separately through project_deploy.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in ReleasePrepareInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+	addTool(r, &mcp.Tool{Name: "release_build_prepare", Description: "Seal an offline paired ARM64 build from an immutable commit under the active Face ID administrative session. Does not launch or deploy. Poll with a new retry key until SEALED; pass permit_id and launch_id to release_prepare source=local alongside an already successful fenced gitverse/module test permit.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in IntegrationTestPrepareInput) (*mcp.CallToolResult, map[string]any, error) {
+		owner, e := adminOwner(ctx)
+		if e != nil {
+			return nil, nil, e
+		}
+		if in.Evidence != "" || in.Attempt < 0 || in.Attempt > 9 {
+			return nil, nil, errors.New("invalid release build preparation")
+		}
+		args := []string{"release-build-prepare", in.SessionID, owner, in.Path, in.Commit}
+		if in.Attempt > 1 {
+			args = append(args, strconv.Itoa(in.Attempt))
+		}
+		out, e := runAdminSession[map[string]any](ctx, args...)
+		return nil, out, e
+	})
+	addTool(r, &mcp.Tool{Name: "release_prepare", Description: "Prepare a paired candidate without deployment. source=local launches a release_build_prepare sealed permit, fences its result and consumes a successful gitverse/module test_permit; source=github (default) uses a source/digest-pinned ARM64 artifact. artifact_url is a short-lived oaiusercontent HTTPS download; receipt is operator-verified CI evidence for all five suites. URL is environment-only, never job arguments. No installation or candidate execution. Probe release_status before retry; promote separately through project_deploy.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in ReleasePrepareInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
 		if strings.TrimSpace(in.IdempotencyKey) == "" {
 			return nil, jobs.Snapshot{}, errors.New("release_prepare requires retry key")
 		}

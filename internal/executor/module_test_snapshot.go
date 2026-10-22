@@ -71,7 +71,7 @@ func moduleTestCommandMatches(command []string) bool {
 
 // snapshotLimits keeps the historical single-package bounds unchanged.
 func snapshotLimits(pkg string) (int, int64) {
-	if pkg == moduleTestPackage {
+	if moduleSnapshot(pkg) {
 		return moduleMaxFiles, moduleMaxBytes
 	}
 	if pkg == ciEvidencePackage {

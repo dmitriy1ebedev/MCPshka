@@ -91,3 +91,17 @@ func TestColdProjectTestRuntimeBudget(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalReleaseReadContract(t *testing.T) {
+	id := strings.Repeat("a", 32)
+	for _, args := range [][]string{{"release-receipt", id, id}, {"release-read", id, "controller", "0"}, {"release-read", id, "broker", "32768"}} {
+		if err := validateExecutor(args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{{"release-read", id, "../receipt.json", "0"}, {"release-read", id, "controller", "-1"}, {"release-read", id, "broker", "33554433"}, {"release-receipt", id, id, "true"}} {
+		if validateExecutor(args) == nil {
+			t.Fatal(args)
+		}
+	}
+}

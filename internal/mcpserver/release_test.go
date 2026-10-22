@@ -91,3 +91,52 @@ func TestReleaseStatusRecognizesNativeAndHistoricalControlReceipts(t *testing.T)
 		}
 	}
 }
+
+func TestLocalReleaseJobRequiresSealedIdentities(t *testing.T) {
+	in := ReleasePrepareInput{Source: "local", Version: "0.1.169", CurrentVersion: "0.1.168", SourceDigest: strings.Repeat("a", 64), BuildPermit: strings.Repeat("b", 32), LaunchID: strings.Repeat("c", 32), TestPermit: strings.Repeat("d", 32), IdempotencyKey: "local"}
+	args, opts, err := releaseJobInput(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args[0] != "release-artifact" || opts.Timeout.Seconds() < 3600 || len(opts.Env) != 2 {
+		t.Fatal("local job bounds", opts)
+	}
+	in.ArtifactURL = "https://files.oaiusercontent.com/file"
+	if _, _, err = releaseJobInput(in); err == nil {
+		t.Fatal("mixed artifact/local accepted")
+	}
+	in.ArtifactURL = ""
+	in.BuildPermit = "../permit"
+	if _, _, err = releaseJobInput(in); err == nil {
+		t.Fatal("unsafe permit accepted")
+	}
+}
+
+func TestLocalReleaseMCPDoesNotRequireGitHubArtifactFields(t *testing.T) {
+	client := catalogClient(t, nil)
+	found := false
+	for _, tool := range catalogTools(t, client) {
+		if tool.Name != "release_prepare" {
+			continue
+		}
+		found = true
+		raw, err := json.Marshal(tool.InputSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var schema struct {
+			Required []string `json:"required"`
+		}
+		if err = json.Unmarshal(raw, &schema); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range schema.Required {
+			if key == "receipt" || key == "artifact_url" {
+				t.Fatalf("local MCP request cannot satisfy required %s", key)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("release_prepare not registered")
+	}
+}

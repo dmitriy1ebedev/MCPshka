@@ -46,7 +46,7 @@ func (s RunSpec) validate() error {
 	if s.Profile == "recipe-test-v1" {
 		minArgs = 1 // a registered argv may be a single committed script
 	}
-	if (s.Profile != "isolated-v1" && s.Profile != "project-test-v1" && s.Profile != "recipe-test-v1" && s.Profile != ModuleTestProfile && s.Profile != CIEvidenceProfile) || s.WorkspaceDevice == 0 || s.WorkspaceInode == 0 || len(s.Command) < minArgs || len(s.Command) > 12 {
+	if (s.Profile != "isolated-v1" && s.Profile != "project-test-v1" && s.Profile != "recipe-test-v1" && s.Profile != ModuleTestProfile && s.Profile != CIEvidenceProfile && s.Profile != LocalReleaseProfile) || s.WorkspaceDevice == 0 || s.WorkspaceInode == 0 || len(s.Command) < minArgs || len(s.Command) > 12 {
 		return ErrHold
 	}
 	if (len(s.Runtime) > 0 || len(s.Env) > 0 || s.EnvBuild != nil) && (s.Profile != "recipe-test-v1" || !validRuntimeBinds(s.Runtime) || !validRuntimeEnv(s.Env) || !s.EnvBuild.valid()) {
@@ -70,6 +70,12 @@ func (s RunSpec) validate() error {
 			return ErrHold
 		}
 		if ValidTreeCommand(s.Command) {
+			return nil
+		}
+		return ErrHold
+	}
+	if s.Profile == LocalReleaseProfile {
+		if localReleaseCommandMatches(s.Command) {
 			return nil
 		}
 		return ErrHold
@@ -120,10 +126,10 @@ func readManifest(id string) (Manifest, error) {
 	var m Manifest
 	d := json.NewDecoder(strings.NewReader(string(b)))
 	d.DisallowUnknownFields()
-	if d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || !validPin(m.Pin) || m.Pin.PermitID != id || (m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != ModuleTestPurpose && m.Purpose != CIEvidencePurpose) || len(m.Runs) == 0 || len(m.Runs) > 32 {
+	if d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || !validPin(m.Pin) || m.Pin.PermitID != id || (m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != ModuleTestPurpose && m.Purpose != CIEvidencePurpose && m.Purpose != LocalReleasePurpose) || len(m.Runs) == 0 || len(m.Runs) > 32 {
 		return Manifest{}, ErrHold
 	}
-	if (m.Purpose == "project-test-v1" || m.Purpose == "project-recipe-test-v1" || m.Purpose == ModuleTestPurpose || m.Purpose == CIEvidencePurpose) && (!validSource(m.Source) || len(m.Runs) != 1) {
+	if (m.Purpose == "project-test-v1" || m.Purpose == "project-recipe-test-v1" || m.Purpose == ModuleTestPurpose || m.Purpose == LocalReleasePurpose || m.Purpose == CIEvidencePurpose) && (!validSource(m.Source) || len(m.Runs) != 1) {
 		return Manifest{}, ErrHold
 	}
 	if m.Purpose == "project-test-v1" && !packageSnapshotPattern.MatchString(m.Source.Package) {
@@ -141,7 +147,13 @@ func readManifest(id string) (Manifest, error) {
 	if m.Purpose == "canary-v1" && m.Source != nil {
 		return Manifest{}, ErrHold
 	}
+	if m.Purpose == LocalReleasePurpose && (m.Source.Package != localReleasePackage || !commitPattern.MatchString(m.Source.Tree) || !digestPattern.MatchString(m.Source.ReleaseDigest)) {
+		return Manifest{}, ErrHold
+	}
 	for id, s := range m.Runs {
+		if (m.Purpose == LocalReleasePurpose) != (s.Profile == LocalReleaseProfile) || (m.Purpose == LocalReleasePurpose && !localReleaseCommandMatches(s.Command)) {
+			return Manifest{}, ErrHold
+		}
 		if m.Purpose == "project-test-v1" && (s.Profile != "project-test-v1" || strings.Join(s.Command, " ") != "go test -p 1 ./"+m.Source.Package) {
 			return Manifest{}, ErrHold
 		}
@@ -196,7 +208,7 @@ func workerArgs(_ string, s RunSpec) []string {
 		args = args[:len(args)-1]
 		args = append(args, "--setenv", "GOMEMLIMIT", "96MiB", "--setenv", "GOGC", "30", "--")
 	}
-	if s.Profile == ModuleTestProfile {
+	if s.Profile == ModuleTestProfile || s.Profile == LocalReleaseProfile {
 		return moduleWorkerArgs(args, s)
 	}
 	return append(args, s.Command...)
@@ -281,6 +293,10 @@ func moduleWorkerArgs(base []string, s RunSpec) []string {
 	}
 	// Go creates GOCACHE; TMPDIR is the scratch root so it exists after cleanup.
 	args = append(args, "--bind-fd", "4", "/scratch", "--setenv", "TMPDIR", "/scratch", "--setenv", "GOTMPDIR", "/scratch", "--setenv", "GOFLAGS", "-mod=readonly", "--setenv", "GOSUMDB", "off", "--setenv", "GOMEMLIMIT", "1200MiB", "--")
+	if s.Profile == LocalReleaseProfile {
+		args = args[:len(args)-1]
+		args = append(args, "--setenv", "GOOS", "linux", "--setenv", "GOARCH", "arm64", "--setenv", "CGO_ENABLED", "1", "--setenv", "CC", "gcc", "--")
+	}
 	return append(args, s.Command...)
 }
 
@@ -351,7 +367,7 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 		maxFiles, maxBytes = snapshotLimits(m.Source.Package)
 	}
 	var scratch *os.File
-	if m.Purpose == ModuleTestPurpose || m.Purpose == "project-recipe-test-v1" {
+	if m.Purpose == ModuleTestPurpose || m.Purpose == LocalReleasePurpose || m.Purpose == "project-recipe-test-v1" {
 		if scratch, e = openModuleScratch(permitID); e != nil {
 			return e
 		}
@@ -494,11 +510,14 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 		return e
 	}
 	waitErr := cmd.Wait()
+	if m.Purpose == LocalReleasePurpose && waitErr == nil {
+		waitErr = sealLocalRelease(m, ScratchMountPath, filepath.Join(AuthorityRoot, "release-artifacts", permitID))
+	}
 	if scratch != nil {
 		// Build cache and temp files are disposable; evidence is the result below.
 		clearModuleScratch()
 	}
-	if m.Purpose == "project-test-v1" || m.Purpose == "project-recipe-test-v1" || m.Purpose == ModuleTestPurpose {
+	if m.Purpose == "project-test-v1" || m.Purpose == "project-recipe-test-v1" || m.Purpose == ModuleTestPurpose || m.Purpose == LocalReleasePurpose {
 		code := -1
 		if cmd.ProcessState != nil {
 			code = cmd.ProcessState.ExitCode()

@@ -253,6 +253,32 @@ class ReleaseGateTests(unittest.TestCase):
                     artifact_id=123, artifact_archive_sha256='3' * 64,
                     binary_sha256=p['candidate_sha256'])
 
+    def test_local_receipt_paired_and_strict(self):
+        p = dict(self.plan(), schema='mcpshka.release-plan/v2', ci_run=0,
+                 broker_sha256='8' * 64, current_broker_sha256='9' * 64)
+        r = dict(schema='mcpshka.operator-verified-local/v1', provider='h96-local',
+                 repository='dmitriy1ebedev/mcpshka', source_sha='1' * 40,
+                 head_sha='1' * 40, tree=p['source_tree'], source_digest=p['source_digest'],
+                 build_permit='a' * 32, build_env_digest='b' * 64,
+                 binary_sha256=p['candidate_sha256'], broker_binary_sha256=p['broker_sha256'])
+        for kind, suites in [('gitverse', ['release-suite', 'snapshot-contracts']), ('module', ['module'])]:
+            r['test_evidence'] = dict(kind=kind, id='c' * 32, tree=p['source_tree'],
+                                      conclusion='success', suites={s: 'success' for s in suites})
+            gate.validate_plan(p)
+            gate.validate_receipt(r, p)
+            for field, value in [('tree', '0' * 40), ('binary_sha256', '0' * 64),
+                                 ('broker_binary_sha256', '0' * 64), ('source_digest', '0' * 64),
+                                 ('build_permit', '../permit'), ('build_env_digest', ''),
+                                 ('head_sha', '2' * 40), ('provider', 'github'), ('extra', True)]:
+                with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'HOLD'):
+                    gate.validate_receipt(dict(r, **{field: value}), p)
+            for field, value in [('tree', '0' * 40), ('kind', 'ci'), ('extra', True),
+                                 ('id', ''), ('conclusion', 'failure'), ('suites', {})]:
+                with self.subTest(evidence=field), self.assertRaisesRegex(ValueError, 'HOLD'):
+                    gate.validate_receipt(dict(r, test_evidence=dict(r['test_evidence'], **{field: value})), p)
+        with self.assertRaisesRegex(ValueError, 'HOLD'):
+            gate.validate_receipt(r, self.plan())
+
     def test_ci_receipt_matches_all_required_gates_source_and_artifact(self):
         p = self.plan()
         r = self.receipt(p)

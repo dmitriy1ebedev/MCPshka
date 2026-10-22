@@ -7,6 +7,7 @@ import (
 	"mcpshka/internal/executor"
 	"os/exec"
 	"regexp"
+	"strconv"
 )
 
 var executorID = regexp.MustCompile("^[0-9a-f]{32}$")
@@ -15,6 +16,16 @@ var integrationApprovalID = regexp.MustCompile("^[0-9a-f]{64}$")
 const executorHelper = "/usr/local/libexec/mcpshka-broker"
 
 func validateExecutor(args []string) error {
+	if len(args) == 3 && args[0] == "release-receipt" && executorID.MatchString(args[1]) && executorID.MatchString(args[2]) {
+		return nil
+	}
+	if len(args) == 4 && args[0] == "release-read" && executorID.MatchString(args[1]) && (args[2] == "controller" || args[2] == "broker") {
+		offset, e := strconv.ParseInt(args[3], 10, 64)
+		if e == nil && offset >= 0 && offset <= 32<<20 && strconv.FormatInt(offset, 10) == args[3] {
+			return nil
+		}
+		return executor.ErrHold
+	}
 	if len(args) > 0 && (args[0] == "prepare-recipe" || args[0] == "abandon-recipe") {
 		return validateRecipePrepare(append([]string{"prepare-recipe"}, args[1:]...))
 	}
@@ -46,6 +57,21 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	if e := validateExecutor(args); e != nil {
 		return nil, e
 	}
+	if args[0] == "release-receipt" {
+		r, e := executor.LocalReleaseReceipt(ctx, args[1], args[2])
+		if e != nil {
+			return nil, e
+		}
+		return json.Marshal(r)
+	}
+	if args[0] == "release-read" {
+		offset, _ := strconv.ParseInt(args[3], 10, 64)
+		raw, eof, e := executor.LocalReleaseRead(ctx, args[1], args[2], offset)
+		if e != nil {
+			return nil, e
+		}
+		return json.Marshal(map[string]any{"data": raw, "eof": eof})
+	}
 	if args[0] == "prepare-recipe" {
 		return runRecipePrepare(ctx, args)
 	}
@@ -72,7 +98,7 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	}
 	// Permits are root-prepared: synthetic runtime or read-only committed tests.
 	// Administrative project lease fencing is still unavailable.
-	if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != executor.ModuleTestPurpose && m.Purpose != executor.CIEvidencePurpose {
+	if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != executor.ModuleTestPurpose && m.Purpose != executor.CIEvidencePurpose && m.Purpose != executor.LocalReleasePurpose {
 		return nil, executor.ErrHold
 	}
 	if integrationExecutorAction(args[0]) {
@@ -94,7 +120,7 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 		return json.Marshal(s)
 	}
 	if args[0] == "canary-fence" || args[0] == "canary-recover" {
-		if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != executor.ModuleTestPurpose && m.Purpose != executor.CIEvidencePurpose {
+		if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != executor.ModuleTestPurpose && m.Purpose != executor.CIEvidencePurpose && m.Purpose != executor.LocalReleasePurpose {
 			return nil, executor.ErrHold
 		}
 		if _, ok := m.Runs[args[2]]; !ok {
@@ -141,6 +167,11 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	if e = validateRootOwnedExecutable(executorHelper); e != nil {
 		return nil, e
 	}
+	if m.Purpose == executor.LocalReleasePurpose {
+		if e := executor.LocalReleaseAdmission(args[1]); e != nil {
+			return nil, e
+		}
+	}
 	if m.Purpose == executor.ModuleTestPurpose || m.Purpose == "project-recipe-test-v1" {
 		// One heavy suite at a time, refused on a saturated host; a sealed
 		// permit stays ACTIVE and the observer retries the launch later.
@@ -156,7 +187,7 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 		if m.Purpose == "project-test-v1" {
 			unitArgs = projectTestUnitArgs(args[1], args[2])
 		}
-		if m.Purpose == executor.ModuleTestPurpose {
+		if m.Purpose == executor.ModuleTestPurpose || m.Purpose == executor.LocalReleasePurpose {
 			unitArgs = moduleTestUnitArgs(args[1], args[2])
 		}
 		if m.Purpose == "project-recipe-test-v1" {

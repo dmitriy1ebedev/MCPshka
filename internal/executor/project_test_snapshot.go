@@ -19,10 +19,12 @@ import (
 )
 
 type SourceSnapshot struct {
-	Repo    string `json:"repo"`
-	Commit  string `json:"commit"`
-	Package string `json:"package"`
-	Digest  string `json:"digest"`
+	Repo          string `json:"repo"`
+	Commit        string `json:"commit"`
+	Package       string `json:"package"`
+	Digest        string `json:"digest"`
+	Tree          string `json:"tree,omitempty"`
+	ReleaseDigest string `json:"release_digest,omitempty"`
 }
 
 var commitPattern = regexp.MustCompile("^[0-9a-f]{40}$")
@@ -30,7 +32,7 @@ var packageSnapshotPattern = regexp.MustCompile("^internal/[a-z][a-z0-9]*$")
 var digestPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 
 func validSource(s *SourceSnapshot) bool {
-	return s != nil && filepath.Clean(s.Repo) == s.Repo && strings.HasPrefix(s.Repo, "/root/repos/") && commitPattern.MatchString(s.Commit) && (packageSnapshotPattern.MatchString(s.Package) || s.Package == recipeTestPackage || s.Package == treeTestPackage || s.Package == moduleTestPackage || s.Package == ciEvidencePackage) && digestPattern.MatchString(s.Digest)
+	return s != nil && filepath.Clean(s.Repo) == s.Repo && strings.HasPrefix(s.Repo, "/root/repos/") && commitPattern.MatchString(s.Commit) && (packageSnapshotPattern.MatchString(s.Package) || s.Package == recipeTestPackage || s.Package == treeTestPackage || moduleSnapshot(s.Package) || s.Package == ciEvidencePackage) && digestPattern.MatchString(s.Digest)
 }
 func snapshotDigest(path string) (string, error) {
 	return snapshotDigestLimited(path, 10000, 64<<20)
@@ -134,7 +136,10 @@ func projectTestTree(ctx context.Context, repo, commit, pkg string) ([]byte, err
 	if pkg == treeTestPackage {
 		return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit)
 	}
-	if pkg == moduleTestPackage {
+	if pkg == localReleasePackage {
+		return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "Makefile", "cmd", "internal", "packaging", "skills", ".github/workflows", ".gitverse/workflows")
+	}
+	if moduleSnapshot(pkg) {
 		return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "cmd", "internal", "packaging")
 	}
 	return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "internal")
@@ -162,8 +167,11 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 		if pkg == recipeTestPackage {
 			allowed = recipeTestPath(name)
 		}
-		if pkg == moduleTestPackage {
+		if moduleSnapshot(pkg) {
 			allowed = moduleTestPath(name)
+			if pkg == localReleasePackage {
+				allowed = releaseSourcePath(name)
+			}
 		}
 		if pkg == treeTestPackage {
 			allowed = treeTestPath(name)
@@ -172,7 +180,7 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 		// every snapshot file is materialized read-only 0444 regardless. A whole
 		// tree keeps committed executables runnable as read-only 0555.
 		executable := len(parts) == 3 && parts[0] == "100755"
-		mode := len(parts) == 3 && (parts[0] == "100644" || (pkg == moduleTestPackage && executable && strings.HasPrefix(name, "packaging/")) || (pkg == treeTestPackage && executable))
+		mode := len(parts) == 3 && (parts[0] == "100644" || (moduleSnapshot(pkg) && executable) || (pkg == treeTestPackage && executable))
 		if !ok || len(parts) != 3 || !mode || parts[1] != "blob" || !commitPattern.MatchString(parts[2]) || filepath.Clean(name) != name || strings.Contains(name, "\\") || !allowed {
 			return "", ErrHold
 		}
@@ -243,7 +251,7 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 			return "", ce
 		}
 		mod = mod || name == "go.mod"
-		source = source || (strings.HasSuffix(name, ".go") && (strings.HasPrefix(name, pkg+"/") || ((pkg == recipeTestPackage || pkg == moduleTestPackage) && (strings.HasPrefix(name, "internal/") || strings.HasPrefix(name, "cmd/")))))
+		source = source || (strings.HasSuffix(name, ".go") && (strings.HasPrefix(name, pkg+"/") || ((pkg == recipeTestPackage || moduleSnapshot(pkg)) && (strings.HasPrefix(name, "internal/") || strings.HasPrefix(name, "cmd/")))))
 		makefile = makefile || name == "Makefile"
 		schema = schema || name == "schemas/report-v1alpha1.schema.json"
 	}
@@ -253,7 +261,7 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 	if !mod || !source || (pkg == recipeTestPackage && (!makefile || !schema)) {
 		return "", ErrHold
 	}
-	if pkg == moduleTestPackage {
+	if moduleSnapshot(pkg) {
 		if e := copyModuleDeps(ctx, root, moduleCacheSource); e != nil {
 			return "", e
 		}
@@ -295,7 +303,7 @@ func prepareSealedTest(ctx context.Context, bootstrapID, repo, commit, pkg, purp
 // prepareSealedTestWith lets a caller add run-spec fields (runtime binds,
 // environment) that are sealed into the manifest with everything else.
 func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, purpose, profile string, command []string, timeoutSeconds int64, extend []func(*RunSpec), stage func(context.Context) (func(string) (string, error), error)) (Manifest, error) {
-	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || (!packageSnapshotPattern.MatchString(pkg) && pkg != recipeTestPackage && pkg != treeTestPackage && pkg != moduleTestPackage && pkg != ciEvidencePackage) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") {
+	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || (!packageSnapshotPattern.MatchString(pkg) && pkg != recipeTestPackage && pkg != treeTestPackage && !moduleSnapshot(pkg) && pkg != ciEvidencePackage) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") {
 		return Manifest{}, ErrHold
 	}
 	if (RunSpec{Profile: profile, Command: command, WorkspaceDevice: 1, WorkspaceInode: 1, TimeoutSeconds: timeoutSeconds}).validate() != nil {
@@ -311,7 +319,7 @@ func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, 
 		reserve = tenPercent
 	}
 	need := uint64(128 << 20)
-	if pkg == moduleTestPackage {
+	if moduleSnapshot(pkg) {
 		need = moduleScratchFree + moduleMaxBytes
 	}
 	if pkg == recipeTestPackage || pkg == treeTestPackage {
@@ -393,6 +401,18 @@ func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, 
 		return Manifest{}, ErrHold
 	}
 	m := Manifest{Purpose: purpose, Pin: p, Source: &SourceSnapshot{Repo: repo, Commit: commit, Package: pkg, Digest: digest}, Runs: map[string]RunSpec{launch: spec}}
+	if purpose == LocalReleasePurpose {
+		tree, err := gitSnapshotRead(ctx, repo, "rev-parse", "--verify", commit+"^{tree}")
+		if err != nil || !commitPattern.MatchString(strings.TrimSpace(string(tree))) {
+			return Manifest{}, ErrHold
+		}
+		sourceDigest, err := releaseSourceDigest(base)
+		if err != nil {
+			return Manifest{}, err
+		}
+		m.Source.Tree = strings.TrimSpace(string(tree))
+		m.Source.ReleaseDigest = sourceDigest
+	}
 	if e = c.Create(p); e != nil {
 		return Manifest{}, e
 	}
@@ -447,5 +467,5 @@ func snapshotIdentity(purpose, bootstrapID string) (Pin, string) {
 // usesScratch marks snapshots whose suites build: Go needs a disk-backed
 // cache and temp area, a tmpfs inside the memory cgroup cannot hold it.
 func usesScratch(pkg string) bool {
-	return pkg == moduleTestPackage || pkg == recipeTestPackage || pkg == treeTestPackage
+	return moduleSnapshot(pkg) || pkg == recipeTestPackage || pkg == treeTestPackage
 }

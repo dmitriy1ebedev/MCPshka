@@ -153,6 +153,18 @@ func strict(raw []byte, out any) error {
 				}
 			}
 		}
+	case *LocalRequest:
+		if _, e := exactFields(raw, "source version current_version source_digest build_permit launch_id test_permit", ""); e != nil {
+			return e
+		}
+	case *LocalReceipt:
+		fields, e := exactFields(raw, "schema provider repository source_sha head_sha tree source_digest build_permit build_env_digest binary_sha256 broker_binary_sha256 test_evidence", "")
+		if e != nil {
+			return e
+		}
+		if _, e = exactFields(fields["test_evidence"], "kind id tree conclusion suites", ""); e != nil {
+			return e
+		}
 	case *identity:
 		if _, e := exactFields(raw, "schema source_digest file_count total_bytes", ""); e != nil {
 			return e
@@ -410,7 +422,14 @@ func prepare(raw []byte, r request, env environment) (map[string]any, error) {
 	if json.Unmarshal(canonical(c), &ci) != nil {
 		return nil, errInvalid
 	}
-	receiptRaw := canonical(ci)
+	return stage(image, broker, id, request{Version: r.Version, CurrentVersion: r.CurrentVersion, SourceDigest: r.SourceDigest, Receipt: c}, env, canonical(ci))
+}
+func stage(image, broker []byte, id identity, r request, env environment, receiptRaw []byte) (map[string]any, error) {
+	var disk syscall.Statfs_t
+	if syscall.Statfs(env.repo, &disk) != nil || uint64(disk.Bavail)*uint64(disk.Bsize) < max(uint64(3<<30), uint64(disk.Blocks)*uint64(disk.Bsize)/10)+(96<<20) {
+		return nil, errors.New("release artifact disk reserve insufficient")
+	}
+	c := r.Receipt
 	hashes := map[string]string{}
 	for name, path := range map[string]string{"current_sha256": env.controller, "helper_sha256": env.guarded, "current_broker_sha256": env.broker, "current_gate_sha256": env.gate} {
 		if broker == nil && name == "current_broker_sha256" {
@@ -487,6 +506,12 @@ func prepare(raw []byte, r request, env environment) (map[string]any, error) {
 
 // Run accepts metadata in argv and the short-lived source only from private job environment.
 func Run(ctx context.Context, raw []byte) (map[string]any, error) {
+	var source struct {
+		Source string `json:"source"`
+	}
+	if json.Unmarshal(raw, &source) == nil && source.Source == "local" {
+		return RunLocal(ctx, raw)
+	}
 	r, e := parse(raw)
 	if e != nil {
 		return nil, e

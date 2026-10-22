@@ -66,7 +66,7 @@ def validate(p):
         raise ValueError("invalid fixed plan")
     if not re.fullmatch("[a-f0-9]{32}", p["operation_id"]) or not re.fullmatch(r"0\.1\.[0-9]{1,6}", p["version"]) or not re.fullmatch(r"0\.1\.[0-9]{1,6}", p["current_version"]) or p["version"] == p["current_version"]:
         raise ValueError("invalid operation/version")
-    if type(p["ci_run"]) is not int or p["ci_run"] <= 0 or not re.fullmatch("[a-f0-9]{40}", p["source_tree"]):
+    if type(p["ci_run"]) is not int or p["ci_run"] < 0 or not re.fullmatch("[a-f0-9]{40}", p["source_tree"]):
         raise ValueError("unverified source")
     for name in ("controller_sha256", "broker_sha256", "current_controller_sha256", "current_broker_sha256"):
         if not isinstance(p[name], str) or not re.fullmatch("[a-f0-9]{64}", p[name]):

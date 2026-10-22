@@ -148,3 +148,27 @@ func TestIntegrationCIPrepareIsTheOnlyNetworkedUnit(t *testing.T) {
 		t.Fatal("CI and module evidence share a permit identity")
 	}
 }
+
+func TestLocalBuildPreparationOffline(t *testing.T) {
+	args := []string{"release-build-prepare", strings.Repeat("a", 32), "owner", "/root/repos/mcpshka", strings.Repeat("b", 40)}
+	_, command, err := integrationAdminServiceArgs(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := strings.Join(command, " ")
+	for _, want := range []string{"PrivateNetwork=yes", executor.ModuleCacheRoot, "release-build-prepare"} {
+		if !strings.Contains(raw, want) {
+			t.Fatal(want)
+		}
+	}
+}
+
+func TestLocalBuildAndModuleTestNeverShareBootstrapClaim(t *testing.T) {
+	repo, commit := "/root/repos/mcpshka", strings.Repeat("a", 40)
+	for _, attempt := range []string{"1", "2"} {
+		build := LocalReleaseBootstrap(repo, commit, attempt)
+		if build == ModuleTestBootstrap(repo, commit, attempt) || build == CIEvidenceBootstrap(repo, commit, attempt) || build == GitVerseEvidenceBootstrap(repo, commit, attempt) {
+			t.Fatal("build consumed test bootstrap claim")
+		}
+	}
+}
