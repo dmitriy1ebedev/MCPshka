@@ -47,7 +47,7 @@ func IsQuota(err error) (*QuotaError, bool) {
 var (
 	codexReset  = regexp.MustCompile(`try again at (\d{1,2}):(\d{2})\s*([AP]M)`)
 	claudeReset = regexp.MustCompile(`(?i)resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)`)
-	quotaText   = regexp.MustCompile(`(?i)usage limit|rate limit reached|limit reached`)
+	quotaText   = regexp.MustCompile(`(?i)usage limit|session limit|rate limit reached|limit reached`)
 )
 
 // parseReset turns "10:17 PM" style times into the next such moment.
@@ -120,7 +120,8 @@ func Run(ctx context.Context, agent, dir, prompt, report string) (string, error)
 	if len(tail) > 64<<10 {
 		tail = tail[len(tail)-64<<10:]
 	}
-	if quotaText.MatchString(tail) && (runErr != nil || strings.Contains(strings.ToLower(tail), "usage limit")) {
+	// Claude Code says "session limit", Codex "usage limit" (BUG-20261022-46).
+	if quotaText.MatchString(tail) && (runErr != nil || strings.Contains(strings.ToLower(tail), "usage limit") || strings.Contains(strings.ToLower(tail), "session limit")) {
 		return tail, &QuotaError{Agent: agent, Reset: parseReset(tail, time.Now())}
 	}
 	return tail, runErr

@@ -19,6 +19,13 @@ func TestResetParsingAndCommands(t *testing.T) {
 	if r.Hour() != 3 || r.Day() != 22 {
 		t.Fatal("claude reset", r)
 	}
+	r = parseReset("You've hit your session limit · resets 1:50am (Europe/Moscow)", now)
+	if r.Hour() != 1 || r.Minute() != 50 || r.Day() != 22 {
+		t.Fatal("claude session reset", r)
+	}
+	if !quotaText.MatchString("You've hit your session limit") {
+		t.Fatal("Claude session limit not recognised as quota")
+	}
 	if !parseReset("nothing", now).IsZero() {
 		t.Fatal("phantom reset")
 	}
