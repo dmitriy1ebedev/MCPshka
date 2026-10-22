@@ -9,4 +9,4 @@
 | VPS 195.133.66.248 | внешняя проверка доступности, лёгкие задачи | 1 vCPU / 1 ГБ — не для тестов MCPshka |
 | H96 | деплой, verify, изолированные тесты проектов | прод: тяжёлое — по одному, с низким приоритетом |
 
-Состояние и остаток квот — `providers_status`.
+Состояние и остаток квот — `providers_status`. Где у площадки нет API (запуск GigaIDE, секреты GitVerse) — `browser_run` с сохранённой сессией владельца. Офлайн-образ CI для MosHub собирает GitVerse CI (`moshub-ci-image.yml`, секрет `MOSHUB_REGISTRY_TOKEN`), MosHub берёт его из переменной `MOSHUB_CI_IMAGE`.
