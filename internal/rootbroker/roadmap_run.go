@@ -49,6 +49,11 @@ func roadmapRunServiceArgs(args []string, id string) []string {
 		"--property=RuntimeMaxSec=" + strconv.Itoa(mustAtoi(args[5])*3600+600) + "s",
 		"--property=Nice=10", "--property=IOSchedulingClass=best-effort", "--property=IOSchedulingPriority=7",
 		"--property=MemoryMax=3G", "--property=TasksMax=512", "--property=KillMode=control-group",
+		// Agents compile Go next to Home Assistant, Zigbee and sealed tests on a
+		// 4-CPU, 3.7 GB box (load 30 and swap, BUG-20261022-50): yield CPU and
+		// reclaim memory early, and keep their own builds narrow.
+		"--property=MemoryHigh=2G", "--property=CPUWeight=20",
+		"--setenv=GOMAXPROCS=2", "--setenv=GOFLAGS=-p=1", "--setenv=GOMEMLIMIT=768MiB",
 		"--setenv=HOME=/root", "--setenv=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
 		installedMCPshka, "roadmap-run", id, args[3], args[4], args[5]}
 }
