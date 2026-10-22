@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"syscall"
 	"time"
 )
 
@@ -52,6 +54,9 @@ func PublishFastForward(ctx context.Context, repo, targetBranch, targetHead, can
 	} else if cleared {
 		state = "PUBLISHED_STALE_LOCK_CLEARED"
 	}
+	if err := checkoutWritable(ctx, repo, targetHead, candidate); err != nil {
+		return "", err
+	}
 	if _, err := readGit(ctx, repo, "merge", "--ff-only", "--no-edit", candidate); err != nil {
 		return "", errors.New("fast-forward outcome UNKNOWN; inspect checkout before retry")
 	}
@@ -86,4 +91,45 @@ func clearAbandonedIndexLock(ctx context.Context, repo string, now time.Time) (b
 		return false, fmt.Errorf("abandoned index lock (%s old) could not be cleared: HOLD", age)
 	}
 	return true, nil
+}
+
+// checkoutWritable refuses a fast-forward this process cannot complete. Git
+// replaces each changed file by unlink and create, so the parent directory
+// (or, for a new directory, its nearest existing ancestor) must be writable.
+// Root-owned source directories left by a manual root Git operation made a
+// live publish stop half-way, with tracked files of both commits (BUG-54).
+func checkoutWritable(ctx context.Context, repo, from, to string) error {
+	list, err := readGit(ctx, repo, "diff", "--name-only", "--no-renames", "-z", from, to)
+	if err != nil {
+		return errors.New("changed paths unverified: HOLD")
+	}
+	seen := map[string]bool{}
+	var blocked []string
+	for _, name := range strings.Split(list, "\x00") {
+		if name == "" {
+			continue
+		}
+		dir := filepath.Dir(filepath.Join(repo, filepath.FromSlash(name)))
+		for {
+			if _, err := os.Lstat(dir); err == nil || dir == repo {
+				break
+			}
+			dir = filepath.Dir(dir)
+		}
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		if syscall.Access(dir, 0x2|0x1) != nil {
+			rel, _ := filepath.Rel(repo, dir)
+			blocked = append(blocked, rel+"/")
+		}
+	}
+	if len(blocked) > 0 {
+		if len(blocked) > 5 {
+			blocked = append(blocked[:5], "…")
+		}
+		return fmt.Errorf("checkout cannot write %s (fix ownership first); nothing changed: HOLD", strings.Join(blocked, ", "))
+	}
+	return nil
 }

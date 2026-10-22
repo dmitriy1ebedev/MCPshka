@@ -107,3 +107,44 @@ func TestPublishNamesFreshIndexLockAndClearsAbandonedOne(t *testing.T) {
 		t.Fatal("abandoned lock blocked publication", state, err)
 	}
 }
+
+func TestPublishHoldsBeforeTouchingAnUnwritableCheckout(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root passes access(2) for any directory")
+	}
+	repo, base, _, git := publishFixture(t)
+	sub := filepath.Join(repo, "sub")
+	if err := os.MkdirAll(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(sub, "x.txt"), []byte("x"), 0644)
+	git("add", "sub/x.txt")
+	git("commit", "-m", "base with sub")
+	base = git("rev-parse", "HEAD")
+	git("checkout", "-b", "owned")
+	os.WriteFile(filepath.Join(sub, "c.txt"), []byte("c"), 0644)
+	os.MkdirAll(filepath.Join(repo, "newdir"), 0755)
+	os.WriteFile(filepath.Join(repo, "newdir", "d.txt"), []byte("d"), 0644)
+	git("add", "sub/c.txt", "newdir/d.txt")
+	git("commit", "-m", "candidate into a root-owned directory")
+	candidate := git("rev-parse", "HEAD")
+	git("checkout", "main")
+	if err := os.Chmod(sub, 0555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(sub, 0755) })
+	_, err := PublishFastForward(context.Background(), repo, "main", base, candidate)
+	if err == nil || !strings.Contains(err.Error(), "sub/") || !strings.Contains(err.Error(), "HOLD") {
+		t.Fatalf("unwritable directory not refused: %v", err)
+	}
+	if git("rev-parse", "HEAD") != base || git("status", "--porcelain") != "" {
+		t.Fatal("checkout touched before the HOLD")
+	}
+	if _, err := os.Stat(filepath.Join(repo, "newdir")); !os.IsNotExist(err) {
+		t.Fatal("new directory created before the HOLD")
+	}
+	os.Chmod(sub, 0755)
+	if state, err := PublishFastForward(context.Background(), repo, "main", base, candidate); err != nil || state != "PUBLISHED" {
+		t.Fatal("publish after fixing ownership", state, err)
+	}
+}
