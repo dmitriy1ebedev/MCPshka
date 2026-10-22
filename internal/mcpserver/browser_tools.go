@@ -1,0 +1,123 @@
+package mcpserver
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"mcpshka/internal/browser"
+	"mcpshka/internal/forgeci"
+	"mcpshka/internal/jobs"
+)
+
+type BrowserRunInput struct {
+	Site           string            `json:"site" jsonschema:"Host name the run is pinned to, e.g. gitverse.ru (subdomains included). Leaving it stops the run."`
+	Steps          []browser.Step    `json:"steps" jsonschema:"Up to 40 steps; end with screenshot to see the result (browser_screenshot)."`
+	Cookies        []json.RawMessage `json:"cookies,omitempty" jsonschema:"Optional CDP cookie objects (name, value, domain, path, secure, httpOnly, expires) exported once from the owner's browser; stored only in the site's profile, never returned."`
+	SessionID      string            `json:"admin_session_id,omitempty" jsonschema:"Active Face ID window; required for click, type and cookie import (actions as the owner on that site)."`
+	IdempotencyKey string            `json:"idempotency_key" jsonschema:"Required retry key."`
+}
+
+type BrowserScreenshotInput struct {
+	ID string `json:"id" jsonschema:"Run id from browser_run."`
+}
+
+// browserActs reports whether a run acts as the owner rather than reading.
+func browserActs(in BrowserRunInput) bool {
+	if len(in.Cookies) > 0 {
+		return true
+	}
+	for _, st := range in.Steps {
+		if st.Action == "click" || st.Action == "type" {
+			return true
+		}
+	}
+	return false
+}
+
+func browserJobOptions() jobs.StartOptions {
+	// Chromium runs ~100 threads and 300+ MB; the scope keeps it off Home
+	// Assistant's memory and is killed at the deadline.
+	return jobs.StartOptions{Timeout: 180 * time.Second, OutputLimitBytes: 64 << 10, MemoryLimitBytes: 1 << 30,
+		CPUTimeLimit: 240 * time.Second, CPUQuotaPercent: 150, ProcessLimit: 512, PrivateTemp: true}
+}
+
+// pruneBrowserShots drops screenshots older than a day.
+func pruneBrowserShots(now time.Time) {
+	names, _ := filepath.Glob(filepath.Join(browser.StateDir, "shots", "*.png"))
+	for _, n := range names {
+		if st, err := os.Lstat(n); err == nil && now.Sub(st.ModTime()) > 24*time.Hour {
+			_ = os.Remove(n)
+		}
+	}
+}
+
+func registerBrowserTools(r *toolRegistry, m *jobs.Manager) {
+	closed, destructive := false, false
+	addTool(r, &mcp.Tool{
+		Name:        "browser_run",
+		Description: "Fallback for sites without an API (GigaIDE start, GitVerse secrets, MosHub settings): headless Chromium on the host runs steps goto/wait/click/type/text/screenshot on one site with that site's saved login. Bounded job (≤180 s, 1 GiB): job_wait, then job_output holds the JSON result (steps, final URL, title, text); browser_screenshot shows the page. click/type/cookie import need the Face ID window. Never type passwords: the owner logs in once (or imports cookies) and the profile keeps the session.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in BrowserRunInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		raw := make([]byte, 8)
+		if _, err := rand.Read(raw); err != nil {
+			return nil, jobs.Snapshot{}, err
+		}
+		spec := browser.Spec{ID: hex.EncodeToString(raw), Site: in.Site, Steps: in.Steps, Cookies: in.Cookies}
+		if err := spec.Validate(); err != nil {
+			return nil, jobs.Snapshot{}, err
+		}
+		if browserActs(in) {
+			owner, err := adminOwner(ctx)
+			if err != nil {
+				return nil, jobs.Snapshot{}, err
+			}
+			session, err := runAdminSession[struct {
+				State string `json:"state"`
+			}](ctx, "status", in.SessionID, owner)
+			if err != nil || session.State != "active" {
+				return nil, jobs.Snapshot{}, errors.New("click, type and cookie import act as the owner: an active Face ID window (admin_session_id) is required")
+			}
+		}
+		key := uploadOwner(ctx) + "\x00" + in.IdempotencyKey
+		out, err := runIdempotent(r.store, key, "browser_run", in, func() (jobs.Snapshot, error) {
+			pruneBrowserShots(time.Now())
+			dir := filepath.Join(browser.StateDir, "specs")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				return jobs.Snapshot{}, err
+			}
+			body, _ := json.Marshal(spec)
+			file := filepath.Join(dir, spec.ID+".json")
+			if err := os.WriteFile(file, body, 0o600); err != nil {
+				return jobs.Snapshot{}, err
+			}
+			snap, err := m.StartWithOptions(forgeci.Command, []string{"browser-run", file}, forgeci.Root, browserJobOptions())
+			if err != nil {
+				_ = os.Remove(file)
+			}
+			return snap, err
+		})
+		return nil, out, err
+	})
+	addTool(r, &mcp.Tool{
+		Name:        "browser_screenshot",
+		Description: "The PNG a browser_run screenshot step took (kept 24 h), as an image you can look at.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in BrowserScreenshotInput) (*mcp.CallToolResult, map[string]any, error) {
+		if !browser.ValidID(in.ID) {
+			return nil, nil, errors.New("invalid run id")
+		}
+		png, err := os.ReadFile(browser.ShotPath(in.ID))
+		if err != nil {
+			return nil, nil, errors.New("no screenshot for this run (none taken, or older than 24 h)")
+		}
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.ImageContent{MIMEType: "image/png", Data: png}}}, map[string]any{"id": in.ID, "bytes": len(png)}, nil
+	})
+}

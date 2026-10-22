@@ -228,6 +228,9 @@ func main() {
 			log.Fatal(err)
 		}
 		fmt.Printf("%s: %s %s\n", t.ID, t.State, t.Error)
+	case "browser-run":
+		// Run as an MCPshka job; the scope bounds memory, CPU and time.
+		runBrowser(os.Args[2:])
 	case "project-adopt":
 		// Run by the root broker in a bounded unit under the Face ID window.
 		runProjectAdopt(os.Args[2:])
