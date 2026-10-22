@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -21,9 +22,27 @@ import (
 	"mcpshka/internal/statestore"
 )
 
+// requireArtifactReserve skips upload tests on a host whose disk is below the
+// reserve production enforces (10% or 3 GiB): the inbox refuses uploads
+// there by design, which says nothing about the code (a sealed module test
+// on the full H96 hit it while its scratch held the build cache).
+func requireArtifactReserve(t *testing.T, dir string) {
+	t.Helper()
+	var fs syscall.Statfs_t
+	if syscall.Statfs(dir, &fs) != nil {
+		return
+	}
+	total, free := uint64(fs.Blocks)*uint64(fs.Bsize), uint64(fs.Bavail)*uint64(fs.Bsize)
+	reserve := max(uint64(3<<30), total/10)
+	if free < reserve+(1<<20) {
+		t.Skipf("host disk below the artifact inbox reserve: %d of %d bytes free", free, reserve)
+	}
+}
+
 func uploadManager(t *testing.T) *jobs.Manager {
 	t.Helper()
 	state := t.TempDir()
+	requireArtifactReserve(t, state)
 	if _, e := statestore.Open(filepath.Join(state, "state.db")); e != nil {
 		t.Fatal(e)
 	}
