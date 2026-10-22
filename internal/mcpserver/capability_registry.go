@@ -22,7 +22,7 @@ import (
 	"mcpshka/internal/brokerclient"
 )
 
-const capabilityInstructions = "AI agents: read mcpshka_guide topic=rules once per session (Russian operating rules: do not stop for progress reports, take verdicts from phase_gate/host_triage, retry lost replies with the same idempotency_key, wait for tests with job_wait). Start with capabilities_bootstrap for a compact authorized server catalog, then tool_resolve(goal) for exact schemas. These tools do not execute a plan. Server registration does not prove client exposure, provider authentication, backend health or approval. If a needed tool is missing from this client's tools/list (stale or truncated snapshot, CLIENT_SCHEMA_STALE), call it through tool_invoke(name, arguments) with the schema from tool_resolve; refreshing the connector is optional."
+const capabilityInstructions = "AI agents: read mcpshka_guide topic=rules once per session (Russian operating rules: do not stop for progress reports, take verdicts from phase_gate/host_triage, retry lost replies with the same idempotency_key, wait for tests with job_wait). Start with capabilities_bootstrap for a compact authorized server catalog, then tool_resolve(goal) for exact schemas. These tools do not execute a plan. Server registration does not prove client exposure, provider authentication, backend health or approval. If a needed tool is missing from this client's tools/list (stale or truncated snapshot, CLIENT_SCHEMA_STALE), call it through tool_invoke(name, arguments) with the schema from tool_resolve; if tool_invoke is missing too, call exec_start command=mcpshka args=[\"tool-invoke\",\"<name>\",\"<arguments JSON>\"] and read the result with job_output (also args [\"guide\",\"rules\"] and [\"resolve\",\"<goal>\"]); refreshing the connector is optional."
 
 type CapabilityBootstrap struct {
 	ServerVersion         string         `json:"server_version"`
@@ -69,6 +69,8 @@ type ToolResolveResult struct {
 	Candidates         []CapabilityCandidate `json:"candidates"`
 	EstimatedToolCalls int                   `json:"estimated_tool_calls"`
 	Instructions       string                `json:"instructions,omitempty"`
+	// CallVia tells a client with a stale tools/list how to reach a candidate.
+	CallVia string `json:"call_via,omitempty"`
 }
 
 // Match the pinned SDK's generic schema inference without changing its nil-output handling.
@@ -325,6 +327,7 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 	}
 	if len(out.Candidates) > 0 {
 		out.EstimatedToolCalls = 1
+		out.CallVia = "If a candidate is missing from your tools/list, call tool_invoke(name, arguments); without tool_invoke, " + toolInvokeCompatHint
 	}
 	return out, nil
 }

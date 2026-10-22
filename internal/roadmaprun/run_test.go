@@ -369,3 +369,16 @@ func TestQuotaFallbackPreservesRemainingAttempt(t *testing.T) {
 		})
 	}
 }
+
+func TestMarkInterruptedAfterReboot(t *testing.T) {
+	boot := time.Date(2026, 10, 22, 17, 16, 0, 0, time.UTC)
+	j := Journal{State: "running", UpdatedAt: boot.Add(-time.Minute)}
+	if got := MarkInterrupted(j, boot); got.State != "interrupted" || got.StopReason == "" {
+		t.Fatal("run killed by reboot still running", got)
+	}
+	for _, j := range []Journal{{State: "running", UpdatedAt: boot.Add(time.Minute)}, {State: "stopped", UpdatedAt: boot.Add(-time.Hour)}} {
+		if MarkInterrupted(j, boot).State == "interrupted" {
+			t.Fatal("wrongly interrupted", j)
+		}
+	}
+}

@@ -1,0 +1,123 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"mcpshka/internal/filesystem"
+	"mcpshka/internal/jobs"
+	"mcpshka/internal/policy"
+)
+
+// staleSnapshotClient is ChatGPT with a tools/list frozen before tool_invoke,
+// mcpshka_guide and agent_task_status existed: it calls only exec_start and
+// job_output.
+type staleSnapshotClient struct {
+	t       *testing.T
+	session *mcp.ClientSession
+	workdir string
+}
+
+func newStaleSnapshotClient(t *testing.T) staleSnapshotClient {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	p := policy.Default()
+	p.AllowedWorkdirs = []string{dir}
+	manager, err := jobs.New(t.TempDir(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := New(manager, filesystem.New(p))
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverSession, err := server.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { serverSession.Close() })
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "chatgpt-stale", Version: "1"}, nil).Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { session.Close() })
+	return staleSnapshotClient{t: t, session: session, workdir: dir}
+}
+
+// run calls exec_start command=mcpshka and returns job_output's stdout.
+func (c staleSnapshotClient) run(key string, args ...string) (string, string) {
+	c.t.Helper()
+	out, isErr := callText(c.t, c.session, "exec_start", map[string]any{"command": "mcpshka", "args": args, "workdir": c.workdir, "idempotency_key": key})
+	if isErr {
+		return "", out
+	}
+	var job struct {
+		ID    string `json:"id"`
+		State string `json:"state"`
+	}
+	if err := json.Unmarshal([]byte(out), &job); err != nil || job.ID == "" {
+		c.t.Fatal("exec_start did not return a job", out, err)
+	}
+	text, isErr := callText(c.t, c.session, "job_output", map[string]any{"job_id": job.ID})
+	if isErr {
+		c.t.Fatal(text)
+	}
+	var o struct {
+		Text string `json:"text"`
+	}
+	if err := json.Unmarshal([]byte(text), &o); err != nil {
+		c.t.Fatal(err, text)
+	}
+	return o.Text, ""
+}
+
+func TestStaleSnapshotClientReachesEveryToolThroughExecStart(t *testing.T) {
+	c := newStaleSnapshotClient(t)
+	guide, errText := c.run("guide-1", "guide", "rules")
+	if errText != "" || !strings.Contains(guide, "tool_invoke") {
+		t.Fatal("guide via exec_start", guide, errText)
+	}
+	resolved, errText := c.run("resolve-1", "resolve", "agent task status")
+	if errText != "" || !strings.Contains(resolved, "agent_task_status") || !strings.Contains(resolved, "tool-invoke") {
+		t.Fatal("resolve via exec_start", resolved, errText)
+	}
+	boot, errText := c.run("invoke-1", "tool-invoke", "capabilities_bootstrap", "{}")
+	if errText != "" || !strings.Contains(boot, `"tool":"capabilities_bootstrap"`) || !strings.Contains(boot, "server_version") {
+		t.Fatal("tool-invoke via exec_start", boot, errText)
+	}
+	// Arguments are checked against the target's own schema.
+	if _, errText = c.run("invoke-2", "tool-invoke", "mcpshka_guide", `{"topic":"rules","bogus":1}`); errText == "" {
+		t.Fatal("unknown argument accepted")
+	}
+	if _, errText = c.run("invoke-3", "tool-invoke", "no_such_tool"); !strings.Contains(errText, "unknown tool") {
+		t.Fatal("unknown tool", errText)
+	}
+	if _, errText = c.run("invoke-4", "tool-invoke", "tool_invoke", `{"name":"mcpshka_guide"}`); errText == "" {
+		t.Fatal("tool_invoke recursion accepted")
+	}
+	if _, errText = c.run("invoke-5", "tool-invoke", "mcpshka_guide", "[1]"); !strings.Contains(errText, "JSON object") {
+		t.Fatal("non-object arguments", errText)
+	}
+}
+
+func TestToolInvokeCompatRequestParsing(t *testing.T) {
+	for _, bad := range []ExecStartInput{
+		{Args: []string{"tool-invoke"}},
+		{Args: []string{"tool-invoke", "x", "{}", "extra"}},
+		{Args: []string{"guide", "a", "b"}},
+		{Args: []string{"resolve"}},
+		{Args: []string{"tool-invoke", "x"}, Env: map[string]string{"A": "b"}},
+		{Args: []string{"tool-invoke", "x"}, LeaseToken: "t"},
+	} {
+		if _, err := toolInvokeCompatRequest(bad); err == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+	got, err := toolInvokeCompatRequest(ExecStartInput{Args: []string{"tool-invoke", "agent_task_status", `{"id":"3a192659e7736268"}`}})
+	if err != nil || got.Name != "agent_task_status" || got.Arguments["id"] != "3a192659e7736268" {
+		t.Fatal(got, err)
+	}
+}

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"time"
 )
 
@@ -30,6 +32,52 @@ type Task struct {
 	ResetAt    time.Time `json:"reset_at,omitempty"`
 	Tail       string    `json:"tail,omitempty"`
 	Error      string    `json:"error,omitempty"`
+	NextAction string    `json:"next_action,omitempty"`
+}
+
+// MarkInterrupted turns a task the host reboot killed into state
+// "interrupted": the record still says running (killed before it could
+// write) or failed by a signal shortly before boot.
+func MarkInterrupted(t Task, boot time.Time) Task {
+	if boot.IsZero() || !t.StartedAt.Before(boot) {
+		return t
+	}
+	killed := t.State == "running" ||
+		(t.State == "failed" && strings.HasPrefix(t.Error, "signal: ") && boot.Sub(t.FinishedAt) < 15*time.Minute)
+	if !killed {
+		return t
+	}
+	t.State = "interrupted"
+	t.NextAction = "the host rebooted during this task; continue it with agent_task resume_of=" + t.ID + " (same agent and path; prompt optional)"
+	return t
+}
+
+// ResumePrompt prefixes the interrupted task's prompt so the new session
+// picks up the uncommitted work instead of starting over.
+func ResumePrompt(prev Task, original, extra string) (string, error) {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Это продолжение задачи %s (%s, %s), прерванной перезагрузкой хоста (запуск %s). "+
+		"В репозитории может быть незакоммиченная работа прошлого запуска: сначала git status и git diff, затем продолжай с того места, не начинай заново и не откатывай сделанное. "+
+		"Lease прошлого запуска мог остаться: project_lease_status покажет владельца; после ребута он освобождается через 20 минут (project_lease_admin_stale_preview).\n\n",
+		prev.ID, prev.Agent, prev.Path, prev.StartedAt.Format(time.RFC3339))
+	if strings.TrimSpace(extra) != "" {
+		b.WriteString("Дополнение к задаче:\n" + extra + "\n\n")
+	}
+	b.WriteString("Исходная задача:\n")
+	b.WriteString(original)
+	if b.Len() > 64<<10 {
+		return "", errors.New("resumed prompt exceeds 64 KiB")
+	}
+	return b.String(), nil
+}
+
+// ReadPrompt loads the prompt of an earlier task.
+func ReadPrompt(id string) (string, error) {
+	if !ValidTaskID(id) {
+		return "", errors.New("invalid task id")
+	}
+	raw, err := os.ReadFile(filepath.Join(taskDir, id+".prompt"))
+	return string(raw), err
 }
 
 var taskDir = TaskDir

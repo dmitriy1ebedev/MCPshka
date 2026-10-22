@@ -39,3 +39,25 @@ func TestStaleReleaseOnlyForGoneHolders(t *testing.T) {
 		t.Fatal("release replayed on an absent lease")
 	}
 }
+
+func TestStaleAfterRebootUsesGraceSinceBoot(t *testing.T) {
+	boot := time.Date(2026, 10, 22, 17, 15, 0, 0, time.UTC)
+	old := hostBootTime
+	hostBootTime = func() time.Time { return boot }
+	t.Cleanup(func() { hostBootTime = old })
+	beforeBoot := boot.Add(-10 * time.Minute)
+	if silent, limit := staleSince(beforeBoot, boot.Add(5*time.Minute)); limit != RebootGrace || silent >= limit {
+		t.Fatal("pre-boot heartbeat stale before the grace passed", silent, limit)
+	}
+	if silent, limit := staleSince(beforeBoot, boot.Add(RebootGrace+time.Minute)); silent < limit {
+		t.Fatal("pre-boot heartbeat still held after the grace", silent, limit)
+	}
+	afterBoot := boot.Add(time.Minute)
+	if silent, limit := staleSince(afterBoot, afterBoot.Add(time.Hour)); limit != StaleLeaseAge || silent >= limit {
+		t.Fatal("post-boot heartbeat lost the 2 h rule", silent, limit)
+	}
+	hostBootTime = func() time.Time { return time.Time{} }
+	if _, limit := staleSince(beforeBoot, boot.Add(time.Hour)); limit != StaleLeaseAge {
+		t.Fatal("unknown boot time must keep the 2 h rule")
+	}
+}

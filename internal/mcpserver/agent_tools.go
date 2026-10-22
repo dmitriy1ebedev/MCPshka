@@ -11,13 +11,18 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"mcpshka/internal/agents"
+	"mcpshka/internal/systeminfo"
 )
+
+// hostBootTime is swapped by tests.
+var hostBootTime = systeminfo.BootTime
 
 type AgentTaskInput struct {
 	SessionID      string `json:"admin_session_id" jsonschema:"Active Face ID window."`
 	Agent          string `json:"agent" jsonschema:"codex or claude — the agent that should do the work."`
 	Path           string `json:"path" jsonschema:"Repository the agent works in (immediate /root/repos/<name>)."`
-	Prompt         string `json:"prompt" jsonschema:"Self-contained task (up to 64 KiB): goal, files, acceptance; the agent starts with no prior context."`
+	Prompt         string `json:"prompt,omitempty" jsonschema:"Self-contained task (up to 64 KiB): goal, files, acceptance; the agent starts with no prior context. With resume_of: optional addition."`
+	ResumeOf       string `json:"resume_of,omitempty" jsonschema:"Id of an interrupted task (agent_task_status state interrupted) to continue: its prompt is reused with an instruction to finish the uncommitted work."`
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key."`
 }
 
@@ -29,7 +34,7 @@ func registerAgentTools(r *toolRegistry) {
 	closed, nonDestructive := false, false
 	addTool(r, &mcp.Tool{
 		Name:        "agent_task",
-		Description: "Delegate one self-contained task to another coding agent on the host — Codex CLI or Claude Code — under the active Face ID window. Both reach the same MCPshka tools, so Codex can hand work to Claude Code and vice versa (for example when one hits its usage limit). Poll agent_task_status; state quota carries the reset time.",
+		Description: "Delegate one self-contained task to another coding agent on the host — Codex CLI or Claude Code — under the active Face ID window. Both reach the same MCPshka tools, so Codex can hand work to Claude Code and vice versa (for example when one hits its usage limit). Poll agent_task_status; state quota carries the reset time. resume_of continues a task a host reboot interrupted.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in AgentTaskInput) (*mcp.CallToolResult, map[string]any, error) {
 		owner, err := adminOwner(ctx)
@@ -39,7 +44,24 @@ func registerAgentTools(r *toolRegistry) {
 		if in.Agent != agents.Codex && in.Agent != agents.Claude {
 			return nil, nil, errors.New("agent must be codex or claude")
 		}
-		if len(in.Prompt) == 0 || len(in.Prompt) > 64<<10 {
+		prompt := in.Prompt
+		if in.ResumeOf != "" {
+			prev, err := agents.ReadTask(in.ResumeOf)
+			if err != nil {
+				return nil, nil, err
+			}
+			if prev.Path != filepath.Clean(in.Path) {
+				return nil, nil, errors.New("resume_of belongs to " + prev.Path + "; resume it in the same repository")
+			}
+			original, err := agents.ReadPrompt(in.ResumeOf)
+			if err != nil {
+				return nil, nil, err
+			}
+			if prompt, err = agents.ResumePrompt(prev, original, in.Prompt); err != nil {
+				return nil, nil, err
+			}
+		}
+		if len(prompt) == 0 || len(prompt) > 64<<10 {
 			return nil, nil, errors.New("prompt must be 1..65536 bytes")
 		}
 		out, err := runIdempotent(r.store, in.IdempotencyKey, "agent_task", in, func() (map[string]any, error) {
@@ -51,7 +73,7 @@ func registerAgentTools(r *toolRegistry) {
 			if err := os.MkdirAll(agents.TaskDir, 0750); err != nil {
 				return nil, err
 			}
-			if err := os.WriteFile(filepath.Join(agents.TaskDir, id+".prompt"), []byte(in.Prompt), 0640); err != nil {
+			if err := os.WriteFile(filepath.Join(agents.TaskDir, id+".prompt"), []byte(prompt), 0640); err != nil {
 				return nil, err
 			}
 			return runAdminSession[map[string]any](ctx, "agent-task", in.SessionID, owner, id, in.Agent, filepath.Clean(in.Path))
@@ -60,10 +82,10 @@ func registerAgentTools(r *toolRegistry) {
 	})
 	addTool(r, &mcp.Tool{
 		Name:        "agent_task_status",
-		Description: "State of a delegated agent task: running, done, failed or quota (with reset time), plus the output tail.",
+		Description: "State of a delegated agent task: running, done, failed, quota (with reset time) or interrupted (killed by a host reboot; next_action says how to resume), plus the output tail.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in AgentTaskStatusInput) (*mcp.CallToolResult, agents.Task, error) {
 		t, err := agents.ReadTask(in.ID)
-		return nil, t, err
+		return nil, agents.MarkInterrupted(t, hostBootTime()), err
 	})
 }

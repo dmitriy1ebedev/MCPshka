@@ -51,7 +51,10 @@ func readJournal(path string) (roadmaprun.Journal, error) {
 	if len(raw) > 1<<20 {
 		return j, errors.New("journal exceeds 1 MiB")
 	}
-	return j, json.Unmarshal(raw, &j)
+	if err := json.Unmarshal(raw, &j); err != nil {
+		return j, err
+	}
+	return roadmaprun.MarkInterrupted(j, hostBootTime()), nil
 }
 
 func registerRoadmapTools(r *toolRegistry, manager *jobs.Manager) {
@@ -76,7 +79,7 @@ func registerRoadmapTools(r *toolRegistry, manager *jobs.Manager) {
 	})
 	addTool(r, &mcp.Tool{
 		Name:        "roadmap_run",
-		Description: "Night mode: start MCPshka's own runner for a repository under the active Face ID window. It takes each next ROADMAP item, has Codex implement it with the MCPshka rules (lease, sealed project_test, phase_gate), checks phase_gate itself, retries once with the blocker and stops on a real blocker, agent quota, the time budget or max_phases. Read the journal with roadmap_run_status in the morning.",
+		Description: "Night mode: start MCPshka's own runner for a repository under the active Face ID window. It takes each next ROADMAP item, has Codex or Claude Code implement it with the MCPshka rules (an agent at its usage limit is skipped until its reset) (lease, sealed project_test, phase_gate), checks phase_gate itself, retries once with the blocker and stops on a real blocker, the time budget or max_phases; it waits for a quota reset only when every agent is exhausted. Read the journal with roadmap_run_status in the morning.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in RoadmapRunInput) (*mcp.CallToolResult, map[string]any, error) {
 		owner, err := adminOwner(ctx)

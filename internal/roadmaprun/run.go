@@ -49,7 +49,7 @@ type Journal struct {
 	StartedAt  time.Time `json:"started_at"`
 	Deadline   time.Time `json:"deadline"`
 	MaxPhases  int       `json:"max_phases"`
-	State      string    `json:"state"` // running, done, stopped
+	State      string    `json:"state"` // running, done, stopped, interrupted (read side)
 	StopReason string    `json:"stop_reason,omitempty"`
 	Phases     []Phase   `json:"phases"`
 	UpdatedAt  time.Time `json:"updated_at"`
@@ -85,6 +85,17 @@ type Lease interface {
 }
 
 var blockedLine = regexp.MustCompile(`(?m)^BLOCKED:\s*(.+)$`)
+
+// MarkInterrupted reports a run whose runner the host reboot killed: the
+// journal still says running but was last written before boot.
+func MarkInterrupted(j Journal, boot time.Time) Journal {
+	if boot.IsZero() || j.State != "running" || !j.UpdatedAt.Before(boot) {
+		return j
+	}
+	j.State = "interrupted"
+	j.StopReason = "хост перезагружен во время прогона; запусти roadmap_run снова — он продолжит со следующего незакрытого пункта (незакоммиченную работу агент увидит в git status)"
+	return j
+}
 
 func (c Config) save(j *Journal) error {
 	j.UpdatedAt = c.Now().UTC()

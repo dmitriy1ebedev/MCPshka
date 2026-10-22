@@ -542,6 +542,15 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		if err != nil {
 			return nil, zero, err
 		}
+		// Runs before the admission gate: the target tool enters it itself.
+		if isToolInvokeCompat(tool.Name, input) {
+			snapshot, err := r.toolInvokeCompat(ctx, input)
+			if err != nil {
+				return nil, zero, err
+			}
+			out, _ := any(snapshot).(Out)
+			return nil, out, nil
+		}
 		// A post-migration service user cannot install the privileged broker.
 		// Reject this before allocating a mutation receipt or consuming a local
 		// administrator approval token. Bootstrap is an independent root action.

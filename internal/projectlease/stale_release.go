@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"time"
+
+	"mcpshka/internal/systeminfo"
 )
 
 // A holder that died with its token (a chat or agent session that ended)
@@ -21,6 +23,24 @@ import (
 
 // StaleLeaseAge is how long a lease must go without a heartbeat.
 const StaleLeaseAge = 2 * time.Hour
+
+// A heartbeat from before the host booted belongs to a holder the reboot
+// killed, unless the holder is a remote chat that outlived it; such a chat
+// heartbeats again soon after the host is back. So a lease whose last
+// heartbeat predates boot is stale once RebootGrace has passed since boot.
+const RebootGrace = 20 * time.Minute
+
+// hostBootTime is swapped by tests; zero means unknown.
+var hostBootTime = systeminfo.BootTime
+
+// staleSince returns how long the holder has been silent by the rule that
+// applies and the threshold it must reach.
+func staleSince(last, now time.Time) (time.Duration, time.Duration) {
+	if boot := hostBootTime(); !boot.IsZero() && last.Before(boot) {
+		return now.Sub(boot), RebootGrace
+	}
+	return now.Sub(last), StaleLeaseAge
+}
 
 type StaleReleasePlan struct {
 	Path          string    `json:"path"`
@@ -52,8 +72,11 @@ func (s *Service) staleEvidence(path string, now time.Time) (StaleReleasePlan, [
 	if r.HeartbeatAt.After(last) {
 		last = r.HeartbeatAt
 	}
-	if now.Sub(last) < StaleLeaseAge {
-		return StaleReleasePlan{}, nil, fmt.Errorf("lease heartbeat is %s old, under %s: holder may be alive: HOLD", now.Sub(last).Round(time.Minute), StaleLeaseAge)
+	if silent, limit := staleSince(last, now); silent < limit {
+		if limit == RebootGrace {
+			return StaleReleasePlan{}, nil, fmt.Errorf("last heartbeat predates the host reboot; %s since boot, under %s: a remote holder may still return: HOLD", silent.Round(time.Minute), RebootGrace)
+		}
+		return StaleReleasePlan{}, nil, fmt.Errorf("lease heartbeat is %s old, under %s: holder may be alive: HOLD", silent.Round(time.Minute), StaleLeaseAge)
 	}
 	if r.OwnerPID > 0 {
 		if _, err := os.Stat("/proc/" + strconv.Itoa(r.OwnerPID)); err == nil {

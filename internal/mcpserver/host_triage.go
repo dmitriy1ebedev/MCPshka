@@ -60,6 +60,16 @@ func failedUnits(ctx context.Context) ([]string, error) {
 	return units, nil
 }
 
+// stoppedOnPurpose: a clean exit (code 0, or 143 from docker stop's SIGTERM)
+// of a container whose restart policy is "no".
+func stoppedOnPurpose(ctx context.Context, docker *dockerops.Service, state, status, name string) bool {
+	if state != "exited" || !(strings.HasPrefix(status, "Exited (0)") || strings.HasPrefix(status, "Exited (143)")) {
+		return false
+	}
+	info, err := docker.Inspect(ctx, name)
+	return err == nil && (info.RestartPolicy == "no" || info.RestartPolicy == "")
+}
+
 func hostTriage(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Service, manager *jobs.Manager) HostTriageResult {
 	out := HostTriageResult{CheckedAt: time.Now().UTC(), Problems: []TriageProblem{}}
 	add := func(p TriageProblem) { out.Problems = append(out.Problems, p) }
@@ -82,6 +92,14 @@ func hostTriage(ctx context.Context, docker *dockerops.Service, services *system
 				continue
 			}
 			p := TriageProblem{Severity: "critical", Kind: "container", Subject: c.Name, Evidence: bad + ": " + c.Status}
+			if stoppedOnPurpose(ctx, docker, c.State, c.Status, c.Name) {
+				// docker stop + restart policy "no" is the owner's decision, not a fault.
+				p.Severity = "info"
+				p.Evidence += "; restart policy no"
+				p.Note = "stopped on purpose; start it with docker_action only if the owner wants it back"
+				add(p)
+				continue
+			}
 			if docker.RestartAllowed(c.Name) {
 				p.Action = &TriageAction{Tool: "docker_restart", Args: map[string]any{"name": c.Name}, Approval: "none"}
 				p.Note = "read docker_logs first if it fails again within minutes"

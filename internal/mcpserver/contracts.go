@@ -16,6 +16,7 @@ import (
 	"mcpshka/internal/approval"
 	"mcpshka/internal/audit"
 	"mcpshka/internal/idempotency"
+	"mcpshka/internal/jobs"
 	"mcpshka/internal/projectlease"
 )
 
@@ -150,6 +151,8 @@ type toolRegistry struct {
 	inputs          map[string]func(map[string]any) (map[string]any, error)
 	// invokers hold each tool's fully wrapped handler for tool_invoke.
 	invokers map[string]toolInvoker
+	// receipts stores exec_start tool-invoke compatibility results as jobs.
+	receipts *jobs.Manager
 }
 
 func (r *toolRegistry) validate() {
