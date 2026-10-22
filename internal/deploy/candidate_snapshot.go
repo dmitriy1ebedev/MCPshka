@@ -118,9 +118,31 @@ func (p candidatePin) revalidate(info os.FileInfo, current *os.File) error {
 		if current == nil {
 			return fmt.Errorf("candidate mount unverified: HOLD")
 		}
-		return sameCandidateMount(p.file, current)
+		if err := sameCandidateMount(p.file, current); err != nil {
+			return err
+		}
+		// Timestamps are coarse on some filesystems (a CI overlay missed a
+		// same-size rewrite within one tick): the content must still match.
+		if p.identity.SHA256 != "" {
+			sum, err := contentSHA256(current, info.Size())
+			if err != nil || sum != p.identity.SHA256 {
+				return fmt.Errorf("candidate content changed after snapshot: HOLD")
+			}
+		}
 	}
 	return nil
+}
+
+func contentSHA256(f *os.File, size int64) (string, error) {
+	if size < 0 || size > 512<<20 {
+		return "", fmt.Errorf("candidate size unverified: HOLD")
+	}
+	h := sha256.New()
+	n, err := io.Copy(h, io.NewSectionReader(f, 0, size+1))
+	if err != nil || n != size {
+		return "", fmt.Errorf("candidate read unverified: HOLD")
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func protectedCandidate(ctx context.Context, path string, budget *int64) (candidatePin, error) {

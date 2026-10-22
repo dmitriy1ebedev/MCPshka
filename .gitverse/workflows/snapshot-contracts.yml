@@ -44,6 +44,16 @@ jobs:
           cache: true
       # The runner container is root; MCPshka's tests guard root-only paths and
       # must run unprivileged, as in the H96 sandbox and on MosHub.
+      # Match H96: MCPshka calls git with --no-lazy-fetch (Git 2.44+, the runner
+      # has 2.43), and its process-group tests need a subreaper (the runner
+      # container has no init that adopts orphans).
+      - name: Git 2.44+ and tini, as on H96
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends software-properties-common tini
+          add-apt-repository -y ppa:git-core/ppa || echo "::warning::git-core PPA unreachable"
+          apt-get update -qq && apt-get install -y --no-install-recommends git
+          git --version
       - name: Go vet and full tests (unprivileged)
         run: |
           id ci >/dev/null 2>&1 || useradd --create-home --uid 10001 ci
@@ -52,6 +62,6 @@ jobs:
           as_ci() { runuser -u ci -- env -i PATH="$gobin:/usr/bin:/bin" HOME=/home/ci LANG=C \
             GOCACHE=/home/ci/.cache/go-build GOMODCACHE=/home/ci/go/pkg/mod GOFLAGS=-mod=readonly "$@"; }
           as_ci go vet ./...
-          as_ci go test -p 2 -count=1 ./...
+          as_ci /usr/bin/tini -s -g -- go test -p 2 -count=1 ./...
       - name: Linux ARM64 cross-build
         run: python3 packaging/lab/build_matrix.py --arch arm64
