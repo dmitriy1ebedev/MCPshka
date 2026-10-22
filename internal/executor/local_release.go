@@ -80,7 +80,8 @@ func releaseSourceDigest(base string) (string, error) {
 			return nil
 		}
 		if !releaseSourcePath(filepath.ToSlash(rel)) {
-			return ErrHold
+			// docs/, README.md and the like are not release source: CI skips them too.
+			return nil
 		}
 		info, e := d.Info()
 		if e != nil || !info.Mode().IsRegular() || info.Size() > 16<<20 {

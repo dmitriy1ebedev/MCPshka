@@ -32,7 +32,7 @@ func TestLocalReleaseProfileFixedOfflinePair(t *testing.T) {
 
 func TestLocalReleaseSourceDigestMatchesCloud(t *testing.T) {
 	base := t.TempDir()
-	files := map[string]string{"go.mod": "module demo\n", "cmd/main.go": "package main\n", ".github/workflows/cloud.yml": "jobs: {}\n", "skills/demo.md": "example\n", "gomodcache/cache": "not source"}
+	files := map[string]string{"go.mod": "module demo\n", "cmd/main.go": "package main\n", ".github/workflows/cloud.yml": "jobs: {}\n", "skills/demo.md": "example\n", "gomodcache/cache": "not source", "docs/guide.md": "not release source\n", "README.md": "readme\n"}
 	for name, raw := range files {
 		p := filepath.Join(base, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
