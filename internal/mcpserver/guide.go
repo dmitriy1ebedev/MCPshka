@@ -38,7 +38,7 @@ var guideCategories = []struct{ name, prefixes, words string }{
 	{"Сайты без API", "browser_", "браузер сайт страница кнопка нажать войти скриншот снимок экрана веб"},
 	{"Администрирование (Face ID)", "admin_ root_task_ approval_ mutation_ idempotency_ interaction_recovery", "администрирование админ face фейс подтверждение одобрение разрешение права root рут восстановление повтор потерянный ответ"},
 	{"Знания и поиск", "knowledge_ search_ index_", "знания база заметка запомнить найти поиск индекс"},
-	{"Справка", "mcpshka_guide capabilities_ tool_", "справка помощь правила инструмент инструменты каталог найти вызвать"},
+	{"Справка", "mcpshka_guide capabilities_ tool_ client_catalog", "справка помощь правила инструмент инструменты каталог найти вызвать"},
 }
 
 func (r *toolRegistry) toolIndex() string {

@@ -1,0 +1,219 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+// A client may keep the tools/list it fetched when its connector was added
+// (ChatGPT does) and never see tools added later. MCPshka records every
+// client's last complete listing, so it can say which tools a client cannot
+// see, tell the client itself (capabilities_bootstrap) and prove that a
+// connector refresh worked (client_catalog_status).
+
+type ClientCatalogEntry struct {
+	Client    string    `json:"client"`
+	Version   string    `json:"version,omitempty"`
+	FirstSeen time.Time `json:"first_seen"`
+	LastList  time.Time `json:"last_list"`
+	Lists     int       `json:"lists"`
+	Tools     []string  `json:"tools"`
+}
+
+type clientCatalog struct {
+	mu      sync.Mutex
+	path    string
+	entries map[string]*ClientCatalogEntry
+	// pages collects a paginated listing per session until its last page.
+	pages map[string][]string
+}
+
+func newClientCatalog(path string) *clientCatalog {
+	c := &clientCatalog{path: path, entries: map[string]*ClientCatalogEntry{}, pages: map[string][]string{}}
+	if raw, err := os.ReadFile(path); err == nil && len(raw) <= 4<<20 {
+		var list []*ClientCatalogEntry
+		if json.Unmarshal(raw, &list) == nil {
+			for _, e := range list {
+				if e != nil && e.Client != "" {
+					c.entries[e.Client] = e
+				}
+			}
+		}
+	}
+	return c
+}
+
+func sessionClient(s mcp.Session) (*mcp.ServerSession, string, string) {
+	ss, ok := s.(*mcp.ServerSession)
+	if !ok || ss == nil {
+		return nil, "", ""
+	}
+	p := ss.InitializeParams()
+	if p == nil || p.ClientInfo == nil || p.ClientInfo.Name == "" {
+		return ss, "unknown", ""
+	}
+	name, version := p.ClientInfo.Name, p.ClientInfo.Version
+	if len(name) > 128 {
+		name = name[:128]
+	}
+	if len(version) > 64 {
+		version = version[:64]
+	}
+	return ss, name, version
+}
+
+func (c *clientCatalog) middleware(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		res, err := next(ctx, method, req)
+		if method != "tools/list" || err != nil {
+			return res, err
+		}
+		list, ok := res.(*mcp.ListToolsResult)
+		ss, client, version := sessionClient(req.GetSession())
+		if !ok || ss == nil {
+			return res, err
+		}
+		cursor := ""
+		if p, ok := req.GetParams().(*mcp.ListToolsParams); ok && p != nil {
+			cursor = p.Cursor
+		}
+		names := make([]string, 0, len(list.Tools))
+		for _, t := range list.Tools {
+			names = append(names, t.Name)
+		}
+		c.observe(ss.ID(), client, version, cursor == "", list.NextCursor == "", names, time.Now().UTC())
+		return res, err
+	}
+}
+
+func (c *clientCatalog) observe(session, client, version string, first, last bool, names []string, now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if first {
+		c.pages[session] = nil
+	}
+	c.pages[session] = append(c.pages[session], names...)
+	if !last {
+		return
+	}
+	seen := slices.Compact(slices.Sorted(slices.Values(c.pages[session])))
+	delete(c.pages, session)
+	e := c.entries[client]
+	if e == nil {
+		e = &ClientCatalogEntry{Client: client, FirstSeen: now}
+		c.entries[client] = e
+	}
+	e.Version, e.LastList, e.Tools = version, now, seen
+	e.Lists++
+	c.saveLocked()
+}
+
+func (c *clientCatalog) saveLocked() {
+	if c.path == "" {
+		return
+	}
+	list := make([]*ClientCatalogEntry, 0, len(c.entries))
+	for _, e := range c.entries {
+		list = append(list, e)
+	}
+	slices.SortFunc(list, func(a, b *ClientCatalogEntry) int { return strings.Compare(a.Client, b.Client) })
+	raw, err := json.Marshal(list)
+	if err != nil {
+		return
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(c.path), ".client-catalog-*")
+	if err != nil {
+		return
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(raw); err != nil || tmp.Close() != nil {
+		tmp.Close()
+		return
+	}
+	_ = os.Rename(tmp.Name(), c.path)
+}
+
+type ClientCatalogView struct {
+	Client       string    `json:"client"`
+	Version      string    `json:"version,omitempty"`
+	FirstSeen    time.Time `json:"first_seen"`
+	LastList     time.Time `json:"last_list"`
+	Lists        int       `json:"lists"`
+	ToolsSeen    int       `json:"tools_seen"`
+	MissingCount int       `json:"missing_count"`
+	Missing      []string  `json:"missing,omitempty"`
+	Stale        bool      `json:"stale"`
+}
+
+type ClientCatalogStatus struct {
+	ServerTools int                 `json:"server_tools"`
+	Clients     []ClientCatalogView `json:"clients"`
+	NextAction  string              `json:"next_action"`
+}
+
+func (c *clientCatalog) view(e *ClientCatalogEntry, current []string) ClientCatalogView {
+	v := ClientCatalogView{Client: e.Client, Version: e.Version, FirstSeen: e.FirstSeen, LastList: e.LastList, Lists: e.Lists, ToolsSeen: len(e.Tools)}
+	for _, name := range current {
+		if _, found := slices.BinarySearch(e.Tools, name); !found {
+			v.MissingCount++
+			if len(v.Missing) < 40 {
+				v.Missing = append(v.Missing, name)
+			}
+		}
+	}
+	v.Stale = v.MissingCount > 0
+	return v
+}
+
+func (c *clientCatalog) status(current []string) ClientCatalogStatus {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := ClientCatalogStatus{ServerTools: len(current), NextAction: "every recorded client has the whole catalog"}
+	for _, e := range c.entries {
+		v := c.view(e, current)
+		out.Clients = append(out.Clients, v)
+		if v.Stale {
+			out.NextAction = "a client lists fewer tools than the server has: refresh its connector (ChatGPT: Settings → Connectors → MCPshka → refresh), meanwhile it reaches them with tool_invoke or exec_start command=mcpshka args=[\"tool-invoke\",…]"
+		}
+	}
+	slices.SortFunc(out.Clients, func(a, b ClientCatalogView) int { return strings.Compare(a.Client, b.Client) })
+	return out
+}
+
+// hint is the sentence capabilities_bootstrap gives a client whose own last
+// listing misses tools.
+func (c *clientCatalog) hint(s mcp.Session, current []string) string {
+	_, client, _ := sessionClient(s)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entries[client]
+	if e == nil {
+		return ""
+	}
+	v := c.view(e, current)
+	if !v.Stale {
+		return ""
+	}
+	return fmt.Sprintf("your client's last tools/list (%s) lacks %d of %d tools, e.g. %s: refresh the connector, or call them via tool_invoke / exec_start command=mcpshka args=[\"tool-invoke\",\"<tool>\",\"<arguments JSON>\"]",
+		e.LastList.Format(time.RFC3339), v.MissingCount, len(current), strings.Join(v.Missing[:min(5, len(v.Missing))], ", "))
+}
+
+func registerClientCatalogTool(r *toolRegistry) {
+	closed := false
+	addTool(r, &mcp.Tool{
+		Name:        "client_catalog_status",
+		Description: "Which MCP clients (ChatGPT, Claude, Codex…) fetched tools/list, when, and which tools each client's last listing lacks. Use it to prove a connector refresh worked or to see why a chat agent cannot find a tool.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, _ EmptyInput) (*mcp.CallToolResult, ClientCatalogStatus, error) {
+		return nil, r.clients.status(r.capabilityNames()), nil
+	})
+}

@@ -852,6 +852,8 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 		manager.SetApprovalStore(approvalStore)
 	}
 	registry := &toolRegistry{audit: manager.AuditLogger(), server: s, store: idempotencyStore, approvals: approvalStore, leases: leases, readers: map[string]probeHandler{}, tools: map[string]bool{}}
+	registry.clients = newClientCatalog(filepath.Join(filepath.Dir(manager.StateDir()), "client-catalog.json"))
+	s.AddReceivingMiddleware(registry.clients.middleware)
 	registerContractTools(registry)
 	registerRootTaskTools(registry, files)
 	registerAdminSessionTools(registry, files)
@@ -865,6 +867,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerRoadmapTools(registry, manager)
 	registerProjectRepoTools(registry)
 	registerBrowserTools(registry, manager)
+	registerClientCatalogTool(registry)
 	registerAgentTools(registry)
 	registerGitUnlockTool(registry, manager, leases)
 	registerRescueTools(registry)

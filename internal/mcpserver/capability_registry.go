@@ -37,6 +37,8 @@ type CapabilityBootstrap struct {
 	ProviderAuthenticated string         `json:"provider_authenticated"`
 	Instructions          string         `json:"instructions"`
 	CapturedAt            string         `json:"captured_at"`
+	// ClientSnapshot names tools the calling client's own last tools/list lacks.
+	ClientSnapshot string `json:"client_snapshot,omitempty"`
 }
 
 type ToolResolveInput struct {
@@ -185,6 +187,9 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 				category, _, _ := strings.Cut(t.Name, "_")
 				out.Categories[category]++
 			}
+		}
+		if r.clients != nil && req != nil {
+			out.ClientSnapshot = r.clients.hint(req.Session, r.capabilityNames())
 		}
 		return nil, out, nil
 	})

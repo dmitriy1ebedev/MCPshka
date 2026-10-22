@@ -155,6 +155,8 @@ type toolRegistry struct {
 	invokers map[string]toolInvoker
 	// receipts stores exec_start tool-invoke compatibility results as jobs.
 	receipts *jobs.Manager
+	// clients records each MCP client's last tools/list.
+	clients *clientCatalog
 }
 
 func (r *toolRegistry) validate() {
