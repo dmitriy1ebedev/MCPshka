@@ -54,4 +54,9 @@ func TestAgentTaskContract(t *testing.T) {
 	if !strings.Contains(args, installedMCPshka+" agent-task 0123456789abcdef claude /root/repos/diag") || !strings.Contains(args, "RuntimeMaxSec=10800s") {
 		t.Fatal(args)
 	}
+	for _, bound := range []string{"--property=MemoryHigh=2G", "--property=CPUWeight=20", "--setenv=GOMAXPROCS=2", "--setenv=GOFLAGS=-p=1", "--setenv=GOMEMLIMIT=768MiB"} {
+		if !strings.Contains(args, bound) {
+			t.Fatalf("agent unit lacks %s: %s", bound, args)
+		}
+	}
 }
