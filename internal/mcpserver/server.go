@@ -771,6 +771,7 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		result.Content = append(result.Content, &mcp.TextContent{Text: string(evidence)})
 		return result, out, nil
 	}
+	wrapped = classifyHandler(wrapped)
 	if r.invokers == nil {
 		r.invokers = map[string]toolInvoker{}
 	}
