@@ -36,3 +36,16 @@ func TestProjectAdoptArguments(t *testing.T) {
 		t.Fatal("unit command", tail)
 	}
 }
+
+func TestLeaseRecoveryPreviewRefusalIsNotUnknown(t *testing.T) {
+	for _, a := range []string{"preview-stale-lease", "preview-legacy-lease", "status-legacy-lease", "preview-interactive-fence"} {
+		if !leaseRecoveryReadOnly(a) {
+			t.Fatal(a)
+		}
+	}
+	for _, a := range []string{"release-stale-lease", "recover-legacy-lease", "repair-interactive-fence"} {
+		if leaseRecoveryReadOnly(a) {
+			t.Fatal(a)
+		}
+	}
+}

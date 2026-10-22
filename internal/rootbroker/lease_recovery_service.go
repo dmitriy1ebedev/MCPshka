@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	"mcpshka/internal/deploy"
@@ -94,6 +95,10 @@ func legacyLeaseServiceArgs(args []string) (string, []string, error) {
 	return unit, append(command, args...), nil
 }
 
+func leaseRecoveryReadOnly(action string) bool {
+	return strings.HasPrefix(action, "preview-") || strings.HasPrefix(action, "status-")
+}
+
 // PID1 grants these paths only to the fixed worker; the broker keeps its sandbox.
 func runAdministrativeLeaseRecovery(ctx context.Context, args []string) ([]byte, error) {
 	unit, command, err := legacyLeaseServiceArgs(args)
@@ -114,6 +119,11 @@ func runAdministrativeLeaseRecovery(ctx context.Context, args []string) ([]byte,
 	stderr := &limitedBuffer{limit: 4096}
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
+		if leaseRecoveryReadOnly(args[0]) {
+			// A preview or status changes nothing: its refusal is a verified
+			// HOLD, not an unknown effect (it read "do not replay" before).
+			return nil, fmt.Errorf("lease recovery %s refused, nothing changed: %s", args[0], stderr.Bytes())
+		}
 		return nil, fmt.Errorf("lease recovery worker outcome UNKNOWN; inspect unit %s and current holder; do not replay: %s", unit, stderr.Bytes())
 	}
 	if out.truncated || !json.Valid(out.Bytes()) {
