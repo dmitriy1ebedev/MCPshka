@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strconv"
 	"time"
 
@@ -141,28 +143,65 @@ func awaitLocalBuild(ctx context.Context, r LocalRequest, call localCall) error 
 	}
 }
 
+// localPartsDir keeps partly read images between release_local calls: a
+// client gives one tool call about a minute, while 46 MB in 32 KiB broker
+// reads take longer, so every call was cancelled and restarted from zero
+// (BUG-20261023-66). The final SHA-256 check covers the whole image.
+var localPartsDir = "/var/lib/mcpshka/release-local"
+
+// errCollecting reports an image still being read; the next call resumes.
+var errCollecting = errors.New("image collection continues")
+
 func readLocalImage(ctx context.Context, permit, name, want string, call localCall) ([]byte, error) {
-	var data []byte
+	return readLocalImageUntil(ctx, permit, name, want, call, time.Time{})
+}
+
+// readLocalImageUntil resumes the image from its part file and stops with
+// errCollecting at the deadline (zero: read to the end).
+func readLocalImageUntil(ctx context.Context, permit, name, want string, call localCall, deadline time.Time) ([]byte, error) {
+	if err := os.MkdirAll(localPartsDir, 0o700); err != nil {
+		return nil, err
+	}
+	part := filepath.Join(localPartsDir, permit+"-"+name+".part")
+	data, err := os.ReadFile(part)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
+	f, err := os.OpenFile(part, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
 	for {
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			return nil, errCollecting
+		}
 		raw, err := call(ctx, "executor", "release-read", permit, name, strconv.Itoa(len(data)))
 		if err != nil {
 			return nil, err
 		}
-		var part struct {
+		var chunk struct {
 			Data []byte `json:"data"`
 			EOF  bool   `json:"eof"`
 		}
-		if json.Unmarshal(raw, &part) != nil || len(part.Data) > 32768 || len(data)+len(part.Data) > maxArchive || (!part.EOF && len(part.Data) == 0) {
+		if json.Unmarshal(raw, &chunk) != nil || len(chunk.Data) > 32768 || len(data)+len(chunk.Data) > maxArchive || (!chunk.EOF && len(chunk.Data) == 0) {
+			os.Remove(part)
 			return nil, errInvalid
 		}
-		data = append(data, part.Data...)
-		if part.EOF {
+		if _, err := f.Write(chunk.Data); err != nil {
+			return nil, err
+		}
+		data = append(data, chunk.Data...)
+		if chunk.EOF {
 			break
 		}
 	}
 	if sum(data) != want || len(data) < 64 || !bytes.Equal(data[:6], []byte("\x7fELF\x02\x01")) || binary.LittleEndian.Uint16(data[18:20]) != 183 {
+		os.Remove(part)
 		return nil, errInvalid
 	}
+	// Staging keeps the verified bytes; a repeated step reads them afresh.
+	os.Remove(part)
 	return data, nil
 }
 
@@ -237,14 +276,25 @@ func stepLocal(ctx context.Context, r LocalRequest, env environment, call localC
 		return LocalProgress{}, errors.New("local build not successful: HOLD")
 	}
 	// Staging rewrites identical bytes idempotently, so a repeat is a no-op.
-	prepared, err := collectAndStage(ctx, r, env, call)
+	prepared, err := collectAndStageBy(ctx, r, env, call, time.Now().Add(localStepBudget))
+	if errors.Is(err, errCollecting) {
+		return LocalProgress{Stage: "COLLECTING", Detail: "reading the built images; call release_local again with a new key"}, nil
+	}
 	if err != nil {
 		return LocalProgress{}, err
 	}
 	return LocalProgress{Stage: "STAGED", Detail: "candidate, broker, plan, receipt and coordinated manifest staged", Prepared: prepared}, nil
 }
 
+// localStepBudget keeps one release_local call inside a chat client's
+// tool timeout.
+var localStepBudget = 40 * time.Second
+
 func collectAndStage(ctx context.Context, r LocalRequest, env environment, call localCall) (map[string]any, error) {
+	return collectAndStageBy(ctx, r, env, call, time.Time{})
+}
+
+func collectAndStageBy(ctx context.Context, r LocalRequest, env environment, call localCall, deadline time.Time) (map[string]any, error) {
 	raw, err := call(ctx, "executor", "release-receipt", r.BuildPermit, r.TestPermit)
 	if err != nil {
 		return nil, err
@@ -253,11 +303,11 @@ func collectAndStage(ctx context.Context, r LocalRequest, env environment, call 
 	if err != nil || c.BuildPermit != r.BuildPermit || c.TestEvidence.ID != r.TestPermit || c.SourceDigest != r.SourceDigest {
 		return nil, errInvalid
 	}
-	image, err := readLocalImage(ctx, r.BuildPermit, "controller", c.BinarySHA, call)
+	image, err := readLocalImageUntil(ctx, r.BuildPermit, "controller", c.BinarySHA, call, deadline)
 	if err != nil {
 		return nil, err
 	}
-	broker, err := readLocalImage(ctx, r.BuildPermit, "broker", c.BrokerSHA, call)
+	broker, err := readLocalImageUntil(ctx, r.BuildPermit, "broker", c.BrokerSHA, call, deadline)
 	if err != nil {
 		return nil, err
 	}

@@ -1,11 +1,17 @@
 package releaseprep
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLocalReceiptStrict(t *testing.T) {
@@ -163,5 +169,43 @@ func TestStepLocalWalksBuildToStagedOnce(t *testing.T) {
 	fenced, receipt.BrokerSHA = true, strings.Repeat("0", 64)
 	if _, err := stepLocal(context.Background(), in, env, calls); err == nil {
 		t.Fatal("changed broker accepted")
+	}
+}
+
+// A chat client cancels a tool call after about a minute; image collection
+// resumes across calls instead of restarting (BUG-20261023-66).
+func TestLocalImageCollectionResumesAcrossCalls(t *testing.T) {
+	stagingFixture(t)
+	image := append([]byte("\x7fELF\x02\x01"), make([]byte, 100000)...)
+	image[18] = 183
+	reads := 0
+	call := func(_ context.Context, family string, args ...string) ([]byte, error) {
+		reads++
+		off, _ := strconv.Atoi(args[3])
+		end := min(off+32768, len(image))
+		return canonical(map[string]any{"data": image[off:end], "eof": end == len(image)}), nil
+	}
+	past := time.Now().Add(-time.Second)
+	// An expired budget still leaves the read position where it was.
+	if _, err := readLocalImageUntil(context.Background(), strings.Repeat("d", 32), "controller", sum(image), call, past); !errors.Is(err, errCollecting) || reads != 0 {
+		t.Fatal(err, reads)
+	}
+	// One chunk per call, then the rest; the part file carries the offset.
+	first := 0
+	step := func(_ context.Context, family string, args ...string) ([]byte, error) {
+		if first++; first > 1 {
+			return nil, context.DeadlineExceeded
+		}
+		return call(context.Background(), family, args...)
+	}
+	if _, err := readLocalImageUntil(context.Background(), strings.Repeat("d", 32), "controller", sum(image), step, time.Time{}); err == nil {
+		t.Fatal("cancelled read succeeded")
+	}
+	got, err := readLocalImageUntil(context.Background(), strings.Repeat("d", 32), "controller", sum(image), call, time.Time{})
+	if err != nil || !bytes.Equal(got, image) || reads != 4 {
+		t.Fatal("resumed image", err, reads)
+	}
+	if _, err := os.Stat(filepath.Join(localPartsDir, strings.Repeat("d", 32)+"-controller.part")); !os.IsNotExist(err) {
+		t.Fatal("part file kept after a verified image", err)
 	}
 }

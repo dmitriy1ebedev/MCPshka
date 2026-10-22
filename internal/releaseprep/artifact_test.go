@@ -188,6 +188,9 @@ func TestStagingResumesOnlyIdenticalPrivateFilesWithoutFollowingAliases(t *testi
 }
 func stagingFixture(t *testing.T) environment {
 	t.Helper()
+	parts := localPartsDir
+	localPartsDir = t.TempDir()
+	t.Cleanup(func() { localPartsDir = parts })
 	repo := t.TempDir()
 	os.Mkdir(filepath.Join(repo, "bin"), 0700)
 	os.MkdirAll(filepath.Join(repo, "packaging", "native"), 0700)
