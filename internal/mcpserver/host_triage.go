@@ -65,7 +65,7 @@ func kernelLinkProtection(root string) []TriageProblem {
 	}
 	return []TriageProblem{{Severity: "warning", Kind: "kernel-hardening", Subject: "fs.protected_*", Evidence: strings.Join(off, ", "),
 		Action: &TriageAction{Tool: "owner", Approval: "owner", Args: map[string]any{"run": "bash /root/mcpshka-run/harden-links.sh"}},
-		Note: "root-only sysctl; the script writes /etc/sysctl.d/60-mcpshka-links.conf and applies it"}}
+		Note:   "root-only sysctl; the script writes /etc/sysctl.d/60-mcpshka-links.conf and applies it"}}
 }
 
 var severityRank = map[string]int{"critical": 0, "warning": 1, "info": 2}
