@@ -117,7 +117,7 @@ func (c *Controller) maintainReadonlyPermit(ctx context.Context, m Manifest, b F
 	}
 	// Do not revoke a live worker merely because maintenance inspected it.
 	if err := observer.VerifyStopped(ctx, l.ID, *l.Identity); err != nil {
-		return Hold(failure.OwnerBusy, "WORKER_STOP_UNVERIFIED", "maintenance.maintainReadonlyPermit", "worker is live or stop unverified", contextFailure(ctx, "maintenance.maintainReadonlyPermit", started, err))
+		return Hold(failure.FencedUnknown, "WORKER_STOP_UNVERIFIED", "maintenance.maintainReadonlyPermit", "worker stop unverified", contextFailure(ctx, "maintenance.maintainReadonlyPermit", started, err))
 	}
 	return lock(ctx, m.Pin, func() error { return c.RecoverFence(ctx, m.Pin, b) })
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -29,7 +30,7 @@ func TestReasonClassAction(t *testing.T) {
 			cause := errors.New("underlying cause")
 			e := NewHold(tc.class, "TEST_REASON", "test.site", "test failure", cause)
 			b, _ := json.Marshal(e.NextSafeAction.Arguments)
-			if e.Class != tc.class || e.Code != "TEST_REASON" || e.Site != "test.site" || e.NextSafeAction.Tool != tc.tool || string(b) != tc.args || !errors.Is(e, ErrHold) || !errors.Is(e, cause) {
+			if e.Class != tc.class || e.Code != "TEST_REASON" || e.Site != "test.site" || e.NextSafeAction.Tool != tc.tool || string(b) != tc.args || !errors.Is(e, ErrHold) || !errors.Is(e, cause) || !strings.Contains(e.Error(), cause.Error()) {
 				t.Fatalf("contract: %+v args=%s", e, b)
 			}
 		})
@@ -47,5 +48,12 @@ func TestContextBudgetAndCause(t *testing.T) {
 	e = Context(ctx, "worker.prepare", 720*time.Second, ctx.Err())
 	if e.Class != Deadline || e.Deadline == "" || !errors.Is(e, context.DeadlineExceeded) {
 		t.Fatalf("deadline: %+v", e)
+	}
+}
+
+func TestDeadlineOutranksJoinedCancellation(t *testing.T) {
+	e := NewHold(FencedUnknown, "JOINED", "test.join", "operation interrupted", errors.Join(context.DeadlineExceeded, context.Canceled))
+	if e.Class != Deadline || !errors.Is(e, context.DeadlineExceeded) || !errors.Is(e, context.Canceled) {
+		t.Fatalf("deadline erased: %v", e)
 	}
 }

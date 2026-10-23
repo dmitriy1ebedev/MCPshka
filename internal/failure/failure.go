@@ -51,7 +51,11 @@ func (e *Error) Error() string {
 	if e.BudgetMillis != nil {
 		budget = fmt.Sprintf("; budget_ms=%d deadline=%s", *e.BudgetMillis, e.Deadline)
 	}
-	return fmt.Sprintf("[%s] %s at %s: %s%s; next_safe_action: %s", e.Class, e.Code, e.Site, e.Message, budget, e.NextSafeAction.String())
+	message := e.Message
+	if e.cause != nil {
+		message += ": " + e.cause.Error()
+	}
+	return fmt.Sprintf("[%s] %s at %s: %s%s; next_safe_action: %s", e.Class, e.Code, e.Site, message, budget, e.NextSafeAction.String())
 }
 func (e *Error) Unwrap() error        { return e.cause }
 func (e *Error) Is(target error) bool { return e.Hold && target == ErrHold }
@@ -94,8 +98,7 @@ func NewHold(class Class, code, site, message string, cause error) *Error {
 	if errors.Is(cause, context.DeadlineExceeded) {
 		class = Deadline
 		code = "CONTEXT_DEADLINE"
-	}
-	if errors.Is(cause, context.Canceled) {
+	} else if errors.Is(cause, context.Canceled) {
 		class = Transient
 		code = "CONTEXT_CANCELED"
 	}
