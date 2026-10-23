@@ -78,6 +78,9 @@ func LoadConfig(path string) (Config, error) {
 }
 
 func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte, error) {
+	if family == "health" {
+		return runHealth(ctx, args)
+	}
 	if family == "historical-fence" {
 		return runHistoricalFenceProof(ctx, args)
 	}

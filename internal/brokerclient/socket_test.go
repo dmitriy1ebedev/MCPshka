@@ -76,3 +76,7 @@ func TestUnixSocketBrokerRoundTrip(t *testing.T) {
 func TestUnixSocketBrokerErrorResponse(t *testing.T) {
 	testBrokerWire(t, "journalctl", []string{"-n", "1"}, brokerResponse{OK: false, Error: "permission denied"})
 }
+
+func TestUnixSocketBrokerHealthRoundTrip(t *testing.T) {
+	testBrokerWire(t, "health", []string{"broker"}, brokerResponse{OK: true, Output: []byte(`{"version":"0.1.174"}`)})
+}

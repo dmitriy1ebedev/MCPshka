@@ -13,7 +13,12 @@ const AuthorityRoot = "/var/lib/mcpshka-executor"
 
 // OpenAuthority never creates, migrates or repairs privileged storage. The
 // approved installer must prepare it. Workers and the daemon cannot open it.
-func OpenAuthority() (*Controller, error) {
+func OpenAuthority() (*Controller, error) { return openAuthority(context.Background(), false) }
+
+func openAuthority(ctx context.Context, readOnly bool) (*Controller, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if os.Geteuid() != 0 {
 		return nil, ErrHold
 	}
@@ -47,7 +52,13 @@ func OpenAuthority() (*Controller, error) {
 			return nil, ErrHold
 		}
 	}
-	db, e := statestore.Open(path)
+	var db *statestore.DB
+	var e error
+	if readOnly {
+		db, e = statestore.OpenReadOnlyContext(ctx, path)
+	} else {
+		db, e = statestore.Open(path)
+	}
 	if e != nil {
 		return nil, e
 	}

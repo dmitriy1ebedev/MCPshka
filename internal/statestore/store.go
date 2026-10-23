@@ -28,11 +28,23 @@ const (
 )
 
 type DB struct {
-	file    string
-	version int
+	file     string
+	version  int
+	readOnly bool
 }
 
-func Open(file string) (*DB, error) {
+func Open(file string) (*DB, error) { return openContext(context.Background(), file, false) }
+
+// OpenReadOnlyContext validates existing authority within the caller's budget.
+// It never creates a file, initializes a schema or uses a writable coprocess.
+func OpenReadOnlyContext(ctx context.Context, file string) (*DB, error) {
+	return openContext(ctx, file, true)
+}
+
+func openContext(parentCtx context.Context, file string, readOnly bool) (*DB, error) {
+	if err := parentCtx.Err(); err != nil {
+		return nil, err
+	}
 	file, err := filepath.Abs(file)
 	if err != nil {
 		return nil, err
@@ -53,7 +65,11 @@ func Open(file string) (*DB, error) {
 	if err != nil || !parent.IsDir() || parent.Mode().Perm()&0022 != 0 {
 		return nil, errors.New("state database requires a private writable parent")
 	}
-	fd, err := syscall.Open(file, syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0600)
+	flags := syscall.O_CREAT | syscall.O_RDWR | syscall.O_NOFOLLOW | syscall.O_CLOEXEC
+	if readOnly {
+		flags = syscall.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_CLOEXEC | syscall.O_NONBLOCK
+	}
+	fd, err := syscall.Open(file, flags, 0600)
 	if err != nil {
 		return nil, errors.New("state database open failed")
 	}
@@ -63,11 +79,11 @@ func Open(file string) (*DB, error) {
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
 		return nil, errors.New("state database must be a private regular file")
 	}
-	db := &DB{file: file}
+	db := &DB{file: file, readOnly: readOnly}
 	// Opening checks and initializes the schema before publishing the DB handle.
 	// One shared budget tolerates cold starts without extending ordinary queries
 	// or entering the coprocess path with its independent startup timeout.
-	ctx, cancel := context.WithTimeout(context.Background(), openTimeout)
+	ctx, cancel := context.WithTimeout(parentCtx, openTimeout)
 	defer cancel()
 	run := func(sql string) ([]byte, error) { return db.runOnceBudget(ctx, sql, openTimeout) }
 	out, err := run("PRAGMA user_version;")
@@ -79,6 +95,9 @@ func Open(file string) (*DB, error) {
 		return nil, errors.New("invalid state schema")
 	}
 	if db.version == 0 {
+		if readOnly {
+			return nil, errors.New("read-only authority schema unavailable")
+		}
 		out, err = run("SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%';")
 		if err != nil || strings.TrimSpace(string(out)) != "0" {
 			return nil, errors.New("unrecognized database; initialization refused")
@@ -278,7 +297,7 @@ func (db *DB) runContext(parent context.Context, sql string) ([]byte, error) {
 	if e := parent.Err(); e != nil {
 		return nil, e
 	}
-	if coprocessEnabled() {
+	if !db.readOnly && coprocessEnabled() {
 		out, err := coprocessFor(db.file).run(parent, sql)
 		if err != errNoCoprocessSlot {
 			return out, err
@@ -298,7 +317,12 @@ func (db *DB) runOnceBudget(parent context.Context, sql string, budget time.Dura
 	defer cancel()
 	// Each connection enforces a 64 MiB database ceiling. WAL and a snapshot
 	// can add another two bounded copies; output artifacts stay outside SQLite.
-	cmd := exec.CommandContext(ctx, "/usr/bin/sqlite3", "-safe", "-batch", "-bail", "-noheader", "-cmd", ".timeout 4000", "-cmd", ".limit length 8396800", "-cmd", "PRAGMA max_page_count=16384;", db.file)
+	args := []string{"-safe", "-batch", "-bail", "-noheader", "-cmd", ".timeout 4000", "-cmd", ".limit length 8396800", "-cmd", "PRAGMA max_page_count=16384;"}
+	if db.readOnly {
+		args = append(args, "-readonly")
+	}
+	args = append(args, db.file)
+	cmd := exec.CommandContext(ctx, "/usr/bin/sqlite3", args...)
 	if os.Geteuid() == 0 {
 		if info, err := os.Stat(db.file); err == nil {
 			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != 0 {
