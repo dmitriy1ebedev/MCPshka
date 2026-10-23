@@ -1,8 +1,11 @@
 package rootbroker
 
 import (
+	"strconv"
 	"strings"
 	"testing"
+
+	"mcpshka/internal/executor"
 )
 
 func TestExecutorContractRejectsCallerCommandAndPaths(t *testing.T) {
@@ -99,7 +102,7 @@ func TestLocalReleaseReadContract(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for _, args := range [][]string{{"release-read", id, "../receipt.json", "0"}, {"release-read", id, "controller", "-1"}, {"release-read", id, "broker", "33554433"}, {"release-receipt", id, id, "true"}} {
+	for _, args := range [][]string{{"release-read", id, "../receipt.json", "0"}, {"release-read", id, "controller", "-1"}, {"release-read", id, "broker", strconv.Itoa(executor.MaxReleaseImage + 1)}, {"release-receipt", id, id, "true"}} {
 		if validateExecutor(args) == nil {
 			t.Fatal(args)
 		}
