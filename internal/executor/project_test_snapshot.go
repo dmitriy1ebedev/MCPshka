@@ -121,7 +121,7 @@ func gitSnapshotReadEnv(ctx context.Context, repo string, env []string, args ...
 	}
 	var out snapshotBuffer
 	cmd.Stdout = &out
-	// Name the failing read: a bare HOLD hid a 160s deadline (BUG-20261023-80).
+	// Name the failing read: a bare HOLD hid a 160s deadline (BUG-20261023-81).
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("%w: git %s: %v", ErrHold, args[0], ctx.Err())
