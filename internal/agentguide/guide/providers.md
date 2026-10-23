@@ -10,3 +10,5 @@
 | H96 | деплой, verify, изолированные тесты проектов | прод: тяжёлое — по одному, с низким приоритетом |
 
 Состояние и остаток квот — `providers_status`. Где у площадки нет API (запуск GigaIDE, секреты GitVerse) — `browser_run` с сохранённой сессией владельца. Офлайн-образ CI для MosHub собирает GitVerse CI (`moshub-ci-image.yml`, секрет `MOSHUB_REGISTRY_TOKEN`), MosHub берёт его из переменной `MOSHUB_CI_IMAGE`.
+
+**Клиенты MCPshka.** ChatGPT — через туннель OpenAI (учётка `openai-tunnel`). Claude (claude.ai, приложения) — коннектор `https://mcpshka-faceid.tail346625.ts.net/mcp` через Tailscale Funnel: OAuth, каждое подключение подтверждает Face ID владельца, токен 24 ч с обновлением, действует от той же учётки (её отзыв отключает коннектор). Claude Code и агенты на H96 — локально `127.0.0.1:8765/mcp`. Админ-действия у всех требуют отдельного окна Face ID (`admin_session_*`).
