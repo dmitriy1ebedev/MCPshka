@@ -79,7 +79,7 @@ func (c *Controller) Health(ctx context.Context, now time.Time) (PermitHealth, e
 
 // HealthAuthority exposes no pins, source, commands, credentials or worker output.
 func HealthAuthority(ctx context.Context) (PermitHealth, error) {
-	c, err := OpenAuthority()
+	c, err := openAuthority(ctx, true)
 	if err != nil {
 		return PermitHealth{}, err
 	}
