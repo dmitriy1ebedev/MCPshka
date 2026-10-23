@@ -300,10 +300,16 @@ func prepareSealedTest(ctx context.Context, bootstrapID, repo, commit, pkg, purp
 	return prepareSealedTestWith(ctx, bootstrapID, repo, commit, pkg, purpose, profile, command, timeoutSeconds, nil, stage)
 }
 
+// preparablePackage admits every evidence kind; GitVerse's ci:gitverse was
+// missing, so GitVerse evidence never prepared (BUG-20261023-73).
+func preparablePackage(pkg string) bool {
+	return packageSnapshotPattern.MatchString(pkg) || pkg == recipeTestPackage || pkg == treeTestPackage || moduleSnapshot(pkg) || ciEvidencePackageValid(pkg)
+}
+
 // prepareSealedTestWith lets a caller add run-spec fields (runtime binds,
 // environment) that are sealed into the manifest with everything else.
 func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, purpose, profile string, command []string, timeoutSeconds int64, extend []func(*RunSpec), stage func(context.Context) (func(string) (string, error), error)) (Manifest, error) {
-	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || (!packageSnapshotPattern.MatchString(pkg) && pkg != recipeTestPackage && pkg != treeTestPackage && !moduleSnapshot(pkg) && pkg != ciEvidencePackage) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") {
+	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || !preparablePackage(pkg) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") {
 		return Manifest{}, fmt.Errorf("%w: prepare: invalid identity, repository path or privilege", ErrHold)
 	}
 	if (RunSpec{Profile: profile, Command: command, WorkspaceDevice: 1, WorkspaceInode: 1, TimeoutSeconds: timeoutSeconds}).validate() != nil {
