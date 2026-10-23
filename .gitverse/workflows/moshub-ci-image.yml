@@ -36,7 +36,13 @@ jobs:
           PLATFORMS: linux/amd64
         run: |
           echo "$TOKEN" | docker login registry-hub.mos.ru -u "${REGISTRY_USER:-lda6994}" --password-stdin
-          docker buildx create --use >/dev/null
+          # No docker daemon on GitVerse runners: build.sh falls back to buildah.
+          if ! docker info >/dev/null 2>&1; then
+            sudo -n true 2>/dev/null && S=sudo || S=
+            $S apt-get update -qq && $S apt-get install -y -qq --no-install-recommends buildah >/dev/null
+          else
+            docker buildx create --use >/dev/null
+          fi
           packaging/moshub/ci-image/build.sh | tee moshub-ci-image.txt
           docker logout registry-hub.mos.ru
       - name: Pinned image reference
