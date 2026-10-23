@@ -17,8 +17,22 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - name: Go tests
-        run: go test ./...
+      # Same as snapshot-contracts.yml: MCPshka refuses root on purpose, so
+      # tests run as an unprivileged user under tini (main failed as root).
+      - name: Git 2.44+ and tini, as on H96
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends software-properties-common tini
+          add-apt-repository -y ppa:git-core/ppa || echo "::warning::git-core PPA unreachable"
+          apt-get update -qq && apt-get install -y --no-install-recommends git
+      - name: Go tests (unprivileged)
+        run: |
+          id ci >/dev/null 2>&1 || useradd --create-home --uid 10001 ci
+          chown -R ci:ci "$GITHUB_WORKSPACE"
+          gobin="$(dirname "$(command -v go)")"
+          runuser -u ci -- env -i PATH="$gobin:/usr/bin:/bin" HOME=/home/ci LANG=C \
+            GOCACHE=/home/ci/.cache/go-build GOMODCACHE=/home/ci/go/pkg/mod GOFLAGS=-mod=readonly \
+            /usr/bin/tini -s -g -- go test -p 2 -count=1 ./...
       - name: Cloud fan-in contracts and deterministic source identity
         run: |
           python3 -B -m unittest discover -s packaging/cloud -p 'test_*.py'
