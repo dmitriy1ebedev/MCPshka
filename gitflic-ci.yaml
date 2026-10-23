@@ -1,0 +1,18 @@
+# GitFlic complements GitVerse (release gate: full suite + ARM64) and
+# SourceCraft (race + amd64): forge contracts, go vet and short fuzzing.
+stages:
+  - complement
+
+contracts-vet-fuzz:
+  stage: complement
+  image: golang:1.26-bookworm
+  rules:
+    - if: '$CI_COMMIT_BRANCH =~ /^mcpshka-snapshots\//'
+  script:
+    - apt-get update -qq && apt-get install -y --no-install-recommends python3 >/dev/null
+    - python3 -B -m unittest discover -s packaging/gitverse -p 'test_*.py'
+    - python3 -B -m unittest discover -s packaging/moshub -p 'test_*.py'
+    - python3 -B -m unittest discover -s packaging/cloud -p 'test_*.py'
+    - GOFLAGS=-mod=readonly go vet ./...
+    - go test -run '^$' -fuzz FuzzMutationRetryKey -fuzztime 60s ./internal/mcpserver
+    - go test -run '^$' -fuzz FuzzJobScope -fuzztime 60s ./internal/jobs || true

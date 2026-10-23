@@ -1,0 +1,30 @@
+# SourceCraft complements GitVerse (the release gate runs the full suite and
+# the ARM64 build there): race detector on the concurrency-heavy packages and
+# an amd64 build. Only immutable snapshot branches start it.
+on:
+  push:
+    - workflows: [complement]
+      filter:
+        branches: ["mcpshka-snapshots/**"]
+
+workflows:
+  complement:
+    settings:
+      max_cube_duration: 30m
+    tasks:
+      - race-and-amd64
+
+tasks:
+  - name: race-and-amd64
+    cubes:
+      - name: race
+        image: docker.io/library/golang:1.26-bookworm
+        script:
+          - go version
+          - GOFLAGS=-mod=readonly go test -race -p 2 -count=1 ./internal/selfheal ./internal/projectlease ./internal/jobs ./internal/integrationqueue ./internal/idempotency ./internal/statestore ./internal/agents ./internal/healthlayer ./internal/authn
+      - name: amd64
+        image: docker.io/library/golang:1.26-bookworm
+        script:
+          - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/mcpshka-amd64 ./cmd/mcpshka
+          - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/mcpshka-broker-amd64 ./cmd/mcpshka-broker
+          - ls -l /tmp/mcpshka-amd64 /tmp/mcpshka-broker-amd64
