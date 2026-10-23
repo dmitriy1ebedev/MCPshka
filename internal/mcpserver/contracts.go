@@ -164,6 +164,7 @@ type toolRegistry struct {
 func (r *toolRegistry) validate() {
 	for name, readOnly := range r.tools {
 		if readOnly {
+			// Status probes such as self_heal_status have no mutation/replay contract.
 			continue
 		}
 		c, ok := mutationContracts[name]

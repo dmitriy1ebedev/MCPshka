@@ -13,6 +13,7 @@ func TestRussianGoalsResolveToTheRightTool(t *testing.T) {
 		{"перезапусти контейнер", "docker_restart"},
 		{"покажи логи службы", "service_logs"},
 		{"разберись что с хостом", "host_triage"},
+		{"самолечение контейнеров", "self_heal_status"},
 		{"состояние сущности умного дома", "ha_state"},
 		{"прочитать файл", "fs_read"},
 		{"какие изменения в гите", "git_diff"},

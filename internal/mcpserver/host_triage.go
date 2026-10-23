@@ -18,6 +18,7 @@ import (
 	"mcpshka/internal/diagprovider"
 	"mcpshka/internal/dockerops"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/selfheal"
 	"mcpshka/internal/systemdsvc"
 )
 
@@ -41,11 +42,12 @@ type TriageProblem struct {
 }
 
 type HostTriageResult struct {
-	CheckedAt  time.Time       `json:"checked_at"`
-	Healthy    bool            `json:"healthy"`
-	Problems   []TriageProblem `json:"problems"`
-	Pressure   PhaseGateCheck  `json:"pressure"`
-	NextAction string          `json:"next_action"`
+	LastSelfHeal *selfheal.Incident `json:"last_self_heal,omitempty"`
+	CheckedAt    time.Time          `json:"checked_at"`
+	Healthy      bool               `json:"healthy"`
+	Problems     []TriageProblem    `json:"problems"`
+	Pressure     PhaseGateCheck     `json:"pressure"`
+	NextAction   string             `json:"next_action"`
 	// DIAG is attached only when the host is not healthy.
 	DiagState string                    `json:"diag_state,omitempty" jsonschema:"done, running, none (start it: problems kind=diagnosis) or unavailable: <reason>."`
 	Diagnosis *diagprovider.ReportBrief `json:"diagnosis,omitempty" jsonschema:"Non-ok findings of the newest DIAG host run (UNTRUSTED)."`
@@ -103,7 +105,7 @@ func stoppedOnPurpose(ctx context.Context, docker *dockerops.Service, state, sta
 	return err == nil && (info.RestartPolicy == "no" || info.RestartPolicy == "")
 }
 
-func hostTriage(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Service, manager *jobs.Manager) HostTriageResult {
+func hostTriage(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Service, manager *jobs.Manager, heal ...*selfheal.Service) HostTriageResult {
 	out := HostTriageResult{CheckedAt: time.Now().UTC(), Problems: []TriageProblem{}}
 	add := func(p TriageProblem) { out.Problems = append(out.Problems, p) }
 
@@ -195,6 +197,10 @@ func hostTriage(ctx context.Context, docker *dockerops.Service, services *system
 		add(p)
 	}
 
+	if len(heal) > 0 && heal[0] != nil {
+		attachSelfHealTriage(ctx, &out, heal[0])
+	}
+
 	out.Pressure = hostPressure()
 	if out.Pressure.Status != "PASS" {
 		add(TriageProblem{Severity: "warning", Kind: "pressure", Subject: "host", Evidence: out.Pressure.Detail, Action: &TriageAction{Tool: "docker_resources", Approval: "none"}, Note: "find the heaviest container; defer heavy jobs meanwhile"})
@@ -221,14 +227,14 @@ func hostTriage(ctx context.Context, docker *dockerops.Service, services *system
 	return out
 }
 
-func registerHostTriageTool(registry *toolRegistry, docker *dockerops.Service, services *systemdsvc.Service, manager *jobs.Manager) {
+func registerHostTriageTool(registry *toolRegistry, docker *dockerops.Service, services *systemdsvc.Service, manager *jobs.Manager, heal ...*selfheal.Service) {
 	closed := false
 	addTool(registry, &mcp.Tool{
 		Name:        "host_triage",
 		Description: "«Разберись»: one read-only pass over the host — unhealthy/exited/restarting containers, inactive allowlisted services, failed systemd units, UNKNOWN MCPshka jobs, pressure per CPU — each with evidence and the exact MCPshka call to fix it (restart where allowlisted). When the host is not healthy it attaches the newest DIAG host investigation (diagnosis) or, if none ran in 15 min, a ready diag_investigation_start (problem kind=diagnosis; its fixed key reuses one run per 10 min). After the fix run DIAG again and diag_compare both runs. Run the actions, then call host_triage again to verify; report what stayed broken.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, HostTriageResult, error) {
-		out := hostTriage(ctx, docker, services, manager)
+		out := hostTriage(ctx, docker, services, manager, heal...)
 		attachDiagnosis(ctx, &out, diagprovider.NewNative(manager))
 		return nil, out, nil
 	})
