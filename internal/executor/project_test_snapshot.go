@@ -32,7 +32,7 @@ var packageSnapshotPattern = regexp.MustCompile("^internal/[a-z][a-z0-9]*$")
 var digestPattern = regexp.MustCompile("^[0-9a-f]{64}$")
 
 func validSource(s *SourceSnapshot) bool {
-	return s != nil && filepath.Clean(s.Repo) == s.Repo && strings.HasPrefix(s.Repo, "/root/repos/") && commitPattern.MatchString(s.Commit) && (packageSnapshotPattern.MatchString(s.Package) || s.Package == recipeTestPackage || s.Package == treeTestPackage || moduleSnapshot(s.Package) || s.Package == ciEvidencePackage) && digestPattern.MatchString(s.Digest)
+	return s != nil && filepath.Clean(s.Repo) == s.Repo && strings.HasPrefix(s.Repo, "/root/repos/") && commitPattern.MatchString(s.Commit) && preparablePackage(s.Package) && digestPattern.MatchString(s.Digest)
 }
 func snapshotDigest(path string) (string, error) {
 	return snapshotDigestLimited(path, 10000, 64<<20)
