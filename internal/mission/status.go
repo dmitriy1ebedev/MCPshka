@@ -1,0 +1,107 @@
+// Package mission projects observations into advice; it never owns or starts work.
+package mission
+
+import "time"
+
+const HeartbeatThreshold = 30 * time.Minute
+const CheckInterval = time.Minute
+
+type Observation struct {
+	Kind, ID, Path, Phase, UnitState string
+	EvidenceAt, ResetAt              time.Time
+	BlockedBy                        []string
+	Running                          bool
+}
+
+type Action struct {
+	Tool     string            `json:"tool"`
+	Args     map[string]string `json:"args"`
+	Approval string            `json:"approval"`
+}
+
+type Item struct {
+	Kind           string    `json:"kind"`
+	ID             string    `json:"id"`
+	Path           string    `json:"path"`
+	CurrentPhase   string    `json:"current_phase"`
+	State          string    `json:"state"`
+	EvidenceAge    *int64    `json:"evidence_age"` // seconds; nil means unavailable or future evidence
+	BlockedBy      []string  `json:"blocked_by"`
+	UnitState      string    `json:"unit_state"`
+	NextCheck      time.Time `json:"next_check"`
+	NextSafeAction Action    `json:"next_safe_action"`
+}
+
+type Report struct {
+	Trust                     string    `json:"trust"`
+	State                     string    `json:"state"`
+	CapturedAt                time.Time `json:"captured_at"`
+	HeartbeatThresholdSeconds int64     `json:"heartbeat_threshold_seconds"`
+	IndependentWorkAvailable  *bool     `json:"independent_work_available"`
+	FreeProjects              []string  `json:"free_projects"`
+	NextCheck                 time.Time `json:"next_check"`
+	Truncated                 bool      `json:"truncated"`
+	Items                     []Item    `json:"items"`
+}
+
+func Evaluate(now time.Time, observations []Observation, free []string, complete bool) Report {
+	r := Report{Trust: "UNTRUSTED", State: "ok", CapturedAt: now, HeartbeatThresholdSeconds: int64(HeartbeatThreshold / time.Second), FreeProjects: free, NextCheck: now.Add(CheckInterval), Truncated: !complete, Items: []Item{}}
+	if r.FreeProjects == nil {
+		r.FreeProjects = []string{}
+	}
+	if complete || len(free) > 0 {
+		available := len(free) > 0
+		r.IndependentWorkAvailable = &available
+	}
+	if !complete {
+		r.State = "unknown"
+	}
+	for _, o := range observations {
+		i := Item{Kind: o.Kind, ID: o.ID, Path: o.Path, CurrentPhase: o.Phase, State: "ok", BlockedBy: append([]string{}, o.BlockedBy...), UnitState: o.UnitState, NextCheck: now.Add(CheckInterval), NextSafeAction: Action{Tool: "project_lease_status", Args: map[string]string{"path": o.Path}, Approval: "none"}}
+		switch o.Kind {
+		case "agent_task":
+			i.NextSafeAction.Tool = "agent_task_status"
+			i.NextSafeAction.Args = map[string]string{"id": o.ID}
+		case "roadmap_run":
+			i.NextSafeAction.Tool = "roadmap_run_status"
+			i.NextSafeAction.Args = map[string]string{"id": o.ID}
+		case "integration":
+			i.NextSafeAction.Tool = "integration_status"
+			i.NextSafeAction.Args = map[string]string{"path": o.Path, "id": o.ID}
+		}
+		if o.EvidenceAt.IsZero() || o.EvidenceAt.After(now) {
+			i.State = "unknown"
+		} else {
+			age := int64(now.Sub(o.EvidenceAt) / time.Second)
+			i.EvidenceAge = &age
+		}
+		if len(i.BlockedBy) > 0 {
+			i.State = "degraded"
+		}
+		if o.Running {
+			if i.EvidenceAge != nil && now.Sub(o.EvidenceAt) >= HeartbeatThreshold {
+				i.BlockedBy = append(i.BlockedBy, "stalled_heartbeat")
+				i.State = "degraded"
+			}
+			if o.UnitState == "inactive" || o.UnitState == "failed" || o.UnitState == "not-found" {
+				i.BlockedBy = append(i.BlockedBy, "worker")
+				i.State = "degraded"
+			} else if o.UnitState != "active" && i.State == "ok" {
+				i.State = "unknown"
+			}
+		}
+		if o.ResetAt.After(now) {
+			i.NextCheck = o.ResetAt
+		}
+		if i.NextCheck.Before(r.NextCheck) {
+			r.NextCheck = i.NextCheck
+		}
+		if i.State == "degraded" {
+			r.State = "degraded"
+		} else if i.State == "unknown" && r.State == "ok" {
+			r.State = "unknown"
+		}
+		r.Items = append(r.Items, i)
+	}
+	return r
+}
