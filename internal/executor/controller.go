@@ -10,6 +10,7 @@ import (
 	"mcpshka/internal/statestore"
 	"os"
 	"regexp"
+	"time"
 )
 
 var ErrHold = errors.New("executor HOLD: admission or fencing unverified")
@@ -36,6 +37,7 @@ type Launch struct {
 	Identity *Identity `json:"identity,omitempty"`
 }
 type Snapshot struct {
+	CreatedAt  time.Time        `json:"created_at,omitempty"`
 	NextAction string           `json:"next_action,omitempty"`
 	Pin        Pin              `json:"pin"`
 	Revision   uint64           `json:"revision"`
@@ -69,7 +71,7 @@ func (c *Controller) Create(p Pin) error {
 	if !ok {
 		return ErrHold
 	}
-	b, _ := json.Marshal(Snapshot{Pin: p, Revision: 1, State: "ACTIVE", Launches: []Launch{}})
+	b, _ := json.Marshal(Snapshot{CreatedAt: time.Now().UTC(), Pin: p, Revision: 1, State: "ACTIVE", Launches: []Launch{}})
 	ok, e = c.db.PutIfAbsent(key(p), b)
 	if e != nil {
 		return e
