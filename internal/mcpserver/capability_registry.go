@@ -211,6 +211,10 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 }
 
 var capabilityAliases = map[string]string{
+
+	"executor_admin_stale_preview":   "executor stale orphan abandoned permit preview старые брошенные permit предпросмотр",
+	"executor_admin_stale_reconcile": "executor stale orphan abandoned permit reconcile закрыть брошенные permit сверка",
+
 	"self_heal_status":     "self healing repair status самолечение самовосстановление контейнеров история ремонтов лимиты",
 	"fs_find":              "find files search files найти файл поиск файлов",
 	"git_status":           "git status состояние гит",

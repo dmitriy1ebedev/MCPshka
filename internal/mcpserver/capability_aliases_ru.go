@@ -3,6 +3,10 @@ package mcpserver
 // toolAliasesRU are the Russian words owners and chat agents use for the
 // everyday tools; categoryAliases covers the rest at a lower weight.
 var toolAliasesRU = map[string]string{
+
+	"executor_admin_stale_preview":   "executor stale orphan abandoned permit preview старые брошенные permit предпросмотр",
+	"executor_admin_stale_reconcile": "executor stale orphan abandoned permit reconcile закрыть брошенные permit сверка",
+
 	"self_heal_status":         "self healing repair status самолечение самовосстановление контейнеров история ремонтов лимиты",
 	"docker_restart":           "перезапустить перезапуск контейнер докер",
 	"docker_logs":              "логи журнал контейнера докер",
