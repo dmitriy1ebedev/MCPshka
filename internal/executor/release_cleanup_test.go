@@ -139,6 +139,14 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 			orphanEvidence = path
 		}
 	}
+	// A plan staged by the service user before 0.1.149 (here: a second hard
+	// link, rejected by the same localRead check) must not stop the sweep
+	// (BUG-20261024-89).
+	legacyPlan := filepath.Join(layout.bin, "mcpshka-coordinated-release-0.1.0.json")
+	write(legacyPlan, []byte(`{"version":"0.1.0"}`))
+	if err := os.Link(legacyPlan, filepath.Join(base, "legacy-plan-link")); err != nil {
+		t.Fatal(err)
+	}
 	layout.manifest = func(id string) (Manifest, error) {
 		m, ok := manifests[id]
 		if !ok {
@@ -166,7 +174,7 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 			}
 		}
 	}
-	for _, path := range []string{orphanEvidence, unexpectedPart, unexpectedPlan, legacyWorkspace, evidence, filepath.Join(layout.authority, "release-artifacts", buildID, "receipt.json"), filepath.Join(layout.bin, "mcpshka-0.1.2.candidate"), filepath.Join(layout.bin, "mcpshka-0.1.3.candidate"), filepath.Join(layout.bin, "mcpshka-0.1.4.candidate")} {
+	for _, path := range []string{legacyPlan, orphanEvidence, unexpectedPart, unexpectedPlan, legacyWorkspace, evidence, filepath.Join(layout.authority, "release-artifacts", buildID, "receipt.json"), filepath.Join(layout.bin, "mcpshka-0.1.2.candidate"), filepath.Join(layout.bin, "mcpshka-0.1.3.candidate"), filepath.Join(layout.bin, "mcpshka-0.1.4.candidate")} {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("protected %s: %v", path, err)
 		}

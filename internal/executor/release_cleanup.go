@@ -161,13 +161,13 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 	}
 	entries, err := os.ReadDir(layout.bin)
 	if err != nil || len(entries) > 8192 {
-		return plan, ErrHold
+		return plan, fmt.Errorf("%w: cleanup plan check 1", ErrHold)
 	}
 	history := cleanupHistory{Images: map[string]bool{}, Builds: map[string]string{}, Operations: map[string]string{}, Times: map[string]time.Time{}}
 	raw, e := c.db.GetContext(ctx, cleanupHistoryKey)
 	if e == nil {
 		if json.Unmarshal(raw, &history) != nil || history.Images == nil || history.Builds == nil || history.Operations == nil || history.Times == nil {
-			return plan, ErrHold
+			return plan, fmt.Errorf("%w: cleanup plan check 2", ErrHold)
 		}
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return plan, e
@@ -180,11 +180,15 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 		path := filepath.Join(layout.bin, entry.Name())
 		raw, err := localRead(path, 16384, layout.uid)
 		if err != nil {
-			return plan, err
+			// Releases up to 0.1.148 were staged by the service user: such a
+			// plan is not evidence, but it must not stop the whole sweep
+			// (BUG-20261024-89). Unknown files are kept.
+			plan.Items = append(plan.Items, ReleaseCleanupItem{Path: path, Action: "keep", Reason: "untrusted release plan (owner or type); not evidence"})
+			continue
 		}
 		var u cleanupUpgrade
 		if json.Unmarshal(raw, &u) != nil || !cleanupVersion.MatchString(u.Version) || !cleanupVersion.MatchString(u.CurrentVersion) || !idPattern.MatchString(u.Operation) || !digestPattern.MatchString(u.Image) || !digestPattern.MatchString(u.Previous) || !digestPattern.MatchString(u.Broker) || !digestPattern.MatchString(u.PreviousBroker) {
-			return plan, ErrHold
+			return plan, fmt.Errorf("%w: cleanup plan check 3", ErrHold)
 		}
 		u.state = history.Operations[u.Operation]
 		u.at = history.Times[u.Operation]
@@ -194,7 +198,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 			return plan, e
 		}
 		if len(events) > 128 {
-			return plan, ErrHold
+			return plan, fmt.Errorf("%w: cleanup plan check 4", ErrHold)
 		}
 		for i := len(events) - 1; i >= 0; i-- {
 			if !strings.HasSuffix(events[i].Name(), ".json") {
@@ -208,7 +212,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 				State string `json:"state"`
 			}
 			if json.Unmarshal(raw, &ev) != nil {
-				return plan, ErrHold
+				return plan, fmt.Errorf("%w: cleanup plan check 5", ErrHold)
 			}
 			st, e := events[i].Info()
 			if e != nil {
@@ -285,7 +289,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 			}
 			var s Snapshot
 			if json.Unmarshal(raw, &s) != nil || !validPin(s.Pin) || permitKey != key(s.Pin) {
-				return plan, ErrHold
+				return plan, fmt.Errorf("%w: cleanup plan check 6", ErrHold)
 			}
 			snapshots[s.Pin.PermitID] = s
 			m, e := layout.manifest(s.Pin.PermitID)
@@ -296,10 +300,10 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 					unknownManifests[s.Pin.PermitID] = true
 					continue
 				}
-				return plan, ErrHold
+				return plan, fmt.Errorf("%w: cleanup plan check 7", ErrHold)
 			}
 			if m.Pin != s.Pin {
-				return plan, ErrHold
+				return plan, fmt.Errorf("%w: cleanup plan check 8", ErrHold)
 			}
 			if m.Source == nil {
 				continue
@@ -318,7 +322,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 				if e == nil {
 					var r releaseprep.LocalReceipt
 					if json.Unmarshal(raw, &r) != nil || r.BuildPermit != b.Permit || r.SourceSHA != b.Commit {
-						return plan, ErrHold
+						return plan, fmt.Errorf("%w: cleanup plan check 9", ErrHold)
 					}
 					b.Image = r.BinarySHA
 					b.Broker = r.BrokerSHA
@@ -331,7 +335,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 		}
 		after = keys[len(keys)-1]
 		if len(snapshots) > 8192 {
-			return plan, ErrHold
+			return plan, fmt.Errorf("%w: cleanup plan check 10", ErrHold)
 		}
 	}
 	keep := protectedReleasePermits(builds, manifests, installed, [2]string{image, current.Previous})
