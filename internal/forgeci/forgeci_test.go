@@ -10,6 +10,7 @@ const sha = "59f7e51a05d78a315218db016712328bac8e666e"
 func TestArgvFixedScripts(t *testing.T) {
 	for _, tc := range []struct{ provider, mode, want string }{
 		{"gitverse", "publish", Root + "/packaging/gitverse/snapshot_immutable.py publish --commit " + sha},
+		{"gitverse", "rerun", Root + "/packaging/gitverse/ci_rerun.py --commit " + sha},
 		{"gitverse", "status", Root + "/packaging/gitverse/ci_status.py --branch mcpshka-snapshots/" + sha},
 		{"moshub", "plan", Root + "/packaging/moshub/snapshot.py plan --commit " + sha},
 		{"moshub", "status", Root + "/packaging/moshub/ci_status.py " + sha},
@@ -26,7 +27,7 @@ func TestArgvFixedScripts(t *testing.T) {
 
 func TestArgvRejects(t *testing.T) {
 	for _, tc := range [][3]string{
-		{"github", "publish", sha}, {"gitverse", "push", sha}, {"moshub", "publish", "HEAD"},
+		{"moshub", "rerun", sha}, {"github", "publish", sha}, {"gitverse", "push", sha}, {"moshub", "publish", "HEAD"},
 		{"gitverse", "publish", sha[:12]}, {"gitverse", "publish", strings.ToUpper(sha)},
 		{"gitverse", "publish", sha + " --force"}, {"../gitverse", "publish", sha},
 	} {

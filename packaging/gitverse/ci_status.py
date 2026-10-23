@@ -61,7 +61,7 @@ def interpret(payload, branch, expected):
     for item in runs:
         if not isinstance(item, dict):
             raise ValueError("invalid_run")
-        if item.get("ref") != "refs/heads/" + branch or item.get("event") != "push":
+        if item.get("ref") != "refs/heads/" + branch or item.get("event") not in ("push", "workflow_dispatch"):
             continue
         head = item.get("commit_sha")
         if not isinstance(head, str) or not SHA.fullmatch(head):
@@ -87,6 +87,7 @@ def interpret(payload, branch, expected):
         # A documented "completed" without a conclusion remains UNKNOWN.
         matched.append({"id": ident, "head_sha": head, "status": status,
                         "conclusion": conclusion})
+    matched = sorted(matched, key=lambda run: run["id"], reverse=True)[:1]
     complete = count == len(runs)
     state = "HOLD"
     if complete and matched and all(x["status"] in ("completed", "success")
@@ -112,7 +113,7 @@ def main():
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
         runs, total = [], None
         for page in range(1, MAX_PAGES + 1):
-            query = urllib.parse.urlencode({"event": "push", "per_page": str(PER_PAGE), "page": str(page)})
+            query = urllib.parse.urlencode({"per_page": str(PER_PAGE), "page": str(page)})
             req = urllib.request.Request(URL + "?" + query, headers={
                 "Authorization": "Bearer " + secret,
                 "Accept": "application/vnd.gitverse.object+json;version=latest"})

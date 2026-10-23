@@ -95,37 +95,43 @@ func FetchGitVerse(ctx context.Context, h *http.Client, base, token, commit, tre
 	for _, name := range GitVerseRequiredChecks {
 		required[name] = true
 	}
-	// The API offers no reliable ref filter: read bounded pages, match locally.
+	// Select the newest eligible run, independent of API ordering. Never fill
+	// missing jobs in a pending dispatch from an older successful push.
+	var latest gitverseRun
 	for page := 1; page <= 3; page++ {
 		var listing struct {
 			WorkflowRuns []gitverseRun `json:"workflow_runs"`
 		}
-		if err := c.gitverseGet(ctx, gitverseRepoPath+"/actions/runs?event=push&per_page=50&page="+strconv.Itoa(page), &listing); err != nil {
+		if err := c.gitverseGet(ctx, gitverseRepoPath+"/actions/runs?per_page=50&page="+strconv.Itoa(page), &listing); err != nil {
 			return Evidence{}, err
 		}
-		runs := listing.WorkflowRuns
-		for _, r := range runs {
-			if r.Ref != ref || r.CommitSHA != snapshot {
-				continue
-			}
-			var jobs struct {
-				Jobs []gitverseJob `json:"jobs"`
-			}
-			if err := c.gitverseGet(ctx, gitverseRepoPath+"/actions/runs/"+strconv.FormatInt(r.ID, 10)+"/jobs", &jobs); err != nil {
-				return Evidence{}, err
-			}
-			for _, j := range jobs.Jobs {
-				if !required[j.Name] || j.RunID != r.ID {
-					continue
-				}
-				if _, seen := ev.Checks[j.Name]; seen {
-					continue // runs are newest first; keep the latest
-				}
-				ev.Checks[j.Name] = j.Status // GitVerse reports success directly
+		for _, r := range listing.WorkflowRuns {
+			if r.Ref == ref && r.CommitSHA == snapshot && (r.Event == "push" || r.Event == "workflow_dispatch") && r.ID > latest.ID {
+				latest = r
 			}
 		}
-		if len(runs) < 50 {
+		if len(listing.WorkflowRuns) < 50 {
 			break
+		}
+		if page == 3 {
+			return Evidence{}, fmt.Errorf("%w: incomplete GitVerse run listing", ErrHold)
+		}
+	}
+	if latest.ID > 0 {
+		var jobs struct {
+			Jobs []gitverseJob `json:"jobs"`
+		}
+		if err := c.gitverseGet(ctx, gitverseRepoPath+"/actions/runs/"+strconv.FormatInt(latest.ID, 10)+"/jobs", &jobs); err != nil {
+			return Evidence{}, err
+		}
+		ids := map[string]int64{}
+		for _, j := range jobs.Jobs {
+			if required[j.Name] && j.RunID == latest.ID {
+				if previous, seen := ids[j.Name]; !seen || j.ID > previous {
+					ids[j.Name] = j.ID
+					ev.Checks[j.Name] = j.Status
+				}
+			}
 		}
 	}
 	if len(ev.Checks) != len(GitVerseRequiredChecks) {

@@ -1,12 +1,14 @@
 name: MCPshka GitVerse snapshot contracts
 
 on:
+  workflow_dispatch:
   push:
     branches:
       - 'mcpshka-snapshots/**'
 
 jobs:
   snapshot-contracts:
+    if: startsWith(gitverse.ref, 'refs/heads/mcpshka-snapshots/')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -33,6 +35,7 @@ jobs:
   # Full release suite on the exact snapshot tree: the second CI the MCPshka
   # integration gate accepts (evidence=gitverse) when GitHub is unavailable.
   release-suite:
+    if: startsWith(gitverse.ref, 'refs/heads/mcpshka-snapshots/')
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
