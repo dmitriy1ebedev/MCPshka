@@ -88,6 +88,8 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 				// as host_triage already says; lampac kept health degraded.
 				if stoppedOnPurpose(ctx, docker, c.State, c.Status, c.Name) {
 					status = "stopped"
+				} else if strings.Contains(strings.ToLower(c.Status), "unhealthy") {
+					status = "unhealthy" // zigbee2mqtt read "running" while it was down
 				}
 				summary[c.Name] = status
 				if status != "running" && status != "stopped" || strings.Contains(strings.ToLower(c.Status), "unhealthy") {
@@ -146,7 +148,9 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 			state := "ok"
 			if v.CapturedAt.IsZero() {
 				state = "unknown"
-			} else if !v.Ready || time.Since(v.CapturedAt) > 5*time.Minute || v.CapturedAt.After(time.Now().Add(time.Second)) {
+			} else if !v.Ready || v.CapturedAt.After(time.Now().Add(time.Second)) {
+				// Ready already means the index revision equals the knowledge
+				// revision; age alone flagged an unchanged index stale.
 				state = "stale"
 			}
 			return healthSample(state, v)

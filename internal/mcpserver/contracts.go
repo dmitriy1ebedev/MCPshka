@@ -335,6 +335,10 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		args["limit"] = 1024
 	case "fs_stat":
 		args["path"] = in["path"]
+	case "release_apply_status", "diag_release_status":
+		// Without the version the before-probe refused and both installs
+		// were unusable through the contract (BUG-20261023-75).
+		args["version"] = in["version"]
 	case "roadmap_run_status":
 		args["path"] = in["path"]
 	case "project_lease_status", "project_onboard_preview":

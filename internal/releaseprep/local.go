@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"mcpshka/internal/brokerclient"
@@ -163,6 +164,23 @@ func readLocalImageUntil(ctx context.Context, permit, name, want string, call lo
 		return nil, err
 	}
 	part := filepath.Join(localPartsDir, permit+"-"+name+".part")
+	// A verified image survives the call that read it: the broker image did
+	// not fit in the same call, the controller was dropped from memory and
+	// read again forever (BUG-20261023-74).
+	done := filepath.Join(localPartsDir, permit+"-"+name+".done")
+	if old, _ := filepath.Glob(filepath.Join(localPartsDir, "*.done")); len(old) > 0 {
+		for _, f := range old {
+			if !strings.HasPrefix(filepath.Base(f), permit+"-") {
+				os.Remove(f)
+			}
+		}
+	}
+	if data, err := os.ReadFile(done); err == nil {
+		if sum(data) == want {
+			return data, nil
+		}
+		os.Remove(done)
+	}
 	data, err := os.ReadFile(part)
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
@@ -200,8 +218,9 @@ func readLocalImageUntil(ctx context.Context, permit, name, want string, call lo
 		os.Remove(part)
 		return nil, errInvalid
 	}
-	// Staging keeps the verified bytes; a repeated step reads them afresh.
-	os.Remove(part)
+	if err := os.Rename(part, done); err != nil {
+		os.Remove(part)
+	}
 	return data, nil
 }
 

@@ -284,6 +284,9 @@ func passkeyOptions(id string) (passkeyPublic, error) {
 		}
 		return passkeyPublic{PlanVersion: p.PlanVersion, TaskID: p.ID, State: "pending", Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, Policy: p.Policy, Purpose: p.Purpose}, nil
 	}
+	if p.PlanVersion == rootTaskPlanVersion && p.Scope == connectorScope && p.Owner == connectorOwner {
+		return connectorPublic(p, origin), nil
+	}
 	if p.PlanVersion != rootTaskPlanVersion || p.Scope != "homeassistant_automations" {
 		return passkeyPublic{}, errors.New("unsupported approval plan version; prepare a new task")
 	}
@@ -424,11 +427,24 @@ func RunPasskey(ctx context.Context, args []string) ([]byte, error) {
 		if json.Unmarshal(raw, &prepared) != nil {
 			return nil, errors.New("invalid approval purpose")
 		}
-		if prepared.Scope == adminSessionScope {
+		switch prepared.Scope {
+		case adminSessionScope:
 			out, e = adminPasskeyFinish(args[1], args[2])
-		} else {
+		case connectorScope:
+			out, e = connectorFinish(args[1], args[2])
+		default:
 			out, e = passkeyFinish(ctx, args[1], args[2])
 		}
+	case "connector-begin":
+		if len(args) != 3 {
+			return nil, errors.New("connector-begin requires id and binding")
+		}
+		out, e = connectorBegin(args[1], args[2])
+	case "connector-consume":
+		if len(args) != 3 {
+			return nil, errors.New("connector-consume requires id and binding")
+		}
+		out, e = connectorConsume(args[1], args[2])
 	default:
 		return nil, errors.New("unsupported passkey action")
 	}

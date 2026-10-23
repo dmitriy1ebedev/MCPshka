@@ -66,7 +66,7 @@ func TestPasskeyOnlyHandlerExcludesControlPlane(t *testing.T) {
 	t.Setenv("MCPSHKA_PASSKEY_ORIGIN", "https://confirm.example.test")
 	for _, path := range []string{"/mcp", "/artifacts/secret", "/healthz"} {
 		w := httptest.NewRecorder()
-		passkeyOnlyHandler().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://confirm.example.test"+path, nil))
+		passkeyOnlyHandler(nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://confirm.example.test"+path, nil))
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("public handler leaked %s: %d", path, w.Code)
 		}

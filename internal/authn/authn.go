@@ -256,3 +256,27 @@ func validIdentity(id string) bool {
 	}
 	return true
 }
+
+// IdentityByID returns the registry identity of a credential without its
+// token: an OAuth connector acts as that credential, and revoking or expiring
+// the credential also cuts the connector off.
+func (a *Authenticator) IdentityByID(id string, source string) (Identity, error) {
+	if a == nil || a.registryPath == "" {
+		return Identity{}, errors.New("auth registry required")
+	}
+	reg, err := loadRegistry(a.registryPath)
+	if err != nil {
+		return Identity{}, err
+	}
+	now := time.Now().UTC()
+	for _, cred := range reg.Credentials {
+		if cred.ID != id {
+			continue
+		}
+		if cred.Revoked || !cred.ExpiresAt.IsZero() && !now.Before(cred.ExpiresAt) {
+			return Identity{}, errors.New("credential revoked or expired")
+		}
+		return Identity{ID: cred.ID, Source: source, Role: cred.Role, Scopes: append([]string(nil), cred.Scopes...)}, nil
+	}
+	return Identity{}, errors.New("credential not found")
+}

@@ -1142,8 +1142,14 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 	}
 	defer stop()
 
-	// Optional Face ID portal has a separate socket: never expose the MCP API
-	// through Tailscale Serve. A missing origin disables the listener entirely.
+	mainHandler, mcpHandler := httpHandlers(manager, files, authenticator, artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive), coordinator)
+	// Optional Face ID portal has a separate socket. MCP is reachable there
+	// only through the OAuth connector (MCPSHKA_OAUTH_ISSUER), never with the
+	// static bearer tokens. A missing origin disables the listener entirely.
+	connector, err := newOAuthServer(manager.Database(), authenticator, mcpHandler)
+	if err != nil {
+		return fmt.Errorf("OAuth connector setup: %w", err)
+	}
 	portalListener, err := openPasskeyListener()
 	if err != nil {
 		return fmt.Errorf("passkey listener setup: %w", err)
@@ -1151,7 +1157,7 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 	var portalServer *http.Server
 	var portalErrors chan error
 	if portalListener != nil {
-		portalServer = &http.Server{Handler: passkeyOnlyHandler(), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
+		portalServer = &http.Server{Handler: passkeyOnlyHandler(connector), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
 		portalErrors = make(chan error, 1)
 		go func() { portalErrors <- portalServer.Serve(portalListener) }()
 		defer portalServer.Close()
@@ -1159,7 +1165,7 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           httpHandlerWithCoordinator(manager, files, authenticator, artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive), coordinator),
+		Handler:           mainHandler,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       90 * time.Second,
 	}
@@ -1228,6 +1234,13 @@ func httpHandlerWithAuthenticator(manager *jobs.Manager, files *filesystem.Servi
 }
 
 func httpHandlerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, authenticator *authn.Authenticator, artifactManager *artifacts.Manager, c *workflowCoordinator) http.Handler {
+	mux, _ := httpHandlers(manager, files, authenticator, artifactManager, c)
+	return mux
+}
+
+// httpHandlers returns the loopback API and the bare MCP handler the OAuth
+// connector mounts behind its own token check on the public portal.
+func httpHandlers(manager *jobs.Manager, files *filesystem.Service, authenticator *authn.Authenticator, artifactManager *artifacts.Manager, c *workflowCoordinator) (*http.ServeMux, http.Handler) {
 	server := newServerWithCoordinator(manager, files, artifactManager, c)
 	mcpHandler := mcp.NewStreamableHTTPHandler(
 		func(r *http.Request) *mcp.Server { return server },
@@ -1249,7 +1262,7 @@ func httpHandlerWithCoordinator(manager *jobs.Manager, files *filesystem.Service
 	})
 	mux.Handle("/mcp", bearerAuth(authenticator, mcpHandler))
 	mux.Handle("/artifacts/", bearerAuth(authenticator, artifactDownloadHandler(artifactManager)))
-	return mux
+	return mux, mcpHandler
 }
 
 func artifactDownloadHandler(manager *artifacts.Manager) http.Handler {

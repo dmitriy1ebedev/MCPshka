@@ -146,7 +146,9 @@ func hostTriage(ctx context.Context, docker *dockerops.Service, services *system
 
 	if list, err := services.List(ctx); err == nil {
 		for _, s := range list.Services {
-			if s.ActiveState == "active" || s.LoadState == "not-found" {
+			// A unit disabled on purpose (laned until LANE ships) is not down;
+			// it showed critical once 0.1.174 made it status-readable.
+			if s.ActiveState == "active" || s.LoadState == "not-found" || s.ActiveState == "inactive" && s.UnitFileState == "disabled" {
 				continue
 			}
 			p := TriageProblem{Severity: "critical", Kind: "service", Subject: s.Service, Evidence: fmt.Sprintf("%s/%s result=%s", s.ActiveState, s.SubState, s.Result)}

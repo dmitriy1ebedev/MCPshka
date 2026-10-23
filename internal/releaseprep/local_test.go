@@ -206,6 +206,28 @@ func TestLocalImageCollectionResumesAcrossCalls(t *testing.T) {
 		t.Fatal("resumed image", err, reads)
 	}
 	if _, err := os.Stat(filepath.Join(localPartsDir, strings.Repeat("d", 32)+"-controller.part")); !os.IsNotExist(err) {
-		t.Fatal("part file kept after a verified image", err)
+		t.Fatal("part file kept after a verified image", err) // renamed to .done
+	}
+}
+
+// The verified controller must survive into the call that finishes the
+// broker; it was read again from zero forever (BUG-20261023-74).
+func TestVerifiedImageSurvivesTheCall(t *testing.T) {
+	stagingFixture(t)
+	image := append([]byte("\x7fELF\x02\x01"), make([]byte, 40000)...)
+	image[18] = 183
+	call := func(_ context.Context, family string, args ...string) ([]byte, error) {
+		off, _ := strconv.Atoi(args[3])
+		end := min(off+32768, len(image))
+		return canonical(map[string]any{"data": image[off:end], "eof": end == len(image)}), nil
+	}
+	permit := strings.Repeat("e", 32)
+	if _, err := readLocalImageUntil(context.Background(), permit, "controller", sum(image), call, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	broken := func(context.Context, string, ...string) ([]byte, error) { return nil, errors.New("must not read again") }
+	got, err := readLocalImageUntil(context.Background(), permit, "controller", sum(image), broken, time.Time{})
+	if err != nil || !bytes.Equal(got, image) {
+		t.Fatal("verified image read again", err)
 	}
 }
