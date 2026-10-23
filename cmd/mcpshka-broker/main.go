@@ -57,6 +57,13 @@ func main() {
 			os.Exit(1)
 		}
 		os.Stdout.Write(raw)
+	case "host-cleanup-worker":
+		raw, err := rootbroker.RunHostCleanupWorker()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "host cleanup:", err)
+			os.Exit(1)
+		}
+		os.Stdout.Write(raw)
 	case "integration-admin-worker":
 		raw, err := rootbroker.RunIntegrationAdminWorker(os.Args[2:])
 		if err != nil {
@@ -295,6 +302,12 @@ func serve() error {
 		executor.RunIntegrationMaintenance(maintenanceCtx, func(err error) { fmt.Fprintf(os.Stderr, "integration executor recovery: %.512s\n", err) })
 	}()
 	defer func() { cancelMaintenance(); <-integrationDone }()
+	cleanupDone := make(chan struct{})
+	go func() {
+		defer close(cleanupDone)
+		rootbroker.RunHostCleanup(maintenanceCtx, func(err error) { fmt.Fprintf(os.Stderr, "host cleanup: %.512s\n", err) })
+	}()
+	defer func() { cancelMaintenance(); <-cleanupDone }()
 	srv := &rootbroker.Server{Config: cfg, AllowedUID: uint32(uid64), AllowedPID: mcpshkaMainPID, MaxConcurrent: 8}
 	return srv.Serve(ctx, ln)
 }

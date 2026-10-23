@@ -1,0 +1,539 @@
+package executor
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+
+	"mcpshka/internal/releaseprep"
+)
+
+type cleanupBuild struct{ Permit, Commit, Tree, Image, Broker string }
+
+// A sealed build with no installation proof is still a future release. Keep
+// every test of its commit, including evidence sealed before release_local.
+func protectedReleasePermits(builds []cleanupBuild, manifests map[string]string, installed map[string]bool, images [2]string) map[string]bool {
+	keep, commits := map[string]bool{}, map[string]bool{}
+	for _, b := range builds {
+		if b.Image == "" || !installed[b.Image] || b.Image == images[0] || b.Image == images[1] {
+			keep[b.Permit], commits[b.Commit] = true, true
+		}
+	}
+	for id, commit := range manifests {
+		if commits[commit] {
+			keep[id] = true
+		}
+	}
+	return keep
+}
+
+type ReleaseCleanupItem struct {
+	Path   string `json:"path"`
+	Action string `json:"action"`
+	Reason string `json:"reason"`
+}
+type ReleaseCleanupPlan struct {
+	CapturedAt time.Time            `json:"captured_at"`
+	Current    string               `json:"current"`
+	Rollback   string               `json:"rollback"`
+	Items      []ReleaseCleanupItem `json:"items"`
+	Deleted    int                  `json:"deleted"`
+	Skipped    int                  `json:"skipped"`
+	history    cleanupHistory
+}
+type cleanupHistory struct {
+	Images     map[string]bool      `json:"images"`
+	Builds     map[string]string    `json:"builds"`
+	Operations map[string]string    `json:"operations"`
+	Times      map[string]time.Time `json:"times"`
+}
+
+const cleanupHistoryKey = "executor/cleanup/history.json"
+
+type cleanupUpgrade struct {
+	Version        string `json:"version"`
+	CurrentVersion string `json:"current_version"`
+	Operation      string `json:"operation_id"`
+	Image          string `json:"controller_sha256"`
+	Previous       string `json:"current_controller_sha256"`
+	Tree           string `json:"source_tree"`
+	Broker         string `json:"broker_sha256"`
+	PreviousBroker string `json:"current_broker_sha256"`
+	state          string
+	at             time.Time
+}
+
+var cleanupVersion = regexp.MustCompile(`^0\.[0-9]{1,4}\.[0-9]{1,6}$`)
+var cleanupBinary = regexp.MustCompile(`^mcpshka(?:-broker)?-(0\.[0-9]{1,4}\.[0-9]{1,6})(?:\.[0-9a-f]{12})?(?:\.candidate)?(?:\.ci-receipt\.json|\.release-plan\.json)?$`)
+
+// Maintenance is root-only and uses the deployment lock shared with apply.
+// The plan is regenerated while locked; persisted plans never authorize deletion.
+func MaintainReleaseStorage(ctx context.Context, apply bool) (ReleaseCleanupPlan, error) {
+	var plan ReleaseCleanupPlan
+	c, err := OpenAuthority()
+	if err != nil {
+		return plan, err
+	}
+	err = withCandidateDeploymentLock(ctx, func() error {
+		var err error
+		plan, err = c.releaseCleanupPlan(ctx)
+		if err != nil || !apply {
+			return err
+		}
+		raw, err := json.Marshal(plan.history)
+		if err != nil {
+			return err
+		}
+		if err := c.db.Put(cleanupHistoryKey, raw); err != nil {
+			return err
+		}
+		for index, item := range plan.Items {
+			if item.Action != "delete" {
+				continue
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			// Re-read pins for every mutation; fencing and release protection must
+			// still hold, even when an earlier item in this sweep was removed.
+			fresh, err := c.releaseCleanupPlan(ctx)
+			if err != nil {
+				return err
+			}
+			allowed := false
+			for _, x := range fresh.Items {
+				if x.Path == item.Path && x.Action == "delete" {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				continue
+			}
+			if err := removeCleanupPath(ctx, item.Path); err != nil {
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				plan.Skipped++
+				plan.Items[index].Action = "keep"
+				plan.Items[index].Reason = "unsafe or unavailable; preserved: " + err.Error()
+				continue
+			}
+			plan.Deleted++
+			if plan.Deleted >= 8 {
+				break
+			}
+		}
+		return nil
+	})
+	return plan, err
+}
+
+type cleanupLayout struct {
+	bin, home, authority, parts, installed, installedBroker string
+	uid                                                     uint32
+	manifest                                                func(string) (Manifest, error)
+}
+
+func liveCleanupLayout() cleanupLayout {
+	return cleanupLayout{
+		bin: "/root/repos/mcpshka/bin", home: "/root", authority: AuthorityRoot,
+		parts: "/var/lib/mcpshka/release-local", installed: "/usr/local/bin/mcpshka", installedBroker: "/usr/local/libexec/mcpshka-broker", manifest: readManifest,
+	}
+}
+func (c *Controller) releaseCleanupPlan(ctx context.Context) (ReleaseCleanupPlan, error) {
+	return c.planReleaseCleanup(ctx, liveCleanupLayout())
+}
+func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayout) (ReleaseCleanupPlan, error) {
+	plan := ReleaseCleanupPlan{CapturedAt: time.Now().UTC()}
+	image, err := protectedImageHash(ctx, layout.installed, layout.uid)
+	if err != nil {
+		return plan, err
+	}
+	entries, err := os.ReadDir(layout.bin)
+	if err != nil || len(entries) > 8192 {
+		return plan, ErrHold
+	}
+	history := cleanupHistory{Images: map[string]bool{}, Builds: map[string]string{}, Operations: map[string]string{}, Times: map[string]time.Time{}}
+	raw, e := c.db.GetContext(ctx, cleanupHistoryKey)
+	if e == nil {
+		if json.Unmarshal(raw, &history) != nil || history.Images == nil || history.Builds == nil || history.Operations == nil || history.Times == nil {
+			return plan, ErrHold
+		}
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return plan, e
+	}
+	upgrades := []cleanupUpgrade{}
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.Name(), "mcpshka-coordinated-release-") || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		path := filepath.Join(layout.bin, entry.Name())
+		raw, err := localRead(path, 16384, layout.uid)
+		if err != nil {
+			return plan, err
+		}
+		var u cleanupUpgrade
+		if json.Unmarshal(raw, &u) != nil || !cleanupVersion.MatchString(u.Version) || !cleanupVersion.MatchString(u.CurrentVersion) || !idPattern.MatchString(u.Operation) || !digestPattern.MatchString(u.Image) || !digestPattern.MatchString(u.Previous) || !digestPattern.MatchString(u.Broker) || !digestPattern.MatchString(u.PreviousBroker) {
+			return plan, ErrHold
+		}
+		u.state = history.Operations[u.Operation]
+		u.at = history.Times[u.Operation]
+		journal := filepath.Join(layout.authority, "coordinated-upgrades", u.Operation)
+		events, e := os.ReadDir(journal)
+		if e != nil && !os.IsNotExist(e) {
+			return plan, e
+		}
+		if len(events) > 128 {
+			return plan, ErrHold
+		}
+		for i := len(events) - 1; i >= 0; i-- {
+			if !strings.HasSuffix(events[i].Name(), ".json") {
+				continue
+			}
+			raw, e := localRead(filepath.Join(journal, events[i].Name()), 2048, layout.uid)
+			if e != nil {
+				return plan, e
+			}
+			var ev struct {
+				State string `json:"state"`
+			}
+			if json.Unmarshal(raw, &ev) != nil {
+				return plan, ErrHold
+			}
+			st, e := events[i].Info()
+			if e != nil {
+				return plan, e
+			}
+			u.state, u.at = ev.State, st.ModTime()
+			break
+		}
+		if u.state == "SUCCEEDED" || u.state == "ROLLED_BACK" {
+			history.Operations[u.Operation] = u.state
+			history.Times[u.Operation] = u.at
+		}
+		upgrades = append(upgrades, u)
+	}
+	sort.Slice(upgrades, func(i, j int) bool { return upgrades[i].at.After(upgrades[j].at) })
+	var current *cleanupUpgrade
+	for i := range upgrades {
+		if upgrades[i].state == "SUCCEEDED" && upgrades[i].Image == image {
+			current = &upgrades[i]
+			break
+		}
+	}
+	if current == nil {
+		return plan, fmt.Errorf("%w: installed release has no successful paired journal", ErrHold)
+	}
+	broker, err := protectedImageHash(ctx, layout.installedBroker, layout.uid)
+	if err != nil || broker != current.Broker {
+		return plan, fmt.Errorf("%w: installed broker differs from paired journal", ErrHold)
+	}
+	for name, want := range map[string]string{"controller.previous": current.Previous, "broker.previous": current.PreviousBroker} {
+		got, err := protectedImageHash(ctx, filepath.Join(layout.authority, "coordinated-upgrades", current.Operation, name), layout.uid)
+		if err != nil || got != want {
+			return plan, fmt.Errorf("%w: rollback image unavailable", ErrHold)
+		}
+	}
+	plan.Current, plan.Rollback = current.Version, current.CurrentVersion
+	// Preserve installation knowledge when obsolete journals and plans go away.
+	installed := history.Images
+	for _, u := range upgrades {
+		if u.state == "SUCCEEDED" {
+			installed[u.Image] = true
+			installed[u.Previous] = true
+		}
+	}
+	// The applying worker saves installation/receipt knowledge before removal.
+	appliedTrees := map[string]bool{}
+	protectedTrees := map[string]bool{}
+	for _, upgrade := range upgrades {
+		if upgrade.state == "SUCCEEDED" && commitPattern.MatchString(upgrade.Tree) {
+			appliedTrees[upgrade.Tree] = true
+		}
+		if commitPattern.MatchString(upgrade.Tree) && (upgrade.Version == plan.Current || upgrade.Version == plan.Rollback || (upgrade.state != "SUCCEEDED" && upgrade.state != "ROLLED_BACK")) {
+			protectedTrees[upgrade.Tree] = true
+		}
+	}
+	treePermits := map[string]bool{}
+	manifests := map[string]string{}
+	snapshots := map[string]Snapshot{}
+	unknownManifests := map[string]bool{}
+	releaseEvidence := map[string]*SourceSnapshot{}
+	builds := []cleanupBuild{}
+	for after := ""; ; {
+		keys, e := c.db.ListPage(ctx, "executor/permits/", after, 128)
+		if e != nil {
+			return plan, e
+		}
+		if len(keys) == 0 {
+			break
+		}
+		for _, permitKey := range keys {
+			raw, e := c.db.GetContext(ctx, permitKey)
+			if e != nil {
+				return plan, e
+			}
+			var s Snapshot
+			if json.Unmarshal(raw, &s) != nil || !validPin(s.Pin) || permitKey != key(s.Pin) {
+				return plan, ErrHold
+			}
+			snapshots[s.Pin.PermitID] = s
+			m, e := layout.manifest(s.Pin.PermitID)
+			if e != nil {
+				// Administrative permits have no execution manifest. Keep their data;
+				// a corrupt existing manifest still stops the whole destructive pass.
+				if _, statErr := os.Lstat(filepath.Join(layout.authority, s.Pin.PermitID+".manifest.json")); os.IsNotExist(statErr) {
+					unknownManifests[s.Pin.PermitID] = true
+					continue
+				}
+				return plan, ErrHold
+			}
+			if m.Pin != s.Pin {
+				return plan, ErrHold
+			}
+			if m.Source == nil {
+				continue
+			}
+			manifests[s.Pin.PermitID] = m.Source.Commit
+			if m.Purpose == CIEvidencePurpose || m.Purpose == ModuleTestPurpose {
+				releaseEvidence[s.Pin.PermitID] = m.Source
+			}
+			if protectedTrees[m.Source.Tree] {
+				treePermits[s.Pin.PermitID] = true
+			}
+			if m.Purpose == LocalReleasePurpose && !(s.State == "FENCED" && s.Result != nil && s.Result.State != "SUCCEEDED") {
+				b := cleanupBuild{Permit: s.Pin.PermitID, Commit: m.Source.Commit, Tree: m.Source.Tree, Image: history.Builds[s.Pin.PermitID]}
+				receipt := filepath.Join(layout.authority, "release-artifacts", s.Pin.PermitID, "receipt.json")
+				raw, e := localRead(receipt, 8192, layout.uid)
+				if e == nil {
+					var r releaseprep.LocalReceipt
+					if json.Unmarshal(raw, &r) != nil || r.BuildPermit != b.Permit || r.SourceSHA != b.Commit {
+						return plan, ErrHold
+					}
+					b.Image = r.BinarySHA
+					b.Broker = r.BrokerSHA
+					history.Builds[b.Permit] = b.Image
+				} else if !os.IsNotExist(e) {
+					return plan, e
+				}
+				builds = append(builds, b)
+			}
+		}
+		after = keys[len(keys)-1]
+		if len(snapshots) > 8192 {
+			return plan, ErrHold
+		}
+	}
+	keep := protectedReleasePermits(builds, manifests, installed, [2]string{image, current.Previous})
+	pendingCommits := map[string]bool{}
+	for _, build := range builds {
+		if !appliedTrees[build.Tree] {
+			keep[build.Permit] = true
+			pendingCommits[build.Commit] = true
+		}
+	}
+	for id, commit := range manifests {
+		if pendingCommits[commit] {
+			keep[id] = true
+		}
+	}
+	// CI evidence can be sealed before its build exists. Unknown release
+	// trees/commits are future dependencies, never disposable fenced history.
+	appliedCommits := map[string]bool{}
+	for _, build := range builds {
+		if installed[build.Image] {
+			appliedCommits[build.Commit] = true
+		}
+	}
+	for id, source := range releaseEvidence {
+		if !appliedCommits[source.Commit] && !appliedTrees[source.Tree] {
+			keep[id] = true
+		}
+	}
+	for id := range unknownManifests {
+		keep[id] = true
+	}
+	for id := range treePermits {
+		keep[id] = true
+	}
+	protectedImages := map[string]bool{image: true, current.Previous: true, current.Broker: true, current.PreviousBroker: true}
+	for _, build := range builds {
+		if keep[build.Permit] {
+			protectedImages[build.Image] = true
+			protectedImages[build.Broker] = true
+		}
+	}
+
+	add := func(path string, safe bool, reason string) {
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			return
+		}
+		action := "keep"
+		if safe {
+			action = "delete"
+		}
+		plan.Items = append(plan.Items, ReleaseCleanupItem{path, action, reason})
+	}
+	for _, dir := range []string{"release-artifacts", "workspaces"} {
+		parent := filepath.Join(layout.authority, dir)
+		files, e := os.ReadDir(parent)
+		if e != nil && !os.IsNotExist(e) {
+			return plan, e
+		}
+		for _, f := range files {
+			s, known := snapshots[f.Name()]
+			safe := known && s.State == "FENCED" && !keep[f.Name()]
+			add(filepath.Join(parent, f.Name()), safe, "only fenced permits outside current, rollback and uninstalled release dependencies")
+		}
+	}
+	// Only recognized, proven-installed obsolete versions qualify. Pending and
+	// unknown versions survive even if their filenames look like a release.
+	obsolete := map[string]bool{}
+	keptOps := map[string]bool{}
+	terminal := 0
+	for _, u := range upgrades {
+		final := u.state == "SUCCEEDED" || u.state == "ROLLED_BACK"
+		retained := !final || u.Version == plan.Current || u.Version == plan.Rollback || terminal < 2
+		if final {
+			terminal++
+		}
+		if retained {
+			keptOps[u.Operation] = true
+		} else {
+			obsolete[u.Version] = true
+		}
+	}
+	for _, u := range upgrades {
+		if !keptOps[u.Operation] {
+			add(filepath.Join(layout.authority, "coordinated-upgrades", u.Operation), true, "completed operation outside retained pair")
+			add(filepath.Join(layout.home, "mcpshka-upgrade-"+u.Version), true, "obsolete installed release staging")
+			// Keep the small plan as the durable version/hash installation index.
+		}
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		match := cleanupBinary.FindStringSubmatch(entry.Name())
+		if match == nil {
+			continue
+		}
+		path := filepath.Join(layout.bin, entry.Name())
+		safe := obsolete[match[1]] && match[1] != plan.Current && match[1] != plan.Rollback
+		if safe && !strings.HasSuffix(path, ".json") {
+			digest, err := protectedImageHash(ctx, path, layout.uid)
+			safe = err == nil && !protectedImages[digest]
+		}
+		add(path, safe, "obsolete installed release image; installed and pending image hashes protected")
+	}
+	scratch, e := os.ReadDir(filepath.Join(layout.authority, "scratch"))
+	if e != nil && !os.IsNotExist(e) {
+		return plan, e
+	}
+	for _, entry := range scratch {
+		snapshot, known := snapshots[entry.Name()]
+		path := filepath.Join(layout.authority, "scratch", entry.Name(), "go-cache")
+		if info, err := os.Lstat(path); err == nil && known && snapshot.State == "FENCED" && time.Since(info.ModTime()) > 7*24*time.Hour {
+			add(path, true, "fenced sandbox Go cache older than seven days")
+		}
+	}
+	parts, e := os.ReadDir(layout.parts)
+	if e != nil && !os.IsNotExist(e) {
+		return plan, e
+	}
+	for _, p := range parts {
+		if !p.Type().IsRegular() {
+			continue
+		}
+		id, _, ok := strings.Cut(p.Name(), "-")
+		if !ok || !idPattern.MatchString(id) || !(strings.HasSuffix(p.Name(), ".part") || strings.HasSuffix(p.Name(), ".done")) {
+			continue
+		}
+		s, known := snapshots[id]
+		add(filepath.Join(layout.parts, p.Name()), known && s.State == "FENCED" && !keep[id], "foreign fenced permit transfer remainder")
+	}
+	plan.history = history
+	return plan, nil
+}
+
+// Remove only within a descriptor-rooted tree, never through symlinks or a
+// mount. The private parent and FENCED owner exclude concurrent writers.
+func removeCleanupPath(ctx context.Context, path string) error {
+	parentFD, err := syscall.Open(filepath.Dir(path), syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	parent := os.NewFile(uintptr(parentFD), "cleanup-parent")
+	defer parent.Close()
+	root, err := os.OpenRoot(fmt.Sprintf("/proc/self/fd/%d", parentFD))
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	st, err := root.Lstat(filepath.Base(path))
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if st.Mode()&os.ModeSymlink != 0 {
+		return ErrHold
+	}
+	mounts, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(string(mounts), "\n") {
+		f := strings.Fields(line)
+		if len(f) > 4 && (f[4] == path || strings.HasPrefix(f[4], path+"/")) {
+			return ErrHold
+		}
+	}
+	count := 0
+	err = filepath.WalkDir(path, func(p string, d fs.DirEntry, e error) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if e != nil {
+			return e
+		}
+		count++
+		if count > 100000 {
+			return ErrHold
+		}
+		i, e := d.Info()
+		if e != nil {
+			return e
+		}
+		raw, ok := i.Sys().(*syscall.Stat_t)
+		if !ok || raw.Dev != st.Sys().(*syscall.Stat_t).Dev || (!i.IsDir() && !i.Mode().IsRegular()) {
+			return ErrHold
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	fresh, err := root.Lstat(filepath.Base(path))
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(st, fresh) {
+		return ErrHold
+	}
+	return root.RemoveAll(filepath.Base(path))
+}

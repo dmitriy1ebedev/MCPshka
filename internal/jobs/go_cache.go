@@ -8,11 +8,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"mcpshka/internal/audit"
 	"mcpshka/internal/policy"
 )
+
+var goCacheEntry = regexp.MustCompile(`^[0-9a-f]{64}-[ad]$`)
 
 // The cache is shared across projects, so maintenance excludes all native jobs.
 func (m *Manager) maintainGoCache(ctx context.Context) (result error) {
@@ -49,6 +52,7 @@ func (m *Manager) maintainGoCache(ctx context.Context) (result error) {
 	scan, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	var size int64
+	expired := []string{}
 	entries := 0
 	err = filepath.WalkDir(cache, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -69,6 +73,9 @@ func (m *Manager) maintainGoCache(ctx context.Context) (result error) {
 			if err != nil {
 				return err
 			}
+			if goCacheEntry.MatchString(d.Name()) && time.Since(info.ModTime()) > 7*24*time.Hour && len(expired) < 128 {
+				expired = append(expired, path)
+			}
 			size += info.Size()
 			if size > 1<<30 {
 				return fs.SkipAll
@@ -78,6 +85,23 @@ func (m *Manager) maintainGoCache(ctx context.Context) (result error) {
 	})
 	if err != nil {
 		return err
+	}
+	for _, path := range expired {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		root, err := os.OpenRoot(filepath.Dir(path))
+		if err != nil {
+			return err
+		}
+		info, err := root.Lstat(filepath.Base(path))
+		if err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) > 7*24*time.Hour {
+			err = root.Remove(filepath.Base(path))
+		}
+		root.Close()
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	if size <= 1<<30 {
 		return nil

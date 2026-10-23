@@ -107,6 +107,21 @@ def prepare_heavy_queue():
         os.close(parent)
 
 
+def schedule_cleanup():
+    # A failed maintenance schedule never rolls back a healthy release;
+    # the broker's independent periodic sweep is the fallback.
+    try:
+        subprocess.run(("/usr/bin/systemd-run", "--quiet", "--collect",
+            "--unit=mcpshka-host-cleanup", "--on-active=30s",
+            "--property=RuntimeMaxSec=90s", "--property=MemoryMax=256M",
+            "--property=CPUQuota=25%", "--property=Nice=19",
+            "--property=IOSchedulingClass=idle", "/usr/local/libexec/mcpshka-broker",
+            "host-cleanup-worker"), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=5, check=False,
+            env={"PATH":"/usr/bin:/bin", "LANG":"C"})
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
 def sync_dir(p):
     fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -291,6 +306,7 @@ def upgrade(check_only):
                     sha(read(GUARDED_TARGET,owner=0))!=p["guarded_helper_sha256"]):
                 raise RuntimeError("installed controller/broker/gate/helper checksum mismatch")
             record(work,"SUCCEEDED")
+            schedule_cleanup()
             return {"state":"SUCCEEDED","version":p["version"],"operation_id":p["operation_id"]}
         except BaseException:
             try:
