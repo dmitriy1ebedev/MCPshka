@@ -88,10 +88,10 @@ func registerGuideTool(r *toolRegistry) {
 	closed := false
 	addTool(r, &mcp.Tool{
 		Name:        "mcpshka_guide",
-		Description: "Справка для ИИ-агента: правила работы (не останавливаться ради отчётов, вердикты брать у MCPshka, повтор с тем же idempotency_key), цикл фазы roadmap, восстановление, тесты, хост, площадки и индекс инструментов по категориям. Начни с topic=rules.",
+		Description: "Справка для ИИ-агента: правила работы (не останавливаться ради отчётов, вердикты брать у MCPshka, повтор с тем же idempotency_key), цикл фазы roadmap, восстановление, тесты, хост, площадки, выпуск версии (release), работа агентов (agents) и индекс инструментов по категориям. Начни с topic=rules.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in GuideInput) (*mcp.CallToolResult, GuideResult, error) {
-		topics := []string{"index", "rules", "roadmap", "recovery", "tests", "host", "providers", "tools"}
+		topics := []string{"index", "rules", "roadmap", "recovery", "tests", "host", "providers", "release", "agents", "tools"}
 		topic := strings.TrimSpace(in.Topic)
 		if topic == "" {
 			topic = "index"
