@@ -86,10 +86,18 @@ type Service struct {
 	brokered        bool
 }
 
+// HealthUnits are read (never changed) by the health layer.
+var HealthUnits = []string{"docker.service", "laned.service", "diagd.service", "mcpshka-broker.service"}
+
 func NewFromEnvironment() *Service {
 	status := map[string]struct{}{
 		"mcpshka.service":        {},
 		"mcpshka-tunnel.service": {},
+	}
+	// Units health_snapshot reads: without them docker and laned showed
+	// "unknown" although docker ran. Status only; rootbroker admits the same.
+	for _, name := range HealthUnits {
+		status[name] = struct{}{}
 	}
 	restart := map[string]struct{}{}
 	mutation := map[string]struct{}{}

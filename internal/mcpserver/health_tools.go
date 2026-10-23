@@ -7,6 +7,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/controlplane"
 	"mcpshka/internal/deploy"
+	"mcpshka/internal/diagprovider"
 	"mcpshka/internal/dockerops"
 	"mcpshka/internal/healthlayer"
 	"mcpshka/internal/jobs"
@@ -60,6 +61,11 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 					continue
 				}
 				summary[name] = v.ActiveState
+				// laned is installed but disabled until LANE ships: not a failure.
+				if v.ActiveState == "inactive" && v.UnitFileState == "disabled" {
+					summary[name] = "disabled"
+					continue
+				}
 				if v.ActiveState != "active" && state != "unknown" {
 					state = "degraded"
 				}
@@ -78,14 +84,21 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 				if len(status) > 64 {
 					status = "unknown"
 				}
+				// A clean exit with restart policy "no" is the owner's choice,
+				// as host_triage already says; lampac kept health degraded.
+				if stoppedOnPurpose(ctx, docker, c.State, c.Status, c.Name) {
+					status = "stopped"
+				}
 				summary[c.Name] = status
-				if status != "running" || strings.Contains(strings.ToLower(c.Status), "unhealthy") {
+				if status != "running" && status != "stopped" || strings.Contains(strings.ToLower(c.Status), "unhealthy") {
 					state = "degraded"
 				}
 			}
 			for _, name := range []string{"homeassistant", "zigbee2mqtt", "mosquitto"} {
 				if _, ok := summary[name]; !ok {
 					summary[name] = "missing"
+				}
+				if summary[name] != "running" {
 					state = "degraded"
 				}
 			}
@@ -151,10 +164,21 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 			}
 			return healthSample(state, map[string]any{"snapshot": v, "network_state": "unknown", "interpretation": "freshness_only"})
 		}},
+		{Name: "diag", Read: func(ctx context.Context) (healthlayer.Sample, error) {
+			v, e := diagprovider.NewNative(m).Health(ctx)
+			if e != nil {
+				return healthlayer.Sample{}, e
+			}
+			state := "degraded"
+			if v.Ready {
+				state = "ok"
+			}
+			return healthSample(state, map[string]any{"version": v.Version, "schema": v.Schema, "ready": v.Ready})
+		}},
 	})
 }
 func registerHealthTools(r *toolRegistry, collector *healthlayer.Collector) {
-	addTool(r, &mcp.Tool{Name: "health_snapshot", OutputSchema: healthOutputSchema(), Description: "Bounded on-demand read-only P8 aggregate. Fixed sources, one concurrent collection, 15s cache, 16s collection deadline and 16KiB output. Missing/stale data stays explicit; consecutive failures are process-local. LANE health is read without probes or network changes. No background monitor, retries or repairs.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, healthlayer.Report, error) {
+	addTool(r, &mcp.Tool{Name: "health_snapshot", OutputSchema: healthOutputSchema(), Description: "Bounded on-demand read-only P8 aggregate. Fixed sources, one concurrent collection, 15s cache, 16s collection deadline and 16KiB output. Missing/stale data stays explicit; consecutive failures are process-local. LANE health is read without probes or network changes; DIAG readiness comes from its fixed capabilities/version CLI. No background monitor, retries or repairs.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, healthlayer.Report, error) {
 		out, e := collector.Read(ctx)
 		return nil, out, e
 	})

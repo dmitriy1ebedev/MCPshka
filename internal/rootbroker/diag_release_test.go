@@ -52,3 +52,16 @@ func TestExtractRegularRefusesLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestHealthUnitsReadableNotMutable(t *testing.T) {
+	cfg := Config{}
+	if validateSystemctl(cfg, []string{"show", "--no-pager", "--property=ActiveState", "docker.service"}) != nil {
+		t.Fatal("health unit status refused")
+	}
+	if validateSystemctl(cfg, []string{"restart", "docker.service"}) == nil {
+		t.Fatal("health unit became restartable")
+	}
+	if validateSystemctl(cfg, []string{"show", "--no-pager", "--property=ActiveState", "ssh.service"}) == nil {
+		t.Fatal("unlisted unit readable")
+	}
+}

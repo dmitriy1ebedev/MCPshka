@@ -12,10 +12,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/systemdsvc"
 )
 
 const (
@@ -269,7 +272,7 @@ func validateSystemctl(cfg Config, args []string) error {
 		}
 		return nil
 	case "is-active", "is-enabled":
-		if len(args) != 2 || !validUnit(args[1]) || !contains(cfg.SystemdStatus, args[1]) {
+		if len(args) != 2 || !validUnit(args[1]) || !statusReadable(cfg, args[1]) {
 			return errors.New("systemd status unit not allowlisted")
 		}
 		return nil
@@ -280,13 +283,19 @@ func validateSystemctl(cfg Config, args []string) error {
 		if !safeSystemdProperties(strings.TrimPrefix(args[2], "--property=")) {
 			return errors.New("unsafe systemctl property request")
 		}
-		if !validUnit(args[3]) || !contains(cfg.SystemdStatus, args[3]) {
+		if !validUnit(args[3]) || !statusReadable(cfg, args[3]) {
 			return errors.New("systemd status unit not allowlisted")
 		}
 		return nil
 	default:
 		return fmt.Errorf("unsupported systemctl operation %q", args[0])
 	}
+}
+
+// statusReadable admits the configured units and the fixed units the health
+// layer reads (systemdsvc.HealthUnits); journals stay configured-only.
+func statusReadable(cfg Config, unit string) bool {
+	return contains(cfg.SystemdStatus, unit) || slices.Contains(systemdsvc.HealthUnits, unit)
 }
 
 var allowedSystemdProperties = map[string]bool{
