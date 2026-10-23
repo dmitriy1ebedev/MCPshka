@@ -56,8 +56,16 @@ class TestCIStatus(unittest.TestCase):
 
     def test_wrong_branch_head_or_event_holds(self):
         for payload in (result(branch="main"), result(head="c" * 40),
-                        result(event="workflow_dispatch")):
+                        result(event="pull_request")):
             self.assertEqual(m.interpret(payload, BRANCH, SHA)["state"], "HOLD")
+
+    def test_latest_dispatch_replaces_old_push(self):
+        for newest, expected in (("success", "observed_pass"), ("waiting", "HOLD"), ("failure", "HOLD")):
+            old = result(state="failure", ident=1)["workflow_runs"]
+            new = result(state=newest, ident=2, event="workflow_dispatch")["workflow_runs"]
+            value = m.interpret({"total_count": 2, "workflow_runs": old + new}, BRANCH, SHA)
+            self.assertEqual(value["state"], expected)
+            self.assertEqual([x["id"] for x in value["runs"]], [2])
 
     def test_running_failed_and_unknown_fail_closed(self):
         for payload in (result("queued"), result("in_progress"),

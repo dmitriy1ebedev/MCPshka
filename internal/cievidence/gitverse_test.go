@@ -21,8 +21,8 @@ func TestFetchGitVerseBindsSnapshotAndJobs(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/actions/runs"):
 			// The real API wraps runs: {"total_count": n, "workflow_runs": [...]}.
 			json.NewEncoder(w).Encode(map[string]any{"total_count": 2, "workflow_runs": []gitverseRun{
-				{ID: 2, Ref: "refs/heads/mcpshka-snapshots/" + commit, CommitSHA: other, Status: "success"},
-				{ID: 1, Ref: "refs/heads/mcpshka-snapshots/" + commit, CommitSHA: snap, Status: "success"},
+				{ID: 2, Ref: "refs/heads/mcpshka-snapshots/" + commit, CommitSHA: other, Status: "success", Event: "push"},
+				{ID: 1, Ref: "refs/heads/mcpshka-snapshots/" + commit, CommitSHA: snap, Status: "success", Event: "push"},
 			}})
 		case strings.HasSuffix(r.URL.Path, "/runs/1/jobs"):
 			var out struct {
@@ -54,5 +54,41 @@ func TestFetchGitVerseBindsSnapshotAndJobs(t *testing.T) {
 	github.CheckedAt = ev.CheckedAt
 	if github.Verify(commit, tree) == nil {
 		t.Fatal("GitVerse checks counted as GitHub evidence")
+	}
+}
+
+func TestGitVerseLatestRunAndJobs(t *testing.T) {
+	commit, tree, snap := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	for _, state := range []string{"success", "failure", "waiting", "missing"} {
+		t.Run(state, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if strings.HasSuffix(r.URL.Path, "/actions/runs") {
+					if r.URL.Query().Get("event") != "" {
+						t.Error("events filtered")
+					}
+					json.NewEncoder(w).Encode(map[string]any{"workflow_runs": []gitverseRun{
+						{ID: 1, Ref: "refs/heads/mcpshka-snapshots/" + commit, CommitSHA: snap, Event: "push"},
+						{ID: 3, Ref: "refs/heads/mcpshka-snapshots/" + commit, CommitSHA: snap, Event: "workflow_dispatch"},
+						{ID: 4, Ref: "refs/heads/mcpshka-snapshots/" + commit, CommitSHA: snap, Event: "pull_request"},
+					}})
+				} else if strings.HasSuffix(r.URL.Path, "/runs/3/jobs") {
+					jobs := []gitverseJob{}
+					if state != "missing" {
+						for _, name := range GitVerseRequiredChecks {
+							jobs = append(jobs, gitverseJob{ID: 2, RunID: 3, Name: name, Status: state}, gitverseJob{ID: 1, RunID: 3, Name: name, Status: "success"})
+						}
+					}
+					json.NewEncoder(w).Encode(map[string]any{"jobs": jobs})
+				} else {
+					t.Errorf("read stale/foreign run: %s", r.URL.Path)
+				}
+			}))
+			defer srv.Close()
+			ev, err := FetchGitVerse(context.Background(), srv.Client(), srv.URL, "tok", commit, tree, snap)
+			passed := err == nil && ev.Verify(commit, tree) == nil
+			if passed != (state == "success") {
+				t.Fatalf("state %s: %v %v", state, ev, err)
+			}
+		})
 	}
 }

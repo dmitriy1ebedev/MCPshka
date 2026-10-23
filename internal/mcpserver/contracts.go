@@ -60,6 +60,7 @@ var mutationContracts = map[string]mutationContract{
 	"integration_worker_fence":          contract("integration_worker_status", "integration_worker_status", "idempotency_key"),
 	"integration_worker_recover":        contract("integration_worker_status", "integration_worker_status", "idempotency_key"),
 	"integration_worker_abort":          contract("integration_recovery_status", "integration_recovery_status", "idempotency_key"),
+	"executor_admin_stale_reconcile":    replayable(contract("executor_admin_stale_preview", "executor_admin_stale_preview", "idempotency_key")),
 	"executor_fence":                    contract("executor_fence_status", "executor_fence_status", "idempotency_key"),
 	"integration_enqueue":               contract("integration_status", "integration_status", "idempotency_key"),
 	"integration_cancel":                contract("integration_status", "integration_status", "idempotency_key"),
@@ -323,6 +324,8 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		args["task_id"] = in["task_id"]
 	case "project_lease_admin_recovery_status", "project_lease_admin_fence_preview":
 		args["path"] = in["path"]
+		args["session_id"] = in["session_id"]
+	case "executor_admin_stale_preview":
 		args["session_id"] = in["session_id"]
 	case "admin_session_status":
 		args["session_id"] = in["session_id"]

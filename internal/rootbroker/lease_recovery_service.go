@@ -36,6 +36,14 @@ func validateLegacyLeaseRequest(args []string) error {
 		if _, err := decodeFenceRepairPlan(args[3]); err != nil {
 			return err
 		}
+	case "preview-stale-permits":
+		if args[3] != "all" {
+			return errors.New("fixed executor authority scope required")
+		}
+	case "reconcile-stale-permits":
+		if _, err := decodeStalePermitPlan(args[3]); err != nil {
+			return err
+		}
 	case "preview-stale-lease":
 		if !fenceRepairRepository(args[3]) {
 			return errors.New("immediate repository required")
@@ -154,6 +162,8 @@ func RunLegacyLeaseWorker(args []string) ([]byte, error) {
 		out, err = adminLegacyLeaseRecover(args, time.Now())
 	case "preview-interactive-fence", "repair-interactive-fence":
 		out, err = adminInteractiveFence(args, time.Now())
+	case "preview-stale-permits", "reconcile-stale-permits":
+		out, err = adminStalePermits(args, time.Now())
 	case "preview-stale-lease", "release-stale-lease":
 		out, err = adminStaleLease(args, time.Now())
 	}

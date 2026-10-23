@@ -120,6 +120,10 @@ func (c *Controller) read(ctx context.Context, p Pin) (Snapshot, []byte, error) 
 			if l.Identity != nil {
 				return Snapshot{}, nil, ErrHold
 			}
+		case "ABANDONED":
+			if s.State != "FENCED" || l.Identity != nil {
+				return Snapshot{}, nil, ErrHold
+			}
 		case "REGISTERED", "FENCED":
 			if l.Identity == nil || !validIdentity(*l.Identity) || l.Identity.Cgroup != "/system.slice/mcpshka-executor-"+l.ID+".service" {
 				return Snapshot{}, nil, ErrHold
@@ -127,7 +131,7 @@ func (c *Controller) read(ctx context.Context, p Pin) (Snapshot, []byte, error) 
 		default:
 			return Snapshot{}, nil, ErrHold
 		}
-		if s.State == "FENCED" && l.State != "FENCED" {
+		if s.State == "FENCED" && l.State != "FENCED" && l.State != "ABANDONED" {
 			return Snapshot{}, nil, ErrHold
 		}
 	}
