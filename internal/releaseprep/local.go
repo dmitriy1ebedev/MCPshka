@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -261,7 +262,12 @@ func stepLocal(ctx context.Context, r LocalRequest, env environment, call localC
 		return LocalProgress{}, err
 	}
 	var s struct {
-		State  string `json:"state"`
+		State string `json:"state"`
+		Queue *struct {
+			State    string `json:"state"`
+			Reason   string `json:"reason"`
+			Position int    `json:"position"`
+		} `json:"queue,omitempty"`
 		Source *struct {
 			Package       string `json:"package"`
 			ReleaseDigest string `json:"release_digest"`
@@ -277,6 +283,8 @@ func stepLocal(ctx context.Context, r LocalRequest, env environment, call localC
 		return LocalProgress{}, errInvalid
 	}
 	switch {
+	case s.State == "ACTIVE" && s.Result == nil && s.Queue != nil && s.Queue.State == "QUEUED":
+		return LocalProgress{Stage: "QUEUED", Detail: fmt.Sprintf("queue position %d: %s", s.Queue.Position, s.Queue.Reason)}, nil
 	case s.State == "ACTIVE" && len(s.Launches) == 0:
 		if _, err = call(ctx, "executor", "launch", r.BuildPermit, r.LaunchID); err != nil {
 			return LocalProgress{}, err

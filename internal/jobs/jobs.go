@@ -18,6 +18,7 @@ import (
 
 	"mcpshka/internal/approval"
 	"mcpshka/internal/audit"
+	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/statestore"
 )
@@ -46,6 +47,7 @@ const (
 type State string
 
 const (
+	Queued     State = "QUEUED"
 	Running    State = "running"
 	Done       State = "done"
 	Failed     State = "failed"
@@ -75,6 +77,7 @@ type StartOptions struct {
 }
 
 type Job struct {
+	Queue               *heavyqueue.Status `json:"queue,omitempty"`
 	externalStarting    bool
 	External            *ExternalBinding    `json:"external,omitempty"`
 	ID                  string              "json:\"id\""
@@ -105,6 +108,7 @@ type Job struct {
 	ScopeUnit           string              "json:\"scope_unit,omitempty\""
 	ResourceViolation   string              "json:\"resource_violation,omitempty\""
 
+	queueDone  chan struct{}
 	cmd        *exec.Cmd
 	stdoutPath string
 	stderrPath string
@@ -114,6 +118,7 @@ type Job struct {
 }
 
 type Snapshot struct {
+	Queue               *heavyqueue.Status  `json:"queue,omitempty"`
 	External            *ExternalBinding    `json:"external,omitempty"`
 	ID                  string              "json:\"id\""
 	Command             string              "json:\"command\""
@@ -157,6 +162,7 @@ type Output struct {
 }
 
 type Manager struct {
+	heavyQueue          heavyqueue.Queue
 	cacheMaintenance    bool
 	external            ExternalRuntime
 	mu                  sync.RWMutex
@@ -205,7 +211,10 @@ func NewWithAudit(root string, p *policy.Policy, logger *audit.Logger) (*Manager
 		return nil, err
 	}
 	m := &Manager{
-		database:            db,
+		database: db,
+		// Library managers stay within their own state root (including CI and
+		// sandbox fixtures). The daemon explicitly enables the shared host queue.
+		heavyQueue:          heavyqueue.Queue{Dir: filepath.Join(root, ".heavy-queue"), Poll: 5 * time.Second, Ready: func() (bool, string) { return true, "" }},
 		jobs:                make(map[string]*Job),
 		root:                root,
 		policy:              p,
@@ -321,12 +330,20 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		return Snapshot{}, errors.New("Go cache maintenance in progress: retry later")
 	}
 	active := m.starting
+	queued := 0
 	for _, j := range m.jobs {
-		if pendingWriter(j) {
+		if j.State == Queued {
+			queued++
+		}
+		if pendingWriter(j) && j.State != Queued {
 			active++
 		}
 	}
-	if active >= m.maxConcurrent {
+	if queued >= 32 && heavyJobPriority(command, args, opts) {
+		m.mu.Unlock()
+		return Snapshot{}, errors.New("heavy task queue capacity reached: 32")
+	}
+	if active >= m.maxConcurrent && !heavyJobPriority(command, args, opts) {
 		m.mu.Unlock()
 		err := fmt.Errorf("concurrent job limit reached: %d", m.maxConcurrent)
 		m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: cwd, Result: err.Error()})
@@ -427,6 +444,45 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	}
 	defer gateReader.Close()
 	defer gateWriter.Close()
+	var ticket *heavyqueue.Ticket
+	handedOff := false
+	if heavyJobPriority(command, args, opts) {
+		queue := m.heavyQueue
+		ready := queue.Ready
+		queue.Ready = func() (bool, string) {
+			m.mu.RLock()
+			active := m.starting
+			for _, job := range m.jobs {
+				if pendingWriter(job) && job.State != Queued {
+					active++
+				}
+			}
+			limit := m.maxConcurrent
+			m.mu.RUnlock()
+			if active >= limit {
+				return false, "concurrent job slots occupied"
+			}
+			if ready != nil {
+				return ready()
+			}
+			return heavyqueue.HostReady()
+		}
+		ticket, err = queue.EnqueueScoped("job:"+id, cwd)
+		if err != nil {
+			releaseReservation()
+			stdout.Close()
+			stderr.Close()
+			os.RemoveAll(jobDir)
+			return Snapshot{}, err
+		}
+		cmd.ExtraFiles = append(cmd.ExtraFiles, ticket.File)
+		defer func() {
+			if !handedOff {
+				ticket.Close()
+			}
+		}()
+	}
+
 	cmd.Dir = cwd
 	jobEnv := opts.Env
 	if opts.PrivateTemp {
@@ -487,6 +543,12 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		CPUQuotaPercent:     cpuQuotaPercent,
 		ScopeUnit:           scopeUnit,
 	}
+	if ticket != nil {
+		j.State = Queued
+		j.queueDone = make(chan struct{})
+		status, _ := ticket.Status()
+		j.Queue = &status
+	}
 	m.mu.Lock()
 	if m.closing {
 		if m.starting > 0 {
@@ -523,7 +585,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	if err == nil && opts.ReservedID != "" {
 		err = m.persistLaunch(initial)
 	}
-	if err == nil {
+	if err == nil && ticket == nil {
 		_, err = gateWriter.Write([]byte{'1'})
 	}
 	if err != nil {
@@ -532,6 +594,9 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		}
 		_ = syscall.Kill(-j.PID, syscall.SIGKILL)
 		_ = cmd.Wait()
+		if j.queueDone != nil {
+			close(j.queueDone)
+		}
 		_ = stdout.Close()
 		_ = stderr.Close()
 		m.mu.Lock()
@@ -542,7 +607,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	}
 	m.log(audit.Event{
 		Type: "job_started", JobID: id, Command: command, Args: args,
-		Workdir: cwd, Result: string(Running),
+		Workdir: cwd, Result: string(initial.State),
 		Details: map[string]any{
 			"command_class":          decision.Class,
 			"timeout_seconds":        timeout / time.Second,
@@ -556,8 +621,20 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		},
 	})
 
-	go m.watchTimeout(j, timeout)
-	go m.watchResources(j)
+	if ticket == nil {
+		go m.watchTimeout(j, timeout)
+		go m.watchResources(j)
+	} else {
+		dup, e := syscall.Dup(int(gateWriter.Fd()))
+		if e != nil {
+			close(j.queueDone)
+			syscall.Kill(-j.PID, syscall.SIGKILL)
+		} else {
+			syscall.CloseOnExec(dup)
+			handedOff = true
+			go m.admitHeavyJob(j, ticket, os.NewFile(uintptr(dup), "queued-permit"), timeout)
+		}
+	}
 	go m.wait(j, stdout, stderr)
 	return initial, nil
 }
@@ -572,7 +649,7 @@ func (m *Manager) watchTimeout(j *Job, timeout time.Duration) {
 	}
 
 	m.mu.Lock()
-	if j.State != Running {
+	if j.State != Running && j.State != Queued {
 		m.mu.Unlock()
 		return
 	}
@@ -611,7 +688,7 @@ func (m *Manager) watchResources(j *Job) {
 		}
 
 		m.mu.Lock()
-		if j.State != Running {
+		if j.State != Running && j.State != Queued {
 			m.mu.Unlock()
 			return
 		}
@@ -819,7 +896,7 @@ func (m *Manager) Cancel(id string) (Snapshot, error) {
 		m.mu.Unlock()
 		return Snapshot{}, errors.New("job ownership is unknown: reconcile before cancellation")
 	}
-	if j.State != Running {
+	if j.State != Running && j.State != Queued {
 		s := snapshot(j)
 		m.mu.Unlock()
 		return s, nil
@@ -1018,7 +1095,7 @@ func (m *Manager) loadExisting() error {
 		if s.ID == "" || s.ID != name {
 			return fmt.Errorf("invalid persisted job id in %s", path)
 		}
-		if s.State == Running || s.State == Cancelling {
+		if s.State == Running || s.State == Queued || s.State == Cancelling {
 			s.State = Unknown
 			s.Error = "mcpshka restarted while job was active: outcome and process ownership require reconciliation"
 			s.FinishedAt = time.Time{}
@@ -1100,7 +1177,7 @@ func snapshot(j *Job) Snapshot {
 		quietSeconds = int64(quietUntil.Sub(quietFrom) / time.Second)
 	}
 	return Snapshot{
-		External: cloneExternal(j.External), ID: j.ID, Command: j.Command, CommandClass: j.CommandClass,
+		Queue: cloneQueue(j.Queue), External: cloneExternal(j.External), ID: j.ID, Command: j.Command, CommandClass: j.CommandClass,
 		Args:    append([]string(nil), j.Args...),
 		Workdir: j.Workdir, State: j.State, PID: j.PID, ExitCode: j.ExitCode,
 		BootID: j.BootID, StartTicks: j.StartTicks, ResourcesReleased: j.ResourcesReleased, ReconciledAt: j.ReconciledAt,
@@ -1210,10 +1287,11 @@ type shutdownTarget struct {
 	done      <-chan struct{}
 }
 
-func (m *Manager) Close(grace time.Duration) error {
+func (m *Manager) Close(grace time.Duration) (result error) {
 	if grace <= 0 {
 		grace = 5 * time.Second
 	}
+	defer func() { result = errors.Join(result, m.drainHeavyRunners(grace+2*time.Second)) }()
 
 	m.mu.Lock()
 	m.closing = true
@@ -1232,10 +1310,10 @@ func (m *Manager) Close(grace time.Duration) error {
 			}
 			continue
 		}
-		if j.State != Running && j.State != Cancelling {
+		if j.State != Running && j.State != Queued && j.State != Cancelling {
 			continue
 		}
-		if j.State == Running {
+		if j.State == Running || j.State == Queued {
 			j.State = Cancelling
 		}
 		if j.Error == "" {
@@ -1391,7 +1469,7 @@ func (m *Manager) ProjectActivityReadOnly(root string, limit int) ProjectActivit
 		if (j.External != nil && !j.ResourcesReleased && isTerminal(state)) || (state == Failed && j.Error == "mcpshka restarted while job was active") {
 			state = Unknown
 		}
-		if state != Running && state != Cancelling && state != Unknown {
+		if state != Running && state != Queued && state != Cancelling && state != Unknown {
 			continue
 		}
 		out.Count++

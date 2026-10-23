@@ -82,7 +82,7 @@ func registerAgentTools(r *toolRegistry) {
 	})
 	addTool(r, &mcp.Tool{
 		Name:        "agent_task_status",
-		Description: "State of a delegated agent task: running, done, failed, quota (with reset time) or interrupted (killed by a host reboot; next_action says how to resume), plus the output tail.",
+		Description: "State of a delegated agent task: QUEUED (reason and position in the host heavy-task queue), running, done, failed, quota (with reset time) or interrupted (killed by a host reboot; next_action says how to resume), plus the output tail.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in AgentTaskStatusInput) (*mcp.CallToolResult, agents.Task, error) {
 		t, err := agents.ReadTask(in.ID)

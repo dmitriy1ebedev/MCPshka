@@ -249,6 +249,11 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 			opts := projectJobOptions(in.TimeoutSeconds, in.OutputLimitBytes)
 			opts.LowPriority = true
 			opts.HolderToken = in.LeaseToken
+			if plan.Command == "go" {
+				// The Go compiler/linker now exceeds 1 GiB on H96; use the test envelope.
+				opts.MemoryLimitBytes = goTestMemoryLimit
+				opts.PrivateTemp = true
+			}
 			job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
 			return ProjectBuildResult{Plan: plan, Job: job}, err
 		})

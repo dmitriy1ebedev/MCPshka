@@ -233,3 +233,17 @@ func TestVerifiedImageSurvivesTheCall(t *testing.T) {
 		t.Fatal("verified image read again", err)
 	}
 }
+
+func TestLocalProgressReportsBuildQueue(t *testing.T) {
+	r := LocalRequest{SourceDigest: strings.Repeat("a", 64)}
+	call := func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if len(args) == 0 || args[0] != "status" {
+			t.Fatalf("queued build attempted mutation: %v", args)
+		}
+		return json.Marshal(map[string]any{"state": "ACTIVE", "source": map[string]string{"package": "release:paired", "release_digest": r.SourceDigest}, "launches": []any{map[string]string{"state": "REGISTERED"}}, "queue": map[string]any{"state": "QUEUED", "reason": "load1 exceeds limit", "position": 2}})
+	}
+	out, err := stepLocal(context.Background(), r, environment{}, call)
+	if err != nil || out.Stage != "QUEUED" || out.Detail != "queue position 2: load1 exceeds limit" {
+		t.Fatalf("%+v %v", out, err)
+	}
+}

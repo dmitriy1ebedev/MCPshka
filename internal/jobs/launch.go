@@ -17,6 +17,8 @@ const ManagedLaunchProtocol = "pipe-permit-v1"
 const permitGate = `import ctypes,os,sys
 if os.read(3,1)!=b'1': sys.exit(125)
 os.close(3)
+try: os.set_inheritable(4,True)
+except OSError: pass
 if ctypes.CDLL(None).prctl(1,0,0,0,0)!=0: sys.exit(126)
 os.execvpe(sys.argv[1],sys.argv[1:],os.environ)
 `

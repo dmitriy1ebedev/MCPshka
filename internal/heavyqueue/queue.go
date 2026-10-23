@@ -64,18 +64,29 @@ type Ticket struct {
 	status Status
 }
 
-func (q Queue) lock() (*os.File, error) {
+func (q Queue) lock() (*os.File, error)         { return q.lockDirectory(true) }
+func (q Queue) lockExisting() (*os.File, error) { return q.lockDirectory(false) }
+func (q Queue) lockDirectory(create bool) (*os.File, error) {
 	if q.Dir == "" {
 		return nil, errors.New("queue directory required")
 	}
-	if err := os.MkdirAll(q.Dir, 0770); err != nil {
-		return nil, err
+	if create {
+		if err := os.MkdirAll(q.Dir, 0770); err != nil {
+			return nil, err
+		}
 	}
 	st, err := os.Lstat(q.Dir)
-	if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+	if err != nil {
+		return nil, err
+	}
+	if !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
 		return nil, errors.New("unsafe queue directory")
 	}
-	f, err := os.OpenFile(filepath.Join(q.Dir, ".lock"), os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0660)
+	flags := os.O_RDWR | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	if create {
+		flags |= os.O_CREATE
+	}
+	f, err := os.OpenFile(filepath.Join(q.Dir, ".lock"), flags, 0660)
 	if err != nil {
 		return nil, err
 	}
@@ -201,7 +212,7 @@ func (t *Ticket) inspect(admit bool) (Status, error) {
 		check = HostReady
 	}
 	hostReady, hostReason := check()
-	lock, err := t.q.lock()
+	lock, err := t.q.lockExisting()
 	if err != nil {
 		return t.status, err
 	}
@@ -301,8 +312,13 @@ func (t *Ticket) Close() error {
 	if t.File == nil {
 		return nil
 	}
-	lock, err := t.q.lock()
+	lock, err := t.q.lockExisting()
 	if err != nil {
+		closeErr := t.File.Close()
+		t.File = nil
+		if os.IsNotExist(err) {
+			return closeErr
+		}
 		return err
 	}
 	defer unlock(lock)

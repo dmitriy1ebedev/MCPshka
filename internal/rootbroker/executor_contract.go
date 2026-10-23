@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"mcpshka/internal/executor"
+	"mcpshka/internal/heavyqueue"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -51,7 +52,7 @@ func validateExecutor(args []string) error {
 // Outer proc masking conflicts with unprivileged bubblewrap proc mount.
 // The trusted bootstrap has no CAP_SYS_ADMIN; user code gets private proc and no caps.
 func executorUnitArgs(permitID, launchID string) []string {
-	return []string{"--quiet", "--no-block", "--unit=mcpshka-executor-" + launchID + ".service", "--property=Type=exec", "--property=Restart=no", "--property=KillMode=control-group", "--property=RuntimeMaxSec=180s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=512M", "--property=CPUQuota=25%", "--property=TasksMax=32", "--property=UMask=0077", "--property=NoNewPrivileges=yes", "--property=RestrictSUIDSGID=no", "--property=User=root", "--property=Group=root", "--property=PrivateNetwork=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=ProtectSystem=strict", "--property=ProtectHome=yes", "--property=ProtectControlGroups=yes", "--property=ProtectKernelModules=yes", "--property=CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_KILL", "--property=AmbientCapabilities=CAP_SETUID CAP_SETGID", "--property=ReadWritePaths=" + executor.AuthorityRoot, "--property=BindPaths=" + executor.AuthorityRoot + "/workspaces/" + permitID + ":" + executor.WorkspaceMountPath, executorHelper, "executor-worker", permitID, launchID}
+	return []string{"--quiet", "--no-block", "--unit=mcpshka-executor-" + launchID + ".service", "--property=Type=exec", "--property=Restart=no", "--property=KillMode=control-group", "--property=RuntimeMaxSec=180s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=512M", "--property=CPUQuota=25%", "--property=TasksMax=32", "--property=UMask=0077", "--property=NoNewPrivileges=yes", "--property=RestrictSUIDSGID=no", "--property=User=root", "--property=Group=root", "--property=PrivateNetwork=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=ProtectSystem=strict", "--property=ProtectHome=yes", "--property=ProtectControlGroups=yes", "--property=ProtectKernelModules=yes", "--property=CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_KILL", "--property=AmbientCapabilities=CAP_SETUID CAP_SETGID", "--property=ReadWritePaths=" + executor.AuthorityRoot + " " + heavyqueue.Directory, "--property=BindPaths=" + executor.AuthorityRoot + "/workspaces/" + permitID + ":" + executor.WorkspaceMountPath, executorHelper, "executor-worker", permitID, launchID}
 }
 func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	if e := validateExecutor(args); e != nil {
@@ -117,6 +118,7 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 			return nil, e
 		}
 		s.Source = m.Source
+		s.Queue, _ = heavyqueue.Host().Lookup("executor:" + args[1])
 		return json.Marshal(s)
 	}
 	if args[0] == "canary-fence" || args[0] == "canary-recover" {
@@ -167,18 +169,6 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	if e = validateRootOwnedExecutable(executorHelper); e != nil {
 		return nil, e
 	}
-	if m.Purpose == executor.LocalReleasePurpose {
-		if e := executor.LocalReleaseAdmission(args[1]); e != nil {
-			return nil, e
-		}
-	}
-	if m.Purpose == executor.ModuleTestPurpose || m.Purpose == "project-recipe-test-v1" {
-		// One heavy suite at a time, refused on a saturated host; a sealed
-		// permit stays ACTIVE and the observer retries the launch later.
-		if e := executor.ModuleLaunchAdmission(args[1]); e != nil {
-			return nil, e
-		}
-	}
 	e = c.WithPermitLock(ctx, m.Pin, func() error {
 		if e := c.Reserve(ctx, m.Pin, args[2]); e != nil {
 			return e
@@ -219,7 +209,7 @@ func projectTestUnitArgs(permitID, launchID string) []string {
 	args := executorUnitArgs(permitID, launchID)
 	for i, a := range args {
 		if a == "--property=RuntimeMaxSec=180s" {
-			args[i] = "--property=RuntimeMaxSec=1800s"
+			args[i] = "--property=RuntimeMaxSec=23400s"
 		}
 	}
 	return args
@@ -233,7 +223,7 @@ func moduleTestUnitArgs(permitID, launchID string) []string {
 	for i, a := range args {
 		switch a {
 		case "--property=RuntimeMaxSec=180s":
-			args[i] = "--property=RuntimeMaxSec=3600s"
+			args[i] = "--property=RuntimeMaxSec=25200s"
 		case "--property=MemoryMax=512M":
 			args[i] = "--property=MemoryMax=1600M"
 		case "--property=CPUQuota=25%":

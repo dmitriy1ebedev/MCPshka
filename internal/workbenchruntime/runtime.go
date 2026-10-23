@@ -278,7 +278,14 @@ func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObserv
 	if err != nil {
 		return r.abandoned(b, err)
 	}
-	expired := !r.now().Before(b.StartedAt.Add(time.Duration(b.TimeoutSeconds) * time.Second))
+	started := b.StartedAt
+	if s.Queue != nil && !s.Queue.RunningAt.IsZero() {
+		started = s.Queue.RunningAt
+	}
+	expired := !r.now().Before(started.Add(time.Duration(b.TimeoutSeconds) * time.Second))
+	if s.Queue != nil && s.Queue.State == "QUEUED" {
+		expired = false
+	}
 	if s.State == "ACTIVE" && len(s.Launches) == 0 && !cancel && !expired {
 		// A sealed permit without a reservation proves no launch effect exists.
 		// Reserve is an atomic one-use root CAS, including across two observers.
@@ -301,7 +308,10 @@ func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObserv
 		}
 	}
 	if s.State != "FENCED" {
-		return jobs.ExternalObservation{State: jobs.Running}, nil
+		if s.Queue != nil && s.Queue.State == "QUEUED" {
+			return jobs.ExternalObservation{State: jobs.Queued, Queue: s.Queue}, nil
+		}
+		return jobs.ExternalObservation{State: jobs.Running, Queue: s.Queue}, nil
 	}
 	if s.Result == nil {
 		// This is failure of the controlling job, not an invented project exit.

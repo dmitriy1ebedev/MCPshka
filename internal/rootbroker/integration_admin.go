@@ -21,6 +21,7 @@ import (
 
 	"mcpshka/internal/cievidence"
 	"mcpshka/internal/executor"
+	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/integrationqueue"
 )
 
@@ -149,9 +150,9 @@ func integrationAdminServiceArgs(args []string) (string, []string, error) {
 	command := append(base, mode...)
 	command = append(command,
 		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
-		"--property=RuntimeMaxSec=170s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=512M", "--property=CPUQuota=50%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=1073741824",
+		"--property=RuntimeMaxSec=22330s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=512M", "--property=CPUQuota=50%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=1073741824",
 		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", network[0],
-		"--property=ProtectSystem=strict", "--property=TemporaryFileSystem=/root:mode=0711 /home /run/user", "--property=BindReadOnlyPaths="+binds, "--property=ReadWritePaths="+executor.AuthorityRoot,
+		"--property=ProtectSystem=strict", "--property=TemporaryFileSystem=/root:mode=0711 /home /run/user", "--property=BindReadOnlyPaths="+binds, "--property=ReadWritePaths="+executor.AuthorityRoot+" "+heavyqueue.Directory,
 		"--property=CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER",
 		// Git reads drop to the service UID; ambient caps let PID1-sandboxed
 		// setresuid succeed under NoNewPrivileges, as for recipe preparation.
@@ -195,7 +196,21 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 	if os.Geteuid() != 0 || len(args) == 0 {
 		return nil, executor.ErrHold
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 160*time.Second)
+	// Admission has its own waiting budget; copying starts on a quiet host.
+	if args[0] == "integration-test-prepare" || args[0] == "release-build-prepare" {
+		ticket, err := heavyqueue.Host().EnqueueScoped("prepare:"+strings.Join(args, "/"), args[1])
+		if err != nil {
+			return nil, err
+		}
+		defer ticket.Close()
+		wait, cancel := context.WithTimeout(context.Background(), 6*time.Hour)
+		err = ticket.Wait(wait, nil)
+		cancel()
+		if err != nil {
+			return nil, err
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 720*time.Second)
 	defer cancel()
 	switch args[0] {
 	case "integration-test-prepare", "release-build-prepare":
@@ -210,7 +225,7 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 		}
 		m, err := prepare(ctx, bootstrap, args[1], args[2])
 		if err != nil && ctx.Err() != nil {
-			return nil, fmt.Errorf("%w (worker budget 160s exhausted: %v; retry with a new attempt on a quiet host)", err, ctx.Err())
+			return nil, fmt.Errorf("%w (worker budget 720s exhausted: %v; retry with a new attempt on a quiet host)", err, ctx.Err())
 		}
 		if err != nil {
 			return nil, err
@@ -334,6 +349,7 @@ func (b *boundedHash) Write(p []byte) (int, error) {
 }
 
 type modulePrepareState struct {
+	Queue      *heavyqueue.Status `json:"queue,omitempty"`
 	Reason     string             `json:"reason,omitempty"`
 	NextAction string             `json:"next_action,omitempty"`
 	Executor   *executor.Snapshot `json:"executor,omitempty"`
@@ -365,6 +381,11 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 		return nil, err
 	}
 	out := modulePrepareState{State: "PREPARING", Unit: unit, PermitID: pin.PermitID, LaunchID: launch}
+	out.Queue, _ = heavyqueue.Host().Lookup("prepare:" + strings.Join([]string{args[0], args[3], args[4], prepareAttempt(args)}, "/"))
+	if out.Queue != nil && out.Queue.State == "QUEUED" {
+		out.State = "QUEUED"
+		out.Reason = out.Queue.Reason
+	}
 	if c, m, err := executor.OpenPermit(pin.PermitID); err == nil {
 		if m.Purpose != purpose || m.Source == nil || m.Source.Repo != args[3] || m.Source.Commit != args[4] {
 			return nil, executor.ErrHold

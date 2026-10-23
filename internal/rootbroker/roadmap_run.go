@@ -111,7 +111,7 @@ func validateAgentTask(args []string) error {
 func agentTaskServiceArgs(args []string) []string {
 	return []string{"--unit=mcpshka-agent-task-" + args[3], "--collect", "--no-block", "--quiet",
 		"--property=Type=exec", "--property=User=root", "--property=Group=root",
-		"--property=RuntimeMaxSec=10800s", "--property=Nice=10", "--property=IOSchedulingClass=best-effort", "--property=IOSchedulingPriority=7",
+		"--property=RuntimeMaxSec=32400s", "--property=Nice=10", "--property=IOSchedulingClass=best-effort", "--property=IOSchedulingPriority=7",
 		"--property=MemoryMax=3G", "--property=TasksMax=512", "--property=KillMode=control-group",
 		// Same bounds as the night driver's unit (BUG-20261022-50).
 		"--property=MemoryHigh=2G", "--property=CPUWeight=20",

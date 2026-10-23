@@ -428,7 +428,7 @@ func ReconcileCheckpointJob(db *statestore.DB, current Checkpoint, manager *jobs
 	if err != nil {
 		return Checkpoint{}, false, err
 	}
-	if job.State == jobs.Unknown || job.State == jobs.Running || job.State == jobs.Cancelling {
+	if job.State == jobs.Unknown || job.State == jobs.Queued || job.State == jobs.Running || job.State == jobs.Cancelling {
 		return Checkpoint{}, false, errors.New("job not terminal: HOLD")
 	}
 	if job.State != jobs.Done || job.ExitCode == nil || *job.ExitCode != 0 {

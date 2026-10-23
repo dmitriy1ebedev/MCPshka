@@ -88,7 +88,7 @@ func TestStoppedReadonlyWorkerRecoveryContract(t *testing.T) {
 func TestColdProjectTestRuntimeBudget(t *testing.T) {
 	id := strings.Repeat("a", 32)
 	raw := strings.Join(projectTestUnitArgs(id, id), " ")
-	for _, want := range []string{"RuntimeMaxSec=1800s", "MemoryMax=512M", "CPUQuota=25%", "TasksMax=32", "PrivateNetwork=yes", "KillMode=control-group", "Restart=no"} {
+	for _, want := range []string{"RuntimeMaxSec=23400s", "MemoryMax=512M", "CPUQuota=25%", "TasksMax=32", "PrivateNetwork=yes", "KillMode=control-group", "Restart=no"} {
 		if !strings.Contains(raw, want) {
 			t.Fatalf("missing runtime bound %s", want)
 		}

@@ -193,7 +193,7 @@ func main() {
 		}
 		// The unit's RuntimeMaxSec bounds each profile (180 s to one hour); the
 		// worker context must not end a whole-module test before its unit does.
-		ctx, cancel := context.WithTimeout(context.Background(), 3590*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 25190*time.Second)
 		defer cancel()
 		if err := executor.Worker(ctx, os.Args[2], os.Args[3]); err != nil {
 			fmt.Fprintln(os.Stderr, "executor worker:", err)

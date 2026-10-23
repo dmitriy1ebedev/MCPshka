@@ -1,12 +1,14 @@
 package jobs
 
 import (
+	"mcpshka/internal/policy"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -80,5 +82,86 @@ func TestHeavyJobPreservesExecutableResolution(t *testing.T) {
 	out, err := m.Read(started.ID, "stdout", 0, 128)
 	if err != nil || s.State != Done || out.Text != "selected-toolchain" {
 		t.Fatalf("toolchain changed: %+v %+v %v", s, out, err)
+	}
+}
+
+func TestHeavyJobsQueueBeforeExecutionBudget(t *testing.T) {
+	m, work := testManager(t)
+	defer m.Close(time.Second)
+	var busy atomic.Bool
+	busy.Store(true)
+	m.heavyQueue.Ready = func() (bool, string) { return !busy.Load(), "host load" }
+	first, err := m.StartWithOptions("sleep", []string{"0.1"}, work, StartOptions{LowPriority: true, Timeout: 50 * time.Millisecond})
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := m.StartWithOptions("true", nil, work, StartOptions{LowPriority: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond)
+	a, _ := m.Get(first.ID)
+	b, _ := m.Get(second.ID)
+	if a.State != Queued || b.State != Queued || a.Queue == nil || a.Queue.Reason != "host load" || b.Queue.Position != 2 {
+		t.Fatalf("queue not visible: %+v %+v", a, b)
+	}
+	busy.Store(false)
+	if s := waitForTerminal(t, m, first.ID); s.State != TimedOut {
+		t.Fatalf("execution budget missing: %+v", s)
+	}
+	if s := waitForTerminal(t, m, second.ID); s.State != Done {
+		t.Fatalf("queue did not drain: %+v", s)
+	}
+	if err := m.Close(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(m.heavyQueue.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if strings.HasSuffix(file.Name(), ".ticket") {
+			t.Fatal("manager returned before slot release", file.Name())
+		}
+	}
+}
+func TestCancelQueuedHeavyJobNeverExecutes(t *testing.T) {
+	m, work := testManager(t)
+	defer m.Close(time.Second)
+	m.heavyQueue.Ready = func() (bool, string) { return false, "load" }
+	j, err := m.StartWithOptions("printf", []string{"must-not-run"}, work, StartOptions{LowPriority: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = m.Cancel(j.ID); err != nil {
+		t.Fatal(err)
+	}
+	s := waitForTerminal(t, m, j.ID)
+	out, err := m.Read(j.ID, "stdout", 0, 128)
+	if s.State != Cancelled || err != nil || out.Text != "" {
+		t.Fatalf("%+v %+v %v", s, out, err)
+	}
+}
+
+func TestStandaloneManagerQueueNeedsOnlyItsStateDirectory(t *testing.T) {
+	root, work := t.TempDir(), t.TempDir()
+	p := &policy.Policy{AllowedWorkdirs: []string{work}, DeniedCommands: map[string]struct{}{}}
+	m, err := New(root, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close(time.Second)
+	j, err := m.StartWithOptions("true", nil, work, StartOptions{LowPriority: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := waitForTerminal(t, m, j.ID); s.State != Done {
+		t.Fatalf("isolated manager: %+v", s)
+	}
+	if err := m.Close(time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".heavy-queue", ".lock")); err != nil {
+		t.Fatalf("queue escaped manager state: %v", err)
 	}
 }

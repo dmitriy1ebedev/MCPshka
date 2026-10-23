@@ -185,7 +185,7 @@ func (s *Service) RecoverManaged(path string, m *jobs.Manager, deployments *depl
 		}
 		previous = replacement
 	}
-	if job.State == jobs.Running || job.State == jobs.Cancelling {
+	if job.State == jobs.Queued || job.State == jobs.Running || job.State == jobs.Cancelling {
 		if _, err := s.HeartbeatRefresh(root, r.Token); err != nil {
 			return out, err
 		}

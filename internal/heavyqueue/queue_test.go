@@ -2,6 +2,8 @@ package heavyqueue
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -128,5 +130,22 @@ func TestQueueDropsTicketOnlyAfterKernelLockReleased(t *testing.T) {
 	defer b.Close()
 	if s, err := b.Status(); err != nil || s.Position != 1 {
 		t.Fatalf("orphan blocks queue: %+v %v", s, err)
+	}
+}
+
+func TestClosingTicketDoesNotRecreateRetiredStorage(t *testing.T) {
+	q := Queue{Dir: filepath.Join(t.TempDir(), "retired"), Ready: func() (bool, string) { return true, "" }}
+	ticket, err := q.Enqueue("finished")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(q.Dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ticket.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(q.Dir); !os.IsNotExist(err) {
+		t.Fatalf("retired queue recreated: %v", err)
 	}
 }

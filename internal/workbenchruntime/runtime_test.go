@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"mcpshka/internal/executor"
+	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectprofile"
@@ -475,5 +476,22 @@ func TestPlanRejectsScopeBeforeRepositoryHooks(t *testing.T) {
 	}
 	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
 		t.Fatal("scope/profile inspection executed a repository hook before sandbox admission")
+	}
+}
+
+func TestQueuedTimeDoesNotConsumeRecipeExecutionBudget(t *testing.T) {
+	b, raw := testBinding(t, 60)
+	s := testSnapshot(b)
+	s.Queue = &heavyqueue.Status{State: "QUEUED", Reason: "host load", Position: 3}
+	r := &Runtime{now: func() time.Time { return b.StartedAt.Add(time.Hour) }}
+	r.call = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if args[0] != "status" {
+			t.Fatalf("queued test fenced or relaunched: %v", args)
+		}
+		return reply(t, s), nil
+	}
+	o, err := r.Observe(raw, false)
+	if err != nil || o.State != jobs.Queued || o.Queue == nil || o.Queue.Position != 3 {
+		t.Fatalf("%+v %v", o, err)
 	}
 }
