@@ -119,8 +119,13 @@ func (s *Service) read(ctx context.Context) (State, []byte, error) {
 	if e != nil {
 		return st, nil, e
 	}
-	if e = json.Unmarshal(raw, &st); e != nil || st.Containers == nil {
+	if e = json.Unmarshal(raw, &st); e != nil || st.Containers == nil || len(st.Containers) > 128 || len(st.Incidents) > 128 {
 		return st, nil, errors.New("invalid self-heal state")
+	}
+	for _, c := range st.Containers {
+		if len(c.History) > 32 || (c.Phase == "verifying" && (len(c.History) == 0 || c.Deadline.IsZero())) {
+			return st, nil, errors.New("invalid self-heal repair history")
+		}
 	}
 	return st, raw, nil
 }
@@ -188,7 +193,10 @@ func (s *Service) stepContainer(ctx context.Context, name string) error {
 	if e != nil {
 		return e
 	}
-	c := st.Containers[name]
+	c, known := st.Containers[name]
+	if !known && len(st.Containers) >= 128 {
+		return errors.New("self-heal retained container capacity reached")
+	}
 	now := s.now().UTC()
 	v, e := s.docker.Status(ctx, name)
 	if e != nil {
@@ -224,11 +232,14 @@ func (s *Service) stepContainer(ctx context.Context, name string) error {
 	if e != nil {
 		return nil
 	}
-	info, e := s.docker.Inspect(ctx, name)
-	if e != nil {
-		return nil
-	}
 	unhealthy := v.Running && !v.Restarting && v.HealthStatus == "unhealthy"
+	var info dockerops.Inspect
+	if unhealthy || (v.Status == "exited" && v.ExitCode != 0) {
+		info, e = s.docker.Inspect(ctx, name)
+		if e != nil {
+			return nil
+		}
+	}
 	crashed := v.Status == "exited" && v.ExitCode != 0 && info.RestartPolicy != "" && info.RestartPolicy != "no"
 	if !unhealthy && !crashed {
 		if c.Fingerprint == "" {
@@ -315,6 +326,9 @@ func (s *Service) stepContainer(ctx context.Context, name string) error {
 
 // Start belongs to the daemon lifetime, never to an MCP client session.
 func (s *Service) Start(report func(error)) func() {
+	if !s.config.Enabled || len(s.docker.RestartContainers()) == 0 {
+		return func() {}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

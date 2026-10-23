@@ -283,3 +283,44 @@ func TestConfigValidation(t *testing.T) {
 		t.Fatal("invalid limit accepted")
 	}
 }
+
+func TestMalformedRepairStateFailsClosed(t *testing.T) {
+	f := setup(t)
+	bad := []byte(`{"containers":{"zigbee2mqtt":{"phase":"verifying","history":[]}},"incidents":[]}`)
+	if _, e := f.s.db.PutIfAbsent(stateKey, bad); e != nil {
+		t.Fatal(e)
+	}
+	if e := f.s.Step(context.Background()); e == nil || f.d.calls != 0 {
+		t.Fatal("malformed state accepted")
+	}
+}
+func TestStaleReservationCannotChangeState(t *testing.T) {
+	f := setup(t)
+	f.step(t)
+	st, raw, e := f.s.read(context.Background())
+	if e != nil {
+		t.Fatal(e)
+	}
+	f.advance(t, 1)
+	if e = f.s.save(st, raw); e == nil {
+		t.Fatal("stale state accepted")
+	}
+	if f.d.calls != 0 {
+		t.Fatal("stale reservation repaired")
+	}
+}
+func TestRecoveryRequiresHealthcheckAndCurrentDeadline(t *testing.T) {
+	for _, health := range []string{"", "healthy"} {
+		t.Run("late-"+health, func(t *testing.T) {
+			f := setup(t)
+			f.step(t)
+			f.advance(t, 5)
+			f.d.status.HealthStatus = health
+			f.now = f.now.Add(4 * time.Minute)
+			f.step(t)
+			if f.state(t).Phase != "escalated: recovery not verified" || f.d.calls != 1 {
+				t.Fatal(f.state(t))
+			}
+		})
+	}
+}
