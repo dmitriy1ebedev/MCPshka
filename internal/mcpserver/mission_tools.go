@@ -117,6 +117,16 @@ func missionBlockers(text string) []string {
 	return out
 }
 
+// supersededAgentTask drops terminal agent history that no longer blocks:
+// a quota after its reset or after a later run of the same agent, and any
+// other failure older than a day.
+func supersededAgentTask(o mission.Observation, agentLatestStart, finished, now time.Time) bool {
+	if o.Phase == "quota" {
+		return (!o.ResetAt.IsZero() && !o.ResetAt.After(now)) || (!finished.IsZero() && agentLatestStart.After(finished))
+	}
+	return !finished.IsZero() && now.Sub(finished) > 24*time.Hour
+}
+
 func latestMissionTime(times ...time.Time) time.Time {
 	var at time.Time
 	for _, t := range times {
@@ -136,6 +146,11 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 	busy := map[string]bool{}
 	latest := map[string]time.Time{}
 	ownerEvidence := map[string]time.Time{}
+	// Quota is per agent account, not per worktree: a later run of the same
+	// agent or a passed reset resolves it (BUG-20261024-87).
+	agentStarted := map[string]time.Time{}
+	taskAgent := map[string]string{}
+	taskFinished := map[string]time.Time{}
 	leased := map[string]bool{}
 	add := func(o mission.Observation) {
 		if len(o.Path) > 512 || len(o.ID) > 128 || len(o.Phase) > 160 {
@@ -179,6 +194,8 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 				}
 				latestKey := kind + ":" + t.Path
 				latest[latestKey] = latestMissionTime(latest[latestKey], t.StartedAt, t.FinishedAt)
+				agentStarted[t.Agent] = latestMissionTime(agentStarted[t.Agent], t.StartedAt)
+				taskAgent[id], taskFinished[id] = t.Agent, t.FinishedAt
 				if t.State == "done" {
 					continue
 				}
@@ -301,6 +318,9 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 	filtered := observations[:0]
 	for _, o := range observations {
 		if !o.Running && (o.Kind == "agent_task" || o.Kind == "roadmap_run") && o.EvidenceAt.Before(latest[o.Kind+":"+o.Path]) {
+			continue
+		}
+		if o.Kind == "agent_task" && !o.Running && supersededAgentTask(o, agentStarted[taskAgent[o.ID]], taskFinished[o.ID], now) {
 			continue
 		}
 		if o.Kind == "roadmap_run" {
