@@ -586,3 +586,13 @@ func (s *Service) RestartAllowed(name string) bool {
 	_, ok := s.restartAllowed[name]
 	return ok
 }
+
+// RestartContainers returns a stable copy of the exact restart allowlist.
+func (s *Service) RestartContainers() []string {
+	names := make([]string, 0, len(s.restartAllowed))
+	for name := range s.restartAllowed {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}

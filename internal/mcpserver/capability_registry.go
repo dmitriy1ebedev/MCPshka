@@ -211,6 +211,7 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 }
 
 var capabilityAliases = map[string]string{
+	"self_heal_status":     "self healing repair status самолечение самовосстановление контейнеров история ремонтов лимиты",
 	"fs_find":              "find files search files найти файл поиск файлов",
 	"git_status":           "git status состояние гит",
 	"project_context":      "project context контекст проекта",

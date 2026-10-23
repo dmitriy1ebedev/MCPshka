@@ -14,6 +14,7 @@ import (
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/knowledge"
 	"mcpshka/internal/laneprovider"
+	"mcpshka/internal/selfheal"
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/systeminfo"
 	"mcpshka/internal/workflow"
@@ -25,7 +26,7 @@ func healthSample(state string, v any) (healthlayer.Sample, error) {
 	raw, e := json.Marshal(v)
 	return healthlayer.Sample{State: state, Data: raw}, e
 }
-func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *systemdsvc.Service, docker *dockerops.Service, lane *laneprovider.Service) *healthlayer.Collector {
+func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *systemdsvc.Service, docker *dockerops.Service, lane *laneprovider.Service, heal ...*selfheal.Service) *healthlayer.Collector {
 	probes := []healthlayer.Probe{
 		{Name: "control_path", Read: func(ctx context.Context) (healthlayer.Sample, error) {
 			v, e := control.Snapshot(ctx)
@@ -89,7 +90,17 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 			if v.Truncated {
 				state = "unknown"
 			}
-			return healthSample(state, map[string]any{"states": summary, "truncated": v.Truncated})
+			data := map[string]any{"states": summary, "truncated": v.Truncated}
+			if len(heal) > 0 && heal[0] != nil {
+				sh, err := selfHealSummary(ctx, heal[0])
+				data["self_heal"] = sh
+				if err != nil {
+					state = "unknown"
+				} else if sh.Escalated > 0 {
+					state = "degraded"
+				}
+			}
+			return healthSample(state, data)
 		}},
 		{Name: "jobs_workflow", Read: func(ctx context.Context) (healthlayer.Sample, error) {
 			if m.Database() == nil {

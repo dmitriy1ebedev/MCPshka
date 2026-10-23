@@ -3,9 +3,11 @@ package mcpserver
 import (
 	"errors"
 	"mcpshka/internal/deploy"
+	"mcpshka/internal/dockerops"
 	"mcpshka/internal/integrationqueue"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/projectlease"
+	"mcpshka/internal/selfheal"
 	"mcpshka/internal/workflow"
 )
 
@@ -13,16 +15,25 @@ import (
 // job admission and background maintenance share its exact engines; maintenance
 // must not reconstruct a default engine and discard configured authority.
 type workflowCoordinator struct {
-	manager      *jobs.Manager
-	leases       *projectlease.Service
-	deploys      *deploy.Service
-	pipelines    *workflow.Engine
-	integrations *integrationqueue.Runtime
+	selfHeal      *selfheal.Service
+	dockerService *dockerops.Service
+	manager       *jobs.Manager
+	leases        *projectlease.Service
+	deploys       *deploy.Service
+	pipelines     *workflow.Engine
+	integrations  *integrationqueue.Runtime
 }
 
 func newWorkflowCoordinator(manager *jobs.Manager) *workflowCoordinator {
 	leases, deploys := managedServices(manager)
 	c := &workflowCoordinator{manager: manager, leases: leases, deploys: deploys, pipelines: workflow.New(manager), integrations: integrationqueue.NewRuntime(manager.Database(), manager.Policy())}
+	cfg, err := selfheal.FromEnvironment()
+	// Production rejects invalid configuration before starting any services.
+	if err != nil {
+		cfg.Enabled = false
+	}
+	c.dockerService = dockerops.NewFromEnvironment()
+	c.selfHeal = selfheal.New(manager.Database(), c.dockerService, manager.AuditLogger(), cfg)
 	c.pipelines.Admission = func(root string) error {
 		pending, err := deploys.Pending()
 		if err != nil {

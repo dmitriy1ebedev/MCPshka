@@ -25,7 +25,6 @@ import (
 	"mcpshka/internal/authn"
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/controlplane"
-	"mcpshka/internal/dockerops"
 	"mcpshka/internal/filesystem"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/idempotency"
@@ -37,6 +36,7 @@ import (
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectprofile"
 	"mcpshka/internal/protectedcore"
+	"mcpshka/internal/selfheal"
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/verify"
 	"mcpshka/internal/workbenchruntime"
@@ -842,7 +842,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	guard := c.Guard
 	idempotencyStore := idempotency.NewWithDatabase(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"), manager.Database())
 	systemdServices := systemdsvc.NewFromEnvironment()
-	dockerService := dockerops.NewFromEnvironment()
+	dockerService := c.dockerService
 	networkService := networkops.New()
 	controlService := controlplane.New()
 	laneService := laneprovider.New()
@@ -860,7 +860,8 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerInteractiveFenceRepairTools(registry, manager)
 	registerStaleLeaseTools(registry, manager)
 	registerPhaseGateTool(registry, manager)
-	registerHostTriageTool(registry, dockerService, systemdServices, manager)
+	registerHostTriageTool(registry, dockerService, systemdServices, manager, c.selfHeal)
+	registerSelfHealTool(registry, c.selfHeal)
 	registerHATools(registry, idempotencyStore)
 	registerGuideTool(registry)
 	registerProvidersTool(registry)
@@ -896,7 +897,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerCloudCodex(registry)
 	registerWorkYield(registry, manager, leases)
 	registerRecoveryDiagnosis(registry, manager, leases)
-	healthCollector := newHealthCollector(manager, controlService, systemdServices, dockerService, laneService)
+	healthCollector := newHealthCollector(manager, controlService, systemdServices, dockerService, laneService, c.selfHeal)
 	registerHealthTools(registry, healthCollector)
 	registerKnowledgeDIAG(registry, manager)
 	inbox := artifactInbox(manager)
@@ -1317,6 +1318,9 @@ func bearerAuth(authenticator *authn.Authenticator, next http.Handler) http.Hand
 }
 
 func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordinator, func(), error) {
+	if _, err := selfheal.FromEnvironment(); err != nil {
+		return nil, nil, nil, nil, err
+	}
 	stateDir := os.Getenv("MCPSHKA_STATE_DIR")
 	if stateDir == "" {
 		stateDir = "/var/lib/mcpshka/jobs"
@@ -1377,7 +1381,11 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordina
 	stopMaintenance := startWorkflowMaintenance(10*time.Second, coordinator.Maintain, func(err error) {
 		_ = logger.Log(audit.Event{Type: "workflow_maintenance", Result: err.Error()})
 	})
+	stopSelfHeal := coordinator.selfHeal.Start(func(err error) {
+		_ = logger.Log(audit.Event{Type: "self_heal_pass", Result: err.Error()})
+	})
 	stop := func() {
+		stopSelfHeal()
 		if err := stopMaintenance(5 * time.Second); err != nil {
 			_ = logger.Log(audit.Event{Type: "workflow_maintenance_shutdown", Result: err.Error()})
 		}
