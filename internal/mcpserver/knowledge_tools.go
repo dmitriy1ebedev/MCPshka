@@ -257,8 +257,14 @@ func registerKnowledgeDIAG(r *toolRegistry, m *jobs.Manager) {
 		}
 		return nil, out, e
 	})
-	addTool(r, &mcp.Tool{Name: "knowledge_write", Description: "Apply authorized add/update/supersede/forget/import to portable SQLite knowledge. Explicit export_metadata and per-field export opt-in; secrets never exported. Forget removes dependency descendants. Requires retry key.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in KnowledgeWriteInput) (*mcp.CallToolResult, KnowledgeHealth, error) {
+	addTool(r, &mcp.Tool{Name: "knowledge_write", Description: "Apply authorized add/update/supersede/forget/import to portable SQLite knowledge. Explicit export_metadata and per-field export opt-in; secrets never exported. Forget removes dependency descendants. Rebuilds the search index after the write. Requires retry key.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in KnowledgeWriteInput) (*mcp.CallToolResult, KnowledgeHealth, error) {
 		o, e := knowledgeWrite(m, in)
+		if e == nil {
+			// knowledge_search rejects a stale projection, so every write left
+			// search failing until someone ran search_reindex. Best effort: a
+			// failed rebuild leaves the index explicitly stale.
+			_, _, _ = reindexKnowledge(ctx, m, KnowledgeSearchInput{MaxBytes: 32768})
+		}
 		return nil, o, e
 	})
 	addTool(r, &mcp.Tool{Name: "knowledge_search", Description: "Fresh bounded full-text/metadata retrieval from P10 with provenance, revision and visibility. No semantic/network calls; output at most32KiB, stale projections rejected.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in KnowledgeSearchInput) (*mcp.CallToolResult, KnowledgeSearchResult, error) {
