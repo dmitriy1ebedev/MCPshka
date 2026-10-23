@@ -1,0 +1,54 @@
+package rootbroker
+
+import (
+	"archive/tar"
+	"bytes"
+	"strings"
+	"testing"
+)
+
+func TestValidateDiagInstall(t *testing.T) {
+	ok := []string{"diag-release", strings.Repeat("a", 32), "owner", strings.Repeat("b", 40), "0.1.11"}
+	if err := validateDiagInstall(ok); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range [][]string{
+		{"diag-release", strings.Repeat("a", 32), "owner", strings.Repeat("b", 39), "0.1.11"},
+		{"diag-release", strings.Repeat("a", 32), "owner", strings.Repeat("b", 40), "0.1.11;rm"},
+		{"diag-release", strings.Repeat("a", 32), "local-stdio", strings.Repeat("b", 40), "0.1.11"},
+	} {
+		if validateDiagInstall(bad) == nil {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+	if DiagReleaseUnit("0.1.11-dev.1") != "mcpshka-diag-release-0111dev1" {
+		t.Fatal(DiagReleaseUnit("0.1.11-dev.1"))
+	}
+}
+
+func TestExtractRegularRefusesLinks(t *testing.T) {
+	build := func(entries ...*tar.Header) []byte {
+		var b bytes.Buffer
+		w := tar.NewWriter(&b)
+		for _, h := range entries {
+			w.WriteHeader(h)
+			if h.Typeflag == tar.TypeReg {
+				w.Write(make([]byte, h.Size))
+			}
+		}
+		w.Close()
+		return b.Bytes()
+	}
+	good := build(&tar.Header{Name: "cmd/", Typeflag: tar.TypeDir, Mode: 0o755}, &tar.Header{Name: "cmd/main.go", Typeflag: tar.TypeReg, Size: 3, Mode: 0o644})
+	if err := extractRegular(good, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range []*tar.Header{
+		{Name: "x.go", Typeflag: tar.TypeSymlink, Linkname: "/root/secret"},
+		{Name: "../escape.go", Typeflag: tar.TypeReg, Size: 1},
+	} {
+		if extractRegular(build(h), t.TempDir()) == nil {
+			t.Fatalf("accepted %s", h.Name)
+		}
+	}
+}

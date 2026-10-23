@@ -64,6 +64,20 @@ func main() {
 			os.Exit(1)
 		}
 		os.Stdout.Write(raw)
+	case "diag-release-worker":
+		raw, err := rootbroker.RunDiagReleaseWorker(os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "diag release worker:", err)
+			os.Exit(1)
+		}
+		os.Stdout.Write(raw)
+	case "release-apply-worker":
+		raw, err := rootbroker.RunReleaseApplyWorker(os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "release apply worker:", err)
+			os.Exit(1)
+		}
+		os.Stdout.Write(raw)
 	case "lease-recovery-worker":
 		raw, err := rootbroker.RunLegacyLeaseWorker(os.Args[2:])
 		if err != nil {

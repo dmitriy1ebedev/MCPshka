@@ -195,3 +195,45 @@ func TestProjectTestRejectsUnsafeTargets(t *testing.T) {
 		}
 	}
 }
+
+func TestProjectBuildPrefersProfileOverMakefile(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	profile := `{"schema":"mcpshka.project-profile/v1","name":"fixture","match":{"markers":["Makefile"]},"workflows":{"build":{"command":"go","args":["version"],"timeout_seconds":30,"output_limit_bytes":65536}}}`
+	for name, body := range map[string]string{"Makefile": "build:\n\t@printf make\n", ".mcpshka/profile.json": profile} {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, name)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}, AllowedCommandClasses: map[policy.CommandClass]bool{policy.ClassReadOnly: true, policy.ClassMutating: true}}
+	manager, err := jobs.New(t.TempDir(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	serverSession, err := New(manager, filesystem.New(p)).Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer serverSession.Close()
+	clientSession, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil).Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clientSession.Close()
+	res, err := clientSession.CallTool(ctx, &mcp.CallToolParams{Name: "project_build", Arguments: map[string]any{"idempotency_key": "profile-build", "path": root, "timeout_seconds": 30}})
+	if err != nil || res.IsError {
+		t.Fatalf("project_build: %+v %v", res, err)
+	}
+	b, _ := json.Marshal(res.StructuredContent)
+	var out ProjectBuildResult
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Plan.Kind != "profile" || out.Plan.Command != "go" || strings.Join(out.Plan.Args, " ") != "version" {
+		t.Fatalf("profile build workflow was not used: %+v", out.Plan)
+	}
+}

@@ -56,6 +56,10 @@ type DIAGStartInput struct {
 	Request        diagprovider.Investigation `json:"request"`
 	IdempotencyKey string                     `json:"idempotency_key"`
 }
+type DIAGCompareInput struct {
+	Before string `json:"before_id" jsonschema:"DIAG run id before the fix (diag_investigation_start id)."`
+	After  string `json:"after_id" jsonschema:"DIAG run id after the fix."`
+}
 type DIAGRunInput struct {
 	ID             string `json:"id"`
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
@@ -281,6 +285,20 @@ func registerKnowledgeDIAG(r *toolRegistry, m *jobs.Manager) {
 	addTool(r, &mcp.Tool{Name: "diag_investigation_start", Description: "Start only fixed read-only DIAG agent for explicit host/self scope, reason, risk=read_only and time/output/RAM/CPU-time budgets. Durable identity before dispatch; UNKNOWN never authorizes another launch.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in DIAGStartInput) (*mcp.CallToolResult, diagprovider.NativeRun, error) {
 		o, e := native.Start(ctx, in.IdempotencyKey, in.Request)
 		return nil, o, e
+	})
+	addTool(r, &mcp.Tool{Name: "diag_compare", Description: "Before/after of two finished DIAG runs by finding key: resolved, appeared and persisting non-ok findings and a verdict FIXED, IMPROVED, UNCHANGED, WORSE or INCOMPARABLE. Use after a fix that host_triage pointed to. Read-only, UNTRUSTED evidence.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in DIAGCompareInput) (*mcp.CallToolResult, diagprovider.Comparison, error) {
+		before, e := native.Status(ctx, in.Before)
+		if e != nil {
+			return nil, diagprovider.Comparison{}, e
+		}
+		after, e := native.Status(ctx, in.After)
+		if e != nil {
+			return nil, diagprovider.Comparison{}, e
+		}
+		if before.State != "done" || after.State != "done" {
+			return nil, diagprovider.Comparison{}, errors.New("both DIAG runs must be done: poll diag_investigation_status")
+		}
+		return nil, diagprovider.Compare(before, after), nil
 	})
 	addTool(r, &mcp.Tool{Name: "diag_investigation_cancel", Description: "Cancel only the owned and identity-bound native DIAG job; UNKNOWN requires reconciliation. This never signals an observed external process.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in DIAGRunInput) (*mcp.CallToolResult, diagprovider.NativeRun, error) {
 		o, e := native.Cancel(ctx, in.ID)

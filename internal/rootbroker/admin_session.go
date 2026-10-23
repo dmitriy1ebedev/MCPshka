@@ -339,6 +339,10 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		return runAgentTask(ctx, args)
 	case "project-adopt":
 		return runProjectAdopt(ctx, args)
+	case "diag-release":
+		return runDiagRelease(ctx, args)
+	case "release-apply":
+		return runReleaseApply(ctx, args)
 	default:
 		return nil, errors.New("unsupported administrative session action")
 	}

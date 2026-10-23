@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -81,5 +82,40 @@ func TestMutationProbeMissingAndPendingNeverAuthorizeRetry(t *testing.T) {
 				t.Fatalf("probe changed durable receipts: %v", err)
 			}
 		})
+	}
+}
+
+func TestMutationProbeReportsDefiniteHandlerFailure(t *testing.T) {
+	for msg, want := range map[string]string{
+		"open /root/repos/diag/.mcpshka/profile.json: no such file or directory": "handler_failed",
+		"remote effect unknown; reconcile":                                       "UNKNOWN",
+	} {
+		m, _, _ := yieldFixture(t)
+		client := uploadClient(t, m, "holder", "operator")
+		sum := sha256.Sum256([]byte("write-01"))
+		s := idempotency.NewWithDatabase(t.TempDir(), m.Database())
+		if _, err := s.Begin("contract:"+hex.EncodeToString(sum[:]), "contract/fs_write", "pinned"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Begin("write-01", "fs_write", "inner"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Fail("write-01", "fs_write", "inner", errors.New(msg)); err != nil {
+			t.Fatal(err)
+		}
+		result, err := client.CallTool(context.Background(), &mcp.CallToolParams{
+			Name: "mutation_probe", Arguments: MutationProbeInput{Tool: "fs_write", Key: "write-01"},
+		})
+		if err != nil || result.IsError {
+			t.Fatalf("probe: %+v %v", result, err)
+		}
+		raw, _ := json.Marshal(result.StructuredContent)
+		var out map[string]any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		if out["outcome"] != want || out["retry_allowed"] != (want == "handler_failed") {
+			t.Fatalf("%q: %s", msg, raw)
+		}
 	}
 }

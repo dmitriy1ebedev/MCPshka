@@ -36,6 +36,8 @@ var toolAliasesRU = map[string]string{
 	"project_context":          "контекст проекта обзор",
 	"project_repo_preview":     "перенести создать проект в repos отдать права",
 	"project_repo_adopt":       "перенести создать проект в repos отдать права применить",
+	"release_apply":            "установить релиз выкатить обновить прод",
+	"release_apply_status":     "статус установки релиза",
 	"phase_gate":               "вердикт фазы готова ли фаза проверка этапа",
 	"job_wait":                 "дождаться ждать задание завершения",
 	"job_status":               "статус задания",
@@ -66,5 +68,8 @@ var toolAliasesRU = map[string]string{
 	"admin_session_begin":      "фейс face id ссылка подтверждение войти",
 	"admin_session_status":     "статус фейс face id окна",
 	"providers_status":         "площадки квоты лимиты провайдеры",
+	"diag_release_apply":       "обновить установить диаг выкатить новую версию diag",
+	"diag_release_status":      "статус установки диаг",
+	"diag_compare":             "сравнить до после диаг проверить фикс",
 	"diag_investigation_start": "диагностика диаг расследование",
 }

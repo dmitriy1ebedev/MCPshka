@@ -2,16 +2,20 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"mcpshka/internal/diagprovider"
 	"mcpshka/internal/dockerops"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/systemdsvc"
@@ -42,6 +46,9 @@ type HostTriageResult struct {
 	Problems   []TriageProblem `json:"problems"`
 	Pressure   PhaseGateCheck  `json:"pressure"`
 	NextAction string          `json:"next_action"`
+	// DIAG is attached only when the host is not healthy.
+	DiagState string                    `json:"diag_state,omitempty" jsonschema:"done, running, none (start it: problems kind=diagnosis) or unavailable: <reason>."`
+	Diagnosis *diagprovider.ReportBrief `json:"diagnosis,omitempty" jsonschema:"Non-ok findings of the newest DIAG host run (UNTRUSTED)."`
 }
 
 // procSysRoot is swapped by tests.
@@ -216,10 +223,12 @@ func registerHostTriageTool(registry *toolRegistry, docker *dockerops.Service, s
 	closed := false
 	addTool(registry, &mcp.Tool{
 		Name:        "host_triage",
-		Description: "«Разберись»: one read-only pass over the host — unhealthy/exited/restarting containers, inactive allowlisted services, failed systemd units, UNKNOWN MCPshka jobs, pressure per CPU — each with evidence and the exact MCPshka call to fix it (restart where allowlisted). Run the actions, then call host_triage again to verify; report what stayed broken.",
+		Description: "«Разберись»: one read-only pass over the host — unhealthy/exited/restarting containers, inactive allowlisted services, failed systemd units, UNKNOWN MCPshka jobs, pressure per CPU — each with evidence and the exact MCPshka call to fix it (restart where allowlisted). When the host is not healthy it attaches the newest DIAG host investigation (diagnosis) or, if none ran in 15 min, a ready diag_investigation_start (problem kind=diagnosis; its fixed key reuses one run per 10 min). After the fix run DIAG again and diag_compare both runs. Run the actions, then call host_triage again to verify; report what stayed broken.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, HostTriageResult, error) {
-		return nil, hostTriage(ctx, docker, services, manager), nil
+		out := hostTriage(ctx, docker, services, manager)
+		attachDiagnosis(ctx, &out, diagprovider.NewNative(manager))
+		return nil, out, nil
 	})
 }
 
@@ -250,4 +259,47 @@ func lastJournalError(ctx context.Context, services *systemdsvc.Service, unit st
 		}
 	}
 	return ""
+}
+
+// diagTriagePath is the workdir triage investigations run in.
+var diagTriagePath = "/root/repos/diag"
+
+const diagTriageWindow = 15 * time.Minute
+
+// attachDiagnosis joins DIAG to a non-healthy triage without launching it:
+// host_triage stays read-only, the chat runs the prepared start.
+func attachDiagnosis(ctx context.Context, out *HostTriageResult, native interface {
+	Latest(context.Context, string, time.Duration) (diagprovider.NativeRun, bool, error)
+}) {
+	if out.Healthy {
+		return
+	}
+	run, ok, err := native.Latest(ctx, "host", diagTriageWindow)
+	switch {
+	case err != nil:
+		out.DiagState = "unavailable: " + err.Error()
+		return
+	case ok:
+		brief := diagprovider.Brief(run)
+		out.Diagnosis, out.DiagState = &brief, run.State
+		if run.State != "done" {
+			out.NextAction += "; DIAG " + run.ID + " is " + run.State + ": diag_investigation_status"
+		}
+		return
+	}
+	out.DiagState = "none"
+	kinds := []string{}
+	for _, p := range out.Problems {
+		if p.Severity != "info" && !slices.Contains(kinds, p.Kind) {
+			kinds = append(kinds, p.Kind)
+		}
+	}
+	reason := "host_triage: " + strings.Join(kinds, ", ")
+	sum := sha256.Sum256([]byte(reason))
+	key := "triage-host-" + out.CheckedAt.Truncate(10*time.Minute).Format("20060102T1504") + "-" + hex.EncodeToString(sum[:4])
+	out.Problems = append(out.Problems, TriageProblem{Severity: "info", Kind: "diagnosis", Subject: "host", Evidence: "no DIAG host investigation in the last 15 min",
+		Action: &TriageAction{Tool: "diag_investigation_start", Approval: "none", Args: map[string]any{"idempotency_key": key, "request": diagprovider.Investigation{
+			Path: diagTriagePath, Target: "host", Reason: reason, Risk: "read_only", TimeoutSeconds: 30, MaxBytes: 16384, MemoryLimitBytes: 128 << 20, CPUTimeSeconds: 5}}},
+		Note: "read-only DIAG evidence before the fix; after it run DIAG again and diag_compare"})
+	out.NextAction += "; DIAG: diag_investigation_start (problems kind=diagnosis)"
 }

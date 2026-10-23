@@ -108,6 +108,8 @@ var mutationContracts = map[string]mutationContract{
 	"ha_service_call":                   contract("ha_check_config", "ha_service_call", "idempotency_key"),
 	"roadmap_run":                       contract("roadmap_run_status", "roadmap_run_status", "idempotency_key"),
 	"agent_task":                        contract("state_status", "agent_task_status", "idempotency_key"),
+	"diag_release_apply":                contract("diag_release_status", "diag_release_status", "idempotency_key"),
+	"release_apply":                     contract("release_apply_status", "release_apply_status", "idempotency_key"),
 	"project_repo_adopt":                contract("project_repo_preview", "project_repo_preview", "idempotency_key"),
 	"browser_run":                       contract("job_status", "job_cancel", "idempotency_key"),
 	"project_git_unlock":                contract("project_lease_status", "project_lease_status", "idempotency_key"),
@@ -570,6 +572,18 @@ func registerContractTools(r *toolRegistry) {
 			if inner, e := r.store.Lookup(in.Key); e == nil && inner.Operation == in.Tool && inner.State == idempotency.Completed {
 				if _, e = r.store.ReadResult(in.Key, inner.Operation, inner.Fingerprint, &receipt.Output); e == nil {
 					out["handler_receipt"] = "completed"
+				}
+			} else if e == nil && inner.Operation == in.Tool && inner.State == idempotency.Failed && inner.Fingerprint != "" {
+				// runIdempotent keeps unknown-outcome errors PENDING, so a
+				// FAILED handler receipt is a definite refusal: a missing
+				// parent directory left fs_write UNKNOWN forever (BUG-20261023-70).
+				var class *classifiedError
+				if !errors.As(classifyFailure(errors.New(inner.Error)), &class) || class.class != FailFencedUnknown {
+					out["handler_receipt"] = "failed"
+					out["handler_error"] = strings.ToValidUTF8(inner.Error[:min(len(inner.Error), 512)], "")
+					out["outcome"] = "handler_failed"
+					out["retry_allowed"] = true
+					out["message"] = "The handler refused without effect: fix the cause and repeat with a NEW idempotency_key (the old key replays the failure)."
 				}
 			}
 		}

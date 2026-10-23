@@ -238,6 +238,11 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 		}{in.Path, in.TimeoutSeconds, in.OutputLimitBytes, holderTokenDigest(in.LeaseToken)}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_build", payload, func() (ProjectBuildResult, error) {
 			plan, err := projects.PlanBuild(in.Path)
+			// The profile's build workflow wins over marker guesses: DIAG's
+			// Makefile made it `make` (privileged) and blocked P11 (BUG-20261023-69).
+			if p, perr := profiles.Plan(in.Path, "build"); perr == nil {
+				plan, err = project.BuildPlan{Root: p.Root, Kind: "profile", Command: p.Command, Args: p.Args, Reason: p.Source + " profile " + p.Profile + " build workflow"}, nil
+			}
 			if err != nil {
 				return ProjectBuildResult{}, err
 			}
