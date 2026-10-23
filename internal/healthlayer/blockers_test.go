@@ -74,3 +74,22 @@ func TestEvidenceAgeKeepsSourcesIndependent(t *testing.T) {
 		t.Fatalf("independence lost: %+v", r)
 	}
 }
+
+func TestCachedEvidenceExpiresWithoutRepeatingProbe(t *testing.T) {
+	calls := 0
+	c := New([]Probe{{Name: "expiring", Read: func(context.Context) (Sample, error) {
+		calls++
+		return Sample{State: "ok", ObservedAt: time.Now(), MaxAge: time.Minute}, nil
+	}}})
+	first, err := c.Read(context.Background())
+	if err != nil || first.State != "ok" {
+		t.Fatal(first, err)
+	}
+	c.mu.Lock()
+	c.last.Items[0].Freshness.ObservedAt = time.Now().Add(-time.Hour)
+	c.mu.Unlock()
+	cached, err := c.Read(context.Background())
+	if err != nil || !cached.Cached || cached.State != "stale" || cached.Items[0].NextSafeAction == nil || calls != 1 {
+		t.Fatal(cached, err, calls)
+	}
+}

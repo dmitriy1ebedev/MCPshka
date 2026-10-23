@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/controlplane"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/diagprovider"
@@ -25,7 +26,7 @@ func healthSample(state string, v any) (healthlayer.Sample, error) {
 	return healthlayer.Sample{State: state, Data: raw}, e
 }
 func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *systemdsvc.Service, docker *dockerops.Service, lane *laneprovider.Service) *healthlayer.Collector {
-	return healthlayer.New([]healthlayer.Probe{
+	probes := []healthlayer.Probe{
 		{Name: "control_path", Read: func(ctx context.Context) (healthlayer.Sample, error) {
 			v, e := control.Snapshot(ctx)
 			if e != nil {
@@ -51,26 +52,7 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 			return healthSample(state, v)
 		}},
 		{Name: "critical_services", Read: func(ctx context.Context) (healthlayer.Sample, error) {
-			state := "ok"
-			summary := map[string]string{}
-			for _, name := range []string{"mcpshka.service", "mcpshka-tunnel.service", "laned.service", "docker.service"} {
-				v, e := units.Status(ctx, name)
-				if e != nil {
-					summary[name] = "unknown"
-					state = "unknown"
-					continue
-				}
-				summary[name] = v.ActiveState
-				// laned is installed but disabled until LANE ships: not a failure.
-				if v.ActiveState == "inactive" && v.UnitFileState == "disabled" {
-					summary[name] = "disabled"
-					continue
-				}
-				if v.ActiveState != "active" && state != "unknown" {
-					state = "degraded"
-				}
-			}
-			return healthSample(state, summary)
+			return criticalServicesHealth(ctx, units.Status)
 		}},
 		{Name: "containers", Read: func(ctx context.Context) (healthlayer.Sample, error) {
 			v, e := docker.List(ctx, 16)
@@ -149,7 +131,10 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 			} else if !v.Ready || time.Since(v.CapturedAt) > 5*time.Minute || v.CapturedAt.After(time.Now().Add(time.Second)) {
 				state = "stale"
 			}
-			return healthSample(state, v)
+			sample, err := healthSample(state, v)
+			sample.ObservedAt = v.CapturedAt
+			sample.MaxAge = 5 * time.Minute
+			return sample, err
 		}},
 		{Name: "lane_network", Read: func(ctx context.Context) (healthlayer.Sample, error) {
 			v, e := lane.Health(ctx)
@@ -162,7 +147,10 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 			} else if time.Since(v.UpdatedAt) > 5*time.Minute || v.UpdatedAt.After(time.Now().Add(time.Second)) {
 				state = "stale"
 			}
-			return healthSample(state, map[string]any{"snapshot": v, "network_state": "unknown", "interpretation": "freshness_only"})
+			sample, err := healthSample(state, map[string]any{"snapshot": v, "network_state": "unknown", "interpretation": "freshness_only"})
+			sample.ObservedAt = v.UpdatedAt
+			sample.MaxAge = 5 * time.Minute
+			return sample, err
 		}},
 		{Name: "diag", Read: func(ctx context.Context) (healthlayer.Sample, error) {
 			v, e := diagprovider.NewNative(m).Health(ctx)
@@ -175,10 +163,27 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 			}
 			return healthSample(state, map[string]any{"version": v.Version, "schema": v.Schema, "ready": v.Ready})
 		}},
-	})
+	}
+	for i := range probes {
+		tool := "host_triage"
+		switch probes[i].Name {
+		case "control_path":
+			tool = "control_path_status"
+		case "knowledge_core":
+			tool = "knowledge_health"
+		case "search_index":
+			tool = "index_health"
+		case "lane_network":
+			tool = "network_stage_status"
+		case "diag":
+			tool = "diag_health"
+		}
+		probes[i].NextSafeAction = healthAction(tool, map[string]any{})
+	}
+	return healthlayer.New(append(probes, blockerHealthProbes(brokerclient.Run)...))
 }
 func registerHealthTools(r *toolRegistry, collector *healthlayer.Collector) {
-	addTool(r, &mcp.Tool{Name: "health_snapshot", OutputSchema: healthOutputSchema(), Description: "Bounded on-demand read-only P8 aggregate. Fixed sources, one concurrent collection, 15s cache, 16s collection deadline and 16KiB output. Missing/stale data stays explicit; consecutive failures are process-local. LANE health is read without probes or network changes; DIAG readiness comes from its fixed capabilities/version CLI. No background monitor, retries or repairs.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, healthlayer.Report, error) {
+	addTool(r, &mcp.Tool{Name: "health_snapshot", OutputSchema: healthOutputSchema(), Description: "Bounded on-demand read-only P8 aggregate. Fixed sources, one concurrent collection, 15s cache, 16s collection deadline and 16KiB output. Missing/stale data stays explicit; consecutive failures are process-local. Includes broker version, bounded executor permit/unit age and separate Codex/Claude authorization/quota evidence. Every non-ok source includes freshness and a read-only next_safe_action. Aggregate degradation does not change individual tunnel/Docker states. LANE health is read without probes or network changes; DIAG readiness comes from its fixed capabilities/version CLI. No background monitor, retries or repairs.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, healthlayer.Report, error) {
 		out, e := collector.Read(ctx)
 		return nil, out, e
 	})
