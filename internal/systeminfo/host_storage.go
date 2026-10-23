@@ -29,6 +29,8 @@ type HostStoragePath struct {
 }
 
 type HostStorageInventory struct {
+	Host              *StorageTrend     `json:"host,omitempty"`
+	HostReason        string            `json:"host_reason,omitempty"`
 	CapturedAt        time.Time         `json:"captured_at"`
 	Paths             []HostStoragePath `json:"paths"`
 	Git               string            `json:"git"`
@@ -168,6 +170,11 @@ func InventoryHostStorage(ctx context.Context, p *policy.Policy, root string) (H
 		Git: "unknown: Git status not reconciled", Leases: "unknown: writer lease state not reconciled",
 		ActiveJobs: "unknown: durable jobs not reconciled", ProcessReferences: "unknown: process descriptors not inspected",
 		DockerMounts: "unknown: Docker bind mounts not inspected"}
+	if trend, e := ReadStorageTrend(); e == nil {
+		out.Host = &trend
+	} else {
+		out.HostReason = e.Error()
+	}
 	for _, x := range specs {
 		out.Paths = append(out.Paths, scanHostPath(ctx, p, x[0], x[1]))
 	}
