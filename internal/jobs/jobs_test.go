@@ -903,3 +903,13 @@ func TestReaderFindEffectsRejectedBeforeLaunch(t *testing.T) {
 		})
 	}
 }
+
+func TestProjectActivityReadOnlyNeverReconciles(t *testing.T) {
+	m, work := testManager(t)
+	j := &Job{ID: "old", State: Unknown, Workdir: work, PID: 1, BootID: "previous-boot", StartTicks: 1}
+	m.jobs[j.ID] = j
+	got := m.ProjectActivityReadOnly(work, 16)
+	if got.Count != 1 || got.UnknownCount != 1 || j.ResourcesReleased || !j.ReconciledAt.IsZero() {
+		t.Fatalf("read reconciled a job: %+v %+v", got, j)
+	}
+}

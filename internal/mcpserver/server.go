@@ -899,6 +899,8 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerWorkYield(registry, manager, leases)
 	registerRecoveryDiagnosis(registry, manager, leases)
 	healthCollector := newHealthCollector(manager, controlService, systemdServices, dockerService, laneService, c.selfHeal)
+	missionReader := newMissionReader(manager)
+	registerMissionTools(registry, missionReader)
 	registerHealthTools(registry, healthCollector)
 	registerKnowledgeDIAG(registry, manager)
 	inbox := artifactInbox(manager)

@@ -1371,6 +1371,11 @@ type JobActivity struct {
 
 func (m *Manager) ProjectActivity(root string, limit int) ProjectActivity {
 	m.ReconcileUnknown(16)
+	return m.ProjectActivityReadOnly(root, limit)
+}
+
+// ProjectActivityReadOnly observes registry state without process probes or reconciliation.
+func (m *Manager) ProjectActivityReadOnly(root string, limit int) ProjectActivity {
 	root = filepath.Clean(root)
 	if limit < 1 || limit > 64 {
 		limit = 16

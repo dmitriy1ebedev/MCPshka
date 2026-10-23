@@ -195,10 +195,11 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 		}
 		probes[i].NextSafeAction = healthAction(tool, map[string]any{})
 	}
-	return healthlayer.New(append(probes, blockerHealthProbes(brokerclient.Run)...))
+	probes = append(probes, blockerHealthProbes(brokerclient.Run)...)
+	return healthlayer.New(append(probes, missionHealthProbe(newMissionReader(m))))
 }
 func registerHealthTools(r *toolRegistry, collector *healthlayer.Collector) {
-	addTool(r, &mcp.Tool{Name: "health_snapshot", OutputSchema: healthOutputSchema(), Description: "Bounded on-demand read-only P8 aggregate. Fixed sources, one concurrent collection, 15s cache, 16s collection deadline and 16KiB output. Missing/stale data stays explicit; consecutive failures are process-local. Includes broker version, bounded executor permit/unit age and separate Codex/Claude authorization/quota evidence. Every non-ok source includes freshness and a read-only next_safe_action. Aggregate degradation does not change individual tunnel/Docker states. LANE health is read without probes or network changes; DIAG readiness comes from its fixed capabilities/version CLI. No background monitor, retries or repairs.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, healthlayer.Report, error) {
+	addTool(r, &mcp.Tool{Name: "health_snapshot", OutputSchema: healthOutputSchema(), Description: "Bounded on-demand read-only P8 aggregate. Fixed sources, one concurrent collection, 15s cache, 16s collection deadline and 16KiB output. Missing/stale data stays explicit; consecutive failures are process-local. Includes a compact mission progress/blocker summary, broker version, bounded executor permit/unit age and separate Codex/Claude authorization/quota evidence. Every non-ok source includes freshness and a read-only next_safe_action. Aggregate degradation does not change individual tunnel/Docker states. LANE health is read without probes or network changes; DIAG readiness comes from its fixed capabilities/version CLI. No background monitor, retries or repairs.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, healthlayer.Report, error) {
 		out, e := collector.Read(ctx)
 		return nil, out, e
 	})

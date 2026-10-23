@@ -226,6 +226,7 @@ var capabilityAliases = map[string]string{
 	"tool_invoke":          "invoke call tool by name missing tool not in tools list chatgpt вызвать инструмент по имени нет в списке",
 	"forge_ci":             "test on gitverse moshub snapshot publish ci status прогнать тесты на другой площадке без github",
 	"roadmap_next":         "roadmap next следующий пункт фаза этап",
+	"mission_status":       "mission progress phase heartbeat blockers independent work status наблюдаемость блокировок прогресс миссии",
 	"agent_task":           "delegate agent codex claude поручить задачу другому агенту",
 	"project_repo_preview": "create move adopt project repository /root/repos chown root-owned создать перенести проект в repos отдать права",
 	"project_repo_adopt":   "create move adopt project repository /root/repos chown root-owned создать перенести проект в repos отдать права",
