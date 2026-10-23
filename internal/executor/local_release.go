@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"mcpshka/internal/failure"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"mcpshka/internal/cievidence"
 	"mcpshka/internal/releaseprep"
@@ -39,7 +42,7 @@ func PrepareLocalRelease(ctx context.Context, bootstrap, repo, commit string) (M
 }
 func LocalReleaseIdentity(bootstrap string) (Pin, string, error) {
 	if !idPattern.MatchString(bootstrap) {
-		return Pin{}, "", ErrHold
+		return Pin{}, "", Hold(failure.PolicyDenied, "RELEASE_BOOTSTRAP_INVALID", "release.LocalReleaseIdentity", "release bootstrap invalid", nil)
 	}
 	p, l := snapshotIdentity(LocalReleasePurpose, bootstrap)
 	return p, l, nil
@@ -89,17 +92,17 @@ func releaseSourceDigest(base string) (string, error) {
 		}
 		info, e := d.Info()
 		if e != nil || !info.Mode().IsRegular() || info.Size() > 16<<20 {
-			return ErrHold
+			return Hold(failure.PolicyDenied, "RELEASE_SOURCE_UNSAFE", "release.releaseSourceDigest", "release source file unavailable or unsafe", e)
 		}
 		total += info.Size()
 		if total > 128<<20 || len(paths) >= 20000 {
-			return ErrHold
+			return Hold(failure.PolicyDenied, "RELEASE_SOURCE_LIMIT", "release.releaseSourceDigest", "release source limit exceeded", nil)
 		}
 		paths = append(paths, rel)
 		return nil
 	})
 	if err != nil || len(paths) == 0 {
-		return "", ErrHold
+		return "", Hold(failure.EvidenceMissing, "RELEASE_SOURCE_MISSING", "release.releaseSourceDigest", "release source unavailable or empty", err)
 	}
 	sort.Strings(paths)
 	h := sha256.New()
@@ -124,12 +127,12 @@ func localRead(path string, limit int64, owner uint32) ([]byte, error) {
 	defer f.Close()
 	var st syscall.Stat_t
 	if syscall.Fstat(fd, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Uid != owner || st.Nlink != 1 || st.Size > limit {
-		return nil, ErrHold
+		return nil, Hold(failure.PolicyDenied, "LOCAL_FILE_UNSAFE", "release.localRead", "local file owner, type, links or size invalid", nil)
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
 	var after syscall.Stat_t
 	if err != nil || int64(len(raw)) != st.Size || syscall.Fstat(fd, &after) != nil || st.Mtim != after.Mtim || st.Ctim != after.Ctim || st.Size != after.Size {
-		return nil, ErrHold
+		return nil, Hold(failure.FencedUnknown, "LOCAL_FILE_CHANGED", "release.localRead", "local file changed or incomplete read", err)
 	}
 	return raw, nil
 }
@@ -152,11 +155,11 @@ func sealLocalRelease(m Manifest, scratch, dest string) error {
 }
 func collectLocalRelease(m Manifest, scratch, workspace, dest string, owner uint32) error {
 	if m.Source == nil || m.Purpose != LocalReleasePurpose {
-		return ErrHold
+		return Hold(failure.PolicyDenied, "RELEASE_MANIFEST_INVALID", "release.collectLocalRelease", "release source or purpose invalid", nil)
 	}
 	version, e := localRead(filepath.Join(scratch, "toolchain.txt"), 512, owner)
 	if e != nil || !strings.HasPrefix(string(version), "go version go") {
-		return ErrHold
+		return Hold(failure.EvidenceMissing, "TOOLCHAIN_EVIDENCE_INVALID", "release.collectLocalRelease", "toolchain evidence missing or invalid", e)
 	}
 	cache, e := snapshotDigestLimited(filepath.Join(workspace, moduleDepsDir), moduleMaxFiles, moduleMaxBytes)
 	if e != nil {
@@ -173,7 +176,7 @@ func collectLocalRelease(m Manifest, scratch, workspace, dest string, owner uint
 	for _, name := range []string{"controller", "broker"} {
 		raw, e := localRead(filepath.Join(scratch, name), MaxReleaseImage, owner)
 		if e != nil || len(raw) < 64 {
-			return ErrHold
+			return Hold(failure.EvidenceMissing, "RELEASE_IMAGE_MISSING", "release.collectLocalRelease", "paired release image missing or too short", e)
 		}
 		if e = localWrite(filepath.Join(dest, name), raw); e != nil {
 			return e
@@ -192,13 +195,14 @@ func collectLocalRelease(m Manifest, scratch, workspace, dest string, owner uint
 	return localWrite(filepath.Join(dest, "receipt.json"), raw)
 }
 func successfulLocalPermit(ctx context.Context, id string) (Manifest, error) {
+	started := time.Now()
 	c, m, e := OpenPermit(id)
 	if e != nil {
-		return m, e
+		return m, contextFailure(ctx, "release.successfulLocalPermit", started, e)
 	}
 	s, e := c.Inspect(ctx, m.Pin)
 	if e != nil || s.State != "FENCED" || s.Result == nil || s.Result.State != "SUCCEEDED" || s.Result.ExitCode != 0 || s.Result.WaitFailed || m.Source == nil {
-		return m, ErrHold
+		return m, Hold(failure.FencedUnknown, "PERMIT_SUCCESS_UNVERIFIED", "release.successfulLocalPermit", "permit must be fenced with successful result and source", contextFailure(ctx, "release.successfulLocalPermit", started, e))
 	}
 	return m, nil
 }
@@ -209,15 +213,15 @@ func LocalReleaseReceipt(ctx context.Context, build, test string) (releaseprep.L
 	var r releaseprep.LocalReceipt
 	m, e := successfulLocalPermit(ctx, build)
 	if e != nil || m.Purpose != LocalReleasePurpose {
-		return r, ErrHold
+		return r, Hold(failure.FencedUnknown, "BUILD_PERMIT_INVALID", "release.LocalReleaseReceipt", "build permit unavailable or wrong purpose", e)
 	}
 	t, e := successfulLocalPermit(ctx, test)
 	if e != nil || t.Source.Repo != m.Source.Repo || t.Source.Commit != m.Source.Commit {
-		return r, ErrHold
+		return r, Hold(failure.FencedUnknown, "TEST_PERMIT_MISMATCH", "release.LocalReleaseReceipt", "test permit unavailable or source mismatch", e)
 	}
 	raw, e := localRead(filepath.Join(AuthorityRoot, "release-artifacts", build, "receipt.json"), 8192, 0)
 	if e != nil || json.Unmarshal(raw, &r) != nil || r.BuildPermit != build || r.SourceSHA != m.Source.Commit || r.Tree != m.Source.Tree || r.SourceDigest != m.Source.ReleaseDigest {
-		return r, ErrHold
+		return r, Hold(failure.FencedUnknown, "BUILD_RECEIPT_INVALID", "release.LocalReleaseReceipt", "build receipt missing or source binding invalid", e)
 	}
 	r.TestEvidence = releaseprep.TestEvidence{ID: test, Tree: r.Tree, Conclusion: "success"}
 	switch t.Purpose {
@@ -225,31 +229,25 @@ func LocalReleaseReceipt(ctx context.Context, build, test string) (releaseprep.L
 		r.TestEvidence.Kind = "module"
 		r.TestEvidence.Suites = map[string]string{"module": "success"}
 	case CIEvidencePurpose:
-		base := filepath.Join(AuthorityRoot, "workspaces", test)
-		digest, e := snapshotDigestLimited(base, 2, ciEvidenceMaxBytes)
-		if e != nil || digest != t.Source.Digest {
-			return r, ErrHold
-		}
-		raw, e := localRead(filepath.Join(base, ciEvidenceFile), ciEvidenceMaxBytes, 0)
-		var ev cievidence.Evidence
-		if e != nil || json.Unmarshal(raw, &ev) != nil || ev.Provider != cievidence.GitVerseProvider || ev.Verify(r.SourceSHA, r.Tree) != nil {
-			return r, ErrHold
+		ev, e := localGitVerseEvidence(t, filepath.Join(AuthorityRoot, "workspaces", test), r.SourceSHA, r.Tree, 0)
+		if e != nil {
+			return r, e
 		}
 		r.TestEvidence.Kind = "gitverse"
 		r.TestEvidence.Suites = ev.Checks
 	default:
-		return r, ErrHold
+		return r, Hold(failure.PolicyDenied, "EVIDENCE_KIND_INVALID", "release.LocalReleaseReceipt", "unsupported test evidence kind", nil)
 	}
 	raw, _ = json.Marshal(r)
 	return releaseprep.ParseLocalReceipt(raw)
 }
 func LocalReleaseRead(ctx context.Context, permit, name string, offset int64) ([]byte, bool, error) {
 	if name != "controller" && name != "broker" || offset < 0 || offset > MaxReleaseImage {
-		return nil, false, ErrHold
+		return nil, false, Hold(failure.PolicyDenied, "RELEASE_READ_INPUT_INVALID", "release.LocalReleaseRead", "release image name or offset invalid", nil)
 	}
 	m, e := successfulLocalPermit(ctx, permit)
 	if e != nil || m.Purpose != LocalReleasePurpose {
-		return nil, false, ErrHold
+		return nil, false, Hold(failure.FencedUnknown, "READ_PERMIT_INVALID", "release.LocalReleaseRead", "release permit unavailable or wrong purpose", e)
 	}
 	path := filepath.Join(AuthorityRoot, "release-artifacts", permit, name)
 	fd, e := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
@@ -260,7 +258,7 @@ func LocalReleaseRead(ctx context.Context, permit, name string, offset int64) ([
 	defer f.Close()
 	var st syscall.Stat_t
 	if syscall.Fstat(fd, &st) != nil || st.Uid != 0 || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Mode&0777 != 0400 || st.Nlink != 1 || st.Size > MaxReleaseImage || offset > st.Size {
-		return nil, false, ErrHold
+		return nil, false, Hold(failure.PolicyDenied, "RELEASE_IMAGE_UNSAFE", "release.LocalReleaseRead", "release image owner, type, mode, links, size or offset invalid", nil)
 	}
 	raw := make([]byte, min(int64(32768), st.Size-offset))
 	n, e := f.ReadAt(raw, offset)
@@ -278,15 +276,52 @@ func LocalReleaseAdmission(permit string) error {
 	}
 	raw, err := os.ReadFile("/proc/loadavg")
 	if err != nil {
-		return ErrHold
+		return Hold(failure.Transient, "HOST_LOAD_UNAVAILABLE", "release.LocalReleaseAdmission", "host load unavailable", err)
 	}
 	fields := strings.Fields(string(raw))
 	if len(fields) == 0 {
-		return ErrHold
+		return Hold(failure.Transient, "HOST_LOAD_EMPTY", "release.LocalReleaseAdmission", "host load empty", nil)
 	}
 	load, err := strconv.ParseFloat(fields[0], 64)
 	if err != nil || load > 1.5*float64(runtime.NumCPU()) {
 		return errModuleBusy
 	}
 	return nil
+}
+
+func missingGitVerseEvidence(m Manifest, cause error) error {
+	e := failure.NewHold(failure.EvidenceMissing, "EVIDENCE_WORKSPACE_MISSING", "release.LocalReleaseReceipt", "sealed GitVerse evidence workspace or file missing", cause)
+	// Match the existing fixed bootstrap protocol; never guess an attempt.
+	for attempt := 1; attempt <= 9; attempt++ {
+		seed := "integration-ci:gitverse:" + m.Source.Repo + ":" + m.Source.Commit
+		if attempt > 1 {
+			seed += ":attempt-" + strconv.Itoa(attempt)
+		}
+		sum := sha256.Sum256([]byte(seed))
+		pin, _ := snapshotIdentity(CIEvidencePurpose, hex.EncodeToString(sum[:16]))
+		if pin.PermitID == m.Pin.PermitID && attempt < 9 {
+			e.NextSafeAction = failure.Action{Tool: "integration_test_prepare", Arguments: map[string]any{"path": m.Source.Repo, "commit": m.Source.Commit, "evidence": "gitverse", "attempt": attempt + 1}}
+			break
+		}
+	}
+	return e
+}
+
+func localGitVerseEvidence(m Manifest, base, commit, tree string, owner uint32) (cievidence.Evidence, error) {
+	var ev cievidence.Evidence
+	if _, err := os.Lstat(base); errors.Is(err, os.ErrNotExist) {
+		return ev, missingGitVerseEvidence(m, err)
+	}
+	digest, err := snapshotDigestLimited(base, 2, ciEvidenceMaxBytes)
+	if err != nil || digest != m.Source.Digest {
+		return ev, Hold(failure.FencedUnknown, "EVIDENCE_DIGEST_MISMATCH", "release.LocalReleaseReceipt", "GitVerse evidence digest unavailable or mismatched", err)
+	}
+	raw, err := localRead(filepath.Join(base, ciEvidenceFile), ciEvidenceMaxBytes, owner)
+	if errors.Is(err, os.ErrNotExist) {
+		return ev, missingGitVerseEvidence(m, err)
+	}
+	if err != nil || json.Unmarshal(raw, &ev) != nil || ev.Provider != cievidence.GitVerseProvider || ev.Verify(commit, tree) != nil {
+		return ev, Hold(failure.FencedUnknown, "EVIDENCE_BINDING_INVALID", "release.LocalReleaseReceipt", "GitVerse evidence invalid or bound to another source", err)
+	}
+	return ev, nil
 }
