@@ -23,7 +23,7 @@ import (
 )
 
 const Command = "/usr/local/bin/mcpshka"
-const maxArchive = 32 << 20
+const maxArchive = 64 << 20 // = executor.MaxReleaseImage (BUG-20261023-80)
 
 var versionPattern = regexp.MustCompile(`^0\.1\.[0-9]{1,6}$`)
 var inboxPattern = regexp.MustCompile(`^/var/lib/mcpshka/artifact-inbox/[a-f0-9]{32}\.blob$`)

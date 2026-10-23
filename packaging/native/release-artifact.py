@@ -16,7 +16,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-MAX = 32 << 20
+MAX = 64 << 20  # BUG-20261023-80: the controller outgrew 32 MiB
 REPO = Path('/root/repos/mcpshka')
 HELPER = Path('/usr/local/libexec/mcpshka-self-deploy-guarded')
 NAMES = {'checks.log', 'mcpshka-linux-arm64', 'release-arm64-buildinfo.txt',

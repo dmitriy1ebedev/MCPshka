@@ -282,7 +282,17 @@ func (r *toolRegistry) ship(ctx context.Context, env shipEnv, in IntegrationShip
 	}
 	if str(claim, "state") != "RELEASED" {
 		if claim, err = r.call(ctx, "integration_recover", with("idempotency_key", key("recover:"+bucket))); err != nil {
-			return out, err
+			// A worker that recorded its effect but died unfenced (timeout
+			// under load) holds recovery until it is recovered itself
+			// (BUG-20261023-79); then reconcile once more.
+			rec := with("action", "recover")
+			rec["idempotency_key"] = key("worker-recover:" + bucket)
+			if _, werr := r.call(ctx, "integration_worker_recover", rec); werr != nil {
+				return out, err
+			}
+			if claim, err = r.call(ctx, "integration_recover", with("idempotency_key", key("recover2:"+bucket))); err != nil {
+				return out, err
+			}
 		}
 		if str(claim, "state") != "RELEASED" {
 			return again("WORKER_RECONCILING", "claim "+str(claim, "state"))

@@ -21,7 +21,7 @@ func validateExecutor(args []string) error {
 	}
 	if len(args) == 4 && args[0] == "release-read" && executorID.MatchString(args[1]) && (args[2] == "controller" || args[2] == "broker") {
 		offset, e := strconv.ParseInt(args[3], 10, 64)
-		if e == nil && offset >= 0 && offset <= 32<<20 && strconv.FormatInt(offset, 10) == args[3] {
+		if e == nil && offset >= 0 && offset <= executor.MaxReleaseImage && strconv.FormatInt(offset, 10) == args[3] {
 			return nil
 		}
 		return executor.ErrHold

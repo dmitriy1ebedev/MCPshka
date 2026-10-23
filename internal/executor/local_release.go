@@ -19,6 +19,10 @@ import (
 	"mcpshka/internal/releaseprep"
 )
 
+// MaxReleaseImage bounds one paired release image. 0.1.176's controller
+// outgrew the old 32 MiB and could not be sealed (BUG-20261023-80).
+const MaxReleaseImage = 64 << 20
+
 const LocalReleasePurpose = "project-local-release-v1"
 const LocalReleaseProfile = "local-release-v1"
 const localReleasePackage = "release:paired"
@@ -167,7 +171,7 @@ func collectLocalRelease(m Manifest, scratch, workspace, dest string, owner uint
 		return e
 	}
 	for _, name := range []string{"controller", "broker"} {
-		raw, e := localRead(filepath.Join(scratch, name), 32<<20, owner)
+		raw, e := localRead(filepath.Join(scratch, name), MaxReleaseImage, owner)
 		if e != nil || len(raw) < 64 {
 			return ErrHold
 		}
@@ -240,7 +244,7 @@ func LocalReleaseReceipt(ctx context.Context, build, test string) (releaseprep.L
 	return releaseprep.ParseLocalReceipt(raw)
 }
 func LocalReleaseRead(ctx context.Context, permit, name string, offset int64) ([]byte, bool, error) {
-	if name != "controller" && name != "broker" || offset < 0 || offset > 32<<20 {
+	if name != "controller" && name != "broker" || offset < 0 || offset > MaxReleaseImage {
 		return nil, false, ErrHold
 	}
 	m, e := successfulLocalPermit(ctx, permit)
@@ -255,7 +259,7 @@ func LocalReleaseRead(ctx context.Context, permit, name string, offset int64) ([
 	f := os.NewFile(uintptr(fd), name)
 	defer f.Close()
 	var st syscall.Stat_t
-	if syscall.Fstat(fd, &st) != nil || st.Uid != 0 || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Mode&0777 != 0400 || st.Nlink != 1 || st.Size > 32<<20 || offset > st.Size {
+	if syscall.Fstat(fd, &st) != nil || st.Uid != 0 || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Mode&0777 != 0400 || st.Nlink != 1 || st.Size > MaxReleaseImage || offset > st.Size {
 		return nil, false, ErrHold
 	}
 	raw := make([]byte, min(int64(32768), st.Size-offset))
