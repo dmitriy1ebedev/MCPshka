@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mcpshka/internal/failure"
 	"strings"
 	"time"
 )
@@ -14,21 +15,22 @@ import (
 // release a project lease, or manufacture an exit result. The cursor is just
 // fair scan position: losing it never authorizes repeating an external effect.
 func MaintainReadonlyWorkers(ctx context.Context, after string) (string, error) {
+	started := time.Now()
 	if err := ctx.Err(); err != nil {
-		return after, err
+		return after, contextFailure(ctx, "maintenance.MaintainReadonlyWorkers", started, err)
 	}
 	c, err := OpenAuthority()
 	if err != nil {
-		return after, err
+		return after, contextFailure(ctx, "maintenance.MaintainReadonlyWorkers", started, err)
 	}
 	keys, err := c.db.ListPage(ctx, "executor/permits/", after, 4)
 	if err != nil {
-		return after, err
+		return after, contextFailure(ctx, "maintenance.MaintainReadonlyWorkers", started, err)
 	}
 	if len(keys) == 0 && after != "" {
 		keys, err = c.db.ListPage(ctx, "executor/permits/", "", 4)
 		if err != nil {
-			return after, err
+			return after, contextFailure(ctx, "maintenance.MaintainReadonlyWorkers", started, err)
 		}
 	}
 	if len(keys) == 0 {
@@ -37,18 +39,18 @@ func MaintainReadonlyWorkers(ctx context.Context, after string) (string, error) 
 	var failed error
 	for _, k := range keys {
 		if err := ctx.Err(); err != nil {
-			return after, err
+			return after, contextFailure(ctx, "maintenance.MaintainReadonlyWorkers", started, err)
 		}
 		after = k
 		id := strings.TrimSuffix(strings.TrimPrefix(k, "executor/permits/"), ".json")
 		if !idPattern.MatchString(id) {
-			failed = ErrHold
+			failed = Hold(failure.FencedUnknown, "MAINTENANCE_PERMIT_KEY_INVALID", "maintenance.MaintainReadonlyWorkers", "maintenance permit key invalid", nil)
 			continue
 		}
 		raw, err := c.db.GetContext(ctx, k)
 		var stored Snapshot
 		if err != nil || len(raw) > 8192 || json.Unmarshal(raw, &stored) != nil || stored.Pin.PermitID != id {
-			failed = ErrHold
+			failed = Hold(failure.FencedUnknown, "MAINTENANCE_PERMIT_INVALID", "maintenance.MaintainReadonlyWorkers", "maintenance permit record invalid", err)
 			continue
 		}
 		if stored.State == "FENCED" {
@@ -56,7 +58,7 @@ func MaintainReadonlyWorkers(ctx context.Context, after string) (string, error) 
 		}
 		m, err := readManifest(id)
 		if err != nil {
-			failed = ErrHold
+			failed = Hold(failure.EvidenceMissing, "MAINTENANCE_MANIFEST_MISSING", "maintenance.MaintainReadonlyWorkers", "maintenance manifest unavailable", err)
 			continue
 		}
 		if !integrationTestPurpose(m.Purpose) && m.Purpose != LocalReleasePurpose {
@@ -71,8 +73,9 @@ func MaintainReadonlyWorkers(ctx context.Context, after string) (string, error) 
 }
 
 func (c *Controller) maintainReadonlyPermit(ctx context.Context, m Manifest, b FenceBackend, lock func(context.Context, Pin, func() error) error) error {
+	started := time.Now()
 	if (!integrationTestPurpose(m.Purpose) && m.Purpose != LocalReleasePurpose) || len(m.Runs) != 1 || lock == nil {
-		return ErrHold
+		return Hold(failure.PolicyDenied, "MAINTENANCE_INPUT_INVALID", "maintenance.maintainReadonlyPermit", "maintenance purpose, run count or lock invalid", nil)
 	}
 	s, err := c.Inspect(ctx, m.Pin)
 	if err != nil {
@@ -82,11 +85,11 @@ func (c *Controller) maintainReadonlyPermit(ctx context.Context, m Manifest, b F
 		return nil
 	}
 	if len(s.Launches) != 1 || s.Launches[0].Identity == nil {
-		return ErrHold
+		return Hold(failure.FencedUnknown, "MAINTENANCE_LAUNCH_UNBOUND", "maintenance.maintainReadonlyPermit", "maintenance launch identity unavailable", nil)
 	}
 	l := s.Launches[0]
 	if _, ok := m.Runs[l.ID]; !ok || (l.State != "REGISTERED" && l.State != "FENCED") {
-		return ErrHold
+		return Hold(failure.FencedUnknown, "MAINTENANCE_RUN_MISMATCH", "maintenance.maintainReadonlyPermit", "maintenance run or state mismatched", nil)
 	}
 	// A result is not terminal until the existing fence verifies the cgroup.
 	// Recheck under the launch lock; a lost stop reply is observation-only recovery.
@@ -100,7 +103,7 @@ func (c *Controller) maintainReadonlyPermit(ctx context.Context, m Manifest, b F
 				return nil
 			}
 			if len(fresh.Launches) != 1 || fresh.Launches[0].ID != l.ID || fresh.Launches[0].Identity == nil || *fresh.Launches[0].Identity != *l.Identity || fresh.Result == nil || fresh.Result.LaunchID != l.ID {
-				return ErrHold
+				return Hold(failure.FencedUnknown, "MAINTENANCE_IDENTITY_CHANGED", "maintenance.maintainReadonlyPermit", "launch identity or result changed while locking", nil)
 			}
 			if fresh.State != "ACTIVE" {
 				return c.RecoverFence(ctx, m.Pin, b)
@@ -110,11 +113,11 @@ func (c *Controller) maintainReadonlyPermit(ctx context.Context, m Manifest, b F
 	}
 	observer, ok := b.(stoppedObserver)
 	if !ok {
-		return ErrHold
+		return Hold(failure.FencedUnknown, "STOP_OBSERVER_MISSING", "maintenance.maintainReadonlyPermit", "stopped observer unavailable", nil)
 	}
 	// Do not revoke a live worker merely because maintenance inspected it.
 	if err := observer.VerifyStopped(ctx, l.ID, *l.Identity); err != nil {
-		return ErrHold
+		return Hold(failure.OwnerBusy, "WORKER_STOP_UNVERIFIED", "maintenance.maintainReadonlyPermit", "worker is live or stop unverified", contextFailure(ctx, "maintenance.maintainReadonlyPermit", started, err))
 	}
 	return lock(ctx, m.Pin, func() error { return c.RecoverFence(ctx, m.Pin, b) })
 }
