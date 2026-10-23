@@ -68,3 +68,9 @@ public paths and mount identities. A successful apply is a verified no-op;
 Sequential snapshot checks do not establish writer exclusion, and protected
 version commands separately reopen their paths. Destructive cleanup requires a
 sealed ownership boundary and durable intent/recovery receipts before activation.
+
+`self_heal_status` is a read-only SQLite probe with normal reader/scope checks;
+it has no mutation replay key and never invokes Docker. The autonomous P15 loop
+reserves each restart in SQLite before dispatch, audits the transition, and
+verifies health in later passes. A lost reply resumes verification only; failure
+escalates without another mutation. See [Docker access](DOCKER_ACCESS.md#bounded-container-self-healing-p15-first-slice).

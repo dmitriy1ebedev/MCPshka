@@ -59,3 +59,61 @@ prove termination. Only a previously verified supervisor's successful exit after
 kernel child drainage marks a session fenced; failures retain HOLD and its UID
 slot. After a broker restart, an active terminal cannot be reattached: wait for
 bounded expiry and reconcile. Do not start a replacement against an occupied ID.
+
+## Bounded container self-healing (P15, first slice)
+
+The controller checks only `MCPSHKA_DOCKER_RESTART_CONTAINERS` every 60 seconds.
+It uses the same `dockerops` instance, mutation lock and broker restart scope as
+`docker_restart`. Read scope must also permit these containers. It never changes
+Docker restart policies, container configuration, the network or services.
+An empty restart allowlist performs no repairs.
+
+| Environment variable | Default | Accepted values |
+| --- | --- | --- |
+| `MCPSHKA_SELF_HEAL_ENABLED` | `true` | Go boolean (`true`/`false`, `1`/`0`) |
+| `MCPSHKA_SELF_HEAL_UNHEALTHY_MINUTES` | `5` | 1–1440 minutes |
+| `MCPSHKA_SELF_HEAL_VERIFY_MINUTES` | `5` | 1–60 minutes |
+| `MCPSHKA_SELF_HEAL_MAX_REPAIRS` | `2` | 1–10 attempts per container per hour |
+
+Invalid configuration rejects daemon startup. Disabling self-healing preserves
+its history. Configuration is read at controller startup.
+
+A running, non-restarting container qualifies after continuously observed
+`health=unhealthy` for the configured threshold. The first observation starts the
+timer; missed observations longer than 150 seconds, read failures or clock
+rollback reset it. A nonzero `exited` container qualifies immediately only with
+an explicit restart policy other than `no`. Clean exits, empty/`no` restart
+policies on stopped containers and Docker's own restart loops are left alone.
+
+Each failure fingerprint includes immutable container ID, name, state, health,
+exit code, start/finish timestamps and restart policy. A repair intent and hourly
+attempt are saved to the canonical SQLite state store before calling Docker.
+Concurrent stale state cannot reserve another attempt. A process restart or
+lost reply never replays a reserved Docker restart. Attempts include failed or
+uncertain calls, so failures cannot bypass the hourly limit.
+
+Later passes verify `running` and `health=healthy` within the configured deadline.
+A missing healthcheck cannot prove success. Restart errors, uncertain results,
+verification timeout or hourly limit exhaustion escalate and block subsequent
+automatic mutations for that container, even if its fingerprint changes or the
+hour expires. Observing `running` and `healthy` clears the escalation; the hourly
+attempt history remains. The owner investigates an escalation before deciding
+on manual intervention. No timer expiry clears an escalation; this slice provides no manual reset tool.
+
+`self_heal_status` reads SQLite only: enabled/active configuration, exact restart
+allowlist, fingerprints, verification deadlines, repair results and limits.
+Container histories are paged four at a time with `cursor`/`next_cursor` and
+`truncated`. Each container retains its latest 32 attempts, enough to enforce
+the capped hourly limit; the latest 128 incident transitions are retained.
+At most 128 distinct container histories are retained; exhausting this capacity
+fails closed without deleting history.
+Each transition also emits a `self_heal` audit event with time, container,
+fingerprint and result. Audit failure prevents a new repair. SQLite or audit
+errors from a pass are reported as `self_heal_pass` audit errors when possible.
+`host_triage.last_self_heal` and the health snapshot's containers evidence show
+the latest transition and expose pending escalations. Status/health reads do
+not start the repair loop; the loop starts once with the daemon and drains on
+shutdown. Each pass has a 50-second budget and runs serially.
+
+Deployment acceptance should observe a controlled failure in an isolated test
+container with a real healthcheck. Do not induce a Zigbee/HA outage to test it.
