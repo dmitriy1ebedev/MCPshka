@@ -142,9 +142,13 @@ func (c *Controller) read(ctx context.Context, p Pin) (Snapshot, []byte, error) 
 	return s, b, nil
 }
 func (c *Controller) Inspect(ctx context.Context, p Pin) (Snapshot, error) {
+	started := time.Now()
 	s, _, e := c.read(ctx, p)
 	if e == nil {
 		e = c.attachResult(ctx, &s)
+	}
+	if e != nil {
+		e = Hold(failure.FencedUnknown, "PERMIT_INSPECTION_UNVERIFIED", "controller.Inspect", "permit or result inspection unverified", contextFailure(ctx, "controller.Inspect", started, e))
 	}
 	return s, e
 }

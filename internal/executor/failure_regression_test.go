@@ -63,3 +63,30 @@ func TestHoldPreservesTypedCause(t *testing.T) {
 		t.Fatalf("cause erased: %v", err)
 	}
 }
+
+func TestAdmissionReasonClassAction(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		run        func() error
+		code       string
+		class      failure.Class
+		tool, goal string
+	}{
+		{"invalid pin", func() error { return New(nil).Create(Pin{}) }, "PERMIT_INPUT_INVALID", failure.PolicyDenied, "tool_resolve", "allowed read-only alternative"},
+		{"invalid launch", func() error { return New(nil).Reserve(context.Background(), Pin{}, "") }, "LAUNCH_INPUT_INVALID", failure.PolicyDenied, "tool_resolve", "allowed read-only alternative"},
+		{"no fence backend", func() error { return New(nil).Fence(context.Background(), Pin{}, nil) }, "FENCE_BACKEND_MISSING", failure.FencedUnknown, "mutation_contracts", ""},
+		{"invalid ownership record", func() error { return decodeCandidateRecord([]byte("{"), new(CandidateOwnership)) }, "CANDIDATE_RECORD_INVALID", failure.FencedUnknown, "mutation_contracts", ""},
+		{"invalid maintenance input", func() error { return New(nil).maintainReadonlyPermit(context.Background(), Manifest{}, nil, nil) }, "MAINTENANCE_INPUT_INVALID", failure.PolicyDenied, "tool_resolve", "allowed read-only alternative"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.run()
+			e := failure.Details(err)
+			if e == nil || e.Code != tc.code || e.Class != tc.class || e.Site == "" || e.NextSafeAction.Tool != tc.tool || !errors.Is(err, ErrHold) {
+				t.Fatalf("reason contract: %v", err)
+			}
+			if tc.goal != "" && e.NextSafeAction.Arguments["goal"] != tc.goal {
+				t.Fatalf("action: %+v", e.NextSafeAction)
+			}
+		})
+	}
+}
