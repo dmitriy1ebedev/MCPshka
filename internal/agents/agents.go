@@ -121,8 +121,21 @@ func Run(ctx context.Context, agent, dir, prompt, report string) (string, error)
 		tail = tail[len(tail)-64<<10:]
 	}
 	// Claude Code says "session limit", Codex "usage limit" (BUG-20261022-46).
-	if quotaText.MatchString(tail) && (runErr != nil || strings.Contains(strings.ToLower(tail), "usage limit") || strings.Contains(strings.ToLower(tail), "session limit")) {
+	// A clean exit is a limit only if the agent's last words say so: a
+	// finished Codex task that had read tool descriptions mentioning limits
+	// was marked quota (BUG-20261023-83).
+	if quotaText.MatchString(tail) && (runErr != nil || quotaFinal(tail)) {
 		return tail, &QuotaError{Agent: agent, Reset: parseReset(tail, time.Now())}
 	}
 	return tail, runErr
+}
+
+// quotaFinal reports a usage or session limit in the last lines of a clean
+// exit, where an agent that stopped on its limit prints it.
+func quotaFinal(tail string) bool {
+	if len(tail) > 512 {
+		tail = tail[len(tail)-512:]
+	}
+	tail = strings.ToLower(tail)
+	return strings.Contains(tail, "usage limit") || strings.Contains(tail, "session limit")
 }
