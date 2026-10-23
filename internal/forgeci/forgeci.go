@@ -24,7 +24,7 @@ const (
 var (
 	shaRE     = regexp.MustCompile(`^[a-f0-9]{40}$`)
 	Providers = []string{"gitverse", "moshub"}
-	Modes     = []string{"plan", "publish", "status"}
+	Modes     = []string{"plan", "publish", "status", "mirror"}
 )
 
 // Argv returns the fixed interpreter argv for provider/mode/commit. Scripts
@@ -39,6 +39,8 @@ func Argv(provider, mode, commit string) ([]string, error) {
 	switch provider + "/" + mode {
 	case "gitverse/plan", "gitverse/publish":
 		return py("gitverse/snapshot_immutable.py", mode, "--commit", commit), nil
+	case "gitverse/mirror":
+		return py("gitverse/mirror_main.py", "publish", "--commit", commit), nil
 	case "gitverse/status":
 		return py("gitverse/ci_status.py", "--branch", "mcpshka-snapshots/"+commit), nil
 	case "moshub/plan", "moshub/publish":
@@ -46,7 +48,7 @@ func Argv(provider, mode, commit string) ([]string, error) {
 	case "moshub/status":
 		return py("moshub/ci_status.py", commit), nil
 	}
-	return nil, errors.New("provider must be gitverse or moshub and mode plan, publish or status")
+	return nil, errors.New("provider must be gitverse or moshub and mode plan, publish or status (mirror: gitverse only)")
 }
 
 // Run executes one script and returns its bounded JSON stdout and exit code.

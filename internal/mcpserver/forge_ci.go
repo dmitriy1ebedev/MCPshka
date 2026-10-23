@@ -14,7 +14,7 @@ import (
 
 type ForgeCIInput struct {
 	Provider       string `json:"provider" jsonschema:"gitverse or moshub."`
-	Mode           string `json:"mode" jsonschema:"plan (local identity only), publish (push the immutable snapshot mcpshka-snapshots/<commit>, which starts that site's CI) or status (read that site's CI for the snapshot)."`
+	Mode           string `json:"mode" jsonschema:"plan (local identity only), publish (push the immutable snapshot mcpshka-snapshots/<commit>, which starts that site's CI) or status (read that site's CI for the snapshot); gitverse mirror fast-forwards GitVerse main to this commit, which must be local main (never forced)."`
 	Commit         string `json:"commit" jsonschema:"Full 40-hex SHA of any commit in the canonical MCPshka repository, including worktree branches."`
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key; reusing it returns the original job."`
 }

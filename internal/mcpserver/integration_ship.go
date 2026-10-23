@@ -293,5 +293,14 @@ func (r *toolRegistry) ship(ctx context.Context, env shipEnv, in IntegrationShip
 	}
 	out.Stage, out.Done, out.Detail = "PUBLISHED", true, str(pub, "state")
 	out.NextAction = "integration complete; prepare the release separately"
+	// GitVerse main stayed behind until repointed by hand; the mirror job only
+	// fast-forwards and its failure never undoes the integration.
+	if in.TargetBranch == "main" {
+		if job, err := r.call(ctx, "forge_ci", map[string]any{"provider": "gitverse", "mode": "mirror", "commit": in.Commit, "idempotency_key": key("mirror")}); err == nil {
+			out.Detail += "; GitVerse main mirror job " + str(job, "id")
+		} else {
+			out.Detail += "; GitVerse main mirror not started: " + err.Error()
+		}
+	}
 	return out, nil
 }

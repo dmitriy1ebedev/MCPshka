@@ -39,6 +39,7 @@ var (
 	releaseApplyBin     = "/root/repos/mcpshka/bin"
 	releaseApplyUpgrade = "/root"
 	releaseApplyStore   = "/root/repos/mcpshka-controlled"
+	releaseHelperTarget = "/usr/local/libexec/mcpshka-coordinated-upgrade"
 	releaseVersion      = regexp.MustCompile(`^0\.[0-9]{1,4}\.[0-9]{1,6}$`)
 )
 
@@ -156,6 +157,17 @@ func RunReleaseApplyWorker(args []string) ([]byte, error) {
 	if out, err := check.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("coordinated check refused: %.1024s", bytes.TrimSpace(out))
 	}
+	if err := rotateReleaseHelper(files["coordinated-upgrade.py"]); err != nil {
+		return nil, err
+	}
+	// The outgoing controller becomes the rollback binary: coordinated-upgrade
+	// never refreshed it, so project_verify probed 0.1.166 after 0.1.172
+	// (BUG-20261023-68).
+	if cur, err := os.ReadFile("/usr/local/bin/mcpshka"); err == nil && hexSHA(cur) == plan["current_controller_sha256"] {
+		if err := writeRootFile("/usr/local/bin/mcpshka.previous", cur, 0o755); err != nil {
+			return nil, fmt.Errorf("rollback binary not refreshed: %w", err)
+		}
+	}
 	unit := releaseApplyUnit(version)
 	apply := exec.CommandContext(ctx, "/usr/bin/systemd-run", "--unit="+unit, "--collect", "--no-block", "--quiet",
 		"--property=Type=oneshot", "/usr/bin/python3", "-I", helper, "--version", version, "--apply")
@@ -165,6 +177,20 @@ func RunReleaseApplyWorker(args []string) ([]byte, error) {
 	}
 	return json.Marshal(ReleaseApplyResult{Version: version, Commit: receipt.SourceSHA, Controller: receipt.BinarySHA, Broker: receipt.BrokerSHA,
 		TestKind: receipt.TestEvidence.Kind, OperationID: plan["operation_id"].(string), Unit: unit, State: "APPLYING"})
+}
+
+// rotateReleaseHelper keeps a differing installed helper aside, as
+// apply-release.sh does: the helper seals itself only where none is
+// installed and holds when the installed copy differs.
+func rotateReleaseHelper(helper []byte) error {
+	installed, err := os.ReadFile(releaseHelperTarget)
+	if errors.Is(err, os.ErrNotExist) || err == nil && hexSHA(installed) == hexSHA(helper) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(releaseHelperTarget, releaseHelperTarget+".previous-"+time.Now().UTC().Format("200601021504"))
 }
 
 func hexSHA(raw []byte) string {

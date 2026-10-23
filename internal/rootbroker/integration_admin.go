@@ -418,7 +418,38 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 		}
 		return nil, errors.New("integration evidence preparation not scheduled; inspect preparation unit before retry")
 	}
+	resetEarlierAttempts(ctx, args)
 	return json.Marshal(out)
+}
+
+// earlierAttemptUnits names the retained units of attempts before this one.
+func earlierAttemptUnits(args []string) []string {
+	n, _ := strconv.Atoi(prepareAttempt(args))
+	var units []string
+	for k := 1; k < n; k++ {
+		prev := append([]string(nil), args[:5]...)
+		if k > 1 {
+			prev = append(prev, strconv.Itoa(k))
+		}
+		raw, _ := json.Marshal(prev)
+		units = append(units, "mcpshka-integration-admin-"+shaHex(raw)[:32]+".service")
+	}
+	return units
+}
+
+// resetEarlierAttempts clears failed units the caller has moved past: they
+// are kept so polling sees FAILED, and stayed failed forever, keeping MOTD
+// and host_triage red (BUG-20261023-67). reset-failed leaves active units.
+func resetEarlierAttempts(ctx context.Context, args []string) {
+	units := earlierAttemptUnits(args)
+	if len(units) == 0 {
+		return
+	}
+	child, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(child, "/usr/bin/systemctl", append([]string{"reset-failed", "--quiet"}, units...)...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
+	_ = cmd.Run()
 }
 
 func failedPreparation(out modulePrepareState, attempt string) modulePrepareState {

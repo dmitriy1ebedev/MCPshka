@@ -218,7 +218,9 @@ func runCommand(parent context.Context, name string, args ...string) ([]byte, er
 }
 
 func binaryVersion(parent context.Context, path string) (string, error) {
-	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
+	// The isolated probe of a 46 MB binary takes ~23 s on H96; the broker
+	// allows 30 s (BUG-20261023-68).
+	ctx, cancel := context.WithTimeout(parent, 28*time.Second)
 	defer cancel()
 	var out []byte
 	var err error

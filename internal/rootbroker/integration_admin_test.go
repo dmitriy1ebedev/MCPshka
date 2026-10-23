@@ -184,3 +184,19 @@ func TestPrepareRetainsFailedUnit(t *testing.T) {
 		}
 	}
 }
+
+func TestEarlierAttemptUnitsMatchLaunchedUnits(t *testing.T) {
+	base := []string{"integration-gitverse-prepare", strings.Repeat("a", 32), "owner", "/root/repos/mcpshka", strings.Repeat("b", 40)}
+	first, _, err := integrationAdminServiceArgs(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, _ := integrationAdminServiceArgs(append(append([]string(nil), base...), "2"))
+	got := earlierAttemptUnits(append(append([]string(nil), base...), "3"))
+	if len(got) != 2 || got[0] != first+".service" || got[1] != second+".service" {
+		t.Fatalf("%v vs %s %s", got, first, second)
+	}
+	if earlierAttemptUnits(base) != nil {
+		t.Fatal("attempt 1 has no earlier units")
+	}
+}

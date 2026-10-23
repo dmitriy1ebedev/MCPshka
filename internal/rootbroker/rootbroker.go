@@ -3,6 +3,7 @@ package rootbroker
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -192,6 +193,13 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		// Only pinned short-lived capability clients run in bounded transient units.
 		digest := sha256.Sum256([]byte(family + "\x00" + strings.Join(args, "\x00")))
 		unit := fmt.Sprintf("mcpshka-cap-%x", digest[:12])
+		if family == "release-probe" {
+			// A retry after a client timeout collided with the still running
+			// probe of the same arguments (BUG-20261023-68).
+			nonce := make([]byte, 4)
+			_, _ = rand.Read(nonce)
+			unit += fmt.Sprintf("-%x", nonce)
+		}
 		argv := []string{"--quiet", "--collect", "--wait", "--pipe", "--unit=" + unit, "--property=Type=exec", "--property=RuntimeMaxSec=30s", "--property=TimeoutStartSec=30s", "--property=MemoryMax=256M", "--property=CPUQuota=50%", "--property=TasksMax=32", "--property=UMask=0077", "--property=NoNewPrivileges=yes", "/usr/bin/python3", bin, args[0]}
 		if family == "rescue" {
 			argv = append(argv, args[1:]...)
