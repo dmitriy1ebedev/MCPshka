@@ -332,8 +332,8 @@ func recipeTestUnitArgs(permitID, launchID, pkg string, spec executor.RunSpec) (
 	// bounded by the registered timeout instead of the module hour.
 	args := moduleTestUnitArgs(permitID, launchID)
 	for i, a := range args {
-		if a == "--property=RuntimeMaxSec=3600s" {
-			args[i] = "--property=RuntimeMaxSec=" + strconv.FormatInt(spec.TimeoutSeconds, 10) + "s"
+		if a == "--property=RuntimeMaxSec=25200s" {
+			args[i] = "--property=RuntimeMaxSec=" + strconv.FormatInt(spec.TimeoutSeconds+21600, 10) + "s"
 		}
 		// A dependency environment may need its networked build sandbox; the
 		// suite's own sandbox stays without network (--unshare-all).

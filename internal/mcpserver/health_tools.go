@@ -47,7 +47,7 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 			state := "ok"
 			if v.MemoryTotalKB == 0 || v.DiskTotalBytes == 0 || v.LoadAverage == "" {
 				state = "unknown"
-			} else if v.MemoryAvailKB < 128*1024 || v.DiskFreeBytes < 3*1024*1024*1024 || v.DiskFreeBytes < v.DiskTotalBytes/10 || v.CPUTempC > 80 {
+			} else if v.MemoryAvailKB < 128*1024 || v.DiskFreeBytes < 3*1024*1024*1024 || v.DiskFreeBytes < v.DiskTotalBytes/10 || v.CPUTempC > 80 || v.Storage != nil && v.Storage.Warning {
 				state = "degraded"
 			}
 			return healthSample(state, v)

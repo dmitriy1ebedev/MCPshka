@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/policy"
 )
 
@@ -28,6 +29,7 @@ func testManager(t *testing.T) (*Manager, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.heavyQueue = heavyqueue.Queue{Dir: t.TempDir(), Poll: time.Millisecond, Ready: func() (bool, string) { return true, "" }}
 	return m, work
 }
 
@@ -39,7 +41,7 @@ func waitForTerminal(t *testing.T, m *Manager, id string) Snapshot {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if s.State != Running && s.State != Cancelling {
+		if s.State != Running && s.State != Queued && s.State != Cancelling {
 			return s
 		}
 		time.Sleep(10 * time.Millisecond)

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/statestore"
 	"os"
 	"regexp"
@@ -37,14 +38,15 @@ type Launch struct {
 	Identity *Identity `json:"identity,omitempty"`
 }
 type Snapshot struct {
-	CreatedAt  time.Time        `json:"created_at,omitempty"`
-	NextAction string           `json:"next_action,omitempty"`
-	Pin        Pin              `json:"pin"`
-	Revision   uint64           `json:"revision"`
-	State      string           `json:"state"`
-	Launches   []Launch         `json:"launches"`
-	Result     *ExecutionResult `json:"result,omitempty"`
-	Source     *SourceSnapshot  `json:"source,omitempty"`
+	Queue      *heavyqueue.Status `json:"queue,omitempty"`
+	CreatedAt  time.Time          `json:"created_at,omitempty"`
+	NextAction string             `json:"next_action,omitempty"`
+	Pin        Pin                `json:"pin"`
+	Revision   uint64             `json:"revision"`
+	State      string             `json:"state"`
+	Launches   []Launch           `json:"launches"`
+	Result     *ExecutionResult   `json:"result,omitempty"`
+	Source     *SourceSnapshot    `json:"source,omitempty"`
 }
 type Controller struct {
 	db        *statestore.DB

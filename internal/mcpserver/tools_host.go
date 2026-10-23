@@ -13,7 +13,7 @@ func registerHostTools(registry *toolRegistry, d *serverDeps) {
 
 	addTool(registry, &mcp.Tool{
 		Name:        "host_storage_inventory",
-		Description: "Inspect storage purposes, bounded sizes and Git/writer evidence. Inaccessible production, mounts, processes and jobs are explicitly UNKNOWN; never interpreted as disposable.",
+		Description: "Host-wide cached top directories, growth trends and time to disk reserve/full, plus bounded project storage and Git/writer evidence. Inaccessible production, mounts, processes and jobs are explicitly UNKNOWN; never interpreted as disposable.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in HostStorageInventoryInput) (*mcp.CallToolResult, systeminfo.HostStorageInventory, error) {
 		out, err := makeHostInventory(ctx, in.Path)

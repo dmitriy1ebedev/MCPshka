@@ -89,3 +89,31 @@ func TestGoCacheMaintenanceAdmission(t *testing.T) {
 		t.Fatalf("admitted during cache cleanup: %v", err)
 	}
 }
+
+func TestGoCacheExpiresOldEntriesButKeepsRecent(t *testing.T) {
+	m, _ := testManager(t)
+	cache := filepath.Join(m.home, ".cache", "go-build", "00")
+	if err := os.MkdirAll(cache, 0700); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(cache, strings.Repeat("1", 64)+"-d")
+	recent := filepath.Join(cache, strings.Repeat("2", 64)+"-d")
+	for _, p := range []string{old, recent} {
+		if err := os.WriteFile(p, []byte("cache"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().Add(-8 * 24 * time.Hour)
+	if err := os.Chtimes(old, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.maintainGoCache(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatal("old cache remains", err)
+	}
+	if _, err := os.Stat(recent); err != nil {
+		t.Fatal("recent cache removed", err)
+	}
+}

@@ -73,7 +73,7 @@ func waitJob(ctx context.Context, m *jobs.Manager, id string, seconds int) (JobW
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 wait:
-	for seconds > 0 && s.State == initial && (s.State == jobs.Running || s.State == jobs.Cancelling) {
+	for seconds > 0 && s.State == initial && (s.State == jobs.Queued || s.State == jobs.Running || s.State == jobs.Cancelling) {
 		select {
 		case <-ctx.Done():
 			return JobWaitResult{}, ctx.Err()

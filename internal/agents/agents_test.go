@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"mcpshka/internal/heavyqueue"
 	"os"
 	"path/filepath"
 	"strings"
@@ -48,6 +49,9 @@ func TestResetParsingAndCommands(t *testing.T) {
 }
 
 func TestRunTaskRecordsOutcome(t *testing.T) {
+	previous := taskHeavyQueue
+	defer func() { taskHeavyQueue = previous }()
+	taskHeavyQueue = heavyqueue.Queue{Dir: t.TempDir(), Poll: time.Millisecond, Ready: func() (bool, string) { return true, "" }}
 	taskDir = t.TempDir()
 	defer func() { taskDir = TaskDir }()
 	id := "0123456789abcdef"

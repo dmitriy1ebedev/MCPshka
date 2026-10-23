@@ -196,7 +196,7 @@ func evaluatePhaseGate(git *gitops.Service, manager *jobs.Manager, in PhaseGateI
 		case job.State == jobs.Done && job.ExitCode != nil && *job.ExitCode == 0:
 			testsPassed = true
 			add(PhaseGateCheck{Name: "sealed_test", Status: "PASS", Detail: "job " + job.ID + " passed on " + head[:12]})
-		case job.State == jobs.Running || job.State == jobs.Unknown || job.State == jobs.Cancelling:
+		case job.State == jobs.Queued || job.State == jobs.Running || job.State == jobs.Unknown || job.State == jobs.Cancelling:
 			add(PhaseGateCheck{Name: "sealed_test", Status: "RUNNING", Detail: "job " + job.ID + " " + string(job.State) + "; job_wait, never cancel a progressing test"})
 		default:
 			add(PhaseGateCheck{Name: "sealed_test", Status: "FAIL", Detail: "job " + job.ID + " " + string(job.State) + "; read job_output, fix, commit, rerun"})

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/heavyqueue"
 )
 
 // WorkspaceMountPath is a fixed per-unit namespace mount prepared by PID 1.
@@ -352,6 +354,34 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	if !validIdentity(identity) || verifyUnit(unit, identity, false) != nil {
 		return ErrHold
 	}
+	var heavy *heavyqueue.Ticket
+	if m.Purpose != "canary-v1" && m.Purpose != CIEvidencePurpose {
+		if e = c.WithPermitLock(ctx, m.Pin, func() error { return c.Register(ctx, m.Pin, launchID, identity) }); e != nil {
+			return e
+		}
+		queue := heavyqueue.Host()
+		queue.Ready = func() (bool, string) {
+			if ready, reason := heavyqueue.HostReady(); !ready {
+				return false, reason
+			}
+			available, err := memAvailable()
+			if err != nil {
+				return false, "memory availability unknown"
+			}
+			if available < moduleMinAvailable {
+				return false, "less than 700 MiB memory available"
+			}
+			return true, ""
+		}
+		heavy, e = queue.EnqueueScoped("executor:"+permitID, m.Source.Repo)
+		if e != nil {
+			return e
+		}
+		defer heavy.Close()
+		if e = heavy.Wait(ctx, nil); e != nil {
+			return e
+		}
+	}
 	path := WorkspaceMountPath
 	fd, e := syscall.Open(path, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if e != nil {
@@ -426,11 +456,16 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 		return e
 	}
 	var out boundedOutput
-	registered := false
+	registered := heavy != nil
 	if spec.EnvBuild != nil {
 		// Register first: the environment build is part of this launch, and a
 		// failed build must be recorded as its result, not lost.
-		if e := c.WithPermitLock(ctx, m.Pin, func() error { return c.Register(ctx, m.Pin, launchID, identity) }); e != nil {
+		if e := c.WithPermitLock(ctx, m.Pin, func() error {
+			if registered {
+				return nil
+			}
+			return c.Register(ctx, m.Pin, launchID, identity)
+		}); e != nil {
 			return e
 		}
 		registered = true
@@ -459,7 +494,16 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	var cmd *exec.Cmd
 	// A sealed suite stops itself shortly before the unit's RuntimeMaxSec, so
 	// its output and a timeout exit are recorded instead of lost with the unit.
+	executionSeconds := spec.TimeoutSeconds
 	childCtx, stopChild := ctx, context.CancelFunc(func() {})
+	if spec.TimeoutSeconds == 0 && heavy != nil {
+		budget := 1780 * time.Second
+		if m.Purpose == ModuleTestPurpose || m.Purpose == LocalReleasePurpose {
+			budget = 3580 * time.Second
+		}
+		executionSeconds = int64(budget / time.Second)
+		childCtx, stopChild = context.WithTimeout(ctx, budget)
+	}
 	if spec.TimeoutSeconds > 0 {
 		budget := time.Duration(spec.TimeoutSeconds)*time.Second - suiteRecordMargin
 		if budget < 10*time.Second {
@@ -513,6 +557,10 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 		return e
 	}
 	waitErr := cmd.Wait()
+	if heavy != nil {
+		heavy.Close()
+		heavy = nil
+	}
 	if m.Purpose == LocalReleasePurpose && waitErr == nil {
 		waitErr = sealLocalRelease(m, ScratchMountPath, filepath.Join(AuthorityRoot, "release-artifacts", permitID))
 	}
@@ -528,7 +576,7 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 		output := strings.ToValidUTF8(string(out.data), "?")
 		if childCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
 			code = 124
-			output += fmt.Sprintf("\n[mcpshka] suite stopped at its %ds timeout; output above is partial — rerun with a longer timeout_seconds\n", spec.TimeoutSeconds)
+			output += fmt.Sprintf("\n[mcpshka] suite stopped at its %ds timeout; output above is partial — rerun with a longer timeout_seconds\n", executionSeconds)
 		}
 		result := ExecutionResult{Pin: m.Pin, LaunchID: launchID, Identity: identity, ExitCode: code, WaitFailed: waitErr != nil, Output: output, ObservedAt: time.Now().UTC(), State: "EXITED_UNFENCED", Trust: "UNTRUSTED"}
 		if e := persistWorkerExit(ctx, func(export context.Context) error {

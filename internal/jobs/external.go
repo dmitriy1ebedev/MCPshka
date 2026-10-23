@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"mcpshka/internal/audit"
+	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/policy"
 )
 
@@ -20,6 +21,7 @@ type ExternalRuntime interface {
 	Observe(binding json.RawMessage, cancel bool) (ExternalObservation, error)
 }
 type ExternalObservation struct {
+	Queue             *heavyqueue.Status
 	State             State
 	ExitCode          *int
 	Output            string
@@ -154,7 +156,8 @@ func (m *Manager) observeExternal(j *Job, cancel bool) (Snapshot, error) {
 		if isTerminal(o.State) && !o.ResourcesReleased {
 			j.Error = "external exit observed; resource fence unverified: HOLD"
 		}
-		if o.State == Running || o.State == Cancelling {
+		j.Queue = cloneQueue(o.Queue)
+		if o.State == Running || o.State == Queued || o.State == Cancelling {
 			j.State = o.State
 		}
 		if isTerminal(o.State) && o.ResourcesReleased && o.ExitCode != nil && ((o.State == Done && *o.ExitCode == 0) || (o.State != Done && *o.ExitCode != 0)) {

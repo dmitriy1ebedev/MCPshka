@@ -506,7 +506,7 @@ func (e *Engine) Tick(id string) (Run, error) {
 		if string(a) != string(b) {
 			return e.hold(r, "job arguments mismatch")
 		}
-		if job.State == jobs.Running || job.State == jobs.Cancelling {
+		if job.State == jobs.Queued || job.State == jobs.Running || job.State == jobs.Cancelling {
 			return r, nil
 		}
 		if job.State == jobs.Unknown {
@@ -845,7 +845,7 @@ func (e *Engine) Resume(id string) (Run, error) {
 		if err != nil {
 			return r, err
 		}
-		if job.State == jobs.Unknown || job.State == jobs.Running || job.State == jobs.Cancelling {
+		if job.State == jobs.Unknown || job.State == jobs.Queued || job.State == jobs.Running || job.State == jobs.Cancelling {
 			return r, errors.New("job outcome requires reconciliation")
 		}
 	}

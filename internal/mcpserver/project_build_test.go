@@ -159,7 +159,7 @@ func TestEnvironment(t *testing.T) {
 		if s.State == jobs.Done {
 			break
 		}
-		if s.State != jobs.Running || ctx.Err() != nil {
+		if (s.State != jobs.Running && s.State != jobs.Queued) || ctx.Err() != nil {
 			stdout, _ := manager.Read(out.Job.ID, "stdout", 0, 4096)
 			stderr, _ := manager.Read(out.Job.ID, "stderr", 0, 4096)
 			t.Fatalf("Go fixture did not succeed: %+v stdout=%q stderr=%q", s, stdout.Text, stderr.Text)
@@ -213,6 +213,7 @@ func TestProjectBuildPrefersProfileOverMakefile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer manager.Close(time.Second)
 	serverTransport, clientTransport := mcp.NewInMemoryTransports()
 	serverSession, err := New(manager, filesystem.New(p)).Connect(ctx, serverTransport, nil)
 	if err != nil {
@@ -232,6 +233,9 @@ func TestProjectBuildPrefersProfileOverMakefile(t *testing.T) {
 	var out ProjectBuildResult
 	if err := json.Unmarshal(b, &out); err != nil {
 		t.Fatal(err)
+	}
+	if out.Job.MemoryLimitBytes != 1536*1024*1024 {
+		t.Fatalf("Go build budget cannot link MCPshka on H96: %d", out.Job.MemoryLimitBytes)
 	}
 	if out.Plan.Kind != "profile" || out.Plan.Command != "go" || strings.Join(out.Plan.Args, " ") != "version" {
 		t.Fatalf("profile build workflow was not used: %+v", out.Plan)

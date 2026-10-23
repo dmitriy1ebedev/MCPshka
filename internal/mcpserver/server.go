@@ -1357,6 +1357,7 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordina
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
+	manager.UseHostHeavyQueue()
 	// Project tests run only through the sealed root Workbench recipe.
 	// Registered profiles let any onboarded repository run its sealed test.
 	projectprofile.SetRegistry(manager.Database())

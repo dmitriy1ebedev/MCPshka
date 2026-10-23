@@ -111,7 +111,7 @@ func TestRecipeSealedTimeoutCannotChangeOnReplay(t *testing.T) {
 		t.Fatal("changed timeout reused same bootstrap")
 	}
 	args, err := recipeTestUnitArgs(p.PermitID, launch, "make:test", spec)
-	if err != nil || !strings.Contains(strings.Join(args, " "), "RuntimeMaxSec=300s") || strings.Contains(strings.Join(args, " "), "RuntimeMaxSec=1800s") {
+	if err != nil || !strings.Contains(strings.Join(args, " "), "RuntimeMaxSec=21900s") || strings.Contains(strings.Join(args, " "), "RuntimeMaxSec=1800s") {
 		t.Fatal("unit ignored sealed TTL", err, args)
 	}
 	if !strings.Contains(strings.Join(args, " "), "PrivateNetwork=yes") {

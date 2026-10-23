@@ -80,7 +80,7 @@ func workdirVanished(dir string) bool {
 }
 
 func pendingWriter(j *Job) bool {
-	return (j.External != nil && !j.ResourcesReleased) || j.State == Running || j.State == Cancelling || (j.State == Unknown && !j.ResourcesReleased) || (j.State == Failed && j.Error == "mcpshka restarted while job was active")
+	return (j.External != nil && !j.ResourcesReleased) || j.State == Queued || j.State == Running || j.State == Cancelling || (j.State == Unknown && !j.ResourcesReleased) || (j.State == Failed && j.Error == "mcpshka restarted while job was active")
 }
 
 func inProject(work, root string) bool {
@@ -124,7 +124,7 @@ func (m *Manager) WithGoneOwner(root, id string, action func(Snapshot) error) er
 			return errors.New("external owner not terminal and fenced: HOLD")
 		}
 	}
-	if j.State == Running || j.State == Cancelling {
+	if j.State == Queued || j.State == Running || j.State == Cancelling {
 		return errors.New("owner job still active: HOLD")
 	}
 	for _, other := range m.jobs {

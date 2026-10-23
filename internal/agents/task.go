@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"mcpshka/internal/heavyqueue"
 )
 
 // TaskDir holds delegated agent tasks: <id>.prompt written by the MCPshka
@@ -21,18 +23,21 @@ var taskID = regexp.MustCompile(`^[0-9a-f]{16}$`)
 // ValidTaskID reports a well-formed delegated task id.
 func ValidTaskID(id string) bool { return taskID.MatchString(id) }
 
+var taskHeavyQueue = heavyqueue.Host()
+
 // Task is the durable record of one delegated agent session.
 type Task struct {
-	ID         string    `json:"id"`
-	Agent      string    `json:"agent"`
-	Path       string    `json:"path"`
-	State      string    `json:"state"` // running, done, failed, quota
-	StartedAt  time.Time `json:"started_at"`
-	FinishedAt time.Time `json:"finished_at,omitempty"`
-	ResetAt    time.Time `json:"reset_at,omitempty"`
-	Tail       string    `json:"tail,omitempty"`
-	Error      string    `json:"error,omitempty"`
-	NextAction string    `json:"next_action,omitempty"`
+	Queue      *heavyqueue.Status `json:"queue,omitempty"`
+	ID         string             `json:"id"`
+	Agent      string             `json:"agent"`
+	Path       string             `json:"path"`
+	State      string             `json:"state"` // QUEUED, running, done, failed, quota
+	StartedAt  time.Time          `json:"started_at"`
+	FinishedAt time.Time          `json:"finished_at,omitempty"`
+	ResetAt    time.Time          `json:"reset_at,omitempty"`
+	Tail       string             `json:"tail,omitempty"`
+	Error      string             `json:"error,omitempty"`
+	NextAction string             `json:"next_action,omitempty"`
 }
 
 // MarkInterrupted turns a task the host reboot killed into state
@@ -42,7 +47,7 @@ func MarkInterrupted(t Task, boot time.Time) Task {
 	if boot.IsZero() || !t.StartedAt.Before(boot) {
 		return t
 	}
-	killed := t.State == "running" ||
+	killed := (t.State == "running" || t.State == "QUEUED") ||
 		(t.State == "failed" && strings.HasPrefix(t.Error, "signal: ") && boot.Sub(t.FinishedAt) < 15*time.Minute)
 	if !killed {
 		return t
@@ -113,7 +118,7 @@ func ReadTask(id string) (Task, error) {
 // RunTask executes a delegated prompt with the requested agent and records
 // the outcome; run is Run in production.
 func RunTask(ctx context.Context, id, agent, path string, run func(ctx context.Context, agent, dir, prompt, report string) (string, error)) (Task, error) {
-	t := Task{ID: id, Agent: agent, Path: path, State: "running", StartedAt: time.Now().UTC()}
+	t := Task{ID: id, Agent: agent, Path: path, State: "QUEUED", StartedAt: time.Now().UTC()}
 	if !ValidTaskID(id) {
 		return t, errors.New("invalid task id")
 	}
@@ -125,7 +130,36 @@ func RunTask(ctx context.Context, id, agent, path string, run func(ctx context.C
 	if err := saveTask(t); err != nil {
 		return t, err
 	}
-	tail, rerr := run(ctx, agent, path, string(prompt), filepath.Join(taskDir, id+".report.md"))
+	ticket, err := taskHeavyQueue.EnqueueScoped("agent:"+id, path)
+	if err != nil {
+		return t, err
+	}
+	defer ticket.Close()
+	waitCtx, cancelWait := context.WithCancel(ctx)
+	defer cancelWait()
+	var statusErr error
+	t.State = "QUEUED"
+	err = ticket.Wait(waitCtx, func(s heavyqueue.Status) {
+		t.Queue = &s
+		t.State = s.State
+		if s.State == "RUNNING" {
+			t.State = "running"
+			t.StartedAt = time.Now().UTC()
+		}
+		if statusErr = saveTask(t); statusErr != nil {
+			cancelWait()
+		}
+	})
+	if statusErr != nil {
+		return t, statusErr
+	}
+	if err != nil {
+		t.State, t.Error, t.FinishedAt = "failed", err.Error(), time.Now().UTC()
+		return t, saveTask(t)
+	}
+	runCtx, stopRun := context.WithTimeout(ctx, 3*time.Hour)
+	defer stopRun()
+	tail, rerr := run(runCtx, agent, path, string(prompt), filepath.Join(taskDir, id+".report.md"))
 	if len(tail) > 8<<10 {
 		tail = tail[len(tail)-8<<10:]
 	}

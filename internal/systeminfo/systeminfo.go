@@ -10,16 +10,18 @@ import (
 )
 
 type Info struct {
-	Hostname       string  "json:\"hostname\""
-	OS             string  "json:\"os\""
-	Arch           string  "json:\"arch\""
-	UptimeSeconds  float64 "json:\"uptime_seconds\""
-	LoadAverage    string  "json:\"load_average\""
-	MemoryTotalKB  uint64  "json:\"memory_total_kb\""
-	MemoryAvailKB  uint64  "json:\"memory_available_kb\""
-	DiskTotalBytes uint64  "json:\"disk_total_bytes\""
-	DiskFreeBytes  uint64  "json:\"disk_free_bytes\""
-	CPUTempC       float64 "json:\"cpu_temp_c,omitempty\""
+	Storage        *StorageTrend `json:"storage,omitempty"`
+	StorageReason  string        `json:"storage_reason,omitempty"`
+	Hostname       string        "json:\"hostname\""
+	OS             string        "json:\"os\""
+	Arch           string        "json:\"arch\""
+	UptimeSeconds  float64       "json:\"uptime_seconds\""
+	LoadAverage    string        "json:\"load_average\""
+	MemoryTotalKB  uint64        "json:\"memory_total_kb\""
+	MemoryAvailKB  uint64        "json:\"memory_available_kb\""
+	DiskTotalBytes uint64        "json:\"disk_total_bytes\""
+	DiskFreeBytes  uint64        "json:\"disk_free_bytes\""
+	CPUTempC       float64       "json:\"cpu_temp_c,omitempty\""
 }
 
 func Read() (Info, error) {
@@ -69,6 +71,11 @@ func Read() (Info, error) {
 			out.CPUTempC = v
 			break
 		}
+	}
+	if storage, e := ReadStorageTrend(); e == nil {
+		out.Storage = &storage
+	} else {
+		out.StorageReason = e.Error()
 	}
 	return out, nil
 }

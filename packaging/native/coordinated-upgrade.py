@@ -85,6 +85,43 @@ def root_dir(p):
     if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or stat.S_IMODE(st.st_mode) != 0o700 or p.resolve() != p:
         raise ValueError("unsafe root-owned state: HOLD")
 
+def prepare_heavy_queue():
+    # Shared scheduling state is not privileged executor authority. setgid
+    # keeps root workers and the controller on the same kernel-lock queue.
+    parent = os.open("/var/lib/mcpshka", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            os.mkdir("heavy-queue", 0o2770, dir_fd=parent)
+        except FileExistsError:
+            pass
+        fd = os.open("heavy-queue", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+        try:
+            st = os.fstat(fd)
+            if st.st_uid not in (0, 994) or st.st_mode & 0o007:
+                raise ValueError("unsafe heavy queue directory: HOLD")
+            os.fchown(fd, 994, 994)
+            os.fchmod(fd, 0o2770)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(parent)
+
+
+def schedule_cleanup():
+    # A failed maintenance schedule never rolls back a healthy release;
+    # the broker's independent periodic sweep is the fallback.
+    try:
+        subprocess.run(("/usr/bin/systemd-run", "--quiet", "--collect",
+            "--unit=mcpshka-host-cleanup", "--on-active=30s",
+            "--property=RuntimeMaxSec=90s", "--property=MemoryMax=256M",
+            "--property=CPUQuota=25%", "--property=Nice=19",
+            "--property=IOSchedulingClass=idle", "/usr/local/libexec/mcpshka-broker",
+            "host-cleanup-worker"), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=5, check=False,
+            env={"PATH":"/usr/bin:/bin", "LANG":"C"})
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
 def sync_dir(p):
     fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
@@ -243,6 +280,7 @@ def upgrade(check_only):
             replace(helper_target,read(Path(__file__)))
             if sha(read(helper_target,owner=0)) != p["helper_sha256"]:
                 raise ValueError("root helper installation failed: HOLD")
+        prepare_heavy_queue()
         record(work,"HELPER_SEALED")
         swapped=False
         try:
@@ -268,6 +306,7 @@ def upgrade(check_only):
                     sha(read(GUARDED_TARGET,owner=0))!=p["guarded_helper_sha256"]):
                 raise RuntimeError("installed controller/broker/gate/helper checksum mismatch")
             record(work,"SUCCEEDED")
+            schedule_cleanup()
             return {"state":"SUCCEEDED","version":p["version"],"operation_id":p["operation_id"]}
         except BaseException:
             try:
