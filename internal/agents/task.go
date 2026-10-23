@@ -137,3 +137,35 @@ func RunTask(ctx context.Context, id, agent, path string, run func(ctx context.C
 	}
 	return t, saveTask(t)
 }
+
+// EndedTaskCovering finds the finished task that held a lease on path: the
+// lease was taken while the task ran and its heartbeat stopped by the time
+// the task ended. A Codex stopped mid-run left the DIAG lease blocked for two
+// hours although its unit was gone. Unit liveness is checked by the caller.
+// shortcut: task records are service-writable, so this only shortens the wait
+// under the owner's Face ID and next to the process evidence; bind leases to
+// tasks when agents get their own MCP identity.
+func EndedTaskCovering(path string, acquired, last time.Time) (Task, bool) {
+	entries, err := os.ReadDir(taskDir)
+	if err != nil {
+		return Task{}, false
+	}
+	var found Task
+	for _, e := range entries {
+		id, ok := strings.CutSuffix(e.Name(), ".json")
+		if !ok || !ValidTaskID(id) {
+			continue
+		}
+		t, err := ReadTask(id)
+		if err != nil || filepath.Clean(t.Path) != path {
+			continue
+		}
+		if t.State == "running" {
+			return Task{}, false // a live task on the path may hold it
+		}
+		if !t.FinishedAt.IsZero() && !t.StartedAt.After(acquired) && !t.FinishedAt.Before(last) {
+			found = t
+		}
+	}
+	return found, found.ID != ""
+}

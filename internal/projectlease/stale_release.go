@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"time"
 
+	"mcpshka/internal/agents"
 	"mcpshka/internal/systeminfo"
 )
 
@@ -40,6 +42,16 @@ func staleSince(last, now time.Time) (time.Duration, time.Duration) {
 		return now.Sub(boot), RebootGrace
 	}
 	return now.Sub(last), StaleLeaseAge
+}
+
+// endedAgentHolder proves the holder was an agent_task that has ended: its
+// record covers the lease and its unit is no longer active. Swapped by tests.
+var endedAgentHolder = func(root string, acquired, last time.Time) bool {
+	t, ok := agents.EndedTaskCovering(root, acquired, last)
+	if !ok {
+		return false
+	}
+	return exec.Command("/usr/bin/systemctl", "is-active", "--quiet", "mcpshka-agent-task-"+t.ID+".service").Run() != nil
 }
 
 type StaleReleasePlan struct {
@@ -72,7 +84,7 @@ func (s *Service) staleEvidence(path string, now time.Time) (StaleReleasePlan, [
 	if r.HeartbeatAt.After(last) {
 		last = r.HeartbeatAt
 	}
-	if silent, limit := staleSince(last, now); silent < limit {
+	if silent, limit := staleSince(last, now); silent < limit && !endedAgentHolder(root, r.AcquiredAt, last) {
 		if limit == RebootGrace {
 			return StaleReleasePlan{}, nil, fmt.Errorf("last heartbeat predates the host reboot; %s since boot, under %s: a remote holder may still return: HOLD", silent.Round(time.Minute), RebootGrace)
 		}

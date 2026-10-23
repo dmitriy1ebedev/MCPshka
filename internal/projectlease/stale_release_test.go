@@ -61,3 +61,22 @@ func TestStaleAfterRebootUsesGraceSinceBoot(t *testing.T) {
 		t.Fatal("unknown boot time must keep the 2 h rule")
 	}
 }
+
+func TestStaleReleaseForEndedAgentTask(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("stale release is a root operator action")
+	}
+	s, root := heartbeatSQLiteService(t)
+	if _, err := s.AcquireTracked(root, "codex-diag", strings.Repeat("c", 32)); err != nil {
+		t.Fatal(err)
+	}
+	defer func(f func(string, time.Time, time.Time) bool) { endedAgentHolder = f }(endedAgentHolder)
+	endedAgentHolder = func(string, time.Time, time.Time) bool { return false }
+	if _, err := s.PreviewStaleRelease(root, time.Now()); err == nil {
+		t.Fatal("fresh lease of a possibly live holder offered")
+	}
+	endedAgentHolder = func(r string, _, _ time.Time) bool { return r == root }
+	if p, err := s.PreviewStaleRelease(root, time.Now()); err != nil || p.Owner != "codex-diag" {
+		t.Fatal("ended agent task lease not planned", p, err)
+	}
+}
