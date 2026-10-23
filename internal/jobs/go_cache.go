@@ -111,7 +111,9 @@ func (m *Manager) maintainGoCache(ctx context.Context) (result error) {
 	defer stop()
 	cmd := exec.CommandContext(clean, "go", "clean", "-cache")
 	cmd.Dir = m.home
-	cmd.Env = append(policy.MinimalEnv(m.home), "GOENV=off", "GOTOOLCHAIN=local")
+	// Telemetry would leave a detached child writing under HOME after the
+	// clean returns.
+	cmd.Env = append(policy.MinimalEnv(m.home), "GOENV=off", "GOTOOLCHAIN=local", "GOTELEMETRY=off")
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil {
