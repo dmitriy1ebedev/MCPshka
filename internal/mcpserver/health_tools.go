@@ -147,7 +147,13 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 				state = "stale"
 			}
 			sample, err := healthSample(state, v)
+			// Readiness is checked against the live revision on every read, so
+			// a ready index is observed now; its build time made it stale after
+			// 5 min without changes (BUG-20261023-84).
 			sample.ObservedAt = v.CapturedAt
+			if state == "ok" {
+				sample.ObservedAt = time.Now()
+			}
 			sample.MaxAge = 5 * time.Minute
 			return sample, err
 		}},

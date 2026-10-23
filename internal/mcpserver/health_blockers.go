@@ -74,7 +74,7 @@ func blockerHealthProbes(run healthBrokerRunner) []healthlayer.Probe {
 			}
 			return sample, err
 		}},
-		{Name: "executor", NextSafeAction: healthAction("host_triage", map[string]any{}), Read: func(ctx context.Context) (healthlayer.Sample, error) {
+		{Name: "executor", NextSafeAction: healthAction("host_triage", map[string]any{}), Timeout: 6 * time.Second, Read: func(ctx context.Context) (healthlayer.Sample, error) {
 			raw, err := run(ctx, "health", "executor")
 			if err != nil {
 				return healthlayer.Sample{}, err

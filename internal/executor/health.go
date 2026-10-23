@@ -20,6 +20,7 @@ type PermitHealth struct {
 	LimitSeconds int64     `json:"limit_seconds"`
 	PermitID     string    `json:"permit_id,omitempty"`
 	LaunchID     string    `json:"launch_id,omitempty"`
+	Reason       string    `json:"reason,omitempty"`
 }
 
 // Health bounds authority reads. Incomplete scans and legacy records without an

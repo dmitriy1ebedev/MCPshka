@@ -40,6 +40,8 @@ type Probe struct {
 	Name           string
 	NextSafeAction *Action
 	Read           func(context.Context) (Sample, error)
+	// Timeout overrides ProbeTimeout for a source that is slow by nature.
+	Timeout time.Duration
 }
 type Item struct {
 	Name string `json:"name"`
@@ -212,7 +214,11 @@ func (c *Collector) Read(ctx context.Context) (Report, error) {
 		}
 		sample := Sample{State: "unknown"}
 		if child.Err() == nil {
-			probeCtx, stop := context.WithTimeout(child, ProbeTimeout)
+			budget := ProbeTimeout
+			if p.Timeout > 0 {
+				budget = p.Timeout
+			}
+			probeCtx, stop := context.WithTimeout(child, budget)
 			v, e := p.Read(probeCtx)
 			expired := probeCtx.Err() != nil
 			stop()

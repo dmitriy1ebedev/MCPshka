@@ -21,7 +21,9 @@ func runHealth(ctx context.Context, args []string) ([]byte, error) {
 	if len(args) != 1 {
 		return nil, errors.New("health requires one fixed source")
 	}
-	child, cancel := context.WithTimeout(ctx, 1000*time.Millisecond)
+	// ~70 permit records took over 1s at load 7: the scan stopped at 24 and
+	// the executor read UNKNOWN with no reason (BUG-20261023-85).
+	child, cancel := context.WithTimeout(ctx, 4000*time.Millisecond)
 	defer cancel()
 	switch args[0] {
 	case "broker":
@@ -30,6 +32,7 @@ func runHealth(ctx context.Context, args []string) ([]byte, error) {
 		permits, err := executor.HealthAuthority(child)
 		if err != nil {
 			permits.State = "unknown"
+			permits.Reason = "permit scan incomplete: " + err.Error()
 		}
 		// Own budget: a slow permit scan expired the shared context and the
 		// unit probe always read unknown.
