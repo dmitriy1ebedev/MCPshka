@@ -38,3 +38,13 @@ func TestMissingEvidenceAndIndependentWork(t *testing.T) {
 		t.Fatal(r)
 	}
 }
+
+func TestStoppedMissionCannotLookHealthyWithoutRecognizedError(t *testing.T) {
+	now := time.Now().UTC()
+	for _, phase := range []string{"failed", "interrupted", "stopped", "P8:stopped"} {
+		report := Evaluate(now, []Observation{{Kind: "agent_task", ID: "task", Phase: phase, EvidenceAt: now}}, nil, true)
+		if report.State != "degraded" || len(report.Items[0].BlockedBy) != 1 || report.Items[0].BlockedBy[0] != "worker" || report.Items[0].NextSafeAction.Tool != "agent_task_status" {
+			t.Fatal(report)
+		}
+	}
+}

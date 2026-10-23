@@ -1,7 +1,10 @@
 // Package mission projects observations into advice; it never owns or starts work.
 package mission
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 const HeartbeatThreshold = 30 * time.Minute
 const CheckInterval = time.Minute
@@ -75,6 +78,9 @@ func Evaluate(now time.Time, observations []Observation, free []string, complete
 			age := int64(now.Sub(o.EvidenceAt) / time.Second)
 			i.EvidenceAge = &age
 		}
+		if !o.Running && len(i.BlockedBy) == 0 && (o.Phase == "failed" || o.Phase == "interrupted" || o.Phase == "stopped" || strings.HasSuffix(o.Phase, ":stopped")) {
+			i.BlockedBy = append(i.BlockedBy, "worker")
+		}
 		if len(i.BlockedBy) > 0 {
 			i.State = "degraded"
 		}
@@ -86,7 +92,7 @@ func Evaluate(now time.Time, observations []Observation, free []string, complete
 			if o.UnitState == "inactive" || o.UnitState == "failed" || o.UnitState == "not-found" {
 				i.BlockedBy = append(i.BlockedBy, "worker")
 				i.State = "degraded"
-			} else if o.UnitState != "active" && i.State == "ok" {
+			} else if o.UnitState != "" && o.UnitState != "active" && i.State == "ok" {
 				i.State = "unknown"
 			}
 		}

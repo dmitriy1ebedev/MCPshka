@@ -23,6 +23,8 @@ func TestRussianGoalsResolveToTheRightTool(t *testing.T) {
 		{"влить ветку в main", "integration_ship"},
 		{"поручить задачу другому агенту", "agent_task"},
 		{"статус задачи агента", "agent_task_status"},
+		{"прогресс миссии", "mission_status"},
+		{"stalled heartbeat mission", "mission_status"},
 		{"нажать кнопку на сайте", "browser_run"},
 		{"скриншот страницы", "browser_screenshot"},
 		{"следующий пункт роадмапа", "roadmap_next"},
