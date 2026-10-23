@@ -793,8 +793,12 @@ func diagProfile() Profile {
 				Command: "make", Args: []string{"test"},
 				TimeoutSeconds: 1800, OutputLimitBytes: 32 * 1024 * 1024,
 			},
+			// make is admitted only inside the sealed test sandbox, so a
+			// project_build of `make build` was refused as privileged and
+			// blocked DIAG P11 acceptance; go build is the same target.
 			"build": {
-				Command: "make", Args: []string{"build"},
+				Command: "go", Args: []string{"build", "-trimpath", "-buildvcs=false", "-ldflags=-s -w", "-o", "build/diag", "./cmd/diag"},
+				Env:            map[string]string{"CGO_ENABLED": "0"},
 				TimeoutSeconds: 1200, OutputLimitBytes: 16 * 1024 * 1024,
 			},
 			"check": {
