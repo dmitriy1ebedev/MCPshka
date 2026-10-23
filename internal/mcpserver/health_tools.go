@@ -220,12 +220,18 @@ func healthOutputSchema() map[string]any {
 		"duration_ms":            map[string]any{"type": "integer"},
 		"cache_ttl_ms":           map[string]any{"type": "integer"},
 		"collection_deadline_ms": map[string]any{"type": "integer"},
-		"items": map[string]any{"type": "array", "minItems": 1, "maxItems": healthlayer.MaxProbes, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"name", "state", "captured_at", "consecutive_failures"}, "properties": map[string]any{
+		"items": map[string]any{"type": "array", "minItems": 1, "maxItems": healthlayer.MaxProbes, "items": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"name", "state", "captured_at", "consecutive_failures", "freshness"}, "properties": map[string]any{
 			"name":                 map[string]any{"type": "string", "maxLength": 64},
 			"state":                map[string]any{"type": "string", "enum": []string{"ok", "degraded", "unknown", "stale"}},
 			"captured_at":          map[string]any{"type": "string"},
 			"consecutive_failures": map[string]any{"type": "integer", "minimum": 0, "maximum": 255},
-			"data":                 map[string]any{},
+			"freshness": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"observed_at", "age_ms", "max_age_ms"}, "properties": map[string]any{
+				"observed_at": map[string]any{"type": "string"}, "age_ms": map[string]any{"type": "integer"}, "max_age_ms": map[string]any{"type": "integer"},
+			}},
+			"next_safe_action": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"tool", "args", "approval"}, "properties": map[string]any{
+				"tool": map[string]any{"type": "string"}, "args": map[string]any{"type": "object"}, "approval": map[string]any{"type": "string"},
+			}},
+			"data": map[string]any{},
 		}}},
 	}
 	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"trust", "state", "counts", "captured_at", "cached", "age_ms", "duration_ms", "cache_ttl_ms", "collection_deadline_ms", "items"}, "properties": fields}

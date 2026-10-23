@@ -16,22 +16,37 @@ const (
 	ProbeTimeout      = 2 * time.Second
 	MaxOutputBytes    = 16384
 	MaxProbeBytes     = 4096
-	MaxProbes         = 10
+	MaxProbes         = 13
 )
 
+type Action struct {
+	Tool     string          `json:"tool"`
+	Args     json.RawMessage `json:"args"`
+	Approval string          `json:"approval"`
+}
+type Freshness struct {
+	ObservedAt time.Time `json:"observed_at"`
+	AgeMS      int64     `json:"age_ms"`
+	MaxAgeMS   int64     `json:"max_age_ms"`
+}
 type Sample struct {
-	State string          `json:"state"`
-	Data  json.RawMessage `json:"data,omitempty"`
+	ObservedAt time.Time       `json:"-"`
+	MaxAge     time.Duration   `json:"-"`
+	State      string          `json:"state"`
+	Data       json.RawMessage `json:"data,omitempty"`
 }
 type Probe struct {
-	Name string
-	Read func(context.Context) (Sample, error)
+	Name           string
+	NextSafeAction *Action
+	Read           func(context.Context) (Sample, error)
 }
 type Item struct {
 	Name string `json:"name"`
 	Sample
-	CapturedAt time.Time `json:"captured_at"`
-	Failures   int       `json:"consecutive_failures"`
+	CapturedAt     time.Time `json:"captured_at"`
+	Failures       int       `json:"consecutive_failures"`
+	Freshness      Freshness `json:"freshness"`
+	NextSafeAction *Action   `json:"next_safe_action,omitempty"`
 }
 type StateCounts struct {
 	OK       int `json:"ok"`
@@ -115,6 +130,11 @@ func copyReport(r Report) Report {
 	r.Items = append([]Item(nil), r.Items...)
 	for i := range r.Items {
 		r.Items[i].Data = append(json.RawMessage(nil), r.Items[i].Data...)
+		if a := r.Items[i].NextSafeAction; a != nil {
+			clone := *a
+			clone.Args = append(json.RawMessage(nil), a.Args...)
+			r.Items[i].NextSafeAction = &clone
+		}
 	}
 	return r
 }
@@ -127,6 +147,9 @@ func (c *Collector) cached() (Report, bool) {
 	r := copyReport(c.last)
 	r.Cached = true
 	r.AgeMS = time.Since(r.CapturedAt).Milliseconds()
+	for i := range r.Items {
+		r.Items[i].Freshness.AgeMS = time.Since(r.Items[i].Freshness.ObservedAt).Milliseconds()
+	}
 	return r, true
 }
 func (c *Collector) Read(ctx context.Context) (Report, error) {
@@ -169,6 +192,26 @@ func (c *Collector) Read(ctx context.Context) (Report, error) {
 				sample = v
 			}
 		}
+		now := time.Now().UTC()
+		observed := sample.ObservedAt
+		if observed.IsZero() {
+			observed = now
+		}
+		maxAge := sample.MaxAge
+		if maxAge <= 0 {
+			maxAge = CacheTTL
+		}
+		if observed.After(now.Add(time.Second)) || now.Sub(observed) > maxAge {
+			sample.State = "stale"
+		}
+		action := p.NextSafeAction
+		if action == nil {
+			action = &Action{Tool: "health_snapshot", Args: json.RawMessage(`{}`), Approval: "none"}
+		}
+		actionRaw, err := json.Marshal(action)
+		if err != nil || len(actionRaw) > 512 || action.Tool == "" || !json.Valid(action.Args) {
+			action = &Action{Tool: "health_snapshot", Args: json.RawMessage(`{}`), Approval: "none"}
+		}
 		failures := 0
 		if sample.State != "ok" {
 			failures = c.failures[p.Name] + 1
@@ -176,12 +219,16 @@ func (c *Collector) Read(ctx context.Context) (Report, error) {
 				failures = 255
 			}
 		}
-		item := Item{Name: p.Name, Sample: sample, CapturedAt: time.Now().UTC(), Failures: failures}
+		item := Item{Name: p.Name, Sample: sample, CapturedAt: now, Failures: failures, Freshness: Freshness{ObservedAt: observed, AgeMS: now.Sub(observed).Milliseconds(), MaxAgeMS: maxAge.Milliseconds()}}
+		if sample.State != "ok" {
+			item.NextSafeAction = action
+		}
 		r.Items = append(r.Items, item)
 		raw, _ := json.Marshal(r)
-		if len(raw) > MaxOutputBytes-256 {
+		if len(raw) > MaxOutputBytes-256-(len(c.probes)-len(r.Items))*1024 {
 			r.Items[len(r.Items)-1].Data = nil
 			r.Items[len(r.Items)-1].State = "unknown"
+			r.Items[len(r.Items)-1].NextSafeAction = action
 			failures = c.failures[p.Name] + 1
 			if failures > 255 {
 				failures = 255
