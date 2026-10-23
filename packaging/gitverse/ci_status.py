@@ -38,6 +38,14 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise ValueError("redirect_refused")
 
 
+# main() merges up to MAX_PAGES pages: with more than 30 push runs in the
+# repository a single page could never be complete and every snapshot held
+# (BUG-20261023-77).
+PER_PAGE = 30
+MAX_PAGES = 5
+MAX_RUNS = PER_PAGE * MAX_PAGES
+
+
 def interpret(payload, branch, expected):
     # GitVerse run records use ref/commit_sha, not GitHub's head_branch/head_sha.
     # The documented GitVerse result has status=completed but no conclusion:
@@ -46,7 +54,7 @@ def interpret(payload, branch, expected):
         raise ValueError("invalid_provider_result")
     runs = payload["workflow_runs"]
     count = payload.get("total_count")
-    if type(count) is not int or count < len(runs) or len(runs) > 30:
+    if type(count) is not int or count < len(runs) or len(runs) > MAX_RUNS:
         raise ValueError("invalid_result_count")
     matched = []
     seen = set()
@@ -101,18 +109,27 @@ def main():
         secret = token_bytes()
         # GitVerse currently responds HTTP 400 to slash-containing snapshot
         # branch filters. Filter exact ref and SHA locally; incomplete pages HOLD.
-        query = urllib.parse.urlencode({"event": "push", "per_page": "30", "page": "1"})
-        req = urllib.request.Request(URL + "?" + query, headers={
-            "Authorization": "Bearer " + secret,
-            "Accept": "application/vnd.gitverse.object+json;version=latest"})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
-        with opener.open(req, timeout=12) as res:
-            if res.status != 200:
-                raise ValueError("provider_http_error")
-            data = res.read(LIMIT + 1)
-            if len(data) > LIMIT:
-                raise ValueError("result_budget")
-        report = interpret(json.loads(data), args.branch, args.expected_head)
+        runs, total = [], None
+        for page in range(1, MAX_PAGES + 1):
+            query = urllib.parse.urlencode({"event": "push", "per_page": str(PER_PAGE), "page": str(page)})
+            req = urllib.request.Request(URL + "?" + query, headers={
+                "Authorization": "Bearer " + secret,
+                "Accept": "application/vnd.gitverse.object+json;version=latest"})
+            with opener.open(req, timeout=12) as res:
+                if res.status != 200:
+                    raise ValueError("provider_http_error")
+                data = res.read(LIMIT + 1)
+                if len(data) > LIMIT:
+                    raise ValueError("result_budget")
+            payload = json.loads(data)
+            if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list):
+                raise ValueError("invalid_provider_result")
+            total = payload.get("total_count") if total is None else total
+            runs.extend(payload["workflow_runs"])
+            if len(payload["workflow_runs"]) < PER_PAGE or (type(total) is int and len(runs) >= total):
+                break
+        report = interpret({"total_count": total, "workflow_runs": runs}, args.branch, args.expected_head)
         print(json.dumps(report, sort_keys=True))
         return 0
     except FileNotFoundError:

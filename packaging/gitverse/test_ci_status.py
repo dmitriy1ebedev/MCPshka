@@ -73,6 +73,15 @@ class TestCIStatus(unittest.TestCase):
         self.assertFalse(evidence["complete_page"])
         self.assertEqual(evidence["state"], "HOLD")
 
+    def test_merged_pages_are_complete(self):
+        # BUG-20261023-77: >30 push runs used to hold every snapshot forever.
+        own = result(state="success")["workflow_runs"]
+        others = [{"id": 100 + i, "ref": "refs/heads/main", "commit_sha": "c" * 40,
+                   "event": "push", "status": "success"} for i in range(44)]
+        value = m.interpret({"total_count": 45, "workflow_runs": others + own}, BRANCH, SHA)
+        self.assertTrue(value["complete_page"])
+        self.assertEqual(value["state"], "observed_pass")
+
     def test_malformed_or_oversized_fail(self):
         many = result()
         many["workflow_runs"] *= 31
