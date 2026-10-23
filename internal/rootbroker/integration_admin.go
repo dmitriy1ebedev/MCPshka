@@ -209,6 +209,9 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 			bootstrap = LocalReleaseBootstrap(args[1], args[2], args[3])
 		}
 		m, err := prepare(ctx, bootstrap, args[1], args[2])
+		if err != nil && ctx.Err() != nil {
+			return nil, fmt.Errorf("%w (worker budget 160s exhausted: %v; retry with a new attempt on a quiet host)", err, ctx.Err())
+		}
 		if err != nil {
 			return nil, err
 		}
