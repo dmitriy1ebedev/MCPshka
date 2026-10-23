@@ -21,7 +21,7 @@ func runHealth(ctx context.Context, args []string) ([]byte, error) {
 	if len(args) != 1 {
 		return nil, errors.New("health requires one fixed source")
 	}
-	child, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	child, cancel := context.WithTimeout(ctx, 1000*time.Millisecond)
 	defer cancel()
 	switch args[0] {
 	case "broker":
@@ -31,7 +31,11 @@ func runHealth(ctx context.Context, args []string) ([]byte, error) {
 		if err != nil {
 			permits.State = "unknown"
 		}
-		units := executorUnitsHealth(child)
+		// Own budget: a slow permit scan expired the shared context and the
+		// unit probe always read unknown.
+		unitCtx, unitCancel := context.WithTimeout(ctx, 800*time.Millisecond)
+		defer unitCancel()
+		units := executorUnitsHealth(unitCtx)
 		return json.Marshal(map[string]any{"permits": permits, "units": units})
 	default:
 		return nil, errors.New("unsupported health source")

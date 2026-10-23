@@ -225,7 +225,9 @@ func TestVerifiedImageSurvivesTheCall(t *testing.T) {
 	if _, err := readLocalImageUntil(context.Background(), permit, "controller", sum(image), call, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
-	broken := func(context.Context, string, ...string) ([]byte, error) { return nil, errors.New("must not read again") }
+	broken := func(context.Context, string, ...string) ([]byte, error) {
+		return nil, errors.New("must not read again")
+	}
 	got, err := readLocalImageUntil(context.Background(), permit, "controller", sum(image), broken, time.Time{})
 	if err != nil || !bytes.Equal(got, image) {
 		t.Fatal("verified image read again", err)

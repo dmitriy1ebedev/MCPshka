@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+const maxHealthPermits = 512
+
 // PermitHealth is observation only: an overdue permit never authorizes fencing.
 type PermitHealth struct {
 	State        string    `json:"state"`
@@ -27,12 +29,22 @@ func (c *Controller) Health(ctx context.Context, now time.Time) (PermitHealth, e
 	if c.db == nil {
 		return r, ErrHold
 	}
-	keys, err := c.db.ListPage(ctx, "executor/permits/", "", 65)
-	if err != nil {
-		return r, err
+	// Fenced history accumulates (61 records on 23.10): a 64-record window
+	// left every scan truncated and the executor UNKNOWN for good.
+	var keys []string
+	for after := ""; len(keys) <= maxHealthPermits; {
+		page, err := c.db.ListPage(ctx, "executor/permits/", after, 128)
+		if err != nil {
+			return r, err
+		}
+		if len(page) == 0 {
+			break
+		}
+		keys = append(keys, page...)
+		after = page[len(page)-1]
 	}
-	if len(keys) > 64 {
-		keys = keys[:64]
+	if len(keys) > maxHealthPermits {
+		keys = keys[:maxHealthPermits]
 		r.Truncated = true
 	}
 	for _, k := range keys {

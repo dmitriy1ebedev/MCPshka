@@ -57,14 +57,14 @@ func TestHealthBoundedPermitScanNeverInventsOK(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := New(db)
-	for i := 0; i < 65; i++ {
+	for i := 0; i < maxHealthPermits+1; i++ {
 		p := Pin{PermitID: fmt.Sprintf("%032x", i+1), LeaseID: fmt.Sprintf("%032x", i+100), ExecutionID: fmt.Sprintf("%032x", i+200), Generation: 1}
 		if err := c.Create(p); err != nil {
 			t.Fatal(err)
 		}
 	}
 	r, err := c.Health(context.Background(), time.Now().UTC())
-	if err != nil || !r.Truncated || r.State != "unknown" || r.Checked != 64 {
+	if err != nil || !r.Truncated || r.State != "unknown" || r.Checked != maxHealthPermits {
 		t.Fatalf("unbounded or false green: %+v %v", r, err)
 	}
 }
