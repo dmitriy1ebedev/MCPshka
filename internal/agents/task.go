@@ -194,8 +194,14 @@ func EndedTaskCovering(path string, acquired, last time.Time) (Task, bool) {
 		if err != nil || filepath.Clean(t.Path) != path {
 			continue
 		}
+		// A live task on the path may hold it, unless it started after the
+		// lease was taken: then it is the successor waiting for this very
+		// lease, and blocking on it kept a resumed Codex out (BUG-20261024-91).
 		if t.State == "running" {
-			return Task{}, false // a live task on the path may hold it
+			if t.StartedAt.After(acquired) {
+				continue
+			}
+			return Task{}, false
 		}
 		if !t.FinishedAt.IsZero() && !t.StartedAt.After(acquired) && !t.FinishedAt.Before(last) {
 			found = t
