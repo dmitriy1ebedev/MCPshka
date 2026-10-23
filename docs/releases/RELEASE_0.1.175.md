@@ -1,10 +1,14 @@
-# MCPshka 0.1.175 — P8 blocker observability
+# MCPshka 0.1.175 — коннектор Claude за Face ID, наблюдаемость блокировок, починка выпуска
 
-`health_snapshot` adds bounded read-only broker, executor and Codex/Claude provider observations. Every non-ok source includes freshness and an executable `next_safe_action`; unknown evidence is never healthy. The aggregate describes sources, not whether the host, tunnel or Docker is offline.
+## Коннектор claude.ai (выключен, пока не задан MCPSHKA_OAUTH_ISSUER)
+- OAuth 2.1 на публичном портале Face ID: регистрация клиента только для колбэков claude.ai/claude.com, PKCE S256, каждое подключение ждёт Face ID владельца на ровно этот запрос (новая цель passkey `mcp_connector`, одноразово, 10 мин), коды одноразовые на 5 мин, токен доступа 24 ч и обновляемый 30 дней, в базе только SHA-256. Токен действует от учётки `MCPSHKA_OAUTH_IDENTITY` — её отзыв отключает и коннектор. Без настройки `/mcp` на портале отсутствует.
 
-- Broker: an authenticated Unix-socket request returns the version of the running broker image; it must match the controller. Upgrade both binaries together. The controller and broker version literals are checked for equality by a test.
-- Executor: at most 64 permit records and 32 loaded `mcpshka-executor-*` units, within a 1.5s broker budget. A pending permit older than 3660s is degraded; units use their own RuntimeMaxSec plus 60s grace. Legacy permits without a creation time and incomplete scans stay unknown. Observations never fence, launch or repeat work.
-- Providers: bounded local delegated-task evidence; authorization and quota are independent. A successful turn proves only its authorization observation. Remaining quota has no verified API source and stays unknown; an observed quota failure is degraded. Evidence expires after five minutes, including the reported quota reset. No credentials or task output are returned.
-- Existing 15s cache, 2s per-probe deadline, 16s collection deadline and 16KiB output cap remain. Freshness is recalculated on cached reads without repeating probes. LANE/index/provider degradation leaves individual tunnel and Docker observations unchanged; disabled laned remains intentional.
+## Здоровье (P8, Codex)
+- `health_snapshot`: пробы брокера (версия совпадает с контроллером), исполнителя (зависшие permit и юниты), провайдеров Codex/Claude (авторизация и квота — отдельные сигналы, неизвестное не зелёное); у каждого не-ok источника — свежесть и готовый `next_safe_action`. Деградация LANE/индекса не делает туннель и Docker «offline».
+- Контейнер в состоянии unhealthy так и называется (zigbee2mqtt показывался «running», когда лежал); поисковый индекс устаревает только по ревизии, а не по возрасту.
 
-Scope: source changes and focused package tests only. Production installation and acceptance are separate. Mission progress/heartbeat observability and the rest of P8 remain open.
+## Блокировки и выпуск
+- Lease завершённого agent_task снимается без двухчасового ожидания: задание кончилось, его юнит неактивен, heartbeat не пережил его, процессов в worktree нет.
+- BUG-20261023-74: `release_local` хранит проверенный образ — раньше контроллер качался заново бесконечно.
+- BUG-20261023-75: `release_apply` и `diag_release_apply` снова вызываются (проба контракта получала аргументы без версии).
+- BUG-20261023-76: host_triage не считает отключённый laned критичным.
