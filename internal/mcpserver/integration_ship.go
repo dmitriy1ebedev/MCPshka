@@ -187,11 +187,14 @@ func (r *toolRegistry) ship(ctx context.Context, env shipEnv, in IntegrationShip
 		if err != nil || !shipCommit.MatchString(head) {
 			return out, errors.New("target branch head unreadable: HOLD")
 		}
+		// The ROADMAP pin is part of the key: a refused enqueue (ROADMAP over
+		// the size limit) burnt the key and the fixed retry conflicted
+		// (BUG-20261023-72).
 		sum, err := env.roadmap(in.Path)
 		if err != nil {
 			return out, errors.New("ROADMAP.md unreadable: HOLD")
 		}
-		if _, err := r.call(ctx, "integration_enqueue", map[string]any{"path": in.Path, "id": in.ID, "branch": in.Branch, "commit": in.Commit, "target_branch": in.TargetBranch, "target_head": head, "roadmap_sha256": sum, "scope": in.Scope, "idempotency_key": key("enqueue")}); err != nil {
+		if _, err := r.call(ctx, "integration_enqueue", map[string]any{"path": in.Path, "id": in.ID, "branch": in.Branch, "commit": in.Commit, "target_branch": in.TargetBranch, "target_head": head, "roadmap_sha256": sum, "scope": in.Scope, "idempotency_key": key("enqueue:" + sum[:min(len(sum), 16)])}); err != nil {
 			return out, err
 		}
 	case str(item, "state") == "published":
