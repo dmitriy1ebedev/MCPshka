@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"mcpshka/internal/agents"
@@ -63,12 +64,43 @@ type StaleReleasePlan struct {
 	LastHeartbeat time.Time `json:"last_heartbeat"`
 }
 
+// staleReleasePath preserves the exact lease scope even after a worktree is
+// removed; resolving Git here could select its parent's unrelated lease.
+func (s *Service) staleReleasePath(path string) error {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path || len(path) > 4096 || len(strings.Split(path, "/")) > 32 {
+		return errors.New("noncanonical or over-budget stale lease scope: HOLD")
+	}
+	// Inspect every existing prefix, including ancestors of the allowed root.
+	// A dangling symlink must never be mistaken for an absent directory.
+	prefix := "/"
+	existing := "/"
+	for _, part := range strings.Split(strings.TrimPrefix(path, "/"), "/") {
+		prefix = filepath.Join(prefix, part)
+		info, err := os.Lstat(prefix)
+		if os.IsNotExist(err) {
+			break
+		}
+		if err != nil {
+			return fmt.Errorf("stale lease directory unavailable: %w", err)
+		}
+		if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("stale lease scope contains an alias or nondirectory: HOLD")
+		}
+		existing = prefix
+	}
+	real, err := s.policy.ResolveExisting(existing)
+	if err != nil || real != existing {
+		return errors.New("stale lease scope is aliased or outside allowed roots: HOLD")
+	}
+	return nil
+}
+
 func (s *Service) staleEvidence(path string, now time.Time) (StaleReleasePlan, []byte, error) {
 	if os.Geteuid() != 0 || s == nil || s.database == nil || s.stateErr != nil {
 		return StaleReleasePlan{}, nil, errors.New("trusted root SQLite operator required")
 	}
-	root, err := s.projectRoot(path)
-	if err != nil {
+	root := path
+	if err := s.staleReleasePath(path); err != nil {
 		return StaleReleasePlan{}, nil, err
 	}
 	key := "leases/" + filepath.Base(s.leasePath(root))
@@ -79,6 +111,9 @@ func (s *Service) staleEvidence(path string, now time.Time) (StaleReleasePlan, [
 	var r record
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return StaleReleasePlan{}, nil, err
+	}
+	if r.ProjectRoot != root || r.Owner == "" || r.Token == "" || r.AcquiredAt.IsZero() {
+		return StaleReleasePlan{}, nil, errors.New("lease record does not own the exact scope: HOLD")
 	}
 	last := r.AcquiredAt
 	if r.HeartbeatAt.After(last) {
@@ -91,11 +126,11 @@ func (s *Service) staleEvidence(path string, now time.Time) (StaleReleasePlan, [
 		return StaleReleasePlan{}, nil, fmt.Errorf("lease heartbeat is %s old, under %s: holder may be alive: HOLD", silent.Round(time.Minute), StaleLeaseAge)
 	}
 	if r.OwnerPID > 0 {
-		if _, err := os.Stat("/proc/" + strconv.Itoa(r.OwnerPID)); err == nil {
+		if _, err := os.Stat("/proc/" + strconv.Itoa(r.OwnerPID)); !os.IsNotExist(err) {
 			return StaleReleasePlan{}, nil, errors.New("bound owner process still exists: HOLD")
 		}
 	}
-	holders, err := sealedProcessHolders([]string{root})
+	holders, err := processHolders([]string{root, root + " (deleted)"}, false)
 	if err != nil {
 		return StaleReleasePlan{}, nil, errors.New("incomplete process evidence: HOLD")
 	}
@@ -123,7 +158,7 @@ func (s *Service) ReleaseStale(p StaleReleasePlan, now time.Time) (ReleaseResult
 	if err != nil {
 		return ReleaseResult{}, err
 	}
-	if live.RecordSHA256 != p.RecordSHA256 || live.LeaseID != p.LeaseID || live.Owner != p.Owner {
+	if live != p {
 		return ReleaseResult{}, errors.New("lease changed since preview: HOLD")
 	}
 	fence, err := s.lockInteractiveFence(p.Path)
@@ -131,6 +166,9 @@ func (s *Service) ReleaseStale(p StaleReleasePlan, now time.Time) (ReleaseResult
 		return ReleaseResult{}, err
 	}
 	defer fence.Close()
+	if err := s.staleReleasePath(p.Path); err != nil {
+		return ReleaseResult{}, err
+	}
 	ok, err := s.database.Delete("leases/"+filepath.Base(s.leasePath(p.Path)), raw)
 	if err != nil || !ok {
 		return ReleaseResult{}, errors.New("lease changed during release: HOLD")

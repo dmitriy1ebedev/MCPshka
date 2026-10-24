@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"mcpshka/internal/projectlease"
 )
@@ -69,5 +70,45 @@ func TestLegacyLeaseWorkerRejectsUntrustedScope(t *testing.T) {
 	args[3] = string(raw)
 	if _, _, err := legacyLeaseServiceArgs(args); err == nil {
 		t.Fatal("foreign Git authority accepted")
+	}
+}
+
+func TestStaleLeaseWorkerNestedScopesStayReadOnly(t *testing.T) {
+	for _, path := range []string{"/root/repos/mcpshka", "/root/repos/mcpshka/bin/tier1-consolidated-wt/diag-validation-wt", "/root/repos/diag/bin/_release-0.1.1-verify"} {
+		args := leaseWorkerArgs("preview-stale-lease")
+		args[3] = path
+		_, command, err := legacyLeaseServiceArgs(args)
+		if err != nil {
+			t.Fatalf("nested preview %s: %v", path, err)
+		}
+		for _, arg := range command {
+			if strings.HasPrefix(arg, "--property=ReadWritePaths=") && arg != "--property=ReadWritePaths=/var/lib/mcpshka /var/lib/mcpshka-executor" {
+				t.Fatal("worker write scope broadened", arg)
+			}
+		}
+		if !strings.Contains(strings.Join(command, "\n"), "--property=BindReadOnlyPaths=/root/repos\n") {
+			t.Fatal("repository evidence is not read-only")
+		}
+		p := projectlease.StaleReleasePlan{Path: path, LeaseID: "lease", Owner: "owner", RecordSHA256: strings.Repeat("a", 64), LastHeartbeat: time.Now().UTC()}
+		raw, _ := json.Marshal(p)
+		args[0], args[3] = "release-stale-lease", string(raw)
+		if _, _, err := legacyLeaseServiceArgs(args); err != nil {
+			t.Fatal("nested release refused", err)
+		}
+		if path != "/root/repos/mcpshka" && fenceRepairRepository(path) {
+			t.Fatal("fence repair boundary broadened")
+		}
+	}
+	for _, path := range []string{"/root/repos/diag/bin/../gone", "/root/repos/diag//gone", "/root/repos/diag/gone/", "/tmp/repos/diag/gone", "/root/repos/mcpshka-controlled/bin/gone", "/root/repos/diag/" + strings.Repeat("a/", 9) + "gone"} {
+		args := leaseWorkerArgs("preview-stale-lease")
+		args[3] = path
+		if validateLegacyLeaseRequest(args) == nil {
+			t.Fatalf("unsafe preview accepted: %s", path)
+		}
+		p := projectlease.StaleReleasePlan{Path: path, LeaseID: "lease", Owner: "owner", RecordSHA256: strings.Repeat("a", 64), LastHeartbeat: time.Now().UTC()}
+		raw, _ := json.Marshal(p)
+		if _, err := decodeStaleReleasePlan(string(raw)); err == nil {
+			t.Fatalf("unsafe release accepted: %s", path)
+		}
 	}
 }
