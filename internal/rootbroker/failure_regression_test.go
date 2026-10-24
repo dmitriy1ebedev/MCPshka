@@ -38,3 +38,43 @@ func TestModulePrepareContextBeforeDispatch(t *testing.T) {
 		})
 	}
 }
+
+func TestRecipeFailuresRetainClassificationAndContext(t *testing.T) {
+	_, err := recipePrepareTimeout("0300")
+	detail := failure.Details(err)
+	if !errors.Is(err, executor.ErrHold) || detail == nil || detail.Class != failure.PolicyDenied || detail.Code != "RECIPE_TIMEOUT_INVALID" || detail.Site != "rootbroker.recipePrepareTimeout" {
+		t.Fatalf("timeout classification lost: %v", err)
+	}
+	for _, tc := range []struct {
+		name     string
+		timeout  time.Duration
+		cancel   bool
+		class    failure.Class
+		sentinel error
+	}{
+		{"deadline", -time.Second, false, failure.Deadline, context.DeadlineExceeded},
+		{"canceled", time.Minute, true, failure.Transient, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+			defer cancel()
+			if tc.cancel {
+				cancel()
+			}
+			for _, call := range []func() error{
+				func() error { _, err := runRecipePrepare(ctx, nil); return err },
+				func() error { _, err := runRecipeAbandon(ctx, nil); return err },
+				func() error { return recipeSourceClean(ctx, "", "") },
+			} {
+				err := call()
+				detail := failure.Details(err)
+				if !errors.Is(err, executor.ErrHold) || !errors.Is(err, tc.sentinel) || detail == nil || detail.Class != tc.class || detail.BudgetMillis == nil || detail.Deadline == "" {
+					t.Fatalf("context lost: %v", err)
+				}
+				if tc.cancel && *detail.BudgetMillis < 59000 {
+					t.Fatalf("budget lost: %v", err)
+				}
+			}
+		})
+	}
+}
