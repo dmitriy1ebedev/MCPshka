@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"time"
@@ -11,11 +12,11 @@ func withRevision(next, old Record, action, reason string) Record {
 	next = clone(next)
 	next.Revision = old.Revision + 1
 	next.History = append([]Revision(nil), old.History...)
-	var before *Record
+	var before json.RawMessage
 	if old.ID != "" {
 		b := clone(old)
 		b.History = nil
-		before = &b
+		before, _ = json.Marshal(b)
 	}
 	next.History = append(next.History, Revision{Number: next.Revision, Action: action, Reason: reason, At: time.Now().UTC(), Before: before})
 	return next

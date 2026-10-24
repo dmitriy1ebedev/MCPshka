@@ -147,3 +147,35 @@ func TestChatGPTZIPAndSecretBlocks(t *testing.T) {
 		t.Fatal("private key retained")
 	}
 }
+
+func TestMarkdownPrivateKeyAcrossChunksAndQuotedCredentials(t *testing.T) {
+	s, _ := Open(filepath.Join(t.TempDir(), "knowledge.db"))
+	text := strings.Repeat("normal\n", 4900) + "-----BEGIN PRIVATE KEY-----\n" + strings.Repeat("PRIVATE-MATERIAL\n", 2500) + "-----END PRIVATE KEY-----\nend"
+	ids, e := s.ImportChat(strings.NewReader(text), "markdown", "artifact:key", "hash")
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, id := range ids {
+		r, _ := s.Inspect(id)
+		if strings.Contains(r.Fields["content"].Value, "PRIVATE-MATERIAL") {
+			t.Fatal("chunked private key leaked")
+		}
+	}
+	if strings.Contains(MaskSecrets(`{"password":"never show this"}`), "never show this") {
+		t.Fatal("quoted secret leaked")
+	}
+}
+
+func TestLargeArticleCanBeRevisedWithoutLosingHistory(t *testing.T) {
+	s, _ := Open(filepath.Join(t.TempDir(), "knowledge.db"))
+	r := record("large")
+	r.Fields = map[string]Field{"content": {Value: strings.Repeat("x", 32768)}}
+	if e := s.Add(r); e != nil {
+		t.Fatal(e)
+	}
+	r, _ = s.Inspect("large")
+	r.Fields["content"] = Field{Value: strings.Repeat("y", 32768)}
+	if e := s.Edit("update", "large", &r, "large correction", r.Revision, nil); e != nil {
+		t.Fatalf("history consumed article limit: %v", e)
+	}
+}

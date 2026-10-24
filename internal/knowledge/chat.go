@@ -17,11 +17,16 @@ import (
 const MaxChatBytes = 16 << 20
 const maxMessages = 2000
 
-var privateBlock = regexp.MustCompile("(?s)-----BEGIN[^\\n]*PRIVATE KEY-----.*?-----END[^\\n]*PRIVATE KEY-----")
+var privateBlock = regexp.MustCompile(`(?s)-----BEGIN[^\n]*PRIVATE KEY-----.*?(?:-----END[^\n]*PRIVATE KEY-----|$)`)
+var credentialAssignment = regexp.MustCompile(`(?i)(?:password|passwd|api[_-]?key|access[_-]?token|refresh[_-]?token|authorization|cookie)["']?\s*[:=]\s*(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s,;}\]]+)`)
+
+func SensitiveField(name string) bool { return looksCredential(name, "") }
+
 var secretToken = regexp.MustCompile(`\b(?:sk-(?:proj-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)\b`)
 
 func MaskSecrets(s string) string {
 	s = privateBlock.ReplaceAllString(s, "[REDACTED PRIVATE KEY]")
+	s = credentialAssignment.ReplaceAllString(s, "[REDACTED CREDENTIAL]")
 	s = credentialValue.ReplaceAllString(s, "[REDACTED CREDENTIAL]")
 	return secretToken.ReplaceAllString(s, "[REDACTED TOKEN]")
 }
@@ -79,8 +84,19 @@ func (s *Store) ImportChat(reader io.Reader, format, source, digest string) ([]s
 		scanner := bufio.NewScanner(lr)
 		scanner.Buffer(make([]byte, 4096), 32768)
 		var chunk strings.Builder
+		privateKey := false
 		for scanner.Scan() {
 			line := scanner.Text()
+			if privateKey {
+				if strings.Contains(line, "-----END") && strings.Contains(line, "PRIVATE KEY-----") {
+					privateKey = false
+				}
+				continue
+			}
+			if strings.Contains(line, "-----BEGIN") && strings.Contains(line, "PRIVATE KEY-----") {
+				line = "[REDACTED PRIVATE KEY]"
+				privateKey = !strings.Contains(scanner.Text(), "-----END")
+			}
 			if chunk.Len()+len(line)+1 > 30000 {
 				if e := appendText("Markdown", "unknown", chunk.String()); e != nil {
 					return nil, e

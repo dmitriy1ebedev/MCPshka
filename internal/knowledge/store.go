@@ -33,11 +33,11 @@ type Field struct {
 	Export bool   `json:"export"`
 }
 type Revision struct {
-	Number uint64    `json:"number"`
-	Action string    `json:"action"`
-	Reason string    `json:"reason"`
-	At     time.Time `json:"at"`
-	Before *Record   `json:"before,omitempty"`
+	Number uint64          `json:"number"`
+	Action string          `json:"action"`
+	Reason string          `json:"reason"`
+	At     time.Time       `json:"at"`
+	Before json.RawMessage `json:"before,omitempty"`
 }
 type Record struct {
 	Revision       uint64           `json:"revision,omitempty"`
@@ -167,7 +167,9 @@ func valid(r Record) error {
 			return invalid("fields.value", "invalid UTF-8")
 		}
 	}
-	b, e := json.Marshal(r)
+	snapshot := r
+	snapshot.History = nil
+	b, e := json.Marshal(snapshot)
 	if e != nil {
 		return invalid("record", "cannot encode JSON")
 	}
@@ -555,7 +557,7 @@ func (s *Store) Import(data []byte) error {
 			if _, ok := m[r.ID]; ok {
 				return ErrInvalid
 			}
-			m[r.ID] = r
+			m[r.ID] = withRevision(r, Record{}, "import", "portable import")
 		}
 		return nil
 	})
