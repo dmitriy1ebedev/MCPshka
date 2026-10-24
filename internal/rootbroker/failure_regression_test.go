@@ -5,6 +5,7 @@ import (
 	"errors"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/failure"
+	"strings"
 	"testing"
 	"time"
 )
@@ -76,5 +77,20 @@ func TestRecipeFailuresRetainClassificationAndContext(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestExecutorContractFailures(t *testing.T) {
+	err := validateExecutor([]string{"release-read", strings.Repeat("a", 32), "controller", "-1"})
+	detail := failure.Details(err)
+	if !errors.Is(err, executor.ErrHold) || detail == nil || detail.Class != failure.PolicyDenied || detail.Code != "RELEASE_OFFSET_INVALID" {
+		t.Fatalf("offset classification lost: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	cancel()
+	_, err = runExecutor(ctx, nil)
+	detail = failure.Details(err)
+	if !errors.Is(err, executor.ErrHold) || !errors.Is(err, context.Canceled) || detail == nil || detail.Class != failure.Transient || detail.BudgetMillis == nil || *detail.BudgetMillis < 59000 || detail.Deadline == "" {
+		t.Fatalf("context lost: %v", err)
 	}
 }
