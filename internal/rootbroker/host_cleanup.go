@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"mcpshka/internal/executor"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/heavyqueue"
 )
 
@@ -43,14 +44,14 @@ func RunHostCleanup(ctx context.Context, report func(error)) {
 }
 func RunHostCleanupWorker() ([]byte, error) {
 	if os.Geteuid() != 0 {
-		return nil, executor.ErrHold
+		return nil, executor.Hold(failure.PolicyDenied, "HOST_CLEANUP_ROOT_REQUIRED", "rootbroker.RunHostCleanupWorker", "host cleanup worker requires root", nil)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Second)
 	defer cancel()
 	// Always sample free space; bounded metadata inventory remains read-only.
 	storageErr := executor.UpdateHostStorage(ctx)
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, failure.Context(ctx, "rootbroker.RunHostCleanupWorker", 80*time.Second, storageErr)
 	}
 	if ready, _ := heavyqueue.HostReady(); !ready {
 		return json.Marshal(map[string]string{"state": "DEFERRED", "reason": "host load"})
@@ -59,6 +60,9 @@ func RunHostCleanupWorker() ([]byte, error) {
 	raw, _ := json.Marshal(plan)
 	if len(raw) <= 1<<20 {
 		_ = writeRootFile(executor.AuthorityRoot+"/cleanup-last-plan.json", raw, 0600)
+	}
+	if ctx.Err() != nil {
+		return raw, failure.Context(ctx, "rootbroker.RunHostCleanupWorker", 80*time.Second, errors.Join(storageErr, err))
 	}
 	return raw, errors.Join(storageErr, err)
 }
