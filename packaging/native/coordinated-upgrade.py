@@ -9,6 +9,7 @@ import fcntl
 import hashlib
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import stat
@@ -97,9 +98,14 @@ def prepare_heavy_queue():
         fd = os.open("heavy-queue", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
         try:
             st = os.fstat(fd)
-            if st.st_uid not in (0, 994) or st.st_mode & 0o007:
+            # Resolve the service account by name: chown to gid 994 (the uid
+            # number) handed the queue to an unrelated group, so root agents'
+            # tickets were unreadable and every job of theirs was killed
+            # (BUG-20261024-93).
+            account = pwd.getpwnam("mcpshka")
+            if st.st_uid not in (0, account.pw_uid) or st.st_mode & 0o007:
                 raise ValueError("unsafe heavy queue directory: HOLD")
-            os.fchown(fd, 994, 994)
+            os.fchown(fd, account.pw_uid, account.pw_gid)
             os.fchmod(fd, 0o2770)
         finally:
             os.close(fd)
