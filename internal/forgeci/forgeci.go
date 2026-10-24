@@ -1,5 +1,6 @@
-// Package forgeci publishes immutable snapshots of a commit to the second and
-// third CI sites (GitVerse, MosHub) and reads their CI state. It is the native
+// Package forgeci publishes immutable snapshots of a commit to the
+// interchangeable CI sites (GitVerse, MosHub, SourceCraft, GitFlic) and reads
+// their CI state. It is the native
 // entry point behind the forge_ci tool: interpreters are not admitted as jobs,
 // so the fixed packaging scripts run only through this argv allowlist.
 package forgeci
@@ -23,7 +24,7 @@ const (
 
 var (
 	shaRE     = regexp.MustCompile(`^[a-f0-9]{40}$`)
-	Providers = []string{"gitverse", "moshub"}
+	Providers = []string{"gitverse", "moshub", "sourcecraft", "gitflic"}
 	Modes     = []string{"plan", "publish", "status", "mirror", "rerun"}
 )
 
@@ -49,8 +50,11 @@ func Argv(provider, mode, commit string) ([]string, error) {
 		return py("moshub/snapshot.py", mode, "--commit", commit), nil
 	case "moshub/status":
 		return py("moshub/ci_status.py", commit), nil
+	case "sourcecraft/plan", "sourcecraft/publish", "sourcecraft/status", "sourcecraft/mirror",
+		"gitflic/plan", "gitflic/publish", "gitflic/status":
+		return py("forges/extra_forge.py", provider, mode, "--commit", commit), nil
 	}
-	return nil, errors.New("provider must be gitverse or moshub and mode plan, publish or status (mirror and rerun: gitverse only)")
+	return nil, errors.New("provider must be gitverse, moshub, sourcecraft or gitflic and mode plan, publish or status (mirror: gitverse, sourcecraft; rerun: gitverse)")
 }
 
 // Run executes one script and returns its bounded JSON stdout and exit code.

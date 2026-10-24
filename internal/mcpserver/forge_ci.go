@@ -13,7 +13,7 @@ import (
 )
 
 type ForgeCIInput struct {
-	Provider       string `json:"provider" jsonschema:"gitverse or moshub."`
+	Provider       string `json:"provider" jsonschema:"gitverse, moshub, sourcecraft or gitflic — interchangeable CI sites."`
 	Mode           string `json:"mode" jsonschema:"plan (local identity only), publish (push the immutable snapshot mcpshka-snapshots/<commit>, which starts that site's CI) or status (read that site's CI for the snapshot); gitverse rerun dispatches snapshot-contracts on the immutable snapshot branch; gitverse mirror fast-forwards GitVerse main to this commit, which must be local main (never forced)."`
 	Commit         string `json:"commit" jsonschema:"Full 40-hex SHA of any commit in the canonical MCPshka repository, including worktree branches."`
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key; reusing it returns the original job."`
@@ -36,7 +36,7 @@ func registerForgeCI(r *toolRegistry, m *jobs.Manager, store *idempotency.Store)
 	closed := false
 	addTool(r, &mcp.Tool{
 		Name:        "forge_ci",
-		Description: "Test any MCPshka commit on another CI site without GitHub minutes: publish its immutable snapshot to GitVerse or MosHub (their CI starts on the snapshot branch), retry the same snapshot with gitverse mode=rerun (workflow_dispatch), then read that CI with mode=status. One bounded job; wait with job_wait, result is the JSON line of job_output. A passing GitVerse run is sealed for integration with integration_test_prepare evidence=gitverse. UNTRUSTED observation; never authorizes deployment.",
+		Description: "Test any MCPshka commit on another CI site without GitHub minutes: publish its immutable snapshot to GitVerse, MosHub, SourceCraft or GitFlic (their CI starts on the snapshot branch), retry the same snapshot with gitverse mode=rerun (workflow_dispatch), keep the site's main in step with mode=mirror (gitverse, sourcecraft), then read that CI with mode=status. The sites are interchangeable: when one is down, use another. One bounded job; wait with job_wait, result is the JSON line of job_output. A passing GitVerse run is sealed for integration with integration_test_prepare evidence=gitverse. UNTRUSTED observation; never authorizes deployment.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ForgeCIInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
 		args, opts, err := forgeJobInput(in)

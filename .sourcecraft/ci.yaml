@@ -1,6 +1,9 @@
-# SourceCraft complements GitVerse (the release gate runs the full suite and
-# the ARM64 build there): race detector on the concurrency-heavy packages and
-# an amd64 build. Only immutable snapshot branches start it.
+# SourceCraft — one of the interchangeable CI sites (any site's sealed pass
+# admits integration). It runs the race detector on the concurrency-heavy
+# packages and an amd64 build, then writes report.json bound to the exact
+# commit and tree: SourceCraft runs carry no commit, so MCPshka trusts a run
+# only through this artifact. Only immutable snapshot branches start it; the
+# file must also be on the site's main branch for triggers to fire.
 on:
   push:
     - workflows: [complement]
@@ -21,10 +24,19 @@ tasks:
         image: docker.io/library/golang:1.26-bookworm
         script:
           - go version
-          - GOFLAGS=-mod=readonly go test -race -p 2 -count=1 ./internal/selfheal ./internal/projectlease ./internal/jobs ./internal/integrationqueue ./internal/idempotency ./internal/statestore ./internal/agents ./internal/healthlayer ./internal/authn
+          - GOFLAGS=-mod=readonly go test -race -p 2 -count=1 ./internal/selfheal ./internal/projectlease ./internal/jobs ./internal/integrationqueue ./internal/idempotency ./internal/statestore ./internal/agents ./internal/healthlayer ./internal/authn ./internal/heavyqueue
       - name: amd64
         image: docker.io/library/golang:1.26-bookworm
         script:
           - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/mcpshka-amd64 ./cmd/mcpshka
           - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/mcpshka-broker-amd64 ./cmd/mcpshka-broker
-          - ls -l /tmp/mcpshka-amd64 /tmp/mcpshka-broker-amd64
+      - name: report
+        image: docker.io/library/golang:1.26-bookworm
+        needs: ["race", "amd64"]
+        script:
+          - git config --global --add safe.directory "$PWD"
+          - printf '{"schema":"mcpshka.forge-report/v1","site":"sourcecraft","commit":"%s","tree":"%s","ref":"%s","checks":{"race":"success","amd64":"success"}}\n' "$SOURCECRAFT_COMMIT_SHA" "$(git rev-parse HEAD^{tree})" "$SOURCECRAFT_COMMIT_REF" > report.json
+          - cat report.json
+        artifacts:
+          paths:
+            - report.json

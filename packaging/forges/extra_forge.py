@@ -1,0 +1,227 @@
+#!/usr/bin/env python3
+"""Immutable snapshots and CI observation on SourceCraft and GitFlic.
+
+Both sites run the CI configuration stored in the commit itself
+(.sourcecraft/ci.yaml, gitflic-ci.yaml), so a snapshot is the source commit
+pushed to refs/heads/mcpshka-snapshots/<sha>. A snapshot ref is never moved:
+publish refuses a remote ref that points elsewhere. Tokens are read from
+their service-owned files and never appear in arguments or output.
+
+SourceCraft runs carry no commit or ref, so its CI writes report.json as a
+cube artifact (commit, tree, per-check result); status trusts a run only
+through that report. GitFlic pipelines name commit and ref directly.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import urllib.error
+import urllib.request
+
+REPO = Path(__file__).resolve().parents[2]
+SHA_RE = re.compile(r"[0-9a-f]{40}\Z")
+LIMIT = 4 << 20
+
+SITES = {
+    "sourcecraft": {
+        "token": Path("/var/lib/mcpshka/sourcecraft/token"),
+        "git": "https://git.sourcecraft.dev/lda6994/mcpshka.git",
+        "api": "https://api.sourcecraft.tech/repos/lda6994/mcpshka",
+    },
+    "gitflic": {
+        "token": Path("/var/lib/mcpshka/gitflic/token"),
+        "git": "https://gitflic.ru/project/lda6994/mcpshka.git",
+        "api": "https://api.gitflic.ru/project/lda6994/mcpshka",
+    },
+}
+# Checks each site's report must prove; matches its CI configuration.
+REQUIRED = {"sourcecraft": ["amd64", "race"], "gitflic": ["contracts", "fuzz", "vet"]}
+
+
+def emit(site, **fields):
+    out = {"schema": "mcpshka.forge-ci/v1", "provider": site, "trust": "UNTRUSTED", "deploy_authorized": False}
+    out.update(fields)
+    print(json.dumps(out, sort_keys=True))
+
+
+def hold(site, code):
+    emit(site, state="HOLD", code=code)
+    return 2
+
+
+def token(site):
+    path = SITES[site]["token"]
+    st = path.stat()
+    if st.st_uid != os.geteuid() or st.st_mode & 0o077:
+        raise PermissionError("token_permissions")
+    value = path.read_text().strip()
+    if not value or len(value) > 512 or any(c.isspace() for c in value):
+        raise ValueError("token_invalid")
+    return value
+
+
+def auth_header(site, value):
+    if site == "sourcecraft":
+        return "Bearer " + value
+    return "token " + value
+
+
+def git_auth_header(site, value):
+    if site == "sourcecraft":
+        return "Authorization: Bearer " + value
+    import base64
+    return "Authorization: Basic " + base64.b64encode(("lda6994:" + value).encode()).decode()
+
+
+def git(*args, header=None):
+    cmd = ["git", "-C", str(REPO), "-c", "credential.helper="]
+    if header:
+        cmd += ["-c", "http.extraHeader=" + header]
+    cmd += list(args)
+    env = {"PATH": "/usr/bin:/bin", "GIT_TERMINAL_PROMPT": "0", "HOME": "/nonexistent", "LANG": "C"}
+    return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, timeout=300)
+
+
+def remote_head(site, ref, header):
+    p = git("ls-remote", SITES[site]["git"], ref, header=header)
+    if p.returncode != 0:
+        raise RuntimeError("ls_remote_failed")
+    line = p.stdout.decode().strip()
+    return line.split()[0] if line else ""
+
+
+def publish(site, commit):
+    if git("cat-file", "-e", commit + "^{commit}").returncode != 0:
+        return hold(site, "unknown_commit")
+    header = git_auth_header(site, token(site))
+    ref = "refs/heads/mcpshka-snapshots/" + commit
+    before = remote_head(site, ref, header)
+    if before == commit:
+        emit(site, state="PUBLISHED", published=True, remote_ref=ref, already=True, source_commit=commit)
+        return 0
+    if before:
+        return hold(site, "snapshot_ref_moved")
+    if git("push", SITES[site]["git"], commit + ":" + ref, header=header).returncode != 0:
+        return hold(site, "push_failed")
+    if remote_head(site, ref, header) != commit:
+        return hold(site, "remote_unverified")
+    emit(site, state="PUBLISHED", published=True, remote_ref=ref, source_commit=commit)
+    return 0
+
+
+def mirror(site, commit):
+    """Fast-forward the site's main: SourceCraft fires triggers only from a
+    configuration present on its default branch."""
+    header = git_auth_header(site, token(site))
+    before = remote_head(site, "refs/heads/main", header)
+    if before == commit:
+        emit(site, state="MIRRORED", remote_before=before, commit=commit)
+        return 0
+    if before and git("merge-base", "--is-ancestor", before, commit).returncode != 0:
+        return hold(site, "not_fast_forward")
+    if git("push", SITES[site]["git"], commit + ":refs/heads/main", header=header).returncode != 0:
+        return hold(site, "push_failed")
+    emit(site, state="MIRRORED", remote_before=before, commit=commit)
+    return 0
+
+
+def api_get(site, path, value, raw=False):
+    req = urllib.request.Request(SITES[site]["api"] + path if path.startswith("/") else path,
+                                 headers={"Authorization": auth_header(site, value), "Accept": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        body = r.read(LIMIT + 1)
+    if len(body) > LIMIT:
+        raise ValueError("response_too_large")
+    return body if raw else json.loads(body)
+
+
+def verdict(report, commit, tree, site):
+    if not isinstance(report, dict) or report.get("commit") != commit or report.get("tree") != tree:
+        return None
+    checks = report.get("checks")
+    if not isinstance(checks, dict):
+        return None
+    return all(checks.get(name) == "success" for name in REQUIRED[site]), checks
+
+
+def tree_of(commit):
+    p = git("rev-parse", commit + "^{tree}")
+    return p.stdout.decode().strip() if p.returncode == 0 else ""
+
+
+def status_sourcecraft(commit, value):
+    tree = tree_of(commit)
+    runs = api_get("sourcecraft", "/cicd/runs?page_size=20", value).get("runs", [])
+    pending = False
+    for run in runs:
+        state = run.get("status")
+        for wf in run.get("workflows", []):
+            for task in wf.get("tasks", []):
+                for cube in task.get("cubes", []):
+                    for art in cube.get("artifacts", []):
+                        if not str(art.get("local_path", "")).endswith("report.json") or art.get("status") != "success":
+                            continue
+                        try:
+                            report = json.loads(api_get("sourcecraft", art["download_url"], value, raw=True))
+                        except (urllib.error.URLError, ValueError, KeyError):
+                            continue
+                        v = verdict(report, commit, tree, "sourcecraft")
+                        if v is None:
+                            continue
+                        ok, checks = v
+                        result = "observed_pass" if ok and state == "success" else "observed_fail"
+                        emit("sourcecraft", state=result, run=run.get("slug"), run_status=state, checks=checks, commit=commit, tree=tree)
+                        return 0
+        if state in ("created", "prepared", "processing", "awaiting_approval"):
+            pending = True
+    emit("sourcecraft", state="HOLD", code="pending" if pending else "no_report_for_commit", commit=commit)
+    return 0
+
+
+def status_gitflic(commit, value):
+    ref = "mcpshka-snapshots/" + commit
+    data = api_get("gitflic", "/cicd/pipeline?page=0&size=20", value)
+    for p in data.get("_embedded", {}).get("restPipelineModelList", []):
+        if p.get("commitId") != commit or p.get("ref") != ref:
+            continue
+        state = str(p.get("status", "")).upper()
+        if state == "SUCCESS":
+            result = "observed_pass"
+        elif state in ("FAILED", "CANCELED", "WARNING", "ERROR"):
+            result = "observed_fail"
+        else:
+            result = "HOLD"
+        emit("gitflic", state=result, pipeline=p.get("localId"), pipeline_status=state, failure_reason=p.get("failureReason"), commit=commit)
+        return 0
+    emit("gitflic", state="HOLD", code="no_pipeline_for_commit", commit=commit)
+    return 0
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("site", choices=sorted(SITES))
+    ap.add_argument("mode", choices=["plan", "publish", "mirror", "status"])
+    ap.add_argument("--commit", required=True)
+    a = ap.parse_args(argv)
+    if not SHA_RE.match(a.commit):
+        return hold(a.site, "invalid_commit")
+    try:
+        if a.mode == "plan":
+            emit(a.site, state="PLANNED", remote_ref="refs/heads/mcpshka-snapshots/" + a.commit, required=REQUIRED[a.site])
+            return 0
+        if a.mode == "publish":
+            return publish(a.site, a.commit)
+        if a.mode == "mirror":
+            return mirror(a.site, a.commit)
+        value = token(a.site)
+        return status_sourcecraft(a.commit, value) if a.site == "sourcecraft" else status_gitflic(a.commit, value)
+    except (OSError, ValueError, RuntimeError, urllib.error.URLError, subprocess.TimeoutExpired) as e:
+        code = str(e) if isinstance(e, (ValueError, RuntimeError, PermissionError)) else type(e).__name__
+        return hold(a.site, code[:80])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
