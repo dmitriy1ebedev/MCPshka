@@ -102,6 +102,9 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	if family == "rootledger-reap" {
 		return runRootLedgerReap(ctx, args)
 	}
+	if family == "wifi-scan" {
+		return runWifiScan(ctx, args)
+	}
 	var bin string
 	switch family {
 	case "systemctl":

@@ -76,6 +76,7 @@ var toolAliasesRU = map[string]string{
 	"providers_status":         "площадки квоты лимиты провайдеры",
 	"diag_release_apply":       "обновить установить диаг выкатить новую версию diag",
 	"diag_release_status":      "статус установки диаг",
+	"diag_wifi_scan":           "сканировать wifi эфир точки доступа обновить кэш bss для диаг",
 	"diag_compare":             "сравнить до после диаг проверить фикс",
 	"diag_investigation_start": "диагностика диаг расследование",
 }

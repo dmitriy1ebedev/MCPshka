@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/diagprovider"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/knowledge"
@@ -59,6 +60,9 @@ type DIAGStartInput struct {
 type DIAGCompareInput struct {
 	Before string `json:"before_id" jsonschema:"DIAG run id before the fix (diag_investigation_start id)."`
 	After  string `json:"after_id" jsonschema:"DIAG run id after the fix."`
+}
+type DIAGWifiScanInput struct {
+	Interface string `json:"interface,omitempty" jsonschema:"wireless interface, default wlan0"`
 }
 type DIAGRunInput struct {
 	ID             string `json:"id"`
@@ -283,6 +287,22 @@ func registerKnowledgeDIAG(r *toolRegistry, m *jobs.Manager) {
 	addTool(r, &mcp.Tool{Name: "diag_health", Description: "Read actual installed DIAG capabilities schema and version with fixed bounded CLI. No incident snapshots or network changes. RateQuotaEnforced reports whether per-job rate quota is active; investigations always have CPU-time budget.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in EmptyInput) (*mcp.CallToolResult, diagprovider.NativeHealth, error) {
 		o, e := native.Health(ctx)
 		return nil, o, e
+	})
+	addTool(r, &mcp.Tool{Name: "diag_wifi_scan", Description: "Refresh the kernel Wi-Fi BSS cache with one fixed root scan of a wireless interface (default wlan0), so unprivileged DIAG can read it with `diag wifi --cache` within ~30 s for real RF before/after. DIAG itself never gets CAP_NET_ADMIN; no association, link, rfkill or address change. At most once per 15 s.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in DIAGWifiScanInput) (*mcp.CallToolResult, map[string]any, error) {
+		iface := in.Interface
+		if iface == "" {
+			iface = "wlan0"
+		}
+		raw, e := brokerclient.Run(ctx, "wifi-scan", iface)
+		if e != nil {
+			return nil, nil, e
+		}
+		var out map[string]any
+		if e = json.Unmarshal(raw, &out); e != nil {
+			return nil, nil, e
+		}
+		out["next_action"] = "run `diag wifi --cache --json` within 30 s"
+		return nil, out, nil
 	})
 	addTool(r, &mcp.Tool{Name: "diag_investigation_status", Description: "Reconcile a bound native DIAG job without replay. Version/schema/scope/freshness/output/redaction are checked; reports are UNTRUSTED evidence.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in DIAGRunInput) (*mcp.CallToolResult, diagprovider.NativeRun, error) {
 		o, e := native.Status(ctx, in.ID)
