@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"mcpshka/internal/executor"
 	"mcpshka/internal/heavyqueue"
 )
 
@@ -29,7 +30,8 @@ import (
 // shares the host's namespaces read-only. Image, volume and containers of a
 // request are removed when it ends.
 const (
-	dockerSmokeRoot       = "/var/lib/mcpshka-docker-smoke"
+	// The broker may write only under the executor authority root.
+	dockerSmokeRoot       = executor.AuthorityRoot + "/docker-smoke"
 	dockerSmokeMaxRuns    = 10
 	dockerSmokeRunTimeout = 90 * time.Second
 	dockerSmokeBuildLimit = 20 * time.Minute
@@ -217,7 +219,7 @@ func startDockerSmoke(ctx context.Context, req DockerSmokeRequest) ([]byte, erro
 	// so the heavy queue, not this unit's quota, keeps the host responsive.
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", "--unit="+dockerSmokeUnit(id), "--collect", "--no-block", "--quiet",
 		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
-		"--property=RuntimeMaxSec=10800s", "--property=TimeoutStopSec=20s", "--property=MemoryMax=256M", "--property=CPUQuota=25%", "--property=TasksMax=32",
+		"--property=RuntimeMaxSec=10800s", "--property=TimeoutStopSec=20s", "--property=MemoryMax=256M", "--property=CPUQuota=25%", "--property=TasksMax=64",
 		"--property=Nice=10", "--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=ProtectSystem=strict",
 		"--property=ReadWritePaths="+dockerSmokeRoot+" "+heavyqueue.Directory+" /run/docker.sock",
 		executorHelper, "docker-smoke-worker", id)

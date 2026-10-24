@@ -75,3 +75,11 @@ func TestDockerSmokeRunArgsAreHardened(t *testing.T) {
 		t.Fatal("volume not mounted")
 	}
 }
+
+// BUG-20261024-106: the broker unit can write only under the executor
+// authority root; /var/lib/mcpshka-docker-smoke was read-only to it.
+func TestDockerSmokeStateIsUnderAuthorityRoot(t *testing.T) {
+	if !strings.HasPrefix(dockerSmokeRoot, "/var/lib/mcpshka-executor/") {
+		t.Fatalf("docker smoke state %s is outside the broker's ReadWritePaths", dockerSmokeRoot)
+	}
+}
