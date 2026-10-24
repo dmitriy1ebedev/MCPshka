@@ -337,6 +337,8 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		return runRoadmapRun(ctx, args)
 	case "agent-task":
 		return runAgentTask(ctx, args)
+	case "cloud-agent-start", "cloud-agent-poll":
+		return runCloudAgent(ctx, args)
 	case "project-adopt":
 		return runProjectAdopt(ctx, args)
 	case "diag-release":

@@ -97,6 +97,8 @@ install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/release-probe.py" /u
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/state-store.py" /usr/local/libexec/mcpshka-state-store.py
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/state-backup.py" /usr/local/libexec/mcpshka-state-backup.py
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/codex-bridge.py" /usr/local/libexec/mcpshka-codex-bridge.py
+install -o root -g root -m 0755 "$ROOT_DIR/packaging/cloud/dispatch.py" /usr/local/libexec/mcpshka-cloud-agent.py
+install -o root -g root -m 0755 "$ROOT_DIR/packaging/gitverse/snapshot_immutable.py" /usr/local/libexec/mcpshka-cloud-snapshot.py
 install -o root -g root -m 0755 "$RESCUE_SOURCE" "$RESCUE_TARGET"
 install -o root -g root -m 0755 "$MIGRATION_SOURCE" "$MIGRATION_TARGET"
 install -o root -g root -m 0755 "$AUTH_MIGRATOR_SOURCE" "$AUTH_MIGRATOR_TARGET"
