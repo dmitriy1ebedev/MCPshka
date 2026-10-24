@@ -90,3 +90,63 @@ func TestAdmissionReasonClassAction(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkerRunSpecFailureReasons(t *testing.T) {
+	for _, tc := range []struct {
+		name, code string
+		change     func(*RunSpec)
+	}{
+		{"profile", "RUN_SPEC_INVALID", func(s *RunSpec) { s.Profile = "unknown" }},
+		{"runtime", "RUN_RUNTIME_INVALID", func(s *RunSpec) { s.Env = map[string]string{"X": "Y"} }},
+		{"nul", "RUN_ARGUMENT_NUL", func(s *RunSpec) { s.Command = []string{"python3", "-I", "-c", "x\x00"} }},
+		{"bytes", "RUN_ARGUMENT_LIMIT", func(s *RunSpec) { s.Command = []string{"python3", "-I", "-c", strings.Repeat("x", 16385)} }},
+		{"timeout profile", "RUN_TIMEOUT_UNSUPPORTED", func(s *RunSpec) { s.TimeoutSeconds = 1 }},
+		{"recipe timeout", "RUN_TIMEOUT_INVALID", func(s *RunSpec) { s.Profile = "recipe-test-v1" }},
+		{"package", "RUN_PACKAGE_INVALID", func(s *RunSpec) { s.Command = []string{"go", "test", "-p", "1", "../outside"} }},
+		{"command", "RUN_COMMAND_UNSUPPORTED", func(s *RunSpec) { s.Command = []string{"sudo", "sh"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := RunSpec{Profile: "isolated-v1", Command: []string{"python3", "-I", "-c", "print(1)"}, WorkspaceDevice: 1, WorkspaceInode: 2}
+			tc.change(&spec)
+			err := spec.validate()
+			detail := failure.Details(err)
+			if !errors.Is(err, ErrHold) || detail == nil || detail.Class != failure.PolicyDenied || detail.Code != tc.code || detail.Site != "executor.RunSpec.validate" {
+				t.Fatalf("reason lost: %v", err)
+			}
+		})
+	}
+	_, err := readManifest("../outside")
+	detail := failure.Details(err)
+	if !errors.Is(err, ErrHold) || detail == nil || detail.Class != failure.PolicyDenied || detail.Code != "MANIFEST_ACCESS_INVALID" {
+		t.Fatalf("manifest boundary lost: %v", err)
+	}
+}
+
+func TestWorkerContextBeforeAuthorityAccess(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		timeout  time.Duration
+		cancel   bool
+		class    failure.Class
+		sentinel error
+	}{
+		{"deadline", -time.Second, false, failure.Deadline, context.DeadlineExceeded},
+		{"canceled", time.Minute, true, failure.Transient, context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), tc.timeout)
+			defer cancel()
+			if tc.cancel {
+				cancel()
+			}
+			err := Worker(ctx, "", "")
+			detail := failure.Details(err)
+			if !errors.Is(err, ErrHold) || !errors.Is(err, tc.sentinel) || detail == nil || detail.Class != tc.class || detail.Site != "executor.Worker" || detail.BudgetMillis == nil || detail.Deadline == "" {
+				t.Fatalf("context lost: %v", err)
+			}
+			if tc.cancel && *detail.BudgetMillis < 59000 {
+				t.Fatalf("budget lost: %v", err)
+			}
+		})
+	}
+}
