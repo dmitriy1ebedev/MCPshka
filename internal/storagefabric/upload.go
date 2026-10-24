@@ -23,7 +23,7 @@ func openUploadSource(p string) (*os.File, error) {
 	}
 	parts := strings.Split(strings.TrimPrefix(p, "/"), "/")
 	for i, part := range parts {
-		flags := syscall.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_CLOEXEC
+		flags := syscall.O_RDONLY | syscall.O_NOFOLLOW | syscall.O_CLOEXEC | syscall.O_NONBLOCK
 		if i < len(parts)-1 {
 			flags |= syscall.O_DIRECTORY
 		}

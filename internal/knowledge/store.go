@@ -507,7 +507,7 @@ func (s *Store) Projection(ctx context.Context, maxRecords, maxBytes int) ([]Rec
 		allowed[r.ID] = true
 	}
 	for _, r := range out {
-		if parent, local := m[r.Provenance]; local && !allowed[r.Provenance] && parent.State != "archived" && parent.State != "deleted" {
+		if parent, local := m[r.Provenance]; local && !allowed[r.Provenance] && !(parent.ExportMetadata && !metadataCredential(parent) && (parent.State == "archived" || parent.State == "deleted")) {
 			return nil, "", ErrInvalid
 		}
 		for _, ref := range r.EvidenceRefs {

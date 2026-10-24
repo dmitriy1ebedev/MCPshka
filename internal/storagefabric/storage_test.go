@@ -94,3 +94,11 @@ func TestUploadCopyChecksOwnedArtifactDigest(t *testing.T) {
 		t.Fatal("changed artifact accepted")
 	}
 }
+
+func TestVaultAcceptsRcloneExpiresIn(t *testing.T) {
+	dir := t.TempDir()
+	os.Chmod(dir, 0700)
+	if e := (Vault{Dir: dir}).Accept("drive", `{"access_token":"SECRET","refresh_token":"REFRESH","token_type":"Bearer","expiry":"2026-10-24T10:00:00Z","expires_in":3600}`); e != nil {
+		t.Fatalf("standard rclone token rejected: %v", e)
+	}
+}

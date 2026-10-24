@@ -216,12 +216,13 @@ func (v Vault) Accept(provider, token string) error {
 		return ErrInvalid
 	}
 	var t struct {
-		Access  string `json:"access_token"`
-		Refresh string `json:"refresh_token"`
-		Type    string `json:"token_type"`
-		Expiry  string `json:"expiry"`
+		Access    string `json:"access_token"`
+		Refresh   string `json:"refresh_token"`
+		Type      string `json:"token_type"`
+		Expiry    string `json:"expiry"`
+		ExpiresIn int64  `json:"expires_in"`
 	}
-	if json.Unmarshal([]byte(token), &t) != nil || t.Access == "" || strings.ContainsFunc(t.Access+t.Refresh+t.Type, unicode.IsControl) || strings.ContainsAny(t.Access+t.Refresh, "\\[]") {
+	if json.Unmarshal([]byte(token), &t) != nil || t.Access == "" || t.ExpiresIn < 0 || strings.ContainsFunc(t.Access+t.Refresh+t.Type, unicode.IsControl) || strings.ContainsAny(t.Access+t.Refresh, "\\[]") {
 		return ErrInvalid
 	}
 	// Preserve rclone's canonical OAuth field names, never caller-supplied config.
@@ -230,7 +231,7 @@ func (v Vault) Accept(provider, token string) error {
 		return ErrInvalid
 	}
 	for k := range obj {
-		if k != "access_token" && k != "refresh_token" && k != "token_type" && k != "expiry" {
+		if k != "access_token" && k != "refresh_token" && k != "token_type" && k != "expiry" && k != "expires_in" {
 			return ErrInvalid
 		}
 	}
