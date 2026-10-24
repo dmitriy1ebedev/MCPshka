@@ -181,16 +181,24 @@ func TestLargeArticleCanBeRevisedWithoutLosingHistory(t *testing.T) {
 }
 
 func TestArchivePreservesPrivateDependencyBoundary(t *testing.T) {
-	s, _ := Open(filepath.Join(t.TempDir(), "knowledge.db"))
-	a, b := record("private-source"), record("dependent")
-	a.ExportMetadata = false
-	b.Provenance = a.ID
-	s.Add(a)
-	s.Add(b)
-	if e := s.Edit("archive", a.ID, nil, "obsolete private", 1, nil); e != nil {
-		t.Fatal(e)
-	}
-	if _, _, e := s.Projection(context.Background(), 100, MaxBytes); !errors.Is(e, ErrInvalid) {
-		t.Fatal("archived private provenance became exportable")
+	for _, reference := range []string{"provenance", "evidence_refs"} {
+		t.Run(reference, func(t *testing.T) {
+			s, _ := Open(filepath.Join(t.TempDir(), "knowledge.db"))
+			a, b := record("private-source"), record("dependent")
+			a.ExportMetadata = false
+			if reference == "provenance" {
+				b.Provenance = a.ID
+			} else {
+				b.EvidenceRefs = []string{a.ID}
+			}
+			s.Add(a)
+			s.Add(b)
+			if e := s.Edit("archive", a.ID, nil, "obsolete private", 1, nil); e != nil {
+				t.Fatal(e)
+			}
+			if _, _, e := s.Projection(context.Background(), 100, MaxBytes); !errors.Is(e, ErrInvalid) {
+				t.Fatal("archived private reference became exportable")
+			}
+		})
 	}
 }

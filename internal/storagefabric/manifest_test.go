@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRealGitBundleEncryptedManifest(t *testing.T) {
@@ -94,5 +95,31 @@ func TestStorageOperationOwnerAndRetryIdentity(t *testing.T) {
 	}
 	if _, err = e.load(op.Result.ID, "another-owner"); err == nil {
 		t.Fatal("owner mismatch accepted")
+	}
+}
+
+func TestGitObservationDoesNotRefreshIndex(t *testing.T) {
+	repo := t.TempDir()
+	ctx := context.Background()
+	run := func(args ...string) []byte {
+		t.Helper()
+		out, e := git(ctx, repo, args...)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return out
+	}
+	run("init")
+	file := filepath.Join(repo, "README")
+	os.WriteFile(file, []byte("same contents"), 0600)
+	run("add", "README")
+	run("-c", "user.name=storage-test", "-c", "user.email=storage@test.invalid", "commit", "-m", "snapshot")
+	before, _ := os.ReadFile(filepath.Join(repo, ".git", "index"))
+	older := time.Now().Add(-2 * time.Hour)
+	os.Chtimes(file, older, older)
+	run("status", "--porcelain", "--untracked-files=no")
+	after, _ := os.ReadFile(filepath.Join(repo, ".git", "index"))
+	if !bytes.Equal(before, after) {
+		t.Fatal("read-only backup observation rewrote repository index")
 	}
 }

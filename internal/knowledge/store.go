@@ -474,6 +474,9 @@ func (s *Store) Snapshot(ctx context.Context, maxRecords, maxBytes int) ([]Recor
 
 // Projection is one coherent, revision-pinned read. The revision binds all local
 // records, so forget or private metadata changes invalidate cached retrieval.
+func visibleRetiredMetadata(r Record) bool {
+	return r.ExportMetadata && !metadataCredential(r) && (r.State == "archived" || r.State == "deleted")
+}
 func (s *Store) Projection(ctx context.Context, maxRecords, maxBytes int) ([]Record, string, error) {
 	if maxRecords < 1 || maxRecords > 10000 || maxBytes < 1 || maxBytes > MaxBytes {
 		return nil, "", ErrLimit
@@ -507,11 +510,11 @@ func (s *Store) Projection(ctx context.Context, maxRecords, maxBytes int) ([]Rec
 		allowed[r.ID] = true
 	}
 	for _, r := range out {
-		if parent, local := m[r.Provenance]; local && !allowed[r.Provenance] && !(parent.ExportMetadata && !metadataCredential(parent) && (parent.State == "archived" || parent.State == "deleted")) {
+		if parent, local := m[r.Provenance]; local && !allowed[r.Provenance] && !visibleRetiredMetadata(parent) {
 			return nil, "", ErrInvalid
 		}
 		for _, ref := range r.EvidenceRefs {
-			if parent, local := m[ref]; local && !allowed[ref] && parent.State != "archived" && parent.State != "deleted" {
+			if parent, local := m[ref]; local && !allowed[ref] && !visibleRetiredMetadata(parent) {
 				return nil, "", ErrInvalid
 			}
 		}

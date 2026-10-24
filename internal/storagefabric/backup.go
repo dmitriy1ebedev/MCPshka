@@ -74,7 +74,7 @@ func (e Engine) backupPlan(ctx context.Context, r Request) (Result, error) {
 	return Result{Trust: "UNTRUSTED", State: "planned", Entries: raw, Message: "Git refs and committed objects only; working/untracked files excluded. Encrypted before upload, 256 MiB snapshot limit, 768 MiB temporary peak. No mirror deletion."}, nil
 }
 func git(ctx context.Context, repo string, args ...string) ([]byte, error) {
-	prefix := []string{"-c", "safe.directory=" + repo, "-c", "core.hooksPath=/dev/null", "-C", repo}
+	prefix := []string{"--no-optional-locks", "-c", "safe.directory=" + repo, "-c", "core.hooksPath=/dev/null", "-C", repo}
 	return command(ctx, "/usr/bin/git", append(prefix, args...)...)
 }
 func (e Engine) key() ([]byte, error) {
@@ -138,7 +138,7 @@ func (e Engine) createBackup(ctx context.Context, op *operation) error {
 			return err
 		}
 		// git bundle writes stdout directly to a bounded file, never to a tool/log.
-		cmd := exec.CommandContext(ctx, "/usr/bin/git", "-c", "safe.directory="+b.Repository, "-c", "core.hooksPath=/dev/null", "-C", b.Repository, "bundle", "create", "-", "--all")
+		cmd := exec.CommandContext(ctx, "/usr/bin/git", "--no-optional-locks", "-c", "safe.directory="+b.Repository, "-c", "core.hooksPath=/dev/null", "-C", b.Repository, "bundle", "create", "-", "--all")
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "LANG=C.UTF-8", "GIT_CONFIG_NOSYSTEM=1"}
 		sink := &budgetWriter{w: f, left: MaxFileBytes - total - 65536}
 		cmd.Stdout = sink
