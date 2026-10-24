@@ -9,8 +9,7 @@ import (
 	"os"
 )
 
-// Only observational tools are exposed until an authenticated provider adapter,
-// admission approval and mutation receipt protocol are proven.
+// Receipt reads never query a provider or grant deployment authority.
 type CloudTaskStatusInput struct {
 	ID string `json:"id"`
 }
@@ -18,23 +17,32 @@ type CloudTaskListInput struct {
 	Limit int `json:"limit,omitempty"`
 }
 type CloudTaskResult struct {
-	Found            bool                `json:"found"`
-	Receipt          *cloudtasks.Receipt `json:"receipt,omitempty"`
-	DispatchEnabled  bool                `json:"dispatch_enabled"`
-	DeployAuthorized bool                `json:"deploy_authorized"`
+	Found            bool                        `json:"found"`
+	Receipt          *cloudtasks.Receipt         `json:"receipt,omitempty"`
+	Dispatch         *cloudtasks.DispatchReceipt `json:"dispatch,omitempty"`
+	DispatchEnabled  bool                        `json:"dispatch_enabled"`
+	DeployAuthorized bool                        `json:"deploy_authorized"`
 }
 type CloudTaskListResult struct {
-	Tasks            []cloudtasks.Receipt `json:"tasks"`
-	DispatchEnabled  bool                 `json:"dispatch_enabled"`
-	DeployAuthorized bool                 `json:"deploy_authorized"`
+	Tasks            []cloudtasks.Receipt         `json:"tasks"`
+	Dispatches       []cloudtasks.DispatchReceipt `json:"dispatches"`
+	DispatchEnabled  bool                         `json:"dispatch_enabled"`
+	DeployAuthorized bool                         `json:"deploy_authorized"`
 }
 
 func registerCloudTaskStatus(registry *toolRegistry, db *statestore.DB) {
 	closed := false
-	addTool(registry, &mcp.Tool{Name: "cloud_task_status", Description: "Read the pinned durable SQLite receipt for a Codex Cloud/Copilot task. UNTRUSTED; no provider request, worker launch, lease or deploy authority.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}},
+	addTool(registry, &mcp.Tool{Name: "cloud_task_status", Description: "Read a durable SQLite cloud dispatch or legacy observation receipt. UNTRUSTED; no provider request, worker launch, lease or deploy authority.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}},
 		func(ctx context.Context, req *mcp.CallToolRequest, in CloudTaskStatusInput) (*mcp.CallToolResult, CloudTaskResult, error) {
 			j, e := cloudtasks.New(db)
 			if e != nil {
+				return nil, CloudTaskResult{}, e
+			}
+			dispatch, e := j.Dispatch(in.ID)
+			if e == nil {
+				return nil, CloudTaskResult{Found: true, Dispatch: &dispatch}, nil
+			}
+			if !errors.Is(e, os.ErrNotExist) {
 				return nil, CloudTaskResult{}, e
 			}
 			rec, e := j.Get(in.ID)
@@ -59,6 +67,7 @@ func registerCloudTaskStatus(registry *toolRegistry, db *statestore.DB) {
 			if e != nil {
 				return nil, CloudTaskListResult{}, e
 			}
-			return nil, CloudTaskListResult{Tasks: tasks}, nil
+			dispatches, e := j.DispatchList(in.Limit)
+			return nil, CloudTaskListResult{Tasks: tasks, Dispatches: dispatches}, e
 		})
 }

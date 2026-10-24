@@ -51,6 +51,8 @@ func replayable(c mutationContract) mutationContract {
 }
 
 var mutationContracts = map[string]mutationContract{
+	"cloud_agent_task":                  contract("state_status", "cloud_task_status", "idempotency_key"),
+	"cloud_agent_poll":                  contract("cloud_task_status", "cloud_task_status", "idempotency_key"),
 	"project_lease_admin_fence_repair":  contract("project_lease_admin_fence_preview", "project_lease_admin_fence_preview", "idempotency_key"),
 	"release_build_prepare":             contract("state_status", "state_status", "idempotency_key"),
 	"release_prepare":                   contract("job_status", "job_cancel", "idempotency_key"),
@@ -283,6 +285,8 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		}
 	}
 	switch probe {
+	case "cloud_task_status":
+		args["id"] = in["id"]
 	case "diag_investigation_status":
 		id, _ := in["id"].(string)
 		if !before && id == "" {

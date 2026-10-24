@@ -643,7 +643,7 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		if tool.Name == "root_task_authorize" || tool.Name == "root_task_execute" {
 			payload["_root_task_owner"] = uploadOwner(ctx)
 		}
-		if strings.HasPrefix(tool.Name, "admin_session_") || strings.HasPrefix(tool.Name, "admin_archive_") || strings.HasPrefix(tool.Name, "codex_session_") || isArchiveCompat(tool.Name, input) || isCodexSessionCompat(tool.Name, input) {
+		if tool.Name == "cloud_agent_task" || tool.Name == "cloud_agent_poll" || strings.HasPrefix(tool.Name, "admin_session_") || strings.HasPrefix(tool.Name, "admin_archive_") || strings.HasPrefix(tool.Name, "codex_session_") || isArchiveCompat(tool.Name, input) || isCodexSessionCompat(tool.Name, input) {
 			owner, err := adminOwner(ctx)
 			if err != nil {
 				return nil, zero, err
@@ -895,6 +895,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerCloudFanIn(registry)
 	registerCloudAgent(registry)
 	registerCloudTaskStatus(registry, manager.Database())
+	registerCloudDispatch(registry, manager.Database())
 	registerCloudCodex(registry)
 	registerWorkYield(registry, manager, leases)
 	registerRecoveryDiagnosis(registry, manager, leases)
