@@ -107,13 +107,14 @@ func TestAgentDelegatedWorkUsesItsExistingSlot(t *testing.T) {
 	if err = second.Wait(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	second.Close()
 	if s, err := foreign.Status(); err != nil || s.State != "QUEUED" {
-		t.Fatalf("foreign work overlaps agent: %+v %v", s, err)
+		t.Fatalf("foreign work overlaps the agent's running child: %+v %v", s, err)
 	}
-	agent.Close()
+	second.Close()
+	// An idle agent (no heavy child running) no longer holds the host for
+	// its whole session (BUG-20261024-97).
 	if err = foreign.Wait(ctx, nil); err != nil {
-		t.Fatal(err)
+		t.Fatal("foreign work blocked by an idle agent", err)
 	}
 }
 func TestQueueDropsTicketOnlyAfterKernelLockReleased(t *testing.T) {

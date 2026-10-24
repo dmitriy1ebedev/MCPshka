@@ -236,13 +236,29 @@ func (t *Ticket) inspect(admit bool) (Status, error) {
 		}
 	}
 	s.Parent = parent
+	// An admitted agent blocks other heavy work only while one of its own
+	// heavy children runs; an agent that is thinking held the slot for hours
+	// and timed out a DIAG test and release builds (BUG-20261024-97). Agent
+	// compiles outside the queue still raise load and fail host readiness.
+	busyAgent := map[string]bool{}
+	for _, x := range states {
+		if x.State == "RUNNING" && x.Parent != "" {
+			busyAgent[x.Parent] = true
+		}
+	}
+	blocks := func(x Status) bool {
+		if x.State != "RUNNING" || x.Label == parent {
+			return false
+		}
+		return !strings.HasPrefix(x.Label, "agent:") || busyAgent[x.Label]
+	}
 	position := 0
 	running := false
 	found := false
 	for i, n := range names {
 		x := states[i]
 		if x.State == "RUNNING" {
-			if x.Label != parent {
+			if blocks(x) {
 				running = true
 			}
 			continue
@@ -258,7 +274,7 @@ func (t *Ticket) inspect(admit bool) (Status, error) {
 	}
 	// Running work behind a queued continuation also excludes admission.
 	for _, x := range states {
-		if x.State == "RUNNING" && x.Label != parent {
+		if blocks(x) {
 			running = true
 		}
 	}
