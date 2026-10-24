@@ -87,6 +87,10 @@ func (e Engine) key() ([]byte, error) {
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
+	existing, err := os.ReadDir(filepath.Join(e.Dir, "backups"))
+	if err != nil || len(existing) > 0 {
+		return nil, errors.New("backup key missing; existing ciphertext requires original key")
+	}
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		return nil, err
@@ -277,7 +281,7 @@ func (e Engine) verifyBackup(ctx context.Context, op *operation) error {
 	pr, pw := io.Pipe()
 	decrypted := make(chan error, 1)
 	go func() { err := Decrypt(pw, f, key); pw.CloseWithError(err); decrypted <- err }()
-	_, manifestErr := DecodeManifest(pr)
+	manifest, manifestErr := DecodeManifest(pr)
 	// Drain so authenticated termination is checked as well as tar contents.
 	if manifestErr == nil {
 		_, manifestErr = io.Copy(io.Discard, pr)
@@ -290,6 +294,7 @@ func (e Engine) verifyBackup(ctx context.Context, op *operation) error {
 	if decryptErr != nil {
 		return decryptErr
 	}
+	original.Result.Entries, _ = json.Marshal(manifest)
 	original.Result.State = "verified"
 	if err = e.save(original); err != nil {
 		return err
@@ -307,7 +312,7 @@ func (e Engine) restorePlan(ctx context.Context, r Request) (Result, error) {
 	if original.Request.Action != "backup_create" || original.Result.State != "verified" {
 		return Result{}, errors.New("backup_verify required before staging restore plan")
 	}
-	return Result{Trust: "UNTRUSTED", ID: r.ID, State: "planned", SHA256: original.Result.SHA256, LocalPath: filepath.Join(e.Dir, "staging", "restore-"+r.ID), Message: "Download encrypted backup, compare SHA-256, decrypt with local backup.key, validate manifest and bundle hashes, git bundle verify, then clone into this new staging directory only. No production write authorized."}, nil
+	return Result{Trust: "UNTRUSTED", ID: r.ID, State: "planned", Entries: original.Result.Entries, SHA256: original.Result.SHA256, LocalPath: filepath.Join(e.Dir, "staging", "restore-"+r.ID), Message: "Download encrypted backup, compare SHA-256, decrypt with local backup.key, validate manifest and bundle hashes, git bundle verify, then clone into this new staging directory only. No production write authorized."}, nil
 }
 
 // DecodeManifest validates an independently decrypted archive before any extraction.

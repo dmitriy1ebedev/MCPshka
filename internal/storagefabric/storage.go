@@ -456,6 +456,9 @@ func (e Engine) Do(ctx context.Context, r Request) (Result, error) {
 		if json.Unmarshal(raw, &active) != nil {
 			return empty, ErrInvalid
 		}
+		if r.Action == "backup_verify" && active.Result.ID == r.Destination && active.Request.Action == "backup_create" && active.Result.State == "UNKNOWN" && active.Result.SHA256 != "" {
+			continue
+		}
 		if active.Result.State == "pending" || active.Result.State == "running" || active.Result.State == "UNKNOWN" {
 			return empty, errors.New("storage worker busy or UNKNOWN; reconcile its status first")
 		}
