@@ -274,6 +274,17 @@ func (r *toolRegistry) ship(ctx context.Context, env shipEnv, in IntegrationShip
 		return out, err
 	}
 	if id := str(launch, "runtime", "launch", "launch_id"); id != "" && env.active(ctx, "mcpshka-executor-"+id+".service") {
+		// A worker that recorded its effect stays alive until it is fenced;
+		// waiting for the unit to stop held ship for its whole 13 min runtime
+		// (BUG-20261024-95).
+		if str(launch, "runtime", "worker", "result", "state") == "EXITED_UNFENCED" {
+			fence := with("action", "fence")
+			fence["idempotency_key"] = key("worker-fence")
+			if _, err := r.call(ctx, "integration_worker_fence", fence); err != nil {
+				return out, err
+			}
+			return again("WORKER_FENCING", "worker effect recorded; fence requested")
+		}
 		return again("WORKER_RUNNING", "integration worker is applying the fast-forward")
 	}
 	claim, err := r.call(ctx, "integration_recovery_status", ids)

@@ -25,6 +25,7 @@ type fakeConveyor struct {
 	approved  bool
 	worker    bool
 	unitAlive bool
+	recorded  bool // worker stored its effect and waits for fence
 	released  bool
 	published bool
 }
@@ -99,7 +100,18 @@ func (f *fakeConveyor) registry() *toolRegistry {
 		if !f.worker {
 			f.worker, f.unitAlive = true, true
 		}
-		return map[string]any{"runtime": map[string]any{"launch": map[string]any{"launch_id": strings.Repeat("3", 32)}}}
+		runtime := map[string]any{"launch": map[string]any{"launch_id": strings.Repeat("3", 32)}}
+		if f.recorded {
+			runtime["worker"] = map[string]any{"result": map[string]any{"state": "EXITED_UNFENCED"}}
+		}
+		return map[string]any{"runtime": runtime}
+	})
+	add("integration_worker_fence", func(map[string]any) any {
+		if !f.recorded {
+			f.t.Fatal("fence before the worker recorded its effect")
+		}
+		f.unitAlive = false
+		return map[string]any{}
 	})
 	add("integration_recovery_status", func(map[string]any) any {
 		if f.released {
@@ -194,5 +206,30 @@ func TestIntegrationShipReportsFailedTestAndBadApproval(t *testing.T) {
 	}
 	if _, err := r.ship(context.Background(), shipTestEnv(f, &now), IntegrationShipInput{Path: "/x", Branch: "b", Commit: "HEAD", AdminSessionID: "s"}); err == nil {
 		t.Fatal("short commit accepted")
+	}
+}
+
+func TestIntegrationShipFencesARecordedWorker(t *testing.T) {
+	f := &fakeConveyor{t: t, keys: map[string]int{}, result: "SUCCEEDED", launched: true, fenced: true, enqueued: true}
+	r := f.registry()
+	now := time.Unix(1_800_000_000, 0)
+	env := shipTestEnv(f, &now)
+	in := IntegrationShipInput{Path: "/root/repos/demo", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32), ApprovalID: strings.Repeat("b", 64)}
+	var out IntegrationShipResult
+	var err error
+	for i := 0; i < 8 && out.Stage != "WORKER_RUNNING"; i++ {
+		if out, err = r.ship(context.Background(), env, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out.Stage != "WORKER_RUNNING" {
+		t.Fatalf("worker never started: %+v", out)
+	}
+	f.recorded = true
+	if out, err = r.ship(context.Background(), env, in); err != nil || out.Stage != "WORKER_FENCING" {
+		t.Fatalf("recorded worker not fenced: %+v %v", out, err)
+	}
+	if out, err = r.ship(context.Background(), env, in); err != nil || out.Stage != "PUBLISHED" {
+		t.Fatalf("not published after fence: %+v %v", out, err)
 	}
 }
