@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"mcpshka/internal/executor"
+	"mcpshka/internal/failure"
 	"os/exec"
 	"time"
 )
@@ -33,7 +34,20 @@ func integrationUnitArgs(m executor.IntegrationLaunch) []string {
 		"--property=InaccessiblePaths=-" + DefaultSocketPath,
 		executorHelper, "executor-integration-worker", m.Pin.PermitID, m.LaunchID}
 }
-func runIntegrationAction(ctx context.Context, args []string, a executor.IntegrationApproval) ([]byte, error) {
+func runIntegrationAction(ctx context.Context, args []string, a executor.IntegrationApproval) (result []byte, retErr error) {
+	budget := time.Duration(0)
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = time.Until(deadline)
+	}
+	defer func() {
+		if retErr != nil && ctx.Err() != nil {
+			retErr = failure.Context(ctx, "rootbroker.runIntegrationAction", budget, retErr)
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	switch args[0] {
 	case "integration-status":
 		return json.Marshal(a)
@@ -100,7 +114,10 @@ func runIntegrationAction(ctx context.Context, args []string, a executor.Integra
 			cmd.Stderr = &out
 			cmd.WaitDelay = 3 * time.Second
 			if err := cmd.Run(); err != nil || out.truncated {
-				return executor.ErrHold
+				if launchCtx.Err() != nil {
+					return failure.Context(launchCtx, "rootbroker.runIntegrationAction.dispatch", 10*time.Second, err)
+				}
+				return executor.Hold(failure.FencedUnknown, "INTEGRATION_SCHEDULE_UNVERIFIED", "rootbroker.runIntegrationAction.dispatch", "integration scheduling unverified; inspect unit before retry", err)
 			}
 			return nil
 		})
@@ -113,5 +130,5 @@ func runIntegrationAction(ctx context.Context, args []string, a executor.Integra
 		}
 		return json.Marshal(state)
 	}
-	return nil, executor.ErrHold
+	return nil, executor.Hold(failure.PolicyDenied, "INTEGRATION_ACTION_UNSUPPORTED", "rootbroker.runIntegrationAction", "integration action unsupported", nil)
 }

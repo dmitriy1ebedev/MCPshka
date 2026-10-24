@@ -94,3 +94,18 @@ func TestExecutorContractFailures(t *testing.T) {
 		t.Fatalf("context lost: %v", err)
 	}
 }
+
+func TestIntegrationContractFailures(t *testing.T) {
+	_, err := runIntegrationAction(context.Background(), []string{"unknown"}, executor.IntegrationApproval{})
+	detail := failure.Details(err)
+	if !errors.Is(err, executor.ErrHold) || detail == nil || detail.Class != failure.PolicyDenied || detail.Code != "INTEGRATION_ACTION_UNSUPPORTED" {
+		t.Fatalf("action classification lost: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	cancel()
+	_, err = runIntegrationAction(ctx, nil, executor.IntegrationApproval{})
+	detail = failure.Details(err)
+	if !errors.Is(err, executor.ErrHold) || !errors.Is(err, context.Canceled) || detail == nil || detail.Class != failure.Transient || detail.BudgetMillis == nil || *detail.BudgetMillis < 59000 || detail.Deadline == "" {
+		t.Fatalf("context lost: %v", err)
+	}
+}
