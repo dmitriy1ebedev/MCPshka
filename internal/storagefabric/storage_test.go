@@ -1,0 +1,104 @@
+package storagefabric
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestSandbox(t *testing.T) {
+	for _, p := range []string{"../x", "/root", "a/../b", "a:b", "a\\b", ".trash/x", "-flag", "a//b"} {
+		if _, e := Remote("drive", p, false); e == nil {
+			t.Fatalf("accepted %q", p)
+		}
+	}
+	if p, e := Remote("drive", "reports/a.txt", false); e != nil || p != "drive:MCPshka/reports/a.txt" {
+		t.Fatalf("%s %v", p, e)
+	}
+	if _, e := Remote("iclouddrive", "x", false); e != ErrUnsupported {
+		t.Fatalf("iCloud policy: %v", e)
+	}
+}
+func TestVaultAndToken(t *testing.T) {
+	dir := t.TempDir()
+	os.Chmod(dir, 0700)
+	v := Vault{Dir: dir}
+	if e := v.Accept("drive", `{"access_token":"SECRET","token_type":"Bearer","refresh_token":"REFRESH"}`); e != nil {
+		t.Fatal(e)
+	}
+	info, e := os.Stat(filepath.Join(dir, "drive.conf"))
+	if e != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("vault not private")
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "drive.conf"))
+	if !strings.Contains(string(raw), "type = drive") {
+		t.Fatal("missing fixed backend")
+	}
+	if e = v.Accept("drive", `{"access_token":"x\\n[evil]"}`); e == nil {
+		t.Fatal("accepted injection")
+	}
+	if e = v.Accept("iclouddrive", `{}`); e != ErrUnsupported {
+		t.Fatal("accepted iCloud session")
+	}
+	os.Chmod(dir, 0755)
+	if _, e = v.Config("drive"); e == nil {
+		t.Fatal("public vault accepted")
+	}
+}
+func TestRcloneCommandsNoDeleteOrEscape(t *testing.T) {
+	for _, op := range []string{"list", "stat", "mkdir", "move", "rename", "trash", "upload", "download"} {
+		req := Request{Action: op, Provider: "drive", Path: "a", Destination: "b", ID: strings.Repeat("a", 32)}
+		argv, e := Command(req, "/private/staging/file")
+		if e != nil {
+			t.Fatalf("%s: %v", op, e)
+		}
+		joined := strings.Join(argv, " ")
+		if strings.Contains(joined, "delete") || strings.Contains(joined, "purge") {
+			t.Fatal("irreversible delete")
+		}
+		if op == "trash" && !strings.Contains(joined, "MCPshka/.trash/") {
+			t.Fatal("not quarantined")
+		}
+	}
+	_ = context.Background()
+}
+
+func TestUploadSourceRejectsSymlinkAncestorsAndHardlinks(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "real")
+	os.Mkdir(real, 0700)
+	os.WriteFile(filepath.Join(real, "source.blob"), []byte("owned artifact"), 0600)
+	os.Symlink(real, filepath.Join(dir, "alias"))
+	if f, e := openUploadSource(filepath.Join(dir, "alias", "source.blob")); e == nil {
+		f.Close()
+		t.Fatal("symlink ancestor accepted")
+	}
+	os.Link(filepath.Join(real, "source.blob"), filepath.Join(real, "hard.blob"))
+	if f, e := openUploadSource(filepath.Join(real, "hard.blob")); e == nil {
+		f.Close()
+		t.Fatal("hardlinked source accepted")
+	}
+}
+func TestUploadCopyChecksOwnedArtifactDigest(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "source")
+	os.WriteFile(src, []byte("owned artifact"), 0600)
+	f, e := openUploadSource(src)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer f.Close()
+	if e = stageUpload(f, filepath.Join(dir, "staging"), strings.Repeat("0", 64), 14); e == nil {
+		t.Fatal("changed artifact accepted")
+	}
+}
+
+func TestVaultAcceptsRcloneExpiresIn(t *testing.T) {
+	dir := t.TempDir()
+	os.Chmod(dir, 0700)
+	if e := (Vault{Dir: dir}).Accept("drive", `{"access_token":"SECRET","refresh_token":"REFRESH","token_type":"Bearer","expiry":"2026-10-24T10:00:00Z","expires_in":3600}`); e != nil {
+		t.Fatalf("standard rclone token rejected: %v", e)
+	}
+}

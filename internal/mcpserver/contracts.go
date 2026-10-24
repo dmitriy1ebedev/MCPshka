@@ -53,6 +53,16 @@ func replayable(c mutationContract) mutationContract {
 var mutationContracts = map[string]mutationContract{
 	"cloud_agent_task":                  contract("state_status", "cloud_task_status", "idempotency_key"),
 	"cloud_agent_poll":                  contract("cloud_task_status", "cloud_task_status", "idempotency_key"),
+	"storage_auth_accept":               contract("storage_auth_status", "storage_auth_status", "idempotency_key"),
+	"storage_mkdir":                     replayable(contract("storage_transfer_status", "storage_transfer_status", "idempotency_key")),
+	"storage_upload":                    replayable(contract("storage_transfer_status", "storage_transfer_status", "idempotency_key")),
+	"storage_download":                  replayable(contract("storage_transfer_status", "storage_transfer_status", "idempotency_key")),
+	"storage_move":                      replayable(contract("storage_transfer_status", "storage_transfer_status", "idempotency_key")),
+	"storage_rename":                    replayable(contract("storage_transfer_status", "storage_transfer_status", "idempotency_key")),
+	"storage_trash":                     replayable(contract("storage_transfer_status", "storage_transfer_status", "idempotency_key")),
+	"backup_create":                     replayable(contract("backup_status", "backup_status", "idempotency_key")),
+	"backup_verify":                     replayable(contract("backup_status", "backup_status", "idempotency_key")),
+	"knowledge_import_chat":             contract("knowledge_health", "knowledge_health", "idempotency_key"),
 	"project_lease_admin_fence_repair":  contract("project_lease_admin_fence_preview", "project_lease_admin_fence_preview", "idempotency_key"),
 	"release_build_prepare":             contract("state_status", "state_status", "idempotency_key"),
 	"release_prepare":                   contract("job_status", "job_cancel", "idempotency_key"),
@@ -318,6 +328,14 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 			if !before && name == "artifact_upload_begin" {
 				args["id"] = out["id"]
 			}
+		}
+	case "storage_auth_status":
+		args["provider"] = in["provider"]
+	case "storage_transfer_status", "backup_status":
+		if before {
+			probe = "storage_providers"
+		} else {
+			args["id"] = out["id"]
 		}
 	case "network_stage_status", "control_path_status", "state_status":
 	case "service_status":
@@ -681,6 +699,9 @@ func registerContractTools(r *toolRegistry) {
 }
 
 func mutationReceiptKey(ctx context.Context, name, key string, input map[string]any) string {
+	if strings.HasPrefix(name, "storage_") || strings.HasPrefix(name, "backup_") || name == "knowledge_import_chat" {
+		return yieldHash(uploadOwner(ctx) + "\x00" + name + "\x00" + key)
+	}
 	if isDockerTerminal(name) {
 		return yieldHash(uploadOwner(ctx) + "\x00" + name + "\x00" + key)
 	}

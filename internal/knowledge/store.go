@@ -32,7 +32,17 @@ type Field struct {
 	Secret bool   `json:"secret,omitempty"`
 	Export bool   `json:"export"`
 }
+type Revision struct {
+	Number uint64          `json:"number"`
+	Action string          `json:"action"`
+	Reason string          `json:"reason"`
+	At     time.Time       `json:"at"`
+	Before json.RawMessage `json:"before,omitempty"`
+}
 type Record struct {
+	Revision       uint64           `json:"revision,omitempty"`
+	State          string           `json:"state,omitempty"`
+	History        []Revision       `json:"history,omitempty"`
 	ID             string           `json:"id"`
 	Kind           string           `json:"kind"`
 	Source         string           `json:"source"`
@@ -63,6 +73,7 @@ func safeText(s string, max int) bool {
 	return true
 }
 func clone(r Record) Record {
+	r.History = append([]Revision(nil), r.History...)
 	r.EvidenceRefs = append([]string(nil), r.EvidenceRefs...)
 	m := make(map[string]Field, len(r.Fields))
 	for k, v := range r.Fields {
@@ -156,7 +167,9 @@ func valid(r Record) error {
 			return invalid("fields.value", "invalid UTF-8")
 		}
 	}
-	b, e := json.Marshal(r)
+	snapshot := r
+	snapshot.History = nil
+	b, e := json.Marshal(snapshot)
 	if e != nil {
 		return invalid("record", "cannot encode JSON")
 	}
@@ -216,6 +229,9 @@ func (s *Store) loadContext(ctx context.Context) (map[string]Record, []byte, err
 		if _, ok := m[r.ID]; ok {
 			return nil, nil, ErrInvalid
 		}
+		if r.Revision == 0 {
+			r.Revision = 1
+		}
 		m[r.ID] = r
 	}
 	return m, b, nil
@@ -241,6 +257,11 @@ func (s *Store) change(fn func(map[string]Record) error) error {
 		}
 		if len(m) > 10000 {
 			return ErrLimit
+		}
+		for _, r := range m {
+			if e := valid(r); e != nil {
+				return e
+			}
 		}
 		b, e := json.Marshal(ordered(m))
 		if e != nil {
@@ -273,6 +294,7 @@ func (s *Store) Add(r Record) error {
 		if _, ok := m[r.ID]; ok {
 			return ErrInvalid
 		}
+		r = withRevision(r, Record{}, "add", "created")
 		m[r.ID] = r
 		return nil
 	})
@@ -286,7 +308,7 @@ func (s *Store) Update(r Record) error {
 		if _, ok := m[r.ID]; !ok {
 			return ErrMissing
 		}
-		m[r.ID] = r
+		m[r.ID] = withRevision(r, m[r.ID], "update", "legacy update")
 		return nil
 	})
 }
@@ -324,10 +346,11 @@ func metadataCredential(r Record) bool {
 	return false
 }
 func Visible(r Record) (Record, bool) {
-	if !r.ExportMetadata || metadataCredential(r) {
+	if r.State == "deleted" || r.State == "archived" || !r.ExportMetadata || metadataCredential(r) {
 		return Record{}, false
 	}
 	r = clone(r)
+	r.History = nil
 	for k, f := range r.Fields {
 		if f.Secret || !f.Export || looksCredential(k, f.Value) {
 			delete(r.Fields, k)
@@ -354,9 +377,10 @@ func (s *Store) Supersede(id string, r Record) error {
 		if old.Scope != r.Scope {
 			return ErrInvalid
 		}
+		before := old
 		old.SupersededBy = r.ID
-		m[id] = old
-		m[r.ID] = r
+		m[id] = withRevision(old, before, "supersede", "legacy supersede")
+		m[r.ID] = withRevision(r, Record{}, "add", "superseding record")
 		return nil
 	})
 }
@@ -414,11 +438,12 @@ func (s *Store) Search(ctx context.Context, q Query) ([]Record, error) {
 		if e = ctx.Err(); e != nil {
 			return nil, e
 		}
-		if r.SupersededBy != "" || (q.Kind != "" && q.Kind != r.Kind) || (q.Scope != "" && q.Scope != r.Scope) {
+		if r.State == "archived" || r.State == "deleted" || r.SupersededBy != "" || (q.Kind != "" && q.Kind != r.Kind) || (q.Scope != "" && q.Scope != r.Scope) {
 			continue
 		}
 		// Inspect is local-owner only; query results always redact secret fields.
 		r = clone(r)
+		r.History = nil
 		for k, f := range r.Fields {
 			if f.Secret || looksCredential(k, f.Value) {
 				delete(r.Fields, k)
@@ -449,6 +474,9 @@ func (s *Store) Snapshot(ctx context.Context, maxRecords, maxBytes int) ([]Recor
 
 // Projection is one coherent, revision-pinned read. The revision binds all local
 // records, so forget or private metadata changes invalidate cached retrieval.
+func visibleRetiredMetadata(r Record) bool {
+	return r.ExportMetadata && !metadataCredential(r) && (r.State == "archived" || r.State == "deleted")
+}
 func (s *Store) Projection(ctx context.Context, maxRecords, maxBytes int) ([]Record, string, error) {
 	if maxRecords < 1 || maxRecords > 10000 || maxBytes < 1 || maxBytes > MaxBytes {
 		return nil, "", ErrLimit
@@ -482,11 +510,11 @@ func (s *Store) Projection(ctx context.Context, maxRecords, maxBytes int) ([]Rec
 		allowed[r.ID] = true
 	}
 	for _, r := range out {
-		if _, local := m[r.Provenance]; local && !allowed[r.Provenance] {
+		if parent, local := m[r.Provenance]; local && !allowed[r.Provenance] && !visibleRetiredMetadata(parent) {
 			return nil, "", ErrInvalid
 		}
 		for _, ref := range r.EvidenceRefs {
-			if _, local := m[ref]; local && !allowed[ref] {
+			if parent, local := m[ref]; local && !allowed[ref] && !visibleRetiredMetadata(parent) {
 				return nil, "", ErrInvalid
 			}
 		}
@@ -532,7 +560,7 @@ func (s *Store) Import(data []byte) error {
 			if _, ok := m[r.ID]; ok {
 				return ErrInvalid
 			}
-			m[r.ID] = r
+			m[r.ID] = withRevision(r, Record{}, "import", "portable import")
 		}
 		return nil
 	})

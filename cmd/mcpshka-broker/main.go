@@ -26,6 +26,17 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "storage-request":
+		raw, err := rootbroker.RunStorageRequest(os.Stdin)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "storage request failed")
+			os.Exit(1)
+		}
+		os.Stdout.Write(raw)
+	case "storage-job":
+		if len(os.Args) != 3 || rootbroker.RunStorageJob(os.Args[2]) != nil {
+			os.Exit(1)
+		}
 	case "codex-session-worker":
 		if os.Geteuid() != 0 {
 			os.Exit(2)

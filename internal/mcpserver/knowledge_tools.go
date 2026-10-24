@@ -17,11 +17,14 @@ import (
 )
 
 type KnowledgeWriteInput struct {
-	Action         string            `json:"action"`
-	ID             string            `json:"id,omitempty"`
-	Record         *knowledge.Record `json:"record,omitempty"`
-	Data           string            `json:"data,omitempty"`
-	IdempotencyKey string            `json:"idempotency_key"`
+	Action           string            `json:"action"`
+	Reason           string            `json:"reason,omitempty"`
+	ExpectedRevision uint64            `json:"expected_revision,omitempty"`
+	Sources          []string          `json:"sources,omitempty"`
+	ID               string            `json:"id,omitempty"`
+	Record           *knowledge.Record `json:"record,omitempty"`
+	Data             string            `json:"data,omitempty"`
+	IdempotencyKey   string            `json:"idempotency_key"`
 }
 type KnowledgeReadResult struct {
 	Trust   string             `json:"trust"`
@@ -92,23 +95,19 @@ func knowledgeWrite(m *jobs.Manager, in KnowledgeWriteInput) (KnowledgeHealth, e
 		return KnowledgeHealth{}, knowledge.ErrLimit
 	}
 	switch in.Action {
-	case "add", "update", "supersede":
+	case "update", "merge", "supersede", "archive", "delete":
+		e = s.Edit(in.Action, in.ID, in.Record, in.Reason, in.ExpectedRevision, in.Sources)
+	case "add":
 		if in.Record == nil {
 			return KnowledgeHealth{}, knowledge.ErrInvalid
 		}
-		if in.Action == "add" {
-			e = s.Add(*in.Record)
-		} else if in.Action == "update" {
-			e = s.Update(*in.Record)
-		} else {
-			e = s.Supersede(in.ID, *in.Record)
-		}
+		e = s.Add(*in.Record)
 	case "forget":
 		e = s.Forget(in.ID)
 	case "import":
 		e = s.Import([]byte(in.Data))
 	default:
-		return KnowledgeHealth{}, errors.New("knowledge action requires add/update/supersede/forget/import")
+		return KnowledgeHealth{}, errors.New("knowledge action requires add/update/merge/supersede/archive/delete/forget/import")
 	}
 	if e != nil {
 		return KnowledgeHealth{}, e
@@ -261,7 +260,7 @@ func registerKnowledgeDIAG(r *toolRegistry, m *jobs.Manager) {
 		}
 		return nil, out, e
 	})
-	addTool(r, &mcp.Tool{Name: "knowledge_write", Description: "Apply authorized add/update/supersede/forget/import to portable SQLite knowledge. Explicit export_metadata and per-field export opt-in; secrets never exported. Forget removes dependency descendants. Rebuilds the search index after the write. Requires retry key.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in KnowledgeWriteInput) (*mcp.CallToolResult, KnowledgeHealth, error) {
+	addTool(r, &mcp.Tool{Name: "knowledge_write", InputSchema: capabilitySchema[KnowledgeWriteInput](nil, true), Description: "Apply authorized add/update/merge/supersede/archive/delete/forget/import with expected_revision, reason and history for edits. History/local articles use knowledge_local_read. to portable SQLite knowledge. Explicit export_metadata and per-field export opt-in; secrets never exported. Forget removes dependency descendants. Rebuilds the search index after the write. Requires retry key.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in KnowledgeWriteInput) (*mcp.CallToolResult, KnowledgeHealth, error) {
 		o, e := knowledgeWrite(m, in)
 		if e == nil {
 			// knowledge_search rejects a stale projection, so every write left
