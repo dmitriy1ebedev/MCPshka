@@ -8,6 +8,10 @@ be re-validated by MCPshka before merge or guarded production deployment.
 
 ## Provider integration status (15 October 2026)
 
+Historical status below. For the 24 October C1 implementation, installed CLI
+probes, Face ID dispatcher, current limitations and owner setup, see
+[CLOUD_AGENTS.md](CLOUD_AGENTS.md).
+
 | Worker | Capability and verified route | Outstanding block |
 | --- | --- | --- |
 | Local Codex | Existing MCPshka `codex_sessions_list`, `codex_session_read`, queue/status/cancel; bounded local daemon bridge | Session notLoaded is not a quota exhaustion proof; R3 durable dispatch/model/effort admission not DONE |

@@ -1,5 +1,9 @@
 # Durable cloud task journal — staged acceptance
 
+The legacy observation journal described here remains compatible. C1 adds a
+separate SQLite dispatch namespace and Face ID tools; see
+[CLOUD_AGENTS.md](CLOUD_AGENTS.md) for their states and admission boundaries.
+
 This layer extends cloud-agent observations with a bounded SQLite WAL ledger,
 reusing MCPshka's existing `statestore.DB` and its atomic CAS/PutIfAbsentBounded
 operations. The cloud PR must include a minimal `PutIfAbsentBounded` method on
