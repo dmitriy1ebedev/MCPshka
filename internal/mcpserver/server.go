@@ -905,6 +905,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerHealthTools(registry, healthCollector)
 	registerKnowledgeDIAG(registry, manager)
 	registerStorage(registry, manager)
+	registerStorageConnect(registry, manager)
 	registerKnowledgeLocal(registry, manager)
 	inbox := artifactInbox(manager)
 	registerArtifactUploads(registry, manager, inbox)

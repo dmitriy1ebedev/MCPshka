@@ -102,3 +102,26 @@ func TestVaultAcceptsRcloneExpiresIn(t *testing.T) {
 		t.Fatalf("standard rclone token rejected: %v", e)
 	}
 }
+
+func TestVaultAcceptWritesOwnOAuthApp(t *testing.T) {
+	dir := t.TempDir()
+	os.Chmod(dir, 0700)
+	v := Vault{Dir: dir}
+	if e := v.Accept("drive", `{"access_token":"A","refresh_token":"R","token_type":"Bearer","client_id":"123-abc.apps.googleusercontent.com","client_secret":"GOCSPX-secret_123"}`); e != nil {
+		t.Fatal(e)
+	}
+	raw, _ := os.ReadFile(dir + "/drive.conf")
+	cfg := string(raw)
+	if !strings.Contains(cfg, "client_id = 123-abc.apps.googleusercontent.com\n") || !strings.Contains(cfg, "client_secret = GOCSPX-secret_123\n") || strings.Contains(cfg, `"client_id"`) {
+		t.Fatalf("app credentials not written as rclone options:\n%s", cfg)
+	}
+	for _, bad := range []string{
+		`{"access_token":"A","client_id":"only-the-id-given"}`,
+		`{"access_token":"A","client_id":"x\ntype = local","client_secret":"secretsecret"}`,
+		`{"access_token":"A","client_id":"short","client_secret":"secretsecret"}`,
+	} {
+		if v.Accept("drive", bad) == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+}

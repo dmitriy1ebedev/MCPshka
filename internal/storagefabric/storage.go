@@ -200,6 +200,10 @@ func (v Vault) Config(provider string) (string, error) {
 	}
 	return p, nil
 }
+
+// oauthAppValue bounds OAuth app identifiers written into rclone config lines.
+var oauthAppValue = regexp.MustCompile(`^[A-Za-z0-9._~-]{8,256}$`)
+
 func (v Vault) Accept(provider, token string) error {
 	if e := supported(provider); e != nil {
 		return e
@@ -230,6 +234,22 @@ func (v Vault) Accept(provider, token string) error {
 	if json.Unmarshal([]byte(token), &obj) != nil {
 		return ErrInvalid
 	}
+	// A token issued to MCPshka's own OAuth app (web connect) refreshes only
+	// with that app's client id and secret; they become rclone options.
+	app := map[string]string{}
+	for _, k := range []string{"client_id", "client_secret"} {
+		if v, ok := obj[k]; ok {
+			s, isString := v.(string)
+			if !isString || !oauthAppValue.MatchString(s) {
+				return ErrInvalid
+			}
+			app[k] = s
+			delete(obj, k)
+		}
+	}
+	if len(app) == 1 {
+		return ErrInvalid
+	}
 	for k := range obj {
 		if k != "access_token" && k != "refresh_token" && k != "token_type" && k != "expiry" && k != "expires_in" {
 			return ErrInvalid
@@ -240,6 +260,9 @@ func (v Vault) Accept(provider, token string) error {
 		return ErrInvalid
 	}
 	cfg := "[" + provider + "]\ntype = " + provider + "\ntoken = " + string(raw) + "\n"
+	if len(app) == 2 {
+		cfg += "client_id = " + app["client_id"] + "\nclient_secret = " + app["client_secret"] + "\n"
+	}
 	if provider == "drive" {
 		cfg += "scope = drive\nuse_trash = true\n"
 	}

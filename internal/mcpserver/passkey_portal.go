@@ -124,6 +124,7 @@ func passkeyOnlyHandler(connector *oauthServer) http.Handler {
 	mux.HandleFunc("/passkey/enroll", passkeyPortal)
 	mux.HandleFunc("/passkey/enroll/begin", passkeyPortal)
 	mux.HandleFunc("/passkey/enroll/finish", passkeyPortal)
+	registerStorageConnectRoutes(mux)
 	if connector != nil {
 		connector.register(mux)
 	}
