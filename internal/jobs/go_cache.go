@@ -109,11 +109,15 @@ func (m *Manager) maintainGoCache(ctx context.Context) (result error) {
 	m.log(audit.Event{Type: "go_cache_maintenance", Result: "started", Details: map[string]any{"observed_bytes": size, "threshold_bytes": 1 << 30}})
 	clean, stop := context.WithTimeout(ctx, 20*time.Second)
 	defer stop()
+	// Go reads its telemetry mode from a file, not GOTELEMETRY: without "off"
+	// it leaves a detached child writing under HOME after the clean returns
+	// (BUG-20261024-86).
+	if err := disableGoTelemetry(m.home); err != nil {
+		return err
+	}
 	cmd := exec.CommandContext(clean, "go", "clean", "-cache")
 	cmd.Dir = m.home
-	// Telemetry would leave a detached child writing under HOME after the
-	// clean returns.
-	cmd.Env = append(policy.MinimalEnv(m.home), "GOENV=off", "GOTOOLCHAIN=local", "GOTELEMETRY=off")
+	cmd.Env = append(policy.MinimalEnv(m.home), "GOENV=off", "GOTOOLCHAIN=local")
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil {
@@ -121,4 +125,12 @@ func (m *Manager) maintainGoCache(ctx context.Context) (result error) {
 	}
 	m.log(audit.Event{Type: "go_cache_maintenance", Result: "cleaned", Details: map[string]any{"observed_bytes": size}})
 	return nil
+}
+
+func disableGoTelemetry(home string) error {
+	dir := filepath.Join(home, ".config", "go", "telemetry")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "mode"), []byte("off"), 0600)
 }
