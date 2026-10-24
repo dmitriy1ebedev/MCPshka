@@ -3,7 +3,9 @@
 # packages and an amd64 build, then writes report.json bound to the exact
 # commit and tree: SourceCraft runs carry no commit, so MCPshka trusts a run
 # only through this artifact. Only immutable snapshot branches start it; the
-# file must also be on the site's main branch for triggers to fire.
+# file must also be on the site's main branch for triggers to fire. Docker Hub
+# is unreachable from SourceCraft workers: the Yandex mirror image fetches the
+# pinned Go toolchain through GOTOOLCHAIN.
 on:
   push:
     - workflows: [complement]
@@ -21,18 +23,24 @@ tasks:
   - name: race-and-amd64
     cubes:
       - name: race
-        image: docker.io/library/golang:1.26-bookworm
+        image: cr.yandex/mirror/golang:1.23.5-bullseye
+        env:
+          GOTOOLCHAIN: go1.26.0
         script:
           - go version
           - GOFLAGS=-mod=readonly go test -race -p 2 -count=1 ./internal/selfheal ./internal/projectlease ./internal/jobs ./internal/integrationqueue ./internal/idempotency ./internal/statestore ./internal/agents ./internal/healthlayer ./internal/authn ./internal/heavyqueue
       - name: amd64
-        image: docker.io/library/golang:1.26-bookworm
+        image: cr.yandex/mirror/golang:1.23.5-bullseye
+        env:
+          GOTOOLCHAIN: go1.26.0
         script:
           - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/mcpshka-amd64 ./cmd/mcpshka
           - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o /tmp/mcpshka-broker-amd64 ./cmd/mcpshka-broker
       - name: report
-        image: docker.io/library/golang:1.26-bookworm
+        image: cr.yandex/mirror/golang:1.23.5-bullseye
         needs: ["race", "amd64"]
+        env:
+          GOTOOLCHAIN: go1.26.0
         script:
           - git config --global --add safe.directory "$PWD"
           - printf '{"schema":"mcpshka.forge-report/v1","site":"sourcecraft","commit":"%s","tree":"%s","ref":"%s","checks":{"race":"success","amd64":"success"}}\n' "$SOURCECRAFT_COMMIT_SHA" "$(git rev-parse HEAD^{tree})" "$SOURCECRAFT_COMMIT_REF" > report.json
