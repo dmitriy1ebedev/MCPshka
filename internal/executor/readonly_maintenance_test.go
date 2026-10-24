@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"errors"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/statestore"
 	"path/filepath"
 	"strings"
@@ -29,8 +30,12 @@ func TestReadonlyMaintenanceDoesNotCloseLiveWorker(t *testing.T) {
 	b := &recoverFenceBackend{}
 	lockCalls := 0
 	lock := func(ctx context.Context, p Pin, fn func() error) error { lockCalls++; return fn() }
-	if err := c.maintainReadonlyPermit(ctx, m, b, lock); !errors.Is(err, ErrHold) {
+	err = c.maintainReadonlyPermit(ctx, m, b, lock)
+	if !errors.Is(err, ErrHold) {
 		t.Fatalf("live worker accepted: %v", err)
+	}
+	if reason := failure.Details(err); reason == nil || reason.Class != failure.FencedUnknown || reason.Code != "WORKER_STOP_UNVERIFIED" {
+		t.Fatalf("unproven stop classified as known busy owner: %v", err)
 	}
 	s, err := c.Inspect(ctx, p)
 	if err != nil || s.State != "ACTIVE" || lockCalls != 0 || b.stops != 0 {

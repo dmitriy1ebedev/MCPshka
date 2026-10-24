@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"mcpshka/internal/failure"
 	"mcpshka/internal/releaseprep"
 )
 
@@ -78,6 +79,7 @@ var cleanupBinary = regexp.MustCompile(`^mcpshka(?:-broker)?-(0\.[0-9]{1,4}\.[0-
 // Maintenance is root-only and uses the deployment lock shared with apply.
 // The plan is regenerated while locked; persisted plans never authorize deletion.
 func MaintainReleaseStorage(ctx context.Context, apply bool) (ReleaseCleanupPlan, error) {
+	started := time.Now()
 	var plan ReleaseCleanupPlan
 	c, err := OpenAuthority()
 	if err != nil {
@@ -101,7 +103,7 @@ func MaintainReleaseStorage(ctx context.Context, apply bool) (ReleaseCleanupPlan
 				continue
 			}
 			if ctx.Err() != nil {
-				return ctx.Err()
+				return contextFailure(ctx, "cleanup.context", started, ctx.Err())
 			}
 			// Re-read pins for every mutation; fencing and release protection must
 			// still hold, even when an earlier item in this sweep was removed.
@@ -121,7 +123,7 @@ func MaintainReleaseStorage(ctx context.Context, apply bool) (ReleaseCleanupPlan
 			}
 			if err := removeCleanupPath(ctx, item.Path); err != nil {
 				if ctx.Err() != nil {
-					return ctx.Err()
+					return contextFailure(ctx, "cleanup.context", started, ctx.Err())
 				}
 				plan.Skipped++
 				plan.Items[index].Action = "keep"
@@ -161,13 +163,13 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 	}
 	entries, err := os.ReadDir(layout.bin)
 	if err != nil || len(entries) > 8192 {
-		return plan, fmt.Errorf("%w: cleanup plan check 1", ErrHold)
+		return plan, Hold(failure.FencedUnknown, "CLEANUP_BIN_UNAVAILABLE", "cleanup.planReleaseCleanup", "release binary directory unavailable or too many entries", err)
 	}
 	history := cleanupHistory{Images: map[string]bool{}, Builds: map[string]string{}, Operations: map[string]string{}, Times: map[string]time.Time{}}
 	raw, e := c.db.GetContext(ctx, cleanupHistoryKey)
 	if e == nil {
 		if json.Unmarshal(raw, &history) != nil || history.Images == nil || history.Builds == nil || history.Operations == nil || history.Times == nil {
-			return plan, fmt.Errorf("%w: cleanup plan check 2", ErrHold)
+			return plan, Hold(failure.FencedUnknown, "CLEANUP_HISTORY_INVALID", "cleanup.planReleaseCleanup", "cleanup history record invalid", nil)
 		}
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return plan, e
@@ -188,7 +190,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 		}
 		var u cleanupUpgrade
 		if json.Unmarshal(raw, &u) != nil || !cleanupVersion.MatchString(u.Version) || !cleanupVersion.MatchString(u.CurrentVersion) || !idPattern.MatchString(u.Operation) || !digestPattern.MatchString(u.Image) || !digestPattern.MatchString(u.Previous) || !digestPattern.MatchString(u.Broker) || !digestPattern.MatchString(u.PreviousBroker) {
-			return plan, fmt.Errorf("%w: cleanup plan check 3", ErrHold)
+			return plan, Hold(failure.FencedUnknown, "CLEANUP_RELEASE_PLAN_INVALID", "cleanup.planReleaseCleanup", "release plan fields invalid", nil)
 		}
 		u.state = history.Operations[u.Operation]
 		u.at = history.Times[u.Operation]
@@ -198,7 +200,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 			return plan, e
 		}
 		if len(events) > 128 {
-			return plan, fmt.Errorf("%w: cleanup plan check 4", ErrHold)
+			return plan, Hold(failure.FencedUnknown, "CLEANUP_JOURNAL_LIMIT", "cleanup.planReleaseCleanup", "release journal exceeds entry limit", nil)
 		}
 		for i := len(events) - 1; i >= 0; i-- {
 			if !strings.HasSuffix(events[i].Name(), ".json") {
@@ -212,7 +214,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 				State string `json:"state"`
 			}
 			if json.Unmarshal(raw, &ev) != nil {
-				return plan, fmt.Errorf("%w: cleanup plan check 5", ErrHold)
+				return plan, Hold(failure.FencedUnknown, "CLEANUP_EVENT_INVALID", "cleanup.planReleaseCleanup", "release journal event invalid", nil)
 			}
 			st, e := events[i].Info()
 			if e != nil {
@@ -236,16 +238,16 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 		}
 	}
 	if current == nil {
-		return plan, fmt.Errorf("%w: installed release has no successful paired journal", ErrHold)
+		return plan, Hold(failure.FencedUnknown, "CLEANUP_INSTALLED_JOURNAL_MISSING", "cleanup.planReleaseCleanup", "installed release has no successful paired journal", nil)
 	}
 	broker, err := protectedImageHash(ctx, layout.installedBroker, layout.uid)
 	if err != nil || broker != current.Broker {
-		return plan, fmt.Errorf("%w: installed broker differs from paired journal", ErrHold)
+		return plan, Hold(failure.FencedUnknown, "CLEANUP_BROKER_MISMATCH", "cleanup.planReleaseCleanup", "installed broker differs from paired journal", err)
 	}
 	for name, want := range map[string]string{"controller.previous": current.Previous, "broker.previous": current.PreviousBroker} {
 		got, err := protectedImageHash(ctx, filepath.Join(layout.authority, "coordinated-upgrades", current.Operation, name), layout.uid)
 		if err != nil || got != want {
-			return plan, fmt.Errorf("%w: rollback image unavailable", ErrHold)
+			return plan, Hold(failure.FencedUnknown, "CLEANUP_ROLLBACK_UNAVAILABLE", "cleanup.planReleaseCleanup", "rollback image unavailable", err)
 		}
 	}
 	plan.Current, plan.Rollback = current.Version, current.CurrentVersion
@@ -289,7 +291,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 			}
 			var s Snapshot
 			if json.Unmarshal(raw, &s) != nil || !validPin(s.Pin) || permitKey != key(s.Pin) {
-				return plan, fmt.Errorf("%w: cleanup plan check 6", ErrHold)
+				return plan, Hold(failure.FencedUnknown, "CLEANUP_PERMIT_INVALID", "cleanup.planReleaseCleanup", "permit record or key invalid", nil)
 			}
 			snapshots[s.Pin.PermitID] = s
 			m, e := layout.manifest(s.Pin.PermitID)
@@ -300,10 +302,10 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 					unknownManifests[s.Pin.PermitID] = true
 					continue
 				}
-				return plan, fmt.Errorf("%w: cleanup plan check 7", ErrHold)
+				return plan, Hold(failure.FencedUnknown, "CLEANUP_MANIFEST_INVALID", "cleanup.planReleaseCleanup", "existing execution manifest invalid", e)
 			}
 			if m.Pin != s.Pin {
-				return plan, fmt.Errorf("%w: cleanup plan check 8", ErrHold)
+				return plan, Hold(failure.FencedUnknown, "CLEANUP_MANIFEST_PIN_MISMATCH", "cleanup.planReleaseCleanup", "manifest pin differs from permit", nil)
 			}
 			if m.Source == nil {
 				continue
@@ -322,7 +324,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 				if e == nil {
 					var r releaseprep.LocalReceipt
 					if json.Unmarshal(raw, &r) != nil || r.BuildPermit != b.Permit || r.SourceSHA != b.Commit {
-						return plan, fmt.Errorf("%w: cleanup plan check 9", ErrHold)
+						return plan, Hold(failure.FencedUnknown, "CLEANUP_RECEIPT_MISMATCH", "cleanup.planReleaseCleanup", "build receipt source or permit mismatch", nil)
 					}
 					b.Image = r.BinarySHA
 					b.Broker = r.BrokerSHA
@@ -335,7 +337,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 		}
 		after = keys[len(keys)-1]
 		if len(snapshots) > 8192 {
-			return plan, fmt.Errorf("%w: cleanup plan check 10", ErrHold)
+			return plan, Hold(failure.FencedUnknown, "CLEANUP_PERMITS_LIMIT", "cleanup.planReleaseCleanup", "cleanup permit scan exceeds limit", nil)
 		}
 	}
 	keep := protectedReleasePermits(builds, manifests, installed, [2]string{image, current.Previous})
@@ -473,6 +475,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 // Remove only within a descriptor-rooted tree, never through symlinks or a
 // mount. The private parent and FENCED owner exclude concurrent writers.
 func removeCleanupPath(ctx context.Context, path string) error {
+	started := time.Now()
 	parentFD, err := syscall.Open(filepath.Dir(path), syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if os.IsNotExist(err) {
 		return nil
@@ -495,7 +498,7 @@ func removeCleanupPath(ctx context.Context, path string) error {
 		return err
 	}
 	if st.Mode()&os.ModeSymlink != 0 {
-		return ErrHold
+		return Hold(failure.PolicyDenied, "CLEANUP_SYMLINK_FORBIDDEN", "cleanup.removeCleanupPath", "cleanup target is a symlink", nil)
 	}
 	mounts, err := os.ReadFile("/proc/self/mountinfo")
 	if err != nil {
@@ -504,20 +507,20 @@ func removeCleanupPath(ctx context.Context, path string) error {
 	for _, line := range strings.Split(string(mounts), "\n") {
 		f := strings.Fields(line)
 		if len(f) > 4 && (f[4] == path || strings.HasPrefix(f[4], path+"/")) {
-			return ErrHold
+			return Hold(failure.PolicyDenied, "CLEANUP_MOUNT_PROTECTED", "cleanup.removeCleanupPath", "cleanup target contains a mounted filesystem", nil)
 		}
 	}
 	count := 0
 	err = filepath.WalkDir(path, func(p string, d fs.DirEntry, e error) error {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return contextFailure(ctx, "cleanup.context", started, ctx.Err())
 		}
 		if e != nil {
 			return e
 		}
 		count++
 		if count > 100000 {
-			return ErrHold
+			return Hold(failure.PolicyDenied, "CLEANUP_TREE_LIMIT", "cleanup.removeCleanupPath", "cleanup traversal exceeds entry limit", nil)
 		}
 		i, e := d.Info()
 		if e != nil {
@@ -525,7 +528,7 @@ func removeCleanupPath(ctx context.Context, path string) error {
 		}
 		raw, ok := i.Sys().(*syscall.Stat_t)
 		if !ok || raw.Dev != st.Sys().(*syscall.Stat_t).Dev || (!i.IsDir() && !i.Mode().IsRegular()) {
-			return ErrHold
+			return Hold(failure.PolicyDenied, "CLEANUP_TREE_UNSAFE", "cleanup.removeCleanupPath", "cleanup tree contains another device or special file", nil)
 		}
 		return nil
 	})
@@ -537,7 +540,7 @@ func removeCleanupPath(ctx context.Context, path string) error {
 		return err
 	}
 	if !os.SameFile(st, fresh) {
-		return ErrHold
+		return Hold(failure.FencedUnknown, "CLEANUP_TARGET_CHANGED", "cleanup.removeCleanupPath", "cleanup target inode changed", nil)
 	}
 	return root.RemoveAll(filepath.Base(path))
 }

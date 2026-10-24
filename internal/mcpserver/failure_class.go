@@ -3,7 +3,9 @@ package mcpserver
 import (
 	"context"
 	"errors"
+	"mcpshka/internal/failure"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -24,6 +26,8 @@ const (
 	FailTransient        FailureClass = "TRANSIENT"
 	FailDisconnected     FailureClass = "DISCONNECTED"
 	FailVerified         FailureClass = "FAILED_VERIFIED"
+	FailDeadline         FailureClass = "DEADLINE"
+	FailEvidenceMissing  FailureClass = "HOLD_EVIDENCE_MISSING"
 )
 
 type classifiedError struct {
@@ -42,18 +46,17 @@ func (e *classifiedError) Unwrap() error { return e.err }
 // because acting on any other class could repeat a mutation.
 var failureRules = []struct {
 	class FailureClass
-	next  string
 	marks []string
 }{
-	{FailFencedUnknown, "the effect may have happened: reconcile with the tool's probe (mutation_contracts) or its *_status/recover tool; never repeat blindly, repeat only with the same idempotency_key", []string{"effect unknown", "outcome unknown", "outcome is unknown", "remains unknown", "launch unknown", "dispatch unknown", "unknown; reconcile", "effect may"}},
-	{FailQuotaExhausted, "wait until the reported reset time, or hand the work to the other agent (agent_task)", []string{"usage limit", "session limit", "quota"}},
-	{FailAuthRequired, "open a Face ID window: admin_session_prepare → admin_session_begin, the owner confirms, then repeat", []string{"face id", "webauthn", "administrative session", "admin session", "passkey"}},
-	{FailApprovalRequired, "request the approval this action names (integration_approve, approval_request) and repeat with its id or token", []string{"approval"}},
-	{FailOwnerBusy, "another writer holds it: wait and repeat, work in a sibling worktree, or inspect project_lease_status; never break the lock", []string{"lease", "already active", "locked by", "busy", "in progress elsewhere", "index is locked"}},
-	{FailPolicyDenied, "not permitted for this identity or tool: pick an allowed tool with tool_resolve or ask the owner", []string{"lacks scope", "cannot call mutating", "allowlist", "policy", "not permitted", "denied"}},
-	{FailTransient, "repeat the same call with the same idempotency_key in ~30 s", []string{"deadline exceeded", "timed out", "timeout", "connection reset", "temporarily", "interrupted", "try again"}},
-	{FailDisconnected, "the backend is unreachable: check service_status/health_snapshot, then repeat with the same idempotency_key", []string{"connection refused", "broken pipe", "no such file or directory: /run", "unavailable"}},
-	{FailVerified, "nothing changed: fix the stated cause, then repeat (a new idempotency_key only if the arguments change)", []string{"hold", "invalid", "required", "must", "rejected", "mismatch", "unverified"}},
+	{FailFencedUnknown, []string{"effect unknown", "outcome unknown", "outcome is unknown", "remains unknown", "launch unknown", "dispatch unknown", "unknown; reconcile", "effect may"}},
+	{FailQuotaExhausted, []string{"usage limit", "session limit", "quota"}},
+	{FailAuthRequired, []string{"face id", "webauthn", "administrative session", "admin session", "passkey"}},
+	{FailApprovalRequired, []string{"approval"}},
+	{FailOwnerBusy, []string{"lease", "already active", "locked by", "busy", "in progress elsewhere", "index is locked"}},
+	{FailPolicyDenied, []string{"lacks scope", "cannot call mutating", "allowlist", "policy", "not permitted", "denied"}},
+	{FailTransient, []string{"deadline exceeded", "timed out", "timeout", "connection reset", "temporarily", "interrupted", "try again"}},
+	{FailDisconnected, []string{"connection refused", "broken pipe", "no such file or directory: /run", "unavailable"}},
+	{FailVerified, []string{"invalid", "required", "must", "rejected", "mismatch"}},
 }
 
 func classifyFailure(err error) error {
@@ -64,13 +67,27 @@ func classifyFailure(err error) error {
 	if errors.As(err, &done) {
 		return err
 	}
+
+	if failure.Details(err) != nil {
+		return err
+	}
+	if errors.Is(err, failure.ErrHold) || err.Error() == failure.ErrHold.Error() {
+		return failure.NewHold(failure.FencedUnknown, "HOLD_REASON_MISSING", "mcpserver.classifyFailure", "legacy HOLD without diagnostic evidence; inspect operation before retry", err)
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return failure.Context(context.Background(), "mcpserver.classifyFailure", 0, err)
+	}
 	text := strings.ToLower(err.Error())
 	for _, rule := range failureRules {
 		for _, mark := range rule.marks {
 			if containsMark(text, mark) {
-				return &classifiedError{class: rule.class, next: rule.next, err: err}
+				return &classifiedError{class: rule.class, next: failure.DefaultAction(failure.Class(rule.class)).String(), err: err}
 			}
 		}
+	}
+
+	if containsMark(text, "hold") || containsMark(text, "unverified") {
+		return failure.NewHold(failure.FencedUnknown, "HOLD_REASON_UNCLASSIFIED", "mcpserver.classifyFailure", "HOLD evidence has no typed reason; inspect operation before retry", err)
 	}
 	return err
 }
@@ -78,7 +95,16 @@ func classifyFailure(err error) error {
 // classifyHandler wraps a tool handler so every returned error is classified.
 func classifyHandler[In, Out any](h func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error)) func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error) {
 	return func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+
+		started := time.Now()
 		res, out, err := h(ctx, req, in)
+		if err != nil && failure.Details(err) == nil && (ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+			var budget time.Duration
+			if deadline, ok := ctx.Deadline(); ok {
+				budget = max(time.Duration(0), deadline.Sub(started))
+			}
+			err = failure.Context(ctx, "mcpserver.classifyHandler", budget, err)
+		}
 		return res, out, classifyFailure(err)
 	}
 }

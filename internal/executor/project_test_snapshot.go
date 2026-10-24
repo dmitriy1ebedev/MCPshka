@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mcpshka/internal/failure"
 	"os"
 	"os/exec"
 	"os/user"
@@ -16,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 type SourceSnapshot struct {
@@ -43,25 +45,25 @@ func snapshotDigestLimited(path string, maxFiles int, maxBytes int64) (string, e
 	var total int64
 	e := filepath.WalkDir(path, func(p string, d os.DirEntry, e error) error {
 		if e != nil || d.Type()&os.ModeSymlink != 0 || d.Name() == ".git" {
-			return ErrHold
+			return Hold(failure.PolicyDenied, "SNAPSHOT_ENTRY_UNSAFE", "snapshot.snapshotDigestLimited", "snapshot entry unavailable or unsafe", e)
 		}
 		if d.IsDir() {
 			return nil
 		}
 		if len(paths) >= maxFiles {
-			return ErrHold
+			return Hold(failure.PolicyDenied, "SNAPSHOT_FILES_LIMIT", "snapshot.snapshotDigestLimited", "snapshot file count exceeded", nil)
 		}
 		info, e := d.Info()
 		if e != nil || !info.Mode().IsRegular() {
-			return ErrHold
+			return Hold(failure.PolicyDenied, "SNAPSHOT_TYPE_INVALID", "snapshot.snapshotDigestLimited", "snapshot file is not regular", e)
 		}
 		st, ok := info.Sys().(*syscall.Stat_t)
 		if !ok || st.Nlink != 1 {
-			return ErrHold
+			return Hold(failure.PolicyDenied, "SNAPSHOT_LINKS_INVALID", "snapshot.snapshotDigestLimited", "snapshot file has extra links", nil)
 		}
 		total += info.Size()
 		if total > maxBytes {
-			return ErrHold
+			return Hold(failure.PolicyDenied, "SNAPSHOT_BYTES_LIMIT", "snapshot.snapshotDigestLimited", "snapshot byte limit exceeded", nil)
 		}
 		paths = append(paths, p)
 		return nil
@@ -95,7 +97,7 @@ type snapshotBuffer struct{ data []byte }
 
 func (b *snapshotBuffer) Write(p []byte) (int, error) {
 	if len(b.data)+len(p) > 64<<20 {
-		return 0, ErrHold
+		return 0, Hold(failure.PolicyDenied, "GIT_OUTPUT_LIMIT", "snapshot.snapshotBuffer.Write", "Git output exceeds 64 MiB", nil)
 	}
 	b.data = append(b.data, p...)
 	return len(p), nil
@@ -107,6 +109,10 @@ func gitSnapshotRead(ctx context.Context, repo string, args ...string) ([]byte, 
 // gitSnapshotReadEnv adds fixed environment (e.g. a private object directory)
 // to the same service-user Git read.
 func gitSnapshotReadEnv(ctx context.Context, repo string, env []string, args ...string) ([]byte, error) {
+	started := time.Now()
+	if err := ctx.Err(); err != nil {
+		return nil, contextFailure(ctx, "snapshot.gitSnapshotReadEnv", started, err)
+	}
 	fixed := []string{"--no-replace-objects", "--no-lazy-fetch", "-c", "safe.directory=" + repo, "-c", "protocol.allow=never", "-C", repo}
 	fixed = append(fixed, args...)
 	cmd := exec.CommandContext(ctx, "/usr/bin/git", fixed...)
@@ -124,9 +130,9 @@ func gitSnapshotReadEnv(ctx context.Context, repo string, env []string, args ...
 	// Name the failing read: a bare HOLD hid a 160s deadline (BUG-20261023-81).
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("%w: git %s: %v", ErrHold, args[0], ctx.Err())
+			return nil, contextFailure(ctx, "snapshot.gitSnapshotReadEnv", started, err)
 		}
-		return nil, fmt.Errorf("%w: git %s failed: %v", ErrHold, args[0], err)
+		return nil, Hold(failure.FailedVerified, "GIT_READ_FAILED", "snapshot.gitSnapshotReadEnv", "Git snapshot read failed", err)
 	}
 	return out.data, nil
 }
@@ -186,24 +192,24 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 		executable := len(parts) == 3 && parts[0] == "100755"
 		mode := len(parts) == 3 && (parts[0] == "100644" || (moduleSnapshot(pkg) && executable) || (pkg == treeTestPackage && executable))
 		if !ok || len(parts) != 3 || !mode || parts[1] != "blob" || !commitPattern.MatchString(parts[2]) || filepath.Clean(name) != name || strings.Contains(name, "\\") || !allowed {
-			return "", ErrHold
+			return "", Hold(failure.PolicyDenied, "GIT_TREE_ENTRY_INVALID", "snapshot.materializeProjectTest", "Git tree entry invalid or disallowed", nil)
 		}
 		if len(name) > 512 || len(strings.Split(name, "/")) > 16 {
-			return "", ErrHold
+			return "", Hold(failure.PolicyDenied, "GIT_TREE_PATH_LIMIT", "snapshot.materializeProjectTest", "Git tree path length or depth exceeded", nil)
 		}
 		for at := name; at != "."; at = filepath.Dir(at) {
 			entries[at] = true
 			if len(entries) > 10000 {
-				return "", ErrHold
+				return "", Hold(failure.PolicyDenied, "GIT_TREE_ENTRIES_LIMIT", "snapshot.materializeProjectTest", "Git tree directory count exceeded", nil)
 			}
 		}
 		for _, part := range strings.Split(name, "/") {
 			if part == ".git" {
-				return "", ErrHold
+				return "", Hold(failure.PolicyDenied, "GIT_METADATA_FORBIDDEN", "snapshot.materializeProjectTest", "Git metadata in snapshot", nil)
 			}
 		}
 		if maxFiles, _ := snapshotLimits(pkg); files >= maxFiles {
-			return "", ErrHold
+			return "", Hold(failure.PolicyDenied, "GIT_TREE_FILES_LIMIT", "snapshot.materializeProjectTest", "Git tree file count exceeded", nil)
 		}
 		files++
 		b, e := gitSnapshotRead(ctx, repo, "cat-file", "blob", parts[2])
@@ -212,7 +218,7 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 		}
 		total += len(b)
 		if _, maxBytes := snapshotLimits(pkg); int64(total) > maxBytes {
-			return "", ErrHold
+			return "", Hold(failure.PolicyDenied, "GIT_TREE_BYTES_LIMIT", "snapshot.materializeProjectTest", "Git tree byte limit exceeded", nil)
 		}
 		if e = root.MkdirAll(filepath.Dir(name), 0755); e != nil {
 			return "", e
@@ -263,7 +269,7 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 		mod, source = files > 0, files > 0
 	}
 	if !mod || !source || (pkg == recipeTestPackage && (!makefile || !schema)) {
-		return "", ErrHold
+		return "", Hold(failure.EvidenceMissing, "SOURCE_FILES_MISSING", "snapshot.materializeProjectTest", "required module or source files missing", nil)
 	}
 	if moduleSnapshot(pkg) {
 		if e := copyModuleDeps(ctx, root, moduleCacheSource); e != nil {
@@ -281,7 +287,7 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 // Partial preparations are retained as HOLD, never silently reminted.
 func PrepareProjectTest(ctx context.Context, bootstrapID, repo, commit, pkg string) (Manifest, error) {
 	if !packageSnapshotPattern.MatchString(pkg) {
-		return Manifest{}, ErrHold
+		return Manifest{}, Hold(failure.PolicyDenied, "TEST_PACKAGE_INVALID", "snapshot.PrepareProjectTest", "package outside snapshot policy", nil)
 	}
 	return prepareSnapshotTest(ctx, bootstrapID, repo, commit, pkg, "project-test-v1", "project-test-v1", []string{"go", "test", "-p", "1", "./" + pkg}, 0)
 }
@@ -314,21 +320,21 @@ func preparablePackage(pkg string) bool {
 // environment) that are sealed into the manifest with everything else.
 func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, purpose, profile string, command []string, timeoutSeconds int64, extend []func(*RunSpec), stage func(context.Context) (func(string) (string, error), error)) (Manifest, error) {
 	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || !preparablePackage(pkg) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") {
-		return Manifest{}, fmt.Errorf("%w: prepare: invalid identity, repository path or privilege", ErrHold)
+		return Manifest{}, Hold(failure.PolicyDenied, "PREPARE_IDENTITY_INVALID", "snapshot.prepareSealedTestWith", "prepare: invalid identity, repository path or privilege", nil)
 	}
 	if (RunSpec{Profile: profile, Command: command, WorkspaceDevice: 1, WorkspaceInode: 1, TimeoutSeconds: timeoutSeconds}).validate() != nil {
-		return Manifest{}, fmt.Errorf("%w: prepare: invalid run specification", ErrHold)
+		return Manifest{}, Hold(failure.PolicyDenied, "RUN_SPEC_INVALID", "snapshot.prepareSealedTestWith", "prepare: invalid run specification", nil)
 	}
 	var fs syscall.Statfs_t
 	if syscall.Statfs(AuthorityRoot, &fs) != nil {
-		return Manifest{}, fmt.Errorf("%w: disk reserve: filesystem statistics unavailable", ErrHold)
+		return Manifest{}, Hold(failure.Transient, "DISK_STATS_UNAVAILABLE", "snapshot.prepareSealedTestWith", "disk reserve: filesystem statistics unavailable", nil)
 	}
 	if err := checkSnapshotDisk(fs.Blocks*uint64(fs.Bsize), fs.Bavail*uint64(fs.Bsize), pkg); err != nil {
 		return Manifest{}, err
 	}
 	resolved, e := filepath.EvalSymlinks(repo)
 	if e != nil || resolved != repo {
-		return Manifest{}, fmt.Errorf("%w: prepare: repository path is not canonical", ErrHold)
+		return Manifest{}, Hold(failure.PolicyDenied, "REPOSITORY_NOT_CANONICAL", "snapshot.prepareSealedTestWith", "prepare: repository path is not canonical", nil)
 	}
 	c, e := OpenAuthority()
 	if e != nil {
@@ -337,7 +343,7 @@ func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, 
 	p, launch := snapshotIdentity(purpose, bootstrapID)
 	if m, e := readManifest(p.PermitID); e == nil {
 		if m.Purpose != purpose || m.Pin != p || m.Source == nil || m.Source.Repo != repo || m.Source.Commit != commit || m.Source.Package != pkg || m.Runs[launch].TimeoutSeconds != timeoutSeconds {
-			return Manifest{}, fmt.Errorf("%w: prepare: manifest identity mismatch", ErrHold)
+			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_IDENTITY_MISMATCH", "snapshot.prepareSealedTestWith", "prepare: manifest identity mismatch", nil)
 		}
 		if _, e = c.Inspect(ctx, p); e != nil {
 			return Manifest{}, e
@@ -346,7 +352,7 @@ func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, 
 	}
 	kind, e := gitSnapshotRead(ctx, repo, "cat-file", "-t", commit)
 	if e != nil || string(kind) != "commit\n" {
-		return Manifest{}, fmt.Errorf("%w: prepare: source commit unavailable", ErrHold)
+		return Manifest{}, Hold(failure.EvidenceMissing, "SOURCE_COMMIT_UNAVAILABLE", "snapshot.prepareSealedTestWith", "prepare: source commit unavailable", nil)
 	}
 	materialize, e := stage(ctx)
 	if e != nil {
@@ -362,7 +368,7 @@ func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, 
 		return Manifest{}, e
 	}
 	if !ok {
-		return Manifest{}, fmt.Errorf("%w: prepare: bootstrap already claimed; retry with a new attempt", ErrHold)
+		return Manifest{}, Hold(failure.FencedUnknown, "BOOTSTRAP_ALREADY_CLAIMED", "snapshot.prepareSealedTestWith", "prepare: bootstrap already claimed; retry with a new attempt", nil)
 	}
 	base := filepath.Join(AuthorityRoot, "workspaces", p.PermitID)
 	if e = os.MkdirAll(filepath.Dir(base), 0700); e != nil {
@@ -396,13 +402,13 @@ func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, 
 		f(&spec)
 	}
 	if spec.validate() != nil {
-		return Manifest{}, fmt.Errorf("%w: prepare: sealed run specification invalid", ErrHold)
+		return Manifest{}, Hold(failure.PolicyDenied, "SEALED_RUN_INVALID", "snapshot.prepareSealedTestWith", "prepare: sealed run specification invalid", nil)
 	}
 	m := Manifest{Purpose: purpose, Pin: p, Source: &SourceSnapshot{Repo: repo, Commit: commit, Package: pkg, Digest: digest}, Runs: map[string]RunSpec{launch: spec}}
 	if purpose == LocalReleasePurpose {
 		tree, err := gitSnapshotRead(ctx, repo, "rev-parse", "--verify", commit+"^{tree}")
 		if err != nil || !commitPattern.MatchString(strings.TrimSpace(string(tree))) {
-			return Manifest{}, fmt.Errorf("%w: prepare: release tree identity unavailable", ErrHold)
+			return Manifest{}, Hold(failure.EvidenceMissing, "RELEASE_TREE_UNAVAILABLE", "snapshot.prepareSealedTestWith", "prepare: release tree identity unavailable", nil)
 		}
 		sourceDigest, err := releaseSourceDigest(base)
 		if err != nil {
@@ -443,11 +449,11 @@ func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, 
 
 func snapshotGitCredential(account *user.User, lookupErr error) (*syscall.Credential, error) {
 	if lookupErr != nil || account == nil || account.Uid != "994" {
-		return nil, ErrHold
+		return nil, Hold(failure.PolicyDenied, "GIT_ACCOUNT_INVALID", "snapshot.snapshotGitCredential", "Git service account unavailable or unexpected", lookupErr)
 	}
 	gid, err := strconv.ParseUint(account.Gid, 10, 32)
 	if err != nil || gid == 0 || gid == uint64(^uint32(0)) {
-		return nil, ErrHold
+		return nil, Hold(failure.PolicyDenied, "GIT_GROUP_INVALID", "snapshot.snapshotGitCredential", "Git service group invalid", err)
 	}
 	return &syscall.Credential{Uid: 994, Gid: uint32(gid), NoSetGroups: false}, nil
 }
@@ -482,7 +488,7 @@ func checkSnapshotDisk(total, available uint64, pkg string) error {
 		need = moduleScratchFree + 64<<20
 	}
 	if available < reserve+need {
-		return fmt.Errorf("%w: disk reserve: need %d bytes free, have %d (reserve %d + scratch/source %d)", ErrHold, reserve+need, available, reserve, need)
+		return fmt.Errorf("%w: disk reserve: need %d bytes free, have %d (reserve %d + scratch/source %d)", Hold(failure.PolicyDenied, "DISK_RESERVE_INSUFFICIENT", "snapshot.checkSnapshotDisk", "insufficient disk reserve", nil), reserve+need, available, reserve, need)
 	}
 	return nil
 }
