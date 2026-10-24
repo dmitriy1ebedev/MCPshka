@@ -75,6 +75,11 @@ func main() {
 			os.Exit(1)
 		}
 		os.Stdout.Write(raw)
+	case "docker-smoke-worker":
+		if err := rootbroker.RunDockerSmokeWorker(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "docker smoke worker:", err)
+			os.Exit(1)
+		}
 	case "integration-admin-worker":
 		raw, err := rootbroker.RunIntegrationAdminWorker(os.Args[2:])
 		if err != nil {

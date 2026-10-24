@@ -78,6 +78,8 @@ var toolAliasesRU = map[string]string{
 	"providers_status":         "площадки квоты лимиты провайдеры",
 	"diag_release_apply":       "обновить установить диаг выкатить новую версию diag",
 	"diag_release_status":      "статус установки диаг",
+	"docker_smoke":             "докер smoke тест образа сборка запуск контейнера упаковка диаг p12",
+	"docker_smoke_status":      "статус docker smoke теста образа",
 	"storage_connect":          "подключить облако гугл диск яндекс диск дропбокс вход ссылка",
 	"storage_oauth_app_set":    "зарегистрировать oauth приложение облака client id secret",
 	"diag_wifi_scan":           "сканировать wifi эфир точки доступа обновить кэш bss для диаг",

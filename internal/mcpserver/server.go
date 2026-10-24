@@ -42,7 +42,7 @@ import (
 	"mcpshka/internal/workbenchruntime"
 )
 
-const Version = "0.1.185"
+const Version = "0.1.186"
 
 type EmptyInput struct{}
 
@@ -906,6 +906,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerKnowledgeDIAG(registry, manager)
 	registerStorage(registry, manager)
 	registerStorageConnect(registry, manager)
+	registerDockerSmoke(registry, manager)
 	registerKnowledgeLocal(registry, manager)
 	inbox := artifactInbox(manager)
 	registerArtifactUploads(registry, manager, inbox)

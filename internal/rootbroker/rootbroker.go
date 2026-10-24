@@ -108,6 +108,9 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	if family == "wifi-scan" {
 		return runWifiScan(ctx, args)
 	}
+	if family == "docker-smoke" {
+		return runDockerSmoke(ctx, args)
+	}
 	var bin string
 	switch family {
 	case "systemctl":
