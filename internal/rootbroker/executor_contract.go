@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"mcpshka/internal/executor"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/heavyqueue"
 	"os/exec"
 	"regexp"
 	"strconv"
+	"time"
 )
 
 var executorID = regexp.MustCompile("^[0-9a-f]{32}$")
@@ -25,7 +27,7 @@ func validateExecutor(args []string) error {
 		if e == nil && offset >= 0 && offset <= executor.MaxReleaseImage && strconv.FormatInt(offset, 10) == args[3] {
 			return nil
 		}
-		return executor.ErrHold
+		return executor.Hold(failure.PolicyDenied, "RELEASE_OFFSET_INVALID", "rootbroker.validateExecutor", "release offset must be canonical and within image bounds", e)
 	}
 	if len(args) > 0 && (args[0] == "prepare-recipe" || args[0] == "abandon-recipe") {
 		return validateRecipePrepare(append([]string{"prepare-recipe"}, args[1:]...))
@@ -54,7 +56,20 @@ func validateExecutor(args []string) error {
 func executorUnitArgs(permitID, launchID string) []string {
 	return []string{"--quiet", "--no-block", "--unit=mcpshka-executor-" + launchID + ".service", "--property=Type=exec", "--property=Restart=no", "--property=KillMode=control-group", "--property=RuntimeMaxSec=180s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=512M", "--property=CPUQuota=25%", "--property=TasksMax=32", "--property=UMask=0077", "--property=NoNewPrivileges=yes", "--property=RestrictSUIDSGID=no", "--property=User=root", "--property=Group=root", "--property=PrivateNetwork=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=ProtectSystem=strict", "--property=ProtectHome=yes", "--property=ProtectControlGroups=yes", "--property=ProtectKernelModules=yes", "--property=CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_KILL", "--property=AmbientCapabilities=CAP_SETUID CAP_SETGID", "--property=ReadWritePaths=" + executor.AuthorityRoot + " " + heavyqueue.Directory, "--property=BindPaths=" + executor.AuthorityRoot + "/workspaces/" + permitID + ":" + executor.WorkspaceMountPath, executorHelper, "executor-worker", permitID, launchID}
 }
-func runExecutor(ctx context.Context, args []string) ([]byte, error) {
+func runExecutor(ctx context.Context, args []string) (result []byte, retErr error) {
+	budget := time.Duration(0)
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = time.Until(deadline)
+	}
+	defer func() {
+		if retErr != nil && ctx.Err() != nil {
+			retErr = failure.Context(ctx, "rootbroker.runExecutor", budget, retErr)
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	if e := validateExecutor(args); e != nil {
 		return nil, e
 	}
@@ -100,18 +115,18 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	// Permits are root-prepared: synthetic runtime or read-only committed tests.
 	// Administrative project lease fencing is still unavailable.
 	if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != executor.ModuleTestPurpose && m.Purpose != executor.CIEvidencePurpose && m.Purpose != executor.LocalReleasePurpose {
-		return nil, executor.ErrHold
+		return nil, executor.Hold(failure.PolicyDenied, "EXECUTOR_PURPOSE_UNSUPPORTED", "rootbroker.runExecutor", "sealed permit purpose unsupported", nil)
 	}
 	if integrationExecutorAction(args[0]) {
 		a, err := executor.IntegrationApprovalStatus(ctx, args[2])
 		if err != nil || a.TestPin != m.Pin {
-			return nil, executor.ErrHold
+			return nil, executor.Hold(failure.FencedUnknown, "EXECUTOR_APPROVAL_MISMATCH", "rootbroker.runExecutor", "integration approval does not match sealed permit", err)
 		}
 		return runIntegrationAction(ctx, args, a)
 	}
 	if args[0] == "status" {
 		if _, ok := m.Runs[args[2]]; !ok {
-			return nil, executor.ErrHold
+			return nil, executor.Hold(failure.PolicyDenied, "EXECUTOR_LAUNCH_ABSENT", "rootbroker.runExecutor.status", "launch absent from sealed manifest", nil)
 		}
 		s, e := c.Inspect(ctx, m.Pin)
 		if e != nil {
@@ -123,10 +138,10 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 	}
 	if args[0] == "canary-fence" || args[0] == "canary-recover" {
 		if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != executor.ModuleTestPurpose && m.Purpose != executor.CIEvidencePurpose && m.Purpose != executor.LocalReleasePurpose {
-			return nil, executor.ErrHold
+			return nil, executor.Hold(failure.PolicyDenied, "EXECUTOR_FENCE_PURPOSE_UNSUPPORTED", "rootbroker.runExecutor.fence", "sealed permit purpose cannot be fenced here", nil)
 		}
 		if _, ok := m.Runs[args[2]]; !ok {
-			return nil, executor.ErrHold
+			return nil, executor.Hold(failure.PolicyDenied, "EXECUTOR_FENCE_LAUNCH_ABSENT", "rootbroker.runExecutor.fence", "fence launch absent from sealed manifest", nil)
 		}
 		e = c.WithPermitLock(ctx, m.Pin, func() error {
 			if args[0] == "canary-recover" {
@@ -164,7 +179,7 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 		return json.Marshal(map[string]any{"state": a.State, "approval": a, "executor": s})
 	}
 	if _, ok := m.Runs[args[2]]; !ok {
-		return nil, executor.ErrHold
+		return nil, executor.Hold(failure.PolicyDenied, "EXECUTOR_LAUNCH_ABSENT", "rootbroker.runExecutor.launch", "launch absent from sealed manifest", nil)
 	}
 	if e = validateRootOwnedExecutable(executorHelper); e != nil {
 		return nil, e
@@ -194,7 +209,7 @@ func runExecutor(ctx context.Context, args []string) ([]byte, error) {
 		cmd.Stdout = &out
 		cmd.Stderr = &out
 		if e := cmd.Run(); e != nil || out.truncated {
-			return executor.ErrHold
+			return executor.Hold(failure.FencedUnknown, "EXECUTOR_SCHEDULE_UNVERIFIED", "rootbroker.runExecutor.launch", "executor scheduling unverified; inspect unit before retry", e)
 		}
 		return nil
 	})

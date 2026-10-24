@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -45,8 +46,8 @@ func validateLegacyLeaseRequest(args []string) error {
 			return err
 		}
 	case "preview-stale-lease":
-		if !fenceRepairRepository(args[3]) {
-			return errors.New("immediate repository required")
+		if !staleLeaseRepository(args[3]) {
+			return errors.New("bounded canonical repository lease path required")
 		}
 	case "release-stale-lease":
 		if _, err := decodeStaleReleasePlan(args[3]); err != nil {
@@ -173,11 +174,29 @@ func RunLegacyLeaseWorker(args []string) ([]byte, error) {
 	return json.Marshal(out)
 }
 
+// Only stale-record recovery admits nested scopes; fence repair stays immediate.
+// The root worker checks every path component and the exact record ownership.
+func staleLeaseRepository(path string) bool {
+	if filepath.Clean(path) != path || !strings.HasPrefix(path, "/root/repos/") {
+		return false
+	}
+	parts := strings.Split(strings.TrimPrefix(path, "/root/repos/"), "/")
+	if len(parts) > 9 || !fenceRepairRepository("/root/repos/"+parts[0]) {
+		return false
+	}
+	for _, part := range parts[1:] {
+		if len(part) == 0 || len(part) > 128 || strings.Trim(part, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != "" {
+			return false
+		}
+	}
+	return true
+}
+
 func decodeStaleReleasePlan(raw string) (projectlease.StaleReleasePlan, error) {
 	var p projectlease.StaleReleasePlan
 	d := json.NewDecoder(bytes.NewReader([]byte(raw)))
 	d.DisallowUnknownFields()
-	if len(raw) > 4096 || d.Decode(&p) != nil || d.Decode(new(any)) != io.EOF || !fenceRepairRepository(p.Path) || p.LeaseID == "" || p.Owner == "" || !validHash(p.RecordSHA256) || p.LastHeartbeat.IsZero() {
+	if len(raw) > 4096 || d.Decode(&p) != nil || d.Decode(new(any)) != io.EOF || !staleLeaseRepository(p.Path) || p.LeaseID == "" || p.Owner == "" || !validHash(p.RecordSHA256) || p.LastHeartbeat.IsZero() {
 		return p, errors.New("invalid stale lease release plan")
 	}
 	return p, nil

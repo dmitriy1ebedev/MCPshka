@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"mcpshka/internal/failure"
 	"mcpshka/internal/heavyqueue"
 )
 
@@ -49,50 +50,50 @@ func (s RunSpec) validate() error {
 		minArgs = 1 // a registered argv may be a single committed script
 	}
 	if (s.Profile != "isolated-v1" && s.Profile != "project-test-v1" && s.Profile != "recipe-test-v1" && s.Profile != ModuleTestProfile && s.Profile != CIEvidenceProfile && s.Profile != LocalReleaseProfile) || s.WorkspaceDevice == 0 || s.WorkspaceInode == 0 || len(s.Command) < minArgs || len(s.Command) > 12 {
-		return ErrHold
+		return Hold(failure.PolicyDenied, "RUN_SPEC_INVALID", "executor.RunSpec.validate", "run profile workspace identity or command length invalid", nil)
 	}
 	if (len(s.Runtime) > 0 || len(s.Env) > 0 || s.EnvBuild != nil) && (s.Profile != "recipe-test-v1" || !validRuntimeBinds(s.Runtime) || !validRuntimeEnv(s.Env) || !s.EnvBuild.valid()) {
-		return ErrHold
+		return Hold(failure.PolicyDenied, "RUN_RUNTIME_INVALID", "executor.RunSpec.validate", "runtime bindings environment or build specification invalid", nil)
 	}
 	total := 0
 	for _, a := range s.Command {
 		total += len(a)
 		if strings.ContainsRune(a, 0) {
-			return ErrHold
+			return Hold(failure.PolicyDenied, "RUN_ARGUMENT_NUL", "executor.RunSpec.validate", "command argument contains NUL", nil)
 		}
 	}
 	if total > 16384 {
-		return ErrHold
+		return Hold(failure.PolicyDenied, "RUN_ARGUMENT_LIMIT", "executor.RunSpec.validate", "command exceeds byte limit", nil)
 	}
 	if s.Profile != "recipe-test-v1" && s.TimeoutSeconds != 0 {
-		return ErrHold
+		return Hold(failure.PolicyDenied, "RUN_TIMEOUT_UNSUPPORTED", "executor.RunSpec.validate", "timeout only supported by recipe profile", nil)
 	}
 	if s.Profile == "recipe-test-v1" {
 		if s.TimeoutSeconds < 1 || s.TimeoutSeconds > 1800 {
-			return ErrHold
+			return Hold(failure.PolicyDenied, "RUN_TIMEOUT_INVALID", "executor.RunSpec.validate", "recipe timeout outside 1..1800 seconds", nil)
 		}
 		if ValidTreeCommand(s.Command) {
 			return nil
 		}
-		return ErrHold
+		return Hold(failure.PolicyDenied, "RUN_RECIPE_COMMAND_INVALID", "executor.RunSpec.validate", "recipe command outside sealed boundary", nil)
 	}
 	if s.Profile == LocalReleaseProfile {
 		if localReleaseCommandMatches(s.Command) {
 			return nil
 		}
-		return ErrHold
+		return Hold(failure.PolicyDenied, "RUN_RELEASE_COMMAND_INVALID", "executor.RunSpec.validate", "release command outside sealed boundary", nil)
 	}
 	if s.Profile == ModuleTestProfile {
 		if moduleTestCommandMatches(s.Command) {
 			return nil
 		}
-		return ErrHold
+		return Hold(failure.PolicyDenied, "RUN_MODULE_COMMAND_INVALID", "executor.RunSpec.validate", "module command outside sealed boundary", nil)
 	}
 	if s.Profile == CIEvidenceProfile {
 		if ciEvidenceCommandMatches(s.Command) {
 			return nil
 		}
-		return ErrHold
+		return Hold(failure.PolicyDenied, "RUN_CI_COMMAND_INVALID", "executor.RunSpec.validate", "CI command outside sealed boundary", nil)
 	}
 	if s.Profile == "isolated-v1" && len(s.Command) == 4 && s.Command[0] == "python3" && s.Command[1] == "-I" && s.Command[2] == "-c" {
 		return nil
@@ -100,82 +101,85 @@ func (s RunSpec) validate() error {
 	if len(s.Command) >= 5 && s.Command[0] == "go" && s.Command[1] == "test" && s.Command[2] == "-p" && s.Command[3] == "1" {
 		for _, p := range s.Command[4:] {
 			if !pkgPattern.MatchString(p) {
-				return ErrHold
+				return Hold(failure.PolicyDenied, "RUN_PACKAGE_INVALID", "executor.RunSpec.validate", "Go test package invalid", nil)
 			}
 		}
 		return nil
 	}
-	return ErrHold
+	return Hold(failure.PolicyDenied, "RUN_COMMAND_UNSUPPORTED", "executor.RunSpec.validate", "command outside sealed profile boundary", nil)
 }
 func readManifest(id string) (Manifest, error) {
 	if os.Geteuid() != 0 || !idPattern.MatchString(id) {
-		return Manifest{}, ErrHold
+		return Manifest{}, Hold(failure.PolicyDenied, "MANIFEST_ACCESS_INVALID", "executor.readManifest", "manifest read requires root and valid permit identity", nil)
 	}
 	fd, e := syscall.Open(filepath.Join(AuthorityRoot, id+".manifest.json"), syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if e != nil {
-		return Manifest{}, ErrHold
+		return Manifest{}, Hold(failure.EvidenceMissing, "MANIFEST_OPEN_FAILED", "executor.readManifest", "sealed manifest unavailable", e)
 	}
 	f := os.NewFile(uintptr(fd), "executor-manifest")
 	defer f.Close()
 	var st syscall.Stat_t
-	if syscall.Fstat(fd, &st) != nil || st.Uid != 0 || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Mode&0077 != 0 || st.Nlink != 1 {
-		return Manifest{}, ErrHold
+	if e := syscall.Fstat(fd, &st); e != nil || st.Uid != 0 || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Mode&0077 != 0 || st.Nlink != 1 {
+		return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_METADATA_UNTRUSTED", "executor.readManifest", "manifest metadata does not establish trusted ownership", e)
 	}
 	b, e := io.ReadAll(io.LimitReader(f, 65537))
 	if e != nil || len(b) > 65536 {
-		return Manifest{}, ErrHold
+		return Manifest{}, Hold(failure.EvidenceMissing, "MANIFEST_READ_FAILED", "executor.readManifest", "manifest unreadable or exceeds byte limit", e)
 	}
 	var m Manifest
 	d := json.NewDecoder(strings.NewReader(string(b)))
 	d.DisallowUnknownFields()
-	if d.Decode(&m) != nil || d.Decode(new(any)) != io.EOF || !validPin(m.Pin) || m.Pin.PermitID != id || (m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != ModuleTestPurpose && m.Purpose != CIEvidencePurpose && m.Purpose != LocalReleasePurpose) || len(m.Runs) == 0 || len(m.Runs) > 32 {
-		return Manifest{}, ErrHold
+	if e := d.Decode(&m); e != nil || d.Decode(new(any)) != io.EOF || !validPin(m.Pin) || m.Pin.PermitID != id || (m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != ModuleTestPurpose && m.Purpose != CIEvidencePurpose && m.Purpose != LocalReleasePurpose) || len(m.Runs) == 0 || len(m.Runs) > 32 {
+		return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_INVALID", "executor.readManifest", "manifest encoding identity purpose or runs invalid", e)
 	}
 	if (m.Purpose == "project-test-v1" || m.Purpose == "project-recipe-test-v1" || m.Purpose == ModuleTestPurpose || m.Purpose == LocalReleasePurpose || m.Purpose == CIEvidencePurpose) && (!validSource(m.Source) || len(m.Runs) != 1) {
-		return Manifest{}, ErrHold
+		return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_SOURCE_INVALID", "executor.readManifest", "manifest source identity or run count invalid", nil)
 	}
 	if m.Purpose == "project-test-v1" && !packageSnapshotPattern.MatchString(m.Source.Package) {
-		return Manifest{}, ErrHold
+		return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_TEST_PACKAGE_INVALID", "executor.readManifest", "manifest test package invalid", nil)
 	}
 	if m.Purpose == "project-recipe-test-v1" && m.Source.Package != recipeTestPackage && m.Source.Package != treeTestPackage {
-		return Manifest{}, ErrHold
+		return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_RECIPE_PACKAGE_INVALID", "executor.readManifest", "manifest recipe package invalid", nil)
 	}
 	if m.Purpose == ModuleTestPurpose && m.Source.Package != moduleTestPackage {
-		return Manifest{}, ErrHold
+		return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_MODULE_PACKAGE_INVALID", "executor.readManifest", "manifest module package invalid", nil)
 	}
 	if m.Purpose == CIEvidencePurpose && !ciEvidencePackageValid(m.Source.Package) {
-		return Manifest{}, ErrHold
+		return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_CI_PACKAGE_INVALID", "executor.readManifest", "manifest CI package invalid", nil)
 	}
 	if m.Purpose == "canary-v1" && m.Source != nil {
-		return Manifest{}, ErrHold
+		return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_CANARY_SOURCE_INVALID", "executor.readManifest", "canary manifest must not carry a project source", nil)
 	}
 	if m.Purpose == LocalReleasePurpose && (m.Source.Package != localReleasePackage || !commitPattern.MatchString(m.Source.Tree) || !digestPattern.MatchString(m.Source.ReleaseDigest)) {
-		return Manifest{}, ErrHold
+		return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_RELEASE_SOURCE_INVALID", "executor.readManifest", "release manifest package tree or digest invalid", nil)
 	}
 	for id, s := range m.Runs {
 		if (m.Purpose == LocalReleasePurpose) != (s.Profile == LocalReleaseProfile) || (m.Purpose == LocalReleasePurpose && !localReleaseCommandMatches(s.Command)) {
-			return Manifest{}, ErrHold
+			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_RELEASE_RUN_INVALID", "executor.readManifest", "release run does not match purpose", nil)
 		}
 		if m.Purpose == "project-test-v1" && (s.Profile != "project-test-v1" || strings.Join(s.Command, " ") != "go test -p 1 ./"+m.Source.Package) {
-			return Manifest{}, ErrHold
+			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_TEST_RUN_INVALID", "executor.readManifest", "test run does not match sealed source", nil)
 		}
 		if m.Purpose == ModuleTestPurpose && (s.Profile != ModuleTestProfile || !moduleTestCommandMatches(s.Command)) {
-			return Manifest{}, ErrHold
+			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_MODULE_RUN_INVALID", "executor.readManifest", "module run does not match sealed purpose", nil)
 		}
 		if m.Purpose == CIEvidencePurpose && (s.Profile != CIEvidenceProfile || !ciEvidenceCommandMatches(s.Command)) {
-			return Manifest{}, ErrHold
+			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_CI_RUN_INVALID", "executor.readManifest", "CI run does not match sealed purpose", nil)
 		}
 		if m.Purpose == "project-recipe-test-v1" && (s.Profile != "recipe-test-v1" || !RecipeCommandMatches(m.Source.Package, s.Command)) {
-			return Manifest{}, ErrHold
+			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_RECIPE_RUN_INVALID", "executor.readManifest", "recipe run does not match sealed source", nil)
 		}
 		if m.Purpose != CIEvidencePurpose && s.Profile == CIEvidenceProfile {
-			return Manifest{}, ErrHold
+			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_CI_PROFILE_INVALID", "executor.readManifest", "CI profile does not match manifest purpose", nil)
 		}
 		if m.Purpose == "canary-v1" && s.Profile != "isolated-v1" {
-			return Manifest{}, ErrHold
+			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_CANARY_PROFILE_INVALID", "executor.readManifest", "canary profile does not match manifest purpose", nil)
 		}
-		if !idPattern.MatchString(id) || s.validate() != nil {
-			return Manifest{}, ErrHold
+		if !idPattern.MatchString(id) {
+			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_RUN_INVALID", "executor.readManifest", "manifest run identity or specification invalid", nil)
+		}
+		if err := s.validate(); err != nil {
+			return Manifest{}, err
 		}
 	}
 	return m, nil
@@ -305,7 +309,13 @@ func moduleWorkerArgs(base []string, s RunSpec) []string {
 // Worker runs only as the fixed root-owned helper in its private systemd unit.
 // It registers the unit before starting any user code. User code always starts
 // as UID/GID 994 in a new bubblewrap namespace, never as host root.
-func Worker(ctx context.Context, permitID, launchID string) error {
+func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
+	started := time.Now()
+	defer func() { retErr = contextFailure(ctx, "executor.Worker", started, retErr) }()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	c, e := OpenAuthority()
 	if e != nil {
 		return e
@@ -316,7 +326,7 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	}
 	spec, ok := m.Runs[launchID]
 	if !ok {
-		return fmt.Errorf("%w: launch absent from sealed manifest", ErrHold)
+		return Hold(failure.PolicyDenied, "WORKER_LAUNCH_ABSENT", "executor.Worker", "launch absent from sealed manifest", nil)
 	}
 	unit, e := unitEvidence(ctx, launchID)
 	if e != nil {
@@ -326,10 +336,10 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	for _, l := range strings.Split(strings.TrimSpace(unit), "\n") {
 		k, v, ok := strings.Cut(l, "=")
 		if !ok {
-			return ErrHold
+			return Hold(failure.FencedUnknown, "WORKER_UNIT_PROPERTIES_INVALID", "executor.Worker", "unit properties malformed", nil)
 		}
 		if _, dup := props[k]; dup {
-			return ErrHold
+			return Hold(failure.FencedUnknown, "WORKER_UNIT_PROPERTIES_DUPLICATE", "executor.Worker", "unit properties duplicated", nil)
 		}
 		props[k] = v
 	}
@@ -344,15 +354,15 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	cg := "/system.slice/mcpshka-executor-" + launchID + ".service"
 	info, e := os.Stat("/sys/fs/cgroup" + cg)
 	if e != nil {
-		return ErrHold
+		return Hold(failure.EvidenceMissing, "WORKER_CGROUP_UNAVAILABLE", "executor.Worker", "worker cgroup unavailable", e)
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
 	if !ok {
-		return ErrHold
+		return Hold(failure.EvidenceMissing, "WORKER_CGROUP_METADATA_MISSING", "executor.Worker", "worker cgroup metadata unavailable", nil)
 	}
 	identity := Identity{BootID: strings.TrimSpace(string(boot)), InvocationID: props["InvocationID"], Cgroup: cg, CgroupDevice: uint64(st.Dev), CgroupInode: st.Ino, PID: os.Getpid(), StartTicks: ticks}
 	if !validIdentity(identity) || verifyUnit(unit, identity, false) != nil {
-		return ErrHold
+		return Hold(failure.FencedUnknown, "WORKER_IDENTITY_UNVERIFIED", "executor.Worker", "worker unit identity unverified", nil)
 	}
 	var heavy *heavyqueue.Ticket
 	if m.Purpose != "canary-v1" && m.Purpose != CIEvidencePurpose {
@@ -385,12 +395,12 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	path := WorkspaceMountPath
 	fd, e := syscall.Open(path, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
 	if e != nil {
-		return ErrHold
+		return Hold(failure.EvidenceMissing, "WORKER_WORKSPACE_UNAVAILABLE", "executor.Worker", "private workspace unavailable", e)
 	}
 	workspace := os.NewFile(uintptr(fd), "private-workspace")
 	defer workspace.Close()
-	if syscall.Fstat(fd, st) != nil || uint64(st.Dev) != spec.WorkspaceDevice || st.Ino != spec.WorkspaceInode || st.Uid != 994 || st.Gid != 994 {
-		return ErrHold
+	if e := syscall.Fstat(fd, st); e != nil || uint64(st.Dev) != spec.WorkspaceDevice || st.Ino != spec.WorkspaceInode || st.Uid != 994 || st.Gid != 994 {
+		return Hold(failure.FencedUnknown, "WORKER_WORKSPACE_IDENTITY_MISMATCH", "executor.Worker", "private workspace identity or ownership mismatch", e)
 	}
 	maxFiles, maxBytes := 10000, int64(64*1024*1024)
 	if m.Source != nil {
@@ -413,28 +423,28 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 		}
 		files++
 		if files > maxFiles {
-			return ErrHold
+			return Hold(failure.PolicyDenied, "WORKER_FILE_LIMIT", "executor.Worker.workspace", "workspace exceeds file count limit", nil)
 		}
 		if e != nil {
-			return ErrHold
+			return Hold(failure.EvidenceMissing, "WORKER_WALK_FAILED", "executor.Worker.workspace", "workspace traversal failed", e)
 		}
 		if d.Name() == ".git" || d.Type()&os.ModeSymlink != 0 {
-			return ErrHold
+			return Hold(failure.PolicyDenied, "WORKER_WORKSPACE_ALIAS", "executor.Worker.workspace", "workspace contains Git metadata or symlink", nil)
 		}
 		i, e := d.Info()
 		if e != nil {
-			return ErrHold
+			return Hold(failure.EvidenceMissing, "WORKER_FILE_INFO_MISSING", "executor.Worker.workspace", "workspace file metadata unavailable", e)
 		}
 		bytes += i.Size()
 		if bytes > maxBytes {
-			return ErrHold
+			return Hold(failure.PolicyDenied, "WORKER_BYTE_LIMIT", "executor.Worker.workspace", "workspace exceeds byte limit", nil)
 		}
 		s, ok := i.Sys().(*syscall.Stat_t)
 		if !ok {
-			return ErrHold
+			return Hold(failure.EvidenceMissing, "WORKER_FILE_METADATA_MISSING", "executor.Worker.workspace", "workspace inode metadata unavailable", nil)
 		}
 		if !d.IsDir() && (!i.Mode().IsRegular() || s.Nlink != 1) {
-			return ErrHold
+			return Hold(failure.PolicyDenied, "WORKER_FILE_TYPE_INVALID", "executor.Worker.workspace", "workspace contains special file or hard link", nil)
 		}
 		return nil
 	}); e != nil {
@@ -443,7 +453,7 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 	if m.Source != nil {
 		digest, e := snapshotDigestLimited(path, maxFiles, maxBytes)
 		if e != nil || digest != m.Source.Digest {
-			return ErrHold
+			return Hold(failure.FencedUnknown, "WORKER_DIGEST_MISMATCH", "executor.Worker.workspace", "workspace digest changed or unverified", e)
 		}
 	}
 	// Keep launch admission locked through registration and child start. A
@@ -523,7 +533,7 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 			return e
 		}
 		if s.State != "ACTIVE" {
-			return fmt.Errorf("%w: worker launch requires ACTIVE permit", ErrHold)
+			return Hold(failure.FencedUnknown, "WORKER_PERMIT_NOT_ACTIVE", "executor.Worker.start", "worker launch requires ACTIVE permit", nil)
 		}
 		cmd = exec.CommandContext(childCtx, "/usr/bin/bwrap", workerArgs(permitID, spec)...)
 		cmd.Dir = "/"
@@ -533,7 +543,7 @@ func Worker(ctx context.Context, permitID, launchID string) error {
 			cmd.ExtraFiles = append(cmd.ExtraFiles, scratch)
 		}
 		if len(spec.Runtime) > 0 && scratch == nil {
-			return ErrHold // runtime descriptors are numbered after the scratch
+			return Hold(failure.PolicyDenied, "WORKER_RUNTIME_SCRATCH_MISSING", "executor.Worker.start", "runtime descriptors require scratch descriptor", nil) // runtime descriptors are numbered after the scratch
 		}
 		cmd.ExtraFiles = append(cmd.ExtraFiles, runtimeFiles...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 994, Gid: 994, NoSetGroups: false}}

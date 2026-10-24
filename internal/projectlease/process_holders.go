@@ -24,6 +24,11 @@ const maxReportedHolders = 16
 // sealedProcessHolders inspects every process. Inspection failures are errors;
 // references are collected (bounded) so the operator sees all blockers at once.
 func sealedProcessHolders(roots []string) ([]ProcessHolder, error) {
+	return processHolders(roots, true)
+}
+
+// Unsealed stale worktrees must include unprivileged CWDs and deleted handles.
+func processHolders(roots []string, sealed bool) ([]ProcessHolder, error) {
 	pids, e := os.ReadDir("/proc")
 	if e != nil {
 		return nil, e
@@ -70,7 +75,7 @@ func sealedProcessHolders(roots []string) ([]ProcessHolder, error) {
 			if e != nil {
 				return holders, errors.New("process reference inspection unavailable")
 			}
-			if match(dest) && !(entry == prefix+"/cwd" && unprivilegedSealedCWD(prefix)) && !detachedReadOnlyFD(entry, dest) {
+			if match(dest) && !(sealed && entry == prefix+"/cwd" && unprivilegedSealedCWD(prefix)) && !(sealed && detachedReadOnlyFD(entry, dest)) {
 				add(prefix, p.Name(), strings.TrimPrefix(entry, prefix+"/"), dest)
 				found = true
 				break

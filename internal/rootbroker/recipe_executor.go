@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"mcpshka/internal/executor"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/projectlease"
 )
 
@@ -91,7 +92,7 @@ func recipeSource(args []string) (string, []string) {
 func recipePrepareTimeout(raw string) (int64, error) {
 	timeout, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || timeout < 1 || timeout > 1800 || strconv.FormatInt(timeout, 10) != raw {
-		return 0, executor.ErrHold
+		return 0, executor.Hold(failure.PolicyDenied, "RECIPE_TIMEOUT_INVALID", "rootbroker.recipePrepareTimeout", "recipe timeout must be canonical and within 1..1800 seconds", err)
 	}
 	return timeout, nil
 }
@@ -100,7 +101,7 @@ func recipePrepareTimeout(raw string) (int64, error) {
 // through existing executor status, without replaying preparation or launch.
 func RecipePrepareIdentity(bootstrapID string) (executor.Pin, string, error) {
 	if !validHex(bootstrapID, 32) {
-		return executor.Pin{}, "", executor.ErrHold
+		return executor.Pin{}, "", executor.Hold(failure.PolicyDenied, "RECIPE_BOOTSTRAP_INVALID", "rootbroker.RecipePrepareIdentity", "recipe bootstrap identity invalid", nil)
 	}
 	derive := func(label string) string {
 		sum := sha256.Sum256([]byte("project-recipe-test-v1:" + bootstrapID + ":" + label))
@@ -143,7 +144,7 @@ func preparedRecipeManifest(args []string) (executor.Manifest, error) {
 		return executor.Manifest{}, err
 	}
 	if !recipePreparedManifestMatches(m, args) {
-		return executor.Manifest{}, executor.ErrHold
+		return executor.Manifest{}, executor.Hold(failure.FencedUnknown, "RECIPE_MANIFEST_MISMATCH", "rootbroker.preparedRecipeManifest", "sealed recipe manifest does not match preparation", nil)
 	}
 	return m, nil
 }
@@ -174,7 +175,20 @@ func recipePreparedManifestMatches(m executor.Manifest, args []string) bool {
 	return true
 }
 
-func runRecipePrepare(ctx context.Context, args []string) ([]byte, error) {
+func runRecipePrepare(ctx context.Context, args []string) (result []byte, retErr error) {
+	budget := time.Duration(0)
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = time.Until(deadline)
+	}
+	defer func() {
+		if retErr != nil && ctx.Err() != nil {
+			retErr = failure.Context(ctx, "rootbroker.runRecipePrepare", budget, retErr)
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	unit, command, err := recipePrepareServiceArgs(args)
 	if err != nil {
 		return nil, err
@@ -204,14 +218,27 @@ func runRecipePrepare(ctx context.Context, args []string) ([]byte, error) {
 	a, _ := json.Marshal(m)
 	b, _ := json.Marshal(sealed)
 	if string(a) != string(b) {
-		return nil, executor.ErrHold
+		return nil, executor.Hold(failure.FencedUnknown, "RECIPE_RESPONSE_MISMATCH", "rootbroker.runRecipePrepare", "preparation response differs from sealed manifest", nil)
 	}
 	return b, nil
 }
 
 // runRecipeAbandon settles a preparation that failed before sealing a permit,
 // so its job can terminate instead of holding the project forever.
-func runRecipeAbandon(ctx context.Context, args []string) ([]byte, error) {
+func runRecipeAbandon(ctx context.Context, args []string) (result []byte, retErr error) {
+	budget := time.Duration(0)
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = time.Until(deadline)
+	}
+	defer func() {
+		if retErr != nil && ctx.Err() != nil {
+			retErr = failure.Context(ctx, "rootbroker.runRecipeAbandon", budget, retErr)
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	prepare := append([]string{"prepare-recipe"}, args[1:]...)
 	unit, _, err := recipePrepareServiceArgs(prepare)
 	if err != nil {
@@ -221,8 +248,11 @@ func runRecipeAbandon(ctx context.Context, args []string) ([]byte, error) {
 		return nil, errors.New("recipe permit exists; observe executor status: HOLD")
 	}
 	alive, err := administrativeWorkerAlive(ctx, unit+".service")
-	if err != nil || alive {
-		return nil, executor.ErrHold
+	if err != nil {
+		return nil, executor.Hold(failure.FencedUnknown, "RECIPE_WORKER_UNVERIFIED", "rootbroker.runRecipeAbandon", "recipe worker liveness unverified", err)
+	}
+	if alive {
+		return nil, executor.Hold(failure.OwnerBusy, "RECIPE_WORKER_UNRESOLVED", "rootbroker.runRecipeAbandon", "recipe worker may still be alive", err)
 	}
 	timeout, _ := recipePrepareTimeout(args[4])
 	pkg, _ := recipeSource(prepare)
@@ -238,17 +268,30 @@ func runRecipeAbandon(ctx context.Context, args []string) ([]byte, error) {
 	return json.Marshal(map[string]string{"state": "ABANDONED", "permit_id": p.PermitID})
 }
 
-func recipeSourceClean(ctx context.Context, repo, commit string) error {
+func recipeSourceClean(ctx context.Context, repo, commit string) (retErr error) {
+	budget := time.Duration(0)
+	if deadline, ok := ctx.Deadline(); ok {
+		budget = time.Until(deadline)
+	}
+	defer func() {
+		if retErr != nil && ctx.Err() != nil {
+			retErr = failure.Context(ctx, "rootbroker.recipeSourceClean", budget, retErr)
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	if err := projectlease.ValidateGitStatusInputs(ctx, repo); err != nil {
 		return err
 	}
 	account, err := user.Lookup("mcpshka")
 	if err != nil || account.Uid != "994" {
-		return executor.ErrHold
+		return executor.Hold(failure.PolicyDenied, "RECIPE_ACCOUNT_INVALID", "rootbroker.recipeSourceClean", "recipe Git account unavailable or unexpected", err)
 	}
 	gid, err := strconv.ParseUint(account.Gid, 10, 32)
 	if err != nil || gid == 0 || gid == uint64(^uint32(0)) {
-		return executor.ErrHold
+		return executor.Hold(failure.PolicyDenied, "RECIPE_GROUP_INVALID", "rootbroker.recipeSourceClean", "recipe Git group invalid", err)
 	}
 	git := func(args ...string) (string, error) {
 		fixed := []string{"--no-replace-objects", "--no-lazy-fetch", "-c", "safe.directory=" + repo, "-c", "protocol.allow=never", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", repo}
@@ -257,22 +300,22 @@ func recipeSourceClean(ctx context.Context, repo, commit string) error {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 994, Gid: uint32(gid), NoSetGroups: false}}
 		out := &limitedBuffer{limit: 8192}
 		cmd.Stdout = out
-		if cmd.Run() != nil || out.truncated {
-			return "", executor.ErrHold
+		if err := cmd.Run(); err != nil || out.truncated {
+			return "", executor.Hold(failure.FailedVerified, "RECIPE_GIT_FAILED", "rootbroker.recipeSourceClean.git", "recipe Git read failed or exceeded output limit", err)
 		}
 		return string(out.Bytes()), nil
 	}
 	root, err := git("rev-parse", "--show-toplevel")
 	if err != nil || strings.TrimSpace(root) != repo {
-		return executor.ErrHold
+		return executor.Hold(failure.FencedUnknown, "RECIPE_ROOT_MISMATCH", "rootbroker.recipeSourceClean", "recipe repository root unverified", err)
 	}
 	head, err := git("rev-parse", "--verify", "HEAD")
 	if err != nil || strings.TrimSpace(head) != commit {
-		return executor.ErrHold
+		return executor.Hold(failure.FencedUnknown, "RECIPE_HEAD_MISMATCH", "rootbroker.recipeSourceClean", "recipe commit changed or unverified", err)
 	}
 	dirty, err := git("status", "--porcelain=v1", "--untracked-files=no", "--ignore-submodules=all")
 	if err != nil || dirty != "" {
-		return executor.ErrHold
+		return executor.Hold(failure.FencedUnknown, "RECIPE_SOURCE_DIRTY", "rootbroker.recipeSourceClean", "recipe source is dirty or unverified", err)
 	}
 	return nil
 }
@@ -281,7 +324,7 @@ func recipeSourceClean(ctx context.Context, repo, commit string) error {
 // Missing authority storage remains HOLD; initialization belongs to installation.
 func RunRecipePrepareWorker(args []string) ([]byte, error) {
 	if os.Geteuid() != 0 {
-		return nil, executor.ErrHold
+		return nil, executor.Hold(failure.PolicyDenied, "RECIPE_ROOT_REQUIRED", "rootbroker.RunRecipePrepareWorker", "recipe worker requires root", nil)
 	}
 	if err := validateRecipePrepare(args); err != nil {
 		return nil, err
@@ -289,18 +332,18 @@ func RunRecipePrepareWorker(args []string) ([]byte, error) {
 	for _, path := range []string{"/root/repos", args[2]} {
 		info, err := os.Lstat(path)
 		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return nil, executor.ErrHold
+			return nil, executor.Hold(failure.PolicyDenied, "RECIPE_PATH_INVALID", "rootbroker.RunRecipePrepareWorker", "recipe scope must be an existing directory without aliases", err)
 		}
 		if path == "/root/repos" {
 			st, ok := info.Sys().(*syscall.Stat_t)
 			if !ok || st.Uid != 0 || info.Mode().Perm()&0022 != 0 {
-				return nil, executor.ErrHold
+				return nil, executor.Hold(failure.PolicyDenied, "RECIPE_PARENT_UNTRUSTED", "rootbroker.RunRecipePrepareWorker", "recipe parent ownership or permissions invalid", nil)
 			}
 		}
 	}
 	resolved, err := filepath.EvalSymlinks(args[2])
 	if err != nil || resolved != args[2] {
-		return nil, executor.ErrHold
+		return nil, executor.Hold(failure.PolicyDenied, "RECIPE_PATH_ALIASED", "rootbroker.RunRecipePrepareWorker", "recipe repository path is aliased or unavailable", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
 	defer cancel()
@@ -326,7 +369,7 @@ func RunRecipePrepareWorker(args []string) ([]byte, error) {
 
 func recipeTestUnitArgs(permitID, launchID, pkg string, spec executor.RunSpec) ([]string, error) {
 	if !executorID.MatchString(permitID) || !executorID.MatchString(launchID) || spec.Profile != "recipe-test-v1" || !executor.RecipeCommandMatches(pkg, spec.Command) || spec.TimeoutSeconds < 1 || spec.TimeoutSeconds > 1800 {
-		return nil, executor.ErrHold
+		return nil, executor.Hold(failure.PolicyDenied, "RECIPE_TEST_SPEC_INVALID", "rootbroker.recipeTestUnitArgs", "recipe launch identity command profile or timeout invalid", nil)
 	}
 	// Same budget as a module test (scratch, 200% CPU at Nice 19, idle IO),
 	// bounded by the registered timeout instead of the module hour.
