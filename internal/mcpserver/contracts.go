@@ -334,6 +334,14 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		}
 	case "storage_auth_status":
 		args["provider"] = in["provider"]
+	case "docker_smoke_status":
+		// The run id is derived by the broker; before it there is nothing to
+		// probe by id, and the before-probe refused every start in 0.1.186.
+		if before {
+			probe = "state_status"
+		} else {
+			args["id"] = out["id"]
+		}
 	case "storage_transfer_status", "backup_status":
 		if before {
 			probe = "storage_providers"
