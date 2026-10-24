@@ -165,3 +165,26 @@ func TestStandaloneManagerQueueNeedsOnlyItsStateDirectory(t *testing.T) {
 		t.Fatalf("queue escaped manager state: %v", err)
 	}
 }
+
+func TestRefusedAdmissionKeepsItsReason(t *testing.T) {
+	m, work := testManager(t)
+	defer m.Close(time.Second)
+	m.heavyQueue.Ready = func() (bool, string) { return false, "load" }
+	j, err := m.StartWithOptions("printf", []string{"must-not-run"}, work, StartOptions{LowPriority: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(m.heavyQueue.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if strings.HasSuffix(file.Name(), ".ticket") {
+			os.Remove(filepath.Join(m.heavyQueue.Dir, file.Name()))
+		}
+	}
+	s := waitForTerminal(t, m, j.ID)
+	if s.State != Failed || !strings.HasPrefix(s.Error, "heavy queue admission: ") {
+		t.Fatalf("admission reason lost: %+v", s)
+	}
+}

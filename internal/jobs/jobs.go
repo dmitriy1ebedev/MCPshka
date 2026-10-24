@@ -753,6 +753,10 @@ func (m *Manager) wait(j *Job, stdout, stderr *os.File) {
 		j.State = Cancelled
 	case err == nil:
 		j.State = Done
+	case strings.HasPrefix(j.Error, "heavy queue admission: "):
+		// The queue killed the gate; its reason must survive the exit status,
+		// or a refused admission reads as a bare "signal: killed".
+		j.State = Failed
 	default:
 		j.State = Failed
 		j.Error = err.Error()
