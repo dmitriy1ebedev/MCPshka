@@ -100,6 +100,10 @@ func (f *fakeConveyor) registry() *toolRegistry {
 		if !f.worker {
 			f.worker, f.unitAlive = true, true
 		}
+		// Like the real tool, an idempotent replay never shows a later result.
+		return map[string]any{"runtime": map[string]any{"launch": map[string]any{"launch_id": strings.Repeat("3", 32)}}}
+	})
+	add("integration_worker_status", func(map[string]any) any {
 		runtime := map[string]any{"launch": map[string]any{"launch_id": strings.Repeat("3", 32)}}
 		if f.recorded {
 			runtime["worker"] = map[string]any{"result": map[string]any{"state": "EXITED_UNFENCED"}}

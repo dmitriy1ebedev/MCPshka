@@ -277,7 +277,13 @@ func (r *toolRegistry) ship(ctx context.Context, env shipEnv, in IntegrationShip
 		// A worker that recorded its effect stays alive until it is fenced;
 		// waiting for the unit to stop held ship for its whole 13 min runtime
 		// (BUG-20261024-95).
-		if str(launch, "runtime", "worker", "result", "state") == "EXITED_UNFENCED" {
+		// The launch reply is an idempotent replay of the first call and never
+		// carries a later result; read the live worker state (BUG-20261024-95).
+		live, err := r.call(ctx, "integration_worker_status", with("action", "status"))
+		if err != nil {
+			return out, err
+		}
+		if str(live, "runtime", "worker", "result", "state") == "EXITED_UNFENCED" {
 			fence := with("action", "fence")
 			fence["idempotency_key"] = key("worker-fence")
 			if _, err := r.call(ctx, "integration_worker_fence", fence); err != nil {
