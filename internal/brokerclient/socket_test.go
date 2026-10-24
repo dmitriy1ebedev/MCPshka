@@ -80,3 +80,9 @@ func TestUnixSocketBrokerErrorResponse(t *testing.T) {
 func TestUnixSocketBrokerHealthRoundTrip(t *testing.T) {
 	testBrokerWire(t, "health", []string{"broker"}, brokerResponse{OK: true, Output: []byte(`{"version":"0.1.174"}`)})
 }
+
+// diag_wifi_scan shipped in 0.1.181 with its broker family missing here and
+// failed before reaching the broker (BUG-20261024-102).
+func TestUnixSocketBrokerAllowsWifiScanFamily(t *testing.T) {
+	testBrokerWire(t, "wifi-scan", []string{"wlan0"}, brokerResponse{OK: true, Output: []byte(`{"bss_seen":3}`)})
+}
