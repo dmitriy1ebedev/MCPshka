@@ -31,6 +31,7 @@ type Inputs struct {
 
 type Record struct {
 	Project string    `json:"project"`
+	Scope   string    `json:"scope,omitempty"`
 	Gate    string    `json:"gate"`
 	Result  string    `json:"result"` // PASS, FAIL
 	Inputs  Inputs    `json:"inputs"`
@@ -42,7 +43,11 @@ type Record struct {
 // Dir is swapped by tests.
 var Dir = "/var/lib/mcpshka/evidence"
 
-func path(project, gate string) string {
+func path(project, gate string, scope ...string) string {
+	if len(scope) > 0 && scope[0] != "" {
+		s := sha256.Sum256([]byte(scope[0]))
+		gate += "-" + hex.EncodeToString(s[:])
+	}
 	sum := sha256.Sum256([]byte(project))
 	return filepath.Join(Dir, hex.EncodeToString(sum[:8]), gate+".json")
 }
@@ -58,7 +63,7 @@ func Put(r Record) error {
 	if err != nil {
 		return err
 	}
-	p := path(r.Project, r.Gate)
+	p := path(r.Project, r.Gate, r.Scope)
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
@@ -69,9 +74,9 @@ func Put(r Record) error {
 	return os.Rename(tmp, p)
 }
 
-func Get(project, gate string) (Record, bool) {
+func Get(project, gate string, scope ...string) (Record, bool) {
 	var r Record
-	raw, err := os.ReadFile(path(project, gate))
+	raw, err := os.ReadFile(path(project, gate, scope...))
 	return r, err == nil && json.Unmarshal(raw, &r) == nil
 }
 
@@ -95,11 +100,11 @@ func stale(rec, now Inputs) string {
 }
 
 // Evaluate reports each required gate against the current inputs.
-func Evaluate(project string, required []string, now Inputs) (states []GateState, done bool) {
+func Evaluate(project string, required []string, now Inputs, scope ...string) (states []GateState, done bool) {
 	done = len(required) > 0
 	for _, g := range required {
 		s := GateState{Gate: g, State: "MISSING"}
-		if rec, ok := Get(project, g); ok {
+		if rec, ok := Get(project, g, scope...); ok {
 			s.Record = &rec
 			switch why := stale(rec.Inputs, now); {
 			case why != "":

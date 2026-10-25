@@ -38,3 +38,30 @@ func TestRequiredGates(t *testing.T) {
 		t.Fatal("missing step accepted")
 	}
 }
+
+func TestScopedStagesDoNotOverwriteEachOtherOrAcceptance(t *testing.T) {
+	old := Dir
+	Dir = t.TempDir()
+	t.Cleanup(func() { Dir = old })
+	in := Inputs{Head: "h", Tree: "t", ConfigDigest: "c", ArtifactSHA: "sha"}
+	for _, scope := range []string{"pipeline/test", "pipeline/lint"} {
+		if err := Put(Record{Project: "/p", Scope: scope, Gate: "engineering", Result: "PASS", Inputs: in}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, done := Evaluate("/p", []string{"engineering"}, in); done {
+		t.Fatal("individual stage closed acceptance")
+	}
+	Put(Record{Project: "/p", Scope: "pipeline/test", Gate: "engineering", Result: "FAIL", Inputs: in})
+	if _, done := Evaluate("/p", []string{"engineering"}, in, "pipeline/lint"); !done {
+		t.Fatal("lint overwritten by test")
+	}
+	if _, done := Evaluate("/p", []string{"engineering"}, in, "pipeline/test"); done {
+		t.Fatal("revoked PASS reused")
+	}
+	in.ConfigDigest = "changed"
+	states, _ := Evaluate("/p", []string{"engineering"}, in, "pipeline/lint")
+	if states[0].State != "STALE" {
+		t.Fatal(states)
+	}
+}
