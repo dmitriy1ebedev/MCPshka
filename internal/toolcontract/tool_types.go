@@ -125,10 +125,15 @@ type DockerContainerInput struct {
 }
 
 type DockerLogsInput struct {
+	Since     string `json:"since,omitempty" jsonschema:"RFC3339 timestamp within the last 24 hours; overrides since_seconds for the initial page."`
+	Cursor    string `json:"cursor,omitempty" jsonschema:"Opaque next_cursor for continuation of the same container and filters."`
+	Component string `json:"component,omitempty" jsonschema:"Case-sensitive component substring filter (up to 256 bytes)."`
+	Level     string `json:"level,omitempty" jsonschema:"Exact level filter: ERROR, WARNING or INFO."`
+
 	Container    string "json:\"container\" jsonschema:\"Docker container name.\""
 	SinceSeconds int64  "json:\"since_seconds,omitempty\" jsonschema:\"Lookback window in seconds; defaults to 900 and is capped at 86400.\""
 	Lines        int    "json:\"lines,omitempty\" jsonschema:\"Maximum log lines; defaults to 100 and is capped at 500.\""
-	MaxBytes     int    "json:\"max_bytes,omitempty\" jsonschema:\"Maximum returned log bytes; defaults to 32768 and is capped at 65536.\""
+	MaxBytes     int    "json:\"max_bytes,omitempty\" jsonschema:\"Maximum returned log bytes; defaults to 32768 and is capped at 32768. Each record is capped at 4096 bytes.\""
 }
 
 type DockerRestartInput struct {

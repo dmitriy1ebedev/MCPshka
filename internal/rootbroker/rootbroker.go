@@ -78,6 +78,10 @@ func LoadConfig(path string) (Config, error) {
 }
 
 func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte, error) {
+	if family == "docker" && len(args) > 0 && args[0] == "logs-page" {
+		return runDockerLogsPage(ctx, cfg, args)
+	}
+
 	if family == "storage" {
 		return runStorage(ctx, args)
 	}

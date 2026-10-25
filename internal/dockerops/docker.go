@@ -8,13 +8,12 @@ import (
 	"os"
 	"os/exec"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"mcpshka/internal/brokerclient"
-	"mcpshka/internal/trust"
+	"mcpshka/internal/dockerlogs"
 )
 
 const (
@@ -59,14 +58,7 @@ type Status struct {
 	HealthStatus string `json:"health_status,omitempty"`
 }
 
-type Logs struct {
-	Trust        trust.Label `json:"trust"`
-	Name         string      `json:"name"`
-	SinceSeconds int64       `json:"since_seconds"`
-	Lines        []string    `json:"lines"`
-	Bytes        int         `json:"bytes"`
-	Truncated    bool        `json:"truncated"`
-}
+type Logs = dockerlogs.Result
 
 type Inspect struct {
 	Name           string   `json:"name"`
@@ -472,47 +464,24 @@ func (s *Service) Action(ctx context.Context, name, action string) (Status, erro
 }
 
 func (s *Service) Logs(ctx context.Context, name string, since time.Duration, lines, maxBytes int) (Logs, error) {
-	if !validContainerName(name) {
-		return Logs{}, fmt.Errorf("invalid container name %q", name)
+	return s.LogsPage(ctx, dockerlogs.Query{Container: name, SinceSeconds: int64(since / time.Second), Lines: lines, MaxBytes: maxBytes})
+}
+
+func (s *Service) LogsPage(ctx context.Context, query dockerlogs.Query) (Logs, error) {
+	if s.brokered {
+		// Broker validates independently and reduces the stream before serialization.
+		raw, _ := json.Marshal(query)
+		data, err := brokerclient.Run(ctx, "docker", "logs-page", string(raw))
+		if err != nil {
+			return Logs{}, fmt.Errorf("docker logs request failed: %w", err)
+		}
+		var result Logs
+		if err := json.Unmarshal(data, &result); err != nil {
+			return Logs{}, errors.New("invalid Docker log page response")
+		}
+		return result, nil
 	}
-	if since <= 0 {
-		since = DefaultLogSince
-	}
-	if since > MaxLogSince {
-		since = MaxLogSince
-	}
-	if lines <= 0 {
-		lines = DefaultLogLines
-	}
-	if lines > MaxLogLines {
-		lines = MaxLogLines
-	}
-	if maxBytes <= 0 {
-		maxBytes = DefaultLogBytes
-	}
-	if maxBytes > MaxLogBytes {
-		maxBytes = MaxLogBytes
-	}
-	child, cancel := context.WithTimeout(ctx, commandTimeout)
-	defer cancel()
-	raw, truncated, err := s.run(child, maxBytes,
-		"logs",
-		"--since", strconv.FormatInt(int64(since/time.Second), 10)+"s",
-		"--tail", strconv.Itoa(lines),
-		name,
-	)
-	if err != nil {
-		return Logs{}, fmt.Errorf("docker logs %s: %w: %s", name, err, bounded(raw))
-	}
-	text := strings.TrimRight(string(raw), "\n")
-	var entries []string
-	if text != "" {
-		entries = strings.Split(text, "\n")
-	}
-	return Logs{
-		Trust: trust.Untrusted, Name: name, SinceSeconds: int64(since / time.Second),
-		Lines: entries, Bytes: len(raw), Truncated: truncated,
-	}, nil
+	return dockerlogs.Read(ctx, query, dockerlogs.RunDocker)
 }
 
 func (s *Service) Restart(ctx context.Context, name string) (Status, error) {

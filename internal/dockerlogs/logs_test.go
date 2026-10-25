@@ -1,36 +1,87 @@
 package dockerlogs
 
 import (
- "context"
- "io"
- "strings"
- "testing"
- "time"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"time"
 )
 
 func TestBoundedPagesAndFilters(t *testing.T) {
- stamp := time.Now().UTC().Format(time.RFC3339Nano)+" "
- stdout := stamp+"ERROR [homeassistant.core] "+strings.Repeat("x",100000)+"\n"+stamp+"INFO [other] ignore\n"+stamp+"ERROR [homeassistant.core] second\n"
- run := func(_ context.Context, args []string, out, errOut io.Writer) error { _,err:=io.WriteString(out,stdout); return err }
- q := Query{Container:"homeassistant",Component:"homeassistant.core",Level:"ERROR",Lines:1,MaxBytes:8192}
- first,err:=Read(context.Background(),q,run)
- if err!=nil || len(first.Lines)!=1 || len(first.Lines[0])>MaxRecordBytes || !first.Truncated || first.NextCursor=="" { t.Fatalf("first: %+v %v",first,err) }
- q.Cursor=first.NextCursor
- second,err:=Read(context.Background(),q,run)
- if err!=nil || len(second.Lines)!=1 || !strings.Contains(second.Lines[0],"second") { t.Fatalf("second: %+v %v",second,err) }
- q.Component="other"
- if _,err:=Read(context.Background(),q,run);err==nil { t.Fatal("cursor allowed different filter") }
+	stamp := time.Now().UTC().Format(time.RFC3339Nano) + " "
+	stdout := stamp + "ERROR [homeassistant.core] " + strings.Repeat("x", 100000) + "\n" + stamp + "INFO [other] ignore\n" + stamp + "ERROR [homeassistant.core] second\n"
+	run := func(_ context.Context, args []string, out, errOut io.Writer) error {
+		_, err := io.WriteString(out, stdout)
+		return err
+	}
+	q := Query{Container: "homeassistant", Component: "homeassistant.core", Level: "ERROR", Lines: 1, MaxBytes: 8192}
+	first, err := Read(context.Background(), q, run)
+	if err != nil || len(first.Lines) != 1 || len(first.Lines[0]) > MaxRecordBytes || !first.Truncated || first.NextCursor == "" {
+		t.Fatalf("first: %+v %v", first, err)
+	}
+	q.Cursor = first.NextCursor
+	second, err := Read(context.Background(), q, run)
+	if err != nil || len(second.Lines) != 1 || !strings.Contains(second.Lines[0], "second") {
+		t.Fatalf("second: %+v %v", second, err)
+	}
+	q.Component = "other"
+	if _, err := Read(context.Background(), q, run); err == nil {
+		t.Fatal("cursor allowed different filter")
+	}
 }
 
 func TestStreamsResumeIndependently(t *testing.T) {
- stamp:=time.Now().UTC().Format(time.RFC3339Nano)+" "
- reverse:=false
- run:=func(_ context.Context,_ []string,out,stderr io.Writer)error{
-  if reverse {io.WriteString(stderr,stamp+"ERROR stderr\n");io.WriteString(out,stamp+"INFO stdout\n")}else{io.WriteString(out,stamp+"INFO stdout\n");io.WriteString(stderr,stamp+"ERROR stderr\n")};return nil
- }
- q:=Query{Container:"demo",Lines:1}
- a,err:=Read(context.Background(),q,run);if err!=nil{t.Fatal(err)}
- reverse=true;q.Cursor=a.NextCursor
- b,err:=Read(context.Background(),q,run)
- if err!=nil || len(b.Lines)!=1 || a.Lines[0]==b.Lines[0]{t.Fatalf("lost/duplicate stream: %+v %+v %v",a,b,err)}
+	stamp := time.Now().UTC().Format(time.RFC3339Nano) + " "
+	reverse := false
+	run := func(_ context.Context, _ []string, out, stderr io.Writer) error {
+		if reverse {
+			io.WriteString(stderr, stamp+"ERROR stderr\n")
+			io.WriteString(out, stamp+"INFO stdout\n")
+		} else {
+			io.WriteString(out, stamp+"INFO stdout\n")
+			io.WriteString(stderr, stamp+"ERROR stderr\n")
+		}
+		return nil
+	}
+	q := Query{Container: "demo", Lines: 1}
+	a, err := Read(context.Background(), q, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reverse = true
+	q.Cursor = a.NextCursor
+	b, err := Read(context.Background(), q, run)
+	if err != nil || len(b.Lines) != 1 || a.Lines[0] == b.Lines[0] {
+		t.Fatalf("lost/duplicate stream: %+v %+v %v", a, b, err)
+	}
+}
+
+func TestLimitsAndToolErrors(t *testing.T) {
+	run := func(_ context.Context, args []string, out, stderr io.Writer) error {
+		if args[1] != "--timestamps" {
+			t.Fatal(args)
+		}
+		for i := 0; i < 1000; i++ {
+			io.WriteString(out, strings.Repeat("\x00", 4096)+"\n")
+		}
+		return nil
+	}
+	got, err := Read(context.Background(), Query{Container: "demo", Lines: 9999, MaxBytes: 999999, SinceSeconds: 999999}, run)
+	if err != nil || !got.Truncated || got.NextCursor == "" || got.Bytes > MaxBytes {
+		t.Fatalf("limits: %+v %v", got, err)
+	}
+	raw, _ := json.Marshal(got)
+	if len(raw) > 64<<10 {
+		t.Fatal("broker envelope overflow", len(raw))
+	}
+	failure := func(_ context.Context, _ []string, out, stderr io.Writer) error {
+		io.WriteString(stderr, "UNTRUSTED traceback")
+		return errors.New("UNTRUSTED traceback")
+	}
+	if _, err := Read(context.Background(), Query{Container: "demo"}, failure); err == nil || strings.Contains(err.Error(), "UNTRUSTED") {
+		t.Fatal("log leaked into tool error", err)
+	}
 }

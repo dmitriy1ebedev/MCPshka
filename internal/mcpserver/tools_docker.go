@@ -5,9 +5,9 @@ import (
 	"errors"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/audit"
+	"mcpshka/internal/dockerlogs"
 	"mcpshka/internal/dockerops"
 	"strings"
-	"time"
 )
 
 func registerDockerTools(registry *toolRegistry, d *serverDeps) {
@@ -55,11 +55,10 @@ func registerDockerTools(registry *toolRegistry, d *serverDeps) {
 
 	addTool(registry, &mcp.Tool{
 		Name:        "docker_logs",
-		Description: "Return bounded recent Docker logs for one validated container name with hard time, line and byte caps.",
+		Description: "Read a bounded Docker log page with since/cursor continuation, component and level filters. Oversized records are truncated, never included in tool errors.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in DockerLogsInput) (*mcp.CallToolResult, dockerops.Logs, error) {
-		since := time.Duration(in.SinceSeconds) * time.Second
-		out, err := dockerService.Logs(ctx, in.Container, since, in.Lines, in.MaxBytes)
+		out, err := dockerService.LogsPage(ctx, dockerlogs.Query{Container: in.Container, SinceSeconds: in.SinceSeconds, Since: in.Since, Cursor: in.Cursor, Component: in.Component, Level: in.Level, Lines: in.Lines, MaxBytes: in.MaxBytes})
 		return nil, out, err
 	})
 

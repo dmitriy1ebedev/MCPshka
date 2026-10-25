@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 )
 
 func TestListIsBounded(t *testing.T) {
@@ -141,28 +140,6 @@ func TestStatusRejectsAmbiguousDockerOutput(t *testing.T) {
 		})
 		if got, err := s.Status(context.Background(), "homeassistant"); err == nil {
 			t.Fatalf("unexpectedly accepted %q: %+v", raw, got)
-		}
-	}
-}
-
-func TestLogsClampLimits(t *testing.T) {
-	var gotMax int
-	var gotArgs []string
-	run := func(ctx context.Context, maxBytes int, args ...string) ([]byte, bool, error) {
-		gotMax = maxBytes
-		gotArgs = append([]string(nil), args...)
-		return []byte("one\ntwo\n"), true, nil
-	}
-	out, err := newService(nil, nil, run).Logs(context.Background(), "demo", 48*time.Hour, 9999, 999999)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gotMax != MaxLogBytes || out.SinceSeconds != int64(MaxLogSince/time.Second) || !out.Truncated {
-		t.Fatalf("unexpected logs: %+v max=%d", out, gotMax)
-	}
-	for _, want := range []string{"logs", "--tail", "500", "demo"} {
-		if !slices.Contains(gotArgs, want) {
-			t.Fatalf("missing %q in %#v", want, gotArgs)
 		}
 	}
 }
