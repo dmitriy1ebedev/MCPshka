@@ -4,10 +4,47 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 )
+
+// fakeSSH installs a script answering like the TV: without a terminal it
+// prints noTTY (stderr when it starts with "!"), with -tt it prints tty.
+func fakeSSH(t *testing.T, noTTY, tty string) {
+	dir := t.TempDir()
+	emit := func(s string) string {
+		if strings.HasPrefix(s, "!") {
+			return "echo '" + s[1:] + "' >&2; exit 255"
+		}
+		return "echo '" + s + "'"
+	}
+	script := "#!/bin/sh\nif [ \"$1\" = -tt ]; then " + emit(tty) + "; else " + emit(noTTY) + "; fi\n"
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := sshBin
+	sshBin = filepath.Join(dir, "ssh")
+	t.Cleanup(func() { sshBin = old })
+}
+
+func TestRunningAppsFallsBackToTerminalAndExplainsFailure(t *testing.T) {
+	fakeSSH(t, `{"returnValue":true,"running":[{"id":"io.pip"}]}`, "!unused")
+	if out, err := runningApps(t.Context(), "192.0.2.1"); err != nil || !strings.Contains(out, `"io.pip"`) {
+		t.Fatalf("no-tty answer: %q %v", out, err)
+	}
+	fakeSSH(t, "!PTY allocation request failed", `{"returnValue":true,"running":[]}`)
+	if out, err := runningApps(t.Context(), "192.0.2.1"); err != nil || !strings.Contains(out, "returnValue") {
+		t.Fatalf("tty fallback: %q %v", out, err)
+	}
+	fakeSSH(t, "!luna-send-pub: not found", "!luna-send-pub: not found")
+	if _, err := runningApps(t.Context(), "192.0.2.1"); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("TV's reason lost: %v", err)
+	}
+}
 
 func TestClosedDeveloperPortFails(t *testing.T) {
 	r := Test(t.Context(), "127.0.0.9", "io.app", "", time.Millisecond)

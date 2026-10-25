@@ -17,6 +17,7 @@ import (
 // only) and its known_hosts; reads need no Face ID.
 var (
 	KeyDir  = "/var/lib/mcpshka/lg-tv"
+	sshBin  = "ssh"
 	Go2RTC  = "http://127.0.0.1:1984"
 	sshOpts = []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "LogLevel=ERROR", "-o", "HostKeyAlgorithms=+ssh-rsa", "-o", "PubkeyAcceptedKeyTypes=+ssh-rsa", "-p", "9922"}
 )
@@ -42,8 +43,47 @@ func tvSSH(ctx context.Context, ip string, tty bool, command string) (string, er
 	args = append(args, "-o", "UserKnownHostsFile="+filepath.Join(KeyDir, "known_hosts"), "-i", filepath.Join(KeyDir, "prisoner_key"), "prisoner@"+ip, command)
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "ssh", args...).Output()
+	var stderr strings.Builder
+	cmd := exec.CommandContext(ctx, sshBin, args...)
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		// The TV's own words (jail, PTY, unknown command) make an UNKNOWN
+		// fact actionable instead of a bare "unreachable".
+		if msg := strings.TrimSpace(stderr.String()); msg != "" {
+			err = fmt.Errorf("%w: %s", err, tail(msg, 200))
+		}
+	}
 	return string(out), err
+}
+
+func tail(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return "…" + s[len(s)-n:]
+}
+
+// runningApps asks applicationManager which apps run. Developer Mode's jail
+// allows only luna-send-pub; it answers without a terminal on current
+// firmware, older ones want one, so a terminal is the fallback.
+func runningApps(ctx context.Context, ip string) (string, error) {
+	const q = `/usr/bin/luna-send-pub -n 1 luna://com.webos.applicationManager/running '{}'`
+	out, err := tvSSH(ctx, ip, false, q)
+	if strings.Contains(out, "returnValue") {
+		return out, nil
+	}
+	out2, err2 := tvSSH(ctx, ip, true, q)
+	if strings.Contains(out2, "returnValue") {
+		return out2, nil
+	}
+	if err == nil {
+		err = err2
+	}
+	if err == nil {
+		err = fmt.Errorf("no answer: %q", tail(strings.TrimSpace(out+out2), 200))
+	}
+	return "", err
 }
 
 // consumerRate samples go2rtc's bytes sent to the TV's consumers of stream.
@@ -101,10 +141,10 @@ func Test(ctx context.Context, ip, app, stream string, gap time.Duration) TestRe
 	} else {
 		add("installed", "PASS", app+" "+a.Version)
 	}
-	running, err := tvSSH(ctx, ip, true, `luna-send-pub -n 1 luna://com.webos.applicationManager/running '{}'`)
+	running, err := runningApps(ctx, ip)
 	switch {
-	case err != nil && running == "":
-		add("running", "UNKNOWN", "applicationManager unreachable")
+	case err != nil:
+		add("running", "UNKNOWN", "applicationManager: "+err.Error())
 	case strings.Contains(running, `"`+app+`"`):
 		add("running", "PASS", app+" is running")
 	default:
