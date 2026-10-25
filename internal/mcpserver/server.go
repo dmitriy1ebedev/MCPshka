@@ -21,7 +21,6 @@ import (
 	"mcpshka/internal/artifacts"
 	"mcpshka/internal/audit"
 	"mcpshka/internal/authn"
-	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/controlplane"
 	"mcpshka/internal/filesystem"
 	"mcpshka/internal/gitops"
@@ -32,10 +31,12 @@ import (
 	"mcpshka/internal/networkops"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/project"
+	"mcpshka/internal/projectjobs"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectprofile"
 	"mcpshka/internal/selfheal"
 	"mcpshka/internal/systemdsvc"
+	"mcpshka/internal/trafficcompat"
 	"mcpshka/internal/verify"
 	"mcpshka/internal/workbenchruntime"
 )
@@ -214,192 +215,25 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	return s
 }
 
-type trafficRouteCompatPlan struct {
-	Operation      string
-	BrokerArgs     []string
-	IdempotencyKey string
-}
+type trafficRouteCompatPlan = trafficcompat.Plan
 
-func parseTrafficRouteCompat(command string, args []string) (trafficRouteCompatPlan, bool, error) {
-	command = strings.TrimSpace(command)
-	if (command != "mcpshka" && command != "/usr/local/bin/mcpshka") || len(args) == 0 || args[0] != "traffic-route" {
-		return trafficRouteCompatPlan{}, false, nil
-	}
-	tail := args[1:]
-	if len(tail) == 0 {
-		return trafficRouteCompatPlan{}, true, errors.New("usage: mcpshka traffic-route [start|status|report] ...")
-	}
-	switch tail[0] {
-	case "start":
-		if len(tail) != 9 || tail[1] != "--client" || tail[3] != "--mac" || tail[5] != "--duration" || tail[7] != "--request-id" {
-			return trafficRouteCompatPlan{}, true, errors.New("usage: mcpshka traffic-route start --client <ipv4> --mac <mac> --duration <10..900> --request-id <id>")
-		}
-		requestID := strings.TrimSpace(tail[8])
-		if requestID == "" || len(requestID) > 128 || strings.ContainsAny(requestID, "\x00\r\n\t") {
-			return trafficRouteCompatPlan{}, true, errors.New("invalid traffic-route request id")
-		}
-		return trafficRouteCompatPlan{
-			Operation: "start",
-			BrokerArgs: []string{
-				"start", "--client", tail[2], "--mac", tail[4], "--duration", tail[6],
-				"--root", "/var/lib/diag/traffic-runs",
-			},
-			IdempotencyKey: "compat-traffic-route:" + requestID,
-		}, true, nil
-	case "status", "report":
-		if len(tail) != 3 || tail[1] != "--run" {
-			return trafficRouteCompatPlan{}, true, fmt.Errorf("usage: mcpshka traffic-route %s --run <run_id>", tail[0])
-		}
-		return trafficRouteCompatPlan{
-			Operation:  tail[0],
-			BrokerArgs: []string{tail[0], "--run", tail[2], "--root", "/var/lib/diag/traffic-runs", "--json"},
-		}, true, nil
-	default:
-		return trafficRouteCompatPlan{}, true, fmt.Errorf("unsupported traffic-route operation %q", tail[0])
-	}
-}
+var parseTrafficRouteCompat = trafficcompat.Parse
 
-func runTrafficRouteCompat(
-	ctx context.Context,
-	manager *jobs.Manager,
-	store *idempotency.Store,
-	in ExecStartInput,
-	plan trafficRouteCompatPlan,
-) (jobs.Snapshot, error) {
-	if len(in.Env) != 0 || strings.TrimSpace(in.ApprovalToken) != "" {
-		return jobs.Snapshot{}, errors.New("traffic-route compatibility shim does not accept env or approval_token")
-	}
-	cwd, err := manager.Policy().CheckWorkdir(in.Workdir)
-	if err != nil {
-		return jobs.Snapshot{}, err
-	}
-	if _, err := manager.Policy().DecideCommandForWorkdir(in.Command, in.Args, cwd); err != nil {
-		return jobs.Snapshot{}, err
-	}
-
-	runBroker := func() (string, error) {
-		raw, err := brokerclient.Run(ctx, "diag-traffic", plan.BrokerArgs...)
-		return string(raw), err
-	}
-	var output string
-	if plan.Operation == "start" {
-		payload := struct {
-			BrokerArgs []string
-		}{BrokerArgs: plan.BrokerArgs}
-		output, err = runIdempotent(store, plan.IdempotencyKey, "compat_traffic_route_start", payload, runBroker)
-	} else {
-		output, err = runBroker()
-	}
-	if err != nil {
-		return jobs.Snapshot{}, err
-	}
-	if logger := manager.AuditLogger(); logger != nil {
-		_ = logger.Log(audit.Event{
-			Type: "compat_traffic_route", Command: in.Command, Args: in.Args, Workdir: cwd, Result: "ok",
-			Details: map[string]any{"operation": plan.Operation},
-		})
-	}
-	return manager.StartWithOptions(
-		"/usr/bin/printf",
-		[]string{"%s", output},
-		cwd,
-		jobs.StartOptions{
-			OutputLimitBytes: 128 * 1024,
-			Timeout:          10 * time.Second,
-			MemoryLimitBytes: 64 * 1024 * 1024,
-			CPUTimeLimit:     5 * time.Second,
-			ProcessLimit:     4,
-			CPUQuotaPercent:  100,
-		},
-	)
+func runTrafficRouteCompat(ctx context.Context, manager *jobs.Manager, store *idempotency.Store, in ExecStartInput, plan trafficRouteCompatPlan) (jobs.Snapshot, error) {
+	return trafficcompat.Run(ctx, manager, store, in, plan)
 }
 
 func runIdempotent[T any](store *idempotency.Store, key, operation string, payload any, fn func() (T, error)) (T, error) {
-	var zero T
-	if strings.TrimSpace(key) == "" {
-		return fn()
-	}
-	fingerprint, err := idempotency.Fingerprint(operation, payload)
-	if err != nil {
-		return zero, err
-	}
-	begin, err := store.Begin(key, operation, fingerprint)
-	if err != nil {
-		return zero, err
-	}
-	if !begin.Fresh {
-		var replay T
-		state, readErr := store.ReadResult(key, operation, fingerprint, &replay)
-		if readErr != nil {
-			return zero, readErr
-		}
-		switch state {
-		case idempotency.Completed:
-			return replay, nil
-		case idempotency.Failed:
-			if begin.Entry.Error == "" {
-				return zero, errors.New("previous idempotent attempt failed")
-			}
-			return zero, errors.New("previous idempotent attempt failed: " + begin.Entry.Error)
-		case idempotency.Pending:
-			return zero, errors.New("idempotent operation is PENDING; previous outcome is unknown, reconcile state before retrying with a new key")
-		default:
-			return zero, fmt.Errorf("invalid idempotency state %q", state)
-		}
-	}
-
-	out, err := fn()
-	if err != nil {
-		var unknown interface{ UnknownOutcome() bool }
-		if errors.As(err, &unknown) && unknown.UnknownOutcome() {
-			return zero, err
-		}
-		if persistErr := store.Fail(key, operation, fingerprint, err); persistErr != nil {
-			return zero, fmt.Errorf("%w; additionally failed to persist idempotency failure: %v", err, persistErr)
-		}
-		return zero, err
-	}
-	if err := store.Complete(key, operation, fingerprint, out); err != nil {
-		return zero, fmt.Errorf("operation completed but idempotency completion could not be persisted; outcome is unknown: %w", err)
-	}
-	return out, nil
+	return idempotency.Run(store, key, operation, payload, fn)
 }
 
 const (
-	goTestMemoryLimit  = int64(1536 * 1024 * 1024)
-	goTestCPUTimeLimit = time.Hour
+	goTestMemoryLimit  = projectjobs.TestMemoryLimit
+	goTestCPUTimeLimit = projectjobs.TestCPUTimeLimit
 )
 
-func projectJobOptions(timeoutSeconds, outputLimitBytes int64) jobs.StartOptions {
-	opts := jobs.StartOptions{OutputLimitBytes: outputLimitBytes}
-	if timeoutSeconds <= 0 {
-		return opts
-	}
-	maxSeconds := int64(jobs.MaxJobTimeout / time.Second)
-	if timeoutSeconds > maxSeconds {
-		opts.Timeout = jobs.MaxJobTimeout
-	} else {
-		opts.Timeout = time.Duration(timeoutSeconds) * time.Second
-	}
-	return opts
-}
-
-func profileJobOptions(plan projectprofile.Plan, requestedTimeout, requestedOutput int64) jobs.StartOptions {
-	timeout := plan.TimeoutSeconds
-	if requestedTimeout > 0 && requestedTimeout < timeout {
-		timeout = requestedTimeout
-	}
-	output := plan.OutputLimitBytes
-	if requestedOutput > 0 && requestedOutput < output {
-		output = requestedOutput
-	}
-	opts := projectJobOptions(timeout, output)
-	if plan.Profile == "mcpshka" {
-		opts.PrivateTemp = true
-		opts.Env = map[string]string{"GOMAXPROCS": "2"}
-	}
-	return opts
-}
+var projectJobOptions = projectjobs.Options
+var profileJobOptions = projectjobs.ProfileOptions
 
 func RunStdio(ctx context.Context) error {
 	manager, files, coordinator, stop, err := newServicesFromEnv()
