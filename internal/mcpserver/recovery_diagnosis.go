@@ -8,6 +8,7 @@ import (
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/knowledge"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/recoverydiagnosis"
 	"mcpshka/internal/searchindex"
@@ -160,7 +161,7 @@ func recoveryDiagnosis(ctx context.Context, m *jobs.Manager, s *projectlease.Ser
 		}
 	}
 	if len(out.Findings) > 0 {
-		store, e := knowledgeStore(m)
+		store, e := knowledge.FromDatabase(m.Database())
 		index := &searchindex.Index{}
 		if e == nil {
 			e = index.Reindex(ctx, &searchindex.KnowledgeSource{Store: store}, 1000, searchindex.DefaultMaxBytes)

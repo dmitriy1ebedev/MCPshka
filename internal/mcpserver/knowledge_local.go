@@ -83,7 +83,7 @@ func importChat(ctx context.Context, m *jobs.Manager, in KnowledgeChatInput) (Kn
 		return out, e
 	}
 	defer f.Close()
-	s, e := knowledgeStore(m)
+	s, e := knowledge.FromDatabase(m.Database())
 	if e != nil {
 		return out, e
 	}
@@ -106,7 +106,7 @@ func registerKnowledgeLocal(r *toolRegistry, m *jobs.Manager) {
 		return nil, out, e
 	})
 	addTool(r, &mcp.Tool{Name: "knowledge_local_read", Description: "Owner-local article inspection including private imported articles and optional revision history. Secrets are masked. Separate permission from the external-provider knowledge_read projection; never use this tool to export to a provider.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in KnowledgeLocalInput) (*mcp.CallToolResult, knowledge.Record, error) {
-		s, e := knowledgeStore(m)
+		s, e := knowledge.FromDatabase(m.Database())
 		if e != nil {
 			return nil, knowledge.Record{}, e
 		}

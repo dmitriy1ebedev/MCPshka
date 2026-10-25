@@ -14,6 +14,7 @@ import (
 	"mcpshka/internal/hosttriage"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/knowledge"
+	"mcpshka/internal/knowledgeops"
 	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/selfheal"
 	"mcpshka/internal/systemdsvc"
@@ -135,7 +136,7 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 			return healthSample("ok", map[string]any{"revision": revision, "authority": "canonical_sqlite", "records": "not_returned"})
 		}},
 		{Name: "search_index", Read: func(ctx context.Context) (healthlayer.Sample, error) {
-			v, e := indexHealth(ctx, m)
+			v, e := knowledgeops.IndexStatus(ctx, m)
 			if e != nil {
 				return healthlayer.Sample{}, e
 			}
