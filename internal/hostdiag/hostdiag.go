@@ -161,11 +161,14 @@ func Diagnose(ctx context.Context, symptom string, events *Events, gap time.Dura
 	for _, u := range Services {
 		dir := filepath.Join(Cgroup, "system.slice", u)
 		cur, max := num(filepath.Join(dir, "pids.current")), num(filepath.Join(dir, "pids.max"))
+		if cur < 0 {
+			continue // service not present on this host
+		}
 		nproc := "?"
 		if pids := strings.Fields(readString(filepath.Join(dir, "cgroup.procs"))); len(pids) > 0 {
 			nproc = nprocLimit(pids[0])
 		}
-		x.fact("tasks:"+u, max > 0 && cur >= max*9/10, cur < 0, fmt.Sprintf("tasks %d/%s, RLIMIT_NPROC %s", cur, limitString(max), nproc), "")
+		x.fact("tasks:"+u, max > 0 && cur >= max*9/10, false, fmt.Sprintf("tasks %d/%s, RLIMIT_NPROC %s", cur, limitString(max), nproc), "")
 	}
 
 	if events == nil {

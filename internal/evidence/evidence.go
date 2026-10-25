@@ -145,7 +145,7 @@ func RequiredGates(roadmap, step string) ([]string, error) {
 		if m := gatesLine.FindStringSubmatch(line); m != nil {
 			var out []string
 			for _, g := range strings.Split(m[1], ",") {
-				g = strings.ToLower(strings.Trim(strings.TrimSpace(g), "`*."))
+				g = strings.ToLower(strings.Trim(g, " \t`*."))
 				if !slices.Contains(Gates, g) {
 					return nil, errors.New("unknown gate " + g)
 				}
