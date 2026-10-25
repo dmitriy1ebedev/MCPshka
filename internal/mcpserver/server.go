@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"mime"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -27,18 +25,17 @@ import (
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/laneprovider"
+	"mcpshka/internal/mcptransport"
 	"mcpshka/internal/mission"
 	"mcpshka/internal/networkops"
-	"mcpshka/internal/policy"
 	"mcpshka/internal/project"
 	"mcpshka/internal/projectjobs"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectprofile"
-	"mcpshka/internal/selfheal"
+	"mcpshka/internal/serverruntime"
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/trafficcompat"
 	"mcpshka/internal/verify"
-	"mcpshka/internal/workbenchruntime"
 )
 
 const Version = "0.1.196"
@@ -278,53 +275,11 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 	if err != nil {
 		return fmt.Errorf("passkey listener setup: %w", err)
 	}
-	var portalServer *http.Server
-	var portalErrors chan error
+	var portalHandler http.Handler
 	if portalListener != nil {
-		portalServer = &http.Server{Handler: passkeyOnlyHandler(connector), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
-		portalErrors = make(chan error, 1)
-		go func() { portalErrors <- portalServer.Serve(portalListener) }()
-		defer portalServer.Close()
+		portalHandler = passkeyOnlyHandler(connector)
 	}
-
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           mainHandler,
-		ReadHeaderTimeout: 5 * time.Second,
-		IdleTimeout:       90 * time.Second,
-	}
-	errCh := make(chan error, 1)
-	go func() { errCh <- srv.ListenAndServe() }()
-
-	select {
-	case err := <-portalErrors:
-		_ = srv.Close()
-		if errors.Is(err, http.ErrServerClosed) {
-			return errors.New("passkey portal stopped unexpectedly")
-		}
-		return fmt.Errorf("passkey portal: %w", err)
-	case err := <-errCh:
-		if errors.Is(err, http.ErrServerClosed) {
-			return nil
-		}
-		return err
-	case <-ctx.Done():
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if portalServer != nil {
-			if err := portalServer.Shutdown(shutdownCtx); err != nil {
-				return err
-			}
-		}
-		if err := srv.Shutdown(shutdownCtx); err != nil {
-			return err
-		}
-		err := <-errCh
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			return err
-		}
-		return nil
-	}
+	return mcptransport.Serve(ctx, addr, mainHandler, portalListener, portalHandler)
 }
 
 func HTTPHandler(manager *jobs.Manager, args ...any) http.Handler {
@@ -371,135 +326,22 @@ func httpHandlers(manager *jobs.Manager, files *filesystem.Service, authenticato
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true},
 	)
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status":  "ok",
-			"name":    "MCPshka",
-			"version": Version,
-		})
-	})
-	mux.Handle("/mcp", bearerAuth(authenticator, mcpHandler))
-	mux.Handle("/artifacts/", bearerAuth(authenticator, artifactDownloadHandler(artifactManager)))
-	return mux, mcpHandler
+	return mcptransport.Mux(Version, authenticator, artifactManager, mcpHandler), mcpHandler
 }
 
 func artifactDownloadHandler(manager *artifacts.Manager) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		id := strings.TrimPrefix(r.URL.Path, "/artifacts/")
-		if id == "" || strings.Contains(id, "/") {
-			http.NotFound(w, r)
-			return
-		}
-		ticket, file, err := manager.Open(id)
-		if err != nil {
-			switch {
-			case errors.Is(err, artifacts.ErrExpired):
-				http.Error(w, "artifact ticket expired", http.StatusGone)
-			case errors.Is(err, artifacts.ErrChanged):
-				http.Error(w, "artifact changed since ticket creation", http.StatusConflict)
-			default:
-				http.NotFound(w, r)
-			}
-			return
-		}
-		defer file.Close()
-
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Content-Type", ticket.ContentType)
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": ticket.Name}))
-		http.ServeContent(w, r, ticket.Name, ticket.ModTime, file)
-	})
+	return mcptransport.ArtifactDownloadHandler(manager)
 }
-
 func bearerAuth(authenticator *authn.Authenticator, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		header := r.Header.Get("Authorization")
-		token, ok := strings.CutPrefix(header, "Bearer ")
-		if !ok || authenticator == nil {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		identity, err := authenticator.Authenticate(token)
-		if err != nil {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			http.Error(w, "unauthorized", http.StatusUnauthorized)
-			return
-		}
-		next.ServeHTTP(w, r.WithContext(authn.WithIdentity(r.Context(), identity)))
-	})
+	return mcptransport.BearerAuth(authenticator, next)
 }
 
 func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordinator, func(), error) {
-	if _, err := selfheal.FromEnvironment(); err != nil {
-		return nil, nil, nil, nil, err
-	}
-	stateDir := os.Getenv("MCPSHKA_STATE_DIR")
-	if stateDir == "" {
-		stateDir = "/var/lib/mcpshka/jobs"
-	}
-	auditPath := os.Getenv("MCPSHKA_AUDIT_PATH")
-	if auditPath == "" {
-		auditPath = filepath.Join(filepath.Dir(stateDir), "audit.jsonl")
-	}
-	logger, err := audit.New(auditPath, 2*1024*1024)
+	manager, files, stopServices, err := serverruntime.NewFromEnvironment()
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	p := policy.Default()
-	if profile := strings.TrimSpace(os.Getenv("MCPSHKA_DEFAULT_ROLE_PROFILE")); profile != "" {
-		if err := p.SetDefaultProfile(profile); err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("MCPSHKA_DEFAULT_ROLE_PROFILE: %w", err)
-		}
-	}
-	if raw := strings.TrimSpace(os.Getenv("MCPSHKA_PROJECT_PROFILES")); raw != "" {
-		var overrides map[string]string
-		if err := json.Unmarshal([]byte(raw), &overrides); err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("MCPSHKA_PROJECT_PROFILES: %w", err)
-		}
-		for root, profile := range overrides {
-			if err := p.SetProjectProfile(root, profile); err != nil {
-				return nil, nil, nil, nil, fmt.Errorf("MCPSHKA_PROJECT_PROFILES %q: %w", root, err)
-			}
-		}
-	}
-	manager, err := jobs.NewWithAudit(stateDir, p, logger)
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	manager.UseHostHeavyQueue()
-	// Project tests run only through the sealed root Workbench recipe.
-	// Registered profiles let any onboarded repository run its sealed test.
-	projectprofile.SetRegistry(manager.Database())
-	manager.SetExternalRuntime(workbenchruntime.New(p))
-	scopeMode := strings.ToLower(strings.TrimSpace(os.Getenv("MCPSHKA_JOB_SCOPES")))
-	if scopeMode != "0" && scopeMode != "false" && scopeMode != "off" {
-		if err := manager.EnableSystemdScopes(); err != nil {
-			return nil, nil, nil, nil, fmt.Errorf("enable per-job systemd scopes: %w", err)
-		}
-	}
-	files := filesystem.NewWithAudit(p, logger)
-	stopReaper := manager.StartReaper(10*time.Minute, 24*time.Hour)
-	stopPruner := func() {}
-	if db := manager.Database(); db != nil {
-		stopPruner = idempotency.StartPruner(db, 10*time.Minute, func(n int, err error) {
-			result := fmt.Sprintf("%d expired receipts removed", n)
-			if err != nil {
-				result = err.Error()
-			}
-			_ = logger.Log(audit.Event{Type: "idempotency_pruned", Result: result})
-		})
-	}
+	logger := manager.AuditLogger()
 	coordinator := newWorkflowCoordinator(manager)
 	coordinator.leases.MaintainManaged(manager, coordinator.deploys)
 	stopMaintenance := startWorkflowMaintenance(10*time.Second, coordinator.Maintain, func(err error) {
@@ -513,29 +355,12 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordina
 		if err := stopMaintenance(5 * time.Second); err != nil {
 			_ = logger.Log(audit.Event{Type: "workflow_maintenance_shutdown", Result: err.Error()})
 		}
-		stopReaper()
-		stopPruner()
-		if err := manager.Close(5 * time.Second); err != nil {
-			_ = logger.Log(audit.Event{Type: "manager_shutdown_error", Result: err.Error()})
-		}
+		stopServices()
 	}
 	return manager, files, coordinator, stop, nil
 }
 
-func requireLoopbackAddr(addr string) error {
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return fmt.Errorf("invalid MCPSHKA_HTTP_ADDR: %w", err)
-	}
-	if strings.EqualFold(host, "localhost") {
-		return nil
-	}
-	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		return fmt.Errorf("mcp-http currently requires a loopback bind address, got %q", addr)
-	}
-	return nil
-}
+func requireLoopbackAddr(addr string) error { return mcptransport.RequireLoopbackAddr(addr) }
 
 // rawJSONSchemas describes embedded raw JSON as any JSON value.
 var rawJSONSchemas = map[reflect.Type]*jsonschema.Schema{reflect.TypeFor[json.RawMessage](): {}}
