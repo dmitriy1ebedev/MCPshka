@@ -180,7 +180,7 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 
 	addTool(registry, &mcp.Tool{
 		Name:        "project_test",
-		Description: "Choose a bounded test strategy from project markers and start it as a normal MCPshka job without shell interpretation.",
+		Description: "Choose a bounded test strategy from project markers and start it as a normal MCPshka job without shell interpretation. packages/run (targeted) run on the working tree, uncommitted changes included. Without them an onboarded repository runs its sealed profile test on the exact committed HEAD: commit first with project_commit (no raw git needed), then test.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectTestInput) (*mcp.CallToolResult, ProjectTestResult, error) {
 		payload := struct {
