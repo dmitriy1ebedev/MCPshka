@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -58,6 +59,13 @@ func registerDockerTerminalTools(r *toolRegistry) {
 		out, e := terminalCall(ctx, rootbroker.TerminalInput{Action: "status", ID: in.ID, Container: in.Container, Cursor: in.Cursor})
 		return nil, out, e
 	})
+	toolPreflights["docker_terminal_open"] = func(ctx context.Context, in map[string]any) error {
+		container, _ := in["container"].(string)
+		if _, err := terminalCall(ctx, rootbroker.TerminalInput{Action: "status", Container: container}); err != nil && strings.Contains(err.Error(), "not allowlisted") {
+			return fmt.Errorf("container %q is not allowlisted for terminals, so no approval can open one; for Home Assistant use ha_inventory and ha_config_read", container)
+		}
+		return nil
+	}
 	addTool(r, &mcp.Tool{Name: "docker_terminal_open", Description: "Open one approval-gated interactive Docker TTY in an explicitly allowlisted container. Dedicated non-root shell UID, read-only filesystem, bounded resources and lifetime. One writer per immutable container ID; no raw Docker socket or root shell.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, _ *mcp.CallToolRequest, in DockerTerminalOpenInput) (*mcp.CallToolResult, rootbroker.TerminalStatus, error) {
 		out, e := terminalCall(ctx, rootbroker.TerminalInput{Action: "open", Container: in.Container, Key: in.IdempotencyKey})
 		return nil, out, e

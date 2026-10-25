@@ -244,6 +244,13 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	token, _ := input["contract_approval_token"].(string)
 	cleanupFingerprint, _ := input["expected_fingerprint"].(string)
 	irreversible := c.Irreversible && !(tool.Name == "project_cleanup_candidates" && cleanupFingerprint == "")
+	// A target that can never run is refused before any approval is asked
+	// for (a grant would not help).
+	if pre := toolPreflights[tool.Name]; pre != nil {
+		if err := pre(ctx, input); err != nil {
+			return nil, nil, err
+		}
+	}
 	// Check missing authorization before creating a held receipt. The caller
 	// can obtain a grant and submit this same untouched request once.
 	if irreversible && token == "" {
@@ -375,3 +382,8 @@ func authorizeTool(ctx context.Context, tool *mcp.Tool) error {
 	}
 	return nil
 }
+
+// toolPreflights reject requests that no approval could make runnable; they
+// run before APPROVAL_REQUIRED and before mutation_approval_request records
+// anything.
+var toolPreflights = map[string]func(context.Context, map[string]any) error{}

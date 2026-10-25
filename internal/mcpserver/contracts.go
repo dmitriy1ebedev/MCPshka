@@ -539,6 +539,11 @@ func registerContractTools(r *toolRegistry) {
 		if err != nil {
 			return nil, approval.Request{}, err
 		}
+		if pre := toolPreflights[in.Tool]; pre != nil {
+			if err := pre(ctx, normalized); err != nil {
+				return nil, approval.Request{}, err
+			}
+		}
 		payload := make(map[string]any, len(normalized))
 		for k, v := range normalized {
 			if k != "contract_approval_token" {

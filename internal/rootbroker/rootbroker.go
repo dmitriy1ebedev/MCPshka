@@ -111,6 +111,9 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	if family == "docker-smoke" {
 		return runDockerSmoke(ctx, args)
 	}
+	if family == "ha-config" {
+		return runHAConfig(args)
+	}
 	if family == "approved-task" {
 		return runApprovedTask(ctx, args)
 	}

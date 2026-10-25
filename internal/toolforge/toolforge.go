@@ -25,7 +25,7 @@ type Tool struct {
 	ReadOnly    bool   `json:"read_only"`
 	HasContract bool   `json:"has_contract"`
 	HasReady    bool   `json:"has_readiness"`
-	Calls       int    `json:"calls"` // from the audit log window
+	Calls       int    `json:"calls"` // from the audit log; -1 unknown (reads are not audited)
 }
 
 type Finding struct {
@@ -72,7 +72,7 @@ func Audit(tools []Tool) []Finding {
 		if !t.HasReady {
 			out = append(out, Finding{"no_readiness", []string{t.Name}, "no readiness contract: capability_selftest cannot say whether it works"})
 		}
-		if t.Calls == 0 {
+		if t.Calls == 0 && !t.ReadOnly {
 			out = append(out, Finding{"unused", []string{t.Name}, "never called in the audit window: merge into a broader tool or remove if obsolete"})
 		}
 		fam, _, _ := strings.Cut(t.Name, "_")

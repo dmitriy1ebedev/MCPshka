@@ -212,6 +212,8 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 	registerWebOSDeploy(r)
 	registerWebOSTest(r)
 	registerHAConfig(r)
+	registerToolForge(r, defaultAuditPath())
+	registerAdminCoverage(r)
 	registerToolInvoke(r)
 	registerIntegrationShip(r)
 	tools := make([]*mcp.Tool, 0, len(r.catalog))
@@ -338,8 +340,12 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 		out.Candidates = append(out.Candidates, c)
 	}
 	out.Code = "OK"
-	if len(out.Candidates) == 0 {
-		out.Code = "NO_AUTHORIZED_MATCH"
+	switch {
+	case len(out.Candidates) == 0 || (len(matches) > 0 && matches[0].score < 3):
+		// Only guide-category words matched, or nothing: no tool does this.
+		out.Code, out.Instructions = "CAPABILITY_MISSING", "No tool covers this goal. Chain existing tools with tool_forge action=compose (Face ID), or record it with tool_forge action=request for an agent and a release; do not present a diagnostic tool as the solution."
+	case changeGoal(goal) && allReadOnly(out.Candidates):
+		out.Code, out.Instructions = "CAPABILITY_PARTIAL", "Only read-only tools match a goal that changes something: they observe, they do not perform the change. Look for a mutating tool or use tool_forge."
 	}
 	// A single large schema must fall back to standard discovery, never be truncated.
 	for len(out.Candidates) > 0 {
@@ -459,4 +465,24 @@ func readinessHint(rd CapabilityReadiness) string {
 		return rd.State + ": " + rd.Reason
 	}
 	return rd.State
+}
+
+var changeWords = []string{"настро", "измен", "добав", "переимен", "удал", "созда", "установ", "включ", "экспорт", "change", "add", "rename", "delete", "remove", "create", "configure", "set ", "install", "export"}
+
+func changeGoal(goal string) bool {
+	for _, w := range changeWords {
+		if strings.Contains(goal, w) {
+			return true
+		}
+	}
+	return false
+}
+
+func allReadOnly(cs []CapabilityCandidate) bool {
+	for _, c := range cs {
+		if c.Effect != "read_only" {
+			return false
+		}
+	}
+	return len(cs) > 0
 }

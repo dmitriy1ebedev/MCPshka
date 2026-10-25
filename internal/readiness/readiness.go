@@ -108,6 +108,14 @@ var capabilityContracts = []struct {
 	{"host_diagnose", capabilityContract{privilege: "service_uid", required: []string{"broker"}, optional: []string{"resources"}}},
 	{"host_", capabilityContract{privilege: "service_uid", optional: []string{"resources", "broker"}}},
 	{"health_snapshot", capabilityContract{privilege: "service_uid"}},
+	{"ha_", capabilityContract{privilege: "service_uid", required: []string{"critical_services"}}},
+	{"tool_forge", capabilityContract{privilege: "face_id", directories: []string{"/var/lib/mcpshka/toolforge"}}},
+}
+
+// Declared reports whether name has a readiness contract.
+func Declared(name string) bool {
+	_, ok := contractFor(name)
+	return ok
 }
 
 func contractFor(name string) (capabilityContract, bool) {

@@ -9,7 +9,7 @@ func catalog() map[string]Tool {
 		"ha_states":        {Name: "ha_states", Description: "List Home Assistant entity states with domain filter", ReadOnly: true, HasReady: true, Calls: 5},
 		"ha_state":         {Name: "ha_state", Description: "List Home Assistant entity states with domain filter for one", ReadOnly: true, HasReady: true, Calls: 0},
 		"ha_service_call":  {Name: "ha_service_call", Description: "Call a Home Assistant service", HasContract: true, Calls: 3},
-		"docker_restart":   {Name: "docker_restart", Description: "Restart a container", Calls: 1},
+		"docker_restart":   {Name: "docker_restart", Description: "Restart a container", Calls: 0},
 		"tool_invoke":      {Name: "tool_invoke", ReadOnly: true},
 		"x_existing_combo": {Name: "x_existing_combo", ReadOnly: true},
 	}

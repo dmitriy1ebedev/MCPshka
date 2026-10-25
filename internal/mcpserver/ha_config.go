@@ -2,10 +2,12 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/haconfig"
 	"mcpshka/internal/haprovider"
 	"mcpshka/internal/rootbroker"
@@ -26,6 +28,10 @@ func requireActiveAdmin(ctx context.Context, session string) error {
 		return errors.New("Face ID session not active: admin_session_prepare → admin_session_begin, then retry with its admin_session_id")
 	}
 	return nil
+}
+
+type HAConfigReadInput struct {
+	File string `json:"file" jsonschema:"configuration.yaml, automations.yaml, scripts.yaml, scenes.yaml, customize.yaml or groups.yaml"`
 }
 
 type HAInventoryInput struct {
@@ -69,6 +75,14 @@ type HAEntityUpdateResult struct {
 
 func registerHAConfig(r *toolRegistry) {
 	api := haprovider.New()
+	addTool(r, &mcp.Tool{Name: "ha_config_read", Description: "Read one Home Assistant YAML file (configuration, automations, scripts, scenes, customize, groups) through the root broker with inline passwords/tokens masked; secrets.yaml and .storage are never readable. Read-only.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in HAConfigReadInput) (*mcp.CallToolResult, rootbroker.HAConfigFile, error) {
+		var out rootbroker.HAConfigFile
+		raw, err := brokerclient.Run(ctx, "ha-config", "read", in.File)
+		if err != nil {
+			return nil, out, err
+		}
+		return nil, out, json.Unmarshal(raw, &out)
+	})
 	addTool(r, &mcp.Tool{Name: "ha_inventory", Description: "Home Assistant inventory: each entity with its device, integration, area, Zigbee2MQTT origin, entity category and the export entries (HomeKit bridges, Yaha Cloud/Alice) that already include it, plus every export list. Reads registries over HA's WebSocket API and export options through their options flows (aborted, nothing saved). Read-only.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in HAInventoryInput) (*mcp.CallToolResult, HAInventoryResult, error) {
 		inv, err := haconfig.Load(ctx, api)
 		if err != nil {
