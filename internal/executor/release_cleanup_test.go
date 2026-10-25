@@ -409,3 +409,61 @@ func TestCleanupRemovalChecksBudgetAfterTraversal(t *testing.T) {
 		t.Fatal("removed after budget expired:", err)
 	}
 }
+
+func TestReleaseCleanupRevalidatesOnlyFencedTargetPermit(t *testing.T) {
+	for _, change := range []string{"unchanged", "active", "revision", "pin", "missing"} {
+		t.Run(change, func(t *testing.T) {
+			base := t.TempDir()
+			db, err := statestore.Open(filepath.Join(base, "state.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(base, "target")
+			if err := os.WriteFile(path, []byte("owned"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := Snapshot{Pin: Pin{PermitID: strings.Repeat("1", 32), LeaseID: strings.Repeat("2", 32), ExecutionID: strings.Repeat("3", 32), Generation: 1}, Revision: 1, State: "FENCED"}
+			fresh := original
+			switch change {
+			case "active":
+				fresh.State = "ACTIVE"
+			case "revision":
+				fresh.Revision++
+			case "pin":
+				fresh.Pin.Generation++
+			}
+			if change != "missing" {
+				raw, err := json.Marshal(fresh)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Put(key(original.Pin), raw); err != nil {
+					t.Fatal(err)
+				}
+			}
+			plan := ReleaseCleanupPlan{Items: []ReleaseCleanupItem{{Path: path, Action: "delete", identity: info, permit: &original}}}
+			if err := New(db).applyReleaseCleanupPlan(context.Background(), &plan, false); err != nil {
+				t.Fatal(err)
+			}
+			if change == "unchanged" {
+				if plan.Deleted != 1 {
+					t.Fatalf("fenced target was not removed: %+v", plan)
+				}
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatal("target remains:", err)
+				}
+			} else {
+				if plan.Deleted != 0 || plan.Skipped != 1 {
+					t.Fatalf("changed permit authorized removal: %+v", plan)
+				}
+				if raw, err := os.ReadFile(path); err != nil || string(raw) != "owned" {
+					t.Fatal("target changed:", err)
+				}
+			}
+		})
+	}
+}
