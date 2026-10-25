@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -61,10 +62,13 @@ var Services = []string{"mcpshka.service", "mcpshka-broker.service", "ssh.servic
 var Proc, Cgroup = "/proc", "/sys/fs/cgroup"
 
 type run struct {
-	r      Result
-	fail   map[string]bool
-	oomLog bool
+	r         Result
+	fail      map[string]bool
+	oomLog    bool
+	forkUnits []string // units whose fork the pids controller rejected
 }
+
+var pidsReject = regexp.MustCompile(`fork rejected by pids controller in (\S+)`)
 
 func (x *run) fact(id string, bad, unknown bool, value, evidence string) {
 	state := "PASS"
@@ -177,6 +181,13 @@ func Diagnose(ctx context.Context, symptom string, events *Events, gap time.Dura
 	} else {
 		c := events.Counts
 		x.oomLog = c.OOMKill > 0
+		seen := map[string]bool{}
+		for _, line := range events.Kernel {
+			if m := pidsReject.FindStringSubmatch(line); m != nil && !seen[m[1]] {
+				seen[m[1]] = true
+				x.forkUnits = append(x.forkUnits, filepath.Base(m[1]))
+			}
+		}
 		x.fact("kernel_log", c.OOMKill+c.HungTask+c.ForkFailed+c.IOError > 0, false, fmt.Sprintf("24h: oom %d, hung_task %d, segfault %d, fork failures %d, I/O errors %d", c.OOMKill, c.HungTask, c.Segfault, c.ForkFailed, c.IOError), strings.Join(lastN(events.Kernel, 4), " | "))
 		x.fact("ssh_log", c.SSHDrop > 0, false, fmt.Sprintf("24h: %d drop/timeout lines", c.SSHDrop), strings.Join(lastN(events.SSH, 4), " | "))
 	}
@@ -208,6 +219,9 @@ func (x *run) reason() {
 	if len(tasks) > 0 {
 		x.infer("task/pid limit nearly reached: new threads fail with EAGAIN", tasks...)
 		x.r.NextTools = append(x.r.NextTools, "service_status")
+	}
+	if len(x.forkUnits) > 0 {
+		x.infer("the pids controller rejected fork in "+strings.Join(x.forkUnits, ", ")+" during the last 24 h: its TasksMax is too low for peaks (operations then fail with EAGAIN or time out)", "kernel_log")
 	}
 	if f["ssh_log"] {
 		if len(pressure) > 0 {

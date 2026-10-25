@@ -3,6 +3,7 @@ package hostdiag
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -63,5 +64,16 @@ func TestMissingBrokerStaysUnknown(t *testing.T) {
 	r := Diagnose(t.Context(), "ssh_drop", nil, time.Millisecond)
 	if r.Verdict != "UNKNOWN" || len(r.MissingChecks) == 0 {
 		t.Fatalf("%s %+v", r.Verdict, r.MissingChecks)
+	}
+}
+
+func TestPidsRejectionNamesUnit(t *testing.T) {
+	fakeHost(t, "800000", "100", [2]string{"0", "0"})
+	os.Remove(filepath.Join(Cgroup, "system.slice/ssh.service/pids.max"))
+	ev := &Events{Kernel: []string{"kernel: cgroup: fork rejected by pids controller in /system.slice/mcpshka-broker.service"}}
+	ev.Counts.ForkFailed = 1
+	r := Diagnose(t.Context(), "thread_eagain", ev, time.Millisecond)
+	if r.Verdict != "CAUSE_FOUND" || len(r.Inferences) == 0 || !strings.Contains(r.Inferences[len(r.Inferences)-1].Claim, "mcpshka-broker.service") {
+		t.Fatalf("%s %+v", r.Verdict, r.Inferences)
 	}
 }
