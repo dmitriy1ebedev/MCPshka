@@ -1,6 +1,37 @@
 # Хранилище H96 и очередь тяжёлых задач
 
-После успешного coordinated `release_apply` планируется проход через 30 секунд.
+После подтверждённого успеха coordinated-upgrade запускает два фиксированных
+привилегированных worker: release-gate очищает gates, broker — артефакты bin.
+Счётчики `deleted`/`deleted_bytes` возвращаются в `cleanup` результата,
+сохраняются в `retention-report` журнала операции и печатаются в systemd journal.
+Self-deploy также вызывает workers после записи успешной квитанции и возвращает
+`cleanup` через статус выпуска. Ошибка уборки сохраняет успешный результат
+выпуска; неизвестные счётчики остаются null.
+
+Gates создаёт `packaging/native/release-gate.py` в AUTHORITY. Archive переносит
+только фиксированный bootstrap, retirement и core129 используют блокировки;
+они не создают SHA-каталоги выпусков. По умолчанию сохраняются последние 6 по
+mtime плюс все gates, связанные с фактическими SHA прода/отката, незавершёнными
+или отсутствующими квитанциями. Частичные, битые каталоги, ссылки, mount points
+и каталоги с `.lock` сохраняются. Обе блокировки выпуска удерживаются при уборке;
+новые права sandbox не требуются.
+
+Версионные файлы bin создают `internal/releaseprep/worker.go` (`release_local`),
+`packaging/native/release-artifact.py` и root staging в
+`internal/rootbroker/release_apply.go`. Текущий Makefile их не создаёт.
+Сохраняются последние 2 завершённые версии плюс прод, откат и pending builds.
+Устаревшие candidate, receipt, release-plan, manifest, deploy-request и
+coordinated-release удаляются только по доказательству завершения. Сначала
+сохраняется история установки в SQLite, coordinated-план удаляется последним.
+Незавершённый coordinated-журнал запрещает удаление bin целиком; отсутствующая
+или противоречивая история также сохраняет файлы.
+
+Для проверки без удаления: параметры coordinated-upgrade `--retention-dry-run`,
+`--keep-gates N`, `--keep-versions N` (по умолчанию 6 и 2). Фиксированные root
+workers также поддерживают `retain-gates --version VERSION --keep N --dry-run`
+и `release-cleanup-worker dry-run N`. Dry-run не записывает историю установки.
+
+После успешного coordinated `release_apply` дополнительно планируется проход через 30 секунд.
 Broker также запускает его при старте и каждый час. Отдельный root-worker
 ограничен 90 секундами, 256 МиБ, CPUQuota=25%, nice=19 и idle I/O.
 На перегруженном хосте удаление откладывается.
