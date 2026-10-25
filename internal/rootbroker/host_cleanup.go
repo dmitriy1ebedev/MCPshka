@@ -50,8 +50,14 @@ func RunHostCleanupWorker() ([]byte, error) {
 	defer cancel()
 	// Always sample free space; bounded metadata inventory remains read-only.
 	storageErr := executor.UpdateHostStorage(ctx)
+	// The idle-priority pass can outrun its budget right after a release; every
+	// removal re-plans and is atomic, so the next hourly run simply continues
+	// (BUG-20261025-110: a deadline is DEFERRED, not a failed unit).
+	deferred := func() ([]byte, error) {
+		return json.Marshal(map[string]string{"state": "DEFERRED", "reason": "budget exhausted; the next hourly run continues"})
+	}
 	if ctx.Err() != nil {
-		return nil, failure.Context(ctx, "rootbroker.RunHostCleanupWorker", 80*time.Second, storageErr)
+		return deferred()
 	}
 	if ready, _ := heavyqueue.HostReady(); !ready {
 		return json.Marshal(map[string]string{"state": "DEFERRED", "reason": "host load"})
@@ -62,7 +68,7 @@ func RunHostCleanupWorker() ([]byte, error) {
 		_ = writeRootFile(executor.AuthorityRoot+"/cleanup-last-plan.json", raw, 0600)
 	}
 	if ctx.Err() != nil {
-		return raw, failure.Context(ctx, "rootbroker.RunHostCleanupWorker", 80*time.Second, errors.Join(storageErr, err))
+		return deferred()
 	}
 	return raw, errors.Join(storageErr, err)
 }
