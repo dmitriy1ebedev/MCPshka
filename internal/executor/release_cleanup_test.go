@@ -16,6 +16,24 @@ import (
 	"time"
 )
 
+func TestRetainedReleaseVersionsBUG109(t *testing.T) {
+	upgrades := []cleanupUpgrade{
+		{Version: "0.1.5", state: "SUCCEEDED"},
+		{Version: "0.1.4", state: "SUCCEEDED"},
+		{Version: "0.1.3", state: "SUCCEEDED"},
+		{Version: "0.1.2", state: "SUCCEEDED"},
+		{Version: "0.1.1", state: "SUCCEEDED"},
+	}
+	obsolete := obsoleteReleaseVersions(upgrades, "0.1.2", "0.1.1", 2)
+	if !obsolete["0.1.3"] || obsolete["0.1.5"] || obsolete["0.1.4"] || obsolete["0.1.2"] || obsolete["0.1.1"] {
+		t.Fatalf("current/rollback and newest N: %v", obsolete)
+	}
+	upgrades = append(upgrades, cleanupUpgrade{Version: "0.1.6", state: "SWAPPING"})
+	if got := obsoleteReleaseVersions(upgrades, "0.1.2", "0.1.1", 2); len(got) != 0 {
+		t.Fatalf("unfinished release allowed bin deletion: %v", got)
+	}
+}
+
 func TestReleaseCleanupProtectsUninstalledEvidenceBUG82(t *testing.T) {
 	builds := []cleanupBuild{{Permit: "new-build", Commit: "pending"}, {Permit: "old-build", Commit: "old", Image: "old-image"}, {Permit: "current-build", Commit: "current", Image: "current-image"}}
 	manifests := map[string]string{"gitverse-test": "pending", "old-test": "old", "current-test": "current", "unknown": "other"}
@@ -86,6 +104,10 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 		write(filepath.Join(layout.authority, "release-artifacts", id, "receipt.json"), marshal(releaseprep.LocalReceipt{BuildPermit: id, SourceSHA: commit, BinarySHA: hash(imageName), BrokerSHA: hash("broker" + strconv.Itoa(i))}))
 		version := "0.1." + strconv.Itoa(i)
 		write(filepath.Join(layout.bin, "mcpshka-"+version+".candidate"), []byte(imageName))
+		write(filepath.Join(layout.bin, "mcpshka-broker-"+version+".candidate"), []byte("broker3"))
+		for _, suffix := range []string{".ci-receipt.json", ".release-plan.json", ".manifest.json", ".deploy-request.json", ".deploy-request"} {
+			write(filepath.Join(layout.bin, "mcpshka-"+version+".candidate"+suffix), []byte("{}"))
+		}
 		write(filepath.Join(layout.home, "mcpshka-upgrade-"+version, "helper"), []byte("helper"))
 		if i <= 3 {
 			operation := strings.Repeat(strconv.Itoa(i), 32)
@@ -154,6 +176,22 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 		}
 		return m, nil
 	}
+	// A staged rebuild of an installed old version protects its whole family,
+	// including JSON companions that contain no image bytes themselves.
+	pendingOld := filepath.Join(layout.bin, "mcpshka-0.1.1."+hash("image0")[:12]+".candidate")
+	write(pendingOld, []byte("image0"))
+	pendingPlan, err := c.planReleaseCleanup(context.Background(), layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range pendingPlan.Items {
+		if filepath.Dir(item.Path) == layout.bin && strings.Contains(filepath.Base(item.Path), "0.1.1.") && item.Action == "delete" {
+			t.Fatalf("pending version lost its companions: %+v", item)
+		}
+	}
+	if err := os.Remove(pendingOld); err != nil {
+		t.Fatal(err)
+	}
 	plan, err := c.planReleaseCleanup(context.Background(), layout)
 	if err != nil {
 		t.Fatal(err)
@@ -167,6 +205,35 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 	if err := db.Put(cleanupHistoryKey, marshal(plan.history)); err != nil {
 		t.Fatal(err)
 	}
+	// First execute only the release's bin pass. The next host sweep must
+	// still retire old workspaces/journals after the small bin plan is gone.
+	for _, item := range plan.Items {
+		if item.Action == "delete" && filepath.Dir(item.Path) == layout.bin {
+			if err := removeCleanupPath(context.Background(), item.Path); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	retiredPlan := filepath.Join(layout.bin, "mcpshka-coordinated-release-0.1.1.json")
+	if _, err := os.Lstat(retiredPlan); !os.IsNotExist(err) {
+		t.Fatal("old bin plan was not retired", err)
+	}
+	foreignPlanData := filepath.Join(retiredPlan, "user-data")
+	write(foreignPlanData, []byte("not a release plan"))
+	plan, err = New(db).planReleaseCleanup(context.Background(), layout)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldWorkspace := filepath.Join(layout.authority, "workspaces", strings.Repeat("1", 32))
+	retiredWorkspace := false
+	for _, item := range plan.Items {
+		if item.Path == oldWorkspace && item.Action == "delete" {
+			retiredWorkspace = true
+		}
+	}
+	if !retiredWorkspace {
+		t.Fatal("bin retirement lost durable installation/tree proof")
+	}
 	for _, item := range plan.Items {
 		if item.Action == "delete" {
 			if err := removeCleanupPath(context.Background(), item.Path); err != nil {
@@ -174,12 +241,12 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 			}
 		}
 	}
-	for _, path := range []string{legacyPlan, orphanEvidence, unexpectedPart, unexpectedPlan, legacyWorkspace, evidence, filepath.Join(layout.authority, "release-artifacts", buildID, "receipt.json"), filepath.Join(layout.bin, "mcpshka-0.1.2.candidate"), filepath.Join(layout.bin, "mcpshka-0.1.3.candidate"), filepath.Join(layout.bin, "mcpshka-0.1.4.candidate")} {
+	for _, path := range []string{foreignPlanData, legacyPlan, orphanEvidence, unexpectedPart, unexpectedPlan, legacyWorkspace, evidence, filepath.Join(layout.authority, "release-artifacts", buildID, "receipt.json"), filepath.Join(layout.bin, "mcpshka-0.1.2.candidate"), filepath.Join(layout.bin, "mcpshka-0.1.3.candidate"), filepath.Join(layout.bin, "mcpshka-0.1.4.candidate")} {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("protected %s: %v", path, err)
 		}
 	}
-	for _, path := range []string{filepath.Join(layout.authority, "workspaces", strings.Repeat("8", 32)), filepath.Join(layout.authority, "workspaces", strings.Repeat("1", 32)), filepath.Join(layout.bin, "mcpshka-0.1.1.candidate"), filepath.Join(layout.home, "mcpshka-upgrade-0.1.1")} {
+	for _, path := range []string{filepath.Join(layout.bin, "mcpshka-0.1.1.candidate.manifest.json"), filepath.Join(layout.bin, "mcpshka-0.1.1.candidate.deploy-request.json"), filepath.Join(layout.bin, "mcpshka-0.1.1.candidate.release-plan.json"), filepath.Join(layout.bin, "mcpshka-0.1.1.candidate.ci-receipt.json"), filepath.Join(layout.authority, "workspaces", strings.Repeat("8", 32)), filepath.Join(layout.authority, "workspaces", strings.Repeat("1", 32)), filepath.Join(layout.bin, "mcpshka-0.1.1.candidate"), filepath.Join(layout.home, "mcpshka-upgrade-0.1.1")} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("obsolete %s remains: %v", path, err)
 		}

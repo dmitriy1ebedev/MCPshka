@@ -68,6 +68,32 @@ func main() {
 			os.Exit(1)
 		}
 		os.Stdout.Write(raw)
+	case "release-cleanup-worker":
+		if os.Geteuid() != 0 || len(os.Args) != 4 || (os.Args[2] != "apply" && os.Args[2] != "dry-run") {
+			os.Exit(2)
+		}
+		keep, err := strconv.Atoi(os.Args[3])
+		if err != nil {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		plan, err := executor.RetainReleaseArtifacts(ctx, os.Args[2] == "apply", keep)
+		state := "SUCCEEDED"
+		if err != nil {
+			state = "HELD"
+		}
+		report := map[string]any{"state": state, "dry_run": plan.DryRun,
+			"current": plan.Current, "rollback": plan.Rollback, "keep": keep,
+			"deleted": plan.Deleted, "deleted_bytes": plan.DeletedBytes,
+			"would_delete": plan.WouldDelete, "would_delete_bytes": plan.WouldDeleteBytes,
+			"skipped": plan.Skipped}
+		json.NewEncoder(os.Stderr).Encode(report)
+		json.NewEncoder(os.Stdout).Encode(report)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "release retention:", err)
+			os.Exit(1)
+		}
 	case "host-cleanup-worker":
 		raw, err := rootbroker.RunHostCleanupWorker()
 		if err != nil {

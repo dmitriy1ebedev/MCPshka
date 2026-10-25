@@ -38,24 +38,31 @@ func protectedReleasePermits(builds []cleanupBuild, manifests map[string]string,
 }
 
 type ReleaseCleanupItem struct {
+	Bytes  int64  `json:"bytes"`
 	Path   string `json:"path"`
 	Action string `json:"action"`
 	Reason string `json:"reason"`
 }
 type ReleaseCleanupPlan struct {
-	CapturedAt time.Time            `json:"captured_at"`
-	Current    string               `json:"current"`
-	Rollback   string               `json:"rollback"`
-	Items      []ReleaseCleanupItem `json:"items"`
-	Deleted    int                  `json:"deleted"`
-	Skipped    int                  `json:"skipped"`
-	history    cleanupHistory
+	CapturedAt       time.Time            `json:"captured_at"`
+	Current          string               `json:"current"`
+	Rollback         string               `json:"rollback"`
+	Items            []ReleaseCleanupItem `json:"items"`
+	Deleted          int                  `json:"deleted"`
+	DeletedBytes     int64                `json:"deleted_bytes"`
+	WouldDelete      int                  `json:"would_delete"`
+	WouldDeleteBytes int64                `json:"would_delete_bytes"`
+	DryRun           bool                 `json:"dry_run"`
+	Skipped          int                  `json:"skipped"`
+	history          cleanupHistory
 }
 type cleanupHistory struct {
-	Images     map[string]bool      `json:"images"`
-	Builds     map[string]string    `json:"builds"`
-	Operations map[string]string    `json:"operations"`
-	Times      map[string]time.Time `json:"times"`
+	Releases     map[string]cleanupUpgrade `json:"releases,omitempty"`
+	KeepVersions int                       `json:"keep_versions,omitempty"`
+	Images       map[string]bool           `json:"images"`
+	Builds       map[string]string         `json:"builds"`
+	Operations   map[string]string         `json:"operations"`
+	Times        map[string]time.Time      `json:"times"`
 }
 
 const cleanupHistoryKey = "executor/cleanup/history.json"
@@ -74,22 +81,61 @@ type cleanupUpgrade struct {
 }
 
 var cleanupVersion = regexp.MustCompile(`^0\.[0-9]{1,4}\.[0-9]{1,6}$`)
-var cleanupBinary = regexp.MustCompile(`^mcpshka(?:-broker)?-(0\.[0-9]{1,4}\.[0-9]{1,6})(?:\.[0-9a-f]{12})?(?:\.candidate)?(?:\.ci-receipt\.json|\.release-plan\.json)?$`)
+var cleanupBinary = regexp.MustCompile(`^mcpshka(?:-broker)?-(0\.[0-9]{1,4}\.[0-9]{1,6})(?:\.[0-9a-f]{12})?(?:\.candidate)?(?:\.ci-receipt\.json|\.release-plan\.json|\.manifest\.json|\.deploy-request(?:\.json)?)?$`)
 
 // Maintenance is root-only and uses the deployment lock shared with apply.
 // The plan is regenerated while locked; persisted plans never authorize deletion.
 func MaintainReleaseStorage(ctx context.Context, apply bool) (ReleaseCleanupPlan, error) {
+	return maintainReleaseStorage(ctx, apply, 0, false)
+}
+
+// RetainReleaseArtifacts runs after a successful release, or plans without writes.
+func RetainReleaseArtifacts(ctx context.Context, apply bool, keep int) (ReleaseCleanupPlan, error) {
+	if keep < 1 || keep > 100 {
+		return ReleaseCleanupPlan{}, errors.New("release retention requires 1..100 versions")
+	}
+	return maintainReleaseStorage(ctx, apply, keep, true)
+}
+
+func maintainReleaseStorage(ctx context.Context, apply bool, keep int, binOnly bool) (ReleaseCleanupPlan, error) {
 	started := time.Now()
 	var plan ReleaseCleanupPlan
-	c, err := OpenAuthority()
+	c, err := openAuthority(ctx, !apply)
 	if err != nil {
 		return plan, err
 	}
 	err = withCandidateDeploymentLock(ctx, func() error {
 		var err error
-		plan, err = c.releaseCleanupPlan(ctx)
-		if err != nil || !apply {
+		layout := liveCleanupLayout()
+		layout.keepVersions = keep
+		plan, err = c.planReleaseCleanup(ctx, layout)
+		plan.DryRun = !apply
+		if err != nil {
 			return err
+		}
+		if binOnly {
+			items := plan.Items[:0]
+			for _, item := range plan.Items {
+				if filepath.Dir(item.Path) == layout.bin {
+					items = append(items, item)
+				}
+			}
+			plan.Items = items
+		}
+		for i, item := range plan.Items {
+			if item.Action != "delete" {
+				continue
+			}
+			// Versioned bin artifacts are regular files; tree maintenance keeps
+			// its existing bounded traversal and is outside the release report.
+			if info, e := os.Lstat(item.Path); e == nil && info.Mode().IsRegular() {
+				plan.Items[i].Bytes = info.Size()
+			}
+			plan.WouldDelete++
+			plan.WouldDeleteBytes += plan.Items[i].Bytes
+		}
+		if !apply {
+			return nil
 		}
 		raw, err := json.Marshal(plan.history)
 		if err != nil {
@@ -107,7 +153,7 @@ func MaintainReleaseStorage(ctx context.Context, apply bool) (ReleaseCleanupPlan
 			}
 			// Re-read pins for every mutation; fencing and release protection must
 			// still hold, even when an earlier item in this sweep was removed.
-			fresh, err := c.releaseCleanupPlan(ctx)
+			fresh, err := c.planReleaseCleanup(ctx, layout)
 			if err != nil {
 				return err
 			}
@@ -131,7 +177,8 @@ func MaintainReleaseStorage(ctx context.Context, apply bool) (ReleaseCleanupPlan
 				continue
 			}
 			plan.Deleted++
-			if plan.Deleted >= 8 {
+			plan.DeletedBytes += item.Bytes
+			if !binOnly && plan.Deleted >= 8 {
 				break
 			}
 		}
@@ -141,6 +188,7 @@ func MaintainReleaseStorage(ctx context.Context, apply bool) (ReleaseCleanupPlan
 }
 
 type cleanupLayout struct {
+	keepVersions                                            int
 	bin, home, authority, parts, installed, installedBroker string
 	uid                                                     uint32
 	manifest                                                func(string) (Manifest, error)
@@ -174,6 +222,14 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return plan, e
 	}
+	if history.Releases == nil {
+		history.Releases = map[string]cleanupUpgrade{}
+	}
+	if len(history.Releases) > 8192 || history.KeepVersions < 0 || history.KeepVersions > 100 {
+		return plan, Hold(failure.FencedUnknown, "CLEANUP_HISTORY_INVALID", "cleanup.planReleaseCleanup", "release history exceeds policy bounds", nil)
+	}
+	seenUpgrades := map[string]bool{}
+	trustedPlans := map[string]bool{}
 	upgrades := []cleanupUpgrade{}
 	for _, entry := range entries {
 		if !strings.HasPrefix(entry.Name(), "mcpshka-coordinated-release-") || !strings.HasSuffix(entry.Name(), ".json") {
@@ -189,9 +245,10 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 			continue
 		}
 		var u cleanupUpgrade
-		if json.Unmarshal(raw, &u) != nil || !cleanupVersion.MatchString(u.Version) || !cleanupVersion.MatchString(u.CurrentVersion) || !idPattern.MatchString(u.Operation) || !digestPattern.MatchString(u.Image) || !digestPattern.MatchString(u.Previous) || !digestPattern.MatchString(u.Broker) || !digestPattern.MatchString(u.PreviousBroker) {
+		if json.Unmarshal(raw, &u) != nil || !validCleanupUpgrade(u) || entry.Name() != "mcpshka-coordinated-release-"+u.Version+".json" {
 			return plan, Hold(failure.FencedUnknown, "CLEANUP_RELEASE_PLAN_INVALID", "cleanup.planReleaseCleanup", "release plan fields invalid", nil)
 		}
+		trustedPlans[path] = true
 		u.state = history.Operations[u.Operation]
 		u.at = history.Times[u.Operation]
 		journal := filepath.Join(layout.authority, "coordinated-upgrades", u.Operation)
@@ -226,6 +283,19 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 		if u.state == "SUCCEEDED" || u.state == "ROLLED_BACK" {
 			history.Operations[u.Operation] = u.state
 			history.Times[u.Operation] = u.at
+			history.Releases[u.Operation] = u
+		}
+		upgrades = append(upgrades, u)
+		seenUpgrades[u.Operation] = true
+	}
+	for operation, u := range history.Releases {
+		if seenUpgrades[operation] {
+			continue
+		}
+		u.state, u.at = history.Operations[operation], history.Times[operation]
+		if !validCleanupUpgrade(u) || u.Operation != operation || u.at.IsZero() ||
+			(u.state != "SUCCEEDED" && u.state != "ROLLED_BACK") {
+			return plan, Hold(failure.FencedUnknown, "CLEANUP_HISTORY_INVALID", "cleanup.planReleaseCleanup", "completed release history is invalid", nil)
 		}
 		upgrades = append(upgrades, u)
 	}
@@ -372,11 +442,12 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 	for id := range treePermits {
 		keep[id] = true
 	}
-	protectedImages := map[string]bool{image: true, current.Previous: true, current.Broker: true, current.PreviousBroker: true}
+	// Versions pin production/rollback copies. Only pending controllers pin
+	// an obsolete family; an unchanged broker can be shared by many releases.
+	protectedImages := map[string]bool{}
 	for _, build := range builds {
-		if keep[build.Permit] {
+		if keep[build.Permit] && (!appliedTrees[build.Tree] || !installed[build.Image]) {
 			protectedImages[build.Image] = true
-			protectedImages[build.Broker] = true
 		}
 	}
 
@@ -388,7 +459,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 		if safe {
 			action = "delete"
 		}
-		plan.Items = append(plan.Items, ReleaseCleanupItem{path, action, reason})
+		plan.Items = append(plan.Items, ReleaseCleanupItem{Path: path, Action: action, Reason: reason})
 	}
 	for _, dir := range []string{"release-artifacts", "workspaces"} {
 		parent := filepath.Join(layout.authority, dir)
@@ -402,28 +473,35 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 			add(filepath.Join(parent, f.Name()), safe, "only fenced permits outside current, rollback and uninstalled release dependencies")
 		}
 	}
-	// Only recognized, proven-installed obsolete versions qualify. Pending and
-	// unknown versions survive even if their filenames look like a release.
-	obsolete := map[string]bool{}
-	keptOps := map[string]bool{}
-	terminal := 0
-	for _, u := range upgrades {
-		final := u.state == "SUCCEEDED" || u.state == "ROLLED_BACK"
-		retained := !final || u.Version == plan.Current || u.Version == plan.Rollback || terminal < 2
-		if final {
-			terminal++
+	// Persist installation knowledge before deleting obsolete plans.
+	retain := layout.keepVersions
+	if retain == 0 {
+		retain = history.KeepVersions
+	}
+	if retain == 0 {
+		retain = 2
+	}
+	history.KeepVersions = retain
+	obsolete := obsoleteReleaseVersions(upgrades, plan.Current, plan.Rollback, retain)
+	// A pending rebuild can reuse an installed version number. Protect its
+	// whole family so receipts/plans survive together with the pinned image.
+	binaryHashes := map[string]string{}
+	for _, entry := range entries {
+		match := cleanupBinary.FindStringSubmatch(entry.Name())
+		if match == nil || !obsolete[match[1]] || strings.HasSuffix(entry.Name(), ".json") || strings.HasSuffix(entry.Name(), ".deploy-request") {
+			continue
 		}
-		if retained {
-			keptOps[u.Operation] = true
-		} else {
-			obsolete[u.Version] = true
+		path := filepath.Join(layout.bin, entry.Name())
+		digest, err := protectedImageHash(ctx, path, layout.uid)
+		binaryHashes[path] = digest
+		if err != nil || protectedImages[digest] {
+			delete(obsolete, match[1])
 		}
 	}
 	for _, u := range upgrades {
-		if !keptOps[u.Operation] {
-			add(filepath.Join(layout.authority, "coordinated-upgrades", u.Operation), true, "completed operation outside retained pair")
+		if obsolete[u.Version] {
+			add(filepath.Join(layout.authority, "coordinated-upgrades", u.Operation), true, "completed operation outside retained versions")
 			add(filepath.Join(layout.home, "mcpshka-upgrade-"+u.Version), true, "obsolete installed release staging")
-			// Keep the small plan as the durable version/hash installation index.
 		}
 	}
 	for _, entry := range entries {
@@ -436,11 +514,18 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 		}
 		path := filepath.Join(layout.bin, entry.Name())
 		safe := obsolete[match[1]] && match[1] != plan.Current && match[1] != plan.Rollback
-		if safe && !strings.HasSuffix(path, ".json") {
-			digest, err := protectedImageHash(ctx, path, layout.uid)
-			safe = err == nil && !protectedImages[digest]
+		if safe && !strings.HasSuffix(path, ".json") && !strings.HasSuffix(path, ".deploy-request") {
+			digest := binaryHashes[path]
+			safe = digest != "" && !protectedImages[digest]
 		}
 		add(path, safe, "obsolete installed release image; installed and pending image hashes protected")
+	}
+	// Remove the version index last so revalidation still sees earlier files.
+	for _, u := range upgrades {
+		path := filepath.Join(layout.bin, "mcpshka-coordinated-release-"+u.Version+".json")
+		if obsolete[u.Version] && trustedPlans[path] {
+			add(path, true, "obsolete completed release plan; history persisted")
+		}
 	}
 	scratch, e := os.ReadDir(filepath.Join(layout.authority, "scratch"))
 	if e != nil && !os.IsNotExist(e) {
@@ -543,4 +628,38 @@ func removeCleanupPath(ctx context.Context, path string) error {
 		return Hold(failure.FencedUnknown, "CLEANUP_TARGET_CHANGED", "cleanup.removeCleanupPath", "cleanup target inode changed", nil)
 	}
 	return root.RemoveAll(filepath.Base(path))
+}
+
+// Input is ordered by terminal journal mtime, newest first. Any unfinished
+// operation stops bin retirement; a filename alone is never completion proof.
+func obsoleteReleaseVersions(upgrades []cleanupUpgrade, current, rollback string, keep int) map[string]bool {
+	obsolete := map[string]bool{}
+	retained := map[string]bool{current: true, rollback: true}
+	recent := map[string]bool{}
+	for _, u := range upgrades {
+		if u.state != "SUCCEEDED" && u.state != "ROLLED_BACK" {
+			return obsolete
+		}
+	}
+	for _, u := range upgrades {
+		if len(recent) < keep {
+			recent[u.Version] = true
+		}
+		if recent[u.Version] {
+			retained[u.Version] = true
+		}
+	}
+	for _, u := range upgrades {
+		if !retained[u.Version] {
+			obsolete[u.Version] = true
+		}
+	}
+	return obsolete
+}
+
+func validCleanupUpgrade(u cleanupUpgrade) bool {
+	return cleanupVersion.MatchString(u.Version) && cleanupVersion.MatchString(u.CurrentVersion) &&
+		idPattern.MatchString(u.Operation) && digestPattern.MatchString(u.Image) &&
+		digestPattern.MatchString(u.Previous) && digestPattern.MatchString(u.Broker) &&
+		digestPattern.MatchString(u.PreviousBroker) && (u.Tree == "" || commitPattern.MatchString(u.Tree))
 }
