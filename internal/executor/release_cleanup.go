@@ -68,16 +68,18 @@ type cleanupHistory struct {
 const cleanupHistoryKey = "executor/cleanup/history.json"
 
 type cleanupUpgrade struct {
-	Version        string `json:"version"`
-	CurrentVersion string `json:"current_version"`
-	Operation      string `json:"operation_id"`
-	Image          string `json:"controller_sha256"`
-	Previous       string `json:"current_controller_sha256"`
-	Tree           string `json:"source_tree"`
-	Broker         string `json:"broker_sha256"`
-	PreviousBroker string `json:"current_broker_sha256"`
-	state          string
-	at             time.Time
+	Version             string `json:"version"`
+	CurrentVersion      string `json:"current_version"`
+	Operation           string `json:"operation_id"`
+	Image               string `json:"controller_sha256"`
+	Previous            string `json:"current_controller_sha256"`
+	Tree                string `json:"source_tree"`
+	Broker              string `json:"broker_sha256"`
+	PreviousBroker      string `json:"current_broker_sha256"`
+	ControllerCandidate string `json:"controller_candidate,omitempty"`
+	BrokerCandidate     string `json:"broker_candidate,omitempty"`
+	state               string
+	at                  time.Time
 }
 
 var cleanupVersion = regexp.MustCompile(`^0\.[0-9]{1,4}\.[0-9]{1,6}$`)
@@ -442,8 +444,15 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 	for id := range treePermits {
 		keep[id] = true
 	}
-	// Versions pin production/rollback copies. Only pending controllers pin
-	// an obsolete family; an unchanged broker can be shared by many releases.
+	// Pending candidate paths and uninstalled controllers pin their whole
+	// companion family, independently of the version named by the pending plan.
+	protectedPaths := map[string]bool{}
+	for _, upgrade := range upgrades {
+		if upgrade.state != "SUCCEEDED" && upgrade.state != "ROLLED_BACK" {
+			protectedPaths[filepath.Clean(upgrade.ControllerCandidate)] = true
+			protectedPaths[filepath.Clean(upgrade.BrokerCandidate)] = true
+		}
+	}
 	protectedImages := map[string]bool{}
 	for _, build := range builds {
 		if keep[build.Permit] && (!appliedTrees[build.Tree] || !installed[build.Image]) {
@@ -494,7 +503,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 		path := filepath.Join(layout.bin, entry.Name())
 		digest, err := protectedImageHash(ctx, path, layout.uid)
 		binaryHashes[path] = digest
-		if err != nil || protectedImages[digest] {
+		if err != nil || protectedImages[digest] || protectedPaths[path] {
 			delete(obsolete, match[1])
 		}
 	}
@@ -630,18 +639,22 @@ func removeCleanupPath(ctx context.Context, path string) error {
 	return root.RemoveAll(filepath.Base(path))
 }
 
-// Input is ordered by terminal journal mtime, newest first. Any unfinished
-// operation stops bin retirement; a filename alone is never completion proof.
+// Input is ordered by terminal journal mtime, newest first. Unknown/unfinished
+// operations pin their own version and rollback, not unrelated completed releases.
 func obsoleteReleaseVersions(upgrades []cleanupUpgrade, current, rollback string, keep int) map[string]bool {
 	obsolete := map[string]bool{}
 	retained := map[string]bool{current: true, rollback: true}
 	recent := map[string]bool{}
 	for _, u := range upgrades {
 		if u.state != "SUCCEEDED" && u.state != "ROLLED_BACK" {
-			return obsolete
+			retained[u.Version] = true
+			retained[u.CurrentVersion] = true
 		}
 	}
 	for _, u := range upgrades {
+		if u.state != "SUCCEEDED" && u.state != "ROLLED_BACK" {
+			continue
+		}
 		if len(recent) < keep {
 			recent[u.Version] = true
 		}

@@ -29,8 +29,8 @@ func TestRetainedReleaseVersionsBUG109(t *testing.T) {
 		t.Fatalf("current/rollback and newest N: %v", obsolete)
 	}
 	upgrades = append(upgrades, cleanupUpgrade{Version: "0.1.6", state: "SWAPPING"})
-	if got := obsoleteReleaseVersions(upgrades, "0.1.2", "0.1.1", 2); len(got) != 0 {
-		t.Fatalf("unfinished release allowed bin deletion: %v", got)
+	if got := obsoleteReleaseVersions(upgrades, "0.1.2", "0.1.1", 2); got["0.1.6"] || !got["0.1.3"] {
+		t.Fatalf("unfinished version must be protected without pinning unrelated history: %v", got)
 	}
 }
 
