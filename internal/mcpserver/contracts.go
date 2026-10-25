@@ -15,6 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/approval"
 	"mcpshka/internal/audit"
+	"mcpshka/internal/healthlayer"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/projectlease"
@@ -175,6 +176,9 @@ type toolRegistry struct {
 	receipts *jobs.Manager
 	// clients records each MCP client's last tools/list.
 	clients *clientCatalog
+	// health feeds capability readiness; readiness caches self-tests.
+	health    *healthlayer.Collector
+	readiness readinessCache
 }
 
 func (r *toolRegistry) validate() {

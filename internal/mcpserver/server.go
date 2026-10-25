@@ -42,7 +42,7 @@ import (
 	"mcpshka/internal/workbenchruntime"
 )
 
-const Version = "0.1.188"
+const Version = "0.1.189"
 
 type EmptyInput struct{}
 
@@ -903,6 +903,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	missionReader := newMissionReader(manager)
 	registerMissionTools(registry, missionReader)
 	registerHealthTools(registry, healthCollector)
+	registry.health = healthCollector
 	registerKnowledgeDIAG(registry, manager)
 	registerStorage(registry, manager)
 	registerStorageConnect(registry, manager)

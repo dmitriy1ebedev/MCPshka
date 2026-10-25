@@ -255,7 +255,7 @@ func dockerSmokeStatus(ctx context.Context, id string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !r.terminal() && !unitActive(ctx, dockerSmokeUnit(id)) {
+	if !r.terminal() && !dockerSmokeAlive(r, time.Now(), unitState(ctx, dockerSmokeUnit(id))) {
 		// Re-read: the worker may have finished between the two reads.
 		if r2, e := loadDockerSmoke(id); e == nil && r2.terminal() {
 			r = r2
@@ -270,10 +270,29 @@ func dockerSmokeStatus(ctx context.Context, id string) ([]byte, error) {
 	return json.Marshal(r)
 }
 
-func unitActive(ctx context.Context, unit string) bool {
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", "is-active", "--quiet", unit)
+// dockerSmokeStartGrace covers the gap between systemd-run --no-block and
+// the unit becoming visible to systemctl.
+const dockerSmokeStartGrace = 2 * time.Minute
+
+// dockerSmokeAlive reports whether a non-terminal result still has a worker:
+// systemd's transitional states count as alive (BUG-107: activating was read
+// as a dead worker right after start), and so does a fresh STARTING record
+// whose unit systemd has not loaded yet.
+func dockerSmokeAlive(r DockerSmokeResult, now time.Time, state string) bool {
+	switch state {
+	case "active", "activating", "reloading", "refreshing", "deactivating":
+		return true
+	}
+	return r.State == "STARTING" && now.Sub(r.StartedAt) < dockerSmokeStartGrace
+}
+
+// unitState returns systemctl is-active's word for unit ("" when unknown);
+// is-active exits non-zero for every state but active, so only stdout counts.
+func unitState(ctx context.Context, unit string) string {
+	cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", "is-active", unit)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
-	return cmd.Run() == nil
+	out, _ := cmd.Output()
+	return strings.TrimSpace(string(out))
 }
 
 // Results are small; keep a week of them for evidence and forget the rest.

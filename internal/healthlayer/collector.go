@@ -308,3 +308,20 @@ func (c *Collector) Read(ctx context.Context) (Report, error) {
 	c.mu.Unlock()
 	return copyReport(r), nil
 }
+
+// Last returns the most recent collection when it is younger than maxAge,
+// without probing or waiting for a running collection; readers that must stay
+// fast (tool_resolve) use it and report older evidence as not yet checked.
+func (c *Collector) Last(maxAge time.Duration) (Report, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cachedAt.IsZero() || time.Since(c.cachedAt) >= maxAge {
+		return Report{}, false
+	}
+	r := copyReport(c.last)
+	r.Cached = true
+	r.AgeMS = time.Since(r.CapturedAt).Milliseconds()
+	c.refreshFreshness(&r)
+	r.State, r.Counts = summarize(r.Items)
+	return r, true
+}

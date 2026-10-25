@@ -15,7 +15,7 @@ import (
 
 // BrokerVersion identifies this running broker image, never a file on disk.
 // The controller test enforces equality with its release version literal.
-const BrokerVersion = "0.1.188"
+const BrokerVersion = "0.1.189"
 
 func runHealth(ctx context.Context, args []string) ([]byte, error) {
 	if len(args) != 1 {
@@ -40,6 +40,8 @@ func runHealth(ctx context.Context, args []string) ([]byte, error) {
 		defer unitCancel()
 		units := executorUnitsHealth(unitCtx)
 		return json.Marshal(map[string]any{"permits": permits, "units": units})
+	case "docker_smoke":
+		return json.Marshal(dockerSmokeSelfTest(child))
 	default:
 		return nil, errors.New("unsupported health source")
 	}

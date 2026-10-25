@@ -1,8 +1,10 @@
 package rootbroker
 
 import (
+	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func dockerSmokeFixture() DockerSmokeRequest {
@@ -81,5 +83,51 @@ func TestDockerSmokeRunArgsAreHardened(t *testing.T) {
 func TestDockerSmokeStateIsUnderAuthorityRoot(t *testing.T) {
 	if !strings.HasPrefix(dockerSmokeRoot, "/var/lib/mcpshka-executor/") {
 		t.Fatalf("docker smoke state %s is outside the broker's ReadWritePaths", dockerSmokeRoot)
+	}
+}
+
+func TestDockerSmokeAliveTransitionalStates(t *testing.T) {
+	now := time.Now()
+	running := DockerSmokeResult{State: "RUNNING", StartedAt: now.Add(-time.Hour)}
+	for _, s := range []string{"active", "activating", "reloading", "deactivating"} {
+		if !dockerSmokeAlive(running, now, s) {
+			t.Errorf("%s: worker reported dead", s)
+		}
+	}
+	for _, s := range []string{"inactive", "failed", ""} {
+		if dockerSmokeAlive(running, now, s) {
+			t.Errorf("%s: dead worker reported alive", s)
+		}
+	}
+	fresh := DockerSmokeResult{State: "STARTING", StartedAt: now.Add(-10 * time.Second)}
+	if !dockerSmokeAlive(fresh, now, "inactive") {
+		t.Error("fresh STARTING before systemd loads the unit reported dead")
+	}
+	stale := DockerSmokeResult{State: "STARTING", StartedAt: now.Add(-dockerSmokeStartGrace - time.Second)}
+	if dockerSmokeAlive(stale, now, "inactive") {
+		t.Error("STARTING past the grace window reported alive")
+	}
+}
+
+func TestSelfTestState(t *testing.T) {
+	req := map[string]bool{"a": true}
+	if s := selfTestState([]SelfTestCheck{{Name: "a", OK: true}, {Name: "b", OK: true}}, req); s != "ready" {
+		t.Fatal(s)
+	}
+	if s := selfTestState([]SelfTestCheck{{Name: "a", OK: true}, {Name: "b"}}, req); s != "degraded" {
+		t.Fatal(s)
+	}
+	if s := selfTestState([]SelfTestCheck{{Name: "a"}, {Name: "b", OK: true}}, req); s != "blocked" {
+		t.Fatal(s)
+	}
+}
+
+func TestProbeWritableDirLeavesNothing(t *testing.T) {
+	dir := t.TempDir() + "/state"
+	if err := probeWritableDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := os.ReadDir(dir); len(left) != 0 {
+		t.Fatalf("probe left %d entries", len(left))
 	}
 }

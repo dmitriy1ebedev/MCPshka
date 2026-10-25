@@ -209,7 +209,7 @@ func TestCapabilityAliasesReferenceRegisteredActions(t *testing.T) {
 		}
 		if tc.want == "project_run" || tc.want == "project_test" {
 			candidate := cs[0].(map[string]any)
-			if candidate["effect"] != "gated_mutation" || candidate["mutation"] == nil || candidate["ready"] != "unknown" {
+			if candidate["effect"] != "gated_mutation" || candidate["mutation"] == nil || candidate["ready"] != readinessPreflight || candidate["backend_healthy"] != "unknown" {
 				t.Fatalf("mutator gate metadata lost: %+v", candidate)
 			}
 		}

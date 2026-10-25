@@ -23,17 +23,20 @@ import (
 	"mcpshka/internal/brokerclient"
 )
 
-const capabilityInstructions = "AI agents: read mcpshka_guide topic=rules once per session (Russian operating rules: do not stop for progress reports, take verdicts from phase_gate/host_triage, retry lost replies with the same idempotency_key, wait for tests with job_wait). Start with capabilities_bootstrap for a compact authorized server catalog, then tool_resolve(goal) for exact schemas. These tools do not execute a plan. Server registration does not prove client exposure, provider authentication, backend health or approval. If a needed tool is missing from this client's tools/list (stale or truncated snapshot, CLIENT_SCHEMA_STALE), call it through tool_invoke(name, arguments) with the schema from tool_resolve; if tool_invoke is missing too, call exec_start command=mcpshka args=[\"tool-invoke\",\"<name>\",\"<arguments JSON>\"] and read the result with job_output (also args [\"guide\",\"rules\"] and [\"resolve\",\"<goal>\"]); refreshing the connector is optional."
+const capabilityInstructions = "AI agents: read mcpshka_guide topic=rules once per session (Russian operating rules: do not stop for progress reports, take verdicts from phase_gate/host_triage, retry lost replies with the same idempotency_key, wait for tests with job_wait). Start with capabilities_bootstrap for a compact authorized server catalog, then tool_resolve(goal) for exact schemas. These tools do not execute a plan. Server registration does not prove client exposure, provider authentication or approval; ready/backend_healthy come from observed health and self-tests (capability_selftest, capability_preflight before a roadmap step). If a needed tool is missing from this client's tools/list (stale or truncated snapshot, CLIENT_SCHEMA_STALE), call it through tool_invoke(name, arguments) with the schema from tool_resolve; if tool_invoke is missing too, call exec_start command=mcpshka args=[\"tool-invoke\",\"<name>\",\"<arguments JSON>\"] and read the result with job_output (also args [\"guide\",\"rules\"] and [\"resolve\",\"<goal>\"]); refreshing the connector is optional."
 
 type CapabilityBootstrap struct {
-	ServerVersion         string         `json:"server_version"`
-	BuildSHA256           string         `json:"build_sha256"`
-	Revision              string         `json:"revision"`
-	RegisteredCount       int            `json:"registered_count"`
-	AuthorizedCount       int            `json:"authorized_count"`
-	Categories            map[string]int `json:"categories"`
-	ClientExposed         string         `json:"client_exposed"`
-	BackendHealthy        string         `json:"backend_healthy"`
+	ServerVersion   string         `json:"server_version"`
+	BuildSHA256     string         `json:"build_sha256"`
+	Revision        string         `json:"revision"`
+	RegisteredCount int            `json:"registered_count"`
+	AuthorizedCount int            `json:"authorized_count"`
+	Categories      map[string]int `json:"categories"`
+	ClientExposed   string         `json:"client_exposed"`
+	BackendHealthy  string         `json:"backend_healthy"`
+	// Readiness counts authorized capabilities per readiness state from
+	// existing evidence; capability_selftest refreshes it.
+	Readiness             map[string]int `json:"readiness,omitempty"`
 	ProviderAuthenticated string         `json:"provider_authenticated"`
 	Instructions          string         `json:"instructions"`
 	CapturedAt            string         `json:"captured_at"`
@@ -181,13 +184,16 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 			return nil, CapabilityBootstrap{}, err
 		}
 		out := CapabilityBootstrap{ServerVersion: Version, BuildSHA256: build, Revision: revision, RegisteredCount: len(r.catalog), Categories: map[string]int{}, ClientExposed: "unknown", BackendHealthy: "unknown", ProviderAuthenticated: "unknown", Instructions: capabilityInstructions, CapturedAt: time.Now().UTC().Format(time.RFC3339)}
+		out.Readiness = map[string]int{}
 		for _, t := range r.catalog {
 			if r.capabilityAvailable(ctx, t) {
 				out.AuthorizedCount++
 				category, _, _ := strings.Cut(t.Name, "_")
 				out.Categories[category]++
+				out.Readiness[r.cachedReadiness(t.Name).State]++
 			}
 		}
+		out.BackendHealthy = bootstrapBackendHealthy(out.Readiness)
 		if r.clients != nil && req != nil {
 			out.ClientSnapshot = r.clients.hint(req.Session, r.capabilityNames())
 		}
@@ -197,6 +203,7 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 		out, err := r.resolveCapabilities(ctx, in)
 		return nil, out, err
 	})
+	registerCapabilityReadiness(r)
 	registerToolInvoke(r)
 	registerIntegrationShip(r)
 	tools := make([]*mcp.Tool, 0, len(r.catalog))
@@ -304,7 +311,8 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 	}
 	for _, m := range matches {
 		t := r.catalog[m.name]
-		c := CapabilityCandidate{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, OutputSchema: t.OutputSchema, Confidence: "lexical", Why: "Matched registered name, description or RU/EN alias; recommendation only.", Effect: "read_only", RequiredPermission: t.Name, PermissionGranted: true, ServerCapability: "registered", ClientExposed: "unknown", ProviderAuthenticated: "unknown", BackendHealthy: "unknown", Ready: "unknown", Constraints: "Native MCPshka entrypoint. Client exposure and backend health are not probed. Original argument, policy, lease, approval and deployment gates still apply."}
+		rd := r.cachedReadiness(t.Name)
+		c := CapabilityCandidate{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, OutputSchema: t.OutputSchema, Confidence: "lexical", Why: "Matched registered name, description or RU/EN alias; recommendation only.", Effect: "read_only", RequiredPermission: t.Name, PermissionGranted: true, ServerCapability: "registered", ClientExposed: "unknown", ProviderAuthenticated: "unknown", BackendHealthy: rd.BackendHealthy, Ready: rd.State, Constraints: "Native MCPshka entrypoint. Readiness is from existing evidence (" + readinessHint(rd) + "); client exposure is not probed. Original argument, policy, lease, approval and deployment gates still apply."}
 		if m.score == 10000 {
 			c.Confidence = "exact_name"
 		}
@@ -424,4 +432,23 @@ func categoryAliases(name string) string {
 		}
 	}
 	return ""
+}
+
+// bootstrapBackendHealthy is true only when every authorized capability with
+// declared dependencies is ready, false when any is degraded or blocked.
+func bootstrapBackendHealthy(counts map[string]int) string {
+	switch {
+	case counts[readinessDegraded]+counts[readinessBlocked] > 0:
+		return "false"
+	case counts[readinessPreflight] > 0 || counts[readinessReady] == 0:
+		return "unknown"
+	}
+	return "true"
+}
+
+func readinessHint(rd CapabilityReadiness) string {
+	if rd.Reason != "" {
+		return rd.State + ": " + rd.Reason
+	}
+	return rd.State
 }
