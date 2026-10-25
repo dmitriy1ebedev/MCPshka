@@ -1,0 +1,377 @@
+package mcpserver
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/audit"
+	"mcpshka/internal/authn"
+	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/idempotency"
+	"mcpshka/internal/toolcontract"
+	"os"
+	"reflect"
+	"strings"
+)
+
+func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error)) {
+	readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+	captureCapability[In, Out](r, tool)
+	r.tools[tool.Name] = readOnly
+	if r.inputs == nil {
+		r.inputs = map[string]func(map[string]any) (map[string]any, error){}
+	}
+	r.inputs[tool.Name] = func(input map[string]any) (map[string]any, error) {
+		var in In
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal(raw, &in); err != nil {
+			return nil, err
+		}
+		return object(in)
+	}
+	c, known := mutationContracts[tool.Name]
+	if !readOnly {
+		if !known {
+			panic("missing mutation contract: " + tool.Name)
+		}
+		if err := c.Validate(); err != nil {
+			panic(err)
+		}
+		toolcontract.RequireInputKey(tool.Name, c, reflect.TypeFor[In]())
+	}
+	if readOnly {
+		r.readers[tool.Name] = func(ctx context.Context, input map[string]any) (any, error) {
+			var in In
+			raw, err := json.Marshal(input)
+			if err != nil {
+				return nil, err
+			}
+			if err = json.Unmarshal(raw, &in); err != nil {
+				return nil, err
+			}
+			if err = authorizeTool(ctx, tool); err != nil {
+				return nil, err
+			}
+			_, out, err := handler(ctx, nil, in)
+			return out, err
+		}
+	}
+	if tool.OutputSchema == nil {
+		// Default inference maps json.RawMessage to a byte array, so outputs
+		// carrying raw JSON (job external bindings) failed validation.
+		if s, err := jsonschema.For[Out](&jsonschema.ForOptions{TypeSchemas: rawJSONSchemas}); err == nil && s.Type == "object" {
+			tool.OutputSchema = s
+		}
+	}
+	wrapped := func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		var zero Out
+		if err := authorizeTool(ctx, tool); err != nil {
+			return nil, zero, err
+		}
+		if readOnly {
+			return handler(ctx, req, in)
+		}
+		input, err := object(in)
+		if err != nil {
+			return nil, zero, err
+		}
+		result, value, err := r.mutate(ctx, tool, input, c,
+			func() (*mcp.CallToolResult, any, error) {
+				result, out, err := handler(ctx, req, in)
+				return result, out, err
+			},
+			func(key, operation, fingerprint string) (any, idempotency.State, error) {
+				var receipt contractReceipt[Out]
+				state, err := r.store.ReadResult(key, operation, fingerprint, &receipt)
+				return receipt.Output, state, err
+			})
+		out, _ := value.(Out)
+		return result, out, err
+	}
+	wrapped = classifyHandler(wrapped)
+	if r.invokers == nil {
+		r.invokers = map[string]toolInvoker{}
+	}
+	r.invokers[tool.Name] = invokerFor(wrapped)
+	mcp.AddTool(r.server, tool, wrapped)
+}
+
+func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[string]any, c mutationContract,
+	handler func() (*mcp.CallToolResult, any, error),
+	readReceipt func(string, string, string) (any, idempotency.State, error),
+) (*mcp.CallToolResult, any, error) {
+	// Runs before the admission gate: the target tool enters it itself.
+	if isToolInvokeCompat(tool.Name, input) {
+		snapshot, err := r.toolInvokeCompat(ctx, input)
+		if err != nil {
+			return nil, nil, err
+		}
+		return nil, snapshot, nil
+	}
+	// A post-migration service user cannot install the privileged broker.
+	// Reject this before allocating a mutation receipt or consuming a local
+	// administrator approval token. Bootstrap is an independent root action.
+	if tool.Name == "broker_install" && (brokerclient.Enabled() || os.Geteuid() != 0) {
+		return nil, nil, errors.New("broker_install is unavailable after service-user activation; use the reviewed root-owned maintenance bootstrap")
+	}
+	if tool.Name == "exec_start" {
+		if isCodexSessionCompat(tool.Name, input) {
+			raw, _ := json.Marshal(input)
+			var command ExecStartInput
+			if json.Unmarshal(raw, &command) != nil {
+				return nil, nil, errors.New("invalid Codex session compatibility input")
+			}
+			request, err := codexSessionCompatRequest(command)
+			if err != nil {
+				return nil, nil, err
+			}
+			name, readOnly := codexSessionTool(request.Action)
+			if err := authorizeTool(ctx, &mcp.Tool{Name: name, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly}}); err != nil {
+				return nil, nil, err
+			}
+		}
+		if isArchiveCompat(tool.Name, input) {
+			raw, _ := json.Marshal(input)
+			var command ExecStartInput
+			if json.Unmarshal(raw, &command) != nil {
+				return nil, nil, errors.New("invalid archive compatibility request")
+			}
+			request, err := archiveCompatRequest(command)
+			if err != nil {
+				return nil, nil, err
+			}
+			if err := authorizeTool(ctx, &mcp.Tool{Name: "admin_archive_" + request.Action, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: request.Action == "status"}}); err != nil {
+				return nil, nil, err
+			}
+		}
+		command, _ := input["command"].(string)
+		args, _ := input["args"].([]any)
+		if (command == "mcpshka" || command == "/usr/local/bin/mcpshka") && len(args) > 0 && args[0] == "executor-fence" {
+			if err := authorizeTool(ctx, &mcp.Tool{Name: "executor_fence", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}); err != nil {
+				return nil, nil, err
+			}
+		}
+	}
+	if tool.Name == "exec_start" && isIntegrationMutation(tool.Name, input) {
+		args, _ := input["args"].([]any)
+		if len(args) < 2 {
+			return nil, nil, errors.New("integration action missing")
+		}
+		name := "integration_recover"
+		readOnly := false
+		if args[0] == "integration-worker" {
+			raw, _ := json.Marshal(input)
+			var command ExecStartInput
+			if json.Unmarshal(raw, &command) != nil {
+				return nil, nil, errors.New("invalid integration worker request")
+			}
+			request, err := integrationWorkerCompatInput(command)
+			if err != nil {
+				return nil, nil, err
+			}
+			name, readOnly = integrationWorkerAction(request.Action)
+		} else if args[0] != "integration-recover" {
+			action, _ := args[1].(string)
+			if action != "enqueue" && action != "cancel" && action != "status" {
+				return nil, nil, errors.New("invalid integration action")
+			}
+			name = "integration_" + action
+			readOnly = action == "status"
+		}
+		if err := authorizeTool(ctx, &mcp.Tool{Name: name, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly}}); err != nil {
+			return nil, nil, err
+		}
+	}
+	releaseAdmission, err := r.gate.enter(ctx, exclusiveYield(tool.Name, input))
+	if err != nil {
+		return nil, nil, err
+	}
+	defer releaseAdmission()
+	key, err := toolcontract.RetryKey(c, input)
+	if err != nil {
+		return nil, nil, err
+	}
+	payload := make(map[string]any, len(input))
+	for k, v := range input {
+		if k != "contract_approval_token" && !(tool.Name == "root_task_authorize" && k == "code") {
+			payload[k] = v
+		}
+	}
+	if tool.Name == "root_task_authorize" || tool.Name == "root_task_execute" {
+		payload["_root_task_owner"] = uploadOwner(ctx)
+	}
+	if tool.Name == "cloud_agent_task" || tool.Name == "cloud_agent_poll" || strings.HasPrefix(tool.Name, "admin_session_") || strings.HasPrefix(tool.Name, "admin_archive_") || strings.HasPrefix(tool.Name, "codex_session_") || isArchiveCompat(tool.Name, input) || isCodexSessionCompat(tool.Name, input) {
+		owner, err := adminOwner(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		payload["_admin_session_owner"] = owner
+	}
+	if exclusiveYield(tool.Name, input) {
+		payload["_yield_owner"] = uploadOwner(ctx)
+	}
+	if isRecoveryCompat(tool.Name, input) {
+		payload["_diagnostic_owner"] = uploadOwner(ctx)
+	}
+	if isArtifactUploadMutation(tool.Name, input) {
+		payload["_artifact_owner"] = uploadOwner(ctx)
+	}
+	if isIntegrationMutation(tool.Name, input) {
+		payload["_integration_owner"] = uploadOwner(ctx)
+	}
+	if isDockerTerminal(tool.Name) {
+		payload["_terminal_owner"] = uploadOwner(ctx)
+	}
+	key = mutationReceiptKey(ctx, tool.Name, key, input)
+	fingerprint, err := idempotency.Fingerprint(tool.Name, payload)
+	if err != nil {
+		return nil, nil, err
+	}
+	sum := sha256.Sum256([]byte(key))
+	ledgerKey := "contract:" + hex.EncodeToString(sum[:])
+	operation := "contract/" + tool.Name
+	if err := r.retirementPreflight(tool.Name, input, ledgerKey, operation, fingerprint); err != nil {
+		return nil, nil, err
+	}
+	token, _ := input["contract_approval_token"].(string)
+	cleanupFingerprint, _ := input["expected_fingerprint"].(string)
+	irreversible := c.Irreversible && !(tool.Name == "project_cleanup_candidates" && cleanupFingerprint == "")
+	// Check missing authorization before creating a held receipt. The caller
+	// can obtain a grant and submit this same untouched request once.
+	if irreversible && token == "" {
+		prior, e := r.store.Lookup(ledgerKey)
+		if e != nil || prior.State != idempotency.Completed || prior.Operation != operation {
+			return nil, nil, errors.New("APPROVAL_REQUIRED: create mutation_approval_request and obtain a local administrative grant")
+		}
+	}
+	begin, err := r.store.Begin(ledgerKey, operation, fingerprint)
+	if err != nil {
+		return nil, nil, err
+	}
+	replayPending := false
+	if !begin.Fresh {
+		_, state, err := readReceipt(ledgerKey, operation, fingerprint)
+		if err != nil {
+			return nil, nil, err
+		}
+		replayPending = state == idempotency.Pending && c.ReplayPending
+		if state != idempotency.Completed && !replayPending {
+			return nil, nil, errors.New("contract outcome UNKNOWN; use mutation_probe; do not retry with a new key")
+		}
+	}
+	if !begin.Fresh && !replayPending {
+		previous, _, err := readReceipt(ledgerKey, operation, fingerprint)
+		if err != nil {
+			return nil, nil, err
+		}
+		if tool.Name == "project_lease_acquire" {
+			cached, e := object(previous)
+			if e != nil {
+				return nil, nil, e
+			}
+			path, _ := input["path"].(string)
+			token, _ := cached["token"].(string)
+			if _, e = r.leases.ValidateHolder(path, token); e != nil {
+				return nil, nil, e
+			}
+		}
+		if isArtifactUploadMutation(tool.Name, input) {
+			cached, e := object(previous)
+			if e != nil {
+				return nil, nil, e
+			}
+			if e = validateCachedUpload(ctx, r, tool.Name, input, cached); e != nil {
+				return nil, nil, e
+			}
+		}
+		return nil, previous, nil
+	}
+	phase := "UNKNOWN"
+	var auditBefore, auditAfter contractEvidence
+	if r.audit != nil {
+		if err = r.audit.Log(audit.Event{Type: "mutation_contract", Result: "started", Details: map[string]any{"tool": tool.Name, "key_sha256": hex.EncodeToString(sum[:]), "fingerprint": fingerprint}}); err != nil {
+			return nil, nil, errors.New("cannot persist before audit; mutation held")
+		}
+		defer func() {
+			_ = r.audit.Log(audit.Event{Type: "mutation_contract", Result: phase, Details: map[string]any{"tool": tool.Name, "key_sha256": hex.EncodeToString(sum[:]), "before": auditBefore, "after": auditAfter}})
+		}()
+	}
+	before, err := r.evidence(ctx, tool.Name, input, nil, true)
+	auditBefore = before
+	if err != nil {
+		return nil, nil, fmt.Errorf("before probe failed; request held: %w", err)
+	}
+	if irreversible {
+		if _, err = r.approvals.ConsumeWithPlan(token, "mcp:"+tool.Name, []string{fingerprint}, "/root/repos/mcpshka", fingerprint); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	result, out, err := handler()
+	if err != nil {
+		return result, out, err
+	} // Remains PENDING even if a side effect preceded an error.
+	encoded, err := json.Marshal(out)
+	if err != nil || len(encoded) > c.OutputLimit {
+		return nil, nil, errors.New("mutation output budget exceeded; reconcile held request")
+	}
+	output, err := object(out)
+	if err != nil {
+		return nil, nil, err
+	}
+	after, err := r.evidence(ctx, tool.Name, input, output, false)
+	auditAfter = after
+	if err != nil {
+		return result, out, fmt.Errorf("after probe failed; effect UNKNOWN: %w", err)
+	}
+	receipt := contractReceipt[any]{Output: out, Before: before, After: after}
+	if err = r.store.Complete(ledgerKey, operation, fingerprint, receipt); err != nil {
+		return result, out, fmt.Errorf("effect UNKNOWN: cannot persist receipt: %w", err)
+	}
+	phase = "completed"
+	if result == nil {
+		result = &mcp.CallToolResult{}
+	}
+	evidence, _ := json.Marshal(map[string]any{"contract": tool.Name, "before": before, "after": after})
+	result.Content = append(result.Content, &mcp.TextContent{Text: string(evidence)})
+	return result, out, nil
+}
+
+func authorizeTool(ctx context.Context, tool *mcp.Tool) error {
+	identity, ok := authn.IdentityFromContext(ctx)
+	if !ok {
+		// In-process adapters/tests are trusted local callers. Network MCP always
+		// passes through bearerAuth and therefore carries an authenticated identity.
+		return nil
+	}
+	role := strings.ToLower(strings.TrimSpace(identity.Role))
+	if role == "" {
+		role = "operator"
+	}
+	readOnly := tool != nil && tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+	if role != "operator" && role != "reader" {
+		return fmt.Errorf("identity %q has unsupported role %q", identity.ID, role)
+	}
+	if !readOnly && role != "operator" {
+		return fmt.Errorf("identity %q role %q cannot call mutating tool %q", identity.ID, role, tool.Name)
+	}
+	allowed := false
+	for _, scope := range identity.Scopes {
+		if scope == "*" || scope == tool.Name {
+			allowed = true
+			break
+		}
+	}
+	if !allowed {
+		return fmt.Errorf("identity %q lacks scope for tool %q", identity.ID, tool.Name)
+	}
+	return nil
+}

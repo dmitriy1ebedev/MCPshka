@@ -11,41 +11,6 @@ import (
 	"time"
 )
 
-func TestContractRejectsMissingSafetyFields(t *testing.T) {
-	good := mutationContract{Probe: "state_status", Recovery: "job_cancel", Key: "idempotency_key", OutputLimit: 131072, BeforeAfter: true}
-	if err := good.validate(); err != nil {
-		t.Fatal(err)
-	}
-	for _, field := range []string{"probe", "recovery", "key", "output", "evidence"} {
-		c := good
-		switch field {
-		case "probe":
-			c.Probe = ""
-		case "recovery":
-			c.Recovery = ""
-		case "key":
-			c.Key = ""
-		case "output":
-			c.OutputLimit = 0
-		case "evidence":
-			c.BeforeAfter = false
-		}
-		if c.validate() == nil {
-			t.Fatalf("accepted missing %s", field)
-		}
-	}
-}
-func TestAllMutationContractsValidate(t *testing.T) {
-	for name, c := range mutationContracts {
-		if err := c.validate(); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-	}
-	if _, ok := mutationContracts["new_unreviewed_tool"]; ok {
-		t.Fatal("unexpected contract")
-	}
-}
-
 func TestMutationContractReplayAndUnknown(t *testing.T) {
 	for _, lost := range []bool{false, true} {
 		t.Run(fmt.Sprint(lost), func(t *testing.T) {
