@@ -7,6 +7,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/audit"
 	"mcpshka/internal/deploy"
+	"mcpshka/internal/evidence"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/project"
 	"mcpshka/internal/projectprofile"
@@ -266,6 +267,9 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectVerifyInput) (*mcp.CallToolResult, verify.Result, error) {
 		out, err := verifier.Verify(ctx, in.Path, in.ExpectedVersion)
+		if err == nil {
+			recordGate(in.Path, "deploy", out.OK, evidence.Inputs{Version: in.ExpectedVersion}, "project_verify", "")
+		}
 		return nil, out, err
 	})
 

@@ -111,6 +111,9 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	if family == "docker-smoke" {
 		return runDockerSmoke(ctx, args)
 	}
+	if family == "approved-task" {
+		return runApprovedTask(ctx, args)
+	}
 	var bin string
 	switch family {
 	case "systemctl":

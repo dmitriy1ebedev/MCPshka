@@ -1,0 +1,302 @@
+package rootbroker
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// approved_task runs one pinned root command after the owner's Face ID on
+// exactly that plan: executable (path + SHA-256), argv, workdir, writable
+// paths, network and devices. It runs once, in a transient unit whose
+// sandbox grants nothing beyond the plan; there is no shell and no general
+// root. The approval page shows the generated command line, not agent text.
+
+const (
+	approvedScope = "approved_task"
+	approvedOwner = "approved-task"
+	approvedRoot  = taskRoot + "/approved"
+)
+
+var (
+	approvedID     = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	approvedDenied = []string{"/proc", "/sys", "/boot", "/etc/sudoers", "/etc/shadow", "/etc/passwd", taskRoot}
+)
+
+type ApprovedPlan struct {
+	Executable string   `json:"executable"`
+	SHA256     string   `json:"sha256,omitempty"`
+	Args       []string `json:"args"`
+	Workdir    string   `json:"workdir"`
+	Write      []string `json:"write,omitempty"`
+	Network    bool     `json:"network"`
+	Devices    []string `json:"devices,omitempty"`
+	TimeoutSec int      `json:"timeout_sec"`
+}
+
+type ApprovedResult struct {
+	ID         string       `json:"id"`
+	State      string       `json:"state"` // AWAITING_FACE_ID, RUNNING, DONE, FAILED
+	Plan       ApprovedPlan `json:"plan"`
+	PlanHash   string       `json:"plan_hash"`
+	Approval   string       `json:"approval_url,omitempty"`
+	ExitCode   *int         `json:"exit_code,omitempty"`
+	Output     string       `json:"output,omitempty"`
+	Error      string       `json:"error,omitempty"`
+	CreatedAt  time.Time    `json:"created_at"`
+	StartedAt  *time.Time   `json:"started_at,omitempty"`
+	FinishedAt *time.Time   `json:"finished_at,omitempty"`
+}
+
+func (r ApprovedResult) terminal() bool { return r.State == "DONE" || r.State == "FAILED" }
+
+func cleanAbs(p string) bool {
+	return filepath.IsAbs(p) && filepath.Clean(p) == p && !strings.ContainsAny(p, "\x00\n")
+}
+
+func validateApproved(p ApprovedPlan) error {
+	if !cleanAbs(p.Executable) || validateRootOwnedExecutable(p.Executable) != nil {
+		return errors.New("executable must be an absolute root-owned, non-writable regular file")
+	}
+	if len(p.Args) > 32 || p.TimeoutSec < 10 || p.TimeoutSec > 1800 {
+		return errors.New("at most 32 args and timeout_sec 10..1800")
+	}
+	for _, a := range p.Args {
+		if len(a) > 512 || strings.ContainsAny(a, "\x00\n") {
+			return errors.New("args must be single-line and at most 512 bytes")
+		}
+	}
+	if info, err := os.Stat(p.Workdir); !cleanAbs(p.Workdir) || err != nil || !info.IsDir() {
+		return errors.New("workdir must be an existing absolute directory")
+	}
+	if len(p.Write) > 16 || len(p.Devices) > 8 {
+		return errors.New("at most 16 write paths and 8 devices")
+	}
+	for _, w := range p.Write {
+		if !cleanAbs(w) || w == "/" {
+			return errors.New("write paths must be absolute, clean and not /")
+		}
+		for _, d := range approvedDenied {
+			if w == d || strings.HasPrefix(w, d+"/") || strings.HasPrefix(d, w+"/") {
+				return fmt.Errorf("write path %s touches protected %s", w, d)
+			}
+		}
+	}
+	for _, d := range p.Devices {
+		if !cleanAbs(d) || !strings.HasPrefix(d, "/dev/") {
+			return errors.New("devices must be /dev paths")
+		}
+	}
+	return nil
+}
+
+func approvedHash(p ApprovedPlan) string {
+	raw, _ := json.Marshal(p)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// approvedPurpose is generated from the plan so the owner approves what will
+// actually run.
+func approvedPurpose(p ApprovedPlan, hash string) string {
+	s := "root: " + strings.Join(append([]string{p.Executable}, p.Args...), " ")
+	if len(p.Write) > 0 {
+		s += " · запись: " + strings.Join(p.Write, ", ")
+	}
+	s += " · сеть: " + map[bool]string{true: "да", false: "нет"}[p.Network]
+	if len(p.Devices) > 0 {
+		s += " · устройства: " + strings.Join(p.Devices, ", ")
+	}
+	if len(s) > 480 {
+		s = s[:480] + "…"
+	}
+	return s + " · план " + hash[:12]
+}
+
+func approvedDir(id string) string { return filepath.Join(approvedRoot, id) }
+func approvedUnit(id string) string {
+	return "mcpshka-approved-" + id[:16] + ".service"
+}
+
+func loadApproved(id string) (ApprovedResult, error) {
+	var r ApprovedResult
+	raw, err := os.ReadFile(filepath.Join(approvedDir(id), "task.json"))
+	if err != nil {
+		return r, err
+	}
+	return r, json.Unmarshal(raw, &r)
+}
+
+func saveApproved(r ApprovedResult) error {
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	return writeRootFile(filepath.Join(approvedDir(r.ID), "task.json"), raw, 0o600)
+}
+
+func runApprovedTask(ctx context.Context, args []string) ([]byte, error) {
+	if len(args) < 2 || !approvedID.MatchString(args[1]) {
+		return nil, errors.New("approved-task requires an action and a 32-hex id")
+	}
+	id := args[1]
+	var r ApprovedResult
+	var err error
+	switch {
+	case args[0] == "prepare" && len(args) == 3:
+		r, err = prepareApproved(id, args[2])
+	case args[0] == "execute" && len(args) == 2:
+		r, err = executeApproved(ctx, id)
+	case args[0] == "status" && len(args) == 2:
+		r, err = approvedStatus(ctx, id)
+	default:
+		return nil, errors.New("unsupported approved-task action")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(r)
+}
+
+func prepareApproved(id, planJSON string) (ApprovedResult, error) {
+	var p ApprovedPlan
+	if len(planJSON) > 16<<10 || json.Unmarshal([]byte(planJSON), &p) != nil {
+		return ApprovedResult{}, errors.New("invalid plan JSON")
+	}
+	if err := validateApproved(p); err != nil {
+		return ApprovedResult{}, err
+	}
+	if p.SHA256 = fileSHA(p.Executable); p.SHA256 == "" {
+		return ApprovedResult{}, errors.New("executable unreadable")
+	}
+	if old, err := loadApproved(id); err == nil {
+		return old, nil // same id: idempotent replay
+	}
+	if err := os.MkdirAll(approvedDir(id), 0o700); err != nil {
+		return ApprovedResult{}, err
+	}
+	r := ApprovedResult{ID: id, State: "AWAITING_FACE_ID", Plan: p, PlanHash: approvedHash(p), CreatedAt: time.Now().UTC()}
+	pub, err := grantBegin(approvedScope, approvedOwner, id, r.PlanHash, approvedPurpose(p, r.PlanHash))
+	if err != nil {
+		return ApprovedResult{}, err
+	}
+	r.Approval = pub.Origin + "/approval/" + id
+	return r, saveApproved(r)
+}
+
+func executeApproved(ctx context.Context, id string) (ApprovedResult, error) {
+	r, err := loadApproved(id)
+	if err != nil {
+		return r, errors.New("approved task: unknown id")
+	}
+	if r.State != "AWAITING_FACE_ID" {
+		return approvedStatus(ctx, id)
+	}
+	// The executable must still be the reviewed one.
+	if fileSHA(r.Plan.Executable) != r.Plan.SHA256 || approvedHash(r.Plan) != r.PlanHash {
+		return r, errors.New("executable or plan changed since approval: HOLD")
+	}
+	if _, err := grantConsume(approvedScope, id, r.PlanHash); err != nil {
+		return r, err
+	}
+	now := time.Now().UTC()
+	r.State, r.StartedAt = "RUNNING", &now
+	if err := saveApproved(r); err != nil {
+		return r, err
+	}
+	props := []string{"--unit=" + approvedUnit(id), "--collect", "--no-block", "--quiet",
+		"--property=Type=exec", "--property=User=root", "--property=UMask=0077",
+		"--property=RuntimeMaxSec=" + strconv.Itoa(r.Plan.TimeoutSec+15) + "s", "--property=TimeoutStopSec=10s",
+		"--property=MemoryMax=512M", "--property=TasksMax=128", "--property=NoNewPrivileges=yes",
+		"--property=PrivateTmp=yes", "--property=ProtectSystem=strict", "--property=ProtectHome=read-only",
+		"--property=ReadWritePaths=" + strings.Join(append([]string{approvedDir(id)}, r.Plan.Write...), " ")}
+	if !r.Plan.Network {
+		props = append(props, "--property=PrivateNetwork=yes")
+	}
+	if len(r.Plan.Devices) == 0 {
+		props = append(props, "--property=PrivateDevices=yes")
+	} else {
+		props = append(props, "--property=DevicePolicy=closed")
+		for _, d := range r.Plan.Devices {
+			props = append(props, "--property=DeviceAllow="+d+" rw")
+		}
+	}
+	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", append(props, executorHelper, "approved-task-worker", id)...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		end := time.Now().UTC()
+		r.State, r.Error, r.FinishedAt = "FAILED", fmt.Sprintf("start worker: %v: %.300s", err, out), &end
+		saveApproved(r)
+		return r, nil
+	}
+	return r, nil
+}
+
+func approvedStatus(ctx context.Context, id string) (ApprovedResult, error) {
+	r, err := loadApproved(id)
+	if err != nil {
+		return r, errors.New("approved task: unknown id")
+	}
+	if r.State == "RUNNING" {
+		alive := false
+		switch unitState(ctx, approvedUnit(id)) {
+		case "active", "activating", "reloading", "refreshing", "deactivating":
+			alive = true
+		}
+		// Re-read: the worker may have finished between the two reads.
+		if r2, e := loadApproved(id); e == nil && r2.terminal() {
+			return r2, nil
+		}
+		if !alive && r.StartedAt != nil && time.Since(*r.StartedAt) > dockerSmokeStartGrace {
+			end := time.Now().UTC()
+			r.State, r.Error, r.FinishedAt = "FAILED", "worker ended without a result (killed or timed out)", &end
+		}
+	}
+	return r, nil
+}
+
+// RunApprovedTaskWorker runs inside the transient unit started above.
+func RunApprovedTaskWorker(args []string) error {
+	if os.Geteuid() != 0 || len(args) != 1 || !approvedID.MatchString(args[0]) {
+		return errors.New("approved task worker requires root and an id")
+	}
+	r, err := loadApproved(args[0])
+	if err != nil || r.State != "RUNNING" {
+		return errors.New("approved task is not running")
+	}
+	finish := func(state string, code *int, out, msg string) error {
+		end := time.Now().UTC()
+		r.State, r.ExitCode, r.Output, r.Error, r.FinishedAt = state, code, tail(out, 8192), msg, &end
+		return saveApproved(r)
+	}
+	if fileSHA(r.Plan.Executable) != r.Plan.SHA256 {
+		return finish("FAILED", nil, "", "executable changed after approval")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(r.Plan.TimeoutSec)*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, r.Plan.Executable, r.Plan.Args...)
+	cmd.Dir, cmd.Env = r.Plan.Workdir, []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "HOME=/root"}
+	out := &limitedBuffer{limit: 64 << 10}
+	cmd.Stdout, cmd.Stderr = out, out
+	err = cmd.Run()
+	code := -1
+	if cmd.ProcessState != nil {
+		code = cmd.ProcessState.ExitCode()
+	}
+	state := "DONE"
+	msg := ""
+	if err != nil {
+		state, msg = "FAILED", tail(err.Error(), 300)
+	}
+	return finish(state, &code, string(out.Bytes()), msg)
+}

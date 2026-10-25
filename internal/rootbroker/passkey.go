@@ -284,8 +284,8 @@ func passkeyOptions(id string) (passkeyPublic, error) {
 		}
 		return passkeyPublic{PlanVersion: p.PlanVersion, TaskID: p.ID, State: "pending", Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, Policy: p.Policy, Purpose: p.Purpose}, nil
 	}
-	if p.PlanVersion == rootTaskPlanVersion && p.Scope == connectorScope && p.Owner == connectorOwner {
-		return connectorPublic(p, origin), nil
+	if p.PlanVersion == rootTaskPlanVersion && ((p.Scope == connectorScope && p.Owner == connectorOwner) || (p.Scope == approvedScope && p.Owner == approvedOwner)) {
+		return passkeyPublic{PlanVersion: p.PlanVersion, TaskID: p.ID, State: "pending", Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, Purpose: p.Purpose}, nil
 	}
 	if p.PlanVersion != rootTaskPlanVersion || p.Scope != "homeassistant_automations" {
 		return passkeyPublic{}, errors.New("unsupported approval plan version; prepare a new task")
@@ -432,6 +432,8 @@ func RunPasskey(ctx context.Context, args []string) ([]byte, error) {
 			out, e = adminPasskeyFinish(args[1], args[2])
 		case connectorScope:
 			out, e = connectorFinish(args[1], args[2])
+		case approvedScope:
+			out, e = grantFinish(approvedScope, approvedOwner, args[1], args[2])
 		default:
 			out, e = passkeyFinish(ctx, args[1], args[2])
 		}

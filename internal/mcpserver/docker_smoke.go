@@ -7,6 +7,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/evidence"
 	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/rootbroker"
@@ -55,6 +56,13 @@ func registerDockerSmoke(r *toolRegistry, m *jobs.Manager) {
 		// position is looked up here, where the queue lives.
 		if out.State == "QUEUED" && out.Queue == nil && out.ID != "" {
 			out.Queue, _ = heavyqueue.Host().Lookup("docker-smoke:" + out.ID)
+		}
+		if out.State == "DONE" || out.State == "FAILED" {
+			pass := out.State == "DONE" && len(out.Runs) > 0
+			for _, run := range out.Runs {
+				pass = pass && run.ExitCode == 0 && !run.TimedOut
+			}
+			recordGate(out.Repo, "docker", pass, evidence.Inputs{Head: out.Commit}, "docker_smoke", out.ID)
 		}
 		return nil, out, nil
 	})

@@ -204,6 +204,9 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 		return nil, out, err
 	})
 	registerCapabilityReadiness(r)
+	registerHostDiagnose(r)
+	registerApprovedTask(r)
+	registerAcceptance(r)
 	registerToolInvoke(r)
 	registerIntegrationShip(r)
 	tools := make([]*mcp.Tool, 0, len(r.catalog))

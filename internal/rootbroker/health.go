@@ -42,6 +42,8 @@ func runHealth(ctx context.Context, args []string) ([]byte, error) {
 		return json.Marshal(map[string]any{"permits": permits, "units": units})
 	case "docker_smoke":
 		return json.Marshal(dockerSmokeSelfTest(child))
+	case "host_events":
+		return json.Marshal(hostEvents(child))
 	default:
 		return nil, errors.New("unsupported health source")
 	}

@@ -101,6 +101,11 @@ func main() {
 			os.Exit(1)
 		}
 		os.Stdout.Write(raw)
+	case "approved-task-worker":
+		if err := rootbroker.RunApprovedTaskWorker(os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, "approved task worker:", err)
+			os.Exit(1)
+		}
 	case "docker-smoke-worker":
 		if err := rootbroker.RunDockerSmokeWorker(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "docker smoke worker:", err)

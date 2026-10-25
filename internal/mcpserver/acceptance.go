@@ -1,0 +1,60 @@
+package mcpserver
+
+import (
+	"context"
+	"os/exec"
+	"path/filepath"
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/evidence"
+)
+
+type AcceptanceInput struct {
+	Path    string `json:"path" jsonschema:"repository root under /root/repos"`
+	Step    string `json:"step" jsonschema:"ROADMAP step id or heading text, e.g. P12 or T1-GATE"`
+	Version string `json:"version,omitempty" jsonschema:"expected version; deploy/release evidence for another version is stale"`
+}
+
+type AcceptanceResult struct {
+	Step   string               `json:"step"`
+	Done   bool                 `json:"done"`
+	Gates  []evidence.GateState `json:"gates"`
+	Inputs evidence.Inputs      `json:"inputs"`
+	Note   string               `json:"note,omitempty"`
+}
+
+func gitRev(ctx context.Context, dir, rev string) string {
+	out, err := exec.CommandContext(ctx, "git", "-c", "safe.directory=*", "-C", dir, "rev-parse", rev).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func registerAcceptance(r *toolRegistry) {
+	addTool(r, &mcp.Tool{Name: "acceptance_status", Description: "Strict acceptance of one ROADMAP step: reads its machine criteria line «Gates: build, docker, device, …» (engineering, build, packaging, native, docker, device, release, deploy, acceptance) and checks each gate's recorded evidence against the current HEAD, tree and version. Evidence of changed inputs is STALE; done only when every gate is PASS. phase_gate PASS alone is not DONE. Read-only.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in AcceptanceInput) (*mcp.CallToolResult, AcceptanceResult, error) {
+		out := AcceptanceResult{Step: in.Step}
+		root := filepath.Clean(in.Path)
+		gates, err := evidence.RequiredGates(filepath.Join(root, "ROADMAP.md"), in.Step)
+		if err != nil {
+			return nil, out, err
+		}
+		if len(gates) == 0 {
+			gates, out.Note = []string{"engineering", "build"}, "step has no «Gates:» line; defaulting to engineering, build — add machine criteria under the step"
+		}
+		out.Inputs = evidence.Inputs{Head: gitRev(ctx, root, "HEAD"), Tree: gitRev(ctx, root, "HEAD^{tree}"), Version: in.Version}
+		out.Gates, out.Done = evidence.Evaluate(root, gates, out.Inputs)
+		return nil, out, nil
+	})
+}
+
+// recordGate stores evidence a tool has just observed; failures to record
+// never fail the tool itself.
+func recordGate(project, gate string, pass bool, in evidence.Inputs, source, ref string) {
+	result := "FAIL"
+	if pass {
+		result = "PASS"
+	}
+	_ = evidence.Put(evidence.Record{Project: filepath.Clean(project), Gate: gate, Result: result, Inputs: in, Source: source, Ref: ref})
+}
