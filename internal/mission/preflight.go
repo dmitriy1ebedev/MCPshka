@@ -1,0 +1,164 @@
+package mission
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"mcpshka/internal/evidence"
+	"mcpshka/internal/healthlayer"
+)
+
+func (c *Controller) normalize(p Plan) (Plan, error) {
+	if !slices.Contains(Modes, p.Mode) || strings.TrimSpace(p.Goal) == "" || len(p.Goal) > 2048 || len(p.Version) > 128 || len(p.Tier) > 128 {
+		return p, errors.New("mission requires a known mode, goal (1..2048 bytes) and bounded version/tier")
+	}
+	if p.Mode == "TIER" && p.Tier == "" {
+		return p, errors.New("TIER requires tier and its explicit step plan")
+	}
+	root, err := c.git.RepoRoot(p.Path)
+	if err != nil {
+		return p, err
+	}
+	p.Path = root
+	if len(p.Steps) == 0 && p.Step != "" {
+		p.Steps = []Step{{ID: p.Step}}
+	}
+	if len(p.Steps) == 0 || len(p.Steps) > 64 || p.Mode == "CLOSE_STEP" && len(p.Steps) != 1 {
+		return p, errors.New("mission requires 1..64 steps (CLOSE_STEP: exactly one)")
+	}
+	p.Steps = slices.Clone(p.Steps)
+	seen := map[string]bool{}
+	for i, step := range p.Steps {
+		if strings.TrimSpace(step.ID) == "" || len(step.ID) > 160 || seen[step.ID] {
+			return p, errors.New("step ids must be nonempty, unique and at most 160 bytes")
+		}
+		seen[step.ID] = true
+		if len(step.Capabilities) == 0 {
+			switch p.Mode {
+			case "AUDIT_ONLY":
+				step.Capabilities = []string{"project_context", "phase_gate", "acceptance_status"}
+			case "DIAGNOSE_AND_RECOVER":
+				step.Capabilities = []string{"host_triage", "health_snapshot", "acceptance_status"}
+			default:
+				step.Capabilities = []string{"project_pipeline", "phase_gate", "acceptance_status", "integration_ship", "release_status"}
+			}
+		}
+		if len(step.Capabilities) > 32 {
+			return p, errors.New("at most 32 capabilities per step")
+		}
+		for _, name := range step.Capabilities {
+			if name == "" || len(name) > 64 {
+				return p, errors.New("invalid capability name")
+			}
+		}
+		p.Steps[i] = step
+	}
+	raw, _ := json.Marshal(p)
+	if len(raw) > 32<<10 {
+		return p, errors.New("mission plan exceeds 32 KiB")
+	}
+	return p, nil
+}
+
+func proven(a Acceptance, now evidence.Inputs) bool {
+	if !a.Done || len(a.Gates) == 0 || a.Inputs.Head == "" || a.Inputs.Tree == "" || a.Inputs.Head != now.Head || a.Inputs.Tree != now.Tree || a.Inputs.Version != now.Version {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, g := range a.Gates {
+		if !slices.Contains(evidence.Gates, g.Gate) || seen[g.Gate] {
+			return false
+		}
+		seen[g.Gate] = true
+		// HEAD binds the immutable Git tree even for older Head-only producers.
+		if g.State != "PASS" || g.Record == nil || g.Record.Result != "PASS" || g.Record.Inputs.Head != now.Head || g.Record.Inputs.Tree != "" && g.Record.Inputs.Tree != now.Tree {
+			return false
+		}
+	}
+	return true
+}
+
+func (c *Controller) Preflight(ctx context.Context, p Plan) (Preflight, error) {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	p, err := c.normalize(p)
+	if err != nil {
+		return Preflight{}, err
+	}
+	out := Preflight{Plan: p, State: "READY", Steps: []StepCheck{}, Blockers: []Blocker{}}
+	add := func(step, reason string, next healthlayer.Action, user string) {
+		out.State = "BLOCKED"
+		out.Blockers = append(out.Blockers, Blocker{Step: step, Reason: reason, NextSafeAction: next, UserActionRequired: user})
+	}
+	status, err := c.git.Status(p.Path, 16384)
+	if err != nil || status.Dirty || status.Truncated {
+		add("", "clean committed HEAD/tree required", action("project_context", map[string]any{"path": p.Path}, "none"), "none")
+	}
+	head, he := c.git.Revision(p.Path)
+	tree, te := c.git.Tree(p.Path)
+	out.Inputs = evidence.Inputs{Head: head, Tree: tree, Version: p.Version}
+	if he != nil || te != nil || head == "" || tree == "" {
+		add("", "Git identity unavailable", action("project_context", map[string]any{"path": p.Path}, "none"), "none")
+	}
+	clean := len(out.Blockers) == 0
+	for _, step := range p.Steps {
+		if err := ctx.Err(); err != nil {
+			return out, err
+		}
+		check := StepCheck{Step: step.ID}
+		var cap struct {
+			Verdict        string              `json:"verdict"`
+			Blocker        string              `json:"blocker"`
+			NextSafeAction *healthlayer.Action `json:"next_safe_action"`
+		}
+		err := c.read(ctx, "capability_preflight", map[string]any{"step": step.ID, "capabilities": step.Capabilities}, &cap)
+		check.CapabilityVerdict = cap.Verdict
+		if err != nil || cap.Verdict != "ready" {
+			reason := cap.Blocker
+			if reason == "" {
+				reason = "capability readiness not proven: " + cap.Verdict
+			}
+			if err != nil {
+				reason = err.Error()
+			}
+			next := action("capability_preflight", map[string]any{"step": step.ID, "capabilities": step.Capabilities}, "none")
+			if cap.NextSafeAction != nil && cap.NextSafeAction.Tool != "" {
+				next = *cap.NextSafeAction
+			}
+			user := "none"
+			if next.Approval != "" && next.Approval != "none" {
+				user = next.Approval
+			}
+			add(step.ID, reason, next, user)
+		}
+		args := map[string]any{"path": p.Path, "step": step.ID, "version": p.Version}
+		if err := c.read(ctx, "acceptance_status", args, &check.Acceptance); err != nil {
+			add(step.ID, fmt.Sprintf("acceptance unavailable: %v", err), action("acceptance_status", args, "none"), "none")
+		}
+		if len(check.Acceptance.Gates) > len(evidence.Gates) {
+			return out, errors.New("acceptance gate budget exceeded")
+		}
+		check.Proven = clean && proven(check.Acceptance, out.Inputs)
+		// Keep gate facts, not repeated full evidence records, in bounded mission state.
+		for i := range check.Acceptance.Gates {
+			check.Acceptance.Gates[i].Record = nil
+		}
+		out.Steps = append(out.Steps, check)
+	}
+	// Detect changes during the observations rather than sealing mixed revisions.
+	after, err := c.git.Status(p.Path, 16384)
+	lastHead, he := c.git.Revision(p.Path)
+	lastTree, te := c.git.Tree(p.Path)
+	if err != nil || after.Dirty || after.Truncated || he != nil || te != nil || lastHead != head || lastTree != tree {
+		add("", "Git changed during preflight; reconcile before checkpoint", action("project_context", map[string]any{"path": p.Path}, "none"), "none")
+		for i := range out.Steps {
+			out.Steps[i].Proven = false
+		}
+	}
+	return out, nil
+}

@@ -1,0 +1,87 @@
+package mission
+
+import (
+	"context"
+	"fmt"
+	"strings"
+)
+
+type Summary struct {
+	Mission            string   `json:"mission"`
+	CurrentStep        string   `json:"current_step"`
+	State              string   `json:"state"`
+	Version            string   `json:"version"`
+	GitHEAD            string   `json:"git_head"`
+	PassedGates        []string `json:"passed_gates"`
+	Pending            []string `json:"pending"`
+	Production         string   `json:"production"`
+	ActiveJob          string   `json:"active_job"`
+	NextAction         string   `json:"next_action"`
+	UserActionRequired string   `json:"user_action_required"`
+	Text               string   `json:"text"`
+}
+
+func (c *Controller) Report(ctx context.Context, id string) (Summary, error) {
+	s, err := c.Status(ctx, id)
+	if err != nil {
+		return Summary{}, err
+	}
+	out := Summary{Mission: s.ID, State: s.State, Version: s.Version, GitHEAD: s.Inputs.Head, Production: "UNKNOWN", ActiveJob: "UNKNOWN", NextAction: s.NextSafeAction.Tool, UserActionRequired: s.UserActionRequired, PassedGates: []string{}, Pending: []string{}}
+	if out.Version == "" {
+		out.Version = "UNKNOWN"
+	}
+	if out.GitHEAD == "" {
+		out.GitHEAD = "UNKNOWN"
+	}
+	if out.UserActionRequired == "" {
+		out.UserActionRequired = "none"
+	}
+	if s.Current < len(s.Steps) {
+		out.CurrentStep = s.Steps[s.Current].ID
+		if !s.Checks[s.Current].Proven {
+			out.Pending = append(out.Pending, "acceptance not proven at current HEAD/tree")
+		}
+		for _, g := range s.Checks[s.Current].Acceptance.Gates {
+			if g.State == "PASS" {
+				out.PassedGates = append(out.PassedGates, g.Gate)
+			} else {
+				out.Pending = append(out.Pending, g.Gate+": "+g.State)
+			}
+		}
+	} else {
+		out.CurrentStep = "complete"
+		if s.LastProven != nil {
+			out.PassedGates = append(out.PassedGates, s.LastProven.Gates...)
+		}
+	}
+	for _, b := range s.Blockers {
+		out.Pending = append(out.Pending, b.Reason)
+	}
+	var project struct {
+		DeploymentPending bool `json:"deployment_pending"`
+		Jobs              *struct {
+			Jobs []struct {
+				ID string `json:"id"`
+			} `json:"jobs"`
+			Truncated    bool `json:"truncated"`
+			UnknownCount int  `json:"unknown_count"`
+		} `json:"jobs"`
+	}
+	if c.read(ctx, "project_context", map[string]any{"path": s.Path}, &project) == nil {
+		if project.DeploymentPending {
+			out.Production = "PENDING; project_deploy_status"
+		}
+		if project.Jobs != nil && !project.Jobs.Truncated && project.Jobs.UnknownCount == 0 {
+			out.ActiveJob = "none"
+			ids := []string{}
+			for _, job := range project.Jobs.Jobs {
+				ids = append(ids, job.ID)
+			}
+			if len(ids) > 0 {
+				out.ActiveJob = strings.Join(ids, ", ")
+			}
+		}
+	}
+	out.Text = fmt.Sprintf("Mission · %s\nCurrent step · %s\nState · %s\nVersion · %s\nGit HEAD · %s\nPassed gates · %s\nPending · %s\nProduction · %s\nActive job · %s\nNext action · %s\nUser action required · %s", out.Mission, out.CurrentStep, out.State, out.Version, out.GitHEAD, strings.Join(out.PassedGates, ", "), strings.Join(out.Pending, "; "), out.Production, out.ActiveJob, out.NextAction, out.UserActionRequired)
+	return out, nil
+}

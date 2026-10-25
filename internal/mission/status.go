@@ -1,4 +1,4 @@
-// Package mission projects observations into advice; it never owns or starts work.
+// Package mission provides observations and durable mission state; execution stays with existing tools.
 package mission
 
 import (
@@ -36,6 +36,7 @@ type Item struct {
 }
 
 type Report struct {
+	Mission                   *Snapshot `json:"mission,omitempty"`
 	Trust                     string    `json:"trust"`
 	State                     string    `json:"state"`
 	CapturedAt                time.Time `json:"captured_at"`
