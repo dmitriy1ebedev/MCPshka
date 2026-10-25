@@ -4,9 +4,12 @@ package dockerlogs
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"hash"
 	"io"
 	"os/exec"
 	"regexp"
@@ -46,12 +49,13 @@ type Result struct {
 }
 
 type cursor struct {
-	Container string   `json:"container"`
-	Since     string   `json:"since"`
-	Until     string   `json:"until"`
-	Component string   `json:"component,omitempty"`
-	Level     string   `json:"level,omitempty"`
-	Offset    [2]int64 `json:"offset"`
+	Container string    `json:"container"`
+	Since     string    `json:"since"`
+	Until     string    `json:"until"`
+	Component string    `json:"component,omitempty"`
+	Level     string    `json:"level,omitempty"`
+	Offset    [2]int64  `json:"offset"`
+	Prefix    [2]string `json:"prefix"`
 }
 
 type Runner func(context.Context, []string, io.Writer, io.Writer) error
@@ -111,14 +115,23 @@ type collector struct {
 	next      cursor
 	full      bool
 	wireBytes int
+	err       error
 }
 
 type stream struct {
-	c       *collector
-	index   int
-	seen    int64
-	line    []byte
-	clipped bool
+	c              *collector
+	index          int
+	seen           int64
+	line           []byte
+	clipped        bool
+	digest         hash.Hash
+	skip           int64
+	expected       string
+	componentMatch bool
+	componentTail  string
+	entryLevel     string
+	levelToken     string
+	oversizedToken bool
 }
 
 // Write drains even oversized records, keeping at most one bounded prefix per
@@ -130,6 +143,12 @@ func (s *stream) Write(p []byte) (int, error) {
 		part := p
 		if i >= 0 {
 			part = p[:i]
+		}
+		// Filtering and cursor identity see all bytes, including clipped suffixes.
+		s.digest.Write(part)
+		s.filter(part)
+		if i >= 0 {
+			s.digest.Write([]byte{'\n'})
 		}
 		remaining := MaxRecordBytes - len(s.line)
 		if len(part) > remaining {
@@ -151,13 +170,16 @@ func (s *stream) flush() {
 	c := s.c
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if s.seen <= c.next.Offset[s.index] {
-		s.line = s.line[:0]
-		s.clipped = false
+	if s.seen <= s.skip {
+		if s.seen == s.skip && fmt.Sprintf("%x", s.digest.Sum(nil)) != s.expected {
+			c.err = errors.New("log cursor expired: logs rotated; start a fresh since window")
+		}
+		s.reset()
 		return
 	}
 	line := strings.ToValidUTF8(string(s.line), "")
-	matches := strings.Contains(line, c.q.Component) && (c.q.Level == "" || hasLevel(line, c.q.Level))
+	s.finishLevel()
+	matches := (c.q.Component == "" || s.componentMatch) && (c.q.Level == "" || s.entryLevel == c.q.Level)
 	if c.full {
 		c.result.Truncated = true
 		s.reset()
@@ -174,6 +196,7 @@ func (s *stream) flush() {
 			c.result.Lines = append(c.result.Lines, line)
 			c.result.Bytes += len(line)
 			c.next.Offset[s.index] = s.seen
+			c.next.Prefix[s.index] = fmt.Sprintf("%x", s.digest.Sum(nil))
 		}
 		c.full = true
 		c.result.Truncated = true
@@ -181,6 +204,7 @@ func (s *stream) flush() {
 		return
 	}
 	c.next.Offset[s.index] = s.seen
+	c.next.Prefix[s.index] = fmt.Sprintf("%x", s.digest.Sum(nil))
 	if matches {
 		c.wireBytes += len(encoded)
 		c.result.Lines = append(c.result.Lines, line)
@@ -189,14 +213,46 @@ func (s *stream) flush() {
 	}
 	s.reset()
 }
-func (s *stream) reset() { s.line = s.line[:0]; s.clipped = false }
-func hasLevel(line, level string) bool {
-	for _, word := range strings.FieldsFunc(line, func(r rune) bool { return r < 'A' || r > 'Z' }) {
-		if word == level {
-			return true
+func (s *stream) reset() {
+	s.line = s.line[:0]
+	s.clipped = false
+	s.componentMatch = false
+	s.componentTail = ""
+	s.entryLevel = ""
+	s.levelToken = ""
+	s.oversizedToken = false
+}
+func (s *stream) filter(part []byte) {
+	component := s.c.q.Component
+	if component != "" && !s.componentMatch {
+		text := s.componentTail + string(part)
+		s.componentMatch = strings.Contains(text, component)
+		s.componentTail = text[max(0, len(text)-len(component)+1):]
+	}
+	if s.entryLevel != "" {
+		return
+	}
+	for _, c := range part {
+		if c >= 'A' && c <= 'Z' {
+			if len(s.levelToken) < 8 {
+				s.levelToken += string(c)
+			} else {
+				s.oversizedToken = true
+			}
+		} else {
+			s.finishLevel()
 		}
 	}
-	return false
+}
+func (s *stream) finishLevel() {
+	if !s.oversizedToken && s.entryLevel == "" {
+		switch s.levelToken {
+		case "ERROR", "WARNING", "INFO":
+			s.entryLevel = s.levelToken
+		}
+	}
+	s.levelToken = ""
+	s.oversizedToken = false
 }
 
 func Read(ctx context.Context, q Query, run Runner) (Result, error) {
@@ -205,7 +261,7 @@ func Read(ctx context.Context, q Query, run Runner) (Result, error) {
 		return Result{}, err
 	}
 	col := collector{q: q, next: c, result: Result{Trust: trust.Untrusted, Name: q.Container, SinceSeconds: q.SinceSeconds, Since: c.Since, Until: c.Until, Lines: []string{}}}
-	out, stderr := &stream{c: &col, index: 0}, &stream{c: &col, index: 1}
+	out, stderr := &stream{c: &col, index: 0, digest: sha256.New(), skip: c.Offset[0], expected: c.Prefix[0]}, &stream{c: &col, index: 1, digest: sha256.New(), skip: c.Offset[1], expected: c.Prefix[1]}
 	args := []string{"logs", "--timestamps", "--since", c.Since, "--until", c.Until, "--tail", "all", q.Container}
 	child, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -217,6 +273,12 @@ func Read(ctx context.Context, q Query, run Runner) (Result, error) {
 	}
 	if len(stderr.line) > 0 || stderr.clipped {
 		stderr.flush()
+	}
+	if col.err != nil {
+		return Result{}, col.err
+	}
+	if out.seen < out.skip || stderr.seen < stderr.skip {
+		return Result{}, errors.New("log cursor expired: logs rotated; start a fresh since window")
 	}
 	if col.full {
 		raw, _ := json.Marshal(col.next)

@@ -24,7 +24,7 @@ const (
 	DefaultLogLines    = 100
 	MaxLogLines        = 500
 	DefaultLogBytes    = 32 * 1024
-	MaxLogBytes        = 64 * 1024
+	MaxLogBytes        = dockerlogs.MaxBytes
 	DefaultLogSince    = 15 * time.Minute
 	MaxLogSince        = 24 * time.Hour
 	MaxCommandBytes    = 64 * 1024

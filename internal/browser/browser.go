@@ -510,8 +510,7 @@ func (b *cdp) callSession(ctx context.Context, session, method string, params an
 }
 
 func (b *cdp) attach(ctx context.Context) error {
-	c, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
+	c := ctx
 	raw, err := b.callSession(c, "", "Target.createTarget", map[string]any{"url": "about:blank"})
 	if err != nil {
 		return fmt.Errorf("browser start: %w", err)
