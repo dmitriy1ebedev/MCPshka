@@ -1,0 +1,171 @@
+package haconfig
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// fakeHA keeps export lists per entry and serves their options flows and
+// registries like HA 2026.9 does.
+type fakeHA struct {
+	lists    map[string][]string
+	failSave map[string]bool
+	flows    map[string]string // flow id → entry
+	step     map[string]string // flow id → current step
+	aborted  int
+	saves    int
+}
+
+func newFake(t *testing.T) *fakeHA {
+	BackupDir = t.TempDir()
+	return &fakeHA{
+		lists: map[string][]string{"hk": {"light.old"}, "ya": {"light.old", "sensor.t"}},
+		flows: map[string]string{}, step: map[string]string{}, failSave: map[string]bool{},
+	}
+}
+
+func j(v any) json.RawMessage { b, _ := json.Marshal(v); return b }
+
+func (f *fakeHA) REST(ctx context.Context, method, path string, body, out any) error {
+	set := func(v any) { raw, _ := json.Marshal(v); json.Unmarshal(raw, out) }
+	switch {
+	case method == "GET" && path == "/api/config/config_entries/entry":
+		set([]map[string]string{{"entry_id": "hk", "domain": "homekit", "title": "HASS Bridge", "state": "loaded"}, {"entry_id": "ya", "domain": "yandex_smart_home", "title": "Yaha Cloud", "state": "loaded"}, {"entry_id": "mq", "domain": "mqtt", "title": "mqtt", "state": "loaded"}})
+	case method == "POST" && path == flowPath:
+		entry := body.(map[string]string)["handler"]
+		id := "f" + entry
+		f.flows[id] = entry
+		if entry == "ya" {
+			f.step[id] = "menu"
+			set(map[string]any{"flow_id": id, "type": "menu", "step_id": "init", "menu_options": []string{"expose_settings", "maintenance"}})
+		} else {
+			f.step[id] = "init"
+			set(map[string]any{"flow_id": id, "type": "form", "step_id": "init", "data_schema": []map[string]any{{"name": "mode", "default": "bridge"}}})
+		}
+	case method == "DELETE" && strings.HasPrefix(path, flowPath+"/"):
+		f.aborted++
+	case method == "POST" && strings.HasPrefix(path, flowPath+"/"):
+		id := strings.TrimPrefix(path, flowPath+"/")
+		entry := f.flows[id]
+		target := map[string]string{"hk": "include", "ya": "include_entities"}[entry]
+		switch f.step[id] {
+		case "menu":
+			f.step[id] = "expose_settings"
+			set(map[string]any{"flow_id": id, "type": "form", "step_id": "expose_settings", "data_schema": []map[string]any{{"name": "filter_source", "default": "config_entry"}}})
+		case "init", "expose_settings":
+			f.step[id] = target
+			set(map[string]any{"flow_id": id, "type": "form", "step_id": target, "data_schema": []map[string]any{{"name": "entities", "default": f.lists[entry]}}})
+		case target:
+			if f.failSave[entry] {
+				return errors.New("ha down")
+			}
+			vals := body.(map[string]any)
+			f.lists[entry] = vals["entities"].([]string)
+			f.saves++
+			set(map[string]any{"type": "create_entry"})
+		}
+	}
+	return nil
+}
+
+func (f *fakeHA) WS(ctx context.Context, cmds ...map[string]any) ([]json.RawMessage, error) {
+	var out []json.RawMessage
+	for _, c := range cmds {
+		switch c["type"] {
+		case "config/entity_registry/list":
+			out = append(out, j([]map[string]any{
+				{"entity_id": "light.old", "platform": "mqtt", "device_id": "d1"},
+				{"entity_id": "light.new", "platform": "mqtt", "device_id": "d2", "original_name": "Bulb"},
+				{"entity_id": "switch.wall", "platform": "mqtt", "device_id": "d3"},
+				{"entity_id": "sensor.t", "platform": "mqtt", "device_id": "d1", "original_device_class": "temperature"},
+				{"entity_id": "sensor.lqi", "platform": "mqtt", "device_id": "d2", "entity_category": "diagnostic"},
+				{"entity_id": "update.fw", "platform": "mqtt", "device_id": "d2", "entity_category": "config"},
+				{"entity_id": "light.tuya", "platform": "tuya", "device_id": "d9"},
+			}))
+		case "config/device_registry/list":
+			z := [][]string{{"mqtt", "zigbee2mqtt_0x1"}}
+			out = append(out, j([]map[string]any{{"id": "d1", "name": "Old", "identifiers": z, "area_id": "bed"}, {"id": "d2", "name": "Bulb", "identifiers": z, "area_id": "bed"}, {"id": "d3", "name": "Wall", "identifiers": z, "area_id": "bed"}, {"id": "d9", "name": "Tuya", "identifiers": [][]string{{"tuya", "x"}}}}))
+		case "config/area_registry/list":
+			out = append(out, j([]map[string]any{{"area_id": "bed", "name": "Спальня"}}))
+		}
+	}
+	return out, nil
+}
+
+func TestInventoryJoinsDevicesAreasAndExports(t *testing.T) {
+	f := newFake(t)
+	in, err := Load(t.Context(), f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var old Row
+	for _, r := range in.Rows {
+		if r.Entity == "light.old" {
+			old = r
+		}
+	}
+	if old.Area != "Спальня" || !old.Zigbee || len(old.Exports) != 2 {
+		t.Fatalf("%+v", old)
+	}
+	if f.saves != 0 || f.aborted != 2 {
+		t.Fatalf("reads must abort flows without saving: saves %d aborted %d", f.saves, f.aborted)
+	}
+}
+
+func TestPlanApplyIsIncrementalAndIdempotent(t *testing.T) {
+	f := newFake(t)
+	in, _ := Load(t.Context(), f)
+	p, err := Plan(in, nil)
+	if err != nil || len(p.Targets) != 2 {
+		t.Fatal(p, err)
+	}
+	for _, tp := range p.Targets {
+		for _, e := range tp.Add {
+			if e == "sensor.lqi" || e == "update.fw" || e == "light.tuya" || e == "light.old" {
+				t.Fatalf("%s must not be planned for %s", e, tp.Title)
+			}
+		}
+	}
+	if len(p.Warnings) != 1 {
+		t.Fatalf("switch+light room not flagged: %v", p.Warnings)
+	}
+	res, err := Apply(t.Context(), f, p.Digest, nil)
+	if err != nil || len(res.Verified) != 2 || res.Backup == "" {
+		t.Fatalf("%+v %v", res, err)
+	}
+	if !slices.Contains(f.lists["hk"], "light.new") || !slices.Contains(f.lists["hk"], "light.old") || !slices.Contains(f.lists["hk"], "switch.wall") {
+		t.Fatalf("hk %v", f.lists["hk"])
+	}
+	in2, _ := Load(t.Context(), f)
+	p2, _ := Plan(in2, nil)
+	for _, tp := range p2.Targets {
+		if len(tp.Add) != 0 {
+			t.Fatalf("second run adds %v", tp.Add)
+		}
+	}
+	if _, err := Apply(t.Context(), f, p.Digest, nil); err == nil {
+		t.Fatal("stale plan applied")
+	}
+}
+
+func TestApplyRollsBackOnFailure(t *testing.T) {
+	f := newFake(t)
+	in, _ := Load(t.Context(), f)
+	p, _ := Plan(in, nil)
+	f.failSave["ya"] = true
+	res, err := Apply(t.Context(), f, p.Digest, nil)
+	if err == nil {
+		t.Fatal("partial failure not reported")
+	}
+	if !slices.Equal(f.lists["hk"], []string{"light.old"}) {
+		t.Fatalf("homekit not restored after Yaha failed: %v (%+v)", f.lists["hk"], res)
+	}
+	f.failSave["ya"] = false
+	if _, err := Restore(t.Context(), f, res.Backup); err != nil {
+		t.Fatal(err)
+	}
+}

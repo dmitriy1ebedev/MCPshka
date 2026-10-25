@@ -44,6 +44,8 @@ var Contracts = map[string]mutationContract{
 	"project_create":                    contract("state_status", "APPROVAL_REQUIRED", "idempotency_key"),
 	"media_stream":                      contract("state_status", "media_stream", "idempotency_key"),
 	"webos_deploy":                      replayable(contract("state_status", "approved_task_status", "idempotency_key")),
+	"ha_exposure_sync":                  contract("state_status", "ha_exposure_sync", "idempotency_key"),
+	"ha_entity_update":                  contract("state_status", "ha_entity_update", "idempotency_key"),
 	"approved_task_prepare":             replayable(contract("approved_task_status", "approved_task_status", "idempotency_key")),
 	"approved_task_execute":             contract("approved_task_status", "APPROVAL_REQUIRED", "idempotency_key"),
 	"storage_connect":                   contract("storage_auth_status", "storage_auth_status", "idempotency_key"),

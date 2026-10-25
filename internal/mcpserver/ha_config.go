@@ -1,0 +1,128 @@
+package mcpserver
+
+import (
+	"context"
+	"errors"
+	"strings"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/haconfig"
+	"mcpshka/internal/haprovider"
+	"mcpshka/internal/rootbroker"
+)
+
+// requireActiveAdmin admits a Home Assistant configuration change only under
+// the owner's active Face ID session; reads need none.
+func requireActiveAdmin(ctx context.Context, session string) error {
+	owner, err := adminOwner(ctx)
+	if err != nil {
+		return err
+	}
+	v, err := runAdminSession[rootbroker.AdminSessionView](ctx, "status", session, owner)
+	if err != nil {
+		return err
+	}
+	if v.State != "active" {
+		return errors.New("Face ID session not active: admin_session_prepare → admin_session_begin, then retry with its admin_session_id")
+	}
+	return nil
+}
+
+type HAInventoryInput struct {
+	Query      string `json:"query,omitempty" jsonschema:"substring of entity_id, name, device or area"`
+	ZigbeeOnly bool   `json:"zigbee_only,omitempty" jsonschema:"only Zigbee2MQTT devices"`
+	Limit      int    `json:"limit,omitempty" jsonschema:"rows, default 200, max 500"`
+}
+
+type HAInventoryResult struct {
+	Rows      []haconfig.Row    `json:"rows"`
+	Exports   []haconfig.Export `json:"exports"`
+	Total     int               `json:"total"`
+	Truncated bool              `json:"truncated"`
+}
+
+type HAExposureSyncInput struct {
+	Action         string   `json:"action" jsonschema:"plan, apply or restore"`
+	Targets        []string `json:"targets,omitempty" jsonschema:"export entry ids or domains (homekit, yandex_smart_home); default all"`
+	Digest         string   `json:"digest,omitempty" jsonschema:"apply: digest of the reviewed plan"`
+	Backup         string   `json:"backup,omitempty" jsonschema:"restore: backup path from apply"`
+	SessionID      string   `json:"admin_session_id,omitempty" jsonschema:"apply/restore: active Face ID session"`
+	IdempotencyKey string   `json:"idempotency_key,omitempty"`
+}
+
+type HAExposureSyncResult struct {
+	Plan     *haconfig.SyncPlan    `json:"plan,omitempty"`
+	Apply    *haconfig.ApplyResult `json:"apply,omitempty"`
+	Restored map[string][]string   `json:"restored,omitempty"`
+}
+
+type HAEntityUpdateInput struct {
+	haconfig.EntityChange
+	SessionID      string `json:"admin_session_id" jsonschema:"active Face ID session"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+type HAEntityUpdateResult struct {
+	Before haconfig.EntityChange `json:"before"`
+	After  haconfig.EntityChange `json:"after"`
+}
+
+func registerHAConfig(r *toolRegistry) {
+	api := haprovider.New()
+	addTool(r, &mcp.Tool{Name: "ha_inventory", Description: "Home Assistant inventory: each entity with its device, integration, area, Zigbee2MQTT origin, entity category and the export entries (HomeKit bridges, Yaha Cloud/Alice) that already include it, plus every export list. Reads registries over HA's WebSocket API and export options through their options flows (aborted, nothing saved). Read-only.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in HAInventoryInput) (*mcp.CallToolResult, HAInventoryResult, error) {
+		inv, err := haconfig.Load(ctx, api)
+		if err != nil {
+			return nil, HAInventoryResult{}, err
+		}
+		limit := in.Limit
+		if limit <= 0 || limit > 500 {
+			limit = 200
+		}
+		q := strings.ToLower(in.Query)
+		out := HAInventoryResult{Exports: inv.Exports, Rows: []haconfig.Row{}}
+		for _, row := range inv.Rows {
+			if (in.ZigbeeOnly && !row.Zigbee) || (q != "" && !strings.Contains(strings.ToLower(row.Entity+" "+row.Name+" "+row.Device+" "+row.Area), q)) {
+				continue
+			}
+			out.Total++
+			if len(out.Rows) < limit {
+				out.Rows = append(out.Rows, row)
+			}
+		}
+		out.Truncated = out.Total > len(out.Rows)
+		return nil, out, nil
+	})
+	addTool(r, &mcp.Tool{Name: "ha_exposure_sync", Description: "Incremental export of Zigbee2MQTT devices to existing HomeKit bridges and Yaha Cloud (Alice): plan lists exactly what each target would gain (controllable devices and useful sensors; never config/diagnostic, disabled or hidden entities; existing entries untouched; a second run adds nothing) with a digest and switch/light warnings; apply (Face ID session + digest) backs up every list, saves through the integrations' own options flows, re-reads to verify and restores all on any failure; restore puts a backup back. Never creates bridges or touches other settings.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in HAExposureSyncInput) (*mcp.CallToolResult, HAExposureSyncResult, error) {
+		var out HAExposureSyncResult
+		switch in.Action {
+		case "plan":
+			inv, err := haconfig.Load(ctx, api)
+			if err != nil {
+				return nil, out, err
+			}
+			p, err := haconfig.Plan(inv, in.Targets)
+			out.Plan = &p
+			return nil, out, err
+		case "apply", "restore":
+			if err := requireActiveAdmin(ctx, in.SessionID); err != nil {
+				return nil, out, err
+			}
+			if in.Action == "restore" {
+				var err error
+				out.Restored, err = haconfig.Restore(ctx, api, in.Backup)
+				return nil, out, err
+			}
+			res, err := haconfig.Apply(ctx, api, in.Digest, in.Targets)
+			out.Apply = &res
+			return nil, out, err
+		}
+		return nil, out, errors.New("action must be plan, apply or restore")
+	})
+	addTool(r, &mcp.Tool{Name: "ha_entity_update", Description: "Rename a Home Assistant entity or move it to an area without changing its entity_id (an empty value resets to the default); returns the previous values for rollback (call again with them) and verifies the registry. Requires the active Face ID session.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in HAEntityUpdateInput) (*mcp.CallToolResult, HAEntityUpdateResult, error) {
+		if err := requireActiveAdmin(ctx, in.SessionID); err != nil {
+			return nil, HAEntityUpdateResult{}, err
+		}
+		before, err := haconfig.UpdateEntity(ctx, api, in.EntityChange)
+		return nil, HAEntityUpdateResult{Before: before, After: in.EntityChange}, err
+	})
+}
