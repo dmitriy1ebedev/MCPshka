@@ -101,6 +101,13 @@ func main() {
 			os.Exit(1)
 		}
 		os.Stdout.Write(raw)
+	case "approved-task-inspect":
+		raw, err := rootbroker.RunApprovedTaskInspect(os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "approved task inspect:", err)
+			os.Exit(1)
+		}
+		os.Stdout.Write(raw)
 	case "approved-task-worker":
 		if err := rootbroker.RunApprovedTaskWorker(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "approved task worker:", err)

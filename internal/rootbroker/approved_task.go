@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -68,9 +69,11 @@ func cleanAbs(p string) bool {
 	return filepath.IsAbs(p) && filepath.Clean(p) == p && !strings.ContainsAny(p, "\x00\n")
 }
 
+// validateApproved checks the plan's shape; files are checked by
+// inspectApproved, which can see /root (the broker runs with ProtectHome).
 func validateApproved(p ApprovedPlan) error {
-	if !cleanAbs(p.Executable) || validateRootOwnedExecutable(p.Executable) != nil {
-		return errors.New("executable must be an absolute root-owned, non-writable regular file")
+	if !cleanAbs(p.Executable) {
+		return errors.New("executable must be an absolute clean path")
 	}
 	if len(p.Args) > 32 || p.TimeoutSec < 10 || p.TimeoutSec > 1800 {
 		return errors.New("at most 32 args and timeout_sec 10..1800")
@@ -80,15 +83,15 @@ func validateApproved(p ApprovedPlan) error {
 			return errors.New("args must be single-line and at most 512 bytes")
 		}
 	}
-	if info, err := os.Stat(p.Workdir); !cleanAbs(p.Workdir) || err != nil || !info.IsDir() {
-		return errors.New("workdir must be an existing absolute directory")
+	if !cleanAbs(p.Workdir) {
+		return errors.New("workdir must be an absolute clean path")
 	}
 	if len(p.Write) > 16 || len(p.Devices) > 8 || len(p.Inputs) > 8 {
 		return errors.New("at most 16 write paths, 8 devices and 8 inputs")
 	}
 	for _, in := range p.Inputs {
-		if info, err := os.Stat(in); !cleanAbs(in) || err != nil || !info.Mode().IsRegular() || info.Size() > 256<<20 {
-			return errors.New("inputs must be existing absolute regular files up to 256 MiB")
+		if !cleanAbs(in) {
+			return errors.New("inputs must be absolute clean paths")
 		}
 	}
 	for _, w := range p.Write {
@@ -110,17 +113,105 @@ func validateApproved(p ApprovedPlan) error {
 }
 
 // pinnedChanged names the first executable or input whose bytes differ from
-// the approved plan.
-func pinnedChanged(p ApprovedPlan) string {
-	if fileSHA(p.Executable) != p.SHA256 {
+// the approved plan, as seen by the inspector.
+func pinnedChanged(ctx context.Context, p ApprovedPlan) string {
+	got, err := runInspector(ctx, p)
+	if err != nil {
+		return "inspection failed: " + err.Error()
+	}
+	if got.SHA256 != p.SHA256 {
 		return p.Executable
 	}
 	for _, in := range p.Inputs {
-		if fileSHA(in) != p.InputSHAs[in] {
+		if got.InputSHAs[in] != p.InputSHAs[in] {
 			return in
 		}
 	}
 	return ""
+}
+
+type inspection struct {
+	SHA256    string            `json:"sha256"`
+	InputSHAs map[string]string `json:"input_shas"`
+	Error     string            `json:"error,omitempty"`
+}
+
+// inspectApproved checks the plan's files and hashes them; it runs inside
+// the inspector unit (ProtectHome=read-only), never in the broker itself.
+func inspectApproved(p ApprovedPlan) inspection {
+	fail := func(msg string) inspection { return inspection{Error: msg} }
+	if validateRootOwnedExecutable(p.Executable) != nil {
+		return fail("executable must be a root-owned, non-writable regular file: " + p.Executable)
+	}
+	if info, err := os.Stat(p.Workdir); err != nil || !info.IsDir() {
+		return fail("workdir must be an existing directory: " + p.Workdir)
+	}
+	out := inspection{SHA256: fileSHA(p.Executable), InputSHAs: map[string]string{}}
+	for _, in := range p.Inputs {
+		info, err := os.Stat(in)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 256<<20 {
+			return fail("input must be an existing regular file up to 256 MiB: " + in)
+		}
+		if out.InputSHAs[in] = fileSHA(in); out.InputSHAs[in] == "" {
+			return fail("input unreadable: " + in)
+		}
+	}
+	if out.SHA256 == "" {
+		return fail("executable unreadable")
+	}
+	return out
+}
+
+// RunApprovedTaskInspect is the inspector unit's entry point.
+func RunApprovedTaskInspect(args []string) ([]byte, error) {
+	if len(args) != 1 || filepath.Dir(args[0]) != approvedRoot {
+		return nil, errors.New("inspector needs one plan file")
+	}
+	raw, err := os.ReadFile(args[0])
+	if err != nil {
+		return nil, err
+	}
+	var p ApprovedPlan
+	if json.Unmarshal(raw, &p) != nil {
+		return nil, errors.New("invalid plan")
+	}
+	return json.Marshal(inspectApproved(p))
+}
+
+// runInspector checks the plan in a short read-only unit that sees /root.
+func runInspector(ctx context.Context, p ApprovedPlan) (inspection, error) {
+	if err := os.MkdirAll(approvedRoot, 0o700); err != nil {
+		return inspection{}, err
+	}
+	f, err := os.CreateTemp(approvedRoot, "inspect-*.json")
+	if err != nil {
+		return inspection{}, err
+	}
+	defer os.Remove(f.Name())
+	raw, _ := json.Marshal(p)
+	f.Write(raw)
+	f.Close()
+	ictx, cancel := context.WithTimeout(ctx, 70*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ictx, "/usr/bin/systemd-run", "--wait", "--pipe", "--quiet", "--collect",
+		"--property=Type=exec", "--property=User=root", "--property=RuntimeMaxSec=60s",
+		"--property=ProtectSystem=strict", "--property=ProtectHome=read-only", "--property=PrivateNetwork=yes",
+		"--property=PrivateTmp=yes", "--property=NoNewPrivileges=yes", "--property=MemoryMax=128M", "--property=TasksMax=16",
+		executorHelper, "approved-task-inspect", f.Name())
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
+	out := &limitedBuffer{limit: 64 << 10}
+	cmd.Stdout = out
+	if err := cmd.Run(); err != nil {
+		return inspection{}, fmt.Errorf("inspector: %w", err)
+	}
+	var got inspection
+	if json.Unmarshal(out.Bytes(), &got) != nil {
+		return inspection{}, errors.New("inspector output unreadable")
+	}
+	if got.Error != "" {
+		return got, errors.New(got.Error)
+	}
+	return got, nil
 }
 
 func approvedHash(p ApprovedPlan) string {
@@ -180,7 +271,7 @@ func runApprovedTask(ctx context.Context, args []string) ([]byte, error) {
 	var err error
 	switch {
 	case args[0] == "prepare" && len(args) == 3:
-		r, err = prepareApproved(id, args[2])
+		r, err = prepareApproved(ctx, id, args[2])
 	case args[0] == "execute" && len(args) == 2:
 		r, err = executeApproved(ctx, id)
 	case args[0] == "status" && len(args) == 2:
@@ -194,7 +285,7 @@ func runApprovedTask(ctx context.Context, args []string) ([]byte, error) {
 	return json.Marshal(r)
 }
 
-func prepareApproved(id, planJSON string) (ApprovedResult, error) {
+func prepareApproved(ctx context.Context, id, planJSON string) (ApprovedResult, error) {
 	var p ApprovedPlan
 	if len(planJSON) > 16<<10 || json.Unmarshal([]byte(planJSON), &p) != nil {
 		return ApprovedResult{}, errors.New("invalid plan JSON")
@@ -202,15 +293,11 @@ func prepareApproved(id, planJSON string) (ApprovedResult, error) {
 	if err := validateApproved(p); err != nil {
 		return ApprovedResult{}, err
 	}
-	if p.SHA256 = fileSHA(p.Executable); p.SHA256 == "" {
-		return ApprovedResult{}, errors.New("executable unreadable")
+	got, err := runInspector(ctx, p)
+	if err != nil {
+		return ApprovedResult{}, err
 	}
-	p.InputSHAs = map[string]string{}
-	for _, in := range p.Inputs {
-		if p.InputSHAs[in] = fileSHA(in); p.InputSHAs[in] == "" {
-			return ApprovedResult{}, errors.New("input unreadable: " + in)
-		}
-	}
+	p.SHA256, p.InputSHAs = got.SHA256, got.InputSHAs
 	if old, err := loadApproved(id); err == nil {
 		return old, nil // same id: idempotent replay
 	}
@@ -235,7 +322,7 @@ func executeApproved(ctx context.Context, id string) (ApprovedResult, error) {
 		return approvedStatus(ctx, id)
 	}
 	// The executable must still be the reviewed one.
-	if changed := pinnedChanged(r.Plan); changed != "" || approvedHash(r.Plan) != r.PlanHash {
+	if changed := pinnedChanged(ctx, r.Plan); changed != "" || approvedHash(r.Plan) != r.PlanHash {
 		return r, errors.New("pinned file or plan changed since approval: HOLD " + changed)
 	}
 	if _, err := grantConsume(approvedScope, id, r.PlanHash); err != nil {
@@ -311,8 +398,9 @@ func RunApprovedTaskWorker(args []string) error {
 		r.State, r.ExitCode, r.Output, r.Error, r.FinishedAt = state, code, tail(out, 8192), msg, &end
 		return saveApproved(r)
 	}
-	if changed := pinnedChanged(r.Plan); changed != "" {
-		return finish("FAILED", nil, "", "pinned file changed after approval: "+changed)
+	// The worker unit sees /root itself: check the pins directly.
+	if got := inspectApproved(r.Plan); got.Error != "" || got.SHA256 != r.Plan.SHA256 || !maps.Equal(got.InputSHAs, r.Plan.InputSHAs) {
+		return finish("FAILED", nil, "", "pinned file changed after approval "+got.Error)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(r.Plan.TimeoutSec)*time.Second)
 	defer cancel()

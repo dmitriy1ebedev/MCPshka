@@ -138,7 +138,9 @@ func Apply(ctx context.Context, api API, digestWant string, targets []string) (A
 	}
 	b := Backup{At: time.Now().UTC(), Exports: map[string][]string{}}
 	for _, ex := range in.Exports {
-		b.Exports[ex.EntryID] = ex.Entities
+		if ex.Error == "" {
+			b.Exports[ex.EntryID] = ex.Entities
+		}
 	}
 	if res.Backup, err = saveBackup(b); err != nil {
 		return res, err

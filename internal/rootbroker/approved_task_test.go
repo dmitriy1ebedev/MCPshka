@@ -1,6 +1,8 @@
 package rootbroker
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -8,7 +10,7 @@ import (
 func TestValidateApprovedPlan(t *testing.T) {
 	ok := ApprovedPlan{Executable: "/usr/bin/true", Args: []string{"x"}, Workdir: "/", TimeoutSec: 30}
 	if err := validateApproved(ok); err != nil {
-		t.Skipf("host lacks a root-owned /usr/bin/true: %v", err)
+		t.Fatal(err)
 	}
 	bad := map[string]func(*ApprovedPlan){
 		"relative exe":    func(p *ApprovedPlan) { p.Executable = "true" },
@@ -42,5 +44,30 @@ func TestApprovedPurposeShowsCommandAndBinding(t *testing.T) {
 	p.SHA256 = "different"
 	if approvedHash(p) == h {
 		t.Error("plan hash ignores the executable SHA")
+	}
+}
+
+// The broker runs with ProtectHome=tmpfs: it must not judge /root paths by
+// what it can see (the 0.1.191–0.1.195 webos_deploy failure).
+func TestValidateApprovedDoesNotStatHome(t *testing.T) {
+	p := ApprovedPlan{Executable: "/usr/bin/python3.13", Args: []string{"-I"}, Workdir: "/root/repos/free-my-tv", Inputs: []string{"/root/repos/free-my-tv/go2rtc-webos-pip.ipk"}, Network: true, TimeoutSec: 300}
+	if err := validateApproved(p); err != nil {
+		t.Fatalf("shape check rejected a valid /root plan: %v", err)
+	}
+}
+
+func TestInspectApprovedHashesFiles(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "app.ipk")
+	os.WriteFile(in, []byte("ipk"), 0o600)
+	got := inspectApproved(ApprovedPlan{Executable: "/usr/bin/true", Workdir: dir, Inputs: []string{in}})
+	if got.Error != "" {
+		t.Skipf("host lacks a root-owned /usr/bin/true: %s", got.Error)
+	}
+	if got.SHA256 == "" || got.InputSHAs[in] == "" {
+		t.Fatalf("%+v", got)
+	}
+	if bad := inspectApproved(ApprovedPlan{Executable: "/usr/bin/true", Workdir: dir, Inputs: []string{in + ".missing"}}); bad.Error == "" {
+		t.Fatal("missing input accepted")
 	}
 }
