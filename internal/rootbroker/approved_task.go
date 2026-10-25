@@ -42,6 +42,10 @@ type ApprovedPlan struct {
 	Network    bool     `json:"network"`
 	Devices    []string `json:"devices,omitempty"`
 	TimeoutSec int      `json:"timeout_sec"`
+	// Inputs are files the command reads (a script, a package): pinned by
+	// SHA-256 like the executable, so an interpreter cannot run swapped code.
+	Inputs    []string          `json:"inputs,omitempty"`
+	InputSHAs map[string]string `json:"input_shas,omitempty"`
 }
 
 type ApprovedResult struct {
@@ -79,8 +83,13 @@ func validateApproved(p ApprovedPlan) error {
 	if info, err := os.Stat(p.Workdir); !cleanAbs(p.Workdir) || err != nil || !info.IsDir() {
 		return errors.New("workdir must be an existing absolute directory")
 	}
-	if len(p.Write) > 16 || len(p.Devices) > 8 {
-		return errors.New("at most 16 write paths and 8 devices")
+	if len(p.Write) > 16 || len(p.Devices) > 8 || len(p.Inputs) > 8 {
+		return errors.New("at most 16 write paths, 8 devices and 8 inputs")
+	}
+	for _, in := range p.Inputs {
+		if info, err := os.Stat(in); !cleanAbs(in) || err != nil || !info.Mode().IsRegular() || info.Size() > 256<<20 {
+			return errors.New("inputs must be existing absolute regular files up to 256 MiB")
+		}
 	}
 	for _, w := range p.Write {
 		if !cleanAbs(w) || w == "/" {
@@ -100,6 +109,20 @@ func validateApproved(p ApprovedPlan) error {
 	return nil
 }
 
+// pinnedChanged names the first executable or input whose bytes differ from
+// the approved plan.
+func pinnedChanged(p ApprovedPlan) string {
+	if fileSHA(p.Executable) != p.SHA256 {
+		return p.Executable
+	}
+	for _, in := range p.Inputs {
+		if fileSHA(in) != p.InputSHAs[in] {
+			return in
+		}
+	}
+	return ""
+}
+
 func approvedHash(p ApprovedPlan) string {
 	raw, _ := json.Marshal(p)
 	sum := sha256.Sum256(raw)
@@ -109,18 +132,21 @@ func approvedHash(p ApprovedPlan) string {
 // approvedPurpose is generated from the plan so the owner approves what will
 // actually run.
 func approvedPurpose(p ApprovedPlan, hash string) string {
-	s := "root: " + strings.Join(append([]string{p.Executable}, p.Args...), " ")
+	s := "root · сеть: " + map[bool]string{true: "да", false: "нет"}[p.Network]
 	if len(p.Write) > 0 {
 		s += " · запись: " + strings.Join(p.Write, ", ")
 	}
-	s += " · сеть: " + map[bool]string{true: "да", false: "нет"}[p.Network]
 	if len(p.Devices) > 0 {
 		s += " · устройства: " + strings.Join(p.Devices, ", ")
 	}
-	if len(s) > 480 {
-		s = s[:480] + "…"
+	for _, in := range p.Inputs {
+		s += " · файл " + filepath.Base(in) + " " + p.InputSHAs[in][:12]
 	}
-	return s + " · план " + hash[:12]
+	s += " · план " + hash[:12] + " · " + strings.Join(append([]string{p.Executable}, p.Args...), " ")
+	if len(s) > 600 {
+		s = s[:600] + "…"
+	}
+	return s
 }
 
 func approvedDir(id string) string { return filepath.Join(approvedRoot, id) }
@@ -179,6 +205,12 @@ func prepareApproved(id, planJSON string) (ApprovedResult, error) {
 	if p.SHA256 = fileSHA(p.Executable); p.SHA256 == "" {
 		return ApprovedResult{}, errors.New("executable unreadable")
 	}
+	p.InputSHAs = map[string]string{}
+	for _, in := range p.Inputs {
+		if p.InputSHAs[in] = fileSHA(in); p.InputSHAs[in] == "" {
+			return ApprovedResult{}, errors.New("input unreadable: " + in)
+		}
+	}
 	if old, err := loadApproved(id); err == nil {
 		return old, nil // same id: idempotent replay
 	}
@@ -203,8 +235,8 @@ func executeApproved(ctx context.Context, id string) (ApprovedResult, error) {
 		return approvedStatus(ctx, id)
 	}
 	// The executable must still be the reviewed one.
-	if fileSHA(r.Plan.Executable) != r.Plan.SHA256 || approvedHash(r.Plan) != r.PlanHash {
-		return r, errors.New("executable or plan changed since approval: HOLD")
+	if changed := pinnedChanged(r.Plan); changed != "" || approvedHash(r.Plan) != r.PlanHash {
+		return r, errors.New("pinned file or plan changed since approval: HOLD " + changed)
 	}
 	if _, err := grantConsume(approvedScope, id, r.PlanHash); err != nil {
 		return r, err
@@ -279,8 +311,8 @@ func RunApprovedTaskWorker(args []string) error {
 		r.State, r.ExitCode, r.Output, r.Error, r.FinishedAt = state, code, tail(out, 8192), msg, &end
 		return saveApproved(r)
 	}
-	if fileSHA(r.Plan.Executable) != r.Plan.SHA256 {
-		return finish("FAILED", nil, "", "executable changed after approval")
+	if changed := pinnedChanged(r.Plan); changed != "" {
+		return finish("FAILED", nil, "", "pinned file changed after approval: "+changed)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(r.Plan.TimeoutSec)*time.Second)
 	defer cancel()
