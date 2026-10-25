@@ -34,7 +34,7 @@ func (f *fakeHA) REST(ctx context.Context, method, path string, body, out any) e
 	set := func(v any) { raw, _ := json.Marshal(v); json.Unmarshal(raw, out) }
 	switch {
 	case method == "GET" && path == "/api/config/config_entries/entry":
-		set([]map[string]string{{"entry_id": "hk", "domain": "homekit", "title": "HASS Bridge", "state": "loaded"}, {"entry_id": "ya", "domain": "yandex_smart_home", "title": "Yaha Cloud", "state": "loaded"}, {"entry_id": "mq", "domain": "mqtt", "title": "mqtt", "state": "loaded"}})
+		set([]map[string]string{{"entry_id": "hk", "domain": "homekit", "title": "HASS Bridge", "state": "loaded"}, {"entry_id": "ya", "domain": "yandex_smart_home", "title": "Yaha Cloud", "state": "loaded"}, {"entry_id": "mq", "domain": "mqtt", "title": "mqtt", "state": "loaded"}, {"entry_id": "acc", "domain": "homekit", "title": "LG TV", "state": "loaded"}})
 	case method == "POST" && path == flowPath:
 		entry := body.(map[string]string)["handler"]
 		id := "f" + entry
@@ -43,8 +43,12 @@ func (f *fakeHA) REST(ctx context.Context, method, path string, body, out any) e
 			f.step[id] = "menu"
 			set(map[string]any{"flow_id": id, "type": "menu", "step_id": "init", "menu_options": []string{"expose_settings", "maintenance"}})
 		} else {
+			mode := "bridge"
+			if entry == "acc" {
+				mode = "accessory"
+			}
 			f.step[id] = "init"
-			set(map[string]any{"flow_id": id, "type": "form", "step_id": "init", "data_schema": []map[string]any{{"name": "mode", "default": "bridge"}}})
+			set(map[string]any{"flow_id": id, "type": "form", "step_id": "init", "data_schema": []map[string]any{{"name": "mode", "default": mode}}})
 		}
 	case method == "DELETE" && strings.HasPrefix(path, flowPath+"/"):
 		f.aborted++
@@ -57,6 +61,11 @@ func (f *fakeHA) REST(ctx context.Context, method, path string, body, out any) e
 			f.step[id] = "expose_settings"
 			set(map[string]any{"flow_id": id, "type": "form", "step_id": "expose_settings", "data_schema": []map[string]any{{"name": "filter_source", "default": "config_entry"}}})
 		case "init", "expose_settings":
+			if entry == "acc" {
+				f.saves++ // submitting an accessory bridge's form saves it
+				set(map[string]any{"type": "create_entry"})
+				return nil
+			}
 			f.step[id] = target
 			set(map[string]any{"flow_id": id, "type": "form", "step_id": target, "data_schema": []map[string]any{{"name": "entities", "default": f.lists[entry]}}})
 		case target:
@@ -111,7 +120,7 @@ func TestInventoryJoinsDevicesAreasAndExports(t *testing.T) {
 	if old.Area != "Спальня" || !old.Zigbee || len(old.Exports) != 2 {
 		t.Fatalf("%+v", old)
 	}
-	if f.saves != 0 || f.aborted != 2 {
+	if f.saves != 0 || f.aborted != 3 {
 		t.Fatalf("reads must abort flows without saving: saves %d aborted %d", f.saves, f.aborted)
 	}
 }
@@ -130,7 +139,7 @@ func TestPlanApplyIsIncrementalAndIdempotent(t *testing.T) {
 			}
 		}
 	}
-	if len(p.Warnings) != 1 {
+	if len(p.Warnings) != 2 {
 		t.Fatalf("switch+light room not flagged: %v", p.Warnings)
 	}
 	res, err := Apply(t.Context(), f, p.Digest, nil)

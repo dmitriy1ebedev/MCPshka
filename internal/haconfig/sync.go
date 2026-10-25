@@ -60,6 +60,10 @@ func Plan(in Inventory, targets []string) (SyncPlan, error) {
 			continue
 		}
 		if ex.Error != "" {
+			if len(targets) == 0 {
+				p.Warnings = append(p.Warnings, ex.Title+": skipped — "+ex.Error)
+				continue
+			}
 			return p, fmt.Errorf("cannot read %s: %s", ex.Title, ex.Error)
 		}
 		tp := TargetPlan{EntryID: ex.EntryID, Title: ex.Title, Domain: ex.Domain, Add: []string{}, Keep: len(ex.Entities)}

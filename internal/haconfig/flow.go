@@ -39,11 +39,15 @@ type flowStep struct {
 type Route struct {
 	Menus  []string
 	Target string
+	// Stop names form values that mean "no entity list here": the flow is
+	// aborted before anything is submitted, because submitting that form
+	// would save the options (a HomeKit bridge in accessory mode).
+	Stop map[string]string
 }
 
 // Known export integrations and their routes (HA 2026.9).
 var Routes = map[string]Route{
-	"homekit":           {Target: "include"},
+	"homekit":           {Target: "include", Stop: map[string]string{"mode": "accessory"}},
 	"yandex_smart_home": {Menus: []string{"expose_settings"}, Target: "include_entities"},
 }
 
@@ -115,6 +119,8 @@ func walk(ctx context.Context, api API, entry string, r Route, change func([]str
 				return old, fmt.Errorf("%s options did not save (step %q)", entry, done.StepID)
 			}
 			return old, nil
+		case s.Type == "form" && stopped(s, r.Stop):
+			return nil, fmt.Errorf("%s has no entity list (single accessory)", entry)
 		case s.Type == "form":
 			// Intermediate form: keep every current value.
 			if err := api.REST(ctx, "POST", flowPath+"/"+s.FlowID, defaults(s), &s); err != nil {
@@ -143,4 +149,14 @@ func uniqueSorted(s []string) []string {
 	out := slices.Clone(s)
 	sort.Strings(out)
 	return slices.Compact(out)
+}
+
+func stopped(s flowStep, stop map[string]string) bool {
+	vals := defaults(s)
+	for k, v := range stop {
+		if fmt.Sprint(vals[k]) == v {
+			return true
+		}
+	}
+	return false
 }
