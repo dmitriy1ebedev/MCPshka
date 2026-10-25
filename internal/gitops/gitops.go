@@ -149,11 +149,19 @@ func (s *Service) RepoRoot(path string) (string, error) {
 
 // Revision reads one bounded immutable Git identity through the same policy.
 func (s *Service) Revision(path string) (string, error) {
+	return s.objectIdentity(path, "HEAD")
+}
+
+func (s *Service) Tree(path string) (string, error) {
+	return s.objectIdentity(path, "HEAD^{tree}")
+}
+
+func (s *Service) objectIdentity(path, object string) (string, error) {
 	root, err := s.RepoRoot(path)
 	if err != nil {
 		return "", err
 	}
-	out, stderr, _, truncated, err := runBounded(root, 3*time.Second, 128, "git", "rev-parse", "--verify", "HEAD")
+	out, stderr, _, truncated, err := runBounded(root, 3*time.Second, 128, "git", "rev-parse", "--verify", object)
 	if err != nil {
 		return "", commandError("git revision", err, stderr)
 	}

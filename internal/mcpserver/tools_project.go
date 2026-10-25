@@ -17,6 +17,7 @@ import (
 
 func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 	registerProjectCreate(registry, d.profiles)
+	registerPipelineTool(registry, d)
 	manager := d.manager
 	git := d.git
 	projects := d.projects

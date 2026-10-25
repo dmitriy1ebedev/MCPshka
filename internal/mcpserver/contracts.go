@@ -136,6 +136,7 @@ var mutationContracts = map[string]mutationContract{
 	"project_lease_admin_stale_release": contract("project_lease_status", "project_lease_status", "idempotency_key"),
 	"workflow_checkpoint_start":         contract("workflow_checkpoint_status", "workflow_checkpoint_start", "idempotency_key"),
 	"project_test":                      contract("job_status", "job_cancel", "idempotency_key"),
+	"project_pipeline":                  contract("job_status", "job_cancel", "idempotency_key"),
 	"project_build":                     contract("job_status", "job_cancel", "idempotency_key"),
 	"project_lease_acquire":             contract("project_lease_status", "project_lease_release", "idempotency_key"),
 	"project_lease_release":             contract("project_lease_status", "project_lease_acquire", "idempotency_key"),

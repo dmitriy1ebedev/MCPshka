@@ -76,6 +76,7 @@ var capabilityContracts = []struct {
 		required: []string{"broker", "critical_services"}, optional: []string{"containers"}, selfTest: "docker_smoke"}},
 	{"docker_", capabilityContract{privilege: "root_broker", required: []string{"broker", "critical_services"}, optional: []string{"containers"}}},
 	{"project_build", capabilityContract{privilege: "executor_sandbox", limits: "heavy queue; profile timeout", recovery: "job_status/job_wait; executor_admin_stale_preview for orphaned permits", required: []string{"executor", "broker"}, optional: []string{"resources"}}},
+	{"project_pipeline", capabilityContract{privilege: "executor_sandbox", limits: "heavy queue; profile timeout", recovery: "job_status/job_wait; executor_admin_stale_preview for orphaned permits", required: []string{"executor", "broker"}, optional: []string{"resources"}}},
 	{"project_test", capabilityContract{privilege: "executor_sandbox", limits: "heavy queue; profile timeout", recovery: "job_status/job_wait; executor_admin_stale_preview for orphaned permits", required: []string{"executor", "broker"}, optional: []string{"resources"}}},
 	{"project_run", capabilityContract{privilege: "executor_sandbox", recovery: "job_status/job_wait", required: []string{"executor", "broker"}, optional: []string{"resources"}}},
 	{"project_deploy", capabilityContract{privilege: "root_broker", recovery: "project_deploy_status, project_deploy_reconcile", required: []string{"broker"}, optional: []string{"jobs_workflow"}}},
