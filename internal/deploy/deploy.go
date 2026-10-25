@@ -30,24 +30,25 @@ const (
 )
 
 type Status struct {
-	CorrelationID          string `json:"correlation_id,omitempty"`
-	DeploymentID           string `json:"deployment_id"`
-	State                  string `json:"state"`
-	TargetVersion          string `json:"target_version,omitempty"`
-	CurrentVersion         string `json:"current_version,omitempty"`
-	InstalledVersion       string `json:"installed_version,omitempty"`
-	RollbackVersion        string `json:"rollback_version,omitempty"`
-	StartedAt              string `json:"started_at,omitempty"`
-	FinishedAt             string `json:"finished_at,omitempty"`
-	ExternalDNS            string `json:"external_dns,omitempty"`
-	ExternalHTTPS          string `json:"external_https,omitempty"`
-	ReconciliationRequired bool   `json:"reconciliation_required,omitempty"`
-	ReasonCode             string `json:"reason_code,omitempty"`
-	NextAction             string `json:"next_action,omitempty"`
-	Blocking               bool   `json:"blocking"`
-	Fenced                 bool   `json:"fenced,omitempty"`
-	Retired                bool   `json:"retired,omitempty"`
-	FenceSHA256            string `json:"fence_sha256,omitempty"`
+	Cleanup                map[string]any `json:"cleanup,omitempty"`
+	CorrelationID          string         `json:"correlation_id,omitempty"`
+	DeploymentID           string         `json:"deployment_id"`
+	State                  string         `json:"state"`
+	TargetVersion          string         `json:"target_version,omitempty"`
+	CurrentVersion         string         `json:"current_version,omitempty"`
+	InstalledVersion       string         `json:"installed_version,omitempty"`
+	RollbackVersion        string         `json:"rollback_version,omitempty"`
+	StartedAt              string         `json:"started_at,omitempty"`
+	FinishedAt             string         `json:"finished_at,omitempty"`
+	ExternalDNS            string         `json:"external_dns,omitempty"`
+	ExternalHTTPS          string         `json:"external_https,omitempty"`
+	ReconciliationRequired bool           `json:"reconciliation_required,omitempty"`
+	ReasonCode             string         `json:"reason_code,omitempty"`
+	NextAction             string         `json:"next_action,omitempty"`
+	Blocking               bool           `json:"blocking"`
+	Fenced                 bool           `json:"fenced,omitempty"`
+	Retired                bool           `json:"retired,omitempty"`
+	FenceSHA256            string         `json:"fence_sha256,omitempty"`
 }
 
 type Result struct {

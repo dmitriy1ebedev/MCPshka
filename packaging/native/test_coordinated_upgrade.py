@@ -11,6 +11,34 @@ spec = importlib.util.spec_from_file_location("paired", FILE)
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 
+
+class RetentionIntegrationTests(unittest.TestCase):
+    def test_unfinished_release_never_runs_retention(self):
+        for state in ('READY', 'ROLLED_BACK', 'UNKNOWN_HOLD'):
+            with self.subTest(state=state), mock.patch.object(m.subprocess, 'run') as run:
+                result = dict(state=state, version='0.1.189')
+                self.assertEqual(m.retain_after_success(result), result)
+                run.assert_not_called()
+
+    def test_success_reports_both_sweeps_and_preserves_success_on_cleanup_error(self):
+        result = dict(state='SUCCEEDED', version='0.1.189', operation_id='a' * 32)
+        completed = type('Result', (), dict(returncode=0, stdout=b'{"deleted":3,"deleted_bytes":123}', stderr=b''))()
+        with mock.patch.object(m.subprocess, 'run', return_value=completed) as run, \
+                mock.patch.object(m, 'create') as audit:
+            observed = m.retain_after_success(dict(result), keep_gates=7, keep_versions=3)
+            self.assertEqual(observed['cleanup']['gates']['deleted'], 3)
+            self.assertEqual(observed['cleanup']['bin']['deleted_bytes'], 123)
+            self.assertEqual(run.call_count, 2)
+            self.assertIn('--keep', run.call_args_list[0].args[0])
+            self.assertEqual(run.call_args_list[1].args[0][-2:], ('apply', '3'))
+            audit.assert_called_once()
+        with mock.patch.object(m.subprocess, 'run', side_effect=OSError('unavailable')), \
+                mock.patch.object(m, 'create'):
+            observed = m.retain_after_success(dict(result))
+            self.assertEqual(observed['state'], 'SUCCEEDED')
+            self.assertEqual(observed['cleanup']['gates']['state'], 'HELD')
+            self.assertEqual(observed['cleanup']['bin']['state'], 'HELD')
+
 class PairedUpgradeTests(unittest.TestCase):
     def plan(self, root):
         d = {"schema":"mcpshka.coordinated-upgrade/v1",

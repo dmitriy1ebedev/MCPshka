@@ -33,6 +33,7 @@ AUTH_MIGRATOR=/usr/local/libexec/mcpshka-migrate-auth-registry.py
 STARTED_AT="$(date -u +%FT%TZ)"
 EXTERNAL_DNS=unknown
 EXTERNAL_HTTPS=unknown
+CLEANUP_JSON='{}'
 
 [[ "$MODE" == "deploy" ]] || { echo "invalid mode" >&2; exit 2; }
 case "$ID" in
@@ -52,14 +53,14 @@ write_status() {
   local finished="${4:-}"
   local tmp
   if [[ -f /var/lib/mcpshka/state.mode ]]; then
-    printf '{"deployment_id":"%s","state":"%s","target_version":"%s","current_version":"%s","installed_version":"%s","rollback_version":"%s","started_at":"%s","finished_at":"%s","external_dns":"%s","external_https":"%s"}\n' "$ID" "$state" "$EXPECTED_NEW" "$EXPECTED_OLD" "$installed" "$rollback" "$STARTED_AT" "$finished" "$EXTERNAL_DNS" "$EXTERNAL_HTTPS" | python3 "$STATE_HELPER" write /var/lib/mcpshka "deploys/$ID.json" >/dev/null
+    printf '{"deployment_id":"%s","state":"%s","target_version":"%s","current_version":"%s","installed_version":"%s","rollback_version":"%s","started_at":"%s","finished_at":"%s","external_dns":"%s","external_https":"%s","cleanup":%s}\n' "$ID" "$state" "$EXPECTED_NEW" "$EXPECTED_OLD" "$installed" "$rollback" "$STARTED_AT" "$finished" "$EXTERNAL_DNS" "$EXTERNAL_HTTPS" "$CLEANUP_JSON" | python3 "$STATE_HELPER" write /var/lib/mcpshka "deploys/$ID.json" >/dev/null
     return
   fi
   mkdir -p "$(dirname -- "$STATUS")"
   chmod 700 "$(dirname -- "$STATUS")"
   tmp="$(mktemp "${STATUS}.tmp.XXXXXX")"
-  printf '{"deployment_id":"%s","state":"%s","target_version":"%s","current_version":"%s","installed_version":"%s","rollback_version":"%s","started_at":"%s","finished_at":"%s","external_dns":"%s","external_https":"%s"}\n' \
-    "$ID" "$state" "$EXPECTED_NEW" "$EXPECTED_OLD" "$installed" "$rollback" "$STARTED_AT" "$finished" "$EXTERNAL_DNS" "$EXTERNAL_HTTPS" >"$tmp"
+  printf '{"deployment_id":"%s","state":"%s","target_version":"%s","current_version":"%s","installed_version":"%s","rollback_version":"%s","started_at":"%s","finished_at":"%s","external_dns":"%s","external_https":"%s","cleanup":%s}\n' \
+    "$ID" "$state" "$EXPECTED_NEW" "$EXPECTED_OLD" "$installed" "$rollback" "$STARTED_AT" "$finished" "$EXTERNAL_DNS" "$EXTERNAL_HTTPS" "$CLEANUP_JSON" >"$tmp"
   if getent group mcpshka >/dev/null 2>&1; then
     chown root:mcpshka "$tmp"
     chmod 0640 "$tmp"
@@ -351,4 +352,14 @@ fi
 
 observe_external_connectivity
 write_status succeeded "$EXPECTED_NEW" "$EXPECTED_OLD" "$(date -u +%FT%TZ)"
+# Retention workers recheck completion under the lock themselves.
+# Releasing it here also lets a competing release defer this sweep safely.
+flock -u 9
+GATE_RETENTION="$(python3 -I -S /usr/local/libexec/mcpshka-self-deploy retain-gates --deployment-id "$ID")" || true
+BIN_RETENTION="$("$BROKER_TARGET" release-cleanup-worker apply 2)" || true
+[[ -n "$GATE_RETENTION" ]] || GATE_RETENTION='{"state":"HELD","deleted":null,"deleted_bytes":null}'
+[[ -n "$BIN_RETENTION" ]] || BIN_RETENTION='{"state":"HELD","deleted":null,"deleted_bytes":null}'
+CLEANUP_JSON="$(printf '{"gates":%s,"bin":%s}' "$GATE_RETENTION" "$BIN_RETENTION")"
+write_status succeeded "$EXPECTED_NEW" "$EXPECTED_OLD" "$(date -u +%FT%TZ)"
+echo "release retention: $CLEANUP_JSON"
 echo "deployed mcpshka $EXPECTED_NEW; rollback=$EXPECTED_OLD"

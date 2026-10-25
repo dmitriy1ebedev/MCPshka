@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import stat
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
@@ -368,7 +369,7 @@ def journal_status(plan):
     expected_new = [plan["controller_sha256"],plan["broker_sha256"],plan["gate_sha256"],plan["guarded_helper_sha256"]]
     expected_old = [plan["current_controller_sha256"],plan["current_broker_sha256"],plan["current_gate_sha256"],plan["current_guarded_sha256"]]
     if state == "SUCCEEDED" and observed == expected_new:
-        return {"state":"SUCCEEDED","version":plan["version"],"operation_id":plan["operation_id"]}
+        return retention_status({"state":"SUCCEEDED","version":plan["version"],"operation_id":plan["operation_id"]}, plan)
     if state == "ROLLED_BACK" and observed == expected_old:
         return {"state":"ROLLED_BACK","version":plan["current_version"],"operation_id":plan["operation_id"]}
     return {"state":"UNKNOWN_HOLD","last_phase":state,"observed_sha256":observed,
@@ -439,6 +440,59 @@ def explicit_rollback():
         if task_fd is not None: os.close(task_fd)
         os.close(fd)
 
+
+def retain_after_success(result, keep_gates=6, keep_versions=2, dry_run=False):
+    if result.get("state") != "SUCCEEDED":
+        return result
+    # Called after upgrade() releases both locks. Each fixed worker rechecks
+    # success and installed/rollback pins under the deployment lock.
+    cleanup = {"dry_run": dry_run}
+    gates = ("/usr/bin/python3", "-I", "-S", str(GATE_TARGET), "retain-gates",
+             "--version", result["version"], "--keep", str(keep_gates))
+    if dry_run:
+        gates += ("--dry-run",)
+    commands = (("gates", gates),
+                ("bin", (str(TARGETS[1]), "release-cleanup-worker",
+                         "dry-run" if dry_run else "apply", str(keep_versions))))
+    for name, args in commands:
+        try:
+            completed = subprocess.run(args, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=70,
+                env={"PATH":"/usr/bin:/bin", "LANG":"C", "LC_ALL":"C"})
+            if len(completed.stdout) > 8192:
+                raise ValueError("retention worker held")
+            report = parse(completed.stdout)
+            if (not isinstance(report, dict) or
+                    any(type(report.get(k)) is not int or report[k] < 0
+                        for k in ("deleted", "deleted_bytes"))):
+                raise ValueError("invalid retention report")
+            if completed.returncode:
+                report["state"] = "HELD"
+            cleanup[name] = report
+        except (OSError, ValueError, subprocess.SubprocessError):
+            cleanup[name] = {"state":"HELD", "deleted":None, "deleted_bytes":None,
+                             "next_action":"inspect_release_journal"}
+    result["cleanup"] = cleanup
+    try:
+        create(AUDIT / result["operation_id"] / "retention-report",
+               json.dumps(cleanup, sort_keys=True).encode())
+    except OSError:
+        cleanup["audit"] = "UNAVAILABLE"
+    print("release retention: " + json.dumps(cleanup, sort_keys=True), file=sys.stderr)
+    return result
+
+
+def retention_status(result, plan):
+    report = AUDIT / plan["operation_id"] / "retention-report"
+    try:
+        result["cleanup"] = parse(read(report, owner=0, limit=16384))
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError):
+        result["cleanup"] = {"state":"HELD", "next_action":"inspect_release_journal"}
+    return result
+
+
 if __name__=="__main__":
     ap=argparse.ArgumentParser()
     a=ap.add_mutually_exclusive_group(required=True)
@@ -446,12 +500,17 @@ if __name__=="__main__":
     a.add_argument("--apply",action="store_true")
     a.add_argument("--status",action="store_true")
     a.add_argument("--rollback",action="store_true")
+    ap.add_argument("--keep-gates", type=int, default=6)
+    ap.add_argument("--keep-versions", type=int, default=2)
+    ap.add_argument("--retention-dry-run", action="store_true")
     ap.add_argument("--plan-sha256", default="", help="Pinned plan digest for Face ID broker invocation")
     ap.add_argument("--session-id", default="")
     ap.add_argument("--owner", default="")
     ap.add_argument("--generation", type=int, default=0)
     ap.add_argument("--version", required=True, help="Exact reviewed 0.1.N release version")
     args=ap.parse_args()
+    if not 1 <= args.keep_gates <= 100 or not 1 <= args.keep_versions <= 100:
+        ap.error("retention counts must be 1..100")
     if not re.fullmatch(r"0\.1\.[0-9]{1,6}", args.version):
         ap.error("invalid version")
     PLAN = BIN / ("mcpshka-coordinated-release-" + args.version + ".json")
@@ -480,4 +539,6 @@ if __name__=="__main__":
     elif args.rollback:
         print(json.dumps(explicit_rollback(),sort_keys=True))
     else:
-        print(json.dumps(upgrade(args.check),sort_keys=True))
+        result = upgrade(args.check)
+        result = retain_after_success(result, args.keep_gates, args.keep_versions, args.retention_dry_run)
+        print(json.dumps(result,sort_keys=True))
