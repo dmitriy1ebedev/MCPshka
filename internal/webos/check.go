@@ -1,0 +1,131 @@
+package webos
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// KeyDir holds the service's Developer Mode key for the TV (prisoner jail
+// only) and its known_hosts; reads need no Face ID.
+var (
+	KeyDir  = "/var/lib/mcpshka/lg-tv"
+	Go2RTC  = "http://127.0.0.1:1984"
+	sshOpts = []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "LogLevel=ERROR", "-o", "HostKeyAlgorithms=+ssh-rsa", "-o", "PubkeyAcceptedKeyTypes=+ssh-rsa", "-p", "9922"}
+)
+
+type Fact struct {
+	ID    string `json:"id"`
+	State string `json:"state"` // PASS, FAIL, UNKNOWN
+	Value string `json:"value"`
+}
+
+type TestResult struct {
+	TV    string `json:"tv"`
+	App   string `json:"app"`
+	Facts []Fact `json:"facts"`
+	Pass  bool   `json:"pass"`
+}
+
+func tvSSH(ctx context.Context, ip string, tty bool, command string) (string, error) {
+	args := append([]string{}, sshOpts...)
+	if tty {
+		args = append([]string{"-tt"}, args...)
+	}
+	args = append(args, "-o", "UserKnownHostsFile="+filepath.Join(KeyDir, "known_hosts"), "-i", filepath.Join(KeyDir, "prisoner_key"), "prisoner@"+ip, command)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "ssh", args...).Output()
+	return string(out), err
+}
+
+// consumerRate samples go2rtc's bytes sent to the TV's consumers of stream.
+func consumerRate(ctx context.Context, stream, ip string, gap time.Duration) (int64, bool, error) {
+	read := func() (int64, bool, error) {
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, Go2RTC+"/api/streams?src="+url.QueryEscape(stream), nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0, false, err
+		}
+		defer resp.Body.Close()
+		var v struct {
+			Consumers []struct {
+				RemoteAddr string `json:"remote_addr"`
+				Send       int64  `json:"send"`
+			} `json:"consumers"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&v); err != nil {
+			return 0, false, err
+		}
+		var sent int64
+		found := false
+		for _, c := range v.Consumers {
+			if host, _, err := net.SplitHostPort(c.RemoteAddr); err == nil && host == ip {
+				sent, found = sent+c.Send, true
+			}
+		}
+		return sent, found, nil
+	}
+	a, found, err := read()
+	if err != nil || !found {
+		return 0, found, err
+	}
+	time.Sleep(gap)
+	b, _, err := read()
+	return (b - a) * int64(time.Second) / int64(gap), true, err
+}
+
+// Test checks a webOS app and, when stream is set, the go2rtc stream it
+// shows: reachable TV, installed version, running, bytes reaching the TV.
+func Test(ctx context.Context, ip, app, stream string, gap time.Duration) TestResult {
+	r := TestResult{TV: ip, App: app, Facts: []Fact{}}
+	add := func(id, state, value string) { r.Facts = append(r.Facts, Fact{id, state, value}) }
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(ip, "9922"), 4*time.Second)
+	if err != nil {
+		add("developer_mode", "FAIL", "port 9922 closed: TV off or Developer Mode expired (turn it on via ha_service_call)")
+		return r
+	}
+	conn.Close()
+	add("developer_mode", "PASS", "port 9922 open")
+	info, err := tvSSH(ctx, ip, false, "cat /media/developer/apps/usr/palm/applications/"+app+"/appinfo.json")
+	var a AppInfo
+	if err != nil || json.Unmarshal([]byte(info), &a) != nil || a.Version == "" {
+		add("installed", "FAIL", app+" not installed (or key not accepted)")
+	} else {
+		add("installed", "PASS", app+" "+a.Version)
+	}
+	running, err := tvSSH(ctx, ip, true, `luna-send-pub -n 1 luna://com.webos.applicationManager/running '{}'`)
+	switch {
+	case err != nil && running == "":
+		add("running", "UNKNOWN", "applicationManager unreachable")
+	case strings.Contains(running, `"`+app+`"`):
+		add("running", "PASS", app+" is running")
+	default:
+		add("running", "FAIL", app+" is not running")
+	}
+	if stream != "" {
+		rate, found, err := consumerRate(ctx, stream, ip, gap)
+		switch {
+		case err != nil:
+			add("stream", "UNKNOWN", err.Error())
+		case !found:
+			add("stream", "FAIL", "go2rtc has no consumer of "+stream+" from the TV")
+		case rate <= 0:
+			add("stream", "FAIL", "TV consumer of "+stream+" receives nothing")
+		default:
+			add("stream", "PASS", fmt.Sprintf("TV receives %s at %d kbit/s", stream, rate*8/1000))
+		}
+	}
+	r.Pass = true
+	for _, f := range r.Facts {
+		r.Pass = r.Pass && f.State == "PASS"
+	}
+	return r
+}
