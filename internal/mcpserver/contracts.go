@@ -55,6 +55,7 @@ var mutationContracts = map[string]mutationContract{
 	"cloud_agent_task":                  contract("state_status", "cloud_task_status", "idempotency_key"),
 	"cloud_agent_poll":                  contract("cloud_task_status", "cloud_task_status", "idempotency_key"),
 	"docker_smoke":                      replayable(contract("docker_smoke_status", "docker_smoke_status", "idempotency_key")),
+	"project_create":                    contract("state_status", "APPROVAL_REQUIRED", "idempotency_key"),
 	"approved_task_prepare":             replayable(contract("approved_task_status", "approved_task_status", "idempotency_key")),
 	"approved_task_execute":             contract("approved_task_status", "APPROVAL_REQUIRED", "idempotency_key"),
 	"storage_connect":                   contract("storage_auth_status", "storage_auth_status", "idempotency_key"),
