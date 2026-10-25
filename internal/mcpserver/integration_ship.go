@@ -55,10 +55,11 @@ var shipCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // shipEnv isolates the two host reads ship needs, for tests.
 type shipEnv struct {
-	head    func(ctx context.Context, repo, branch string) (string, error)
-	roadmap func(repo string) (string, error)
-	active  func(ctx context.Context, unit string) bool
-	now     func() time.Time
+	head      func(ctx context.Context, repo, branch string) (string, error)
+	roadmap   func(repo string) (string, error)
+	active    func(ctx context.Context, unit string) bool
+	unitState func(ctx context.Context, unit string) (string, error)
+	now       func() time.Time
 }
 
 func defaultShipEnv() shipEnv {
@@ -77,6 +78,12 @@ func defaultShipEnv() shipEnv {
 		},
 		active: func(ctx context.Context, unit string) bool {
 			return exec.CommandContext(ctx, "/usr/bin/systemctl", "is-active", "--quiet", unit).Run() == nil
+		},
+		unitState: func(ctx context.Context, unit string) (string, error) {
+			child, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			out, err := exec.CommandContext(child, "/usr/bin/systemctl", "show", "--property=ActiveState", "--value", unit).Output()
+			return strings.TrimSpace(string(out)), err
 		},
 		now: time.Now,
 	}
@@ -265,6 +272,32 @@ func (r *toolRegistry) ship(ctx context.Context, env shipEnv, in IntegrationShip
 		}
 		return again("TEST_LAUNCHED", "sealed test started")
 	case str(st, "state") == "ACTIVE" && result == nil:
+		if env.unitState == nil || !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(out.LaunchID) {
+			return again("TEST_UNKNOWN", "evidence worker unit cannot be observed")
+		}
+		state, err := env.unitState(ctx, "mcpshka-executor-"+out.LaunchID+".service")
+		if err != nil {
+			return again("TEST_UNKNOWN", "evidence worker unit observation unavailable")
+		}
+		if state == "inactive" || state == "failed" {
+			// Close the race with a result committed just before the unit exited.
+			fresh, err := r.canary(ctx, in.Path, "status", out.PermitID, out.LaunchID, key("lost-status:"+bucket))
+			if err != nil {
+				return out, err
+			}
+			if fresh["result"] != nil {
+				return again("TEST_FINISHING", "result recorded while observing the stopped evidence worker")
+			}
+			out.Stage, out.Detail = "TEST_LOST", "sealed test unit is "+state+" without a result; reconcile the old permit"
+			out.NextAction = "repeat integration_ship with attempt " + strconv.Itoa(in.Attempt+1) + " after reconciling the lost test permit"
+			if in.Attempt >= 9 {
+				out.NextAction = "test attempt limit reached; reconcile the lost test permit and prepare a new commit"
+			}
+			return out, nil
+		}
+		if state != "active" && state != "activating" && state != "deactivating" && state != "reloading" {
+			return again("TEST_UNKNOWN", "evidence worker unit state is unknown")
+		}
 		return again("TEST_RUNNING", "sealed test is running")
 	case str(st, "state") == "ACTIVE":
 		if _, err := r.canary(ctx, in.Path, "canary-fence", out.PermitID, out.LaunchID, key("fence")); err != nil {

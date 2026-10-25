@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ type fakeConveyor struct {
 	fenced    bool
 	approved  bool
 	worker    bool
+	testState string
 	unitAlive bool
 	recorded  bool // worker stored its effect and waits for fence
 	released  bool
@@ -79,7 +81,7 @@ func (f *fakeConveyor) registry() *toolRegistry {
 		}
 		st := map[string]any{"state": "ACTIVE", "launches": []any{}}
 		if f.launched {
-			st["launches"] = []any{map[string]any{"state": "REGISTERED"}}
+			st["launches"] = []any{map[string]any{"id": strings.Repeat("2", 32), "state": "REGISTERED"}}
 		}
 		if f.result != "" {
 			st["result"] = map[string]any{"state": "EXITED_UNFENCED"}
@@ -148,6 +150,18 @@ func shipTestEnv(f *fakeConveyor, now *time.Time) shipEnv {
 		roadmap: func(string) (string, error) { return strings.Repeat("d", 64), nil },
 		active: func(_ context.Context, unit string) bool {
 			return f.unitAlive && unit == "mcpshka-executor-"+strings.Repeat("3", 32)+".service"
+		},
+		unitState: func(_ context.Context, unit string) (string, error) {
+			if unit != "mcpshka-executor-"+strings.Repeat("2", 32)+".service" {
+				f.t.Fatal("wrong evidence unit:", unit)
+			}
+			if f.testState == "unknown" {
+				return "", errors.New("systemd unavailable")
+			}
+			if f.testState == "" {
+				return "active", nil
+			}
+			return f.testState, nil
 		},
 		now: func() time.Time { *now = now.Add(time.Minute); return *now },
 	}
@@ -235,5 +249,59 @@ func TestIntegrationShipFencesARecordedWorker(t *testing.T) {
 	}
 	if out, err = r.ship(context.Background(), env, in); err != nil || out.Stage != "PUBLISHED" {
 		t.Fatalf("not published after fence: %+v %v", out, err)
+	}
+}
+
+func TestIntegrationShipDetectsLostEvidenceWorker(t *testing.T) {
+	for _, state := range []string{"inactive", "failed", "active", "activating", "deactivating", "unknown"} {
+		t.Run(state, func(t *testing.T) {
+			f := &fakeConveyor{t: t, keys: map[string]int{}, enqueued: true, prepared: 1, launched: true, testState: state}
+			r := f.registry()
+			now := time.Unix(1_800_000_000, 0)
+			in := IntegrationShipInput{Path: "/root/repos/demo", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32), Attempt: 2}
+			out, err := r.ship(context.Background(), shipTestEnv(f, &now), in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "TEST_RUNNING"
+			if state == "inactive" || state == "failed" {
+				want = "TEST_LOST"
+			}
+			if state == "unknown" {
+				want = "TEST_UNKNOWN"
+			}
+			if out.Stage != want {
+				t.Fatalf("want %s: %+v", want, out)
+			}
+			if want == "TEST_LOST" && (!strings.Contains(out.NextAction, "attempt 3") || !strings.Contains(out.Detail, "without a result")) {
+				t.Fatalf("no recovery step: %+v", out)
+			}
+			for _, call := range f.calls {
+				if call == "integration_worker_launch" || call == "integration_publish_main" {
+					t.Fatal("lost test advanced integration")
+				}
+			}
+		})
+	}
+}
+
+func TestIntegrationShipRechecksReceiptAfterUnitExit(t *testing.T) {
+	f := &fakeConveyor{t: t, keys: map[string]int{}, enqueued: true, prepared: 1, launched: true, testState: "inactive"}
+	r := f.registry()
+	exec := r.invokers["exec_start"]
+	reads := 0
+	r.invokers["exec_start"] = func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, any, error) {
+		if args["args"].([]any)[1] == "status" {
+			reads++
+			if reads == 2 {
+				f.result = "SUCCEEDED"
+			}
+		}
+		return exec(ctx, args)
+	}
+	now := time.Unix(1_800_000_000, 0)
+	out, err := r.ship(context.Background(), shipTestEnv(f, &now), IntegrationShipInput{Path: "/root/repos/demo", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32)})
+	if err != nil || out.Stage != "TEST_FINISHING" || reads != 2 {
+		t.Fatalf("receipt race: %+v %v (%d reads)", out, err, reads)
 	}
 }
