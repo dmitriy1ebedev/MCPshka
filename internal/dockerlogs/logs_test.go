@@ -85,3 +85,38 @@ func TestLimitsAndToolErrors(t *testing.T) {
 		t.Fatal("log leaked into tool error", err)
 	}
 }
+
+func TestFilterUsesFullRecordAndActualLevel(t *testing.T) {
+	run := func(_ context.Context, _ []string, out, stderr io.Writer) error {
+		io.WriteString(out, "INFO [core] message mentions ERROR\n")
+		io.WriteString(out, "ERROR "+strings.Repeat("x", 10000))
+		io.WriteString(out, " [homeassistant.core]\n")
+		return nil
+	}
+	got, err := Read(context.Background(), Query{Container: "demo", Level: "ERROR", Component: "homeassistant.core"}, run)
+	if err != nil || len(got.Lines) != 1 || !got.Truncated {
+		t.Fatalf("full record filter: %+v %v", got, err)
+	}
+	got, err = Read(context.Background(), Query{Container: "demo", Level: "ERROR"}, run)
+	if err != nil || len(got.Lines) != 1 || strings.HasPrefix(got.Lines[0], "INFO") {
+		t.Fatalf("level: %+v %v", got, err)
+	}
+}
+
+func TestCursorDetectsRotatedLogs(t *testing.T) {
+	raw := "INFO first\nINFO second\nINFO third\n"
+	run := func(_ context.Context, _ []string, out, stderr io.Writer) error {
+		_, err := io.WriteString(out, raw)
+		return err
+	}
+	q := Query{Container: "demo", Lines: 1}
+	a, err := Read(context.Background(), q, run)
+	if err != nil || a.NextCursor == "" {
+		t.Fatalf("%+v %v", a, err)
+	}
+	q.Cursor = a.NextCursor
+	raw = "INFO second\nINFO third\n"
+	if _, err := Read(context.Background(), q, run); err == nil {
+		t.Fatal("rotated logs silently skipped")
+	}
+}
