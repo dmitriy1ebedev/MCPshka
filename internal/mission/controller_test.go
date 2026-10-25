@@ -275,3 +275,12 @@ func TestControllerReportAndReadOnlyStatus(t *testing.T) {
 		t.Fatal(s, err)
 	}
 }
+
+func TestControllerIndexSurvivesLostChatID(t *testing.T) {
+	f := controllerFixture(t)
+	s := f.start(t)
+	refs, truncated, err := f.service.Index()
+	if err != nil || truncated || len(refs) != 1 || refs[0].ID != s.ID || refs[0].RecordedState != s.State {
+		t.Fatal(refs, truncated, err)
+	}
+}

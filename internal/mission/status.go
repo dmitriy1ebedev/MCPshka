@@ -36,16 +36,18 @@ type Item struct {
 }
 
 type Report struct {
-	Mission                   *Snapshot `json:"mission,omitempty"`
-	Trust                     string    `json:"trust"`
-	State                     string    `json:"state"`
-	CapturedAt                time.Time `json:"captured_at"`
-	HeartbeatThresholdSeconds int64     `json:"heartbeat_threshold_seconds"`
-	IndependentWorkAvailable  *bool     `json:"independent_work_available"`
-	FreeProjects              []string  `json:"free_projects"`
-	NextCheck                 time.Time `json:"next_check"`
-	Truncated                 bool      `json:"truncated"`
-	Items                     []Item    `json:"items"`
+	Mission                   *Snapshot   `json:"mission,omitempty"`
+	Missions                  []Reference `json:"missions,omitempty"`
+	MissionsTruncated         bool        `json:"missions_truncated,omitempty"`
+	Trust                     string      `json:"trust"`
+	State                     string      `json:"state"`
+	CapturedAt                time.Time   `json:"captured_at"`
+	HeartbeatThresholdSeconds int64       `json:"heartbeat_threshold_seconds"`
+	IndependentWorkAvailable  *bool       `json:"independent_work_available"`
+	FreeProjects              []string    `json:"free_projects"`
+	NextCheck                 time.Time   `json:"next_check"`
+	Truncated                 bool        `json:"truncated"`
+	Items                     []Item      `json:"items"`
 }
 
 func Evaluate(now time.Time, observations []Observation, free []string, complete bool) Report {

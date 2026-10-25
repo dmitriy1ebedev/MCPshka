@@ -140,6 +140,10 @@ var mutationContracts = map[string]mutationContract{
 	"workflow_checkpoint_start":         contract("workflow_checkpoint_status", "workflow_checkpoint_start", "idempotency_key"),
 	"project_test":                      contract("job_status", "job_cancel", "idempotency_key"),
 	"project_pipeline":                  contract("job_status", "job_cancel", "idempotency_key"),
+	"mission_start":                     contract("mission_status", "mission_cancel", "idempotency_key"),
+	"mission_resume":                    contract("mission_status", "mission_pause", "idempotency_key"),
+	"mission_pause":                     contract("mission_status", "mission_resume", "idempotency_key"),
+	"mission_cancel":                    contract("mission_status", "mission_status", "idempotency_key"),
 	"project_build":                     contract("job_status", "job_cancel", "idempotency_key"),
 	"project_lease_acquire":             contract("project_lease_status", "project_lease_release", "idempotency_key"),
 	"project_lease_release":             contract("project_lease_status", "project_lease_acquire", "idempotency_key"),
@@ -352,6 +356,13 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 			probe = "state_status"
 		} else {
 			args["id"] = out["id"]
+		}
+	case "mission_status":
+		if !(before && name == "mission_start") {
+			args["id"] = in["id"]
+			if name == "mission_start" {
+				args["id"] = out["id"]
+			}
 		}
 	case "approved_task_status":
 		switch {

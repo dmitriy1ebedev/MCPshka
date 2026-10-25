@@ -374,9 +374,21 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 	return mission.Evaluate(now, observations, free, complete), nil
 }
 
-func registerMissionTools(r *toolRegistry, s *missionReader) {
-	addTool(r, &mcp.Tool{Name: "mission_status", Description: "Bounded read-only mission progress from agent_task, roadmap_run, integration queues and project leases. evidence_age is seconds (null when missing/future); stalled heartbeat after 30min or a stopped worker is degraded, never authorization to restart or take a lease. Unknown/truncated sources stay explicit. Pending integration without timestamp/approval/CI proof remains unknown; blocker classes use recorded errors, never guessed account-wide state. Independent work lists advisory unleased immediate /root/repos projects/worktrees; acquire a lease before writing. No prompts, secrets, reconciliation or background work.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, mission.Report, error) {
+func registerMissionTools(r *toolRegistry, s *missionReader, controllers ...*mission.Controller) {
+	addTool(r, &mcp.Tool{Name: "mission_status", Description: "Read a durable SQLite mission by optional id; without id, return the recorded mission index plus bounded read-only progress from agent_task, roadmap_run, integration queues and project leases. evidence_age is seconds (null when missing/future); stalled heartbeat after 30min or a stopped worker is degraded, never authorization to restart or take a lease. Unknown/truncated sources stay explicit. Pending integration without timestamp/approval/CI proof remains unknown; blocker classes use recorded errors, never guessed account-wide state. Independent work lists advisory unleased immediate /root/repos projects/worktrees; acquire a lease before writing. No prompts, secrets, reconciliation or background work.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in mission.StatusInput) (*mcp.CallToolResult, mission.Report, error) {
 		out, err := s.Read(ctx)
+		if err == nil && len(controllers) > 0 {
+			if in.ID != "" {
+				snapshot, e := controllers[0].Status(ctx, in.ID)
+				out.Mission, err = &snapshot, e
+			} else {
+				var indexErr error
+				out.Missions, out.MissionsTruncated, indexErr = controllers[0].Index()
+				if indexErr != nil {
+					out.MissionsTruncated = true
+				}
+			}
+		}
 		return nil, out, err
 	})
 }

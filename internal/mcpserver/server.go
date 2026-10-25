@@ -30,6 +30,7 @@ import (
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/laneprovider"
+	"mcpshka/internal/mission"
 	"mcpshka/internal/networkops"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/project"
@@ -901,7 +902,19 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerRecoveryDiagnosis(registry, manager, leases)
 	healthCollector := newHealthCollector(manager, controlService, systemdServices, dockerService, laneService, c.selfHeal)
 	missionReader := newMissionReader(manager)
-	registerMissionTools(registry, missionReader)
+	missionController := mission.NewController(manager.Database(), git, func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
+		reader := registry.readers[name]
+		if reader == nil {
+			return nil, fmt.Errorf("read-only mission dependency unavailable: %s", name)
+		}
+		out, err := reader(ctx, args)
+		if err != nil {
+			return nil, err
+		}
+		return object(out)
+	})
+	registerMissionTools(registry, missionReader, missionController)
+	registerMissionControllerTools(registry, missionController, idempotencyStore)
 	registerHealthTools(registry, healthCollector)
 	registry.health = healthCollector
 	registerKnowledgeDIAG(registry, manager)
