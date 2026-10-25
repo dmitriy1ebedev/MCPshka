@@ -40,12 +40,12 @@ func TestReleaseCleanupBinLayoutBUG112(t *testing.T) {
 		}
 		return b
 	}
-	write(layout.installed, []byte("controller192"))
-	write(layout.installedBroker, []byte("broker192"))
+	write(layout.installed, []byte("controller194"))
+	write(layout.installedBroker, []byte("broker194"))
 	history := cleanupHistory{Images: map[string]bool{}, Builds: map[string]string{}, Operations: map[string]string{}, Times: map[string]time.Time{}}
 	plans := map[int]cleanupUpgrade{}
 	files := map[int][]string{}
-	for _, v := range []int{180, 187, 188, 189, 190, 191, 192, 193} {
+	for _, v := range []int{180, 187, 188, 189, 190, 191, 192, 193, 194, 195} {
 		version := fmt.Sprintf("0.1.%d", v)
 		previous := v - 1
 		if v == 187 {
@@ -77,7 +77,7 @@ func TestReleaseCleanupBinLayoutBUG112(t *testing.T) {
 			history.Times[u.Operation] = time.Now().Add(time.Duration(v-200) * time.Hour)
 		} else {
 			state := "SUCCEEDED"
-			if v == 193 {
+			if v == 195 {
 				state = "SWAPPING"
 			}
 			event := filepath.Join(layout.authority, "coordinated-upgrades", u.Operation, "100-"+state+".json")
@@ -107,9 +107,9 @@ func TestReleaseCleanupBinLayoutBUG112(t *testing.T) {
 		for _, item := range plan.Items {
 			actions[item.Path] = item.Action
 		}
-		for _, v := range []int{187, 188, 189, 190, 191, 192, 193} {
+		for _, v := range []int{187, 188, 189, 190, 191, 192, 193, 194, 195} {
 			want := "delete"
-			if v >= 191 || protectedOld && v == 188 {
+			if v >= 193 || protectedOld && v == 188 {
 				want = "keep"
 			}
 			for _, path := range files[v] {
@@ -128,7 +128,7 @@ func TestReleaseCleanupBinLayoutBUG112(t *testing.T) {
 		if actions[filepath.Join(layout.bin, "mcpshka-coordinated-release-0.1.180.json")] == "delete" {
 			t.Fatal("unproven legacy release retired")
 		}
-		if plan.Current != "0.1.192" || plan.Rollback != "0.1.191" {
+		if plan.Current != "0.1.194" || plan.Rollback != "0.1.193" {
 			t.Fatal(plan.Current, plan.Rollback)
 		}
 		return plan
@@ -140,15 +140,37 @@ func TestReleaseCleanupBinLayoutBUG112(t *testing.T) {
 	}
 	check(false)
 	// Pending candidates can reference an old-version filename.
-	pending := plans[193]
+	pending := plans[195]
 	pending.ControllerCandidate, pending.BrokerCandidate = files[188][0], files[188][1]
-	write(filepath.Join(layout.bin, "mcpshka-coordinated-release-0.1.193.json"), encode(pending))
+	write(filepath.Join(layout.bin, "mcpshka-coordinated-release-0.1.195.json"), encode(pending))
 	check(true)
 	// An unfinished operation's rollback can be older than the installed rollback.
-	pending = plans[193]
+	pending = plans[195]
 	pending.CurrentVersion = "0.1.188"
 	pending.Previous = plans[188].Image
 	pending.PreviousBroker = plans[188].Broker
-	write(filepath.Join(layout.bin, "mcpshka-coordinated-release-0.1.193.json"), encode(pending))
+	write(filepath.Join(layout.bin, "mcpshka-coordinated-release-0.1.195.json"), encode(pending))
 	check(true)
+}
+
+// Hashing both owners is fail-closed for mutable or forged service candidates.
+func TestReleaseCandidateRejectsUntrustedBinding(t *testing.T) {
+	data := []byte("candidate")
+	sum := sha256.Sum256(data)
+	digest := hex.EncodeToString(sum[:])
+	base := t.TempDir()
+	layout := cleanupLayout{uid: uint32(os.Geteuid() + 1), candidateUID: uint32(os.Geteuid())}
+	for _, tc := range []struct{ name, state string }{
+		{"mcpshka-0.1.187." + digest[:12] + ".candidate", "SWAPPING"},
+		{"mcpshka-0.1.187.000000000000.candidate", "SUCCEEDED"},
+		{"mcpshka-broker-0.1.187." + digest[:12] + ".candidate", "SUCCEEDED"},
+	} {
+		path := filepath.Join(base, tc.name)
+		if err := os.WriteFile(path, data, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cleanupBinImageHash(context.Background(), path, layout, []cleanupUpgrade{{Version: "0.1.187", Image: digest, state: tc.state}}); err == nil {
+			t.Fatal("untrusted candidate accepted", tc)
+		}
+	}
 }
