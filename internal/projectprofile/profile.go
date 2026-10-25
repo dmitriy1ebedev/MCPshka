@@ -676,8 +676,25 @@ func validateProfile(profile Profile) error {
 	return nil
 }
 
+// sealedScript accepts "./dir/script" for the test workflow only: the sealed
+// test runs it from the read-only committed snapshot (DecideIsolatedProjectTest),
+// so a project's own test gate needs no shell interpreter in its profile.
+func sealedScript(name, command string) bool {
+	rel, ok := strings.CutPrefix(command, "./")
+	if name != "test" || !ok || rel == "" || filepath.Clean(rel) != rel || strings.HasPrefix(rel, "..") {
+		return false
+	}
+	for _, part := range strings.Split(rel, "/") {
+		if !validCommand(part) {
+			return false
+		}
+	}
+	return true
+}
+
 func validateWorkflow(name string, workflow Workflow) error {
-	if workflow.Command == "" || workflow.Command != filepath.Base(workflow.Command) || !validCommand(workflow.Command) {
+	bare := workflow.Command != "" && workflow.Command == filepath.Base(workflow.Command) && validCommand(workflow.Command)
+	if !bare && !sealedScript(name, workflow.Command) {
 		return fmt.Errorf("workflow %q has invalid command %q", name, workflow.Command)
 	}
 	if err := ValidateArtifacts(workflow.Artifacts); err != nil {

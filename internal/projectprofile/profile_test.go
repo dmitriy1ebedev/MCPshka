@@ -546,3 +546,20 @@ func TestProfileMatchMustHold(t *testing.T) {
 		t.Fatal("accepted repository profile whose match does not fit project")
 	}
 }
+
+func TestSealedScriptOnlyForTest(t *testing.T) {
+	for _, c := range []struct {
+		name, cmd string
+		ok        bool
+	}{
+		{"test", "./tests/run_safe.sh", true},
+		{"build", "./tests/run_safe.sh", false},
+		{"test", "./../x.sh", false},
+		{"test", "./a//b.sh", false},
+		{"test", "./a b.sh", false},
+	} {
+		if got := sealedScript(c.name, c.cmd); got != c.ok {
+			t.Errorf("%s %q: got %v", c.name, c.cmd, got)
+		}
+	}
+}

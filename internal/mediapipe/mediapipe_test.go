@@ -48,11 +48,11 @@ func fake(t *testing.T) map[string][]string {
 func TestApplyRollbackAndProtection(t *testing.T) {
 	st := fake(t)
 	ctx := t.Context()
-	p := Profile{From: "cam", Video: "mjpeg", Width: 400, Height: 225, FPS: 10}
+	p := Profile{From: "cam", Video: "mjpeg", Width: 400, Height: 225}
 	if err := Apply(ctx, "pip", p); err != nil {
 		t.Fatal(err)
 	}
-	if got := st["pip"]; len(got) != 1 || got[0] != "ffmpeg:cam#video=mjpeg#width=400#height=225#raw=-r 10" {
+	if got := st["pip"]; len(got) != 1 || got[0] != "ffmpeg:cam#video=mjpeg#width=400#height=225" {
 		t.Fatalf("%v", got)
 	}
 	if err := Apply(ctx, "cam", p); err == nil || Delete(ctx, "cam") == nil {

@@ -40,7 +40,6 @@ type Profile struct {
 	Audio  string `json:"audio,omitempty"` // copy, aac, opus, none
 	Width  int    `json:"width,omitempty"`
 	Height int    `json:"height,omitempty"`
-	FPS    int    `json:"fps,omitempty"`
 }
 
 func (p Profile) Source() (string, error) {
@@ -65,20 +64,18 @@ func (p Profile) Source() (string, error) {
 	default:
 		return "", errors.New("audio must be copy, aac, opus or none")
 	}
-	if p.Width < 0 || p.Width > 1920 || p.Height < 0 || p.Height > 1080 || p.FPS < 0 || p.FPS > 30 {
-		return "", errors.New("width ≤1920, height ≤1080, fps ≤30")
+	// go2rtc's API refuses sources with spaces, so no raw ffmpeg flags (fps).
+	if p.Width < 0 || p.Width > 1920 || p.Height < 0 || p.Height > 1080 {
+		return "", errors.New("width ≤1920, height ≤1080")
 	}
-	if p.Video == "copy" && (p.Width|p.Height|p.FPS) != 0 {
-		return "", errors.New("video=copy cannot resize or change fps")
+	if p.Video == "copy" && (p.Width|p.Height) != 0 {
+		return "", errors.New("video=copy cannot resize")
 	}
 	if p.Width > 0 {
 		s += fmt.Sprintf("#width=%d", p.Width)
 	}
 	if p.Height > 0 {
 		s += fmt.Sprintf("#height=%d", p.Height)
-	}
-	if p.FPS > 0 {
-		s += fmt.Sprintf("#raw=-r %d", p.FPS)
 	}
 	return s, nil
 }

@@ -12,7 +12,7 @@ import (
 type MediaStreamInput struct {
 	Action         string             `json:"action" jsonschema:"list, measure, apply, delete or rollback"`
 	Name           string             `json:"name,omitempty" jsonschema:"stream name [a-z0-9_]{1,40}"`
-	Profile        *mediapipe.Profile `json:"profile,omitempty" jsonschema:"apply: from (existing stream), video copy|h264|mjpeg, audio copy|aac|opus|none, width ≤1920, height ≤1080, fps ≤30"`
+	Profile        *mediapipe.Profile `json:"profile,omitempty" jsonschema:"apply: from (existing stream), video copy|h264|mjpeg, audio copy|aac|opus|none, width ≤1920, height ≤1080"`
 	Seconds        int                `json:"seconds,omitempty" jsonschema:"measure: 2..30, default 5"`
 	IdempotencyKey string             `json:"idempotency_key,omitempty"`
 }

@@ -1,0 +1,63 @@
+package gitops
+
+import (
+	"errors"
+	"fmt"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"mcpshka/internal/trust"
+)
+
+type CommitResult struct {
+	Trust  trust.Label `json:"trust"`
+	Root   string      `json:"root"`
+	Commit string      `json:"commit"`
+	Files  []string    `json:"files"`
+	Stat   string      `json:"stat"`
+}
+
+// Commit records exactly files (repo-relative) with message, so an agent
+// whose client refuses raw git can still check in a reviewed change. The
+// caller holds the project lease; nothing outside files is committed.
+func (s *Service) Commit(path string, files []string, message string) (CommitResult, error) {
+	root, err := s.RepoRoot(path)
+	if err != nil {
+		return CommitResult{}, err
+	}
+	msg := strings.TrimSpace(message)
+	if len(files) == 0 || len(files) > 200 || msg == "" || len(msg) > 4000 {
+		return CommitResult{}, errors.New("commit needs 1..200 files and a 1..4000 byte message")
+	}
+	for _, f := range files {
+		clean := filepath.Clean(f)
+		if f == "" || filepath.IsAbs(f) || clean != f || strings.HasPrefix(clean, "..") || strings.HasPrefix(clean, ".git/") || clean == ".git" {
+			return CommitResult{}, fmt.Errorf("file %q must be a clean path inside the repository", f)
+		}
+	}
+	git := func(args ...string) (string, error) {
+		out, stderr, _, _, err := runBounded(root, 60*time.Second, 64<<10, "git", append([]string{"-c", "safe.directory=" + root, "-c", "user.name=MCPshka", "-c", "user.email=mcpshka@localhost", "-c", "core.hooksPath=/dev/null"}, args...)...)
+		if err != nil {
+			return "", commandError("git "+args[0], err, stderr)
+		}
+		return string(out), nil
+	}
+	changed, err := git(append([]string{"status", "--porcelain", "--"}, files...)...)
+	if err != nil {
+		return CommitResult{}, err
+	}
+	if strings.TrimSpace(changed) == "" {
+		return CommitResult{}, errors.New("none of the files has changes")
+	}
+	// --only commits just these paths even if other paths are staged.
+	if _, err = git(append([]string{"add", "--"}, files...)...); err != nil {
+		return CommitResult{}, err
+	}
+	if _, err = git(append([]string{"commit", "-q", "--only", "-m", msg, "--"}, files...)...); err != nil {
+		return CommitResult{}, err
+	}
+	head, _ := git("rev-parse", "HEAD")
+	stat, _ := git("show", "--stat", "--format=", "HEAD")
+	return CommitResult{Trust: trust.Untrusted, Root: root, Commit: strings.TrimSpace(head), Files: files, Stat: strings.TrimSpace(stat)}, nil
+}
