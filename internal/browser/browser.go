@@ -340,7 +340,8 @@ func (b *cdp) step(ctx context.Context, spec Spec, st Step, res *Result) StepRes
 	}
 	if href, e := b.evalString(c, "location.href"); e == nil {
 		r.URL = href
-		if href != "about:blank" && !OnSite(href, spec.Site) {
+		errorDocument := href == "chrome-error://chromewebdata/" && err != nil
+		if href != "about:blank" && !errorDocument && !OnSite(href, spec.Site) {
 			res.State = "off_site"
 			r.FailureStage = "navigation"
 			res.FailureStage = "navigation"

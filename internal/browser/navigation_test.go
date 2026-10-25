@@ -14,6 +14,7 @@ func TestNavigationFailureStages(t *testing.T) {
 		name, detail, url, stage string
 		status                   int
 	}{
+		{name: "TLS error document", detail: "net::ERR_CERT_DATE_INVALID", url: "chrome-error://chromewebdata/", stage: "tls"},
 		{name: "TLS", detail: "net::ERR_CERT_AUTHORITY_INVALID", url: "https://gitverse.ru/", stage: "tls"},
 		{name: "page load timeout", url: "https://gitverse.ru/", stage: "navigation"},
 		{name: "DNS", detail: "net::ERR_NAME_NOT_RESOLVED", url: "https://gitverse.ru/", stage: "navigation"},
