@@ -1,0 +1,247 @@
+// Package toolforge keeps MCPshka's tool catalog healthy: it audits the
+// catalog (overlaps, unused tools, mutations without contracts, tools
+// without readiness), stores composite tools — chains of existing tools the
+// owner approved with Face ID, usable without a release — and records
+// requests for capabilities that need new code.
+package toolforge
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+)
+
+// Tool is what the audit needs to know about one registered tool.
+type Tool struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	ReadOnly    bool   `json:"read_only"`
+	HasContract bool   `json:"has_contract"`
+	HasReady    bool   `json:"has_readiness"`
+	Calls       int    `json:"calls"` // from the audit log window
+}
+
+type Finding struct {
+	Kind   string   `json:"kind"` // overlap, unused, no_contract, no_readiness
+	Tools  []string `json:"tools"`
+	Advice string   `json:"advice"`
+}
+
+func words(s string) map[string]bool {
+	out := map[string]bool{}
+	for _, w := range strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'а' && r <= 'я' || r >= '0' && r <= '9')
+	}) {
+		if len(w) > 3 {
+			out[w] = true
+		}
+	}
+	return out
+}
+
+func jaccard(a, b map[string]bool) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	inter := 0
+	for w := range a {
+		if b[w] {
+			inter++
+		}
+	}
+	return float64(inter) / float64(len(a)+len(b)-inter)
+}
+
+// Audit reports catalog problems; overlap compares description vocabularies
+// of tools in the same family (prefix before the first underscore).
+func Audit(tools []Tool) []Finding {
+	var out []Finding
+	sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
+	for i := range tools {
+		t := tools[i]
+		if !t.ReadOnly && !t.HasContract {
+			out = append(out, Finding{"no_contract", []string{t.Name}, "mutating tool without a mutation contract: add probe/recovery before agents rely on it"})
+		}
+		if !t.HasReady {
+			out = append(out, Finding{"no_readiness", []string{t.Name}, "no readiness contract: capability_selftest cannot say whether it works"})
+		}
+		if t.Calls == 0 {
+			out = append(out, Finding{"unused", []string{t.Name}, "never called in the audit window: merge into a broader tool or remove if obsolete"})
+		}
+		fam, _, _ := strings.Cut(t.Name, "_")
+		for j := i + 1; j < len(tools); j++ {
+			u := tools[j]
+			if f2, _, _ := strings.Cut(u.Name, "_"); f2 != fam || t.ReadOnly != u.ReadOnly {
+				continue
+			}
+			if jaccard(words(t.Description), words(u.Description)) >= 0.55 {
+				out = append(out, Finding{"overlap", []string{t.Name, u.Name}, "descriptions largely overlap: merge into one tool with a mode, or sharpen both descriptions"})
+			}
+		}
+	}
+	return out
+}
+
+// Step calls one existing tool; string args may reference the composite's
+// input as {{input.key}} and earlier outputs as {{steps.N.key}}.
+type Step struct {
+	Tool string         `json:"tool"`
+	Args map[string]any `json:"args"`
+}
+
+type Composite struct {
+	Name        string    `json:"name"`
+	Description string    `json:"description"`
+	Inputs      []string  `json:"inputs"`
+	Steps       []Step    `json:"steps"`
+	ReadOnly    bool      `json:"read_only"` // all steps read-only
+	ApprovedAt  time.Time `json:"approved_at,omitzero"`
+	Session     string    `json:"admin_session_id,omitempty"`
+}
+
+var (
+	compositeName = regexp.MustCompile(`^x_[a-z0-9_]{3,40}$`)
+	ref           = regexp.MustCompile(`\{\{(input|steps\.\d+)\.([a-z0-9_]+)\}\}`)
+)
+
+// Validate checks a composite against the live catalog: a reserved x_ name,
+// existing steps, no recursion through other composites or dispatchers, and
+// references only to declared inputs and earlier steps.
+func Validate(c Composite, catalog map[string]Tool) (Composite, error) {
+	if !compositeName.MatchString(c.Name) {
+		return c, errors.New("composite names are x_<3..40 [a-z0-9_]> so they never shadow native tools")
+	}
+	if _, taken := catalog[c.Name]; taken {
+		return c, errors.New(c.Name + " already exists")
+	}
+	if len(c.Steps) == 0 || len(c.Steps) > 8 || len(c.Description) < 20 || len(c.Description) > 600 {
+		return c, errors.New("1..8 steps and a 20..600 byte description")
+	}
+	c.ReadOnly = true
+	for i, s := range c.Steps {
+		t, ok := catalog[s.Tool]
+		if !ok || strings.HasPrefix(s.Tool, "x_") || s.Tool == "tool_invoke" || s.Tool == "tool_forge" {
+			return c, fmt.Errorf("step %d: %q is not a native tool", i, s.Tool)
+		}
+		c.ReadOnly = c.ReadOnly && t.ReadOnly
+		raw, _ := json.Marshal(s.Args)
+		for _, m := range ref.FindAllStringSubmatch(string(raw), -1) {
+			if m[1] == "input" && !slices.Contains(c.Inputs, m[2]) {
+				return c, fmt.Errorf("step %d uses undeclared input %q", i, m[2])
+			}
+			if strings.HasPrefix(m[1], "steps.") {
+				var n int
+				fmt.Sscanf(m[1], "steps.%d", &n)
+				if n >= i {
+					return c, fmt.Errorf("step %d refers to a later step %d", i, n)
+				}
+			}
+		}
+	}
+	return c, nil
+}
+
+// Expand substitutes references in one step's args.
+func Expand(args map[string]any, input map[string]any, outputs []map[string]any) map[string]any {
+	var walk func(v any) any
+	walk = func(v any) any {
+		switch x := v.(type) {
+		case string:
+			if m := ref.FindStringSubmatch(x); m != nil && m[0] == x {
+				return lookup(m, input, outputs) // whole value: keep its type
+			}
+			return ref.ReplaceAllStringFunc(x, func(s string) string {
+				return fmt.Sprint(lookup(ref.FindStringSubmatch(s), input, outputs))
+			})
+		case map[string]any:
+			out := map[string]any{}
+			for k, e := range x {
+				out[k] = walk(e)
+			}
+			return out
+		case []any:
+			out := make([]any, len(x))
+			for i, e := range x {
+				out[i] = walk(e)
+			}
+			return out
+		}
+		return v
+	}
+	return walk(args).(map[string]any)
+}
+
+func lookup(m []string, input map[string]any, outputs []map[string]any) any {
+	if m[1] == "input" {
+		return input[m[2]]
+	}
+	var n int
+	fmt.Sscanf(m[1], "steps.%d", &n)
+	if n < len(outputs) {
+		return outputs[n][m[2]]
+	}
+	return nil
+}
+
+// Dir holds approved composites and capability requests.
+var Dir = "/var/lib/mcpshka/toolforge"
+
+func Save(c Composite) error {
+	if err := os.MkdirAll(Dir, 0o700); err != nil {
+		return err
+	}
+	raw, _ := json.MarshalIndent(c, "", " ")
+	return os.WriteFile(filepath.Join(Dir, c.Name+".json"), raw, 0o600)
+}
+
+func Load() ([]Composite, error) {
+	files, _ := filepath.Glob(filepath.Join(Dir, "x_*.json"))
+	var out []Composite
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			return out, err
+		}
+		var c Composite
+		if json.Unmarshal(raw, &c) == nil && compositeName.MatchString(c.Name) {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+func Remove(name string) error {
+	if !compositeName.MatchString(name) {
+		return errors.New("only x_ composites can be removed")
+	}
+	return os.Remove(filepath.Join(Dir, name+".json"))
+}
+
+// Request is a capability that needs new code: the agent states the gap and
+// the acceptance; implementing it goes through an agent and a release.
+type Request struct {
+	ID         string    `json:"id"`
+	Goal       string    `json:"goal"`
+	Missing    string    `json:"missing"`
+	Acceptance string    `json:"acceptance"`
+	At         time.Time `json:"at"`
+	State      string    `json:"state"` // open, assigned, released
+}
+
+func SaveRequest(r Request) error {
+	if len(r.Goal) < 10 || len(r.Missing) < 10 || len(r.Acceptance) < 10 {
+		return errors.New("goal, missing and acceptance need at least 10 bytes each")
+	}
+	if err := os.MkdirAll(filepath.Join(Dir, "requests"), 0o700); err != nil {
+		return err
+	}
+	raw, _ := json.MarshalIndent(r, "", " ")
+	return os.WriteFile(filepath.Join(Dir, "requests", r.ID+".json"), raw, 0o600)
+}
