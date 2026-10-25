@@ -2,12 +2,9 @@ package mcpserver
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"mcpshka/internal/toolcontract"
-	"os"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -76,11 +73,7 @@ func (r *toolRegistry) validate() {
 func object(v any) (map[string]any, error) { return toolcontract.Object(v) }
 
 type contractEvidence = toolcontract.Evidence
-type contractReceipt[T any] struct {
-	Output T                `json:"output"`
-	Before contractEvidence `json:"before"`
-	After  contractEvidence `json:"after"`
-}
+type contractReceipt[T any] = toolcontract.Receipt[T]
 
 func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[string]any, before bool) (contractEvidence, error) {
 	c := mutationContracts[name]
@@ -152,11 +145,7 @@ type MutationApprovalInput struct {
 	Input          map[string]any `json:"input"`
 	IdempotencyKey string         `json:"idempotency_key"`
 }
-type MutationProbeInput struct {
-	Tool  string         `json:"tool"`
-	Key   string         `json:"key"`
-	Input map[string]any `json:"input,omitempty"`
-}
+type MutationProbeInput = toolcontract.MutationProbeInput
 
 func registerContractTools(r *toolRegistry) {
 	closed := false
@@ -164,113 +153,8 @@ func registerContractTools(r *toolRegistry) {
 		return nil, mutationContracts, nil
 	})
 	addTool(r, &mcp.Tool{Name: "mutation_probe", Description: "Reconcile a durable mutation receipt without replaying its effect. PENDING remains UNKNOWN; never clears it or authorizes a new key. Optional exact input adds a bounded live resource observation. No result payloads or secrets are returned.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in MutationProbeInput) (*mcp.CallToolResult, map[string]any, error) {
-		if _, ok := mutationContracts[in.Tool]; !ok {
-			return nil, nil, errors.New("unknown mutation tool")
-		}
-		if strings.TrimSpace(in.Key) == "" || len(in.Key) > 256 || strings.ContainsRune(in.Key, 0) {
-			return nil, nil, errors.New("valid retry key required")
-		}
-		sum := sha256.Sum256([]byte(mutationReceiptKey(ctx, in.Tool, in.Key, in.Input)))
-		key := "contract:" + hex.EncodeToString(sum[:])
-		status, err := r.store.Lookup(key)
-		if errors.Is(err, os.ErrNotExist) {
-			// A principal-scoped receipt must not be distinguishable from a
-			// foreign principal's receipt through this read-only probe.
-			// Keep explicit not_found only for ordinary unscoped operations.
-			if exclusiveYield(in.Tool, in.Input) || isRecoveryCompat(in.Tool, in.Input) || isIntegrationMutation(in.Tool, in.Input) {
-				return nil, nil, errors.New("principal-scoped mutation receipt unavailable")
-			}
-			return nil, map[string]any{"outcome": "not_found", "retry_allowed": false, "message": "No durable receipt found; reconcile the resource before any mutation."}, nil
-		}
-		if err != nil {
-			return nil, nil, err
-		}
-		if status.Operation != "contract/"+in.Tool {
-			return nil, nil, errors.New("receipt tool mismatch")
-		}
-		out := map[string]any{"receipt": status, "outcome": "UNKNOWN", "retry_allowed": false}
-		if in.Tool == "admin_session_retire_deployment" && status.State == idempotency.Failed && strings.HasPrefix(status.Error, retirementRejectedBeforeWorker) {
-			out["outcome"] = "rejected_before_execution"
-		}
-		if status.State == idempotency.Completed {
-			out["outcome"] = "handler_completed"
-		}
-		var receipt contractReceipt[map[string]any]
-		_, err = r.store.ReadResult(key, status.Operation, status.Fingerprint, &receipt)
-		if err != nil {
-			return nil, nil, err
-		}
-		// If the server died after the existing handler saved its result but
-		// before the outer receipt, recover only safe resource handles. Never
-		// rerun the handler or expose its result/lease/approval secrets.
-		if status.State != idempotency.Completed {
-			if in.Tool == "project_deploy" {
-				if inner, e := r.store.Lookup(in.Key); e == nil && inner.Operation == reservedDeployOperation {
-					if id, e := reservedDeploymentID(in.Key, inner); e == nil {
-						receipt.Output = map[string]any{"deployment_id": id}
-					}
-				}
-			}
-			if inner, e := r.store.Lookup(in.Key); e == nil && inner.Operation == in.Tool && inner.State == idempotency.Completed {
-				if _, e = r.store.ReadResult(in.Key, inner.Operation, inner.Fingerprint, &receipt.Output); e == nil {
-					out["handler_receipt"] = "completed"
-				}
-			} else if e == nil && inner.Operation == in.Tool && inner.State == idempotency.Failed && inner.Fingerprint != "" {
-				// runIdempotent keeps unknown-outcome errors PENDING, so a
-				// FAILED handler receipt is a definite refusal: a missing
-				// parent directory left fs_write UNKNOWN forever (BUG-20261023-70).
-				var class *classifiedError
-				if !errors.As(classifyFailure(errors.New(inner.Error)), &class) || class.class != FailFencedUnknown {
-					out["handler_receipt"] = "failed"
-					out["handler_error"] = strings.ToValidUTF8(inner.Error[:min(len(inner.Error), 512)], "")
-					out["outcome"] = "handler_failed"
-					out["retry_allowed"] = true
-					out["message"] = "The handler refused without effect: fix the cause and repeat with a NEW idempotency_key (the old key replays the failure)."
-				}
-			}
-		}
-		recoveryInputMatches := false
-		if exclusiveYield(in.Tool, in.Input) && len(in.Input) > 0 {
-			if normalize := r.inputs[in.Tool]; normalize != nil {
-				if exact, e := normalize(in.Input); e == nil {
-					delete(exact, "contract_approval_token")
-					exact["_yield_owner"] = uploadOwner(ctx)
-					fp, e := idempotency.Fingerprint(in.Tool, exact)
-					recoveryInputMatches = e == nil && fp == status.Fingerprint
-				}
-			}
-		}
-		if status.State != idempotency.Completed && exclusiveYield(in.Tool, in.Input) && r.yieldRecovery != nil && recoveryInputMatches {
-			if proof, e := r.yieldRecovery(ctx, in.Tool, in.Key, in.Input); e == nil {
-				receipt.Output, _ = object(proof)
-				out["handler_receipt"] = "atomic_yield_proof"
-				out["outcome"] = "release_committed"
-			}
-		}
-		handles := map[string]any{}
-		for _, field := range []string{"id", "deployment_id", "run_id", "backup_id", "queue_id", "session_id", "yield_id"} {
-			if value, ok := receipt.Output[field].(string); ok && len(value) <= 128 {
-				handles[field] = value
-			}
-		}
-		if job, ok := receipt.Output["job"].(map[string]any); ok {
-			if value, ok := job["id"].(string); ok && len(value) <= 128 {
-				handles["job_id"] = value
-			}
-		}
-		if len(handles) > 0 {
-			out["handles"] = handles
-		}
-		out["before"] = receipt.Before
-		out["after"] = receipt.After
-		if len(in.Input) > 0 {
-			evidence, e := r.evidence(ctx, in.Tool, in.Input, receipt.Output, false)
-			out["live"] = evidence
-			if e != nil {
-				out["live_state"] = "UNKNOWN"
-			}
-		}
-		return nil, out, nil
+		out, err := r.probeMutation(ctx, in)
+		return nil, out, err
 	})
 	addTool(r, &mcp.Tool{Name: "mutation_approval_request", Description: "Request, never grant, a one-time administrative approval bound to an exact irreversible tool payload. Use approval_status; a trusted local administrator grants through the existing approval CLI.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in MutationApprovalInput) (*mcp.CallToolResult, approval.Request, error) {
 		c, ok := mutationContracts[in.Tool]
@@ -290,27 +174,12 @@ func registerContractTools(r *toolRegistry) {
 				return nil, approval.Request{}, err
 			}
 		}
-		payload := make(map[string]any, len(normalized))
-		for k, v := range normalized {
-			if k != "contract_approval_token" {
-				payload[k] = v
-			}
+		terminal := isDockerTerminal(in.Tool)
+		owner := ""
+		if terminal {
+			owner = uploadOwner(ctx)
 		}
-		if isDockerTerminal(in.Tool) {
-			payload["_terminal_owner"] = uploadOwner(ctx)
-		}
-		raw, err := json.Marshal(payload)
-		if err != nil || len(raw) > 32768 {
-			return nil, approval.Request{}, errors.New("approval payload budget exceeded")
-		}
-		if _, err = toolcontract.RetryKey(c, payload); err != nil {
-			return nil, approval.Request{}, err
-		}
-		fp, err := idempotency.Fingerprint(in.Tool, payload)
-		if err != nil {
-			return nil, approval.Request{}, err
-		}
-		out, err := r.approvals.RequestWithPlan("mcp:"+in.Tool, []string{fp}, "/root/repos/mcpshka", fp, approval.DefaultTTL)
+		out, err := toolcontract.RequestMutationApproval(r.approvals, in.Tool, normalized, terminal, owner)
 		return nil, out, err
 	})
 }
@@ -326,4 +195,46 @@ func mutationReceiptKey(ctx context.Context, name, key string, input map[string]
 		return yieldHash(uploadOwner(ctx) + "\x00" + name + "\x00" + key)
 	}
 	return uploadReceiptKey(ctx, name, key, input)
+}
+
+func (r *toolRegistry) probeMutation(ctx context.Context, in MutationProbeInput) (map[string]any, error) {
+	opts := toolcontract.ProbeOptions{
+		ReceiptKey:               mutationReceiptKey(ctx, in.Tool, in.Key, in.Input),
+		PrincipalScoped:          exclusiveYield(in.Tool, in.Input) || isRecoveryCompat(in.Tool, in.Input) || isIntegrationMutation(in.Tool, in.Input),
+		RetirementRejectedPrefix: retirementRejectedBeforeWorker,
+		HandlerUnknown: func(err error) bool {
+			var class *classifiedError
+			return errors.As(classifyFailure(err), &class) && class.class == FailFencedUnknown
+		},
+		Observe: func(ctx context.Context, out map[string]any) (contractEvidence, error) {
+			return r.evidence(ctx, in.Tool, in.Input, out, false)
+		},
+	}
+	opts.DeploymentOutput = func() (map[string]any, bool) {
+		if inner, e := r.store.Lookup(in.Key); e == nil && inner.Operation == reservedDeployOperation {
+			if id, e := reservedDeploymentID(in.Key, inner); e == nil {
+				return map[string]any{"deployment_id": id}, true
+			}
+		}
+		return nil, false
+	}
+	opts.YieldProof = func(ctx context.Context, fingerprint string) (map[string]any, bool) {
+		if !exclusiveYield(in.Tool, in.Input) || len(in.Input) == 0 || r.yieldRecovery == nil {
+			return nil, false
+		}
+		if normalize := r.inputs[in.Tool]; normalize != nil {
+			if exact, e := normalize(in.Input); e == nil {
+				delete(exact, "contract_approval_token")
+				exact["_yield_owner"] = uploadOwner(ctx)
+				if fp, e := idempotency.Fingerprint(in.Tool, exact); e == nil && fp == fingerprint {
+					if proof, e := r.yieldRecovery(ctx, in.Tool, in.Key, in.Input); e == nil {
+						out, _ := object(proof)
+						return out, true
+					}
+				}
+			}
+		}
+		return nil, false
+	}
+	return toolcontract.ProbeMutation(ctx, r.store, in, opts)
 }
