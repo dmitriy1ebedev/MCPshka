@@ -58,20 +58,25 @@ type Step struct {
 
 // Spec is one run.
 type Spec struct {
-	ID      string           `json:"id"`
-	Site    string           `json:"site"`
-	Steps   []Step           `json:"steps"`
-	Cookies []map[string]any `json:"cookies,omitempty"`
+	ProcessTimeoutSeconds int              `json:"process_timeout_seconds,omitempty"`
+	NavigationTimeoutMS   int              `json:"navigation_timeout_ms,omitempty"`
+	LaunchTimeoutMS       int              `json:"launch_timeout_ms,omitempty"`
+	ID                    string           `json:"id"`
+	Site                  string           `json:"site"`
+	Steps                 []Step           `json:"steps"`
+	Cookies               []map[string]any `json:"cookies,omitempty"`
 }
 
 type StepResult struct {
-	Action string `json:"action"`
-	OK     bool   `json:"ok"`
-	Detail string `json:"detail,omitempty"`
-	URL    string `json:"url,omitempty"`
+	FailureStage string `json:"failure_stage,omitempty"`
+	Action       string `json:"action"`
+	OK           bool   `json:"ok"`
+	Detail       string `json:"detail,omitempty"`
+	URL          string `json:"url,omitempty"`
 }
 
 type Result struct {
+	FailureStage    string       `json:"failure_stage,omitempty"`
 	ID              string       `json:"id"`
 	Site            string       `json:"site"`
 	State           string       `json:"state"` // done, failed, off_site
@@ -86,12 +91,20 @@ type Result struct {
 }
 
 // ValidSite accepts a lowercase DNS host name.
-func ValidSite(site string) bool { return len(site) <= 253 && siteName.MatchString(site) }
+func ValidSite(site string) bool {
+	return len(site) <= 253 && (siteName.MatchString(site) || allowedHTTP(site))
+}
 
 // OnSite reports whether raw is an https URL on site or a subdomain of it.
 func OnSite(raw, site string) bool {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil {
+	if err != nil || u.User != nil {
+		return false
+	}
+	if allowedHTTP(site) {
+		return (u.Scheme == "http" || u.Scheme == "https") && u.Host == site
+	}
+	if u.Scheme != "https" {
 		return false
 	}
 	h := strings.ToLower(u.Hostname())
@@ -100,8 +113,12 @@ func OnSite(raw, site string) bool {
 
 // Validate checks a spec before any browser starts.
 func (s Spec) Validate() error {
+	if s.ProcessTimeoutSeconds < 0 || s.ProcessTimeoutSeconds > 300 || s.ProcessTimeoutSeconds > 0 && s.ProcessTimeoutSeconds < 5 || s.NavigationTimeoutMS < 0 || s.NavigationTimeoutMS > 60000 || s.LaunchTimeoutMS < 0 || s.LaunchTimeoutMS > 60000 {
+		return errors.New("process timeout must be 5..300 seconds; launch/navigation 1..60000 ms (zero uses defaults)")
+	}
+
 	if !ValidSite(s.Site) {
-		return errors.New("site must be a host name such as gitverse.ru")
+		return errors.New("site must be a DNS host or an explicitly allowlisted private IP:port")
 	}
 	if len(s.Steps) == 0 && len(s.Cookies) == 0 || len(s.Steps) > MaxSteps || len(s.Cookies) > 500 {
 		return fmt.Errorf("1..%d steps (or cookies to import) required", MaxSteps)
@@ -113,7 +130,7 @@ func (s Spec) Validate() error {
 		switch st.Action {
 		case "goto":
 			if !OnSite(st.URL, s.Site) {
-				return fmt.Errorf("step %d: goto must stay on https://%s", i+1, s.Site)
+				return fmt.Errorf("step %d: goto must stay on the allowed origin for %s", i+1, s.Site)
 			}
 		case "wait", "click":
 			if st.Selector == "" {
@@ -144,7 +161,9 @@ func ValidID(id string) bool { return runID.MatchString(id) }
 
 // Run executes spec and always returns a Result describing what happened.
 func Run(ctx context.Context, spec Spec) Result {
-	res := Result{ID: spec.ID, Site: spec.Site, State: "failed"}
+	res := Result{ID: spec.ID, Site: spec.Site, State: "failed", FailureStage: "validation"}
+	ctx, cancel := context.WithTimeout(ctx, spec.ProcessTimeout())
+	defer cancel()
 	if err := spec.Validate(); err != nil || !ValidID(spec.ID) {
 		res.Error = "invalid spec"
 		if err != nil {
@@ -152,6 +171,7 @@ func Run(ctx context.Context, spec Spec) Result {
 		}
 		return res
 	}
+	res.FailureStage = "launch_chromium"
 	if err := os.MkdirAll(ProfileDir(spec.Site), 0o700); err != nil {
 		res.Error = err.Error()
 		return res
@@ -166,12 +186,16 @@ func Run(ctx context.Context, spec Spec) Result {
 		return res
 	}
 	defer b.close()
-	if err := b.attach(ctx); err != nil {
+	b.site = spec.Site
+	launchCtx, launchCancel := context.WithTimeout(ctx, spec.launchTimeout())
+	defer launchCancel()
+	if err := b.attach(launchCtx); err != nil {
 		res.Error = err.Error()
 		return res
 	}
 	if len(spec.Cookies) > 0 {
 		if _, err := b.call(ctx, "Network.setCookies", map[string]any{"cookies": spec.Cookies}); err != nil {
+			res.FailureStage = "auth"
 			res.Error = "cookie import: " + err.Error()
 			return res
 		}
@@ -182,6 +206,7 @@ func Run(ctx context.Context, spec Spec) Result {
 		res.Steps = append(res.Steps, r)
 		if !r.OK {
 			if res.State != "off_site" {
+				res.FailureStage = r.FailureStage
 				res.Error = st.Action + ": " + r.Detail
 			}
 			b.finish(ctx, &res)
@@ -189,6 +214,7 @@ func Run(ctx context.Context, spec Spec) Result {
 		}
 	}
 	res.State = "done"
+	res.FailureStage = ""
 	b.finish(ctx, &res)
 	return res
 }
@@ -210,13 +236,24 @@ func waitFor(st Step) time.Duration {
 func (b *cdp) step(ctx context.Context, spec Spec, st Step, res *Result) StepResult {
 	r := StepResult{Action: st.Action}
 	sel, _ := json.Marshal(st.Selector)
-	c, cancel := context.WithTimeout(ctx, waitFor(st))
+	budget := waitFor(st)
+	if st.Action == "goto" && st.TimeoutMS == 0 && spec.NavigationTimeoutMS > 0 {
+		budget = time.Duration(spec.NavigationTimeoutMS) * time.Millisecond
+	}
+	c, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	var err error
 	switch st.Action {
 	case "goto":
 		load := b.expect("Page.loadEventFired")
-		if _, err = b.call(c, "Page.navigate", map[string]any{"url": st.URL}); err == nil {
+		var navigation json.RawMessage
+		b.mu.Lock()
+		b.authRequired = false
+		b.mu.Unlock()
+		if navigation, err = b.call(c, "Page.navigate", map[string]any{"url": st.URL}); err == nil {
+			err = navigationError(navigation)
+		}
+		if err == nil {
 			select {
 			case <-load:
 			case <-c.Done():
@@ -275,11 +312,26 @@ func (b *cdp) step(ctx context.Context, spec Spec, st Step, res *Result) StepRes
 		r.URL = href
 		if href != "about:blank" && !OnSite(href, spec.Site) {
 			res.State = "off_site"
+			r.FailureStage = "navigation"
+			res.FailureStage = "navigation"
 			r.Detail = "navigation left " + spec.Site + ": stopped"
 			return r
 		}
 	}
+	b.mu.Lock()
+	authRequired := b.authRequired
+	b.mu.Unlock()
+	if err == nil && (authRequired || authURL(r.URL)) {
+		err = errors.New("authentication required; restore the saved site session")
+		r.FailureStage = "auth"
+	}
 	if err != nil {
+		if r.FailureStage == "" {
+			r.FailureStage = "step"
+			if st.Action == "goto" {
+				r.FailureStage = failureStage(err.Error())
+			}
+		}
 		r.Detail = err.Error()
 		return r
 	}
@@ -289,16 +341,18 @@ func (b *cdp) step(ctx context.Context, spec Spec, st Step, res *Result) StepRes
 
 // cdp is one Chromium process and one attached page session.
 type cdp struct {
-	cmd     *exec.Cmd
-	w       *os.File
-	r       *bufio.Reader
-	mu      sync.Mutex
-	next    int
-	session string
-	pending map[int]chan reply
-	waiters map[string][]chan struct{}
-	done    chan struct{}
-	stderr  *tailBuffer
+	site         string
+	authRequired bool
+	cmd          *exec.Cmd
+	w            *os.File
+	r            *bufio.Reader
+	mu           sync.Mutex
+	next         int
+	session      string
+	pending      map[int]chan reply
+	waiters      map[string][]chan struct{}
+	done         chan struct{}
+	stderr       *tailBuffer
 }
 
 type reply struct {
@@ -311,6 +365,7 @@ type message struct {
 	Method    string          `json:"method,omitempty"`
 	SessionID string          `json:"sessionId,omitempty"`
 	Result    json.RawMessage `json:"result,omitempty"`
+	Params    json.RawMessage `json:"params,omitempty"`
 	Error     *struct {
 		Message string `json:"message"`
 	} `json:"error,omitempty"`
@@ -381,6 +436,13 @@ func (b *cdp) read() {
 		var m message
 		if json.Unmarshal(frame[:len(frame)-1], &m) != nil {
 			continue
+		}
+		if m.Method == "Fetch.requestPaused" {
+			b.routeRequest(m.Params)
+			continue
+		}
+		if m.Method == "Network.responseReceived" {
+			b.observeResponse(m.Params)
 		}
 		b.mu.Lock()
 		if m.ID != 0 {
@@ -476,6 +538,9 @@ func (b *cdp) attach(ctx context.Context) error {
 			return err
 		}
 	}
+	if _, err := b.call(c, "Fetch.enable", map[string]any{"patterns": []map[string]any{{"urlPattern": "*", "requestStage": "Request"}}}); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -557,4 +622,68 @@ func (t *tailBuffer) String() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return string(t.buf)
+}
+
+func (s Spec) ProcessTimeout() time.Duration {
+	if s.ProcessTimeoutSeconds == 0 {
+		return 170 * time.Second
+	}
+	return time.Duration(s.ProcessTimeoutSeconds) * time.Second
+}
+func (s Spec) launchTimeout() time.Duration {
+	if s.LaunchTimeoutMS == 0 {
+		return 30 * time.Second
+	}
+	return time.Duration(s.LaunchTimeoutMS) * time.Millisecond
+}
+func navigationError(raw json.RawMessage) error {
+	var r struct {
+		ErrorText string `json:"errorText"`
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		return errors.New("invalid navigation response")
+	}
+	if r.ErrorText != "" {
+		return errors.New(r.ErrorText)
+	}
+	return nil
+}
+
+// CDP decisions are sent without waiting inside the read loop. Chromium holds
+// each request until this check, including server redirects and script navigation.
+func (b *cdp) routeRequest(raw json.RawMessage) {
+	var r struct {
+		RequestID    string `json:"requestId"`
+		ResourceType string `json:"resourceType"`
+		Request      struct {
+			URL string `json:"url"`
+		} `json:"request"`
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		return
+	}
+	method := "Fetch.continueRequest"
+	params := map[string]any{"requestId": r.RequestID}
+	if !requestAllowed(r.Request.URL, b.site, r.ResourceType == "Document") {
+		method = "Fetch.failRequest"
+		params["errorReason"] = "BlockedByClient"
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.next++
+	msg, _ := json.Marshal(map[string]any{"id": b.next, "sessionId": b.session, "method": method, "params": params})
+	_, _ = b.w.Write(append(msg, 0))
+}
+func (b *cdp) observeResponse(raw json.RawMessage) {
+	var r struct {
+		Type     string `json:"type"`
+		Response struct {
+			Status int `json:"status"`
+		} `json:"response"`
+	}
+	if json.Unmarshal(raw, &r) == nil && r.Type == "Document" && (r.Response.Status == 401 || r.Response.Status == 403) {
+		b.mu.Lock()
+		b.authRequired = true
+		b.mu.Unlock()
+	}
 }

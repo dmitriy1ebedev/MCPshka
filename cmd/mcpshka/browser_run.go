@@ -8,7 +8,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
-	"time"
 
 	"mcpshka/internal/browser"
 )
@@ -38,7 +37,7 @@ func runBrowser(args []string) {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, 170*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, spec.ProcessTimeout())
 	defer cancel()
 	res := browser.Run(ctx, spec)
 	_ = json.NewEncoder(os.Stdout).Encode(res)

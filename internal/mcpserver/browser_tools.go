@@ -18,11 +18,14 @@ import (
 )
 
 type BrowserRunInput struct {
-	Site           string           `json:"site" jsonschema:"Host name the run is pinned to, e.g. gitverse.ru (subdomains included). Leaving it stops the run."`
-	Steps          []browser.Step   `json:"steps" jsonschema:"Up to 40 steps; end with screenshot to see the result (browser_screenshot)."`
-	Cookies        []map[string]any `json:"cookies,omitempty" jsonschema:"Optional CDP cookie objects (name, value, domain, path, secure, httpOnly, expires) exported once from the owner's browser; stored only in the site's profile, never returned."`
-	SessionID      string           `json:"admin_session_id,omitempty" jsonschema:"Active Face ID window; required for click, type and cookie import (actions as the owner on that site)."`
-	IdempotencyKey string           `json:"idempotency_key" jsonschema:"Required retry key."`
+	ProcessTimeoutSeconds int              `json:"process_timeout_seconds,omitempty" jsonschema:"Total browser process budget: default 170 seconds, max 300."`
+	NavigationTimeoutMS   int              `json:"navigation_timeout_ms,omitempty" jsonschema:"Page load budget: default 15000 ms, max 60000. Per-step timeout_ms overrides this."`
+	LaunchTimeoutMS       int              `json:"launch_timeout_ms,omitempty" jsonschema:"Chromium startup and CDP attach budget: default 30000 ms, max 60000."`
+	Site                  string           `json:"site" jsonschema:"Host name (HTTPS) or operator-allowlisted private IP:port (HTTP), e.g. 192.168.0.173:8123. Leaving it stops the run."`
+	Steps                 []browser.Step   `json:"steps" jsonschema:"Up to 40 steps; end with screenshot to see the result (browser_screenshot)."`
+	Cookies               []map[string]any `json:"cookies,omitempty" jsonschema:"Optional CDP cookie objects (name, value, domain, path, secure, httpOnly, expires) exported once from the owner's browser; stored only in the site's profile, never returned."`
+	SessionID             string           `json:"admin_session_id,omitempty" jsonschema:"Active Face ID window; required for click, type and cookie import (actions as the owner on that site)."`
+	IdempotencyKey        string           `json:"idempotency_key" jsonschema:"Required retry key."`
 }
 
 type BrowserScreenshotInput struct {
@@ -42,10 +45,14 @@ func browserActs(in BrowserRunInput) bool {
 	return false
 }
 
-func browserJobOptions() jobs.StartOptions {
+func browserJobOptions(processBudget ...time.Duration) jobs.StartOptions {
+	timeout := 180 * time.Second
+	if len(processBudget) > 0 {
+		timeout = processBudget[0] + 10*time.Second
+	}
 	// Chromium runs ~100 threads and 300+ MB; the scope keeps it off Home
 	// Assistant's memory and is killed at the deadline.
-	return jobs.StartOptions{Timeout: 180 * time.Second, OutputLimitBytes: 64 << 10, MemoryLimitBytes: 1 << 30,
+	return jobs.StartOptions{Timeout: timeout, OutputLimitBytes: 64 << 10, MemoryLimitBytes: 1 << 30,
 		CPUTimeLimit: 240 * time.Second, CPUQuotaPercent: 150, ProcessLimit: 512, PrivateTemp: true}
 }
 
@@ -63,14 +70,14 @@ func registerBrowserTools(r *toolRegistry, m *jobs.Manager) {
 	closed, destructive := false, false
 	addTool(r, &mcp.Tool{
 		Name:        "browser_run",
-		Description: "Fallback for sites without an API (GigaIDE start, GitVerse secrets, MosHub settings): headless Chromium on the host runs steps goto/wait/click/type/text/screenshot on one site with that site's saved login. Bounded job (≤180 s, 1 GiB): job_wait, then job_output holds the JSON result (steps, final URL, title, text); browser_screenshot shows the page. click/type/cookie import need the Face ID window. Never type passwords: the owner logs in once (or imports cookies) and the profile keeps the session.",
+		Description: "Fallback for sites without an API (GigaIDE start, GitVerse secrets, MosHub settings): headless Chromium on the host runs steps goto/wait/click/type/text/screenshot on one site with that site's saved login. Bounded job (default 180 s, max 310 s, 1 GiB): job_wait, then job_output holds JSON (steps, final URL, title, text, failure_stage: launch_chromium/tls/navigation/auth/step); browser_screenshot shows the page. click/type/cookie import need the Face ID window. Never type passwords: the owner logs in once (or imports cookies) and the profile keeps the session.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in BrowserRunInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
 		raw := make([]byte, 8)
 		if _, err := rand.Read(raw); err != nil {
 			return nil, jobs.Snapshot{}, err
 		}
-		spec := browser.Spec{ID: hex.EncodeToString(raw), Site: in.Site, Steps: in.Steps, Cookies: in.Cookies}
+		spec := browser.Spec{ProcessTimeoutSeconds: in.ProcessTimeoutSeconds, NavigationTimeoutMS: in.NavigationTimeoutMS, LaunchTimeoutMS: in.LaunchTimeoutMS, ID: hex.EncodeToString(raw), Site: in.Site, Steps: in.Steps, Cookies: in.Cookies}
 		if err := spec.Validate(); err != nil {
 			return nil, jobs.Snapshot{}, err
 		}
@@ -98,7 +105,7 @@ func registerBrowserTools(r *toolRegistry, m *jobs.Manager) {
 			if err := os.WriteFile(file, body, 0o600); err != nil {
 				return jobs.Snapshot{}, err
 			}
-			snap, err := m.StartWithOptions(forgeci.Command, []string{"browser-run", file}, forgeci.Root, browserJobOptions())
+			snap, err := m.StartWithOptions(forgeci.Command, []string{"browser-run", file}, forgeci.Root, browserJobOptions(spec.ProcessTimeout()))
 			if err != nil {
 				_ = os.Remove(file)
 			}
