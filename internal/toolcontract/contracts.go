@@ -32,6 +32,10 @@ func contract(probe, recovery, key string) mutationContract {
 	return mutationContract{Probe: probe, Recovery: recovery, Key: key, OutputLimit: 131072, BeforeAfter: true, Irreversible: recovery == "APPROVAL_REQUIRED"}
 }
 
+// Replay is the contract of a dynamically registered tool (tool_forge
+// composites): its own name is the recovery, the retry key is required.
+func Replay(name string) Contract { return contract("state_status", name, "idempotency_key") }
+
 func replayable(c mutationContract) mutationContract {
 	c.ReplayPending = true
 	return c

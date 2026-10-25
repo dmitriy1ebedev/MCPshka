@@ -14,6 +14,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/readiness"
+	"mcpshka/internal/toolcontract"
 	"mcpshka/internal/toolforge"
 )
 
@@ -95,7 +96,7 @@ func (r *toolRegistry) registerComposite(c toolforge.Composite) {
 		return
 	}
 	if !c.ReadOnly {
-		mutationContracts[c.Name] = contract("state_status", c.Name, "idempotency_key")
+		mutationContracts[c.Name] = toolcontract.Replay(c.Name)
 	}
 	props := map[string]any{"idempotency_key": map[string]any{"type": "string"}}
 	for _, in := range c.Inputs {
