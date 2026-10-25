@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mcpshka/internal/hosttriage"
 	"os"
 	"path/filepath"
 	"testing"
@@ -72,7 +73,7 @@ func TestSelfHealStatusReadOnlyProtocolAndPaging(t *testing.T) {
 	if _, e = selfHealPage(context.Background(), s, -1); e == nil {
 		t.Fatal("accepted negative cursor")
 	}
-	summary, e := selfHealSummary(context.Background(), s)
+	summary, e := hosttriage.Summary(context.Background(), s)
 	if e != nil || summary.Last == nil || summary.Escalated != 6 {
 		t.Fatal(summary, e)
 	}
@@ -115,22 +116,5 @@ func TestSelfHealEmptyStatusDoesNotCreateState(t *testing.T) {
 	}
 	if _, e = db.Get("selfheal/state.json"); !os.IsNotExist(e) {
 		t.Fatal("status created state")
-	}
-}
-
-func TestSelfHealTriageEscalationStopsRestartRecommendation(t *testing.T) {
-	db, e := statestore.Open(filepath.Join(t.TempDir(), "state.db"))
-	if e != nil {
-		t.Fatal(e)
-	}
-	raw := []byte(`{"containers":{"zigbee2mqtt":{"phase":"escalated: recovery not verified","history":[]}},"incidents":[{"container":"zigbee2mqtt","fingerprint":"failure","result":"escalated"}]}`)
-	if _, e = db.PutIfAbsent("selfheal/state.json", raw); e != nil {
-		t.Fatal(e)
-	}
-	s := selfheal.New(db, &statusOnlyDocker{}, nil, selfheal.Config{Enabled: true})
-	out := HostTriageResult{Problems: []TriageProblem{{Kind: "container", Subject: "zigbee2mqtt", Action: &TriageAction{Tool: "docker_restart"}}}}
-	attachSelfHealTriage(context.Background(), &out, s)
-	if out.LastSelfHeal == nil || out.Problems[0].Action.Tool != "self_heal_status" || len(out.Problems) != 2 {
-		t.Fatal(out)
 	}
 }

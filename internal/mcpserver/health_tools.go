@@ -11,6 +11,7 @@ import (
 	"mcpshka/internal/diagprovider"
 	"mcpshka/internal/dockerops"
 	"mcpshka/internal/healthlayer"
+	"mcpshka/internal/hosttriage"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/knowledge"
 	"mcpshka/internal/laneprovider"
@@ -92,7 +93,7 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 			}
 			data := map[string]any{"states": summary, "truncated": v.Truncated}
 			if len(heal) > 0 && heal[0] != nil {
-				sh, err := selfHealSummary(ctx, heal[0])
+				sh, err := hosttriage.Summary(ctx, heal[0])
 				data["self_heal"] = sh
 				if err != nil {
 					state = "unknown"

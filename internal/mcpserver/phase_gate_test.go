@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"mcpshka/internal/hosttriage"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -53,7 +54,7 @@ func TestPhaseGateUsesCheckpointFactsAndRequiresSealedTest(t *testing.T) {
 	if status["sealed_test"] != "MISSING" || out.Verdict != "BLOCKED" || !strings.Contains(out.NextAction, "project_test") {
 		t.Fatalf("missing sealed test not reported: %+v", out)
 	}
-	if !strings.Contains(hostPressure().Detail, "per CPU") {
+	if !strings.Contains(hosttriage.Pressure().Detail, "per CPU") {
 		t.Fatal("pressure must be reported per CPU")
 	}
 	if !passingGate("WAIVED_BY_USER") || passingGate("PENDING") || passingGate("FAIL") {

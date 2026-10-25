@@ -1,4 +1,4 @@
-package mcpserver
+package hosttriage
 
 import (
 	"context"
@@ -25,32 +25,32 @@ func TestAttachDiagnosis(t *testing.T) {
 		return HostTriageResult{CheckedAt: time.Date(2026, 10, 23, 7, 14, 0, 0, time.UTC), Problems: []TriageProblem{{Severity: "warning", Kind: "unit", Subject: "x"}}, NextAction: "fix x"}
 	}
 	healthy := HostTriageResult{Healthy: true}
-	attachDiagnosis(context.Background(), &healthy, fakeLatest{err: errors.New("must not be called")})
+	AttachDiagnosis(context.Background(), &healthy, fakeLatest{err: errors.New("must not be called")})
 	if healthy.DiagState != "" {
 		t.Fatal("healthy host got DIAG")
 	}
 
 	none := sick()
-	attachDiagnosis(context.Background(), &none, fakeLatest{})
+	AttachDiagnosis(context.Background(), &none, fakeLatest{})
 	last := none.Problems[len(none.Problems)-1]
 	if none.DiagState != "none" || last.Kind != "diagnosis" || last.Action.Tool != "diag_investigation_start" || !strings.HasPrefix(last.Action.Args["idempotency_key"].(string), "triage-host-20261023T0710-") {
 		t.Fatalf("%+v", none)
 	}
 	again := sick()
 	again.CheckedAt = again.CheckedAt.Add(3 * time.Minute)
-	attachDiagnosis(context.Background(), &again, fakeLatest{})
+	AttachDiagnosis(context.Background(), &again, fakeLatest{})
 	if again.Problems[1].Action.Args["idempotency_key"] != last.Action.Args["idempotency_key"] {
 		t.Fatal("triage in the same window must reuse one DIAG run")
 	}
 
 	done := sick()
-	attachDiagnosis(context.Background(), &done, fakeLatest{ok: true, run: diagprovider.NativeRun{ID: "w", State: "done", Report: `{"signals":[{"status":"fail","key":"unit"}]}`}})
+	AttachDiagnosis(context.Background(), &done, fakeLatest{ok: true, run: diagprovider.NativeRun{ID: "w", State: "done", Report: `{"signals":[{"status":"fail","key":"unit"}]}`}})
 	if done.DiagState != "done" || done.Diagnosis == nil || len(done.Diagnosis.Findings) != 1 || len(done.Problems) != 1 {
 		t.Fatalf("%+v", done)
 	}
 
 	down := sick()
-	attachDiagnosis(context.Background(), &down, fakeLatest{err: errors.New("diag missing")})
+	AttachDiagnosis(context.Background(), &down, fakeLatest{err: errors.New("diag missing")})
 	if !strings.HasPrefix(down.DiagState, "unavailable") || len(down.Problems) != 1 {
 		t.Fatalf("%+v", down)
 	}
