@@ -54,7 +54,7 @@ func HostReady() (bool, string) {
 	if load > limit {
 		return false, fmt.Sprintf("load1 %.2f exceeds %.2f (1.5 x CPU)", load, limit)
 	}
-	return true, ""
+	return resourcesReady(time.Now())
 }
 
 type Ticket struct {

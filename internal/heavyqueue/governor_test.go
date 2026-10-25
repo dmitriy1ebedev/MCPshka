@@ -1,0 +1,33 @@
+package heavyqueue
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestResourcesReady(t *testing.T) {
+	dir := t.TempDir()
+	memInfo, txCounter, diskPath = filepath.Join(dir, "meminfo"), filepath.Join(dir, "tx"), dir
+	txLast.at = time.Time{}
+	os.WriteFile(memInfo, []byte("MemTotal: 4000000 kB\nMemAvailable: 100000 kB\n"), 0o644)
+	if ok, why := resourcesReady(time.Now()); ok || !strings.Contains(why, "low memory") {
+		t.Fatalf("%v %s", ok, why)
+	}
+	os.WriteFile(memInfo, []byte("MemAvailable: 2000000 kB\n"), 0o644)
+	now := time.Now()
+	os.WriteFile(txCounter, []byte("1000\n"), 0o644)
+	if ok, _ := resourcesReady(now); !ok {
+		t.Fatal("first tx sample must not block")
+	}
+	os.WriteFile(txCounter, []byte("20000000\n"), 0o644)
+	if ok, why := resourcesReady(now.Add(5 * time.Second)); ok || !strings.Contains(why, "media stream") {
+		t.Fatalf("4 MB/s uplink must wait: %v %s", ok, why)
+	}
+	os.WriteFile(txCounter, []byte("20100000\n"), 0o644)
+	if ok, why := resourcesReady(now.Add(10 * time.Second)); !ok {
+		t.Fatalf("idle uplink must pass: %s", why)
+	}
+}
