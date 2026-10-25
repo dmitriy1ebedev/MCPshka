@@ -50,7 +50,7 @@ var siteName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9
 // Step is one action. Selectors are CSS selectors.
 type Step struct {
 	Action    string `json:"action" jsonschema:"goto (url), wait (selector appears), click (selector), type (selector, text), text (selector or whole page), screenshot."`
-	URL       string `json:"url,omitempty" jsonschema:"goto: https URL on the run's site or its subdomains."`
+	URL       string `json:"url,omitempty" jsonschema:"goto: HTTPS on the site/subdomains, or the exact operator-allowlisted private HTTP origin."`
 	Selector  string `json:"selector,omitempty" jsonschema:"CSS selector for wait, click, type, text."`
 	Text      string `json:"text,omitempty" jsonschema:"type: text to enter. Never a password: log in once yourself, the profile keeps the session."`
 	TimeoutMS int    `json:"timeout_ms,omitempty" jsonschema:"Per-step wait, default 15000, max 60000."`
@@ -92,12 +92,12 @@ type Result struct {
 	Error                string       `json:"error,omitempty"`
 }
 
-// ValidSite accepts a lowercase DNS host name.
+// ValidSite accepts a lowercase DNS host or a configured private endpoint.
 func ValidSite(site string) bool {
 	return len(site) <= 253 && (siteName.MatchString(site) || allowedHTTP(site))
 }
 
-// OnSite reports whether raw is an https URL on site or a subdomain of it.
+// OnSite checks HTTPS site/subdomains or an exact configured private origin.
 func OnSite(raw, site string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.User != nil {

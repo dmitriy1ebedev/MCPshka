@@ -15,6 +15,7 @@ func TestNavigationFailureStages(t *testing.T) {
 		status                   int
 	}{
 		{name: "TLS", detail: "net::ERR_CERT_AUTHORITY_INVALID", url: "https://gitverse.ru/", stage: "tls"},
+		{name: "page load timeout", url: "https://gitverse.ru/", stage: "navigation"},
 		{name: "DNS", detail: "net::ERR_NAME_NOT_RESOLVED", url: "https://gitverse.ru/", stage: "navigation"},
 		{name: "HA login", url: "https://gitverse.ru/auth/authorize", stage: "auth"},
 		{name: "HTTP unauthorized", url: "https://gitverse.ru/", status: 401, stage: "auth"},
@@ -59,7 +60,7 @@ func TestNavigationFailureStages(t *testing.T) {
 						result = map[string]any{"result": map[string]any{"value": tc.url}}
 					}
 					send(map[string]any{"id": m.ID, "result": result})
-					if m.Method == "Page.navigate" && tc.detail == "" {
+					if m.Method == "Page.navigate" && tc.detail == "" && tc.name != "page load timeout" {
 						send(map[string]any{"method": "Page.loadEventFired"})
 					}
 				}
