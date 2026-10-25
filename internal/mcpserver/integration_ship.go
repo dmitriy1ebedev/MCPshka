@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -97,6 +98,41 @@ func registerIntegrationShip(r *toolRegistry) {
 }
 
 // call runs one wrapped tool and returns its structured output as a map.
+// shipRecoverBudget keeps one ship call inside a chat client's timeout.
+var shipRecoverBudget = 40 * time.Second
+
+type shipRecovery struct {
+	done  chan struct{}
+	claim map[string]any
+	err   error
+}
+
+// shipRecoveries holds one in-flight root recovery per approval: it runs
+// detached from the chat call (cancelling it would leave its retry key
+// PENDING), and later ship calls wait for that same run instead of starting
+// another.
+var shipRecoveries sync.Map
+
+func (r *toolRegistry) recoverInBackground(ctx context.Context, approval string, args map[string]any) (map[string]any, bool, error) {
+	v, started := shipRecoveries.LoadOrStore(approval, &shipRecovery{done: make(chan struct{})})
+	rec := v.(*shipRecovery)
+	if !started {
+		go func() {
+			defer close(rec.done)
+			rec.claim, rec.err = r.call(context.WithoutCancel(ctx), "integration_recover", args)
+		}()
+	}
+	select {
+	case <-rec.done:
+		shipRecoveries.Delete(approval)
+		return rec.claim, true, rec.err
+	case <-time.After(shipRecoverBudget):
+		return nil, false, nil
+	case <-ctx.Done():
+		return nil, false, ctx.Err()
+	}
+}
+
 func (r *toolRegistry) call(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
 	res, err := r.invoke(ctx, ToolInvokeInput{Name: name, Arguments: args})
 	if err != nil {
@@ -298,7 +334,15 @@ func (r *toolRegistry) ship(ctx context.Context, env shipEnv, in IntegrationShip
 		return out, err
 	}
 	if str(claim, "state") != "RELEASED" {
-		if claim, err = r.call(ctx, "integration_recover", with("idempotency_key", key("recover:"+bucket))); err != nil {
+		// Root recovery can outlast a chat client's tool timeout on a loaded
+		// host; the call is idempotent, so give it its own budget and let the
+		// next ship call continue (BUG-20261025-111).
+		var done bool
+		claim, done, err = r.recoverInBackground(ctx, in.ApprovalID, with("idempotency_key", key("recover:"+bucket)))
+		if !done {
+			return again("WORKER_RECONCILING", "root recovery still running")
+		}
+		if err != nil {
 			// A worker that recorded its effect but died unfenced (timeout
 			// under load) holds recovery until it is recovered itself
 			// (BUG-20261023-79); then reconcile once more.
