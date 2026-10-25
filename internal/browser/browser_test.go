@@ -32,3 +32,20 @@ func TestSpecStaysOnItsSite(t *testing.T) {
 		t.Fatal("run id")
 	}
 }
+
+func TestLocalHTTPRequiresExactConfiguredEndpoint(t *testing.T) {
+ t.Setenv("MCPSHKA_BROWSER_HTTP_ALLOWLIST", "192.168.0.173:8123")
+ for _,tc:=range []struct{url,site string;want bool}{
+  {"http://192.168.0.173:8123/lovelace","192.168.0.173:8123",true},
+  {"http://192.168.0.173:8124/","192.168.0.173:8123",false},
+  {"http://192.168.0.174:8123/","192.168.0.174:8123",false},
+  {"http://gitverse.ru/","gitverse.ru",false},
+  {"http://user@192.168.0.173:8123/","192.168.0.173:8123",false},
+ } { if got:=OnSite(tc.url,tc.site);got!=tc.want{t.Errorf("%s: %v",tc.url,got)} }
+ spec:=Spec{Site:"192.168.0.173:8123",Steps:[]Step{{Action:"goto",URL:"http://192.168.0.173:8123/"}}}
+ if err:=spec.Validate();err!=nil{t.Fatal(err)}
+ t.Setenv("MCPSHKA_BROWSER_HTTP_ALLOWLIST", "")
+ if OnSite(spec.Steps[0].URL,spec.Site) || spec.Validate()==nil{t.Fatal("unconfigured local HTTP accepted")}
+ t.Setenv("MCPSHKA_BROWSER_HTTP_ALLOWLIST", "8.8.8.8:80,gitverse.ru:80")
+ if OnSite("http://8.8.8.8:80/","8.8.8.8:80") || OnSite("http://gitverse.ru:80/","gitverse.ru:80"){t.Fatal("public HTTP allowlisted")}
+}
