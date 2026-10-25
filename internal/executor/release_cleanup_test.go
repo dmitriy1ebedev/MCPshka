@@ -169,7 +169,9 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 	if err := os.Link(legacyPlan, filepath.Join(base, "legacy-plan-link")); err != nil {
 		t.Fatal(err)
 	}
+	manifestCalls := 0
 	layout.manifest = func(id string) (Manifest, error) {
+		manifestCalls++
 		m, ok := manifests[id]
 		if !ok {
 			return m, os.ErrNotExist
@@ -207,13 +209,21 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 	}
 	// First execute only the release's bin pass. The next host sweep must
 	// still retire old workspaces/journals after the small bin plan is gone.
+	binPlan := plan
+	binPlan.Items = nil
 	for _, item := range plan.Items {
-		if item.Action == "delete" && filepath.Dir(item.Path) == layout.bin {
-			if err := removeCleanupPath(context.Background(), item.Path); err != nil {
-				t.Fatal(err)
-			}
+		if filepath.Dir(item.Path) == layout.bin {
+			binPlan.Items = append(binPlan.Items, item)
 		}
 	}
+	beforeCalls := manifestCalls
+	if err := c.applyReleaseCleanupPlan(context.Background(), layout, &binPlan, true); err != nil {
+		t.Fatal(err)
+	}
+	if manifestCalls != beforeCalls {
+		t.Fatalf("deletion rebuilt the whole plan: %d additional manifest reads", manifestCalls-beforeCalls)
+	}
+
 	retiredPlan := filepath.Join(layout.bin, "mcpshka-coordinated-release-0.1.1.json")
 	if _, err := os.Lstat(retiredPlan); !os.IsNotExist(err) {
 		t.Fatal("old bin plan was not retired", err)
@@ -276,5 +286,94 @@ func TestCleanupRefusesSymlinkTree(t *testing.T) {
 	}
 	if raw, err := os.ReadFile(data); err != nil || string(raw) != "user data" {
 		t.Fatal("followed cleanup symlink", err)
+	}
+}
+
+func TestReleaseCleanupBudgetIsPartial(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	plan := ReleaseCleanupPlan{Items: []ReleaseCleanupItem{{Action: "delete", Path: filepath.Join(t.TempDir(), "target")}}}
+	if err := New(nil).applyReleaseCleanupPlan(ctx, cleanupLayout{}, &plan, false); err != nil {
+		t.Fatal("budget must not fail the worker:", err)
+	}
+	raw, _ := json.Marshal(plan)
+	var result map[string]any
+	json.Unmarshal(raw, &result)
+	if result["state"] != "PARTIAL" || result["reason"] == "" || result["next_run"] == "" || plan.Deleted != 0 {
+		t.Fatalf("missing continuation: %s", raw)
+	}
+}
+
+func TestReleaseCleanupPreservesChangedTarget(t *testing.T) {
+	for _, change := range []string{"rewrite", "replace", "symlink", "unpinned"} {
+		t.Run(change, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "target")
+			if err := os.WriteFile(path, []byte("old"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := ReleaseCleanupItem{Path: path, Action: "delete", identity: info}
+			switch change {
+			case "rewrite":
+				if err := os.WriteFile(path, []byte("new"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+					t.Fatal(err)
+				}
+			case "replace", "symlink":
+				if err := os.Rename(path, path+".original"); err != nil {
+					t.Fatal(err)
+				}
+				if change == "replace" {
+					err = os.WriteFile(path, []byte("new"), 0600)
+				} else {
+					err = os.Symlink(path+".original", path)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			case "unpinned":
+				item.identity = nil
+			}
+			plan := ReleaseCleanupPlan{Items: []ReleaseCleanupItem{item}}
+			if err := New(nil).applyReleaseCleanupPlan(context.Background(), cleanupLayout{}, &plan, false); err != nil {
+				t.Fatal(err)
+			}
+			if plan.Deleted != 0 || plan.Skipped != 1 {
+				t.Fatalf("changed target removed: %+v", plan)
+			}
+			if _, err := os.Lstat(path); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestReleaseCleanupCountLimitIsPartial(t *testing.T) {
+	plan := ReleaseCleanupPlan{}
+	base := t.TempDir()
+	for i := 0; i < 9; i++ {
+		path := filepath.Join(base, strconv.Itoa(i))
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan.Items = append(plan.Items, ReleaseCleanupItem{Path: path, Action: "delete", identity: info})
+	}
+	if err := New(nil).applyReleaseCleanupPlan(context.Background(), cleanupLayout{}, &plan, false); err != nil {
+		t.Fatal(err)
+	}
+	if plan.Deleted != 8 || plan.State != "PARTIAL" || plan.NextRun == "" {
+		t.Fatalf("%+v", plan)
+	}
+	if _, err := os.Stat(plan.Items[8].Path); err != nil {
+		t.Fatal("remaining work lost:", err)
 	}
 }

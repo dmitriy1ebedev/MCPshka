@@ -38,12 +38,18 @@ func protectedReleasePermits(builds []cleanupBuild, manifests map[string]string,
 }
 
 type ReleaseCleanupItem struct {
-	Bytes  int64  `json:"bytes"`
-	Path   string `json:"path"`
-	Action string `json:"action"`
-	Reason string `json:"reason"`
+	Bytes    int64  `json:"bytes"`
+	Path     string `json:"path"`
+	Action   string `json:"action"`
+	Reason   string `json:"reason"`
+	identity os.FileInfo
+	digest   string
+	permit   *Snapshot
 }
 type ReleaseCleanupPlan struct {
+	State            string               `json:"state,omitempty"`
+	Reason           string               `json:"reason,omitempty"`
+	NextRun          string               `json:"next_run,omitempty"`
 	CapturedAt       time.Time            `json:"captured_at"`
 	Current          string               `json:"current"`
 	Rollback         string               `json:"rollback"`
@@ -100,10 +106,13 @@ func RetainReleaseArtifacts(ctx context.Context, apply bool, keep int) (ReleaseC
 }
 
 func maintainReleaseStorage(ctx context.Context, apply bool, keep int, binOnly bool) (ReleaseCleanupPlan, error) {
-	started := time.Now()
 	var plan ReleaseCleanupPlan
 	c, err := openAuthority(ctx, !apply)
 	if err != nil {
+		if ctx.Err() != nil {
+			plan.partial(ctx.Err().Error())
+			return plan, nil
+		}
 		return plan, err
 	}
 	err = withCandidateDeploymentLock(ctx, func() error {
@@ -146,47 +155,99 @@ func maintainReleaseStorage(ctx context.Context, apply bool, keep int, binOnly b
 		if err := c.db.Put(cleanupHistoryKey, raw); err != nil {
 			return err
 		}
-		for index, item := range plan.Items {
-			if item.Action != "delete" {
-				continue
-			}
+		return c.applyReleaseCleanupPlan(ctx, layout, &plan, binOnly)
+	})
+	if ctx.Err() != nil {
+		plan.partial(ctx.Err().Error())
+		return plan, nil
+	}
+	return plan, err
+}
+
+func (p *ReleaseCleanupPlan) partial(reason string) {
+	p.State, p.Reason, p.NextRun = "PARTIAL", reason, "next hourly host cleanup run"
+}
+
+func (c *Controller) applyReleaseCleanupPlan(ctx context.Context, layout cleanupLayout, plan *ReleaseCleanupPlan, binOnly bool) error {
+	plan.State = "COMPLETE"
+	for index, item := range plan.Items {
+		if item.Action != "delete" {
+			continue
+		}
+		if ctx.Err() != nil {
+			plan.partial(ctx.Err().Error())
+			return nil
+		}
+		// The deployment lock pins installed/rollback policy for this sweep.
+		// Revalidate only the target and its fenced permit, never the inventory.
+		if err := c.revalidateCleanupItem(ctx, item); err != nil {
 			if ctx.Err() != nil {
-				return contextFailure(ctx, "cleanup.context", started, ctx.Err())
+				plan.partial(ctx.Err().Error())
+				return nil
 			}
-			// Re-read pins for every mutation; fencing and release protection must
-			// still hold, even when an earlier item in this sweep was removed.
-			fresh, err := c.planReleaseCleanup(ctx, layout)
-			if err != nil {
-				return err
+			plan.Skipped++
+			plan.Items[index].Action = "keep"
+			plan.Items[index].Reason = "target changed; preserved: " + err.Error()
+			continue
+		}
+		if err := removeCleanupPath(ctx, item.Path); err != nil {
+			if ctx.Err() != nil {
+				plan.partial(ctx.Err().Error())
+				return nil
 			}
-			allowed := false
-			for _, x := range fresh.Items {
-				if x.Path == item.Path && x.Action == "delete" {
-					allowed = true
+			plan.Skipped++
+			plan.Items[index].Action = "keep"
+			plan.Items[index].Reason = "unsafe or unavailable; preserved: " + err.Error()
+			continue
+		}
+		plan.Deleted++
+		plan.DeletedBytes += item.Bytes
+		if !binOnly && plan.Deleted >= 8 {
+			for _, pending := range plan.Items[index+1:] {
+				if pending.Action == "delete" {
+					plan.partial("per-run deletion limit reached")
 					break
 				}
 			}
-			if !allowed {
-				continue
-			}
-			if err := removeCleanupPath(ctx, item.Path); err != nil {
-				if ctx.Err() != nil {
-					return contextFailure(ctx, "cleanup.context", started, ctx.Err())
-				}
-				plan.Skipped++
-				plan.Items[index].Action = "keep"
-				plan.Items[index].Reason = "unsafe or unavailable; preserved: " + err.Error()
-				continue
-			}
-			plan.Deleted++
-			plan.DeletedBytes += item.Bytes
-			if !binOnly && plan.Deleted >= 8 {
-				break
-			}
+			break
 		}
-		return nil
-	})
-	return plan, err
+	}
+	return nil
+}
+
+func (c *Controller) revalidateCleanupItem(ctx context.Context, item ReleaseCleanupItem) error {
+	fresh, err := os.Lstat(item.Path)
+	if err != nil {
+		return err
+	}
+	if item.identity == nil || !os.SameFile(item.identity, fresh) || item.identity.Mode() != fresh.Mode() || item.identity.Size() != fresh.Size() {
+		return errors.New("target identity changed")
+	}
+	old, ok := item.identity.Sys().(*syscall.Stat_t)
+	now, valid := fresh.Sys().(*syscall.Stat_t)
+	if !ok || !valid || old.Ctim != now.Ctim || old.Uid != now.Uid || old.Gid != now.Gid || old.Nlink != now.Nlink {
+		return errors.New("target metadata changed")
+	}
+	if item.digest != "" {
+		digest, err := protectedImageHash(ctx, item.Path, now.Uid)
+		if err != nil {
+			return err
+		}
+		if digest != item.digest {
+			return errors.New("target image changed")
+		}
+	}
+	if item.permit != nil {
+		raw, err := c.db.GetContext(ctx, key(item.permit.Pin))
+		if err != nil {
+			return err
+		}
+		var snapshot Snapshot
+		if json.Unmarshal(raw, &snapshot) != nil || snapshot.Pin != item.permit.Pin || snapshot.State != "FENCED" || snapshot.Revision != item.permit.Revision {
+			return errors.New("target permit changed")
+		}
+	}
+	return nil
 }
 
 type cleanupLayout struct {
@@ -460,15 +521,28 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 		}
 	}
 
+	binaryHashes := map[string]string{}
 	add := func(path string, safe bool, reason string) {
-		if _, err := os.Lstat(path); os.IsNotExist(err) {
+		info, err := os.Lstat(path)
+		if os.IsNotExist(err) {
 			return
 		}
 		action := "keep"
 		if safe {
 			action = "delete"
 		}
-		plan.Items = append(plan.Items, ReleaseCleanupItem{Path: path, Action: action, Reason: reason})
+		item := ReleaseCleanupItem{Path: path, Action: action, Reason: reason, identity: info, digest: binaryHashes[path]}
+		id := filepath.Base(path)
+		if filepath.Dir(path) == layout.parts {
+			id, _, _ = strings.Cut(id, "-")
+		}
+		if filepath.Base(path) == "go-cache" {
+			id = filepath.Base(filepath.Dir(path))
+		}
+		if snapshot, ok := snapshots[id]; ok {
+			item.permit = &snapshot
+		}
+		plan.Items = append(plan.Items, item)
 	}
 	for _, dir := range []string{"release-artifacts", "workspaces"} {
 		parent := filepath.Join(layout.authority, dir)
@@ -494,7 +568,6 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 	obsolete := obsoleteReleaseVersions(upgrades, plan.Current, plan.Rollback, retain)
 	// A pending rebuild can reuse an installed version number. Protect its
 	// whole family so receipts/plans survive together with the pinned image.
-	binaryHashes := map[string]string{}
 	for _, entry := range entries {
 		match := cleanupBinary.FindStringSubmatch(entry.Name())
 		if match == nil || !obsolete[match[1]] || strings.HasSuffix(entry.Name(), ".json") || strings.HasSuffix(entry.Name(), ".deploy-request") {
