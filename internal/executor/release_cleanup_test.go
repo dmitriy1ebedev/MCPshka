@@ -217,7 +217,7 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 		}
 	}
 	beforeCalls := manifestCalls
-	if err := c.applyReleaseCleanupPlan(context.Background(), layout, &binPlan, true); err != nil {
+	if err := c.applyReleaseCleanupPlan(context.Background(), &binPlan, true); err != nil {
 		t.Fatal(err)
 	}
 	if manifestCalls != beforeCalls {
@@ -293,7 +293,7 @@ func TestReleaseCleanupBudgetIsPartial(t *testing.T) {
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 	plan := ReleaseCleanupPlan{Items: []ReleaseCleanupItem{{Action: "delete", Path: filepath.Join(t.TempDir(), "target")}}}
-	if err := New(nil).applyReleaseCleanupPlan(ctx, cleanupLayout{}, &plan, false); err != nil {
+	if err := New(nil).applyReleaseCleanupPlan(ctx, &plan, false); err != nil {
 		t.Fatal("budget must not fail the worker:", err)
 	}
 	raw, _ := json.Marshal(plan)
@@ -340,7 +340,7 @@ func TestReleaseCleanupPreservesChangedTarget(t *testing.T) {
 				item.identity = nil
 			}
 			plan := ReleaseCleanupPlan{Items: []ReleaseCleanupItem{item}}
-			if err := New(nil).applyReleaseCleanupPlan(context.Background(), cleanupLayout{}, &plan, false); err != nil {
+			if err := New(nil).applyReleaseCleanupPlan(context.Background(), &plan, false); err != nil {
 				t.Fatal(err)
 			}
 			if plan.Deleted != 0 || plan.Skipped != 1 {
@@ -367,7 +367,7 @@ func TestReleaseCleanupCountLimitIsPartial(t *testing.T) {
 		}
 		plan.Items = append(plan.Items, ReleaseCleanupItem{Path: path, Action: "delete", identity: info})
 	}
-	if err := New(nil).applyReleaseCleanupPlan(context.Background(), cleanupLayout{}, &plan, false); err != nil {
+	if err := New(nil).applyReleaseCleanupPlan(context.Background(), &plan, false); err != nil {
 		t.Fatal(err)
 	}
 	if plan.Deleted != 8 || plan.State != "PARTIAL" || plan.NextRun == "" {
@@ -375,5 +375,37 @@ func TestReleaseCleanupCountLimitIsPartial(t *testing.T) {
 	}
 	if _, err := os.Stat(plan.Items[8].Path); err != nil {
 		t.Fatal("remaining work lost:", err)
+	}
+}
+
+// Expire precisely after the three-entry validation walk, before removal.
+type cleanupRemovalDeadline struct {
+	context.Context
+	checks int
+}
+
+func (c *cleanupRemovalDeadline) Err() error {
+	c.checks++
+	if c.checks > 3 {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+func TestCleanupRemovalChecksBudgetAfterTraversal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tree")
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a", "b"} {
+		if err := os.WriteFile(filepath.Join(path, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := &cleanupRemovalDeadline{Context: context.Background()}
+	if err := removeCleanupPath(ctx, path); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("removal ignored exhausted budget:", err)
+	}
+	if _, err := os.Stat(filepath.Join(path, "a")); err != nil {
+		t.Fatal("removed after budget expired:", err)
 	}
 }

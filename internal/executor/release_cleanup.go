@@ -155,7 +155,7 @@ func maintainReleaseStorage(ctx context.Context, apply bool, keep int, binOnly b
 		if err := c.db.Put(cleanupHistoryKey, raw); err != nil {
 			return err
 		}
-		return c.applyReleaseCleanupPlan(ctx, layout, &plan, binOnly)
+		return c.applyReleaseCleanupPlan(ctx, &plan, binOnly)
 	})
 	if ctx.Err() != nil {
 		plan.partial(ctx.Err().Error())
@@ -168,7 +168,7 @@ func (p *ReleaseCleanupPlan) partial(reason string) {
 	p.State, p.Reason, p.NextRun = "PARTIAL", reason, "next hourly host cleanup run"
 }
 
-func (c *Controller) applyReleaseCleanupPlan(ctx context.Context, layout cleanupLayout, plan *ReleaseCleanupPlan, binOnly bool) error {
+func (c *Controller) applyReleaseCleanupPlan(ctx context.Context, plan *ReleaseCleanupPlan, binOnly bool) error {
 	plan.State = "COMPLETE"
 	for index, item := range plan.Items {
 		if item.Action != "delete" {
@@ -180,24 +180,24 @@ func (c *Controller) applyReleaseCleanupPlan(ctx context.Context, layout cleanup
 		}
 		// The deployment lock pins installed/rollback policy for this sweep.
 		// Revalidate only the target and its fenced permit, never the inventory.
-		if err := c.revalidateCleanupItem(ctx, item); err != nil {
-			if ctx.Err() != nil {
-				plan.partial(ctx.Err().Error())
-				return nil
-			}
-			plan.Skipped++
-			plan.Items[index].Action = "keep"
-			plan.Items[index].Reason = "target changed; preserved: " + err.Error()
-			continue
+		itemCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := c.revalidateCleanupItem(itemCtx, item)
+		if err == nil {
+			err = removeCleanupPath(itemCtx, item.Path)
 		}
-		if err := removeCleanupPath(ctx, item.Path); err != nil {
+		expired := itemCtx.Err() != nil
+		cancel()
+		if err != nil {
 			if ctx.Err() != nil {
 				plan.partial(ctx.Err().Error())
 				return nil
 			}
+			if expired || errors.Is(err, context.DeadlineExceeded) {
+				plan.partial("target budget exhausted: " + item.Path)
+			}
 			plan.Skipped++
 			plan.Items[index].Action = "keep"
-			plan.Items[index].Reason = "unsafe or unavailable; preserved: " + err.Error()
+			plan.Items[index].Reason = "unsafe, changed or incomplete; preserved for next run: " + err.Error()
 			continue
 		}
 		plan.Deleted++
@@ -677,7 +677,7 @@ func removeCleanupPath(ctx context.Context, path string) error {
 			return Hold(failure.PolicyDenied, "CLEANUP_MOUNT_PROTECTED", "cleanup.removeCleanupPath", "cleanup target contains a mounted filesystem", nil)
 		}
 	}
-	count := 0
+	paths := []string{}
 	err = filepath.WalkDir(path, func(p string, d fs.DirEntry, e error) error {
 		if ctx.Err() != nil {
 			return contextFailure(ctx, "cleanup.context", started, ctx.Err())
@@ -685,8 +685,7 @@ func removeCleanupPath(ctx context.Context, path string) error {
 		if e != nil {
 			return e
 		}
-		count++
-		if count > 100000 {
+		if len(paths) >= 100000 {
 			return Hold(failure.PolicyDenied, "CLEANUP_TREE_LIMIT", "cleanup.removeCleanupPath", "cleanup traversal exceeds entry limit", nil)
 		}
 		i, e := d.Info()
@@ -697,6 +696,11 @@ func removeCleanupPath(ctx context.Context, path string) error {
 		if !ok || raw.Dev != st.Sys().(*syscall.Stat_t).Dev || (!i.IsDir() && !i.Mode().IsRegular()) {
 			return Hold(failure.PolicyDenied, "CLEANUP_TREE_UNSAFE", "cleanup.removeCleanupPath", "cleanup tree contains another device or special file", nil)
 		}
+		rel, e := filepath.Rel(filepath.Dir(path), p)
+		if e != nil {
+			return e
+		}
+		paths = append(paths, rel)
 		return nil
 	})
 	if err != nil {
@@ -709,7 +713,16 @@ func removeCleanupPath(ctx context.Context, path string) error {
 	if !os.SameFile(st, fresh) {
 		return Hold(failure.FencedUnknown, "CLEANUP_TARGET_CHANGED", "cleanup.removeCleanupPath", "cleanup target inode changed", nil)
 	}
-	return root.RemoveAll(filepath.Base(path))
+	// Unlink in reverse traversal order so cancellation can stop between files.
+	for i := len(paths) - 1; i >= 0; i-- {
+		if ctx.Err() != nil {
+			return contextFailure(ctx, "cleanup.remove", started, ctx.Err())
+		}
+		if err := root.Remove(paths[i]); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
 }
 
 // Input is ordered by terminal journal mtime, newest first. Unknown/unfinished

@@ -48,27 +48,65 @@ func RunHostCleanupWorker() ([]byte, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Second)
 	defer cancel()
-	// Always sample free space; bounded metadata inventory remains read-only.
-	storageErr := executor.UpdateHostStorage(ctx)
-	// The idle-priority pass can outrun its budget right after a release; every
-	// removal re-plans and is atomic, so the next hourly run simply continues
-	// (BUG-20261025-110: a deadline is DEFERRED, not a failed unit).
-	deferred := func() ([]byte, error) {
-		return json.Marshal(map[string]string{"state": "DEFERRED", "reason": "budget exhausted; the next hourly run continues"})
+	return runHostCleanupPass(ctx, executor.UpdateHostStorage, func() bool { ready, _ := heavyqueue.HostReady(); return ready },
+		func(ctx context.Context) (executor.ReleaseCleanupPlan, error) {
+			return executor.MaintainReleaseStorage(ctx, true)
+		},
+		func(raw []byte) error {
+			return writeRootFile(executor.AuthorityRoot+"/cleanup-last-plan.json", raw, 0600)
+		})
+}
+
+func runHostCleanupPass(ctx context.Context, sample func(context.Context) error, ready func() bool,
+	cleanup func(context.Context) (executor.ReleaseCleanupPlan, error), save func([]byte) error) ([]byte, error) {
+	storageCtx, storageCancel := context.WithTimeout(ctx, 25*time.Second)
+	storageErr := sample(storageCtx)
+	storageExpired := storageCtx.Err() != nil
+	storageCancel()
+	var plan executor.ReleaseCleanupPlan
+	partial := func(reason string) {
+		plan.State = "PARTIAL"
+		if plan.Reason != "" {
+			plan.Reason += "; "
+		}
+		plan.Reason += reason
+		plan.NextRun = "next hourly host cleanup run"
 	}
-	if ctx.Err() != nil {
-		return deferred()
+	budgetError := func(err error) bool {
+		return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 	}
-	if ready, _ := heavyqueue.HostReady(); !ready {
-		return json.Marshal(map[string]string{"state": "DEFERRED", "reason": "host load"})
+	if storageExpired || budgetError(storageErr) {
+		partial("storage step budget exhausted")
+		storageErr = nil
 	}
-	plan, err := executor.MaintainReleaseStorage(ctx, true)
-	raw, _ := json.Marshal(plan)
+	var cleanupErr error
+	switch {
+	case ctx.Err() != nil:
+		partial("worker budget exhausted before cleanup")
+	case !ready():
+		partial("cleanup postponed by host load")
+	default:
+		cleanupCtx, cleanupCancel := context.WithTimeout(ctx, 45*time.Second)
+		prior := plan
+		plan, cleanupErr = cleanup(cleanupCtx)
+		if cleanupCtx.Err() != nil || budgetError(cleanupErr) {
+			partial("cleanup step budget exhausted")
+			cleanupErr = nil
+		}
+		cleanupCancel()
+		if prior.State == "PARTIAL" {
+			partial(prior.Reason)
+		}
+	}
+	if plan.State == "" {
+		plan.State = "COMPLETE"
+	}
+	raw, err := json.Marshal(plan)
+	if err != nil {
+		return nil, err
+	}
 	if len(raw) <= 1<<20 {
-		_ = writeRootFile(executor.AuthorityRoot+"/cleanup-last-plan.json", raw, 0600)
+		_ = save(raw)
 	}
-	if ctx.Err() != nil {
-		return deferred()
-	}
-	return raw, errors.Join(storageErr, err)
+	return raw, errors.Join(storageErr, cleanupErr)
 }
