@@ -218,8 +218,9 @@ func (m *Manager) SealedTestEvidence(root, commit string) (Snapshot, bool) {
 		var b struct {
 			Root   string `json:"root"`
 			Commit string `json:"commit"`
+			Stage  string `json:"stage,omitempty"`
 		}
-		if json.Unmarshal(j.External.Binding, &b) != nil || b.Root != root || b.Commit != commit {
+		if json.Unmarshal(j.External.Binding, &b) != nil || b.Root != root || b.Commit != commit || (b.Stage != "" && b.Stage != "test") {
 			continue
 		}
 		if best == nil || j.StartedAt.After(best.StartedAt) {
@@ -240,6 +241,12 @@ func (m *Manager) LastSealedSuccess(root string) (time.Duration, bool) {
 	var best *Job
 	for _, j := range m.jobs {
 		if j.External == nil || j.Workdir != root || j.State != Done || j.FinishedAt.IsZero() {
+			continue
+		}
+		var b struct {
+			Stage string `json:"stage"`
+		}
+		if json.Unmarshal(j.External.Binding, &b) != nil || (b.Stage != "" && b.Stage != "test") {
 			continue
 		}
 		if best == nil || j.FinishedAt.After(best.FinishedAt) {
