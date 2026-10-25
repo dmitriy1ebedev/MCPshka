@@ -192,14 +192,14 @@ func maintainReleaseStorage(ctx context.Context, apply bool, keep int, binOnly b
 type cleanupLayout struct {
 	keepVersions                                            int
 	bin, home, authority, parts, installed, installedBroker string
-	uid                                                     uint32
+	uid, candidateUID                                       uint32
 	manifest                                                func(string) (Manifest, error)
 }
 
 func liveCleanupLayout() cleanupLayout {
 	return cleanupLayout{
 		bin: "/root/repos/mcpshka/bin", home: "/root", authority: AuthorityRoot,
-		parts: "/var/lib/mcpshka/release-local", installed: "/usr/local/bin/mcpshka", installedBroker: "/usr/local/libexec/mcpshka-broker", manifest: readManifest,
+		candidateUID: 994, parts: "/var/lib/mcpshka/release-local", installed: "/usr/local/bin/mcpshka", installedBroker: "/usr/local/libexec/mcpshka-broker", manifest: readManifest,
 	}
 }
 func (c *Controller) releaseCleanupPlan(ctx context.Context) (ReleaseCleanupPlan, error) {
@@ -501,7 +501,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 			continue
 		}
 		path := filepath.Join(layout.bin, entry.Name())
-		digest, err := protectedImageHash(ctx, path, layout.uid)
+		digest, err := cleanupBinImageHash(ctx, path, layout, upgrades)
 		binaryHashes[path] = digest
 		if err != nil || protectedImages[digest] || protectedPaths[path] {
 			delete(obsolete, match[1])
@@ -675,4 +675,34 @@ func validCleanupUpgrade(u cleanupUpgrade) bool {
 		idPattern.MatchString(u.Operation) && digestPattern.MatchString(u.Image) &&
 		digestPattern.MatchString(u.Previous) && digestPattern.MatchString(u.Broker) &&
 		digestPattern.MatchString(u.PreviousBroker) && (u.Tree == "" || commitPattern.MatchString(u.Tree))
+}
+
+// Staging belongs to the service user. Only a completed paired release can
+// authorize that owner's bytes; arbitrary service files are never evidence.
+func cleanupBinImageHash(ctx context.Context, path string, layout cleanupLayout, upgrades []cleanupUpgrade) (string, error) {
+	digest, err := protectedImageHash(ctx, path, layout.uid)
+	if err == nil {
+		return digest, nil
+	}
+	match := cleanupBinary.FindStringSubmatch(filepath.Base(path))
+	if match == nil || !strings.HasSuffix(path, ".candidate") {
+		return "", err
+	}
+	digest, serviceErr := protectedImageHash(ctx, path, layout.candidateUID)
+	if serviceErr != nil {
+		return "", serviceErr
+	}
+	for _, u := range upgrades {
+		if u.Version != match[1] || (u.state != "SUCCEEDED" && u.state != "ROLLED_BACK") {
+			continue
+		}
+		expected := u.Image
+		if strings.HasPrefix(filepath.Base(path), "mcpshka-broker-") {
+			expected = u.Broker
+		}
+		if digest == expected && strings.HasSuffix(path, "."+digest[:12]+".candidate") {
+			return digest, nil
+		}
+	}
+	return "", errors.New("service candidate has no completed release hash binding")
 }
