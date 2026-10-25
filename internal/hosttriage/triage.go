@@ -93,9 +93,9 @@ func failedUnits(ctx context.Context) ([]string, error) {
 	return units, nil
 }
 
-// stoppedOnPurpose: a clean exit (code 0, or 143 from docker stop's SIGTERM)
+// StoppedOnPurpose: a clean exit (code 0, or 143 from docker stop's SIGTERM)
 // of a container whose restart policy is "no".
-func stoppedOnPurpose(ctx context.Context, docker *dockerops.Service, state, status, name string) bool {
+func StoppedOnPurpose(ctx context.Context, docker *dockerops.Service, state, status, name string) bool {
 	if state != "exited" || !(strings.HasPrefix(status, "Exited (0)") || strings.HasPrefix(status, "Exited (143)")) {
 		return false
 	}
@@ -125,7 +125,7 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 				continue
 			}
 			p := TriageProblem{Severity: "critical", Kind: "container", Subject: c.Name, Evidence: bad + ": " + c.Status}
-			if stoppedOnPurpose(ctx, docker, c.State, c.Status, c.Name) {
+			if StoppedOnPurpose(ctx, docker, c.State, c.Status, c.Name) {
 				// docker stop + restart policy "no" is the owner's decision, not a fault.
 				p.Severity = "info"
 				p.Evidence += "; restart policy no"

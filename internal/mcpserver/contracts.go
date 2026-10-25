@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"mcpshka/internal/toolcontract"
 	"os"
 	"strings"

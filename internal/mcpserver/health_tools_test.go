@@ -29,7 +29,7 @@ func TestHealthNativeReadOnlyAndCachedCompatibility(t *testing.T) {
 	if out.Items[0].State != "unknown" {
 		t.Fatal("missing index looked healthy")
 	}
-	if _, e := m.Database().Get(indexHealthKey); !os.IsNotExist(e) {
+	if _, e := m.Database().Get("searchindex/v1/health"); !os.IsNotExist(e) {
 		t.Fatal("native read wrote index health")
 	}
 	snap, e := healthSnapshotCompat(context.Background(), m, collector, ExecStartInput{Args: []string{"health-snapshot"}, Workdir: in.Path, IdempotencyKey: "health-read"})

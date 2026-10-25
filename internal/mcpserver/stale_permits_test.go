@@ -20,7 +20,7 @@ func TestStalePermitToolsExposeReadOnlyPreviewAndMutationContract(t *testing.T) 
 		t.Fatal("apply not a mutation")
 	}
 	contract, ok := mutationContracts["executor_admin_stale_reconcile"]
-	if !ok || contract.validate() != nil || contract.Probe != "executor_admin_stale_preview" || contract.Key != "idempotency_key" || !contract.ReplayPending {
+	if !ok || contract.Validate() != nil || contract.Probe != "executor_admin_stale_preview" || contract.Key != "idempotency_key" || !contract.ReplayPending {
 		t.Fatal("missing mutation contract")
 	}
 	for _, name := range []string{"executor_admin_stale_preview", "executor_admin_stale_reconcile"} {

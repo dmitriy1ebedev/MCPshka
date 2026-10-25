@@ -71,7 +71,7 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 				}
 				// A clean exit with restart policy "no" is the owner's choice,
 				// as host_triage already says; lampac kept health degraded.
-				if stoppedOnPurpose(ctx, docker, c.State, c.Status, c.Name) {
+				if hosttriage.StoppedOnPurpose(ctx, docker, c.State, c.Status, c.Name) {
 					status = "stopped"
 				} else if strings.Contains(strings.ToLower(c.Status), "unhealthy") {
 					status = "unhealthy" // zigbee2mqtt read "running" while it was down
