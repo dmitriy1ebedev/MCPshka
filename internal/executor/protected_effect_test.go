@@ -167,17 +167,30 @@ func TestProtectedEffectRecoversFailedTargetAndReceiptDirectorySync(t *testing.T
 			if where == "receipt" {
 				failRef = receipt
 			}
-			fault := errors.New("isolated rename succeeded but fsync failed")
+			// ENOTDIR fails equally for root and an unprivileged test runner.
+			broken := t.TempDir()
+			if err := os.WriteFile(filepath.Join(broken, "file"), nil, 0600); err != nil {
+				t.Fatal(err)
+			}
+			brokenRoot, err := os.OpenRoot(broken)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer brokenRoot.Close()
+			fault := ErrHold
 			failed := false
 			sync := func(ref string) error {
 				if ref == failRef && !failed {
 					failed = true
-					return fault
+					return syncProtectedRefDirectory(brokenRoot, "file/parent/ref")
 				}
 				return syncProtectedRefDirectory(root, ref)
 			}
 			if err := c.applyProtectedRefEffectWithSync(context.Background(), parent, a, 1, uint32(os.Geteuid()), nil, sync); !errors.Is(err, fault) {
 				t.Fatal(err)
+			}
+			if !failed {
+				t.Fatal("directory sync fault was not reached")
 			}
 			before, err := os.Stat(filepath.Join(a.Repository.CommonDir, target))
 			if err != nil {
