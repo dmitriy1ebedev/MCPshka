@@ -49,11 +49,10 @@ type Result struct {
 }
 
 type cursor struct {
+	Filter    string    `json:"filter"`
 	Container string    `json:"container"`
 	Since     string    `json:"since"`
 	Until     string    `json:"until"`
-	Component string    `json:"component,omitempty"`
-	Level     string    `json:"level,omitempty"`
 	Offset    [2]int64  `json:"offset"`
 	Prefix    [2]string `json:"prefix"`
 }
@@ -91,10 +90,11 @@ func (q Query) window(now time.Time) (Query, cursor, error) {
 	if q.SinceSeconds > 86400 {
 		q.SinceSeconds = 86400
 	}
-	c := cursor{Container: q.Container, Component: q.Component, Level: q.Level, Since: now.Add(-time.Duration(q.SinceSeconds) * time.Second).Format(time.RFC3339Nano), Until: now.Format(time.RFC3339Nano)}
+	filter := fmt.Sprintf("%x", sha256.Sum256([]byte(q.Component+"\x00"+q.Level)))
+	c := cursor{Container: q.Container, Filter: filter, Since: now.Add(-time.Duration(q.SinceSeconds) * time.Second).Format(time.RFC3339Nano), Until: now.Format(time.RFC3339Nano)}
 	if q.Cursor != "" {
 		raw, err := base64.RawURLEncoding.DecodeString(q.Cursor)
-		if err != nil || json.Unmarshal(raw, &c) != nil || c.Container != q.Container || c.Component != q.Component || c.Level != q.Level || c.Offset[0] < 0 || c.Offset[1] < 0 {
+		if err != nil || json.Unmarshal(raw, &c) != nil || c.Container != q.Container || c.Filter != filter || c.Offset[0] < 0 || c.Offset[1] < 0 {
 			return q, c, errors.New("invalid or mismatched log cursor")
 		}
 	} else if q.Since != "" {

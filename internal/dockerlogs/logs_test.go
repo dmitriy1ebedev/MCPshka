@@ -120,3 +120,30 @@ func TestCursorDetectsRotatedLogs(t *testing.T) {
 		t.Fatal("rotated logs silently skipped")
 	}
 }
+
+func TestWindowLimitsAndCursorSize(t *testing.T) {
+	now := time.Now().UTC()
+	q, c, err := (Query{Container: "demo", Lines: 9999, MaxBytes: 999999, SinceSeconds: 999999}).window(now)
+	if err != nil || q.Lines != 500 || q.MaxBytes != MaxBytes || q.SinceSeconds != 86400 || c.Until != now.Format(time.RFC3339Nano) {
+		t.Fatalf("%+v %+v %v", q, c, err)
+	}
+	for _, bad := range []Query{{Container: "--help"}, {Container: "demo", Level: "DEBUG"}, {Container: "demo", Since: "yesterday"}, {Container: "demo", Cursor: "invalid"}, {Container: "demo", Component: strings.Repeat("x", 257)}} {
+		if _, _, err := bad.window(now); err == nil {
+			t.Fatal("accepted", bad)
+		}
+	}
+	filter := strings.Repeat("<", 256)
+	run := func(_ context.Context, _ []string, out, stderr io.Writer) error {
+		io.WriteString(out, "ERROR "+filter+"\nERROR "+filter+" second\n")
+		return nil
+	}
+	query := Query{Container: "demo", Component: filter, Lines: 1}
+	a, err := Read(context.Background(), query, run)
+	if err != nil || a.NextCursor == "" {
+		t.Fatalf("%+v %v", a, err)
+	}
+	query.Cursor = a.NextCursor
+	if _, err := Read(context.Background(), query, run); err != nil {
+		t.Fatal("server rejected its own cursor", err)
+	}
+}
