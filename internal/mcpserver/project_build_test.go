@@ -197,7 +197,8 @@ func TestProjectTestRejectsUnsafeTargets(t *testing.T) {
 }
 
 func TestProjectBuildPrefersProfileOverMakefile(t *testing.T) {
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
 	root := t.TempDir()
 	profile := `{"schema":"mcpshka.project-profile/v1","name":"fixture","match":{"markers":["Makefile"]},"workflows":{"build":{"command":"go","args":["version"],"timeout_seconds":30,"output_limit_bytes":65536}}}`
 	for name, body := range map[string]string{"Makefile": "build:\n\t@printf make\n", ".mcpshka/profile.json": profile} {
@@ -239,5 +240,19 @@ func TestProjectBuildPrefersProfileOverMakefile(t *testing.T) {
 	}
 	if out.Plan.Kind != "profile" || out.Plan.Command != "go" || strings.Join(out.Plan.Args, " ") != "version" {
 		t.Fatalf("profile build workflow was not used: %+v", out.Plan)
+	}
+	// The job creates its private HOME asynchronously; finish it before TempDir cleanup.
+	for {
+		result, err := waitJob(ctx, manager, out.Job.ID, 30)
+		if err != nil {
+			t.Fatal(err)
+		}
+		state, _ := result.Status["state"].(string)
+		if state == string(jobs.Done) {
+			break
+		}
+		if state == string(jobs.Failed) || state == string(jobs.Cancelled) {
+			t.Fatalf("profile build failed: %+v", result)
+		}
 	}
 }
