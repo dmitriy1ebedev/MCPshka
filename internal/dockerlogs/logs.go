@@ -105,6 +105,8 @@ func (q Query) window(now time.Time) (Query, cursor, error) {
 	if e1 != nil || e2 != nil || start.After(end) || start.Before(now.Add(-24*time.Hour-time.Minute)) || end.After(now.Add(time.Second)) {
 		return q, c, errors.New("log window must be within the last 24 hours")
 	}
+	c.Since = start.UTC().Format(time.RFC3339Nano)
+	c.Until = end.UTC().Format(time.RFC3339Nano)
 	return q, c, nil
 }
 

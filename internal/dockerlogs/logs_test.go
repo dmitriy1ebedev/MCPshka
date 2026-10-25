@@ -147,3 +147,12 @@ func TestWindowLimitsAndCursorSize(t *testing.T) {
 		t.Fatal("server rejected its own cursor", err)
 	}
 }
+
+func TestSinceNormalizesFractionalPrecision(t *testing.T) {
+	now := time.Now().UTC()
+	since := now.Add(-time.Second).Format("2006-01-02T15:04:05") + "." + strings.Repeat("1", 3000) + "Z"
+	_, c, err := (Query{Container: "demo", Since: since}).window(now)
+	if err != nil || len(c.Since) > 35 {
+		t.Fatalf("unbounded cursor timestamp: %d %v", len(c.Since), err)
+	}
+}
