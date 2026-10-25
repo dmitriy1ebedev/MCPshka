@@ -207,6 +207,7 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 	registerHostDiagnose(r)
 	registerApprovedTask(r)
 	registerAcceptance(r)
+	registerMediaStream(r)
 	registerToolInvoke(r)
 	registerIntegrationShip(r)
 	tools := make([]*mcp.Tool, 0, len(r.catalog))
