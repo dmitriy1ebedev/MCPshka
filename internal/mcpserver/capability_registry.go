@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mcpshka/internal/readiness"
 	"os"
 	"reflect"
 	"slices"
@@ -444,9 +445,9 @@ func categoryAliases(name string) string {
 // declared dependencies is ready, false when any is degraded or blocked.
 func bootstrapBackendHealthy(counts map[string]int) string {
 	switch {
-	case counts[readinessDegraded]+counts[readinessBlocked] > 0:
+	case counts[readiness.Degraded]+counts[readiness.Blocked] > 0:
 		return "false"
-	case counts[readinessPreflight] > 0 || counts[readinessReady] == 0:
+	case counts[readiness.Preflight] > 0 || counts[readiness.Ready] == 0:
 		return "unknown"
 	}
 	return "true"

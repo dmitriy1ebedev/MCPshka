@@ -19,6 +19,7 @@ import (
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/projectlease"
+	"mcpshka/internal/readiness"
 )
 
 type mutationContract struct {
@@ -189,7 +190,7 @@ type toolRegistry struct {
 	clients *clientCatalog
 	// health feeds capability readiness; readiness caches self-tests.
 	health    *healthlayer.Collector
-	readiness readinessCache
+	readiness readiness.Cache
 }
 
 func (r *toolRegistry) validate() {
