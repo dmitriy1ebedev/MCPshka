@@ -618,6 +618,241 @@ def write_broker_failure(args):
                    env=ENV, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
 
 
+# Retention is part of the fixed root release path, never a service-user grant.
+GATE_FILES = {'approval.json', 'ci-receipt.json', 'candidate', 'broker-candidate',
+              'helper.sh', 'public.pem', 'approval.sig', 'consumed.json'}
+
+
+def retention_directory(path, owner):
+    info = path.lstat()
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != owner or
+            stat.S_IMODE(info.st_mode) != 0o700 or Path(os.path.realpath(path)) != path):
+        raise ValueError('unsafe retention directory: HOLD')
+    return info
+
+
+def gate_inventory(directory, owner):
+    info = retention_directory(directory, owner)
+    entries = list(directory.iterdir())
+    if len(entries) > len(GATE_FILES):
+        raise ValueError('partial or active gate: KEEP')
+    inventory = {}
+    for entry in entries:
+        st = entry.lstat()
+        if (entry.name not in GATE_FILES or not stat.S_ISREG(st.st_mode) or
+                st.st_uid != owner or st.st_nlink != 1 or st.st_mode & 0o022 or
+                st.st_dev != info.st_dev):
+            raise ValueError('unsafe or active gate contents: KEEP')
+        inventory[entry.name] = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    if not (GATE_FILES - {'broker-candidate'}).issubset(inventory):
+        raise ValueError('incomplete sealed gate: KEEP')
+    return inventory
+
+
+def completed_gate(directory, owner):
+    approval = strict_json(read_regular(directory / 'approval.json', 16384, owner=owner))
+    plan = approval['plan']
+    validate_plan(plan)
+    if plan['schema'] == 'mcpshka.release-plan/v2':
+        read_regular(directory / 'broker-candidate', LIMIT, owner=owner)
+    if (approval.get('schema') != 'mcpshka.release-approval/v1' or
+            approval.get('plan_sha256') != directory.name or sha(canonical(plan)) != directory.name):
+        raise ValueError('gate plan binding: KEEP')
+    consumed = strict_json(read_regular(directory / 'consumed.json', 4096, owner=owner))
+    deployment = consumed['deployment_id']
+    if not isinstance(deployment, str) or not re.fullmatch('[0-9]{13}-[a-f0-9]{12}', deployment):
+        raise ValueError('invalid gate deployment: KEEP')
+    receipt = strict_json(read_deployment(deployment))
+    if (not isinstance(receipt, dict) or receipt.get('deployment_id') != deployment or
+            receipt.get('state') not in ('succeeded', 'failed', 'rolled_back') or
+            not isinstance(receipt.get('finished_at'), str) or
+            not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z', receipt['finished_at']) or
+            receipt.get('target_version') != plan['version'] or
+            receipt.get('current_version') != plan['current_version']):
+        raise ValueError('unfinished or unbound receipt: KEEP')
+    return plan
+
+
+def active_gate_paths(authority, proc=Path('/proc')):
+    entries = list(proc.iterdir())
+    if len(entries) > 4096:
+        raise ValueError('gate launcher observation budget: HOLD')
+    active = set()
+    prefix = str(authority) + '/'
+    for entry in entries:
+        if not entry.name.isdigit():
+            continue
+        try:
+            with (entry / 'cmdline').open('rb') as stream:
+                raw = stream.read(32769)
+        except FileNotFoundError:
+            continue
+        if len(raw) > 32768:
+            raise ValueError('gate launcher arguments budget: HOLD')
+        for argument in raw.split(b'\0'):
+            arg = os.fsdecode(argument)
+            if arg.startswith(prefix):
+                name = arg[len(prefix):].split('/', 1)[0]
+                if re.fullmatch('[a-f0-9]{64}', name):
+                    active.add(name)
+    return active
+
+
+def prune_gate_storage(authority, pins, keep=6, dry_run=False, owner=0):
+    if type(keep) is not int or not 1 <= keep <= 100:
+        raise ValueError('gate retention requires 1..100')
+    if not pins or any(not isinstance(p, str) or not re.fullmatch('[a-f0-9]{64}', p) for p in pins):
+        raise ValueError('installed and rollback pins required')
+    retention_directory(authority, owner)
+    entries = list(authority.iterdir())
+    if len(entries) > 4096:
+        raise ValueError('gate retention inventory budget: HOLD')
+    report = dict(dry_run=dry_run, keep=keep, deleted=0, deleted_bytes=0,
+                  would_delete=0, would_delete_bytes=0, items=[])
+    # mtime is policy, name is a deterministic tie-breaker. Protected entries
+    # are additional to the newest N: a protected old gate never evicts a new one.
+    directories = []
+    for directory in entries:
+        if re.fullmatch('[a-f0-9]{64}', directory.name):
+            directories.append((directory.lstat().st_mtime_ns, directory.name, directory))
+    directories.sort(reverse=True)
+    newest = {name for _, name, _ in directories[:keep]}
+    active = active_gate_paths(authority)
+    mounts = [line.split()[4] for line in Path('/proc/self/mountinfo').read_text().splitlines()]
+    for _, name, directory in directories:
+        item = dict(path=str(directory), action='keep', reason='newest retained gates', bytes=0)
+        report['items'].append(item)
+        if name in active:
+            item['reason'] = 'active release launcher'
+            continue
+        try:
+            inventory = gate_inventory(directory, owner)
+            plan = completed_gate(directory, owner)
+            # A broker may be shared by many versions; the controller identifies
+            # the release directory that production or rollback actually needs.
+            images = {plan['candidate_sha256']}
+            if images & pins:
+                item['reason'] = 'production or rollback image'
+                continue
+            if name in newest:
+                continue
+            if any(m == str(directory) or m.startswith(str(directory) + '/') for m in mounts):
+                raise ValueError('mounted gate: KEEP')
+            item.update(action='delete', reason='completed gate outside retention',
+                        bytes=sum(x[2] for x in inventory.values()))
+            report['would_delete'] += 1
+            report['would_delete_bytes'] += item['bytes']
+            if dry_run:
+                continue
+            # The authority lock excludes launchers; descriptor-relative unlink
+            # also refuses aliases and a changed inventory before the first write.
+            fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                named = directory.lstat()
+                opened = os.fstat(fd)
+                if ((named.st_dev, named.st_ino) != (opened.st_dev, opened.st_ino) or
+                        gate_inventory(directory, owner) != inventory):
+                    raise ValueError('gate changed: KEEP')
+                for file, metadata in inventory.items():
+                    os.unlink(file, dir_fd=fd)
+                    report['deleted_bytes'] += metadata[2]
+                os.fsync(fd)
+                os.rmdir(directory)
+                sync_directory(authority)
+            finally:
+                os.close(fd)
+            report['deleted'] += 1
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            item.update(action='keep', reason='active, partial, corrupt or unsafe gate')
+    return report
+
+
+def retention_pins(version=None, deployment=None):
+    current = sha(read_regular('/usr/local/bin/mcpshka', LIMIT, owner=0))
+    if version is not None:
+        if not re.fullmatch(r'0\.1\.[0-9]{1,6}', version):
+            raise ValueError('invalid retention version')
+        plan = strict_json(read_regular(REPO / 'bin' / ('mcpshka-coordinated-release-' + version + '.json'), 16384, owner=0))
+        operation = plan['operation_id']
+        if not re.fullmatch('[a-f0-9]{32}', operation) or plan['version'] != version:
+            raise ValueError('invalid successful release binding')
+        directory = SESSION_ROOT / 'coordinated-upgrades' / operation
+        retention_directory(directory, 0)
+        events = sorted(directory.glob('[0-9]*.json'))
+        if not 0 < len(events) <= 128:
+            raise ValueError('release journal unavailable')
+        event = strict_json(read_regular(events[-1], 2048, owner=0))
+        if event.get('state') != 'SUCCEEDED' or event.get('schema') != 'mcpshka.paired-upgrade-audit/v1':
+            raise ValueError('release is unfinished: no retention')
+        rollback = sha(read_regular(directory / 'controller.previous', LIMIT, owner=0))
+        broker = sha(read_regular('/usr/local/libexec/mcpshka-broker', LIMIT, owner=0))
+        previous_broker = sha(read_regular(directory / 'broker.previous', LIMIT, owner=0))
+        if (current, rollback, broker, previous_broker) != (
+                plan['controller_sha256'], plan['current_controller_sha256'],
+                plan['broker_sha256'], plan['current_broker_sha256']):
+            raise ValueError('release/rollback identity changed: no retention')
+        return {current, rollback}
+    if not isinstance(deployment, str) or not re.fullmatch('[0-9]{13}-[a-f0-9]{12}', deployment):
+        raise ValueError('successful deployment required')
+    receipt = strict_json(read_deployment(deployment))
+    if not isinstance(receipt, dict) or receipt.get('deployment_id') != deployment or receipt.get('state') != 'succeeded' or not receipt.get('finished_at'):
+        raise ValueError('deployment unfinished: no retention')
+    previous = sha(read_regular('/usr/local/bin/mcpshka.previous', LIMIT, owner=0))
+    # Locate the sealed approval rather than trusting caller-supplied pins.
+    for directory in AUTHORITY.iterdir():
+        if not re.fullmatch('[a-f0-9]{64}', directory.name):
+            continue
+        try:
+            retention_directory(directory, 0)
+            consumed = strict_json(read_regular(directory / 'consumed.json', 4096, owner=0))
+            if consumed.get('deployment_id') != deployment:
+                continue
+            plan = completed_gate(directory, 0)
+            if (plan['candidate_sha256'], plan['current_sha256']) != (current, previous):
+                raise ValueError('deployment images changed')
+            pins = {current, previous}
+            if plan['schema'] == 'mcpshka.release-plan/v2':
+                for path, key in (('/usr/local/libexec/mcpshka-broker', 'broker_sha256'),
+                                  ('/usr/local/libexec/mcpshka-broker.previous', 'current_broker_sha256')):
+                    image = sha(read_regular(path, LIMIT, owner=0))
+                    if image != plan[key]:
+                        raise ValueError('broker image changed')
+            return pins
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    raise ValueError('successful sealed deployment unavailable')
+
+
+def retain_gates(version=None, deployment=None, keep=6, dry_run=False):
+    require_operator()
+    # Hold both existing locks; nonblocking acquisition defers on contention.
+    # Sandbox properties and service-user privileges stay unchanged.
+    deploy_fd = os.open(DEPLOY_LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    gate_fd = None
+    try:
+        st = os.fstat(deploy_fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_nlink != 1 or stat.S_IMODE(st.st_mode) != 0o600:
+            raise ValueError('unsafe retention lock')
+        fcntl.flock(deploy_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        pins = retention_pins(version, deployment)
+        if not AUTHORITY.exists():
+            return dict(dry_run=dry_run, keep=keep, deleted=0, deleted_bytes=0,
+                        would_delete=0, would_delete_bytes=0, items=[])
+        retention_directory(AUTHORITY, 0)
+        gate_fd = os.open(AUTHORITY / '.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        st = os.fstat(gate_fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or st.st_nlink != 1 or stat.S_IMODE(st.st_mode) != 0o600:
+            raise ValueError('unsafe approval lock')
+        fcntl.flock(gate_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        report = prune_gate_storage(AUTHORITY, pins, keep, dry_run)
+        print('release gate retention: ' + json.dumps({k: v for k, v in report.items() if k != 'items'}), file=sys.stderr)
+        return report
+    finally:
+        if gate_fd is not None:
+            os.close(gate_fd)
+        os.close(deploy_fd)
+
+
 def main():
     if len(sys.argv) > 1 and sys.argv[1] == 'deploy':
         try:
@@ -632,8 +867,11 @@ def main():
             raise
         return
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['check-plan', 'approve-deploy', 'check-fence', 'retire-deployment'])
+    parser.add_argument('action', choices=['check-plan', 'approve-deploy', 'check-fence', 'retire-deployment', 'retain-gates'])
     parser.add_argument('--plan', type=Path)
+    parser.add_argument('--version')
+    parser.add_argument('--keep', type=int, default=6)
+    parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--deployment-id')
     parser.add_argument('--expected-receipt-sha256')
     parser.add_argument('--expected-current-sha256')
@@ -643,6 +881,12 @@ def main():
     parser.add_argument('--ci-receipt', type=Path)
     parser.add_argument('--approved-plan-sha256')
     args = parser.parse_args()
+    if args.action == 'retain-gates':
+        if bool(args.version) == bool(args.deployment_id):
+            parser.error('exactly one successful --version or --deployment-id required')
+        report = retain_gates(args.version, args.deployment_id, args.keep, args.dry_run)
+        print(json.dumps({k: v for k, v in report.items() if k != 'items'}))
+        return
     if args.action in ('check-fence', 'retire-deployment'):
         if not args.deployment_id:
             parser.error('--deployment-id is required')

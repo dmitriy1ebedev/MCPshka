@@ -14,6 +14,128 @@ gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)
 
 
+
+class GateRetentionTests(unittest.TestCase):
+    def fixture(self, root, number, state='succeeded', image=None, broker=None):
+        plan = ReleaseGateTests().plan()
+        plan.update(version='0.1.' + str(number + 10), current_version='0.1.' + str(number + 9),
+                    candidate_sha256=image or hashlib.sha256(str(number).encode()).hexdigest())
+        if broker is not None:
+            plan.update(schema='mcpshka.release-plan/v2', broker_sha256=broker,
+                        current_broker_sha256='4' * 64)
+        name = gate.sha(gate.canonical(plan))
+        directory = root / name
+        directory.mkdir(mode=0o700)
+        approval = dict(schema='mcpshka.release-approval/v1', plan=plan, plan_sha256=name,
+                        approved_at=1, expires_at=601)
+        deployment = '1792159092900-' + format(number, '012x')
+        for file, value in [('approval.json', approval),
+                            ('consumed.json', dict(deployment_id=deployment, consumed_at=2))]:
+            (directory / file).write_bytes(gate.canonical(value))
+            (directory / file).chmod(0o600)
+        (directory / 'candidate').write_bytes(b'image')
+        (directory / 'candidate').chmod(0o600)
+        for file in ('ci-receipt.json', 'helper.sh', 'public.pem', 'approval.sig'):
+            (directory / file).write_bytes(b'sealed')
+            (directory / file).chmod(0o600)
+        if broker is not None:
+            (directory / 'broker-candidate').write_bytes(b'broker')
+            (directory / 'broker-candidate').chmod(0o600)
+        os.utime(directory, (number, number))
+        receipt = dict(deployment_id=deployment, state=state, target_version=plan['version'],
+                       current_version=plan['current_version'], finished_at='2026-10-25T01:00:00Z')
+        return directory, receipt, plan
+
+    def test_shared_broker_does_not_pin_obsolete_controller_releases(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old, receipt, _ = self.fixture(root, 1, broker='3' * 64)
+            _, newer, _ = self.fixture(root, 2, broker='3' * 64)
+            records = {x['deployment_id']: x for x in (receipt, newer)}
+            with patch.object(gate, 'read_deployment', side_effect=lambda key: gate.canonical(records[key])):
+                report = gate.prune_gate_storage(root, {'1' * 64, '2' * 64, '3' * 64, 'b' * 64},
+                                                 keep=1, dry_run=True, owner=os.geteuid())
+            self.assertEqual(report['would_delete'], 1)
+            self.assertEqual([x['path'] for x in report['items'] if x['action'] == 'delete'], [str(old)])
+
+    def test_active_gate_paths_preserves_launchers_even_after_terminal_receipt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            authority = base / 'gates'
+            proc = base / 'proc'
+            pid = proc / '123'
+            pid.mkdir(parents=True)
+            path = authority / ('a' * 64) / 'helper.sh'
+            (pid / 'cmdline').write_bytes(b'/bin/bash\0' + str(path).encode() + b'\0deploy\0')
+            self.assertEqual(gate.active_gate_paths(authority, proc), {'a' * 64})
+
+    def test_gate_retention_mtime_count_pins_and_unknown(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            records, directories = {}, []
+            for n in range(1, 11):
+                directory, receipt, plan = self.fixture(root, n)
+                directories.append(directory)
+                records[receipt['deployment_id']] = receipt
+            current = self.fixture(root, 20, image='1' * 64)
+            rollback = self.fixture(root, 21, image='2' * 64)
+            active = self.fixture(root, 22, state='running')
+            for directory, receipt, _ in (current, rollback, active):
+                records[receipt['deployment_id']] = receipt
+                os.utime(directory, (0, 0))
+            (directories[0] / '.lock').write_bytes(b'')
+            os.utime(directories[0], (0, 0))
+            with patch.object(gate, 'read_deployment', side_effect=lambda key: gate.canonical(records[key])):
+                report = gate.prune_gate_storage(root, {'1' * 64, '2' * 64}, keep=6,
+                                                 dry_run=True, owner=os.geteuid())
+                deleted = {Path(x['path']) for x in report['items'] if x['action'] == 'delete'}
+                self.assertEqual(deleted, set(directories[1:4]))
+                self.assertEqual(report['deleted'], 0)
+                self.assertGreater(report['would_delete_bytes'], 0)
+                self.assertTrue(all(x.exists() for x in directories))
+                applied = gate.prune_gate_storage(root, {'1' * 64, '2' * 64}, keep=6,
+                                                  owner=os.geteuid())
+                self.assertEqual(applied['deleted'], 3)
+                self.assertEqual(applied['deleted_bytes'], report['would_delete_bytes'])
+                self.assertTrue(all(x[0].exists() for x in (current, rollback, active)))
+                self.assertTrue(directories[0].exists())
+
+    def test_gate_retention_preserves_partial_corrupt_and_aliased(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory, receipt, _ = self.fixture(root, 1)
+            (directory / 'approval.json').write_bytes(b'broken')
+            partial = root / ('f' * 64)
+            partial.mkdir()
+            alias = root / ('e' * 64)
+            alias.symlink_to(directory, target_is_directory=True)
+            special, special_receipt, _ = self.fixture(root, 2)
+            (special / 'link').symlink_to(directory / 'candidate')
+            with patch.object(gate, 'read_deployment', return_value=gate.canonical(receipt)):
+                report = gate.prune_gate_storage(root, {'1' * 64, '2' * 64}, keep=1,
+                                                 owner=os.geteuid())
+            self.assertEqual(report['deleted'], 0)
+            self.assertTrue(all(x.exists() for x in (directory, partial, alias, special)))
+
+    def test_gate_retention_requires_terminal_matching_receipt(self):
+        from unittest.mock import patch
+        for change in ({'state': 'accepted'}, {'finished_at': ''},
+                       {'deployment_id': 'different'}, {'target_version': '0.1.999'}):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                directory, receipt, _ = self.fixture(root, 1)
+                _, newer, _ = self.fixture(root, 2)
+                receipt.update(change)
+                with patch.object(gate, 'read_deployment', side_effect=lambda key: gate.canonical(
+                        newer if key == newer['deployment_id'] else receipt)):
+                    report = gate.prune_gate_storage(root, {'1' * 64, '2' * 64}, keep=1,
+                                                     owner=os.geteuid())
+                self.assertEqual(report['deleted'], 0)
+                self.assertTrue(directory.exists())
+
 class ReleaseGateTests(unittest.TestCase):
     def test_sqlite_receipt_with_real_limit_report(self):
         with tempfile.TemporaryDirectory() as tmp:
