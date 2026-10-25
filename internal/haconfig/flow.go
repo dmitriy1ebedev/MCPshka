@@ -121,6 +121,10 @@ func walk(ctx context.Context, api API, entry string, r Route, change func([]str
 			return old, nil
 		case s.Type == "form" && stopped(s, r.Stop):
 			return nil, fmt.Errorf("%s has no entity list (single accessory)", entry)
+		case s.Type == "form" && len(s.DataSchema) == 0:
+			// A form with nothing to fill is a notice (a HomeKit bridge set up
+			// in YAML: step "yaml"); submitting it saves the options entry.
+			return nil, fmt.Errorf("%s options are managed outside the UI (step %q), nothing read", entry, s.StepID)
 		case s.Type == "form":
 			// Intermediate form: keep every current value.
 			if err := api.REST(ctx, "POST", flowPath+"/"+s.FlowID, defaults(s), &s); err != nil {

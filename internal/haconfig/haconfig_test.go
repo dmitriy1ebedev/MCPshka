@@ -34,12 +34,16 @@ func (f *fakeHA) REST(ctx context.Context, method, path string, body, out any) e
 	set := func(v any) { raw, _ := json.Marshal(v); json.Unmarshal(raw, out) }
 	switch {
 	case method == "GET" && path == "/api/config/config_entries/entry":
-		set([]map[string]string{{"entry_id": "hk", "domain": "homekit", "title": "HASS Bridge", "state": "loaded"}, {"entry_id": "ya", "domain": "yandex_smart_home", "title": "Yaha Cloud", "state": "loaded"}, {"entry_id": "mq", "domain": "mqtt", "title": "mqtt", "state": "loaded"}, {"entry_id": "acc", "domain": "homekit", "title": "LG TV", "state": "loaded"}})
+		set([]map[string]string{{"entry_id": "hk", "domain": "homekit", "title": "HASS Bridge", "state": "loaded"}, {"entry_id": "ya", "domain": "yandex_smart_home", "title": "Yaha Cloud", "state": "loaded"}, {"entry_id": "mq", "domain": "mqtt", "title": "mqtt", "state": "loaded"}, {"entry_id": "acc", "domain": "homekit", "title": "LG TV", "state": "loaded"}, {"entry_id": "yml", "domain": "homekit", "title": "LG TV HA", "state": "loaded"}})
 	case method == "POST" && path == flowPath:
 		entry := body.(map[string]string)["handler"]
 		id := "f" + entry
 		f.flows[id] = entry
-		if entry == "ya" {
+		if entry == "yml" {
+			// A bridge from YAML: the options flow is a bare notice.
+			f.step[id] = "yaml"
+			set(map[string]any{"flow_id": id, "type": "form", "step_id": "yaml", "data_schema": []any{}})
+		} else if entry == "ya" {
 			f.step[id] = "menu"
 			set(map[string]any{"flow_id": id, "type": "menu", "step_id": "init", "menu_options": []string{"expose_settings", "maintenance"}})
 		} else {
@@ -57,6 +61,9 @@ func (f *fakeHA) REST(ctx context.Context, method, path string, body, out any) e
 		entry := f.flows[id]
 		target := map[string]string{"hk": "include", "ya": "include_entities"}[entry]
 		switch f.step[id] {
+		case "yaml":
+			f.saves++ // HA saves the options entry and reloads the bridge
+			set(map[string]any{"type": "create_entry"})
 		case "menu":
 			f.step[id] = "expose_settings"
 			set(map[string]any{"flow_id": id, "type": "form", "step_id": "expose_settings", "data_schema": []map[string]any{{"name": "filter_source", "default": "config_entry"}}})
@@ -94,10 +101,11 @@ func (f *fakeHA) WS(ctx context.Context, cmds ...map[string]any) ([]json.RawMess
 				{"entity_id": "sensor.lqi", "platform": "mqtt", "device_id": "d2", "entity_category": "diagnostic"},
 				{"entity_id": "update.fw", "platform": "mqtt", "device_id": "d2", "entity_category": "config"},
 				{"entity_id": "light.tuya", "platform": "tuya", "device_id": "d9"},
+				{"entity_id": "switch.zigbee2mqtt_bridge_permit_join", "platform": "mqtt", "device_id": "d8"},
 			}))
 		case "config/device_registry/list":
 			z := [][]string{{"mqtt", "zigbee2mqtt_0x1"}}
-			out = append(out, j([]map[string]any{{"id": "d1", "name": "Old", "identifiers": z, "area_id": "bed"}, {"id": "d2", "name": "Bulb", "identifiers": z, "area_id": "bed"}, {"id": "d3", "name": "Wall", "identifiers": z, "area_id": "bed"}, {"id": "d9", "name": "Tuya", "identifiers": [][]string{{"tuya", "x"}}}}))
+			out = append(out, j([]map[string]any{{"id": "d1", "name": "Old", "identifiers": z, "area_id": "bed"}, {"id": "d2", "name": "Bulb", "identifiers": z, "area_id": "bed"}, {"id": "d3", "name": "Wall", "identifiers": z, "area_id": "bed"}, {"id": "d9", "name": "Tuya", "identifiers": [][]string{{"tuya", "x"}}}, {"id": "d8", "name": "Zigbee2MQTT Bridge", "model": "Bridge", "identifiers": [][]string{{"mqtt", "zigbee2mqtt_bridge_0x9"}}, "area_id": "bed"}}))
 		case "config/area_registry/list":
 			out = append(out, j([]map[string]any{{"area_id": "bed", "name": "Спальня"}}))
 		}
@@ -120,7 +128,12 @@ func TestInventoryJoinsDevicesAreasAndExports(t *testing.T) {
 	if old.Area != "Спальня" || !old.Zigbee || len(old.Exports) != 2 {
 		t.Fatalf("%+v", old)
 	}
-	if f.saves != 0 || f.aborted != 3 {
+	for _, ex := range in.Exports {
+		if ex.EntryID == "yml" && !strings.Contains(ex.Error, `step "yaml"`) {
+			t.Fatalf("YAML bridge must be reported, not read: %+v", ex)
+		}
+	}
+	if f.saves != 0 || f.aborted != 4 {
 		t.Fatalf("reads must abort flows without saving: saves %d aborted %d", f.saves, f.aborted)
 	}
 }
@@ -134,13 +147,13 @@ func TestPlanApplyIsIncrementalAndIdempotent(t *testing.T) {
 	}
 	for _, tp := range p.Targets {
 		for _, e := range tp.Add {
-			if e == "sensor.lqi" || e == "update.fw" || e == "light.tuya" || e == "light.old" {
+			if e == "sensor.lqi" || e == "update.fw" || e == "light.tuya" || e == "light.old" || strings.Contains(e, "bridge") {
 				t.Fatalf("%s must not be planned for %s", e, tp.Title)
 			}
 		}
 	}
-	if len(p.Warnings) != 2 {
-		t.Fatalf("switch+light room not flagged: %v", p.Warnings)
+	if len(p.Warnings) != 3 {
+		t.Fatalf("accessory, YAML bridge and switch+light room not flagged: %v", p.Warnings)
 	}
 	res, err := Apply(t.Context(), f, p.Digest, nil)
 	if err != nil || len(res.Verified) != 2 || res.Backup == "" {

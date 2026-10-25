@@ -125,7 +125,9 @@ func Load(ctx context.Context, api API) (Inventory, error) {
 			v.name = str(d.Name)
 		}
 		for _, id := range d.Identifiers {
-			if len(id) == 2 && id[0] == "mqtt" && strings.HasPrefix(id[1], "zigbee2mqtt_") {
+			// The coordinator itself (zigbee2mqtt_bridge_*) is not a device:
+			// its permit_join switch and log sensors must never be exported.
+			if len(id) == 2 && id[0] == "mqtt" && strings.HasPrefix(id[1], "zigbee2mqtt_") && !strings.HasPrefix(id[1], "zigbee2mqtt_bridge_") {
 				v.zigbee = true
 			}
 		}
