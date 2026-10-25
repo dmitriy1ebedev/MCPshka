@@ -7,6 +7,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/rootbroker"
 )
@@ -46,6 +47,15 @@ func registerDockerSmoke(r *toolRegistry, m *jobs.Manager) {
 		if e != nil {
 			return nil, out, e
 		}
-		return nil, out, json.Unmarshal(res, &out)
+		if e = json.Unmarshal(res, &out); e != nil {
+			return nil, out, e
+		}
+		// The broker cannot read the controller-owned heavy queue (its
+		// capability self-test reports permission denied), so the queue
+		// position is looked up here, where the queue lives.
+		if out.State == "QUEUED" && out.Queue == nil && out.ID != "" {
+			out.Queue, _ = heavyqueue.Host().Lookup("docker-smoke:" + out.ID)
+		}
+		return nil, out, nil
 	})
 }
