@@ -12,3 +12,9 @@ func TestBrowserWorkerReceivesOperatorPolicyAndProcessBudget(t *testing.T) {
 		t.Fatalf("worker lost policy or process budget: %+v", opts)
 	}
 }
+
+func TestBrowserStorageImportRequiresOwnerSession(t *testing.T) {
+	if !browserActs(BrowserRunInput{LocalStorage: map[string]string{"hassTokens": "owner-export"}}) {
+		t.Fatal("session import bypasses Face ID classification")
+	}
+}

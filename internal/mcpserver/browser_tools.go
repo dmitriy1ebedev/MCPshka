@@ -18,14 +18,15 @@ import (
 )
 
 type BrowserRunInput struct {
-	ProcessTimeoutSeconds int              `json:"process_timeout_seconds,omitempty" jsonschema:"Total browser process budget: default 170 seconds, max 300."`
-	NavigationTimeoutMS   int              `json:"navigation_timeout_ms,omitempty" jsonschema:"Page load budget: default 15000 ms, max 60000. Per-step timeout_ms overrides this."`
-	LaunchTimeoutMS       int              `json:"launch_timeout_ms,omitempty" jsonschema:"Chromium startup and CDP attach budget: default 30000 ms, max 60000."`
-	Site                  string           `json:"site" jsonschema:"Host name (HTTPS) or operator-allowlisted private IP:port (HTTP), e.g. 192.168.0.173:8123. Leaving it stops the run."`
-	Steps                 []browser.Step   `json:"steps" jsonschema:"Up to 40 steps; end with screenshot to see the result (browser_screenshot)."`
-	Cookies               []map[string]any `json:"cookies,omitempty" jsonschema:"Optional CDP cookie objects (name, value, domain, path, secure, httpOnly, expires) exported once from the owner's browser; stored only in the site's profile, never returned."`
-	SessionID             string           `json:"admin_session_id,omitempty" jsonschema:"Active Face ID window; required for click, type and cookie import (actions as the owner on that site)."`
-	IdempotencyKey        string           `json:"idempotency_key" jsonschema:"Required retry key."`
+	LocalStorage          map[string]string `json:"local_storage,omitempty" jsonschema:"Optional owner-exported localStorage (e.g. HA hassTokens). Imported once on the first goto origin under Face ID; persists in the private profile, never returned."`
+	ProcessTimeoutSeconds int               `json:"process_timeout_seconds,omitempty" jsonschema:"Total browser process budget: default 170 seconds, max 300."`
+	NavigationTimeoutMS   int               `json:"navigation_timeout_ms,omitempty" jsonschema:"Page load budget: default 15000 ms, max 60000. Per-step timeout_ms overrides this."`
+	LaunchTimeoutMS       int               `json:"launch_timeout_ms,omitempty" jsonschema:"Chromium startup and CDP attach budget: default 30000 ms, max 60000."`
+	Site                  string            `json:"site" jsonschema:"Host name (HTTPS) or operator-allowlisted private IP:port (HTTP), e.g. 192.168.0.173:8123. Leaving it stops the run."`
+	Steps                 []browser.Step    `json:"steps" jsonschema:"Up to 40 steps; end with screenshot to see the result (browser_screenshot)."`
+	Cookies               []map[string]any  `json:"cookies,omitempty" jsonschema:"Optional CDP cookie objects (name, value, domain, path, secure, httpOnly, expires) exported once from the owner's browser; stored only in the site's profile, never returned."`
+	SessionID             string            `json:"admin_session_id,omitempty" jsonschema:"Active Face ID window; required for click, type, cookie/localStorage import (actions as the owner on that site)."`
+	IdempotencyKey        string            `json:"idempotency_key" jsonschema:"Required retry key."`
 }
 
 type BrowserScreenshotInput struct {
@@ -34,7 +35,7 @@ type BrowserScreenshotInput struct {
 
 // browserActs reports whether a run acts as the owner rather than reading.
 func browserActs(in BrowserRunInput) bool {
-	if len(in.Cookies) > 0 {
+	if len(in.Cookies) > 0 || len(in.LocalStorage) > 0 {
 		return true
 	}
 	for _, st := range in.Steps {
@@ -71,14 +72,14 @@ func registerBrowserTools(r *toolRegistry, m *jobs.Manager) {
 	closed, destructive := false, false
 	addTool(r, &mcp.Tool{
 		Name:        "browser_run",
-		Description: "Fallback for sites without an API (GigaIDE start, GitVerse secrets, MosHub settings): headless Chromium on the host runs steps goto/wait/click/type/text/screenshot on one site with that site's saved login. Bounded job (default 180 s, max 310 s, 1 GiB): job_wait, then job_output holds JSON (steps, final URL, title, text, failure_stage: launch_chromium/tls/navigation/auth/step); browser_screenshot shows the page. click/type/cookie import need the Face ID window. Never type passwords: the owner logs in once (or imports cookies) and the profile keeps the session.",
+		Description: "Fallback for sites without an API (GigaIDE start, GitVerse secrets, MosHub settings): headless Chromium on the host runs steps goto/wait/click/type/text/screenshot on one site with that site's saved login. Bounded job (default 180 s, max 310 s, 1 GiB): job_wait, then job_output holds JSON (steps, final URL, title, text, failure_stage: launch_chromium/tls/navigation/auth/step); browser_screenshot shows the page. click/type/cookie/localStorage import need the Face ID window. Never type passwords: the owner logs in once (or imports cookies) and the profile keeps the session.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in BrowserRunInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
 		raw := make([]byte, 8)
 		if _, err := rand.Read(raw); err != nil {
 			return nil, jobs.Snapshot{}, err
 		}
-		spec := browser.Spec{ProcessTimeoutSeconds: in.ProcessTimeoutSeconds, NavigationTimeoutMS: in.NavigationTimeoutMS, LaunchTimeoutMS: in.LaunchTimeoutMS, ID: hex.EncodeToString(raw), Site: in.Site, Steps: in.Steps, Cookies: in.Cookies}
+		spec := browser.Spec{LocalStorage: in.LocalStorage, ProcessTimeoutSeconds: in.ProcessTimeoutSeconds, NavigationTimeoutMS: in.NavigationTimeoutMS, LaunchTimeoutMS: in.LaunchTimeoutMS, ID: hex.EncodeToString(raw), Site: in.Site, Steps: in.Steps, Cookies: in.Cookies}
 		if err := spec.Validate(); err != nil {
 			return nil, jobs.Snapshot{}, err
 		}
@@ -91,7 +92,7 @@ func registerBrowserTools(r *toolRegistry, m *jobs.Manager) {
 				State string `json:"state"`
 			}](ctx, "status", in.SessionID, owner)
 			if err != nil || session.State != "active" {
-				return nil, jobs.Snapshot{}, errors.New("click, type and cookie import act as the owner: an active Face ID window (admin_session_id) is required")
+				return nil, jobs.Snapshot{}, errors.New("click, type and session import act as the owner: an active Face ID window (admin_session_id) is required")
 			}
 		}
 		key := uploadOwner(ctx) + "\x00" + in.IdempotencyKey

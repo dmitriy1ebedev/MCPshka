@@ -58,13 +58,14 @@ type Step struct {
 
 // Spec is one run.
 type Spec struct {
-	ProcessTimeoutSeconds int              `json:"process_timeout_seconds,omitempty"`
-	NavigationTimeoutMS   int              `json:"navigation_timeout_ms,omitempty"`
-	LaunchTimeoutMS       int              `json:"launch_timeout_ms,omitempty"`
-	ID                    string           `json:"id"`
-	Site                  string           `json:"site"`
-	Steps                 []Step           `json:"steps"`
-	Cookies               []map[string]any `json:"cookies,omitempty"`
+	LocalStorage          map[string]string `json:"local_storage,omitempty"`
+	ProcessTimeoutSeconds int               `json:"process_timeout_seconds,omitempty"`
+	NavigationTimeoutMS   int               `json:"navigation_timeout_ms,omitempty"`
+	LaunchTimeoutMS       int               `json:"launch_timeout_ms,omitempty"`
+	ID                    string            `json:"id"`
+	Site                  string            `json:"site"`
+	Steps                 []Step            `json:"steps"`
+	Cookies               []map[string]any  `json:"cookies,omitempty"`
 }
 
 type StepResult struct {
@@ -76,18 +77,19 @@ type StepResult struct {
 }
 
 type Result struct {
-	FailureStage    string       `json:"failure_stage,omitempty"`
-	ID              string       `json:"id"`
-	Site            string       `json:"site"`
-	State           string       `json:"state"` // done, failed, off_site
-	Steps           []StepResult `json:"steps"`
-	FinalURL        string       `json:"final_url,omitempty"`
-	Title           string       `json:"title,omitempty"`
-	Text            string       `json:"text,omitempty"`
-	Screenshot      string       `json:"screenshot,omitempty"`
-	ScreenshotSHA   string       `json:"screenshot_sha256,omitempty"`
-	CookiesImported int          `json:"cookies_imported,omitempty"`
-	Error           string       `json:"error,omitempty"`
+	LocalStorageImported int          `json:"local_storage_imported,omitempty"`
+	FailureStage         string       `json:"failure_stage,omitempty"`
+	ID                   string       `json:"id"`
+	Site                 string       `json:"site"`
+	State                string       `json:"state"` // done, failed, off_site
+	Steps                []StepResult `json:"steps"`
+	FinalURL             string       `json:"final_url,omitempty"`
+	Title                string       `json:"title,omitempty"`
+	Text                 string       `json:"text,omitempty"`
+	Screenshot           string       `json:"screenshot,omitempty"`
+	ScreenshotSHA        string       `json:"screenshot_sha256,omitempty"`
+	CookiesImported      int          `json:"cookies_imported,omitempty"`
+	Error                string       `json:"error,omitempty"`
 }
 
 // ValidSite accepts a lowercase DNS host name.
@@ -113,6 +115,9 @@ func OnSite(raw, site string) bool {
 
 // Validate checks a spec before any browser starts.
 func (s Spec) Validate() error {
+	if _, err := s.StorageScript(); err != nil {
+		return err
+	}
 	if s.ProcessTimeoutSeconds < 0 || s.ProcessTimeoutSeconds > 300 || s.ProcessTimeoutSeconds > 0 && s.ProcessTimeoutSeconds < 5 || s.NavigationTimeoutMS < 0 || s.NavigationTimeoutMS > 60000 || s.LaunchTimeoutMS < 0 || s.LaunchTimeoutMS > 60000 {
 		return errors.New("process timeout must be 5..300 seconds; launch/navigation 1..60000 ms (zero uses defaults)")
 	}
@@ -201,8 +206,33 @@ func Run(ctx context.Context, spec Spec) Result {
 		}
 		res.CookiesImported = len(spec.Cookies)
 	}
+	scriptID := ""
+	if source, _ := spec.StorageScript(); source != "" {
+		raw, err := b.call(ctx, "Page.addScriptToEvaluateOnNewDocument", map[string]any{"source": source})
+		var script struct {
+			Identifier string `json:"identifier"`
+		}
+		if err != nil || json.Unmarshal(raw, &script) != nil || script.Identifier == "" {
+			res.FailureStage = "auth"
+			res.Error = "localStorage import initialization failed"
+			return res
+		}
+		scriptID = script.Identifier
+	}
 	for _, st := range spec.Steps {
 		r := b.step(ctx, spec, st, &res)
+		if st.Action == "goto" && scriptID != "" {
+			_, removeErr := b.call(ctx, "Page.removeScriptToEvaluateOnNewDocument", map[string]any{"identifier": scriptID})
+			scriptID = ""
+			if removeErr != nil {
+				r.OK = false
+				r.FailureStage = "auth"
+				r.Detail = "localStorage import finalization failed"
+			}
+			if r.OK {
+				res.LocalStorageImported = len(spec.LocalStorage)
+			}
+		}
 		res.Steps = append(res.Steps, r)
 		if !r.OK {
 			if res.State != "off_site" {

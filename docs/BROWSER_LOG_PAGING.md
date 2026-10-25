@@ -17,7 +17,9 @@ Each site keeps its existing private Chromium profile under
 `/var/lib/mcpshka/browser/profiles/`. Cookies and localStorage, including an
 existing Home Assistant session, persist there. No session values are returned.
 Expired or missing HA authentication is reported as `failure_stage: auth`.
-Cookie import, click and type continue to require the administrative session.
+The optional `local_storage` input imports an owner-exported map (such as HA
+`hassTokens`) once, on the first goto origin, before the app loads. Cookie and
+localStorage import, click and type require the administrative session.
 
 Browser time budgets are independent:
 
