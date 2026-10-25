@@ -1,6 +1,7 @@
 package repoadopt
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,17 +44,33 @@ func TestTargetAndSourceBoundaries(t *testing.T) {
 func TestCreatePinsAndRefusesARaceForTheName(t *testing.T) {
 	_, repos := testRoots(t)
 	uid, gid := os.Getuid(), os.Getgid()
+	// MCPshka jobs inherit RestrictSUIDSGID; probe a private fixture so an
+	// unrelated Apply permission error can never turn into a skipped test.
+	modeProbe := t.TempDir()
+	modeErr := os.Chmod(modeProbe, 0700|os.ModeSetgid)
+	if modeErr != nil && !errors.Is(modeErr, os.ErrPermission) {
+		t.Fatal(modeErr)
+	}
+	setgidAllowed := modeErr == nil
 	target := filepath.Join(repos, "newproj")
 	p, err := Preview(target, "", uid, gid)
 	if err != nil || !p.Create || p.State != "PREVIEW" {
 		t.Fatal(p, err)
 	}
-	if _, err := Apply(target, "", uid, gid, p.Digest); err != nil {
-		t.Fatal(err)
+	applied, err := Apply(target, "", uid, gid, p.Digest)
+	if setgidAllowed {
+		if err != nil {
+			t.Fatal(err)
+		}
+	} else if !errors.Is(err, os.ErrPermission) || applied.State == "APPLIED" {
+		t.Fatal("setgid-restricted create must fail closed", applied, err)
 	}
 	st, err := os.Stat(target)
-	if err != nil || !st.IsDir() || st.Mode()&os.ModeSetgid == 0 || st.Mode().Perm() != 0o770 {
+	if err != nil || !st.IsDir() {
 		t.Fatal("created repository mode", st, err)
+	}
+	if (st.Mode()&os.ModeSetgid != 0) != setgidAllowed || (setgidAllowed && st.Mode().Perm() != 0o770) {
+		t.Fatal("created repository mode", st.Mode())
 	}
 	// The same pin no longer matches: the target exists now.
 	if _, err := Apply(target, "", uid, gid, p.Digest); err == nil {
