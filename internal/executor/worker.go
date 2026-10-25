@@ -16,12 +16,19 @@ import (
 
 	"mcpshka/internal/failure"
 	"mcpshka/internal/heavyqueue"
+	"mcpshka/internal/projectprofile"
 )
 
 // WorkspaceMountPath is a fixed per-unit namespace mount prepared by PID 1.
 const WorkspaceMountPath = "/run/mcpshka-executor-workspace"
 
+type StageSpec struct {
+	Stage     string   `json:"stage,omitempty"`
+	Artifacts []string `json:"artifacts,omitempty"`
+}
+
 type RunSpec struct {
+	StageSpec
 	TimeoutSeconds  int64    `json:"timeout_seconds,omitempty"`
 	Profile         string   `json:"profile"`
 	Command         []string `json:"command"`
@@ -45,6 +52,9 @@ type Manifest struct {
 var pkgPattern = regexp.MustCompile("^\\./internal/[a-z][a-z0-9]*(/\\.\\.\\.)?$")
 
 func (s RunSpec) validate() error {
+	if (s.Stage != "" && (s.Profile != "recipe-test-v1" || !projectprofile.ValidStage(s.Stage))) || projectprofile.ValidateArtifacts(s.Artifacts) != nil || (len(s.Artifacts) > 0 && s.Stage != "package") {
+		return ErrHold
+	}
 	minArgs := 2
 	if s.Profile == "recipe-test-v1" {
 		minArgs = 1 // a registered argv may be a single committed script
@@ -260,6 +270,10 @@ func recipeWorkerArgs(base []string, s RunSpec) []string {
 			"--setenv", "VIRTUAL_ENV", EnvMount)
 	}
 	args = append(args, "--")
+	if s.Stage != "" {
+		// Only this fixed wrapper runs shell syntax; profile arguments remain positional.
+		args = append(args, "/bin/sh", "-ec", `cp -R /workspace /scratch/project; chmod -R u+w /scratch/project; cd /scratch/project; exec "$@"`, "pipeline")
+	}
 	return append(args, s.Command...)
 }
 
@@ -573,6 +587,9 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 	}
 	if m.Purpose == LocalReleasePurpose && waitErr == nil {
 		waitErr = sealLocalRelease(m, ScratchMountPath, filepath.Join(AuthorityRoot, "release-artifacts", permitID))
+	}
+	if spec.Stage == "package" && waitErr == nil {
+		waitErr = sealPipelineArtifacts(spec.Artifacts, ScratchMountPath, filepath.Join(AuthorityRoot, "pipeline-artifacts", permitID), 994)
 	}
 	if scratch != nil {
 		// Build cache and temp files are disposable; evidence is the result below.

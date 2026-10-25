@@ -70,8 +70,8 @@ func treeTestPath(name string) bool {
 }
 
 // PrepareTreeTest seals all tracked files of a commit with a registered argv.
-func PrepareTreeTest(ctx context.Context, bootstrapID, repo, commit string, timeout int64, argv []string, runtimePaths []string, env map[string]string) (Manifest, error) {
-	if timeout < 1 || timeout > 1800 || !ValidTreeCommand(argv) || !validRuntimeEnv(env) {
+func PrepareTreeTest(ctx context.Context, bootstrapID, repo, commit string, timeout int64, argv []string, runtimePaths []string, env map[string]string, stages ...StageSpec) (Manifest, error) {
+	if len(stages) > 1 || timeout < 1 || timeout > 1800 || !ValidTreeCommand(argv) || !validRuntimeEnv(env) {
 		return Manifest{}, ErrHold
 	}
 	binds, err := ResolveRuntimeBinds(runtimePaths, RuntimeAllowlist)
@@ -92,6 +92,10 @@ func PrepareTreeTest(ctx context.Context, bootstrapID, repo, commit string, time
 	}
 	m, err := prepareSnapshotTest(ctx, bootstrapID, repo, commit, treeTestPackage, "project-recipe-test-v1", "recipe-test-v1", append([]string(nil), argv...), timeout, func(spec *RunSpec) {
 		spec.Runtime, spec.Env, spec.EnvBuild = binds, env, project
+		if len(stages) == 1 {
+			spec.Stage = stages[0].Stage
+			spec.Artifacts = stages[0].Artifacts
+		}
 	})
 	return m, err
 }

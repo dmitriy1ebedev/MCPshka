@@ -23,6 +23,7 @@ import (
 	"mcpshka/internal/executor"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/projectlease"
+	"mcpshka/internal/projectprofile"
 )
 
 var recipeRepository = regexp.MustCompile(`^/root/repos/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
@@ -49,8 +50,10 @@ func validateRecipePrepare(args []string) error {
 // RecipeExtras are a registered suite's runtime paths and environment, sent
 // as one "spec=<base64url JSON>" argument ahead of the argv.
 type RecipeExtras struct {
-	Paths []string          `json:"paths,omitempty"`
-	Env   map[string]string `json:"env,omitempty"`
+	Stage     string            `json:"stage,omitempty"`
+	Artifacts []string          `json:"artifacts,omitempty"`
+	Paths     []string          `json:"paths,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
 }
 
 // EncodeRecipeExtras returns the broker argument for extras, or "" if empty.
@@ -72,7 +75,7 @@ func recipeTail(args []string) (RecipeExtras, []string, error) {
 		}
 		d := json.NewDecoder(strings.NewReader(string(raw)))
 		d.DisallowUnknownFields()
-		if d.Decode(&extras) != nil || (len(extras.Paths) == 0 && len(extras.Env) == 0) {
+		if d.Decode(&extras) != nil || (len(extras.Paths) == 0 && len(extras.Env) == 0 && extras.Stage == "") || (extras.Stage != "" && !projectprofile.ValidStage(extras.Stage)) || projectprofile.ValidateArtifacts(extras.Artifacts) != nil || (len(extras.Artifacts) > 0 && extras.Stage != "package") {
 			return extras, nil, errors.New("invalid recipe extras")
 		}
 		tail = tail[1:]
@@ -164,7 +167,7 @@ func recipePreparedManifestMatches(m executor.Manifest, args []string) bool {
 	if len(args) > 5 {
 		extras, _, _ = recipeTail(args)
 	}
-	if len(spec.Runtime) != len(extras.Paths) || !maps.Equal(spec.Env, extras.Env) {
+	if spec.Stage != extras.Stage || !slices.Equal(spec.Artifacts, extras.Artifacts) || len(spec.Runtime) != len(extras.Paths) || !maps.Equal(spec.Env, extras.Env) {
 		return false
 	}
 	for i, b := range spec.Runtime {
@@ -357,7 +360,7 @@ func RunRecipePrepareWorker(args []string) ([]byte, error) {
 	if pkg, argv := recipeSource(args); pkg == executor.TreeTestPackage {
 		extras, _, _ := recipeTail(args)
 		prepare = func() (executor.Manifest, error) {
-			return executor.PrepareTreeTest(ctx, args[1], args[2], args[3], timeout, argv, extras.Paths, extras.Env)
+			return executor.PrepareTreeTest(ctx, args[1], args[2], args[3], timeout, argv, extras.Paths, extras.Env, executor.StageSpec{Stage: extras.Stage, Artifacts: extras.Artifacts})
 		}
 	}
 	m, err := prepare()

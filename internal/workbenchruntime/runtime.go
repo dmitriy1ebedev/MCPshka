@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,8 @@ import (
 	"mcpshka/internal/projectprofile"
 	"mcpshka/internal/rootbroker"
 )
+
+const StageCommand = "mcpshka-project-stage"
 
 const runtimeName = "mcpshka-workbench/v1"
 
@@ -45,7 +48,9 @@ type binding struct {
 	StartedAt      time.Time    `json:"started_at"`
 	// Argv is the registered test command of a whole-tree snapshot; empty
 	// means the legacy DIAG `make test` snapshot.
-	Argv []string `json:"argv,omitempty"`
+	Argv      []string `json:"argv,omitempty"`
+	Stage     string   `json:"stage,omitempty"`
+	Artifacts []string `json:"artifacts,omitempty"`
 	// Paths and Env are the profile's runtime dependencies (tree only).
 	Paths []string          `json:"paths,omitempty"`
 	Env   map[string]string `json:"env,omitempty"`
@@ -80,6 +85,18 @@ func (r *Runtime) sealedExtras(root string) ([]string, map[string]string) {
 // DIAG profile keeps its legacy Make snapshot (nil argv); a registered or
 // repository profile seals the whole tree with its own argv.
 func (r *Runtime) sealedArgv(command string, args []string, root string) ([]string, bool) {
+	if command == StageCommand {
+		if len(args) != 3 || !projectprofile.ValidStage(args[0]) || filepath.Dir(root) != "/root/repos" || r.resolve == nil {
+			return nil, false
+		}
+		resolved, err := r.resolve(root)
+		if err != nil || projectprofile.ProfileDigest(resolved.Profile) != args[1] {
+			return nil, false
+		}
+		w, ok := resolved.Profile.Workflows[args[0]]
+		argv := append([]string{w.Command}, w.Args...)
+		return argv, ok && executor.ValidTreeCommand(argv)
+	}
 	// Profile resolution probes Git without hook hardening; reject scope first.
 	if filepath.Dir(root) != "/root/repos" || filepath.Clean(root) != root || r.resolve == nil {
 		return nil, false
@@ -101,6 +118,9 @@ func (r *Runtime) sealedArgv(command string, args []string, root string) ([]stri
 }
 func bootstrap(b binding) string {
 	fields := []any{b.Schema, b.JobID, b.Root, b.Commit, b.TimeoutSeconds, b.StartedAt}
+	if b.Stage != "" {
+		fields = append(fields, b.Stage, b.Artifacts)
+	}
 	if len(b.Argv) > 0 {
 		fields = append(fields, b.Argv)
 	}
@@ -122,7 +142,12 @@ func (b binding) source() (string, []string) {
 func (b binding) recipeArgs(action string) []string {
 	_, argv := b.source()
 	args := []string{action, b.Bootstrap, b.Root, b.Commit, strconv.FormatInt(b.TimeoutSeconds, 10)}
-	if extras := rootbroker.EncodeRecipeExtras(b.Paths, b.Env); extras != "" {
+	extras := rootbroker.EncodeRecipeExtras(b.Paths, b.Env)
+	if b.Stage != "" {
+		raw, _ := json.Marshal(rootbroker.RecipeExtras{Paths: b.Paths, Env: b.Env, Stage: b.Stage, Artifacts: b.Artifacts})
+		extras = "spec=" + base64.RawURLEncoding.EncodeToString(raw)
+	}
+	if extras != "" {
 		args = append(args, extras)
 	}
 	return append(args, argv...)
@@ -133,6 +158,9 @@ func decode(raw []byte) (binding, error) {
 	d.DisallowUnknownFields()
 	if len(raw) > 16384 || d.Decode(&b) != nil || d.Decode(new(any)) != io.EOF || b.Schema != runtimeName || b.JobID == "" || len(b.JobID) > 64 || filepath.Dir(b.Root) != "/root/repos" || filepath.Clean(b.Root) != b.Root || len(b.Commit) != 40 || b.TimeoutSeconds < 1 || b.TimeoutSeconds > 1800 || b.StartedAt.IsZero() || bootstrap(b) != b.Bootstrap || (len(b.Argv) > 0 && !executor.ValidTreeCommand(b.Argv)) {
 		return b, errors.New("invalid Workbench binding: HOLD")
+	}
+	if b.Stage != "" && (!projectprofile.ValidStage(b.Stage) || projectprofile.ValidateArtifacts(b.Artifacts) != nil || (len(b.Artifacts) > 0 && b.Stage != "package")) {
+		return b, errors.New("invalid stage binding")
 	}
 	commit, err := hex.DecodeString(b.Commit)
 	if err != nil || len(commit) != 20 || hex.EncodeToString(commit) != b.Commit {
@@ -194,6 +222,28 @@ func (r *Runtime) Plan(id, command string, args []string, root string, opts jobs
 	b := binding{Schema: runtimeName, JobID: id, Root: root, Commit: commit, TimeoutSeconds: int64(opts.Timeout / time.Second), StartedAt: r.now().UTC(), Argv: argv}
 	if len(argv) > 0 {
 		b.Paths, b.Env = r.sealedExtras(root)
+	}
+	if command == StageCommand {
+		if b.Commit != args[2] {
+			return nil, errors.New("pipeline HEAD changed during admission")
+		}
+		resolved, err := r.resolve(root)
+		if err != nil {
+			return nil, err
+		}
+		w := resolved.Profile.Workflows[args[0]]
+		if projectprofile.ProfileDigest(resolved.Profile) != args[1] || !slices.Equal(argv, append([]string{w.Command}, w.Args...)) {
+			return nil, errors.New("profile changed during admission")
+		}
+		b.Stage = args[0]
+		b.Paths = w.RuntimePaths
+		b.Env = w.Env
+		if b.Stage == "package" {
+			b.Artifacts = w.Artifacts
+			if len(b.Artifacts) == 0 {
+				return nil, errors.New("package workflow must declare artifacts")
+			}
+		}
 	}
 	b.Bootstrap = bootstrap(b)
 	b.Pin, b.Launch, err = rootbroker.RecipePrepareIdentity(b.Bootstrap)

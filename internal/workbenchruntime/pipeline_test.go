@@ -1,0 +1,59 @@
+package workbenchruntime
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"reflect"
+	"testing"
+
+	"mcpshka/internal/projectprofile"
+	"mcpshka/internal/rootbroker"
+)
+
+func TestPipelineRuntimeMatchesOnlyPinnedProfileWorkflow(t *testing.T) {
+	p := projectprofile.Profile{Schema: projectprofile.SchemaV1, Name: "fixture", Workflows: map[string]projectprofile.Workflow{"verify": {Command: "make", Args: []string{"verify"}, TimeoutSeconds: 60, OutputLimitBytes: 4096}}}
+	r := &Runtime{resolve: func(string) (projectprofile.Resolution, error) {
+		return projectprofile.Resolution{Source: "registered", Profile: p}, nil
+	}}
+	digest := projectprofile.ProfileDigest(p)
+	argv, ok := r.sealedArgv(StageCommand, []string{"verify", digest, "head"}, "/root/repos/fixture")
+	if !ok || !reflect.DeepEqual(argv, []string{"make", "verify"}) {
+		t.Fatalf("profile not admitted: %v %v", argv, ok)
+	}
+	for _, args := range [][]string{{"verify"}, {"verify", "changed", "head"}, {"deploy", digest, "head"}, {"verify", digest, "head", "make"}} {
+		if r.Match(StageCommand, args, "/root/repos/fixture") {
+			t.Fatalf("untrusted stage admitted: %v", args)
+		}
+	}
+	if r.Match("make", []string{"verify"}, "/root/repos/fixture") {
+		t.Fatal("host make verify admitted")
+	}
+}
+
+func TestPipelineBindingPinsExtrasAndArtifacts(t *testing.T) {
+	b, _ := testBinding(t, 60)
+	b.Stage = "package"
+	b.Argv = []string{"make", "build"}
+	b.Artifacts = []string{"app.ipk"}
+	b.Bootstrap = bootstrap(b)
+	b.Pin, b.Launch, _ = rootbroker.RecipePrepareIdentity(b.Bootstrap)
+	raw, _ := json.Marshal(b)
+	if _, err := decode(raw); err != nil {
+		t.Fatal(err)
+	}
+	args := b.recipeArgs("prepare-recipe")
+	encoded := args[5][len("spec="):]
+	extra, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec rootbroker.RecipeExtras
+	if json.Unmarshal(extra, &spec) != nil || spec.Stage != "package" || !reflect.DeepEqual(spec.Artifacts, b.Artifacts) {
+		t.Fatalf("lost pipeline fields: %s", extra)
+	}
+	b.Artifacts = []string{"changed.ipk"}
+	raw, _ = json.Marshal(b)
+	if _, err := decode(raw); err == nil {
+		t.Fatal("artifact binding tampering accepted")
+	}
+}

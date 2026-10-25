@@ -38,6 +38,7 @@ type Match struct {
 }
 
 type Workflow struct {
+	Artifacts        []string `json:"artifacts,omitempty"`
 	Command          string   `json:"command"`
 	Args             []string `json:"args,omitempty"`
 	TimeoutSeconds   int64    `json:"timeout_seconds,omitempty"`
@@ -679,6 +680,9 @@ func validateWorkflow(name string, workflow Workflow) error {
 	if workflow.Command == "" || workflow.Command != filepath.Base(workflow.Command) || !validCommand(workflow.Command) {
 		return fmt.Errorf("workflow %q has invalid command %q", name, workflow.Command)
 	}
+	if err := ValidateArtifacts(workflow.Artifacts); err != nil {
+		return fmt.Errorf("workflow %q: %w", name, err)
+	}
 	if len(workflow.Args) > maxArgs {
 		return fmt.Errorf("workflow %q has too many arguments", name)
 	}
@@ -760,6 +764,7 @@ func cloneProfile(in Profile) Profile {
 	out.Match.Markers = append([]string(nil), in.Match.Markers...)
 	out.Workflows = make(map[string]Workflow, len(in.Workflows))
 	for name, workflow := range in.Workflows {
+		workflow.Artifacts = append([]string(nil), workflow.Artifacts...)
 		workflow.Args = append([]string(nil), workflow.Args...)
 		workflow.RuntimePaths = append([]string(nil), workflow.RuntimePaths...)
 		if workflow.Env != nil {

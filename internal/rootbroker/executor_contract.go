@@ -19,6 +19,17 @@ var integrationApprovalID = regexp.MustCompile("^[0-9a-f]{64}$")
 const executorHelper = "/usr/local/libexec/mcpshka-broker"
 
 func validateExecutor(args []string) error {
+	if len(args) == 2 && args[0] == "pipeline-receipt" && executorID.MatchString(args[1]) {
+		return nil
+	}
+	if len(args) == 4 && args[0] == "pipeline-read" && executorID.MatchString(args[1]) {
+		i, e := strconv.Atoi(args[2])
+		off, e2 := strconv.ParseInt(args[3], 10, 64)
+		if e == nil && e2 == nil && i >= 0 && i < 16 && strconv.Itoa(i) == args[2] && off >= 0 && off <= executor.MaxPipelineArtifact && strconv.FormatInt(off, 10) == args[3] {
+			return nil
+		}
+		return executor.ErrHold
+	}
 	if len(args) == 3 && args[0] == "release-receipt" && executorID.MatchString(args[1]) && executorID.MatchString(args[2]) {
 		return nil
 	}
@@ -72,6 +83,25 @@ func runExecutor(ctx context.Context, args []string) (result []byte, retErr erro
 
 	if e := validateExecutor(args); e != nil {
 		return nil, e
+	}
+	if args[0] == "pipeline-receipt" {
+		if err := executor.PrunePipelineArtifacts(ctx); err != nil {
+			return nil, err
+		}
+		out, err := executor.PipelineReceipt(ctx, args[1])
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(out)
+	}
+	if args[0] == "pipeline-read" {
+		i, _ := strconv.Atoi(args[2])
+		off, _ := strconv.ParseInt(args[3], 10, 64)
+		raw, eof, err := executor.PipelineRead(ctx, args[1], i, off)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"data": raw, "eof": eof})
 	}
 	if args[0] == "release-receipt" {
 		r, e := executor.LocalReleaseReceipt(ctx, args[1], args[2])
