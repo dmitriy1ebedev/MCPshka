@@ -132,7 +132,8 @@ LOG = "\n".join(["2026-10-26T13:31:43.49Z ok  \tmcpshka/internal/a\t0.1s"] * 500
     "--- FAIL: TestModuleSnapshotRejectsCacheSymlinksAndHostileGoSum (0.03s)",
     "x_test.go:9: leaked ghp_" + "a1B2" * 12 + " here",
     "2026-10-26T13:31:43.49Z x_test.go:18: got " + SECRET,
-    "Authorization: Bearer abc.def",
+    "Error: Authorization: Bearer abc.def",
+    "Error: token=Basic zzz.yyy",
     "fetch https://user:pw@example.invalid/repo exit code 128",
     "##[error]Process completed with exit code 1."]).encode()
 
@@ -160,7 +161,7 @@ class TestFailureDiagnosis(unittest.TestCase):
         self.assertIn("x_test.go:18", text)
         self.assertIn("exit code 1", text)
         self.assertIn("TestModuleSnapshotRejectsCacheSymlinksAndHostileGoSum", text)
-        for leak in (SECRET, "abc.def", "user:pw", "\tmcpshka/internal/a", "a1B2a1B2"):
+        for leak in (SECRET, "abc.def", "zzz.yyy", "user:pw", "\tmcpshka/internal/a", "a1B2a1B2"):
             self.assertNotIn(leak, text)
         self.assertNotIn("excerpt", value["jobs"][0])
         self.assertLessEqual(len(failed[0]["excerpt"]), m.MAX_LINES)
@@ -175,6 +176,18 @@ class TestFailureDiagnosis(unittest.TestCase):
         value = m.interpret(result(state="failure"), BRANCH, SHA)
         value["failure"] = m.diagnose(self.get(routes), 42, SECRET)
         self.assertLess(len(__import__("json").dumps(value, sort_keys=True)), 16384)
+
+    def test_unicode_excerpt_fits_byte_budget_and_long_log_is_marked(self):
+        line = "--- FAIL: Тест " + "ж" * 150
+        log = ("x" * (m.LOG_SCAN + 10) + "\n" + "\n".join("--- FAIL: T%d " % i + line for i in range(50))).encode()
+        jobs = {"total_count": 2, "jobs": [{"id": i, "name": "задача", "status": "failure",
+                "steps": [{"name": "шаг", "status": "failure"}]} for i in (1, 2)]}
+        routes = {m.URL + "/42/jobs": __import__("json").dumps(jobs).encode(),
+                  m.JOBS_URL + "/1/logs": log, m.JOBS_URL + "/2/logs": ("\n".join("--- FAIL: T%d " % i + line for i in range(50))).encode()}
+        value = m.diagnose(self.get(routes), 42, SECRET)
+        self.assertLessEqual(len(__import__("json").dumps(value, sort_keys=True)), m.DIAG_BUDGET)
+        self.assertTrue(value["jobs"][0].get("log_truncated"))
+        self.assertTrue(any(j.get("excerpt_trimmed") for j in value["jobs"]))
 
     def test_diagnosis_errors_never_change_state_or_leak(self):
         import urllib.error

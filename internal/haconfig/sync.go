@@ -119,7 +119,20 @@ func Plan(in Inventory, targets, only []string) (SyncPlan, error) {
 		}
 	}
 	slices.Sort(p.Warnings)
-	raw, _ := json.Marshal(p.Targets)
+	// The digest also covers each target's current list: a same-size swap
+	// of existing entries after review makes a stale plan refuse.
+	existing := map[string][]string{}
+	for _, ex := range in.Exports {
+		for _, t := range p.Targets {
+			if t.EntryID == ex.EntryID {
+				existing[ex.EntryID] = uniqueSorted(ex.Entities)
+			}
+		}
+	}
+	raw, _ := json.Marshal(struct {
+		Targets  []TargetPlan        `json:"targets"`
+		Existing map[string][]string `json:"existing"`
+	}{p.Targets, existing})
 	p.Digest = digest(raw)
 	return p, nil
 }
@@ -163,10 +176,14 @@ func Apply(ctx context.Context, api API, digestWant string, targets, only []stri
 	if p.Digest != digestWant {
 		return res, errors.New("plan changed since review: run plan again")
 	}
+	// Back up only the planned targets: a later restore must never rewrite
+	// exports this apply did not select (Alice when only HomeKit is chosen).
 	b := Backup{At: time.Now().UTC(), Exports: map[string][]string{}}
 	for _, ex := range in.Exports {
-		if ex.Error == "" {
-			b.Exports[ex.EntryID] = ex.Entities
+		for _, t := range p.Targets {
+			if ex.Error == "" && t.EntryID == ex.EntryID {
+				b.Exports[ex.EntryID] = ex.Entities
+			}
 		}
 	}
 	if res.Backup, err = saveBackup(b); err != nil {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -250,5 +251,36 @@ func TestDomainTargetSkipsUnreadableBridgesButEntryTargetRefuses(t *testing.T) {
 	}
 	if f.saves != saves+1 {
 		t.Fatalf("YAML/accessory bridges must not be saved: %d saves", f.saves-saves)
+	}
+}
+
+func TestDigestCoversExistingListsAndBackupOnlyTargets(t *testing.T) {
+	f := newFake(t)
+	in, _ := Load(t.Context(), f)
+	p, err := Plan(in, []string{"hk"}, []string{"light.new"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.lists["hk"] = []string{"switch.wall"} // same size, different entry
+	if _, err := Apply(t.Context(), f, p.Digest, []string{"hk"}, []string{"light.new"}); err == nil {
+		t.Fatal("a same-size change of the existing list must invalidate the reviewed digest")
+	}
+	in, _ = Load(t.Context(), f)
+	p, _ = Plan(in, []string{"hk"}, []string{"light.new"})
+	res, err := Apply(t.Context(), f, p.Digest, []string{"hk"}, []string{"light.new"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(res.Backup)
+	var b Backup
+	if json.Unmarshal(raw, &b) != nil || len(b.Exports) != 1 || !slices.Equal(b.Exports["hk"], []string{"switch.wall"}) {
+		t.Fatalf("backup must hold only the chosen bridge: %s", raw)
+	}
+	f.lists["ya"] = []string{"changed.by.owner"}
+	if _, err := Restore(t.Context(), f, res.Backup); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(f.lists["ya"], []string{"changed.by.owner"}) || !slices.Equal(f.lists["hk"], []string{"switch.wall"}) {
+		t.Fatalf("restore must rewrite only the chosen bridge: %v", f.lists)
 	}
 }

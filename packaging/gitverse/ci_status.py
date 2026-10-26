@@ -108,10 +108,12 @@ LOG_TAIL = 256 * 1024
 MAX_FAILED_JOBS = 2
 MAX_LINES = 20
 MAX_LINE = 160
+# forge_ci drops a result over 16 KiB; keep the serialized diagnosis well below.
+DIAG_BUDGET = 10 * 1024
 SIGNAL = re.compile(r"--- FAIL|^FAIL\b|^panic:|##\[error\]|_test\.go:\d+|\btimed out\b|"
                     r"\bexit (?:code|status) \d+|Traceback|Error:|\[build failed\]")
 STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
-REDACT = [re.compile(r"(?i)(bearer|token|authorization|password|secret)([\s:=\"']+)\S+"),
+REDACT = [re.compile(r"(?i)(bearer|token|authorization|password|secret)([\s:=\"']+)(?:(?:bearer|basic|token)\s+)?\S+"),
           re.compile(r"://[^/\s@]+@"),
           # Long opaque tokens mix letters and digits; Go test names do not.
           re.compile(r"\b(?=[A-Za-z_\-]*\d)(?=[0-9_\-]*[A-Za-z])[A-Za-z0-9_\-]{48,}\b")]
@@ -145,22 +147,39 @@ def summarize_jobs(payload):
     for item in payload["jobs"][:12]:
         if not isinstance(item, dict) or type(item.get("id")) is not int:
             raise ValueError("invalid_job")
-        steps = [str(s.get("name", ""))[:80] for s in item.get("steps") or []
+        steps = [redact(str(s.get("name", "")), "")[:80] for s in item.get("steps") or []
                  if isinstance(s, dict) and s.get("status") == "failure"]
-        jobs.append({"id": item["id"], "name": str(item.get("name", ""))[:80],
+        jobs.append({"id": item["id"], "name": redact(str(item.get("name", "")), "")[:80],
                      "status": str(item.get("status", ""))[:24], "failed_steps": steps[:4]})
     return jobs
 
 
 def read_tail(res):
+    """Last LOG_TAIL bytes of the first LOG_SCAN; truncated if the log is longer."""
     seen, tail = 0, b""
     while seen < LOG_SCAN:
         chunk = res.read(64 * 1024)
         if not chunk:
-            break
+            return tail.decode("utf-8", "replace"), False
         seen += len(chunk)
         tail = (tail + chunk)[-LOG_TAIL:]
-    return tail.decode("utf-8", "replace")
+    return tail.decode("utf-8", "replace"), bool(res.read(1))
+
+
+def fit(diag):
+    # Byte budget of the serialized JSON (non-ASCII becomes \\uXXXX): drop
+    # the oldest excerpt lines first, then the job list.
+    while len(json.dumps(diag, sort_keys=True)) > DIAG_BUDGET:
+        longest = max(diag.get("jobs", []), key=lambda j: len(j.get("excerpt", [])), default=None)
+        if longest and longest.get("excerpt"):
+            longest["excerpt"].pop(0)
+            longest["excerpt_trimmed"] = True
+        elif diag.get("jobs"):
+            diag["jobs"].pop()
+            diag["jobs_trimmed"] = True
+        else:
+            break
+    return diag
 
 
 def diagnose(get, run_id, secret):
@@ -175,10 +194,13 @@ def diagnose(get, run_id, secret):
                 with get(JOBS_URL + "/" + str(job["id"]) + "/logs") as res:
                     if res.status != 200:
                         raise ValueError("log_unavailable")
-                    job["excerpt"] = excerpt(read_tail(res), secret)
+                    text, truncated = read_tail(res)
+                    job["excerpt"] = excerpt(text, secret)
+                    if truncated:
+                        job["log_truncated"] = True
             except Exception:
                 job["log_code"] = "log_unavailable"
-        return {"run_id": run_id, "jobs": jobs}
+        return fit({"run_id": run_id, "jobs": jobs})
     except urllib.error.HTTPError as exc:
         return {"run_id": run_id, "code": "http_" + str(exc.code)}
     except Exception as exc:

@@ -12,6 +12,11 @@ Date: 2026-10-26.
 ## CI observability
 - `forge_ci provider=gitverse mode=status` on a failed run now returns `failure.jobs[]`: job status, failed step names and a bounded excerpt of failed job logs (test failures, file:line, `##[error]`, exit codes). The excerpt is redacted (API token, bearer/token/password values, URL credentials, long opaque strings), at most 2 jobs × 20 lines × 160 chars, and fits the forge_ci output budget. Diagnosis errors are reported as codes and never change the HOLD/observed_pass state; it never authorizes deployment.
 - GitVerse workflow: the git-core PPA step retries Launchpad three times and then fails by name when Git 2.44+ (`--no-lazy-fetch`) is unavailable, instead of silently falling back to Git 2.43 and failing executor snapshot tests with exit 129 (run 1927464). Long Go test names are no longer redacted in the excerpt.
+- Review fixes (independent Codex review): composite `Authorization: Bearer …`/`Basic` values and job/step names are redacted; the serialized diagnosis has a 10 KiB byte budget (oldest excerpt lines dropped, `excerpt_trimmed`), and logs longer than the 4 MiB scan are marked `log_truncated`.
+- `ha_exposure_sync`: the plan digest also covers each target's current list (a same-size change after review refuses apply), and the apply backup holds only the planned targets, so a later restore never rewrites exports that were not selected (Alice when only HomeKit is chosen).
+
+## Known
+- A full local sealed module test can end `EXITED_UNFENCED` exit 141, most likely (Codex diagnosis, not yet reproduced) because the strict 8 KiB evidence collector in `internal/executor/systemd_fence.go` returns a write error and the suite gets SIGPIPE. Release evidence is the GitVerse suite; the collector fix is a separate item.
 
 ## Validation
 - `go test -p 1 ./internal/haconfig` passed on the isolated forge worktree.
