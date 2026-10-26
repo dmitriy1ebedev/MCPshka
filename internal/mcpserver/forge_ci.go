@@ -26,10 +26,14 @@ func forgeJobInput(in ForgeCIInput) ([]string, jobs.StartOptions, error) {
 	if _, err := forgeci.Argv(in.Provider, in.Mode, in.Commit); err != nil {
 		return nil, jobs.StartOptions{}, err
 	}
+	timeout := 120 * time.Second
+	if in.Provider == "gitverse" && in.Mode == "publish" {
+		timeout = forgeci.PublishTimeout + 30*time.Second
+	}
 	// Go runtime threads count against ProcessLimit: 16 made the forge-ci
 	// subcommand fail pthread_create at start (BUG-20261024-103).
 	return []string{forgeci.Sub, in.Provider, in.Mode, in.Commit}, jobs.StartOptions{
-		Timeout: 120 * time.Second, OutputLimitBytes: 32768, MemoryLimitBytes: 256 << 20,
+		Timeout: timeout, OutputLimitBytes: 32768, MemoryLimitBytes: 256 << 20,
 		CPUTimeLimit: 60 * time.Second, CPUQuotaPercent: 100, ProcessLimit: 64, PrivateTemp: true,
 	}, nil
 }

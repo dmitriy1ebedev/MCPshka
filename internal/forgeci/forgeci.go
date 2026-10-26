@@ -8,6 +8,7 @@ package forgeci
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"os/exec"
 	"regexp"
@@ -20,6 +21,8 @@ const (
 	Root     = "/root/repos/mcpshka"
 	maxOut   = 16384
 	deadline = 90 * time.Second
+	// PublishTimeout covers three bounded attempts and the 5s/10s backoff.
+	PublishTimeout = 5 * time.Minute
 )
 
 var (
@@ -65,13 +68,25 @@ func Run(ctx context.Context, provider, mode, commit string) ([]byte, int, error
 	if err != nil {
 		return nil, 2, err
 	}
+	if provider == "gitverse" && mode == "publish" {
+		child, cancel := context.WithTimeout(ctx, PublishTimeout)
+		defer cancel()
+		return publishWithRetry(child, func(ctx context.Context) ([]byte, int, error) { return runScript(ctx, argv) }, waitRetry)
+	}
+	return runScript(ctx, argv)
+}
+
+func runScript(ctx context.Context, argv []string) ([]byte, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = Root
 	var out bytes.Buffer
 	cmd.Stdout = &limited{buf: &out}
-	err = cmd.Run()
+	err := cmd.Run()
+	if ctx.Err() != nil {
+		return nil, 2, ctx.Err()
+	}
 	code := 0
 	var exit *exec.ExitError
 	if errors.As(err, &exit) {
@@ -83,6 +98,44 @@ func Run(ctx context.Context, provider, mode, commit string) ([]byte, int, error
 		return nil, 2, errors.New("forge script output exceeds budget")
 	}
 	return bytes.TrimSpace(out.Bytes()), code, nil
+}
+
+// publishWithRetry keeps the immutable publication runner and its wait injectable.
+func publishWithRetry(ctx context.Context, run func(context.Context) ([]byte, int, error), wait func(context.Context, time.Duration) error) ([]byte, int, error) {
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, 2, err
+		}
+		out, code, err := run(ctx)
+		var result struct {
+			State  string `json:"state"`
+			Reason string `json:"reason_code"`
+		}
+		if err != nil || code == 0 || attempt == 2 || json.Unmarshal(out, &result) != nil || result.State != "HOLD" {
+			return out, code, err
+		}
+		switch result.Reason {
+		case "ls_remote_network", "push_network", "ls_remote_timeout", "push_timeout":
+		default:
+			return out, code, nil
+		}
+		// Re-run the immutable protocol: ls-remote reconciles an ambiguous push
+		// before another non-forced creation of the same snapshot is attempted.
+		if err := wait(ctx, time.Duration(5*(attempt+1))*time.Second); err != nil {
+			return out, code, err
+		}
+	}
+}
+
+func waitRetry(ctx context.Context, pause time.Duration) error {
+	timer := time.NewTimer(pause)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
 }
 
 type limited struct{ buf *bytes.Buffer }

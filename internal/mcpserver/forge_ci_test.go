@@ -1,8 +1,10 @@
 package mcpserver
 
 import (
+	"mcpshka/internal/forgeci"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestForgeCIRerunRequiresGitVerseCommitAndRetryKey(t *testing.T) {
@@ -18,6 +20,22 @@ func TestForgeCIRerunRequiresGitVerseCommitAndRetryKey(t *testing.T) {
 	} {
 		if _, _, err := forgeJobInput(bad); err == nil {
 			t.Fatal("unsafe rerun admitted", bad)
+		}
+	}
+}
+
+func TestForgeCIPublishBudgetCoversNetworkRetries(t *testing.T) {
+	for _, mode := range []string{"publish", "status", "plan", "mirror", "rerun"} {
+		_, opts, err := forgeJobInput(ForgeCIInput{Provider: "gitverse", Mode: mode, Commit: strings.Repeat("a", 40), IdempotencyKey: "retry"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode == "publish" {
+			if opts.Timeout <= forgeci.PublishTimeout {
+				t.Fatal("job truncates retry budget", opts.Timeout)
+			}
+		} else if opts.Timeout != 120*time.Second {
+			t.Fatal("unrelated job budget changed", mode, opts.Timeout)
 		}
 	}
 }
