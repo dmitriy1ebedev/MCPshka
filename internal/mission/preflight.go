@@ -31,6 +31,9 @@ func (c *Controller) normalize(p Plan) (Plan, error) {
 	if len(p.Steps) == 0 || len(p.Steps) > 64 || p.Mode == "CLOSE_STEP" && len(p.Steps) != 1 {
 		return p, errors.New("mission requires 1..64 steps (CLOSE_STEP: exactly one)")
 	}
+	if p.WorkflowID != "" && (!workflowID.MatchString(p.WorkflowID) || len(p.Steps) != 1) {
+		return p, errors.New("workflow binding requires one scope and a valid original workflow ID")
+	}
 	p.Steps = slices.Clone(p.Steps)
 	seen := map[string]bool{}
 	for i, step := range p.Steps {
@@ -47,6 +50,9 @@ func (c *Controller) normalize(p Plan) (Plan, error) {
 			default:
 				step.Capabilities = []string{"project_pipeline", "phase_gate", "acceptance_status", "integration_ship", "release_status"}
 			}
+		}
+		if p.WorkflowID != "" && !slices.Contains(step.Capabilities, "workflow_status") {
+			step.Capabilities = append(step.Capabilities, "workflow_status")
 		}
 		if len(step.Capabilities) > 32 {
 			return p, errors.New("at most 32 capabilities per step")
@@ -111,6 +117,13 @@ func (c *Controller) Preflight(ctx context.Context, p Plan) (Preflight, error) {
 	if he != nil || te != nil || head == "" || tree == "" {
 		add("", "Git identity unavailable", action("project_context", map[string]any{"path": p.Path}, "none"), "none")
 	}
+	if p.WorkflowID != "" {
+		observed, err := c.workflowEvidence(ctx, p)
+		out.Workflow = observed
+		if err != nil {
+			add(p.Steps[0].ID, err.Error(), action("workflow_status", map[string]any{"id": p.WorkflowID}, "none"), "none")
+		}
+	}
 	clean := len(out.Blockers) == 0
 	for _, step := range p.Steps {
 		if err := ctx.Err(); err != nil {
@@ -149,7 +162,7 @@ func (c *Controller) Preflight(ctx context.Context, p Plan) (Preflight, error) {
 		if len(check.Acceptance.Gates) > len(evidence.Gates) {
 			return out, errors.New("acceptance gate budget exceeded")
 		}
-		check.Proven = clean && proven(check.Acceptance, out.Inputs)
+		check.Proven = clean && proven(check.Acceptance, out.Inputs) && (p.WorkflowID == "" || out.Workflow != nil && out.Workflow.State == "done")
 		// Keep gate facts, not repeated full evidence records, in bounded mission state.
 		for i := range check.Acceptance.Gates {
 			check.Acceptance.Gates[i].Record = nil

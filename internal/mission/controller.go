@@ -26,6 +26,7 @@ type Step struct {
 	Capabilities []string `json:"capabilities,omitempty"`
 }
 type Plan struct {
+	WorkflowID    string `json:"workflow_id,omitempty" jsonschema:"Optional already approved workflow for this single scope. Bind its original durable ID; never launch a replacement on UNKNOWN."`
 	Path          string `json:"path"`
 	Goal          string `json:"goal"`
 	Mode          string `json:"mode"`
@@ -65,12 +66,13 @@ type StepCheck struct {
 	Proven            bool       `json:"proven"`
 }
 type Preflight struct {
-	CapabilityRevision string          `json:"capability_revision,omitempty"`
-	Plan               Plan            `json:"plan"`
-	State              string          `json:"state"`
-	Inputs             evidence.Inputs `json:"inputs"`
-	Steps              []StepCheck     `json:"steps"`
-	Blockers           []Blocker       `json:"blockers"`
+	Workflow           *WorkflowEvidence `json:"workflow,omitempty"`
+	CapabilityRevision string            `json:"capability_revision,omitempty"`
+	Plan               Plan              `json:"plan"`
+	State              string            `json:"state"`
+	Inputs             evidence.Inputs   `json:"inputs"`
+	Steps              []StepCheck       `json:"steps"`
+	Blockers           []Blocker         `json:"blockers"`
 }
 type Checkpoint struct {
 	Step   string          `json:"step"`
@@ -86,8 +88,9 @@ type Event struct {
 	Reason  string    `json:"reason,omitempty"`
 }
 type Snapshot struct {
-	Dispatches         []DispatchRecord `json:"dispatches,omitempty"`
-	CapabilityRevision string           `json:"capability_revision,omitempty"`
+	Workflow           *WorkflowEvidence `json:"workflow,omitempty"`
+	Dispatches         []DispatchRecord  `json:"dispatches,omitempty"`
+	CapabilityRevision string            `json:"capability_revision,omitempty"`
 	Plan
 	ID                 string             `json:"id"`
 	State              string             `json:"state"`
@@ -191,6 +194,9 @@ func (c *Controller) Start(ctx context.Context, in StartInput) (Snapshot, error)
 	}
 	sum := sha256.Sum256([]byte("mission\x00" + in.IdempotencyKey))
 	id := hex.EncodeToString(sum[:16])
+	if p.WorkflowID != "" {
+		id = workflowMissionID(p.WorkflowID)
+	}
 	if s, _, err := c.load(id); err == nil {
 		if !reflect.DeepEqual(s.Plan, p) {
 			return s, errors.New("mission key belongs to another plan")
@@ -250,8 +256,19 @@ func (c *Controller) refresh(ctx context.Context, s *Snapshot, advance bool) err
 	if err != nil {
 		return err
 	}
+	if s.Workflow != nil && pf.Workflow == nil {
+		pf.Workflow = s.Workflow
+	}
+	if s.Workflow != nil && pf.Workflow != nil && s.Workflow.Fingerprint != pf.Workflow.Fingerprint {
+		pf.Blockers = append(pf.Blockers, Blocker{Step: s.Steps[0].ID, Reason: "pinned workflow contract changed: HOLD", NextSafeAction: action("workflow_status", map[string]any{"id": s.WorkflowID}, "none"), UserActionRequired: "none"})
+		for i := range pf.Steps {
+			pf.Steps[i].Proven = false
+		}
+		pf.Workflow = s.Workflow
+	}
 	s.Inputs, s.Checks, s.Blockers = pf.Inputs, pf.Steps, pf.Blockers
 	s.CapabilityRevision = pf.CapabilityRevision
+	s.Workflow = pf.Workflow
 	// Revalidate the whole proven prefix. A recorded call is never a checkpoint.
 	n := 0
 	for n < len(s.Checkpoints) && n < len(pf.Steps) {
@@ -295,6 +312,11 @@ func (c *Controller) refresh(ctx context.Context, s *Snapshot, advance bool) err
 		s.UserActionRequired = s.Blockers[0].UserActionRequired
 	case s.Current == len(s.Steps):
 		s.State = "DONE"
+	case s.WorkflowID != "":
+		s.NextSafeAction = action("workflow_status", map[string]any{"id": s.WorkflowID}, "none")
+		if s.Workflow != nil && s.Workflow.State != "done" {
+			s.State = "RUNNING"
+		}
 	default:
 		step := s.Steps[s.Current].ID
 		switch {

@@ -12,7 +12,7 @@ func registerMissionControllerTools(r *toolRegistry, c *mission.Controller, stor
 		out, err := c.Preflight(ctx, in)
 		return nil, out, err
 	})
-	addTool(r, &mcp.Tool{Name: "mission_start", Description: "Persist a bounded mission plan in SQLite, independently of chat. agents_allowed defaults false. Returns the next action to the caller; never launches agents or performs deployment.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in mission.StartInput) (*mcp.CallToolResult, mission.Snapshot, error) {
+	addTool(r, &mcp.Tool{Name: "mission_start", Description: "Persist a bounded mission plan in SQLite, independently of chat. agents_allowed defaults false. Returns the next action; optional workflow_id binds one already approved scope and checkpoints verified acceptance on its durable terminal event. Never launches agents or performs deployment.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in mission.StartInput) (*mcp.CallToolResult, mission.Snapshot, error) {
 		out, err := runIdempotent(store, in.IdempotencyKey, "mission_start", in, func() (mission.Snapshot, error) { return c.Start(ctx, in) })
 		return nil, out, err
 	})
