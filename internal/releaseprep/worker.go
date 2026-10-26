@@ -25,7 +25,7 @@ import (
 const Command = "/usr/local/bin/mcpshka"
 const maxArchive = 64 << 20 // = executor.MaxReleaseImage (BUG-20261023-80)
 
-var versionPattern = regexp.MustCompile(`^0\.1\.[0-9]{1,6}$`)
+var versionPattern = regexp.MustCompile(`^0\.[0-9]{1,3}\.[0-9]{1,6}$`)
 var inboxPattern = regexp.MustCompile(`^/var/lib/mcpshka/artifact-inbox/[a-f0-9]{32}\.blob$`)
 var errInvalid = errors.New("release artifact validation failed; reconcile original job and candidate before retry")
 

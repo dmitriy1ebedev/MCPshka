@@ -23,6 +23,11 @@ NAMES = {'checks.log', 'mcpshka-linux-arm64', 'release-arm64-buildinfo.txt',
          'release-arm64-sha256.txt', 'source-identity.json', 'source-sha.txt', 'source-tree.txt', 'toolchain.txt'}
 PAIRED = {'mcpshka-broker-linux-arm64', 'broker-arm64-sha256.txt', 'broker-arm64-buildinfo.txt'}
 
+
+def version_key(version):
+    # 0.2.1 > 0.1.196: compare all parts, not only the last one.
+    return tuple(int(part) for part in version.split('.'))
+
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -126,12 +131,12 @@ def prepare(request, url):
     if set(request) != {'version', 'current_version', 'source_digest', 'receipt'}:
         raise ValueError('invalid preparation fields')
     for name in ('version', 'current_version'):
-        if not isinstance(request[name], str) or not re.fullmatch(r'0\.1\.[0-9]{1,6}', request[name]):
+        if not isinstance(request[name], str) or not re.fullmatch(r'0\.[0-9]{1,3}\.[0-9]{1,6}', request[name]):
             raise ValueError('invalid version')
     if not re.fullmatch('[a-f0-9]{64}', request['source_digest']):
         raise ValueError('invalid source digest')
     receipt = dict(request['receipt'])
-    paired = int(request['version'].split('.')[-1]) >= 134
+    paired = version_key(request['version']) >= (0, 1, 134)
     expected_binary = receipt.get('binary_sha256')
     expected_broker = receipt.get('broker_binary_sha256')
     if expected_binary is None:
@@ -175,7 +180,7 @@ def prepare(request, url):
     if sha(raw) != receipt['artifact_archive_sha256']:
         raise ValueError('archive digest mismatch')
     binary, identity, broker = unpack(raw, receipt['source_sha'], request['source_digest'], receipt['tree'])
-    if int(request['version'].split('.')[-1]) >= 134 and broker is None:
+    if version_key(request['version']) >= (0, 1, 134) and broker is None:
         raise ValueError('paired release requires same-tree broker binary')
     if expected_binary is not None and sha(binary) != expected_binary:
         raise ValueError('binary digest mismatch')

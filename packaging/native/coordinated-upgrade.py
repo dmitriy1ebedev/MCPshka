@@ -66,7 +66,7 @@ def read(p, owner=None, limit=128 << 20):
 def validate(p):
     if not isinstance(p, dict) or set(p) != FIELDS or p["schema"] != "mcpshka.coordinated-upgrade/v1":
         raise ValueError("invalid fixed plan")
-    if not re.fullmatch("[a-f0-9]{32}", p["operation_id"]) or not re.fullmatch(r"0\.1\.[0-9]{1,6}", p["version"]) or not re.fullmatch(r"0\.1\.[0-9]{1,6}", p["current_version"]) or p["version"] == p["current_version"]:
+    if not re.fullmatch("[a-f0-9]{32}", p["operation_id"]) or not re.fullmatch(r"0\.[0-9]{1,3}\.[0-9]{1,6}", p["version"]) or not re.fullmatch(r"0\.[0-9]{1,3}\.[0-9]{1,6}", p["current_version"]) or p["version"] == p["current_version"]:
         raise ValueError("invalid operation/version")
     if type(p["ci_run"]) is not int or p["ci_run"] < 0 or not re.fullmatch("[a-f0-9]{40}", p["source_tree"]):
         raise ValueError("unverified source")
@@ -233,7 +233,7 @@ def upgrade(check_only):
     if os.geteuid()!=0:
         raise ValueError("independent human root authorization required")
     p=validate(parse(read(PLAN,limit=16384)))
-    if not re.fullmatch(r"0\.1\.[0-9]{1,6}", p["version"]) or not str(PLAN).endswith("mcpshka-coordinated-release-" + p["version"] + ".json"):
+    if not re.fullmatch(r"0\.[0-9]{1,3}\.[0-9]{1,6}", p["version"]) or not str(PLAN).endswith("mcpshka-coordinated-release-" + p["version"] + ".json"):
         raise ValueError("manifest version differs from invocation: HOLD")
     if sha(read(Path(__file__))) != p["helper_sha256"]:
         raise ValueError("coordinated root updater digest differs from approved plan")
@@ -511,7 +511,7 @@ if __name__=="__main__":
     args=ap.parse_args()
     if not 1 <= args.keep_gates <= 100 or not 1 <= args.keep_versions <= 100:
         ap.error("retention counts must be 1..100")
-    if not re.fullmatch(r"0\.1\.[0-9]{1,6}", args.version):
+    if not re.fullmatch(r"0\.[0-9]{1,3}\.[0-9]{1,6}", args.version):
         ap.error("invalid version")
     PLAN = BIN / ("mcpshka-coordinated-release-" + args.version + ".json")
     globals()["PLAN"] = PLAN

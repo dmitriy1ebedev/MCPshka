@@ -313,7 +313,7 @@ def validate_plan(plan):
         if not isinstance(plan[field], str) or not re.fullmatch('[a-f0-9]{' + str(width) + '}', plan[field]):
             raise ValueError('invalid release digest: HOLD')
     for field in ('version', 'current_version'):
-        if not isinstance(plan[field], str) or not re.fullmatch(r'0\.1\.[0-9]{1,6}', plan[field]):
+        if not isinstance(plan[field], str) or not re.fullmatch(r'0\.[0-9]{1,3}\.[0-9]{1,6}', plan[field]):
             raise ValueError('invalid release version: HOLD')
     if plan['version'] == plan['current_version'] or type(plan['ci_run']) is not int or plan['ci_run'] < 0 or (plan['ci_run'] == 0 and plan['schema'] != 'mcpshka.release-plan/v2'):
         raise ValueError('invalid release transition: HOLD')
@@ -578,7 +578,7 @@ def validate_broker_shape(args):
     if (len(args) != 6 or args[0] != 'deploy' or
             not re.fullmatch('[0-9]{13}-[a-f0-9]{12}', args[1]) or
             Path(args[2]).parent != REPO / 'bin' or
-            not re.fullmatch(r'mcpshka-0\.1\.[0-9]{1,6}\.[a-f0-9]{12}\.candidate', Path(args[2]).name) or
+            not re.fullmatch(r'mcpshka-0\.[0-9]{1,3}\.[0-9]{1,6}\.[a-f0-9]{12}\.candidate', Path(args[2]).name) or
             args[5] != '/var/lib/mcpshka/deploys/' + args[1] + '.json'):
         raise ValueError('invalid fixed native deploy request: HOLD')
 
@@ -772,7 +772,7 @@ def prune_gate_storage(authority, pins, keep=6, dry_run=False, owner=0):
 def retention_pins(version=None, deployment=None):
     current = sha(read_regular('/usr/local/bin/mcpshka', LIMIT, owner=0))
     if version is not None:
-        if not re.fullmatch(r'0\.1\.[0-9]{1,6}', version):
+        if not re.fullmatch(r'0\.[0-9]{1,3}\.[0-9]{1,6}', version):
             raise ValueError('invalid retention version')
         plan = strict_json(read_regular(REPO / 'bin' / ('mcpshka-coordinated-release-' + version + '.json'), 16384, owner=0))
         operation = plan['operation_id']

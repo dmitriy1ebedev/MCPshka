@@ -107,7 +107,7 @@ def journal(operation, state):
 
 
 def plan(version, source):
-    if not re.fullmatch(r"0\.1\.[0-9]{1,6}", version):
+    if not re.fullmatch(r"0\.[0-9]{1,3}\.[0-9]{1,6}", version):
         raise ValueError("invalid version")
     safe_dir(source)
     helpers = []
