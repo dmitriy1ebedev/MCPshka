@@ -55,11 +55,12 @@ type Run struct {
 }
 
 type Engine struct {
-	manager   *jobs.Manager
-	db        *statestore.DB
-	profiles  *projectprofile.Service
-	deploys   *deploy.Service
-	Admission func(string) error
+	manager    *jobs.Manager
+	db         *statestore.DB
+	profiles   *projectprofile.Service
+	deploys    *deploy.Service
+	Admission  func(string) error
+	OnTerminal func(string) error
 }
 
 func New(m *jobs.Manager) *Engine {
@@ -476,7 +477,7 @@ func (e *Engine) Tick(id string) (Run, error) {
 		return r, nil
 	}
 	if r.State == "done" || r.State == "rolled_back" {
-		return r, e.release(r)
+		return r, e.finish(r)
 	}
 	if err := e.verifyPrerequisites(r); err != nil {
 		return r, err
@@ -555,7 +556,7 @@ func (e *Engine) Tick(id string) (Run, error) {
 		}
 		if n.State == "done" || n.State == "rolled_back" {
 			// Never drop the claim while another admitted process remains.
-			err = e.release(n)
+			err = e.finish(n)
 		}
 		return next, err
 	}
@@ -772,12 +773,13 @@ func (e *Engine) Maintain() error {
 	if e.db == nil {
 		return nil
 	}
+	completionErr := e.maintainCompletion()
 	keys, err := e.db.List("pipelines/v1/claims/")
 	if err != nil {
 		return err
 	}
 	if len(keys) == 0 {
-		return nil
+		return completionErr
 	}
 	cursorKey := "pipelines/v1/maintenance_cursor"
 	previous, err := e.db.Get(cursorKey)
@@ -792,7 +794,7 @@ func (e *Engine) Maintain() error {
 	if start < len(keys) && keys[start] == lastKey {
 		start++
 	}
-	var firstError error
+	firstError := completionErr
 	for i := 0; i < min(len(keys), 10); i++ {
 		key := keys[(start+i)%len(keys)]
 		next, err := nextMaintenanceCursor(previous, key)
