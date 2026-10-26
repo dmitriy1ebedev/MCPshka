@@ -110,15 +110,30 @@ def recover(mode):
   if active_jobs():raise ValueError('active jobs require reconciliation before rollback')
  # The guarded updater takes its own lock and verifies expected installed
  # identity. Release ours before scheduling; never nest a detached updater.
+ # Releases are controller+broker pairs: roll the pair back through the
+ # coordinated updater's journal of the installed version (BUG-20261026-127:
+ # rolling back only the controller left a mismatched broker).
+ code,raw=run(['/usr/sbin/runuser','-u','mcpshka','--','/usr/local/bin/mcpshka','version'],4)
+ installed=raw.decode().strip().removeprefix('mcpshka ')
+ plan=pathlib.Path('/root/repos/mcpshka/bin')/('mcpshka-coordinated-release-'+installed+'.json')
+ if not code and re.fullmatch(r'0\.[0-9]{1,3}\.[0-9]{1,6}',installed) and plan.is_file():
+  code,raw=run(['/usr/local/libexec/mcpshka-coordinated-upgrade','--version',installed,'--rollback'],600)
+  if code:raise ValueError('paired rollback failed; inspect the coordinated journal, never repeat blindly')
+  return {'before':before,'state':'rolled_back','paired':True,'from':installed,'result':json.loads(raw.decode().strip().splitlines()[-1])}
  previous=pathlib.Path('/usr/local/bin/mcpshka.previous')
  info=state.safe_path(previous).stat()
  if info.st_uid!=0 or info.st_mode&0o022:raise ValueError('unsafe rollback binary')
  code,raw=run(['/usr/sbin/runuser','-u','mcpshka','--',str(previous),'version'],4)
  version=raw.decode().strip().removeprefix('mcpshka ')
  if code or not re.fullmatch(r'[0-9][0-9a-z.]{1,40}',version):raise ValueError('invalid rollback version')
- candidate=pathlib.Path('/root/repos/mcpshka/bin')/('mcpshka-'+version+'.candidate')
- if not candidate.exists():raise ValueError('retained committed rollback candidate required')
- if hashlib.sha256(state.safe_path(candidate).read_bytes()).digest()!=hashlib.sha256(previous.read_bytes()).digest():raise ValueError('rollback candidate mismatch')
+ # Releases name candidates mcpshka-<version>.<sha12>.candidate; the hash
+ # comparison below still decides which one is the previous binary.
+ bin_dir=pathlib.Path('/root/repos/mcpshka/bin')
+ names=[bin_dir/('mcpshka-'+version+'.candidate')]+sorted(bin_dir.glob('mcpshka-'+version+'.*.candidate'))
+ names=[c for c in names if re.fullmatch(r'mcpshka-'+re.escape(version)+r'(\.[0-9a-f]{12})?\.candidate',c.name) and c.is_file()]
+ want=hashlib.sha256(previous.read_bytes()).digest()
+ candidate=next((c for c in names if hashlib.sha256(state.safe_path(c).read_bytes()).digest()==want),None)
+ if candidate is None:raise ValueError('retained committed rollback candidate required')
  code,raw=run(['/usr/local/bin/mcpshka','deploy-self',str(candidate),version],8)
  if code:raise ValueError('guarded rollback scheduling failed')
  deployment=json.loads(raw);return {'before':before,'state':'scheduled','deployment_id':deployment['deployment_id']}
@@ -138,7 +153,7 @@ def start(identifier,mode):
  try:return get(identifier)
  except FileNotFoundError:pass
  receipt={'id':identifier,'mode':mode,'state':'queued'};save(identifier,receipt)
- args=['/usr/bin/systemd-run','--quiet','--collect','--no-block','--unit=mcpshka-rescue-'+identifier,'--property=Type=oneshot','--property=TimeoutStartSec=120s','--property=MemoryMax=128M','--property=CPUQuota=25%','--property=TasksMax=32','--property=UMask=0077','--property=NoNewPrivileges=yes','/usr/bin/python3',SELF,'worker',mode,identifier]
+ args=['/usr/bin/systemd-run','--quiet','--collect','--no-block','--unit=mcpshka-rescue-'+identifier,'--property=Type=oneshot','--property=TimeoutStartSec=900s','--property=MemoryMax=384M','--property=CPUQuota=25%','--property=TasksMax=32','--property=UMask=0077','--property=NoNewPrivileges=yes','/usr/bin/python3',SELF,'worker',mode,identifier]
  if run(args,5)[0]:raise ValueError('rescue scheduling unknown')
  return receipt
 

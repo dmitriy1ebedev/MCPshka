@@ -61,4 +61,20 @@ class RescueTests(unittest.TestCase):
   self.assertIn('AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW',broker)
   self.assertIn('NoNewPrivileges=true',broker)
   self.assertNotIn('CAP_SYS_ADMIN',broker)
+ def test_rollback_takes_the_coordinated_pair(self):
+  m=self.module();calls=[]
+  import pathlib as pl
+  real_is_file=pl.Path.is_file
+  def run(args,timeout=8):
+   calls.append(args)
+   if args[-1]=='version':return 0,b'mcpshka 0.2.1\n'
+   if '--rollback' in args:return 0,b'{"state":"ROLLED_BACK","version":"0.1.197"}\n'
+   raise AssertionError(args)
+  m.run=run;m.snapshot=lambda:{'health':True}
+  pl.Path.is_file=lambda self:self.name=='mcpshka-coordinated-release-0.2.1.json' or real_is_file(self)
+  try:out=m.recover('rollback')
+  finally:pl.Path.is_file=real_is_file
+  self.assertEqual(out['state'],'rolled_back');self.assertTrue(out['paired'])
+  self.assertIn(['/usr/local/libexec/mcpshka-coordinated-upgrade','--version','0.2.1','--rollback'],calls)
+
 if __name__=='__main__':unittest.main()
