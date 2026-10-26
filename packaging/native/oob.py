@@ -11,7 +11,7 @@ import importlib.util,ipaddress,json,os,pathlib,re,secrets,subprocess,sys,time
 sys.dont_write_bytecode=True
 RESCUE='/usr/local/libexec/mcpshka-rescue.py'
 CONF=pathlib.Path('/etc/mcpshka/oob.json')
-EVIDENCE=pathlib.Path('/var/lib/mcpshka/oob')
+EVIDENCE=pathlib.Path('/var/lib/mcpshka-oob')  # root 0700: the rescue unit has no DAC override for the service's 0700 state dir
 MAX_AGE=24*3600
 NAME=re.compile(r'[a-z][a-z0-9-]{1,30}')
 MODES=('reconnect','restart','rollback')

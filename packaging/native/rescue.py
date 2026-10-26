@@ -30,11 +30,16 @@ def active_jobs():
   if json.loads(raw).get('state') not in ('done','failed','cancelled','canceled','timed_out'):total+=1
  return total
 
+OOB=pathlib.Path('/var/lib/mcpshka-oob')
+
 def oob_paths(now=None):
  # Written by mcpshka-oob.py on every inbound call through a path; a path
- # counts only while that evidence is fresh (MAX_AGE in oob.py).
+ # counts only while that evidence is fresh (MAX_AGE in oob.py). Unreadable
+ # evidence means zero verified paths, never a failed recovery check.
  now=now or time.time();fresh=[]
- for f in sorted((ROOT/'oob').glob('*.json')) if (ROOT/'oob').is_dir() else []:
+ try:files=sorted(OOB.glob('*.json')) if OOB.is_dir() else []
+ except OSError:return fresh
+ for f in files:
   try:e=json.loads(f.read_text())
   except ValueError:continue
   if now-e.get('at',0)<24*3600:fresh.append(str(e.get('path','')))
