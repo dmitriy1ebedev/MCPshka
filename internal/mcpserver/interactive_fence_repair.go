@@ -59,7 +59,7 @@ type StaleLeaseReleaseInput struct {
 
 func registerStaleLeaseTools(r *toolRegistry, manager *jobs.Manager) {
 	closed := false
-	addTool(r, &mcp.Tool{Name: "project_lease_admin_stale_preview", Description: "Prove a lease's holder is gone (no heartbeat for 2 h, no live owner process, no process using the worktree) under the owner's Face ID window and return the pinned release plan. Read-only; nothing is released.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminLegacyLeasePreviewInput) (*mcp.CallToolResult, projectlease.StaleReleasePlan, error) {
+	addTool(r, &mcp.Tool{Name: "project_lease_admin_stale_preview", Description: "Prove a lease's holder is gone (bound owner process dead, or a remote chat silent 30 min or its agent_task ended; no project job, deployment or process using the worktree) under the owner's Face ID window and return the pinned release plan. Read-only; nothing is released.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminLegacyLeasePreviewInput) (*mcp.CallToolResult, projectlease.StaleReleasePlan, error) {
 		owner, err := adminOwner(ctx)
 		if err != nil {
 			return nil, projectlease.StaleReleasePlan{}, err

@@ -20,7 +20,7 @@ func TestStaleReleaseOnlyForGoneHolders(t *testing.T) {
 	if _, err := s.AcquireTracked(root, "dead-chat", strings.Repeat("c", 32)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PreviewStaleRelease(root, time.Now()); err == nil || !strings.Contains(err.Error(), "bound owner process") {
+	if _, err := s.PreviewStaleRelease(root, time.Now()); err == nil || !strings.Contains(err.Error(), "may still be working") {
 		t.Fatal("fresh lease offered for release", err)
 	}
 	bindGoneOwner(t, s, root)
@@ -46,22 +46,34 @@ func TestStaleReleaseOnlyForGoneHolders(t *testing.T) {
 	}
 }
 
-func TestStaleReleaseDoesNotInferOwnerFromAgeOrTask(t *testing.T) {
+// A remote chat has no process on the host: it is released after a quiet
+// period or once its agent_task ended; a bound process needs no wait.
+func TestStaleReleaseRemoteHolderQuietPeriod(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("stale release is a root operator action")
 	}
+	ended := false
+	defer func(old func(string, time.Time, time.Time) bool) { endedAgentHolder = old }(endedAgentHolder)
+	endedAgentHolder = func(string, time.Time, time.Time) bool { return ended }
 	s, root := heartbeatSQLiteService(t)
-	if _, err := s.AcquireTracked(root, "codex-diag", strings.Repeat("c", 32)); err != nil {
+	if _, err := s.AcquireTracked(root, "chatgpt-diag", strings.Repeat("c", 32)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PreviewStaleRelease(root, time.Now().Add(3*time.Hour)); err == nil {
-		t.Fatal("age proved remote owner death")
+	if _, err := s.PreviewStaleRelease(root, time.Now().Add(RemoteHolderQuiet-time.Minute)); err == nil || !strings.Contains(err.Error(), "remote_holder_recently_active") {
+		t.Fatal("recently active remote holder offered for release", err)
 	}
+	if p, err := s.PreviewStaleRelease(root, time.Now().Add(RemoteHolderQuiet+time.Minute)); err != nil || p.Owner != "chatgpt-diag" {
+		t.Fatal("quiet remote holder must be releasable without two hours", p, err)
+	}
+	ended = true
+	if p, err := s.PreviewStaleRelease(root, time.Now()); err != nil || p.Owner != "chatgpt-diag" {
+		t.Fatal("ended agent_task must be releasable at once", p, err)
+	}
+	ended = false
 	bindGoneOwner(t, s, root)
-	if p, err := s.PreviewStaleRelease(root, time.Now()); err != nil || p.Owner != "codex-diag" {
-		t.Fatal("proved dead owner must not wait two hours", p, err)
+	if p, err := s.PreviewStaleRelease(root, time.Now()); err != nil || p.Owner != "chatgpt-diag" {
+		t.Fatal("proved dead owner must not wait", p, err)
 	}
-
 }
 
 func TestStaleReleaseNestedOrphan(t *testing.T) {

@@ -479,7 +479,7 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 	if e != nil {
 		return e
 	}
-	var out boundedOutput
+	var out suiteOutput
 	registered := heavy != nil
 	if spec.EnvBuild != nil {
 		// Register first: the environment build is part of this launch, and a
@@ -499,7 +499,7 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 				f.Close()
 			}
 			fmt.Fprintf(&out, "\n[mcpshka] environment build failed: %v\n", buildErr)
-			result := ExecutionResult{Pin: m.Pin, LaunchID: launchID, Identity: identity, ExitCode: 1, Output: strings.ToValidUTF8(string(out.data), "?"), ObservedAt: time.Now().UTC(), State: "EXITED_UNFENCED", Trust: "UNTRUSTED"}
+			result := ExecutionResult{Pin: m.Pin, LaunchID: launchID, Identity: identity, ExitCode: 1, Output: strings.ToValidUTF8(out.String(), "?"), ObservedAt: time.Now().UTC(), State: "EXITED_UNFENCED", Trust: "UNTRUSTED"}
 			if e := persistWorkerExit(ctx, func(export context.Context) error {
 				return c.WithPermitLock(export, m.Pin, func() error { return c.recordResult(export, result) })
 			}); e != nil {
@@ -600,7 +600,7 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 		if cmd.ProcessState != nil {
 			code = cmd.ProcessState.ExitCode()
 		}
-		output := strings.ToValidUTF8(string(out.data), "?")
+		output := strings.ToValidUTF8(out.String(), "?")
 		if childCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
 			code = 124
 			output += fmt.Sprintf("\n[mcpshka] suite stopped at its %ds timeout; output above is partial — rerun with a longer timeout_seconds\n", executionSeconds)
@@ -617,7 +617,7 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 		return ctx.Err()
 	}
 	if waitErr != nil {
-		return fmt.Errorf("worker execution failed: %w: %s", waitErr, strings.TrimSpace(string(out.data)))
+		return fmt.Errorf("worker execution failed: %w: %s", waitErr, strings.TrimSpace(out.String()))
 	}
 	return nil
 }

@@ -7,15 +7,34 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"mcpshka/internal/jobs"
+	"mcpshka/internal/agents"
 )
 
-// Stale recovery requires an exact departed process incarnation. Heartbeat
-// age, reboot timing and a finished task on the same path are not authority.
+// A holder bound to a local process is gone once that exact incarnation is
+// (PID, start ticks, boot). A remote chat holder has no process here, and
+// MCPshka is its only write path: deleting the record fences its token, so
+// it is released under the owner's Face ID once it has been silent for
+// RemoteHolderQuiet or its agent_task unit has ended, with no project job,
+// deployment or process in the worktree. Uncommitted files stay in place.
+// Requiring a PID proof for remote chats made their leases unreleasable;
+// the old 2 h wait stalled DIAG for hours (BUG-20261026-135).
+const RemoteHolderQuiet = 30 * time.Minute
+
+// endedAgentHolder proves the holder was an agent_task that has ended: its
+// record covers the lease and its unit is no longer active. Swapped by tests.
+var endedAgentHolder = func(root string, acquired, last time.Time) bool {
+	t, ok := agents.EndedTaskCovering(root, acquired, last)
+	if !ok {
+		return false
+	}
+	return exec.Command("/usr/bin/systemctl", "is-active", "--quiet", "mcpshka-agent-task-"+t.ID+".service").Run() != nil
+}
+
 type StaleReleasePlan struct {
 	Path          string    `json:"path"`
 	LeaseID       string    `json:"lease_id"`
@@ -81,10 +100,12 @@ func (s *Service) staleEvidence(path string, now time.Time) (StaleReleasePlan, [
 	if r.HeartbeatAt.After(last) {
 		last = r.HeartbeatAt
 	}
-	// Time and a missing job never prove that a remote chat has ended.
-	gone, err := (jobs.OwnerIdentity{PID: r.OwnerPID, BootID: r.OwnerBootID, StartTicks: r.OwnerStartTicks}).Gone()
-	if err != nil || !gone {
-		return StaleReleasePlan{}, nil, recoveryHold("owner_identity_unverified", root, "bound owner process may be alive or its PID/start/boot proof is missing", err)
+	if r.OwnerPID != 0 || r.OwnerStartTicks != 0 || r.OwnerBootID != "" {
+		if err := recoveryBoundOwner(r); err != nil {
+			return StaleReleasePlan{}, nil, err
+		}
+	} else if silent := now.Sub(last); silent < RemoteHolderQuiet && !endedAgentHolder(root, r.AcquiredAt, last) {
+		return StaleReleasePlan{}, nil, recoveryHold("remote_holder_recently_active", root, fmt.Sprintf("remote holder heartbeat %s ago, under %s: it may still be working; retry after the quiet period", silent.Round(time.Second), RemoteHolderQuiet), nil)
 	}
 	if err := s.recoveryQuiescent(root); err != nil {
 		return StaleReleasePlan{}, nil, err

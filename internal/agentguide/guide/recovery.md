@@ -6,7 +6,7 @@
 |---|---|
 | Потерян ответ acquire | Повтори ТОЧНО прежние `path`, `owner`, `idempotency_key`: вернётся текущий токен; stale receipt не воскрешает прежний lease |
 | Новый чат продолжает работу владельца | Восстанови прежний acquire по его ключу; обнови heartbeat своим токеном. Для добровольной передачи останови прежнего писателя и вызови `project_lease_resume path, token, owner, idempotency_key`: токен/execution ротируются, generation растёт, файлы сохраняются |
-| Совпадает только семейство owner, токена/ключа нет | Имя не является полномочием. Активный Face ID → `project_lease_admin_recovery_preview`; не создавай копию в `/tmp` |
+| Совпадает только семейство owner, токена/ключа нет | Имя не является полномочием. Удалённый чат молчит ≥ 30 мин (или его agent_task закончился) → Face ID `project_lease_admin_stale_preview` → `project_lease_admin_stale_release`; иначе HOLD `remote_holder_recently_active` с временем. Не создавай копию в `/tmp` |
 | Доказано завершение PID+start-time+boot владельца | `project_lease_admin_stale_preview` → `project_lease_admin_stale_release` с тем же планом; ожидания 2 ч нет. Нужны также полная проверка процессов, jobs и deployment |
 | Владелец удалённый/legacy и не привязан к процессу | Даже старый heartbeat не доказывает смерть. Face ID → recovery preview; `blockers`, `disposition`, `next_action` называют недостающие доказательства. Независимый оператор должен установить root-owned 0500 fence source/common Git; без него HOLD |
 | Recovery preview READY | `project_lease_admin_recover` с неизменённым планом и ключом. Передача — атомарный CAS + аудит; прежний токен теряет права. OS fence и writer gate остаются закрыты до независимой сверки оператором |

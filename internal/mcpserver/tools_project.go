@@ -12,6 +12,7 @@ import (
 	"mcpshka/internal/project"
 	"mcpshka/internal/projectprofile"
 	"mcpshka/internal/verify"
+	"path/filepath"
 	"strings"
 )
 
@@ -197,6 +198,11 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 				// An onboarded repository's own test workflow wins over marker guesses.
 				if p, perr := profiles.Plan(in.Path, "test"); perr == nil && p.Source != "builtin" {
 					plan, err = project.TestPlan{Root: p.Root, Kind: "profile", Command: p.Command, Args: p.Args, Reason: p.Source + " profile " + p.Profile + " test workflow"}, nil
+					// Sealed admission takes only immediate /root/repos children; a
+					// nested worktree used to surface as a bare POLICY_DENIED on make.
+					if filepath.Dir(p.Root) != "/root/repos" {
+						return ProjectTestResult{}, fmt.Errorf("sealed profile test needs a repository or sibling worktree directly under /root/repos, got %s: next_action: create the worktree as /root/repos/<project>-<name>, or pass packages/run for a targeted test", p.Root)
+					}
 				}
 			}
 			if err != nil {
