@@ -2,6 +2,24 @@
 import hashlib,pathlib,tempfile,types,unittest,json,io,sys,urllib.error
 SOURCE=pathlib.Path(__file__).parents[1]/'native/state-backup.py'
 class BackupTests(unittest.TestCase):
+ def test_drive_rate_limit_is_retried_with_backoff(self):
+  source=SOURCE.read_text().replace('/usr/local/libexec/mcpshka-state-store.py',str(SOURCE.with_name('state-store.py').resolve()))
+  m=types.ModuleType('backup');exec(compile(source,str(SOURCE),'exec'),m.__dict__)
+  calls=[];sleeps=[]
+  class Resp(io.BytesIO):
+   def __enter__(self):return self
+   def __exit__(self,*a):pass
+  def urlopen(req,timeout):
+   calls.append(1)
+   if len(calls)<3:raise urllib.error.HTTPError(req.full_url,403,'Forbidden',{},io.BytesIO(b'{"error":{"errors":[{"reason":"rateLimitExceeded"}]}}'))
+   return Resp(b'{"id":"x"}')
+  m.urllib.request.urlopen=urlopen
+  self.assertEqual(m.api('https://example.invalid','t',sleep=sleeps.append),b'{"id":"x"}')
+  self.assertEqual(sleeps,[2,4])
+  def denied(req,timeout):raise urllib.error.HTTPError(req.full_url,403,'Forbidden',{},io.BytesIO(b'{"error":"insufficientPermissions"}'))
+  m.urllib.request.urlopen=denied;sleeps.clear()
+  with self.assertRaises(urllib.error.HTTPError):m.api('https://example.invalid','t',sleep=sleeps.append)
+  self.assertEqual(sleeps,[])
  def test_encrypted_snapshot_download_and_restore(self):
   source=SOURCE.read_text().replace('/usr/local/libexec/mcpshka-state-store.py',str(SOURCE.with_name('state-store.py').resolve()))
   module=types.ModuleType('backup');exec(compile(source,str(SOURCE),'exec'),module.__dict__)

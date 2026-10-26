@@ -23,14 +23,28 @@ def get(identifier):
 def save(identifier,data):
  require_active();state.write(ROOT,'backups/'+identifier+'.json',(json.dumps(data,sort_keys=True)+'\n').encode())
 
-def api(url,token,data=None,content_type=None):
+def retryable(error):
+ # Google Drive answers quota pressure with 403 rateLimitExceeded/userRateLimitExceeded,
+ # 429 or 5xx and asks for exponential backoff (first daily backup 26.10 failed on it).
+ if error.code==429 or error.code>=500:return True
+ if error.code!=403:return False
+ try:body=error.read(4096).decode('utf-8','replace')
+ except Exception:return False
+ return 'ateLimitExceeded' in body
+
+def api(url,token,data=None,content_type=None,attempts=5,sleep=time.sleep):
  headers={'Authorization':'Bearer '+token}
  if content_type:headers['Content-Type']=content_type
- request=urllib.request.Request(url,data=data,headers=headers)
- with urllib.request.urlopen(request,timeout=30) as response:
-  raw=response.read(LIMIT+1)
-  if len(raw)>LIMIT:raise ValueError('network budget exceeded')
-  return raw
+ for attempt in range(attempts):
+  request=urllib.request.Request(url,data=data,headers=headers)
+  try:
+   with urllib.request.urlopen(request,timeout=30) as response:
+    raw=response.read(LIMIT+1)
+    if len(raw)>LIMIT:raise ValueError('network budget exceeded')
+    return raw
+  except urllib.error.HTTPError as error:
+   if attempt==attempts-1 or not retryable(error):raise
+   sleep(2**(attempt+1))
 
 def profile():
  p=state.safe_path(PROFILE)
