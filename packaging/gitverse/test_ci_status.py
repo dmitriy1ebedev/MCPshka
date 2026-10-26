@@ -189,6 +189,14 @@ class TestFailureDiagnosis(unittest.TestCase):
         self.assertTrue(value["jobs"][0].get("log_truncated"))
         self.assertTrue(any(j.get("excerpt_trimmed") for j in value["jobs"]))
 
+    def test_job_and_step_names_never_carry_the_token(self):
+        jobs = {"total_count": 1, "jobs": [{"id": 8, "name": "job " + SECRET, "status": "failure",
+                "steps": [{"name": "step " + SECRET, "status": "failure"}]}]}
+        routes = {m.URL + "/42/jobs": __import__("json").dumps(jobs).encode(), m.JOBS_URL + "/8/logs": b"FAIL"}
+        value = m.diagnose(self.get(routes), 42, SECRET)
+        self.assertNotIn(SECRET, __import__("json").dumps(value))
+        self.assertEqual(value["jobs"][0]["failed_steps"], ["step <redacted>"])
+
     def test_diagnosis_errors_never_change_state_or_leak(self):
         import urllib.error
         for routes in ({m.URL + "/42/jobs": urllib.error.HTTPError("u", 403, SECRET, {}, None)},

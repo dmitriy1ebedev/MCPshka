@@ -140,16 +140,16 @@ def excerpt(text, secret):
     return out[-MAX_LINES:]
 
 
-def summarize_jobs(payload):
+def summarize_jobs(payload, secret):
     if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
         raise ValueError("invalid_jobs_result")
     jobs = []
     for item in payload["jobs"][:12]:
         if not isinstance(item, dict) or type(item.get("id")) is not int:
             raise ValueError("invalid_job")
-        steps = [redact(str(s.get("name", "")), "")[:80] for s in item.get("steps") or []
+        steps = [redact(str(s.get("name", "")), secret)[:80] for s in item.get("steps") or []
                  if isinstance(s, dict) and s.get("status") == "failure"]
-        jobs.append({"id": item["id"], "name": redact(str(item.get("name", "")), "")[:80],
+        jobs.append({"id": item["id"], "name": redact(str(item.get("name", "")), secret)[:80],
                      "status": str(item.get("status", ""))[:24], "failed_steps": steps[:4]})
     return jobs
 
@@ -188,7 +188,7 @@ def diagnose(get, run_id, secret):
             data = res.read(LIMIT + 1)
             if res.status != 200 or len(data) > LIMIT:
                 raise ValueError("jobs_unavailable")
-        jobs = summarize_jobs(json.loads(data))
+        jobs = summarize_jobs(json.loads(data), secret)
         for job in [j for j in jobs if j["status"] == "failure"][:MAX_FAILED_JOBS]:
             try:
                 with get(JOBS_URL + "/" + str(job["id"]) + "/logs") as res:
