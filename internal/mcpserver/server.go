@@ -128,7 +128,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerCloudCodex(registry)
 	registerWorkYield(registry, manager, leases)
 	registerRecoveryDiagnosis(registry, manager, leases)
-	healthCollector := newHealthCollector(manager, controlService, systemdServices, dockerService, laneService, c.selfHeal)
+	healthCollector := newHealthCollector(manager, controlService, systemdServices, dockerService, laneService, registry, c.selfHeal)
 	missionReader := newMissionReader(manager)
 	missionController := mission.NewController(manager.Database(), git, func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
 		reader := registry.readers[name]
@@ -141,6 +141,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 		}
 		return object(out)
 	})
+	c.pipelines.OnTerminal = missionController.WorkflowCompleted
 	registerMissionTools(registry, missionReader, missionController)
 	registerMissionControllerTools(registry, missionController, idempotencyStore)
 	registerHealthTools(registry, healthCollector)

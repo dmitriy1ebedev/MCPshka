@@ -29,7 +29,7 @@ func storageRequest(args []string) (storagefabric.Request, error) {
 		return r, errors.New("trailing storage input")
 	}
 	switch r.Action {
-	case "providers", "auth_status", "auth_accept", "list", "stat", "mkdir", "upload", "download", "move", "rename", "trash", "status", "backup_plan", "backup_create", "backup_status", "backup_verify", "restore_plan":
+	case "providers", "auth_status", "auth_accept", "list", "stat", "mkdir", "upload", "download", "move", "rename", "trash", "status", "backup_plan", "backup_create", "backup_status", "backup_verify", "restore_plan", "health":
 	default:
 		return r, errors.New("storage action not allowlisted")
 	}

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/healthlayer"
 )
 
 // A client may keep the tools/list it fetched when its connector was added
@@ -102,6 +103,9 @@ func (c *clientCatalog) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 func (c *clientCatalog) observe(session, client, version string, first, last bool, names []string, now time.Time, schemas ...map[string]string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if _, started := c.pages[session]; !first && !started {
+		return
+	}
 	if first {
 		c.pages[session] = nil
 		c.schemas[session] = map[string]string{}
@@ -242,6 +246,52 @@ func (c *clientCatalog) hint(s mcp.Session, current []string, schemas ...map[str
 	}
 	return fmt.Sprintf("your client's last tools/list (%s) lacks %d of %d tools, e.g. %s: refresh the connector, or call them via tool_invoke / exec_start command=mcpshka args=[\"tool-invoke\",\"<tool>\",\"<arguments JSON>\"]",
 		e.LastList.Format(time.RFC3339), v.MissingCount, len(current), strings.Join(v.Missing[:min(5, len(v.Missing))], ", "))
+}
+
+func (c *clientCatalog) health(current []string, schemas map[string]string, manifest string) healthlayer.CatalogHealth {
+	h := healthlayer.CatalogHealth{CapabilityManifestHash: manifest, IndexStaleness: "unknown"}
+	if c == nil {
+		return h
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	known, allSchemas, mismatch, refresh := false, true, false, false
+	exposed := len(current)
+	missing := map[string]bool{}
+	count := 0
+	for _, entry := range c.entries {
+		if count == 16 {
+			h.Truncated = true
+			break
+		}
+		count++
+		known = true
+		v := c.view(entry, current, schemas)
+		exposed = min(exposed, v.ToolsSeen)
+		refresh = refresh || v.Stale
+		if v.SchemaMismatch == nil {
+			allSchemas = false
+		} else {
+			mismatch = mismatch || *v.SchemaMismatch
+		}
+		for _, name := range v.Missing {
+			if len(missing) < 8 {
+				missing[name] = true
+			}
+		}
+	}
+	if known {
+		h.ExposedCount = &exposed
+		h.ClientRefreshNeeded = &refresh
+		if allSchemas || mismatch {
+			h.SchemaMismatch = &mismatch
+		}
+	}
+	for name := range missing {
+		h.MissingActions = append(h.MissingActions, name)
+	}
+	slices.Sort(h.MissingActions)
+	return h
 }
 
 func toolSchemaHash(t *mcp.Tool) string {

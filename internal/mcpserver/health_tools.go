@@ -30,7 +30,7 @@ func healthSample(state string, v any) (healthlayer.Sample, error) {
 	raw, e := json.Marshal(v)
 	return healthlayer.Sample{State: state, Data: raw}, e
 }
-func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *systemdsvc.Service, docker *dockerops.Service, lane *laneprovider.Service, heal ...*selfheal.Service) *healthlayer.Collector {
+func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *systemdsvc.Service, docker *dockerops.Service, lane *laneprovider.Service, registry *toolRegistry, heal ...*selfheal.Service) *healthlayer.Collector {
 	probes := []healthlayer.Probe{
 		{Name: "control_path", Read: func(ctx context.Context) (healthlayer.Sample, error) {
 			v, e := control.Snapshot(ctx)
@@ -67,6 +67,9 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 			state := "ok"
 			summary := map[string]string{}
 			for _, c := range v.Containers {
+				if !healthlayer.CriticalContainer(c.Name) {
+					continue
+				}
 				status := c.State
 				if len(status) > 64 {
 					status = "unknown"
@@ -212,7 +215,8 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 		probes[i].NextSafeAction = healthAction(tool, map[string]any{})
 	}
 	probes = append(probes, blockerHealthProbes(brokerclient.Run)...)
-	return healthlayer.New(append(probes, missionHealthProbe(newMissionReader(m))))
+	probes = append(probes, missionHealthProbe(newMissionReader(m)))
+	return healthlayer.New(append(probes, providerHealthProbes(registry, m, brokerclient.Run)...))
 }
 func registerHealthTools(r *toolRegistry, collector *healthlayer.Collector) {
 	addTool(r, &mcp.Tool{Name: "health_snapshot", OutputSchema: healthOutputSchema(), Description: "Bounded on-demand read-only P8 aggregate. Fixed sources, one concurrent collection, 15s cache, 16s collection deadline and 16KiB output. Missing/stale data stays explicit; consecutive failures are process-local. Includes a compact mission progress/blocker summary, broker version, bounded executor permit/unit age and separate Codex/Claude authorization/quota evidence. Every non-ok source includes freshness and a read-only next_safe_action. Aggregate degradation does not change individual tunnel/Docker states. LANE health is read without probes or network changes; DIAG readiness comes from its fixed capabilities/version CLI. No background monitor, retries or repairs.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, healthlayer.Report, error) {

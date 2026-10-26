@@ -23,6 +23,14 @@ func TestClientCatalogDetectsSameNameSchemaDrift(t *testing.T) {
 	}
 }
 
+func TestClientCatalogOrphanPageCannotReplaceCompleteEvidence(t *testing.T) {
+	c := newClientCatalog("")
+	c.observe("new-session", "codex", "1", false, true, []string{"project_test"}, time.Now(), map[string]string{"project_test": "schema"})
+	if len(c.status([]string{"project_test"}).Clients) != 0 {
+		t.Fatal("orphan page became a complete listing")
+	}
+}
+
 func TestClientCatalogLegacySchemaEvidenceStaysUnknown(t *testing.T) {
 	c := newClientCatalog("")
 	names := []string{"project_test"}
