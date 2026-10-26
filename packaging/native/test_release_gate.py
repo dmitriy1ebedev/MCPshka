@@ -8,6 +8,7 @@ import sqlite3
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location('release_gate', Path(__file__).with_name('release-gate.py'))
 gate = importlib.util.module_from_spec(spec)
@@ -69,6 +70,23 @@ class GateRetentionTests(unittest.TestCase):
             path = authority / ('a' * 64) / 'helper.sh'
             (pid / 'cmdline').write_bytes(b'/bin/bash\0' + str(path).encode() + b'\0deploy\0')
             self.assertEqual(gate.active_gate_paths(authority, proc), {'a' * 64})
+
+    def test_active_gate_paths_skips_a_process_that_exits_mid_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            authority = base / 'gates'
+            proc = base / 'proc'
+            (proc / '7').mkdir(parents=True)
+            (proc / '7' / 'cmdline').write_bytes(b'/bin/sh\0' + str(authority / ('b' * 64) / 'x').encode() + b'\0')
+            (proc / '9').mkdir()
+            real_open = Path.open
+
+            def vanishing(self, *args, **kwargs):
+                if self.parent.name == '9':
+                    raise ProcessLookupError(3, 'No such process')
+                return real_open(self, *args, **kwargs)
+            with mock.patch.object(Path, 'open', vanishing):
+                self.assertEqual(gate.active_gate_paths(authority, proc), {'b' * 64})
 
     def test_gate_retention_mtime_count_pins_and_unknown(self):
         from unittest.mock import patch

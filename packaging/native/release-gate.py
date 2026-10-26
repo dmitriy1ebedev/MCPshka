@@ -685,7 +685,9 @@ def active_gate_paths(authority, proc=Path('/proc')):
         try:
             with (entry / 'cmdline').open('rb') as stream:
                 raw = stream.read(32769)
-        except FileNotFoundError:
+        except (FileNotFoundError, ProcessLookupError):
+            # The process exited between listing /proc and reading it (ESRCH
+            # on a busy host): it can no longer hold a gate path.
             continue
         if len(raw) > 32768:
             raise ValueError('gate launcher arguments budget: HOLD')
