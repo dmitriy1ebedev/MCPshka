@@ -201,7 +201,12 @@ func TestNestedWorkloads(t *testing.T) {
 		argv = append(append(append([]string{}, argv[:end]...), extra...), argv[end:]...)
 		deadline := 20 * time.Second
 		if profile == "project-test-v1" {
+			// A cold Go build in the sandbox takes ~1 min on a cloud runner
+			// and over 3 min on a loaded ARM box (BUG-20261026-119).
 			deadline = 180 * time.Second
+			if d, err := time.ParseDuration(os.Getenv("MCPSHKA_SANDBOX_E2E_GO_TIMEOUT")); err == nil && d > 0 {
+				deadline = d
+			}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), deadline)
 		defer cancel()
