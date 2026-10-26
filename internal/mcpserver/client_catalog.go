@@ -21,12 +21,13 @@ import (
 // connector refresh worked (client_catalog_status).
 
 type ClientCatalogEntry struct {
-	Client    string    `json:"client"`
-	Version   string    `json:"version,omitempty"`
-	FirstSeen time.Time `json:"first_seen"`
-	LastList  time.Time `json:"last_list"`
-	Lists     int       `json:"lists"`
-	Tools     []string  `json:"tools"`
+	Client    string            `json:"client"`
+	Version   string            `json:"version,omitempty"`
+	FirstSeen time.Time         `json:"first_seen"`
+	LastList  time.Time         `json:"last_list"`
+	Lists     int               `json:"lists"`
+	Tools     []string          `json:"tools"`
+	Schemas   map[string]string `json:"schemas,omitempty"`
 }
 
 type clientCatalog struct {
@@ -34,11 +35,12 @@ type clientCatalog struct {
 	path    string
 	entries map[string]*ClientCatalogEntry
 	// pages collects a paginated listing per session until its last page.
-	pages map[string][]string
+	pages   map[string][]string
+	schemas map[string]map[string]string
 }
 
 func newClientCatalog(path string) *clientCatalog {
-	c := &clientCatalog{path: path, entries: map[string]*ClientCatalogEntry{}, pages: map[string][]string{}}
+	c := &clientCatalog{path: path, entries: map[string]*ClientCatalogEntry{}, pages: map[string][]string{}, schemas: map[string]map[string]string{}}
 	if raw, err := os.ReadFile(path); err == nil && len(raw) <= 4<<20 {
 		var list []*ClientCatalogEntry
 		if json.Unmarshal(raw, &list) == nil {
@@ -87,21 +89,29 @@ func (c *clientCatalog) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 			cursor = p.Cursor
 		}
 		names := make([]string, 0, len(list.Tools))
+		schemas := map[string]string{}
 		for _, t := range list.Tools {
 			names = append(names, t.Name)
+			schemas[t.Name] = toolSchemaHash(t)
 		}
-		c.observe(ss.ID(), client, version, cursor == "", list.NextCursor == "", names, time.Now().UTC())
+		c.observe(ss.ID(), client, version, cursor == "", list.NextCursor == "", names, time.Now().UTC(), schemas)
 		return res, err
 	}
 }
 
-func (c *clientCatalog) observe(session, client, version string, first, last bool, names []string, now time.Time) {
+func (c *clientCatalog) observe(session, client, version string, first, last bool, names []string, now time.Time, schemas ...map[string]string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if first {
 		c.pages[session] = nil
+		c.schemas[session] = map[string]string{}
 	}
 	c.pages[session] = append(c.pages[session], names...)
+	if len(schemas) > 0 {
+		for name, hash := range schemas[0] {
+			c.schemas[session][name] = hash
+		}
+	}
 	if !last {
 		return
 	}
@@ -113,6 +123,8 @@ func (c *clientCatalog) observe(session, client, version string, first, last boo
 		c.entries[client] = e
 	}
 	e.Version, e.LastList, e.Tools = version, now, seen
+	e.Schemas = c.schemas[session]
+	delete(c.schemas, session)
 	e.Lists++
 	c.saveLocked()
 }
@@ -143,15 +155,17 @@ func (c *clientCatalog) saveLocked() {
 }
 
 type ClientCatalogView struct {
-	Client       string    `json:"client"`
-	Version      string    `json:"version,omitempty"`
-	FirstSeen    time.Time `json:"first_seen"`
-	LastList     time.Time `json:"last_list"`
-	Lists        int       `json:"lists"`
-	ToolsSeen    int       `json:"tools_seen"`
-	MissingCount int       `json:"missing_count"`
-	Missing      []string  `json:"missing,omitempty"`
-	Stale        bool      `json:"stale"`
+	SchemaMismatch      *bool     `json:"schema_mismatch"`
+	ClientRefreshNeeded bool      `json:"client_refresh_needed"`
+	Client              string    `json:"client"`
+	Version             string    `json:"version,omitempty"`
+	FirstSeen           time.Time `json:"first_seen"`
+	LastList            time.Time `json:"last_list"`
+	Lists               int       `json:"lists"`
+	ToolsSeen           int       `json:"tools_seen"`
+	MissingCount        int       `json:"missing_count"`
+	Missing             []string  `json:"missing,omitempty"`
+	Stale               bool      `json:"stale"`
 }
 
 type ClientCatalogStatus struct {
@@ -160,7 +174,7 @@ type ClientCatalogStatus struct {
 	NextAction  string              `json:"next_action"`
 }
 
-func (c *clientCatalog) view(e *ClientCatalogEntry, current []string) ClientCatalogView {
+func (c *clientCatalog) view(e *ClientCatalogEntry, current []string, schemas ...map[string]string) ClientCatalogView {
 	v := ClientCatalogView{Client: e.Client, Version: e.Version, FirstSeen: e.FirstSeen, LastList: e.LastList, Lists: e.Lists, ToolsSeen: len(e.Tools)}
 	for _, name := range current {
 		if _, found := slices.BinarySearch(e.Tools, name); !found {
@@ -171,18 +185,38 @@ func (c *clientCatalog) view(e *ClientCatalogEntry, current []string) ClientCata
 		}
 	}
 	v.Stale = v.MissingCount > 0
+	if len(schemas) > 0 && len(e.Schemas) > 0 {
+		mismatch := false
+		complete := true
+		for _, name := range current {
+			old, ok := e.Schemas[name]
+			latest, present := schemas[0][name]
+			if !ok || !present {
+				complete = false
+				continue
+			}
+			if old != latest {
+				mismatch = true
+			}
+		}
+		if mismatch || complete {
+			v.SchemaMismatch = &mismatch
+		}
+		v.Stale = v.Stale || mismatch
+	}
+	v.ClientRefreshNeeded = v.Stale
 	return v
 }
 
-func (c *clientCatalog) status(current []string) ClientCatalogStatus {
+func (c *clientCatalog) status(current []string, schemas ...map[string]string) ClientCatalogStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	out := ClientCatalogStatus{ServerTools: len(current), NextAction: "every recorded client has the whole catalog"}
 	for _, e := range c.entries {
-		v := c.view(e, current)
+		v := c.view(e, current, schemas...)
 		out.Clients = append(out.Clients, v)
 		if v.Stale {
-			out.NextAction = "a client lists fewer tools than the server has: refresh its connector (ChatGPT: Settings → Connectors → MCPshka → refresh), meanwhile it reaches them with tool_invoke or exec_start command=mcpshka args=[\"tool-invoke\",…]"
+			out.NextAction = "a client has missing tools or changed schemas: refresh its connector (ChatGPT: Settings → Connectors → MCPshka → refresh), meanwhile it reaches them with tool_invoke or exec_start command=mcpshka args=[\"tool-invoke\",…]"
 		}
 	}
 	slices.SortFunc(out.Clients, func(a, b ClientCatalogView) int { return strings.Compare(a.Client, b.Client) })
@@ -191,7 +225,7 @@ func (c *clientCatalog) status(current []string) ClientCatalogStatus {
 
 // hint is the sentence capabilities_bootstrap gives a client whose own last
 // listing misses tools.
-func (c *clientCatalog) hint(s mcp.Session, current []string) string {
+func (c *clientCatalog) hint(s mcp.Session, current []string, schemas ...map[string]string) string {
 	_, client, _ := sessionClient(s)
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -199,12 +233,26 @@ func (c *clientCatalog) hint(s mcp.Session, current []string) string {
 	if e == nil {
 		return ""
 	}
-	v := c.view(e, current)
+	v := c.view(e, current, schemas...)
 	if !v.Stale {
 		return ""
 	}
+	if v.SchemaMismatch != nil && *v.SchemaMismatch {
+		return "CLIENT_SCHEMA_STALE: your client's listed tool schemas have changed; refresh the connector or use tool_resolve with the current revision and tool_invoke"
+	}
 	return fmt.Sprintf("your client's last tools/list (%s) lacks %d of %d tools, e.g. %s: refresh the connector, or call them via tool_invoke / exec_start command=mcpshka args=[\"tool-invoke\",\"<tool>\",\"<arguments JSON>\"]",
 		e.LastList.Format(time.RFC3339), v.MissingCount, len(current), strings.Join(v.Missing[:min(5, len(v.Missing))], ", "))
+}
+
+func toolSchemaHash(t *mcp.Tool) string {
+	return capabilityHash(struct{ Input, Output any }{t.InputSchema, t.OutputSchema})
+}
+func (r *toolRegistry) capabilitySchemas() map[string]string {
+	out := map[string]string{}
+	for name, t := range r.catalog {
+		out[name] = toolSchemaHash(t)
+	}
+	return out
 }
 
 func registerClientCatalogTool(r *toolRegistry) {
@@ -214,6 +262,6 @@ func registerClientCatalogTool(r *toolRegistry) {
 		Description: "Which MCP clients (ChatGPT, Claude, Codex…) fetched tools/list, when, and which tools each client's last listing lacks. Use it to prove a connector refresh worked or to see why a chat agent cannot find a tool.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, _ EmptyInput) (*mcp.CallToolResult, ClientCatalogStatus, error) {
-		return nil, r.clients.status(r.capabilityNames()), nil
+		return nil, r.clients.status(r.capabilityNames(), r.capabilitySchemas()), nil
 	})
 }
