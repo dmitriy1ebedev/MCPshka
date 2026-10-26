@@ -227,3 +227,28 @@ func TestPlanAddsExactlyTheChosenEntitiesAndReportsStale(t *testing.T) {
 		t.Fatalf("apply added more than chosen: %v", f.lists["ya"])
 	}
 }
+
+func TestDomainTargetSkipsUnreadableBridgesButEntryTargetRefuses(t *testing.T) {
+	f := newFake(t)
+	in, _ := Load(t.Context(), f)
+	p, err := Plan(in, []string{"homekit"}, []string{"light.new"})
+	if err != nil || len(p.Targets) != 1 || p.Targets[0].EntryID != "hk" || p.Targets[0].Keep != 1 {
+		t.Fatalf("domain target must plan only the readable bridge: %+v %v", p, err)
+	}
+	if len(p.Warnings) < 2 {
+		t.Fatalf("skipped YAML/accessory bridges must be reported: %v", p.Warnings)
+	}
+	if _, err := Plan(in, []string{"yml"}, []string{"light.new"}); err == nil {
+		t.Fatal("an explicitly named unreadable bridge must refuse")
+	}
+	saves := f.saves
+	if _, err := Apply(t.Context(), f, p.Digest, []string{"homekit"}, []string{"light.new"}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(uniqueSorted(f.lists["hk"]), []string{"light.new", "light.old"}) || !slices.Equal(f.lists["ya"], []string{"light.old", "sensor.t"}) {
+		t.Fatalf("only the HomeKit bridge may change, keeping its entries: %v", f.lists)
+	}
+	if f.saves != saves+1 {
+		t.Fatalf("YAML/accessory bridges must not be saved: %d saves", f.saves-saves)
+	}
+}

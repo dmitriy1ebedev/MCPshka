@@ -106,5 +106,86 @@ class TestCIStatus(unittest.TestCase):
                 m.interpret(payload, BRANCH, SHA)
 
 
+class FakeRes:
+    def __init__(self, body, status=200):
+        self.body, self.status = body, status
+
+    def __enter__(self):
+        import io
+        self.io = io.BytesIO(self.body)
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def read(self, n=-1):
+        return self.io.read(n)
+
+
+SECRET = "gvsecret" + "x" * 32
+JOBS = {"total_count": 2, "jobs": [
+    {"id": 7, "name": "snapshot-contracts", "status": "success", "steps": []},
+    {"id": 8, "name": "release-suite", "status": "failure",
+     "steps": [{"name": "Go vet and full tests", "status": "failure"}]}]}
+LOG = "\n".join(["2026-10-26T13:31:43.49Z ok  \tmcpshka/internal/a\t0.1s"] * 5000 + [
+    "2026-10-26T13:31:43.49Z --- FAIL: TestX (0.00s)",
+    "2026-10-26T13:31:43.49Z x_test.go:18: got " + SECRET,
+    "Authorization: Bearer abc.def",
+    "fetch https://user:pw@example.invalid/repo exit code 128",
+    "##[error]Process completed with exit code 1."]).encode()
+
+
+class TestFailureDiagnosis(unittest.TestCase):
+    def get(self, routes):
+        def get(url):
+            body = routes[url]
+            if isinstance(body, Exception):
+                raise body
+            return FakeRes(body)
+        return get
+
+    def routes(self, log=LOG):
+        return {m.URL + "/42/jobs": __import__("json").dumps(JOBS).encode(),
+                m.JOBS_URL + "/8/logs": log}
+
+    def test_failed_job_excerpt_is_bounded_and_redacted(self):
+        value = m.diagnose(self.get(self.routes()), 42, SECRET)
+        failed = [j for j in value["jobs"] if j["status"] == "failure"]
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0]["failed_steps"], ["Go vet and full tests"])
+        text = "\n".join(failed[0]["excerpt"])
+        self.assertIn("--- FAIL: TestX", text)
+        self.assertIn("x_test.go:18", text)
+        self.assertIn("exit code 1", text)
+        for leak in (SECRET, "abc.def", "user:pw", "\tmcpshka/internal/a"):
+            self.assertNotIn(leak, text)
+        self.assertNotIn("excerpt", value["jobs"][0])
+        self.assertLessEqual(len(failed[0]["excerpt"]), m.MAX_LINES)
+        self.assertTrue(all(len(x) <= m.MAX_LINE for x in failed[0]["excerpt"]))
+
+    def test_worst_case_report_fits_forgeci_budget(self):
+        noisy = "\n".join("--- FAIL: T%d %s" % (i, "y" * 400) for i in range(5000)).encode()
+        jobs = {"total_count": 20, "jobs": [{"id": i, "name": "j" * 200, "status": "failure",
+                "steps": [{"name": "s" * 200, "status": "failure"}] * 10} for i in range(30)]}
+        routes = {m.URL + "/42/jobs": __import__("json").dumps(jobs).encode()}
+        routes.update({m.JOBS_URL + "/%d/logs" % i: noisy for i in range(30)})
+        value = m.interpret(result(state="failure"), BRANCH, SHA)
+        value["failure"] = m.diagnose(self.get(routes), 42, SECRET)
+        self.assertLess(len(__import__("json").dumps(value, sort_keys=True)), 16384)
+
+    def test_diagnosis_errors_never_change_state_or_leak(self):
+        import urllib.error
+        for routes in ({m.URL + "/42/jobs": urllib.error.HTTPError("u", 403, SECRET, {}, None)},
+                       {m.URL + "/42/jobs": ValueError("boom " + SECRET)},
+                       {m.URL + "/42/jobs": b"not json"},
+                       dict(self.routes(), **{m.JOBS_URL + "/8/logs": OSError(SECRET)})):
+            value = m.diagnose(self.get(routes), 42, SECRET)
+            self.assertNotIn(SECRET, __import__("json").dumps(value))
+        self.assertEqual(m.diagnose(self.get({m.URL + "/42/jobs": urllib.error.HTTPError(
+            "u", 403, "x", {}, None)}), 42, SECRET)["code"], "http_403")
+        value = m.interpret(result(state="failure"), BRANCH, SHA)
+        self.assertEqual(value["state"], "HOLD")
+
+
 if __name__ == "__main__":
     unittest.main()

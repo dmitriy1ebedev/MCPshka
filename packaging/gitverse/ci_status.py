@@ -12,6 +12,7 @@ import urllib.request
 
 TOKEN = "/var/lib/mcpshka/gitverse/api_token"
 URL = "https://api.gitverse.ru/repos/dmitriy_1ebedev/mcpshka/actions/runs"
+JOBS_URL = "https://api.gitverse.ru/repos/dmitriy_1ebedev/mcpshka/actions/jobs"
 LIMIT = 128 * 1024
 SHA = re.compile(r"[0-9a-f]{40}\Z")
 BRANCH = re.compile(r"mcpshka-snapshots/[0-9a-f]{40}\Z")
@@ -99,6 +100,91 @@ def interpret(payload, branch, expected):
             "trust": "UNTRUSTED", "deploy_authorized": False}
 
 
+# Failure diagnosis: aggregate "failure" alone left agents blind (request
+# 1ee12d3aaf37ec26). Read the failed run's jobs and a bounded, redacted
+# excerpt of failed job logs. Diagnosis never changes the observed state.
+LOG_SCAN = 4 * 1024 * 1024
+LOG_TAIL = 256 * 1024
+MAX_FAILED_JOBS = 2
+MAX_LINES = 20
+MAX_LINE = 160
+SIGNAL = re.compile(r"--- FAIL|^FAIL\b|^panic:|##\[error\]|_test\.go:\d+|\btimed out\b|"
+                    r"\bexit (?:code|status) \d+|Traceback|Error:|\[build failed\]")
+STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
+REDACT = [re.compile(r"(?i)(bearer|token|authorization|password|secret)([\s:=\"']+)\S+"),
+          re.compile(r"://[^/\s@]+@"),
+          re.compile(r"\b[A-Za-z0-9_\-]{48,}\b")]
+
+
+def redact(line, secret):
+    if secret:
+        line = line.replace(secret, "<redacted>")
+    line = REDACT[0].sub(lambda m: m.group(1) + m.group(2) + "<redacted>", line)
+    line = REDACT[1].sub("://<redacted>@", line)
+    line = REDACT[2].sub("<redacted>", line)
+    return line[:MAX_LINE]
+
+
+def excerpt(text, secret):
+    """Signal lines of a log tail: test failures, errors, exit codes."""
+    out = []
+    for raw in text.splitlines():
+        line = STAMP.sub("", raw).strip()
+        if line and SIGNAL.search(line):
+            line = redact(line, secret)
+            if not out or out[-1] != line:
+                out.append(line)
+    return out[-MAX_LINES:]
+
+
+def summarize_jobs(payload):
+    if not isinstance(payload, dict) or not isinstance(payload.get("jobs"), list):
+        raise ValueError("invalid_jobs_result")
+    jobs = []
+    for item in payload["jobs"][:12]:
+        if not isinstance(item, dict) or type(item.get("id")) is not int:
+            raise ValueError("invalid_job")
+        steps = [str(s.get("name", ""))[:80] for s in item.get("steps") or []
+                 if isinstance(s, dict) and s.get("status") == "failure"]
+        jobs.append({"id": item["id"], "name": str(item.get("name", ""))[:80],
+                     "status": str(item.get("status", ""))[:24], "failed_steps": steps[:4]})
+    return jobs
+
+
+def read_tail(res):
+    seen, tail = 0, b""
+    while seen < LOG_SCAN:
+        chunk = res.read(64 * 1024)
+        if not chunk:
+            break
+        seen += len(chunk)
+        tail = (tail + chunk)[-LOG_TAIL:]
+    return tail.decode("utf-8", "replace")
+
+
+def diagnose(get, run_id, secret):
+    try:
+        with get(URL + "/" + str(run_id) + "/jobs") as res:
+            data = res.read(LIMIT + 1)
+            if res.status != 200 or len(data) > LIMIT:
+                raise ValueError("jobs_unavailable")
+        jobs = summarize_jobs(json.loads(data))
+        for job in [j for j in jobs if j["status"] == "failure"][:MAX_FAILED_JOBS]:
+            try:
+                with get(JOBS_URL + "/" + str(job["id"]) + "/logs") as res:
+                    if res.status != 200:
+                        raise ValueError("log_unavailable")
+                    job["excerpt"] = excerpt(read_tail(res), secret)
+            except Exception:
+                job["log_code"] = "log_unavailable"
+        return {"run_id": run_id, "jobs": jobs}
+    except urllib.error.HTTPError as exc:
+        return {"run_id": run_id, "code": "http_" + str(exc.code)}
+    except Exception as exc:
+        code = str(exc)
+        return {"run_id": run_id, "code": code if re.fullmatch(r"[a-z_]+", code) else "provider_unverified"}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--branch", required=True)
@@ -111,13 +197,15 @@ def main():
         # GitVerse currently responds HTTP 400 to slash-containing snapshot
         # branch filters. Filter exact ref and SHA locally; incomplete pages HOLD.
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+
+        def get(url):
+            return opener.open(urllib.request.Request(url, headers={
+                "Authorization": "Bearer " + secret,
+                "Accept": "application/vnd.gitverse.object+json;version=latest"}), timeout=12)
         runs, total = [], None
         for page in range(1, MAX_PAGES + 1):
             query = urllib.parse.urlencode({"per_page": str(PER_PAGE), "page": str(page)})
-            req = urllib.request.Request(URL + "?" + query, headers={
-                "Authorization": "Bearer " + secret,
-                "Accept": "application/vnd.gitverse.object+json;version=latest"})
-            with opener.open(req, timeout=12) as res:
+            with get(URL + "?" + query) as res:
                 if res.status != 200:
                     raise ValueError("provider_http_error")
                 data = res.read(LIMIT + 1)
@@ -131,6 +219,8 @@ def main():
             if len(payload["workflow_runs"]) < PER_PAGE or (type(total) is int and len(runs) >= total):
                 break
         report = interpret({"total_count": total, "workflow_runs": runs}, args.branch, args.expected_head)
+        if report["runs"] and report["runs"][0]["conclusion"] == "failure":
+            report["failure"] = diagnose(get, report["runs"][0]["id"], secret)
         print(json.dumps(report, sort_keys=True))
         return 0
     except FileNotFoundError:

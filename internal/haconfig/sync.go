@@ -75,7 +75,10 @@ func Plan(in Inventory, targets, only []string) (SyncPlan, error) {
 			continue
 		}
 		if ex.Error != "" {
-			if len(targets) == 0 {
+			// Only an entry named by its id must be readable; a domain target
+			// (homekit) skips YAML-managed or single-accessory bridges of that
+			// domain instead of refusing the whole plan.
+			if !slices.Contains(targets, ex.EntryID) {
 				p.Warnings = append(p.Warnings, ex.Title+": skipped — "+ex.Error)
 				continue
 			}
