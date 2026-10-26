@@ -11,7 +11,7 @@ import (
 )
 
 func TestBackupWorkflowCheckpointAndRestoreRemainStaged(t *testing.T) {
-	dir := t.TempDir()
+	dir := privateTempDir(t)
 	e := Engine{Dir: dir}
 	id := strings.Repeat("a", 32)
 	op := operation{Request: Request{Action: "backup_create", Owner: "owner", Provider: "drive"}, Result: Result{ID: id, State: "verified", SHA256: strings.Repeat("b", 64), Entries: json.RawMessage(`{"version":1,"bundles":[]}`)}}
@@ -37,7 +37,7 @@ func TestBackupWorkflowCheckpointAndRestoreRemainStaged(t *testing.T) {
 }
 
 func TestBackupWorkerRejectsFutureContractBeforeWriting(t *testing.T) {
-	e := Engine{Dir: t.TempDir()}
+	e := Engine{Dir: privateTempDir(t)}
 	id := strings.Repeat("f", 32)
 	op := operation{Request: Request{Action: "backup_create", Owner: "owner"}, Result: Result{ID: id, State: "pending", Workflow: &Workflow{Schema: "mcpshka.backup/v999"}}}
 	if err := e.save(op); err != nil {
@@ -54,7 +54,7 @@ func TestBackupWorkerRejectsFutureContractBeforeWriting(t *testing.T) {
 }
 
 func TestStorageHealthUnknownAndVerifiedEvidence(t *testing.T) {
-	e := Engine{Dir: t.TempDir(), Vault: Vault{Dir: t.TempDir()}}
+	e := Engine{Dir: privateTempDir(t), Vault: Vault{Dir: privateTempDir(t)}}
 	result, err := e.Do(context.Background(), Request{Action: "health", Owner: "observer"})
 	if err != nil {
 		t.Fatal(err)
@@ -80,4 +80,15 @@ func TestStorageHealthUnknownAndVerifiedEvidence(t *testing.T) {
 	if json.Unmarshal(result.Entries, &h) != nil || err != nil || h.BackupFreshness != "stale" {
 		t.Fatal(h, err)
 	}
+}
+
+// privateTempDir is a storage directory as production requires it (0700,
+// owned): CI runners may create test temp dirs group/world-accessible.
+func privateTempDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
 }
