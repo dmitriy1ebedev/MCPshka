@@ -23,6 +23,11 @@ func providerHealthProbes(r *toolRegistry, m *jobs.Manager, run healthBrokerRunn
 					h = observed
 				}
 			}
+			if m != nil && m.Database() != nil {
+				if err := mergeStateBackupHealth(ctx, m.Database(), &h, time.Now().UTC()); err != nil {
+					return healthlayer.Sample{}, err
+				}
+			}
 			sample, err := healthSample(h.State, h)
 			sample.ObservedAt = h.CapturedAt
 			return sample, err
