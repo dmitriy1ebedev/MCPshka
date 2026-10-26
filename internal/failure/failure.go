@@ -36,6 +36,7 @@ func (a Action) String() string { b, _ := json.Marshal(a); return string(b) }
 
 type Error struct {
 	Class          Class  `json:"class"`
+	Disposition    string `json:"disposition"`
 	Code           string `json:"reason_code"`
 	Site           string `json:"site"`
 	Message        string `json:"message"`
@@ -55,7 +56,7 @@ func (e *Error) Error() string {
 	if e.cause != nil {
 		message += ": " + e.cause.Error()
 	}
-	return fmt.Sprintf("[%s] %s at %s: %s%s; next_safe_action: %s", e.Class, e.Code, e.Site, message, budget, e.NextSafeAction.String())
+	return fmt.Sprintf("[%s] %s at %s: %s%s; disposition=%s; next_safe_action: %s", e.Class, e.Code, e.Site, message, budget, Disposition(e.Class), e.NextSafeAction.String())
 }
 func (e *Error) Unwrap() error        { return e.cause }
 func (e *Error) Is(target error) bool { return e.Hold && target == ErrHold }
@@ -102,7 +103,7 @@ func NewHold(class Class, code, site, message string, cause error) *Error {
 		class = Transient
 		code = "CONTEXT_CANCELED"
 	}
-	e := &Error{Class: class, Code: code, Site: site, Message: message, NextSafeAction: DefaultAction(class), Hold: true, cause: cause}
+	e := &Error{Class: class, Disposition: Disposition(class), Code: code, Site: site, Message: message, NextSafeAction: DefaultAction(class), Hold: true, cause: cause}
 	if class == Deadline || errors.Is(cause, context.Canceled) {
 		n := int64(0)
 		e.BudgetMillis = &n

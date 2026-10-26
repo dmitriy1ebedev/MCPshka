@@ -37,7 +37,7 @@ type classifiedError struct {
 }
 
 func (e *classifiedError) Error() string {
-	return "[" + string(e.class) + "] " + e.err.Error() + " — next_safe_action: " + e.next
+	return "[" + string(e.class) + "] " + e.err.Error() + " — disposition=" + failure.Disposition(failure.Class(e.class)) + "; next_safe_action: " + e.next
 }
 
 func (e *classifiedError) Unwrap() error { return e.err }
@@ -78,6 +78,11 @@ func classifyFailure(err error) error {
 		return failure.Context(context.Background(), "mcpserver.classifyFailure", 0, err)
 	}
 	text := strings.ToLower(err.Error())
+	if strings.Contains(text, "lease receipt") || strings.Contains(text, "resume receipt is stale") {
+		e := failure.NewHold(failure.EvidenceMissing, "STALE_LEASE_RECEIPT", "lease.reconcile", "cached ownership is no longer current; inspect holder before acquiring again", err)
+		e.NextSafeAction = failure.Action{Tool: "tool_resolve", Arguments: map[string]any{"goal": "project_context"}}
+		return e
+	}
 	// The caller's own lease went silent: its next step is a heartbeat with
 	// the token it holds, not waiting for "another owner".
 	if strings.Contains(text, "lease heartbeat is stale") {

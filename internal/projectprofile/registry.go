@@ -221,3 +221,41 @@ func makeTarget(path, target string) bool {
 	}
 	return false
 }
+
+// RecoveryAuthority accepts only operator registration or a built-in profile;
+// repository-writable profiles alone cannot expand the root recovery scope.
+func RecoveryAuthority(root string, db *statestore.DB) error {
+	common, err := gitCommonDir(root)
+	if err != nil {
+		return err
+	}
+	if db == nil {
+		return errors.New("registered project authority unavailable: HOLD")
+	}
+	key, err := registryKey(root)
+	if err != nil {
+		return err
+	}
+	raw, err := db.Get(key)
+	if err == nil {
+		var r registeredProfile
+		if json.Unmarshal(raw, &r) != nil || r.CommonDir != common || validateProfile(r.Profile) != nil {
+			return errors.New("registered Git authority mismatch: HOLD")
+		}
+		return nil
+	}
+	if !os.IsNotExist(err) {
+		return err
+	}
+	s := New(nil)
+	detected, err := s.projects.Detect(root)
+	if err != nil || detected.Root != root {
+		return errors.New("canonical registered repository required: HOLD")
+	}
+	for _, profile := range s.builtins {
+		if validateMatch(profile.Match, detected) == nil {
+			return nil
+		}
+	}
+	return errors.New("operator project registration required: HOLD")
+}

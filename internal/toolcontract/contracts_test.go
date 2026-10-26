@@ -38,3 +38,12 @@ func TestAllMutationContractsValidate(t *testing.T) {
 		t.Fatal("unexpected contract")
 	}
 }
+
+func TestLeaseRecoveryContractsReplayOnlyJournaledMutations(t *testing.T) {
+	for _, name := range []string{"project_lease_resume", "project_lease_admin_recover", "project_lease_admin_stale_release"} {
+		c, ok := Contracts[name]
+		if !ok || !c.ReplayPending {
+			t.Fatal("journaled recovery cannot reconcile lost reply", name)
+		}
+	}
+}

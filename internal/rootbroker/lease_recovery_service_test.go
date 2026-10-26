@@ -25,7 +25,7 @@ func TestLegacyLeaseWorkerBoundaries(t *testing.T) {
 		t.Fatal("unstable request identity")
 	}
 	joined := strings.Join(command, "\n")
-	for _, required := range []string{"--pipe", "--wait", "RuntimeMaxSec=45s", "MemoryMax=128M", "CPUQuota=50%", "TasksMax=16", "KillMode=control-group", "NoNewPrivileges=yes", "PrivateNetwork=yes", "ProtectHome=tmpfs", "ProtectSystem=strict", "BindReadOnlyPaths=/root/repos/mcpshka", "ReadWritePaths=/var/lib/mcpshka /var/lib/mcpshka-executor", "CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_SYS_PTRACE", "AmbientCapabilities=CAP_SETUID CAP_SETGID", "RestrictAddressFamilies=AF_UNIX"} {
+	for _, required := range []string{"--pipe", "--wait", "RuntimeMaxSec=45s", "MemoryMax=128M", "CPUQuota=50%", "TasksMax=16", "KillMode=control-group", "NoNewPrivileges=yes", "PrivateNetwork=yes", "ProtectHome=tmpfs", "ProtectSystem=strict", "BindReadOnlyPaths=/root/repos", "ReadWritePaths=/var/lib/mcpshka /var/lib/mcpshka-executor", "CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_SYS_PTRACE", "AmbientCapabilities=CAP_SETUID CAP_SETGID", "RestrictAddressFamilies=AF_UNIX"} {
 		if !strings.Contains(joined, required) {
 			t.Fatalf("missing worker boundary: %s", required)
 		}
@@ -48,7 +48,7 @@ func TestLegacyLeaseWorkerRejectsUntrustedScope(t *testing.T) {
 	for _, item := range []struct {
 		index int
 		value string
-	}{{0, "other"}, {1, "../session"}, {2, "local-stdio"}, {3, "/root/repos/lane"}, {3, "/root/repos/mcpshka/../mcpshka"}, {3, "--property=ProtectHome=no"}} {
+	}{{0, "other"}, {1, "../session"}, {2, "local-stdio"}, {3, "/etc"}, {3, "/root/repos/mcpshka/../mcpshka"}, {3, "--property=ProtectHome=no"}} {
 		args := leaseWorkerArgs("status-legacy-lease")
 		args[item.index] = item.value
 		if _, _, err := legacyLeaseServiceArgs(args); err == nil {
@@ -65,7 +65,7 @@ func TestLegacyLeaseWorkerRejectsUntrustedScope(t *testing.T) {
 	if _, _, err := legacyLeaseServiceArgs(args); err != nil {
 		t.Fatal(err)
 	}
-	p.GitCommonDir = "/root/repos/lane/.git"
+	p.GitCommonDir = "/etc/.git"
 	raw, _ = json.Marshal(p)
 	args[3] = string(raw)
 	if _, _, err := legacyLeaseServiceArgs(args); err == nil {

@@ -344,7 +344,7 @@ func TestRootSealedLegacyRecoveryAtomicJournalAndStaleToken(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !got.Status.Held || got.Status.LeaseID != pinned.LeaseID ||
-		got.Status.Generation != pinned.Generation+1 || got.Status.Owner != plan.NewOwner ||
+		got.Status.Generation != pinned.Generation+1 || got.Status.Owner != plan.NewOwner || got.Status.CommonGitDir != pinned.GitCommonDir ||
 		got.Token == old.Token {
 		t.Fatalf("invalid successor: %+v", got.Status)
 	}

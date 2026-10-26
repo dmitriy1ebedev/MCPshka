@@ -2,6 +2,7 @@ package projectlease
 
 import (
 	"encoding/json"
+	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
 	"os"
 	"os/exec"
@@ -19,9 +20,10 @@ func TestStaleReleaseOnlyForGoneHolders(t *testing.T) {
 	if _, err := s.AcquireTracked(root, "dead-chat", strings.Repeat("c", 32)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.PreviewStaleRelease(root, time.Now()); err == nil || !strings.Contains(err.Error(), "holder may be alive") {
+	if _, err := s.PreviewStaleRelease(root, time.Now()); err == nil || !strings.Contains(err.Error(), "bound owner process") {
 		t.Fatal("fresh lease offered for release", err)
 	}
+	bindGoneOwner(t, s, root)
 	later := time.Now().Add(3 * time.Hour)
 	p, err := s.PreviewStaleRelease(root, later)
 	if err != nil || p.Owner != "dead-chat" || p.RecordSHA256 == "" {
@@ -39,34 +41,12 @@ func TestStaleReleaseOnlyForGoneHolders(t *testing.T) {
 	if st, _ := s.Status(root); st.Held {
 		t.Fatal("lease still held")
 	}
-	if _, err := s.ReleaseStale(p, later); err == nil {
-		t.Fatal("release replayed on an absent lease")
+	if replay, err := s.ReleaseStale(p, later); err != nil || !replay.Released {
+		t.Fatal("release receipt not replayable", err)
 	}
 }
 
-func TestStaleAfterRebootUsesGraceSinceBoot(t *testing.T) {
-	boot := time.Date(2026, 10, 22, 17, 15, 0, 0, time.UTC)
-	old := hostBootTime
-	hostBootTime = func() time.Time { return boot }
-	t.Cleanup(func() { hostBootTime = old })
-	beforeBoot := boot.Add(-10 * time.Minute)
-	if silent, limit := staleSince(beforeBoot, boot.Add(5*time.Minute)); limit != RebootGrace || silent >= limit {
-		t.Fatal("pre-boot heartbeat stale before the grace passed", silent, limit)
-	}
-	if silent, limit := staleSince(beforeBoot, boot.Add(RebootGrace+time.Minute)); silent < limit {
-		t.Fatal("pre-boot heartbeat still held after the grace", silent, limit)
-	}
-	afterBoot := boot.Add(time.Minute)
-	if silent, limit := staleSince(afterBoot, afterBoot.Add(time.Hour)); limit != StaleLeaseAge || silent >= limit {
-		t.Fatal("post-boot heartbeat lost the 2 h rule", silent, limit)
-	}
-	hostBootTime = func() time.Time { return time.Time{} }
-	if _, limit := staleSince(beforeBoot, boot.Add(time.Hour)); limit != StaleLeaseAge {
-		t.Fatal("unknown boot time must keep the 2 h rule")
-	}
-}
-
-func TestStaleReleaseForEndedAgentTask(t *testing.T) {
+func TestStaleReleaseDoesNotInferOwnerFromAgeOrTask(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("stale release is a root operator action")
 	}
@@ -74,15 +54,14 @@ func TestStaleReleaseForEndedAgentTask(t *testing.T) {
 	if _, err := s.AcquireTracked(root, "codex-diag", strings.Repeat("c", 32)); err != nil {
 		t.Fatal(err)
 	}
-	defer func(f func(string, time.Time, time.Time) bool) { endedAgentHolder = f }(endedAgentHolder)
-	endedAgentHolder = func(string, time.Time, time.Time) bool { return false }
-	if _, err := s.PreviewStaleRelease(root, time.Now()); err == nil {
-		t.Fatal("fresh lease of a possibly live holder offered")
+	if _, err := s.PreviewStaleRelease(root, time.Now().Add(3*time.Hour)); err == nil {
+		t.Fatal("age proved remote owner death")
 	}
-	endedAgentHolder = func(r string, _, _ time.Time) bool { return r == root }
+	bindGoneOwner(t, s, root)
 	if p, err := s.PreviewStaleRelease(root, time.Now()); err != nil || p.Owner != "codex-diag" {
-		t.Fatal("ended agent task lease not planned", p, err)
+		t.Fatal("proved dead owner must not wait two hours", p, err)
 	}
+
 }
 
 func TestStaleReleaseNestedOrphan(t *testing.T) {
@@ -103,6 +82,7 @@ func TestStaleReleaseNestedOrphan(t *testing.T) {
 	if err := os.Remove(filepath.Dir(root)); err != nil {
 		t.Fatal(err)
 	}
+	bindGoneOwner(t, s, root)
 	later := time.Now().Add(3 * time.Hour)
 	p, err := s.PreviewStaleRelease(root, later)
 	if err != nil || p.Path != root {
@@ -169,6 +149,7 @@ func TestStaleReleaseRejectsLiveOwnerAndDeletedDirectoryHolder(t *testing.T) {
 	if _, err := s.AcquireTracked(root, "owner", strings.Repeat("c", 32)); err != nil {
 		t.Fatal(err)
 	}
+	bindGoneOwner(t, s, root)
 	key := "leases/" + filepath.Base(s.leasePath(root))
 	raw, err := s.database.Get(key)
 	if err != nil {
@@ -178,7 +159,11 @@ func TestStaleReleaseRejectsLiveOwnerAndDeletedDirectoryHolder(t *testing.T) {
 	if err := json.Unmarshal(raw, &r); err != nil {
 		t.Fatal(err)
 	}
-	r.OwnerPID = os.Getpid()
+	identity, err := jobs.CurrentOwnerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.OwnerPID, r.OwnerStartTicks, r.OwnerBootID = identity.PID, identity.StartTicks, identity.BootID
 	changed, _ := json.Marshal(r)
 	if err := s.database.Put(key, changed); err != nil {
 		t.Fatal(err)
@@ -267,6 +252,7 @@ func TestStaleReleaseDoesNotResolveParentRepositoryLease(t *testing.T) {
 	if out, err := exec.Command("git", "init", "--quiet", parent).CombinedOutput(); err != nil {
 		t.Fatalf("git init: %s: %v", out, err)
 	}
+	bindGoneOwner(t, s, root)
 	later := time.Now().Add(3 * time.Hour)
 	p, err := s.PreviewStaleRelease(root, later)
 	if err != nil || p.Path != root || p.Owner != "nested-owner" {
@@ -292,6 +278,7 @@ func TestStaleReleaseRejectsDeletedReadOnlyFileHolder(t *testing.T) {
 	if _, err := s.AcquireTracked(root, "dead", strings.Repeat("c", 32)); err != nil {
 		t.Fatal(err)
 	}
+	bindGoneOwner(t, s, root)
 	name := filepath.Join(root, "held")
 	if err := os.WriteFile(name, []byte("data"), 0600); err != nil {
 		t.Fatal(err)
@@ -306,5 +293,27 @@ func TestStaleReleaseRejectsDeletedReadOnlyFileHolder(t *testing.T) {
 	}
 	if _, err := s.PreviewStaleRelease(root, time.Now().Add(3*time.Hour)); err == nil || !strings.Contains(err.Error(), "live processes") {
 		t.Fatal("unsealed deleted handle ignored", err)
+	}
+}
+
+func bindGoneOwner(t *testing.T, s *Service, root string) {
+	t.Helper()
+	key := "leases/" + filepath.Base(s.leasePath(root))
+	raw, err := s.database.Get(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r record
+	if err := json.Unmarshal(raw, &r); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := jobs.CurrentOwnerIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.OwnerPID, r.OwnerStartTicks, r.OwnerBootID = 2147483000, 1, identity.BootID
+	raw, _ = json.Marshal(r)
+	if err := s.database.Put(key, raw); err != nil {
+		t.Fatal(err)
 	}
 }

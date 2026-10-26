@@ -73,6 +73,11 @@ func registerLeaseTools(registry *toolRegistry, d *serverDeps) {
 		return nil, leaseSchedulingStatus(out, manager.ProjectActivity(out.ProjectRoot, 16), claim, claimErr), nil
 	})
 
+	addTool(registry, &mcp.Tool{Name: "project_lease_resume", Description: "Voluntary idle-worktree handoff using the current holder token. Rotates token/execution and generation atomically with an audit journal; preserves all files. Same key replays the same successor. Owner-family names grant no authority.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in projectlease.ResumeInput) (*mcp.CallToolResult, projectlease.AcquireResult, error) {
+		out, err := leases.Resume(in, manager, d.deploys, pipelines.Guard)
+		return nil, out, err
+	})
+
 	addTool(registry, &mcp.Tool{
 		Name:        "project_lease_admin_review",
 		Description: "Inspect administrative takeover prerequisites without changing writer ownership. A review is not an authorization or a transfer receipt.",

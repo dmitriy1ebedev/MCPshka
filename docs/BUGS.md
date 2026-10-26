@@ -47,6 +47,8 @@
 | Симптом | Причина | Что делать |
 |---|---|---|
 | `interactive fence unavailable: HOLD` при `project_lease_acquire` | lock-файл fence в `/var/lib/mcpshka/leases/` создан root (`root:root`) | `project_lease_admin_fence_preview` → `project_lease_admin_fence_repair` (Face ID), любой репозиторий с 0.1.163 |
+| `fixed main repository required` при lease recovery другого проекта | старый broker ограничивал legacy recovery MCPshka | кандидат `codex/lease-recovery`: root worker проверяет регистрацию/common Git authority; Face ID и OS fence обязательны |
+| lease `unverified`, даже когда тест завершён | интерактивный удалённый чат не имеет локального PID; executor pin теста независим | `project_context` и guide recovery; свой token → heartbeat/resume; неизвестный владелец → admin preview, возраст не доказательство |
 | job `unknown`, `job_status`/`job_cancel` → `executor HOLD` | подготовка sealed-теста упала до выдачи permit | с 0.1.162 закрывается сам как FAILED через 2 мин (`abandon-recipe`); смотреть юнит `mcpshka-recipe-prepare-*` |
 | root-юнит падает без сообщения на `chown`/`chmod` | у юнита нет `CAP_CHOWN`/`CAP_FOWNER` в `CapabilityBoundingSet` | сравнить с соседними юнитами (`integration_admin.go`), добавить права и тест на строку юнита |
 | `setresuid … EPERM` в root-юните | `NoNewPrivileges` + seccomp без `AmbientCapabilities=CAP_SETUID CAP_SETGID` | добавить ambient caps |

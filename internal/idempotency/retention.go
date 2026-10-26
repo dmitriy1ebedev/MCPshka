@@ -11,7 +11,7 @@ import (
 // integration, broker, admin or recovery receipts are never pruned.
 var prunableOperations = []string{
 	"exec_start", "fs_patch", "fs_write",
-	"project_lease_acquire", "project_lease_release", "project_lease_heartbeat",
+	"project_lease_acquire", "project_lease_resume", "project_lease_release", "project_lease_heartbeat",
 	"project_run", "project_test", "project_build", "project-task",
 	"knowledge_write", "knowledge-diag-compat", "job_cancel",
 }

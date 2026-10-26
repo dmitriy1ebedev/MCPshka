@@ -285,7 +285,7 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 		if err != nil {
 			return nil, nil, err
 		}
-		if tool.Name == "project_lease_acquire" {
+		if tool.Name == "project_lease_acquire" || tool.Name == "project_lease_resume" || tool.Name == "project_lease_admin_recover" {
 			cached, e := object(previous)
 			if e != nil {
 				return nil, nil, e
