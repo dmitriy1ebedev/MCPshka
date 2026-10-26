@@ -16,10 +16,12 @@ import (
 	"mcpshka/internal/knowledge"
 	"mcpshka/internal/knowledgeops"
 	"mcpshka/internal/laneprovider"
+	"mcpshka/internal/roadmapscan"
 	"mcpshka/internal/selfheal"
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/systeminfo"
 	"mcpshka/internal/workflow"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -121,6 +123,12 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 			if claim != nil {
 				data["workflow_id"] = claim.ID
 				data["workflow_state"] = claim.State
+			}
+			if room, err := roadmapscan.Headroom(filepath.Join(deploy.DefaultRepoRoot, "ROADMAP.md")); err == nil {
+				data["roadmap"] = room
+				if room.Warn && state == "ok" {
+					state = "degraded"
+				}
 			}
 			return healthSample(state, data)
 		}},

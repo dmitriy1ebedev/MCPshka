@@ -137,3 +137,19 @@ func TestSizeLimit(t *testing.T) {
 		t.Fatal("expected bound")
 	}
 }
+
+func TestHeadroomWarnsBeforeTheLimit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "ROADMAP.md")
+	if err := os.WriteFile(path, make([]byte, MaxBytes*8/10), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := Headroom(path); err != nil || r.Warn || r.Percent < 79 || r.Percent > 80 {
+		t.Fatalf("80%%: %+v %v", r, err)
+	}
+	if err := os.WriteFile(path, make([]byte, MaxBytes*95/100), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := Headroom(path); err != nil || !r.Warn || r.Hint == "" {
+		t.Fatalf("95%% must warn while merges still work: %+v %v", r, err)
+	}
+}

@@ -38,6 +38,33 @@ type Snapshot struct {
 	Next   *Phase  `json:"next,omitempty"`
 }
 
+// Headroom reports how close the roadmap is to MaxBytes. Past WarnPercent
+// the next release notes may push it over and integration_enqueue refuses
+// every merge (BUG-20261024-100), so closed journal rows must move to the
+// archive before that.
+const WarnPercent = 90
+
+type Room struct {
+	Bytes   int64  `json:"bytes"`
+	Limit   int64  `json:"limit_bytes"`
+	Percent int64  `json:"percent"`
+	Warn    bool   `json:"warn"`
+	Hint    string `json:"hint,omitempty"`
+}
+
+func Headroom(path string) (Room, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return Room{}, err
+	}
+	r := Room{Bytes: info.Size(), Limit: MaxBytes, Percent: info.Size() * 100 / MaxBytes}
+	if r.Percent >= WarnPercent {
+		r.Warn = true
+		r.Hint = "move closed BUG rows and old releases to roadmap/JOURNAL_ARCHIVE.md before the next release"
+	}
+	return r, nil
+}
+
 // Load does not modify files or derive permissions from their contents.
 // expectedSHA256 is required for a previously approved/pinned plan.
 // The returned Next is advisory only: DONE still requires acceptance evidence.
