@@ -5,6 +5,7 @@ from websockets.sync.client import connect
 SOCKET='/root/.codex/app-server-control/app-server-control.sock'
 MAX_INPUT=12000
 MAX_OUTPUT=48000
+SOURCE_KINDS=('cli','vscode','exec','appServer')
 
 def redact(value):
  text='' if value is None else str(value)
@@ -54,13 +55,15 @@ class RPC:
   raise ValueError('RPC notification budget exceeded')
 
 def summary(thread):
- return {'session_id':thread['id'],'name':redact(thread.get('name') or thread.get('preview',''))[:200],'cwd':thread.get('cwd'),'updated_at':thread.get('updatedAt'),'status':thread.get('status',{}),'history_mode':thread.get('historyMode'),'source':'local_codex','trust':'UNTRUSTED'}
+ return {'session_id':thread['id'],'name':redact(thread.get('name') or thread.get('preview',''))[:200],'cwd':thread.get('cwd'),'updated_at':thread.get('updatedAt'),'status':thread.get('status',{}),'history_mode':thread.get('historyMode'),'origin':redact(thread.get('source'))[:40],'source':'local_codex','trust':'UNTRUSTED'}
 
 def sessions_list(rpc,args):
  if set(args)-{'cursor','limit','cwd','archived'}:raise ValueError('unknown field')
  limit=args.get('limit',10)
  if not isinstance(limit,int) or not 1<=limit<=30:raise ValueError('invalid page size')
- params={'limit':limit,'useStateDbOnly':True,'sortKey':'updated_at'}
+ # Without sourceKinds the daemon lists interactive sessions only, so every
+ # agent_task run (codex exec) was invisible and the list came back empty.
+ params={'limit':limit,'useStateDbOnly':True,'sortKey':'updated_at','sourceKinds':list(SOURCE_KINDS)}
  for field in ('cursor','cwd','archived'):
   if field in args:
    if isinstance(args[field],str) and len(args[field])>2048:raise ValueError('filter budget')
