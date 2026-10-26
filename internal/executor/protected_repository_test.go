@@ -15,6 +15,9 @@ import (
 
 func protectedBirthFixture(t *testing.T) (*Controller, string) {
 	t.Helper()
+	if os.Geteuid() == 0 || os.Getenv("MCPSHKA_EXECUTOR_TEST_AS_ROOT") == "service-user" {
+		t.Skip("BUG-20261020-10: protected/candidate birth and fence fixtures require a native unprivileged service-user run; root and its nobody re-exec are not supported")
+	}
 	parent := t.TempDir()
 	if err := os.Chmod(parent, 0700); err != nil {
 		t.Fatal(err)
