@@ -148,3 +148,30 @@ func TestPublishHoldsBeforeTouchingAnUnwritableCheckout(t *testing.T) {
 		t.Fatal("publish after fixing ownership", state, err)
 	}
 }
+
+func TestPublishHoldsOnRootOwnedGitMetadata(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root passes access(2) for any file")
+	}
+	repo, base, candidate, git := publishFixture(t)
+	for _, name := range []string{"index", "packed-refs"} {
+		path := filepath.Join(repo, ".git", name)
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			git("pack-refs", "--all")
+		}
+		if err := os.Chmod(path, 0444); err != nil {
+			t.Fatal(err)
+		}
+		_, err := PublishFastForward(context.Background(), repo, "main", base, candidate)
+		if err == nil || !strings.Contains(err.Error(), ".git/"+name) || !strings.Contains(err.Error(), "HOLD") {
+			t.Fatalf("read-only %s not refused: %v", name, err)
+		}
+		if git("rev-parse", "HEAD") != base {
+			t.Fatal("target moved before the HOLD")
+		}
+		os.Chmod(path, 0644)
+	}
+	if state, err := PublishFastForward(context.Background(), repo, "main", base, candidate); err != nil || state != "PUBLISHED" {
+		t.Fatal("publish after fixing ownership", state, err)
+	}
+}

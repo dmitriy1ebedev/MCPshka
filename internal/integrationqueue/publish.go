@@ -57,6 +57,9 @@ func PublishFastForward(ctx context.Context, repo, targetBranch, targetHead, can
 	if err := checkoutWritable(ctx, repo, targetHead, candidate); err != nil {
 		return "", err
 	}
+	if err := gitDirWritable(ctx, repo, targetBranch); err != nil {
+		return "", err
+	}
 	if _, err := readGit(ctx, repo, "merge", "--ff-only", "--no-edit", candidate); err != nil {
 		return "", errors.New("fast-forward outcome UNKNOWN; inspect checkout before retry")
 	}
@@ -130,6 +133,37 @@ func checkoutWritable(ctx context.Context, repo, from, to string) error {
 			blocked = append(blocked[:5], "…")
 		}
 		return fmt.Errorf("checkout cannot write %s (fix ownership first); nothing changed: HOLD", strings.Join(blocked, ", "))
+	}
+	return nil
+}
+
+// gitDirWritable refuses a fast-forward whose Git metadata this process
+// cannot update. A manual root Git operation left index, packed-refs, config
+// and logs root-owned 0644: merge --ff-only stopped half-way and the receipt
+// stayed pending with retries refused (BUG-20261024-101).
+func gitDirWritable(ctx context.Context, repo, branch string) error {
+	gitDir, err := readGit(ctx, repo, "rev-parse", "--absolute-git-dir")
+	if err != nil || !filepath.IsAbs(gitDir) {
+		return errors.New("checkout Git directory unverified: HOLD")
+	}
+	ref := filepath.FromSlash("refs/heads/" + branch)
+	dirs := []string{".", filepath.Dir(ref), "logs", filepath.Join("logs", filepath.Dir(ref))}
+	files := []string{"index", "packed-refs", "config", "ORIG_HEAD", ref, filepath.Join("logs", "HEAD"), filepath.Join("logs", ref)}
+	var blocked []string
+	for _, d := range dirs {
+		path := filepath.Join(gitDir, d)
+		if _, err := os.Lstat(path); err == nil && syscall.Access(path, 0x2|0x1) != nil {
+			blocked = append(blocked, filepath.Join(".git", d)+"/")
+		}
+	}
+	for _, f := range files {
+		path := filepath.Join(gitDir, f)
+		if _, err := os.Lstat(path); err == nil && syscall.Access(path, 0x2) != nil {
+			blocked = append(blocked, filepath.Join(".git", f))
+		}
+	}
+	if len(blocked) > 0 {
+		return fmt.Errorf("checkout cannot update %s (chown to the service user first); nothing changed: HOLD", strings.Join(blocked, ", "))
 	}
 	return nil
 }
