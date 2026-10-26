@@ -531,3 +531,37 @@ func TestAdministrativeTransferPostCommitFailureIsUnknown(t *testing.T) {
 		t.Fatal("old authority resurrected")
 	}
 }
+
+func TestHolderReconcileNamesStaleHeartbeat(t *testing.T) {
+	live := Status{ExecutionID: strings.Repeat("a", 32), Generation: 1}
+	if err := holderReconcile(live); err != nil {
+		t.Fatal(err)
+	}
+	stale := live
+	stale.ReconciliationRequired = true
+	if err := holderReconcile(stale); err == nil || !strings.Contains(err.Error(), "project_lease_heartbeat") {
+		t.Fatalf("stale own lease must ask for a heartbeat: %v", err)
+	}
+	job := stale
+	job.OwnerJobID = "job-1"
+	if err := holderReconcile(job); err == nil || !strings.Contains(err.Error(), "requires reconciliation") {
+		t.Fatalf("job-bound holder must stay HOLD: %v", err)
+	}
+}
+
+func TestRecoveryPreviewStatesAreDistinct(t *testing.T) {
+	for _, tc := range []struct {
+		p    RootSealedRecoveryPreview
+		want string
+	}{
+		{RootSealedRecoveryPreview{Ready: true}, "AUTH_OK"},
+		{RootSealedRecoveryPreview{Reason: "incomplete process evidence: HOLD"}, "OWNERSHIP_BLOCKED"},
+		{RootSealedRecoveryPreview{Holders: []ProcessHolder{{}}}, "OWNERSHIP_BLOCKED"},
+		{RootSealedRecoveryPreview{Reason: "unresolved deployment pending"}, "DEPLOY_FENCED"},
+		{RootSealedRecoveryPreview{Reason: "source must be root-owned and sealed 0500"}, "FENCE_REQUIRED"},
+	} {
+		if got := tc.p.WithState().State; got != tc.want {
+			t.Fatalf("%+v: %s, want %s", tc.p, got, tc.want)
+		}
+	}
+}

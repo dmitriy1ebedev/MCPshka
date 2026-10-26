@@ -46,6 +46,7 @@ type record struct {
 	OwnerPID        int       `json:"owner_pid,omitempty"`
 	OwnerStartTicks uint64    `json:"owner_start_ticks,omitempty"`
 	OwnerBootID     string    `json:"owner_boot_id,omitempty"`
+	CommonGitDir    string    `json:"common_git_dir,omitempty"`
 }
 
 type Status struct {
@@ -55,6 +56,7 @@ type Status struct {
 	OwnerPID               int        `json:"owner_pid,omitempty"`
 	OwnerStartTicks        uint64     `json:"owner_start_ticks,omitempty"`
 	OwnerBootID            string     `json:"owner_boot_id,omitempty"`
+	CommonGitDir           string     `json:"common_git_dir,omitempty"`
 	Held                   bool       `json:"held"`
 	ProjectRoot            string     `json:"project_root"`
 	Owner                  string     `json:"owner,omitempty"`
@@ -305,6 +307,9 @@ func (s *Service) acquire(path, owner, executionID, ownerJobID string) (AcquireR
 		OwnerJobID:  ownerJobID,
 		HeartbeatAt: now,
 	}
+	// Sibling worktrees share one object store and refs: recording it shows
+	// which leases touch the same repository (P4: lease identity).
+	r.CommonGitDir, _ = gitops.CommonDir(root)
 	data, err := json.Marshal(r)
 	if err != nil {
 		return AcquireResult{}, err
@@ -564,6 +569,7 @@ func publicStatusAt(r record, now time.Time) Status {
 		Held:    true,
 		LeaseID: leaseIdentity(r), Generation: r.Generation,
 		OwnerJobID: r.OwnerJobID, OwnerPID: r.OwnerPID, OwnerStartTicks: r.OwnerStartTicks, OwnerBootID: r.OwnerBootID,
+		CommonGitDir:           r.CommonGitDir,
 		ProjectRoot:            r.ProjectRoot,
 		Owner:                  r.Owner,
 		AcquiredAt:             r.AcquiredAt,

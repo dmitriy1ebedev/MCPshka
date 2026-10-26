@@ -106,3 +106,28 @@ func TestRepoRootDoesNotEscapeAllowedRoot(t *testing.T) {
 		t.Fatal("expected repository outside allowed root to be rejected")
 	}
 }
+
+func TestCommonDirIsSharedBySiblingWorktrees(t *testing.T) {
+	main := t.TempDir()
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	run(main, "init", "-q", "-b", "main")
+	run(main, "commit", "-q", "--allow-empty", "-m", "base")
+	wt := filepath.Join(t.TempDir(), "wt")
+	run(main, "worktree", "add", "-q", wt)
+	a, err := CommonDir(main)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := CommonDir(wt)
+	if err != nil || a != b || a != filepath.Join(main, ".git") {
+		t.Fatalf("main %q, worktree %q, %v", a, b, err)
+	}
+}

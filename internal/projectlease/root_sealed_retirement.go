@@ -605,6 +605,27 @@ type RootSealedRecoveryPreview struct {
 	Ready        bool               `json:"ready"`
 	Reason       string             `json:"reason,omitempty"`
 	Holders      []ProcessHolder    `json:"holders,omitempty"`
+	// State separates why recovery may or may not proceed (P4): AUTH_OK —
+	// Face ID passed and nothing blocks; OWNERSHIP_BLOCKED — live processes
+	// or unbound identity evidence; DEPLOY_FENCED — a deployment is
+	// unresolved; FENCE_REQUIRED — the independent OS fence is missing.
+	State string `json:"state"`
+}
+
+// WithState fills State from the preview's own evidence.
+func (p RootSealedRecoveryPreview) WithState() RootSealedRecoveryPreview {
+	reason := strings.ToLower(p.Reason)
+	switch {
+	case p.Ready:
+		p.State = "AUTH_OK"
+	case strings.Contains(reason, "deploy"):
+		p.State = "DEPLOY_FENCED"
+	case len(p.Holders) > 0 || strings.Contains(reason, "process"):
+		p.State = "OWNERSHIP_BLOCKED"
+	default:
+		p.State = "FENCE_REQUIRED"
+	}
+	return p
 }
 
 // PreviewRootSealedRecovery pins the existing legacy holder and a durable

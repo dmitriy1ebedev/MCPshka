@@ -116,6 +116,39 @@ func (s *Service) Diff(path string, cached bool, contextLines, limit int) (DiffR
 	}, nil
 }
 
+// CommonDir returns the Git directory shared by a checkout and its sibling
+// worktrees, read from .git and commondir without running Git.
+func CommonDir(root string) (string, error) {
+	dotgit := filepath.Join(root, ".git")
+	info, err := os.Lstat(dotgit)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return dotgit, nil
+	}
+	raw, err := os.ReadFile(dotgit)
+	if err != nil || len(raw) > 4096 {
+		return "", errors.New("unreadable .git file")
+	}
+	gitdir, ok := strings.CutPrefix(strings.TrimSpace(string(raw)), "gitdir: ")
+	if !ok {
+		return "", errors.New("unexpected .git file")
+	}
+	if !filepath.IsAbs(gitdir) {
+		gitdir = filepath.Join(root, gitdir)
+	}
+	common, err := os.ReadFile(filepath.Join(gitdir, "commondir"))
+	if err != nil {
+		return filepath.Clean(gitdir), nil
+	}
+	dir := strings.TrimSpace(string(common))
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(gitdir, dir)
+	}
+	return filepath.Clean(dir), nil
+}
+
 func (s *Service) RepoRoot(path string) (string, error) {
 	real, err := s.policy.ResolveExisting(path)
 	if err != nil {
