@@ -232,7 +232,7 @@ func registerAdminSessionTools(r *toolRegistry, files *filesystem.Service) {
 			return nil, projectlease.RootSealedRecoveryPreview{}, err
 		}
 		out, err := runAdminSession[projectlease.RootSealedRecoveryPreview](ctx, "preview-legacy-lease", in.SessionID, owner, in.Path)
-		return nil, out, err
+		return nil, out.WithState(), err
 	})
 	addTool(r, &mcp.Tool{Name: "project_lease_admin_recover", Description: "Recover one unbound legacy lease only with active Face ID admin session, SHA- and Git-tree-pinned plan, root-sealed repository/common-Git fence, no live process references, and atomic SQLite ownership rotation plus immutable audit journal. Fail closed; an UNKNOWN outcome must be inspected, never retried.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminLegacyLeaseRecoverInput) (*mcp.CallToolResult, projectlease.AcquireResult, error) {
 		owner, err := adminOwner(ctx)
