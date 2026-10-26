@@ -18,7 +18,10 @@ install -d -m 0755 /etc/mcpshka
 printf 'OOB_TARGET=%s\nOOB_KEY=%s\nOOB_KNOWN_HOSTS=%s.known_hosts\nOOB_PORT=%s\n' "$VPS" "$KEY" "$KEY" "$PORT" > /etc/mcpshka/oob-tunnel.env
 printf '{"paths":[{"name":"vps","kind":"reverse-ssh","target":"%s","key":"%s","known_hosts":"%s.known_hosts","port":%s},{"name":"tailscale","kind":"inbound"}]}\n' "$VPS" "$KEY" "$KEY" "$PORT" > /etc/mcpshka/oob.json
 
-# VPS side: a probe key that may only run the forced command back here.
+# VPS side: the build key may publish exactly one loopback port (it is
+# "restrict" otherwise), and a probe key that may only run the forced
+# command back here.
+runuser -u mcpshka -- $SSHV "cd ~/.ssh && { [ -f authorized_keys.bak-oob ] || cp -p authorized_keys authorized_keys.bak-oob; } && sed 's/^restrict ssh-ed25519 \\(.*mcpshka-compute-[0-9.]*\\)\$/restrict,port-forwarding,permitlisten=\"127.0.0.1:$PORT\" ssh-ed25519 \\1/' authorized_keys > ak.new && [ \$(grep -c ssh-ed25519 ak.new) = \$(grep -c ssh-ed25519 authorized_keys) ] && chmod 600 ak.new && mv ak.new authorized_keys"
 runuser -u mcpshka -- $SSHV 'umask 077; mkdir -p ~/.mcpshka-oob; [ -f ~/.mcpshka-oob/probe ] || ssh-keygen -q -t ed25519 -N "" -C mcpshka-oob-probe -f ~/.mcpshka-oob/probe'
 PUB=$(runuser -u mcpshka -- $SSHV 'cat ~/.mcpshka-oob/probe.pub')
 case "$PUB" in ssh-ed25519\ *) ;; *) echo "unexpected probe key" >&2; exit 1;; esac
