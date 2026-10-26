@@ -66,6 +66,10 @@ type Result struct {
 	Size      int64           `json:"size,omitempty"`
 	LocalPath string          `json:"local_path,omitempty"`
 	Message   string          `json:"message,omitempty"`
+	// Format of a repository backup: "tar" (plain manifest + git bundles,
+	// owner decision 26.10: code must be easy to open) or empty for the
+	// older AEAD-encrypted ".enc" archives.
+	Format string `json:"format,omitempty"`
 }
 type StorageProvider interface {
 	Do(context.Context, Request) (Result, error)

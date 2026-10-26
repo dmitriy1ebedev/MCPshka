@@ -71,7 +71,7 @@ func (e Engine) backupPlan(ctx context.Context, r Request) (Result, error) {
 		manifest.Bundles = append(manifest.Bundles, BundleManifest{Name: filepath.Base(real) + ".bundle", Repository: real, Head: strings.TrimSpace(string(head)), Dirty: len(dirty) > 0})
 	}
 	raw, _ := json.Marshal(manifest)
-	return Result{Trust: "UNTRUSTED", State: "planned", Entries: raw, Message: "Git refs and committed objects only; working/untracked files excluded. Encrypted before upload, 256 MiB snapshot limit, 768 MiB temporary peak. No mirror deletion."}, nil
+	return Result{Trust: "UNTRUSTED", State: "planned", Entries: raw, Message: "Git refs and committed objects only; working/untracked files excluded. Plain archive (manifest.json + git bundles; the MCPshka state backup is the encrypted one), 256 MiB snapshot limit, 768 MiB temporary peak. No mirror deletion."}, nil
 }
 func git(ctx context.Context, repo string, args ...string) ([]byte, error) {
 	prefix := []string{"--no-optional-locks", "-c", "safe.directory=" + repo, "-c", "core.hooksPath=/dev/null", "-C", repo}
@@ -117,10 +117,6 @@ func (e Engine) createBackup(ctx context.Context, op *operation) error {
 	if err = supported(op.Request.Provider); err != nil {
 		return err
 	}
-	key, err := e.key()
-	if err != nil {
-		return err
-	}
 	work := filepath.Join(e.Dir, "staging", op.Result.ID)
 	if err = os.Mkdir(work, 0700); err != nil {
 		return err
@@ -161,12 +157,13 @@ func (e Engine) createBackup(ctx context.Context, op *operation) error {
 		manifest.Bundles[i].Size = size
 		total += size
 	}
-	blob := filepath.Join(e.Dir, "backups", op.Result.ID+".enc")
+	blob := filepath.Join(e.Dir, "backups", op.Result.ID+".tar")
 	f, err := os.OpenFile(blob, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err
 	}
-	// Stream tar through encryption; no plaintext archive copy exists.
+	// Plain tar: repositories hold committed code only (the encrypted state
+	// backup is separate), and the owner opens it with tar + git clone.
 	pr, pw := io.Pipe()
 	done := make(chan error, 1)
 	go func() {
@@ -197,7 +194,7 @@ func (e Engine) createBackup(ctx context.Context, op *operation) error {
 		pw.CloseWithError(err)
 		done <- err
 	}()
-	err = Encrypt(f, io.LimitReader(pr, MaxFileBytes+1), key)
+	_, err = io.Copy(&budgetWriter{w: f, left: MaxFileBytes}, pr)
 	pr.CloseWithError(err)
 	writerErr := <-done
 	if err == nil {
@@ -219,12 +216,13 @@ func (e Engine) createBackup(ctx context.Context, op *operation) error {
 	}
 	op.Result.SHA256 = digest
 	op.Result.Size = size
-	op.Result.Message = "ciphertext uploaded; backup_verify must download and compare before acceptance"
+	op.Result.Format = "tar"
+	op.Result.Message = "plain archive (manifest.json + git bundles) uploaded; backup_verify must download and compare before acceptance"
 	// Commit expected hash BEFORE external I/O so lost upload replies are reconcilable.
 	if err = e.save(*op); err != nil {
 		return err
 	}
-	_, err = e.rclone(ctx, op.Request.Provider, "copyto", blob, op.Request.Provider+":MCPshka/backups/"+op.Result.ID+".enc", "--immutable")
+	_, err = e.rclone(ctx, op.Request.Provider, "copyto", blob, op.Request.Provider+":MCPshka/backups/"+op.Result.ID+".tar", "--immutable")
 	return err
 }
 
@@ -258,7 +256,11 @@ func (e Engine) verifyBackup(ctx context.Context, op *operation) error {
 		return ErrInvalid
 	}
 	defer os.Remove(downloaded)
-	_, err = e.rclone(ctx, original.Request.Provider, "copyto", original.Request.Provider+":MCPshka/backups/"+original.Result.ID+".enc", downloaded, "--immutable", "--max-transfer=256Mi")
+	ext := ".enc"
+	if original.Result.Format == "tar" {
+		ext = ".tar"
+	}
+	_, err = e.rclone(ctx, original.Request.Provider, "copyto", original.Request.Provider+":MCPshka/backups/"+original.Result.ID+ext, downloaded, "--immutable", "--max-transfer=256Mi")
 	if err != nil {
 		return err
 	}
@@ -268,6 +270,9 @@ func (e Engine) verifyBackup(ctx context.Context, op *operation) error {
 	}
 	if digest != original.Result.SHA256 || size != original.Result.Size {
 		return errors.New("downloaded backup SHA-256 mismatch")
+	}
+	if original.Result.Format == "tar" {
+		return e.acceptVerified(&original, op, downloaded, digest, size, "downloaded archive hash, manifest and every bundle hash verified")
 	}
 	key, err := privateFile(filepath.Join(e.Vault.Dir, "backup.key"))
 	if err != nil || len(key) != 32 {
@@ -304,6 +309,25 @@ func (e Engine) verifyBackup(ctx context.Context, op *operation) error {
 	op.Result.Message = "downloaded ciphertext hash and AEAD termination verified"
 	return nil
 }
+func (e Engine) acceptVerified(original, op *operation, path, digest string, size int64, message string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	manifest, err := DecodeManifest(f)
+	if err != nil {
+		return err
+	}
+	original.Result.Entries, _ = json.Marshal(manifest)
+	original.Result.State = "verified"
+	if err = e.save(*original); err != nil {
+		return err
+	}
+	op.Result.SHA256, op.Result.Size, op.Result.Message = digest, size, message
+	return nil
+}
+
 func (e Engine) restorePlan(ctx context.Context, r Request) (Result, error) {
 	original, err := e.load(r.ID, r.Owner)
 	if err != nil {
@@ -312,7 +336,14 @@ func (e Engine) restorePlan(ctx context.Context, r Request) (Result, error) {
 	if original.Request.Action != "backup_create" || original.Result.State != "verified" {
 		return Result{}, errors.New("backup_verify required before staging restore plan")
 	}
-	return Result{Trust: "UNTRUSTED", ID: r.ID, State: "planned", Entries: original.Result.Entries, SHA256: original.Result.SHA256, LocalPath: filepath.Join(e.Dir, "staging", "restore-"+r.ID), Message: "Download encrypted backup, compare SHA-256, decrypt with local backup.key, validate manifest and bundle hashes, git bundle verify, then clone into this new staging directory only. No production write authorized."}, nil
+	return Result{Trust: "UNTRUSTED", ID: r.ID, State: "planned", Entries: original.Result.Entries, SHA256: original.Result.SHA256, LocalPath: filepath.Join(e.Dir, "staging", "restore-"+r.ID), Message: restoreSteps(original.Result.Format)}, nil
+}
+
+func restoreSteps(format string) string {
+	if format == "tar" {
+		return "Download the .tar, compare SHA-256, validate manifest and bundle hashes, git bundle verify, then git clone each bundle into this new staging directory only. No production write authorized."
+	}
+	return "Download encrypted backup, compare SHA-256, decrypt with local backup.key, validate manifest and bundle hashes, git bundle verify, then clone into this new staging directory only. No production write authorized."
 }
 
 // DecodeManifest validates an independently decrypted archive before any extraction.
