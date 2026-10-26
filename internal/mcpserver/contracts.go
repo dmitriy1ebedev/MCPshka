@@ -6,6 +6,7 @@ import (
 	"errors"
 	"mcpshka/internal/toolcontract"
 	"strings"
+	"sync"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/approval"
@@ -23,6 +24,7 @@ var mutationContracts = toolcontract.Contracts
 
 type probeHandler func(context.Context, map[string]any) (any, error)
 type toolRegistry struct {
+	shipRuns        sync.Map
 	catalog         map[string]*mcp.Tool
 	catalogRevision string
 	policyRevision  string

@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/authn"
 )
 
 // fakeConveyor plays the integration tools: every call is recorded, and the
@@ -175,7 +177,7 @@ func TestIntegrationShipWalksTheConveyorAndStopsForReview(t *testing.T) {
 	in := IntegrationShipInput{Path: "/root/repos/demo", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32)}
 	step := func(want string) IntegrationShipResult {
 		t.Helper()
-		out, err := r.ship(context.Background(), env, in)
+		out, err := r.shipStep(context.Background(), env, in)
 		if err != nil || out.Stage != want {
 			t.Fatalf("want %s, got %+v %v", want, out, err)
 		}
@@ -213,16 +215,16 @@ func TestIntegrationShipReportsFailedTestAndBadApproval(t *testing.T) {
 	r := f.registry()
 	now := time.Unix(1_800_000_000, 0)
 	in := IntegrationShipInput{Path: "/root/repos/demo", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32), Attempt: 2}
-	out, err := r.ship(context.Background(), shipTestEnv(f, &now), in)
+	out, err := r.shipStep(context.Background(), shipTestEnv(f, &now), in)
 	if err != nil || out.Stage != "TEST_FAILED" || !strings.Contains(out.NextAction, "attempt 3") {
 		t.Fatalf("failed test not reported: %+v %v", out, err)
 	}
 	f.result = "SUCCEEDED"
 	in.ApprovalID = "not-an-approval"
-	if _, err := r.ship(context.Background(), shipTestEnv(f, &now), in); err == nil {
+	if _, err := r.shipStep(context.Background(), shipTestEnv(f, &now), in); err == nil {
 		t.Fatal("malformed approval id accepted")
 	}
-	if _, err := r.ship(context.Background(), shipTestEnv(f, &now), IntegrationShipInput{Path: "/x", Branch: "b", Commit: "HEAD", AdminSessionID: "s"}); err == nil {
+	if _, err := r.shipStep(context.Background(), shipTestEnv(f, &now), IntegrationShipInput{Path: "/x", Branch: "b", Commit: "HEAD", AdminSessionID: "s"}); err == nil {
 		t.Fatal("short commit accepted")
 	}
 }
@@ -236,7 +238,7 @@ func TestIntegrationShipFencesARecordedWorker(t *testing.T) {
 	var out IntegrationShipResult
 	var err error
 	for i := 0; i < 8 && out.Stage != "WORKER_RUNNING"; i++ {
-		if out, err = r.ship(context.Background(), env, in); err != nil {
+		if out, err = r.shipStep(context.Background(), env, in); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -244,10 +246,10 @@ func TestIntegrationShipFencesARecordedWorker(t *testing.T) {
 		t.Fatalf("worker never started: %+v", out)
 	}
 	f.recorded = true
-	if out, err = r.ship(context.Background(), env, in); err != nil || out.Stage != "WORKER_FENCING" {
+	if out, err = r.shipStep(context.Background(), env, in); err != nil || out.Stage != "WORKER_FENCING" {
 		t.Fatalf("recorded worker not fenced: %+v %v", out, err)
 	}
-	if out, err = r.ship(context.Background(), env, in); err != nil || out.Stage != "PUBLISHED" {
+	if out, err = r.shipStep(context.Background(), env, in); err != nil || out.Stage != "PUBLISHED" {
 		t.Fatalf("not published after fence: %+v %v", out, err)
 	}
 }
@@ -259,7 +261,7 @@ func TestIntegrationShipDetectsLostEvidenceWorker(t *testing.T) {
 			r := f.registry()
 			now := time.Unix(1_800_000_000, 0)
 			in := IntegrationShipInput{Path: "/root/repos/demo", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32), Attempt: 2}
-			out, err := r.ship(context.Background(), shipTestEnv(f, &now), in)
+			out, err := r.shipStep(context.Background(), shipTestEnv(f, &now), in)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -300,7 +302,7 @@ func TestIntegrationShipRechecksReceiptAfterUnitExit(t *testing.T) {
 		return exec(ctx, args)
 	}
 	now := time.Unix(1_800_000_000, 0)
-	out, err := r.ship(context.Background(), shipTestEnv(f, &now), IntegrationShipInput{Path: "/root/repos/demo", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32)})
+	out, err := r.shipStep(context.Background(), shipTestEnv(f, &now), IntegrationShipInput{Path: "/root/repos/demo", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32)})
 	if err != nil || out.Stage != "TEST_FINISHING" || reads != 2 {
 		t.Fatalf("receipt race: %+v %v (%d reads)", out, err, reads)
 	}
@@ -317,8 +319,88 @@ func TestIntegrationShipExplainsUnverifiedRecordedResultFence(t *testing.T) {
 		return original(ctx, args)
 	}
 	now := time.Unix(1800000000, 0)
-	out, err := r.ship(context.Background(), shipTestEnv(f, &now), IntegrationShipInput{Path: "/root/repos/demo", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32)})
+	out, err := r.shipStep(context.Background(), shipTestEnv(f, &now), IntegrationShipInput{Path: "/root/repos/demo", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32)})
 	if err != nil || out.Stage != "TEST_FENCE_UNVERIFIED" || !strings.Contains(out.NextAction, "canary-recover") || out.Done {
 		t.Fatalf("unclassified fence failure: %+v %v", out, err)
+	}
+}
+
+func TestIntegrationShipLongStepSurvivesClientAndReportsProgress(t *testing.T) {
+	r := &toolRegistry{invokers: map[string]toolInvoker{}}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	r.invokers["integration_status"] = func(ctx context.Context, _ map[string]any) (*mcp.CallToolResult, any, error) {
+		if calls.Add(1) == 1 {
+			close(entered)
+		}
+		select {
+		case <-release:
+			return nil, map[string]any{"found": true, "item": map[string]any{"state": "published"}}, nil
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+	}
+	in := IntegrationShipInput{Path: "/root/repos/demo", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32)}
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	out, err := r.ship(ctx, shipEnv{}, in)
+	if err != nil || out.Stage != "SHIP_RUNNING" || out.Done {
+		close(release)
+		t.Fatalf("long step lost: %+v %v", out, err)
+	}
+	<-entered
+	// A concurrent poll must observe the same invocation, even after caller cancellation.
+	poll, stop := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer stop()
+	out, err = r.ship(poll, shipEnv{}, in)
+	if err != nil || out.Stage != "SHIP_RUNNING" || calls.Load() != 1 {
+		close(release)
+		t.Fatalf("poll relaunched step: %+v %v calls=%d", out, err, calls.Load())
+	}
+	close(release)
+	out, err = r.ship(context.Background(), shipEnv{}, in)
+	if err != nil || out.Stage != "PUBLISHED" || !out.Done || calls.Load() != 1 {
+		t.Fatalf("background result lost: %+v %v calls=%d", out, err, calls.Load())
+	}
+}
+
+func TestIntegrationShipReplyBudgetAndIdentityIsolation(t *testing.T) {
+	r := &toolRegistry{invokers: map[string]toolInvoker{}}
+	release := make(chan struct{})
+	defer close(release)
+	callers := make(chan string, 2)
+	r.invokers["integration_status"] = func(ctx context.Context, _ map[string]any) (*mcp.CallToolResult, any, error) {
+		identity, _ := authn.IdentityFromContext(ctx)
+		callers <- identity.ID
+		select {
+		case <-release:
+			return nil, map[string]any{"found": true, "item": map[string]any{"state": "published"}}, nil
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		}
+	}
+	in := IntegrationShipInput{Path: "/root/repos/demo", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32)}
+	owner := authn.WithIdentity(context.Background(), authn.Identity{ID: "owner", Role: "operator", Scopes: []string{"*"}})
+	start := time.Now()
+	out, err := r.ship(owner, shipEnv{}, in)
+	if err != nil || out.Stage != "SHIP_RUNNING" || time.Since(start) > 20*time.Second || !strings.Contains(out.Detail, "integration_status") {
+		t.Fatalf("reply exceeded budget or lost progress: %+v %v", out, err)
+	}
+	if got := <-callers; got != "owner" {
+		t.Fatalf("identity not preserved: %s", got)
+	}
+	other, cancel := context.WithTimeout(authn.WithIdentity(context.Background(), authn.Identity{ID: "other", Role: "reader"}), 20*time.Millisecond)
+	defer cancel()
+	_, err = r.ship(other, shipEnv{}, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-callers:
+		if got != "other" {
+			t.Fatalf("wrong identity: %s", got)
+		}
+	default:
+		t.Fatal("background work shared between identities")
 	}
 }
