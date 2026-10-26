@@ -11,6 +11,7 @@ Date: 2026-10-26.
 
 ## CI observability
 - `forge_ci provider=gitverse mode=status` on a failed run now returns `failure.jobs[]`: job status, failed step names and a bounded excerpt of failed job logs (test failures, file:line, `##[error]`, exit codes). The excerpt is redacted (API token, bearer/token/password values, URL credentials, long opaque strings), at most 2 jobs × 20 lines × 160 chars, and fits the forge_ci output budget. Diagnosis errors are reported as codes and never change the HOLD/observed_pass state; it never authorizes deployment.
+- GitVerse workflow: the git-core PPA step retries Launchpad three times and then fails by name when Git 2.44+ (`--no-lazy-fetch`) is unavailable, instead of silently falling back to Git 2.43 and failing executor snapshot tests with exit 129 (run 1927464). Long Go test names are no longer redacted in the excerpt.
 
 ## Validation
 - `go test -p 1 ./internal/haconfig` passed on the isolated forge worktree.
@@ -22,6 +23,7 @@ Date: 2026-10-26.
 - `internal/haconfig/haconfig_test.go`
 - `internal/mcpserver/server.go`
 - `internal/rootbroker/health.go`
+- `.gitverse/workflows/snapshot-contracts.yml`
 - `packaging/gitverse/ci_status.py`, `packaging/gitverse/test_ci_status.py`
 - `internal/agentguide/guide/release.md`
 - `docs/releases/RELEASE_0.2.3.md`

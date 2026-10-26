@@ -55,9 +55,16 @@ jobs:
         run: |
           apt-get update -qq
           apt-get install -y --no-install-recommends software-properties-common tini
-          add-apt-repository -y ppa:git-core/ppa || echo "::warning::git-core PPA unreachable"
+          # Launchpad is flaky from the runner (SSL EOF, run 1927464): retry,
+          # then fail here by name instead of 129s deep in the executor tests.
+          for i in 1 2 3; do
+            add-apt-repository -y ppa:git-core/ppa && break
+            echo "::warning::git-core PPA unreachable (attempt $i)"; sleep $((10 * i))
+          done
           apt-get update -qq && apt-get install -y --no-install-recommends git
           git --version
+          git --no-lazy-fetch version >/dev/null || {
+            echo "::error::Git 2.44+ (--no-lazy-fetch) unavailable on this runner: CI environment, not a code failure; rerun"; exit 1; }
       - name: Go vet and full tests (unprivileged)
         run: |
           id ci >/dev/null 2>&1 || useradd --create-home --uid 10001 ci

@@ -113,7 +113,8 @@ SIGNAL = re.compile(r"--- FAIL|^FAIL\b|^panic:|##\[error\]|_test\.go:\d+|\btimed
 STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
 REDACT = [re.compile(r"(?i)(bearer|token|authorization|password|secret)([\s:=\"']+)\S+"),
           re.compile(r"://[^/\s@]+@"),
-          re.compile(r"\b[A-Za-z0-9_\-]{48,}\b")]
+          # Long opaque tokens mix letters and digits; Go test names do not.
+          re.compile(r"\b(?=[A-Za-z_\-]*\d)(?=[0-9_\-]*[A-Za-z])[A-Za-z0-9_\-]{48,}\b")]
 
 
 def redact(line, secret):

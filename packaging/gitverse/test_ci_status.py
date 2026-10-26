@@ -129,6 +129,8 @@ JOBS = {"total_count": 2, "jobs": [
      "steps": [{"name": "Go vet and full tests", "status": "failure"}]}]}
 LOG = "\n".join(["2026-10-26T13:31:43.49Z ok  \tmcpshka/internal/a\t0.1s"] * 5000 + [
     "2026-10-26T13:31:43.49Z --- FAIL: TestX (0.00s)",
+    "--- FAIL: TestModuleSnapshotRejectsCacheSymlinksAndHostileGoSum (0.03s)",
+    "x_test.go:9: leaked ghp_" + "a1B2" * 12 + " here",
     "2026-10-26T13:31:43.49Z x_test.go:18: got " + SECRET,
     "Authorization: Bearer abc.def",
     "fetch https://user:pw@example.invalid/repo exit code 128",
@@ -157,7 +159,8 @@ class TestFailureDiagnosis(unittest.TestCase):
         self.assertIn("--- FAIL: TestX", text)
         self.assertIn("x_test.go:18", text)
         self.assertIn("exit code 1", text)
-        for leak in (SECRET, "abc.def", "user:pw", "\tmcpshka/internal/a"):
+        self.assertIn("TestModuleSnapshotRejectsCacheSymlinksAndHostileGoSum", text)
+        for leak in (SECRET, "abc.def", "user:pw", "\tmcpshka/internal/a", "a1B2a1B2"):
             self.assertNotIn(leak, text)
         self.assertNotIn("excerpt", value["jobs"][0])
         self.assertLessEqual(len(failed[0]["excerpt"]), m.MAX_LINES)
