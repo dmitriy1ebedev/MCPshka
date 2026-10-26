@@ -2,6 +2,8 @@ package rootbroker
 
 import (
 	"mcpshka/internal/storagefabric"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -23,5 +25,25 @@ func TestStorageBrokerRejectsUnboundedRequests(t *testing.T) {
 	}
 	if strings.Contains(args, "token") {
 		t.Fatal("secret on command line")
+	}
+}
+
+func TestRootOwnedToolFollowsTrustedSymlinksOnly(t *testing.T) {
+	// /bin/sh is a root-owned symlink on Debian/Ubuntu (/bin/sh -> dash).
+	if err := validateRootOwnedTool("/bin/sh"); err != nil {
+		t.Fatalf("root-owned symlinked tool refused: %v", err)
+	}
+	dir := t.TempDir()
+	link := filepath.Join(dir, "rclone")
+	if err := os.Symlink("/bin/sh", link); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() != 0 {
+		if err := validateRootOwnedTool(link); err == nil {
+			t.Fatal("symlink owned by a non-root user accepted")
+		}
+	}
+	if err := validateRootOwnedTool(filepath.Join(dir, "missing")); err == nil {
+		t.Fatal("missing tool accepted")
 	}
 }

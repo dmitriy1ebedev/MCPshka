@@ -617,6 +617,48 @@ func validateRootOwnedExecutable(path string) error {
 	return nil
 }
 
+// validateRootOwnedTool accepts a tool installed as a symlink into a
+// versioned directory (/usr/local/bin/rclone -> diag-tools/rclone-1.75.1):
+// the link, its target and every directory on the target's path must be
+// root-owned and not group/world writable, so no one else can swap it.
+func validateRootOwnedTool(path string) error {
+	if err := rootOwnedNotWritable(path, true); err != nil {
+		return err
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return err
+	}
+	if err := validateRootOwnedExecutable(real); err != nil {
+		return err
+	}
+	for dir := filepath.Dir(real); ; dir = filepath.Dir(dir) {
+		if err := rootOwnedNotWritable(dir, false); err != nil {
+			return err
+		}
+		if dir == "/" {
+			return nil
+		}
+	}
+}
+
+func rootOwnedNotWritable(path string, link bool) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok || stat.Uid != 0 {
+		return errors.New(path + " must be owned by root")
+	}
+	// A symlink's own mode bits are meaningless; directories and files must
+	// not be writable by group or others.
+	if !(link && info.Mode()&os.ModeSymlink != 0) && info.Mode().Perm()&0022 != 0 {
+		return errors.New(path + " must not be group/world writable")
+	}
+	return nil
+}
+
 func safeDockerTemplate(v string) bool {
 	switch v {
 	case "{{json .State}}":

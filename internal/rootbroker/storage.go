@@ -45,7 +45,7 @@ func runStorage(ctx context.Context, args []string) ([]byte, error) {
 	if err := validateRootOwnedExecutable(storagefabric.Worker); err != nil {
 		return nil, err
 	}
-	if err := validateRootOwnedExecutable(storagefabric.Rclone); err != nil {
+	if err := validateRootOwnedTool(storagefabric.Rclone); err != nil {
 		return nil, err
 	}
 	id := storagefabric.RandomID()
