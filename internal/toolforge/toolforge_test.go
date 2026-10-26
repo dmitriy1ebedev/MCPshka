@@ -89,3 +89,18 @@ func TestSharedFamilyBoilerplateIsNotOverlap(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadRequestRoundTrip(t *testing.T) {
+	Dir = t.TempDir()
+	r := Request{ID: "0123456789abcdef", Goal: "export chosen entities", Missing: "entity filter in ha_exposure_sync", Acceptance: "plan adds exactly the list", State: "open"}
+	if err := SaveRequest(r); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadRequest(r.ID)
+	if err != nil || got.Goal != r.Goal {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if _, err := LoadRequest("../etc/passwd"); err == nil {
+		t.Fatal("path accepted as id")
+	}
+}

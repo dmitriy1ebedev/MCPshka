@@ -287,3 +287,20 @@ func SaveRequest(r Request) error {
 	raw, _ := json.MarshalIndent(r, "", " ")
 	return os.WriteFile(filepath.Join(Dir, "requests", r.ID+".json"), raw, 0o600)
 }
+
+// LoadRequest reads one recorded capability request.
+func LoadRequest(id string) (Request, error) {
+	var r Request
+	if !regexp.MustCompile(`^[0-9a-f]{16}$`).MatchString(id) {
+		return r, errors.New("request id is 16 hex characters")
+	}
+	raw, err := os.ReadFile(filepath.Join(Dir, "requests", id+".json"))
+	if err != nil {
+		return r, err
+	}
+	err = json.Unmarshal(raw, &r)
+	return r, err
+}
+
+// ForgeWorktree is where a chat builds a requested capability itself.
+var ForgeWorktree = "/root/repos/mcpshka-forge"

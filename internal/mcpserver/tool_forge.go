@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -20,11 +22,13 @@ import (
 )
 
 type ToolForgeInput struct {
-	Action         string               `json:"action" jsonschema:"audit, list, compose, remove or request"`
+	Action         string               `json:"action" jsonschema:"audit, list, compose, remove, request or build"`
+	RequestID      string               `json:"request_id,omitempty" jsonschema:"build: id of a recorded request"`
+	Agent          string               `json:"agent,omitempty" jsonschema:"build: empty = this chat builds it itself through MCPshka tools (default); codex or claude only when the owner named that agent"`
 	Composite      *toolforge.Composite `json:"composite,omitempty" jsonschema:"compose: x_name, description, inputs, steps [{tool, args with {{input.k}} / {{steps.N.k}}}]"`
 	Name           string               `json:"name,omitempty" jsonschema:"remove: x_ composite name"`
 	Request        *toolforge.Request   `json:"request,omitempty" jsonschema:"request: goal, missing, acceptance for a capability that needs new code"`
-	SessionID      string               `json:"admin_session_id,omitempty" jsonschema:"compose/remove: active Face ID session"`
+	SessionID      string               `json:"admin_session_id,omitempty" jsonschema:"compose/remove/build: active Face ID session"`
 	IdempotencyKey string               `json:"idempotency_key,omitempty"`
 }
 
@@ -189,10 +193,66 @@ func registerToolForge(r *toolRegistry, auditPath string) {
 			if err := toolforge.SaveRequest(rq); err != nil {
 				return nil, out, err
 			}
-			out.Done, out.Next = "request "+rq.ID+" recorded", "with the owner's consent an agent implements it (agent_task), then integration_ship and release"
+			out.Done, out.Next = "request "+rq.ID+" recorded", "tool_forge action=build request_id="+rq.ID+" admin_session_id=<Face ID>: you build it yourself in this chat (mcpshka_guide topic=forge)"
+		case "build":
+			done, next, err := r.forgeBuild(ctx, in)
+			if err != nil {
+				return nil, out, err
+			}
+			out.Done, out.Next = done, next
 		default:
-			return nil, out, errors.New("action must be audit, list, compose, remove or request")
+			return nil, out, errors.New("action must be audit, list, compose, remove, request or build")
 		}
 		return nil, out, nil
 	})
+}
+
+// forgeBuild starts work on a recorded request. By default the chat that
+// asked builds it itself through MCPshka tools: it gets the forge worktree
+// on a fresh branch from main and a lease. An agent is used only when the
+// owner named one (owner 26.10).
+func (r *toolRegistry) forgeBuild(ctx context.Context, in ToolForgeInput) (string, string, error) {
+	rq, err := toolforge.LoadRequest(in.RequestID)
+	if err != nil {
+		return "", "", fmt.Errorf("unknown request: %w", err)
+	}
+	if in.SessionID == "" || in.IdempotencyKey == "" {
+		return "", "", errors.New("build needs admin_session_id (Face ID window) and idempotency_key")
+	}
+	branch := "forge/" + rq.ID
+	switch in.Agent {
+	case "":
+	case "codex", "claude":
+		prompt := "MCPshka capability request " + rq.ID + ". Goal: " + rq.Goal + "\nMissing: " + rq.Missing + "\nAcceptance: " + rq.Acceptance +
+			"\nWork in " + toolforge.ForgeWorktree + " on a new branch " + branch + " from main (git switch -c as the repo owner). Read mcpshka_guide topic=rules and topic=forge first. Logic in internal/<module>, mcpserver only registers. Tests with every change, project_test PASS, commit; do not bump the version, ship or release. Report SHA and tests."
+		res, err := r.call(ctx, "agent_task", map[string]any{"admin_session_id": in.SessionID, "agent": in.Agent, "path": toolforge.ForgeWorktree, "prompt": prompt, "idempotency_key": in.IdempotencyKey})
+		if err != nil {
+			return "", "", err
+		}
+		rq.State = "assigned"
+		_ = toolforge.SaveRequest(rq)
+		return fmt.Sprintf("request %s assigned to %s (task %v)", rq.ID, in.Agent, res["id"]), "agent_task_status, then review, integration_ship and release", nil
+	default:
+		return "", "", fmt.Errorf("agent %q is not connected; available: codex, claude, or leave empty to build it in this chat", in.Agent)
+	}
+	git := func(args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, "/usr/bin/git", append([]string{"-c", "safe.directory=*", "-C", toolforge.ForgeWorktree}, args...)...)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "LANG=C.UTF-8", "GIT_CONFIG_NOSYSTEM=1"}
+		raw, err := cmd.Output()
+		return strings.TrimSpace(string(raw)), err
+	}
+	if dirty, err := git("status", "--porcelain=v1", "--untracked-files=no"); err != nil || dirty != "" {
+		return "", "", errors.New("forge worktree has uncommitted work of another build: finish or commit it first")
+	}
+	if _, err := git("switch", "-C", branch, "main"); err != nil {
+		return "", "", fmt.Errorf("prepare branch %s: %w", branch, err)
+	}
+	lease, err := r.call(ctx, "project_lease_acquire", map[string]any{"path": toolforge.ForgeWorktree, "owner": "forge-" + rq.ID, "idempotency_key": in.IdempotencyKey})
+	if err != nil {
+		return "", "", fmt.Errorf("forge worktree is busy: %w", err)
+	}
+	rq.State = "building"
+	_ = toolforge.SaveRequest(rq)
+	return fmt.Sprintf("build %s yourself in %s on branch %s (lease token %v)", rq.ID, toolforge.ForgeWorktree, branch, lease["token"]),
+		"mcpshka_guide topic=forge: fs_find/fs_read → fs_patch → project_test → project_commit → forge_ci → integration_ship → release", nil
 }
