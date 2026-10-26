@@ -82,7 +82,7 @@ func Audit(tools []Tool) []Finding {
 			if f2, _, _ := strings.Cut(u.Name, "_"); f2 != fam || t.ReadOnly != u.ReadOnly {
 				continue
 			}
-			if jaccard(distinct(t, common[fam]), distinct(u, common[fam])) >= 0.55 {
+			if jaccard(distinct(t, common[vocabularyGroup(t)]), distinct(u, common[vocabularyGroup(u)])) >= 0.55 {
 				out = append(out, Finding{"overlap", []string{t.Name, u.Name}, "descriptions largely overlap: merge into one tool with a mode, or sharpen both descriptions"})
 			}
 		}
@@ -90,14 +90,19 @@ func Audit(tools []Tool) []Finding {
 	return out
 }
 
-// familyVocabulary finds words shared by most of a family's descriptions
-// (the storage_* tools share one boilerplate sentence): they say nothing
-// about what tells two tools apart and made every pair "overlap".
+// Compare vocabulary within the same family and read/mutation group as Audit.
+// Storage reads and mutations have separate templates; mixing them dilutes both.
+func vocabularyGroup(t Tool) string {
+	family, _, _ := strings.Cut(t.Name, "_")
+	return fmt.Sprintf("%s:%t", family, t.ReadOnly)
+}
+
+// familyVocabulary removes boilerplate shared by most of a comparison group.
 func familyVocabulary(tools []Tool) map[string]map[string]bool {
 	count := map[string]map[string]int{}
 	size := map[string]int{}
 	for _, t := range tools {
-		fam, _, _ := strings.Cut(t.Name, "_")
+		fam := vocabularyGroup(t)
 		size[fam]++
 		if count[fam] == nil {
 			count[fam] = map[string]int{}
