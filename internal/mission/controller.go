@@ -65,11 +65,12 @@ type StepCheck struct {
 	Proven            bool       `json:"proven"`
 }
 type Preflight struct {
-	Plan     Plan            `json:"plan"`
-	State    string          `json:"state"`
-	Inputs   evidence.Inputs `json:"inputs"`
-	Steps    []StepCheck     `json:"steps"`
-	Blockers []Blocker       `json:"blockers"`
+	CapabilityRevision string          `json:"capability_revision,omitempty"`
+	Plan               Plan            `json:"plan"`
+	State              string          `json:"state"`
+	Inputs             evidence.Inputs `json:"inputs"`
+	Steps              []StepCheck     `json:"steps"`
+	Blockers           []Blocker       `json:"blockers"`
 }
 type Checkpoint struct {
 	Step   string          `json:"step"`
@@ -85,6 +86,7 @@ type Event struct {
 	Reason  string    `json:"reason,omitempty"`
 }
 type Snapshot struct {
+	CapabilityRevision string `json:"capability_revision,omitempty"`
 	Plan
 	ID                 string             `json:"id"`
 	State              string             `json:"state"`
@@ -241,6 +243,7 @@ func (c *Controller) refresh(ctx context.Context, s *Snapshot, advance bool) err
 		return err
 	}
 	s.Inputs, s.Checks, s.Blockers = pf.Inputs, pf.Steps, pf.Blockers
+	s.CapabilityRevision = pf.CapabilityRevision
 	// Revalidate the whole proven prefix. A recorded call is never a checkpoint.
 	n := 0
 	for n < len(s.Checkpoints) && n < len(pf.Steps) {

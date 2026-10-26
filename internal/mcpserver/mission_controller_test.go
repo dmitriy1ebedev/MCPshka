@@ -10,6 +10,7 @@ import (
 	"mcpshka/internal/mission"
 	"mcpshka/internal/statestore"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -23,6 +24,10 @@ func TestMissionControllerToolsLifecycleAndReplay(t *testing.T) {
 	controller := mission.NewController(db, gitops.New(m.Policy()), func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
 		calls = append(calls, name)
 		switch name {
+		case "capabilities_bootstrap":
+			return map[string]any{"revision": strings.Repeat("a", 64)}, nil
+		case "tool_resolve":
+			return map[string]any{"code": "OK", "revision": strings.Repeat("a", 64), "candidates": []any{map[string]any{"name": args["goal"], "permission_granted": true, "input_schema": map[string]any{"type": "object"}}}}, nil
 		case "capability_preflight":
 			return map[string]any{"verdict": "ready"}, nil
 		case "acceptance_status":
@@ -114,7 +119,7 @@ func TestMissionControllerToolsLifecycleAndReplay(t *testing.T) {
 		t.Fatal("missing scope accepted")
 	}
 	for _, name := range calls {
-		if name != "capability_preflight" && name != "acceptance_status" && name != "project_context" {
+		if name != "capabilities_bootstrap" && name != "tool_resolve" && name != "capability_preflight" && name != "acceptance_status" && name != "project_context" {
 			t.Fatal("effect delegated without consent", name)
 		}
 	}

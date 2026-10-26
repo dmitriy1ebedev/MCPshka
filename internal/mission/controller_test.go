@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"mcpshka/internal/evidence"
@@ -53,6 +54,10 @@ func controllerFixture(t *testing.T) *missionFixture {
 		f.calls = append(f.calls, name)
 		var out any
 		switch name {
+		case "capabilities_bootstrap":
+			out = map[string]any{"revision": strings.Repeat("a", 64)}
+		case "tool_resolve":
+			out = map[string]any{"code": "OK", "revision": strings.Repeat("a", 64), "candidates": []any{map[string]any{"name": args["goal"], "permission_granted": true, "input_schema": map[string]any{"type": "object"}}}}
 		case "project_context":
 			out = map[string]any{}
 		case "capability_preflight":

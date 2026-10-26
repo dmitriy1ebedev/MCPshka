@@ -95,6 +95,12 @@ func (c *Controller) Preflight(ctx context.Context, p Plan) (Preflight, error) {
 		out.State = "BLOCKED"
 		out.Blockers = append(out.Blockers, Blocker{Step: step, Reason: reason, NextSafeAction: next, UserActionRequired: user})
 	}
+	revision, discoveryErr := c.discover(ctx, p)
+	if discoveryErr != nil {
+		add("", discoveryErr.Error(), action("capabilities_bootstrap", map[string]any{}, "none"), "none")
+		return out, nil
+	}
+	out.CapabilityRevision = revision
 	status, err := c.git.Status(p.Path, 16384)
 	if err != nil || status.Dirty || status.Truncated {
 		add("", "clean committed HEAD/tree required", action("project_context", map[string]any{"path": p.Path}, "none"), "none")
