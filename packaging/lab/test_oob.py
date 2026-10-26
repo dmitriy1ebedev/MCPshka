@@ -7,8 +7,9 @@ class OOBTests(unittest.TestCase):
   self.dir=tempfile.TemporaryDirectory();m.EVIDENCE=pathlib.Path(self.dir.name)/'oob'
   started=[]
   m.rescue=lambda:types.SimpleNamespace(snapshot=lambda:{'main':'active'},start=lambda i,mode:started.append(mode) or {'id':i,'mode':mode,'state':'queued'},receipt_status=lambda i:{'id':i,'state':'done'})
-  m.started=started;return m
- def tearDown(self):self.dir.cleanup()
+  m.started=started;m.client_allowed=lambda p,c:True;return m
+ def tearDown(self):
+  if hasattr(self,'dir'):self.dir.cleanup()
  def test_fixed_commands_record_evidence(self):
   m=self.module()
   self.assertEqual(m.summary()['verified_independent_oob'],0)
@@ -27,4 +28,9 @@ class OOBTests(unittest.TestCase):
   m=self.module();m.serve('vps','status')
   e=json.loads((m.EVIDENCE/'vps.json').read_text());e['at']-=m.MAX_AGE+1;(m.EVIDENCE/'vps.json').write_text(json.dumps(e))
   self.assertEqual(m.summary()['verified_independent_oob'],0)
+ def test_paths_accept_only_their_network(self):
+  m=types.ModuleType('oob');exec(compile(SOURCE.read_text(),str(SOURCE),'exec'),m.__dict__)
+  self.assertTrue(m.client_allowed('vps','127.0.0.1'));self.assertFalse(m.client_allowed('vps','192.168.0.5'))
+  self.assertTrue(m.client_allowed('tailscale','100.72.57.114'));self.assertFalse(m.client_allowed('tailscale','127.0.0.1'))
+  self.assertFalse(m.client_allowed('tailscale',''))
 if __name__=='__main__':unittest.main()

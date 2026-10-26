@@ -7,7 +7,7 @@ path. Only fixed commands exist: status, probe, receipt and the three rescue
 modes. Every call through a path is its evidence: a path counts as verified
 while its last inbound call is younger than MAX_AGE.
 """
-import importlib.util,json,os,pathlib,re,secrets,subprocess,sys,time
+import importlib.util,ipaddress,json,os,pathlib,re,secrets,subprocess,sys,time
 sys.dont_write_bytecode=True
 RESCUE='/usr/local/libexec/mcpshka-rescue.py'
 CONF=pathlib.Path('/etc/mcpshka/oob.json')
@@ -15,6 +15,16 @@ EVIDENCE=pathlib.Path('/var/lib/mcpshka/oob')
 MAX_AGE=24*3600
 NAME=re.compile(r'[a-z][a-z0-9-]{1,30}')
 MODES=('reconnect','restart','rollback')
+# A path's evidence only counts from the network that path is: the reverse
+# tunnel arrives on loopback, Tailscale from the CGNAT tailnet range.
+SOURCES={'vps':('127.0.0.0/8','::1/128'),'tailscale':('100.64.0.0/10','fd7a:115c:a1e0::/48')}
+
+def client_allowed(path,client):
+ nets=SOURCES.get(path)
+ if nets is None:return True
+ try:ip=ipaddress.ip_address(client)
+ except ValueError:return False
+ return any(ip in ipaddress.ip_network(n) for n in nets)
 
 def rescue():
  spec=importlib.util.spec_from_file_location('rescue',RESCUE);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
@@ -38,6 +48,8 @@ def summary(now=None):
 
 def serve(path,line):
  if not NAME.fullmatch(path):raise ValueError('invalid path name')
+ client=os.environ.get('SSH_CLIENT','').split(' ')[0]
+ if not client_allowed(path,client):raise ValueError('path %s does not accept calls from %r'%(path,client))
  words=line.split()
  if not words:words=['status']
  cmd=words[0]
