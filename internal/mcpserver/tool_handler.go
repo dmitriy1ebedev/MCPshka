@@ -285,14 +285,31 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 		if err != nil {
 			return nil, nil, err
 		}
-		if tool.Name == "project_lease_acquire" {
+		if tool.Name == "project_lease_acquire" || tool.Name == "project_lease_resume" {
 			cached, e := object(previous)
 			if e != nil {
 				return nil, nil, e
 			}
 			path, _ := input["path"].(string)
 			token, _ := cached["token"].(string)
+			if r.leases == nil {
+				return nil, nil, errors.New("local lease authority unavailable: HOLD")
+			}
 			if _, e = r.leases.ValidateHolder(path, token); e != nil {
+				return nil, nil, e
+			}
+		}
+		if tool.Name == "project_lease_admin_recover" {
+			reader := r.readers["project_lease_admin_recovery_status"]
+			if reader == nil {
+				return nil, nil, errors.New("administrative recovery status authority unavailable: HOLD")
+			}
+			path, _ := input["path"].(string)
+			current, e := reader(ctx, map[string]any{"path": path, "session_id": input["session_id"]})
+			if e != nil {
+				return nil, nil, e
+			}
+			if e := toolcontract.ValidateRecoveryReceipt(path, previous, current); e != nil {
 				return nil, nil, e
 			}
 		}

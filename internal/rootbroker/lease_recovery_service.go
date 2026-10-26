@@ -16,6 +16,8 @@ import (
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectlease"
+	"mcpshka/internal/projectprofile"
+	"mcpshka/internal/statestore"
 )
 
 const legacyLeaseRepository = "/root/repos/mcpshka"
@@ -26,8 +28,8 @@ func validateLegacyLeaseRequest(args []string) error {
 	}
 	switch args[0] {
 	case "preview-legacy-lease", "status-legacy-lease":
-		if args[3] != legacyLeaseRepository {
-			return errors.New("fixed main repository required")
+		if !staleLeaseRepository(args[3]) {
+			return errors.New("bounded canonical registered repository required")
 		}
 	case "preview-interactive-fence":
 		if !fenceRepairRepository(args[3]) {
@@ -60,8 +62,8 @@ func validateLegacyLeaseRequest(args []string) error {
 		decoder := json.NewDecoder(bytes.NewReader([]byte(args[3])))
 		decoder.DisallowUnknownFields()
 		var p projectlease.RootSealedRecovery
-		if decoder.Decode(&p) != nil || decoder.Decode(new(any)) != io.EOF || p.Path != legacyLeaseRepository || p.FenceRoot != legacyLeaseRepository || p.GitCommonDir != legacyLeaseRepository+"/.git" || p.Authorization != "" || p.LeaseID == "" || p.Owner == "" || !validHex(p.ExecutionID, 32) || !validHash(p.RecordSHA256) || !validHex(p.SnapshotTree, 40) || !validHash(p.JournalID) || p.NewOwner != "operator-root:mcpshka-one-tree-"+p.JournalID[:16] {
-			return errors.New("invalid fixed main lease recovery plan")
+		if decoder.Decode(&p) != nil || decoder.Decode(new(any)) != io.EOF || !staleLeaseRepository(p.Path) || p.FenceRoot != p.Path || !recoveryCommonDir(p.Path, p.GitCommonDir) || p.Authorization != "" || p.LeaseID == "" || p.Owner == "" || (p.ExecutionID != "" && !validHex(p.ExecutionID, 32)) || !validHash(p.RecordSHA256) || (p.WorktreeSHA256 != "" && !validHash(p.WorktreeSHA256)) || !validHex(p.SnapshotTree, 40) || !validHash(p.JournalID) || p.NewOwner != "operator-root:mcpshka-one-tree-"+p.JournalID[:16] {
+			return errors.New("invalid pinned project lease recovery plan")
 		}
 	default:
 		return errors.New("unsupported lease recovery action")
@@ -79,8 +81,11 @@ func legacyLeaseServiceArgs(args []string) (string, []string, error) {
 	}
 	unit := "mcpshka-lease-recovery-" + shaHex(raw)[:32]
 	repair := args[0] == "preview-interactive-fence" || args[0] == "repair-interactive-fence" || args[0] == "preview-stale-lease" || args[0] == "release-stale-lease"
-	bind := legacyLeaseRepository
+	bind := "/root/repos"
 	capabilities := "CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_SYS_PTRACE"
+	if args[0] == "recover-legacy-lease" {
+		capabilities += " CAP_CHOWN CAP_FOWNER"
+	}
 	if repair {
 		// The fixed parent bind preserves evidence of child aliases. No project code runs here.
 		bind = "/root/repos"
@@ -101,6 +106,14 @@ func legacyLeaseServiceArgs(args []string) (string, []string, error) {
 		"--property=RestrictAddressFamilies=AF_UNIX", "--property=RestrictNamespaces=yes",
 		"--property=ProtectKernelTunables=yes", "--property=ProtectKernelModules=yes", "--property=ProtectControlGroups=yes",
 		"/usr/local/libexec/mcpshka-broker", "lease-recovery-worker"}
+	if args[0] == "recover-legacy-lease" {
+		var p projectlease.RootSealedRecovery
+		if err := json.Unmarshal([]byte(args[3]), &p); err != nil {
+			return "", nil, err
+		}
+		command = append(command[:len(command)-2], append([]string{"--property=ReadWritePaths=" + p.GitCommonDir}, command[len(command)-2:]...)...)
+	}
+
 	return unit, append(command, args...), nil
 }
 
@@ -148,6 +161,23 @@ func RunLegacyLeaseWorker(args []string) ([]byte, error) {
 	}
 	if err := validateLegacyLeaseRequest(args); err != nil {
 		return nil, err
+	}
+	if args[0] == "preview-legacy-lease" || args[0] == "status-legacy-lease" || args[0] == "recover-legacy-lease" {
+		root := args[3]
+		if args[0] == "recover-legacy-lease" {
+			var p projectlease.RootSealedRecovery
+			if err := json.Unmarshal([]byte(root), &p); err != nil {
+				return nil, err
+			}
+			root = p.Path
+		}
+		db, err := statestore.Active("/var/lib/mcpshka")
+		if err != nil {
+			return nil, err
+		}
+		if err := projectprofile.RecoveryAuthority(root, db); err != nil {
+			return nil, err
+		}
 	}
 	// Recovery checks deployment activity; a retired historical deployment
 	// needs root attestation, and this worker is the root broker itself.
@@ -219,4 +249,13 @@ func adminStaleLease(args []string, now time.Time) (any, error) {
 		return nil, err
 	}
 	return s.ReleaseStale(p, now)
+}
+
+// Linked worktrees may share a registered project's Git authority. Live Git
+// identity is rechecked inside the root worker, never trusted from this shape.
+func recoveryCommonDir(path, common string) bool {
+	if common == path+"/.git" {
+		return true
+	}
+	return strings.HasSuffix(common, "/.git") && staleLeaseRepository(strings.TrimSuffix(common, "/.git"))
 }

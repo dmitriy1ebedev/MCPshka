@@ -44,6 +44,9 @@ func TestRegisteredProfileIsSharedByWorktreesAndOverridesBuiltins(t *testing.T) 
 		t.Fatal(err)
 	}
 	for _, path := range []string{repo, sibling} {
+		if err := RecoveryAuthority(path, db); err != nil {
+			t.Fatal("registered recovery refused", err)
+		}
 		got, err := s.Resolve(path)
 		if err != nil || got.Source != "registered" || got.Profile.Workflows["test"].Args[0] != "tests/run_safe.sh" {
 			t.Fatalf("registered profile not resolved for %s: %+v %v", path, got, err)

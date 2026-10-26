@@ -23,6 +23,7 @@ type RootSealedRetirement struct {
 	LeaseID                                                                  string
 	Generation                                                               uint64
 	ExecutionID, Owner, RecordSHA256, SnapshotTree, JournalID, Authorization string
+	WorktreeSHA256                                                           string `json:"WorktreeSHA256,omitempty"`
 }
 type RootRetirementResult struct {
 	RetiredLeaseID string
@@ -65,9 +66,9 @@ func rootSealedDirectory(path string) error {
 	return nil
 }
 func retirementGitCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
-	fixed := []string{"-c", "safe.directory=*", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", path}
+	fixed := []string{"-c", "safe.directory=*", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "gc.auto=0", "-C", path}
 	c := exec.CommandContext(ctx, "/usr/bin/git", append(fixed, args...)...)
-	c.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1"}
+	c.Env = []string{"PATH=/usr/bin:/bin", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_OPTIONAL_LOCKS=0"}
 	return c
 }
 func retirementGit(ctx context.Context, path string, args ...string) (string, error) {
@@ -410,6 +411,8 @@ type RootRecoveryJournal struct {
 	PreviousSHA256 string `json:"previous_sha256"`
 	SnapshotTree   string `json:"snapshot_tree"`
 	Authorization  string `json:"authorization"`
+	SnapshotRef    string `json:"snapshot_ref,omitempty"`
+	WorktreeSHA256 string `json:"worktree_sha256,omitempty"`
 }
 
 // RecoverRootSealed executes one root-only, process-checked, journaled SQLite
@@ -422,7 +425,7 @@ func (s *Service) RecoverRootSealed(p RootSealedRecovery) (AcquireResult, error)
 	if os.Geteuid() != 0 || s == nil || s.stateErr != nil || s.database == nil {
 		return hold(errors.New("trusted root SQLite operator required"))
 	}
-	if p.LeaseID == "" || p.Owner == "" || !validExecutionID(p.ExecutionID) ||
+	if p.LeaseID == "" || p.Owner == "" || (p.ExecutionID != "" && !validExecutionID(p.ExecutionID)) ||
 		!retirementHex(p.RecordSHA256, 64) || !retirementHex(p.SnapshotTree, 40) ||
 		!retirementHex(p.JournalID, 64) || strings.TrimSpace(p.Authorization) == "" ||
 		len(p.Authorization) > 1024 ||
@@ -437,6 +440,9 @@ func (s *Service) RecoverRootSealed(p RootSealedRecovery) (AcquireResult, error)
 		return hold(errors.New("noncanonical or uncontained recovery scope"))
 	}
 	if _, err := s.policy.CheckWorkdir(p.Path); err != nil {
+		return hold(err)
+	}
+	if err := s.recoveryQuiescent(p.Path); err != nil {
 		return hold(err)
 	}
 	if err := rootSealedDirectory(p.FenceRoot); err != nil {
@@ -487,9 +493,11 @@ func (s *Service) RecoverRootSealed(p RootSealedRecovery) (AcquireResult, error)
 	if old.ProjectRoot != p.Path || old.Owner != p.Owner ||
 		old.ExecutionID != p.ExecutionID || leaseIdentity(old) != p.LeaseID ||
 		old.Generation != p.Generation || old.Generation == ^uint64(0) ||
-		old.OwnerJobID != "" || old.OwnerPID != 0 ||
-		old.OwnerStartTicks != 0 || old.OwnerBootID != "" {
+		old.OwnerJobID != "" {
 		return hold(errors.New("legacy holder identity changed or bound owner"))
+	}
+	if err := recoveryBoundOwner(old); err != nil {
+		return hold(err)
 	}
 	gatePlan := p
 	gatePlan.RecordSHA256 = ""
@@ -524,8 +532,15 @@ func (s *Service) RecoverRootSealed(p RootSealedRecovery) (AcquireResult, error)
 		return hold(errors.New("Git HEAD tree changed after recovery preview"))
 	}
 	worktree, err := retirementGit(ctx, p.Path, "status", "--porcelain", "-uall")
-	if err != nil || worktree != "" {
-		return hold(errors.New("uncommitted source changed after recovery preview"))
+	if err != nil {
+		return hold(err)
+	}
+	snapshotRef := ""
+	if worktree != "" || p.WorktreeSHA256 != "" {
+		snapshotRef, err = s.preserveRecoveryWork(ctx, p)
+		if err != nil {
+			return hold(err)
+		}
 	}
 	token, err := randomToken()
 	if err != nil {
@@ -537,7 +552,7 @@ func (s *Service) RecoverRootSealed(p RootSealedRecovery) (AcquireResult, error)
 	}
 	now := time.Now().UTC()
 	next := record{LeaseID: leaseIdentity(old), Generation: old.Generation + 1,
-		ProjectRoot: p.Path, Owner: p.NewOwner, Token: token,
+		ProjectRoot: p.Path, CommonGitDir: p.GitCommonDir, Owner: p.NewOwner, Token: token,
 		ExecutionID: execution[:32], AcquiredAt: now, HeartbeatAt: now}
 	nextRaw, err := json.Marshal(next)
 	if err != nil {
@@ -550,7 +565,7 @@ func (s *Service) RecoverRootSealed(p RootSealedRecovery) (AcquireResult, error)
 		NewGeneration: next.Generation, OldOwner: old.Owner, NewOwner: next.Owner,
 		OldExecutionID: old.ExecutionID, NewExecutionID: next.ExecutionID,
 		PreviousSHA256: p.RecordSHA256, SnapshotTree: p.SnapshotTree,
-		Authorization: p.Authorization}
+		Authorization: p.Authorization, SnapshotRef: snapshotRef, WorktreeSHA256: p.WorktreeSHA256}
 	receipt, err := json.Marshal(journal)
 	if err != nil {
 		return hold(err)
@@ -589,7 +604,7 @@ func (s *Service) replayRootSealed(p RootSealedRecovery, current []byte) (Acquir
 	}
 	if j.Schema != "mcpshka.lease-recovery/v1" || j.Path != p.Path || j.OldLeaseID != p.LeaseID ||
 		j.OldGeneration != p.Generation || j.OldOwner != p.Owner || j.OldExecutionID != p.ExecutionID ||
-		j.PreviousSHA256 != p.RecordSHA256 || j.SnapshotTree != p.SnapshotTree || j.NewOwner != p.NewOwner {
+		j.PreviousSHA256 != p.RecordSHA256 || j.SnapshotTree != p.SnapshotTree || j.WorktreeSHA256 != p.WorktreeSHA256 || j.NewOwner != p.NewOwner {
 		return hold("journal belongs to a different recovery plan")
 	}
 	if next.ProjectRoot != p.Path || next.Owner != j.NewOwner || next.Generation != j.NewGeneration ||
@@ -609,21 +624,47 @@ type RootSealedRecoveryPreview struct {
 	// Face ID passed and nothing blocks; OWNERSHIP_BLOCKED — live processes
 	// or unbound identity evidence; DEPLOY_FENCED — a deployment is
 	// unresolved; FENCE_REQUIRED — the independent OS fence is missing.
-	State string `json:"state"`
+	State       string   `json:"state"`
+	Blockers    []string `json:"blockers"`
+	NextAction  string   `json:"next_action"`
+	Disposition string   `json:"disposition"`
 }
 
 // WithState fills State from the preview's own evidence.
 func (p RootSealedRecoveryPreview) WithState() RootSealedRecoveryPreview {
 	reason := strings.ToLower(p.Reason)
+	p.Blockers = []string{}
+	p.Disposition = "blocker"
+	p.NextAction = "project_lease_admin_recovery_preview"
 	switch {
 	case p.Ready:
 		p.State = "AUTH_OK"
+		p.Disposition = "ready"
+		p.NextAction = "project_lease_admin_recover"
+	case strings.Contains(reason, "bound owner"):
+		p.State = "OWNERSHIP_BLOCKED"
+		p.Blockers = append(p.Blockers, "owner_identity_unverified")
+		p.NextAction = "project_lease_status"
+	case strings.Contains(reason, "job"):
+		p.State = "OWNERSHIP_BLOCKED"
+		p.Blockers = append(p.Blockers, "project_jobs_unverified")
+		p.NextAction = "project_context"
 	case strings.Contains(reason, "deploy"):
 		p.State = "DEPLOY_FENCED"
+		p.Blockers = append(p.Blockers, "deployment_state_unverified")
+		p.NextAction = "project_context"
 	case len(p.Holders) > 0 || strings.Contains(reason, "process"):
 		p.State = "OWNERSHIP_BLOCKED"
+		p.Blockers = append(p.Blockers, "writer_processes_not_fenced")
+		p.NextAction = "reconcile_reported_processes_without_signalling_unknown_owners"
+	case strings.Contains(reason, "dirty") || strings.Contains(reason, "preserve"):
+		p.State = "SNAPSHOT_REQUIRED"
+		p.Blockers = append(p.Blockers, "durable_work_snapshot_required")
+		p.NextAction = "preserve_work_with_current_holder_or_sealed_operator_snapshot"
 	default:
 		p.State = "FENCE_REQUIRED"
+		p.Blockers = append(p.Blockers, "independent_os_fence_required")
+		p.NextAction = "establish_root_owned_0500_source_and_common_git_fence"
 	}
 	return p
 }
@@ -642,8 +683,7 @@ func (s *Service) PreviewRootSealedRecovery(path string) (RootSealedRecoveryPrev
 	if err != nil {
 		return RootSealedRecoveryPreview{}, err
 	}
-	if r.OwnerJobID != "" || r.OwnerPID != 0 || r.OwnerStartTicks != 0 || r.OwnerBootID != "" ||
-		!validExecutionID(r.ExecutionID) {
+	if r.OwnerJobID != "" || (r.ExecutionID != "" && !validExecutionID(r.ExecutionID)) {
 		return RootSealedRecoveryPreview{}, errors.New("legacy recovery HOLD: expected unbound execution identity")
 	}
 	raw, err := s.database.Get("leases/" + filepath.Base(s.leasePath(root)))
@@ -653,7 +693,13 @@ func (s *Service) PreviewRootSealedRecovery(path string) (RootSealedRecoveryPrev
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	unready := func(reason string) (RootSealedRecoveryPreview, error) {
-		return RootSealedRecoveryPreview{FencingState: "not_verified", Reason: reason}, nil
+		return (RootSealedRecoveryPreview{FencingState: "not_verified", Reason: reason}).WithState(), nil
+	}
+	if err := recoveryBoundOwner(r); err != nil {
+		return unready(err.Error())
+	}
+	if err := s.recoveryQuiescent(root); err != nil {
+		return unready(err.Error())
 	}
 	if err := rootSealedDirectory(root); err != nil {
 		return unready("source must be root-owned and sealed 0500 by an independent operator")
@@ -675,8 +721,15 @@ func (s *Service) PreviewRootSealedRecovery(path string) (RootSealedRecoveryPrev
 		return out, err
 	}
 	clean, err := retirementGit(ctx, root, "status", "--porcelain", "-uall")
-	if err != nil || clean != "" {
-		return RootSealedRecoveryPreview{}, errors.New("legacy recovery HOLD: source tree is dirty or unavailable; preserve work")
+	if err != nil {
+		return unready("Git state unavailable; preserve work")
+	}
+	worktreeDigest := ""
+	if clean != "" {
+		worktreeDigest, err = recoveryDigest(ctx, root)
+		if err != nil {
+			return unready("dirty source requires durable snapshot: " + err.Error())
+		}
 	}
 	tree, err := retirementGit(ctx, root, "rev-parse", "HEAD^{tree}")
 	if err != nil || !retirementHex(tree, 40) {
@@ -693,7 +746,7 @@ func (s *Service) PreviewRootSealedRecovery(path string) (RootSealedRecoveryPrev
 		Path: root, FenceRoot: root, GitCommonDir: common,
 		LeaseID: leaseIdentity(r), Generation: r.Generation, ExecutionID: r.ExecutionID,
 		Owner: r.Owner, RecordSHA256: hex.EncodeToString(sum[:]),
-		SnapshotTree: tree, JournalID: id,
+		SnapshotTree: tree, JournalID: id, WorktreeSHA256: worktreeDigest,
 	}, NewOwner: "operator-root:mcpshka-one-tree-" + id[:16]}
 	result := RootSealedRecoveryPreview{Plan: p, FencingState: "not_verified"}
 	if err := rootSealedDirectory(p.FenceRoot); err != nil {
@@ -709,5 +762,5 @@ func (s *Service) PreviewRootSealedRecovery(path string) (RootSealedRecoveryPrev
 		return result, nil
 	}
 	result.FencingState, result.Ready = "verified_sealed", true
-	return result, nil
+	return result.WithState(), nil
 }

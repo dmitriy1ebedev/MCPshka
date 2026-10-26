@@ -39,7 +39,10 @@ func LeaseRecoveryStatus(status projectlease.Status, activity jobs.ProjectActivi
 		if status.OwnerJobID != "" {
 			out.RecoveryBlockers = append(out.RecoveryBlockers, "managed_owner_requires_live_verification")
 		} else {
-			out.RecoveryBlockers = append(out.RecoveryBlockers, "owner_identity_unverified", "pid_start_time_binding_missing", "deployment_state_unverified")
+			out.RecoveryBlockers = append(out.RecoveryBlockers, "owner_identity_unverified", "deployment_state_unverified")
+			if status.OwnerPID <= 0 || status.OwnerStartTicks == 0 || status.OwnerBootID == "" {
+				out.RecoveryBlockers = append(out.RecoveryBlockers, "pid_start_time_binding_missing")
+			}
 		}
 		if status.ExecutionID == "" {
 			out.RecoveryBlockers = append(out.RecoveryBlockers, "legacy_lease_untracked")

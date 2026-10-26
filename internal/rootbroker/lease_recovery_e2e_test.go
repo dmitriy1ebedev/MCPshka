@@ -64,7 +64,7 @@ func TestLegacyLeaseWorkerSystemdE2E(t *testing.T) {
 		}
 	}
 	git("init", "-q")
-	for name, body := range map[string]string{"victim.fixture": "original", ".gitattributes": "*.fixture filter=fixture\n"} {
+	for name, body := range map[string]string{"go.mod": "module mcpshka\n\ngo 1.24\n", "victim.fixture": "original", ".gitattributes": "*.fixture filter=fixture\n"} {
 		if err := os.WriteFile(filepath.Join(legacyLeaseRepository, name), []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -131,7 +131,9 @@ func TestLegacyLeaseWorkerSystemdE2E(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(legacyLeaseRepository, "victim.fixture"), []byte("dirty"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := call("preview-legacy-lease", legacyLeaseRepository); err == nil {
+	raw, err = call("preview-legacy-lease", legacyLeaseRepository)
+	var rejected projectlease.RootSealedRecoveryPreview
+	if err == nil && (json.Unmarshal(raw, &rejected) != nil || rejected.Ready) {
 		t.Fatal("root Git accepted external filter")
 	}
 	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {

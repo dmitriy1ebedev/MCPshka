@@ -21,3 +21,15 @@ func TestLeaseRecoveryStatusNeverInfersOwnerDeathFromEmptyJobs(t *testing.T) {
 		t.Fatalf("absent lease needs no recovery: %+v", out)
 	}
 }
+
+func TestLeaseRecoveryStatusDoesNotHideExistingProcessBinding(t *testing.T) {
+	out := LeaseRecoveryStatus(projectlease.Status{Held: true, OwnerPID: 123, OwnerStartTicks: 456, OwnerBootID: "boot"}, jobs.ProjectActivity{})
+	for _, reason := range out.RecoveryBlockers {
+		if reason == "pid_start_time_binding_missing" {
+			t.Fatal("existing binding reported missing")
+		}
+	}
+	if out.Reclaimable {
+		t.Fatal("recorded binding alone proved death")
+	}
+}

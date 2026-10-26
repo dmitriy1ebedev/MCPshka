@@ -7,57 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
-	"mcpshka/internal/agents"
-	"mcpshka/internal/systeminfo"
+	"mcpshka/internal/jobs"
 )
 
-// A holder that died with its token (a chat or agent session that ended)
-// leaves a lease nobody can release; work on that worktree stops for good
-// (BUG-20261020-20: Codex blocked by codex-roadmap-0.1.156). A stale release
-// proves the holder is gone — no heartbeat for StaleLeaseAge, no live owner
-// process, no process using the worktree — pins the exact record, and the
-// owner's Face ID authorises releasing it. It never transfers the lease.
-
-// StaleLeaseAge is how long a lease must go without a heartbeat.
-const StaleLeaseAge = 2 * time.Hour
-
-// A heartbeat from before the host booted belongs to a holder the reboot
-// killed, unless the holder is a remote chat that outlived it; such a chat
-// heartbeats again soon after the host is back. So a lease whose last
-// heartbeat predates boot is stale once RebootGrace has passed since boot.
-const RebootGrace = 20 * time.Minute
-
-// hostBootTime is swapped by tests; zero means unknown.
-var hostBootTime = systeminfo.BootTime
-
-// staleSince returns how long the holder has been silent by the rule that
-// applies and the threshold it must reach.
-func staleSince(last, now time.Time) (time.Duration, time.Duration) {
-	if boot := hostBootTime(); !boot.IsZero() && last.Before(boot) {
-		return now.Sub(boot), RebootGrace
-	}
-	return now.Sub(last), StaleLeaseAge
-}
-
-// endedAgentHolder proves the holder was an agent_task that has ended: its
-// record covers the lease and its unit is no longer active. Swapped by tests.
-var endedAgentHolder = func(root string, acquired, last time.Time) bool {
-	t, ok := agents.EndedTaskCovering(root, acquired, last)
-	if !ok {
-		return false
-	}
-	return exec.Command("/usr/bin/systemctl", "is-active", "--quiet", "mcpshka-agent-task-"+t.ID+".service").Run() != nil
-}
-
+// Stale recovery requires an exact departed process incarnation. Heartbeat
+// age, reboot timing and a finished task on the same path are not authority.
 type StaleReleasePlan struct {
 	Path          string    `json:"path"`
 	LeaseID       string    `json:"lease_id"`
+	Generation    uint64    `json:"generation"`
 	Owner         string    `json:"owner"`
 	ExecutionID   string    `json:"execution_id,omitempty"`
 	RecordSHA256  string    `json:"record_sha256"`
@@ -119,16 +81,13 @@ func (s *Service) staleEvidence(path string, now time.Time) (StaleReleasePlan, [
 	if r.HeartbeatAt.After(last) {
 		last = r.HeartbeatAt
 	}
-	if silent, limit := staleSince(last, now); silent < limit && !endedAgentHolder(root, r.AcquiredAt, last) {
-		if limit == RebootGrace {
-			return StaleReleasePlan{}, nil, fmt.Errorf("last heartbeat predates the host reboot; %s since boot, under %s: a remote holder may still return: HOLD", silent.Round(time.Minute), RebootGrace)
-		}
-		return StaleReleasePlan{}, nil, fmt.Errorf("lease heartbeat is %s old, under %s: holder may be alive: HOLD", silent.Round(time.Minute), StaleLeaseAge)
+	// Time and a missing job never prove that a remote chat has ended.
+	gone, err := (jobs.OwnerIdentity{PID: r.OwnerPID, BootID: r.OwnerBootID, StartTicks: r.OwnerStartTicks}).Gone()
+	if err != nil || !gone {
+		return StaleReleasePlan{}, nil, recoveryHold("owner_identity_unverified", root, "bound owner process may be alive or its PID/start/boot proof is missing", err)
 	}
-	if r.OwnerPID > 0 {
-		if _, err := os.Stat("/proc/" + strconv.Itoa(r.OwnerPID)); !os.IsNotExist(err) {
-			return StaleReleasePlan{}, nil, errors.New("bound owner process still exists: HOLD")
-		}
+	if err := s.recoveryQuiescent(root); err != nil {
+		return StaleReleasePlan{}, nil, err
 	}
 	holders, err := processHolders([]string{root, root + " (deleted)"}, false)
 	if err != nil {
@@ -138,7 +97,7 @@ func (s *Service) staleEvidence(path string, now time.Time) (StaleReleasePlan, [
 		return StaleReleasePlan{}, nil, errors.New("live processes use the worktree: HOLD; " + summarizeHolders(holders))
 	}
 	sum := sha256.Sum256(raw)
-	return StaleReleasePlan{Path: root, LeaseID: leaseIdentity(r), Owner: r.Owner, ExecutionID: r.ExecutionID, RecordSHA256: hex.EncodeToString(sum[:]), LastHeartbeat: last}, raw, nil
+	return StaleReleasePlan{Path: root, LeaseID: leaseIdentity(r), Owner: r.Owner, Generation: r.Generation, ExecutionID: r.ExecutionID, RecordSHA256: hex.EncodeToString(sum[:]), LastHeartbeat: last}, raw, nil
 }
 
 // PreviewStaleRelease returns the pinned plan when the holder is provably gone.
@@ -149,8 +108,27 @@ func (s *Service) PreviewStaleRelease(path string, now time.Time) (StaleReleaseP
 
 // ReleaseStale re-proves the evidence and deletes exactly the pinned record.
 func (s *Service) ReleaseStale(p StaleReleasePlan, now time.Time) (ReleaseResult, error) {
+	if s == nil {
+		return ReleaseResult{}, errors.New("lease service required")
+	}
 	s.interactiveMu.Lock()
 	defer s.interactiveMu.Unlock()
+	if s.database == nil || s.stateErr != nil || os.Geteuid() != 0 || !retirementHex(p.RecordSHA256, 64) {
+		return ReleaseResult{}, errors.New("trusted root SQLite recovery required")
+	}
+	journalKey := "project-stale-releases/v1/" + p.RecordSHA256
+	receipt, err := json.Marshal(p)
+	if err != nil {
+		return ReleaseResult{}, err
+	}
+	if previous, err := s.database.Get(journalKey); err == nil {
+		if string(previous) != string(receipt) {
+			return ReleaseResult{}, errors.New("stale recovery receipt mismatch: HOLD")
+		}
+		return ReleaseResult{ProjectRoot: p.Path, Released: true}, nil
+	} else if !os.IsNotExist(err) {
+		return ReleaseResult{}, err
+	}
 	// Prove first (the fence lock is itself an open file), then take the fence
 	// and delete by CAS on exactly the proven bytes: any acquire, heartbeat or
 	// transfer in between changes the record and the delete fails.
@@ -159,7 +137,7 @@ func (s *Service) ReleaseStale(p StaleReleasePlan, now time.Time) (ReleaseResult
 		return ReleaseResult{}, err
 	}
 	if live != p {
-		return ReleaseResult{}, errors.New("lease changed since preview: HOLD")
+		return ReleaseResult{}, recoveryHold("STALE_RECOVERY_PLAN", p.Path, "lease changed since preview; request a fresh preview", nil)
 	}
 	fence, err := s.lockInteractiveFence(p.Path)
 	if err != nil {
@@ -169,9 +147,12 @@ func (s *Service) ReleaseStale(p StaleReleasePlan, now time.Time) (ReleaseResult
 	if err := s.staleReleasePath(p.Path); err != nil {
 		return ReleaseResult{}, err
 	}
-	ok, err := s.database.Delete("leases/"+filepath.Base(s.leasePath(p.Path)), raw)
-	if err != nil || !ok {
-		return ReleaseResult{}, errors.New("lease changed during release: HOLD")
+	ok, err := s.database.DeleteWithJournal("leases/"+filepath.Base(s.leasePath(p.Path)), raw, journalKey, receipt)
+	if err != nil {
+		return ReleaseResult{}, fmt.Errorf("stale lease release outcome UNKNOWN; reconcile holder and audit journal: %w", err)
+	}
+	if !ok {
+		return ReleaseResult{}, recoveryHold("STALE_RECOVERY_PLAN", p.Path, "lease changed during release; request a fresh preview", nil)
 	}
 	return ReleaseResult{ProjectRoot: p.Path, Released: true}, nil
 }
