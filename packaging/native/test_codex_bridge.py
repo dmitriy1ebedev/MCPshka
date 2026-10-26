@@ -175,5 +175,50 @@ class BridgePolicyTests(unittest.TestCase):
             BRIDGE.task_submit(rpc,dict(BASE,mode="start"))
         self.assertEqual([name for name,_ in rpc.calls],["thread/read"])
 
+class ListDaemon:
+    """Mimics app-server thread/list: without sourceKinds only interactive sessions."""
+    def __init__(self, threads):
+        self.threads = threads
+        self.calls = []
+
+    def call(self, name, params):
+        self.calls.append((name, params))
+        if name != "thread/list":
+            raise AssertionError("unexpected RPC "+name)
+        kinds = params.get("sourceKinds") or ["cli", "vscode"]
+        data = [t for t in self.threads if t["source"] in kinds]
+        if "cwd" in params:
+            data = [t for t in data if t["cwd"] == params["cwd"]]
+        return {"data": data[:params["limit"]], "nextCursor": None}
+
+
+def listed(i, source, cwd="/root/repos/mcpshka-codex-197"):
+    return {"id":"01a178ca-69a5-7042-aec2-%012d" % i,"source":source,"cwd":cwd,
+            "preview":"Роль: ревьюер token=abc123secret","updatedAt":i,"status":{"type":"notLoaded"}}
+
+
+class SessionsListTests(unittest.TestCase):
+    def test_agent_task_exec_sessions_are_listed(self):
+        # agent_task runs `codex exec`; its sessions were hidden and the list was empty.
+        rpc = ListDaemon([listed(1,"exec"),listed(2,"exec"),listed(3,"cli")])
+        out = BRIDGE.sessions_list(rpc, {"limit":10})
+        self.assertEqual([s["origin"] for s in out["sessions"]], ["exec","exec","cli"])
+        self.assertTrue({"cli","vscode","exec","appServer"} <= set(rpc.calls[0][1]["sourceKinds"]))
+
+    def test_cwd_filter_and_page_bounds(self):
+        rpc = ListDaemon([listed(i,"exec") for i in range(40)]+[listed(99,"exec","/root/repos/other")])
+        out = BRIDGE.sessions_list(rpc, {"limit":30,"cwd":"/root/repos/other"})
+        self.assertEqual([s["session_id"][-2:] for s in out["sessions"]], ["99"])
+        self.assertEqual(len(BRIDGE.sessions_list(rpc, {"limit":30})["sessions"]), 30)
+        for bad in ({"limit":0},{"limit":31},{"limit":"5"},{"source_kinds":["x"]}):
+            with self.assertRaises(ValueError):
+                BRIDGE.sessions_list(rpc, bad)
+
+    def test_summary_is_redacted_and_untrusted(self):
+        s = BRIDGE.sessions_list(ListDaemon([listed(1,"exec")]), {})["sessions"][0]
+        self.assertNotIn("abc123secret", s["name"])
+        self.assertEqual((s["trust"], s["source"]), ("UNTRUSTED", "local_codex"))
+
+
 if __name__ == "__main__":
     unittest.main()

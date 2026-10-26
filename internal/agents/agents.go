@@ -127,7 +127,30 @@ func Run(ctx context.Context, agent, dir, prompt, report string) (string, error)
 	if quotaText.MatchString(tail) && (runErr != nil || quotaFinal(tail)) {
 		return tail, &QuotaError{Agent: agent, Reset: parseReset(tail, time.Now())}
 	}
+	// "Selected model is at capacity" is the provider's transient overload, not
+	// an account limit; reported as a bare "exit status 1" it read as a broken
+	// Codex integration (BUG-20261026-130).
+	if runErr != nil && capacityFinal(tail) {
+		return tail, &CapacityError{Agent: agent}
+	}
 	return tail, runErr
+}
+
+// CapacityError reports that the agent's provider refused the model for
+// overload; the task did no work and a later new agent_task may succeed.
+type CapacityError struct{ Agent string }
+
+func (e *CapacityError) Error() string {
+	return e.Agent + " model at capacity (provider-side, transient): no work was done; submit a new agent_task later"
+}
+
+// capacityFinal reports a model-capacity refusal in the last lines of a
+// failed run.
+func capacityFinal(tail string) bool {
+	if len(tail) > 512 {
+		tail = tail[len(tail)-512:]
+	}
+	return strings.Contains(strings.ToLower(tail), "model is at capacity")
 }
 
 // quotaFinal reports a usage or session limit in the last lines of a clean

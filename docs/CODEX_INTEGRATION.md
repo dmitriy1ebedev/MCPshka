@@ -77,7 +77,7 @@ Capabilities and MCP tools:
 
 | Capability | Tool | Behavior |
 |---|---|---|
-| codex.sessions_list | codex_sessions_list | Cursor pages of local sessions |
+| codex.sessions_list | codex_sessions_list | Cursor pages of local sessions of every local source (cli, vscode, exec, appServer); `origin` names it. agent_task runs are `exec` sessions: the daemon default (interactive only) hid them and the list came back empty until the bridge passed sourceKinds |
 | codex.session_read | codex_session_read | Original messages and command outcomes; bounded, redacted, UNTRUSTED |
 | codex.task_submit | codex_task_submit | Required retry key; queue for existing owner, or read-only turn in loaded idle session |
 | Task probe | codex_task_status | Session/queue state; results through session_read |
