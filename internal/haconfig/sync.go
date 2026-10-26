@@ -43,6 +43,9 @@ type TargetPlan struct {
 	Domain  string   `json:"domain"`
 	Add     []string `json:"add"`
 	Keep    int      `json:"keep"`
+	// Stale lists exported entities Home Assistant no longer has (renamed or
+	// removed devices): reported, never removed automatically.
+	Stale []string `json:"stale,omitempty"`
 }
 
 type SyncPlan struct {
@@ -53,8 +56,20 @@ type SyncPlan struct {
 
 // Plan adds wanted Zigbee entities missing from each target; existing
 // entries are kept untouched, so a second run adds nothing (no duplicates).
-func Plan(in Inventory, targets []string) (SyncPlan, error) {
+// Plan adds missing entities to each target: by default every Wanted
+// Zigbee entity; with only set, exactly those entities (the owner's choice,
+// they must exist in Home Assistant) and nothing else.
+func Plan(in Inventory, targets, only []string) (SyncPlan, error) {
 	var p SyncPlan
+	known := map[string]bool{}
+	for _, r := range in.Rows {
+		known[r.Entity] = true
+	}
+	for _, e := range only {
+		if !known[e] {
+			return p, fmt.Errorf("%s is not an entity of this Home Assistant", e)
+		}
+	}
 	for _, ex := range in.Exports {
 		if len(targets) > 0 && !slices.Contains(targets, ex.EntryID) && !slices.Contains(targets, ex.Domain) {
 			continue
@@ -68,8 +83,17 @@ func Plan(in Inventory, targets []string) (SyncPlan, error) {
 		}
 		tp := TargetPlan{EntryID: ex.EntryID, Title: ex.Title, Domain: ex.Domain, Add: []string{}, Keep: len(ex.Entities)}
 		for _, r := range in.Rows {
-			if Wanted(r) && !slices.Contains(ex.Entities, r.Entity) {
+			pick := Wanted(r)
+			if len(only) > 0 {
+				pick = slices.Contains(only, r.Entity)
+			}
+			if pick && !slices.Contains(ex.Entities, r.Entity) {
 				tp.Add = append(tp.Add, r.Entity)
+			}
+		}
+		for _, e := range ex.Entities {
+			if !known[e] {
+				tp.Stale = append(tp.Stale, e)
 			}
 		}
 		p.Targets = append(p.Targets, tp)
@@ -123,13 +147,13 @@ type ApplyResult struct {
 // Apply backs up every target list, adds exactly the planned entities and
 // re-reads each list to verify; any failure restores all targets from the
 // backup. The plan digest must match a fresh plan, so a stale plan never runs.
-func Apply(ctx context.Context, api API, digestWant string, targets []string) (ApplyResult, error) {
+func Apply(ctx context.Context, api API, digestWant string, targets, only []string) (ApplyResult, error) {
 	var res ApplyResult
 	in, err := Load(ctx, api)
 	if err != nil {
 		return res, err
 	}
-	p, err := Plan(in, targets)
+	p, err := Plan(in, targets, only)
 	if err != nil {
 		return res, err
 	}

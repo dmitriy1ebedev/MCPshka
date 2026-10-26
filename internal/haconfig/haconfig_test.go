@@ -141,7 +141,7 @@ func TestInventoryJoinsDevicesAreasAndExports(t *testing.T) {
 func TestPlanApplyIsIncrementalAndIdempotent(t *testing.T) {
 	f := newFake(t)
 	in, _ := Load(t.Context(), f)
-	p, err := Plan(in, nil)
+	p, err := Plan(in, nil, nil)
 	if err != nil || len(p.Targets) != 2 {
 		t.Fatal(p, err)
 	}
@@ -155,7 +155,7 @@ func TestPlanApplyIsIncrementalAndIdempotent(t *testing.T) {
 	if len(p.Warnings) != 3 {
 		t.Fatalf("accessory, YAML bridge and switch+light room not flagged: %v", p.Warnings)
 	}
-	res, err := Apply(t.Context(), f, p.Digest, nil)
+	res, err := Apply(t.Context(), f, p.Digest, nil, nil)
 	if err != nil || len(res.Verified) != 2 || res.Backup == "" {
 		t.Fatalf("%+v %v", res, err)
 	}
@@ -163,13 +163,13 @@ func TestPlanApplyIsIncrementalAndIdempotent(t *testing.T) {
 		t.Fatalf("hk %v", f.lists["hk"])
 	}
 	in2, _ := Load(t.Context(), f)
-	p2, _ := Plan(in2, nil)
+	p2, _ := Plan(in2, nil, nil)
 	for _, tp := range p2.Targets {
 		if len(tp.Add) != 0 {
 			t.Fatalf("second run adds %v", tp.Add)
 		}
 	}
-	if _, err := Apply(t.Context(), f, p.Digest, nil); err == nil {
+	if _, err := Apply(t.Context(), f, p.Digest, nil, nil); err == nil {
 		t.Fatal("stale plan applied")
 	}
 }
@@ -177,9 +177,9 @@ func TestPlanApplyIsIncrementalAndIdempotent(t *testing.T) {
 func TestApplyRollsBackOnFailure(t *testing.T) {
 	f := newFake(t)
 	in, _ := Load(t.Context(), f)
-	p, _ := Plan(in, nil)
+	p, _ := Plan(in, nil, nil)
 	f.failSave["ya"] = true
-	res, err := Apply(t.Context(), f, p.Digest, nil)
+	res, err := Apply(t.Context(), f, p.Digest, nil, nil)
 	if err == nil {
 		t.Fatal("partial failure not reported")
 	}
@@ -189,5 +189,27 @@ func TestApplyRollsBackOnFailure(t *testing.T) {
 	f.failSave["ya"] = false
 	if _, err := Restore(t.Context(), f, res.Backup); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPlanAddsExactlyTheChosenEntitiesAndReportsStale(t *testing.T) {
+	f := newFake(t)
+	f.lists["ya"] = append(f.lists["ya"], "switch.gone")
+	in, _ := Load(t.Context(), f)
+	p, err := Plan(in, []string{"ya"}, []string{"light.new"})
+	if err != nil || len(p.Targets) != 1 || !slices.Equal(p.Targets[0].Add, []string{"light.new"}) {
+		t.Fatalf("only the chosen entity must be added: %+v %v", p, err)
+	}
+	if !slices.Equal(p.Targets[0].Stale, []string{"switch.gone"}) {
+		t.Fatalf("stale export entry not reported: %+v", p.Targets[0])
+	}
+	if _, err := Plan(in, nil, []string{"light.nope"}); err == nil {
+		t.Fatal("unknown entity accepted")
+	}
+	if _, err := Apply(t.Context(), f, p.Digest, []string{"ya"}, []string{"light.new"}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(f.lists["ya"], "light.new") || slices.Contains(f.lists["ya"], "switch.wall") {
+		t.Fatalf("apply added more than chosen: %v", f.lists["ya"])
 	}
 }

@@ -50,6 +50,7 @@ type HAInventoryResult struct {
 type HAExposureSyncInput struct {
 	Action         string   `json:"action" jsonschema:"plan, apply or restore"`
 	Targets        []string `json:"targets,omitempty" jsonschema:"export entry ids or domains (homekit, yandex_smart_home); default all"`
+	Entities       []string `json:"entities,omitempty" jsonschema:"add exactly these entity ids (they must exist in HA) instead of every wanted Zigbee entity; plan and apply must pass the same list"`
 	Digest         string   `json:"digest,omitempty" jsonschema:"apply: digest of the reviewed plan"`
 	Backup         string   `json:"backup,omitempty" jsonschema:"restore: backup path from apply"`
 	SessionID      string   `json:"admin_session_id,omitempty" jsonschema:"apply/restore: active Face ID session"`
@@ -114,7 +115,7 @@ func registerHAConfig(r *toolRegistry) {
 			if err != nil {
 				return nil, out, err
 			}
-			p, err := haconfig.Plan(inv, in.Targets)
+			p, err := haconfig.Plan(inv, in.Targets, in.Entities)
 			out.Plan = &p
 			return nil, out, err
 		case "apply", "restore":
@@ -126,7 +127,7 @@ func registerHAConfig(r *toolRegistry) {
 				out.Restored, err = haconfig.Restore(ctx, api, in.Backup)
 				return nil, out, err
 			}
-			res, err := haconfig.Apply(ctx, api, in.Digest, in.Targets)
+			res, err := haconfig.Apply(ctx, api, in.Digest, in.Targets, in.Entities)
 			out.Apply = &res
 			return nil, out, err
 		}
