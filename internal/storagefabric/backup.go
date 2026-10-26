@@ -348,7 +348,7 @@ func (e Engine) restorePlan(ctx context.Context, r Request) (Result, error) {
 	if original.Request.Action != "backup_create" || original.Result.State != "verified" {
 		return Result{}, errors.New("backup_verify required before staging restore plan")
 	}
-	return Result{Trust: "UNTRUSTED", ID: r.ID, State: "planned", Entries: original.Result.Entries, SHA256: original.Result.SHA256, LocalPath: filepath.Join(e.Dir, "staging", "restore-"+r.ID), Message: restoreSteps(original.Result.Format)}, nil
+	return Result{Trust: "UNTRUSTED", ID: r.ID, State: "planned", Workflow: original.Result.Workflow, Entries: original.Result.Entries, SHA256: original.Result.SHA256, LocalPath: filepath.Join(e.Dir, "staging", "restore-"+r.ID), Message: restoreSteps(original.Result.Format)}, nil
 }
 
 func restoreSteps(format string) string {

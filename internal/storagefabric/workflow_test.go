@@ -22,6 +22,9 @@ func TestBackupWorkflowCheckpointAndRestoreRemainStaged(t *testing.T) {
 	if err != nil || cold.Result.Workflow.Schema != "mcpshka.backup/v1" || cold.Result.Workflow.Scope != "backup/drive/"+id || cold.Result.Workflow.Phase != "verified" {
 		t.Fatal(cold, err)
 	}
+	if cold.Result.Workflow.RestorePlan == nil || cold.Result.Workflow.RestorePlan.Schema != "mcpshka.restore-plan/v1" || !cold.Result.Workflow.RestorePlan.ApprovalRequired || !cold.Result.Workflow.RestorePlan.WriterFenceRequired {
+		t.Fatal("versioned live-restore boundary not durable", cold)
+	}
 	before, _ := os.ReadFile(e.opPath(id))
 	planned, err := e.restorePlan(context.Background(), Request{ID: id, Owner: "owner"})
 	after, _ := os.ReadFile(e.opPath(id))
