@@ -3,6 +3,7 @@ package mission
 import (
 	"context"
 	"fmt"
+	"mcpshka/internal/evidence"
 	"strings"
 )
 
@@ -38,10 +39,14 @@ func (c *Controller) Report(ctx context.Context, id string) (Summary, error) {
 	}
 	if s.Current < len(s.Steps) {
 		out.CurrentStep = s.Steps[s.Current].ID
-		if !s.Checks[s.Current].Proven {
+		if s.Current >= len(s.Checks) || !s.Checks[s.Current].Proven {
 			out.Pending = append(out.Pending, "acceptance not proven at current HEAD/tree")
 		}
-		for _, g := range s.Checks[s.Current].Acceptance.Gates {
+		var gates []evidence.GateState
+		if s.Current < len(s.Checks) {
+			gates = s.Checks[s.Current].Acceptance.Gates
+		}
+		for _, g := range gates {
 			if g.State == "PASS" {
 				out.PassedGates = append(out.PassedGates, g.Gate)
 			} else {
