@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -20,8 +21,13 @@ func TestReplayPendingContractCompletesLostRecoveryResponse(t *testing.T) {
 	store := idempotency.New(t.TempDir())
 	server := mcp.NewServer(&mcp.Implementation{Name: "contract-test", Version: "1"}, nil)
 	r := &toolRegistry{server: server, store: store, readers: map[string]probeHandler{}, tools: map[string]bool{}}
+	status := projectlease.Status{Held: true, ProjectRoot: "/root/repos/mcpshka", LeaseID: strings.Repeat("a", 32), Generation: 2, ExecutionID: strings.Repeat("b", 32), Owner: "operator-root:fixture"}
+	activeSession := true
 	r.readers["project_lease_admin_recovery_status"] = func(context.Context, map[string]any) (any, error) {
-		return map[string]any{"held": true}, nil
+		if !activeSession {
+			return nil, errors.New("Face ID administrative session expired")
+		}
+		return status, nil
 	}
 	calls := 0
 	addTool(r, &mcp.Tool{Name: "project_lease_admin_recover", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(context.Context, *mcp.CallToolRequest, AdminLegacyLeaseRecoverInput) (*mcp.CallToolResult, projectlease.AcquireResult, error) {
@@ -29,7 +35,7 @@ func TestReplayPendingContractCompletesLostRecoveryResponse(t *testing.T) {
 		if calls == 1 {
 			return nil, projectlease.AcquireResult{}, errors.New("lease recovery worker outcome UNKNOWN")
 		}
-		return nil, projectlease.AcquireResult{Token: "successor"}, nil
+		return nil, projectlease.AcquireResult{Token: "successor", Status: status}, nil
 	})
 	st, ct := mcp.NewInMemoryTransports()
 	ctx := context.Background()
@@ -61,4 +67,16 @@ func TestReplayPendingContractCompletesLostRecoveryResponse(t *testing.T) {
 	if calls != 2 {
 		t.Fatalf("handler calls=%d, want one replay then a cached receipt", calls)
 	}
+	status.ExecutionID = strings.Repeat("c", 32)
+	stale, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "project_lease_admin_recover", Arguments: args})
+	if err != nil || !stale.IsError {
+		t.Fatal("cached receipt accepted changed broker successor", err)
+	}
+	status.ExecutionID = strings.Repeat("b", 32)
+	activeSession = false
+	expired, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "project_lease_admin_recover", Arguments: args})
+	if err != nil || !expired.IsError {
+		t.Fatal("cached receipt bypassed expired Face ID", err)
+	}
+
 }
