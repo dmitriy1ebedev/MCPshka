@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"strings"
 	"syscall"
+	"time"
 	"unicode"
 )
 
@@ -57,6 +58,7 @@ type Provider struct {
 	Capabilities  []string `json:"capabilities"`
 }
 type Result struct {
+	Workflow  *Workflow       `json:"workflow,omitempty"`
 	Trust     string          `json:"trust"`
 	ID        string          `json:"id,omitempty"`
 	State     string          `json:"state"`
@@ -406,6 +408,10 @@ func (e Engine) Do(ctx context.Context, r Request) (Result, error) {
 		return empty, ErrInvalid
 	}
 	switch r.Action {
+	case "health":
+		h, err := e.Health(ctx, time.Now().UTC())
+		raw, _ := json.Marshal(h)
+		return Result{Trust: "UNTRUSTED", State: h.State, Entries: raw}, err
 	case "providers", "auth_status":
 		return e.providers(), nil
 	case "auth_accept":
@@ -495,7 +501,11 @@ func (e Engine) Do(ctx context.Context, r Request) (Result, error) {
 		return empty, err
 	}
 	op := operation{Request: r, Fingerprint: fingerprint, Result: Result{Trust: "UNTRUSTED", ID: r.ID, State: "pending"}}
-	if err := e.save(op); err != nil {
+	if r.Action == "backup_create" || r.Action == "backup_verify" {
+		if err := e.checkpoint(&op, "admitted", nil); err != nil {
+			return empty, err
+		}
+	} else if err := e.save(op); err != nil {
 		return empty, err
 	}
 	if _, err := command(ctx, "/usr/bin/systemd-run", UnitArgs(r.ID, true)...); err != nil {
@@ -516,6 +526,9 @@ func (e Engine) RunJob(ctx context.Context, id string) error {
 	var op operation
 	if json.Unmarshal(raw, &op) != nil || op.Result.ID != id || op.Result.State != "pending" {
 		return ErrInvalid
+	}
+	if op.Result.Workflow != nil && op.Result.Workflow.Schema != BackupSchema {
+		return errors.New("backup workflow schema incompatible: HOLD")
 	}
 	op.Result.State = "running"
 	if err = e.save(op); err != nil {

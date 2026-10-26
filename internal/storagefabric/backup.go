@@ -126,6 +126,9 @@ func (e Engine) createBackup(ctx context.Context, op *operation) error {
 	if err = json.Unmarshal(planned.Entries, &manifest); err != nil {
 		return err
 	}
+	if err = e.checkpoint(op, "snapshot_planned", nil); err != nil {
+		return err
+	}
 	var total int64
 	for i, b := range manifest.Bundles {
 		file := filepath.Join(work, b.Name)
@@ -219,11 +222,14 @@ func (e Engine) createBackup(ctx context.Context, op *operation) error {
 	op.Result.Format = "tar"
 	op.Result.Message = "plain archive (manifest.json + git bundles) uploaded; backup_verify must download and compare before acceptance"
 	// Commit expected hash BEFORE external I/O so lost upload replies are reconcilable.
-	if err = e.save(*op); err != nil {
+	if err = e.checkpoint(op, "archive_sealed", []string{"local_hash_size", "git_head_pinned"}); err != nil {
 		return err
 	}
 	_, err = e.rclone(ctx, op.Request.Provider, "copyto", blob, op.Request.Provider+":MCPshka/backups/"+op.Result.ID+".tar", "--immutable")
-	return err
+	if err != nil {
+		return err
+	}
+	return e.checkpoint(op, "uploaded", []string{"local_hash_size", "git_head_pinned", "upload_ack"})
 }
 
 type budgetWriter struct {
@@ -245,8 +251,14 @@ func (e Engine) verifyBackup(ctx context.Context, op *operation) error {
 	if err != nil {
 		return err
 	}
+	if original.Result.Workflow != nil && original.Result.Workflow.Schema != BackupSchema {
+		return errors.New("backup contract incompatible: HOLD")
+	}
 	if original.Request.Action != "backup_create" || original.Result.SHA256 == "" {
 		return ErrInvalid
+	}
+	if err = e.checkpoint(op, "download_validate", nil); err != nil {
+		return err
 	}
 	if err = diskOK(e.Dir, MaxFileBytes); err != nil {
 		return err
@@ -301,13 +313,13 @@ func (e Engine) verifyBackup(ctx context.Context, op *operation) error {
 	}
 	original.Result.Entries, _ = json.Marshal(manifest)
 	original.Result.State = "verified"
-	if err = e.save(original); err != nil {
+	if err = e.checkpoint(&original, "verified", []string{"download_hash_aead_manifest"}); err != nil {
 		return err
 	}
 	op.Result.SHA256 = digest
 	op.Result.Size = size
 	op.Result.Message = "downloaded ciphertext hash and AEAD termination verified"
-	return nil
+	return e.checkpoint(op, "verified", []string{"download_hash_aead_manifest"})
 }
 func (e Engine) acceptVerified(original, op *operation, path, digest string, size int64, message string) error {
 	f, err := os.Open(path)
