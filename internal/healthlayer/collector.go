@@ -16,7 +16,7 @@ const (
 	ProbeTimeout      = 2 * time.Second
 	MaxOutputBytes    = 16384
 	MaxProbeBytes     = 4096
-	MaxProbes         = 13
+	MaxProbes         = 15
 )
 
 type Action struct {
