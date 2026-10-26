@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -46,29 +47,38 @@ func defaultAuditPath() string {
 	return filepath.Join(filepath.Dir(state), "audit.jsonl")
 }
 
-// auditCalls counts audited calls per tool (mutations and job/lease events).
+// auditCalls counts audited calls per tool (mutations and job/lease events)
+// over the live log and its newest rotations: the live file alone covers a
+// few hours and called tools looked unused.
 func auditCalls(path string) map[string]int {
 	out := map[string]int{}
-	f, err := os.Open(path)
-	if err != nil {
-		return out
+	files, _ := filepath.Glob(path + ".*")
+	sort.Slice(files, func(i, j int) bool { return files[i] > files[j] }) // rotations are named by time
+	if len(files) > 8 {
+		files = files[:8]
 	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64<<10), 1<<20)
-	for sc.Scan() {
-		var e struct {
-			Type    string `json:"type"`
-			Details struct {
-				Tool string `json:"tool"`
-			} `json:"details"`
+	for _, name := range append([]string{path}, files...) {
+		f, err := os.Open(name)
+		if err != nil {
+			continue
 		}
-		if json.Unmarshal(sc.Bytes(), &e) == nil {
-			out[e.Type]++
-			if e.Details.Tool != "" {
-				out[e.Details.Tool]++
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 64<<10), 1<<20)
+		for sc.Scan() {
+			var e struct {
+				Type    string `json:"type"`
+				Details struct {
+					Tool string `json:"tool"`
+				} `json:"details"`
+			}
+			if json.Unmarshal(sc.Bytes(), &e) == nil {
+				out[e.Type]++
+				if e.Details.Tool != "" {
+					out[e.Details.Tool]++
+				}
 			}
 		}
+		f.Close()
 	}
 	return out
 }
@@ -81,7 +91,9 @@ func (r *toolRegistry) forgeCatalog(auditPath string) map[string]toolforge.Tool 
 		_, contract := mutationContracts[name]
 		ready := readiness.Declared(name)
 		n := calls[name]
-		if ro {
+		// Reads and mutations without a contract leave no audit record:
+		// their usage is unknown, not zero.
+		if ro || (!contract && n == 0) {
 			n = -1
 		}
 		out[name] = toolforge.Tool{Name: name, Description: t.Description, ReadOnly: ro, HasContract: contract, HasReady: ready, Calls: n}

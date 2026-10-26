@@ -75,3 +75,17 @@ func TestSaveLoadRemove(t *testing.T) {
 		t.Fatal("thin request accepted")
 	}
 }
+
+func TestSharedFamilyBoilerplateIsNotOverlap(t *testing.T) {
+	boiler := "Owner-authorized bounded storage operation with durable retry key and status in the MCPshka namespace. "
+	var tools []Tool
+	for _, d := range []string{"Create folders", "Rename entries keeping their identity", "Upload artifacts from staging", "Move between folders", "Trash into recoverable bin"} {
+		name := "storage_" + d[:4]
+		tools = append(tools, Tool{Name: name, Description: boiler + d, HasContract: true, HasReady: true, Calls: 1})
+	}
+	for _, f := range Audit(tools) {
+		if f.Kind == "overlap" {
+			t.Fatalf("shared boilerplate reported as overlap: %v", f.Tools)
+		}
+	}
+}

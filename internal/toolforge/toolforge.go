@@ -64,6 +64,7 @@ func jaccard(a, b map[string]bool) float64 {
 func Audit(tools []Tool) []Finding {
 	var out []Finding
 	sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
+	common := familyVocabulary(tools)
 	for i := range tools {
 		t := tools[i]
 		if !t.ReadOnly && !t.HasContract {
@@ -81,10 +82,46 @@ func Audit(tools []Tool) []Finding {
 			if f2, _, _ := strings.Cut(u.Name, "_"); f2 != fam || t.ReadOnly != u.ReadOnly {
 				continue
 			}
-			if jaccard(words(t.Description), words(u.Description)) >= 0.55 {
+			if jaccard(distinct(t, common[fam]), distinct(u, common[fam])) >= 0.55 {
 				out = append(out, Finding{"overlap", []string{t.Name, u.Name}, "descriptions largely overlap: merge into one tool with a mode, or sharpen both descriptions"})
 			}
 		}
+	}
+	return out
+}
+
+// familyVocabulary finds words shared by most of a family's descriptions
+// (the storage_* tools share one boilerplate sentence): they say nothing
+// about what tells two tools apart and made every pair "overlap".
+func familyVocabulary(tools []Tool) map[string]map[string]bool {
+	count := map[string]map[string]int{}
+	size := map[string]int{}
+	for _, t := range tools {
+		fam, _, _ := strings.Cut(t.Name, "_")
+		size[fam]++
+		if count[fam] == nil {
+			count[fam] = map[string]int{}
+		}
+		for w := range words(t.Description) {
+			count[fam][w]++
+		}
+	}
+	out := map[string]map[string]bool{}
+	for fam, ws := range count {
+		out[fam] = map[string]bool{}
+		for w, n := range ws {
+			if size[fam] >= 4 && n*3 > size[fam]*2 {
+				out[fam][w] = true
+			}
+		}
+	}
+	return out
+}
+
+func distinct(t Tool, common map[string]bool) map[string]bool {
+	out := words(t.Description)
+	for w := range common {
+		delete(out, w)
 	}
 	return out
 }
