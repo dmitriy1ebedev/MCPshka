@@ -318,6 +318,9 @@ func TestReleaseCleanupPreservesChangedTarget(t *testing.T) {
 			item := ReleaseCleanupItem{Path: path, Action: "delete", identity: info}
 			switch change {
 			case "rewrite":
+				// Filesystems with coarse timestamps (CI overlay) give a rewrite in
+				// the same tick the same ctime; step past it like a real later edit.
+				time.Sleep(25 * time.Millisecond)
 				if err := os.WriteFile(path, []byte("new"), 0600); err != nil {
 					t.Fatal(err)
 				}
