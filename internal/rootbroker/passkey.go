@@ -24,6 +24,12 @@ const (
 	passkeyStoreFile  = "/var/lib/mcpshka-executor/passkey-credentials.json"
 	passkeyEnrollFile = "/var/lib/mcpshka-executor/passkey-enroll.json"
 	passkeySessionTTL = 5 * time.Minute
+	// passkeyPlanTTL bounds how long a prepared, pinned approval may wait for
+	// the owner. The WebAuthn challenge itself still lives passkeySessionTTL:
+	// opening the page after it lapsed mints a fresh challenge for the same
+	// plan instead of "passkey session invalid or expired" (owner 26.10: the
+	// link from a chat is often opened minutes later).
+	passkeyPlanTTL = time.Hour
 )
 
 type passkeyUser struct {
@@ -51,6 +57,8 @@ type passkeySession struct {
 	Options     json.RawMessage      `json:"options"`
 	// Purpose is the operator-facing reason shown on the Face ID page.
 	Purpose string `json:"purpose,omitempty"`
+	// CreatedAt is when the plan was prepared; zero for older sessions.
+	CreatedAt time.Time `json:"created_at,omitzero"`
 }
 type passkeyPublic struct {
 	Policy      string          `json:"policy,omitempty"`
@@ -253,7 +261,7 @@ func passkeyBegin(id, owner, liveHash, stageHash string) (passkeyPublic, error) 
 	if e != nil {
 		return passkeyPublic{}, e
 	}
-	p := passkeySession{PlanVersion: rootTaskPlanVersion, ID: id, Owner: owner, Scope: "homeassistant_automations", LiveSHA: liveHash, StagedSHA: stageHash, ExpiresAt: time.Now().Add(passkeySessionTTL), Data: *session, Options: raw}
+	p := passkeySession{PlanVersion: rootTaskPlanVersion, ID: id, Owner: owner, Scope: "homeassistant_automations", LiveSHA: liveHash, StagedSHA: stageHash, ExpiresAt: time.Now().Add(passkeySessionTTL), CreatedAt: time.Now(), Data: *session, Options: raw}
 	if e = writeRootOnly(passkeySessionPath(id), p, true); e != nil {
 		return passkeyPublic{}, errors.New("task passkey session already exists")
 	}
@@ -269,7 +277,9 @@ func passkeyOptions(id string) (passkeyPublic, error) {
 	}
 	p, e := readPasskeySession(passkeySessionPath(id))
 	if e != nil {
-		return passkeyPublic{}, e
+		if p, e = renewPasskeyChallenge(id, time.Now()); e != nil {
+			return passkeyPublic{}, e
+		}
 	}
 	if p.PlanVersion == adminSessionPlanVersion && p.Scope == adminSessionScope {
 		current, err := readAdminSession(taskRoot, time.Now())
@@ -292,6 +302,70 @@ func passkeyOptions(id string) (passkeyPublic, error) {
 	}
 	return passkeyPublic{PlanVersion: p.PlanVersion, TaskID: p.ID, State: "pending", Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, LiveSHA: p.LiveSHA, StagedSHA: p.StagedSHA}, nil
 }
+
+// renewChallengeScope lists approvals whose plan is pinned independently of
+// the challenge (scope, owner, SHA binding are re-verified at finish and at
+// execution), so a fresh challenge cannot widen what is approved.
+func renewChallengeScope(p passkeySession) bool {
+	if p.PlanVersion != rootTaskPlanVersion {
+		return false
+	}
+	return (p.Scope == connectorScope && p.Owner == connectorOwner) || (p.Scope == approvedScope && p.Owner == approvedOwner) || p.Scope == "homeassistant_automations"
+}
+
+// renewable decides whether a lapsed challenge may be replaced: a valid,
+// uncancelled root-task plan of a renewable scope, younger than passkeyPlanTTL.
+func renewable(raw []byte, id string, now time.Time) (passkeySession, time.Time, error) {
+	var p passkeySession
+	if json.Unmarshal(raw, &p) != nil || !validHex(p.ID, 32) || p.ID != id || p.Cancelled || !renewChallengeScope(p) {
+		return p, time.Time{}, errors.New("passkey session invalid or expired")
+	}
+	created := p.CreatedAt
+	if created.IsZero() {
+		created = p.ExpiresAt.Add(-passkeySessionTTL)
+	}
+	if now.Sub(created) > passkeyPlanTTL {
+		return p, created, errors.New("approval plan older than 1 h: prepare it again")
+	}
+	return p, created, nil
+}
+
+func renewPasskeyChallenge(id string, now time.Time) (passkeySession, error) {
+	lock, e := openMutationLock(filepath.Join(taskRoot, "ha-automations.lock"))
+	if e != nil {
+		return passkeySession{}, e
+	}
+	defer lock.Close()
+	raw, _, e := readFixedRegular(passkeySessionPath(id))
+	if e != nil {
+		return passkeySession{}, e
+	}
+	p, created, e := renewable(raw, id, now)
+	if e != nil {
+		return passkeySession{}, e
+	}
+	rp, origin, e := passkeyConfig()
+	if e != nil {
+		return passkeySession{}, e
+	}
+	u, e := readPasskeyUser()
+	if e != nil {
+		return passkeySession{}, e
+	}
+	options, session, e := rp.BeginLogin(u, webauthn.WithUserVerification(protocol.VerificationRequired), webauthn.WithLoginOrigin(origin))
+	if e != nil {
+		return passkeySession{}, e
+	}
+	if p.Options, e = json.Marshal(options); e != nil {
+		return passkeySession{}, e
+	}
+	p.Data, p.CreatedAt, p.ExpiresAt = *session, created, now.Add(passkeySessionTTL)
+	if e = writeRootOnly(passkeySessionPath(id), p, false); e != nil {
+		return passkeySession{}, e
+	}
+	return p, nil
+}
+
 func passkeyFinish(ctx context.Context, id, blob string) (rootTaskResult, error) {
 	rp, origin, e := passkeyConfig()
 	if e != nil {

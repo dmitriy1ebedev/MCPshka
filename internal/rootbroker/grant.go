@@ -60,7 +60,7 @@ func grantBegin(scope, owner, id, binding, purpose string) (passkeyPublic, error
 	if e != nil {
 		return passkeyPublic{}, e
 	}
-	p := passkeySession{PlanVersion: rootTaskPlanVersion, ID: id, Owner: owner, Scope: scope, LiveSHA: binding, ExpiresAt: time.Now().Add(passkeySessionTTL), Data: *session, Options: raw, Purpose: purpose}
+	p := passkeySession{PlanVersion: rootTaskPlanVersion, ID: id, Owner: owner, Scope: scope, LiveSHA: binding, ExpiresAt: time.Now().Add(passkeySessionTTL), CreatedAt: time.Now(), Data: *session, Options: raw, Purpose: purpose}
 	if e = writeRootOnly(passkeySessionPath(id), p, true); e != nil {
 		return passkeyPublic{}, errors.New("grant request already exists")
 	}
