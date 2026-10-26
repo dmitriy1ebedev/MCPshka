@@ -30,9 +30,19 @@ def active_jobs():
   if json.loads(raw).get('state') not in ('done','failed','cancelled','canceled','timed_out'):total+=1
  return total
 
+def oob_paths(now=None):
+ # Written by mcpshka-oob.py on every inbound call through a path; a path
+ # counts only while that evidence is fresh (MAX_AGE in oob.py).
+ now=now or time.time();fresh=[]
+ for f in sorted((ROOT/'oob').glob('*.json')) if (ROOT/'oob').is_dir() else []:
+  try:e=json.loads(f.read_text())
+  except ValueError:continue
+  if now-e.get('at',0)<24*3600:fresh.append(str(e.get('path','')))
+ return fresh
+
 def snapshot():
- main=unit(MAIN);tunnel=unit(TUNNEL)
- return {'main':main,'tunnel':tunnel,'health':main=='active' and probe('http://127.0.0.1:8765/healthz'),'ready':tunnel=='active' and probe('http://127.0.0.1:8768/readyz'),'verified_independent_oob':0,'oob_state':'unconfigured; overlay transport is not proof of management access'}
+ main=unit(MAIN);tunnel=unit(TUNNEL);paths=oob_paths()
+ return {'main':main,'tunnel':tunnel,'health':main=='active' and probe('http://127.0.0.1:8765/healthz'),'ready':tunnel=='active' and probe('http://127.0.0.1:8768/readyz'),'verified_independent_oob':len(paths),'oob_paths':paths,'oob_state':'verified by inbound calls within 24 h' if paths else 'no OOB path used within 24 h'}
 
 def require_active():
  marker=state.safe_path(ROOT/'state.mode')
