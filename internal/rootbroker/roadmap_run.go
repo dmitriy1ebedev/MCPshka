@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"mcpshka/internal/agents"
+	"mcpshka/internal/roadmaprun"
 )
 
 // roadmap-run SESSION OWNER REPO MAX_PHASES HOURS starts the night runner for
@@ -22,7 +23,7 @@ import (
 const installedMCPshka = "/usr/local/bin/mcpshka"
 
 func validateRoadmapRun(args []string) error {
-	if len(args) != 6 || args[0] != "roadmap-run" || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" ||
+	if (len(args) != 6 && len(args) != 7) || args[0] != "roadmap-run" || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" ||
 		!recipeRepository.MatchString(args[3]) || filepath.Clean(args[3]) != args[3] || args[3] == "/root/repos/mcpshka-controlled" {
 		return errors.New("roadmap-run requires session, owner and an immediate repository")
 	}
@@ -30,6 +31,11 @@ func validateRoadmapRun(args []string) error {
 	hours, err2 := strconv.Atoi(args[5])
 	if err1 != nil || err2 != nil || phases < 1 || phases > 62 || hours < 1 || hours > 24 || strconv.Itoa(phases) != args[4] || strconv.Itoa(hours) != args[5] {
 		return errors.New("roadmap-run requires 1-62 phases and 1-24 hours")
+	}
+	if len(args) == 7 {
+		if _, err := roadmaprun.DecodeGoal(args[6]); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -44,7 +50,7 @@ func roadmapRunID(repo string, now time.Time) string {
 }
 
 func roadmapRunServiceArgs(args []string, id string) []string {
-	return []string{"--unit=mcpshka-roadmap-" + id, "--collect", "--no-block", "--quiet",
+	out := []string{"--unit=mcpshka-roadmap-" + id, "--collect", "--no-block", "--quiet",
 		"--property=Type=exec", "--property=User=root", "--property=Group=root",
 		"--property=RuntimeMaxSec=" + strconv.Itoa(mustAtoi(args[5])*3600+600) + "s",
 		"--property=Nice=10", "--property=IOSchedulingClass=best-effort", "--property=IOSchedulingPriority=7",
@@ -56,6 +62,10 @@ func roadmapRunServiceArgs(args []string, id string) []string {
 		"--setenv=GOMAXPROCS=2", "--setenv=GOFLAGS=-p=1", "--setenv=GOMEMLIMIT=768MiB",
 		"--setenv=HOME=/root", "--setenv=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
 		installedMCPshka, "roadmap-run", id, args[3], args[4], args[5]}
+	if len(args) == 7 {
+		out = append(out, args[6])
+	}
+	return out
 }
 
 func mustAtoi(s string) int {

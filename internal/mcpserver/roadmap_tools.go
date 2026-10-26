@@ -2,11 +2,9 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -25,6 +23,7 @@ type RoadmapNextResult struct {
 }
 
 type RoadmapRunInput struct {
+	Goal           string `json:"goal,omitempty" jsonschema:"Arbitrary task (1..3072 UTF-8 bytes). Omit for ROADMAP phases."`
 	SessionID      string `json:"admin_session_id" jsonschema:"Active Face ID window covering this run."`
 	Path           string `json:"path" jsonschema:"Repository to develop (immediate /root/repos/<name>)."`
 	MaxPhases      int    `json:"max_phases,omitempty" jsonschema:"Stop after this many phases pass (default 5, max 62)."`
@@ -38,23 +37,9 @@ type RoadmapRunStatusInput struct {
 }
 
 type RoadmapRunStatusResult struct {
-	Run  *roadmaprun.Journal  `json:"run,omitempty"`
-	Runs []roadmaprun.Journal `json:"runs,omitempty"`
-}
-
-func readJournal(path string) (roadmaprun.Journal, error) {
-	var j roadmaprun.Journal
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return j, err
-	}
-	if len(raw) > 1<<20 {
-		return j, errors.New("journal exceeds 1 MiB")
-	}
-	if err := json.Unmarshal(raw, &j); err != nil {
-		return j, err
-	}
-	return roadmaprun.MarkInterrupted(j, hostBootTime()), nil
+	Run       *roadmaprun.Journal  `json:"run,omitempty"`
+	Runs      []roadmaprun.Journal `json:"runs,omitempty"`
+	Truncated bool                 `json:"truncated,omitempty"`
 }
 
 func registerRoadmapTools(r *toolRegistry, manager *jobs.Manager) {
@@ -79,7 +64,7 @@ func registerRoadmapTools(r *toolRegistry, manager *jobs.Manager) {
 	})
 	addTool(r, &mcp.Tool{
 		Name:        "roadmap_run",
-		Description: "Night mode: start MCPshka's own runner for a repository under the active Face ID window. It takes each next ROADMAP item, has Codex or Claude Code implement it with the MCPshka rules (an agent at its usage limit is skipped until its reset) (lease, sealed project_test, phase_gate), checks phase_gate itself, retries once with the blocker and stops on a real blocker, the time budget or max_phases; it waits for a quota reset only when every agent is exhausted. Read the journal with roadmap_run_status in the morning.",
+		Description: "Start an arbitrary goal+path task (or ROADMAP phases when goal omitted) in MCPshka's own runner for a repository under the active Face ID window. It takes each next ROADMAP item, has Codex or Claude Code implement it with the MCPshka rules (an agent at its usage limit is skipped until its reset) (lease, sealed project_test, phase_gate), checks phase_gate itself, retries once with the blocker and stops on a real blocker, the time budget or max_phases; it waits for a quota reset only when every agent is exhausted. Read the journal with roadmap_run_status in the morning.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in RoadmapRunInput) (*mcp.CallToolResult, map[string]any, error) {
 		owner, err := adminOwner(ctx)
@@ -92,38 +77,35 @@ func registerRoadmapTools(r *toolRegistry, manager *jobs.Manager) {
 		if in.Hours == 0 {
 			in.Hours = 8
 		}
+		args := []string{"roadmap-run", in.SessionID, owner, filepath.Clean(in.Path), strconv.Itoa(in.MaxPhases), strconv.Itoa(in.Hours)}
+		if in.Goal != "" {
+			goal, err := roadmaprun.EncodeGoal(in.Goal)
+			if err != nil {
+				return nil, nil, err
+			}
+			args = append(args, goal)
+		}
 		out, err := runIdempotent(r.store, in.IdempotencyKey, "roadmap_run", in, func() (map[string]any, error) {
-			return runAdminSession[map[string]any](ctx, "roadmap-run", in.SessionID, owner, filepath.Clean(in.Path), strconv.Itoa(in.MaxPhases), strconv.Itoa(in.Hours))
+			return runAdminSession[map[string]any](ctx, args...)
 		})
 		return nil, out, err
 	})
 	addTool(r, &mcp.Tool{
 		Name:        "roadmap_run_status",
-		Description: "Journal of a night run (phases, verdicts, heads, notes, stop reason) — the morning report; without id lists recent runs.",
+		Description: "Read-only global status: active and latest runs across all projects, goal, current phase, agent, step, last job/gate, blocker and next_action. Without id/path shows all projects; id returns details. Truncated or interrupted evidence never grants ownership.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in RoadmapRunStatusInput) (*mcp.CallToolResult, RoadmapRunStatusResult, error) {
 		if in.ID != "" {
 			if strings.ContainsAny(in.ID, "/\\") || len(in.ID) > 128 {
 				return nil, RoadmapRunStatusResult{}, errors.New("invalid run id")
 			}
-			j, err := readJournal(filepath.Join(roadmaprun.StateDir, in.ID+".json"))
+			j, err := roadmaprun.ReadJournal(filepath.Join(roadmaprun.StateDir, in.ID+".json"), hostBootTime())
 			if err != nil {
 				return nil, RoadmapRunStatusResult{}, err
 			}
 			return nil, RoadmapRunStatusResult{Run: &j}, nil
 		}
-		names, _ := filepath.Glob(filepath.Join(roadmaprun.StateDir, "*.json"))
-		var runs []roadmaprun.Journal
-		for _, n := range names {
-			if j, err := readJournal(n); err == nil && (in.Path == "" || j.Path == filepath.Clean(in.Path)) {
-				j.Phases = nil // the list stays compact; read one run for details
-				runs = append(runs, j)
-			}
-		}
-		sort.Slice(runs, func(i, j int) bool { return runs[i].StartedAt.After(runs[j].StartedAt) })
-		if len(runs) > 20 {
-			runs = runs[:20]
-		}
-		return nil, RoadmapRunStatusResult{Runs: runs}, nil
+		runs, truncated, err := roadmaprun.Recent(in.Path, hostBootTime())
+		return nil, RoadmapRunStatusResult{Runs: runs, Truncated: truncated}, err
 	})
 }

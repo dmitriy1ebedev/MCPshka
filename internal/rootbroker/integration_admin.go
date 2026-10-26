@@ -24,6 +24,7 @@ import (
 	"mcpshka/internal/executor"
 	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/integrationqueue"
+	"mcpshka/internal/systemdsvc"
 )
 
 // Integration actions run under the owner's active Face ID grant. The broker
@@ -386,6 +387,8 @@ func (b *boundedHash) Write(p []byte) (int, error) {
 type modulePrepareState struct {
 	Queue      *heavyqueue.Status `json:"queue,omitempty"`
 	Reason     string             `json:"reason,omitempty"`
+	LogExcerpt string             `json:"log_excerpt,omitempty"`
+	LogError   string             `json:"log_error,omitempty"`
 	NextAction string             `json:"next_action,omitempty"`
 	Executor   *executor.Snapshot `json:"executor,omitempty"`
 	State      string             `json:"state"`
@@ -461,6 +464,7 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 				return sealedModulePrepareState(ctx, c, m, launch)
 			}
 		}
+		state = preparationLog(ctx, state, systemdsvc.WorkflowExcerpt)
 		return json.Marshal(state)
 	}
 	state, found, err := probe()
@@ -522,6 +526,22 @@ func resetEarlierAttempts(ctx context.Context, args []string) {
 	cmd := exec.CommandContext(child, "/usr/bin/systemctl", append([]string{"reset-failed", "--quiet"}, units...)...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	_ = cmd.Run()
+}
+
+func preparationLog(ctx context.Context, state modulePrepareState, read func(context.Context, string) (string, error)) modulePrepareState {
+	if state.State != "FAILED" {
+		return state
+	}
+	excerpt, err := read(ctx, state.Unit)
+	state.LogExcerpt = systemdsvc.DiagnosticText(excerpt)
+	if err != nil {
+		state.LogError = "bounded unit journal unavailable (UNVERIFIED)"
+	}
+	state.NextAction = "use reason and log_excerpt to correct the failed preparation; " + state.NextAction
+	if strings.Contains(strings.ToLower(state.LogExcerpt), "admission or fencing unverified") {
+		state.NextAction = "reconcile project_context and project_lease_status; restore verified admission/fencing with authorized recovery, never bypass HOLD; " + state.NextAction
+	}
+	return state
 }
 
 func failedPreparation(out modulePrepareState, attempt string) modulePrepareState {
