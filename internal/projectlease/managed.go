@@ -67,8 +67,8 @@ func (s *Service) WithInteractiveHolder(path, token string, effect func() error)
 	if err != nil {
 		return err
 	}
-	if holder.OwnerJobID != "" || !validExecutionID(holder.ExecutionID) || holder.Generation == 0 || holder.ReconciliationRequired {
-		return errors.New("interactive holder identity requires reconciliation: HOLD")
+	if err := holderReconcile(holder); err != nil {
+		return err
 	}
 	return effect()
 }
@@ -91,8 +91,8 @@ func (s *Service) GuardHolder(path, token string) error {
 	if err != nil {
 		return err
 	}
-	if holder.OwnerJobID != "" || !validExecutionID(holder.ExecutionID) || holder.Generation == 0 || holder.ReconciliationRequired {
-		return errors.New("interactive holder identity requires reconciliation: HOLD")
+	if err := holderReconcile(holder); err != nil {
+		return err
 	}
 	return nil
 }
@@ -278,4 +278,18 @@ func (s *Service) ReferencedJobs() (map[string]bool, error) {
 		return nil
 	})
 	return out, err
+}
+
+// holderReconcile names why a holder cannot act. A silent holder is the
+// common case (the agent paused longer than the liveness window): one
+// heartbeat with its own token clears it, which the bare "requires
+// reconciliation" HOLD never said (agents stopped on HOLD_REASON_UNCLASSIFIED).
+func holderReconcile(h Status) error {
+	switch {
+	case h.ReconciliationRequired && h.OwnerJobID == "" && validExecutionID(h.ExecutionID) && h.Generation != 0:
+		return errors.New("lease heartbeat is stale: call project_lease_heartbeat with this lease token, then retry")
+	case h.OwnerJobID != "" || !validExecutionID(h.ExecutionID) || h.Generation == 0 || h.ReconciliationRequired:
+		return errors.New("interactive holder identity requires reconciliation: HOLD")
+	}
+	return nil
 }

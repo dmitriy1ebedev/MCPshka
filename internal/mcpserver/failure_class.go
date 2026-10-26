@@ -78,6 +78,11 @@ func classifyFailure(err error) error {
 		return failure.Context(context.Background(), "mcpserver.classifyFailure", 0, err)
 	}
 	text := strings.ToLower(err.Error())
+	// The caller's own lease went silent: its next step is a heartbeat with
+	// the token it holds, not waiting for "another owner".
+	if strings.Contains(text, "lease heartbeat is stale") {
+		return &classifiedError{class: FailOwnerBusy, next: failure.Action{Tool: "project_lease_heartbeat", Arguments: map[string]any{}}.String(), err: err}
+	}
 	for _, rule := range failureRules {
 		for _, mark := range rule.marks {
 			if containsMark(text, mark) {

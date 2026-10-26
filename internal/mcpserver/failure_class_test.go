@@ -27,6 +27,7 @@ func TestClassifyFailureUsesTodaysRealMessages(t *testing.T) {
 		{"dial unix /run/mcpshka-broker/broker.sock: connect: connection refused", FailDisconnected},
 		{"executor HOLD: disk reserve: need 9 GB free, have 8 GB", FailFencedUnknown},
 		{`unknown tool "x"; find it with tool_resolve`, ""},
+		{"lease heartbeat is stale: call project_lease_heartbeat with this lease token, then retry", FailOwnerBusy},
 	} {
 		err := classifyFailure(errors.New(tc.msg))
 		var c *classifiedError
@@ -112,5 +113,12 @@ func TestClassifyContextSentinels(t *testing.T) {
 		if e == nil || e.Class != tc.class || e.BudgetMillis == nil || !errors.Is(got, tc.err) {
 			t.Fatalf("context cause lost: %v", got)
 		}
+	}
+}
+
+func TestStaleOwnLeaseAsksForHeartbeat(t *testing.T) {
+	err := classifyFailure(errors.New("lease heartbeat is stale: call project_lease_heartbeat with this lease token, then retry"))
+	if !strings.Contains(err.Error(), `"tool":"project_lease_heartbeat"`) {
+		t.Fatalf("next action is not a heartbeat: %v", err)
 	}
 }
