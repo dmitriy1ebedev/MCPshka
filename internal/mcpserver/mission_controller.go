@@ -17,7 +17,7 @@ func registerMissionControllerTools(r *toolRegistry, c *mission.Controller, stor
 		return nil, out, err
 	})
 	for _, name := range []string{"mission_resume", "mission_pause", "mission_cancel"} {
-		addTool(r, &mcp.Tool{Name: name, Description: "Update durable mission state. Resume revalidates acceptance at current HEAD/tree and advances at most one proven checkpoint. Pause/cancel stop orchestration hints, not external jobs. Cancelled missions cannot resume. A new key is required for each new transition.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in mission.ControlInput) (*mcp.CallToolResult, mission.Snapshot, error) {
+		addTool(r, &mcp.Tool{Name: name, Description: "Update durable mission state. Resume revalidates acceptance at current HEAD/tree and advances the complete proven checkpoint prefix. Pause/cancel stop orchestration hints, not external jobs. Cancelled missions cannot resume. A new key is required for each new transition.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in mission.ControlInput) (*mcp.CallToolResult, mission.Snapshot, error) {
 			out, err := runIdempotent(store, in.IdempotencyKey, name, in, func() (mission.Snapshot, error) {
 				switch name {
 				case "mission_pause":

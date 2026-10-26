@@ -86,7 +86,8 @@ type Event struct {
 	Reason  string    `json:"reason,omitempty"`
 }
 type Snapshot struct {
-	CapabilityRevision string `json:"capability_revision,omitempty"`
+	Dispatches         []DispatchRecord `json:"dispatches,omitempty"`
+	CapabilityRevision string           `json:"capability_revision,omitempty"`
 	Plan
 	ID                 string             `json:"id"`
 	State              string             `json:"state"`
@@ -140,6 +141,13 @@ func (c *Controller) load(id string) (Snapshot, []byte, error) {
 	}
 	if json.Unmarshal(raw, &s) != nil || s.ID != id || len(s.Steps) == 0 || s.Current < 0 || s.Current > len(s.Steps) {
 		return s, nil, errors.New("invalid mission record: HOLD")
+	}
+	// Migrate the already returned proposal in memory, preserving its old key.
+	if len(s.Dispatches) == 0 && s.Current < len(s.Steps) && s.NextSafeAction.Tool == "agent_task" {
+		s.sealDispatch(s.Steps[s.Current].ID, s.NextSafeAction)
+	}
+	if err := s.validateDispatches(); err != nil {
+		return s, nil, err
 	}
 	return s, raw, nil
 }
@@ -256,14 +264,19 @@ func (c *Controller) refresh(ctx context.Context, s *Snapshot, advance bool) err
 	s.Checkpoints = s.Checkpoints[:n]
 	s.Current = n
 	s.LastProven = nil
-	if advance && len(s.Blockers) == 0 && n < len(pf.Steps) && pf.Steps[n].Proven {
-		check := pf.Steps[n]
+	for advance && len(s.Blockers) == 0 && s.Current < len(pf.Steps) && pf.Steps[s.Current].Proven {
+		check := pf.Steps[s.Current]
 		cp := Checkpoint{Step: check.Step, Inputs: check.Acceptance.Inputs, At: time.Now().UTC()}
 		for _, gate := range check.Acceptance.Gates {
 			cp.Gates = append(cp.Gates, gate.Gate)
 		}
 		s.Checkpoints = append(s.Checkpoints, cp)
 		s.Current++
+		for i := range s.Dispatches {
+			if s.Dispatches[i].Step == cp.Step {
+				s.Dispatches[i].Outcome = DispatchAccepted
+			}
+		}
 	}
 	if len(s.Checkpoints) > 0 {
 		cp := s.Checkpoints[len(s.Checkpoints)-1]
@@ -288,7 +301,7 @@ func (c *Controller) refresh(ctx context.Context, s *Snapshot, advance bool) err
 		case s.Mode == "AUDIT_ONLY":
 			s.NextSafeAction = action("phase_gate", map[string]any{"path": s.Path, "phase": step}, "none")
 		case s.AgentsAllowed:
-			s.NextSafeAction = action("agent_task", map[string]any{"path": s.Path, "agent": "codex", "prompt": fmt.Sprintf("Mission %s, only step %s: %s. Read MCPshka rules; use existing workflow, acceptance and release tools; do not launch other agents.", s.ID, step, s.Goal), "idempotency_key": "mission-" + s.ID + "-" + step + "-" + s.Inputs.Head}, "face_id")
+			s.NextSafeAction = s.sealDispatch(step, action("agent_task", map[string]any{"path": s.Path, "agent": "codex", "prompt": fmt.Sprintf("Mission %s, only step %s: %s. Read MCPshka rules; use existing workflow, acceptance and release tools; do not launch other agents.", s.ID, step, s.Goal), "idempotency_key": "mission-" + s.ID + "-" + step + "-" + s.Inputs.Head}, "face_id"))
 			s.UserActionRequired = "Face ID window for agent_task; explicit agents_allowed consent does not replace authorization"
 		case s.Mode == "DIAGNOSE_AND_RECOVER":
 			s.NextSafeAction = action("host_triage", map[string]any{}, "none")
