@@ -34,9 +34,10 @@ type Identity struct {
 	StartTicks   uint64 `json:"start_ticks"`
 }
 type Launch struct {
-	ID       string    `json:"id"`
-	State    string    `json:"state"`
-	Identity *Identity `json:"identity,omitempty"`
+	ID          string    `json:"id"`
+	State       string    `json:"state"`
+	Identity    *Identity `json:"identity,omitempty"`
+	FenceReason string    `json:"fence_reason,omitempty"`
 }
 type Snapshot struct {
 	Queue      *heavyqueue.Status `json:"queue,omitempty"`
@@ -298,8 +299,15 @@ func (c *Controller) Fence(ctx context.Context, p Pin, b FenceBackend) error {
 		if l.State != "REGISTERED" || l.Identity == nil {
 			return Hold(failure.FencedUnknown, "FENCE_IDENTITY_UNVERIFIED", "controller.Fence", "fence: launch not registered; identity unverified", nil)
 		}
+		fenceReason := "stopped by controller"
 		if e = b.StopAndVerify(ctx, l.ID, *l.Identity); e != nil {
-			return Hold(failure.FencedUnknown, "FENCE_VERIFICATION_FAILED", "controller.Fence", "fence: stop or identity verification failed", contextFailure(ctx, "controller.Fence", started, e))
+			// RuntimeMax may stop a worker after it persisted its result.
+			// Closed admission plus the original incarnation/cgroup proof is sufficient.
+			observer, ok := b.(stoppedObserver)
+			if s.Result == nil || !ok || observer.VerifyStopped(ctx, l.ID, *l.Identity) != nil {
+				return Hold(failure.FencedUnknown, "FENCE_VERIFICATION_FAILED", "controller.Fence", "fence: stop or identity verification failed", contextFailure(ctx, "controller.Fence", started, e))
+			}
+			fenceReason = "stopped by systemd"
 		}
 		id := l.ID
 		identity := *l.Identity
@@ -310,6 +318,7 @@ func (c *Controller) Fence(ctx context.Context, p Pin, b FenceBackend) error {
 			for n, x := range s.Launches {
 				if x.ID == id && x.State == "REGISTERED" && x.Identity != nil && *x.Identity == identity {
 					s.Launches[n].State = "FENCED"
+					s.Launches[n].FenceReason = fenceReason
 					return nil
 				}
 			}

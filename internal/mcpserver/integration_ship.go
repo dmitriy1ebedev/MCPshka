@@ -301,9 +301,11 @@ func (r *toolRegistry) ship(ctx context.Context, env shipEnv, in IntegrationShip
 		return again("TEST_RUNNING", "sealed test is running")
 	case str(st, "state") == "ACTIVE":
 		if _, err := r.canary(ctx, in.Path, "canary-fence", out.PermitID, out.LaunchID, key("fence")); err != nil {
-			return out, err
+			out.Stage, out.Detail = "TEST_FENCE_UNVERIFIED", "result recorded, but the original worker stop or cgroup could not be verified: "+err.Error()
+			out.NextAction = "reconcile the original test permit with executor-canary canary-recover; repeat integration_ship with the same attempt after the fence is verified"
+			return out, nil
 		}
-		return again("TEST_FENCING", "result recorded; fence requested")
+		return again("TEST_FENCING", "result recorded; fence verified, including workers stopped by systemd")
 	case str(st, "state") != "FENCED":
 		return again("TEST_"+str(st, "state"), "waiting for the executor")
 	case str(st, "result", "state") != "SUCCEEDED":

@@ -305,3 +305,20 @@ func TestIntegrationShipRechecksReceiptAfterUnitExit(t *testing.T) {
 		t.Fatalf("receipt race: %+v %v (%d reads)", out, err, reads)
 	}
 }
+
+func TestIntegrationShipExplainsUnverifiedRecordedResultFence(t *testing.T) {
+	f := &fakeConveyor{t: t, keys: map[string]int{}, enqueued: true, prepared: 1, launched: true, result: "SUCCEEDED"}
+	r := f.registry()
+	original := r.invokers["exec_start"]
+	r.invokers["exec_start"] = func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, any, error) {
+		if args["args"].([]any)[1] == "canary-fence" {
+			return nil, nil, errors.New("FENCE_VERIFICATION_FAILED")
+		}
+		return original(ctx, args)
+	}
+	now := time.Unix(1800000000, 0)
+	out, err := r.ship(context.Background(), shipTestEnv(f, &now), IntegrationShipInput{Path: "/root/repos/demo", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32)})
+	if err != nil || out.Stage != "TEST_FENCE_UNVERIFIED" || !strings.Contains(out.NextAction, "canary-recover") || out.Done {
+		t.Fatalf("unclassified fence failure: %+v %v", out, err)
+	}
+}

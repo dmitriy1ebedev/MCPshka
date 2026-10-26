@@ -115,8 +115,12 @@ func TestReadonlyMaintenanceFencesRecordedResultExactlyOnce(t *testing.T) {
 				t.Fatal("foreign launch stopped")
 			}
 			if tc.lost {
-				if err := c.maintainReadonlyPermit(ctx, m, b, lock); !errors.Is(err, ErrHold) {
-					t.Fatalf("lost stop reply: %v", err)
+				if err := c.maintainReadonlyPermit(ctx, m, b, lock); err != nil {
+					t.Fatalf("verified stopped worker after lost stop reply: %v", err)
+				}
+				observed, err := c.Inspect(ctx, p)
+				if err != nil || observed.State != "FENCED" || observed.Launches[0].FenceReason != "stopped by systemd" {
+					t.Fatalf("stop observation not recorded: %+v %v", observed, err)
 				}
 			}
 			for range 2 {

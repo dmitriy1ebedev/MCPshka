@@ -3,10 +3,12 @@ package executor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"mcpshka/internal/statestore"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 type recoverFenceBackend struct {
@@ -142,5 +144,38 @@ func TestRecoverFenceFinishesCrashAfterLaunchFence(t *testing.T) {
 	}
 	if b.stops != 0 {
 		t.Fatal("recovery repeated stop")
+	}
+}
+
+func TestFenceAcceptsRecordedResultAfterSystemdTimeout(t *testing.T) {
+	for _, stopped := range []bool{false, true} {
+		t.Run(fmt.Sprint(stopped), func(t *testing.T) {
+			c, p, _ := administrativeFixture(t)
+			ctx := context.Background()
+			s, err := c.Inspect(ctx, p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			l := s.Launches[0]
+			result := ExecutionResult{Pin: p, LaunchID: l.ID, Identity: *l.Identity, ExitCode: 0, ObservedAt: time.Now(), State: "EXITED_UNFENCED", Trust: "UNTRUSTED"}
+			if err := c.recordResult(ctx, result); err != nil {
+				t.Fatal(err)
+			}
+			b := &recoverFenceBackend{stopped: stopped}
+			err = c.Fence(ctx, p, b)
+			if !stopped {
+				if !errors.Is(err, ErrHold) {
+					t.Fatalf("unverified stop accepted: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("completed result lost after timeout: %v", err)
+			}
+			s, err = New(c.db).Inspect(ctx, p)
+			if err != nil || s.State != "FENCED" || s.Result == nil || s.Result.State != "SUCCEEDED" || s.Launches[0].FenceReason != "stopped by systemd" {
+				t.Fatalf("result not accepted: %+v %v", s, err)
+			}
+		})
 	}
 }
