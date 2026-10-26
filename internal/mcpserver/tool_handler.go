@@ -19,6 +19,12 @@ import (
 	"strings"
 )
 
+// ownFaceIDGrant lists irreversible tools authorized by their own per-task
+// Face ID grant, verified by the root broker against the pinned plan: the
+// legacy local grant (mcpshka approval-grant in a root shell) on top of it
+// sent the owner to a terminal after Face ID (26.10, LG IPK build).
+var ownFaceIDGrant = map[string]bool{"approved_task_execute": true}
+
 func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error)) {
 	readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
 	captureCapability[In, Out](r, tool)
@@ -243,7 +249,7 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	}
 	token, _ := input["contract_approval_token"].(string)
 	cleanupFingerprint, _ := input["expected_fingerprint"].(string)
-	irreversible := c.Irreversible && !(tool.Name == "project_cleanup_candidates" && cleanupFingerprint == "")
+	irreversible := c.Irreversible && !(tool.Name == "project_cleanup_candidates" && cleanupFingerprint == "") && !ownFaceIDGrant[tool.Name]
 	// A target that can never run is refused before any approval is asked
 	// for (a grant would not help).
 	if pre := toolPreflights[tool.Name]; pre != nil {
