@@ -115,6 +115,16 @@ func walk(ctx context.Context, api API, entry string, r Route, change func([]str
 			if err := api.REST(ctx, "POST", flowPath+"/"+s.FlowID, vals, &done); err != nil {
 				return old, err
 			}
+			// HomeKit bridge options have a second, optional form for bridged
+			// device triggers after the entity allowlist. Preserve its existing
+			// defaults; changing which entities are visible must not alter triggers.
+			if r.Target == "include" && done.Type == "form" && done.StepID == "bridged_device_triggers" {
+				var finish flowStep
+				if err := api.REST(ctx, "POST", flowPath+"/"+done.FlowID, defaults(done), &finish); err != nil {
+					return old, err
+				}
+				done = finish
+			}
 			if done.Type != "create_entry" {
 				return old, fmt.Errorf("%s options did not save (step %q)", entry, done.StepID)
 			}

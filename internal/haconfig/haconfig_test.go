@@ -81,6 +81,20 @@ func (f *fakeHA) REST(ctx context.Context, method, path string, body, out any) e
 			}
 			vals := body.(map[string]any)
 			f.lists[entry] = vals["entities"].([]string)
+			if entry == "hk" {
+				// HomeKit 2026.9 requires the follow-up device-trigger form
+				// before options are actually saved.
+				f.step[id] = "bridged_device_triggers"
+				set(map[string]any{"flow_id": id, "type": "form", "step_id": "bridged_device_triggers", "data_schema": []map[string]any{{"name": "existing_triggers", "default": []string{"doorbell"}}}})
+				return nil
+			}
+			f.saves++
+			set(map[string]any{"type": "create_entry"})
+		case "bridged_device_triggers":
+			vals := body.(map[string]any)
+			if !slices.Equal(entityList(vals["existing_triggers"]), []string{"doorbell"}) {
+				return errors.New("HomeKit device triggers must be preserved")
+			}
 			f.saves++
 			set(map[string]any{"type": "create_entry"})
 		}
