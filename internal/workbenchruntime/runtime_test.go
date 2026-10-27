@@ -366,7 +366,7 @@ func TestPermitlessPreparationFailsOnlyWithRootAbandonProof(t *testing.T) {
 				boundedCall(t, ctx, action, args)
 				calls = append(calls, append([]string(nil), args...))
 				switch {
-				case args[0] == "status":
+				case args[0] == "status" || args[0] == "recipe-status":
 					return nil, executor.ErrHold
 				case args[0] == "abandon-recipe" && tc.reply == "ABANDONED":
 					return reply(t, map[string]string{"state": "ABANDONED", "permit_id": b.Pin.PermitID}), nil
@@ -392,7 +392,7 @@ func TestPermitlessPreparationFailsOnlyWithRootAbandonProof(t *testing.T) {
 			if err == nil || o.ResourcesReleased || o.State == jobs.Failed {
 				t.Fatal("unproven permitless preparation resolved", o, err)
 			}
-			if tc.elapsed < prepareWindow && len(calls) != 1 {
+			if tc.elapsed < prepareWindow && (len(calls) != 2 || calls[1][0] != "recipe-status") {
 				t.Fatal("abandon probed while the constructor may still run", calls)
 			}
 		})
@@ -493,5 +493,93 @@ func TestQueuedTimeDoesNotConsumeRecipeExecutionBudget(t *testing.T) {
 	o, err := r.Observe(raw, false)
 	if err != nil || o.State != jobs.Queued || o.Queue == nil || o.Queue.Position != 3 {
 		t.Fatalf("%+v %v", o, err)
+	}
+}
+
+func TestAsyncPreparationNeverLaunchesBeforeSeal(t *testing.T) {
+	b, raw := testBinding(t, 60)
+	pending := rootbroker.RecipePrepareState{State: "PREPARING", PermitID: b.Pin.PermitID, LaunchID: b.Launch}
+	calls := []string{}
+	sealed := false
+	r := &Runtime{now: func() time.Time { return b.StartedAt }}
+	r.call = func(ctx context.Context, action string, args ...string) ([]byte, error) {
+		boundedCall(t, ctx, action, args)
+		calls = append(calls, args[0])
+		switch args[0] {
+		case "prepare-recipe", "recipe-status":
+			return reply(t, pending), nil
+		case "status":
+			if !sealed {
+				return nil, errors.New("permit not yet sealed")
+			}
+			s := testSnapshot(b)
+			s.Launches = nil
+			return reply(t, s), nil
+		case "launch":
+			if !sealed {
+				t.Fatal("launch before seal")
+			}
+			return []byte("{}"), nil
+		default:
+			t.Fatalf("unexpected action %s", args[0])
+			return nil, nil
+		}
+	}
+	if err := r.Start(raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, cancel := range []bool{false, true} {
+		o, err := r.Observe(raw, cancel)
+		if err != nil || o.State != jobs.Running || o.ResourcesReleased {
+			t.Fatalf("pending: %+v %v", o, err)
+		}
+	}
+	if !reflect.DeepEqual(calls, []string{"prepare-recipe", "status", "recipe-status", "status", "recipe-status"}) {
+		t.Fatalf("preparation replayed or launched: %v", calls)
+	}
+	sealed = true
+	if o, err := r.Observe(raw, false); err != nil || o.State != jobs.Running {
+		t.Fatalf("sealed: %+v %v", o, err)
+	}
+	if calls[len(calls)-1] != "launch" {
+		t.Fatal("sealed test was not launched")
+	}
+}
+
+func TestAsyncPreparationRejectsForeignIdentity(t *testing.T) {
+	for _, field := range []string{"permit", "launch", "state"} {
+		b, raw := testBinding(t, 60)
+		p := rootbroker.RecipePrepareState{State: "PREPARING", PermitID: b.Pin.PermitID, LaunchID: b.Launch}
+		switch field {
+		case "permit":
+			p.PermitID = strings.Repeat("f", 32)
+		case "launch":
+			p.LaunchID = strings.Repeat("f", 32)
+		case "state":
+			p.State = "FAILED"
+		}
+		r := &Runtime{now: func() time.Time { return b.StartedAt }}
+		r.call = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			if args[0] != "prepare-recipe" {
+				t.Fatal("unverified preparation caused launch")
+			}
+			return reply(t, p), nil
+		}
+		if r.Start(raw) == nil {
+			t.Fatalf("accepted foreign %s", field)
+		}
+	}
+}
+
+func TestStartAcceptsConcurrentSealWithoutLaunch(t *testing.T) {
+	b, raw := testBinding(t, 60)
+	r := &Runtime{call: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if args[0] != "prepare-recipe" {
+			t.Fatal("scheduling observation caused launch")
+		}
+		return reply(t, rootbroker.RecipePrepareState{State: "SEALED", PermitID: b.Pin.PermitID, LaunchID: b.Launch}), nil
+	}}
+	if err := r.Start(raw); err != nil {
+		t.Fatal(err)
 	}
 }

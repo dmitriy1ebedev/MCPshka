@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"os"
 	"os/exec"
@@ -121,11 +120,10 @@ func recipePrepareServiceArgs(args []string) (string, []string, error) {
 	unit := "mcpshka-recipe-prepare-" + shaHex(raw)[:32]
 	// The fixed parent bind preserves evidence of child symlinks. Only the
 	// trusted constructor sees these read-only repositories; it runs no recipe.
-	command := []string{"--unit=" + unit, "--wait", "--pipe", "--quiet",
-		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
-		// One core: a Go tree with its go.sum dependencies (BUG-20261027-149)
-		// must seal within the broker's 30s request, the tree alone took 28s at 50%.
-		"--property=RuntimeMaxSec=45s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=256M", "--property=CPUQuota=100%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=134217728",
+	command := []string{"--unit=" + unit, "--no-block", "--quiet",
+		"--property=StandardOutput=null", "--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
+		// Preparation has its own bounded lifetime, outside the broker RPC.
+		"--property=RuntimeMaxSec=95s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=256M", "--property=CPUQuota=100%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=134217728",
 		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=PrivateNetwork=yes",
 		// The trusted module cache is read-only, as for the module gate; a host
 		// without it still prepares non-Go recipes ("-" tolerates absence).
@@ -203,31 +201,73 @@ func runRecipePrepare(ctx context.Context, args []string) (result []byte, retErr
 	if m, err := preparedRecipeManifest(args); err == nil {
 		return json.Marshal(m)
 	}
+	if state, found, err := recipePreparationState(ctx, args, unit); err != nil {
+		return nil, err
+	} else if found {
+		return json.Marshal(state)
+	}
 	if err := validateRootOwnedExecutable(executorHelper); err != nil {
 		return nil, err
 	}
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
-	out, stderr := &limitedBuffer{limit: 65536}, &limitedBuffer{limit: 4096}
-	cmd.Stdout, cmd.Stderr = out, stderr
-	if err := cmd.Run(); err != nil || out.truncated || stderr.truncated {
-		p, launch, _ := RecipePrepareIdentity(args[1])
-		return nil, fmt.Errorf("recipe preparation UNKNOWN; inspect unit %s and executor status permit=%s launch=%s; do not replay: %.4096s", unit, p.PermitID, launch, stderr.Bytes())
+	stderr := &limitedBuffer{limit: 4096}
+	cmd.Stderr = stderr
+	if err := cmd.Run(); err != nil || stderr.truncated {
+		// A lost scheduling reply is unresolved; never start another unit.
+		return nil, executor.Hold(failure.FencedUnknown, "RECIPE_SCHEDULE_UNVERIFIED", "rootbroker.runRecipePrepare", "recipe scheduling unresolved; observe recipe-status before retry", err)
 	}
-	var m executor.Manifest
-	if json.Unmarshal(out.Bytes(), &m) != nil {
-		return nil, errors.New("invalid preparation response: UNKNOWN; inspect sealed executor status")
+	p, launch, _ := RecipePrepareIdentity(args[1])
+	return json.Marshal(RecipePrepareState{State: "PREPARING", PermitID: p.PermitID, LaunchID: launch})
+}
+
+// RecipePrepareState describes scheduling only, never authority to launch.
+type RecipePrepareState struct {
+	State    string `json:"state"`
+	PermitID string `json:"permit_id"`
+	LaunchID string `json:"launch_id"`
+}
+
+func recipePreparationState(ctx context.Context, args []string, unit string) (RecipePrepareState, bool, error) {
+	p, launch, _ := RecipePrepareIdentity(args[1])
+	out := RecipePrepareState{State: "PREPARING", PermitID: p.PermitID, LaunchID: launch}
+	if _, err := preparedRecipeManifest(args); err == nil {
+		out.State = "SEALED"
+		return out, true, nil
 	}
-	sealed, err := preparedRecipeManifest(args)
+	child, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(child, "/usr/bin/systemctl", "show", "--no-pager", "--property=LoadState,ActiveState,SubState,Result,ExecMainStatus", unit+".service")
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
+	raw := &limitedBuffer{limit: 4096}
+	cmd.Stdout = raw
+	err := cmd.Run()
+	if child.Err() != nil || raw.truncated {
+		return out, false, executor.Hold(failure.FencedUnknown, "RECIPE_STATUS_UNVERIFIED", "rootbroker.recipePreparationState", "recipe preparation status unavailable", err)
+	}
+	state, found, parseErr := prepareUnitState(modulePrepareState{State: "PREPARING"}, "1", raw.Bytes())
+	if parseErr != nil || (err != nil && found) {
+		return out, false, executor.Hold(failure.FencedUnknown, "RECIPE_STATUS_UNVERIFIED", "rootbroker.recipePreparationState", "recipe preparation status unavailable", errors.Join(err, parseErr))
+	}
+	out.State = state.State
+	return out, found, nil
+}
+
+// runRecipeStatus observes the derived unit without scheduling or launching.
+func runRecipeStatus(ctx context.Context, args []string) ([]byte, error) {
+	prepare := append([]string{"prepare-recipe"}, args[1:]...)
+	unit, _, err := recipePrepareServiceArgs(prepare)
 	if err != nil {
-		return nil, fmt.Errorf("preparation seal unresolved: %w", err)
+		return nil, err
 	}
-	a, _ := json.Marshal(m)
-	b, _ := json.Marshal(sealed)
-	if string(a) != string(b) {
-		return nil, executor.Hold(failure.FencedUnknown, "RECIPE_RESPONSE_MISMATCH", "rootbroker.runRecipePrepare", "preparation response differs from sealed manifest", nil)
+	state, found, err := recipePreparationState(ctx, prepare, unit)
+	if err != nil {
+		return nil, err
 	}
-	return b, nil
+	if !found {
+		return nil, executor.Hold(failure.FencedUnknown, "RECIPE_PREPARATION_ABSENT", "rootbroker.runRecipeStatus", "recipe preparation not found; reconcile before retry", nil)
+	}
+	return json.Marshal(state)
 }
 
 // runRecipeAbandon settles a preparation that failed before sealing a permit,
@@ -352,7 +392,7 @@ func RunRecipePrepareWorker(args []string) ([]byte, error) {
 	if err != nil || resolved != args[2] {
 		return nil, executor.Hold(failure.PolicyDenied, "RECIPE_PATH_ALIASED", "rootbroker.RunRecipePrepareWorker", "recipe repository path is aliased or unavailable", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	if err := recipeSourceClean(ctx, args[2], args[3]); err != nil {
 		return nil, err

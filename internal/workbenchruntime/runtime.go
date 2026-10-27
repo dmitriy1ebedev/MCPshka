@@ -271,6 +271,13 @@ func (r *Runtime) Start(raw json.RawMessage) error {
 	if err != nil {
 		return err
 	}
+	var pending rootbroker.RecipePrepareState
+	if json.Unmarshal(data, &pending) == nil && pending.State != "" {
+		if (pending.State == "PREPARING" || pending.State == "SEALED") && pending.PermitID == b.Pin.PermitID && pending.LaunchID == b.Launch {
+			return nil // Observe waits for the sealed source before any launch.
+		}
+		return errors.New("sealed preparation scheduling differs: UNKNOWN")
+	}
 	pkg, _ := b.source()
 	var m executor.Manifest
 	if json.Unmarshal(data, &m) != nil || m.Pin != b.Pin || m.Purpose != "project-recipe-test-v1" || m.Source == nil || m.Source.Repo != b.Root || m.Source.Commit != b.Commit || m.Source.Package != pkg || len(m.Runs) != 1 || m.Runs[b.Launch].TimeoutSeconds != b.TimeoutSeconds {
@@ -283,7 +290,7 @@ func (r *Runtime) status(b binding) (executor.Snapshot, error) {
 	var s executor.Snapshot
 	data, err := r.broker(10*time.Second, "status", b.Pin.PermitID, b.Launch)
 	if err != nil {
-		return s, err
+		return s, errors.Join(errStatusUnavailable, err)
 	}
 	pkg, _ := b.source()
 	if json.Unmarshal(data, &s) != nil || s.Pin != b.Pin || s.Source == nil || s.Source.Repo != b.Root || s.Source.Commit != b.Commit || s.Source.Package != pkg || len(s.Launches) > 1 {
@@ -297,9 +304,11 @@ func (r *Runtime) status(b binding) (executor.Snapshot, error) {
 	return s, nil
 }
 
-// prepareWindow outlasts the constructor unit (RuntimeMaxSec=45s) and the
+// prepareWindow outlasts the constructor unit (RuntimeMaxSec=95s) and the
 // bounded preparation RPC, after which no unobserved permit can still appear.
 const prepareWindow = 2 * time.Minute
+
+var errStatusUnavailable = errors.New("executor status unavailable")
 
 // abandoned turns a preparation that never sealed a permit into a verified
 // failure; any other status error stays unresolved.
@@ -326,6 +335,13 @@ func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObserv
 	}
 	s, err := r.status(b)
 	if err != nil {
+		if errors.Is(err, errStatusUnavailable) && r.now().Before(b.StartedAt.Add(prepareWindow)) {
+			data, probeErr := r.broker(10*time.Second, b.recipeArgs("recipe-status")...)
+			var pending rootbroker.RecipePrepareState
+			if probeErr == nil && json.Unmarshal(data, &pending) == nil && pending.PermitID == b.Pin.PermitID && pending.LaunchID == b.Launch && (pending.State == "PREPARING" || pending.State == "SEALED") {
+				return jobs.ExternalObservation{State: jobs.Running}, nil
+			}
+		}
 		return r.abandoned(b, err)
 	}
 	started := b.StartedAt
