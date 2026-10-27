@@ -7,6 +7,8 @@ Date: 2026-10-27.
 - Existing receipts without a launch timestamp fall back to root permit creation after preparation, then to the original job timestamp if neither root timestamp exists.
 - The 1800-second recipe policy limit, cancellation, one-use launch admission and verified resource fencing remain enforced. A lost launch reply never creates a second reservation.
 
+- `forge_ci` accepts the current writer lease token and passes it only to the existing holder admission guard. Tokenless or foreign holders remain blocked; receipts bind the token digest. This does not resolve historical UNKNOWN publication receipts or authorize replay.
+
 ## Checks
 - A regression test first reproduced a freshly sealed permit being fenced before launch.
 - Tests cover preparation delay, durable launch time, an earlier or later queue timestamp, deadline expiry, cancellation and legacy receipts.

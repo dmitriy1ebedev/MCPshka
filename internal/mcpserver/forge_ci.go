@@ -17,6 +17,7 @@ type ForgeCIInput struct {
 	Mode           string `json:"mode" jsonschema:"plan (local identity only), publish (push the immutable snapshot mcpshka-snapshots/<commit>, which starts that site's CI) or status (read that site's CI for the snapshot); gitverse rerun dispatches snapshot-contracts on the immutable snapshot branch; gitverse mirror fast-forwards GitVerse main to this commit, which must be local main (never forced)."`
 	Commit         string `json:"commit" jsonschema:"Full 40-hex SHA of any commit in the canonical MCPshka repository, including worktree branches."`
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key; reusing it returns the original job."`
+	LeaseToken     string `json:"lease_token,omitempty" jsonschema:"Optional current interactive lease token: the holder may run CI jobs in its own leased project."`
 }
 
 func forgeJobInput(in ForgeCIInput) ([]string, jobs.StartOptions, error) {
@@ -33,7 +34,8 @@ func forgeJobInput(in ForgeCIInput) ([]string, jobs.StartOptions, error) {
 	// Go runtime threads count against ProcessLimit: 16 made the forge-ci
 	// subcommand fail pthread_create at start (BUG-20261024-103).
 	return []string{forgeci.Sub, in.Provider, in.Mode, in.Commit}, jobs.StartOptions{
-		Timeout: timeout, OutputLimitBytes: 32768, MemoryLimitBytes: 256 << 20,
+		HolderToken: in.LeaseToken,
+		Timeout:     timeout, OutputLimitBytes: 32768, MemoryLimitBytes: 256 << 20,
 		CPUTimeLimit: 60 * time.Second, CPUQuotaPercent: 100, ProcessLimit: 64, PrivateTemp: true,
 	}, nil
 }
@@ -50,7 +52,9 @@ func registerForgeCI(r *toolRegistry, m *jobs.Manager, store *idempotency.Store)
 			return nil, jobs.Snapshot{}, err
 		}
 		key := uploadOwner(ctx) + "\x00" + in.IdempotencyKey
-		out, err := runIdempotent(store, key, "forge_ci", in, func() (jobs.Snapshot, error) {
+		payload := in
+		payload.LeaseToken = holderTokenDigest(in.LeaseToken)
+		out, err := runIdempotent(store, key, "forge_ci", payload, func() (jobs.Snapshot, error) {
 			return m.StartWithOptions(forgeci.Command, args, forgeci.Root, opts)
 		})
 		return nil, out, err

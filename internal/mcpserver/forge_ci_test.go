@@ -39,3 +39,21 @@ func TestForgeCIPublishBudgetCoversNetworkRetries(t *testing.T) {
 		}
 	}
 }
+
+func TestForgeCIUsesHolderTokenWithoutPassingItToSubprocess(t *testing.T) {
+	for _, token := range []string{"", "current-holder-secret"} {
+		for _, mode := range []string{"publish", "status", "plan", "mirror", "rerun"} {
+			in := ForgeCIInput{Provider: "gitverse", Mode: mode, Commit: strings.Repeat("a", 40), IdempotencyKey: "retry", LeaseToken: token}
+			args, opts, err := forgeJobInput(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if opts.HolderToken != token {
+				t.Fatal("holder identity was not forwarded to job admission")
+			}
+			if token != "" && strings.Contains(strings.Join(args, " "), token) {
+				t.Fatal("holder secret exposed in subprocess arguments")
+			}
+		}
+	}
+}
