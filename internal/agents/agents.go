@@ -107,6 +107,10 @@ func Run(ctx context.Context, agent, dir, prompt, report string) (string, error)
 	if err != nil {
 		return "", err
 	}
+	return runCommand(ctx, cmd, agent, report)
+}
+
+func runCommand(ctx context.Context, cmd *exec.Cmd, agent, report string) (string, error) {
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	runErr := cmd.Run()
@@ -119,6 +123,9 @@ func Run(ctx context.Context, agent, dir, prompt, report string) (string, error)
 	}
 	if len(tail) > 64<<10 {
 		tail = tail[len(tail)-64<<10:]
+	}
+	if ctx.Err() != nil {
+		return tail, ctx.Err()
 	}
 	// Claude Code says "session limit", Codex "usage limit" (BUG-20261022-46).
 	// A clean exit is a limit only if the agent's last words say so: a

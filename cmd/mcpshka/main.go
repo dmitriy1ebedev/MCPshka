@@ -224,7 +224,7 @@ func main() {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		t, err := agents.RunTask(ctx, os.Args[2], os.Args[3], os.Args[4], agents.Run)
+		t, err := agents.RunTaskRunner(ctx, os.Args[2], os.Args[3], os.Args[4], agents.RunInUnit)
 		if err != nil {
 			log.Fatal(err)
 		}

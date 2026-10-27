@@ -2,6 +2,9 @@ package executor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -194,5 +197,48 @@ func TestRecipeTimeoutBoundaries(t *testing.T) {
 	}
 	if _, err := PrepareRecipeTest(context.Background(), "bad", "/root/repos/diag", "HEAD", 1, 2); err == nil {
 		t.Fatal("multiple TTLs accepted")
+	}
+}
+
+func TestRegisteredGoTreeSealsListedOfflineModules(t *testing.T) {
+	depMod := "module example.com/dep\n"
+	fileHash := sha256.Sum256([]byte(depMod))
+	modHash := sha256.Sum256([]byte(fmt.Sprintf("%x  go.mod\n", fileHash)))
+	modSum := "h1:" + base64.StdEncoding.EncodeToString(modHash[:])
+	repo, commit := moduleFixtureRepo(t, map[string]string{
+		"go.mod":  "module example.test\n\ngo 1.21\n\nrequire example.com/dep v1.0.0\n",
+		"go.sum":  "example.com/dep v1.0.0 h1:abc=\nexample.com/dep v1.0.0/go.mod " + modSum + "\n",
+		"main.go": "package main\nfunc main(){}\n",
+	})
+	cache := t.TempDir()
+	writeFixture(t, cache, map[string]string{"example.com/dep@v1.0.0/dep.go": "package dep\n", "cache/download/example.com/dep/@v/v1.0.0.mod": depMod, "cache/download/example.com/dep/@v/v1.0.0.info": `{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}`, "cache/download/example.com/dep/@v/v1.0.0.ziphash": "h1:abc=\n"})
+	saved := moduleCacheSource
+	moduleCacheSource = cache
+	t.Cleanup(func() { moduleCacheSource = saved })
+	list, err := projectTestTree(context.Background(), repo, commit, treeTestPackage)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	t.Cleanup(func() { unsealForCleanup(base) })
+	if _, err = materializeProjectTestSource(context.Background(), repo, treeTestPackage, base, list); err != nil {
+		t.Fatal(err)
+	}
+	dep := filepath.Join(base, "gomodcache/example.com/dep@v1.0.0/dep.go")
+	if info, err := os.Stat(dep); err != nil || info.Mode().Perm() != 0444 {
+		t.Fatal("dependency missing/unsealed", info, err)
+	}
+	args := strings.Join(workerArgs("", RunSpec{Profile: "recipe-test-v1", Command: []string{"go", "test", "./..."}}), " ")
+	if !strings.Contains(args, "GOMODCACHE /workspace/gomodcache") || !strings.Contains(args, "GOPROXY off") {
+		t.Fatal(args)
+	}
+	// Use Go itself to verify that the copied cache resolves the dependency
+	// with networking disabled, rather than only checking filenames.
+	cmd := exec.Command("go", "list", "-m", "all")
+	cmd.Dir = base
+	cmd.Env = append(os.Environ(), "GOMODCACHE="+filepath.Join(base, moduleDepsDir), "GOPROXY=off", "GOSUMDB=off", "GOWORK=off", "GOTOOLCHAIN=local", "GOFLAGS=-mod=readonly", "GOCACHE="+t.TempDir())
+	raw, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(raw), "example.com/dep v1.0.0") {
+		t.Fatalf("offline Go resolution failed: %v %s", err, raw)
 	}
 }

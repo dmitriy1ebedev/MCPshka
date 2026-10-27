@@ -119,14 +119,15 @@ func validateAgentTask(args []string) error {
 }
 
 func agentTaskServiceArgs(args []string) []string {
-	return []string{"--unit=mcpshka-agent-task-" + args[3], "--collect", "--no-block", "--quiet",
+	return []string{"--unit=mcpshka-agent-task-runner-" + args[3], "--collect", "--no-block", "--quiet",
 		"--property=Type=exec", "--property=User=root", "--property=Group=root",
 		"--property=RuntimeMaxSec=32400s", "--property=Nice=10", "--property=IOSchedulingClass=best-effort", "--property=IOSchedulingPriority=7",
-		"--property=MemoryMax=3G", "--property=TasksMax=512", "--property=KillMode=control-group",
-		// Same bounds as the night driver's unit (BUG-20261022-50).
-		"--property=MemoryHigh=2G", "--property=CPUWeight=20",
-		"--setenv=GOMAXPROCS=2", "--setenv=GOFLAGS=-p=1", "--setenv=GOMEMLIMIT=768MiB",
+		"--property=MemoryMax=256M", "--property=TasksMax=32", "--property=KillMode=control-group",
+		// Only the observer lives here; each agent attempt has its own bounded unit.
+		"--property=MemoryHigh=128M", "--property=CPUWeight=20",
+		"--setenv=GOMAXPROCS=2", "--setenv=GOFLAGS=-p=1", "--setenv=GOMEMLIMIT=128MiB",
 		"--setenv=HOME=/root", "--setenv=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
+		"--setenv=MCPSHKA_AGENT_RUNNER=" + args[3],
 		installedMCPshka, "agent-task", args[3], args[4], args[5]}
 }
 
@@ -142,7 +143,7 @@ func runAgentTask(ctx context.Context, args []string) ([]byte, error) {
 		return nil, err
 	}
 	lock.Close()
-	unit := "mcpshka-agent-task-" + args[3]
+	unit := "mcpshka-agent-task-runner-" + args[3]
 	if alive, err := administrativeWorkerAlive(ctx, unit+".service"); err != nil || alive {
 		return nil, fmt.Errorf("agent task %s already active or unobservable: HOLD", args[3])
 	}

@@ -27,6 +27,9 @@ var taskHeavyQueue = heavyqueue.Host()
 
 // Task is the durable record of one delegated agent session.
 type Task struct {
+	ResumeOf   string             `json:"resume_of,omitempty"`
+	ResumedBy  string             `json:"resumed_by,omitempty"`
+	ResumeAt   time.Time          `json:"resume_at,omitempty"`
 	Queue      *heavyqueue.Status `json:"queue,omitempty"`
 	ID         string             `json:"id"`
 	Agent      string             `json:"agent"`
@@ -47,7 +50,7 @@ func MarkInterrupted(t Task, boot time.Time) Task {
 	if boot.IsZero() || !t.StartedAt.Before(boot) {
 		return t
 	}
-	killed := (t.State == "running" || t.State == "QUEUED") ||
+	killed := (t.State == "running" || t.State == "QUEUED" || (t.State == "quota" && !t.ResumeAt.IsZero())) ||
 		(t.State == "failed" && strings.HasPrefix(t.Error, "signal: ") && boot.Sub(t.FinishedAt) < 15*time.Minute)
 	if !killed {
 		return t
@@ -57,14 +60,49 @@ func MarkInterrupted(t Task, boot time.Time) Task {
 	return t
 }
 
+// CheckResume prevents a second writer while a runner or attempt is alive.
+// UNKNOWN is never automatically retried; an explicit continuation first
+// proves that its unit ended, then reconciles the worktree through ResumePrompt.
+func CheckResume(ctx context.Context, t Task) error {
+	return checkResume(t, func() (bool, error) { return attemptEnded(ctx, t.ID) })
+}
+
+func checkResume(t Task, ended func() (bool, error)) error {
+	if t.ResumedBy != "" {
+		return errors.New("task already resumed; observe agent_task_status id=" + t.ResumedBy)
+	}
+	switch t.State {
+	case "failed", "interrupted":
+		return nil
+	case "quota":
+		if t.ResumeAt.IsZero() {
+			return nil
+		}
+	case "unknown":
+		if done, err := ended(); err == nil && done {
+			return nil
+		}
+		return errors.New("attempt unit active or unverified: HOLD; observe agent_task_status id=" + t.ID + " before requesting continuation again")
+	}
+	return errors.New("task is active, already finished, or scheduled for automatic quota resume; observe agent_task_status")
+}
+
 // ResumePrompt prefixes the interrupted task's prompt so the new session
 // picks up the uncommitted work instead of starting over.
 func ResumePrompt(prev Task, original, extra string) (string, error) {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Это продолжение задачи %s (%s, %s), прерванной перезагрузкой хоста (запуск %s). "+
-		"В репозитории может быть незакоммиченная работа прошлого запуска: сначала git status и git diff, затем продолжай с того места, не начинай заново и не откатывай сделанное. "+
-		"Lease прошлого запуска мог остаться: project_lease_status покажет владельца; после ребута он освобождается через 20 минут (project_lease_admin_stale_preview).\n\n",
-		prev.ID, prev.Agent, prev.Path, prev.StartedAt.Format(time.RFC3339))
+	reason := "прерванной перезагрузкой хоста"
+	if prev.State == "quota" {
+		reason = "остановленной лимитом квоты"
+	} else if prev.State == "unknown" {
+		reason = "с неизвестным итогом; до любых изменений сверь фактические эффекты прошлого запуска"
+	} else if prev.State == "failed" {
+		reason = "остановленной ошибкой"
+	}
+	fmt.Fprintf(&b, "Это продолжение задачи %s (%s, %s), %s (запуск %s). "+
+		"Сначала git status и git diff; продолжай сохранённую работу, не начинай заново и не откатывай сделанное. "+
+		"Проверь project_context, project_lease_status и jobs/deploy прошлого запуска. Чужой или неподтверждённый lease не обходи; восстановление только штатными инструментами и под Face ID, если требуется.\n\n",
+		prev.ID, prev.Agent, prev.Path, reason, prev.StartedAt.Format(time.RFC3339))
 	if strings.TrimSpace(extra) != "" {
 		b.WriteString("Дополнение к задаче:\n" + extra + "\n\n")
 	}
@@ -118,7 +156,11 @@ func ReadTask(id string) (Task, error) {
 // RunTask executes a delegated prompt with the requested agent and records
 // the outcome; run is Run in production.
 func RunTask(ctx context.Context, id, agent, path string, run func(ctx context.Context, agent, dir, prompt, report string) (string, error)) (Task, error) {
-	t := Task{ID: id, Agent: agent, Path: path, State: "QUEUED", StartedAt: time.Now().UTC()}
+	return runTask(ctx, id, agent, path, "", false, run)
+}
+
+func runTask(ctx context.Context, id, agent, path, resumeOf string, autoResume bool, run taskRun) (Task, error) {
+	t := Task{ID: id, Agent: agent, Path: path, ResumeOf: resumeOf, State: "QUEUED", StartedAt: time.Now().UTC()}
 	if !ValidTaskID(id) {
 		return t, errors.New("invalid task id")
 	}
@@ -164,8 +206,15 @@ func RunTask(ctx context.Context, id, agent, path string, run func(ctx context.C
 		tail = tail[len(tail)-8<<10:]
 	}
 	t.Tail, t.FinishedAt, t.State = tail, time.Now().UTC(), "done"
+	t.Queue = nil
 	if q, ok := IsQuota(rerr); ok {
 		t.State, t.ResetAt, t.Error = "quota", q.Reset, q.Error()
+		if autoResume && !q.Reset.IsZero() && q.Reset.After(time.Now()) {
+			t.ResumeAt = q.Reset.Add(time.Minute)
+			t.NextAction = "runner evaluating quota reset; observe agent_task_status"
+		}
+	} else if errors.Is(rerr, errAttemptUnknown) {
+		t.State, t.Error, t.NextAction = "unknown", rerr.Error(), "reconcile the exact attempt unit and project_context/lease/jobs before any manual resume_of="+id
 	} else if rerr != nil {
 		t.State, t.Error = "failed", rerr.Error()
 	}

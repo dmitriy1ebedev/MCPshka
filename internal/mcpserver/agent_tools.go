@@ -22,7 +22,7 @@ type AgentTaskInput struct {
 	Agent          string `json:"agent" jsonschema:"codex or claude — the agent that should do the work."`
 	Path           string `json:"path" jsonschema:"Repository the agent works in (immediate /root/repos/<name>)."`
 	Prompt         string `json:"prompt,omitempty" jsonschema:"Self-contained task (up to 64 KiB): goal, files, acceptance; the agent starts with no prior context. With resume_of: optional addition."`
-	ResumeOf       string `json:"resume_of,omitempty" jsonschema:"Id of an interrupted task (agent_task_status state interrupted) to continue: its prompt is reused with an instruction to finish the uncommitted work."`
+	ResumeOf       string `json:"resume_of,omitempty" jsonschema:"Id of an interrupted, failed, unknown (own unit is probed first) or unscheduled quota task (agent_task_status) to continue: its prompt is reused with an instruction to finish the uncommitted work."`
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key."`
 }
 
@@ -34,7 +34,7 @@ func registerAgentTools(r *toolRegistry) {
 	closed, nonDestructive := false, false
 	addTool(r, &mcp.Tool{
 		Name:        "agent_task",
-		Description: "Delegate one self-contained task to another coding agent on the host — Codex CLI or Claude Code — under the active Face ID window. Both reach the same MCPshka tools, so Codex can hand work to Claude Code and vice versa (for example when one hits its usage limit). Poll agent_task_status; state quota carries the reset time. resume_of continues a task a host reboot interrupted.",
+		Description: "Delegate one self-contained task to another coding agent on the host — Codex CLI or Claude Code — under the active Face ID window. Both reach the same MCPshka tools, so Codex can hand work to Claude Code and vice versa (for example when one hits its usage limit). Poll agent_task_status; state quota carries reset_at and resume_at: the runner resumes automatically after a known reset within its budget, with resumed_by linking the successor. Unknown resets require provider evidence. resume_of continues an interrupted or unscheduled quota task.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in AgentTaskInput) (*mcp.CallToolResult, map[string]any, error) {
 		owner, err := adminOwner(ctx)
@@ -48,6 +48,10 @@ func registerAgentTools(r *toolRegistry) {
 		if in.ResumeOf != "" {
 			prev, err := agents.ReadTask(in.ResumeOf)
 			if err != nil {
+				return nil, nil, err
+			}
+			prev = agents.MarkInterrupted(prev, hostBootTime())
+			if err := agents.CheckResume(ctx, prev); err != nil {
 				return nil, nil, err
 			}
 			if prev.Path != filepath.Clean(in.Path) {
@@ -82,7 +86,7 @@ func registerAgentTools(r *toolRegistry) {
 	})
 	addTool(r, &mcp.Tool{
 		Name:        "agent_task_status",
-		Description: "State of a delegated agent task: QUEUED (reason and position in the host heavy-task queue), running, done, failed, quota (with reset time) or interrupted (killed by a host reboot; next_action says how to resume), plus the output tail.",
+		Description: "State of a delegated agent task: QUEUED (reason and position in the host heavy-task queue), running, done, failed, quota (with reset time) unknown (reconcile its unit before any resume) or interrupted (killed by a host reboot; next_action says how to resume), plus the output tail.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in AgentTaskStatusInput) (*mcp.CallToolResult, agents.Task, error) {
 		t, err := agents.ReadTask(in.ID)

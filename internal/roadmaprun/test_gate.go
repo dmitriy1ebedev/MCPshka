@@ -12,7 +12,6 @@ import (
 func HTTPTest(url, auth string) func(context.Context, string, string, string, func(string) error) (string, string, string, error) {
 	return func(ctx context.Context, path, token, key string, started func(string) error) (string, string, string, error) {
 		type project struct {
-			Profile  string `json:"profile"`
 			Source   string `json:"profile_source"`
 			Revision string `json:"revision"`
 			Git      struct {
@@ -26,7 +25,7 @@ func HTTPTest(url, auth string) func(context.Context, string, string, string, fu
 		if before.Revision == "" || before.Git.Dirty {
 			return "", "", "commit the task and leave a clean HEAD before sealed project_test", nil
 		}
-		if before.Source == "" || (before.Source == "builtin" && before.Profile != "diag") {
+		if before.Source == "" || before.Source == "builtin" {
 			return "", "", "sealed workflow missing/unverified: use project_onboard_preview, review its test workflow and project_onboard with the runner lease; preserve any existing profile", nil
 		}
 
@@ -52,6 +51,7 @@ func HTTPTest(url, auth string) func(context.Context, string, string, string, fu
 			return id, "", "", errors.New("job is not bound to the sealed workbench runtime; reconcile this job before retrying")
 		}
 
+		lastUnknown := ""
 		for {
 			var wait struct {
 				Status struct {
@@ -63,7 +63,13 @@ func HTTPTest(url, auth string) func(context.Context, string, string, string, fu
 				Stderr string `json:"stderr"`
 			}
 			if err := callTool(ctx, url, auth, "job_wait", map[string]any{"job_id": id, "timeout_seconds": 50}, &wait); err != nil {
-				return id, "", "", fmt.Errorf("test job %s outcome UNKNOWN: %w", id, err)
+				lastUnknown = err.Error()
+				select {
+				case <-ctx.Done():
+					return id, "", "", fmt.Errorf("test job %s outcome UNKNOWN (%s): %w", id, lastUnknown, ctx.Err())
+				case <-time.After(time.Second):
+					continue
+				}
 			}
 			switch wait.Status.State {
 			case "done":
@@ -86,13 +92,15 @@ func HTTPTest(url, auth string) func(context.Context, string, string, string, fu
 					break
 				}
 				return id, "", "sealed project_test " + wait.Status.State + ": " + wait.Stdout + "\n" + wait.Stderr, nil
+			case "unknown":
+				lastUnknown = "job_wait reports unknown; observation only, no relaunch"
 			case "queued", "QUEUED", "running", "cancelling":
 			default:
 				return id, "", "", fmt.Errorf("test job %s state %q UNKNOWN; reconcile", id, wait.Status.State)
 			}
 			select {
 			case <-ctx.Done():
-				return id, "", "", ctx.Err()
+				return id, "", "", fmt.Errorf("test job %s outcome UNKNOWN (%s): %w", id, lastUnknown, ctx.Err())
 			case <-time.After(time.Second):
 			}
 		}

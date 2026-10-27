@@ -7,21 +7,24 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHTTPTestOwnsCleanHeadSealedJob(t *testing.T) {
 	for _, tc := range []struct {
 		name, state       string
+		profile           string
 		dirty, move       bool
 		builtin, unsealed bool
 		want              string
 	}{
-		{name: "success", state: "done"}, {name: "failure", state: "failed", want: "admission unverified"}, {name: "dirty", state: "done", dirty: true, want: "clean HEAD"}, {name: "moved", state: "done", move: true, want: "changed"}, {name: "unknown", state: "unknown", want: "UNKNOWN"},
+		{name: "success", state: "done"}, {name: "unknown then done", state: "unknown-once"}, {name: "disconnect then done", state: "disconnect-once"}, {name: "failure", state: "failed", want: "admission unverified"}, {name: "dirty", state: "done", dirty: true, want: "clean HEAD"}, {name: "moved", state: "done", move: true, want: "changed"}, {name: "unknown", state: "unknown", want: "UNKNOWN"},
 		{name: "builtin", state: "done", builtin: true, want: "project_onboard"},
+		{name: "legacy builtin", state: "done", builtin: true, profile: "diag", want: "project_onboard"},
 		{name: "unsealed", state: "done", unsealed: true, want: "not bound"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			contexts, tests, started := 0, 0, 0
+			contexts, tests, started, waits := 0, 0, 0, 0
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var req struct {
 					Method string `json:"method"`
@@ -39,11 +42,15 @@ func TestHTTPTestOwnsCleanHeadSealedJob(t *testing.T) {
 					if contexts > 1 && tc.move {
 						head = "h2"
 					}
+					profile := tc.profile
+					if profile == "" {
+						profile = "example"
+					}
 					source := "registered"
 					if tc.builtin {
 						source = "builtin"
 					}
-					out = map[string]any{"profile": "example", "profile_source": source, "revision": head, "git": map[string]any{"dirty": tc.dirty}}
+					out = map[string]any{"profile": profile, "profile_source": source, "revision": head, "git": map[string]any{"dirty": tc.dirty}}
 				case "project_test":
 					tests++
 					if _, ok := req.Params.Arguments["packages"]; ok {
@@ -58,12 +65,33 @@ func TestHTTPTestOwnsCleanHeadSealedJob(t *testing.T) {
 					}
 					out = map[string]any{"job": job}
 				case "job_wait":
-					out = map[string]any{"status": map[string]any{"state": tc.state, "exit_code": 0, "resources_released": true}, "stderr": "admission unverified"}
+					waits++
+					state := tc.state
+					if state == "unknown-once" {
+						state = "unknown"
+						if waits > 1 {
+							state = "done"
+						}
+					}
+					if state == "disconnect-once" {
+						if waits == 1 {
+							w.WriteHeader(503)
+							return
+						}
+						state = "done"
+					}
+					out = map[string]any{"status": map[string]any{"state": state, "exit_code": 0, "resources_released": true}, "stderr": "admission unverified"}
 				}
 				_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"structuredContent": out}})
 			}))
 			defer server.Close()
-			job, head, next, err := HTTPTest(server.URL, "")(context.Background(), "/p", "token", "key", func(id string) error {
+			ctx := context.Background()
+			if tc.state == "unknown" {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, 100*time.Millisecond)
+				defer cancel()
+			}
+			job, head, next, err := HTTPTest(server.URL, "")(ctx, "/p", "token", "key", func(id string) error {
 				started++
 				if id != "job1" {
 					t.Error(id)

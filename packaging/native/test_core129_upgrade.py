@@ -20,7 +20,7 @@ class CoreUpgrade(unittest.TestCase):
         spec.loader.exec_module(self.g)
         self.stack = contextlib.ExitStack()
         self.addCleanup(self.stack.close)
-        root = Path(self.stack.enter_context(tempfile.TemporaryDirectory(dir='/var/tmp')))
+        root = Path(self.stack.enter_context(tempfile.TemporaryDirectory()))
         root.chmod(0o700)
         executor, bundle = root / 'executor', root / 'bundle'
         executor.mkdir(mode=0o700)
