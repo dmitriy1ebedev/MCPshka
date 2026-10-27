@@ -249,6 +249,13 @@ func recipePreparationState(ctx context.Context, args []string, unit string) (Re
 	if parseErr != nil || (err != nil && found) {
 		return out, false, executor.Hold(failure.FencedUnknown, "RECIPE_STATUS_UNVERIFIED", "rootbroker.recipePreparationState", "recipe preparation status unavailable", errors.Join(err, parseErr))
 	}
+	if !found {
+		// A successful transient unit is collected right after sealing.
+		if _, err := preparedRecipeManifest(args); err == nil {
+			out.State = "SEALED"
+			return out, true, nil
+		}
+	}
 	out.State = state.State
 	return out, found, nil
 }
