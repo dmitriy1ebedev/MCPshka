@@ -212,6 +212,10 @@ func (r *toolRegistry) probeMutation(ctx context.Context, in MutationProbeInput)
 			return r.evidence(ctx, in.Tool, in.Input, out, false)
 		},
 	}
+	if in.Tool == "forge_ci" {
+		// Forge handler receipts are scoped to the authenticated owner, unlike legacy outer receipts.
+		opts.HandlerKey = uploadOwner(ctx) + "\x00" + in.Key
+	}
 	opts.DeploymentOutput = func() (map[string]any, bool) {
 		if inner, e := r.store.Lookup(in.Key); e == nil && inner.Operation == reservedDeployOperation {
 			if id, e := reservedDeploymentID(in.Key, inner); e == nil {

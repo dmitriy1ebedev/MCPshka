@@ -55,6 +55,55 @@ func TestMutationProbeMissingAndPendingNeverAuthorizeRetry(t *testing.T) {
 	}
 }
 
+func TestMutationProbeForgeCIUsesAuthenticatedHandlerReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name, owner, failure, want string
+	}{
+		{"own refusal", "holder\x00", "interactive or legacy project lease held: HOLD", "handler_failed"},
+		{"foreign refusal", "other\x00", "interactive or legacy project lease held: HOLD", "UNKNOWN"},
+		{"unscoped refusal", "", "interactive or legacy project lease held: HOLD", "UNKNOWN"},
+		{"own pending", "holder\x00", "", "UNKNOWN"},
+		{"own uncertain failure", "holder\x00", "remote effect unknown; reconcile", "UNKNOWN"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m, _, _ := yieldFixture(t)
+			client := uploadClient(t, m, "holder", "operator")
+			s := idempotency.NewWithDatabase(t.TempDir(), m.Database())
+			sum := sha256.Sum256([]byte("forge-01"))
+			outer := "contract:" + hex.EncodeToString(sum[:])
+			if _, err := s.Begin(outer, "contract/forge_ci", "pinned"); err != nil {
+				t.Fatal(err)
+			}
+			inner := tc.owner + "forge-01"
+			if _, err := s.Begin(inner, "forge_ci", "inner"); err != nil {
+				t.Fatal(err)
+			}
+			if tc.failure != "" {
+				if err := s.Fail(inner, "forge_ci", "inner", errors.New(tc.failure)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result, err := client.CallTool(context.Background(), &mcp.CallToolParams{
+				Name: "mutation_probe", Arguments: MutationProbeInput{Tool: "forge_ci", Key: "forge-01"},
+			})
+			if err != nil || result.IsError {
+				t.Fatalf("probe: %+v %v", result, err)
+			}
+			raw, _ := json.Marshal(result.StructuredContent)
+			var out map[string]any
+			if err := json.Unmarshal(raw, &out); err != nil {
+				t.Fatal(err)
+			}
+			if out["outcome"] != tc.want || out["retry_allowed"] != (tc.want == "handler_failed") {
+				t.Fatalf("unsafe recovery verdict: %s", raw)
+			}
+			if status, err := s.Lookup(outer); err != nil || status.State != idempotency.Pending {
+				t.Fatalf("probe changed historical receipt: %+v %v", status, err)
+			}
+		})
+	}
+}
+
 func TestMutationProbeReportsDefiniteHandlerFailure(t *testing.T) {
 	for msg, want := range map[string]string{
 		"open /root/repos/diag/.mcpshka/profile.json: no such file or directory": "handler_failed",

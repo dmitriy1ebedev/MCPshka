@@ -16,6 +16,7 @@ import (
 // Callbacks inspect existing evidence; the probe never replays a mutation.
 type ProbeOptions struct {
 	ReceiptKey               string
+	HandlerKey               string
 	PrincipalScoped          bool
 	RetirementRejectedPrefix string
 	DeploymentOutput         func() (map[string]any, bool)
@@ -81,8 +82,12 @@ func ProbeMutation(ctx context.Context, store *idempotency.Store, in MutationPro
 				receipt.Output = output
 			}
 		}
-		if inner, e := store.Lookup(in.Key); e == nil && inner.Operation == in.Tool && inner.State == idempotency.Completed {
-			if _, e = store.ReadResult(in.Key, inner.Operation, inner.Fingerprint, &receipt.Output); e == nil {
+		handlerKey := opts.HandlerKey
+		if handlerKey == "" {
+			handlerKey = in.Key
+		}
+		if inner, e := store.Lookup(handlerKey); e == nil && inner.Operation == in.Tool && inner.State == idempotency.Completed {
+			if _, e = store.ReadResult(handlerKey, inner.Operation, inner.Fingerprint, &receipt.Output); e == nil {
 				out["handler_receipt"] = "completed"
 			}
 		} else if e == nil && inner.Operation == in.Tool && inner.State == idempotency.Failed && inner.Fingerprint != "" {

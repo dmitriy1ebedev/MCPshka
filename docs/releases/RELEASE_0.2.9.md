@@ -9,6 +9,8 @@ Date: 2026-10-27.
 
 - `forge_ci` accepts the current writer lease token and passes it only to the existing holder admission guard. Tokenless or foreign holders remain blocked; receipts bind the token digest. This does not resolve historical UNKNOWN publication receipts or authorize replay.
 
+- `mutation_probe` reads `forge_ci` handler receipts under the authenticated owner's key. A definite recorded refusal can authorize a corrected request with a new key; pending or uncertain receipts remain UNKNOWN. Foreign and unscoped handler receipts cannot authorize retry, and historical receipts are preserved.
+
 ## Checks
 - A regression test first reproduced a freshly sealed permit being fenced before launch.
 - Tests cover preparation delay, durable launch time, an earlier or later queue timestamp, deadline expiry, cancellation and legacy receipts.
