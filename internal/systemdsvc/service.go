@@ -2,6 +2,7 @@ package systemdsvc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -41,6 +42,9 @@ type Status struct {
 	ExecMainCode   string `json:"exec_main_code,omitempty"`
 	Result         string `json:"result,omitempty"`
 	StatusText     string `json:"status_text,omitempty"`
+	// OwnedBy names the approved_task whose pinned plan installed a unit
+	// outside the configured allowlist; such units are status-only.
+	OwnedBy string `json:"owned_by,omitempty"`
 }
 
 type ListResult struct {
@@ -84,6 +88,8 @@ type Service struct {
 	run             runner
 	journal         journalRunner
 	brokered        bool
+	// owned lists units executed approved plans declared (unit -> task id).
+	owned func(context.Context) map[string]string
 }
 
 // HealthUnits are read (never changed) by the health layer.
@@ -117,6 +123,7 @@ func NewFromEnvironment() *Service {
 		svc.run = runBrokerSystemctl
 		svc.journal = runBrokerJournalctl
 		svc.brokered = true
+		svc.owned = brokerOwnedUnits
 	}
 	return svc
 }
@@ -148,6 +155,11 @@ func (s *Service) List(ctx context.Context) (ListResult, error) {
 	names := make([]string, 0, len(s.statusAllowed))
 	for name := range s.statusAllowed {
 		names = append(names, name)
+	}
+	for name := range s.ownedUnits(ctx) {
+		if _, dup := s.statusAllowed[name]; !dup {
+			names = append(names, name)
+		}
 	}
 	sort.Strings(names)
 	out := ListResult{Services: make([]Status, 0, len(names))}
@@ -267,8 +279,13 @@ func (s *Service) Action(ctx context.Context, name, action string) (Status, erro
 }
 
 func (s *Service) Status(ctx context.Context, name string) (Status, error) {
+	ownedBy := ""
 	if err := s.requireStatusAllowed(name); err != nil {
-		return Status{}, err
+		task, ok := s.ownedUnits(ctx)[name]
+		if !ok || !validServiceName(name) {
+			return Status{}, err
+		}
+		ownedBy = "approved_task:" + task
 	}
 	child, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
@@ -281,7 +298,7 @@ func (s *Service) Status(ctx context.Context, name string) (Status, error) {
 	if err != nil {
 		return Status{}, fmt.Errorf("systemctl show %s: %w: %s", name, err, bounded(out))
 	}
-	status := Status{Service: name}
+	status := Status{Service: name, OwnedBy: ownedBy}
 	for _, line := range strings.Split(string(out), "\n") {
 		key, value, ok := strings.Cut(line, "=")
 		if !ok {
@@ -456,7 +473,7 @@ func (s *Service) requireStatusAllowed(name string) error {
 		return fmt.Errorf("invalid systemd service name %q", name)
 	}
 	if _, ok := s.statusAllowed[name]; !ok {
-		return fmt.Errorf("systemd service %q is not in the status allowlist", name)
+		return fmt.Errorf("systemd service %q is not in the status allowlist (a unit installed by approved_task is readable when its plan declares it in units)", name)
 	}
 	return nil
 }
@@ -563,6 +580,38 @@ func bounded(data []byte) string {
 }
 
 // StatusAllowed reports whether service_status and journal_read may read name.
+func (s *Service) ownedUnits(ctx context.Context) map[string]string {
+	if s.owned == nil {
+		return nil
+	}
+	return s.owned(ctx)
+}
+
+// brokerOwnedUnits asks the broker, the authority that recorded them, which
+// units executed approved plans own. Failure means none: status fails closed.
+func brokerOwnedUnits(ctx context.Context) map[string]string {
+	child, cancel := context.WithTimeout(ctx, commandTimeout)
+	defer cancel()
+	raw, err := brokerclient.Run(child, "approved-task", "owned")
+	if err != nil {
+		return nil
+	}
+	var list []struct {
+		Unit string `json:"unit"`
+		Task string `json:"task"`
+	}
+	if json.Unmarshal(raw, &list) != nil {
+		return nil
+	}
+	out := make(map[string]string, len(list))
+	for _, o := range list {
+		if validServiceName(o.Unit) && len(o.Task) >= 16 {
+			out[o.Unit] = o.Task[:16]
+		}
+	}
+	return out
+}
+
 func (s *Service) StatusAllowed(name string) bool {
 	_, ok := s.statusAllowed[name]
 	return ok

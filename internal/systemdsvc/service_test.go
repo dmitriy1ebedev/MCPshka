@@ -251,3 +251,33 @@ func TestEnvironmentListsAreValidated(t *testing.T) {
 		t.Fatal("self mutation should be removed from mutation allowlist")
 	}
 }
+
+// 27.10: go2rtc-ha-noise.service, installed by an approved plan, was
+// POLICY_DENIED for status. A unit the plan declared is status-only.
+func TestOwnedUnitIsStatusOnly(t *testing.T) {
+	var seen []string
+	s := newService(map[string]struct{}{"demo.service": {}}, nil, nil, func(ctx context.Context, args ...string) ([]byte, error) {
+		seen = append(seen, args[len(args)-1])
+		return []byte("Id=" + args[len(args)-1] + "\nLoadState=loaded\nActiveState=active\n"), nil
+	})
+	if _, err := s.Status(t.Context(), "go2rtc-ha-noise.service"); err == nil || !strings.Contains(err.Error(), "units") {
+		t.Fatalf("unowned unit readable or unhelpful: %v", err)
+	}
+	s.owned = func(context.Context) map[string]string {
+		return map[string]string{"go2rtc-ha-noise.service": "0123456789abcdef"}
+	}
+	st, err := s.Status(t.Context(), "go2rtc-ha-noise.service")
+	if err != nil || st.ActiveState != "active" || st.OwnedBy != "approved_task:0123456789abcdef" {
+		t.Fatalf("%+v %v", st, err)
+	}
+	if _, err := s.Restart(t.Context(), "go2rtc-ha-noise.service"); err == nil {
+		t.Fatal("owned unit became mutable")
+	}
+	if _, err := s.Logs(t.Context(), "go2rtc-ha-noise.service", time.Minute, 10, 1024); err == nil {
+		t.Fatal("owned unit journal became readable")
+	}
+	list, err := s.List(t.Context())
+	if err != nil || len(list.Services) != 2 {
+		t.Fatalf("service_list misses the owned unit: %+v %v", list, err)
+	}
+}

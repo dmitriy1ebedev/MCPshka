@@ -315,9 +315,10 @@ func validateSystemctl(cfg Config, args []string) error {
 }
 
 // statusReadable admits the configured units and the fixed units the health
-// layer reads (systemdsvc.HealthUnits); journals stay configured-only.
+// layer reads (systemdsvc.HealthUnits) and the units an executed approved
+// plan declared it installs; journals stay configured-only.
 func statusReadable(cfg Config, unit string) bool {
-	return contains(cfg.SystemdStatus, unit) || slices.Contains(systemdsvc.HealthUnits, unit)
+	return contains(cfg.SystemdStatus, unit) || slices.Contains(systemdsvc.HealthUnits, unit) || unitOwned(unit)
 }
 
 var allowedSystemdProperties = map[string]bool{

@@ -51,6 +51,9 @@ func TestPlanFromAnyIPKAndConfirm(t *testing.T) {
 	if strings.ContainsAny(p.Args[2], "\n") {
 		t.Fatal("inline code must be one line")
 	}
+	if len(p.Reach) != 1 || p.Reach[0] != "192.168.0.146:9922" {
+		t.Fatalf("Developer Mode must be a reach preflight before the approval is spent: %v", p.Reach)
+	}
 	for _, bad := range [][2]string{{"192.168.0.999", "go2rtc-webos-pip.ipk"}, {"192.168.0.146", "../x.ipk"}, {"192.168.0.146", "x.tar"}} {
 		if _, _, err := Plan(repo, bad[0], bad[1]); err == nil {
 			t.Fatalf("accepted %v", bad)

@@ -268,6 +268,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		}
 	}
 	if err != nil {
+		err = withPolicyHint(err, command)
 		m.log(audit.Event{
 			Type: "job_rejected", Command: command, Args: args, Workdir: cwd, Result: err.Error(),
 			Details: map[string]any{"command_class": decision.Class, "policy_reason": decision.Reason, "role_profile": decision.Profile},
@@ -1603,4 +1604,16 @@ func (m *Manager) ReconcileUnknown(limit int) {
 	for _, id := range selected {
 		_, _ = m.Reconcile(id)
 	}
+}
+
+// projectRunners are interpreters and build tools exec_start refuses as
+// privileged while the sealed project_test/project_build profile runs them
+// (27.10: "node ... not allowed" read as a dead end).
+var projectRunners = map[string]bool{"node": true, "npm": true, "npx": true, "pnpm": true, "yarn": true, "python": true, "python3": true, "pytest": true, "go": true, "make": true, "cargo": true, "bash": true, "sh": true}
+
+func withPolicyHint(err error, command string) error {
+	if !projectRunners[filepath.Base(command)] {
+		return err
+	}
+	return fmt.Errorf("%w; hint: a project's tests and builds run in the sealed trusted profile — use project_test / project_build (or project_run for a registered command), not exec_start", err)
 }

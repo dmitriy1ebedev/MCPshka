@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -111,15 +112,24 @@ func Plan(repo, ip, ipk string) (rootbroker.ApprovedPlan, AppInfo, error) {
 	// flow with its IPK and app id swapped, then the app's appinfo.json read
 	// back from the TV.
 	code := fmt.Sprintf(`import sys;D=%q;IP=%q;sys.path.insert(0,D);sys.argv=['install.py',IP];import install as m;m.IPK=%q;m.APP_ID=%q;m.main();r=m.ssh(IP,m.key_path(IP),'cat /media/developer/apps/usr/palm/applications/'+m.APP_ID+'/appinfo.json');print(%q+' '.join((r.stdout or '').split()))`, webosDir, ip, pkg, want.ID, marker)
-	return rootbroker.ApprovedPlan{
+	plan := rootbroker.ApprovedPlan{
 		Executable: py,
 		Args:       []string{"-I", "-c", code},
 		Workdir:    repo,
 		Network:    true,
 		TimeoutSec: 300,
 		Inputs:     []string{filepath.Join(webosDir, "install.py"), pkg},
-	}, want, nil
+	}
+	// Developer Mode must answer before the owner's approval is spent
+	// (27.10: Face ID passed, the TV was off, the task FAILED).
+	if t := DevModeEndpoint(ip); rootbroker.ValidateEndpoint(t) == nil {
+		plan.Reach = []string{t}
+	}
+	return plan, want, nil
 }
+
+// DevModeEndpoint is the TV's Developer Mode SSH port.
+func DevModeEndpoint(ip string) string { return net.JoinHostPort(ip, "9922") }
 
 // Confirm reads the TV's appinfo from the task output.
 func Confirm(output string, want AppInfo) (AppInfo, bool) {

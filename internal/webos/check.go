@@ -39,6 +39,8 @@ func tvSSH(ctx context.Context, ip string, tty bool, command string) (string, er
 	args := append([]string{}, sshOpts...)
 	if tty {
 		args = append([]string{"-tt"}, args...)
+	} else {
+		args = append([]string{"-T"}, args...)
 	}
 	args = append(args, "-o", "UserKnownHostsFile="+filepath.Join(KeyDir, "known_hosts"), "-i", filepath.Join(KeyDir, "prisoner_key"), "prisoner@"+ip, command)
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -77,13 +79,22 @@ func runningApps(ctx context.Context, ip string) (string, error) {
 	if strings.Contains(out2, "returnValue") {
 		return out2, nil
 	}
-	if err == nil {
-		err = err2
+	// Report the non-terminal attempt first: "PTY allocation request
+	// failed" only says the jail refuses a terminal, not why the plain
+	// call gave no answer (27.10: running UNKNOWN while installed PASS).
+	plain := "no answer"
+	if err != nil {
+		plain = err.Error()
+	} else if o := strings.TrimSpace(out); o != "" {
+		plain = fmt.Sprintf("no returnValue in %q", tail(o, 160))
 	}
-	if err == nil {
-		err = fmt.Errorf("no answer: %q", tail(strings.TrimSpace(out+out2), 200))
+	if err2 != nil && strings.Contains(err2.Error(), "PTY allocation") {
+		return "", fmt.Errorf("without terminal: %s; terminal fallback refused by the TV jail (PTY), so only the plain call counts", plain)
 	}
-	return "", err
+	if err2 != nil {
+		return "", fmt.Errorf("without terminal: %s; with terminal: %v", plain, err2)
+	}
+	return "", fmt.Errorf("without terminal: %s; with terminal: no answer %q", plain, tail(strings.TrimSpace(out2), 120))
 }
 
 // consumerRate samples go2rtc's bytes sent to the TV's consumers of stream.

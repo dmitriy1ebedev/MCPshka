@@ -16,7 +16,7 @@ type AdminCoverageInput struct {
 
 type AdminCoverage struct {
 	Tool    string `json:"tool"`
-	Needs   string `json:"needs"` // none, face_id_session, approval_grant, not_possible
+	Needs   string `json:"needs"` // none, face_id_session, approval_grant, plan_face_id, not_possible
 	Covered bool   `json:"covered"`
 	Action  string `json:"action"`
 }
@@ -35,6 +35,14 @@ func (r *toolRegistry) coverage(ctx context.Context, in AdminCoverageInput) (Adm
 		}
 	}
 	if r.tools[in.Tool] {
+		return out, nil
+	}
+	if ownFaceIDGrant[in.Tool] {
+		// By design one plan = one Face ID: an administrative session does
+		// not run arbitrary pinned root commands (owner 27.10 saw only
+		// "approval_grant" and a wrong mutation_approval_request route).
+		out.Needs, out.Covered = "plan_face_id", false
+		out.Action = "its own Face ID per pinned plan, not covered by an admin session: approved_task_prepare (or webos_deploy) → give the owner approval_url → approved_task_status until approval_state authorized → approved_task_execute within 10 min; lapsed approval: approved_task_prepare with the same idempotency_key renews it"
 		return out, nil
 	}
 	if c, ok := mutationContracts[in.Tool]; ok && c.Irreversible {

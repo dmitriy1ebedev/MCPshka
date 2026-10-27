@@ -47,6 +47,13 @@ type ApprovedPlan struct {
 	// SHA-256 like the executable, so an interpreter cannot run swapped code.
 	Inputs    []string          `json:"inputs,omitempty"`
 	InputSHAs map[string]string `json:"input_shas,omitempty"`
+	// Units are the systemd services the command installs: read-only
+	// service_status of them is admitted once the plan ran. Probe is an
+	// http://<private-ip>:<port>/path checked from the host after the run;
+	// Reach are ip:port that must answer before the approval is spent.
+	Units []string `json:"units,omitempty"`
+	Probe string   `json:"probe,omitempty"`
+	Reach []string `json:"reach,omitempty"`
 }
 
 type ApprovedResult struct {
@@ -61,6 +68,14 @@ type ApprovedResult struct {
 	CreatedAt  time.Time    `json:"created_at"`
 	StartedAt  *time.Time   `json:"started_at,omitempty"`
 	FinishedAt *time.Time   `json:"finished_at,omitempty"`
+	RenewedAt  *time.Time   `json:"renewed_at,omitempty"`
+	Renewals   int          `json:"renewals,omitempty"`
+	// Effect of a terminal task: applied, none (nothing ran) or unknown.
+	Effect string `json:"effect,omitempty"`
+	// Computed on every read, never trusted from disk.
+	ApprovalState    string     `json:"approval_state,omitempty"`
+	ApprovalDeadline *time.Time `json:"approval_deadline,omitempty"`
+	NextSafeAction   string     `json:"next_safe_action,omitempty"`
 }
 
 func (r ApprovedResult) terminal() bool { return r.State == "DONE" || r.State == "FAILED" }
@@ -109,7 +124,7 @@ func validateApproved(p ApprovedPlan) error {
 			return errors.New("devices must be /dev paths")
 		}
 	}
-	return nil
+	return validateApprovedChecks(p)
 }
 
 // pinnedChanged names the first executable or input whose bytes differ from
@@ -233,6 +248,15 @@ func approvedPurpose(p ApprovedPlan, hash string) string {
 	for _, in := range p.Inputs {
 		s += " · файл " + filepath.Base(in) + " " + p.InputSHAs[in][:12]
 	}
+	if len(p.Units) > 0 {
+		s += " · службы: " + strings.Join(p.Units, ", ")
+	}
+	if len(p.Reach) > 0 {
+		s += " · до запуска проверить: " + strings.Join(p.Reach, ", ")
+	}
+	if p.Probe != "" {
+		s += " · проверка после: " + p.Probe
+	}
 	s += " · план " + hash[:12] + " · " + strings.Join(append([]string{p.Executable}, p.Args...), " ")
 	if len(s) > 600 {
 		s = s[:600] + "…"
@@ -263,6 +287,9 @@ func saveApproved(r ApprovedResult) error {
 }
 
 func runApprovedTask(ctx context.Context, args []string) ([]byte, error) {
+	if len(args) == 1 && args[0] == "owned" {
+		return json.Marshal(readOwnedUnits())
+	}
 	if len(args) < 2 || !approvedID.MatchString(args[1]) {
 		return nil, errors.New("approved-task requires an action and a 32-hex id")
 	}
@@ -299,7 +326,13 @@ func prepareApproved(ctx context.Context, id, planJSON string) (ApprovedResult, 
 	}
 	p.SHA256, p.InputSHAs = got.SHA256, got.InputSHAs
 	if old, err := loadApproved(id); err == nil {
-		return old, nil // same id: idempotent replay
+		// Same id: idempotent replay of exactly the same pinned plan, which
+		// also renews a lapsed approval. A different plan is never merged.
+		if approvedHash(p) != old.PlanHash {
+			return annotateApproved(old, time.Now()), errors.New("HOLD: this idempotency_key already names a different plan or the pinned files changed since prepare; review the change and prepare with a new idempotency_key")
+		}
+		r, err := renewApproved(old, time.Now().UTC())
+		return annotateApproved(r, time.Now()), err
 	}
 	if err := os.MkdirAll(approvedDir(id), 0o700); err != nil {
 		return ApprovedResult{}, err
@@ -310,7 +343,7 @@ func prepareApproved(ctx context.Context, id, planJSON string) (ApprovedResult, 
 		return ApprovedResult{}, err
 	}
 	r.Approval = pub.Origin + "/approval/" + id
-	return r, saveApproved(r)
+	return annotateApproved(r, time.Now()), saveApproved(r)
 }
 
 func executeApproved(ctx context.Context, id string) (ApprovedResult, error) {
@@ -326,8 +359,12 @@ func executeApproved(ctx context.Context, id string) (ApprovedResult, error) {
 		return r, errors.New("pinned file or plan changed since approval: HOLD " + changed)
 	}
 	if _, err := grantConsume(approvedScope, id, r.PlanHash); err != nil {
-		return r, err
+		r = annotateApproved(r, time.Now())
+		return r, fmt.Errorf("%w (approval_state %s): %s", err, r.ApprovalState, r.NextSafeAction)
 	}
+	// Admit read-only status of the declared units from now on, whatever
+	// the run's outcome: the owner approved this plan installing them.
+	_ = recordOwnedUnits(r)
 	now := time.Now().UTC()
 	r.State, r.StartedAt = "RUNNING", &now
 	if err := saveApproved(r); err != nil {
@@ -367,9 +404,11 @@ func approvedStatus(ctx context.Context, id string) (ApprovedResult, error) {
 		return r, errors.New("approved task: unknown id")
 	}
 	if r.State == "RUNNING" {
+		// Only a state systemd reports counts as stopped: an empty answer
+		// (systemctl itself failed) is not evidence the worker ended.
 		alive := false
 		switch unitState(ctx, approvedUnit(id)) {
-		case "active", "activating", "reloading", "refreshing", "deactivating":
+		case "active", "activating", "reloading", "refreshing", "deactivating", "":
 			alive = true
 		}
 		// Re-read: the worker may have finished between the two reads.
@@ -381,7 +420,7 @@ func approvedStatus(ctx context.Context, id string) (ApprovedResult, error) {
 			r.State, r.Error, r.FinishedAt = "FAILED", "worker ended without a result (killed or timed out)", &end
 		}
 	}
-	return r, nil
+	return annotateApproved(r, time.Now()), nil
 }
 
 // RunApprovedTaskWorker runs inside the transient unit started above.

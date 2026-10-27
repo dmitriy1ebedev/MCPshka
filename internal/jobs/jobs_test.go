@@ -3,6 +3,7 @@ package jobs
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -913,5 +914,15 @@ func TestProjectActivityReadOnlyNeverReconciles(t *testing.T) {
 	got := m.ProjectActivityReadOnly(work, 16)
 	if got.Count != 1 || got.UnknownCount != 1 || j.ResourcesReleased || !j.ReconciledAt.IsZero() {
 		t.Fatalf("read reconciled a job: %+v %+v", got, j)
+	}
+}
+
+func TestPolicyHintPointsProjectRunnersToProjectTest(t *testing.T) {
+	base := errors.New(`command "node" class privileged is not allowed by policy`)
+	if err := withPolicyHint(base, "/usr/bin/node"); !errors.Is(err, base) || !strings.Contains(err.Error(), "project_test") {
+		t.Fatalf("%v", err)
+	}
+	if err := withPolicyHint(base, "rm"); err != base {
+		t.Fatalf("hint on an unrelated command: %v", err)
 	}
 }

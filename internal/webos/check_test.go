@@ -46,6 +46,16 @@ func TestRunningAppsFallsBackToTerminalAndExplainsFailure(t *testing.T) {
 	}
 }
 
+// 27.10: installed PASS, running UNKNOWN "PTY allocation request failed":
+// the plain call's outcome must lead, the PTY refusal is only context.
+func TestRunningAppsReportsPlainCallBeforePTYRefusal(t *testing.T) {
+	fakeSSH(t, "", "!PTY allocation request failed on channel 0")
+	_, err := runningApps(t.Context(), "192.0.2.1")
+	if err == nil || !strings.HasPrefix(err.Error(), "without terminal: no answer") || !strings.Contains(err.Error(), "refused by the TV jail") {
+		t.Fatalf("diagnosis: %v", err)
+	}
+}
+
 func TestClosedDeveloperPortFails(t *testing.T) {
 	r := Test(t.Context(), "127.0.0.9", "io.app", "", time.Millisecond)
 	if r.Pass || len(r.Facts) != 1 || r.Facts[0].ID != "developer_mode" || r.Facts[0].State != "FAIL" {
