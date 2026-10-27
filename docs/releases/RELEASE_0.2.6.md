@@ -14,3 +14,4 @@ Fixes from the real ChatGPT → MCPshka → H96/HA/LG session of 2026-10-26/27 (
 
 ## Fixed
 - BUG-20261027-148: `project_repo_adopt` was always held — its before probe called `project_repo_preview` without session/path. Service-owned sibling worktrees (`/root/repos/<name>`) can be created again through the Face ID handover.
+- BUG-20261027-149: sealed `project_test` of a registered Go tree failed in 0.2.5 — the preparation unit hid the trusted module cache. It is now bound read-only, and preparation gets one core so a tree plus its go.sum dependencies seals within the broker's 30 s request.

@@ -123,9 +123,13 @@ func recipePrepareServiceArgs(args []string) (string, []string, error) {
 	// trusted constructor sees these read-only repositories; it runs no recipe.
 	command := []string{"--unit=" + unit, "--wait", "--pipe", "--quiet",
 		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
-		"--property=RuntimeMaxSec=45s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=256M", "--property=CPUQuota=50%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=134217728",
+		// One core: a Go tree with its go.sum dependencies (BUG-20261027-149)
+		// must seal within the broker's 30s request, the tree alone took 28s at 50%.
+		"--property=RuntimeMaxSec=45s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=256M", "--property=CPUQuota=100%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=134217728",
 		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=PrivateNetwork=yes",
-		"--property=ProtectSystem=strict", "--property=TemporaryFileSystem=/root:mode=0711 /home /run/user", "--property=BindReadOnlyPaths=/root/repos", "--property=ReadWritePaths=" + executor.AuthorityRoot,
+		// The trusted module cache is read-only, as for the module gate; a host
+		// without it still prepares non-Go recipes ("-" tolerates absence).
+		"--property=ProtectSystem=strict", "--property=TemporaryFileSystem=/root:mode=0711 /home /run/user", "--property=BindReadOnlyPaths=/root/repos -" + executor.ModuleCacheRoot, "--property=ReadWritePaths=" + executor.AuthorityRoot,
 		// The sealed workspace is handed to the service UID before sealing.
 		"--property=CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER",
 		// Git probes drop to the service UID; NoNewPrivileges plus seccomp
