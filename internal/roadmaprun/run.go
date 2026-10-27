@@ -164,7 +164,12 @@ func Prompt(path string, it roadmapnext.Item, rules, blocker, token string) stri
 	}
 	fmt.Fprintf(&b, "\nLease проекта уже держит раннер MCPshka: lease_token=%s — передавай его в инструменты записи и project_test. НЕ вызывай project_lease_acquire и project_lease_release.\n", token)
 	b.WriteString("Перед sealed проверкой проверь project_context: если профиль не зарегистрирован, project_onboard_preview → проверь профиль → project_onboard под текущим lease; не заменяй существующий профиль вслепую.\n")
-	b.WriteString("Порядок: минимальная реализация → точечные project_test → коммит чистого HEAD. Раннер сам запускает sealed project_test и ждёт job_wait; слова агента не заменяют тест. Не трогай прод и чужие файлы. Не обходи защиту MCPshka.\n")
+	b.WriteString("Порядок: минимальная реализация → точечные project_test → коммит чистого HEAD. Раннер сам запускает sealed project_test и ждёт job_wait; слова агента не заменяют тест. Не трогай чужие файлы. Не обходи защиту MCPshka.\n")
+	if it.ID == "" {
+		b.WriteString("Production-изменения выполняй только если это явно разрешено задачей владельца, через штатные инструменты и обязательные test/approval/fencing gates. Face ID не заменяет fencing; UNKNOWN сначала сверяй, не повторяй вслепую.\n")
+	} else {
+		b.WriteString("Не трогай прод.\n")
+	}
 	if it.ID != "" {
 		fmt.Fprintf(&b, "После теста: phase_gate path=<проект> phase=%s → при PASS отметь пункты фазы [x] в локальном ROADMAP. Заверши все нужные коммиты до возврата раннеру.\nПоследняя строка: PHASE_DONE %s или BLOCKED: <точная причина>.\n", it.ID, it.ID)
 	} else {

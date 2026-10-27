@@ -11,6 +11,8 @@ Date: 2026-10-27.
 
 - `mutation_probe` reads `forge_ci` handler receipts under the authenticated owner's key. A definite recorded refusal can authorize a corrected request with a new key; pending or uncertain receipts remain UNKNOWN. Foreign and unscoped handler receipts cannot authorize retry, and historical receipts are preserved.
 
+- The runner's explicit-goal prompt permits production work only when the owner's task explicitly authorizes it, with the existing test, approval and fencing gates. Phase prompts retain the production restriction. This does not change an active executor's instructions or grant new permissions.
+
 ## Checks
 - A regression test first reproduced a freshly sealed permit being fenced before launch.
 - Tests cover preparation delay, durable launch time, an earlier or later queue timestamp, deadline expiry, cancellation and legacy receipts.

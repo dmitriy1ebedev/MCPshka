@@ -16,6 +16,35 @@ func TestOrdinaryProjectPromptUsesFFMerge(t *testing.T) {
 	}
 }
 
+func TestPromptProductionRequiresExplicitGoalAndGuards(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		item roadmapnext.Item
+	}{
+		{name: "goal", item: roadmapnext.Item{Title: "выпустить production версию MCPshka"}},
+		{name: "phase", item: roadmapnext.Item{ID: "P1", Title: "task"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := Prompt("/root/repos/mcpshka", tc.item, "", "", "token")
+			if tc.item.ID == "" {
+				for _, required := range []string{"только если это явно разрешено задачей владельца", "approval", "fencing", "UNKNOWN", "sealed project_test"} {
+					if !strings.Contains(p, required) {
+						t.Fatalf("goal prompt missing %q", required)
+					}
+				}
+				if strings.Contains(p, "Не трогай прод") {
+					t.Fatal("goal prompt contradicts owner-authorized production work")
+				}
+			} else if !strings.Contains(p, "Не трогай прод") {
+				t.Fatal("phase prompt lost production restriction")
+			}
+			if !strings.Contains(p, "Не обходи защиту MCPshka") || !strings.Contains(p, "не запускай вложенный roadmap_run") {
+				t.Fatal("prompt lost mandatory guards")
+			}
+		})
+	}
+}
+
 func TestGoalRunsSealedTestAndRetriesWithDiagnosis(t *testing.T) {
 	withStateDir(t)
 	calls, tests, diagnoses := 0, 0, 0
