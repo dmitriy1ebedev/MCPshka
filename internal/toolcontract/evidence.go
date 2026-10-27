@@ -230,6 +230,14 @@ func ProbeArguments(name, probe string, in, out map[string]any, before bool) (st
 	case "admin_archive_status":
 		args["session_id"] = in["session_id"]
 		args["scope"] = in["scope"]
+	case "project_repo_preview":
+		// The handover re-walks the same target. After a move the source is
+		// gone, so the after probe previews only the adopted target.
+		args["admin_session_id"] = in["admin_session_id"]
+		args["path"] = in["path"]
+		if before && in["source"] != nil {
+			args["source"] = in["source"]
+		}
 	case "codex_session_creation_status":
 		args["admin_session_id"] = in["admin_session_id"]
 		args["creation_key"] = in["creation_key"]
