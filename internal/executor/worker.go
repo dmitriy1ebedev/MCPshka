@@ -255,6 +255,10 @@ func recipeWorkerArgs(base []string, s RunSpec) []string {
 			args = append(args, base[i], "/scratch/go-cache")
 			i++
 			continue
+		case "GOMODCACHE":
+			args = append(args, base[i], "/workspace/"+moduleDepsDir)
+			i++
+			continue
 		case "--":
 			continue
 		}

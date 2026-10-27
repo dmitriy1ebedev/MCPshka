@@ -265,13 +265,23 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 		makefile = makefile || name == "Makefile"
 		schema = schema || name == "schemas/report-v1alpha1.schema.json"
 	}
+	withModuleDeps := moduleSnapshot(pkg)
 	if pkg == treeTestPackage {
+		// Registered Go workflows need the same committed go.sum dependency set
+		// as the module gate; Python/Node and stdlib-only trees need no Go cache.
+		if mod {
+			if _, err := root.Stat("go.sum"); err == nil {
+				withModuleDeps = true
+			} else if !os.IsNotExist(err) {
+				return "", err
+			}
+		}
 		mod, source = files > 0, files > 0
 	}
 	if !mod || !source || (pkg == recipeTestPackage && (!makefile || !schema)) {
 		return "", Hold(failure.EvidenceMissing, "SOURCE_FILES_MISSING", "snapshot.materializeProjectTest", "required module or source files missing", nil)
 	}
-	if moduleSnapshot(pkg) {
+	if withModuleDeps {
 		if e := copyModuleDeps(ctx, root, moduleCacheSource); e != nil {
 			return "", e
 		}

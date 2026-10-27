@@ -24,6 +24,7 @@ import (
 	"mcpshka/internal/releaseprep"
 	"mcpshka/internal/roadmaprun"
 	"mcpshka/internal/roadmapscan"
+	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/systeminfo"
 	"mcpshka/internal/verify"
 )
@@ -223,7 +224,7 @@ func main() {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		t, err := agents.RunTask(ctx, os.Args[2], os.Args[3], os.Args[4], agents.Run)
+		t, err := agents.RunTaskRunner(ctx, os.Args[2], os.Args[3], os.Args[4], agents.RunInUnit)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -247,7 +248,7 @@ func main() {
 // runRoadmap is the night runner: mcpshka roadmap-run ID PATH MAX_PHASES HOURS.
 // It is started by the broker under the owner's Face ID window.
 func runRoadmap(args []string) {
-	if len(args) != 4 {
+	if len(args) != 4 && len(args) != 5 {
 		fmt.Fprintln(os.Stderr, "usage: mcpshka roadmap-run <id> <repo> <max-phases> <hours>")
 		os.Exit(2)
 	}
@@ -271,6 +272,17 @@ func runRoadmap(args []string) {
 	cfg := roadmaprun.Config{ID: args[0], Path: args[1], Roadmap: roadmaprun.MainRoadmap(args[1]), MaxPhases: maxPhases, Budget: time.Duration(hours) * time.Hour,
 		RunAgent: roadmaprun.AgentRunner(report), Gate: roadmaprun.HTTPGate("http://127.0.0.1:8765/mcp", strings.TrimSpace(string(auth))),
 		Lease: roadmaprun.HTTPLease{URL: "http://127.0.0.1:8765/mcp", Auth: strings.TrimSpace(string(auth))}}
+	if len(args) == 5 {
+		goal, err := roadmaprun.DecodeGoal(args[4])
+		if err != nil {
+			log.Fatal(err)
+		}
+		cfg.Goal = goal
+	}
+	cfg.Test = roadmaprun.HTTPTest("http://127.0.0.1:8765/mcp", strings.TrimSpace(string(auth)))
+	cfg.Diagnose = func(ctx context.Context) (string, error) {
+		return systemdsvc.WorkflowExcerpt(ctx, "mcpshka-roadmap-"+args[0])
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	j, err := roadmaprun.Run(ctx, cfg, rules.String())
