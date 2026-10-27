@@ -57,6 +57,13 @@ func newServer(manager *jobs.Manager, files *filesystem.Service, artifactManager
 }
 
 func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, artifactManager *artifacts.Manager, c *workflowCoordinator) *mcp.Server {
+	full, _ := newServers(manager, files, artifactManager, c)
+	return full
+}
+
+// newServers builds the full server and the compact chat surface over one
+// registry, so both share handlers, stores and gates.
+func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManager *artifacts.Manager, c *workflowCoordinator) (*mcp.Server, *mcp.Server) {
 	if artifactManager == nil {
 		artifactManager = artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive)
 	}
@@ -173,7 +180,7 @@ func newServerWithCoordinator(manager *jobs.Manager, files *filesystem.Service, 
 	registerDeployTools(registry, deps)
 	registerCapabilityTools(registry, manager.Policy())
 	registry.validate()
-	return s
+	return s, newCoreServer(registry)
 }
 
 type trafficRouteCompatPlan = trafficcompat.Plan
@@ -284,9 +291,9 @@ func httpHandlerWithCoordinator(manager *jobs.Manager, files *filesystem.Service
 // httpHandlers returns the loopback API and the bare MCP handler the OAuth
 // connector mounts behind its own token check on the public portal.
 func httpHandlers(manager *jobs.Manager, files *filesystem.Service, authenticator *authn.Authenticator, artifactManager *artifacts.Manager, c *workflowCoordinator) (*http.ServeMux, http.Handler) {
-	server := newServerWithCoordinator(manager, files, artifactManager, c)
+	full, core := newServers(manager, files, artifactManager, c)
 	mcpHandler := mcp.NewStreamableHTTPHandler(
-		func(r *http.Request) *mcp.Server { return server },
+		pickServer(full, core),
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true},
 	)
 
