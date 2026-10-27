@@ -1,0 +1,19 @@
+# MCPshka 0.2.9 - sealed tests retain their execution budget
+
+Date: 2026-10-27.
+
+## Fix
+- BUG-150: the root executor persists the one-use launch reservation time. The workbench controller starts the execution deadline from that durable reservation, or the later heavy-queue admission, instead of charging snapshot preparation against the test budget.
+- Existing receipts without a launch timestamp fall back to root permit creation after preparation, then to the original job timestamp if neither root timestamp exists.
+- The 1800-second recipe policy limit, cancellation, one-use launch admission and verified resource fencing remain enforced. A lost launch reply never creates a second reservation.
+
+## Checks
+- A regression test first reproduced a freshly sealed permit being fenced before launch.
+- Tests cover preparation delay, durable launch time, an earlier or later queue timestamp, deadline expiry, cancellation and legacy receipts.
+- The search reply optimization already in main is retained; superseded branch implementations are not copied over it. No new benchmark improvement or live acceptance is claimed.
+
+## Release gates
+- Exact-commit CI, protected integration, sealed acceptance, coordinated installation and production verification are required. This document is not evidence that those gates passed.
+
+## Rollback
+- The previous installed controller/broker pair is 0.2.8; coordinated release must retain and verify that pair for rollback.

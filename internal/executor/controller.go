@@ -38,6 +38,7 @@ type Launch struct {
 	State       string    `json:"state"`
 	Identity    *Identity `json:"identity,omitempty"`
 	FenceReason string    `json:"fence_reason,omitempty"`
+	ReservedAt  time.Time `json:"reserved_at,omitempty"`
 }
 type Snapshot struct {
 	Queue      *heavyqueue.Status `json:"queue,omitempty"`
@@ -212,7 +213,7 @@ func (c *Controller) Reserve(ctx context.Context, p Pin, id string) error {
 				return Hold(failure.FencedUnknown, "LAUNCH_ALREADY_PRESENT", "controller.Reserve", "launch id already present", nil)
 			}
 		}
-		s.Launches = append(s.Launches, Launch{ID: id, State: "LAUNCH_INTENT"})
+		s.Launches = append(s.Launches, Launch{ID: id, State: "LAUNCH_INTENT", ReservedAt: time.Now().UTC()})
 		return nil
 	})
 }

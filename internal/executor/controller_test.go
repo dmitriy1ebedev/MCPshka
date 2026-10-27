@@ -37,7 +37,7 @@ func TestPendingLaunchPreventsFenceAfterRestart(t *testing.T) {
 		t.Fatalf("revocation allowed launch: %v", e)
 	}
 	s, e := c.Inspect(context.Background(), p)
-	if e != nil || s.State != "REVOKING" || len(s.Launches) != 1 {
+	if e != nil || s.State != "REVOKING" || len(s.Launches) != 1 || s.Launches[0].ReservedAt.IsZero() || s.Launches[0].ReservedAt.Before(s.CreatedAt) {
 		t.Fatalf("lost durable intent: %+v %v", s, e)
 	}
 }

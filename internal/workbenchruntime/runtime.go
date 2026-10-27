@@ -346,7 +346,17 @@ func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObserv
 		return r.abandoned(b, err)
 	}
 	started := b.StartedAt
-	if s.Queue != nil && !s.Queue.RunningAt.IsZero() {
+	// Root records permit creation after snapshot preparation. Keep the legacy
+	// fallback for old receipts, then use the durable one-use launch time.
+	if !s.CreatedAt.IsZero() {
+		started = s.CreatedAt
+	}
+	for _, launch := range s.Launches {
+		if !launch.ReservedAt.IsZero() {
+			started = launch.ReservedAt
+		}
+	}
+	if s.Queue != nil && s.Queue.RunningAt.After(started) {
 		started = s.Queue.RunningAt
 	}
 	expired := !r.now().Before(started.Add(time.Duration(b.TimeoutSeconds) * time.Second))

@@ -64,6 +64,67 @@ func boundedCall(t *testing.T, ctx context.Context, action string, args []string
 	}
 }
 
+// Preparation time must not consume a sealed test's execution budget.
+func TestPreparationDoesNotConsumeExecutionBudget(t *testing.T) {
+	b, raw := testBinding(t, 37)
+	s := testSnapshot(b)
+	s.Launches = nil
+	s.CreatedAt = b.StartedAt.Add(time.Minute)
+	launches := 0
+	r := &Runtime{now: func() time.Time { return s.CreatedAt }}
+	r.call = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "status":
+			return reply(t, s), nil
+		case "launch":
+			launches++
+			return []byte("{}"), nil
+		default:
+			t.Fatalf("freshly sealed permit was fenced: %v", args)
+			return nil, nil
+		}
+	}
+	if o, err := r.Observe(raw, false); err != nil || o.State != jobs.Running || launches != 1 {
+		t.Fatal("preparation consumed execution budget", o, err, launches)
+	}
+}
+
+func TestExecutionBudgetUsesDurableLaunchAndQueueStart(t *testing.T) {
+	for _, queued := range []bool{false, true} {
+		t.Run(strconv.FormatBool(queued), func(t *testing.T) {
+			b, raw := testBinding(t, 37)
+			s := testSnapshot(b)
+			s.CreatedAt = b.StartedAt.Add(time.Minute)
+			s.Launches[0].ReservedAt = s.CreatedAt.Add(time.Minute)
+			start := s.Launches[0].ReservedAt
+			s.Queue = &heavyqueue.Status{State: "RUNNING", RunningAt: b.StartedAt}
+			if queued {
+				s.Queue.RunningAt = start.Add(time.Minute)
+				start = s.Queue.RunningAt
+			}
+			now := start.Add(36 * time.Second)
+			fences := 0
+			r := &Runtime{now: func() time.Time { return now }}
+			r.call = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+				if args[0] == "canary-fence" {
+					fences++
+					s.State = "FENCED"
+				} else if args[0] != "status" {
+					t.Fatalf("accepted launch replayed: %v", args)
+				}
+				return reply(t, s), nil
+			}
+			if o, err := r.Observe(raw, false); err != nil || o.State != jobs.Running || fences != 0 {
+				t.Fatal("launch lost execution budget", o, err, fences)
+			}
+			now = start.Add(37 * time.Second)
+			if o, err := r.Observe(raw, false); err != nil || o.State != jobs.TimedOut || !o.ResourcesReleased || fences != 1 {
+				t.Fatal("execution deadline not fenced", o, err, fences)
+			}
+		})
+	}
+}
+
 func TestStartPinsSourceAndPassesExactRootTTL(t *testing.T) {
 	for _, ttl := range []int64{1, 37, 1800} {
 		t.Run(strconv.FormatInt(ttl, 10), func(t *testing.T) {
