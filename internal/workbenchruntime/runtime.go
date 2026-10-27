@@ -304,9 +304,10 @@ func (r *Runtime) status(b binding) (executor.Snapshot, error) {
 	return s, nil
 }
 
-// prepareWindow outlasts the constructor unit (RuntimeMaxSec=95s) and the
-// bounded preparation RPC, after which no unobserved permit can still appear.
-const prepareWindow = 2 * time.Minute
+// prepareWindow outlasts the bounded scheduling RPC (50s client) plus the
+// constructor unit (RuntimeMaxSec=95s, TimeoutStopSec=5s), after which no
+// unobserved permit can still appear.
+const prepareWindow = 3 * time.Minute
 
 var errStatusUnavailable = errors.New("executor status unavailable")
 

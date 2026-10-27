@@ -354,9 +354,9 @@ func TestPermitlessPreparationFailsOnlyWithRootAbandonProof(t *testing.T) {
 		failed  bool
 	}{
 		{"inside-window", time.Minute, "ABANDONED", false},
-		{"root-refused", 3 * time.Minute, "", false},
-		{"foreign-permit", 3 * time.Minute, "FOREIGN", false},
-		{"abandoned", 3 * time.Minute, "ABANDONED", true},
+		{"root-refused", prepareWindow + time.Minute, "", false},
+		{"foreign-permit", prepareWindow + time.Minute, "FOREIGN", false},
+		{"abandoned", prepareWindow + time.Minute, "ABANDONED", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, raw := testBinding(t, 60)
