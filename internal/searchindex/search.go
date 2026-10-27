@@ -133,22 +133,7 @@ func Search(ctx context.Context, src Source, q Query, budget int) ([]Hit, error)
 	if maxBytes == 0 {
 		maxBytes = 32768
 	}
-	// Fit the reply to the caller's byte budget by dropping the lowest-ranked
-	// hits; only a single hit larger than the budget is an error (BUG-27).
-	for len(hits) > 0 {
-		raw, err := json.Marshal(hits)
-		if err != nil {
-			return nil, err
-		}
-		if len(raw) <= maxBytes {
-			return hits, nil
-		}
-		if len(hits) == 1 {
-			return nil, ErrBudgetExceeded
-		}
-		hits = hits[:len(hits)-1]
-	}
-	return hits, nil
+	return fitReply(hits, maxBytes)
 }
 
 // DefaultMaxBytes is the maximum aggregate serialized input size accepted by Search.
