@@ -56,7 +56,8 @@ type ApprovedFact struct {
 
 // Host-side checks, replaceable in tests.
 var (
-	approvedDial = func(ctx context.Context, hostport string) error {
+	approvedTransport = &http.Transport{Proxy: nil, DisableKeepAlives: true, DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext}
+	approvedDial      = func(ctx context.Context, hostport string) error {
 		d := net.Dialer{Timeout: 3 * time.Second}
 		c, err := d.DialContext(ctx, "tcp", hostport)
 		if err == nil {
@@ -71,8 +72,9 @@ var (
 		if err != nil {
 			return 0, err
 		}
-		// Direct only: no proxy from the environment, no redirects.
-		c := http.Client{Transport: &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		// Direct only: no proxy from the environment, no redirects, and one
+		// connection per probe so repeated status polls cannot pile up sockets.
+		c := http.Client{Transport: approvedTransport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		resp, err := c.Do(req)
 		if err != nil {
 			return 0, err

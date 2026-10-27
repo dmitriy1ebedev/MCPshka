@@ -28,6 +28,7 @@ func TestContractRejectsMissingSafetyFields(t *testing.T) {
 		}
 	}
 }
+
 // BUG-20261027-148: the adopt before probe sent an empty preview request,
 // so every project_repo_adopt was held before reaching the broker.
 func TestProjectRepoAdoptProbeCarriesSessionAndTarget(t *testing.T) {
