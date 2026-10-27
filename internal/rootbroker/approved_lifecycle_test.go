@@ -55,7 +55,7 @@ func TestApprovedEffectSeparatesNothingRanFromUnknown(t *testing.T) {
 		want string
 	}{
 		{ApprovedResult{State: "DONE"}, "applied"},
-		{ApprovedResult{State: "FAILED", Error: "start worker: exit status 1: x"}, "none"},
+		{ApprovedResult{State: "FAILED", Error: "start worker: exit status 1: x"}, "unknown"},
 		{ApprovedResult{State: "FAILED", Error: "pinned file changed after approval "}, "none"},
 		{ApprovedResult{State: "FAILED", ExitCode: &code, Error: "exit status 1"}, "unknown"},
 		{ApprovedResult{State: "FAILED", Error: "worker ended without a result (killed or timed out)"}, "unknown"},

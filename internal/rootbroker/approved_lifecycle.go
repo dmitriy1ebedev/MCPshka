@@ -99,16 +99,17 @@ func annotateApproved(r ApprovedResult, now time.Time) ApprovedResult {
 	return r
 }
 
-// approvedEffect classifies a terminal task: DONE applied; FAILED before
-// the command started is none; any other FAILED ran as root with the
-// plan's write access, so its effect is unknown.
+// approvedEffect classifies a terminal task: DONE applied; only the
+// worker's own pin check proves nothing ran (none); any other FAILED —
+// including a systemd-run error, which may come after the unit started —
+// may have run as root with the plan's write access: unknown.
 func approvedEffect(r ApprovedResult) string {
 	switch {
 	case r.State == "DONE":
 		return "applied"
 	case r.State != "FAILED":
 		return ""
-	case strings.HasPrefix(r.Error, "start worker:") || strings.HasPrefix(r.Error, "pinned file changed"):
+	case strings.HasPrefix(r.Error, "pinned file changed"):
 		return "none"
 	}
 	return "unknown"
@@ -122,7 +123,7 @@ func effectNext(r ApprovedResult) string {
 		return "nothing ran: fix the cause; a changed plan needs a new idempotency_key"
 	}
 	if len(r.Plan.Units) > 0 || r.Plan.Probe != "" {
-		return "effect UNKNOWN: do not execute again; approved_task_status reports host-side verify of the declared units/probe, service_status reads the owned units"
+		return "effect UNKNOWN: do not execute again; approved_task_status reports what the host observes of the declared units/probe, service_status reads the owned units"
 	}
 	return "effect UNKNOWN: do not execute again; inspect the host state the command changes, then prepare a corrected task only if it is really missing"
 }
@@ -152,9 +153,21 @@ func renewApproved(r ApprovedResult, now time.Time) (ApprovedResult, error) {
 		return r, err
 	}
 	defer consumeLock.Close()
+	// Re-read under both locks: a Face ID finished or a run started since
+	// the first look must survive.
+	cur, err := loadApproved(r.ID)
+	if err != nil {
+		return r, err
+	}
+	if r = cur; r.State != "AWAITING_FACE_ID" {
+		return r, nil
+	}
 	s := readApprovalSignals(r.ID)
 	if s.GrantConsumed {
 		return r, errors.New("approval already spent: reconcile with approved_task_status")
+	}
+	if st, _, _ = approvalView(r, s, now); st != "approval_expired" && st != "authorization_expired" {
+		return r, nil
 	}
 	if s.Grant {
 		if err := os.Remove(grantPath(approvedScope, r.ID)); err != nil {

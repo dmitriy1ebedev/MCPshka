@@ -43,6 +43,9 @@ func approvedCall(ctx context.Context, args ...string) (rootbroker.ApprovedResul
 type ApprovedTaskView struct {
 	rootbroker.ApprovedResult
 	Verify []ApprovedFact `json:"verify,omitempty"`
+	// Observed is declared_state_present when every check passes; it is
+	// evidence, not proof the run made that state.
+	Observed string `json:"observed,omitempty"`
 }
 
 type ApprovedFact struct {
@@ -68,7 +71,8 @@ var (
 		if err != nil {
 			return 0, err
 		}
-		c := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		// Direct only: no proxy from the environment, no redirects.
+		c := http.Client{Transport: &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 		resp, err := c.Do(req)
 		if err != nil {
 			return 0, err
@@ -125,10 +129,10 @@ func hostVerify(ctx context.Context, p rootbroker.ApprovedPlan) []ApprovedFact {
 	return out
 }
 
-// viewApproved adds host-side verification to a task that may have changed
-// the host. A FAILED run whose declared end state the host confirms is
-// "verified": applied, with its own last step failing (e.g. a final check
-// from a sandbox without network); it must not be executed again.
+// viewApproved adds what the host observes of a task's declared units and
+// probe. It never upgrades the effect: an active unit or a 200 may predate
+// the run (Codex review 43526ef8), so a FAILED run stays unknown and the
+// observation only tells the agent not to replay it blindly.
 func viewApproved(ctx context.Context, t rootbroker.ApprovedResult) ApprovedTaskView {
 	v := ApprovedTaskView{ApprovedResult: t}
 	if t.Effect != "applied" && t.Effect != "unknown" {
@@ -143,8 +147,8 @@ func viewApproved(ctx context.Context, t rootbroker.ApprovedResult) ApprovedTask
 	}
 	switch {
 	case pass && t.Effect == "unknown":
-		v.Effect = "verified"
-		v.NextSafeAction = "do not execute again: the run failed its own last step, but the host confirms the declared units/probe; treat as applied and keep this status as evidence"
+		v.Observed = "declared_state_present"
+		v.NextSafeAction = "do not execute again: effect stays UNKNOWN, but the host shows the declared units/probe healthy; confirm this run's result (version, content, unit file) before treating it as applied"
 	case !pass && t.Effect == "applied":
 		v.NextSafeAction = "the run finished but host-side verify FAILS: read service_status of the units before any further change"
 	}
@@ -174,7 +178,7 @@ func registerApprovedTask(r *toolRegistry) {
 		out, err := approvedCall(ctx, "execute", in.ID)
 		return nil, out, err
 	})
-	addTool(r, &mcp.Tool{Name: "approved_task_status", Description: "State of an approved_task: AWAITING_FACE_ID (approval_state awaiting_face_id, authorized, approval_expired, authorization_expired), RUNNING, DONE or FAILED with exit code, bounded output, effect (applied, none = nothing ran, unknown, verified = host confirms the declared units/probe) and next_safe_action. Never re-execute an unknown or verified effect. Read-only.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in ApprovedTaskIDInput) (*mcp.CallToolResult, ApprovedTaskView, error) {
+	addTool(r, &mcp.Tool{Name: "approved_task_status", Description: "State of an approved_task: AWAITING_FACE_ID (approval_state awaiting_face_id, authorized, approval_expired, authorization_expired), RUNNING, DONE or FAILED with exit code, bounded output, effect (applied, none = nothing ran, unknown), verify[] = host observations of the declared units/probe (observed declared_state_present) and next_safe_action. Never re-execute an unknown effect. Read-only.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in ApprovedTaskIDInput) (*mcp.CallToolResult, ApprovedTaskView, error) {
 		out, err := approvedCall(ctx, "status", in.ID)
 		if err != nil {
 			return nil, ApprovedTaskView{ApprovedResult: out}, err

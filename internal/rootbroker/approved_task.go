@@ -413,7 +413,7 @@ func approvedStatus(ctx context.Context, id string) (ApprovedResult, error) {
 		}
 		// Re-read: the worker may have finished between the two reads.
 		if r2, e := loadApproved(id); e == nil && r2.terminal() {
-			return r2, nil
+			return annotateApproved(r2, time.Now()), nil
 		}
 		if !alive && r.StartedAt != nil && time.Since(*r.StartedAt) > dockerSmokeStartGrace {
 			end := time.Now().UTC()

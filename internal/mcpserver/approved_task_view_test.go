@@ -24,17 +24,18 @@ func stubApprovedHost(t *testing.T, unit string, httpCode int, dialErr error) *i
 var noisePlan = rootbroker.ApprovedPlan{Units: []string{"go2rtc-ha-noise.service"}, Probe: "http://192.168.0.173:8795/activity"}
 
 // 27.10 HA noise bridge: unit active, /activity 200, yet the task FAILED on
-// its own sandboxed urllib check. The host confirms the effect: verified.
+// its own sandboxed urllib check. The host observation is evidence, but an
+// active unit may predate the run: effect stays unknown, no replay.
 func TestViewApprovedVerifiesFailedRunFromHost(t *testing.T) {
 	stubApprovedHost(t, "active", 200, nil)
 	v := viewApproved(context.Background(), rootbroker.ApprovedResult{State: "FAILED", Effect: "unknown", Plan: noisePlan})
-	if v.Effect != "verified" || len(v.Verify) != 2 || !strings.Contains(v.NextSafeAction, "do not execute again") {
+	if v.Effect != "unknown" || v.Observed != "declared_state_present" || len(v.Verify) != 2 || !strings.Contains(v.NextSafeAction, "do not execute again") {
 		t.Fatalf("%+v", v)
 	}
 	stubApprovedHost(t, "inactive", 200, nil)
 	v = viewApproved(context.Background(), rootbroker.ApprovedResult{State: "FAILED", Effect: "unknown", Plan: noisePlan})
-	if v.Effect != "unknown" || v.Verify[0].State != "FAIL" {
-		t.Fatalf("inactive unit verified: %+v", v)
+	if v.Effect != "unknown" || v.Observed != "" || v.Verify[0].State != "FAIL" {
+		t.Fatalf("inactive unit observed healthy: %+v", v)
 	}
 	stubApprovedHost(t, "active", 503, nil)
 	v = viewApproved(context.Background(), rootbroker.ApprovedResult{State: "DONE", Effect: "applied", Plan: noisePlan})
