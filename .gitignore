@@ -12,3 +12,5 @@ error.log
 /docs/CODEX_INTEGRATE_ALL_*.md
 
 /CODEX_NOTES.md
+
+/.codex-perf-checkpoint.txt
