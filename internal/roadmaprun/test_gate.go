@@ -37,11 +37,27 @@ func HTTPTest(url, auth string) func(context.Context, string, string, string, fu
 				} `json:"external"`
 			} `json:"job"`
 		}
-		if err := callTool(ctx, url, auth, "project_test", map[string]any{"path": path, "lease_token": token, "idempotency_key": key}, &test); err != nil {
-			return "", "", "", err
-		}
-		if test.Job.ID == "" {
-			return "", "", "", errors.New("project_test returned no job; reconcile before retry")
+		admissionErr := callTool(ctx, url, auth, "project_test", map[string]any{"path": path, "lease_token": token, "idempotency_key": key}, &test)
+		if admissionErr != nil || test.Job.ID == "" {
+			// Recover only the original job handle; UNKNOWN never authorizes a new test.
+			var probe struct {
+				Handles struct {
+					JobID string `json:"job_id"`
+				} `json:"handles"`
+			}
+			if err := callTool(ctx, url, auth, "mutation_probe", map[string]any{"tool": "project_test", "key": key}, &probe); err != nil {
+				return "", "", "", fmt.Errorf("project_test outcome UNKNOWN; reconcile original key %s: %w", key, errors.Join(admissionErr, err))
+			}
+			id := probe.Handles.JobID
+			if id == "" {
+				return "", "", "", fmt.Errorf("project_test outcome UNKNOWN; receipt has no job; reconcile original key %s", key)
+			}
+			if err := callTool(ctx, url, auth, "job_status", map[string]any{"job_id": id, "verbose": true}, &test.Job); err != nil {
+				return id, "", "", fmt.Errorf("test job %s outcome UNKNOWN: %w", id, err)
+			}
+			if test.Job.ID != id {
+				return id, "", "", errors.New("recovered test job identity differs; outcome UNKNOWN")
+			}
 		}
 		id := test.Job.ID
 		if err := started(id); err != nil {

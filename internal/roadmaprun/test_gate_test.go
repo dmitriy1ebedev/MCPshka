@@ -113,3 +113,85 @@ func TestHTTPTestOwnsCleanHeadSealedJob(t *testing.T) {
 		})
 	}
 }
+
+func TestHTTPTestRecoversLostAdmissionReply(t *testing.T) {
+	for _, mode := range []string{"sealed", "missing", "probe-error", "status-error", "unsealed", "wrong-id"} {
+		t.Run(mode, func(t *testing.T) {
+			tests, probes, statuses, waits, starts := 0, 0, 0, 0, 0
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var req struct {
+					Params struct {
+						Name      string         `json:"name"`
+						Arguments map[string]any `json:"arguments"`
+					} `json:"params"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				var out any = map[string]any{}
+				switch req.Params.Name {
+				case "project_context":
+					out = map[string]any{"profile_source": "registered", "revision": "h1", "git": map[string]any{"dirty": false}}
+				case "project_test":
+					tests++
+					w.WriteHeader(503) // Admission may have succeeded; its response was lost.
+					return
+				case "mutation_probe":
+					probes++
+					if req.Params.Arguments["tool"] != "project_test" || req.Params.Arguments["key"] != "key" {
+						t.Error("original mutation identity lost")
+					}
+					if mode == "probe-error" {
+						w.WriteHeader(503)
+						return
+					}
+					out = map[string]any{"outcome": "UNKNOWN", "retry_allowed": false}
+					if mode != "missing" {
+						out.(map[string]any)["handles"] = map[string]any{"job_id": "job1"}
+					}
+				case "job_status":
+					statuses++
+					if req.Params.Arguments["job_id"] != "job1" || req.Params.Arguments["verbose"] != true {
+						t.Error("recovery must inspect the same job including its runtime binding")
+					}
+					if mode == "status-error" {
+						w.WriteHeader(503)
+						return
+					}
+					id := "job1"
+					if mode == "wrong-id" {
+						id = "foreign"
+					}
+					job := map[string]any{"id": id}
+					if mode != "unsealed" {
+						job["external"] = map[string]any{"runtime": "mcpshka-workbench/v1"}
+					}
+					out = job
+				case "job_wait":
+					waits++
+					if req.Params.Arguments["job_id"] != "job1" {
+						t.Error("observing a different job")
+					}
+					out = map[string]any{"status": map[string]any{"state": "done", "exit_code": 0, "resources_released": true}}
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"structuredContent": out}})
+			}))
+			defer server.Close()
+			job, head, _, err := HTTPTest(server.URL, "")(context.Background(), "/p", "token", "key", func(id string) error {
+				starts++
+				if id != "job1" {
+					t.Error("checkpoint lost recovered job")
+				}
+				return nil
+			})
+			if tests != 1 || probes != 1 {
+				t.Fatalf("admission must be probed, never duplicated: tests=%d probes=%d err=%v", tests, probes, err)
+			}
+			if mode == "sealed" {
+				if err != nil || job != "job1" || head != "h1" || waits != 1 || starts != 1 || statuses != 1 {
+					t.Fatalf("receipt did not resume sealed observation: %q %q %v waits=%d starts=%d statuses=%d", job, head, err, waits, starts, statuses)
+				}
+			} else if err == nil || waits != 0 || head != "" {
+				t.Fatalf("unverified recovery accepted: job=%q head=%q err=%v waits=%d", job, head, err, waits)
+			}
+		})
+	}
+}

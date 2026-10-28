@@ -13,6 +13,8 @@ Date: 2026-10-27.
 
 - The runner's explicit-goal prompt permits production work only when the owner's task explicitly authorizes it, with the existing test, approval and fencing gates. Phase prompts retain the production restriction. This does not change an active executor's instructions or grant new permissions.
 
+- After a lost sealed test admission reply, the runner probes the original mutation receipt and observes its recorded job. It verifies the job identity and sealed runtime before waiting; missing receipts or unavailable status remain UNKNOWN without a second admission.
+
 ## Checks
 - A regression test first reproduced a freshly sealed permit being fenced before launch.
 - Tests cover preparation delay, durable launch time, an earlier or later queue timestamp, deadline expiry, cancellation and legacy receipts.
