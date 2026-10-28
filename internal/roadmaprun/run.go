@@ -239,6 +239,7 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 		return j, err
 	}
 	token := ""
+	retainLease := false
 	if c.Lease != nil {
 		var err error
 		token, err = c.Lease.Acquire(ctx, c.Path, "roadmap-run:"+c.ID, "roadmap-run-"+c.ID+"-acquire")
@@ -251,6 +252,12 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 		defer func() {
 			stopBeat()
 			<-beatDone
+			if retainLease || context.Cause(ctx) != nil {
+				j.State, j.Step = "stopped", "reconciliation_required"
+				j.NextAction = "reconcile project_context, project_lease_status and last_job " + j.LastJob + "; retain WIP and runner lease; recover original acquire roadmap-run-" + c.ID + "-acquire before any release or successor"
+				_ = c.save(j)
+				return
+			}
 			releaseCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
 			if err := c.Lease.Release(releaseCtx, c.Path, token, "roadmap-run-"+c.ID+"-release"); err != nil {
@@ -268,6 +275,9 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 					return
 				case <-time.After(time.Minute):
 					if err := c.Lease.Heartbeat(beat, c.Path, token, fmt.Sprintf("roadmap-run-%s-beat-%d", c.ID, n)); err != nil {
+						if beat.Err() != nil {
+							return
+						}
 						revoke(fmt.Errorf("lease heartbeat unverified: %w", err))
 						return
 					}
@@ -358,7 +368,15 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 			}
 			actx, cancel := context.WithTimeout(ctx, left)
 			tail, aerr := c.RunAgent(actx, agent, c.Path, Prompt(c.Path, it, rules, blocker, token))
+			attemptErr := actx.Err()
 			cancel()
+			if ctx.Err() != nil {
+				return stopPhase("прогон прерван: " + ctx.Err().Error())
+			}
+			if attemptErr != nil {
+				retainLease = true
+				return stopPhase("agent attempt outcome UNKNOWN after cancellation: " + attemptErr.Error())
+			}
 			if q, ok := agents.IsQuota(aerr); ok {
 				reset := q.Reset
 				if !reset.IsZero() {
@@ -387,6 +405,7 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 				job, testHead, testNext, testErr := c.Test(ctx, c.Path, token, j.LastTestKey, func(id string) error { j.LastJob = id; return c.save(j) })
 				j.LastJob, head = job, testHead
 				if testErr != nil {
+					retainLease = true
 					return stopPhase("sealed project_test outcome UNKNOWN; reconcile project_context and job " + job + "; retain/replay the original project_test key " + j.LastTestKey + " after reconciliation: " + testErr.Error())
 				}
 				if testNext != "" {
@@ -599,8 +618,36 @@ func (l HTTPLease) Acquire(ctx context.Context, path, owner, key string) (string
 }
 
 func (l HTTPLease) Heartbeat(ctx context.Context, path, token, key string) error {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	args := map[string]any{"path": path, "token": token, "idempotency_key": key}
 	var out map[string]any
-	return callTool(ctx, l.URL, l.Auth, "project_lease_heartbeat", map[string]any{"path": path, "token": token, "idempotency_key": key}, &out)
+	err := callTool(ctx, l.URL, l.Auth, "project_lease_heartbeat", args, &out)
+	if err == nil || ctx.Err() != nil {
+		return err
+	}
+	// Reconcile first; the same key can only recover the original receipt.
+	var status struct {
+		Held                   bool   `json:"held"`
+		LeaseID                string `json:"lease_id"`
+		ExecutionID            string `json:"execution_id"`
+		Generation             int64  `json:"generation"`
+		Root                   string `json:"project_root"`
+		ReconciliationRequired bool   `json:"reconciliation_required"`
+	}
+	if probeErr := callTool(ctx, l.URL, l.Auth, "project_lease_status", map[string]any{"path": path}, &status); probeErr != nil {
+		return errors.Join(err, fmt.Errorf("heartbeat reconciliation unavailable: %w", probeErr))
+	}
+	if !status.Held || status.Root != path || status.LeaseID == "" || status.ExecutionID == "" || status.Generation < 1 || status.ReconciliationRequired {
+		return fmt.Errorf("heartbeat authority requires reconciliation: %w", err)
+	}
+	if err := callTool(ctx, l.URL, l.Auth, "project_lease_heartbeat", args, &out); err != nil {
+		return err
+	}
+	if out["lease_id"] != status.LeaseID || out["execution_id"] != status.ExecutionID || out["generation"] != float64(status.Generation) || out["held"] != true {
+		return errors.New("heartbeat receipt differs from observed lease; reconcile project_lease_status")
+	}
+	return nil
 }
 
 func (l HTTPLease) Release(ctx context.Context, path, token, key string) error {

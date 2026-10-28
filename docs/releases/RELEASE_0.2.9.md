@@ -15,6 +15,9 @@ Date: 2026-10-27.
 
 - After a lost sealed test admission reply, the runner probes the original mutation receipt and observes its recorded job. It verifies the job identity and sealed runtime before waiting; missing receipts or unavailable status remain UNKNOWN without a second admission.
 
+- Heartbeat recovery first observes the live lease and replays only the original heartbeat key within a bounded deadline. Cancellation, an unverified heartbeat, or an UNKNOWN sealed test preserves the runner lease and WIP for reconciliation instead of releasing writer authority.
+- SQLite coprocess startup honors caller cancellation and retains the underlying initialization error. Canceled operations cannot initialize a connection or execute SQL. The historical heartbeat's discarded SQLite diagnostics do not establish its exact low-level cause.
+
 ## Checks
 - A regression test first reproduced a freshly sealed permit being fenced before launch.
 - Tests cover preparation delay, durable launch time, an earlier or later queue timestamp, deadline expiry, cancellation and legacy receipts.

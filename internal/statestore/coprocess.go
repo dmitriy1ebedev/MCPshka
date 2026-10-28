@@ -153,7 +153,10 @@ func (c *coprocess) stop() {
 	liveMu.Unlock()
 }
 
-func (c *coprocess) start() error {
+func (c *coprocess) start(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	dev, ino, ok := fileIdentity(c.file)
 	if !ok {
 		return errors.New("SQLite state operation failed")
@@ -182,9 +185,13 @@ func (c *coprocess) start() error {
 	c.cmd, c.in, c.out, c.dev, c.ino = cmd, in, bufio.NewReaderSize(stdout, 64<<10), dev, ino
 	liveMu.Unlock()
 	// Budget lines are printed by -cmd before stdin is read.
-	init, err := c.exchange(context.Background(), "PRAGMA trusted_schema=OFF;", 5*time.Second)
+	init, err := c.exchange(ctx, "PRAGMA trusted_schema=OFF;", operationTimeout)
 	lines := bytes.SplitN(init.prefix, []byte("\n"), 3)
-	if err != nil || len(lines) != 3 || strings.TrimSpace(string(lines[0])) != "length 8396800" || strings.TrimSpace(string(lines[1])) != "16384" || len(bytes.TrimSpace(lines[2])) != 0 {
+	if err != nil {
+		c.stop()
+		return fmt.Errorf("SQLite state budget initialization failed: %w", err)
+	}
+	if len(lines) != 3 || strings.TrimSpace(string(lines[0])) != "length 8396800" || strings.TrimSpace(string(lines[1])) != "16384" || len(bytes.TrimSpace(lines[2])) != 0 {
 		c.stop()
 		return errors.New("SQLite state budget initialization failed")
 	}
@@ -250,6 +257,9 @@ func (c *coprocess) exchange(ctx context.Context, sql string, limit time.Duratio
 func (c *coprocess) run(ctx context.Context, sql string) ([]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if c.idle != nil {
 		c.idle.Stop()
 	}
@@ -270,7 +280,7 @@ func (c *coprocess) run(ctx context.Context, sql string) ([]byte, error) {
 		if !reserveSlot(c) {
 			return nil, errNoCoprocessSlot
 		}
-		if err := c.start(); err != nil {
+		if err := c.start(ctx); err != nil {
 			return nil, err
 		}
 	}
