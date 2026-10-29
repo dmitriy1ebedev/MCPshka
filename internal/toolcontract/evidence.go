@@ -252,7 +252,12 @@ func Observe(ctx context.Context, probe string, args map[string]any, handler fun
 	if handler == nil {
 		return Evidence{}, errors.New("probe unavailable")
 	}
-	child, cancel := context.WithTimeout(ctx, 25*time.Second)
+	budget := 25 * time.Second
+	if probe == "executor_admin_stale_preview" {
+		// The broker's stale-permit scan has a 35s budget; allow transport overhead.
+		budget = 40 * time.Second
+	}
+	child, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	result, err := handler(child, args)
 	ev := Evidence{Probe: probe, State: "observed"}
