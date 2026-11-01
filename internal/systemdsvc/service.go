@@ -92,6 +92,26 @@ type Service struct {
 	owned func(context.Context) map[string]string
 }
 
+// NetworkStatusUnit admits status (never logs or actions) of the fixed
+// VPN/LANE unit families: diagnosing OpenVPN, WireGuard, Xray or LANE was
+// POLICY_DENIED and pushed owners to Termius (r20 MCP-097). Journals stay
+// configured-only because they may carry peer addresses.
+func NetworkStatusUnit(name string) bool {
+	if !validServiceName(name) {
+		return false
+	}
+	switch name {
+	case "openvpn.service", "tailscaled.service", "laned.service":
+		return true
+	}
+	for _, prefix := range []string{"openvpn@", "openvpn-client@", "openvpn-server@", "wg-quick@", "lane-", "xray"} {
+		if strings.HasPrefix(name, prefix) && len(name) > len(prefix)+len(".service") {
+			return true
+		}
+	}
+	return false
+}
+
 // HealthUnits are read (never changed) by the health layer.
 var HealthUnits = []string{"docker.service", "laned.service", "diagd.service", "mcpshka-broker.service"}
 
@@ -280,7 +300,7 @@ func (s *Service) Action(ctx context.Context, name, action string) (Status, erro
 
 func (s *Service) Status(ctx context.Context, name string) (Status, error) {
 	ownedBy := ""
-	if err := s.requireStatusAllowed(name); err != nil {
+	if err := s.requireStatusAllowed(name); err != nil && !NetworkStatusUnit(name) {
 		task, ok := s.ownedUnits(ctx)[name]
 		if !ok || !validServiceName(name) {
 			return Status{}, err
