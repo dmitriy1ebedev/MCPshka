@@ -26,6 +26,12 @@ type AgentTaskInput struct {
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key."`
 }
 
+type AgentTaskCancelInput struct {
+	SessionID      string `json:"admin_session_id" jsonschema:"Active Face ID window."`
+	ID             string `json:"id" jsonschema:"Task id from agent_task."`
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key."`
+}
+
 type AgentTaskStatusInput struct {
 	ID string `json:"id" jsonschema:"Task id from agent_task."`
 }
@@ -91,5 +97,22 @@ func registerAgentTools(r *toolRegistry) {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in AgentTaskStatusInput) (*mcp.CallToolResult, agents.Task, error) {
 		t, err := agents.ReadTask(in.ID)
 		return nil, agents.MarkInterrupted(t, hostBootTime()), err
+	})
+	addTool(r, &mcp.Tool{
+		Name:        "agent_task_cancel",
+		Description: "Stop one delegated agent task (running, queued, waiting for quota resume or UNKNOWN) under the active Face ID window. Root stops its runner and attempt units and records state cancelled only after both are observed ended; otherwise nothing changes and the error says UNKNOWN/HOLD. Committed or uncommitted work stays in the repository; inspect git before agent_task resume_of. A finished task is returned unchanged.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in AgentTaskCancelInput) (*mcp.CallToolResult, map[string]any, error) {
+		owner, err := adminOwner(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !agents.ValidTaskID(in.ID) {
+			return nil, nil, errors.New("invalid task id")
+		}
+		out, err := runIdempotent(r.store, in.IdempotencyKey, "agent_task_cancel", in, func() (map[string]any, error) {
+			return runAdminSession[map[string]any](ctx, "agent-task-cancel", in.SessionID, owner, in.ID)
+		})
+		return nil, out, err
 	})
 }

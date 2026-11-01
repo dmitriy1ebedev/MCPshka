@@ -123,6 +123,7 @@ var Contracts = map[string]mutationContract{
 	"ha_service_call":                   contract("ha_check_config", "ha_service_call", "idempotency_key"),
 	"roadmap_run":                       contract("roadmap_run_status", "roadmap_run_status", "idempotency_key"),
 	"agent_task":                        contract("state_status", "agent_task_status", "idempotency_key"),
+	"agent_task_cancel":                 contract("state_status", "agent_task_status", "idempotency_key"),
 	"diag_release_apply":                contract("diag_release_status", "diag_release_status", "idempotency_key"),
 	"release_apply":                     contract("release_apply_status", "release_apply_status", "idempotency_key"),
 	"project_repo_adopt":                contract("project_repo_preview", "project_repo_preview", "idempotency_key"),

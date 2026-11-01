@@ -1,6 +1,7 @@
 package statestore
 
 import (
+	"context"
 	"encoding/hex"
 	"errors"
 	"strconv"
@@ -23,13 +24,20 @@ func scanPageSQL(prefix, cursor string) string {
 
 // Scan amortizes CLI startup for recovery while retaining a bounded page.
 func (db *DB) Scan(prefix string, visit func(string, []byte) error) error {
+	return db.ScanContext(context.Background(), prefix, visit)
+}
+
+// ScanContext is Scan under a caller deadline. Root callers have no
+// coprocess, so a per-record GetContext loop paid one sqlite3 start per
+// record: 97 permits missed the broker's 4 s health budget at load 12.
+func (db *DB) ScanContext(ctx context.Context, prefix string, visit func(string, []byte) error) error {
 	if prefix != "" && !validKey(strings.TrimSuffix(prefix, "/")) {
 		return errors.New("invalid prefix")
 	}
 	cursor := ""
 	count := 0
 	for {
-		out, err := db.run(scanPageSQL(prefix, cursor))
+		out, err := db.runContext(ctx, scanPageSQL(prefix, cursor))
 		if err != nil {
 			return err
 		}

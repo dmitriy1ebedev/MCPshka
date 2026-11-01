@@ -34,7 +34,7 @@ type Task struct {
 	ID         string             `json:"id"`
 	Agent      string             `json:"agent"`
 	Path       string             `json:"path"`
-	State      string             `json:"state"` // QUEUED, running, done, failed, quota
+	State      string             `json:"state"` // QUEUED, running, done, failed, quota, unknown, cancelled
 	StartedAt  time.Time          `json:"started_at"`
 	FinishedAt time.Time          `json:"finished_at,omitempty"`
 	ResetAt    time.Time          `json:"reset_at,omitempty"`
@@ -72,7 +72,7 @@ func checkResume(t Task, ended func() (bool, error)) error {
 		return errors.New("task already resumed; observe agent_task_status id=" + t.ResumedBy)
 	}
 	switch t.State {
-	case "failed", "interrupted":
+	case "failed", "interrupted", "cancelled":
 		return nil
 	case "quota":
 		if t.ResumeAt.IsZero() {
@@ -98,6 +98,8 @@ func ResumePrompt(prev Task, original, extra string) (string, error) {
 		reason = "с неизвестным итогом; до любых изменений сверь фактические эффекты прошлого запуска"
 	} else if prev.State == "failed" {
 		reason = "остановленной ошибкой"
+	} else if prev.State == "cancelled" {
+		reason = "отменённой владельцем; сохранённые изменения могут быть неполными"
 	}
 	fmt.Fprintf(&b, "Это продолжение задачи %s (%s, %s), %s (запуск %s). "+
 		"Сначала git status и git diff; продолжай сохранённую работу, не начинай заново и не откатывай сделанное. "+

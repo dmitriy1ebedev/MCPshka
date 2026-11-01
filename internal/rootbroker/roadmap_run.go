@@ -156,3 +156,21 @@ func runAgentTask(ctx context.Context, args []string) ([]byte, error) {
 	}
 	return json.Marshal(RoadmapRunStart{ID: args[3], Unit: unit, State: "STARTED"})
 }
+
+// agent-task-cancel SESSION OWNER ID stops one delegated task under the
+// owner's Face ID window; agents.Cancel records it only after both units end.
+func runAgentTaskCancel(ctx context.Context, args []string) ([]byte, error) {
+	if len(args) != 4 || !agents.ValidTaskID(args[3]) {
+		return nil, errors.New("agent-task-cancel requires session, owner and task id")
+	}
+	lock, _, err := adminLegacyLeaseSession(args, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	lock.Close()
+	t, err := agents.Cancel(ctx, args[3])
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(t)
+}

@@ -3,10 +3,13 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 )
 
 const maxHealthPermits = 512
+
+var errHealthScanFull = errors.New("health permit window full")
 
 // PermitHealth is observation only: an overdue permit never authorizes fencing.
 type PermitHealth struct {
@@ -31,45 +34,32 @@ func (c *Controller) Health(ctx context.Context, now time.Time) (PermitHealth, e
 		return r, ErrHold
 	}
 	// Fenced history accumulates (61 records on 23.10): a 64-record window
-	// left every scan truncated and the executor UNKNOWN for good.
-	var keys []string
-	for after := ""; len(keys) <= maxHealthPermits; {
-		page, err := c.db.ListPage(ctx, "executor/permits/", after, 128)
-		if err != nil {
-			return r, err
+	// left every scan truncated and the executor UNKNOWN for good. One paged
+	// scan replaces a sqlite3 start per record (97 records timed out at load 12).
+	seen := 0
+	err := c.db.ScanContext(ctx, "executor/permits/", func(k string, raw []byte) error {
+		if seen >= maxHealthPermits {
+			r.Truncated = true
+			return errHealthScanFull
 		}
-		if len(page) == 0 {
-			break
-		}
-		keys = append(keys, page...)
-		after = page[len(page)-1]
-	}
-	if len(keys) > maxHealthPermits {
-		keys = keys[:maxHealthPermits]
-		r.Truncated = true
-	}
-	for _, k := range keys {
-		raw, err := c.db.GetContext(ctx, k)
-		if err != nil {
-			return r, err
-		}
+		seen++
 		var s Snapshot
 		if len(raw) > 8192 || json.Unmarshal(raw, &s) != nil || !validPin(s.Pin) || k != key(s.Pin) || s.Revision == 0 {
 			r.Unknown++
-			continue
+			return nil
 		}
 		r.Checked++
 		if s.State == "FENCED" {
-			continue
+			return nil
 		}
 		if s.State != "ACTIVE" && s.State != "REVOKING" {
 			r.Unknown++
-			continue
+			return nil
 		}
 		r.Pending++
 		if s.CreatedAt.IsZero() || s.CreatedAt.After(now.Add(time.Second)) {
 			r.Unknown++
-			continue
+			return nil
 		}
 		if now.Sub(s.CreatedAt) > time.Duration(r.LimitSeconds)*time.Second {
 			r.Overdue++
@@ -80,6 +70,10 @@ func (c *Controller) Health(ctx context.Context, now time.Time) (PermitHealth, e
 				}
 			}
 		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errHealthScanFull) {
+		return r, err
 	}
 	switch {
 	case r.Overdue > 0:

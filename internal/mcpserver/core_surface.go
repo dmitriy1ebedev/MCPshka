@@ -18,7 +18,7 @@ var coreTools = []string{
 	"capabilities_bootstrap", "mcpshka_guide", "tool_resolve", "tool_invoke",
 	// hand work to MCPshka and watch it
 	"roadmap_run", "roadmap_run_status", "roadmap_next", "mission_start", "mission_status",
-	"agent_task", "agent_task_status",
+	"agent_task", "agent_task_status", "agent_task_cancel",
 	// state and verdicts
 	"project_context", "phase_gate", "health_snapshot", "host_triage",
 	"job_status", "job_wait", "job_output",
