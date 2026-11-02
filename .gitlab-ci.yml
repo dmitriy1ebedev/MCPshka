@@ -25,8 +25,13 @@ moshub-test-build:
     # The offline image has the packages and the moshub user already.
     - |
       if ! id moshub >/dev/null 2>&1; then
-        sed -i 's|http://deb.debian.org|https://mirror.yandex.ru|g' /etc/apt/sources.list.d/debian.sources
-        apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::https::Timeout=20 update -qq && apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::https::Timeout=20 install -y --no-install-recommends python3 sqlite3 passwd util-linux
+        # Mirrors fail independently (yandex timed out 02.11): try each in turn.
+        cp /etc/apt/sources.list.d/debian.sources /tmp/debian.sources.orig
+        for m in https://mirror.yandex.ru http://ftp.ru.debian.org http://deb.debian.org; do
+          sed "s|http://deb.debian.org|$m|g" /tmp/debian.sources.orig > /etc/apt/sources.list.d/debian.sources
+          apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::https::Timeout=20 -o Acquire::http::Timeout=20 update -qq && apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::https::Timeout=20 -o Acquire::http::Timeout=20 install -y --no-install-recommends python3 sqlite3 passwd util-linux && break
+        done
+        command -v sqlite3 >/dev/null
         useradd --create-home --uid 10001 moshub
       fi
     - chown -R moshub:moshub "$CI_PROJECT_DIR"
