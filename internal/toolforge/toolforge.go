@@ -32,6 +32,54 @@ type Finding struct {
 	Kind   string   `json:"kind"` // overlap, unused, no_contract, no_readiness
 	Tools  []string `json:"tools"`
 	Advice string   `json:"advice"`
+	// Machine-readable trust fields (MCP-086): a heuristic finding is never
+	// by itself a reason to delete, merge or call a tool broken.
+	RuleID         string `json:"rule_id"`
+	Severity       string `json:"severity"`   // info, warning
+	Confidence     string `json:"confidence"` // likelihood the finding is real: LOW, MEDIUM, HIGH
+	Evidence       string `json:"evidence"`
+	SourceWindow   string `json:"source_window"`
+	KnownException string `json:"known_exception,omitempty"`
+	SafeMigration  string `json:"safe_migration"`
+}
+
+// emergencyTool names rare break-glass/recovery tools whose zero calls mean
+// "not needed lately", never "unused and removable".
+var emergencyTool = regexp.MustCompile(`(^|_)(rescue|recover|recovery|rollback|restore|fence|abort|break|oob|reconcile|retire|unlock|cancel)(_|$)`)
+
+func finding(kind string, tools []Tool, advice string) Finding {
+	f := Finding{Kind: kind, Advice: advice, SourceWindow: "registered catalog + audit.jsonl mutation calls (reads are not audited)"}
+	for _, t := range tools {
+		f.Tools = append(f.Tools, t.Name)
+	}
+	switch kind {
+	case "no_contract":
+		f.RuleID, f.Severity, f.Confidence = "TF001", "warning", "HIGH"
+		f.Evidence = "read_only=false and no mutation contract registered"
+		f.SafeMigration = "add probe/recovery contract; no behaviour change"
+	case "no_readiness":
+		f.RuleID, f.Severity, f.Confidence = "TF002", "info", "MEDIUM"
+		f.Evidence = "no readiness contract: state is UNPROBED, not broken"
+		f.SafeMigration = "add a read-only selftest probe; do not disable the tool"
+	case "unused":
+		f.RuleID, f.Severity, f.Confidence = "TF003", "info", "LOW"
+		f.Evidence = "0 audited calls in the window"
+		f.SafeMigration = "observe a longer window and confirm with the owner before deprecation; keep an alias"
+		if emergencyTool.MatchString(tools[0].Name) {
+			f.KnownException = "rare emergency/recovery tool: zero calls is expected"
+			f.Advice = "rare emergency tool: keep it; verify it with a dry-run probe instead"
+		}
+	case "overlap":
+		f.RuleID, f.Severity, f.Confidence = "TF004", "info", "MEDIUM"
+		f.Evidence = "description vocabulary Jaccard >= 0.55 within one family and read/write group"
+		f.SafeMigration = "sharpen descriptions first; merge only with identical approval/fencing semantics, behind an alias"
+		if len(tools) == 2 && tools[0].HasContract != tools[1].HasContract {
+			f.Confidence = "LOW"
+			f.KnownException = "different mutation-contract class: text overlap does not permit merging"
+			f.Advice = "descriptions overlap but the contracts differ: sharpen descriptions, do not merge"
+		}
+	}
+	return f
 }
 
 func words(s string) map[string]bool {
@@ -68,13 +116,13 @@ func Audit(tools []Tool) []Finding {
 	for i := range tools {
 		t := tools[i]
 		if !t.ReadOnly && !t.HasContract {
-			out = append(out, Finding{"no_contract", []string{t.Name}, "mutating tool without a mutation contract: add probe/recovery before agents rely on it"})
+			out = append(out, finding("no_contract", []Tool{t}, "mutating tool without a mutation contract: add probe/recovery before agents rely on it"))
 		}
 		if !t.HasReady {
-			out = append(out, Finding{"no_readiness", []string{t.Name}, "no readiness contract: capability_selftest cannot say whether it works"})
+			out = append(out, finding("no_readiness", []Tool{t}, "no readiness contract: capability_selftest cannot say whether it works"))
 		}
 		if t.Calls == 0 && !t.ReadOnly {
-			out = append(out, Finding{"unused", []string{t.Name}, "never called in the audit window: merge into a broader tool or remove if obsolete"})
+			out = append(out, finding("unused", []Tool{t}, "no audited calls in the window: candidate for review only, not for removal"))
 		}
 		fam, _, _ := strings.Cut(t.Name, "_")
 		for j := i + 1; j < len(tools); j++ {
@@ -83,7 +131,7 @@ func Audit(tools []Tool) []Finding {
 				continue
 			}
 			if jaccard(distinct(t, common[vocabularyGroup(t)]), distinct(u, common[vocabularyGroup(u)])) >= 0.55 {
-				out = append(out, Finding{"overlap", []string{t.Name, u.Name}, "descriptions largely overlap: merge into one tool with a mode, or sharpen both descriptions"})
+				out = append(out, finding("overlap", []Tool{t, u}, "descriptions largely overlap: merge into one tool with a mode, or sharpen both descriptions"))
 			}
 		}
 	}
