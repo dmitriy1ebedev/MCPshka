@@ -155,8 +155,10 @@ type Service struct {
 	probe     probe
 	addresses addressReader
 	rollback  func() bool
+	readFile  func(string) ([]byte, error)
 	systemctl string
 	tailscale string
+	ip        string
 }
 
 func New() *Service {
@@ -167,6 +169,8 @@ func New() *Service {
 		rollback:  func() bool { return executableRegular("/usr/local/bin/mcpshka.previous") },
 		systemctl: firstExisting("/usr/bin/systemctl", "/bin/systemctl"),
 		tailscale: firstExisting("/usr/bin/tailscale", "/usr/local/bin/tailscale"),
+		readFile:  readProcFile,
+		ip:        firstExisting("/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip"),
 	}
 }
 
@@ -231,6 +235,8 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 		out.Primary = tunnel.ID
 	}
 
+	var selfIPs []net.IP
+	onlinePeers := map[string]bool{}
 	tsPath := Path{ID: "tailscale", Kind: "overlay_transport", External: true,
 		State: "down", Reason: "tailscaled service inactive"}
 	if tailscaleActive {
@@ -274,6 +280,11 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 					if len(status.TailscaleIPs) > 0 {
 						tsPath.Address = status.TailscaleIPs[0]
 					}
+					for _, raw := range status.TailscaleIPs {
+						if ip := net.ParseIP(raw); ip != nil {
+							selfIPs = append(selfIPs, ip)
+						}
+					}
 					if tsPath.TransportReady {
 						tsPath.Reason = "transport online; direct MCP management endpoint is not configured"
 					}
@@ -297,6 +308,13 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 						if item.DNSName == "" && item.OS == "" {
 							continue
 						}
+						if peer.Online {
+							for _, raw := range peer.TailscaleIPs {
+								if ip := net.ParseIP(raw); ip != nil {
+									onlinePeers[ip.String()] = true
+								}
+							}
+						}
 						out.TailscalePeers = append(out.TailscalePeers, item)
 						if len(out.TailscalePeers) >= 64 {
 							break
@@ -316,6 +334,7 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 		}
 	}
 	out.Paths = append(out.Paths, tsPath)
+	out.Paths = append(out.Paths, s.tailscaleSSHPath(child, tsPath.TransportReady, selfIPs, onlinePeers))
 
 	// A failed address inventory is UNKNOWN, not proof that LAN is down.
 	// Neither a LAN address nor Tailscale transport proves an MCP backup path.
@@ -535,6 +554,10 @@ func recoveryEvidence(s Snapshot, req MutationRequest, blast BlastRadius) Recove
 func managementPathAffected(path Path, affected map[string]struct{}) bool {
 	if _, ok := affected[path.ID]; ok {
 		return true
+	}
+	if path.Kind == "overlay_ssh" {
+		_, overlayAffected := affected["tailscale"]
+		return overlayAffected
 	}
 	if path.Kind == "outbound_mcp_tunnel" {
 		_, localAffected := affected["local_loopback"]
