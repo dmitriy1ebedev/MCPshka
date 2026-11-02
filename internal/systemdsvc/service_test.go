@@ -117,7 +117,8 @@ func TestRestartRequiresSeparateAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if calls != 2 || st.ActiveState != "active" {
+	// status + reverse-dependency probe (MCP-104) + restart
+	if calls != 3 || st.ActiveState != "active" {
 		t.Fatalf("calls=%d status=%+v", calls, st)
 	}
 	if _, err := s.Action(context.Background(), "demo.service", "start"); err == nil {

@@ -101,7 +101,7 @@ func NetworkStatusUnit(name string) bool {
 		return false
 	}
 	switch name {
-	case "openvpn.service", "tailscaled.service", "laned.service":
+	case "openvpn.service", "tailscaled.service", "laned.service", "xray.service":
 		return true
 	}
 	for _, prefix := range []string{"openvpn@", "openvpn-client@", "openvpn-server@", "wg-quick@", "lane-", "xray"} {
@@ -289,13 +289,84 @@ func (s *Service) Action(ctx context.Context, name, action string) (Status, erro
 	if name == "mcpshka.service" {
 		return Status{}, errors.New("mcpshka.service mutation is reserved for guarded self-deploy")
 	}
+	// MCP-104: stopping a unit also stops every active unit that Requires=,
+	// BindsTo= or is PartOf= it (the Lane drill took CONNECT, DoH, TUN and the
+	// route down with Xray). Refuse a cascading stop; after a restart verify the
+	// dependents came back.
+	var dependents []string
+	if action != "start" {
+		var err error
+		if dependents, err = s.activeDependents(ctx, name); err != nil {
+			return Status{}, err
+		}
+		if action == "stop" && len(dependents) > 0 {
+			return Status{}, fmt.Errorf("CASCADE_HOLD: stopping %s also stops active dependents %s; stop them explicitly first or use restart", name, strings.Join(dependents, ", "))
+		}
+	}
 	child, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
 	out, err := s.run(child, action, name)
 	if err != nil {
 		return Status{}, fmt.Errorf("systemctl %s %s: %w: %s", action, name, err, bounded(out))
 	}
-	return s.Status(ctx, name)
+	st, err := s.Status(ctx, name)
+	if err != nil {
+		return st, err
+	}
+	var down []string
+	for _, dep := range dependents {
+		if ds, derr := s.unitActiveState(ctx, dep); derr != nil || (ds != "active" && ds != "activating") {
+			down = append(down, dep)
+		}
+	}
+	if len(down) > 0 {
+		return st, fmt.Errorf("CASCADE_INCOMPLETE: %s restarted but dependents are not active: %s", name, strings.Join(down, ", "))
+	}
+	return st, nil
+}
+
+// activeDependents lists active units that would follow name down.
+func (s *Service) activeDependents(ctx context.Context, name string) ([]string, error) {
+	child, cancel := context.WithTimeout(ctx, commandTimeout)
+	defer cancel()
+	out, err := s.run(child, "show", "--no-pager", "--property=Id,RequiredBy,BoundBy,ConsistsOf", name)
+	if err != nil {
+		return nil, fmt.Errorf("systemctl reverse dependencies %s: %w: %s", name, err, bounded(out))
+	}
+	seen := map[string]bool{}
+	var deps []string
+	for _, line := range strings.Split(string(out), "\n") {
+		key, value, ok := strings.Cut(line, "=")
+		if !ok || (key != "RequiredBy" && key != "BoundBy" && key != "ConsistsOf") {
+			continue
+		}
+		for _, dep := range boundedUnitList(value, 64) {
+			if seen[dep] || !strings.HasSuffix(dep, ".service") {
+				continue
+			}
+			seen[dep] = true
+			if state, err := s.unitActiveState(ctx, dep); err == nil && (state == "active" || state == "activating") {
+				deps = append(deps, dep)
+			}
+		}
+	}
+	sort.Strings(deps)
+	return deps, nil
+}
+
+func (s *Service) unitActiveState(ctx context.Context, name string) (string, error) {
+	child, cancel := context.WithTimeout(ctx, commandTimeout)
+	defer cancel()
+	out, err := s.run(child, "show", "--no-pager", "--property=ActiveState", name)
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if v, ok := strings.CutPrefix(line, "ActiveState="); ok {
+			return strings.TrimSpace(v), nil
+		}
+	}
+	return "", errors.New("ActiveState missing")
 }
 
 func (s *Service) Status(ctx context.Context, name string) (Status, error) {
