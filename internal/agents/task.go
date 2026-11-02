@@ -41,6 +41,7 @@ type Task struct {
 	Tail       string             `json:"tail,omitempty"`
 	Error      string             `json:"error,omitempty"`
 	NextAction string             `json:"next_action,omitempty"`
+	Journal    *Journal           `json:"journal,omitempty"`
 }
 
 // MarkInterrupted turns a task the host reboot killed into state
@@ -201,6 +202,8 @@ func runTask(ctx context.Context, id, agent, path, resumeOf string, autoResume b
 		t.State, t.Error, t.FinishedAt = "failed", err.Error(), time.Now().UTC()
 		return t, saveTask(t)
 	}
+	t.Journal = &Journal{Purpose: purposeOf(string(prompt))}
+	t.Journal.HeadBefore, t.Journal.Branch = gitHead(ctx, path)
 	runCtx, stopRun := context.WithTimeout(ctx, 3*time.Hour)
 	defer stopRun()
 	tail, rerr := run(runCtx, agent, path, string(prompt), filepath.Join(taskDir, id+".report.md"))
@@ -209,6 +212,7 @@ func runTask(ctx context.Context, id, agent, path, resumeOf string, autoResume b
 	}
 	t.Tail, t.FinishedAt, t.State = tail, time.Now().UTC(), "done"
 	t.Queue = nil
+	finishJournal(t.Journal, ctx, path, tail)
 	if q, ok := IsQuota(rerr); ok {
 		t.State, t.ResetAt, t.Error = "quota", q.Reset, q.Error()
 		if autoResume && !q.Reset.IsZero() && q.Reset.After(time.Now()) {
