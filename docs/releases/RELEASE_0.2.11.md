@@ -1,6 +1,6 @@
 # MCPshka 0.2.11 - verified Tailscale SSH backup management path
 
-Date: 2026-11-02. Base: production 0.2.9 (626c494). Version 0.2.10 stays reserved for the unshipped branch claude/r20-030.
+Date: 2026-11-02. Base: protected main c31ef72 (0.2.9). Version 0.2.10 stays reserved for the unshipped commit 8ad4cbe on claude/r20-030.
 
 ## Change
 - `control_path_status` reports a new external path `tailscale_ssh` (kind `overlay_ssh`). Transport is ready when Tailscale is `Running` and `Self.Online`.
