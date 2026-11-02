@@ -147,8 +147,10 @@ func Test(ctx context.Context, ip, app, stream string, gap time.Duration) TestRe
 	add("developer_mode", "PASS", "port 9922 open")
 	info, err := tvSSH(ctx, ip, false, "cat /media/developer/apps/usr/palm/applications/"+app+"/appinfo.json")
 	var a AppInfo
-	if err != nil || json.Unmarshal([]byte(info), &a) != nil || a.Version == "" {
-		add("installed", "FAIL", app+" not installed (or key not accepted)")
+	if err != nil {
+		add("installed", "UNKNOWN", "SSH/appinfo: "+tail(err.Error(), 250))
+	} else if json.Unmarshal([]byte(info), &a) != nil || a.Version == "" {
+		add("installed", "FAIL", app+" not installed or appinfo invalid")
 	} else {
 		add("installed", "PASS", app+" "+a.Version)
 	}
