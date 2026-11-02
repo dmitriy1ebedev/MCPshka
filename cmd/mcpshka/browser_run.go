@@ -41,6 +41,9 @@ func runBrowser(args []string) {
 	defer cancel()
 	res := browser.Run(ctx, spec)
 	_ = json.NewEncoder(os.Stdout).Encode(res)
+	if res.State == "blocked" {
+		os.Exit(3) // the browser could not run: not an application failure
+	}
 	if res.State != "done" {
 		os.Exit(1)
 	}

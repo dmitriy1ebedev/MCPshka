@@ -77,19 +77,48 @@ type StepResult struct {
 }
 
 type Result struct {
-	LocalStorageImported int          `json:"local_storage_imported,omitempty"`
-	FailureStage         string       `json:"failure_stage,omitempty"`
-	ID                   string       `json:"id"`
-	Site                 string       `json:"site"`
-	State                string       `json:"state"` // done, failed, off_site
-	Steps                []StepResult `json:"steps"`
-	FinalURL             string       `json:"final_url,omitempty"`
-	Title                string       `json:"title,omitempty"`
-	Text                 string       `json:"text,omitempty"`
-	Screenshot           string       `json:"screenshot,omitempty"`
-	ScreenshotSHA        string       `json:"screenshot_sha256,omitempty"`
-	CookiesImported      int          `json:"cookies_imported,omitempty"`
-	Error                string       `json:"error,omitempty"`
+	LocalStorageImported int    `json:"local_storage_imported,omitempty"`
+	FailureStage         string `json:"failure_stage,omitempty"`
+	ID                   string `json:"id"`
+	Site                 string `json:"site"`
+	State                string `json:"state"` // done, failed, off_site, blocked
+	// MCP-090: blocked = the browser itself could not run (not an app
+	// failure); Coverage says what was actually exercised.
+	BlockedReason   string       `json:"blocked_reason,omitempty"` // RESOURCE_EXHAUSTED, CHROMIUM_MISSING, LAUNCH_TIMEOUT, LAUNCH_FAILED
+	Coverage        string       `json:"coverage"`                 // e2e, partial, none
+	Alternative     string       `json:"alternative,omitempty"`
+	Steps           []StepResult `json:"steps"`
+	FinalURL        string       `json:"final_url,omitempty"`
+	Title           string       `json:"title,omitempty"`
+	Text            string       `json:"text,omitempty"`
+	Screenshot      string       `json:"screenshot,omitempty"`
+	ScreenshotSHA   string       `json:"screenshot_sha256,omitempty"`
+	CookiesImported int          `json:"cookies_imported,omitempty"`
+	Error           string       `json:"error,omitempty"`
+}
+
+var (
+	resourceExhausted = regexp.MustCompile(`(?i)can't start new thread|resource temporarily unavailable|EAGAIN|cannot allocate memory|too many (?:open files|processes)|pthread_create`)
+	chromiumMissing   = regexp.MustCompile(`(?i)no such file or directory|executable file not found|not found in \$PATH`)
+	launchTimeout     = regexp.MustCompile(`(?i)deadline exceeded|timed out|timeout`)
+)
+
+// blocked turns a browser that could not start into an honest BLOCKED with
+// its cause instead of a failed app test (MCP-090).
+func blocked(res Result) Result {
+	res.State, res.Coverage = "blocked", "none"
+	switch {
+	case resourceExhausted.MatchString(res.Error):
+		res.BlockedReason = "RESOURCE_EXHAUSTED"
+	case chromiumMissing.MatchString(res.Error):
+		res.BlockedReason = "CHROMIUM_MISSING"
+	case launchTimeout.MatchString(res.Error):
+		res.BlockedReason = "LAUNCH_TIMEOUT"
+	default:
+		res.BlockedReason = "LAUNCH_FAILED"
+	}
+	res.Alternative = "run a partial HTTP smoke (project_run/curl readiness of the page); a partial smoke is not an end-to-end verdict; check host_triage tasks/memory before raising limits"
+	return res
 }
 
 // ValidSite accepts a lowercase DNS host or a configured private endpoint.
@@ -188,7 +217,7 @@ func Run(ctx context.Context, spec Spec) Result {
 	b, err := launch(ctx, ProfileDir(spec.Site))
 	if err != nil {
 		res.Error = err.Error()
-		return res
+		return blocked(res)
 	}
 	defer b.close()
 	b.site = spec.Site
@@ -196,7 +225,7 @@ func Run(ctx context.Context, spec Spec) Result {
 	defer launchCancel()
 	if err := b.attach(launchCtx); err != nil {
 		res.Error = err.Error()
-		return res
+		return blocked(res)
 	}
 	if len(spec.Cookies) > 0 {
 		if _, err := b.call(ctx, "Network.setCookies", map[string]any{"cookies": spec.Cookies}); err != nil {
@@ -245,6 +274,7 @@ func Run(ctx context.Context, spec Spec) Result {
 	}
 	res.State = "done"
 	res.FailureStage = ""
+	res.Coverage = "e2e"
 	b.finish(ctx, &res)
 	return res
 }

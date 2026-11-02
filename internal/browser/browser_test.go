@@ -90,7 +90,7 @@ func TestLaunchFailureStageAndPersistentProfile(t *testing.T) {
 	spec := Spec{ID: "0123456789abcdef", Site: "gitverse.ru", Steps: []Step{{Action: "text"}}}
 	a := ProfileDir(spec.Site)
 	res := Run(context.Background(), spec)
-	if res.State != "failed" || res.FailureStage != "launch_chromium" || res.Error == "" {
+	if res.State != "blocked" || res.FailureStage != "launch_chromium" || res.Error == "" || res.BlockedReason != "CHROMIUM_MISSING" || res.Coverage != "none" || res.Alternative == "" {
 		t.Fatalf("%+v", res)
 	}
 	if a != ProfileDir(spec.Site) {
