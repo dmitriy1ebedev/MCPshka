@@ -32,22 +32,26 @@ func MaskSecrets(s string) string {
 }
 
 type chatMessage struct {
-	UUID    string `json:"uuid"`
-	Sender  string `json:"sender"`
-	Text    string `json:"text"`
-	Content []struct {
+	CreatedAt string `json:"created_at"`
+	UUID      string `json:"uuid"`
+	Sender    string `json:"sender"`
+	Text      string `json:"text"`
+	Content   []struct {
 		Type string `json:"type"`
 		Text string `json:"text"`
 	} `json:"content"`
 }
 type chatConversation struct {
-	Title    string        `json:"title"`
-	Name     string        `json:"name"`
-	UUID     string        `json:"uuid"`
-	Messages []chatMessage `json:"chat_messages"`
-	Mapping  map[string]struct {
+	CreateTime float64       `json:"create_time"` // ChatGPT: epoch seconds
+	CreatedAt  string        `json:"created_at"`  // Claude: RFC3339
+	Title      string        `json:"title"`
+	Name       string        `json:"name"`
+	UUID       string        `json:"uuid"`
+	Messages   []chatMessage `json:"chat_messages"`
+	Mapping    map[string]struct {
 		Message *struct {
-			Author struct {
+			CreateTime float64 `json:"create_time"`
+			Author     struct {
 				Role string `json:"role"`
 			} `json:"author"`
 			Content struct {
@@ -55,6 +59,21 @@ type chatConversation struct {
 			} `json:"content"`
 		}
 	} `json:"mapping"`
+}
+
+// chatTime picks the message time, else the conversation time.
+func chatTime(msgRFC string, msgEpoch float64, convRFC string, convEpoch float64) time.Time {
+	for _, v := range []string{msgRFC, convRFC} {
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
+			return t
+		}
+	}
+	for _, v := range []float64{msgEpoch, convEpoch} {
+		if v > 0 && v < 1e11 {
+			return time.Unix(int64(v), int64((v-float64(int64(v)))*1e9))
+		}
+	}
+	return time.Time{}
 }
 
 // ImportChat decodes one conversation at a time; total input, records and message
@@ -76,7 +95,7 @@ func (s *Store) ImportChat(reader io.Reader, format, source, digest string) ([]s
 		}
 		sum := sha256.Sum256([]byte(text))
 		id := "chat-" + hex.EncodeToString(sum[:])
-		records = append(records, Record{ID: id, Kind: "chat_excerpt", Source: source, Scope: "knowledge", Provenance: source + " sha256:" + digest, Timestamp: time.Now().UTC(), Fields: map[string]Field{"title": {Value: title}, "role": {Value: role}, "content": {Value: text}}})
+		records = append(records, Record{ID: id, Kind: "chat_excerpt", Source: source, Scope: "knowledge", Provenance: source + " sha256:" + digest, Timestamp: at.UTC(), Fields: map[string]Field{"title": {Value: title}, "role": {Value: role}, "content": {Value: text}}})
 		return nil
 	}
 	switch format {
@@ -98,7 +117,7 @@ func (s *Store) ImportChat(reader io.Reader, format, source, digest string) ([]s
 				privateKey = !strings.Contains(scanner.Text(), "-----END")
 			}
 			if chunk.Len()+len(line)+1 > 30000 {
-				if e := appendText("Markdown", "unknown", chunk.String()); e != nil {
+				if e := appendText("Markdown", "unknown", chunk.String(), time.Time{}); e != nil {
 					return nil, e
 				}
 				chunk.Reset()
@@ -109,7 +128,7 @@ func (s *Store) ImportChat(reader io.Reader, format, source, digest string) ([]s
 		if e := scanner.Err(); e != nil {
 			return nil, ErrLimit
 		}
-		if e := appendText("Markdown", "unknown", chunk.String()); e != nil {
+		if e := appendText("Markdown", "unknown", chunk.String(), time.Time{}); e != nil {
 			return nil, e
 		}
 	case "chatgpt", "claude":
@@ -133,7 +152,7 @@ func (s *Store) ImportChat(reader io.Reader, format, source, digest string) ([]s
 							}
 						}
 					}
-					if e = appendText(c.Name, m.Sender, text); e != nil {
+					if e = appendText(c.Name, m.Sender, text, chatTime(m.CreatedAt, 0, c.CreatedAt, c.CreateTime)); e != nil {
 						return nil, e
 					}
 				}
@@ -152,7 +171,7 @@ func (s *Store) ImportChat(reader io.Reader, format, source, digest string) ([]s
 							text.WriteByte('\n')
 						}
 					}
-					if e = appendText(c.Title, m.Author.Role, text.String()); e != nil {
+					if e = appendText(c.Title, m.Author.Role, text.String(), chatTime("", m.CreateTime, c.CreatedAt, c.CreateTime)); e != nil {
 						return nil, e
 					}
 				}

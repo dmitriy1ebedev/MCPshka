@@ -37,6 +37,10 @@ type Query struct {
 	Project  string `json:"project,omitempty"`
 	Artifact string `json:"artifact,omitempty"`
 	Device   string `json:"device,omitempty"`
+	// Since/Until filter by record time (MCP-035): RFC3339 or YYYY-MM-DD;
+	// Until with a date includes that whole day.
+	Since    string `json:"since,omitempty"`
+	Until    string `json:"until,omitempty"`
 	MaxBytes int    `json:"max_bytes,omitempty"`
 	Limit    int    `json:"limit"`
 }
@@ -56,6 +60,37 @@ var ErrNoSource = errors.New("searchindex: missing P10 source")
 
 // Search caps both input scanned and output returned. A caller must pass an
 // explicit scan budget; results cannot silently escape their source provenance.
+// ErrInvalidTime rejects a since/until that is not RFC3339 or YYYY-MM-DD.
+var ErrInvalidTime = errors.New("since/until must be RFC3339 or YYYY-MM-DD")
+
+func timeWindow(since, until string) (time.Time, time.Time, error) {
+	parse := func(v string, end bool) (time.Time, error) {
+		if v == "" {
+			return time.Time{}, nil
+		}
+		if t, err := time.Parse(time.RFC3339, v); err == nil {
+			return t, nil
+		}
+		t, err := time.Parse("2006-01-02", v)
+		if err != nil {
+			return time.Time{}, ErrInvalidTime
+		}
+		if end {
+			t = t.AddDate(0, 0, 1)
+		}
+		return t, nil
+	}
+	s, err := parse(since, false)
+	if err != nil {
+		return s, s, err
+	}
+	u, err := parse(until, true)
+	if err == nil && !s.IsZero() && !u.IsZero() && !u.After(s) {
+		err = ErrInvalidTime
+	}
+	return s, u, err
+}
+
 func Search(ctx context.Context, src Source, q Query, budget int) ([]Hit, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -74,6 +109,10 @@ func Search(ctx context.Context, src Source, q Query, budget int) ([]Hit, error)
 	}
 	if budget < 1 || budget > 10000 {
 		return nil, ErrInvalidBudget
+	}
+	since, until, err := timeWindow(q.Since, q.Until)
+	if err != nil {
+		return nil, err
 	}
 	records, err := src.Snapshot(ctx, budget)
 	if err != nil {
@@ -104,6 +143,9 @@ func Search(ctx context.Context, src Source, q Query, budget int) ([]Hit, error)
 			continue
 		}
 		if q.Device != "" && r.Device != q.Device {
+			continue
+		}
+		if !since.IsZero() && r.Timestamp.Before(since) || !until.IsZero() && !r.Timestamp.Before(until) {
 			continue
 		}
 		body := strings.ToLower(r.Text)
