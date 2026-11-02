@@ -276,7 +276,7 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 
 	addTool(registry, &mcp.Tool{
 		Name:        "job_wait",
-		Description: "Wait up to 120 seconds for job state change or exit; return compact status and at most 2 KiB of output tails.",
+		Description: "Wait up to 45 seconds (larger timeout_seconds are capped to stay inside client call timeouts) for job state change or exit; repeat while running; return compact status and at most 2 KiB of output tails.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in JobWaitInput) (*mcp.CallToolResult, JobWaitResult, error) {
 		if e := authorizeScopedWorkReceipt(ctx, manager, in.JobID); e != nil {

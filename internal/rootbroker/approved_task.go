@@ -72,6 +72,10 @@ type ApprovedResult struct {
 	Renewals   int          `json:"renewals,omitempty"`
 	// Effect of a terminal task: applied, none (nothing ran) or unknown.
 	Effect string `json:"effect,omitempty"`
+	// WorkerProtocol 1 workers record WorkerStartedAt before the plan's
+	// command runs, so a vanished unit without it provably ran nothing.
+	WorkerProtocol  int        `json:"worker_protocol,omitempty"`
+	WorkerStartedAt *time.Time `json:"worker_started_at,omitempty"`
 	// Computed on every read, never trusted from disk.
 	ApprovalState    string     `json:"approval_state,omitempty"`
 	ApprovalDeadline *time.Time `json:"approval_deadline,omitempty"`
@@ -320,6 +324,9 @@ func prepareApproved(ctx context.Context, id, planJSON string) (ApprovedResult, 
 	if err := validateApproved(p); err != nil {
 		return ApprovedResult{}, err
 	}
+	if missing := missingWritePath(p); missing != "" {
+		return ApprovedResult{}, errors.New(missing)
+	}
 	got, err := runInspector(ctx, p)
 	if err != nil {
 		return ApprovedResult{}, err
@@ -358,6 +365,10 @@ func executeApproved(ctx context.Context, id string) (ApprovedResult, error) {
 	if changed := pinnedChanged(ctx, r.Plan); changed != "" || approvedHash(r.Plan) != r.PlanHash {
 		return r, errors.New("pinned file or plan changed since approval: HOLD " + changed)
 	}
+	// Checked before the grant is consumed, so the approval survives a fix.
+	if missing := missingWritePath(r.Plan); missing != "" {
+		return annotateApproved(r, time.Now()), errors.New("HOLD, nothing ran: " + missing)
+	}
 	if _, err := grantConsume(approvedScope, id, r.PlanHash); err != nil {
 		r = annotateApproved(r, time.Now())
 		return r, fmt.Errorf("%w (approval_state %s): %s", err, r.ApprovalState, r.NextSafeAction)
@@ -366,7 +377,7 @@ func executeApproved(ctx context.Context, id string) (ApprovedResult, error) {
 	// the run's outcome: the owner approved this plan installing them.
 	_ = recordOwnedUnits(r)
 	now := time.Now().UTC()
-	r.State, r.StartedAt = "RUNNING", &now
+	r.State, r.StartedAt, r.WorkerProtocol = "RUNNING", &now, 1
 	if err := saveApproved(r); err != nil {
 		return r, err
 	}
@@ -416,8 +427,7 @@ func approvedStatus(ctx context.Context, id string) (ApprovedResult, error) {
 			return annotateApproved(r2, time.Now()), nil
 		}
 		if !alive && r.StartedAt != nil && time.Since(*r.StartedAt) > dockerSmokeStartGrace {
-			end := time.Now().UTC()
-			r.State, r.Error, r.FinishedAt = "FAILED", "worker ended without a result (killed or timed out)", &end
+			r = endedWithoutResult(r, time.Now().UTC())
 		}
 	}
 	return annotateApproved(r, time.Now()), nil
@@ -441,6 +451,12 @@ func RunApprovedTaskWorker(args []string) error {
 	if got := inspectApproved(r.Plan); got.Error != "" || got.SHA256 != r.Plan.SHA256 || !maps.Equal(got.InputSHAs, r.Plan.InputSHAs) {
 		return finish("FAILED", nil, "", "pinned file changed after approval "+got.Error)
 	}
+	// Recorded before the command: without this mark status proves effect none.
+	started := time.Now().UTC()
+	r.WorkerStartedAt = &started
+	if err := saveApproved(r); err != nil {
+		return fmt.Errorf("record worker start, nothing ran: %w", err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(r.Plan.TimeoutSec)*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, r.Plan.Executable, r.Plan.Args...)
@@ -458,4 +474,27 @@ func RunApprovedTaskWorker(args []string) error {
 		state, msg = "FAILED", tail(err.Error(), 300)
 	}
 	return finish(state, &code, string(out.Bytes()), msg)
+}
+
+// missingWritePath names the first declared write path that does not exist.
+// systemd cannot bind a missing ReadWritePaths entry and fails at NAMESPACE
+// before the worker runs; a directory the plan creates needs its parent.
+func missingWritePath(p ApprovedPlan) string {
+	for _, w := range p.Write {
+		if _, err := os.Lstat(w); err != nil {
+			return "write path " + w + " does not exist; declare its existing parent " + filepath.Dir(w) + " to create it"
+		}
+	}
+	return ""
+}
+
+// endedWithoutResult classifies a RUNNING task whose unit is gone.
+func endedWithoutResult(r ApprovedResult, end time.Time) ApprovedResult {
+	r.State, r.Error, r.FinishedAt = "FAILED", "worker ended without a result (killed or timed out)", &end
+	if r.WorkerProtocol >= 1 && r.WorkerStartedAt == nil {
+		// e3af7683 (01.11): systemd failed at NAMESPACE (status 226) before
+		// the worker ran; the plan's command never started.
+		r.Error, r.Effect = "worker never started: unit "+approvedUnit(r.ID)+" failed before exec (see its journal)", "none"
+	}
+	return r
 }

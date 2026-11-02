@@ -129,7 +129,7 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 			}
 			if room, err := roadmapscan.Headroom(filepath.Join(deploy.DefaultRepoRoot, "ROADMAP.md")); err == nil {
 				data["roadmap"] = room
-				if room.Warn && state == "ok" {
+				if roadmapBlocksWorkflow(room) && state == "ok" {
 					state = "degraded"
 				}
 			}
@@ -277,3 +277,8 @@ func healthOutputSchema() map[string]any {
 	}
 	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"trust", "state", "counts", "captured_at", "cached", "age_ms", "duration_ms", "cache_ttl_ms", "collection_deadline_ms", "items"}, "properties": fields}
 }
+
+// roadmapBlocksWorkflow: the 90% warning is advice for the next release notes.
+// Gating exec_/job_/roadmap_run on it blocked every executor at 95% with no
+// job fault (r20 MCP-046/049); only an unloadable roadmap stops the workflow.
+func roadmapBlocksWorkflow(room roadmapscan.Room) bool { return room.Bytes > room.Limit }

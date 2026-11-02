@@ -69,31 +69,28 @@ func (c *Controller) previewStalePermits(ctx context.Context, now time.Time, pro
 	if c.db == nil || proof == nil {
 		return out, ErrHold
 	}
-	var keys []string
-	for after := ""; len(keys) <= maxHealthPermits; {
-		page, err := c.db.ListPage(ctx, "executor/permits/", after, 128)
-		if err != nil {
-			return out, err
-		}
-		if len(page) == 0 {
-			break
-		}
-		keys = append(keys, page...)
-		after = page[len(page)-1]
-	}
-	if len(keys) > maxHealthPermits {
-		return out, ErrHold
-	}
-	for _, k := range keys {
-		raw, err := c.db.GetContext(ctx, k)
-		if err != nil {
-			return out, err
+	// One paged scan filters terminal history; only live candidates pay the
+	// authoritative per-record read (two sqlite3 starts each for root).
+	var pins []Pin
+	seen := 0
+	err := c.db.ScanContext(ctx, "executor/permits/", func(k string, raw []byte) error {
+		if seen++; seen > maxHealthPermits {
+			return ErrHold
 		}
 		var stored Snapshot
 		if len(raw) > 8192 || json.Unmarshal(raw, &stored) != nil || k != key(stored.Pin) {
-			return out, ErrHold
+			return ErrHold
 		}
-		s, b, err := c.read(ctx, stored.Pin)
+		if stored.State != "FENCED" {
+			pins = append(pins, stored.Pin)
+		}
+		return nil
+	})
+	if err != nil {
+		return out, err
+	}
+	for _, pin := range pins {
+		s, b, err := c.read(ctx, pin)
 		if err != nil {
 			return out, err
 		}

@@ -246,6 +246,7 @@ var capabilityAliases = map[string]string{
 	"roadmap_next":         "roadmap next следующий пункт фаза этап",
 	"mission_status":       "mission progress phase heartbeat blockers independent work status наблюдаемость блокировок прогресс миссии",
 	"agent_task":           "delegate agent codex claude поручить задачу другому агенту",
+	"agent_task_cancel":    "cancel stop agent task отменить остановить задачу агента",
 	"cloud_agent_task":     "launch cloud codex immutable snapshot задача облачного агента",
 	"cloud_agent_poll":     "poll cloud task provider status опрос облачного агента",
 	"project_repo_preview": "create move adopt project repository /root/repos chown root-owned создать перенести проект в repos отдать права",

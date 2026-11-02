@@ -68,3 +68,24 @@ func TestHealthBoundedPermitScanNeverInventsOK(t *testing.T) {
 		t.Fatalf("unbounded or false green: %+v %v", r, err)
 	}
 }
+
+func TestHealthScansManyPermitsWithinBrokerBudget(t *testing.T) {
+	db, err := statestore.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := New(db)
+	for i := 0; i < 128; i++ {
+		p := Pin{PermitID: fmt.Sprintf("%032x", i+1), LeaseID: fmt.Sprintf("%032x", i+1000), ExecutionID: fmt.Sprintf("%032x", i+2000), Generation: 1}
+		if err := c.Create(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The broker grants 4 s; a sqlite3 start per record missed it at load 12.
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	r, err := c.Health(ctx, time.Now().UTC())
+	if err != nil || r.Checked != 128 || r.Pending != 128 || r.Truncated || r.State != "ok" {
+		t.Fatalf("scan: %+v %v", r, err)
+	}
+}
