@@ -94,7 +94,11 @@ func ArtifactDownloadHandler(manager *artifacts.Manager) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		ticket, file, err := manager.Open(id)
+		principal := ""
+		if identity, ok := authn.IdentityFromContext(r.Context()); ok {
+			principal = identity.ID
+		}
+		ticket, file, err := manager.OpenFor(id, principal)
 		if err != nil {
 			switch {
 			case errors.Is(err, artifacts.ErrExpired):
@@ -109,6 +113,11 @@ func ArtifactDownloadHandler(manager *artifacts.Manager) http.Handler {
 		defer file.Close()
 
 		w.Header().Set("Cache-Control", "no-store")
+		if ticket.SHA256 != "" {
+			// A strong ETag lets If-Range resume only the exact same bytes.
+			w.Header().Set("ETag", `"sha256-`+ticket.SHA256+`"`)
+			w.Header().Set("X-Content-SHA256", ticket.SHA256)
+		}
 		w.Header().Set("Content-Type", ticket.ContentType)
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": ticket.Name}))
 		http.ServeContent(w, r, ticket.Name, ticket.ModTime, file)

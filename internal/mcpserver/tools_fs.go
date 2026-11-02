@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/artifacts"
+	"mcpshka/internal/authn"
 	"mcpshka/internal/filesystem"
 	"path/filepath"
 )
@@ -135,7 +136,11 @@ func registerFilesystemTools(registry *toolRegistry, d *serverDeps) {
 		Description: "Create a short-lived download ticket for an allowed regular file. The file bytes are not returned through MCP context. Use download_path on the authenticated HTTP transport.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ArtifactGetInput) (*mcp.CallToolResult, artifacts.Ticket, error) {
-		out, err := artifactManager.Create(in.Path)
+		principal := ""
+		if identity, ok := authn.IdentityFromContext(ctx); ok {
+			principal = identity.ID
+		}
+		out, err := artifactManager.CreateFor(in.Path, principal)
 		return nil, out, err
 	})
 }

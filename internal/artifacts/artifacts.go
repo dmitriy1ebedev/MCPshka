@@ -2,7 +2,9 @@ package artifacts
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -35,7 +37,16 @@ type Ticket struct {
 	ContentType  string    `json:"content_type,omitempty"`
 	DownloadPath string    `json:"download_path"`
 	ExpiresAt    time.Time `json:"expires_at"`
+	// SHA256 of the bytes at ticket creation (MCP-066): the client verifies a
+	// resumed (HTTP Range) download against it. Empty above MaxHashBytes.
+	SHA256 string `json:"sha256,omitempty"`
+	// Principal is the authenticated identity the ticket is bound to.
+	Principal string `json:"principal,omitempty"`
+	Resume    string `json:"resume"`
 }
+
+// MaxHashBytes bounds the hashing done while creating a ticket.
+const MaxHashBytes = 1 << 30
 
 type Manager struct {
 	mu        sync.Mutex
@@ -62,7 +73,10 @@ func New(p *policy.Policy, ttl time.Duration, maxActive int) *Manager {
 	}
 }
 
-func (m *Manager) Create(path string) (Ticket, error) {
+func (m *Manager) Create(path string) (Ticket, error) { return m.CreateFor(path, "") }
+
+// CreateFor binds the ticket to principal; only that identity may open it.
+func (m *Manager) CreateFor(path, principal string) (Ticket, error) {
 	real, err := m.policy.ResolveExisting(path)
 	if err != nil {
 		return Ticket{}, err
@@ -90,6 +104,15 @@ func (m *Manager) Create(path string) (Ticket, error) {
 		ContentType:  contentType,
 		DownloadPath: "/artifacts/" + id,
 		ExpiresAt:    now.Add(m.ttl),
+		Principal:    principal,
+		Resume:       "HTTP Range requests resume a partial download; verify the whole file against sha256",
+	}
+	if info.Size() <= MaxHashBytes {
+		sum, err := fileSHA256(real, info)
+		if err != nil {
+			return Ticket{}, err
+		}
+		t.SHA256 = sum
 	}
 
 	m.mu.Lock()
@@ -102,11 +125,17 @@ func (m *Manager) Create(path string) (Ticket, error) {
 	return t, nil
 }
 
-func (m *Manager) Open(id string) (Ticket, *os.File, error) {
+func (m *Manager) Open(id string) (Ticket, *os.File, error) { return m.OpenFor(id, "") }
+
+// OpenFor refuses a ticket bound to another principal as not found.
+func (m *Manager) OpenFor(id, principal string) (Ticket, *os.File, error) {
 	now := m.now().UTC()
 
 	m.mu.Lock()
 	t, ok := m.tickets[id]
+	if ok && t.Principal != "" && t.Principal != principal {
+		ok = false
+	}
 	if !ok {
 		m.mu.Unlock()
 		return Ticket{}, nil, ErrNotFound
@@ -164,6 +193,23 @@ func (m *Manager) reapLocked(now time.Time) {
 			delete(m.tickets, id)
 		}
 	}
+}
+
+func fileSHA256(path string, info os.FileInfo) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, io.LimitReader(f, info.Size()+1)); err != nil {
+		return "", err
+	}
+	after, err := f.Stat()
+	if err != nil || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) {
+		return "", ErrChanged
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func randomID() (string, error) {
