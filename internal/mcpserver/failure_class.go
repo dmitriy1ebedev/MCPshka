@@ -37,7 +37,11 @@ type classifiedError struct {
 }
 
 func (e *classifiedError) Error() string {
-	return "[" + string(e.class) + "] " + e.err.Error() + " — disposition=" + failure.Disposition(failure.Class(e.class)) + "; next_safe_action: " + e.next
+	tail := ""
+	if e.class == FailPolicyDenied {
+		tail = routeForDenial(e.err.Error()).suffix()
+	}
+	return "[" + string(e.class) + "] " + e.err.Error() + " — disposition=" + failure.Disposition(failure.Class(e.class)) + "; next_safe_action: " + e.next + tail
 }
 
 func (e *classifiedError) Unwrap() error { return e.err }
