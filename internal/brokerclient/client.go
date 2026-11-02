@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -39,9 +40,17 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 	default:
 		return nil, errors.New("unsupported privileged broker family")
 	}
+	path := brokerSocketPath
+	b := breakerFor(path)
+	if err := b.admit(path); err != nil {
+		return nil, err
+	}
 	dialer := net.Dialer{Timeout: 3 * time.Second}
-	conn, err := dialer.DialContext(ctx, "unix", brokerSocketPath)
+	conn, err := dialer.DialContext(ctx, "unix", path)
 	if err != nil {
+		if transportFailure(err) {
+			b.fail("dial: " + err.Error())
+		}
 		return nil, err
 	}
 	defer conn.Close()
@@ -58,7 +67,8 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 	}
 	payload = append(payload, '\n')
 	if _, err := conn.Write(payload); err != nil {
-		return nil, err
+		b.fail("write: " + err.Error())
+		return nil, fmt.Errorf("%w (UNKNOWN effect: request may have been delivered; probe before any retry)", err)
 	}
 	if unix, ok := conn.(*net.UnixConn); ok {
 		_ = unix.CloseWrite()
@@ -66,8 +76,12 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 
 	raw, err := io.ReadAll(io.LimitReader(conn, maxBrokerResponseBytes+1))
 	if err != nil {
-		return nil, err
+		if transportFailure(err) {
+			b.fail("no response: " + err.Error())
+		}
+		return nil, fmt.Errorf("%w (UNKNOWN effect: response lost; probe before any retry)", err)
 	}
+	b.ok() // the broker answered: transport is healthy whatever the verdict
 	if len(raw) == 0 || len(raw) > maxBrokerResponseBytes {
 		return nil, errors.New("invalid broker response size")
 	}
