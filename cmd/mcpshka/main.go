@@ -292,6 +292,7 @@ func runRoadmap(args []string) {
 		}
 		cfg.Goal = goal
 	}
+	cfg.Admit = roadmaprun.HealthAdmission
 	cfg.Test = roadmaprun.HTTPTest("http://127.0.0.1:8765/mcp", strings.TrimSpace(string(auth)))
 	cfg.Diagnose = func(ctx context.Context) (string, error) {
 		return systemdsvc.WorkflowExcerpt(ctx, "mcpshka-roadmap-"+args[0])

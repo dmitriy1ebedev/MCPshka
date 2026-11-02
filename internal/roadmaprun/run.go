@@ -81,8 +81,12 @@ type Config struct {
 	// until its reset, and the run waits only when all are exhausted.
 	Agents   []string
 	RunAgent func(ctx context.Context, agent, dir, prompt string) (string, error)
-	Sleep    func(ctx context.Context, d time.Duration) error
-	Gate     Gate
+	// Admit is the provider-independent admission check before delegation
+	// (MCP-100): known auth failure or capacity refusal skips the agent and
+	// the runner falls back to the next one instead of wasting an attempt.
+	Admit func(ctx context.Context, agent string) (ok bool, reason string)
+	Sleep func(ctx context.Context, d time.Duration) error
+	Gate  Gate
 	// Lease is held by the runner for the whole run and lent to every agent:
 	// an agent that dies (usage limit) can no longer strand the project.
 	Lease Lease
@@ -209,11 +213,19 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 	ctx, revoke := context.WithCancelCause(ctx)
 	defer revoke(nil)
 	exhausted := map[string]time.Time{}
+	var denied []string
 	pick := func() (string, time.Time) {
 		var earliest time.Time
+		denied = denied[:0]
 		for _, a := range c.Agents {
 			reset, out := exhausted[a]
 			if !out || (!reset.IsZero() && !c.Now().Before(reset)) {
+				if c.Admit != nil {
+					if ok, reason := c.Admit(ctx, a); !ok {
+						denied = append(denied, a+": "+reason)
+						continue
+					}
+				}
 				return a, time.Time{}
 			}
 			if !reset.IsZero() && (earliest.IsZero() || reset.Before(earliest)) {
@@ -339,6 +351,11 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 			}
 			agent, wait := pick()
 			if agent == "" {
+				if wait.IsZero() && len(denied) > 0 {
+					stopped, err := stopPhase("ни один агент не допущен (admission HOLD): " + strings.Join(denied, "; "))
+					stopped.NextAction = "restore the refused agent (login/capacity) shown in the blocker, then start a new run; no attempt was spent"
+					return stopped, err
+				}
 				if wait.IsZero() {
 					return stopPhase("лимиты всех агентов исчерпаны; время сброса неизвестно")
 				}
@@ -362,6 +379,9 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 				left = c.PhaseMax
 			}
 			ph.Agent = agent
+			if len(denied) > 0 {
+				ph.Note = "admission fallback: " + strings.Join(denied, "; ")
+			}
 			j.Agent, j.Step, j.NextAction = agent, "agent", "observe roadmap_run_status"
 			ph.Attempts++
 			if err := c.save(j); err != nil {
