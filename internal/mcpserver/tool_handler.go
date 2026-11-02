@@ -14,9 +14,11 @@ import (
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/toolcontract"
+	"mcpshka/internal/toolstats"
 	"os"
 	"reflect"
 	"strings"
+	"time"
 )
 
 // ownFaceIDGrant lists irreversible tools authorized by their own per-task
@@ -103,6 +105,13 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		return result, out, err
 	}
 	wrapped = classifyHandler(wrapped)
+	timed := wrapped
+	wrapped = func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+		start := time.Now()
+		res, out, err := timed(ctx, req, in)
+		toolstats.Default.Record(tool.Name, routeOf(ctx), start, time.Since(start), err != nil || res != nil && res.IsError)
+		return res, out, err
+	}
 	if r.invokers == nil {
 		r.invokers = map[string]toolInvoker{}
 	}

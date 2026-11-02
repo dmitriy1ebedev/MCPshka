@@ -87,7 +87,7 @@ func (r *toolRegistry) invoke(ctx context.Context, in ToolInvokeInput) (ToolInvo
 	if !ok {
 		return ToolInvokeResult{}, fmt.Errorf("unknown tool %q; find it with tool_resolve", in.Name)
 	}
-	res, out, err := invoke(ctx, in.Arguments)
+	res, out, err := invoke(withRoute(ctx, "tool_invoke"), in.Arguments)
 	result := ToolInvokeResult{Tool: in.Name, Output: out}
 	if res != nil {
 		for _, c := range res.Content {

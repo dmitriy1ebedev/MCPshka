@@ -1,0 +1,83 @@
+package mcpserver
+
+import (
+	"context"
+	"sort"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"mcpshka/internal/toolstats"
+)
+
+type toolRouteKey struct{}
+
+// withRoute marks how a call arrived: direct (tools/list), tool_invoke or
+// the exec_start compatibility bridge used by clients with stale schemas.
+func withRoute(ctx context.Context, route string) context.Context {
+	if _, ok := ctx.Value(toolRouteKey{}).(string); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, toolRouteKey{}, route)
+}
+
+func routeOf(ctx context.Context) string {
+	if r, ok := ctx.Value(toolRouteKey{}).(string); ok {
+		return r
+	}
+	return "direct"
+}
+
+type ToolUsageInput struct {
+	Spans int `json:"spans,omitempty" jsonschema:"Recent payload-free spans to include (0..200, default 20)."`
+	Limit int `json:"limit,omitempty" jsonschema:"Tools to list, busiest first (default 60, max 400)."`
+}
+
+type ToolUsageResult struct {
+	WindowStartedAt time.Time         `json:"window_started_at"`
+	Window          string            `json:"window"`
+	Tools           []toolstats.Usage `json:"tools"`
+	Spans           []toolstats.Span  `json:"spans"`
+	Never           int               `json:"never_observed"`
+	Note            string            `json:"note"`
+}
+
+// MCP-065/084/087: process-local telemetry without arguments or results.
+func registerToolUsage(r *toolRegistry) {
+	closed := false
+	addTool(r, &mcp.Tool{
+		Name:        "tool_usage",
+		Description: "Privacy-safe per-tool telemetry since this server process started: calls, errors, compatibility-route calls (tool_invoke / exec bridge), latency buckets and p50/p95/p99, last use, status ACTIVE/RARE/NEVER_OBSERVED and recent payload-free spans. No arguments or results are recorded; NEVER_OBSERVED in a short window is not evidence that a tool is obsolete.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ToolUsageInput) (*mcp.CallToolResult, ToolUsageResult, error) {
+		spans := in.Spans
+		if spans <= 0 || spans > 200 {
+			spans = 20
+		}
+		limit := in.Limit
+		if limit <= 0 || limit > 400 {
+			limit = 60
+		}
+		names := make([]string, 0, len(r.tools))
+		for n := range r.tools {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		started, usage, recent := toolstats.Default.Report(names, spans)
+		out := ToolUsageResult{WindowStartedAt: started, Window: time.Since(started).Round(time.Second).String(), Spans: recent,
+			Note: "process-local window since start; restarts reset it. Use it with audit history before any deprecation."}
+		for _, u := range usage {
+			if u.Status == "NEVER_OBSERVED" {
+				out.Never++
+			}
+		}
+		if len(usage) > limit {
+			usage = usage[:limit]
+		}
+		out.Tools = usage
+		if out.Spans == nil {
+			out.Spans = []toolstats.Span{}
+		}
+		return nil, out, nil
+	})
+}

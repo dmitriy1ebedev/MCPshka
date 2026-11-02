@@ -103,7 +103,7 @@ func (r *toolRegistry) toolInvokeCompat(ctx context.Context, input map[string]an
 	if _, ok := request.Arguments["idempotency_key"]; !ok && command.IdempotencyKey != "" && r.needsRetryKey(request.Name) {
 		request.Arguments["idempotency_key"] = command.IdempotencyKey
 	}
-	out, err := r.invoke(ctx, request)
+	out, err := r.invoke(withRoute(ctx, "exec_compat"), request)
 	if err != nil {
 		return jobs.Snapshot{}, err
 	}

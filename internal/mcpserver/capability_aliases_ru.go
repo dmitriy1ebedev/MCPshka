@@ -78,6 +78,7 @@ var toolAliasesRU = map[string]string{
 	"admin_session_begin":      "фейс face id ссылка подтверждение войти",
 	"admin_session_status":     "статус фейс face id окна",
 	"providers_status":         "площадки квоты лимиты провайдеры",
+	"tool_usage":               "статистика вызовов инструментов задержки",
 	"diag_release_apply":       "обновить установить диаг выкатить новую версию diag",
 	"diag_release_status":      "статус установки диаг",
 	"docker_smoke":             "докер smoke тест образа сборка запуск контейнера упаковка диаг p12",
