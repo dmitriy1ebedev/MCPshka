@@ -9,9 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"mcpshka/internal/policy"
@@ -250,7 +252,34 @@ func parseBranchLine(line string, result *StatusResult) {
 	}
 }
 
+// ErrOwnershipUnverified is Git's refusal of a repository owned by another
+// user ("dubious ownership"). MCPshka never bypasses it with safe.directory;
+// the owner registers the repository instead (MCP-017).
+var ErrOwnershipUnverified = errors.New("GIT_OWNERSHIP_UNVERIFIED")
+
+func ownershipError(name string, stderr []byte) error {
+	if !bytes.Contains(stderr, []byte("dubious ownership")) {
+		return nil
+	}
+	dir := ""
+	if m := dubiousDir.FindSubmatch(stderr); m != nil {
+		dir = string(m[1])
+	}
+	owner := "unknown"
+	if st, err := os.Stat(dir); dir != "" && err == nil {
+		if sys, ok := st.Sys().(*syscall.Stat_t); ok {
+			owner = strconv.FormatUint(uint64(sys.Uid), 10)
+		}
+	}
+	return fmt.Errorf("%s: %w: repository %q is owned by uid %s, not uid %d; next_action: project_repo_adopt path=%s (no safe.directory bypass)", name, ErrOwnershipUnverified, dir, owner, os.Geteuid(), dir)
+}
+
+var dubiousDir = regexp.MustCompile(`dubious ownership in repository at '([^'\n]+)'`)
+
 func commandError(name string, err error, stderr []byte) error {
+	if oerr := ownershipError(name, stderr); oerr != nil {
+		return oerr
+	}
 	msg := strings.TrimSpace(string(stderr))
 	if len(msg) > 500 {
 		msg = msg[:500]

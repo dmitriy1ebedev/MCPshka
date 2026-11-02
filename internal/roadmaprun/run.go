@@ -451,6 +451,16 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 				ph.Note += "; агент завершился: " + aerr.Error()
 			}
 			if ph.Verdict == "PASS" {
+				// MCP-004: the runner, not the agent, closes the accepted
+				// phase in ROADMAP (atomic compare-and-swap write).
+				if c.Goal == "" && it.ID != "" {
+					if n, merr := roadmapnext.MarkDoneFile(c.Roadmap, it); merr != nil {
+						ph.Note += "; ROADMAP not closed: " + merr.Error()
+						j.NextAction = "reconcile ROADMAP " + it.ID + ": mark its items [x] after reviewing the concurrent edit"
+					} else if n > 0 {
+						ph.Note += fmt.Sprintf("; ROADMAP closed %d item(s)", n)
+					}
+				}
 				break
 			}
 			if c.Diagnose != nil {
