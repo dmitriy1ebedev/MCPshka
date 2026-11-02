@@ -14,6 +14,7 @@ import (
 	"mcpshka/internal/searchindex"
 	"mcpshka/internal/workflow"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -43,6 +44,43 @@ type RecoveryDiagnosisResult struct {
 	SimilarCases       []string                    `json:"similar_case_ids,omitempty"`
 	ExperienceState    string                      `json:"experience_state"`
 	Warnings           []string                    `json:"warnings,omitempty"`
+	// MCP-047: a client-reported refusal is classified, and it is never
+	// attributed to MCPshka without a server receipt (job/receipt id).
+	ClientRefusalClass   string `json:"client_refusal_class,omitempty"`
+	ClientNextSafeAction string `json:"client_next_safe_action,omitempty"`
+	ServerReceipt        string `json:"server_receipt,omitempty"`
+}
+
+var (
+	refusalSafety    = regexp.MustCompile(`(?i)safety|unsafe|not allowed to (?:call|run|use)|declin|refus|can't help|cannot help|blocked by (?:the )?(?:assistant|model)`)
+	refusalSchema    = regexp.MustCompile(`(?i)schema|unexpected (?:additional )?propert|validat|invalid (?:argument|param)|unknown tool|tool not found|CLIENT_SCHEMA_STALE`)
+	refusalAuth      = regexp.MustCompile(`(?i)unauthori[sz]ed|\b401\b|\b403\b|forbidden|oauth|token expired|re-?authenticat|login`)
+	refusalPolicy    = regexp.MustCompile(`(?i)POLICY_DENIED|approval|face id|admin_session|HOLD|lease`)
+	refusalTransport = regexp.MustCompile(`(?i)timeout|timed out|connection|network|\b50[234]\b|EOF|reset by peer|unreachable|disconnected`)
+	receiptID        = regexp.MustCompile(`\b(?:job|receipt|idempotency)[ _-]?(?:id)?[":= ]+[0-9a-z]{6,}`)
+)
+
+// classifyClientRefusal returns the refusal class, its next safe action and
+// whether the text names a server receipt. Order matters: a server policy
+// verdict wins over a generic word like "refused".
+func classifyClientRefusal(text string) (class, next, receipt string) {
+	receipt = "none_reported: do not attribute the refusal to MCPshka; the call may never have reached the server"
+	if receiptID.MatchString(text) {
+		receipt = "reported: reconcile it with job_status/idempotency_status before any retry"
+	}
+	switch {
+	case refusalPolicy.MatchString(text):
+		return "policy", "follow the server next_action (approval/lease/Face ID); do not retry with another tool to bypass it", receipt
+	case refusalSchema.MatchString(text):
+		return "schema_mismatch", "tool_resolve for the exact schema, then tool_invoke(name, arguments)", receipt
+	case refusalAuth.MatchString(text):
+		return "auth", "refresh the client connector/OAuth login; nothing on the server changed", receipt
+	case refusalTransport.MatchString(text):
+		return "transport", "treat the effect as UNKNOWN: probe with the same idempotency_key before retrying", receipt
+	case refusalSafety.MatchString(text):
+		return "tool_safety", "client-side refusal before dispatch: continue diagnosis with read-only tools (capabilities_bootstrap, health_snapshot); do not stop the whole task", receipt
+	}
+	return "unknown", "continue with read-only diagnosis; record the exact client text and time", receipt
 }
 
 func recoveryDiagnosis(ctx context.Context, m *jobs.Manager, s *projectlease.Service, in RecoveryDiagnosisInput) (RecoveryDiagnosisResult, error) {
@@ -149,6 +187,7 @@ func recoveryDiagnosis(ctx context.Context, m *jobs.Manager, s *projectlease.Ser
 	}
 	if in.ReportedError != "" {
 		out.ClientReportSHA256 = yieldHash(in.ReportedError)
+		out.ClientRefusalClass, out.ClientNextSafeAction, out.ServerReceipt = classifyClientRefusal(in.ReportedError)
 		report := recoverydiagnosis.Diagnose(recoverydiagnosis.Evidence{JobKnown: true, JobState: "interaction_failed", Log: in.ReportedError})
 		for _, f := range report.Findings {
 			seen := false
