@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 
@@ -54,6 +55,41 @@ type ProjectContext struct {
 	DeploymentPending        bool                  `json:"deployment_pending"`
 	DeploymentReconciliation deploy.Reconciliation `json:"deployment_reconciliation"`
 	Warnings                 []string              `json:"warnings,omitempty"`
+	// NextActions turns each warning into the exact next call (MCP-036).
+	NextActions []string `json:"next_actions,omitempty"`
+}
+
+// contextNextActions maps warnings to concrete, read-first next steps.
+func contextNextActions(requested string, out ProjectContext) []string {
+	var next []string
+	if requested != "" && filepath.Clean(requested) != out.Root {
+		next = append(next, "use the repository root path="+out.Root+" (requested "+filepath.Clean(requested)+")")
+	}
+	for _, w := range out.Warnings {
+		switch w {
+		case "reusable_profile_unavailable", "test_strategy_unavailable":
+			next = append(next, "project_onboard_preview path="+out.Root+" → review → project_onboard")
+		case "git_status_unavailable", "git_revision_unavailable":
+			next = append(next, "git_status path="+out.Root+"; on GIT_OWNERSHIP_UNVERIFIED or outside allowed roots: project_repo_preview path="+out.Root)
+		case "roadmap_missing":
+			next = append(next, "no ROADMAP.md at "+out.Root+": pass an explicit goal (roadmap_run goal=...) or create ROADMAP.md")
+		case "dirty_or_incomplete_inspection_requires_reconciliation":
+			next = append(next, "git_diff path="+out.Root+" — reconcile unknown work before writing; never reset it")
+		case "deployment_reconciliation_hold":
+			next = append(next, "project_deploy_reconcile — deployment evidence is HOLD")
+		case "claimed_roadmap_changed":
+			next = append(next, "workflow_status for claim "+claimID(out)+" — ROADMAP changed under the claim")
+		}
+	}
+	sort.Strings(next)
+	return slices.Compact(next)
+}
+
+func claimID(out ProjectContext) string {
+	if out.Claim == nil {
+		return ""
+	}
+	return out.Claim.ID
 }
 
 // A deployment evidence failure must not blind the read-only AI handoff.
@@ -157,6 +193,7 @@ func projectContext(m *jobs.Manager, in ProjectContextInput) (ProjectContext, er
 		out.DeployProfile = "mcpshka-native"
 		out.VerifyProfile = "mcpshka-native"
 	}
+	out.NextActions = contextNextActions(in.Path, out)
 	raw, err := json.Marshal(out)
 	if err != nil || len(raw) > 32768 {
 		return ProjectContext{}, errors.New("project context exceeds 32 KiB evidence budget")

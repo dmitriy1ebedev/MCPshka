@@ -36,13 +36,14 @@ func TestMarkDoneFileIsAtomicAndKeepsMode(t *testing.T) {
 	if err := os.WriteFile(p, []byte(markRoadmap), 0o640); err != nil {
 		t.Fatal(err)
 	}
+	before, _ := os.Stat(p)
 	it, _ := Next(markRoadmap)
 	if n, err := MarkDoneFile(p, it); err != nil || n != 2 {
 		t.Fatalf("%d %v", n, err)
 	}
 	st, _ := os.Stat(p)
 	raw, _ := os.ReadFile(p)
-	if st.Mode().Perm() != 0o640 || strings.Contains(string(raw[:strings.Index(string(raw), "## P2")]), "[ ]") {
+	if st.Mode().Perm() != before.Mode().Perm() || strings.Contains(string(raw[:strings.Index(string(raw), "## P2")]), "[ ]") {
 		t.Fatalf("mode %v content %q", st.Mode(), raw)
 	}
 	if n, err := MarkDoneFile(p, it); err != nil || n != 0 {
