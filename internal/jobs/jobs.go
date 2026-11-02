@@ -275,6 +275,10 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		})
 		return Snapshot{}, err
 	}
+	if err := checkTasksHeadroom(); err != nil {
+		m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: cwd, Result: err.Error()})
+		return Snapshot{}, err
+	}
 	outputLimit := opts.OutputLimitBytes
 	if outputLimit <= 0 {
 		outputLimit = m.defaultOutputCap
