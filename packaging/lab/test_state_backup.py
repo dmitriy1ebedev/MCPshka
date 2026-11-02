@@ -27,7 +27,7 @@ class BackupTests(unittest.TestCase):
    module.ROOT=pathlib.Path(td);state=module.state
    state.atomic(module.ROOT/'jobs/a/metadata.json',b'{"id":"a","state":"done"}')
    state.atomic(module.ROOT/'jobs/a/stdout.log',b'private fixture\n');state.activate(module.ROOT)
-   identifier='a'*32;module.save(identifier,{'id':identifier,'state':'queued'})
+   identifier='a'*32;module.save(identifier,{'id':identifier,'state':'queued','created_at':'2026-11-02T10:00:00Z'})
    module.token=lambda cfg:'mock';uploaded=[]
    def api(url,token,data=None,content_type=None):
     if data is not None:
@@ -39,7 +39,12 @@ class BackupTests(unittest.TestCase):
    result=module.worker(identifier)
    self.assertEqual(result['state'],'verified');self.assertEqual(len(uploaded),1)
    self.assertEqual(result['ciphertext_sha256'],hashlib.sha256(uploaded[0]).hexdigest())
+   self.assertGreater(result['rpo_seconds'],0)
    result=module.worker(identifier,True);self.assertEqual(result['restored_records'],2)
+   # MCP-071: measured RTO, RPO from created_at and the restored schema version.
+   self.assertIsInstance(result['rto_seconds'],float);self.assertGreaterEqual(result['rto_seconds'],0)
+   self.assertIn('schema_version',result);self.assertIsInstance(result['schema_version'],int)
+   self.assertIn('rpo_seconds',result)
    self.assertEqual(list((module.ROOT/'backup-work').iterdir()),[])
  def test_restore_failure_reports_safe_status_without_credentials(self):
   source=SOURCE.read_text().replace('/usr/local/libexec/mcpshka-state-store.py',str(SOURCE.with_name('state-store.py').resolve()))

@@ -133,7 +133,7 @@ def excerpt(text, secret):
     out = []
     for raw in text.splitlines():
         line = STAMP.sub("", raw).strip()
-        if line and SIGNAL.search(line):
+        if line and (SIGNAL.search(line) or ENV_LINE.search(line)):
             line = redact(line, secret)
             if not out or out[-1] != line:
                 out.append(line)
@@ -182,6 +182,34 @@ def fit(diag):
     return diag
 
 
+# MCP-038: separate infrastructure failures (runner setup, package mirror,
+# network) from product test failures, so a transient forge outage gets one
+# bounded rerun instead of being reported as a broken product.
+ENV_STEP = re.compile(r"(?i)set ?up job|checkout|setup[- ]go|install|apt|dependencies|runner|cache|container")
+ENV_LINE = re.compile(r"(?i)could not resolve host|temporary failure in name resolution|connection (?:timed out|refused|reset)|"
+                      r"tls handshake|unable to (?:connect|fetch|access)|failed to fetch|\b50[234]\b|"
+                      r"lost communication with the server|no space left on device|i/o timeout|"
+                      r"network is unreachable|context deadline exceeded \(client\.timeout")
+TEST_LINE = re.compile(r"--- FAIL|^FAIL\b|^panic:|_test\.go:\d+|\[build failed\]")
+
+
+def classify(diag):
+    """failure_class ENV_FAILURE | TEST_FAILURE | UNKNOWN with a next action."""
+    failed = [j for j in diag.get("jobs", []) if j.get("status") == "failure"]
+    lines = [l for j in failed for l in j.get("excerpt", [])]
+    if any(TEST_LINE.search(l) for l in lines):
+        diag["failure_class"] = "TEST_FAILURE"
+        diag["next_action"] = "fix the failing tests shown in the excerpt; do not rerun"
+    elif failed and (any(ENV_LINE.search(l) for l in lines) or
+                     all(j.get("failed_steps") and all(ENV_STEP.search(s) for s in j["failed_steps"]) for j in failed)):
+        diag["failure_class"] = "ENV_FAILURE"
+        diag["next_action"] = "infrastructure failure, not a product test failure: forge_ci mode=rerun once; if it repeats, report the provider outage"
+    else:
+        diag["failure_class"] = "UNKNOWN"
+        diag["next_action"] = "read the failed job log before deciding; do not mark the product broken or green"
+    return diag
+
+
 def diagnose(get, run_id, secret):
     try:
         with get(URL + "/" + str(run_id) + "/jobs") as res:
@@ -200,7 +228,7 @@ def diagnose(get, run_id, secret):
                         job["log_truncated"] = True
             except Exception:
                 job["log_code"] = "log_unavailable"
-        return fit({"run_id": run_id, "jobs": jobs})
+        return fit(classify({"run_id": run_id, "jobs": jobs}))
     except urllib.error.HTTPError as exc:
         return {"run_id": run_id, "code": "http_" + str(exc.code)}
     except Exception as exc:

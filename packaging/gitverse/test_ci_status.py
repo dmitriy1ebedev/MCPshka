@@ -167,6 +167,20 @@ class TestFailureDiagnosis(unittest.TestCase):
         self.assertLessEqual(len(failed[0]["excerpt"]), m.MAX_LINES)
         self.assertTrue(all(len(x) <= m.MAX_LINE for x in failed[0]["excerpt"]))
 
+    def test_runner_setup_failure_is_env_failure(self):
+        jobs = {"jobs": [{"id": 8, "name": "build", "status": "failure",
+                          "steps": [{"name": "Set up job", "status": "failure"}]}]}
+        log = b"2026-11-02T10:00:00Z E: Failed to fetch http://mirror.yandex.ru/debian/dists: Could not resolve host\n"
+        routes = {m.URL + "/42/jobs": __import__("json").dumps(jobs).encode(), m.JOBS_URL + "/8/logs": log}
+        value = m.diagnose(self.get(routes), 42, SECRET)
+        self.assertEqual(value["failure_class"], "ENV_FAILURE")
+        self.assertIn("rerun once", value["next_action"])
+
+    def test_test_failure_is_never_env_failure(self):
+        value = m.diagnose(self.get(self.routes()), 42, SECRET)
+        self.assertEqual(value["failure_class"], "TEST_FAILURE")
+        self.assertIn("do not rerun", value["next_action"])
+
     def test_worst_case_report_fits_forgeci_budget(self):
         noisy = "\n".join("--- FAIL: T%d %s" % (i, "y" * 400) for i in range(5000)).encode()
         jobs = {"total_count": 20, "jobs": [{"id": i, "name": "j" * 200, "status": "failure",

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Pinned root helper. Broker can only start/probe/verify an opaque backup ID."""
-import configparser, hashlib, importlib.util, json, os, pathlib, re, shutil, sqlite3, subprocess, sys, tarfile, tempfile, time, urllib.request, urllib.error
+import calendar, configparser, hashlib, importlib.util, json, os, pathlib, re, shutil, sqlite3, subprocess, sys, tarfile, tempfile, time, urllib.request, urllib.error
 sys.dont_write_bytecode=True
 ROOT=pathlib.Path('/var/lib/mcpshka')
 PROFILE=pathlib.Path('/etc/mcpshka/state-backup.json')
@@ -119,7 +119,15 @@ def verify(identifier,cfg,receipt,temp):
  subprocess.run(['/usr/local/libexec/mcpshka-age','-d','-i',cfg['identity_ref'],'-o',str(archive),str(ciphertext)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True,timeout=15)
  if hashlib.sha256(archive.read_bytes()).hexdigest()!=receipt['archive_sha256']:raise ValueError('decrypted archive mismatch')
  restored=unpack(archive,temp/'restored')
+ with sqlite3.connect('file:'+str(temp/'restored'/'state.db')+'?mode=ro',uri=True) as db:restored['schema_version']=db.execute('PRAGMA user_version').fetchone()[0]
  return restored
+
+def measured(receipt,started,result):
+ # MCP-071: RPO = age of the restorable data when verified (what a restore
+ # now would lose); RTO = measured download+decrypt+restore-verify time.
+ now=time.time();receipt.update(rto_seconds=round(time.monotonic()-started,3),schema_version=result.get('schema_version'))
+ try:receipt['rpo_seconds']=max(0,int(now-calendar.timegm(time.strptime(receipt['created_at'],'%Y-%m-%dT%H:%M:%SZ'))))
+ except (KeyError,ValueError):receipt['rpo_seconds']=None
 
 def worker(identifier,restore=False):
  receipt=get(identifier);cfg=profile();
@@ -130,7 +138,7 @@ def worker(identifier,restore=False):
  with tempfile.TemporaryDirectory(prefix=identifier+'-',dir=scratch) as td:
   temp=pathlib.Path(td)
   if restore:
-   result=verify(identifier,cfg,receipt,temp)
+   started=time.monotonic();result=verify(identifier,cfg,receipt,temp);measured(receipt,started,result)
    # No overwrite/activation: restore verifies a fresh isolated destination.
    receipt.update(restore_state='verified',restore_verified_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),restored_records=result['records'])
    for field in ('restore_error','error_class','http_status','error_reason'):receipt.pop(field,None)
@@ -155,7 +163,7 @@ def worker(identifier,restore=False):
    file_id=response['id']
    if not re.fullmatch(r'[A-Za-z0-9_-]{10,128}',file_id):raise ValueError('invalid file id')
    receipt.update(file_id=file_id,state='uploaded');save(identifier,receipt)
-   result=verify(identifier,cfg,receipt,temp)
+   started=time.monotonic();result=verify(identifier,cfg,receipt,temp);measured(receipt,started,result)
    receipt.update(state='verified',restore_verified_at=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime()),restored_records=result['records'])
   save(identifier,receipt)
  return receipt
