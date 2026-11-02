@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -30,6 +31,15 @@ type AgentTaskCancelInput struct {
 	SessionID      string `json:"admin_session_id" jsonschema:"Active Face ID window."`
 	ID             string `json:"id" jsonschema:"Task id from agent_task."`
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key."`
+}
+
+type AgentTaskListInput struct {
+	Path   string `json:"path,omitempty" jsonschema:"Only tasks of this repository."`
+	Agent  string `json:"agent,omitempty" jsonschema:"codex or claude."`
+	State  string `json:"state,omitempty" jsonschema:"QUEUED, running, done, failed, quota, unknown, cancelled or interrupted."`
+	Since  string `json:"since,omitempty" jsonschema:"RFC3339: tasks started at or after."`
+	Cursor string `json:"cursor,omitempty" jsonschema:"next_cursor of the previous page."`
+	Limit  int    `json:"limit,omitempty" jsonschema:"1..50, default 20."`
 }
 
 type AgentTaskStatusInput struct {
@@ -97,6 +107,22 @@ func registerAgentTools(r *toolRegistry) {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in AgentTaskStatusInput) (*mcp.CallToolResult, agents.Task, error) {
 		t, err := agents.ReadTask(in.ID)
 		return nil, agents.MarkInterrupted(t, hostBootTime()), err
+	})
+	addTool(r, &mcp.Tool{
+		Name:        "agent_task_list",
+		Description: "Page the durable delegated-agent task records newest first, filtered by path/agent/state/since (server-side; cursor=next_cursor). complete=false means some records were unreadable. Each task carries next_action; open one with agent_task_status or continue it with agent_task resume_of.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in AgentTaskListInput) (*mcp.CallToolResult, agents.TaskPage, error) {
+		f := agents.ListFilter{Path: in.Path, Agent: in.Agent, State: in.State}
+		if in.Since != "" {
+			since, err := time.Parse(time.RFC3339, in.Since)
+			if err != nil {
+				return nil, agents.TaskPage{}, errors.New("since must be RFC3339")
+			}
+			f.Since = since
+		}
+		page, err := agents.ListTasks(f, in.Cursor, in.Limit, hostBootTime())
+		return nil, page, err
 	})
 	addTool(r, &mcp.Tool{
 		Name:        "agent_task_cancel",

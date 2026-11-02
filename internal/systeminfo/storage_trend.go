@@ -28,17 +28,23 @@ type StorageDirectory struct {
 	BytesPerHour float64 `json:"bytes_per_hour,omitempty"`
 }
 type StorageTrend struct {
-	CapturedAt     time.Time          `json:"captured_at"`
-	Complete       bool               `json:"complete"`
-	Reason         string             `json:"reason,omitempty"`
-	Total          uint64             `json:"total"`
-	Free           uint64             `json:"free"`
-	Reserve        uint64             `json:"reserve"`
-	BytesPerHour   float64            `json:"bytes_per_hour,omitempty"`
-	HoursToReserve float64            `json:"hours_to_reserve,omitempty"`
-	HoursToFull    float64            `json:"hours_to_full,omitempty"`
-	Warning        bool               `json:"warning"`
-	TrendKnown     bool               `json:"trend_known"`
+	CapturedAt     time.Time `json:"captured_at"`
+	Complete       bool      `json:"complete"`
+	Reason         string    `json:"reason,omitempty"`
+	Total          uint64    `json:"total"`
+	Free           uint64    `json:"free"`
+	Reserve        uint64    `json:"reserve"`
+	BytesPerHour   float64   `json:"bytes_per_hour,omitempty"`
+	HoursToReserve float64   `json:"hours_to_reserve,omitempty"`
+	HoursToFull    float64   `json:"hours_to_full,omitempty"`
+	Warning        bool      `json:"warning"`
+	TrendKnown     bool      `json:"trend_known"`
+	// Confidence of the growth forecast (MCP-024): HIGH = both samples are
+	// complete and 2..48 h apart; MEDIUM = comparable but short or with a
+	// partial directory scan; LOW = no comparable trend. Only HIGH/MEDIUM
+	// forecasts raise Warning; a LOW forecast is advisory.
+	Confidence     string             `json:"confidence"`
+	ForecastReason string             `json:"forecast_reason,omitempty"`
 	Top            []StorageDirectory `json:"top"`
 	Growing        []StorageDirectory `json:"growing"`
 }
@@ -52,6 +58,16 @@ func storageTrend(old, now StorageSample) StorageTrend {
 	hours := now.At.Sub(old.At).Hours()
 	comparable := old.Total == now.Total && hours >= 0.5 && hours <= 48
 	r.TrendKnown = comparable
+	switch {
+	case !comparable:
+		r.Confidence, r.ForecastReason = "LOW", "no comparable earlier sample (needs same disk, 0.5..48 h apart)"
+	case hours < 2:
+		r.Confidence, r.ForecastReason = "MEDIUM", "samples less than 2 h apart; short bursts dominate the rate"
+	case !old.Complete || !now.Complete:
+		r.Confidence, r.ForecastReason = "MEDIUM", "free space is exact but the directory scan was partial; growing directories are lower bounds"
+	default:
+		r.Confidence = "HIGH"
+	}
 	if comparable && old.Free > now.Free {
 		r.BytesPerHour = float64(old.Free-now.Free) / hours
 		r.HoursToFull = float64(now.Free) / r.BytesPerHour

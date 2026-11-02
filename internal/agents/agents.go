@@ -45,10 +45,10 @@ func IsQuota(err error) (*QuotaError, bool) {
 }
 
 var (
-	codexReset  = regexp.MustCompile(`try again at (\d{1,2}):(\d{2})\s*([AP]M)`)
+	codexReset = regexp.MustCompile(`try again at (\d{1,2}):(\d{2})\s*([AP]M)`)
 	// Multi-day limits print a date: "try again at Nov 6th, 2026 10:20 AM"
 	// (MCP-007: the dated form was reported as an unknown reset).
-	codexDated = regexp.MustCompile(`try again at ([A-Z][a-z]{2})[a-z]*\.? (\d{1,2})(?:st|nd|rd|th)?,? (\d{4}),? (\d{1,2}):(\d{2})\s*([AP]M)`)
+	codexDated  = regexp.MustCompile(`try again at ([A-Z][a-z]{2})[a-z]*\.? (\d{1,2})(?:st|nd|rd|th)?,? (\d{4}),? (\d{1,2}):(\d{2})\s*([AP]M)`)
 	claudeReset = regexp.MustCompile(`(?i)resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)`)
 	quotaText   = regexp.MustCompile(`(?i)usage limit|session limit|rate limit reached|limit reached`)
 )
