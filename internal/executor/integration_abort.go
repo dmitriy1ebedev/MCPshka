@@ -122,7 +122,10 @@ func (c *Controller) observeProtectedNoEffect(ctx context.Context, parent string
 	if err != nil && !os.IsNotExist(err) {
 		return ErrHold
 	}
-	if err == nil && head != a.Request.TargetHead {
+	// The pinned target head may be stale (another item advanced the branch,
+	// MCP-101): with no effect intent and no receipt, only the candidate itself
+	// on the branch is evidence that this worker published.
+	if err == nil && head != a.Request.TargetHead && head == a.Request.Commit {
 		return ErrHold
 	}
 	if _, err := c.protectedRepositoryBirth(ctx, parent, a.Repository, owner); err != nil {

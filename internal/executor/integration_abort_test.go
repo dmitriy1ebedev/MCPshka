@@ -102,13 +102,17 @@ func TestIntegrationAbortRecoversCompletionBeforeClaimCAS(t *testing.T) {
 	}
 }
 func TestProtectedAbortNoEffectPhysicalEvidence(t *testing.T) {
-	for _, kind := range []string{"empty", "old-head", "candidate-head", "effect-intent", "corrupt-head"} {
+	for _, kind := range []string{"empty", "old-head", "advanced-head", "candidate-head", "effect-intent", "corrupt-head"} {
 		t.Run(kind, func(t *testing.T) {
 			c, parent, a, root := protectedInitialFixture(t)
 			ctx := context.Background()
 			switch kind {
 			case "old-head":
 				if e := publishProtectedRef(ctx, root, "refs/heads/main", a.Request.TargetHead, true); e != nil {
+					t.Fatal(e)
+				}
+			case "advanced-head":
+				if e := publishProtectedRef(ctx, root, "refs/heads/main", strings.Repeat("c", 40), true); e != nil {
 					t.Fatal(e)
 				}
 			case "candidate-head":
@@ -125,7 +129,7 @@ func TestProtectedAbortNoEffectPhysicalEvidence(t *testing.T) {
 				}
 			}
 			err := c.observeProtectedNoEffect(ctx, parent, a, uint32(os.Geteuid()))
-			if kind == "empty" || kind == "old-head" {
+			if kind == "empty" || kind == "old-head" || kind == "advanced-head" {
 				if err != nil {
 					t.Fatal(err)
 				}
