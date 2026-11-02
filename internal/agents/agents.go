@@ -46,12 +46,28 @@ func IsQuota(err error) (*QuotaError, bool) {
 
 var (
 	codexReset  = regexp.MustCompile(`try again at (\d{1,2}):(\d{2})\s*([AP]M)`)
+	// Multi-day limits print a date: "try again at Nov 6th, 2026 10:20 AM"
+	// (MCP-007: the dated form was reported as an unknown reset).
+	codexDated = regexp.MustCompile(`try again at ([A-Z][a-z]{2})[a-z]*\.? (\d{1,2})(?:st|nd|rd|th)?,? (\d{4}),? (\d{1,2}):(\d{2})\s*([AP]M)`)
 	claudeReset = regexp.MustCompile(`(?i)resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)`)
 	quotaText   = regexp.MustCompile(`(?i)usage limit|session limit|rate limit reached|limit reached`)
 )
 
 // parseReset turns "10:17 PM" style times into the next such moment.
 func parseReset(text string, now time.Time) time.Time {
+	if d := codexDated.FindStringSubmatch(text); d != nil {
+		if month, err := time.Parse("Jan", d[1]); err == nil {
+			h := atoi(d[4]) % 12
+			if d[6] == "PM" {
+				h += 12
+			}
+			t := time.Date(atoi(d[3]), month.Month(), atoi(d[2]), h, atoi(d[5]), 0, 0, now.Location())
+			if t.After(now) {
+				return t
+			}
+		}
+		return time.Time{}
+	}
 	m := codexReset.FindStringSubmatch(text)
 	if m == nil {
 		if c := claudeReset.FindStringSubmatch(text); c != nil {
