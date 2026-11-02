@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -22,6 +23,7 @@ import (
 	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/mcpserver"
 	"mcpshka/internal/policy"
+	"mcpshka/internal/quality"
 	"mcpshka/internal/releaseprep"
 	"mcpshka/internal/roadmaprun"
 	"mcpshka/internal/roadmapscan"
@@ -248,6 +250,26 @@ func main() {
 			os.Exit(1)
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(report)
+	case "quality":
+		// MCP-059 (CI only): quality ROOT MODULE COVERPROFILE TESTS_PASSED(0|1) CRAP_MAX FILE...
+		if len(os.Args) < 8 {
+			fmt.Fprintln(os.Stderr, "usage: mcpshka quality ROOT MODULE COVERPROFILE TESTS_PASSED CRAP_MAX FILE...")
+			os.Exit(2)
+		}
+		limit, err := strconv.ParseFloat(os.Args[6], 64)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "quality: CRAP_MAX:", err)
+			os.Exit(2)
+		}
+		funcs, err := quality.Report(os.Args[2], os.Args[3], os.Args[4], os.Args[5] == "1", os.Args[7:])
+		if err == nil {
+			_ = json.NewEncoder(os.Stdout).Encode(funcs)
+			err = quality.Gate(funcs, limit)
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "api-surface":
 		// MCP-068: exported API + test names; diff base vs head of a refactor.
 		root := "."
@@ -265,7 +287,7 @@ func main() {
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|api-surface|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|api-surface|quality|version]\n")
 		os.Exit(2)
 	}
 }
