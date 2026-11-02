@@ -248,12 +248,24 @@ func main() {
 			os.Exit(1)
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(report)
+	case "api-surface":
+		// MCP-068: exported API + test names; diff base vs head of a refactor.
+		root := "."
+		if len(os.Args) > 2 {
+			root = os.Args[2]
+		}
+		lines, err := archreport.Surface(root)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "api-surface:", err)
+			os.Exit(1)
+		}
+		fmt.Println(strings.Join(lines, "\n"))
 	case "state-store-support":
 		fmt.Println("sqlite-v1")
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|api-surface|version]\n")
 		os.Exit(2)
 	}
 }
