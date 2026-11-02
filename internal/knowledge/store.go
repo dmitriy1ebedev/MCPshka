@@ -138,7 +138,9 @@ func valid(r Record) error {
 		if rounded%time.Minute == 0 {
 			duration = strings.TrimSuffix(duration, "0s")
 		}
-		return invalid("timestamp", "in the future by "+duration+" (limit 1m)")
+		// MCP-110: a client sent local MSK time with a Z suffix; name the server
+		// clock so the caller can correct the zone instead of guessing.
+		return invalid("timestamp", "in the future by "+duration+" (limit 1m); server time is "+time.Now().UTC().Format(time.RFC3339)+": send UTC with Z or an explicit offset such as +03:00")
 	}
 	if len(r.Fields) == 0 || len(r.Fields) > 128 {
 		return invalid("fields", "requires 1 to 128 entries")

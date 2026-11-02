@@ -90,6 +90,7 @@ func Recent(path string, boot time.Time) ([]Journal, bool, error) {
 		if j.Blocker == "" {
 			j.Blocker = j.StopReason
 		}
+		j.Blocker = readableBlocker(j.Blocker)
 		j.StopReason = ""
 		compact := func(value string, limit int) string {
 			if len(value) > limit {

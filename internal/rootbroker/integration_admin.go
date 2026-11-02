@@ -15,6 +15,8 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -495,6 +497,7 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 		return nil, executor.Hold(failure.FencedUnknown, "PREPARE_SCHEDULE_UNVERIFIED", "rootbroker.startModulePrepare.schedule", "preparation scheduling unverified; inspect unit before retry", err)
 	}
 	resetEarlierAttempts(ctx, args)
+	resetStaleAdminUnits(ctx, time.Now())
 	return json.Marshal(out)
 }
 
@@ -526,6 +529,56 @@ func resetEarlierAttempts(ctx context.Context, args []string) {
 	cmd := exec.CommandContext(child, "/usr/bin/systemctl", append([]string{"reset-failed", "--quiet"}, units...)...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	_ = cmd.Run()
+}
+
+// adminUnitRetention is how long a failed integration-admin unit stays as
+// polling evidence; afterwards nobody polls it and it only kept
+// `systemctl --failed` and MOTD red (MCP-107).
+const adminUnitRetention = time.Hour
+
+var adminUnitName = regexp.MustCompile(`^mcpshka-integration-admin-[a-f0-9]{32}\.service$`)
+
+// staleAdminUnits selects failed admin units that entered the inactive state
+// before the retention window. Unknown timestamps are kept.
+func staleAdminUnits(failed map[string]time.Time, now time.Time) []string {
+	var out []string
+	for unit, at := range failed {
+		if adminUnitName.MatchString(unit) && !at.IsZero() && now.Sub(at) > adminUnitRetention {
+			out = append(out, unit)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func resetStaleAdminUnits(ctx context.Context, now time.Time) {
+	child, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	env := []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
+	list := exec.CommandContext(child, "/usr/bin/systemctl", "list-units", "--failed", "--plain", "--no-legend", "--no-pager", "mcpshka-integration-admin-*")
+	list.Env = env
+	raw, err := list.Output()
+	if err != nil {
+		return
+	}
+	failed := map[string]time.Time{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if f := strings.Fields(line); len(f) > 0 && adminUnitName.MatchString(f[0]) && len(failed) < 32 {
+			show := exec.CommandContext(child, "/usr/bin/systemctl", "show", "-p", "InactiveEnterTimestamp", "--value", "--timestamp=unix", f[0])
+			show.Env = env
+			ts, err := show.Output()
+			var at time.Time
+			if sec, perr := strconv.ParseInt(strings.TrimPrefix(strings.TrimSpace(string(ts)), "@"), 10, 64); err == nil && perr == nil && sec > 0 {
+				at = time.Unix(sec, 0)
+			}
+			failed[f[0]] = at
+		}
+	}
+	if units := staleAdminUnits(failed, now); len(units) > 0 {
+		reset := exec.CommandContext(child, "/usr/bin/systemctl", append([]string{"reset-failed", "--quiet"}, units...)...)
+		reset.Env = env
+		_ = reset.Run()
+	}
 }
 
 func preparationLog(ctx context.Context, state modulePrepareState, read func(context.Context, string) (string, error)) modulePrepareState {

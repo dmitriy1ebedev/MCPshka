@@ -12,7 +12,7 @@ func TestMetadataValidationDetails(t *testing.T) {
 		name, want string
 		change     func(*Record)
 	}{
-		{"future", "metadata.timestamp: in the future by 3m (limit 1m)", func(r *Record) { r.Timestamp = time.Now().Add(3 * time.Minute) }},
+		{"future", "metadata.timestamp: in the future by 3m (limit 1m); server time is ", func(r *Record) { r.Timestamp = time.Now().Add(3 * time.Minute) }},
 		{"missing", "metadata.provenance: required", func(r *Record) { r.Provenance = "" }},
 		{"control", "metadata.source: contains control characters", func(r *Record) { r.Source = "PRIVATE\nVALUE" }},
 		{"length", "metadata.scope: exceeds 256 bytes", func(r *Record) { r.Scope = strings.Repeat("PRIVATE", 100) }},
@@ -27,7 +27,7 @@ func TestMetadataValidationDetails(t *testing.T) {
 			r := normalize(record("valid"))
 			tc.change(&r)
 			err := valid(r)
-			if !errors.Is(err, ErrInvalid) || err.Error() != tc.want {
+			if !errors.Is(err, ErrInvalid) || !strings.HasPrefix(err.Error(), tc.want) {
 				t.Fatalf("got %v; want %s", err, tc.want)
 			}
 			if strings.Contains(err.Error(), "PRIVATE") {

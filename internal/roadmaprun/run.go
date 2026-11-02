@@ -231,6 +231,7 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 		if cause := context.Cause(ctx); cause != nil {
 			reason += "; " + cause.Error()
 		}
+		reason = readableBlocker(reason)
 		j.State, j.StopReason = "stopped", reason
 		j.Step, j.Blocker, j.NextAction = "blocked", reason, reason
 		return j, c.save(j)

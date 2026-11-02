@@ -84,13 +84,22 @@ func failedUnits(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseFailedUnits(string(out)), nil
+}
+
+// parseFailedUnits reads `systemctl list-units --failed --plain` rows
+// (UNIT LOAD ACTIVE SUB …). A masked unit was retired on purpose (MCP-106:
+// openvpn@mandatory after the move to Lane) and is not a live problem.
+func parseFailedUnits(out string) []string {
 	var units []string
-	for _, line := range strings.Split(string(out), "\n") {
-		if f := strings.Fields(line); len(f) > 0 && len(units) < 64 {
-			units = append(units, f[0])
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) == 0 || len(units) >= 64 || (len(f) > 1 && f[1] == "masked") {
+			continue
 		}
+		units = append(units, f[0])
 	}
-	return units, nil
+	return units
 }
 
 // StoppedOnPurpose: a clean exit (code 0, or 143 from docker stop's SIGTERM)
@@ -170,7 +179,7 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 	if units, err := failedUnits(ctx); err == nil {
 		for _, u := range units {
 			p := TriageProblem{Severity: "warning", Kind: "failed_unit", Subject: u, Evidence: "systemd unit in failed state"}
-			if strings.HasPrefix(u, "mcpshka-executor-") || strings.HasPrefix(u, "mcpshka-recipe-prepare-") || strings.HasPrefix(u, "mcpshka-lease-recovery-") {
+			if strings.HasPrefix(u, "mcpshka-executor-") || strings.HasPrefix(u, "mcpshka-recipe-prepare-") || strings.HasPrefix(u, "mcpshka-lease-recovery-") || strings.HasPrefix(u, "mcpshka-integration-admin-") || strings.HasPrefix(u, "mcpshka-agent-task-") {
 				p.Severity, p.Note = "info", "finished MCPshka worker unit; evidence only, cleared on the next fence"
 			} else if services.StatusAllowed(u) {
 				p.Action = &TriageAction{Tool: "journal_read", Args: map[string]any{"service": u}, Approval: "none"}
