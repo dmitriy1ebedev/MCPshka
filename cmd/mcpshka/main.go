@@ -15,6 +15,7 @@ import (
 	"mcpshka/internal/agentguide"
 	"mcpshka/internal/agents"
 	"mcpshka/internal/approval"
+	"mcpshka/internal/archreport"
 	"mcpshka/internal/controlplane"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/forgeci"
@@ -235,12 +236,24 @@ func main() {
 	case "project-adopt":
 		// Run by the root broker in a bounded unit under the Face ID window.
 		runProjectAdopt(os.Args[2:])
+	case "arch-report":
+		// MCP-061: read-only package graph of a Go module source tree.
+		root := "."
+		if len(os.Args) > 2 {
+			root = os.Args[2]
+		}
+		report, err := archreport.Build(root)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "arch-report:", err)
+			os.Exit(1)
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(report)
 	case "state-store-support":
 		fmt.Println("sqlite-v1")
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|version]\n")
 		os.Exit(2)
 	}
 }
