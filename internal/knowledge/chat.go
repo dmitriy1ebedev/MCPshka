@@ -84,7 +84,12 @@ func (s *Store) ImportChat(reader io.Reader, format, source, digest string) ([]s
 	}
 	lr := &io.LimitedReader{R: reader, N: MaxChatBytes + 1}
 	records := []Record{}
-	appendText := func(title, role, text string) error {
+	// MCP-035: records keep the conversation/message time, so search can
+	// filter by date; a missing or future time falls back to import time.
+	appendText := func(title, role, text string, at time.Time) error {
+		if at.IsZero() || at.After(time.Now().Add(time.Minute)) {
+			at = time.Now().UTC()
+		}
 		if len(records) >= maxMessages || len(text) > 32768 {
 			return ErrLimit
 		}
