@@ -174,7 +174,7 @@ func TestConnectionsTokenIsCheckedBeforeWriteAndNeverReturned(t *testing.T) {
 	var cat struct{ Connections []ConnStatus }
 	_ = json.Unmarshal(rr.Body.Bytes(), &cat)
 	for _, c := range cat.Connections {
-		if c.ID == "drive" && c.State != "needs_app" && c.State != "connected" {
+		if c.ID == "drive" && c.State != "connected" {
 			t.Fatalf("drive state %q", c.State)
 		}
 	}
@@ -224,10 +224,14 @@ func TestConnectionsCatalogIsConsistent(t *testing.T) {
 				t.Fatalf("token row %s", c.ID)
 			}
 		case "cloud":
-			if _, ok := storageOAuthProviders[c.ID]; !ok {
-				t.Fatalf("cloud row %s has no OAuth provider", c.ID)
+			if _, ok := cloudBackends[c.ID]; !ok {
+				t.Fatalf("cloud row %s has no rclone backend", c.ID)
 			}
-		case "agent", "planned":
+		case "form":
+			if _, ok := connForms[c.ID]; !ok {
+				t.Fatalf("form row %s has no fields", c.ID)
+			}
+		case "agent":
 		default:
 			t.Fatalf("kind %s", c.Kind)
 		}

@@ -74,7 +74,15 @@ func storageTrend(old, now StorageSample) StorageTrend {
 		if now.Free > r.Reserve {
 			r.HoursToReserve = float64(now.Free-r.Reserve) / r.BytesPerHour
 		}
-		if r.HoursToReserve <= 72 {
+		// Samples under 2 h apart warn only when the reserve is hours away:
+		// one build turned into "full in 72 h" and kept project_test DEGRADED
+		// with 15 GiB free (ChatGPT audit 03.11.2026). Free space is exact,
+		// so a partial directory scan over 2+ h keeps the 72 h horizon.
+		horizon := 72.0
+		if hours < 2 {
+			horizon = 12
+		}
+		if r.HoursToReserve <= horizon {
 			r.Warning = true
 		}
 	}

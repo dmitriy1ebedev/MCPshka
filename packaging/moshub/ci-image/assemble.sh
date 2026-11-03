@@ -3,16 +3,19 @@
 # no user namespaces. GitVerse runners run inside a user namespace and
 # forbid unshare(CLONE_NEWUSER) even for root, so buildah fails there
 # (runs 1997283, 1997867; BUG-20261103-2). Base golang image + one appended
-# layer (Debian bookworm packages extracted, the moshub user, the Go module
+# layer (Debian Debian packages extracted, the moshub user, the Go module
 # cache), pushed with crane. Prints the pinned reference for the MosHub CI
 # variable MOSHUB_CI_IMAGE. Needs: root (apt resolver, chown), go, crane,
 # dpkg-deb, debian-archive-keyring, registry login in $DOCKER_CONFIG.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 IMAGE=${IMAGE:-registry-hub.mos.ru/lda6994/mcpshka/ci}
-BASE=${BASE:-index.docker.io/library/golang:1.26.0-bookworm}
+# trixie: git 2.47 (MCPshka passes --no-lazy-fetch, git >= 2.44; bookworm's
+# 2.39 exits 129 in every snapshot test, MosHub pipeline 92941).
+SUITE=${SUITE:-trixie}
+BASE=${BASE:-index.docker.io/library/golang:1.26.0-$SUITE}
 PLATFORM=linux/amd64
-PKGS="python3 sqlite3 tini"
+PKGS="python3 python3-yaml sqlite3 tini"
 TAG=go1.26-$(cat go.sum packaging/moshub/ci-image/assemble.sh | sha256sum | cut -c1-12)
 w=$(mktemp -d); trap 'rm -rf "$w"' EXIT
 root=$w/root
@@ -28,13 +31,13 @@ crane export "$base" - | tar -x -C "$w/base" --wildcards \
 b=$(dirname "$(find "$w/base" -path '*var/lib/dpkg/status' | head -1)")/../../..
 b=$(cd "$b" && pwd)
 
-# 2. The missing bookworm packages, resolved against that status. apt only
+# 2. The missing Debian packages, resolved against that status. apt only
 #    resolves and downloads; nothing is installed on the runner.
 kr=/usr/share/keyrings/debian-archive-keyring.gpg
 cat > "$w/sources.list" <<S
-deb [arch=amd64 signed-by=$kr] http://deb.debian.org/debian bookworm main
-deb [arch=amd64 signed-by=$kr] http://deb.debian.org/debian bookworm-updates main
-deb [arch=amd64 signed-by=$kr] http://deb.debian.org/debian-security bookworm-security main
+deb [arch=amd64 signed-by=$kr] http://deb.debian.org/debian $SUITE main
+deb [arch=amd64 signed-by=$kr] http://deb.debian.org/debian $SUITE-updates main
+deb [arch=amd64 signed-by=$kr] http://deb.debian.org/debian-security $SUITE-security main
 S
 apt_() {
   apt-get -q -o Dir::Etc::SourceList="$w/sources.list" -o Dir::Etc::SourceParts=- \
@@ -56,7 +59,7 @@ for d in bin sbin lib lib32 lib64 libx32; do
     mkdir -p "$root/usr/$d"; cp -a "$root/$d/." "$root/usr/$d/"; rm -rf "${root:?}/$d"
   fi
 done
-test -x "$root/usr/bin/sqlite3" && test -e "$root/usr/bin/python3" && test -x "$root/usr/bin/tini"
+test -x "$root/usr/bin/sqlite3" && test -e "$root/usr/bin/python3" && test -x "$root/usr/bin/tini" && test -d "$root/usr/lib/python3/dist-packages/yaml"
 
 # 3. The unprivileged test user (uid 10001), as useradd would write it.
 cp -p "$b/etc/passwd" "$b/etc/group" "$b/etc/shadow" "$root/etc/"
@@ -78,4 +81,7 @@ crane append -b "$base" -f "$w/layer.tar" -t "$IMAGE:$TAG-layer" >&2
 crane mutate "$IMAGE:$TAG-layer" -t "$IMAGE:$TAG" \
   --env GOPATH=/home/moshub/go --env GOPROXY=off \
   --env GOFLAGS=-mod=readonly --env GOTOOLCHAIN=local >&2
-echo "$IMAGE@$(crane digest "$IMAGE:$TAG")"
+digest=$(crane digest "$IMAGE:$TAG")
+# An empty digest once printed "…/ci@" and the run stayed green (run 2000471).
+case $digest in sha256:????????????????????????????????????????????????????????????????) ;; *) echo "no digest for $IMAGE:$TAG" >&2; exit 1;; esac
+echo "$IMAGE@$digest"

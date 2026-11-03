@@ -20,3 +20,10 @@ func TestAgentLoginRejectsUnknownActions(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexLoginStartsThroughEnv(t *testing.T) {
+	a := codexLoginArgv()
+	if a[0] != "/usr/bin/env" || a[1] != "HOME=/root" || a[3] != codexBinary || a[len(a)-1] != "--device-auth" {
+		t.Fatalf("argv %v", a)
+	}
+}

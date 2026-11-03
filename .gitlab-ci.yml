@@ -7,7 +7,7 @@ variables:
   # Set the project CI variable MOSHUB_CI_IMAGE to the pinned offline image
   # (registry-hub.mos.ru/lda6994/mcpshka/ci@sha256:..., built by GitVerse CI)
   # so jobs need no Internet; without it the stock image installs packages.
-  MOSHUB_CI_IMAGE: golang:1.26.0-bookworm
+  MOSHUB_CI_IMAGE: golang:1.26.0-trixie
 
 moshub-test-build:
   image: $MOSHUB_CI_IMAGE

@@ -53,7 +53,7 @@ type ConnCheck struct {
 }
 
 type connProvider struct {
-	ID, Group, Title, Kind string // kind: token, cloud, agent, planned
+	ID, Group, Title, Kind string // kind: token, cloud, agent, form
 	Why, Hint, HintURL     string
 	Path                   string
 	check                  func(ctx context.Context, c *http.Client, token string) ConnCheck
@@ -61,18 +61,20 @@ type connProvider struct {
 
 // ConnStatus is one row of the page.
 type ConnStatus struct {
-	ID       string     `json:"id"`
-	Group    string     `json:"group"`
-	Title    string     `json:"title"`
-	Kind     string     `json:"kind"`
-	Why      string     `json:"why"`
-	Hint     string     `json:"hint,omitempty"`
-	HintURL  string     `json:"hint_url,omitempty"`
-	State    string     `json:"state"`
-	Last4    string     `json:"last4,omitempty"`
-	Updated  string     `json:"updated,omitempty"`
-	Redirect string     `json:"redirect_uri,omitempty"`
-	Check    *ConnCheck `json:"check,omitempty"`
+	ID       string          `json:"id"`
+	Group    string          `json:"group"`
+	Title    string          `json:"title"`
+	Kind     string          `json:"kind"`
+	Why      string          `json:"why"`
+	Hint     string          `json:"hint,omitempty"`
+	HintURL  string          `json:"hint_url,omitempty"`
+	State    string          `json:"state"`
+	Last4    string          `json:"last4,omitempty"`
+	Updated  string          `json:"updated,omitempty"`
+	Redirect string          `json:"redirect_uri,omitempty"`
+	App      bool            `json:"app,omitempty"`
+	Fields   []ConnFieldView `json:"fields,omitempty"`
+	Check    *ConnCheck      `json:"check,omitempty"`
 }
 
 var connStateDir = "/var/lib/mcpshka"
@@ -218,15 +220,19 @@ var connCatalog = []connProvider{
 	{ID: "drive", Group: "Облака", Title: "Google Диск", Kind: "cloud", Why: "бэкапы и обмен файлами (storage_*)"},
 	{ID: "yandex", Group: "Облака", Title: "Яндекс Диск", Kind: "cloud", Why: "бэкапы и обмен файлами (storage_*)"},
 	{ID: "dropbox", Group: "Облака", Title: "Dropbox", Kind: "cloud", Why: "бэкапы и обмен файлами (storage_*)"},
-	{ID: "onedrive", Group: "Облака", Title: "OneDrive", Kind: "planned", Why: "ещё одно хранилище бэкапов"},
-	{ID: "mailru", Group: "Облака", Title: "Облако Mail.ru", Kind: "planned", Why: "российское хранилище бэкапов"},
-	{ID: "webdav", Group: "Облака", Title: "WebDAV / Nextcloud", Kind: "planned", Why: "своё хранилище"},
-	{ID: "s3", Group: "Облака", Title: "S3 (Yandex Object Storage, Backblaze B2)", Kind: "planned", Why: "дешёвое хранилище бэкапов с версиями"},
+	{ID: "onedrive", Group: "Облака", Title: "OneDrive", Kind: "cloud", Why: "ещё одно хранилище бэкапов"},
+	{ID: "mailru", Group: "Облака", Title: "Облако Mail.ru", Kind: "form", Why: "российское хранилище бэкапов (WebDAV)",
+		Hint: "Почта → Настройки → Безопасность → Пароли для внешних приложений → создать с доступом к Облаку (WebDAV).", HintURL: "https://account.mail.ru/user/2-step-auth/passwords/"},
+	{ID: "webdav", Group: "Облака", Title: "WebDAV / Nextcloud", Kind: "form", Why: "своё хранилище",
+		Hint: "Nextcloud: Файлы → Настройки → адрес WebDAV; пароль — Настройки → Безопасность → пароль приложения."},
+	{ID: "s3", Group: "Облака", Title: "S3 (Yandex Object Storage, Backblaze B2)", Kind: "form", Why: "дешёвое хранилище бэкапов с версиями",
+		Hint: "Yandex Cloud: сервисный аккаунт с ролью storage.editor → статический ключ доступа.", HintURL: "https://console.yandex.cloud/"},
 	{ID: "codex", Group: "ИИ-агенты", Title: "Codex (ChatGPT)", Kind: "agent",
 		Why:  "агент agent_task/roadmap_run codex",
 		Hint: "Вход по одноразовому коду: откройте ссылку на любом устройстве и введите код — localhost не нужен."},
-	{ID: "claude", Group: "ИИ-агенты", Title: "Claude Code", Kind: "planned",
-		Why: "отдельный долгоживущий токен агентов, чтобы не трогать вход интерактивной сессии"},
+	{ID: "claude", Group: "ИИ-агенты", Title: "Claude Code (токен агентов)", Kind: "token", Path: "secrets/claude.oauth_token",
+		Why:  "отдельный долгоживущий токен агентов, чтобы не трогать вход интерактивной сессии",
+		Hint: "На любом компьютере с Claude Code: `claude setup-token` → вставьте токен sk-ant-oat01-…", check: checkClaudeToken},
 	{ID: "homeassistant", Group: "Дом", Title: "Home Assistant", Kind: "token", Path: "secrets/ha.token",
 		Why:  "ha_* инструменты: состояния, автоматизации, сервисы",
 		Hint: "Home Assistant → Профиль → Безопасность → Долгосрочные токены доступа → Создать.",
@@ -238,10 +244,14 @@ var connCatalog = []connProvider{
 		Hint:    "@BotFather → /newbot → токен вида 123456:ABC…",
 		HintURL: "https://t.me/BotFather",
 		check:   connSimple(func(t string) string { return "https://api.telegram.org/bot" + t + "/getMe" }, func(string) map[string]string { return nil }, "username")},
-	{ID: "ntfy", Group: "Уведомления", Title: "ntfy", Kind: "planned", Why: "push на телефон без Telegram"},
-	{ID: "tailscale", Group: "Сеть", Title: "Tailscale", Kind: "planned", Why: "ключи узлов и ACL tailnet (удалённый раннер на ноутбуке)"},
-	{ID: "cloudflare", Group: "Сеть", Title: "Cloudflare", Kind: "planned", Why: "туннель и DNS портала"},
-	{ID: "restic", Group: "Бэкапы", Title: "restic", Kind: "planned", Why: "пароль и репозиторий шифрованных бэкапов"},
+	{ID: "ntfy", Group: "Уведомления", Title: "ntfy", Kind: "form", Why: "push на телефон без Telegram",
+		Hint: "Приложение ntfy → подписаться на свою тему; токен нужен только для закрытого сервера.", HintURL: "https://ntfy.sh"},
+	{ID: "tailscale", Group: "Сеть", Title: "Tailscale", Kind: "form", Why: "ключи узлов и ACL tailnet (удалённый раннер на ноутбуке)",
+		Hint: "Admin console → Settings → Keys → Generate API key.", HintURL: "https://login.tailscale.com/admin/settings/keys"},
+	{ID: "cloudflare", Group: "Сеть", Title: "Cloudflare", Kind: "form", Why: "туннель и DNS портала",
+		Hint: "My Profile → API Tokens → Create Token (Zone DNS Edit, Cloudflare Tunnel Edit).", HintURL: "https://dash.cloudflare.com/profile/api-tokens"},
+	{ID: "restic", Group: "Бэкапы", Title: "restic", Kind: "form", Why: "пароль и репозиторий шифрованных бэкапов",
+		Hint: "Придумайте длинный пароль и сохраните его ещё и вне H96 — без него бэкап не открыть."},
 }
 
 func connFind(id string) (connProvider, bool) {
@@ -531,17 +541,35 @@ func (p *connPortal) statuses(ctx context.Context) []ConnStatus {
 				s.State = "missing"
 			}
 		case "cloud":
-			s.Hint = storageAppSetup(c.ID)
-			s.Redirect = redirect
-			if _, ok := apps[c.ID]; !ok {
-				s.State = "needs_app"
-			} else if strings.HasPrefix(clouds[c.ID], "credential_present/") {
+			s.Hint = "«Подключить» откроет обычный вход в сервис. После входа браузер покажет пустую страницу 127.0.0.1 — скопируйте её адрес и вставьте сюда."
+			if _, ok := apps[c.ID]; ok {
+				s.App = true
+			}
+			if c.ID != "onedrive" {
+				s.Redirect = redirect
+			}
+			if strings.HasPrefix(clouds[c.ID], "credential_present/") {
 				s.State = "connected"
 			} else {
 				s.State = "missing"
 			}
 		case "agent":
 			s.State = "unknown"
+		case "form":
+			v, mod := readForm(c.ID)
+			s.Fields = formView(c.ID, v)
+			if v == nil {
+				s.State = "missing"
+				break
+			}
+			s.State, s.Updated = "saved", mod.UTC().Format("2006-01-02")
+			p.mu.Lock()
+			if ch, ok := p.checks[c.ID]; ok {
+				chc := ch
+				s.Check = &chc
+				s.State = map[bool]string{true: "connected", false: "invalid"}[ch.OK]
+			}
+			p.mu.Unlock()
 		default:
 			s.State = "planned"
 		}
@@ -581,7 +609,8 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		ID, Token, ClientID, ClientSecret string
+		ID, Token, ClientID, ClientSecret, Landed string
+		Fields                                    map[string]string
 	}
 	if err := connReadBody(r, &in); err != nil {
 		portalJSON(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
@@ -646,6 +675,79 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		portalJSON(w, map[string]string{"url": link}, http.StatusOK)
+	case "ci-secret":
+		if c.ID != "moshub" {
+			fail("секрет CI есть только у MosHub", http.StatusBadRequest)
+			return
+		}
+		if err := pushMosHubSecret(ctx, p.http); err != nil {
+			fail(err.Error(), http.StatusBadGateway)
+			return
+		}
+		portalJSON(w, map[string]bool{"ok": true}, http.StatusOK)
+	case "form", "form-check":
+		f, isForm := connForms[c.ID]
+		if c.Kind != "form" || !isForm {
+			fail("это подключение не форма", http.StatusBadRequest)
+			return
+		}
+		v, _ := readForm(c.ID)
+		if action == "form" {
+			var err error
+			if v, err = formValues(c.ID, in.Fields); err != nil {
+				fail(err.Error(), http.StatusBadRequest)
+				return
+			}
+		} else if v == nil {
+			fail("ещё не сохранено", http.StatusNotFound)
+			return
+		}
+		ch := f.check(ctx, p.http, v)
+		if len(ch.Detail) > 300 {
+			ch.Detail = ch.Detail[:300]
+		}
+		p.mu.Lock()
+		p.checks[c.ID] = ch
+		p.mu.Unlock()
+		if !ch.OK {
+			fail("не сохранено: "+ch.Detail, http.StatusUnprocessableEntity)
+			return
+		}
+		if action == "form" {
+			if err := writeForm(c.ID, v); err != nil {
+				fail("проверено, но не сохранено: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+		}
+		portalJSON(w, map[string]any{"ok": true, "check": ch}, http.StatusOK)
+	case "cloud-start":
+		if c.Kind != "cloud" {
+			fail("это не облако", http.StatusBadRequest)
+			return
+		}
+		link, err := cloudWeb.begin(c.ID)
+		if err != nil {
+			fail(err.Error(), http.StatusBadGateway)
+			return
+		}
+		portalJSON(w, map[string]string{"url": link}, http.StatusOK)
+	case "cloud-finish":
+		if c.Kind != "cloud" {
+			fail("это не облако", http.StatusBadRequest)
+			return
+		}
+		token, err := cloudWeb.finish(c.ID, in.Landed)
+		if err == nil && c.ID == "onedrive" {
+			token, err = oneDriveDrive(ctx, p.http, token)
+		}
+		if err == nil {
+			err = storageWeb.accept(ctx, c.ID, connStorageOwner, token)
+		}
+		if err != nil {
+			fail(err.Error(), http.StatusUnprocessableEntity)
+			return
+		}
+		portalJSON(w, map[string]bool{"ok": true}, http.StatusOK)
 	case "agent-login", "agent-status":
 		if c.ID != "codex" {
 			fail("вход поддержан только для Codex", http.StatusBadRequest)

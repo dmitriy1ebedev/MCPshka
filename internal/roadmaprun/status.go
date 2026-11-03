@@ -111,6 +111,7 @@ func Recent(path string, boot time.Time) ([]Journal, bool, error) {
 		}
 		return runs[i].StartedAt.After(runs[j].StartedAt)
 	})
+	markSuperseded(runs)
 	recent := 0
 	out := []Journal{}
 	for _, j := range runs {
@@ -127,4 +128,24 @@ func Recent(path string, boot time.Time) ([]Journal, bool, error) {
 		out = append(out, j)
 	}
 	return out, truncated, nil
+}
+
+// markSuperseded names, for every stopped run, the newest later run on the
+// same path. Its blocker stays as history; next_action stops looking like
+// open work unless the run still asks for reconciliation of its own lease
+// or jobs (ChatGPT audit 03.11.2026 counted old stopped runs as open).
+func markSuperseded(runs []Journal) {
+	newest := map[string]Journal{}
+	for i := range runs {
+		j := &runs[i]
+		if n, ok := newest[j.Path]; ok && j.State != "running" && n.StartedAt.After(j.StartedAt) {
+			j.SupersededBy = n.ID
+			if j.Step != "reconciliation_required" {
+				j.NextAction = "none: superseded by " + n.ID
+			}
+		}
+		if n, ok := newest[j.Path]; !ok || j.StartedAt.After(n.StartedAt) {
+			newest[j.Path] = *j
+		}
+	}
 }

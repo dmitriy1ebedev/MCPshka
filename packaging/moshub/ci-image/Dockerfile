@@ -1,6 +1,6 @@
 # MosHub CI runners have no Internet egress (no Debian mirror, no Go proxy):
 # everything the suite needs is baked in. Rebuild when go.sum changes.
-FROM golang:1.26.0-bookworm
+FROM golang:1.26.0-trixie
 RUN apt-get update -qq \
  && apt-get install -y --no-install-recommends python3 sqlite3 passwd util-linux tini \
  && rm -rf /var/lib/apt/lists/*

@@ -64,6 +64,9 @@ type Journal struct {
 	StopReason      string    `json:"stop_reason,omitempty"`
 	Phases          []Phase   `json:"phases"`
 	UpdatedAt       time.Time `json:"updated_at"`
+	// SupersededBy (read side): a newer run on the same path exists, so this
+	// stopped run's next_action is history, not open work.
+	SupersededBy string `json:"superseded_by,omitempty"`
 }
 
 type Config struct {

@@ -79,7 +79,7 @@ type StorageProvider interface {
 
 func supported(p string) error {
 	switch p {
-	case "drive", "yandex", "dropbox":
+	case "drive", "yandex", "dropbox", "onedrive":
 		return nil
 	case "iclouddrive":
 		return ErrUnsupported
@@ -210,6 +210,9 @@ func (v Vault) Config(provider string) (string, error) {
 // oauthAppValue bounds OAuth app identifiers written into rclone config lines.
 var oauthAppValue = regexp.MustCompile(`^[A-Za-z0-9._~-]{8,256}$`)
 
+// oneDriveValue bounds the OneDrive drive id and type written into config.
+var oneDriveValue = regexp.MustCompile(`^[A-Za-z0-9!._-]{1,128}$`)
+
 func (v Vault) Accept(provider, token string) error {
 	if e := supported(provider); e != nil {
 		return e
@@ -256,6 +259,18 @@ func (v Vault) Accept(provider, token string) error {
 	if len(app) == 1 {
 		return ErrInvalid
 	}
+	// OneDrive also needs the drive rclone talks to (Graph /me/drive).
+	drive := map[string]string{}
+	if provider == "onedrive" {
+		for _, k := range []string{"drive_id", "drive_type"} {
+			s, ok := obj[k].(string)
+			if !ok || !oneDriveValue.MatchString(s) {
+				return ErrInvalid
+			}
+			drive[k] = s
+			delete(obj, k)
+		}
+	}
 	for k := range obj {
 		if k != "access_token" && k != "refresh_token" && k != "token_type" && k != "expiry" && k != "expires_in" {
 			return ErrInvalid
@@ -271,6 +286,9 @@ func (v Vault) Accept(provider, token string) error {
 	}
 	if provider == "drive" {
 		cfg += "scope = drive\nuse_trash = true\n"
+	}
+	if provider == "onedrive" {
+		cfg += "drive_id = " + drive["drive_id"] + "\ndrive_type = " + drive["drive_type"] + "\n"
 	}
 	return atomicFile(filepath.Join(v.Dir, provider+".conf"), []byte(cfg))
 }
@@ -296,7 +314,7 @@ func providerLock(dir, provider string) (*os.File, error) {
 }
 func (e Engine) providers() Result {
 	out := Result{Trust: "UNTRUSTED", State: "observed"}
-	for _, p := range []string{"drive", "yandex", "dropbox", "iclouddrive"} {
+	for _, p := range []string{"drive", "yandex", "dropbox", "onedrive", "iclouddrive"} {
 		v := Provider{ID: p, Backend: p, State: "needs_owner_auth", Authenticated: "unknown", Namespace: "MCPshka", Authorize: "rclone authorize \"" + p + "\"", Capabilities: []string{"list", "stat", "mkdir", "upload", "download", "move", "rename", "trash"}}
 		if p == "iclouddrive" {
 			v.State = "UNSUPPORTED"

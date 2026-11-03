@@ -125,3 +125,25 @@ func TestVaultAcceptWritesOwnOAuthApp(t *testing.T) {
 		}
 	}
 }
+
+func TestVaultAcceptsOneDriveWithDrive(t *testing.T) {
+	dir := t.TempDir()
+	os.Chmod(dir, 0700)
+	v := Vault{Dir: dir}
+	if e := v.Accept("onedrive", `{"access_token":"A","refresh_token":"R","token_type":"Bearer","drive_id":"b!AbC_12-x","drive_type":"personal"}`); e != nil {
+		t.Fatal(e)
+	}
+	raw, _ := os.ReadFile(dir + "/onedrive.conf")
+	cfg := string(raw)
+	if !strings.Contains(cfg, "type = onedrive\n") || !strings.Contains(cfg, "drive_id = b!AbC_12-x\n") || !strings.Contains(cfg, "drive_type = personal\n") || strings.Contains(cfg, `"drive_id"`) {
+		t.Fatalf("onedrive config:\n%s", cfg)
+	}
+	for _, bad := range []string{`{"access_token":"A"}`, `{"access_token":"A","drive_id":"x\ntype = local","drive_type":"personal"}`} {
+		if v.Accept("onedrive", bad) == nil {
+			t.Fatalf("accepted %s", bad)
+		}
+	}
+	if v.Accept("drive", `{"access_token":"A","drive_id":"abc","drive_type":"personal"}`) == nil {
+		t.Fatal("drive accepted onedrive keys")
+	}
+}

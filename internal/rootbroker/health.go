@@ -15,7 +15,7 @@ import (
 
 // BrokerVersion identifies this running broker image, never a file on disk.
 // The controller test enforces equality with its release version literal.
-const BrokerVersion = "0.4.0"
+const BrokerVersion = "0.5.0"
 
 func runHealth(ctx context.Context, args []string) ([]byte, error) {
 	if len(args) != 1 {

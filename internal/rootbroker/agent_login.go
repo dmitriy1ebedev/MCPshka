@@ -29,6 +29,14 @@ var (
 	codexLoginWait = 12 * time.Second
 )
 
+// codexLoginArgv starts the CLI through /usr/bin/env: systemd-run resolves
+// the executable in the caller's namespace, and the broker's ProtectHome
+// hides /root ("Failed to find executable /root/.local/bin/codex",
+// BUG-20261103-17); PID1 runs env, which finds the CLI in the real /root.
+func codexLoginArgv() []string {
+	return []string{"/usr/bin/env", "HOME=/root", "NO_COLOR=1", codexBinary, "login", "--device-auth"}
+}
+
 // AgentLogin is the public result of agent-login.
 type AgentLogin struct {
 	State   string `json:"state"`
@@ -64,7 +72,7 @@ func codexLoginActive(ctx context.Context) bool {
 
 func codexStatusLine(ctx context.Context) string {
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", "--quiet", "--collect", "--wait", "--pipe", "--property=Type=exec", "--property=RuntimeMaxSec=20s",
-		"--setenv=HOME=/root", "--property=MemoryMax=256M", "--property=CPUQuota=50%", codexBinary, "login", "status")
+		"--property=MemoryMax=256M", "--property=CPUQuota=50%", "/usr/bin/env", "HOME=/root", codexBinary, "login", "status")
 	raw, _ := cmd.CombinedOutput()
 	line := strings.TrimSpace(ansiEscape.ReplaceAllString(string(raw), ""))
 	if i := strings.IndexByte(line, '\n'); i >= 0 {
@@ -103,10 +111,10 @@ func runAgentLogin(ctx context.Context, args []string) ([]byte, error) {
 		return json.Marshal(out)
 	}
 	if !codexLoginActive(ctx) {
-		start := exec.CommandContext(ctx, "/usr/bin/systemd-run", "--quiet", "--collect", "--unit="+codexLoginUnit,
+		argv := append([]string{"--quiet", "--collect", "--unit=" + codexLoginUnit,
 			"--property=Type=exec", "--property=RuntimeMaxSec=900s", "--property=MemoryMax=256M", "--property=CPUQuota=50%", "--property=TasksMax=32",
-			"--setenv=HOME=/root", "--setenv=NO_COLOR=1", "--property=StandardOutput=journal", "--property=StandardError=journal",
-			codexBinary, "login", "--device-auth")
+			"--property=StandardOutput=journal", "--property=StandardError=journal"}, codexLoginArgv()...)
+		start := exec.CommandContext(ctx, "/usr/bin/systemd-run", argv...)
 		if raw, err := start.CombinedOutput(); err != nil {
 			return nil, errors.New("codex login unit did not start: " + strings.TrimSpace(string(raw)))
 		}

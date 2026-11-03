@@ -47,6 +47,7 @@ jobs:
           # No RUN step and no user namespaces: GitVerse runners forbid
           # unshare(CLONE_NEWUSER) even for root, so buildah cannot build
           # here (BUG-20261103-2). assemble.sh stacks one layer with crane.
+          set -o pipefail
           sudo -n true 2>/dev/null && S=sudo || S=
           $S apt-get update -qq && $S apt-get install -y -qq --no-install-recommends debian-archive-keyring >/dev/null
           go install github.com/google/go-containerregistry/cmd/crane@v0.20.2
@@ -55,6 +56,7 @@ jobs:
           $S env DOCKER_CONFIG="$HOME/.docker" PATH="$(go env GOPATH)/bin:$(dirname "$(command -v go)"):$PATH" \
             packaging/moshub/ci-image/assemble.sh | tee moshub-ci-image.txt
           rm -f "$HOME/.docker/config.json"
+          grep -Eq '@sha256:[0-9a-f]{64}$' moshub-ci-image.txt
       - name: Pinned image reference
         if: steps.gate.outputs.skip != '1'
         uses: actions/upload-artifact@v4

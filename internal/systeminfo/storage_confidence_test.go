@@ -19,9 +19,11 @@ func TestStorageForecastConfidence(t *testing.T) {
 	}{
 		{"high", s(0, 40<<30, true), s(6, 30<<30, true), "HIGH", true},
 		{"partial", s(0, 40<<30, false), s(6, 30<<30, true), "MEDIUM", true},
-		{"short", s(0, 40<<30, true), s(1, 39<<30, true), "MEDIUM", true},
+		{"short", s(0, 40<<30, true), s(1, 39<<30, true), "MEDIUM", false},
 		{"none", s(0, 40<<30, true), s(0.1, 30<<30, true), "LOW", false},
 	}
+	// 1 GiB in 1 h with 30 GiB free: reserve 20 h away, burst → no warning.
+	cases[2].now.Free, cases[2].old.Free = 39<<30, 40<<30
 	for _, c := range cases {
 		r := storageTrend(c.old, c.now)
 		if r.Confidence != c.want || r.Warning != c.warn || (c.want != "HIGH" && r.ForecastReason == "") {

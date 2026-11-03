@@ -5,11 +5,12 @@ MCPshka is a small remote-control agent for AI clients and personal automation.
 The goal is not to clone a general remote desktop product. The goal is to provide a predictable, bounded and auditable control plane for Linux hosts, especially small always-on ARM64 systems.
 
 
-## Текущий выпуск: 0.4.0 (2026-11-03)
+## Текущий выпуск: 0.5.0 (2026-11-03)
 
-- **«Подключения»** (`https://<портал>/connections`, ссылка в `owner_portal`): один Face ID с телефона — и можно ввести и проверить токены GitHub/GitVerse/MosHub/SourceCraft/GitFlic/Home Assistant/Telegram, подключить Google Диск/Яндекс Диск/Dropbox по OAuth через портал и войти в Codex по одноразовому коду. Секреты только записываются, страница показывает аккаунт, права, срок и последние 4 символа.
-- MCPshka сама закрывает доказанно брошенные разрешения executor; `host_triage` не путает замаскированный юнит с аварией; `knowledge_write` не сжигает ключ на ошибке ввода.
-- Что менялось — [CHANGELOG.md](CHANGELOG.md); баги и причины — [BUGLOG.md](BUGLOG.md); выпуск — [docs/releases/RELEASE_0.4.0.md](docs/releases/RELEASE_0.4.0.md); CI-распределение — [docs/CI_FANOUT.md](docs/CI_FANOUT.md).
+- **«Подключения»** (`https://<портал>/connections`, ссылка в `owner_portal`): один Face ID с телефона. Токены GitHub/GitVerse/MosHub/SourceCraft/GitFlic/Home Assistant/Telegram/Claude проверяются у провайдера; Google Диск, Яндекс Диск, Dropbox и OneDrive подключаются кнопкой «Подключить» без своих OAuth-приложений; Mail.ru, WebDAV, S3, ntfy, Tailscale, Cloudflare, restic — формы с проверкой; Codex — вход по одноразовому коду. Секреты только записываются.
+- Разработку ведёт ИИ в чате руками MCPshka; агенты Codex/Claude — только по прямому указанию человека.
+- MCPshka сама закрывает доказанно брошенные разрешения executor (с 0.4.0).
+- Что менялось — [CHANGELOG.md](CHANGELOG.md); баги и причины — [BUGLOG.md](BUGLOG.md); выпуск — [docs/releases/RELEASE_0.5.0.md](docs/releases/RELEASE_0.5.0.md); CI-распределение — [docs/CI_FANOUT.md](docs/CI_FANOUT.md).
 - Разделы ниже про 0.1.x — история архитектуры; актуальные правила работы — `mcpshka_guide topic=rules`.
 
 ## Design goals
