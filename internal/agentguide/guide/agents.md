@@ -1,6 +1,8 @@
 
 # Агенты MCPshka
 
+Агенты Codex/Claude — необязательные помощники. Код по умолчанию пишет ИИ в чате (`topic=roadmap`); агентов запускают только по прямому указанию человека. Нет агентов, исчерпан лимит или человек их запретил — работа продолжается в чате, это не блокер.
+
 - **Статус:** `agent_task_status id=<id>` (running / done / failed / quota с reset_at, resume_at и resumed_by / interrupted). Прогресс проекта: `git -c safe.directory='*' -C /root/repos/<проект> log --oneline -8`, `roadmap_next path=/root/repos/<проект>`.
 - **Вход/переподключение:** `project_context` → lease/jobs/deploy probes → checkpoint. Секрет lease и ключ acquire передавать только доверенным каналом; имя семейства owner не является аутентификацией. Новый чат может повторить прежний acquire, затем heartbeat; добровольная передача — `project_lease_resume` после остановки прежнего писателя. Совпадающий ключ возвращает того же successor, stale receipt не возвращает власть.
 - **Брошенный lease:** нет правила «подождать 2 ч». Связанный умерший PID/start-time/boot → `project_lease_admin_stale_preview` → `project_lease_admin_stale_release` сразу. Удалённый чат (без PID на хосте) — через 30 мин тишины heartbeat, закончившийся agent_task — сразу. Везде нужны Face ID и отсутствие процессов/jobs/deploy; старый токен после снятия не работает, незакоммиченные файлы остаются в worktree.
