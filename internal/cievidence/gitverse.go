@@ -97,7 +97,12 @@ func FetchGitVerse(ctx context.Context, h *http.Client, base, token, commit, tre
 	}
 	// Select the newest eligible run, independent of API ordering. Never fill
 	// missing jobs in a pending dispatch from an older successful push.
+	// GitVerse lists newest first; once the eligible run is found on a page
+	// that is still strictly newest-first, nothing newer can follow, so the
+	// listing may stop there even when older runs fill page 3 (BUG-20261103-32:
+	// with more than 150 runs every prepare was held).
 	var latest gitverseRun
+	descending, lastID := true, int64(0)
 	for page := 1; page <= 3; page++ {
 		var listing struct {
 			WorkflowRuns []gitverseRun `json:"workflow_runs"`
@@ -106,11 +111,15 @@ func FetchGitVerse(ctx context.Context, h *http.Client, base, token, commit, tre
 			return Evidence{}, err
 		}
 		for _, r := range listing.WorkflowRuns {
+			if lastID != 0 && r.ID >= lastID {
+				descending = false
+			}
+			lastID = r.ID
 			if r.Ref == ref && r.CommitSHA == snapshot && (r.Event == "push" || r.Event == "workflow_dispatch") && r.ID > latest.ID {
 				latest = r
 			}
 		}
-		if len(listing.WorkflowRuns) < 50 {
+		if len(listing.WorkflowRuns) < 50 || (latest.ID > 0 && descending) {
 			break
 		}
 		if page == 3 {
