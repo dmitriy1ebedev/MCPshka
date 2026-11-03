@@ -347,3 +347,39 @@ func syncDir(path string) error {
 	defer f.Close()
 	return f.Sync()
 }
+
+// Discard removes a still-PENDING record of exactly this operation and
+// fingerprint: the operation was refused before any effect, so the key is
+// not consumed (a corrected retry with the same key starts fresh). A
+// terminal or foreign record is never removed.
+func (s *Store) Discard(key, operation, fingerprint string) error {
+	final := s.pathForKey(key)
+	previous, err := s.readData(final)
+	if err != nil {
+		return err
+	}
+	entry, err := decodeEntry(previous)
+	if err != nil {
+		return err
+	}
+	if entry.KeyHash != hashKey(strings.TrimSpace(key)) || entry.Operation != operation || entry.Fingerprint != fingerprint {
+		return ErrConflict
+	}
+	if entry.State != Pending {
+		return fmt.Errorf("idempotency record already terminal: %s", entry.State)
+	}
+	if s.database != nil {
+		changed, err := s.database.Delete(s.databaseKey(final), previous)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			return ErrConflict
+		}
+		return nil
+	}
+	if err := os.Remove(final); err != nil {
+		return fmt.Errorf("discard idempotency record: %w", err)
+	}
+	return syncDir(s.dir)
+}

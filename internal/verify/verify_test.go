@@ -120,18 +120,30 @@ func TestVerifyMCPshkaProductionHealthy(t *testing.T) {
 
 func TestVerifyDetectsDirtyGit(t *testing.T) {
 	s, repo := testVerifier(t)
-	if err := os.WriteFile(filepath.Join(repo, "dirty.txt"), []byte("x"), 0600); err != nil {
+	// Untracked local documents (ROADMAP, registries) are ignored, as
+	// publication ignores them; verify used to fail on them (BUG-20261103-6).
+	if err := os.WriteFile(filepath.Join(repo, "ROADMAP.md"), []byte("local"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	result, err := s.Verify(context.Background(), repo, "0.1.a.25")
 	if err != nil {
 		t.Fatal(err)
 	}
+	if check := findCheck(t, result, "git_clean"); !check.OK || !result.GitClean || !strings.Contains(check.Detail, "1 untracked") {
+		t.Fatalf("untracked local file failed verify: %+v", check)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "go.mod"), []byte("module changed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err = s.Verify(context.Background(), repo, "0.1.a.25")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if result.OK || result.GitClean {
-		t.Fatalf("dirty repo reported healthy: %+v", result)
+		t.Fatalf("tracked change reported healthy: %+v", result)
 	}
 	check := findCheck(t, result, "git_clean")
-	if check.OK || !strings.Contains(check.Detail, "dirty") {
+	if check.OK || !strings.Contains(check.Detail, "tracked changes") {
 		t.Fatalf("unexpected git check: %+v", check)
 	}
 }

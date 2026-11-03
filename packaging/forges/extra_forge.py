@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Immutable snapshots and CI observation on SourceCraft and GitFlic.
+"""Immutable snapshots and CI observation on SourceCraft, GitFlic and GitHub.
 
 Both sites run the CI configuration stored in the commit itself
 (.sourcecraft/ci.yaml, gitflic-ci.yaml), so a snapshot is the source commit
@@ -10,6 +10,10 @@ their service-owned files and never appear in arguments or output.
 SourceCraft runs carry no commit or ref, so its CI writes report.json as a
 cube artifact (commit, tree, per-check result); status trusts a run only
 through that report. GitFlic pipelines name commit and ref directly.
+
+GitHub goes through here too, as the mcpshka service user with its own API
+token over HTTPS: pushing from root over SSH left root-owned objects in the
+service-owned repository (BUG-20261103-10). Its workflow runs name head_sha.
 """
 import argparse
 import json
@@ -36,9 +40,15 @@ SITES = {
         "git": "https://gitflic.ru/project/lda6994/mcpshka.git",
         "api": "https://api.gitflic.ru/project/lda6994/mcpshka",
     },
+    "github": {
+        "token": Path("/var/lib/mcpshka/github/api_token"),
+        "git": "https://github.com/dmitriy1ebedev/mcpshka.git",
+        "api": "https://api.github.com/repos/dmitriy1ebedev/mcpshka",
+        "user": "x-access-token",
+    },
 }
 # Checks each site's report must prove; matches its CI configuration.
-REQUIRED = {"sourcecraft": ["amd64", "race"], "gitflic": ["contracts", "fuzz", "vet"]}
+REQUIRED = {"sourcecraft": ["amd64", "race"], "gitflic": ["contracts", "fuzz", "vet"], "github": ["cloud.yml"]}
 
 
 def emit(site, **fields):
@@ -64,7 +74,7 @@ def token(site):
 
 
 def auth_header(site, value):
-    if site == "sourcecraft":
+    if site in ("sourcecraft", "github"):
         return "Bearer " + value
     return "token " + value
 
@@ -73,7 +83,8 @@ def git_auth_header(site, value):
     if site == "sourcecraft":
         return "Authorization: Bearer " + value
     import base64
-    return "Authorization: Basic " + base64.b64encode(("lda6994:" + value).encode()).decode()
+    user = SITES[site].get("user", "lda6994")
+    return "Authorization: Basic " + base64.b64encode((user + ":" + value).encode()).decode()
 
 
 def git(*args, header=None):
@@ -129,8 +140,10 @@ def mirror(site, commit):
 
 
 def api_get(site, path, value, raw=False):
-    req = urllib.request.Request(SITES[site]["api"] + path if path.startswith("/") else path,
-                                 headers={"Authorization": auth_header(site, value), "Accept": "application/json"})
+    headers = {"Authorization": auth_header(site, value), "Accept": "application/json"}
+    if site == "github":
+        headers.update({"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "mcpshka-forge-ci"})
+    req = urllib.request.Request(SITES[site]["api"] + path if path.startswith("/") else path, headers=headers)
     with urllib.request.urlopen(req, timeout=30) as r:
         body = r.read(LIMIT + 1)
     if len(body) > LIMIT:
@@ -200,6 +213,25 @@ def status_gitflic(commit, value):
     return 0
 
 
+def status_github(commit, value):
+    """Read the Actions runs of this exact commit: any failed run fails it,
+    a pass needs every required workflow completed successfully."""
+    runs = api_get("github", "/actions/runs?per_page=30&head_sha=" + commit, value).get("workflow_runs", [])
+    runs = [r for r in runs if r.get("head_sha") == commit]
+    if not runs:
+        emit("github", state="HOLD", code="no_run_for_commit", commit=commit)
+        return 0
+    seen = {}
+    for r in runs:
+        name = str(r.get("path", "")).rsplit("/", 1)[-1]
+        seen.setdefault(name, []).append({"run": r.get("id"), "status": r.get("status"), "conclusion": r.get("conclusion"), "event": r.get("event")})
+    failed = [x for xs in seen.values() for x in xs if x["status"] == "completed" and x["conclusion"] not in ("success", "skipped", "neutral")]
+    passed = all(any(x["status"] == "completed" and x["conclusion"] == "success" for x in seen.get(w, [])) for w in REQUIRED["github"])
+    result = "observed_fail" if failed else "observed_pass" if passed else "HOLD"
+    emit("github", state=result, runs=seen, commit=commit, **({"code": "pending"} if result == "HOLD" else {}))
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("site", choices=sorted(SITES))
@@ -217,6 +249,8 @@ def main(argv=None):
         if a.mode == "mirror":
             return mirror(a.site, a.commit)
         value = token(a.site)
+        if a.site == "github":
+            return status_github(a.commit, value)
         return status_sourcecraft(a.commit, value) if a.site == "sourcecraft" else status_gitflic(a.commit, value)
     except (OSError, ValueError, RuntimeError, urllib.error.URLError, subprocess.TimeoutExpired) as e:
         code = str(e) if isinstance(e, (ValueError, RuntimeError, PermissionError)) else type(e).__name__

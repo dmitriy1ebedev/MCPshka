@@ -47,6 +47,32 @@ class GitFlicStatus(unittest.TestCase):
         self.assertEqual((out["state"], out["code"]), ("HOLD", "no_pipeline_for_commit"))
 
 
+class GitHubStatus(unittest.TestCase):
+    def runs(self, *items):
+        return {"workflow_runs": [dict(head_sha=C, status="completed", **i) for i in items]}
+
+    def test_required_workflow_must_pass_and_any_failure_fails(self):
+        cloud = {"path": ".github/workflows/cloud.yml", "conclusion": "success", "id": 1}
+        with mock.patch.object(ef, "api_get", return_value=self.runs(cloud)):
+            self.assertEqual(run(ef.status_github, C, "t")[1]["state"], "observed_pass")
+        bad = {"path": ".github/workflows/other.yml", "conclusion": "failure", "id": 2}
+        with mock.patch.object(ef, "api_get", return_value=self.runs(cloud, bad)):
+            self.assertEqual(run(ef.status_github, C, "t")[1]["state"], "observed_fail")
+        with mock.patch.object(ef, "api_get", return_value={"workflow_runs": []}):
+            out = run(ef.status_github, C, "t")[1]
+        self.assertEqual((out["state"], out["code"]), ("HOLD", "no_run_for_commit"))
+
+    def test_other_commit_is_ignored(self):
+        cloud = {"path": ".github/workflows/cloud.yml", "conclusion": "success", "head_sha": "c" * 40, "status": "completed"}
+        with mock.patch.object(ef, "api_get", return_value={"workflow_runs": [cloud]}):
+            self.assertEqual(run(ef.status_github, C, "t")[1]["code"], "no_run_for_commit")
+
+    def test_git_auth_uses_access_token_user(self):
+        import base64
+        h = ef.git_auth_header("github", "T0K")
+        self.assertEqual(base64.b64decode(h.split()[-1]).decode(), "x-access-token:T0K")
+
+
 class Publish(unittest.TestCase):
     def test_moved_snapshot_ref_is_refused(self):
         ok = mock.Mock(returncode=0)

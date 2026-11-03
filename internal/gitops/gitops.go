@@ -37,15 +37,19 @@ func New(p *policy.Policy) *Service {
 }
 
 type StatusResult struct {
-	Trust     trust.Label `json:"trust"`
-	Root      string      "json:\"root\""
-	Branch    string      "json:\"branch,omitempty\""
-	Upstream  string      "json:\"upstream,omitempty\""
-	Ahead     int         "json:\"ahead,omitempty\""
-	Behind    int         "json:\"behind,omitempty\""
-	Entries   []string    "json:\"entries\""
-	Dirty     bool        "json:\"dirty\""
-	Truncated bool        "json:\"truncated\""
+	Trust    trust.Label `json:"trust"`
+	Root     string      "json:\"root\""
+	Branch   string      "json:\"branch,omitempty\""
+	Upstream string      "json:\"upstream,omitempty\""
+	Ahead    int         "json:\"ahead,omitempty\""
+	Behind   int         "json:\"behind,omitempty\""
+	Entries  []string    "json:\"entries\""
+	Dirty    bool        "json:\"dirty\""
+	// TrackedDirty ignores untracked files ("??"): local ROADMAP, registries
+	// and checkpoints that publication also leaves alone.
+	TrackedDirty bool "json:\"tracked_dirty\""
+	Untracked    int  "json:\"untracked,omitempty\""
+	Truncated    bool "json:\"truncated\""
 }
 
 type DiffResult struct {
@@ -226,6 +230,13 @@ func parseStatus(root, text string) StatusResult {
 		}
 	}
 	result.Dirty = len(result.Entries) > 0
+	for _, e := range result.Entries {
+		if strings.HasPrefix(e, "?? ") {
+			result.Untracked++
+		} else {
+			result.TrackedDirty = true
+		}
+	}
 	return result
 }
 

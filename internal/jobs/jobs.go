@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mcpshka/internal/failure"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -361,7 +362,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		}
 		if err := m.holderGuard(cwd, opts.HolderToken); err != nil {
 			m.mu.Unlock()
-			return Snapshot{}, err
+			return Snapshot{}, holderRefusal(cwd, err)
 		}
 	} else if m.leaseGuard != nil {
 		if err := m.leaseGuard(cwd, opts.ReservedID); err != nil {
@@ -1620,4 +1621,22 @@ func withPolicyHint(err error, command string) error {
 		return err
 	}
 	return fmt.Errorf("%w; hint: a project's tests and builds run in the sealed trusted profile — use project_test / project_build (or project_run for a registered command), not exec_start", err)
+}
+
+// holderRefusal marks a lease-holder admission refusal as made before any
+// job started, so the caller's retry key survives (BUG-20261103-5: a stale
+// heartbeat or a token for another worktree burnt project_test and
+// forge_ci keys on 0.3.1).
+func holderRefusal(cwd string, err error) error {
+	if failure.IsNoEffect(err) {
+		return err
+	}
+	if e := failure.Details(err); e != nil {
+		e.NoEffect = true
+		return err
+	}
+	e := failure.Rejected("LEASE_HOLDER_REFUSED", "jobs.holderGuard", "no job started", err)
+	e.Class = failure.EvidenceMissing
+	e.NextSafeAction = failure.Action{Tool: "project_lease_status", Arguments: map[string]any{"path": cwd}}
+	return e
 }

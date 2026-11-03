@@ -8,6 +8,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/audit"
 	"mcpshka/internal/projectlease"
+	"mcpshka/internal/roadmaprun"
+	"path/filepath"
+	"strings"
 )
 
 func registerLeaseTools(registry *toolRegistry, d *serverDeps) {
@@ -70,7 +73,25 @@ func registerLeaseTools(registry *toolRegistry, d *serverDeps) {
 		if manager.Database() == nil {
 			claimErr = errors.New("SQLite authority unavailable")
 		}
-		return nil, leaseSchedulingStatus(out, manager.ProjectActivity(out.ProjectRoot, 16), claim, claimErr), nil
+		activity := manager.ProjectActivity(out.ProjectRoot, 16)
+		status := leaseSchedulingStatus(out, activity, claim, claimErr)
+		if claimErr == nil && out.Held {
+			gone, reason := leaseHolderGone(out, func(id string) bool {
+				_, err := manager.Get(id)
+				return err != nil && strings.Contains(err.Error(), "not found")
+			}, func(id string) string {
+				if !validRoadmapRunID(id) {
+					return ""
+				}
+				j, err := roadmaprun.ReadJournal(filepath.Join(roadmaprun.StateDir, id+".json"), hostBootTime())
+				if err != nil {
+					return ""
+				}
+				return j.State
+			})
+			status = markHolderGone(status, out, activity, claim, gone, reason)
+		}
+		return nil, status, nil
 	})
 
 	addTool(registry, &mcp.Tool{Name: "project_lease_resume", Description: "Voluntary idle-worktree handoff using the current holder token. Rotates token/execution and generation atomically with an audit journal; preserves all files. Same key replays the same successor. Owner-family names grant no authority.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in projectlease.ResumeInput) (*mcp.CallToolResult, projectlease.AcquireResult, error) {

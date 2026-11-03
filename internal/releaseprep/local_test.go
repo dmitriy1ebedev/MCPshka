@@ -163,6 +163,9 @@ func TestStepLocalWalksBuildToStagedOnce(t *testing.T) {
 	step("BUILD_FENCING")
 	staged := step("STAGED")
 	again := step("STAGED")
+	if staged.NextAction == "" {
+		t.Fatal("STAGED without next_action")
+	}
 	if launches != 1 || staged.Prepared["candidate"] == nil || again.Prepared["candidate"] != staged.Prepared["candidate"] {
 		t.Fatalf("not staged exactly once: launches=%d %+v", launches, staged)
 	}
@@ -245,5 +248,20 @@ func TestLocalProgressReportsBuildQueue(t *testing.T) {
 	out, err := stepLocal(context.Background(), r, environment{}, call)
 	if err != nil || out.Stage != "QUEUED" || out.Detail != "queue position 2: load1 exceeds limit" {
 		t.Fatalf("%+v %v", out, err)
+	}
+}
+
+// COLLECTING names release_apply and how much is read (BUG-20261103-7).
+func TestCollectedMiBCountsPartAndDone(t *testing.T) {
+	stagingFixture(t)
+	permit := strings.Repeat("e", 32)
+	os.MkdirAll(localPartsDir, 0o700)
+	os.WriteFile(filepath.Join(localPartsDir, permit+"-controller.done"), make([]byte, 1<<20), 0o600)
+	os.WriteFile(filepath.Join(localPartsDir, permit+"-broker.part"), make([]byte, 1<<19), 0o600)
+	if got := collectedMiB(permit); got != 1.5 {
+		t.Fatalf("collected %.2f MiB, want 1.5", got)
+	}
+	if !strings.Contains(localApplyHint, "release_apply") {
+		t.Fatal(localApplyHint)
 	}
 }

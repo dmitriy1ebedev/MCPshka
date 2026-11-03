@@ -9,6 +9,7 @@ import (
 
 	"mcpshka/internal/audit"
 	"mcpshka/internal/deploy"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/jobs"
 )
 
@@ -287,7 +288,11 @@ func (s *Service) ReferencedJobs() (map[string]bool, error) {
 func holderReconcile(h Status) error {
 	switch {
 	case h.ReconciliationRequired && h.OwnerJobID == "" && validExecutionID(h.ExecutionID) && h.Generation != 0:
-		return errors.New("lease heartbeat is stale: call project_lease_heartbeat with this lease token, then retry")
+		// Nothing started: the retry key stays usable after the heartbeat
+		// (BUG-20261103-5; project_test pt-032-01 was burnt this way).
+		e := failure.RejectedAs(failure.OwnerBusy, "LEASE_HEARTBEAT_STALE", "projectlease.holderReconcile", "lease heartbeat is stale: call project_lease_heartbeat with this lease token, then retry with the same key", nil)
+		e.NextSafeAction = failure.Action{Tool: "project_lease_heartbeat", Arguments: map[string]any{}}
+		return e
 	case h.OwnerJobID != "" || !validExecutionID(h.ExecutionID) || h.Generation == 0 || h.ReconciliationRequired:
 		return errors.New("interactive holder identity requires reconciliation: HOLD")
 	}

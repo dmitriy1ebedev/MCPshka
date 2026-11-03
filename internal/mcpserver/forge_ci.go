@@ -7,14 +7,15 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/forgeci"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
 )
 
 type ForgeCIInput struct {
-	Provider       string `json:"provider" jsonschema:"gitverse, moshub, sourcecraft or gitflic — interchangeable CI sites."`
-	Mode           string `json:"mode" jsonschema:"plan (local identity only), publish (push the immutable snapshot mcpshka-snapshots/<commit>, which starts that site's CI) or status (read that site's CI for the snapshot); gitverse rerun dispatches snapshot-contracts on the immutable snapshot branch; gitverse mirror fast-forwards GitVerse main to this commit, which must be local main (never forced)."`
+	Provider       string `json:"provider" jsonschema:"gitverse, moshub, sourcecraft, gitflic or github — interchangeable CI sites; github pushes as the mcpshka service user over HTTPS with its own token."`
+	Mode           string `json:"mode" jsonschema:"plan (local identity only), publish (push the immutable snapshot mcpshka-snapshots/<commit>, which starts that site's CI) or status (read that site's CI for the snapshot); gitverse rerun dispatches snapshot-contracts on the immutable snapshot branch; gitverse/sourcecraft/github mirror fast-forwards that site's main to this commit, which must be local main (never forced)."`
 	Commit         string `json:"commit" jsonschema:"Full 40-hex SHA of any commit in the canonical MCPshka repository, including worktree branches."`
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key; reusing it returns the original job."`
 	LeaseToken     string `json:"lease_token,omitempty" jsonschema:"Optional current interactive lease token: the holder may run CI jobs in its own leased project."`
@@ -25,7 +26,7 @@ func forgeJobInput(in ForgeCIInput) ([]string, jobs.StartOptions, error) {
 		return nil, jobs.StartOptions{}, errors.New("forge_ci requires retry key")
 	}
 	if _, err := forgeci.Argv(in.Provider, in.Mode, in.Commit); err != nil {
-		return nil, jobs.StartOptions{}, err
+		return nil, jobs.StartOptions{}, failure.Rejected("FORGE_CI_INPUT", "forge_ci", "input rejected before any job started; correct it and retry with the same key", err)
 	}
 	timeout := 120 * time.Second
 	if in.Provider == "gitverse" && in.Mode == "publish" {
@@ -44,7 +45,7 @@ func registerForgeCI(r *toolRegistry, m *jobs.Manager, store *idempotency.Store)
 	closed := false
 	addTool(r, &mcp.Tool{
 		Name:        "forge_ci",
-		Description: "Test any MCPshka commit on another CI site without GitHub minutes: publish its immutable snapshot to GitVerse, MosHub, SourceCraft or GitFlic (their CI starts on the snapshot branch), retry the same snapshot with gitverse mode=rerun (workflow_dispatch), keep the site's main in step with mode=mirror (gitverse, sourcecraft), then read that CI with mode=status. The sites are interchangeable: when one is down, use another. One bounded job; wait with job_wait, result is the JSON line of job_output. A passing GitVerse run is sealed for integration with integration_test_prepare evidence=gitverse. UNTRUSTED observation; never authorizes deployment.",
+		Description: "Test any MCPshka commit on another CI site without GitHub minutes: publish its immutable snapshot to GitVerse, MosHub, SourceCraft or GitFlic (their CI starts on the snapshot branch), retry the same snapshot with gitverse mode=rerun (workflow_dispatch), keep the site's main in step with mode=mirror (gitverse, sourcecraft, github), then read that CI with mode=status. The sites are interchangeable: when one is down, use another. One bounded job; wait with job_wait, result is the JSON line of job_output. A passing GitVerse run is sealed for integration with integration_test_prepare evidence=gitverse. UNTRUSTED observation; never authorizes deployment.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ForgeCIInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
 		args, opts, err := forgeJobInput(in)

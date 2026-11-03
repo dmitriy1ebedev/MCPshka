@@ -42,9 +42,13 @@ type Error struct {
 	Message        string `json:"message"`
 	NextSafeAction Action `json:"next_safe_action"`
 	Hold           bool   `json:"hold,omitempty"`
-	BudgetMillis   *int64 `json:"budget_ms,omitempty"`
-	Deadline       string `json:"deadline,omitempty"`
-	cause          error
+	// NoEffect: refused before any side effect (input validation, a
+	// precondition checked first). The mutation layer releases the retry
+	// key, so the caller may correct the input and reuse it (BUG-20261103-5).
+	NoEffect     bool   `json:"no_effect,omitempty"`
+	BudgetMillis *int64 `json:"budget_ms,omitempty"`
+	Deadline     string `json:"deadline,omitempty"`
+	cause        error
 }
 
 func (e *Error) Error() string {
@@ -135,4 +139,24 @@ func Details(err error) *Error {
 		return e
 	}
 	return nil
+}
+
+// Rejected is a verified refusal made before any side effect.
+func Rejected(code, site, message string, cause error) *Error {
+	return RejectedAs(FailedVerified, code, site, message, cause)
+}
+
+// RejectedAs is Rejected with a specific class, such as OwnerBusy for a
+// caller whose own lease went silent before anything started.
+func RejectedAs(class Class, code, site, message string, cause error) *Error {
+	e := NewHold(class, code, site, message, cause)
+	e.Hold = false
+	e.NoEffect = true
+	return e
+}
+
+// IsNoEffect reports an error that proves nothing was changed.
+func IsNoEffect(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.NoEffect
 }

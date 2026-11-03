@@ -78,6 +78,7 @@ func PublishFastForward(ctx context.Context, repo, targetBranch, targetHead, can
 // reason is named, so callers never see HOLD_REASON_UNCLASSIFIED.
 func checkoutHold(code, message string) error {
 	e := failure.NewHold(failure.FailedVerified, code, "integrationqueue.PublishFastForward", message, nil)
+	e.NoEffect = true // checked before merge: the checkout was not touched
 	e.NextSafeAction = failure.Action{Tool: "git_status", Arguments: map[string]any{}}
 	return e
 }

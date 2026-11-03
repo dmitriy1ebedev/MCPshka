@@ -8,9 +8,13 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
+    # GitVerse workflow_dispatch always runs main's copy of a workflow, even
+    # with ref=<branch> (run 1997341, 03.11), so a change to this file is only
+    # exercised from main: rebuild on it too (BUG-20261103-3).
     paths:
       - go.sum
       - packaging/moshub/ci-image/**
+      - .gitverse/workflows/moshub-ci-image.yml
 
 jobs:
   image:

@@ -3,6 +3,7 @@ package idempotency
 import (
 	"errors"
 	"fmt"
+	"mcpshka/internal/failure"
 	"strings"
 )
 
@@ -44,6 +45,12 @@ func Run[T any](store *Store, key, operation string, payload any, fn func() (T, 
 	if err != nil {
 		var unknown interface{ UnknownOutcome() bool }
 		if errors.As(err, &unknown) && unknown.UnknownOutcome() {
+			return zero, err
+		}
+		// A refusal proven to precede any effect frees the key for the
+		// corrected retry instead of replaying "previous attempt failed"
+		// forever (BUG-20261103-5).
+		if failure.IsNoEffect(err) && store.Discard(key, operation, fingerprint) == nil {
 			return zero, err
 		}
 		if persistErr := store.Fail(key, operation, fingerprint, err); persistErr != nil {

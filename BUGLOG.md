@@ -1,0 +1,17 @@
+# Журнал багов MCPshka
+
+Как заводить и закрывать — `docs/BUGS.md`; рабочий реестр — таблица «Реестр багов» в локальном ROADMAP.
+Здесь — итог по выпускам: симптом → причина → где исправлено.
+
+| ID | Симптом | Причина | Исправлено |
+|---|---|---|---|
+| BUG-20261103-1 | `integration_publish_main` → «fast-forward outcome UNKNOWN» | неотслеживаемый файл в checkout на месте файла кандидата; HOLD без кода | 0.3.1 |
+| BUG-20261103-2 | MosHub CI image: `unshare(CLONE_NEWUSER): Operation not permitted` | rootless buildah на раннере GitVerse | 0.3.1 |
+| BUG-20261103-3 | правка `moshub-ci-image.yml` не пересобирает образ | путь самого воркфлоу не входил в `paths`; dispatch с ref=ветка исполняет main | 0.3.2 |
+| BUG-20261103-4 | каждый `roadmap_run` Lane с 01.11 — UNKNOWN «no roadmap phases» | sealed `roadmapscan` принимал только `## P0 — `, Lane пишет `## P0: ` | 0.3.1 |
+| BUG-20261103-5 | `forge_ci` с ошибкой ввода «съедал» ключ: повтор → already used / UNKNOWN | слой мутаций оставлял квитанцию PENDING при любой ошибке обработчика | 0.3.2 (`failure.Rejected`/`RejectedAs` + `idempotency.Discard` в слое мутаций и в `idempotency.Run`) |
+| BUG-20261103-6 | `project_verify` ok=false «working tree is dirty» на чистом проде | неотслеживаемые локальные docs считались грязью, хотя публикация их игнорирует | 0.3.2 |
+| BUG-20261103-7 | `release_local` десятки вызовов COLLECTING без прогресса | образы читаются чанками 32 КиБ по 40 с на вызов; не сказано, что `release_apply` уже можно | 0.3.2 (прогресс + `next_action`) |
+| BUG-20261103-8 | нативные тесты core129 падают на раннере | проверка резерва диска читала реальный tmpfs `/tmp` (1.9 ГБ) | 0.3.2 (заглушка statvfs + тест отказа) |
+| BUG-20261103-9 | аренда Lane висит «busy, ждать держателя» после остановки прогона | держатель (исчезнувший workflow job / остановленный roadmap_run) не может отпустить, статус не называл путь | 0.3.2 (`orphaned` + stale path) |
+| BUG-20261103-10 | после push в GitHub — root-файлы в `.git` сервисного репо | GitHub push/fetch шёл от root по SSH (у mcpshka нет ключа) | 0.3.2 (`forge_ci provider=github`) |

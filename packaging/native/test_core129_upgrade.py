@@ -57,6 +57,18 @@ class CoreUpgrade(unittest.TestCase):
         self.stack.enter_context(patch.object(self.g, 'frontend_health', create=True))
         self.stack.enter_context(patch.object(self.g, 'quiet_tasks'))
         self.stack.enter_context(patch.object(self.g, 'quiet_launchers'))
+        # The fixture lives on the host temp dir (a 1.9 GiB tmpfs on H96), so
+        # the real reserve check (max(3 GiB, 10 %)) failed every case there
+        # while CI passed (BUG-20261103-8). Disk headroom is a fixed fake; the
+        # reserve itself is tested in test_prepare_refuses_low_disk_reserve.
+        self.disk = os.statvfs_result((4096, 4096, 1 << 22, 1 << 21, 1 << 21, 0, 0, 0, 0, 255))
+        self.stack.enter_context(patch.object(self.g.os, 'statvfs', side_effect=lambda _p: self.disk))
+
+    def test_prepare_refuses_low_disk_reserve(self):
+        # 16 GiB volume with 1 GiB free: below max(3 GiB, 10 %).
+        self.disk = os.statvfs_result((4096, 4096, 1 << 22, 1 << 18, 1 << 18, 0, 0, 0, 0, 255))
+        with self.assertRaisesRegex(RuntimeError, 'disk reserve insufficient'):
+            self.g.prepare()
 
     def prepared(self):
         self.g.prepare()

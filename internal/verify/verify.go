@@ -116,12 +116,21 @@ func (s *Service) Verify(ctx context.Context, path, expectedVersion string) (Res
 		result.add("git_clean", false, bounded(err.Error(), 300))
 	} else {
 		result.Branch = status.Branch
-		result.GitClean = !status.Dirty
+		// Same rule as integration_publish_main: tracked changes block,
+		// untracked local documents (ROADMAP, registries) do not. A truncated
+		// status cannot prove the rest is clean (BUG-20261103-6).
+		clean := !status.TrackedDirty && !status.Truncated
+		result.GitClean = clean
 		detail := "clean"
-		if status.Dirty {
-			detail = "working tree is dirty"
+		switch {
+		case !clean && status.Truncated:
+			detail = "status truncated: cleanliness unproven"
+		case !clean:
+			detail = "tracked changes in the working tree"
+		case status.Untracked > 0:
+			detail = fmt.Sprintf("clean (%d untracked local file(s) ignored, as publication does)", status.Untracked)
 		}
-		result.add("git_clean", !status.Dirty, detail)
+		result.add("git_clean", clean, detail)
 	}
 
 	installed, err := binaryVersion(ctx, s.target)

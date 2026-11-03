@@ -12,6 +12,7 @@ import (
 	"mcpshka/internal/audit"
 	"mcpshka/internal/authn"
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/toolcontract"
 	"mcpshka/internal/toolstats"
@@ -356,8 +357,16 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 
 	result, out, err := handler()
 	if err != nil {
+		// A refusal proven to precede any effect releases the key: a
+		// validation error left it PENDING forever, so the corrected retry
+		// got "already used" or "outcome UNKNOWN" (BUG-20261103-5).
+		if failure.IsNoEffect(err) {
+			if discardErr := r.store.Discard(ledgerKey, operation, fingerprint); discardErr == nil {
+				phase = "rejected_no_effect"
+			}
+		}
 		return result, out, err
-	} // Remains PENDING even if a side effect preceded an error.
+	} // Otherwise remains PENDING even if a side effect preceded an error.
 	encoded, err := json.Marshal(out)
 	if err != nil || len(encoded) > c.OutputLimit {
 		return nil, nil, errors.New("mutation output budget exceeded; reconcile held request")

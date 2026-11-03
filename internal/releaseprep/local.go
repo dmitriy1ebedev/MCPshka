@@ -246,7 +246,26 @@ type LocalProgress struct {
 	Stage    string         `json:"stage"`
 	Detail   string         `json:"detail,omitempty"`
 	Prepared map[string]any `json:"prepared,omitempty"`
+	// NextAction names the cheapest next call. Once the build is fenced,
+	// release_apply re-hashes the root-owned images itself, so collecting
+	// is only needed for project_deploy (BUG-20261103-7).
+	NextAction string `json:"next_action,omitempty"`
 }
+
+// collectedMiB reports how much of both images this permit already holds.
+func collectedMiB(permit string) float64 {
+	var n int64
+	for _, name := range []string{"controller", "broker"} {
+		for _, ext := range []string{".part", ".done"} {
+			if st, err := os.Stat(filepath.Join(localPartsDir, permit+"-"+name+ext)); err == nil {
+				n += st.Size()
+			}
+		}
+	}
+	return float64(n) / (1 << 20)
+}
+
+const localApplyHint = "release_apply (build is fenced; root re-hashes the images, no collection needed); or keep calling release_local with a new key to stage for project_deploy"
 
 func StepLocal(ctx context.Context, raw []byte) (LocalProgress, error) {
 	r, err := ParseLocalRequest(raw)
@@ -305,12 +324,12 @@ func stepLocal(ctx context.Context, r LocalRequest, env environment, call localC
 	// Staging rewrites identical bytes idempotently, so a repeat is a no-op.
 	prepared, err := collectAndStageBy(ctx, r, env, call, time.Now().Add(localStepBudget))
 	if errors.Is(err, errCollecting) {
-		return LocalProgress{Stage: "COLLECTING", Detail: "reading the built images; call release_local again with a new key"}, nil
+		return LocalProgress{Stage: "COLLECTING", Detail: fmt.Sprintf("reading the built images (%.1f MiB collected); call release_local again with a new key", collectedMiB(r.BuildPermit)), NextAction: localApplyHint}, nil
 	}
 	if err != nil {
 		return LocalProgress{}, err
 	}
-	return LocalProgress{Stage: "STAGED", Detail: "candidate, broker, plan, receipt and coordinated manifest staged", Prepared: prepared}, nil
+	return LocalProgress{Stage: "STAGED", Detail: "candidate, broker, plan, receipt and coordinated manifest staged", Prepared: prepared, NextAction: "release_apply, or project_deploy with the staged candidate"}, nil
 }
 
 // localStepBudget keeps one release_local call inside a chat client's
