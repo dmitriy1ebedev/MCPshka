@@ -6,7 +6,7 @@
 | ID | Симптом | Причина | Исправлено |
 |---|---|---|---|
 | BUG-20261103-1 | `integration_publish_main` → «fast-forward outcome UNKNOWN» | неотслеживаемый файл в checkout на месте файла кандидата; HOLD без кода | 0.3.1 |
-| BUG-20261103-2 | MosHub CI image: `unshare(CLONE_NEWUSER): Operation not permitted` | rootless buildah на раннере GitVerse | 0.3.1 |
+| BUG-20261103-2 | MosHub CI image: `unshare(CLONE_NEWUSER): Operation not permitted` | раннер GitVerse сам в user namespace: buildah падает и от root (0.3.1 не помог, run 1997867) | после 0.3.2: `assemble.sh` без RUN (crane) |
 | BUG-20261103-3 | правка `moshub-ci-image.yml` не пересобирает образ | путь самого воркфлоу не входил в `paths`; dispatch с ref=ветка исполняет main | 0.3.2 |
 | BUG-20261103-4 | каждый `roadmap_run` Lane с 01.11 — UNKNOWN «no roadmap phases» | sealed `roadmapscan` принимал только `## P0 — `, Lane пишет `## P0: ` | 0.3.1 |
 | BUG-20261103-5 | `forge_ci` с ошибкой ввода «съедал» ключ: повтор → already used / UNKNOWN | слой мутаций оставлял квитанцию PENDING при любой ошибке обработчика | 0.3.2 (`failure.Rejected`/`RejectedAs` + `idempotency.Discard` в слое мутаций и в `idempotency.Run`) |

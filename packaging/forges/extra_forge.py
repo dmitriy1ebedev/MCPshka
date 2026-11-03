@@ -214,19 +214,22 @@ def status_gitflic(commit, value):
 
 
 def status_github(commit, value):
-    """Read the Actions runs of this exact commit: any failed run fails it,
-    a pass needs every required workflow completed successfully."""
+    """Read the Actions runs of this exact commit. Each workflow is judged by
+    its newest run: a dispatch cancelled by a newer one (concurrency) is not
+    a failure. Any newest run that failed fails the commit; a pass needs
+    every required workflow's newest run completed successfully."""
     runs = api_get("github", "/actions/runs?per_page=30&head_sha=" + commit, value).get("workflow_runs", [])
     runs = [r for r in runs if r.get("head_sha") == commit]
     if not runs:
         emit("github", state="HOLD", code="no_run_for_commit", commit=commit)
         return 0
     seen = {}
-    for r in runs:
+    for r in sorted(runs, key=lambda r: r.get("id") or 0, reverse=True):
         name = str(r.get("path", "")).rsplit("/", 1)[-1]
         seen.setdefault(name, []).append({"run": r.get("id"), "status": r.get("status"), "conclusion": r.get("conclusion"), "event": r.get("event")})
-    failed = [x for xs in seen.values() for x in xs if x["status"] == "completed" and x["conclusion"] not in ("success", "skipped", "neutral")]
-    passed = all(any(x["status"] == "completed" and x["conclusion"] == "success" for x in seen.get(w, [])) for w in REQUIRED["github"])
+    newest = {name: xs[0] for name, xs in seen.items()}
+    failed = [x for x in newest.values() if x["status"] == "completed" and x["conclusion"] not in ("success", "skipped", "neutral")]
+    passed = all(w in newest and newest[w]["status"] == "completed" and newest[w]["conclusion"] == "success" for w in REQUIRED["github"])
     result = "observed_fail" if failed else "observed_pass" if passed else "HOLD"
     emit("github", state=result, runs=seen, commit=commit, **({"code": "pending"} if result == "HOLD" else {}))
     return 0

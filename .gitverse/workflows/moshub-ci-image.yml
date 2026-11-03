@@ -32,27 +32,29 @@ jobs:
             echo "MOSHUB_REGISTRY_TOKEN is not set: nothing to push"
             echo "skip=1" >> "$GITHUB_OUTPUT"
           fi
-      - name: Build and push
+      - name: Set up Go
+        if: steps.gate.outputs.skip != '1'
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+          cache: false
+      - name: Assemble and push
         if: steps.gate.outputs.skip != '1'
         env:
           TOKEN: ${{ secrets.MOSHUB_REGISTRY_TOKEN }}
           REGISTRY_USER: ${{ secrets.MOSHUB_REGISTRY_USER }}
-          PLATFORMS: linux/amd64
         run: |
-          echo "$TOKEN" | docker login registry-hub.mos.ru -u "${REGISTRY_USER:-lda6994}" --password-stdin
-          # No docker daemon on GitVerse runners: build.sh falls back to buildah.
-          if ! docker info >/dev/null 2>&1; then
-            sudo -n true 2>/dev/null && S=sudo || S=
-            $S apt-get update -qq && $S apt-get install -y -qq --no-install-recommends buildah >/dev/null
-          else
-            docker buildx create --use >/dev/null
-          fi
-          # Rootless buildah needs user namespaces, which GitVerse runners
-          # forbid (unshare(CLONE_NEWUSER): Operation not permitted, 03.11):
-          # build as root, like the apt install above.
-          $S env REGISTRY_AUTH_FILE="$HOME/.docker/config.json" PLATFORMS="$PLATFORMS" \
-            packaging/moshub/ci-image/build.sh | tee moshub-ci-image.txt
-          docker logout registry-hub.mos.ru
+          # No RUN step and no user namespaces: GitVerse runners forbid
+          # unshare(CLONE_NEWUSER) even for root, so buildah cannot build
+          # here (BUG-20261103-2). assemble.sh stacks one layer with crane.
+          sudo -n true 2>/dev/null && S=sudo || S=
+          $S apt-get update -qq && $S apt-get install -y -qq --no-install-recommends debian-archive-keyring >/dev/null
+          go install github.com/google/go-containerregistry/cmd/crane@v0.20.2
+          mkdir -p "$HOME/.docker"
+          echo "$TOKEN" | "$(go env GOPATH)/bin/crane" auth login registry-hub.mos.ru -u "${REGISTRY_USER:-lda6994}" --password-stdin
+          $S env DOCKER_CONFIG="$HOME/.docker" PATH="$(go env GOPATH)/bin:$(dirname "$(command -v go)"):$PATH" \
+            packaging/moshub/ci-image/assemble.sh | tee moshub-ci-image.txt
+          rm -f "$HOME/.docker/config.json"
       - name: Pinned image reference
         if: steps.gate.outputs.skip != '1'
         uses: actions/upload-artifact@v4

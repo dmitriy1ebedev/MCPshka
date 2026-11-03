@@ -62,6 +62,14 @@ class GitHubStatus(unittest.TestCase):
             out = run(ef.status_github, C, "t")[1]
         self.assertEqual((out["state"], out["code"]), ("HOLD", "no_run_for_commit"))
 
+    def test_newest_run_decides(self):
+        old = {"path": ".github/workflows/cloud.yml", "conclusion": "cancelled", "id": 1}
+        new = {"path": ".github/workflows/cloud.yml", "conclusion": "success", "id": 2}
+        with mock.patch.object(ef, "api_get", return_value=self.runs(old, new)):
+            self.assertEqual(run(ef.status_github, C, "t")[1]["state"], "observed_pass")
+        with mock.patch.object(ef, "api_get", return_value=self.runs(dict(new, id=1), dict(old, id=2))):
+            self.assertEqual(run(ef.status_github, C, "t")[1]["state"], "observed_fail")
+
     def test_other_commit_is_ignored(self):
         cloud = {"path": ".github/workflows/cloud.yml", "conclusion": "success", "head_sha": "c" * 40, "status": "completed"}
         with mock.patch.object(ef, "api_get", return_value={"workflow_runs": [cloud]}):

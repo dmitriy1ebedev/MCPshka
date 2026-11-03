@@ -3,6 +3,12 @@
 Формат: [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), версии — [SemVer](https://semver.org/lang/ru/).
 Подробности каждого выпуска — `docs/releases/RELEASE_<версия>.md`, баги — `BUGLOG.md`.
 
+## [Unreleased]
+
+### Исправлено
+- MosHub offline CI image собирается без RUN-шагов (`packaging/moshub/ci-image/assemble.sh`: база golang + один слой с пакетами bookworm, пользователем moshub и кэшем модулей, `crane append`). Сборка от root через buildah в 0.3.1 не помогла: раннеры GitVerse сами живут в user namespace (BUG-20261103-2).
+- `forge_ci provider=github status` судит каждый workflow по его последнему прогону: dispatch, отменённый более новым (concurrency), больше не даёт observed_fail.
+
 ## [0.3.2] — 2026-11-03
 
 ### Исправлено
