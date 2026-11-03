@@ -19,6 +19,11 @@ var (
 // that no longer exists or names none at all (MCP-058).
 func TestEveryInvariantNamesExistingTests(t *testing.T) {
 	root := filepath.Join("..", "..")
+	if _, err := os.Stat(filepath.Join(root, "docs")); os.IsNotExist(err) {
+		// The sealed module test snapshot carries release source only, no
+		// docs/ (BUG-20261103-33); CI checks out the full tree and runs this.
+		t.Skip("docs/ is not part of the release source snapshot")
+	}
 	doc, err := os.ReadFile(filepath.Join(root, "docs", "INVARIANTS.md"))
 	if err != nil {
 		t.Fatal(err)
