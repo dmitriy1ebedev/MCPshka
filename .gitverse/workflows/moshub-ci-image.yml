@@ -43,7 +43,11 @@ jobs:
           else
             docker buildx create --use >/dev/null
           fi
-          packaging/moshub/ci-image/build.sh | tee moshub-ci-image.txt
+          # Rootless buildah needs user namespaces, which GitVerse runners
+          # forbid (unshare(CLONE_NEWUSER): Operation not permitted, 03.11):
+          # build as root, like the apt install above.
+          $S env REGISTRY_AUTH_FILE="$HOME/.docker/config.json" PLATFORMS="$PLATFORMS" \
+            packaging/moshub/ci-image/build.sh | tee moshub-ci-image.txt
           docker logout registry-hub.mos.ru
       - name: Pinned image reference
         if: steps.gate.outputs.skip != '1'
