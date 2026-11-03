@@ -20,6 +20,7 @@ import (
 	"mcpshka/internal/controlplane"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/forgeci"
+	"mcpshka/internal/installplan"
 	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/mcpserver"
 	"mcpshka/internal/perfbudget"
@@ -283,6 +284,17 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println(strings.Join(lines, "\n"))
+	case "install-plan":
+		// MCP-079: read-only bootstrap preflight and step plan.
+		installed := ""
+		if _, err := os.Stat("/var/lib/mcpshka"); err == nil {
+			installed = mcpserver.Version
+		}
+		plan := installplan.Build(installplan.Gather(installed))
+		_ = json.NewEncoder(os.Stdout).Encode(plan)
+		if !plan.Ready {
+			os.Exit(1)
+		}
 	case "perf-compare":
 		// MCP-052 (CI only): perf-compare BASE.txt CANDIDATE.txt [MAX_REGRESS_PERCENT]
 		if len(os.Args) < 4 {
@@ -321,7 +333,7 @@ func main() {
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|api-surface|quality|perf-compare|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|api-surface|quality|perf-compare|install-plan|version]\n")
 		os.Exit(2)
 	}
 }

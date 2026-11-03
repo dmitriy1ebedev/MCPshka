@@ -155,6 +155,8 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerMissionTools(registry, missionReader, missionController)
 	registerMissionControllerTools(registry, missionController, idempotencyStore)
 	registerHealthTools(registry, healthCollector)
+	registerOwnerPortal(registry, healthCollector)
+	registerTaskPlan(registry)
 	registry.health = healthCollector
 	registerKnowledgeDIAG(registry, manager)
 	registerStorage(registry, manager)
