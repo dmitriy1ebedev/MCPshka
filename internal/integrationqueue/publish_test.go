@@ -175,3 +175,37 @@ func TestPublishHoldsOnRootOwnedGitMetadata(t *testing.T) {
 		t.Fatal("publish after fixing ownership", state, err)
 	}
 }
+
+func TestPublishNamesUntrackedCollisionBeforeMerging(t *testing.T) {
+	repo, base, candidate, git := publishFixture(t)
+	// A local untracked copy where the candidate adds b.txt made the live
+	// merge fail as "outcome UNKNOWN" (BUG-20261103-1).
+	if err := os.WriteFile(filepath.Join(repo, "b.txt"), []byte("b"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := PublishFastForward(context.Background(), repo, "main", base, candidate)
+	if err == nil || !strings.Contains(err.Error(), "CHECKOUT_UNTRACKED_COLLISION") || !strings.Contains(err.Error(), "b.txt") || strings.Contains(err.Error(), "UNKNOWN") {
+		t.Fatalf("collision not named: %v", err)
+	}
+	if git("rev-parse", "HEAD") != base {
+		t.Fatal("checkout moved on a refused publish")
+	}
+	if raw, _ := os.ReadFile(filepath.Join(repo, "b.txt")); string(raw) != "b" {
+		t.Fatal("local untracked file touched")
+	}
+	if err := os.Remove(filepath.Join(repo, "b.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := PublishFastForward(context.Background(), repo, "main", base, candidate); err != nil || state != "PUBLISHED" {
+		t.Fatal("publish after moving the copy aside", state, err)
+	}
+}
+
+func TestPublishOffTargetHoldIsTyped(t *testing.T) {
+	repo, base, candidate, git := publishFixture(t)
+	git("checkout", "feature")
+	_, err := PublishFastForward(context.Background(), repo, "main", base, candidate)
+	if err == nil || !strings.Contains(err.Error(), "CHECKOUT_NOT_ON_TARGET") || !strings.Contains(err.Error(), "git_status") {
+		t.Fatalf("off-target HOLD not typed: %v", err)
+	}
+}

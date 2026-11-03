@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/failure"
 )
 
 // PublishFastForward moves the working checkout of the target branch to a
@@ -27,7 +29,7 @@ func PublishFastForward(ctx context.Context, repo, targetBranch, targetHead, can
 	}
 	ref := "refs/heads/" + targetBranch
 	if head, err := readGit(ctx, repo, "symbolic-ref", "-q", "HEAD"); err != nil || head != ref {
-		return "", errors.New("checkout is not on the integration target: HOLD")
+		return "", checkoutHold("CHECKOUT_NOT_ON_TARGET", "checkout is not on the integration target: HOLD; switch "+repo+" to "+targetBranch+" after preserving its uncommitted work")
 	}
 	head, err := directTargetHead(ctx, repo, ref)
 	if err != nil {
@@ -44,7 +46,10 @@ func PublishFastForward(ctx context.Context, repo, targetBranch, targetHead, can
 	}
 	// Untracked local documents (ROADMAP, checkpoints) stay; tracked edits block.
 	if dirty, err := readGit(ctx, repo, "status", "--porcelain=v1", "--untracked-files=no", "--ignore-submodules=all"); err != nil || dirty != "" {
-		return "", errors.New("target checkout has tracked changes: HOLD")
+		return "", checkoutHold("CHECKOUT_TRACKED_CHANGES", "target checkout has tracked changes: HOLD; commit or set them aside before publishing")
+	}
+	if err := untrackedCollisions(ctx, repo, targetHead, candidate); err != nil {
+		return "", err
 	}
 	// A leftover index.lock made the first live publish fail with no reason
 	// given (BUG-15). Name it; clear it only when it is clearly abandoned.
@@ -67,6 +72,43 @@ func PublishFastForward(ctx context.Context, repo, targetBranch, targetHead, can
 		return "", errors.New("fast-forward outcome UNKNOWN; inspect checkout before retry")
 	}
 	return state, nil
+}
+
+// checkoutHold is a verified, typed refusal: nothing was changed and the
+// reason is named, so callers never see HOLD_REASON_UNCLASSIFIED.
+func checkoutHold(code, message string) error {
+	e := failure.NewHold(failure.FailedVerified, code, "integrationqueue.PublishFastForward", message, nil)
+	e.NextSafeAction = failure.Action{Tool: "git_status", Arguments: map[string]any{}}
+	return e
+}
+
+// untrackedCollisions refuses before merging when untracked local files sit
+// where the candidate adds tracked ones: `merge --ff-only` stops on them,
+// and the failure used to surface as "fast-forward outcome UNKNOWN" with
+// no reason (BUG-20261103-1, a local copy of the r20 registry). Local files
+// are never removed here; the paths are named for the owner.
+func untrackedCollisions(ctx context.Context, repo, from, to string) error {
+	list, err := readGit(ctx, repo, "diff", "--name-only", "--no-renames", "--diff-filter=A", "-z", from, to)
+	if err != nil {
+		return checkoutHold("CHECKOUT_PATHS_UNVERIFIED", "added paths unverified: HOLD")
+	}
+	var hit []string
+	for _, name := range strings.Split(list, "\x00") {
+		if name == "" {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(repo, filepath.FromSlash(name))); err == nil {
+			hit = append(hit, name)
+		}
+	}
+	if len(hit) == 0 {
+		return nil
+	}
+	shown := hit
+	if len(shown) > 5 {
+		shown = shown[:5]
+	}
+	return checkoutHold("CHECKOUT_UNTRACKED_COLLISION", fmt.Sprintf("untracked files would be overwritten by the candidate: HOLD; %d path(s): %s; move them aside (an identical copy is safe to drop)", len(hit), strings.Join(shown, ", ")))
 }
 
 // staleIndexLockAge is far beyond any Git operation on this checkout; a
