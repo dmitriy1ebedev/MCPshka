@@ -424,7 +424,10 @@ func capabilityScore(goal, own, category []string) int {
 }
 
 // capabilityStopWords carry no intent ("что в журнале", "how to ...").
-var capabilityStopWords = map[string]bool{"что": true, "как": true, "это": true, "для": true, "где": true, "все": true, "всё": true, "или": true, "the": true, "and": true, "for": true, "how": true, "what": true, "with": true, "mcpshka": true, "мцпшка": true}
+var capabilityStopWords = map[string]bool{"что": true, "как": true, "это": true, "для": true, "где": true, "все": true, "всё": true, "или": true, "the": true, "and": true, "for": true, "how": true, "what": true, "with": true, "mcpshka": true, "мцпшка": true,
+	// A bare "дом" ("на дом", "домой") is a place, not smart-home intent;
+	// "умный дом" still matches through "умный" (MCP-085 negative eval).
+	"дом": true}
 
 func sameStem(a, b []rune) bool {
 	short := min(len(a), len(b))
