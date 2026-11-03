@@ -18,7 +18,7 @@ class CITests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         version = re.search(r"^go (\S+)$", (root / "go.mod").read_text(), re.M)[1]
         yaml = (root / ".gitlab-ci.yml").read_text()
-        self.assertIn("MOSHUB_CI_IMAGE: golang:" + version + "-bookworm", yaml)
+        self.assertIn("MOSHUB_CI_IMAGE: golang:" + version + "-trixie", yaml)
         self.assertIn("image: $MOSHUB_CI_IMAGE", yaml)
         self.assertIn("if ! id moshub", yaml)
         self.assertIn(r"/^mcpshka-snapshots\/[0-9a-f]{40}$/", yaml)
