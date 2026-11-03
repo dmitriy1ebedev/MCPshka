@@ -85,8 +85,8 @@ func TestCloudFlowSignsInWithRclone(t *testing.T) {
 	if err != nil || link != "https://accounts.example/o/oauth2/auth?state=st8" {
 		t.Fatalf("begin %q %v", link, err)
 	}
-	if _, err := f.finish("drive", "https://evil.example/?code=C0DE&state=st8"); err == nil {
-		t.Fatal("accepted a foreign landing address")
+	if _, err := f.finish("drive", "http://127.0.0.1:53682/?state=st8"); err == nil {
+		t.Fatal("accepted a landing address without code")
 	}
 	if _, err := f.finish("yandex", "http://127.0.0.1:53682/?code=C0DE&state=st8"); err == nil {
 		t.Fatal("finished another provider's flow")
@@ -195,5 +195,41 @@ func TestMosHubSecretPushUsesSavedTokens(t *testing.T) {
 	p.route(rr, connReq(http.MethodPost, "/connections/api/ci-secret", `{"id":"github"}`, session))
 	if rr.Code != http.StatusBadRequest {
 		t.Fatalf("github ci-secret: %d", rr.Code)
+	}
+}
+
+func TestLandedQueryAcceptsPhonePastes(t *testing.T) {
+	for _, in := range []string{
+		"http://127.0.0.1:53682/?state=st8&code=4/0AbC_d-e&scope=https://www.googleapis.com/auth/drive",
+		"127.0.0.1:53682/?state=st8&code=4/0AbC_d-e&scope=https://www.googleapis.com/auth/drive",
+		" localhost:53682/?code=4%2F0AbC_d-e&state=st8 ",
+		"?state=st8&code=4/0AbC_d-e",
+		"http%3A%2F%2F127.0.0.1%3A53682%2F%3Fstate%3Dst8%26code%3D4%2F0AbC_d-e",
+	} {
+		q, err := landedQuery(in)
+		if err != nil || q.Get("state") != "st8" || (q.Get("code") != "4/0AbC_d-e" && q.Get("code") != "4%2F0AbC_d-e") {
+			t.Fatalf("%q → %v %v", in, q, err)
+		}
+	}
+	for _, bad := range []string{"", "127.0.0.1:53682", "https://accounts.google.com/o/oauth2/auth?state=st8"} {
+		if _, err := landedQuery(bad); err == nil {
+			t.Fatalf("accepted %q", bad)
+		}
+	}
+}
+
+func TestCodexCardFollowsLoginStatus(t *testing.T) {
+	p, _ := newConnTestPortal(t)
+	base := p.broker
+	p.broker = func(ctx context.Context, family string, args ...string) (json.RawMessage, error) {
+		if family == "agent-login" {
+			return json.RawMessage(`{"state":"logged_in","message":"Logged in using ChatGPT"}`), nil
+		}
+		return base(ctx, family, args...)
+	}
+	for _, c := range p.statuses(context.Background()) {
+		if c.ID == "codex" && (c.State != "connected" || c.Check == nil || c.Check.Detail != "Logged in using ChatGPT") {
+			t.Fatalf("codex card %+v", c)
+		}
 	}
 }

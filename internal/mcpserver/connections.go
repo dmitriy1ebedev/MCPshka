@@ -554,7 +554,13 @@ func (p *connPortal) statuses(ctx context.Context) []ConnStatus {
 				s.State = "missing"
 			}
 		case "agent":
+			// The broker's `codex login status` line decides (owner 03.11.2026:
+			// «Logged in using ChatGPT», but the card still said «проверьте вход»).
 			s.State = "unknown"
+			if line := p.agentStatus(ctx, c.ID); line != "" {
+				s.Check = &ConnCheck{OK: strings.HasPrefix(line, "Logged in"), Detail: line}
+				s.State = map[bool]string{true: "connected", false: "missing"}[s.Check.OK]
+			}
 		case "form":
 			v, mod := readForm(c.ID)
 			s.Fields = formView(c.ID, v)
@@ -818,4 +824,30 @@ func connGroups() []string {
 	}
 	sort.SliceStable(out, func(a, b int) bool { return seen[out[a]] < seen[out[b]] })
 	return out
+}
+
+// agentStatus returns the first `codex login status` line via the broker
+// (bounded; empty when unavailable).
+func (p *connPortal) agentStatus(ctx context.Context, id string) string {
+	if id != "codex" || p.broker == nil {
+		return ""
+	}
+	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	raw, err := p.broker(cctx, "agent-login", "codex-status")
+	if err != nil {
+		return ""
+	}
+	var r struct {
+		Message, State, Status string
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		return ""
+	}
+	for _, v := range []string{r.Message, r.Status, r.State} {
+		if strings.HasPrefix(v, "Logged in") || strings.HasPrefix(v, "Not logged in") {
+			return v
+		}
+	}
+	return ""
 }

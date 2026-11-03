@@ -11,6 +11,8 @@
 - **BUG-20261103-27.** `systemdsvc.OwnTransientUnit` (`^mcpshka-(executor|integration-admin|integration-worker|release-apply|lease-recovery|storage|recipe|workbench|stale-permit|self-heal|agent-task)-…\.service$`) — в контроллере (`requireStatusAllowed`) и в root broker (`validateJournalctl`, `statusReadable`). Только чтение; `mcpshka-codex-login` не входит.
 - **BUG-20261103-28.** `workflowCoordinator.HolderGuard`: на LEASE_HEARTBEAT_STALE — `HeartbeatRefresh` тем же токеном и повтор проверки. `jobs.SetHolderKeepalive`: задание с `HolderToken` (local и sealed) продлевает аренду каждые `HolderKeepaliveInterval` (2 мин), пока не завершится, не станет UNKNOWN или не выйдет за `budget.Ceiling`.
 
+- **«Подключения» (BUG-20261103-29/30).** `landedQuery`: code/state/scope из любого текста (без схемы, только query, percent-encoded); значения уходят лишь ожидающему rclone, который сверяет state. Карточка Codex — по `agent-login codex-status` (connected/missing). CSS: `form.stack`, на ширине ≤ 560 px поля и кнопки во всю ширину, кнопки 40 px.
+
 ## После установки
 - DIAG: сверить задание mw0sqrk1-5 (отмена принимает 1944 с), повторить полную матрицу P25.
 

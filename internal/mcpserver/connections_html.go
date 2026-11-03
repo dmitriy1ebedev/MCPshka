@@ -16,7 +16,7 @@ main{max-width:760px;margin:0 auto;padding:16px}h1{font-size:22px;margin:4px 0 2
 form,.acts{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}input{flex:1 1 220px;min-width:0;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit}
 button{padding:9px 14px;border:0;border-radius:8px;background:var(--acc);color:#fff;font:inherit;font-weight:600}button.sec{background:transparent;color:var(--acc);border:1px solid var(--acc)}button:disabled{opacity:.5}
 a{color:var(--acc)}.msg{font-size:13px;margin-top:6px;overflow-wrap:anywhere}.code{font:600 22px ui-monospace,Menlo,monospace;letter-spacing:.08em}
-#status{min-height:1.4em;color:var(--mute)}details{margin-top:8px}summary{cursor:pointer}
+#status{min-height:1.4em;color:var(--mute)}button{min-height:40px;line-height:1.2}form button,.acts button{flex:0 0 auto}@media (max-width:560px){form,.acts{flex-direction:column;align-items:stretch}form input{flex:none;width:100%}form button,.acts button,form.stack button{width:100%;align-self:stretch}}form.stack{flex-direction:column;align-items:stretch}form.stack input{flex:none;width:100%}form.stack button{align-self:flex-start}details{margin-top:8px}summary{cursor:pointer}
 </style></head><body><main>
 <h1>Подключения</h1><p class="sub">Токены, облака и вход агентов MCPshka. Секреты только записываются: страница показывает аккаунт, права и последние 4 символа.</p>
 <section id="gate" class="card"><div class="t">Вход через Face ID</div><div class="why">Сессия на 30 минут в этом браузере.</div><div class="acts"><button id="login">Войти</button></div></section>
@@ -44,7 +44,7 @@ function cloudForm(c,box,msg){const a=el('div','acts');const k=el('button',null,
  af.onsubmit=async e=>{e.preventDefault();sb.disabled=true;try{await call('/connections/api/cloud-app',{id:c.id,clientid:id.value,clientsecret:sec.value});id.value=sec.value='';msg.textContent='Приложение сохранено.';await load();}catch(x){msg.textContent=x.message;}sb.disabled=false;};adv.append(af);
  if(c.app){const ab=el('button','sec','Подключить через своё приложение');ab.onclick=async()=>{try{const r=await call('/connections/api/cloud-connect',{id:c.id});location.assign(r.url);}catch(x){msg.textContent=x.message;}};const aa=el('div','acts');aa.append(ab);adv.append(aa);}
  if(c.id!=='onedrive')box.append(adv);}
-function formForm(c,box,msg){const f=el('form');f.style.flexDirection='column';const inputs={};
+function formForm(c,box,msg){const f=el('form','stack');const inputs={};
  for(const d of (c.fields||[])){const i=el('input');i.autocomplete='off';if(d.secret){i.type='password';i.placeholder=d.label+(d.last4?' (сохранён '+d.last4+'; пусто — оставить)':'')+(d.optional?' — необязательно':'');}else{i.placeholder=d.label+(d.default?' (по умолчанию '+d.default+')':'')+(d.optional?' — необязательно':'');i.value=d.value||'';}inputs[d.key]=i;f.append(i);}
  const b=el('button',null,'Проверить и сохранить');f.append(b);box.append(f);
  f.onsubmit=async e=>{e.preventDefault();b.disabled=true;msg.textContent='Проверяю…';const fields={};for(const k in inputs)fields[k]=inputs[k].value;try{const r=await call('/connections/api/form',{id:c.id,fields});for(const k in inputs)if(inputs[k].type==='password')inputs[k].value='';msg.textContent='Сохранено. '+checkLine(r.check);await load();}catch(x){msg.textContent=x.message;if(x.status===401)relogin();}b.disabled=false;};
@@ -53,7 +53,7 @@ function ciSecret(c,box,msg){if(c.id!=='moshub'||c.state==='missing')return;cons
 function agentForm(c,box,msg){const a=el('div','acts');const k=el('button',null,'Войти по коду');const s=el('button','sec','Статус');a.append(k,s);box.append(a);
  const show=r=>{msg.replaceChildren();if(r.url){const l=el('a',null,r.url);l.href=r.url;l.target='_blank';l.rel='noopener';msg.append(el('div',null,'1. Откройте: '),l,el('div',null,'2. Введите код:'),el('div','code',r.code||'…'),el('div','meta','Код живёт 15 минут. После входа нажмите «Статус».'));}else msg.textContent=r.message||r.state||'';};
  k.onclick=async()=>{k.disabled=true;msg.textContent='Запрашиваю код…';try{show(await call('/connections/api/agent-login',{id:c.id}));}catch(x){msg.textContent=x.message;}k.disabled=false;};
- s.onclick=async()=>{try{show(await call('/connections/api/agent-status',{id:c.id}));}catch(x){msg.textContent=x.message;}};}
+ s.onclick=async()=>{try{show(await call('/connections/api/agent-status',{id:c.id}));await load();}catch(x){msg.textContent=x.message;}};}
 function render(list){const root=$('list');root.replaceChildren();let group='';
  for(const c of list){if(c.group!==group){group=c.group;root.append(el('h2',null,group));}
   const box=el('section','card');const head=el('div','row');head.append(el('span','t',c.title),el('span','st '+c.state,LABEL[c.state]||c.state));box.append(head,el('div','why',c.why));

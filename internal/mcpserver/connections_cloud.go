@@ -163,13 +163,9 @@ func (f *cloudFlows) finish(provider, landed string) (string, error) {
 	if flow == nil || flow.provider != provider {
 		return "", errors.New("вход не начат: нажмите «Подключить» ещё раз")
 	}
-	u, err := url.Parse(strings.TrimSpace(landed))
-	if err != nil || (u.Host != "127.0.0.1:"+rcloneAuthPort && u.Host != "localhost:"+rcloneAuthPort) || u.Query().Get("code") == "" || u.Query().Get("state") == "" {
-		return "", errors.New("нужен адрес из строки браузера после входа: он начинается с http://127.0.0.1:53682/ или http://localhost:53682/ и содержит code=")
-	}
-	q := url.Values{"state": {u.Query().Get("state")}, "code": {u.Query().Get("code")}}
-	if s := u.Query().Get("scope"); s != "" {
-		q.Set("scope", s)
+	q, err := landedQuery(landed)
+	if err != nil {
+		return "", err
 	}
 	resp, err := f.local.Get(f.base + "/?" + q.Encode())
 	if err != nil {
@@ -246,4 +242,27 @@ func oneDriveDrive(ctx context.Context, c *http.Client, token string) (string, e
 	t["drive_id"], t["drive_type"] = id, kind
 	raw, err := json.Marshal(t)
 	return string(raw), err
+}
+
+var landedParam = regexp.MustCompile(`(?:^|[?&#\s])(state|code|scope)=([^&#\s]+)`)
+
+// landedQuery takes code/state/scope from whatever the owner pasted: Safari on
+// iPhone copies the address without "http://", some browsers keep only the
+// query, others percent-encode it (owner 03.11.2026: Google Drive refused the
+// paste). The values only go to the waiting local rclone, which checks state.
+func landedQuery(landed string) (url.Values, error) {
+	text := strings.TrimSpace(landed)
+	if u, err := url.QueryUnescape(text); err == nil && strings.Contains(u, "code=") {
+		text = u
+	}
+	q := url.Values{}
+	for _, m := range landedParam.FindAllStringSubmatch(text, -1) {
+		if q.Get(m[1]) == "" {
+			q.Set(m[1], m[2])
+		}
+	}
+	if q.Get("code") == "" || q.Get("state") == "" {
+		return nil, errors.New("в вставленном адресе нет code= и state=: после входа скопируйте адрес пустой страницы целиком (он вида 127.0.0.1:53682/?state=…&code=…)")
+	}
+	return q, nil
 }
