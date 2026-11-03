@@ -153,3 +153,22 @@ func TestHeadroomWarnsBeforeTheLimit(t *testing.T) {
 		t.Fatalf("95%% must warn while merges still work: %+v %v", r, err)
 	}
 }
+
+func TestParseColonHeadingsAsLaneWritesThem(t *testing.T) {
+	raw := "# Lane Roadmap\n\nСтатусы: `[ ]`, `[-]`, `[x]`.\n\n## P0: Перевод legacy OpenVPN на Lane/INCY (01.11.2026)\n\nExit:\n- [x] Проверена идентичность outbound.\n- [ ] Точный immutable release.\n\n## P1: Next\n- [ ] later\n"
+	s, err := Parse(raw, "pinned")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Phases) != 2 || s.Next == nil || s.Next.ID != "P0" || s.Next.Total != 2 || s.Next.Completed != 1 {
+		t.Fatalf("lane phases = %+v next=%+v", s.Phases, s.Next)
+	}
+	if s.Phases[0].Title != "Перевод legacy OpenVPN на Lane/INCY (01.11.2026)" {
+		t.Fatalf("title = %q", s.Phases[0].Title)
+	}
+	for _, bad := range []string{"## P0:Title\n- [ ] x\n", "## P0 Title\n- [ ] x\n", "### P0: Title\n- [ ] x\n"} {
+		if _, err := Parse(bad, ""); err == nil {
+			t.Fatalf("ambiguous heading accepted: %q", bad)
+		}
+	}
+}

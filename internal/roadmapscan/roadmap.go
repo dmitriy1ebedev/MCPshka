@@ -19,7 +19,10 @@ const MaxBytes = 256 * 1024
 const MaxPhases = 100
 const MaxChecks = 1000
 
-var heading = regexp.MustCompile(`^## (P[0-9]{1,2}) [—-] (.+)$`)
+// "## P0 — Title" (MCPshka, DIAG) and "## P0: Title" (Lane). roadmap_next
+// already read both; the sealed path rejected the colon form as "no roadmap
+// phases", so every Lane roadmap_run stopped UNKNOWN at its test gate.
+var heading = regexp.MustCompile(`^## (P[0-9]{1,2})(?: [—-]|:) (.+)$`)
 var checkbox = regexp.MustCompile(`^- \[([xX ])\] \S`)
 
 var ErrPinMismatch = errors.New("roadmap digest changed: HOLD for reconciliation")
