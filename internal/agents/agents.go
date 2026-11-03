@@ -113,7 +113,11 @@ func Command(ctx context.Context, agent, dir, prompt, report string) (*exec.Cmd,
 		cmd.Dir = dir
 		return cmd, nil
 	}
-	return nil, errors.New("unknown agent " + agent)
+	a, err := loadAdapter(agent)
+	if err != nil {
+		return nil, err
+	}
+	return a.command(ctx, dir, prompt, report), nil
 }
 
 // Run executes one agent session and returns its output tail. A usage limit
