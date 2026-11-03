@@ -5,7 +5,7 @@
 # usage: compare.sh BASE_REF [MAX_REGRESS]
 set -euo pipefail
 base_ref=${1:?base ref}; max=${2:-15}
-pkgs="./internal/toolstats ./internal/roadmapnext ./internal/perfbudget"
+pkgs="./internal/toolstats ./internal/roadmapnext ./internal/perfbudget ./internal/mcptransport"
 work=$(mktemp -d); trap 'git worktree remove --force "$work/base" >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
 git worktree add -q --detach "$work/base" "$base_ref"
 bench() { (cd "$1" && go test -run '^$' -bench . -benchmem -count 5 $pkgs 2>/dev/null) || true; }

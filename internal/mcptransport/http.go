@@ -26,7 +26,7 @@ func Serve(ctx context.Context, addr string, mainHandler http.Handler, portalLis
 
 	srv := &http.Server{
 		Addr:              addr,
-		Handler:           mainHandler,
+		Handler:           MarkOrigin(mainHandler),
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       90 * time.Second,
 	}
