@@ -5,13 +5,14 @@ MCPshka is a small remote-control agent for AI clients and personal automation.
 The goal is not to clone a general remote desktop product. The goal is to provide a predictable, bounded and auditable control plane for Linux hosts, especially small always-on ARM64 systems.
 
 
-## Текущий выпуск: 0.5.0 (2026-11-03)
+## Текущий выпуск: 0.5.1 (2026-11-03)
 
 - **«Подключения»** (`https://<портал>/connections`, ссылка в `owner_portal`): один Face ID с телефона. Токены GitHub/GitVerse/MosHub/SourceCraft/GitFlic/Home Assistant/Telegram/Claude проверяются у провайдера; Google Диск, Яндекс Диск, Dropbox и OneDrive подключаются кнопкой «Подключить» без своих OAuth-приложений; Mail.ru, WebDAV, S3, ntfy, Tailscale, Cloudflare, restic — формы с проверкой; Codex — вход по одноразовому коду. Секреты только записываются.
 - Разработку ведёт ИИ в чате руками MCPshka; агенты Codex/Claude — только по прямому указанию человека.
 - Гибкие таймауты для всех действий: бюджет по истории и нагрузке, сторож зависаний, продление работающих задач, один потолок 6 ч. CI на GitVerse/MosHub/GitHub и зеркала MCPshka запускает сама при `integration_ship`.
 - MCPshka сама закрывает доказанно брошенные разрешения executor (с 0.4.0).
-- Что менялось — [CHANGELOG.md](CHANGELOG.md); баги и причины — [BUGLOG.md](BUGLOG.md); выпуск — [docs/releases/RELEASE_0.5.0.md](docs/releases/RELEASE_0.5.0.md); CI-распределение — [docs/CI_FANOUT.md](docs/CI_FANOUT.md).
+- 0.5.1: гибкий бюджет больше 1800 с проходит весь sealed-путь; лимиты таймаута в цепочке заданий — только общий потолок (тест-сторож); доказательства восстановления не ломаются на больших репозиториях.
+- Что менялось — [CHANGELOG.md](CHANGELOG.md); баги и причины — [BUGLOG.md](BUGLOG.md); выпуск — [docs/releases/RELEASE_0.5.1.md](docs/releases/RELEASE_0.5.1.md); CI-распределение — [docs/CI_FANOUT.md](docs/CI_FANOUT.md).
 - Разделы ниже про 0.1.x — история архитектуры; актуальные правила работы — `mcpshka_guide topic=rules`.
 
 ## Design goals

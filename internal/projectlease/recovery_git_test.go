@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -46,4 +47,27 @@ func TestRecoveryGitRejectsExecutableFiltersAndGitlinks(t *testing.T) {
 		t.Fatal("HEAD-only gitlink not held", err)
 	}
 
+}
+
+// Recovery proofs scale with the repository: 3000 tracked files (MCPshka has
+// 1227) must not overflow the proof budget (BUG-20261103-25).
+func TestRecoveryGitProofScalesWithRepository(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("git", append([]string{"-C", root}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("fixture: %v %s", err, out)
+		}
+	}
+	git("init", "-q")
+	for i := 0; i < 3000; i++ {
+		if err := os.WriteFile(filepath.Join(root, "f"+strconv.Itoa(i)), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", ".")
+	git("-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "many files")
+	if err := rejectRecoveryGitExecutables(context.Background(), root); err != nil {
+		t.Fatal("large repository rejected:", err)
+	}
 }

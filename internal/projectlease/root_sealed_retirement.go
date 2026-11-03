@@ -78,13 +78,13 @@ func retirementGit(ctx context.Context, path string, args ...string) (string, er
 		}
 	}
 	c := retirementGitCommand(ctx, path, args...)
-	var out bytes.Buffer
+	var out recoveryOutput
 	c.Stdout = &out
 	if e := c.Run(); e != nil {
+		if out.Len() >= recoveryGitOutputBudget-64*1024 {
+			return "", fmt.Errorf("Git proof overflow: output over the %d MiB recovery budget", recoveryGitOutputBudget>>20)
+		}
 		return "", errors.New("sealed Git proof failed")
-	}
-	if out.Len() > 8192 {
-		return "", errors.New("Git proof overflow")
 	}
 	return strings.TrimSpace(out.String()), nil
 }

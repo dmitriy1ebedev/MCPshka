@@ -17,10 +17,16 @@ import (
 
 const recoverySnapshotBudget = 64 << 20
 
+// recoveryGitOutputBudget bounds every Git read of lease recovery and
+// retirement. It scales with the repository (ls-files prints a line per
+// file), so it is one budget for all of them: an 8 KiB proof cap failed at
+// ~1170 tracked files (BUG-20261103-25, 1227 files in MCPshka).
+const recoveryGitOutputBudget = 2 << 20
+
 type recoveryOutput struct{ bytes.Buffer }
 
 func (b *recoveryOutput) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > 2<<20 {
+	if b.Len()+len(p) > recoveryGitOutputBudget {
 		return 0, errors.New("recovery Git output budget exceeded")
 	}
 	return b.Buffer.Write(p)
