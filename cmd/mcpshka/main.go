@@ -22,6 +22,7 @@ import (
 	"mcpshka/internal/forgeci"
 	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/mcpserver"
+	"mcpshka/internal/perfbudget"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/quality"
 	"mcpshka/internal/releaseprep"
@@ -282,12 +283,45 @@ func main() {
 			os.Exit(1)
 		}
 		fmt.Println(strings.Join(lines, "\n"))
+	case "perf-compare":
+		// MCP-052 (CI only): perf-compare BASE.txt CANDIDATE.txt [MAX_REGRESS_PERCENT]
+		if len(os.Args) < 4 {
+			fmt.Fprintln(os.Stderr, "usage: mcpshka perf-compare BASE CANDIDATE [MAX_REGRESS_PERCENT]")
+			os.Exit(2)
+		}
+		limit := 15.0
+		if len(os.Args) > 4 {
+			v, err := strconv.ParseFloat(os.Args[4], 64)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "perf-compare:", err)
+				os.Exit(2)
+			}
+			limit = v
+		}
+		var runs [2]map[string]perfbudget.Result
+		for i, p := range os.Args[2:4] {
+			f, err := os.Open(p)
+			if err == nil {
+				runs[i], err = perfbudget.Parse(f)
+				f.Close()
+			}
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "perf-compare:", err)
+				os.Exit(2)
+			}
+		}
+		deltas, err := perfbudget.Compare(runs[0], runs[1], limit)
+		_ = json.NewEncoder(os.Stdout).Encode(deltas)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "state-store-support":
 		fmt.Println("sqlite-v1")
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|api-surface|quality|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|api-surface|quality|perf-compare|version]\n")
 		os.Exit(2)
 	}
 }
