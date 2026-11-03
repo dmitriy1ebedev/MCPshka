@@ -24,7 +24,7 @@ const passkeyHTML = `<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <script>
 const detail=document.getElementById('details'), status=document.getElementById('status');
 const isEnroll=location.pathname==='/passkey/enroll';
-const id=isEnroll?'':location.pathname.split('/')[2];
+let id=isEnroll?'':(location.pathname.split('/')[2]||'').toLowerCase().match(/^[0-9a-f]*/)[0];
 const btn=document.getElementById('approve'), enroll=document.getElementById('enroll');
 const b64bytes=x=>{const s=x.replace(/-/g,'+').replace(/_/g,'/');const a=atob(s+'='.repeat((4-s.length%4)%4));return Uint8Array.from(a,c=>c.charCodeAt(0));};
 const bytesb64=x=>{const b=new Uint8Array(x);let s='';for(const v of b)s+=String.fromCharCode(v);return btoa(s).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_');};
@@ -40,10 +40,11 @@ if(isEnroll){
   enroll.hidden=false;
   document.getElementById('setup').onclick=async()=>{try{const code=document.getElementById('otp').value;if(!/^\d{6}$/.test(code))throw Error('Нужны шесть цифр');const r=await request('/passkey/enroll/begin',{code});opts=r.options;document.getElementById('otp').value='';document.getElementById('setup').hidden=true;document.getElementById('register').hidden=false;status.textContent='Теперь создайте ключ доступа через Face ID.';}catch(e){show(e);}};
   document.getElementById('register').onclick=async()=>{try{const c=await navigator.credentials.create(createOptions(opts));await request('/passkey/enroll/finish',{credential:serialize(c)});enroll.hidden=true;status.textContent='Passkey создан. Вернитесь в ChatGPT.';}catch(e){show(e);}};
-} else if(/^[0-9a-f]{32}$/.test(id)) {
-  (async()=>{try{const data=await request('/approval/'+id+'/options');opts=data.options;exp=data.expires_at;if(data.plan_version===2&&data.scope==='mcpshka_administration'&&data.policy==='mcpshka-administration/v1'){detail.textContent=(data.purpose?'Для чего: '+data.purpose+'\n\n':'')+'Face ID откроет MCPshka права на эту задачу до её закрытия, максимум 24 часа. Все проверки и ограничения операций остаются.';if(data.state==='active'){status.textContent='Сессия уже открыта. Повторное подтверждение не требуется.';return;}}else if(data.plan_version===1&&data.scope==='homeassistant_automations'){detail.textContent='Версия плана: '+data.plan_version+'\nДействие: изменение автоматизаций Home Assistant (весь automations.yaml).\nИсходный SHA-256: '+data.live_sha+'\nНовый SHA-256: '+data.staged_sha+'\nРазрешение действует только для этой задачи.';}else if(data.plan_version===1&&data.scope==='approved_task'){detail.textContent='Одна команда от root, один раз:\n'+(data.purpose||'')+'\n\nПосле Face ID её выполнит approved_task_execute; если исполняемый файл или закреплённые файлы изменятся, выполнение будет остановлено.';}else if(data.plan_version===1&&data.scope==='mcp_connector'){detail.textContent=(data.purpose||'Подключить Claude к MCPshka')+'\n\nClaude получит инструменты MCPshka от вашего имени; административные действия по-прежнему требуют отдельного Face ID.';}else{throw Error('Неизвестная область разрешения');}btn.hidden=false;}catch(e){show(e);detail.textContent='Подтверждение недоступно';}})();
+} else if(id.length===32||id.length===0||id.length>=8) {
+  const load=async()=>{try{const data=await request('/approval/'+id+'/options');opts=data.options;exp=data.expires_at;if(data.plan_version===2&&data.scope==='mcpshka_administration'&&data.policy==='mcpshka-administration/v1'){detail.textContent=(data.purpose?'Для чего: '+data.purpose+'\n\n':'')+'Face ID откроет MCPshka права на эту задачу до её закрытия, максимум 24 часа. Все проверки и ограничения операций остаются.';if(data.state==='active'){status.textContent='Сессия уже открыта. Повторное подтверждение не требуется.';return;}}else if(data.plan_version===1&&data.scope==='homeassistant_automations'){detail.textContent='Версия плана: '+data.plan_version+'\nДействие: изменение автоматизаций Home Assistant (весь automations.yaml).\nИсходный SHA-256: '+data.live_sha+'\nНовый SHA-256: '+data.staged_sha+'\nРазрешение действует только для этой задачи.';}else if(data.plan_version===1&&data.scope==='approved_task'){detail.textContent='Одна команда от root, один раз:\n'+(data.purpose||'')+'\n\nПосле Face ID её выполнит approved_task_execute; если исполняемый файл или закреплённые файлы изменятся, выполнение будет остановлено.';}else if(data.plan_version===1&&data.scope==='mcp_connector'){detail.textContent=(data.purpose||'Подключить Claude к MCPshka')+'\n\nClaude получит инструменты MCPshka от вашего имени; административные действия по-прежнему требуют отдельного Face ID.';}else{throw Error('Неизвестная область разрешения');}btn.hidden=false;}catch(e){show(e);detail.textContent='Подтверждение недоступно';}};
+  (async()=>{if(id.length!==32){try{const r=await request('/approval/resolve/'+(id||'latest'));if(!/^[0-9a-f]{32}$/.test(r.task_id||''))throw Error('');id=r.task_id;history.replaceState(null,'','/approval/'+id);}catch(e){detail.textContent='Нет ожидающего подтверждения по этой ссылке. Попросите новую или откройте '+location.origin+'/approval/';return;}}await load();})();
   btn.onclick=async()=>{btn.disabled=true;try{if(exp&&Date.now()>Date.parse(exp)-15000){const fresh=await request('/approval/'+id+'/options');opts=fresh.options;exp=fresh.expires_at;}const c=await navigator.credentials.get(getOptions(opts));const result=await request('/approval/'+id+'/finish',{credential:serialize(c)});if(result.scope==='mcp_connector'){location.assign('/oauth/approved/'+id);return;}detail.textContent='Задача '+id;status.textContent='Подтверждено через Face ID. Статус: '+result.state+'. Вернитесь в ChatGPT.';btn.hidden=true;}catch(e){show(e);btn.disabled=false;}};
-} else {detail.textContent='Некорректная ссылка.';}
+} else {detail.textContent='Ссылка обрезана. Откройте '+location.origin+'/approval/ — там последнее ожидающее подтверждение.';}
 </script></body></html>`
 
 func originConfigured() (string, error) {
@@ -81,6 +82,24 @@ func portalJSON(w http.ResponseWriter, v any, status int) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
+
+// validApprovalPrefix accepts "latest" or 8..31 lowercase hex characters of
+// an approval ID.
+func validApprovalPrefix(v string) bool {
+	if v == "latest" {
+		return true
+	}
+	if len(v) < 8 || len(v) > 31 {
+		return false
+	}
+	for _, c := range v {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func portalBroker(ctx context.Context, args ...string) (json.RawMessage, error) {
 	raw, e := brokerclient.Run(ctx, "passkey", args...)
 	if e != nil {
@@ -157,7 +176,7 @@ func passkeyPortal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := r.URL.Path
-	if (path == "/passkey/enroll" || strings.HasPrefix(path, "/approval/")) && r.Method == http.MethodGet && !strings.HasSuffix(path, "/options") {
+	if (path == "/passkey/enroll" || strings.HasPrefix(path, "/approval/")) && r.Method == http.MethodGet && !strings.HasSuffix(path, "/options") && !strings.HasPrefix(path, "/approval/resolve/") {
 		nonceBytes := make([]byte, 18)
 		if _, e := rand.Read(nonceBytes); e != nil {
 			http.Error(w, "secure random unavailable", 503)
@@ -188,6 +207,16 @@ func passkeyPortal(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			out, err = portalBroker(ctx, "enroll-finish", body)
 		}
+	case strings.HasPrefix(path, "/approval/resolve/") && r.Method == http.MethodGet:
+		// Short and bookmarked links: phone terminals wrap the long link and
+		// open only its first part. The broker maps the prefix to one pending
+		// approval; Face ID is still required to finish it.
+		prefix := strings.TrimPrefix(path, "/approval/resolve/")
+		if !validApprovalPrefix(prefix) {
+			http.NotFound(w, r)
+			return
+		}
+		out, err = portalBroker(ctx, "resolve", prefix)
 	case strings.HasPrefix(path, "/approval/"):
 		tail := strings.TrimPrefix(path, "/approval/")
 		parts := strings.Split(tail, "/")

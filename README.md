@@ -8,6 +8,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 ## Текущий выпуск: 0.5.1 (2026-11-03)
 
 - **«Подключения»** (`https://<портал>/connections`, ссылка в `owner_portal`): один Face ID с телефона. Токены GitHub/GitVerse/MosHub/SourceCraft/GitFlic/Home Assistant/Telegram/Claude проверяются у провайдера; Google Диск, Яндекс Диск, Dropbox и OneDrive подключаются кнопкой «Подключить» без своих OAuth-приложений; Mail.ru, WebDAV, S3, ntfy, Tailscale, Cloudflare, restic — формы с проверкой; Codex — вход по одноразовому коду. Секреты только записываются.
+- **Face ID-подтверждения**: ссылки короткие (`https://<портал>/approval/<8 символов>`), а `https://<портал>/approval/` без номера открывает последнее ожидающее подтверждение — удобно держать закладкой на телефоне.
 - Разработку ведёт ИИ в чате руками MCPshka; агенты Codex/Claude — только по прямому указанию человека.
 - Гибкие таймауты для всех действий: бюджет по истории и нагрузке, сторож зависаний, продление работающих задач, один потолок 6 ч. CI на GitVerse/MosHub/GitHub и зеркала MCPshka запускает сама при `integration_ship`.
 - MCPshka сама закрывает доказанно брошенные разрешения executor (с 0.4.0).

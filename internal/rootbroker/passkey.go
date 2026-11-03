@@ -267,6 +267,62 @@ func passkeyBegin(id, owner, liveHash, stageHash string) (passkeyPublic, error) 
 	}
 	return passkeyPublic{PlanVersion: rootTaskPlanVersion, TaskID: id, State: "pending", Origin: origin, Options: raw, ExpiresAt: p.ExpiresAt, Scope: p.Scope, LiveSHA: liveHash, StagedSHA: stageHash}, nil
 }
+
+// approvalShortLen is the ID prefix used in links handed to the owner: phone
+// terminals wrap the full 32-character link and open only its first line.
+const approvalShortLen = 8
+
+// passkeyResolve maps a short link prefix, or "latest" for the bookmarked
+// /approval/ page, to one pending approval younger than passkeyPlanTTL. It
+// reveals only the ID; Face ID is still required to finish the approval.
+func passkeyResolve(dir, prefix string, now time.Time) (passkeyPublic, error) {
+	if prefix == "latest" {
+		prefix = ""
+	} else if len(prefix) < approvalShortLen || len(prefix) > 31 || !validHex(prefix, len(prefix)) {
+		return passkeyPublic{}, errors.New("invalid approval link")
+	}
+	names, e := filepath.Glob(filepath.Join(dir, "passkey-"+prefix+"*.json"))
+	if e != nil {
+		return passkeyPublic{}, e
+	}
+	var best passkeySession
+	var bestAt time.Time
+	found := 0
+	for _, name := range names {
+		raw, _, err := readFixedRegular(name)
+		if err != nil {
+			continue
+		}
+		var p passkeySession
+		if json.Unmarshal(raw, &p) != nil || !validHex(p.ID, 32) || p.Cancelled || filepath.Base(name) != "passkey-"+p.ID+".json" {
+			continue
+		}
+		switch p.Scope {
+		case adminSessionScope, connectorScope, connectionsScope, approvedScope, "homeassistant_automations":
+		default:
+			continue
+		}
+		created := p.CreatedAt
+		if created.IsZero() {
+			created = p.ExpiresAt.Add(-passkeySessionTTL)
+		}
+		if now.Sub(created) > passkeyPlanTTL {
+			continue
+		}
+		found++
+		if created.After(bestAt) {
+			best, bestAt = p, created
+		}
+	}
+	if found == 0 {
+		return passkeyPublic{}, errors.New("no pending approval for this link")
+	}
+	if prefix != "" && found > 1 {
+		return passkeyPublic{}, errors.New("approval link is ambiguous: use the full link")
+	}
+	return passkeyPublic{TaskID: best.ID, State: "pending", Scope: best.Scope}, nil
+}
+
 func passkeyOptions(id string) (passkeyPublic, error) {
 	_, origin, e := passkeyConfig()
 	if e != nil {
@@ -481,6 +537,11 @@ func RunPasskey(ctx context.Context, args []string) ([]byte, error) {
 			return nil, errors.New("begin requires id owner production SHA staged SHA")
 		}
 		out, e = passkeyBegin(args[1], args[2], args[3], args[4])
+	case "resolve":
+		if len(args) != 2 {
+			return nil, errors.New("resolve requires a link prefix")
+		}
+		out, e = passkeyResolve(taskRoot, args[1], time.Now())
 	case "options":
 		if len(args) != 2 {
 			return nil, errors.New("options requires task id")

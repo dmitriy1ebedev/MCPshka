@@ -182,7 +182,8 @@ func registerAdminSessionTools(r *toolRegistry, files *filesystem.Service) {
 			if err != nil || origin != prepared.Origin || prepared.TaskID != in.SessionID {
 				return nil, out, errors.New("administrative approval origin or ID mismatch")
 			}
-			out.URL = origin + "/approval/" + prepared.TaskID
+			// Short link: phone terminals wrap the full ID and open only part of it.
+			out.URL = origin + "/approval/" + prepared.TaskID[:8]
 			out.ChallengeExpiresAt = prepared.ExpiresAt
 		}
 		return nil, out, nil

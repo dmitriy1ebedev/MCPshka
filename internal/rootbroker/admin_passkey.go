@@ -62,7 +62,7 @@ func adminPasskeyBegin(id, owner, purpose string) (passkeyPublic, error) {
 	if err != nil {
 		return passkeyPublic{}, err
 	}
-	p := passkeySession{PlanVersion: adminSessionPlanVersion, ID: id, Owner: owner, Scope: adminSessionScope, Policy: AdminSessionPolicy, Generation: current.Generation, ExpiresAt: time.Now().Add(passkeySessionTTL), Data: *data, Options: raw, Purpose: purpose}
+	p := passkeySession{PlanVersion: adminSessionPlanVersion, ID: id, Owner: owner, Scope: adminSessionScope, Policy: AdminSessionPolicy, Generation: current.Generation, ExpiresAt: time.Now().Add(passkeySessionTTL), CreatedAt: time.Now(), Data: *data, Options: raw, Purpose: purpose}
 	if err := writeRootOnly(passkeySessionPath(id), p, true); err != nil {
 		return passkeyPublic{}, errors.New("administrative challenge already exists; inspect status")
 	}
