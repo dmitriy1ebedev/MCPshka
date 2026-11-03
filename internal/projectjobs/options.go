@@ -26,8 +26,10 @@ func Options(timeoutSeconds, outputLimitBytes int64) jobs.StartOptions {
 }
 
 func ProfileOptions(plan projectprofile.Plan, requestedTimeout, requestedOutput int64) jobs.StartOptions {
+	// The profile timeout is the default, not a ceiling: an explicit request
+	// may go up to the flexible-budget ceiling (internal/budget).
 	timeout := plan.TimeoutSeconds
-	if requestedTimeout > 0 && requestedTimeout < timeout {
+	if requestedTimeout > 0 {
 		timeout = requestedTimeout
 	}
 	output := plan.OutputLimitBytes

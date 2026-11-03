@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mcpshka/internal/budget"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -108,7 +109,7 @@ func Advance(ctx context.Context, d Dependencies, in Input) (Result, error) {
 		if !ok {
 			return out, fmt.Errorf("profile %s has no %s workflow", resolved.Profile.Name, stage)
 		}
-		if w.TimeoutSeconds > 1800 || !executor.ValidTreeCommand(append([]string{w.Command}, w.Args...)) {
+		if w.TimeoutSeconds > budget.CeilingSeconds || !executor.ValidTreeCommand(append([]string{w.Command}, w.Args...)) {
 			return out, fmt.Errorf("%s outside sealed executor limits", stage)
 		}
 		if stage == "package" && len(w.Artifacts) == 0 {

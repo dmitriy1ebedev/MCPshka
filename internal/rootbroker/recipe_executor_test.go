@@ -54,7 +54,7 @@ func TestRecipePrepareRejectsCallerAuthority(t *testing.T) {
 	for _, change := range []struct {
 		i int
 		v string
-	}{{0, "prepare"}, {1, "../bootstrap"}, {1, strings.Repeat("A", 32)}, {2, "/root/repos"}, {2, "/root/repos/diag/"}, {2, "/root/repos/a/../diag"}, {2, "/root/repos/diag/child"}, {2, "/root/repos/diag:rw"}, {2, "/root/repos/diag%h"}, {2, "/etc"}, {3, "HEAD"}, {3, strings.Repeat("B", 40)}, {4, "0"}, {4, "-1"}, {4, "1801"}, {4, "0300"}, {4, "+300"}, {4, "300 "}} {
+	}{{0, "prepare"}, {1, "../bootstrap"}, {1, strings.Repeat("A", 32)}, {2, "/root/repos"}, {2, "/root/repos/diag/"}, {2, "/root/repos/a/../diag"}, {2, "/root/repos/diag/child"}, {2, "/root/repos/diag:rw"}, {2, "/root/repos/diag%h"}, {2, "/etc"}, {3, "HEAD"}, {3, strings.Repeat("B", 40)}, {4, "0"}, {4, "-1"}, {4, "21601"}, {4, "0300"}, {4, "+300"}, {4, "300 "}} {
 		a := recipePrepareArgs()
 		a[change.i] = change.v
 		if validateRecipePrepare(a) == nil || validateExecutor(a) == nil {
@@ -140,7 +140,7 @@ func TestRecipeSealedTimeoutCannotChangeOnReplay(t *testing.T) {
 			t.Fatal("recipe unit lacks build budget", want)
 		}
 	}
-	for _, ttl := range []int64{0, -1, 1801} {
+	for _, ttl := range []int64{0, -1, 21601} {
 		spec.TimeoutSeconds = ttl
 		if _, err := recipeTestUnitArgs(p.PermitID, launch, "make:test", spec); err == nil {
 			t.Fatal("invalid unit TTL", ttl)

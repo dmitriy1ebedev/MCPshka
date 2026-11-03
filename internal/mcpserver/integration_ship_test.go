@@ -404,3 +404,55 @@ func TestIntegrationShipReplyBudgetAndIdentityIsolation(t *testing.T) {
 		t.Fatal("background work shared between identities")
 	}
 }
+
+// With GitVerse evidence MCPshka publishes and fans out CI itself, waits for
+// the run and stops on a failure instead of sealing.
+func TestIntegrationShipDrivesCIItself(t *testing.T) {
+	f := &fakeConveyor{t: t, keys: map[string]int{}}
+	r := f.registry()
+	ci := `{"state": "HOLD", "runs": []}`
+	var published []string
+	lastForge := false
+	r.invokers["forge_ci"] = func(_ context.Context, args map[string]any) (*mcp.CallToolResult, any, error) {
+		if args["mode"] == "publish" {
+			published = append(published, args["provider"].(string))
+		}
+		lastForge = args["mode"] == "status"
+		return nil, map[string]any{"id": "forge-1"}, nil
+	}
+	r.invokers["job_wait"] = func(context.Context, map[string]any) (*mcp.CallToolResult, any, error) {
+		return nil, map[string]any{}, nil
+	}
+	r.invokers["job_output"] = func(context.Context, map[string]any) (*mcp.CallToolResult, any, error) {
+		if lastForge {
+			lastForge = false
+			return nil, map[string]any{"text": ci + "\n"}, nil
+		}
+		return nil, map[string]any{"text": f.exec}, nil
+	}
+	now := time.Unix(1_800_000_000, 0)
+	env := shipTestEnv(f, &now)
+	in := IntegrationShipInput{Path: "/root/repos/demo", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32), Evidence: "gitverse"}
+	step := func(want string) IntegrationShipResult {
+		t.Helper()
+		out, err := r.shipStep(context.Background(), env, in)
+		if err != nil || out.Stage != want {
+			t.Fatalf("want %s, got %+v %v", want, out, err)
+		}
+		return out
+	}
+	if out := step("CI_PUBLISHED"); strings.Join(published, ",") != "gitverse,moshub,github" || !strings.Contains(out.Detail, "moshub") {
+		t.Fatalf("fan-out %v %+v", published, out)
+	}
+	ci = `{"state": "HOLD", "runs": [{"id": 7, "status": "running"}]}`
+	step("CI_RUNNING")
+	if f.prepared != 0 {
+		t.Fatal("sealed before CI passed")
+	}
+	ci = `{"state": "HOLD", "runs": [{"id": 7}], "failure": {"jobs": [{"excerpt": ["FAIL: TestX"]}]}}`
+	if out := step("CI_FAILED"); !strings.Contains(out.Detail, "FAIL: TestX") || !strings.Contains(out.NextAction, "new commit") {
+		t.Fatalf("%+v", out)
+	}
+	ci = `{"state": "observed_pass", "runs": [{"id": 7}]}`
+	step("TEST_PREPARING")
+}

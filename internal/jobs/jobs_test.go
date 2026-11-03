@@ -31,6 +31,7 @@ func testManager(t *testing.T) (*Manager, string) {
 		t.Fatal(err)
 	}
 	m.heavyQueue = heavyqueue.Queue{Dir: t.TempDir(), Poll: time.Millisecond, Ready: func() (bool, string) { return true, "" }}
+	m.loadAvg = func() float64 { return 0 } // budgets must not depend on the test host's load
 	return m, work
 }
 

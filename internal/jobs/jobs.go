@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,6 +20,7 @@ import (
 
 	"mcpshka/internal/approval"
 	"mcpshka/internal/audit"
+	"mcpshka/internal/budget"
 	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/statestore"
@@ -116,6 +118,14 @@ type Job struct {
 	quota      *outputQuota
 	timedOut   bool
 	done       chan struct{}
+
+	// Flexible budget (internal/budget): stall window and progress marks.
+	idle       time.Duration
+	budgetNote string
+	lastActive time.Time // last observed CPU, disk write or output (zero: none yet)
+	observed   bool
+	lastTicks  uint64
+	lastWrite  uint64
 }
 
 type Snapshot struct {
@@ -182,6 +192,7 @@ type Manager struct {
 	maxConcurrent       int
 	defaultOutputCap    int64
 	defaultTimeout      time.Duration
+	loadAvg             func() float64 // host load for the flexible budget; tests pin it
 	defaultMemoryLimit  int64
 	defaultCPUTimeLimit time.Duration
 	defaultProcessLimit int
@@ -224,6 +235,7 @@ func NewWithAudit(root string, p *policy.Policy, logger *audit.Logger) (*Manager
 		maxConcurrent:       DefaultMaxConcurrent,
 		defaultOutputCap:    DefaultJobOutputLimit,
 		defaultTimeout:      DefaultJobTimeout,
+		loadAvg:             loadAverage,
 		defaultMemoryLimit:  DefaultMemoryLimit,
 		defaultCPUTimeLimit: DefaultCPUTimeLimit,
 		defaultProcessLimit: DefaultProcessLimit,
@@ -287,12 +299,13 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	if outputLimit > MaxJobOutputLimit {
 		outputLimit = MaxJobOutputLimit
 	}
-	timeout := opts.Timeout
-	if timeout <= 0 {
-		timeout = m.defaultTimeout
-	}
-	if timeout > MaxJobTimeout {
-		timeout = MaxJobTimeout
+	// One flexible rule for every job (internal/budget): history, host load,
+	// stall watchdog, extension while progressing, one ceiling.
+	plan := m.Budget(command, args, cwd, opts.Timeout)
+	timeout := min(plan.Wall, MaxJobTimeout)
+	baseTimeout := opts.Timeout
+	if baseTimeout <= 0 {
+		baseTimeout = m.defaultTimeout
 	}
 	memoryLimit := opts.MemoryLimitBytes
 	if memoryLimit <= 0 {
@@ -304,6 +317,11 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	cpuTimeLimit := opts.CPUTimeLimit
 	if cpuTimeLimit <= 0 {
 		cpuTimeLimit = m.defaultCPUTimeLimit
+	}
+	// A budget raised by history or load raises the CPU ceiling with it, or
+	// the CPU limit would end the very run the wall budget allows.
+	if timeout > baseTimeout && baseTimeout > 0 {
+		cpuTimeLimit = time.Duration(float64(cpuTimeLimit) * float64(timeout) / float64(baseTimeout))
 	}
 	if cpuTimeLimit > MaxCPUTimeLimit {
 		cpuTimeLimit = MaxCPUTimeLimit
@@ -541,6 +559,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		State: Running, StartedAt: time.Now().UTC(), cmd: cmd,
 		stdoutPath: stdoutPath, stderrPath: stderrPath,
 		quota: quota, done: make(chan struct{}),
+		idle: plan.Idle, budgetNote: plan.String(),
 		TimeoutSeconds:      int64(timeout / time.Second),
 		OutputLimitBytes:    outputLimit,
 		MemoryLimitBytes:    memoryLimit,
@@ -617,6 +636,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		Details: map[string]any{
 			"command_class":          decision.Class,
 			"timeout_seconds":        timeout / time.Second,
+			"budget":                 plan.String(),
 			"output_limit_bytes":     outputLimit,
 			"memory_limit_bytes":     memoryLimit,
 			"cpu_time_limit_seconds": cpuTimeLimit / time.Second,
@@ -645,33 +665,134 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	return initial, nil
 }
 
+// Budget is the flexible budget a start of this command would get; callers
+// show its explanation (budget.Decision.String) to the AI.
+func (m *Manager) Budget(command string, args []string, workdir string, requested time.Duration) budget.Decision {
+	return budget.Decide(budget.Input{Requested: requested, Default: m.defaultTimeout, History: m.successDurations(command, args, workdir), Load: m.load(), CPUs: runtime.NumCPU()})
+}
+
+// progressWindow is how recent progress must be for a job at its budget to be
+// extended instead of ended.
+const progressWindow = 5 * time.Minute
+
 func (m *Manager) watchTimeout(j *Job, timeout time.Duration) {
-	timer := time.NewTimer(timeout)
-	defer timer.Stop()
-	select {
-	case <-j.done:
-		return
-	case <-timer.C:
-	}
+	deadline := time.Now().Add(timeout)
+	for {
+		timer := time.NewTimer(time.Until(deadline))
+		select {
+		case <-j.done:
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
 
-	m.mu.Lock()
-	if j.State != Running && j.State != Queued {
+		m.mu.Lock()
+		if j.State != Running && j.State != Queued {
+			m.mu.Unlock()
+			return
+		}
+		now := time.Now()
+		if add := budget.Extension(j.StartedAt, deadline, now); add > 0 && !j.lastActive.IsZero() && now.Sub(j.lastActive) < progressWindow {
+			deadline = now.Add(add)
+			j.TimeoutSeconds = int64(deadline.Sub(j.StartedAt) / time.Second)
+			if j.CPUTimeLimitSeconds > 0 && j.CPUQuotaPercent > 0 {
+				j.CPUTimeLimitSeconds = min(j.CPUTimeLimitSeconds+int64(add/time.Second)*int64(j.CPUQuotaPercent)/100, int64(MaxCPUTimeLimit/time.Second))
+			}
+			s := snapshot(j)
+			m.mu.Unlock()
+			_ = m.persist(s)
+			m.log(audit.Event{
+				Type: "job_extended", JobID: s.ID, Command: s.Command, Args: s.Args, Workdir: s.Workdir,
+				Result: "extended", Details: map[string]any{"added_seconds": int64(add / time.Second), "timeout_seconds": s.TimeoutSeconds},
+			})
+			continue
+		}
+		j.timedOut = true
+		j.State = Cancelling
+		s := snapshot(j)
+		pid := j.PID
+		scopeUnit := j.ScopeUnit
 		m.mu.Unlock()
+
+		_ = m.persist(s)
+		m.log(audit.Event{
+			Type: "job_timeout", JobID: s.ID, Command: s.Command, Args: s.Args,
+			Workdir: s.Workdir, Result: "termination_requested",
+		})
+		m.terminateJob(pid, scopeUnit, j.done)
 		return
 	}
-	j.timedOut = true
-	j.State = Cancelling
-	s := snapshot(j)
-	pid := j.PID
-	scopeUnit := j.ScopeUnit
-	m.mu.Unlock()
+}
 
-	_ = m.persist(s)
-	m.log(audit.Event{
-		Type: "job_timeout", JobID: s.ID, Command: s.Command, Args: s.Args,
-		Workdir: s.Workdir, Result: "termination_requested",
-	})
-	m.terminateJob(pid, scopeUnit, j.done)
+// noteProgress records CPU, disk writes or output as progress and reports a
+// stall when none was seen for the job's stall window.
+func (m *Manager) noteProgress(j *Job, obs ProcessObservation, now time.Time) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if j.observed && (obs.CPUTicks > j.lastTicks || obs.WriteBytes > j.lastWrite) {
+		j.lastActive = now
+	}
+	j.observed = true
+	j.lastTicks, j.lastWrite = max(j.lastTicks, obs.CPUTicks), max(j.lastWrite, obs.WriteBytes)
+	out := j.LastOutputAt
+	if j.quota != nil {
+		out = j.quota.lastActivity()
+	}
+	if out.After(j.lastActive) {
+		j.lastActive = out
+	}
+	quietFrom := j.StartedAt
+	if j.lastActive.After(quietFrom) {
+		quietFrom = j.lastActive
+	}
+	if j.idle > 0 && j.State == Running && !quietFrom.IsZero() && now.Sub(quietFrom) > j.idle {
+		return fmt.Sprintf("stalled: no output, CPU or disk writes for %s (stall window of the flexible budget)", j.idle.Round(time.Second))
+	}
+	return ""
+}
+
+func (m *Manager) load() float64 {
+	if m.loadAvg == nil {
+		return 0
+	}
+	return m.loadAvg()
+}
+
+func loadAverage() float64 {
+	raw, err := os.ReadFile("/proc/loadavg")
+	if err != nil {
+		return 0
+	}
+	f := strings.Fields(string(raw))
+	if len(f) == 0 {
+		return 0
+	}
+	v, _ := strconv.ParseFloat(f[0], 64)
+	return v
+}
+
+// successDurations are the wall times of recent successful runs of the same
+// command, arguments and workdir, oldest first.
+func (m *Manager) successDurations(command string, args []string, workdir string) []time.Duration {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	type run struct {
+		at time.Time
+		d  time.Duration
+	}
+	var runs []run
+	for _, j := range m.jobs {
+		if j.State != Done || j.FinishedAt.IsZero() || j.StartedAt.IsZero() || j.Command != command || j.Workdir != workdir || strings.Join(j.Args, "\x00") != strings.Join(args, "\x00") {
+			continue
+		}
+		runs = append(runs, run{j.FinishedAt, j.FinishedAt.Sub(j.StartedAt)})
+	}
+	sort.Slice(runs, func(a, b int) bool { return runs[a].at.Before(runs[b].at) })
+	out := make([]time.Duration, 0, len(runs))
+	for _, r := range runs {
+		out = append(out, r.d)
+	}
+	return out
 }
 
 func (m *Manager) watchResources(j *Job) {
@@ -688,7 +809,12 @@ func (m *Manager) watchResources(j *Job) {
 		if !obs.Alive {
 			continue
 		}
+		m.mu.RLock()
 		violation := resourceViolation(j, obs, m.clockTicksPerSecond)
+		m.mu.RUnlock()
+		if stall := m.noteProgress(j, obs, time.Now()); violation == "" {
+			violation = stall
+		}
 		if violation == "" {
 			continue
 		}

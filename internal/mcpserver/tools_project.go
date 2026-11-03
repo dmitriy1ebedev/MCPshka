@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/audit"
+	"mcpshka/internal/budget"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/evidence"
 	"mcpshka/internal/gitops"
@@ -212,13 +213,14 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 			// A budget shorter than the last passing run only produces a timeout
 			// (DIAG P03: 300 s for a ~5 min suite); raise it with a margin.
 			if last, ok := manager.LastSealedSuccess(plan.Root); ok && timeout > 0 {
-				need := min(int64(last.Seconds()*1.5)+60, 1800) // sealed suites cap at 1800 s
+				need := min(int64(last.Seconds()*1.5)+60, budget.CeilingSeconds)
 				if timeout < need {
 					plan.Reason += fmt.Sprintf("; timeout raised %ds→%ds (last passing run %ds)", timeout, need, int64(last.Seconds()))
 					timeout = need
 				}
 			}
 			opts := projectJobOptions(timeout, in.OutputLimitBytes)
+			plan.Reason += "; " + manager.Budget(plan.Command, plan.Args, plan.Root, opts.Timeout).String()
 			opts.LowPriority = true
 			opts.HolderToken = in.LeaseToken
 			if plan.Kind == "go" {

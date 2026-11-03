@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mcpshka/internal/budget"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -156,7 +157,7 @@ func decode(raw []byte) (binding, error) {
 	var b binding
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if len(raw) > 16384 || d.Decode(&b) != nil || d.Decode(new(any)) != io.EOF || b.Schema != runtimeName || b.JobID == "" || len(b.JobID) > 64 || filepath.Dir(b.Root) != "/root/repos" || filepath.Clean(b.Root) != b.Root || len(b.Commit) != 40 || b.TimeoutSeconds < 1 || b.TimeoutSeconds > 1800 || b.StartedAt.IsZero() || bootstrap(b) != b.Bootstrap || (len(b.Argv) > 0 && !executor.ValidTreeCommand(b.Argv)) {
+	if len(raw) > 16384 || d.Decode(&b) != nil || d.Decode(new(any)) != io.EOF || b.Schema != runtimeName || b.JobID == "" || len(b.JobID) > 64 || filepath.Dir(b.Root) != "/root/repos" || filepath.Clean(b.Root) != b.Root || len(b.Commit) != 40 || b.TimeoutSeconds < 1 || b.TimeoutSeconds > budget.CeilingSeconds || b.StartedAt.IsZero() || bootstrap(b) != b.Bootstrap || (len(b.Argv) > 0 && !executor.ValidTreeCommand(b.Argv)) {
 		return b, errors.New("invalid Workbench binding: HOLD")
 	}
 	if b.Stage != "" && (!projectprofile.ValidStage(b.Stage) || projectprofile.ValidateArtifacts(b.Artifacts) != nil || (len(b.Artifacts) > 0 && b.Stage != "package")) {

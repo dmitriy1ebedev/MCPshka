@@ -126,7 +126,7 @@ func TestExecutionBudgetUsesDurableLaunchAndQueueStart(t *testing.T) {
 }
 
 func TestStartPinsSourceAndPassesExactRootTTL(t *testing.T) {
-	for _, ttl := range []int64{1, 37, 1800} {
+	for _, ttl := range []int64{1, 37, 1800, 21600} {
 		t.Run(strconv.FormatInt(ttl, 10), func(t *testing.T) {
 			b, raw := testBinding(t, ttl)
 			calls := [][]string{}
@@ -476,7 +476,7 @@ func TestMalformedBindingFailsBeforeBroker(t *testing.T) {
 			case "root":
 				b.Root = "/root/repos/diag/nested"
 			case "timeout":
-				b.TimeoutSeconds = 1801
+				b.TimeoutSeconds = 21601
 			case "started":
 				b.StartedAt = time.Time{}
 			}

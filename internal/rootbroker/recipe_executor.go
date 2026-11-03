@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"maps"
+	"mcpshka/internal/budget"
 	"os"
 	"os/exec"
 	"os/user"
@@ -93,8 +94,8 @@ func recipeSource(args []string) (string, []string) {
 
 func recipePrepareTimeout(raw string) (int64, error) {
 	timeout, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || timeout < 1 || timeout > 1800 || strconv.FormatInt(timeout, 10) != raw {
-		return 0, executor.Hold(failure.PolicyDenied, "RECIPE_TIMEOUT_INVALID", "rootbroker.recipePrepareTimeout", "recipe timeout must be canonical and within 1..1800 seconds", err)
+	if err != nil || timeout < 1 || timeout > budget.CeilingSeconds || strconv.FormatInt(timeout, 10) != raw {
+		return 0, executor.Hold(failure.PolicyDenied, "RECIPE_TIMEOUT_INVALID", "rootbroker.recipePrepareTimeout", "recipe timeout must be canonical and within 1 s..the flexible-budget ceiling (6 h)", err)
 	}
 	return timeout, nil
 }
@@ -423,7 +424,7 @@ func RunRecipePrepareWorker(args []string) ([]byte, error) {
 }
 
 func recipeTestUnitArgs(permitID, launchID, pkg string, spec executor.RunSpec) ([]string, error) {
-	if !executorID.MatchString(permitID) || !executorID.MatchString(launchID) || spec.Profile != "recipe-test-v1" || !executor.RecipeCommandMatches(pkg, spec.Command) || spec.TimeoutSeconds < 1 || spec.TimeoutSeconds > 1800 {
+	if !executorID.MatchString(permitID) || !executorID.MatchString(launchID) || spec.Profile != "recipe-test-v1" || !executor.RecipeCommandMatches(pkg, spec.Command) || spec.TimeoutSeconds < 1 || spec.TimeoutSeconds > budget.CeilingSeconds {
 		return nil, executor.Hold(failure.PolicyDenied, "RECIPE_TEST_SPEC_INVALID", "rootbroker.recipeTestUnitArgs", "recipe launch identity command profile or timeout invalid", nil)
 	}
 	// Same budget as a module test (scratch, 200% CPU at Nice 19, idle IO),

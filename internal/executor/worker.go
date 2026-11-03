@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mcpshka/internal/budget"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,8 +80,8 @@ func (s RunSpec) validate() error {
 		return Hold(failure.PolicyDenied, "RUN_TIMEOUT_UNSUPPORTED", "executor.RunSpec.validate", "timeout only supported by recipe profile", nil)
 	}
 	if s.Profile == "recipe-test-v1" {
-		if s.TimeoutSeconds < 1 || s.TimeoutSeconds > 1800 {
-			return Hold(failure.PolicyDenied, "RUN_TIMEOUT_INVALID", "executor.RunSpec.validate", "recipe timeout outside 1..1800 seconds", nil)
+		if s.TimeoutSeconds < 1 || s.TimeoutSeconds > budget.CeilingSeconds {
+			return Hold(failure.PolicyDenied, "RUN_TIMEOUT_INVALID", "executor.RunSpec.validate", "recipe timeout outside 1 s..the flexible-budget ceiling (6 h)", nil)
 		}
 		if ValidTreeCommand(s.Command) {
 			return nil
