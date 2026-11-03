@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-var Gates = []string{"engineering", "build", "packaging", "native", "docker", "device", "release", "deploy", "acceptance"}
+var Gates = []string{"engineering", "build", "packaging", "native", "docker", "device", "release", "deploy", "acceptance", "browser", "delivery"}
 
 type Inputs struct {
 	Head         string `json:"head,omitempty"`
