@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mcpshka/internal/budget"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -11,6 +12,13 @@ import (
 )
 
 const recipeTestPackage = "make:test"
+
+// The executor and broker must use the same flexible timeout ceiling.
+// Otherwise a history-raised budget can fail before sealing a permit and
+// leave an UNKNOWN job whose abandon path rejects the same budget.
+func validRecipeTimeout(seconds int64) bool {
+	return seconds >= 1 && seconds <= budget.CeilingSeconds
+}
 
 // treeTestPackage seals every tracked file of a commit and runs the project's
 // own registered test argv; the sandbox, not the argv, is the boundary.
@@ -71,7 +79,7 @@ func treeTestPath(name string) bool {
 
 // PrepareTreeTest seals all tracked files of a commit with a registered argv.
 func PrepareTreeTest(ctx context.Context, bootstrapID, repo, commit string, timeout int64, argv []string, runtimePaths []string, env map[string]string, stages ...StageSpec) (Manifest, error) {
-	if len(stages) > 1 || timeout < 1 || timeout > 1800 || !ValidTreeCommand(argv) || !validRuntimeEnv(env) {
+	if len(stages) > 1 || !validRecipeTimeout(timeout) || !ValidTreeCommand(argv) || !validRuntimeEnv(env) {
 		return Manifest{}, ErrHold
 	}
 	binds, err := ResolveRuntimeBinds(runtimePaths, RuntimeAllowlist)
@@ -110,7 +118,7 @@ func PrepareRecipeTest(ctx context.Context, bootstrapID, repo, commit string, ti
 	if len(timeoutSeconds) == 1 {
 		timeout = timeoutSeconds[0]
 	}
-	if timeout < 1 || timeout > 1800 {
+	if !validRecipeTimeout(timeout) {
 		return Manifest{}, ErrHold
 	}
 	return prepareSnapshotTest(ctx, bootstrapID, repo, commit, recipeTestPackage, "project-recipe-test-v1", "recipe-test-v1", []string{"make", "test"}, timeout)
@@ -121,7 +129,7 @@ func PrepareRecipeTest(ctx context.Context, bootstrapID, repo, commit string, ti
 // tombstone when the constructor never reached it. The caller must first prove
 // that no constructor unit for this bootstrap is still running.
 func AbandonRecipePreparation(bootstrapID, repo, commit, pkg string, timeoutSeconds int64) error {
-	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") || timeoutSeconds < 1 || timeoutSeconds > 1800 || (pkg != recipeTestPackage && pkg != treeTestPackage) {
+	if os.Geteuid() != 0 || !idPattern.MatchString(bootstrapID) || !commitPattern.MatchString(commit) || filepath.Clean(repo) != repo || !strings.HasPrefix(repo, "/root/repos/") || !validRecipeTimeout(timeoutSeconds) || (pkg != recipeTestPackage && pkg != treeTestPackage) {
 		return ErrHold
 	}
 	p, _ := snapshotIdentity("project-recipe-test-v1", bootstrapID)

@@ -176,6 +176,9 @@ func TestRecipeConstructorRejectsUnpinnedSources(t *testing.T) {
 func TestRecipeTimeoutBoundaries(t *testing.T) {
 	s := RunSpec{Profile: "recipe-test-v1", Command: []string{"make", "test"}, WorkspaceDevice: 1, WorkspaceInode: 1}
 	for _, timeout := range []int64{-1, 0, 21601} {
+		if validRecipeTimeout(timeout) {
+			t.Fatal("invalid recipe constructor timeout accepted", timeout)
+		}
 		s.TimeoutSeconds = timeout
 		if s.validate() == nil {
 			t.Fatal("invalid sealed timeout", timeout)
@@ -184,7 +187,10 @@ func TestRecipeTimeoutBoundaries(t *testing.T) {
 			t.Fatal("invalid constructor timeout", timeout)
 		}
 	}
-	for _, timeout := range []int64{1, 300, 1800, 21600} {
+	for _, timeout := range []int64{1, 300, 1800, 1944, 21600} {
+		if !validRecipeTimeout(timeout) {
+			t.Fatal("valid recipe constructor timeout rejected", timeout)
+		}
 		s.TimeoutSeconds = timeout
 		if err := s.validate(); err != nil {
 			t.Fatal(err)
