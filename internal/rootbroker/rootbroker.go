@@ -121,6 +121,12 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	if family == "approved-task" {
 		return runApprovedTask(ctx, args)
 	}
+	if family == "agent-login" {
+		return runAgentLogin(ctx, args)
+	}
+	if family == "executor-self-heal" {
+		return runExecutorSelfHeal(ctx, args)
+	}
 	var bin string
 	switch family {
 	case "systemctl":

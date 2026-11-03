@@ -19,6 +19,7 @@ import (
 	"mcpshka/internal/artifacts"
 	"mcpshka/internal/audit"
 	"mcpshka/internal/authn"
+	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/controlplane"
 	"mcpshka/internal/filesystem"
 	"mcpshka/internal/gitops"
@@ -39,7 +40,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.3.2"
+const Version = "0.4.0"
 
 func makeNetworkStageStatus(control controlplane.Snapshot, lane laneprovider.Status, laneErr error, network networkops.StateDigest, networkErr error) NetworkStageStatusResult {
 	return toolcontract.MakeNetworkStageStatus(control, lane, laneErr, network, networkErr)
@@ -326,7 +327,18 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordina
 	stopSelfHeal := coordinator.selfHeal.Start(func(err error) {
 		_ = logger.Log(audit.Event{Type: "self_heal_pass", Result: err.Error()})
 	})
+	stopExecutorHeal := func() {}
+	if brokerclient.Enabled() {
+		stopExecutorHeal = startExecutorSelfHeal(3*time.Minute, 15*time.Minute, executorSelfHealPass, func(n int, err error) {
+			if err != nil {
+				_ = logger.Log(audit.Event{Type: "executor_self_heal", Result: err.Error()})
+			} else if n > 0 {
+				_ = logger.Log(audit.Event{Type: "executor_self_heal", Result: fmt.Sprintf("fenced %d proven-abandoned permits", n)})
+			}
+		})
+	}
 	stop := func() {
+		stopExecutorHeal()
 		stopSelfHeal()
 		if err := stopMaintenance(5 * time.Second); err != nil {
 			_ = logger.Log(audit.Event{Type: "workflow_maintenance_shutdown", Result: err.Error()})

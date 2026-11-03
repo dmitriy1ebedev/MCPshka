@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"mcpshka/internal/diagprovider"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/knowledge"
 	"mcpshka/internal/searchindex"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -81,6 +83,18 @@ func Health(ctx context.Context, m *jobs.Manager) (KnowledgeHealth, error) {
 	rs, rev, e := s.Projection(ctx, 10000, knowledge.MaxBytes)
 	return KnowledgeHealth{Trust: "UNTRUSTED", Ready: e == nil, Records: len(rs), Revision: rev, State: "observed"}, e
 }
+
+// knowledgeRefusal marks a rejected input as no-effect: the store validates
+// inside its transaction, so a refused write left nothing behind and its retry
+// key must stay usable for the corrected call (BUG-20261103-11: a future
+// timestamp burnt kb-laptop-amnezia-01).
+func knowledgeRefusal(e error) error {
+	if errors.Is(e, knowledge.ErrInvalid) || errors.Is(e, knowledge.ErrLimit) || strings.HasPrefix(e.Error(), "knowledge action requires") {
+		return failure.Rejected("KNOWLEDGE_INPUT_REJECTED", "knowledge_write", e.Error(), e)
+	}
+	return e
+}
+
 func Write(m *jobs.Manager, in KnowledgeWriteInput) (KnowledgeHealth, error) {
 	if _, e := m.Policy().DecideCommand("mcpshka-knowledge-write", nil); e != nil {
 		return KnowledgeHealth{}, e
@@ -90,14 +104,14 @@ func Write(m *jobs.Manager, in KnowledgeWriteInput) (KnowledgeHealth, error) {
 		return KnowledgeHealth{}, e
 	}
 	if len(in.Data) > 32768 {
-		return KnowledgeHealth{}, knowledge.ErrLimit
+		return KnowledgeHealth{}, knowledgeRefusal(knowledge.ErrLimit)
 	}
 	switch in.Action {
 	case "update", "merge", "supersede", "archive", "delete":
 		e = s.Edit(in.Action, in.ID, in.Record, in.Reason, in.ExpectedRevision, in.Sources)
 	case "add":
 		if in.Record == nil {
-			return KnowledgeHealth{}, knowledge.ErrInvalid
+			return KnowledgeHealth{}, knowledgeRefusal(knowledge.ErrInvalid)
 		}
 		e = s.Add(*in.Record)
 	case "forget":
@@ -105,10 +119,10 @@ func Write(m *jobs.Manager, in KnowledgeWriteInput) (KnowledgeHealth, error) {
 	case "import":
 		e = s.Import([]byte(in.Data))
 	default:
-		return KnowledgeHealth{}, errors.New("knowledge action requires add/update/merge/supersede/archive/delete/forget/import")
+		e = errors.New("knowledge action requires add/update/merge/supersede/archive/delete/forget/import")
 	}
 	if e != nil {
-		return KnowledgeHealth{}, e
+		return KnowledgeHealth{}, knowledgeRefusal(e)
 	}
 	m.InvalidateEphemeralGroup("knowledge")
 	return Health(context.Background(), m)

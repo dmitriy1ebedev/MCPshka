@@ -87,12 +87,22 @@ func auditCalls(path string) map[string]int {
 	return out
 }
 
+// delegatingTools have no mutation of their own: every effect goes through a
+// tool that carries its own mutation contract, retry key and receipt.
+var delegatingTools = map[string]string{
+	"integration_ship": "each step calls one integration_* tool under that tool's contract; retry keys derive from commit and step",
+	"tool_invoke":      "dispatches to the named tool's own wrapped handler, contract and receipt",
+}
+
 func (r *toolRegistry) forgeCatalog(auditPath string) map[string]toolforge.Tool {
 	calls := auditCalls(auditPath)
 	out := map[string]toolforge.Tool{}
 	for name, t := range r.catalog {
 		ro := r.tools[name]
 		_, contract := mutationContracts[name]
+		// A dispatcher performs no effect of its own: each step runs under the
+		// called tool's contract (ChatGPT audit 03.11.2026 counted these two).
+		contract = contract || delegatingTools[name] != ""
 		ready := readiness.Declared(name)
 		n := calls[name]
 		// Reads and mutations without a contract leave no audit record:

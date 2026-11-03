@@ -24,6 +24,10 @@ const (
 	connectorScope    = "mcp_connector"
 	connectorOwner    = "mcp-connector"
 	connectorGrantTTL = 10 * time.Minute
+	// The «Подключения» page: one Face ID opens a short browser session on
+	// the public origin for viewing and setting external connections.
+	connectionsScope = "connections_portal"
+	connectionsOwner = "connections-portal"
 )
 
 type grant struct {
@@ -159,4 +163,16 @@ func connectorFinish(id, blob string) (passkeyPublic, error) {
 
 func connectorConsume(id, binding string) (passkeyPublic, error) {
 	return grantConsume(connectorScope, id, binding)
+}
+
+func connectionsBegin(id, binding string) (passkeyPublic, error) {
+	return grantBegin(connectionsScope, connectionsOwner, id, binding, "Открыть «Подключения» MCPshka (токены, облака, вход агентов) на 30 минут")
+}
+
+func connectionsFinish(id, blob string) (passkeyPublic, error) {
+	return grantFinish(connectionsScope, connectionsOwner, id, blob)
+}
+
+func connectionsConsume(id, binding string) (passkeyPublic, error) {
+	return grantConsume(connectionsScope, id, binding)
 }

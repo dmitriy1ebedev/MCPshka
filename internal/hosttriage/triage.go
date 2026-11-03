@@ -102,6 +102,20 @@ func parseFailedUnits(out string) []string {
 	return units
 }
 
+// serviceDown: an allowlisted unit that should run and does not. A unit
+// disabled or masked on purpose (laned until LANE ships; openvpn@mandatory
+// retired by MCP-106) is not down: a masked one even reported critical with a
+// journal_read hint the tool cannot serve (ChatGPT audit 03.11.2026).
+func serviceDown(active, load, fileState string) bool {
+	switch {
+	case active == "active", load == "not-found", load == "masked", fileState == "masked", fileState == "masked-runtime":
+		return false
+	case active == "inactive" && fileState == "disabled":
+		return false
+	}
+	return true
+}
+
 // StoppedOnPurpose: a clean exit (code 0, or 143 from docker stop's SIGTERM)
 // of a container whose restart policy is "no".
 func StoppedOnPurpose(ctx context.Context, docker *dockerops.Service, state, status, name string) bool {
@@ -157,7 +171,7 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 		for _, s := range list.Services {
 			// A unit disabled on purpose (laned until LANE ships) is not down;
 			// it showed critical once 0.1.174 made it status-readable.
-			if s.ActiveState == "active" || s.LoadState == "not-found" || s.ActiveState == "inactive" && s.UnitFileState == "disabled" {
+			if !serviceDown(s.ActiveState, s.LoadState, s.UnitFileState) {
 				continue
 			}
 			p := TriageProblem{Severity: "critical", Kind: "service", Subject: s.Service, Evidence: fmt.Sprintf("%s/%s result=%s", s.ActiveState, s.SubState, s.Result)}

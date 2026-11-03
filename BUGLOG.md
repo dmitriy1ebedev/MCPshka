@@ -15,3 +15,8 @@
 | BUG-20261103-8 | нативные тесты core129 падают на раннере | проверка резерва диска читала реальный tmpfs `/tmp` (1.9 ГБ) | 0.3.2 (заглушка statvfs + тест отказа) |
 | BUG-20261103-9 | аренда Lane висит «busy, ждать держателя» после остановки прогона | держатель (исчезнувший workflow job / остановленный roadmap_run) не может отпустить, статус не называл путь | 0.3.2 (`orphaned` + stale path) |
 | BUG-20261103-10 | после push в GitHub — root-файлы в `.git` сервисного репо | GitHub push/fetch шёл от root по SSH (у mcpshka нет ключа) | 0.3.2 (`forge_ci provider=github`) |
+| BUG-20261103-11 | `knowledge_write` с временем в будущем «съедал» ключ: повтор → already used | ошибка валидации не помечалась как отказ без эффекта | 0.4.0 |
+| BUG-20261103-12 | `project_test`/`project_run` BLOCKED: брошенные разрешения executor ждали владельца (аудит ChatGPT 03.11) | закрыть доказанно брошенное мог только Face ID-reconcile | 0.4.0 (самоочистка `executor-self-heal` раз в 15 мин) |
+| BUG-20261103-13 | `host_triage`: `openvpn@mandatory` critical + совет `journal_read`, которому юнит недоступен | пропускались только inactive+disabled, masked — нет | 0.4.0 |
+| BUG-20261103-14 | `tool_forge audit`: `no_contract` у `integration_ship` и `tool_invoke` | диспетчеры без своей мутации не отличались от инструментов без контракта | 0.4.0 |
+| BUG-20261103-15 | сборка MosHub CI-образа: push в `registry-hub.mos.ru` → 401 (run 1999339) | секрет `MOSHUB_REGISTRY_TOKEN` в GitVerse от 23.10 устарел; токен H96 push разрешает | OPEN — владелец обновляет секрет в GitVerse |

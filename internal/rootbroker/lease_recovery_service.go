@@ -23,6 +23,9 @@ import (
 const legacyLeaseRepository = "/root/repos/mcpshka"
 
 func validateLegacyLeaseRequest(args []string) error {
+	if len(args) == 1 && args[0] == selfHealStalePermits {
+		return nil
+	}
 	if len(args) != 4 || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" {
 		return errors.New("invalid fixed lease recovery identity")
 	}
@@ -195,6 +198,8 @@ func RunLegacyLeaseWorker(args []string) ([]byte, error) {
 		out, err = adminInteractiveFence(args, time.Now())
 	case "preview-stale-permits", "reconcile-stale-permits":
 		out, err = adminStalePermits(args, time.Now())
+	case selfHealStalePermits:
+		out, err = selfHealStalePermitsWorker()
 	case "preview-stale-lease", "release-stale-lease":
 		out, err = adminStaleLease(args, time.Now())
 	}

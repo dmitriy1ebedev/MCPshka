@@ -294,7 +294,7 @@ func passkeyOptions(id string) (passkeyPublic, error) {
 		}
 		return passkeyPublic{PlanVersion: p.PlanVersion, TaskID: p.ID, State: "pending", Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, Policy: p.Policy, Purpose: p.Purpose}, nil
 	}
-	if p.PlanVersion == rootTaskPlanVersion && ((p.Scope == connectorScope && p.Owner == connectorOwner) || (p.Scope == approvedScope && p.Owner == approvedOwner)) {
+	if p.PlanVersion == rootTaskPlanVersion && ((p.Scope == connectorScope && p.Owner == connectorOwner) || (p.Scope == connectionsScope && p.Owner == connectionsOwner) || (p.Scope == approvedScope && p.Owner == approvedOwner)) {
 		return passkeyPublic{PlanVersion: p.PlanVersion, TaskID: p.ID, State: "pending", Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, Purpose: p.Purpose}, nil
 	}
 	if p.PlanVersion != rootTaskPlanVersion || p.Scope != "homeassistant_automations" {
@@ -310,7 +310,7 @@ func renewChallengeScope(p passkeySession) bool {
 	if p.PlanVersion != rootTaskPlanVersion {
 		return false
 	}
-	return (p.Scope == connectorScope && p.Owner == connectorOwner) || (p.Scope == approvedScope && p.Owner == approvedOwner) || p.Scope == "homeassistant_automations"
+	return (p.Scope == connectorScope && p.Owner == connectorOwner) || (p.Scope == connectionsScope && p.Owner == connectionsOwner) || (p.Scope == approvedScope && p.Owner == approvedOwner) || p.Scope == "homeassistant_automations"
 }
 
 // renewable decides whether a lapsed challenge may be replaced: a valid,
@@ -506,6 +506,8 @@ func RunPasskey(ctx context.Context, args []string) ([]byte, error) {
 			out, e = adminPasskeyFinish(args[1], args[2])
 		case connectorScope:
 			out, e = connectorFinish(args[1], args[2])
+		case connectionsScope:
+			out, e = connectionsFinish(args[1], args[2])
 		case approvedScope:
 			out, e = grantFinish(approvedScope, approvedOwner, args[1], args[2])
 		default:
@@ -516,6 +518,16 @@ func RunPasskey(ctx context.Context, args []string) ([]byte, error) {
 			return nil, errors.New("connector-begin requires id and binding")
 		}
 		out, e = connectorBegin(args[1], args[2])
+	case "connections-begin":
+		if len(args) != 3 {
+			return nil, errors.New("connections-begin requires id and binding")
+		}
+		out, e = connectionsBegin(args[1], args[2])
+	case "connections-consume":
+		if len(args) != 3 {
+			return nil, errors.New("connections-consume requires id and binding")
+		}
+		out, e = connectionsConsume(args[1], args[2])
 	case "connector-consume":
 		if len(args) != 3 {
 			return nil, errors.New("connector-consume requires id and binding")

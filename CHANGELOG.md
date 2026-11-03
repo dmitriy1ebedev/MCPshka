@@ -5,7 +5,20 @@
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-11-03
+
+### Добавлено
+- **«Подключения»** — страница настроек на публичном HTTPS-адресе портала (`/connections`, ссылка в `owner_portal`). Вход — один Face ID (scope `connections_portal`, грант привязан к секрету в cookie браузера), сессия 30 минут с любого устройства, iPhone тоже: localhost для входа больше не нужен.
+  - Токены GitHub, GitVerse, MosHub, SourceCraft, GitFlic, Home Assistant и Telegram-бота: сначала проверка у провайдера (аккаунт, права, срок), затем атомарная запись 0400 для сервиса. Страница секрет не возвращает — только аккаунт, права, срок и последние 4 символа; кнопка «Проверить сейчас».
+  - Облака Google Диск, Яндекс Диск, Dropbox: ввод OAuth-приложения (client id/secret, redirect URI показан) и «Подключить» — OAuth с callback на портале, токен уходит в root-хранилище.
+  - Codex: «Войти по коду» — `codex login --device-auth` в фиксированном юните (root broker `agent-login`), на страницу выводятся только ссылка и одноразовый код; «Статус» показывает строку `codex login status`.
+  - Каталог по смыслу: код и CI, облака, ИИ-агенты, дом, уведомления, сеть, бэкапы; запланированные (OneDrive, Mail.ru, WebDAV, S3, Claude-токен агентов, ntfy, Tailscale, Cloudflare, restic) показаны с назначением.
+- Самоочистка executor: раз в 15 минут контроллер просит root broker (`executor-self-heal`) закрыть доказанно брошенные разрешения (старше часа, без юнита и процессов, запись закреплена SHA-256, доказательство перепроверяется под блокировкой) — тот же путь, что Face ID-`executor_admin_stale_reconcile`, авторизация `self-heal:proven-abandoned-permits:v1`. Процессы не убиваются; недоказуемое остаётся владельцу. `project_test`/`project_run` больше не стоят BLOCKED до прихода владельца (BUG-20261103-12).
+
 ### Исправлено
+- `knowledge_write`: отказ валидации (время в будущем, лимит, неизвестное действие) больше не сжигает `idempotency_key` (BUG-20261103-11).
+- `host_triage`: замаскированный юнит (`openvpn@mandatory`, выведен MCP-106) не считается критической неисправностью и не отправляет в `journal_read` (BUG-20261103-13).
+- `tool_forge audit`: `integration_ship` и `tool_invoke` — диспетчеры без собственной мутации, их шаги идут под контрактами вызываемых инструментов; аудит больше не пишет `no_contract` (BUG-20261103-14).
 - MosHub offline CI image собирается без RUN-шагов (`packaging/moshub/ci-image/assemble.sh`: база golang + один слой с пакетами bookworm, пользователем moshub и кэшем модулей, `crane append`). Сборка от root через buildah в 0.3.1 не помогла: раннеры GitVerse сами живут в user namespace (BUG-20261103-2).
 - `forge_ci provider=github status` судит каждый workflow по его последнему прогону: dispatch, отменённый более новым (concurrency), больше не даёт observed_fail.
 

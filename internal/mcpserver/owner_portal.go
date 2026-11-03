@@ -21,7 +21,7 @@ func registerOwnerPortal(r *toolRegistry, collector *healthlayer.Collector) {
 	closed := false
 	addTool(r, &mcp.Tool{
 		Name:        "owner_portal",
-		Description: "Owner's one-screen readiness for the phone (готовность одним экраном, ссылки портала): up to 8 indicators READY/DEGRADED/BLOCKED/UNKNOWN (tunnel, MCP API, broker, jobs, storage, knowledge, LANE, providers) with the next tool for each non-ready one, plus valid entry links (Funnel/Tailnet) without tokens. Missing evidence stays UNKNOWN. Read-only.",
+		Description: "Owner's one-screen readiness for the phone (готовность одним экраном, ссылки портала): up to 8 indicators READY/DEGRADED/BLOCKED/UNKNOWN (tunnel, MCP API, broker, jobs, storage, knowledge, LANE, providers) with the next tool for each non-ready one, plus valid entry links (Funnel/Tailnet, and the «Подключения» settings page for tokens, clouds and agent sign-in) without tokens. Missing evidence stays UNKNOWN. Read-only.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, OwnerPortalResult, error) {
 		out := OwnerPortalResult{CapturedAt: time.Now().UTC()}
@@ -36,6 +36,10 @@ func registerOwnerPortal(r *toolRegistry, collector *healthlayer.Collector) {
 		}
 		out.Indicators = portal.Indicators(sources)
 		out.Links = portal.Links(ctx)
+		if origin, err := originConfigured(); err == nil {
+			// «Подключения»: tokens, clouds and agent sign-in from the phone.
+			out.Links = append(out.Links, portal.Link{Mode: "PUBLIC", URL: origin + "/connections", Label: "Подключения: токены, облака, вход агентов (Face ID)"})
+		}
 		return nil, out, nil
 	})
 }

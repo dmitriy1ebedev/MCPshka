@@ -5,10 +5,11 @@ MCPshka is a small remote-control agent for AI clients and personal automation.
 The goal is not to clone a general remote desktop product. The goal is to provide a predictable, bounded and auditable control plane for Linux hosts, especially small always-on ARM64 systems.
 
 
-## Текущий выпуск: 0.3.2 (2026-11-03)
+## Текущий выпуск: 0.4.0 (2026-11-03)
 
-- Отказ без эффекта не сжигает `idempotency_key`; `project_verify` не путает неотслеживаемые файлы с грязью; `release_local` показывает прогресс и подсказывает `release_apply`; `project_lease_status` называет аренды-сироты (`orphaned`); `forge_ci provider=github` работает от mcpshka без root.
-- Что менялось — [CHANGELOG.md](CHANGELOG.md); баги и причины — [BUGLOG.md](BUGLOG.md); выпуск — [docs/releases/RELEASE_0.3.2.md](docs/releases/RELEASE_0.3.2.md); CI-распределение — [docs/CI_FANOUT.md](docs/CI_FANOUT.md).
+- **«Подключения»** (`https://<портал>/connections`, ссылка в `owner_portal`): один Face ID с телефона — и можно ввести и проверить токены GitHub/GitVerse/MosHub/SourceCraft/GitFlic/Home Assistant/Telegram, подключить Google Диск/Яндекс Диск/Dropbox по OAuth через портал и войти в Codex по одноразовому коду. Секреты только записываются, страница показывает аккаунт, права, срок и последние 4 символа.
+- MCPshka сама закрывает доказанно брошенные разрешения executor; `host_triage` не путает замаскированный юнит с аварией; `knowledge_write` не сжигает ключ на ошибке ввода.
+- Что менялось — [CHANGELOG.md](CHANGELOG.md); баги и причины — [BUGLOG.md](BUGLOG.md); выпуск — [docs/releases/RELEASE_0.4.0.md](docs/releases/RELEASE_0.4.0.md); CI-распределение — [docs/CI_FANOUT.md](docs/CI_FANOUT.md).
 - Разделы ниже про 0.1.x — история архитектуры; актуальные правила работы — `mcpshka_guide topic=rules`.
 
 ## Design goals
