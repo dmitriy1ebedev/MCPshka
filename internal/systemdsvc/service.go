@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -559,9 +560,22 @@ func (s *Service) Restart(ctx context.Context, name string) (Status, error) {
 	return s.Action(ctx, name, "restart")
 }
 
+// ownTransientUnit names a transient unit MCPshka itself starts for one task
+// (executor permit, integration worker/admin, release apply, lease recovery,
+// storage, recipe constructor). Their journal is diagnostics of MCPshka's own
+// work, so it is readable without a separate Face ID task (ChatGPT DIAG audit
+// 03.11.2026). The Codex login unit is excluded: it carries a sign-in code.
+var ownTransientUnit = regexp.MustCompile(`^mcpshka-(executor|integration-admin|integration-worker|release-apply|lease-recovery|storage|recipe|workbench|stale-permit|self-heal|agent-task)-[A-Za-z0-9_.-]{1,96}\.service$`)
+
+// OwnTransientUnit reports whether name is one of MCPshka's own task units.
+func OwnTransientUnit(name string) bool { return ownTransientUnit.MatchString(name) }
+
 func (s *Service) requireStatusAllowed(name string) error {
 	if !validServiceName(name) {
 		return fmt.Errorf("invalid systemd service name %q", name)
+	}
+	if OwnTransientUnit(name) {
+		return nil
 	}
 	if _, ok := s.statusAllowed[name]; !ok {
 		return fmt.Errorf("systemd service %q is not in the status allowlist (a unit installed by approved_task is readable when its plan declares it in units)", name)

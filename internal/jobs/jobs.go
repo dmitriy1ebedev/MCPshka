@@ -179,6 +179,7 @@ type Manager struct {
 	mu                  sync.RWMutex
 	leaseGuard          func(string, string) error
 	holderGuard         func(string, string) error
+	holderKeepalive     func(string, string) error
 	reapReferences      func() (map[string]bool, error)
 	jobs                map[string]*Job
 	ephemeral           map[string]*ephemeralReceipt
@@ -419,7 +420,11 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		opts.CPUTimeLimit = cpuTimeLimit
 		opts.ProcessLimit = processLimit
 		opts.CPUQuotaPercent = cpuQuotaPercent
-		return m.startExternal(external, id, command, args, cwd, opts)
+		s, err := m.startExternal(external, id, command, args, cwd, opts)
+		if err == nil && opts.HolderToken != "" {
+			go m.keepHolderAlive(s.ID, cwd, opts.HolderToken)
+		}
+		return s, err
 	}
 
 	jobDir := filepath.Join(m.root, id)
@@ -647,6 +652,9 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		},
 	})
 
+	if opts.HolderToken != "" {
+		go m.keepHolderAlive(id, cwd, opts.HolderToken)
+	}
 	if ticket == nil {
 		go m.watchTimeout(j, timeout)
 		go m.watchResources(j)

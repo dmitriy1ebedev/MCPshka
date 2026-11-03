@@ -4,6 +4,7 @@ import (
 	"errors"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/dockerops"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/integrationqueue"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/projectlease"
@@ -53,6 +54,7 @@ func newWorkflowCoordinator(manager *jobs.Manager) *workflowCoordinator {
 	}
 	manager.SetLeaseGuard(c.Guard)
 	manager.SetHolderGuard(c.HolderGuard)
+	manager.SetHolderKeepalive(c.HolderKeepalive)
 	manager.SetReapReferences(c.leases.ReferencedJobs)
 	return c
 }
@@ -70,7 +72,23 @@ func (c *workflowCoordinator) HolderGuard(path, token string) error {
 	if err := c.pipelines.Guard(path, ""); err != nil {
 		return err
 	}
-	return c.leases.GuardHolder(path, token)
+	err := c.leases.GuardHolder(path, token)
+	// Presenting the secret holder token is itself proof the holder is alive:
+	// refresh a stale heartbeat and admit, instead of sending the AI to call
+	// project_lease_heartbeat by hand (ChatGPT DIAG audit 03.11.2026).
+	var fe *failure.Error
+	if errors.As(err, &fe) && fe.Code == "LEASE_HEARTBEAT_STALE" {
+		if _, hbErr := c.leases.HeartbeatRefresh(path, token); hbErr == nil {
+			err = c.leases.GuardHolder(path, token)
+		}
+	}
+	return err
+}
+
+// HolderKeepalive renews the holder's lease while a job it started runs.
+func (c *workflowCoordinator) HolderKeepalive(path, token string) error {
+	_, err := c.leases.HeartbeatRefresh(path, token)
+	return err
 }
 
 func (c *workflowCoordinator) Maintain() error {

@@ -43,3 +43,31 @@ func TestBudgetUsesHistory(t *testing.T) {
 		t.Fatalf("other args share history: %s", d.Source)
 	}
 }
+
+// A job started by the lease holder renews the lease while it runs.
+func TestHolderJobKeepsLeaseAlive(t *testing.T) {
+	m, work := testManager(t)
+	old := HolderKeepaliveInterval
+	HolderKeepaliveInterval = 20 * time.Millisecond
+	t.Cleanup(func() { HolderKeepaliveInterval = old })
+	beats := make(chan string, 16)
+	m.SetHolderGuard(func(string, string) error { return nil })
+	m.SetHolderKeepalive(func(path, token string) error { beats <- token; return nil })
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("sleep not found")
+	}
+	j, err := m.StartWithOptions(sleep, []string{"1"}, work, StartOptions{HolderToken: "tok-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case tok := <-beats:
+		if tok != "tok-1" {
+			t.Fatal(tok)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("no keepalive while the job ran")
+	}
+	waitForTerminal(t, m, j.ID)
+}

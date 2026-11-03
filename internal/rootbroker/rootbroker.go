@@ -324,7 +324,7 @@ func validateSystemctl(cfg Config, args []string) error {
 // layer reads (systemdsvc.HealthUnits) and the units an executed approved
 // plan declared it installs; journals stay configured-only.
 func statusReadable(cfg Config, unit string) bool {
-	return contains(cfg.SystemdStatus, unit) || slices.Contains(systemdsvc.HealthUnits, unit) || systemdsvc.NetworkStatusUnit(unit) || unitOwned(unit)
+	return contains(cfg.SystemdStatus, unit) || slices.Contains(systemdsvc.HealthUnits, unit) || systemdsvc.NetworkStatusUnit(unit) || unitOwned(unit) || systemdsvc.OwnTransientUnit(unit)
 }
 
 var allowedSystemdProperties = map[string]bool{
@@ -386,7 +386,7 @@ func validateJournalctl(cfg Config, args []string) error {
 			return fmt.Errorf("unsupported journal argument %q", arg)
 		}
 	}
-	if !validUnit(unit) || !contains(cfg.SystemdStatus, unit) {
+	if !validUnit(unit) || (!contains(cfg.SystemdStatus, unit) && !systemdsvc.OwnTransientUnit(unit)) {
 		return errors.New("journal unit not allowlisted")
 	}
 	return nil

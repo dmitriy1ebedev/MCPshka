@@ -2,9 +2,12 @@ package jobs
 
 import (
 	"errors"
+	"mcpshka/internal/audit"
+	"mcpshka/internal/budget"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 func validReservedID(id string) bool {
@@ -31,6 +34,44 @@ func (m *Manager) SetHolderGuard(guard func(string, string) error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.holderGuard = guard
+}
+
+// SetHolderKeepalive renews the interactive lease of a job started with a
+// holder token for as long as the job runs: a long sealed test no longer
+// leaves the lease stale (LEASE_HEARTBEAT_STALE) behind the waiting AI.
+func (m *Manager) SetHolderKeepalive(keepalive func(path, token string) error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.holderKeepalive = keepalive
+}
+
+// HolderKeepaliveInterval is how often a running job renews its holder lease.
+var HolderKeepaliveInterval = 2 * time.Minute
+
+func (m *Manager) keepHolderAlive(id, path, token string) {
+	m.mu.RLock()
+	keepalive := m.holderKeepalive
+	m.mu.RUnlock()
+	if keepalive == nil || token == "" {
+		return
+	}
+	t := time.NewTicker(HolderKeepaliveInterval)
+	defer t.Stop()
+	// Never past the job ceiling: an UNKNOWN job must not hold a lease forever.
+	deadline := time.Now().Add(budget.Ceiling)
+	for range t.C {
+		m.mu.RLock()
+		j, ok := m.jobs[id]
+		live := ok && !isTerminal(j.State) && j.State != Unknown
+		m.mu.RUnlock()
+		if !live || time.Now().After(deadline) {
+			return
+		}
+		if err := keepalive(path, token); err != nil {
+			m.log(audit.Event{Type: "job_lease_keepalive", JobID: id, Workdir: path, Result: "stopped: " + err.Error()})
+			return
+		}
+	}
 }
 
 // SetReapReferences supplies job IDs whose receipts other authorities (managed

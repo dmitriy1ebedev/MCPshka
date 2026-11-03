@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mcpshka/internal/budget"
 	"os/exec"
@@ -324,7 +325,13 @@ func (r *Runtime) abandoned(b binding, statusErr error) (jobs.ExternalObservatio
 		PermitID string `json:"permit_id"`
 	}
 	if err != nil || json.Unmarshal(data, &out) != nil || out.State != "ABANDONED" || out.PermitID != b.Pin.PermitID {
-		return jobs.ExternalObservation{}, statusErr
+		// Say why the proven-dead preparation could not be closed: a silent
+		// UNKNOWN hid a stale 1800 s check in abandon (BUG-20261103-24).
+		why := "abandon answered " + out.State
+		if err != nil {
+			why = "abandon refused: " + err.Error()
+		}
+		return jobs.ExternalObservation{}, fmt.Errorf("%w; preparation never sealed a permit and %s", statusErr, why)
 	}
 	code := 1
 	return jobs.ExternalObservation{State: jobs.Failed, ExitCode: &code, ResourcesReleased: true, Error: "sealed preparation failed before any permit; nothing was launched"}, nil

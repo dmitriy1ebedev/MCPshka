@@ -7,6 +7,10 @@
 - **Системная защита.** `internal/budget/ceiling_guard_test.go` — `TestNoNumericTimeoutCapsInJobChain`: любой `timeout/ttl… > N` числом в пакетах цепочки заданий — ошибка теста; исключение одно (`rootbroker/approved_task.go`, свой контракт 10..1800 с).
 - **BUG-20261103-25.** `projectlease.retirementGit` держал вывод в 8 КиБ — проверка подмодулей (`ls-files --format=%(objectmode)`, 7 байт на файл) ломалась на ~1170 файлах. Теперь все Git-чтения восстановления и отставки аренды под одним бюджетом `recoveryGitOutputBudget` (2 МиБ); переполнение называет бюджет. Тест на репозитории из 3000 файлов.
 
+- **BUG-20261103-26.** `workbenchruntime.abandoned`: отказ `abandon-recipe` добавляется к ошибке наблюдения («preparation never sealed a permit and abandon refused: …»).
+- **BUG-20261103-27.** `systemdsvc.OwnTransientUnit` (`^mcpshka-(executor|integration-admin|integration-worker|release-apply|lease-recovery|storage|recipe|workbench|stale-permit|self-heal|agent-task)-…\.service$`) — в контроллере (`requireStatusAllowed`) и в root broker (`validateJournalctl`, `statusReadable`). Только чтение; `mcpshka-codex-login` не входит.
+- **BUG-20261103-28.** `workflowCoordinator.HolderGuard`: на LEASE_HEARTBEAT_STALE — `HeartbeatRefresh` тем же токеном и повтор проверки. `jobs.SetHolderKeepalive`: задание с `HolderToken` (local и sealed) продлевает аренду каждые `HolderKeepaliveInterval` (2 мин), пока не завершится, не станет UNKNOWN или не выйдет за `budget.Ceiling`.
+
 ## После установки
 - DIAG: сверить задание mw0sqrk1-5 (отмена принимает 1944 с), повторить полную матрицу P25.
 
