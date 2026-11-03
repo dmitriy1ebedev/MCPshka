@@ -17,6 +17,10 @@ on:
         description: release, race, fuzz, build, or release-arm64
         required: true
         default: release
+      shard_sites:
+        description: Active race sites (packaging/ci/plan.json); this run tests only GitHub's share
+        required: false
+        default: github,moshub
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -39,6 +43,9 @@ jobs:
       GOMEMLIMIT: 1400MiB
       EXPECTED_SHA: ${{ inputs.expected_sha }}
       SUITE: ${{ inputs.suite || matrix.suite }}
+      # A PR run is GitHub acting as the whole gate (GitVerse down): race covers
+      # every package. A dispatch covers only GitHub's share of the fan-out.
+      SHARD_SITES: ${{ github.event_name == 'pull_request' && 'github' || inputs.shard_sites || 'github,moshub' }}
     steps:
       - name: Checkout isolated source
         uses: actions/checkout@v5
@@ -117,7 +124,10 @@ jobs:
               capture timeout 1600s python3 packaging/native/test-plan.py RELEASE --run --timeout 1500
               ;;
             race)
-              capture timeout 1600s go test -race -count=1 -p 1 -json ./internal/statestore ./internal/mcpserver ./internal/codexcoord ./internal/projectlease ./internal/rootbroker ./internal/filesystem
+              # LPT share by measured package weight; MosHub runs the rest.
+              pkgs=$(python3 packaging/ci/shard.py --site github --suite race --sites "$SHARD_SITES")
+              echo "race share ($SHARD_SITES): $pkgs"
+              capture timeout 1600s go test -race -count=1 -p 2 -json $pkgs
               ;;
             fuzz)
               : > "$out/checks.log"

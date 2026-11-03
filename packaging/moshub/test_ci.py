@@ -46,21 +46,34 @@ class CITests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.identity(branch, message, expected)
 
-    def test_success_failure_timeout_and_digest(self):
-        for codes in ([0, 0], [1, 0], [0, 1], [124, 0]):
-            with self.subTest(codes=codes), tempfile.TemporaryDirectory() as folder:
+    def test_race_share_success_failure_timeout(self):
+        share = subprocess.CompletedProcess([], 0, stdout="./internal/a ./internal/b\n")
+        for code in (0, 1, 124):
+            with self.subTest(code=code), tempfile.TemporaryDirectory() as folder:
                 out = Path(folder)
-                (out / "mcpshka-linux-arm64").write_bytes(b"fixture binary")
-                effects = [subprocess.TimeoutExpired("go", 780) if code == 124 else subprocess.CompletedProcess([], code) for code in codes]
-                with patch.object(m.subprocess, "run", side_effect=effects) as run:
-                    self.assertEqual(m.run_checks("a" * 40, "b" * 40, out), int(any(codes)))
+                test = subprocess.TimeoutExpired("go", 1500) if code == 124 else subprocess.CompletedProcess([], code)
+                with patch.object(m.subprocess, "run", side_effect=[share, test]) as run:
+                    self.assertEqual(m.run_checks("a" * 40, "b" * 40, out, sites="github,moshub"), int(code != 0))
                 report = json.loads((out / "summary.json").read_text())
-                self.assertEqual(report["exit_codes"], codes)
+                self.assertEqual(report["exit_codes"], [code])
                 self.assertEqual(report["schema"], "mcpshka.cloud-results/v1")
-                self.assertEqual(run.call_args_list[0].args[0], ["go", "test", "-p", "2", "./..."])
-                self.assertEqual((out / "mcpshka-linux-arm64.sha256").exists(), codes[1] == 0)
-                self.assertEqual(report["source_sha"], "a" * 40)
-                self.assertEqual(report["tree"], "b" * 40)
+                self.assertEqual(run.call_args_list[0].args[0][:4], ["python3", "packaging/ci/shard.py", "--site", "moshub"])
+                # MosHub runs only its race share: never the full ./... GitVerse gate.
+                self.assertEqual(run.call_args_list[1].args[0], ["go", "test", "-race", "-count=1", "-p", "2", "./internal/a", "./internal/b"])
+                self.assertEqual(report["packages"], ["./internal/a", "./internal/b"])
+                self.assertEqual((report["source_sha"], report["tree"]), ("a" * 40, "b" * 40))
+
+    def test_empty_share_passes_without_running_go(self):
+        with tempfile.TemporaryDirectory() as folder:
+            empty = subprocess.CompletedProcess([], 0, stdout="\n")
+            with patch.object(m.subprocess, "run", side_effect=[empty]) as run:
+                self.assertEqual(m.run_checks("a" * 40, "b" * 40, Path(folder), sites="github"), 0)
+            self.assertEqual(run.call_count, 1)
+
+    def test_planner_failure_is_a_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            with patch.object(m.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "shard")):
+                self.assertEqual(m.run_checks("a" * 40, "b" * 40, Path(folder)), 1)
 
     def test_cloud_build_timeout_preserves_local_default(self):
         path = Path(__file__).resolve().parents[1] / "lab" / "build_matrix.py"

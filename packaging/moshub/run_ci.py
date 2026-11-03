@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Run bounded MosHub checks and retain source-bound cloud results on failure."""
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -18,33 +17,39 @@ def identity(branch, message, tree):
     return match[1]
 
 
-def run_checks(source_sha, tree, output):
+def race_share(sites):
+    """MosHub's LPT share of the race fan-out (packaging/ci/plan.json).
+
+    GitVerse already ran the full go test gate and GitHub runs the other
+    share, so MosHub repeats neither."""
+    out = subprocess.run(["python3", "packaging/ci/shard.py", "--site", "moshub",
+                          "--suite", "race", "--sites", sites],
+                         capture_output=True, text=True, timeout=300, check=True)
+    return out.stdout.split()
+
+
+def run_checks(source_sha, tree, output, sites=None):
     started = time.monotonic()
-    commands = [["go", "test", "-p", "2", "./..."],
-                ["python3", "packaging/lab/build_matrix.py", "--arch", "arm64",
-                 "--output-dir", str(output), "--timeout", "720"]]
-    codes = []
-    for command in commands:
-        try:
-            codes.append(subprocess.run(command, timeout=780, check=False).returncode)
-        except (OSError, subprocess.TimeoutExpired):
-            codes.append(124)
-    digest = None
-    if codes[1] == 0:
-        binary = output / "mcpshka-linux-arm64"
-        try:
-            with binary.open("rb") as stream:
-                digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            (output / "mcpshka-linux-arm64.sha256").write_text(
-                digest + "  mcpshka-linux-arm64\n")
-        except OSError:
-            codes[1] = 1
+    sites = sites or os.environ.get("SHARD_SITES") or "github,moshub"
+    codes, pkgs = [], []
+    try:
+        pkgs = race_share(sites)
+        if pkgs:
+            codes.append(subprocess.run(["go", "test", "-race", "-count=1", "-p", "2", *pkgs],
+                                        timeout=1500, check=False).returncode)
+        else:
+            codes.append(0)
+    except subprocess.TimeoutExpired:
+        codes.append(124)
+    except (OSError, subprocess.CalledProcessError):
+        codes.append(1)
     result = {"schema": "mcpshka.cloud-results/v1", "provider": "moshub",
               "source_sha": source_sha, "tree": tree,
               "state": "failed" if any(codes) else "passed",
-              "planned_checks": 2, "observed_checks": len(codes),
+              "planned_checks": 1, "observed_checks": len(codes),
+              "suite": "race", "shard_sites": sites, "packages": pkgs,
               "exit_codes": codes, "seconds": time.monotonic() - started,
-              "failed_tests": [], "artifact_sha256": digest,
+              "failed_tests": [],
               "trust": "UNTRUSTED", "deploy_authorized": False}
     (output / "summary.json").write_text(json.dumps(result, sort_keys=True) + "\n")
     return 1 if any(codes) else 0

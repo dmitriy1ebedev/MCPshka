@@ -1,8 +1,9 @@
 name: MCPshka CI
 
+# Not on push to main: the same commit already passed snapshot-contracts on
+# its immutable snapshot branch (the integration gate), so a main run only
+# repeated it (CI fan-out, packaging/ci/plan.json).
 on:
-  push:
-    branches: [main]
   pull_request:
   workflow_dispatch:
 

@@ -13,7 +13,7 @@ moshub-test-build:
   image: $MOSHUB_CI_IMAGE
   # MosHub shared runners reject untagged jobs.
   tags: [appsechub]
-  timeout: 30m
+  timeout: 40m
   variables:
     GOMAXPROCS: '2'
     GIT_DEPTH: '1'
@@ -42,4 +42,3 @@ moshub-test-build:
     expire_in: 7 days
     paths:
       - moshub-results/summary.json
-      - moshub-results/mcpshka-linux-arm64.sha256

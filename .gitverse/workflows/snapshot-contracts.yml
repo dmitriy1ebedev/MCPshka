@@ -30,6 +30,7 @@ jobs:
         run: |
           python3 -B -m unittest discover -s packaging/gitverse -p 'test_*.py'
           python3 -B -m unittest discover -s packaging/moshub -p 'test_*.py'
+          python3 -B -m unittest discover -s packaging/ci -p 'test_*.py'
           git diff --check
 
   # Full release suite on the exact snapshot tree: the second CI the MCPshka
