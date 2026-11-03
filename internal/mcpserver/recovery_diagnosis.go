@@ -49,12 +49,15 @@ type RecoveryDiagnosisResult struct {
 	ClientRefusalClass   string `json:"client_refusal_class,omitempty"`
 	ClientNextSafeAction string `json:"client_next_safe_action,omitempty"`
 	ServerReceipt        string `json:"server_receipt,omitempty"`
+	// MCP-039: typed code and whether the call is proven to have reached MCPshka.
+	ClientRefusalCode string `json:"client_refusal_code,omitempty"`
+	DispatchedToMCP   string `json:"dispatched_to_mcp,omitempty"`
 }
 
 var (
 	refusalSafety    = regexp.MustCompile(`(?i)safety|unsafe|not allowed to (?:call|run|use)|declin|refus|can't help|cannot help|blocked by (?:the )?(?:assistant|model)`)
 	refusalSchema    = regexp.MustCompile(`(?i)schema|unexpected (?:additional )?propert|validat|invalid (?:argument|param)|unknown tool|tool not found|CLIENT_SCHEMA_STALE`)
-	refusalAuth      = regexp.MustCompile(`(?i)unauthori[sz]ed|\b401\b|\b403\b|forbidden|oauth|token expired|re-?authenticat|login`)
+	refusalAuth      = regexp.MustCompile(`(?i)unauthori[sz]ed|\b401\b|\b403\b|forbidden|oauth|token expired|re-?authenticat|login|publickey|host key verification`)
 	refusalPolicy    = regexp.MustCompile(`(?i)POLICY_DENIED|OWNER_BUSY|face id|admin_session`)
 	refusalWeakGate  = regexp.MustCompile(`(?i)\bapproval|\bHOLD\b|\blease\b`)
 	refusalTransport = regexp.MustCompile(`(?i)timeout|timed out|connection|network|\b50[234]\b|EOF|reset by peer|unreachable|disconnected`)
@@ -191,6 +194,7 @@ func recoveryDiagnosis(ctx context.Context, m *jobs.Manager, s *projectlease.Ser
 	if in.ReportedError != "" {
 		out.ClientReportSHA256 = yieldHash(in.ReportedError)
 		out.ClientRefusalClass, out.ClientNextSafeAction, out.ServerReceipt = classifyClientRefusal(in.ReportedError)
+		out.ClientRefusalCode, out.DispatchedToMCP = clientRefusalCode(out.ClientRefusalClass, in.ReportedError, out.ServerReceipt)
 		report := recoverydiagnosis.Diagnose(recoverydiagnosis.Evidence{JobKnown: true, JobState: "interaction_failed", Log: in.ReportedError})
 		for _, f := range report.Findings {
 			seen := false
