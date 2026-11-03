@@ -103,6 +103,8 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerGuideTool(registry)
 	registerProvidersTool(registry)
 	registerToolUsage(registry)
+	registerSalvageTool(registry, git)
+	registerHostRebootPlan(registry, manager)
 	registerRoadmapTools(registry, manager)
 	registerProjectRepoTools(registry)
 	registerReleaseApplyTools(registry)
