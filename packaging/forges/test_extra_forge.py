@@ -53,10 +53,14 @@ class GitHubStatus(unittest.TestCase):
 
     def test_required_workflow_must_pass_and_any_failure_fails(self):
         cloud = {"path": ".github/workflows/cloud.yml", "conclusion": "success", "id": 1}
+        admin = {"path": ".github/workflows/admin-recovery.yml", "conclusion": "success", "id": 3}
+        bench = {"path": ".github/workflows/workbench-isolation.yml", "conclusion": "success", "id": 4}
         with mock.patch.object(ef, "api_get", return_value=self.runs(cloud)):
+            self.assertEqual(run(ef.status_github, C, "t")[1]["state"], "HOLD")
+        with mock.patch.object(ef, "api_get", return_value=self.runs(cloud, admin, bench)):
             self.assertEqual(run(ef.status_github, C, "t")[1]["state"], "observed_pass")
         bad = {"path": ".github/workflows/other.yml", "conclusion": "failure", "id": 2}
-        with mock.patch.object(ef, "api_get", return_value=self.runs(cloud, bad)):
+        with mock.patch.object(ef, "api_get", return_value=self.runs(cloud, admin, bench, bad)):
             self.assertEqual(run(ef.status_github, C, "t")[1]["state"], "observed_fail")
         with mock.patch.object(ef, "api_get", return_value={"workflow_runs": []}):
             out = run(ef.status_github, C, "t")[1]
@@ -65,7 +69,8 @@ class GitHubStatus(unittest.TestCase):
     def test_newest_run_decides(self):
         old = {"path": ".github/workflows/cloud.yml", "conclusion": "cancelled", "id": 1}
         new = {"path": ".github/workflows/cloud.yml", "conclusion": "success", "id": 2}
-        with mock.patch.object(ef, "api_get", return_value=self.runs(old, new)):
+        rest = [{"path": ".github/workflows/" + w, "conclusion": "success", "id": 10 + i} for i, w in enumerate(["admin-recovery.yml", "workbench-isolation.yml"])]
+        with mock.patch.object(ef, "api_get", return_value=self.runs(old, new, *rest)):
             self.assertEqual(run(ef.status_github, C, "t")[1]["state"], "observed_pass")
         with mock.patch.object(ef, "api_get", return_value=self.runs(dict(new, id=1), dict(old, id=2))):
             self.assertEqual(run(ef.status_github, C, "t")[1]["state"], "observed_fail")
@@ -96,6 +101,31 @@ class Publish(unittest.TestCase):
             _, out = run(ef.publish, "sourcecraft", C)
         self.assertNotIn("SECRET-T", json.dumps(out))
         self.assertEqual(out["state"], "PUBLISHED")
+
+
+
+class GitHubPullRequest(unittest.TestCase):
+    def test_existing_pr_is_reused_and_missing_one_is_opened(self):
+        with mock.patch.object(ef, "token", return_value="t"), mock.patch.object(ef, "api_get", return_value=[{"number": 7}]):
+            code, out = run(ef.open_pr, C)
+        self.assertEqual((code, out["state"], out["number"], out["already"]), (0, "PR_OPEN", 7, True))
+        sent = {}
+
+        class Resp(io.BytesIO):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake_open(req, timeout):
+            sent.update(json.loads(req.data), method=req.get_method())
+            return Resp(b'{"number": 8}')
+
+        with mock.patch.object(ef, "token", return_value="t"), mock.patch.object(ef, "api_get", return_value=[]), mock.patch.object(ef.urllib.request, "urlopen", fake_open):
+            code, out = run(ef.open_pr, C)
+        self.assertEqual((code, out["number"]), (0, 8))
+        self.assertEqual((sent["method"], sent["head"], sent["base"], sent["draft"]), ("POST", "mcpshka-snapshots/" + C, "main", False))
 
 
 if __name__ == "__main__":

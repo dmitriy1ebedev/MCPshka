@@ -224,6 +224,12 @@ func (r *toolRegistry) shipStep(ctx context.Context, env shipEnv, in Integration
 	// MCPshka drives CI itself (owner 03.11.2026: «не только ИИ-агенты, но и
 	// сама MCPshka»): with GitVerse evidence it publishes the snapshot, fans
 	// it out to MosHub and GitHub, and waits for the run before sealing.
+	if in.Evidence == "ci" {
+		if stage, detail, next := r.shipGitHubCI(ctx, in.Commit, key, bucket); stage != "" {
+			out.Stage, out.Detail, out.NextAction = stage, detail, next
+			return out, nil
+		}
+	}
 	if in.Evidence == "gitverse" {
 		if stage, detail, next := r.shipCI(ctx, in.Commit, key, bucket); stage != "" {
 			out.Stage, out.Detail, out.NextAction = stage, detail, next
@@ -431,6 +437,32 @@ func (r *toolRegistry) forgeObserve(ctx context.Context, provider, mode, commit,
 
 // shipCI gates sealing on GitVerse CI for the exact commit. An empty stage
 // means CI passed; otherwise ship reports the stage and stops this step.
+// shipGitHubCI makes GitHub a full CI site: MCPshka pushes the snapshot,
+// opens the pull request its workflows need and waits for every required
+// workflow before root seals the check runs (owner 03.11.2026).
+func (r *toolRegistry) shipGitHubCI(ctx context.Context, commit string, key func(string) string, bucket string) (stage, detail, next string) {
+	again := "call integration_ship again with the same arguments in ~60 s"
+	st, err := r.forgeObserve(ctx, "github", "status", commit, key("gh-status:"+bucket))
+	if err != nil {
+		return "CI_OBSERVING", "GitHub CI status unavailable: " + err.Error(), again
+	}
+	switch {
+	case str(st, "state") == "observed_pass":
+		return "", "", ""
+	case str(st, "state") == "observed_fail":
+		return "CI_FAILED", "GitHub checks failed for this commit", "fix the failure, commit, then integration_ship with the new commit"
+	case str(st, "code") == "no_run_for_commit":
+		for _, mode := range []string{"publish", "pr"} {
+			if _, err := r.forgeObserve(ctx, "github", mode, commit, key("gh-"+mode)); err != nil {
+				return "CI_PUBLISHING", "GitHub " + mode + " failed: " + err.Error(), again
+			}
+		}
+		return "CI_PUBLISHED", "MCPshka published the snapshot to GitHub and opened its pull request into main", again
+	default:
+		return "CI_RUNNING", "GitHub CI is running for this commit", again
+	}
+}
+
 func (r *toolRegistry) shipCI(ctx context.Context, commit string, key func(string) string, bucket string) (stage, detail, next string) {
 	again := "call integration_ship again with the same arguments in ~60 s"
 	st, err := r.forgeObserve(ctx, "gitverse", "status", commit, key("ci-status:"+bucket))

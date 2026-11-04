@@ -48,7 +48,8 @@ SITES = {
     },
 }
 # Checks each site's report must prove; matches its CI configuration.
-REQUIRED = {"sourcecraft": ["amd64", "race"], "gitflic": ["contracts", "fuzz", "vet"], "github": ["cloud.yml"]}
+# GitHub: every workflow the root CI evidence reads (cievidence.RequiredChecks).
+REQUIRED = {"sourcecraft": ["amd64", "race"], "gitflic": ["contracts", "fuzz", "vet"], "github": ["cloud.yml", "admin-recovery.yml", "workbench-isolation.yml"]}
 
 
 def emit(site, **fields):
@@ -151,6 +152,28 @@ def api_get(site, path, value, raw=False):
     return body if raw else json.loads(body)
 
 
+def open_pr(commit):
+    """GitHub runs the gating workflows only for a pull request into main, so
+    MCPshka opens one from the snapshot branch (owner 03.11.2026). GitHub
+    marks it merged once main reaches the commit."""
+    value = token("github")
+    head = "mcpshka-snapshots/" + commit
+    owner = SITES["github"]["api"].rstrip("/").split("/")[-2]
+    found = api_get("github", "/pulls?state=all&head=" + owner + ":" + head, value)
+    if isinstance(found, list) and found:
+        emit("github", state="PR_OPEN", number=found[0].get("number"), already=True, commit=commit)
+        return 0
+    body = json.dumps({"title": "MCPshka snapshot " + commit[:12], "head": head, "base": "main", "draft": False,
+                       "body": "CI for integration_ship of " + commit + ". GitHub marks it merged when main reaches this commit."}).encode()
+    headers = {"Authorization": auth_header("github", value), "Accept": "application/vnd.github+json",
+               "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "mcpshka-forge-ci", "Content-Type": "application/json"}
+    req = urllib.request.Request(SITES["github"]["api"] + "/pulls", data=body, headers=headers, method="POST")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        pr = json.loads(r.read(LIMIT + 1))
+    emit("github", state="PR_OPEN", number=pr.get("number"), commit=commit)
+    return 0
+
+
 def verdict(report, commit, tree, site):
     if not isinstance(report, dict) or report.get("commit") != commit or report.get("tree") != tree:
         return None
@@ -238,7 +261,7 @@ def status_github(commit, value):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("site", choices=sorted(SITES))
-    ap.add_argument("mode", choices=["plan", "publish", "mirror", "status"])
+    ap.add_argument("mode", choices=["plan", "publish", "mirror", "status", "pr"])
     ap.add_argument("--commit", required=True)
     a = ap.parse_args(argv)
     if not SHA_RE.match(a.commit):
@@ -251,6 +274,8 @@ def main(argv=None):
             return publish(a.site, a.commit)
         if a.mode == "mirror":
             return mirror(a.site, a.commit)
+        if a.mode == "pr":
+            return open_pr(a.commit) if a.site == "github" else hold(a.site, "pr_github_only")
         value = token(a.site)
         if a.site == "github":
             return status_github(a.commit, value)

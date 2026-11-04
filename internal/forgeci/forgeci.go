@@ -28,7 +28,7 @@ const (
 var (
 	shaRE     = regexp.MustCompile(`^[a-f0-9]{40}$`)
 	Providers = []string{"gitverse", "moshub", "sourcecraft", "gitflic", "github"}
-	Modes     = []string{"plan", "publish", "status", "mirror", "rerun"}
+	Modes     = []string{"plan", "publish", "status", "mirror", "rerun", "pr"}
 )
 
 // Argv returns the fixed interpreter argv for provider/mode/commit. Scripts
@@ -55,10 +55,10 @@ func Argv(provider, mode, commit string) ([]string, error) {
 		return py("moshub/ci_status.py", commit), nil
 	case "sourcecraft/plan", "sourcecraft/publish", "sourcecraft/status", "sourcecraft/mirror",
 		"gitflic/plan", "gitflic/publish", "gitflic/status",
-		"github/plan", "github/publish", "github/status", "github/mirror":
+		"github/plan", "github/publish", "github/status", "github/mirror", "github/pr":
 		return py("forges/extra_forge.py", provider, mode, "--commit", commit), nil
 	}
-	return nil, errors.New("provider must be gitverse, moshub, sourcecraft, gitflic or github and mode plan, publish or status (mirror: gitverse, sourcecraft, github; rerun: gitverse)")
+	return nil, errors.New("provider must be gitverse, moshub, sourcecraft, gitflic or github and mode plan, publish or status (mirror: gitverse, sourcecraft, github; rerun: gitverse; pr: github)")
 }
 
 // Run executes one script and returns its bounded JSON stdout and exit code.
