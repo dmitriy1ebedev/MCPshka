@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mcpshka/internal/lanelink"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -61,23 +62,37 @@ type connProvider struct {
 
 // ConnStatus is one row of the page.
 type ConnStatus struct {
-	ID       string          `json:"id"`
-	Group    string          `json:"group"`
-	Title    string          `json:"title"`
-	Kind     string          `json:"kind"`
-	Why      string          `json:"why"`
-	Hint     string          `json:"hint,omitempty"`
-	HintURL  string          `json:"hint_url,omitempty"`
-	State    string          `json:"state"`
-	Last4    string          `json:"last4,omitempty"`
-	Updated  string          `json:"updated,omitempty"`
-	Redirect string          `json:"redirect_uri,omitempty"`
-	App      bool            `json:"app,omitempty"`
-	Fields   []ConnFieldView `json:"fields,omitempty"`
-	Check    *ConnCheck      `json:"check,omitempty"`
+	ID       string           `json:"id"`
+	Group    string           `json:"group"`
+	Title    string           `json:"title"`
+	Kind     string           `json:"kind"`
+	Why      string           `json:"why"`
+	Hint     string           `json:"hint,omitempty"`
+	HintURL  string           `json:"hint_url,omitempty"`
+	State    string           `json:"state"`
+	Last4    string           `json:"last4,omitempty"`
+	Updated  string           `json:"updated,omitempty"`
+	Redirect string           `json:"redirect_uri,omitempty"`
+	App      bool             `json:"app,omitempty"`
+	Fields   []ConnFieldView  `json:"fields,omitempty"`
+	Check    *ConnCheck       `json:"check,omitempty"`
+	Lane     *lanelink.Status `json:"lane,omitempty"`
 }
 
 var connStateDir = "/var/lib/mcpshka"
+
+// Lane MCP port (docs/LANE_MCP_PORT.md): Lane on this host publishes the
+// local MCP endpoint; MCPshka's own OAuth/bearer still guards it.
+var (
+	laneBase     = lanelink.DefaultBase
+	laneLocalURL = "http://127.0.0.1:8765"
+	// Card states: online is connected; pending waits for the code in Lane.
+	laneCardState = map[string]string{"online": "connected", "pending": "pending", "unpaired": "missing", "no_lane": "missing", "offline": "offline", "paused": "paused", "error": "invalid"}
+)
+
+func (p *connPortal) lane() *lanelink.Link {
+	return &lanelink.Link{Base: laneBase, HTTP: p.http, State: connPath("lane/link.json")}
+}
 
 func connPath(rel string) string { return filepath.Join(connStateDir, rel) }
 
@@ -246,6 +261,7 @@ var connCatalog = []connProvider{
 		check:   connSimple(func(t string) string { return "https://api.telegram.org/bot" + t + "/getMe" }, func(string) map[string]string { return nil }, "username")},
 	{ID: "ntfy", Group: "Уведомления", Title: "ntfy", Kind: "form", Why: "push на телефон без Telegram",
 		Hint: "Приложение ntfy → подписаться на свою тему; токен нужен только для закрытого сервера.", HintURL: "https://ntfy.sh"},
+	{ID: "lane", Group: "Сеть", Title: "MCP-порт через Lane", Kind: "lane", Why: "публичный адрес для ChatGPT и Claude без ручных туннелей"},
 	{ID: "tailscale", Group: "Сеть", Title: "Tailscale", Kind: "form", Why: "ключи узлов и ACL tailnet (удалённый раннер на ноутбуке)",
 		Hint: "Admin console → Settings → Keys → Generate API key.", HintURL: "https://login.tailscale.com/admin/settings/keys"},
 	{ID: "cloudflare", Group: "Сеть", Title: "Cloudflare", Kind: "form", Why: "туннель и DNS портала",
@@ -576,6 +592,13 @@ func (p *connPortal) statuses(ctx context.Context) []ConnStatus {
 				s.State = map[bool]string{true: "connected", false: "invalid"}[ch.OK]
 			}
 			p.mu.Unlock()
+		case "lane":
+			st, err := p.lane().Status(ctx)
+			if err != nil {
+				st = lanelink.Status{State: "error", Detail: err.Error()}
+			}
+			s.Lane = &st
+			s.State = laneCardState[st.State]
 		default:
 			s.State = "planned"
 		}
@@ -681,6 +704,31 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		portalJSON(w, map[string]string{"url": link}, http.StatusOK)
+	case "lane-pair", "lane-rotate", "lane-remove":
+		if c.Kind != "lane" {
+			fail("это не MCP-порт", http.StatusBadRequest)
+			return
+		}
+		l := p.lane()
+		var err error
+		switch action {
+		case "lane-pair":
+			host, _ := os.Hostname()
+			var st lanelink.Status
+			if st, err = l.Pair(ctx, "MCPshka "+host, laneLocalURL); err == nil {
+				portalJSON(w, st, http.StatusOK)
+				return
+			}
+		case "lane-rotate":
+			err = l.Rotate(ctx)
+		default:
+			err = l.Remove(ctx)
+		}
+		if err != nil {
+			fail(err.Error(), http.StatusBadGateway)
+			return
+		}
+		portalJSON(w, map[string]bool{"ok": true}, http.StatusOK)
 	case "ci-secret":
 		if c.ID != "moshub" {
 			fail("секрет CI есть только у MosHub", http.StatusBadRequest)

@@ -30,7 +30,7 @@ const getOptions=o=>{const p=structuredClone(o.publicKey||o);p.challenge=b64byte
 const serialize=c=>({id:c.id,rawId:bytesb64(c.rawId),type:c.type,authenticatorAttachment:c.authenticatorAttachment,clientExtensionResults:c.getClientExtensionResults(),response:Object.fromEntries(['clientDataJSON','authenticatorData','signature','userHandle'].filter(k=>c.response[k]).map(k=>[k,bytesb64(c.response[k])]))});
 async function call(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'same-origin'});let d={};try{d=await r.json();}catch(e){}if(!r.ok){const e=Error(d.error||('HTTP '+r.status));e.status=r.status;throw e;}return d;}
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
-const LABEL={connected:'подключено',invalid:'токен отклонён',saved:'сохранён, не проверен',missing:'не подключено',unknown:'проверьте вход',planned:'скоро'};
+const LABEL={connected:'подключено',invalid:'токен отклонён',saved:'сохранён, не проверен',missing:'не подключено',unknown:'проверьте вход',planned:'скоро',pending:'ждёт подтверждения в Lane',offline:'нет связи',paused:'на паузе'};
 function checkLine(c){if(!c)return '';const p=[];if(c.account)p.push('аккаунт '+c.account);if(c.scopes)p.push('права: '+c.scopes);if(c.expires)p.push('до '+c.expires);if(c.detail)p.push(c.detail);return p.join(' · ');}
 function tokenForm(c,box,msg){const f=el('form');const i=el('input');i.type='password';i.autocomplete='off';i.placeholder=c.state==='missing'?'вставьте токен':'новый токен (заменит '+(c.last4||'текущий')+')';const b=el('button',null,'Проверить и сохранить');f.append(i,b);
  f.onsubmit=async e=>{e.preventDefault();if(!i.value.trim())return;b.disabled=true;msg.textContent='Проверяю у провайдера…';try{const r=await call('/connections/api/token',{id:c.id,token:i.value});i.value='';msg.textContent='Сохранён '+r.last4+'. '+checkLine(r.check);await load();}catch(x){msg.textContent=x.message;if(x.status===401)relogin();}b.disabled=false;};box.append(f);
@@ -54,13 +54,22 @@ function agentForm(c,box,msg){const a=el('div','acts');const k=el('button',null,
  const show=r=>{msg.replaceChildren();if(r.url){const l=el('a',null,r.url);l.href=r.url;l.target='_blank';l.rel='noopener';msg.append(el('div',null,'1. Откройте: '),l,el('div',null,'2. Введите код:'),el('div','code',r.code||'…'),el('div','meta','Код живёт 15 минут. После входа нажмите «Статус».'));}else msg.textContent=r.message||r.state||'';};
  k.onclick=async()=>{k.disabled=true;msg.textContent='Запрашиваю код…';try{show(await call('/connections/api/agent-login',{id:c.id}));}catch(x){msg.textContent=x.message;}k.disabled=false;};
  s.onclick=async()=>{try{show(await call('/connections/api/agent-status',{id:c.id}));await load();}catch(x){msg.textContent=x.message;}};}
+function laneForm(c,box,msg){const s=c.lane||{};const a=el('div','acts');box.append(a);
+ const act=(label,path,cls,done)=>{const b=el('button',cls,label);b.onclick=async()=>{b.disabled=true;try{const r=await call('/connections/api/'+path,{id:c.id});if(done)done(r);await load();}catch(x){msg.textContent=x.message;if(x.status===401)relogin();}b.disabled=false;};a.append(b);};
+ if(s.detail)msg.textContent=s.detail;
+ if(s.state==='no_lane')return;
+ if(s.state==='unpaired'||s.state==='error')act('Подключить через Lane','lane-pair',null,r=>{msg.replaceChildren(el('div',null,'Код в панели Lane должен совпасть:'),el('div','code',r.code||'…'));});
+ if(s.state==='pending'){msg.replaceChildren(el('div',null,'Подтвердите в панели Lane код:'),el('div','code',s.code||'…'));const k=el('button','sec','Проверить');k.onclick=()=>load();a.append(k);}
+ if(s.public_url){const u=s.public_url.replace(/\/+$/,'')+'/mcp';const line=el('div','meta',(s.route?s.route+' · ':'')+u);box.insertBefore(line,a);
+  const cp=el('button',null,'Скопировать для ChatGPT/Claude');cp.onclick=async()=>{try{await navigator.clipboard.writeText(u);msg.textContent='Адрес скопирован.';}catch(x){msg.textContent=u;}};a.append(cp);
+  act('Новый ключ','lane-rotate','sec',()=>{msg.textContent='Ключ порта обновлён.';});act('Удалить','lane-remove','sec',()=>{msg.textContent='Порт удалён из Lane.';});}}
 function render(list){const root=$('list');root.replaceChildren();let group='';
  for(const c of list){if(c.group!==group){group=c.group;root.append(el('h2',null,group));}
   const box=el('section','card');const head=el('div','row');head.append(el('span','t',c.title),el('span','st '+c.state,LABEL[c.state]||c.state));box.append(head,el('div','why',c.why));
   const meta=[];if(c.last4)meta.push('токен '+c.last4);if(c.updated)meta.push('обновлён '+c.updated);const cl=checkLine(c.check);if(cl)meta.push(cl);if(meta.length)box.append(el('div','meta',meta.join(' · ')));
   if(c.hint){const h=el('div','hint',c.hint+' ');if(c.hint_url){const l=el('a',null,'Открыть');l.href=c.hint_url;l.target='_blank';l.rel='noopener';h.append(l);}box.append(h);}
   const msg=el('div','msg');
-  if(c.kind==='token'){tokenForm(c,box,msg);ciSecret(c,box,msg);}else if(c.kind==='cloud')cloudForm(c,box,msg);else if(c.kind==='agent')agentForm(c,box,msg);else if(c.kind==='form')formForm(c,box,msg);
+  if(c.kind==='token'){tokenForm(c,box,msg);ciSecret(c,box,msg);}else if(c.kind==='cloud')cloudForm(c,box,msg);else if(c.kind==='agent')agentForm(c,box,msg);else if(c.kind==='form')formForm(c,box,msg);else if(c.kind==='lane')laneForm(c,box,msg);
   box.append(msg);root.append(box);}}
 async function load(){const d=await call('/connections/api/catalog');render(d.connections);$('gate').hidden=true;$('list').hidden=false;$('tail').hidden=false;status.textContent='';}
 function relogin(){$('gate').hidden=false;$('list').hidden=true;$('tail').hidden=true;status.textContent='Сессия истекла — войдите снова.';}

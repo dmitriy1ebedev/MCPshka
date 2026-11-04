@@ -22,6 +22,9 @@ func newConnTestPortal(t *testing.T) (*connPortal, *[]string) {
 	old := connStateDir
 	connStateDir = t.TempDir()
 	t.Cleanup(func() { connStateDir = old })
+	oldLane := laneBase
+	laneBase = "http://127.0.0.1:1" // hermetic: never the real Lane on H96
+	t.Cleanup(func() { laneBase = oldLane })
 	var mu sync.Mutex
 	var calls []string
 	p := &connPortal{
@@ -231,7 +234,7 @@ func TestConnectionsCatalogIsConsistent(t *testing.T) {
 			if _, ok := connForms[c.ID]; !ok {
 				t.Fatalf("form row %s has no fields", c.ID)
 			}
-		case "agent":
+		case "agent", "lane":
 		default:
 			t.Fatalf("kind %s", c.Kind)
 		}
