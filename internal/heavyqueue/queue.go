@@ -9,11 +9,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
+	"mcpshka/internal/hostload"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -38,21 +36,8 @@ type Queue struct {
 
 func Host() Queue { return Queue{Dir: Directory, Poll: 5 * time.Second, Ready: HostReady} }
 func HostReady() (bool, string) {
-	raw, err := os.ReadFile("/proc/loadavg")
-	if err != nil {
-		return false, "load1 unavailable"
-	}
-	f := strings.Fields(string(raw))
-	if len(f) == 0 {
-		return false, "load1 unavailable"
-	}
-	load, err := strconv.ParseFloat(f[0], 64)
-	limit := 1.5 * float64(runtime.NumCPU())
-	if err != nil || math.IsNaN(load) || math.IsInf(load, 0) || load < 0 {
-		return false, "load1 invalid"
-	}
-	if load > limit {
-		return false, fmt.Sprintf("load1 %.2f exceeds %.2f (1.5 x CPU)", load, limit)
+	if r := hostload.Read(); r.Busy {
+		return false, "host busy: " + r.String()
 	}
 	return resourcesReady(time.Now())
 }

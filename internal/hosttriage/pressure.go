@@ -2,8 +2,8 @@ package hosttriage
 
 import (
 	"fmt"
+	"mcpshka/internal/hostload"
 	"os"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -17,22 +17,16 @@ type PhaseGateCheck struct {
 
 // Pressure limits match the DIAG/H96 policy: per logical CPU, not absolute.
 const (
-	gateMaxLoadPerCPU   = 1.5
 	gateMinMemAvailable = 0.10
 	gateMinDiskBytes    = 3 << 30
 )
 
 func Pressure() PhaseGateCheck {
 	var reasons, facts []string
-	if raw, err := os.ReadFile("/proc/loadavg"); err == nil {
-		if f := strings.Fields(string(raw)); len(f) > 0 {
-			load, _ := strconv.ParseFloat(f[0], 64)
-			per := load / float64(runtime.NumCPU())
-			facts = append(facts, fmt.Sprintf("load1 %.2f / %d CPU = %.2f per CPU (limit %.1f)", load, runtime.NumCPU(), per, gateMaxLoadPerCPU))
-			if per > gateMaxLoadPerCPU {
-				reasons = append(reasons, "load per CPU")
-			}
-		}
+	r := hostload.Read()
+	facts = append(facts, r.String())
+	if r.Busy {
+		reasons = append(reasons, "CPU")
 	}
 	if raw, err := os.ReadFile("/proc/meminfo"); err == nil {
 		var total, avail float64

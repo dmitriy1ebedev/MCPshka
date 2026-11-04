@@ -179,7 +179,11 @@ func (r *toolRegistry) shipStep(ctx context.Context, env shipEnv, in Integration
 		in.ID = "ship-" + in.Commit[:12]
 	}
 	out := IntegrationShipResult{Commit: in.Commit, ItemID: in.ID}
-	key := func(step string) string { return "ship:" + in.Commit + ":" + strconv.Itoa(in.Attempt) + ":" + step }
+	// The item ID is part of the key: a new item for the same commit (after a
+	// cancel) replayed the old item's worker launch (BUG-20261104-37).
+	key := func(step string) string {
+		return "ship:" + in.ID + ":" + in.Commit + ":" + strconv.Itoa(in.Attempt) + ":" + step
+	}
 	again := func(stage, detail string) (IntegrationShipResult, error) {
 		out.Stage, out.Detail, out.NextAction = stage, detail, "call integration_ship again with the same arguments in ~60 s"
 		return out, nil
@@ -352,6 +356,12 @@ func (r *toolRegistry) shipStep(ctx context.Context, env shipEnv, in Integration
 			rec := with("action", "recover")
 			rec["idempotency_key"] = key("worker-recover:" + bucket)
 			if _, werr := r.call(ctx, "integration_worker_recover", rec); werr != nil {
+				// Surface the worker's own reason instead of a bare HOLD.
+				if live, e := r.call(ctx, "integration_worker_status", with("action", "status")); e == nil {
+					if why := str(live, "runtime", "worker", "result", "output"); strings.Contains(why, "held or failed") {
+						return out, errors.New(why + "; release the claim with integration_worker_abort, cancel this item and ship a new id")
+					}
+				}
 				return out, err
 			}
 			if claim, err = r.call(ctx, "integration_recover", with("idempotency_key", key("recover2:"+bucket))); err != nil {

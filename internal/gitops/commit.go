@@ -18,6 +18,12 @@ type CommitResult struct {
 	Stat   string      `json:"stat"`
 }
 
+// integratedRoot is the MCPshka checkout whose main moves only through
+// integration_ship: a direct commit there put main ahead of the protected
+// store and held the next integration (BUG-20261104-36). Other projects keep
+// committing on main.
+var integratedRoot = "/root/repos/mcpshka"
+
 // Commit records exactly files (repo-relative) with message, so an agent
 // whose client refuses raw git can still check in a reviewed change. The
 // caller holds the project lease; nothing outside files is committed.
@@ -42,6 +48,11 @@ func (s *Service) Commit(path string, files []string, message string) (CommitRes
 			return "", commandError("git "+args[0], err, stderr)
 		}
 		return string(out), nil
+	}
+	if root == integratedRoot {
+		if branch, _ := git("rev-parse", "--abbrev-ref", "HEAD"); strings.TrimSpace(branch) == "main" {
+			return CommitResult{}, errors.New("MCPshka main moves only through integration_ship: commit on a work branch (worktree), then ship it")
+		}
 	}
 	changed, err := git(append([]string{"status", "--porcelain", "--"}, files...)...)
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mcpshka/internal/hostload"
 	"net"
 	"os"
 	"strings"
@@ -45,6 +46,15 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 	if err := b.admit(path); err != nil {
 		return nil, err
 	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(defaultDeadline())
+	}
+	if err := b.acquire(ctx, deadline); err != nil {
+		return nil, err
+	}
+	slow := false
+	defer func() { b.release(slow) }()
 	dialer := net.Dialer{Timeout: 3 * time.Second}
 	conn, err := dialer.DialContext(ctx, "unix", path)
 	if err != nil {
@@ -54,11 +64,7 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 		return nil, err
 	}
 	defer conn.Close()
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	} else {
-		_ = conn.SetDeadline(time.Now().Add(35 * time.Second))
-	}
+	_ = conn.SetDeadline(deadline)
 
 	req := brokerRequest{Family: family, Args: append([]string(nil), args...)}
 	payload, err := json.Marshal(req)
@@ -76,7 +82,9 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 
 	raw, err := io.ReadAll(io.LimitReader(conn, maxBrokerResponseBytes+1))
 	if err != nil {
-		if transportFailure(err) {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			slow = true // the broker took the request: busy, not down
+		} else if transportFailure(err) {
 			b.fail("no response: " + err.Error())
 		}
 		return nil, fmt.Errorf("%w (UNKNOWN effect: response lost; probe before any retry)", err)
@@ -101,6 +109,13 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 		return out, errors.New(msg)
 	}
 	return out, nil
+}
+
+// defaultDeadline is 35 s, stretched up to twice on an oversubscribed host.
+func defaultDeadline() time.Duration {
+	r := hostload.Read()
+	f := min(max(r.Load1/float64(r.CPUs), 1), 2)
+	return time.Duration(float64(35*time.Second) * f)
 }
 
 func Cap(data []byte, limit int) ([]byte, bool) {

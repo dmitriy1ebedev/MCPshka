@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"strings"
@@ -64,7 +65,7 @@ func IntegrationWorker(ctx context.Context, permit, launch string) error {
 	output := "protected integration effect recorded; worker remains unfenced"
 	if err != nil {
 		code = 1
-		output = "protected integration held or failed; inspect sealed claim/effect journals"
+		output = "protected integration held or failed: " + fmt.Sprintf("%.300s", err.Error())
 	}
 	result := ExecutionResult{Pin: m.Pin, LaunchID: launch, Identity: identity, ExitCode: code, WaitFailed: err != nil, Output: output, ObservedAt: time.Now().UTC(), State: "EXITED_UNFENCED", Trust: "UNTRUSTED"}
 	if e := persistWorkerExit(ctx, func(export context.Context) error {

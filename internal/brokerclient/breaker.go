@@ -1,7 +1,9 @@
 package brokerclient
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"math/rand/v2"
 	"net"
 	"os"
@@ -9,14 +11,18 @@ import (
 	"time"
 )
 
-// Circuit breaker per broker socket (MCP-070). Only transport failures
-// (cannot dial, no response before the deadline) count; a policy/security
-// refusal is a healthy broker answering. Requests are never retried: a
+// Circuit breaker per broker socket (MCP-070). Only an unreachable broker
+// (cannot dial, cannot write) counts; a policy/security refusal is a healthy
+// broker answering, and a slow answer on a busy host is overload, not an
+// outage: it halves the number of concurrent calls (AIMD, as in adaptive
+// concurrency limits) instead of opening the circuit (BUG-20261104-35). Requests are never retried: a
 // mutation whose response was lost is reported as UNKNOWN, not repeated.
 // While OPEN, calls fail fast instead of piling up 35 s waits; after the
 // cooldown a HALF_OPEN dial-only probe (no request sent) closes the circuit.
 
 const (
+	limitStart       = 8
+	limitMax         = 16
 	breakerThreshold = 3
 	breakerBase      = 15 * time.Second
 	breakerMax       = 2 * time.Minute
@@ -31,7 +37,13 @@ type BreakerState struct {
 	Failures  int       `json:"consecutive_failures"`
 	OpenUntil time.Time `json:"open_until,omitempty"`
 	Reason    string    `json:"reason,omitempty"`
+	Limit     int       `json:"concurrency_limit,omitempty"`
+	InFlight  int       `json:"in_flight,omitempty"`
 }
+
+// ErrBusy means the call never reached the broker: every slot stayed taken
+// until the caller's deadline. Nothing happened, so a retry is safe.
+var ErrBusy = errors.New("BROKER_BUSY")
 
 type breaker struct {
 	mu        sync.Mutex
@@ -39,6 +51,8 @@ type breaker struct {
 	opens     int
 	openUntil time.Time
 	reason    string
+	limit     float64
+	inFlight  int
 }
 
 var (
@@ -71,7 +85,7 @@ func Breaker() BreakerState { return breakerFor(brokerSocketPath).state() }
 func (b *breaker) state() BreakerState {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	s := BreakerState{State: "CLOSED", Failures: b.failures, Reason: b.reason}
+	s := BreakerState{State: "CLOSED", Failures: b.failures, Reason: b.reason, Limit: int(b.slots()), InFlight: b.inFlight}
 	if b.failures >= breakerThreshold {
 		s.State, s.OpenUntil = "OPEN", b.openUntil
 		if !breakerNow().Before(b.openUntil) {
@@ -96,6 +110,47 @@ func (b *breaker) admit(path string) error {
 		b.ok()
 	}
 	return nil
+}
+
+func (b *breaker) slots() float64 {
+	if b.limit == 0 {
+		b.limit = limitStart
+	}
+	return b.limit
+}
+
+// acquire waits for a free slot until the deadline.
+func (b *breaker) acquire(ctx context.Context, deadline time.Time) error {
+	for {
+		b.mu.Lock()
+		if float64(b.inFlight) < b.slots() {
+			b.inFlight++
+			b.mu.Unlock()
+			return nil
+		}
+		n := b.inFlight
+		b.mu.Unlock()
+		if !time.Now().Before(deadline) || ctx.Err() != nil {
+			return fmt.Errorf("%w: %d privileged calls in flight on a busy host; nothing was sent, retry later", ErrBusy, n)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+// release frees the slot: a timely answer widens the limit by one slot per
+// round, a slow one halves it.
+func (b *breaker) release(slow bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.inFlight--
+	if slow {
+		b.limit = max(1, b.slots()/2)
+	} else {
+		b.limit = min(limitMax, b.slots()+1/b.slots())
+	}
 }
 
 func (b *breaker) ok() {

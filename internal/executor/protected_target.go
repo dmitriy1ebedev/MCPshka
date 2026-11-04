@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mcpshka/internal/integrationqueue"
 	"os"
@@ -62,8 +63,13 @@ func (c *Controller) initializeProtectedTargetWithSync(ctx context.Context, pare
 		}
 		head, headErr := readProtectedDirectRef(root, ref)
 		if prior.State == "READY" {
-			if headErr != nil || head != a.Request.TargetHead {
+			if headErr != nil {
 				return ErrHold
+			}
+			if head != a.Request.TargetHead {
+				// Name both heads: a bare HOLD here cost a manual hunt
+				// (BUG-20261104-36).
+				return fmt.Errorf("%w: protected %s is %.12s but the item is pinned to %.12s (target moved outside integration): align it and enqueue a new item", ErrHold, ref, head, a.Request.TargetHead)
 			}
 			return nil
 		}

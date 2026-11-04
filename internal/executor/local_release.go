@@ -9,9 +9,9 @@ import (
 	"fmt"
 	"io"
 	"mcpshka/internal/failure"
+	"mcpshka/internal/hostload"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -274,16 +274,7 @@ func LocalReleaseAdmission(permit string) error {
 	if err := ModuleLaunchAdmission(permit); err != nil {
 		return err
 	}
-	raw, err := os.ReadFile("/proc/loadavg")
-	if err != nil {
-		return Hold(failure.Transient, "HOST_LOAD_UNAVAILABLE", "release.LocalReleaseAdmission", "host load unavailable", err)
-	}
-	fields := strings.Fields(string(raw))
-	if len(fields) == 0 {
-		return Hold(failure.Transient, "HOST_LOAD_EMPTY", "release.LocalReleaseAdmission", "host load empty", nil)
-	}
-	load, err := strconv.ParseFloat(fields[0], 64)
-	if err != nil || load > 1.5*float64(runtime.NumCPU()) {
+	if hostload.Read().Busy {
 		return errModuleBusy
 	}
 	return nil
