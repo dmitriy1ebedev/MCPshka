@@ -261,7 +261,7 @@ type IssueListResult struct {
 }
 
 type IssueIDInput struct {
-	ID string `json:"id" jsonschema:"Card id, e.g. MCP-118."`
+	ID string `json:"id" jsonschema:"Card id, e.g. MCP-125."`
 }
 
 type IssueCreateInput struct {

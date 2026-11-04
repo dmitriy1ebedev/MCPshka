@@ -5,7 +5,8 @@
 
 | ID | Симптом | Причина | Исправлено |
 |---|---|---|---|
-| MCP-118 | `integration executor recovery: context deadline exceeded` почти каждый проход брокера | 60 закрытых запусков перепроверялись каждые 30 с (retire + sqlite3) в общем бюджете 10 с | 0.7.0: память закрытых, бюджет на запись, health `recovery` |
+| MCP-130 | `issue_update/accept/dispatch`: «before probe failed; request held: issue not found» | проба контракта `issue_get` вызывалась без `id` | 0.7.1: `ProbeArguments` передаёт `id` |
+| MCP-125 | `integration executor recovery: context deadline exceeded` почти каждый проход брокера | 60 закрытых запусков перепроверялись каждые 30 с (retire + sqlite3) в общем бюджете 10 с | 0.7.0: память закрытых, бюджет на запись, health `recovery` |
 | MCP-119 | `phase_gate(P26…P39)` PASS при «no checkpoint» | фаза без чекпоинта давала INFO, а не блокер; писателя чекпоинтов не было | 0.7.0: MISSING → BLOCKED, `phase_checkpoint_record` с доказательствами |
 | MCP-121 | `fs_patch` при активном тесте: `FENCED_UNKNOWN / HOLD_REASON_UNCLASSIFIED` | нетипизированная строка «project job still pending: HOLD» | 0.7.0: `OWNER_BUSY/PROJECT_BUSY` + job_wait |
 | MCP-122 | `timeout_seconds=7200`, но `cpu_time_limit_seconds=1800` | CPU масштабировался от запрошенного wall, а не от стандартного | 0.7.0 |

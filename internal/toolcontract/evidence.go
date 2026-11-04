@@ -244,6 +244,10 @@ func ProbeArguments(name, probe string, in, out map[string]any, before bool) (st
 		if in["load_key"] != nil {
 			args["load_key"] = in["load_key"]
 		}
+	case "issue_get":
+		// Without the card id every issue_update/accept/dispatch was held
+		// by «before probe failed: issue not found» (MCP-130).
+		args["id"] = in["id"]
 	}
 	return probe, args, nil
 }

@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// DIAG ACTIVE-01 / MCP-118: terminal launches are settled once so later
+// DIAG ACTIVE-01 / MCP-125: terminal launches are settled once so later
 // sweeps skip them instead of re-proving history until the deadline.
 func TestIntegrationMaintenanceSettlesOnlyTerminalClaims(t *testing.T) {
 	b, id := integrationMaintenanceTestFixture()

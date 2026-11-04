@@ -12,7 +12,7 @@ import (
 // settledIntegrations remembers launches whose claim is terminal (retired or
 // FAILED) in this broker incarnation. Without it every 30 s sweep re-proved
 // all historical launches (branch retire + many sqlite reads) and, under test
-// load, hit the sweep deadline forever (DIAG ACTIVE-01, MCP-118). A restart
+// load, hit the sweep deadline forever (DIAG ACTIVE-01, MCP-125). A restart
 // forgets the memo, so each launch is still re-proved once per incarnation.
 var settledIntegrations sync.Map
 

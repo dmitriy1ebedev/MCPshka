@@ -47,7 +47,7 @@ var Contracts = map[string]mutationContract{
 	"issue_update":                      contract("issue_get", "issue_get", "idempotency_key"),
 	"issue_accept":                      contract("issue_get", "issue_get", "idempotency_key"),
 	"issue_import":                      contract("issue_list", "issue_list", "idempotency_key"),
-	"issue_dispatch":                    contract("issue_get", "agent_task_status", "idempotency_key"),
+	"issue_dispatch":                    contract("issue_get", "issue_get", "idempotency_key"),
 	"cloud_agent_task":                  contract("state_status", "cloud_task_status", "idempotency_key"),
 	"cloud_agent_poll":                  contract("cloud_task_status", "cloud_task_status", "idempotency_key"),
 	"docker_smoke":                      replayable(contract("docker_smoke_status", "docker_smoke_status", "idempotency_key")),
