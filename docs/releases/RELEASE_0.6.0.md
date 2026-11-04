@@ -15,5 +15,7 @@
 - **BUG-20261104-36.** `gitops.Commit` отказывает в коммите в main `/root/repos/mcpshka`; READY head mismatch называет «target moved outside integration».
 - **BUG-20261104-37.** Ключ шага ship: `ship:<id>:<commit>:<attempt>:<step>`; отказ worker_recover несёт вывод воркера.
 
+- **BUG-20261104-38.** `packaging/gitverse/ci_status.py`: частичный листинг строго «новые первыми» с найденным прогоном снимка считается полным, листание останавливается на нём; неупорядоченный — HOLD.
+
 ## Откат
 `release_apply` на 0.5.1 (предыдущий выпуск сохраняется установщиком).

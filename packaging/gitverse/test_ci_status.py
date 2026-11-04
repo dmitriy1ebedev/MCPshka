@@ -77,9 +77,24 @@ class TestCIStatus(unittest.TestCase):
     def test_incomplete_or_unfiltered_page_holds(self):
         payload = result(conclusion="success", include_conclusion=True)
         payload["total_count"] = 31
+        other = {"id": 999, "ref": "refs/heads/main", "commit_sha": "c" * 40,
+                 "event": "push", "status": "success"}
+        payload["workflow_runs"] = payload["workflow_runs"] + [other]  # ascending ids
         evidence = m.interpret(payload, BRANCH, SHA)
         self.assertFalse(evidence["complete_page"])
         self.assertEqual(evidence["state"], "HOLD")
+        missing = {"total_count": 200, "workflow_runs": [other]}
+        self.assertFalse(m.interpret(missing, BRANCH, SHA)["complete_page"])
+
+    def test_newest_first_partial_listing_with_found_run_passes(self):
+        # More than MAX_RUNS runs: the snapshot run found in a newest-first
+        # listing is enough (same rule as internal/cievidence).
+        newer = [{"id": 5000 - i, "ref": "refs/heads/main", "commit_sha": "c" * 40,
+                  "event": "push", "status": "success"} for i in range(3)]
+        own = result(state="success", ident=10)["workflow_runs"]
+        value = m.interpret({"total_count": 400, "workflow_runs": newer + own}, BRANCH, SHA)
+        self.assertTrue(value["complete_page"])
+        self.assertEqual(value["state"], "observed_pass")
 
     def test_merged_pages_are_complete(self):
         # BUG-20261023-77: >30 push runs used to hold every snapshot forever.

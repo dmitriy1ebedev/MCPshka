@@ -89,7 +89,12 @@ def interpret(payload, branch, expected):
         matched.append({"id": ident, "head_sha": head, "status": status,
                         "conclusion": conclusion})
     matched = sorted(matched, key=lambda run: run["id"], reverse=True)[:1]
-    complete = count == len(runs)
+    # GitVerse lists newest first: once the snapshot run is found in a listing
+    # that is strictly newest-first, nothing newer can follow it, so a partial
+    # listing (more than MAX_RUNS runs) is enough. Unordered listings still hold.
+    ids = [item.get("id") for item in runs]
+    descending = all(type(x) is int for x in ids) and all(x > y for x, y in zip(ids, ids[1:]))
+    complete = count == len(runs) or bool(matched and descending)
     state = "HOLD"
     if complete and matched and all(x["status"] in ("completed", "success")
                                     and x["conclusion"] == "success" for x in matched):
@@ -268,6 +273,8 @@ def main():
             total = payload.get("total_count") if total is None else total
             runs.extend(payload["workflow_runs"])
             if len(payload["workflow_runs"]) < PER_PAGE or (type(total) is int and len(runs) >= total):
+                break
+            if interpret({"total_count": total, "workflow_runs": runs}, args.branch, args.expected_head)["complete_page"]:
                 break
         report = interpret({"total_count": total, "workflow_runs": runs}, args.branch, args.expected_head)
         if report["runs"] and report["runs"][0]["conclusion"] == "failure":
