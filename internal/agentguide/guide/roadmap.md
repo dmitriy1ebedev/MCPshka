@@ -5,11 +5,12 @@
 3. `project_lease_acquire` (сохрани ключ и токен) → работа: `fs_read`/`fs_patch`/`fs_write` с `lease_token`.
 4. Коммит изменений фазы (`project_commit` с lease_token), дерево чистое.
 5. `project_test path=<repo>` → `job_wait` до конца → при FAIL читай `job_output`, исправляй, коммить, повторяй.
-6. `phase_gate path=<repo> phase=<Pxx>` → `verdict`:
+6. `phase_checkpoint_record path=<repo> phase=<Pxx>` — каждый критерий приёмки фазы из ROADMAP со статусом и доказательством (`job:<id>` прошедшей проверки этого проекта или `knowledge:<id>`); без чекпоинта гейт даёт MISSING — общий тест доказывает код, а не фазу.
+7. `phase_gate path=<repo> phase=<Pxx>` → `verdict`:
    - PASS → отметь фазу в ROADMAP проекта коммитом и **сразу переходи к следующей**;
    - BLOCKED → выполняй `next_action`.
-7. Деплой приложения — по профилю проекта (если есть), затем проверка.
-8. `project_lease_release`. Итоговая сводка — одна, в конце.
+8. Деплой приложения — по профилю проекта (если есть), затем проверка.
+9. `project_lease_release`. Итоговая сводка — одна, в конце.
 
 Этот цикл выполняешь ты сам в чате — это основной путь. Ночной режим (только по прямому указанию человека): `roadmap_run` — MCPshka крутит этот цикл руками агента Codex, при его лимите — Claude Code (и наоборот), ожидание сброса лимитов в пределах бюджета; утром — отчёт `roadmap_run_status`.
 
