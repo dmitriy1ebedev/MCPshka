@@ -26,9 +26,14 @@ func TestLapsedChallengeRenewsOnlyForAYoungPinnedPlan(t *testing.T) {
 		t.Fatal("cancelled approval came back to life")
 	}
 	admin := approved
-	admin.PlanVersion, admin.Scope = adminSessionPlanVersion, adminSessionScope
-	if _, _, err := renewable(raw(admin), id, now); err == nil {
-		t.Fatal("Face ID admin session must keep its own challenge rules")
+	admin.PlanVersion, admin.Scope, admin.Policy, admin.Owner = adminSessionPlanVersion, adminSessionScope, AdminSessionPolicy, "openai-tunnel"
+	if _, _, err := renewable(raw(admin), id, now); err != nil {
+		t.Fatalf("lapsed admin challenge must renew within the hour: %v", err)
+	}
+	foreign := admin
+	foreign.Policy = "other"
+	if _, _, err := renewable(raw(foreign), id, now); err == nil {
+		t.Fatal("admin challenge of another policy renewed")
 	}
 	if _, _, err := renewable(raw(approved), strings.Repeat("b", 32), now); err == nil {
 		t.Fatal("session file of another id accepted")

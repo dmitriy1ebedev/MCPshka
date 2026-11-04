@@ -50,6 +50,18 @@ func adminPasskeyBegin(id, owner, purpose string) (passkeyPublic, error) {
 		}
 		return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "pending", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, Options: previous.Options, ExpiresAt: previous.ExpiresAt}, nil
 	}
+	if raw, _, e := readFixedRegular(passkeySessionPath(id)); e == nil {
+		// The same session asked again after its 5-minute challenge lapsed:
+		// re-issue it in place instead of failing on the existing file.
+		p, created, err := renewable(raw, id, time.Now())
+		if err != nil || p.Owner != owner || adminRenewAllowed(p, current) != nil {
+			return passkeyPublic{}, errors.New("administrative challenge expired or superseded: prepare a new session")
+		}
+		if p, err = reissueChallenge(p, created, time.Now()); err != nil {
+			return passkeyPublic{}, err
+		}
+		return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "pending", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt}, nil
+	}
 	u, err := readPasskeyUser()
 	if err != nil {
 		return passkeyPublic{}, err
@@ -67,6 +79,15 @@ func adminPasskeyBegin(id, owner, purpose string) (passkeyPublic, error) {
 		return passkeyPublic{}, errors.New("administrative challenge already exists; inspect status")
 	}
 	return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "pending", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, Options: raw, ExpiresAt: p.ExpiresAt}, nil
+}
+
+// adminRenewAllowed lets a lapsed administrative challenge renew only within
+// the generation it was issued for and while no session is active.
+func adminRenewAllowed(p passkeySession, current AdminSession) error {
+	if p.Cancelled || p.Generation != current.Generation || current.State == "active" || p.Data.UserVerification != protocol.VerificationRequired {
+		return errors.New("administrative challenge superseded or closed: prepare a new session")
+	}
+	return nil
 }
 
 func validateAdminChallenge(p passkeySession, current AdminSession, now time.Time) error {

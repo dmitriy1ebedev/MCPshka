@@ -363,6 +363,12 @@ func passkeyOptions(id string) (passkeyPublic, error) {
 // the challenge (scope, owner, SHA binding are re-verified at finish and at
 // execution), so a fresh challenge cannot widen what is approved.
 func renewChallengeScope(p passkeySession) bool {
+	// An administrative challenge renews too (owner 03.11: a 5-minute link
+	// lapsed before Face ID); adminRenewAllowed then binds it to the live
+	// generation, so a closed or revoked session never comes back.
+	if p.PlanVersion == adminSessionPlanVersion {
+		return p.Scope == adminSessionScope && p.Policy == AdminSessionPolicy && safeOwner(p.Owner) && p.Owner != "local-stdio"
+	}
 	if p.PlanVersion != rootTaskPlanVersion {
 		return false
 	}
@@ -400,6 +406,25 @@ func renewPasskeyChallenge(id string, now time.Time) (passkeySession, error) {
 	if e != nil {
 		return passkeySession{}, e
 	}
+	if p.Scope == adminSessionScope {
+		adminLock, err := openAdminSessionLock(taskRoot)
+		if err != nil {
+			return passkeySession{}, err
+		}
+		defer adminLock.Close()
+		current, err := readAdminSession(taskRoot, now)
+		if err != nil {
+			return passkeySession{}, err
+		}
+		if err := adminRenewAllowed(p, current); err != nil {
+			return passkeySession{}, err
+		}
+	}
+	return reissueChallenge(p, created, now)
+}
+
+// reissueChallenge replaces a lapsed challenge of a pinned plan in place.
+func reissueChallenge(p passkeySession, created, now time.Time) (passkeySession, error) {
 	rp, origin, e := passkeyConfig()
 	if e != nil {
 		return passkeySession{}, e
@@ -416,7 +441,7 @@ func renewPasskeyChallenge(id string, now time.Time) (passkeySession, error) {
 		return passkeySession{}, e
 	}
 	p.Data, p.CreatedAt, p.ExpiresAt = *session, created, now.Add(passkeySessionTTL)
-	if e = writeRootOnly(passkeySessionPath(id), p, false); e != nil {
+	if e = writeRootOnly(passkeySessionPath(p.ID), p, false); e != nil {
 		return passkeySession{}, e
 	}
 	return p, nil
