@@ -8,18 +8,22 @@ import (
 )
 
 type Summary struct {
-	Mission            string   `json:"mission"`
-	CurrentStep        string   `json:"current_step"`
-	State              string   `json:"state"`
-	Version            string   `json:"version"`
-	GitHEAD            string   `json:"git_head"`
-	PassedGates        []string `json:"passed_gates"`
-	Pending            []string `json:"pending"`
-	Production         string   `json:"production"`
-	ActiveJob          string   `json:"active_job"`
-	NextAction         string   `json:"next_action"`
-	UserActionRequired string   `json:"user_action_required"`
-	Text               string   `json:"text"`
+	Mission                string   `json:"mission"`
+	CurrentStep            string   `json:"current_step"`
+	State                  string   `json:"state"`
+	Version                string   `json:"version"`
+	GitHEAD                string   `json:"git_head"`
+	PassedGates            []string `json:"passed_gates"`
+	Pending                []string `json:"pending"`
+	Production             string   `json:"production"`
+	ImplementationComplete string   `json:"implementation_complete"`
+	Integrated             string   `json:"integrated"`
+	ProductionVerified     string   `json:"production_verified"`
+	Accepted               string   `json:"accepted"`
+	ActiveJob              string   `json:"active_job"`
+	NextAction             string   `json:"next_action"`
+	UserActionRequired     string   `json:"user_action_required"`
+	Text                   string   `json:"text"`
 }
 
 func (c *Controller) Report(ctx context.Context, id string) (Summary, error) {
@@ -27,7 +31,7 @@ func (c *Controller) Report(ctx context.Context, id string) (Summary, error) {
 	if err != nil {
 		return Summary{}, err
 	}
-	out := Summary{Mission: s.ID, State: s.State, Version: s.Version, GitHEAD: s.Inputs.Head, Production: "UNKNOWN", ActiveJob: "UNKNOWN", NextAction: s.NextSafeAction.Tool, UserActionRequired: s.UserActionRequired, PassedGates: []string{}, Pending: []string{}}
+	out := Summary{Mission: s.ID, State: s.State, Version: s.Version, GitHEAD: s.Inputs.Head, Production: "UNKNOWN", ImplementationComplete: "UNKNOWN", Integrated: "UNKNOWN", ProductionVerified: "UNKNOWN", Accepted: "UNKNOWN", ActiveJob: "UNKNOWN", NextAction: s.NextSafeAction.Tool, UserActionRequired: s.UserActionRequired, PassedGates: []string{}, Pending: []string{}}
 	if out.Version == "" {
 		out.Version = "UNKNOWN"
 	}
@@ -59,6 +63,26 @@ func (c *Controller) Report(ctx context.Context, id string) (Summary, error) {
 			out.PassedGates = append(out.PassedGates, s.LastProven.Gates...)
 		}
 	}
+	// Only revalidated, pinned checkpoints qualify as proof. A CI PASS or a
+	// nominal DONE label must never imply integration or production delivery.
+	for i, checkpoint := range s.Checkpoints {
+		if i >= len(s.Checks) || !s.Checks[i].Proven || checkpoint.Step != s.Checks[i].Step || checkpoint.Inputs != s.Checks[i].Acceptance.Inputs {
+			continue
+		}
+		for _, gate := range checkpoint.Gates {
+			switch gate {
+			case "engineering":
+				out.ImplementationComplete = "VERIFIED"
+			case "integration":
+				out.Integrated = "VERIFIED"
+			case "deploy":
+				out.ProductionVerified = "VERIFIED"
+			}
+		}
+	}
+	if s.State == "DONE" && len(s.Checkpoints) == len(s.Steps) && len(s.Steps) > 0 {
+		out.Accepted = "VERIFIED"
+	}
 	for _, b := range s.Blockers {
 		out.Pending = append(out.Pending, b.Reason)
 	}
@@ -87,6 +111,6 @@ func (c *Controller) Report(ctx context.Context, id string) (Summary, error) {
 			}
 		}
 	}
-	out.Text = fmt.Sprintf("Mission · %s\nCurrent step · %s\nState · %s\nVersion · %s\nGit HEAD · %s\nPassed gates · %s\nPending · %s\nProduction · %s\nActive job · %s\nNext action · %s\nUser action required · %s", out.Mission, out.CurrentStep, out.State, out.Version, out.GitHEAD, strings.Join(out.PassedGates, ", "), strings.Join(out.Pending, "; "), out.Production, out.ActiveJob, out.NextAction, out.UserActionRequired)
+	out.Text = fmt.Sprintf("Mission · %s\nCurrent step · %s\nState · %s\nVersion · %s\nGit HEAD · %s\nPassed gates · %s\nPending · %s\nImplementation complete · %s\nIntegrated · %s\nProduction verified · %s\nAccepted · %s\nProduction · %s\nActive job · %s\nNext action · %s\nUser action required · %s", out.Mission, out.CurrentStep, out.State, out.Version, out.GitHEAD, strings.Join(out.PassedGates, ", "), strings.Join(out.Pending, "; "), out.ImplementationComplete, out.Integrated, out.ProductionVerified, out.Accepted, out.Production, out.ActiveJob, out.NextAction, out.UserActionRequired)
 	return out, nil
 }

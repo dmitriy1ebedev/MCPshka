@@ -271,6 +271,9 @@ func (t *Ticket) inspect(admit bool) (Status, error) {
 	if !found {
 		return s, errors.New("queue ticket disappeared")
 	}
+	// Every status poll must recompute blockers from live tickets, not append
+	// onto the previous poll's counters or stale head label.
+	s.AheadCount, s.HeadLabel, s.HeadRunningSeconds = 0, "", 0
 	// Give callers actionable, bounded evidence about the head of the FIFO.
 	// Only running work or tickets earlier in the queue block admission;
 	// an idle agent already admitted to the queue is not a blocker.

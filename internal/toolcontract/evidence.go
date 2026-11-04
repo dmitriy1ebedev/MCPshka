@@ -125,13 +125,6 @@ func ProbeArguments(name, probe string, in, out map[string]any, before bool) (st
 		args["version"] = in["version"]
 	case "roadmap_run_status":
 		args["path"] = in["path"]
-	case "project_repo_preview":
-		args["admin_session_id"] = in["admin_session_id"]
-		args["path"] = in["path"]
-		// After a move the source is gone; observe the destination instead.
-		if source, ok := in["source"]; before && ok {
-			args["source"] = source
-		}
 	case "project_lease_status", "project_onboard_preview":
 		args["path"] = in["path"]
 	case "workflow_checkpoint_status":
