@@ -16,6 +16,7 @@ type ProcessObservation struct {
 	ProcessCount int       `json:"process_count"`
 	LeaderState  string    `json:"leader_state,omitempty"`
 	CPUTicks     uint64    `json:"cpu_ticks"`
+	CPUSeconds   uint64    `json:"cpu_seconds,omitempty"`
 	RSSBytes     uint64    `json:"rss_bytes"`
 	ReadBytes    uint64    `json:"read_bytes"`
 	WriteBytes   uint64    `json:"write_bytes"`

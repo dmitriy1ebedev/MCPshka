@@ -5,6 +5,12 @@
 
 | ID | Симптом | Причина | Исправлено |
 |---|---|---|---|
+| MCP-118 | `integration executor recovery: context deadline exceeded` почти каждый проход брокера | 60 закрытых запусков перепроверялись каждые 30 с (retire + sqlite3) в общем бюджете 10 с | 0.7.0: память закрытых, бюджет на запись, health `recovery` |
+| MCP-119 | `phase_gate(P26…P39)` PASS при «no checkpoint» | фаза без чекпоинта давала INFO, а не блокер; писателя чекпоинтов не было | 0.7.0: MISSING → BLOCKED, `phase_checkpoint_record` с доказательствами |
+| MCP-121 | `fs_patch` при активном тесте: `FENCED_UNKNOWN / HOLD_REASON_UNCLASSIFIED` | нетипизированная строка «project job still pending: HOLD» | 0.7.0: `OWNER_BUSY/PROJECT_BUSY` + job_wait |
+| MCP-122 | `timeout_seconds=7200`, но `cpu_time_limit_seconds=1800` | CPU масштабировался от запрошенного wall, а не от стандартного | 0.7.0 |
+| MCP-123 | `service_logs(diagd.service)`: journal unit not allowlisted | журналы — только из broker.json, без health-юнитов | 0.7.0 + маскировка секретов |
+| MCP-112 | Face ID: «no such file or directory» после подтверждения | повторный finish/options читал уже удалённый вызов | 0.7.0: ответ «authorized» по гранту |
 | BUG-20261103-1 | `integration_publish_main` → «fast-forward outcome UNKNOWN» | неотслеживаемый файл в checkout на месте файла кандидата; HOLD без кода | 0.3.1 |
 | BUG-20261103-2 | MosHub CI image: `unshare(CLONE_NEWUSER): Operation not permitted` | раннер GitVerse сам в user namespace: buildah падает и от root (0.3.1 не помог, run 1997867) | после 0.3.2: `assemble.sh` без RUN (crane) |
 | BUG-20261103-3 | правка `moshub-ci-image.yml` не пересобирает образ | путь самого воркфлоу не входил в `paths`; dispatch с ref=ветка исполняет main | 0.3.2 |

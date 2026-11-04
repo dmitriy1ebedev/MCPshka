@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -21,6 +22,11 @@ import (
 // The phase gate turns facts into one verdict so a chat never re-derives
 // gates by eye (BUG-20261021-24: absolute load compared with a per-CPU limit,
 // PASS/WAIVED checkpoint gates re-examined, a passing test cancelled).
+//
+// A passing project test proves code, not a phase: P26…P39 of DIAG passed on
+// one shared make test with "no checkpoint" (DIAG ACTIVE-02, MCP-119). A
+// named phase therefore needs its own checkpoint whose PASS criteria cite
+// MCPshka jobs that really ran on this history.
 
 type PhaseGateInput struct {
 	Path  string `json:"path" jsonschema:"Project path (any onboarded repository or worktree)."`
@@ -30,7 +36,10 @@ type PhaseGateInput struct {
 type PhaseGateCheck = hosttriage.PhaseGateCheck
 
 type PhaseGateResult struct {
-	Verdict    string           `json:"verdict"` // PASS or BLOCKED
+	Verdict string `json:"verdict"` // PASS or BLOCKED
+	// Acceptance separates what PASS means: CODE_TEST_PASS (no phase asked),
+	// PHASE_ACCEPTED (phase checkpoint proven) or INCOMPLETE.
+	Acceptance string           `json:"acceptance"`
 	Root       string           `json:"root"`
 	Head       string           `json:"head,omitempty"`
 	Phase      string           `json:"phase,omitempty"`
@@ -60,31 +69,109 @@ func passingGate(value string) bool {
 	return strings.HasPrefix(v, "PASS") || strings.HasPrefix(v, "WAIVED")
 }
 
-func readCheckpointGates(root, phase string) (string, map[string]string, error) {
+// checkpointGate is one acceptance criterion. Legacy checkpoints hold a bare
+// status string; recorded ones carry evidence ("job:<id>", "knowledge:<id>")
+// and, for soak-like criteria, the minimum wall time that evidence must span.
+type checkpointGate struct {
+	Status             string    `json:"status"`
+	Evidence           string    `json:"evidence,omitempty"`
+	MinDurationSeconds int64     `json:"min_duration_seconds,omitempty"`
+	Note               string    `json:"note,omitempty"`
+	RecordedAt         time.Time `json:"recorded_at,omitempty"`
+	legacy             bool
+}
+
+type checkpointDoc struct {
+	Version    int                       `json:"version,omitempty"`
+	Phase      string                    `json:"phase,omitempty"`
+	Head       string                    `json:"head,omitempty"`
+	ExpiresAt  time.Time                 `json:"expires_at,omitempty"`
+	RecordedAt time.Time                 `json:"recorded_at,omitempty"`
+	Gates      map[string]checkpointGate `json:"gates"`
+}
+
+func (g *checkpointGate) UnmarshalJSON(raw []byte) error {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		*g = checkpointGate{Status: s, legacy: true}
+		return nil
+	}
+	type plain checkpointGate
+	var p plain
+	if err := json.Unmarshal(raw, &p); err != nil {
+		var v any
+		if json.Unmarshal(raw, &v) != nil {
+			return err
+		}
+		*g = checkpointGate{Status: fmt.Sprint(v), legacy: true}
+		return nil
+	}
+	*g = checkpointGate(p)
+	return nil
+}
+
+func readCheckpoint(root, phase string) (string, checkpointDoc, error) {
 	for _, path := range checkpointPaths(root, phase) {
 		raw, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return path, nil, err
+			return path, checkpointDoc{}, err
 		}
 		if len(raw) > 256<<10 {
-			return path, nil, errors.New("checkpoint exceeds 256 KiB")
+			return path, checkpointDoc{}, errors.New("checkpoint exceeds 256 KiB")
 		}
-		var doc struct {
-			Gates map[string]any `json:"gates"`
-		}
+		var doc checkpointDoc
 		if err := json.Unmarshal(raw, &doc); err != nil {
-			return path, nil, err
+			return path, checkpointDoc{}, err
 		}
-		gates := map[string]string{}
-		for k, v := range doc.Gates {
-			gates[k] = fmt.Sprint(v)
+		if doc.Gates == nil {
+			doc.Gates = map[string]checkpointGate{}
 		}
-		return path, gates, nil
+		return path, doc, nil
 	}
-	return "", nil, os.ErrNotExist
+	return "", checkpointDoc{}, os.ErrNotExist
+}
+
+// gateEvidenceProblem checks that a PASS criterion's evidence really exists:
+// a finished, successful MCPshka job of this project that ran long enough.
+func gateEvidenceProblem(manager *jobs.Manager, root string, g checkpointGate) string {
+	kind, id, _ := strings.Cut(g.Evidence, ":")
+	switch {
+	case g.legacy || strings.HasPrefix(strings.ToUpper(g.Status), "WAIVED"):
+		return ""
+	case kind == "job":
+		if manager == nil {
+			return "job evidence cannot be read"
+		}
+		job, err := manager.Get(id)
+		if err != nil {
+			return "evidence job " + id + " not found"
+		}
+		if job.State != jobs.Done || job.ExitCode == nil || *job.ExitCode != 0 {
+			return "evidence job " + id + " is " + string(job.State) + ", not a success"
+		}
+		if !sameProject(job.Workdir, root) {
+			return "evidence job " + id + " ran in another project"
+		}
+		if ran := int64(job.FinishedAt.Sub(job.StartedAt).Seconds()); g.MinDurationSeconds > 0 && ran < g.MinDurationSeconds {
+			return fmt.Sprintf("evidence job %s ran %ds, criterion needs ≥%ds", id, ran, g.MinDurationSeconds)
+		}
+		return ""
+	case kind == "knowledge" && id != "":
+		if g.MinDurationSeconds > 0 {
+			return "duration criterion needs job evidence, not a note"
+		}
+		return ""
+	default:
+		return "PASS without evidence (job:<id> or knowledge:<id>)"
+	}
+}
+
+func sameProject(workdir, root string) bool {
+	w, r := filepath.Clean(workdir), filepath.Clean(root)
+	return w == r || strings.HasPrefix(w, r+string(filepath.Separator)) || filepath.Base(w) == filepath.Base(r)
 }
 
 func evaluatePhaseGate(git *gitops.Service, manager *jobs.Manager, in PhaseGateInput) (PhaseGateResult, error) {
@@ -137,51 +224,86 @@ func evaluatePhaseGate(git *gitops.Service, manager *jobs.Manager, in PhaseGateI
 	}
 
 	if in.Phase != "" {
-		path, gates, err := readCheckpointGates(st.Root, in.Phase)
-		switch {
-		case errors.Is(err, os.ErrNotExist):
-			add(PhaseGateCheck{Name: "checkpoint", Status: "INFO", Detail: "no checkpoint for " + in.Phase})
-		case err != nil:
-			add(PhaseGateCheck{Name: "checkpoint", Status: "FAIL", Detail: path + ": " + err.Error()})
-		default:
-			// Facts proven here supersede stale checkpoint text; marking the
-			// roadmap done is the closing action itself, never its precondition.
-			delete(gates, "roadmap_done")
-			if testsPassed {
-				for _, k := range []string{"go_test", "tests", "full_test"} {
-					delete(gates, k)
-				}
-			}
-			if !st.Dirty && (st.Branch == "main" || st.Branch == "master") {
-				delete(gates, "git_integrated_main")
-			}
-			names := make([]string, 0, len(gates))
-			for k := range gates {
-				names = append(names, k)
-			}
-			sort.Strings(names)
-			var open []string
-			for _, k := range names {
-				if !passingGate(gates[k]) {
-					open = append(open, k+"="+gates[k])
-				}
-			}
-			if len(open) == 0 {
-				add(PhaseGateCheck{Name: "checkpoint", Status: "PASS", Detail: fmt.Sprintf("%d gates PASS/WAIVED in %s", len(names), path)})
-			} else {
-				add(PhaseGateCheck{Name: "checkpoint", Status: "FAIL", Detail: "open gates: " + strings.Join(open, ", ")})
-			}
-		}
+		add(phaseCheckpointCheck(git, manager, st, head, in.Phase, testsPassed))
 	}
 	if !testsPassed && !hasCheck(out.Checks, "sealed_test") {
 		add(PhaseGateCheck{Name: "sealed_test", Status: "MISSING", Detail: "no sealed test for HEAD " + head[:12] + "; run project_test"})
 	}
 	out.Verdict, out.NextAction = "PASS", "proceed: the phase gates hold for "+head[:12]
+	out.Acceptance = "CODE_TEST_PASS"
+	if in.Phase != "" {
+		out.Acceptance = "PHASE_ACCEPTED"
+	}
 	if len(out.Blockers) > 0 {
-		out.Verdict = "BLOCKED"
+		out.Verdict, out.Acceptance = "BLOCKED", "INCOMPLETE"
 		out.NextAction = out.Blockers[0]
 	}
 	return out, nil
+}
+
+func phaseCheckpointCheck(git *gitops.Service, manager *jobs.Manager, st gitops.StatusResult, head, phase string, testsPassed bool) PhaseGateCheck {
+	path, doc, err := readCheckpoint(st.Root, phase)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return PhaseGateCheck{Name: "checkpoint", Status: "MISSING", Detail: "no checkpoint for " + phase + ": a passing project test proves code, not this phase; record each acceptance criterion with phase_checkpoint_record (PASS cites job:<id> evidence)"}
+	case err != nil:
+		return PhaseGateCheck{Name: "checkpoint", Status: "FAIL", Detail: path + ": " + err.Error()}
+	}
+	if !doc.ExpiresAt.IsZero() && time.Now().After(doc.ExpiresAt) {
+		return PhaseGateCheck{Name: "checkpoint", Status: "FAIL", Detail: "checkpoint for " + phase + " expired " + doc.ExpiresAt.UTC().Format(time.RFC3339) + "; re-verify and record again"}
+	}
+	if doc.Head != "" && doc.Head != head {
+		if ok, err := git.IsAncestor(st.Root, doc.Head); err != nil || !ok {
+			return PhaseGateCheck{Name: "checkpoint", Status: "FAIL", Detail: "checkpoint recorded at " + shortRev(doc.Head) + " is not in the history of HEAD " + head[:12] + "; re-verify on this branch"}
+		}
+	}
+	// Facts proven here supersede stale checkpoint text; marking the
+	// roadmap done is the closing action itself, never its precondition.
+	delete(doc.Gates, "roadmap_done")
+	if testsPassed {
+		for _, k := range []string{"go_test", "tests", "full_test"} {
+			delete(doc.Gates, k)
+		}
+	}
+	if !st.Dirty && (st.Branch == "main" || st.Branch == "master") {
+		delete(doc.Gates, "git_integrated_main")
+	}
+	if len(doc.Gates) == 0 {
+		return PhaseGateCheck{Name: "checkpoint", Status: "MISSING", Detail: "checkpoint for " + phase + " lists no phase criteria beyond the code test"}
+	}
+	names := make([]string, 0, len(doc.Gates))
+	for k := range doc.Gates {
+		names = append(names, k)
+	}
+	sort.Strings(names)
+	var open []string
+	legacy := 0
+	for _, k := range names {
+		g := doc.Gates[k]
+		if g.legacy {
+			legacy++
+		}
+		if !passingGate(g.Status) {
+			open = append(open, k+"="+g.Status)
+		} else if problem := gateEvidenceProblem(manager, st.Root, g); problem != "" {
+			open = append(open, k+": "+problem)
+		}
+	}
+	if len(open) > 0 {
+		return PhaseGateCheck{Name: "checkpoint", Status: "FAIL", Detail: "open gates: " + strings.Join(open, ", ")}
+	}
+	detail := fmt.Sprintf("%d gates PASS/WAIVED in %s", len(names), path)
+	if legacy > 0 {
+		detail += fmt.Sprintf(" (%d legacy without evidence)", legacy)
+	}
+	return PhaseGateCheck{Name: "checkpoint", Status: "PASS", Detail: detail}
+}
+
+func shortRev(rev string) string {
+	if len(rev) > 12 {
+		return rev[:12]
+	}
+	return rev
 }
 
 func hasCheck(checks []PhaseGateCheck, name string) bool {
@@ -198,10 +320,11 @@ func registerPhaseGateTool(registry *toolRegistry, manager *jobs.Manager) {
 	closed := false
 	addTool(registry, &mcp.Tool{
 		Name:        "phase_gate",
-		Description: "One verdict (PASS/BLOCKED) for a roadmap phase of any repository: clean Git, no active/UNKNOWN jobs, host pressure per CPU (load ≤1.5/CPU, RAM ≥10%, disk; WARN only defers heavy jobs), a passing sealed test on exact HEAD, and the phase checkpoint gates (PASS/WAIVED pass). Use this instead of judging gates by hand; act on next_action.",
+		Description: "One verdict (PASS/BLOCKED) for a roadmap phase of any repository: clean Git, no active/UNKNOWN jobs, host pressure per CPU (load ≤1.5/CPU, RAM ≥10%, disk; WARN only defers heavy jobs), a passing sealed test on exact HEAD and, when phase is given, that phase's own checkpoint (recorded with phase_checkpoint_record; every PASS criterion cites a successful job of this project, soak criteria a long enough one). acceptance says what PASS means: CODE_TEST_PASS without phase, PHASE_ACCEPTED with it; a phase without checkpoint is BLOCKED. Act on next_action.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in PhaseGateInput) (*mcp.CallToolResult, PhaseGateResult, error) {
 		out, err := evaluatePhaseGate(git, manager, in)
 		return nil, out, err
 	})
+	registerPhaseCheckpointTool(registry, manager, git)
 }

@@ -469,6 +469,9 @@ func (s *Service) Logs(ctx context.Context, name string, since time.Duration, li
 	var entries []string
 	if text != "" {
 		entries = strings.Split(text, "\n")
+		for i := range entries {
+			entries[i] = RedactLine(entries[i])
+		}
 	}
 	return Logs{
 		Trust: trust.Untrusted, Service: name, SinceSeconds: int64(since / time.Second),

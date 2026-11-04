@@ -27,6 +27,8 @@ type ExternalObservation struct {
 	Output            string
 	ResourcesReleased bool
 	Error             string
+	// Unit names the running executor unit, read only for progress.
+	Unit string
 }
 type ExternalBinding struct {
 	Runtime string          `json:"runtime"`
@@ -191,7 +193,13 @@ func (m *Manager) observeExternal(j *Job, cancel bool) (Snapshot, error) {
 	if before.State != j.State {
 		m.log(audit.Event{Type: "job_external_observed", JobID: j.ID, Command: j.Command, Workdir: j.Workdir, Result: string(j.State), Details: map[string]any{"resources_released": j.ResourcesReleased}})
 	}
-	return snapshot(j), err
+	out := snapshot(j)
+	if err == nil && j.State == Running && o.Unit != "" {
+		if obs := observeExecutorUnit(o.Unit); obs.Alive {
+			out.Process = &obs
+		}
+	}
+	return out, err
 }
 
 func cloneExternal(b *ExternalBinding) *ExternalBinding {

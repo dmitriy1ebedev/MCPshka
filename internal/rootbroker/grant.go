@@ -37,6 +37,23 @@ type grant struct {
 	Consumed     bool      `json:"consumed"`
 }
 
+// authorizedGrant answers a repeated finish/options after Face ID already
+// succeeded: the challenge file is gone but the grant is there. The page
+// showed «no such file or directory» over a success (MCP-112).
+func authorizedGrant(id string) (passkeyPublic, bool) { return authorizedGrantAt(grantPath, id) }
+
+func authorizedGrantAt(path func(scope, id string) string, id string) (passkeyPublic, bool) {
+	if !validHex(id, 32) {
+		return passkeyPublic{}, false
+	}
+	for _, scope := range []string{approvedScope, connectionsScope, connectorScope} {
+		if _, err := os.Stat(path(scope, id)); err == nil {
+			return passkeyPublic{PlanVersion: rootTaskPlanVersion, TaskID: id, State: "authorized", Scope: scope}, true
+		}
+	}
+	return passkeyPublic{}, false
+}
+
 func grantPath(scope, id string) string {
 	if scope == connectorScope {
 		return filepath.Join(taskRoot, "connector-"+id+".json")

@@ -17,7 +17,7 @@ type JobStatusInput struct {
 
 type JobWaitInput struct {
 	JobID          string `json:"job_id" jsonschema:"Job identifier returned by exec_start."`
-	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"Wait budget in seconds, from 0 to 120; the wait is capped at 45 s, zero returns immediately."`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"Wait budget in seconds; any value is accepted and capped at 45 s, zero returns immediately. Repeat while running."`
 }
 
 type JobWaitResult struct {
@@ -60,8 +60,10 @@ func jobStatusView(s jobs.Snapshot, verbose bool) (map[string]any, error) {
 const maxJobWaitSeconds = 45
 
 func waitJob(ctx context.Context, m *jobs.Manager, id string, seconds int) (JobWaitResult, error) {
-	if seconds < 0 || seconds > 120 {
-		return JobWaitResult{}, errors.New("timeout_seconds must be between 0 and 120")
+	// An oversized wait is clamped, not refused: the refusal looked like a
+	// blocker to clients waiting on a long test (MCP-117).
+	if seconds < 0 {
+		return JobWaitResult{}, errors.New("timeout_seconds must not be negative")
 	}
 	// MCP clients abort a call at about 60 s (Claude Code timed out at 60,
 	// 90 and 120 on 01.11), losing the answer; a shorter wait just repolls.

@@ -234,6 +234,8 @@ var connCatalog = []connProvider{
 		}, "username")},
 	{ID: "drive", Group: "Облака", Title: "Google Диск", Kind: "cloud", Why: "бэкапы и обмен файлами (storage_*)"},
 	{ID: "yandex", Group: "Облака", Title: "Яндекс Диск", Kind: "cloud", Why: "бэкапы и обмен файлами (storage_*)"},
+	{ID: "yandexdav", Group: "Облака", Title: "Яндекс Диск по паролю приложения", Kind: "form", Why: "без регистрации OAuth-приложения: логин и пароль приложения (WebDAV)",
+		Hint: "Яндекс ID → Безопасность → Пароли приложений → «Файлы (WebDAV)» → создать; логин — ваш адрес без @yandex.ru.", HintURL: "https://id.yandex.ru/security/app-passwords"},
 	{ID: "dropbox", Group: "Облака", Title: "Dropbox", Kind: "cloud", Why: "бэкапы и обмен файлами (storage_*)"},
 	{ID: "onedrive", Group: "Облака", Title: "OneDrive", Kind: "cloud", Why: "ещё одно хранилище бэкапов"},
 	{ID: "mailru", Group: "Облака", Title: "Облако Mail.ru", Kind: "form", Why: "российское хранилище бэкапов (WebDAV)",
@@ -629,6 +631,10 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer cancel()
 	action := strings.TrimPrefix(r.URL.Path, "/connections/api/")
+	if action == "issues" || strings.HasPrefix(action, "issues/") {
+		issuesAPI(ctx, w, r, strings.TrimPrefix(strings.TrimPrefix(action, "issues"), "/"))
+		return
+	}
 	if action == "catalog" && r.Method == http.MethodGet {
 		portalJSON(w, map[string]any{"connections": p.statuses(ctx)}, http.StatusOK)
 		return
@@ -842,6 +848,8 @@ func (p *connPortal) route(w http.ResponseWriter, r *http.Request) {
 	switch path := r.URL.Path; {
 	case path == "/connections" || path == "/connections/":
 		p.page(w, r)
+	case path == "/connections/issues":
+		issuesPage(w, r)
 	case path == "/connections/login" && r.Method == http.MethodPost:
 		p.login(w, r)
 	case path == "/connections/session" && r.Method == http.MethodPost:

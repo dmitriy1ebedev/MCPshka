@@ -84,11 +84,18 @@ func blockerHealthProbes(run healthBrokerRunner) []healthlayer.Probe {
 				Units   struct {
 					State string `json:"state"`
 				} `json:"units"`
+				Recovery struct {
+					State string `json:"state"`
+				} `json:"recovery"`
 			}
 			if len(raw) > 4096 || json.Unmarshal(raw, &v) != nil {
 				return healthlayer.Sample{State: "unknown"}, nil
 			}
 			state := healthStates(v.Permits.State, v.Units.State)
+			// An older broker omits recovery; only an explicit degraded counts.
+			if v.Recovery.State == "degraded" {
+				state = "degraded"
+			}
 			if v.Permits.CapturedAt.IsZero() && state != "degraded" {
 				state = "unknown"
 			}

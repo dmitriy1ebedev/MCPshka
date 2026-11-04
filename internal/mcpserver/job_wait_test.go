@@ -57,11 +57,13 @@ func TestJobWaitTool(t *testing.T) {
 	if out.Status["id"] != receipt.ID || len(out.Stdout)+len(out.Stderr) > 2048 || !strings.HasSuffix(out.Stdout, "END") {
 		t.Fatalf("bad wait result: %+v", out)
 	}
-	for _, timeout := range []int{-1, 121} {
-		res, err := client.CallTool(context.Background(), &mcp.CallToolParams{Name: "job_wait", Arguments: map[string]any{"job_id": receipt.ID, "timeout_seconds": timeout}})
-		if err == nil && !res.IsError {
-			t.Fatalf("accepted timeout %d", timeout)
-		}
+	res, err = client.CallTool(context.Background(), &mcp.CallToolParams{Name: "job_wait", Arguments: map[string]any{"job_id": receipt.ID, "timeout_seconds": -1}})
+	if err == nil && !res.IsError {
+		t.Fatal("accepted timeout -1")
+	}
+	// MCP-117: a long wait is clamped to 45 s, not refused as a blocker.
+	if res, err := client.CallTool(context.Background(), &mcp.CallToolParams{Name: "job_wait", Arguments: map[string]any{"job_id": receipt.ID, "timeout_seconds": 900}}); err != nil || res.IsError {
+		t.Fatalf("refused timeout 900: %v %+v", err, res)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

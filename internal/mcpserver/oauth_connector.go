@@ -47,6 +47,9 @@ type oauthServer struct {
 	mcp      http.Handler
 	broker   func(ctx context.Context, args ...string) (json.RawMessage, error)
 	now      func() time.Time
+	// aliases are further https origins (a path is allowed) that reach this
+	// server: the paired Lane MCP port and MCPSHKA_OAUTH_ALIASES.
+	aliases func() []string
 }
 
 type oauthClient struct {
@@ -82,13 +85,16 @@ func newOAuthServer(db *statestore.DB, auth *authn.Authenticator, mcp http.Handl
 	if _, err := auth.IdentityByID(identity, "oauth"); err != nil {
 		return nil, err
 	}
-	return &oauthServer{db: db, issuer: issuer, identity: identity, auth: auth, mcp: mcp, broker: portalBroker, now: time.Now}, nil
+	return &oauthServer{db: db, issuer: issuer, identity: identity, auth: auth, mcp: mcp, broker: portalBroker, now: time.Now, aliases: oauthAliases}, nil
 }
 
 func (o *oauthServer) register(mux *http.ServeMux) {
 	mux.HandleFunc("/.well-known/oauth-protected-resource", o.resourceMetadata)
 	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", o.resourceMetadata)
 	mux.HandleFunc("/.well-known/oauth-authorization-server", o.serverMetadata)
+	// RFC 8414/9728 path insertion for an issuer with a path (Lane port).
+	mux.HandleFunc("/.well-known/oauth-authorization-server/", o.serverMetadata)
+	mux.HandleFunc("/.well-known/oauth-protected-resource/", o.resourceMetadata)
 	mux.HandleFunc("/oauth/register", o.registerClient)
 	mux.HandleFunc("/oauth/authorize", o.authorize)
 	mux.HandleFunc("/oauth/approved/", o.approved)
@@ -96,15 +102,71 @@ func (o *oauthServer) register(mux *http.ServeMux) {
 	mux.Handle("/mcp", http.HandlerFunc(o.bearer))
 }
 
+// oauthAliases reads the extra origins: the Lane port's public URL (through
+// Lane ChatGPT/Claude met a foreign issuer and failed OAuth) and the comma or
+// space separated MCPSHKA_OAUTH_ALIASES.
+func oauthAliases() []string {
+	out := strings.FieldsFunc(os.Getenv("MCPSHKA_OAUTH_ALIASES"), func(r rune) bool { return r == ',' || r == ' ' })
+	if u := connWeb.lane().PublicURL(); u != "" {
+		out = append(out, u)
+	}
+	return out
+}
+
+// issuerFor picks the issuer the client used: the configured origin, or the
+// one alias on the request host (a path hint from a path-inserted well-known
+// URL or X-Forwarded-Prefix disambiguates). Unknown hosts are refused.
+func (o *oauthServer) issuerFor(r *http.Request, pathHint string) (string, bool) {
+	if u, _ := url.Parse(o.issuer); r.Host == u.Host {
+		return o.issuer, true
+	}
+	if o.aliases == nil {
+		return "", false
+	}
+	hint := strings.TrimSuffix(pathHint, "/")
+	if hint == "" {
+		hint = strings.TrimSuffix(r.Header.Get("X-Forwarded-Prefix"), "/")
+	}
+	var match []string
+	for _, a := range o.aliases() {
+		a = strings.TrimSuffix(strings.TrimSpace(a), "/")
+		u, err := url.Parse(a)
+		if err != nil || u.Scheme != "https" || u.Host != r.Host || u.RawQuery != "" || u.Fragment != "" {
+			continue
+		}
+		if hint == "" || u.Path == hint || u.Path+"/mcp" == hint {
+			match = append(match, a)
+		}
+	}
+	if len(match) != 1 {
+		return "", false
+	}
+	return match[0], true
+}
+
 func (o *oauthServer) host(w http.ResponseWriter, r *http.Request) bool {
-	u, _ := url.Parse(o.issuer)
-	if r.Host != u.Host {
+	_, ok := o.hostIssuer(w, r)
+	return ok
+}
+
+func (o *oauthServer) hostIssuer(w http.ResponseWriter, r *http.Request) (string, bool) {
+	hint := ""
+	for _, p := range []string{"/.well-known/oauth-authorization-server/", "/.well-known/oauth-protected-resource/"} {
+		if rest, ok := strings.CutPrefix(r.URL.Path, p); ok {
+			hint = "/" + rest
+		}
+	}
+	if hint == "/mcp" {
+		hint = ""
+	}
+	issuer, ok := o.issuerFor(r, hint)
+	if !ok {
 		http.Error(w, "invalid host", http.StatusForbidden)
-		return false
+		return "", false
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	return true
+	return issuer, true
 }
 
 func oauthJSON(w http.ResponseWriter, status int, v any) {
@@ -131,19 +193,21 @@ func tokenKey(prefix, token string) string {
 }
 
 func (o *oauthServer) resourceMetadata(w http.ResponseWriter, r *http.Request) {
-	if !o.host(w, r) {
+	issuer, ok := o.hostIssuer(w, r)
+	if !ok {
 		return
 	}
-	oauthJSON(w, http.StatusOK, map[string]any{"resource": o.issuer + "/mcp", "authorization_servers": []string{o.issuer}, "bearer_methods_supported": []string{"header"}})
+	oauthJSON(w, http.StatusOK, map[string]any{"resource": issuer + "/mcp", "authorization_servers": []string{issuer}, "bearer_methods_supported": []string{"header"}})
 }
 
 func (o *oauthServer) serverMetadata(w http.ResponseWriter, r *http.Request) {
-	if !o.host(w, r) {
+	issuer, ok := o.hostIssuer(w, r)
+	if !ok {
 		return
 	}
 	oauthJSON(w, http.StatusOK, map[string]any{
-		"issuer": o.issuer, "authorization_endpoint": o.issuer + "/oauth/authorize", "token_endpoint": o.issuer + "/oauth/token",
-		"registration_endpoint": o.issuer + "/oauth/register", "response_types_supported": []string{"code"},
+		"issuer": issuer, "authorization_endpoint": issuer + "/oauth/authorize", "token_endpoint": issuer + "/oauth/token",
+		"registration_endpoint": issuer + "/oauth/register", "response_types_supported": []string{"code"},
 		"grant_types_supported": []string{"authorization_code", "refresh_token"}, "code_challenge_methods_supported": []string{"S256"},
 		"token_endpoint_auth_methods_supported": []string{"none"},
 	})
@@ -371,10 +435,11 @@ func (o *oauthServer) sweep(prefix string, dead func([]byte) bool) {
 }
 
 func (o *oauthServer) bearer(w http.ResponseWriter, r *http.Request) {
-	if !o.host(w, r) {
+	issuer, ok := o.hostIssuer(w, r)
+	if !ok {
 		return
 	}
-	challenge := `Bearer resource_metadata="` + o.issuer + `/.well-known/oauth-protected-resource"`
+	challenge := `Bearer resource_metadata="` + issuer + `/.well-known/oauth-protected-resource"`
 	token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	var g oauthGrant
 	raw, err := o.db.Get(tokenKey("oauth/tokens/", strings.TrimSpace(token)))

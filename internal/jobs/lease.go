@@ -4,6 +4,7 @@ import (
 	"errors"
 	"mcpshka/internal/audit"
 	"mcpshka/internal/budget"
+	"mcpshka/internal/failure"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,10 +140,19 @@ func (m *Manager) WithIdleProject(root string, action func() error) error {
 	}
 	for _, j := range m.jobs {
 		if inProject(j.Workdir, root) && pendingWriter(j) {
-			return errors.New("project job still pending: HOLD")
+			return projectBusy(j)
 		}
 	}
 	return action()
+}
+
+// projectBusy is a refusal before any effect: the scope is busy with a named
+// job. It was FENCED_UNKNOWN/HOLD_REASON_UNCLASSIFIED before, which read as
+// "maybe written" (DIAG ACTIVE-04, MCP-121).
+func projectBusy(j *Job) error {
+	e := failure.NewHold(failure.OwnerBusy, "PROJECT_BUSY", "jobs.WithIdleProject", "project job still pending: "+j.ID+" is "+string(j.State)+"; nothing was written — wait for it, then repeat with a NEW idempotency_key", nil)
+	e.NextSafeAction = failure.Action{Tool: "job_wait", Arguments: map[string]any{"job_id": j.ID}}
+	return e
 }
 
 // The callback runs only after fresh, non-signalling process/group verification.

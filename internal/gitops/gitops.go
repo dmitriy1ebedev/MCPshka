@@ -191,6 +191,30 @@ func (s *Service) Revision(path string) (string, error) {
 	return s.objectIdentity(path, "HEAD")
 }
 
+// IsAncestor reports whether the full commit id is HEAD or one of its
+// ancestors (a phase checkpoint survives the ROADMAP-closing commit).
+func (s *Service) IsAncestor(path, commit string) (bool, error) {
+	if len(commit) != 40 && len(commit) != 64 {
+		return false, errors.New("invalid Git revision")
+	}
+	if _, err := hex.DecodeString(commit); err != nil {
+		return false, errors.New("invalid Git revision")
+	}
+	root, err := s.RepoRoot(path)
+	if err != nil {
+		return false, err
+	}
+	_, stderr, _, _, err := runBounded(root, 3*time.Second, 128, "git", "merge-base", "--is-ancestor", commit, "HEAD")
+	if err == nil {
+		return true, nil
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, commandError("git ancestry", err, stderr)
+}
+
 func (s *Service) Tree(path string) (string, error) {
 	return s.objectIdentity(path, "HEAD^{tree}")
 }

@@ -396,7 +396,7 @@ func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObserv
 		if s.Queue != nil && s.Queue.State == "QUEUED" {
 			return jobs.ExternalObservation{State: jobs.Queued, Queue: s.Queue}, nil
 		}
-		return jobs.ExternalObservation{State: jobs.Running, Queue: s.Queue}, nil
+		return jobs.ExternalObservation{State: jobs.Running, Queue: s.Queue, Unit: "mcpshka-executor-" + b.Launch + ".service"}, nil
 	}
 	if s.Result == nil {
 		// This is failure of the controlling job, not an invented project exit.

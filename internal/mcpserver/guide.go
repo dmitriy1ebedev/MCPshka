@@ -27,7 +27,7 @@ type GuideResult struct {
 // guideCategories groups tools for the generated "tools" index; the first
 // matching prefix wins, unmatched tools land in "other".
 var guideCategories = []struct{ name, prefixes, words string }{
-	{"Проект и roadmap", "project_ phase_gate workflow_ roadmap_", "проект репозиторий репо фаза этап план роадмап сборка собрать тест проверка деплой выкатить блокировка аренда лиз lease ночной"},
+	{"Проект и roadmap", "project_ phase_gate phase_checkpoint workflow_ roadmap_", "проект репозиторий репо фаза этап план роадмап сборка собрать тест проверка деплой выкатить блокировка аренда лиз lease ночной"},
 	{"Файлы и git", "fs_ git_ artifact_", "файл файлы папка каталог прочитать записать правка патч гит коммит дифф изменения загрузить загрузка выгрузить артефакт"},
 	{"Задания и тесты", "job_ exec_", "задание задача команда запустить выполнить вывод результат ожидать отменить тесты прогон"},
 	{"Интеграция в main", "integration_ executor_ forge_ci", "интеграция влить вливание ветка мейн main одобрить конвейер очередь gitverse гитверс moshub мосхаб ci снимок"},
@@ -37,6 +37,7 @@ var guideCategories = []struct{ name, prefixes, words string }{
 	{"Агенты и облако", "providers_ cloud_ codex_ agent_", "агент кодекс codex claude клод нейросеть поручить делегировать облако квота лимит провайдер сессия"},
 	{"Сайты без API", "browser_", "браузер сайт страница кнопка нажать войти скриншот снимок экрана веб"},
 	{"Администрирование (Face ID)", "admin_ root_task_ approval_ mutation_ idempotency_ interaction_recovery", "администрирование админ face фейс подтверждение одобрение разрешение права root рут восстановление повтор потерянный ответ"},
+	{"Проблемы", "issue_", "проблема проблемы баг ошибка карточка реестр дефект сбой исправить принять приёмка"},
 	{"Знания и поиск", "knowledge_ search_ index_", "знания база заметка запомнить найти поиск индекс"},
 	{"Справка", "mcpshka_guide capabilities_ tool_ client_catalog", "справка помощь правила инструмент инструменты каталог найти вызвать"},
 }

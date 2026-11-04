@@ -16,7 +16,7 @@ import (
 // port operations need the port's own bearer key.
 type fakeLane struct {
 	secretSum, token, state string
-	approved, revoked      bool
+	approved, revoked       bool
 }
 
 func (f *fakeLane) ServeHTTP(w http.ResponseWriter, r *http.Request) {

@@ -28,10 +28,16 @@ func WorkflowExcerpt(ctx context.Context, unit string) (string, error) {
 	return DiagnosticText(string(raw)), nil
 }
 
-func DiagnosticText(raw string) string {
+// RedactLine masks bearer tokens, key=value secrets and URL credentials in
+// one journal line (service_logs output for DIAG ACTIVE-08 / MCP-123).
+func RedactLine(raw string) string {
 	raw = logBearer.ReplaceAllString(raw, "${1}[REDACTED]")
 	raw = logCredential.ReplaceAllString(raw, "${1}[REDACTED]")
-	raw = logURLCredential.ReplaceAllString(raw, "${1}[REDACTED]@")
+	return logURLCredential.ReplaceAllString(raw, "${1}[REDACTED]@")
+}
+
+func DiagnosticText(raw string) string {
+	raw = RedactLine(raw)
 	raw = strings.Map(func(r rune) rune {
 		if r < 32 && r != '\n' && r != '\t' {
 			return -1

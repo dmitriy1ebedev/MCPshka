@@ -54,11 +54,19 @@ func TestJournalValidation(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// DIAG ACTIVE-08: the health surface (diagd) and MCPshka's own recipe
+	// preparers have readable journals.
+	for _, unit := range []string{"diagd.service", "mcpshka-recipe-prepare-47c4ddd9a0fe31c7221c226a90647218.service"} {
+		if err := validateJournalctl(cfg, []string{"--no-pager", "--unit=" + unit, "--lines=10"}); err != nil {
+			t.Fatalf("%s journal refused: %v", unit, err)
+		}
+	}
 	for _, args := range [][]string{
 		{"--unit=unlisted.service", "--lines=10"},
 		{"--unit=ssh.service", "--lines=501"},
 		{"--unit=ssh.service", "--output=json"},
 		{"--unit=ssh.service", "--since=yesterday"},
+		{"--unit=lane-hostbridge-xray.service", "--lines=10"},
 	} {
 		if err := validateJournalctl(cfg, args); err == nil {
 			t.Fatalf("unsafe journal form accepted: %v", args)

@@ -316,13 +316,17 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		memoryLimit = MaxMemoryLimit
 	}
 	cpuTimeLimit := opts.CPUTimeLimit
+	cpuBase := baseTimeout
 	if cpuTimeLimit <= 0 {
-		cpuTimeLimit = m.defaultCPUTimeLimit
+		// The default CPU budget belongs to the default wall time: an explicit
+		// timeout_seconds=7200 kept 1800 CPU-s and could end a CPU-heavy
+		// matrix the wall budget allowed (DIAG ACTIVE-06, MCP-122).
+		cpuTimeLimit, cpuBase = m.defaultCPUTimeLimit, m.defaultTimeout
 	}
 	// A budget raised by history or load raises the CPU ceiling with it, or
 	// the CPU limit would end the very run the wall budget allows.
-	if timeout > baseTimeout && baseTimeout > 0 {
-		cpuTimeLimit = time.Duration(float64(cpuTimeLimit) * float64(timeout) / float64(baseTimeout))
+	if timeout > cpuBase && cpuBase > 0 {
+		cpuTimeLimit = time.Duration(float64(cpuTimeLimit) * float64(timeout) / float64(cpuBase))
 	}
 	if cpuTimeLimit > MaxCPUTimeLimit {
 		cpuTimeLimit = MaxCPUTimeLimit

@@ -79,6 +79,12 @@ var connForms = map[string]connForm{
 	}, check: func(ctx context.Context, c *http.Client, v map[string]string) ConnCheck {
 		return checkWebDAV(ctx, c, "https://webdav.cloud.mail.ru/", v["user"], v["password"])
 	}},
+	"yandexdav": {fields: []connField{
+		{Key: "user", Label: "Логин Яндекса", pattern: reName},
+		{Key: "password", Label: "Пароль приложения «Файлы»", Secret: true, pattern: reSecret},
+	}, check: func(ctx context.Context, c *http.Client, v map[string]string) ConnCheck {
+		return checkWebDAV(ctx, c, "https://webdav.yandex.ru/", v["user"], v["password"])
+	}},
 	"s3": {fields: []connField{
 		{Key: "endpoint", Label: "Endpoint", Default: "https://storage.yandexcloud.net", pattern: reURL},
 		{Key: "region", Label: "Регион", Default: "ru-central1", pattern: reRegion},

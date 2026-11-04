@@ -572,6 +572,11 @@ func RunPasskey(ctx context.Context, args []string) ([]byte, error) {
 			return nil, errors.New("options requires task id")
 		}
 		out, e = passkeyOptions(args[1])
+		if e != nil {
+			if done, ok := authorizedGrant(args[1]); ok {
+				out, e = done, nil
+			}
+		}
 	case "finish":
 		if len(args) != 3 {
 			return nil, errors.New("finish requires task id and assertion")
@@ -581,6 +586,10 @@ func RunPasskey(ctx context.Context, args []string) ([]byte, error) {
 		}
 		raw, _, err := readFixedRegular(passkeySessionPath(args[1]))
 		if err != nil {
+			if done, ok := authorizedGrant(args[1]); ok {
+				out = done
+				break
+			}
 			return nil, err
 		}
 		var prepared passkeySession

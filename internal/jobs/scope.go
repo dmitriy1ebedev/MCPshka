@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -147,11 +148,26 @@ func buildScopedCommand(id, command string, args []string, memoryLimit int64, cp
 }
 
 func observeScope(unit string) ProcessObservation {
-	obs := ProcessObservation{ObservedAt: time.Now().UTC()}
 	if !validScopeUnit(unit) {
-		return obs
+		return ProcessObservation{ObservedAt: time.Now().UTC()}
 	}
-	root := filepath.Join(systemSliceCgroup, unit)
+	return observeCgroup(filepath.Join(systemSliceCgroup, unit))
+}
+
+var executorUnit = regexp.MustCompile(`^mcpshka-executor-[a-f0-9]{32}\.service$`)
+
+// observeExecutorUnit reads a sealed test's executor cgroup (read-only):
+// CPU, memory, I/O and process count show a long silent matrix is alive
+// before it prints anything (DIAG ACTIVE-03, MCP-124).
+func observeExecutorUnit(unit string) ProcessObservation {
+	if !executorUnit.MatchString(unit) {
+		return ProcessObservation{ObservedAt: time.Now().UTC()}
+	}
+	return observeCgroup(filepath.Join(systemSliceCgroup, unit))
+}
+
+func observeCgroup(root string) ProcessObservation {
+	obs := ProcessObservation{ObservedAt: time.Now().UTC()}
 	raw, err := os.ReadFile(filepath.Join(root, "cgroup.procs"))
 	if err != nil {
 		return obs
@@ -180,6 +196,7 @@ func observeScope(unit string) ProcessObservation {
 			if len(fields) == 2 && fields[0] == "usage_usec" {
 				if usec, err := strconv.ParseUint(fields[1], 10, 64); err == nil {
 					obs.CPUTicks = usec * defaultClockTicks / 1_000_000
+					obs.CPUSeconds = usec / 1_000_000
 				}
 				break
 			}

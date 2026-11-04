@@ -15,7 +15,7 @@ import (
 
 // BrokerVersion identifies this running broker image, never a file on disk.
 // The controller test enforces equality with its release version literal.
-const BrokerVersion = "0.6.0"
+const BrokerVersion = "0.7.0"
 
 func runHealth(ctx context.Context, args []string) ([]byte, error) {
 	if len(args) != 1 {
@@ -39,7 +39,7 @@ func runHealth(ctx context.Context, args []string) ([]byte, error) {
 		unitCtx, unitCancel := context.WithTimeout(ctx, 800*time.Millisecond)
 		defer unitCancel()
 		units := executorUnitsHealth(unitCtx)
-		return json.Marshal(map[string]any{"permits": permits, "units": units})
+		return json.Marshal(map[string]any{"permits": permits, "units": units, "recovery": recoveryHealth(executor.IntegrationMaintenanceFailures())})
 	case "docker_smoke":
 		return json.Marshal(dockerSmokeSelfTest(child))
 	case "host_events":
@@ -145,4 +145,15 @@ func parseRuntimeUS(value string) (uint64, error) {
 		return 0, errors.New("executor runtime limit unavailable")
 	}
 	return uint64(d / time.Microsecond), nil
+}
+
+// recoveryHealth turns consecutive failed integration recovery sweeps into a
+// health state: one slow sweep is noise, three in a row (~90 s) is degraded
+// (DIAG ACTIVE-01: health said OK while recovery failed for hours).
+func recoveryHealth(failed int64) map[string]any {
+	state := "ok"
+	if failed >= 3 {
+		state = "degraded"
+	}
+	return map[string]any{"state": state, "failed_sweeps": failed}
 }

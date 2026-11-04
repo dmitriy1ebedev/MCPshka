@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -241,6 +242,16 @@ func (l *Link) call(ctx context.Context, op string, params map[string]any, token
 		return nil
 	}
 	return json.Unmarshal(env.Result, dst)
+}
+
+// PublicURL is the paired port's public origin (may carry a path), read
+// from the local state without calling Lane; empty when not paired.
+func (l *Link) PublicURL() string {
+	s, err := l.load()
+	if err != nil || s.PortID == "" {
+		return ""
+	}
+	return strings.TrimSuffix(s.PublicURL, "/")
 }
 
 func (l *Link) load() (saved, error) {

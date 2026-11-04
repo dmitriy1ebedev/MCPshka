@@ -322,7 +322,7 @@ func validateSystemctl(cfg Config, args []string) error {
 
 // statusReadable admits the configured units and the fixed units the health
 // layer reads (systemdsvc.HealthUnits) and the units an executed approved
-// plan declared it installs; journals stay configured-only.
+// plan declared it installs; journals add only the health and own units.
 func statusReadable(cfg Config, unit string) bool {
 	return contains(cfg.SystemdStatus, unit) || slices.Contains(systemdsvc.HealthUnits, unit) || systemdsvc.NetworkStatusUnit(unit) || unitOwned(unit) || systemdsvc.OwnTransientUnit(unit)
 }
@@ -386,7 +386,10 @@ func validateJournalctl(cfg Config, args []string) error {
 			return fmt.Errorf("unsupported journal argument %q", arg)
 		}
 	}
-	if !validUnit(unit) || (!contains(cfg.SystemdStatus, unit) && !systemdsvc.OwnTransientUnit(unit)) {
+	// Journals follow the health surface too: diagd.service was readable by
+	// status and health but its journal was refused (DIAG ACTIVE-08, MCP-123).
+	// Network units and arbitrary journals stay closed.
+	if !validUnit(unit) || (!contains(cfg.SystemdStatus, unit) && !slices.Contains(systemdsvc.HealthUnits, unit) && !unitOwned(unit) && !systemdsvc.OwnTransientUnit(unit)) {
 		return errors.New("journal unit not allowlisted")
 	}
 	return nil
