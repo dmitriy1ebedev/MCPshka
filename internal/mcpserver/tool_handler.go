@@ -347,6 +347,16 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	before, err := r.evidence(ctx, tool.Name, input, nil, true)
 	auditBefore = before
 	if err != nil {
+		// Nothing ran yet: a fresh key is released, so the same call can be
+		// repeated once the probe works, instead of an UNKNOWN receipt that
+		// forbids both retry and a new key (MCP-132). A replayed pending key
+		// keeps its hold — the earlier attempt may have had an effect.
+		if begin.Fresh {
+			if discardErr := r.store.Discard(ledgerKey, operation, fingerprint); discardErr == nil {
+				phase = "rejected_no_effect"
+				return nil, nil, fmt.Errorf("before probe failed; nothing was done, the same call may be repeated: %w", err)
+			}
+		}
 		return nil, nil, fmt.Errorf("before probe failed; request held: %w", err)
 	}
 	if irreversible {

@@ -71,6 +71,9 @@ func (r *toolRegistry) validate() {
 			}
 		}
 	}
+	if gaps := r.allProbeGaps(); len(gaps) > 0 {
+		panic("mutation probes cannot be called: " + strings.Join(gaps, "; "))
+	}
 }
 func object(v any) (map[string]any, error) { return toolcontract.Object(v) }
 
@@ -139,6 +142,7 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 	if err != nil {
 		return contractEvidence{}, err
 	}
+	args = r.fillProbeArgs(probe, args, in)
 	return toolcontract.Observe(ctx, probe, args, r.readers[probe])
 }
 

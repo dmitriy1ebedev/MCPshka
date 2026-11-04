@@ -5,6 +5,7 @@
 
 | ID | Симптом | Причина | Исправлено |
 |---|---|---|---|
+| MCP-132 | `phase_checkpoint_record`: «before probe failed; request held: path is empty», ключ навсегда UNKNOWN | проба `phase_gate` без аргументов; сбой before-пробы не освобождал ключ | 0.7.2: аргументы проб по схеме, проверка всех контрактов при старте, освобождение ключа |
 | MCP-130 | `issue_update/accept/dispatch`: «before probe failed; request held: issue not found» | проба контракта `issue_get` вызывалась без `id` | 0.7.1: `ProbeArguments` передаёт `id` |
 | MCP-125 | `integration executor recovery: context deadline exceeded` почти каждый проход брокера | 60 закрытых запусков перепроверялись каждые 30 с (retire + sqlite3) в общем бюджете 10 с | 0.7.0: память закрытых, бюджет на запись, health `recovery` |
 | MCP-119 | `phase_gate(P26…P39)` PASS при «no checkpoint» | фаза без чекпоинта давала INFO, а не блокер; писателя чекпоинтов не было | 0.7.0: MISSING → BLOCKED, `phase_checkpoint_record` с доказательствами |
