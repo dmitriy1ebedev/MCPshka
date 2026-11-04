@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -40,3 +41,15 @@ func TestClientCatalogLegacySchemaEvidenceStaysUnknown(t *testing.T) {
 		t.Fatal("legacy names claimed schema evidence", view)
 	}
 }
+
+func TestClientCatalogNamesNewToolsAndChangedSchemas(t *testing.T) {
+	e := &ClientCatalogEntry{Tools: []string{"fs_read", "project_test"}, Schemas: map[string]string{"fs_read": "v1", "project_test": "old"}}
+	names := []string{"fs_read", "issue_get", "issue_list", "project_test"}
+	summary := changedCatalogSummary(e, names, map[string]string{"fs_read": "v1", "issue_get": "v2", "issue_list": "v2", "project_test": "new"})
+	for _, want := range []string{"new tools (2): issue_get, issue_list", "changed schemas (1): project_test"} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("catalog did not name stale actions: %s", summary)
+		}
+	}
+}
+

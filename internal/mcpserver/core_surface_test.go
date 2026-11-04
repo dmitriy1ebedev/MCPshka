@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -71,3 +72,38 @@ func TestPickServerByQuery(t *testing.T) {
 		}
 	}
 }
+
+func TestCoreNotifiesClientWhenToolCatalogChanges(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	// Empty registry deliberately tests HasTools even when no tool exists at Connect.
+	core := newCoreServer(&toolRegistry{catalog: map[string]*mcp.Tool{}, invokers: map[string]toolInvoker{}})
+	serverTransport, clientTransport := mcp.NewInMemoryTransports()
+	ss, err := core.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	changed := make(chan struct{}, 1)
+	c := mcp.NewClient(&mcp.Implementation{Name: "live-client", Version: "1"}, &mcp.ClientOptions{
+		ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) { changed <- struct{}{} },
+	})
+	session, err := c.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	mcp.AddTool(core, &mcp.Tool{Name: "new_tool"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{}, nil, nil
+	})
+	select {
+	case <-changed:
+	case <-ctx.Done():
+		t.Fatal("connected client did not receive tools/list_changed", ctx.Err())
+	}
+	page, err := session.ListTools(ctx, nil)
+	if err != nil || len(page.Tools) != 1 || page.Tools[0].Name != "new_tool" {
+		t.Fatalf("live client could not refresh changed catalog: %+v %v", page, err)
+	}
+}
+

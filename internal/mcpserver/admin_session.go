@@ -168,6 +168,7 @@ func registerAdminSessionTools(r *toolRegistry, files *filesystem.Service) {
 			Scope       string `json:"scope"`
 			Policy      string `json:"policy"`
 			Origin      string `json:"origin"`
+			ApprovalURL string `json:"approval_url"`
 			ExpiresAt   string `json:"expires_at"`
 		}](ctx, append([]string{"begin"}, adminBeginArgs(in.SessionID, owner, in.Purpose)...)...)
 		if err != nil {
@@ -183,7 +184,7 @@ func registerAdminSessionTools(r *toolRegistry, files *filesystem.Service) {
 				return nil, out, errors.New("administrative approval origin or ID mismatch")
 			}
 			// Short link: phone terminals wrap the full ID and open only part of it.
-			out.URL = origin + "/approval/" + prepared.TaskID[:8]
+			out.URL = prepared.ApprovalURL
 			out.ChallengeExpiresAt = prepared.ExpiresAt
 		}
 		return nil, out, nil

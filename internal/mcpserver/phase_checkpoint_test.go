@@ -1,7 +1,10 @@
 package mcpserver
 
 import (
+	"context"
 	"encoding/json"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -117,3 +120,65 @@ func TestPhaseCheckpointExpiryAndForeignHead(t *testing.T) {
 		t.Fatalf("valid checkpoint rejected: %+v", out.Checks)
 	}
 }
+
+func TestPhaseCheckpointMalformedCriterionRejectedBeforeReceiptMCP134(t *testing.T) {
+	// A structurally invalid criterion used to fail inside the writer, after
+	// r.store.Begin, leaving an UNKNOWN/PENDING receipt for a no-effect call.
+	c := catalogClient(t, nil)
+	key := "mcp134-invalid-then-corrected-criterion"
+	call := func(name string) string {
+		t.Helper()
+		out, err := c.CallTool(context.Background(), &mcp.CallToolParams{
+			Name: "phase_checkpoint_record",
+			Arguments: map[string]any{
+				"path": "/root/repos/diag", "phase": "P39", "idempotency_key": key,
+				"criteria": []any{map[string]any{"name": name, "status": "PENDING"}},
+			},
+		})
+		if err != nil {
+			return err.Error()
+		}
+		if out == nil {
+			return ""
+		}
+		var messages []string
+		for _, part := range out.Content {
+			if plain, ok := part.(*mcp.TextContent); ok {
+				messages = append(messages, plain.Text)
+			}
+		}
+		return strings.Join(messages, "\n")
+	}
+	bad := call("measured_B_T_N_F_acceptance")
+	if !strings.Contains(bad, "lowercase id") {
+		t.Fatalf("invalid criterion not rejected with typed validation: %s", bad)
+	}
+	// Changing the payload under the same key must not conflict with a
+	// stored receipt from a rejected call. A path error is acceptable here:
+	// catalogClient confines projects to its own ephemeral policy root.
+	good := call("measured_btnf_acceptance")
+	for _, forbidden := range []string{"outcome UNKNOWN", "idempotency key already used", "idempotency key reused", "idempotency fingerprint", "FENCED_UNKNOWN"} {
+		if strings.Contains(good, forbidden) {
+			t.Fatalf("invalid criterion allocated a pending receipt: %s", good)
+		}
+	}
+}
+
+func TestPhaseCheckpointShapeRejectsAllInvalidCriteriaBeforeIO(t *testing.T) {
+	base := PhaseCheckpointInput{Phase: "P39", Criteria: []PhaseCriterion{{Name: "soak_7d", Status: "PENDING"}}}
+	if err := validatePhaseCheckpointShape(base); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []PhaseCheckpointInput{
+		{Phase: "P39", Criteria: []PhaseCriterion{{Name: "Upper_Criterion", Status: "PENDING"}}},
+		{Phase: "P39", Criteria: []PhaseCriterion{{Name: "soak_7d", Status: "WAIVED"}}},
+		{Phase: "P39", Criteria: []PhaseCriterion{{Name: "soak_7d", Status: "PENDING", MinDurationSeconds: -1}}},
+		{Phase: "P39", Criteria: []PhaseCriterion{{Name: "soak_7d", Status: "PENDING", Note: strings.Repeat("n", 301)}}},
+		{Phase: "P39", Criteria: []PhaseCriterion{{Name: "soak_7d", Status: "PENDING"}}, ValidForHours: 2161},
+	} {
+		if err := validatePhaseCheckpointShape(bad); err == nil {
+			t.Fatalf("accepted invalid shape: %+v", bad)
+		}
+	}
+}
+

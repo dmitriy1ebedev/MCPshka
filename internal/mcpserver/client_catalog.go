@@ -227,6 +227,32 @@ func (c *clientCatalog) status(current []string, schemas ...map[string]string) C
 	return out
 }
 
+// changedCatalogSummary reports exact new and changed names rather than only
+// asking a stale MCP client to guess which tool it cannot see.
+func changedCatalogSummary(e *ClientCatalogEntry, current []string, schemas ...map[string]string) string {
+	var missing, changed []string
+	for _, name := range current {
+		if _, found := slices.BinarySearch(e.Tools, name); !found {
+			missing = append(missing, name)
+		} else if len(schemas) > 0 && len(e.Schemas) > 0 {
+			if now, ok := schemas[0][name]; ok && e.Schemas[name] != "" && e.Schemas[name] != now {
+				changed = append(changed, name)
+			}
+		}
+	}
+	parts := []string{}
+	for _, group := range []struct{ title string; names []string }{{"new tools", missing}, {"changed schemas", changed}} {
+		if len(group.names) > 0 {
+			names := group.names
+			if len(names) > 16 {
+				names = names[:16]
+			}
+			parts = append(parts, fmt.Sprintf("%s (%d): %s", group.title, len(group.names), strings.Join(names, ", ")))
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
 // hint is the sentence capabilities_bootstrap gives a client whose own last
 // listing misses tools.
 func (c *clientCatalog) hint(s mcp.Session, current []string, schemas ...map[string]string) string {
@@ -242,7 +268,7 @@ func (c *clientCatalog) hint(s mcp.Session, current []string, schemas ...map[str
 		return ""
 	}
 	if v.SchemaMismatch != nil && *v.SchemaMismatch {
-		return "CLIENT_SCHEMA_STALE: your client's listed tool schemas have changed; refresh the connector or use tool_resolve with the current revision and tool_invoke"
+		return fmt.Sprintf("CLIENT_SCHEMA_STALE: your client's listed schemas changed; %s. Refresh the connector or use tool_resolve with the current revision and tool_invoke", changedCatalogSummary(e, current, schemas...))
 	}
 	return fmt.Sprintf("your client's last tools/list (%s) lacks %d of %d tools, e.g. %s: refresh the connector, or call them via tool_invoke / exec_start command=mcpshka args=[\"tool-invoke\",\"<tool>\",\"<arguments JSON>\"]",
 		e.LastList.Format(time.RFC3339), v.MissingCount, len(current), strings.Join(v.Missing[:min(5, len(v.Missing))], ", "))

@@ -5,6 +5,12 @@
 
 | ID | Симптом | Причина | Исправлено |
 |---|---|---|---|
+| MCP-126 | CLIENT_SCHEMA_STALE: старый список инструментов не обновлялся | отсутствовал явный HasTools для динамического добавления, stale-подсказка не содержала списка изменений | 0.7.3: list_changed и дельта имён/схем; полное переподключение клиента отдельно |
+| MCP-127 | timeout 1944 с отвергался старым пределом 1800 | расходились потолки таймаутов | существующий фикс, регрессия 1800/1944/21600/21601 в 0.7.3 |
+| MCP-128 | Git proof overflow на большом репозитории | малый бюджет доказательства | существующий фикс, бюджет 2 MiB и тест 3000 файлов в 0.7.3 |
+| MCP-129 | после замены бинарников broker сохранил устаревшие лимиты PID1 | updater не сверял systemd drop-in | 0.7.3: root-owned resource drop-in с backup/rollback, независимый project_verify |
+| MCP-131 | Face ID approval URL с длинным task id | ссылка не использовала разрешаемый уникальный префикс | 0.7.3: короткий префикс + защита коллизий |
+| MCP-134 | неверный критерий phase_checkpoint_record оставлял PENDING | shape validation после idempotency Begin | 0.7.3: структурная проверка до Begin |
 | MCP-132 | `phase_checkpoint_record`: «before probe failed; request held: path is empty», ключ навсегда UNKNOWN | проба `phase_gate` без аргументов; сбой before-пробы не освобождал ключ | 0.7.2: аргументы проб по схеме, проверка всех контрактов при старте, освобождение ключа |
 | MCP-130 | `issue_update/accept/dispatch`: «before probe failed; request held: issue not found» | проба контракта `issue_get` вызывалась без `id` | 0.7.1: `ProbeArguments` передаёт `id` |
 | MCP-125 | `integration executor recovery: context deadline exceeded` почти каждый проход брокера | 60 закрытых запусков перепроверялись каждые 30 с (retire + sqlite3) в общем бюджете 10 с | 0.7.0: память закрытых, бюджет на запись, health `recovery` |

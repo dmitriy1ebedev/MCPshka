@@ -188,6 +188,7 @@ func registerRootTaskTools(r *toolRegistry, files *filesystem.Service) {
 			TaskID      string `json:"task_id"`
 			State       string `json:"state"`
 			Origin      string `json:"origin"`
+			ApprovalURL string `json:"approval_url"`
 			Scope       string `json:"scope"`
 			LiveSHA     string `json:"live_sha"`
 			StagedSHA   string `json:"staged_sha"`
@@ -199,7 +200,7 @@ func registerRootTaskTools(r *toolRegistry, files *filesystem.Service) {
 		if prepared.PlanVersion != 1 || prepared.State != "pending" || prepared.TaskID != in.TaskID {
 			return nil, out, errors.New("untrusted broker preparation")
 		}
-		out = RootTaskPasskeyResult{PlanVersion: prepared.PlanVersion, TaskID: prepared.TaskID, Scope: prepared.Scope, State: prepared.State, URL: prepared.Origin + "/approval/" + in.TaskID, LiveSHA: prepared.LiveSHA, StagedSHA: prepared.StagedSHA, ExpiresAt: prepared.ExpiresAt}
+		out = RootTaskPasskeyResult{PlanVersion: prepared.PlanVersion, TaskID: prepared.TaskID, Scope: prepared.Scope, State: prepared.State, URL: prepared.ApprovalURL, LiveSHA: prepared.LiveSHA, StagedSHA: prepared.StagedSHA, ExpiresAt: prepared.ExpiresAt}
 		return nil, out, nil
 	})
 	addTool(r, &mcp.Tool{Name: "root_task_authorize", Description: "Authorize one entire approved HA automation task with a single fresh Apple Passwords TOTP code. The code is consumed by the privileged broker, never stored in MCPshka receipts; all subsequent allowed task steps use task_id without repeating a code. Does NOT unlock an unrestricted root shell.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in RootTaskAuthorizeInput) (*mcp.CallToolResult, RootTaskResult, error) {

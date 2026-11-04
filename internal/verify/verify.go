@@ -108,7 +108,7 @@ func (s *Service) Verify(ctx context.Context, path, expectedVersion string) (Res
 		Root:            root,
 		Profile:         "mcpshka-native",
 		ExpectedVersion: expectedVersion,
-		Checks:          make([]Check, 0, 9),
+		Checks:          make([]Check, 0, 10),
 	}
 
 	status, err := s.git.Status(root, 16*1024)
@@ -151,6 +151,7 @@ func (s *Service) Verify(ctx context.Context, path, expectedVersion string) (Res
 
 	s.addService(ctx, &result, "mcpshka_service", "mcpshka.service")
 	s.addService(ctx, &result, "tunnel_service", "mcpshka-tunnel.service")
+	s.addBrokerResources(ctx, &result)
 
 	statusCode, body, err := s.get(ctx, "http://127.0.0.1:8765/healthz")
 	healthOK := err == nil && statusCode >= 200 && statusCode < 300 &&
@@ -216,6 +217,36 @@ func (s *Service) addService(ctx context.Context, result *Result, name, unit str
 		detail = bounded(err.Error(), 300)
 	}
 	result.add(name, ok, bounded(detail, 300))
+}
+
+// Broker resource drift must fail deployment acceptance. Replacing only the
+// controller and broker binary pair is insufficient if PID1 retains a stale
+// CPU or task ceiling after a guarded upgrade (MCP-129).
+func (s *Service) addBrokerResources(ctx context.Context, result *Result) {
+	out, err := s.run(ctx, "systemctl", "show", "--property=CPUQuotaPerSecUSec,CPUWeight,IOWeight,TasksMax", "mcpshka-broker.service")
+	if err != nil || len(out) > 4096 {
+		result.add("broker_resources", false, "systemd broker resource evidence unavailable")
+		return
+	}
+	values := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		name, value, ok := strings.Cut(line, "=")
+		if !ok || name == "" || value == "" {
+			result.add("broker_resources", false, "malformed systemd broker resource evidence")
+			return
+		}
+		if _, duplicate := values[name]; duplicate {
+			result.add("broker_resources", false, "ambiguous systemd broker resource evidence")
+			return
+		}
+		values[name] = value
+	}
+	want := map[string]string{"CPUQuotaPerSecUSec": "1s", "CPUWeight": "400", "IOWeight": "400", "TasksMax": "96"}
+	ok := len(values) == len(want)
+	for name, value := range want {
+		ok = ok && values[name] == value
+	}
+	result.add("broker_resources", ok, bounded(strings.TrimSpace(string(out)), 300))
 }
 
 func runCommand(parent context.Context, name string, args ...string) ([]byte, error) {

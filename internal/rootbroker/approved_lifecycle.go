@@ -181,7 +181,7 @@ func renewApproved(r ApprovedResult, now time.Time) (ApprovedResult, error) {
 	if err != nil {
 		return r, err
 	}
-	r.Approval, r.RenewedAt, r.Renewals = pub.Origin+"/approval/"+r.ID, &now, r.Renewals+1
+	r.Approval, r.RenewedAt, r.Renewals = approvalLink(pub.Origin, r.ID, now), &now, r.Renewals+1
 	return r, saveApproved(r)
 }
 

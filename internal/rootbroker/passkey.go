@@ -64,6 +64,7 @@ type passkeyPublic struct {
 	Policy      string          `json:"policy,omitempty"`
 	PlanVersion int             `json:"plan_version,omitempty"`
 	TaskID      string          `json:"task_id,omitempty"`
+	ApprovalURL string          `json:"approval_url,omitempty"`
 	State       string          `json:"state"`
 	Origin      string          `json:"origin"`
 	Options     json.RawMessage `json:"options,omitempty"`
@@ -265,12 +266,31 @@ func passkeyBegin(id, owner, liveHash, stageHash string) (passkeyPublic, error) 
 	if e = writeRootOnly(passkeySessionPath(id), p, true); e != nil {
 		return passkeyPublic{}, errors.New("task passkey session already exists")
 	}
-	return passkeyPublic{PlanVersion: rootTaskPlanVersion, TaskID: id, State: "pending", Origin: origin, Options: raw, ExpiresAt: p.ExpiresAt, Scope: p.Scope, LiveSHA: liveHash, StagedSHA: stageHash}, nil
+	return passkeyPublic{PlanVersion: rootTaskPlanVersion, TaskID: id, State: "pending", Origin: origin, ApprovalURL: approvalLink(origin, id, time.Now()), Options: raw, ExpiresAt: p.ExpiresAt, Scope: p.Scope, LiveSHA: liveHash, StagedSHA: stageHash}, nil
 }
 
 // approvalShortLen is the ID prefix used in links handed to the owner: phone
 // terminals wrap the full 32-character link and open only its first line.
 const approvalShortLen = 8
+
+// approvalLink uses the shortest unambiguous active prefix. It fails closed
+// to the full ID if the pending session cannot be resolved safely.
+func approvalLink(origin, id string, now time.Time) string {
+	return approvalLinkIn(taskRoot, origin, id, now)
+}
+
+func approvalLinkIn(dir, origin, id string, now time.Time) string {
+	if !validHex(id, 32) {
+		return ""
+	}
+	for n := approvalShortLen; n < len(id); n++ {
+		resolved, err := passkeyResolve(dir, id[:n], now)
+		if err == nil && resolved.TaskID == id {
+			return origin + "/approval/" + id[:n]
+		}
+	}
+	return origin + "/approval/" + id
+}
 
 // passkeyResolve maps a short link prefix, or "latest" for the bookmarked
 // /approval/ page, to one pending approval younger than passkeyPlanTTL. It

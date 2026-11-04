@@ -349,7 +349,7 @@ func prepareApproved(ctx context.Context, id, planJSON string) (ApprovedResult, 
 	if err != nil {
 		return ApprovedResult{}, err
 	}
-	r.Approval = pub.Origin + "/approval/" + id
+	r.Approval = approvalLink(pub.Origin, id, time.Now())
 	return annotateApproved(r, time.Now()), saveApproved(r)
 }
 

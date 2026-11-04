@@ -116,6 +116,9 @@ class PairedUpgradeTests(unittest.TestCase):
                 stack.enter_context(mock.patch.object(m,"GATE_SOURCE",root/"new-gate"))
                 stack.enter_context(mock.patch.object(m,"GUARDED_SOURCE",root/"new-guarded"))
                 stack.enter_context(mock.patch.object(m,"TARGETS",targets))
+                stack.enter_context(mock.patch.object(m,"BROKER_RESOURCES",root/"mcpshka-broker.service.d"/"90-mcpshka-release-resources.conf"))
+                stack.enter_context(mock.patch.object(m,"broker_resource_parent",lambda: (root/"mcpshka-broker.service.d").is_dir()))
+                stack.enter_context(mock.patch.object(m,"broker_resources_healthy",return_value=True))
                 stack.enter_context(mock.patch.object(m,"root_dir",lambda _:None))
                 stack.enter_context(mock.patch.object(m,"safe_deploy_lock",lambda _:True))
                 stack.enter_context(mock.patch.object(m,"prepare_heavy_queue"))
@@ -129,6 +132,7 @@ class PairedUpgradeTests(unittest.TestCase):
                 self.assertEqual(m.upgrade(False)["state"],"SUCCEEDED")
                 self.assertEqual(targets[0].read_bytes(),b"controller-new")
                 self.assertEqual(targets[1].read_bytes(),b"broker-new")
+                self.assertEqual((root/"mcpshka-broker.service.d"/"90-mcpshka-release-resources.conf").read_bytes(),m.BROKER_RESOURCE_TEXT)
                 with self.assertRaises((FileExistsError,ValueError)):
                     m.upgrade(False)
                 audit=root/"coordinated-upgrades"/plan["operation_id"]
@@ -136,6 +140,7 @@ class PairedUpgradeTests(unittest.TestCase):
                 self.assertTrue(list(audit.glob("*SUCCEEDED.json")))
                 self.assertEqual(m.journal_status(plan)["state"],"SUCCEEDED")
                 self.assertEqual(m.explicit_rollback()["state"],"ROLLED_BACK")
+                self.assertFalse((root/"mcpshka-broker.service.d"/"90-mcpshka-release-resources.conf").exists())
                 self.assertEqual([p.read_bytes() for p in targets],[b"controller-old",b"broker-old"])
                 self.assertEqual(m.explicit_rollback()["state"],"ROLLED_BACK")
 
@@ -171,6 +176,9 @@ class PairedUpgradeTests(unittest.TestCase):
                 stack.enter_context(mock.patch.object(m,"GATE_SOURCE",root/"new-gate"))
                 stack.enter_context(mock.patch.object(m,"GUARDED_SOURCE",root/"new-guarded"))
                 stack.enter_context(mock.patch.object(m,"TARGETS",targets))
+                stack.enter_context(mock.patch.object(m,"BROKER_RESOURCES",root/"mcpshka-broker.service.d"/"90-mcpshka-release-resources.conf"))
+                stack.enter_context(mock.patch.object(m,"broker_resource_parent",lambda: (root/"mcpshka-broker.service.d").is_dir()))
+                stack.enter_context(mock.patch.object(m,"broker_resources_healthy",return_value=True))
                 stack.enter_context(mock.patch.object(m,"root_dir",lambda _:None))
                 stack.enter_context(mock.patch.object(m,"safe_deploy_lock",lambda _:True))
                 stack.enter_context(mock.patch.object(m,"prepare_heavy_queue"))
@@ -183,6 +191,14 @@ class PairedUpgradeTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError,"rollback verified"):m.upgrade(False)
                 self.assertEqual([p.read_bytes() for p in targets],[b"controller-old",b"broker-old"])
                 self.assertTrue(list((root/"coordinated-upgrades"/plan["operation_id"]).glob("*ROLLED_BACK.json")))
+                self.assertFalse((root/"mcpshka-broker.service.d"/"90-mcpshka-release-resources.conf").exists())
+
+    def test_broker_resource_drift_fails_closed(self):
+        ok = b"CPUWeight=400\nCPUQuotaPerSecUSec=1s\nIOWeight=400\nTasksMax=96\n"
+        with mock.patch.object(m, "command", return_value=ok):
+            self.assertTrue(m.broker_resources_healthy())
+        with mock.patch.object(m, "command", return_value=ok.replace(b"TasksMax=96", b"TasksMax=32")):
+            self.assertFalse(m.broker_resources_healthy())
 
 if __name__=="__main__":
     unittest.main()

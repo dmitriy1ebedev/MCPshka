@@ -2,6 +2,7 @@ package protectedcore
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -71,3 +72,24 @@ func TestBrokerPackagingAllowsOnlyBoundedTrafficCapture(t *testing.T) {
 		t.Fatalf("invalid bundled DIAG helper: mode=%v size=%d", info.Mode(), info.Size())
 	}
 }
+
+func TestBrokerResourceUpgradeAndRollbackRegression(t *testing.T) {
+	root := brokerRepoRoot(t)
+	unit, err := os.ReadFile(filepath.Join(root, "packaging", "systemd", "mcpshka-broker.service"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, setting := range []string{"CPUQuota=100%\n", "CPUWeight=400\n", "IOWeight=400\n", "TasksMax=96\n"} {
+		if !strings.Contains(string(unit), setting) {
+			t.Fatalf("packaged broker resource contract missing %q", setting)
+		}
+	}
+	script := filepath.Join(root, "packaging", "native", "test_coordinated_upgrade.py")
+	cmd := exec.Command("python3", "-I", script)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "PYTHONDONTWRITEBYTECODE=1"}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("paired release resource, rollback and fail-closed regressions: %v: %s", err, out)
+	}
+}
+

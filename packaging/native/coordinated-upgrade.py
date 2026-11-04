@@ -23,6 +23,12 @@ BIN = Path("/root/repos/mcpshka/bin")
 PLAN = BIN / "mcpshka-coordinated-release.json"
 TARGETS = (Path("/usr/local/bin/mcpshka"), Path("/usr/local/libexec/mcpshka-broker"))
 SERVICES = ("mcpshka-broker.service", "mcpshka.service", "mcpshka-tunnel.service")
+# Release-owned drop-in only: never replace the owner's broker.json or
+# other systemd overrides. Existing bytes are journalled for exact rollback.
+BROKER_RESOURCES = Path("/etc/systemd/system/mcpshka-broker.service.d/90-mcpshka-release-resources.conf")
+BROKER_RESOURCE_TEXT = b"[Service]\nCPUQuota=100%\nCPUWeight=400\nIOWeight=400\nTasksMax=96\n"
+BROKER_RESOURCE_SHOW = {"CPUQuotaPerSecUSec": "1s", "CPUWeight": "400", "IOWeight": "400", "TasksMax": "96"}
+
 ROOT = Path("/var/lib/mcpshka-executor")
 AUDIT = ROOT / "coordinated-upgrades"
 LOCK = Path("/run/mcpshka-self-deploy.lock")
@@ -193,6 +199,87 @@ def replace(target, data):
         if os.path.exists(tmp):
             os.unlink(tmp)
 
+def broker_resource_parent():
+    parent = BROKER_RESOURCES.parent
+    base = parent.parent
+    for directory in (base,):
+        st = os.lstat(directory)
+        if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+            raise ValueError("unsafe broker systemd directory: HOLD")
+    try:
+        st = os.lstat(parent)
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != 0 or st.st_mode & 0o022:
+        raise ValueError("unsafe broker resource drop-in directory: HOLD")
+    return True
+
+
+def backup_broker_resources(work):
+    broker_resource_parent()
+    try:
+        old = read(BROKER_RESOURCES, owner=0, limit=4096)
+    except FileNotFoundError:
+        create(work / "broker.resources.absent", b"absent")
+    else:
+        create(work / "broker.resources.previous", old)
+
+
+def replace_broker_resources(data):
+    if not broker_resource_parent():
+        os.mkdir(BROKER_RESOURCES.parent, 0o755)
+        if not broker_resource_parent():
+            raise ValueError("failed to prepare broker unit drop-in: HOLD")
+    fd, tmp = tempfile.mkstemp(prefix=".mcpshka-resources-", dir=BROKER_RESOURCES.parent)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fchmod(f.fileno(), 0o644)
+            os.fsync(f.fileno())
+        os.replace(tmp, BROKER_RESOURCES)
+        sync_dir(BROKER_RESOURCES.parent)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def set_broker_resources():
+    # Never write the source unit, the privileged broker's JSON config, or
+    # any other operator drop-in. PID1 reload happens while services are fenced.
+    replace_broker_resources(BROKER_RESOURCE_TEXT)
+    command("/usr/bin/systemctl", "daemon-reload")
+
+
+def restore_broker_resources(work):
+    was_absent = (work / "broker.resources.absent").is_file()
+    old = None if was_absent else read(work / "broker.resources.previous", owner=0, limit=4096)
+    try:
+        current = read(BROKER_RESOURCES, owner=0, limit=4096)
+    except FileNotFoundError:
+        current = None
+    if current not in (BROKER_RESOURCE_TEXT, old):
+        raise ValueError("foreign broker resource change: HOLD")
+    if old is None and current is not None:
+        os.unlink(BROKER_RESOURCES)
+        sync_dir(BROKER_RESOURCES.parent)
+    elif old is not None and current != old:
+        replace_broker_resources(old)
+    command("/usr/bin/systemctl", "daemon-reload")
+
+
+def broker_resources_healthy():
+    out = command("/usr/bin/systemctl", "show", "--property=" + ",".join(BROKER_RESOURCE_SHOW), SERVICES[0])
+    lines = out.decode("ascii", "strict").splitlines()
+    observed = {}
+    for line in lines:
+        key, separator, value = line.partition("=")
+        if not separator or key in observed:
+            return False
+        observed[key] = value
+    return observed == BROKER_RESOURCE_SHOW
+
+
 def validate_images(p):
     images=tuple(read(Path(p[k+"_candidate"])) for k in ("controller","broker"))
     old=tuple(read(t,owner=0) for t in TARGETS)
@@ -274,6 +361,7 @@ def upgrade(check_only):
         create(work/"broker.previous",old[1])
         create(work/"gate.previous",previous_gate)
         create(work/"guarded.previous",previous_guarded)
+        backup_broker_resources(work)
         record(work,"BACKED_UP")
         if validate_images(p)[0]!=images:
             raise ValueError("candidate changed since backup")
@@ -302,11 +390,14 @@ def upgrade(check_only):
             replace(GUARDED_TARGET,guarded_candidate)
             replace(TARGETS[1],images[1])
             replace(TARGETS[0],images[0])
+            set_broker_resources()
             for s in SERVICES:
                 command("/usr/bin/systemctl","start",s)
             health(p["version"])
             if running_broker_hash() != p["broker_sha256"]:
                 raise RuntimeError("running broker executable hash mismatch")
+            if not broker_resources_healthy():
+                raise RuntimeError("running broker resource limits differ from release")
             if (sha(read(TARGETS[1],owner=0))!=p["broker_sha256"] or
                     sha(read(TARGETS[0],owner=0))!=p["controller_sha256"] or
                     sha(read(GATE_TARGET,owner=0))!=p["gate_sha256"] or
@@ -335,6 +426,8 @@ def upgrade(check_only):
                         if sha(saved)!=was:
                             raise ValueError("root helper rollback checksum mismatch")
                         replace(target,saved)
+                if swapped:
+                    restore_broker_resources(work)
                 for s in SERVICES:
                     command("/usr/bin/systemctl","start",s)
                 health(p["current_version"])
@@ -368,7 +461,7 @@ def journal_status(plan):
     observed = [sha(read(target,owner=0)) for target in TARGETS + (GATE_TARGET,GUARDED_TARGET)]
     expected_new = [plan["controller_sha256"],plan["broker_sha256"],plan["gate_sha256"],plan["guarded_helper_sha256"]]
     expected_old = [plan["current_controller_sha256"],plan["current_broker_sha256"],plan["current_gate_sha256"],plan["current_guarded_sha256"]]
-    if state == "SUCCEEDED" and observed == expected_new:
+    if state == "SUCCEEDED" and observed == expected_new and broker_resources_healthy():
         return retention_status({"state":"SUCCEEDED","version":plan["version"],"operation_id":plan["operation_id"]}, plan)
     if state == "ROLLED_BACK" and observed == expected_old:
         return {"state":"ROLLED_BACK","version":plan["current_version"],"operation_id":plan["operation_id"]}
@@ -426,6 +519,7 @@ def explicit_rollback():
                 if sha(read(target,owner=0)) not in (current,previous):
                     raise ValueError("foreign installed root helper: HOLD")
                 replace(target,raw)
+            restore_broker_resources(opdir)
             for service in SERVICES:
                 command("/usr/bin/systemctl","start",service)
             health(plan["current_version"])

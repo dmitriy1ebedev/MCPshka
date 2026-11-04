@@ -40,7 +40,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.7.2"
+const Version = "0.7.3"
 
 func makeNetworkStageStatus(control controlplane.Snapshot, lane laneprovider.Status, laneErr error, network networkops.StateDigest, networkErr error) NetworkStageStatusResult {
 	return toolcontract.MakeNetworkStageStatus(control, lane, laneErr, network, networkErr)
@@ -68,7 +68,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	if artifactManager == nil {
 		artifactManager = artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive)
 	}
-	s := mcp.NewServer(&mcp.Implementation{Name: "MCPshka", Version: Version}, &mcp.ServerOptions{Instructions: capabilityInstructions})
+	s := mcp.NewServer(&mcp.Implementation{Name: "MCPshka", Version: Version}, &mcp.ServerOptions{Instructions: capabilityInstructions, HasTools: true})
 	git := gitops.New(manager.Policy())
 	projects := project.New(manager.Policy())
 	profiles := projectprofile.New(manager.Policy())

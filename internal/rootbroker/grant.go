@@ -85,7 +85,7 @@ func grantBegin(scope, owner, id, binding, purpose string) (passkeyPublic, error
 	if e = writeRootOnly(passkeySessionPath(id), p, true); e != nil {
 		return passkeyPublic{}, errors.New("grant request already exists")
 	}
-	return passkeyPublic{PlanVersion: p.PlanVersion, TaskID: p.ID, State: "pending", Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, Purpose: p.Purpose}, nil
+	return passkeyPublic{PlanVersion: p.PlanVersion, TaskID: p.ID, State: "pending", Origin: origin, ApprovalURL: approvalLink(origin, id, time.Now()), Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, Purpose: p.Purpose}, nil
 }
 
 // grantFinish verifies the owner's assertion for the pending grant of scope.

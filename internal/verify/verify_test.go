@@ -54,6 +54,9 @@ func testVerifier(t *testing.T) (*Service, string) {
 
 	p := &policy.Policy{AllowedWorkdirs: []string{base}, DeniedCommands: map[string]struct{}{}}
 	run := func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name == "systemctl" && len(args) == 3 && args[0] == "show" && args[2] == "mcpshka-broker.service" {
+			return []byte("CPUQuotaPerSecUSec=1s\nCPUWeight=400\nIOWeight=400\nTasksMax=96\n"), nil
+		}
 		if name != "systemctl" || len(args) != 2 || args[0] != "is-active" {
 			return nil, fmt.Errorf("unexpected command %s %v", name, args)
 		}
@@ -108,13 +111,31 @@ func TestVerifyMCPshkaProductionHealthy(t *testing.T) {
 	if result.InstalledVersion != "0.1.a.25" || result.RollbackVersion != "0.1.a.24" {
 		t.Fatalf("versions: %+v", result)
 	}
-	if len(result.Checks) != 9 {
-		t.Fatalf("checks=%d want=9: %+v", len(result.Checks), result.Checks)
+	if len(result.Checks) != 10 {
+		t.Fatalf("checks=%d want=10: %+v", len(result.Checks), result.Checks)
 	}
 	for _, check := range result.Checks {
 		if !check.OK {
 			t.Fatalf("failed check: %+v", check)
 		}
+	}
+}
+
+func TestVerifyRejectsBrokerResourceDrift(t *testing.T) {
+	s, repo := testVerifier(t)
+	original := s.run
+	s.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "systemctl" && len(args) == 3 && args[0] == "show" {
+			return []byte("CPUQuotaPerSecUSec=500ms\nCPUWeight=400\nIOWeight=400\nTasksMax=32\n"), nil
+		}
+		return original(ctx, name, args...)
+	}
+	result, err := s.Verify(context.Background(), repo, "0.1.a.25")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.OK || findCheck(t, result, "broker_resources").OK {
+		t.Fatal("broker resource drift accepted", result)
 	}
 }
 

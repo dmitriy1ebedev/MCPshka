@@ -13,6 +13,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"mcpshka/internal/failure"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/jobs"
 )
@@ -48,7 +49,37 @@ type PhaseCheckpointOutput struct {
 
 var criterionName = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,63}$`)
 
+// validatePhaseCheckpointShape runs before a mutation receipt is allocated.
+// Rejecting a malformed criterion inside the handler left PENDING/UNKNOWN
+// even though no checkpoint had been written (MCP-134).
+func validatePhaseCheckpointShape(in PhaseCheckpointInput) error {
+	if !phaseID.MatchString(in.Phase) {
+		return errors.New("phase must be a short roadmap id like P02")
+	}
+	if len(in.Criteria) == 0 || len(in.Criteria) > 64 {
+		return errors.New("criteria: 1..64 entries")
+	}
+	if in.ValidForHours < 0 || in.ValidForHours > 2160 {
+		return errors.New("valid_for_hours: 0..2160")
+	}
+	for _, c := range in.Criteria {
+		status := strings.ToUpper(strings.TrimSpace(c.Status))
+		switch {
+		case !criterionName.MatchString(c.Name):
+			return fmt.Errorf("criterion %q: lowercase id like soak_7d", c.Name)
+		case status != "PASS" && status != "FAIL" && status != "PENDING":
+			return fmt.Errorf("criterion %s: status PASS, FAIL or PENDING (waivers belong to the owner)", c.Name)
+		case len(c.Note) > 300 || len(c.Evidence) > 200 || c.MinDurationSeconds < 0:
+			return fmt.Errorf("criterion %s: note ≤300, evidence ≤200 chars, duration ≥0", c.Name)
+		}
+	}
+	return nil
+}
+
 func recordPhaseCheckpoint(git *gitops.Service, manager *jobs.Manager, in PhaseCheckpointInput, now time.Time) (PhaseCheckpointOutput, error) {
+	if err := validatePhaseCheckpointShape(in); err != nil {
+		return PhaseCheckpointOutput{}, err
+	}
 	if !phaseID.MatchString(in.Phase) {
 		return PhaseCheckpointOutput{}, errors.New("phase must be a short roadmap id like P02")
 	}
@@ -86,7 +117,7 @@ func recordPhaseCheckpoint(git *gitops.Service, manager *jobs.Manager, in PhaseC
 		g := checkpointGate{Status: status, Evidence: strings.TrimSpace(c.Evidence), MinDurationSeconds: c.MinDurationSeconds, Note: c.Note, RecordedAt: now}
 		if status == "PASS" {
 			if problem := gateEvidenceProblem(manager, root, g); problem != "" {
-				return PhaseCheckpointOutput{}, fmt.Errorf("criterion %s: %s", c.Name, problem)
+				return PhaseCheckpointOutput{}, failure.Rejected("PHASE_EVIDENCE_INVALID", "phase_checkpoint.validate", fmt.Sprintf("criterion %s: %s", c.Name, problem), nil)
 			}
 		}
 		doc.Gates[c.Name] = g
@@ -126,6 +157,19 @@ func recordPhaseCheckpoint(git *gitops.Service, manager *jobs.Manager, in PhaseC
 }
 
 func registerPhaseCheckpointTool(registry *toolRegistry, manager *jobs.Manager, git *gitops.Service) {
+	// Structural admission precedes r.store.Begin. No-effects never create an
+	// UNKNOWN idempotency receipt; effectful errors remain fail-closed.
+	toolPreflights["phase_checkpoint_record"] = func(_ context.Context, input map[string]any) error {
+		raw, err := json.Marshal(input)
+		if err != nil {
+			return err
+		}
+		var in PhaseCheckpointInput
+		if err := json.Unmarshal(raw, &in); err != nil {
+			return fmt.Errorf("invalid checkpoint input: %w", err)
+		}
+		return validatePhaseCheckpointShape(in)
+	}
 	closed := false
 	addTool(registry, &mcp.Tool{
 		Name:        "phase_checkpoint_record",

@@ -48,7 +48,7 @@ func adminPasskeyBegin(id, owner, purpose string) (passkeyPublic, error) {
 		if err := validateAdminChallenge(previous, current, time.Now()); err != nil {
 			return passkeyPublic{}, err
 		}
-		return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "pending", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, Options: previous.Options, ExpiresAt: previous.ExpiresAt}, nil
+		return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "pending", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, ApprovalURL: approvalLink(origin, id, time.Now()), Options: previous.Options, ExpiresAt: previous.ExpiresAt}, nil
 	}
 	if raw, _, e := readFixedRegular(passkeySessionPath(id)); e == nil {
 		// The same session asked again after its 5-minute challenge lapsed:
@@ -60,7 +60,7 @@ func adminPasskeyBegin(id, owner, purpose string) (passkeyPublic, error) {
 		if p, err = reissueChallenge(p, created, time.Now()); err != nil {
 			return passkeyPublic{}, err
 		}
-		return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "pending", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt}, nil
+		return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "pending", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, ApprovalURL: approvalLink(origin, id, time.Now()), Options: p.Options, ExpiresAt: p.ExpiresAt}, nil
 	}
 	u, err := readPasskeyUser()
 	if err != nil {
@@ -78,7 +78,7 @@ func adminPasskeyBegin(id, owner, purpose string) (passkeyPublic, error) {
 	if err := writeRootOnly(passkeySessionPath(id), p, true); err != nil {
 		return passkeyPublic{}, errors.New("administrative challenge already exists; inspect status")
 	}
-	return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "pending", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, Options: raw, ExpiresAt: p.ExpiresAt}, nil
+	return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "pending", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, ApprovalURL: approvalLink(origin, id, time.Now()), Options: raw, ExpiresAt: p.ExpiresAt}, nil
 }
 
 // adminRenewAllowed lets a lapsed administrative challenge renew only within

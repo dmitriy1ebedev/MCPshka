@@ -64,3 +64,29 @@ func TestPasskeyResolveRejectsAmbiguousPrefix(t *testing.T) {
 		t.Fatalf("longer prefix: %+v %v", got, err)
 	}
 }
+
+func TestApprovalLinkUsesShortestUniquePrefix(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	a := "abcdef01" + strings.Repeat("1", 24)
+	b := "abcdef01" + strings.Repeat("2", 24)
+	origin := "https://example.test"
+	writeResolveSession(t, dir, passkeySession{ID: a, Scope: approvedScope, CreatedAt: now, ExpiresAt: now.Add(time.Minute)})
+	if got := approvalLinkIn(dir, origin, a, now); got != origin+"/approval/"+a[:8] {
+		t.Fatalf("single approval must be short: %s", got)
+	}
+	writeResolveSession(t, dir, passkeySession{ID: b, Scope: adminSessionScope, CreatedAt: now, ExpiresAt: now.Add(time.Minute)})
+	if got := approvalLinkIn(dir, origin, a, now); got != origin+"/approval/"+a[:9] {
+		t.Fatalf("colliding approval must use a unique prefix: %s", got)
+	}
+	if got := approvalLinkIn(dir, origin, b, now); got != origin+"/approval/"+b[:9] {
+		t.Fatalf("colliding peer must use unique prefix: %s", got)
+	}
+	if got := approvalLinkIn(t.TempDir(), origin, a, now); got != origin+"/approval/"+a {
+		t.Fatalf("unverified session must not advertise a broken short link: %s", got)
+	}
+	if got := approvalLinkIn(dir, origin, "invalid", now); got != "" {
+		t.Fatalf("invalid task id admitted: %s", got)
+	}
+}
+
