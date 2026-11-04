@@ -134,6 +134,55 @@ func TestQueueDropsTicketOnlyAfterKernelLockReleased(t *testing.T) {
 	}
 }
 
+func TestQueueReportsBlockingWorkAndWaitDuration(t *testing.T) {
+	q := Queue{Dir: t.TempDir(), Poll: time.Millisecond, Ready: func() (bool, string) { return true, "" }}
+	head, err := q.Enqueue("build:diag")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer head.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := head.Wait(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	waiting, err := q.Enqueue("test:lane")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer waiting.Close()
+	last, err := q.Enqueue("test:mcpshka")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer last.Close()
+	state, err := waiting.Status()
+	if err != nil || state.HeadLabel != "build:diag" || state.AheadCount != 1 || state.QueuedAt.IsZero() || state.WaitSeconds < 0 {
+		t.Fatalf("missing running queue head evidence: %+v %v", state, err)
+	}
+	state, err = last.Status()
+	if err != nil || state.HeadLabel != "build:diag" || state.AheadCount != 2 {
+		t.Fatalf("missing full FIFO evidence: %+v %v", state, err)
+	}
+	if err := head.Close(); err != nil {
+		t.Fatal(err)
+	}
+	state, err = last.Status()
+	if err != nil || state.HeadLabel != "test:lane" || state.AheadCount != 1 {
+		t.Fatalf("queued head not reported after worker completion: %+v %v", state, err)
+	}
+	if err := waiting.Wait(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := waiting.Close(); err != nil {
+		t.Fatal(err)
+	}
+	state, err = last.Status()
+	if err != nil || state.AheadCount != 0 || state.HeadLabel != "" {
+		t.Fatalf("stale queue head after release: %+v %v", state, err)
+	}
+}
+
 func TestClosingTicketDoesNotRecreateRetiredStorage(t *testing.T) {
 	q := Queue{Dir: filepath.Join(t.TempDir(), "retired"), Ready: func() (bool, string) { return true, "" }}
 	ticket, err := q.Enqueue("finished")

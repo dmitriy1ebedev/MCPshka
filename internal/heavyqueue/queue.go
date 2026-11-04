@@ -20,13 +20,18 @@ import (
 const Directory = "/var/lib/mcpshka/heavy-queue"
 
 type Status struct {
-	Scope     string    `json:"scope,omitempty"`
-	Parent    string    `json:"parent,omitempty"`
-	State     string    `json:"state"`
-	Reason    string    `json:"reason,omitempty"`
-	Position  int       `json:"position,omitempty"`
-	Label     string    `json:"label"`
-	RunningAt time.Time `json:"running_at,omitempty"`
+	Scope              string    `json:"scope,omitempty"`
+	Parent             string    `json:"parent,omitempty"`
+	State              string    `json:"state"`
+	Reason             string    `json:"reason,omitempty"`
+	Position           int       `json:"position,omitempty"`
+	Label              string    `json:"label"`
+	RunningAt          time.Time `json:"running_at,omitempty"`
+	QueuedAt           time.Time `json:"queued_at,omitempty"`
+	WaitSeconds        int64     `json:"wait_seconds,omitempty"`
+	AheadCount         int       `json:"ahead_count,omitempty"`
+	HeadLabel          string    `json:"head_label,omitempty"`
+	HeadRunningSeconds int64     `json:"head_running_seconds,omitempty"`
 }
 type Queue struct {
 	Dir   string
@@ -118,7 +123,7 @@ func (q Queue) EnqueueScoped(label, scope string) (*Ticket, error) {
 		f.Close()
 		return nil, err
 	}
-	t := &Ticket{q: q, File: f, name: name, status: Status{State: "QUEUED", Reason: "waiting for admission", Label: label, Scope: scope}}
+	t := &Ticket{q: q, File: f, name: name, status: Status{State: "QUEUED", Reason: "waiting for admission", Label: label, Scope: scope, QueuedAt: time.Now().UTC()}}
 	if err = t.save(); err != nil {
 		os.Remove(filepath.Join(q.Dir, t.name))
 		t.File.Close()
@@ -265,6 +270,34 @@ func (t *Ticket) inspect(admit bool) (Status, error) {
 	}
 	if !found {
 		return s, errors.New("queue ticket disappeared")
+	}
+	// Give callers actionable, bounded evidence about the head of the FIFO.
+	// Only running work or tickets earlier in the queue block admission;
+	// an idle agent already admitted to the queue is not a blocker.
+	for i, n := range names {
+		if n == t.name {
+			continue
+		}
+		x := states[i]
+		if x.State == "RUNNING" {
+			if !blocks(x) {
+				continue
+			}
+		} else {
+			if n > t.name || (parent != "" && (x.Scope != s.Scope || strings.HasPrefix(x.Label, "agent:"))) {
+				continue
+			}
+		}
+		s.AheadCount++
+		if s.HeadLabel == "" {
+			s.HeadLabel = x.Label
+			if x.State == "RUNNING" && !x.RunningAt.IsZero() {
+				s.HeadRunningSeconds = int64(time.Since(x.RunningAt).Seconds())
+			}
+		}
+	}
+	if !s.QueuedAt.IsZero() {
+		s.WaitSeconds = int64(time.Since(s.QueuedAt).Seconds())
 	}
 	s.Position = position
 	s.Reason = "another heavy task is running or ahead in FIFO"

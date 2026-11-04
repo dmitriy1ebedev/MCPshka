@@ -208,10 +208,8 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 	}
 
 	activity := manager.RegistrySummary(32)
-	for _, j := range activity.Jobs {
-		if j.State == jobs.Unknown {
-			add(TriageProblem{Severity: "warning", Kind: "job", Subject: j.ID, Evidence: "MCPshka job in UNKNOWN", Action: &TriageAction{Tool: "job_status", Args: map[string]any{"job_id": j.ID}, Approval: "none"}, Note: "job_status reconciles; never replay the original call"})
-		}
+	for _, problem := range activityProblems(activity) {
+		add(problem)
 	}
 
 	for _, p := range kernelLinkProtection(procSysRoot) {
@@ -244,6 +242,28 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 		out.NextAction = fmt.Sprintf("%s %v for %s, then call host_triage again", a.Tool, a.Args, out.Problems[0].Subject)
 	default:
 		out.NextAction = "report " + out.Problems[0].Subject + " to the owner"
+	}
+	return out
+}
+
+// activityProblems makes incomplete job evidence visible. RegistrySummary is
+// bounded, but UnknownCount is computed across the entire live registry; an
+// UNKNOWN beyond the first page must not become a false healthy=true result.
+func activityProblems(activity jobs.ProjectActivity) []TriageProblem {
+	var out []TriageProblem
+	visibleUnknown := 0
+	for _, j := range activity.Jobs {
+		if j.State != jobs.Unknown {
+			continue
+		}
+		visibleUnknown++
+		out = append(out, TriageProblem{Severity: "warning", Kind: "job", Subject: j.ID, Evidence: "MCPshka job in UNKNOWN", Action: &TriageAction{Tool: "job_status", Args: map[string]any{"job_id": j.ID}, Approval: "none"}, Note: "job_status reconciles; never replay the original call"})
+	}
+	if activity.UnknownCount > visibleUnknown {
+		out = append(out, TriageProblem{Severity: "warning", Kind: "jobs_evidence", Subject: "MCPshka job registry", Evidence: fmt.Sprintf("%d UNKNOWN jobs are outside the bounded page", activity.UnknownCount-visibleUnknown), Action: &TriageAction{Tool: "health_snapshot", Args: map[string]any{}, Approval: "none"}, Note: "do not declare the executor healthy from a partial page"})
+	}
+	if activity.Truncated {
+		out = append(out, TriageProblem{Severity: "warning", Kind: "jobs_evidence", Subject: "MCPshka job registry", Evidence: fmt.Sprintf("bounded registry page contains %d of %d active jobs", len(activity.Jobs), activity.Count), Action: &TriageAction{Tool: "health_snapshot", Args: map[string]any{}, Approval: "none"}, Note: "incomplete job evidence; inspect individual job_status for affected jobs"})
 	}
 	return out
 }
