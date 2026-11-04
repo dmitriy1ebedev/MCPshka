@@ -22,6 +22,8 @@ func TestArgvFixedScripts(t *testing.T) {
 		{"gitflic", "status", Root + "/packaging/forges/extra_forge.py gitflic status --commit " + sha},
 		{"github", "publish", Root + "/packaging/forges/extra_forge.py github publish --commit " + sha},
 		{"github", "mirror", Root + "/packaging/forges/extra_forge.py github mirror --commit " + sha},
+		{"github", "pr", Root + "/packaging/forges/extra_forge.py github pr --commit " + sha},
+		{"moshub", "rerun", Root + "/packaging/moshub/ci_status.py " + sha + " --rerun"},
 	} {
 		argv, err := Argv(tc.provider, tc.mode, sha)
 		if err != nil {
@@ -35,7 +37,7 @@ func TestArgvFixedScripts(t *testing.T) {
 
 func TestArgvRejects(t *testing.T) {
 	for _, tc := range [][3]string{
-		{"moshub", "rerun", sha}, {"github", "rerun", sha}, {"gitflic", "mirror", sha}, {"sourcecraft", "rerun", sha}, {"gitverse", "push", sha}, {"moshub", "publish", "HEAD"},
+		{"gitverse", "pr", sha}, {"github", "rerun", sha}, {"gitflic", "mirror", sha}, {"sourcecraft", "rerun", sha}, {"gitverse", "push", sha}, {"moshub", "publish", "HEAD"},
 		{"gitverse", "publish", sha[:12]}, {"gitverse", "publish", strings.ToUpper(sha)},
 		{"gitverse", "publish", sha + " --force"}, {"../gitverse", "publish", sha},
 	} {

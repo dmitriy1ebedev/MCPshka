@@ -66,3 +66,28 @@ class StatusTests(unittest.TestCase):
             m.observe(SHA, TREE, SNAP, wrong_branch)
         with self.assertRaises(OSError):
             m.observe(SHA, TREE, SNAP, lambda _: (_ for _ in ()).throw(OSError("offline")))
+
+    def test_retry_posts_only_for_a_valid_pipeline(self):
+        from unittest import mock
+        sent = {}
+
+        class Resp:
+            status = 201
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        class Opener:
+            def open(self, req, timeout):
+                sent.update(url=req.full_url, method=req.get_method())
+                return Resp()
+
+        with mock.patch.object(m, "private_file", return_value=b"tok"), mock.patch.object(m.urllib.request, "build_opener", return_value=Opener()):
+            m.retry(123)
+        self.assertEqual(sent, {"url": "https://hub.mos.ru/api/v4/projects/87912/pipelines/123/retry", "method": "POST"})
+        with self.assertRaises(RuntimeError):
+            m.retry(0)
+

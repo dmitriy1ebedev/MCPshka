@@ -4,7 +4,9 @@ import argparse
 import json
 import re
 import sys
+import urllib.error
 import urllib.parse
+import urllib.request
 
 import importlib.util
 from pathlib import Path
@@ -15,6 +17,7 @@ _spec = importlib.util.spec_from_file_location("moshub_snapshot", Path(__file__)
 _snapshot = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_snapshot)
 REPO, SHA_RE, api, git = _snapshot.REPO, _snapshot.SHA_RE, _snapshot.api, _snapshot.git
+private_file, TOKEN, NoRedirect = _snapshot.private_file, _snapshot.TOKEN, _snapshot.NoRedirect
 snapshot_commit, verify_private_project = _snapshot.snapshot_commit, _snapshot.verify_private_project
 
 RUNNING = {"created", "waiting_for_resource", "preparing", "pending", "running", "scheduled"}
@@ -83,9 +86,25 @@ def observe(source_sha, tree, snapshot_sha, request=api):
     return evaluate(source_sha, tree, snapshot_sha, pipelines, jobs)
 
 
+def retry(pipeline_id):
+    """Retry the failed jobs of one pipeline (a flaky runner, not a code fix)."""
+    require(type(pipeline_id) is int and pipeline_id > 0)
+    token = private_file(TOKEN, 4096).strip()
+    require(token and b"\n" not in token and b"\r" not in token)
+    req = urllib.request.Request(f"https://hub.mos.ru/api/v4/projects/87912/pipelines/{pipeline_id}/retry",
+                                 headers={"PRIVATE-TOKEN": token.decode("ascii")}, method="POST")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+    try:
+        with opener.open(req, timeout=12) as response:
+            require(response.status in (200, 201))
+    except urllib.error.HTTPError:
+        raise RuntimeError("moshub_retry_refused") from None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source_sha")
+    parser.add_argument("--rerun", action="store_true", help="retry the snapshot pipeline if it failed")
     args = parser.parse_args()
     result = {"provider": "moshub", "source_sha": args.source_sha, "tree": None,
               "state": "failed", "jobs": {}}
@@ -96,10 +115,17 @@ def main():
         snap = snapshot_commit(args.source_sha, tree)
         verify_private_project()
         result = observe(args.source_sha, tree, snap)
+        if args.rerun:
+            if result["state"] != "failed" or "pipeline_id" not in result:
+                result["rerun"] = "not_needed"
+                print(json.dumps(result, sort_keys=True))
+                return 0
+            retry(result["pipeline_id"])
+            result.update(state="running", rerun="retried")
     except Exception:
         result["error"] = "moshub_ci_unverified"
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["state"] == "passed" else 1
+    return 0 if result["state"] == "passed" or result.get("rerun") == "retried" else 1
 
 
 if __name__ == "__main__":

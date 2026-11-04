@@ -53,12 +53,14 @@ func Argv(provider, mode, commit string) ([]string, error) {
 		return py("moshub/snapshot.py", mode, "--commit", commit), nil
 	case "moshub/status":
 		return py("moshub/ci_status.py", commit), nil
+	case "moshub/rerun":
+		return py("moshub/ci_status.py", commit, "--rerun"), nil
 	case "sourcecraft/plan", "sourcecraft/publish", "sourcecraft/status", "sourcecraft/mirror",
 		"gitflic/plan", "gitflic/publish", "gitflic/status",
 		"github/plan", "github/publish", "github/status", "github/mirror", "github/pr":
 		return py("forges/extra_forge.py", provider, mode, "--commit", commit), nil
 	}
-	return nil, errors.New("provider must be gitverse, moshub, sourcecraft, gitflic or github and mode plan, publish or status (mirror: gitverse, sourcecraft, github; rerun: gitverse; pr: github)")
+	return nil, errors.New("provider must be gitverse, moshub, sourcecraft, gitflic or github and mode plan, publish or status (mirror: gitverse, sourcecraft, github; rerun: gitverse, moshub; pr: github)")
 }
 
 // Run executes one script and returns its bounded JSON stdout and exit code.

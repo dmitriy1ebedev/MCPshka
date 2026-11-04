@@ -15,7 +15,7 @@ import (
 
 type ForgeCIInput struct {
 	Provider       string `json:"provider" jsonschema:"gitverse, moshub, sourcecraft, gitflic or github — interchangeable CI sites; github pushes as the mcpshka service user over HTTPS with its own token."`
-	Mode           string `json:"mode" jsonschema:"plan (local identity only), publish (push the immutable snapshot mcpshka-snapshots/<commit>, which starts that site's CI) or status (read that site's CI for the snapshot); gitverse rerun dispatches snapshot-contracts on the immutable snapshot branch; gitverse/sourcecraft/github mirror fast-forwards that site's main to this commit, which must be local main (never forced); github pr opens the pull request into main that GitHub's gating workflows need."`
+	Mode           string `json:"mode" jsonschema:"plan (local identity only), publish (push the immutable snapshot mcpshka-snapshots/<commit>, which starts that site's CI) or status (read that site's CI for the snapshot); gitverse rerun dispatches snapshot-contracts on the immutable snapshot branch, moshub rerun retries a failed snapshot pipeline; gitverse/sourcecraft/github mirror fast-forwards that site's main to this commit, which must be local main (never forced); github pr opens the pull request into main that GitHub's gating workflows need."`
 	Commit         string `json:"commit" jsonschema:"Full 40-hex SHA of any commit in the canonical MCPshka repository, including worktree branches."`
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key; reusing it returns the original job."`
 	LeaseToken     string `json:"lease_token,omitempty" jsonschema:"Optional current interactive lease token: the holder may run CI jobs in its own leased project."`
