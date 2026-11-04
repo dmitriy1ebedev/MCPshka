@@ -5,7 +5,10 @@ MCPshka is a small remote-control agent for AI clients and personal automation.
 The goal is not to clone a general remote desktop product. The goal is to provide a predictable, bounded and auditable control plane for Linux hosts, especially small always-on ARM64 systems.
 
 
-## Текущий выпуск: 0.5.1 (2026-11-03)
+## Текущий выпуск: 0.6.0 (2026-11-04)
+
+- **Гибкая перегрузка**: занятость хоста — по сглаженному числу готовых процессов с гистерезисом, а не по load1; broker под нагрузкой сужает окно запросов и отвечает `BROKER_BUSY` вместо размыкания цепи.
+- **GitHub CI**: `integration_ship evidence=ci` — полноценная замена GitVerse (снимок, PR, ожидание прогона).
 
 - **«Подключения»** (`https://<портал>/connections`, ссылка в `owner_portal`): один Face ID с телефона. Токены GitHub/GitVerse/MosHub/SourceCraft/GitFlic/Home Assistant/Telegram/Claude проверяются у провайдера; Google Диск, Яндекс Диск, Dropbox и OneDrive подключаются кнопкой «Подключить» без своих OAuth-приложений; Mail.ru, WebDAV, S3, ntfy, Tailscale, Cloudflare, restic — формы с проверкой; Codex — вход по одноразовому коду. Секреты только записываются.
 - **Face ID-подтверждения**: ссылки короткие (`https://<портал>/approval/<8 символов>`), а `https://<портал>/approval/` без номера открывает последнее ожидающее подтверждение — удобно держать закладкой на телефоне.
