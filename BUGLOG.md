@@ -11,6 +11,8 @@
 | MCP-129 | после замены бинарников broker сохранил устаревшие лимиты PID1 | updater не сверял systemd drop-in | 0.7.3: root-owned resource drop-in с backup/rollback, независимый project_verify |
 | MCP-131 | Face ID approval URL с длинным task id | ссылка не использовала разрешаемый уникальный префикс | 0.7.3: короткий префикс + защита коллизий |
 | MCP-134 | неверный критерий phase_checkpoint_record оставлял PENDING | shape validation после idempotency Begin | 0.7.3: структурная проверка до Begin |
+| MCP-136 | integration_ship: ключ воркера навсегда UNKNOWN после PROJECT_BUSY | PROJECT_BUSY был простым HOLD, квитанция оставалась PENDING | 0.7.3: PROJECT_BUSY — no-effect, ключ освобождается |
+| MCP-135 | fs_patch PENDING/UNKNOWN после CONTEXT_DEADLINE (budget_ms=0) | обработчик стартовал с истёкшим ctx; PENDING без способа сверки | 0.7.3: проверка ctx до обработчика; CAS-доказательство по SHA файла снимает PENDING при повторе |
 | MCP-132 | `phase_checkpoint_record`: «before probe failed; request held: path is empty», ключ навсегда UNKNOWN | проба `phase_gate` без аргументов; сбой before-пробы не освобождал ключ | 0.7.2: аргументы проб по схеме, проверка всех контрактов при старте, освобождение ключа |
 | MCP-130 | `issue_update/accept/dispatch`: «before probe failed; request held: issue not found» | проба контракта `issue_get` вызывалась без `id` | 0.7.1: `ProbeArguments` передаёт `id` |
 | MCP-125 | `integration executor recovery: context deadline exceeded` почти каждый проход брокера | 60 закрытых запусков перепроверялись каждые 30 с (retire + sqlite3) в общем бюджете 10 с | 0.7.0: память закрытых, бюджет на запись, health `recovery` |

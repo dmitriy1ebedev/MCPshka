@@ -10,6 +10,8 @@
 - **MCP-129** — обновление отдельного root-owned systemd drop-in ресурсов брокера (`CPUQuota=100%`, `CPUWeight=400`, `IOWeight=400`, `TasksMax=96`) в guarded coordinated-upgrade. Старые байты/отсутствие файла архивируются и восстанавливаются при rollback; `broker.json` не меняется. `project_verify` сверяет значения PID1.
 - **MCP-131** — Face ID ссылки с кратчайшим уникальным префиксом от 8 hex, при коллизии удлиняются; full task ID остаётся в отдельном поле.
 - **MCP-134** — проверка формы `phase_checkpoint_record` перед mutation receipt, чтобы ошибочный критерий не создавал `PENDING`.
+- **MCP-136** — `PROJECT_BUSY` и «job admission in progress» (`jobs.WithIdleProject`) теперь `failure.RejectedAs` (no-effect): все вызывающие делают до охранника только чтение, поэтому квитанция освобождается и тот же вызов повторяется. Раньше фиксированный ключ воркера `integration_ship` оставался PENDING навсегда.
+- **MCP-135** — `tool_handler`: истёкший ctx до запуска обработчика → `CONTEXT_DEADLINE` без эффекта, ключ свободен. PENDING-квитанция `fs_patch`/`fs_write` снимается повтором того же вызова, если файл всё ещё на `expected_sha256` (или отсутствует при создании) и в процессе нет другого живого вызова с этим ключом (`internal/mcpserver/reconcile.go`); внутренняя квитанция `runIdempotent` снимается вместе с ней. Прочие инструменты остаются fail-closed.
 
 ## Проверка и распространение
 

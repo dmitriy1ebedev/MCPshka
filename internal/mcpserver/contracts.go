@@ -25,6 +25,7 @@ var mutationContracts = toolcontract.Contracts
 type probeHandler func(context.Context, map[string]any) (any, error)
 type toolRegistry struct {
 	shipRuns        sync.Map
+	inflight        keyClaims
 	catalog         map[string]*mcp.Tool
 	catalogRevision string
 	policyRevision  string

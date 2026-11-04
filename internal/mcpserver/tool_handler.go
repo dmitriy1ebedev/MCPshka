@@ -275,6 +275,7 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 			return nil, nil, errors.New("APPROVAL_REQUIRED: create mutation_approval_request and obtain a local administrative grant")
 		}
 	}
+	defer r.inflight.claim(ledgerKey)()
 	begin, err := r.store.Begin(ledgerKey, operation, fingerprint)
 	if err != nil {
 		return nil, nil, err
@@ -286,7 +287,15 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 			return nil, nil, err
 		}
 		replayPending = state == idempotency.Pending && c.ReplayPending
-		if state != idempotency.Completed && !replayPending {
+		// The resource itself proves the earlier attempt left no effect: free
+		// the key and run this same call afresh (MCP-135).
+		if state == idempotency.Pending && !replayPending && r.provenNoEffect(tool.Name, ledgerKey, input) && r.store.Discard(ledgerKey, operation, fingerprint) == nil {
+			r.releaseInner(tool.Name, input)
+			if begin, err = r.store.Begin(ledgerKey, operation, fingerprint); err != nil {
+				return nil, nil, err
+			}
+		}
+		if !begin.Fresh && state != idempotency.Completed && !replayPending {
 			return nil, nil, errors.New("contract outcome UNKNOWN; use mutation_probe; do not retry with a new key")
 		}
 	}
@@ -358,6 +367,14 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 			}
 		}
 		return nil, nil, fmt.Errorf("before probe failed; request held: %w", err)
+	}
+	// A request whose budget is already spent must not start the handler: it
+	// would fail mid-way and leave an UNKNOWN receipt (MCP-135).
+	if ctxErr := ctx.Err(); ctxErr != nil && begin.Fresh {
+		if discardErr := r.store.Discard(ledgerKey, operation, fingerprint); discardErr == nil {
+			phase = "rejected_no_effect"
+			return nil, nil, failure.RejectedAs(failure.Deadline, "CONTEXT_DEADLINE", "mcpserver.tool_handler", "request budget was spent before the tool ran; nothing was done — repeat the same call", ctxErr)
+		}
 	}
 	if irreversible {
 		if _, err = r.approvals.ConsumeWithPlan(token, "mcp:"+tool.Name, []string{fingerprint}, "/root/repos/mcpshka", fingerprint); err != nil {

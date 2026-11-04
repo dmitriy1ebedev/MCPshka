@@ -362,6 +362,13 @@ func TestManagedWorkflowHandoffAcrossMCPSessions(t *testing.T) {
 	if err != nil || !blocked.IsError {
 		t.Fatalf("competing writer not fenced: %+v %v", blocked, err)
 	}
+	// PROJECT_BUSY is a no-effect refusal (MCP-136): the same call may be
+	// repeated, but while the project is busy the repeat is fenced again and
+	// never starts a second worker.
+	busyReplay, err := cs2.CallTool(ctx, &mcp.CallToolParams{Name: "project_run", Arguments: other})
+	if err != nil || !busyReplay.IsError {
+		t.Fatalf("repeat of a fenced writer was admitted while busy: %+v %v", busyReplay, err)
+	}
 	// Release the worker only after the competing writer has been fenced.
 	releaseWorker()
 	deadline := time.Now().Add(5 * time.Second)
@@ -386,12 +393,6 @@ func TestManagedWorkflowHandoffAcrossMCPSessions(t *testing.T) {
 	rec, err := leases.RecoverManaged(root, manager, deployments)
 	if err != nil || !rec.Released {
 		t.Fatalf("lease was not recovered after actual job exit: %+v %v", rec, err)
-	}
-	// A rejected request retains its idempotent failure receipt; it must never
-	// turn into an unreviewed mutation merely because the lease later expired.
-	failedReplay, err := cs2.CallTool(ctx, &mcp.CallToolParams{Name: "project_run", Arguments: other})
-	if err != nil || !failedReplay.IsError {
-		t.Fatalf("previously rejected retry was silently activated: %+v %v", failedReplay, err)
 	}
 	nextArgs := map[string]any{
 		"path": root, "workflow": "check", "managed": true,

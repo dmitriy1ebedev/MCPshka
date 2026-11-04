@@ -136,7 +136,7 @@ func (m *Manager) WithIdleProject(root string, action func() error) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.starting != 0 {
-		return errors.New("job admission in progress: HOLD")
+		return failure.RejectedAs(failure.OwnerBusy, "PROJECT_BUSY", "jobs.WithIdleProject", "job admission in progress; nothing was written — repeat the same call shortly", nil)
 	}
 	for _, j := range m.jobs {
 		if inProject(j.Workdir, root) && pendingWriter(j) {
@@ -148,9 +148,12 @@ func (m *Manager) WithIdleProject(root string, action func() error) error {
 
 // projectBusy is a refusal before any effect: the scope is busy with a named
 // job. It was FENCED_UNKNOWN/HOLD_REASON_UNCLASSIFIED before, which read as
-// "maybe written" (DIAG ACTIVE-04, MCP-121).
+// "maybe written" (DIAG ACTIVE-04, MCP-121). It is marked no-effect so the
+// mutation receipt is released and the same call (same key) can be repeated:
+// as a plain HOLD it left integration_ship's fixed worker key PENDING
+// forever (MCP-136).
 func projectBusy(j *Job) error {
-	e := failure.NewHold(failure.OwnerBusy, "PROJECT_BUSY", "jobs.WithIdleProject", "project job still pending: "+j.ID+" is "+string(j.State)+"; nothing was written — wait for it, then repeat with a NEW idempotency_key", nil)
+	e := failure.RejectedAs(failure.OwnerBusy, "PROJECT_BUSY", "jobs.WithIdleProject", "project job still pending: "+j.ID+" is "+string(j.State)+"; nothing was written — wait for it, then repeat the same call", nil)
 	e.NextSafeAction = failure.Action{Tool: "job_wait", Arguments: map[string]any{"job_id": j.ID}}
 	return e
 }
