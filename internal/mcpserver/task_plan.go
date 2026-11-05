@@ -49,7 +49,7 @@ func (r *toolRegistry) taskPlan(ctx context.Context, in TaskPlanInput) (TaskPlan
 		if len(preferred) > 0 && preferred[0] == "release_prepare" {
 			// A release is one guarded workflow, not a single low-level command.
 			// Planning these names grants no CI, lease, admin or deploy authority.
-			steps = []string{"project_context", "integration_ship", "release_prepare", "release_status", "project_deploy", "project_deploy_status", "project_verify"}
+			steps = []string{"project_context", "integration_ship", "integration_approve", "integration_ship", "release_prepare", "release_status", "project_deploy", "project_deploy_status", "project_verify"}
 		}
 	}
 	if len(steps) == 0 {

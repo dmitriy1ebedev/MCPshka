@@ -134,10 +134,51 @@ func (c *Controller) Preflight(ctx context.Context, p Plan) (Preflight, error) {
 			Verdict        string              `json:"verdict"`
 			Blocker        string              `json:"blocker"`
 			NextSafeAction *healthlayer.Action `json:"next_safe_action"`
+			Capabilities   []struct {
+				State        string `json:"state"`
+				Dependencies []struct {
+					Name     string `json:"name"`
+					State    string `json:"state"`
+					Required bool   `json:"required"`
+				} `json:"dependencies"`
+			} `json:"capabilities"`
 		}
 		err := c.read(ctx, "capability_preflight", map[string]any{"step": step.ID, "capabilities": step.Capabilities}, &cap)
 		check.CapabilityVerdict = cap.Verdict
-		if err != nil || cap.Verdict != "ready" {
+		// An optional resource WARN is advisory: the concrete executor still
+		// enforces its own heavy-queue budget. Never downgrade missing or
+		// degraded REQUIRED dependencies, UNKNOWN evidence or policy refusals.
+		optionalOnly := cap.Verdict == "degraded" && len(cap.Capabilities) > 0
+		for _, capability := range cap.Capabilities {
+			if !optionalOnly {
+				break
+			}
+			if capability.State == "ready" {
+				continue
+			}
+			if capability.State != "degraded" || len(capability.Dependencies) == 0 {
+				optionalOnly = false
+				break
+			}
+			foundOptionalDegraded := false
+			for _, dep := range capability.Dependencies {
+				if dep.Required {
+					if dep.State != "ok" && dep.State != "ready" {
+						optionalOnly = false
+					}
+					continue
+				}
+				if dep.State == "degraded" {
+					foundOptionalDegraded = true
+				} else if dep.State != "ok" && dep.State != "ready" {
+					optionalOnly = false
+				}
+			}
+			if !foundOptionalDegraded {
+				optionalOnly = false
+			}
+		}
+		if err != nil || (cap.Verdict != "ready" && !optionalOnly) {
 			reason := cap.Blocker
 			if reason == "" {
 				reason = "capability readiness not proven: " + cap.Verdict

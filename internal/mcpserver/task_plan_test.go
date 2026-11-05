@@ -33,7 +33,7 @@ func TestTaskPlanSelfReleaseChoosesSignedPairedWorkflow(t *testing.T) {
 		t.Fatalf("self-release recipe unavailable: %v", r)
 	}
 	steps, ok := r["steps"].([]any)
-	want := []string{"project_context", "integration_ship", "release_prepare", "release_status", "project_deploy", "project_deploy_status", "project_verify"}
+	want := []string{"project_context", "integration_ship", "integration_approve", "integration_ship", "release_prepare", "release_status", "project_deploy", "project_deploy_status", "project_verify"}
 	if !ok || len(steps) != len(want) {
 		t.Fatalf("wrong paired release chain: %v", r)
 	}
@@ -42,6 +42,9 @@ func TestTaskPlanSelfReleaseChoosesSignedPairedWorkflow(t *testing.T) {
 		if !ok || step["tool"] != w || step["missing"] == true {
 			t.Fatalf("step %d: want %s, got %v", i, w, steps[i])
 		}
+	}
+	if prompts, _ := r["face_id_prompts"].(float64); prompts != 1 {
+		t.Fatalf("signed integration needs exactly one owner Face ID session, got %v", prompts)
 	}
 }
 
