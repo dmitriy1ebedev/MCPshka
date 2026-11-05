@@ -14,7 +14,7 @@ EnvironmentFile=/etc/mcpshka/mcpshka.env
 Environment=MCPSHKA_PRIVILEGED_BROKER=1
 Environment=MCPSHKA_JOB_SCOPES=off
 ExecStart=/usr/local/bin/mcpshka mcp-http
-WorkingDirectory=/root/repos/mcpshka
+WorkingDirectory=/root/repos
 Restart=on-failure
 RestartSec=3s
 TimeoutStopSec=10s

@@ -205,7 +205,7 @@ func (r *toolRegistry) shipStep(ctx context.Context, env shipEnv, in Integration
 		// (BUG-20261023-72).
 		sum, err := env.roadmap(in.Path)
 		if err != nil {
-			return out, errors.New("ROADMAP.md unreadable: HOLD")
+			return out, fmt.Errorf("ROADMAP.md unreadable at %s: HOLD; it lives only in the canonical repository root, so pass that root as path and the worktree's branch as branch", in.Path)
 		}
 		if _, err := r.call(ctx, "integration_enqueue", map[string]any{"path": in.Path, "id": in.ID, "branch": in.Branch, "commit": in.Commit, "target_branch": in.TargetBranch, "target_head": head, "roadmap_sha256": sum, "scope": in.Scope, "idempotency_key": key("enqueue:" + sum[:min(len(sum), 16)])}); err != nil {
 			return out, err

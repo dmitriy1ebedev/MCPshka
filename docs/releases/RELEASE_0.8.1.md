@@ -12,6 +12,7 @@
 - **ROADMAP S1 / resource safety:** mission preflight не выдаёт ложный `BLOCKED` из-за **только** необязательной resource-дееградации при исправных обязательных зависимостях; REQUIRED degraded, UNKNOWN или отсутствующие доказательства остаются HOLD. Механизм admission каждого реального тяжёлого задания и очередь не изменены.
 - **Единые инструкции:** `mcpshka_guide(topic=release)` и `skills/mcpshka-release/SKILL.md` ставят signed paired CI-route основным, sealed build + fenced test permit + `release_apply` резервным.
 - **MCP-143 / независимый CI:** `forge_ci` принимает собственный `workdir` непосредственного sibling-worktree с текущим `lease_token`, точным `HEAD` и тем же common Git store для **только** `plan/publish/status` immutable snapshot. `mirror`, `pr`, `rerun`, protected integration и deploy не наследуют эти права и требуют отдельного штатного owner gate. Решение устраняет ложный `OWNER_BUSY` при доступной независимой работе, но само по себе не выпускает версию в prod.
+- **MCP-144 / брошенный root-lease:** `mcpshka.service` запускается из `/root/repos`, а не из защищённого репозитория: иначе `project_lease_admin_stale_preview` всегда видел сам прод как живого держателя. Ошибка `integration_ship` про `ROADMAP.md` теперь называет путь и просит передать корень репозитория.
 - **Controller + broker:** согласованный version pin 0.8.1; бинарники должны быть собраны из одного protected commit и установлены только парой.
 
 ## Приёмка и ограничения
