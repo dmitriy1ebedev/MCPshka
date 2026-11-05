@@ -304,6 +304,12 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 	}
 	var matches []match
 	preferred, routeInstructions := workflowRouteForGoal(goal)
+	// An exact registered tool name must beat semantic intent routing. Otherwise
+	// `project_lease_admin_recover` could silently resolve to stale_preview.
+	if _, exactName := r.catalog[goal]; exactName {
+		preferred = nil
+		routeInstructions = ""
+	}
 	for i, name := range preferred {
 		t, exists := r.catalog[name]
 		if exists && r.capabilityAvailable(ctx, t) {
