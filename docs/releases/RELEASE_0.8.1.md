@@ -11,6 +11,7 @@
 - **MCP-001 / S1:** `task_plan` раскладывает owner intent выпуска MCPshka в последовательность из 9 проверяемых операций: `project_context`, `integration_ship`, `integration_approve` (ручная Face ID проверка), повторный `integration_ship` с подписанным approval, `release_prepare`, `release_status`, `project_deploy`, `project_deploy_status`, `project_verify`. Выход планирования не даёт разрешения на мутацию.
 - **ROADMAP S1 / resource safety:** mission preflight не выдаёт ложный `BLOCKED` из-за **только** необязательной resource-дееградации при исправных обязательных зависимостях; REQUIRED degraded, UNKNOWN или отсутствующие доказательства остаются HOLD. Механизм admission каждого реального тяжёлого задания и очередь не изменены.
 - **Единые инструкции:** `mcpshka_guide(topic=release)` и `skills/mcpshka-release/SKILL.md` ставят signed paired CI-route основным, sealed build + fenced test permit + `release_apply` резервным.
+- **MCP-143 / независимый CI:** `forge_ci` принимает собственный `workdir` непосредственного sibling-worktree с текущим `lease_token`, точным `HEAD` и тем же common Git store для **только** `plan/publish/status` immutable snapshot. `mirror`, `pr`, `rerun`, protected integration и deploy не наследуют эти права и требуют отдельного штатного owner gate. Решение устраняет ложный `OWNER_BUSY` при доступной независимой работе, но само по себе не выпускает версию в prod.
 - **Controller + broker:** согласованный version pin 0.8.1; бинарники должны быть собраны из одного protected commit и установлены только парой.
 
 ## Приёмка и ограничения

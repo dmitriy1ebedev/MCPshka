@@ -3,6 +3,8 @@ package mcpserver
 import (
 	"context"
 	"errors"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -19,6 +21,7 @@ type ForgeCIInput struct {
 	Commit         string `json:"commit" jsonschema:"Full 40-hex SHA of any commit in the canonical MCPshka repository, including worktree branches."`
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key; reusing it returns the original job."`
 	LeaseToken     string `json:"lease_token,omitempty" jsonschema:"Optional current interactive lease token: the holder may run CI jobs in its own leased project."`
+	Workdir        string `json:"workdir,omitempty" jsonschema:"Optional clean immediate sibling worktree sharing the canonical Git store, with its current holder token and HEAD pinned to commit; only plan/publish/status. Never for protected main mirror/PR or deployment."`
 }
 
 func forgeJobInput(in ForgeCIInput) ([]string, jobs.StartOptions, error) {
@@ -41,14 +44,62 @@ func forgeJobInput(in ForgeCIInput) ([]string, jobs.StartOptions, error) {
 	}, nil
 }
 
+// forgeCIWorkdir permits only a pinned, independently leased sibling of the
+// canonical repository for immutable CI observations/snapshot publication.
+// It does NOT make mirror, PR, protected integration, or deploy independent.
+func forgeCIWorkdir(in ForgeCIInput, root string) (string, error) {
+	if in.Workdir == "" || in.Workdir == root {
+		return root, nil
+	}
+	reject := func() (string, error) {
+		return "", failure.Rejected("FORGE_CI_WORKTREE", "forge_ci",
+			"invalid sibling CI scope: no job started; retain protected main writer and reconcile the holder",
+			errors.New("requires an immediate non-symlink sibling of the protected Git root, matching Git store and exact HEAD, a holder token, and immutable plan/publish/status"))
+	}
+	path := filepath.Clean(in.Workdir)
+	if path != in.Workdir || !filepath.IsAbs(path) || path == root ||
+		filepath.Dir(path) != filepath.Dir(root) || in.LeaseToken == "" ||
+		(in.Mode != "plan" && in.Mode != "publish" && in.Mode != "status") {
+		return reject()
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil || resolved != path {
+		return reject()
+	}
+	git := func(dir string, args ...string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		argv := append([]string{"-C", dir}, args...)
+		raw, err := exec.CommandContext(ctx, "/usr/bin/git", argv...).Output()
+		return strings.TrimSpace(string(raw)), err
+	}
+	rootCommon, err := git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return reject()
+	}
+	siblingCommon, err := git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil || siblingCommon != rootCommon {
+		return reject()
+	}
+	head, err := git(path, "rev-parse", "HEAD")
+	if err != nil || head != in.Commit {
+		return reject()
+	}
+	return path, nil
+}
+
 func registerForgeCI(r *toolRegistry, m *jobs.Manager, store *idempotency.Store) {
 	closed := false
 	addTool(r, &mcp.Tool{
 		Name:        "forge_ci",
-		Description: "Test any MCPshka commit on another CI site without GitHub minutes: publish its immutable snapshot to GitVerse, MosHub, SourceCraft or GitFlic (their CI starts on the snapshot branch), retry the same snapshot with gitverse mode=rerun (workflow_dispatch), keep the site's main in step with mode=mirror (gitverse, sourcecraft, github), then read that CI with mode=status. The sites are interchangeable: when one is down, use another. One bounded job; wait with job_wait, result is the JSON line of job_output. A passing GitVerse run is sealed for integration with integration_test_prepare evidence=gitverse. UNTRUSTED observation; never authorizes deployment.",
+		Description: "Test any MCPshka commit on another CI site without GitHub minutes: publish its immutable snapshot to GitVerse, MosHub, SourceCraft or GitFlic (their CI starts on the snapshot branch), retry the same snapshot with gitverse mode=rerun (workflow_dispatch), keep the site's main in step with mode=mirror (gitverse, sourcecraft, github), then read that CI with mode=status. The sites are interchangeable: when one is down, use another. One bounded job; wait with job_wait, result is the JSON line of job_output. An independent immediate sibling Git worktree may provide its own lease_token and workdir for immutable plan/publish/status only; root writer remains required for mirror/PR/integration/deploy. A passing GitVerse run is sealed for integration with integration_test_prepare evidence=gitverse. UNTRUSTED observation; never authorizes deployment.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ForgeCIInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
 		args, opts, err := forgeJobInput(in)
+		if err != nil {
+			return nil, jobs.Snapshot{}, err
+		}
+		workdir, err := forgeCIWorkdir(in, forgeci.Root)
 		if err != nil {
 			return nil, jobs.Snapshot{}, err
 		}
@@ -56,7 +107,7 @@ func registerForgeCI(r *toolRegistry, m *jobs.Manager, store *idempotency.Store)
 		payload := in
 		payload.LeaseToken = holderTokenDigest(in.LeaseToken)
 		out, err := runIdempotent(store, key, "forge_ci", payload, func() (jobs.Snapshot, error) {
-			return m.StartWithOptions(forgeci.Command, args, forgeci.Root, opts)
+			return m.StartWithOptions(forgeci.Command, args, workdir, opts)
 		})
 		return nil, out, err
 	})
