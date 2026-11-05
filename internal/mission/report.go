@@ -80,7 +80,8 @@ func (c *Controller) Report(ctx context.Context, id string) (Summary, error) {
 			}
 		}
 	}
-	if s.State == "DONE" && len(s.Checkpoints) == len(s.Steps) && len(s.Steps) > 0 {
+	if s.State == "DONE" && len(s.Checkpoints) == len(s.Steps) && len(s.Steps) > 0 &&
+		out.ImplementationComplete == "VERIFIED" && out.Integrated == "VERIFIED" && out.ProductionVerified == "VERIFIED" {
 		out.Accepted = "VERIFIED"
 	}
 	for _, b := range s.Blockers {

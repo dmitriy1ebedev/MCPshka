@@ -27,7 +27,7 @@ func TestReportSeparatesAcceptanceFromUnprovenReleaseStages(t *testing.T) {
 	if _, err := f.service.Resume(context.Background(), ControlInput{ID: s.ID}); err != nil {
 		t.Fatal(err)
 	}
-	check("VERIFIED")
+	check("UNKNOWN")
 }
 
 func TestReportRemainsReadableWhenDiscoveryIsUnavailable(t *testing.T) {
