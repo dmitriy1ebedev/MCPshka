@@ -9,7 +9,7 @@ Use installed native tools; inspect tool schemas once. Hooks provide lifecycle h
 
 1. Read project_context once. Reconcile existing jobs, leases and deployment before writing.
 2. Implement the scoped ROADMAP/task change; test, review, commit. Obtain authenticated GitHub CI evidence for the exact tree: release, race, fuzz, build, release-arm64 must all succeed.
-3. Call release_prepare once with a retry key, short-lived artifact_url, version/current_version, canonical source_digest and operator-verified receipt. The receipt uses mcpshka.operator-verified-ci/v1; binary_sha256 may be omitted because preparation derives it from the digest-pinned archive. Never paste signed URLs into command arguments or logs.
+3. Call release_prepare once with a retry key, short-lived artifact_url, version/current_version, canonical source_digest and operator-verified receipt. The receipt must use a server-supported operator-verified CI schema (v2 for paired controller/broker provenance); verify the exact archive SHA, source identity, both binary hashes and all required suites. Never infer missing provenance from a CI badge. Never paste signed URLs into command arguments or logs.
 4. Poll release_status(job_id). It combines job state and final preparation metadata. Success creates a candidate and two companions; it grants no deploy authority.
 5. Invoke project_deploy once for that candidate and exact expected versions. After reconnect, reconcile project_deploy_status, then project_verify plus production hash and rollback readiness. Clean only proven redundant work.
 

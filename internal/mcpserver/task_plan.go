@@ -43,6 +43,15 @@ var stepSplit = regexp.MustCompile(`(?i)\s*;\s*|,?\s+(?:затем|потом|а
 
 func (r *toolRegistry) taskPlan(ctx context.Context, in TaskPlanInput) (TaskPlanResult, error) {
 	steps := in.Steps
+	// Do not swallow additional owner clauses joined by "then"/"затем".
+	if len(steps) == 0 && len(stepSplit.Split(in.Goal, -1)) == 1 {
+		preferred, _ := workflowRouteForGoal(strings.ToLower(strings.TrimSpace(in.Goal)))
+		if len(preferred) > 0 && preferred[0] == "release_prepare" {
+			// A release is one guarded workflow, not a single low-level command.
+			// Planning these names grants no CI, lease, admin or deploy authority.
+			steps = []string{"project_context", "integration_ship", "release_prepare", "release_status", "project_deploy", "project_deploy_status", "project_verify"}
+		}
+	}
 	if len(steps) == 0 {
 		for _, s := range stepSplit.Split(in.Goal, -1) {
 			if s = strings.Trim(s, " ,."); s != "" {

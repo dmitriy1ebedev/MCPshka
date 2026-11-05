@@ -303,19 +303,33 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 		score int
 	}
 	var matches []match
-	for _, name := range r.capabilityNames() {
-		t := r.catalog[name]
-		if !r.capabilityAvailable(ctx, t) {
-			continue
+	preferred, routeInstructions := workflowRouteForGoal(goal)
+	for i, name := range preferred {
+		t, exists := r.catalog[name]
+		if exists && r.capabilityAvailable(ctx, t) {
+			matches = append(matches, match{name: name, score: 900 - i})
 		}
-		score := 0
-		if goal == name {
-			matches = []match{{name, 10000}}
-			break
-		}
-		score = capabilityScore(capabilityWords(goal), capabilityWords(name+" "+strings.ReplaceAll(name, "_", " ")+" "+t.Description+" "+capabilityAliases[name]+" "+toolAliasesRU[name]), capabilityWords(categoryAliases(name)))
-		if score > 0 {
-			matches = append(matches, match{name, score})
+	}
+	if len(preferred) > 0 && len(matches) == 0 {
+		out.Code = "CAPABILITY_MISSING"
+		out.Instructions = "The reviewed workflow exists, but its tools are not available to this caller. Inspect capability permissions and prerequisites; do not replace this operation with an unrelated tool. " + routeInstructions
+		return out, nil
+	}
+	if len(matches) == 0 {
+		for _, name := range r.capabilityNames() {
+			t := r.catalog[name]
+			if !r.capabilityAvailable(ctx, t) {
+				continue
+			}
+			score := 0
+			if goal == name {
+				matches = []match{{name, 10000}}
+				break
+			}
+			score = capabilityScore(capabilityWords(goal), capabilityWords(name+" "+strings.ReplaceAll(name, "_", " ")+" "+t.Description+" "+capabilityAliases[name]+" "+toolAliasesRU[name]), capabilityWords(categoryAliases(name)))
+			if score > 0 {
+				matches = append(matches, match{name, score})
+			}
 		}
 	}
 	slices.SortStableFunc(matches, func(a, b match) int { return b.score - a.score })
@@ -343,12 +357,19 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 		out.Candidates = append(out.Candidates, c)
 	}
 	out.Code = "OK"
+	if routeInstructions != "" {
+		out.Instructions = routeInstructions
+	}
 	switch {
 	case len(out.Candidates) == 0 || (len(matches) > 0 && matches[0].score < 3):
 		// Only guide-category words matched, or nothing: no tool does this.
 		out.Code, out.Instructions = "CAPABILITY_MISSING", "No tool covers this goal. Chain existing tools with tool_forge action=compose (Face ID), or record it with tool_forge action=request for an agent and a release; do not present a diagnostic tool as the solution."
 	case changeGoal(goal) && allReadOnly(out.Candidates):
 		out.Code, out.Instructions = "CAPABILITY_PARTIAL", "Only read-only tools match a goal that changes something: they observe, they do not perform the change. Look for a mutating tool or use tool_forge."
+	}
+	if len(preferred) > 0 && len(matches) < len(preferred) {
+		out.Code = "CAPABILITY_PARTIAL"
+		out.Instructions = "Required workflow tools are unavailable to this caller; do not dispatch a partial release or lease recovery. " + routeInstructions
 	}
 	// A single large schema must fall back to standard discovery, never be truncated.
 	for len(out.Candidates) > 0 {
@@ -367,6 +388,28 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 		out.CallVia = "If a candidate is missing from your tools/list, call tool_invoke(name, arguments); without tool_invoke, " + toolInvokeCompatHint
 	}
 	return out, nil
+}
+
+// workflowRouteForGoal selects a reviewed task recipe before broad lexical search.
+// It recommends existing tools only; lease, CI, approval and deploy gates remain mandatory.
+func workflowRouteForGoal(goal string) ([]string, string) {
+	has := func(parts ...string) bool {
+		for _, part := range parts {
+			if strings.Contains(goal, part) {
+				return true
+			}
+		}
+		return false
+	}
+	if has("lease", "лиз", "writer") && has("занят", "блокировк", "завис", "stale", "recover", "reclaim", "снят", "освобод", "восстанов") {
+		return []string{"project_lease_admin_stale_preview", "project_lease_admin_stale_release", "project_lease_status"},
+			"Probe holder and deployment first. Require active Face ID, original pinned stale-preview and stopped-writer evidence before release; otherwise HOLD. Never force an active lease, kill sessions or replay UNKNOWN."
+	}
+	if has("mcpshka", "мспишк", "мспшк", "мцпшк", "mspshka") && !has("diag", "диаг", "lane", "лэйн") && has("подним", "обнов", "выпуст", "выпуск", "релиз", "выкат", "install", "upgrade", "deploy", "release") {
+		return []string{"release_prepare", "project_deploy", "project_verify"},
+			"Primary self-release: pin protected main and authenticated GitHub CI five-suite ARM64 artifact; release_prepare(source=github) -> release_status(success) -> signed paired project_deploy -> reconcile project_deploy_status -> project_verify exact installed controller/broker SHA, tunnel, rollback and cleanup. Local fenced release_apply is fallback only when valid permits exist. UNKNOWN requires original ID reconciliation; never bypass policy using root/RDC."
+	}
+	return nil, ""
 }
 
 // firstSentence keeps compact descriptions to about one line.

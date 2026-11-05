@@ -25,3 +25,34 @@ func TestTaskPlanBuildsOrderedPlanWithFaceIDCost(t *testing.T) {
 		t.Fatalf("everyday chain costs %v Face ID prompts", n)
 	}
 }
+
+func TestTaskPlanSelfReleaseChoosesSignedPairedWorkflow(t *testing.T) {
+	c := catalogClient(t, nil)
+	r := catalogCall(t, c, "task_plan", map[string]any{"goal": "подними MCPshka до 0.8.1 на приставке с CI и откатом"})
+	if r["state"] != "READY" {
+		t.Fatalf("self-release recipe unavailable: %v", r)
+	}
+	steps, ok := r["steps"].([]any)
+	want := []string{"project_context", "integration_ship", "release_prepare", "release_status", "project_deploy", "project_deploy_status", "project_verify"}
+	if !ok || len(steps) != len(want) {
+		t.Fatalf("wrong paired release chain: %v", r)
+	}
+	for i, w := range want {
+		step, ok := steps[i].(map[string]any)
+		if !ok || step["tool"] != w || step["missing"] == true {
+			t.Fatalf("step %d: want %s, got %v", i, w, steps[i])
+		}
+	}
+}
+
+func TestTaskPlanReleaseRespectsMultipleOwnerClauses(t *testing.T) {
+	c := catalogClient(t, nil)
+	r := catalogCall(t, c, "task_plan", map[string]any{"goal": "подними MCPshka до 0.8.1, затем покажи логи службы"})
+	steps, ok := r["steps"].([]any)
+	if !ok || len(steps) != 2 {
+		t.Fatalf("owner's follow-on clause was lost: %v", r)
+	}
+	if steps[0].(map[string]any)["tool"] != "release_prepare" || steps[1].(map[string]any)["tool"] != "service_logs" {
+		t.Fatalf("follow-on order changed: %v", steps)
+	}
+}
