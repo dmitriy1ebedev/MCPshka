@@ -140,7 +140,7 @@ var Contracts = map[string]mutationContract{
 	"workflow_checkpoint_start":         contract("workflow_checkpoint_status", "workflow_checkpoint_start", "idempotency_key"),
 	"project_test":                      contract("job_status", "job_cancel", "idempotency_key"),
 	"project_pipeline":                  contract("job_status", "job_cancel", "idempotency_key"),
-	"mission_start":                     contract("mission_status", "mission_cancel", "idempotency_key"),
+	"mission_start":                     replayable(contract("mission_status", "mission_cancel", "idempotency_key")),
 	"mission_tick":                      contract("mission_status", "mission_pause", "idempotency_key"),
 	"mission_resume":                    contract("mission_status", "mission_pause", "idempotency_key"),
 	"mission_pause":                     contract("mission_status", "mission_resume", "idempotency_key"),

@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/mission"
 )
@@ -12,8 +13,14 @@ func registerMissionControllerTools(r *toolRegistry, c *mission.Controller, stor
 		out, err := c.Preflight(ctx, in)
 		return nil, out, err
 	})
-	addTool(r, &mcp.Tool{Name: "mission_start", Description: "Persist a bounded mission plan in SQLite, independently of chat. agents_allowed defaults false. Returns the next action; optional workflow_id binds one already approved scope and checkpoints verified acceptance on its durable terminal event. Never launches agents or performs deployment.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in mission.StartInput) (*mcp.CallToolResult, mission.Snapshot, error) {
-		out, err := runIdempotent(store, in.IdempotencyKey, "mission_start", in, func() (mission.Snapshot, error) { return c.Start(ctx, in) })
+	addTool(r, &mcp.Tool{Name: "mission_start", Description: "Persist a bounded mission independently of chat. Optional workflow_plan starts its exact trusted native pipeline atomically with the mission and writer claim, requiring workflow_start permission; background maintenance advances it. Optional workflow_id only binds existing work. Agents are never launched by mission intake. Pipeline success alone cannot prove production acceptance.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in mission.StartInput) (*mcp.CallToolResult, mission.Snapshot, error) {
+		if in.WorkflowPlan != nil {
+			if err := authorizeTool(ctx, &mcp.Tool{Name: "workflow_start", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}); err != nil {
+				return nil, mission.Snapshot{}, failure.Rejected("MISSION_WORKFLOW_UNAUTHORIZED", "mission.start", "workflow_start permission required before mission dispatch", err)
+			}
+		}
+		// The controller's original durable mission ID reconciles a lost reply.
+		out, err := c.Start(ctx, in)
 		return nil, out, err
 	})
 	for _, name := range []string{"mission_resume", "mission_pause", "mission_cancel", "mission_tick"} {

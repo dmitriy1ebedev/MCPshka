@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
 
 	"mcpshka/internal/evidence"
 	"mcpshka/internal/healthlayer"
+	"mcpshka/internal/projectprofile"
 )
 
 func (c *Controller) normalize(p Plan) (Plan, error) {
@@ -25,6 +27,21 @@ func (c *Controller) normalize(p Plan) (Plan, error) {
 		return p, err
 	}
 	p.Path = root
+	if p.Deadline != nil {
+		if p.Deadline.IsZero() {
+			return p, errors.New("nonzero mission deadline required")
+		}
+		pinned := p.Deadline.UTC()
+		p.Deadline = &pinned
+	}
+	if p.WorkflowPlan != nil {
+		pin := *p.WorkflowPlan
+		p.WorkflowPlan = &pin
+		if p.Mode == "AUDIT_ONLY" || pin.Path != root || p.WorkflowID != "" && p.WorkflowID != pin.ID {
+			return p, errors.New("workflow preview path/identity mismatch or audit-only dispatch")
+		}
+		p.WorkflowID = pin.ID
+	}
 	if len(p.Steps) == 0 && p.Step != "" {
 		p.Steps = []Step{{ID: p.Step}}
 	}
@@ -34,6 +51,9 @@ func (c *Controller) normalize(p Plan) (Plan, error) {
 	if p.WorkflowID != "" && (!workflowID.MatchString(p.WorkflowID) || len(p.Steps) != 1) {
 		return p, errors.New("workflow binding requires one scope and a valid original workflow ID")
 	}
+	if p.WorkflowPlan != nil && (p.WorkflowPlan.Scope != p.Steps[0].ID || p.AgentsAllowed) {
+		return p, errors.New("workflow intake requires its exact single scope and native-only execution")
+	}
 	p.Steps = slices.Clone(p.Steps)
 	seen := map[string]bool{}
 	for i, step := range p.Steps {
@@ -41,6 +61,9 @@ func (c *Controller) normalize(p Plan) (Plan, error) {
 			return p, errors.New("step ids must be nonempty, unique and at most 160 bytes")
 		}
 		seen[step.ID] = true
+		if len(step.Capabilities) == 0 && p.WorkflowPlan != nil {
+			step.Capabilities = []string{"workflow_plan", "workflow_status", "acceptance_status"}
+		}
 		if len(step.Capabilities) == 0 {
 			switch p.Mode {
 			case "AUDIT_ONLY":
@@ -120,6 +143,17 @@ func (c *Controller) Preflight(ctx context.Context, p Plan) (Preflight, error) {
 	if p.WorkflowID != "" {
 		observed, err := c.workflowEvidence(ctx, p)
 		out.Workflow = observed
+		if errors.Is(err, os.ErrNotExist) && p.WorkflowPlan != nil && c.db != nil {
+			_, parentErr := c.db.Get("missions/" + workflowMissionID(p.WorkflowID) + ".json")
+			if errors.Is(parentErr, os.ErrNotExist) {
+				pin := p.WorkflowPlan
+				var preview projectprofile.PipelinePin
+				err = c.read(ctx, "workflow_plan", map[string]any{"path": p.Path, "pipeline": pin.Pipeline, "id": pin.ID, "roadmap_sha256": pin.RoadmapSHA, "scope": pin.Scope}, &preview)
+				if err == nil && preview != *pin {
+					err = errors.New("workflow preview changed: HOLD")
+				}
+			}
+		}
 		if err != nil {
 			add(p.Steps[0].ID, err.Error(), action("workflow_status", map[string]any{"id": p.WorkflowID}, "none"), "none")
 		}

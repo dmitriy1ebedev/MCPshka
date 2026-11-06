@@ -6,6 +6,7 @@ import (
 	"errors"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/projectprofile"
 	"mcpshka/internal/workflow"
 )
 
@@ -17,12 +18,23 @@ type PipelineStartInput struct {
 	Scope          string `json:"scope"`
 	IdempotencyKey string `json:"idempotency_key"`
 }
+type PipelinePlanInput struct {
+	ID         string `json:"id"`
+	Path       string `json:"path"`
+	Pipeline   string `json:"pipeline"`
+	RoadmapSHA string `json:"roadmap_sha256"`
+	Scope      string `json:"scope"`
+}
 type PipelineInput struct {
 	ID             string `json:"id"`
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }
 
 func registerPipelineTools(r *toolRegistry, e *workflow.Engine) {
+	addTool(r, &mcp.Tool{Name: "workflow_plan", Description: "Read-only exact preview of an existing trusted ten-stage project profile pipeline: original ID, root, clean starting HEAD, ROADMAP digest, scope and profile fingerprint. Creates no mission, claim or job. Pass this unchanged as mission_start.workflow_plan to authorize native pipeline execution; workflow_start scope is also required.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in PipelinePlanInput) (*mcp.CallToolResult, projectprofile.PipelinePin, error) {
+		out, err := e.Preview(in.Path, in.Pipeline, in.ID, in.RoadmapSHA, in.Scope)
+		return nil, out, err
+	})
 	addTool(r, &mcp.Tool{Name: "workflow_status", Description: "Read the durable profile pipeline, its pinned worktree, roadmap, scope, starting revision and current job. Missing receipts remain HOLD.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in PipelineInput) (*mcp.CallToolResult, workflow.Run, error) {
 		out, err := e.Get(in.ID)
 		return nil, out, err

@@ -32,6 +32,9 @@ func (c *Controller) workflowEvidence(ctx context.Context, p Plan) (*WorkflowEvi
 		Control                             string `json:"control"`
 		JobID                               string `json:"job_id"`
 		Index                               int
+		Revision                            string `json:"revision"`
+		RoadmapSHA                          string `json:"roadmap_sha256"`
+		Pipeline                            string `json:"pipeline"`
 	}
 	if err := c.read(ctx, "workflow_status", map[string]any{"id": p.WorkflowID}, &wire); err != nil {
 		return nil, err
@@ -39,6 +42,9 @@ func (c *Controller) workflowEvidence(ctx context.Context, p Plan) (*WorkflowEvi
 	fp, err := hex.DecodeString(wire.Fingerprint)
 	if err != nil || len(fp) != 32 || wire.ID != p.WorkflowID || wire.Root != p.Path || wire.Scope != p.Steps[0].ID || wire.Index < 0 || wire.Index > 11 || wire.MissionID != "" && wire.MissionID != workflowMissionID(p.WorkflowID) {
 		return nil, errors.New("workflow identity/scope/fingerprint mismatch: HOLD")
+	}
+	if pin := p.WorkflowPlan; pin != nil && (wire.Revision != pin.Revision || wire.RoadmapSHA != pin.RoadmapSHA || wire.Fingerprint != pin.Fingerprint || wire.Pipeline != pin.Pipeline) {
+		return nil, errors.New("original workflow differs from mission preview: HOLD")
 	}
 	out := &WorkflowEvidence{ID: wire.ID, State: wire.State, Fingerprint: wire.Fingerprint, JobID: wire.JobID, Index: wire.Index, MissionID: wire.MissionID, Control: wire.Control}
 	switch wire.State {

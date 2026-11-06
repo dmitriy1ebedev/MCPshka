@@ -34,6 +34,9 @@ func controlledMissionFixture(t *testing.T, e *Engine, root, id string) *mission
 			return map[string]any{"code": "OK", "revision": strings.Repeat("a", 64), "candidates": []any{map[string]any{"name": args["goal"], "permission_granted": true, "input_schema": map[string]any{"type": "object"}}}}, nil
 		case "capability_preflight":
 			return map[string]any{"verdict": "ready"}, nil
+		case "workflow_plan":
+			pin, err := e.Preview(args["path"].(string), args["pipeline"].(string), args["id"].(string), args["roadmap_sha256"].(string), args["scope"].(string))
+			return object(pin), err
 		case "workflow_status":
 			r, err := e.Get(id)
 			return object(r), err

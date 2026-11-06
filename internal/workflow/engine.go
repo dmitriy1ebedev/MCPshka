@@ -323,7 +323,7 @@ func (e *Engine) plans(path, name string) (string, []projectprofile.Plan, error)
 	return root, plans, nil
 }
 
-func (e *Engine) Start(path, name, id, roadmapSHA, scope string) (Run, error) {
+func (e *Engine) prepare(path, name, id, roadmapSHA, scope string) (Run, error) {
 	if e.db == nil || !validID(id) || len(scope) > 64 || scope == "" || len(roadmapSHA) != 64 {
 		return Run{}, errors.New("pipeline requires SQLite, identity, roadmap pin and scope")
 	}
@@ -346,9 +346,31 @@ func (e *Engine) Start(path, name, id, roadmapSHA, scope string) (Run, error) {
 	}
 	raw, _ := json.Marshal(plans)
 	fingerprint := digest(raw)
+	return Run{ID: id, Root: root, Pipeline: name, Scope: scope, RoadmapSHA: roadmapSHA, Fingerprint: fingerprint, State: "pending", Plans: plans}, nil
+}
+
+func (e *Engine) Start(path, name, id, roadmapSHA, scope string) (Run, error) {
+	return e.start(path, name, id, roadmapSHA, scope, nil)
+}
+
+func (e *Engine) start(path, name, id, roadmapSHA, scope string, intake *missionIntake) (Run, error) {
+	r, err := e.prepare(path, name, id, roadmapSHA, scope)
+	if err != nil {
+		return Run{}, err
+	}
+	root, fingerprint := r.Root, r.Fingerprint
+
 	if existing, err := e.Get(id); err == nil {
 		if existing.Root != root || existing.Pipeline != name || existing.Fingerprint != fingerprint || existing.Scope != scope || existing.RoadmapSHA != roadmapSHA {
 			return Run{}, errors.New("pipeline identity reused with different plan")
+		}
+		if intake != nil {
+			if pinOf(existing) != intake.Pin || existing.MissionID != intake.MissionID || !sameDeadline(existing.Deadline, intake.Deadline) {
+				return Run{}, errors.New("mission intake identity changed: HOLD")
+			}
+			if _, err := e.db.Get("missions/" + intake.MissionID + ".json"); err != nil {
+				return Run{}, err
+			}
 		}
 		if !terminal(existing) {
 			if err := e.requireWorkflowClaim(existing); err != nil {
@@ -367,7 +389,13 @@ func (e *Engine) Start(path, name, id, roadmapSHA, scope string) (Run, error) {
 	if err != nil || status.Dirty || status.Truncated {
 		return Run{}, errors.New("pipeline requires a clean, completely inspected starting worktree")
 	}
-	r := Run{ID: id, Root: root, Pipeline: name, Revision: rev, Scope: scope, RoadmapSHA: roadmapSHA, Fingerprint: fingerprint, State: "pending", Plans: plans}
+	r.Revision = rev
+	if intake != nil {
+		if pinOf(r) != intake.Pin {
+			return Run{}, errors.New("workflow preview changed: HOLD; request a fresh workflow_plan")
+		}
+		r.MissionID, r.Deadline = intake.MissionID, intake.Deadline
+	}
 	// Admission and worktree claim occur under the existing job admission lock.
 	err = e.manager.WithIdleProject(root, func() error {
 		if e.Admission != nil {
@@ -396,23 +424,23 @@ func (e *Engine) Start(path, name, id, roadmapSHA, scope string) (Run, error) {
 		if digest(currentRaw) != fingerprint {
 			return errors.New("starting profile changed: HOLD")
 		}
-		ok, err := e.db.PutIfAbsent(claimKey(root), []byte(id))
-		if err != nil {
-			return err
-		}
-		if !ok {
-			owner, err := e.db.Get(claimKey(root))
-			if err != nil || string(owner) != id {
-				return errors.New("worktree already claimed: HOLD")
-			}
-		}
 		raw, _ := json.Marshal(r)
-		ok, err = e.db.PutIfAbsent(runKey(id), raw)
+		records := map[string][]byte{claimKey(root): []byte(id), runKey(id): raw}
+		prefix, capacity := "", 0
+		if intake != nil {
+			records["missions/"+intake.MissionID+".json"] = intake.Snapshot
+			prefix, capacity = "missions/", 256
+			intake.Attempted = true
+		}
+		ok, err := e.db.PutAllIfAbsent(records, prefix, capacity)
 		if err != nil {
 			return err
 		}
 		if !ok {
-			return errors.New("pipeline identity exists: reconcile")
+			if intake != nil {
+				intake.Attempted = false
+			}
+			return errors.New("worktree claim or pipeline identity exists: HOLD; reconcile original records")
 		}
 		return nil
 	})

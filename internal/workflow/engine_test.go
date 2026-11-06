@@ -809,3 +809,16 @@ func TestMissingReceiptCauseCannotOverrideSuccessfulReceipt(t *testing.T) {
 		t.Fatalf("claim lost: %q %v", claim, err)
 	}
 }
+
+func TestOrphanSameIdentityNeverRecreatesWorkflow(t *testing.T) {
+	e, _, root, sha := canary(t, "")
+	if ok, err := e.db.PutIfAbsent(claimKey(root), []byte("orphan-run")); err != nil || !ok {
+		t.Fatalf("fixture: %v %v", ok, err)
+	}
+	if _, err := e.Start(root, "release", "orphan-run", sha, "P7"); err == nil {
+		t.Fatal("orphan claim authorized a replacement workflow")
+	}
+	if _, err := e.Get("orphan-run"); !os.IsNotExist(err) {
+		t.Fatalf("orphan created a workflow: %v", err)
+	}
+}

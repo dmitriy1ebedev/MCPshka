@@ -13,10 +13,64 @@ import (
 	"mcpshka/internal/evidence"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/mission"
+	"mcpshka/internal/projectprofile"
 )
 
 func TestBoundMissionWaitsForAcceptanceAndResumesFromColdOutbox(t *testing.T) {
+	missionAcceptanceFixture(t, "")
+}
+
+func TestMissionIntakeCrossProjectAcceptanceFromColdOutbox(t *testing.T) {
+	for _, kind := range []string{"service-config", "game-artifact", "sqlite-ledger"} {
+		t.Run(kind, func(t *testing.T) { missionAcceptanceFixture(t, kind) })
+	}
+}
+
+func missionAcceptanceFixture(t *testing.T, kind string) {
+	t.Helper()
 	e, m, root, sha := canary(t, "")
+	if kind != "" {
+		profileFile := filepath.Join(root, ".mcpshka/profile.json")
+		raw, err := os.ReadFile(profileFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var profile projectprofile.Profile
+		if err := json.Unmarshal(raw, &profile); err != nil {
+			t.Fatal(err)
+		}
+		profile.Name = kind
+		var modify, verify string
+		switch kind {
+		case "service-config":
+			modify = "; import json; Path('service.json').write_text(json.dumps({'enabled': True, 'port': 8765}))"
+			verify = "; import json; assert json.loads(Path('service.json').read_text()) == {'enabled': True, 'port': 8765}"
+		case "game-artifact":
+			modify = "; Path('game.pak').write_bytes(b'PACK-test-content')"
+			verify = "; assert Path('game.pak').read_bytes() == b'PACK-test-content'"
+		case "sqlite-ledger":
+			modify = "; import sqlite3; db=sqlite3.connect('ledger.db'); db.execute('CREATE TABLE ledger(amount INTEGER)'); db.execute('INSERT INTO ledger VALUES (100)'); db.commit(); db.close()"
+			verify = "; import sqlite3; db=sqlite3.connect('ledger.db'); assert db.execute('SELECT sum(amount) FROM ledger').fetchone()[0] == 100; db.close()"
+		}
+		for name, extra := range map[string]string{"modify": modify, "verify": verify} {
+			w := profile.Workflows[name]
+			w.Args[1] += extra
+			profile.Workflows[name] = w
+		}
+		raw, err = json.Marshal(profile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(profileFile, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{{"add", ".mcpshka/profile.json"}, {"-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-qm", "private project profile"}} {
+			cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("profile: %s %v", out, err)
+			}
+		}
+	}
 	git := gitops.New(m.Policy())
 	accepted := false
 	object := func(v any) map[string]any {
@@ -33,6 +87,9 @@ func TestBoundMissionWaitsForAcceptanceAndResumesFromColdOutbox(t *testing.T) {
 			return map[string]any{"code": "OK", "revision": strings.Repeat("a", 64), "candidates": []any{map[string]any{"name": args["goal"], "permission_granted": true, "input_schema": map[string]any{"type": "object"}}}}, nil
 		case "capability_preflight":
 			return map[string]any{"verdict": "ready"}, nil
+		case "workflow_plan":
+			pin, err := e.Preview(args["path"].(string), args["pipeline"].(string), args["id"].(string), args["roadmap_sha256"].(string), args["scope"].(string))
+			return object(pin), err
 		case "workflow_status":
 			r, err := e.Get("linked-run")
 			return object(r), err
@@ -44,7 +101,15 @@ func TestBoundMissionWaitsForAcceptanceAndResumesFromColdOutbox(t *testing.T) {
 			if accepted {
 				state = "PASS"
 			}
-			return object(mission.Acceptance{Done: accepted, Inputs: inputs, Gates: []evidence.GateState{{Gate: "engineering", State: state, Record: &evidence.Record{Result: state, Inputs: inputs}}}}), nil
+			gates := []string{"engineering"}
+			if kind != "" {
+				gates = []string{"engineering", "integration", "release", "deploy", "acceptance", "cleanup"}
+			}
+			var records []evidence.GateState
+			for _, gate := range gates {
+				records = append(records, evidence.GateState{Gate: gate, State: state, Record: &evidence.Record{Result: state, Inputs: inputs}})
+			}
+			return object(mission.Acceptance{Done: accepted, Inputs: inputs, Gates: records}), nil
 		default:
 			t.Fatal("unexpected mission effect", name)
 			return nil, nil
@@ -52,10 +117,24 @@ func TestBoundMissionWaitsForAcceptanceAndResumesFromColdOutbox(t *testing.T) {
 	}
 	controller := mission.NewController(m.Database(), git, call)
 	e.OnTerminal = controller.WorkflowCompleted
-	if _, err := e.Start(root, "release", "linked-run", sha, "P7"); err != nil {
-		t.Fatal(err)
+	plan := mission.Plan{Path: root, Goal: "complete P7", Mode: "CLOSE_STEP", Step: "P7", WorkflowID: "linked-run"}
+	if kind == "" {
+		if _, err := e.Start(root, "release", "linked-run", sha, "P7"); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		pin, err := e.Preview(root, "release", "linked-run", sha, "P7")
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan.WorkflowPlan = &pin
+		plan.Mode = "REPAIR_AND_RELEASE"
+		controller.WorkflowDispatch = func(pin projectprofile.PipelinePin, task string, deadline *time.Time, snapshot []byte) error {
+			_, err := e.StartMission(pin, task, deadline, snapshot)
+			return err
+		}
 	}
-	s, err := controller.Start(context.Background(), mission.StartInput{Plan: mission.Plan{Path: root, Goal: "complete P7", Mode: "CLOSE_STEP", Step: "P7", WorkflowID: "linked-run"}, IdempotencyKey: "original-mission"})
+	s, err := controller.Start(context.Background(), mission.StartInput{Plan: plan, IdempotencyKey: "original-mission"})
 	if err != nil || s.State == "DONE" {
 		t.Fatal(s, err)
 	}
@@ -75,7 +154,7 @@ func TestBoundMissionWaitsForAcceptanceAndResumesFromColdOutbox(t *testing.T) {
 	}
 	before, _ := os.ReadFile(filepath.Join(root, "events"))
 	// This separate fixture gate models reviewed committed evidence arriving later.
-	for _, args := range [][]string{{"add", "events"}, {"-c", "user.name=Gate", "-c", "user.email=gate@localhost", "commit", "-qm", "accepted fixture"}} {
+	for _, args := range [][]string{{"add", "."}, {"-c", "user.name=Gate", "-c", "user.email=gate@localhost", "commit", "-qm", "accepted fixture"}} {
 		cmd := exec.Command("git", append([]string{"-C", root}, args...)...)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("gate commit: %v %s", err, out)
@@ -83,6 +162,7 @@ func TestBoundMissionWaitsForAcceptanceAndResumesFromColdOutbox(t *testing.T) {
 	}
 	accepted = true
 	cold := New(m)
+	e = cold
 	controller = mission.NewController(m.Database(), git, call)
 	cold.OnTerminal = controller.WorkflowCompleted
 	if err := cold.Maintain(); err != nil {

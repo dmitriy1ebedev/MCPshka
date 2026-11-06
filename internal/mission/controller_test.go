@@ -12,6 +12,7 @@ import (
 	"mcpshka/internal/evidence"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/policy"
+	"mcpshka/internal/projectprofile"
 	"mcpshka/internal/statestore"
 )
 
@@ -287,5 +288,22 @@ func TestControllerIndexSurvivesLostChatID(t *testing.T) {
 	refs, truncated, err := f.service.Index()
 	if err != nil || truncated || len(refs) != 1 || refs[0].ID != s.ID || refs[0].RecordedState != s.State {
 		t.Fatal(refs, truncated, err)
+	}
+}
+
+func TestMissionIntakeRejectsConsentAndScopeWidening(t *testing.T) {
+	f := controllerFixture(t)
+	for _, change := range []func(*Plan){
+		func(p *Plan) { p.Mode = "AUDIT_ONLY" },
+		func(p *Plan) { p.AgentsAllowed = true },
+		func(p *Plan) { p.WorkflowPlan.Scope = "P2" },
+		func(p *Plan) { p.WorkflowPlan.Path = "/" },
+		func(p *Plan) { p.WorkflowID = "different" },
+	} {
+		p := Plan{Path: f.root, Goal: "exact native scope", Mode: "CLOSE_STEP", Step: "P1", WorkflowPlan: &projectprofile.PipelinePin{ID: "intake", Path: f.root, Scope: "P1"}}
+		change(&p)
+		if _, err := f.service.normalize(p); err == nil {
+			t.Fatal("widened mission intake accepted", p)
+		}
 	}
 }

@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"mcpshka/internal/evidence"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/healthlayer"
+	"mcpshka/internal/projectprofile"
 	"mcpshka/internal/statestore"
 )
 
@@ -26,16 +28,17 @@ type Step struct {
 	Capabilities []string `json:"capabilities,omitempty"`
 }
 type Plan struct {
-	Deadline      *time.Time `json:"deadline,omitempty" jsonschema:"Optional immutable deadline. Expiry prevents new dispatch; original jobs remain reconcilable."`
-	WorkflowID    string     `json:"workflow_id,omitempty" jsonschema:"Optional already approved workflow for this single scope. Bind its original durable ID; never launch a replacement on UNKNOWN."`
-	Path          string     `json:"path"`
-	Goal          string     `json:"goal"`
-	Mode          string     `json:"mode"`
-	Step          string     `json:"step,omitempty"`
-	Tier          string     `json:"tier,omitempty"`
-	Steps         []Step     `json:"steps,omitempty"`
-	Version       string     `json:"version,omitempty"`
-	AgentsAllowed bool       `json:"agents_allowed,omitempty"`
+	WorkflowPlan  *projectprofile.PipelinePin `json:"workflow_plan,omitempty" jsonschema:"Optional exact workflow_plan preview. Start the existing trusted pipeline with this mission atomically; requires workflow_start permission."`
+	Deadline      *time.Time                  `json:"deadline,omitempty" jsonschema:"Optional immutable deadline. Expiry prevents new dispatch; original jobs remain reconcilable."`
+	WorkflowID    string                      `json:"workflow_id,omitempty" jsonschema:"Optional already approved workflow for this single scope. Bind its original durable ID; never launch a replacement on UNKNOWN."`
+	Path          string                      `json:"path"`
+	Goal          string                      `json:"goal"`
+	Mode          string                      `json:"mode"`
+	Step          string                      `json:"step,omitempty"`
+	Tier          string                      `json:"tier,omitempty"`
+	Steps         []Step                      `json:"steps,omitempty"`
+	Version       string                      `json:"version,omitempty"`
+	AgentsAllowed bool                        `json:"agents_allowed,omitempty"`
 }
 type StartInput struct {
 	Plan
@@ -111,10 +114,11 @@ type Snapshot struct {
 // controller calls read-only tools; proposed effects belong to the caller.
 type Call func(context.Context, string, map[string]any) (map[string]any, error)
 type Controller struct {
-	WorkflowControl func(id, mission, control string, deadline *time.Time) error
-	db              *statestore.DB
-	git             *gitops.Service
-	call            Call
+	WorkflowDispatch func(projectprofile.PipelinePin, string, *time.Time, []byte) error
+	WorkflowControl  func(id, mission, control string, deadline *time.Time) error
+	db               *statestore.DB
+	git              *gitops.Service
+	call             Call
 }
 
 func NewController(db *statestore.DB, git *gitops.Service, call Call) *Controller {
@@ -186,6 +190,15 @@ func (c *Controller) save(s Snapshot, old []byte, verb, reason string) (Snapshot
 	}
 	return s, err
 }
+func samePlan(a, b Plan) bool {
+	for _, plan := range []*Plan{&a, &b} {
+		if plan.Deadline != nil {
+			pinned := plan.Deadline.UTC()
+			plan.Deadline = &pinned
+		}
+	}
+	return reflect.DeepEqual(a, b)
+}
 func (c *Controller) Start(ctx context.Context, in StartInput) (Snapshot, error) {
 	if in.IdempotencyKey == "" || len(in.IdempotencyKey) > 256 {
 		return Snapshot{}, errors.New("idempotency_key required (1..256 bytes)")
@@ -200,19 +213,50 @@ func (c *Controller) Start(ctx context.Context, in StartInput) (Snapshot, error)
 		id = workflowMissionID(p.WorkflowID)
 	}
 	if s, _, err := c.load(id); err == nil {
-		if !reflect.DeepEqual(s.Plan, p) {
+		if !samePlan(s.Plan, p) {
 			return s, errors.New("mission key belongs to another plan")
 		}
 		return s, nil
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Snapshot{}, err
 	}
-	if p.WorkflowID != "" && c.WorkflowControl != nil {
+	if p.WorkflowPlan == nil && p.WorkflowID != "" && c.WorkflowControl != nil {
 		if err := c.controlWorkflow(ctx, Snapshot{Plan: p, ID: id}, "bind"); err != nil {
 			return Snapshot{}, err
 		}
 	}
 	s := Snapshot{Plan: p, ID: id, State: "INTAKE", Checkpoints: []Checkpoint{}, History: []Event{}}
+	if p.WorkflowPlan != nil {
+		preflight, err := c.Preflight(ctx, p)
+		if err != nil {
+			return s, failure.Rejected("MISSION_PREFLIGHT_REFUSED", "mission.start", "mission preflight failed before dispatch", err)
+		}
+		if preflight.State != "READY" {
+			return s, failure.Rejected("MISSION_PREFLIGHT_BLOCKED", "mission.start", "mission workflow preflight blocked; no task started; inspect mission_preflight", nil)
+		}
+		s.Inputs, s.Checks, s.CapabilityRevision = preflight.Inputs, preflight.Steps, preflight.CapabilityRevision
+		s.NextSafeAction = action("workflow_status", map[string]any{"id": p.WorkflowID}, "none")
+		s.UserActionRequired = "none"
+		if c.WorkflowDispatch == nil {
+			return s, failure.Rejected("MISSION_DISPATCH_UNAVAILABLE", "mission.start", "configured workflow intake is unavailable; nothing started", nil)
+		}
+		s.UpdatedAt = time.Now().UTC()
+		s.History = append(s.History, Event{At: s.UpdatedAt, Action: "intake", State: s.State})
+		raw, err := json.Marshal(s)
+		if err != nil {
+			return s, err
+		}
+		if err = c.WorkflowDispatch(*p.WorkflowPlan, id, p.Deadline, raw); err != nil {
+			return s, err
+		}
+		if s, _, err = c.load(id); err != nil {
+			return s, err
+		}
+		if !samePlan(s.Plan, p) {
+			return s, errors.New("concurrent mission intake belongs to another plan; reconcile the original mission")
+		}
+		return s, nil
+	}
 	if s, err = c.save(s, nil, "intake", ""); err != nil {
 		return s, err
 	}

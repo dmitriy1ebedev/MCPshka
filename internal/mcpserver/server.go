@@ -162,6 +162,10 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 		}
 		return c.pipelines.ControlMission(id, task, mode)
 	}
+	missionController.WorkflowDispatch = func(plan projectprofile.PipelinePin, task string, deadline *time.Time, snapshot []byte) error {
+		_, err := c.pipelines.StartMission(plan, task, deadline, snapshot)
+		return err
+	}
 	c.pipelines.OnTerminal = missionController.WorkflowCompleted
 	c.missions = missionController
 	registerMissionTools(registry, missionReader, missionController)
