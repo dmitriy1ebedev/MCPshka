@@ -316,7 +316,7 @@ func runApprovedTask(ctx context.Context, args []string) ([]byte, error) {
 
 func approvedPublicJSON(r ApprovedResult) ([]byte, error) {
 	if len(r.Output) > 2048 {
-		r.Output = tail(r.Output, 2048)
+		r.Output = strings.ToValidUTF8(tail(r.Output, 2048), "")
 		r.OutputTruncated = true
 	}
 	return json.Marshal(r)

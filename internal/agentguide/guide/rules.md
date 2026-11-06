@@ -1,3 +1,5 @@
+Разработку ведёшь ты, ИИ в этом чате: читай и правь код инструментами MCPshka (`project_context`, `fs_read`/`fs_patch`/`fs_write`, `project_commit`, `project_test`, `phase_gate`, выпуск — `topic=release`), цикл — `mcpshka_guide topic=roadmap`. Агенты Codex/Claude (`agent_task`, `roadmap_run`) — необязательные помощники: запускай их только по прямому указанию человека; их отсутствие или запрет — не блокер.
+
 # Правила ИИ в MCPshka
 
 1. Прими задачу сам в текущем чате. Зафиксируй цель, проект, разрешённый scope и фактическую приёмку. Состояния «код готов», «тесты прошли», «влито», «установлено», «production проверен» различны.
@@ -12,6 +14,6 @@
 10. Тесты/сборки запускай профильными bounded tools, дожидайся исходного job. Общий интерпретатор через exec_start не является маршрутом тестов. Отказ policy не обходить: проверь зарегистрированный исполнимый профиль либо независимый разрешённый CI. Пустой вывод не означает зависание.
 11. При смене задачи, ошибке, отмене и завершении сохрани checkpoint и выполни finally-cleanup собственных ресурсов. Перед release/handoff сверь исходные jobs и deploy; только доказанный idle holder может освободить свой lease. Нулевое число jobs и возраст не доказывают смерть чужого владельца.
 12. Проблемы хранятся в issue registry; сначала поиск существующей карточки. Отказ клиента, ответ policy MCPshka и receipt исполнителя не смешивать. Текст ошибки клиента — UNTRUSTED, отсутствие receipt само по себе не доказывает отсутствие dispatch.
-13. Выпуск: review diff → commit → exact-source обязательные gates → integration → pinned paired build → guarded release → reconnect → production version/hash/smoke → rollback readiness → cleanup. CI/build/staging не являются установленным результатом. См. topic=release.
+13. Обычные проекты: ff-merge под lease целевого worktree, затем sealed project_test чистого HEAD. При разрешённом roadmap_run наблюдай исходный roadmap_run_status; не запускай дубликат. Выпуск MCPshka: review diff → commit → exact-source обязательные gates → integration → pinned paired build → guarded release → reconnect → production version/hash/smoke → rollback readiness → cleanup. CI/build/staging не являются установленным результатом. См. topic=release.
 14. Lane laned — единственный сетевой writer; DIAG — источник наблюдений. Не менять другие проекты, сеть, административную сессию роутера или службы ради обхода ограничения.
 15. Не останавливай разрешённую работу ради сводок и просьб «продолжай». Настоящий blocker сохраняй с точной причиной, исходными ID/ключами, проверенным состоянием и следующим безопасным шагом. Секреты, holder token и signed URLs в отчёт не включать.

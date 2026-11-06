@@ -77,7 +77,7 @@ type ToolInvokeInput struct {
 }
 
 type ToolInvokeResult struct {
-	IsError bool     `json:"is_error,omitempty"`
+	IsError bool     `json:"-"`
 	Tool    string   `json:"tool"`
 	Output  any      `json:"output,omitempty"`
 	Content []string `json:"content,omitempty"`

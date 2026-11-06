@@ -390,7 +390,8 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 	switch {
 	case len(out.Candidates) == 0 || (len(matches) > 0 && matches[0].score < 3):
 		// Only guide-category words matched, or nothing: no tool does this.
-		out.Code, out.Instructions = "CAPABILITY_MISSING", "No tool covers this goal. Chain existing tools with tool_forge action=compose (Face ID), or record it with tool_forge action=request for an agent and a release; do not present a diagnostic tool as the solution."
+		out.Candidates = nil
+		out.Code, out.Instructions = "CAPABILITY_MISSING", "No tool covers this goal. Compose only tools that cover the task, or record the missing capability with tool_forge action=request and implement it through the native development workflow. Additional agents require the owner\u0027s direct permission; do not present an unrelated tool as the solution."
 	case changeGoal(goal) && allReadOnly(out.Candidates):
 		out.Code, out.Instructions = "CAPABILITY_PARTIAL", "Only read-only tools match a goal that changes something: they observe, they do not perform the change. Look for a mutating tool or use tool_forge."
 	}

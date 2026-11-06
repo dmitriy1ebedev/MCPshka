@@ -5,9 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"time"
 
+	"mcpshka/internal/failure"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectprofile"
 )
@@ -33,7 +33,9 @@ func WorkflowPlan(profiles *projectprofile.Service, access *policy.Policy, path,
 	defer cancel()
 	dirty, err := safeGit(ctx, plan.Root, "status", "--porcelain=v1", "--untracked-files=normal")
 	if err != nil || dirty != "" {
-		return plan, errors.New("commit exact workflow inputs before sealed execution: HOLD")
+		rejected := failure.Rejected("WORKFLOW_INPUTS_UNCOMMITTED", "workbenchruntime.WorkflowPlan", "Commit exact workflow inputs before sealed execution.", err)
+		rejected.NextSafeAction = failure.Action{Tool: "project_context", Arguments: map[string]any{"path": plan.Root}}
+		return plan, rejected
 	}
 	head, err := safeGit(ctx, plan.Root, "rev-parse", "HEAD")
 	if err != nil {
