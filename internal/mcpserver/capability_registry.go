@@ -216,6 +216,7 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 	registerToolForge(r, defaultAuditPath())
 	registerAdminCoverage(r)
 	registerToolInvoke(r)
+	registerGatewayTools(r)
 	registerIntegrationShip(r)
 	tools := make([]*mcp.Tool, 0, len(r.catalog))
 	for _, name := range r.capabilityNames() {

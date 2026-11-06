@@ -14,21 +14,11 @@ import (
 // tools. A short, stable list plus tool_resolve/tool_invoke reaches every
 // tool with the live schema; development itself runs in MCPshka's runner.
 var coreTools = []string{
-	// discovery and the gateway to every other tool
-	"capabilities_bootstrap", "mcpshka_guide", "tool_resolve", "tool_invoke",
-	// hand work to MCPshka and watch it
-	"roadmap_run", "roadmap_run_status", "roadmap_next", "mission_start", "mission_status",
-	"agent_task", "agent_task_status", "agent_task_cancel",
-	// state and verdicts
-	"project_context", "phase_gate", "health_snapshot", "host_triage",
-	"job_status", "job_wait", "job_output",
-	// memory shared by every AI
-	"knowledge_search", "knowledge_write",
-	// Face ID window
-	"admin_session_status", "admin_session_prepare",
+	"capabilities_bootstrap", "tool_resolve", "tool_invoke",
+	"gateway_status", "gateway_wait", "gateway_reconcile",
 }
 
-const coreInstructions = "Compact MCPshka surface for chat clients. Do not develop in the chat: hand a task to MCPshka (roadmap_run / mission_start / agent_task) and watch its status. Every other MCPshka tool is reachable with its live schema: tool_resolve(goal) → tool_invoke(name, arguments). " + capabilityInstructions
+const coreInstructions = "Stable MCPshka Gateway v1: discover with capabilities_bootstrap; resolve current internal schemas with tool_resolve; execute through tool_invoke; observe with gateway_status/gateway_wait; reconcile the original receipt with gateway_reconcile. The AI in this chat develops using native tools and durable missions/workflows. Start coding agents only on direct owner permission. Internal catalog changes do not require connector refresh through this stable surface; an already cached client catalog can only be refreshed by the client. " + capabilityInstructions
 
 // newCoreServer exposes coreTools through the same fully wrapped handlers as
 // the full server, so authorization, gates, retry keys and receipts are

@@ -48,7 +48,7 @@ func TestCoreSurfaceIsCompactAndComplete(t *testing.T) {
 	}
 
 	// A core tool runs its full wrapper and returns readable text.
-	text, isErr := callText(t, session, "mcpshka_guide", map[string]any{"topic": "rules"})
+	text, isErr := callText(t, session, "tool_invoke", map[string]any{"name": "mcpshka_guide", "arguments": map[string]any{"topic": "rules"}})
 	if isErr || text == "" {
 		t.Fatalf("mcpshka_guide on core: err=%v %q", isErr, text)
 	}
