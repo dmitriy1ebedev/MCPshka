@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mcpshka/internal/executor"
@@ -16,6 +17,8 @@ import (
 // BrokerVersion identifies this running broker image, never a file on disk.
 // The controller test enforces equality with its release version literal.
 const BrokerVersion = "0.8.1"
+
+var brokerImageSHA = sync.OnceValue(func() string { return fileSHA("/proc/self/exe") })
 
 func runHealth(ctx context.Context, args []string) ([]byte, error) {
 	if len(args) != 1 {
@@ -27,7 +30,7 @@ func runHealth(ctx context.Context, args []string) ([]byte, error) {
 	defer cancel()
 	switch args[0] {
 	case "broker":
-		return json.Marshal(map[string]any{"version": BrokerVersion, "captured_at": time.Now().UTC()})
+		return json.Marshal(map[string]any{"version": BrokerVersion, "build_sha256": brokerImageSHA(), "captured_at": time.Now().UTC()})
 	case "executor":
 		permits, err := executor.HealthAuthority(child)
 		if err != nil {

@@ -197,6 +197,9 @@ func (c *Controller) Preflight(ctx context.Context, p Plan) (Preflight, error) {
 			add(step.ID, reason, next, user)
 		}
 		args := map[string]any{"path": p.Path, "step": step.ID, "version": p.Version}
+		if p.Mode == "REPAIR_AND_RELEASE" {
+			args["required_gates"] = releaseGates
+		}
 		if err := c.read(ctx, "acceptance_status", args, &check.Acceptance); err != nil {
 			add(step.ID, fmt.Sprintf("acceptance unavailable: %v", err), action("acceptance_status", args, "none"), "none")
 		}

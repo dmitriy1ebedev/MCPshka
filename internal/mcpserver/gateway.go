@@ -81,7 +81,7 @@ func (r *toolRegistry) gatewayObserve(ctx context.Context, in GatewayProbeInput)
 		out.State = "WAITING"
 	case "hold", "blocked", "unknown":
 		out.State = strings.ToUpper(state)
-	case "done", "failed", "succeeded", "cancelled", "canceled", "expired", "rolled_back":
+	case "done", "failed", "succeeded", "cancelled", "canceled", "expired", "rolled_back", "verify_failed":
 		out.State = "TERMINAL"
 	}
 	return out, nil

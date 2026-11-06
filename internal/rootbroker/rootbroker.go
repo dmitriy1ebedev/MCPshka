@@ -88,6 +88,9 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	if family == "health" {
 		return runHealth(ctx, args)
 	}
+	if family == "release-proof" {
+		return runReleaseProof(ctx, args)
+	}
 	if family == "historical-fence" {
 		return runHistoricalFenceProof(ctx, args)
 	}

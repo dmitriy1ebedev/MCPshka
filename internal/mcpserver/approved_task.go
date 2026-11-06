@@ -152,6 +152,7 @@ func viewApproved(ctx context.Context, t rootbroker.ApprovedResult) ApprovedTask
 		v.Observed = "declared_state_present"
 		v.NextSafeAction = "do not execute again: effect stays UNKNOWN, but the host shows the declared units/probe healthy; confirm this run's result (version, content, unit file) before treating it as applied"
 	case !pass && t.Effect == "applied":
+		v.State = "VERIFY_FAILED"
 		v.NextSafeAction = "the run finished but host-side verify FAILS: read service_status of the units before any further change"
 	}
 	return v

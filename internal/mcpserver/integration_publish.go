@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/evidence"
 	"mcpshka/internal/integrationqueue"
 	"mcpshka/internal/jobs"
 )
@@ -63,6 +64,11 @@ func registerIntegrationPublishTool(r *toolRegistry, m *jobs.Manager, guard func
 			if err := queue.MarkPublished(ctx, a.Request, a.ExecutionID); err != nil {
 				return nil, out, fmt.Errorf("published; queue item not closed: %w", err)
 			}
+		}
+		inputs := evidence.Inputs{Head: a.Request.Commit, Tree: gitRev(ctx, a.Request.Path, a.Request.Commit+"^{tree}")}
+		if inputs.Tree != "" {
+			recordGate(a.Request.Path, "engineering", true, inputs, "integration_publish_main", a.ExecutionID)
+			recordGate(a.Request.Path, "integration", true, inputs, "integration_publish_main", a.ExecutionID)
 		}
 		return nil, out, nil
 	})

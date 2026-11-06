@@ -39,7 +39,7 @@ func TestViewApprovedVerifiesFailedRunFromHost(t *testing.T) {
 	}
 	stubApprovedHost(t, "active", 503, nil)
 	v = viewApproved(context.Background(), rootbroker.ApprovedResult{State: "DONE", Effect: "applied", Plan: noisePlan})
-	if v.Effect != "applied" || !strings.Contains(v.NextSafeAction, "verify FAILS") {
+	if v.State != "VERIFY_FAILED" || v.Effect != "applied" || !strings.Contains(v.NextSafeAction, "verify FAILS") {
 		t.Fatalf("failing probe after DONE hidden: %+v", v)
 	}
 }

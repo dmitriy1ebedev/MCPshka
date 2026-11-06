@@ -30,16 +30,17 @@ type Check struct {
 }
 
 type Result struct {
-	Root                   string  `json:"root"`
-	Profile                string  `json:"profile"`
-	OK                     bool    `json:"ok"`
-	ExpectedVersion        string  `json:"expected_version"`
-	InstalledVersion       string  `json:"installed_version,omitempty"`
-	RollbackVersion        string  `json:"rollback_version,omitempty"`
-	Branch                 string  `json:"branch,omitempty"`
-	GitClean               bool    `json:"git_clean"`
-	Checks                 []Check `json:"checks"`
-	ExternalConnectivityOK bool    `json:"external_connectivity_ok"`
+	Source                 *SourceProof `json:"source,omitempty"`
+	Root                   string       `json:"root"`
+	Profile                string       `json:"profile"`
+	OK                     bool         `json:"ok"`
+	ExpectedVersion        string       `json:"expected_version"`
+	InstalledVersion       string       `json:"installed_version,omitempty"`
+	RollbackVersion        string       `json:"rollback_version,omitempty"`
+	Branch                 string       `json:"branch,omitempty"`
+	GitClean               bool         `json:"git_clean"`
+	Checks                 []Check      `json:"checks"`
+	ExternalConnectivityOK bool         `json:"external_connectivity_ok"`
 }
 
 type commandRunner func(context.Context, string, ...string) ([]byte, error)

@@ -279,7 +279,11 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectVerifyInput) (*mcp.CallToolResult, verify.Result, error) {
 		out, err := verifier.Verify(ctx, in.Path, in.ExpectedVersion)
 		if err == nil {
-			recordGate(in.Path, "deploy", out.OK, evidence.Inputs{Version: in.ExpectedVersion}, "project_verify", "")
+			if in.DeploymentID != "" {
+				d.recordProductionSource(ctx, req, in, &out)
+			} else {
+				recordGate(in.Path, "deploy", out.OK, evidence.Inputs{Version: in.ExpectedVersion}, "project_verify", "")
+			}
 		}
 		return nil, out, err
 	})

@@ -769,6 +769,75 @@ def prune_gate_storage(authority, pins, keep=6, dry_run=False, owner=0):
     return report
 
 
+def release_source_proof(plan, receipt_raw, controller_sha256, broker_sha256):
+    validate_plan(plan)
+    if (plan['schema'] != 'mcpshka.release-plan/v2' or
+            sha(receipt_raw) != plan['ci_receipt_sha256'] or
+            controller_sha256 != plan['candidate_sha256'] or
+            broker_sha256 != plan['broker_sha256']):
+        raise ValueError('paired production source mismatch: HOLD')
+    receipt = strict_json(receipt_raw)
+    validate_receipt(receipt, plan)
+    return dict(schema='mcpshka.production-source/v1', source_sha=receipt['source_sha'],
+                tree=receipt['tree'], source_digest=receipt['source_digest'],
+                version=plan['version'], ci_run=plan['ci_run'],
+                controller_sha256=controller_sha256, broker_sha256=broker_sha256,
+                ci_receipt_sha256=plan['ci_receipt_sha256'])
+
+
+def production_proof(deployment):
+    """Read signed provenance under the existing deploy lock; never grants or deploys."""
+    require_operator()
+    if not isinstance(deployment, str) or not re.fullmatch('[0-9]{13}-[a-f0-9]{12}', deployment):
+        raise ValueError('invalid production deployment identity: HOLD')
+    fd = os.open(DEPLOY_LOCK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or
+                info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
+            raise ValueError('unsafe deployment lock: HOLD')
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        retention_directory(AUTHORITY, 0)
+        with os.scandir(AUTHORITY) as scan:
+            entries = []
+            for item in scan:
+                if len(entries) == 128:
+                    raise ValueError('production authority scan budget: HOLD')
+                entries.append(Path(item.path))
+        for directory in entries:
+            if not re.fullmatch('[a-f0-9]{64}', directory.name):
+                continue
+            retention_directory(directory, 0)
+            try:
+                consumed = strict_json(read_regular(directory / 'consumed.json', 4096, owner=0))
+            except FileNotFoundError:
+                continue
+            if consumed.get('deployment_id') != deployment:
+                continue
+            approval_raw = read_regular(directory / 'approval.json', 16384, owner=0)
+            approval = strict_json(approval_raw)
+            plan = approval.get('plan')
+            validate_plan(plan)
+            if (approval.get('schema') != 'mcpshka.release-approval/v1' or
+                    approval.get('plan_sha256') != directory.name or
+                    sha(canonical(plan)) != directory.name):
+                raise ValueError('production approval binding invalid: HOLD')
+            read_regular(directory / 'public.pem', 4096, owner=0)
+            read_regular(directory / 'approval.sig', 4096, owner=0)
+            verify_signature(directory / 'public.pem', directory / 'approval.json', directory / 'approval.sig')
+            if approval_raw != read_regular(directory / 'approval.json', 16384, owner=0):
+                raise ValueError('production approval changed: HOLD')
+            proof = release_source_proof(plan,
+                read_regular(directory / 'ci-receipt.json', 16384, owner=0),
+                sha(read_regular('/usr/local/bin/mcpshka', LIMIT, owner=0)),
+                sha(read_regular('/usr/local/libexec/mcpshka-broker', LIMIT, owner=0)))
+            proof['deployment_id'] = deployment
+            return proof
+        raise ValueError('sealed production deployment unavailable: HOLD')
+    finally:
+        os.close(fd)
+
+
 def retention_pins(version=None, deployment=None):
     current = sha(read_regular('/usr/local/bin/mcpshka', LIMIT, owner=0))
     if version is not None:
@@ -869,7 +938,7 @@ def main():
             raise
         return
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=['check-plan', 'approve-deploy', 'check-fence', 'retire-deployment', 'retain-gates'])
+    parser.add_argument('action', choices=['check-plan', 'approve-deploy', 'check-fence', 'retire-deployment', 'retain-gates', 'production-proof'])
     parser.add_argument('--plan', type=Path)
     parser.add_argument('--version')
     parser.add_argument('--keep', type=int, default=6)
@@ -883,6 +952,9 @@ def main():
     parser.add_argument('--ci-receipt', type=Path)
     parser.add_argument('--approved-plan-sha256')
     args = parser.parse_args()
+    if args.action == 'production-proof':
+        print(json.dumps(production_proof(args.deployment_id)))
+        return
     if args.action == 'retain-gates':
         if bool(args.version) == bool(args.deployment_id):
             parser.error('exactly one successful --version or --deployment-id required')

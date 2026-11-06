@@ -161,11 +161,11 @@ func loadApprovedAt(root, id string) (ApprovedResult, error) {
 		return r, err
 	}
 	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, 128<<10+1))
+	raw, err := io.ReadAll(io.LimitReader(f, (512<<10)+1))
 	if err != nil {
 		return r, err
 	}
-	if len(raw) > 128<<10 || json.Unmarshal(raw, &r) != nil || r.ID != id || !validHash(r.PlanHash) || approvedHash(r.Plan) != r.PlanHash {
+	if len(raw) > 512<<10 || json.Unmarshal(raw, &r) != nil || r.ID != id || !validHash(r.PlanHash) || approvedHash(r.Plan) != r.PlanHash {
 		return ApprovedResult{}, errors.New("approved task identity/plan invalid: HOLD")
 	}
 	return r, nil

@@ -346,6 +346,7 @@ type ProjectBuildResult struct {
 }
 
 type ProjectVerifyInput struct {
+	DeploymentID    string `json:"deployment_id,omitempty" jsonschema:"Original succeeded signed paired deployment. Enables source-bound production and authenticated MCP acceptance evidence."`
 	Path            string "json:\"path\" jsonschema:\"Project path. The initial verification profile is pinned to the MCPshka repository.\""
 	ExpectedVersion string "json:\"expected_version\" jsonschema:\"Bare production version expected after deployment, for example 0.1.a.26.\""
 }

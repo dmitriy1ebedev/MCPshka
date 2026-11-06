@@ -513,3 +513,75 @@ class ReleaseGateTests(unittest.TestCase):
         self.assertIn((str(gate.HELPER), 0), seen)
         self.assertFalse(any(path == str(gate.REPO / 'packaging/native/self-deploy.sh') for path, _ in seen))
 
+
+class ProductionProofTests(unittest.TestCase):
+    def test_production_proof_refuses_unmatched_or_changed_authority(self):
+        p, raw = self.fixture()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            directory = root / gate.sha(gate.canonical(p))
+            directory.mkdir(mode=0o700)
+            deployment = '1793950000000-123456789abc'
+            values = {'approval.json': gate.canonical(dict(schema='mcpshka.release-approval/v1',
+                      plan=p, plan_sha256=directory.name)), 'ci-receipt.json': raw,
+                      'consumed.json': gate.canonical(dict(deployment_id=deployment)),
+                      'public.pem': b'public', 'approval.sig': b'signature'}
+            for name, value in values.items():
+                (directory / name).write_bytes(value)
+                (directory / name).chmod(0o600)
+            lock = root / 'deploy.lock'
+            lock.write_bytes(b'lock')
+            lock.chmod(0o600)
+            real = gate.read_regular
+            def read(path, limit, owner=None):
+                if str(path) == '/usr/local/bin/mcpshka':
+                    return b'controller'
+                if str(path) == '/usr/local/libexec/mcpshka-broker':
+                    return b'broker'
+                return real(path, limit)
+            with mock.patch.object(gate, 'require_operator'), mock.patch.object(gate, 'AUTHORITY', root), \
+                 mock.patch.object(gate, 'DEPLOY_LOCK', lock), mock.patch.object(gate, 'retention_directory'), \
+                 mock.patch.object(gate, 'read_regular', side_effect=read), \
+                 mock.patch.object(gate, 'verify_signature') as signature, \
+                 mock.patch.object(gate, 'release_source_proof', return_value={'tree':p['source_tree']}) as bind:
+                result = gate.production_proof(deployment)
+                self.assertEqual(result['deployment_id'], deployment)
+                signature.assert_called_once()
+                bind.assert_called_once_with(p, raw, gate.sha(b'controller'), gate.sha(b'broker'))
+                with self.assertRaises(ValueError):
+                    gate.production_proof('1793950000000-000000000000')
+                signature.side_effect = ValueError('bad signature')
+                with self.assertRaises(ValueError):
+                    gate.production_proof(deployment)
+
+    def fixture(self):
+        existing = ReleaseGateTests()
+        p = dict(existing.plan(), schema='mcpshka.release-plan/v2',
+                 broker_sha256='4'*64, current_broker_sha256='5'*64)
+        r = dict(existing.receipt(p), schema='mcpshka.operator-verified-ci/v2',
+                 broker_binary_sha256=p['broker_sha256'])
+        raw = gate.canonical(r)
+        p['ci_receipt_sha256'] = gate.sha(raw)
+        return p, raw
+
+    def test_source_is_bound_to_both_installed_images_and_ci(self):
+        p, raw = self.fixture()
+        proof = gate.release_source_proof(p, raw, p['candidate_sha256'], p['broker_sha256'])
+        self.assertEqual(proof['source_sha'], '1'*40)
+        self.assertEqual(proof['tree'], p['source_tree'])
+        self.assertEqual(proof['version'], p['version'])
+        for controller, broker in [('0'*64, p['broker_sha256']),
+                                   (p['candidate_sha256'], '0'*64)]:
+            with self.subTest(controller=controller), self.assertRaises(ValueError):
+                gate.release_source_proof(p, raw, controller, broker)
+
+    def test_changed_receipt_or_missing_suite_is_not_proof(self):
+        p, raw = self.fixture()
+        with self.assertRaises(ValueError):
+            gate.release_source_proof(p, raw+b' ', p['candidate_sha256'], p['broker_sha256'])
+        r = gate.strict_json(raw)
+        r['suites']['race'] = 'failure'
+        raw = gate.canonical(r)
+        p['ci_receipt_sha256'] = gate.sha(raw)
+        with self.assertRaises(ValueError):
+            gate.release_source_proof(p, raw, p['candidate_sha256'], p['broker_sha256'])
