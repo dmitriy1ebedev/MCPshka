@@ -75,5 +75,7 @@ jobs:
             GOCACHE=/home/ci/.cache/go-build GOMODCACHE=/home/ci/go/pkg/mod GOFLAGS=-mod=readonly "$@"; }
           as_ci go vet ./...
           as_ci /usr/bin/tini -s -g -- go test -p 2 -count=1 ./...
+      - name: Native release and root-policy contracts
+        run: python3 -I -B -m unittest discover -s packaging/native -p 'test_*.py'
       - name: Linux ARM64 cross-build
         run: python3 packaging/lab/build_matrix.py --arch arm64
