@@ -13,7 +13,7 @@ func TestMissingResolverDoesNotRecommendUnrelatedTools(t *testing.T) {
 	if bad || json.Unmarshal([]byte(raw), &out) != nil {
 		t.Fatal("resolve failed", raw)
 	}
-	if out.Code != "CAPABILITY_MISSING" || len(out.Candidates) != 0 {
+	if out.Code != "CAPABILITY_MISSING" || out.Candidates == nil || len(out.Candidates) != 0 {
 		t.Fatalf("missing capability suggests unrelated operations: %+v", out)
 	}
 }

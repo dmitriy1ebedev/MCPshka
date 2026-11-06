@@ -31,9 +31,11 @@ type MutationProbeInput struct {
 }
 
 type Receipt[T any] struct {
-	Output T        `json:"output"`
-	Before Evidence `json:"before"`
-	After  Evidence `json:"after"`
+	IsError   bool     `json:"is_error,omitempty"`
+	ErrorText string   `json:"error_text,omitempty"`
+	Output    T        `json:"output"`
+	Before    Evidence `json:"before"`
+	After     Evidence `json:"after"`
 }
 
 func ProbeMutation(ctx context.Context, store *idempotency.Store, in MutationProbeInput, opts ProbeOptions) (map[string]any, error) {
@@ -72,6 +74,10 @@ func ProbeMutation(ctx context.Context, store *idempotency.Store, in MutationPro
 	_, err = store.ReadResult(key, status.Operation, status.Fingerprint, &receipt)
 	if err != nil {
 		return nil, err
+	}
+	if status.State == idempotency.Completed && receipt.IsError {
+		out["outcome"] = "handler_reported_error"
+		out["handler_is_error"] = true
 	}
 	// If the server died after the existing handler saved its result but
 	// before the outer receipt, recover only safe resource handles. Never

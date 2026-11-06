@@ -69,7 +69,10 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 			if err = authorizeTool(ctx, tool); err != nil {
 				return nil, err
 			}
-			_, out, err := handler(ctx, nil, in)
+			result, out, err := handler(ctx, nil, in)
+			if err == nil && result != nil && result.IsError {
+				err = fmt.Errorf("%s probe reported an MCP error: %s", tool.Name, mcpErrorText(result))
+			}
 			return out, err
 		}
 	}
@@ -98,10 +101,10 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 				result, out, err := handler(ctx, req, in)
 				return result, out, err
 			},
-			func(key, operation, fingerprint string) (any, idempotency.State, error) {
+			func(key, operation, fingerprint string) (*mcp.CallToolResult, any, idempotency.State, error) {
 				var receipt contractReceipt[Out]
 				state, err := r.store.ReadResult(key, operation, fingerprint, &receipt)
-				return receipt.Output, state, err
+				return &mcp.CallToolResult{IsError: receipt.IsError, Content: receiptErrorContent(receipt.ErrorText)}, receipt.Output, state, err
 			})
 		out, _ := value.(Out)
 		return result, out, err
@@ -117,13 +120,13 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 	if r.invokers == nil {
 		r.invokers = map[string]toolInvoker{}
 	}
-	r.invokers[tool.Name] = invokerFor(wrapped, tool.Name)
+	r.invokers[tool.Name] = invokerFor(wrapped, tool)
 	mcp.AddTool(r.server, tool, wrapped)
 }
 
 func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[string]any, c mutationContract,
 	handler func() (*mcp.CallToolResult, any, error),
-	readReceipt func(string, string, string) (any, idempotency.State, error),
+	readReceipt func(string, string, string) (*mcp.CallToolResult, any, idempotency.State, error),
 ) (*mcp.CallToolResult, any, error) {
 	// Runs before the admission gate: the target tool enters it itself.
 	if isToolInvokeCompat(tool.Name, input) {
@@ -283,7 +286,7 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	}
 	replayPending := false
 	if !begin.Fresh {
-		_, state, err := readReceipt(ledgerKey, operation, fingerprint)
+		_, _, state, err := readReceipt(ledgerKey, operation, fingerprint)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -301,7 +304,7 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 		}
 	}
 	if !begin.Fresh && !replayPending {
-		previous, _, err := readReceipt(ledgerKey, operation, fingerprint)
+		previousResult, previous, _, err := readReceipt(ledgerKey, operation, fingerprint)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -342,7 +345,7 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 				return nil, nil, e
 			}
 		}
-		return nil, previous, nil
+		return previousResult, previous, nil
 	}
 	phase := "UNKNOWN"
 	var auditBefore, auditAfter contractEvidence
@@ -409,6 +412,10 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 		return result, out, fmt.Errorf("after probe failed; effect UNKNOWN: %w", err)
 	}
 	receipt := contractReceipt[any]{Output: out, Before: before, After: after}
+	if result != nil && result.IsError {
+		receipt.IsError = true
+		receipt.ErrorText = mcpErrorText(result)
+	}
 	if err = r.store.Complete(ledgerKey, operation, fingerprint, receipt); err != nil {
 		return result, out, fmt.Errorf("effect UNKNOWN: cannot persist receipt: %w", err)
 	}

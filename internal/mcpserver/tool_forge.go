@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/readiness"
 	"mcpshka/internal/toolcontract"
 	"mcpshka/internal/toolforge"
@@ -115,6 +116,24 @@ func (r *toolRegistry) forgeCatalog(auditPath string) map[string]toolforge.Tool 
 	return out
 }
 
+// compositeInput retains dynamic arguments and the statically checked retry key.
+type compositeInput struct {
+	IdempotencyKey string         `json:"idempotency_key"`
+	Arguments      map[string]any `json:"-"`
+}
+
+func (in *compositeInput) UnmarshalJSON(raw []byte) error {
+	type plain compositeInput
+	if err := json.Unmarshal(raw, (*plain)(in)); err != nil {
+		return err
+	}
+	return json.Unmarshal(raw, &in.Arguments)
+}
+
+func (in compositeInput) MarshalJSON() ([]byte, error) {
+	return json.Marshal(in.Arguments)
+}
+
 // registerComposite exposes an approved chain as a tool; every step runs
 // through the step tool's own wrapped handler, so its gates still apply.
 func (r *toolRegistry) registerComposite(c toolforge.Composite) {
@@ -128,9 +147,15 @@ func (r *toolRegistry) registerComposite(c toolforge.Composite) {
 	for _, in := range c.Inputs {
 		props[in] = map[string]any{}
 	}
-	tool := &mcp.Tool{Name: c.Name, Description: "[composite] " + c.Description, InputSchema: map[string]any{"type": "object", "properties": props}, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: c.ReadOnly}}
-	addTool(r, tool, func(ctx context.Context, req *mcp.CallToolRequest, in map[string]any) (*mcp.CallToolResult, map[string]any, error) {
+	schema := map[string]any{"type": "object", "properties": props}
+	if !c.ReadOnly {
+		schema["required"] = []string{"idempotency_key"}
+	}
+	tool := &mcp.Tool{Name: c.Name, Description: "[composite] " + c.Description, InputSchema: schema, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: c.ReadOnly}}
+	addTool(r, tool, func(ctx context.Context, req *mcp.CallToolRequest, input compositeInput) (*mcp.CallToolResult, map[string]any, error) {
+		in := input.Arguments
 		var outputs []map[string]any
+		hasEffect := false
 		for i, s := range c.Steps {
 			invoke := r.invokers[s.Tool]
 			if invoke == nil {
@@ -141,10 +166,19 @@ func (r *toolRegistry) registerComposite(c toolforge.Composite) {
 				sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%d\x00%s", c.Name, i, key)))
 				args["idempotency_key"] = hex.EncodeToString(sum[:16])
 			}
-			_, out, err := invoke(ctx, args)
+			res, out, err := invoke(ctx, args)
 			if err != nil {
+				if hasEffect {
+					held := failure.NewHold(failure.FencedUnknown, "COMPOSITE_PARTIAL_EFFECT", "tool_forge", fmt.Sprintf("step %d (%s) failed after a completed mutation; reconcile the original chain", i, s.Tool), err)
+					held.NextSafeAction = failure.Action{Tool: "gateway_reconcile", Arguments: map[string]any{"tool": c.Name, "key": in["idempotency_key"], "input": in}}
+					err = held
+				}
 				return nil, map[string]any{"failed_step": i, "outputs": outputs}, fmt.Errorf("step %d (%s): %w", i, s.Tool, err)
 			}
+			if res != nil && res.IsError {
+				return res, map[string]any{"failed_step": i, "failed_output": out, "outputs": outputs}, nil
+			}
+			hasEffect = hasEffect || !r.tools[s.Tool]
 			m, _ := object(out)
 			outputs = append(outputs, m)
 		}

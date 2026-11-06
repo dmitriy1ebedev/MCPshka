@@ -104,6 +104,13 @@ func (r *toolRegistry) toolInvokeCompat(ctx context.Context, input map[string]an
 		request.Arguments["idempotency_key"] = command.IdempotencyKey
 	}
 	out, err := r.invoke(withRoute(ctx, "exec_compat"), request)
+	if err == nil && out.IsError {
+		message := "target returned an error; reconcile the original operation"
+		if len(out.Content) > 0 {
+			message = strings.ToValidUTF8(out.Content[0][:min(len(out.Content[0]), 2048)], "")
+		}
+		return jobs.Snapshot{}, fmt.Errorf("%s reported an MCP error: %s", request.Name, message)
+	}
 	if err != nil {
 		return jobs.Snapshot{}, err
 	}

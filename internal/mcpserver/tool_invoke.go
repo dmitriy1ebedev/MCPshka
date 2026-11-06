@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -26,14 +25,19 @@ func invocationContext(ctx context.Context, req *mcp.CallToolRequest) context.Co
 	return context.WithValue(ctx, invocationRequestKey{}, req)
 }
 
-func invokerFor[In, Out any](wrapped func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error), name string) toolInvoker {
-	var resolved *jsonschema.Resolved
-	t := reflect.TypeFor[In]()
-	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
+func invokerFor[In, Out any](wrapped func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error), tool *mcp.Tool) toolInvoker {
+	name := tool.Name
+	rawSchema, err := json.Marshal(capabilitySchema[In](tool.InputSchema, true))
+	if err != nil {
+		panic(fmt.Errorf("tool %s input schema: %w", name, err))
 	}
-	if s, err := jsonschema.ForType(t, &jsonschema.ForOptions{TypeSchemas: rawJSONSchemas}); err == nil && s.Type == "object" {
-		resolved, _ = s.Resolve(nil)
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(rawSchema, &schema); err != nil {
+		panic(fmt.Errorf("tool %s input schema: %w", name, err))
+	}
+	resolved, err := schema.Resolve(nil)
+	if err != nil {
+		panic(fmt.Errorf("tool %s input schema: %w", name, err))
 	}
 	return func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, any, error) {
 		if args == nil {
