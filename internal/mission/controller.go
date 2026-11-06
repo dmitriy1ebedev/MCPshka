@@ -111,9 +111,10 @@ type Snapshot struct {
 // controller calls read-only tools; proposed effects belong to the caller.
 type Call func(context.Context, string, map[string]any) (map[string]any, error)
 type Controller struct {
-	db   *statestore.DB
-	git  *gitops.Service
-	call Call
+	WorkflowControl func(id, mission, control string, deadline *time.Time) error
+	db              *statestore.DB
+	git             *gitops.Service
+	call            Call
 }
 
 func NewController(db *statestore.DB, git *gitops.Service, call Call) *Controller {
@@ -206,6 +207,11 @@ func (c *Controller) Start(ctx context.Context, in StartInput) (Snapshot, error)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Snapshot{}, err
 	}
+	if p.WorkflowID != "" && c.WorkflowControl != nil {
+		if err := c.controlWorkflow(ctx, Snapshot{Plan: p, ID: id}, "bind"); err != nil {
+			return Snapshot{}, err
+		}
+	}
 	s := Snapshot{Plan: p, ID: id, State: "INTAKE", Checkpoints: []Checkpoint{}, History: []Event{}}
 	if s, err = c.save(s, nil, "intake", ""); err != nil {
 		return s, err
@@ -235,12 +241,38 @@ func (c *Controller) Resume(ctx context.Context, in ControlInput) (Snapshot, err
 	if s.State == "CANCELLED" {
 		return s, errors.New("cancelled mission cannot resume")
 	}
+	if s.State == "EXPIRED" || s.Deadline != nil && !time.Now().Before(*s.Deadline) {
+		return c.Tick(ctx, in)
+	}
+	if s.WorkflowID != "" && c.WorkflowControl != nil {
+		if err := c.controlWorkflow(ctx, s, "running"); err != nil {
+			return s, err
+		}
+	}
 	s.State = "READY"
 	if err = c.refresh(ctx, &s, true); err != nil {
 		return s, err
 	}
 	return c.save(s, old, "resume", in.Reason)
 }
+
+// Tick reconciles the original task without clearing an owner pause.
+func (c *Controller) Tick(ctx context.Context, in ControlInput) (Snapshot, error) {
+	s, old, err := c.load(in.ID)
+	if err != nil {
+		return s, err
+	}
+	if s.WorkflowID != "" && c.WorkflowControl != nil {
+		if err := c.controlWorkflow(ctx, s, "bind"); err != nil {
+			return s, err
+		}
+	}
+	if err = c.refresh(ctx, &s, true); err != nil {
+		return s, err
+	}
+	return c.save(s, old, "tick", in.Reason)
+}
+
 func (c *Controller) Pause(in ControlInput) (Snapshot, error)  { return c.stop(in, "PAUSED") }
 func (c *Controller) Cancel(in ControlInput) (Snapshot, error) { return c.stop(in, "CANCELLED") }
 func (c *Controller) stop(in ControlInput, state string) (Snapshot, error) {
@@ -248,11 +280,23 @@ func (c *Controller) stop(in ControlInput, state string) (Snapshot, error) {
 	if err != nil {
 		return s, err
 	}
-	if s.State == state {
+	if s.State == state && s.WorkflowID == "" {
 		return s, nil
 	}
-	if s.State == "CANCELLED" || s.State == "DONE" {
+	if s.State == "CANCELLED" && state != "CANCELLED" || s.State == "DONE" {
 		return s, errors.New("terminal mission cannot change state")
+	}
+	if s.WorkflowID != "" && s.Mode != "AUDIT_ONLY" {
+		if c.WorkflowControl == nil {
+			return s, errors.New("bound workflow control is unavailable; inspect original workflow before stopping")
+		}
+		mode := "paused"
+		if state == "CANCELLED" {
+			mode = "cancelled"
+		}
+		if err := c.controlWorkflow(context.Background(), s, mode); err != nil {
+			return s, err
+		}
 	}
 	s.State = state
 	s.NextSafeAction = action("mission_status", map[string]any{"id": s.ID}, "none")
@@ -289,7 +333,27 @@ func (c *Controller) refresh(ctx context.Context, s *Snapshot, advance bool) err
 	s.Checkpoints = s.Checkpoints[:n]
 	s.Current = n
 	s.LastProven = nil
-	deadlineExpired := s.Deadline != nil && !time.Now().Before(*s.Deadline)
+	if s.Workflow != nil && s.Workflow.MissionID == s.ID {
+		switch s.Workflow.Control {
+		case "paused":
+			s.State = "PAUSED"
+		case "cancelled":
+			s.State = "CANCELLED"
+		case "expired":
+			s.State = "EXPIRED"
+		case "":
+			if s.State == "PAUSED" && s.Workflow.State != "done" && s.Workflow.State != "rolled_back" && s.Workflow.State != "cancelled" {
+				s.State = "READY"
+			}
+		}
+	}
+	deadlineExpired := s.State == "EXPIRED" || s.Deadline != nil && !time.Now().Before(*s.Deadline)
+	if deadlineExpired && s.State != "CANCELLED" && s.Current < len(s.Steps) {
+		s.State = "EXPIRED"
+	}
+	if s.State == "PAUSED" || s.State == "CANCELLED" {
+		advance = false
+	}
 	if deadlineExpired {
 		advance = false
 	}

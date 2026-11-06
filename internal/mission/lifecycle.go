@@ -67,8 +67,17 @@ func (c *Controller) Maintain() error {
 		return err
 	}
 	switch s.State {
-	case "DONE", "PAUSED", "CANCELLED", "EXPIRED":
+	case "DONE":
 		return nil
+	case "PAUSED", "CANCELLED", "EXPIRED":
+		if s.WorkflowID == "" {
+			return nil
+		}
+	}
+	if s.WorkflowID != "" && c.WorkflowControl != nil {
+		if err := c.controlWorkflow(ctx, s, "bind"); err != nil {
+			return err
+		}
 	}
 	before, _ := json.Marshal(s)
 	if err := c.refresh(ctx, &s, true); err != nil {

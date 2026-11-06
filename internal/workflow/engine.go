@@ -26,6 +26,7 @@ import (
 
 // RecoveryCause pins the failed original stage before any compensation effect.
 type RecoveryCause struct {
+	Stopped        bool               `json:"stopped,omitempty"`
 	Index          int                `json:"index"`
 	JobID          string             `json:"job_id"`
 	Supervisor     jobs.OwnerIdentity `json:"supervisor"`
@@ -52,6 +53,9 @@ type Run struct {
 	LaunchAborted  bool                  `json:"launch_aborted,omitempty"`
 	Recovery       *RecoveryCause        `json:"recovery,omitempty"`
 	Plans          []projectprofile.Plan `json:"plans"`
+	MissionID      string                `json:"mission_id,omitempty"`
+	Control        string                `json:"control,omitempty"`
+	Deadline       *time.Time            `json:"deadline,omitempty"`
 }
 
 type Engine struct {
@@ -107,6 +111,17 @@ func decodeRun(raw []byte, id string, r *Run) error {
 		len(r.Plans) != 12 || r.Index < 0 || r.Index >= len(r.Plans) {
 		return errors.New("invalid durable workflow snapshot: HOLD")
 	}
+	if r.MissionID != "" && !validDigest(r.MissionID, 32) || r.Deadline != nil && r.Deadline.IsZero() {
+		return errors.New("invalid mission workflow binding: HOLD")
+	}
+	switch r.Control {
+	case "", "paused", "cancelled", "expired":
+	default:
+		return errors.New("invalid mission control: HOLD")
+	}
+	if (r.Control != "" || r.Deadline != nil) && r.MissionID == "" {
+		return errors.New("unbound mission control: HOLD")
+	}
 	plans, err := json.Marshal(r.Plans)
 	if err != nil || digest(plans) != r.Fingerprint {
 		return errors.New("durable workflow plan fingerprint mismatch: HOLD")
@@ -134,6 +149,10 @@ func decodeRun(raw []byte, id string, r *Run) error {
 		if r.Index != 9 || r.LaunchClaimed {
 			return errors.New("unverified workflow completion: HOLD")
 		}
+	case "cancelled":
+		if r.Index != 0 || r.LaunchClaimed || !r.LaunchAt.IsZero() || !stopped(*r) {
+			return errors.New("unproven unstarted cancellation: HOLD")
+		}
 	case "rolled_back":
 		if r.Index != 11 || r.LaunchClaimed {
 			return errors.New("unverified recovery completion: HOLD")
@@ -146,6 +165,9 @@ func decodeRun(raw []byte, id string, r *Run) error {
 		if cause == nil || cause.Index < 0 || cause.Index > 9 || cause.JobID != stageJobID(r.ID, cause.Index) ||
 			(cause.MissingReceipt && (cause.Supervisor.PID <= 0 || cause.Supervisor.StartTicks == 0 || cause.Supervisor.BootID == "")) {
 			return errors.New("unverified recovery cause: HOLD")
+		}
+		if cause.Stopped && !stopped(*r) {
+			return errors.New("unbound stop compensation: HOLD")
 		}
 	} else if r.Recovery != nil {
 		return errors.New("unexpected recovery cause: HOLD")
@@ -225,7 +247,7 @@ func (e *Engine) verifyRecoveryCause(r Run) error {
 		if err := matches(job); err != nil {
 			return err
 		}
-		if job.State == jobs.Done && job.ExitCode != nil && *job.ExitCode == 0 {
+		if job.State == jobs.Done && job.ExitCode != nil && *job.ExitCode == 0 && !(cause.Stopped && stopped(r)) {
 			return errors.New("original stage succeeded")
 		}
 		return nil
@@ -328,7 +350,7 @@ func (e *Engine) Start(path, name, id, roadmapSHA, scope string) (Run, error) {
 		if existing.Root != root || existing.Pipeline != name || existing.Fingerprint != fingerprint || existing.Scope != scope || existing.RoadmapSHA != roadmapSHA {
 			return Run{}, errors.New("pipeline identity reused with different plan")
 		}
-		if existing.State != "done" && existing.State != "rolled_back" {
+		if !terminal(existing) {
 			if err := e.requireWorkflowClaim(existing); err != nil {
 				return Run{}, err
 			}
@@ -453,7 +475,7 @@ func (e *Engine) Tick(id string) (Run, error) {
 	}
 	// A lost or substituted claim never authorizes stage execution after reconnect.
 	// HOLD is read-only and terminal runs may already have released their claim.
-	if r.State != "hold" && r.State != "done" && r.State != "rolled_back" {
+	if r.State != "hold" && !terminal(r) {
 		if err := e.requireWorkflowClaim(r); err != nil {
 			return r, err
 		}
@@ -476,8 +498,13 @@ func (e *Engine) Tick(id string) (Run, error) {
 	if r.State == "hold" {
 		return r, nil
 	}
-	if r.State == "done" || r.State == "rolled_back" {
+	if terminal(r) {
 		return r, e.finish(r)
+	}
+	if r.Deadline != nil && !time.Now().Before(*r.Deadline) && !stopped(r) {
+		next := r
+		next.Control = "expired"
+		return e.save(r, next)
 	}
 	if err := e.verifyPrerequisites(r); err != nil {
 		return r, err
@@ -533,6 +560,10 @@ func (e *Engine) Tick(id string) (Run, error) {
 		n.JobID = ""
 		success := job.State == jobs.Done && job.ExitCode != nil && *job.ExitCode == 0
 		switch {
+		case r.Index < 10 && stopped(r):
+			n.Recovery = &RecoveryCause{Index: r.Index, JobID: r.JobID, Supervisor: r.Supervisor, LaunchAborted: r.LaunchAborted, Stopped: success}
+			n.Index = 10
+			n.State = "rollback"
 		case !success && r.Index >= 10:
 			return e.hold(r, "recovery workflow failed")
 		case !success:
@@ -559,6 +590,12 @@ func (e *Engine) Tick(id string) (Run, error) {
 			err = e.finish(n)
 		}
 		return next, err
+	}
+	if r.Control == "paused" {
+		return r, nil
+	}
+	if stopped(r) && r.Index < 10 {
+		return e.stopBeforeDispatch(r)
 	}
 	root, plans, err := e.plans(r.Root, r.Pipeline)
 	if err != nil {
@@ -588,6 +625,11 @@ func (e *Engine) Tick(id string) (Run, error) {
 	n := r
 	n.LaunchClaimed = true
 	n.LaunchAt = time.Now().UTC()
+	if r.Index < 10 && r.Deadline != nil && !n.LaunchAt.Before(*r.Deadline) {
+		next := r
+		next.Control = "expired"
+		return e.save(r, next)
+	}
 	n.LaunchProtocol = jobs.ManagedLaunchProtocol
 	n.LaunchAborted = false
 	n.Supervisor, err = jobs.CurrentOwnerIdentity()
@@ -665,6 +707,9 @@ func (e *Engine) release(r Run) error {
 		return nil
 	} else if err != nil {
 		return err
+	}
+	if r.State == "cancelled" {
+		return e.releaseUnstarted(r)
 	}
 	if err := e.verifyPrerequisites(r); err != nil {
 		return err

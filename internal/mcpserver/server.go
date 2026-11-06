@@ -153,6 +153,15 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 		}
 		return object(out)
 	})
+	missionController.WorkflowControl = func(id, task, mode string, deadline *time.Time) error {
+		if err := c.pipelines.BindMission(id, task, deadline); err != nil {
+			return err
+		}
+		if mode == "bind" {
+			return nil
+		}
+		return c.pipelines.ControlMission(id, task, mode)
+	}
 	c.pipelines.OnTerminal = missionController.WorkflowCompleted
 	c.missions = missionController
 	registerMissionTools(registry, missionReader, missionController)

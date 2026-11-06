@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"mcpshka/internal/failure"
 	"os"
 	"regexp"
 	"time"
@@ -15,6 +16,8 @@ var ErrAcceptancePending = errors.New("HOLD: mission acceptance not proven; reta
 var workflowID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 
 type WorkflowEvidence struct {
+	MissionID   string `json:"mission_id,omitempty"`
+	Control     string `json:"control,omitempty"`
 	ID          string `json:"id"`
 	State       string `json:"state"`
 	Fingerprint string `json:"step_fingerprint"`
@@ -25,6 +28,8 @@ type WorkflowEvidence struct {
 func (c *Controller) workflowEvidence(ctx context.Context, p Plan) (*WorkflowEvidence, error) {
 	var wire struct {
 		ID, Root, Scope, State, Fingerprint string
+		MissionID                           string `json:"mission_id"`
+		Control                             string `json:"control"`
 		JobID                               string `json:"job_id"`
 		Index                               int
 	}
@@ -32,12 +37,12 @@ func (c *Controller) workflowEvidence(ctx context.Context, p Plan) (*WorkflowEvi
 		return nil, err
 	}
 	fp, err := hex.DecodeString(wire.Fingerprint)
-	if err != nil || len(fp) != 32 || wire.ID != p.WorkflowID || wire.Root != p.Path || wire.Scope != p.Steps[0].ID || wire.Index < 0 || wire.Index > 11 {
+	if err != nil || len(fp) != 32 || wire.ID != p.WorkflowID || wire.Root != p.Path || wire.Scope != p.Steps[0].ID || wire.Index < 0 || wire.Index > 11 || wire.MissionID != "" && wire.MissionID != workflowMissionID(p.WorkflowID) {
 		return nil, errors.New("workflow identity/scope/fingerprint mismatch: HOLD")
 	}
-	out := &WorkflowEvidence{ID: wire.ID, State: wire.State, Fingerprint: wire.Fingerprint, JobID: wire.JobID, Index: wire.Index}
+	out := &WorkflowEvidence{ID: wire.ID, State: wire.State, Fingerprint: wire.Fingerprint, JobID: wire.JobID, Index: wire.Index, MissionID: wire.MissionID, Control: wire.Control}
 	switch wire.State {
-	case "pending", "running", "rollback", "finalizing", "done":
+	case "pending", "running", "rollback", "finalizing", "done", "cancelled":
 		return out, nil
 	default:
 		return out, errors.New("workflow outcome requires reconciliation: HOLD")
@@ -77,8 +82,34 @@ func (c *Controller) WorkflowCompleted(id string) error {
 	if err != nil {
 		return err
 	}
+	if s.State == "CANCELLED" || s.State == "EXPIRED" {
+		if s.Workflow != nil && (s.Workflow.State == "cancelled" || s.Workflow.State == "rolled_back") {
+			return nil
+		}
+	}
 	if s.State != "DONE" {
 		return ErrAcceptancePending
 	}
 	return nil
+}
+
+// Control is an effect boundary: validate the original scope and pinned plan
+// before the daemon's trusted engine hook can bind or alter anything.
+func (c *Controller) controlWorkflow(ctx context.Context, s Snapshot, mode string) error {
+	if s.WorkflowID == "" || s.Mode == "AUDIT_ONLY" {
+		return nil
+	}
+	if c.WorkflowControl == nil {
+		return failure.Rejected("WORKFLOW_CONTROL_UNAVAILABLE", "mission.control", "configured workflow control is unavailable; nothing was changed", nil)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	observed, err := c.workflowEvidence(ctx, s.Plan)
+	if observed == nil {
+		return failure.RejectedAs(failure.EvidenceMissing, "WORKFLOW_CONTROL_UNVERIFIED", "mission.control", "cannot verify the original workflow; no control was applied", err)
+	}
+	if observed.MissionID != "" && observed.MissionID != s.ID || s.Workflow != nil && observed.Fingerprint != s.Workflow.Fingerprint {
+		return failure.RejectedAs(failure.PolicyDenied, "WORKFLOW_CONTROL_PIN_MISMATCH", "mission.control", "original workflow scope or fingerprint changed; no control was applied", nil)
+	}
+	return c.WorkflowControl(s.WorkflowID, s.ID, mode, s.Deadline)
 }

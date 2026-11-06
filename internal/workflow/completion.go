@@ -80,7 +80,7 @@ func (e *Engine) maintainCompletion() error {
 	if err != nil {
 		return err
 	}
-	if r.State != "done" && r.State != "rolled_back" {
+	if !terminal(r) {
 		return errors.New("nonterminal completion record: HOLD")
 	}
 	return e.finish(r)

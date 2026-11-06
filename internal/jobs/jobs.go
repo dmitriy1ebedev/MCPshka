@@ -47,6 +47,8 @@ const (
 	metadataName           = "metadata.json"
 )
 
+var ErrNotFound = errors.New("job not found")
+
 type State string
 
 const (
@@ -942,7 +944,7 @@ func (m *Manager) Get(id string) (Snapshot, error) {
 	j, ok := m.jobs[id]
 	if !ok {
 		m.mu.RUnlock()
-		return Snapshot{}, errors.New("job not found")
+		return Snapshot{}, ErrNotFound
 	}
 	s := snapshot(j)
 	pid := j.PID
@@ -978,7 +980,7 @@ func (m *Manager) Read(id, stream string, cursor int64, limit int) (Output, erro
 	j, ok := m.jobs[id]
 	if !ok {
 		m.mu.RUnlock()
-		return Output{}, errors.New("job not found")
+		return Output{}, ErrNotFound
 	}
 	state := j.State
 	ephemeralView := j.Command == "mcpshka-knowledge-view"
@@ -1038,7 +1040,7 @@ func (m *Manager) Cancel(id string) (Snapshot, error) {
 	j, ok := m.jobs[id]
 	if !ok {
 		m.mu.Unlock()
-		return Snapshot{}, errors.New("job not found")
+		return Snapshot{}, ErrNotFound
 	}
 	if j.External != nil {
 		s, e := m.observeExternal(j, true)
@@ -1688,7 +1690,7 @@ func (m *Manager) Reconcile(id string) (Snapshot, error) {
 	defer m.mu.Unlock()
 	j, ok := m.jobs[id]
 	if !ok {
-		return Snapshot{}, errors.New("job not found")
+		return Snapshot{}, ErrNotFound
 	}
 	if j.External != nil {
 		return m.observeExternal(j, false)
