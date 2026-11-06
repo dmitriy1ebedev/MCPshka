@@ -5,14 +5,14 @@
 package agents
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"os"
 	"os/exec"
 	"regexp"
 	"strings"
 	"time"
+
+	"mcpshka/internal/budget"
 )
 
 const (
@@ -131,18 +131,19 @@ func Run(ctx context.Context, agent, dir, prompt, report string) (string, error)
 }
 
 func runCommand(ctx context.Context, cmd *exec.Cmd, agent, report string) (string, error) {
-	var out bytes.Buffer
+	out := budget.Output{Limit: 64 << 10}
 	cmd.Stdout, cmd.Stderr = &out, &out
 	runErr := cmd.Run()
 	tail := out.String()
 	if agent == Claude && report != "" {
-		_ = os.WriteFile(report, out.Bytes(), 0640)
+		_ = writeReport(report, []byte(out.String()))
 	}
-	if last, err := os.ReadFile(report); err == nil && agent == Codex {
-		tail += "\n" + string(last)
-	}
-	if len(tail) > 64<<10 {
-		tail = tail[len(tail)-64<<10:]
+	if agent == Codex {
+		if last, err := readReportTail(report); err == nil {
+			out.Write([]byte("\n"))
+			out.Write(last)
+			tail = out.String()
+		}
 	}
 	if ctx.Err() != nil {
 		return tail, ctx.Err()
@@ -163,12 +164,11 @@ func runCommand(ctx context.Context, cmd *exec.Cmd, agent, report string) (strin
 	return tail, runErr
 }
 
-// CapacityError reports that the agent's provider refused the model for
-// overload; the task did no work and a later new agent_task may succeed.
+// CapacityError classifies provider overload; it cannot prove earlier effects.
 type CapacityError struct{ Agent string }
 
 func (e *CapacityError) Error() string {
-	return e.Agent + " model at capacity (provider-side, transient): no work was done; submit a new agent_task later"
+	return e.Agent + " model at capacity (provider-side, transient): reconcile the original task, worktree and receipts before continuing"
 }
 
 // capacityFinal reports a model-capacity refusal in the last lines of a

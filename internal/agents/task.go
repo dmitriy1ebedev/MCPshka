@@ -208,7 +208,7 @@ func runTask(ctx context.Context, id, agent, path, resumeOf string, autoResume b
 	defer stopRun()
 	tail, rerr := run(runCtx, agent, path, string(prompt), filepath.Join(taskDir, id+".report.md"))
 	if len(tail) > 8<<10 {
-		tail = tail[len(tail)-8<<10:]
+		tail = strings.ToValidUTF8(tail[len(tail)-8<<10:], "?")
 	}
 	t.Tail, t.FinishedAt, t.State = tail, time.Now().UTC(), "done"
 	t.Queue = nil
