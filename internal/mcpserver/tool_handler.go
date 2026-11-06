@@ -82,6 +82,7 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 	}
 	wrapped := func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
 		var zero Out
+		ctx = invocationContext(ctx, req)
 		if err := authorizeTool(ctx, tool); err != nil {
 			return nil, zero, err
 		}
@@ -116,7 +117,7 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 	if r.invokers == nil {
 		r.invokers = map[string]toolInvoker{}
 	}
-	r.invokers[tool.Name] = invokerFor(wrapped)
+	r.invokers[tool.Name] = invokerFor(wrapped, tool.Name)
 	mcp.AddTool(r.server, tool, wrapped)
 }
 

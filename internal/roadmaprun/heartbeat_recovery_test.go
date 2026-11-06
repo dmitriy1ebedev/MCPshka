@@ -27,7 +27,7 @@ func TestHeartbeatFailureRetainsLeaseAndWIP(t *testing.T) {
 		}
 		lease := &failingHeartbeatLease{}
 		calls := 0
-		j, err := Run(context.Background(), Config{
+		j, err := Run(context.Background(), Config{Agents: []string{"codex", "claude"},
 			ID: "heartbeat-failure", Path: dir, Goal: "repair", Budget: time.Hour, MaxPhases: 1,
 			Lease: lease,
 			Test: func(context.Context, string, string, string, func(string) error) (string, string, string, error) {
@@ -56,7 +56,7 @@ func TestCancellationRetainsRunnerLease(t *testing.T) {
 	withStateDir(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	lease := &fakeLease{}
-	j, err := Run(ctx, Config{
+	j, err := Run(ctx, Config{Agents: []string{"codex", "claude"},
 		ID: "cancel-retain", Goal: "repair", Budget: time.Hour, MaxPhases: 1, Lease: lease,
 		Test: func(context.Context, string, string, string, func(string) error) (string, string, string, error) {
 			t.Fatal("test after cancel")
@@ -74,7 +74,7 @@ func TestAttemptDeadlineRetainsLeaseWithoutRetry(t *testing.T) {
 		withStateDir(t)
 		lease := &fakeLease{}
 		calls := 0
-		j, err := Run(context.Background(), Config{
+		j, err := Run(context.Background(), Config{Agents: []string{"codex", "claude"},
 			ID: "attempt-deadline", Goal: "repair", Budget: time.Hour, PhaseMax: time.Second, MaxPhases: 1, Lease: lease,
 			Test: func(context.Context, string, string, string, func(string) error) (string, string, string, error) {
 				t.Fatal("test after timeout")

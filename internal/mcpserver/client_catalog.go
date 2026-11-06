@@ -23,6 +23,7 @@ import (
 
 type ClientCatalogEntry struct {
 	Client    string            `json:"client"`
+	Surface   string            `json:"surface,omitempty"`
 	Version   string            `json:"version,omitempty"`
 	FirstSeen time.Time         `json:"first_seen"`
 	LastList  time.Time         `json:"last_list"`
@@ -36,8 +37,9 @@ type clientCatalog struct {
 	path    string
 	entries map[string]*ClientCatalogEntry
 	// pages collects a paginated listing per session until its last page.
-	pages   map[string][]string
-	schemas map[string]map[string]string
+	pages          map[string][]string
+	schemas        map[string]map[string]string
+	gatewaySchemas map[string]string
 }
 
 func newClientCatalog(path string) *clientCatalog {
@@ -75,32 +77,42 @@ func sessionClient(s mcp.Session) (*mcp.ServerSession, string, string) {
 }
 
 func (c *clientCatalog) middleware(next mcp.MethodHandler) mcp.MethodHandler {
-	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-		res, err := next(ctx, method, req)
-		if method != "tools/list" || err != nil {
+	return c.middlewareFor("")(next)
+}
+
+func (c *clientCatalog) middlewareFor(surface string) func(mcp.MethodHandler) mcp.MethodHandler {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			res, err := next(ctx, method, req)
+			if method != "tools/list" || err != nil {
+				return res, err
+			}
+			list, ok := res.(*mcp.ListToolsResult)
+			ss, client, version := sessionClient(req.GetSession())
+			if !ok || ss == nil {
+				return res, err
+			}
+			cursor := ""
+			if p, ok := req.GetParams().(*mcp.ListToolsParams); ok && p != nil {
+				cursor = p.Cursor
+			}
+			names := make([]string, 0, len(list.Tools))
+			schemas := map[string]string{}
+			for _, t := range list.Tools {
+				names = append(names, t.Name)
+				schemas[t.Name] = toolSchemaHash(t)
+			}
+			c.observeSurface(surface, ss.ID(), client, version, cursor == "", list.NextCursor == "", names, time.Now().UTC(), schemas)
 			return res, err
 		}
-		list, ok := res.(*mcp.ListToolsResult)
-		ss, client, version := sessionClient(req.GetSession())
-		if !ok || ss == nil {
-			return res, err
-		}
-		cursor := ""
-		if p, ok := req.GetParams().(*mcp.ListToolsParams); ok && p != nil {
-			cursor = p.Cursor
-		}
-		names := make([]string, 0, len(list.Tools))
-		schemas := map[string]string{}
-		for _, t := range list.Tools {
-			names = append(names, t.Name)
-			schemas[t.Name] = toolSchemaHash(t)
-		}
-		c.observe(ss.ID(), client, version, cursor == "", list.NextCursor == "", names, time.Now().UTC(), schemas)
-		return res, err
 	}
 }
 
 func (c *clientCatalog) observe(session, client, version string, first, last bool, names []string, now time.Time, schemas ...map[string]string) {
+	c.observeSurface("", session, client, version, first, last, names, now, schemas...)
+}
+
+func (c *clientCatalog) observeSurface(surface, session, client, version string, first, last bool, names []string, now time.Time, schemas ...map[string]string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if _, started := c.pages[session]; !first && !started {
@@ -126,7 +138,7 @@ func (c *clientCatalog) observe(session, client, version string, first, last boo
 		e = &ClientCatalogEntry{Client: client, FirstSeen: now}
 		c.entries[client] = e
 	}
-	e.Version, e.LastList, e.Tools = version, now, seen
+	e.Version, e.LastList, e.Tools, e.Surface = version, now, seen, surface
 	e.Schemas = c.schemas[session]
 	delete(c.schemas, session)
 	e.Lists++
@@ -162,6 +174,7 @@ type ClientCatalogView struct {
 	SchemaMismatch      *bool     `json:"schema_mismatch"`
 	ClientRefreshNeeded bool      `json:"client_refresh_needed"`
 	Client              string    `json:"client"`
+	Surface             string    `json:"surface,omitempty"`
 	Version             string    `json:"version,omitempty"`
 	FirstSeen           time.Time `json:"first_seen"`
 	LastList            time.Time `json:"last_list"`
@@ -179,7 +192,11 @@ type ClientCatalogStatus struct {
 }
 
 func (c *clientCatalog) view(e *ClientCatalogEntry, current []string, schemas ...map[string]string) ClientCatalogView {
-	v := ClientCatalogView{Client: e.Client, Version: e.Version, FirstSeen: e.FirstSeen, LastList: e.LastList, Lists: e.Lists, ToolsSeen: len(e.Tools)}
+	if e.Surface == "gateway" {
+		current = coreTools
+		schemas = []map[string]string{c.gatewaySchemas}
+	}
+	v := ClientCatalogView{Surface: e.Surface, Client: e.Client, Version: e.Version, FirstSeen: e.FirstSeen, LastList: e.LastList, Lists: e.Lists, ToolsSeen: len(e.Tools)}
 	for _, name := range current {
 		if _, found := slices.BinarySearch(e.Tools, name); !found {
 			v.MissingCount++
@@ -215,7 +232,7 @@ func (c *clientCatalog) view(e *ClientCatalogEntry, current []string, schemas ..
 func (c *clientCatalog) status(current []string, schemas ...map[string]string) ClientCatalogStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	out := ClientCatalogStatus{ServerTools: len(current), NextAction: "every recorded client has the whole catalog"}
+	out := ClientCatalogStatus{ServerTools: len(current), NextAction: "every recorded client has its expected catalog"}
 	for _, e := range c.entries {
 		v := c.view(e, current, schemas...)
 		out.Clients = append(out.Clients, v)
@@ -241,7 +258,10 @@ func changedCatalogSummary(e *ClientCatalogEntry, current []string, schemas ...m
 		}
 	}
 	parts := []string{}
-	for _, group := range []struct{ title string; names []string }{{"new tools", missing}, {"changed schemas", changed}} {
+	for _, group := range []struct {
+		title string
+		names []string
+	}{{"new tools", missing}, {"changed schemas", changed}} {
 		if len(group.names) > 0 {
 			names := group.names
 			if len(names) > 16 {
@@ -266,6 +286,10 @@ func (c *clientCatalog) hint(s mcp.Session, current []string, schemas ...map[str
 	v := c.view(e, current, schemas...)
 	if !v.Stale {
 		return ""
+	}
+	if e.Surface == "gateway" {
+		current = coreTools
+		schemas = []map[string]string{c.gatewaySchemas}
 	}
 	if v.SchemaMismatch != nil && *v.SchemaMismatch {
 		return fmt.Sprintf("CLIENT_SCHEMA_STALE: your client's listed schemas changed; %s. Refresh the connector or use tool_resolve with the current revision and tool_invoke", changedCatalogSummary(e, current, schemas...))

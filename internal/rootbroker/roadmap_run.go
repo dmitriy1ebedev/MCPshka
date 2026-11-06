@@ -23,6 +23,13 @@ import (
 const installedMCPshka = "/usr/local/bin/mcpshka"
 
 func validateRoadmapRun(args []string) error {
+	if len(args) < 1 {
+		return errors.New("explicit owner agent authorization required")
+	}
+	if _, err := roadmaprun.ParseAllowedAgents(args[len(args)-1]); err != nil {
+		return err
+	}
+	args = args[:len(args)-1]
 	if (len(args) != 6 && len(args) != 7) || args[0] != "roadmap-run" || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" ||
 		!recipeRepository.MatchString(args[3]) || filepath.Clean(args[3]) != args[3] || args[3] == "/root/repos/mcpshka-controlled" {
 		return errors.New("roadmap-run requires session, owner and an immediate repository")
@@ -62,9 +69,7 @@ func roadmapRunServiceArgs(args []string, id string) []string {
 		"--setenv=GOMAXPROCS=2", "--setenv=GOFLAGS=-p=1", "--setenv=GOMEMLIMIT=768MiB",
 		"--setenv=HOME=/root", "--setenv=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
 		installedMCPshka, "roadmap-run", id, args[3], args[4], args[5]}
-	if len(args) == 7 {
-		out = append(out, args[6])
-	}
+	out = append(out, args[6:]...)
 	return out
 }
 

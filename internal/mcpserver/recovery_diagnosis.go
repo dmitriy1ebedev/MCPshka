@@ -79,12 +79,12 @@ func classifyClientRefusal(text string) (class, next, receipt string) {
 		return "schema_mismatch", "tool_resolve for the exact schema, then tool_invoke(name, arguments)", receipt
 	case refusalAuth.MatchString(text):
 		return "auth", "refresh the client connector/OAuth login; nothing on the server changed", receipt
+	case refusalSafety.MatchString(text):
+		return "tool_safety", "client-reported safety refusal: inspect read-only state and original receipts; use only independently authorized least-privilege operations, never disguise or replay the blocked call", receipt
 	case refusalWeakGate.MatchString(text):
 		return "policy", "follow the server next_action (approval/lease/Face ID); do not retry with another tool to bypass it", receipt
 	case refusalTransport.MatchString(text):
 		return "transport", "treat the effect as UNKNOWN: probe with the same idempotency_key before retrying", receipt
-	case refusalSafety.MatchString(text):
-		return "tool_safety", "client-side refusal before dispatch: continue diagnosis with read-only tools (capabilities_bootstrap, health_snapshot); do not stop the whole task", receipt
 	}
 	return "unknown", "continue with read-only diagnosis; record the exact client text and time", receipt
 }

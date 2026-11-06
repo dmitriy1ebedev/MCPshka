@@ -141,6 +141,7 @@ var Contracts = map[string]mutationContract{
 	"project_test":                      contract("job_status", "job_cancel", "idempotency_key"),
 	"project_pipeline":                  contract("job_status", "job_cancel", "idempotency_key"),
 	"mission_start":                     contract("mission_status", "mission_cancel", "idempotency_key"),
+	"mission_tick":                      contract("mission_status", "mission_pause", "idempotency_key"),
 	"mission_resume":                    contract("mission_status", "mission_pause", "idempotency_key"),
 	"mission_pause":                     contract("mission_status", "mission_resume", "idempotency_key"),
 	"mission_cancel":                    contract("mission_status", "mission_status", "idempotency_key"),

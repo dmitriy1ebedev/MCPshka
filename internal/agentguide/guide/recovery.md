@@ -1,24 +1,12 @@
-# Когда застряло
+# Восстановление
 
-Начни с `project_context path=…` и `project_lease_status`: занятый worktree не блокирует независимый sibling-worktree. DIAG и другие проекты используют один lifecycle; имя проекта не даёт административных прав.
-
-| Ситуация | Безопасный следующий шаг |
-|---|---|
-| Потерян ответ acquire | Повтори ТОЧНО прежние `path`, `owner`, `idempotency_key`: вернётся текущий токен; stale receipt не воскрешает прежний lease |
-| Новый чат продолжает работу владельца | Восстанови прежний acquire по его ключу; обнови heartbeat своим токеном. Для добровольной передачи останови прежнего писателя и вызови `project_lease_resume path, token, owner, idempotency_key`: токен/execution ротируются, generation растёт, файлы сохраняются |
-| Совпадает только семейство owner, токена/ключа нет | Имя не является полномочием. Удалённый чат молчит ≥ 30 мин (или его agent_task закончился) → Face ID `project_lease_admin_stale_preview` → `project_lease_admin_stale_release`; иначе HOLD `remote_holder_recently_active` с временем. Не создавай копию в `/tmp` |
-| Доказано завершение PID+start-time+boot владельца | `project_lease_admin_stale_preview` → `project_lease_admin_stale_release` с тем же планом; ожидания 2 ч нет. Нужны также полная проверка процессов, jobs и deployment |
-| Владелец удалённый/legacy и не привязан к процессу | Даже старый heartbeat не доказывает смерть. Face ID → recovery preview; `blockers`, `disposition`, `next_action` называют недостающие доказательства. Независимый оператор должен установить root-owned 0500 fence source/common Git; без него HOLD |
-| Recovery preview READY | `project_lease_admin_recover` с неизменённым планом и ключом. Передача — атомарный CAS + аудит; прежний токен теряет права. OS fence и writer gate остаются закрыты до независимой сверки оператором |
-| Незакоммиченная работа при sealed recovery | План пинит SHA-256 сырых файлов и исходного index. Перед CAS создаётся локальная ветка `mcpshka-recovery/<journal_id>` с `worktree.tar`; архив проверяется чтением обратно. Исходные файлы/index не меняются. Лимит 64 MiB и 10000 путей; ignored-файлы остаются на месте. Recovery-ветку не публиковать |
-| Test job имеет другой `pin.lease_id` | Executor pin изолированного теста — отдельная идентичность. Сверяй его через job/executor status; он не заменяет интерактивный writer lease |
-| Тест завершился или упал | Это не завершение чата. Дождись подтверждения освобождения ресурсов job; lease завершай своим токеном после checkpoint |
-| `interactive fence unavailable` | `project_lease_admin_fence_preview` → `project_lease_admin_fence_repair` (Face ID); lock-файлы вручную не удалять |
-| `unknown`, timeout, разрыв соединения | Исход UNKNOWN: сверяй `job_status` / `project_deploy_status` / `mutation_probe`; затем повторяй тот же запрос с тем же ключом. Новый ключ до сверки не создавай |
-| `CLIENT_SCHEMA_STALE` | `tool_resolve` → `tool_invoke` с точной схемой; обновление подключения необязательно |
-| Тест `timed_out` | Дождись сверки/освобождения ресурсов; следующий `project_test` без `timeout_seconds`, с новым ключом только после подтверждённого завершения |
-| `missing …` в тесте | Зависимость вне коммита: профиль `runtime_paths`/`env`; не копия репозитория |
-
-Классы отказов дополнены `disposition`: `transient` — сверить оборванную операцию; `needs_approval` — требуется активная административная сессия/approval; `no_authority` — политика не даёт полномочий; `blocker` — недостаёт проверяемых условий. `OWNER_BUSY`, `FAILED_VERIFIED`, stale receipt и UNKNOWN сами по себе не разрешают перехват или новый mutation key. Следуй `next_safe_action`/`next_action`; выполняй независимую работу, пока зависимый scope занят.
-
-Подробности и статус кандидатов — `docs/BUGS.md` и локальный ROADMAP. Face ID даёт полномочия, но не подменяет fencing и доказательства отсутствия писателя.
+- Обрыв, timeout, потеря ответа, перезапуск — UNKNOWN до сверки исходных receipt/job/workflow/deployment IDs. gateway_reconcile использует исходные tool/key/input через mutation_probe; он не повторяет эффект и не снимает fencing.
+- Источники ошибок различаются: client report (UNTRUSTED), ответ MCPshka policy/admission, наблюдаемый receipt исполнителя. Отсутствие receipt не доказывает, что запрос не дошёл: отказ возможен до создания receipt. interaction_recovery_diagnose даёт гипотезу и безопасную следующую проверку.
+- Старый каталог клиента: capabilities_bootstrap/tool_resolve → tool_invoke с текущими внутренними аргументами. Обновление connector делает клиент; стабильный Gateway не зависит от обновления внутренних схем в кеше. Не применять fallback для обхода OpenAI safety, Face ID, policy или owner fencing.
+- Сначала выбери минимальные права. Для разрешённого свободного scope — прямой SHA CAS; для собственного held scope — текущий token. Отказ acquire не доказывает запрет CAS, но сам CAS также обязан пройти свои независимые проверки.
+- Один job остаётся одним job после обрыва. Сверь job_status/job_output и фактический effect. Не создавай новый retry key при PENDING/UNKNOWN. Known no-effect failure допускает исправленную операцию только после terminal evidence.
+- Умерший worker без результата не означает отсутствия эффекта. Новый approved_task запускается по Face ID сервером один раз; consumed-unrecorded сохраняет UNKNOWN. Expiry аннулирует challenge без автоматического renewal.
+- Восстановление lease: собственный idle release либо token-bound project_lease_resume. Чужой owner требует доказанной утраты authority и штатного audited recovery; возраст, 0 jobs, совпадение имени или желание сменить задачу не являются proof.
+- Независимый разрешённый маршрут проверяй отдельно: собственные admission, CI, source identity, approval, rollback и acceptance. Отказ одного маршрута не разрешает shell/RDC/root обход. Зарегистрированный профиль ещё не означает, что установленный backend умеет его исполнить.
+- Сохраняй один durable checkpoint: план/scope, Git/ROADMAP hashes, stage и evidence, оригинальные IDs/keys, lease identity без token, что UNKNOWN, следующий безопасный шаг. При отмене/ошибке finally-cleanup только собственных подтверждённо idle ресурсов.
+- Host health, executor readiness, provider auth, client catalog и project acceptance проверяй раздельно. Не подменяй долгий или неизвестный исход успехом. Не запускай Codex/Claude или quota fallback без прямого разрешения владельца.

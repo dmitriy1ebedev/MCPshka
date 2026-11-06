@@ -1,17 +1,14 @@
-# Цикл фазы roadmap (любой проект)
+# Задача и ROADMAP
 
-1. `project_context path=<repo>` — текущий пункт roadmap, lease, jobs, git.
-2. Проект не подключён (`project_profile` ошибка) → `project_onboard_preview`, затем `project_onboard` (тест-команда проекта; для репозитория root владелец запускает `packaging/native/adopt-repo.sh NAME`).
-3. `project_lease_acquire` (сохрани ключ и токен) → работа: `fs_read`/`fs_patch`/`fs_write` с `lease_token`.
-4. Коммит изменений фазы (`project_commit` с lease_token), дерево чистое.
-5. `project_test path=<repo>` → `job_wait` до конца → при FAIL читай `job_output`, исправляй, коммить, повторяй.
-6. `phase_checkpoint_record path=<repo> phase=<Pxx>` — каждый критерий приёмки фазы из ROADMAP со статусом и доказательством (`job:<id>` прошедшей проверки этого проекта или `knowledge:<id>`); без чекпоинта гейт даёт MISSING — общий тест доказывает код, а не фазу.
-7. `phase_gate path=<repo> phase=<Pxx>` → `verdict`:
-   - PASS → отметь фазу в ROADMAP проекта коммитом и **сразу переходи к следующей**;
-   - BLOCKED → выполняй `next_action`.
-8. Деплой приложения — по профилю проекта (если есть), затем проверка.
-9. `project_lease_release`. Итоговая сводка — одна, в конце.
+1. project_context + актуальный checkpoint/ROADMAP: цель, source, разрешённый scope, jobs, deploy, lease.
+2. Прими задачу в текущем чате. mission_start сохраняет её независимо от чата; для установленного и принятого выпуска используй mode=REPAIR_AND_RELEASE и явно перечисленные полные gates. agents_allowed по умолчанию false.
+3. Обнаружь точные схемы через capabilities_bootstrap/tool_resolve. Проверь capability_preflight, backend и разрешения; не выводи готовность задачи из одного healthy хоста.
+4. Исполняй существующими native tools. Однократный SHA-pinned CAS в lease-free scope не требует лишнего lease. Длительный writer/commit — собственный lease и heartbeat; сохранить ключ и token приватно.
+5. Короткие целевые RED/GREEN → review diff → project_commit. project_test/job_wait до terminal; при FAIL — bounded output и устранение доказанной причины. Интерпретатор, запрещённый exec_start, не обходить: профильный sealed workflow или CI с отдельным admission.
+6. phase_checkpoint_record связывает критерии с реальными evidence/job и source; phase_gate даёт вердикт фазы. Пройденный общий тест не принимает фазу, build не принимает релиз.
+7. Продолжай execute → verify → integrate → release → production acceptance → cleanup через существующие workflow_* и release tools. Pinned worker и completion outbox продолжаются после обрыва; UNKNOWN сначала reconcile исходных IDs/keys.
+8. mission_tick/mission_resume наблюдают прежнюю миссию и продвигают доказанный checkpoint prefix. События, повторные и перекрывающиеся ticks не разрешают повтор эффектов. Реальный внешний scheduler может вызывать ticks до неизменного deadline; MCPshka не создаёт фонового мышления ChatGPT.
+9. В finally: сохранить состояние; дождаться/сверить собственные jobs/deploy; освободить только свой idle lease либо штатно передать текущий holder. Чужой lease сохраняет fencing; UNKNOWN и активный writer не отнимать.
+10. DONE — только после всех критериев порученного результата, реальной установки где она нужна, проверки production и отката, cleanup. Deferred долгие soak/chaos не обозначать PASS.
 
-Этот цикл выполняешь ты сам в чате — это основной путь. Ночной режим (только по прямому указанию человека): `roadmap_run` — MCPshka крутит этот цикл руками агента Codex, при его лимите — Claude Code (и наоборот), ожидание сброса лимитов в пределах бюджета; утром — отчёт `roadmap_run_status`.
-
-Передать задачу агенту (только по прямому указанию человека): `agent_task agent=codex|claude path=<repo> prompt=<самодостаточная задача>` → `agent_task_status`. Оба агента видят одни и те же инструменты MCPshka.
+Дополнительный агент — только по прямому поручению владельца. agent_task выбирает ровно разрешённого исполнителя. roadmap_run требует allowed_agents=["codex"] или ["claude"]; оба допустимы лишь когда владелец разрешил оба. Ни общий запрос «развивай проект», ни quota не дают такого разрешения.

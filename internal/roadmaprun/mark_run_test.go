@@ -20,7 +20,7 @@ func TestRunClosesPassedPhaseInRoadmapViaCAS(t *testing.T) {
 	gate := func(ctx context.Context, path, phase string) (string, string, string, error) {
 		return "PASS", strings.Repeat("a", 40), "proceed", nil
 	}
-	j, err := Run(context.Background(), Config{ID: "r4", Path: "/root/repos/diag", Roadmap: roadmap, MaxPhases: 2, Budget: time.Hour, RunAgent: agent, Gate: gate}, "rules")
+	j, err := Run(context.Background(), Config{Agents: []string{"codex", "claude"}, ID: "r4", Path: "/root/repos/diag", Roadmap: roadmap, MaxPhases: 2, Budget: time.Hour, RunAgent: agent, Gate: gate}, "rules")
 	if err != nil || j.State != "done" || len(j.Phases) != 2 || j.Phases[1].ID != "P04" {
 		t.Fatalf("run: %+v %v", j, err)
 	}

@@ -7,7 +7,7 @@ import (
 )
 
 func TestRoadmapRunContract(t *testing.T) {
-	ok := []string{"roadmap-run", strings.Repeat("a", 32), "owner", "/root/repos/diag", "5", "8"}
+	ok := []string{"roadmap-run", strings.Repeat("a", 32), "owner", "/root/repos/diag", "5", "8", "agents:codex,claude"}
 	if err := validateRoadmapRun(ok); err != nil {
 		t.Fatal(err)
 	}

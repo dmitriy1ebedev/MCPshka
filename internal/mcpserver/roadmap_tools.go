@@ -23,12 +23,13 @@ type RoadmapNextResult struct {
 }
 
 type RoadmapRunInput struct {
-	Goal           string `json:"goal,omitempty" jsonschema:"Arbitrary task (1..3072 UTF-8 bytes). Omit for ROADMAP phases."`
-	SessionID      string `json:"admin_session_id" jsonschema:"Active Face ID window covering this run."`
-	Path           string `json:"path" jsonschema:"Repository to develop (immediate /root/repos/<name>)."`
-	MaxPhases      int    `json:"max_phases,omitempty" jsonschema:"Stop after this many phases pass (default 5, max 62)."`
-	Hours          int    `json:"hours,omitempty" jsonschema:"Whole-run time budget in hours (default 8, max 24)."`
-	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key."`
+	AllowedAgents  []string `json:"allowed_agents" jsonschema:"Only agents explicitly authorized by the owner for this task. Required: codex, claude, or both. Never infer consent from quotas or a general development request."`
+	Goal           string   `json:"goal,omitempty" jsonschema:"Arbitrary task (1..3072 UTF-8 bytes). Omit for ROADMAP phases."`
+	SessionID      string   `json:"admin_session_id" jsonschema:"Active Face ID window covering this run."`
+	Path           string   `json:"path" jsonschema:"Repository to develop (immediate /root/repos/<name>)."`
+	MaxPhases      int      `json:"max_phases,omitempty" jsonschema:"Stop after this many phases pass (default 5, max 62)."`
+	Hours          int      `json:"hours,omitempty" jsonschema:"Whole-run time budget in hours (default 8, max 24)."`
+	IdempotencyKey string   `json:"idempotency_key" jsonschema:"Required retry key."`
 }
 
 type RoadmapRunStatusInput struct {
@@ -67,6 +68,9 @@ func registerRoadmapTools(r *toolRegistry, manager *jobs.Manager) {
 		Description: "Start an arbitrary goal+path task (or ROADMAP phases when goal omitted) in MCPshka's own runner for a repository under the active Face ID window. It takes each next ROADMAP item, has Codex or Claude Code implement it with the MCPshka rules (an agent at its usage limit is skipped until its reset) (lease, sealed project_test, phase_gate), checks phase_gate itself, retries once with the blocker and stops on a real blocker, the time budget or max_phases; it waits for a quota reset only when every agent is exhausted. Read the journal with roadmap_run_status in the morning.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in RoadmapRunInput) (*mcp.CallToolResult, map[string]any, error) {
+		if _, err := roadmaprun.ParseAllowedAgents("agents:" + strings.Join(in.AllowedAgents, ",")); err != nil {
+			return nil, nil, err
+		}
 		owner, err := adminOwner(ctx)
 		if err != nil {
 			return nil, nil, err
@@ -85,6 +89,7 @@ func registerRoadmapTools(r *toolRegistry, manager *jobs.Manager) {
 			}
 			args = append(args, goal)
 		}
+		args = append(args, "agents:"+strings.Join(in.AllowedAgents, ","))
 		out, err := runIdempotent(r.store, in.IdempotencyKey, "roadmap_run", in, func() (map[string]any, error) {
 			return runAdminSession[map[string]any](ctx, args...)
 		})

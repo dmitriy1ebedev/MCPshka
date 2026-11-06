@@ -17,7 +17,16 @@ import (
 // adds nothing and skips nothing, so it never widens what a caller may do.
 type toolInvoker func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, any, error)
 
-func invokerFor[In, Out any](wrapped func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error)) toolInvoker {
+type invocationRequestKey struct{}
+
+func invocationContext(ctx context.Context, req *mcp.CallToolRequest) context.Context {
+	if req == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, invocationRequestKey{}, req)
+}
+
+func invokerFor[In, Out any](wrapped func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error), name string) toolInvoker {
 	var resolved *jsonschema.Resolved
 	t := reflect.TypeFor[In]()
 	if t.Kind() == reflect.Pointer {
@@ -47,7 +56,18 @@ func invokerFor[In, Out any](wrapped func(context.Context, *mcp.CallToolRequest,
 		if err := dec.Decode(&in); err != nil {
 			return nil, nil, fmt.Errorf("arguments do not match the tool schema: %w", err)
 		}
-		return wrapped(ctx, &mcp.CallToolRequest{}, in)
+		request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: name, Arguments: raw}}
+		if original, ok := ctx.Value(invocationRequestKey{}).(*mcp.CallToolRequest); ok && original != nil {
+			params := request.Params
+			*request = *original
+			request.Params = params
+			if original.Params != nil {
+				params := *original.Params
+				params.Name, params.Arguments = name, raw
+				request.Params = &params
+			}
+		}
+		return wrapped(ctx, request, in)
 	}
 }
 
@@ -57,6 +77,7 @@ type ToolInvokeInput struct {
 }
 
 type ToolInvokeResult struct {
+	IsError bool     `json:"is_error,omitempty"`
 	Tool    string   `json:"tool"`
 	Output  any      `json:"output,omitempty"`
 	Content []string `json:"content,omitempty"`
@@ -74,8 +95,8 @@ func registerToolInvoke(r *toolRegistry) {
 	}
 	captureCapability[ToolInvokeInput, ToolInvokeResult](r, tool)
 	mcp.AddTool(r.server, tool, func(ctx context.Context, req *mcp.CallToolRequest, in ToolInvokeInput) (*mcp.CallToolResult, ToolInvokeResult, error) {
-		out, err := r.invoke(ctx, in)
-		return nil, out, err
+		out, err := r.invoke(invocationContext(ctx, req), in)
+		return &mcp.CallToolResult{IsError: out.IsError}, out, err
 	})
 }
 
@@ -90,6 +111,7 @@ func (r *toolRegistry) invoke(ctx context.Context, in ToolInvokeInput) (ToolInvo
 	res, out, err := invoke(withRoute(ctx, "tool_invoke"), in.Arguments)
 	result := ToolInvokeResult{Tool: in.Name, Output: out}
 	if res != nil {
+		result.IsError = res.IsError
 		for _, c := range res.Content {
 			if text, ok := c.(*mcp.TextContent); ok {
 				result.Content = append(result.Content, text.Text)

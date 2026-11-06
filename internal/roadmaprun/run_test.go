@@ -54,7 +54,7 @@ func TestRunClosesPhasesUntilLimitAndJournals(t *testing.T) {
 	gate := func(ctx context.Context, path, phase string) (string, string, string, error) {
 		return "PASS", strings.Repeat("a", 40), "proceed", nil
 	}
-	j, err := Run(context.Background(), Config{ID: "r1", Path: "/root/repos/diag", Roadmap: roadmap, MaxPhases: 2, Budget: time.Hour, RunAgent: agent, Gate: gate}, "rules")
+	j, err := Run(context.Background(), Config{Agents: []string{"codex", "claude"}, ID: "r1", Path: "/root/repos/diag", Roadmap: roadmap, MaxPhases: 2, Budget: time.Hour, RunAgent: agent, Gate: gate}, "rules")
 	if err != nil || j.State != "done" || len(j.Phases) != 2 || j.Phases[0].ID != "P03" || j.Phases[1].ID != "P04" {
 		t.Fatalf("run: %+v %v", j, err)
 	}
@@ -85,14 +85,14 @@ func TestRunStopsOnRepeatedBlockAndQuota(t *testing.T) {
 	gate := func(ctx context.Context, path, phase string) (string, string, string, error) {
 		return "BLOCKED", "", "sealed_test: missing", nil
 	}
-	j, _ := Run(context.Background(), Config{ID: "r2", Path: "/p", Roadmap: roadmap, MaxPhases: 5, Budget: time.Hour, RunAgent: agent, Gate: gate}, "")
+	j, _ := Run(context.Background(), Config{Agents: []string{"codex", "claude"}, ID: "r2", Path: "/p", Roadmap: roadmap, MaxPhases: 5, Budget: time.Hour, RunAgent: agent, Gate: gate}, "")
 	if j.State != "stopped" || calls != 2 || !strings.Contains(j.StopReason, "P07") || !strings.Contains(j.Phases[0].Note, "Face ID") {
 		t.Fatalf("blocked run: %+v calls=%d", j, calls)
 	}
 	quota := func(ctx context.Context, name, dir, prompt string) (string, error) {
 		return "usage limit", &agents.QuotaError{Agent: name, Reset: time.Now().Add(48 * time.Hour)}
 	}
-	j, _ = Run(context.Background(), Config{ID: "r3", Path: "/p", Roadmap: roadmap, MaxPhases: 5, Budget: time.Hour, RunAgent: quota, Gate: gate}, "")
+	j, _ = Run(context.Background(), Config{Agents: []string{"codex", "claude"}, ID: "r3", Path: "/p", Roadmap: roadmap, MaxPhases: 5, Budget: time.Hour, RunAgent: quota, Gate: gate}, "")
 	if j.State != "stopped" || !strings.Contains(j.StopReason, "лимит") {
 		t.Fatalf("quota run: %+v", j)
 	}
@@ -117,7 +117,7 @@ func TestRunSwitchesAgentOnQuotaAndWaitsWhenAllOut(t *testing.T) {
 	gate := func(ctx context.Context, path, phase string) (string, string, string, error) {
 		return "PASS", "h", "", nil
 	}
-	j, _ := Run(context.Background(), Config{ID: "r4", Path: "/p", Roadmap: roadmap, MaxPhases: 1, Budget: 4 * time.Hour, RunAgent: run, Gate: gate, Now: func() time.Time { return now }}, "")
+	j, _ := Run(context.Background(), Config{Agents: []string{"codex", "claude"}, ID: "r4", Path: "/p", Roadmap: roadmap, MaxPhases: 1, Budget: 4 * time.Hour, RunAgent: run, Gate: gate, Now: func() time.Time { return now }}, "")
 	if j.State != "done" || strings.Join(used, ",") != "codex,claude" || j.Phases[0].Agent != agents.Claude {
 		t.Fatalf("switch: %+v used=%v", j, used)
 	}
@@ -136,7 +136,7 @@ func TestRunSwitchesAgentOnQuotaAndWaitsWhenAllOut(t *testing.T) {
 		return "", nil
 	}
 	sleep := func(ctx context.Context, d time.Duration) error { slept += d; now = now.Add(d); return nil }
-	j, _ = Run(context.Background(), Config{ID: "r5", Path: "/p", Roadmap: roadmap, MaxPhases: 1, Budget: 4 * time.Hour, RunAgent: run2, Gate: gate, Now: func() time.Time { return now }, Sleep: sleep}, "")
+	j, _ = Run(context.Background(), Config{Agents: []string{"codex", "claude"}, ID: "r5", Path: "/p", Roadmap: roadmap, MaxPhases: 1, Budget: 4 * time.Hour, RunAgent: run2, Gate: gate, Now: func() time.Time { return now }, Sleep: sleep}, "")
 	if j.State != "done" || slept < 30*time.Minute {
 		t.Fatalf("wait: %+v slept=%v", j, slept)
 	}
@@ -178,7 +178,7 @@ func TestRunnerHoldsAndLendsTheLease(t *testing.T) {
 		return "PASS", "h", "", nil
 	}
 	lease := &fakeLease{}
-	j, _ := Run(context.Background(), Config{ID: "r6", Path: "/p", Roadmap: roadmap, MaxPhases: 1, Budget: time.Hour, RunAgent: run, Gate: gate, Lease: lease}, "")
+	j, _ := Run(context.Background(), Config{Agents: []string{"codex", "claude"}, ID: "r6", Path: "/p", Roadmap: roadmap, MaxPhases: 1, Budget: time.Hour, RunAgent: run, Gate: gate, Lease: lease}, "")
 	if j.State != "done" || lease.acquired != 1 || lease.released != 1 || lease.owner != "roadmap-run:r6" {
 		t.Fatalf("lease not held for the run: %+v %+v", j, lease)
 	}
@@ -188,7 +188,7 @@ func TestRunnerHoldsAndLendsTheLease(t *testing.T) {
 	if err := os.WriteFile(roadmap, []byte("## P12 — z\n- [ ] a\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	j, _ = Run(context.Background(), Config{ID: "r7", Path: "/p", Roadmap: roadmap, MaxPhases: 1, Budget: time.Hour, RunAgent: run, Gate: gate, Lease: &fakeLease{fail: true}}, "")
+	j, _ = Run(context.Background(), Config{Agents: []string{"codex", "claude"}, ID: "r7", Path: "/p", Roadmap: roadmap, MaxPhases: 1, Budget: time.Hour, RunAgent: run, Gate: gate, Lease: &fakeLease{fail: true}}, "")
 	if j.State != "stopped" || !strings.Contains(j.StopReason, "lease") {
 		t.Fatalf("busy lease not reported: %+v", j)
 	}

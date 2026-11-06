@@ -154,6 +154,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 		return object(out)
 	})
 	c.pipelines.OnTerminal = missionController.WorkflowCompleted
+	c.missions = missionController
 	registerMissionTools(registry, missionReader, missionController)
 	registerMissionControllerTools(registry, missionController, idempotencyStore)
 	registerHealthTools(registry, healthCollector)

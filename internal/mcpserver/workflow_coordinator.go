@@ -7,6 +7,7 @@ import (
 	"mcpshka/internal/failure"
 	"mcpshka/internal/integrationqueue"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/mission"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/selfheal"
 	"mcpshka/internal/workflow"
@@ -23,6 +24,7 @@ type workflowCoordinator struct {
 	deploys       *deploy.Service
 	pipelines     *workflow.Engine
 	integrations  *integrationqueue.Runtime
+	missions      *mission.Controller
 }
 
 func newWorkflowCoordinator(manager *jobs.Manager) *workflowCoordinator {
@@ -93,5 +95,9 @@ func (c *workflowCoordinator) HolderKeepalive(path, token string) error {
 
 func (c *workflowCoordinator) Maintain() error {
 	c.leases.MaintainManaged(c.manager, c.deploys)
-	return errors.Join(c.pipelines.Maintain(), maintainApprovedTasks())
+	var missionErr error
+	if c.missions != nil {
+		missionErr = c.missions.Maintain()
+	}
+	return errors.Join(c.pipelines.Maintain(), missionErr, maintainApprovedTasks())
 }

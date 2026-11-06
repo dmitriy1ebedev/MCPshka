@@ -204,6 +204,9 @@ func (c *Controller) Preflight(ctx context.Context, p Plan) (Preflight, error) {
 			return out, errors.New("acceptance gate budget exceeded")
 		}
 		check.Proven = clean && proven(check.Acceptance, out.Inputs) && (p.WorkflowID == "" || out.Workflow != nil && out.Workflow.State == "done")
+		if p.Mode == "REPAIR_AND_RELEASE" && !releaseGatesProven(check.Acceptance.Gates) {
+			check.Proven = false
+		}
 		// Keep gate facts, not repeated full evidence records, in bounded mission state.
 		for i := range check.Acceptance.Gates {
 			check.Acceptance.Gates[i].Record = nil

@@ -196,8 +196,8 @@ func Run(ctx context.Context, c Config, rules string) (*Journal, error) {
 	if c.PhaseMax <= 0 {
 		c.PhaseMax = 2 * time.Hour
 	}
-	if len(c.Agents) == 0 {
-		c.Agents = agents.Known
+	if _, err := ParseAllowedAgents("agents:" + strings.Join(c.Agents, ",")); err != nil {
+		return nil, err
 	}
 	if c.Sleep == nil {
 		c.Sleep = func(ctx context.Context, d time.Duration) error {

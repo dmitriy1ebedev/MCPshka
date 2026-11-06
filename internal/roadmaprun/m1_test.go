@@ -48,7 +48,7 @@ func TestPromptProductionRequiresExplicitGoalAndGuards(t *testing.T) {
 func TestGoalRunsSealedTestAndRetriesWithDiagnosis(t *testing.T) {
 	withStateDir(t)
 	calls, tests, diagnoses := 0, 0, 0
-	c := Config{ID: "goal", Path: "/p", Goal: "fix it", Budget: time.Hour, MaxPhases: 1,
+	c := Config{Agents: []string{"codex", "claude"}, ID: "goal", Path: "/p", Goal: "fix it", Budget: time.Hour, MaxPhases: 1,
 		RunAgent: func(_ context.Context, _, _, prompt string) (string, error) {
 			calls++
 			if !strings.Contains(prompt, "fix it") {
@@ -77,7 +77,7 @@ func TestGoalRunsSealedTestAndRetriesWithDiagnosis(t *testing.T) {
 func TestGoalAgentBlockerIsRetriedWithoutOwnerReadingJournal(t *testing.T) {
 	withStateDir(t)
 	calls, tests := 0, 0
-	c := Config{ID: "blocked-agent", Path: "/p", Goal: "repair", Budget: time.Hour, MaxPhases: 1,
+	c := Config{Agents: []string{"codex", "claude"}, ID: "blocked-agent", Path: "/p", Goal: "repair", Budget: time.Hour, MaxPhases: 1,
 		RunAgent: func(_ context.Context, _, _, prompt string) (string, error) {
 			calls++
 			if calls == 1 {
@@ -104,7 +104,7 @@ func TestGoalCannotPassWithoutSealedTestOrOnUnknownJob(t *testing.T) {
 	for _, unknown := range []bool{false, true} {
 		withStateDir(t)
 		calls := 0
-		c := Config{ID: "unknown", Goal: "repair", Path: "/p", MaxPhases: 1, Budget: time.Hour, RunAgent: func(context.Context, string, string, string) (string, error) { calls++; return "TASK_DONE", nil }}
+		c := Config{Agents: []string{"codex", "claude"}, ID: "unknown", Goal: "repair", Path: "/p", MaxPhases: 1, Budget: time.Hour, RunAgent: func(context.Context, string, string, string) (string, error) { calls++; return "TASK_DONE", nil }}
 		if unknown {
 			c.Test = func(context.Context, string, string, string, func(string) error) (string, string, string, error) {
 				return "job-unknown", "", "", context.DeadlineExceeded
@@ -119,7 +119,7 @@ func TestGoalCannotPassWithoutSealedTestOrOnUnknownJob(t *testing.T) {
 
 func TestRepeatedGoalFailureKeepsActionableNextStep(t *testing.T) {
 	withStateDir(t)
-	j, err := Run(context.Background(), Config{ID: "needs-profile", Goal: "repair", MaxPhases: 1, Budget: time.Hour,
+	j, err := Run(context.Background(), Config{Agents: []string{"codex", "claude"}, ID: "needs-profile", Goal: "repair", MaxPhases: 1, Budget: time.Hour,
 		RunAgent: func(context.Context, string, string, string) (string, error) { return "TASK_DONE", nil },
 		Test: func(context.Context, string, string, string, func(string) error) (string, string, string, error) {
 			return "", "", "project_onboard_preview → review → project_onboard", nil

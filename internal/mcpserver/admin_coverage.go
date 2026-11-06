@@ -42,7 +42,7 @@ func (r *toolRegistry) coverage(ctx context.Context, in AdminCoverageInput) (Adm
 		// not run arbitrary pinned root commands (owner 27.10 saw only
 		// "approval_grant" and a wrong mutation_approval_request route).
 		out.Needs, out.Covered = "plan_face_id", false
-		out.Action = "its own Face ID per pinned plan, not covered by an admin session: approved_task_prepare (or webos_deploy) → give the owner approval_url → approved_task_status until approval_state authorized → approved_task_execute within 10 min; lapsed approval: approved_task_prepare with the same idempotency_key renews it"
+		out.Action = "its own Face ID per pinned plan, not covered by an admin session: approved_task_prepare (or webos_deploy) → give the owner approval_url → server continues the pinned new task after Face ID → approved_task_status. No chat acknowledgement. Expired new approval requires an explicit owner request; the same idempotency_key only replays its original task. Legacy manual tasks may still require approved_task_execute"
 		return out, nil
 	}
 	if c, ok := mutationContracts[in.Tool]; ok && c.Irreversible {

@@ -54,6 +54,13 @@ func (r *toolRegistry) gatewayObserve(ctx context.Context, in GatewayProbeInput)
 	if err != nil {
 		return out, err
 	}
+	if result.IsError {
+		message := strings.Join(result.Content, "; ")
+		if len(message) > 4096 {
+			message = strings.ToValidUTF8(message[:4096], "")
+		}
+		return out, errors.New("target probe returned an MCP error: " + message)
+	}
 	fields, err := object(result.Output)
 	if err != nil {
 		return out, err

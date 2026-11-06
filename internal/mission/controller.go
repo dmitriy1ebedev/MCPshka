@@ -26,15 +26,16 @@ type Step struct {
 	Capabilities []string `json:"capabilities,omitempty"`
 }
 type Plan struct {
-	WorkflowID    string `json:"workflow_id,omitempty" jsonschema:"Optional already approved workflow for this single scope. Bind its original durable ID; never launch a replacement on UNKNOWN."`
-	Path          string `json:"path"`
-	Goal          string `json:"goal"`
-	Mode          string `json:"mode"`
-	Step          string `json:"step,omitempty"`
-	Tier          string `json:"tier,omitempty"`
-	Steps         []Step `json:"steps,omitempty"`
-	Version       string `json:"version,omitempty"`
-	AgentsAllowed bool   `json:"agents_allowed,omitempty"`
+	Deadline      *time.Time `json:"deadline,omitempty" jsonschema:"Optional immutable deadline. Expiry prevents new dispatch; original jobs remain reconcilable."`
+	WorkflowID    string     `json:"workflow_id,omitempty" jsonschema:"Optional already approved workflow for this single scope. Bind its original durable ID; never launch a replacement on UNKNOWN."`
+	Path          string     `json:"path"`
+	Goal          string     `json:"goal"`
+	Mode          string     `json:"mode"`
+	Step          string     `json:"step,omitempty"`
+	Tier          string     `json:"tier,omitempty"`
+	Steps         []Step     `json:"steps,omitempty"`
+	Version       string     `json:"version,omitempty"`
+	AgentsAllowed bool       `json:"agents_allowed,omitempty"`
 }
 type StartInput struct {
 	Plan
@@ -205,11 +206,18 @@ func (c *Controller) Start(ctx context.Context, in StartInput) (Snapshot, error)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return Snapshot{}, err
 	}
-	s := Snapshot{Plan: p, ID: id, State: "READY", Checkpoints: []Checkpoint{}, History: []Event{}}
+	s := Snapshot{Plan: p, ID: id, State: "INTAKE", Checkpoints: []Checkpoint{}, History: []Event{}}
+	if s, err = c.save(s, nil, "intake", ""); err != nil {
+		return s, err
+	}
+	_, old, err := c.load(s.ID)
+	if err != nil {
+		return s, err
+	}
 	if err = c.refresh(ctx, &s, false); err != nil {
 		return s, err
 	}
-	return c.save(s, nil, "start", "")
+	return c.save(s, old, "start", "")
 }
 func (c *Controller) Status(ctx context.Context, id string) (Snapshot, error) {
 	s, _, err := c.load(id)
@@ -281,6 +289,10 @@ func (c *Controller) refresh(ctx context.Context, s *Snapshot, advance bool) err
 	s.Checkpoints = s.Checkpoints[:n]
 	s.Current = n
 	s.LastProven = nil
+	deadlineExpired := s.Deadline != nil && !time.Now().Before(*s.Deadline)
+	if deadlineExpired {
+		advance = false
+	}
 	for advance && len(s.Blockers) == 0 && s.Current < len(pf.Steps) && pf.Steps[s.Current].Proven {
 		check := pf.Steps[s.Current]
 		cp := Checkpoint{Step: check.Step, Inputs: check.Acceptance.Inputs, At: time.Now().UTC()}
@@ -303,6 +315,12 @@ func (c *Controller) refresh(ctx context.Context, s *Snapshot, advance bool) err
 		return nil
 	}
 	s.State = "READY"
+	if deadlineExpired && s.Current < len(s.Steps) {
+		s.State = "EXPIRED"
+		s.NextSafeAction = action("mission_status", map[string]any{"id": s.ID}, "none")
+		s.UserActionRequired = "explicit owner request required to authorize a new deadline; reconcile original jobs before any replacement"
+		return nil
+	}
 	s.UserActionRequired = "none"
 	s.NextSafeAction = action("mission_status", map[string]any{"id": s.ID}, "none")
 	switch {
