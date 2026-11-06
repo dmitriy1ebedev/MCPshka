@@ -89,11 +89,14 @@ func TestCompositePartialEffectCannotInheritChildNoEffect(t *testing.T) {
 		return nil, nil, failure.Rejected("FIXTURE", "test", "rejected before this step", nil)
 	})
 	r.registerComposite(toolforge.Composite{Name: "x_fixture_partial", Inputs: []string{"target_service"}, Steps: []toolforge.Step{{Tool: "service_action", Args: map[string]any{"service": "{{input.target_service}}", "action": "restart"}}, {Tool: "fixture_rejected"}}})
-	_, _, err := r.invokers["x_fixture_partial"](context.Background(), map[string]any{"idempotency_key": "partial", "target_service": "test.service"})
+	_, _, err := r.invokers["x_fixture_partial"](context.Background(), map[string]any{"idempotency_key": "partial", "target_service": "test.service", "private_note": "fixture-private-input"})
+	if err != nil && strings.Contains(err.Error(), "fixture-private-input") {
+		t.Error("recovery action exposes original private arguments", err)
+	}
 	if err == nil || failure.IsNoEffect(err) || calls != 1 {
 		t.Fatalf("partial effect lost: calls=%d err=%v", calls, err)
 	}
-	_, _, err = r.invokers["x_fixture_partial"](context.Background(), map[string]any{"idempotency_key": "partial", "target_service": "test.service"})
+	_, _, err = r.invokers["x_fixture_partial"](context.Background(), map[string]any{"idempotency_key": "partial", "target_service": "test.service", "private_note": "fixture-private-input"})
 	if err == nil || calls != 1 {
 		t.Fatal("partial chain replayed instead of reconciliation", calls, err)
 	}

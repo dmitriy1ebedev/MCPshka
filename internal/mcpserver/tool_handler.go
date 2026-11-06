@@ -392,6 +392,12 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 		// validation error left it PENDING forever, so the corrected retry
 		// got "already used" or "outcome UNKNOWN" (BUG-20261103-5).
 		if failure.IsNoEffect(err) {
+			if !begin.Fresh {
+				held := failure.NewHold(failure.FencedUnknown, "REPLAY_REFUSED_ORIGINAL_UNKNOWN", "mcpserver.mutate", "This retry was refused before execution; the original effect remains UNKNOWN. Reconcile the original receipt.", err)
+				recoveryKey, _ := toolcontract.RetryKey(c, input)
+				held.NextSafeAction = failure.Action{Tool: "gateway_reconcile", Arguments: map[string]any{"tool": tool.Name, "key": recoveryKey}}
+				return result, out, held
+			}
 			if discardErr := r.store.Discard(ledgerKey, operation, fingerprint); discardErr == nil {
 				phase = "rejected_no_effect"
 			}

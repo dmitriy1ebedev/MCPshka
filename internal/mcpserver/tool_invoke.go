@@ -35,7 +35,7 @@ func invokerFor[In, Out any](wrapped func(context.Context, *mcp.CallToolRequest,
 	if err := json.Unmarshal(rawSchema, &schema); err != nil {
 		panic(fmt.Errorf("tool %s input schema: %w", name, err))
 	}
-	resolved, err := schema.Resolve(nil)
+	resolved, err := schema.Resolve(&jsonschema.ResolveOptions{ValidateDefaults: true})
 	if err != nil {
 		panic(fmt.Errorf("tool %s input schema: %w", name, err))
 	}
@@ -43,14 +43,22 @@ func invokerFor[In, Out any](wrapped func(context.Context, *mcp.CallToolRequest,
 		if args == nil {
 			args = map[string]any{}
 		}
-		// Same contract as tools/list: the SDK validates arguments against the
-		// input schema before a handler runs.
-		if resolved != nil {
-			if err := resolved.Validate(args); err != nil {
-				return nil, nil, fmt.Errorf("arguments do not match the tool schema: %w", err)
-			}
-		}
+		// Match SDK defaults and validation on a private JSON value.
 		raw, err := json.Marshal(args)
+		if err != nil {
+			return nil, nil, err
+		}
+		var normalized any
+		if err := json.Unmarshal(raw, &normalized); err != nil {
+			return nil, nil, err
+		}
+		if err := resolved.ApplyDefaults(&normalized); err != nil {
+			return nil, nil, fmt.Errorf("applying tool schema defaults: %w", err)
+		}
+		if err := resolved.Validate(&normalized); err != nil {
+			return nil, nil, fmt.Errorf("arguments do not match the tool schema: %w", err)
+		}
+		raw, err = json.Marshal(normalized)
 		if err != nil {
 			return nil, nil, err
 		}

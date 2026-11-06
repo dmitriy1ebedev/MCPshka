@@ -87,7 +87,7 @@ var Contracts = map[string]mutationContract{
 	"integration_recover":               contract("integration_recovery_status", "integration_recovery_status", "idempotency_key"),
 	"integration_test_prepare":          contract("state_status", "state_status", "idempotency_key"),
 	"integration_approve":               contract("integration_status", "integration_status", "idempotency_key"),
-	"integration_publish_main":          contract("integration_recovery_status", "integration_recovery_status", "idempotency_key"),
+	"integration_publish_main":          replayable(contract("integration_recovery_status", "integration_recovery_status", "idempotency_key")),
 	"project_work_yield":                contract("project_lease_status", "project_work_yield_status", "idempotency_key"),
 	"artifact_upload_begin":             contract("artifact_upload_status", "artifact_upload_cancel", "idempotency_key"),
 	"artifact_upload_chunk":             contract("artifact_upload_status", "artifact_upload_status", "idempotency_key"),

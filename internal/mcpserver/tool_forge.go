@@ -170,7 +170,7 @@ func (r *toolRegistry) registerComposite(c toolforge.Composite) {
 			if err != nil {
 				if hasEffect {
 					held := failure.NewHold(failure.FencedUnknown, "COMPOSITE_PARTIAL_EFFECT", "tool_forge", fmt.Sprintf("step %d (%s) failed after a completed mutation; reconcile the original chain", i, s.Tool), err)
-					held.NextSafeAction = failure.Action{Tool: "gateway_reconcile", Arguments: map[string]any{"tool": c.Name, "key": in["idempotency_key"], "input": in}}
+					held.NextSafeAction = failure.Action{Tool: "gateway_reconcile", Arguments: map[string]any{"tool": c.Name, "key": in["idempotency_key"]}}
 					err = held
 				}
 				return nil, map[string]any{"failed_step": i, "outputs": outputs}, fmt.Errorf("step %d (%s): %w", i, s.Tool, err)
