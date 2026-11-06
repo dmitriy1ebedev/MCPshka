@@ -53,6 +53,7 @@ var failureRules = []struct {
 	marks []string
 }{
 	{FailFencedUnknown, []string{"effect unknown", "outcome unknown", "outcome is unknown", "remains unknown", "launch unknown", "dispatch unknown", "unknown; reconcile", "effect may"}},
+	{FailPolicyDenied, []string{"native_only", "agent_consent"}},
 	{FailQuotaExhausted, []string{"usage limit", "session limit", "quota"}},
 	{FailAuthRequired, []string{"face id", "webauthn", "administrative session", "admin session", "passkey"}},
 	{FailApprovalRequired, []string{"approval"}},

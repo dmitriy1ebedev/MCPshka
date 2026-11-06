@@ -229,7 +229,7 @@ func main() {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		t, err := agents.RunTaskRunner(ctx, os.Args[2], os.Args[3], os.Args[4], agents.RunInUnit)
+		t, err := agents.RunTaskRunner(ctx, os.Args[2], os.Args[3], os.Args[4], runAuthorizedAgentTask)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -371,7 +371,7 @@ func runRoadmap(args []string) {
 	}
 	report := filepath.Join(roadmaprun.StateDir, args[0]+".agent")
 	cfg := roadmaprun.Config{Agents: allowedAgents, ID: args[0], Path: args[1], Roadmap: roadmaprun.MainRoadmap(args[1]), MaxPhases: maxPhases, Budget: time.Duration(hours) * time.Hour,
-		RunAgent: roadmaprun.AgentRunner(report), Gate: roadmaprun.HTTPGate("http://127.0.0.1:8765/mcp", strings.TrimSpace(string(auth))),
+		RunAgent: authorizedRoadmapAgent(report), Gate: roadmaprun.HTTPGate("http://127.0.0.1:8765/mcp", strings.TrimSpace(string(auth))),
 		Lease: roadmaprun.HTTPLease{URL: "http://127.0.0.1:8765/mcp", Auth: strings.TrimSpace(string(auth))}}
 	if len(args) == 5 {
 		goal, err := roadmaprun.DecodeGoal(args[4])

@@ -21,9 +21,10 @@ type AdminSessionInput struct {
 	SessionID string `json:"session_id,omitempty"`
 }
 type AdminSessionBeginInput struct {
-	SessionID      string `json:"session_id"`
-	Purpose        string `json:"purpose,omitempty" jsonschema:"What this Face ID is for, shown on the approval page, e.g. 'Влить 0.1.155 в main: 3 коммита, CI 7/7'. Up to 300 characters."`
-	IdempotencyKey string `json:"idempotency_key"`
+	AgentConsent   *rootbroker.AgentConsent `json:"agent_consent,omitempty" jsonschema:"Only on the owner's direct request: exact repository and agent names to show and approve through Face ID. Omit for native_only (no additional agents). Never infer consent from quotas or a general task."`
+	SessionID      string                   `json:"session_id"`
+	Purpose        string                   `json:"purpose,omitempty" jsonschema:"What this Face ID is for, shown on the approval page, e.g. 'Влить 0.1.155 в main: 3 коммита, CI 7/7'. Up to 300 characters."`
+	IdempotencyKey string                   `json:"idempotency_key"`
 }
 type AdminSessionEndInput struct {
 	SessionID      string `json:"session_id"`
@@ -156,7 +157,7 @@ func registerAdminSessionTools(r *toolRegistry, files *filesystem.Service) {
 		out, err := runAdminSession[rootbroker.AdminSessionView](ctx, "status", in.SessionID, owner)
 		return nil, out, err
 	})
-	addTool(r, &mcp.Tool{Name: "admin_session_begin", Description: "Create a purpose-specific Face ID link for one administrative work session. Reuses an active grant owned by this authenticated identity without another prompt. Only the challenge expires after five minutes.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminSessionBeginInput) (*mcp.CallToolResult, AdminSessionBeginResult, error) {
+	addTool(r, &mcp.Tool{Name: "admin_session_begin", Description: "Create a purpose-specific Face ID link for one administrative work session. Default native_only forbids additional AI agents. Only on the owner's explicit delegation request provide agent_consent, displayed on the Face ID page. Reuses an active grant only with the same agent scope; changing scope requires closing it and fresh owner approval. Only the challenge expires after five minutes.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminSessionBeginInput) (*mcp.CallToolResult, AdminSessionBeginResult, error) {
 		owner, err := adminOwner(ctx)
 		if err != nil {
 			return nil, AdminSessionBeginResult{}, err
@@ -170,7 +171,7 @@ func registerAdminSessionTools(r *toolRegistry, files *filesystem.Service) {
 			Origin      string `json:"origin"`
 			ApprovalURL string `json:"approval_url"`
 			ExpiresAt   string `json:"expires_at"`
-		}](ctx, append([]string{"begin"}, adminBeginArgs(in.SessionID, owner, in.Purpose)...)...)
+		}](ctx, append([]string{"begin"}, adminBeginArgs(in.SessionID, owner, in.Purpose, in.AgentConsent)...)...)
 		if err != nil {
 			return nil, AdminSessionBeginResult{}, err
 		}
@@ -261,7 +262,11 @@ func registerAdminSessionTools(r *toolRegistry, files *filesystem.Service) {
 	})
 }
 
-func adminBeginArgs(id, owner, purpose string) []string {
+func adminBeginArgs(id, owner, purpose string, consent ...*rootbroker.AgentConsent) []string {
+	if len(consent) == 1 && consent[0] != nil {
+		raw, _ := json.Marshal(consent[0])
+		return []string{id, owner, purpose, string(raw)}
+	}
 	if purpose == "" {
 		return []string{id, owner}
 	}

@@ -45,8 +45,9 @@ type AdminSession struct {
 
 type AdminSessionView struct {
 	AdminSession
-	ChallengeExpiresAt *time.Time `json:"challenge_expires_at,omitempty"`
-	GrantExpiresAt     *time.Time `json:"grant_expires_at,omitempty"`
+	ChallengeExpiresAt *time.Time    `json:"challenge_expires_at,omitempty"`
+	GrantExpiresAt     *time.Time    `json:"grant_expires_at,omitempty"`
+	AgentConsent       *AgentConsent `json:"agent_consent,omitempty"`
 }
 
 func validateAdminSession(p AdminSession, now time.Time) error {
@@ -255,6 +256,12 @@ func adminSessionStatus(id, owner string, now time.Time) (AdminSessionView, erro
 			return AdminSessionView{}, errors.New("administrative session belongs to another owner")
 		}
 		view := AdminSessionView{AdminSession: p}
+		if p.State == "active" {
+			view.AgentConsent, err = readAgentConsent(taskRoot, p, now)
+			if err != nil {
+				return AdminSessionView{}, err
+			}
+		}
 		if p.State == "active" || p.State == "expired" {
 			expires := adminSessionExpiry(p)
 			view.GrantExpiresAt = &expires
@@ -299,14 +306,22 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		}
 		out = map[string]any{"schema": AdminSessionSchema, "policy": AdminSessionPolicy, "protocol": 1, "state": "available"}
 	case "begin":
-		if len(args) != 3 && len(args) != 4 {
-			return nil, errors.New("begin requires session ID, authenticated owner and optional purpose")
+		if len(args) < 3 || len(args) > 5 {
+			return nil, errors.New("begin requires session ID, authenticated owner, optional purpose and agent_consent")
 		}
 		purpose := ""
-		if len(args) == 4 {
+		if len(args) >= 4 {
 			purpose = args[3]
 		}
-		out, err = adminPasskeyBegin(args[1], args[2], purpose)
+		var consent *AgentConsent
+		if len(args) == 5 {
+			d := json.NewDecoder(bytes.NewBufferString(args[4]))
+			d.DisallowUnknownFields()
+			if len(args[4]) > 2048 || d.Decode(&consent) != nil || d.Decode(new(any)) != io.EOF || consent == nil {
+				return nil, errors.New("invalid bounded agent_consent")
+			}
+		}
+		out, err = adminPasskeyBegin(args[1], args[2], purpose, consent)
 	case "status":
 		if len(args) != 3 {
 			return nil, errors.New("status requires session ID and authenticated owner")
@@ -333,6 +348,16 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		return runAdministrativeLeaseRecovery(ctx, args)
 	case "integration-test-prepare", "integration-ci-prepare", "integration-gitverse-prepare", "release-build-prepare", "integration-approve":
 		return runIntegrationAdmin(ctx, args)
+	case "agent-admission":
+		if len(args) != 5 {
+			return nil, errors.New("invalid agent admission request")
+		}
+		lock, _, e := adminLegacyLeaseSession(args, time.Now())
+		if e != nil {
+			return nil, e
+		}
+		defer lock.Close()
+		out = map[string]any{"state": "authorized", "path": args[3], "agents": args[4]}
 	case "roadmap-run":
 		return runRoadmapRun(ctx, args)
 	case "agent-task":
@@ -430,16 +455,23 @@ func authorizeAdminTask(args []string, now time.Time) (rootTaskResult, error) {
 }
 
 func adminLegacyLeaseSession(args []string, now time.Time) (*os.File, AdminSession, error) {
+	return adminLegacyLeaseSessionAt(taskRoot, args, now)
+}
+
+func adminLegacyLeaseSessionAt(root string, args []string, now time.Time) (*os.File, AdminSession, error) {
 	if len(args) < 3 || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" {
 		return nil, AdminSession{}, errors.New("invalid legacy recovery administrative identity")
 	}
-	lock, err := openAdminSessionLock(taskRoot)
+	lock, err := openAdminSessionLock(root)
 	if err != nil {
 		return nil, AdminSession{}, err
 	}
-	current, err := readAdminSession(taskRoot, now)
+	current, err := readAdminSession(root, now)
 	if err == nil {
 		err = requireAdminSession(current, args[1], args[2], current.Generation, now)
+	}
+	if err == nil {
+		err = checkAgentAdmission(root, current, args, now)
 	}
 	if err != nil {
 		lock.Close()

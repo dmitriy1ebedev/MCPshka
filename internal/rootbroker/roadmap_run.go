@@ -67,6 +67,7 @@ func roadmapRunServiceArgs(args []string, id string) []string {
 		// reclaim memory early, and keep their own builds narrow.
 		"--property=MemoryHigh=2G", "--property=CPUWeight=20",
 		"--setenv=GOMAXPROCS=2", "--setenv=GOFLAGS=-p=1", "--setenv=GOMEMLIMIT=768MiB",
+		"--setenv=MCPSHKA_AGENT_SESSION_ID=" + args[1], "--setenv=MCPSHKA_AGENT_OWNER=" + args[2],
 		"--setenv=HOME=/root", "--setenv=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
 		installedMCPshka, "roadmap-run", id, args[3], args[4], args[5]}
 	out = append(out, args[6:]...)
@@ -95,7 +96,7 @@ func runRoadmapRun(ctx context.Context, args []string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	lock.Close()
+	defer lock.Close()
 	id := roadmapRunID(args[3], time.Now())
 	unit := "mcpshka-roadmap-" + id
 	if alive, err := administrativeWorkerAlive(ctx, unit+".service"); err != nil || alive {
@@ -133,6 +134,7 @@ func agentTaskServiceArgs(args []string) []string {
 		"--setenv=GOMAXPROCS=2", "--setenv=GOFLAGS=-p=1", "--setenv=GOMEMLIMIT=128MiB",
 		"--setenv=HOME=/root", "--setenv=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
 		"--setenv=MCPSHKA_AGENT_RUNNER=" + args[3],
+		"--setenv=MCPSHKA_AGENT_SESSION_ID=" + args[1], "--setenv=MCPSHKA_AGENT_OWNER=" + args[2],
 		installedMCPshka, "agent-task", args[3], args[4], args[5]}
 }
 
@@ -147,7 +149,7 @@ func runAgentTask(ctx context.Context, args []string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	lock.Close()
+	defer lock.Close()
 	unit := "mcpshka-agent-task-runner-" + args[3]
 	if alive, err := administrativeWorkerAlive(ctx, unit+".service"); err != nil || alive {
 		return nil, fmt.Errorf("agent task %s already active or unobservable: HOLD", args[3])

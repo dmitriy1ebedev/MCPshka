@@ -58,7 +58,7 @@ var (
 	refusalSafety    = regexp.MustCompile(`(?i)safety|unsafe|not allowed to (?:call|run|use)|declin|refus|can't help|cannot help|blocked by (?:the )?(?:assistant|model)`)
 	refusalSchema    = regexp.MustCompile(`(?i)schema|unexpected (?:additional )?propert|validat|invalid (?:argument|param)|unknown tool|tool not found|CLIENT_SCHEMA_STALE`)
 	refusalAuth      = regexp.MustCompile(`(?i)unauthori[sz]ed|\b401\b|\b403\b|forbidden|oauth|token expired|re-?authenticat|login|publickey|host key verification`)
-	refusalPolicy    = regexp.MustCompile(`(?i)POLICY_DENIED|OWNER_BUSY|face id|admin_session`)
+	refusalPolicy    = regexp.MustCompile(`(?i)POLICY_DENIED|OWNER_BUSY|native_only|agent_consent|face id|admin_session`)
 	refusalWeakGate  = regexp.MustCompile(`(?i)\bapproval|\bHOLD\b|\blease\b`)
 	refusalTransport = regexp.MustCompile(`(?i)timeout|timed out|connection|network|\b50[234]\b|EOF|reset by peer|unreachable|disconnected`)
 	receiptID        = regexp.MustCompile(`\b(?:job|receipt|idempotency)[ _-]?(?:id)?[":= ]+[0-9a-z]{6,}`)

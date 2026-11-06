@@ -43,36 +43,38 @@ func (u passkeyUser) WebAuthnDisplayName() string                { return "MCPsh
 func (u passkeyUser) WebAuthnCredentials() []webauthn.Credential { return u.Credentials }
 
 type passkeySession struct {
-	Cancelled   bool                 `json:"cancelled,omitempty"`
-	Policy      string               `json:"policy,omitempty"`
-	Generation  int64                `json:"generation,omitempty"`
-	PlanVersion int                  `json:"plan_version,omitempty"`
-	ID          string               `json:"id"`
-	Owner       string               `json:"owner"`
-	Scope       string               `json:"scope"`
-	LiveSHA     string               `json:"live_sha"`
-	StagedSHA   string               `json:"staged_sha"`
-	ExpiresAt   time.Time            `json:"expires_at"`
-	Data        webauthn.SessionData `json:"data"`
-	Options     json.RawMessage      `json:"options"`
+	AgentConsent *AgentConsent        `json:"agent_consent,omitempty"`
+	Cancelled    bool                 `json:"cancelled,omitempty"`
+	Policy       string               `json:"policy,omitempty"`
+	Generation   int64                `json:"generation,omitempty"`
+	PlanVersion  int                  `json:"plan_version,omitempty"`
+	ID           string               `json:"id"`
+	Owner        string               `json:"owner"`
+	Scope        string               `json:"scope"`
+	LiveSHA      string               `json:"live_sha"`
+	StagedSHA    string               `json:"staged_sha"`
+	ExpiresAt    time.Time            `json:"expires_at"`
+	Data         webauthn.SessionData `json:"data"`
+	Options      json.RawMessage      `json:"options"`
 	// Purpose is the operator-facing reason shown on the Face ID page.
 	Purpose string `json:"purpose,omitempty"`
 	// CreatedAt is when the plan was prepared; zero for older sessions.
 	CreatedAt time.Time `json:"created_at,omitzero"`
 }
 type passkeyPublic struct {
-	Policy      string          `json:"policy,omitempty"`
-	PlanVersion int             `json:"plan_version,omitempty"`
-	TaskID      string          `json:"task_id,omitempty"`
-	ApprovalURL string          `json:"approval_url,omitempty"`
-	State       string          `json:"state"`
-	Origin      string          `json:"origin"`
-	Options     json.RawMessage `json:"options,omitempty"`
-	ExpiresAt   time.Time       `json:"expires_at,omitempty"`
-	Scope       string          `json:"scope,omitempty"`
-	LiveSHA     string          `json:"live_sha,omitempty"`
-	StagedSHA   string          `json:"staged_sha,omitempty"`
-	Purpose     string          `json:"purpose,omitempty"`
+	AgentConsent *AgentConsent   `json:"agent_consent,omitempty"`
+	Policy       string          `json:"policy,omitempty"`
+	PlanVersion  int             `json:"plan_version,omitempty"`
+	TaskID       string          `json:"task_id,omitempty"`
+	ApprovalURL  string          `json:"approval_url,omitempty"`
+	State        string          `json:"state"`
+	Origin       string          `json:"origin"`
+	Options      json.RawMessage `json:"options,omitempty"`
+	ExpiresAt    time.Time       `json:"expires_at,omitempty"`
+	Scope        string          `json:"scope,omitempty"`
+	LiveSHA      string          `json:"live_sha,omitempty"`
+	StagedSHA    string          `json:"staged_sha,omitempty"`
+	Purpose      string          `json:"purpose,omitempty"`
 }
 
 func passkeySessionPath(id string) string { return filepath.Join(taskRoot, "passkey-"+id+".json") }
@@ -363,12 +365,16 @@ func passkeyOptions(id string) (passkeyPublic, error) {
 			return passkeyPublic{}, err
 		}
 		if current.ID == id && current.State == "active" && current.Owner == p.Owner {
-			return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "active", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin}, nil
+			consent, err := readAgentConsent(taskRoot, current, time.Now())
+			if err != nil {
+				return passkeyPublic{}, err
+			}
+			return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "active", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, AgentConsent: consent}, nil
 		}
 		if err := validateAdminChallenge(p, current, time.Now()); err != nil {
 			return passkeyPublic{}, err
 		}
-		return passkeyPublic{PlanVersion: p.PlanVersion, TaskID: p.ID, State: "pending", Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, Policy: p.Policy, Purpose: p.Purpose}, nil
+		return passkeyPublic{PlanVersion: p.PlanVersion, TaskID: p.ID, State: "pending", Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, Policy: p.Policy, Purpose: p.Purpose, AgentConsent: p.AgentConsent}, nil
 	}
 	if p.PlanVersion == rootTaskPlanVersion && ((p.Scope == connectorScope && p.Owner == connectorOwner) || (p.Scope == connectionsScope && p.Owner == connectionsOwner) || (p.Scope == approvedScope && p.Owner == approvedOwner)) {
 		return passkeyPublic{PlanVersion: p.PlanVersion, TaskID: p.ID, State: "pending", Origin: origin, Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, Purpose: p.Purpose}, nil

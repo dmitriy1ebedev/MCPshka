@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 	"unicode"
@@ -15,7 +16,17 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 )
 
-func adminPasskeyBegin(id, owner, purpose string) (passkeyPublic, error) {
+func adminPasskeyBegin(id, owner, purpose string, requested ...*AgentConsent) (passkeyPublic, error) {
+	var consent *AgentConsent
+	if len(requested) > 1 {
+		return passkeyPublic{}, errors.New("one agent_consent required")
+	}
+	if len(requested) == 1 {
+		consent = requested[0]
+	}
+	if err := consent.Validate(); err != nil {
+		return passkeyPublic{}, err
+	}
 	if !validHex(id, 32) || !safeOwner(owner) || owner == "local-stdio" {
 		return passkeyPublic{}, errors.New("authenticated session ID and owner required")
 	}
@@ -39,28 +50,35 @@ func adminPasskeyBegin(id, owner, purpose string) (passkeyPublic, error) {
 		if current.Owner != owner {
 			return passkeyPublic{}, errors.New("another administrative owner is active: HOLD")
 		}
-		return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: current.ID, State: "active", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin}, nil
+		approved, err := readAgentConsent(taskRoot, current, time.Now())
+		if err != nil {
+			return passkeyPublic{}, err
+		}
+		if !reflect.DeepEqual(approved, consent) {
+			return passkeyPublic{}, errors.New("active session has different agent_consent; close it before a new owner approval")
+		}
+		return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: current.ID, State: "active", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, AgentConsent: approved}, nil
 	}
 	if previous, e := readPasskeySession(passkeySessionPath(id)); e == nil {
-		if previous.ID != id || previous.Owner != owner || previous.Scope != adminSessionScope || previous.Policy != AdminSessionPolicy || previous.PlanVersion != adminSessionPlanVersion || previous.Generation != current.Generation {
+		if !reflect.DeepEqual(previous.AgentConsent, consent) || previous.ID != id || previous.Owner != owner || previous.Scope != adminSessionScope || previous.Policy != AdminSessionPolicy || previous.PlanVersion != adminSessionPlanVersion || previous.Generation != current.Generation {
 			return passkeyPublic{}, errors.New("administrative challenge differs: HOLD")
 		}
 		if err := validateAdminChallenge(previous, current, time.Now()); err != nil {
 			return passkeyPublic{}, err
 		}
-		return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "pending", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, ApprovalURL: approvalLink(origin, id, time.Now()), Options: previous.Options, ExpiresAt: previous.ExpiresAt}, nil
+		return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "pending", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, ApprovalURL: approvalLink(origin, id, time.Now()), Options: previous.Options, ExpiresAt: previous.ExpiresAt, AgentConsent: previous.AgentConsent}, nil
 	}
 	if raw, _, e := readFixedRegular(passkeySessionPath(id)); e == nil {
 		// The same session asked again after its 5-minute challenge lapsed:
 		// re-issue it in place instead of failing on the existing file.
 		p, created, err := renewable(raw, id, time.Now())
-		if err != nil || p.Owner != owner || adminRenewAllowed(p, current) != nil {
+		if err != nil || !reflect.DeepEqual(p.AgentConsent, consent) || p.Owner != owner || adminRenewAllowed(p, current) != nil {
 			return passkeyPublic{}, errors.New("administrative challenge expired or superseded: prepare a new session")
 		}
 		if p, err = reissueChallenge(p, created, time.Now()); err != nil {
 			return passkeyPublic{}, err
 		}
-		return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "pending", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, ApprovalURL: approvalLink(origin, id, time.Now()), Options: p.Options, ExpiresAt: p.ExpiresAt}, nil
+		return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "pending", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, ApprovalURL: approvalLink(origin, id, time.Now()), Options: p.Options, ExpiresAt: p.ExpiresAt, AgentConsent: p.AgentConsent}, nil
 	}
 	u, err := readPasskeyUser()
 	if err != nil {
@@ -74,11 +92,11 @@ func adminPasskeyBegin(id, owner, purpose string) (passkeyPublic, error) {
 	if err != nil {
 		return passkeyPublic{}, err
 	}
-	p := passkeySession{PlanVersion: adminSessionPlanVersion, ID: id, Owner: owner, Scope: adminSessionScope, Policy: AdminSessionPolicy, Generation: current.Generation, ExpiresAt: time.Now().Add(passkeySessionTTL), CreatedAt: time.Now(), Data: *data, Options: raw, Purpose: purpose}
+	p := passkeySession{PlanVersion: adminSessionPlanVersion, ID: id, Owner: owner, Scope: adminSessionScope, Policy: AdminSessionPolicy, Generation: current.Generation, ExpiresAt: time.Now().Add(passkeySessionTTL), CreatedAt: time.Now(), Data: *data, Options: raw, Purpose: purpose, AgentConsent: consent}
 	if err := writeRootOnly(passkeySessionPath(id), p, true); err != nil {
 		return passkeyPublic{}, errors.New("administrative challenge already exists; inspect status")
 	}
-	return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "pending", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, ApprovalURL: approvalLink(origin, id, time.Now()), Options: raw, ExpiresAt: p.ExpiresAt}, nil
+	return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "pending", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, ApprovalURL: approvalLink(origin, id, time.Now()), Options: raw, ExpiresAt: p.ExpiresAt, AgentConsent: p.AgentConsent}, nil
 }
 
 // adminRenewAllowed lets a lapsed administrative challenge renew only within
@@ -87,14 +105,14 @@ func adminRenewAllowed(p passkeySession, current AdminSession) error {
 	if p.Cancelled || p.Generation != current.Generation || current.State == "active" || p.Data.UserVerification != protocol.VerificationRequired {
 		return errors.New("administrative challenge superseded or closed: prepare a new session")
 	}
-	return nil
+	return p.AgentConsent.Validate()
 }
 
 func validateAdminChallenge(p passkeySession, current AdminSession, now time.Time) error {
 	if p.Cancelled || p.PlanVersion != adminSessionPlanVersion || !validHex(p.ID, 32) || !safeOwner(p.Owner) || p.Owner == "local-stdio" || p.Scope != adminSessionScope || p.Policy != AdminSessionPolicy || p.Generation != current.Generation || !now.Before(p.ExpiresAt) || p.Data.UserVerification != protocol.VerificationRequired || current.State == "active" {
 		return errors.New("administrative challenge expired, superseded or unbound: HOLD")
 	}
-	return nil
+	return p.AgentConsent.Validate()
 }
 
 func adminPasskeyFinish(id, blob string) (AdminSession, error) {

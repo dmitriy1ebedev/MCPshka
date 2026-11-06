@@ -477,7 +477,6 @@ func authorizeTool(ctx context.Context, tool *mcp.Tool) error {
 	return nil
 }
 
-// toolPreflights reject requests that no approval could make runnable; they
-// run before APPROVAL_REQUIRED and before mutation_approval_request records
-// anything.
+// toolPreflights check policy and independently approved agent scope before
+// APPROVAL_REQUIRED or either approval/mutation receipt is recorded.
 var toolPreflights = map[string]func(context.Context, map[string]any) error{}
