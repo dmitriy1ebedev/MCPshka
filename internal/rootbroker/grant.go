@@ -160,7 +160,7 @@ func grantConsume(scope, id, binding string) (passkeyPublic, error) {
 	if json.Unmarshal(raw, &g) != nil || g.ID != id || g.Binding != binding {
 		return passkeyPublic{}, errors.New("grant binding mismatch")
 	}
-	if g.Consumed || time.Since(g.AuthorizedAt) > connectorGrantTTL {
+	if g.Consumed || !validApprovalTime(g.AuthorizedAt, time.Now()) {
 		return passkeyPublic{}, errors.New("grant used or expired")
 	}
 	g.Consumed = true

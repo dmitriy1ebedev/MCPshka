@@ -49,11 +49,19 @@ func approvalClock(r ApprovedResult) time.Time {
 // one safe next step. Pure: the caller reads the files.
 func approvalView(r ApprovedResult, s approvalSignals, now time.Time) (state string, deadline time.Time, next string) {
 	renew := "call approved_task_prepare again with the SAME idempotency_key and the same plan: it renews the approval of this pinned plan (same id and plan_hash, fresh Face ID challenge); then give the owner approval_url"
+	if r.AutoExecute {
+		renew = "explicit owner request required for a new approval; never renew automatically"
+	}
 	switch {
+	case s.Grant && (s.GrantAuthorized.IsZero() || s.GrantAuthorized.After(now)):
+		return "invalid_authorization", time.Time{}, "HOLD: reconcile the original grant timestamp; do not execute or renew"
 	case s.Grant && s.GrantConsumed:
 		return "consumed_unrecorded", time.Time{}, "UNKNOWN: the approval was spent but the run was not recorded; do not prepare or execute again, reconcile with approved_task_status and the declared units"
 	case s.Grant && now.Sub(s.GrantAuthorized) <= connectorGrantTTL:
 		d := s.GrantAuthorized.Add(connectorGrantTTL)
+		if r.AutoExecute {
+			return "authorized", d, "Face ID confirmed: the server continues this pinned task; poll approved_task_status, no chat acknowledgement is needed"
+		}
 		return "authorized", d, "Face ID confirmed: call approved_task_execute with this id before " + d.Format(time.RFC3339)
 	case s.Grant:
 		return "authorization_expired", time.Time{}, "Face ID was confirmed but execute did not follow within 10 min; " + renew
@@ -66,8 +74,11 @@ func approvalView(r ApprovedResult, s approvalSignals, now time.Time) (state str
 }
 
 func readApprovalSignals(id string) approvalSignals {
+	return readApprovalSignalsAt(grantPath(approvedScope, id), id)
+}
+func readApprovalSignalsAt(path, id string) approvalSignals {
 	var s approvalSignals
-	raw, _, err := readFixedRegular(grantPath(approvedScope, id))
+	raw, _, err := readFixedRegular(path)
 	if err != nil {
 		return s
 	}
@@ -105,6 +116,8 @@ func annotateApproved(r ApprovedResult, now time.Time) ApprovedResult {
 // may have run as root with the plan's write access: unknown.
 func approvedEffect(r ApprovedResult) string {
 	switch {
+	case r.State == "EXPIRED":
+		return "none"
 	case r.State == "DONE":
 		return "applied"
 	case r.State != "FAILED":
@@ -135,6 +148,9 @@ func renewApproved(r ApprovedResult, now time.Time) (ApprovedResult, error) {
 		return r, nil
 	}
 	st, _, _ := approvalView(r, readApprovalSignals(r.ID), now)
+	if r.AutoExecute && (st == "approval_expired" || st == "authorization_expired") {
+		return r, errors.New("approval expired: explicit owner request required; retries never renew this task")
+	}
 	if st != "approval_expired" && st != "authorization_expired" {
 		return r, nil
 	}

@@ -93,5 +93,5 @@ func (c *workflowCoordinator) HolderKeepalive(path, token string) error {
 
 func (c *workflowCoordinator) Maintain() error {
 	c.leases.MaintainManaged(c.manager, c.deploys)
-	return c.pipelines.Maintain()
+	return errors.Join(c.pipelines.Maintain(), maintainApprovedTasks())
 }

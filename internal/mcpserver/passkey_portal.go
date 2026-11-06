@@ -239,6 +239,9 @@ func passkeyPortal(w http.ResponseWriter, r *http.Request) {
 			body, err = portalBody(r)
 			if err == nil {
 				out, err = portalBroker(ctx, "finish", id, body)
+				if err == nil {
+					continuePortalApproval(ctx, out)
+				}
 			}
 		default:
 			http.NotFound(w, r)

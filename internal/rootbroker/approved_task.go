@@ -57,19 +57,20 @@ type ApprovedPlan struct {
 }
 
 type ApprovedResult struct {
-	ID         string       `json:"id"`
-	State      string       `json:"state"` // AWAITING_FACE_ID, RUNNING, DONE, FAILED
-	Plan       ApprovedPlan `json:"plan"`
-	PlanHash   string       `json:"plan_hash"`
-	Approval   string       `json:"approval_url,omitempty"`
-	ExitCode   *int         `json:"exit_code,omitempty"`
-	Output     string       `json:"output,omitempty"`
-	Error      string       `json:"error,omitempty"`
-	CreatedAt  time.Time    `json:"created_at"`
-	StartedAt  *time.Time   `json:"started_at,omitempty"`
-	FinishedAt *time.Time   `json:"finished_at,omitempty"`
-	RenewedAt  *time.Time   `json:"renewed_at,omitempty"`
-	Renewals   int          `json:"renewals,omitempty"`
+	AutoExecute bool         `json:"auto_execute,omitempty"`
+	ID          string       `json:"id"`
+	State       string       `json:"state"` // AWAITING_FACE_ID, RUNNING, DONE, FAILED
+	Plan        ApprovedPlan `json:"plan"`
+	PlanHash    string       `json:"plan_hash"`
+	Approval    string       `json:"approval_url,omitempty"`
+	ExitCode    *int         `json:"exit_code,omitempty"`
+	Output      string       `json:"output,omitempty"`
+	Error       string       `json:"error,omitempty"`
+	CreatedAt   time.Time    `json:"created_at"`
+	StartedAt   *time.Time   `json:"started_at,omitempty"`
+	FinishedAt  *time.Time   `json:"finished_at,omitempty"`
+	RenewedAt   *time.Time   `json:"renewed_at,omitempty"`
+	Renewals    int          `json:"renewals,omitempty"`
 	// Effect of a terminal task: applied, none (nothing ran) or unknown.
 	Effect string `json:"effect,omitempty"`
 	// WorkerProtocol 1 workers record WorkerStartedAt before the plan's
@@ -82,7 +83,9 @@ type ApprovedResult struct {
 	NextSafeAction   string     `json:"next_safe_action,omitempty"`
 }
 
-func (r ApprovedResult) terminal() bool { return r.State == "DONE" || r.State == "FAILED" }
+func (r ApprovedResult) terminal() bool {
+	return r.State == "DONE" || r.State == "FAILED" || r.State == "EXPIRED"
+}
 
 func cleanAbs(p string) bool {
 	return filepath.IsAbs(p) && filepath.Clean(p) == p && !strings.ContainsAny(p, "\x00\n")
@@ -273,24 +276,18 @@ func approvedUnit(id string) string {
 	return "mcpshka-approved-" + id[:16] + ".service"
 }
 
-func loadApproved(id string) (ApprovedResult, error) {
-	var r ApprovedResult
-	raw, err := os.ReadFile(filepath.Join(approvedDir(id), "task.json"))
-	if err != nil {
-		return r, err
-	}
-	return r, json.Unmarshal(raw, &r)
-}
+func loadApproved(id string) (ApprovedResult, error) { return loadApprovedAt(approvedRoot, id) }
 
-func saveApproved(r ApprovedResult) error {
-	raw, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
-	return writeRootFile(filepath.Join(approvedDir(r.ID), "task.json"), raw, 0o600)
-}
+func saveApproved(r ApprovedResult) error { return saveApprovedAt(approvedRoot, r) }
 
 func runApprovedTask(ctx context.Context, args []string) ([]byte, error) {
+	if len(args) == 1 && args[0] == "pending" {
+		ids, err := pendingApproved(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(ids)
+	}
 	if len(args) == 1 && args[0] == "owned" {
 		return json.Marshal(readOwnedUnits())
 	}
@@ -339,27 +336,38 @@ func prepareApproved(ctx context.Context, id, planJSON string) (ApprovedResult, 
 			return annotateApproved(old, time.Now()), errors.New("HOLD: this idempotency_key already names a different plan or the pinned files changed since prepare; review the change and prepare with a new idempotency_key")
 		}
 		r, err := renewApproved(old, time.Now().UTC())
+		if err == nil {
+			err = queueApprovedAt(approvedRoot, r)
+		}
 		return annotateApproved(r, time.Now()), err
 	}
 	if err := os.MkdirAll(approvedDir(id), 0o700); err != nil {
 		return ApprovedResult{}, err
 	}
-	r := ApprovedResult{ID: id, State: "AWAITING_FACE_ID", Plan: p, PlanHash: approvedHash(p), CreatedAt: time.Now().UTC()}
-	pub, err := grantBegin(approvedScope, approvedOwner, id, r.PlanHash, approvedPurpose(p, r.PlanHash))
+	r := ApprovedResult{AutoExecute: true, ID: id, State: "AWAITING_FACE_ID", Plan: p, PlanHash: approvedHash(p), CreatedAt: time.Now().UTC()}
+	pub, err := grantBegin(approvedScope, approvedOwner, id, r.PlanHash, "После Face ID сервер выполнит этот план один раз. "+approvedPurpose(p, r.PlanHash))
 	if err != nil {
 		return ApprovedResult{}, err
 	}
 	r.Approval = approvalLink(pub.Origin, id, time.Now())
-	return annotateApproved(r, time.Now()), saveApproved(r)
+	if err := saveApproved(r); err != nil {
+		return r, err
+	}
+	return annotateApproved(r, time.Now()), queueApprovedAt(approvedRoot, r)
 }
 
 func executeApproved(ctx context.Context, id string) (ApprovedResult, error) {
+	lock, err := openMutationLock(filepath.Join(approvedDir(id), "continuation.lock"))
+	if err != nil {
+		return ApprovedResult{}, err
+	}
+	defer lock.Close()
 	r, err := loadApproved(id)
 	if err != nil {
 		return r, errors.New("approved task: unknown id")
 	}
 	if r.State != "AWAITING_FACE_ID" {
-		return approvedStatus(ctx, id)
+		return annotateApproved(r, time.Now()), nil
 	}
 	// The executable must still be the reviewed one.
 	if changed := pinnedChanged(ctx, r.Plan); changed != "" || approvedHash(r.Plan) != r.PlanHash {
@@ -413,6 +421,12 @@ func approvedStatus(ctx context.Context, id string) (ApprovedResult, error) {
 	r, err := loadApproved(id)
 	if err != nil {
 		return r, errors.New("approved task: unknown id")
+	}
+	if r.AutoExecute && r.State == "AWAITING_FACE_ID" {
+		r, err = expireAutomaticApprovedAt(approvedRoot, id, time.Now().UTC())
+		if err != nil {
+			return r, err
+		}
 	}
 	if r.State == "RUNNING" {
 		// Only a state systemd reports counts as stopped: an empty answer

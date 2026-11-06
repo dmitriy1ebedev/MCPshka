@@ -28,14 +28,17 @@ import (
 const capabilityInstructions = agentguide.DevelopmentInstructions + "\nAI agents: read mcpshka_guide topic=rules once per session (Russian operating rules: do not stop for progress reports, take verdicts from phase_gate/host_triage, retry lost replies with the same idempotency_key, wait for tests with job_wait). Start with capabilities_bootstrap for a compact authorized server catalog, then tool_resolve(goal) for exact schemas. These tools do not execute a plan. Server registration does not prove client exposure, provider authentication or approval; ready/backend_healthy come from observed health and self-tests (capability_selftest, capability_preflight before a roadmap step). If a needed tool is missing from this client's tools/list (stale or truncated snapshot, CLIENT_SCHEMA_STALE), call it through tool_invoke(name, arguments) with the schema from tool_resolve; if tool_invoke is missing too, call exec_start command=mcpshka args=[\"tool-invoke\",\"<name>\",\"<arguments JSON>\"] and read the result with job_output (also args [\"guide\",\"rules\"] and [\"resolve\",\"<goal>\"]); refreshing the connector is optional."
 
 type CapabilityBootstrap struct {
-	ServerVersion   string         `json:"server_version"`
-	BuildSHA256     string         `json:"build_sha256"`
-	Revision        string         `json:"revision"`
-	RegisteredCount int            `json:"registered_count"`
-	AuthorizedCount int            `json:"authorized_count"`
-	Categories      map[string]int `json:"categories"`
-	ClientExposed   string         `json:"client_exposed"`
-	BackendHealthy  string         `json:"backend_healthy"`
+	DeniedCount         int                `json:"denied_count"`
+	Denied              []CapabilityDenied `json:"denied,omitempty"`
+	DeniedInventoryTool string             `json:"denied_inventory_tool,omitempty"`
+	ServerVersion       string             `json:"server_version"`
+	BuildSHA256         string             `json:"build_sha256"`
+	Revision            string             `json:"revision"`
+	RegisteredCount     int                `json:"registered_count"`
+	AuthorizedCount     int                `json:"authorized_count"`
+	Categories          map[string]int     `json:"categories"`
+	ClientExposed       string             `json:"client_exposed"`
+	BackendHealthy      string             `json:"backend_healthy"`
 	// Readiness counts authorized capabilities per readiness state from
 	// existing evidence; capability_selftest refreshes it.
 	Readiness             map[string]int `json:"readiness,omitempty"`
@@ -72,6 +75,7 @@ type CapabilityCandidate struct {
 }
 
 type ToolResolveResult struct {
+	Denied             []CapabilityDenied    `json:"denied,omitempty"`
 	Revision           string                `json:"revision"`
 	Code               string                `json:"code"`
 	Candidates         []CapabilityCandidate `json:"candidates"`
@@ -166,7 +170,7 @@ func (r *toolRegistry) capabilityRevision(ctx context.Context) (string, string, 
 }
 
 func (r *toolRegistry) capabilityAvailable(ctx context.Context, t *mcp.Tool) bool {
-	return authorizeTool(ctx, t) == nil && !(t.Name == "broker_install" && (brokerclient.Enabled() || os.Geteuid() != 0))
+	return r.capabilityDenial(ctx, t) == nil
 }
 
 func (r *toolRegistry) capabilityNames() []string {
@@ -195,6 +199,14 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 				out.Readiness[r.cachedReadiness(t.Name).State]++
 			}
 		}
+		inventory, err := r.deniedInventory(ctx, CapabilityInventoryInput{Limit: 4})
+		if err != nil {
+			return nil, out, err
+		}
+		out.DeniedCount, out.Denied = inventory.DeniedCount, inventory.Denied
+		if out.DeniedCount > 0 {
+			out.DeniedInventoryTool = "capability_inventory"
+		}
 		out.BackendHealthy = bootstrapBackendHealthy(out.Readiness)
 		if r.clients != nil && req != nil {
 			out.ClientSnapshot = r.clients.hint(req.Session, r.capabilityNames(), r.capabilitySchemas())
@@ -205,6 +217,7 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 		out, err := r.resolveCapabilities(ctx, in)
 		return nil, out, err
 	})
+	registerCapabilityInventory(r)
 	registerCapabilityReadiness(r)
 	registerHostDiagnose(r)
 	registerApprovedTask(r)
@@ -298,6 +311,13 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 	if in.ExpectedRevision != "" && in.ExpectedRevision != revision {
 		out.Code, out.Instructions = "CLIENT_SCHEMA_STALE", capabilityInstructions
 		return out, nil
+	}
+	if t, ok := r.catalog[goal]; ok {
+		if denied := r.capabilityDenial(ctx, t); denied != nil {
+			out.Code, out.Denied = "CAPABILITY_DENIED", []CapabilityDenied{*denied}
+			out.Instructions = denied.NextSafeAction
+			return out, nil
+		}
 	}
 	type match struct {
 		name  string
