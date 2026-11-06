@@ -30,8 +30,8 @@ func newCoreServer(r *toolRegistry) *mcp.Server {
 		r.clients.gatewaySchemas = map[string]string{}
 	}
 	for _, name := range coreTools {
-		def, ok := r.catalog[name]
-		if !ok {
+		def := r.lookupTool(name).tool
+		if def == nil {
 			continue
 		}
 		tool := *def
@@ -50,8 +50,8 @@ func newCoreServer(r *toolRegistry) *mcp.Server {
 			})
 			continue
 		}
-		invoke, ok := r.invokers[name]
-		if !ok {
+		invoke := r.lookupTool(name).invoke
+		if invoke == nil {
 			continue
 		}
 		s.AddTool(&tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {

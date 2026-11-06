@@ -147,7 +147,7 @@ func validateCachedUpload(ctx context.Context, r *toolRegistry, name string, inp
 	}
 	if name == "exec_start" {
 		id, _ := cached["id"].(string)
-		result, e := r.readers["job_output"](ctx, map[string]any{"job_id": id, "limit": 4096})
+		result, e := r.lookupTool("job_output").reader(ctx, map[string]any{"job_id": id, "limit": 4096})
 		if e != nil {
 			return e
 		}
@@ -161,7 +161,7 @@ func validateCachedUpload(ctx context.Context, r *toolRegistry, name string, inp
 		}
 	}
 	id, _ := cached["id"].(string)
-	result, e := r.readers["artifact_upload_status"](ctx, map[string]any{"id": id})
+	result, e := r.lookupTool("artifact_upload_status").reader(ctx, map[string]any{"id": id})
 	if e != nil {
 		return e
 	}

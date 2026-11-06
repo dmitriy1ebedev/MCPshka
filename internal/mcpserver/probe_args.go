@@ -49,7 +49,7 @@ func schemaFields(t *mcp.Tool) toolFields {
 // carries under the same name. Explicit mappings win; the retry key is the
 // mutation's own and never becomes the probe's.
 func (r *toolRegistry) fillProbeArgs(probe string, args, in map[string]any) map[string]any {
-	f := schemaFields(r.catalog[probe])
+	f := schemaFields(r.lookupTool(probe).tool)
 	if len(f.props) == 0 {
 		return args
 	}
@@ -74,20 +74,21 @@ func (r *toolRegistry) fillProbeArgs(probe string, args, in map[string]any) map[
 // handler calls it: explicit mapping, then schema fill from a full input.
 func (r *toolRegistry) allProbeGaps() []string {
 	var out []string
-	names := make([]string, 0, len(r.tools))
-	for name, readOnly := range r.tools {
+	view := r.snapshotRegistry()
+	names := make([]string, 0, len(view.tools))
+	for name, readOnly := range view.tools {
 		if !readOnly {
 			names = append(names, name)
 		}
 	}
 	sort.Strings(names)
 	for _, name := range names {
-		c, ok := mutationContracts[name]
-		if !ok || r.catalog[name] == nil {
+		c, ok := view.contracts[name]
+		if !ok || view.catalog[name] == nil {
 			continue
 		}
 		in := map[string]any{}
-		for k := range schemaFields(r.catalog[name]).props {
+		for k := range schemaFields(view.catalog[name]).props {
 			in[k] = "x"
 		}
 		probe, args, err := toolcontract.ProbeArguments(name, c.Probe, in, map[string]any{}, true)
@@ -107,9 +108,9 @@ func (r *toolRegistry) allProbeGaps() []string {
 // whole catalog by a test, so a new contract cannot ship a probe it cannot
 // call.
 func (r *toolRegistry) probeGaps(name, probe string, args map[string]any) []string {
-	own := schemaFields(r.catalog[name])
+	own := schemaFields(r.lookupTool(name).tool)
 	var gaps []string
-	for _, k := range schemaFields(r.catalog[probe]).required {
+	for _, k := range schemaFields(r.lookupTool(probe).tool).required {
 		if _, set := args[k]; set {
 			continue
 		}

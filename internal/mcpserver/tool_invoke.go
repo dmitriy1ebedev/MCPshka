@@ -116,8 +116,8 @@ func (r *toolRegistry) invoke(ctx context.Context, in ToolInvokeInput) (ToolInvo
 	if in.Name == "tool_invoke" {
 		return ToolInvokeResult{}, errors.New("tool_invoke cannot call itself")
 	}
-	invoke, ok := r.invokers[in.Name]
-	if !ok {
+	invoke := r.lookupTool(in.Name).invoke
+	if invoke == nil {
 		return ToolInvokeResult{}, fmt.Errorf("unknown tool %q; find it with tool_resolve", in.Name)
 	}
 	res, out, err := invoke(withRoute(ctx, "tool_invoke"), in.Arguments)

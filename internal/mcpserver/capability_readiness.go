@@ -15,7 +15,7 @@ type PreflightStage = readiness.PreflightStage
 type CapabilityPreflightResult = readiness.CapabilityPreflightResult
 
 func (r *toolRegistry) toolEffect(name string) string {
-	if r.tools[name] {
+	if r.lookupTool(name).readOnly {
 		return "read_only"
 	}
 	return "gated_mutation"
@@ -25,8 +25,8 @@ func (r *toolRegistry) readinessEngine() readiness.Engine {
 	return readiness.Engine{
 		Health: r.health, Cache: &r.readiness, Effect: r.toolEffect, CompactError: firstSentence,
 		Available: func(ctx context.Context, name string) (bool, bool) {
-			t, ok := r.catalog[name]
-			return ok, ok && r.capabilityAvailable(ctx, t)
+			t := r.lookupTool(name).tool
+			return t != nil, t != nil && r.capabilityAvailable(ctx, t)
 		},
 	}
 }
@@ -49,7 +49,7 @@ func registerCapabilityReadiness(r *toolRegistry) {
 		}
 		var names []string
 		for _, n := range in.Names {
-			if t, ok := r.catalog[n]; ok && r.capabilityAvailable(ctx, t) {
+			if t := r.lookupTool(n).tool; t != nil && r.capabilityAvailable(ctx, t) {
 				names = append(names, n)
 			} else {
 				out.Unknown = append(out.Unknown, n)

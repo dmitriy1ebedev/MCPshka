@@ -108,6 +108,15 @@ func capabilitySchema[T any](provided any, input bool) any {
 }
 
 func captureCapability[In, Out any](r *toolRegistry, t *mcp.Tool) {
+	r.catalogMu.Lock()
+	defer r.catalogMu.Unlock()
+	captureCapabilityLocked[In, Out](r, t)
+	if r.catalogRevision != "" {
+		r.refreshCatalogRevisionLocked()
+	}
+}
+
+func captureCapabilityLocked[In, Out any](r *toolRegistry, t *mcp.Tool) {
 	if r.catalog == nil {
 		r.catalog = map[string]*mcp.Tool{}
 	}
@@ -146,6 +155,10 @@ var capabilityBuild = sync.OnceValues(func() (string, error) {
 })
 
 func (r *toolRegistry) capabilityRevision(ctx context.Context) (string, string, error) {
+	return r.capabilityRevisionFor(ctx, r.snapshotRegistry().revision)
+}
+
+func (r *toolRegistry) capabilityRevisionFor(ctx context.Context, catalogRevision string) (string, string, error) {
 	build, err := capabilityBuild()
 	if err != nil {
 		return "", "", err
@@ -166,7 +179,7 @@ func (r *toolRegistry) capabilityRevision(ctx context.Context) (string, string, 
 		Scopes                                []string
 		Broker                                bool
 		UID                                   int
-	}{r.catalogRevision, r.policyRevision, build, Version, role, scopes, brokerclient.Enabled(), os.Geteuid()}), build, nil
+	}{catalogRevision, r.policyRevision, build, Version, role, scopes, brokerclient.Enabled(), os.Geteuid()}), build, nil
 }
 
 func (r *toolRegistry) capabilityAvailable(ctx context.Context, t *mcp.Tool) bool {
@@ -174,24 +187,20 @@ func (r *toolRegistry) capabilityAvailable(ctx context.Context, t *mcp.Tool) boo
 }
 
 func (r *toolRegistry) capabilityNames() []string {
-	names := make([]string, 0, len(r.catalog))
-	for name := range r.catalog {
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return names
+	return r.snapshotRegistry().names()
 }
 
 func registerCapabilityTools(r *toolRegistry, policy any) {
 	r.policyRevision = capabilityHash(policy)
 	addTool(r, &mcp.Tool{Name: "capabilities_bootstrap", Description: "Compact authorized MCPshka server capability revision and categories. Does not prove client exposure or backend readiness. Start discovery here.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, _ EmptyInput) (*mcp.CallToolResult, CapabilityBootstrap, error) {
-		revision, build, err := r.capabilityRevision(ctx)
+		view := r.snapshotRegistry()
+		revision, build, err := r.capabilityRevisionFor(ctx, view.revision)
 		if err != nil {
 			return nil, CapabilityBootstrap{}, err
 		}
-		out := CapabilityBootstrap{ServerVersion: Version, BuildSHA256: build, Revision: revision, RegisteredCount: len(r.catalog), Categories: map[string]int{}, ClientExposed: "unknown", BackendHealthy: "unknown", ProviderAuthenticated: "unknown", Instructions: capabilityInstructions, CapturedAt: time.Now().UTC().Format(time.RFC3339)}
+		out := CapabilityBootstrap{ServerVersion: Version, BuildSHA256: build, Revision: revision, RegisteredCount: len(view.catalog), Categories: map[string]int{}, ClientExposed: "unknown", BackendHealthy: "unknown", ProviderAuthenticated: "unknown", Instructions: capabilityInstructions, CapturedAt: time.Now().UTC().Format(time.RFC3339)}
 		out.Readiness = map[string]int{}
-		for _, t := range r.catalog {
+		for _, t := range view.catalog {
 			if r.capabilityAvailable(ctx, t) {
 				out.AuthorizedCount++
 				category, _, _ := strings.Cut(t.Name, "_")
@@ -199,7 +208,7 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 				out.Readiness[r.cachedReadiness(t.Name).State]++
 			}
 		}
-		inventory, err := r.deniedInventory(ctx, CapabilityInventoryInput{Limit: 4})
+		inventory, err := r.deniedInventorySnapshot(ctx, CapabilityInventoryInput{Limit: 4}, view)
 		if err != nil {
 			return nil, out, err
 		}
@@ -209,7 +218,7 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 		}
 		out.BackendHealthy = bootstrapBackendHealthy(out.Readiness)
 		if r.clients != nil && req != nil {
-			out.ClientSnapshot = r.clients.hint(req.Session, r.capabilityNames(), r.capabilitySchemas())
+			out.ClientSnapshot = r.clients.hint(req.Session, view.names(), view.schemas())
 		}
 		return nil, out, nil
 	})
@@ -231,15 +240,9 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 	registerToolInvoke(r)
 	registerGatewayTools(r)
 	registerIntegrationShip(r)
-	tools := make([]*mcp.Tool, 0, len(r.catalog))
-	for _, name := range r.capabilityNames() {
-		tools = append(tools, r.catalog[name])
-	}
-	r.catalogRevision = capabilityHash(struct {
-		Tools     []*mcp.Tool
-		Contracts map[string]mutationContract
-		Aliases   map[string]string
-	}{tools, mutationContracts, capabilityAliases})
+	r.catalogMu.Lock()
+	r.refreshCatalogRevisionLocked()
+	r.catalogMu.Unlock()
 }
 
 var capabilityAliases = map[string]string{
@@ -303,7 +306,8 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 			return out, errors.New("expected_revision must be a lowercase SHA-256")
 		}
 	}
-	revision, _, err := r.capabilityRevision(ctx)
+	view := r.snapshotRegistry()
+	revision, _, err := r.capabilityRevisionFor(ctx, view.revision)
 	if err != nil {
 		return out, err
 	}
@@ -312,7 +316,7 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 		out.Code, out.Instructions = "CLIENT_SCHEMA_STALE", capabilityInstructions
 		return out, nil
 	}
-	if t, ok := r.catalog[goal]; ok {
+	if t, ok := view.catalog[goal]; ok {
 		if denied := r.capabilityDenial(ctx, t); denied != nil {
 			out.Code, out.Denied = "CAPABILITY_DENIED", []CapabilityDenied{*denied}
 			out.Instructions = denied.NextSafeAction
@@ -327,12 +331,12 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 	preferred, routeInstructions := workflowRouteForGoal(goal)
 	// An exact registered tool name must beat semantic intent routing. Otherwise
 	// `project_lease_admin_recover` could silently resolve to stale_preview.
-	if _, exactName := r.catalog[goal]; exactName {
+	if _, exactName := view.catalog[goal]; exactName {
 		preferred = nil
 		routeInstructions = ""
 	}
 	for i, name := range preferred {
-		t, exists := r.catalog[name]
+		t, exists := view.catalog[name]
 		if exists && r.capabilityAvailable(ctx, t) {
 			matches = append(matches, match{name: name, score: 900 - i})
 		}
@@ -343,8 +347,8 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 		return out, nil
 	}
 	if len(matches) == 0 {
-		for _, name := range r.capabilityNames() {
-			t := r.catalog[name]
+		for _, name := range view.names() {
+			t := view.catalog[name]
 			if !r.capabilityAvailable(ctx, t) {
 				continue
 			}
@@ -364,17 +368,17 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 		matches = matches[:3]
 	}
 	for _, m := range matches {
-		t := r.catalog[m.name]
+		t := view.catalog[m.name]
 		rd := r.cachedReadiness(t.Name)
 		c := CapabilityCandidate{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, OutputSchema: t.OutputSchema, Confidence: "lexical", Why: "Matched registered name, description or RU/EN alias; recommendation only.", Effect: "read_only", RequiredPermission: t.Name, PermissionGranted: true, ServerCapability: "registered", ClientExposed: "unknown", ProviderAuthenticated: "unknown", BackendHealthy: rd.BackendHealthy, Ready: rd.State, Constraints: "Native MCPshka entrypoint. Readiness is from existing evidence (" + readinessHint(rd) + "); client exposure is not probed. Original argument, policy, lease, approval and deployment gates still apply."}
 		if m.score == 10000 {
 			c.Confidence = "exact_name"
 		}
-		if !r.tools[t.Name] {
+		if !view.tools[t.Name] {
 			c.Effect = "gated_mutation"
 			// Dispatchers registered outside addTool (tool_invoke,
 			// integration_ship) carry the contracts of the tools they call.
-			if contract, ok := mutationContracts[t.Name]; ok {
+			if contract, ok := view.contracts[t.Name]; ok {
 				c.Mutation = &contract
 			}
 		}

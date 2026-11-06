@@ -126,8 +126,8 @@ func (r *toolRegistry) toolInvokeCompat(ctx context.Context, input map[string]an
 
 // needsRetryKey reports whether the target's input schema has idempotency_key.
 func (r *toolRegistry) needsRetryKey(name string) bool {
-	t, ok := r.catalog[name]
-	if !ok || t.InputSchema == nil {
+	t := r.lookupTool(name).tool
+	if t == nil || t.InputSchema == nil {
 		return false
 	}
 	raw, err := json.Marshal(t.InputSchema)
@@ -140,6 +140,6 @@ func (r *toolRegistry) needsRetryKey(name string) bool {
 	if json.Unmarshal(raw, &schema) != nil {
 		return false
 	}
-	_, ok = schema.Properties["idempotency_key"]
+	_, ok := schema.Properties["idempotency_key"]
 	return ok
 }

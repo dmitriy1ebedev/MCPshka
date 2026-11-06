@@ -15,6 +15,7 @@ import (
 // ProbeOptions binds protocol-specific ownership and recovery to receipt inspection.
 // Callbacks inspect existing evidence; the probe never replays a mutation.
 type ProbeOptions struct {
+	Contract                 *Contract
 	ReceiptKey               string
 	HandlerKey               string
 	PrincipalScoped          bool
@@ -39,7 +40,7 @@ type Receipt[T any] struct {
 }
 
 func ProbeMutation(ctx context.Context, store *idempotency.Store, in MutationProbeInput, opts ProbeOptions) (map[string]any, error) {
-	if _, ok := Contracts[in.Tool]; !ok {
+	if _, ok := Contracts[in.Tool]; !ok && (opts.Contract == nil || opts.Contract.Validate() != nil) {
 		return nil, errors.New("unknown mutation tool")
 	}
 	if strings.TrimSpace(in.Key) == "" || len(in.Key) > 256 || strings.ContainsRune(in.Key, 0) {

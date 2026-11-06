@@ -44,7 +44,8 @@ var guideCategories = []struct{ name, prefixes, words string }{
 
 func (r *toolRegistry) toolIndex() string {
 	groups := map[string][]string{}
-	for _, name := range r.capabilityNames() {
+	view := r.snapshotRegistry()
+	for _, name := range view.names() {
 		cat := "Прочее"
 		for _, c := range guideCategories {
 			for _, p := range strings.Fields(c.prefixes) {
@@ -57,7 +58,7 @@ func (r *toolRegistry) toolIndex() string {
 				break
 			}
 		}
-		desc := r.catalog[name].Description
+		desc := view.catalog[name].Description
 		if i := strings.IndexAny(desc, ".:"); i > 0 && i < 140 {
 			desc = desc[:i]
 		} else if len(desc) > 140 {

@@ -75,6 +75,7 @@ jobs:
             GOCACHE=/home/ci/.cache/go-build GOMODCACHE=/home/ci/go/pkg/mod GOFLAGS=-mod=readonly "$@"; }
           as_ci go vet ./...
           as_ci /usr/bin/tini -s -g -- go test -p 2 -count=1 ./...
+          as_ci /usr/bin/tini -s -g -- go test -race -p 1 -count=1 -run 'TestDynamic' ./internal/mcpserver
       - name: Native release and root-policy contracts
         run: |
           python3 -m venv "$RUNNER_TEMP/mcpshka-python"

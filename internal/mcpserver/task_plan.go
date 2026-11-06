@@ -85,7 +85,7 @@ func (r *toolRegistry) taskPlan(ctx context.Context, in TaskPlanInput) (TaskPlan
 				out.FaceIDPrompts++
 			}
 		}
-		if contract, ok := mutationContracts[c.Name]; ok {
+		if contract, ok := r.contractFor(c.Name); ok {
 			st.Preview = "probe " + contract.Probe + " before; retry key " + contract.Key + "; recovery " + contract.Recovery
 			st.Verify = "re-run " + contract.Probe + " and compare before/after"
 		} else if c.Effect == "read_only" {

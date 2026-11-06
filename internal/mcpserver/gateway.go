@@ -46,7 +46,7 @@ func registerGatewayTools(r *toolRegistry) {
 
 func (r *toolRegistry) gatewayObserve(ctx context.Context, in GatewayProbeInput) (GatewayObservation, error) {
 	out := GatewayObservation{State: "UNKNOWN", CapturedAt: time.Now().UTC()}
-	if len(in.Name) > 128 || strings.HasPrefix(in.Name, "gateway_") || !r.tools[in.Name] {
+	if len(in.Name) > 128 || strings.HasPrefix(in.Name, "gateway_") || !r.lookupTool(in.Name).readOnly {
 		return out, errors.New("gateway status/wait requires a registered read-only probe; use tool_resolve for its schema")
 	}
 	result, err := r.invoke(ctx, ToolInvokeInput{Name: in.Name, Arguments: in.Arguments})

@@ -58,8 +58,9 @@ func registerToolUsage(r *toolRegistry) {
 		if limit <= 0 || limit > 400 {
 			limit = 60
 		}
-		names := make([]string, 0, len(r.tools))
-		for n := range r.tools {
+		view := r.snapshotRegistry()
+		names := make([]string, 0, len(view.tools))
+		for n := range view.tools {
 			names = append(names, n)
 		}
 		sort.Strings(names)

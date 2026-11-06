@@ -18,7 +18,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/readiness"
-	"mcpshka/internal/toolcontract"
 	"mcpshka/internal/toolforge"
 )
 
@@ -97,10 +96,11 @@ var delegatingTools = map[string]string{
 
 func (r *toolRegistry) forgeCatalog(auditPath string) map[string]toolforge.Tool {
 	calls := auditCalls(auditPath)
+	view := r.snapshotRegistry()
 	out := map[string]toolforge.Tool{}
-	for name, t := range r.catalog {
-		ro := r.tools[name]
-		_, contract := mutationContracts[name]
+	for name, t := range view.catalog {
+		ro := view.tools[name]
+		_, contract := view.contracts[name]
 		// A dispatcher performs no effect of its own: each step runs under the
 		// called tool's contract (ChatGPT audit 03.11.2026 counted these two).
 		contract = contract || delegatingTools[name] != ""
@@ -137,11 +137,10 @@ func (in compositeInput) MarshalJSON() ([]byte, error) {
 // registerComposite exposes an approved chain as a tool; every step runs
 // through the step tool's own wrapped handler, so its gates still apply.
 func (r *toolRegistry) registerComposite(c toolforge.Composite) {
-	if _, ok := r.catalog[c.Name]; ok {
+	r.compositeMu.Lock()
+	defer r.compositeMu.Unlock()
+	if r.lookupTool(c.Name).tool != nil {
 		return
-	}
-	if !c.ReadOnly {
-		mutationContracts[c.Name] = toolcontract.Replay(c.Name)
 	}
 	props := map[string]any{"idempotency_key": map[string]any{"type": "string"}}
 	for _, in := range c.Inputs {
@@ -157,7 +156,7 @@ func (r *toolRegistry) registerComposite(c toolforge.Composite) {
 		var outputs []map[string]any
 		hasEffect := false
 		for i, s := range c.Steps {
-			invoke := r.invokers[s.Tool]
+			invoke := r.lookupTool(s.Tool).invoke
 			if invoke == nil {
 				return nil, nil, fmt.Errorf("step %d: %s is no longer registered", i, s.Tool)
 			}
@@ -178,7 +177,7 @@ func (r *toolRegistry) registerComposite(c toolforge.Composite) {
 			if res != nil && res.IsError {
 				return res, map[string]any{"failed_step": i, "failed_output": out, "outputs": outputs}, nil
 			}
-			hasEffect = hasEffect || !r.tools[s.Tool]
+			hasEffect = hasEffect || !r.lookupTool(s.Tool).readOnly
 			m, _ := object(out)
 			outputs = append(outputs, m)
 		}

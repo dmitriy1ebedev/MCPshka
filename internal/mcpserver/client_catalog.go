@@ -348,11 +348,7 @@ func toolSchemaHash(t *mcp.Tool) string {
 	return capabilityHash(struct{ Input, Output any }{t.InputSchema, t.OutputSchema})
 }
 func (r *toolRegistry) capabilitySchemas() map[string]string {
-	out := map[string]string{}
-	for name, t := range r.catalog {
-		out[name] = toolSchemaHash(t)
-	}
-	return out
+	return r.snapshotRegistry().schemas()
 }
 
 func registerClientCatalogTool(r *toolRegistry) {

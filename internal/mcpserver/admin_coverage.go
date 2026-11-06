@@ -24,8 +24,8 @@ type AdminCoverage struct {
 // coverage explains what authorization one call needs, so an agent goes from
 // an active Face ID session to a runnable operation without guessing.
 func (r *toolRegistry) coverage(ctx context.Context, in AdminCoverageInput) (AdminCoverage, error) {
-	t, ok := r.catalog[in.Tool]
-	if !ok {
+	t := r.lookupTool(in.Tool).tool
+	if t == nil {
 		return AdminCoverage{}, errors.New("unknown tool " + in.Tool + "; find it with tool_resolve")
 	}
 	out := AdminCoverage{Tool: in.Tool, Needs: "none", Covered: true, Action: "call it"}
@@ -34,7 +34,7 @@ func (r *toolRegistry) coverage(ctx context.Context, in AdminCoverageInput) (Adm
 			return AdminCoverage{Tool: in.Tool, Needs: "not_possible", Action: err.Error()}, nil
 		}
 	}
-	if r.tools[in.Tool] {
+	if r.lookupTool(in.Tool).readOnly {
 		return out, nil
 	}
 	if ownFaceIDGrant[in.Tool] {
@@ -45,7 +45,7 @@ func (r *toolRegistry) coverage(ctx context.Context, in AdminCoverageInput) (Adm
 		out.Action = "its own Face ID per pinned plan, not covered by an admin session: approved_task_prepare (or webos_deploy) → give the owner approval_url → server continues the pinned new task after Face ID → approved_task_status. No chat acknowledgement. Expired new approval requires an explicit owner request; the same idempotency_key only replays its original task. Legacy manual tasks may still require approved_task_execute"
 		return out, nil
 	}
-	if c, ok := mutationContracts[in.Tool]; ok && c.Irreversible {
+	if c, ok := r.contractFor(in.Tool); ok && c.Irreversible {
 		out.Needs, out.Covered = "approval_grant", false
 		out.Action = "irreversible: a Face ID session does not cover it; call mutation_approval_request with the exact payload, let the owner grant it, then pass contract_approval_token"
 		return out, nil

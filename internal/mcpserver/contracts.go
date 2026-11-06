@@ -24,21 +24,24 @@ var mutationContracts = toolcontract.Contracts
 
 type probeHandler func(context.Context, map[string]any) (any, error)
 type toolRegistry struct {
-	shipRuns        sync.Map
-	inflight        keyClaims
-	catalog         map[string]*mcp.Tool
-	catalogRevision string
-	policyRevision  string
-	gate            mutationGate
-	yieldRecovery   func(context.Context, string, string, map[string]any) (WorkYieldResult, error)
-	server          *mcp.Server
-	audit           *audit.Logger
-	store           *idempotency.Store
-	approvals       *approval.Store
-	leases          *projectlease.Service
-	readers         map[string]probeHandler
-	tools           map[string]bool
-	inputs          map[string]func(map[string]any) (map[string]any, error)
+	catalogMu        sync.RWMutex
+	compositeMu      sync.Mutex
+	dynamicContracts map[string]mutationContract
+	shipRuns         sync.Map
+	inflight         keyClaims
+	catalog          map[string]*mcp.Tool
+	catalogRevision  string
+	policyRevision   string
+	gate             mutationGate
+	yieldRecovery    func(context.Context, string, string, map[string]any) (WorkYieldResult, error)
+	server           *mcp.Server
+	audit            *audit.Logger
+	store            *idempotency.Store
+	approvals        *approval.Store
+	leases           *projectlease.Service
+	readers          map[string]probeHandler
+	tools            map[string]bool
+	inputs           map[string]func(map[string]any) (map[string]any, error)
 	// invokers hold each tool's fully wrapped handler for tool_invoke.
 	invokers map[string]toolInvoker
 	// receipts stores exec_start tool-invoke compatibility results as jobs.
@@ -51,23 +54,24 @@ type toolRegistry struct {
 }
 
 func (r *toolRegistry) validate() {
-	for name, readOnly := range r.tools {
+	view := r.snapshotRegistry()
+	for name, readOnly := range view.tools {
 		if readOnly {
 			// Status probes such as self_heal_status have no mutation/replay contract.
 			continue
 		}
-		c, ok := mutationContracts[name]
+		c, ok := view.contracts[name]
 		if !ok {
 			panic("missing mutation contract: " + name)
 		}
 		if err := c.Validate(); err != nil {
 			panic(err)
 		}
-		if r.readers[c.Probe] == nil {
+		if r.lookupTool(c.Probe).reader == nil {
 			panic("missing read-only probe for " + name)
 		}
 		if !c.Irreversible && c.Recovery != "bounded_expiry" {
-			if _, ok := r.tools[c.Recovery]; !ok {
+			if _, ok := view.tools[c.Recovery]; !ok {
 				panic("missing compensation tool for " + name)
 			}
 		}
@@ -82,7 +86,7 @@ type contractEvidence = toolcontract.Evidence
 type contractReceipt[T any] = toolcontract.Receipt[T]
 
 func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[string]any, before bool) (contractEvidence, error) {
-	c := mutationContracts[name]
+	c, _ := r.contractFor(name)
 	probe := c.Probe
 	if name == "exec_start" {
 		raw, err := json.Marshal(in)
@@ -144,7 +148,7 @@ func (r *toolRegistry) evidence(ctx context.Context, name string, in, out map[st
 		return contractEvidence{}, err
 	}
 	args = r.fillProbeArgs(probe, args, in)
-	return toolcontract.Observe(ctx, probe, args, r.readers[probe])
+	return toolcontract.Observe(ctx, probe, args, r.lookupTool(probe).reader)
 }
 
 type MutationApprovalInput struct {
@@ -157,18 +161,18 @@ type MutationProbeInput = toolcontract.MutationProbeInput
 func registerContractTools(r *toolRegistry) {
 	closed := false
 	addTool(r, &mcp.Tool{Name: "mutation_contracts", Description: "Compact mandatory mutation contracts: retry key, live probe, compensation or approval-gated irreversibility, output cap and before/after evidence. Job cancellation stops future execution; it cannot undo arbitrary completed command side effects.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in EmptyInput) (*mcp.CallToolResult, map[string]mutationContract, error) {
-		return nil, mutationContracts, nil
+		return nil, r.snapshotRegistry().contracts, nil
 	})
 	addTool(r, &mcp.Tool{Name: "mutation_probe", Description: "Reconcile a durable mutation receipt without replaying its effect. PENDING remains UNKNOWN; never clears it or authorizes a new key. Optional exact input adds a bounded live resource observation. No result payloads or secrets are returned.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in MutationProbeInput) (*mcp.CallToolResult, map[string]any, error) {
 		out, err := r.probeMutation(ctx, in)
 		return nil, out, err
 	})
 	addTool(r, &mcp.Tool{Name: "mutation_approval_request", Description: "Request, never grant, a one-time administrative approval bound to an exact irreversible tool payload. Use approval_status; a trusted local administrator grants through the existing approval CLI.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in MutationApprovalInput) (*mcp.CallToolResult, approval.Request, error) {
-		c, ok := mutationContracts[in.Tool]
+		c, ok := r.contractFor(in.Tool)
 		if !ok || !c.Irreversible {
 			return nil, approval.Request{}, errors.New("tool is not approval-gated irreversible")
 		}
-		normalize := r.inputs[in.Tool]
+		normalize := r.lookupTool(in.Tool).normalize
 		if normalize == nil {
 			return nil, approval.Request{}, errors.New("target tool not registered")
 		}
@@ -233,7 +237,7 @@ func (r *toolRegistry) probeMutation(ctx context.Context, in MutationProbeInput)
 		if !exclusiveYield(in.Tool, in.Input) || len(in.Input) == 0 || r.yieldRecovery == nil {
 			return nil, false
 		}
-		if normalize := r.inputs[in.Tool]; normalize != nil {
+		if normalize := r.lookupTool(in.Tool).normalize; normalize != nil {
 			if exact, e := normalize(in.Input); e == nil {
 				delete(exact, "contract_approval_token")
 				exact["_yield_owner"] = uploadOwner(ctx)
@@ -246,6 +250,9 @@ func (r *toolRegistry) probeMutation(ctx context.Context, in MutationProbeInput)
 			}
 		}
 		return nil, false
+	}
+	if c, ok := r.contractFor(in.Tool); ok {
+		opts.Contract = &c
 	}
 	return toolcontract.ProbeMutation(ctx, r.store, in, opts)
 }

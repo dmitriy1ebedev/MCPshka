@@ -47,6 +47,10 @@ func (r *toolRegistry) capabilityDenial(ctx context.Context, t *mcp.Tool) *Capab
 	return nil
 }
 func (r *toolRegistry) deniedInventory(ctx context.Context, in CapabilityInventoryInput) (CapabilityInventory, error) {
+	return r.deniedInventorySnapshot(ctx, in, r.snapshotRegistry())
+}
+
+func (r *toolRegistry) deniedInventorySnapshot(ctx context.Context, in CapabilityInventoryInput, view registrySnapshot) (CapabilityInventory, error) {
 	out := CapabilityInventory{Denied: []CapabilityDenied{}}
 	if len(in.Cursor) > 128 || in.Limit < 0 || in.Limit > 32 {
 		return out, errors.New("inventory cursor <=128 bytes and limit 0..32 required")
@@ -54,8 +58,8 @@ func (r *toolRegistry) deniedInventory(ctx context.Context, in CapabilityInvento
 	if in.Limit == 0 {
 		in.Limit = 16
 	}
-	for _, name := range r.capabilityNames() {
-		d := r.capabilityDenial(ctx, r.catalog[name])
+	for _, name := range view.names() {
+		d := r.capabilityDenial(ctx, view.catalog[name])
 		if d == nil {
 			continue
 		}

@@ -143,7 +143,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	healthCollector := newHealthCollector(manager, controlService, systemdServices, dockerService, laneService, registry, c.selfHeal)
 	missionReader := newMissionReader(manager)
 	missionController := mission.NewController(manager.Database(), git, func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
-		reader := registry.readers[name]
+		reader := registry.lookupTool(name).reader
 		if reader == nil {
 			return nil, fmt.Errorf("read-only mission dependency unavailable: %s", name)
 		}

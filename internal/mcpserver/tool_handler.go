@@ -29,8 +29,10 @@ import (
 var ownFaceIDGrant = map[string]bool{"approved_task_execute": true}
 
 func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error)) {
+	r.catalogMu.Lock()
+	defer r.catalogMu.Unlock()
 	readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
-	captureCapability[In, Out](r, tool)
+	captureCapabilityLocked[In, Out](r, tool)
 	r.tools[tool.Name] = readOnly
 	if r.inputs == nil {
 		r.inputs = map[string]func(map[string]any) (map[string]any, error){}
@@ -47,6 +49,13 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		return object(in)
 	}
 	c, known := mutationContracts[tool.Name]
+	if !known && !readOnly && strings.HasPrefix(tool.Name, "x_") {
+		c, known = toolcontract.Replay(tool.Name), true
+		if r.dynamicContracts == nil {
+			r.dynamicContracts = map[string]mutationContract{}
+		}
+		r.dynamicContracts[tool.Name] = c
+	}
 	if !readOnly {
 		if !known {
 			panic("missing mutation contract: " + tool.Name)
@@ -122,6 +131,9 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 	}
 	r.invokers[tool.Name] = invokerFor(wrapped, tool)
 	mcp.AddTool(r.server, tool, wrapped)
+	if r.catalogRevision != "" {
+		r.refreshCatalogRevisionLocked()
+	}
 }
 
 func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[string]any, c mutationContract,
@@ -323,7 +335,7 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 			}
 		}
 		if tool.Name == "project_lease_admin_recover" {
-			reader := r.readers["project_lease_admin_recovery_status"]
+			reader := r.lookupTool("project_lease_admin_recovery_status").reader
 			if reader == nil {
 				return nil, nil, errors.New("administrative recovery status authority unavailable: HOLD")
 			}
