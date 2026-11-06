@@ -29,6 +29,7 @@ import (
 )
 
 const StageCommand = "mcpshka-project-stage"
+const WorkflowCommand = "mcpshka-project-workflow"
 
 const runtimeName = "mcpshka-workbench/v1"
 
@@ -87,8 +88,8 @@ func (r *Runtime) sealedExtras(root string) ([]string, map[string]string) {
 // DIAG profile keeps its legacy Make snapshot (nil argv); a registered or
 // repository profile seals the whole tree with its own argv.
 func (r *Runtime) sealedArgv(command string, args []string, root string) ([]string, bool) {
-	if command == StageCommand {
-		if len(args) != 3 || !projectprofile.ValidStage(args[0]) || filepath.Dir(root) != "/root/repos" || r.resolve == nil {
+	if command == StageCommand || command == WorkflowCommand {
+		if len(args) != 3 || command == StageCommand && !projectprofile.ValidStage(args[0]) || filepath.Dir(root) != "/root/repos" || r.resolve == nil {
 			return nil, false
 		}
 		resolved, err := r.resolve(root)
@@ -96,6 +97,11 @@ func (r *Runtime) sealedArgv(command string, args []string, root string) ([]stri
 			return nil, false
 		}
 		w, ok := resolved.Profile.Workflows[args[0]]
+		if r.policy != nil {
+			if _, denied := r.policy.DeniedCommands[filepath.Base(w.Command)]; denied {
+				return nil, false
+			}
+		}
 		argv := append([]string{w.Command}, w.Args...)
 		return argv, ok && executor.ValidTreeCommand(argv)
 	}
@@ -225,7 +231,7 @@ func (r *Runtime) Plan(id, command string, args []string, root string, opts jobs
 	if len(argv) > 0 {
 		b.Paths, b.Env = r.sealedExtras(root)
 	}
-	if command == StageCommand {
+	if command == StageCommand || command == WorkflowCommand {
 		if b.Commit != args[2] {
 			return nil, errors.New("pipeline HEAD changed during admission")
 		}
@@ -237,7 +243,9 @@ func (r *Runtime) Plan(id, command string, args []string, root string, opts jobs
 		if projectprofile.ProfileDigest(resolved.Profile) != args[1] || !slices.Equal(argv, append([]string{w.Command}, w.Args...)) {
 			return nil, errors.New("profile changed during admission")
 		}
-		b.Stage = args[0]
+		if command == StageCommand {
+			b.Stage = args[0]
+		}
 		b.Paths = w.RuntimePaths
 		b.Env = w.Env
 		if b.Stage == "package" {

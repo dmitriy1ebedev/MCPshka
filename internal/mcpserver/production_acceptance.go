@@ -63,11 +63,22 @@ func (d *serverDeps) releaseScopesIdle(ctx context.Context, root string) error {
 		if count > 64 {
 			return errors.New("worktree cleanup observation budget exceeded")
 		}
-		if d.guard == nil {
+		if d.leases == nil || d.pipelines == nil {
 			return errors.New("workflow and lease authority unavailable")
 		}
-		if err := d.guard(path, ""); err != nil {
+		lease, err := d.leases.Status(path)
+		if err != nil {
 			return err
+		}
+		if lease.Held {
+			return errors.New("project writer lease remains")
+		}
+		claim, err := d.pipelines.ProjectClaim(path)
+		if err != nil {
+			return err
+		}
+		if claim != nil {
+			return errors.New("workflow claim remains")
 		}
 		activity := d.manager.ProjectActivityReadOnly(path, 16)
 		if activity.Count != 0 || activity.UnknownCount != 0 || activity.Truncated {

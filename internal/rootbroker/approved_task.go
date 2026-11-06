@@ -57,20 +57,21 @@ type ApprovedPlan struct {
 }
 
 type ApprovedResult struct {
-	AutoExecute bool         `json:"auto_execute,omitempty"`
-	ID          string       `json:"id"`
-	State       string       `json:"state"` // AWAITING_FACE_ID, RUNNING, DONE, FAILED
-	Plan        ApprovedPlan `json:"plan"`
-	PlanHash    string       `json:"plan_hash"`
-	Approval    string       `json:"approval_url,omitempty"`
-	ExitCode    *int         `json:"exit_code,omitempty"`
-	Output      string       `json:"output,omitempty"`
-	Error       string       `json:"error,omitempty"`
-	CreatedAt   time.Time    `json:"created_at"`
-	StartedAt   *time.Time   `json:"started_at,omitempty"`
-	FinishedAt  *time.Time   `json:"finished_at,omitempty"`
-	RenewedAt   *time.Time   `json:"renewed_at,omitempty"`
-	Renewals    int          `json:"renewals,omitempty"`
+	AutoExecute     bool         `json:"auto_execute,omitempty"`
+	ID              string       `json:"id"`
+	State           string       `json:"state"` // AWAITING_FACE_ID, RUNNING, DONE, FAILED
+	Plan            ApprovedPlan `json:"plan"`
+	PlanHash        string       `json:"plan_hash"`
+	Approval        string       `json:"approval_url,omitempty"`
+	ExitCode        *int         `json:"exit_code,omitempty"`
+	Output          string       `json:"output,omitempty"`
+	OutputTruncated bool         `json:"output_truncated,omitempty"`
+	Error           string       `json:"error,omitempty"`
+	CreatedAt       time.Time    `json:"created_at"`
+	StartedAt       *time.Time   `json:"started_at,omitempty"`
+	FinishedAt      *time.Time   `json:"finished_at,omitempty"`
+	RenewedAt       *time.Time   `json:"renewed_at,omitempty"`
+	Renewals        int          `json:"renewals,omitempty"`
 	// Effect of a terminal task: applied, none (nothing ran) or unknown.
 	Effect string `json:"effect,omitempty"`
 	// WorkerProtocol 1 workers record WorkerStartedAt before the plan's
@@ -309,6 +310,14 @@ func runApprovedTask(ctx context.Context, args []string) ([]byte, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	return approvedPublicJSON(r)
+}
+
+func approvedPublicJSON(r ApprovedResult) ([]byte, error) {
+	if len(r.Output) > 2048 {
+		r.Output = tail(r.Output, 2048)
+		r.OutputTruncated = true
 	}
 	return json.Marshal(r)
 }

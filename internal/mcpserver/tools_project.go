@@ -13,6 +13,7 @@ import (
 	"mcpshka/internal/project"
 	"mcpshka/internal/projectprofile"
 	"mcpshka/internal/verify"
+	"mcpshka/internal/workbenchruntime"
 	"path/filepath"
 	"strings"
 )
@@ -120,7 +121,7 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 			if db == nil {
 				return projectprofile.Checkpoint{}, errors.New("durable SQLite authority unavailable")
 			}
-			plan, err := profiles.Plan(in.Path, in.Workflow)
+			plan, err := workbenchruntime.WorkflowPlan(profiles, manager.Policy(), in.Path, in.Workflow)
 			if err != nil {
 				return projectprofile.Checkpoint{}, err
 			}

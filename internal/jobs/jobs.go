@@ -252,7 +252,13 @@ func (m *Manager) Start(command string, args []string, workdir string) (Snapshot
 	return m.StartWithOptions(command, args, workdir, StartOptions{})
 }
 
-func (m *Manager) StartWithOptions(command string, args []string, workdir string, opts StartOptions) (Snapshot, error) {
+func (m *Manager) StartWithOptions(command string, args []string, workdir string, opts StartOptions) (outSnapshot Snapshot, launchErr error) {
+	mayHaveStarted := false
+	defer func() {
+		if launchErr != nil && !mayHaveStarted {
+			launchErr = rejectBeforeLaunch(launchErr)
+		}
+	}()
 	cwd, err := m.policy.CheckWorkdir(workdir)
 	if err != nil {
 		m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: workdir, Result: err.Error()})
@@ -262,10 +268,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	external := m.external
 	m.mu.RUnlock()
 	matchedExternal := external != nil && external.Match(command, args, cwd)
-	decision, err := m.policy.DecideCommandForWorkdir(command, args, cwd)
-	if matchedExternal {
-		decision, err = m.policy.DecideIsolatedProjectTest(command, args, cwd)
-	}
+	decision, err := m.commandDecision(command, args, cwd, matchedExternal)
 	approvalID := ""
 	if err != nil && decision.Class == policy.ClassDestructive &&
 		decision.Reason == "command class is not enabled" &&
@@ -424,6 +427,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		opts.CPUTimeLimit = cpuTimeLimit
 		opts.ProcessLimit = processLimit
 		opts.CPUQuotaPercent = cpuQuotaPercent
+		mayHaveStarted = true
 		s, err := m.startExternal(external, id, command, args, cwd, opts)
 		if err == nil && opts.HolderToken != "" {
 			go m.keepHolderAlive(s.ID, cwd, opts.HolderToken)
@@ -594,6 +598,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		_ = os.RemoveAll(jobDir)
 		return Snapshot{}, errors.New("job manager is shutting down")
 	}
+	mayHaveStarted = true
 	if err := cmd.Start(); err != nil {
 		if m.starting > 0 {
 			m.starting--

@@ -177,6 +177,8 @@ func (s *Service) PipelinePlans(path, name string) (Resolution, []Plan, error) {
 	return resolved, plans, nil
 }
 
+func (r Resolution) Plan(workflow string) (Plan, error) { return planResolved(r, workflow) }
+
 func planResolved(resolved Resolution, workflow string) (Plan, error) {
 	item, ok := resolved.Profile.Workflows[workflow]
 	if !ok {
@@ -743,7 +745,13 @@ func validateMatch(match Match, detected project.Result) error {
 	}
 	for _, marker := range match.Markers {
 		if !have[marker] {
-			return fmt.Errorf("missing marker %q", marker)
+			if !filepath.IsAbs(detected.Root) {
+				return fmt.Errorf("missing marker %q", marker)
+			}
+			info, err := os.Lstat(filepath.Join(detected.Root, marker))
+			if err != nil || info.Mode()&os.ModeSymlink != 0 || (!info.Mode().IsRegular() && !info.IsDir()) {
+				return fmt.Errorf("missing or unsafe marker %q", marker)
+			}
 		}
 	}
 	return nil

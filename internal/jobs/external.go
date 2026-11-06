@@ -52,7 +52,13 @@ func (m *Manager) ExternalRuntimeName() string {
 }
 
 // Caller owns the admission reservation. No backend effect precedes persistence.
-func (m *Manager) startExternal(r ExternalRuntime, id, command string, args []string, cwd string, opts StartOptions) (Snapshot, error) {
+func (m *Manager) startExternal(r ExternalRuntime, id, command string, args []string, cwd string, opts StartOptions) (outSnapshot Snapshot, launchErr error) {
+	mayHaveStarted := false
+	defer func() {
+		if launchErr != nil && !mayHaveStarted {
+			launchErr = rejectBeforeLaunch(launchErr)
+		}
+	}()
 	reservation := true
 	defer func() {
 		if reservation {
@@ -110,6 +116,7 @@ func (m *Manager) startExternal(r ExternalRuntime, id, command string, args []st
 	m.starting--
 	reservation = false
 	m.mu.Unlock()
+	mayHaveStarted = true
 	startErr := r.Start(binding)
 	m.mu.Lock()
 	j.externalStarting = false

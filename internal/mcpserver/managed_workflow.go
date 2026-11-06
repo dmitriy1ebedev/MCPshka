@@ -11,14 +11,15 @@ import (
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectprofile"
+	"mcpshka/internal/workbenchruntime"
 )
 
 func startManagedWorkflow(manager *jobs.Manager, leases *projectlease.Service, deployments *deploy.Service, profiles *projectprofile.Service, in ProjectRunInput) (ProjectRunResult, error) {
-	plan, err := profiles.Plan(in.Path, in.Workflow)
+	plan, err := workbenchruntime.WorkflowPlan(profiles, manager.Policy(), in.Path, in.Workflow)
 	if err != nil {
 		return ProjectRunResult{}, err
 	}
-	if _, err := manager.Policy().DecideCommandForWorkdir(plan.Command, plan.Args, plan.Root); err != nil {
+	if err := manager.CheckCommand(plan.Command, plan.Args, plan.Root); err != nil {
 		return ProjectRunResult{}, err
 	}
 	pending, err := deployments.Pending()
@@ -33,7 +34,7 @@ func startManagedWorkflow(manager *jobs.Manager, leases *projectlease.Service, d
 	}
 	sum := sha256.Sum256([]byte(in.IdempotencyKey))
 	executionID := hex.EncodeToString(sum[:16])
-	_, err = leases.AcquireManaged(plan.Root, executionID, manager)
+	leased, err := leases.AcquireManaged(plan.Root, executionID, manager)
 	if err != nil {
 		return ProjectRunResult{}, err
 	}
@@ -60,9 +61,13 @@ func startManagedWorkflow(manager *jobs.Manager, leases *projectlease.Service, d
 	}
 	opts.Env = map[string]string{"GOMAXPROCS": "1", "GOMEMLIMIT": "384MiB"}
 	job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
-	// An interrupted/failed start is not proof that no process ran. Keep the
-	// declared owner identity for reconciliation rather than blindly unlocking.
+	// Only explicit in-process prelaunch proof permits releasing this own claim.
+	// Every possible effect retains its original identity for reconciliation.
 	if err != nil {
+		if jobs.IsLaunchRejected(err) && job.ID == "" {
+			cleanupErr := manager.WithIdleProject(plan.Root, func() error { _, e := leases.Release(plan.Root, leased.Token); return e })
+			return ProjectRunResult{}, errors.Join(err, cleanupErr)
+		}
 		return ProjectRunResult{}, err
 	}
 	_, _ = leases.RecoverManaged(plan.Root, manager, deployments)
