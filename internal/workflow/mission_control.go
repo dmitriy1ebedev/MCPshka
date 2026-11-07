@@ -51,6 +51,9 @@ func (e *Engine) updateMission(id, mission string, change func(*Run) error) erro
 
 func (e *Engine) BindMission(id, mission string, deadline *time.Time) error {
 	return e.updateMission(id, mission, func(r *Run) error {
+		if r.Schema != runSchema {
+			return errors.New("legacy workflow must finish before binding new mission controls: HOLD")
+		}
 		r.MissionID = mission
 		if deadline != nil {
 			if deadline.IsZero() {

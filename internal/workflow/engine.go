@@ -34,7 +34,10 @@ type RecoveryCause struct {
 	MissingReceipt bool               `json:"missing_receipt,omitempty"`
 }
 
+const runSchema = "mcpshka.workflow/v2"
+
 type Run struct {
+	Schema         string                `json:"schema,omitempty"`
 	ID             string                `json:"id"`
 	Root           string                `json:"root"`
 	Pipeline       string                `json:"pipeline"`
@@ -70,7 +73,15 @@ type Engine struct {
 func New(m *jobs.Manager) *Engine {
 	return &Engine{manager: m, db: m.Database(), profiles: projectprofile.New(m.Policy()), deploys: deploy.New(m.Policy(), filepath.Join(filepath.Dir(m.StateDir()), "deploys"))}
 }
-func digest(b []byte) string      { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+func digest(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+
+// Old readers must reject controls they cannot enforce, even when JSON ignores new fields.
+func planDigest(raw []byte, schema string) string {
+	if schema != "" {
+		raw = append([]byte(schema+"\x00"), raw...)
+	}
+	return digest(raw)
+}
 func runKey(id string) string     { return "pipelines/v1/runs/" + id }
 func claimKey(root string) string { return "pipelines/v1/claims/" + digest([]byte(root)) }
 func validID(id string) bool {
@@ -122,8 +133,11 @@ func decodeRun(raw []byte, id string, r *Run) error {
 	if (r.Control != "" || r.Deadline != nil) && r.MissionID == "" {
 		return errors.New("unbound mission control: HOLD")
 	}
+	if r.Schema != "" && r.Schema != runSchema || r.Schema == "" && r.MissionID != "" {
+		return errors.New("unsupported durable workflow schema: HOLD")
+	}
 	plans, err := json.Marshal(r.Plans)
-	if err != nil || digest(plans) != r.Fingerprint {
+	if err != nil || planDigest(plans, r.Schema) != r.Fingerprint {
 		return errors.New("durable workflow plan fingerprint mismatch: HOLD")
 	}
 	for _, plan := range r.Plans {
@@ -345,8 +359,8 @@ func (e *Engine) prepare(path, name, id, roadmapSHA, scope string) (Run, error) 
 		return Run{}, errors.New("scope is not a roadmap phase")
 	}
 	raw, _ := json.Marshal(plans)
-	fingerprint := digest(raw)
-	return Run{ID: id, Root: root, Pipeline: name, Scope: scope, RoadmapSHA: roadmapSHA, Fingerprint: fingerprint, State: "pending", Plans: plans}, nil
+	fingerprint := planDigest(raw, runSchema)
+	return Run{Schema: runSchema, ID: id, Root: root, Pipeline: name, Scope: scope, RoadmapSHA: roadmapSHA, Fingerprint: fingerprint, State: "pending", Plans: plans}, nil
 }
 
 func (e *Engine) Start(path, name, id, roadmapSHA, scope string) (Run, error) {
@@ -361,7 +375,8 @@ func (e *Engine) start(path, name, id, roadmapSHA, scope string, intake *mission
 	root, fingerprint := r.Root, r.Fingerprint
 
 	if existing, err := e.Get(id); err == nil {
-		if existing.Root != root || existing.Pipeline != name || existing.Fingerprint != fingerprint || existing.Scope != scope || existing.RoadmapSHA != roadmapSHA {
+		raw, _ := json.Marshal(r.Plans)
+		if existing.Root != root || existing.Pipeline != name || existing.Fingerprint != planDigest(raw, existing.Schema) || existing.Scope != scope || existing.RoadmapSHA != roadmapSHA {
 			return Run{}, errors.New("pipeline identity reused with different plan")
 		}
 		if intake != nil {
@@ -421,7 +436,7 @@ func (e *Engine) start(path, name, id, roadmapSHA, scope string, intake *mission
 			return err
 		}
 		currentRaw, _ := json.Marshal(currentPlans)
-		if digest(currentRaw) != fingerprint {
+		if planDigest(currentRaw, r.Schema) != fingerprint {
 			return errors.New("starting profile changed: HOLD")
 		}
 		raw, _ := json.Marshal(r)
@@ -637,7 +652,7 @@ func (e *Engine) Tick(id string) (Run, error) {
 		return r, nil
 	}
 	raw, _ := json.Marshal(plans)
-	if root != r.Root || digest(raw) != r.Fingerprint {
+	if root != r.Root || planDigest(raw, r.Schema) != r.Fingerprint {
 		return e.hold(r, "profile plan changed")
 	}
 	if _, err := roadmapscan.Load(filepath.Join(r.Root, "ROADMAP.md"), r.RoadmapSHA); err != nil {
@@ -909,7 +924,7 @@ func (e *Engine) Resume(id string) (Run, error) {
 		return r, err
 	}
 	raw, _ := json.Marshal(plans)
-	if digest(raw) != r.Fingerprint {
+	if planDigest(raw, r.Schema) != r.Fingerprint {
 		return r, errors.New("profile still differs")
 	}
 	if _, err := roadmapscan.Load(filepath.Join(r.Root, "ROADMAP.md"), r.RoadmapSHA); err != nil {
