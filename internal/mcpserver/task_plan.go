@@ -69,7 +69,10 @@ func (r *toolRegistry) taskPlan(ctx context.Context, in TaskPlanInput) (TaskPlan
 		res, err := r.resolveCapabilities(ctx, ToolResolveInput{Goal: g, Compact: true})
 		if err != nil || res.Code == "CAPABILITY_MISSING" || len(res.Candidates) == 0 {
 			st.Missing = true
-			st.Fallback = "tool_forge action=compose (chain existing tools, Face ID) or action=request (new capability for an agent and a release)"
+			st.Fallback = res.Instructions
+			if st.Fallback == "" {
+				st.Fallback = "Record the missing capability with tool_forge action=request. Additional coding agents require the owner's direct permission."
+			}
 			missing++
 			out.Steps = append(out.Steps, st)
 			continue
@@ -92,7 +95,10 @@ func (r *toolRegistry) taskPlan(ctx context.Context, in TaskPlanInput) (TaskPlan
 			st.Verify = "the result itself (read-only)"
 		}
 		if res.Code == "CAPABILITY_PARTIAL" {
-			st.Fallback = "only read-only tools match this change: look for a mutating tool or tool_forge"
+			st.Fallback = res.Instructions
+			if st.Fallback == "" {
+				st.Fallback = "Inspect the missing workflow prerequisites before dispatch."
+			}
 			missing++
 		}
 		out.ToolCalls += 1 + boolInt(st.Preview != "")*2

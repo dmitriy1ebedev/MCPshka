@@ -18,11 +18,27 @@ func TestIntentEvalPrecisionRecallAndNegatives(t *testing.T) {
 		{"резервная копия состояния", "state_backup"},
 		{"какие лимиты у площадок", "providers_status"},
 		{"прочитать файл", "fs_read"},
+		{"restart docker container", "docker_restart"},
+		{"service logs", "service_logs"},
+		{"run project tests", "project_test"},
+		{"integration ship to main", "integration_ship"},
+		{"cancel agent task", "agent_task_cancel"},
+		{"backup state", "state_backup"},
+		{"provider quota", "providers_status"},
+		{"read file", "fs_read"},
+		{"write file", "fs_write"},
+		{"job status", "job_status"},
+		{"wait job completion", "job_wait"},
+		{"VPS provider status", "providers_status"},
 	}
 	negatives := []string{
 		"закажи пиццу на дом",
 		"переведи деньги на карту маме",
 		"напиши стихотворение про осень",
+		"подключить новый VPS SSH Tailscale VPN",
+		"добавить VPS",
+		"connect a new VPS using SSH Tailscale VPN",
+		"enroll a new SSH host",
 	}
 	top1, recall := 0, 0
 	for _, g := range positives {
@@ -47,7 +63,7 @@ func TestIntentEvalPrecisionRecallAndNegatives(t *testing.T) {
 		}
 	}
 	t.Logf("intent eval: recall %d/%d, top-1 %d/%d, false positives %d/%d", recall, len(positives), top1, len(positives), falsePositive, len(negatives))
-	if recall < len(positives)*9/10 {
-		t.Fatalf("recall %d/%d below 90%%", recall, len(positives))
+	if recall != len(positives) {
+		t.Fatalf("known supported intents missing: recall %d/%d", recall, len(positives))
 	}
 }

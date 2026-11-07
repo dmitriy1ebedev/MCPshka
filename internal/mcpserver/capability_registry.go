@@ -322,6 +322,10 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 			out.Instructions = denied.NextSafeAction
 			return out, nil
 		}
+	} else if hostEnrollmentGoal(goal) {
+		out.Code = "CAPABILITY_MISSING"
+		out.Instructions = "Host enrollment is not implemented by a reviewed MCPshka workflow. Record the missing capability with tool_forge action=request; keep the host unchanged."
+		return out, nil
 	}
 	type match struct {
 		name  string
@@ -424,6 +428,27 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 
 // workflowRouteForGoal selects a reviewed task recipe before broad lexical search.
 // It recommends existing tools only; lease, CI, approval and deploy gates remain mandatory.
+// shortcut: known missing enrollment intent; replace with its reviewed route when implemented.
+func hostEnrollmentGoal(goal string) bool {
+	vps, remote, host, enroll := false, false, false, false
+	for _, word := range capabilityWords(goal) {
+		switch word {
+		case "vps", "vds":
+			vps = true
+		case "ssh", "tailscale":
+			remote = true
+		case "host", "server":
+			host = true
+		case "enroll", "onboard", "connect", "add", "register", "attach":
+			enroll = true
+		}
+		host = host || strings.HasPrefix(word, "сервер") || strings.HasPrefix(word, "узел")
+		enroll = enroll || strings.HasPrefix(word, "подключ") || strings.HasPrefix(word, "добав") ||
+			strings.HasPrefix(word, "зарегистр") || strings.HasPrefix(word, "присоедин")
+	}
+	return enroll && (vps || remote && host)
+}
+
 func workflowRouteForGoal(goal string) ([]string, string) {
 	has := func(parts ...string) bool {
 		for _, part := range parts {
