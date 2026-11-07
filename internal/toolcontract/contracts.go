@@ -147,7 +147,7 @@ var Contracts = map[string]mutationContract{
 	"mission_cancel":                    contract("mission_status", "mission_status", "idempotency_key"),
 	"project_build":                     contract("job_status", "job_cancel", "idempotency_key"),
 	"project_lease_resume":              replayable(contract("project_lease_status", "project_lease_status", "idempotency_key")),
-	"project_lease_acquire":             contract("project_lease_status", "project_lease_release", "idempotency_key"),
+	"project_lease_acquire":             replayable(contract("project_lease_status", "project_lease_release", "idempotency_key")),
 	"project_lease_release":             contract("project_lease_status", "project_lease_acquire", "idempotency_key"),
 	"project_lease_heartbeat":           contract("project_lease_status", "project_lease_release", "idempotency_key"),
 	"project_deploy":                    contract("project_deploy_status", "project_deploy", "idempotency_key"),

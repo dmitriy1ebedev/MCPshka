@@ -260,10 +260,20 @@ func (s *Service) Acquire(path, owner string) (AcquireResult, error) {
 // lease. Legacy Acquire remains compatible, but untracked leases must never be
 // automatically reclaimed on elapsed time alone.
 func (s *Service) AcquireTracked(path, owner, executionID string) (AcquireResult, error) {
-	return s.acquire(path, owner, executionID, "")
+	return s.acquire(path, owner, executionID, "", nil)
 }
 
-func (s *Service) acquire(path, owner, executionID, ownerJobID string) (AcquireResult, error) {
+// AcquireCommit is the daemon's trusted same-database receipt transaction.
+type AcquireCommit func(*statestore.DB, string, []byte, string, AcquireResult) error
+
+func (s *Service) AcquireJournaled(path, owner, executionID string, commit AcquireCommit) (AcquireResult, error) {
+	if s.database == nil || executionID == "" || commit == nil {
+		return AcquireResult{}, errors.New("journaled lease requires SQLite and its original operation receipt")
+	}
+	return s.acquire(path, owner, executionID, "", commit)
+}
+
+func (s *Service) acquire(path, owner, executionID, ownerJobID string, commit AcquireCommit) (AcquireResult, error) {
 	if executionID != "" && !validExecutionID(executionID) {
 		return AcquireResult{}, errors.New("invalid lease execution id")
 	}
@@ -316,6 +326,13 @@ func (s *Service) acquire(path, owner, executionID, ownerJobID string) (AcquireR
 	}
 	data = append(data, '\n')
 	if s.database != nil {
+		if commit != nil {
+			out := AcquireResult{Status: publicStatus(r), Token: token}
+			if err := commit(s.database, "leases/"+filepath.Base(s.leasePath(root)), data, s.unprivilegedWriterGate(root), out); err != nil {
+				return AcquireResult{}, err
+			}
+			return out, nil
+		}
 		ok, err := s.database.PutIfAbsentUnlessGate("leases/"+filepath.Base(s.leasePath(root)), data, s.unprivilegedWriterGate(root))
 		if err != nil {
 			return AcquireResult{}, err

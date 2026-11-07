@@ -47,3 +47,27 @@ func testMutationReceiptExposesOnlySafeHandles(t *testing.T, refused bool) {
 		t.Fatalf("lost handles: %s", raw)
 	}
 }
+
+func TestMutationProbeRecognizesPrivateAtomicLeaseWithoutCredentialLeak(t *testing.T) {
+	store := idempotency.New(t.TempDir())
+	const receiptKey = "scoped-owner-key"
+	sum := sha256.Sum256([]byte(receiptKey))
+	key := "contract:" + hex.EncodeToString(sum[:])
+	if _, err := store.Begin(key, "contract/project_lease_acquire", "outer-fp"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Begin("scoped-inner", "project_lease_acquire_atomic/v1", "inner-fp"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Complete("scoped-inner", "project_lease_acquire_atomic/v1", "inner-fp", map[string]any{"token": "private-credential-never-exposed", "status": map[string]any{"held": true}}); err != nil {
+		t.Fatal(err)
+	}
+	out, err := ProbeMutation(context.Background(), store, MutationProbeInput{Tool: "project_lease_acquire", Key: "original-key"}, ProbeOptions{ReceiptKey: receiptKey, HandlerKey: "scoped-inner", HandlerOperation: "project_lease_acquire_atomic/v1", PrincipalScoped: true})
+	if err != nil || out["handler_receipt"] != "completed" || out["retry_allowed"] != false {
+		t.Fatal("lost scoped atomic receipt", out, err)
+	}
+	raw, err := json.Marshal(out)
+	if err != nil || strings.Contains(string(raw), "private-credential") {
+		t.Fatal("lease credential leaked through read-only probe", err)
+	}
+}

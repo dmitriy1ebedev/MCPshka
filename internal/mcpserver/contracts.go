@@ -195,7 +195,18 @@ func registerContractTools(r *toolRegistry) {
 	})
 }
 
+func isInteractiveLeaseMutation(name string) bool {
+	switch name {
+	case "project_lease_acquire", "project_lease_resume", "project_lease_release", "project_lease_heartbeat":
+		return true
+	}
+	return false
+}
+
 func mutationReceiptKey(ctx context.Context, name, key string, input map[string]any) string {
+	if isInteractiveLeaseMutation(name) {
+		return yieldHash(uploadOwner(ctx) + "\x00" + name + "\x00" + key)
+	}
 	if strings.HasPrefix(name, "storage_") || strings.HasPrefix(name, "backup_") || name == "knowledge_import_chat" {
 		return yieldHash(uploadOwner(ctx) + "\x00" + name + "\x00" + key)
 	}
@@ -211,7 +222,7 @@ func mutationReceiptKey(ctx context.Context, name, key string, input map[string]
 func (r *toolRegistry) probeMutation(ctx context.Context, in MutationProbeInput) (map[string]any, error) {
 	opts := toolcontract.ProbeOptions{
 		ReceiptKey:               mutationReceiptKey(ctx, in.Tool, in.Key, in.Input),
-		PrincipalScoped:          exclusiveYield(in.Tool, in.Input) || isRecoveryCompat(in.Tool, in.Input) || isIntegrationMutation(in.Tool, in.Input),
+		PrincipalScoped:          isInteractiveLeaseMutation(in.Tool) || exclusiveYield(in.Tool, in.Input) || isRecoveryCompat(in.Tool, in.Input) || isIntegrationMutation(in.Tool, in.Input),
 		RetirementRejectedPrefix: retirementRejectedBeforeWorker,
 		HandlerUnknown: func(err error) bool {
 			var class *classifiedError
@@ -220,6 +231,10 @@ func (r *toolRegistry) probeMutation(ctx context.Context, in MutationProbeInput)
 		Observe: func(ctx context.Context, out map[string]any) (contractEvidence, error) {
 			return r.evidence(ctx, in.Tool, in.Input, out, false)
 		},
+	}
+	if in.Tool == "project_lease_acquire" {
+		opts.HandlerKey = mutationReceiptKey(ctx, in.Tool, in.Key, in.Input)
+		opts.HandlerOperation = leaseAcquireOperation
 	}
 	if in.Tool == "forge_ci" {
 		// Forge handler receipts are scoped to the authenticated owner, unlike legacy outer receipts.

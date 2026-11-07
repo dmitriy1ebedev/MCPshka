@@ -2,8 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/audit"
@@ -26,23 +24,7 @@ func registerLeaseTools(registry *toolRegistry, d *serverDeps) {
 		Description: "Atomically acquire the single-writer lease for a project's canonical Git root. Returns a secret token required for release.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectLeaseAcquireInput) (*mcp.CallToolResult, projectlease.AcquireResult, error) {
-		payload := struct {
-			Path  string
-			Owner string
-		}{in.Path, in.Owner}
-		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_lease_acquire", payload, func() (projectlease.AcquireResult, error) {
-			var out projectlease.AcquireResult
-			err := manager.WithIdleProject(in.Path, func() error {
-				if err := pipelines.Guard(in.Path, ""); err != nil {
-					return err
-				}
-				sum := sha256.Sum256([]byte(in.IdempotencyKey))
-				var err error
-				out, err = leases.AcquireTracked(in.Path, in.Owner, hex.EncodeToString(sum[:16]))
-				return err
-			})
-			return out, err
-		})
+		out, err := acquireProjectLease(ctx, d, in)
 		if err == nil {
 			current, checkErr := leases.ValidateHolder(in.Path, out.Token)
 			if checkErr != nil {
@@ -95,6 +77,7 @@ func registerLeaseTools(registry *toolRegistry, d *serverDeps) {
 	})
 
 	addTool(registry, &mcp.Tool{Name: "project_lease_resume", Description: "Voluntary idle-worktree handoff using the current holder token. Rotates token/execution and generation atomically with an audit journal; preserves all files. Same key replays the same successor. Owner-family names grant no authority.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in projectlease.ResumeInput) (*mcp.CallToolResult, projectlease.AcquireResult, error) {
+		in.IdempotencyKey = mutationReceiptKey(ctx, "project_lease_resume", in.IdempotencyKey, nil)
 		out, err := leases.Resume(in, manager, d.deploys, pipelines.Guard)
 		return nil, out, err
 	})
@@ -114,7 +97,7 @@ func registerLeaseTools(registry *toolRegistry, d *serverDeps) {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectLeaseHeartbeatInput) (*mcp.CallToolResult, projectlease.Status, error) {
 		payload := struct{ Path, Token string }{in.Path, in.Token}
-		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_lease_heartbeat", payload, func() (projectlease.Status, error) {
+		out, err := runIdempotent(idempotencyStore, mutationReceiptKey(ctx, "project_lease_heartbeat", in.IdempotencyKey, nil), "project_lease_heartbeat", payload, func() (projectlease.Status, error) {
 			return leases.HeartbeatRefresh(in.Path, in.Token)
 		})
 		if logger := manager.AuditLogger(); logger != nil {
@@ -129,15 +112,15 @@ func registerLeaseTools(registry *toolRegistry, d *serverDeps) {
 
 	addTool(registry, &mcp.Tool{
 		Name:        "project_lease_release",
-		Description: "Release a project's single-writer lease only when the caller presents the current secret lease token.",
+		Description: "Release only the current holder's lease after native jobs/resources and deployment are verified idle. Active or UNKNOWN jobs keep ownership; wait on their original IDs.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectLeaseReleaseInput) (*mcp.CallToolResult, projectlease.ReleaseResult, error) {
 		payload := struct {
 			Path  string
 			Token string
 		}{in.Path, in.Token}
-		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_lease_release", payload, func() (projectlease.ReleaseResult, error) {
-			return leases.Release(in.Path, in.Token)
+		out, err := runIdempotent(idempotencyStore, mutationReceiptKey(ctx, "project_lease_release", in.IdempotencyKey, nil), "project_lease_release", payload, func() (projectlease.ReleaseResult, error) {
+			return leases.ReleaseIdle(in.Path, in.Token, manager, d.deploys)
 		})
 		if logger := manager.AuditLogger(); logger != nil {
 			result := "released"

@@ -33,6 +33,11 @@ type DB struct {
 	readOnly bool
 }
 
+// SameAuthority rejects a cross-database atomic receipt/effect commit.
+func (db *DB) SameAuthority(other *DB) bool {
+	return db != nil && other != nil && !db.readOnly && !other.readOnly && db.file == other.file && db.version == other.version
+}
+
 func Open(file string) (*DB, error) { return openContext(context.Background(), file, false) }
 
 // OpenReadOnlyContext validates existing authority within the caller's budget.

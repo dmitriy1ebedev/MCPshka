@@ -36,7 +36,7 @@ func (s *Service) AcquireManaged(path, executionID string, m *jobs.Manager) (Acq
 	var out AcquireResult
 	err = m.WithIdleProject(root, func() error {
 		var e error
-		out, e = s.acquire(root, "workflow:"+executionID, executionID, "workflow-"+executionID)
+		out, e = s.acquire(root, "workflow:"+executionID, executionID, "workflow-"+executionID, nil)
 		return e
 	})
 	return out, err
@@ -297,4 +297,28 @@ func holderReconcile(h Status) error {
 		return errors.New("interactive holder identity requires reconciliation: HOLD")
 	}
 	return nil
+}
+
+// ReleaseIdle serializes holder cleanup with native job admission. Missing
+// deployment evidence or pending resources never authorize another writer.
+func (s *Service) ReleaseIdle(path, token string, m *jobs.Manager, deployments *deploy.Service) (out ReleaseResult, err error) {
+	if token == "" || m == nil || deployments == nil {
+		return out, failure.Rejected("LEASE_RELEASE_UNVERIFIED", "projectlease.ReleaseIdle", "current holder and idle-project authorities required; nothing released", nil)
+	}
+	root, err := s.projectRoot(path)
+	if err != nil {
+		return out, failure.Rejected("LEASE_RELEASE_PATH", "projectlease.ReleaseIdle", "project could not be verified; nothing released", err)
+	}
+	err = m.WithIdleProject(root, func() error {
+		// File-only leases cannot authorize interactive work; preserve their token-checked cleanup.
+		if s.database != nil || m.Database() != nil {
+			pending, err := deployments.Pending()
+			if err != nil || pending {
+				return failure.Rejected("LEASE_RELEASE_DEPLOYMENT", "projectlease.ReleaseIdle", "deployment pending or unverified; nothing released", err)
+			}
+		}
+		out, err = s.Release(root, token)
+		return err
+	})
+	return out, err
 }

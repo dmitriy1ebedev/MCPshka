@@ -18,6 +18,7 @@ type ProbeOptions struct {
 	Contract                 *Contract
 	ReceiptKey               string
 	HandlerKey               string
+	HandlerOperation         string
 	PrincipalScoped          bool
 	RetirementRejectedPrefix string
 	DeploymentOutput         func() (map[string]any, bool)
@@ -93,11 +94,15 @@ func ProbeMutation(ctx context.Context, store *idempotency.Store, in MutationPro
 		if handlerKey == "" {
 			handlerKey = in.Key
 		}
-		if inner, e := store.Lookup(handlerKey); e == nil && inner.Operation == in.Tool && inner.State == idempotency.Completed {
+		handlerOperation := opts.HandlerOperation
+		if handlerOperation == "" {
+			handlerOperation = in.Tool
+		}
+		if inner, e := store.Lookup(handlerKey); e == nil && inner.Operation == handlerOperation && inner.State == idempotency.Completed {
 			if _, e = store.ReadResult(handlerKey, inner.Operation, inner.Fingerprint, &receipt.Output); e == nil {
 				out["handler_receipt"] = "completed"
 			}
-		} else if e == nil && inner.Operation == in.Tool && inner.State == idempotency.Failed && inner.Fingerprint != "" {
+		} else if e == nil && inner.Operation == handlerOperation && inner.State == idempotency.Failed && inner.Fingerprint != "" {
 			// runIdempotent keeps unknown-outcome errors PENDING, so a
 			// FAILED handler receipt is a definite refusal: a missing
 			// parent directory left fs_write UNKNOWN forever (BUG-20261023-70).
