@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
 )
@@ -32,6 +33,23 @@ func TestExecStartGoTestPrivateTemp(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { manager.Close(time.Second) })
+
+			var blocker *heavyqueue.Ticket
+			if tc.subcommand == "build" {
+				queue := heavyqueue.Queue{Dir: filepath.Join(state, ".heavy-queue"), Ready: func() (bool, string) { return true, "" }}
+				blocker, err = queue.EnqueueScoped("fixture:temp-build", work)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if blocker != nil {
+						blocker.Close()
+					}
+				})
+				if err := blocker.Wait(context.Background(), nil); err != nil {
+					t.Fatal(err)
+				}
+			}
 			client := uploadClient(t, manager, "holder", "operator")
 			args := map[string]any{"command": command, "args": []string{tc.subcommand}, "workdir": work, "timeout_seconds": 10, "idempotency_key": "temp-" + tc.name}
 			want := ""
@@ -44,19 +62,30 @@ func TestExecStartGoTestPrivateTemp(t *testing.T) {
 			if first.ID == "" || replay.ID != first.ID {
 				t.Fatal("retry started a second job")
 			}
+			sawQueued := false
 			deadline := time.Now().Add(10 * time.Second)
 			for {
 				s, err := manager.Get(first.ID)
 				if err != nil {
 					t.Fatal(err)
 				}
+				if s.State == jobs.Queued {
+					sawQueued = true
+					if blocker != nil {
+						blocker.Close()
+						blocker = nil
+					}
+				}
 				if s.State == jobs.Done {
 					break
 				}
-				if s.State != jobs.Running || time.Now().After(deadline) {
+				if s.State != jobs.Running && s.State != jobs.Queued || time.Now().After(deadline) {
 					t.Fatalf("job failed to finish: %+v", s)
 				}
 				time.Sleep(10 * time.Millisecond)
+			}
+			if tc.subcommand == "build" && !sawQueued {
+				t.Fatal("fixture did not exercise queued admission")
 			}
 			if tc.subcommand == "test" && !tc.custom {
 				want = filepath.Join(state, first.ID, "tmp")
