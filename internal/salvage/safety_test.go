@@ -184,3 +184,29 @@ func TestPreviewCannotArchiveTruncatedPatchEvidence(t *testing.T) {
 		t.Fatal("partial evidence authorized archival", rep, err)
 	}
 }
+
+func TestPreviewPreservesWorktreeWithUntrustedCleanFilter(t *testing.T) {
+	repo := t.TempDir()
+	git(t, repo, "init", "-q", "-b", "main")
+	commitFile(t, repo, "a", "base", "base")
+	wt := filepath.Join(t.TempDir(), "wt")
+	git(t, repo, "worktree", "add", "-q", "-b", "agent/filter", wt, "main")
+	config := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(config, []byte("[filter \"fixture\"]\n\tclean = touch FILTER_EXECUTED\n\trequired = true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", config)
+	if err := os.WriteFile(filepath.Join(wt, ".gitattributes"), []byte("* filter=fixture\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wt, "a"), []byte("dirty"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Preview(context.Background(), repo, "main", []string{"agent/filter"})
+	if err != nil || len(rep.Candidates) != 1 || rep.Candidates[0].State != Unknown {
+		t.Fatal("configured executable was treated as safe", rep, err)
+	}
+	if _, err := os.Stat(filepath.Join(wt, "FILTER_EXECUTED")); !os.IsNotExist(err) {
+		t.Fatal("read-only preview executed the clean filter", err)
+	}
+}

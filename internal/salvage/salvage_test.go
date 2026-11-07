@@ -8,6 +8,17 @@ import (
 	"testing"
 )
 
+// Fixture repositories must not inherit executable filters or other host Git policy.
+func TestMain(m *testing.M) {
+	if err := os.Setenv("GIT_CONFIG_NOSYSTEM", "1"); err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("GIT_CONFIG_GLOBAL", "/dev/null"); err != nil {
+		panic(err)
+	}
+	os.Exit(m.Run())
+}
+
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
 	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"}, args...)...)
