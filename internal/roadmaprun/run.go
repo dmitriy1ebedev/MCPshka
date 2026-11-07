@@ -647,8 +647,31 @@ func (l HTTPLease) Acquire(ctx context.Context, path, owner, key string) (string
 	var out struct {
 		Token string `json:"token"`
 	}
-	err := callTool(ctx, l.URL, l.Auth, "project_lease_acquire", map[string]any{"path": path, "owner": owner, "idempotency_key": key}, &out)
-	return out.Token, err
+	args := map[string]any{"path": path, "owner": owner, "idempotency_key": key}
+	err := callTool(ctx, l.URL, l.Auth, "project_lease_acquire", args, &out)
+	if err != nil {
+		original := err
+		recoverCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+		defer cancel()
+		var proof struct {
+			Outcome        string `json:"outcome"`
+			HandlerReceipt string `json:"handler_receipt"`
+		}
+		if probeErr := callTool(recoverCtx, l.URL, l.Auth, "mutation_probe", map[string]any{"tool": "project_lease_acquire", "key": key, "input": args}, &proof); probeErr != nil {
+			return "", errors.Join(original, probeErr)
+		}
+		if proof.Outcome != "handler_completed" && proof.HandlerReceipt != "completed" {
+			return "", original
+		}
+		out.Token = ""
+		if err := callTool(recoverCtx, l.URL, l.Auth, "project_lease_acquire", args, &out); err != nil {
+			return "", err
+		}
+	}
+	if out.Token == "" {
+		return "", errors.New("lease acquire credential unverified; reconcile original receipt")
+	}
+	return out.Token, nil
 }
 
 func (l HTTPLease) Heartbeat(ctx context.Context, path, token, key string) error {
@@ -686,5 +709,11 @@ func (l HTTPLease) Heartbeat(ctx context.Context, path, token, key string) error
 
 func (l HTTPLease) Release(ctx context.Context, path, token, key string) error {
 	var out map[string]any
-	return callTool(ctx, l.URL, l.Auth, "project_lease_release", map[string]any{"path": path, "token": token, "idempotency_key": key}, &out)
+	if err := callTool(ctx, l.URL, l.Auth, "project_lease_release", map[string]any{"path": path, "token": token, "idempotency_key": key}, &out); err != nil {
+		return err
+	}
+	if out["released"] != true || out["project_root"] != path {
+		return errors.New("lease release unverified; reconcile original receipt and holder")
+	}
+	return nil
 }

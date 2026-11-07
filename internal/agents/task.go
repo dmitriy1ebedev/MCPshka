@@ -27,21 +27,22 @@ var taskHeavyQueue = heavyqueue.Host()
 
 // Task is the durable record of one delegated agent session.
 type Task struct {
-	ResumeOf   string             `json:"resume_of,omitempty"`
-	ResumedBy  string             `json:"resumed_by,omitempty"`
-	ResumeAt   time.Time          `json:"resume_at,omitempty"`
-	Queue      *heavyqueue.Status `json:"queue,omitempty"`
-	ID         string             `json:"id"`
-	Agent      string             `json:"agent"`
-	Path       string             `json:"path"`
-	State      string             `json:"state"` // QUEUED, running, done, failed, quota, unknown, cancelled
-	StartedAt  time.Time          `json:"started_at"`
-	FinishedAt time.Time          `json:"finished_at,omitempty"`
-	ResetAt    time.Time          `json:"reset_at,omitempty"`
-	Tail       string             `json:"tail,omitempty"`
-	Error      string             `json:"error,omitempty"`
-	NextAction string             `json:"next_action,omitempty"`
-	Journal    *Journal           `json:"journal,omitempty"`
+	ResumeOf   string               `json:"resume_of,omitempty"`
+	ResumedBy  string               `json:"resumed_by,omitempty"`
+	ResumeAt   time.Time            `json:"resume_at,omitempty"`
+	Queue      *heavyqueue.Status   `json:"queue,omitempty"`
+	ID         string               `json:"id"`
+	Agent      string               `json:"agent"`
+	Path       string               `json:"path"`
+	State      string               `json:"state"` // QUEUED, running, done, failed, quota, unknown, cancelled
+	StartedAt  time.Time            `json:"started_at"`
+	FinishedAt time.Time            `json:"finished_at,omitempty"`
+	ResetAt    time.Time            `json:"reset_at,omitempty"`
+	Tail       string               `json:"tail,omitempty"`
+	Error      string               `json:"error,omitempty"`
+	NextAction string               `json:"next_action,omitempty"`
+	Journal    *Journal             `json:"journal,omitempty"`
+	Lease      *TaskLeaseCheckpoint `json:"lease,omitempty"`
 }
 
 // MarkInterrupted turns a task the host reboot killed into state
@@ -69,6 +70,9 @@ func CheckResume(ctx context.Context, t Task) error {
 }
 
 func checkResume(t Task, ended func() (bool, error)) error {
+	if t.Lease != nil && t.Lease.State != "released" && t.Lease.State != "not_acquired" {
+		return errors.New("task lease cleanup unverified: HOLD; reconcile original acquire key " + t.Lease.AcquireKey + " and release key " + t.Lease.ReleaseKey + " before any successor")
+	}
 	if t.ResumedBy != "" {
 		return errors.New("task already resumed; observe agent_task_status id=" + t.ResumedBy)
 	}
@@ -133,14 +137,38 @@ func saveTask(t Task) error {
 	if err != nil {
 		return err
 	}
-	tmp := filepath.Join(taskDir, t.ID+".json.tmp")
-	if err := os.WriteFile(tmp, raw, 0640); err != nil {
+	f, err := os.CreateTemp(taskDir, "."+t.ID+"-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	if err := f.Chmod(0640); err != nil {
 		return err
 	}
 	if os.Geteuid() == 0 {
-		_ = os.Chown(tmp, 994, 994)
+		if err := f.Chown(994, 994); err != nil {
+			return err
+		}
 	}
-	return os.Rename(tmp, filepath.Join(taskDir, t.ID+".json"))
+	if _, err := f.Write(raw); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), filepath.Join(taskDir, t.ID+".json")); err != nil {
+		return err
+	}
+	dir, err := os.Open(taskDir)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 // ReadTask loads one task record.
@@ -206,21 +234,26 @@ func runTask(ctx context.Context, id, agent, path, resumeOf string, autoResume b
 	t.Journal.HeadBefore, t.Journal.Branch = gitHead(ctx, path)
 	runCtx, stopRun := context.WithTimeout(ctx, 3*time.Hour)
 	defer stopRun()
-	tail, rerr := run(runCtx, agent, path, string(prompt), filepath.Join(taskDir, id+".report.md"))
+	report := filepath.Join(taskDir, id+".report.md")
+	runCtx = context.WithValue(runCtx, taskLeaseContextKey{}, &taskLeaseContext{id: id, path: path, report: report, save: func(checkpoint TaskLeaseCheckpoint) error {
+		t.Lease = &checkpoint
+		return saveTask(t)
+	}})
+	tail, rerr := run(runCtx, agent, path, string(prompt), report)
 	if len(tail) > 8<<10 {
 		tail = strings.ToValidUTF8(tail[len(tail)-8<<10:], "?")
 	}
 	t.Tail, t.FinishedAt, t.State = tail, time.Now().UTC(), "done"
 	t.Queue = nil
 	finishJournal(t.Journal, ctx, path, tail)
-	if q, ok := IsQuota(rerr); ok {
+	if errors.Is(rerr, errAttemptUnknown) {
+		t.State, t.Error, t.NextAction = "unknown", rerr.Error(), "reconcile the exact attempt unit and project_context/lease/jobs before any manual resume_of="+id
+	} else if q, ok := IsQuota(rerr); ok {
 		t.State, t.ResetAt, t.Error = "quota", q.Reset, q.Error()
 		if autoResume && !q.Reset.IsZero() && q.Reset.After(time.Now()) {
 			t.ResumeAt = q.Reset.Add(time.Minute)
 			t.NextAction = "runner evaluating quota reset; observe agent_task_status"
 		}
-	} else if errors.Is(rerr, errAttemptUnknown) {
-		t.State, t.Error, t.NextAction = "unknown", rerr.Error(), "reconcile the exact attempt unit and project_context/lease/jobs before any manual resume_of="+id
 	} else if rerr != nil {
 		t.State, t.Error = "failed", rerr.Error()
 	}

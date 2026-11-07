@@ -5,11 +5,17 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"mcpshka/internal/agents"
 )
 
 func TestAgentAttemptRechecksOriginalOwnerAndRevocation(t *testing.T) {
-	prior := checkAgentRootAdmission
-	defer func() { checkAgentRootAdmission = prior }()
+	prior, priorLease := checkAgentRootAdmission, newAgentTaskLease
+	defer func() { checkAgentRootAdmission, newAgentTaskLease = prior, priorLease }()
+	newAgentTaskLease = func() (agents.TaskLease, error) {
+		t.Fatal("denied runner read lease credentials or acquired authority")
+		return nil, nil
+	}
 	t.Setenv("MCPSHKA_AGENT_SESSION_ID", "original-session")
 	t.Setenv("MCPSHKA_AGENT_OWNER", "owner-a")
 	calls := 0

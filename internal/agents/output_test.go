@@ -103,3 +103,42 @@ func TestAgentReportReadIsBoundedAndWritesRejectLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestBorrowedLeaseCredentialRemovedFromOutputAndReport(t *testing.T) {
+	for _, agent := range []string{Codex, Claude} {
+		report := filepath.Join(t.TempDir(), "report.md")
+		if err := os.WriteFile(report, []byte("borrowed-private-token report"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		ctx := context.WithValue(context.Background(), taskSecretKey{}, "borrowed-private-token")
+		tail, err := runCommand(ctx, exec.Command("/bin/sh", "-c", "printf 'borrowed-private-token stdout'"), agent, report)
+		if err != nil || strings.Contains(tail, "borrowed-private-token") {
+			t.Fatal("credential exposed in output", agent, err)
+		}
+		raw, err := os.ReadFile(report)
+		if err != nil || strings.Contains(string(raw), "borrowed-private-token") {
+			t.Fatal("credential exposed in report", agent, err)
+		}
+	}
+}
+
+func TestTaskCheckpointDoesNotFollowPredictableTemporaryLink(t *testing.T) {
+	prior := taskDir
+	t.Cleanup(func() { taskDir = prior })
+	taskDir = t.TempDir()
+	target := filepath.Join(taskDir, "preserved")
+	if err := os.WriteFile(target, []byte("owner data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	const id = "0123456789abcdef"
+	if err := os.Symlink(target, filepath.Join(taskDir, id+".json.tmp")); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveTask(Task{ID: id, State: "running"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(target)
+	if err != nil || string(raw) != "owner data" {
+		t.Fatal("checkpoint clobbered linked file", err)
+	}
+}

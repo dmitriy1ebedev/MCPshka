@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strings"
 
 	"mcpshka/internal/agents"
 	"mcpshka/internal/roadmaprun"
@@ -11,6 +12,13 @@ import (
 )
 
 var checkAgentRootAdmission = rootbroker.RunAdminSession
+var newAgentTaskLease = func() (agents.TaskLease, error) {
+	auth, err := os.ReadFile("/etc/mcpshka/mcp-auth-header")
+	if err != nil {
+		return nil, err
+	}
+	return roadmaprun.HTTPLease{URL: "http://127.0.0.1:8765/mcp", Auth: strings.TrimSpace(string(auth))}, nil
+}
 
 // Recheck the original owner grant on quota successors and every roadmap
 // attempt; revocation stops new admissions without killing an existing writer.
@@ -27,7 +35,11 @@ func runAuthorizedAgentTask(ctx context.Context, agent, path, prompt, report str
 	if err := checkAgentAttempt(ctx, agent, path); err != nil {
 		return "", err
 	}
-	return agents.RunInUnit(ctx, agent, path, prompt, report)
+	lease, err := newAgentTaskLease()
+	if err != nil {
+		return "", err
+	}
+	return agents.RunWithTaskLease(ctx, agent, path, prompt, report, lease, agents.RunInUnit)
 }
 
 func authorizedRoadmapAgent(report string) func(context.Context, string, string, string) (string, error) {

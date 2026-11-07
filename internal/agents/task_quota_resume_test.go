@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -209,5 +210,27 @@ func TestManualResumeProbesUnknownAndRejectsScheduledTasks(t *testing.T) {
 		if (err == nil) != tc.want || (tc.state != "unknown" && called != 0) {
 			t.Fatal(tc, err, called)
 		}
+	}
+}
+
+func TestTaskRunnerUnknownCleanupTakesPrecedenceOverQuota(t *testing.T) {
+	oldDir, oldQueue := taskDir, taskHeavyQueue
+	t.Cleanup(func() { taskDir, taskHeavyQueue = oldDir, oldQueue })
+	taskDir = t.TempDir()
+	taskHeavyQueue = heavyqueue.Queue{Dir: t.TempDir(), Poll: time.Millisecond, Ready: func() (bool, string) { return true, "" }}
+	id := "abcdef0123456789"
+	if err := os.WriteFile(filepath.Join(taskDir, id+".prompt"), []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	got, err := runTaskChain(context.Background(), id, Codex, t.TempDir(), func(context.Context, string, string, string, string) (string, error) {
+		calls++
+		return "usage limit", errors.Join(&QuotaError{Agent: Codex, Reset: time.Now().Add(time.Hour)}, errAttemptUnknown)
+	}, time.Now, func(context.Context, time.Duration) error {
+		t.Fatal("unknown lease cleanup scheduled a quota successor")
+		return nil
+	})
+	if err != nil || got.State != "unknown" || calls != 1 || got.ResumedBy != "" || !got.ResumeAt.IsZero() {
+		t.Fatal(got, err, calls)
 	}
 }

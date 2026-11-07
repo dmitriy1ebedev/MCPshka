@@ -134,15 +134,22 @@ func runCommand(ctx context.Context, cmd *exec.Cmd, agent, report string) (strin
 	out := budget.Output{Limit: 64 << 10}
 	cmd.Stdout, cmd.Stderr = &out, &out
 	runErr := cmd.Run()
-	tail := out.String()
+	tail := redactTaskSecret(ctx, out.String())
 	if agent == Claude && report != "" {
-		_ = writeReport(report, []byte(out.String()))
+		if err := writeReport(report, []byte(tail)); err != nil {
+			runErr = errors.Join(runErr, err)
+		}
 	}
 	if agent == Codex {
 		if last, err := readReportTail(report); err == nil {
 			out.Write([]byte("\n"))
 			out.Write(last)
-			tail = out.String()
+			tail = redactTaskSecret(ctx, out.String())
+			if secret, _ := ctx.Value(taskSecretKey{}).(string); secret != "" {
+				if err := writeReport(report, []byte(redactTaskSecret(ctx, string(last)))); err != nil {
+					runErr = errors.Join(runErr, err)
+				}
+			}
 		}
 	}
 	if ctx.Err() != nil {
