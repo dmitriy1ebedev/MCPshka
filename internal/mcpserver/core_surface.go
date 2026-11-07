@@ -25,6 +25,7 @@ const coreInstructions = "Stable MCPshka Gateway v1: discover with capabilities_
 // identical; a tool missing from the build is simply not listed.
 func newCoreServer(r *toolRegistry) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "MCPshka", Version: Version}, &mcp.ServerOptions{Instructions: coreInstructions, HasTools: true})
+	s.AddReceivingMiddleware(failureMetadata)
 	if r.clients != nil {
 		s.AddReceivingMiddleware(r.clients.middlewareFor("gateway"))
 		r.clients.gatewaySchemas = map[string]string{}
@@ -86,7 +87,9 @@ func coreResult(res *mcp.CallToolResult, out any, err error) *mcp.CallToolResult
 }
 
 func toolError(err error) *mcp.CallToolResult {
-	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}}}
+	result := &mcp.CallToolResult{}
+	result.SetError(err)
+	return result
 }
 
 // pickServer serves the compact surface when the connector URL asks for it.

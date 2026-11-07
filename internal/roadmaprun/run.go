@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"mcpshka/internal/agents"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/roadmapnext"
 	"mcpshka/internal/systemdsvc"
 )
@@ -594,8 +595,9 @@ func callTool(ctx context.Context, url, auth, name string, args map[string]any, 
 	}
 	var rpc struct {
 		Result struct {
-			IsError           bool            `json:"isError"`
-			StructuredContent json.RawMessage `json:"structuredContent"`
+			Meta              map[string]json.RawMessage `json:"_meta"`
+			IsError           bool                       `json:"isError"`
+			StructuredContent json.RawMessage            `json:"structuredContent"`
 			Content           []struct {
 				Text string `json:"text"`
 			} `json:"content"`
@@ -615,7 +617,7 @@ func callTool(ctx context.Context, url, auth, name string, args map[string]any, 
 		for _, c := range rpc.Result.Content {
 			msg += c.Text
 		}
-		return errors.New(msg)
+		return failure.DecodeWire(rpc.Result.Meta[failure.MetadataKey], msg)
 	}
 	return json.Unmarshal(rpc.Result.StructuredContent, out)
 }
@@ -650,6 +652,9 @@ func (l HTTPLease) Acquire(ctx context.Context, path, owner, key string) (string
 	args := map[string]any{"path": path, "owner": owner, "idempotency_key": key}
 	err := callTool(ctx, l.URL, l.Auth, "project_lease_acquire", args, &out)
 	if err != nil {
+		if failure.IsNoEffect(err) {
+			return "", err
+		}
 		original := err
 		recoverCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
 		defer cancel()
