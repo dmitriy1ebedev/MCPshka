@@ -18,7 +18,6 @@ const maxFileLines = 700
 
 // oversized are the files over the limit on 08.11; each may only shrink.
 var oversized = map[string]int{
-	"internal/workflow/engine.go":                     953,
 	"internal/ownerweb/connections.go":                906,
 	"internal/projectprofile/profile.go":              864,
 	"internal/rootbroker/rootbroker.go":               835,
