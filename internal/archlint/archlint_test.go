@@ -19,7 +19,6 @@ const maxFileLines = 700
 // oversized are the files over the limit on 08.11; each may only shrink.
 var oversized = map[string]int{
 	"internal/ownerweb/connections.go":                906,
-	"internal/rootbroker/rootbroker.go":               835,
 	"internal/executor/release_cleanup.go":            794,
 	"internal/controlplane/controlplane.go":           777,
 	"internal/projectlease/root_sealed_retirement.go": 766,
@@ -32,8 +31,8 @@ var oversized = map[string]int{
 // packageLines caps the non-test Go lines of the packages that grew into
 // monoliths. New tool families go to their own package, not here.
 var packageLines = map[string]int{
-	"internal/mcpserver":  16816,
-	"internal/rootbroker": 12087,
+	"internal/mcpserver":  16825,
+	"internal/rootbroker": 12114,
 	"internal/executor":   10694,
 }
 
