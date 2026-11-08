@@ -68,7 +68,7 @@ func TestToolCatalogLint(t *testing.T) {
 		}
 	}
 
-	action := regexp.MustCompile(`(?s)\bTool:\s*"([a-z]+_[a-z_]+)"(.{0,600})`)
+	action := regexp.MustCompile(`\bTool:\s*"([a-z]+_[a-z_]+)"`)
 	argMap := regexp.MustCompile(`^[^}]*?(?:Args|Arguments):\s*map\[string\]any\{([^}]*)\}`)
 	argKey := regexp.MustCompile(`"([a-z_]+)":`)
 	jsonHint := regexp.MustCompile(`"tool\\?"\s*:\s*\\?"([a-z]+_[a-z_]+)`)
@@ -96,7 +96,9 @@ func TestToolCatalogLint(t *testing.T) {
 			if _, old := supersededTools[name]; old {
 				t.Errorf("%s: next step routes to superseded %s, use %s", at(m[0]), name, supersededTools[name])
 			}
-			if a := argMap.FindStringSubmatch(src[m[4]:m[5]]); a != nil {
+			// The literal's own Args follow within a few lines; a greedy tail in
+			// the regex would swallow the next Tool: field, so cut it here.
+			if a := argMap.FindStringSubmatch(src[m[3]:min(len(src), m[3]+600)]); a != nil {
 				for _, k := range argKey.FindAllStringSubmatch(a[1], -1) {
 					if _, ok := props[name][k[1]]; !ok {
 						t.Errorf("%s: %s has no field %q", at(m[0]), name, k[1])
