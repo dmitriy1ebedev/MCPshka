@@ -47,7 +47,8 @@ func schemaFields(t *mcp.Tool) toolFields {
 
 // fillProbeArgs adds the probe's schema fields that the mutation input
 // carries under the same name. Explicit mappings win; the retry key is the
-// mutation's own and never becomes the probe's.
+// mutation's own and never becomes the probe's, and so is its action: a
+// fence call's action="fence" made its status probe refuse (MCP-137).
 func (r *toolRegistry) fillProbeArgs(probe string, args, in map[string]any) map[string]any {
 	f := schemaFields(r.lookupTool(probe).tool)
 	if len(f.props) == 0 {
@@ -57,7 +58,7 @@ func (r *toolRegistry) fillProbeArgs(probe string, args, in map[string]any) map[
 		args = map[string]any{}
 	}
 	for k := range f.props {
-		if k == "idempotency_key" {
+		if k == "idempotency_key" || k == "action" {
 			continue
 		}
 		if _, set := args[k]; set {

@@ -37,3 +37,16 @@ func TestProbeArgsFilledFromProbeSchema(t *testing.T) {
 		t.Fatalf("gap not reported: %v", gaps)
 	}
 }
+
+// MCP-137: integration_worker_fence probes integration_worker_status; the
+// mutation's action must not reach the probe, which refuses a foreign one.
+func TestProbeArgsSkipMutationAction(t *testing.T) {
+	props := map[string]any{"action": map[string]any{}, "permit_id": map[string]any{}}
+	r := &toolRegistry{catalog: map[string]*mcp.Tool{
+		"integration_worker_status": {Name: "integration_worker_status", InputSchema: map[string]any{"type": "object", "properties": props}},
+	}}
+	args := r.fillProbeArgs("integration_worker_status", map[string]any{}, map[string]any{"action": "fence", "permit_id": "p"})
+	if _, set := args["action"]; set || args["permit_id"] != "p" {
+		t.Fatalf("probe args %v", args)
+	}
+}
