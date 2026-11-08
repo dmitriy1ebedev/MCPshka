@@ -6,7 +6,7 @@ NODE = shutil.which("node")
 @unittest.skipUnless(NODE, "Node.js is required for the browser codec regression")
 class PasskeyOptionsTests(unittest.TestCase):
     def test_retry_preserves_login_and_registration_options(self):
-        source = (ROOT / "internal/mcpserver/passkey_portal.go").read_text()
+        source = (ROOT / "internal/ownerweb/passkey_portal.go").read_text()
         codec = "\n".join(line for line in source.splitlines() if line.startswith(
             ("const b64bytes=", "const unwrap=", "const createOptions=", "const getOptions=")))
         check = """
