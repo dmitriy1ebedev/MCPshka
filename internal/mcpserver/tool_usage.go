@@ -39,6 +39,8 @@ type ToolUsageResult struct {
 	Tools           []toolstats.Usage `json:"tools"`
 	Spans           []toolstats.Span  `json:"spans"`
 	Never           int               `json:"never_observed"`
+	LedgerSince     time.Time         `json:"ledger_since,omitempty"`
+	NeverEver       int               `json:"never_called_since_ledger"`
 	Note            string            `json:"note"`
 }
 
@@ -47,7 +49,7 @@ func registerToolUsage(r *toolRegistry) {
 	closed := false
 	addTool(r, &mcp.Tool{
 		Name:        "tool_usage",
-		Description: "Privacy-safe per-tool telemetry since this server process started: calls, errors, compatibility-route calls (tool_invoke / exec bridge), latency buckets and p50/p95/p99, last use, status ACTIVE/RARE/NEVER_OBSERVED and recent payload-free spans. No arguments or results are recorded; NEVER_OBSERVED in a short window is not evidence that a tool is obsolete.",
+		Description: "Privacy-safe per-tool telemetry since this server process started, plus lifetime totals (total_calls/total_errors since ledger_since, kept across restarts): calls, errors, compatibility-route calls (tool_invoke / exec bridge), latency buckets and p50/p95/p99, last use, status ACTIVE/RARE/NEVER_OBSERVED and recent payload-free spans. No arguments or results are recorded; NEVER_OBSERVED in a short window is not evidence that a tool is obsolete.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ToolUsageInput) (*mcp.CallToolResult, ToolUsageResult, error) {
 		spans := in.Spans
@@ -66,10 +68,14 @@ func registerToolUsage(r *toolRegistry) {
 		sort.Strings(names)
 		started, usage, recent := toolstats.Default.Report(names, spans)
 		out := ToolUsageResult{WindowStartedAt: started, Window: time.Since(started).Round(time.Second).String(), Spans: recent,
-			Note: "process-local window since start; restarts reset it. Use it with audit history before any deprecation."}
+			LedgerSince: toolstats.Default.LedgerSince(),
+			Note:        "calls/status are the window since this start; total_* survive restarts. A tool with total_calls 0 over weeks is a removal candidate (check the catalog lint and guides first)."}
 		for _, u := range usage {
 			if u.Status == "NEVER_OBSERVED" {
 				out.Never++
+			}
+			if u.TotalCalls == 0 {
+				out.NeverEver++
 			}
 		}
 		if len(usage) > limit {

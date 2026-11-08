@@ -37,6 +37,7 @@ import (
 	"mcpshka/internal/serverruntime"
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/toolcontract"
+	"mcpshka/internal/toolstats"
 	"mcpshka/internal/trafficcompat"
 	"mcpshka/internal/verify"
 )
@@ -257,6 +258,8 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 		return err
 	}
 	defer stop()
+	// Lifetime tool usage (MCP-151): only the long-lived HTTP server owns the ledger.
+	defer toolstats.Default.Persist(filepath.Join(filepath.Dir(manager.StateDir()), "tool-usage.json"), time.Minute)()
 
 	mainHandler, mcpHandler := httpHandlers(manager, files, authenticator, artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive), coordinator)
 	// Optional Face ID portal has a separate socket. MCP is reachable there

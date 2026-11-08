@@ -46,6 +46,10 @@ type Usage struct {
 	P95MS       int64     `json:"p95_ms"`
 	P99MS       int64     `json:"p99_ms"`
 	LastUsed    time.Time `json:"last_used,omitempty"`
+	// Lifetime totals since LedgerSince, across restarts.
+	TotalCalls    int       `json:"total_calls"`
+	TotalErrors   int       `json:"total_errors"`
+	TotalLastUsed time.Time `json:"total_last_used,omitempty"`
 }
 
 type Stats struct {
@@ -54,6 +58,9 @@ type Stats struct {
 	tools   map[string]*toolCounters
 	spans   []Span
 	next    int
+	path    string
+	ledger  ledger
+	dirty   bool
 }
 
 func New(now time.Time) *Stats { return &Stats{started: now, tools: map[string]*toolCounters{}} }
@@ -91,6 +98,7 @@ func (s *Stats) Record(tool, route string, start time.Time, d time.Duration, fai
 	if end := start.Add(d); end.After(c.last) {
 		c.last = end
 	}
+	s.recordLifetime(tool, start.Add(d).UTC(), failed)
 	if len(c.ring) < ringPerTool {
 		c.ring = append(c.ring, ms)
 	} else {
@@ -133,6 +141,9 @@ func (s *Stats) Report(registered []string, spans int) (time.Time, []Usage, []Sp
 	for n := range s.tools {
 		names[n] = true
 	}
+	for n := range s.ledger.Tools {
+		names[n] = true
+	}
 	var out []Usage
 	for n := range names {
 		u := Usage{Tool: n, Status: "NEVER_OBSERVED"}
@@ -144,6 +155,9 @@ func (s *Stats) Report(registered []string, spans int) (time.Time, []Usage, []Sp
 			if c.calls < RareBelow {
 				u.Status = "RARE"
 			}
+		}
+		if l := s.ledger.Tools[n]; l != nil {
+			u.TotalCalls, u.TotalErrors, u.TotalLastUsed = l.Calls, l.Errors, l.Last
 		}
 		out = append(out, u)
 	}
