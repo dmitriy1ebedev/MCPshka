@@ -18,9 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/brokerclient"
-	"mcpshka/internal/jobs"
 	"mcpshka/internal/storagefabric"
 )
 
