@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -21,6 +22,44 @@ var (
 	Go2RTC  = "http://127.0.0.1:1984"
 	sshOpts = []string{"-o", "BatchMode=yes", "-o", "ConnectTimeout=6", "-o", "LogLevel=ERROR", "-o", "HostKeyAlgorithms=+ssh-rsa", "-o", "PubkeyAcceptedKeyTypes=+ssh-rsa", "-p", "9922"}
 )
+
+// HostKeyAlias pins the TV's host key to the TV, not to its DHCP address: a
+// new IP after a router change failed with "Host key verification failed"
+// although the key and the TV were the same (MCP-133).
+const HostKeyAlias = "lg-tv"
+
+// pinHostAlias copies the single pinned TV key (recorded under its old IP)
+// to the alias once. Several keys are ambiguous and left for the owner.
+func pinHostAlias(path string) {
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) > 64<<10 {
+		return
+	}
+	var keys []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		f := strings.Fields(line)
+		if len(f) < 3 || strings.HasPrefix(f[0], "#") {
+			continue
+		}
+		if f[0] == HostKeyAlias {
+			return
+		}
+		keys = append(keys, f[1]+" "+f[2])
+	}
+	if len(keys) != 1 {
+		return
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	prefix := ""
+	if len(raw) > 0 && raw[len(raw)-1] != '\n' {
+		prefix = "\n"
+	}
+	_, _ = f.WriteString(prefix + HostKeyAlias + " " + keys[0] + "\n")
+}
 
 type Fact struct {
 	ID    string `json:"id"`
@@ -42,7 +81,9 @@ func tvSSH(ctx context.Context, ip string, tty bool, command string) (string, er
 	} else {
 		args = append([]string{"-T"}, args...)
 	}
-	args = append(args, "-o", "UserKnownHostsFile="+filepath.Join(KeyDir, "known_hosts"), "-i", filepath.Join(KeyDir, "prisoner_key"), "prisoner@"+ip, command)
+	known := filepath.Join(KeyDir, "known_hosts")
+	pinHostAlias(known)
+	args = append(args, "-o", "UserKnownHostsFile="+known, "-o", "HostKeyAlias="+HostKeyAlias, "-i", filepath.Join(KeyDir, "prisoner_key"), "prisoner@"+ip, command)
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	var stderr strings.Builder
