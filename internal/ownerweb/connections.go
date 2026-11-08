@@ -2,10 +2,7 @@ package ownerweb
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +18,7 @@ import (
 
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/haprovider"
+	"mcpshka/internal/nodes"
 	"mcpshka/internal/storagefabric"
 )
 
@@ -77,6 +75,7 @@ type ConnStatus struct {
 	Fields   []ConnFieldView  `json:"fields,omitempty"`
 	Check    *ConnCheck       `json:"check,omitempty"`
 	Lane     *lanelink.Status `json:"lane,omitempty"`
+	Node     *nodes.Node      `json:"node,omitempty"`
 }
 
 var connStateDir = "/var/lib/mcpshka"
@@ -381,14 +380,6 @@ var connWeb = &connPortal{
 	storage: storageWeb,
 }
 
-func sum256(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
-
-func RandomHex(n int) string {
-	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
-}
-
 func (p *connPortal) gc(now time.Time) {
 	for k, s := range p.sessions {
 		if now.After(s.expires) {
@@ -413,24 +404,6 @@ func (p *connPortal) authed(r *http.Request) bool {
 	p.gc(now)
 	s, ok := p.sessions[sum256(c.Value)]
 	return ok && now.Before(s.expires)
-}
-
-func connSetCookie(w http.ResponseWriter, name, value string, maxAge int) {
-	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/connections", MaxAge: maxAge, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
-}
-
-func ReadBody(r *http.Request, v any) error {
-	if r.ContentLength > connMaxBody {
-		return errors.New("слишком большой запрос")
-	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, connMaxBody+1))
-	if err != nil || len(raw) > connMaxBody {
-		return errors.New("слишком большой запрос")
-	}
-	if json.Unmarshal(raw, v) != nil {
-		return errors.New("некорректный JSON")
-	}
-	return nil
 }
 
 // login starts a Face ID grant bound to a fresh browser secret.
@@ -607,6 +580,7 @@ func (p *connPortal) statuses(ctx context.Context) []ConnStatus {
 		out = append(out, s)
 	}
 	out = append(out, brainStatuses()...)
+	out = append(out, nodeStatuses()...)
 	return out
 }
 
@@ -652,9 +626,14 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 		ID, Token, ClientID, ClientSecret, Landed string
 		Fields                                    map[string]string
 		Enabled                                   bool
+		nodeRequest
 	}
 	if err := ReadBody(r, &in); err != nil {
 		JSON(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
+		return
+	}
+	if strings.HasPrefix(action, "node-") {
+		nodeAPI(ctx, w, action, in.nodeRequest)
 		return
 	}
 	if action == "brain" {
