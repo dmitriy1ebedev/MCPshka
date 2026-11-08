@@ -84,6 +84,7 @@ func TestDockerValidation(t *testing.T) {
 		{"start", "homeassistant"},
 		{"restart", "--time", "10", "homeassistant"},
 		{"restart", "--time", "10", "mosquitto"},
+		{"start", "mosquitto"}, // restart-listed: starting a stopped one is no wider
 	}
 	for _, args := range ok {
 		if err := validateDocker(cfg, args); err != nil {
@@ -96,7 +97,7 @@ func TestDockerValidation(t *testing.T) {
 		{"logs", "--since", "60s", "--tail", "10", "mosquitto"},
 		{"run", "--privileged", "alpine"},
 		{"exec", "homeassistant", "sh"},
-		{"start", "mosquitto"},
+		{"start", "ghost"},
 		{"stop", "--time", "10", "mosquitto"},
 		{"inspect", "--format", "{{json .Config.Env}}", "homeassistant"},
 		{"restart", "--time", "0", "homeassistant"},

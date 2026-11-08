@@ -443,7 +443,9 @@ func (s *Service) Action(ctx context.Context, name, action string) (Status, erro
 	}
 	_, mutationAllowed := s.mutationAllowed[name]
 	_, restartAllowed := s.restartAllowed[name]
-	if !mutationAllowed && !(action == "restart" && restartAllowed) {
+	// Starting a stopped container that may be restarted is no wider than a
+	// restart (08.11: Zigbee2MQTT exited and docker_action start was refused).
+	if !mutationAllowed && !((action == "restart" || action == "start") && restartAllowed) {
 		return Status{}, fmt.Errorf("container %q is not in the mutation allowlist for %s", name, action)
 	}
 	s.mutationMu.Lock()

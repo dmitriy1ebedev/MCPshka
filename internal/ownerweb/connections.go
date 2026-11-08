@@ -249,6 +249,8 @@ func (p *connPortal) route(w http.ResponseWriter, r *http.Request) {
 	switch path := r.URL.Path; {
 	case path == "/connections" || path == "/connections/":
 		p.page(w, r)
+	case path == "/connections/containers":
+		p.containersPage(w, r)
 	case path == "/connections/issues":
 		if IssuesPage == nil {
 			http.NotFound(w, r)

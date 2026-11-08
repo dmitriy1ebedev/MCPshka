@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"mcpshka/internal/containerctl"
 )
 
 const (
@@ -96,6 +98,9 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	}
 	if family == "passkey" {
 		return RunPasskey(ctx, args)
+	}
+	if family == "containers" {
+		return containerctl.Dispatch(ctx, containerctl.Docker, args)
 	}
 	if family == "docker-terminal" {
 		return runDockerTerminal(ctx, cfg, args)

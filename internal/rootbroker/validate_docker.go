@@ -33,7 +33,7 @@ func validateDocker(cfg Config, args []string) error {
 			return nil
 		}
 	case "start":
-		if len(args) == 2 && validContainer(args[1]) && contains(cfg.DockerMutation, args[1]) {
+		if len(args) == 2 && validContainer(args[1]) && (contains(cfg.DockerMutation, args[1]) || contains(cfg.DockerRestart, args[1])) {
 			return nil
 		}
 	case "stop", "restart":

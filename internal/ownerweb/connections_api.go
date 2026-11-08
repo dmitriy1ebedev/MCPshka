@@ -26,6 +26,10 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 		IssuesAPI(ctx, w, r, strings.TrimPrefix(strings.TrimPrefix(action, "issues"), "/"))
 		return
 	}
+	if action == "containers" || action == "container-act" || action == "container-logs" {
+		p.containersAPI(ctx, w, r, action)
+		return
+	}
 	if action == "catalog" && r.Method == http.MethodGet {
 		JSON(w, map[string]any{"connections": p.statuses(ctx)}, http.StatusOK)
 		return

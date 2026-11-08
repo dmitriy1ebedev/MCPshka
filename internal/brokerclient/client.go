@@ -37,7 +37,7 @@ func Enabled() bool {
 
 func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 	switch family {
-	case "storage", "health", "systemctl", "journalctl", "docker", "docker-terminal", "systemd-run", "diag-traffic", "state-backup", "codex", "rescue", "rootledger-reap", "executor", "release-probe", "root-task", "passkey", "admin-session", "historical-fence", "wifi-scan", "diag-observer", "docker-smoke", "approved-task", "ha-config", "agent-login", "executor-self-heal":
+	case "storage", "health", "systemctl", "journalctl", "docker", "docker-terminal", "systemd-run", "diag-traffic", "state-backup", "codex", "rescue", "rootledger-reap", "executor", "release-probe", "root-task", "passkey", "admin-session", "historical-fence", "wifi-scan", "diag-observer", "docker-smoke", "approved-task", "ha-config", "agent-login", "executor-self-heal", "containers":
 	default:
 		return nil, errors.New("unsupported privileged broker family")
 	}
@@ -90,7 +90,13 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 		return nil, fmt.Errorf("%w (UNKNOWN effect: response lost; probe before any retry)", err)
 	}
 	b.ok() // the broker answered: transport is healthy whatever the verdict
-	if len(raw) == 0 || len(raw) > maxBrokerResponseBytes {
+	if len(raw) == 0 {
+		// The broker closed without answering — e.g. release_apply restarted
+		// it mid-request (MCP-152, 0.9.4 installed fine). Not a verified
+		// failure: the effect is unknown until probed.
+		return nil, errors.New("broker closed the connection without a response (UNKNOWN effect: response lost; probe before any retry)")
+	}
+	if len(raw) > maxBrokerResponseBytes {
 		return nil, errors.New("invalid broker response size")
 	}
 	var resp brokerResponse

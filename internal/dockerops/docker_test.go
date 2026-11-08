@@ -265,8 +265,8 @@ func TestRestartRequiresAllowlist(t *testing.T) {
 	if calls != 2 || !out.Running {
 		t.Fatalf("calls=%d status=%+v", calls, out)
 	}
-	if _, err := restartOnly.Action(context.Background(), "demo", "start"); err == nil {
-		t.Fatal("restart-only allowlist unexpectedly permits start")
+	if _, err := restartOnly.Action(context.Background(), "demo", "stop"); err == nil {
+		t.Fatal("restart-only allowlist unexpectedly permits stop")
 	}
 	if _, err := newService(nil, nil, run).Restart(context.Background(), "demo"); err == nil {
 		t.Fatal("restart without allowlist accepted")
