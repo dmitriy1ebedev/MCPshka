@@ -121,7 +121,7 @@ func TestMissionControllerToolsLifecycleAndReplay(t *testing.T) {
 		t.Fatal("missing scope accepted")
 	}
 	for _, name := range calls {
-		if name != "capabilities_bootstrap" && name != "tool_resolve" && name != "capability_preflight" && name != "acceptance_status" && name != "project_context" {
+		if name != "capabilities_bootstrap" && name != "tool_resolve" && name != "capability_preflight" && name != "acceptance_status" && name != "project_context" && name != "project_lease_status" {
 			t.Fatal("effect delegated without consent", name)
 		}
 	}

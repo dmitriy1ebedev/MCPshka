@@ -15,7 +15,7 @@ import (
 // budget is raised in the same change, with the reason in the commit: first
 // look for an existing tool to extend (owner, 08.11: no useless or dead-end
 // tools). Lowering it after removing a duplicate is always welcome.
-const maxCatalogTools = 281
+const maxCatalogTools = 283 // +runner_task, runner_status (0.9.5 pull runners: no existing tool hands work to an external machine)
 
 // dispatchers carry the contracts of the tools they call.
 var dispatchers = map[string]bool{"integration_ship": true, "tool_invoke": true}
