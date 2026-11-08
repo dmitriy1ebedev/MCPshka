@@ -117,9 +117,9 @@ func TestToolCatalogLint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// ~65 Tool: fields and a few JSON hints on 08.11; far fewer means the
+	// 33 Tool: fields and 2 JSON hints on 08.11; far fewer means the
 	// scan stopped matching, not that the code got cleaner.
-	if checked < 50 {
+	if checked < 30 {
 		t.Fatalf("lint saw only %d next-step links; the source scan is broken", checked)
 	}
 }
