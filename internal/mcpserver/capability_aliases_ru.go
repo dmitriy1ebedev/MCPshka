@@ -24,6 +24,7 @@ var toolAliasesRU = map[string]string{
 	"mission_status":           "статус миссии этап застывший heartbeat блокировки независимая работа",
 	"health_snapshot":          "здоровье нагрузка память диск приставки",
 	"network_connectivity":     "интернет связь доступность сеть",
+	"diag_observer_status":     "наблюдатель diag статус базовая линия инциденты нагрузка",
 	"endpoint_probe":           "проверить свой адрес tailnet funnel отвечает порт доступен снаружи",
 	"ha_state":                 "состояние сущности датчик лампа умного дома",
 	"ha_states":                "все сущности список умного дома",

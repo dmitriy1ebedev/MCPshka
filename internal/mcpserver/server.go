@@ -176,6 +176,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerTaskPlan(registry)
 	registry.health = healthCollector
 	registerKnowledgeDIAG(registry, manager)
+	registerDIAGObserver(registry)
 	registerStorage(registry, manager)
 	registerStorageConnect(registry, manager)
 	registerDockerSmoke(registry, manager)

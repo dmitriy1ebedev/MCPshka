@@ -30,9 +30,14 @@
 - **MCP-133** — ключ хоста LG TV закреплён за ТВ (`HostKeyAlias=lg-tv`), смена
   DHCP-адреса больше не ломает `webos_test`.
 
+- **MCP-140** — `diag_observer_status(view=status|baseline|incidents)`: статус
+  наблюдателя DIAG читается через брокер (один фиксированный root-файл, ≤ 64 КиБ,
+  JSON, без симлинков) — права /run/diag 0700 не ослаблены.
+
 ## Приёмка
 
 - `project_verify expected_version=0.9.1`.
 - MCP-137: `integration_ship` проходит fence без ручного вызова.
 - MCP-118: повтор `project_test` Lane — NATIVE_*_NETNS без SKIP.
 - MCP-116: `endpoint_probe` к Lane Web по tailnet.
+- MCP-140: `diag_observer_status view=baseline` возвращает состояние, не observer_status_unavailable.
