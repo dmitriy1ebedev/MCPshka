@@ -29,7 +29,13 @@ func PublishFastForward(ctx context.Context, repo, targetBranch, targetHead, can
 	}
 	ref := "refs/heads/" + targetBranch
 	if head, err := readGit(ctx, repo, "symbolic-ref", "-q", "HEAD"); err != nil || head != ref {
-		return "", checkoutHold("CHECKOUT_NOT_ON_TARGET", "checkout is not on the integration target: HOLD; switch "+repo+" to "+targetBranch+" after preserving its uncommitted work")
+		// The candidate branch is usually still checked out after its commit.
+		// A clean branch checkout is switched to the target here instead of
+		// handing every release back to the owner; a detached HEAD, tracked
+		// edits or a refused switch stay HOLD with nothing touched.
+		if err := switchToTarget(ctx, repo, head, targetBranch); err != nil {
+			return "", err
+		}
 	}
 	head, err := directTargetHead(ctx, repo, ref)
 	if err != nil {
@@ -72,6 +78,23 @@ func PublishFastForward(ctx context.Context, repo, targetBranch, targetHead, can
 		return "", errors.New("fast-forward outcome UNKNOWN; inspect checkout before retry")
 	}
 	return state, nil
+}
+
+func switchToTarget(ctx context.Context, repo, head, targetBranch string) error {
+	hold := checkoutHold("CHECKOUT_NOT_ON_TARGET", "checkout is not on the integration target and cannot be switched safely: HOLD; switch "+repo+" to "+targetBranch+" after preserving its uncommitted work")
+	if !strings.HasPrefix(head, "refs/heads/") {
+		return hold
+	}
+	if dirty, err := readGit(ctx, repo, "status", "--porcelain=v1", "--untracked-files=no", "--ignore-submodules=all"); err != nil || dirty != "" {
+		return hold
+	}
+	if _, err := readGit(ctx, repo, "switch", "--quiet", "--no-guess", targetBranch); err != nil {
+		return hold
+	}
+	if now, err := readGit(ctx, repo, "symbolic-ref", "-q", "HEAD"); err != nil || now != "refs/heads/"+targetBranch {
+		return errors.New("checkout switch outcome UNKNOWN; inspect checkout before retry")
+	}
+	return nil
 }
 
 // checkoutHold is a verified, typed refusal: nothing was changed and the

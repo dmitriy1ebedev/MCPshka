@@ -204,8 +204,27 @@ func TestPublishNamesUntrackedCollisionBeforeMerging(t *testing.T) {
 func TestPublishOffTargetHoldIsTyped(t *testing.T) {
 	repo, base, candidate, git := publishFixture(t)
 	git("checkout", "feature")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("local edit"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	_, err := PublishFastForward(context.Background(), repo, "main", base, candidate)
 	if err == nil || !strings.Contains(err.Error(), "CHECKOUT_NOT_ON_TARGET") || !strings.Contains(err.Error(), "git_status") {
 		t.Fatalf("off-target HOLD not typed: %v", err)
+	}
+	if git("symbolic-ref", "HEAD") != "refs/heads/feature" {
+		t.Fatal("dirty off-target checkout was switched")
+	}
+}
+
+// The candidate branch left checked out after its commit no longer stops a
+// release (owner, 08.11: every ship ended in CHECKOUT_NOT_ON_TARGET).
+func TestPublishSwitchesCleanOffTargetCheckout(t *testing.T) {
+	repo, base, candidate, git := publishFixture(t)
+	git("checkout", "feature")
+	if state, err := PublishFastForward(context.Background(), repo, "main", base, candidate); err != nil || state != "PUBLISHED" {
+		t.Fatal("clean off-target publish", state, err)
+	}
+	if git("symbolic-ref", "HEAD") != "refs/heads/main" || git("rev-parse", "HEAD") != candidate {
+		t.Fatal("checkout not on the published target")
 	}
 }
