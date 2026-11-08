@@ -251,6 +251,14 @@ func (p *connPortal) route(w http.ResponseWriter, r *http.Request) {
 		p.page(w, r)
 	case path == "/connections/containers":
 		p.containersPage(w, r)
+	case path == "/connections/resources":
+		p.resourcesPage(w, r)
+	case path == "/connections/code":
+		p.codePage(w, r)
+	case path == "/connections/ide":
+		p.idePage(w, r)
+	case path == "/connections/runners":
+		p.runnersPage(w, r)
 	case path == "/connections/issues":
 		if IssuesPage == nil {
 			http.NotFound(w, r)

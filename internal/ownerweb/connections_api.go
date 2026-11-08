@@ -26,6 +26,14 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 		IssuesAPI(ctx, w, r, strings.TrimPrefix(strings.TrimPrefix(action, "issues"), "/"))
 		return
 	}
+	if action == "tool" || strings.HasPrefix(action, "code-") {
+		p.toolsAPI(ctx, w, r, action)
+		return
+	}
+	if action == "runners" || strings.HasPrefix(action, "runner-") {
+		p.runnersAPI(ctx, w, r, action)
+		return
+	}
 	if action == "containers" || action == "container-act" || action == "container-logs" {
 		p.containersAPI(ctx, w, r, action)
 		return

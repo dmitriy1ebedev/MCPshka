@@ -29,7 +29,7 @@ type GuideResult struct {
 var guideCategories = []struct{ name, prefixes, words string }{
 	{"Проект и roadmap", "project_ phase_gate phase_checkpoint workflow_ roadmap_", "проект репозиторий репо фаза этап план роадмап сборка собрать тест проверка деплой выкатить блокировка аренда лиз lease ночной"},
 	{"Файлы и git", "fs_ git_ artifact_", "файл файлы папка каталог прочитать записать правка патч гит коммит дифф изменения загрузить загрузка выгрузить артефакт"},
-	{"Задания и тесты", "job_ exec_", "задание задача команда запустить выполнить вывод результат ожидать отменить тесты прогон"},
+	{"Задания и тесты", "job_ exec_ runner_", "задание задача команда запустить выполнить вывод результат ожидать отменить тесты прогон раннер облачная ide гигаиде gigaide codespaces ноутбук внешняя машина разгрузить"},
 	{"Интеграция в main", "integration_ executor_ forge_ci", "интеграция влить вливание ветка мейн main одобрить конвейер очередь gitverse гитверс moshub мосхаб ci снимок"},
 	{"Деплой и релиз", "release_ broker_install state_ protected_core", "релиз выпуск версия деплой выкатить откат состояние бэкап резервная копия восстановить защищённое ядро брокер"},
 	{"Хост", "host_ service_ docker_ journal_ health_ network_ device_ control_path traffic_ rescue_ diag_", "хост приставка сервер сервис служба контейнер докер журнал логи перезапуск перезапустить здоровье сеть интернет диск память нагрузка устройство трафик спасение диагностика диаг разберись"},
@@ -90,10 +90,10 @@ func registerGuideTool(r *toolRegistry) {
 	closed := false
 	addTool(r, &mcp.Tool{
 		Name:        "mcpshka_guide",
-		Description: "Справка для ИИ-агента: правила работы (не останавливаться ради отчётов, вердикты брать у MCPshka, повтор с тем же idempotency_key), цикл фазы roadmap, восстановление, тесты, хост, площадки, выпуск версии (release), работа агентов (agents), самодостройка инструментов из чата (forge) и индекс инструментов по категориям. Начни с topic=rules.",
+		Description: "Справка для ИИ-агента: правила работы (не останавливаться ради отчётов, вердикты брать у MCPshka, повтор с тем же idempotency_key), цикл фазы roadmap, восстановление, тесты, хост, площадки, выпуск версии (release), работа агентов (agents), самодостройка инструментов из чата (forge), тяжёлые проверки на внешних раннерах (runners) и индекс инструментов по категориям. Начни с topic=rules.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in GuideInput) (*mcp.CallToolResult, GuideResult, error) {
-		topics := []string{"index", "rules", "roadmap", "recovery", "tests", "host", "providers", "release", "agents", "forge", "tools"}
+		topics := []string{"index", "rules", "roadmap", "recovery", "tests", "host", "providers", "release", "agents", "forge", "runners", "tools"}
 		topic := strings.TrimSpace(in.Topic)
 		if topic == "" {
 			topic = "index"

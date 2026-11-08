@@ -22,6 +22,7 @@ func (p *connPortal) gc(now time.Time) {
 	for k, s := range p.sessions {
 		if now.After(s.expires) {
 			delete(p.sessions, k)
+			releaseLeases(codeLeases.drop(k)) // «Код» never outlives its Face ID session
 		}
 	}
 	for k, l := range p.logins {
@@ -122,6 +123,7 @@ func (p *connPortal) logout(w http.ResponseWriter, r *http.Request) {
 		p.mu.Lock()
 		delete(p.sessions, sum256(c.Value))
 		p.mu.Unlock()
+		releaseLeases(codeLeases.drop(sum256(c.Value)))
 	}
 	connSetCookie(w, connCookie, "", -1)
 	JSON(w, map[string]bool{"ok": true}, http.StatusOK)

@@ -34,6 +34,7 @@ import (
 	"mcpshka/internal/projectjobs"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectprofile"
+	"mcpshka/internal/runnerhub"
 	"mcpshka/internal/serverruntime"
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/toolcontract"
@@ -171,6 +172,8 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	}
 	c.pipelines.OnTerminal = missionController.WorkflowCompleted
 	c.missions = missionController
+	ownerweb.ToolCall = ownerWebToolCall(registry)
+	registerRunnerTools(registry, runnerhub.New("/var/lib/mcpshka/runners"))
 	registerMissionTools(registry, missionReader, missionController)
 	registerMissionControllerTools(registry, missionController, idempotencyStore)
 	registerHealthTools(registry, healthCollector)

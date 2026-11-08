@@ -23,12 +23,34 @@ import (
 type oauthBrain struct {
 	ID, Title string
 	URIs      []string
-	On        bool // default when the owner never switched it
+	Match     func(uri string) bool // callbacks that cannot be listed (loopback ports)
+	On        bool                  // default when the owner never switched it
 }
 
 var builtinBrains = []oauthBrain{
 	{ID: "claude", Title: "Claude (claude.ai)", URIs: []string{"https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"}, On: true},
 	{ID: "chatgpt", Title: "ChatGPT", URIs: []string{"https://chatgpt.com/connector_platform_oauth_redirect"}, On: true},
+	// Desktop IDEs (owner 08.11): native apps return to a loopback port chosen
+	// at sign-in (RFC 8252 §7.3) or to their own scheme; Face ID still gates
+	// every authorization.
+	{ID: "ide", Title: "IDE на компьютере (VS Code, Cursor, Claude Code, Codex)", URIs: []string{"https://vscode.dev/redirect", "https://insiders.vscode.dev/redirect"}, Match: ideCallback, On: true},
+}
+
+// ideCallback accepts a loopback http callback on any port, or Cursor's
+// own scheme; never userinfo, query or fragment.
+func ideCallback(uri string) bool {
+	u, err := url.Parse(uri)
+	if err != nil || len(uri) > 256 || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return false
+	}
+	switch u.Scheme {
+	case "http":
+		host := u.Hostname()
+		return (host == "127.0.0.1" || host == "localhost" || host == "::1") && u.Port() != ""
+	case "cursor":
+		return strings.HasPrefix(u.Host, "anysphere.")
+	}
+	return false
 }
 
 type brainExtra struct {
@@ -87,6 +109,9 @@ func redirectAllowed(uri string) bool {
 			if u == uri {
 				return st.builtinOn(b)
 			}
+		}
+		if b.Match != nil && b.Match(uri) {
+			return st.builtinOn(b)
 		}
 	}
 	for _, e := range st.Extra {

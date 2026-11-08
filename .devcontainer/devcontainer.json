@@ -1,0 +1,5 @@
+{
+  "name": "mcpshka",
+  "image": "mcr.microsoft.com/devcontainers/go:1",
+  "postStartCommand": "if [ -n \"$MCPSHKA_URL\" ] || [ -f ~/.mcpshka-runner.json ]; then U=${MCPSHKA_URL:-$(python3 -c 'import json,os;print(json.load(open(os.path.expanduser(\"~/.mcpshka-runner.json\")))[\"url\"])')}; curl -fsSL \"$U/runner/agent.py\" -o ~/mcpshka-runner.py && (nohup python3 ~/mcpshka-runner.py --url \"$U\" > ~/mcpshka-runner.log 2>&1 &); fi"
+}
