@@ -58,7 +58,14 @@ type binding struct {
 	// Paths and Env are the profile's runtime dependencies (tree only).
 	Paths []string          `json:"paths,omitempty"`
 	Env   map[string]string `json:"env,omitempty"`
+	// Attempt counts automatic re-preparations after a proven no-effect
+	// preparation failure; each gets a fresh StartedAt, hence identity.
+	Attempt int `json:"attempt,omitempty"`
 }
+
+// maxPrepareAttempts bounds automatic re-preparation of one job (owner,
+// 08.11: «работа должна продолжаться в авто режиме»).
+const maxPrepareAttempts = 3
 
 // New resolves project profiles through profiles (registered, repository or
 // builtin); nil falls back to repository and builtin profiles only.
@@ -352,7 +359,29 @@ func (r *Runtime) abandoned(b binding, statusErr error) (jobs.ExternalObservatio
 		return jobs.ExternalObservation{}, fmt.Errorf("%w; preparation never sealed a permit and %s", statusErr, why)
 	}
 	code := 1
-	return jobs.ExternalObservation{State: jobs.Failed, ExitCode: &code, ResourcesReleased: true, Error: "sealed preparation failed before any permit; nothing was launched"}, nil
+	failed := jobs.ExternalObservation{State: jobs.Failed, ExitCode: &code, ResourcesReleased: true, Error: "sealed preparation failed before any permit; nothing was launched"}
+	if b.Attempt+1 >= maxPrepareAttempts {
+		failed.Error += fmt.Sprintf(" (after %d attempts)", b.Attempt+1)
+		return failed, nil
+	}
+	// Root proved nothing ran, so preparing again is safe: same job, same
+	// source, a fresh identity. The usual cause is a loaded host.
+	next := b
+	next.Attempt++
+	next.StartedAt = r.now().UTC()
+	next.Bootstrap = bootstrap(next)
+	if next.Pin, next.Launch, err = rootbroker.RecipePrepareIdentity(next.Bootstrap); err != nil {
+		return failed, nil
+	}
+	raw, err := json.Marshal(next)
+	if err != nil {
+		return failed, nil
+	}
+	if err := r.Start(raw); err != nil {
+		failed.Error += "; automatic re-preparation refused: " + err.Error()
+		return failed, nil
+	}
+	return jobs.ExternalObservation{State: jobs.Running, Rebind: raw, Error: fmt.Sprintf("preparation re-attempt %d/%d after a no-effect failure", next.Attempt+1, maxPrepareAttempts)}, nil
 }
 
 func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObservation, error) {

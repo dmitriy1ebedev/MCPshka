@@ -420,7 +420,9 @@ func TestPermitlessPreparationFailsOnlyWithRootAbandonProof(t *testing.T) {
 		{"abandoned", prepareWindow + time.Minute, "ABANDONED", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b, raw := testBinding(t, 60)
+			b, _ := testBinding(t, 60)
+			b.Attempt = maxPrepareAttempts - 1 // retries exhausted: the proof ends the job
+			raw, _ := json.Marshal(b)
 			calls := [][]string{}
 			r := &Runtime{now: func() time.Time { return b.StartedAt.Add(tc.elapsed) }}
 			r.call = func(ctx context.Context, action string, args ...string) ([]byte, error) {
@@ -642,5 +644,40 @@ func TestStartAcceptsConcurrentSealWithoutLaunch(t *testing.T) {
 	}}
 	if err := r.Start(raw); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// 08.11: a preparation that expired on a loaded H96 failed the whole run;
+// with root's proof that nothing ran, the job prepares again by itself.
+func TestNoEffectPreparationRetriesUnderFreshIdentity(t *testing.T) {
+	b, raw := testBinding(t, 60)
+	calls := [][]string{}
+	r := &Runtime{now: func() time.Time { return b.StartedAt.Add(prepareWindow + time.Minute) }}
+	r.call = func(ctx context.Context, action string, args ...string) ([]byte, error) {
+		boundedCall(t, ctx, action, args)
+		calls = append(calls, append([]string(nil), args...))
+		switch args[0] {
+		case "status", "recipe-status":
+			return nil, executor.ErrHold
+		case "abandon-recipe":
+			return reply(t, map[string]string{"state": "ABANDONED", "permit_id": b.Pin.PermitID}), nil
+		case "prepare-recipe":
+			pin, launch, _ := rootbroker.RecipePrepareIdentity(args[1])
+			return reply(t, rootbroker.RecipePrepareState{State: "PREPARING", PermitID: pin.PermitID, LaunchID: launch}), nil
+		}
+		t.Fatal("unexpected root call", args)
+		return nil, nil
+	}
+	o, err := r.Observe(raw, false)
+	if err != nil || o.State != jobs.Running || len(o.Rebind) == 0 {
+		t.Fatal("no-effect preparation was not retried", o, err)
+	}
+	next, err := decode(o.Rebind)
+	if err != nil || next.Attempt != 1 || next.Bootstrap == b.Bootstrap || next.JobID != b.JobID || next.Commit != b.Commit {
+		t.Fatal("re-preparation identity", next, err)
+	}
+	last := calls[len(calls)-1]
+	if last[0] != "prepare-recipe" || last[1] != next.Bootstrap {
+		t.Fatal("re-preparation not pinned to the new identity", calls)
 	}
 }

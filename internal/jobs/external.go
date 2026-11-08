@@ -29,6 +29,9 @@ type ExternalObservation struct {
 	Error             string
 	// Unit names the running executor unit, read only for progress.
 	Unit string
+	// Rebind replaces the job's binding after the runtime restarted a
+	// proven no-effect attempt under a fresh identity (State Running).
+	Rebind json.RawMessage
 }
 type ExternalBinding struct {
 	Runtime string          `json:"runtime"`
@@ -166,6 +169,10 @@ func (m *Manager) observeExternal(j *Job, cancel bool) (Snapshot, error) {
 			j.Error = "external exit observed; resource fence unverified: HOLD"
 		}
 		j.Queue = cloneQueue(o.Queue)
+		if len(o.Rebind) > 0 && o.State == Running {
+			j.External.Binding = append(json.RawMessage(nil), o.Rebind...)
+			m.log(audit.Event{Type: "job_external_rebound", JobID: j.ID, Command: j.Command, Workdir: j.Workdir, Result: o.Error})
+		}
 		if o.State == Running || o.State == Queued || o.State == Cancelling {
 			j.State = o.State
 		}
