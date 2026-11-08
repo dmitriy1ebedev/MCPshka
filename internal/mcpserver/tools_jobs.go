@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/jobs"
 	"path/filepath"
 	"strings"
@@ -32,6 +33,9 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 		Description: "Start one executable without shell interpretation after command-class policy checks. Optional idempotency_key makes transport retries return the original job instead of launching a duplicate. Compatibility: command=mcpshka with args beginning traffic-route is handled in-process through the bounded DIAG root-broker bridge so older cached MCP tool schemas remain usable without granting generic sudo. A client whose tools/list snapshot lacks a tool calls it with command=mcpshka args=[\"tool-invoke\",\"<tool>\",\"<arguments JSON>\"] (or [\"guide\",\"rules\"], [\"resolve\",\"<goal>\"]); read the result with job_output.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ExecStartInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		if err := testRunnerRoute(in.Command, in.Args, in.Workdir); err != nil {
+			return nil, jobs.Snapshot{}, err
+		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "candidate-image" {
 			out, err := candidatePublishCompat(ctx, manager, leases, in)
 			return nil, out, err
@@ -312,4 +316,23 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 		out, err := manager.Cancel(in.JobID)
 		return nil, out, err
 	})
+}
+
+// testRunnerRoute keeps one route for tests (MCP-150): exec_start go test ran
+// on the live tree with the generic budget, outside the test history and the
+// heavy queue's test limits, duplicating project_test packages/run.
+func testRunnerRoute(command string, args []string, workdir string) error {
+	base := filepath.Base(command)
+	isTest := len(args) > 0 && (base == "go" && args[0] == "test" ||
+		(base == "npm" || base == "pnpm" || base == "yarn") && args[0] == "test" ||
+		base == "python3" && len(args) > 1 && args[0] == "-m" && args[1] == "pytest") ||
+		base == "pytest"
+	if !isTest {
+		return nil
+	}
+	e := failure.NewHold(failure.PolicyDenied, "TEST_ROUTE_PROJECT_TEST", "mcpserver.exec_start",
+		"tests run through project_test (packages and run select a subset; no arguments run the project profile), not exec_start", nil)
+	e.NoEffect = true
+	e.NextSafeAction = failure.Action{Tool: "project_test", Arguments: map[string]any{"path": workdir}}
+	return e
 }

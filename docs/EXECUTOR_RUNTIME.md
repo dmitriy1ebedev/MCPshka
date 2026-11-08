@@ -1,8 +1,9 @@
 # Isolated executor runtime
 
-Targeted native `exec_start` commands beginning `go test` use a private `0700`
-temporary directory inside the durable job directory by default, as does
-`project_test`. This avoids false disk-reserve failures when the host `/tmp`
+Tests run only through `project_test` (`packages`/`run` select a subset);
+`exec_start` refuses `go test`, `pytest` and `npm test` with
+`TEST_ROUTE_PROJECT_TEST` (MCP-150). `project_test` uses a private `0700`
+temporary directory inside the durable job directory by default. This avoids false disk-reserve failures when the host `/tmp`
 is a small tmpfs. An explicit `TMPDIR` remains unchanged; other commands retain
 their existing behavior. Temporary files follow the existing job reaper and
 descendant checks. This changes temporary storage only, not sandbox admission,
