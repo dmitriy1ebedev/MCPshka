@@ -1,6 +1,6 @@
 http://:8798 {
     bind 172.17.0.1
-    @allowed path /approval/* /passkey/enroll /passkey/enroll/* /connections /connections/* /storage/connect/* /storage/callback /mcp /oauth/* /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server
+    @allowed path /approval/* /passkey/enroll /passkey/enroll/* /connections /connections/* /runner/* /storage/connect/* /storage/callback /mcp /oauth/* /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server
     handle @allowed {
         reverse_proxy 127.0.0.1:8799 {
             header_up Host mcpshka-faceid.tail346625.ts.net
