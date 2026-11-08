@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"mcpshka/internal/brokerclient"
@@ -39,6 +40,16 @@ type Runtime struct {
 	call    func(context.Context, string, ...string) ([]byte, error)
 	now     func() time.Time
 	resolve func(string) (projectprofile.Resolution, error)
+	// cpuUsage reads a unit's CPU time (nil: systemctl show); progress
+	// remembers the last advance per launch for the budget extension.
+	cpuUsage func(unit string) (uint64, error)
+	progress sync.Map // launch → *cpuSample
+}
+
+type cpuSample struct {
+	mu       sync.Mutex
+	nsec     uint64
+	advanced time.Time
 }
 type binding struct {
 	Schema         string       `json:"schema"`
@@ -384,6 +395,40 @@ func (r *Runtime) abandoned(b binding, statusErr error) (jobs.ExternalObservatio
 	return jobs.ExternalObservation{State: jobs.Running, Rebind: raw, Error: fmt.Sprintf("preparation re-attempt %d/%d after a no-effect failure", next.Attempt+1, maxPrepareAttempts)}, nil
 }
 
+// progressWindow: CPU must have advanced this recently to extend a budget.
+const progressWindow = 5 * time.Minute
+
+func (r *Runtime) progressing(launch string) bool {
+	unit := "mcpshka-executor-" + launch + ".service"
+	read := r.cpuUsage
+	if read == nil {
+		read = unitCPU
+	}
+	nsec, err := read(unit)
+	if err != nil {
+		return false
+	}
+	now := r.now()
+	v, _ := r.progress.LoadOrStore(launch, &cpuSample{})
+	c := v.(*cpuSample)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if nsec > c.nsec {
+		c.nsec, c.advanced = nsec, now
+	}
+	return !c.advanced.IsZero() && now.Sub(c.advanced) < progressWindow
+}
+
+func unitCPU(unit string) (uint64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "--property=CPUUsageNSec", "--value", unit).Output()
+	if err != nil {
+		return 0, err
+	}
+	return strconv.ParseUint(strings.TrimSpace(string(out)), 10, 64)
+}
+
 func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObservation, error) {
 	b, err := decode(raw)
 	if err != nil {
@@ -415,6 +460,11 @@ func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObserv
 		started = s.Queue.RunningAt
 	}
 	expired := !r.now().Before(started.Add(time.Duration(b.TimeoutSeconds) * time.Second))
+	// Like every other job, a suite still burning CPU at its budget runs on,
+	// up to the one ceiling (08.11: a 34-minute full run was cut at 1800 s).
+	if expired && !cancel && s.Result == nil && r.now().Before(started.Add(budget.Ceiling)) && r.progressing(b.Launch) {
+		expired = false
+	}
 	if s.Queue != nil && s.Queue.State == "QUEUED" {
 		expired = false
 	}

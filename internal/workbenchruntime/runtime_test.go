@@ -681,3 +681,41 @@ func TestNoEffectPreparationRetriesUnderFreshIdentity(t *testing.T) {
 		t.Fatal("re-preparation not pinned to the new identity", calls)
 	}
 }
+
+// 08.11: a full suite still busy at its budget was cut at 1800 s; it now
+// runs on while its unit burns CPU and is fenced once it stalls.
+func TestBudgetExtendsWhileUnitProgresses(t *testing.T) {
+	b, raw := testBinding(t, 37)
+	s := testSnapshot(b)
+	start := s.Launches[0].ReservedAt
+	if start.IsZero() {
+		start = b.StartedAt
+	}
+	now := start.Add(time.Minute)
+	cpu := uint64(1)
+	fences := 0
+	r := &Runtime{now: func() time.Time { return now }, cpuUsage: func(unit string) (uint64, error) {
+		if unit != "mcpshka-executor-"+b.Launch+".service" {
+			t.Fatal("foreign unit sampled", unit)
+		}
+		return cpu, nil
+	}}
+	r.call = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if args[0] == "canary-fence" {
+			fences++
+			s.State = "FENCED"
+		}
+		return reply(t, s), nil
+	}
+	for i := 0; i < 3; i++ {
+		cpu += 1000
+		now = now.Add(time.Minute)
+		if o, err := r.Observe(raw, false); err != nil || o.State != jobs.Running || fences != 0 {
+			t.Fatal("progressing suite fenced at its budget", o, err, fences)
+		}
+	}
+	now = now.Add(progressWindow + time.Second)
+	if o, err := r.Observe(raw, false); err != nil || o.State != jobs.TimedOut || fences != 1 {
+		t.Fatal("stalled suite not fenced", o, err, fences)
+	}
+}
