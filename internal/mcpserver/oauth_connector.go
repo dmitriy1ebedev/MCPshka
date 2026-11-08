@@ -20,16 +20,12 @@ import (
 
 // OAuth 2.1 for a remote MCP connector (claude.ai cannot send a static
 // bearer header). Off unless MCPSHKA_OAUTH_ISSUER is the public HTTPS origin.
-// A client registers only claude.ai/claude.com callbacks; every
+// A client registers only callbacks of a switched-on brain (oauth_brains.go:
+// Claude, ChatGPT, or one the owner allowed on the page); every
 // authorization waits for the owner's Face ID on exactly that request
 // (client, redirect, PKCE challenge, state); codes are single use for five
 // minutes; the access token acts as MCPSHKA_OAUTH_IDENTITY, so revoking that
 // credential also cuts the connector off. Tokens live only as SHA-256.
-
-var oauthRedirects = map[string]bool{
-	"https://claude.ai/api/mcp/auth_callback":  true,
-	"https://claude.com/api/mcp/auth_callback": true,
-}
 
 const (
 	oauthCodeTTL    = 5 * time.Minute
@@ -230,8 +226,9 @@ func (o *oauthServer) registerClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, u := range in.RedirectURIs {
-		if !oauthRedirects[u] {
-			oauthError(w, http.StatusBadRequest, "invalid_redirect_uri", "only claude.ai/claude.com connector callbacks are accepted")
+		if !redirectAllowed(u) {
+			noteRejected(u, strings.ToValidUTF8(in.Name[:min(len(in.Name), 64)], ""), o.now().UTC())
+			oauthError(w, http.StatusBadRequest, "invalid_redirect_uri", "this AI client is not allowed yet: the owner can allow it on the MCPshka Connections page")
 			return
 		}
 	}
@@ -275,8 +272,8 @@ func (o *oauthServer) authorize(w http.ResponseWriter, r *http.Request) {
 	for _, u := range c.RedirectURIs {
 		valid = valid || u == redirect
 	}
-	if !ok || !valid {
-		http.Error(w, "unknown client or redirect", http.StatusBadRequest)
+	if !ok || !valid || !redirectAllowed(redirect) {
+		http.Error(w, "unknown client or redirect, or this AI client is switched off", http.StatusBadRequest)
 		return
 	}
 	challenge, state := q.Get("code_challenge"), q.Get("state")
@@ -388,8 +385,8 @@ func (o *oauthServer) token(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, http.StatusBadRequest, "unsupported_grant_type", "authorization_code or refresh_token")
 		return
 	}
-	if _, ok := o.client(client); !ok {
-		oauthError(w, http.StatusBadRequest, "invalid_client", "client was removed")
+	if c, ok := o.client(client); !ok || !clientAllowed(c) {
+		oauthError(w, http.StatusBadRequest, "invalid_client", "client was removed or its AI client is switched off")
 		return
 	}
 	access, err1 := randomToken(32)
@@ -448,9 +445,9 @@ func (o *oauthServer) bearer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	if _, ok := o.client(g.Client); !ok {
+	if c, ok := o.client(g.Client); !ok || !clientAllowed(c) {
 		w.Header().Set("WWW-Authenticate", challenge)
-		http.Error(w, "connector removed", http.StatusUnauthorized)
+		http.Error(w, "connector removed or switched off", http.StatusUnauthorized)
 		return
 	}
 	identity, err := o.auth.IdentityByID(o.identity, "oauth")

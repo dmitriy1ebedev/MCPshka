@@ -65,6 +65,7 @@ func serve(mux *http.ServeMux, method, target, body, contentType string) *httpte
 }
 
 func TestOAuthConnectorFlow(t *testing.T) {
+	isolateConnState(t)
 	_, mux, calls, seen := oauthFixture(t)
 	if w := serve(mux, "POST", "/oauth/register", `{"redirect_uris":["https://evil.example/cb"]}`, "application/json"); w.Code != http.StatusBadRequest {
 		t.Fatal("foreign redirect registered", w.Code)
@@ -115,6 +116,7 @@ func TestOAuthConnectorFlow(t *testing.T) {
 }
 
 func TestOAuthTokenReachesMCPAsOwner(t *testing.T) {
+	isolateConnState(t)
 	o, mux, _, seen := oauthFixture(t)
 	c := oauthClient{ID: "cid", RedirectURIs: []string{"https://claude.ai/api/mcp/auth_callback"}}
 	raw, _ := json.Marshal(c)

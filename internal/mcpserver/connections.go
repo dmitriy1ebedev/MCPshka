@@ -606,6 +606,7 @@ func (p *connPortal) statuses(ctx context.Context) []ConnStatus {
 		}
 		out = append(out, s)
 	}
+	out = append(out, brainStatuses()...)
 	return out
 }
 
@@ -646,9 +647,18 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		ID, Token, ClientID, ClientSecret, Landed string
 		Fields                                    map[string]string
+		Enabled                                   bool
 	}
 	if err := connReadBody(r, &in); err != nil {
 		portalJSON(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
+		return
+	}
+	if action == "brain" {
+		if err := setBrain(in.ID, in.Enabled); err != nil {
+			portalJSON(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
+			return
+		}
+		portalJSON(w, map[string]any{"ok": true}, http.StatusOK)
 		return
 	}
 	c, ok := connFind(in.ID)

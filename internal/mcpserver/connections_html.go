@@ -12,7 +12,7 @@ main{max-width:760px;margin:0 auto;padding:16px}h1{font-size:22px;margin:4px 0 2
 .sub{color:var(--mute);margin:0 0 12px}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:0 0 10px}
 .row{display:flex;gap:8px;align-items:baseline;justify-content:space-between;flex-wrap:wrap}.t{font-weight:600}.why,.hint,.meta{color:var(--mute);font-size:13px;margin-top:4px;overflow-wrap:anywhere}
 .st{font-size:12px;font-weight:600;padding:2px 8px;border-radius:999px;border:1px solid currentColor;white-space:nowrap}
-.connected{color:var(--ok)}.invalid,.missing{color:var(--bad)}.saved,.needs_app,.unknown{color:var(--warn)}.planned{color:var(--mute)}
+.connected{color:var(--ok)}.invalid,.missing{color:var(--bad)}.saved,.needs_app,.unknown{color:var(--warn)}.planned,.off{color:var(--mute)}.ask{color:var(--warn)}
 form,.acts{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}input{flex:1 1 220px;min-width:0;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);font:inherit}
 button{padding:9px 14px;border:0;border-radius:8px;background:var(--acc);color:#fff;font:inherit;font-weight:600}button.sec{background:transparent;color:var(--acc);border:1px solid var(--acc)}button:disabled{opacity:.5}
 a{color:var(--acc)}.msg{font-size:13px;margin-top:6px;overflow-wrap:anywhere}.code{font:600 22px ui-monospace,Menlo,monospace;letter-spacing:.08em}
@@ -30,7 +30,7 @@ const getOptions=o=>{const p=structuredClone(o.publicKey||o);p.challenge=b64byte
 const serialize=c=>({id:c.id,rawId:bytesb64(c.rawId),type:c.type,authenticatorAttachment:c.authenticatorAttachment,clientExtensionResults:c.getClientExtensionResults(),response:Object.fromEntries(['clientDataJSON','authenticatorData','signature','userHandle'].filter(k=>c.response[k]).map(k=>[k,bytesb64(c.response[k])]))});
 async function call(path,body){const r=await fetch(path,{method:body?'POST':'GET',headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined,cache:'no-store',credentials:'same-origin'});let d={};try{d=await r.json();}catch(e){}if(!r.ok){const e=Error(d.error||('HTTP '+r.status));e.status=r.status;throw e;}return d;}
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e;};
-const LABEL={connected:'подключено',invalid:'токен отклонён',saved:'сохранён, не проверен',missing:'не подключено',unknown:'проверьте вход',planned:'скоро',pending:'ждёт подтверждения в Lane',offline:'нет связи',paused:'на паузе'};
+const LABEL={connected:'подключено',invalid:'токен отклонён',saved:'сохранён, не проверен',missing:'не подключено',unknown:'проверьте вход',planned:'скоро',pending:'ждёт подтверждения в Lane',offline:'нет связи',paused:'на паузе',off:'выключено',ask:'ждёт разрешения'};
 function checkLine(c){if(!c)return '';const p=[];if(c.account)p.push('аккаунт '+c.account);if(c.scopes)p.push('права: '+c.scopes);if(c.expires)p.push('до '+c.expires);if(c.detail)p.push(c.detail);return p.join(' · ');}
 function tokenForm(c,box,msg){const f=el('form');const i=el('input');i.type='password';i.autocomplete='off';i.placeholder=c.state==='missing'?'вставьте токен':'новый токен (заменит '+(c.last4||'текущий')+')';const b=el('button',null,'Проверить и сохранить');f.append(i,b);
  f.onsubmit=async e=>{e.preventDefault();if(!i.value.trim())return;b.disabled=true;msg.textContent='Проверяю у провайдера…';try{const r=await call('/connections/api/token',{id:c.id,token:i.value});i.value='';msg.textContent='Сохранён '+r.last4+'. '+checkLine(r.check);await load();}catch(x){msg.textContent=x.message;if(x.status===401)relogin();}b.disabled=false;};box.append(f);
@@ -63,13 +63,16 @@ function laneForm(c,box,msg){const s=c.lane||{};const a=el('div','acts');box.app
  if(s.public_url){const u=s.public_url.replace(/\/+$/,'')+'/mcp';const line=el('div','meta',(s.route?s.route+' · ':'')+u);box.insertBefore(line,a);
   const cp=el('button',null,'Скопировать для ChatGPT/Claude');cp.onclick=async()=>{try{await navigator.clipboard.writeText(u);msg.textContent='Адрес скопирован.';}catch(x){msg.textContent=u;}};a.append(cp);
   act('Новый ключ','lane-rotate','sec',()=>{msg.textContent='Ключ порта обновлён.';});act('Удалить','lane-remove','sec',()=>{msg.textContent='Порт удалён из Lane.';});}}
+function brainForm(c,box,msg){const a=el('div','acts');const on=c.state==='connected';
+ if(c.redirect_uri)box.append(el('div','meta','Адрес возврата: '+c.redirect_uri));
+ const b=el('button',on?'sec':null,on?'Выключить':(c.state==='ask'?'Разрешить':'Включить'));b.onclick=async()=>{b.disabled=true;try{await call('/connections/api/brain',{id:c.id,enabled:!on});msg.textContent=on?'Выключено: доступ отрезан.':'Включено.';await load();}catch(x){msg.textContent=x.message;if(x.status===401)relogin();}b.disabled=false;};a.append(b);box.append(a);}
 function render(list){const root=$('list');root.replaceChildren();let group='';
  for(const c of list){if(c.group!==group){group=c.group;root.append(el('h2',null,group));}
   const box=el('section','card');const head=el('div','row');head.append(el('span','t',c.title),el('span','st '+c.state,LABEL[c.state]||c.state));box.append(head,el('div','why',c.why));
   const meta=[];if(c.last4)meta.push('токен '+c.last4);if(c.updated)meta.push('обновлён '+c.updated);const cl=checkLine(c.check);if(cl)meta.push(cl);if(meta.length)box.append(el('div','meta',meta.join(' · ')));
   if(c.hint){const h=el('div','hint',c.hint+' ');if(c.hint_url){const l=el('a',null,'Открыть');l.href=c.hint_url;l.target='_blank';l.rel='noopener';h.append(l);}box.append(h);}
   const msg=el('div','msg');
-  if(c.kind==='token'){tokenForm(c,box,msg);ciSecret(c,box,msg);}else if(c.kind==='cloud')cloudForm(c,box,msg);else if(c.kind==='agent')agentForm(c,box,msg);else if(c.kind==='form')formForm(c,box,msg);else if(c.kind==='lane')laneForm(c,box,msg);
+  if(c.kind==='token'){tokenForm(c,box,msg);ciSecret(c,box,msg);}else if(c.kind==='cloud')cloudForm(c,box,msg);else if(c.kind==='agent')agentForm(c,box,msg);else if(c.kind==='form')formForm(c,box,msg);else if(c.kind==='lane')laneForm(c,box,msg);else if(c.kind==='brain')brainForm(c,box,msg);
   box.append(msg);root.append(box);}}
 async function load(){const d=await call('/connections/api/catalog');render(d.connections);$('gate').hidden=true;$('list').hidden=false;$('tail').hidden=false;status.textContent='';}
 function relogin(){$('gate').hidden=false;$('list').hidden=true;$('tail').hidden=true;status.textContent='Сессия истекла — войдите снова.';}
