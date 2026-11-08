@@ -13,10 +13,12 @@ import (
 // that prints the host key in hostKey (swappable to simulate a changed key).
 func fakeNode(t *testing.T) (hostKey string) {
 	t.Helper()
-	if _, err := exec.LookPath(sshKeygen); err != nil {
-		t.Skip("ssh-keygen unavailable")
-	}
 	tmp := t.TempDir()
+	// ssh-keygen refuses to run for a uid without a passwd entry (sealed
+	// test sandbox); the service user always has one.
+	if out, err := exec.Command(sshKeygen, "-q", "-t", "ed25519", "-N", "", "-f", filepath.Join(tmp, "probe")).CombinedOutput(); err != nil {
+		t.Skipf("ssh-keygen unusable here: %v %s", err, out)
+	}
 	Dir, OOBConfig = filepath.Join(tmp, "ssh"), filepath.Join(tmp, "oob.json")
 	if err := os.MkdirAll(Dir, 0o700); err != nil {
 		t.Fatal(err)
