@@ -200,8 +200,15 @@ func readManifest(id string) (Manifest, error) {
 // systemd's RuntimeMaxSec ends the worker unit.
 const suiteRecordMargin = 20 * time.Second
 
+// sandboxPath keeps system Go first and adds sbin: kernel labs of projects
+// (Lane netns_native_*) run iptables/ipset/ip inside their own user+net
+// namespace and failed with FileNotFoundError (MCP-118). The sandbox already
+// unshares the network and drops all capabilities, so the tools reach no host
+// state; /etc/alternatives is bound read-only so their symlinks resolve.
+const sandboxPath = "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/go/bin"
+
 func workerArgs(_ string, s RunSpec) []string {
-	args := []string{"--unshare-all", "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run", "--bind-fd", "3", "/workspace", "--chdir", "/workspace", "--setenv", "PATH", "/usr/bin:/bin:/usr/local/go/bin", "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C", "--setenv", "GOMAXPROCS", "1", "--setenv", "GOTOOLCHAIN", "local", "--setenv", "GOWORK", "off", "--setenv", "GOPROXY", "off", "--setenv", "GOCACHE", "/tmp/go-cache", "--setenv", "GOMODCACHE", "/tmp/go-mod", "--"}
+	args := []string{"--unshare-all", "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache", "--ro-bind-try", "/etc/alternatives", "/etc/alternatives", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run", "--bind-fd", "3", "/workspace", "--chdir", "/workspace", "--setenv", "PATH", sandboxPath, "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C", "--setenv", "GOMAXPROCS", "1", "--setenv", "GOTOOLCHAIN", "local", "--setenv", "GOWORK", "off", "--setenv", "GOPROXY", "off", "--setenv", "GOCACHE", "/tmp/go-cache", "--setenv", "GOMODCACHE", "/tmp/go-mod", "--"}
 	if s.Profile == "recipe-test-v1" {
 		return recipeWorkerArgs(args, s)
 	}
@@ -271,7 +278,7 @@ func recipeWorkerArgs(base []string, s RunSpec) []string {
 	args = append(args, runtimeSandboxArgs(s.Runtime, s.Env, 5)...)
 	if s.EnvBuild != nil {
 		args = append(args, "--ro-bind-fd", strconv.Itoa(5+len(s.Runtime)), EnvMount,
-			"--setenv", "PATH", EnvMount+"/bin:"+EnvMount+"/node_modules/.bin:/usr/bin:/bin:/usr/local/go/bin",
+			"--setenv", "PATH", EnvMount+"/bin:"+EnvMount+"/node_modules/.bin:"+sandboxPath,
 			"--setenv", "VIRTUAL_ENV", EnvMount)
 	}
 	args = append(args, "--")

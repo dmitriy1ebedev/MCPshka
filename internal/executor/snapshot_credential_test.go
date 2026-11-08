@@ -3,6 +3,7 @@ package executor
 import (
 	"errors"
 	"os/user"
+	"strings"
 	"testing"
 )
 
@@ -49,7 +50,7 @@ func TestWorkerUsesSystemGoFirst(t *testing.T) {
 	args := workerArgs("", RunSpec{})
 	for i := 0; i+2 < len(args); i++ {
 		if args[i] == "--setenv" && args[i+1] == "PATH" {
-			if args[i+2] != "/usr/bin:/bin:/usr/local/go/bin" {
+			if !strings.HasPrefix(args[i+2], "/usr/bin:/bin:") || !strings.Contains(args[i+2], ":/usr/sbin:") {
 				t.Fatalf("unexpected worker PATH: %s", args[i+2])
 			}
 			return
