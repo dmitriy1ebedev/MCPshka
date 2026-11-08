@@ -19,7 +19,7 @@ func TestObserveProbeBudgets(t *testing.T) {
 			start := time.Now()
 			ev, err := Observe(context.Background(), tc.probe, nil, func(ctx context.Context, _ map[string]any) (any, error) {
 				deadline, ok := ctx.Deadline()
-				if !ok || deadline.Before(start.Add(tc.budget)) || deadline.After(time.Now().Add(tc.budget)) {
+				if !ok || deadline.Before(start.Add(tc.budget)) || deadline.After(time.Now().Add(2*tc.budget)) {
 					t.Fatalf("deadline %v does not match budget %v", deadline, tc.budget)
 				}
 				return map[string]any{"state": "ready"}, nil

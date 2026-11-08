@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"mcpshka/internal/budget"
 )
 
 func Object(v any) (map[string]any, error) {
@@ -256,12 +258,13 @@ func Observe(ctx context.Context, probe string, args map[string]any, handler fun
 	if handler == nil {
 		return Evidence{}, errors.New("probe unavailable")
 	}
-	budget := 25 * time.Second
+	limit := 25 * time.Second
 	if probe == "executor_admin_stale_preview" {
 		// The broker's stale-permit scan has a 35s budget; allow transport overhead.
-		budget = 40 * time.Second
+		limit = 40 * time.Second
 	}
-	child, cancel := context.WithTimeout(ctx, budget)
+	// Probes stretch with H96 load like every bounded phase (budget.Phase).
+	child, cancel := context.WithTimeout(ctx, budget.Phase(limit))
 	defer cancel()
 	result, err := handler(child, args)
 	ev := Evidence{Probe: probe, State: "observed"}
