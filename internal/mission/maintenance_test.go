@@ -46,3 +46,41 @@ func TestMissionMaintenancePreservesPause(t *testing.T) {
 		t.Fatal(s, err)
 	}
 }
+
+// A BLOCKED mission's full preflight is not re-run on every 10 s pass: the
+// 08.11 prod loop timed out every pass and degraded mission readiness itself.
+func TestMaintenanceSpacesBlockedRechecks(t *testing.T) {
+	f := controllerFixture(t)
+	original := f.service.call
+	preflights := 0
+	f.service.call = func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
+		if name == "capability_preflight" {
+			preflights++
+			return map[string]any{"verdict": "blocked", "blocker": "test refusal"}, nil
+		}
+		return original(ctx, name, args)
+	}
+	s, err := f.service.Start(context.Background(), StartInput{Plan: Plan{Path: f.root, Goal: "S1 blocked", Mode: "CLOSE_STEP", Step: "S1"}, IdempotencyKey: "blocked"})
+	if err != nil || s.State != "BLOCKED" {
+		t.Fatalf("fixture mission not blocked: %+v %v", s, err)
+	}
+	if err := f.service.Maintain(); err != nil {
+		t.Fatal(err)
+	}
+	first := preflights
+	if err := f.service.Maintain(); err != nil {
+		t.Fatal(err)
+	}
+	if preflights != first {
+		t.Fatalf("blocked mission re-checked within %v: %d → %d preflights", reconcileEvery, first, preflights)
+	}
+	old := reconcileEvery
+	reconcileEvery = 0
+	t.Cleanup(func() { reconcileEvery = old })
+	if err := f.service.Maintain(); err != nil {
+		t.Fatal(err)
+	}
+	if preflights == first {
+		t.Fatal("blocked mission never re-checked after the spacing window")
+	}
+}

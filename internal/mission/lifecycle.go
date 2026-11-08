@@ -8,8 +8,15 @@ import (
 	"strings"
 	"time"
 
+	"mcpshka/internal/budget"
 	"mcpshka/internal/evidence"
 )
+
+// maintainBudget is one background reconcile pass at idle load (scaled by
+// budget.Phase); reconcileEvery spaces re-checks of a BLOCKED mission.
+const maintainBudget = 45 * time.Second
+
+var reconcileEvery = 2 * time.Minute
 
 var releaseGates = []string{"engineering", "integration", "release", "deploy", "acceptance", "cleanup"}
 
@@ -34,7 +41,10 @@ func (c *Controller) Maintain() error {
 	if c.db == nil {
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// A full preflight walks every step (capability_preflight +
+	// acceptance_status each): 5 s never fit a 20-step plan, so every pass
+	// timed out and the timeouts themselves degraded mission readiness (08.11).
+	ctx, cancel := context.WithTimeout(context.Background(), budget.Phase(maintainBudget))
 	defer cancel()
 	const cursorKey = "mission-maintenance/v1/cursor"
 	previous, err := c.db.Get(cursorKey)
@@ -79,6 +89,10 @@ func (c *Controller) Maintain() error {
 			return err
 		}
 	}
+	if last, ok := c.lastReconcile.Load(id); ok && s.State == "BLOCKED" && time.Since(last.(time.Time)) < reconcileEvery {
+		return nil
+	}
+	c.lastReconcile.Store(id, time.Now())
 	before, _ := json.Marshal(s)
 	if err := c.refresh(ctx, &s, true); err != nil {
 		return err

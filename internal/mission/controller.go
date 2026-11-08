@@ -10,6 +10,7 @@ import (
 	"os"
 	"reflect"
 	"regexp"
+	"sync"
 	"time"
 
 	"mcpshka/internal/evidence"
@@ -119,6 +120,9 @@ type Controller struct {
 	db               *statestore.DB
 	git              *gitops.Service
 	call             Call
+	// lastReconcile[id] is when Maintain last re-ran this mission's preflight;
+	// a BLOCKED mission is re-checked at most once per reconcileEvery.
+	lastReconcile sync.Map
 }
 
 func NewController(db *statestore.DB, git *gitops.Service, call Call) *Controller {
