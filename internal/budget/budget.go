@@ -19,7 +19,11 @@ package budget
 import (
 	"fmt"
 	"math"
+	"os"
+	"runtime"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -78,6 +82,31 @@ func LoadFactor(load float64, cpus int) float64 {
 	}
 	return math.Min(math.Max(load/float64(cpus), 1), 2)
 }
+
+// HostLoad is the 1-minute load average (0 when unreadable).
+func HostLoad() float64 {
+	raw, err := os.ReadFile("/proc/loadavg")
+	if err != nil {
+		return 0
+	}
+	f := strings.Fields(string(raw))
+	if len(f) == 0 {
+		return 0
+	}
+	v, _ := strconv.ParseFloat(f[0], 64)
+	return v
+}
+
+// Phase is the budget of a short bounded phase without a progress signal
+// (snapshot preparation, a probe): its default stretched by the current H96
+// load, so never more than PhaseMax(def). 08.11: a fixed 90 s preparation
+// expired at load 5 and failed a full test run that only had to wait.
+func Phase(def time.Duration) time.Duration {
+	return time.Duration(float64(def) * LoadFactor(HostLoad(), runtime.NumCPU()))
+}
+
+// PhaseMax bounds Phase(def) for fences (unit lifetimes, observer windows).
+func PhaseMax(def time.Duration) time.Duration { return 2 * def }
 
 // Decide applies the rule.
 func Decide(in Input) Decision {

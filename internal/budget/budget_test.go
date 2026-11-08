@@ -80,3 +80,10 @@ func TestNoExtensionForShortJobs(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestPhaseStretchesWithinMax(t *testing.T) {
+	def := 2 * time.Minute
+	if got := Phase(def); got < def || got > PhaseMax(def) {
+		t.Fatalf("Phase(%s) = %s, want within [%s, %s]", def, got, def, PhaseMax(def))
+	}
+}

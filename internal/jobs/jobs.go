@@ -777,18 +777,7 @@ func (m *Manager) load() float64 {
 	return m.loadAvg()
 }
 
-func loadAverage() float64 {
-	raw, err := os.ReadFile("/proc/loadavg")
-	if err != nil {
-		return 0
-	}
-	f := strings.Fields(string(raw))
-	if len(f) == 0 {
-		return 0
-	}
-	v, _ := strconv.ParseFloat(f[0], 64)
-	return v
-}
+func loadAverage() float64 { return budget.HostLoad() }
 
 // successDurations are the wall times of recent successful runs of the same
 // command, arguments and workdir, oldest first.

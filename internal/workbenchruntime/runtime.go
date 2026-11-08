@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mcpshka/internal/budget"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/budget"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/jobs"
@@ -325,9 +325,9 @@ func (r *Runtime) status(b binding) (executor.Snapshot, error) {
 }
 
 // prepareWindow outlasts the bounded scheduling RPC (50s client) plus the
-// constructor unit (RuntimeMaxSec=95s, TimeoutStopSec=5s), after which no
-// unobserved permit can still appear.
-const prepareWindow = 3 * time.Minute
+// constructor unit (budget + 5 s RuntimeMaxSec, TimeoutStopSec=5s), after
+// which no unobserved permit can still appear.
+const prepareWindow = 50*time.Second + budget.PhaseMax(rootbroker.RecipePrepareDefault) + 10*time.Second + time.Minute
 
 var errStatusUnavailable = errors.New("executor status unavailable")
 
