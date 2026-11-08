@@ -16,6 +16,23 @@ spec.loader.exec_module(gate)
 
 
 
+class InheritedLimitTests(unittest.TestCase):
+    # MCP-142: the deploy execve must not hand a 384 MiB address space to
+    # the Go retention worker.
+    def test_guard_is_soft_and_restored(self):
+        import resource
+        before = {w: resource.getrlimit(w) for w in (resource.RLIMIT_AS, resource.RLIMIT_CPU)}
+        child = subprocess.run(['/usr/bin/python3', '-I', '-c',
+            'import importlib.util,resource,sys;'
+            's=importlib.util.spec_from_file_location("g",sys.argv[1]);g=importlib.util.module_from_spec(s);s.loader.exec_module(g);'
+            'old=resource.getrlimit(resource.RLIMIT_AS);g.guard_limits();'
+            'mid=resource.getrlimit(resource.RLIMIT_AS);g.restore_limits();'
+            'print(old==resource.getrlimit(resource.RLIMIT_AS), mid[0]==384<<20, mid[1]==old[1])',
+            str(Path(__file__).with_name('release-gate.py'))], capture_output=True, text=True, timeout=30)
+        self.assertEqual(child.stdout.split(), ['True', 'True', 'True'], child.stderr)
+        self.assertEqual(before, {w: resource.getrlimit(w) for w in before})
+
+
 class GateRetentionTests(unittest.TestCase):
     def fixture(self, root, number, state='succeeded', image=None, broker=None):
         plan = ReleaseGateTests().plan()

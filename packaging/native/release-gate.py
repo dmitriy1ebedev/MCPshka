@@ -478,6 +478,7 @@ def approve_and_deploy(plan_file, receipt_file, approved_plan_sha256, broker_arg
         write_new(directory / 'consumed.json', canonical(dict(deployment_id=deployment, consumed_at=int(time.time()))))
         extra = ([str(directory / 'broker-candidate'), plan['broker_sha256'], plan['current_broker_sha256']] if paired else [])
         if broker_args is not None:
+            restore_limits()
             os.execve(str(directory / 'helper.sh'),
                       [str(directory / 'helper.sh'), 'deploy', deployment, str(candidate_path(plan)),
                        plan['version'], plan['current_version'], status,
@@ -592,12 +593,32 @@ def validate_broker_request(args, plan):
     return args[1]
 
 
+_SAVED_LIMITS = {}
+
+
+def guard_limits():
+    for which, soft in ((resource.RLIMIT_AS, 384 << 20), (resource.RLIMIT_CPU, 120)):
+        old = resource.getrlimit(which)
+        _SAVED_LIMITS[which] = old
+        hard = old[1]
+        if hard != resource.RLIM_INFINITY:
+            soft = min(soft, hard)
+        resource.setrlimit(which, (soft, hard))
+
+
+def restore_limits():
+    for which, old in _SAVED_LIMITS.items():
+        resource.setrlimit(which, old)
+
+
 def broker_deploy(args):
     require_operator()
     validate_broker_shape(args)
     require_unfenced(args[1])
-    resource.setrlimit(resource.RLIMIT_AS, (384 << 20, 384 << 20))
-    resource.setrlimit(resource.RLIMIT_CPU, (120, 120))
+    # Soft limits guard this Python only; restore_limits() restores them
+    # before execve, or the Go retention worker of the deploy inherits a
+    # 384 MiB address space and dies reserving page summaries (MCP-142).
+    guard_limits()
     plan_file = Path(args[2] + '.release-plan.json')
     plan = strict_json(read_regular(plan_file, 16384))
     validate_broker_request(args, plan)
