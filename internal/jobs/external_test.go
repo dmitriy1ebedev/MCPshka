@@ -335,3 +335,37 @@ func TestHolderTokenUsesHolderGuardOnly(t *testing.T) {
 		t.Fatal("tokenless job admitted under held lease")
 	}
 }
+
+type preparingExternal struct {
+	fakeExternal
+	cancels []bool
+}
+
+// While the sandbox is still being prepared the runtime cannot fence yet and
+// answers Running even to a cancel.
+func (f *preparingExternal) Observe(b json.RawMessage, cancel bool) (ExternalObservation, error) {
+	f.cancels = append(f.cancels, cancel)
+	if cancel && len(f.cancels) > 1 {
+		return ExternalObservation{State: Cancelled, ExitCode: externalCode(130), ResourcesReleased: true}, nil
+	}
+	return ExternalObservation{State: Running}, nil
+}
+
+// 08.11: a full test cancelled during preparation launched anyway, because the
+// next status poll observed it without the cancel. The cancel must stick.
+func TestExternalCancelDuringPrepareSticks(t *testing.T) {
+	m, w, _ := externalManager(t)
+	f := &preparingExternal{fakeExternal: fakeExternal{name: "fake-v1"}}
+	m.SetExternalRuntime(f)
+	s, err := m.Start("make", []string{"test"}, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := m.Cancel(s.ID); got.State != Running {
+		t.Fatalf("first cancel: %+v", got)
+	}
+	got, err := m.Get(s.ID)
+	if err != nil || got.State != Cancelled || len(f.cancels) < 2 || !f.cancels[len(f.cancels)-1] {
+		t.Fatalf("status poll dropped the cancel: %+v %v %v", got, err, f.cancels)
+	}
+}

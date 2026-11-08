@@ -34,6 +34,10 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 		p.runnersAPI(ctx, w, r, action)
 		return
 	}
+	if action == "cleanup-plan" || action == "cleanup-apply" {
+		p.cleanupAPI(ctx, w, r, action)
+		return
+	}
 	if action == "containers" || action == "container-act" || action == "container-logs" {
 		p.containersAPI(ctx, w, r, action)
 		return

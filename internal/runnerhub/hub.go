@@ -80,6 +80,7 @@ type Job struct {
 	OutputSHA  string    `json:"output_sha256,omitempty"`
 	Error      string    `json:"error,omitempty"`
 	Trust      string    `json:"trust"`
+	KeyHash    string    `json:"idem,omitempty"` // idempotency key digest: a retried call returns the same job
 }
 
 type state struct {
@@ -383,6 +384,24 @@ func (h *Hub) Enqueue(j Job) (Job, error) {
 	}
 	return j, err
 }
+
+// ByKey returns the job an earlier call with this idempotency key created.
+func (h *Hub) ByKey(key string) (Job, bool) {
+	var out Job
+	found := false
+	_ = h.update(func(s *state) error {
+		for _, j := range s.Jobs {
+			if j.KeyHash != "" && j.KeyHash == digest(key) {
+				out, found = j, true
+			}
+		}
+		return nil
+	})
+	return out, found
+}
+
+// KeyDigest is the stored form of an idempotency key.
+func KeyDigest(key string) string { return digest(key) }
 
 // NewJobID returns a fresh job id.
 func NewJobID() string { return "rj-" + secret()[:16] }

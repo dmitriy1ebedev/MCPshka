@@ -110,6 +110,7 @@ var Contracts = map[string]mutationContract{
 	"docker_action":                     contract("docker_status", "docker_action", "idempotency_key"),
 	"docker_restart":                    contract("docker_status", "docker_action", "idempotency_key"),
 	"exec_start":                        contract("job_status", "job_cancel", "idempotency_key"),
+	"runner_task":                       contract("runner_status", "runner_status", "idempotency_key"),
 	"job_cancel":                        contract("job_status", "job_cancel", "job_id"),
 	"fs_patch":                          contract("fs_read", "fs_patch", "idempotency_key"),
 	"fs_write":                          contract("fs_stat", "fs_write", "idempotency_key"),

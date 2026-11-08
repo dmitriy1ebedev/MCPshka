@@ -40,7 +40,7 @@ func registerMissionControllerTools(r *toolRegistry, c *mission.Controller, stor
 			return nil, out, err
 		})
 	}
-	addTool(r, &mcp.Tool{Name: "mission_report", Description: "Read current Mission, Current step, State, Version, Git HEAD, Passed gates, Pending, Production, Active job, Next action and User action required. Missing production evidence stays UNKNOWN.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in mission.StatusInput) (*mcp.CallToolResult, mission.Summary, error) {
+	addTool(r, &mcp.Tool{Name: "mission_report", Description: "Read current Mission, Current step, State, Version, Git HEAD, Passed gates, Pending, Production, Active job, Next action, User action required, who holds the project lease now (held by another chat/agent → wait or work read-only, do not fight for it) and the last 5 commits. Missing production evidence stays UNKNOWN.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in mission.StatusInput) (*mcp.CallToolResult, mission.Summary, error) {
 		out, err := c.Report(ctx, in.ID)
 		return nil, out, err
 	})

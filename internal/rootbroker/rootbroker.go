@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"mcpshka/internal/containerctl"
+	"mcpshka/internal/hostclean"
 )
 
 const (
@@ -101,6 +102,9 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	}
 	if family == "containers" {
 		return containerctl.Dispatch(ctx, containerctl.Docker, args)
+	}
+	if family == "cleanup" {
+		return hostclean.Dispatch(ctx, hostclean.Exec, args)
 	}
 	if family == "docker-terminal" {
 		return runDockerTerminal(ctx, cfg, args)

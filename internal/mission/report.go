@@ -21,6 +21,8 @@ type Summary struct {
 	ProductionVerified     string   `json:"production_verified"`
 	Accepted               string   `json:"accepted"`
 	ActiveJob              string   `json:"active_job"`
+	Holder                 string   `json:"holder"`
+	RecentCommits          []string `json:"recent_commits,omitempty"`
 	NextAction             string   `json:"next_action"`
 	UserActionRequired     string   `json:"user_action_required"`
 	Text                   string   `json:"text"`
@@ -112,6 +114,25 @@ func (c *Controller) Report(ctx context.Context, id string) (Summary, error) {
 			}
 		}
 	}
-	out.Text = fmt.Sprintf("Mission · %s\nCurrent step · %s\nState · %s\nVersion · %s\nGit HEAD · %s\nPassed gates · %s\nPending · %s\nImplementation complete · %s\nIntegrated · %s\nProduction verified · %s\nAccepted · %s\nProduction · %s\nActive job · %s\nNext action · %s\nUser action required · %s", out.Mission, out.CurrentStep, out.State, out.Version, out.GitHEAD, strings.Join(out.PassedGates, ", "), strings.Join(out.Pending, "; "), out.ImplementationComplete, out.Integrated, out.ProductionVerified, out.Accepted, out.Production, out.ActiveJob, out.NextAction, out.UserActionRequired)
+	// Who is driving the project now and what landed lately: two chats (the
+	// main session and an hourly task) must report the same picture (08.11).
+	out.Holder = "UNKNOWN"
+	var lease struct {
+		Held  bool   `json:"held"`
+		Owner string `json:"owner"`
+	}
+	if c.read(ctx, "project_lease_status", map[string]any{"path": s.Path}, &lease) == nil {
+		out.Holder = "free"
+		if lease.Held {
+			out.Holder = lease.Owner
+			if out.Holder == "" {
+				out.Holder = "held (owner not named)"
+			}
+		}
+	}
+	if c.git != nil {
+		out.RecentCommits, _ = c.git.RecentCommits(s.Path, 5)
+	}
+	out.Text = fmt.Sprintf("Mission · %s\nCurrent step · %s\nState · %s\nVersion · %s\nGit HEAD · %s\nPassed gates · %s\nPending · %s\nImplementation complete · %s\nIntegrated · %s\nProduction verified · %s\nAccepted · %s\nProduction · %s\nActive job · %s\nNext action · %s\nUser action required · %s\nProject held by · %s\nRecent commits · %s", out.Mission, out.CurrentStep, out.State, out.Version, out.GitHEAD, strings.Join(out.PassedGates, ", "), strings.Join(out.Pending, "; "), out.ImplementationComplete, out.Integrated, out.ProductionVerified, out.Accepted, out.Production, out.ActiveJob, out.NextAction, out.UserActionRequired, out.Holder, strings.Join(out.RecentCommits, " | "))
 	return out, nil
 }

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"mcpshka/internal/mcpserver"
 	"mcpshka/internal/perfbudget"
 	"mcpshka/internal/policy"
+	"mcpshka/internal/projectci"
 	"mcpshka/internal/quality"
 	"mcpshka/internal/releaseprep"
 	"mcpshka/internal/roadmaprun"
@@ -62,10 +64,20 @@ func main() {
 			log.Fatal("release artifact result unavailable; reconcile original job")
 		}
 	case forgeci.Sub:
-		if len(os.Args) != 5 {
-			log.Fatal("forge-ci requires provider, mode and commit")
+		if len(os.Args) != 5 && len(os.Args) != 6 {
+			log.Fatal("forge-ci requires provider, mode, commit [and project path]")
 		}
-		out, code, err := forgeci.Run(ctx, os.Args[2], os.Args[3], os.Args[4])
+		run := forgeci.Run
+		if len(os.Args) == 6 {
+			path := os.Args[5]
+			run = func(ctx context.Context, provider, mode, commit string) ([]byte, int, error) {
+				if provider != "gitverse" {
+					return nil, 2, errors.New("project CI runs on gitverse")
+				}
+				return projectci.Run(ctx, mode, commit, path)
+			}
+		}
+		out, code, err := run(ctx, os.Args[2], os.Args[3], os.Args[4])
 		if err != nil {
 			log.Fatal(err)
 		}

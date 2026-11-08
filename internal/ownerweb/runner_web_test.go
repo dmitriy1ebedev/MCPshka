@@ -1,6 +1,7 @@
 package ownerweb
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -63,5 +64,24 @@ func TestRunnerRoutes(t *testing.T) {
 	}
 	if rr := runnerCall(http.MethodPost, "/runner/poll", `{}`, reg.Key); rr.Code != http.StatusUnauthorized {
 		t.Fatalf("disabled runner polled: %d", rr.Code)
+	}
+}
+
+func TestCleanupAPIOnlyListedPlaces(t *testing.T) {
+	p, _ := newConnTestPortal(t)
+	if rr := post(t, p, "/connections/api/cleanup-apply", `{"id":"go-cache"}`, nil); rr.Code != http.StatusUnauthorized {
+		t.Fatalf("cleanup without Face ID: %d", rr.Code)
+	}
+	session := connLoginFlow(t, p)
+	var got []string
+	p.broker = func(_ context.Context, family string, args ...string) (json.RawMessage, error) {
+		got = append(got, family+" "+strings.Join(args, " "))
+		return []byte(`{"id":"docker","freed":1}`), nil
+	}
+	if rr := post(t, p, "/connections/api/cleanup-apply", `{"id":"/"}`, session); rr.Code != http.StatusBadRequest || len(got) != 0 {
+		t.Fatalf("unlisted cleanup: %d %v", rr.Code, got)
+	}
+	if rr := post(t, p, "/connections/api/cleanup-apply", `{"id":"docker"}`, session); rr.Code != 200 || got[0] != "cleanup apply docker" {
+		t.Fatalf("docker cleanup: %d %v", rr.Code, got)
 	}
 }

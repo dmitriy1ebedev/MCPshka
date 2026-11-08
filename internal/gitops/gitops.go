@@ -385,3 +385,27 @@ func runBounded(workdir string, timeout time.Duration, limit int, command string
 	total, truncated := stdout.Stats()
 	return stdout.Bytes(), stderr.Bytes(), total, truncated, err
 }
+
+// RecentCommits returns up to n "<short sha> <age> <subject>" lines of HEAD,
+// for reports that must say what was actually committed lately.
+func (s *Service) RecentCommits(path string, n int) ([]string, error) {
+	root, err := s.RepoRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	n = min(max(n, 1), 20)
+	out, stderr, _, _, err := runBounded(root, 3*time.Second, 8192, "git", "log", "-n", fmt.Sprint(n), "--format=%h %cr %s")
+	if err != nil {
+		return nil, commandError("git log", err, stderr)
+	}
+	var lines []string
+	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			if len(l) > 160 {
+				l = l[:160]
+			}
+			lines = append(lines, l)
+		}
+	}
+	return lines, nil
+}

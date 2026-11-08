@@ -4,10 +4,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/artifacts"
 	"mcpshka/internal/authn"
 	"mcpshka/internal/filesystem"
+	"os"
 	"path/filepath"
 )
 
@@ -102,29 +104,44 @@ func registerFilesystemTools(registry *toolRegistry, d *serverDeps) {
 
 	addTool(registry, &mcp.Tool{
 		Name:        "fs_write",
-		Description: "Create or SHA-pinned atomic replacement of a regular file within allowed roots. Accepts base64 data up to 64 KiB; refuses symlink destination or stale file. No delete or chmod.",
+		Description: "Create or SHA-pinned atomic replacement of a regular file within allowed roots; missing parent folders (up to 8) are created. Accepts base64 data up to 64 KiB; refuses symlink destination or stale file. No delete or chmod.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in FSWriteInput) (*mcp.CallToolResult, filesystem.AtomicWriteResult, error) {
 		payload := struct{ Path, ContentBase64, ExpectedSHA256, LeaseTokenSHA256 string }{in.Path, in.ContentBase64, in.ExpectedSHA256, holderTokenDigest(in.LeaseToken)}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "fs_write", payload, func() (filesystem.AtomicWriteResult, error) {
 			var result filesystem.AtomicWriteResult
-			err := manager.WithIdleProject(filepath.Dir(in.Path), func() error {
+			// A new file may need new folders (.gitverse/workflows): every check
+			// runs on the deepest existing folder, and only then are the missing
+			// ones created under it (08.11: ChatGPT and Claude got «lstat: no such file»).
+			anchor, missing := existingAnchor(filepath.Clean(in.Path))
+			err := manager.WithIdleProject(anchor, func() error {
 				apply := func() error {
+					if len(missing) > 0 {
+						if err := files.CanCreateIn(anchor); err != nil {
+							return err
+						}
+					}
+					if err := makeMissing(missing); err != nil {
+						return err
+					}
 					var writeErr error
 					result, writeErr = files.AtomicWrite(in.Path, in.ContentBase64, in.ExpectedSHA256)
+					if writeErr != nil {
+						removeMissing(missing)
+					}
 					return writeErr
 				}
 				if in.LeaseToken == "" {
-					if err := guard(filepath.Dir(in.Path), ""); err != nil {
+					if err := guard(anchor, ""); err != nil {
 						return err
 					}
 					return apply()
 				}
 				// Same holder path as fs_patch: workflow fencing still applies.
-				if err := pipelines.Guard(filepath.Dir(in.Path), ""); err != nil {
+				if err := pipelines.Guard(anchor, ""); err != nil {
 					return err
 				}
-				return leases.WithInteractiveHolder(filepath.Dir(in.Path), in.LeaseToken, apply)
+				return leases.WithInteractiveHolder(anchor, in.LeaseToken, apply)
 			})
 			return result, err
 		})
@@ -153,4 +170,42 @@ func holderTokenDigest(token string) string {
 	}
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
+}
+
+// existingAnchor returns the deepest existing folder above path and the
+// folders below it that must be created (outermost first, at most 8).
+func existingAnchor(path string) (string, []string) {
+	dir := filepath.Dir(path)
+	var missing []string
+	for len(missing) <= 8 {
+		if _, err := os.Lstat(dir); err == nil || !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		missing = append([]string{dir}, missing...)
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return dir, missing
+}
+
+func makeMissing(dirs []string) error {
+	if len(dirs) > 8 {
+		return errors.New("fs_write creates at most 8 new folders")
+	}
+	for i, d := range dirs {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			removeMissing(dirs[:i])
+			return err
+		}
+	}
+	return nil
+}
+
+func removeMissing(dirs []string) {
+	for i := len(dirs) - 1; i >= 0; i-- {
+		_ = os.Remove(dirs[i]) // only if still empty
+	}
 }

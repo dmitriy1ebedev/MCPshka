@@ -1,0 +1,308 @@
+// Package projectci moves full checks of any H96 project off the box: it
+// mirrors a committed main to a PRIVATE GitVerse repository of the same name
+// (created on first use, never public — owner 08.11: «приватные всегда»),
+// where the project's own .gitverse/workflows run, and reads the result back.
+// It is a mirror: H96 holds the history, so GitVerse main is set exactly to
+// the commit (forced, owner 08.11 — clean mirrors, no divergence). MCPshka's
+// own protected main is not a mirror and never goes through here.
+// A public repository is refused, never pushed.
+package projectci
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	Owner     = "dmitriy_1ebedev"
+	maxBody   = 1 << 20
+	accept    = "application/vnd.gitverse.object+json;version=1"
+	userAgent = "mcpshka-project-ci"
+)
+
+var (
+	API       = "https://api.gitverse.ru"
+	GitHost   = "https://gitverse.ru"
+	TokenFile = "/var/lib/mcpshka/gitverse/api_token"
+	nameRE    = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	shaRE     = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	// Protected has its own pipeline (forge_ci, integration gate).
+	Protected = map[string]bool{"mcpshka": true}
+)
+
+// Client talks to GitVerse; fields are replaceable in tests.
+type Client struct {
+	HTTP  *http.Client
+	Token func() (string, error)
+	Git   func(ctx context.Context, dir string, env []string, args ...string) ([]byte, error)
+}
+
+func New() *Client {
+	return &Client{
+		HTTP: &http.Client{Timeout: 30 * time.Second},
+		Token: func() (string, error) {
+			raw, err := os.ReadFile(TokenFile)
+			if err != nil {
+				return "", errors.New("GitVerse token unavailable: add it on «Подключения»")
+			}
+			return strings.TrimSpace(string(raw)), nil
+		},
+		Git: func(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+			cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+			cmd.Env = append(os.Environ(), env...)
+			return cmd.CombinedOutput()
+		},
+	}
+}
+
+// RepoName is the GitVerse repository for a project directory.
+func RepoName(root string) (string, error) {
+	name := strings.ToLower(filepath.Base(filepath.Clean(root)))
+	if filepath.Dir(filepath.Clean(root)) != "/root/repos" || !nameRE.MatchString(name) {
+		return "", errors.New("path must be a project directly under /root/repos")
+	}
+	if Protected[name] {
+		return "", errors.New("MCPshka itself uses forge_ci and the integration gate, not project_ci")
+	}
+	return name, nil
+}
+
+type Repo struct {
+	Name          string `json:"name"`
+	Private       bool   `json:"private"`
+	HTMLURL       string `json:"html_url"`
+	DefaultBranch string `json:"default_branch"`
+}
+
+func (c *Client) call(ctx context.Context, method, path string, body any, out any) (int, error) {
+	tok, err := c.Token()
+	if err != nil {
+		return 0, err
+	}
+	var rd io.Reader
+	if body != nil {
+		raw, _ := json.Marshal(body)
+		rd = bytes.NewReader(raw)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, API+path, rd)
+	if err != nil {
+		return 0, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Accept", accept)
+	req.Header.Set("User-Agent", userAgent)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	if resp.StatusCode >= 300 {
+		return resp.StatusCode, fmt.Errorf("gitverse %s %s: HTTP %d", method, path, resp.StatusCode)
+	}
+	if out != nil {
+		return resp.StatusCode, json.Unmarshal(raw, out)
+	}
+	return resp.StatusCode, nil
+}
+
+// Ensure returns the private repository, creating it when missing. An
+// existing public repository is refused: project code never goes public.
+func (c *Client) Ensure(ctx context.Context, name string) (Repo, bool, error) {
+	var r Repo
+	code, err := c.call(ctx, http.MethodGet, "/repos/"+Owner+"/"+name, nil, &r)
+	created := false
+	if code == http.StatusNotFound {
+		created = true
+		_, err = c.call(ctx, http.MethodPost, "/user/repos", map[string]any{"name": name, "private": true, "description": "Зеркало проекта H96 для CI (MCPshka)"}, &r)
+	}
+	if err != nil {
+		return r, created, err
+	}
+	if !r.Private {
+		return r, created, fmt.Errorf("GitVerse repository %s/%s is PUBLIC: refusing to push; make it private first", Owner, name)
+	}
+	if created && r.DefaultBranch != "main" {
+		_, _ = c.call(ctx, http.MethodPatch, "/repos/"+Owner+"/"+name, map[string]any{"default_branch": "main", "private": true}, nil)
+	}
+	return r, created, nil
+}
+
+// PublishResult reports one mirror push.
+type PublishResult struct {
+	Repository string `json:"repository"`
+	URL        string `json:"url"`
+	Private    bool   `json:"private"`
+	Created    bool   `json:"created"`
+	Commit     string `json:"commit"`
+	Workflow   bool   `json:"workflow"`
+	Output     string `json:"output,omitempty"`
+	Next       string `json:"next"`
+}
+
+// Publish sets the mirror's main to exactly commit.
+func (c *Client) Publish(ctx context.Context, root, commit string) (PublishResult, error) {
+	name, err := RepoName(root)
+	if err != nil {
+		return PublishResult{}, err
+	}
+	if commit == "" {
+		out, err := c.Git(ctx, root, nil, "rev-parse", "HEAD")
+		if err != nil {
+			return PublishResult{}, fmt.Errorf("git rev-parse: %s", strings.TrimSpace(string(out)))
+		}
+		commit = strings.TrimSpace(string(out))
+	}
+	if !shaRE.MatchString(commit) {
+		return PublishResult{}, errors.New("commit must be a full 40-hex SHA")
+	}
+	repo, created, err := c.Ensure(ctx, name)
+	if err != nil {
+		return PublishResult{}, err
+	}
+	res := PublishResult{Repository: Owner + "/" + name, URL: repo.HTMLURL, Private: repo.Private, Created: created, Commit: commit}
+	_, werr := c.Git(ctx, root, nil, "cat-file", "-e", commit+":.gitverse/workflows")
+	res.Workflow = werr == nil
+	tok, err := c.Token()
+	if err != nil {
+		return res, err
+	}
+	helper := `credential.helper=!f(){ echo username=` + Owner + `; printf 'password=%s\n' "$MCPSHKA_GV_TOKEN"; }; f`
+	out, err := c.Git(ctx, root, []string{"MCPSHKA_GV_TOKEN=" + tok, "GIT_TERMINAL_PROMPT=0"},
+		"-c", "credential.helper=", "-c", helper, "push", GitHost+"/"+Owner+"/"+name+".git", "+"+commit+":refs/heads/main")
+	res.Output = bounded(strings.ReplaceAll(string(out), tok, "***"), 2048)
+	if err != nil {
+		return res, fmt.Errorf("git push: %v", err)
+	}
+	res.Next = "project_ci_status path=" + root + " commit=" + commit + " every ~60 s"
+	if !res.Workflow {
+		res.Next = "no .gitverse/workflows in this commit: CI will not start. Add .gitverse/workflows/ci.yml (on: push to main), commit, publish again"
+	}
+	return res, nil
+}
+
+// Status is the CI verdict for one commit.
+type Status struct {
+	Repository string            `json:"repository"`
+	Commit     string            `json:"commit"`
+	State      string            `json:"state"` // NO_RUN, RUNNING, PASS, FAIL
+	RunID      int64             `json:"run_id,omitempty"`
+	Jobs       map[string]string `json:"jobs,omitempty"`
+	URL        string            `json:"url,omitempty"`
+	Trust      string            `json:"trust"`
+}
+
+type run struct {
+	ID        int64  `json:"id"`
+	CommitSHA string `json:"commit_sha"`
+	HeadSHA   string `json:"head_sha"`
+	Status    string `json:"status"`
+}
+
+// Verdict maps one GitVerse status word.
+func Verdict(s string) string {
+	switch strings.ToLower(s) {
+	case "success", "completed_success", "passed":
+		return "PASS"
+	case "failure", "failed", "error", "cancelled", "canceled", "timed_out", "skipped_failure":
+		return "FAIL"
+	}
+	return "RUNNING"
+}
+
+// ReadStatus finds the newest run for commit and its jobs.
+func (c *Client) ReadStatus(ctx context.Context, root, commit string) (Status, error) {
+	name, err := RepoName(root)
+	if err != nil {
+		return Status{}, err
+	}
+	if !shaRE.MatchString(commit) {
+		return Status{}, errors.New("commit must be a full 40-hex SHA")
+	}
+	st := Status{Repository: Owner + "/" + name, Commit: commit, State: "NO_RUN", Trust: "CI evidence from GitVerse"}
+	var listing struct {
+		WorkflowRuns []run `json:"workflow_runs"`
+	}
+	if _, err := c.call(ctx, http.MethodGet, "/repos/"+Owner+"/"+name+"/actions/runs?per_page=50", nil, &listing); err != nil {
+		return st, err
+	}
+	var latest run
+	for _, r := range listing.WorkflowRuns {
+		if (r.CommitSHA == commit || r.HeadSHA == commit) && r.ID > latest.ID {
+			latest = r
+		}
+	}
+	if latest.ID == 0 {
+		return st, nil
+	}
+	st.RunID, st.State = latest.ID, Verdict(latest.Status)
+	st.URL = GitHost + "/" + Owner + "/" + name + "/tasktracker"
+	var jobs struct {
+		Jobs []struct {
+			Name   string `json:"name"`
+			Status string `json:"status"`
+		} `json:"jobs"`
+	}
+	if _, err := c.call(ctx, http.MethodGet, "/repos/"+Owner+"/"+name+"/actions/runs/"+strconv.FormatInt(latest.ID, 10)+"/jobs", nil, &jobs); err == nil && len(jobs.Jobs) > 0 {
+		st.Jobs = map[string]string{}
+		state := "PASS"
+		for _, j := range jobs.Jobs {
+			st.Jobs[j.Name] = j.Status
+			switch Verdict(j.Status) {
+			case "FAIL":
+				state = "FAIL"
+			case "RUNNING":
+				if state != "FAIL" {
+					state = "RUNNING"
+				}
+			}
+		}
+		st.State = state
+	}
+	return st, nil
+}
+
+func bounded(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if len(s) > n {
+		return s[len(s)-n:]
+	}
+	return s
+}
+
+// Run is the forge-ci job entry for another project: mode publish or status.
+// It prints one JSON line; exit 1 only when the observation itself failed.
+func Run(ctx context.Context, mode, commit, root string) ([]byte, int, error) {
+	c := New()
+	var v any
+	var err error
+	switch mode {
+	case "publish":
+		v, err = c.Publish(ctx, root, commit)
+	case "status":
+		v, err = c.ReadStatus(ctx, root, commit)
+	default:
+		return nil, 2, errors.New("project CI modes: publish, status")
+	}
+	if err != nil {
+		raw, _ := json.Marshal(map[string]any{"error": err.Error(), "result": v})
+		return raw, 1, nil
+	}
+	raw, err := json.Marshal(v)
+	return raw, 0, err
+}

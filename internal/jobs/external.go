@@ -36,6 +36,10 @@ type ExternalObservation struct {
 type ExternalBinding struct {
 	Runtime string          `json:"runtime"`
 	Binding json.RawMessage `json:"binding"`
+	// Cancel is sticky: a cancel that arrives while the sandbox is still being
+	// prepared cannot fence anything yet, so every later observation carries
+	// it until the job is terminal (08.11: a cancelled full test launched anyway).
+	Cancel bool `json:"cancel_requested,omitempty"`
 }
 
 func (m *Manager) SetExternalRuntime(r ExternalRuntime) {
@@ -146,6 +150,10 @@ func (m *Manager) startExternal(r ExternalRuntime, id, command string, args []st
 
 // Caller holds m.mu. Runtime observations must be bounded by the backend.
 func (m *Manager) observeExternal(j *Job, cancel bool) (Snapshot, error) {
+	if cancel && !isTerminal(j.State) {
+		j.External.Cancel = true
+	}
+	cancel = j.External.Cancel
 	if j.externalStarting {
 		return snapshot(j), nil
 	}
@@ -220,7 +228,7 @@ func cloneExternal(b *ExternalBinding) *ExternalBinding {
 	if b == nil {
 		return nil
 	}
-	return &ExternalBinding{Runtime: b.Runtime, Binding: append(json.RawMessage(nil), b.Binding...)}
+	return &ExternalBinding{Runtime: b.Runtime, Binding: append(json.RawMessage(nil), b.Binding...), Cancel: b.Cancel}
 }
 
 func validExternal(b *ExternalBinding) bool {

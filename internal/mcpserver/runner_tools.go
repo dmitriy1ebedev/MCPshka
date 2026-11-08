@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -18,6 +19,7 @@ type RunnerTaskInput struct {
 	Profile        string   `json:"profile" jsonschema:"go-test | go-vet | go-build"`
 	Packages       []string `json:"packages,omitempty" jsonschema:"Go packages like ./internal/x or ./...; default ./..."`
 	TimeoutSeconds int      `json:"timeout_seconds,omitempty" jsonschema:"default 3600, max 10800"`
+	IdempotencyKey string   `json:"idempotency_key" jsonschema:"required; repeat the same key after a lost reply to get the same job"`
 }
 
 type RunnerStatusInput struct {
@@ -40,6 +42,12 @@ func registerRunnerTools(r *toolRegistry, hub *runnerhub.Hub) {
 		Description: "Run a heavy check (go test/vet/build) of a pinned commit on an external pull runner — a cloud IDE (GigaIDE Cloud, Codespaces) or laptop the owner registered — instead of loading H96. Returns job_id at once; poll runner_status. If no runner takes it within 10 min the job ends NO_RUNNER: then use project_test on H96. Commit first (project_commit); only committed code runs.",
 		Annotations: &mcp.ToolAnnotations{OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in RunnerTaskInput) (*mcp.CallToolResult, RunnerStatusResult, error) {
+		if strings.TrimSpace(in.IdempotencyKey) == "" {
+			return nil, RunnerStatusResult{}, errors.New("idempotency_key is required")
+		}
+		if prev, ok := hub.ByKey(in.IdempotencyKey); ok {
+			return nil, RunnerStatusResult{Job: &prev, Hint: "same idempotency_key: this is the job created earlier. " + runnerHint}, nil
+		}
 		root := filepath.Clean(in.Path)
 		if filepath.Dir(root) != "/root/repos" {
 			return nil, RunnerStatusResult{}, errors.New("path must be a project directly under /root/repos")
@@ -48,7 +56,7 @@ func registerRunnerTools(r *toolRegistry, hub *runnerhub.Hub) {
 		if err != nil {
 			return nil, RunnerStatusResult{}, err
 		}
-		job.ID = runnerhub.NewJobID()
+		job.ID, job.KeyHash = runnerhub.NewJobID(), runnerhub.KeyDigest(in.IdempotencyKey)
 		actx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 		defer cancel()
 		if err := hub.Archive(actx, job); err != nil {
