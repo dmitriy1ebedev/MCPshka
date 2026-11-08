@@ -116,7 +116,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		return runWifiScan(ctx, args)
 	}
 	if family == "diag-observer" {
-		return runDiagObserver(args)
+		return runDiagObserver(ctx, args)
 	}
 	if family == "docker-smoke" {
 		return runDockerSmoke(ctx, args)

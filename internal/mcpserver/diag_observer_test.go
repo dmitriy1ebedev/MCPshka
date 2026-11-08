@@ -2,34 +2,27 @@ package mcpserver
 
 import (
 	"context"
-	"os"
-	"path/filepath"
+	"strings"
 	"testing"
 )
 
 func TestDIAGObserverViews(t *testing.T) {
-	status := []byte(`{"state":"OK"}`)
-	read := func(context.Context) ([]byte, error) { return status, nil }
-	out, err := diagObserver(context.Background(), DIAGObserverInput{}, read)
-	if err != nil || out["view"] != "status" || out["status"].(map[string]any)["state"] != "OK" {
-		t.Fatalf("%v %v", out, err)
+	var got []string
+	broker := func(_ context.Context, args ...string) ([]byte, error) {
+		got = args
+		return []byte(`{"state":"OK"}`), nil
+	}
+	out, err := diagObserver(context.Background(), DIAGObserverInput{}, broker)
+	if err != nil || out["view"] != "status" || len(got) != 0 {
+		t.Fatalf("%v %v %v", out, err, got)
+	}
+	out, err = diagObserver(context.Background(), DIAGObserverInput{View: "incidents", Window: "30m"}, broker)
+	if err != nil || strings.Join(got, " ") != "incidents 30m" || out["window"] != "30m" {
+		t.Fatalf("%v %v %v", out, err, got)
 	}
 	for _, in := range []DIAGObserverInput{{View: "shell"}, {View: "baseline", Window: "45m; rm"}} {
-		if _, err := diagObserver(context.Background(), in, read); err == nil {
+		if _, err := diagObserver(context.Background(), in, broker); err == nil {
 			t.Fatalf("%+v must be refused", in)
 		}
-	}
-	fake := filepath.Join(t.TempDir(), "diag")
-	os.WriteFile(fake, []byte("#!/bin/sh\necho \"{\\\"argv\\\":\\\"$*\\\"}\"\nexit 3\n"), 0700)
-	old := diagBin
-	diagBin = fake
-	defer func() { diagBin = old }()
-	out, err = diagObserver(context.Background(), DIAGObserverInput{View: "incidents", Window: "30m"}, read)
-	if err != nil {
-		t.Fatal(err)
-	}
-	argv := out["result"].(map[string]any)["argv"].(string)
-	if argv[:16] != "incidents --json" || out["window"] != "30m" {
-		t.Fatalf("argv %q", argv)
 	}
 }

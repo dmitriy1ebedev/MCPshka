@@ -68,3 +68,38 @@ func TestRuntimeBindsFollowOwnerAllowlistOnly(t *testing.T) {
 		t.Fatal("bind over sandbox system path accepted")
 	}
 }
+
+// MCP-146: a project's own untracked data needs no owner allowlist entry, but
+// .git, the repository root and links out of it stay closed.
+func TestRuntimeBindsAllowTestedRepositoryData(t *testing.T) {
+	base := t.TempDir()
+	saved := sandboxReservedPaths
+	sandboxReservedPaths = []string{"/workspace", "/usr"}
+	defer func() { sandboxReservedPaths = saved }()
+	repo := filepath.Join(base, "repos/nfsu2")
+	engine := filepath.Join(repo, "private/engine")
+	outside := filepath.Join(base, "secret")
+	for _, d := range []string{engine, filepath.Join(repo, ".git/objects"), outside} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	escape := filepath.Join(repo, "private/escape")
+	if err := os.Symlink(outside, escape); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(base, "absent.allow")
+	if binds, err := ResolveRuntimeBinds([]string{engine}, missing, repo); err != nil || len(binds) != 1 || binds[0].Target != engine {
+		t.Fatal("repository data refused", binds, err)
+	}
+	for _, p := range []string{repo, filepath.Join(repo, ".git/objects"), escape, outside} {
+		if _, err := ResolveRuntimeBinds([]string{p}, missing, repo); err == nil {
+			t.Fatal("accepted", p)
+		} else if !strings.Contains(err.Error(), "RUNTIME_PATH") {
+			t.Fatal("refusal without a reason code", p, err)
+		}
+	}
+	if _, err := ResolveRuntimeBinds([]string{engine}, missing); err == nil {
+		t.Fatal("repository data accepted without the repository")
+	}
+}

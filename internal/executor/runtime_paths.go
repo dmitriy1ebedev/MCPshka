@@ -2,6 +2,7 @@ package executor
 
 import (
 	"bufio"
+	"mcpshka/internal/failure"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -112,36 +113,53 @@ func underAny(p string, prefixes []string) bool {
 }
 
 // ResolveRuntimeBinds turns profile paths into checked host directories: the
-// declared path and its symlink-resolved target must both fall under an
-// allowlisted prefix and the target must be a real directory.
-func ResolveRuntimeBinds(paths []string, allowlist string) ([]RuntimeBind, error) {
+// declared path and its symlink-resolved target must both fall under the
+// tested repository (its own untracked data, e.g. private/, never .git) or an
+// allowlisted prefix, and the target must be a real directory (MCP-146: an
+// empty owner list rejected a project's own private engine without a reason).
+func ResolveRuntimeBinds(paths []string, allowlist string, repo ...string) ([]RuntimeBind, error) {
 	if len(paths) == 0 {
 		return nil, nil
 	}
+	const site = "executor.ResolveRuntimeBinds"
 	if len(paths) > maxRuntimeBinds {
-		return nil, ErrHold
+		return nil, Hold(failure.PolicyDenied, "RUNTIME_PATHS_TOO_MANY", site, "at most 8 runtime_paths", nil)
 	}
 	prefixes, err := readRuntimeAllowlist(allowlist)
-	if err != nil || len(prefixes) == 0 {
-		return nil, ErrHold
+	if err != nil {
+		return nil, Hold(failure.PolicyDenied, "RUNTIME_ALLOWLIST_UNTRUSTED", site, allowlist+" must be a root-owned regular file of clean absolute prefixes", err)
+	}
+	var own []string
+	for _, r := range repo {
+		if cleanAbs(r) {
+			own = append(own, r)
+		}
+	}
+	allowed := func(p string) bool {
+		for _, r := range own {
+			if strings.HasPrefix(p, r+"/") && !underAny(p, []string{r + "/.git"}) {
+				return true
+			}
+		}
+		return underAny(p, prefixes)
 	}
 	var out []RuntimeBind
 	for _, p := range paths {
-		if !cleanAbs(p) || !underAny(p, prefixes) {
-			return nil, ErrHold
+		if !cleanAbs(p) || !allowed(p) {
+			return nil, Hold(failure.PolicyDenied, "RUNTIME_PATH_NOT_ALLOWED", site, "runtime path "+p+" is outside the tested repository and "+allowlist, nil)
 		}
 		target, err := filepath.EvalSymlinks(p)
-		if err != nil || !underAny(target, prefixes) {
-			return nil, ErrHold
+		if err != nil || !allowed(target) {
+			return nil, Hold(failure.PolicyDenied, "RUNTIME_PATH_ESCAPES", site, "runtime path "+p+" is missing or resolves outside the allowed prefixes", err)
 		}
 		info, err := os.Stat(target)
 		if err != nil || !info.IsDir() {
-			return nil, ErrHold
+			return nil, Hold(failure.PolicyDenied, "RUNTIME_PATH_NOT_DIR", site, "runtime path "+p+" must be a directory", err)
 		}
 		out = append(out, RuntimeBind{Path: p, Target: target})
 	}
 	if !validRuntimeBinds(out) {
-		return nil, ErrHold
+		return nil, Hold(failure.PolicyDenied, "RUNTIME_PATH_RESERVED", site, "runtime paths must be distinct and must not cover sandbox paths", nil)
 	}
 	return out, nil
 }

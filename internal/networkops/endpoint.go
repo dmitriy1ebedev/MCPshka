@@ -3,12 +3,14 @@ package networkops
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os/exec"
 	"strings"
 	"time"
 )
@@ -46,9 +48,9 @@ var endpointResolvers = map[string]string{
 
 // ProbeEndpoint resolves rawURL through via, dials the first address with the
 // original name as SNI/Host and reports DNS, TLS and HTTP status separately.
-func ProbeEndpoint(ctx context.Context, rawURL, via string) (EndpointProbe, error) {
-	u, err := url.Parse(strings.TrimSpace(rawURL))
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil {
+func ProbeEndpoint(ctx context.Context, rawURL, via string) (out EndpointProbe, err error) {
+	u, perr := url.Parse(strings.TrimSpace(rawURL))
+	if perr != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil {
 		return EndpointProbe{}, errors.New("url must be http(s)://host[:port][/path] without credentials")
 	}
 	host := strings.ToLower(u.Hostname())
@@ -69,7 +71,7 @@ func ProbeEndpoint(ctx context.Context, rawURL, via string) (EndpointProbe, erro
 	if port == "" {
 		port = map[string]string{"https": "443", "http": "80"}[u.Scheme]
 	}
-	out := EndpointProbe{URL: u.String(), Via: via, Resolver: server}
+	out = EndpointProbe{URL: u.String(), Via: via, Resolver: server}
 	if server == "" {
 		out.Resolver = "system"
 	}
@@ -78,7 +80,18 @@ func ProbeEndpoint(ctx context.Context, rawURL, via string) (EndpointProbe, erro
 	start := time.Now()
 	defer func() { out.TotalMs = time.Since(start).Milliseconds() }()
 
-	addrs, err := resolveVia(ctx, host, server)
+	var addrs []string
+	if via == "tailnet" {
+		// The local resolver intercepts even 100.100.100.100:53 and answers
+		// with the LAN address; tailscaled's own peer table is authoritative.
+		addrs, err = tailnetLookup(ctx, host)
+		if err == nil {
+			out.Resolver = "tailscale status"
+		}
+	}
+	if len(addrs) == 0 {
+		addrs, err = resolveVia(ctx, host, server)
+	}
 	out.DNSMillis = time.Since(start).Milliseconds()
 	if err != nil || len(addrs) == 0 {
 		out.Stage, out.Error = "dns", fmt.Sprint("resolve: ", err)
@@ -133,6 +146,53 @@ func ownEndpoint(host string) error {
 		}
 	}
 	return errors.New("endpoint_probe checks only own endpoints: *.ts.net names or private/tailnet/loopback addresses")
+}
+
+var tailscaleStatus = func(ctx context.Context) ([]byte, error) {
+	return exec.CommandContext(ctx, "/usr/bin/tailscale", "status", "--json").Output()
+}
+
+// tailnetLookup maps a MagicDNS name to its IPv4 tailnet address from
+// tailscaled's own status (self and peers).
+func tailnetLookup(ctx context.Context, host string) ([]string, error) {
+	raw, err := tailscaleStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var st struct {
+		Self *struct {
+			DNSName      string
+			TailscaleIPs []string
+		}
+		Peer map[string]struct {
+			DNSName      string
+			TailscaleIPs []string
+		}
+	}
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return nil, err
+	}
+	nodes := []struct {
+		DNSName      string
+		TailscaleIPs []string
+	}{}
+	if st.Self != nil {
+		nodes = append(nodes, *st.Self)
+	}
+	for _, p := range st.Peer {
+		nodes = append(nodes, p)
+	}
+	for _, n := range nodes {
+		if strings.TrimSuffix(strings.ToLower(n.DNSName), ".") != host {
+			continue
+		}
+		for _, ip := range n.TailscaleIPs {
+			if a, err := netip.ParseAddr(ip); err == nil && a.Is4() {
+				return []string{ip}, nil
+			}
+		}
+	}
+	return nil, errors.New("name not in tailnet status")
 }
 
 func resolveVia(ctx context.Context, host, server string) ([]string, error) {

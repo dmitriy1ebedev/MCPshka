@@ -121,8 +121,9 @@ func recipePrepareServiceArgs(args []string) (string, []string, error) {
 	unit := "mcpshka-recipe-prepare-" + shaHex(raw)[:32]
 	// The fixed parent bind preserves evidence of child symlinks. Only the
 	// trusted constructor sees these read-only repositories; it runs no recipe.
+	// Stdout is unused; stderr carries the refusal (it inherited null, MCP-146).
 	command := []string{"--unit=" + unit, "--no-block", "--quiet",
-		"--property=StandardOutput=null", "--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
+		"--property=StandardOutput=null", "--property=StandardError=journal", "--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
 		// Preparation has its own bounded lifetime, outside the broker RPC.
 		"--property=RuntimeMaxSec=95s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=256M", "--property=CPUQuota=100%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=134217728",
 		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=PrivateNetwork=yes",
