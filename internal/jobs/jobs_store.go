@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"mcpshka/internal/audit"
-	"mcpshka/internal/policy"
 )
 
 func (m *Manager) Reap(retention time.Duration, now time.Time) (int, error) {

@@ -7,8 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-
-	"mcpshka/internal/policy"
 )
 
 // HandoffArtifact records an immutable content-addressed transfer between AI sessions.
