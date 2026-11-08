@@ -34,6 +34,8 @@ func TestMissionControllerToolsLifecycleAndReplay(t *testing.T) {
 			return map[string]any{"done": false}, nil
 		case "project_context":
 			return map[string]any{}, nil
+		case "project_lease_status":
+			return map[string]any{"held": false}, nil
 		default:
 			t.Fatalf("unexpected effect: %s", name)
 			return nil, nil

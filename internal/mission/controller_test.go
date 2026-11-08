@@ -61,6 +61,8 @@ func controllerFixture(t *testing.T) *missionFixture {
 			out = map[string]any{"code": "OK", "revision": strings.Repeat("a", 64), "candidates": []any{map[string]any{"name": args["goal"], "permission_granted": true, "input_schema": map[string]any{"type": "object"}}}}
 		case "project_context":
 			out = map[string]any{}
+		case "project_lease_status":
+			out = map[string]any{"held": true, "owner": "chatgpt-diag"}
 		case "capability_preflight":
 			out = map[string]any{"verdict": "ready"}
 		case "acceptance_status":
@@ -271,6 +273,10 @@ func TestControllerReportAndReadOnlyStatus(t *testing.T) {
 	}
 	if report.Mission != s.ID || report.CurrentStep != "P1" || report.GitHEAD != f.head || report.Production != "UNKNOWN" {
 		t.Fatal(report)
+	}
+	// Both chats must see who drives the project and what landed (08.11).
+	if report.Holder != "chatgpt-diag" || len(report.RecentCommits) != 1 || !strings.Contains(report.RecentCommits[0], "fixture") || !strings.Contains(report.Text, "Project held by · chatgpt-diag") {
+		t.Fatalf("holder/commits: %q %v", report.Holder, report.RecentCommits)
 	}
 	after, _ := f.service.db.Get("missions/" + s.ID + ".json")
 	if string(after) != string(before) {
