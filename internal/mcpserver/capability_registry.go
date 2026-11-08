@@ -356,6 +356,10 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 			if !r.capabilityAvailable(ctx, t) {
 				continue
 			}
+			// A superseded duplicate answers only its exact name.
+			if _, old := supersededTools[name]; old && goal != name {
+				continue
+			}
 			score := 0
 			if goal == name {
 				matches = []match{{name, 10000}}

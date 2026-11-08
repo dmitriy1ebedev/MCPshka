@@ -161,10 +161,10 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 				continue
 			}
 			if docker.RestartAllowed(c.Name) {
-				p.Action = &TriageAction{Tool: "docker_restart", Args: map[string]any{"name": c.Name}, Approval: "none"}
+				p.Action = &TriageAction{Tool: "docker_action", Args: map[string]any{"container": c.Name, "action": "restart"}, Approval: "none"}
 				p.Note = "read docker_logs first if it fails again within minutes"
 			} else {
-				p.Action = &TriageAction{Tool: "docker_logs", Args: map[string]any{"name": c.Name}, Approval: "none"}
+				p.Action = &TriageAction{Tool: "docker_logs", Args: map[string]any{"container": c.Name}, Approval: "none"}
 				p.Note = "not in the restart allowlist; the owner decides"
 			}
 			add(p)
@@ -185,9 +185,9 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 				p.Action = &TriageAction{Tool: "journal_read", Args: map[string]any{"service": s.Service}, Approval: "none"}
 				p.Note = "the unit keeps failing on start; fix the cause above before restarting"
 			} else if services.RestartAllowed(s.Service) {
-				p.Action = &TriageAction{Tool: "service_restart", Args: map[string]any{"name": s.Service}, Approval: "none"}
+				p.Action = &TriageAction{Tool: "service_action", Args: map[string]any{"service": s.Service, "action": "restart"}, Approval: "none"}
 			} else {
-				p.Action = &TriageAction{Tool: "service_logs", Args: map[string]any{"name": s.Service}, Approval: "none"}
+				p.Action = &TriageAction{Tool: "journal_read", Args: map[string]any{"service": s.Service}, Approval: "none"}
 				p.Note = "not in the restart allowlist; the owner decides"
 			}
 			add(p)

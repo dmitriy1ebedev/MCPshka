@@ -31,6 +31,9 @@ var ownFaceIDGrant = map[string]bool{"approved_task_execute": true}
 func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error)) {
 	r.catalogMu.Lock()
 	defer r.catalogMu.Unlock()
+	if note := supersededNote(tool.Name); note != "" && !strings.HasPrefix(tool.Description, note) {
+		tool.Description = note + tool.Description
+	}
 	readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
 	captureCapabilityLocked[In, Out](r, tool)
 	r.tools[tool.Name] = readOnly
