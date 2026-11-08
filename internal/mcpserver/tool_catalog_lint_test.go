@@ -68,7 +68,7 @@ func TestToolCatalogLint(t *testing.T) {
 		}
 	}
 
-	action := regexp.MustCompile(`(?s)(?:Action|TriageAction)\{Tool:\s*"([a-z_]+)"([^\n]{0,400})`)
+	action := regexp.MustCompile(`(?s)\bTool:\s*"([a-z]+_[a-z_]+)"(.{0,600})`)
 	argMap := regexp.MustCompile(`^[^}]*?(?:Args|Arguments):\s*map\[string\]any\{([^}]*)\}`)
 	argKey := regexp.MustCompile(`"([a-z_]+)":`)
 	jsonHint := regexp.MustCompile(`"tool\\?"\s*:\s*\\?"([a-z]+_[a-z_]+)`)
@@ -115,9 +115,9 @@ func TestToolCatalogLint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// 36 literal next steps and 4 JSON hints on 08.11; far fewer means the
+	// ~65 Tool: fields and a few JSON hints on 08.11; far fewer means the
 	// scan stopped matching, not that the code got cleaner.
-	if checked < 30 {
+	if checked < 50 {
 		t.Fatalf("lint saw only %d next-step links; the source scan is broken", checked)
 	}
 }
