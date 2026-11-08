@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mcpshka/internal/ownerweb"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -261,17 +262,18 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 	// Optional Face ID portal has a separate socket. MCP is reachable there
 	// only through the OAuth connector (MCPSHKA_OAUTH_ISSUER), never with the
 	// static bearer tokens. A missing origin disables the listener entirely.
-	connector, err := newOAuthServer(manager.Database(), authenticator, mcpHandler)
+	ownerweb.ContinueApproval, ownerweb.IssuesAPI, ownerweb.IssuesPage = continuePortalApproval, issuesAPI, issuesPage
+	connector, err := ownerweb.NewOAuthServer(manager.Database(), authenticator, mcpHandler)
 	if err != nil {
 		return fmt.Errorf("OAuth connector setup: %w", err)
 	}
-	portalListener, err := openPasskeyListener()
+	portalListener, err := ownerweb.OpenPasskeyListener()
 	if err != nil {
 		return fmt.Errorf("passkey listener setup: %w", err)
 	}
 	var portalHandler http.Handler
 	if portalListener != nil {
-		portalHandler = passkeyOnlyHandler(connector)
+		portalHandler = ownerweb.PasskeyOnlyHandler(connector)
 	}
 	return mcptransport.Serve(ctx, addr, mainHandler, portalListener, portalHandler)
 }

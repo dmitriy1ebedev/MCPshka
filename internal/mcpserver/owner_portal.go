@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"mcpshka/internal/ownerweb"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -36,7 +37,7 @@ func registerOwnerPortal(r *toolRegistry, collector *healthlayer.Collector) {
 		}
 		out.Indicators = portal.Indicators(sources)
 		out.Links = portal.Links(ctx)
-		if origin, err := originConfigured(); err == nil {
+		if origin, err := ownerweb.OriginConfigured(); err == nil {
 			// «Подключения»: tokens, clouds and agent sign-in from the phone.
 			out.Links = append(out.Links, portal.Link{Mode: "PUBLIC", URL: origin + "/connections", Label: "Подключения: токены, облака, вход агентов (Face ID)"})
 		}

@@ -1,4 +1,4 @@
-package mcpserver
+package ownerweb
 
 import (
 	"context"
@@ -19,7 +19,7 @@ import (
 	"mcpshka/internal/statestore"
 )
 
-func oauthFixture(t *testing.T) (*oauthServer, *http.ServeMux, *[]string, *string) {
+func oauthFixture(t *testing.T) (*OAuthServer, *http.ServeMux, *[]string, *string) {
 	t.Helper()
 	db, err := statestore.Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {
@@ -41,7 +41,7 @@ func oauthFixture(t *testing.T) (*oauthServer, *http.ServeMux, *[]string, *strin
 		seen = id.ID + "/" + id.Source
 	})
 	calls := []string{}
-	o := &oauthServer{db: db, issuer: "https://h.example", identity: "owner", auth: auth, mcp: mcp, now: time.Now,
+	o := &OAuthServer{db: db, issuer: "https://h.example", identity: "owner", auth: auth, mcp: mcp, now: time.Now,
 		broker: func(_ context.Context, args ...string) (json.RawMessage, error) {
 			calls = append(calls, args[0])
 			if args[0] == "connector-consume" && len(calls) > 2 {

@@ -1,4 +1,4 @@
-package mcpserver
+package ownerweb
 
 import (
 	"context"
@@ -37,7 +37,7 @@ var storageAppsPath = "/var/lib/mcpshka/secrets/storage-oauth.json"
 
 const storageConnectTTL = 10 * time.Minute
 
-type storageOAuthApp struct {
+type StorageOAuthApp struct {
 	ClientID     string `json:"client_id"`
 	ClientSecret string `json:"client_secret"`
 }
@@ -96,8 +96,8 @@ func storageVaultAccept(ctx context.Context, provider, owner, token string) erro
 	return nil
 }
 
-func loadStorageApps() (map[string]storageOAuthApp, error) {
-	apps := map[string]storageOAuthApp{}
+func LoadStorageApps() (map[string]StorageOAuthApp, error) {
+	apps := map[string]StorageOAuthApp{}
 	raw, err := os.ReadFile(storageAppsPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return apps, nil
@@ -111,14 +111,14 @@ func loadStorageApps() (map[string]storageOAuthApp, error) {
 	return apps, nil
 }
 
-func saveStorageApp(provider string, app storageOAuthApp) error {
+func SaveStorageApp(provider string, app StorageOAuthApp) error {
 	if _, ok := storageOAuthProviders[provider]; !ok {
 		return errors.New("provider must be drive, yandex or dropbox")
 	}
 	if !storageAppValue.MatchString(app.ClientID) || !storageAppValue.MatchString(app.ClientSecret) {
 		return errors.New("client_id and client_secret must be 8-256 URL-safe characters")
 	}
-	apps, err := loadStorageApps()
+	apps, err := LoadStorageApps()
 	if err != nil {
 		return err
 	}
@@ -132,7 +132,7 @@ func saveStorageApp(provider string, app storageOAuthApp) error {
 }
 
 func storageRedirectURI() (string, error) {
-	origin, err := originConfigured()
+	origin, err := OriginConfigured()
 	if err != nil {
 		return "", err
 	}
@@ -150,14 +150,14 @@ func (s *storageConnectState) begin(provider, owner string) (string, time.Time, 
 	if _, ok := storageOAuthProviders[provider]; !ok {
 		return "", time.Time{}, errors.New("provider must be drive, yandex or dropbox")
 	}
-	apps, err := loadStorageApps()
+	apps, err := LoadStorageApps()
 	if err != nil {
 		return "", time.Time{}, err
 	}
 	if _, ok := apps[provider]; !ok {
 		return "", time.Time{}, fmt.Errorf("no OAuth app for %s yet: register one and call storage_oauth_app_set (see storage_connect description)", provider)
 	}
-	origin, err := originConfigured()
+	origin, err := OriginConfigured()
 	if err != nil {
 		return "", time.Time{}, err
 	}
@@ -209,7 +209,7 @@ func (s *storageConnectState) connect(w http.ResponseWriter, r *http.Request) {
 		storagePage(w, http.StatusNotFound, "Ссылка недействительна", "Ссылка устарела или уже использована. Попросите в чате новую: «подключи облако».")
 		return
 	}
-	apps, err := loadStorageApps()
+	apps, err := LoadStorageApps()
 	redirect, rerr := storageRedirectURI()
 	app, has := apps[p.Provider]
 	if err != nil || rerr != nil || !has {
@@ -259,7 +259,7 @@ func (s *storageConnectState) callback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *storageConnectState) exchange(ctx context.Context, p storageConnectPending, code string) (string, error) {
-	apps, err := loadStorageApps()
+	apps, err := LoadStorageApps()
 	if err != nil {
 		return "", err
 	}
@@ -316,24 +316,8 @@ func registerStorageConnectRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/storage/callback", storageWeb.callback)
 }
 
-type StorageConnectInput struct {
-	Provider       string `json:"provider" jsonschema:"drive, yandex or dropbox"`
-	IdempotencyKey string `json:"idempotency_key"`
-}
-type StorageConnectOutput struct {
-	Provider  string    `json:"provider"`
-	URL       string    `json:"url,omitempty"`
-	ExpiresAt time.Time `json:"expires_at,omitempty"`
-	Next      string    `json:"next"`
-}
-type StorageOAuthAppInput struct {
-	Provider       string `json:"provider" jsonschema:"drive, yandex or dropbox"`
-	ClientID       string `json:"client_id"`
-	ClientSecret   string `json:"client_secret" jsonschema:"Stored in the controller's private secrets file; never returned."`
-	IdempotencyKey string `json:"idempotency_key"`
-}
-
-func storageAppSetup(provider string) string {
+// StorageAppSetup tells the owner how to register the provider's OAuth app.
+func StorageAppSetup(provider string) string {
 	redirect, err := storageRedirectURI()
 	if err != nil {
 		redirect = "<public HTTPS origin>/storage/callback"
@@ -349,38 +333,10 @@ func storageAppSetup(provider string) string {
 	return ""
 }
 
-func registerStorageConnect(r *toolRegistry, m *jobs.Manager) {
-	addTool(r, &mcp.Tool{Name: "storage_connect", Description: "Connect a cloud (drive, yandex, dropbox) from any browser: returns a one-time link (10 min) on the MCPshka HTTPS origin. Open it, sign in to the provider and allow access; the token goes straight to the root vault, nothing to copy. Needs the provider's OAuth app registered once with storage_oauth_app_set; without it, next explains how.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in StorageConnectInput) (*mcp.CallToolResult, StorageConnectOutput, error) {
-		if _, e := m.Policy().DecideCommand("mcpshka-storage-connect", nil); e != nil {
-			return nil, StorageConnectOutput{}, e
-		}
-		out := StorageConnectOutput{Provider: in.Provider}
-		apps, err := loadStorageApps()
-		if err != nil {
-			return nil, out, err
-		}
-		if _, ok := apps[in.Provider]; !ok {
-			if _, known := storageOAuthProviders[in.Provider]; !known {
-				return nil, out, errors.New("provider must be drive, yandex or dropbox")
-			}
-			out.Next = "Сначала один раз зарегистрируйте OAuth-приложение: " + storageAppSetup(in.Provider) + " Затем storage_oauth_app_set с client_id и client_secret."
-			return nil, out, nil
-		}
-		link, exp, err := storageWeb.begin(in.Provider, uploadOwner(ctx))
-		if err != nil {
-			return nil, out, err
-		}
-		out.URL, out.ExpiresAt = link, exp
-		out.Next = "Откройте ссылку в любом браузере, войдите и разрешите доступ; затем проверьте storage_auth_status."
-		return nil, out, nil
-	})
-	addTool(r, &mcp.Tool{Name: "storage_oauth_app_set", Description: "Register the owner's OAuth app (client id and secret) for drive, yandex or dropbox, used by storage_connect. Stored in the controller's private secrets file, never returned.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in StorageOAuthAppInput) (*mcp.CallToolResult, StorageConnectOutput, error) {
-		if _, e := m.Policy().DecideCommand("mcpshka-storage-connect", nil); e != nil {
-			return nil, StorageConnectOutput{}, e
-		}
-		if err := saveStorageApp(in.Provider, storageOAuthApp{ClientID: in.ClientID, ClientSecret: in.ClientSecret}); err != nil {
-			return nil, StorageConnectOutput{}, err
-		}
-		return nil, StorageConnectOutput{Provider: in.Provider, Next: "Готово. Теперь storage_connect provider=" + in.Provider + "."}, nil
-	})
+// StorageProviderKnown reports a supported storage OAuth provider.
+func StorageProviderKnown(provider string) bool { _, ok := storageOAuthProviders[provider]; return ok }
+
+// StorageBegin opens a one-time connect link for owner.
+func StorageBegin(provider, owner string) (string, time.Time, error) {
+	return storageWeb.begin(provider, owner)
 }

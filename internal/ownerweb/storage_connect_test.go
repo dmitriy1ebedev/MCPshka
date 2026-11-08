@@ -1,4 +1,4 @@
-package mcpserver
+package ownerweb
 
 import (
 	"context"
@@ -20,7 +20,7 @@ func storageConnectFixture(t *testing.T, refresh bool) (*storageConnectState, *m
 	old := storageAppsPath
 	storageAppsPath = filepath.Join(t.TempDir(), "apps.json")
 	t.Cleanup(func() { storageAppsPath = old })
-	if err := saveStorageApp("drive", storageOAuthApp{ClientID: "client-123.apps", ClientSecret: "secret-456"}); err != nil {
+	if err := SaveStorageApp("drive", StorageOAuthApp{ClientID: "client-123.apps", ClientSecret: "secret-456"}); err != nil {
 		t.Fatal(err)
 	}
 	var seen url.Values

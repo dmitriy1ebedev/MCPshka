@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"io"
+	"mcpshka/internal/ownerweb"
 	"net/http"
 	"strings"
 
@@ -12,7 +13,7 @@ import (
 // issuesAPI serves «Проблемы» under the owner's Face ID session of the
 // connections portal (the caller already checked p.authed).
 func issuesAPI(ctx context.Context, w http.ResponseWriter, r *http.Request, rest string) {
-	fail := func(err error, code int) { portalJSON(w, map[string]string{"error": err.Error()}, code) }
+	fail := func(err error, code int) { ownerweb.JSON(w, map[string]string{"error": err.Error()}, code) }
 	store := issueStore()
 	id, action, _ := strings.Cut(rest, "/")
 	switch {
@@ -23,19 +24,19 @@ func issuesAPI(ctx context.Context, w http.ResponseWriter, r *http.Request, rest
 			fail(err, http.StatusInternalServerError)
 			return
 		}
-		portalJSON(w, map[string]any{"issues": list, "counts": counts}, http.StatusOK)
+		ownerweb.JSON(w, map[string]any{"issues": list, "counts": counts}, http.StatusOK)
 	case id != "" && action == "" && r.Method == http.MethodGet:
 		i, err := store.Get(id)
 		if err != nil {
 			fail(err, http.StatusNotFound)
 			return
 		}
-		portalJSON(w, map[string]any{"issue": i, "similar": relatedIssues(i)}, http.StatusOK)
+		ownerweb.JSON(w, map[string]any{"issue": i, "similar": relatedIssues(i)}, http.StatusOK)
 	case id != "" && r.Method == http.MethodPost:
 		var in struct {
 			Status, Priority, Note, Append, Agent, Path, Evidence string
 		}
-		if err := connReadBody(r, &in); err != nil {
+		if err := ownerweb.ReadBody(r, &in); err != nil {
 			fail(err, http.StatusBadRequest)
 			return
 		}
@@ -74,7 +75,7 @@ func issuesAPI(ctx context.Context, w http.ResponseWriter, r *http.Request, rest
 			fail(err, http.StatusBadRequest)
 			return
 		}
-		portalJSON(w, map[string]any{"issue": out}, http.StatusOK)
+		ownerweb.JSON(w, map[string]any{"issue": out}, http.StatusOK)
 	default:
 		http.NotFound(w, r)
 	}
@@ -85,7 +86,7 @@ func issuesPage(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	nonce := connRandomHex(16)
+	nonce := ownerweb.RandomHex(16)
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = io.WriteString(w, strings.Replace(issuesHTML, "<script>", "<script nonce=\""+nonce+"\">", 1))

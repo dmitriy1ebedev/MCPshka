@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"mcpshka/internal/ownerweb"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,7 +12,7 @@ import (
 func TestPasskeyPortalFailClosed(t *testing.T) {
 	t.Setenv("MCPSHKA_PASSKEY_ORIGIN", "")
 	w := httptest.NewRecorder()
-	passkeyPortal(w, httptest.NewRequest(http.MethodGet, "http://localhost/passkey/enroll", nil))
+	ownerweb.PasskeyPortal(w, httptest.NewRequest(http.MethodGet, "http://localhost/passkey/enroll", nil))
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("disabled: %d", w.Code)
 	}
@@ -20,20 +21,20 @@ func TestPasskeyPortalFailClosed(t *testing.T) {
 func TestPasskeyPortalOriginAndNonce(t *testing.T) {
 	t.Setenv("MCPSHKA_PASSKEY_ORIGIN", "https://approve.example.test")
 	w := httptest.NewRecorder()
-	passkeyPortal(w, httptest.NewRequest(http.MethodGet, "http://bad.example/passkey/enroll", nil))
+	ownerweb.PasskeyPortal(w, httptest.NewRequest(http.MethodGet, "http://bad.example/passkey/enroll", nil))
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("unexpected host: %d", w.Code)
 	}
 	r := httptest.NewRequest(http.MethodPost, "https://approve.example.test/passkey/enroll/begin", strings.NewReader("{}"))
 	r.Header.Set("Origin", "https://bad.example")
 	w = httptest.NewRecorder()
-	passkeyPortal(w, r)
+	ownerweb.PasskeyPortal(w, r)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("cross-origin: %d", w.Code)
 	}
 	r = httptest.NewRequest(http.MethodGet, "https://approve.example.test/passkey/enroll", nil)
 	w = httptest.NewRecorder()
-	passkeyPortal(w, r)
+	ownerweb.PasskeyPortal(w, r)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "Face ID") {
 		t.Fatalf("page not served: %d", w.Code)
 	}
@@ -53,7 +54,7 @@ func TestPasskeyOnlyHandlerExcludesControlPlane(t *testing.T) {
 	t.Setenv("MCPSHKA_PASSKEY_ORIGIN", "https://confirm.example.test")
 	for _, path := range []string{"/mcp", "/artifacts/secret", "/healthz"} {
 		w := httptest.NewRecorder()
-		passkeyOnlyHandler(nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://confirm.example.test"+path, nil))
+		ownerweb.PasskeyOnlyHandler(nil).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "https://confirm.example.test"+path, nil))
 		if w.Code != http.StatusNotFound {
 			t.Fatalf("public handler leaked %s: %d", path, w.Code)
 		}
@@ -61,12 +62,12 @@ func TestPasskeyOnlyHandlerExcludesControlPlane(t *testing.T) {
 }
 func TestPasskeyListenerRejectsUnsafeOrMissingOrigin(t *testing.T) {
 	t.Setenv("MCPSHKA_PASSKEY_ORIGIN", "")
-	l, e := openPasskeyListener()
+	l, e := ownerweb.OpenPasskeyListener()
 	if e != nil || l != nil {
 		t.Fatalf("disabled listener: %v %v", l, e)
 	}
 	t.Setenv("MCPSHKA_PASSKEY_ORIGIN", "http://confirm.example.test")
-	if _, e = openPasskeyListener(); e == nil {
+	if _, e = ownerweb.OpenPasskeyListener(); e == nil {
 		t.Fatal("accepted plaintext origin")
 	}
 }

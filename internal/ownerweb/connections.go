@@ -1,4 +1,4 @@
-package mcpserver
+package ownerweb
 
 import (
 	"context"
@@ -383,7 +383,7 @@ var connWeb = &connPortal{
 
 func sum256(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
-func connRandomHex(n int) string {
+func RandomHex(n int) string {
 	b := make([]byte, n)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
@@ -419,7 +419,7 @@ func connSetCookie(w http.ResponseWriter, name, value string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/connections", MaxAge: maxAge, HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode})
 }
 
-func connReadBody(r *http.Request, v any) error {
+func ReadBody(r *http.Request, v any) error {
 	if r.ContentLength > connMaxBody {
 		return errors.New("слишком большой запрос")
 	}
@@ -435,34 +435,34 @@ func connReadBody(r *http.Request, v any) error {
 
 // login starts a Face ID grant bound to a fresh browser secret.
 func (p *connPortal) login(w http.ResponseWriter, r *http.Request) {
-	id := connRandomHex(16)
-	secret := connRandomHex(32)
+	id := RandomHex(16)
+	secret := RandomHex(32)
 	binding := sum256(secret)
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	raw, err := p.broker(ctx, "passkey", "connections-begin", id, binding)
 	if err != nil {
-		portalJSON(w, map[string]string{"error": "Face ID недоступен: " + err.Error()}, http.StatusServiceUnavailable)
+		JSON(w, map[string]string{"error": "Face ID недоступен: " + err.Error()}, http.StatusServiceUnavailable)
 		return
 	}
 	var pub struct {
 		Options json.RawMessage `json:"options"`
 	}
 	if json.Unmarshal(raw, &pub) != nil || len(pub.Options) == 0 {
-		portalJSON(w, map[string]string{"error": "Face ID недоступен"}, http.StatusServiceUnavailable)
+		JSON(w, map[string]string{"error": "Face ID недоступен"}, http.StatusServiceUnavailable)
 		return
 	}
 	p.mu.Lock()
 	p.gc(p.now())
 	if len(p.logins) >= 8 {
 		p.mu.Unlock()
-		portalJSON(w, map[string]string{"error": "слишком много незавершённых входов; подождите 5 минут"}, http.StatusTooManyRequests)
+		JSON(w, map[string]string{"error": "слишком много незавершённых входов; подождите 5 минут"}, http.StatusTooManyRequests)
 		return
 	}
 	p.logins[id] = connLogin{binding: binding, expires: p.now().Add(connLoginTTL)}
 	p.mu.Unlock()
 	connSetCookie(w, connLoginCookie, id+"."+secret, int(connLoginTTL/time.Second))
-	portalJSON(w, map[string]any{"id": id, "options": pub.Options}, http.StatusOK)
+	JSON(w, map[string]any{"id": id, "options": pub.Options}, http.StatusOK)
 }
 
 // session turns a confirmed grant into a 30-minute session cookie.
@@ -475,7 +475,7 @@ func (p *connPortal) session(w http.ResponseWriter, r *http.Request) {
 		return c.Value
 	}(), ".")
 	if !ok || len(id) != 32 || len(secret) != 64 {
-		portalJSON(w, map[string]string{"error": "вход не начат или устарел"}, http.StatusForbidden)
+		JSON(w, map[string]string{"error": "вход не начат или устарел"}, http.StatusForbidden)
 		return
 	}
 	binding := sum256(secret)
@@ -486,16 +486,16 @@ func (p *connPortal) session(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Unlock()
 	if !found || p.now().After(l.expires) || subtle.ConstantTimeCompare([]byte(l.binding), []byte(binding)) != 1 {
-		portalJSON(w, map[string]string{"error": "вход не начат или устарел"}, http.StatusForbidden)
+		JSON(w, map[string]string{"error": "вход не начат или устарел"}, http.StatusForbidden)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	if _, err := p.broker(ctx, "passkey", "connections-consume", id, binding); err != nil {
-		portalJSON(w, map[string]string{"error": "Face ID не подтверждён: " + err.Error()}, http.StatusForbidden)
+		JSON(w, map[string]string{"error": "Face ID не подтверждён: " + err.Error()}, http.StatusForbidden)
 		return
 	}
-	token := connRandomHex(32)
+	token := RandomHex(32)
 	exp := p.now().Add(connSessionTTL)
 	p.mu.Lock()
 	p.gc(p.now())
@@ -503,7 +503,7 @@ func (p *connPortal) session(w http.ResponseWriter, r *http.Request) {
 	p.mu.Unlock()
 	connSetCookie(w, connLoginCookie, "", -1)
 	connSetCookie(w, connCookie, token, int(connSessionTTL/time.Second))
-	portalJSON(w, map[string]any{"ok": true, "expires_at": exp.UTC().Format(time.RFC3339)}, http.StatusOK)
+	JSON(w, map[string]any{"ok": true, "expires_at": exp.UTC().Format(time.RFC3339)}, http.StatusOK)
 }
 
 func (p *connPortal) logout(w http.ResponseWriter, r *http.Request) {
@@ -513,7 +513,7 @@ func (p *connPortal) logout(w http.ResponseWriter, r *http.Request) {
 		p.mu.Unlock()
 	}
 	connSetCookie(w, connCookie, "", -1)
-	portalJSON(w, map[string]bool{"ok": true}, http.StatusOK)
+	JSON(w, map[string]bool{"ok": true}, http.StatusOK)
 }
 
 func (p *connPortal) cloudStates(ctx context.Context) map[string]string {
@@ -538,7 +538,7 @@ func (p *connPortal) cloudStates(ctx context.Context) map[string]string {
 
 // statuses observes every row; token rows show their last check, if any.
 func (p *connPortal) statuses(ctx context.Context) []ConnStatus {
-	apps, _ := loadStorageApps()
+	apps, _ := LoadStorageApps()
 	clouds := p.cloudStates(ctx)
 	redirect, _ := storageRedirectURI()
 	var out []ConnStatus
@@ -626,18 +626,22 @@ func (p *connPortal) check(ctx context.Context, c connProvider, token string) Co
 
 func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 	if !p.authed(r) {
-		portalJSON(w, map[string]string{"error": "нужен вход через Face ID"}, http.StatusUnauthorized)
+		JSON(w, map[string]string{"error": "нужен вход через Face ID"}, http.StatusUnauthorized)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
 	defer cancel()
 	action := strings.TrimPrefix(r.URL.Path, "/connections/api/")
 	if action == "issues" || strings.HasPrefix(action, "issues/") {
-		issuesAPI(ctx, w, r, strings.TrimPrefix(strings.TrimPrefix(action, "issues"), "/"))
+		if IssuesAPI == nil {
+			http.NotFound(w, r)
+			return
+		}
+		IssuesAPI(ctx, w, r, strings.TrimPrefix(strings.TrimPrefix(action, "issues"), "/"))
 		return
 	}
 	if action == "catalog" && r.Method == http.MethodGet {
-		portalJSON(w, map[string]any{"connections": p.statuses(ctx)}, http.StatusOK)
+		JSON(w, map[string]any{"connections": p.statuses(ctx)}, http.StatusOK)
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -649,24 +653,24 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 		Fields                                    map[string]string
 		Enabled                                   bool
 	}
-	if err := connReadBody(r, &in); err != nil {
-		portalJSON(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
+	if err := ReadBody(r, &in); err != nil {
+		JSON(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
 		return
 	}
 	if action == "brain" {
 		if err := setBrain(in.ID, in.Enabled); err != nil {
-			portalJSON(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
+			JSON(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
 			return
 		}
-		portalJSON(w, map[string]any{"ok": true}, http.StatusOK)
+		JSON(w, map[string]any{"ok": true}, http.StatusOK)
 		return
 	}
 	c, ok := connFind(in.ID)
 	if !ok {
-		portalJSON(w, map[string]string{"error": "неизвестное подключение"}, http.StatusBadRequest)
+		JSON(w, map[string]string{"error": "неизвестное подключение"}, http.StatusBadRequest)
 		return
 	}
-	fail := func(msg string, code int) { portalJSON(w, map[string]string{"error": msg}, code) }
+	fail := func(msg string, code int) { JSON(w, map[string]string{"error": msg}, code) }
 	switch action {
 	case "token":
 		if c.Kind != "token" {
@@ -687,7 +691,7 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 			fail("проверен, но не сохранён: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		portalJSON(w, map[string]any{"ok": true, "check": ch, "last4": last4(token)}, http.StatusOK)
+		JSON(w, map[string]any{"ok": true, "check": ch, "last4": last4(token)}, http.StatusOK)
 	case "check":
 		if c.Kind != "token" {
 			fail("проверка доступна только для токенов", http.StatusBadRequest)
@@ -698,17 +702,17 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 			fail("токен ещё не сохранён", http.StatusNotFound)
 			return
 		}
-		portalJSON(w, map[string]any{"ok": true, "check": p.check(ctx, c, t)}, http.StatusOK)
+		JSON(w, map[string]any{"ok": true, "check": p.check(ctx, c, t)}, http.StatusOK)
 	case "cloud-app":
 		if c.Kind != "cloud" {
 			fail("это не облако", http.StatusBadRequest)
 			return
 		}
-		if err := saveStorageApp(c.ID, storageOAuthApp{ClientID: strings.TrimSpace(in.ClientID), ClientSecret: strings.TrimSpace(in.ClientSecret)}); err != nil {
+		if err := SaveStorageApp(c.ID, StorageOAuthApp{ClientID: strings.TrimSpace(in.ClientID), ClientSecret: strings.TrimSpace(in.ClientSecret)}); err != nil {
 			fail(err.Error(), http.StatusBadRequest)
 			return
 		}
-		portalJSON(w, map[string]bool{"ok": true}, http.StatusOK)
+		JSON(w, map[string]bool{"ok": true}, http.StatusOK)
 	case "cloud-connect":
 		if c.Kind != "cloud" {
 			fail("это не облако", http.StatusBadRequest)
@@ -719,7 +723,7 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 			fail(err.Error(), http.StatusBadRequest)
 			return
 		}
-		portalJSON(w, map[string]string{"url": link}, http.StatusOK)
+		JSON(w, map[string]string{"url": link}, http.StatusOK)
 	case "lane-pair", "lane-rotate", "lane-remove":
 		if c.Kind != "lane" {
 			fail("это не MCP-порт", http.StatusBadRequest)
@@ -732,7 +736,7 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 			host, _ := os.Hostname()
 			var st lanelink.Status
 			if st, err = l.Pair(ctx, "MCPshka "+host, laneLocalURL); err == nil {
-				portalJSON(w, st, http.StatusOK)
+				JSON(w, st, http.StatusOK)
 				return
 			}
 		case "lane-rotate":
@@ -744,7 +748,7 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 			fail(err.Error(), http.StatusBadGateway)
 			return
 		}
-		portalJSON(w, map[string]bool{"ok": true}, http.StatusOK)
+		JSON(w, map[string]bool{"ok": true}, http.StatusOK)
 	case "ci-secret":
 		if c.ID != "moshub" {
 			fail("секрет CI есть только у MosHub", http.StatusBadRequest)
@@ -754,7 +758,7 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 			fail(err.Error(), http.StatusBadGateway)
 			return
 		}
-		portalJSON(w, map[string]bool{"ok": true}, http.StatusOK)
+		JSON(w, map[string]bool{"ok": true}, http.StatusOK)
 	case "form", "form-check":
 		f, isForm := connForms[c.ID]
 		if c.Kind != "form" || !isForm {
@@ -789,7 +793,7 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		portalJSON(w, map[string]any{"ok": true, "check": ch}, http.StatusOK)
+		JSON(w, map[string]any{"ok": true, "check": ch}, http.StatusOK)
 	case "cloud-start":
 		if c.Kind != "cloud" {
 			fail("это не облако", http.StatusBadRequest)
@@ -800,7 +804,7 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 			fail(err.Error(), http.StatusBadGateway)
 			return
 		}
-		portalJSON(w, map[string]string{"url": link}, http.StatusOK)
+		JSON(w, map[string]string{"url": link}, http.StatusOK)
 	case "cloud-finish":
 		if c.Kind != "cloud" {
 			fail("это не облако", http.StatusBadRequest)
@@ -817,7 +821,7 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 			fail(err.Error(), http.StatusUnprocessableEntity)
 			return
 		}
-		portalJSON(w, map[string]bool{"ok": true}, http.StatusOK)
+		JSON(w, map[string]bool{"ok": true}, http.StatusOK)
 	case "agent-login", "agent-status":
 		if c.ID != "codex" {
 			fail("вход поддержан только для Codex", http.StatusBadRequest)
@@ -845,7 +849,7 @@ func (p *connPortal) page(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	nonce := connRandomHex(16)
+	nonce := RandomHex(16)
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = io.WriteString(w, strings.Replace(connectionsHTML, "<script>", "<script nonce=\""+nonce+"\">", 1))
@@ -859,7 +863,11 @@ func (p *connPortal) route(w http.ResponseWriter, r *http.Request) {
 	case path == "/connections" || path == "/connections/":
 		p.page(w, r)
 	case path == "/connections/issues":
-		issuesPage(w, r)
+		if IssuesPage == nil {
+			http.NotFound(w, r)
+			return
+		}
+		IssuesPage(w, r)
 	case path == "/connections/login" && r.Method == http.MethodPost:
 		p.login(w, r)
 	case path == "/connections/session" && r.Method == http.MethodPost:

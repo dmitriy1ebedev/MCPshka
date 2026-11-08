@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mcpshka/internal/ownerweb"
 	"os"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -180,7 +181,7 @@ func registerAdminSessionTools(r *toolRegistry, files *filesystem.Service) {
 		}
 		out := AdminSessionBeginResult{SessionID: prepared.TaskID, Policy: prepared.Policy, State: prepared.State}
 		if prepared.State == "pending" {
-			origin, err := originConfigured()
+			origin, err := ownerweb.OriginConfigured()
 			if err != nil || origin != prepared.Origin || prepared.TaskID != in.SessionID {
 				return nil, out, errors.New("administrative approval origin or ID mismatch")
 			}

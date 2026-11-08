@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"mcpshka/internal/ownerweb"
 	"os"
 	"strings"
 	"testing"
@@ -107,7 +108,7 @@ func TestAgentConsentBeginArgumentsAndPortal(t *testing.T) {
 		t.Fatal("scope was not sent to root", args)
 	}
 	for _, required := range []string{"data.agent_consent.agents.join", "data.agent_consent.path", "Дополнительные ИИ запрещены (native_only)"} {
-		if !strings.Contains(passkeyHTML, required) {
+		if !strings.Contains(ownerweb.PasskeyHTML, required) {
 			t.Fatal("owner cannot see delegation scope", required)
 		}
 	}

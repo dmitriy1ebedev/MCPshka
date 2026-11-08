@@ -1,4 +1,4 @@
-package mcpserver
+package ownerweb
 
 // connectionsHTML is the «Подключения» page. All data is rendered with
 // textContent; the CSP nonce is injected into the single <script> tag.

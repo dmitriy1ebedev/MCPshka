@@ -1,4 +1,4 @@
-package mcpserver
+package ownerweb
 
 import (
 	"encoding/json"
@@ -12,7 +12,7 @@ import (
 // issuer on that host (with its path), not a foreign one; unknown hosts stay
 // refused.
 func TestOAuthIssuerFollowsRequestHost(t *testing.T) {
-	o := &oauthServer{issuer: "https://h.example", aliases: func() []string {
+	o := &OAuthServer{issuer: "https://h.example", aliases: func() []string {
 		return []string{"https://h96.tail.ts.net/lane-mcp/ab12/", "https://alt.example"}
 	}}
 	meta := func(host, path string) (int, map[string]any) {

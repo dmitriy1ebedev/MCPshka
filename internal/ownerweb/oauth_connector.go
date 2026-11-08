@@ -1,4 +1,4 @@
-package mcpserver
+package ownerweb
 
 import (
 	"context"
@@ -35,7 +35,7 @@ const (
 	oauthMaxPending = 16
 )
 
-type oauthServer struct {
+type OAuthServer struct {
 	db       *statestore.DB
 	issuer   string
 	identity string
@@ -65,7 +65,7 @@ type oauthGrant struct {
 	ExpiresAt                   time.Time
 }
 
-func newOAuthServer(db *statestore.DB, auth *authn.Authenticator, mcp http.Handler) (*oauthServer, error) {
+func NewOAuthServer(db *statestore.DB, auth *authn.Authenticator, mcp http.Handler) (*OAuthServer, error) {
 	issuer := strings.TrimSuffix(strings.TrimSpace(os.Getenv("MCPSHKA_OAUTH_ISSUER")), "/")
 	if issuer == "" {
 		return nil, nil
@@ -81,10 +81,10 @@ func newOAuthServer(db *statestore.DB, auth *authn.Authenticator, mcp http.Handl
 	if _, err := auth.IdentityByID(identity, "oauth"); err != nil {
 		return nil, err
 	}
-	return &oauthServer{db: db, issuer: issuer, identity: identity, auth: auth, mcp: mcp, broker: portalBroker, now: time.Now, aliases: oauthAliases}, nil
+	return &OAuthServer{db: db, issuer: issuer, identity: identity, auth: auth, mcp: mcp, broker: portalBroker, now: time.Now, aliases: oauthAliases}, nil
 }
 
-func (o *oauthServer) register(mux *http.ServeMux) {
+func (o *OAuthServer) register(mux *http.ServeMux) {
 	mux.HandleFunc("/.well-known/oauth-protected-resource", o.resourceMetadata)
 	mux.HandleFunc("/.well-known/oauth-protected-resource/mcp", o.resourceMetadata)
 	mux.HandleFunc("/.well-known/oauth-authorization-server", o.serverMetadata)
@@ -112,7 +112,7 @@ func oauthAliases() []string {
 // issuerFor picks the issuer the client used: the configured origin, or the
 // one alias on the request host (a path hint from a path-inserted well-known
 // URL or X-Forwarded-Prefix disambiguates). Unknown hosts are refused.
-func (o *oauthServer) issuerFor(r *http.Request, pathHint string) (string, bool) {
+func (o *OAuthServer) issuerFor(r *http.Request, pathHint string) (string, bool) {
 	if u, _ := url.Parse(o.issuer); r.Host == u.Host {
 		return o.issuer, true
 	}
@@ -140,12 +140,12 @@ func (o *oauthServer) issuerFor(r *http.Request, pathHint string) (string, bool)
 	return match[0], true
 }
 
-func (o *oauthServer) host(w http.ResponseWriter, r *http.Request) bool {
+func (o *OAuthServer) host(w http.ResponseWriter, r *http.Request) bool {
 	_, ok := o.hostIssuer(w, r)
 	return ok
 }
 
-func (o *oauthServer) hostIssuer(w http.ResponseWriter, r *http.Request) (string, bool) {
+func (o *OAuthServer) hostIssuer(w http.ResponseWriter, r *http.Request) (string, bool) {
 	hint := ""
 	for _, p := range []string{"/.well-known/oauth-authorization-server/", "/.well-known/oauth-protected-resource/"} {
 		if rest, ok := strings.CutPrefix(r.URL.Path, p); ok {
@@ -188,7 +188,7 @@ func tokenKey(prefix, token string) string {
 	return prefix + hex.EncodeToString(sum[:])
 }
 
-func (o *oauthServer) resourceMetadata(w http.ResponseWriter, r *http.Request) {
+func (o *OAuthServer) resourceMetadata(w http.ResponseWriter, r *http.Request) {
 	issuer, ok := o.hostIssuer(w, r)
 	if !ok {
 		return
@@ -196,7 +196,7 @@ func (o *oauthServer) resourceMetadata(w http.ResponseWriter, r *http.Request) {
 	oauthJSON(w, http.StatusOK, map[string]any{"resource": issuer + "/mcp", "authorization_servers": []string{issuer}, "bearer_methods_supported": []string{"header"}})
 }
 
-func (o *oauthServer) serverMetadata(w http.ResponseWriter, r *http.Request) {
+func (o *OAuthServer) serverMetadata(w http.ResponseWriter, r *http.Request) {
 	issuer, ok := o.hostIssuer(w, r)
 	if !ok {
 		return
@@ -209,7 +209,7 @@ func (o *oauthServer) serverMetadata(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (o *oauthServer) registerClient(w http.ResponseWriter, r *http.Request) {
+func (o *OAuthServer) registerClient(w http.ResponseWriter, r *http.Request) {
 	if !o.host(w, r) {
 		return
 	}
@@ -247,7 +247,7 @@ func (o *oauthServer) registerClient(w http.ResponseWriter, r *http.Request) {
 		"token_endpoint_auth_method": "none", "grant_types": []string{"authorization_code", "refresh_token"}, "response_types": []string{"code"}})
 }
 
-func (o *oauthServer) client(id string) (oauthClient, bool) {
+func (o *OAuthServer) client(id string) (oauthClient, bool) {
 	var c oauthClient
 	if len(id) == 0 || len(id) > 64 {
 		return c, false
@@ -261,7 +261,7 @@ func pkceChallenge(verifier string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-func (o *oauthServer) authorize(w http.ResponseWriter, r *http.Request) {
+func (o *OAuthServer) authorize(w http.ResponseWriter, r *http.Request) {
 	if !o.host(w, r) {
 		return
 	}
@@ -307,7 +307,7 @@ func (o *oauthServer) authorize(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/approval/"+id, http.StatusFound)
 }
 
-func (o *oauthServer) approved(w http.ResponseWriter, r *http.Request) {
+func (o *OAuthServer) approved(w http.ResponseWriter, r *http.Request) {
 	if !o.host(w, r) {
 		return
 	}
@@ -350,7 +350,7 @@ func (o *oauthServer) approved(w http.ResponseWriter, r *http.Request) {
 }
 
 // take reads and deletes a single-use record; a concurrent second use fails.
-func (o *oauthServer) take(key string, out *oauthGrant) bool {
+func (o *OAuthServer) take(key string, out *oauthGrant) bool {
 	raw, err := o.db.Get(key)
 	if err != nil || json.Unmarshal(raw, out) != nil {
 		return false
@@ -359,7 +359,7 @@ func (o *oauthServer) take(key string, out *oauthGrant) bool {
 	return err == nil && ok && o.now().Before(out.ExpiresAt)
 }
 
-func (o *oauthServer) token(w http.ResponseWriter, r *http.Request) {
+func (o *OAuthServer) token(w http.ResponseWriter, r *http.Request) {
 	if !o.host(w, r) {
 		return
 	}
@@ -419,7 +419,7 @@ func expiredGrant(now time.Time) func([]byte) bool {
 }
 
 // sweep drops dead records so the bounded prefixes never fill with garbage.
-func (o *oauthServer) sweep(prefix string, dead func([]byte) bool) {
+func (o *OAuthServer) sweep(prefix string, dead func([]byte) bool) {
 	keys, err := o.db.List(prefix)
 	if err != nil {
 		return
@@ -431,7 +431,7 @@ func (o *oauthServer) sweep(prefix string, dead func([]byte) bool) {
 	}
 }
 
-func (o *oauthServer) bearer(w http.ResponseWriter, r *http.Request) {
+func (o *OAuthServer) bearer(w http.ResponseWriter, r *http.Request) {
 	issuer, ok := o.hostIssuer(w, r)
 	if !ok {
 		return

@@ -1,4 +1,4 @@
-package mcpserver
+package ownerweb
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mcpshka/internal/mcptransport"
 	"net"
 	"net/http"
 	"net/url"
@@ -17,7 +18,7 @@ import (
 	"mcpshka/internal/brokerclient"
 )
 
-const passkeyHTML = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+const PasskeyHTML = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>MCPshka — подтверждение</title>
 <style>body{font:16px -apple-system,system-ui,sans-serif;background:#101317;color:#eee;max-width:520px;margin:0 auto;padding:30px 20px}h1{font-size:25px}section{background:#20252b;border-radius:14px;padding:19px;line-height:1.6}small{color:#afb8c2}button{border:0;border-radius:12px;padding:15px;font-size:17px;margin-top:15px;background:#d8e8ff;color:#101317;font-weight:650;width:100%}button:disabled{opacity:.5}input{box-sizing:border-box;width:100%;font-size:20px;padding:15px;border-radius:12px;border:1px solid #667;background:#101317;color:white}#status{margin-top:20px;white-space:pre-wrap}</style>
 </head><body><h1>Подтверждение MCPshka</h1><section id="details">Загрузка плана…</section><div id="enroll" hidden><p>Первичная привязка Apple «Пароли». Одноразовый TOTP вводится только на этой странице.</p><input id="otp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Код из Apple «Пароли»"><button id="setup">Подготовить привязку</button><button id="register" hidden>Создать passkey через Face ID</button></div><button id="approve" hidden>Подтвердить через Face ID</button><div id="status" role="status"></div>
@@ -47,7 +48,7 @@ if(isEnroll){
 } else {detail.textContent='Ссылка обрезана. Откройте '+location.origin+'/approval/ — там последнее ожидающее подтверждение.';}
 </script></body></html>`
 
-func originConfigured() (string, error) {
+func OriginConfigured() (string, error) {
 	v := strings.TrimSuffix(strings.TrimSpace(os.Getenv("MCPSHKA_PASSKEY_ORIGIN")), "/")
 	u, e := url.Parse(v)
 	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" {
@@ -56,7 +57,7 @@ func originConfigured() (string, error) {
 	return v, nil
 }
 func portalGuard(w http.ResponseWriter, r *http.Request) bool {
-	origin, e := originConfigured()
+	origin, e := OriginConfigured()
 	if e != nil {
 		http.NotFound(w, r)
 		return false
@@ -77,15 +78,15 @@ func portalGuard(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	return true
 }
-func portalJSON(w http.ResponseWriter, v any, status int) {
+func JSON(w http.ResponseWriter, v any, status int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// validApprovalPrefix accepts "latest" or 8..31 lowercase hex characters of
+// ValidApprovalPrefix accepts "latest" or 8..31 lowercase hex characters of
 // an approval ID.
-func validApprovalPrefix(v string) bool {
+func ValidApprovalPrefix(v string) bool {
 	if v == "latest" {
 		return true
 	}
@@ -137,12 +138,12 @@ func portalBody(r *http.Request) (string, error) {
 // The public HTTPS origin is served on a separate loopback socket.
 // /artifacts and the control-plane health API are NEVER mounted here; /mcp
 // only behind the OAuth connector (Face ID per authorization) when configured.
-func passkeyOnlyHandler(connector *oauthServer) http.Handler {
+func PasskeyOnlyHandler(connector *OAuthServer) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/approval/", passkeyPortal)
-	mux.HandleFunc("/passkey/enroll", passkeyPortal)
-	mux.HandleFunc("/passkey/enroll/begin", passkeyPortal)
-	mux.HandleFunc("/passkey/enroll/finish", passkeyPortal)
+	mux.HandleFunc("/approval/", PasskeyPortal)
+	mux.HandleFunc("/passkey/enroll", PasskeyPortal)
+	mux.HandleFunc("/passkey/enroll/begin", PasskeyPortal)
+	mux.HandleFunc("/passkey/enroll/finish", PasskeyPortal)
 	registerStorageConnectRoutes(mux)
 	registerConnectionsRoutes(mux)
 	if connector != nil {
@@ -150,24 +151,24 @@ func passkeyOnlyHandler(connector *oauthServer) http.Handler {
 	}
 	return mux
 }
-func openPasskeyListener() (net.Listener, error) {
+func OpenPasskeyListener() (net.Listener, error) {
 	if strings.TrimSpace(os.Getenv("MCPSHKA_PASSKEY_ORIGIN")) == "" {
 		return nil, nil
 	}
-	if _, err := originConfigured(); err != nil {
+	if _, err := OriginConfigured(); err != nil {
 		return nil, err
 	}
 	addr := strings.TrimSpace(os.Getenv("MCPSHKA_PASSKEY_LISTEN"))
 	if addr == "" {
 		addr = "127.0.0.1:8799"
 	}
-	if err := requireLoopbackAddr(addr); err != nil {
+	if err := mcptransport.RequireLoopbackAddr(addr); err != nil {
 		return nil, err
 	}
 	return net.Listen("tcp", addr)
 }
 
-func passkeyPortal(w http.ResponseWriter, r *http.Request) {
+func PasskeyPortal(w http.ResponseWriter, r *http.Request) {
 	if !portalGuard(w, r) {
 		return
 	}
@@ -185,7 +186,7 @@ func passkeyPortal(w http.ResponseWriter, r *http.Request) {
 		nonce := base64.RawStdEncoding.EncodeToString(nonceBytes)
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = io.WriteString(w, strings.Replace(passkeyHTML, "<script>", "<script nonce=\""+nonce+"\">", 1))
+		_, _ = io.WriteString(w, strings.Replace(PasskeyHTML, "<script>", "<script nonce=\""+nonce+"\">", 1))
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
@@ -212,7 +213,7 @@ func passkeyPortal(w http.ResponseWriter, r *http.Request) {
 		// open only its first part. The broker maps the prefix to one pending
 		// approval; Face ID is still required to finish it.
 		prefix := strings.TrimPrefix(path, "/approval/resolve/")
-		if !validApprovalPrefix(prefix) {
+		if !ValidApprovalPrefix(prefix) {
 			http.NotFound(w, r)
 			return
 		}
@@ -240,7 +241,9 @@ func passkeyPortal(w http.ResponseWriter, r *http.Request) {
 			if err == nil {
 				out, err = portalBroker(ctx, "finish", id, body)
 				if err == nil {
-					continuePortalApproval(ctx, out)
+					if ContinueApproval != nil {
+						ContinueApproval(ctx, out)
+					}
 				}
 			}
 		default:
@@ -252,7 +255,7 @@ func passkeyPortal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		portalJSON(w, map[string]string{"error": err.Error()}, http.StatusForbidden)
+		JSON(w, map[string]string{"error": err.Error()}, http.StatusForbidden)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
