@@ -12,10 +12,10 @@ func TestTaskPlanBuildsOrderedPlanWithFaceIDCost(t *testing.T) {
 		t.Fatalf("plan: %v", r)
 	}
 	first := steps[0].(map[string]any)
-	if first["tool"] != "service_logs" || first["verify"] == nil {
+	if first["tool"] != "journal_read" || first["verify"] == nil {
 		t.Fatalf("first step: %v", first)
 	}
-	if steps[1].(map[string]any)["tool"] != "docker_restart" {
+	if steps[1].(map[string]any)["tool"] != "docker_action" {
 		t.Fatalf("second step: %v", steps[1])
 	}
 	if last := steps[2].(map[string]any); last["missing"] != true || last["fallback"] == nil {
@@ -55,7 +55,7 @@ func TestTaskPlanReleaseRespectsMultipleOwnerClauses(t *testing.T) {
 	if !ok || len(steps) != 2 {
 		t.Fatalf("owner's follow-on clause was lost: %v", r)
 	}
-	if steps[0].(map[string]any)["tool"] != "release_prepare" || steps[1].(map[string]any)["tool"] != "service_logs" {
+	if steps[0].(map[string]any)["tool"] != "release_prepare" || steps[1].(map[string]any)["tool"] != "journal_read" {
 		t.Fatalf("follow-on order changed: %v", steps)
 	}
 }

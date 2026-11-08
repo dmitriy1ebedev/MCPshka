@@ -8,8 +8,8 @@ import "testing"
 func TestIntentEvalPrecisionRecallAndNegatives(t *testing.T) {
 	c := catalogClient(t, nil)
 	positives := []struct{ goal, want string }{
-		{"перезапусти контейнер", "docker_restart"},
-		{"покажи логи службы", "service_logs"},
+		{"перезапусти контейнер", "docker_action"},
+		{"покажи логи службы", "journal_read"},
 		{"запусти тесты проекта", "project_test"},
 		{"влить ветку в main", "integration_ship"},
 		{"поручить задачу другому агенту", "agent_task"},
@@ -18,8 +18,8 @@ func TestIntentEvalPrecisionRecallAndNegatives(t *testing.T) {
 		{"резервная копия состояния", "state_backup"},
 		{"какие лимиты у площадок", "providers_status"},
 		{"прочитать файл", "fs_read"},
-		{"restart docker container", "docker_restart"},
-		{"service logs", "service_logs"},
+		{"restart docker container", "docker_action"},
+		{"service logs", "journal_read"},
 		{"run project tests", "project_test"},
 		{"integration ship to main", "integration_ship"},
 		{"cancel agent task", "agent_task_cancel"},

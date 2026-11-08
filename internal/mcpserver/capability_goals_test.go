@@ -10,8 +10,8 @@ import (
 func TestRussianGoalsResolveToTheRightTool(t *testing.T) {
 	c := catalogClient(t, nil)
 	goals := []struct{ goal, want string }{
-		{"перезапусти контейнер", "docker_restart"},
-		{"покажи логи службы", "service_logs"},
+		{"перезапусти контейнер", "docker_action"},
+		{"покажи логи службы", "journal_read"},
 		{"разберись что с хостом", "host_triage"},
 		{"самолечение контейнеров", "self_heal_status"},
 		{"состояние сущности умного дома", "ha_state"},
@@ -46,8 +46,8 @@ func TestRussianGoalsResolveToTheRightTool(t *testing.T) {
 		{"проверить что прод работает", "project_verify"},
 		{"вердикт фазы", "phase_gate"},
 		// Phrasings that are not copied from any alias.
-		{"рестартани докер контейнер zigbee", "docker_restart"},
-		{"что в журнале сервиса mcpshka", "service_logs"},
+		{"рестартани докер контейнер zigbee", "docker_action"},
+		{"что в журнале сервиса mcpshka", "journal_read"},
 		{"выключи свет в комнате", "ha_service_call"},
 		{"сохрани файл с текстом", "fs_write"},
 		{"жду пока завершится задание", "job_wait"},

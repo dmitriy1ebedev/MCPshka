@@ -235,9 +235,6 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 				Env:              in.Env,
 				HolderToken:      in.LeaseToken,
 			}
-			// Match project_test: disk-backed test fixtures must retain the disk reserve.
-			_, customTemp := in.Env["TMPDIR"]
-			opts.PrivateTemp = filepath.Base(in.Command) == "go" && len(in.Args) > 0 && in.Args[0] == "test" && !customTemp
 			if in.CPUTimeSeconds > 0 {
 				opts.CPUTimeLimit = time.Duration(in.CPUTimeSeconds) * time.Second
 			}

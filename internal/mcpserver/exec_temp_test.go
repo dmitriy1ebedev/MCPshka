@@ -14,13 +14,15 @@ import (
 )
 
 // The fixed executable fixture observes the actual child environment without
-// compiling another Go toolchain; it does not simulate the MCP admission path.
-func TestExecStartGoTestPrivateTemp(t *testing.T) {
+// compiling another Go toolchain. go test no longer runs here (MCP-150: it
+// goes to project_test, whose private temp jobs tests cover); a build keeps
+// the caller's temp and waits in the heavy queue.
+func TestExecStartBuildKeepsTemp(t *testing.T) {
 	for _, tc := range []struct {
 		name, subcommand string
 		custom           bool
 	}{
-		{"default", "test", false}, {"explicit_tmpdir", "test", true}, {"build_unchanged", "build", false},
+		{"build_unchanged", "build", false}, {"build_explicit_tmpdir", "build", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work, state := t.TempDir(), t.TempDir()
@@ -87,20 +89,13 @@ func TestExecStartGoTestPrivateTemp(t *testing.T) {
 			if tc.subcommand == "build" && !sawQueued {
 				t.Fatal("fixture did not exercise queued admission")
 			}
-			if tc.subcommand == "test" && !tc.custom {
-				want = filepath.Join(state, first.ID, "tmp")
-			}
 			out, err := manager.Read(first.ID, "stdout", 0, 4096)
 			if err != nil || strings.TrimSpace(out.Text) != want {
 				t.Fatalf("child TMPDIR=%q want %q: %v", out.Text, want, err)
 			}
 			private := filepath.Join(state, first.ID, "tmp")
-			info, err := os.Stat(private)
-			if tc.subcommand == "test" && !tc.custom {
-				if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
-					t.Fatalf("private tmp not 0700: %v %v", info, err)
-				}
-			} else if !os.IsNotExist(err) {
+			_, err = os.Stat(private)
+			if !os.IsNotExist(err) {
 				t.Fatalf("changed explicit/non-test temp behavior: %v", err)
 			}
 		})
