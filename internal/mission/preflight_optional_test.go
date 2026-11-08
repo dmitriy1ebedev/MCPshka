@@ -56,3 +56,34 @@ func TestPreflightOptionalPressureVsRequiredFailure(t *testing.T) {
 		t.Fatalf("missing dependency evidence was treated as pass: %+v %v", preflight, err)
 	}
 }
+
+// 08.11 prod shape: the DIAG all-tiers mission stayed BLOCKED on every step
+// because the verdict was "preflight" (stale optional resource sample, foreign
+// stale runs degrading recovery) and read-only tools are only "registered".
+// None of that is a refusal; a blocked verdict still is.
+func TestPreflightStaleSampleAndRegisteredToolsDoNotBlock(t *testing.T) {
+	f := controllerFixture(t)
+	original := f.service.call
+	verdict := "preflight"
+	f.service.call = func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
+		if name != "capability_preflight" {
+			return original(ctx, name, args)
+		}
+		return map[string]any{"verdict": verdict, "capabilities": []any{
+			map[string]any{"state": "preflight", "dependencies": []any{
+				map[string]any{"name": "executor", "state": "ok", "required": true},
+				map[string]any{"name": "broker", "state": "ok", "required": true},
+				map[string]any{"name": "resources", "state": "stale", "required": false},
+			}},
+			map[string]any{"state": "registered", "dependencies": []any{}},
+		}}, nil
+	}
+	plan := Plan{Path: f.root, Goal: "S1 all tiers", Mode: "CLOSE_STEP", Step: "S1"}
+	if p, err := f.service.Preflight(context.Background(), plan); err != nil || p.State != "READY" {
+		t.Fatalf("advisory preflight blocked the mission: %+v %v", p, err)
+	}
+	verdict = "blocked"
+	if p, err := f.service.Preflight(context.Background(), plan); err != nil || p.State != "BLOCKED" {
+		t.Fatalf("blocked verdict ignored: %+v %v", p, err)
+	}
+}

@@ -179,37 +179,33 @@ func (c *Controller) Preflight(ctx context.Context, p Plan) (Preflight, error) {
 		}
 		err := c.read(ctx, "capability_preflight", map[string]any{"step": step.ID, "capabilities": step.Capabilities}, &cap)
 		check.CapabilityVerdict = cap.Verdict
-		// An optional resource WARN is advisory: the concrete executor still
-		// enforces its own heavy-queue budget. Never downgrade missing or
-		// degraded REQUIRED dependencies, UNKNOWN evidence or policy refusals.
-		optionalOnly := cap.Verdict == "degraded" && len(cap.Capabilities) > 0
+		// Only real refusals block a step: a blocked verdict, a REQUIRED
+		// dependency that is not ok, an unknown observation or no evidence at
+		// all. Optional resource pressure (degraded or stale) is a scheduling
+		// signal — the executor enforces its own heavy-queue budget — and a
+		// capability without backend dependencies needs only registration.
+		// Otherwise stale foreign runs that degrade mission_status would
+		// block every new mission forever (owner 08.11: DIAG all-tiers).
+		optionalOnly := cap.Verdict != "blocked" && len(cap.Capabilities) > 0
 		for _, capability := range cap.Capabilities {
 			if !optionalOnly {
 				break
 			}
-			if capability.State == "ready" {
+			switch {
+			case capability.State == "ready":
+				continue
+			case capability.State == "registered" && len(capability.Dependencies) == 0:
+				continue
+			case (capability.State == "degraded" || capability.State == "preflight") && len(capability.Dependencies) > 0:
+			default:
+				optionalOnly = false
 				continue
 			}
-			if capability.State != "degraded" || len(capability.Dependencies) == 0 {
-				optionalOnly = false
-				break
-			}
-			foundOptionalDegraded := false
 			for _, dep := range capability.Dependencies {
-				if dep.Required {
-					if dep.State != "ok" && dep.State != "ready" {
-						optionalOnly = false
-					}
-					continue
-				}
-				if dep.State == "degraded" {
-					foundOptionalDegraded = true
-				} else if dep.State != "ok" && dep.State != "ready" {
+				okState := dep.State == "ok" || dep.State == "ready"
+				if !okState && (dep.Required || (dep.State != "degraded" && dep.State != "stale")) {
 					optionalOnly = false
 				}
-			}
-			if !foundOptionalDegraded {
-				optionalOnly = false
 			}
 		}
 		if err != nil || (cap.Verdict != "ready" && !optionalOnly) {
