@@ -209,6 +209,15 @@ func registerNetworkTools(registry *toolRegistry, d *serverDeps) {
 	})
 
 	addTool(registry, &mcp.Tool{
+		Name:        "endpoint_probe",
+		Description: "Check from the host that its own tailnet/Funnel/LAN address answers: resolve through via=tailnet (MagicDNS), public or lan, then report DNS, TLS and HTTP status separately. Only *.ts.net names and private/tailnet/loopback addresses.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in EndpointProbeInput) (*mcp.CallToolResult, networkops.EndpointProbe, error) {
+		out, err := networkops.ProbeEndpoint(ctx, in.URL, strings.TrimSpace(in.Via))
+		return nil, out, err
+	})
+
+	addTool(registry, &mcp.Tool{
 		Name:        "traffic_route_start",
 		Description: "Start one bounded passive DIAG route-observation session for an explicitly identified LAN client through the PID-bound root broker. No route, firewall, DNS, DHCP or service configuration is changed.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
@@ -322,4 +331,10 @@ func registerNetworkTools(registry *toolRegistry, d *serverDeps) {
 		}
 		return nil, out, nil
 	})
+}
+
+// EndpointProbeInput names one of the host's own endpoints (MCP-116).
+type EndpointProbeInput struct {
+	URL string `json:"url" jsonschema:"http(s) URL of an own endpoint, for example https://h96.tail1234.ts.net:8447"`
+	Via string `json:"via,omitempty" jsonschema:"tailnet (MagicDNS), public (as the internet sees a Funnel name) or lan; default tailnet for *.ts.net, else lan"`
 }

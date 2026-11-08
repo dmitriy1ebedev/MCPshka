@@ -21,6 +21,7 @@ import (
 
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/executor"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectlease"
@@ -201,6 +202,15 @@ func safeGit(ctx context.Context, root string, args ...string) (string, error) {
 	}
 	return strings.TrimSpace(out.String()), nil
 }
+
+// dirtyTree is a refusal before any effect, not a maybe-written HOLD: it read
+// as FENCED_UNKNOWN/HOLD_REASON_UNCLASSIFIED and stopped agents (MCP-105).
+func dirtyTree(root string, cause error) error {
+	e := failure.Rejected("WORKTREE_DIRTY", "workbenchruntime.Plan", "commit the exact test inputs before Workbench admission; nothing was started — commit or stash, then repeat", cause)
+	e.NextSafeAction = failure.Action{Tool: "git_status", Arguments: map[string]any{"path": root}}
+	return e
+}
+
 func (r *Runtime) Plan(id, command string, args []string, root string, opts jobs.StartOptions) (json.RawMessage, error) {
 	argv, ok := r.sealedArgv(command, args, root)
 	if !ok || filepath.Dir(root) != "/root/repos" {
@@ -221,7 +231,7 @@ func (r *Runtime) Plan(id, command string, args []string, root string, opts jobs
 	}
 	dirty, err := safeGit(ctx, root, "status", "--porcelain=v1", "--untracked-files=normal")
 	if err != nil || dirty != "" {
-		return nil, errors.New("commit the exact test inputs before Workbench admission: HOLD")
+		return nil, dirtyTree(root, err)
 	}
 	commit, err := safeGit(ctx, root, "rev-parse", "HEAD")
 	if err != nil {
