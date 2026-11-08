@@ -82,7 +82,10 @@ func TestApprovedChecksArePinnedAndBounded(t *testing.T) {
 		"unit path": func(p *ApprovedPlan) { p.Units = []string{"../x.service"} },
 		"timer":     func(p *ApprovedPlan) { p.Units = []string{"x.timer"} },
 		"many units": func(p *ApprovedPlan) {
-			p.Units = []string{"a.service", "b.service", "c.service", "d.service", "e.service"}
+			p.Units = nil
+			for c := 'a'; c <= 'm'; c++ { // 13 > maxApprovedUnits (MCP-114)
+				p.Units = append(p.Units, string(c)+".service")
+			}
 		},
 		"public reach":    func(p *ApprovedPlan) { p.Reach = []string{"8.8.8.8:53"} },
 		"hostname reach":  func(p *ApprovedPlan) { p.Reach = []string{"tv.local:9922"} },

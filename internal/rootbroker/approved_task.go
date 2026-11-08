@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -66,12 +67,15 @@ type ApprovedResult struct {
 	ExitCode        *int         `json:"exit_code,omitempty"`
 	Output          string       `json:"output,omitempty"`
 	OutputTruncated bool         `json:"output_truncated,omitempty"`
-	Error           string       `json:"error,omitempty"`
-	CreatedAt       time.Time    `json:"created_at"`
-	StartedAt       *time.Time   `json:"started_at,omitempty"`
-	FinishedAt      *time.Time   `json:"finished_at,omitempty"`
-	RenewedAt       *time.Time   `json:"renewed_at,omitempty"`
-	Renewals        int          `json:"renewals,omitempty"`
+	// OutputLive marks Output as the tail of a still running command
+	// (MCP-115); the final output replaces it when the task ends.
+	OutputLive bool       `json:"output_live,omitempty"`
+	Error      string     `json:"error,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+	RenewedAt  *time.Time `json:"renewed_at,omitempty"`
+	Renewals   int        `json:"renewals,omitempty"`
 	// Effect of a terminal task: applied, none (nothing ran) or unknown.
 	Effect string `json:"effect,omitempty"`
 	// WorkerProtocol 1 workers record WorkerStartedAt before the plan's
@@ -454,6 +458,8 @@ func approvedStatus(ctx context.Context, id string) (ApprovedResult, error) {
 		}
 		if !alive && r.StartedAt != nil && time.Since(*r.StartedAt) > dockerSmokeStartGrace {
 			r = endedWithoutResult(r, time.Now().UTC())
+		} else if live := readLiveTail(id); live != "" {
+			r.Output, r.OutputLive = live, true
 		}
 	}
 	return annotateApproved(r, time.Now()), nil
@@ -488,7 +494,14 @@ func RunApprovedTaskWorker(args []string) error {
 	cmd := exec.CommandContext(ctx, r.Plan.Executable, r.Plan.Args...)
 	cmd.Dir, cmd.Env = r.Plan.Workdir, []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "HOME=/root"}
 	out := &limitedBuffer{limit: 64 << 10}
-	cmd.Stdout, cmd.Stderr = out, out
+	var w io.Writer = out
+	// The same bytes go to a bounded live file so status shows progress
+	// while the command runs (MCP-115); it is the task's own directory.
+	if f, ferr := os.OpenFile(liveLogPath(r.ID), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600); ferr == nil {
+		defer f.Close()
+		w = io.MultiWriter(out, &cappedFile{f: f, left: liveLogLimit})
+	}
+	cmd.Stdout, cmd.Stderr = w, w
 	err = cmd.Run()
 	code := -1
 	if cmd.ProcessState != nil {
@@ -523,4 +536,42 @@ func endedWithoutResult(r ApprovedResult, end time.Time) ApprovedResult {
 		r.Error, r.Effect = "worker never started: unit "+approvedUnit(r.ID)+" failed before exec (see its journal)", "none"
 	}
 	return r
+}
+
+const liveLogLimit = 64 << 10
+
+func liveLogPath(id string) string { return filepath.Join(approvedDir(id), "live.log") }
+
+// cappedFile stops writing after left bytes but never fails the command.
+type cappedFile struct {
+	f    *os.File
+	left int
+}
+
+func (c *cappedFile) Write(p []byte) (int, error) {
+	if c.left > 0 {
+		n := len(p)
+		if n > c.left {
+			n = c.left
+		}
+		c.f.Write(p[:n])
+		c.left -= n
+	}
+	return len(p), nil
+}
+
+// readLiveTail returns the last 2 KiB of a running task's output.
+func readLiveTail(id string) string { return fileTail(liveLogPath(id), 2048) }
+
+func fileTail(path string, n int64) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if st, e := f.Stat(); e == nil && st.Size() > n {
+		f.Seek(st.Size()-n, io.SeekStart)
+	}
+	b, _ := io.ReadAll(io.LimitReader(f, n))
+	return strings.ToValidUTF8(string(b), "")
 }

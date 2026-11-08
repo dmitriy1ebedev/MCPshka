@@ -231,9 +231,13 @@ func ValidateProbe(raw string) error {
 	return privateEndpoint(u.Host)
 }
 
+const maxApprovedUnits = 12
+
 func validateApprovedChecks(p ApprovedPlan) error {
-	if len(p.Units) > 4 || len(p.Reach) > 4 {
-		return errors.New("at most 4 units and 4 reach targets")
+	// A Lane release touches 6–8 units; with 4 the post-check saw only part
+	// of them (MCP-114). Each unit is one bounded systemctl show.
+	if len(p.Units) > maxApprovedUnits || len(p.Reach) > 4 {
+		return fmt.Errorf("at most %d units and 4 reach targets", maxApprovedUnits)
 	}
 	for _, u := range p.Units {
 		if !validUnit(u) || strings.HasPrefix(u, "mcpshka") {
