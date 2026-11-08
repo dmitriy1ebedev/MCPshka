@@ -1,0 +1,128 @@
+// Package archlint holds the standing architecture checks (owner, 08.11:
+// «то что раздуто разбей на чёткие модули» — and keep it that way). They are
+// ratchets: today's oversized files and packages may shrink, never grow; a
+// new file starts under the limit. Lower a number when you split something.
+package archlint
+
+import (
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+)
+
+// maxFileLines is the size of one readable concern; past it, split by
+// concern (see internal/jobs) or move the module out (see internal/ownerweb).
+const maxFileLines = 700
+
+// oversized are the files over the limit on 08.11; each may only shrink.
+var oversized = map[string]int{
+	"internal/workflow/engine.go":                     953,
+	"internal/ownerweb/connections.go":                927,
+	"internal/projectprofile/profile.go":              864,
+	"internal/rootbroker/rootbroker.go":               835,
+	"internal/executor/release_cleanup.go":            794,
+	"internal/controlplane/controlplane.go":           777,
+	"internal/projectlease/root_sealed_retirement.go": 766,
+	"internal/browser/browser.go":                     749,
+	"internal/deploy/deploy.go":                       743,
+	"internal/systemdsvc/service.go":                  732,
+	"internal/roadmaprun/run.go":                      724,
+}
+
+// packageLines caps the non-test Go lines of the packages that grew into
+// monoliths. New tool families go to their own package, not here.
+var packageLines = map[string]int{
+	"internal/mcpserver":  16816,
+	"internal/rootbroker": 12087,
+	"internal/executor":   10694,
+}
+
+func repoRoot(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return root
+}
+
+func lines(t *testing.T, path string) int {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(raw), "\n")
+}
+
+func TestFilesStayReadable(t *testing.T) {
+	root := repoRoot(t)
+	seen := map[string]bool{}
+	var over []string
+	for _, dir := range []string{"internal", "cmd"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d os.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return err
+			}
+			rel, _ := filepath.Rel(root, path)
+			n := lines(t, path)
+			limit, known := oversized[rel]
+			if known {
+				seen[rel] = true
+			} else {
+				limit = maxFileLines
+			}
+			if n > limit {
+				over = append(over, rel+": "+itoa(n)+" > "+itoa(limit))
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	sort.Strings(over)
+	for _, o := range over {
+		t.Errorf("%s lines: split it by concern instead of growing it", o)
+	}
+	for rel := range oversized {
+		if !seen[rel] {
+			t.Errorf("%s is gone or split: drop it from oversized", rel)
+		}
+	}
+}
+
+func TestMonolithsDoNotGrow(t *testing.T) {
+	root := repoRoot(t)
+	for pkg, limit := range packageLines {
+		files, err := filepath.Glob(filepath.Join(root, pkg, "*.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		n := 0
+		for _, f := range files {
+			if !strings.HasSuffix(f, "_test.go") {
+				n += lines(t, f)
+			}
+		}
+		if n > limit {
+			t.Errorf("%s has %d lines, cap %d: put the new family in its own package", pkg, n, limit)
+		}
+		if n < limit-500 {
+			t.Logf("%s shrank to %d lines: lower its cap from %d", pkg, n, limit)
+		}
+	}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var b []byte
+	for ; n > 0; n /= 10 {
+		b = append([]byte{byte('0' + n%10)}, b...)
+	}
+	return string(b)
+}
