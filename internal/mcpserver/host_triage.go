@@ -5,10 +5,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/diagprovider"
 	"mcpshka/internal/dockerops"
+	"mcpshka/internal/healthlayer"
 	"mcpshka/internal/hosttriage"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/selfheal"
 	"mcpshka/internal/systemdsvc"
+	"time"
 )
 
 type HostTriageResult = hosttriage.HostTriageResult
@@ -21,7 +23,30 @@ func registerHostTriageTool(registry *toolRegistry, docker *dockerops.Service, s
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, HostTriageResult, error) {
 		out := hosttriage.Run(ctx, docker, services, manager, heal...)
+		attachExecution(ctx, registry.health, &out)
 		hosttriage.AttachDiagnosis(ctx, &out, diagprovider.NewNative(manager))
 		return nil, out, nil
 	})
+}
+
+// attachExecution reads the cached health aggregate (15 s cache) under a
+// short budget; a slow or missing collector is reported as unknown.
+func attachExecution(ctx context.Context, health *healthlayer.Collector, out *HostTriageResult) {
+	if health == nil {
+		return
+	}
+	cctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	rep, err := health.Read(cctx)
+	if err != nil {
+		hosttriage.AttachExecution(out, "unknown", []string{"health_snapshot: " + firstSentence(err.Error())})
+		return
+	}
+	var notOK []string
+	for _, item := range rep.Items {
+		if item.State != "ok" {
+			notOK = append(notOK, item.Name+"="+item.State)
+		}
+	}
+	hosttriage.AttachExecution(out, rep.State, notOK)
 }

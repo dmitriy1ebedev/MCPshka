@@ -46,6 +46,10 @@ type HostTriageResult struct {
 	Problems     []TriageProblem    `json:"problems"`
 	Pressure     PhaseGateCheck     `json:"pressure"`
 	NextAction   string             `json:"next_action"`
+	// Healthy covers the host only. Execution is the separate verdict of the
+	// executor, jobs, broker and workflow sources (MCP-046): a healthy host
+	// with a degraded executor no longer reads as "nothing to fix".
+	Execution *ExecutionReadiness `json:"execution,omitempty"`
 	// DIAG is attached only when the host is not healthy.
 	DiagState string                    `json:"diag_state,omitempty" jsonschema:"done, running, none (start it: problems kind=diagnosis) or unavailable: <reason>."`
 	Diagnosis *diagprovider.ReportBrief `json:"diagnosis,omitempty" jsonschema:"Non-ok findings of the newest DIAG host run (UNTRUSTED)."`
@@ -338,4 +342,27 @@ func AttachDiagnosis(ctx context.Context, out *HostTriageResult, native interfac
 			Path: diagTriagePath, Target: "host", Reason: reason, Risk: "read_only", TimeoutSeconds: 30, MaxBytes: 16384, MemoryLimitBytes: 128 << 20, CPUTimeSeconds: 5}}},
 		Note: "read-only DIAG evidence before the fix; after it run DIAG again and diag_compare"})
 	out.NextAction += "; DIAG: diag_investigation_start (problems kind=diagnosis)"
+}
+
+// ExecutionReadiness is health_snapshot reduced to what host_triage lacks.
+type ExecutionReadiness struct {
+	State string   `json:"state" jsonschema:"ok, degraded, unknown or stale (worst health_snapshot source)."`
+	NotOK []string `json:"not_ok,omitempty" jsonschema:"health_snapshot sources that are not ok."`
+}
+
+// AttachExecution sets Execution and, when the host itself is healthy but
+// execution is not, points next_action at health_snapshot instead of
+// "nothing to fix".
+func AttachExecution(out *HostTriageResult, state string, notOK []string) {
+	if state == "" {
+		state = "unknown"
+	}
+	out.Execution = &ExecutionReadiness{State: state, NotOK: notOK}
+	if out.Healthy && state != "ok" {
+		what := state
+		if len(notOK) > 0 {
+			what += ": " + strings.Join(notOK, ", ")
+		}
+		out.NextAction = "host is healthy, execution is " + what + "; call health_snapshot and follow each item's next_safe_action"
+	}
 }

@@ -15,7 +15,10 @@ import (
 	"unicode/utf8"
 )
 
-const MaxBytes = 256 * 1024
+// MaxBytes bounds one ROADMAP read. 256 KiB was reached by a living
+// roadmap with its release/bug journal (MCP-011: 98% on 08.11, workflow
+// degraded); 512 KiB keeps the read bounded with room for growth.
+const MaxBytes = 512 * 1024
 const MaxPhases = 100
 const MaxChecks = 1000
 

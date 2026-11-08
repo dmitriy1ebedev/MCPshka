@@ -23,7 +23,13 @@ type CommandDecision struct {
 	Allowed bool         "json:\"allowed\""
 	Reason  string       "json:\"reason,omitempty\""
 	Profile string       "json:\"profile,omitempty\""
+	// Route names the permitted way to do the same job when the command is
+	// refused (MCP-034): a bare "privileged" left no next step.
+	Route string "json:\"route,omitempty\""
 }
+
+// interpreterRoute is the sandboxed alternative to an ad-hoc interpreter.
+const interpreterRoute = "interpreters and shells run project code only in the sealed project sandbox: project_run (commands of the project profile), project_build or project_test; tool_resolve finds a narrower tool for host tasks"
 
 const (
 	ProfileReader   = "reader"
@@ -88,6 +94,14 @@ func (p *Policy) DecideCommandForWorkdir(command string, args []string, workdir 
 }
 
 func (p *Policy) decideCommand(command string, args []string, profile string) (CommandDecision, error) {
+	d, err := p.decideClass(command, args, profile)
+	if !d.Allowed && (scriptInterpreter(strings.ToLower(filepath.Base(command))) || inlineCodeExecution(strings.ToLower(filepath.Base(command)), args)) {
+		d.Route = interpreterRoute
+	}
+	return d, err
+}
+
+func (p *Policy) decideClass(command string, args []string, profile string) (CommandDecision, error) {
 	if command == "" {
 		return CommandDecision{}, errors.New("command is empty")
 	}
