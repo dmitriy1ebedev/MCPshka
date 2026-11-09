@@ -54,21 +54,21 @@ func (p *connPortal) login(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	raw, err := p.broker(ctx, "passkey", "connections-begin", id, binding)
 	if err != nil {
-		JSON(w, map[string]string{"error": "Face ID недоступен: " + err.Error()}, http.StatusServiceUnavailable)
+		jsonErr(w, "Face ID недоступен: "+err.Error(), http.StatusServiceUnavailable)
 		return
 	}
 	var pub struct {
 		Options json.RawMessage `json:"options"`
 	}
 	if json.Unmarshal(raw, &pub) != nil || len(pub.Options) == 0 {
-		JSON(w, map[string]string{"error": "Face ID недоступен"}, http.StatusServiceUnavailable)
+		jsonErr(w, "Face ID недоступен", http.StatusServiceUnavailable)
 		return
 	}
 	p.mu.Lock()
 	p.gc(p.now())
 	if len(p.logins) >= 8 {
 		p.mu.Unlock()
-		JSON(w, map[string]string{"error": "слишком много незавершённых входов; подождите 5 минут"}, http.StatusTooManyRequests)
+		jsonErr(w, "слишком много незавершённых входов; подождите 5 минут", http.StatusTooManyRequests)
 		return
 	}
 	p.logins[id] = connLogin{binding: binding, expires: p.now().Add(connLoginTTL)}
@@ -87,7 +87,7 @@ func (p *connPortal) session(w http.ResponseWriter, r *http.Request) {
 		return c.Value
 	}(), ".")
 	if !ok || len(id) != 32 || len(secret) != 64 {
-		JSON(w, map[string]string{"error": "вход не начат или устарел"}, http.StatusForbidden)
+		jsonErr(w, "вход не начат или устарел", http.StatusForbidden)
 		return
 	}
 	binding := sum256(secret)
@@ -98,13 +98,13 @@ func (p *connPortal) session(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Unlock()
 	if !found || p.now().After(l.expires) || subtle.ConstantTimeCompare([]byte(l.binding), []byte(binding)) != 1 {
-		JSON(w, map[string]string{"error": "вход не начат или устарел"}, http.StatusForbidden)
+		jsonErr(w, "вход не начат или устарел", http.StatusForbidden)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 	if _, err := p.broker(ctx, "passkey", "connections-consume", id, binding); err != nil {
-		JSON(w, map[string]string{"error": "Face ID не подтверждён: " + err.Error()}, http.StatusForbidden)
+		jsonErr(w, "Face ID не подтверждён: "+err.Error(), http.StatusForbidden)
 		return
 	}
 	token := RandomHex(32)

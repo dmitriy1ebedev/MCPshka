@@ -78,6 +78,12 @@ func portalGuard(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	return true
 }
+
+// jsonErr answers {"error": msg} with status.
+func jsonErr(w http.ResponseWriter, msg string, status int) {
+	JSON(w, map[string]string{"error": msg}, status)
+}
+
 func JSON(w http.ResponseWriter, v any, status int) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -256,7 +262,7 @@ func PasskeyPortal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		JSON(w, map[string]string{"error": err.Error()}, http.StatusForbidden)
+		jsonErr(w, err.Error(), http.StatusForbidden)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

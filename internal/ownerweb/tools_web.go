@@ -117,19 +117,19 @@ func (p *connPortal) toolsAPI(ctx context.Context, w http.ResponseWriter, r *htt
 		return
 	}
 	if ToolCall == nil {
-		JSON(w, map[string]string{"error": "инструменты недоступны"}, http.StatusServiceUnavailable)
+		jsonErr(w, "инструменты недоступны", http.StatusServiceUnavailable)
 		return
 	}
 	var in toolRequest
 	if err := ReadBody(r, &in); err != nil {
-		JSON(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
+		jsonErr(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	session := p.sessionKey(r)
 	switch action {
 	case "tool":
 		if !slices.Contains(WebTools, in.Tool) {
-			JSON(w, map[string]string{"error": "инструмент недоступен с веб-страницы: " + in.Tool}, http.StatusBadRequest)
+			jsonErr(w, "инструмент недоступен с веб-страницы: "+in.Tool, http.StatusBadRequest)
 			return
 		}
 		args := in.Args
@@ -149,7 +149,7 @@ func (p *connPortal) toolsAPI(ctx context.Context, w http.ResponseWriter, r *htt
 		root := filepath.Clean(in.Path)
 		raw, err := ToolCall(ctx, "project_lease_acquire", map[string]any{"path": root, "owner": webLeaseOwner, "idempotency_key": "owner-web-acquire-" + RandomHex(8)})
 		if err != nil {
-			JSON(w, map[string]string{"error": err.Error()}, http.StatusConflict)
+			jsonErr(w, err.Error(), http.StatusConflict)
 			return
 		}
 		var res struct {
@@ -159,7 +159,7 @@ func (p *connPortal) toolsAPI(ctx context.Context, w http.ResponseWriter, r *htt
 			Token string `json:"token"`
 		}
 		if json.Unmarshal(raw, &res) != nil || res.Token == "" || res.Status.ProjectRoot == "" {
-			JSON(w, map[string]string{"error": "проект не захвачен: нет токена"}, http.StatusConflict)
+			jsonErr(w, "проект не захвачен: нет токена", http.StatusConflict)
 			return
 		}
 		codeLeases.put(session, res.Status.ProjectRoot, res.Token)
@@ -178,7 +178,7 @@ func (p *connPortal) toolsAPI(ctx context.Context, w http.ResponseWriter, r *htt
 			return
 		}
 		if _, err := ToolCall(ctx, "project_lease_heartbeat", map[string]any{"path": root, "token": tok, "idempotency_key": "owner-web-hb-" + RandomHex(8)}); err != nil {
-			JSON(w, map[string]string{"error": err.Error()}, http.StatusConflict)
+			jsonErr(w, err.Error(), http.StatusConflict)
 			return
 		}
 		JSON(w, map[string]any{"held": true}, http.StatusOK)

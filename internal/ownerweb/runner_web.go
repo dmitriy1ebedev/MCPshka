@@ -54,14 +54,14 @@ func runnerRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost {
 		if err := json.NewDecoder(io.LimitReader(r.Body, 512<<10)).Decode(&in); err != nil {
-			JSON(w, map[string]string{"error": "bad json"}, http.StatusBadRequest)
+			jsonErr(w, "bad json", http.StatusBadRequest)
 			return
 		}
 	}
 	if action == "register" && r.Method == http.MethodPost {
 		id, key, err := Runners.Register(in.Token, in.Name)
 		if err != nil {
-			JSON(w, map[string]string{"error": err.Error()}, http.StatusForbidden)
+			jsonErr(w, err.Error(), http.StatusForbidden)
 			return
 		}
 		JSON(w, map[string]string{"id": id, "key": key}, http.StatusOK)
@@ -69,21 +69,21 @@ func runnerRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	runner, err := Runners.Auth(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	if err != nil {
-		JSON(w, map[string]string{"error": err.Error()}, http.StatusUnauthorized)
+		jsonErr(w, err.Error(), http.StatusUnauthorized)
 		return
 	}
 	switch {
 	case action == "poll" && r.Method == http.MethodPost:
 		job, err := Runners.Poll(runner.ID, in.Caps, runnerPollWait)
 		if err != nil {
-			JSON(w, map[string]string{"error": err.Error()}, http.StatusUnauthorized)
+			jsonErr(w, err.Error(), http.StatusUnauthorized)
 			return
 		}
 		JSON(w, map[string]any{"job": job}, http.StatusOK)
 	case action == "heartbeat" && r.Method == http.MethodPost:
 		cancel, err := Runners.Heartbeat(runner.ID, in.JobID)
 		if err != nil {
-			JSON(w, map[string]string{"error": err.Error()}, http.StatusInternalServerError)
+			jsonErr(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		JSON(w, map[string]bool{"cancel": cancel}, http.StatusOK)
@@ -104,7 +104,7 @@ func runnerRoute(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(w, f)
 	case action == "result" && r.Method == http.MethodPost:
 		if err := Runners.Result(runner.ID, in.JobID, in.ExitCode, in.Output, in.Error); err != nil {
-			JSON(w, map[string]string{"error": err.Error()}, http.StatusConflict)
+			jsonErr(w, err.Error(), http.StatusConflict)
 			return
 		}
 		JSON(w, map[string]bool{"ok": true}, http.StatusOK)
@@ -116,13 +116,13 @@ func runnerRoute(w http.ResponseWriter, r *http.Request) {
 // runnersAPI is the owner side (Face ID session): list, new token, disable.
 func (p *connPortal) runnersAPI(_ context.Context, w http.ResponseWriter, r *http.Request, action string) {
 	if Runners == nil {
-		JSON(w, map[string]string{"error": "раннеры не включены"}, http.StatusServiceUnavailable)
+		jsonErr(w, "раннеры не включены", http.StatusServiceUnavailable)
 		return
 	}
 	var in struct{ ID string }
 	if r.Method == http.MethodPost {
 		if err := ReadBody(r, &in); err != nil {
-			JSON(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
+			jsonErr(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 	}
@@ -130,7 +130,7 @@ func (p *connPortal) runnersAPI(_ context.Context, w http.ResponseWriter, r *htt
 	case "runners":
 		rs, js, err := Runners.Snapshot()
 		if err != nil {
-			JSON(w, map[string]string{"error": err.Error()}, http.StatusInternalServerError)
+			jsonErr(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		if len(js) > 20 {
@@ -141,13 +141,13 @@ func (p *connPortal) runnersAPI(_ context.Context, w http.ResponseWriter, r *htt
 	case "runner-token":
 		tok, exp, err := Runners.NewToken()
 		if err != nil {
-			JSON(w, map[string]string{"error": err.Error()}, http.StatusInternalServerError)
+			jsonErr(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
 		JSON(w, map[string]any{"token": tok, "expires": exp}, http.StatusOK)
 	case "runner-disable":
 		if err := Runners.Disable(in.ID); err != nil {
-			JSON(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
+			jsonErr(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		JSON(w, map[string]bool{"ok": true}, http.StatusOK)

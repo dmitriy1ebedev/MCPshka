@@ -68,7 +68,7 @@ type nodeRequest struct {
 
 // nodeAPI serves /connections/api/node-*; the caller already passed Face ID.
 func nodeAPI(ctx context.Context, w http.ResponseWriter, action string, in nodeRequest) {
-	fail := func(err error) { JSON(w, map[string]string{"error": err.Error()}, http.StatusUnprocessableEntity) }
+	fail := func(err error) { jsonErr(w, err.Error(), http.StatusUnprocessableEntity) }
 	name := strings.TrimPrefix(strings.TrimSpace(in.Name), "node-")
 	switch action {
 	case "node-add":

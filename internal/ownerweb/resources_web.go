@@ -23,19 +23,19 @@ func (p *connPortal) cleanupAPI(ctx context.Context, w http.ResponseWriter, r *h
 	if action == "cleanup-apply" {
 		var in struct{ ID string }
 		if r.Method != http.MethodPost || ReadBody(r, &in) != nil {
-			JSON(w, map[string]string{"error": "нужен POST {id}"}, http.StatusBadRequest)
+			jsonErr(w, "нужен POST {id}", http.StatusBadRequest)
 			return
 		}
 		switch in.ID {
 		case "go-cache", "docker", "journal":
 		default:
-			JSON(w, map[string]string{"error": "неизвестная чистка"}, http.StatusBadRequest)
+			jsonErr(w, "неизвестная чистка", http.StatusBadRequest)
 			return
 		}
 		args = []string{"apply", in.ID}
 	}
 	if p.broker == nil {
-		JSON(w, map[string]string{"error": "брокер недоступен"}, http.StatusServiceUnavailable)
+		jsonErr(w, "брокер недоступен", http.StatusServiceUnavailable)
 		return
 	}
 	// Emptying a large Go cache on eMMC can outlive the 40 s API budget.
@@ -43,7 +43,7 @@ func (p *connPortal) cleanupAPI(ctx context.Context, w http.ResponseWriter, r *h
 	defer cancel()
 	raw, err := p.broker(cctx, "cleanup", args...)
 	if err != nil {
-		JSON(w, map[string]string{"error": err.Error()}, http.StatusBadGateway)
+		jsonErr(w, err.Error(), http.StatusBadGateway)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

@@ -36,18 +36,18 @@ func (p *connPortal) containersAPI(ctx context.Context, w http.ResponseWriter, r
 	case (action == "container-act" || action == "container-logs") && r.Method == http.MethodPost:
 		var in containerRequest
 		if err := ReadBody(r, &in); err != nil {
-			JSON(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
+			jsonErr(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if !containerctl.ValidName(in.Container) {
-			JSON(w, map[string]string{"error": "неверное имя контейнера"}, http.StatusBadRequest)
+			jsonErr(w, "неверное имя контейнера", http.StatusBadRequest)
 			return
 		}
 		if action == "container-act" {
 			switch in.Action {
 			case "start", "stop", "restart":
 			default:
-				JSON(w, map[string]string{"error": "действие: start, stop или restart"}, http.StatusBadRequest)
+				jsonErr(w, "действие: start, stop или restart", http.StatusBadRequest)
 				return
 			}
 			args = []string{"act", in.Container, in.Action}
@@ -59,7 +59,7 @@ func (p *connPortal) containersAPI(ctx context.Context, w http.ResponseWriter, r
 		return
 	}
 	if p.broker == nil {
-		JSON(w, map[string]string{"error": "брокер недоступен"}, http.StatusServiceUnavailable)
+		jsonErr(w, "брокер недоступен", http.StatusServiceUnavailable)
 		return
 	}
 	cctx, cancel := context.WithTimeout(ctx, 35*time.Second)
@@ -70,7 +70,7 @@ func (p *connPortal) containersAPI(ctx context.Context, w http.ResponseWriter, r
 		if errors.Is(err, context.DeadlineExceeded) {
 			status = http.StatusGatewayTimeout
 		}
-		JSON(w, map[string]string{"error": err.Error()}, status)
+		jsonErr(w, err.Error(), status)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

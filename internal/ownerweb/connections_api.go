@@ -12,7 +12,7 @@ import (
 
 func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 	if !p.authed(r) {
-		JSON(w, map[string]string{"error": "нужен вход через Face ID"}, http.StatusUnauthorized)
+		jsonErr(w, "нужен вход через Face ID", http.StatusUnauthorized)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 40*time.Second)
@@ -57,7 +57,7 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 		nodeRequest
 	}
 	if err := ReadBody(r, &in); err != nil {
-		JSON(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
+		jsonErr(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if strings.HasPrefix(action, "node-") {
@@ -66,7 +66,7 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 	}
 	if action == "brain" {
 		if err := setBrain(in.ID, in.Enabled); err != nil {
-			JSON(w, map[string]string{"error": err.Error()}, http.StatusBadRequest)
+			jsonErr(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		JSON(w, map[string]any{"ok": true}, http.StatusOK)
@@ -74,10 +74,10 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 	}
 	c, ok := connFind(in.ID)
 	if !ok {
-		JSON(w, map[string]string{"error": "неизвестное подключение"}, http.StatusBadRequest)
+		jsonErr(w, "неизвестное подключение", http.StatusBadRequest)
 		return
 	}
-	fail := func(msg string, code int) { JSON(w, map[string]string{"error": msg}, code) }
+	fail := func(msg string, code int) { jsonErr(w, msg, code) }
 	switch action {
 	case "token":
 		if c.Kind != "token" {
