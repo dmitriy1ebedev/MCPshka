@@ -1,6 +1,7 @@
 package rootbroker
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -49,17 +50,7 @@ func validateDiagTraffic(args []string) error {
 			return errors.New("invalid diag traffic MAC")
 		}
 		mac, err := net.ParseMAC(args[4])
-		if err != nil || len(mac) != 6 || mac[0]&1 != 0 {
-			return errors.New("invalid diag traffic MAC")
-		}
-		allZero := true
-		for _, b := range mac {
-			if b != 0 {
-				allZero = false
-				break
-			}
-		}
-		if allZero {
+		if err != nil || len(mac) != 6 || mac[0]&1 != 0 || bytes.Count(mac, []byte{0}) == 6 {
 			return errors.New("invalid diag traffic MAC")
 		}
 		duration, err := strconv.Atoi(args[6])

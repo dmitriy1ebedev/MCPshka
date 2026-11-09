@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -62,10 +61,11 @@ func runStorage(ctx context.Context, args []string) ([]byte, error) {
 	cmd.Stdout = &out
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil || out.truncated {
-		if msg, ok := strings.CutPrefix(strings.TrimSpace(string(out.Bytes())), "storage-error: "); ok && !out.truncated && len(msg) <= 300 && !strings.ContainsAny(msg, "\n\r") {
-			return nil, errors.New("storage request failed: " + msg)
+		msg, ok := bytes.CutPrefix(bytes.TrimSpace(out.Bytes()), []byte("storage-error: "))
+		if !ok || out.truncated || len(msg) > 300 || bytes.ContainsAny(msg, "\n\r") {
+			msg = []byte("or UNKNOWN; reconcile status")
 		}
-		return nil, errors.New("storage request failed or UNKNOWN; reconcile status")
+		return nil, errors.New("storage request failed: " + string(msg))
 	}
 	if !json.Valid(out.Bytes()) {
 		return nil, errors.New("storage worker returned invalid response")

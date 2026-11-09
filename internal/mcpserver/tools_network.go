@@ -288,28 +288,30 @@ func registerNetworkTools(registry *toolRegistry, d *serverDeps) {
 		return nil, out, err
 	})
 
-	addTool(registry, &mcp.Tool{
-		Name:        "traffic_route_status",
-		Description: "Read bounded state for a DIAG traffic-route observation run through the privileged broker.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in TrafficRouteRunInput) (*mcp.CallToolResult, TrafficRouteDocument, error) {
-		runID := strings.TrimSpace(in.RunID)
-		if runID == "" {
-			return nil, nil, errors.New("run_id is required for traffic_route_status")
-		}
-		raw, err := brokerclient.Run(ctx, "diag-traffic",
-			"status", "--run", runID, "--root", "/var/lib/diag/traffic-runs", "--json",
-		)
+	trafficDoc := func(ctx context.Context, op, runID string) (TrafficRouteDocument, error) {
+		raw, err := brokerclient.Run(ctx, "diag-traffic", op, "--run", runID, "--root", "/var/lib/diag/traffic-runs", "--json")
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		var out TrafficRouteDocument
 		if err := json.Unmarshal(raw, &out); err != nil {
-			return nil, nil, fmt.Errorf("decode DIAG traffic status: %w", err)
+			return nil, fmt.Errorf("decode DIAG traffic %s: %w", op, err)
 		}
-		return nil, out, nil
-	})
-
+		return out, nil
+	}
+	for _, t := range []struct{ name, op, desc string }{
+		{"traffic_route_status", "status", "Read bounded state for a DIAG traffic-route observation run through the privileged broker."},
+		{"traffic_route_report", "report", "Return the bounded structured DIAG report for a completed traffic-route observation run."},
+	} {
+		t := t
+		addTool(registry, &mcp.Tool{Name: t.name, Description: t.desc, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in TrafficRouteRunInput) (*mcp.CallToolResult, TrafficRouteDocument, error) {
+			if strings.TrimSpace(in.RunID) == "" {
+				return nil, nil, errors.New("run_id is required for " + t.name)
+			}
+			out, err := trafficDoc(ctx, t.op, strings.TrimSpace(in.RunID))
+			return nil, out, err
+		})
+	}
 	addTool(registry, &mcp.Tool{
 		Name:        "traffic_route_cancel",
 		Description: "Stop a DIAG traffic-route run now (idempotent): the worker ends the capture; a dead or stuck worker and its tcpdump/conntrack groups are killed. Returns the state with ended_by, pcap_bytes and a cleanup receipt (all_stopped).",
@@ -319,45 +321,11 @@ func registerNetworkTools(registry *toolRegistry, d *serverDeps) {
 		if runID == "" || strings.TrimSpace(in.IdempotencyKey) == "" {
 			return nil, nil, errors.New("run_id and idempotency_key are required for traffic_route_cancel")
 		}
-		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "traffic_route_cancel", runID, func() (TrafficRouteDocument, error) {
-			raw, err := brokerclient.Run(ctx, "diag-traffic",
-				"stop", "--run", runID, "--root", "/var/lib/diag/traffic-runs", "--json",
-			)
-			if err != nil {
-				return nil, err
-			}
-			var doc TrafficRouteDocument
-			if err := json.Unmarshal(raw, &doc); err != nil {
-				return nil, fmt.Errorf("decode DIAG traffic stop: %w", err)
-			}
-			return doc, nil
-		})
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "traffic_route_cancel", runID, func() (TrafficRouteDocument, error) { return trafficDoc(ctx, "stop", runID) })
 		if logger := manager.AuditLogger(); logger != nil {
 			_ = logger.Log(audit.Event{Type: "traffic_route_cancel", Result: fmt.Sprint(out["state"]), Details: map[string]any{"run_id": runID}})
 		}
 		return nil, out, err
-	})
-
-	addTool(registry, &mcp.Tool{
-		Name:        "traffic_route_report",
-		Description: "Return the bounded structured DIAG report for a completed traffic-route observation run.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in TrafficRouteRunInput) (*mcp.CallToolResult, TrafficRouteDocument, error) {
-		runID := strings.TrimSpace(in.RunID)
-		if runID == "" {
-			return nil, nil, errors.New("run_id is required for traffic_route_report")
-		}
-		raw, err := brokerclient.Run(ctx, "diag-traffic",
-			"report", "--run", runID, "--root", "/var/lib/diag/traffic-runs", "--json",
-		)
-		if err != nil {
-			return nil, nil, err
-		}
-		var out TrafficRouteDocument
-		if err := json.Unmarshal(raw, &out); err != nil {
-			return nil, nil, fmt.Errorf("decode DIAG traffic report: %w", err)
-		}
-		return nil, out, nil
 	})
 }
 
