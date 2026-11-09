@@ -176,3 +176,10 @@ func TestNeedsMetRequiresEveryCap(t *testing.T) {
 		t.Fatal("needs must all be present")
 	}
 }
+
+func TestSetupScriptCarriesOrigin(t *testing.T) {
+	s := string(Setup("https://h.example"))
+	if strings.Contains(s, "@ORIGIN@") || !strings.Contains(s, "U='https://h.example'") || !strings.Contains(s, "--conf") {
+		t.Fatalf("setup script not rendered:\n%s", s)
+	}
+}

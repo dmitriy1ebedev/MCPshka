@@ -9,7 +9,8 @@ It only calls MCPshka outward over HTTPS — no open ports, no SSH:
   python3 mcpshka-runner.py --url https://HOST --token mrt_...   # first time
   python3 mcpshka-runner.py --url https://HOST                   # afterwards
 
-The key is kept in ~/.mcpshka-runner.json (0600). Ctrl+C stops it; a job it
+The key is kept in ~/.mcpshka-runner.json (0600) or --conf; /runner/setup
+installs everything with one line and keeps the key in the IDE workspace. Ctrl+C stops it; a job it
 was running goes back to the MCPshka queue by itself after the lease ends.
 """
 import argparse, io, json, os, platform, shutil, signal, socket, subprocess
@@ -17,7 +18,7 @@ import sys, tarfile, tempfile, threading, time, urllib.error, urllib.request
 
 CONF = os.path.expanduser("~/.mcpshka-runner.json")
 GO_HOME = os.path.expanduser("~/.mcpshka-go")
-VERSION = "1"
+VERSION = "2"
 
 
 def log(*a):
@@ -168,13 +169,15 @@ def main():
     ap.add_argument("--url", required=True, help="public MCPshka origin, https://…")
     ap.add_argument("--token", help="one-time registration token (mrt_…)")
     ap.add_argument("--name", default=socket.gethostname()[:40] or "runner")
+    ap.add_argument("--conf", default=CONF, help="key file (setup keeps it in the IDE workspace)")
     ap.add_argument("--idle-exit", type=int, default=10, metavar="MIN",
                     help="exit after MIN minutes without jobs so a cloud IDE can sleep and save its free hours (0 = never)")
     a = ap.parse_args()
+    conf_path = a.conf
     base = a.url.rstrip("/")
     conf = {}
-    if os.path.exists(CONF):
-        conf = json.load(open(CONF))
+    if os.path.exists(conf_path):
+        conf = json.load(open(conf_path))
     if conf.get("url") != base or not conf.get("key"):
         tok = a.token or os.environ.get("MCPSHKA_RUNNER_TOKEN")
         if not tok:
@@ -182,7 +185,7 @@ def main():
         name = "".join(ch if ch.isalnum() or ch in "._-" else "-" for ch in a.name)[:48]
         r = api(base, "register", {"token": tok, "name": name})
         conf = {"url": base, "id": r["id"], "key": r["key"]}
-        fd = os.open(CONF, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        fd = os.open(conf_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             json.dump(conf, f)
         log("registered as", r["id"])
@@ -202,7 +205,7 @@ def main():
                 idle_since = time.monotonic()
         except urllib.error.HTTPError as e:
             if e.code in (401, 403):
-                sys.exit("runner key refused (disabled on «Раннеры»?): delete %s and register again" % CONF)
+                sys.exit("runner key refused (disabled on «Раннеры»?): delete %s and register again" % conf_path)
             log("poll:", e)
             time.sleep(delay)
             delay = min(delay * 2, 300)
