@@ -13,6 +13,8 @@
 - MCP-159: `memory_thrash`/`memory_low` держат тяжёлую очередь и видны в host_triage; WARN журнала в /run.
 
 ### Исправлено
+- Брокер читает state.db через долгоживущий sqlite3 (было ~700 запусков в минуту).
+- Google Drive (`storage_*`): причина отказа rclone вместо `FENCED_UNKNOWN`.
 - MCP-160: `service_action restart` с каскадом (RequiredBy/BoundBy/ConsistsOf); границы `diag_investigation_start` в схеме.
 - `project_context` для ROADMAP Lane (`### Приоритет L0 —`). Подробно: `docs/releases/RELEASE_0.10.0.md`.
 
