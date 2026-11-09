@@ -389,8 +389,13 @@ type ArtifactGetInput struct {
 type TrafficRouteStartInput struct {
 	Client          string `json:"client" jsonschema:"Private LAN IPv4 address to observe."`
 	MAC             string `json:"mac" jsonschema:"Expected client MAC; capture fails closed if ARP identity does not match."`
-	DurationSeconds int    `json:"duration_seconds,omitempty" jsonschema:"Capture duration in seconds; defaults to 300 and is capped at 900."`
+	DurationSeconds int    `json:"duration_seconds,omitempty" jsonschema:"Capture duration in seconds; defaults to 300 and is capped at 300. The pcap is hard-capped at 32 MiB (no ring overwrite); the MAC is re-checked during capture."`
 	IdempotencyKey  string `json:"idempotency_key" jsonschema:"Required retry key so reconnects cannot start duplicate capture sessions."`
+}
+
+type TrafficRouteCancelInput struct {
+	RunID          string `json:"run_id" jsonschema:"Traffic-route run ID returned by traffic_route_start."`
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"Retry key; cancelling a finished run is a no-op that returns its state."`
 }
 
 type TrafficRouteRunInput struct {

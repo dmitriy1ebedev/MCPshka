@@ -104,6 +104,7 @@ var Contracts = map[string]mutationContract{
 	"network_stage_commit":              contract("network_stage_status", "network_stage_rollback", "idempotency_key"),
 	"network_stage_rollback":            contract("network_stage_status", "network_stage_rollback", "idempotency_key"),
 	"traffic_route_start":               contract("traffic_route_status", "bounded_expiry", "idempotency_key"),
+	"traffic_route_cancel":              contract("traffic_route_status", "traffic_route_status", "idempotency_key"),
 	"approval_request":                  contract("approval_status", "bounded_expiry", "idempotency_key"),
 	"service_action":                    contract("service_status", "service_action", "idempotency_key"),
 	"service_restart":                   contract("service_status", "service_action", "idempotency_key"),

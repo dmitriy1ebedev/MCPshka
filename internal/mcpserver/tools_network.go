@@ -219,7 +219,7 @@ func registerNetworkTools(registry *toolRegistry, d *serverDeps) {
 
 	addTool(registry, &mcp.Tool{
 		Name:        "traffic_route_start",
-		Description: "Start one bounded passive DIAG route-observation session for an explicitly identified LAN client through the PID-bound root broker. No route, firewall, DNS, DHCP or service configuration is changed.",
+		Description: "Start one bounded passive DIAG route-observation session for an explicitly identified LAN client through the PID-bound root broker: at most 300 s, one pcap hard-capped at 32 MiB (no ring overwrite), MAC re-checked during capture. Stop early with traffic_route_cancel. No route, firewall, DNS, DHCP or service configuration is changed.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in TrafficRouteStartInput) (*mcp.CallToolResult, TrafficRouteStartResult, error) {
 		client := strings.TrimSpace(in.Client)
@@ -234,8 +234,8 @@ func registerNetworkTools(registry *toolRegistry, d *serverDeps) {
 		if duration == 0 {
 			duration = 300
 		}
-		if duration < 10 || duration > 900 {
-			return nil, TrafficRouteStartResult{}, errors.New("duration_seconds must be 10..900")
+		if duration < 10 || duration > 300 {
+			return nil, TrafficRouteStartResult{}, errors.New("duration_seconds must be 10..300")
 		}
 		payload := struct {
 			Client   string
@@ -308,6 +308,34 @@ func registerNetworkTools(registry *toolRegistry, d *serverDeps) {
 			return nil, nil, fmt.Errorf("decode DIAG traffic status: %w", err)
 		}
 		return nil, out, nil
+	})
+
+	addTool(registry, &mcp.Tool{
+		Name:        "traffic_route_cancel",
+		Description: "Stop a DIAG traffic-route run now (idempotent): the worker ends the capture; a dead or stuck worker and its tcpdump/conntrack groups are killed. Returns the state with ended_by, pcap_bytes and a cleanup receipt (all_stopped).",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, IdempotentHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in TrafficRouteCancelInput) (*mcp.CallToolResult, TrafficRouteDocument, error) {
+		runID := strings.TrimSpace(in.RunID)
+		if runID == "" || strings.TrimSpace(in.IdempotencyKey) == "" {
+			return nil, nil, errors.New("run_id and idempotency_key are required for traffic_route_cancel")
+		}
+		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "traffic_route_cancel", runID, func() (TrafficRouteDocument, error) {
+			raw, err := brokerclient.Run(ctx, "diag-traffic",
+				"stop", "--run", runID, "--root", "/var/lib/diag/traffic-runs", "--json",
+			)
+			if err != nil {
+				return nil, err
+			}
+			var doc TrafficRouteDocument
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				return nil, fmt.Errorf("decode DIAG traffic stop: %w", err)
+			}
+			return doc, nil
+		})
+		if logger := manager.AuditLogger(); logger != nil {
+			_ = logger.Log(audit.Event{Type: "traffic_route_cancel", Result: fmt.Sprint(out["state"]), Details: map[string]any{"run_id": runID}})
+		}
+		return nil, out, err
 	})
 
 	addTool(registry, &mcp.Tool{

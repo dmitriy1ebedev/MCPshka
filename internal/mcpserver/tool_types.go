@@ -63,5 +63,6 @@ type ProjectCandidateCleanupInput = toolcontract.ProjectCandidateCleanupInput
 type ArtifactGetInput = toolcontract.ArtifactGetInput
 type TrafficRouteStartInput = toolcontract.TrafficRouteStartInput
 type TrafficRouteRunInput = toolcontract.TrafficRouteRunInput
+type TrafficRouteCancelInput = toolcontract.TrafficRouteCancelInput
 type TrafficRouteStartResult = toolcontract.TrafficRouteStartResult
 type TrafficRouteDocument = toolcontract.TrafficRouteDocument

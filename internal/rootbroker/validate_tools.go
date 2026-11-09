@@ -63,11 +63,11 @@ func validateDiagTraffic(args []string) error {
 			return errors.New("invalid diag traffic MAC")
 		}
 		duration, err := strconv.Atoi(args[6])
-		if err != nil || duration < 10 || duration > 900 {
-			return errors.New("diag traffic duration must be 10..900 seconds")
+		if err != nil || duration < 10 || duration > 300 {
+			return errors.New("diag traffic duration must be 10..300 seconds")
 		}
 		return nil
-	case "status", "report":
+	case "status", "report", "stop":
 		if len(args) != 6 ||
 			args[1] != "--run" ||
 			!validDiagTrafficRunID(args[2]) ||

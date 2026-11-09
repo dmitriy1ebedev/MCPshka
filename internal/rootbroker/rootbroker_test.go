@@ -165,6 +165,7 @@ func TestDiagTrafficValidation(t *testing.T) {
 		{"start", "--client", "192.168.0.146", "--mac", "64:cb:e9:6f:a9:c4", "--duration", "300", "--root", diagTrafficRunsRoot},
 		{"status", "--run", "20261007T200000Z-deadbeef", "--root", diagTrafficRunsRoot, "--json"},
 		{"report", "--run", "20261007T200000Z-deadbeef", "--root", diagTrafficRunsRoot, "--json"},
+		{"stop", "--run", "20261007T200000Z-deadbeef", "--root", diagTrafficRunsRoot, "--json"},
 	}
 	for _, args := range ok {
 		if err := validateDiagTraffic(args); err != nil {
@@ -174,7 +175,8 @@ func TestDiagTrafficValidation(t *testing.T) {
 	bad := [][]string{
 		{"start", "--client", "8.8.8.8", "--mac", "64:cb:e9:6f:a9:c4", "--duration", "300", "--root", diagTrafficRunsRoot},
 		{"start", "--client", "192.168.0.146", "--mac", "00:00:00:00:00:00", "--duration", "300", "--root", diagTrafficRunsRoot},
-		{"start", "--client", "192.168.0.146", "--mac", "64:cb:e9:6f:a9:c4", "--duration", "901", "--root", diagTrafficRunsRoot},
+		{"start", "--client", "192.168.0.146", "--mac", "64:cb:e9:6f:a9:c4", "--duration", "301", "--root", diagTrafficRunsRoot},
+		{"stop", "--run", "../escape", "--root", diagTrafficRunsRoot, "--json"},
 		{"start", "--client", "192.168.0.146", "--mac", "64:cb:e9:6f:a9:c4", "--duration", "300", "--root", "/tmp"},
 		{"status", "--run", "../escape", "--root", diagTrafficRunsRoot, "--json"},
 		{"report", "--run", "good-run", "--root", "/tmp", "--json"},

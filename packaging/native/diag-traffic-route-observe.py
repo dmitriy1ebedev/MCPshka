@@ -29,9 +29,12 @@ import time
 SCHEMA = "diag.traffic-route/v1alpha1"
 DEFAULT_DURATION = 300
 MIN_DURATION = 10
-MAX_DURATION = 900
-PCAP_FILE_MB = 8
-PCAP_FILES = 4
+MAX_DURATION = 300
+# One pcap file under a kernel RLIMIT_FSIZE: the capture can never exceed the
+# cap or overwrite earlier packets (no -C/-W ring); tcpdump stops at the cap.
+PCAP_BYTE_CAP = 32 * 1024 * 1024
+MAC_RECHECK_SECONDS = 10
+STOP_WAIT_SECONDS = 20
 SNAPLEN = 1024
 SNAPSHOT_LIMIT = 2 * 1024 * 1024
 TEXT_LIMIT = 4 * 1024 * 1024
@@ -591,6 +594,43 @@ def write_summary(run_dir: Path, summary: dict) -> None:
     os.chmod(path, 0o640)
 
 
+STOP_REQUEST = "stop.request"
+TERMINAL = {"SUCCESS", "FAILED", "CANCELLED"}
+
+
+def pcap_bytes(run_dir: Path) -> int:
+    return sum(p.stat().st_size for p in pcap_files(run_dir))
+
+
+def arp_mismatch(client: str, expected_mac: str) -> str:
+    """Observed MAC when the client IP now answers from another device; a
+    briefly incomplete ARP entry is not a mismatch."""
+    try:
+        lines = Path("/proc/net/arp").read_text(encoding="utf-8", errors="replace").splitlines()[1:]
+    except OSError:
+        return ""
+    for line in lines:
+        f = line.split()
+        if len(f) >= 6 and f[0] == client and f[2].lower() == "0x2":
+            mac = f[3].lower()
+            if mac not in ("00:00:00:00:00:00", expected_mac):
+                return mac
+    return ""
+
+
+def pid_alive(pid: int, needle: str = "") -> bool:
+    try:
+        cmd = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode("utf-8", "replace")
+    except OSError:
+        return False
+    return not needle or needle in cmd
+
+
+def cleanup_receipt(observers: dict) -> dict:
+    alive = {n: pid_alive(p.pid) and p.poll() is None for n, p in observers.items() if p is not None}
+    return {"checked_at": utc_now(), "observers_alive": alive, "all_stopped": not any(alive.values())}
+
+
 def worker(args: argparse.Namespace) -> int:
     run_dir = Path(args.run_dir).resolve()
     client = args.client
@@ -629,14 +669,12 @@ def worker(args: argparse.Namespace) -> int:
             "-U",
             "-s", str(SNAPLEN),
             "-B", "4096",
-            "-C", str(PCAP_FILE_MB),
-            "-W", str(PCAP_FILES),
             "-Z", "root",
             "-w", str(run_dir / "traffic.pcap"),
             *capture_filter,
         ]
         try:
-            observers["tcpdump"] = start_observer(tcpdump_argv, stderr_path=tcpdump_stderr)
+            observers["tcpdump"] = start_observer(tcpdump_argv, stderr_path=tcpdump_stderr, limit=PCAP_BYTE_CAP)
         except OSError as exc:
             errors.append(f"tcpdump_start:{exc}")
 
@@ -655,9 +693,26 @@ def worker(args: argparse.Namespace) -> int:
             except OSError as exc:
                 errors.append(f"{observer_name}_start:{exc}")
 
+        write_state(run_dir, observer_pids={n: p.pid for n, p in observers.items() if p is not None})
         deadline = time.monotonic() + duration
+        next_mac_check = time.monotonic() + MAC_RECHECK_SECONDS
         samples = run_dir / "conntrack.samples.log"
+        ended = "duration"
         while time.monotonic() < deadline:
+            if (run_dir / STOP_REQUEST).exists():
+                ended = "cancelled"
+                break
+            tcp = observers["tcpdump"]
+            if tcp is not None and tcp.poll() is not None:
+                ended = "byte_cap" if pcap_bytes(run_dir) >= PCAP_BYTE_CAP - 65536 else "tcpdump_exited"
+                break
+            if args.mac and time.monotonic() >= next_mac_check:
+                next_mac_check = time.monotonic() + MAC_RECHECK_SECONDS
+                observed = arp_mismatch(client, args.mac)
+                if observed:
+                    errors.append(f"target_identity_mismatch_during_capture: observed={observed}")
+                    ended = "mac_mismatch"
+                    break
             append_conntrack_sample(samples, client_addresses)
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -670,6 +725,7 @@ def worker(args: argparse.Namespace) -> int:
             for name, proc in observers.items()
             if name != "tcpdump"
         }
+        cleanup = cleanup_receipt(observers)
         post_ipv6, post_ipv6_error = discover_client_ipv6(args.mac)
         all_client_ipv6 = sorted(
             set(client_ipv6) | set(post_ipv6),
@@ -694,9 +750,17 @@ def worker(args: argparse.Namespace) -> int:
         ]
         errors.extend(snapshot_errors)
         final_state = "SUCCESS" if pcap_files(run_dir) else "FAILED"
+        if ended == "cancelled":
+            final_state = "CANCELLED"
+        elif ended == "mac_mismatch":
+            final_state = "FAILED"
         write_state(
             run_dir,
             state=final_state,
+            ended_by=ended,
+            pcap_bytes=pcap_bytes(run_dir),
+            pcap_byte_cap=PCAP_BYTE_CAP,
+            cleanup=cleanup,
             finished_at=utc_now(),
             tcpdump_rc=tcp_rc,
             conntrack_rc=ct_rc,
@@ -711,6 +775,7 @@ def worker(args: argparse.Namespace) -> int:
         write_state(
             run_dir,
             state="FAILED",
+            cleanup=cleanup_receipt(observers),
             finished_at=utc_now(),
             errors=errors + [f"worker:{type(exc).__name__}:{exc}"],
         )
@@ -740,7 +805,7 @@ def start(args: argparse.Namespace) -> int:
             "mac": args.mac or "",
             "duration_seconds": args.duration,
             "run_root": str(root),
-            "pcap_budget_bytes": PCAP_FILE_MB * 1_000_000 * PCAP_FILES,
+            "pcap_budget_bytes": PCAP_BYTE_CAP,
             "snaplen": SNAPLEN,
             "collectors": [
                 "ip rules/routes/links",
@@ -748,7 +813,7 @@ def start(args: argparse.Namespace) -> int:
                 "nft ruleset",
                 "conntrack IPv4/IPv6 pre/events/samples/post",
                 "ARP/IPv6-neigh/netdev",
-                "tcpdump any client-IPv4 + bounded-all-IPv6 ring",
+                "tcpdump any client-IPv4 + bounded-all-IPv6, one file, hard byte cap (no ring overwrite)",
                 "offline bounded tcpdump rendering with IPv4/IPv6/QUIC summary",
             ],
             "mutations": [],
@@ -822,7 +887,51 @@ def status(args: argparse.Namespace) -> int:
             f"client={data.get('client', '?')} pid={data.get('pid', '?')} "
             f"updated={data.get('updated_at', '?')}"
         )
-    return 0 if data.get("state") in {"SUCCESS", "RUNNING", "PENDING"} else 1
+    return 0 if data.get("state") in {"SUCCESS", "RUNNING", "PENDING", "CANCELLED"} else 1
+
+
+def stop(args: argparse.Namespace) -> int:
+    """Idempotent cancel: ask the worker to stop; if it is gone or stuck,
+    kill its process groups (verified by cmdline) and write the receipt."""
+    try:
+        run_dir = resolve_run(args.root, args.run)
+        data = json.loads(state_path(run_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        print(f"UNKNOWN run={args.run} error={exc}", file=sys.stderr)
+        return 3
+    if data.get("state") not in TERMINAL:
+        (run_dir / STOP_REQUEST).write_text(utc_now() + "\n", encoding="utf-8")
+        deadline = time.monotonic() + STOP_WAIT_SECONDS
+        while time.monotonic() < deadline:
+            data = json.loads(state_path(run_dir).read_text(encoding="utf-8"))
+            if data.get("state") in TERMINAL:
+                break
+            time.sleep(0.5)
+    if data.get("state") not in TERMINAL:
+        targets = [(int(data.get("pid") or 0), "_worker")]
+        targets += [(int(pid), name.rstrip("_0123456789").replace("conntrack6", "conntrack")) for name, pid in (data.get("observer_pids") or {}).items()]
+        for pid, needle in targets:
+            if pid > 1 and pid_alive(pid, needle):
+                for sig in (signal.SIGTERM, signal.SIGKILL):
+                    try:
+                        os.killpg(pid, sig)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.5)
+                    if not pid_alive(pid, needle):
+                        break
+        alive = {str(pid): pid_alive(pid, needle) for pid, needle in targets if pid > 1}
+        data = write_state(
+            run_dir,
+            state="CANCELLED",
+            ended_by="forced_stop",
+            pcap_bytes=pcap_bytes(run_dir),
+            pcap_byte_cap=PCAP_BYTE_CAP,
+            cleanup={"checked_at": utc_now(), "observers_alive": alive, "all_stopped": not any(alive.values())},
+            finished_at=utc_now(),
+        )
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+    return 0 if (data.get("cleanup") or {}).get("all_stopped", True) else 1
 
 
 def report(args: argparse.Namespace) -> int:
@@ -857,6 +966,12 @@ def parser() -> argparse.ArgumentParser:
     s.add_argument("--root", default=str(default_runs_root()))
     s.add_argument("--json", action="store_true")
     s.set_defaults(func=status)
+
+    s = sub.add_parser("stop")
+    s.add_argument("--run", required=True)
+    s.add_argument("--root", default=str(default_runs_root()))
+    s.add_argument("--json", action="store_true")
+    s.set_defaults(func=stop)
 
     s = sub.add_parser("report")
     s.add_argument("--run", required=True)
