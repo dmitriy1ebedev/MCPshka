@@ -100,6 +100,25 @@ type Hub struct {
 
 func New(dir string) *Hub { return &Hub{Dir: dir, Now: time.Now, wake: make(chan struct{})} }
 
+// Default is the production hub shared by the runner tools and phase_gate.
+var Default = New("/var/lib/mcpshka/runners")
+
+// PassedOn reports a whole-module go-test of commit in project that passed
+// on a runner: phase_gate counts it like a sealed test, so heavy checks can
+// leave H96.
+func (h *Hub) PassedOn(project, commit string) (string, bool) {
+	if _, err := os.Stat(h.path()); err != nil {
+		return "", false
+	}
+	_, js, _ := h.Snapshot()
+	for _, j := range js {
+		if j.Project == filepath.Clean(project) && j.Commit == commit && j.Kind == "go-test" && j.State == Done && slices.Equal(j.Argv[3:], []string{"./..."}) {
+			return fmt.Sprintf("runner %s: go test ./... passed on %s (%s)", j.Runner, commit[:12], j.ID), true
+		}
+	}
+	return "", false
+}
+
 func (h *Hub) path() string { return filepath.Join(h.Dir, "runners.json") }
 
 // BundlePath is where the job's git bundle lives.

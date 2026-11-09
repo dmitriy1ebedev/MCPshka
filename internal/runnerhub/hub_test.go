@@ -183,3 +183,30 @@ func TestSetupScriptCarriesOrigin(t *testing.T) {
 		t.Fatalf("setup script not rendered:\n%s", s)
 	}
 }
+
+func TestPassedOnWholeModuleGoTest(t *testing.T) {
+	h := New(t.TempDir())
+	c := strings.Repeat("a", 40)
+	for _, pk := range [][]string{{"./x"}, nil} {
+		j, err := Plan("/p", c, "go-test", pk, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		j.ID = NewJobID()
+		if _, err := h.Enqueue(j); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = h.update(func(s *state) error {
+		for i := range s.Jobs {
+			s.Jobs[i].State = Done
+		}
+		return nil
+	})
+	if _, ok := h.PassedOn("/p", c); !ok {
+		t.Fatal("whole-module pass not seen")
+	}
+	if _, ok := h.PassedOn("/p", strings.Repeat("b", 40)); ok {
+		t.Fatal("other commit counted")
+	}
+}

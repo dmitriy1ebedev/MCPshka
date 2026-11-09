@@ -19,6 +19,7 @@ import (
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/projectci"
+	"mcpshka/internal/runnerhub"
 )
 
 // The phase gate turns facts into one verdict so a chat never re-derives
@@ -222,18 +223,22 @@ func evaluatePhaseGate(git *gitops.Service, manager *jobs.Manager, in PhaseGateI
 		case job.State == jobs.Queued || job.State == jobs.Running || job.State == jobs.Unknown || job.State == jobs.Cancelling:
 			local = &PhaseGateCheck{Name: "sealed_test", Status: "RUNNING", Detail: "job " + job.ID + " " + string(job.State) + "; job_wait, never cancel a progressing test"}
 		case job.State == jobs.Cancelled || job.State == jobs.TimedOut || (job.External != nil && job.External.Cancel):
-			local = &PhaseGateCheck{Name: "sealed_test", Status: "FAIL", Detail: "job " + job.ID + " was cancelled or timed out — not a code failure; rerun project_test or pass GitVerse CI (forge_ci path=)"}
+			local = &PhaseGateCheck{Name: "sealed_test", Status: "FAIL", Detail: "job " + job.ID + " was cancelled or timed out — not a code failure; rerun project_test, runner_task go-test or GitVerse CI (forge_ci path=)"}
 		default:
 			local = &PhaseGateCheck{Name: "sealed_test", Status: "FAIL", Detail: "job " + job.ID + " " + string(job.State) + "; read job_output, fix, commit, rerun"}
 		}
 	}
 	if !testsPassed && (local == nil || local.Status != "RUNNING") {
-		if detail, ok := projectci.PassedOn(st.Root, head); ok {
+		detail, ok := projectci.PassedOn(st.Root, head)
+		if !ok {
+			detail, ok = runnerhub.Default.PassedOn(st.Root, head)
+		}
+		if ok {
 			testsPassed, local = true, &PhaseGateCheck{Name: "sealed_test", Status: "PASS", Detail: detail}
 		}
 	}
 	if local == nil {
-		local = &PhaseGateCheck{Name: "sealed_test", Status: "MISSING", Detail: "no sealed test for HEAD " + head[:12] + "; run project_test or pass GitVerse CI (forge_ci path=)"}
+		local = &PhaseGateCheck{Name: "sealed_test", Status: "MISSING", Detail: "no sealed test for HEAD " + head[:12] + "; run project_test, runner_task go-test or GitVerse CI (forge_ci path=)"}
 	}
 	add(*local)
 

@@ -173,7 +173,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	c.pipelines.OnTerminal = missionController.WorkflowCompleted
 	c.missions = missionController
 	ownerweb.ToolCall = ownerWebToolCall(registry)
-	registerRunnerTools(registry, runnerhub.New("/var/lib/mcpshka/runners"))
+	registerRunnerTools(registry, runnerhub.Default)
 	registerMissionTools(registry, missionReader, missionController)
 	registerMissionControllerTools(registry, missionController, idempotencyStore)
 	registerHealthTools(registry, healthCollector)
