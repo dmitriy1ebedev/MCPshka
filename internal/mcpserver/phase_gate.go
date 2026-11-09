@@ -5,11 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"mcpshka/internal/hosttriage"
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/projectci"
 )
 
 // The phase gate turns facts into one verdict so a chat never re-derives
@@ -211,23 +213,32 @@ func evaluatePhaseGate(git *gitops.Service, manager *jobs.Manager, in PhaseGateI
 	add(hosttriage.Pressure())
 
 	testsPassed := false
+	var local *PhaseGateCheck
 	if job, ok := manager.SealedTestEvidence(st.Root, head); ok {
 		switch {
 		case job.State == jobs.Done && job.ExitCode != nil && *job.ExitCode == 0:
 			testsPassed = true
-			add(PhaseGateCheck{Name: "sealed_test", Status: "PASS", Detail: "job " + job.ID + " passed on " + head[:12]})
+			local = &PhaseGateCheck{Name: "sealed_test", Status: "PASS", Detail: "job " + job.ID + " passed on " + head[:12]}
 		case job.State == jobs.Queued || job.State == jobs.Running || job.State == jobs.Unknown || job.State == jobs.Cancelling:
-			add(PhaseGateCheck{Name: "sealed_test", Status: "RUNNING", Detail: "job " + job.ID + " " + string(job.State) + "; job_wait, never cancel a progressing test"})
+			local = &PhaseGateCheck{Name: "sealed_test", Status: "RUNNING", Detail: "job " + job.ID + " " + string(job.State) + "; job_wait, never cancel a progressing test"}
+		case job.State == jobs.Cancelled || job.State == jobs.TimedOut || (job.External != nil && job.External.Cancel):
+			local = &PhaseGateCheck{Name: "sealed_test", Status: "FAIL", Detail: "job " + job.ID + " was cancelled or timed out — not a code failure; rerun project_test or pass GitVerse CI (forge_ci path=)"}
 		default:
-			add(PhaseGateCheck{Name: "sealed_test", Status: "FAIL", Detail: "job " + job.ID + " " + string(job.State) + "; read job_output, fix, commit, rerun"})
+			local = &PhaseGateCheck{Name: "sealed_test", Status: "FAIL", Detail: "job " + job.ID + " " + string(job.State) + "; read job_output, fix, commit, rerun"}
 		}
 	}
+	if !testsPassed && (local == nil || local.Status != "RUNNING") {
+		if detail, ok := projectci.PassedOn(st.Root, head); ok {
+			testsPassed, local = true, &PhaseGateCheck{Name: "sealed_test", Status: "PASS", Detail: detail}
+		}
+	}
+	if local == nil {
+		local = &PhaseGateCheck{Name: "sealed_test", Status: "MISSING", Detail: "no sealed test for HEAD " + head[:12] + "; run project_test or pass GitVerse CI (forge_ci path=)"}
+	}
+	add(*local)
 
 	if in.Phase != "" {
 		add(phaseCheckpointCheck(git, manager, st, head, in.Phase, testsPassed))
-	}
-	if !testsPassed && !hasCheck(out.Checks, "sealed_test") {
-		add(PhaseGateCheck{Name: "sealed_test", Status: "MISSING", Detail: "no sealed test for HEAD " + head[:12] + "; run project_test"})
 	}
 	out.Verdict, out.NextAction = "PASS", "proceed: the phase gates hold for "+head[:12]
 	out.Acceptance = "CODE_TEST_PASS"
@@ -271,11 +282,7 @@ func phaseCheckpointCheck(git *gitops.Service, manager *jobs.Manager, st gitops.
 	if len(doc.Gates) == 0 {
 		return PhaseGateCheck{Name: "checkpoint", Status: "MISSING", Detail: "checkpoint for " + phase + " lists no phase criteria beyond the code test"}
 	}
-	names := make([]string, 0, len(doc.Gates))
-	for k := range doc.Gates {
-		names = append(names, k)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(doc.Gates))
 	var open []string
 	legacy := 0
 	for _, k := range names {
@@ -304,15 +311,6 @@ func shortRev(rev string) string {
 		return rev[:12]
 	}
 	return rev
-}
-
-func hasCheck(checks []PhaseGateCheck, name string) bool {
-	for _, c := range checks {
-		if c.Name == name {
-			return true
-		}
-	}
-	return false
 }
 
 func registerPhaseGateTool(registry *toolRegistry, manager *jobs.Manager) {

@@ -10,6 +10,7 @@
 ## Файлы и CI
 - `fs_write` в новую папку больше не падает на предпроверке `fs_stat` «resolve workdir» (MCP-156): несуществующие папки под разрешённым корнем — `missing`.
 - `forge_ci path=`: подсказка «следующий шаг» — `forge_ci mode=status` (раньше — несуществующий `project_ci_status`).
+- `phase_gate` принимает зелёный GitVerse CI того же HEAD (`forge_ci path=`) вместо локального sealed-теста — тяжёлые тесты проектов уходят с приставки; отменённый/таймаутный sealed-тест помечается «не ошибка кода», а не FAIL (отчёт Lane 09.11).
 - Публичный путь `/runner/*` в `packaging/tunnel/mcpshka-faceid.caddy` (на H96 открыт 09.11).
 
 ## DIAG traffic-route: жёсткие границы (MCP-153, блокер DIAG P34)

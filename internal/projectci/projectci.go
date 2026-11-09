@@ -341,3 +341,19 @@ func Run(ctx context.Context, mode, commit, root string) ([]byte, int, error) {
 	raw, err := json.Marshal(v)
 	return raw, 0, err
 }
+
+// PassedOn is off-H96 test evidence (0.9.6 load balancing): another
+// project whose private GitVerse CI passed on this exact HEAD needs no
+// second run on H96. Any doubt (no repo, no token, network) is "no".
+func PassedOn(root, head string) (string, bool) {
+	if _, err := RepoName(root); err != nil {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	st, err := New().ReadStatus(ctx, root, head)
+	if err != nil || st.State != "PASS" {
+		return "", false
+	}
+	return fmt.Sprintf("GitVerse CI run %d passed on %s (%s)", st.RunID, head[:12], st.Repository), true
+}
