@@ -2,6 +2,7 @@ package storagefabric
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -156,5 +157,19 @@ func TestNamespaceFolderStaysPut(t *testing.T) {
 	}
 	if _, e := Command(Request{Action: "list", Provider: "drive", Path: "MCPshka"}, ""); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestRcloneReasonClassifiesAndMasks(t *testing.T) {
+	r := rcloneReason("2026/11/09 ERROR : couldn't fetch token: invalid_grant: maybe token expired? ya29.a0AfB_byCabcdefghijklmnopqrstuvwxyz0123456789ABCDEF\n")
+	if !strings.HasPrefix(r, "AUTH_REQUIRED") || strings.Contains(r, "ya29.a0AfB_byCabcdefghij") {
+		t.Fatalf("%q", r)
+	}
+	if r := rcloneReason("ERROR : MCPshka: directory not found"); !strings.HasPrefix(r, "NOT_FOUND") {
+		t.Fatalf("%q", r)
+	}
+	f := &rcloneFailure{reason: "NETWORK"}
+	if !errors.Is(f, ErrUnknown) || reasonOf(f) != "NETWORK" {
+		t.Fatal("rcloneFailure must stay ErrUnknown for effects")
 	}
 }

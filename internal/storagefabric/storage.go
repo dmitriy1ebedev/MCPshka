@@ -361,15 +361,69 @@ func (b *capBuffer) Write(p []byte) (int, error) {
 func command(ctx context.Context, bin string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = []string{"PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/nonexistent", "LANG=C.UTF-8"}
-	var buf capBuffer
-	buf.max = 60000
+	var buf, errBuf capBuffer
+	buf.max, errBuf.max = 60000, 4096
 	cmd.Stdout = &buf
-	cmd.Stderr = io.Discard
+	cmd.Stderr = &errBuf
 	if err := cmd.Run(); err != nil {
-		return nil, errors.New("storage command failed; reconcile operation status")
+		return nil, &commandError{reason: rcloneReason(errBuf.String())}
 	}
 	return buf.Bytes(), nil
 }
+
+// commandError keeps why rclone failed: a swallowed stderr turned every
+// failed read into "UNKNOWN, reconcile" with nothing to act on.
+type commandError struct{ reason string }
+
+func (e *commandError) Error() string { return "storage command failed: " + e.reason }
+
+var (
+	secretLike = regexp.MustCompile(`[A-Za-z0-9_\-./+=]{40,}`)
+	authFail   = regexp.MustCompile(`(?i)invalid_grant|token (has been )?(expired|revoked)|couldn't fetch token|failed to (get|refresh) token|unauthori[sz]ed|\b401\b|invalid_client|access_denied`)
+	notFound   = regexp.MustCompile(`(?i)directory not found|object not found|file not found|not found`)
+	quotaFail  = regexp.MustCompile(`(?i)quota|rate ?limit|\b429\b|storageQuotaExceeded`)
+	netFail    = regexp.MustCompile(`(?i)no such host|i/o timeout|connection (refused|reset)|TLS handshake|network is unreachable|context deadline`)
+)
+
+// rcloneReason names the failure class plus the last error line with anything
+// token-like masked; credentials never appear in rclone's ERROR lines, the
+// mask is a second fence.
+func rcloneReason(stderr string) string {
+	line := ""
+	for _, l := range strings.Split(strings.TrimSpace(stderr), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			line = l
+		}
+	}
+	line = secretLike.ReplaceAllString(line, "***")
+	if len(line) > 240 {
+		line = line[:240]
+	}
+	class := "ERROR"
+	switch {
+	case authFail.MatchString(stderr):
+		class = "AUTH_REQUIRED (owner re-runs rclone authorize and storage_auth_accept)"
+	case quotaFail.MatchString(stderr):
+		class = "QUOTA_OR_RATE_LIMIT"
+	case netFail.MatchString(stderr):
+		class = "NETWORK"
+	case notFound.MatchString(stderr):
+		class = "NOT_FOUND"
+	}
+	if line == "" {
+		return class
+	}
+	return class + ": " + line
+}
+
+func failureReason(err error) string {
+	var ce *commandError
+	if errors.As(err, &ce) {
+		return ce.reason
+	}
+	return err.Error()
+}
+
 func (e Engine) rclone(ctx context.Context, provider string, args ...string) ([]byte, error) {
 	lock, err := providerLock(e.Vault.Dir, provider)
 	if err != nil {
@@ -383,9 +437,23 @@ func (e Engine) rclone(ctx context.Context, provider string, args ...string) ([]
 	flags := []string{"--config=" + cfg, "--checkers=1", "--transfers=1", "--buffer-size=1Mi", "--multi-thread-streams=0", "--bwlimit=8Mi", "--retries=1", "--low-level-retries=1", "--contimeout=10s", "--timeout=60s", "--log-level=ERROR", "--stats=0", "--max-backlog=1000", "--max-transfer=256Mi", "--drive-skip-shortcuts=true"}
 	out, err := command(ctx, Rclone, append(flags, args...)...)
 	if err != nil {
-		return nil, ErrUnknown
+		return nil, &rcloneFailure{reason: failureReason(err)}
 	}
 	return out, nil
+}
+
+// rcloneFailure is ErrUnknown for effects (errors.Is) and carries the reason.
+type rcloneFailure struct{ reason string }
+
+func (f *rcloneFailure) Error() string { return ErrUnknown.Error() + ": " + f.reason }
+func (f *rcloneFailure) Unwrap() error { return ErrUnknown }
+
+func reasonOf(err error) string {
+	var f *rcloneFailure
+	if errors.As(err, &f) {
+		return f.reason
+	}
+	return err.Error()
 }
 
 type operation struct {
@@ -460,7 +528,8 @@ func (e Engine) Do(ctx context.Context, r Request) (Result, error) {
 		}
 		raw, err := e.rclone(ctx, r.Provider, args...)
 		if err != nil {
-			return empty, err
+			// A read has no effect to reconcile: say why it failed.
+			return empty, fmt.Errorf("storage %s failed: %s", r.Action, reasonOf(err))
 		}
 		if !json.Valid(raw) {
 			return empty, errors.New("invalid remote metadata")
@@ -570,7 +639,7 @@ func (e Engine) RunJob(ctx context.Context, id string) error {
 		if errors.Is(err, ErrUnknown) {
 			op.Result.State = "UNKNOWN"
 		}
-		op.Result.Message = "operation failed; inspect source/destination before retry"
+		op.Result.Message = "operation failed; inspect source/destination before retry: " + reasonOf(err)
 	} else {
 		op.Result.State = "done"
 	}
