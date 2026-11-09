@@ -10,7 +10,12 @@
 ### Исправлено
 - MCP-158: повтор CI проекта `forge_ci mode=rerun path=`; `infra:true` для сбоев площадки.
 - Раннер на GigaIDE: sqlite3/PyYAML без sudo, `runner_task` сразу называет недостающее.
-- `phase_gate` сам называет следующий тест вне H96 (CI → раннер → `project_test`). Подробно: `docs/releases/RELEASE_0.9.8.md`.
+- `phase_gate` сам называет следующий тест вне H96 (CI → раннер → `project_test`).
+- MCP-103: `mutation_preflight effective=next_boot` для Lane.
+
+### Добавлено
+- `integration_ship evidence=auto`: GitHub — запасной CI при сбое площадки GitVerse.
+- Полный набор тестов на GitVerse — 3 параллельных шарда. Подробно: `docs/releases/RELEASE_0.9.8.md`.
 
 ## [0.8.1] — 2026-11-05
 

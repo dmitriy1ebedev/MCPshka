@@ -1,0 +1,170 @@
+// Package shipci is the CI gate of integration_ship: it drives the CI sites
+// through the forge_ci tool and says when the exact commit passed. With
+// evidence=auto (0.9.8, owner 09.11: «запасной CI») GitVerse and GitHub run
+// side by side and the first site that passes is sealed; a code failure on
+// any site stops, a failure of the GitVerse site itself reruns it while
+// GitHub keeps going.
+package shipci
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+// Call invokes one MCPshka tool with arguments and returns its result.
+type Call func(ctx context.Context, tool string, args map[string]any) (map[string]any, error)
+
+// Gate checks one commit. Key derives retry keys; Bucket changes every poll.
+type Gate struct {
+	Call   Call
+	Commit string
+	Key    func(string) string
+	Bucket string
+}
+
+const again = "call integration_ship again with the same arguments in ~60 s"
+
+// Str reads a nested string field.
+func Str(m map[string]any, keys ...string) string {
+	var cur any = m
+	for _, k := range keys {
+		mm, ok := cur.(map[string]any)
+		if !ok {
+			return ""
+		}
+		cur = mm[k]
+	}
+	s, _ := cur.(string)
+	return s
+}
+
+// Observe runs one forge_ci job and decodes its JSON reply.
+func (g Gate) Observe(ctx context.Context, provider, mode, key string) (map[string]any, error) {
+	job, err := g.Call(ctx, "forge_ci", map[string]any{"provider": provider, "mode": mode, "commit": g.Commit, "idempotency_key": key})
+	if err != nil {
+		return nil, err
+	}
+	id := Str(job, "id")
+	if id == "" {
+		return nil, errors.New("forge_ci: no job id")
+	}
+	if _, err := g.Call(ctx, "job_wait", map[string]any{"job_id": id, "timeout_seconds": 40}); err != nil {
+		return nil, err
+	}
+	text, err := g.Call(ctx, "job_output", map[string]any{"job_id": id})
+	if err != nil {
+		return nil, err
+	}
+	body := strings.TrimSpace(Str(text, "text"))
+	if body == "" {
+		body = strings.TrimSpace(Str(text, "stdout"))
+	}
+	if i := strings.LastIndex(body, "\n{"); i >= 0 {
+		body = body[i+1:]
+	}
+	obs := map[string]any{}
+	if json.Unmarshal([]byte(body), &obs) != nil {
+		return nil, fmt.Errorf("forge_ci %s %s: no result yet", provider, mode)
+	}
+	return obs, nil
+}
+
+// GitHub makes GitHub a full CI site: MCPshka pushes the snapshot, opens the
+// pull request its workflows need and waits for every required workflow
+// before root seals the check runs. An empty stage means CI passed.
+func (g Gate) GitHub(ctx context.Context) (stage, detail, next string) {
+	st, err := g.Observe(ctx, "github", "status", g.Key("gh-status:"+g.Bucket))
+	if err != nil {
+		return "CI_OBSERVING", "GitHub CI status unavailable: " + err.Error(), again
+	}
+	switch {
+	case Str(st, "state") == "observed_pass":
+		return "", "", ""
+	case Str(st, "state") == "observed_fail":
+		return "CI_FAILED", "GitHub checks failed for this commit", "fix the failure, commit, then integration_ship with the new commit"
+	case Str(st, "code") == "no_run_for_commit":
+		for _, mode := range []string{"publish", "pr"} {
+			if _, err := g.Observe(ctx, "github", mode, g.Key("gh-"+mode)); err != nil {
+				return "CI_PUBLISHING", "GitHub " + mode + " failed: " + err.Error(), again
+			}
+		}
+		return "CI_PUBLISHED", "MCPshka published the snapshot to GitHub and opened its pull request into main", again
+	default:
+		return "CI_RUNNING", "GitHub CI is running for this commit", again
+	}
+}
+
+// GitVerse gates sealing on GitVerse CI for the exact commit. An empty stage
+// means CI passed; envFail reports a failure of the site, not of the code.
+func (g Gate) GitVerse(ctx context.Context) (stage, detail, next string, envFail bool) {
+	st, err := g.Observe(ctx, "gitverse", "status", g.Key("ci-status:"+g.Bucket))
+	if err != nil {
+		return "CI_OBSERVING", "GitVerse CI status unavailable: " + err.Error(), again, true
+	}
+	runs, _ := st["runs"].([]any)
+	failure, _ := st["failure"].(map[string]any)
+	switch {
+	case Str(st, "state") == "observed_pass":
+		return "", "", "", false
+	case failure != nil || Str(st, "state") == "observed_fail":
+		d := "GitVerse CI failed for this commit"
+		if jobs, ok := failure["jobs"].([]any); ok {
+			for _, j := range jobs {
+				jm, _ := j.(map[string]any)
+				if ex, ok := jm["excerpt"].([]any); ok && len(ex) > 0 {
+					d += ": " + fmt.Sprint(ex[0])
+					break
+				}
+			}
+		}
+		env := failure != nil && Str(failure, "failure_class") != "TEST_FAILURE"
+		return "CI_FAILED", d, "fix the failure, commit, then integration_ship with the new commit (do not rerun the same commit)", env
+	case len(runs) == 0:
+		if _, err := g.Call(ctx, "forge_ci", map[string]any{"provider": "gitverse", "mode": "publish", "commit": g.Commit, "idempotency_key": g.Key("ci-publish:gitverse")}); err != nil {
+			return "CI_PUBLISHING", "GitVerse publish failed: " + err.Error(), again, true
+		}
+		fan := []string{"gitverse"}
+		for _, site := range []string{"moshub", "github"} {
+			if _, err := g.Call(ctx, "forge_ci", map[string]any{"provider": site, "mode": "publish", "commit": g.Commit, "idempotency_key": g.Key("ci-publish:" + site)}); err == nil {
+				fan = append(fan, site)
+			}
+		}
+		return "CI_PUBLISHED", "MCPshka published the snapshot for CI: " + strings.Join(fan, ", "), again, false
+	default:
+		return "CI_RUNNING", "GitVerse CI is running for this commit", again, false
+	}
+}
+
+// Auto returns the evidence kind to seal ("gitverse" or "ci") once a site
+// passed, or the stage to report while none has.
+func (g Gate) Auto(ctx context.Context) (evidence, stage, detail, next string) {
+	gvStage, gvDetail, gvNext, envFail := g.GitVerse(ctx)
+	if gvStage == "" {
+		return "gitverse", "", "", ""
+	}
+	if gvStage == "CI_FAILED" && !envFail {
+		return "", gvStage, gvDetail, gvNext
+	}
+	if gvStage == "CI_PUBLISHED" || gvStage == "CI_RUNNING" {
+		// GitHub runs in parallel only when GitVerse is unhealthy: its
+		// minutes are scarce, and a healthy GitVerse is enough.
+		return "", gvStage, gvDetail, gvNext
+	}
+	if gvStage == "CI_FAILED" {
+		// The site failed, not the code: one rerun of the same snapshot.
+		if _, err := g.Call(ctx, "forge_ci", map[string]any{"provider": "gitverse", "mode": "rerun", "commit": g.Commit, "idempotency_key": g.Key("gv-rerun")}); err == nil {
+			gvDetail += "; rerun dispatched once"
+		}
+	}
+	ghStage, ghDetail, ghNext := g.GitHub(ctx)
+	if ghStage == "" {
+		return "ci", "", "", ""
+	}
+	if ghStage == "CI_FAILED" {
+		return "", ghStage, ghDetail, ghNext
+	}
+	return "", "CI_FALLBACK", "GitVerse: " + gvDetail + " — fallback GitHub: " + ghDetail + "; the first site that passes is sealed", again
+}

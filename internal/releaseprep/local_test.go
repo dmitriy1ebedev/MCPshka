@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mcpshka/internal/cievidence"
 )
 
 func TestLocalReceiptStrict(t *testing.T) {
@@ -263,5 +265,33 @@ func TestCollectedMiBCountsPartAndDone(t *testing.T) {
 	}
 	if !strings.Contains(localApplyHint, "release_apply") {
 		t.Fatal(localApplyHint)
+	}
+}
+
+// 0.9.8 fallback: GitHub evidence counts only with its full required check
+// set, and the root gate (release-gate.py) names the same checks.
+func TestLocalReceiptAcceptsFullGitHubEvidence(t *testing.T) {
+	base := `{"schema":"mcpshka.operator-verified-local/v1","provider":"h96-local","repository":"dmitriy1ebedev/mcpshka","source_sha":"` + strings.Repeat("a", 40) + `","head_sha":"` + strings.Repeat("a", 40) + `","tree":"` + strings.Repeat("b", 40) + `","source_digest":"` + strings.Repeat("c", 64) + `","build_permit":"` + strings.Repeat("d", 32) + `","build_env_digest":"` + strings.Repeat("e", 64) + `","binary_sha256":"` + strings.Repeat("f", 64) + `","broker_binary_sha256":"` + strings.Repeat("1", 64) + `","test_evidence":{"kind":"github","id":"` + strings.Repeat("2", 32) + `","tree":"` + strings.Repeat("b", 40) + `","conclusion":"success","suites":SUITES}}`
+	suites := map[string]string{}
+	for _, c := range cievidence.RequiredChecks {
+		suites[c] = "success"
+	}
+	full, _ := json.Marshal(suites)
+	if _, err := ParseLocalReceipt([]byte(strings.Replace(base, "SUITES", string(full), 1))); err != nil {
+		t.Fatal(err)
+	}
+	delete(suites, cievidence.RequiredChecks[0])
+	part, _ := json.Marshal(suites)
+	if _, err := ParseLocalReceipt([]byte(strings.Replace(base, "SUITES", string(part), 1))); err == nil {
+		t.Fatal("incomplete GitHub evidence accepted")
+	}
+	gate, err := os.ReadFile("../../packaging/native/release-gate.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cievidence.RequiredChecks {
+		if !strings.Contains(string(gate), "'"+c+"'") {
+			t.Fatalf("release-gate.py LOCAL_TEST_SUITES lacks %q", c)
+		}
 	}
 }

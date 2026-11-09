@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -455,5 +456,28 @@ func TestDegradedStateKeepsReadOnlyInspectionAvailable(t *testing.T) {
 				t.Fatal("test did not exercise degraded control path")
 			}
 		})
+	}
+}
+
+// MCP-103: a next-boot Lane change has no live blast radius; without a
+// verified reserve the answer is one clear step, not "obtain provider plan".
+func TestNextBootLaneChangeNeedsOnlyVerifiedReserve(t *testing.T) {
+	s := testControlService(t)
+	got, err := s.Preflight(context.Background(), MutationRequest{
+		Kind: "network", ViaProvider: "lane", Effective: "next_boot", Staged: true, RollbackSeconds: 600,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.BlastRadius.VerifiedBackupExists {
+		t.Fatal("fixture unexpectedly has a verified reserve")
+	}
+	if got.Allowed || got.Decision != DecisionApprovalRequired || len(got.Requirements) != 1 ||
+		!strings.Contains(got.Requirements[0], "verify an independent management path") {
+		t.Fatalf("next-boot without reserve: %+v", got)
+	}
+	live, _ := s.Preflight(context.Background(), MutationRequest{Kind: "network", ViaProvider: "lane", Staged: true, RollbackSeconds: 600})
+	if live.Reason != "network blast radius is unknown" {
+		t.Fatalf("live change with empty paths must stay unknown: %+v", live)
 	}
 }

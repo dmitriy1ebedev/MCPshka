@@ -15,7 +15,10 @@ class TestDispatch(unittest.TestCase):
         workflow = Path(__file__).resolve().parents[2] / ".gitverse/workflows/snapshot-contracts.yml"
         text = workflow.read_text()
         self.assertIn("  workflow_dispatch:", text)
-        self.assertEqual(text.count("if: startsWith(gitverse.ref, 'refs/heads/mcpshka-snapshots/')"), 2)
+        # Every job (the shards and the release-suite gate) runs only on snapshot branches.
+        jobs = [l for l in text.split("\njobs:\n", 1)[1].splitlines() if l.startswith("  ") and not l.startswith("   ") and l.rstrip().endswith(":")]
+        self.assertGreaterEqual(len(jobs), 2)
+        self.assertEqual(text.count("if: startsWith(gitverse.ref, 'refs/heads/mcpshka-snapshots/')"), len(jobs))
 
     def test_fixed_branch_api_and_private_token(self):
         response = Mock(status=204)

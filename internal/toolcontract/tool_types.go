@@ -25,6 +25,7 @@ type MutationPreflightInput struct {
 	RollbackSeconds int      "json:\"rollback_seconds,omitempty\" jsonschema:\"Armed rollback window in seconds; risky control-path changes require 30..900.\""
 	NewPath         string   "json:\"new_path,omitempty\" jsonschema:\"New management path that will replace an old path.\""
 	DisableOldPath  bool     "json:\"disable_old_path,omitempty\" jsonschema:\"Whether the change disables an existing management path.\""
+	Effective       string   "json:\"effective,omitempty\" jsonschema:\"live (default) or next_boot: a Lane change that only takes effect after a reboot (e.g. a replaced unit) has no live blast radius; it is allowed with a verified reserve management path.\""
 }
 
 type NetworkStageApplyInput struct {

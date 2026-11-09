@@ -109,6 +109,7 @@ type MutationRequest struct {
 	RollbackSeconds int      `json:"rollback_seconds,omitempty"`
 	NewPath         string   `json:"new_path,omitempty"`
 	DisableOldPath  bool     `json:"disable_old_path,omitempty"`
+	Effective       string   `json:"effective,omitempty"` // live (default) | next_boot
 }
 
 type BlastRadius struct {
@@ -456,6 +457,9 @@ func (s *Service) Preflight(ctx context.Context, req MutationRequest) (Preflight
 			return decide(out, DecisionForbidden, false, "LANE is authoritative for persistent network state on this node",
 				"obtain lane.plan and apply through lane/laned"), nil
 		}
+		if len(affected) == 0 && req.Effective == "next_boot" && strings.EqualFold(strings.TrimSpace(req.ViaProvider), "lane") {
+			return nextBoot(out, req, blast), nil
+		}
 		if len(affected) == 0 {
 			return decide(out, DecisionApprovalRequired, false, "network blast radius is unknown",
 				"obtain provider plan with affected management paths"), nil
@@ -486,35 +490,6 @@ func (s *Service) Preflight(ctx context.Context, req MutationRequest) (Preflight
 		return decide(out, DecisionApprovalRequired, false, "mutation kind has no dedicated control-plane safety policy",
 			"add a bounded mutation policy before execution"), nil
 	}
-}
-
-func decide(in Preflight, decision string, allowed bool, reason string, requirements ...string) Preflight {
-	in.Decision = EscalateDecision(in.Decision, decision)
-	in.Allowed = allowed && decisionAllowsExecution(in.Decision)
-	in.Reason = reason
-	in.Requirements = requirements
-	in.Notice = nil
-	switch {
-	case in.Operation == "recovery":
-		severity := "info"
-		if in.Recovery.CurrentHealth != "healthy" {
-			severity = "warning"
-		}
-		in.Notice = &Notice{
-			Type:     "recovery_notice",
-			Severity: severity,
-			DedupKey: "recovery:" + in.Recovery.CurrentHealth,
-			Message:  reason,
-		}
-	case in.Decision == DecisionApprovalRequired:
-		in.Notice = &Notice{
-			Type:     "approval_request",
-			Severity: "warning",
-			DedupKey: "approval:" + in.Operation + ":" + strings.Join(in.BlastRadius.AffectedPaths, ","),
-			Message:  reason,
-		}
-	}
-	return in
 }
 
 func recoveryEvidence(s Snapshot, req MutationRequest, blast BlastRadius) RecoveryEvidence {

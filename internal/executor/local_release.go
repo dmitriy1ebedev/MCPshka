@@ -233,7 +233,7 @@ func LocalReleaseReceipt(ctx context.Context, build, test string) (releaseprep.L
 		if e != nil {
 			return r, e
 		}
-		r.TestEvidence.Kind = "gitverse"
+		r.TestEvidence.Kind = map[bool]string{true: "gitverse", false: "github"}[ev.Provider != ""] // 0.9.8 fallback: GitHub
 		r.TestEvidence.Suites = ev.Checks
 	default:
 		return r, Hold(failure.PolicyDenied, "EVIDENCE_KIND_INVALID", "release.LocalReleaseReceipt", "unsupported test evidence kind", nil)
@@ -311,8 +311,8 @@ func localGitVerseEvidence(m Manifest, base, commit, tree string, owner uint32) 
 	if errors.Is(err, os.ErrNotExist) {
 		return ev, missingGitVerseEvidence(m, err)
 	}
-	if err != nil || json.Unmarshal(raw, &ev) != nil || ev.Provider != cievidence.GitVerseProvider || ev.Verify(commit, tree) != nil {
-		return ev, Hold(failure.FencedUnknown, "EVIDENCE_BINDING_INVALID", "release.LocalReleaseReceipt", "GitVerse evidence invalid or bound to another source", err)
+	if err != nil || json.Unmarshal(raw, &ev) != nil || (ev.Provider != cievidence.GitVerseProvider && ev.Provider != "") || ev.Verify(commit, tree) != nil {
+		return ev, Hold(failure.FencedUnknown, "EVIDENCE_BINDING_INVALID", "release.LocalReleaseReceipt", "CI evidence invalid or bound to another source", err)
 	}
 	return ev, nil
 }

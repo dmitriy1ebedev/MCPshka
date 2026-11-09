@@ -36,6 +36,16 @@ class DeploymentFenced(ValueError):
     pass
 
 
+# Test evidence a local release accepts, with the full check set each kind
+# must pass (internal/releaseprep.ParseLocalReceipt mirrors this). github is
+# the 0.9.8 fallback when the GitVerse site itself is down.
+LOCAL_TEST_SUITES = {
+    'module': ('module',),
+    'gitverse': ('release-suite', 'snapshot-contracts'),
+    'github': ('admin-recovery', 'checks (build)', 'checks (fuzz)', 'checks (race)',
+               'checks (release)', 'checks (release-arm64)', 'isolated-workbench'),
+}
+
 def fence_directory(create=False):
     if os.path.realpath(FENCES) != str(FENCES):
         raise ValueError('aliased deployment fences: HOLD')
@@ -543,12 +553,11 @@ def validate_local_receipt(receipt, plan):
             raise ValueError('invalid local identity: HOLD')
     ev = receipt['test_evidence']
     if (not isinstance(ev, dict) or set(ev) != {'kind', 'id', 'tree', 'conclusion', 'suites'} or
-            not isinstance(ev['kind'], str) or ev['kind'] not in ('gitverse', 'module') or
+            not isinstance(ev['kind'], str) or ev['kind'] not in LOCAL_TEST_SUITES or
             not isinstance(ev['id'], str) or not re.fullmatch('[a-f0-9]{32}', ev['id']) or
             ev['tree'] != plan['source_tree'] or ev['conclusion'] != 'success'):
         raise ValueError('local test evidence mismatch: HOLD')
-    suites = ('release-suite', 'snapshot-contracts') if ev['kind'] == 'gitverse' else ('module',)
-    if ev['suites'] != {name: 'success' for name in suites}:
+    if ev['suites'] != {name: 'success' for name in LOCAL_TEST_SUITES[ev['kind']]}:
         raise ValueError('local test suites incomplete: HOLD')
     if ev['id'] == receipt['build_permit']:
         raise ValueError('build permit cannot be its own test evidence: HOLD')

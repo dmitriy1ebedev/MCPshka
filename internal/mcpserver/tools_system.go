@@ -48,7 +48,7 @@ func registerSystemTools(registry *toolRegistry, d *serverDeps) {
 		out, err := controlService.Preflight(ctx, controlplane.MutationRequest{
 			Kind: in.Kind, ViaProvider: in.ViaProvider, AffectedPaths: in.AffectedPaths,
 			Staged: in.Staged, RollbackSeconds: in.RollbackSeconds,
-			NewPath: in.NewPath, DisableOldPath: in.DisableOldPath,
+			NewPath: in.NewPath, DisableOldPath: in.DisableOldPath, Effective: in.Effective,
 		})
 		return nil, out, err
 	})

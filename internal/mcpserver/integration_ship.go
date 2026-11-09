@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"mcpshka/internal/shipci"
 )
 
 // integration_ship drives one commit through the whole integration conveyor:
@@ -32,7 +34,7 @@ type IntegrationShipInput struct {
 	TargetBranch   string `json:"target_branch,omitempty" jsonschema:"Default main."`
 	AdminSessionID string `json:"admin_session_id" jsonschema:"Active Face ID administrative session."`
 	ApprovalID     string `json:"approval_id,omitempty" jsonschema:"ID from integration_approve; ship stops at READY_FOR_APPROVAL until it is given."`
-	Evidence       string `json:"evidence,omitempty" jsonschema:"module (default), gitverse or ci — passed to integration_test_prepare."`
+	Evidence       string `json:"evidence,omitempty" jsonschema:"module (default), gitverse, ci (GitHub) or auto: GitVerse, with GitHub as fallback when the GitVerse site itself fails; the first passing site is sealed. Passed to integration_test_prepare."`
 	Attempt        int    `json:"attempt,omitempty" jsonschema:"Test run 1-9 (default 1); raise it to retest the same commit after a failed run."`
 	Scope          string `json:"scope,omitempty" jsonschema:"ROADMAP scope of the integration item (default P7)."`
 	ID             string `json:"id,omitempty" jsonschema:"Integration item ID; default ship-<commit[:12]>."`
@@ -224,17 +226,19 @@ func (r *toolRegistry) shipStep(ctx context.Context, env shipEnv, in Integration
 	// MCPshka drives CI itself (owner 03.11.2026: «не только ИИ-агенты, но и
 	// сама MCPshka»): with GitVerse evidence it publishes the snapshot, fans
 	// it out to MosHub and GitHub, and waits for the run before sealing.
-	if in.Evidence == "ci" {
-		if stage, detail, next := r.shipGitHubCI(ctx, in.Commit, key, bucket); stage != "" {
-			out.Stage, out.Detail, out.NextAction = stage, detail, next
-			return out, nil
-		}
+	gate := shipci.Gate{Call: r.call, Commit: in.Commit, Key: key, Bucket: bucket}
+	var stage, detail, next string
+	switch in.Evidence {
+	case "ci":
+		stage, detail, next = gate.GitHub(ctx)
+	case "gitverse":
+		stage, detail, next, _ = gate.GitVerse(ctx)
+	case "auto":
+		in.Evidence, stage, detail, next = gate.Auto(ctx)
 	}
-	if in.Evidence == "gitverse" {
-		if stage, detail, next := r.shipCI(ctx, in.Commit, key, bucket); stage != "" {
-			out.Stage, out.Detail, out.NextAction = stage, detail, next
-			return out, nil
-		}
+	if stage != "" {
+		out.Stage, out.Detail, out.NextAction = stage, detail, next
+		return out, nil
 	}
 	prep, err := r.call(ctx, "integration_test_prepare", map[string]any{"admin_session_id": in.AdminSessionID, "path": in.Path, "commit": in.Commit, "evidence": in.Evidence, "attempt": in.Attempt, "idempotency_key": key("prepare:" + bucket)})
 	if err != nil {
@@ -402,102 +406,4 @@ func (r *toolRegistry) shipStep(ctx context.Context, env shipEnv, in Integration
 		}
 	}
 	return out, nil
-}
-
-// forgeObserve runs one forge_ci job and decodes its JSON reply.
-func (r *toolRegistry) forgeObserve(ctx context.Context, provider, mode, commit, key string) (map[string]any, error) {
-	job, err := r.call(ctx, "forge_ci", map[string]any{"provider": provider, "mode": mode, "commit": commit, "idempotency_key": key})
-	if err != nil {
-		return nil, err
-	}
-	id := str(job, "id")
-	if id == "" {
-		return nil, errors.New("forge_ci: no job id")
-	}
-	if _, err := r.call(ctx, "job_wait", map[string]any{"job_id": id, "timeout_seconds": 40}); err != nil {
-		return nil, err
-	}
-	text, err := r.call(ctx, "job_output", map[string]any{"job_id": id})
-	if err != nil {
-		return nil, err
-	}
-	body := strings.TrimSpace(str(text, "text"))
-	if body == "" {
-		body = strings.TrimSpace(str(text, "stdout"))
-	}
-	if i := strings.LastIndex(body, "\n{"); i >= 0 {
-		body = body[i+1:]
-	}
-	obs := map[string]any{}
-	if json.Unmarshal([]byte(body), &obs) != nil {
-		return nil, fmt.Errorf("forge_ci %s %s: no result yet", provider, mode)
-	}
-	return obs, nil
-}
-
-// shipCI gates sealing on GitVerse CI for the exact commit. An empty stage
-// means CI passed; otherwise ship reports the stage and stops this step.
-// shipGitHubCI makes GitHub a full CI site: MCPshka pushes the snapshot,
-// opens the pull request its workflows need and waits for every required
-// workflow before root seals the check runs (owner 03.11.2026).
-func (r *toolRegistry) shipGitHubCI(ctx context.Context, commit string, key func(string) string, bucket string) (stage, detail, next string) {
-	again := "call integration_ship again with the same arguments in ~60 s"
-	st, err := r.forgeObserve(ctx, "github", "status", commit, key("gh-status:"+bucket))
-	if err != nil {
-		return "CI_OBSERVING", "GitHub CI status unavailable: " + err.Error(), again
-	}
-	switch {
-	case str(st, "state") == "observed_pass":
-		return "", "", ""
-	case str(st, "state") == "observed_fail":
-		return "CI_FAILED", "GitHub checks failed for this commit", "fix the failure, commit, then integration_ship with the new commit"
-	case str(st, "code") == "no_run_for_commit":
-		for _, mode := range []string{"publish", "pr"} {
-			if _, err := r.forgeObserve(ctx, "github", mode, commit, key("gh-"+mode)); err != nil {
-				return "CI_PUBLISHING", "GitHub " + mode + " failed: " + err.Error(), again
-			}
-		}
-		return "CI_PUBLISHED", "MCPshka published the snapshot to GitHub and opened its pull request into main", again
-	default:
-		return "CI_RUNNING", "GitHub CI is running for this commit", again
-	}
-}
-
-func (r *toolRegistry) shipCI(ctx context.Context, commit string, key func(string) string, bucket string) (stage, detail, next string) {
-	again := "call integration_ship again with the same arguments in ~60 s"
-	st, err := r.forgeObserve(ctx, "gitverse", "status", commit, key("ci-status:"+bucket))
-	if err != nil {
-		return "CI_OBSERVING", "GitVerse CI status unavailable: " + err.Error(), again
-	}
-	runs, _ := st["runs"].([]any)
-	failure, _ := st["failure"].(map[string]any)
-	switch {
-	case str(st, "state") == "observed_pass":
-		return "", "", ""
-	case failure != nil || str(st, "state") == "observed_fail":
-		d := "GitVerse CI failed for this commit"
-		if jobs, ok := failure["jobs"].([]any); ok {
-			for _, j := range jobs {
-				jm, _ := j.(map[string]any)
-				if ex, ok := jm["excerpt"].([]any); ok && len(ex) > 0 {
-					d += ": " + fmt.Sprint(ex[0])
-					break
-				}
-			}
-		}
-		return "CI_FAILED", d, "fix the failure, commit, then integration_ship with the new commit (do not rerun the same commit)"
-	case len(runs) == 0:
-		if _, err := r.call(ctx, "forge_ci", map[string]any{"provider": "gitverse", "mode": "publish", "commit": commit, "idempotency_key": key("ci-publish:gitverse")}); err != nil {
-			return "CI_PUBLISHING", "GitVerse publish failed: " + err.Error(), again
-		}
-		fan := []string{"gitverse"}
-		for _, site := range []string{"moshub", "github"} {
-			if _, err := r.call(ctx, "forge_ci", map[string]any{"provider": site, "mode": "publish", "commit": commit, "idempotency_key": key("ci-publish:" + site)}); err == nil {
-				fan = append(fan, site)
-			}
-		}
-		return "CI_PUBLISHED", "MCPshka published the snapshot for CI: " + strings.Join(fan, ", "), again
-	default:
-		return "CI_RUNNING", "GitVerse CI is running for this commit", again
-	}
 }

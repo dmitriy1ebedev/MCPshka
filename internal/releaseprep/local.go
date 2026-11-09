@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/cievidence"
 )
 
 const LocalSchema = "mcpshka.operator-verified-local/v1"
@@ -57,6 +58,8 @@ func ParseLocalReceipt(raw []byte) (LocalReceipt, error) {
 	case "module":
 	case "gitverse":
 		suites = []string{"release-suite", "snapshot-contracts"}
+	case "github":
+		suites = cievidence.RequiredChecks
 	default:
 		return r, errInvalid
 	}

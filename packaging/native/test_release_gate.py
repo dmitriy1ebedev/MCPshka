@@ -465,7 +465,8 @@ class ReleaseGateTests(unittest.TestCase):
                  head_sha='1' * 40, tree=p['source_tree'], source_digest=p['source_digest'],
                  build_permit='a' * 32, build_env_digest='b' * 64,
                  binary_sha256=p['candidate_sha256'], broker_binary_sha256=p['broker_sha256'])
-        for kind, suites in [('gitverse', ['release-suite', 'snapshot-contracts']), ('module', ['module'])]:
+        for kind, suites in [('gitverse', ['release-suite', 'snapshot-contracts']), ('module', ['module']),
+                             ('github', list(gate.LOCAL_TEST_SUITES['github']))]:
             r['test_evidence'] = dict(kind=kind, id='c' * 32, tree=p['source_tree'],
                                       conclusion='success', suites={s: 'success' for s in suites})
             gate.validate_plan(p)
