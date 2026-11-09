@@ -142,7 +142,7 @@ def main():
     ap.add_argument("--url", required=True, help="public MCPshka origin, https://…")
     ap.add_argument("--token", help="one-time registration token (mrt_…)")
     ap.add_argument("--name", default=socket.gethostname()[:40] or "runner")
-    ap.add_argument("--idle-exit", type=int, default=30, metavar="MIN",
+    ap.add_argument("--idle-exit", type=int, default=10, metavar="MIN",
                     help="exit after MIN minutes without jobs so a cloud IDE can sleep and save its free hours (0 = never)")
     a = ap.parse_args()
     base = a.url.rstrip("/")
