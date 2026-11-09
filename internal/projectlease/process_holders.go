@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // ProcessHolder is one live process that references a sealed recovery root.
@@ -16,6 +17,7 @@ type ProcessHolder struct {
 	Command        string `json:"command"`
 	Reference      string `json:"reference"`
 	Path           string `json:"path"`
+	Unit           string `json:"unit,omitempty"`
 	Recommendation string `json:"recommendation"`
 }
 
@@ -28,6 +30,9 @@ func sealedProcessHolders(roots []string) ([]ProcessHolder, error) {
 }
 
 // Unsealed stale worktrees must include unprivileged CWDs and deleted handles.
+// A read-only regular-file descriptor cannot change the worktree (leaked by
+// long-lived tool servers such as Desktop Commander), so it never makes a
+// stale lease look alive; directories, writable files, CWDs and maps still do.
 func processHolders(roots []string, sealed bool) ([]ProcessHolder, error) {
 	pids, e := os.ReadDir("/proc")
 	if e != nil {
@@ -75,7 +80,7 @@ func processHolders(roots []string, sealed bool) ([]ProcessHolder, error) {
 			if e != nil {
 				return holders, errors.New("process reference inspection unavailable")
 			}
-			if match(dest) && !(sealed && entry == prefix+"/cwd" && unprivilegedSealedCWD(prefix)) && !(sealed && detachedReadOnlyFD(entry, dest)) {
+			if match(dest) && !(sealed && entry == prefix+"/cwd" && unprivilegedSealedCWD(prefix)) && !(sealed && detachedReadOnlyFD(entry, dest)) && !(!sealed && readOnlyFileFD(entry)) {
 				add(prefix, p.Name(), strings.TrimPrefix(entry, prefix+"/"), dest)
 				found = true
 				break
@@ -137,6 +142,9 @@ func describeHolder(prefix, pid, ref, path string) ProcessHolder {
 	if b, e := os.ReadFile(prefix + "/cmdline"); e == nil {
 		h.Command = strings.TrimSpace(strings.ReplaceAll(string(b), "\x00", " "))
 	}
+	if b, e := os.ReadFile(prefix + "/cgroup"); e == nil {
+		h.Unit = systemUnit(string(b))
+	}
 	if len(h.Command) > 120 {
 		h.Command = h.Command[:120]
 	}
@@ -154,7 +162,41 @@ func holderRecommendation(h ProcessHolder) string {
 		return "process working directory is inside the repository; stop it or change its directory"
 	case h.Reference == "maps":
 		return "process executes or maps a repository file; stop it"
+	case h.Unit != "":
+		return "service " + h.Unit + " holds a repository file open for writing or as a directory; restart it (service_restart " + h.Unit + ")"
 	default:
 		return "process holds an open repository file; close it or stop the process"
 	}
+}
+
+// readOnlyFileFD reports a descriptor of a regular file opened O_RDONLY.
+func readOnlyFileFD(entry string) bool {
+	if !strings.Contains(entry, "/fd/") {
+		return false
+	}
+	if info, e := os.Stat(entry); e != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	b, e := os.ReadFile(strings.Replace(entry, "/fd/", "/fdinfo/", 1))
+	if e != nil || len(b) > 8192 {
+		return false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(line); len(f) == 2 && f[0] == "flags:" {
+			flags, e := strconv.ParseUint(f[1], 8, 64)
+			return e == nil && flags&uint64(syscall.O_ACCMODE) == uint64(syscall.O_RDONLY)
+		}
+	}
+	return false
+}
+
+// systemUnit names the system service of a cgroup v2 path, or "" for
+// sessions, scopes and anything outside system.slice.
+func systemUnit(cgroup string) string {
+	for _, line := range strings.Split(cgroup, "\n") {
+		if rest, ok := strings.CutPrefix(line, "0::/system.slice/"); ok && strings.HasSuffix(rest, ".service") && !strings.Contains(rest, "/") {
+			return rest
+		}
+	}
+	return ""
 }

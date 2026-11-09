@@ -3,6 +3,7 @@ package projectlease
 import (
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -66,6 +67,56 @@ func TestHolderRecommendationNamesTheBlocker(t *testing.T) {
 	}
 	got := summarizeHolders([]ProcessHolder{{PID: 7, UID: 0, Command: "x", Reference: "cwd", Path: "/r", Recommendation: "stop"}})
 	if !strings.Contains(got, "pid 7") || !strings.Contains(got, "cwd=/r") {
+		t.Fatal(got)
+	}
+}
+
+func TestReadOnlyFileDescriptorDoesNotHoldAStaleLease(t *testing.T) {
+	dir := t.TempDir()
+	path := dir + "/f"
+	if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ro.Close()
+	rw, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rw.Close()
+	d, err := os.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	fd := func(f *os.File) string { return "/proc/self/fd/" + strconv.Itoa(int(f.Fd())) }
+	if !readOnlyFileFD(fd(ro)) {
+		t.Fatal("read-only file must not hold the lease")
+	}
+	if readOnlyFileFD(fd(rw)) || readOnlyFileFD(fd(d)) || readOnlyFileFD("/proc/self/cwd") {
+		t.Fatal("writable file, directory or cwd must still hold the lease")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if !readOnlyFileFD(fd(ro)) {
+		t.Fatal("deleted read-only file must not hold the lease")
+	}
+}
+
+func TestHolderNamesTheSystemService(t *testing.T) {
+	if got := systemUnit("0::/system.slice/desktop-commander-remote.service\n"); got != "desktop-commander-remote.service" {
+		t.Fatal(got)
+	}
+	for _, cg := range []string{"0::/user.slice/user-0.slice/session-3.scope", "0::/system.slice/x.service/sub", "1:name=systemd:/system.slice/a.service"} {
+		if got := systemUnit(cg); got != "" {
+			t.Fatalf("%q: %q", cg, got)
+		}
+	}
+	if got := holderRecommendation(ProcessHolder{Command: "node", Reference: "fd/9", Unit: "dc.service"}); !strings.Contains(got, "service_restart dc.service") {
 		t.Fatal(got)
 	}
 }
