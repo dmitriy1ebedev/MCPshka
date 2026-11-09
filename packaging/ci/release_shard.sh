@@ -11,7 +11,7 @@ apt-get install -y --no-install-recommends software-properties-common tini pytho
 # Launchpad is flaky from the runner (SSL EOF, run 1927464): retry, then
 # fail here by name instead of deep in the executor tests.
 for i in 1 2 3; do
-  add-apt-repository -y ppa:git-core/ppa && break
+  timeout 120 add-apt-repository -y ppa:git-core/ppa && break
   echo "::warning::git-core PPA unreachable (attempt $i)"; sleep $((10 * i))
 done
 apt-get update -qq && apt-get install -y --no-install-recommends git

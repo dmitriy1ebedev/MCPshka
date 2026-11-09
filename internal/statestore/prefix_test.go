@@ -2,6 +2,7 @@ package statestore
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -101,8 +102,45 @@ func TestCoprocessesStayBoundedAcrossManyDatabases(t *testing.T) {
 	}
 }
 
-func TestRootProcessesNeverHoldACoprocess(t *testing.T) {
-	if os.Geteuid() == 0 && coprocessEnabled() {
-		t.Fatal("root must use one-shot SQLite so WAL side files never outlive an ownership change")
+func TestRootHoldsCoprocessOnlyForNonRootFiles(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "state.db")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() == 0 && coprocessAllowed(file) {
+		t.Fatal("root must use one-shot SQLite for a root-owned database")
+	}
+	if os.Geteuid() != 0 && coprocessEnabled() && !coprocessAllowed(file) {
+		t.Fatal("unprivileged daemon lost its coprocess")
+	}
+}
+
+func TestReadOnlyUsesItsOwnCoprocess(t *testing.T) {
+	if !coprocessAllowed(t.TempDir()) {
+		t.Skip("coprocess not allowed here")
+	}
+	file := filepath.Join(t.TempDir(), "state.db")
+	db, err := Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Put("k", []byte("v")); err != nil {
+		t.Fatal(err)
+	}
+	ro, err := OpenReadOnlyContext(context.Background(), file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if v, err := ro.Get("k"); err != nil || string(v) != "v" {
+			t.Fatalf("%q %v", v, err)
+		}
+	}
+	if c := coprocessFor(file, true); !c.alive() || c.calls < 3 {
+		t.Fatalf("read-only reads did not share one sqlite3: alive=%v calls=%d", c.alive(), c.calls)
+	}
+	if err := ro.Put("x", []byte("y")); err == nil {
+		t.Fatal("read-only connection wrote")
 	}
 }

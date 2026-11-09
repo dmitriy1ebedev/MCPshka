@@ -24,7 +24,7 @@ jobs:
         run: |
           apt-get update -qq
           apt-get install -y --no-install-recommends software-properties-common tini
-          add-apt-repository -y ppa:git-core/ppa || echo "::warning::git-core PPA unreachable"
+          timeout 120 add-apt-repository -y ppa:git-core/ppa || echo "::warning::git-core PPA unreachable"
           apt-get update -qq && apt-get install -y --no-install-recommends git
       - name: Go tests (unprivileged)
         run: |

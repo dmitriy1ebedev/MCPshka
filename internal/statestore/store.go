@@ -302,8 +302,8 @@ func (db *DB) runContext(parent context.Context, sql string) ([]byte, error) {
 	if e := parent.Err(); e != nil {
 		return nil, e
 	}
-	if !db.readOnly && coprocessEnabled() {
-		out, err := coprocessFor(db.file).run(parent, sql)
+	if coprocessAllowed(db.file) {
+		out, err := coprocessFor(db.file, db.readOnly).run(parent, sql)
 		if err != errNoCoprocessSlot {
 			return out, err
 		}

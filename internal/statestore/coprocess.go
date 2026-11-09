@@ -39,14 +39,13 @@ var coprocesses = struct {
 	byFile map[string]*coprocess
 }{byFile: map[string]*coprocess{}}
 
-// coprocessEnabled keeps root processes (broker, recovery workers) on the
-// one-shot path: a long-lived root connection keeps WAL side files open, and
-// if the database changes owner meanwhile (service-user migration, fixtures)
-// the new owner cannot open them. The unprivileged daemon is the hot path.
+// coprocessEnabled: the long-lived sqlite3 runs as the database owner (see
+// start), so its WAL side files belong to that owner. Root (broker, recovery
+// workers) may hold one only for a file owned by a non-root user — a
+// root-owned database stays on the one-shot path, so root-owned side files
+// never outlive an ownership change. Before 0.10.0 root never used one and
+// the broker forked ~700 sqlite3 a minute reading state.db.
 func coprocessEnabled() bool {
-	if os.Geteuid() == 0 {
-		return false
-	}
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("MCPSHKA_SQLITE_COPROCESS"))) {
 	case "0", "false", "off":
 		return false
@@ -54,17 +53,33 @@ func coprocessEnabled() bool {
 	return true
 }
 
+func coprocessAllowed(file string) bool {
+	if !coprocessEnabled() {
+		return false
+	}
+	if os.Geteuid() != 0 {
+		return true
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Uid != 0
+}
+
 type coprocess struct {
-	mu    sync.Mutex
-	file  string
-	cmd   *exec.Cmd
-	in    io.WriteCloser
-	out   *bufio.Reader
-	ino   uint64
-	dev   uint64
-	idle  *time.Timer
-	calls uint64
-	used  time.Time
+	mu       sync.Mutex
+	file     string
+	readOnly bool
+	cmd      *exec.Cmd
+	in       io.WriteCloser
+	out      *bufio.Reader
+	ino      uint64
+	dev      uint64
+	idle     *time.Timer
+	calls    uint64
+	used     time.Time
 }
 
 // errNoCoprocessSlot sends a request down the one-shot path when every live
@@ -113,13 +128,18 @@ func (c *coprocess) lastUsed() time.Time {
 	return c.used
 }
 
-func coprocessFor(file string) *coprocess {
+// coprocessFor keeps a read-only connection apart from the writable one.
+func coprocessFor(file string, readOnly bool) *coprocess {
+	key := file
+	if readOnly {
+		key += "\x00ro"
+	}
 	coprocesses.Lock()
 	defer coprocesses.Unlock()
-	c := coprocesses.byFile[file]
+	c := coprocesses.byFile[key]
 	if c == nil {
-		c = &coprocess{file: file}
-		coprocesses.byFile[file] = c
+		c = &coprocess{file: file, readOnly: readOnly}
+		coprocesses.byFile[key] = c
 	}
 	return c
 }
@@ -161,7 +181,11 @@ func (c *coprocess) start(ctx context.Context) error {
 	if !ok {
 		return errors.New("SQLite state operation failed")
 	}
-	cmd := exec.Command("/usr/bin/sqlite3", "-safe", "-batch", "-bail", "-noheader", "-cmd", ".timeout 4000", "-cmd", ".limit length 8396800", "-cmd", "PRAGMA max_page_count=16384;", c.file)
+	args := []string{"-safe", "-batch", "-bail", "-noheader", "-cmd", ".timeout 4000", "-cmd", ".limit length 8396800", "-cmd", "PRAGMA max_page_count=16384;"}
+	if c.readOnly {
+		args = append(args, "-readonly")
+	}
+	cmd := exec.Command("/usr/bin/sqlite3", append(args, c.file)...)
 	if os.Geteuid() == 0 {
 		if info, err := os.Stat(c.file); err == nil {
 			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != 0 {
