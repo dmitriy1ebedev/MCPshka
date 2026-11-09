@@ -36,6 +36,17 @@ func (s *Store) ShipRelease(ctx context.Context, repo, version string, verify fu
 		return ShipResult{}, err
 	}
 	fixed := s.Shipped(version)
+	// A fixed card without a release is shipped too when its commit is an
+	// ancestor of the running release commit.
+	if list, _, err := s.List(Filter{Status: Fixed, Limit: maxIssues}); err == nil {
+		for _, i := range list {
+			if i.Release == "" && i.Commit != "" {
+				if _, err := git("merge-base", "--is-ancestor", i.Commit, head); err == nil {
+					fixed[i.ID] = i.Commit
+				}
+			}
+		}
+	}
 	for id, sha := range FixedBy(ParseLog(raw)) {
 		fixed[id] = sha
 	}

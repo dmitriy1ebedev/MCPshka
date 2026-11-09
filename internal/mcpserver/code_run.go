@@ -24,8 +24,7 @@ func registerCodeRun(r *toolRegistry) {
 		Description: "Code Mode: run one short JavaScript that chains READ-ONLY MCPshka tools (mcp.call(name, args) → output object; throws on error) and returns only the final value — many calls, one round trip, intermediate results stay out of the chat. Mutating tools are refused (POLICY_DENIED): call those directly. Limits: 60 s, 50 calls, 64 KiB result, no network/fs/shell. Schemas: tool_resolve.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}
-	captureCapability[CodeRunInput, CodeRunResult](r, tool)
-	mcp.AddTool(r.server, tool, func(ctx context.Context, req *mcp.CallToolRequest, in CodeRunInput) (*mcp.CallToolResult, CodeRunResult, error) {
+	addTool(r, tool, func(ctx context.Context, req *mcp.CallToolRequest, in CodeRunInput) (*mcp.CallToolResult, CodeRunResult, error) {
 		out, err := r.codeRun(invocationContext(ctx, req), in)
 		return &mcp.CallToolResult{IsError: out.Error != ""}, out, err
 	})

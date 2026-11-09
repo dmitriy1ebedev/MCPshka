@@ -36,6 +36,11 @@ func TestCodeRunChainsReadOnlyCalls(t *testing.T) {
 	if m, _ := out.Result.(map[string]any); m["sum"] != float64(12) || len(out.Calls) != 3 || len(out.Logs) != 1 {
 		t.Fatalf("%+v", out)
 	}
+	// 0.10.0 shipped code_run outside addTool: tool_invoke said "unknown tool".
+	res, err := r.invoke(context.Background(), ToolInvokeInput{Name: "code_run", Arguments: map[string]any{"script": "return 1"}})
+	if err != nil || res.IsError || r.toolEffect("code_run") != "read_only" {
+		t.Fatalf("code_run via tool_invoke: %v %+v effect %s", err, res, r.toolEffect("code_run"))
+	}
 }
 
 func TestCodeRunRefusesAndLimits(t *testing.T) {
