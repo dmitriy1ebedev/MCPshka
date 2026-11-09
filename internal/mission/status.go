@@ -9,6 +9,11 @@ import (
 const HeartbeatThreshold = 30 * time.Minute
 const CheckInterval = time.Minute
 
+// ArchiveAfter hides stopped work whose last evidence is older than this:
+// a run abandoned for days is history, not a blocker, and kept every
+// mission degraded (old roadmap_run rows in every Lane/DIAG status).
+const ArchiveAfter = 72 * time.Hour
+
 type Observation struct {
 	Kind, ID, Path, Phase, UnitState string
 	EvidenceAt, ResetAt              time.Time
@@ -47,6 +52,7 @@ type Report struct {
 	FreeProjects              []string    `json:"free_projects"`
 	NextCheck                 time.Time   `json:"next_check"`
 	Truncated                 bool        `json:"truncated"`
+	Archived                  int         `json:"archived,omitempty"`
 	Items                     []Item      `json:"items"`
 }
 
@@ -63,6 +69,10 @@ func Evaluate(now time.Time, observations []Observation, free []string, complete
 		r.State = "unknown"
 	}
 	for _, o := range observations {
+		if !o.Running && !o.EvidenceAt.IsZero() && now.Sub(o.EvidenceAt) > ArchiveAfter {
+			r.Archived++
+			continue
+		}
 		i := Item{Kind: o.Kind, ID: o.ID, Path: o.Path, CurrentPhase: o.Phase, State: "ok", BlockedBy: append([]string{}, o.BlockedBy...), UnitState: o.UnitState, NextCheck: now.Add(CheckInterval), NextSafeAction: Action{Tool: "project_lease_status", Args: map[string]string{"path": o.Path}, Approval: "none"}}
 		switch o.Kind {
 		case "agent_task":

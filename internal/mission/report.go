@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"mcpshka/internal/evidence"
 	"strings"
+	"time"
 )
 
 type Summary struct {
@@ -118,8 +119,12 @@ func (c *Controller) Report(ctx context.Context, id string) (Summary, error) {
 	// main session and an hourly task) must report the same picture (08.11).
 	out.Holder = "UNKNOWN"
 	var lease struct {
-		Held  bool   `json:"held"`
-		Owner string `json:"owner"`
+		Held        bool      `json:"held"`
+		Owner       string    `json:"owner"`
+		HeartbeatAt time.Time `json:"heartbeat_at"`
+		Activity    struct {
+			Count int `json:"count"`
+		} `json:"activity"`
 	}
 	if c.read(ctx, "project_lease_status", map[string]any{"path": s.Path}, &lease) == nil {
 		out.Holder = "free"
@@ -127,6 +132,13 @@ func (c *Controller) Report(ctx context.Context, id string) (Summary, error) {
 			out.Holder = lease.Owner
 			if out.Holder == "" {
 				out.Holder = "held (owner not named)"
+			}
+			// A silent holder with no jobs is not a reason to re-check every
+			// hour (Lane 08.11: 8 h of identical ticks): name the one owner
+			// step that ends it (MCP-155).
+			if !lease.HeartbeatAt.IsZero() && time.Since(lease.HeartbeatAt) > 30*time.Minute && lease.Activity.Count == 0 {
+				out.Holder += fmt.Sprintf(" (silent %s, no jobs)", time.Since(lease.HeartbeatAt).Round(time.Minute))
+				out.UserActionRequired = "owner Face ID admin session, then project_lease_admin_stale_preview + project_lease_admin_stale_release path=" + s.Path + "; do not repeat identical ticks meanwhile"
 			}
 		}
 	}

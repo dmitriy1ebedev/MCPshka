@@ -48,3 +48,15 @@ func TestStoppedMissionCannotLookHealthyWithoutRecognizedError(t *testing.T) {
 		}
 	}
 }
+
+func TestAbandonedRunsAreArchivedNotBlockers(t *testing.T) {
+	now := time.Now().UTC()
+	r := Evaluate(now, []Observation{
+		{Kind: "roadmap_run", ID: "old", Phase: "stopped", EvidenceAt: now.Add(-5 * 24 * time.Hour)},
+		{Kind: "roadmap_run", ID: "fresh", Phase: "stopped", EvidenceAt: now.Add(-time.Hour)},
+		{Kind: "agent_task", ID: "long", Running: true, UnitState: "active", EvidenceAt: now.Add(-5 * 24 * time.Hour)},
+	}, nil, true)
+	if r.Archived != 1 || len(r.Items) != 2 || r.Items[0].ID != "fresh" || r.Items[1].ID != "long" {
+		t.Fatalf("stale stopped run must be archived, live and fresh kept: %+v", r)
+	}
+}
