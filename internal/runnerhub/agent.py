@@ -142,6 +142,8 @@ def main():
     ap.add_argument("--url", required=True, help="public MCPshka origin, https://…")
     ap.add_argument("--token", help="one-time registration token (mrt_…)")
     ap.add_argument("--name", default=socket.gethostname()[:40] or "runner")
+    ap.add_argument("--idle-exit", type=int, default=30, metavar="MIN",
+                    help="exit after MIN minutes without jobs so a cloud IDE can sleep and save its free hours (0 = never)")
     a = ap.parse_args()
     base = a.url.rstrip("/")
     conf = {}
@@ -160,12 +162,17 @@ def main():
         log("registered as", r["id"])
     key, delay = conf["key"], 5
     log("waiting for jobs at", base)
+    idle_since = time.monotonic()
     while True:
+        if a.idle_exit > 0 and time.monotonic() - idle_since > a.idle_exit * 60:
+            log("no jobs for", a.idle_exit, "min: exiting so the workspace can sleep; autostart brings me back")
+            return
         try:
             r = api(base, "poll", {"caps": caps()}, key, timeout=70)
             delay = 5
             if r.get("job"):
                 run_job(base, key, r["job"])
+                idle_since = time.monotonic()
         except urllib.error.HTTPError as e:
             if e.code in (401, 403):
                 sys.exit("runner key refused (disabled on «Раннеры»?): delete %s and register again" % CONF)
