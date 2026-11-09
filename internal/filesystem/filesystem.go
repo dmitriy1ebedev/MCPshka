@@ -551,6 +551,9 @@ func (s *Service) StatPath(path string) (Entry, error) {
 	}
 	parent, err := s.policy.CheckWorkdir(filepath.Dir(abs))
 	if err != nil {
+		if missing, ok := s.missingUnderAllowed(abs); ok {
+			return missing, nil
+		}
 		if _, rootErr := s.policy.ResolveExisting(abs); rootErr != nil {
 			return Entry{}, err
 		}

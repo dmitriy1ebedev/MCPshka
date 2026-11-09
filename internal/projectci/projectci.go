@@ -189,7 +189,7 @@ func (c *Client) Publish(ctx context.Context, root, commit string) (PublishResul
 	if err != nil {
 		return res, fmt.Errorf("git push: %v", err)
 	}
-	res.Next = "project_ci_status path=" + root + " commit=" + commit + " every ~60 s"
+	res.Next = "forge_ci provider=gitverse mode=status path=" + root + " commit=" + commit + " every ~60 s"
 	if !res.Workflow {
 		res.Next = "no .gitverse/workflows in this commit: CI will not start. Add .gitverse/workflows/ci.yml (on: push to main), commit, publish again"
 	}
