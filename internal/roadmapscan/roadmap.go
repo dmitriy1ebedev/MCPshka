@@ -26,6 +26,12 @@ const MaxChecks = 1000
 // already read both; the sealed path rejected the colon form as "no roadmap
 // phases", so every Lane roadmap_run stopped UNKNOWN at its test gate.
 var heading = regexp.MustCompile(`^## (P[0-9]{1,2})(?: [—-]|:) (.+)$`)
+
+// Without a single "## P" phase the roadmap names its phases its own way:
+// Lane 1.3.0 writes "### Приоритет L0 — Title". Any short letter+digit ID at
+// level 2–3 counts then, except P: a "### P0" is a mistyped P-phase and stays
+// rejected. P-roadmaps never reach this, so their Next is unchanged.
+var anyHeading = regexp.MustCompile(`^#{2,3} (?:Приоритет |Фаза |Phase )?([A-OQ-Z][A-Z]{0,2}[0-9]{1,2}[a-z]?|P[A-Z]{1,2}[0-9]{1,2}[a-z]?)(?: [—-]|:) (.+)$`)
 var checkbox = regexp.MustCompile(`^- \[([xX ])\] \S`)
 
 var ErrPinMismatch = errors.New("roadmap digest changed: HOLD for reconciliation")
@@ -106,6 +112,14 @@ func Load(path, expectedSHA256 string) (Snapshot, error) {
 // Parse keeps interpretation deliberately narrow. Unknown or ambiguous data
 // fail closed rather than selecting or marking roadmap phases automatically.
 func Parse(content, sha string) (Snapshot, error) {
+	snap, err := parseWith(content, sha, heading)
+	if err != nil && err.Error() == "no roadmap phases" {
+		return parseWith(content, sha, anyHeading)
+	}
+	return snap, err
+}
+
+func parseWith(content, sha string, heading *regexp.Regexp) (Snapshot, error) {
 	if len(content) > MaxBytes {
 		return Snapshot{}, errors.New("roadmap exceeds size limit")
 	}

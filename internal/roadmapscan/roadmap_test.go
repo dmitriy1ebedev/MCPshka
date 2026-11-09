@@ -172,3 +172,14 @@ func TestParseColonHeadingsAsLaneWritesThem(t *testing.T) {
 		}
 	}
 }
+
+func TestParseLetteredPhasesWhenNoPPhases(t *testing.T) {
+	s, err := Parse("# Lane\n## Очередь\n### Приоритет L0 — baseline [BLOCKING]\n- [x] a\n### Приоритет L1 — adapter\n- [ ] b\n## I — не фаза\n", "sha")
+	if err != nil || len(s.Phases) != 2 || s.Next == nil || s.Next.ID != "L1" {
+		t.Fatalf("%+v %v", s, err)
+	}
+	p, err := Parse("## P1 — one\n- [ ] a\n## S1 — two\n- [ ] b\n", "sha")
+	if err != nil || len(p.Phases) != 1 || p.Next.ID != "P1" {
+		t.Fatalf("P-roadmap must keep its phases: %+v %v", p, err)
+	}
+}
