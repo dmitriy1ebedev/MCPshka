@@ -32,8 +32,18 @@ func nodeStatuses() []ConnStatus {
 				s.Why += " порт " + itoa(n.Addr.Port)
 			}
 		}
-		if len(n.Pinned) == 0 {
+		switch {
+		case len(n.Pinned) == 0:
 			s.State = "pin"
+		case s.State != "connected":
+		case n.LastCheck == nil:
+			s.State = "saved"
+		case !n.LastCheck.OK:
+			s.State = "offline"
+			s.Hint = "последняя проверка " + n.LastCheck.At.Format("02.01 15:04") + " UTC: " + n.LastCheck.Error
+			if strings.Contains(n.LastCheck.Error, "Host key") || strings.Contains(n.LastCheck.Error, "HOST IDENTIFICATION") {
+				s.Hint = "ключ хоста сменился (переустановка VPS или подмена): «Сверить ключ», сравнить отпечаток с консолью провайдера, только потом принять"
+			}
 		}
 		out = append(out, s)
 	}

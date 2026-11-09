@@ -115,6 +115,10 @@ func (c *Client) call(ctx context.Context, method, path string, body any, out an
 	if resp.StatusCode >= 300 {
 		return resp.StatusCode, fmt.Errorf("gitverse %s %s: HTTP %d", method, path, resp.StatusCode)
 	}
+	if p, ok := out.(*[]byte); ok {
+		*p = raw
+		return resp.StatusCode, nil
+	}
 	if out != nil {
 		return resp.StatusCode, json.Unmarshal(raw, out)
 	}
@@ -203,8 +207,11 @@ type Status struct {
 	State      string            `json:"state"` // NO_RUN, RUNNING, PASS, FAIL
 	RunID      int64             `json:"run_id,omitempty"`
 	Jobs       map[string]string `json:"jobs,omitempty"`
-	URL        string            `json:"url,omitempty"`
-	Trust      string            `json:"trust"`
+	// Failures holds the log excerpt of each failed job: a brain must see
+	// the actual error, not «unit: failure» (Lane CI 09.11).
+	Failures map[string]string `json:"failures,omitempty"`
+	URL      string            `json:"url,omitempty"`
+	Trust    string            `json:"trust"`
 }
 
 type run struct {
@@ -254,6 +261,7 @@ func (c *Client) ReadStatus(ctx context.Context, root, commit string) (Status, e
 	st.URL = GitHost + "/" + Owner + "/" + name + "/tasktracker"
 	var jobs struct {
 		Jobs []struct {
+			ID     int64  `json:"id"`
 			Name   string `json:"name"`
 			Status string `json:"status"`
 		} `json:"jobs"`
@@ -266,6 +274,15 @@ func (c *Client) ReadStatus(ctx context.Context, root, commit string) (Status, e
 			switch Verdict(j.Status) {
 			case "FAIL":
 				state = "FAIL"
+				var raw []byte
+				if j.ID > 0 {
+					if _, err := c.call(ctx, http.MethodGet, "/repos/"+Owner+"/"+name+"/actions/jobs/"+strconv.FormatInt(j.ID, 10)+"/logs", nil, &raw); err == nil {
+						if st.Failures == nil {
+							st.Failures = map[string]string{}
+						}
+						st.Failures[j.Name] = FailureExcerpt(string(raw))
+					}
+				}
 			case "RUNNING":
 				if state != "FAIL" {
 					state = "RUNNING"
@@ -275,6 +292,24 @@ func (c *Client) ReadStatus(ctx context.Context, root, commit string) (Status, e
 		st.State = state
 	}
 	return st, nil
+}
+
+// FailureExcerpt keeps the 40 log lines before the first error annotation
+// (or the last 40 lines), at most 4 KiB.
+func FailureExcerpt(log string) string {
+	lines := strings.Split(strings.ReplaceAll(log, "\r", ""), "\n")
+	end := len(lines)
+	for i, l := range lines {
+		if strings.Contains(l, "##[error]") {
+			end = i + 1
+			break
+		}
+	}
+	start := end - 40
+	if start < 0 {
+		start = 0
+	}
+	return bounded(strings.Join(lines[start:end], "\n"), 4096)
 }
 
 func bounded(s string, n int) string {

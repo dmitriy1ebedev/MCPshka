@@ -97,3 +97,11 @@ func TestStatusVerdict(t *testing.T) {
 		t.Fatalf("no run: %+v", st)
 	}
 }
+
+func TestFailureExcerptStopsAtFirstError(t *testing.T) {
+	log := "a\nsh tests/run_unit.sh\nmissing test python\n##[error]Process completed with exit code 1.\nPost Checkout\n"
+	got := FailureExcerpt(log)
+	if !strings.Contains(got, "missing test python") || strings.Contains(got, "Post Checkout") {
+		t.Fatal(got)
+	}
+}

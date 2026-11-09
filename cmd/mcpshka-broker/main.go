@@ -29,7 +29,9 @@ func main() {
 	case "storage-request":
 		raw, err := rootbroker.RunStorageRequest(os.Stdin)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "storage request failed")
+			// The broker relays this one line (stderr goes nowhere); it is
+			// our own error text, never rclone output or credentials.
+			fmt.Fprintln(os.Stdout, "storage-error: "+err.Error())
 			os.Exit(1)
 		}
 		os.Stdout.Write(raw)

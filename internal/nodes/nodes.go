@@ -65,6 +65,15 @@ type Node struct {
 	PublicKey   string   `json:"public_key,omitempty"` // line for authorized_keys
 	Pinned      []string `json:"pinned,omitempty"`     // SHA256 fingerprints in known_hosts
 	AddressNote string   `json:"address_note,omitempty"`
+	LastCheck   *Probe   `json:"last_check,omitempty"`
+}
+
+// Probe is the last «Проверить связь» result: the page shows it instead of
+// claiming «подключено» for a node nobody reached (VPS key change 09.11).
+type Probe struct {
+	OK    bool      `json:"ok"`
+	At    time.Time `json:"at"`
+	Error string    `json:"error,omitempty"`
 }
 
 // HostKey is what a node presents now, compared with the pin.
@@ -115,6 +124,12 @@ func Get(name string) Node {
 		n.Addr = &a
 	} else {
 		n.AddressNote = err.Error()
+	}
+	if raw, err := os.ReadFile(path(name, ".check")); err == nil {
+		var p Probe
+		if json.Unmarshal(raw, &p) == nil {
+			n.LastCheck = &p
+		}
 	}
 	return n
 }
@@ -275,6 +290,7 @@ func Accept(ctx context.Context, name, fingerprint string) (HostKey, error) {
 		return hk, err
 	}
 	hk.Pinned, hk.State = []string{fingerprint}, "MATCH"
+	_ = os.Remove(path(name, ".check")) // new pin: the old verdict no longer applies
 	return hk, nil
 }
 
@@ -292,6 +308,16 @@ func Check(ctx context.Context, name string) error {
 	_, err = run(ctx, nil, sshClient, "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
 		"-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+path(name, ".known_hosts"), "-o", "IdentitiesOnly=yes",
 		"-i", path(name, ""), "-p", strconv.Itoa(a.Port), a.User+"@"+a.Host, "true")
+	p := Probe{OK: err == nil, At: time.Now().UTC()}
+	if err != nil {
+		p.Error = err.Error()
+		if len(p.Error) > 300 {
+			p.Error = p.Error[len(p.Error)-300:]
+		}
+	}
+	if raw, merr := json.Marshal(p); merr == nil {
+		_ = writeAtomic(path(name, ".check"), raw)
+	}
 	return err
 }
 
@@ -307,7 +333,7 @@ func Remove(name string) error {
 	if err := os.MkdirAll(aside, 0o700); err != nil {
 		return err
 	}
-	for _, ext := range []string{"", ".pub", ".known_hosts", ".json"} {
+	for _, ext := range []string{"", ".pub", ".known_hosts", ".json", ".check"} {
 		if err := os.Rename(path(name, ext), filepath.Join(aside, name+ext)); err != nil && !os.IsNotExist(err) {
 			return err
 		}

@@ -9,12 +9,12 @@ import (
 )
 
 func TestSandbox(t *testing.T) {
-	for _, p := range []string{"../x", "/root", "a/../b", "a:b", "a\\b", ".trash/x", "-flag", "a//b"} {
+	for _, p := range []string{"../x", "/root", "a/../b", "a:b", "a\\b", "-flag", "a//b", "MCPshka/.trash/x", "MCPshka/backups/y"} {
 		if _, e := Remote("drive", p, false); e == nil {
 			t.Fatalf("accepted %q", p)
 		}
 	}
-	if p, e := Remote("drive", "reports/a.txt", false); e != nil || p != "drive:MCPshka/reports/a.txt" {
+	if p, e := Remote("drive", "reports/a.txt", false); e != nil || p != "drive:reports/a.txt" {
 		t.Fatalf("%s %v", p, e)
 	}
 	if _, e := Remote("iclouddrive", "x", false); e != ErrUnsupported {

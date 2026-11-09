@@ -90,7 +90,7 @@ func relative(p string, empty bool) bool {
 	if p == "" {
 		return empty
 	}
-	return len(p) <= 1024 && path.Clean(p) == p && !path.IsAbs(p) && p != "." && p != ".." && !strings.HasPrefix(p, "../") && !strings.ContainsAny(p, ":\\") && !strings.ContainsFunc(p, unicode.IsControl) && !strings.HasPrefix(p, "-") && !strings.HasPrefix(p, ".trash") && !strings.HasPrefix(p, "backups")
+	return len(p) <= 1024 && path.Clean(p) == p && !path.IsAbs(p) && p != "." && p != ".." && !strings.HasPrefix(p, "../") && !strings.ContainsAny(p, ":\\") && !strings.ContainsFunc(p, unicode.IsControl) && !strings.HasPrefix(p, "-") && !strings.HasPrefix(p, "MCPshka/.trash") && !strings.HasPrefix(p, "MCPshka/backups")
 }
 func Remote(provider, p string, empty bool) (string, error) {
 	if e := supported(provider); e != nil {
@@ -99,7 +99,9 @@ func Remote(provider, p string, empty bool) (string, error) {
 	if !relative(p, empty) {
 		return "", ErrInvalid
 	}
-	return provider + ":MCPshka/" + p, nil
+	// The whole cloud, as the owner asked (09.11): any file or folder. Still
+	// no overwrite (--immutable), no purge — trash moves into MCPshka/.trash.
+	return provider + ":" + p, nil
 }
 func Command(r Request, local string) ([]string, error) {
 	src, e := Remote(r.Provider, r.Path, r.Action == "list" || r.Action == "mkdir")
@@ -315,7 +317,7 @@ func providerLock(dir, provider string) (*os.File, error) {
 func (e Engine) providers() Result {
 	out := Result{Trust: "UNTRUSTED", State: "observed"}
 	for _, p := range []string{"drive", "yandex", "dropbox", "onedrive", "iclouddrive"} {
-		v := Provider{ID: p, Backend: p, State: "needs_owner_auth", Authenticated: "unknown", Namespace: "MCPshka", Authorize: "rclone authorize \"" + p + "\"", Capabilities: []string{"list", "stat", "mkdir", "upload", "download", "move", "rename", "trash"}}
+		v := Provider{ID: p, Backend: p, State: "needs_owner_auth", Authenticated: "unknown", Namespace: "", Authorize: "rclone authorize \"" + p + "\"", Capabilities: []string{"list", "stat", "mkdir", "upload", "download", "move", "rename", "trash"}}
 		if p == "iclouddrive" {
 			v.State = "UNSUPPORTED"
 			v.Authorize = ""
