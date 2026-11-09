@@ -19,7 +19,6 @@ import (
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/projectci"
-	"mcpshka/internal/runnerhub"
 )
 
 // The phase gate turns facts into one verdict so a chat never re-derives
@@ -229,8 +228,8 @@ func evaluatePhaseGate(git *gitops.Service, manager *jobs.Manager, in PhaseGateI
 		}
 	}
 	if !testsPassed && (local == nil || local.Status != "RUNNING") {
-		if off := offBoxTest(st.Root, head); off.Status == "PASS" || local == nil || off.Status == "RUNNING" {
-			testsPassed, local = off.Status == "PASS", &off
+		if state, detail := projectci.OffBoxTest(st.Root, head); state == "PASS" || local == nil || state == "RUNNING" {
+			testsPassed, local = state == "PASS", &PhaseGateCheck{Name: "sealed_test", Status: state, Detail: detail}
 		}
 	}
 	add(*local)
@@ -323,55 +322,4 @@ func registerPhaseGateTool(registry *toolRegistry, manager *jobs.Manager) {
 		return nil, out, err
 	})
 	registerPhaseCheckpointTool(registry, manager, git)
-}
-
-// offBoxTest reads test evidence for head away from H96 (0.9.8, DIAG P34:
-// «нет sealed-теста, H96 перегружен»): the project's GitVerse CI, then a
-// runner. With none it names the one cheapest next call — CI or a live
-// runner before project_test on H96.
-func offBoxTest(root, head string) PhaseGateCheck {
-	chk := PhaseGateCheck{Name: "sealed_test"}
-	ci := "forge_ci provider=gitverse path=" + root + " commit=" + head
-	hasCI := false
-	if _, err := projectci.RepoName(root); err == nil {
-		_, statErr := os.Stat(filepath.Join(root, ".gitverse", "workflows"))
-		hasCI = statErr == nil
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		cst, err := projectci.New().ReadStatus(ctx, root, head)
-		cancel()
-		switch {
-		case err != nil || cst.State == "NO_RUN":
-		case cst.State == "PASS":
-			chk.Status, chk.Detail = "PASS", fmt.Sprintf("GitVerse CI run %d passed on %s (%s)", cst.RunID, head[:12], cst.Repository)
-			return chk
-		case cst.State == "RUNNING":
-			chk.Status, chk.Detail = "RUNNING", fmt.Sprintf("GitVerse CI run %d running on %s; wait: %s mode=status every ~60 s", cst.RunID, head[:12], ci)
-			return chk
-		case cst.Infra:
-			chk.Status, chk.Detail = "FAIL", fmt.Sprintf("GitVerse CI run %d failed on the CI site itself, not the code; %s mode=rerun", cst.RunID, ci)
-			return chk
-		default:
-			chk.Status, chk.Detail = "FAIL", fmt.Sprintf("GitVerse CI run %d failed on %s: read %s mode=status (failures), fix, commit, publish", cst.RunID, head[:12], ci)
-			return chk
-		}
-	}
-	if detail, ok := runnerhub.Default.PassedOn(root, head); ok {
-		chk.Status, chk.Detail = "PASS", detail
-		return chk
-	}
-	chk.Status = "MISSING"
-	switch {
-	case hasCI:
-		chk.Detail = "no test for HEAD " + head[:12] + "; next: " + ci + " mode=publish (runs off H96), then mode=status"
-	case runnerhub.Default != nil && runnerhub.Default.Fit("go") == "" && goModule(root):
-		chk.Detail = "no test for HEAD " + head[:12] + "; next: runner_task path=" + root + " commit=" + head + " profile=go-test (live runner, off H96)"
-	default:
-		chk.Detail = "no test for HEAD " + head[:12] + "; next: project_test path=" + root + " (H96; add .gitverse/workflows to test off the box)"
-	}
-	return chk
-}
-
-func goModule(root string) bool {
-	_, err := os.Stat(filepath.Join(root, "go.mod"))
-	return err == nil
 }

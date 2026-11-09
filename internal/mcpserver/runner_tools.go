@@ -84,10 +84,8 @@ func registerRunnerTools(r *toolRegistry, hub *runnerhub.Hub) {
 				return nil, out, err
 			}
 			out.Job = &j
-			if j.State == runnerhub.Queued {
-				if why := hub.Fit(j.Needs); why != "" {
-					out.Hint = "still queued: " + why + ". " + runnerHint
-				}
+			if why := hub.Fit(j.Needs); j.State == runnerhub.Queued && why != "" {
+				out.Hint = "still queued: " + why + ". " + runnerHint
 			}
 			return nil, out, nil
 		}
