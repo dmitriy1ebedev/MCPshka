@@ -309,7 +309,7 @@ func (c *Client) ReadStatus(ctx context.Context, root, commit string) (Status, e
 	return st, nil
 }
 
-var infraRE = regexp.MustCompile(`(?i)HTTP (Error )?50[234]|Gateway Time-?out|Could not resolve host|Temporary failure in name resolution|ECONNRESET|rate limit`)
+var infraRE = regexp.MustCompile(`(?i)HTTP[^\n0-9]{0,20}50[234]|Gateway Time-?out|Could not resolve host|Temporary failure in name resolution|ECONNRESET|rate limit`)
 
 // Rerun starts the project's dispatchable workflows again on the same
 // commit, which must already be the mirror's main (publish first). One POST

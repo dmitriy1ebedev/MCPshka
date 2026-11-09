@@ -150,7 +150,7 @@ func TestRerunDispatchesSameCommit(t *testing.T) {
 }
 
 func TestInfraFailureIsNotCodeVerdict(t *testing.T) {
-	if !infraRE.MatchString("Error: Failed to download Python: HTTP Error 504: Gateway Time-out") || infraRE.MatchString("FAIL: test_router_baseline") {
+	if !infraRE.MatchString("Error: Failed to download Python: HTTP Error 504: Gateway Time-out") || !infraRE.MatchString("##[error]Unexpected HTTP response: 504") || infraRE.MatchString("FAIL: test_router_baseline") {
 		t.Fatal("infra pattern")
 	}
 }
