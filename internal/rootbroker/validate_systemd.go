@@ -61,7 +61,6 @@ var allowedSystemdProperties = map[string]bool{
 	"LoadState": true, "ActiveState": true, "SubState": true, "UnitFileState": true,
 	"MainPID": true, "NRestarts": true, "ExecMainStatus": true, "ExecMainCode": true,
 	"Result": true, "StatusText": true,
-	// service_action restart follows these down to check the cascade (MCP-160).
 	"RequiredBy": true, "BoundBy": true, "ConsistsOf": true,
 }
 

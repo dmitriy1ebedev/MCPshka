@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"mcpshka/internal/authn"
+	"mcpshka/internal/mcptransport"
 )
 
 func writeHTTPAuthRegistry(t *testing.T, path string, reg authn.Registry) {
@@ -37,7 +38,7 @@ func TestBearerAuthRegistryIdentityRotationAndRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := bearerAuth(authenticator, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := mcptransport.BearerAuth(authenticator, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		identity, ok := authn.IdentityFromContext(r.Context())
 		if !ok {
 			http.Error(w, "missing identity", http.StatusInternalServerError)

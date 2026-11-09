@@ -165,41 +165,6 @@ func issueExperience(ctx context.Context, text string) []string {
 	return out
 }
 
-func issuePrompt(i issues.Issue, related []issues.Summary, experience []string) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "Задача: исправить проблему MCPshka %s (%s) — %s.\n\n", i.ID, i.Priority, i.Title)
-	b.WriteString("Порядок: mcpshka_guide topic=rules; knowledge_search по теме; воспроизвести; исправить с регрессионным тестом; project_test; project_commit. Затем issue_update id=" + i.ID + " status=fixed commit=<sha> (release — если выпущено). Карточку не закрывай: закрытие — только приёмкой (issue_accept) с доказательством.\n\n")
-	b.WriteString("## Карточка\n" + i.Body + "\n")
-	if len(related) > 0 {
-		b.WriteString("\n## Похожие карточки (проверь, не та же ли причина)\n")
-		for _, r := range related {
-			fmt.Fprintf(&b, "- %s [%s] %s\n", r.ID, r.Status, r.Title)
-		}
-	}
-	if len(experience) > 0 {
-		b.WriteString("\n## Опыт из базы знаний\n")
-		for _, e := range experience {
-			b.WriteString("- " + e + "\n")
-		}
-	}
-	out := b.String()
-	if len(out) > 60<<10 {
-		out = out[:60<<10]
-	}
-	return out
-}
-
-func relatedIssues(i issues.Issue) []issues.Summary {
-	similar, _ := issueStore().Similar(i.Title, 6)
-	var out []issues.Summary
-	for _, s := range similar {
-		if s.ID != i.ID && len(out) < 5 {
-			out = append(out, s)
-		}
-	}
-	return out
-}
-
 // dispatchIssue starts agent_task with the card as the task inside an
 // active owner Face ID window and links the task to the card.
 func dispatchIssue(ctx context.Context, session, owner, id, agent, path, actor string) (issues.Issue, string, error) {
@@ -216,7 +181,7 @@ func dispatchIssue(ctx context.Context, session, owner, id, agent, path, actor s
 	if path == "" {
 		path = "/root/repos/mcpshka"
 	}
-	prompt := issuePrompt(i, relatedIssues(i), issueExperience(ctx, i.Title))
+	prompt := issues.Prompt(i, issueStore().Related(i), issueExperience(ctx, i.Title))
 	raw := make([]byte, 8)
 	if _, err := rand.Read(raw); err != nil {
 		return issues.Issue{}, "", err

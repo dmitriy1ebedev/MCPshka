@@ -331,13 +331,6 @@ func httpHandlers(manager *jobs.Manager, files *filesystem.Service, authenticato
 	return mcptransport.Mux(Version, authenticator, artifactManager, mcpHandler), mcpHandler
 }
 
-func artifactDownloadHandler(manager *artifacts.Manager) http.Handler {
-	return mcptransport.ArtifactDownloadHandler(manager)
-}
-func bearerAuth(authenticator *authn.Authenticator, next http.Handler) http.Handler {
-	return mcptransport.BearerAuth(authenticator, next)
-}
-
 func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordinator, func(), error) {
 	manager, files, stopServices, err := serverruntime.NewFromEnvironment()
 	if err != nil {

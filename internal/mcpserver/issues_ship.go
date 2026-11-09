@@ -4,71 +4,46 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
-	"regexp"
-	"strings"
 	"sync"
 	"time"
 
+	"mcpshka/internal/dockerops"
+	"mcpshka/internal/hosttriage"
 	"mcpshka/internal/issues"
+	"mcpshka/internal/jobs"
+	"mcpshka/internal/selfheal"
+	"mcpshka/internal/systemdsvc"
 )
 
-// shipIssues closes the cards the running release fixes ("Fixes MCP-NNN" in
-// a commit message, issues/ship.go). Only ancestors of this version's release
-// commit ("<Version>: …" on main) count, so a fix merged but not yet released
-// stays open. One pass per server start; the result goes to stderr.
-var shipOnce sync.Once
+// The card loop closes itself (internal/issues release.go). Only the
+// long-running server (cmd/mcpshka mcp-http) runs it, never tests or CLI.
+var (
+	serverMode             bool
+	shipOnce, sentinelOnce sync.Once
+)
 
-var releaseSubject = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
-
-// ShipIssuesOnStart is called by the long-running server only (cmd/mcpshka serve).
+// ShipIssuesOnStart accepts the cards this release fixes, after verify settles.
 func ShipIssuesOnStart() {
 	serverMode = true
 	shipOnce.Do(func() {
 		go func() {
-			time.Sleep(30 * time.Second) // let the release verify first
-			r, err := shipIssues(context.Background(), releaseRoot, Version)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "issue ship %s: %.300s\n", Version, err)
-				return
-			}
-			if len(r.Accepted)+len(r.Skipped) > 0 {
-				fmt.Fprintf(os.Stderr, "issue ship %s: accepted %v skipped %v\n", Version, r.Accepted, r.Skipped)
-			}
+			time.Sleep(30 * time.Second)
+			r, err := issueStore().ShipRelease(context.Background(), releaseRoot, Version, func(i issues.Issue, ev string) error { return verifyIssueEvidence(i, ev, false) }, issueLesson)
+			fmt.Fprintf(os.Stderr, "issue ship %s: %v %.300v\n", Version, r, err)
 		}()
 	})
 }
 
-func shipIssues(ctx context.Context, repo, version string) (issues.ShipResult, error) {
-	if !releaseSubject.MatchString(version) {
-		return issues.ShipResult{}, fmt.Errorf("version %q is not a release", version)
+// startIssueSentinel files cards for critical host_triage problems that persist.
+func startIssueSentinel(docker *dockerops.Service, services *systemdsvc.Service, manager *jobs.Manager, heal ...*selfheal.Service) {
+	if !serverMode {
+		return
 	}
-	git := func(args ...string) (string, error) {
-		c, cancel := context.WithTimeout(ctx, 20*time.Second)
-		defer cancel()
-		out, err := exec.CommandContext(c, "git", append([]string{"-C", repo}, args...)...).Output()
-		return string(out), err
-	}
-	head, err := git("log", "--format=%H", "-n", "1", "--grep=^"+regexp.QuoteMeta(version)+":", "main")
-	head = strings.TrimSpace(head)
-	if err != nil || head == "" {
-		return issues.ShipResult{}, fmt.Errorf("no %s: release commit on main", version)
-	}
-	raw, err := git("log", "--format=%H%x00%B%x1e", "-n", "400", head)
-	if err != nil {
-		return issues.ShipResult{}, err
-	}
-	fixed := issueStore().Shipped(version)
-	for id, sha := range issues.FixedBy(issues.ParseLog(raw)) {
-		fixed[id] = sha
-	}
-	r := issueStore().Ship(fixed, version, func(i issues.Issue, ev string) error { return verifyIssueEvidence(i, ev, false) })
-	for _, id := range r.Accepted {
-		if i, err := issueStore().Get(id); err == nil {
-			if lesson := issueLesson(i); lesson != "" {
-				_ = issueStore().SetLesson(id, lesson)
-			}
-		}
-	}
-	return r, nil
+	sentinelOnce.Do(func() {
+		go issueStore().Watch(15*time.Minute, func() []issues.Finding {
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+			defer cancel()
+			return hosttriage.Findings(hosttriage.Run(ctx, docker, services, manager, heal...).Problems)
+		}, func(ids []string) { fmt.Fprintf(os.Stderr, "issue sentinel: filed %v\n", ids) })
+	})
 }

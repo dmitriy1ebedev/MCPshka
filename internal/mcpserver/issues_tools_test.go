@@ -41,7 +41,7 @@ func TestIssueEvidenceAndPrompt(t *testing.T) {
 	if verifyIssueEvidence(i, "trust me", false) == nil {
 		t.Fatal("free text accepted as evidence")
 	}
-	p := issuePrompt(i, []issues.Summary{{ID: "MCP-004", Status: "open", Title: "phase_gate PASS не закрывает чекбоксы"}}, []string{"lesson-mcp-001: опыт"})
+	p := issues.Prompt(i, []issues.Summary{{ID: "MCP-004", Status: "open", Title: "phase_gate PASS не закрывает чекбоксы"}}, []string{"lesson-mcp-001: опыт"})
 	for _, want := range []string{i.ID, "P26…P39", "MCP-004", "lesson-mcp-001", "issue_update id=" + i.ID, "issue_accept"} {
 		if !strings.Contains(p, want) {
 			t.Fatalf("prompt lacks %q:\n%s", want, p)

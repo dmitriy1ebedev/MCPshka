@@ -31,7 +31,7 @@ func issuesAPI(ctx context.Context, w http.ResponseWriter, r *http.Request, rest
 			fail(err, http.StatusNotFound)
 			return
 		}
-		ownerweb.JSON(w, map[string]any{"issue": i, "similar": relatedIssues(i)}, http.StatusOK)
+		ownerweb.JSON(w, map[string]any{"issue": i, "similar": issueStore().Related(i)}, http.StatusOK)
 	case id != "" && r.Method == http.MethodPost:
 		var in struct {
 			Status, Priority, Note, Append, Agent, Path, Evidence string

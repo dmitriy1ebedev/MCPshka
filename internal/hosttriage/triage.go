@@ -17,6 +17,7 @@ import (
 	"mcpshka/internal/dockerops"
 	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/homeguard"
+	"mcpshka/internal/issues"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/selfheal"
 	"mcpshka/internal/systemdsvc"
@@ -403,4 +404,17 @@ func volatileJournal() (TriageProblem, bool) {
 		return TriageProblem{}, false
 	}
 	return TriageProblem{Severity: "warning", Kind: "journal", Subject: "systemd-journald", Evidence: "/var/log/journal exists but the journal lives in /run (volatile): logs are lost on reboot", Note: "something ran journalctl --relinquish-var (armbian-truncate-logs); journalctl --flush moves it back"}, true
+}
+
+// Findings converts problems for the card sentinel (issues.FileFindings).
+func Findings(problems []TriageProblem) []issues.Finding {
+	out := make([]issues.Finding, 0, len(problems))
+	for _, p := range problems {
+		f := issues.Finding{Severity: p.Severity, Kind: p.Kind, Subject: p.Subject, Evidence: p.Evidence, Note: p.Note}
+		if p.Action != nil {
+			f.Action = fmt.Sprintf("%s %v", p.Action.Tool, p.Action.Args)
+		}
+		out = append(out, f)
+	}
+	return out
 }
