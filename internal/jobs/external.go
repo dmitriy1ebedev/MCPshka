@@ -160,7 +160,9 @@ func (m *Manager) observeExternal(j *Job, cancel bool) (Snapshot, error) {
 	if m.external == nil || m.external.Name() != j.External.Runtime {
 		return snapshot(j), errors.New("external runtime unavailable or identity mismatch: HOLD")
 	}
-	o, err := m.external.Observe(append(json.RawMessage(nil), j.External.Binding...), cancel && !isTerminal(j.State))
+	// The sticky flag, not "cancel and still running": a re-observed fenced
+	// job must keep reading as cancelled, never flip to failed or timed out.
+	o, err := m.external.Observe(append(json.RawMessage(nil), j.External.Binding...), cancel)
 	before := snapshot(j)
 	j.ReconciledAt = time.Now().UTC()
 	j.FinishedAt = time.Time{}
