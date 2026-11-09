@@ -101,8 +101,8 @@ func verifyIssueEvidence(i issues.Issue, evidence string, fromOwnerPage bool) er
 		if id != Version {
 			return fmt.Errorf("release %s is not the running MCPshka %s", id, Version)
 		}
-		if i.Release != "" && i.Release != id {
-			return fmt.Errorf("card names release %s", i.Release)
+		if i.Release != "" && !issues.VersionLE(i.Release, id) {
+			return fmt.Errorf("card names release %s, newer than the running %s", i.Release, id)
 		}
 		return nil
 	case "owner":

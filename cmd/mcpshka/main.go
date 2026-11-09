@@ -88,6 +88,7 @@ func main() {
 			log.Fatal(err)
 		}
 	case "mcp-http":
+		mcpserver.ShipIssuesOnStart()
 		addr := os.Getenv("MCPSHKA_HTTP_ADDR")
 		token := os.Getenv("MCPSHKA_TOKEN")
 		if err := mcpserver.RunHTTP(ctx, addr, token); err != nil && err != context.Canceled {
