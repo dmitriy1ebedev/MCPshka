@@ -66,7 +66,11 @@ func registerRunnerTools(r *toolRegistry, hub *runnerhub.Hub) {
 		if err != nil {
 			return nil, RunnerStatusResult{}, err
 		}
-		return nil, RunnerStatusResult{Job: &job, Hint: "queued; poll runner_status job_id=" + job.ID + " every ~60 s. " + runnerHint}, nil
+		hint := "queued; poll runner_status job_id=" + job.ID + " every ~60 s. "
+		if why := hub.Fit(job.Needs); why != "" {
+			hint = "queued, but " + why + "; without a fitting runner it ends NO_RUNNER in 10 min — use project_test or forge_ci now. "
+		}
+		return nil, RunnerStatusResult{Job: &job, Hint: hint + runnerHint}, nil
 	})
 	addTool(r, &mcp.Tool{
 		Name:        "runner_status",
@@ -80,6 +84,11 @@ func registerRunnerTools(r *toolRegistry, hub *runnerhub.Hub) {
 				return nil, out, err
 			}
 			out.Job = &j
+			if j.State == runnerhub.Queued {
+				if why := hub.Fit(j.Needs); why != "" {
+					out.Hint = "still queued: " + why + ". " + runnerHint
+				}
+			}
 			return nil, out, nil
 		}
 		rs, js, err := hub.Snapshot()

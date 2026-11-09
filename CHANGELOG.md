@@ -5,6 +5,13 @@
 
 ## [Unreleased]
 
+## [0.9.8] — 2026-11-09
+
+### Исправлено
+- MCP-158: повтор CI проекта `forge_ci mode=rerun path=`; `infra:true` для сбоев площадки.
+- Раннер на GigaIDE: sqlite3/PyYAML без sudo, `runner_task` сразу называет недостающее.
+- `phase_gate` сам называет следующий тест вне H96 (CI → раннер → `project_test`). Подробно: `docs/releases/RELEASE_0.9.8.md`.
+
 ## [0.8.1] — 2026-11-05
 
 ### Исправлено

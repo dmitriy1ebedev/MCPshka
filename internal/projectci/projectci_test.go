@@ -105,3 +105,52 @@ func TestFailureExcerptStopsAtFirstError(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// MCP-158: rerun dispatches only workflows with workflow_dispatch, and only
+// when GitVerse main already is the commit.
+func TestRerunDispatchesSameCommit(t *testing.T) {
+	sha := strings.Repeat("c", 40)
+	var api []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		api = append(api, r.Method+" "+r.URL.RequestURI())
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/branches/main"):
+			_, _ = w.Write([]byte(`{"commit":{"id":"` + sha + `"}}`))
+		case strings.HasSuffix(r.URL.Path, "/dispatches"):
+			w.WriteHeader(204)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	old := API
+	API = srv.URL
+	defer func() { API = old }()
+	c := &Client{HTTP: srv.Client(), Token: func() (string, error) { return "tok", nil },
+		Git: func(_ context.Context, dir string, env []string, args ...string) ([]byte, error) {
+			if args[0] == "ls-tree" {
+				return []byte(".gitverse/workflows/ci.yml\n.gitverse/workflows/nightly.yml\n"), nil
+			}
+			if strings.HasSuffix(args[1], "ci.yml") {
+				return []byte("on:\n  push:\n  workflow_dispatch:\n"), nil
+			}
+			return []byte("on:\n  schedule:\n"), nil
+		}}
+	res, err := c.Rerun(context.Background(), "/root/repos/lane", sha)
+	if err != nil || res["state"] != "DISPATCHED" {
+		t.Fatalf("rerun: %v %v", res, err)
+	}
+	got := strings.Join(api, ";")
+	if !strings.Contains(got, "POST /repos/dmitriy_1ebedev/lane/actions/workflows/ci.yml/dispatches?branch=main") || strings.Contains(got, "nightly") {
+		t.Fatalf("dispatches: %s", got)
+	}
+	if _, err := c.Rerun(context.Background(), "/root/repos/lane", strings.Repeat("d", 40)); err == nil || !strings.Contains(err.Error(), "publish this commit first") {
+		t.Fatalf("stale main must be refused: %v", err)
+	}
+}
+
+func TestInfraFailureIsNotCodeVerdict(t *testing.T) {
+	if !infraRE.MatchString("Error: Failed to download Python: HTTP Error 504: Gateway Time-out") || infraRE.MatchString("FAIL: test_router_baseline") {
+		t.Fatal("infra pattern")
+	}
+}

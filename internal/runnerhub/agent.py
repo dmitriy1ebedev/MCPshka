@@ -14,11 +14,21 @@ installs everything with one line and keeps the key in the IDE workspace. Ctrl+C
 was running goes back to the MCPshka queue by itself after the lease ends.
 """
 import argparse, io, json, os, platform, shutil, signal, socket, subprocess
-import sys, tarfile, tempfile, threading, time, urllib.error, urllib.request
+import re, sys, tarfile, tempfile, threading, time, urllib.error, urllib.request, zipfile
 
 CONF = os.path.expanduser("~/.mcpshka-runner.json")
+# Tools live next to the key (set_home): cloud IDEs wipe ~ but keep the workspace.
 GO_HOME = os.path.expanduser("~/.mcpshka-go")
-VERSION = "2"
+BIN = os.path.expanduser("~/.mcpshka-tools/bin")
+PYLIB = os.path.expanduser("~/.mcpshka-tools/py")
+VERSION = "3"
+
+
+def set_home(conf_path):
+    global GO_HOME, BIN, PYLIB
+    home = os.path.dirname(os.path.abspath(conf_path))
+    if home != os.path.expanduser("~"):
+        GO_HOME, BIN, PYLIB = (os.path.join(home, d) for d in ("go", "bin", "py"))
 
 
 def log(*a):
@@ -51,8 +61,10 @@ def caps():
             c["go"] = subprocess.run([go, "env", "GOVERSION"], capture_output=True, text=True, timeout=20).stdout.strip() or "auto"
         except Exception:
             pass
-    if os.path.exists("/usr/bin/sqlite3"):
+    if shutil.which("sqlite3", path=tool_path()):
         c["sqlite3"] = "1"
+    if PYLIB not in sys.path:
+        sys.path.insert(0, PYLIB)
     try:
         import yaml  # noqa: F401
         c["pyyaml"] = "1"
@@ -61,23 +73,40 @@ def caps():
     return c
 
 
+def tool_path():
+    return BIN + os.pathsep + os.environ.get("PATH", "")
+
+
 def ensure_tools():
-    """Install what project tests commonly need (sqlite3 CLI, PyYAML) when the
-    machine allows passwordless sudo; otherwise caps simply omit them and the
-    hub never hands this runner a job that needs them."""
+    """Fetch what project tests need (sqlite3 CLI, PyYAML) into the runner
+    folder without sudo — cloud IDEs like GigaIDE have none. A tool that still
+    fails is simply missing from caps, so the hub never hands this runner a job
+    that needs it."""
     c = caps()
-    missing = [pkg for cap, pkg in (("sqlite3", "sqlite3"), ("pyyaml", "python3-yaml")) if cap not in c]
-    if not missing or not shutil.which("sudo") or not shutil.which("apt-get"):
-        return
-    try:
-        if subprocess.run(["sudo", "-n", "true"], capture_output=True, timeout=10).returncode != 0:
-            return
-        log("installing", " ".join(missing))
-        subprocess.run(["sudo", "-n", "apt-get", "install", "-y", "-q", *missing], capture_output=True, timeout=600)
-        if "python3-yaml" in missing and "pyyaml" not in caps():
-            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--user", "pyyaml"], capture_output=True, timeout=300)
-    except Exception as e:
-        log("tool install:", e)
+    if "sqlite3" not in c and arch() == "amd64" and sys.platform.startswith("linux"):
+        try:
+            page = urllib.request.urlopen("https://sqlite.org/download.html", timeout=60).read().decode("utf-8", "replace")
+            rel = re.search(r"PRODUCT,[^,]*,([0-9]{4}/sqlite-tools-linux-x64-[0-9]+\.zip)", page).group(1)
+            log("fetching sqlite3", rel)
+            blob = urllib.request.urlopen("https://sqlite.org/" + rel, timeout=300).read()
+            os.makedirs(BIN, exist_ok=True)
+            with zipfile.ZipFile(io.BytesIO(blob)) as z:
+                name = next(n for n in z.namelist() if os.path.basename(n) == "sqlite3")
+                dst = os.path.join(BIN, "sqlite3")
+                with open(dst, "wb") as f:
+                    f.write(z.read(name))
+                os.chmod(dst, 0o755)
+        except Exception as e:
+            log("sqlite3 install:", e)
+    if "pyyaml" not in c:
+        base = [sys.executable, "-m", "pip", "install", "-q", "--target", PYLIB, "pyyaml"]
+        for cmd in (base, base + ["--break-system-packages"]):
+            try:
+                if subprocess.run(cmd, capture_output=True, timeout=300).returncode == 0:
+                    break
+            except Exception as e:
+                log("pyyaml install:", e)
+                break
 
 
 def ensure_go(workdir):
@@ -129,10 +158,11 @@ def run_job(base, key, job):
     try:
         blob = api(base, "archive?job_id=" + jid, key=key, timeout=600, raw=True)
         tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz").extractall(work)
-        env = dict(os.environ)
+        env = dict(os.environ, PATH=tool_path())
+        env["PYTHONPATH"] = PYLIB + os.pathsep + env.get("PYTHONPATH", "")
         gobin = ensure_go(work)
         if gobin:
-            env["PATH"] = gobin + os.pathsep + env.get("PATH", "")
+            env["PATH"] = gobin + os.pathsep + env["PATH"]
         env.setdefault("GOFLAGS", "-mod=mod")
         proc[0] = subprocess.Popen(job["argv"], cwd=work, env=env, stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, start_new_session=True)
@@ -174,6 +204,7 @@ def main():
                     help="exit after MIN minutes without jobs so a cloud IDE can sleep and save its free hours (0 = never)")
     a = ap.parse_args()
     conf_path = a.conf
+    set_home(conf_path)
     base = a.url.rstrip("/")
     conf = {}
     if os.path.exists(conf_path):

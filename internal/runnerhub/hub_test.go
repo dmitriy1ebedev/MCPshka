@@ -210,3 +210,27 @@ func TestPassedOnWholeModuleGoTest(t *testing.T) {
 		t.Fatal("other commit counted")
 	}
 }
+
+func TestFitNamesMissingCaps(t *testing.T) {
+	h := New(t.TempDir())
+	if got := h.Fit("go"); !strings.Contains(got, "no runner") {
+		t.Fatalf("empty hub: %q", got)
+	}
+	tok, _, err := h.NewToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, _, err := h.Register(tok, "ide")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.Poll(id, map[string]string{"go": "go1.26"}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.Fit("go sqlite3 pyyaml"); !strings.Contains(got, "sqlite3, pyyaml") {
+		t.Fatalf("missing caps: %q", got)
+	}
+	if got := h.Fit("go"); got != "" {
+		t.Fatalf("fitting runner: %q", got)
+	}
+}

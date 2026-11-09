@@ -2,13 +2,16 @@
 
 Одинаково для любого ИИ (ChatGPT, Claude, GigaChat, Kimi, DeepSeek, Gemini, Codex…): всё делают инструменты MCPshka, без SSH, git push и доступа к облаку с твоей стороны. H96 слабая — полный прогон большого проекта уноси отсюда.
 
+Проще всего: `phase_gate` при отсутствии теста HEAD сам называет одно следующее действие (CI идёт → жди `mode=status`; CI упал на самой площадке → `mode=rerun`; есть CI → `mode=publish`; живой раннер → `runner_task`; иначе `project_test`). Выполни ровно его.
+
 Порядок выбора: живой раннер (`runner_status`: `last_seen` < 2 мин, проект на Go) → CI GitVerse (любой проект) → `project_test` на H96 последним. `phase_gate` засчитывает любой из трёх: зелёный CI GitVerse, `runner_task profile=go-test` без packages (весь модуль, `DONE`) или sealed `project_test` того же HEAD.
 
 ## Путь 1 — CI GitVerse (основной, для любого проекта)
 1. Закоммить (`project_commit`), возьми полный SHA.
 2. `forge_ci provider=gitverse mode=publish path=/root/repos/<проект> commit=<sha> idempotency_key=<ключ>` → `job_wait` → `job_output`: MCPshka сама создаёт ПРИВАТНЫЙ репозиторий `<проект>` на GitVerse (публичный — отказ), ставит его `main` ровно на этот коммит (зеркало; история хранится на H96) и CI стартует.
 3. Раз в ~60 с: `forge_ci provider=gitverse mode=status path=… commit=<sha>` → `job_output`: `state` NO_RUN / RUNNING / PASS / FAIL и задачи.
-4. `workflow:false` в ответе publish — в проекте нет `.gitverse/workflows/ci.yml`: создай его (`fs_write` сам создаст папки; `on: push: branches: [main]`, шаги теста проекта), закоммить, опубликуй снова.
+4. `infra:true` в ответе status — упала сама площадка (HTTP 504 при загрузке Python/Go, DNS), а не код: `forge_ci provider=gitverse mode=rerun path=… commit=<sha>` — тот же коммит, новый прогон (нужен `on: workflow_dispatch` в workflow; повторный publish того же коммита прогон НЕ создаёт). Ответ `UNKNOWN` — не повторяй, читай `mode=status`.
+5. `workflow:false` в ответе publish — в проекте нет `.gitverse/workflows/ci.yml`: создай его (`fs_write` сам создаст папки; `on: push: branches: [main]`, шаги теста проекта), закоммить, опубликуй снова.
 Сама MCPshka идёт своим путём (`mcpshka_guide topic=release`), не через path.
 
 ## Путь 2 — раннер (облачная IDE или ноутбук владельца)
@@ -25,7 +28,7 @@
 3. Раз в ~60 с: `runner_status job_id=rj-…` до состояния:
    - `DONE` — прошло (exit 0);
    - `FAILED` — смотри `output` (хвост вывода) и `error`, чини, снова коммит и шаг 2;
-   - `NO_RUNNER` — ни один раннер не взял задачу за 10 мин: просто запусти то же через `project_test` на H96. Это не блокер.
+   - `NO_RUNNER` — ни один раннер не взял задачу за 10 мин: просто запусти то же через `project_test` на H96. Это не блокер. Если ответ `runner_task` уже говорит `queued, but live runners lack …` или `no runner seen` — не жди 10 мин, сразу CI или `project_test`.
 4. `runner_status` без аргументов — какие раннеры живы (`last_seen`, `caps`), чем заняты.
 
 ### Важно
@@ -33,4 +36,5 @@
 - Раннер исполняет только профиль, а не произвольную команду; код — ровно указанный коммит.
 - Раннер уснул посреди задачи (GigaIDE засыпает после часа простоя) — задача сама вернётся в очередь (до 3 попыток). Ничего чинить не надо.
 - Раннер сам выходит после 10 мин без задач (`--idle-exit`), чтобы облачная IDE уснула и не тратила бесплатные часы; при следующем запуске пространства его поднимает автозапуск. Нет раннера 10 мин → задача `NO_RUNNER` → тот же прогон `project_test` на H96.
+- Инструменты тестов (sqlite3, PyYAML) агент раннера v3 ставит сам без sudo в свою папку; старый агент обновится при следующем запуске IDE.
 - Отключить раннер может только владелец на странице «Раннеры».

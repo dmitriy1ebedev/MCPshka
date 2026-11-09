@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -478,4 +479,34 @@ func (h *Hub) Disable(id string) error {
 		}
 		return errors.New("runner not found")
 	})
+}
+
+// Fit explains why no enabled runner seen in the last 15 min can take a job
+// with these needs ("" when one can), so the caller learns it at once instead
+// of after DefaultWait as NO_RUNNER.
+func (h *Hub) Fit(needs string) string {
+	var rs []Runner
+	if _, err := os.Stat(h.path()); err == nil {
+		rs, _, _ = h.Snapshot()
+	}
+	var lack []string
+	live := 0
+	for _, r := range rs {
+		if r.Disabled || h.Now().Sub(r.LastSeen) > 15*time.Minute {
+			continue
+		}
+		live++
+		if NeedsMet(needs, r.Caps) {
+			return ""
+		}
+		for _, n := range strings.Fields(needs) {
+			if r.Caps[n] == "" && !slices.Contains(lack, n) {
+				lack = append(lack, n)
+			}
+		}
+	}
+	if live == 0 {
+		return "no runner seen in the last 15 min (open the cloud IDE: its autostart brings the runner back)"
+	}
+	return "live runners lack " + strings.Join(lack, ", ") + " (runner agent v3 fetches sqlite3/PyYAML itself after a restart)"
 }

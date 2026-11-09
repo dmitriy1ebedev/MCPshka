@@ -211,7 +211,11 @@ type Status struct {
 	// the actual error, not «unit: failure» (Lane CI 09.11).
 	Failures map[string]string `json:"failures,omitempty"`
 	URL      string            `json:"url,omitempty"`
-	Trust    string            `json:"trust"`
+	// Infra marks a failure of the CI site itself (HTTP 5xx while fetching
+	// tools, DNS): not a code verdict — rerun the same commit (MCP-158).
+	Infra bool   `json:"infra,omitempty"`
+	Next  string `json:"next,omitempty"`
+	Trust string `json:"trust"`
 }
 
 type run struct {
@@ -291,7 +295,70 @@ func (c *Client) ReadStatus(ctx context.Context, root, commit string) (Status, e
 		}
 		st.State = state
 	}
+	if st.State == "FAIL" && len(st.Failures) > 0 {
+		st.Infra = true
+		for _, ex := range st.Failures {
+			if !infraRE.MatchString(ex) {
+				st.Infra = false
+			}
+		}
+		if st.Infra {
+			st.Next = "CI site failed before the tests (not a code error): forge_ci provider=gitverse mode=rerun path=" + root + " commit=" + commit
+		}
+	}
 	return st, nil
+}
+
+var infraRE = regexp.MustCompile(`(?i)HTTP (Error )?50[234]|Gateway Time-?out|Could not resolve host|Temporary failure in name resolution|ECONNRESET|rate limit`)
+
+// Rerun starts the project's dispatchable workflows again on the same
+// commit, which must already be the mirror's main (publish first). One POST
+// per workflow, never retried: an ambiguous answer means "read status".
+func (c *Client) Rerun(ctx context.Context, root, commit string) (map[string]any, error) {
+	name, err := RepoName(root)
+	if err != nil {
+		return nil, err
+	}
+	if !shaRE.MatchString(commit) {
+		return nil, errors.New("commit must be a full 40-hex SHA")
+	}
+	var br struct {
+		Commit struct {
+			ID  string `json:"id"`
+			SHA string `json:"sha"`
+		} `json:"commit"`
+	}
+	if _, err := c.call(ctx, http.MethodGet, "/repos/"+Owner+"/"+name+"/branches/main", nil, &br); err != nil {
+		return nil, err
+	}
+	if head := br.Commit.ID + br.Commit.SHA; head != commit {
+		return nil, fmt.Errorf("GitVerse main of %s is %.12s, not %.12s: forge_ci mode=publish this commit first", name, head, commit)
+	}
+	out, err := c.Git(ctx, root, nil, "ls-tree", "--name-only", commit, ".gitverse/workflows/")
+	if err != nil {
+		return nil, fmt.Errorf("git ls-tree: %s", strings.TrimSpace(string(out)))
+	}
+	res := map[string]any{"repository": Owner + "/" + name, "commit": commit}
+	var started []string
+	for _, f := range strings.Fields(string(out)) {
+		body, err := c.Git(ctx, root, nil, "show", commit+":"+f)
+		if err != nil || !bytes.Contains(body, []byte("workflow_dispatch")) {
+			continue
+		}
+		wf := filepath.Base(f)
+		if _, err := c.call(ctx, http.MethodPost, "/repos/"+Owner+"/"+name+"/actions/workflows/"+wf+"/dispatches?branch=main", map[string]any{}, nil); err != nil {
+			res["started"], res["state"] = started, "UNKNOWN"
+			res["next"] = "dispatch of " + wf + " unverified (" + err.Error() + "): read forge_ci mode=status, do not repeat blindly"
+			return res, nil
+		}
+		started = append(started, wf)
+	}
+	if len(started) == 0 {
+		return nil, errors.New("no workflow with `on: workflow_dispatch` in .gitverse/workflows of this commit: add it, commit, publish")
+	}
+	res["started"], res["state"] = started, "DISPATCHED"
+	res["next"] = "forge_ci provider=gitverse mode=status path=" + root + " commit=" + commit + " every ~60 s (the newest run counts)"
+	return res, nil
 }
 
 // FailureExcerpt keeps the 40 log lines before the first error annotation
@@ -320,7 +387,7 @@ func bounded(s string, n int) string {
 	return s
 }
 
-// Run is the forge-ci job entry for another project: mode publish or status.
+// Run is the forge-ci job entry for another project: publish, status or rerun.
 // It prints one JSON line; exit 1 only when the observation itself failed.
 func Run(ctx context.Context, mode, commit, root string) ([]byte, int, error) {
 	c := New()
@@ -331,8 +398,10 @@ func Run(ctx context.Context, mode, commit, root string) ([]byte, int, error) {
 		v, err = c.Publish(ctx, root, commit)
 	case "status":
 		v, err = c.ReadStatus(ctx, root, commit)
+	case "rerun":
+		v, err = c.Rerun(ctx, root, commit)
 	default:
-		return nil, 2, errors.New("project CI modes: publish, status")
+		return nil, 2, errors.New("project CI modes: publish, status, rerun")
 	}
 	if err != nil {
 		raw, _ := json.Marshal(map[string]any{"error": err.Error(), "result": v})
