@@ -181,4 +181,3 @@ func TestPhaseCheckpointShapeRejectsAllInvalidCriteriaBeforeIO(t *testing.T) {
 		}
 	}
 }
-

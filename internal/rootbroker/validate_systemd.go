@@ -37,8 +37,8 @@ func validateSystemctl(cfg Config, args []string) error {
 		if len(args) != 4 || args[1] != "--no-pager" || !strings.HasPrefix(args[2], "--property=") {
 			return errors.New("unsupported systemctl show form")
 		}
-		if !safeSystemdProperties(strings.TrimPrefix(args[2], "--property=")) {
-			return errors.New("unsafe systemctl property request")
+		if bad := unsafeSystemdProperty(strings.TrimPrefix(args[2], "--property=")); bad != "" {
+			return fmt.Errorf("unsafe systemctl property request: %q", bad)
 		}
 		if !validUnit(args[3]) || !statusReadable(cfg, args[3]) {
 			return errors.New("systemd status unit not allowlisted")
@@ -61,19 +61,25 @@ var allowedSystemdProperties = map[string]bool{
 	"LoadState": true, "ActiveState": true, "SubState": true, "UnitFileState": true,
 	"MainPID": true, "NRestarts": true, "ExecMainStatus": true, "ExecMainCode": true,
 	"Result": true, "StatusText": true,
+	// service_action restart follows these down to check the cascade (MCP-160).
+	"RequiredBy": true, "BoundBy": true, "ConsistsOf": true,
 }
 
-func safeSystemdProperties(raw string) bool {
+// unsafeSystemdProperty names the first property outside the allowlist ("" = all safe).
+func unsafeSystemdProperty(raw string) string {
 	parts := strings.Split(raw, ",")
-	if len(parts) == 0 || len(parts) > 32 {
-		return false
+	if len(parts) > 32 {
+		return "more than 32 properties"
 	}
 	for _, p := range parts {
 		if !allowedSystemdProperties[p] {
-			return false
+			if p == "" {
+				return "(empty)"
+			}
+			return p
 		}
 	}
-	return true
+	return ""
 }
 
 func validateJournalctl(cfg Config, args []string) error {

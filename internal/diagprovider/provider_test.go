@@ -103,3 +103,11 @@ func TestBoundedIdentifiersAndScopeText(t *testing.T) {
 		t.Fatal("backend called for rejected input")
 	}
 }
+
+func TestInvestigationErrorNamesField(t *testing.T) {
+	in := Investigation{Target: "host", Risk: "read_only", Reason: "x", TimeoutSeconds: 31, MaxBytes: 4096, MemoryLimitBytes: 64 << 20, CPUTimeSeconds: 1}
+	e := validateInvestigation(in)
+	if !errors.Is(e, ErrUnsafe) || !strings.Contains(e.Error(), "timeout_seconds") {
+		t.Fatalf("got %v", e)
+	}
+}

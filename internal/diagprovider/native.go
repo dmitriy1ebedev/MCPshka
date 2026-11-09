@@ -19,14 +19,14 @@ import (
 )
 
 type Investigation struct {
-	Path             string `json:"path"`
-	Target           string `json:"target"`
-	Reason           string `json:"reason"`
-	Risk             string `json:"risk"`
-	TimeoutSeconds   int64  `json:"timeout_seconds"`
-	MaxBytes         int    `json:"max_bytes"`
-	MemoryLimitBytes int64  `json:"memory_limit_bytes"`
-	CPUTimeSeconds   int64  `json:"cpu_time_seconds"`
+	Path             string `json:"path" jsonschema:"DIAG repository inside the allowed roots, normally /root/repos/diag"`
+	Target           string `json:"target" jsonschema:"host or self"`
+	Reason           string `json:"reason" jsonschema:"why, one line, 1..512 chars"`
+	Risk             string `json:"risk" jsonschema:"must be read_only"`
+	TimeoutSeconds   int64  `json:"timeout_seconds" jsonschema:"1..30"`
+	MaxBytes         int    `json:"max_bytes" jsonschema:"2048..16384"`
+	MemoryLimitBytes int64  `json:"memory_limit_bytes" jsonschema:"67108864..268435456 (64..256 MiB)"`
+	CPUTimeSeconds   int64  `json:"cpu_time_seconds" jsonschema:"1..5 and not above timeout_seconds"`
 }
 type Native struct {
 	manager *jobs.Manager
@@ -157,8 +157,22 @@ func (n *Native) intent(id string) (nativeIntent, error) {
 	return out, nil
 }
 func validateInvestigation(in Investigation) error {
-	if (in.Target != "host" && in.Target != "self") || in.Risk != "read_only" || in.Reason == "" || len(in.Reason) > 512 || strings.ContainsAny(in.Reason, "\r\n\x00") || in.TimeoutSeconds < 1 || in.TimeoutSeconds > 30 || in.MaxBytes < 2048 || in.MaxBytes > 16384 || in.MemoryLimitBytes < 64<<20 || in.MemoryLimitBytes > 256<<20 || in.CPUTimeSeconds < 1 || in.CPUTimeSeconds > 5 || in.CPUTimeSeconds > in.TimeoutSeconds {
-		return ErrUnsafe
+	bad := func(field string) error { return fmt.Errorf("%w: %s", ErrUnsafe, field) }
+	switch {
+	case in.Target != "host" && in.Target != "self":
+		return bad("target must be host or self")
+	case in.Risk != "read_only":
+		return bad("risk must be read_only")
+	case in.Reason == "" || len(in.Reason) > 512 || strings.ContainsAny(in.Reason, "\r\n\x00"):
+		return bad("reason must be one line of 1..512 chars")
+	case in.TimeoutSeconds < 1 || in.TimeoutSeconds > 30:
+		return bad("timeout_seconds must be 1..30")
+	case in.MaxBytes < 2048 || in.MaxBytes > 16384:
+		return bad("max_bytes must be 2048..16384")
+	case in.MemoryLimitBytes < 64<<20 || in.MemoryLimitBytes > 256<<20:
+		return bad("memory_limit_bytes must be 64..256 MiB")
+	case in.CPUTimeSeconds < 1 || in.CPUTimeSeconds > 5 || in.CPUTimeSeconds > in.TimeoutSeconds:
+		return bad("cpu_time_seconds must be 1..5 and not above timeout_seconds")
 	}
 	return nil
 }

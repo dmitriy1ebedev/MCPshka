@@ -65,3 +65,14 @@ func TestHealthUnitsReadableNotMutable(t *testing.T) {
 		t.Fatal("unlisted unit readable")
 	}
 }
+
+func TestReverseDependencyPropertiesReadable(t *testing.T) {
+	cfg := Config{}
+	if e := validateSystemctl(cfg, []string{"show", "--no-pager", "--property=Id,RequiredBy,BoundBy,ConsistsOf", "docker.service"}); e != nil {
+		t.Fatalf("cascade check refused (MCP-160): %v", e)
+	}
+	e := validateSystemctl(cfg, []string{"show", "--no-pager", "--property=Id,Environment", "docker.service"})
+	if e == nil || !strings.Contains(e.Error(), `"Environment"`) {
+		t.Fatalf("error must name the property: %v", e)
+	}
+}

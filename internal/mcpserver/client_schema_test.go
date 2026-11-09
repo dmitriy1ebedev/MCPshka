@@ -52,4 +52,3 @@ func TestClientCatalogNamesNewToolsAndChangedSchemas(t *testing.T) {
 		}
 	}
 }
-

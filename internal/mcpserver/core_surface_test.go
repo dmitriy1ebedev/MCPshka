@@ -106,4 +106,3 @@ func TestCoreNotifiesClientWhenToolCatalogChanges(t *testing.T) {
 		t.Fatalf("live client could not refresh changed catalog: %+v %v", page, err)
 	}
 }
-

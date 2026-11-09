@@ -16,6 +16,7 @@ import (
 	"mcpshka/internal/diagprovider"
 	"mcpshka/internal/dockerops"
 	"mcpshka/internal/heavyqueue"
+	"mcpshka/internal/homeguard"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/selfheal"
 	"mcpshka/internal/systemdsvc"
@@ -172,9 +173,18 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 		}
 	}
 
-	if ok, why := heavyqueue.HomeReady(); !ok {
+	if ok, why := heavyqueue.HomeReady(); !ok && !strings.Contains(why, "memory_") {
 		// homeguard (broker) saw Zigbee/MQTT degrade; heavy work waits for it.
 		add(TriageProblem{Severity: "critical", Kind: "home", Subject: "zigbee/mqtt", Evidence: why, Action: &TriageAction{Tool: "docker_logs", Args: map[string]any{"container": "zigbee2mqtt"}, Approval: "none"}, Note: "heavy work is held until the home recovers"})
+	} else if !ok {
+		add(memoryProblem(why))
+	} else if cur, err := homeguard.ReadMem(time.Now()); err == nil {
+		if why := homeguard.Thrash(homeguard.MemSample{}, cur); why != "" {
+			add(memoryProblem(why))
+		}
+	}
+	if p, ok := volatileJournal(); ok {
+		add(p)
 	}
 
 	if list, err := services.List(ctx); err == nil {
@@ -371,4 +381,26 @@ func AttachExecution(out *HostTriageResult, state string, notOK []string) {
 		}
 		out.NextAction = "host is healthy, execution is " + what + "; call health_snapshot and follow each item's next_safe_action"
 	}
+}
+
+// memoryProblem: swap thrash froze H96 for 3.5 h on 09.11 (MCP-159); the
+// heaviest processes are the evidence, earlyoom is the safety net.
+func memoryProblem(why string) TriageProblem {
+	return TriageProblem{Severity: "critical", Kind: "memory_thrash", Subject: "memory", Evidence: why,
+		Action: &TriageAction{Tool: "host_diagnose", Args: map[string]any{"symptom": "oom"}, Approval: "none"},
+		Note:   "heavy work is held; stop the biggest non-home process (host_diagnose lists them) before starting anything heavy"}
+}
+
+// journalRoot is swapped by tests.
+var journalRoot = "/"
+
+// volatileJournal: /var/log/journal exists (persistent wanted) but journald
+// writes to /run — the day's log dies with the next freeze (MCP-159).
+func volatileJournal() (TriageProblem, bool) {
+	persistent, _ := filepath.Glob(filepath.Join(journalRoot, "var/log/journal/*/system.journal"))
+	volatile, _ := filepath.Glob(filepath.Join(journalRoot, "run/log/journal/*/system.journal"))
+	if _, err := os.Stat(filepath.Join(journalRoot, "var/log/journal")); err != nil || len(persistent) > 0 || len(volatile) == 0 {
+		return TriageProblem{}, false
+	}
+	return TriageProblem{Severity: "warning", Kind: "journal", Subject: "systemd-journald", Evidence: "/var/log/journal exists but the journal lives in /run (volatile): logs are lost on reboot", Note: "something ran journalctl --relinquish-var (armbian-truncate-logs); journalctl --flush moves it back"}, true
 }

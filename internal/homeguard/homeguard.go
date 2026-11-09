@@ -47,6 +47,7 @@ func hostExec(ctx context.Context, name string, args ...string) ([]byte, error) 
 // Run loops until ctx ends.
 func Run(ctx context.Context, logf func(error)) {
 	var lastWeights time.Time
+	var mem MemSample
 	for {
 		if _, err := os.Stat(OffFile); err != nil {
 			if time.Since(lastWeights) >= 5*time.Minute {
@@ -55,7 +56,16 @@ func Run(ctx context.Context, logf func(error)) {
 				}
 				lastWeights = time.Now()
 			}
-			if err := Write(heavyqueue.HomeStatusFile, Probe(ctx, hostExec, time.Now())); err != nil {
+			now := time.Now()
+			st := Probe(ctx, hostExec, now)
+			if cur, err := ReadMem(now); err == nil {
+				// The home first; memory trouble holds heavy work just the same (MCP-159).
+				if why := Thrash(mem, cur); why != "" && st.State == "ready" {
+					st = Status{State: "degraded", Reason: why, At: st.At}
+				}
+				mem = cur
+			}
+			if err := Write(heavyqueue.HomeStatusFile, st); err != nil {
 				logf(err)
 			}
 		} else {

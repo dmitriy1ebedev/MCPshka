@@ -92,4 +92,3 @@ func TestBrokerResourceUpgradeAndRollbackRegression(t *testing.T) {
 		t.Fatalf("paired release resource, rollback and fail-closed regressions: %v: %s", err, out)
 	}
 }
-

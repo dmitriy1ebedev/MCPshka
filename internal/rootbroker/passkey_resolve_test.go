@@ -89,4 +89,3 @@ func TestApprovalLinkUsesShortestUniquePrefix(t *testing.T) {
 		t.Fatalf("invalid task id admitted: %s", got)
 	}
 }
-
