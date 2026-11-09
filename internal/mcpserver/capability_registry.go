@@ -238,6 +238,7 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 	registerToolForge(r, defaultAuditPath())
 	registerAdminCoverage(r)
 	registerToolInvoke(r)
+	registerCodeRun(r)
 	registerGatewayTools(r)
 	registerIntegrationShip(r)
 	r.catalogMu.Lock()

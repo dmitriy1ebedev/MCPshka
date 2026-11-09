@@ -5,6 +5,17 @@
 
 ## [Unreleased]
 
+## [0.10.0] — 2026-11-09
+
+### Добавлено
+- `code_run` — Code Mode: один JS-сценарий цепляет read-only инструменты (goja, лимиты, без мутаций).
+- Карточки сами: сторож заводит их по host_triage, `Fixes MCP-NNN` + выпуск принимает их; fixed-карточки уже работающих выпусков закрываются.
+- MCP-159: `memory_thrash`/`memory_low` держат тяжёлую очередь и видны в host_triage; WARN журнала в /run.
+
+### Исправлено
+- MCP-160: `service_action restart` с каскадом (RequiredBy/BoundBy/ConsistsOf); границы `diag_investigation_start` в схеме.
+- `project_context` для ROADMAP Lane (`### Приоритет L0 —`). Подробно: `docs/releases/RELEASE_0.10.0.md`.
+
 ## [0.9.9] — 2026-11-09
 
 ### Добавлено

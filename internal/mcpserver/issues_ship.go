@@ -23,6 +23,7 @@ var releaseSubject = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 
 // ShipIssuesOnStart is called by the long-running server only (cmd/mcpshka serve).
 func ShipIssuesOnStart() {
+	serverMode = true
 	shipOnce.Do(func() {
 		go func() {
 			time.Sleep(30 * time.Second) // let the release verify first
@@ -48,7 +49,7 @@ func shipIssues(ctx context.Context, repo, version string) (issues.ShipResult, e
 		out, err := exec.CommandContext(c, "git", append([]string{"-C", repo}, args...)...).Output()
 		return string(out), err
 	}
-	head, err := git("log", "--format=%H", "-n", "1", "--fixed-strings", "--grep="+version+":", "main")
+	head, err := git("log", "--format=%H", "-n", "1", "--grep=^"+regexp.QuoteMeta(version)+":", "main")
 	head = strings.TrimSpace(head)
 	if err != nil || head == "" {
 		return issues.ShipResult{}, fmt.Errorf("no %s: release commit on main", version)
