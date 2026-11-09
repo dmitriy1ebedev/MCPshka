@@ -169,3 +169,10 @@ func TestRunnerPlanRefusesFreeForm(t *testing.T) {
 		t.Fatal("agent script not embedded")
 	}
 }
+
+func TestNeedsMetRequiresEveryCap(t *testing.T) {
+	caps := map[string]string{"go": "go1.26", "sqlite3": "1"}
+	if !NeedsMet("", caps) || !NeedsMet("go sqlite3", caps) || NeedsMet("go sqlite3 pyyaml", caps) {
+		t.Fatal("needs must all be present")
+	}
+}

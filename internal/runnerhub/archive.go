@@ -54,7 +54,36 @@ func Plan(project, commit, profile string, packages []string, timeout int) (Job,
 	}
 	timeout = min(timeout, 3*3600)
 	argv := append(append([]string{}, p.Argv...), packages...)
-	return Job{Project: filepath.Clean(project), Commit: commit, Kind: profile, Argv: argv, Needs: p.Needs, Timeout: timeout}, nil
+	return Job{Project: filepath.Clean(project), Commit: commit, Kind: profile, Argv: argv, Needs: strings.TrimSpace(p.Needs + " " + projectNeeds(project)), Timeout: timeout}, nil
+}
+
+// projectNeeds reads the tools a project's tests need beyond its toolchain
+// (.runner-needs, e.g. "sqlite3 pyyaml"): only a runner reporting all of
+// them gets the job, the rest end NO_RUNNER → project_test on H96.
+func projectNeeds(project string) string {
+	raw, err := os.ReadFile(filepath.Join(project, ".runner-needs"))
+	if err != nil || len(raw) > 256 {
+		return ""
+	}
+	var out []string
+	for _, f := range strings.Fields(string(raw)) {
+		if capRE.MatchString(f) {
+			out = append(out, f)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+var capRE = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
+
+// NeedsMet reports whether caps carry every space-separated need.
+func NeedsMet(needs string, caps map[string]string) bool {
+	for _, n := range strings.Fields(needs) {
+		if caps[n] == "" {
+			return false
+		}
+	}
+	return true
 }
 
 // Archive writes `git archive` of the pinned commit to BundlePath(id).

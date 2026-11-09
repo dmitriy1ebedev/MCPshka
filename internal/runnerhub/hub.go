@@ -279,7 +279,7 @@ func (h *Hub) Poll(runnerID string, caps map[string]string, wait time.Duration) 
 			}
 			for i := range s.Jobs {
 				j := &s.Jobs[i]
-				if j.State != Queued || (j.Needs != "" && r.Caps[j.Needs] == "") {
+				if j.State != Queued || !NeedsMet(j.Needs, r.Caps) {
 					continue
 				}
 				j.State, j.Runner, j.LeaseUntil = Leased, r.ID, h.Now().Add(LeaseTTL)
@@ -304,7 +304,7 @@ func (h *Hub) Poll(runnerID string, caps map[string]string, wait time.Duration) 
 func boundedCaps(in map[string]string) map[string]string {
 	out := map[string]string{}
 	for k, v := range in {
-		if len(out) >= 8 || len(k) > 16 || len(v) > 64 {
+		if len(out) >= 16 || len(k) > 16 || len(v) > 64 {
 			continue
 		}
 		out[k] = v

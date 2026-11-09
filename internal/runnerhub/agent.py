@@ -50,7 +50,33 @@ def caps():
             c["go"] = subprocess.run([go, "env", "GOVERSION"], capture_output=True, text=True, timeout=20).stdout.strip() or "auto"
         except Exception:
             pass
+    if os.path.exists("/usr/bin/sqlite3"):
+        c["sqlite3"] = "1"
+    try:
+        import yaml  # noqa: F401
+        c["pyyaml"] = "1"
+    except Exception:
+        pass
     return c
+
+
+def ensure_tools():
+    """Install what project tests commonly need (sqlite3 CLI, PyYAML) when the
+    machine allows passwordless sudo; otherwise caps simply omit them and the
+    hub never hands this runner a job that needs them."""
+    c = caps()
+    missing = [pkg for cap, pkg in (("sqlite3", "sqlite3"), ("pyyaml", "python3-yaml")) if cap not in c]
+    if not missing or not shutil.which("sudo") or not shutil.which("apt-get"):
+        return
+    try:
+        if subprocess.run(["sudo", "-n", "true"], capture_output=True, timeout=10).returncode != 0:
+            return
+        log("installing", " ".join(missing))
+        subprocess.run(["sudo", "-n", "apt-get", "install", "-y", "-q", *missing], capture_output=True, timeout=600)
+        if "python3-yaml" in missing and "pyyaml" not in caps():
+            subprocess.run([sys.executable, "-m", "pip", "install", "-q", "--user", "pyyaml"], capture_output=True, timeout=300)
+    except Exception as e:
+        log("tool install:", e)
 
 
 def ensure_go(workdir):
@@ -161,7 +187,8 @@ def main():
             json.dump(conf, f)
         log("registered as", r["id"])
     key, delay = conf["key"], 5
-    log("waiting for jobs at", base)
+    ensure_tools()
+    log("waiting for jobs at", base, "caps:", " ".join(sorted(k for k in caps() if k not in ("os", "arch", "cpus"))))
     idle_since = time.monotonic()
     while True:
         if a.idle_exit > 0 and time.monotonic() - idle_since > a.idle_exit * 60:
