@@ -17,6 +17,7 @@ import (
 
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/executor"
+	"mcpshka/internal/homeguard"
 	"mcpshka/internal/rootbroker"
 )
 
@@ -364,6 +365,12 @@ func serve() error {
 		rootbroker.RunHostCleanup(maintenanceCtx, func(err error) { fmt.Fprintf(os.Stderr, "host cleanup: %.512s\n", err) })
 	}()
 	defer func() { cancelMaintenance(); <-cleanupDone }()
+	homeDone := make(chan struct{})
+	go func() {
+		defer close(homeDone)
+		homeguard.Run(maintenanceCtx, func(err error) { fmt.Fprintf(os.Stderr, "home guard: %.512s\n", err) })
+	}()
+	defer func() { cancelMaintenance(); <-homeDone }()
 	srv := &rootbroker.Server{Config: cfg, AllowedUID: uint32(uid64), AllowedPID: mcpshkaMainPID, MaxConcurrent: 8}
 	return srv.Serve(ctx, ln)
 }

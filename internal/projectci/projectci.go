@@ -193,7 +193,7 @@ func (c *Client) Publish(ctx context.Context, root, commit string) (PublishResul
 	if err != nil {
 		return res, fmt.Errorf("git push: %v", err)
 	}
-	res.Next = "forge_ci provider=gitverse mode=status path=" + root + " commit=" + commit + " every ~60 s"
+	res.Next = "forge_ci provider=gitverse mode=wait path=" + root + " commit=" + commit + ", then job_wait until done (one job holds the whole CI run; do not stop or report while it runs)"
 	if !res.Workflow {
 		res.Next = "no .gitverse/workflows in this commit: CI will not start. Add .gitverse/workflows/ci.yml (on: push to main), commit, publish again"
 	}
@@ -357,7 +357,7 @@ func (c *Client) Rerun(ctx context.Context, root, commit string) (map[string]any
 		return nil, errors.New("no workflow with `on: workflow_dispatch` in .gitverse/workflows of this commit: add it, commit, publish")
 	}
 	res["started"], res["state"] = started, "DISPATCHED"
-	res["next"] = "forge_ci provider=gitverse mode=status path=" + root + " commit=" + commit + " every ~60 s (the newest run counts)"
+	res["next"] = "forge_ci provider=gitverse mode=wait path=" + root + " commit=" + commit + ", then job_wait until done (the newest run counts)"
 	return res, nil
 }
 
@@ -387,7 +387,29 @@ func bounded(s string, n int) string {
 	return s
 }
 
-// Run is the forge-ci job entry for another project: publish, status or rerun.
+// Wait polls the commit's CI until it ends (PASS/FAIL) or ctx expires, so a
+// chat holds one job with job_wait instead of giving up on a one-shot
+// RUNNING (Lane 09.11: «ChatGPT останавливается на каждом CI»). A run that
+// has not started yet (NO_RUN right after publish) is waited for too.
+func (c *Client) Wait(ctx context.Context, root, commit string, every time.Duration) (Status, error) {
+	for {
+		st, err := c.ReadStatus(ctx, root, commit)
+		if err == nil && (st.State == "PASS" || st.State == "FAIL") {
+			if st.State == "FAIL" && !st.Infra {
+				st.Next = "code failure: read failures, fix, commit, forge_ci mode=publish, then mode=wait again"
+			}
+			return st, nil
+		}
+		select {
+		case <-ctx.Done():
+			st.Next = "CI still running: start forge_ci mode=wait again and keep job_wait; meanwhile continue independent work"
+			return st, nil
+		case <-time.After(every):
+		}
+	}
+}
+
+// Run is the forge-ci job entry for another project: publish, status, rerun or wait.
 // It prints one JSON line; exit 1 only when the observation itself failed.
 func Run(ctx context.Context, mode, commit, root string) ([]byte, int, error) {
 	c := New()
@@ -400,8 +422,10 @@ func Run(ctx context.Context, mode, commit, root string) ([]byte, int, error) {
 		v, err = c.ReadStatus(ctx, root, commit)
 	case "rerun":
 		v, err = c.Rerun(ctx, root, commit)
+	case "wait":
+		v, err = c.Wait(ctx, root, commit, 20*time.Second)
 	default:
-		return nil, 2, errors.New("project CI modes: publish, status, rerun")
+		return nil, 2, errors.New("project CI modes: publish, status, rerun, wait")
 	}
 	if err != nil {
 		raw, _ := json.Marshal(map[string]any{"error": err.Error(), "result": v})

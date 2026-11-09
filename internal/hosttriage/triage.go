@@ -15,6 +15,7 @@ import (
 
 	"mcpshka/internal/diagprovider"
 	"mcpshka/internal/dockerops"
+	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/selfheal"
 	"mcpshka/internal/systemdsvc"
@@ -169,6 +170,11 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 			}
 			add(p)
 		}
+	}
+
+	if ok, why := heavyqueue.HomeReady(); !ok {
+		// homeguard (broker) saw Zigbee/MQTT degrade; heavy work waits for it.
+		add(TriageProblem{Severity: "critical", Kind: "home", Subject: "zigbee/mqtt", Evidence: why, Action: &TriageAction{Tool: "docker_logs", Args: map[string]any{"container": "zigbee2mqtt"}, Approval: "none"}, Note: "heavy work is held until the home recovers"})
 	}
 
 	if list, err := services.List(ctx); err == nil {

@@ -1,6 +1,7 @@
 package heavyqueue
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
@@ -31,6 +32,9 @@ var (
 )
 
 func resourcesReady(now time.Time) (bool, string) {
+	if ok, why := homeReady(now); !ok {
+		return false, why
+	}
 	if avail := memAvailable(); avail >= 0 && avail < MinMemAvailable {
 		return false, fmt.Sprintf("low memory: %d MiB available (WAITING_RESOURCE)", avail>>20)
 	}
@@ -44,6 +48,29 @@ func resourcesReady(now time.Time) (bool, string) {
 		return false, fmt.Sprintf("media stream active: uplink %d KiB/s (WAITING_RESOURCE)", rate>>10)
 	}
 	return true, ""
+}
+
+// HomeStatusFile is written each minute by the broker's homeguard; a fresh
+// "degraded" holds new heavy work until Zigbee/MQTT recover (BUG-20261109-1).
+// A missing, unreadable or stale file never blocks.
+var HomeStatusFile = "/run/mcpshka-broker/home.json"
+
+// HomeReady is the broker's last home probe (host_triage shows it).
+func HomeReady() (bool, string) { return homeReady(time.Now()) }
+
+func homeReady(now time.Time) (bool, string) {
+	raw, err := os.ReadFile(HomeStatusFile)
+	if err != nil {
+		return true, ""
+	}
+	var st struct {
+		State, Reason string
+		At            time.Time
+	}
+	if json.Unmarshal(raw, &st) != nil || st.State != "degraded" || now.Sub(st.At) > 3*time.Minute {
+		return true, ""
+	}
+	return false, "home degraded: " + st.Reason + " (WAITING_RESOURCE)"
 }
 
 func memAvailable() int64 {

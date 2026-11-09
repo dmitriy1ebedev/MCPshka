@@ -30,7 +30,7 @@ func OffBoxTest(root, head string) (string, string) {
 			chk.Status, chk.Detail = "PASS", fmt.Sprintf("GitVerse CI run %d passed on %s (%s)", cst.RunID, head[:12], cst.Repository)
 			return chk.Status, chk.Detail
 		case cst.State == "RUNNING":
-			chk.Status, chk.Detail = "RUNNING", fmt.Sprintf("GitVerse CI run %d running on %s; wait: %s mode=status every ~60 s", cst.RunID, head[:12], ci)
+			chk.Status, chk.Detail = "RUNNING", fmt.Sprintf("GitVerse CI run %d running on %s; next: %s mode=wait, then job_wait until done", cst.RunID, head[:12], ci)
 			return chk.Status, chk.Detail
 		case cst.Infra:
 			chk.Status, chk.Detail = "FAIL", fmt.Sprintf("GitVerse CI run %d failed on the CI site itself, not the code; %s mode=rerun", cst.RunID, ci)
@@ -47,7 +47,7 @@ func OffBoxTest(root, head string) (string, string) {
 	chk.Status = "MISSING"
 	switch {
 	case hasCI:
-		chk.Detail = "no test for HEAD " + head[:12] + "; next: " + ci + " mode=publish (runs off H96), then mode=status"
+		chk.Detail = "no test for HEAD " + head[:12] + "; next: " + ci + " mode=publish (runs off H96), then mode=wait + job_wait"
 	case runnerhub.Default != nil && runnerhub.Default.Fit("go") == "" && goModule(root):
 		chk.Detail = "no test for HEAD " + head[:12] + "; next: runner_task path=" + root + " commit=" + head + " profile=go-test (live runner, off H96)"
 	default:

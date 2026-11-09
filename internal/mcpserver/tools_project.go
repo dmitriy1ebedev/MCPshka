@@ -10,8 +10,10 @@ import (
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/evidence"
 	"mcpshka/internal/gitops"
+	"mcpshka/internal/jobs"
 	"mcpshka/internal/project"
 	"mcpshka/internal/projectprofile"
+	"mcpshka/internal/runnerhub"
 	"mcpshka/internal/verify"
 	"mcpshka/internal/workbenchruntime"
 	"path/filepath"
@@ -233,6 +235,11 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 				opts.CPUTimeLimit = goTestCPUTimeLimit
 			}
 			job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
+			// 0.9.9: a busy H96 names the off-box route instead of letting the
+			// chat wait in the queue; phase_gate accepts a runner's full go test.
+			if err == nil && job.State == jobs.Queued && plan.Kind == "profile" && runnerhub.Default.Fit("") == "" {
+				plan.Reason += "; H96 queue is busy and a live runner is free: runner_task path=" + plan.Root + " commit=<HEAD> profile=go-test (Go projects) runs the same HEAD off-box now (keep this job; phase_gate accepts whichever passes first)"
+			}
 			return ProjectTestResult{Plan: plan, Job: job}, err
 		})
 		return nil, out, err

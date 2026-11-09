@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func fakeGitVerse(t *testing.T, public bool) (*Client, *[]string, *[]string) {
@@ -152,5 +153,47 @@ func TestRerunDispatchesSameCommit(t *testing.T) {
 func TestInfraFailureIsNotCodeVerdict(t *testing.T) {
 	if !infraRE.MatchString("Error: Failed to download Python: HTTP Error 504: Gateway Time-out") || !infraRE.MatchString("##[error]Unexpected HTTP response: 504") || infraRE.MatchString("FAIL: test_router_baseline") {
 		t.Fatal("infra pattern")
+	}
+}
+
+// One wait job holds a whole CI run: it polls through NO_RUN and RUNNING
+// and returns the terminal verdict.
+func TestWaitHoldsUntilTerminal(t *testing.T) {
+	sha := strings.Repeat("e", 40)
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/actions/runs"):
+			calls++
+			if calls == 1 {
+				_, _ = w.Write([]byte(`{"workflow_runs":[]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"workflow_runs":[{"id":9,"commit_sha":"` + sha + `","status":"in_progress"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/runs/9/jobs"):
+			state := "in_progress"
+			if calls >= 3 {
+				state = "success"
+			}
+			_, _ = w.Write([]byte(`{"jobs":[{"id":1,"name":"unit","status":"` + state + `"}]}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	old := API
+	API = srv.URL
+	defer func() { API = old }()
+	c := &Client{HTTP: srv.Client(), Token: func() (string, error) { return "tok", nil }}
+	st, err := c.Wait(context.Background(), "/root/repos/lane", sha, time.Millisecond)
+	if err != nil || st.State != "PASS" || calls != 3 {
+		t.Fatalf("wait: %+v %v calls=%d", st, err, calls)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	calls = 1
+	st, _ = c.Wait(ctx, "/root/repos/lane", sha, time.Hour)
+	if st.State == "PASS" || !strings.Contains(st.Next, "mode=wait again") {
+		t.Fatalf("expired wait must say continue: %+v", st)
 	}
 }
