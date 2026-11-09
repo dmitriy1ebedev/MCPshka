@@ -55,8 +55,9 @@ func TestAbandonedRunsAreArchivedNotBlockers(t *testing.T) {
 		{Kind: "roadmap_run", ID: "old", Phase: "stopped", EvidenceAt: now.Add(-5 * 24 * time.Hour)},
 		{Kind: "roadmap_run", ID: "fresh", Phase: "stopped", EvidenceAt: now.Add(-time.Hour)},
 		{Kind: "agent_task", ID: "long", Running: true, UnitState: "active", EvidenceAt: now.Add(-5 * 24 * time.Hour)},
+		{Kind: "integration", ID: "stuck", EvidenceAt: now.Add(-5 * 24 * time.Hour)},
 	}, nil, true)
-	if r.Archived != 1 || len(r.Items) != 2 || r.Items[0].ID != "fresh" || r.Items[1].ID != "long" {
+	if r.Archived != 1 || len(r.Items) != 3 || r.Items[0].ID != "fresh" || r.Items[1].ID != "long" || r.Items[2].ID != "stuck" {
 		t.Fatalf("stale stopped run must be archived, live and fresh kept: %+v", r)
 	}
 }

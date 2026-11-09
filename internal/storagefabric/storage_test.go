@@ -147,3 +147,14 @@ func TestVaultAcceptsOneDriveWithDrive(t *testing.T) {
 		t.Fatal("drive accepted onedrive keys")
 	}
 }
+
+func TestNamespaceFolderStaysPut(t *testing.T) {
+	for _, a := range []string{"move", "rename", "trash"} {
+		if _, e := Command(Request{Action: a, Provider: "drive", Path: "MCPshka", Destination: "x", ID: strings.Repeat("a", 32)}, ""); e == nil {
+			t.Fatalf("%s of MCPshka accepted", a)
+		}
+	}
+	if _, e := Command(Request{Action: "list", Provider: "drive", Path: "MCPshka"}, ""); e != nil {
+		t.Fatal(e)
+	}
+}

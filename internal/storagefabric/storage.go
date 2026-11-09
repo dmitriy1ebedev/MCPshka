@@ -108,6 +108,9 @@ func Command(r Request, local string) ([]string, error) {
 	if e != nil {
 		return nil, e
 	}
+	if (r.Action == "move" || r.Action == "rename" || r.Action == "trash") && r.Path == "MCPshka" {
+		return nil, ErrInvalid // the folder holding .trash and backups stays put
+	}
 	var args []string
 	switch r.Action {
 	case "list":

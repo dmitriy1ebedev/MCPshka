@@ -69,7 +69,8 @@ func Evaluate(now time.Time, observations []Observation, free []string, complete
 		r.State = "unknown"
 	}
 	for _, o := range observations {
-		if !o.Running && !o.EvidenceAt.IsZero() && now.Sub(o.EvidenceAt) > ArchiveAfter {
+		// Only abandoned workers age out; a stuck integration stays a blocker.
+		if (o.Kind == "roadmap_run" || o.Kind == "agent_task") && !o.Running && !o.EvidenceAt.IsZero() && now.Sub(o.EvidenceAt) > ArchiveAfter {
 			r.Archived++
 			continue
 		}
