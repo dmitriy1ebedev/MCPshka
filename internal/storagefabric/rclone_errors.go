@@ -70,5 +70,12 @@ func reasonOf(err error) string {
 	if errors.As(err, &f) {
 		return f.reason
 	}
-	return err.Error()
+	return failureReason(err)
+}
+
+// definiteRefusal: the provider refused before any effect (auth or quota/rate
+// limit), so the operation is FAILED, not UNKNOWN; UNKNOWN kept the storage
+// worker fenced after a plain rateLimitExceeded (MCP-165).
+func definiteRefusal(reason string) bool {
+	return strings.HasPrefix(reason, "AUTH_REQUIRED") || strings.HasPrefix(reason, "QUOTA_OR_RATE_LIMIT")
 }

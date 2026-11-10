@@ -203,7 +203,11 @@ func (c *Controller) Preflight(ctx context.Context, p Plan) (Preflight, error) {
 			}
 			for _, dep := range capability.Dependencies {
 				okState := dep.State == "ok" || dep.State == "ready"
-				if !okState && (dep.Required || (dep.State != "degraded" && dep.State != "stale")) {
+				// An optional "providers" dependency is unknown whenever no
+				// agent ran recently; a mission without agents must not stall
+				// on it (MCP-166, Lane 1.3.0 BLOCKED on every step 10.11).
+				advisory := dep.State == "degraded" || dep.State == "stale" || (dep.Name == "providers" && dep.State == "unknown")
+				if !okState && (dep.Required || !advisory) {
 					optionalOnly = false
 				}
 			}

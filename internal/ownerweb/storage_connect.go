@@ -48,7 +48,7 @@ type storageProviderOAuth struct {
 
 var storageOAuthProviders = map[string]storageProviderOAuth{
 	"drive": {AuthURL: "https://accounts.google.com/o/oauth2/v2/auth", TokenURL: "https://oauth2.googleapis.com/token",
-		Scope: "https://www.googleapis.com/auth/drive", Extra: url.Values{"access_type": {"offline"}, "prompt": {"consent"}}},
+		Scope: "https://www.googleapis.com/auth/drive.file", Extra: url.Values{"access_type": {"offline"}, "prompt": {"consent"}}},
 	"yandex": {AuthURL: "https://oauth.yandex.ru/authorize", TokenURL: "https://oauth.yandex.ru/token",
 		Extra: url.Values{"force_confirm": {"yes"}}},
 	"dropbox": {AuthURL: "https://www.dropbox.com/oauth2/authorize", TokenURL: "https://api.dropboxapi.com/oauth2/token",
@@ -322,7 +322,7 @@ func StorageAppSetup(provider string) string {
 	}
 	switch provider {
 	case "drive":
-		return "Google Cloud Console → APIs & Services: включить Google Drive API; OAuth consent screen (External, добавить себя тестовым пользователем); Credentials → Create OAuth client ID → Web application, Authorized redirect URI " + redirect + "."
+		return "Google Cloud Console → APIs & Services: включить Google Drive API; OAuth consent screen: External, scope только drive.file, затем «Publish app» (In production) — в режиме Testing токен живёт 7 дней; drive.file не требует проверки Google; Credentials → Create OAuth client ID → Web application, Authorized redirect URI " + redirect + "."
 	case "yandex":
 		return "oauth.yandex.ru → Создать приложение → платформа «Веб-сервисы», Redirect URI " + redirect + ", доступы Яндекс.Диска (чтение и запись)."
 	case "dropbox":

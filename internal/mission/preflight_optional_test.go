@@ -87,3 +87,31 @@ func TestPreflightStaleSampleAndRegisteredToolsDoNotBlock(t *testing.T) {
 		t.Fatalf("blocked verdict ignored: %+v %v", p, err)
 	}
 }
+
+// MCP-166: Lane 1.3.0 stayed BLOCKED on every step because integration_ship's
+// optional "providers" source was unknown (no agent ran). A mission without
+// agents must proceed; an unknown REQUIRED providers source still blocks.
+func TestPreflightUnknownOptionalProvidersDoesNotBlock(t *testing.T) {
+	f := controllerFixture(t)
+	original := f.service.call
+	required := false
+	f.service.call = func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
+		if name != "capability_preflight" {
+			return original(ctx, name, args)
+		}
+		return map[string]any{"verdict": "preflight", "capabilities": []any{
+			map[string]any{"state": "preflight", "dependencies": []any{
+				map[string]any{"name": "broker", "state": "ok", "required": true},
+				map[string]any{"name": "providers", "state": "unknown", "required": required},
+			}},
+		}}, nil
+	}
+	plan := Plan{Path: f.root, Goal: "L1 no agents", Mode: "CLOSE_STEP", Step: "L1"}
+	if p, err := f.service.Preflight(context.Background(), plan); err != nil || p.State != "READY" {
+		t.Fatalf("optional unknown providers blocked the mission: %+v %v", p, err)
+	}
+	required = true
+	if p, err := f.service.Preflight(context.Background(), plan); err != nil || p.State != "BLOCKED" {
+		t.Fatalf("required unknown providers ignored: %+v %v", p, err)
+	}
+}

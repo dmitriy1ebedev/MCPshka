@@ -26,6 +26,9 @@ import (
 
 const missionLimit = 16
 
+// missionDirEntryLimit bounds one directory read (records plus sidecars).
+const missionDirEntryLimit = 1024
+
 // Fixed, bounded sources only. No prompts, tails, tokens, owner identifiers or
 // raw errors leave this projection; status reads never reconcile ownership.
 type missionReader struct {
@@ -63,9 +66,21 @@ func missionFiles(path string) ([]os.DirEntry, error) {
 		return nil, err
 	}
 	defer f.Close()
-	entries, err := f.ReadDir(129)
+	// Only *.json records count against the budget: each agent task also
+	// leaves .prompt/.report.md/.runner.lock beside it, and counting those
+	// kept every mission "unknown" once 43 tasks had run (MCP-166).
+	all, err := f.ReadDir(missionDirEntryLimit + 1)
 	if err != nil && err != io.EOF {
 		return nil, err
+	}
+	if len(all) > missionDirEntryLimit {
+		return nil, errors.New("mission source exceeds scan budget")
+	}
+	entries := all[:0]
+	for _, entry := range all {
+		if strings.HasSuffix(entry.Name(), ".json") {
+			entries = append(entries, entry)
+		}
 	}
 	if len(entries) > 128 {
 		return nil, errors.New("mission source exceeds scan budget")
@@ -200,6 +215,11 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 					continue
 				}
 				if _, err := s.manager.Policy().CheckWorkdir(t.Path); err != nil {
+					// A finished run whose worktree was cleaned up is history,
+					// not missing evidence (MCP-166).
+					if errors.Is(err, os.ErrNotExist) && !(t.State == "running") {
+						continue
+					}
 					complete = false
 					continue
 				}
@@ -227,6 +247,11 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 					continue
 				}
 				if _, err := s.manager.Policy().CheckWorkdir(j.Path); err != nil {
+					// A finished run whose worktree was cleaned up is history,
+					// not missing evidence (MCP-166).
+					if errors.Is(err, os.ErrNotExist) && !(j.State == "running") {
+						continue
+					}
 					complete = false
 					continue
 				}

@@ -59,8 +59,11 @@ func TestSearchOutputByteLimitAndImmutableEvidence(t *testing.T) {
 		t.Fatal(e)
 	}
 	r.EvidenceRefs[0] = "changed"
-	hits, e := i.Search(context.Background(), Query{Limit: 1, MaxBytes: 256})
-	if e != ErrBudgetExceeded || len(hits) != 0 {
+	hits, e := i.Search(context.Background(), Query{Limit: 1, MaxBytes: 1024})
+	if b, _ := json.Marshal(hits); e != nil || len(hits) != 1 || len(b) > 1024 || !strings.HasSuffix(hits[0].Record.Text, truncatedMark) {
+		t.Fatalf("oversized best hit must come back truncated within the cap: %d %v", len(hits), e)
+	}
+	if hits, e := i.Search(context.Background(), Query{Limit: 1, MaxBytes: 16}); e != ErrBudgetExceeded || len(hits) != 0 {
 		t.Fatal("output escaped byte cap")
 	}
 	hits, e = i.Search(context.Background(), Query{Limit: 1})

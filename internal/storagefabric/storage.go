@@ -290,7 +290,13 @@ func (v Vault) Accept(provider, token string) error {
 		cfg += "client_id = " + app["client_id"] + "\nclient_secret = " + app["client_secret"] + "\n"
 	}
 	if provider == "drive" {
-		cfg += "scope = drive\nuse_trash = true\n"
+		// A token from the owner's own app carries drive.file (no Google
+		// verification, no 7-day Testing expiry); the scope must match it.
+		scope := "drive"
+		if len(app) == 2 {
+			scope = "drive.file"
+		}
+		cfg += "scope = " + scope + "\nuse_trash = true\n"
 	}
 	if provider == "onedrive" {
 		cfg += "drive_id = " + drive["drive_id"] + "\ndrive_type = " + drive["drive_type"] + "\n"
@@ -382,9 +388,18 @@ func (e Engine) rclone(ctx context.Context, provider string, args ...string) ([]
 		return nil, err
 	}
 	flags := []string{"--config=" + cfg, "--checkers=1", "--transfers=1", "--buffer-size=1Mi", "--multi-thread-streams=0", "--bwlimit=8Mi", "--retries=1", "--low-level-retries=1", "--contimeout=10s", "--timeout=60s", "--log-level=ERROR", "--stats=0", "--max-backlog=1000", "--max-transfer=256Mi", "--drive-skip-shortcuts=true"}
+	if provider == "drive" {
+		// rclone's pacer retries 403 rateLimitExceeded/429 itself; one
+		// low-level try turned every throttle into a failed op (MCP-165).
+		flags = append(flags, "--low-level-retries=6", "--tpslimit=4", "--drive-pacer-min-sleep=200ms", "--drive-pacer-burst=20")
+	}
 	out, err := command(ctx, Rclone, append(flags, args...)...)
 	if err != nil {
-		return nil, &rcloneFailure{reason: failureReason(err)}
+		reason := failureReason(err)
+		if definiteRefusal(reason) {
+			return nil, &commandError{reason: reason}
+		}
+		return nil, &rcloneFailure{reason: reason}
 	}
 	return out, nil
 }

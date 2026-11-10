@@ -26,9 +26,41 @@ func fitReply(hits []Hit, maxBytes int) ([]Hit, error) {
 		// Continue encoding even after overflow to preserve selected-set errors.
 	}
 	if fitted == 0 {
-		return nil, ErrBudgetExceeded
+		// Even the best hit is larger than the reply budget: return it with
+		// its text cut to fit instead of an error, which clients read as
+		// "search broken" and retried (MCP-166).
+		return truncatedFirst(hits[0], maxBytes)
 	}
 	return hits[:fitted], nil
+}
+
+const truncatedMark = "…[truncated]"
+
+func truncatedFirst(h Hit, maxBytes int) ([]Hit, error) {
+	text := h.Record.Text
+	h.Record.EvidenceRefs = append([]string(nil), h.Record.EvidenceRefs...)
+	h.Record.Text = ""
+	base, err := json.Marshal([]Hit{h})
+	if err != nil {
+		return nil, err
+	}
+	room := maxBytes - len(base) - len(truncatedMark) - 8
+	for room > 0 {
+		cut := []rune(text)
+		if len(cut) > room {
+			cut = cut[:room]
+		}
+		h.Record.Text = string(cut) + truncatedMark
+		out, err := json.Marshal([]Hit{h})
+		if err != nil {
+			return nil, err
+		}
+		if len(out) <= maxBytes {
+			return []Hit{h}, nil
+		}
+		room -= len(out) - maxBytes
+	}
+	return nil, ErrBudgetExceeded
 }
 
 // Count encoded bytes without allocating a serialized copy of every hit.

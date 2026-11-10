@@ -172,4 +172,11 @@ func TestRcloneReasonClassifiesAndMasks(t *testing.T) {
 	if !errors.Is(f, ErrUnknown) || reasonOf(f) != "NETWORK" {
 		t.Fatal("rcloneFailure must stay ErrUnknown for effects")
 	}
+	// MCP-165: a provider refusal is FAILED, not UNKNOWN.
+	if !definiteRefusal(rcloneReason("ERROR : googleapi: Error 403: Rate Limit Exceeded, rateLimitExceeded")) || definiteRefusal("NETWORK: i/o timeout") {
+		t.Fatal("refusal classification")
+	}
+	if reasonOf(&commandError{reason: "QUOTA_OR_RATE_LIMIT: x"}) != "QUOTA_OR_RATE_LIMIT: x" {
+		t.Fatal("refusal reason lost")
+	}
 }
