@@ -68,7 +68,10 @@ type Inspect struct {
 	ComposeProject string   `json:"compose_project,omitempty"`
 	ComposeService string   `json:"compose_service,omitempty"`
 	Networks       []string `json:"networks,omitempty"`
-	Mounts         []string `json:"mounts,omitempty"`
+	// Detached: a network entry has no endpoint. Meaningful only while the
+	// container runs: it then has no IP or ports (torrserver 10.11).
+	Detached bool     `json:"detached,omitempty"`
+	Mounts   []string `json:"mounts,omitempty"`
 	// Internal-only exact host sources for checking live bind-mount conflicts.
 	// Never expose paths outside an allowed filesystem root to MCP callers.
 	MountSources []string `json:"-"`
@@ -334,15 +337,18 @@ func (s *Service) Inspect(ctx context.Context, name string) (Inspect, error) {
 	}
 	out.ComposeProject = labels["com.docker.compose.project"]
 	out.ComposeService = labels["com.docker.compose.service"]
-	var networks map[string]json.RawMessage
+	var networks map[string]struct{ EndpointID string }
 	if err := json.Unmarshal([]byte(lines[4]), &networks); err != nil {
 		return Inspect{}, fmt.Errorf("decode docker networks: %w", err)
 	}
-	for network := range networks {
+	for network, n := range networks {
 		if len(out.Networks) >= 32 {
 			break
 		}
 		out.Networks = append(out.Networks, network)
+		if n.EndpointID == "" && network != "host" && network != "none" {
+			out.Detached = true
+		}
 	}
 	sort.Strings(out.Networks)
 	var mounts []struct {

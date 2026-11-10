@@ -12,12 +12,13 @@ import (
 )
 
 type fakeDocker struct {
-	status  dockerops.Status
-	policy  string
-	calls   int
-	err     error
-	readErr error
-	names   []string
+	status   dockerops.Status
+	policy   string
+	calls    int
+	err      error
+	readErr  error
+	names    []string
+	detached bool
 }
 
 func (d *fakeDocker) RestartContainers() []string { return d.names }
@@ -25,7 +26,7 @@ func (d *fakeDocker) Status(context.Context, string) (dockerops.Status, error) {
 	return d.status, d.readErr
 }
 func (d *fakeDocker) Inspect(context.Context, string) (dockerops.Inspect, error) {
-	return dockerops.Inspect{ID: "container-id", RestartPolicy: d.policy}, nil
+	return dockerops.Inspect{ID: "container-id", RestartPolicy: d.policy, Detached: d.detached}, nil
 }
 func (d *fakeDocker) Restart(context.Context, string) (dockerops.Status, error) {
 	d.calls++
@@ -322,5 +323,26 @@ func TestRecoveryRequiresHealthcheckAndCurrentDeadline(t *testing.T) {
 				t.Fatal(f.state(t))
 			}
 		})
+	}
+}
+
+// A running container without a healthcheck that lost its network endpoint
+// is restarted at once and recovers once it is attached again.
+func TestDetachedNetworkIsRepaired(t *testing.T) {
+	f := setup(t)
+	f.d.status.HealthStatus = ""
+	f.step(t)
+	if f.d.calls != 0 {
+		t.Fatal("attached container restarted")
+	}
+	f.d.detached = true
+	f.advance(t, 1)
+	if f.d.calls != 1 || f.state(t).Phase != "verifying" {
+		t.Fatal("detached container not repaired", f.d.calls, f.state(t))
+	}
+	f.d.detached = false
+	f.advance(t, 1)
+	if f.state(t).Phase != "recovered" {
+		t.Fatal(f.state(t))
 	}
 }

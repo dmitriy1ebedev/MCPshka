@@ -213,7 +213,7 @@ func (s *Service) stepContainer(ctx context.Context, name string) error {
 	}
 	if c.Phase == "verifying" {
 		result := ""
-		if e == nil && v.Running && v.HealthStatus == "healthy" && !now.After(c.Deadline) {
+		if e == nil && s.serving(ctx, name, v) && !now.After(c.Deadline) {
 			result = "recovered"
 		} else if !now.Before(c.Deadline) {
 			result = "escalated: recovery not verified"
@@ -241,12 +241,20 @@ func (s *Service) stepContainer(ctx context.Context, name string) error {
 		}
 	}
 	crashed := v.Status == "exited" && v.ExitCode != 0 && info.RestartPolicy != "" && info.RestartPolicy != "no"
-	if !unhealthy && !crashed {
+	// A running container cut off from its network looks fine to Status;
+	// it was reported "cleared" while serving nothing (torrserver 10.11).
+	detached := false
+	if v.Running && !v.Restarting && !unhealthy {
+		if info, e = s.docker.Inspect(ctx, name); e == nil {
+			detached = info.Detached
+		}
+	}
+	if !unhealthy && !crashed && !detached {
 		if c.Fingerprint == "" {
 			return nil
 		}
 		// A failed repair stays latched until healthy is actually observed.
-		if strings.HasPrefix(c.Phase, "escalated") && !(v.Running && v.HealthStatus == "healthy") {
+		if strings.HasPrefix(c.Phase, "escalated") && !(v.Running && (v.HealthStatus == "healthy" || v.HealthStatus == "")) {
 			return nil
 		}
 		if e = s.event(&st, name, c, "cleared", now); e != nil {
@@ -322,6 +330,19 @@ func (s *Service) stepContainer(ctx context.Context, name string) error {
 	}
 	st.Containers[name] = c
 	return s.save(st, raw)
+}
+
+// serving: running and healthy, or running without a healthcheck and with
+// every network attached.
+func (s *Service) serving(ctx context.Context, name string, v dockerops.Status) bool {
+	if !v.Running || v.Restarting {
+		return false
+	}
+	if v.HealthStatus != "" {
+		return v.HealthStatus == "healthy"
+	}
+	info, err := s.docker.Inspect(ctx, name)
+	return err == nil && !info.Detached
 }
 
 // Start belongs to the daemon lifetime, never to an MCP client session.
