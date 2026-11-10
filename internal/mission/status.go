@@ -52,6 +52,7 @@ type Report struct {
 	FreeProjects              []string    `json:"free_projects"`
 	NextCheck                 time.Time   `json:"next_check"`
 	Truncated                 bool        `json:"truncated"`
+	Incomplete                []string    `json:"incomplete,omitempty"` // why Truncated: which source was unreadable
 	Archived                  int         `json:"archived,omitempty"`
 	Items                     []Item      `json:"items"`
 }

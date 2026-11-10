@@ -26,6 +26,7 @@ type JobActivity struct {
 	State         State  `json:"state"`
 	PID           int    `json:"pid"`
 	CurrentWaiter bool   `json:"current_waiter"`
+	Workdir       string `json:"-"` // mission occupancy only, not published
 }
 
 func (m *Manager) ProjectActivity(root string, limit int) ProjectActivity {
@@ -57,7 +58,7 @@ func (m *Manager) ProjectActivityReadOnly(root string, limit int) ProjectActivit
 		if state == Unknown {
 			out.UnknownCount++
 		}
-		out.Jobs = append(out.Jobs, JobActivity{ID: j.ID, State: state, PID: j.PID, CurrentWaiter: j.cmd != nil})
+		out.Jobs = append(out.Jobs, JobActivity{ID: j.ID, State: state, PID: j.PID, CurrentWaiter: j.cmd != nil, Workdir: work})
 	}
 	m.mu.RUnlock()
 	sort.Slice(out.Jobs, func(i, j int) bool { return out.Jobs[i].ID < out.Jobs[j].ID })

@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -24,6 +25,9 @@ import (
 )
 
 const missionLimit = 16
+
+// missionKeyLimit bounds lease/queue records read per status call.
+const missionKeyLimit = 512
 
 // Fixed, bounded sources only. No prompts, tails, tokens, owner identifiers or
 // raw errors leave this projection; status reads never reconcile ownership.
@@ -121,6 +125,14 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 	defer cancel()
 	now := time.Now().UTC()
 	complete := true
+	var reasons []string
+	// miss records why the report is incomplete, so "unknown" names its cause.
+	miss := func(reason string) {
+		complete = false
+		if !slices.Contains(reasons, reason) && len(reasons) < 8 {
+			reasons = append(reasons, reason)
+		}
+	}
 	observations := []mission.Observation{}
 	busy := map[string]bool{}
 	latest := map[string]time.Time{}
@@ -133,14 +145,14 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 	leased := map[string]bool{}
 	add := func(o mission.Observation) {
 		if len(o.Path) > 512 || len(o.ID) > 128 || len(o.Phase) > 160 {
-			complete = false
+			miss("observation_oversize")
 			return
 		}
 		busy[o.Path] = true
 		if len(observations) < missionLimit {
 			observations = append(observations, o)
 		} else {
-			complete = false
+			miss("observation_limit")
 		}
 	}
 	for _, kind := range []string{"agent_task", "roadmap_run"} {
@@ -150,12 +162,12 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 		}
 		entries, err := mission.Records(dir)
 		if err != nil {
-			complete = false
+			miss(kind + "_dir")
 			continue
 		}
 		for _, entry := range entries {
 			if ctx.Err() != nil {
-				complete = false
+				miss("timeout")
 				break
 			}
 			id, ok := strings.CutSuffix(entry.Name(), ".json")
@@ -168,7 +180,7 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 				}
 				var t agents.Task
 				if missionJSON(filepath.Join(dir, entry.Name()), &t) != nil || t.ID != id {
-					complete = false
+					miss("agent_task_record")
 					continue
 				}
 				latestKey := kind + ":" + t.Path
@@ -184,7 +196,7 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 					if errors.Is(err, os.ErrNotExist) && !(t.State == "running") {
 						continue
 					}
-					complete = false
+					miss("agent_task_workdir")
 					continue
 				}
 				// Keep unresolved terminal blockers until superseded by a later run.
@@ -202,7 +214,7 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 				}
 				var j roadmaprun.Journal
 				if missionJSON(filepath.Join(dir, entry.Name()), &j) != nil || j.ID != id {
-					complete = false
+					miss("roadmap_run_record")
 					continue
 				}
 				latestKey := kind + ":" + j.Path
@@ -216,7 +228,7 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 					if errors.Is(err, os.ErrNotExist) && !(j.State == "running") {
 						continue
 					}
-					complete = false
+					miss("roadmap_run_workdir")
 					continue
 				}
 				o := mission.Observation{Kind: kind, ID: id, Path: j.Path, Phase: j.State, EvidenceAt: latestMissionTime(j.StartedAt, j.UpdatedAt), Running: j.State == "running", BlockedBy: missionBlockers(j.StopReason)}
@@ -241,35 +253,48 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 	}
 	db := s.manager.Database()
 	if db == nil {
-		complete = false
+		miss("state_db")
 	} else {
 		for _, prefix := range []string{"leases/", "integration/v1/queues/"} {
-			keys, err := db.ListPage(ctx, prefix, "", 33)
-			if err != nil {
-				complete = false
-				continue
-			}
-			if len(keys) > 32 {
-				keys = keys[:32]
-				complete = false
+			// Released lease records stay in the store; page past the first
+			// 32 instead of calling the whole report unknown.
+			var keys []string
+			for after := ""; ; {
+				page, err := db.ListPage(ctx, prefix, after, 64)
+				if err != nil {
+					miss(strings.TrimSuffix(prefix, "/") + "_list")
+					break
+				}
+				keys = append(keys, page...)
+				if len(page) < 64 {
+					break
+				}
+				if len(keys) >= missionKeyLimit {
+					miss(strings.TrimSuffix(prefix, "/") + "_page")
+					break
+				}
+				after = page[len(page)-1]
 			}
 			for _, key := range keys {
 				raw, err := db.GetContext(ctx, key)
 				if err != nil {
-					complete = false
+					miss("state_read")
 					continue
 				}
 				if prefix == "leases/" {
 					// Decode only public fields, never the stored holder token.
 					var l projectlease.Status
 					if json.Unmarshal(raw, &l) != nil || l.ProjectRoot == "" {
-						complete = false
+						miss("lease_record")
 						continue
+					}
+					if !l.Held {
+						continue // released: history, not a writer
 					}
 					if _, err := s.manager.Policy().CheckWorkdir(l.ProjectRoot); err != nil {
 						// MCP-167: a lease on a removed worktree blocks nothing.
 						if !errors.Is(err, os.ErrNotExist) {
-							complete = false
+							miss("lease_workdir")
 						}
 						continue
 					}
@@ -284,7 +309,7 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 						Items   []integrationqueue.RuntimeItem `json:"items"`
 					}
 					if len(raw) > 4<<20 || json.Unmarshal(raw, &q) != nil || q.Version != 1 {
-						complete = false
+						miss("integration_queue")
 						continue
 					}
 					for _, item := range q.Items {
@@ -292,11 +317,11 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 							continue
 						}
 						if !integrationqueue.ValidRequest(item.Request) {
-							complete = false
+							miss("integration_request")
 							continue
 						}
 						if _, err := s.manager.Policy().CheckWorkdir(item.Request.Path); err != nil {
-							complete = false
+							miss("integration_workdir")
 							continue
 						}
 						// Queue v1 has no timestamp or test/approval proof. Do not invent age
@@ -331,17 +356,24 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 	}
 	// Only advertise candidates after all blocking registries were read. These
 	// are advisory scopes; acquiring a lease is still mandatory before writing.
-	activity := s.manager.ProjectActivityReadOnly(string(os.PathSeparator), 32)
-	if activity.Truncated || activity.UnknownCount > 0 || activity.Count > 0 {
-		complete = false
+	// A running job only occupies its own project; an unknown or uncounted
+	// one leaves occupancy unproven.
+	activity := s.manager.ProjectActivityReadOnly(string(os.PathSeparator), 64)
+	if activity.Truncated || activity.UnknownCount > 0 {
+		miss("job_activity")
+	}
+	for _, j := range activity.Jobs {
+		if root, ok := missionProjectRoot(s.projects, j.Workdir); ok {
+			busy[root] = true
+		}
 	}
 	var free []string
 	entries, err := mission.Files(s.projects)
 	if err != nil {
-		complete = false
+		miss("projects_dir")
 	}
 	if ctx.Err() != nil {
-		complete = false
+		miss("timeout")
 	}
 	if complete {
 		for _, entry := range entries {
@@ -363,7 +395,19 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 			}
 		}
 	}
-	return mission.Evaluate(now, observations, free, complete), nil
+	report := mission.Evaluate(now, observations, free, complete)
+	report.Incomplete = reasons
+	return report, nil
+}
+
+// missionProjectRoot maps a job workdir to its immediate project directory.
+func missionProjectRoot(projects, workdir string) (string, bool) {
+	rel, err := filepath.Rel(projects, filepath.Clean(workdir))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", false
+	}
+	name, _, _ := strings.Cut(rel, string(os.PathSeparator))
+	return filepath.Join(projects, name), true
 }
 
 func registerMissionTools(r *toolRegistry, s *missionReader, controllers ...*mission.Controller) {

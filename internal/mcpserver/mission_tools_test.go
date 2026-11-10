@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -222,5 +223,33 @@ func TestMissionSkipsLeaseOfRemovedWorktree(t *testing.T) {
 	report, err := s.Read(context.Background())
 	if err != nil || report.State == "unknown" {
 		t.Fatalf("dead lease keeps mission unknown: %+v %v", report, err)
+	}
+}
+
+func TestMissionReleasedLeasesBeyondPageStayKnown(t *testing.T) {
+	m, leases, in := yieldFixture(t)
+	if _, err := leases.Release(in.Path, in.Token); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 40; i++ {
+		raw, _ := json.Marshal(map[string]any{"project_root": in.Path, "held": false, "owner": "old-chat"})
+		key := fmt.Sprintf("leases/%064x.json", i+1)
+		if _, err := m.Database().PutIfAbsent(key, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := &missionReader{manager: m, tasks: t.TempDir(), runs: t.TempDir(), projects: t.TempDir(), unit: func(context.Context, string) string { return "active" }}
+	report, err := s.Read(context.Background())
+	if err != nil || report.State == "unknown" || report.Truncated || len(report.Items) != 0 {
+		t.Fatalf("released leases make mission unknown: %+v %v", report, err)
+	}
+}
+
+func TestMissionProjectRoot(t *testing.T) {
+	for in, want := range map[string]string{"/root/repos/lane": "/root/repos/lane", "/root/repos/diag/cmd/x": "/root/repos/diag", "/root/repos": "", "/var/lib/x": "", "/root/repos-other/a": ""} {
+		got, ok := missionProjectRoot("/root/repos", in)
+		if got != want || ok != (want != "") {
+			t.Fatalf("%s: %q %v", in, got, ok)
+		}
 	}
 }
