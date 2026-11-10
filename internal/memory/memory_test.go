@@ -2,6 +2,9 @@ package memory
 
 import (
 	"context"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -150,5 +153,59 @@ func TestRecallAnyLanguage(t *testing.T) {
 		if err != nil || len(hits) == 0 || hits[0].Source != want {
 			t.Fatalf("%q: want %s, got %+v %v", q, want, hits, err)
 		}
+	}
+}
+
+func TestBriefAndClosingReminder(t *testing.T) {
+	dir := t.TempDir()
+	if Brief(context.Background(), dir) != "" {
+		t.Fatal("brief created a memory")
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	past := time.Now().Add(-time.Hour)
+	if _, _, err = s.Write(ctx, Record{Kind: "reminder", Title: "опубликовать Drive", RemindAt: &past}); err != nil {
+		t.Fatal(err)
+	}
+	if b := Brief(ctx, dir); !strings.Contains(b, "напомнить: 1 — опубликовать Drive") {
+		t.Fatal(b)
+	}
+	if _, changed, err := s.Write(ctx, Record{Kind: "reminder", Title: "опубликовать Drive", Reminded: true}); err != nil || !changed {
+		t.Fatal("reminder not closable", err)
+	}
+	if b := Brief(ctx, dir); strings.Contains(b, "напомнить") {
+		t.Fatal(b)
+	}
+}
+
+func TestImportMarkdownCoverage(t *testing.T) {
+	src := t.TempDir()
+	write := func(name, text string) {
+		if err := os.WriteFile(filepath.Join(src, name), []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("MEMORY.md", "- index only\n")
+	write("feedback-short.md", "---\nname: feedback-short-commands\ndescription: Termius рвёт длинные строки; длинное давать скриптом\nmetadata:\n  type: feedback\n---\nДлинные команды — в файл, владельцу `! bash путь`.\n")
+	log := "---\nname: checkpoint\ndescription: журнал\n---\n"
+	for i := 0; i < 3; i++ {
+		log += "## 10.11 09:25 MSK\n" + strings.Repeat("Выпуск Lane прошёл, сеть не менялась. ", 150) + "\n\n"
+	}
+	write("checkpoint.md", log)
+	s := store(t)
+	rep, err := s.ImportMarkdown(context.Background(), src, "mcpshka")
+	if err != nil || rep.Files != 2 || rep.Records < 4 || len(rep.Skipped) != 0 {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	hits, _ := s.Recall(context.Background(), Query{Text: "длинные строки Termius"})
+	if len(hits) == 0 || hits[0].Kind != "decision" || hits[0].Source != "claude-memory:feedback-short-commands" {
+		t.Fatalf("%+v", hits)
+	}
+	again, _ := s.ImportMarkdown(context.Background(), src, "mcpshka")
+	if again.Changed != 0 || again.Records != rep.Records {
+		t.Fatalf("reimport not idempotent: %+v", again)
 	}
 }

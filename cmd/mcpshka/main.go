@@ -24,6 +24,7 @@ import (
 	"mcpshka/internal/installplan"
 	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/mcpserver"
+	"mcpshka/internal/memory"
 	"mcpshka/internal/perfbudget"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectci"
@@ -343,6 +344,37 @@ func main() {
 		}
 	case "state-store-support":
 		fmt.Println("sqlite-v1")
+	case "memory-import":
+		// mcpshka memory-import DIR [PROJECT]: Claude Code memory → MCPshka
+		// memory with a recall coverage report; the source is left in place.
+		if len(os.Args) < 3 || len(os.Args) > 4 {
+			log.Fatal("memory-import DIR [PROJECT]")
+		}
+		dir := os.Getenv("MCPSHKA_STATE_DIR")
+		if dir == "" {
+			dir = "/var/lib/mcpshka"
+		}
+		st, err := memory.OpenExisting(dir)
+		if err != nil {
+			log.Fatal(err)
+		}
+		project := ""
+		if len(os.Args) == 4 {
+			project = os.Args[3]
+		}
+		rep, err := st.ImportMarkdown(ctx, os.Args[2], project)
+		if err != nil {
+			log.Fatal(err)
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(rep)
+	case "memory-brief":
+		dir := os.Getenv("MCPSHKA_STATE_DIR")
+		if dir == "" {
+			dir = "/var/lib/mcpshka"
+		}
+		if line := memory.Brief(ctx, dir); line != "" {
+			fmt.Println(line)
+		}
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:

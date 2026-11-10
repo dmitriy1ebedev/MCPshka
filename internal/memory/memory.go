@@ -28,6 +28,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -110,12 +111,57 @@ CREATE VIRTUAL TABLE IF NOT EXISTS mem_tri USING fts5(title, body, tags, tokeniz
 	return s, err
 }
 
+// OpenExisting opens the memory without creating it (MOTD, hooks).
+func OpenExisting(dir string) (*Store, error) {
+	file := filepath.Join(dir, "memory.db")
+	if _, err := os.Stat(file); err != nil {
+		return nil, err
+	}
+	return &Store{file: file, now: time.Now}, nil
+}
+
+// Brief is one MOTD/hook line: record counts and reminders whose time has
+// come (not marked: they stay until closed with memory_write reminded=true).
+func Brief(ctx context.Context, dir string) string {
+	s, err := OpenExisting(dir)
+	if err != nil {
+		return ""
+	}
+	n, err := s.Count(ctx)
+	if err != nil {
+		return "Память: недоступна"
+	}
+	line := fmt.Sprintf("Память: %d записей (свои %d, знания %d)", n["own"]+n["knowledge"], n["own"], n["knowledge"])
+	due, _ := s.Due(ctx, false)
+	if len(due) > 0 {
+		titles := []string{}
+		for i, r := range due {
+			if i == 3 {
+				titles = append(titles, "…")
+				break
+			}
+			titles = append(titles, r.Title)
+		}
+		line += fmt.Sprintf(" · напомнить: %d — %s", len(due), strings.Join(titles, "; "))
+	}
+	return line
+}
+
 // exec runs SQL through the system sqlite3 (FTS5 + trigram, 3.46) and returns
 // the JSON rows of the last SELECT.
 func (s *Store) exec(ctx context.Context, sql string) ([]map[string]any, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/usr/bin/sqlite3", "-safe", "-batch", "-bail", "-json", "-cmd", ".timeout 4000", s.file)
+	// Root (MOTD, hooks) runs sqlite3 as the file owner, so WAL side files
+	// never become root-owned and lock the daemon out.
+	if os.Geteuid() == 0 {
+		if info, err := os.Stat(s.file); err == nil {
+			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != 0 {
+				cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: st.Uid, Gid: st.Gid}}
+			}
+		}
+	}
 	cmd.Stdin = strings.NewReader("PRAGMA trusted_schema=OFF;\n" + sql)
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
@@ -192,7 +238,7 @@ func normalize(r Record, now time.Time) (Record, error) {
 		}
 	}
 	r.Tags = tags
-	if r.Kind == "reminder" && r.RemindAt == nil {
+	if r.Kind == "reminder" && r.RemindAt == nil && !r.Reminded {
 		return r, fmt.Errorf("%w: a reminder needs remind_at", ErrInvalid)
 	}
 	r.RecordedAt = now.UTC()
@@ -262,13 +308,14 @@ func (s *Store) Write(ctx context.Context, r Record) (Record, bool, error) {
 	key := titleKey(r.Kind, r.Project, r.Title)
 	sum := sha256.Sum256([]byte(key + "\x00" + r.Body + "\x00" + r.RecordedAt.Format(time.RFC3339Nano)))
 	r.ID = "m-" + hex.EncodeToString(sum[:6])
-	rows, err := s.exec(ctx, "SELECT id, body FROM mem WHERE tkey="+lit(key)+" AND valid_to IS NULL AND origin='own' LIMIT 1;")
+	rows, err := s.exec(ctx, "SELECT id, body, remind_at, reminded FROM mem WHERE tkey="+lit(key)+" AND valid_to IS NULL AND origin='own' LIMIT 1;")
 	if err != nil {
 		return r, false, err
 	}
 	sql := "BEGIN IMMEDIATE;\n"
 	if len(rows) == 1 {
-		if str(rows[0], "body") == r.Body {
+		old := fromRow(rows[0])
+		if old.Body == r.Body && old.Reminded == r.Reminded && sameTime(old.RemindAt, r.RemindAt) {
 			old, err := s.Get(ctx, str(rows[0], "id"))
 			return old, false, err
 		}
@@ -279,6 +326,10 @@ func (s *Store) Write(ctx context.Context, r Record) (Record, bool, error) {
 		return r, false, err
 	}
 	return r, true, nil
+}
+
+func sameTime(a, b *time.Time) bool {
+	return a == nil && b == nil || a != nil && b != nil && a.Equal(*b)
 }
 
 func str(m map[string]any, k string) string { v, _ := m[k].(string); return v }
