@@ -224,18 +224,20 @@ func (s *Service) objectIdentity(path, object string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out, stderr, _, truncated, err := runBounded(root, 3*time.Second, 128, "git", "rev-parse", "--verify", object)
-	if err != nil {
-		return "", commandError("git revision", err, stderr)
-	}
-	value := strings.TrimSpace(string(out))
-	if truncated || len(value) != 40 && len(value) != 64 {
-		return "", errors.New("invalid Git revision")
-	}
-	if _, err := hex.DecodeString(value); err != nil {
-		return "", errors.New("invalid Git revision")
-	}
-	return value, nil
+	return cachedIdentity(root, object, func() (string, error) {
+		out, stderr, _, truncated, err := runBounded(root, 3*time.Second, 128, "git", "rev-parse", "--verify", object)
+		if err != nil {
+			return "", commandError("git revision", err, stderr)
+		}
+		value := strings.TrimSpace(string(out))
+		if truncated || len(value) != 40 && len(value) != 64 {
+			return "", errors.New("invalid Git revision")
+		}
+		if _, err := hex.DecodeString(value); err != nil {
+			return "", errors.New("invalid Git revision")
+		}
+		return value, nil
+	})
 }
 
 func parseStatus(root, text string) StatusResult {

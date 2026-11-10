@@ -10,6 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/evidence"
+	"mcpshka/internal/gitops"
 )
 
 type AcceptanceInput struct {
@@ -30,11 +31,11 @@ type AcceptanceResult struct {
 }
 
 func gitRev(ctx context.Context, dir, rev string) string {
-	out, err := exec.CommandContext(ctx, "git", "-c", "safe.directory=*", "-C", dir, "rev-parse", rev).Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(out))
+	out, _ := gitops.HeadIdentity(dir, rev, func() (string, error) {
+		raw, err := exec.CommandContext(ctx, "git", "-c", "safe.directory=*", "-C", dir, "rev-parse", rev).Output()
+		return strings.TrimSpace(string(raw)), err
+	})
+	return out
 }
 
 func registerAcceptance(r *toolRegistry) {

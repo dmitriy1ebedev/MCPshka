@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -371,8 +372,56 @@ func serve() error {
 		homeguard.Run(maintenanceCtx, func(err error) { fmt.Fprintf(os.Stderr, "home guard: %.512s\n", err) })
 	}()
 	defer func() { cancelMaintenance(); <-homeDone }()
-	srv := &rootbroker.Server{Config: cfg, AllowedUID: uint32(uid64), AllowedPID: mcpshkaMainPID, MaxConcurrent: 8}
+	srv := &rootbroker.Server{Config: cfg, AllowedUID: uint32(uid64), AllowedPID: cachedMainPID(mcpshkaMainPID, procStartTime), MaxConcurrent: 8}
 	return srv.Serve(ctx, ln)
+}
+
+// cachedMainPID asks systemd once per daemon lifetime instead of per broker
+// request (~57 systemctl forks a minute, MCP-164). The cached PID is reused
+// only while that process keeps its kernel start time, so a restart or a
+// reused PID always refreshes from systemd.
+func cachedMainPID(lookup func() (int32, error), start func(int32) (string, error)) func() (int32, error) {
+	var mu sync.Mutex
+	var pid int32
+	var started string
+	return func() (int32, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if pid > 0 {
+			if now, err := start(pid); err == nil && now == started {
+				return pid, nil
+			}
+		}
+		p, err := lookup()
+		if err != nil {
+			pid = 0
+			return 0, err
+		}
+		st, err := start(p)
+		if err != nil {
+			pid = 0
+			return p, nil
+		}
+		pid, started = p, st
+		return p, nil
+	}
+}
+
+// procStartTime is field 22 of /proc/<pid>/stat (starttime in clock ticks).
+func procStartTime(pid int32) (string, error) {
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(int(pid)) + "/stat")
+	if err != nil {
+		return "", err
+	}
+	i := strings.LastIndexByte(string(raw), ')')
+	if i < 0 {
+		return "", fmt.Errorf("malformed stat")
+	}
+	f := strings.Fields(string(raw)[i+1:])
+	if len(f) < 20 {
+		return "", fmt.Errorf("malformed stat")
+	}
+	return f[19], nil
 }
 
 func mcpshkaMainPID() (int32, error) {

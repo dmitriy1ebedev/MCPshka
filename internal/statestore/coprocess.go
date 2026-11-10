@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -65,7 +66,19 @@ func coprocessAllowed(file string) bool {
 		return false
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	return ok && st.Uid != 0
+	if ok && st.Uid != 0 {
+		return true
+	}
+	// A root-owned file in a root-owned directory is a root-only authority
+	// (executor state.db) that is never handed to a service user, so its
+	// side files cannot outlive an ownership change. One-shot reads of it
+	// were ~110 sqlite3 forks a minute from an idle broker (MCP-164).
+	dir, err := os.Stat(filepath.Dir(file))
+	if err != nil {
+		return false
+	}
+	ds, dok := dir.Sys().(*syscall.Stat_t)
+	return ok && dok && st.Uid == 0 && ds.Uid == 0 && dir.Mode().Perm()&0022 == 0
 }
 
 type coprocess struct {

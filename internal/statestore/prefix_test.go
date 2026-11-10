@@ -108,8 +108,25 @@ func TestRootHoldsCoprocessOnlyForNonRootFiles(t *testing.T) {
 	if err := os.WriteFile(file, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(dir, 0o777); err != nil { // shared, not a root-only authority
+		t.Fatal(err)
+	}
 	if os.Geteuid() == 0 && coprocessAllowed(file) {
-		t.Fatal("root must use one-shot SQLite for a root-owned database")
+		t.Fatal("root must use one-shot SQLite for a root-owned database in a shared directory")
+	}
+	if os.Geteuid() == 0 {
+		// A root-only authority (root file in a root 0700 directory) keeps one.
+		private := filepath.Join(dir, "authority")
+		if err := os.Mkdir(private, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		auth := filepath.Join(private, "state.db")
+		if err := os.WriteFile(auth, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if coprocessEnabled() && !coprocessAllowed(auth) {
+			t.Fatal("root authority lost its coprocess")
+		}
 	}
 	if os.Geteuid() != 0 && coprocessEnabled() && !coprocessAllowed(file) {
 		t.Fatal("unprivileged daemon lost its coprocess")
