@@ -1,4 +1,4 @@
-package mcpserver
+package releasequeue
 
 import (
 	"context"
@@ -21,16 +21,16 @@ func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 	}
 	owner := authn.Identity{ID: "chat-owner", Source: "oauth", Role: "operator"}
 	commit := strings.Repeat("a", 40)
-	if _, err := releaseQueueMutate(db, owner, ReleaseQueueInput{Version: "0.11.2", Branch: "feat/0.11.2", Commit: commit, StoreID: strings.Repeat("b", 32)}, time.Now()); err != nil {
+	if _, err := Mutate(db, owner, Input{Version: "0.11.2", Branch: "feat/0.11.2", Commit: commit, StoreID: strings.Repeat("b", 32)}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := releaseQueueMutate(db, owner, ReleaseQueueInput{Version: "0.11.2", Branch: "feat/0.11.2", Commit: strings.Repeat("c", 40), StoreID: strings.Repeat("b", 32)}, time.Now()); err == nil {
+	if _, err := Mutate(db, owner, Input{Version: "0.11.2", Branch: "feat/0.11.2", Commit: strings.Repeat("c", 40), StoreID: strings.Repeat("b", 32)}, time.Now()); err == nil {
 		t.Fatal("a second commit for the same version must be refused")
 	}
 	shipCalls, applied, installed, faceID := 0, 0, false, false
 	var calls []string
-	w := &releaseWatcher{db: db, now: time.Now}
-	w.call = func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
+	w := &Watcher{DB: db, Now: time.Now, Installed: func(context.Context) string { return "0.11.1" }}
+	w.Call = func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
 		if id, _ := authn.IdentityFromContext(ctx); id.ID != owner.ID {
 			t.Fatalf("%s called as %q", name, id.ID)
 		}
@@ -80,20 +80,20 @@ func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 		t.Fatalf("unexpected tool %s", name)
 		return nil, nil
 	}
-	stage := func() releaseItem {
-		items, err := releaseQueueLoad(context.Background(), db)
+	stage := func() Item {
+		items, err := Load(context.Background(), db)
 		if err != nil || len(items) != 1 {
 			t.Fatalf("%v %v", items, err)
 		}
 		return items[0]
 	}
-	w.tick(context.Background())
+	w.Tick(context.Background())
 	if it := stage(); it.Stage != "QUEUED" || !strings.Contains(it.Detail, "Face ID") {
 		t.Fatalf("without Face ID the release must wait: %+v", it)
 	}
 	faceID = true
 	for i := 0; i < 20 && stage().Stage != "DONE"; i++ {
-		w.tick(context.Background())
+		w.Tick(context.Background())
 	}
 	it := stage()
 	if it.Stage != "DONE" || applied != 1 || it.ApprovalID == "" {
@@ -105,7 +105,7 @@ func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 	}
 	// A finished release is never driven again.
 	n := len(calls)
-	w.tick(context.Background())
+	w.Tick(context.Background())
 	if len(calls) != n {
 		t.Fatal("terminal release was stepped again")
 	}
@@ -117,27 +117,27 @@ func TestReleaseQueueStopsOnFailedTestAndCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	owner := authn.Identity{ID: "chat-owner"}
-	in := ReleaseQueueInput{Version: "0.11.3", Branch: "feat/x", Commit: strings.Repeat("a", 40), StoreID: strings.Repeat("b", 32)}
-	if _, err := releaseQueueMutate(db, owner, in, time.Now()); err != nil {
+	in := Input{Version: "0.11.3", Branch: "feat/x", Commit: strings.Repeat("a", 40), StoreID: strings.Repeat("b", 32)}
+	if _, err := Mutate(db, owner, in, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	w := &releaseWatcher{db: db, now: time.Now, call: func(_ context.Context, name string, _ map[string]any) (map[string]any, error) {
+	w := &Watcher{DB: db, Now: time.Now, Installed: func(context.Context) string { return "" }, Call: func(_ context.Context, name string, _ map[string]any) (map[string]any, error) {
 		if name == "admin_session_status" {
 			return map[string]any{"id": strings.Repeat("d", 32), "state": "active"}, nil
 		}
 		return map[string]any{"stage": "TEST_FAILED", "detail": "sealed test FAILED"}, nil
 	}}
-	w.tick(context.Background())
-	w.tick(context.Background())
-	items, _ := releaseQueueLoad(context.Background(), db)
+	w.Tick(context.Background())
+	w.Tick(context.Background())
+	items, _ := Load(context.Background(), db)
 	if items[0].Stage != "FAILED" {
 		t.Fatalf("failed test must stop the release: %+v", items[0])
 	}
 	in.Version, in.Commit = "0.11.4", strings.Repeat("f", 40)
-	if _, err := releaseQueueMutate(db, owner, in, time.Now()); err != nil {
+	if _, err := Mutate(db, owner, in, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if v, err := releaseQueueMutate(db, owner, ReleaseQueueInput{Action: "cancel", Version: "0.11.4"}, time.Now()); err != nil || v.Stage != "CANCELLED" {
+	if v, err := Mutate(db, owner, Input{Action: "cancel", Version: "0.11.4"}, time.Now()); err != nil || v.Stage != "CANCELLED" {
 		t.Fatalf("cancel: %+v %v", v, err)
 	}
 }

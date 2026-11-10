@@ -113,7 +113,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerHostRebootPlan(registry, manager)
 	registerRoadmapTools(registry, manager)
 	registerProjectRepoTools(registry)
-	registerReleaseApplyTools(registry)
+	registerReleaseApplyTools(registry, manager.Database())
 	registerReleaseQueue(registry, manager)
 	registerDiagReleaseTools(registry, manager)
 	registerBrowserTools(registry, manager)

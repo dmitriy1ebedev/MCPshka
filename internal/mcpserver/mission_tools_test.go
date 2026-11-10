@@ -118,7 +118,7 @@ func TestMissionUnsafeRecordsAndBlockers(t *testing.T) {
 	if err := os.Symlink("/dev/zero", path); err != nil {
 		t.Fatal(err)
 	}
-	if missionJSON(path, new(agents.Task)) == nil {
+	if mission.ReadJSON(path, new(agents.Task)) == nil {
 		t.Fatal("followed symlink")
 	}
 	if len(missionBlockers("lease busy; quota; Face ID required; CI failed; worker stopped")) != 5 {
@@ -226,13 +226,14 @@ func TestMissionSkipsLeaseOfRemovedWorktree(t *testing.T) {
 	}
 }
 
-func TestMissionReleasedLeasesBeyondPageStayKnown(t *testing.T) {
+func TestMissionManyDeadLeasesBeyondPageStayKnown(t *testing.T) {
 	m, leases, in := yieldFixture(t)
 	if _, err := leases.Release(in.Path, in.Token); err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 40; i++ {
-		raw, _ := json.Marshal(map[string]any{"project_root": in.Path, "held": false, "owner": "old-chat"})
+		gone := filepath.Join(filepath.Dir(in.Path), fmt.Sprintf("removed-%d", i))
+		raw, _ := json.Marshal(map[string]any{"project_root": gone, "held": true, "owner": "old-chat"})
 		key := fmt.Sprintf("leases/%064x.json", i+1)
 		if _, err := m.Database().PutIfAbsent(key, raw); err != nil {
 			t.Fatal(err)
@@ -241,13 +242,13 @@ func TestMissionReleasedLeasesBeyondPageStayKnown(t *testing.T) {
 	s := &missionReader{manager: m, tasks: t.TempDir(), runs: t.TempDir(), projects: t.TempDir(), unit: func(context.Context, string) string { return "active" }}
 	report, err := s.Read(context.Background())
 	if err != nil || report.State == "unknown" || report.Truncated || len(report.Items) != 0 {
-		t.Fatalf("released leases make mission unknown: %+v %v", report, err)
+		t.Fatalf("dead leases past one page make mission unknown: %+v %v", report, err)
 	}
 }
 
 func TestMissionProjectRoot(t *testing.T) {
 	for in, want := range map[string]string{"/root/repos/lane": "/root/repos/lane", "/root/repos/diag/cmd/x": "/root/repos/diag", "/root/repos": "", "/var/lib/x": "", "/root/repos-other/a": ""} {
-		got, ok := missionProjectRoot("/root/repos", in)
+		got, ok := mission.ProjectRoot("/root/repos", in)
 		if got != want || ok != (want != "") {
 			t.Fatalf("%s: %q %v", in, got, ok)
 		}

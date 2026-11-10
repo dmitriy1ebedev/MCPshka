@@ -2,6 +2,8 @@
 package mission
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -125,4 +127,14 @@ func Evaluate(now time.Time, observations []Observation, free []string, complete
 		r.Items = append(r.Items, i)
 	}
 	return r
+}
+
+// ProjectRoot maps a job workdir to its immediate project directory.
+func ProjectRoot(projects, workdir string) (string, bool) {
+	rel, err := filepath.Rel(projects, filepath.Clean(workdir))
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		return "", false
+	}
+	name, _, _ := strings.Cut(rel, string(os.PathSeparator))
+	return filepath.Join(projects, name), true
 }

@@ -94,3 +94,26 @@ func (s *Store) LastSummary(ctx context.Context) (Record, bool) {
 	}
 	return fromRow(rows[0]), true
 }
+
+// Night runs Consolidate once a day after 03:00 local time, forever; report
+// gets the outcome line. The server starts it once.
+func Night(dir string, report func(string)) {
+	last := ""
+	for {
+		now := time.Now()
+		if day := now.Format("2006-01-02"); now.Hour() >= 3 && last != day {
+			last = day
+			if s, err := OpenExisting(dir); err == nil {
+				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+				rep, err := s.Consolidate(ctx)
+				cancel()
+				line := fmt.Sprintf("%s dup %d", rep.Day, rep.Duplicates)
+				if err != nil {
+					line = err.Error()
+				}
+				report(line)
+			}
+		}
+		time.Sleep(10 * time.Minute)
+	}
+}

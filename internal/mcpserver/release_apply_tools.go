@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/authn"
+	"mcpshka/internal/releasequeue"
+	"mcpshka/internal/statestore"
 )
 
 var releaseApplyVersion = regexp.MustCompile(`^0\.[0-9]{1,4}\.[0-9]{1,6}$`)
@@ -23,17 +26,21 @@ type ReleaseApplyInput struct {
 	BuildPermit    string `json:"build_permit" jsonschema:"permit_id from release_build_prepare (sealed, successful)."`
 	TestPermit     string `json:"test_permit" jsonschema:"Fenced successful module or GitVerse test permit of the same commit."`
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key."`
+	Action         string `json:"action,omitempty" jsonschema:"Empty: install now. queue: autorelease branch+commit (the server drives CI, ship, build, install, verify itself in your Face ID window). cancel: stop a queued autorelease before install."`
+	Branch         string `json:"branch,omitempty" jsonschema:"With action=queue: branch holding the commit."`
+	Commit         string `json:"commit,omitempty" jsonschema:"With action=queue: full 40-hex commit."`
 }
 
 type ReleaseApplyOutput struct {
-	Version     string `json:"version"`
-	Commit      string `json:"commit"`
-	Controller  string `json:"controller_sha256"`
-	Broker      string `json:"broker_sha256"`
-	TestKind    string `json:"test_evidence"`
-	OperationID string `json:"operation_id"`
-	Unit        string `json:"unit"`
-	State       string `json:"state"`
+	Queue       *releasequeue.View `json:"queue,omitempty"`
+	Version     string             `json:"version"`
+	Commit      string             `json:"commit"`
+	Controller  string             `json:"controller_sha256"`
+	Broker      string             `json:"broker_sha256"`
+	TestKind    string             `json:"test_evidence"`
+	OperationID string             `json:"operation_id"`
+	Unit        string             `json:"unit"`
+	State       string             `json:"state"`
 }
 
 type ReleaseApplyStatusInput struct {
@@ -46,6 +53,8 @@ type ReleaseApplyStatusOutput struct {
 	UnitState string `json:"unit_state" jsonschema:"systemd ActiveState/Result of the apply unit; inactive/unknown once collected."`
 	Installed string `json:"installed_version"`
 	State     string `json:"state" jsonschema:"INSTALLED, APPLYING, FAILED (helper rolled back) or NOT_STARTED."`
+	// Queue is the autorelease of this version, when one was queued.
+	Queue *releasequeue.View `json:"queue,omitempty"`
 }
 
 func releaseApplyUnitName(version string) string {
@@ -71,11 +80,11 @@ func installedVersion(ctx context.Context) string {
 	return h.Version
 }
 
-func registerReleaseApplyTools(r *toolRegistry) {
+func registerReleaseApplyTools(r *toolRegistry, db *statestore.DB) {
 	closed, destructive := false, false
 	addTool(r, &mcp.Tool{
 		Name:        "release_apply",
-		Description: "Install a release under the Face ID window without the owner's SSH apply: root checks the sealed local release receipt (build + fenced test of one commit), that the commit is the protected store's main and declares version, re-hashes the root-owned images, stages candidates, helper and plan from that commit, runs coordinated-upgrade --check and starts --apply in its own unit (it restarts MCPshka and rolls both binaries back if health fails). Returns APPLYING; follow with release_apply_status after the restart.",
+		Description: "Install a release under the Face ID window without the owner's SSH apply: root checks the sealed local release receipt (build + fenced test of one commit), that the commit is the protected store's main and declares version, re-hashes the root-owned images, stages candidates, helper and plan from that commit, runs coordinated-upgrade --check and starts --apply in its own unit (it restarts MCPshka and rolls both binaries back if health fails). Returns APPLYING; follow with release_apply_status after the restart. action=queue «выпусти сам» (version, branch, commit, store_id): a watcher in the server then drives integration_ship, release_build_prepare, release_local, this install and project_verify itself, as you and only in your live Face ID window (it waits with a reminder otherwise); action=cancel stops it before install; progress is release_apply_status.queue.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ReleaseApplyInput) (*mcp.CallToolResult, ReleaseApplyOutput, error) {
 		owner, err := adminOwner(ctx)
@@ -85,6 +94,13 @@ func registerReleaseApplyTools(r *toolRegistry) {
 		if !releaseApplyVersion.MatchString(in.Version) {
 			return nil, ReleaseApplyOutput{}, errors.New("version must look like 0.1.173")
 		}
+		if in.Action != "" {
+			identity, _ := authn.IdentityFromContext(ctx)
+			q, err := runIdempotent(r.store, in.IdempotencyKey, "release_queue", in, func() (releasequeue.View, error) {
+				return releasequeue.Mutate(db, identity, releasequeue.Input{Action: in.Action, Version: in.Version, Branch: in.Branch, Commit: in.Commit, StoreID: in.StoreID}, time.Now().UTC())
+			})
+			return nil, ReleaseApplyOutput{Version: in.Version, Commit: q.Commit, State: q.Stage, Queue: &q}, err
+		}
 		out, err := runIdempotent(r.store, in.IdempotencyKey, "release_apply", in, func() (ReleaseApplyOutput, error) {
 			return runAdminSession[ReleaseApplyOutput](ctx, "release-apply", in.SessionID, owner, in.Version, in.StoreID, in.BuildPermit, in.TestPermit)
 		})
@@ -92,7 +108,7 @@ func registerReleaseApplyTools(r *toolRegistry) {
 	})
 	addTool(r, &mcp.Tool{
 		Name:        "release_apply_status",
-		Description: "State of a release_apply: installed version from /healthz and the apply unit's systemd state. INSTALLED when the running controller reports the version. Read-only.",
+		Description: "State of a release_apply: installed version from /healthz and the apply unit's systemd state. INSTALLED when the running controller reports the version; queue is the autorelease of this version (stage, detail, history). Read-only.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ReleaseApplyStatusInput) (*mcp.CallToolResult, ReleaseApplyStatusOutput, error) {
 		if !releaseApplyVersion.MatchString(in.Version) {
@@ -103,6 +119,9 @@ func registerReleaseApplyTools(r *toolRegistry) {
 		defer cancel()
 		if raw, err := exec.CommandContext(show, "/usr/bin/systemctl", "show", "--property=ActiveState,Result", "--value", out.Unit+".service").Output(); err == nil {
 			out.UnitState = strings.Join(strings.Fields(string(raw)), "/")
+		}
+		if q, err := releasequeue.Read(ctx, db, releasequeue.StatusInput{Version: in.Version}); err == nil && len(q.Releases) > 0 {
+			out.Queue = &q.Releases[0]
 		}
 		switch {
 		case out.Installed == in.Version:

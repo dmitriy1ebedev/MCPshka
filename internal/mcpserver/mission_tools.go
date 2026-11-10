@@ -4,14 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -25,9 +23,6 @@ import (
 )
 
 const missionLimit = 16
-
-// missionKeyLimit bounds lease/queue records read per status call.
-const missionKeyLimit = 512
 
 // Fixed, bounded sources only. No prompts, tails, tokens, owner identifiers or
 // raw errors leave this projection; status reads never reconcile ownership.
@@ -55,30 +50,6 @@ func missionUnitState(ctx context.Context, unit string) string {
 		return s
 	}
 	return "unknown"
-}
-
-func missionJSON(path string, out any) error {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		return err
-	}
-	f := os.NewFile(uintptr(fd), path)
-	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Size() > 1<<20 {
-		return errors.New("invalid mission record")
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, (1<<20)+1))
-	if err != nil {
-		return err
-	}
-	if len(raw) > 1<<20 {
-		return errors.New("mission record too large")
-	}
-	return json.Unmarshal(raw, out)
 }
 
 func missionBlockers(text string) []string {
@@ -179,7 +150,7 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 					continue
 				}
 				var t agents.Task
-				if missionJSON(filepath.Join(dir, entry.Name()), &t) != nil || t.ID != id {
+				if mission.ReadJSON(filepath.Join(dir, entry.Name()), &t) != nil || t.ID != id {
 					miss("agent_task_record")
 					continue
 				}
@@ -213,7 +184,7 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 					continue
 				}
 				var j roadmaprun.Journal
-				if missionJSON(filepath.Join(dir, entry.Name()), &j) != nil || j.ID != id {
+				if mission.ReadJSON(filepath.Join(dir, entry.Name()), &j) != nil || j.ID != id {
 					miss("roadmap_run_record")
 					continue
 				}
@@ -256,24 +227,10 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 		miss("state_db")
 	} else {
 		for _, prefix := range []string{"leases/", "integration/v1/queues/"} {
-			// Released lease records stay in the store; page past the first
-			// 32 instead of calling the whole report unknown.
-			var keys []string
-			for after := ""; ; {
-				page, err := db.ListPage(ctx, prefix, after, 64)
-				if err != nil {
-					miss(strings.TrimSuffix(prefix, "/") + "_list")
-					break
-				}
-				keys = append(keys, page...)
-				if len(page) < 64 {
-					break
-				}
-				if len(keys) >= missionKeyLimit {
-					miss(strings.TrimSuffix(prefix, "/") + "_page")
-					break
-				}
-				after = page[len(page)-1]
+			// Leases of removed worktrees stay in the store: page past the first 32.
+			keys, truncated, err := db.ListKeys(ctx, prefix, 512)
+			if err != nil || truncated {
+				miss(strings.TrimSuffix(prefix, "/") + "_scan")
 			}
 			for _, key := range keys {
 				raw, err := db.GetContext(ctx, key)
@@ -287,9 +244,6 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 					if json.Unmarshal(raw, &l) != nil || l.ProjectRoot == "" {
 						miss("lease_record")
 						continue
-					}
-					if !l.Held {
-						continue // released: history, not a writer
 					}
 					if _, err := s.manager.Policy().CheckWorkdir(l.ProjectRoot); err != nil {
 						// MCP-167: a lease on a removed worktree blocks nothing.
@@ -363,7 +317,7 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 		miss("job_activity")
 	}
 	for _, j := range activity.Jobs {
-		if root, ok := missionProjectRoot(s.projects, j.Workdir); ok {
+		if root, ok := mission.ProjectRoot(s.projects, j.Workdir); ok {
 			busy[root] = true
 		}
 	}
@@ -398,16 +352,6 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 	report := mission.Evaluate(now, observations, free, complete)
 	report.Incomplete = reasons
 	return report, nil
-}
-
-// missionProjectRoot maps a job workdir to its immediate project directory.
-func missionProjectRoot(projects, workdir string) (string, bool) {
-	rel, err := filepath.Rel(projects, filepath.Clean(workdir))
-	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
-		return "", false
-	}
-	name, _, _ := strings.Cut(rel, string(os.PathSeparator))
-	return filepath.Join(projects, name), true
 }
 
 func registerMissionTools(r *toolRegistry, s *missionReader, controllers ...*mission.Controller) {

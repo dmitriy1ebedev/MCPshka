@@ -7,7 +7,7 @@ The goal is not to clone a general remote desktop product. The goal is to provid
 
 ## Текущий выпуск: 0.11.2 (2026-11-10)
 
-- **Сам выпускает**: `release_queue(version, branch, commit, store_id)` — дальше сервер сам ведёт CI, вливание, сборку, установку и проверку в Face ID-окне, ход — `release_queue_status`, итог — в памяти и MOTD. **Память** (0.11.x): `memory_write`/`memory_recall`/напоминания, страница «Память», ночная консолидация и сводка дня в SessionStart. [docs/releases/RELEASE_0.11.2.md](docs/releases/RELEASE_0.11.2.md).
+- **Сам выпускает**: `release_apply action=queue version branch commit store_id` — дальше сервер сам ведёт CI, вливание, сборку, установку и проверку в Face ID-окне, ход — `release_apply_status`, итог — в памяти и MOTD. **Память** (0.11.x): `memory_write`/`memory_recall`/напоминания, страница «Память», ночная консолидация и сводка дня в SessionStart. [docs/releases/RELEASE_0.11.2.md](docs/releases/RELEASE_0.11.2.md).
 
 ### Ранее: 0.9.9 (2026-11-09)
 

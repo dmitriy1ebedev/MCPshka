@@ -35,3 +35,21 @@ func (db *DB) ListPage(ctx context.Context, prefix, after string, limit int) ([]
 	}
 	return keys, nil
 }
+
+// ListKeys pages through prefix up to max keys; truncated reports that more remain.
+func (db *DB) ListKeys(ctx context.Context, prefix string, max int) (keys []string, truncated bool, err error) {
+	for after := ""; ; {
+		page, err := db.ListPage(ctx, prefix, after, 64)
+		if err != nil {
+			return keys, false, err
+		}
+		keys = append(keys, page...)
+		if len(page) < 64 {
+			return keys, false, nil
+		}
+		if len(keys) >= max {
+			return keys, true, nil
+		}
+		after = page[len(page)-1]
+	}
+}
