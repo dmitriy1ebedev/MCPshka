@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -25,9 +24,6 @@ import (
 )
 
 const missionLimit = 16
-
-// missionDirEntryLimit bounds one directory read (records plus sidecars).
-const missionDirEntryLimit = 1024
 
 // Fixed, bounded sources only. No prompts, tails, tokens, owner identifiers or
 // raw errors leave this projection; status reads never reconcile ownership.
@@ -55,38 +51,6 @@ func missionUnitState(ctx context.Context, unit string) string {
 		return s
 	}
 	return "unknown"
-}
-
-func missionFiles(path string) ([]os.DirEntry, error) {
-	f, err := os.Open(path)
-	if os.IsNotExist(err) {
-		return []os.DirEntry{}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	// Only *.json records count against the budget: each agent task also
-	// leaves .prompt/.report.md/.runner.lock beside it, and counting those
-	// kept every mission "unknown" once 43 tasks had run (MCP-166).
-	all, err := f.ReadDir(missionDirEntryLimit + 1)
-	if err != nil && err != io.EOF {
-		return nil, err
-	}
-	if len(all) > missionDirEntryLimit {
-		return nil, errors.New("mission source exceeds scan budget")
-	}
-	entries := all[:0]
-	for _, entry := range all {
-		if strings.HasSuffix(entry.Name(), ".json") {
-			entries = append(entries, entry)
-		}
-	}
-	if len(entries) > 128 {
-		return nil, errors.New("mission source exceeds scan budget")
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
-	return entries, nil
 }
 
 func missionJSON(path string, out any) error {
@@ -184,7 +148,7 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 		if kind == "roadmap_run" {
 			dir = s.runs
 		}
-		entries, err := missionFiles(dir)
+		entries, err := mission.Records(dir)
 		if err != nil {
 			complete = false
 			continue
@@ -369,7 +333,7 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 		complete = false
 	}
 	var free []string
-	entries, err := missionFiles(s.projects)
+	entries, err := mission.Files(s.projects)
 	if err != nil {
 		complete = false
 	}
