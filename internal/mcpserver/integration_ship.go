@@ -99,10 +99,14 @@ func registerIntegrationShip(r *toolRegistry) {
 	}
 	captureCapability[IntegrationShipInput, IntegrationShipResult](r, tool)
 	env := defaultShipEnv()
-	mcp.AddTool(r.server, tool, func(ctx context.Context, req *mcp.CallToolRequest, in IntegrationShipInput) (*mcp.CallToolResult, IntegrationShipResult, error) {
+	handler := func(ctx context.Context, req *mcp.CallToolRequest, in IntegrationShipInput) (*mcp.CallToolResult, IntegrationShipResult, error) {
 		out, err := r.ship(ctx, env, in)
 		return nil, out, err
-	})
+	}
+	mcp.AddTool(r.server, tool, handler)
+	r.catalogMu.Lock() // tool_invoke and the autorelease watcher call it by name (0.11.2 queue: «unknown tool»)
+	r.invokers[tool.Name] = invokerFor(handler, tool)
+	r.catalogMu.Unlock()
 }
 
 func (r *toolRegistry) call(ctx context.Context, name string, args map[string]any) (map[string]any, error) {

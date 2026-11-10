@@ -22,6 +22,7 @@
 
 ### Исправлено
 - MCP-168: `memory-import` из недоступного или пустого каталога — ошибка, а не «0 файлов».
+- Автовыпуск (`release_apply action=queue`) вставал на SHIP: `integration_ship` не вызывался по имени (`tool_invoke`, сторож).
 - MCP-169: `mission_status` показывает 16 самых срочных из 256 наблюдений (`omitted`), а не `unknown` при переполнении. Подробно: `docs/releases/RELEASE_0.11.3.md`.
 
 ## [0.11.2] — 2026-11-10

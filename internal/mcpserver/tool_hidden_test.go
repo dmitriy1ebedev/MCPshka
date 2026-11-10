@@ -36,3 +36,20 @@ func TestHiddenToolsLeaveListButStayCallable(t *testing.T) {
 		t.Fatalf("a hidden tool must answer by name: %v", err)
 	}
 }
+
+// The autorelease watcher and tool_invoke reach integration_ship by name: in
+// 0.11.2 it had no invoker and release_apply action=queue stopped at SHIP.
+func TestIntegrationShipCallableByName(t *testing.T) {
+	c := catalogClient(t, nil)
+	res, err := c.CallTool(context.Background(), &mcp.CallToolParams{Name: "tool_invoke", Arguments: map[string]any{"name": "integration_ship", "arguments": map[string]any{}}})
+	text := ""
+	if err != nil {
+		text = err.Error()
+	} else {
+		raw, _ := json.Marshal(res)
+		text = string(raw)
+	}
+	if strings.Contains(text, "unknown tool") {
+		t.Fatalf("integration_ship is not callable by name: %s", text)
+	}
+}
