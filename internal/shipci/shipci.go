@@ -27,6 +27,17 @@ type Gate struct {
 
 const again = "call integration_ship again with the same arguments in ~60 s"
 
+// leaseHeld turns a forge_ci refusal by a held project lease into its own
+// stage: polling cannot clear it and it is not a failure of the CI site.
+// It was reported as CI_OBSERVING and sealed as UNKNOWN (MCP-166 appendix).
+func leaseHeld(err error) (stage, detail, next string, ok bool) {
+	if err == nil || !strings.Contains(err.Error(), "OWNER_BUSY") || !strings.Contains(err.Error(), "lease") {
+		return "", "", "", false
+	}
+	return "LEASE_HELD", "the project lease is held, so forge_ci was refused: " + err.Error(),
+		"release your project lease (project_lease_release) or wait for its holder, then call integration_ship again", true
+}
+
 // Str reads a nested string field.
 func Str(m map[string]any, keys ...string) string {
 	var cur any = m
@@ -77,6 +88,9 @@ func (g Gate) Observe(ctx context.Context, provider, mode, key string) (map[stri
 // before root seals the check runs. An empty stage means CI passed.
 func (g Gate) GitHub(ctx context.Context) (stage, detail, next string) {
 	st, err := g.Observe(ctx, "github", "status", g.Key("gh-status:"+g.Bucket))
+	if stage, detail, next, ok := leaseHeld(err); ok {
+		return stage, detail, next
+	}
 	if err != nil {
 		return "CI_OBSERVING", "GitHub CI status unavailable: " + err.Error(), again
 	}
@@ -101,6 +115,9 @@ func (g Gate) GitHub(ctx context.Context) (stage, detail, next string) {
 // means CI passed; envFail reports a failure of the site, not of the code.
 func (g Gate) GitVerse(ctx context.Context) (stage, detail, next string, envFail bool) {
 	st, err := g.Observe(ctx, "gitverse", "status", g.Key("ci-status:"+g.Bucket))
+	if stage, detail, next, ok := leaseHeld(err); ok {
+		return stage, detail, next, false
+	}
 	if err != nil {
 		return "CI_OBSERVING", "GitVerse CI status unavailable: " + err.Error(), again, true
 	}
@@ -148,7 +165,7 @@ func (g Gate) Auto(ctx context.Context) (evidence, stage, detail, next string) {
 	if gvStage == "CI_FAILED" && !envFail {
 		return "", gvStage, gvDetail, gvNext
 	}
-	if gvStage == "CI_PUBLISHED" || gvStage == "CI_RUNNING" {
+	if gvStage == "CI_PUBLISHED" || gvStage == "CI_RUNNING" || gvStage == "LEASE_HELD" {
 		// GitHub runs in parallel only when GitVerse is unhealthy: its
 		// minutes are scarce, and a healthy GitVerse is enough.
 		return "", gvStage, gvDetail, gvNext

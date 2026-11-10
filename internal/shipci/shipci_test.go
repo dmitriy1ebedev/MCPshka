@@ -3,6 +3,7 @@ package shipci
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -50,5 +51,18 @@ func TestAutoStopsOnCodeFailure(t *testing.T) {
 	ev, stage, _, _ := fake(map[string]map[string]any{"gitverse/status": codeFail}, &calls).Auto(context.Background())
 	if ev != "" || stage != "CI_FAILED" || strings.Contains(strings.Join(calls, ","), "github") || strings.Contains(strings.Join(calls, ","), "rerun") {
 		t.Fatalf("code failure must stop without fallback: %q %q %v", ev, stage, calls)
+	}
+}
+
+func TestLeaseHeldIsItsOwnStage(t *testing.T) {
+	var calls []string
+	g := Gate{Commit: strings.Repeat("a", 40), Key: func(s string) string { return s }, Bucket: "1",
+		Call: func(_ context.Context, tool string, args map[string]any) (map[string]any, error) {
+			calls = append(calls, tool+":"+args["provider"].(string))
+			return nil, errors.New("forge_ci: [OWNER_BUSY] interactive or legacy project lease held: HOLD")
+		}}
+	ev, stage, _, next := g.Auto(context.Background())
+	if ev != "" || stage != "LEASE_HELD" || !strings.Contains(next, "project_lease_release") || strings.Contains(strings.Join(calls, ","), "github") {
+		t.Fatalf("held lease: %q %q %q %v", ev, stage, next, calls)
 	}
 }
