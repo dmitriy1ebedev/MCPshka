@@ -5,6 +5,11 @@
 
 ## [Unreleased]
 
+## [0.11.4] — 2026-11-10
+
+### Исправлено
+- Вопросы к записям (`memory_write questions`/`question_sets`, `mcpshka memory-questions`) переиндексируют только свои записи; полная пересборка индекса (`memory-vectors`) получает 2 минуты вместо 8 с. В проде 0.11.3 запись вопросов падала «memory sqlite: signal: killed». Подробно: `docs/releases/RELEASE_0.11.4.md`.
+
 ## [0.11.3] — 2026-11-10
 
 ### Добавлено

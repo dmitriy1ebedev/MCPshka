@@ -40,6 +40,10 @@ func TestQuestionsMakeParaphrasesFindable(t *testing.T) {
 	if got := top("умный дом телевизор молчит"); got != "rule/ha" {
 		t.Fatalf("questions must make the paraphrase find the rule, got %q", got)
 	}
+	// Questions reindex only their own record: the other one keeps its index row.
+	if hits, err := s.Recall(ctx, Query{Text: "лампа в коридоре", Limit: 1}); err != nil || len(hits) != 1 || hits[0].Title != "Свет в коридоре" {
+		t.Fatalf("partial reindex lost another record: %v %v", hits, err)
+	}
 	// A new version of the record keeps the questions (kept by source).
 	if _, _, err := s.Write(ctx, Record{Kind: "decision", Title: "Устройства через Home Assistant", Body: "Сначала ha_service_call, потом владелец.", Source: "rule/ha"}); err != nil {
 		t.Fatal(err)

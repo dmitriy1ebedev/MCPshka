@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -188,22 +189,41 @@ func (s *Store) SetQuestions(ctx context.Context, sets map[string][]string) erro
 	if _, err := s.exec(ctx, b.String()); err != nil {
 		return err
 	}
-	return s.Reindex(ctx)
+	keys := []string{}
+	for src := range sets {
+		keys = append(keys, lit(clean(src, 512)))
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	in := strings.Join(keys, ",")
+	return s.reindex(ctx, "WHERE source IN ("+in+") OR id IN ("+in+")")
 }
 
 // Reindex rebuilds both word indexes and every meaning vector from the stored
 // rows: after a new vector table or new questions. Derived state, rebuilt whole.
-func (s *Store) Reindex(ctx context.Context) error {
-	rows, err := s.exec(ctx, "SELECT * FROM mem;")
+func (s *Store) Reindex(ctx context.Context) error { return s.reindex(ctx, "") }
+
+// reindex rebuilds the index rows and vectors of the records matching where
+// (all records when empty; memory_write questions touch only their own).
+func (s *Store) reindex(ctx context.Context, where string) error {
+	rows, err := s.exec(ctx, "SELECT * FROM mem "+where+";")
 	if err != nil {
 		return err
 	}
 	vecs := vectorsAt(filepath.Dir(s.file))
 	qs := s.questionsBySource(ctx)
 	var b strings.Builder
-	b.WriteString("BEGIN IMMEDIATE;\nDELETE FROM mem_word;\nDELETE FROM mem_tri;\n")
+	b.WriteString("BEGIN IMMEDIATE;\n")
+	if where == "" {
+		b.WriteString("DELETE FROM mem_word;\nDELETE FROM mem_tri;\n")
+	}
 	for _, row := range rows {
 		r := fromRow(row)
+		if where != "" {
+			rid := "(SELECT rid FROM mem WHERE id=" + lit(r.ID) + ")"
+			b.WriteString("DELETE FROM mem_word WHERE rowid=" + rid + ";\nDELETE FROM mem_tri WHERE rowid=" + rid + ";\n")
+		}
 		b.WriteString(indexSQL(r, qSQL(r)))
 		vec := "NULL"
 		if v := packVec(vecs.Embed(vecText(r, qs[qKey(r)]))); v != "" {
@@ -212,6 +232,6 @@ func (s *Store) Reindex(ctx context.Context) error {
 		b.WriteString("UPDATE mem SET vec=" + vec + " WHERE id=" + lit(r.ID) + ";\n")
 	}
 	b.WriteString("COMMIT;")
-	_, err = s.exec(ctx, b.String())
+	_, err = s.execFor(ctx, 2*time.Minute, b.String())
 	return err
 }

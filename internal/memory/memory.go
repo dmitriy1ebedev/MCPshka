@@ -175,7 +175,12 @@ func Brief(ctx context.Context, dir string) string {
 // exec runs SQL through the system sqlite3 (FTS5 + trigram, 3.46) and returns
 // the JSON rows of the last SELECT.
 func (s *Store) exec(ctx context.Context, sql string) ([]map[string]any, error) {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	return s.execFor(ctx, 8*time.Second, sql)
+}
+
+// execFor is exec with its own budget: a whole reindex outlasts 8 s on a busy H96.
+func (s *Store) execFor(ctx context.Context, budget time.Duration, sql string) ([]map[string]any, error) {
+	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "/usr/bin/sqlite3", "-safe", "-batch", "-bail", "-json", "-cmd", ".timeout 4000", s.file)
 	// Root (MOTD, hooks) runs sqlite3 as the file owner, so WAL side files

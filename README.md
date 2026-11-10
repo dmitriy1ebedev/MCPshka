@@ -5,7 +5,11 @@ MCPshka is a small remote-control agent for AI clients and personal automation.
 The goal is not to clone a general remote desktop product. The goal is to provide a predictable, bounded and auditable control plane for Linux hosts, especially small always-on ARM64 systems.
 
 
-## Текущий выпуск: 0.11.3 (2026-11-10)
+## Текущий выпуск: 0.11.4 (2026-11-10)
+
+- **Исправление 0.11.3**: вопросы к записям (`memory_write questions`, `mcpshka memory-questions`) больше не падают по 8-секундному тайм-ауту sqlite — переиндексируется только своя запись, полная пересборка получает 2 минуты. [docs/releases/RELEASE_0.11.4.md](docs/releases/RELEASE_0.11.4.md).
+
+### 0.11.3
 
 - **Память, которая находит**: экзамен памяти (`mcpshka memory-eval`, `phase_gate memory_exam`), вопросы-синонимы к записям, поиск по смыслу (векторы navec, на H96 только таблица), архив старых разделов журналов; на «вспомни / поищи в базе» любой ИИ сначала вызывает `memory_recall`, Claude Code — хуком; выжимка архивов чатов через `memory-inbox`. Каталог инструментов 288 → 248 видимых (MCP-163), единый шаблон ROADMAP и орфография (`roadmap_style`). [docs/releases/RELEASE_0.11.3.md](docs/releases/RELEASE_0.11.3.md).
 
