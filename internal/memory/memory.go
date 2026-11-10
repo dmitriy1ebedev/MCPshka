@@ -38,13 +38,16 @@ import (
 var kindWeight = map[string]float64{
 	"decision": 1.3, "lesson": 1.2, "problem": 1.1, "fact": 1.1,
 	"note": 1.0, "reminder": 1.0, "knowledge": 1.0, "chat_excerpt": 0.8,
+	// archive: older sections of long logs (checkpoints) — searchable history
+	// that never outranks a rule (0.11.3 item 3).
+	"archive": 0.6,
 }
 
 const (
 	maxTitle = 300
 	maxBody  = 4000
 	maxTags  = 16
-	rrfK     = 10.0 // low k: rank matters more than kind/canon multipliers
+	rrfK     = 4.0 // low k: rank matters more than kind/canon multipliers
 	// Candidates per index before fusion; the reply is cut to Limit.
 	candidates = 50
 )
@@ -67,6 +70,10 @@ type Record struct {
 	RemindAt     *time.Time `json:"remind_at,omitempty"`
 	Reminded     bool       `json:"reminded,omitempty"`
 	Origin       string     `json:"origin,omitempty"`
+	// Questions are the owner-worded questions this record answers (doc2query,
+	// 0.11.3 item 2); kept by source in mem_q so reimports and derived rebuilds
+	// keep them, and indexed with the record.
+	Questions []string `json:"questions,omitempty" jsonschema:"5–10 short questions in the owner's own words that this record answers (synonyms, other phrasings: «как включить свет» for a Home Assistant rule). Indexed for recall."`
 }
 
 type Hit struct {
@@ -81,6 +88,10 @@ type Query struct {
 	Limit   int        `json:"limit,omitempty" jsonschema:"1-20, default 5."`
 	AsOf    *time.Time `json:"as_of,omitempty" jsonschema:"Answer as of this time: superseded facts valid then are returned."`
 	Due     bool       `json:"due,omitempty" jsonschema:"List reminders whose time has come instead of searching."`
+	// WithoutQuestions lists current records with no questions yet, so any
+	// AI can fill them with memory_write question_sets (0.11.3 item 2).
+	Inbox            bool `json:"inbox,omitempty" jsonschema:"Next pending chat-archive chunks to distil (text may be empty); each says how: memory_write records with source=<chunk id>, or inbox_skip."`
+	WithoutQuestions bool `json:"without_questions,omitempty" jsonschema:"List current records that have no recall questions yet (text may be empty), newest first; fill them with memory_write question_sets."`
 }
 
 type Store struct {
@@ -99,7 +110,7 @@ func Open(dir string) (*Store, error) {
 		return nil, err
 	}
 	f.Close()
-	_, err = s.exec(context.Background(), `PRAGMA journal_mode=WAL;
+	rows, err := s.exec(context.Background(), `PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS mem(rid INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, kind TEXT NOT NULL,
  project TEXT, title TEXT NOT NULL, body TEXT NOT NULL, tags TEXT, source TEXT, canon INTEGER DEFAULT 0,
  valid_from TEXT NOT NULL, valid_to TEXT, recorded_at TEXT NOT NULL, superseded_by TEXT,
@@ -107,7 +118,16 @@ CREATE TABLE IF NOT EXISTS mem(rid INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL,
 CREATE INDEX IF NOT EXISTS mem_tkey ON mem(tkey) WHERE valid_to IS NULL;
 CREATE INDEX IF NOT EXISTS mem_remind ON mem(remind_at) WHERE reminded=0 AND remind_at IS NOT NULL;
 CREATE VIRTUAL TABLE IF NOT EXISTS mem_word USING fts5(title, body, tags, tokenize='unicode61 remove_diacritics 2');
-CREATE VIRTUAL TABLE IF NOT EXISTS mem_tri USING fts5(title, body, tags, tokenize='trigram');`)
+CREATE VIRTUAL TABLE IF NOT EXISTS mem_tri USING fts5(title, body, tags, tokenize='trigram');
+CREATE TABLE IF NOT EXISTS mem_q(source TEXT PRIMARY KEY, questions TEXT NOT NULL);
+SELECT count(*) AS n FROM pragma_table_info('mem') WHERE name='vec';`)
+	if err != nil {
+		return s, err
+	}
+	// 0.11.3: the meaning vector column, added once to older files.
+	if len(rows) == 1 && rows[0]["n"] == float64(0) {
+		_, err = s.exec(context.Background(), "ALTER TABLE mem ADD COLUMN vec TEXT;")
+	}
 	return s, err
 }
 
@@ -144,6 +164,7 @@ func Brief(ctx context.Context, dir string) string {
 		}
 		line += fmt.Sprintf(" · напомнить: %d — %s", len(due), strings.Join(titles, "; "))
 	}
+	line += s.inboxLine(ctx)
 	// INDEX for a new chat: the last night's day summary in one line.
 	if sum, ok := s.LastSummary(ctx); ok {
 		line += " · " + sum.Title + ": " + clean(strings.ReplaceAll(sum.Body, "\n", " · "), 240)
@@ -225,7 +246,7 @@ func normalize(r Record, now time.Time) (Record, error) {
 		r.Kind = "note"
 	}
 	if _, ok := kindWeight[r.Kind]; !ok {
-		return r, fmt.Errorf("%w: kind must be decision, lesson, problem, fact, note or reminder", ErrInvalid)
+		return r, fmt.Errorf("%w: kind must be decision, lesson, problem, fact, note, reminder or archive", ErrInvalid)
 	}
 	r.Title, r.Body = clean(r.Title, maxTitle), clean(r.Body, maxBody)
 	r.Project, r.Source = clean(r.Project, 64), clean(r.Source, 512)
@@ -255,52 +276,6 @@ func normalize(r Record, now time.Time) (Record, error) {
 	return r, nil
 }
 
-func insertSQL(r Record, key string) string {
-	return fmt.Sprintf(`INSERT INTO mem(id,kind,project,title,body,tags,source,canon,valid_from,valid_to,recorded_at,superseded_by,remind_at,reminded,origin,tkey)
- VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NULL,%s,%s,%s,%s);
-INSERT INTO mem_word(rowid,title,body,tags) VALUES((SELECT rid FROM mem WHERE id=%[1]s),%[17]s,%[18]s,%[19]s);
-INSERT INTO mem_tri(rowid,title,body,tags) SELECT rid,title,body,tags FROM mem WHERE id=%[1]s;
-`, lit(r.ID), lit(r.Kind), lit(r.Project), lit(r.Title), lit(r.Body), lit(strings.Join(r.Tags, " ")), lit(r.Source),
-		boolInt(r.Canon), litTime(&r.ValidFrom), litTime(r.ValidTo), litTime(&r.RecordedAt), litTime(r.RemindAt),
-		boolInt(r.Reminded), lit(r.Origin), lit(key), "", lit(segment(r.Title)), lit(segment(r.Body)), lit(segment(strings.Join(r.Tags, " "))))
-}
-
-// unspaced scripts write words without spaces (Chinese, Japanese, Korean,
-// Thai, Lao, Khmer, Burmese); the word index gets their overlapping
-// character pairs, the usual CJK search unit, so any language is searchable.
-func unspaced(r rune) bool {
-	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
-}
-
-// segment keeps spaced text as is and turns each run of unspaced script into
-// space-separated bigrams (a single character stays itself).
-func segment(text string) string {
-	var b strings.Builder
-	run := []rune{}
-	flush := func() {
-		switch {
-		case len(run) == 1:
-			b.WriteString(" " + string(run) + " ")
-		case len(run) > 1:
-			for i := 0; i+1 < len(run); i++ {
-				b.WriteString(" " + string(run[i:i+2]))
-			}
-			b.WriteString(" ")
-		}
-		run = run[:0]
-	}
-	for _, r := range text {
-		if unspaced(r) {
-			run = append(run, r)
-			continue
-		}
-		flush()
-		b.WriteRune(r)
-	}
-	flush()
-	return b.String()
-}
-
 // Write adds a record. The same kind+project+title with the same body is a
 // no-op; with a new body the current record is closed and superseded (the
 // bi-temporal history is kept). It returns the stored record.
@@ -312,6 +287,12 @@ func (s *Store) Write(ctx context.Context, r Record) (Record, bool, error) {
 	key := titleKey(r.Kind, r.Project, r.Title)
 	sum := sha256.Sum256([]byte(key + "\x00" + r.Body + "\x00" + r.RecordedAt.Format(time.RFC3339Nano)))
 	r.ID = "m-" + hex.EncodeToString(sum[:6])
+	questions := cleanQuestions(r.Questions)
+	if questions != "" && r.Source == "" {
+		// Questions are kept by source: a stable one survives supersedes.
+		ks := sha256.Sum256([]byte(key))
+		r.Source = "memory:" + hex.EncodeToString(ks[:6])
+	}
 	rows, err := s.exec(ctx, "SELECT id, body, remind_at, reminded FROM mem WHERE tkey="+lit(key)+" AND valid_to IS NULL AND origin='own' LIMIT 1;")
 	if err != nil {
 		return r, false, err
@@ -320,12 +301,24 @@ func (s *Store) Write(ctx context.Context, r Record) (Record, bool, error) {
 	if len(rows) == 1 {
 		old := fromRow(rows[0])
 		if old.Body == r.Body && old.Reminded == r.Reminded && sameTime(old.RemindAt, r.RemindAt) {
+			if questions != "" {
+				err := s.SetQuestions(ctx, map[string][]string{r.Source: r.Questions})
+				old, gerr := s.Get(ctx, str(rows[0], "id"))
+				return old, false, errors.Join(err, gerr)
+			}
 			old, err := s.Get(ctx, str(rows[0], "id"))
 			return old, false, err
 		}
 		sql += "UPDATE mem SET valid_to=" + litTime(&r.ValidFrom) + ", superseded_by=" + lit(r.ID) + " WHERE id=" + lit(str(rows[0], "id")) + ";\n"
 	}
-	sql += insertSQL(r, key) + "COMMIT;"
+	if questions != "" {
+		sql += "INSERT OR REPLACE INTO mem_q(source,questions) VALUES(" + lit(r.Source) + "," + lit(questions) + ");\n"
+	} else if r.Source != "" {
+		if rows, _ := s.exec(ctx, "SELECT questions FROM mem_q WHERE source="+lit(r.Source)+";"); len(rows) == 1 {
+			questions = str(rows[0], "questions")
+		}
+	}
+	sql += insertSQL(r, key, packVec(vectorsAt(filepath.Dir(s.file)).Embed(vecText(r, questions)))) + "COMMIT;"
 	if _, err = s.exec(ctx, sql); err != nil {
 		return r, false, err
 	}
@@ -399,7 +392,16 @@ func tokens(text string) []string {
 // whole run on the trigram index.
 func matchQueries(text string) (word, tri string) {
 	var w, t []string
+	toks := []string{}
 	for _, tok := range tokens(text) {
+		if !stopWords[tok] {
+			toks = append(toks, tok)
+		}
+	}
+	if len(toks) == 0 {
+		toks = tokens(text) // only stop words: search them as they are
+	}
+	for _, tok := range toks {
 		if first, _ := utf8DecodeFirst(tok); unspaced(first) {
 			for _, pair := range strings.Fields(segment(tok)) {
 				w = append(w, `"`+pair+`"`)
@@ -431,6 +433,7 @@ func (s *Store) Recall(ctx context.Context, q Query) ([]Hit, error) {
 	if q.Limit > 20 {
 		q.Limit = 20
 	}
+	q.Text = expand(q.Text)
 	word, tri := matchQueries(q.Text)
 	if word == "" {
 		return nil, fmt.Errorf("%w: query needs words", ErrInvalid)
@@ -439,11 +442,16 @@ func (s *Store) Recall(ctx context.Context, q Query) ([]Hit, error) {
 		if expr == "" {
 			return "SELECT NULL AS rid, NULL AS r WHERE 0"
 		}
-		return fmt.Sprintf("SELECT rowid AS rid, row_number() OVER (ORDER BY rank) AS r FROM %s WHERE %s MATCH %s ORDER BY rank LIMIT %d", table, table, lit(expr), candidates)
+		// title and questions name the point, a long body only supports it
+		return fmt.Sprintf("SELECT rowid AS rid, row_number() OVER (ORDER BY bm25(%[1]s,3,0.5,2)) AS r FROM %[1]s WHERE %[1]s MATCH %[2]s ORDER BY bm25(%[1]s,3,0.5,2) LIMIT %[3]d", table, lit(expr), candidates)
 	}
-	rows, err := s.exec(ctx, fmt.Sprintf(`WITH w AS (%s), t AS (%s)
-SELECT m.*, w.r AS wr, t.r AS tr FROM mem m LEFT JOIN w ON w.rid=m.rid LEFT JOIN t ON t.rid=m.rid
- WHERE w.rid IS NOT NULL OR t.rid IS NOT NULL;`, ranked("mem_word", word), ranked("mem_tri", tri)))
+	sem, err := s.meaningRanks(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.exec(ctx, fmt.Sprintf(`WITH w AS (%s), t AS (%s), s AS (%s)
+SELECT m.*, w.r AS wr, t.r AS tr, s.r AS sr FROM mem m LEFT JOIN w ON w.rid=m.rid LEFT JOIN t ON t.rid=m.rid LEFT JOIN s ON s.rid=m.rid
+ WHERE w.rid IS NOT NULL OR t.rid IS NOT NULL OR s.rid IS NOT NULL;`, ranked("mem_word", word), ranked("mem_tri", tri), sem))
 	if err != nil {
 		return nil, err
 	}
@@ -465,8 +473,12 @@ SELECT m.*, w.r AS wr, t.r AS tr FROM mem m LEFT JOIN w ON w.rid=m.rid LEFT JOIN
 			why = append(why, fmt.Sprintf("слова #%d", int(v)))
 		}
 		if v, ok := row["tr"].(float64); ok {
-			score += 1 / (rrfK + v)
+			score += 0.7 / (rrfK + v)
 			why = append(why, fmt.Sprintf("формы #%d", int(v)))
+		}
+		if v, ok := row["sr"].(float64); ok {
+			score += 0.6 / (rrfK + v)
+			why = append(why, fmt.Sprintf("смысл #%d", int(v)))
 		}
 		score *= kindWeight[r.Kind]
 		if r.Canon {
@@ -526,6 +538,8 @@ func (s *Store) SyncDerived(ctx context.Context, origin string, items []Derived)
 	b.WriteString("DELETE FROM mem_tri WHERE rowid IN (SELECT rid FROM mem WHERE origin=" + lit(origin) + ");\n")
 	b.WriteString("DELETE FROM mem WHERE origin=" + lit(origin) + ";\n")
 	now := s.now().UTC()
+	vecs := vectorsAt(filepath.Dir(s.file))
+	qs := s.questionsBySource(ctx)
 	for _, d := range items {
 		kind := d.Kind
 		if _, ok := kindWeight[kind]; !ok {
@@ -540,7 +554,7 @@ func (s *Store) SyncDerived(ctx context.Context, origin string, items []Derived)
 		if r.Title == "" {
 			r.Title = d.ID
 		}
-		b.WriteString(insertSQL(r, origin+"\x00"+d.ID))
+		b.WriteString(insertSQL(r, origin+"\x00"+d.ID, packVec(vecs.Embed(vecText(r, qs[qKey(r)])))))
 	}
 	b.WriteString("COMMIT;")
 	_, err := s.exec(ctx, b.String())
@@ -574,8 +588,16 @@ func (s *Store) Count(ctx context.Context) (map[string]int, error) {
 // Tool inputs and outputs (MCP glue lives in mcpserver/memory_tools.go).
 
 type WriteInput struct {
-	Record         Record `json:"record" jsonschema:"kind decision|lesson|problem|fact|note|reminder (with remind_at); title; body ≤ ~600 chars: what, why, outcome, where more; project; tags; source."`
-	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key."`
+	Record         Record        `json:"record" jsonschema:"kind decision|lesson|problem|fact|note|reminder (with remind_at); title; body ≤ ~600 chars: what, why, outcome, where more; project; tags; source; questions: 5–10 ways the owner would ask for it."`
+	InboxSkip      []string      `json:"inbox_skip,omitempty" jsonschema:"Chat-archive chunk ids with nothing worth keeping."`
+	QuestionSets   []QuestionSet `json:"question_sets,omitempty" jsonschema:"Only add recall questions to existing records: source = the record's source (own records) or id (knowledge:… copies), from memory_recall without_questions; record may then be empty."`
+	IdempotencyKey string        `json:"idempotency_key" jsonschema:"Required retry key."`
+}
+
+// QuestionSet is the questions of the records of one source.
+type QuestionSet struct {
+	Source    string   `json:"source"`
+	Questions []string `json:"questions"`
 }
 
 type WriteResult struct {
@@ -597,7 +619,30 @@ func WriteWith(ctx context.Context, open Opener, in WriteInput) (WriteResult, er
 	if err != nil {
 		return WriteResult{}, err
 	}
+	if len(in.InboxSkip) > 0 {
+		if err := s.inboxMark(ctx, "", in.InboxSkip); err != nil {
+			return WriteResult{Trust: "UNTRUSTED"}, err
+		}
+		if in.Record.Title == "" && in.Record.Body == "" && len(in.QuestionSets) == 0 {
+			return WriteResult{Changed: true, Trust: "UNTRUSTED"}, nil
+		}
+	}
+	if len(in.QuestionSets) > 0 {
+		sets := map[string][]string{}
+		for _, q := range in.QuestionSets {
+			sets[q.Source] = q.Questions
+		}
+		if err := s.SetQuestions(ctx, sets); err != nil {
+			return WriteResult{Trust: "UNTRUSTED"}, err
+		}
+		if in.Record.Title == "" && in.Record.Body == "" {
+			return WriteResult{Changed: true, Trust: "UNTRUSTED"}, nil
+		}
+	}
 	r, changed, err := s.Write(ctx, in.Record)
+	if err == nil && changed && strings.HasPrefix(r.Source, "chat:") {
+		err = s.inboxMark(ctx, r.Source, nil)
+	}
 	return WriteResult{Record: r, Changed: changed, Trust: "UNTRUSTED"}, err
 }
 
@@ -611,6 +656,18 @@ func RecallWith(ctx context.Context, open Opener, q Query) (RecallResult, error)
 		hits := make([]Hit, 0, len(due))
 		for _, r := range due {
 			hits = append(hits, Hit{Record: r, Why: "срок наступил"})
+		}
+		return RecallResult{Trust: "UNTRUSTED", Hits: hits}, err
+	}
+	if q.Inbox {
+		hits, err := s.InboxNext(ctx, q.Limit)
+		return RecallResult{Trust: "UNTRUSTED", Hits: hits}, err
+	}
+	if q.WithoutQuestions {
+		recs, err := s.WithoutQuestions(ctx, q.Limit)
+		hits := make([]Hit, 0, len(recs))
+		for _, r := range recs {
+			hits = append(hits, Hit{Record: r, Why: "нет вопросов"})
 		}
 		return RecallResult{Trust: "UNTRUSTED", Hits: hits}, err
 	}

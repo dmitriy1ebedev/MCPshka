@@ -45,16 +45,6 @@ func registerServiceTools(registry *toolRegistry, d *serverDeps) {
 	})
 
 	addTool(registry, &mcp.Tool{
-		Name:        "service_logs",
-		Description: "Return bounded recent journal lines for an allowlisted systemd service. Time, line count and bytes are hard-capped.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in ServiceLogsInput) (*mcp.CallToolResult, systemdsvc.Logs, error) {
-		since := time.Duration(in.SinceSeconds) * time.Second
-		out, err := systemdServices.Logs(ctx, in.Service, since, in.Lines, in.MaxBytes)
-		return nil, out, err
-	})
-
-	addTool(registry, &mcp.Tool{
 		Name:        "journal_read",
 		Description: "Read a bounded page from an allowlisted systemd journal. Initial reads use a capped lookback; follow-up reads use next_cursor.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -88,33 +78,6 @@ func registerServiceTools(registry *toolRegistry, d *serverDeps) {
 			_ = logger.Log(audit.Event{
 				Type: "service_action", Result: result,
 				Details: map[string]any{"service": in.Service, "action": action},
-			})
-		}
-		return nil, out, err
-	})
-
-	addTool(registry, &mcp.Tool{
-		Name:        "service_restart",
-		Description: "Restart one explicitly restart-allowlisted systemd service and return its bounded status. MCPshka self-restart remains reserved for guarded self-deploy.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in ServiceRestartInput) (*mcp.CallToolResult, systemdsvc.Status, error) {
-		if strings.TrimSpace(in.IdempotencyKey) == "" {
-			return nil, systemdsvc.Status{}, errors.New("idempotency_key is required for service_restart")
-		}
-		payload := struct {
-			Service string
-		}{Service: in.Service}
-		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "service_restart", payload, func() (systemdsvc.Status, error) {
-			return systemdServices.Restart(ctx, in.Service)
-		})
-		if logger := manager.AuditLogger(); logger != nil {
-			result := "restart_ok"
-			if err != nil {
-				result = err.Error()
-			}
-			_ = logger.Log(audit.Event{
-				Type: "service_restart", Result: result,
-				Details: map[string]any{"service": in.Service},
 			})
 		}
 		return nil, out, err

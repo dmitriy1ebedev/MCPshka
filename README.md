@@ -5,7 +5,11 @@ MCPshka is a small remote-control agent for AI clients and personal automation.
 The goal is not to clone a general remote desktop product. The goal is to provide a predictable, bounded and auditable control plane for Linux hosts, especially small always-on ARM64 systems.
 
 
-## Текущий выпуск: 0.11.2 (2026-11-10)
+## Текущий выпуск: 0.11.3 (2026-11-10)
+
+- **Память, которая находит**: экзамен памяти (`mcpshka memory-eval`, `phase_gate memory_exam`), вопросы-синонимы к записям, поиск по смыслу (векторы navec, на H96 только таблица), архив старых разделов журналов; на «вспомни / поищи в базе» любой ИИ сначала вызывает `memory_recall`, Claude Code — хуком; выжимка архивов чатов через `memory-inbox`. Каталог инструментов 288 → 248 видимых (MCP-163), единый шаблон ROADMAP и орфография (`roadmap_style`). [docs/releases/RELEASE_0.11.3.md](docs/releases/RELEASE_0.11.3.md).
+
+### Ранее: 0.11.2 (2026-11-10)
 
 - **Сам выпускает**: `release_apply action=queue version branch commit store_id` — дальше сервер сам ведёт CI, вливание, сборку, установку и проверку в Face ID-окне, ход — `release_apply_status`, итог — в памяти и MOTD. **Память** (0.11.x): `memory_write`/`memory_recall`/напоминания, страница «Память», ночная консолидация и сводка дня в SessionStart. [docs/releases/RELEASE_0.11.2.md](docs/releases/RELEASE_0.11.2.md).
 
@@ -128,16 +132,15 @@ Implemented:
 - native status and version CLI commands
 - service_list/service_status return bounded structured state for allowlisted systemd services, including exit/result fields useful for failed-reason analysis
 - service_dependencies returns bounded Requires/Wants/After/Before relationships and preserves non-service dependency units such as targets and sockets
-- service_logs returns recent journal lines for an allowlisted service with hard time, line and byte caps
 - journal_read adds cursor-resumable bounded journal reads for allowlisted services with capped lookback, lines and bytes
 - service_action provides idempotent audited start/stop/restart only for MCPSHKA_SYSTEMD_MUTATION_SERVICES; the legacy restart allowlist grants restart only
-- service_restart remains available for MCPSHKA_SYSTEMD_RESTART_SERVICES plus idempotency; mcpshka.service self-mutation remains reserved for guarded self-deploy
+- service_action action=restart also covers MCPSHKA_SYSTEMD_RESTART_SERVICES (service_restart and service_logs were removed in 0.11.3); mcpshka.service self-mutation remains reserved for guarded self-deploy
 - systemd read, restart-only and mutation allowlists are configured independently with MCPSHKA_SYSTEMD_SERVICES, MCPSHKA_SYSTEMD_RESTART_SERVICES and MCPSHKA_SYSTEMD_MUTATION_SERVICES
 - docker_list/docker_status expose bounded compact container state; docker_logs has hard time/line/byte caps
 - docker_inspect reports bounded image/restart/Compose/network/mount metadata and docker_resources returns one bounded no-stream resource snapshot
 - broker Docker reads require an explicit MCPSHKA_DOCKER_READ_CONTAINERS list; logs, inspect, stats and status expose only exact listed names. Restart/mutation permissions do not grant reads. An empty list denies Docker reads. Refresh the root-owned broker configuration through the approved installer before activation.
 - docker_action provides idempotent audited start/stop/restart only for MCPSHKA_DOCKER_MUTATION_CONTAINERS; destructive remove/kill operations are not exposed
-- docker_restart remains available for MCPSHKA_DOCKER_RESTART_CONTAINERS plus idempotency; the restart-only allowlist does not grant start/stop
+- docker_action action=restart also covers MCPSHKA_DOCKER_RESTART_CONTAINERS (docker_restart was removed in 0.11.3); the restart-only allowlist does not grant start/stop
 - network_snapshot returns bounded links/addresses, routes, resolver configuration, listening TCP/UDP sockets, VPN interface awareness and a stable state fingerprint using fixed read-only commands
 - network_connectivity runs fixed-target bounded DNS and HTTPS probes; it accepts no arbitrary destination from the caller
 - traffic_route_start/status/report bridge to the root-owned DIAG traffic observer through the PID-bound broker: explicit client IPv4+MAC, 10..900 second bounded sessions, fixed `/var/lib/diag/traffic-runs`, idempotent start, no generic privileged shell or network mutation

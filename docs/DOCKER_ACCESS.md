@@ -64,7 +64,7 @@ bounded expiry and reconcile. Do not start a replacement against an occupied ID.
 
 The controller checks only `MCPSHKA_DOCKER_RESTART_CONTAINERS` every 60 seconds.
 It uses the same `dockerops` instance, mutation lock and broker restart scope as
-`docker_restart`. Read scope must also permit these containers. It never changes
+`docker_action` restart. Read scope must also permit these containers. It never changes
 Docker restart policies, container configuration, the network or services.
 An empty restart allowlist performs no repairs.
 

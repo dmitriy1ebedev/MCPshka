@@ -1,12 +1,37 @@
 package mcpserver
 
+import "strings"
+
 // supersededTools are duplicates kept callable for clients with a cached
 // catalog; tool_resolve no longer offers them and nothing may route to them
-// (TestToolCatalogLint). Remove one once tool_usage shows no calls.
-var supersededTools = map[string]string{
-	"docker_restart":  "docker_action",  // action=restart accepts the restart allowlist
-	"service_restart": "service_action", // action=restart accepts the restart allowlist
-	"service_logs":    "journal_read",   // same journal, plus next_cursor paging
+// (TestToolCatalogLint). Remove one once tool_usage shows no calls: 0.11.3
+// removed docker_restart, service_restart and service_logs (MCP-163; use
+// docker_action/service_action action=restart and journal_read).
+var supersededTools = map[string]string{}
+
+// resolveOnlyPrefixes are specialist families with no call since the usage
+// ledger started (08.11, MCP-163): agent_task drives Codex and cloud agents,
+// the admin recovery tools are reached from the next_safe_action of a failure.
+// They stay registered and callable by name, through tool_invoke and
+// tool_resolve, but tools/list no longer carries them, so a chat client sees a
+// shorter catalog without losing a function; tool_usage keeps counting calls.
+var resolveOnlyPrefixes = []string{
+	"codex_", "cloud_agent_", "cloud_task_", "cloud_fanin",
+	"project_lease_admin_fence_", "project_lease_admin_recover",
+	"executor_admin_stale_", "executor_fence", "workflow_checkpoint_",
+}
+
+// hiddenTool reports a tool kept out of tools/list (superseded or resolve-only).
+func hiddenTool(name string) bool {
+	if _, ok := supersededTools[name]; ok {
+		return true
+	}
+	for _, p := range resolveOnlyPrefixes {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func supersededNote(name string) string {

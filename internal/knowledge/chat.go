@@ -103,93 +103,8 @@ func (s *Store) ImportChat(reader io.Reader, format, source, digest string) ([]s
 		records = append(records, Record{ID: id, Kind: "chat_excerpt", Source: source, Scope: "knowledge", Provenance: source + " sha256:" + digest, Timestamp: at.UTC(), Fields: map[string]Field{"title": {Value: title}, "role": {Value: role}, "content": {Value: text}}})
 		return nil
 	}
-	switch format {
-	case "markdown":
-		scanner := bufio.NewScanner(lr)
-		scanner.Buffer(make([]byte, 4096), 32768)
-		var chunk strings.Builder
-		privateKey := false
-		for scanner.Scan() {
-			line := scanner.Text()
-			if privateKey {
-				if strings.Contains(line, "-----END") && strings.Contains(line, "PRIVATE KEY-----") {
-					privateKey = false
-				}
-				continue
-			}
-			if strings.Contains(line, "-----BEGIN") && strings.Contains(line, "PRIVATE KEY-----") {
-				line = "[REDACTED PRIVATE KEY]"
-				privateKey = !strings.Contains(scanner.Text(), "-----END")
-			}
-			if chunk.Len()+len(line)+1 > 30000 {
-				if e := appendText("Markdown", "unknown", chunk.String(), time.Time{}); e != nil {
-					return nil, e
-				}
-				chunk.Reset()
-			}
-			chunk.WriteString(line)
-			chunk.WriteByte('\n')
-		}
-		if e := scanner.Err(); e != nil {
-			return nil, ErrLimit
-		}
-		if e := appendText("Markdown", "unknown", chunk.String(), time.Time{}); e != nil {
-			return nil, e
-		}
-	case "chatgpt", "claude":
-		dec := json.NewDecoder(lr)
-		token, e := dec.Token()
-		if e != nil || token != json.Delim('[') {
-			return nil, ErrInvalid
-		}
-		for dec.More() {
-			var c chatConversation
-			if e = dec.Decode(&c); e != nil {
-				return nil, ErrInvalid
-			}
-			if format == "claude" {
-				for _, m := range c.Messages {
-					text := m.Text
-					if text == "" {
-						for _, part := range m.Content {
-							if part.Type == "text" {
-								text += part.Text
-							}
-						}
-					}
-					if e = appendText(c.Name, m.Sender, text, chatTime(m.CreatedAt, 0, c.CreatedAt, c.CreateTime)); e != nil {
-						return nil, e
-					}
-				}
-			} else {
-				// IDs are sorted so identical exports are deterministic across map iteration.
-				for _, id := range sortedChatKeys(c.Mapping) {
-					m := c.Mapping[id].Message
-					if m == nil {
-						continue
-					}
-					var text strings.Builder
-					for _, part := range m.Content.Parts {
-						var p string
-						if json.Unmarshal(part, &p) == nil {
-							text.WriteString(p)
-							text.WriteByte('\n')
-						}
-					}
-					if e = appendText(c.Title, m.Author.Role, text.String(), chatTime("", m.CreateTime, c.CreatedAt, c.CreateTime)); e != nil {
-						return nil, e
-					}
-				}
-			}
-		}
-		if _, e = dec.Token(); e != nil {
-			return nil, ErrInvalid
-		}
-		if e = dec.Decode(new(any)); e != io.EOF {
-			return nil, ErrInvalid
-		}
-	default:
-		return nil, errors.New("chat format requires chatgpt/claude/markdown")
+	if e := ParseChat(lr, format, appendText); e != nil {
+		return nil, e
 	}
 	if lr.N <= 0 {
 		return nil, ErrLimit
@@ -211,6 +126,102 @@ func (s *Store) ImportChat(reader io.Reader, format, source, digest string) ([]s
 	})
 	return ids, e
 }
+
+// ParseChat streams the messages of a ChatGPT/Claude conversations.json or a
+// Markdown file to emit (conversation title, role, text, time). Shared by the
+// knowledge import and the memory distillation inbox (0.11.3 item 8).
+func ParseChat(lr io.Reader, format string, emit func(title, role, text string, at time.Time) error) error {
+	switch format {
+	case "markdown":
+		scanner := bufio.NewScanner(lr)
+		scanner.Buffer(make([]byte, 4096), 32768)
+		var chunk strings.Builder
+		privateKey := false
+		for scanner.Scan() {
+			line := scanner.Text()
+			if privateKey {
+				if strings.Contains(line, "-----END") && strings.Contains(line, "PRIVATE KEY-----") {
+					privateKey = false
+				}
+				continue
+			}
+			if strings.Contains(line, "-----BEGIN") && strings.Contains(line, "PRIVATE KEY-----") {
+				line = "[REDACTED PRIVATE KEY]"
+				privateKey = !strings.Contains(scanner.Text(), "-----END")
+			}
+			if chunk.Len()+len(line)+1 > 30000 {
+				if e := emit("Markdown", "unknown", chunk.String(), time.Time{}); e != nil {
+					return e
+				}
+				chunk.Reset()
+			}
+			chunk.WriteString(line)
+			chunk.WriteByte('\n')
+		}
+		if e := scanner.Err(); e != nil {
+			return ErrLimit
+		}
+		if e := emit("Markdown", "unknown", chunk.String(), time.Time{}); e != nil {
+			return e
+		}
+	case "chatgpt", "claude":
+		dec := json.NewDecoder(lr)
+		token, e := dec.Token()
+		if e != nil || token != json.Delim('[') {
+			return ErrInvalid
+		}
+		for dec.More() {
+			var c chatConversation
+			if e = dec.Decode(&c); e != nil {
+				return ErrInvalid
+			}
+			if format == "claude" {
+				for _, m := range c.Messages {
+					text := m.Text
+					if text == "" {
+						for _, part := range m.Content {
+							if part.Type == "text" {
+								text += part.Text
+							}
+						}
+					}
+					if e = emit(c.Name, m.Sender, text, chatTime(m.CreatedAt, 0, c.CreatedAt, c.CreateTime)); e != nil {
+						return e
+					}
+				}
+			} else {
+				// IDs are sorted so identical exports are deterministic across map iteration.
+				for _, id := range sortedChatKeys(c.Mapping) {
+					m := c.Mapping[id].Message
+					if m == nil {
+						continue
+					}
+					var text strings.Builder
+					for _, part := range m.Content.Parts {
+						var p string
+						if json.Unmarshal(part, &p) == nil {
+							text.WriteString(p)
+							text.WriteByte('\n')
+						}
+					}
+					if e = emit(c.Title, m.Author.Role, text.String(), chatTime("", m.CreateTime, c.CreatedAt, c.CreateTime)); e != nil {
+						return e
+					}
+				}
+			}
+		}
+		if _, e = dec.Token(); e != nil {
+			return ErrInvalid
+		}
+		if e = dec.Decode(new(any)); e != io.EOF {
+			return ErrInvalid
+		}
+	default:
+		return errors.New("chat format requires chatgpt/claude/markdown")
+	}
+	return nil
+}
+
 func sortedChatKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {

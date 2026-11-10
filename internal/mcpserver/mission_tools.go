@@ -22,7 +22,12 @@ import (
 	"mcpshka/internal/roadmaprun"
 )
 
-const missionLimit = 16
+// missionLimit items are shown, most urgent first; up to missionObserveCap
+// observations are evaluated so a cut list never hides a blocker (MCP-169).
+const (
+	missionLimit      = 16
+	missionObserveCap = 256
+)
 
 // Fixed, bounded sources only. No prompts, tails, tokens, owner identifiers or
 // raw errors leave this projection; status reads never reconcile ownership.
@@ -120,7 +125,7 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 			return
 		}
 		busy[o.Path] = true
-		if len(observations) < missionLimit {
+		if len(observations) < missionObserveCap {
 			observations = append(observations, o)
 		} else {
 			miss("observation_limit")
@@ -351,6 +356,7 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 	}
 	report := mission.Evaluate(now, observations, free, complete)
 	report.Incomplete = reasons
+	report.Trim(missionLimit)
 	return report, nil
 }
 

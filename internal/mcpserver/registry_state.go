@@ -62,6 +62,18 @@ func (s registrySnapshot) names() []string {
 	return out
 }
 
+// exposedNames are the names tools/list carries: hidden tools stay callable but
+// a client missing them is not stale.
+func (s registrySnapshot) exposedNames() []string {
+	out := []string{}
+	for _, name := range s.names() {
+		if !hiddenTool(name) {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 func (s registrySnapshot) schemas() map[string]string {
 	out := map[string]string{}
 	for name, t := range s.catalog {

@@ -91,22 +91,10 @@ type ServiceStatusInput struct {
 	Service string "json:\"service\" jsonschema:\"Allowlisted systemd .service unit name.\""
 }
 
-type ServiceRestartInput struct {
-	Service        string "json:\"service\" jsonschema:\"Mutation-allowlisted systemd .service unit name.\""
-	IdempotencyKey string "json:\"idempotency_key\" jsonschema:\"Required retry key so reconnects cannot restart a service twice.\""
-}
-
 type ServiceActionInput struct {
 	Service        string "json:\"service\" jsonschema:\"Mutation-allowlisted systemd .service unit name.\""
 	Action         string "json:\"action\" jsonschema:\"start, stop, or restart.\""
 	IdempotencyKey string "json:\"idempotency_key\" jsonschema:\"Required retry key for the exact service mutation.\""
-}
-
-type ServiceLogsInput struct {
-	Service      string "json:\"service\" jsonschema:\"Allowlisted systemd .service unit name.\""
-	SinceSeconds int64  "json:\"since_seconds,omitempty\" jsonschema:\"Lookback window in seconds; defaults to 900 and is capped at 86400.\""
-	Lines        int    "json:\"lines,omitempty\" jsonschema:\"Maximum journal lines; defaults to 100 and is capped at 500.\""
-	MaxBytes     int    "json:\"max_bytes,omitempty\" jsonschema:\"Maximum returned journal bytes; defaults to 32768 and is capped at 65536.\""
 }
 
 type JournalReadInput struct {
@@ -135,11 +123,6 @@ type DockerLogsInput struct {
 	SinceSeconds int64  "json:\"since_seconds,omitempty\" jsonschema:\"Lookback window in seconds; defaults to 900 and is capped at 86400.\""
 	Lines        int    "json:\"lines,omitempty\" jsonschema:\"Maximum log lines; defaults to 100 and is capped at 500.\""
 	MaxBytes     int    "json:\"max_bytes,omitempty\" jsonschema:\"Maximum returned log bytes; defaults to 32768 and is capped at 32768. Each record is capped at 4096 bytes.\""
-}
-
-type DockerRestartInput struct {
-	Container      string "json:\"container\" jsonschema:\"Docker container name from the mutation allowlist.\""
-	IdempotencyKey string "json:\"idempotency_key\" jsonschema:\"Required retry key so reconnects cannot restart a container twice.\""
 }
 
 type DockerActionInput struct {

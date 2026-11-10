@@ -8,7 +8,7 @@ import "testing"
 // plan-bound tools keep their own per-plan confirmation.
 func TestEverydayChainNeedsAtMostOneFaceID(t *testing.T) {
 	c := catalogClient(t, nil)
-	chain := []string{"fs_read", "service_logs", "fs_patch", "ha_check_config", "service_restart", "docker_restart", "ha_entity_update"}
+	chain := []string{"fs_read", "journal_read", "fs_patch", "ha_check_config", "service_action", "docker_action", "ha_entity_update"}
 	prompts := 0
 	for _, tool := range chain {
 		r := catalogCall(t, c, "admin_coverage", map[string]any{"tool": tool})

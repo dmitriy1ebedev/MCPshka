@@ -18,6 +18,8 @@ type ImportReport struct {
 	Records   int      `json:"records"`
 	Changed   int      `json:"changed"`
 	Recall3   float64  `json:"recall_at_3"`
+	Archived  int      `json:"archived,omitempty"` // older log sections kept as kind archive, not probed
+	Closed    int      `json:"closed,omitempty"`   // records of these files no longer in the source
 	Misses    []string `json:"misses,omitempty"`
 	Skipped   []string `json:"skipped,omitempty"`
 	SourceDir string   `json:"source_dir"`
@@ -26,13 +28,21 @@ type ImportReport struct {
 // Claude Code memory types → record kinds.
 var mdKind = map[string]string{"user": "fact", "feedback": "decision", "project": "fact", "reference": "note"}
 
-type mdPart struct{ title, body, probe, source string }
+type mdPart struct {
+	title, body, probe, source string
+	section                    int
+}
 
 // ImportMarkdown imports a Claude Code style memory directory: one fact per
 // file with name/description/type frontmatter; long logs are cut at "## "
 // sections and then at paragraphs so no text is lost.
 func (s *Store) ImportMarkdown(ctx context.Context, dir, project string) (ImportReport, error) {
 	rep := ImportReport{SourceDir: dir}
+	// An unreadable directory is an error, never "0 files" (MCP-168: the
+	// service user could not read /root/.claude and reported success).
+	if _, err := os.ReadDir(dir); err != nil {
+		return rep, fmt.Errorf("memory import: %w", err)
+	}
 	files, err := filepath.Glob(filepath.Join(dir, "*.md"))
 	if err != nil {
 		return rep, err
@@ -59,18 +69,44 @@ func (s *Store) ImportMarkdown(ctx context.Context, dir, project string) (Import
 			kind = "note"
 		}
 		rep.Files++
-		for _, p := range splitMarkdown(name, meta["description"], body) {
-			rec, changed, err := s.Write(ctx, Record{Kind: kind, Project: project, Title: p.title, Body: p.body, Source: "claude-memory:" + name + p.source, Tags: []string{name}})
+		parts := splitMarkdown(name, meta["description"], body)
+		last := 0
+		for _, p := range parts {
+			last = max(last, p.section)
+		}
+		kept := []string{}
+		isLog := strings.Contains(name, "checkpoint") || strings.Contains(name, "log")
+		for _, p := range parts {
+			k := kind
+			// A log (checkpoint, journal) keeps only its newest section
+			// current; older sections are history (0.11.3 item 3).
+			if isLog && p.section < last {
+				k = "archive"
+			}
+			rec, changed, err := s.Write(ctx, Record{Kind: k, Project: project, Title: p.title, Body: p.body, Source: "claude-memory:" + name + p.source, Tags: []string{name}})
 			if err != nil {
 				rep.Skipped = append(rep.Skipped, p.title+": "+err.Error())
 				continue
 			}
 			rep.Records++
+			kept = append(kept, lit(rec.ID))
 			if changed {
 				rep.Changed++
 			}
+			if k == "archive" {
+				rep.Archived++
+				continue
+			}
 			probes = append(probes, probe{rec.ID, p.probe, p.title})
 		}
+		n, err := s.closeOthers(ctx, "claude-memory:"+name, kept)
+		if err != nil {
+			return rep, err
+		}
+		rep.Closed += n
+	}
+	if rep.Files == 0 {
+		return rep, fmt.Errorf("memory import: no *.md memory files in %s", dir)
 	}
 	found := 0
 	for _, p := range probes {
@@ -89,6 +125,23 @@ func (s *Store) ImportMarkdown(ctx context.Context, dir, project string) (Import
 		rep.Recall3 = float64(found) / float64(len(probes))
 	}
 	return rep, nil
+}
+
+// closeOthers ends the current own records of one source file that this
+// import did not write again (renamed or re-cut sections), so stale chunks
+// stop answering; their history stays.
+func (s *Store) closeOthers(ctx context.Context, source string, kept []string) (int, error) {
+	now := s.now().UTC()
+	cond := "origin='own' AND valid_to IS NULL AND (source=" + lit(source) + " OR substr(source,1," + fmt.Sprint(len(source)+1) + ")=" + lit(source+"#") + ")"
+	if len(kept) > 0 {
+		cond += " AND id NOT IN (" + strings.Join(kept, ",") + ")"
+	}
+	rows, err := s.exec(ctx, "UPDATE mem SET valid_to="+litTime(&now)+" WHERE "+cond+";\nSELECT changes() AS n;")
+	if err != nil || len(rows) != 1 {
+		return 0, err
+	}
+	n, _ := rows[0]["n"].(float64)
+	return int(n), nil
 }
 
 // frontmatter reads the simple YAML header (top-level and metadata.* keys).
@@ -149,7 +202,7 @@ func splitMarkdown(name, desc, body string) []mdPart {
 			if len(t) > maxTitle {
 				t = truncate(t, maxTitle)
 			}
-			out = append(out, mdPart{title: t, body: c, probe: firstLine(c), source: fmt.Sprintf("#%d.%d", i, j+1)})
+			out = append(out, mdPart{title: t, body: c, probe: firstLine(c), source: fmt.Sprintf("#%d.%d", i, j+1), section: i})
 		}
 	}
 	return out

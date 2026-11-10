@@ -18,6 +18,7 @@ import (
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectprofile"
 	"mcpshka/internal/roadmapscan"
+	"mcpshka/internal/roadmapstyle"
 	"mcpshka/internal/workflow"
 )
 
@@ -41,6 +42,7 @@ type ProjectContext struct {
 	Revision                 string                `json:"revision,omitempty"`
 	Git                      gitops.StatusResult   `json:"git"`
 	Roadmap                  *roadmapscan.Snapshot `json:"roadmap,omitempty"`
+	RoadmapStyle             []string              `json:"roadmap_style,omitempty"` // deviations from the shared ROADMAP template and spelling
 	CurrentItem              *roadmapscan.Phase    `json:"current_item,omitempty"`
 	Claim                    *ProjectClaim         `json:"claim,omitempty"`
 	Profile                  string                `json:"profile,omitempty"`
@@ -135,6 +137,7 @@ func projectContext(m *jobs.Manager, in ProjectContextInput) (ProjectContext, er
 	if err == nil {
 		out.Roadmap = &scan
 		out.CurrentItem = scan.Next
+		out.RoadmapStyle = roadmapstyle.CheckFile(out.Root, 10)
 	} else if in.ExpectedRoadmapSHA != "" || !errors.Is(err, os.ErrNotExist) {
 		return out, err
 	} else {

@@ -273,9 +273,9 @@ def main():
         git_diff = client.call("git_diff", {"path": "/root/repos/mcpshka", "cached": False, "context_lines": 0, "limit": 4096})
         if git_diff.get("trust") != "UNTRUSTED":
             raise AssertionError("git_diff missing UNTRUSTED label: %r" % git_diff.get("trust"))
-        service_logs = client.call("service_logs", {"service": "mcpshka.service", "since_seconds": 60, "lines": 5, "max_bytes": 4096})
-        if service_logs.get("trust") != "UNTRUSTED":
-            raise AssertionError("service_logs missing UNTRUSTED label: %r" % service_logs.get("trust"))
+        journal = client.call("journal_read", {"service": "mcpshka.service", "since_seconds": 60, "lines": 5, "max_bytes": 4096})
+        if journal.get("trust") != "UNTRUSTED":
+            raise AssertionError("journal_read missing UNTRUSTED label: %r" % journal.get("trust"))
         pass_line("trust-labels", "fs/git/journal=UNTRUSTED")
         patched = client.call(
             "fs_patch",

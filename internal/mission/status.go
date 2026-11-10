@@ -4,6 +4,7 @@ package mission
 import (
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
@@ -56,6 +57,7 @@ type Report struct {
 	Truncated                 bool        `json:"truncated"`
 	Incomplete                []string    `json:"incomplete,omitempty"` // why Truncated: which source was unreadable
 	Archived                  int         `json:"archived,omitempty"`
+	Omitted                   int         `json:"omitted,omitempty"` // items evaluated but cut from the list (least urgent)
 	Items                     []Item      `json:"items"`
 }
 
@@ -137,4 +139,23 @@ func ProjectRoot(projects, workdir string) (string, bool) {
 	}
 	name, _, _ := strings.Cut(rel, string(os.PathSeparator))
 	return filepath.Join(projects, name), true
+}
+
+// Trim keeps the n most urgent items (degraded, then unknown, then ok, newest
+// evidence first inside a state) and counts the rest in Omitted. State was
+// already computed from every item, so a cut list hides nothing urgent.
+func (r *Report) Trim(n int) {
+	if len(r.Items) <= n {
+		return
+	}
+	rank := map[string]int{"degraded": 0, "unknown": 1, "ok": 2}
+	sort.SliceStable(r.Items, func(i, j int) bool {
+		a, b := r.Items[i], r.Items[j]
+		if rank[a.State] != rank[b.State] {
+			return rank[a.State] < rank[b.State]
+		}
+		return a.EvidenceAge != nil && (b.EvidenceAge == nil || *a.EvidenceAge < *b.EvidenceAge)
+	})
+	r.Omitted += len(r.Items) - n
+	r.Items = r.Items[:n]
 }

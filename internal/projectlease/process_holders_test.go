@@ -116,7 +116,7 @@ func TestHolderNamesTheSystemService(t *testing.T) {
 			t.Fatalf("%q: %q", cg, got)
 		}
 	}
-	if got := holderRecommendation(ProcessHolder{Command: "node", Reference: "fd/9", Unit: "dc.service"}); !strings.Contains(got, "service_restart dc.service") {
+	if got := holderRecommendation(ProcessHolder{Command: "node", Reference: "fd/9", Unit: "dc.service"}); !strings.Contains(got, "service_action restart dc.service") {
 		t.Fatal(got)
 	}
 }

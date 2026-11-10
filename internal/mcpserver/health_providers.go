@@ -34,7 +34,7 @@ func providerHealthProbes(r *toolRegistry, m *jobs.Manager, run healthBrokerRunn
 		}},
 		{Name: "capability_catalog", NextSafeAction: healthAction("client_catalog_status", map[string]any{}), Read: func(ctx context.Context) (healthlayer.Sample, error) {
 			view := r.snapshotRegistry()
-			h := r.clients.health(view.names(), view.schemas(), view.revision)
+			h := r.clients.health(view.exposedNames(), view.schemas(), view.revision)
 			index, err := knowledgeops.IndexStatus(ctx, m)
 			h.IndexStaleness = "unknown"
 			if err == nil && !index.CapturedAt.IsZero() {

@@ -218,7 +218,7 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 		}
 		out.BackendHealthy = bootstrapBackendHealthy(out.Readiness)
 		if r.clients != nil && req != nil {
-			out.ClientSnapshot = r.clients.hint(req.Session, view.names(), view.schemas())
+			out.ClientSnapshot = r.clients.hint(req.Session, view.exposedNames(), view.schemas())
 		}
 		return nil, out, nil
 	})

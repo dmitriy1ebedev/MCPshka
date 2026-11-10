@@ -17,6 +17,17 @@ import (
 
 func catalogClient(t *testing.T, identity *authn.Identity) *mcp.ClientSession {
 	t.Helper()
+	return newCatalogClient(t, identity, false)
+}
+
+// fullCatalogClient lists the whole registry, hidden tools included.
+func fullCatalogClient(t *testing.T) *mcp.ClientSession {
+	t.Helper()
+	return newCatalogClient(t, nil, true)
+}
+
+func newCatalogClient(t *testing.T, identity *authn.Identity, full bool) *mcp.ClientSession {
+	t.Helper()
 	p := policy.Default()
 	p.AllowedWorkdirs = []string{t.TempDir()}
 	m, err := jobs.New(t.TempDir(), p)
@@ -27,6 +38,9 @@ func catalogClient(t *testing.T, identity *authn.Identity) *mcp.ClientSession {
 	ctx := context.Background()
 	if identity != nil {
 		ctx = authn.WithIdentity(ctx, *identity)
+	}
+	if full {
+		ctx = context.WithValue(ctx, fullCatalogKey{}, true)
 	}
 	st, ct := mcp.NewInMemoryTransports()
 	ss, err := s.Connect(ctx, st, nil)
@@ -60,7 +74,7 @@ func catalogTools(t *testing.T, c *mcp.ClientSession) []*mcp.Tool {
 }
 
 func TestCapabilityCatalogCompletenessAndBudget(t *testing.T) {
-	c := catalogClient(t, nil)
+	c := fullCatalogClient(t)
 	tools := catalogTools(t, c)
 	boot := catalogCall(t, c, "capabilities_bootstrap", map[string]any{})
 	if int(boot["registered_count"].(float64)) != len(tools) {
@@ -188,7 +202,7 @@ func TestCapabilityRevisionTracksAuthorizationAndPolicy(t *testing.T) {
 }
 
 func TestCapabilityAliasesReferenceRegisteredActions(t *testing.T) {
-	c := catalogClient(t, nil)
+	c := fullCatalogClient(t)
 	names := map[string]bool{}
 	for _, tool := range catalogTools(t, c) {
 		names[tool.Name] = true

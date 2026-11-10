@@ -1,4 +1,4 @@
-Разработку ведёшь ты, ИИ в этом чате: читай и правь код инструментами MCPshka (`project_context`, `fs_read`/`fs_patch`/`fs_write`, `project_commit`, `project_test`, `phase_gate`, выпуск — `topic=release`), цикл — `mcpshka_guide topic=roadmap`. Агенты Codex/Claude (`agent_task`, `roadmap_run`) — необязательные помощники: запускай их только по прямому указанию человека; их отсутствие или запрет — не блокер.
+Разработку ведёшь ты, ИИ в этом чате: читай и правь код инструментами MCPshka (`project_context`, `fs_read`/`fs_patch`/`fs_write`, `project_commit`, `project_test`, `phase_gate`, выпуск — `topic=release`), цикл — `mcpshka_guide topic=roadmap`. Агенты Codex/Claude (`agent_task`, `roadmap_run`) — необязательные помощники: запускай их только по прямому указанию человека; их отсутствие или запрет — не блокер. Человек пишет «вспомни», «поищи в базе (знаний)», «мы уже находили/решали», «как в прошлый раз» — до ответа вызови `memory_recall` с его словами и опирайся на найденное (источник, дата); новое решение запиши `memory_write` с `questions` — как человек спросит о нём.
 
 # Правила ИИ в MCPshka
 

@@ -111,6 +111,13 @@ func Night(dir string, report func(string)) {
 				if err != nil {
 					line = err.Error()
 				}
+				// New chat exports in memory-inbox are cut into chunks for
+				// distillation (0.11.3 item 8).
+				ctx, cancel = context.WithTimeout(context.Background(), 2*time.Minute)
+				if in, err := s.InboxScan(ctx); err == nil && in.Files > 0 {
+					line += fmt.Sprintf("; inbox +%d files, pending %d", in.Files, in.Pending)
+				}
+				cancel()
 				report(line)
 			}
 		}

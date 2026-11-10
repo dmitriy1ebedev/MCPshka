@@ -90,31 +90,4 @@ func registerDockerTools(registry *toolRegistry, d *serverDeps) {
 		}
 		return nil, out, err
 	})
-
-	addTool(registry, &mcp.Tool{
-		Name:        "docker_restart",
-		Description: "Restart one explicitly restart-allowlisted Docker container and return compact state. Requires idempotency.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in DockerRestartInput) (*mcp.CallToolResult, dockerops.Status, error) {
-		if strings.TrimSpace(in.IdempotencyKey) == "" {
-			return nil, dockerops.Status{}, errors.New("idempotency_key is required for docker_restart")
-		}
-		payload := struct {
-			Container string
-		}{Container: in.Container}
-		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "docker_restart", payload, func() (dockerops.Status, error) {
-			return dockerService.Restart(ctx, in.Container)
-		})
-		if logger := manager.AuditLogger(); logger != nil {
-			result := "restart_ok"
-			if err != nil {
-				result = err.Error()
-			}
-			_ = logger.Log(audit.Event{
-				Type: "docker_restart", Result: result,
-				Details: map[string]any{"container": in.Container},
-			})
-		}
-		return nil, out, err
-	})
 }

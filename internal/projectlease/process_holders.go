@@ -163,7 +163,7 @@ func holderRecommendation(h ProcessHolder) string {
 	case h.Reference == "maps":
 		return "process executes or maps a repository file; stop it"
 	case h.Unit != "":
-		return "service " + h.Unit + " holds a repository file open for writing or as a directory; restart it (service_restart " + h.Unit + ")"
+		return "service " + h.Unit + " holds a repository file open for writing or as a directory; restart it (service_action restart " + h.Unit + ")"
 	default:
 		return "process holds an open repository file; close it or stop the process"
 	}

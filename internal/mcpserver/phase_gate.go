@@ -18,7 +18,9 @@ import (
 
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/memory"
 	"mcpshka/internal/projectci"
+	"mcpshka/internal/roadmapstyle"
 )
 
 // The phase gate turns facts into one verdict so a chat never re-derives
@@ -233,6 +235,13 @@ func evaluatePhaseGate(git *gitops.Service, manager *jobs.Manager, in PhaseGateI
 		}
 	}
 	add(*local)
+	if pass, detail, ok := memory.Gate(manager.StateDir(), st.Root); ok { // 0.11.3 item 1
+		add(PhaseGateCheck{Name: "memory_exam", Status: map[bool]string{true: "PASS", false: "FAIL"}[pass], Detail: detail})
+	}
+	if style := roadmapstyle.CheckFile(st.Root, 10); len(style) > 0 {
+		// WARN never blocks: the shared template is adopted project by project.
+		add(PhaseGateCheck{Name: "roadmap_style", Status: "WARN", Detail: strings.Join(style, "; ")})
+	}
 
 	if in.Phase != "" {
 		add(phaseCheckpointCheck(git, manager, st, head, in.Phase, testsPassed))

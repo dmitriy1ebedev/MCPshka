@@ -216,7 +216,7 @@ func (c *Client) CallService(ctx context.Context, domain, service string, data m
 		return CallResult{}, errors.New("invalid domain or service")
 	}
 	if domain == "homeassistant" && (service == "stop" || service == "restart") {
-		return CallResult{}, errors.New("stopping or restarting Home Assistant is an owner action; use docker_restart homeassistant")
+		return CallResult{}, errors.New("stopping or restarting Home Assistant is an owner action; use docker_action restart homeassistant")
 	}
 	if data == nil {
 		data = map[string]any{}

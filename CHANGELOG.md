@@ -5,6 +5,25 @@
 
 ## [Unreleased]
 
+## [0.11.3] — 2026-11-10
+
+### Добавлено
+- Экзамен памяти (65 вопросов в бинарнике): `mcpshka memory-eval`, проверка `memory_exam` в `phase_gate` (R@1 ≥ 0,85, R@3 ≥ 0,95).
+- Вопросы-синонимы к записям: `memory_write record.questions` и `question_sets`, `memory_recall without_questions`, `mcpshka memory-questions`.
+- Поиск по смыслу: векторы слов navec (обучены вне H96), `mcpshka memory-vectors`, слияние со словами через RRF.
+- MCPshka слышит «вспомни / поищи в базе»: правило в инструкциях сервера и `topic=rules`, хук Claude Code `packaging/claude/`.
+- Выжимка архивов чатов: `memory-inbox` → куски → `memory_recall inbox=true` → `memory_write`, `mcpshka memory-inbox`, покрытие в `memory-brief`.
+- Единый шаблон ROADMAP и словарь терминов (`roadmapstyle`): `project_context.roadmap_style`, `phase_gate roadmap_style` (WARN), орфография документов в CI.
+
+### Изменено
+- MCP-163: дубли `docker_restart`, `service_restart`, `service_logs` удалены (→ `docker_action`/`service_action action=restart`, `journal_read`); 37 не используемых инструментов убраны из `tools/list` (вызываются по имени, `tool_invoke`, `tool_resolve`); бюджет каталога 250.
+- Память: веса колонок BM25, RRF k=4, стоп-слова и словарь владельца («мспишка», «лиз», «гит», «фейс айди»…); экзамен R@1 0,62 → 0,877, R@3 0,86 → 0,985.
+- Старые разделы журналов в памяти — вид `archive`; повторный импорт закрывает исчезнувшие разделы.
+
+### Исправлено
+- MCP-168: `memory-import` из недоступного или пустого каталога — ошибка, а не «0 файлов».
+- MCP-169: `mission_status` показывает 16 самых срочных из 256 наблюдений (`omitted`), а не `unknown` при переполнении. Подробно: `docs/releases/RELEASE_0.11.3.md`.
+
 ## [0.11.2] — 2026-11-10
 
 ### Добавлено

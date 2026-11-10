@@ -725,7 +725,7 @@ func (s *Service) StatusAllowed(name string) bool {
 	return ok
 }
 
-// RestartAllowed reports whether service_restart may act on name.
+// RestartAllowed reports whether a restart (service_action) may act on name.
 func (s *Service) RestartAllowed(name string) bool {
 	_, ok := s.restartAllowed[name]
 	return ok

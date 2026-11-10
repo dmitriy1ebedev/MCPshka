@@ -147,6 +147,14 @@ func memoryUpload(ctx context.Context, st *memory.Store, id string, seq, total i
 		out["import"] = rep
 		return out, err
 	}
+	if ext := strings.ToLower(filepath.Ext(base)); ext == ".json" || ext == ".zip" {
+		rep, err := st.InboxScan(ctx)
+		out["inbox"] = rep
+		if err == nil {
+			out["next"] = "архив чата нарезан: попросите ИИ «выжми архив чатов в память» (memory_recall inbox=true)"
+		}
+		return out, err
+	}
 	out["next"] = "файл ждёт разбора: попросите ИИ «разбери загрузку в память»"
 	return out, nil
 }

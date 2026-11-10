@@ -80,6 +80,9 @@ func (c *clientCatalog) middleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return c.middlewareFor("")(next)
 }
 
+// fullCatalogKey on a session context lists hidden tools too (catalog lints).
+type fullCatalogKey struct{}
+
 func (c *clientCatalog) middlewareFor(surface string) func(mcp.MethodHandler) mcp.MethodHandler {
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
@@ -88,6 +91,15 @@ func (c *clientCatalog) middlewareFor(surface string) func(mcp.MethodHandler) mc
 				return res, err
 			}
 			list, ok := res.(*mcp.ListToolsResult)
+			if ok && surface == "" && ctx.Value(fullCatalogKey{}) == nil {
+				shown := make([]*mcp.Tool, 0, len(list.Tools))
+				for _, t := range list.Tools {
+					if !hiddenTool(t.Name) {
+						shown = append(shown, t)
+					}
+				}
+				list.Tools = shown // a new slice: the SDK may share the old backing array
+			}
 			ss, client, version := sessionClient(req.GetSession())
 			if !ok || ss == nil {
 				return res, err
@@ -358,6 +370,6 @@ func registerClientCatalogTool(r *toolRegistry) {
 		Description: "Which MCP clients (ChatGPT, Claude, Codex…) fetched tools/list, when, and which tools each client's last listing lacks. Use it to prove a connector refresh worked or to see why a chat agent cannot find a tool.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, _ EmptyInput) (*mcp.CallToolResult, ClientCatalogStatus, error) {
-		return nil, r.clients.status(r.capabilityNames(), r.capabilitySchemas()), nil
+		return nil, r.clients.status(r.snapshotRegistry().exposedNames(), r.capabilitySchemas()), nil
 	})
 }

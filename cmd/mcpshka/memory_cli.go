@@ -1,0 +1,146 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"mcpshka/internal/memory"
+)
+
+// memoryCommand runs the memory CLI (state dir: MCPSHKA_STATE_DIR, default
+// the jobs.Manager state dir):
+//
+//	memory-import DIR [PROJECT]   Claude Code memory → MCPshka with coverage
+//	memory-brief                  one MOTD/hook line
+//	memory-consolidate            fold duplicates, write day/week summaries
+//	memory-eval                   grade recall on the built-in exam (exit 1 below target)
+//	memory-vectors [NAVEC.tar]    build the meaning table (downloads the pinned pack) and reindex
+//	memory-questions FILE.json    {"<source>": ["question", …]} → recall questions, reindex
+//	memory-inbox                  cut new chat exports in memory-inbox into chunks; coverage
+//	memory-recall WORDS…          best three records (UserPromptSubmit hook of Claude Code)
+func memoryCommand(ctx context.Context, name string, args []string) {
+	dir := os.Getenv("MCPSHKA_STATE_DIR")
+	if dir == "" {
+		dir = "/var/lib/mcpshka/jobs" // jobs.Manager.StateDir
+	}
+	if name == "memory-brief" {
+		if line := memory.Brief(ctx, dir); line != "" {
+			fmt.Println(line)
+		}
+		return
+	}
+	st, err := memory.OpenExisting(dir)
+	if err == nil && (name == "memory-vectors" || name == "memory-questions" || name == "memory-inbox") {
+		st, err = memory.Open(dir) // schema upgrade before a reindex
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+	var out any
+	switch name {
+	case "memory-import":
+		if len(args) < 1 || len(args) > 2 {
+			log.Fatal("memory-import DIR [PROJECT]")
+		}
+		project := ""
+		if len(args) == 2 {
+			project = args[1]
+		}
+		out, err = st.ImportMarkdown(ctx, args[0], project)
+	case "memory-consolidate":
+		out, err = st.Consolidate(ctx)
+	case "memory-inbox":
+		out, err = st.InboxScan(ctx)
+	case "memory-recall":
+		hits, e := st.Recall(ctx, memory.Query{Text: strings.Join(args, " "), Limit: 3})
+		if e != nil {
+			log.Fatal(e)
+		}
+		for _, h := range hits {
+			body := []rune(strings.Join(strings.Fields(h.Body), " "))
+			fmt.Printf("- %s [%s, %s]: %s\n", h.Title, h.Source, h.ValidFrom.Format("2006-01-02"), string(body[:min(len(body), 300)]))
+		}
+		return
+	case "memory-eval":
+		exam, e := memory.BuiltinExam()
+		if e != nil {
+			log.Fatal(e)
+		}
+		rep, e := st.Eval(ctx, exam)
+		if e == nil && !rep.Pass {
+			_ = json.NewEncoder(os.Stdout).Encode(rep)
+			os.Exit(1)
+		}
+		out, err = rep, e
+	case "memory-vectors":
+		pack, fetched := "", len(args) == 0
+		if !fetched {
+			pack = args[0]
+		} else if pack, err = fetchNavec(ctx, dir); err != nil {
+			log.Fatal(err)
+		}
+		n, e := memory.BuildVectors(pack, dir)
+		if fetched {
+			_ = os.Remove(pack) // the 53 MB pack is not kept; the table is
+		}
+		if e == nil {
+			e = st.Reindex(ctx)
+		}
+		out, err = map[string]any{"words": n, "pack_sha256": memory.NavecSHA256}, e
+	case "memory-questions":
+		if len(args) != 1 {
+			log.Fatal("memory-questions FILE.json")
+		}
+		raw, e := os.ReadFile(args[0])
+		if e != nil {
+			log.Fatal(e)
+		}
+		sets := map[string][]string{}
+		if e := json.Unmarshal(raw, &sets); e != nil {
+			log.Fatal(e)
+		}
+		err = st.SetQuestions(ctx, sets)
+		out = map[string]int{"sources": len(sets)}
+	}
+	if err != nil {
+		log.Fatal(err)
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(out)
+}
+
+// fetchNavec downloads the pinned navec pack next to the memory; BuildVectors
+// checks its SHA-256.
+func fetchNavec(ctx context.Context, dir string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, memory.NavecURL, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("navec download: %s", resp.Status)
+	}
+	file := filepath.Join(dir, "navec.tar")
+	f, err := os.OpenFile(file, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return "", err
+	}
+	_, err = io.Copy(f, io.LimitReader(resp.Body, 64<<20))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return file, err
+}
