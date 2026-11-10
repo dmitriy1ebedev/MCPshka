@@ -92,3 +92,29 @@ func TestProvenanceAndAtomicImport(t *testing.T) {
 		t.Fatalf("%v %v", q, e)
 	}
 }
+
+func TestExportLessonsBackfill(t *testing.T) {
+	s, e := Open(filepath.Join(t.TempDir(), "store.json"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	lesson := Record{ID: "lesson-mcp-001", Kind: "lesson", Source: "issues/MCP-001", Scope: "mcpshka", Provenance: "issue_accept x", Timestamp: time.Now().UTC(), Fields: map[string]Field{"title": {Value: "MCP-001 · leases", Export: true}}}
+	private := lesson
+	private.ID, private.Source = "lesson-mcp-002", "issues/MCP-002"
+	private.Fields = map[string]Field{"title": {Value: "hidden", Export: false}}
+	for _, r := range []Record{lesson, private} {
+		if e = s.Add(r); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if n, e := s.ExportLessons(); e != nil || n != 1 {
+		t.Fatal("backfill", n, e)
+	}
+	if n, e := s.ExportLessons(); e != nil || n != 0 {
+		t.Fatal("second backfill must write nothing", n, e)
+	}
+	q, e := s.Search(context.Background(), Query{Text: "leases", Limit: 10})
+	if e != nil || len(q) != 1 || q[0].ID != "lesson-mcp-001" {
+		t.Fatal("lesson not searchable", q, e)
+	}
+}

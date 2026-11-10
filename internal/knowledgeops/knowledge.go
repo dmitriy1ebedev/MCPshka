@@ -185,6 +185,8 @@ func Reindex(ctx context.Context, m *jobs.Manager, in KnowledgeSearchInput) (*se
 	if e != nil {
 		return nil, IndexHealth{}, e
 	}
+	// Idempotent backfill: lessons from accepted issues become searchable.
+	_, _ = s.ExportLessons()
 	src := &searchindex.KnowledgeSource{Store: s}
 	i := &searchindex.Index{}
 	// The index always covers the whole store; max_records bounds the reply,

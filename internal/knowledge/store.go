@@ -301,6 +301,52 @@ func (s *Store) Add(r Record) error {
 		return nil
 	})
 }
+
+// ExportLessons makes lessons derived from accepted issues searchable. They
+// were written without ExportMetadata, so 149 of 293 records never reached
+// knowledge_search (0.11.0). Only lessons whose every field is exportable and
+// not secret are changed; a second call writes nothing.
+func (s *Store) ExportLessons() (int, error) {
+	pending := func(r Record) bool {
+		if r.Kind != "lesson" || !strings.HasPrefix(r.Source, "issues/") || r.ExportMetadata || len(r.Fields) == 0 {
+			return false
+		}
+		for _, f := range r.Fields {
+			if !f.Export || f.Secret {
+				return false
+			}
+		}
+		return true
+	}
+	m, _, e := s.load()
+	if e != nil {
+		return 0, e
+	}
+	n := 0
+	for _, r := range m {
+		if pending(r) {
+			n++
+		}
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	n = 0
+	e = s.change(func(m map[string]Record) error {
+		n = 0
+		for id, r := range m {
+			if pending(r) {
+				next := clone(r)
+				next.ExportMetadata = true
+				m[id] = withRevision(next, r, "update", "lesson metadata exportable (0.11.0)")
+				n++
+			}
+		}
+		return nil
+	})
+	return n, e
+}
+
 func (s *Store) Update(r Record) error {
 	r = normalize(r)
 	if e := valid(r); e != nil {

@@ -126,7 +126,7 @@ func issueLesson(i issues.Issue) string {
 		body = body[:6000] + "…"
 	}
 	rec := knowledge.Record{ID: id, Kind: "lesson", Source: "issues/" + i.ID, Scope: "mcpshka", Provenance: "issue_accept " + i.Acceptance.Evidence, Confidence: "verified", Freshness: "current", Timestamp: time.Now().UTC(),
-		EvidenceRefs: []string{i.Acceptance.Evidence},
+		ExportMetadata: true, EvidenceRefs: []string{i.Acceptance.Evidence},
 		Fields: map[string]knowledge.Field{
 			"title":   {Value: i.ID + " · " + i.Title, Export: true},
 			"problem": {Value: body, Export: true},
