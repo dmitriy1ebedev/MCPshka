@@ -274,6 +274,8 @@ var capabilityAliases = map[string]string{
 	"diag_release_status":  "DIAG release install status статус установки диаг",
 	"release_apply":        "install release apply upgrade deploy production установить релиз выкатить в прод обновить mcpshka",
 	"release_apply_status": "release apply install status установлен ли релиз статус установки",
+	"release_queue":        "autorelease queue ship build install verify выпусти сам автовыпуск поставь в очередь выпуска",
+	"release_queue_status": "autorelease progress статус автовыпуска как идёт выпуск",
 	"project_git_unlock":   "git index.lock stale unlock снять блокировку git",
 	"roadmap_run":          "night run autonomous roadmap ночной режим развивай проект до конца",
 	"roadmap_run_status":   "night run report journal утренний отчёт ночной прогон",

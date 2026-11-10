@@ -1,0 +1,143 @@
+package mcpserver
+
+import (
+	"context"
+	"encoding/json"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"mcpshka/internal/authn"
+	"mcpshka/internal/statestore"
+)
+
+// TestReleaseQueueDrivesWholeConveyor walks one release from the queue to a
+// verified install through fake tools, one step per tick, as the queuing owner.
+func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
+	db, err := statestore.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := authn.Identity{ID: "chat-owner", Source: "oauth", Role: "operator"}
+	commit := strings.Repeat("a", 40)
+	if _, err := releaseQueueMutate(db, owner, ReleaseQueueInput{Version: "0.11.2", Branch: "feat/0.11.2", Commit: commit, StoreID: strings.Repeat("b", 32)}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := releaseQueueMutate(db, owner, ReleaseQueueInput{Version: "0.11.2", Branch: "feat/0.11.2", Commit: strings.Repeat("c", 40), StoreID: strings.Repeat("b", 32)}, time.Now()); err == nil {
+		t.Fatal("a second commit for the same version must be refused")
+	}
+	shipCalls, applied, installed, faceID := 0, 0, false, false
+	var calls []string
+	w := &releaseWatcher{db: db, now: time.Now}
+	w.call = func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
+		if id, _ := authn.IdentityFromContext(ctx); id.ID != owner.ID {
+			t.Fatalf("%s called as %q", name, id.ID)
+		}
+		calls = append(calls, name)
+		switch name {
+		case "admin_session_status":
+			if !faceID {
+				return map[string]any{"state": "expired"}, nil
+			}
+			return map[string]any{"id": strings.Repeat("d", 32), "state": "active"}, nil
+		case "integration_ship":
+			shipCalls++
+			switch {
+			case args["approval_id"] == nil && shipCalls < 3:
+				return map[string]any{"stage": "CI_RUNNING"}, nil
+			case args["approval_id"] == nil:
+				return map[string]any{"stage": "READY_FOR_APPROVAL", "permit_id": "test-permit"}, nil
+			}
+			return map[string]any{"stage": "PUBLISHED", "done": true}, nil
+		case "integration_approve":
+			if args["permit_id"] != "test-permit" {
+				t.Fatalf("approve %v", args)
+			}
+			return map[string]any{"id": strings.Repeat("e", 64)}, nil
+		case "release_build_prepare":
+			return map[string]any{"state": "SEALED", "permit_id": "build-permit", "launch_id": "launch", "manifest": map[string]any{"source": map[string]any{"release_digest": "digest"}}}, nil
+		case "release_local":
+			if args["test_permit"] != "test-permit" || args["build_permit"] != "build-permit" {
+				t.Fatalf("local %v", args)
+			}
+			return map[string]any{"stage": "COLLECTING"}, nil
+		case "release_apply_status":
+			if installed {
+				return map[string]any{"state": "INSTALLED"}, nil
+			}
+			if applied > 0 {
+				installed = true
+				return map[string]any{"state": "APPLYING"}, nil
+			}
+			return map[string]any{"state": "NOT_STARTED"}, nil
+		case "release_apply":
+			applied++
+			return map[string]any{"state": "APPLYING"}, nil
+		case "project_verify":
+			return map[string]any{"ok": true, "rollback_version": "0.11.1"}, nil
+		}
+		t.Fatalf("unexpected tool %s", name)
+		return nil, nil
+	}
+	stage := func() releaseItem {
+		items, err := releaseQueueLoad(context.Background(), db)
+		if err != nil || len(items) != 1 {
+			t.Fatalf("%v %v", items, err)
+		}
+		return items[0]
+	}
+	w.tick(context.Background())
+	if it := stage(); it.Stage != "QUEUED" || !strings.Contains(it.Detail, "Face ID") {
+		t.Fatalf("without Face ID the release must wait: %+v", it)
+	}
+	faceID = true
+	for i := 0; i < 20 && stage().Stage != "DONE"; i++ {
+		w.tick(context.Background())
+	}
+	it := stage()
+	if it.Stage != "DONE" || applied != 1 || it.ApprovalID == "" {
+		t.Fatalf("release did not finish once: %+v applied=%d calls=%v", it, applied, calls)
+	}
+	raw, _ := json.Marshal(it.view())
+	if strings.Contains(string(raw), "oauth") {
+		t.Fatalf("view leaks identity details: %s", raw)
+	}
+	// A finished release is never driven again.
+	n := len(calls)
+	w.tick(context.Background())
+	if len(calls) != n {
+		t.Fatal("terminal release was stepped again")
+	}
+}
+
+func TestReleaseQueueStopsOnFailedTestAndCancel(t *testing.T) {
+	db, err := statestore.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := authn.Identity{ID: "chat-owner"}
+	in := ReleaseQueueInput{Version: "0.11.3", Branch: "feat/x", Commit: strings.Repeat("a", 40), StoreID: strings.Repeat("b", 32)}
+	if _, err := releaseQueueMutate(db, owner, in, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	w := &releaseWatcher{db: db, now: time.Now, call: func(_ context.Context, name string, _ map[string]any) (map[string]any, error) {
+		if name == "admin_session_status" {
+			return map[string]any{"id": strings.Repeat("d", 32), "state": "active"}, nil
+		}
+		return map[string]any{"stage": "TEST_FAILED", "detail": "sealed test FAILED"}, nil
+	}}
+	w.tick(context.Background())
+	w.tick(context.Background())
+	items, _ := releaseQueueLoad(context.Background(), db)
+	if items[0].Stage != "FAILED" {
+		t.Fatalf("failed test must stop the release: %+v", items[0])
+	}
+	in.Version, in.Commit = "0.11.4", strings.Repeat("f", 40)
+	if _, err := releaseQueueMutate(db, owner, in, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := releaseQueueMutate(db, owner, ReleaseQueueInput{Action: "cancel", Version: "0.11.4"}, time.Now()); err != nil || v.Stage != "CANCELLED" {
+		t.Fatalf("cancel: %+v %v", v, err)
+	}
+}

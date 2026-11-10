@@ -135,6 +135,7 @@ var Contracts = map[string]mutationContract{
 	"agent_task_cancel":                 contract("state_status", "agent_task_status", "idempotency_key"),
 	"diag_release_apply":                contract("diag_release_status", "diag_release_status", "idempotency_key"),
 	"release_apply":                     contract("release_apply_status", "release_apply_status", "idempotency_key"),
+	"release_queue":                     contract("release_queue_status", "release_queue", "idempotency_key"),
 	"project_repo_adopt":                contract("project_repo_preview", "project_repo_preview", "idempotency_key"),
 	"browser_run":                       contract("job_status", "job_cancel", "idempotency_key"),
 	"project_commit":                    contract("project_lease_status", "project_lease_status", "idempotency_key"),
