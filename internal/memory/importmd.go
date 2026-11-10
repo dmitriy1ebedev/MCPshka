@@ -118,10 +118,11 @@ func splitMarkdown(name, desc, body string) []mdPart {
 	if probe == "" {
 		probe = title
 	}
+	// The description is the file's own summary: keep it searchable.
+	if desc != "" && len(desc)+len(body)+2 <= maxBody {
+		body = strings.TrimSpace(desc + "\n\n" + body)
+	}
 	if len(body) <= maxBody {
-		if body == "" {
-			body = desc
-		}
 		return []mdPart{{title: title, body: body, probe: probe}}
 	}
 	out, seen := []mdPart{}, map[string]int{}

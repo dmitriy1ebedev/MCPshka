@@ -44,7 +44,7 @@ const (
 	maxTitle = 300
 	maxBody  = 4000
 	maxTags  = 16
-	rrfK     = 60.0
+	rrfK     = 10.0 // low k: rank matters more than kind/canon multipliers
 	// Candidates per index before fusion; the reply is cut to Limit.
 	candidates = 50
 )
@@ -466,7 +466,7 @@ SELECT m.*, w.r AS wr, t.r AS tr FROM mem m LEFT JOIN w ON w.rid=m.rid LEFT JOIN
 		}
 		score *= kindWeight[r.Kind]
 		if r.Canon {
-			score *= 1.2
+			score *= 1.1
 			why = append(why, "канон")
 		}
 		if q.Project != "" && strings.EqualFold(q.Project, r.Project) {

@@ -352,7 +352,7 @@ func main() {
 		}
 		dir := os.Getenv("MCPSHKA_STATE_DIR")
 		if dir == "" {
-			dir = "/var/lib/mcpshka"
+			dir = "/var/lib/mcpshka/jobs" // jobs.Manager.StateDir
 		}
 		st, err := memory.OpenExisting(dir)
 		if err != nil {
@@ -370,7 +370,7 @@ func main() {
 	case "memory-brief":
 		dir := os.Getenv("MCPSHKA_STATE_DIR")
 		if dir == "" {
-			dir = "/var/lib/mcpshka"
+			dir = "/var/lib/mcpshka/jobs" // jobs.Manager.StateDir
 		}
 		if line := memory.Brief(ctx, dir); line != "" {
 			fmt.Println(line)
