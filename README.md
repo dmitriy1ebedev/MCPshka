@@ -5,7 +5,11 @@ MCPshka is a small remote-control agent for AI clients and personal automation.
 The goal is not to clone a general remote desktop product. The goal is to provide a predictable, bounded and auditable control plane for Linux hosts, especially small always-on ARM64 systems.
 
 
-## Текущий выпуск: 0.9.9 (2026-11-09)
+## Текущий выпуск: 0.11.2 (2026-11-10)
+
+- **Сам выпускает**: `release_queue(version, branch, commit, store_id)` — дальше сервер сам ведёт CI, вливание, сборку, установку и проверку в Face ID-окне, ход — `release_queue_status`, итог — в памяти и MOTD. **Память** (0.11.x): `memory_write`/`memory_recall`/напоминания, страница «Память», ночная консолидация и сводка дня в SessionStart. [docs/releases/RELEASE_0.11.2.md](docs/releases/RELEASE_0.11.2.md).
+
+### Ранее: 0.9.9 (2026-11-09)
 
 - **ИИ держит задачу сам**: `forge_ci mode=wait` ждёт CI проекта одним заданием, правила гайда согласованы — чат не останавливается на каждом прогоне. **Дом важнее тяжёлого**: Zigbee/MQTT получают CPU первыми, при их сбое тяжёлая очередь ждёт. [docs/releases/RELEASE_0.9.9.md](docs/releases/RELEASE_0.9.9.md).
 - **Тяжёлое — вне H96** (0.9.8): CI GitVerse любого проекта (`forge_ci path=`, повтор `mode=rerun`), раннеры в облачных IDE (подключение одной строкой со страницы «Раннеры»), `phase_gate` сам называет следующий тест вне H96. Гайд — `mcpshka_guide topic=runners`; выпуск — [docs/releases/RELEASE_0.9.8.md](docs/releases/RELEASE_0.9.8.md).

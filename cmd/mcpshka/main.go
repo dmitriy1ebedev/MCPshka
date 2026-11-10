@@ -375,6 +375,20 @@ func main() {
 		if line := memory.Brief(ctx, dir); line != "" {
 			fmt.Println(line)
 		}
+	case "memory-consolidate":
+		dir := os.Getenv("MCPSHKA_STATE_DIR")
+		if dir == "" {
+			dir = "/var/lib/mcpshka/jobs" // jobs.Manager.StateDir
+		}
+		st, err := memory.OpenExisting(dir)
+		if err != nil {
+			log.Fatal(err)
+		}
+		rep, err := st.Consolidate(ctx)
+		if err != nil {
+			log.Fatal(err)
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(rep)
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:

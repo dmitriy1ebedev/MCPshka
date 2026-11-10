@@ -144,6 +144,10 @@ func Brief(ctx context.Context, dir string) string {
 		}
 		line += fmt.Sprintf(" · напомнить: %d — %s", len(due), strings.Join(titles, "; "))
 	}
+	// INDEX for a new chat: the last night's day summary in one line.
+	if sum, ok := s.LastSummary(ctx); ok {
+		line += " · " + sum.Title + ": " + clean(strings.ReplaceAll(sum.Body, "\n", " · "), 240)
+	}
 	return line
 }
 
