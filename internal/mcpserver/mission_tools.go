@@ -267,8 +267,7 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 						continue
 					}
 					if _, err := s.manager.Policy().CheckWorkdir(l.ProjectRoot); err != nil {
-						// A lease on a removed worktree blocks nothing; it is
-						// dropped with project_lease_admin_stale_release (MCP-167).
+						// MCP-167: a lease on a removed worktree blocks nothing.
 						if !errors.Is(err, os.ErrNotExist) {
 							complete = false
 						}

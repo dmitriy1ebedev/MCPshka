@@ -15,7 +15,7 @@ import (
 // budget is raised in the same change, with the reason in the commit: first
 // look for an existing tool to extend (owner, 08.11: no useless or dead-end
 // tools). Lowering it after removing a duplicate is always welcome.
-const maxCatalogTools = 285 // +code_run (0.10.0 Code Mode: one read-only script replaces chains of calls; MCP-163 shrinks the families)
+const maxCatalogTools = 287 // +memory_write, memory_recall (0.11.0 unified memory; knowledge_* fold into them next); +code_run (0.10.0 Code Mode: one read-only script replaces chains of calls; MCP-163 shrinks the families)
 
 // dispatchers carry the contracts of the tools they call.
 var dispatchers = map[string]bool{"integration_ship": true, "tool_invoke": true}

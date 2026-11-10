@@ -128,3 +128,27 @@ func TestSyncDerivedIsWholeRebuild(t *testing.T) {
 		t.Fatalf("derived copy not replaced: %+v", hits)
 	}
 }
+
+func TestRecallAnyLanguage(t *testing.T) {
+	s := store(t)
+	ctx := context.Background()
+	for _, r := range []Record{
+		{Kind: "fact", Title: "路由器重启", Body: "路由器每天凌晨自动重启以清理内存", Source: "zh"},
+		{Kind: "fact", Title: "テレビ設定", Body: "テレビはYouTubeをVPN経由で再生します", Source: "ja"},
+		{Kind: "fact", Title: "Lüfter Steuerung", Body: "Der Lüfter schaltet sich bei hohen Temperaturen ein", Source: "de"},
+		{Kind: "fact", Title: "Backup schedule", Body: "Encrypted backups are uploaded nightly to the cloud", Source: "en"},
+	} {
+		if _, _, err := s.Write(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for q, want := range map[string]string{
+		"路由器 重启": "zh", "内存": "zh", "テレビ": "ja", "YouTube": "ja",
+		"Temperatur Lüftern": "de", "backup uploads": "en",
+	} {
+		hits, err := s.Recall(ctx, Query{Text: q})
+		if err != nil || len(hits) == 0 || hits[0].Source != want {
+			t.Fatalf("%q: want %s, got %+v %v", q, want, hits, err)
+		}
+	}
+}

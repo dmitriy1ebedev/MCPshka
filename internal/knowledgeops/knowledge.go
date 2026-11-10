@@ -10,6 +10,7 @@ import (
 	"mcpshka/internal/failure"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/knowledge"
+	"mcpshka/internal/memory"
 	"mcpshka/internal/searchindex"
 	"os"
 	"strings"
@@ -194,6 +195,7 @@ func Reindex(ctx context.Context, m *jobs.Manager, in KnowledgeSearchInput) (*se
 	if e = i.Reindex(ctx, src, 10000, searchindex.DefaultMaxBytes); e != nil {
 		return nil, IndexHealth{}, e
 	}
+	syncMemory(ctx, m, src)
 	h := IndexHealth{Trust: "UNTRUSTED", Health: i.Health(), SourceRevision: i.SourceRevision(), CapturedAt: time.Now().UTC()}
 	raw, _ := json.Marshal(h)
 	if e = m.Database().Put(indexHealthKey, raw); e != nil {
@@ -355,4 +357,29 @@ type CompatRequest struct {
 	ApprovalToken  string
 	PlanHash       string
 	IdempotencyKey string
+}
+
+// syncMemory mirrors searchable knowledge into the unified memory as a whole
+// rebuilt derived copy, so memory_recall covers it. Best effort: memory is
+// derived, a failure leaves the previous copy.
+func syncMemory(ctx context.Context, m *jobs.Manager, src *searchindex.KnowledgeSource) {
+	recs, err := src.Snapshot(ctx, 10000)
+	if err != nil {
+		return
+	}
+	mem, err := memory.Open(m.StateDir())
+	if err != nil {
+		return
+	}
+	items := make([]memory.Derived, 0, len(recs))
+	for _, r := range recs {
+		title := r.ID
+		for _, line := range strings.Split(r.Text, "\n") {
+			if v, ok := strings.CutPrefix(line, "title: "); ok {
+				title = v
+			}
+		}
+		items = append(items, memory.Derived{ID: r.ID, Kind: r.Kind, Project: r.Project, Title: title, Body: r.Text, Source: r.Source, Canon: r.Confidence == "verified", At: r.Timestamp})
+	}
+	_ = mem.SyncDerived(ctx, "knowledge", items)
 }

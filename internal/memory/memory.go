@@ -79,6 +79,7 @@ type Query struct {
 	Project string     `json:"project,omitempty"`
 	Limit   int        `json:"limit,omitempty" jsonschema:"1-20, default 5."`
 	AsOf    *time.Time `json:"as_of,omitempty" jsonschema:"Answer as of this time: superseded facts valid then are returned."`
+	Due     bool       `json:"due,omitempty" jsonschema:"List reminders whose time has come instead of searching."`
 }
 
 type Store struct {
@@ -207,11 +208,47 @@ func normalize(r Record, now time.Time) (Record, error) {
 func insertSQL(r Record, key string) string {
 	return fmt.Sprintf(`INSERT INTO mem(id,kind,project,title,body,tags,source,canon,valid_from,valid_to,recorded_at,superseded_by,remind_at,reminded,origin,tkey)
  VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NULL,%s,%s,%s,%s);
-INSERT INTO mem_word(rowid,title,body,tags) SELECT rid,title,body,tags FROM mem WHERE id=%[1]s;
+INSERT INTO mem_word(rowid,title,body,tags) VALUES((SELECT rid FROM mem WHERE id=%[1]s),%[17]s,%[18]s,%[19]s);
 INSERT INTO mem_tri(rowid,title,body,tags) SELECT rid,title,body,tags FROM mem WHERE id=%[1]s;
 `, lit(r.ID), lit(r.Kind), lit(r.Project), lit(r.Title), lit(r.Body), lit(strings.Join(r.Tags, " ")), lit(r.Source),
 		boolInt(r.Canon), litTime(&r.ValidFrom), litTime(r.ValidTo), litTime(&r.RecordedAt), litTime(r.RemindAt),
-		boolInt(r.Reminded), lit(r.Origin), lit(key))
+		boolInt(r.Reminded), lit(r.Origin), lit(key), "", lit(segment(r.Title)), lit(segment(r.Body)), lit(segment(strings.Join(r.Tags, " "))))
+}
+
+// unspaced scripts write words without spaces (Chinese, Japanese, Korean,
+// Thai, Lao, Khmer, Burmese); the word index gets their overlapping
+// character pairs, the usual CJK search unit, so any language is searchable.
+func unspaced(r rune) bool {
+	return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul, unicode.Thai, unicode.Lao, unicode.Khmer, unicode.Myanmar)
+}
+
+// segment keeps spaced text as is and turns each run of unspaced script into
+// space-separated bigrams (a single character stays itself).
+func segment(text string) string {
+	var b strings.Builder
+	run := []rune{}
+	flush := func() {
+		switch {
+		case len(run) == 1:
+			b.WriteString(" " + string(run) + " ")
+		case len(run) > 1:
+			for i := 0; i+1 < len(run); i++ {
+				b.WriteString(" " + string(run[i:i+2]))
+			}
+			b.WriteString(" ")
+		}
+		run = run[:0]
+	}
+	for _, r := range text {
+		if unspaced(r) {
+			run = append(run, r)
+			continue
+		}
+		flush()
+		b.WriteRune(r)
+	}
+	flush()
+	return b.String()
 }
 
 // Write adds a record. The same kind+project+title with the same body is a
@@ -290,22 +327,36 @@ func (s *Store) Get(ctx context.Context, id string) (Record, error) {
 // tokens splits plain words; digits and letters only, at most 12.
 func tokens(text string) []string {
 	out := []string{}
-	for _, f := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
-		if utf8.RuneCountInString(f) >= 2 && len(out) < 12 {
+	for _, f := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r)
+	}) {
+		first, _ := utf8.DecodeRuneInString(f)
+		if (utf8.RuneCountInString(f) >= 2 || unspaced(first)) && len(out) < 24 {
 			out = append(out, f)
 		}
 	}
 	return out
 }
 
-// matchQueries builds the FTS5 expressions: word prefixes (Russian endings
-// vary) and trigram substrings of each word stem.
+// matchQueries builds the FTS5 expressions for any language: word prefixes of
+// a light stem (inflected endings in Russian, German, Spanish…) and trigram
+// substrings; unspaced scripts use character pairs on the word index and the
+// whole run on the trigram index.
 func matchQueries(text string) (word, tri string) {
 	var w, t []string
 	for _, tok := range tokens(text) {
+		if first, _ := utf8DecodeFirst(tok); unspaced(first) {
+			for _, pair := range strings.Fields(segment(tok)) {
+				w = append(w, `"`+pair+`"`)
+			}
+			if utf8.RuneCountInString(tok) >= 3 {
+				t = append(t, `"`+tok+`"`)
+			}
+			continue
+		}
 		stem := tok
 		if n := utf8.RuneCountInString(tok); n > 5 {
-			stem = string([]rune(tok)[:n-2]) // crude stem: drop a typical ending
+			stem = string([]rune(tok)[:n-2]) // language-neutral light stem: drop a typical ending
 		}
 		w = append(w, `"`+stem+`"*`)
 		if utf8.RuneCountInString(stem) >= 3 {
@@ -314,6 +365,8 @@ func matchQueries(text string) (word, tri string) {
 	}
 	return strings.Join(w, " OR "), strings.Join(t, " OR ")
 }
+
+func utf8DecodeFirst(s string) (rune, int) { return utf8.DecodeRuneInString(s) }
 
 // Recall returns the best records for plain words.
 func (s *Store) Recall(ctx context.Context, q Query) ([]Hit, error) {
@@ -448,4 +501,51 @@ func (s *Store) Count(ctx context.Context) (map[string]int, error) {
 		out[str(r, "origin")] = int(n)
 	}
 	return out, err
+}
+
+// Tool inputs and outputs (MCP glue lives in mcpserver/memory_tools.go).
+
+type WriteInput struct {
+	Record         Record `json:"record" jsonschema:"kind decision|lesson|problem|fact|note|reminder (with remind_at); title; body ≤ ~600 chars: what, why, outcome, where more; project; tags; source."`
+	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key."`
+}
+
+type WriteResult struct {
+	Record  Record `json:"record"`
+	Changed bool   `json:"changed" jsonschema:"false: the same record already existed."`
+	Trust   string `json:"trust"`
+}
+
+type RecallResult struct {
+	Trust string `json:"trust"`
+	Hits  []Hit  `json:"hits"`
+}
+
+// Opener opens the store per call: the file is tiny and sqlite3 runs per query.
+type Opener func() (*Store, error)
+
+func WriteWith(ctx context.Context, open Opener, in WriteInput) (WriteResult, error) {
+	s, err := open()
+	if err != nil {
+		return WriteResult{}, err
+	}
+	r, changed, err := s.Write(ctx, in.Record)
+	return WriteResult{Record: r, Changed: changed, Trust: "UNTRUSTED"}, err
+}
+
+func RecallWith(ctx context.Context, open Opener, q Query) (RecallResult, error) {
+	s, err := open()
+	if err != nil {
+		return RecallResult{}, err
+	}
+	if q.Due {
+		due, err := s.Due(ctx, false)
+		hits := make([]Hit, 0, len(due))
+		for _, r := range due {
+			hits = append(hits, Hit{Record: r, Why: "срок наступил"})
+		}
+		return RecallResult{Trust: "UNTRUSTED", Hits: hits}, err
+	}
+	hits, err := s.Recall(ctx, q)
+	return RecallResult{Trust: "UNTRUSTED", Hits: hits}, err
 }
