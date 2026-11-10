@@ -1,0 +1,451 @@
+// Package memory is the unified memory of MCPshka (0.11.0, owner 10.11:
+// «всё копится внутри MCPshka, чтобы быстро вспомнить, что и как решали»).
+//
+// One private SQLite file next to state.db holds own records (decisions,
+// lessons, facts, problems, notes, reminders) and a derived copy of the
+// knowledge store, with two FTS5 indexes: unicode61 words with prefixes and
+// trigram for Russian word forms. Recall fuses both by Reciprocal Rank Fusion
+// and re-ranks by deterministic signals — kind, canon, project, recency — with
+// no model or network call on read (state of the art 2026: BM25 first, hybrid
+// second; see ROADMAP 0.11.0 item 10).
+//
+// Facts are bi-temporal like Graphiti/Zep: a newer record with the same kind,
+// project and title closes the older one (valid_to, superseded_by) instead of
+// overwriting it, so «what was true on 08.11» stays answerable.
+package memory
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Kinds a record may have; weight is the re-rank signal of each kind.
+var kindWeight = map[string]float64{
+	"decision": 1.3, "lesson": 1.2, "problem": 1.1, "fact": 1.1,
+	"note": 1.0, "reminder": 1.0, "knowledge": 1.0, "chat_excerpt": 0.8,
+}
+
+const (
+	maxTitle = 300
+	maxBody  = 4000
+	maxTags  = 16
+	rrfK     = 60.0
+	// Candidates per index before fusion; the reply is cut to Limit.
+	candidates = 50
+)
+
+var ErrInvalid = errors.New("memory: invalid record")
+
+type Record struct {
+	ID           string     `json:"id"`
+	Kind         string     `json:"kind"`
+	Project      string     `json:"project,omitempty"`
+	Title        string     `json:"title"`
+	Body         string     `json:"body"`
+	Tags         []string   `json:"tags,omitempty"`
+	Source       string     `json:"source,omitempty" jsonschema:"Where it came from: issues/MCP-167, a commit, a chat archive chunk."`
+	Canon        bool       `json:"canon,omitempty" jsonschema:"Confirmed by the owner or an acceptance."`
+	ValidFrom    time.Time  `json:"valid_from"`
+	ValidTo      *time.Time `json:"valid_to,omitempty"`
+	RecordedAt   time.Time  `json:"recorded_at"`
+	SupersededBy string     `json:"superseded_by,omitempty"`
+	RemindAt     *time.Time `json:"remind_at,omitempty"`
+	Reminded     bool       `json:"reminded,omitempty"`
+	Origin       string     `json:"origin,omitempty"`
+}
+
+type Hit struct {
+	Record
+	Score float64 `json:"score"`
+	Why   string  `json:"why"`
+}
+
+type Query struct {
+	Text    string     `json:"text" jsonschema:"Plain words, e.g. «как чинили OOM torrserver»."`
+	Project string     `json:"project,omitempty"`
+	Limit   int        `json:"limit,omitempty" jsonschema:"1-20, default 5."`
+	AsOf    *time.Time `json:"as_of,omitempty" jsonschema:"Answer as of this time: superseded facts valid then are returned."`
+}
+
+type Store struct {
+	file string
+	now  func() time.Time
+}
+
+// Open creates the private memory file and its schema if needed.
+func Open(dir string) (*Store, error) {
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, err
+	}
+	s := &Store{file: filepath.Join(dir, "memory.db"), now: time.Now}
+	f, err := os.OpenFile(s.file, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	f.Close()
+	_, err = s.exec(context.Background(), `PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS mem(rid INTEGER PRIMARY KEY, id TEXT UNIQUE NOT NULL, kind TEXT NOT NULL,
+ project TEXT, title TEXT NOT NULL, body TEXT NOT NULL, tags TEXT, source TEXT, canon INTEGER DEFAULT 0,
+ valid_from TEXT NOT NULL, valid_to TEXT, recorded_at TEXT NOT NULL, superseded_by TEXT,
+ remind_at TEXT, reminded INTEGER DEFAULT 0, origin TEXT NOT NULL DEFAULT 'own', tkey TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS mem_tkey ON mem(tkey) WHERE valid_to IS NULL;
+CREATE INDEX IF NOT EXISTS mem_remind ON mem(remind_at) WHERE reminded=0 AND remind_at IS NOT NULL;
+CREATE VIRTUAL TABLE IF NOT EXISTS mem_word USING fts5(title, body, tags, tokenize='unicode61 remove_diacritics 2');
+CREATE VIRTUAL TABLE IF NOT EXISTS mem_tri USING fts5(title, body, tags, tokenize='trigram');`)
+	return s, err
+}
+
+// exec runs SQL through the system sqlite3 (FTS5 + trigram, 3.46) and returns
+// the JSON rows of the last SELECT.
+func (s *Store) exec(ctx context.Context, sql string) ([]map[string]any, error) {
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/usr/bin/sqlite3", "-safe", "-batch", "-bail", "-json", "-cmd", ".timeout 4000", s.file)
+	cmd.Stdin = strings.NewReader("PRAGMA trusted_schema=OFF;\n" + sql)
+	var out, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if len(msg) > 300 {
+			msg = msg[:300]
+		}
+		return nil, fmt.Errorf("memory sqlite: %v: %s", err, msg)
+	}
+	raw := bytes.TrimSpace(out.Bytes())
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	// Several SELECTs print several arrays; the caller wants the last one.
+	if i := bytes.LastIndex(raw, []byte("\n[")); i >= 0 {
+		raw = raw[i+1:]
+	}
+	var rows []map[string]any
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, fmt.Errorf("memory sqlite: decode: %w", err)
+	}
+	return rows, nil
+}
+
+func lit(v string) string { return "CAST(X'" + hex.EncodeToString([]byte(v)) + "' AS TEXT)" }
+
+func litTime(t *time.Time) string {
+	if t == nil || t.IsZero() {
+		return "NULL"
+	}
+	return lit(t.UTC().Format(time.RFC3339Nano))
+}
+
+func boolInt(b bool) string {
+	if b {
+		return "1"
+	}
+	return "0"
+}
+
+func clean(s string, max int) string {
+	s = strings.TrimSpace(strings.ToValidUTF8(s, ""))
+	if utf8.RuneCountInString(s) > max {
+		s = string([]rune(s)[:max]) + "…"
+	}
+	return s
+}
+
+func titleKey(kind, project, title string) string {
+	return kind + "\x00" + strings.ToLower(project) + "\x00" + strings.ToLower(strings.Join(strings.Fields(title), " "))
+}
+
+func normalize(r Record, now time.Time) (Record, error) {
+	r.Kind = strings.ToLower(strings.TrimSpace(r.Kind))
+	if r.Kind == "" {
+		r.Kind = "note"
+	}
+	if _, ok := kindWeight[r.Kind]; !ok {
+		return r, fmt.Errorf("%w: kind must be decision, lesson, problem, fact, note or reminder", ErrInvalid)
+	}
+	r.Title, r.Body = clean(r.Title, maxTitle), clean(r.Body, maxBody)
+	r.Project, r.Source = clean(r.Project, 64), clean(r.Source, 512)
+	if r.Title == "" && r.Body != "" {
+		r.Title = clean(strings.SplitN(r.Body, "\n", 2)[0], 120)
+	}
+	if r.Title == "" {
+		return r, fmt.Errorf("%w: title or body required", ErrInvalid)
+	}
+	tags := []string{}
+	for _, t := range r.Tags {
+		if t = clean(strings.ToLower(t), 40); t != "" && len(tags) < maxTags {
+			tags = append(tags, t)
+		}
+	}
+	r.Tags = tags
+	if r.Kind == "reminder" && r.RemindAt == nil {
+		return r, fmt.Errorf("%w: a reminder needs remind_at", ErrInvalid)
+	}
+	r.RecordedAt = now.UTC()
+	if r.ValidFrom.IsZero() {
+		r.ValidFrom = r.RecordedAt
+	}
+	if r.Origin == "" {
+		r.Origin = "own"
+	}
+	return r, nil
+}
+
+func insertSQL(r Record, key string) string {
+	return fmt.Sprintf(`INSERT INTO mem(id,kind,project,title,body,tags,source,canon,valid_from,valid_to,recorded_at,superseded_by,remind_at,reminded,origin,tkey)
+ VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NULL,%s,%s,%s,%s);
+INSERT INTO mem_word(rowid,title,body,tags) SELECT rid,title,body,tags FROM mem WHERE id=%[1]s;
+INSERT INTO mem_tri(rowid,title,body,tags) SELECT rid,title,body,tags FROM mem WHERE id=%[1]s;
+`, lit(r.ID), lit(r.Kind), lit(r.Project), lit(r.Title), lit(r.Body), lit(strings.Join(r.Tags, " ")), lit(r.Source),
+		boolInt(r.Canon), litTime(&r.ValidFrom), litTime(r.ValidTo), litTime(&r.RecordedAt), litTime(r.RemindAt),
+		boolInt(r.Reminded), lit(r.Origin), lit(key))
+}
+
+// Write adds a record. The same kind+project+title with the same body is a
+// no-op; with a new body the current record is closed and superseded (the
+// bi-temporal history is kept). It returns the stored record.
+func (s *Store) Write(ctx context.Context, r Record) (Record, bool, error) {
+	r, err := normalize(r, s.now())
+	if err != nil {
+		return r, false, err
+	}
+	key := titleKey(r.Kind, r.Project, r.Title)
+	sum := sha256.Sum256([]byte(key + "\x00" + r.Body + "\x00" + r.RecordedAt.Format(time.RFC3339Nano)))
+	r.ID = "m-" + hex.EncodeToString(sum[:6])
+	rows, err := s.exec(ctx, "SELECT id, body FROM mem WHERE tkey="+lit(key)+" AND valid_to IS NULL AND origin='own' LIMIT 1;")
+	if err != nil {
+		return r, false, err
+	}
+	sql := "BEGIN IMMEDIATE;\n"
+	if len(rows) == 1 {
+		if str(rows[0], "body") == r.Body {
+			old, err := s.Get(ctx, str(rows[0], "id"))
+			return old, false, err
+		}
+		sql += "UPDATE mem SET valid_to=" + litTime(&r.ValidFrom) + ", superseded_by=" + lit(r.ID) + " WHERE id=" + lit(str(rows[0], "id")) + ";\n"
+	}
+	sql += insertSQL(r, key) + "COMMIT;"
+	if _, err = s.exec(ctx, sql); err != nil {
+		return r, false, err
+	}
+	return r, true, nil
+}
+
+func str(m map[string]any, k string) string { v, _ := m[k].(string); return v }
+
+func parseTime(m map[string]any, k string) *time.Time {
+	t, err := time.Parse(time.RFC3339Nano, str(m, k))
+	if err != nil {
+		return nil
+	}
+	return &t
+}
+
+func fromRow(m map[string]any) Record {
+	r := Record{ID: str(m, "id"), Kind: str(m, "kind"), Project: str(m, "project"), Title: str(m, "title"),
+		Body: str(m, "body"), Source: str(m, "source"), SupersededBy: str(m, "superseded_by"), Origin: str(m, "origin"),
+		ValidTo: parseTime(m, "valid_to"), RemindAt: parseTime(m, "remind_at")}
+	if t := str(m, "tags"); t != "" {
+		r.Tags = strings.Fields(t)
+	}
+	if v, ok := m["canon"].(float64); ok && v != 0 {
+		r.Canon = true
+	}
+	if v, ok := m["reminded"].(float64); ok && v != 0 {
+		r.Reminded = true
+	}
+	if t := parseTime(m, "valid_from"); t != nil {
+		r.ValidFrom = *t
+	}
+	if t := parseTime(m, "recorded_at"); t != nil {
+		r.RecordedAt = *t
+	}
+	return r
+}
+
+func (s *Store) Get(ctx context.Context, id string) (Record, error) {
+	rows, err := s.exec(ctx, "SELECT * FROM mem WHERE id="+lit(id)+";")
+	if err != nil {
+		return Record{}, err
+	}
+	if len(rows) != 1 {
+		return Record{}, os.ErrNotExist
+	}
+	return fromRow(rows[0]), nil
+}
+
+// tokens splits plain words; digits and letters only, at most 12.
+func tokens(text string) []string {
+	out := []string{}
+	for _, f := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
+		if utf8.RuneCountInString(f) >= 2 && len(out) < 12 {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// matchQueries builds the FTS5 expressions: word prefixes (Russian endings
+// vary) and trigram substrings of each word stem.
+func matchQueries(text string) (word, tri string) {
+	var w, t []string
+	for _, tok := range tokens(text) {
+		stem := tok
+		if n := utf8.RuneCountInString(tok); n > 5 {
+			stem = string([]rune(tok)[:n-2]) // crude stem: drop a typical ending
+		}
+		w = append(w, `"`+stem+`"*`)
+		if utf8.RuneCountInString(stem) >= 3 {
+			t = append(t, `"`+stem+`"`)
+		}
+	}
+	return strings.Join(w, " OR "), strings.Join(t, " OR ")
+}
+
+// Recall returns the best records for plain words.
+func (s *Store) Recall(ctx context.Context, q Query) ([]Hit, error) {
+	if q.Limit <= 0 {
+		q.Limit = 5
+	}
+	if q.Limit > 20 {
+		q.Limit = 20
+	}
+	word, tri := matchQueries(q.Text)
+	if word == "" {
+		return nil, fmt.Errorf("%w: query needs words", ErrInvalid)
+	}
+	ranked := func(table, expr string) string {
+		if expr == "" {
+			return "SELECT NULL AS rid, NULL AS r WHERE 0"
+		}
+		return fmt.Sprintf("SELECT rowid AS rid, row_number() OVER (ORDER BY rank) AS r FROM %s WHERE %s MATCH %s ORDER BY rank LIMIT %d", table, table, lit(expr), candidates)
+	}
+	rows, err := s.exec(ctx, fmt.Sprintf(`WITH w AS (%s), t AS (%s)
+SELECT m.*, w.r AS wr, t.r AS tr FROM mem m LEFT JOIN w ON w.rid=m.rid LEFT JOIN t ON t.rid=m.rid
+ WHERE w.rid IS NOT NULL OR t.rid IS NOT NULL;`, ranked("mem_word", word), ranked("mem_tri", tri)))
+	if err != nil {
+		return nil, err
+	}
+	now := s.now().UTC()
+	hits := []Hit{}
+	for _, row := range rows {
+		r := fromRow(row)
+		if q.AsOf != nil {
+			if r.ValidFrom.After(*q.AsOf) || r.ValidTo != nil && !r.ValidTo.After(*q.AsOf) {
+				continue
+			}
+		} else if r.ValidTo != nil {
+			continue
+		}
+		score := 0.0
+		why := []string{}
+		if v, ok := row["wr"].(float64); ok {
+			score += 1 / (rrfK + v)
+			why = append(why, fmt.Sprintf("слова #%d", int(v)))
+		}
+		if v, ok := row["tr"].(float64); ok {
+			score += 1 / (rrfK + v)
+			why = append(why, fmt.Sprintf("формы #%d", int(v)))
+		}
+		score *= kindWeight[r.Kind]
+		if r.Canon {
+			score *= 1.2
+			why = append(why, "канон")
+		}
+		if q.Project != "" && strings.EqualFold(q.Project, r.Project) {
+			score *= 1.3
+			why = append(why, "проект")
+		}
+		age := now.Sub(r.ValidFrom).Hours() / 24
+		score *= 0.7 + 0.3*math.Exp(-math.Max(age, 0)/90)
+		hits = append(hits, Hit{Record: r, Score: math.Round(score*1e6) / 1e6, Why: strings.Join(why, ", ")})
+	}
+	sort.SliceStable(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
+	if len(hits) > q.Limit {
+		hits = hits[:q.Limit]
+	}
+	return hits, nil
+}
+
+// Due lists reminders whose time has come and marks them delivered when mark
+// is set (MOTD, «Подключения» and HA push read them).
+func (s *Store) Due(ctx context.Context, mark bool) ([]Record, error) {
+	now := s.now().UTC()
+	rows, err := s.exec(ctx, "SELECT * FROM mem WHERE reminded=0 AND remind_at IS NOT NULL AND remind_at<="+litTime(&now)+" AND valid_to IS NULL ORDER BY remind_at LIMIT 32;")
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	out := make([]Record, 0, len(rows))
+	ids := []string{}
+	for _, row := range rows {
+		r := fromRow(row)
+		out = append(out, r)
+		ids = append(ids, lit(r.ID))
+	}
+	if mark {
+		if _, err = s.exec(ctx, "UPDATE mem SET reminded=1 WHERE id IN ("+strings.Join(ids, ",")+");"); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+// Derived is one record of another store (knowledge) kept as a search copy.
+type Derived struct {
+	ID, Kind, Project, Title, Body, Source string
+	Canon                                  bool
+	At                                     time.Time
+}
+
+// SyncDerived replaces the derived copy of origin entirely: derived state is
+// rebuilt whole, never patched (owner: «выведенное — целиком»).
+func (s *Store) SyncDerived(ctx context.Context, origin string, items []Derived) error {
+	var b strings.Builder
+	b.WriteString("BEGIN IMMEDIATE;\nDELETE FROM mem_word WHERE rowid IN (SELECT rid FROM mem WHERE origin=" + lit(origin) + ");\n")
+	b.WriteString("DELETE FROM mem_tri WHERE rowid IN (SELECT rid FROM mem WHERE origin=" + lit(origin) + ");\n")
+	b.WriteString("DELETE FROM mem WHERE origin=" + lit(origin) + ";\n")
+	now := s.now().UTC()
+	for _, d := range items {
+		kind := d.Kind
+		if _, ok := kindWeight[kind]; !ok {
+			kind = "knowledge"
+		}
+		at := d.At
+		if at.IsZero() {
+			at = now
+		}
+		r := Record{ID: origin + ":" + d.ID, Kind: kind, Project: clean(d.Project, 64), Title: clean(d.Title, maxTitle),
+			Body: clean(d.Body, maxBody), Source: clean(d.Source, 512), Canon: d.Canon, ValidFrom: at, RecordedAt: now, Origin: origin}
+		if r.Title == "" {
+			r.Title = d.ID
+		}
+		b.WriteString(insertSQL(r, origin+"\x00"+d.ID))
+	}
+	b.WriteString("COMMIT;")
+	_, err := s.exec(ctx, b.String())
+	return err
+}
+
+// Count reports record counts by origin for health and coverage reports.
+func (s *Store) Count(ctx context.Context) (map[string]int, error) {
+	rows, err := s.exec(ctx, "SELECT origin, count(*) AS n FROM mem WHERE valid_to IS NULL GROUP BY origin;")
+	out := map[string]int{}
+	for _, r := range rows {
+		n, _ := r["n"].(float64)
+		out[str(r, "origin")] = int(n)
+	}
+	return out, err
+}

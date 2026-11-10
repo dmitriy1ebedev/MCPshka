@@ -1,0 +1,130 @@
+package memory
+
+import (
+	"context"
+	"testing"
+	"time"
+)
+
+func store(t *testing.T) *Store {
+	t.Helper()
+	s, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestRecallRussianFormsAndRanking(t *testing.T) {
+	s := store(t)
+	ctx := context.Background()
+	for _, r := range []Record{
+		{Kind: "decision", Project: "h96", Title: "OOM torrserver", Body: "Контейнер торрсервера падал по памяти из-за индекса rutor; отключили поиск rutor через API и сделали запуск по требованию через systemd socket.", Source: "chat 10.11"},
+		{Kind: "lesson", Project: "mcpshka", Title: "Drive rate limit", Body: "Общий client_id rclone упирается в rateLimitExceeded; нужен свой OAuth-клиент и публикация приложения.", Source: "MCP-165"},
+		{Kind: "note", Title: "Кулер", Body: "Кулер USB управляется автоматизацией Home Assistant по температуре процессора."},
+	} {
+		if _, _, err := s.Write(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	started := time.Now()
+	hits, err := s.Recall(ctx, Query{Text: "как чинили падения торрсервера по памяти"})
+	if err != nil || len(hits) == 0 || hits[0].Title != "OOM torrserver" {
+		t.Fatalf("torrserver not first: %+v %v", hits, err)
+	}
+	if d := time.Since(started); d > 2*time.Second {
+		t.Fatalf("recall too slow: %v", d)
+	}
+	hits, err = s.Recall(ctx, Query{Text: "лимит запросов гугл драйв rclone"})
+	if err != nil || len(hits) == 0 || hits[0].Source != "MCP-165" {
+		t.Fatalf("drive lesson not first: %+v %v", hits, err)
+	}
+	if _, err = s.Recall(ctx, Query{Text: "!!"}); err == nil {
+		t.Fatal("empty query accepted")
+	}
+}
+
+func TestBiTemporalSupersede(t *testing.T) {
+	s := store(t)
+	ctx := context.Background()
+	day1 := time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return day1 }
+	first, _, err := s.Write(ctx, Record{Kind: "fact", Project: "h96", Title: "порог кулера", Body: "кулер включается при 55 градусах"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same, changed, _ := s.Write(ctx, Record{Kind: "fact", Project: "h96", Title: "Порог  кулера", Body: "кулер включается при 55 градусах"}); changed || same.ID != first.ID {
+		t.Fatal("identical fact duplicated")
+	}
+	s.now = func() time.Time { return day1.Add(48 * time.Hour) }
+	second, changed, err := s.Write(ctx, Record{Kind: "fact", Project: "h96", Title: "порог кулера", Body: "кулер включается при 70 градусах днём"})
+	if err != nil || !changed {
+		t.Fatal(err)
+	}
+	hits, _ := s.Recall(ctx, Query{Text: "порог кулера"})
+	if len(hits) != 1 || hits[0].ID != second.ID {
+		t.Fatalf("current fact: %+v", hits)
+	}
+	asOf := day1.Add(time.Hour)
+	hits, _ = s.Recall(ctx, Query{Text: "порог кулера", AsOf: &asOf})
+	if len(hits) != 1 || hits[0].ID != first.ID {
+		t.Fatalf("fact as of 08.11: %+v", hits)
+	}
+	old, _ := s.Get(ctx, first.ID)
+	if old.SupersededBy != second.ID || old.ValidTo == nil {
+		t.Fatalf("old fact not closed: %+v", old)
+	}
+}
+
+func TestRemindersDue(t *testing.T) {
+	s := store(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	if _, _, err := s.Write(ctx, Record{Kind: "reminder", Title: "проверить Drive"}); err == nil {
+		t.Fatal("reminder without time accepted")
+	}
+	at := now.Add(7 * 24 * time.Hour)
+	if _, _, err := s.Write(ctx, Record{Kind: "reminder", Title: "проверить Drive", RemindAt: &at}); err != nil {
+		t.Fatal(err)
+	}
+	if due, _ := s.Due(ctx, true); len(due) != 0 {
+		t.Fatal("reminder due early")
+	}
+	s.now = func() time.Time { return at.Add(time.Minute) }
+	due, err := s.Due(ctx, true)
+	if err != nil || len(due) != 1 || due[0].Title != "проверить Drive" {
+		t.Fatal(due, err)
+	}
+	if again, _ := s.Due(ctx, true); len(again) != 0 {
+		t.Fatal("reminder delivered twice")
+	}
+}
+
+func TestSyncDerivedIsWholeRebuild(t *testing.T) {
+	s := store(t)
+	ctx := context.Background()
+	if _, _, err := s.Write(ctx, Record{Kind: "note", Title: "своя запись про lease"}); err != nil {
+		t.Fatal(err)
+	}
+	items := []Derived{{ID: "lesson-mcp-167", Kind: "lesson", Project: "mcpshka", Title: "MCP-167 мёртвые lease", Body: "lease на удалённый worktree"}}
+	for i := 0; i < 2; i++ {
+		if err := s.SyncDerived(ctx, "knowledge", items); err != nil {
+			t.Fatal(err)
+		}
+	}
+	n, err := s.Count(ctx)
+	if err != nil || n["knowledge"] != 1 || n["own"] != 1 {
+		t.Fatal(n, err)
+	}
+	hits, _ := s.Recall(ctx, Query{Text: "lease"})
+	if len(hits) != 2 {
+		t.Fatalf("own and derived both searchable: %+v", hits)
+	}
+	if err = s.SyncDerived(ctx, "knowledge", nil); err != nil {
+		t.Fatal(err)
+	}
+	if hits, _ = s.Recall(ctx, Query{Text: "lease"}); len(hits) != 1 {
+		t.Fatalf("derived copy not replaced: %+v", hits)
+	}
+}
