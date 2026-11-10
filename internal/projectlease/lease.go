@@ -396,6 +396,13 @@ func (s *Service) Heartbeat(path, token string) (HeartbeatResult, error) {
 func (s *Service) Status(path string) (Status, error) {
 	root, err := s.projectRoot(path)
 	if err != nil {
+		// A lease whose worktree was removed is still readable by its exact
+		// recorded root, so stale_release can probe and drop it (MCP-167).
+		if errors.Is(err, os.ErrNotExist) && s.staleReleasePath(path) == nil {
+			if r, e := s.readRecord(s.leasePath(path)); e == nil && r.ProjectRoot == path {
+				return publicStatus(r), nil
+			}
+		}
 		return Status{}, err
 	}
 	r, err := s.readRecord(s.leasePath(root))

@@ -329,3 +329,26 @@ func bindGoneOwner(t *testing.T, s *Service, root string) {
 		t.Fatal(err)
 	}
 }
+
+// MCP-167: a lease on a removed worktree stays readable by its exact root, so
+// the contract probe (project_lease_status) and stale release can drop it.
+func TestStatusReadsLeaseOfRemovedWorktree(t *testing.T) {
+	s, base := heartbeatSQLiteService(t)
+	root := filepath.Join(base, "gone-worktree")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AcquireTracked(root, "dead-chat", strings.Repeat("d", 32)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatal(err)
+	}
+	st, err := s.Status(root)
+	if err != nil || !st.Held || st.Owner != "dead-chat" || st.ProjectRoot != root {
+		t.Fatal("removed worktree lease unreadable", st, err)
+	}
+	if _, err := s.Status(filepath.Join(base, "never-existed")); err == nil {
+		t.Fatal("missing path without lease must stay an error")
+	}
+}

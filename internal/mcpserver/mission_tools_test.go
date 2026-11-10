@@ -205,3 +205,22 @@ func TestMissionFreshRoadmapLeaseAndIndependentWork(t *testing.T) {
 		}
 	}
 }
+
+// MCP-167: a lease left on a removed worktree must not keep mission_status
+// unknown; it blocks nothing and is dropped by stale release.
+func TestMissionSkipsLeaseOfRemovedWorktree(t *testing.T) {
+	m, leases, in := yieldFixture(t)
+	if _, err := leases.Release(in.Path, in.Token); err != nil {
+		t.Fatal(err)
+	}
+	gone := filepath.Join(filepath.Dir(in.Path), "removed-worktree")
+	raw, _ := json.Marshal(map[string]any{"project_root": gone, "held": true, "owner": "dead-chat"})
+	if _, err := m.Database().PutIfAbsent("leases/"+strings.Repeat("e", 64)+".json", raw); err != nil {
+		t.Fatal(err)
+	}
+	s := &missionReader{manager: m, tasks: t.TempDir(), runs: t.TempDir(), projects: t.TempDir(), unit: func(context.Context, string) string { return "active" }}
+	report, err := s.Read(context.Background())
+	if err != nil || report.State == "unknown" {
+		t.Fatalf("dead lease keeps mission unknown: %+v %v", report, err)
+	}
+}

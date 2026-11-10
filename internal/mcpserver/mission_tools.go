@@ -267,7 +267,11 @@ func (s *missionReader) Read(ctx context.Context) (mission.Report, error) {
 						continue
 					}
 					if _, err := s.manager.Policy().CheckWorkdir(l.ProjectRoot); err != nil {
-						complete = false
+						// A lease on a removed worktree blocks nothing; it is
+						// dropped with project_lease_admin_stale_release (MCP-167).
+						if !errors.Is(err, os.ErrNotExist) {
+							complete = false
+						}
 						continue
 					}
 					o := mission.Observation{Kind: "lease", ID: l.LeaseID, Path: l.ProjectRoot, Phase: "writer_held", EvidenceAt: latestMissionTime(l.AcquiredAt, l.HeartbeatAt), Running: true, UnitState: ""}
