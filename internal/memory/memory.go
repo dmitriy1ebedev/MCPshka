@@ -52,17 +52,17 @@ const (
 var ErrInvalid = errors.New("memory: invalid record")
 
 type Record struct {
-	ID           string     `json:"id"`
+	ID           string     `json:"id,omitempty"`
 	Kind         string     `json:"kind"`
 	Project      string     `json:"project,omitempty"`
 	Title        string     `json:"title"`
-	Body         string     `json:"body"`
+	Body         string     `json:"body,omitempty"`
 	Tags         []string   `json:"tags,omitempty"`
 	Source       string     `json:"source,omitempty" jsonschema:"Where it came from: issues/MCP-167, a commit, a chat archive chunk."`
 	Canon        bool       `json:"canon,omitempty" jsonschema:"Confirmed by the owner or an acceptance."`
-	ValidFrom    time.Time  `json:"valid_from"`
+	ValidFrom    time.Time  `json:"valid_from,omitempty"`
 	ValidTo      *time.Time `json:"valid_to,omitempty"`
-	RecordedAt   time.Time  `json:"recorded_at"`
+	RecordedAt   time.Time  `json:"recorded_at,omitempty"`
 	SupersededBy string     `json:"superseded_by,omitempty"`
 	RemindAt     *time.Time `json:"remind_at,omitempty"`
 	Reminded     bool       `json:"reminded,omitempty"`
@@ -541,6 +541,19 @@ func (s *Store) SyncDerived(ctx context.Context, origin string, items []Derived)
 	b.WriteString("COMMIT;")
 	_, err := s.exec(ctx, b.String())
 	return err
+}
+
+// Recent lists the newest current own records (the «Память» page without a query).
+func (s *Store) Recent(ctx context.Context, limit int) ([]Record, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	rows, err := s.exec(ctx, fmt.Sprintf("SELECT * FROM mem WHERE valid_to IS NULL AND origin='own' ORDER BY recorded_at DESC LIMIT %d;", limit))
+	out := make([]Record, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, fromRow(r))
+	}
+	return out, err
 }
 
 // Count reports record counts by origin for health and coverage reports.

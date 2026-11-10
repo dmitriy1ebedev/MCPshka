@@ -25,7 +25,7 @@ var ToolCall func(ctx context.Context, name string, args map[string]any) (json.R
 var WebTools = []string{
 	// «Код»
 	"fs_list", "fs_read", "fs_find", "fs_stat", "fs_write", "git_status", "git_diff",
-	"project_context", "project_commit", "project_test", "project_lease_status", "job_status", "job_output",
+	"project_context", "project_commit", "project_worktree", "project_test", "project_lease_status", "job_status", "job_output",
 	// «Ресурсы»
 	"health_snapshot", "host_triage", "host_storage_inventory", "project_cleanup_candidates", "tool_usage",
 }

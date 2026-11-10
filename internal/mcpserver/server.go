@@ -43,7 +43,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.11.0"
+const Version = "0.11.1"
 
 func makeNetworkStageStatus(control controlplane.Snapshot, lane laneprovider.Status, laneErr error, network networkops.StateDigest, networkErr error) NetworkStageStatusResult {
 	return toolcontract.MakeNetworkStageStatus(control, lane, laneErr, network, networkErr)
@@ -270,6 +270,7 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 	// only through the OAuth connector (MCPSHKA_OAUTH_ISSUER), never with the
 	// static bearer tokens. A missing origin disables the listener entirely.
 	ownerweb.ContinueApproval, ownerweb.IssuesAPI, ownerweb.IssuesPage = continuePortalApproval, issuesAPI, issuesPage
+	ownerweb.MemoryDir = manager.StateDir()
 	connector, err := ownerweb.NewOAuthServer(manager.Database(), authenticator, mcpHandler)
 	if err != nil {
 		return fmt.Errorf("OAuth connector setup: %w", err)

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"mcpshka/internal/issues"
+	"mcpshka/internal/webpages"
 )
 
 // issuesAPI serves «Проблемы» under the owner's Face ID session of the
@@ -89,5 +90,5 @@ func issuesPage(w http.ResponseWriter, r *http.Request) {
 	nonce := ownerweb.RandomHex(16)
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = io.WriteString(w, strings.Replace(issuesHTML, "<script>", "<script nonce=\""+nonce+"\">", 1))
+	_, _ = io.WriteString(w, strings.Replace(webpages.Issues, "<script>", "<script nonce=\""+nonce+"\">", 1))
 }

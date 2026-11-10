@@ -399,8 +399,13 @@ func (s *Service) Status(path string) (Status, error) {
 		// A lease whose worktree was removed is still readable by its exact
 		// recorded root, so stale_release can probe and drop it (MCP-167).
 		if errors.Is(err, os.ErrNotExist) && s.staleReleasePath(path) == nil {
-			if r, e := s.readRecord(s.leasePath(path)); e == nil && r.ProjectRoot == path {
+			r, e := s.readRecord(s.leasePath(path))
+			if e == nil && r.ProjectRoot == path {
 				return publicStatus(r), nil
+			}
+			// Released already: the after-probe of stale_release sees it free.
+			if errors.Is(e, os.ErrNotExist) {
+				return Status{Held: false, ProjectRoot: path}, nil
 			}
 		}
 		return Status{}, err

@@ -348,7 +348,8 @@ func TestStatusReadsLeaseOfRemovedWorktree(t *testing.T) {
 	if err != nil || !st.Held || st.Owner != "dead-chat" || st.ProjectRoot != root {
 		t.Fatal("removed worktree lease unreadable", st, err)
 	}
-	if _, err := s.Status(filepath.Join(base, "never-existed")); err == nil {
-		t.Fatal("missing path without lease must stay an error")
+	// After stale_release the record is gone: the after-probe sees it free.
+	if st, err := s.Status(filepath.Join(base, "never-existed")); err != nil || st.Held {
+		t.Fatal("missing path without lease must read as free", st, err)
 	}
 }

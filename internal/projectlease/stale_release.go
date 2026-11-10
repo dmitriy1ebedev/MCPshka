@@ -45,6 +45,17 @@ type StaleReleasePlan struct {
 	LastHeartbeat time.Time `json:"last_heartbeat"`
 }
 
+// DeadScratchClone: old agents leased scratch clones /tmp/mcpshka-NAME;
+// once the clone is gone its lease is dead and may be released (MCP-167).
+func DeadScratchClone(path string) bool {
+	name, ok := strings.CutPrefix(path, "/tmp/mcpshka-")
+	if !ok || name == "" || len(name) > 96 || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789-") != "" {
+		return false
+	}
+	_, err := os.Lstat(path)
+	return os.IsNotExist(err)
+}
+
 // staleReleasePath preserves the exact lease scope even after a worktree is
 // removed; resolving Git here could select its parent's unrelated lease.
 func (s *Service) staleReleasePath(path string) error {

@@ -1,8 +1,4 @@
-package mcpserver
-
-// issuesHTML is the «Проблемы» page. Everything is rendered with
-// textContent; the CSP nonce is injected into the single <script> tag.
-const issuesHTML = `<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Проблемы MCPshka</title>
 <style>
 :root{color-scheme:light dark;--bg:#f6f7f9;--card:#fff;--ink:#16181d;--mute:#5d6470;--line:#dde1e7;--ok:#137a3a;--bad:#b42318;--warn:#9a6700;--acc:#2457d6}
@@ -62,4 +58,4 @@ async function open(id){let j;try{j=await api("/"+encodeURIComponent(id))}catch(
  if((i.history||[]).length){const h=el("ol","hist");for(const e of i.history.slice(-12))h.append(el("li",null,new Date(e.at).toLocaleString("ru-RU")+" · "+e.actor+" · "+e.action+(e.note?" · "+e.note:"")));c.append(h)}
  o.append(c);scrollTo(0,0)}
 let t;$("q").oninput=()=>{clearTimeout(t);t=setTimeout(load,300)};$("pr").onchange=load;load();
-</script></body></html>`
+</script></body></html>

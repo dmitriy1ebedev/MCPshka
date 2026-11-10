@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
 )
 
 func store(t *testing.T) *Store {
@@ -207,5 +209,17 @@ func TestImportMarkdownCoverage(t *testing.T) {
 	again, _ := s.ImportMarkdown(context.Background(), src, "mcpshka")
 	if again.Changed != 0 || again.Records != rep.Records {
 		t.Fatalf("reimport not idempotent: %+v", again)
+	}
+}
+
+// The MCP client sends only what it knows; server-assigned fields must not
+// be required (0.11.0 rejected every memory_write).
+func TestWriteSchemaRequiresOnlyClientFields(t *testing.T) {
+	s, err := jsonschema.For[WriteInput](nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(s.Properties["record"].Required, ","); got != "kind,title" {
+		t.Fatalf("record requires %q", got)
 	}
 }

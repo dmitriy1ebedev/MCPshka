@@ -26,6 +26,10 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 		IssuesAPI(ctx, w, r, strings.TrimPrefix(strings.TrimPrefix(action, "issues"), "/"))
 		return
 	}
+	if action == "memory" || strings.HasPrefix(action, "memory/") {
+		memoryAPI(ctx, w, r, strings.TrimPrefix(strings.TrimPrefix(action, "memory"), "/"))
+		return
+	}
 	if action == "tool" || strings.HasPrefix(action, "code-") {
 		p.toolsAPI(ctx, w, r, action)
 		return

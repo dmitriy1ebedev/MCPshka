@@ -265,6 +265,8 @@ func (p *connPortal) route(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		IssuesPage(w, r)
+	case path == "/connections/memory":
+		memoryPage(w, r)
 	case path == "/connections/login" && r.Method == http.MethodPost:
 		p.login(w, r)
 	case path == "/connections/session" && r.Method == http.MethodPost:

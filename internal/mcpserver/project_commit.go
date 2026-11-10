@@ -27,3 +27,23 @@ func registerProjectCommit(r *toolRegistry, git *gitops.Service, leases *project
 		return nil, out, err
 	})
 }
+
+type ProjectWorktreeInput struct {
+	gitops.WorktreeInput
+	LeaseToken     string `json:"lease_token,omitempty" jsonschema:"remove: your lease token on the worktree path"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+func registerProjectWorktree(r *toolRegistry, git *gitops.Service, leases *projectlease.Service) {
+	addTool(r, &mcp.Tool{Name: "project_worktree", Description: "Work branch checkouts without bash: op=create makes branch+worktree from base (default main) in /root/repos/wt as the service user, op=remove drops a clean worktree under your lease (the branch stays), op=list shows them. Then project_lease_acquire on the worktree path, fs_write, project_commit.", Annotations: &mcp.ToolAnnotations{}}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectWorktreeInput) (*mcp.CallToolResult, gitops.WorktreeResult, error) {
+		out, err := runIdempotent(r.store, in.IdempotencyKey, "project_worktree", in, func() (gitops.WorktreeResult, error) {
+			if in.Op == "remove" {
+				if _, err := leases.ValidateHolder(git.WorktreePath(in.Path, in.Branch), in.LeaseToken); err != nil {
+					return gitops.WorktreeResult{}, err
+				}
+			}
+			return git.Worktree(in.WorktreeInput)
+		})
+		return nil, out, err
+	})
+}

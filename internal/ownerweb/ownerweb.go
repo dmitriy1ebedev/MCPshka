@@ -17,4 +17,6 @@ var (
 	// IssuesAPI and IssuesPage serve the issue registry on the Connections page.
 	IssuesAPI  func(ctx context.Context, w http.ResponseWriter, r *http.Request, rest string)
 	IssuesPage func(w http.ResponseWriter, r *http.Request)
+	// MemoryDir is the state directory holding memory.db («Память» page).
+	MemoryDir string
 )

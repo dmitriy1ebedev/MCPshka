@@ -34,7 +34,7 @@ function needLogin(e){if(e&&e.status===401){$('#status').replaceChildren('Нуж
 function gib(b){return b>=1<<30?(b/(1<<30)).toFixed(1)+' ГиБ':(b/(1<<20)).toFixed(0)+' МиБ';}
 `
 
-const pageNav = `<nav><a href="/connections">Подключения</a><a href="/connections/resources">Ресурсы</a><a href="/connections/containers">Контейнеры</a><a href="/connections/code">Код</a><a href="/connections/ide">IDE</a><a href="/connections/runners">Раннеры</a><a href="/connections/issues">Проблемы</a></nav>`
+const pageNav = `<nav><a href="/connections">Подключения</a><a href="/connections/resources">Ресурсы</a><a href="/connections/containers">Контейнеры</a><a href="/connections/code">Код</a><a href="/connections/ide">IDE</a><a href="/connections/runners">Раннеры</a><a href="/connections/issues">Проблемы</a><a href="/connections/memory">Память</a></nav>`
 
 // ownerPage assembles a page: title, body HTML, page script.
 func ownerPage(title, body, script string) string {

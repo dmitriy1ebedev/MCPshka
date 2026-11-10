@@ -213,7 +213,7 @@ func RunLegacyLeaseWorker(args []string) ([]byte, error) {
 // The root worker checks every path component and the exact record ownership.
 func staleLeaseRepository(path string) bool {
 	if filepath.Clean(path) != path || !strings.HasPrefix(path, "/root/repos/") {
-		return false
+		return filepath.Clean(path) == path && projectlease.DeadScratchClone(path)
 	}
 	parts := strings.Split(strings.TrimPrefix(path, "/root/repos/"), "/")
 	if len(parts) > 9 || !fenceRepairRepository("/root/repos/"+parts[0]) {
