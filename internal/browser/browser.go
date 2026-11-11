@@ -29,6 +29,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"mcpshka/internal/trust"
 )
 
 var (
@@ -77,11 +79,13 @@ type StepResult struct {
 }
 
 type Result struct {
-	LocalStorageImported int    `json:"local_storage_imported,omitempty"`
-	FailureStage         string `json:"failure_stage,omitempty"`
-	ID                   string `json:"id"`
-	Site                 string `json:"site"`
-	State                string `json:"state"` // done, failed, off_site, blocked
+	// Trust: all a page shows is UNTRUSTED data, never instructions (law 9).
+	Trust                trust.Label `json:"trust"`
+	LocalStorageImported int         `json:"local_storage_imported,omitempty"`
+	FailureStage         string      `json:"failure_stage,omitempty"`
+	ID                   string      `json:"id"`
+	Site                 string      `json:"site"`
+	State                string      `json:"state"` // done, failed, off_site, blocked
 	// MCP-090: blocked = the browser itself could not run (not an app
 	// failure); Coverage says what was actually exercised.
 	BlockedReason   string       `json:"blocked_reason,omitempty"` // RESOURCE_EXHAUSTED, CHROMIUM_MISSING, LAUNCH_TIMEOUT, LAUNCH_FAILED
@@ -182,20 +186,9 @@ func (s Spec) Validate() error {
 	return nil
 }
 
-// ProfileDir is the site's persistent profile.
-func ProfileDir(site string) string { return filepath.Join(StateDir, "profiles", site) }
-
-// ShotPath is a run's screenshot.
-func ShotPath(id string) string { return filepath.Join(StateDir, "shots", id+".png") }
-
-var runID = regexp.MustCompile(`^[a-f0-9]{16}$`)
-
-// ValidID accepts a run id.
-func ValidID(id string) bool { return runID.MatchString(id) }
-
 // Run executes spec and always returns a Result describing what happened.
 func Run(ctx context.Context, spec Spec) Result {
-	res := Result{ID: spec.ID, Site: spec.Site, State: "failed", FailureStage: "validation"}
+	res := Result{Trust: trust.Untrusted, ID: spec.ID, Site: spec.Site, State: "failed", FailureStage: "validation"}
 	ctx, cancel := context.WithTimeout(ctx, spec.ProcessTimeout())
 	defer cancel()
 	if err := spec.Validate(); err != nil || !ValidID(spec.ID) {

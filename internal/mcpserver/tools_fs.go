@@ -4,13 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/artifacts"
 	"mcpshka/internal/authn"
 	"mcpshka/internal/filesystem"
-	"os"
+	"mcpshka/internal/trust"
 	"path/filepath"
+	"time"
 )
 
 func registerFilesystemTools(registry *toolRegistry, d *serverDeps) {
@@ -36,19 +36,24 @@ func registerFilesystemTools(registry *toolRegistry, d *serverDeps) {
 
 	addTool(registry, &mcp.Tool{
 		Name:        "fs_read",
-		Description: "Read a bounded byte range or tail of an allowed regular file. UTF-8 is returned as text; other bytes are base64. Small files include SHA-256 for safe edits.",
+		Description: "Read a bounded byte range or tail of an allowed regular file. UTF-8 is returned as text; other bytes are base64. Small files include SHA-256 for safe edits. files=[{path, sha256?}] reads up to 16 files in one call instead: an unchanged file (same sha256) comes back without text, a failing file carries its own error.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in FSReadInput) (*mcp.CallToolResult, filesystem.ReadResult, error) {
+		if len(in.Files) > 0 {
+			batch, err := files.ReadMany(in.Files, in.Limit)
+			return nil, filesystem.ReadResult{Trust: trust.Untrusted, Files: batch}, err
+		}
 		out, err := files.Read(in.Path, in.Cursor, in.Limit, in.Tail)
 		return nil, out, err
 	})
 
 	addTool(registry, &mcp.Tool{
 		Name:        "fs_find",
-		Description: "Search file names or literal text under an allowed path. Results, file size and traversal are server-bounded; .git, node_modules and vendor are skipped.",
+		Description: "Search file names or text (literal, or RE2 with regex=true) under an allowed path, minus ignore globs. Bounded by results and time: status max_results or timed_out carries a cursor to continue; partial means some paths were unreadable (skipped.denied, denied_examples) while the other matches stand. Files over 4 MiB and binary files are counted in skipped; .git, node_modules and vendor are not walked.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in FSFindInput) (*mcp.CallToolResult, filesystem.FindResult, error) {
-		out, err := files.Find(in.Path, in.Pattern, in.Mode, in.MaxResults)
+		out, err := files.Search(filesystem.FindQuery{Path: in.Path, Pattern: in.Pattern, Mode: in.Mode, Regex: in.Regex, Ignore: in.Ignore,
+			Cursor: in.Cursor, MaxResults: in.MaxResults, Timeout: time.Duration(in.TimeoutMS) * time.Millisecond})
 		return nil, out, err
 	})
 
@@ -113,7 +118,7 @@ func registerFilesystemTools(registry *toolRegistry, d *serverDeps) {
 			// A new file may need new folders (.gitverse/workflows): every check
 			// runs on the deepest existing folder, and only then are the missing
 			// ones created under it (08.11: ChatGPT and Claude got «lstat: no such file»).
-			anchor, missing := existingAnchor(filepath.Clean(in.Path))
+			anchor, missing := filesystem.ExistingAnchor(filepath.Clean(in.Path))
 			err := manager.WithIdleProject(anchor, func() error {
 				apply := func() error {
 					if len(missing) > 0 {
@@ -121,13 +126,13 @@ func registerFilesystemTools(registry *toolRegistry, d *serverDeps) {
 							return err
 						}
 					}
-					if err := makeMissing(missing); err != nil {
+					if err := filesystem.MakeMissing(missing); err != nil {
 						return err
 					}
 					var writeErr error
 					result, writeErr = files.AtomicWrite(in.Path, in.ContentBase64, in.ExpectedSHA256)
 					if writeErr != nil {
-						removeMissing(missing)
+						filesystem.RemoveMissing(missing)
 					}
 					return writeErr
 				}
@@ -170,42 +175,4 @@ func holderTokenDigest(token string) string {
 	}
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
-}
-
-// existingAnchor returns the deepest existing folder above path and the
-// folders below it that must be created (outermost first, at most 8).
-func existingAnchor(path string) (string, []string) {
-	dir := filepath.Dir(path)
-	var missing []string
-	for len(missing) <= 8 {
-		if _, err := os.Lstat(dir); err == nil || !errors.Is(err, os.ErrNotExist) {
-			break
-		}
-		missing = append([]string{dir}, missing...)
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
-	}
-	return dir, missing
-}
-
-func makeMissing(dirs []string) error {
-	if len(dirs) > 8 {
-		return errors.New("fs_write creates at most 8 new folders")
-	}
-	for i, d := range dirs {
-		if err := os.Mkdir(d, 0o755); err != nil {
-			removeMissing(dirs[:i])
-			return err
-		}
-	}
-	return nil
-}
-
-func removeMissing(dirs []string) {
-	for i := len(dirs) - 1; i >= 0; i-- {
-		_ = os.Remove(dirs[i]) // only if still empty
-	}
 }

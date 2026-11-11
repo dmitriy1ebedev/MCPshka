@@ -5,6 +5,24 @@
 
 ## [Unreleased]
 
+## [0.11.5] — 2026-11-11
+
+20 пунктов бэклога ROADMAP (17 кодом, 3 приняты по тестам) — `docs/releases/RELEASE_0.11.5.md`.
+
+### Добавлено
+- `fs_find`: статусы `completed/partial/max_results/timed_out/failed`, `cursor`, `regex`, `ignore`, `timeout_ms`, счётчики пропусков и примеры недоступных путей.
+- `fs_read files=[…]`: до 16 файлов за вызов, неизменившийся (тот же SHA-256) возвращается без текста.
+- `tool_resolve format=ts` (TS-декларации вместо JSON Schema) и `failure_history`.
+- `tool_usage`: `success_rate`, `recovery_rate`, `overall`, `chains`, `source`, `complete`.
+- `tool_forge action=audit`: `report` — каталог в числах.
+- `project_context.roadmap_progress`: прогресс и противоречия приёмки ROADMAP.
+- Память: `memory_recall id/kind/tag`, `memory_write forget/erase`, вид `preference`, `mcpshka memory-export`, `mcpshka memory-import-file`.
+- `trust: UNTRUSTED` в ответах `browser_run` и `browser_screenshot`.
+
+### Изменено
+- Поиск по файлам — один проход на Go; ripgrep больше не используется.
+- TS-декларации, помощники папок, сводки статистики и аудита вынесены из `mcpserver` в свои пакеты.
+
 ## [0.11.4] — 2026-11-10
 
 ### Исправлено

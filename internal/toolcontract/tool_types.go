@@ -2,6 +2,7 @@ package toolcontract
 
 import (
 	"mcpshka/internal/controlplane"
+	"mcpshka/internal/filesystem"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/networkops"
@@ -166,17 +167,22 @@ type FSListInput struct {
 }
 
 type FSReadInput struct {
-	Path   string "json:\"path\" jsonschema:\"Regular file inside an allowed filesystem root.\""
-	Cursor int64  "json:\"cursor,omitempty\" jsonschema:\"Byte cursor for bounded reads.\""
-	Limit  int    "json:\"limit,omitempty\" jsonschema:\"Maximum bytes to return, capped at 65536.\""
-	Tail   bool   "json:\"tail,omitempty\" jsonschema:\"When true, read the final limit bytes instead of cursor position.\""
+	Path   string             "json:\"path,omitempty\" jsonschema:\"Regular file inside an allowed filesystem root.\""
+	Files  []filesystem.Known `json:"files,omitempty" jsonschema:"Instead of path: 1..16 files read from their start in one call; a file whose sha256 you pass and that did not change comes back without text."`
+	Cursor int64              "json:\"cursor,omitempty\" jsonschema:\"Byte cursor for bounded reads.\""
+	Limit  int                "json:\"limit,omitempty\" jsonschema:\"Maximum bytes to return, capped at 65536.\""
+	Tail   bool               "json:\"tail,omitempty\" jsonschema:\"When true, read the final limit bytes instead of cursor position.\""
 }
 
 type FSFindInput struct {
-	Path       string "json:\"path\" jsonschema:\"Directory or file inside an allowed filesystem root.\""
-	Pattern    string "json:\"pattern\" jsonschema:\"Literal text to search for.\""
-	Mode       string "json:\"mode,omitempty\" jsonschema:\"content or name; defaults to content.\""
-	MaxResults int    "json:\"max_results,omitempty\" jsonschema:\"Maximum returned matches, capped at 200.\""
+	Path       string   "json:\"path\" jsonschema:\"Directory or file inside an allowed filesystem root.\""
+	Pattern    string   "json:\"pattern\" jsonschema:\"Literal text to search for (an RE2 expression with regex=true).\""
+	Mode       string   "json:\"mode,omitempty\" jsonschema:\"content or name; defaults to content.\""
+	MaxResults int      "json:\"max_results,omitempty\" jsonschema:\"Maximum returned matches, capped at 200.\""
+	Regex      bool     `json:"regex,omitempty" jsonschema:"Treat pattern as an RE2 regular expression."`
+	Ignore     []string `json:"ignore,omitempty" jsonschema:"Up to 16 glob patterns (file or folder name, or path relative to the search root) to leave out, e.g. *_test.go."`
+	Cursor     string   `json:"cursor,omitempty" jsonschema:"cursor from the previous answer (status max_results or timed_out) to continue the same search."`
+	TimeoutMS  int      `json:"timeout_ms,omitempty" jsonschema:"Time budget, default 5000, max 20000; on expiry the answer is timed_out with a cursor."`
 }
 
 type FSPatchInput struct {

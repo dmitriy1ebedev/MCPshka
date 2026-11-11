@@ -1,21 +1,15 @@
 package filesystem
 
 import (
-	"bufio"
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -42,7 +36,6 @@ const (
 type Service struct {
 	policy *policy.Policy
 	audit  *audit.Logger
-	rgPath string
 }
 
 func New(p *policy.Policy) *Service {
@@ -53,8 +46,7 @@ func NewWithAudit(p *policy.Policy, logger *audit.Logger) *Service {
 	if p == nil {
 		p = policy.Default()
 	}
-	rgPath, _ := exec.LookPath("rg")
-	return &Service{policy: p, audit: logger, rgPath: rgPath}
+	return &Service{policy: p, audit: logger}
 }
 
 type Entry struct {
@@ -157,6 +149,7 @@ type ReadResult struct {
 	HasEarlier    bool        "json:\"has_earlier\""
 	SHA256        string      "json:\"sha256,omitempty\""
 	HashAvailable bool        "json:\"hash_available\""
+	Files         []BatchFile `json:"files,omitempty"` // batch read (ReadMany)
 }
 
 func (s *Service) Read(path string, cursor int64, limit int, tail bool) (ReadResult, error) {
@@ -228,220 +221,6 @@ func (s *Service) Read(path string, cursor int64, limit int, tail bool) (ReadRes
 		out.HashAvailable = true
 	}
 	return out, nil
-}
-
-type Match struct {
-	Path string "json:\"path\""
-	Line int    "json:\"line,omitempty\""
-	Text string "json:\"text,omitempty\""
-}
-
-type FindResult struct {
-	Trust     trust.Label `json:"trust"`
-	Root      string      "json:\"root\""
-	Mode      string      "json:\"mode\""
-	Pattern   string      "json:\"pattern\""
-	Engine    string      "json:\"engine\""
-	Matches   []Match     "json:\"matches\""
-	Truncated bool        "json:\"truncated\""
-}
-
-func (s *Service) Find(path, pattern, mode string, maxResults int) (FindResult, error) {
-	if pattern == "" {
-		return FindResult{}, errors.New("pattern is empty")
-	}
-	root, err := s.policy.ResolveExisting(path)
-	if err != nil {
-		return FindResult{}, err
-	}
-	if mode == "" {
-		mode = "content"
-	}
-	if mode != "content" && mode != "name" {
-		return FindResult{}, errors.New("mode must be content or name")
-	}
-	if maxResults <= 0 {
-		maxResults = DefaultFindLimit
-	}
-	if maxResults > MaxFindLimit {
-		maxResults = MaxFindLimit
-	}
-
-	if mode == "content" && s.rgPath != "" {
-		result, err := s.findWithRipgrep(root, pattern, maxResults)
-		if err == nil {
-			return result, nil
-		}
-		if errors.Is(err, context.DeadlineExceeded) {
-			return FindResult{}, fmt.Errorf("ripgrep search timed out: %w", err)
-		}
-	}
-	return findPureGo(root, pattern, mode, maxResults)
-}
-
-func findPureGo(root, pattern, mode string, maxResults int) (FindResult, error) {
-	result := FindResult{Trust: trust.Untrusted, Root: root, Mode: mode, Pattern: pattern, Engine: "pure-go"}
-	err := filepath.WalkDir(root, func(path string, de fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if path != root && de.IsDir() && shouldSkipDir(de.Name()) {
-			return filepath.SkipDir
-		}
-		if de.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		if len(result.Matches) >= maxResults {
-			result.Truncated = true
-			return errResultLimit
-		}
-		if mode == "name" {
-			if strings.Contains(de.Name(), pattern) {
-				result.Matches = append(result.Matches, Match{Path: path})
-			}
-			return nil
-		}
-		if de.IsDir() {
-			return nil
-		}
-		info, err := de.Info()
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() || info.Size() > MaxSearchFileSize {
-			return nil
-		}
-		return searchFile(path, pattern, maxResults, &result)
-	})
-	if err != nil && !errors.Is(err, errResultLimit) {
-		return FindResult{}, err
-	}
-	if errors.Is(err, errResultLimit) {
-		result.Truncated = true
-	}
-	return result, nil
-}
-
-type rgEvent struct {
-	Type string `json:"type"`
-	Data struct {
-		Path struct {
-			Text string `json:"text"`
-		} `json:"path"`
-		Lines struct {
-			Text string `json:"text"`
-		} `json:"lines"`
-		LineNumber int `json:"line_number"`
-	} `json:"data"`
-}
-
-func (s *Service) findWithRipgrep(root, pattern string, maxResults int) (FindResult, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	args := []string{
-		"--json", "--fixed-strings", "--hidden", "--no-ignore", "--no-messages",
-		"--max-filesize", strconv.Itoa(MaxSearchFileSize),
-		"--glob", "!.git/**", "--glob", "!node_modules/**", "--glob", "!vendor/**",
-		"--", pattern, root,
-	}
-	cmd := exec.CommandContext(ctx, s.rgPath, args...)
-	cmd.Env = policy.MinimalEnv("/tmp")
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return FindResult{}, err
-	}
-	cmd.Stderr = io.Discard
-	if err := cmd.Start(); err != nil {
-		return FindResult{}, err
-	}
-
-	result := FindResult{Trust: trust.Untrusted, Root: root, Mode: "content", Pattern: pattern, Engine: "ripgrep"}
-	dec := json.NewDecoder(stdout)
-	limitReached := false
-	for {
-		var event rgEvent
-		err := dec.Decode(&event)
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			cancel()
-			_ = cmd.Wait()
-			return FindResult{}, err
-		}
-		if event.Type != "match" || event.Data.Path.Text == "" {
-			continue
-		}
-		text := strings.TrimSuffix(event.Data.Lines.Text, "\n")
-		if len(text) > 300 {
-			text = text[:300]
-		}
-		result.Matches = append(result.Matches, Match{
-			Path: event.Data.Path.Text,
-			Line: event.Data.LineNumber,
-			Text: text,
-		})
-		if len(result.Matches) >= maxResults {
-			result.Truncated = true
-			limitReached = true
-			cancel()
-			break
-		}
-	}
-
-	waitErr := cmd.Wait()
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return FindResult{}, context.DeadlineExceeded
-	}
-	if limitReached {
-		return result, nil
-	}
-	if waitErr != nil {
-		var exitErr *exec.ExitError
-		if errors.As(waitErr, &exitErr) && exitErr.ExitCode() == 1 {
-			return result, nil
-		}
-		return FindResult{}, waitErr
-	}
-	return result, nil
-}
-
-func searchFile(path, pattern string, maxResults int, result *FindResult) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	sc := bufio.NewScanner(f)
-	sc.Buffer(make([]byte, 64*1024), MaxSearchFileSize+1024)
-	line := 0
-	for sc.Scan() {
-		line++
-		text := sc.Text()
-		if strings.Contains(text, pattern) {
-			if len(text) > 300 {
-				text = text[:300]
-			}
-			result.Matches = append(result.Matches, Match{Path: path, Line: line, Text: text})
-			if len(result.Matches) >= maxResults {
-				return errResultLimit
-			}
-		}
-	}
-	if err := sc.Err(); err != nil {
-		return err
-	}
-	return nil
-}
-
-func shouldSkipDir(name string) bool {
-	switch name {
-	case ".git", "node_modules", "vendor":
-		return true
-	default:
-		return false
-	}
 }
 
 type PatchResult struct {

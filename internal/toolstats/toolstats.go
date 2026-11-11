@@ -50,6 +50,12 @@ type Usage struct {
 	TotalCalls    int       `json:"total_calls"`
 	TotalErrors   int       `json:"total_errors"`
 	TotalLastUsed time.Time `json:"total_last_used,omitempty"`
+	// SuccessRate is exact (calls-errors)/calls over the lifetime ledger (the
+	// window without one); absent when there were no calls. RecoveryRate is
+	// the share of failures whose next call of this tool succeeded.
+	SuccessRate  *float64 `json:"success_rate,omitempty"`
+	Recovered    int      `json:"recovered,omitempty"`
+	RecoveryRate *float64 `json:"recovery_rate,omitempty"`
 }
 
 type Stats struct {
@@ -158,6 +164,10 @@ func (s *Stats) Report(registered []string, spans int) (time.Time, []Usage, []Sp
 		}
 		if l := s.ledger.Tools[n]; l != nil {
 			u.TotalCalls, u.TotalErrors, u.TotalLastUsed = l.Calls, l.Errors, l.Last
+			u.Recovered, u.RecoveryRate = l.Recovered, Rate(l.Recovered, l.Errors)
+		}
+		if u.SuccessRate = Rate(u.TotalCalls-u.TotalErrors, u.TotalCalls); u.SuccessRate == nil {
+			u.SuccessRate = Rate(u.Calls-u.Errors, u.Calls)
 		}
 		out = append(out, u)
 	}
@@ -178,4 +188,40 @@ func (s *Stats) Report(registered []string, spans int) (time.Time, []Usage, []Sp
 		ordered = ordered[len(ordered)-spans:]
 	}
 	return s.started, out, ordered
+}
+
+// Chains measures how tools are used in runs: calls no more than gap apart
+// form one chain (a diagnosis, a ROADMAP→phase_gate pass, a release). Compat
+// counts calls that came through tool_invoke or the exec bridge, i.e. the
+// client's own tools/list lacked the tool (CLIENT_SCHEMA_STALE in practice).
+type Chains struct {
+	Spans     int     `json:"spans"`
+	Count     int     `json:"chains"`
+	MeanCalls float64 `json:"mean_calls"`
+	MaxCalls  int     `json:"max_calls"`
+	Compat    int     `json:"compat_calls"`
+}
+
+// ChainsOf expects spans oldest first, as Report returns them.
+func ChainsOf(spans []Span, gap time.Duration) Chains {
+	c := Chains{Spans: len(spans)}
+	run := 0
+	var last time.Time
+	for _, sp := range spans {
+		if sp.Route != "direct" {
+			c.Compat++
+		}
+		if run > 0 && sp.StartedAt.Sub(last) > gap {
+			c.MaxCalls, run = max(c.MaxCalls, run), 0
+		}
+		if run == 0 {
+			c.Count++
+		}
+		run++
+		last = sp.StartedAt.Add(time.Duration(sp.DurationMS) * time.Millisecond)
+	}
+	if c.MaxCalls = max(c.MaxCalls, run); c.Count > 0 {
+		c.MeanCalls = float64(len(spans)*10/c.Count) / 10
+	}
+	return c
 }

@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -23,6 +24,8 @@ import (
 	"mcpshka/internal/agentguide"
 	"mcpshka/internal/authn"
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/codemode"
+	"mcpshka/internal/toolstats"
 )
 
 const capabilityInstructions = agentguide.DevelopmentInstructions + "\nAI agents: read mcpshka_guide topic=rules once per session (Russian operating rules: do not stop for progress reports, take verdicts from phase_gate/host_triage, retry lost replies with the same idempotency_key, wait for tests with job_wait). Start with capabilities_bootstrap for a compact authorized server catalog, then tool_resolve(goal) for exact schemas. These tools do not execute a plan. Server registration does not prove client exposure, provider authentication or approval; ready/backend_healthy come from observed health and self-tests (capability_selftest, capability_preflight before a roadmap step). If a needed tool is missing from this client's tools/list (stale or truncated snapshot, CLIENT_SCHEMA_STALE), call it through tool_invoke(name, arguments) with the schema from tool_resolve; if tool_invoke is missing too, call exec_start command=mcpshka args=[\"tool-invoke\",\"<name>\",\"<arguments JSON>\"] and read the result with job_output (also args [\"guide\",\"rules\"] and [\"resolve\",\"<goal>\"]); refreshing the connector is optional."
@@ -53,12 +56,14 @@ type ToolResolveInput struct {
 	Goal             string `json:"goal" jsonschema:"Tool name or short RU/EN goal; 1..256 UTF-8 bytes. Recommendations only, never execution."`
 	ExpectedRevision string `json:"expected_revision,omitempty" jsonschema:"Optional SHA-256 from capabilities_bootstrap. A mismatch requires client schema refresh."`
 	Compact          bool   `json:"compact,omitempty" jsonschema:"true: only name, effect, input schema, mutation contract and a one-sentence description (no output schema) — for clients that must save tokens."`
+	Format           string `json:"format,omitempty" jsonschema:"ts: each candidate carries a TypeScript declaration of its arguments (field ts) instead of JSON Schemas — about a third fewer tokens, enough to write the call."`
 }
 
 type CapabilityCandidate struct {
 	Name                  string            `json:"name"`
 	Description           string            `json:"description,omitempty"`
-	InputSchema           any               `json:"input_schema"`
+	InputSchema           any               `json:"input_schema,omitempty"`
+	TS                    string            `json:"ts,omitempty"`
 	OutputSchema          any               `json:"output_schema,omitempty"`
 	Confidence            string            `json:"confidence"`
 	Why                   string            `json:"why,omitempty"`
@@ -72,7 +77,11 @@ type CapabilityCandidate struct {
 	Ready                 string            `json:"ready,omitempty"`
 	Constraints           string            `json:"constraints,omitempty"`
 	Mutation              *mutationContract `json:"mutation,omitempty"`
+	FailureHistory        string            `json:"failure_history,omitempty"` // failed in half of 20+ calls: a fact for the planner, never a ban
 }
+
+// toolHistory is the lifetime calls/errors of a tool (swapped in tests).
+var toolHistory = toolstats.Default.History
 
 type ToolResolveResult struct {
 	Denied             []CapabilityDenied    `json:"denied,omitempty"`
@@ -298,6 +307,9 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 	if goal == "" {
 		return out, errors.New("goal must contain 1..256 valid UTF-8 bytes")
 	}
+	if in.Format != "" && in.Format != "ts" {
+		return out, errors.New("format must be ts or empty")
+	}
 	if in.ExpectedRevision != "" {
 		if len(in.ExpectedRevision) != 64 {
 			return out, errors.New("expected_revision must be a lowercase SHA-256")
@@ -372,7 +384,10 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 			}
 		}
 	}
-	slices.SortStableFunc(matches, func(a, b match) int { return b.score - a.score })
+	// Equal scores: a tool with a verified failure history goes after a reliable one; it is never dropped.
+	slices.SortStableFunc(matches, func(a, b match) int {
+		return cmp.Or(b.score-a.score, toolstats.Rank(toolHistory(a.name))-toolstats.Rank(toolHistory(b.name)))
+	})
 	if len(matches) > 3 {
 		matches = matches[:3]
 	}
@@ -391,8 +406,12 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 				c.Mutation = &contract
 			}
 		}
+		c.FailureHistory = toolstats.FailureNote(toolHistory(t.Name))
 		if in.Compact {
-			c = CapabilityCandidate{Name: c.Name, Description: firstSentence(c.Description), InputSchema: c.InputSchema, Confidence: c.Confidence, Effect: c.Effect, RequiredPermission: c.RequiredPermission, PermissionGranted: c.PermissionGranted, Mutation: c.Mutation}
+			c = CapabilityCandidate{FailureHistory: c.FailureHistory, Name: c.Name, Description: firstSentence(c.Description), InputSchema: c.InputSchema, Confidence: c.Confidence, Effect: c.Effect, RequiredPermission: c.RequiredPermission, PermissionGranted: c.PermissionGranted, Mutation: c.Mutation}
+		}
+		if in.Format == "ts" {
+			c.TS, c.InputSchema, c.OutputSchema = codemode.Declaration(c.Name, c.InputSchema), nil, nil
 		}
 		out.Candidates = append(out.Candidates, c)
 	}

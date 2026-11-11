@@ -26,6 +26,8 @@ import (
 //	memory-questions FILE.json    {"<source>": ["question", …]} → recall questions, reindex
 //	memory-inbox                  cut new chat exports in memory-inbox into chunks; coverage
 //	memory-recall WORDS…          best three records (UserPromptSubmit hook of Claude Code)
+//	memory-export FILE            portable JSON lines (mcpshka.memory/v1): own records, history, questions; secrets masked
+//	memory-import-file FILE [keep-canon]   read such a file; ids recomputed, repeats skipped, canon kept only on request
 func memoryCommand(ctx context.Context, name string, args []string) {
 	dir := os.Getenv("MCPSHKA_STATE_DIR")
 	if dir == "" {
@@ -57,6 +59,21 @@ func memoryCommand(ctx context.Context, name string, args []string) {
 		out, err = st.ImportMarkdown(ctx, args[0], project)
 	case "memory-consolidate":
 		out, err = st.Consolidate(ctx)
+	case "memory-export":
+		if len(args) != 1 {
+			log.Fatal("memory-export FILE")
+		}
+		out, err = st.ExportFile(ctx, args[0])
+	case "memory-import-file":
+		if len(args) < 1 || len(args) > 2 || (len(args) == 2 && args[1] != "keep-canon") {
+			log.Fatal("memory-import-file FILE [keep-canon]")
+		}
+		f, e := os.Open(args[0])
+		if e != nil {
+			log.Fatal(e)
+		}
+		out, err = st.Import(ctx, f, len(args) == 2)
+		f.Close()
 	case "memory-inbox":
 		out, err = st.InboxScan(ctx)
 	case "memory-recall":

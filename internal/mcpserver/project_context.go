@@ -42,7 +42,8 @@ type ProjectContext struct {
 	Revision                 string                `json:"revision,omitempty"`
 	Git                      gitops.StatusResult   `json:"git"`
 	Roadmap                  *roadmapscan.Snapshot `json:"roadmap,omitempty"`
-	RoadmapStyle             []string              `json:"roadmap_style,omitempty"` // deviations from the shared ROADMAP template and spelling
+	RoadmapStyle             []string              `json:"roadmap_style,omitempty"`    // deviations from the shared ROADMAP template and spelling
+	RoadmapProgress          *roadmapscan.Analysis `json:"roadmap_progress,omitempty"` // done/total and stale or contradicting acceptance marks
 	CurrentItem              *roadmapscan.Phase    `json:"current_item,omitempty"`
 	Claim                    *ProjectClaim         `json:"claim,omitempty"`
 	Profile                  string                `json:"profile,omitempty"`
@@ -133,9 +134,10 @@ func projectContext(m *jobs.Manager, in ProjectContextInput) (ProjectContext, er
 	if err != nil {
 		out.Warnings = append(out.Warnings, "git_revision_unavailable")
 	}
-	scan, err := roadmapscan.Load(filepath.Join(out.Root, "ROADMAP.md"), in.ExpectedRoadmapSHA)
+	scan, progress, err := roadmapscan.Analyze(filepath.Join(out.Root, "ROADMAP.md"), in.ExpectedRoadmapSHA)
 	if err == nil {
 		out.Roadmap = &scan
+		out.RoadmapProgress = &progress
 		out.CurrentItem = scan.Next
 		out.RoadmapStyle = roadmapstyle.CheckFile(out.Root, 10)
 	} else if in.ExpectedRoadmapSHA != "" || !errors.Is(err, os.ErrNotExist) {
@@ -205,7 +207,7 @@ func projectContext(m *jobs.Manager, in ProjectContextInput) (ProjectContext, er
 }
 
 func registerProjectContext(r *toolRegistry, m *jobs.Manager) {
-	addTool(r, &mcp.Tool{Name: "project_context", Description: "Bounded read-only AI handoff: canonical project/Git identity, pinned ROADMAP/current item, durable workflow claim, writer lease, pending jobs/deploy and test/build/deploy/verify capabilities. UNTRUSTED evidence; no ownership transfer or mutation.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectContextInput) (*mcp.CallToolResult, ProjectContext, error) {
+	addTool(r, &mcp.Tool{Name: "project_context", Description: "Bounded read-only AI handoff: canonical project/Git identity, pinned ROADMAP/current item, roadmap_progress (done/total, phases declared DONE with open items or finished without acceptance, status table drift), durable workflow claim, writer lease, pending jobs/deploy and test/build/deploy/verify capabilities. UNTRUSTED evidence; no ownership transfer or mutation.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectContextInput) (*mcp.CallToolResult, ProjectContext, error) {
 		out, err := projectContext(m, in)
 		return nil, out, err
 	})

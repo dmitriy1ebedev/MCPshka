@@ -34,6 +34,7 @@ type ToolForgeInput struct {
 
 type ToolForgeResult struct {
 	Findings   []toolforge.Finding   `json:"findings,omitempty"`
+	Report     *toolforge.Report     `json:"report,omitempty"` // audit: the catalog in numbers
 	Composites []toolforge.Composite `json:"composites,omitempty"`
 	Done       string                `json:"done,omitempty"`
 	Next       string                `json:"next,omitempty"`
@@ -191,7 +192,7 @@ func registerToolForge(r *toolRegistry, auditPath string) {
 			r.registerComposite(c)
 		}
 	}
-	addTool(r, &mcp.Tool{Name: "tool_forge", Description: "Improve MCPshka's own toolset. audit: catalog findings (overlapping tools to merge, mutations without contracts, tools without readiness, unused mutations). list: approved composites. compose (Face ID): register a composite tool x_* chaining existing tools with {{input.k}}/{{steps.N.k}} arguments — available immediately, every step keeps its own gates. remove (Face ID): drop a composite. request: record a capability that needs new code (goal, missing, acceptance) for an agent and a release. Use when tool_resolve answers CAPABILITY_MISSING.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in ToolForgeInput) (*mcp.CallToolResult, ToolForgeResult, error) {
+	addTool(r, &mcp.Tool{Name: "tool_forge", Description: "Improve MCPshka's own toolset. audit: report (the catalog in numbers: registered, listed, hidden, deprecated duplicates with replacements, contracts, readiness states, unused mutations, missing capabilities from open requests) and findings (overlapping tools to merge, mutations without contracts, tools without readiness, unused mutations). list: approved composites. compose (Face ID): register a composite tool x_* chaining existing tools with {{input.k}}/{{steps.N.k}} arguments — available immediately, every step keeps its own gates. remove (Face ID): drop a composite. request: record a capability that needs new code (goal, missing, acceptance) for an agent and a release. Use when tool_resolve answers CAPABILITY_MISSING.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in ToolForgeInput) (*mcp.CallToolResult, ToolForgeResult, error) {
 		var out ToolForgeResult
 		switch in.Action {
 		case "audit":
@@ -200,6 +201,8 @@ func registerToolForge(r *toolRegistry, auditPath string) {
 				tools = append(tools, t)
 			}
 			out.Findings = toolforge.Audit(tools)
+			report := toolforge.Summarize(tools, hiddenTool, func(n string) string { return r.cachedReadiness(n).State }, supersededTools, toolforge.Requests())
+			out.Report = &report
 		case "list":
 			out.Composites, _ = toolforge.Load()
 		case "compose", "remove":

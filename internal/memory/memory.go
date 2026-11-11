@@ -38,6 +38,9 @@ import (
 var kindWeight = map[string]float64{
 	"decision": 1.3, "lesson": 1.2, "problem": 1.1, "fact": 1.1,
 	"note": 1.0, "reminder": 1.0, "knowledge": 1.0, "chat_excerpt": 0.8,
+	// preference: how the owner likes to work (P22 user model). Plain data
+	// like any record: policy never reads memory.
+	"preference": 1.2,
 	// archive: older sections of long logs (checkpoints) — searchable history
 	// that never outranks a rule (0.11.3 item 3).
 	"archive": 0.6,
@@ -85,8 +88,11 @@ type Hit struct {
 type Query struct {
 	Text    string     `json:"text" jsonschema:"Plain words, e.g. «как чинили OOM torrserver»."`
 	Project string     `json:"project,omitempty"`
+	Kind    string     `json:"kind,omitempty" jsonschema:"Only this kind: problem (incidents), preference (how the owner works), decision, lesson, fact, note."`
+	Tag     string     `json:"tag,omitempty" jsonschema:"Only records with this tag, e.g. a device or an artifact name."`
 	Limit   int        `json:"limit,omitempty" jsonschema:"1-20, default 5."`
 	AsOf    *time.Time `json:"as_of,omitempty" jsonschema:"Answer as of this time: superseded facts valid then are returned."`
+	ID      string     `json:"id,omitempty" jsonschema:"Inspect one record by id (any age) with its questions instead of searching; text may be empty."`
 	Due     bool       `json:"due,omitempty" jsonschema:"List reminders whose time has come instead of searching."`
 	// WithoutQuestions lists current records with no questions yet, so any
 	// AI can fill them with memory_write question_sets (0.11.3 item 2).
@@ -251,7 +257,7 @@ func normalize(r Record, now time.Time) (Record, error) {
 		r.Kind = "note"
 	}
 	if _, ok := kindWeight[r.Kind]; !ok {
-		return r, fmt.Errorf("%w: kind must be decision, lesson, problem, fact, note, reminder or archive", ErrInvalid)
+		return r, fmt.Errorf("%w: kind must be decision, lesson, problem, fact, preference, note, reminder or archive", ErrInvalid)
 	}
 	r.Title, r.Body = clean(r.Title, maxTitle), clean(r.Body, maxBody)
 	r.Project, r.Source = clean(r.Project, 64), clean(r.Source, 512)
@@ -464,6 +470,9 @@ SELECT m.*, w.r AS wr, t.r AS tr, s.r AS sr FROM mem m LEFT JOIN w ON w.rid=m.ri
 	hits := []Hit{}
 	for _, row := range rows {
 		r := fromRow(row)
+		if !q.wants(r) {
+			continue
+		}
 		if q.AsOf != nil {
 			if r.ValidFrom.After(*q.AsOf) || r.ValidTo != nil && !r.ValidTo.After(*q.AsOf) {
 				continue
@@ -596,6 +605,8 @@ type WriteInput struct {
 	Record         Record        `json:"record" jsonschema:"kind decision|lesson|problem|fact|note|reminder (with remind_at); title; body ≤ ~600 chars: what, why, outcome, where more; project; tags; source; questions: 5–10 ways the owner would ask for it."`
 	InboxSkip      []string      `json:"inbox_skip,omitempty" jsonschema:"Chat-archive chunk ids with nothing worth keeping."`
 	QuestionSets   []QuestionSet `json:"question_sets,omitempty" jsonschema:"Only add recall questions to existing records: source = the record's source (own records) or id (knowledge:… copies), from memory_recall without_questions; record may then be empty."`
+	Forget         string        `json:"forget,omitempty" jsonschema:"«Забудь …»: id of an own record to take out of recall; it stays in history (as_of). record may be empty."`
+	Erase          bool          `json:"erase,omitempty" jsonschema:"With forget: remove the record for good, with its search index, vector and orphaned questions."`
 	IdempotencyKey string        `json:"idempotency_key" jsonschema:"Required retry key."`
 }
 
@@ -623,6 +634,10 @@ func WriteWith(ctx context.Context, open Opener, in WriteInput) (WriteResult, er
 	s, err := open()
 	if err != nil {
 		return WriteResult{}, err
+	}
+	if in.Forget != "" {
+		r, err := s.Forget(ctx, in.Forget, in.Erase)
+		return WriteResult{Record: r, Changed: err == nil, Trust: "UNTRUSTED"}, err
 	}
 	if len(in.InboxSkip) > 0 {
 		if err := s.inboxMark(ctx, "", in.InboxSkip); err != nil {
@@ -655,6 +670,10 @@ func RecallWith(ctx context.Context, open Opener, q Query) (RecallResult, error)
 	s, err := open()
 	if err != nil {
 		return RecallResult{}, err
+	}
+	if q.ID != "" {
+		r, err := s.Inspect(ctx, q.ID)
+		return RecallResult{Trust: "UNTRUSTED", Hits: []Hit{{Record: r, Why: "по id"}}}, err
 	}
 	if q.Due {
 		due, err := s.Due(ctx, false)

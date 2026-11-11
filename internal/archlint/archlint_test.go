@@ -21,7 +21,7 @@ var oversized = map[string]int{
 	"internal/executor/release_cleanup.go":            794,
 	"internal/controlplane/controlplane.go":           777,
 	"internal/projectlease/root_sealed_retirement.go": 766,
-	"internal/browser/browser.go":                     749,
+	"internal/browser/browser.go":                     742,
 	"internal/deploy/deploy.go":                       743,
 	"internal/systemdsvc/service.go":                  732,
 	"internal/roadmaprun/run.go":                      724,
@@ -108,6 +108,28 @@ func TestMonolithsDoNotGrow(t *testing.T) {
 		}
 		if n < limit-500 {
 			t.Logf("%s shrank to %d lines: lower its cap from %d", pkg, n, limit)
+		}
+	}
+}
+
+// ROADMAP P22 (law 11): memory, the user model included, is data. The
+// packages that decide risk classes, approvals and root work never read it,
+// so a stated or learned risk tolerance cannot lower a class.
+func TestPolicyNeverReadsMemory(t *testing.T) {
+	root := repoRoot(t)
+	for _, pkg := range []string{"policy", "approval", "trust", "protectedcore", "rootbroker", "executor"} {
+		files, err := filepath.Glob(filepath.Join(root, "internal", pkg, "*.go"))
+		if err != nil || len(files) == 0 {
+			t.Fatalf("%s: no files (%v)", pkg, err)
+		}
+		for _, f := range files {
+			raw, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), `"mcpshka/internal/memory"`) {
+				t.Errorf("%s imports the memory: policy must not depend on it", f)
+			}
 		}
 	}
 }

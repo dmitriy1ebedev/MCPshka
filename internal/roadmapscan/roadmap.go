@@ -81,32 +81,39 @@ func Headroom(path string) (Room, error) {
 // expectedSHA256 is required for a previously approved/pinned plan.
 // The returned Next is advisory only: DONE still requires acceptance evidence.
 func Load(path, expectedSHA256 string) (Snapshot, error) {
+	snap, _, err := load(path, expectedSHA256)
+	return snap, err
+}
+
+// load also returns the text it parsed, for Analyze.
+func load(path, expectedSHA256 string) (Snapshot, string, error) {
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_CLOEXEC|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return Snapshot{}, fmt.Errorf("open roadmap: %w", err)
+		return Snapshot{}, "", fmt.Errorf("open roadmap: %w", err)
 	}
 	f := os.NewFile(uintptr(fd), path)
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
-		return Snapshot{}, errors.New("roadmap must be a regular file")
+		return Snapshot{}, "", errors.New("roadmap must be a regular file")
 	}
 	if info.Size() > MaxBytes {
-		return Snapshot{}, errors.New("roadmap exceeds size limit")
+		return Snapshot{}, "", errors.New("roadmap exceeds size limit")
 	}
 	b, err := io.ReadAll(io.LimitReader(f, MaxBytes+1))
 	if err != nil {
-		return Snapshot{}, err
+		return Snapshot{}, "", err
 	}
 	if len(b) > MaxBytes {
-		return Snapshot{}, errors.New("roadmap exceeds size limit")
+		return Snapshot{}, "", errors.New("roadmap exceeds size limit")
 	}
 	digest := sha256.Sum256(b)
 	sha := hex.EncodeToString(digest[:])
 	if expectedSHA256 != "" && expectedSHA256 != sha {
-		return Snapshot{}, ErrPinMismatch
+		return Snapshot{}, "", ErrPinMismatch
 	}
-	return Parse(string(b), sha)
+	snap, err := Parse(string(b), sha)
+	return snap, string(b), err
 }
 
 // Parse keeps interpretation deliberately narrow. Unknown or ambiguous data

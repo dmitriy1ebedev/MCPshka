@@ -42,6 +42,10 @@ type ToolUsageResult struct {
 	LedgerSince     time.Time         `json:"ledger_since,omitempty"`
 	NeverEver       int               `json:"never_called_since_ledger"`
 	Note            string            `json:"note"`
+	Overall         toolstats.Overall `json:"overall"`
+	Chains          toolstats.Chains  `json:"chains"` // runs of calls ≤60 s apart over the span ring
+	Source          string            `json:"source"`
+	Complete        bool              `json:"complete"`
 }
 
 // MCP-065/084/087: process-local telemetry without arguments or results.
@@ -49,7 +53,7 @@ func registerToolUsage(r *toolRegistry) {
 	closed := false
 	addTool(r, &mcp.Tool{
 		Name:        "tool_usage",
-		Description: "Privacy-safe per-tool telemetry since this server process started, plus lifetime totals (total_calls/total_errors since ledger_since, kept across restarts): calls, errors, compatibility-route calls (tool_invoke / exec bridge), latency buckets and p50/p95/p99, last use, status ACTIVE/RARE/NEVER_OBSERVED and recent payload-free spans. No arguments or results are recorded; NEVER_OBSERVED in a short window is not evidence that a tool is obsolete.",
+		Description: "Privacy-safe per-tool telemetry since this server process started, plus lifetime totals (total_calls/total_errors since ledger_since, kept across restarts): calls, errors, compatibility-route calls (tool_invoke / exec bridge), latency buckets and p50/p95/p99, last use, status ACTIVE/RARE/NEVER_OBSERVED, exact success_rate and recovery_rate (failures whose next call succeeded) with their counts, overall totals with the unreliable tools (20+ calls, half failed), and recent payload-free spans. No arguments or results are recorded; NEVER_OBSERVED in a short window is not evidence that a tool is obsolete.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ToolUsageInput) (*mcp.CallToolResult, ToolUsageResult, error) {
 		spans := in.Spans
@@ -66,10 +70,13 @@ func registerToolUsage(r *toolRegistry) {
 			names = append(names, n)
 		}
 		sort.Strings(names)
-		started, usage, recent := toolstats.Default.Report(names, spans)
+		started, usage, recent := toolstats.Default.Report(names, -1)
+		chains := toolstats.ChainsOf(recent, time.Minute)
+		recent = recent[max(0, len(recent)-spans):]
 		out := ToolUsageResult{WindowStartedAt: started, Window: time.Since(started).Round(time.Second).String(), Spans: recent,
-			LedgerSince: toolstats.Default.LedgerSince(),
-			Note:        "calls/status are the window since this start; total_* survive restarts. A tool with total_calls 0 over weeks is a removal candidate (check the catalog lint and guides first)."}
+			LedgerSince: toolstats.Default.LedgerSince(), Chains: chains,
+			Note: "calls/status are the window since this start; total_* survive restarts. A tool with total_calls 0 over weeks is a removal candidate (check the catalog lint and guides first)."}
+		out.Source, out.Complete = "handler outcome of each MCPshka tool call (tool response), no arguments or results; it does not show whether the owner's task succeeded", !out.LedgerSince.IsZero()
 		for _, u := range usage {
 			if u.Status == "NEVER_OBSERVED" {
 				out.Never++
@@ -78,6 +85,7 @@ func registerToolUsage(r *toolRegistry) {
 				out.NeverEver++
 			}
 		}
+		out.Overall = toolstats.Summarize(usage)
 		if len(usage) > limit {
 			usage = usage[:limit]
 		}
