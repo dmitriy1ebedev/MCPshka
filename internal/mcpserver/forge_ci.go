@@ -2,20 +2,12 @@ package mcpserver
 
 import (
 	"context"
-	"errors"
-	"os/exec"
 	"path/filepath"
-	"regexp"
-	"slices"
-	"strings"
-	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"mcpshka/internal/failure"
 	"mcpshka/internal/forgeci"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
-	"mcpshka/internal/projectci"
 )
 
 type ForgeCIInput struct {
@@ -28,83 +20,15 @@ type ForgeCIInput struct {
 	Workdir        string `json:"workdir,omitempty" jsonschema:"Optional clean immediate sibling worktree sharing the canonical Git store, with its current holder token and HEAD pinned to commit; only plan/publish/status. Never for protected main mirror/PR or deployment."`
 }
 
-var forgeSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
-
 func forgeJobInput(in ForgeCIInput) ([]string, jobs.StartOptions, error) {
-	if strings.TrimSpace(in.IdempotencyKey) == "" {
-		return nil, jobs.StartOptions{}, errors.New("forge_ci requires retry key")
-	}
-	if in.Path != "" && filepath.Clean(in.Path) != forgeci.Root {
-		if _, err := projectci.RepoName(in.Path); err != nil || in.Provider != "gitverse" || !slices.Contains([]string{"publish", "status", "rerun", "wait"}, in.Mode) || !forgeSHA.MatchString(in.Commit) {
-			return nil, jobs.StartOptions{}, failure.Rejected("FORGE_CI_INPUT", "forge_ci", "project CI: provider=gitverse, mode=publish|status|rerun|wait, full 40-hex commit, path=/root/repos/<project>; nothing started", err)
-		}
-		timeout := 5 * time.Minute
-		if in.Mode == "wait" {
-			timeout = 30 * time.Minute // one job holds a whole project CI run
-		}
-		return []string{forgeci.Sub, in.Provider, in.Mode, in.Commit, filepath.Clean(in.Path)}, jobs.StartOptions{
-			HolderToken: in.LeaseToken, Timeout: timeout, OutputLimitBytes: 32768, MemoryLimitBytes: 256 << 20,
-			CPUTimeLimit: 120 * time.Second, CPUQuotaPercent: 100, ProcessLimit: 64, PrivateTemp: true,
-		}, nil
-	}
-	if _, err := forgeci.Argv(in.Provider, in.Mode, in.Commit); err != nil {
-		return nil, jobs.StartOptions{}, failure.Rejected("FORGE_CI_INPUT", "forge_ci", "input rejected before any job started; correct it and retry with the same key", err)
-	}
-	timeout := 120 * time.Second
-	if in.Provider == "gitverse" && in.Mode == "publish" {
-		timeout = forgeci.PublishTimeout + 30*time.Second
-	}
-	// Go runtime threads count against ProcessLimit: 16 made the forge-ci
-	// subcommand fail pthread_create at start (BUG-20261024-103).
-	return []string{forgeci.Sub, in.Provider, in.Mode, in.Commit}, jobs.StartOptions{
-		HolderToken: in.LeaseToken,
-		Timeout:     timeout, OutputLimitBytes: 32768, MemoryLimitBytes: 256 << 20,
-		CPUTimeLimit: 60 * time.Second, CPUQuotaPercent: 100, ProcessLimit: 64, PrivateTemp: true,
-	}, nil
+	return forgeci.JobInput(in.Provider, in.Mode, in.Commit, in.IdempotencyKey, in.LeaseToken, in.Path)
 }
 
 // forgeCIWorkdir permits only a pinned, independently leased sibling of the
 // canonical repository for immutable CI observations/snapshot publication.
 // It does NOT make mirror, PR, protected integration, or deploy independent.
 func forgeCIWorkdir(in ForgeCIInput, root string) (string, error) {
-	if in.Workdir == "" || in.Workdir == root {
-		return root, nil
-	}
-	reject := func() (string, error) {
-		return "", failure.Rejected("FORGE_CI_WORKTREE", "forge_ci",
-			"invalid sibling CI scope: no job started; retain protected main writer and reconcile the holder",
-			errors.New("requires an immediate non-symlink sibling of the protected Git root, matching Git store and exact HEAD, a holder token, and immutable plan/publish/status"))
-	}
-	path := filepath.Clean(in.Workdir)
-	if path != in.Workdir || !filepath.IsAbs(path) || path == root ||
-		filepath.Dir(path) != filepath.Dir(root) || in.LeaseToken == "" ||
-		(in.Mode != "plan" && in.Mode != "publish" && in.Mode != "status") {
-		return reject()
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil || resolved != path {
-		return reject()
-	}
-	git := func(dir string, args ...string) (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		argv := append([]string{"-C", dir}, args...)
-		raw, err := exec.CommandContext(ctx, "/usr/bin/git", argv...).Output()
-		return strings.TrimSpace(string(raw)), err
-	}
-	rootCommon, err := git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
-		return reject()
-	}
-	siblingCommon, err := git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil || siblingCommon != rootCommon {
-		return reject()
-	}
-	head, err := git(path, "rev-parse", "HEAD")
-	if err != nil || head != in.Commit {
-		return reject()
-	}
-	return path, nil
+	return forgeci.Workdir(in.Workdir, root, in.Mode, in.LeaseToken, in.Commit)
 }
 
 func registerForgeCI(r *toolRegistry, m *jobs.Manager, store *idempotency.Store) {

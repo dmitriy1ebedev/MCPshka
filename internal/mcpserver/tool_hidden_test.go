@@ -39,6 +39,26 @@ func TestHiddenToolsLeaveListButStayCallable(t *testing.T) {
 
 // The autorelease watcher and tool_invoke reach integration_ship by name: in
 // 0.11.2 it had no invoker and release_apply action=queue stopped at SHIP.
+func TestGitProviderReadResolveOnly(t *testing.T) {
+	if !hiddenTool("git_provider_query") {
+		t.Fatal("provider query must be resolve-only to retain the 250-tool budget")
+	}
+	c := catalogClient(t, nil)
+	for _, tool := range catalogTools(t, c) {
+		if tool.Name == "git_provider_query" {
+			t.Fatal("query leaked to tools/list")
+		}
+	}
+	result, err := c.CallTool(context.Background(), &mcp.CallToolParams{Name: "tool_resolve", Arguments: map[string]any{"goal": "git_provider_query"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(result.StructuredContent)
+	if !strings.Contains(string(raw), `"name":"git_provider_query"`) {
+		t.Fatalf("hidden provider query not discoverable: %s", raw)
+	}
+}
+
 func TestIntegrationShipCallableByName(t *testing.T) {
 	c := catalogClient(t, nil)
 	res, err := c.CallTool(context.Background(), &mcp.CallToolParams{Name: "tool_invoke", Arguments: map[string]any{"name": "integration_ship", "arguments": map[string]any{}}})
