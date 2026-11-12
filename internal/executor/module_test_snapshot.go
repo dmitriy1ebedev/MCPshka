@@ -16,9 +16,9 @@ import (
 	"time"
 )
 
-// The whole-module profile is the integration test gate: `go test ./...` over
-// the committed module, offline, with dependencies copied by root from its
-// already verified module cache. Missing modules are never fetched.
+// The whole-module integration gate tests every included first-party Go tree
+// offline. Explicit patterns exclude gomodcache/ (which can contain upstream
+// packages with tests that try to fetch the network). Missing modules fail.
 const (
 	moduleTestPackage = "module:all"
 	ModuleTestPurpose = "project-module-test-v1"
@@ -40,7 +40,7 @@ const (
 // moduleCacheSource is the fixed root cache; tests point it at a fixture.
 var moduleCacheSource = ModuleCacheRoot
 
-var moduleTestCommand = []string{"go", "test", "-p", "1", "-count=1", "./..."}
+var moduleTestCommand = []string{"go", "test", "-p", "1", "-count=1", "./cmd/...", "./internal/...", "./packaging/..."}
 
 // Module paths and versions are bounded before they name cache entries; the
 // cache root itself is opened with os.Root, so traversal cannot escape it.
@@ -62,7 +62,7 @@ func moduleTestPath(name string) bool {
 			return false
 		}
 	}
-	return name == "go.mod" || name == "go.sum" || strings.HasPrefix(name, "cmd/") || strings.HasPrefix(name, "internal/") || strings.HasPrefix(name, "packaging/")
+	return name == "go.mod" || name == "go.sum" || name == "README.md" || name == "CHANGELOG.md" || name == "BUGLOG.md" || strings.HasPrefix(name, "cmd/") || strings.HasPrefix(name, "internal/") || strings.HasPrefix(name, "packaging/")
 }
 
 func moduleTestCommandMatches(command []string) bool {

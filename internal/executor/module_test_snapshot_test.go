@@ -71,6 +71,9 @@ func TestModuleSnapshotCopiesSourceAndListedDependenciesOnly(t *testing.T) {
 	files := map[string]string{
 		"go.mod":                      "module module.test\n\ngo 1.21\n\nrequire example.com/Dep v1.2.3\n",
 		"go.sum":                      "example.com/Dep v1.2.3 h1:abc=\nexample.com/Dep v1.2.3/go.mod h1:def=\nexample.com/absent v0.1.0 h1:ghi=\n",
+		"README.md":                   "# README\n",
+		"CHANGELOG.md":                "# CHANGELOG\n",
+		"BUGLOG.md":                   "# BUGLOG\n",
 		"cmd/tool/main.go":            "package main\nfunc main() {}\n",
 		"internal/core/core.go":       "package core\n",
 		"internal/core/core_test.go":  "package core\n",
@@ -102,7 +105,7 @@ func TestModuleSnapshotCopiesSourceAndListedDependenciesOnly(t *testing.T) {
 	if err != nil || !digestPattern.MatchString(digest) {
 		t.Fatal("module snapshot", digest, err)
 	}
-	for _, name := range []string{"go.mod", "go.sum", "cmd/tool/main.go", "internal/core/core_test.go", "packaging/native/deploy.sh", "packaging/systemd/x.service",
+	for _, name := range []string{"go.mod", "go.sum", "README.md", "CHANGELOG.md", "BUGLOG.md", "cmd/tool/main.go", "internal/core/core_test.go", "packaging/native/deploy.sh", "packaging/systemd/x.service",
 		"gomodcache/example.com/!dep@v1.2.3/dep.go", "gomodcache/cache/download/example.com/!dep/@v/v1.2.3.mod", "gomodcache/cache/download/example.com/!dep/@v/v1.2.3.ziphash"} {
 		if _, err := os.Stat(filepath.Join(base, name)); err != nil {
 			t.Fatal("expected module input missing", name, err)
@@ -183,7 +186,7 @@ func TestModuleProfileRunsWholeModuleOfflineWithDiskScratch(t *testing.T) {
 		}
 	}
 	args := strings.Join(workerArgs("p", spec), " ")
-	for _, want := range []string{"--ro-bind-fd 3 /workspace", "--bind-fd 4 /scratch", "GOMODCACHE /workspace/gomodcache", "GOCACHE /scratch/go-cache", "TMPDIR /scratch", "GOPROXY off", "GOMAXPROCS 2", "--unshare-all", "--cap-drop ALL", "-- go test -p 1 -count=1 ./..."} {
+	for _, want := range []string{"--ro-bind-fd 3 /workspace", "--bind-fd 4 /scratch", "GOMODCACHE /workspace/gomodcache", "GOCACHE /scratch/go-cache", "TMPDIR /scratch", "GOPROXY off", "GOMAXPROCS 2", "--unshare-all", "--cap-drop ALL", "-- go test -p 1 -count=1 ./cmd/... ./internal/... ./packaging/..."} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("module sandbox missing %q in %s", want, args)
 		}
