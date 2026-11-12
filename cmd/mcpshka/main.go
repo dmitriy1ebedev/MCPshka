@@ -21,6 +21,7 @@ import (
 	"mcpshka/internal/controlplane"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/forgeci"
+	"mcpshka/internal/gitprovider"
 	"mcpshka/internal/installplan"
 	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/mcpserver"
@@ -62,6 +63,21 @@ func main() {
 		}
 		if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
 			log.Fatal("release artifact result unavailable; reconcile original job")
+		}
+	case "git-provider":
+		if len(os.Args) != 7 || os.Args[2] != "push" {
+			log.Fatal("git-provider expects push PROVIDER OWNER REPO ABSOLUTE_PROJECT_PATH")
+		}
+		client, err := gitprovider.New(gitprovider.Site(os.Args[3]))
+		if err != nil {
+			log.Fatal(err)
+		}
+		result, err := client.Push(ctx, os.Args[6], os.Args[4], os.Args[5])
+		if err != nil {
+			log.Fatal("git-provider push HOLD: ", err)
+		}
+		if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
+			log.Fatal("git-provider result unavailable; reconcile remote head")
 		}
 	case forgeci.Sub:
 		if len(os.Args) != 5 && len(os.Args) != 6 {

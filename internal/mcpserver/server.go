@@ -43,7 +43,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.11.9"
+const Version = "0.11.10"
 
 func makeNetworkStageStatus(control controlplane.Snapshot, lane laneprovider.Status, laneErr error, network networkops.StateDigest, networkErr error) NetworkStageStatusResult {
 	return toolcontract.MakeNetworkStageStatus(control, lane, laneErr, network, networkErr)
@@ -108,6 +108,8 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerHATools(registry, idempotencyStore)
 	registerGuideTool(registry)
 	registerProvidersTool(registry)
+	registerGitProviderTools(registry)
+	registerGitProviderPush(registry, manager)
 	registerToolUsage(registry)
 	registerSalvageTool(registry, git)
 	registerHostRebootPlan(registry, manager)
