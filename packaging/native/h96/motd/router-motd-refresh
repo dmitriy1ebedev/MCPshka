@@ -7,6 +7,7 @@
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 DASH=${ROUTER_MOTD_DASHBOARD:-/usr/local/libexec/router-dashboard}
 SNAP=${ROUTER_MOTD_SNAPSHOT:-/run/router-motd/snapshot}
+RENDER=${ROUTER_MOTD_RENDER:-/usr/local/libexec/router-motd-compact.awk}
 LIMIT=${ROUTER_MOTD_TIMEOUT:-15}
 dir=${SNAP%/*}
 mkdir -p "$dir" 2>/dev/null || exit 0
@@ -24,23 +25,42 @@ sanitize() {
     | LC_ALL=C sed -E 's#(\xd0[\x80-\xbf]|\xd1[\x80-\xbf])|[\x80-\xff]#\1#g' \
     | LC_ALL=C cut -b1-180 \
     | iconv -f UTF-8 -t UTF-8 -c 2>/dev/null \
-    | LC_ALL=C.UTF-8 fold -s -w 68 \
-    | LC_ALL=C awk 'NF { if (++l > 22) exit; n += length($0) + 1; if (n > 2000) exit; print }'
+    | LC_ALL=C awk 'NF { if (++l > 32) exit; n += length($0) + 1; if (n > 4096) exit; print }'
 }
 
-raw=$(mktemp "$dir/.raw.XXXXXX") && tmp=$(mktemp "$dir/.snap.XXXXXX") || exit 0
-trap 'rm -f "$raw" "$tmp"' EXIT
+raw=$(mktemp "$dir/.raw.XXXXXX") || exit 0
+clean=$(mktemp "$dir/.clean.XXXXXX") || exit 0
+tmp=$(mktemp "$dir/.snap.XXXXXX") || exit 0
+plain=$(mktemp "$dir/.plain.XXXXXX") || exit 0
+trap 'rm -f "$raw" "$clean" "$tmp" "$plain"' EXIT
 ( ulimit -f 128; exec timeout -k 2 "$LIMIT" nice -n 19 "$DASH" ) </dev/null >"$raw" 2>/dev/null
 rc=$?
-{
-  echo
-  if (( rc == 0 )) && [[ -s $raw ]]; then
-    sanitize <"$raw"
-    printf ' на %s - полная сводка: motd\n' "$(date '+%d.%m %H:%M')"
-  else
-    printf ' H96: сводка не собрана (код %s, предел %s с) - вручную: motd\n' "$rc" "$LIMIT"
+if (( rc == 0 )) && [[ -s $raw && -r $RENDER ]]; then
+  sanitize <"$raw" >"$clean"
+  sp=${ROUTER_MOTD_SWAP_PCT:-}
+  if [[ ! $sp =~ ^[0-9]+$ ]]; then
+    sp=$(LC_ALL=C awk '/^SwapTotal:/{t=$2}/^SwapFree:/{f=$2}END{if(t>0)printf "%d",(t-f)*100/t;else print 0}' /proc/meminfo 2>/dev/null)
   fi
-  echo
-} >"$tmp" 2>/dev/null
-chmod 644 "$tmp" && mv -f "$tmp" "$SNAP"
+  {
+    printf '\n'
+    LC_ALL=C awk -v color=1 -v swap_pct="$sp" -f "$RENDER" "$clean"
+    printf '\n'
+  } >"$tmp"
+  {
+    printf '\n'
+    LC_ALL=C awk -v color=0 -v swap_pct="$sp" -f "$RENDER" "$clean"
+    printf '\n'
+  } >"$plain"
+else
+  printf '\nH96  data unavailable\nFIX  check collector (code %s)\nmore: motd\n\n' "$rc" >"$tmp"
+  cp "$tmp" "$plain"
+fi
+# Strict byte cap prevents a bad collector/parser from flooding an SSH client.
+if (( $(wc -c <"$tmp") > 1000 || $(wc -c <"$plain") > 1000 )); then
+  printf '\nH96  data unavailable\nFIX  check collector\nmore: motd\n\n' >"$tmp"
+  cp "$tmp" "$plain"
+fi
+chmod 644 "$tmp" "$plain" || exit 0
+mv -f "$plain" "${SNAP}.plain" || exit 0
+mv -f "$tmp" "$SNAP"
 exit 0

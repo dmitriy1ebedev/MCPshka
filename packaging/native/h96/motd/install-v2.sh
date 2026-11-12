@@ -8,6 +8,7 @@ ROOT=${ROOT:-}
 SRC=$(cd "$(dirname "$0")" && pwd)
 HOOK="$ROOT/etc/update-motd.d/32-router-dashboard"
 REFRESH="$ROOT/usr/local/libexec/router-motd-refresh"
+RENDER="$ROOT/usr/local/libexec/router-motd-compact.awk"
 UNITDIR="$ROOT/etc/systemd/system"
 SERVICE="$UNITDIR/router-motd-refresh.service"
 TIMER="$UNITDIR/router-motd-refresh.timer"
@@ -38,6 +39,7 @@ restore_from() {
   if [[ -z $ROOT ]]; then systemctl disable --now router-motd-refresh.timer >/dev/null 2>&1 || :; fi
   restore_one "$HOOK" hook "$b"
   restore_one "$REFRESH" refresh "$b"
+  restore_one "$RENDER" render "$b"
   restore_one "$SERVICE" service "$b"
   restore_one "$TIMER" timer "$b"
   if [[ -z $ROOT ]]; then
@@ -50,6 +52,7 @@ restore_from() {
 }
 apply_changes() {
   atomic_install 0755 "$SRC/router-motd-refresh" "$REFRESH" || return 1
+  atomic_install 0644 "$SRC/router-motd-compact.awk" "$RENDER" || return 1
   atomic_install 0755 "$SRC/router-motd-login" "$HOOK" || return 1
   atomic_install 0644 "$SRC/router-motd-refresh.service" "$SERVICE" || return 1
   atomic_install 0644 "$SRC/router-motd-refresh.timer" "$TIMER" || return 1
@@ -58,6 +61,8 @@ apply_changes() {
     systemctl enable --now router-motd-refresh.timer || return 1
     systemctl is-enabled --quiet router-motd-refresh.timer || return 1
     systemctl is-active --quiet router-motd-refresh.timer || return 1
+    # Populate the new cached layout before accepting installation.
+    systemctl start router-motd-refresh.service || return 1
   fi
   return 0
 }
@@ -66,7 +71,7 @@ apply() {
   grep -qF 'router-motd-login (MCP-173)' "$HOOK" || fail "hook is not the previously installed MCP-173"
   sh -n "$SRC/router-motd-login" || fail "invalid login script"
   bash -n "$SRC/router-motd-refresh" || fail "invalid refresh script"
-  [[ -r $SRC/router-motd-refresh.service && -r $SRC/router-motd-refresh.timer ]] || fail "missing unit files"
+  [[ -r $SRC/router-motd-refresh.service && -r $SRC/router-motd-refresh.timer && -r $SRC/router-motd-compact.awk ]] || fail "missing unit files"
   # Validate the broker's writable directory mounts before creating backups or
   # modifying anything. Atomic replacement needs temporary sibling files.
   if [[ -z $ROOT ]]; then
@@ -80,6 +85,7 @@ apply() {
   fi
   if cmp -s "$SRC/router-motd-login" "$HOOK" &&
      cmp -s "$SRC/router-motd-refresh" "$REFRESH" &&
+     cmp -s "$SRC/router-motd-compact.awk" "$RENDER" &&
      cmp -s "$SRC/router-motd-refresh.service" "$SERVICE" &&
      cmp -s "$SRC/router-motd-refresh.timer" "$TIMER"; then
     if [[ -n $ROOT ]] || { systemctl is-active --quiet router-motd-refresh.timer &&
@@ -91,6 +97,7 @@ apply() {
   mkdir -p "$b" || fail "cannot create backup directory"
   backup_one "$HOOK" hook "$b"
   backup_one "$REFRESH" refresh "$b"
+  backup_one "$RENDER" render "$b"
   backup_one "$SERVICE" service "$b"
   backup_one "$TIMER" timer "$b"
   if [[ -z $ROOT ]]; then

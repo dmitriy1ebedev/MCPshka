@@ -8,11 +8,15 @@ SNAP=${ROUTER_MOTD_SNAPSHOT:-/run/router-motd/snapshot}
 OFF=${ROUTER_MOTD_OFF:-/etc/router-motd.off}
 
 [ -e "$OFF" ] && exit 0
+# Root-owned snapshots are formatted, sanitized and capped by the background
+# timer. Do not run iconv, sed, probes, subprocess collectors or systemd here.
+# A single bounded head process is the only external work on the login path.
+case ${ROUTER_MOTD_COLOR:-auto} in
+  never) SNAP=${SNAP}.plain ;;
+  always) : ;;
+  *) if [ "${TERM:-}" = dumb ] || [ "${NO_COLOR+x}" = x ]; then SNAP=${SNAP}.plain; fi ;;
+esac
 if [ -f "$SNAP" ] && [ ! -L "$SNAP" ]; then
-  # Снимок уже очищен генератором; дополнительная защита от битого UTF-8,
-  # управляющих байтов и обрезанной многобайтной последовательности.
-  head -c 4096 "$SNAP" 2>/dev/null |
-    LC_ALL=C tr -d '\000-\011\013-\037\177' |
-    iconv -f UTF-8 -t UTF-8 -c 2>/dev/null || :
+  head -c 1024 "$SNAP" 2>/dev/null || :
 fi
 exit 0

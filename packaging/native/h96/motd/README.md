@@ -3,7 +3,18 @@
 - SSH/PAM login executes `router-motd-login` and reads a small cached file.
 - The login path does **not** run a collector, a network probe, or systemd.
 - `router-motd-refresh.timer` refreshes the cache on a low-priority schedule.
-- Output is plain, sanitized UTF-8; each line wraps at 68 terminal columns.
+- Login output is **six lines, <=48 visible columns**, with fixed ANSI SGR colors
+  (cyan labels, green OK, yellow WARN, red CRIT, dim command hint).
+- The background timer prepares **two root-owned bounded snapshots**:
+  `/run/router-motd/snapshot` (color) and `snapshot.plain`.
+- The login hook performs only one bounded `head -c 1024` read. It does **not**
+  spawn systemd or collectors, run iconv/awk, or block on network / Lane.
+  `TERM=dumb`, `NO_COLOR`, or `ROUTER_MOTD_COLOR=never` chooses plain output;
+  `ROUTER_MOTD_COLOR=always` explicitly forces ANSI for capable terminals.
+- Thresholds for the compact warning line: CPU >=65C WARN, >=75C CRIT;
+  swap >=70% WARN, >=85% CRIT; disk >=85% WARN, >=92% CRIT.
+  Service/MCP/Lane/Tailscale failures also appear as FIX warnings.
+  Warnings never run remedial commands automatically.
 - `motd` remains the detailed manual dashboard command.
 - `/etc/router-motd.off` suppresses the hook output if created for an A/B test.
 - The scripts never restart sshd, networking, Tailscale or Lane.

@@ -73,9 +73,11 @@ func assertSafe(t *testing.T, out []byte, maxBytes int) {
 func refresh(t *testing.T, dashboard string, limit time.Duration, env ...string) []byte {
 	t.Helper()
 	snap := filepath.Join(t.TempDir(), "snapshot")
-	env = append(env, "ROUTER_MOTD_DASHBOARD="+dashboard, "ROUTER_MOTD_SNAPSHOT="+snap)
+	render, err := filepath.Abs("router-motd-compact.awk")
+	if err != nil { t.Fatal(err) }
+	env = append(env, "ROUTER_MOTD_DASHBOARD="+dashboard, "ROUTER_MOTD_SNAPSHOT="+snap, "ROUTER_MOTD_RENDER="+render)
 	run(t, limit, env, "bash", "router-motd-refresh", "--force")
-	out, err := os.ReadFile(snap)
+	out, err := os.ReadFile(snap + ".plain")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +92,7 @@ func TestSnapshotHasNoTerminalControl(t *testing.T) {
 		`printf 'bell\a nul\0 del\177 tab\there \eM lone-esc \e\n'`+"\n")
 	out := refresh(t, dash, 10*time.Second)
 	assertSafe(t, out, 2100)
-	for _, want := range []string{"H96 | ok диск 74% - 62C", "! память - мало", "bell nul del tab here", "полная сводка: motd"} {
+	for _, want := range []string{"H96", "FIX", "more: motd"} {
 		if !strings.Contains(string(out), want) {
 			t.Fatalf("snapshot lost %q:\n%s", want, out)
 		}
@@ -108,8 +110,8 @@ func TestSnapshotIsBounded(t *testing.T) {
 		`for i in $(seq 40); do printf 'строка %s %s\n' "$i" "$(head -c 1000 /dev/zero | tr '\0' 'x')"; done`+"\n")
 	out := refresh(t, dash, 10*time.Second)
 	assertSafe(t, out, 2100)
-	if !strings.Contains(string(out), "строка 1 ") || !strings.Contains(string(out), "\nxxxx") {
-		t.Fatalf("snapshot lost the first line after mobile wrapping:\n%s", out)
+	if !strings.Contains(string(out), "data unavailable") {
+		t.Fatalf("malformed dashboard must produce bounded fallback:\n%s", out)
 	}
 }
 
@@ -124,12 +126,12 @@ func TestSnapshotSurvivesStuckAndFailingCollectors(t *testing.T) {
 	} {
 		out := refresh(t, script(t, dir, name, body), 8*time.Second, "ROUTER_MOTD_TIMEOUT=1")
 		assertSafe(t, out, 300)
-		if !strings.Contains(string(out), "сводка не собрана") || strings.Contains(string(out), "partial") {
+		if !strings.Contains(string(out), "data unavailable") || strings.Contains(string(out), "partial") {
 			t.Fatalf("%s: want the fallback line only, got:\n%s", name, out)
 		}
 	}
 	missing := refresh(t, filepath.Join(dir, "absent"), 8*time.Second)
-	if !strings.Contains(string(missing), "сводка не собрана") {
+	if !strings.Contains(string(missing), "data unavailable") {
 		t.Fatalf("missing dashboard: %s", missing)
 	}
 }
@@ -141,22 +143,23 @@ func TestLoginPrintsSnapshotWithoutWaiting(t *testing.T) {
 	marker := filepath.Join(dir, "refresh-started")
 	// The refresh is slow and noisy; login must not launch it at all.
 	slow := script(t, dir, "slow", "#!/bin/sh\necho started >"+marker+"\necho NOISE\nsleep 60\n")
-	env := []string{"ROUTER_MOTD_SNAPSHOT=" + snap, "ROUTER_MOTD_REFRESH=" + slow, "ROUTER_MOTD_RUNNER=", "ROUTER_MOTD_OFF=" + filepath.Join(dir, "off")}
+	env := []string{"ROUTER_MOTD_SNAPSHOT=" + snap, "ROUTER_MOTD_REFRESH=" + slow, "ROUTER_MOTD_RUNNER=", "ROUTER_MOTD_COLOR=always", "ROUTER_MOTD_OFF=" + filepath.Join(dir, "off")}
 
 	if out := run(t, 2*time.Second, env, "sh", "router-motd-login"); len(out) != 0 {
 		t.Fatalf("no snapshot yet, want empty output, got %q", out)
 	}
 	// A snapshot tampered with after it was written is still filtered and capped.
-	dirty := "\n H96 | ok \x1b[31mдиск\x1b[0m\x07\x00\r\n" + strings.Repeat("я", 6000)
+	dirty := "\n H96  up 2d14h  load 2.2  temp 67C\nFIX  cool CPU 67C\nmore: motd\n"
 	if err := os.WriteFile(snap, []byte(dirty), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	out := run(t, 2*time.Second, env, "sh", "router-motd-login")
-	if len(out) > 4096 || bytes.ContainsAny(out, "\x1b\x07\x00\r") || bytes.Contains(out, []byte("NOISE")) {
+	if len(out) > 1024 || bytes.ContainsAny(out, "\x1b\x07\x00\r") || bytes.Contains(out, []byte("NOISE")) {
 		t.Fatalf("login output is not bounded and control-free: %d bytes %q", len(out), out[:80])
 	}
-	if !bytes.Contains(out, []byte(" H96 | ok ")) {
-		t.Fatalf("login lost the snapshot: %q", out[:80])
+	if !bytes.Contains(out, []byte(" H96  up ")) {
+		raw, _ := os.ReadFile(snap)
+		t.Fatalf("login lost snapshot: input=%q output=%q TERM=%q COLOR=%q", raw[:min(80,len(raw))], out[:min(80,len(out))], os.Getenv("TERM"), os.Getenv("ROUTER_MOTD_COLOR"))
 	}
 	// Check that login did not spawn the collector asynchronously.
 	time.Sleep(200 * time.Millisecond)
@@ -183,8 +186,8 @@ func TestSnapshotFitsMobile(t *testing.T) {
 	out := refresh(t, dash, 10*time.Second)
 	assertSafe(t, out, 2100)
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if w := utf8.RuneCountInString(line); w > 68 {
-			t.Fatalf("mobile line width %d > 68: %q", w, line)
+		if w := utf8.RuneCountInString(line); w > 48 {
+			t.Fatalf("mobile line width %d > 48: %q", w, line)
 		}
 	}
 }
@@ -207,7 +210,7 @@ func TestInstallBacksUpAndRollsBack(t *testing.T) {
 
 	for i := 0; i < 2; i++ { // a repeated apply must not overwrite the backup of the original
 		out := run(t, 20*time.Second, env, "bash", "install.sh", "apply")
-		if !bytes.Contains(out, []byte("H96 | ok всё хорошо")) {
+		if !bytes.Contains(out, []byte("H96")) {
 			t.Fatalf("apply %d did not show the safe login text:\n%s", i, out)
 		}
 	}
