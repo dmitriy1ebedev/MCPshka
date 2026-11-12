@@ -67,6 +67,17 @@ apply() {
   sh -n "$SRC/router-motd-login" || fail "invalid login script"
   bash -n "$SRC/router-motd-refresh" || fail "invalid refresh script"
   [[ -r $SRC/router-motd-refresh.service && -r $SRC/router-motd-refresh.timer ]] || fail "missing unit files"
+  # Validate the broker's writable directory mounts before creating backups or
+  # modifying anything. Atomic replacement needs temporary sibling files.
+  if [[ -z $ROOT ]]; then
+    local dir probe
+    for dir in "${HOOK%/*}" "${REFRESH%/*}" "$UNITDIR" "$BACKUP_BASE"; do
+      [[ -d $dir ]] || fail "missing writable directory $dir"
+      probe="$dir/.mcp173-write-probe.$$"
+      if ! ( : > "$probe" ) 2>/dev/null; then fail "write scope unavailable: $dir"; fi
+      rm -f "$probe" || fail "cannot remove write probe from $dir"
+    done
+  fi
   if cmp -s "$SRC/router-motd-login" "$HOOK" &&
      cmp -s "$SRC/router-motd-refresh" "$REFRESH" &&
      cmp -s "$SRC/router-motd-refresh.service" "$SERVICE" &&
