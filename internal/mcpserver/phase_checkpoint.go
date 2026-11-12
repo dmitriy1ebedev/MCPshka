@@ -80,15 +80,6 @@ func recordPhaseCheckpoint(git *gitops.Service, manager *jobs.Manager, in PhaseC
 	if err := validatePhaseCheckpointShape(in); err != nil {
 		return PhaseCheckpointOutput{}, err
 	}
-	if !phaseID.MatchString(in.Phase) {
-		return PhaseCheckpointOutput{}, errors.New("phase must be a short roadmap id like P02")
-	}
-	if len(in.Criteria) == 0 || len(in.Criteria) > 64 {
-		return PhaseCheckpointOutput{}, errors.New("criteria: 1..64 entries")
-	}
-	if in.ValidForHours < 0 || in.ValidForHours > 2160 {
-		return PhaseCheckpointOutput{}, errors.New("valid_for_hours: 0..2160")
-	}
 	root, err := git.RepoRoot(in.Path)
 	if err != nil {
 		return PhaseCheckpointOutput{}, err
@@ -106,14 +97,6 @@ func recordPhaseCheckpoint(git *gitops.Service, manager *jobs.Manager, in PhaseC
 	}
 	for _, c := range in.Criteria {
 		status := strings.ToUpper(strings.TrimSpace(c.Status))
-		switch {
-		case !criterionName.MatchString(c.Name):
-			return PhaseCheckpointOutput{}, fmt.Errorf("criterion %q: lowercase id like soak_7d", c.Name)
-		case status != "PASS" && status != "FAIL" && status != "PENDING":
-			return PhaseCheckpointOutput{}, fmt.Errorf("criterion %s: status PASS, FAIL or PENDING (waivers belong to the owner)", c.Name)
-		case len(c.Note) > 300 || len(c.Evidence) > 200 || c.MinDurationSeconds < 0:
-			return PhaseCheckpointOutput{}, fmt.Errorf("criterion %s: note ≤300, evidence ≤200 chars, duration ≥0", c.Name)
-		}
 		g := checkpointGate{Status: status, Evidence: strings.TrimSpace(c.Evidence), MinDurationSeconds: c.MinDurationSeconds, Note: c.Note, RecordedAt: now}
 		if status == "PASS" {
 			if problem := gateEvidenceProblem(manager, root, g); problem != "" {

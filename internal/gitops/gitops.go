@@ -411,3 +411,29 @@ func (s *Service) RecentCommits(path string, n int) ([]string, error) {
 	}
 	return lines, nil
 }
+
+// CommitsSince counts the HEAD commits made after file last changed: after
+// the last commit touching it when tracked, else after its modification time
+// (MCPshka and Lane keep ROADMAP.md untracked in the main checkout). n is -1
+// when Git cannot tell.
+func (s *Service) CommitsSince(root, file string) (n int, tracked bool) {
+	count := func(args ...string) int {
+		out, _, _, _, err := runBounded(root, 3*time.Second, 64, "git", append([]string{"rev-list", "--count"}, args...)...)
+		n, aerr := strconv.Atoi(strings.TrimSpace(string(out)))
+		if err != nil || aerr != nil {
+			return -1
+		}
+		return n
+	}
+	if rel, err := filepath.Rel(root, file); err == nil && !strings.HasPrefix(rel, "..") {
+		last, _, _, _, err := runBounded(root, 3*time.Second, 256, "git", "log", "-1", "--format=%H", "--", rel)
+		if sha := strings.TrimSpace(string(last)); err == nil && sha != "" {
+			return count(sha + "..HEAD"), true
+		}
+	}
+	st, err := os.Stat(file)
+	if err != nil {
+		return -1, false
+	}
+	return count(fmt.Sprintf("--since=%d", st.ModTime().Unix()), "HEAD"), false
+}

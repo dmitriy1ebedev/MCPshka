@@ -1,9 +1,9 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"errors"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -12,15 +12,9 @@ import (
 
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/jobs"
-	"mcpshka/internal/roadmapnext"
+	"mcpshka/internal/roadmapitem"
 	"mcpshka/internal/roadmaprun"
 )
-
-type RoadmapNextResult struct {
-	Root    string           `json:"root"`
-	Roadmap string           `json:"roadmap"`
-	Next    roadmapnext.Item `json:"next"`
-}
 
 type RoadmapRunInput struct {
 	AllowedAgents  []string `json:"allowed_agents" jsonschema:"Only agents explicitly authorized by the owner for this task. Required: codex, claude, or both. Never infer consent from quotas or a general development request."`
@@ -48,20 +42,45 @@ func registerRoadmapTools(r *toolRegistry, manager *jobs.Manager) {
 	git := gitops.New(manager.Policy())
 	addTool(r, &mcp.Tool{
 		Name:        "roadmap_next",
-		Description: "The next unfinished item of any project's ROADMAP (DIAG-style Pxx sections or numbered [ ]/[-]/[x] queues): id, title, open entries, acceptance line. Reads the main checkout's ROADMAP for worktrees.",
+		Description: "«Делай пункты roadmap» starts here: the work order for the next unfinished checkbox of any project's ROADMAP, in the phase project_context names — item id, text and its Exit criterion, the phase rules, the stages to done and how to report. An item is done only when roadmap_close marked it [x]; commits are not items. Reads the main checkout's ROADMAP for worktrees.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectProfileInput) (*mcp.CallToolResult, RoadmapNextResult, error) {
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectProfileInput) (*mcp.CallToolResult, roadmapitem.Order, error) {
 		root, err := git.RepoRoot(in.Path)
 		if err != nil {
-			return nil, RoadmapNextResult{}, err
+			return nil, roadmapitem.Order{}, err
 		}
-		path := roadmaprun.MainRoadmap(root)
-		raw, err := os.ReadFile(path)
-		if err != nil {
-			return nil, RoadmapNextResult{}, err
-		}
-		it, err := roadmapnext.Next(string(raw))
-		return nil, RoadmapNextResult{Root: root, Roadmap: path, Next: it}, err
+		file := roadmaprun.MainRoadmap(root)
+		n, _ := git.CommitsSince(root, file)
+		order, err := roadmapitem.NextFile(root, file, n)
+		return nil, order, err
+	})
+	addTool(r, &mcp.Tool{
+		Name:        "roadmap_close",
+		Description: "Close roadmap items: marks the named checkboxes [x] with the date and your note and commits ROADMAP.md under your lease — only when phase_gate phase=<item id> is PASS for every one (clean Git, test of exact HEAD, the item's own checkpoint from phase_checkpoint_record with job evidence for its Exit). A refusal changes nothing and names the missing step. Returns the next work order.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, IdempotentHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in roadmapitem.CloseInput) (*mcp.CallToolResult, roadmapitem.CloseResult, error) {
+		out, err := runIdempotent(r.store, in.IdempotencyKey, "roadmap_close", in, func() (roadmapitem.CloseResult, error) {
+			root, err := git.RepoRoot(in.Path)
+			if err != nil {
+				return roadmapitem.CloseResult{}, err
+			}
+			file := roadmaprun.MainRoadmap(root)
+			_, held := r.leases.ValidateHolder(root, in.LeaseToken)
+			return roadmapitem.CloseAccepted(in, file, held, func(id string) string {
+				gate, err := evaluatePhaseGate(git, manager, PhaseGateInput{Path: root, Phase: id})
+				if err != nil {
+					return err.Error()
+				}
+				return map[bool]string{false: gate.NextAction}[gate.Verdict == "PASS"]
+			}, func(msg string) (string, error) {
+				if _, tracked := git.CommitsSince(root, file); !tracked {
+					return "", nil // an untracked roadmap (Lane, MCPshka) is only edited
+				}
+				c, err := git.Commit(root, []string{"ROADMAP.md"}, msg)
+				return c.Commit, err
+			})
+		})
+		return nil, out, err
 	})
 	addTool(r, &mcp.Tool{
 		Name:        "roadmap_run",
@@ -75,12 +94,7 @@ func registerRoadmapTools(r *toolRegistry, manager *jobs.Manager) {
 		if err != nil {
 			return nil, nil, err
 		}
-		if in.MaxPhases == 0 {
-			in.MaxPhases = 5
-		}
-		if in.Hours == 0 {
-			in.Hours = 8
-		}
+		in.MaxPhases, in.Hours = cmp.Or(in.MaxPhases, 5), cmp.Or(in.Hours, 8)
 		args := []string{"roadmap-run", in.SessionID, owner, filepath.Clean(in.Path), strconv.Itoa(in.MaxPhases), strconv.Itoa(in.Hours)}
 		if in.Goal != "" {
 			goal, err := roadmaprun.EncodeGoal(in.Goal)

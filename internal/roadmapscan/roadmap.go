@@ -77,6 +77,33 @@ func Headroom(path string) (Room, error) {
 	return r, nil
 }
 
+// Heading is a phase heading as Parse sees it; Line is 0-based.
+type Heading struct {
+	ID, Title   string
+	Line, Level int
+}
+
+// Headings lists the phase headings in the style Parse settles on ("## P0"
+// phases, else any short letter+digit id), fenced code skipped.
+func Headings(content string) []Heading {
+	for _, re := range []*regexp.Regexp{heading, anyHeading} {
+		var out []Heading
+		inFence := false
+		for i, raw := range strings.Split(content, "\n") {
+			line := strings.TrimSuffix(raw, "\r")
+			if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+				inFence = !inFence
+			} else if m := re.FindStringSubmatch(line); m != nil && !inFence {
+				out = append(out, Heading{ID: m[1], Title: strings.TrimSpace(m[2]), Line: i, Level: len(line) - len(strings.TrimLeft(line, "#"))})
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
+	return nil
+}
+
 // Load does not modify files or derive permissions from their contents.
 // expectedSHA256 is required for a previously approved/pinned plan.
 // The returned Next is advisory only: DONE still requires acceptance evidence.
