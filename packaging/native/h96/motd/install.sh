@@ -42,7 +42,13 @@ apply() {
     [[ -f $f ]] && sed "s#/etc/update-motd.d/32-router-dashboard#/usr/local/libexec/router-dashboard#g" "$f" >"$b/.new" && put "$b/.new" "$f"
   done
   rm -f "$b/.new"
-  ROUTER_MOTD_DASHBOARD=$DASH ROUTER_MOTD_SNAPSHOT=$SNAP bash "$REFRESH" --force
+  # Первый снимок — тем же фоновым заданием systemd, что и при входе; не вышло — напрямую.
+  if [[ -z $ROOT ]] && command -v systemd-run >/dev/null &&
+    timeout 40 systemd-run --quiet --wait --collect --unit=router-motd-refresh -p Nice=19 -p RuntimeMaxSec=30 "$REFRESH" --force; then
+    echo "снимок собран фоновым заданием systemd"
+  else
+    ROUTER_MOTD_DASHBOARD=$DASH ROUTER_MOTD_SNAPSHOT=$SNAP bash "$REFRESH" --force
+  fi
   put "$SRC/router-motd-login" "$HOOK" || die "установка входа"
   check || { echo "проверка не прошла — откат" >&2; rollback; exit 1; }
   echo "установлено; копия: $b; откат: $0 rollback"
