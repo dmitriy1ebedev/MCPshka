@@ -389,13 +389,7 @@ func (e Engine) Do(ctx context.Context, r Request) (Result, error) {
 		if err != nil {
 			return empty, err
 		}
-		if op.Result.State == "running" || op.Result.State == "pending" {
-			raw, err := command(ctx, "/usr/bin/systemctl", "show", "--property=ActiveState", "--value", "mcpshka-storage-"+r.ID+".service")
-			if err != nil || strings.TrimSpace(string(raw)) != "active" {
-				op.Result.State = "UNKNOWN"
-				op.Result.Message = "worker not confirmed active; do not replay with a new key"
-			}
-		}
+		e.settle(ctx, &op)
 		return op.Result, nil
 	case "list", "stat":
 		args, err := Command(r, "")
@@ -461,8 +455,8 @@ func (e Engine) Do(ctx context.Context, r Request) (Result, error) {
 		if r.Action == "backup_verify" && active.Result.ID == r.Destination && active.Request.Action == "backup_create" && active.Result.State == "UNKNOWN" && active.Result.SHA256 != "" {
 			continue
 		}
-		if active.Result.State == "pending" || active.Result.State == "running" || active.Result.State == "UNKNOWN" {
-			return empty, errors.New("storage worker busy or UNKNOWN; reconcile its status first")
+		if !e.settle(ctx, &active) {
+			return empty, fmt.Errorf("storage is busy with operation %s (%s %s, %s): wait for it with storage_transfer_status id=%s", active.Result.ID, active.Request.Action, active.Request.Path, active.Result.State, active.Result.ID)
 		}
 	}
 	if err := diskOK(e.Dir, 3*MaxFileBytes); err != nil {

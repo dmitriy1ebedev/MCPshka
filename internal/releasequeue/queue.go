@@ -220,6 +220,9 @@ type Watcher struct {
 	Call func(ctx context.Context, name string, args map[string]any) (map[string]any, error)
 	// Installed reads the running controller version.
 	Installed func(ctx context.Context) string
+	// Tidy cleans up after a finished release (the merged branch's clean,
+	// unleased worktree; loose git objects) and says what it did.
+	Tidy func(ctx context.Context, branch string) []string
 }
 
 // Run ticks forever; the server starts it once.
@@ -384,6 +387,12 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 		out, err := w.invoke(ctx, it, "project_verify", map[string]any{"path": Repo, "expected_version": it.Version})
 		if err == nil && out["ok"] == true {
 			it.move(now, "DONE", it.Version+" in production and verified (rollback "+str(out, "rollback_version")+")")
+			// Cleanup never changes the outcome of the release (MCP-170).
+			if w.Tidy != nil {
+				for _, note := range w.Tidy(ctx, it.Branch) {
+					it.History = append(it.History, now.UTC().Format("01-02 15:04")+" CLEANUP "+truncateRunes(note, 160))
+				}
+			}
 			return
 		}
 		if err == nil {

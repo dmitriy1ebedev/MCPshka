@@ -30,6 +30,7 @@ func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 	shipCalls, applied, installed, faceID := 0, 0, false, false
 	var calls []string
 	w := &Watcher{DB: db, Now: time.Now, Installed: func(context.Context) string { return "0.11.1" }}
+	w.Tidy = func(_ context.Context, branch string) []string { return []string{"worktree of " + branch + " removed"} }
 	w.Call = func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
 		if id, _ := authn.IdentityFromContext(ctx); id.ID != owner.ID {
 			t.Fatalf("%s called as %q", name, id.ID)
@@ -98,6 +99,9 @@ func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 	it := stage()
 	if it.Stage != "DONE" || applied != 1 || it.ApprovalID == "" {
 		t.Fatalf("release did not finish once: %+v applied=%d calls=%v", it, applied, calls)
+	}
+	if last := it.History[len(it.History)-1]; !strings.Contains(last, "CLEANUP worktree of feat/0.11.2 removed") {
+		t.Fatalf("no cleanup after DONE: %v", it.History)
 	}
 	raw, _ := json.Marshal(it.view())
 	if strings.Contains(string(raw), "oauth") {

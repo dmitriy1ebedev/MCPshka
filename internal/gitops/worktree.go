@@ -135,3 +135,17 @@ func parseWorktrees(out string) []Worktree {
 	}
 	return list
 }
+
+// Compact packs loose objects once enough have piled up; nothing else did
+// after automated merges (35 MB of loose objects by 11.11, MCP-170).
+func (s *Service) Compact(repo string) error {
+	root, err := s.RepoRoot(repo)
+	if err != nil {
+		return err
+	}
+	_, stderr, _, _, err := runBounded(root, 5*time.Minute, 64<<10, "git", "-c", "safe.directory=*", "-c", "gc.auto=1500", "gc", "--auto", "--quiet")
+	if err != nil {
+		return commandError("git gc", err, stderr)
+	}
+	return nil
+}

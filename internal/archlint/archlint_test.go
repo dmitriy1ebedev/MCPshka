@@ -31,7 +31,7 @@ var oversized = map[string]int{
 // monoliths. New tool families go to their own package, not here.
 var packageLines = map[string]int{
 	"internal/mcpserver":  17194, // +136 (0.12.0): registration of doc_inspect/doc_edit/doc_preview (logic, input types and texts live in internal/officedocs), stale-client and bootstrap-only handling of the capability catalog
-	"internal/rootbroker": 12131, // +8 (0.11.8): Face ID window check for project-release
+	"internal/rootbroker": 12137, // +6 (0.12.1): a silent exit-1 approved task explains itself (MCP-177); +8 (0.11.8): Face ID window check for project-release
 	"internal/executor":   10694,
 }
 

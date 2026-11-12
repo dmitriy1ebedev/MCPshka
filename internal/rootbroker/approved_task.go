@@ -1,6 +1,7 @@
 package rootbroker
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -511,6 +512,11 @@ func RunApprovedTaskWorker(args []string) error {
 	msg := ""
 	if err != nil {
 		state, msg = "FAILED", tail(err.Error(), 300)
+		// A bare «exit status 1» told nothing (MCP-177): the command ran and
+		// stayed silent, which for a search is «no matches», not a refusal.
+		if code == 1 && len(bytes.TrimSpace(out.Bytes())) == 0 {
+			msg += ": the command ran and printed nothing. For a search (grep, journalctl -g, diff, test) exit 1 means NO_MATCHES, not an access error; access errors print a message"
+		}
 	}
 	return finish(state, &code, string(out.Bytes()), msg)
 }

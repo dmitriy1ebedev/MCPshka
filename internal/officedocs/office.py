@@ -429,7 +429,7 @@ def op_calc(o, op):
             chart.HasMainTitle = True
             chart.Title.String = op["title"]
         return {"chart": nm}
-    raise Fail("unknown spreadsheet op %r" % name)
+    raise Fail("unknown spreadsheet op %r; built in: %s, macro_set, macro_remove, macro_run, bind_event — anything else through script" % (name, CALC_OPS))
 
 
 def para_style(doc, name):
@@ -519,7 +519,7 @@ def op_writer(o, op):
             if key in op:
                 setattr(style, prop, int(float(op[key]) * 100))
         return {}
-    raise Fail("unknown text document op %r" % name)
+    raise Fail("unknown text document op %r; built in: %s, macro_set, macro_remove, macro_run, bind_event — anything else through script" % (name, WRITER_OPS))
 
 
 def op_macro(o, op):
@@ -562,11 +562,32 @@ def op_macro(o, op):
     raise Fail("unknown macro op %r" % name)
 
 
+CALC_OPS = "set_cells, clear, format, col_width, row_height, insert_rows, delete_rows, insert_columns, delete_columns, add_sheet, rename_sheet, copy_sheet, remove_sheet, freeze, autofilter, chart"
+WRITER_OPS = "append, replace, set_paragraph, delete_paragraph, insert_table, page"
+# What a caller is likely to write instead of the built-in name.
+ALIASES = {"paragraph": "append", "text": "append", "add_paragraph": "append", "heading": "append",
+           "table": "insert_table", "add_table": "insert_table",
+           "write": "set_cells", "set_values": "set_cells", "set_range": "set_cells", "cells": "set_cells"}
+
+
+def normalize(op):
+    """Accept the obvious spellings: the caller works towards a result, not a syntax."""
+    name = op.get("op", "")
+    if name == "heading":
+        op.setdefault("style", "Heading %d" % int(op.get("level", 1)))
+    op["op"] = name = ALIASES.get(name, name)
+    if name in ("set_cells", "insert_table") and not op.get("rows"):
+        op["rows"] = op.get("values") or op.get("data") or op.get("cells") or []
+    if name == "set_cells" and "start" not in op and op.get("range"):
+        op["start"] = op["range"]
+    return name
+
+
 def run_ops(o, res):
     kind = o.kind()
     done = []
     for i, op in enumerate(o.spec.get("ops") or []):
-        name = op.get("op", "")
+        name = normalize(op)
         try:
             if name.startswith("macro_") or name == "bind_event":
                 detail = op_macro(o, op)

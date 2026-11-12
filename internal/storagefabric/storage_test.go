@@ -206,3 +206,22 @@ func TestRcloneReasonClassifiesAndMasks(t *testing.T) {
 		t.Fatal("refusal reason lost")
 	}
 }
+
+func TestUncertainOperationSettlesFromReadBack(t *testing.T) {
+	for _, c := range []struct {
+		action   string
+		src, dst presence
+		size     int64
+		want     string
+	}{
+		{"mkdir", present, unseen, 0, "done"}, {"mkdir", absent, unseen, 0, "failed"}, {"mkdir", unseen, unseen, 0, ""},
+		{"upload", present, unseen, 7, "done"}, {"upload", present, unseen, 3, ""}, {"upload", absent, unseen, 0, "failed"},
+		{"move", absent, present, 0, "done"}, {"move", present, absent, 0, "failed"}, {"rename", present, present, 0, ""}, {"move", unseen, present, 0, ""},
+		{"trash", absent, unseen, 0, "done"}, {"trash", present, unseen, 0, "failed"}, {"trash", unseen, unseen, 0, ""},
+		{"download", unseen, unseen, 0, "failed"},
+	} {
+		if got := verdict(Request{Action: c.action, ArtifactSize: 7}, c.src, c.dst, c.size); got != c.want {
+			t.Errorf("%s src=%d dst=%d size=%d: %q, want %q", c.action, c.src, c.dst, c.size, got, c.want)
+		}
+	}
+}
