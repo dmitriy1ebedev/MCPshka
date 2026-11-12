@@ -68,7 +68,7 @@ func attemptUnitArgs(id, runner, dir string, command []string) ([]string, error)
 		"--property=BindsTo=mcpshka-agent-task-runner-" + runner + ".service",
 		"--property=RuntimeMaxSec=10800s", "--property=KillMode=control-group",
 		"--property=MemoryMax=3G", "--property=MemoryHigh=2G", "--property=TasksMax=512",
-		"--property=CPUWeight=20", "--property=Nice=10", "--working-directory=" + dir,
+		"--property=CPUWeight=20", "--property=CPUQuota=150%", "--property=Nice=10", "--working-directory=" + dir,
 		"--setenv=HOME=/root", "--setenv=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
 		"--setenv=GOMAXPROCS=2", "--setenv=GOFLAGS=-p=1", "--setenv=GOMEMLIMIT=768MiB", "--"}, command...), nil
 }

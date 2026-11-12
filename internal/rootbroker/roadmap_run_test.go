@@ -31,7 +31,7 @@ func TestRoadmapRunContract(t *testing.T) {
 		t.Fatal("run ids must be unique per start", id)
 	}
 	args := strings.Join(roadmapRunServiceArgs(ok, id), " ")
-	for _, want := range []string{"--unit=mcpshka-roadmap-" + id, "RuntimeMaxSec=29400s", "Nice=10", installedMCPshka + " roadmap-run " + id + " /root/repos/diag 5 8"} {
+	for _, want := range []string{"--unit=mcpshka-roadmap-" + id, "RuntimeMaxSec=29400s", "Nice=10", "CPUQuota=150%", installedMCPshka + " roadmap-run " + id + " /root/repos/diag 5 8"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("unit lacks %q: %s", want, args)
 		}

@@ -93,7 +93,7 @@ func TestQuotaAttemptUnitLifetimeAndBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(args, " ")
-	for _, bound := range []string{"--unit=mcpshka-agent-task-0123456789abcdef", "--wait --pipe", "BindsTo=mcpshka-agent-task-runner-0011223344556677.service", "KillMode=control-group", "RuntimeMaxSec=10800s", "MemoryMax=3G", "TasksMax=512", "-- codex exec task"} {
+	for _, bound := range []string{"--unit=mcpshka-agent-task-0123456789abcdef", "--wait --pipe", "BindsTo=mcpshka-agent-task-runner-0011223344556677.service", "KillMode=control-group", "RuntimeMaxSec=10800s", "MemoryMax=3G", "TasksMax=512", "CPUQuota=150%", "-- codex exec task"} {
 		if !strings.Contains(joined, bound) {
 			t.Fatal("missing bound", bound, joined)
 		}
