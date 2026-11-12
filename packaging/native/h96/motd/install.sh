@@ -14,7 +14,7 @@ LIBEXEC=$ROOT/usr/local/libexec
 DASH=$LIBEXEC/router-dashboard
 REFRESH=$LIBEXEC/router-motd-refresh
 BIN=$ROOT/usr/local/bin
-BACKUPS=$ROOT/root/motd-backup
+BACKUPS=$ROOT/var/backups/router-motd
 SNAP=$ROOT/run/router-motd/snapshot
 MARK='router-motd-login (MCP-173)'
 die() { echo "ОШИБКА: $*" >&2; exit 1; }
