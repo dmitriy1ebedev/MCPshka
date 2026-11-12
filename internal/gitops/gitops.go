@@ -425,10 +425,15 @@ func (s *Service) CommitsSince(root, file string) (n int, tracked bool) {
 		}
 		return n
 	}
+	// Tracked now, not "was once in history": Lane's ROADMAP left the index
+	// long ago and its last commit is hundreds of commits back.
 	if rel, err := filepath.Rel(root, file); err == nil && !strings.HasPrefix(rel, "..") {
-		last, _, _, _, err := runBounded(root, 3*time.Second, 256, "git", "log", "-1", "--format=%H", "--", rel)
-		if sha := strings.TrimSpace(string(last)); err == nil && sha != "" {
-			return count(sha + "..HEAD"), true
+		if _, _, _, _, err := runBounded(root, 3*time.Second, 256, "git", "ls-files", "--error-unmatch", "--", rel); err == nil {
+			last, _, _, _, err := runBounded(root, 3*time.Second, 256, "git", "log", "-1", "--format=%H", "--", rel)
+			if sha := strings.TrimSpace(string(last)); err == nil && sha != "" {
+				return count(sha + "..HEAD"), true
+			}
+			return -1, true
 		}
 	}
 	st, err := os.Stat(file)
