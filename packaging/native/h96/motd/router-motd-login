@@ -1,18 +1,18 @@
 #!/bin/sh
-# router-motd-login (MCP-173) — то, что pam_motd запускает при входе по SSH.
-# Только печатает готовый снимок: без сбора данных, сети, цветов и управляющих
-# последовательностей. Любая ошибка — пустой вывод и код 0: вход не задерживается.
-# Снимок готовит router-motd-refresh в фоне; полная цветная сводка — команда `motd`.
-# Проверка «совсем без MOTD»: touch /etc/router-motd.off (вернуть — удалить файл).
+# router-motd-login (MCP-173) — вход через PAM/SSH.
+# ТОЛЬКО вывод готового снимка, никогда не запускает сборщики, systemd, сеть
+# или дочерние фоновые задания. Обновление — по router-motd-refresh.timer.
+# Все ошибки игнорируются: MOTD не должен мешать аутентификации и shell.
+# Для A/B-теста без MOTD: touch /etc/router-motd.off (отменить: rm).
 SNAP=${ROUTER_MOTD_SNAPSHOT:-/run/router-motd/snapshot}
-REFRESH=${ROUTER_MOTD_REFRESH:-/usr/local/libexec/router-motd-refresh}
-RUNNER=${ROUTER_MOTD_RUNNER-systemd-run --quiet --no-block --collect --unit=router-motd-refresh -p Nice=19 -p RuntimeMaxSec=30}
 OFF=${ROUTER_MOTD_OFF:-/etc/router-motd.off}
 
 [ -e "$OFF" ] && exit 0
 if [ -f "$SNAP" ] && [ ! -L "$SNAP" ]; then
-  head -c 4096 "$SNAP" 2>/dev/null | LC_ALL=C tr -d '\000-\011\013-\037\177'
+  # Снимок уже очищен генератором; дополнительная защита от битого UTF-8,
+  # управляющих байтов и обрезанной многобайтной последовательности.
+  head -c 4096 "$SNAP" 2>/dev/null |
+    LC_ALL=C tr -d '\000-\011\013-\037\177' |
+    iconv -f UTF-8 -t UTF-8 -c 2>/dev/null || :
 fi
-# Следующий снимок — отдельным фоновым заданием, вывод входа от него не зависит.
-( timeout 3 $RUNNER "$REFRESH" ) </dev/null >/dev/null 2>&1 &
 exit 0

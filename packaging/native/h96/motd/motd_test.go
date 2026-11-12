@@ -16,7 +16,7 @@ import (
 
 func needTools(t *testing.T) {
 	t.Helper()
-	for _, tool := range []string{"bash", "sh", "sed", "awk", "timeout", "flock"} {
+	for _, tool := range []string{"bash", "sh", "sed", "awk", "timeout", "flock", "iconv", "fold"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not installed", tool)
 		}
@@ -108,8 +108,8 @@ func TestSnapshotIsBounded(t *testing.T) {
 		`for i in $(seq 40); do printf 'строка %s %s\n' "$i" "$(head -c 1000 /dev/zero | tr '\0' 'x')"; done`+"\n")
 	out := refresh(t, dash, 10*time.Second)
 	assertSafe(t, out, 2100)
-	if !strings.Contains(string(out), "строка 1 xxx") {
-		t.Fatalf("snapshot lost the first line:\n%s", out)
+	if !strings.Contains(string(out), "строка 1 ") || !strings.Contains(string(out), "\nxxxx") {
+		t.Fatalf("snapshot lost the first line after mobile wrapping:\n%s", out)
 	}
 }
 
@@ -139,7 +139,7 @@ func TestLoginPrintsSnapshotWithoutWaiting(t *testing.T) {
 	dir := t.TempDir()
 	snap := filepath.Join(dir, "snapshot")
 	marker := filepath.Join(dir, "refresh-started")
-	// The refresh is slow and noisy; login must neither wait for it nor show it.
+	// The refresh is slow and noisy; login must not launch it at all.
 	slow := script(t, dir, "slow", "#!/bin/sh\necho started >"+marker+"\necho NOISE\nsleep 60\n")
 	env := []string{"ROUTER_MOTD_SNAPSHOT=" + snap, "ROUTER_MOTD_REFRESH=" + slow, "ROUTER_MOTD_RUNNER=", "ROUTER_MOTD_OFF=" + filepath.Join(dir, "off")}
 
@@ -158,18 +158,13 @@ func TestLoginPrintsSnapshotWithoutWaiting(t *testing.T) {
 	if !bytes.Contains(out, []byte(" H96 | ok ")) {
 		t.Fatalf("login lost the snapshot: %q", out[:80])
 	}
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if _, err := os.Stat(marker); err == nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("login did not start the background refresh")
-		}
-		time.Sleep(50 * time.Millisecond)
+	// Check that login did not spawn the collector asynchronously.
+	time.Sleep(200 * time.Millisecond)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("login started background collection; all refreshes must be timer-driven")
 	}
 
-	// A broken refresh launcher and the off switch never fail the login.
+	// Invalid refresh paths and the off switch never fail the login.
 	broken := append([]string{}, env...)
 	broken[1] = "ROUTER_MOTD_REFRESH=" + filepath.Join(dir, "absent")
 	run(t, 2*time.Second, broken, "sh", "router-motd-login")
@@ -178,6 +173,19 @@ func TestLoginPrintsSnapshotWithoutWaiting(t *testing.T) {
 	}
 	if out := run(t, 2*time.Second, env, "sh", "router-motd-login"); len(out) != 0 {
 		t.Fatalf("off switch: want no output, got %q", out)
+	}
+}
+
+func TestSnapshotFitsMobile(t *testing.T) {
+	needTools(t)
+	dash := script(t, t.TempDir(), "dash", "#!/bin/sh\n"+
+		"printf '%s\\n' '"+strings.Repeat("Состояние Lane MCPshka ", 16)+"'\n")
+	out := refresh(t, dash, 10*time.Second)
+	assertSafe(t, out, 2100)
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if w := utf8.RuneCountInString(line); w > 68 {
+			t.Fatalf("mobile line width %d > 68: %q", w, line)
+		}
 	}
 }
 
@@ -221,3 +229,50 @@ func TestInstallBacksUpAndRollsBack(t *testing.T) {
 		t.Fatalf("rollback did not restore motd:\n%s", got)
 	}
 }
+
+func TestV2StageInstallAndRollback(t *testing.T) {
+	needTools(t)
+	root := t.TempDir()
+	hook := filepath.Join(root, "etc/update-motd.d/32-router-dashboard")
+	refresh := filepath.Join(root, "usr/local/libexec/router-motd-refresh")
+	service := filepath.Join(root, "etc/systemd/system/router-motd-refresh.service")
+	timer := filepath.Join(root, "etc/systemd/system/router-motd-refresh.timer")
+	for _, path := range []string{hook, refresh} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldHook := "#!/bin/sh\n# router-motd-login (MCP-173)\necho OLD\n"
+	oldRefresh := "#!/bin/sh\necho OLD-REFRESH\n"
+	script(t, filepath.Dir(hook), filepath.Base(hook), oldHook)
+	script(t, filepath.Dir(refresh), filepath.Base(refresh), oldRefresh)
+	env := []string{"ROOT=" + root}
+
+	run(t, 15*time.Second, env, "bash", "install-v2.sh", "apply")
+	if got, _ := os.ReadFile(hook); !bytes.Contains(got, []byte("timer-driven")) && !bytes.Contains(got, []byte("timer")) {
+		t.Fatalf("new login hook missing: %s", got)
+	}
+	for _, unit := range []string{service, timer} {
+		info, err := os.Stat(unit)
+		if err != nil || info.Mode().Perm() != 0o644 {
+			t.Fatalf("unit %s has wrong permissions or does not exist: %v", unit, err)
+		}
+	}
+	if out := run(t, 15*time.Second, env, "bash", "install-v2.sh", "apply"); !bytes.Contains(out, []byte("already installed")) {
+		t.Fatalf("repeated apply should be idempotent: %s", out)
+	}
+
+	run(t, 15*time.Second, env, "bash", "install-v2.sh", "rollback")
+	if got, _ := os.ReadFile(hook); string(got) != oldHook {
+		t.Fatalf("rollback did not restore hook: %q", got)
+	}
+	if got, _ := os.ReadFile(refresh); string(got) != oldRefresh {
+		t.Fatalf("rollback did not restore refresh: %q", got)
+	}
+	for _, unit := range []string{service, timer} {
+		if _, err := os.Stat(unit); !os.IsNotExist(err) {
+			t.Fatalf("rollback must remove new unit %s: %v", unit, err)
+		}
+	}
+}
+
