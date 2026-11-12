@@ -150,7 +150,9 @@ func projectTestTree(ctx context.Context, repo, commit, pkg string) ([]byte, err
 		return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "Makefile", "cmd", "internal", "packaging", "skills", ".github/workflows", ".gitverse/workflows")
 	}
 	if moduleSnapshot(pkg) {
-		return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "cmd", "internal", "packaging")
+		// Preserve exact committed documentation consumed by roadmapstyle tests.
+		// Do not widen the sealed snapshot to unrelated repository content.
+		return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "README.md", "CHANGELOG.md", "BUGLOG.md", "cmd", "internal", "packaging")
 	}
 	return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "internal")
 }
