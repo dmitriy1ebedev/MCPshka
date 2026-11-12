@@ -37,9 +37,33 @@ END {
  ver=a(mcp,"ok ","[0-9]+([.][0-9]+)*")
  mok=(ver!="");if(!mok)ver="down"
  lok=(index(lane,"ok ")>0)
- sv=a(svc,"ok ","[0-9]+/[0-9]+")
+ # The detailed dashboard already applies Docker restart-policy and exit-code
+ # exceptions (e.g. intentionally stopped torrserver). Reuse its verdict.
+ # Both "ok 14/14" and "СБОЙ 13/14 - zigbee2mqtt" carry the count.
+ sv=a(svc,"|","[0-9]+/[0-9]+")
  if(sv=="")sv="?"
- split(sv,n,"/");sok=(sv!="?" && n[1]==n[2] && index(svc,"ok")>0)
+ split(sv,n,"/")
+ sok=(sv!="?" && n[1]==n[2] && index(svc,"ok")>0)
+ badservice=""
+ if(!sok && sv!="?") {
+  badservice=svc
+  sub(/^.*[0-9]+\/[0-9]+[[:space:]]*/, "", badservice)
+  sub(/^[[:space:]]*-[[:space:]]*/, "", badservice)
+  sub(/[[:space:]]*->[[:space:]]*fix.*$/, "", badservice)
+  sub(/[[:space:]]+$/, "", badservice)
+  # The first failed service/container takes priority in FIX.
+  if(badservice!="" && badservice!=svc) {
+   split(badservice,failed,",")
+   firstbad=failed[1]
+   sub(/^[[:space:]]+|[[:space:]]+$/, "", firstbad)
+   if(length(firstbad)>22)firstbad=substr(firstbad,1,21) "~"
+   badservice="svc " firstbad
+   extra=0
+   for(i in failed) if(i>1 && failed[i]!="")extra++
+   if(extra>0)badservice=badservice " +" extra
+  } else badservice=""
+ }
+
  tok=(index(net,"Tailscale ok")>0)
  ip="?";if(match(net,/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/))ip=substr(net,RSTART,RLENGTH)
  tc=(temp+0>=75?re:(temp+0>=65?ye:gr))
@@ -47,17 +71,17 @@ END {
  dc=(disk+0>=92?re:(disk+0>=85?ye:gr))
  out("H96","up " up "  load " (load!=""?load:"?") "  temp " c(temp!=""?temp:"?",tc))
  out("RAM",(ram!=""?ram:"?") "  swap " c(swap_pct "%",sc) "  disk " c(disk!=""?disk:"?",dc))
- out("MCP",c(ver (mok?" ok":" err"),mok?gr:re) "  Lane " c(lok?"ok":"err",lok?gr:re) "  svc " c(sv,sok?gr:re))
+ out("MCP",c(ver (mok?" ok":" err"),mok?gr:re) "  Lane " c(lok?"ok":"err",lok?gr:re) "  svc " c(sv (sok?" ok":" err"),sok?gr:re))
  out("NET","TS " c(tok?"ok":"err",tok?gr:re) "  " ip)
+ if(!sok)fixadd(badservice!=""?badservice:"services")
  if(temp!="" && temp+0>=65)fixadd("cool CPU " temp)
  if(swap_pct!="?" && swap_pct+0>=70)fixadd("swap " swap_pct "%")
  if(disk!="" && disk+0>=85)fixadd("disk " disk)
  if(!mok)fixadd("MCP")
  if(!lok)fixadd("Lane")
- if(!sok)fixadd("services")
  if(!tok)fixadd("Tailscale")
  if(fix=="")fix="none"
  if(hidden) { if(length(fix)+5<=40)fix=fix " +" hidden;else fix="see motd +" hidden }
- out("FIX",c(fix,count?(temp+0>=75||swap_pct+0>=85||disk+0>=92?re:ye):gr))
+ out("FIX",c(fix,count?(!sok||temp+0>=75||swap_pct+0>=85||disk+0>=92?re:ye):gr))
  print c("more: motd",dim)
 }

@@ -14,6 +14,14 @@
 - Thresholds for the compact warning line: CPU >=65C WARN, >=75C CRIT;
   swap >=70% WARN, >=85% CRIT; disk >=85% WARN, >=92% CRIT.
   Service/MCP/Lane/Tailscale failures also appear as FIX warnings.
+- Container/service health comes from the existing **full `motd` dashboard**:
+  it already distinguishes running/healthy from exited, restarting and unhealthy;
+  a deliberately stopped container with restart policy `no` and successful exit
+  (code 0 or 143) does not create a false alarm.
+  Login displays `svc N/N ok` when all counted services are healthy.
+  On failure: `svc N/M err` and the first failed **container or service name**
+  in `FIX`, followed by `+K` if other failures exist; run `motd` to see all names.
+  Failed-service names take precedence over CPU/swap warnings when space is tight.
   Warnings never run remedial commands automatically.
 - `motd` remains the detailed manual dashboard command.
 - `/etc/router-motd.off` suppresses the hook output if created for an A/B test.

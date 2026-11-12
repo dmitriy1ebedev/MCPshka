@@ -84,3 +84,59 @@ func TestCompactCriticalWarnings(t *testing.T) {
   t.Fatalf("critical swap warning missing: %q",out)
  }
 }
+
+func serviceDashboard(t *testing.T, status string) string {
+ t.Helper()
+ content := "#!/bin/sh\ncat <<'DASH'\n" +
+  " H96      | 2д 15ч 44м - load 1.33 - RAM 1.7/3.7G - swap 1.4G - диск 74% - 64°C\n" +
+  " MCPshka  | ok 0.11.8 - idle\n" +
+  " Сеть     | 192.168.0.173 -> 191.217.217.50 - Tailscale ok\n" +
+  " Lane     | ok 1.5.1\n" +
+  " Сервисы  | " + status + "\nDASH\n"
+ return script(t,t.TempDir(),"service-dashboard",content)
+}
+
+func TestContainerStatusHealthyAndIntentionalStop(t *testing.T) {
+ needTools(t)
+ // The rich dashboard excludes a consciously stopped container
+ // (restart=no, exit 0/143), so its aggregate remains healthy.
+ out:=refresh(t,serviceDashboard(t,"ok 14/14"),10*time.Second,"ROUTER_MOTD_SWAP_PCT=0")
+ assertSafe(t,out,1000)
+ plain:=string(out)
+ if !strings.Contains(plain,"svc 14/14 ok") || !strings.Contains(plain,"FIX   none") {
+  t.Fatalf("expected healthy services and no fix: %q",plain)
+ }
+ if strings.Contains(plain,"torrserver") {
+  t.Fatalf("intentionally stopped torrserver unexpectedly named: %q",plain)
+ }
+}
+
+func TestContainerStatusShowsFailedNameAndCount(t *testing.T) {
+ needTools(t)
+ cases:=[]struct{status string; want []string}{
+  {"СБОЙ 13/14 - zigbee2mqtt -> fix",[]string{"svc 13/14 err","FIX   svc zigbee2mqtt"}},
+  {"СБОЙ 12/14 - zigbee2mqtt, mosquitto -> fix",[]string{"svc 12/14 err","FIX   svc zigbee2mqtt +1"}},
+  {"СБОЙ 13/14 - homeassistant (unhealthy) -> fix",[]string{"svc 13/14 err","FIX   svc homeassistant"}},
+  {"СБОЙ 13/14 - docker -> fix",[]string{"svc 13/14 err","FIX   svc docker"}},
+  {"СБОЙ 13/14",[]string{"svc 13/14 err","FIX   services"}},
+ }
+ for _,tc:=range cases {
+  t.Run(tc.status,func(t *testing.T){
+   out:=refresh(t,serviceDashboard(t,tc.status),10*time.Second,"ROUTER_MOTD_SWAP_PCT=0")
+   assertSafe(t,out,1000)
+   for _,want:=range tc.want{if !strings.Contains(string(out),want){t.Errorf("expected %q in %q",want,out)}}
+   for _,line:=range strings.Split(strings.TrimSpace(string(out)),"\n"){
+    if utf8.RuneCountInString(line)>48{t.Errorf("line width exceeds 48: %q",line)}
+   }
+  })
+ }
+}
+
+func TestContainerFailurePriorityWhenOtherWarningsPresent(t *testing.T) {
+ needTools(t)
+ out:=refresh(t,serviceDashboard(t,"СБОЙ 13/14 - zigbee2mqtt -> fix"),10*time.Second,"ROUTER_MOTD_SWAP_PCT=79")
+ text:=string(out)
+ if !strings.Contains(text,"FIX   svc zigbee2mqtt"){
+  t.Fatalf("failed container must not be hidden by swap/CPU warnings: %q",text)
+ }
+}
