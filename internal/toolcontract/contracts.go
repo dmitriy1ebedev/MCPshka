@@ -43,6 +43,7 @@ func replayable(c mutationContract) mutationContract {
 
 var Contracts = map[string]mutationContract{
 	"phase_checkpoint_record":           contract("phase_gate", "phase_gate", "idempotency_key"),
+	"project_release":                   contract("project_release_status", "project_release_status", "idempotency_key"),
 	"roadmap_close":                     contract("roadmap_next", "roadmap_next", "idempotency_key"),
 	"issue_create":                      contract("issue_list", "issue_list", "idempotency_key"),
 	"issue_update":                      contract("issue_get", "issue_get", "idempotency_key"),

@@ -7,7 +7,10 @@ import "strings"
 // (TestToolCatalogLint). Remove one once tool_usage shows no calls: 0.11.3
 // removed docker_restart, service_restart and service_logs (MCP-163; use
 // docker_action/service_action action=restart and journal_read).
-var supersededTools = map[string]string{}
+// 0.11.8 (tool audit, owner 12.11.2026): duplicates are not deleted, they
+// go here — «копилка»: out of tools/list, callable by name, recorded in
+// memory («копилка инструментов») so nobody writes them again.
+var supersededTools = map[string]string{"idempotency_status": "mutation_probe", "knowledge_read": "memory_recall", "project_detect": "project_context"}
 
 // resolveOnlyPrefixes are specialist families with no call since the usage
 // ledger started (08.11, MCP-163): agent_task drives Codex and cloud agents,

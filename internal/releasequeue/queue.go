@@ -398,14 +398,15 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 }
 
 // announce leaves the stage change in the audit log and, for waits and
-// outcomes, a due reminder that MOTD and the SessionStart hook show.
+// a stop, a due reminder that MOTD and the SessionStart hook show.
 func (w *Watcher) announce(ctx context.Context, it *Item) {
 	if w.Log != nil {
 		_ = w.Log.Log(audit.Event{Type: "release_queue", Result: it.Version + " " + it.Stage + " " + it.Detail})
 	}
 	switch it.Stage {
 	case "DONE":
-		w.remind(ctx, it, "в проде и проверен: "+it.Detail)
+		// No reminder: a finished release is not a to-do. It stayed in MOTD
+		// as «напомнить: Автовыпуск …» until someone closed it by hand.
 		w.record(ctx, it, "decision", "Автовыпуск "+it.Version+": в проде", "Ветка "+it.Branch+" "+it.Commit[:12]+" выпущена без ручных шагов: "+strings.Join(it.History, "; "))
 	case "FAILED":
 		w.remind(ctx, it, "остановлен: "+it.Detail)

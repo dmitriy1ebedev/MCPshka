@@ -15,6 +15,7 @@ import (
 
 	"mcpshka/internal/diagprovider"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/projectrelease"
 	"mcpshka/internal/rootbroker"
 )
 
@@ -86,5 +87,26 @@ func registerDiagReleaseTools(r *toolRegistry, m *jobs.Manager) {
 		}
 		out.Health, _ = native.Health(ctx)
 		return nil, out, nil
+	})
+}
+
+// project_release is the same path for any project (MCP-171); DIAG moves to
+// it once it carries a recipe.
+func registerProjectRelease(r *toolRegistry) {
+	closed, destructive := false, false
+	addTool(r, &mcp.Tool{Name: "project_release", Description: projectrelease.ApplyDescription, Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in projectrelease.Input) (*mcp.CallToolResult, projectrelease.Result, error) {
+		owner, err := adminOwner(ctx)
+		args, aerr := in.BrokerArgs(owner)
+		if err = errors.Join(err, aerr); err != nil {
+			return nil, projectrelease.Result{}, err
+		}
+		out, err := runIdempotent(r.store, in.IdempotencyKey, "project_release", in, func() (projectrelease.Result, error) {
+			return runAdminSession[projectrelease.Result](ctx, args...)
+		})
+		return nil, out, err
+	})
+	addTool(r, &mcp.Tool{Name: "project_release_status", Description: projectrelease.StatusDescription, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in projectrelease.StatusInput) (*mcp.CallToolResult, projectrelease.Result, error) {
+		out, err := projectrelease.Status(ctx, in)
+		return nil, out, err
 	})
 }

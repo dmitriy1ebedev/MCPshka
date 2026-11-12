@@ -70,7 +70,7 @@ var (
 func classifyClientRefusal(text string) (class, next, receipt string) {
 	receipt = "none_reported: do not attribute the refusal to MCPshka; the call may never have reached the server"
 	if receiptID.MatchString(text) {
-		receipt = "reported: reconcile it with job_status/idempotency_status before any retry"
+		receipt = "reported: reconcile it with job_status/mutation_probe before any retry"
 	}
 	switch {
 	case refusalPolicy.MatchString(text):

@@ -19,6 +19,7 @@ import (
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/homeguard"
+	"mcpshka/internal/projectrelease"
 	"mcpshka/internal/rootbroker"
 )
 
@@ -129,6 +130,14 @@ func main() {
 			os.Exit(1)
 		}
 		os.Stdout.Write(raw)
+	case "project-release-worker", "project-release-pin":
+		run := map[bool]func([]string) ([]byte, error){true: projectrelease.RunWorker, false: projectrelease.RunPin}[os.Args[1] == "project-release-worker"]
+		raw, err := run(os.Args[2:])
+		os.Stdout.Write(raw)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, os.Args[1]+":", err)
+			os.Exit(1)
+		}
 	case "diag-release-worker":
 		raw, err := rootbroker.RunDiagReleaseWorker(os.Args[2:])
 		if err != nil {

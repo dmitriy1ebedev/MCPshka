@@ -16,6 +16,7 @@ import (
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectlease"
+	"mcpshka/internal/projectrelease"
 )
 
 var adminDeploymentID = regexp.MustCompile(`^[0-9]{13}-[a-f0-9]{12}$`)
@@ -370,6 +371,13 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		return runProjectAdopt(ctx, args)
 	case "diag-release":
 		return runDiagRelease(ctx, args)
+	case "project-release":
+		lock, _, err := adminLegacyLeaseSession(args, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		lock.Close()
+		return projectrelease.Start(ctx, args)
 	case "release-apply":
 		return runReleaseApply(ctx, args)
 	default:
