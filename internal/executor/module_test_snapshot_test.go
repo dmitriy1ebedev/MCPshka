@@ -76,7 +76,12 @@ func TestModuleSnapshotCopiesSourceAndListedDependenciesOnly(t *testing.T) {
 		"internal/core/core_test.go":  "package core\n",
 		"packaging/native/deploy.sh":  "#!/bin/sh\n",
 		"packaging/systemd/x.service": "[Unit]\n",
-		"docs/README.md":              "must not copy",
+		"README.md":                   "root readme",
+		"CHANGELOG.md":                "changelog",
+		"BUGLOG.md":                   "buglog",
+		"docs/README.md":              "included spelling gate doc",
+		"docs/releases/test.md":       "included release docs",
+		"docs/nested/secret.md":       "nested docs excluded",
 		".env":                        "must not copy",
 	}
 	repo, commit := moduleFixtureRepo(t, files)
@@ -103,12 +108,13 @@ func TestModuleSnapshotCopiesSourceAndListedDependenciesOnly(t *testing.T) {
 		t.Fatal("module snapshot", digest, err)
 	}
 	for _, name := range []string{"go.mod", "go.sum", "cmd/tool/main.go", "internal/core/core_test.go", "packaging/native/deploy.sh", "packaging/systemd/x.service",
-		"gomodcache/example.com/!dep@v1.2.3/dep.go", "gomodcache/cache/download/example.com/!dep/@v/v1.2.3.mod", "gomodcache/cache/download/example.com/!dep/@v/v1.2.3.ziphash"} {
+		"README.md", "CHANGELOG.md", "BUGLOG.md", "docs/README.md", "docs/releases/test.md",
+		".gomodcache/example.com/!dep@v1.2.3/dep.go", ".gomodcache/cache/download/example.com/!dep/@v/v1.2.3.mod", ".gomodcache/cache/download/example.com/!dep/@v/v1.2.3.ziphash"} {
 		if _, err := os.Stat(filepath.Join(base, name)); err != nil {
 			t.Fatal("expected module input missing", name, err)
 		}
 	}
-	for _, name := range []string{"docs/README.md", ".env", "gomodcache/cache/download/example.com/!dep/@v/v1.2.3.zip", "gomodcache/example.com/unlisted@v9.9.9"} {
+	for _, name := range []string{"docs/nested/secret.md", ".env", ".gomodcache/cache/download/example.com/!dep/@v/v1.2.3.zip", ".gomodcache/example.com/unlisted@v9.9.9"} {
 		if _, err := os.Stat(filepath.Join(base, name)); !os.IsNotExist(err) {
 			t.Fatal("unexpected input copied", name, err)
 		}
@@ -116,7 +122,7 @@ func TestModuleSnapshotCopiesSourceAndListedDependenciesOnly(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(base, "packaging/native/deploy.sh")); err != nil || info.Mode().Perm() != 0444 {
 		t.Fatal("committed executable helpers must be materialized read-only", info, err)
 	}
-	info, err := os.Stat(filepath.Join(base, "gomodcache/example.com/!dep@v1.2.3"))
+	info, err := os.Stat(filepath.Join(base, ".gomodcache/example.com/!dep@v1.2.3"))
 	if err != nil || info.Mode().Perm() != 0555 {
 		t.Fatal("dependency directories must be sealed read-only", info, err)
 	}
@@ -183,7 +189,7 @@ func TestModuleProfileRunsWholeModuleOfflineWithDiskScratch(t *testing.T) {
 		}
 	}
 	args := strings.Join(workerArgs("p", spec), " ")
-	for _, want := range []string{"--ro-bind-fd 3 /workspace", "--bind-fd 4 /scratch", "GOMODCACHE /workspace/gomodcache", "GOCACHE /scratch/go-cache", "TMPDIR /scratch", "GOPROXY off", "GOMAXPROCS 2", "--unshare-all", "--cap-drop ALL", "-- go test -p 1 -count=1 ./..."} {
+	for _, want := range []string{"--ro-bind-fd 3 /workspace", "--bind-fd 4 /scratch", "GOMODCACHE /workspace/.gomodcache", "GOCACHE /scratch/go-cache", "TMPDIR /scratch", "GOPROXY off", "GOMAXPROCS 2", "--unshare-all", "--cap-drop ALL", "-- go test -p 1 -count=1 ./..."} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("module sandbox missing %q in %s", want, args)
 		}

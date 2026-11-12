@@ -150,7 +150,31 @@ func projectTestTree(ctx context.Context, repo, commit, pkg string) ([]byte, err
 		return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "Makefile", "cmd", "internal", "packaging", "skills", ".github/workflows", ".gitverse/workflows")
 	}
 	if moduleSnapshot(pkg) {
-		return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "cmd", "internal", "packaging")
+		// The full-module spelling gate needs committed root docs and the
+		// two shallow markdown directories. git ls-tree does not support
+		// :(glob) pathspecs, so filter the docs subtree before materializing.
+		raw, err := gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--",
+			"go.mod", "go.sum", "cmd", "internal", "packaging",
+			"README.md", "CHANGELOG.md", "BUGLOG.md", "docs")
+		if err != nil {
+			return nil, err
+		}
+		out := make([]byte, 0, len(raw))
+		for _, entry := range strings.Split(string(raw), "\x00") {
+			if entry == "" {
+				continue
+			}
+			_, name, ok := strings.Cut(entry, "\t")
+			if !ok {
+				return nil, ErrHold
+			}
+			if strings.HasPrefix(name, "docs/") && !moduleTestPath(name) {
+				continue
+			}
+			out = append(out, entry...)
+			out = append(out, 0)
+		}
+		return out, nil
 	}
 	return gitSnapshotRead(ctx, repo, "ls-tree", "-rz", commit, "--", "go.mod", "go.sum", "internal")
 }

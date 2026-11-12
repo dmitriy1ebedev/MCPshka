@@ -26,7 +26,7 @@ const (
 	// Root's Go module cache, populated only by root builds verified against
 	// the checksum database. The prepare unit binds it read-only.
 	ModuleCacheRoot = "/root/.local/share/go/pkg/mod"
-	moduleDepsDir   = "gomodcache"
+	moduleDepsDir   = ".gomodcache"
 	// Disk-backed per-permit GOCACHE/TMPDIR; tmpfs would spend host RAM.
 	ModuleScratchRoot = AuthorityRoot + "/scratch"
 	// PID1 binds the permit scratch here, like the workspace: the guest UID
@@ -60,6 +60,17 @@ func moduleTestPath(name string) bool {
 	for _, part := range strings.Split(name, "/") {
 		if part == ".git" || part == ".." || part == moduleDepsDir {
 			return false
+		}
+	}
+	// Keep the offline module test deterministic: copy only the tracked
+	// documentation that this repository's spelling gate actually reads.
+	if name == "README.md" || name == "CHANGELOG.md" || name == "BUGLOG.md" {
+		return true
+	}
+	if strings.HasPrefix(name, "docs/") && strings.HasSuffix(name, ".md") {
+		parts := strings.Split(name, "/")
+		if len(parts) == 2 || len(parts) == 3 && parts[1] == "releases" {
+			return true
 		}
 	}
 	return name == "go.mod" || name == "go.sum" || strings.HasPrefix(name, "cmd/") || strings.HasPrefix(name, "internal/") || strings.HasPrefix(name, "packaging/")
@@ -149,7 +160,7 @@ func (b *moduleCopyBudget) take(size int64) error {
 }
 
 // copyModuleDeps copies the go.sum-listed modules that exist in the trusted
-// cache into base/gomodcache. Absent entries are skipped: a build that needs
+// cache into base/.gomodcache. Absent entries are skipped: a build that needs
 // them fails inside the sandbox, which is an honest test failure.
 func copyModuleDeps(ctx context.Context, base *os.Root, cacheRoot string) error {
 	refs, err := goSumModules(base)

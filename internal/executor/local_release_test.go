@@ -16,7 +16,7 @@ func TestLocalReleaseProfileFixedOfflinePair(t *testing.T) {
 		t.Fatal("fixed paired build rejected", err)
 	}
 	args := strings.Join(workerArgs("", s), " ")
-	for _, want := range []string{"--unshare-all", "--ro-bind-fd 3 /workspace", "GOPROXY off", "GOSUMDB off", "GOFLAGS -mod=readonly", "GOOS linux", "GOARCH arm64", "CGO_ENABLED 1", "GOMODCACHE /workspace/gomodcache"} {
+	for _, want := range []string{"--unshare-all", "--ro-bind-fd 3 /workspace", "GOPROXY off", "GOSUMDB off", "GOFLAGS -mod=readonly", "GOOS linux", "GOARCH arm64", "CGO_ENABLED 1", "GOMODCACHE /workspace/.gomodcache"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("missing %s", want)
 		}
@@ -32,7 +32,7 @@ func TestLocalReleaseProfileFixedOfflinePair(t *testing.T) {
 
 func TestLocalReleaseSourceDigestMatchesCloud(t *testing.T) {
 	base := t.TempDir()
-	files := map[string]string{"go.mod": "module demo\n", "cmd/main.go": "package main\n", ".github/workflows/cloud.yml": "jobs: {}\n", "skills/demo.md": "example\n", "gomodcache/cache": "not source", "docs/guide.md": "not release source\n", "README.md": "readme\n"}
+	files := map[string]string{"go.mod": "module demo\n", "cmd/main.go": "package main\n", ".github/workflows/cloud.yml": "jobs: {}\n", "skills/demo.md": "example\n", ".gomodcache/cache": "not source", "docs/guide.md": "not release source\n", "README.md": "readme\n"}
 	for name, raw := range files {
 		p := filepath.Join(base, name)
 		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
@@ -51,7 +51,7 @@ func TestLocalReleaseSourceDigestMatchesCloud(t *testing.T) {
 	if got != want {
 		t.Fatalf("cloud source framing changed: %s", got)
 	}
-	os.WriteFile(filepath.Join(base, "gomodcache/cache"), []byte("changed deps"), 0644)
+	os.WriteFile(filepath.Join(base, ".gomodcache/cache"), []byte("changed deps"), 0644)
 	again, err := releaseSourceDigest(base)
 	if err != nil || again != got {
 		t.Fatal("cache entered source digest", err)

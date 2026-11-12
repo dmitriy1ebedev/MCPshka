@@ -230,12 +230,12 @@ func TestRegisteredGoTreeSealsListedOfflineModules(t *testing.T) {
 	if _, err = materializeProjectTestSource(context.Background(), repo, treeTestPackage, base, list); err != nil {
 		t.Fatal(err)
 	}
-	dep := filepath.Join(base, "gomodcache/example.com/dep@v1.0.0/dep.go")
+	dep := filepath.Join(base, ".gomodcache/example.com/dep@v1.0.0/dep.go")
 	if info, err := os.Stat(dep); err != nil || info.Mode().Perm() != 0444 {
 		t.Fatal("dependency missing/unsealed", info, err)
 	}
 	args := strings.Join(workerArgs("", RunSpec{Profile: "recipe-test-v1", Command: []string{"go", "test", "./..."}}), " ")
-	if !strings.Contains(args, "GOMODCACHE /workspace/gomodcache") || !strings.Contains(args, "GOPROXY off") {
+	if !strings.Contains(args, "GOMODCACHE /workspace/.gomodcache") || !strings.Contains(args, "GOPROXY off") {
 		t.Fatal(args)
 	}
 	// Use Go itself to verify that the copied cache resolves the dependency
