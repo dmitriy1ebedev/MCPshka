@@ -3,6 +3,7 @@ package executor
 import (
 	"bufio"
 	"context"
+	"mcpshka/internal/snapshotfiles"
 	"fmt"
 	"io"
 	"io/fs"
@@ -54,26 +55,7 @@ func PrepareModuleTest(ctx context.Context, bootstrapID, repo, commit string) (M
 }
 
 func moduleTestPath(name string) bool {
-	if filepath.Clean(name) != name || strings.Contains(name, "\\") || filepath.IsAbs(name) {
-		return false
-	}
-	for _, part := range strings.Split(name, "/") {
-		if part == ".git" || part == ".." || part == moduleDepsDir {
-			return false
-		}
-	}
-	// Keep the offline module test deterministic: copy only the tracked
-	// documentation that this repository's spelling gate actually reads.
-	if name == "README.md" || name == "CHANGELOG.md" || name == "BUGLOG.md" {
-		return true
-	}
-	if strings.HasPrefix(name, "docs/") && strings.HasSuffix(name, ".md") {
-		parts := strings.Split(name, "/")
-		if len(parts) == 2 || len(parts) == 3 && parts[1] == "releases" {
-			return true
-		}
-	}
-	return name == "go.mod" || name == "go.sum" || strings.HasPrefix(name, "cmd/") || strings.HasPrefix(name, "internal/") || strings.HasPrefix(name, "packaging/")
+	return snapshotfiles.ModulePath(name, moduleDepsDir)
 }
 
 func moduleTestCommandMatches(command []string) bool {
