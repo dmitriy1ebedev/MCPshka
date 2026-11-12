@@ -31,6 +31,15 @@ type Evidence struct {
 func ProbeArguments(name, probe string, in, out map[string]any, before bool) (string, map[string]any, error) {
 	args := map[string]any{}
 	switch probe {
+	case "git_provider_query":
+		if before && name == "git_provider_change" && in["action"] == "create" {
+			probe = "state_status"
+		} else {
+			args["provider"] = in["provider"]
+			args["action"] = "get"
+			args["owner"] = in["owner"]
+			args["repo"] = in["repo"]
+		}
 	case "cloud_task_status":
 		args["id"] = in["id"]
 	case "diag_investigation_status":

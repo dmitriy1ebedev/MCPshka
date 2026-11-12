@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"errors"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -67,44 +66,7 @@ func forgeJobInput(in ForgeCIInput) ([]string, jobs.StartOptions, error) {
 // canonical repository for immutable CI observations/snapshot publication.
 // It does NOT make mirror, PR, protected integration, or deploy independent.
 func forgeCIWorkdir(in ForgeCIInput, root string) (string, error) {
-	if in.Workdir == "" || in.Workdir == root {
-		return root, nil
-	}
-	reject := func() (string, error) {
-		return "", failure.Rejected("FORGE_CI_WORKTREE", "forge_ci",
-			"invalid sibling CI scope: no job started; retain protected main writer and reconcile the holder",
-			errors.New("requires an immediate non-symlink sibling of the protected Git root, matching Git store and exact HEAD, a holder token, and immutable plan/publish/status"))
-	}
-	path := filepath.Clean(in.Workdir)
-	if path != in.Workdir || !filepath.IsAbs(path) || path == root ||
-		filepath.Dir(path) != filepath.Dir(root) || in.LeaseToken == "" ||
-		(in.Mode != "plan" && in.Mode != "publish" && in.Mode != "status") {
-		return reject()
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil || resolved != path {
-		return reject()
-	}
-	git := func(dir string, args ...string) (string, error) {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		argv := append([]string{"-C", dir}, args...)
-		raw, err := exec.CommandContext(ctx, "/usr/bin/git", argv...).Output()
-		return strings.TrimSpace(string(raw)), err
-	}
-	rootCommon, err := git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
-		return reject()
-	}
-	siblingCommon, err := git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil || siblingCommon != rootCommon {
-		return reject()
-	}
-	head, err := git(path, "rev-parse", "HEAD")
-	if err != nil || head != in.Commit {
-		return reject()
-	}
-	return path, nil
+	return forgeci.Workdir(in.Workdir, root, in.Mode, in.LeaseToken, in.Commit)
 }
 
 func registerForgeCI(r *toolRegistry, m *jobs.Manager, store *idempotency.Store) {
