@@ -22,6 +22,7 @@ var resolveOnlyPrefixes = []string{
 	"codex_", "cloud_agent_", "cloud_task_", "cloud_fanin",
 	"project_lease_admin_fence_", "project_lease_admin_recover",
 	"executor_admin_stale_", "executor_fence", "workflow_checkpoint_",
+	"git_provider_query", // MCP-184: detailed provider reads stay resolvable, not exposed by default
 }
 
 // hiddenTool reports a tool kept out of tools/list (superseded or resolve-only).
