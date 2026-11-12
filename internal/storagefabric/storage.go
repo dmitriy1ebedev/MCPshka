@@ -282,7 +282,7 @@ func command(ctx context.Context, bin string, args ...string) ([]byte, error) {
 	cmd.Stdout = &buf
 	cmd.Stderr = &errBuf
 	if err := cmd.Run(); err != nil {
-		return nil, &commandError{reason: rcloneReason(errBuf.String())}
+		return nil, &commandError{reason: exitReason(bin, cmd.ProcessState.ExitCode(), rcloneReason(errBuf.String()))}
 	}
 	return buf.Bytes(), nil
 }

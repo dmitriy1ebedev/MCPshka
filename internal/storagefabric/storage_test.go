@@ -225,3 +225,19 @@ func TestUncertainOperationSettlesFromReadBack(t *testing.T) {
 		}
 	}
 }
+
+func TestMissingPathIsNotFoundByExitCode(t *testing.T) {
+	for _, c := range []struct {
+		bin    string
+		code   int
+		reason string
+		want   string
+	}{
+		{Rclone, 3, "ERROR", "NOT_FOUND"}, {Rclone, 4, "ERROR: x", "NOT_FOUND: x"}, {Rclone, 1, "ERROR", "ERROR"},
+		{Rclone, 3, "QUOTA_OR_RATE_LIMIT", "QUOTA_OR_RATE_LIMIT"}, {"/usr/bin/systemctl", 3, "ERROR", "ERROR"},
+	} {
+		if got := exitReason(c.bin, c.code, c.reason); got != c.want {
+			t.Errorf("%s %d %q: %q, want %q", c.bin, c.code, c.reason, got, c.want)
+		}
+	}
+}

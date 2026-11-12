@@ -80,3 +80,14 @@ func reasonOf(err error) string {
 func definiteRefusal(reason string) bool {
 	return strings.HasPrefix(reason, "AUTH_REQUIRED") || strings.HasPrefix(reason, "QUOTA_OR_RATE_LIMIT")
 }
+
+// exitReason adds what only rclone's exit code says: at --log-level=ERROR a
+// missing path prints nothing and exits 3 (directory) or 4 (file), so the
+// text alone read as an unclassified failure and a read-back could never
+// tell «not there» from «could not look».
+func exitReason(bin string, code int, reason string) string {
+	if bin == Rclone && (code == 3 || code == 4) && strings.HasPrefix(reason, "ERROR") {
+		return "NOT_FOUND" + strings.TrimPrefix(reason, "ERROR")
+	}
+	return reason
+}
