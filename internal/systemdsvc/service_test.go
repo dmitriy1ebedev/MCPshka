@@ -226,6 +226,12 @@ func TestJournalReadSupportsCursorAndLimits(t *testing.T) {
 	if _, err := s.JournalRead(context.Background(), "demo.service", time.Minute, 10, 2048, "bad\ncursor"); err == nil {
 		t.Fatal("invalid cursor accepted")
 	}
+	if _, err := s.JournalRead(context.Background(), "lane-hostbridge-xray.service", time.Minute, 10, 2048, ""); err != nil {
+		t.Fatalf("Lane journal must follow its status read: %v", err)
+	}
+	if _, err := s.JournalRead(context.Background(), "wg-quick@wg0.service", time.Minute, 10, 2048, ""); err == nil {
+		t.Fatal("other VPN journals stay configured-only")
+	}
 	if _, err := s.JournalRead(context.Background(), "blocked.service", time.Minute, 10, 2048, ""); err == nil {
 		t.Fatal("journal for non-allowlisted service accepted")
 	}

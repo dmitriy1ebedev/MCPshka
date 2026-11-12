@@ -98,6 +98,16 @@ class SnapshotTests(unittest.TestCase):
     def test_publish_conflict_idempotency_and_readback(self):
         sha, tree, snap = "a" * 40, "b" * 40, "c" * 40
         with patch.object(m, "verify_private_project"), patch.object(m, "snapshot_commit", return_value=snap), patch.object(m, "git") as git:
+            # Every runner offline: nothing is pushed, so no pipeline can hang and mail a failure.
+            with patch.object(m, "branch_commit", return_value=None), patch.object(m, "api", return_value=[{"status": "offline"}, {"status": "never_contacted"}]):
+                with self.assertRaisesRegex(RuntimeError, "no_online_runner"):
+                    m.publish(sha, tree)
+            git.assert_not_called()
+            self.assertTrue(m.runners_online.__doc__)
+            with patch.object(m, "api", side_effect=RuntimeError("moshub_api_incomplete")):
+                self.assertTrue(m.runners_online())
+            with patch.object(m, "api", return_value=[{"status": "offline"}, {"status": "online"}]):
+                self.assertTrue(m.runners_online())
             with patch.object(m, "branch_commit", return_value="d" * 40):
                 with self.assertRaisesRegex(RuntimeError, "remote_ref_conflict"):
                     m.publish(sha, tree)
@@ -105,7 +115,7 @@ class SnapshotTests(unittest.TestCase):
             with patch.object(m, "branch_commit", return_value=snap):
                 self.assertEqual(m.publish(sha, tree), (snap, "ALREADY_PRESENT"))
             git.assert_not_called()
-            with patch.object(m, "branch_commit", side_effect=[None, snap]), patch.object(m, "https_environment") as env:
+            with patch.object(m, "branch_commit", side_effect=[None, snap]), patch.object(m, "https_environment") as env, patch.object(m, "runners_online", return_value=True):
                 m.publish(sha, tree)
                 args = git.call_args.args
                 self.assertIn("--force-with-lease=refs/heads/mcpshka-snapshots/" + sha + ":", args)

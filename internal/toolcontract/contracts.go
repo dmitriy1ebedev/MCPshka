@@ -137,6 +137,8 @@ var Contracts = map[string]mutationContract{
 	"release_apply":                     contract("release_apply_status", "release_apply_status", "idempotency_key"),
 	"project_repo_adopt":                contract("project_repo_preview", "project_repo_preview", "idempotency_key"),
 	"browser_run":                       contract("job_status", "job_cancel", "idempotency_key"),
+	"doc_inspect":                       contract("job_status", "job_cancel", "idempotency_key"),
+	"doc_edit":                          contract("job_status", "job_cancel", "idempotency_key"),
 	"project_commit":                    contract("project_lease_status", "project_lease_status", "idempotency_key"),
 	"project_worktree":                  contract("git_status", "project_worktree", "idempotency_key"),
 	"project_git_unlock":                contract("project_lease_status", "project_lease_status", "idempotency_key"),

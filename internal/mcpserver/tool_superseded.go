@@ -10,7 +10,9 @@ import "strings"
 // 0.11.8 (tool audit, owner 12.11.2026): duplicates are not deleted, they
 // go here — «копилка»: out of tools/list, callable by name, recorded in
 // memory («копилка инструментов») so nobody writes them again.
-var supersededTools = map[string]string{"idempotency_status": "mutation_probe", "knowledge_read": "memory_recall", "project_detect": "project_context"}
+var supersededTools = map[string]string{"idempotency_status": "mutation_probe", "knowledge_read": "memory_recall", "project_detect": "project_context",
+	// 0.12.0: the storage_connect page takes the OAuth app keys in the browser.
+	"storage_oauth_app_set": "storage_connect"}
 
 // resolveOnlyPrefixes are specialist families with no call since the usage
 // ledger started (08.11, MCP-163): agent_task drives Codex and cloud agents,

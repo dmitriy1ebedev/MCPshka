@@ -116,6 +116,29 @@ func TestVaultAcceptWritesOwnOAuthApp(t *testing.T) {
 	if !strings.Contains(cfg, "client_id = 123-abc.apps.googleusercontent.com\n") || !strings.Contains(cfg, "client_secret = GOCSPX-secret_123\n") || strings.Contains(cfg, `"client_id"`) {
 		t.Fatalf("app credentials not written as rclone options:\n%s", cfg)
 	}
+	if !strings.Contains(cfg, "scope = drive.file\n") {
+		t.Fatalf("a token without scope keeps the older drive.file:\n%s", cfg)
+	}
+	// 0.12.0: the web connect asks for the whole Drive and says so.
+	if e := v.Accept("drive", `{"access_token":"A","refresh_token":"R","token_type":"Bearer","scope":"drive","client_id":"123-abc.apps.googleusercontent.com","client_secret":"GOCSPX-secret_123"}`); e != nil {
+		t.Fatal(e)
+	}
+	if raw, _ = os.ReadFile(dir + "/drive.conf"); !strings.Contains(string(raw), "scope = drive\n") || strings.Contains(string(raw), `"scope"`) {
+		t.Fatalf("scope not written as an rclone option:\n%s", raw)
+	}
+	if v.Accept("drive", `{"access_token":"A","scope":"drive.readonly\nx = y"}`) == nil || v.Accept("dropbox", `{"access_token":"A","scope":"drive"}`) == nil {
+		t.Fatal("foreign scope accepted")
+	}
+	p := Engine{Vault: v}.providers().Providers
+	if p[0].ID != "drive" || p[0].Authorize != "storage_connect provider=drive" || strings.Contains(p[0].Note, "shared") || !strings.Contains(p[1].Authorize, "storage_connect") {
+		t.Fatalf("provider hints: %+v", p[:2])
+	}
+	if e := v.Accept("drive", `{"access_token":"A","refresh_token":"R"}`); e != nil {
+		t.Fatal(e)
+	}
+	if p = (Engine{Vault: v}).providers().Providers; !strings.Contains(p[0].Note, "shared Google client") {
+		t.Fatalf("shared rclone client must be flagged: %+v", p[0])
+	}
 	for _, bad := range []string{
 		`{"access_token":"A","client_id":"only-the-id-given"}`,
 		`{"access_token":"A","client_id":"x\ntype = local","client_secret":"secretsecret"}`,
@@ -175,6 +198,9 @@ func TestRcloneReasonClassifiesAndMasks(t *testing.T) {
 	// MCP-165: a provider refusal is FAILED, not UNKNOWN.
 	if !definiteRefusal(rcloneReason("ERROR : googleapi: Error 403: Rate Limit Exceeded, rateLimitExceeded")) || definiteRefusal("NETWORK: i/o timeout") {
 		t.Fatal("refusal classification")
+	}
+	if r := rcloneReason("ERROR : error listing: googleapi: Error 403: , rateLimitExceeded"); strings.Contains(r, ": ,") {
+		t.Fatalf("empty API message left a dangling fragment: %q", r)
 	}
 	if reasonOf(&commandError{reason: "QUOTA_OR_RATE_LIMIT: x"}) != "QUOTA_OR_RATE_LIMIT: x" {
 		t.Fatal("refusal reason lost")

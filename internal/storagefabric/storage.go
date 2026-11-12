@@ -29,6 +29,15 @@ const Worker = "/usr/local/libexec/mcpshka-broker"
 const Rclone = "/usr/local/bin/rclone"
 const MaxFileBytes = int64(256 << 20)
 
+// DocumentsDir receives cloud downloads for the document tools. systemd
+// creates it 0711 (CacheDirectory): no listing, and each download sits in a
+// folder named by its random 128-bit operation id, so only the caller that
+// holds the id (the MCPshka service) can read the file.
+const DocumentsDir = "/var/cache/mcpshka-documents"
+
+// documentSource is a result of the document tools: <run id>/<file name>.
+var documentSource = regexp.MustCompile(`^/var/lib/mcpshka/documents/[a-f0-9]{16}/[^/]{1,128}$`)
+
 var ErrUnsupported = errors.New("UNSUPPORTED: official iCloud Drive host access not established; Apple web sessions disabled")
 var ErrUnknown = errors.New("storage effect UNKNOWN; reconcile before retry")
 var ErrInvalid = errors.New("invalid storage request")
@@ -49,13 +58,15 @@ type Request struct {
 	Repositories   []string `json:"repositories,omitempty"`
 }
 type Provider struct {
-	ID            string   `json:"id"`
-	Backend       string   `json:"backend"`
-	State         string   `json:"state"`
-	Authenticated string   `json:"authenticated"`
-	Namespace     string   `json:"namespace"`
-	Authorize     string   `json:"authorize,omitempty"`
-	Capabilities  []string `json:"capabilities"`
+	ID            string `json:"id"`
+	Backend       string `json:"backend"`
+	State         string `json:"state"`
+	Authenticated string `json:"authenticated"`
+	Namespace     string `json:"namespace"`
+	Authorize     string `json:"authorize,omitempty"`
+	// Note is what the owner should know about this credential.
+	Note         string   `json:"note,omitempty"`
+	Capabilities []string `json:"capabilities"`
 }
 type Result struct {
 	Workflow  *Workflow       `json:"workflow,omitempty"`
@@ -196,114 +207,6 @@ func atomicFile(p string, b []byte) error {
 	return d.Sync()
 }
 
-type Vault struct{ Dir string }
-
-func (v Vault) Config(provider string) (string, error) {
-	if e := supported(provider); e != nil {
-		return "", e
-	}
-	if e := privateDir(v.Dir); e != nil {
-		return "", e
-	}
-	p := filepath.Join(v.Dir, provider+".conf")
-	if _, e := privateFile(p); e != nil {
-		return "", errors.New("cloud credential unavailable")
-	}
-	return p, nil
-}
-
-// oauthAppValue bounds OAuth app identifiers written into rclone config lines.
-var oauthAppValue = regexp.MustCompile(`^[A-Za-z0-9._~-]{8,256}$`)
-
-// oneDriveValue bounds the OneDrive drive id and type written into config.
-var oneDriveValue = regexp.MustCompile(`^[A-Za-z0-9!._-]{1,128}$`)
-
-func (v Vault) Accept(provider, token string) error {
-	if e := supported(provider); e != nil {
-		return e
-	}
-	if e := privateDir(v.Dir); e != nil {
-		return e
-	}
-	lock, err := providerLock(v.Dir, provider)
-	if err != nil {
-		return err
-	}
-	defer lock.Close()
-	if len(token) > 3072 {
-		return ErrInvalid
-	}
-	var t struct {
-		Access    string `json:"access_token"`
-		Refresh   string `json:"refresh_token"`
-		Type      string `json:"token_type"`
-		Expiry    string `json:"expiry"`
-		ExpiresIn int64  `json:"expires_in"`
-	}
-	if json.Unmarshal([]byte(token), &t) != nil || t.Access == "" || t.ExpiresIn < 0 || strings.ContainsFunc(t.Access+t.Refresh+t.Type, unicode.IsControl) || strings.ContainsAny(t.Access+t.Refresh, "\\[]") {
-		return ErrInvalid
-	}
-	// Preserve rclone's canonical OAuth field names, never caller-supplied config.
-	var obj map[string]any
-	if json.Unmarshal([]byte(token), &obj) != nil {
-		return ErrInvalid
-	}
-	// A token issued to MCPshka's own OAuth app (web connect) refreshes only
-	// with that app's client id and secret; they become rclone options.
-	app := map[string]string{}
-	for _, k := range []string{"client_id", "client_secret"} {
-		if v, ok := obj[k]; ok {
-			s, isString := v.(string)
-			if !isString || !oauthAppValue.MatchString(s) {
-				return ErrInvalid
-			}
-			app[k] = s
-			delete(obj, k)
-		}
-	}
-	if len(app) == 1 {
-		return ErrInvalid
-	}
-	// OneDrive also needs the drive rclone talks to (Graph /me/drive).
-	drive := map[string]string{}
-	if provider == "onedrive" {
-		for _, k := range []string{"drive_id", "drive_type"} {
-			s, ok := obj[k].(string)
-			if !ok || !oneDriveValue.MatchString(s) {
-				return ErrInvalid
-			}
-			drive[k] = s
-			delete(obj, k)
-		}
-	}
-	for k := range obj {
-		if k != "access_token" && k != "refresh_token" && k != "token_type" && k != "expiry" && k != "expires_in" {
-			return ErrInvalid
-		}
-	}
-	raw, e := json.Marshal(obj)
-	if e != nil {
-		return ErrInvalid
-	}
-	cfg := "[" + provider + "]\ntype = " + provider + "\ntoken = " + string(raw) + "\n"
-	if len(app) == 2 {
-		cfg += "client_id = " + app["client_id"] + "\nclient_secret = " + app["client_secret"] + "\n"
-	}
-	if provider == "drive" {
-		// A token from the owner's own app carries drive.file (no Google
-		// verification, no 7-day Testing expiry); the scope must match it.
-		scope := "drive"
-		if len(app) == 2 {
-			scope = "drive.file"
-		}
-		cfg += "scope = " + scope + "\nuse_trash = true\n"
-	}
-	if provider == "onedrive" {
-		cfg += "drive_id = " + drive["drive_id"] + "\ndrive_type = " + drive["drive_type"] + "\n"
-	}
-	return atomicFile(filepath.Join(v.Dir, provider+".conf"), []byte(cfg))
-}
-
 type Engine struct {
 	Vault Vault
 	Dir   string
@@ -326,14 +229,21 @@ func providerLock(dir, provider string) (*os.File, error) {
 func (e Engine) providers() Result {
 	out := Result{Trust: "UNTRUSTED", State: "observed"}
 	for _, p := range []string{"drive", "yandex", "dropbox", "onedrive", "iclouddrive"} {
-		v := Provider{ID: p, Backend: p, State: "needs_owner_auth", Authenticated: "unknown", Namespace: "", Authorize: "rclone authorize \"" + p + "\"", Capabilities: []string{"list", "stat", "mkdir", "upload", "download", "move", "rename", "trash"}}
+		v := Provider{ID: p, Backend: p, State: "needs_owner_auth", Authenticated: "unknown", Namespace: "", Authorize: "storage_connect provider=" + p, Capabilities: []string{"list", "stat", "mkdir", "upload", "download", "move", "rename", "trash"}}
 		if p == "iclouddrive" {
 			v.State = "UNSUPPORTED"
 			v.Authorize = ""
 			v.Capabilities = []string{}
-		} else if _, err := e.Vault.Config(p); err == nil {
+		} else if cfg, err := e.Vault.Config(p); err == nil {
 			v.State = "credential_present"
 			v.Authenticated = "unverified"
+			v.Note = "storage_auth_status provider=" + p + " checks it live"
+			if raw, _ := privateFile(cfg); p == "drive" && !bytes.Contains(raw, []byte("\nclient_id = ")) {
+				v.Note = "uses rclone's shared Google client: rate-limited and retired during 2026 — reconnect with storage_connect provider=drive (own app, one time)"
+			}
+		}
+		if p == "onedrive" {
+			v.Authorize = "owner page «Подключения» → OneDrive"
 		}
 		out.Providers = append(out.Providers, v)
 	}
@@ -434,7 +344,7 @@ func (e Engine) save(op operation) error {
 }
 func UnitArgs(id string, worker bool) []string {
 	name := "mcpshka-storage-" + id
-	args := []string{"--unit=" + name, "--quiet", "--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077", "--property=RuntimeMaxSec=1800", "--property=MemoryMax=256M", "--property=CPUQuota=50%", "--property=TasksMax=24", "--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=ProtectSystem=strict", "--property=ProtectHome=read-only", "--property=ReadWritePaths=" + VaultDir + " " + StateDir, "--property=CapabilityBoundingSet=CAP_DAC_READ_SEARCH", "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6", "--property=ProtectKernelTunables=yes", "--property=ProtectKernelModules=yes", "--property=ProtectControlGroups=yes", "--property=RestrictNamespaces=yes", "--property=StandardError=null"}
+	args := []string{"--unit=" + name, "--quiet", "--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077", "--property=RuntimeMaxSec=1800", "--property=MemoryMax=256M", "--property=CPUQuota=50%", "--property=TasksMax=24", "--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=ProtectSystem=strict", "--property=ProtectHome=read-only", "--property=ReadWritePaths=" + VaultDir + " " + StateDir, "--property=CacheDirectory=mcpshka-documents", "--property=CacheDirectoryMode=0711", "--property=CapabilityBoundingSet=CAP_DAC_READ_SEARCH", "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6", "--property=ProtectKernelTunables=yes", "--property=ProtectKernelModules=yes", "--property=ProtectControlGroups=yes", "--property=RestrictNamespaces=yes", "--property=StandardError=null"}
 	if worker {
 		return append(args, "--no-block", Worker, "storage-job", id)
 	}
@@ -452,7 +362,25 @@ func (e Engine) Do(ctx context.Context, r Request) (Result, error) {
 		raw, _ := json.Marshal(h)
 		return Result{Trust: "UNTRUSTED", State: h.State, Entries: raw}, err
 	case "providers", "auth_status":
-		return e.providers(), nil
+		out := e.providers()
+		if r.Action == "auth_status" && r.Provider != "" {
+			// One live read proves the credential; presence alone does not.
+			if err := supported(r.Provider); err != nil {
+				return empty, err
+			}
+			for i := range out.Providers {
+				v := &out.Providers[i]
+				if v.ID != r.Provider || v.State != "credential_present" {
+					continue
+				}
+				if _, err := e.rclone(ctx, r.Provider, "lsjson", r.Provider+":", "--max-depth=1"); err != nil {
+					v.Authenticated, v.State, v.Note = "false", "credential_rejected", reasonOf(err)
+				} else {
+					v.Authenticated, v.State = "true", "connected"
+				}
+			}
+		}
+		return out, nil
 	case "auth_accept":
 		err := e.Vault.Accept(r.Provider, r.Token)
 		return Result{Trust: "UNTRUSTED", State: "credential_present_unverified"}, err
@@ -598,7 +526,8 @@ func (e Engine) transfer(ctx context.Context, op *operation) error {
 	local := ""
 	if r.Action == "upload" {
 		p := r.ArtifactPath
-		if filepath.Dir(p) != "/var/lib/mcpshka/artifact-inbox" || !strings.HasSuffix(p, ".blob") {
+		inbox := filepath.Dir(p) == "/var/lib/mcpshka/artifact-inbox" && strings.HasSuffix(p, ".blob")
+		if !inbox && !documentSource.MatchString(p) {
 			return ErrInvalid
 		}
 		source, err := openUploadSource(p)
@@ -613,10 +542,17 @@ func (e Engine) transfer(ctx context.Context, op *operation) error {
 		defer os.Remove(local)
 	}
 	if r.Action == "download" {
-		local = filepath.Join(e.Dir, "staging", r.ID+".blob")
-		if _, err := os.Lstat(local); !os.IsNotExist(err) {
+		// Under its own name (the extension tells the document type), in a
+		// fresh folder only this operation id leads to.
+		pruneDocuments(time.Now())
+		dir := filepath.Join(DocumentsDir, r.ID)
+		if err := os.Mkdir(dir, 0700); err != nil {
 			return ErrInvalid
 		}
+		if err := os.Chmod(dir, 0755); err != nil {
+			return err
+		}
+		local = filepath.Join(dir, path.Base(r.Path))
 	}
 	args, err := Command(r, local)
 	if err != nil {
@@ -630,6 +566,9 @@ func (e Engine) transfer(ctx context.Context, op *operation) error {
 		if err != nil {
 			return err
 		}
+		if err = os.Chmod(local, 0644); err != nil {
+			return err
+		}
 		op.Result.SHA256 = digest
 		op.Result.Size = size
 		op.Result.LocalPath = local
@@ -639,6 +578,17 @@ func (e Engine) transfer(ctx context.Context, op *operation) error {
 	}
 	return nil
 }
+
+// pruneDocuments drops downloads older than a week.
+func pruneDocuments(now time.Time) {
+	entries, _ := os.ReadDir(DocumentsDir)
+	for _, d := range entries {
+		if info, err := d.Info(); err == nil && idPattern.MatchString(d.Name()) && now.Sub(info.ModTime()) > 7*24*time.Hour {
+			_ = os.RemoveAll(filepath.Join(DocumentsDir, d.Name()))
+		}
+	}
+}
+
 func hashFile(p string) (string, int64, error) {
 	f, err := os.Open(p)
 	if err != nil {

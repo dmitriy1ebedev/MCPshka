@@ -16,7 +16,9 @@ type recordedCall struct {
 	args map[string]any
 }
 
-func fakeTools(t *testing.T) *[]recordedCall {
+// fakeTools records ToolCall invocations; the returned func snapshots them
+// under the same lock (logout releases the lease from another goroutine).
+func fakeTools(t *testing.T) func() []recordedCall {
 	t.Helper()
 	var mu sync.Mutex
 	var calls []recordedCall
@@ -31,7 +33,11 @@ func fakeTools(t *testing.T) *[]recordedCall {
 		return json.RawMessage(`{"ok":true}`), nil
 	}
 	t.Cleanup(func() { ToolCall = old })
-	return &calls
+	return func() []recordedCall {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]recordedCall(nil), calls...)
+	}
 }
 
 func post(t *testing.T, p *connPortal, path, body string, c *http.Cookie) *httptest.ResponseRecorder {
@@ -59,8 +65,8 @@ func TestOwnerToolsProxyScopesAndLease(t *testing.T) {
 			t.Fatalf("%s reachable from the web: %d", name, rr.Code)
 		}
 	}
-	if len(*calls) != 0 {
-		t.Fatalf("refused tools reached ToolCall: %+v", *calls)
+	if len(calls()) != 0 {
+		t.Fatalf("refused tools reached ToolCall: %+v", calls())
 	}
 	if rr := post(t, p, "/connections/api/code-open", `{"path":"/root/repos/demo"}`, session); rr.Code != http.StatusOK || strings.Contains(rr.Body.String(), "secret-token") {
 		t.Fatalf("code-open: %d %s", rr.Code, rr.Body)
@@ -68,7 +74,7 @@ func TestOwnerToolsProxyScopesAndLease(t *testing.T) {
 	post(t, p, "/connections/api/tool", `{"tool":"fs_write","args":{"path":"/root/repos/demo/a.go","content_base64":"eA==","lease_token":"forged"}}`, session)
 	post(t, p, "/connections/api/tool", `{"tool":"fs_write","args":{"path":"/root/repos/other/a.go","content_base64":"eA=="}}`, session)
 	post(t, p, "/connections/api/tool", `{"tool":"fs_read","args":{"path":"/root/repos/demo/a.go"}}`, session)
-	got := *calls
+	got := calls()
 	if len(got) != 4 || got[1].args["lease_token"] != "secret-token" {
 		t.Fatalf("lease not injected for own project: %+v", got)
 	}
@@ -83,7 +89,7 @@ func TestOwnerToolsProxyScopesAndLease(t *testing.T) {
 	p.route(rr, connReq(http.MethodPost, "/connections/logout", "{}", session))
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		for _, c := range *calls {
+		for _, c := range calls() {
 			if c.name == "project_lease_release" && c.args["token"] == "secret-token" {
 				return
 			}

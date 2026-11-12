@@ -191,12 +191,28 @@ def snapshot_commit(sha, tree):
     return snap
 
 
+def runners_online():
+    """A snapshot pushed while every MosHub runner is offline never starts:
+    the pipeline sits pending for hours, fails as stuck and mails the owner
+    (12.11.2026). An unreadable runner list does not block the publish."""
+    try:
+        runners = api("/runners?per_page=100")
+    except Exception:
+        return True
+    if not isinstance(runners, list) or not runners:
+        return True
+    return any(isinstance(r, dict) and r.get("status") == "online" and r.get("active", True) is not False
+               for r in runners)
+
+
 def publish(sha, tree):
     verify_private_project()
     snap = snapshot_commit(sha, tree)
     before = branch_commit(sha)
     if before is not None and before != snap:
         raise RuntimeError("remote_ref_conflict")
+    if before is None and not runners_online():
+        raise RuntimeError("no_online_runner")
     if before is None:
         ref = "refs/heads/mcpshka-snapshots/" + sha
         with https_environment() as env:

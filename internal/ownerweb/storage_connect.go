@@ -48,7 +48,9 @@ type storageProviderOAuth struct {
 
 var storageOAuthProviders = map[string]storageProviderOAuth{
 	"drive": {AuthURL: "https://accounts.google.com/o/oauth2/v2/auth", TokenURL: "https://oauth2.googleapis.com/token",
-		Scope: "https://www.googleapis.com/auth/drive.file", Extra: url.Values{"access_type": {"offline"}, "prompt": {"consent"}}},
+		// The whole Drive (owner decision 09.11): drive.file would hide every
+		// file MCPshka did not create itself, including the owner's documents.
+		Scope: "https://www.googleapis.com/auth/drive", Extra: url.Values{"access_type": {"offline"}, "prompt": {"consent"}}},
 	"yandex": {AuthURL: "https://oauth.yandex.ru/authorize", TokenURL: "https://oauth.yandex.ru/token",
 		Extra: url.Values{"force_confirm": {"yes"}}},
 	"dropbox": {AuthURL: "https://www.dropbox.com/oauth2/authorize", TokenURL: "https://api.dropboxapi.com/oauth2/token",
@@ -148,13 +150,6 @@ func (s *storageConnectState) begin(provider, owner string) (string, time.Time, 
 	if _, ok := storageOAuthProviders[provider]; !ok {
 		return "", time.Time{}, errors.New("provider must be drive, yandex or dropbox")
 	}
-	apps, err := LoadStorageApps()
-	if err != nil {
-		return "", time.Time{}, err
-	}
-	if _, ok := apps[provider]; !ok {
-		return "", time.Time{}, fmt.Errorf("no OAuth app for %s yet: register one and call storage_oauth_app_set (see storage_connect description)", provider)
-	}
 	origin, err := OriginConfigured()
 	if err != nil {
 		return "", time.Time{}, err
@@ -201,17 +196,35 @@ func storagePage(w http.ResponseWriter, status int, title, text string) {
 
 // connect redirects the browser to the provider's consent page.
 func (s *storageConnectState) connect(w http.ResponseWriter, r *http.Request) {
-	state := strings.TrimPrefix(r.URL.Path, "/storage/connect/")
+	state, action, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/storage/connect/"), "/")
 	p, ok := s.take(state, false)
-	if !ok || r.Method != http.MethodGet {
+	if !ok || r.Method != http.MethodGet && r.Method != http.MethodPost {
 		storagePage(w, http.StatusNotFound, "Ссылка недействительна", "Ссылка устарела или уже использована. Попросите в чате новую: «подключи облако».")
+		return
+	}
+	switch {
+	case action == "app" && r.Method == http.MethodPost:
+		s.saveApp(w, r, state, p)
+		return
+	case action == "quick" && r.Method == http.MethodGet:
+		s.quickStart(w, state, p)
+		return
+	case action == "paste" && r.Method == http.MethodPost:
+		s.quickPaste(w, r, state, p)
+		return
+	case action != "" || r.Method != http.MethodGet:
+		storagePage(w, http.StatusNotFound, "Ссылка недействительна", "Такой страницы нет. Попросите в чате новую ссылку: «подключи облако».")
 		return
 	}
 	apps, err := LoadStorageApps()
 	redirect, rerr := storageRedirectURI()
 	app, has := apps[p.Provider]
-	if err != nil || rerr != nil || !has {
-		storagePage(w, http.StatusServiceUnavailable, "Облако не настроено", "Нет OAuth-приложения для этого облака.")
+	if err != nil || rerr != nil {
+		storagePage(w, http.StatusServiceUnavailable, "Облако не настроено", "MCPshka не знает свой публичный адрес или не читает настройки облаков.")
+		return
+	}
+	if !has || r.URL.Query().Get("setup") != "" {
+		s.setupPage(w, state, p, "")
 		return
 	}
 	cfg := storageOAuthProviders[p.Provider]
@@ -237,7 +250,11 @@ func (s *storageConnectState) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if e := q.Get("error"); e != "" {
-		storagePage(w, http.StatusOK, "Доступ не выдан", "Облако вернуло отказ ("+e+"). Можно попробовать ещё раз.")
+		hint := "Можно попробовать ещё раз."
+		if p.Provider == "drive" && e == "access_denied" {
+			hint = "Если Google написал «приложение не прошло проверку» — в Google Auth Platform → Audience нажмите «Publish app» либо добавьте свой адрес в Test users, и попросите новую ссылку."
+		}
+		storagePage(w, http.StatusOK, "Доступ не выдан", "Облако вернуло отказ ("+e+"). "+hint)
 		return
 	}
 	code := q.Get("code")
@@ -302,6 +319,9 @@ func (s *storageConnectState) exchange(ctx context.Context, p storageConnectPend
 	}
 	out := map[string]any{"access_token": t.Access, "refresh_token": t.Refresh, "token_type": t.Type,
 		"client_id": app.ClientID, "client_secret": app.ClientSecret}
+	if p.Provider == "drive" {
+		out["scope"] = "drive"
+	}
 	if t.ExpiresIn > 0 {
 		out["expiry"] = s.now().Add(time.Duration(t.ExpiresIn) * time.Second).UTC().Format(time.RFC3339)
 	}
@@ -312,23 +332,6 @@ func (s *storageConnectState) exchange(ctx context.Context, p storageConnectPend
 func registerStorageConnectRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/storage/connect/", storageWeb.connect)
 	mux.HandleFunc("/storage/callback", storageWeb.callback)
-}
-
-// StorageAppSetup tells the owner how to register the provider's OAuth app.
-func StorageAppSetup(provider string) string {
-	redirect, err := storageRedirectURI()
-	if err != nil {
-		redirect = "<public HTTPS origin>/storage/callback"
-	}
-	switch provider {
-	case "drive":
-		return "Google Cloud Console → APIs & Services: включить Google Drive API; OAuth consent screen: External, scope только drive.file, затем «Publish app» (In production) — в режиме Testing токен живёт 7 дней; drive.file не требует проверки Google; Credentials → Create OAuth client ID → Web application, Authorized redirect URI " + redirect + "."
-	case "yandex":
-		return "oauth.yandex.ru → Создать приложение → платформа «Веб-сервисы», Redirect URI " + redirect + ", доступы Яндекс.Диска (чтение и запись)."
-	case "dropbox":
-		return "dropbox.com/developers/apps → Create app → Scoped access, Full Dropbox или App folder; Redirect URI " + redirect + "; разрешения files.content.read/write, files.metadata.read/write."
-	}
-	return ""
 }
 
 // StorageProviderKnown reports a supported storage OAuth provider.

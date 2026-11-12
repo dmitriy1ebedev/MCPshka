@@ -30,7 +30,7 @@ var oversized = map[string]int{
 // packageLines caps the non-test Go lines of the packages that grew into
 // monoliths. New tool families go to their own package, not here.
 var packageLines = map[string]int{
-	"internal/mcpserver":  17058, // +27 (0.11.8): registration of project_release/_status; the logic is in internal/projectrelease and replaces diag_release_tools.go (90 lines) once DIAG carries a recipe
+	"internal/mcpserver":  17194, // +136 (0.12.0): registration of doc_inspect/doc_edit/doc_preview (logic, input types and texts live in internal/officedocs), stale-client and bootstrap-only handling of the capability catalog
 	"internal/rootbroker": 12131, // +8 (0.11.8): Face ID window check for project-release
 	"internal/executor":   10694,
 }

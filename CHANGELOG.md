@@ -5,6 +5,20 @@
 
 ## [Unreleased]
 
+## [0.12.0] — 2026-11-12
+
+«Документы и облака» — `docs/releases/RELEASE_0.12.0.md`.
+
+### Добавлено
+- `doc_inspect`, `doc_edit`, `doc_preview`: чтение и правка документов Office и LibreOffice (таблицы, текст, макросы, диаграммы, предпросмотр) через LibreOffice на H96.
+- Мастер подключения облака по ссылке `storage_connect`: шаги, адрес возврата и ввод ключей приложения в браузере; быстрый путь для Яндекс.Диска и Dropbox.
+- Живая проверка `storage_auth_status provider=…`; `storage_upload document=…`.
+
+### Исправлено
+- `capabilities_bootstrap` не считает служебный `broker_install` отказом («1 не авторизован» в ChatGPT); давно молчащий клиент не портит здоровье каталога (MCP-181).
+- Снимок не публикуется на MosHub без раннеров в сети; гонка в тесте `ownerweb`.
+- `journal_read` для служб Lane (MCP-182); Google Drive запрашивает весь Диск.
+
 ## [0.11.5] — 2026-11-11
 
 20 пунктов бэклога ROADMAP (17 кодом, 3 приняты по тестам) — `docs/releases/RELEASE_0.11.5.md`.

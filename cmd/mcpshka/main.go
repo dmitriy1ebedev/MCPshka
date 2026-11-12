@@ -24,6 +24,7 @@ import (
 	"mcpshka/internal/installplan"
 	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/mcpserver"
+	"mcpshka/internal/officedocs"
 	"mcpshka/internal/perfbudget"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectci"
@@ -250,6 +251,18 @@ func main() {
 	case "browser-run":
 		// Run as an MCPshka job; the scope bounds memory, CPU and time.
 		runBrowser(os.Args[2:])
+	case "doc-run":
+		// Run as an MCPshka job by doc_inspect/doc_edit; the scope bounds it.
+		if len(os.Args) != 3 {
+			fmt.Fprintln(os.Stderr, "usage: mcpshka doc-run <spec.json>")
+			os.Exit(2)
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		if err := officedocs.Run(ctx, os.Args[2], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "project-adopt":
 		// Run by the root broker in a bounded unit under the Face ID window.
 		runProjectAdopt(os.Args[2:])

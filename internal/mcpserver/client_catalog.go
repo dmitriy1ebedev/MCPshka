@@ -195,7 +195,16 @@ type ClientCatalogView struct {
 	MissingCount        int       `json:"missing_count"`
 	Missing             []string  `json:"missing,omitempty"`
 	Stale               bool      `json:"stale"`
+	// Historical: silent for clientCatalogFresh; kept for the record, no longer drives health.
+	Historical bool `json:"historical,omitempty"`
 }
+
+// clientCatalogFresh bounds how long a silent client's last listing counts
+// against catalog health (MCP-181: a client gone for days kept it degraded).
+const clientCatalogFresh = 72 * time.Hour
+
+// clientCatalogNow is the clock of the freshness check; tests pin it.
+var clientCatalogNow = time.Now
 
 type ClientCatalogStatus struct {
 	ServerTools int                 `json:"server_tools"`
@@ -237,7 +246,8 @@ func (c *clientCatalog) view(e *ClientCatalogEntry, current []string, schemas ..
 		}
 		v.Stale = v.Stale || mismatch
 	}
-	v.ClientRefreshNeeded = v.Stale
+	v.Historical = !e.LastList.IsZero() && clientCatalogNow().Sub(e.LastList) > clientCatalogFresh
+	v.ClientRefreshNeeded = v.Stale && !v.Historical
 	return v
 }
 
@@ -248,7 +258,7 @@ func (c *clientCatalog) status(current []string, schemas ...map[string]string) C
 	for _, e := range c.entries {
 		v := c.view(e, current, schemas...)
 		out.Clients = append(out.Clients, v)
-		if v.Stale {
+		if v.ClientRefreshNeeded {
 			out.NextAction = "a client has missing tools or changed schemas: refresh its connector (ChatGPT: Settings → Connectors → MCPshka → refresh), meanwhile it reaches them with tool_invoke or exec_start command=mcpshka args=[\"tool-invoke\",…]"
 		}
 	}
@@ -326,9 +336,12 @@ func (c *clientCatalog) health(current []string, schemas map[string]string, mani
 			h.Truncated = true
 			break
 		}
+		v := c.view(entry, current, schemas)
+		if v.Historical {
+			continue
+		}
 		count++
 		known = true
-		v := c.view(entry, current, schemas)
 		exposed = min(exposed, v.ToolsSeen)
 		refresh = refresh || v.Stale
 		if v.SchemaMismatch == nil {

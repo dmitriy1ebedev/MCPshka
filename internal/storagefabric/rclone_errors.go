@@ -30,14 +30,15 @@ func rcloneReason(stderr string) string {
 			line = l
 		}
 	}
-	line = secretLike.ReplaceAllString(line, "***")
+	// rclone prints "…: , rateLimitExceeded" for an empty API message.
+	line = strings.TrimLeft(strings.ReplaceAll(secretLike.ReplaceAllString(line, "***"), ": , ", ": "), " ,:")
 	if len(line) > 240 {
 		line = line[:240]
 	}
 	class := "ERROR"
 	switch {
 	case authFail.MatchString(stderr):
-		class = "AUTH_REQUIRED (owner re-runs rclone authorize and storage_auth_accept)"
+		class = "AUTH_REQUIRED (reconnect: storage_connect provider=<cloud>)"
 	case quotaFail.MatchString(stderr):
 		class = "QUOTA_OR_RATE_LIMIT"
 	case netFail.MatchString(stderr):

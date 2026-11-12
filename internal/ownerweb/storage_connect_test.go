@@ -80,7 +80,7 @@ func TestStorageConnectFullFlow(t *testing.T) {
 	}
 	var tok map[string]any
 	json.Unmarshal([]byte((*accepted)["token"]), &tok)
-	if (*accepted)["owner"] != "owner-a" || tok["refresh_token"] != "REFRESH" || tok["client_id"] != "client-123.apps" || tok["client_secret"] != "secret-456" || tok["expiry"] == nil {
+	if (*accepted)["owner"] != "owner-a" || tok["refresh_token"] != "REFRESH" || tok["client_id"] != "client-123.apps" || tok["client_secret"] != "secret-456" || tok["expiry"] == nil || tok["scope"] != "drive" || q.Get("scope") != "https://www.googleapis.com/auth/drive" {
 		t.Fatalf("vault got %v", *accepted)
 	}
 	rec = httptest.NewRecorder()
@@ -109,5 +109,57 @@ func TestStorageConnectRefusesExpiredAndNoRefresh(t *testing.T) {
 	}
 	if _, _, err := s.begin("icloud", "owner-a"); err == nil {
 		t.Fatal("unknown provider accepted")
+	}
+}
+
+// A cloud without an OAuth app gets the wizard instead of a refusal: the
+// page shows the redirect address, takes the keys in the browser and goes on
+// to consent; the quick rclone way is offered only where it exists.
+func TestStorageConnectWizardTakesAppInBrowser(t *testing.T) {
+	s, _, mux := storageConnectFixture(t, true)
+	link, _, err := s.begin("yandex", "owner-a")
+	if err != nil {
+		t.Fatalf("a link must be issued without an app: %v", err)
+	}
+	path := strings.TrimPrefix(link, "https://mcpshka.example")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+	page := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(page, "https://mcpshka.example/storage/callback") || !strings.Contains(page, path+"/quick") || !strings.Contains(page, path+"/app") {
+		t.Fatalf("wizard page %d %s", rec.Code, page)
+	}
+	post := func(target, form string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", target, strings.NewReader(form))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec = post(path+"/app", "client_id=x&client_secret=y"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Ключи не приняты") {
+		t.Fatalf("short keys accepted: %d", rec.Code)
+	}
+	if rec = post(path+"/app", "client_id=yandex-client-1&client_secret=yandex-secret-1"); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != path {
+		t.Fatalf("app save: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+	if loc, _ := url.Parse(rec.Header().Get("Location")); rec.Code != http.StatusFound || loc.Host != "oauth.yandex.ru" || loc.Query().Get("client_id") != "yandex-client-1" {
+		t.Fatalf("consent redirect after app save: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+	// Google has no quick way: rclone's shared client is being retired.
+	link, _, _ = s.begin("drive", "owner-a")
+	path = strings.TrimPrefix(link, "https://mcpshka.example")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", path+"?setup=1", nil))
+	if page = rec.Body.String(); rec.Code != http.StatusOK || strings.Contains(page, "/quick") || !strings.Contains(page, "Publish app") {
+		t.Fatalf("drive wizard %d %s", rec.Code, page)
+	}
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", path+"/quick", nil))
+	if !strings.Contains(rec.Body.String(), "быстрого способа нет") {
+		t.Fatal("drive quick way must be refused")
+	}
+	if rec = post(path+"/paste", "url=nonsense"); !strings.Contains(rec.Body.String(), "не тот адрес") {
+		t.Fatalf("bad paste: %s", rec.Body.String())
 	}
 }

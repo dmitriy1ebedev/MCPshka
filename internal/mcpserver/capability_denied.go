@@ -60,7 +60,8 @@ func (r *toolRegistry) deniedInventorySnapshot(ctx context.Context, in Capabilit
 	}
 	for _, name := range view.names() {
 		d := r.capabilityDenial(ctx, view.catalog[name])
-		if d == nil {
+		// Bootstrap-only is not an authorization gap the owner can grant: clients showed it as «1 not authorized».
+		if d == nil || d.ReasonCode == "BOOTSTRAP_ONLY" {
 			continue
 		}
 		out.DeniedCount++
