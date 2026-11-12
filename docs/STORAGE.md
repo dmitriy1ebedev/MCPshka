@@ -13,19 +13,9 @@ SQLite остаётся истиной knowledge. Облако — недове�
 
 ## OAuth: действие владельца
 
-На доверенном компьютере с браузером и rclone выполните по одной команде:
-
-```sh
-rclone authorize "drive"
-rclone authorize "yandex"
-rclone authorize "dropbox"
-```
-
-Передайте только полученный JSON в `storage_auth_accept`:
-`provider`, `token` (JSON строкой), уникальный `idempotency_key`.
-Не кладите JSON в репозиторий, artifact-inbox, командную строку или журнал.
-Не вставляйте токены в открытый чат: используйте доверенный локальный MCP-клиент.
-Приём не запускает OAuth от имени агента и не доказывает действительность токена.
+Подключение — по ссылке `storage_connect provider=drive|yandex|dropbox`: страница ведёт по шагам,
+ключи и токены вводятся в браузере и в чат не попадают (`docs/STORAGE_CONNECT.md`).
+Прежний приём JSON через `storage_auth_accept` скрыт из каталога (вызывается по имени).
 
 Для iCloud команды OAuth нет: `rclone authorize "iclouddrive"` не заменяет
 Apple ID/2FA. Нужен отдельный одобренный официальный bridge; этот срез не
@@ -60,8 +50,8 @@ rclone: один transfer/checker, buffer 1 MiB, без multi-thread,
 
 - Чтение: `storage_providers`, `storage_auth_status`, `storage_list`,
   `storage_stat`, `storage_transfer_status`.
-- Изменения: `storage_auth_accept`, `storage_mkdir`, `storage_upload`,
-  `storage_download`, `storage_move`, `storage_rename`, `storage_trash`.
+- Изменения: `storage_mkdir`, `storage_upload`, `storage_download`,
+  `storage_move` (и переименование), `storage_trash`.
 - Backup: `backup_plan`, `backup_create`, `backup_status`, `backup_verify`,
   `backup_restore_plan`.
 

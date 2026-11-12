@@ -26,6 +26,10 @@ func TestLegacyLeaseWorkerSystemdE2E(t *testing.T) {
 	if _, err := os.Stat("/run/systemd/system"); err != nil {
 		t.Fatal("real PID1 systemd required", err)
 	}
+	// The fixture creates state.db as root and then hands it to the service
+	// user. A long-lived root sqlite3 (MCP-164) would keep root-owned WAL side
+	// files the worker cannot open, so the fixture itself stays one-shot.
+	t.Setenv("MCPSHKA_SQLITE_COPROCESS", "0")
 	state := "/var/lib/mcpshka"
 	paths := []string{legacyLeaseRepository, state, taskRoot}
 	for _, p := range paths {

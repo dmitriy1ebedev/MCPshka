@@ -26,6 +26,7 @@ LOCAL_OWNER = 0
 INSTALLED_GATE = Path('/usr/local/libexec/mcpshka-self-deploy')
 FENCE_CHECK = b'python3 -I -S /usr/local/libexec/mcpshka-self-deploy check-fence --deployment-id "$ID" || exit 75'
 DEPLOY_LOCK = Path('/run/mcpshka-self-deploy.lock')
+LOCK_UID = 0  # owner of the deploy lock; tests of an unprivileged CI runner patch it
 ENV = {'PATH': '/usr/bin:/bin', 'LANG': 'C', 'LC_ALL': 'C', 'OPENSSL_CONF': '/dev/null'}
 FIELDS = {'schema', 'version', 'current_version', 'candidate_sha256', 'current_sha256',
           'source_tree', 'source_digest', 'ci_run', 'ci_receipt_sha256', 'helper_sha256'}
@@ -823,7 +824,7 @@ def production_proof(deployment):
     fd = os.open(DEPLOY_LOCK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != LOCK_UID or
                 info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
             raise ValueError('unsafe deployment lock: HOLD')
         fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)

@@ -559,6 +559,7 @@ class ProductionProofTests(unittest.TestCase):
                 return real(path, limit)
             with mock.patch.object(gate, 'require_operator'), mock.patch.object(gate, 'AUTHORITY', root), \
                  mock.patch.object(gate, 'DEPLOY_LOCK', lock), mock.patch.object(gate, 'retention_directory'), \
+                 mock.patch.object(gate, 'LOCK_UID', os.getuid()), \
                  mock.patch.object(gate, 'read_regular', side_effect=read), \
                  mock.patch.object(gate, 'verify_signature') as signature, \
                  mock.patch.object(gate, 'release_source_proof', return_value={'tree':p['source_tree']}) as bind:

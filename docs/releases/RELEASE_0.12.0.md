@@ -41,7 +41,17 @@ MCPshka читает и меняет документы через LibreOffice �
 
 GitHub писем не шлёт, потому что прогонов там нет: он подключается только как запасная площадка, когда GitVerse недоступен.
 
+## GitHub: письма «PR run failed»
+
+С 12.11 на GitHub падали три проверки каждого выпуска (0.11.9, 0.11.10):
+
+- `checks (race)` — та же гонка в тесте `TestOwnerToolsProxyScopesAndLease`;
+- `checks (release)` — тест `test_production_proof_…` требовал, чтобы файл блокировки принадлежал root, а раннер GitHub работает не от root;
+- `admin-recovery` — с MCP-164 (10.11) root держит долгоживущий `sqlite3` для своей базы; в фикстуре теста его WAL-файлы оставались root-овыми после передачи базы сервисному пользователю. В проде база принадлежит сервису, дефект был только в тесте.
+
 ## Прочее
+
+- В «копилку» (скрыты из каталога, вызываются по имени): `storage_oauth_app_set` и `storage_auth_accept` → `storage_connect`, `storage_rename` → `storage_move` (та же операция). Каталог остаётся в бюджете 250 инструментов вместе с `git_provider_*` из 0.11.10.
 
 - `journal_read` читает журнал служб Lane (`laned.service`, `lane-*`) и служб, поставленных `approved_task`, — как их статус (MCP-182).
 - Вошли ветки `fix/mcp-173-motd` (MOTD для Termius) и `fix/mcp-183-autorelease-guide` (в справке о выпуске первым стоит автовыпуск).

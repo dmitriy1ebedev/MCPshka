@@ -27,7 +27,7 @@ type StorageInput struct {
 func storageCall(ctx context.Context, m *jobs.Manager, action string, in StorageInput) (storagefabric.Result, error) {
 	r := storagefabric.Request{Action: action, Provider: in.Provider, Path: in.Path, Destination: in.Destination, ID: in.ID, Key: in.IdempotencyKey, Token: in.Token, Repositories: in.Repositories, Owner: uploadOwner(ctx)}
 	if action != "auth_accept" && in.Token != "" {
-		return storagefabric.Result{}, errors.New("token accepted only by storage_auth_accept")
+		return storagefabric.Result{}, errors.New("a token is never passed here: connect the cloud with storage_connect")
 	}
 	if action == "upload" && in.Document != "" {
 		sum, size, e := officedocs.Result(in.Document)
