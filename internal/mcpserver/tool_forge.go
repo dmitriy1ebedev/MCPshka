@@ -196,11 +196,15 @@ func registerToolForge(r *toolRegistry, auditPath string) {
 		var out ToolForgeResult
 		switch in.Action {
 		case "audit":
-			var tools []toolforge.Tool
+			var tools, live []toolforge.Tool
 			for _, t := range r.forgeCatalog(auditPath) {
 				tools = append(tools, t)
+				// A superseded tool is a recorded duplicate already: no overlap finding about it.
+				if _, dup := supersededTools[t.Name]; !dup {
+					live = append(live, t)
+				}
 			}
-			out.Findings = toolforge.Audit(tools)
+			out.Findings = toolforge.Audit(live)
 			report := toolforge.Summarize(tools, hiddenTool, func(n string) string { return r.cachedReadiness(n).State }, supersededTools, toolforge.Requests())
 			out.Report = &report
 		case "list":
