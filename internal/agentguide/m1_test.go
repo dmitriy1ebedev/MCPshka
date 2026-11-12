@@ -29,3 +29,40 @@ func TestM1GuideRoutes(t *testing.T) {
 		t.Fatal("obsolete release route")
 	}
 }
+
+// MCP-183: release guidance must discover and prefer the owned autorelease
+// instead of stopping at a separately blocked, client-side integration call.
+func TestReleaseGuideAutoreleasePreferredAndSafeguarded(t *testing.T) {
+	release, err := Read("release")
+	if err != nil {
+		t.Fatal(err)
+	}
+	auto := strings.Index(release, "## Сначала выбери штатный маршрут")
+	manual := strings.Index(release, "## Ручной выпуск")
+	if auto < 0 || manual <= auto {
+		t.Fatal("autorelease must precede the manual release path")
+	}
+	for _, want := range []string{
+		"release_apply action=queue",
+		"release_apply_status.queue",
+		"tool_resolve",
+		"admin_session_status",
+		"store_id",
+		"idempotency_key",
+		"build_permit",
+		"test_permit",
+		"git dirty",
+		"CI",
+		"Face ID",
+		"queue.stage=DONE",
+		"installed_version=version",
+		"project_verify",
+		"rollback",
+		"Не обходи отказ",
+		"не создавай дубликат",
+	} {
+		if !strings.Contains(release[:manual], want) {
+			t.Errorf("autorelease guidance lacks %q", want)
+		}
+	}
+}
