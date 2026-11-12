@@ -1,6 +1,17 @@
 
 # Выпуск MCPshka
 
+## Сначала выбери штатный маршрут
+
+Когда владелец просит «обнови MCPshka», «выпусти версию», «выпусти сам» и в защищённой ветке имеется **чистый, зафиксированный HEAD**, основной путь — серверный автовыпуск **`release_apply action=queue`**. Он сам ведёт CI → защищённую интеграцию → paired ARM64 build (controller + broker) → установку с откатом → `project_verify`. Не заставляй пользователя проводить эти шаги вручную и не останавливайся на первой ошибке альтернативного ручного пути.
+
+1. Начни с `project_context` (ветка, полный 40-hex commit, git clean, lease/jobs), `admin_session_status`, версий в `server.go` и `health.go`, `release_apply_status(version)`. При необходимости смотри точную сигнатуру через `tool_resolve(goal="автоматический выпуск MCPshka")`. Если есть активная очередь **этой версии**, наблюдай **существующую** `release_apply_status.queue`; не создавай дубликат и не отменяй чужую очередь. Если git dirty, исходный коммит не подготовлен, CI уже упал либо чей-то writer ещё меняет ветку — сначала безопасно исправь/закоммить/согласуй, не закрепляй заведомо неверный SHA.
+2. С активным Face ID выполни один `release_apply` с `action="queue"`, `version`, `branch`, `commit` (полные 40 hex), `store_id` защищённого репозитория, `admin_session_id`, неизменным `idempotency_key`. Для queue-only входные `build_permit` и `test_permit` пустые: сам сервер получит и проверит их по точному коммиту; **не подставляй выдуманные разрешения**. Команда выдаёт `QUEUED`, что означает только постановку, а не успешную установку.
+3. Наблюдай `release_apply_status(version).queue`: `QUEUED → SHIP → BUILD → STAGE → APPLY → VERIFY → DONE`. Утверждать «версия установлена и принята» можно только при `queue.stage=DONE`, `installed_version=version` и успешной независимой `project_verify(expected_version=version)`; проверь broker/tunnel, DNS/HTTPS, критические контейнеры, rollback. Состояния `WAITING_FACEID`, `FAILED`, `UNKNOWN` требуют разбора исходной записи/сохранённого ID, не повторного запуска под другим ключом.
+4. Если прямой `integration_ship` заблокирован политикой клиента/платформы, это не доказывает неисправности уже зарегистрированного разрешённого **самостоятельного** серверного маршрута. Проверь наличие `release_apply action=queue` через документацию и `tool_resolve`, его собственные Face ID/CI/review/rollback-gates. Не обходи отказ через RDC, raw Git, bash, `tool_invoke` или подмену исполнителя. Если отдельный разрешённый путь тоже отказал — сохраняй чекпойнт, оформи карточку, сообщи HOLD.
+
+## Ручной выпуск (когда автовыпуск объективно неприменим)
+
 Нужен активный Face ID (`admin_session_status`; нет — `admin_session_prepare` → `admin_session_begin`, ссылку дать в конце хода). Store защищённого репо: `f4bf4ece6766df20cb72d59f3ab2c4e8`.
 
 1. **Подготовка ветки.** `const Version` в `internal/mcpserver/server.go` и **та же** `const BrokerVersion` в `internal/rootbroker/health.go` (иначе CI: TestHealthBrokerVersionIsControllerVersion), `docs/releases/RELEASE_<v>.md`, коммит. Свои сборки и тесты — только `project_build`/`project_test`; полный sealed project_test — после коммита на чистом HEAD.
