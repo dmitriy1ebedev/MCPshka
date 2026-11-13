@@ -37,6 +37,7 @@ type ProjectClaim struct {
 	Revision    string `json:"revision"`
 }
 type ProjectContext struct {
+	SourceChain              projectdrift.Chain    `json:"source_chain"`
 	Drift                    []projectdrift.Flag   `json:"drift,omitempty"`
 	Trust                    string                `json:"trust"`
 	CapturedAt               time.Time             `json:"captured_at"`
@@ -200,6 +201,12 @@ func projectContext(m *jobs.Manager, in ProjectContextInput) (ProjectContext, er
 		out.DeployProfile = "mcpshka-native"
 		out.VerifyProfile = "mcpshka-native"
 	}
+	testJob, testPass := "", false
+	if j, ok := m.SealedTestEvidence(out.Root, out.Revision); ok {
+		testJob = j.ID
+		testPass = j.State == jobs.Done && j.ExitCode != nil && *j.ExitCode == 0
+	}
+	out.SourceChain = projectdrift.SourceChain(context.Background(), m.Database(), out.Root, out.Revision, testJob, testPass, out.CapturedAt)
 	out.NextActions = contextNextActions(in.Path, out)
 	if out.Root == deploy.DefaultRepoRoot {
 		out.Drift = projectdrift.Read(m.Database(), Version, out.CapturedAt)

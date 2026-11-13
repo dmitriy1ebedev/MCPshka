@@ -11,7 +11,11 @@ import (
 // PlanTargetedTest uses Go directly when filters are requested, even with a Makefile.
 func (s *Service) PlanTargetedTest(path string, packages []string, run string) (TestPlan, error) {
 	if len(packages) == 0 && run == "" {
-		return s.PlanTest(path)
+		plan, err := s.PlanTest(path)
+		if err == nil {
+			plan = changedTest(plan)
+		}
+		return plan, err
 	}
 	if len(packages) > 128 || len(run) > 4096 {
 		return TestPlan{}, fmt.Errorf("test filters exceed budget")

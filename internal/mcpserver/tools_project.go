@@ -202,7 +202,7 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 			if len(in.Packages) == 0 && in.Run == "" {
 				// An onboarded repository's own test workflow wins over marker guesses.
 				if p, perr := profiles.Plan(in.Path, "test"); perr == nil && p.Source != "builtin" {
-					plan, err = project.TestPlan{Root: p.Root, Kind: "profile", Command: p.Command, Args: p.Args, Reason: p.Source + " profile " + p.Profile + " test workflow"}, nil
+					plan, err = project.TestPlan{Root: p.Root, Kind: "profile", Command: p.Command, Args: p.Args, Reason: p.Source + " profile " + p.Profile + " test workflow; обязательные sealed gates сохранены; " + plan.Reason}, nil
 					// Sealed admission takes only immediate /root/repos children; a
 					// nested worktree used to surface as a bare POLICY_DENIED on make.
 					if filepath.Dir(p.Root) != "/root/repos" {
