@@ -55,10 +55,15 @@ type CapabilityBootstrap struct {
 }
 
 type ToolResolveInput struct {
-	Goal             string `json:"goal" jsonschema:"Tool name or short RU/EN goal; 1..256 UTF-8 bytes. Recommendations only, never execution."`
-	ExpectedRevision string `json:"expected_revision,omitempty" jsonschema:"Optional SHA-256 from capabilities_bootstrap. A mismatch requires client schema refresh."`
-	Compact          bool   `json:"compact,omitempty" jsonschema:"true: only name, effect, input schema, mutation contract and a one-sentence description (no output schema) — for clients that must save tokens."`
-	Format           string `json:"format,omitempty" jsonschema:"ts: each candidate carries a TypeScript declaration of its arguments (field ts) instead of JSON Schemas — about a third fewer tokens, enough to write the call."`
+	CatalogSHA256    string            `json:"catalog_sha256,omitempty"`
+	CatalogDelta     bool              `json:"catalog_delta,omitempty" jsonschema:"Return bounded authorized capability metadata; goal=catalog. known_tools maps IDs to tool_hash; catalog_sha256 pins continuation."`
+	KnownTools       map[string]string `json:"known_tools,omitempty"`
+	Cursor           int               `json:"cursor,omitempty"`
+	Limit            int               `json:"limit,omitempty"`
+	Goal             string            `json:"goal" jsonschema:"Tool name or short RU/EN goal; 1..256 UTF-8 bytes. Recommendations only, never execution."`
+	ExpectedRevision string            `json:"expected_revision,omitempty" jsonschema:"Optional SHA-256 from capabilities_bootstrap. A mismatch requires client schema refresh."`
+	Compact          bool              `json:"compact,omitempty" jsonschema:"true: only name, effect, input schema, mutation contract and a one-sentence description (no output schema) — for clients that must save tokens."`
+	Format           string            `json:"format,omitempty" jsonschema:"ts: each candidate carries a TypeScript declaration of its arguments (field ts) instead of JSON Schemas — about a third fewer tokens, enough to write the call."`
 }
 
 type CapabilityCandidate struct {
@@ -86,6 +91,7 @@ type CapabilityCandidate struct {
 var toolHistory = toolstats.Default.History
 
 type ToolResolveResult struct {
+	Catalog            *catalogdigest.Delta  `json:"catalog,omitempty"`
 	Denied             []CapabilityDenied    `json:"denied,omitempty"`
 	Revision           string                `json:"revision"`
 	Code               string                `json:"code"`
@@ -235,6 +241,22 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 		return nil, out, nil
 	})
 	addTool(r, &mcp.Tool{Name: "tool_resolve", Description: "Recommend up to three authorized existing native MCPshka tools for a short RU/EN goal; return exact schemas and constraints without executing actions. Optional expected_revision detects stale clients.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in ToolResolveInput) (*mcp.CallToolResult, ToolResolveResult, error) {
+		if in.CatalogDelta {
+			view := r.snapshotRegistry()
+			catalog := map[string]*mcp.Tool{}
+			aliases := map[string]string{}
+			for name, tool := range view.catalog {
+				if r.capabilityAvailable(ctx, tool) {
+					catalog[name] = tool
+					aliases[name] = capabilityAliases[name] + " " + toolAliasesRU[name]
+				}
+			}
+			if in.Limit == 0 {
+				in.Limit = 16
+			}
+			delta, err := catalogdigest.CatalogDelta(catalog, aliases, in.KnownTools, in.Cursor, in.Limit, time.Now(), in.CatalogSHA256)
+			return nil, ToolResolveResult{Code: "CATALOG_DELTA", Catalog: &delta}, err
+		}
 		out, err := r.resolveCapabilities(ctx, in)
 		return nil, out, err
 	})
