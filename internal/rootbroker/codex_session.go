@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"mcpshka/internal/codexcoord"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,28 +35,30 @@ type codexSessionIntent struct {
 }
 
 type codexSessionEvent struct {
-	Schema         string   `json:"schema"`
-	ID             string   `json:"id"`
-	State          string   `json:"state"`
-	ThreadID       string   `json:"thread_id"`
-	SessionID      string   `json:"codex_session_id"`
-	PolicyVerified bool     `json:"policy_verified"`
-	Isolated       bool     `json:"isolated"`
-	Servers        []string `json:"disabled_servers"`
-	ObservedAt     string   `json:"observed_at"`
+	Diagnostic     *codexcoord.Diagnostic `json:"diagnostic,omitempty"`
+	Schema         string                 `json:"schema"`
+	ID             string                 `json:"id"`
+	State          string                 `json:"state"`
+	ThreadID       string                 `json:"thread_id"`
+	SessionID      string                 `json:"codex_session_id"`
+	PolicyVerified bool                   `json:"policy_verified"`
+	Isolated       bool                   `json:"isolated"`
+	Servers        []string               `json:"disabled_servers"`
+	ObservedAt     string                 `json:"observed_at"`
 }
 
 type CodexSessionResult struct {
-	ID             string `json:"id"`
-	State          string `json:"state"`
-	ThreadID       string `json:"thread_id,omitempty"`
-	SessionID      string `json:"codex_session_id,omitempty"`
-	LastObservedAt string `json:"last_observed_at,omitempty"`
-	Mode           string `json:"mode"`
-	ReasonCode     string `json:"reason_code,omitempty"`
-	NextAction     string `json:"next_action"`
-	Unit           string `json:"unit"`
-	RetryAllowed   bool   `json:"retry_allowed"`
+	Diagnostic     *codexcoord.Diagnostic `json:"diagnostic,omitempty"`
+	ID             string                 `json:"id"`
+	State          string                 `json:"state"`
+	ThreadID       string                 `json:"thread_id,omitempty"`
+	SessionID      string                 `json:"codex_session_id,omitempty"`
+	LastObservedAt string                 `json:"last_observed_at,omitempty"`
+	Mode           string                 `json:"mode"`
+	ReasonCode     string                 `json:"reason_code,omitempty"`
+	NextAction     string                 `json:"next_action"`
+	Unit           string                 `json:"unit"`
+	RetryAllowed   bool                   `json:"retry_allowed"`
 }
 
 func codexSessionID(session, owner, creation, load string) string {
@@ -104,11 +107,11 @@ func readCodexSessionEvent(root string, p codexSessionIntent) (codexSessionEvent
 			return latest, err
 		}
 		var r codexSessionEvent
-		if err = decodeUniqueHistorical(raw, &r, 9); err != nil {
+		if err = decodeUniqueHistorical(raw, &r, codexcoord.SessionEventFields(raw)); err != nil {
 			return latest, err
 		}
 		at, e := time.Parse(time.RFC3339Nano, r.ObservedAt)
-		if r.Schema != codexSessionSchema || r.ID != p.ID || r.State != phase || e != nil || at.IsZero() || len(r.Servers) > 128 || (r.ThreadID != "" && !codexThreadID.MatchString(r.ThreadID)) || (r.SessionID != "" && !codexThreadID.MatchString(r.SessionID)) || (p.ThreadID != "" && r.ThreadID != p.ThreadID) || (phase != "CLAIMED" && !claimed) || ((phase == "IDENTIFIED" || phase == "READY") && r.ThreadID == "") || (phase == "READY" && (!identified || !r.PolicyVerified || !r.Isolated || r.SessionID == "" || latest.State == "HELD")) || (latest.ThreadID != "" && latest.ThreadID != r.ThreadID) {
+		if !codexcoord.ValidDiagnostic(r.Diagnostic) || r.Schema != codexSessionSchema || r.ID != p.ID || r.State != phase || e != nil || at.IsZero() || len(r.Servers) > 128 || (r.ThreadID != "" && !codexThreadID.MatchString(r.ThreadID)) || (r.SessionID != "" && !codexThreadID.MatchString(r.SessionID)) || (p.ThreadID != "" && r.ThreadID != p.ThreadID) || (phase != "CLAIMED" && !claimed) || ((phase == "IDENTIFIED" || phase == "READY") && r.ThreadID == "") || (phase == "READY" && (!identified || !r.PolicyVerified || !r.Isolated || r.SessionID == "" || latest.State == "HELD")) || (latest.ThreadID != "" && latest.ThreadID != r.ThreadID) {
 			return latest, errors.New("Codex phase evidence changed: HOLD")
 		}
 		claimed = claimed || phase == "CLAIMED"
@@ -120,7 +123,7 @@ func readCodexSessionEvent(root string, p codexSessionIntent) (codexSessionEvent
 
 func codexSessionStatus(ctx context.Context, root string, p codexSessionIntent) (CodexSessionResult, error) {
 	r, err := readCodexSessionEvent(root, p)
-	out := CodexSessionResult{ID: p.ID, State: r.State, ThreadID: r.ThreadID, SessionID: r.SessionID, LastObservedAt: r.ObservedAt, Mode: "read-only", Unit: codexSessionUnit(p.ID), NextAction: "inspect_same_intent_or_load_known_thread_never_recreate"}
+	out := CodexSessionResult{Diagnostic: r.Diagnostic, ID: p.ID, State: r.State, ThreadID: r.ThreadID, SessionID: r.SessionID, LastObservedAt: r.ObservedAt, Mode: "read-only", Unit: codexSessionUnit(p.ID), NextAction: "inspect_same_intent_or_load_known_thread_never_recreate"}
 	if r.State == "READY" {
 		out.NextAction = "check_live_session_before_task_submit"
 	} else {
@@ -306,6 +309,7 @@ func executeCodexSessionIntent(ctx context.Context, root string, p codexSessionI
 		return CodexSessionResult{}, err
 	}
 	r.State = "CLAIMED"
+	r.Diagnostic = codexcoord.SessionDiagnostic(p.Action, false, false, false)
 	r.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	if err = writeRootOnly(codexSessionPath(root, p.ID, r.State), r, true); err != nil {
 		return CodexSessionResult{}, err
@@ -314,9 +318,12 @@ func executeCodexSessionIntent(ctx context.Context, root string, p codexSessionI
 	if p.Action == "load" {
 		input["thread_id"] = p.ThreadID
 	}
+	identified := false
 	data, e := client(ctx, input)
 	if e == nil && codexThreadID.MatchString(data.ThreadID) && (p.ThreadID == "" || p.ThreadID == data.ThreadID) {
 		r.State = "IDENTIFIED"
+		identified = true
+		r.Diagnostic = codexcoord.SessionDiagnostic(p.Action, true, data.PolicyVerified, false)
 		r.ThreadID = data.ThreadID
 		r.SessionID = data.SessionID
 		r.PolicyVerified = data.PolicyVerified
@@ -343,6 +350,7 @@ func executeCodexSessionIntent(ctx context.Context, root string, p codexSessionI
 		r.State = "READY"
 		r.Isolated = true
 	}
+	r.Diagnostic = codexcoord.SessionDiagnostic(p.Action, identified, r.PolicyVerified, r.Isolated)
 	r.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	if err = writeRootOnly(codexSessionPath(root, p.ID, r.State), r, true); err != nil {
 		return CodexSessionResult{}, err

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"mcpshka/internal/diagprovider"
 	"mcpshka/internal/failure"
+	"mcpshka/internal/handoff"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/knowledge"
 	"mcpshka/internal/memory"
@@ -18,6 +19,9 @@ import (
 )
 
 type KnowledgeWriteInput struct {
+	Packet           *handoff.Packet   `json:"packet,omitempty"`
+	Provider         string            `json:"provider,omitempty"`
+	TrustTier        string            `json:"trust_tier,omitempty"`
 	Action           string            `json:"action"`
 	Reason           string            `json:"reason,omitempty"`
 	ExpectedRevision uint64            `json:"expected_revision,omitempty"`
@@ -36,8 +40,9 @@ type KnowledgeSearchResult struct {
 	Hits  []searchindex.Hit `json:"hits"`
 }
 type KnowledgeReadInput struct {
-	Action string `json:"action"`
-	ID     string `json:"id,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	Action   string `json:"action"`
+	ID       string `json:"id,omitempty"`
 }
 type KnowledgeSearchInput struct {
 	Query      searchindex.Query `json:"query"`
@@ -108,6 +113,13 @@ func Write(m *jobs.Manager, in KnowledgeWriteInput) (KnowledgeHealth, error) {
 		return KnowledgeHealth{}, knowledgeRefusal(knowledge.ErrLimit)
 	}
 	switch in.Action {
+	case "handoff":
+		if in.Packet == nil {
+			return KnowledgeHealth{}, knowledge.ErrInvalid
+		}
+		e = handoff.Save(m.Database(), in.ID, *in.Packet)
+	case "provider_trust":
+		e = handoff.SetPolicy(m.Database(), handoff.Policy{Provider: in.Provider, Tier: in.TrustTier})
 	case "update", "merge", "supersede", "archive", "revoke", "delete":
 		e = s.Edit(in.Action, in.ID, in.Record, in.Reason, in.ExpectedRevision, in.Sources)
 	case "add":
@@ -129,6 +141,14 @@ func Write(m *jobs.Manager, in KnowledgeWriteInput) (KnowledgeHealth, error) {
 	return Health(context.Background(), m)
 }
 func ReadWithRevision(ctx context.Context, m *jobs.Manager, in KnowledgeReadInput) (json.RawMessage, string, error) {
+	if in.Action == "handoff" {
+		out, err := handoff.Export(m.Database(), in.ID, in.Provider, time.Now().UTC())
+		if err != nil {
+			return nil, "", err
+		}
+		raw, err := json.Marshal(out)
+		return raw, "", err
+	}
 	s, e := Store(m)
 	if e != nil {
 		return nil, "", e

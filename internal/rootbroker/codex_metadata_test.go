@@ -16,6 +16,9 @@ func TestCodexIncompleteMetadataKeepsKnownIDAcrossRestart(t *testing.T) {
 	if err != nil || out.State != "HOLD" || out.ThreadID != "thread_created123" || out.RetryAllowed {
 		t.Fatalf("incomplete metadata lost identity: %+v %v", out, err)
 	}
+	if out.Diagnostic == nil || out.Diagnostic.Stage != "policy_check" || out.Diagnostic.ErrorClass != "POLICY_UNCONFIRMED" {
+		t.Fatal(out)
+	}
 	cold, err := readCodexSessionIntent(root, p.ID)
 	if err != nil {
 		t.Fatal(err)
