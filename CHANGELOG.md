@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+## [0.12.8] — 2026-11-13
+
+### Добавлено
+- Лента событий владельцу в `owner_portal.events` (ROADMAP P18): severity, дедуп, тихие часы, «восстановилось» закрывает открытое; источники — автовыпуск (старт, ждёт Face ID, сбой, готово) и устаревший бэкап. Переполненная лента сама чистит старое.
+- `state_backup_status.recovery`: возраст проверенной точки восстановления, последний drill, число копий, битые снимки — с источником и временем (P23).
+- `project_context.drift` для MCPshka: «в проде» в ROADMAP против /healthz, брокер против контроллера, кандидат против прода (P24).
+- Детерминированный хеш каталога `catalog_sha256` в `capabilities_bootstrap` и `client_catalog_status`, бюджет размера схем tools/list (P30).
+- `recovery_diagnosis`: классы LEASE_BUSY при успешной аутентификации, legacy_owner_unbound, historical_deploy_unknown, broker_incompatible, provider_quota_exhausted — с безопасным планом и запретами (P15).
+
+### Исправлено
+- `agent_task` с путём worktree отказывал «agent_consent requires one immediate repository»: согласие проверялось по самому пути worktree. Теперь worktree проверяется как его репозиторий.
+
 ## [0.12.7] — 2026-11-13
 
 ### Исправлено

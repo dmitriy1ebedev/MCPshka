@@ -67,7 +67,15 @@ func readAgentConsent(root string, grant AdminSession, now time.Time) (*AgentCon
 	return p.AgentConsent, nil
 }
 
+var worktreeOf = repopath.Worktree
+
 func requireAgentConsent(root string, grant AdminSession, path string, names []string, now time.Time) error {
+	// Consent for a repository covers its own worktrees (13.11: a Codex
+	// task leased the main checkout and could not write its worktree), so a
+	// worktree is checked as the repository it belongs to.
+	if repo := worktreeOf(path); repo != "" {
+		path = repo
+	}
 	requested := &AgentConsent{Path: path, Agents: names}
 	if err := requested.Validate(); err != nil {
 		return err
@@ -76,9 +84,7 @@ func requireAgentConsent(root string, grant AdminSession, path string, names []s
 	if err != nil {
 		return err
 	}
-	// Consent for a repository covers its own worktrees (13.11: a Codex
-	// task leased the main checkout and could not write its worktree).
-	if approved == nil || (approved.Path != path && approved.Path != repopath.Worktree(path)) {
+	if approved == nil || approved.Path != path {
 		return errors.New("native_only: no owner-approved agent_consent for this repository")
 	}
 	for _, name := range names {

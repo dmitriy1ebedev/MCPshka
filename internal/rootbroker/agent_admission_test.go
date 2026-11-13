@@ -58,6 +58,11 @@ func TestAgentAdmissionUsesRootPinnedOwnerScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	record["agent_consent"] = map[string]any{"path": "/root/repos/mcpshka", "agents": []string{"codex"}}
+	old := worktreeOf
+	defer func() { worktreeOf = old }()
+	worktreeOf = func(p string) string {
+		return map[string]string{"/root/repos/wt/mcpshka-codex": "/root/repos/mcpshka", "/root/repos/wt/diag-codex": "/root/repos/diag"}[p]
+	}
 	if err := writeRootOnly(filepath.Join(root, "passkey-"+grant.ID+".json"), record, true); err != nil {
 		t.Fatal(err)
 	}
@@ -70,8 +75,13 @@ func TestAgentAdmissionUsesRootPinnedOwnerScope(t *testing.T) {
 		{"quota_fallback", "/root/repos/mcpshka", "codex,claude", false},
 		{"other_project", "/root/repos/diag", "codex", false},
 		{"sibling_scope", "/root/repos/mcpshka-forge", "codex", false},
+		{"own_worktree", "/root/repos/wt/mcpshka-codex", "codex", true},
+		{"other_worktree", "/root/repos/wt/diag-codex", "codex", false},
 	} {
 		args := []string{"roadmap-run", grant.ID, grant.Owner, tc.path, "1", "1", "agents:" + tc.agents}
+		if strings.HasPrefix(tc.path, "/root/repos/wt/") {
+			args = []string{"agent-task", grant.ID, grant.Owner, "0123456789abcdef", tc.agents, tc.path}
+		}
 		lock, _, err := adminLegacyLeaseSessionAt(root, args, now)
 		if lock != nil {
 			lock.Close()
