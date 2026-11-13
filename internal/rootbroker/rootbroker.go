@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"mcpshka/internal/containerctl"
+	"mcpshka/internal/dockerapi"
 	"mcpshka/internal/hostclean"
 	"mcpshka/internal/unitbus"
 )
@@ -143,8 +144,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		if err := validateSystemctl(cfg, args); err != nil {
 			return nil, err
 		}
-		// service_status/service_list from the server come here every few
-		// seconds; a validated show answers over the kept-open D-Bus.
+		// service_status/service_list every few seconds: a show goes over D-Bus.
 		if out, ok := unitbus.Show(ctx, args...); ok && len(out) <= maxOutputBytes {
 			return out, nil
 		}
@@ -158,10 +158,8 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		if err := validateDocker(cfg, args); err != nil {
 			return nil, err
 		}
-		if isDockerPS(args) {
-			if raw, ok := engineStatusRows(ctx); ok {
-				return filterDockerStatus(cfg.DockerRead, raw)
-			}
+		if raw, ok := dockerapi.PS(ctx, args); ok {
+			return filterDockerStatus(cfg.DockerRead, raw)
 		}
 		bin = "/usr/bin/docker"
 	case "systemd-run":

@@ -30,9 +30,9 @@ var oversized = map[string]int{
 // packageLines caps the non-test Go lines of the packages that grew into
 // monoliths. New tool families go to their own package, not here.
 var packageLines = map[string]int{
-	"internal/mcpserver":  17194, // +136 (0.12.0): registration of doc_inspect/doc_edit/doc_preview (logic, input types and texts live in internal/officedocs), stale-client and bootstrap-only handling of the capability catalog
-	"internal/rootbroker": 12137, // +6 (0.12.1): a silent exit-1 approved task explains itself (MCP-177); +8 (0.11.8): Face ID window check for project-release
-	"internal/executor":   10694,
+	"internal/mcpserver":  17195, // +1 (0.12.5): unitbus import for integration_ship's unit poll; +136 (0.12.0): registration of doc_inspect/doc_edit/doc_preview (logic, input types and texts live in internal/officedocs), stale-client and bootstrap-only handling of the capability catalog
+	"internal/rootbroker": 12141, // +4 (0.12.5): systemctl show over D-Bus and docker ps over the Engine API (the clients live in internal/unitbus, internal/dockerapi); +6 (0.12.1): a silent exit-1 approved task explains itself (MCP-177); +8 (0.11.8): Face ID window check for project-release
+	"internal/executor":   10681, // -13 (0.12.5): fence evidence through unitbus.Bounded
 }
 
 func repoRoot(t *testing.T) string {

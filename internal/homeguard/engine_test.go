@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mcpshka/internal/dockerapi"
 )
 
 func frame(stream byte, s string) []byte {
@@ -46,10 +48,10 @@ func TestEngineAnswersGuardQueries(t *testing.T) {
 	srv := &http.Server{Handler: mux}
 	go srv.Serve(l)
 	t.Cleanup(func() { srv.Close() })
-	old, oldNow := dockerSocket, engineNow
-	dockerSocket = sock
+	old, oldNow := dockerapi.Socket, engineNow
+	dockerapi.Socket = sock
 	engineNow = func() time.Time { return time.Unix(1_800_000_000, 0) }
-	t.Cleanup(func() { dockerSocket, engineNow = old, oldNow })
+	t.Cleanup(func() { dockerapi.Socket, engineNow = old, oldNow })
 	ctx := context.Background()
 
 	out, err := hostExec(ctx, "/usr/bin/docker", "inspect", "-f", idTemplate, "zigbee2mqtt")

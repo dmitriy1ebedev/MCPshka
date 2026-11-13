@@ -6,82 +6,35 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
-	"net"
-	"net/http"
 	"net/url"
 	"regexp"
 	"strconv"
 	"time"
+
+	"mcpshka/internal/dockerapi"
 )
 
-// The guard asks Docker the same three things every minute; the docker CLI
-// is a 40 MB Go binary that also wakes containerd/runc helpers, which is
-// what a host already short of memory can least afford (MCP-159, MCP-164).
-// These queries go to the Engine API socket instead; anything else, or a
-// socket that does not answer, still runs the CLI.
+// The guard asks Docker the same three things every minute; they go to the
+// Engine API socket (internal/dockerapi), anything else or a socket that
+// does not answer still runs the CLI (MCP-159, MCP-164).
 
 const (
 	idTemplate     = "{{.Id}}"
 	statusTemplate = "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}"
-	maxEngineBody  = 1 << 20
 )
 
 var (
-	dockerSocket = "/run/docker.sock"
-	containerRE  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
-	engineNow    = time.Now
+	containerRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
+	engineNow   = time.Now
 )
-
-var engine = &http.Client{
-	Timeout: 10 * time.Second,
-	Transport: &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			var d net.Dialer
-			return d.DialContext(ctx, "unix", dockerSocket)
-		},
-		MaxIdleConns:    1,
-		IdleConnTimeout: 2 * time.Minute,
-	},
-}
-
-// errNotFound mirrors the CLI failing on a missing container.
-var errNotFound = errors.New("docker: no such container")
-
-func engineGet(ctx context.Context, path string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://docker"+path, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := engine.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxEngineBody+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(body) > maxEngineBody {
-		return nil, errors.New("docker: response too large")
-	}
-	switch {
-	case resp.StatusCode == http.StatusNotFound:
-		return nil, errNotFound
-	case resp.StatusCode != http.StatusOK:
-		return nil, fmt.Errorf("docker: HTTP %d", resp.StatusCode)
-	}
-	return body, nil
-}
 
 // engineAnswer serves `docker inspect -f <id|status>` and `docker logs
 // --since 2m --tail 400`; ok=false means: run the CLI.
 func engineAnswer(ctx context.Context, args []string) ([]byte, bool, error) {
 	switch {
 	case len(args) == 4 && args[0] == "inspect" && args[1] == "-f" && (args[2] == idTemplate || args[2] == statusTemplate) && containerRE.MatchString(args[3]):
-		body, err := engineGet(ctx, "/containers/"+url.PathEscape(args[3])+"/json")
-		if errors.Is(err, errNotFound) {
+		body, err := dockerapi.Get(ctx, "/containers/"+url.PathEscape(args[3])+"/json")
+		if errors.Is(err, dockerapi.ErrNotFound) {
 			return []byte("Error: No such object: " + args[3] + "\n"), true, err
 		}
 		if err != nil {
@@ -112,8 +65,8 @@ func engineAnswer(ctx context.Context, args []string) ([]byte, bool, error) {
 			return nil, false, nil
 		}
 		q := url.Values{"stdout": {"1"}, "stderr": {"1"}, "since": {strconv.FormatInt(engineNow().Add(-since).Unix(), 10)}, "tail": {strconv.Itoa(tail)}}
-		body, err := engineGet(ctx, "/containers/"+url.PathEscape(args[5])+"/logs?"+q.Encode())
-		if errors.Is(err, errNotFound) {
+		body, err := dockerapi.Get(ctx, "/containers/"+url.PathEscape(args[5])+"/logs?"+q.Encode())
+		if errors.Is(err, dockerapi.ErrNotFound) {
 			return []byte("Error: No such container: " + args[5] + "\n"), true, err
 		}
 		if err != nil {

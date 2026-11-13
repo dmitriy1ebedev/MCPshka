@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -63,21 +62,8 @@ type executorUnitHealth struct {
 
 func executorUnitsHealth(ctx context.Context) executorUnitHealth {
 	unknown := executorUnitHealth{State: "unknown", GraceSeconds: 60}
-	args := []string{"show", "--property=Id,ActiveState,ExecMainStartTimestampMonotonic,RuntimeMaxUSec", "mcpshka-executor-*.service"}
-	text, ok := unitbus.Show(ctx, args...)
-	if !ok {
-		cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", args...)
-		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
-		var out limitedBuffer
-		out.limit = 16384
-		cmd.Stdout = &out
-		cmd.Stderr = &out
-		if err := cmd.Run(); err != nil || out.truncated {
-			return unknown
-		}
-		text = out.Bytes()
-	}
-	if len(text) > 16384 {
+	text, err := unitbus.Bounded(ctx, 16384, "show", "--property=Id,ActiveState,ExecMainStartTimestampMonotonic,RuntimeMaxUSec", "mcpshka-executor-*.service")
+	if err != nil {
 		return unknown
 	}
 	raw, err := os.ReadFile("/proc/uptime")

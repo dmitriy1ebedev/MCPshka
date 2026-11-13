@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -270,4 +271,15 @@ func TestNestedWorkloads(t *testing.T) {
 	for _, fault := range []string{"host_mount", "host_network", "host_proc"} {
 		t.Run("fault/"+fault, func(t *testing.T) { run(t, "isolated-v1", "python", fault) })
 	}
+}
+
+// boundedOutput keeps at most 8 KiB of a sandbox run's output.
+type boundedOutput struct{ data []byte }
+
+func (b *boundedOutput) Write(p []byte) (int, error) {
+	if len(b.data)+len(p) > 8192 {
+		return 0, errors.New("executor evidence budget exceeded")
+	}
+	b.data = append(b.data, p...)
+	return len(p), nil
 }

@@ -13,6 +13,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -284,4 +285,38 @@ func Output(ctx context.Context, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", args...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	return cmd.Output()
+}
+
+// ErrTooLarge is a systemctl answer over the caller's evidence budget.
+var ErrTooLarge = errors.New("systemctl output over budget")
+
+type capped struct {
+	b     bytes.Buffer
+	limit int
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if c.b.Len()+len(p) > c.limit {
+		return 0, ErrTooLarge
+	}
+	return c.b.Write(p)
+}
+
+// Bounded is Output for evidence: stdout only, at most limit bytes either
+// way (the executor fence and the broker's executor health).
+func Bounded(ctx context.Context, limit int, args ...string) ([]byte, error) {
+	if out, ok := Show(ctx, args...); ok {
+		if len(out) > limit {
+			return nil, ErrTooLarge
+		}
+		return out, nil
+	}
+	cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", args...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
+	out := &capped{limit: limit}
+	cmd.Stdout = out
+	if err := cmd.Run(); err != nil {
+		return nil, err
+	}
+	return out.b.Bytes(), nil
 }
