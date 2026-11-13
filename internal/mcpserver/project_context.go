@@ -15,6 +15,7 @@ import (
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/project"
+	"mcpshka/internal/projectdrift"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectprofile"
 	"mcpshka/internal/roadmapscan"
@@ -36,6 +37,7 @@ type ProjectClaim struct {
 	Revision    string `json:"revision"`
 }
 type ProjectContext struct {
+	Drift                    []projectdrift.Flag   `json:"drift,omitempty"`
 	Trust                    string                `json:"trust"`
 	CapturedAt               time.Time             `json:"captured_at"`
 	Root                     string                `json:"root"`
@@ -199,6 +201,9 @@ func projectContext(m *jobs.Manager, in ProjectContextInput) (ProjectContext, er
 		out.VerifyProfile = "mcpshka-native"
 	}
 	out.NextActions = contextNextActions(in.Path, out)
+	if out.Root == deploy.DefaultRepoRoot {
+		out.Drift = projectdrift.Read(m.Database(), Version, out.CapturedAt)
+	}
 	raw, err := json.Marshal(out)
 	if err != nil || len(raw) > 32768 {
 		return ProjectContext{}, errors.New("project context exceeds 32 KiB evidence budget")
