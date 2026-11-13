@@ -455,5 +455,10 @@ func (o *OAuthServer) bearer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "connector identity revoked", http.StatusForbidden)
 		return
 	}
-	o.mcp.ServeHTTP(w, r.WithContext(authn.WithIdentity(r.Context(), identity)))
+	// The public Host was matched to the issuer above. The MCP handler's own
+	// DNS-rebinding guard refuses any non-loopback Host on a loopback socket,
+	// and the portal always listens on loopback behind the HTTPS proxy.
+	r = r.Clone(authn.WithIdentity(r.Context(), identity))
+	r.Host = "localhost"
+	o.mcp.ServeHTTP(w, r)
 }

@@ -39,6 +39,9 @@ func oauthFixture(t *testing.T) (*OAuthServer, *http.ServeMux, *[]string, *strin
 	mcp := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, _ := authn.IdentityFromContext(r.Context())
 		seen = id.ID + "/" + id.Source
+		if r.Host != "localhost" {
+			seen += " host " + r.Host
+		}
 	})
 	calls := []string{}
 	o := &OAuthServer{db: db, issuer: "https://h.example", identity: "owner", auth: auth, mcp: mcp, now: time.Now,
