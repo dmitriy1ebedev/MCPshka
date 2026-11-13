@@ -259,14 +259,15 @@ type IssueCreateResult struct {
 }
 
 type IssueUpdateInput struct {
-	ID             string `json:"id" jsonschema:"Card id."`
-	Status         string `json:"status,omitempty" jsonschema:"open, in_progress, fixed (needs commit) or rejected (needs note). Closing is issue_accept."`
-	Priority       string `json:"priority,omitempty" jsonschema:"P0..P3."`
-	Commit         string `json:"commit,omitempty" jsonschema:"Fixing commit id."`
-	Release        string `json:"release,omitempty" jsonschema:"MCPshka version that ships the fix, e.g. 0.7.0."`
-	Note           string `json:"note,omitempty" jsonschema:"Short reason for the change."`
-	Append         string `json:"append,omitempty" jsonschema:"New findings appended to the card body."`
-	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key."`
+	Discovery      *issues.DiscoveryDefect `json:"discovery_defect,omitempty"`
+	ID             string                  `json:"id" jsonschema:"Card id."`
+	Status         string                  `json:"status,omitempty" jsonschema:"open, in_progress, fixed (needs commit) or rejected (needs note). Closing is issue_accept."`
+	Priority       string                  `json:"priority,omitempty" jsonschema:"P0..P3."`
+	Commit         string                  `json:"commit,omitempty" jsonschema:"Fixing commit id."`
+	Release        string                  `json:"release,omitempty" jsonschema:"MCPshka version that ships the fix, e.g. 0.7.0."`
+	Note           string                  `json:"note,omitempty" jsonschema:"Short reason for the change."`
+	Append         string                  `json:"append,omitempty" jsonschema:"New findings appended to the card body."`
+	IdempotencyKey string                  `json:"idempotency_key" jsonschema:"Required retry key."`
 }
 
 type IssueAcceptInput struct {
@@ -318,7 +319,7 @@ func registerIssueTools(r *toolRegistry, manager *jobs.Manager) {
 		return nil, IssueCreateResult{Incident: hints, Issue: &i, Similar: similar, Experience: experience, Next: "fix it, then issue_update status=fixed commit=<sha>"}, nil
 	})
 	addTool(r, &mcp.Tool{Name: "issue_update", Description: "Change a problem card: status open/in_progress/fixed (with commit)/rejected (with note), priority, commit, release, findings (append). It never closes a card: closing is issue_accept with verified evidence.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in IssueUpdateInput) (*mcp.CallToolResult, issues.Issue, error) {
-		i, err := issueStore().Update(in.ID, issues.Patch{Status: in.Status, Priority: in.Priority, Commit: in.Commit, Release: in.Release, Note: in.Note, Append: in.Append}, issueActor(ctx))
+		i, err := issueStore().Update(in.ID, issues.Patch{Discovery: in.Discovery, Status: in.Status, Priority: in.Priority, Commit: in.Commit, Release: in.Release, Note: in.Note, Append: in.Append}, issueActor(ctx))
 		return nil, i, err
 	})
 	addTool(r, &mcp.Tool{Name: "issue_accept", Description: "Close a fixed problem card by acceptance: evidence job:<id> (MCPshka verifies the job passed) or release:<version> (must be the running MCPshka). The lesson is written to the knowledge base for next time.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in IssueAcceptInput) (*mcp.CallToolResult, issues.Issue, error) {
