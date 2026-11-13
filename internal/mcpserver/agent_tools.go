@@ -157,7 +157,7 @@ func registerAgentTools(r *toolRegistry) {
 			if err != nil {
 				return nil, err
 			}
-			return map[string]any{"task": t, "lease": r.releaseTaskLease(t)}, nil
+			return map[string]any{"task": t, "lease": r.releaseTaskLease(ctx, in.SessionID, owner, t)}, nil
 		})
 		return nil, out, err
 	})
