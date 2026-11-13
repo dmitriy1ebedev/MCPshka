@@ -240,7 +240,7 @@ func (s *Service) stepContainer(ctx context.Context, name string) error {
 			return nil
 		}
 	}
-	crashed := v.Status == "exited" && v.ExitCode != 0 && info.RestartPolicy != "" && info.RestartPolicy != "no"
+	crashed := v.Status == "exited" && !v.Restarting && v.ExitCode != 0 && info.RestartPolicy != "" && info.RestartPolicy != "no"
 	// A running container cut off from its network looks fine to Status;
 	// it was reported "cleared" while serving nothing (torrserver 10.11).
 	detached := false
@@ -280,7 +280,7 @@ func (s *Service) stepContainer(ctx context.Context, name string) error {
 		}
 	}
 	c.LastSeen = now
-	if unhealthy && now.Sub(c.FirstSeen) < time.Duration(s.config.UnhealthyMinutes)*time.Minute {
+	if (unhealthy || crashed) && now.Sub(c.FirstSeen) < time.Duration(s.config.UnhealthyMinutes)*time.Minute {
 		st.Containers[name] = c
 		return s.save(st, raw)
 	}

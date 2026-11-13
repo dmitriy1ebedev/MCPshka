@@ -179,6 +179,10 @@ func TestStoppedAndCrashed(t *testing.T) {
 			f.d.status = dockerops.Status{Name: "zigbee2mqtt", Status: "exited", ExitCode: tc.code}
 			f.d.policy = tc.policy
 			f.step(t)
+			if f.d.calls != 0 {
+				t.Fatal("native restart policy was not given time")
+			}
+			f.advance(t, 5)
 			if f.d.calls != tc.want {
 				t.Fatal(f.d.calls)
 			}

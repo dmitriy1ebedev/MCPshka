@@ -2,7 +2,11 @@
 // guidance. Log text is untrusted evidence, never execution authority.
 package recoverydiagnosis
 
-import "strings"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+)
 
 const MaxLogBytes = 8192
 
@@ -12,10 +16,12 @@ type Evidence struct {
 	JobState, Log                                                                                                                  string
 }
 type Finding struct {
-	DoNot        []string `json:"do_not,omitempty"`
-	Code         string   `json:"code"`
-	Verification string   `json:"verification"`
-	Recovery     []string `json:"recovery"`
+	Fingerprint       string   `json:"fingerprint"`
+	SafeParallelScope string   `json:"safe_parallel_scope,omitempty"`
+	DoNot             []string `json:"do_not,omitempty"`
+	Code              string   `json:"code"`
+	Verification      string   `json:"verification"`
+	Recovery          []string `json:"recovery"`
 }
 type Result struct {
 	Findings          []Finding `json:"findings"`
@@ -31,7 +37,12 @@ func Diagnose(e Evidence) Result {
 				return
 			}
 		}
-		out.Findings = append(out.Findings, Finding{Code: code, Verification: verification, Recovery: steps, DoNot: prohibited(code)})
+		sum := sha256.Sum256([]byte(code))
+		scope := ""
+		if code == "AUTH_OK_but_LEASE_BUSY" || code == "legacy_owner_unbound" {
+			scope = "independent_sibling_worktree"
+		}
+		out.Findings = append(out.Findings, Finding{Fingerprint: hex.EncodeToString(sum[:]), SafeParallelScope: scope, Code: code, Verification: verification, Recovery: steps, DoNot: prohibited(code)})
 	}
 	if e.Authenticated && e.LeaseHeld {
 		add("AUTH_OK_but_LEASE_BUSY", "observed", "authentication_is_not_writer_ownership", "use_own_holder_token_or_independent_scope", "wait_for_verified_holder_release")
