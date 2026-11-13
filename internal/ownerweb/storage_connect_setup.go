@@ -12,16 +12,25 @@ import (
 // through the chat or a terminal:
 //   - the provider already has the owner's OAuth app → straight to consent;
 //   - no app yet → a page with the exact redirect address, a form for the
-//     app's id and secret, and (Yandex, Dropbox) a quick way through rclone's
-//     own app: consent ends on a localhost address the phone cannot open, the
+//     app's id and secret, and (Dropbox) a quick way through rclone's own
+//     app: consent ends on a localhost address the phone cannot open, the
 //     owner pastes that address back and rclone on H96 finishes the exchange
 //     (the same cloudWeb flow as the «Подключения» page).
 //
 // Google Drive has no quick way: rclone's shared Google client is being
-// retired in 2026 and is rate-limited (MCP-165).
+// retired in 2026 and is rate-limited (MCP-165). Yandex neither: since
+// 11.10.2026 its REST API answers 410 GoneError to rclone's app on every
+// listing (rclone issue #10067; seen here 13.11 right after consent).
 
-// storageQuick lists providers that rclone can authorize with its own app.
-var storageQuick = map[string]bool{"yandex": true, "dropbox": true}
+// storageQuick lists providers that rclone can still authorize with its own
+// app; the «Подключения» page offers its paste flow only for these.
+var storageQuick = map[string]bool{"dropbox": true, "onedrive": true}
+
+// storageNoQuickWhy says on the wizard why rclone's key does not do here.
+var storageNoQuickWhy = map[string]string{
+	"drive":  "для Google отключают в 2026 году, и он уже упирается в лимиты",
+	"yandex": "Яндекс с 11.10.2026 не пускает к файлам (ошибка 410)",
+}
 
 const storageCSS = `body{font:17px -apple-system,system-ui,sans-serif;margin:5vh 6vw;color:#222;max-width:680px}h1{font-size:23px}h2{font-size:18px;margin-top:28px}input{font:16px ui-monospace,monospace;width:100%;box-sizing:border-box;padding:10px;margin:6px 0;border:1px solid #bbb;border-radius:8px}button,a.btn{display:inline-block;font:17px -apple-system,system-ui,sans-serif;background:#1463d8;color:#fff;border:0;border-radius:10px;padding:12px 18px;margin:8px 0;text-decoration:none}li{margin:7px 0}.note{color:#666;font-size:15px}.err{color:#b00020}@media(prefers-color-scheme:dark){body{background:#111;color:#eee}input{background:#1c1c1c;color:#eee;border-color:#555}.note{color:#aaa}}`
 
@@ -73,7 +82,7 @@ func (s *storageConnectState) setupPage(w http.ResponseWriter, state string, p s
 		b.WriteString(`<h2>Быстро — без настройки</h2><p>Вход через приложение rclone. В конце браузер покажет «не удаётся открыть страницу» — это ожидаемо: нужно будет скопировать адрес из адресной строки.</p><a class="btn" href="` + base + `/quick">Подключить быстро</a>`)
 		b.WriteString(`<h2>Надёжно — своё приложение (один раз)</h2>`)
 	} else {
-		b.WriteString(`<p>Нужно один раз завести своё приложение в облаке: общий ключ rclone для Google отключают в 2026 году, и он уже упирается в лимиты. Дальше подключение — в одно нажатие.</p>`)
+		b.WriteString(`<p>Нужно один раз завести своё приложение в облаке: общий ключ rclone ` + storageNoQuickWhy[p.Provider] + `. Дальше подключение — в одно нажатие.</p>`)
 	}
 	b.WriteString(storageAppSteps(p.Provider, redirect))
 	b.WriteString(`<form method="post" action="` + base + `/app"><input name="client_id" placeholder="Client ID" autocomplete="off" autocapitalize="off" required><input name="client_secret" placeholder="Client secret" autocomplete="off" autocapitalize="off" required><button>Сохранить и подключить</button></form><p class="note">Ключи сохраняются только на H96 и в чат не попадают.</p>`)

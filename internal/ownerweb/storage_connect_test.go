@@ -125,8 +125,16 @@ func TestStorageConnectWizardTakesAppInBrowser(t *testing.T) {
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
 	page := rec.Body.String()
-	if rec.Code != http.StatusOK || !strings.Contains(page, "https://mcpshka.example/storage/callback") || !strings.Contains(page, path+"/quick") || !strings.Contains(page, path+"/app") {
+	// Yandex answers 410 to rclone's own app since 11.10.2026: no quick way.
+	if rec.Code != http.StatusOK || !strings.Contains(page, "https://mcpshka.example/storage/callback") || strings.Contains(page, path+"/quick") || !strings.Contains(page, "410") || !strings.Contains(page, path+"/app") {
 		t.Fatalf("wizard page %d %s", rec.Code, page)
+	}
+	link, _, _ = s.begin("dropbox", "owner-a")
+	dpath := strings.TrimPrefix(link, "https://mcpshka.example")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", dpath, nil))
+	if !strings.Contains(rec.Body.String(), dpath+"/quick") {
+		t.Fatalf("dropbox keeps the quick way: %s", rec.Body.String())
 	}
 	post := func(target, form string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest("POST", target, strings.NewReader(form))

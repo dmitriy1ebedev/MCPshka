@@ -68,6 +68,7 @@ type ConnStatus struct {
 	Updated  string           `json:"updated,omitempty"`
 	Redirect string           `json:"redirect_uri,omitempty"`
 	App      bool             `json:"app,omitempty"`
+	Quick    bool             `json:"quick,omitempty"`
 	Fields   []ConnFieldView  `json:"fields,omitempty"`
 	Check    *ConnCheck       `json:"check,omitempty"`
 	Lane     *lanelink.Status `json:"lane,omitempty"`
@@ -164,7 +165,11 @@ func (p *connPortal) statuses(ctx context.Context) []ConnStatus {
 				s.State = "missing"
 			}
 		case "cloud":
+			s.Quick = storageQuick[c.ID]
 			s.Hint = "«Подключить» откроет обычный вход в сервис. После входа браузер покажет пустую страницу 127.0.0.1 — скопируйте её адрес и вставьте сюда."
+			if !s.Quick {
+				s.Hint = "«Подключить» откроет мастер: один раз завести своё приложение в облаке, дальше вход в одно нажатие."
+			}
 			if _, ok := apps[c.ID]; ok {
 				s.App = true
 			}

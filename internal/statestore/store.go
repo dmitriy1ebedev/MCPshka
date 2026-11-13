@@ -91,7 +91,23 @@ func openContext(parentCtx context.Context, file string, readOnly bool) (*DB, er
 	ctx, cancel := context.WithTimeout(parentCtx, openTimeout)
 	defer cancel()
 	run := func(sql string) ([]byte, error) { return db.runOnceBudget(ctx, sql, openTimeout) }
-	out, err := run("PRAGMA user_version;")
+	// The read-only checks of an initialized database go over the long-lived
+	// connection: OpenAuthority runs on every executor request, and four
+	// one-shot sqlite3 per open were ~108 forks a minute from an idle broker
+	// (MCP-164). A cold, busy or failing connection falls back to one-shot
+	// with the whole open budget. An empty file is about to be initialized:
+	// it stays one-shot, so no connection opened before WAL is kept.
+	check := run
+	if info.Size() > 0 && coprocessAllowed(file) {
+		check = func(sql string) ([]byte, error) {
+			out, err := coprocessFor(file, readOnly).run(ctx, sql)
+			if err == nil || ctx.Err() != nil {
+				return out, err
+			}
+			return run(sql)
+		}
+	}
+	out, err := check("PRAGMA user_version;")
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +132,7 @@ func openContext(parentCtx context.Context, file string, readOnly bool) (*DB, er
 	if db.version != 1 && db.version != 2 {
 		return nil, errors.New("unsupported state schema")
 	}
-	out, err = run("PRAGMA journal_mode;")
+	out, err = check("PRAGMA journal_mode;")
 	if err != nil || strings.TrimSpace(string(out)) != "wal" {
 		return nil, errors.New("state database must use WAL")
 	}
@@ -124,7 +140,7 @@ func openContext(parentCtx context.Context, file string, readOnly bool) (*DB, er
 	if db.version == 2 {
 		columns += ",size_bytes:INTEGER:1:0"
 	}
-	out, err = run("SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND NOT (type='table' AND name='records'); SELECT group_concat(name||':'||type||':'||\"notnull\"||':'||pk, ',') FROM pragma_table_info('records'); PRAGMA page_size;")
+	out, err = check("SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND NOT (type='table' AND name='records'); SELECT group_concat(name||':'||type||':'||\"notnull\"||':'||pk, ',') FROM pragma_table_info('records'); PRAGMA page_size;")
 	if err != nil || strings.TrimSpace(string(out)) != "0\n"+columns+"\n4096" {
 		return nil, errors.New("unrecognized state schema")
 	}

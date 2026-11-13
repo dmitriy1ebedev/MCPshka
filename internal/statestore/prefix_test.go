@@ -161,3 +161,27 @@ func TestReadOnlyUsesItsOwnCoprocess(t *testing.T) {
 		t.Fatal("read-only connection wrote")
 	}
 }
+
+// MCP-164: reopening an initialized database (OpenAuthority on every
+// executor request) checks the schema over the live connection instead of
+// starting sqlite3 per check.
+func TestReopenChecksSchemaOverCoprocess(t *testing.T) {
+	if !coprocessAllowed(t.TempDir()) {
+		t.Skip("coprocess not allowed here")
+	}
+	file := filepath.Join(t.TempDir(), "state.db")
+	if _, err := Open(file); err != nil {
+		t.Fatal(err)
+	}
+	c := coprocessFor(file, false)
+	before := c.calls
+	for i := 0; i < 3; i++ {
+		db, err := Open(file)
+		if err != nil || db.version != 1 {
+			t.Fatalf("reopen %d: %v", i, err)
+		}
+	}
+	if !c.alive() || c.calls-before != 9 {
+		t.Fatalf("reopen did not use the live sqlite3: alive=%v calls=%d", c.alive(), c.calls-before)
+	}
+}

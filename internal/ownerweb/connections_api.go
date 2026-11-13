@@ -210,6 +210,10 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 			fail("это не облако", http.StatusBadRequest)
 			return
 		}
+		if !storageQuick[c.ID] {
+			fail("для этого облака вход через rclone не работает — нужен мастер «Подключить»", http.StatusBadRequest)
+			return
+		}
 		link, err := cloudWeb.begin(c.ID)
 		if err != nil {
 			fail(err.Error(), http.StatusBadGateway)
