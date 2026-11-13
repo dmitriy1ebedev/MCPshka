@@ -24,11 +24,12 @@ type Snapshot struct {
 	ObservedAt time.Time `json:"observed_at"`
 }
 type Report struct {
-	RecoveryPointAge   Metric `json:"recovery_point_age_seconds"`
-	LastRestoreDrill   Metric `json:"last_restore_drill"`
-	IndependentCopies  Metric `json:"independent_copies"`
-	UnhealthySnapshots Metric `json:"unhealthy_snapshots"`
-	Availability       Metric `json:"current_remote_availability"`
+	OfflineRestore     *OfflineRestore `json:"offline_restore,omitempty"`
+	RecoveryPointAge   Metric          `json:"recovery_point_age_seconds"`
+	LastRestoreDrill   Metric          `json:"last_restore_drill"`
+	IndependentCopies  Metric          `json:"independent_copies"`
+	UnhealthySnapshots Metric          `json:"unhealthy_snapshots"`
+	Availability       Metric          `json:"current_remote_availability"`
 }
 
 func unknown(now time.Time) Metric {
@@ -42,7 +43,7 @@ func Read(ctx context.Context, db *statestore.DB, now time.Time) (Report, error)
 	return FromRecords(records, now), err
 }
 func FromRecords(records map[string][]byte, now time.Time) Report {
-	out := Report{unknown(now), unknown(now), unknown(now), unknown(now), unknown(now)}
+	out := Report{RecoveryPointAge: unknown(now), LastRestoreDrill: unknown(now), IndependentCopies: unknown(now), UnhealthySnapshots: unknown(now), Availability: unknown(now)}
 	var latest, drill time.Time
 	issues := []Snapshot{}
 	source := "state:backups/receipts"
@@ -54,14 +55,16 @@ func FromRecords(records map[string][]byte, now time.Time) Report {
 			continue
 		}
 		var r struct {
-			State        string    `json:"state"`
-			RestoreState string    `json:"restore_state"`
-			CreatedAt    time.Time `json:"created_at"`
-			VerifiedAt   time.Time `json:"restore_verified_at"`
-			Records      int64     `json:"restored_records"`
-			FileID       string    `json:"file_id"`
-			Size         int64     `json:"size_bytes"`
-			HTTPStatus   int       `json:"http_status"`
+			CiphertextSHA256 string    `json:"ciphertext_sha256"`
+			ArchiveSHA256    string    `json:"archive_sha256"`
+			State            string    `json:"state"`
+			RestoreState     string    `json:"restore_state"`
+			CreatedAt        time.Time `json:"created_at"`
+			VerifiedAt       time.Time `json:"restore_verified_at"`
+			Records          int64     `json:"restored_records"`
+			FileID           string    `json:"file_id"`
+			Size             int64     `json:"size_bytes"`
+			HTTPStatus       int       `json:"http_status"`
 		}
 		state := ""
 		if json.Unmarshal(raw, &r) != nil {
@@ -89,6 +92,10 @@ func FromRecords(records map[string][]byte, now time.Time) Report {
 		}
 		if r.CreatedAt.After(latest) {
 			latest = r.CreatedAt
+			out.OfflineRestore = nil
+			if validDigest(r.CiphertextSHA256) && validDigest(r.ArchiveSHA256) && r.Size <= offlineLimit {
+				out.OfflineRestore = &OfflineRestore{Schema: "mcpshka.offline-restore/v1", ReceiptRef: "state:" + key, FileID: r.FileID, CiphertextSHA256: r.CiphertextSHA256, ArchiveSHA256: r.ArchiveSHA256, SizeBytes: r.Size, SecretsProfileRequired: true, Steps: []string{"Скачать шифротекст по file_id с разрешённой rescue-машины", "Сверить размер и SHA-256 шифротекста", "Расшифровать отдельно разрешённым offline-ключом; ключ не экспортировать", "VerifyOffline: проверить хеш архива, пути, лимиты и обязательные файлы", "Проверить целостность SQLite и контрольные суммы записей в изолированном staging", "Production replay оставить на HOLD до отдельного разрешения и writer fence"}}
+			}
 		}
 		if r.VerifiedAt.After(drill) {
 			drill = r.VerifiedAt
