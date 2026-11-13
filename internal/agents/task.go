@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"mcpshka/internal/heavyqueue"
+	"mcpshka/internal/providers"
 )
 
 // TaskDir holds delegated agent tasks: <id>.prompt written by the MCPshka
@@ -27,6 +28,8 @@ var taskHeavyQueue = heavyqueue.Host()
 
 // Task is the durable record of one delegated agent session.
 type Task struct {
+	Quota      providers.Quota      `json:"quota"`
+	Identity   providers.Identity   `json:"identity"`
 	ResumeOf   string               `json:"resume_of,omitempty"`
 	ResumedBy  string               `json:"resumed_by,omitempty"`
 	ResumeAt   time.Time            `json:"resume_at,omitempty"`

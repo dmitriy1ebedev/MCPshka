@@ -5,22 +5,29 @@ import (
 	"os"
 	"time"
 
+	"mcpshka/internal/agents"
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/memory"
+	"mcpshka/internal/notify"
 	"mcpshka/internal/releasequeue"
+	"mcpshka/internal/rootbroker"
 )
 
 // registerReleaseQueue starts the autorelease watcher (internal/releasequeue)
 // once per production process; release_apply action=queue fills its queue.
 func registerReleaseQueue(r *toolRegistry, m *jobs.Manager, git *gitops.Service) {
 	if db := m.Database(); brokerclient.Enabled() && db != nil && releasequeue.Running.CompareAndSwap(false, true) {
-		w := &releasequeue.Watcher{DB: db, Log: m.AuditLogger(), Now: time.Now, Installed: installedVersion,
+		w := &releasequeue.Watcher{DB: db, Log: m.AuditLogger(), Now: time.Now, Installed: installedVersion, ProviderAuth: agents.Health,
 			Memory: func() (*memory.Store, error) { return memory.Open(m.StateDir()) },
 			Call: func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
 				return r.call(withRoute(ctx, "release_queue"), name, args)
 			}}
+		w.Challenges = func(ctx context.Context, c notify.AdminChallenge) (string, error) {
+			out, err := runAdminSession[rootbroker.AdminSessionView](ctx, "status", c.ID, c.Owner)
+			return out.State, err
+		}
 		w.Tidy = func(_ context.Context, branch string) []string { return tidyRelease(r, git, branch) }
 		go w.Run()
 	}

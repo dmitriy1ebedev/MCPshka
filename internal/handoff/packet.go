@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"mcpshka/internal/statestore"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -137,12 +138,48 @@ func Read(db *statestore.DB, id string) (Packet, error) {
 
 // ObserveAuthentication is called only by an authenticated provider adapter.
 func ObserveAuthentication(db *statestore.DB, provider string, ok bool, now time.Time) error {
-	if !ident.MatchString(provider) {
-		return errors.New("HANDOFF_INVALID_PROVIDER")
+	if !ident.MatchString(provider) || now.IsZero() {
+		return errors.New("HANDOFF_INVALID_PROVIDER_OBSERVATION")
 	}
-	raw, _ := json.Marshal(authObservation{ok, now.UTC()})
-	return db.Put("handoff/auth/"+provider, raw)
+	if db == nil {
+		return errors.New("HANDOFF_STATE_UNAVAILABLE")
+	}
+	key := "handoff/auth/" + provider
+	next, _ := json.Marshal(authObservation{ok, now.UTC()})
+	for range 4 {
+		raw, err := db.Get(key)
+		if errors.Is(err, os.ErrNotExist) {
+			raw, err = nil, nil
+		}
+		if err != nil {
+			return err
+		}
+		if len(raw) > 0 {
+			var old authObservation
+			if json.Unmarshal(raw, &old) != nil {
+				return errors.New("HANDOFF_CORRUPTED")
+			}
+			// A replayed task cannot undo a later revocation; revocation wins ties.
+			if old.ObservedAt.After(now) || old.ObservedAt.Equal(now) && (!old.Authenticated || ok) {
+				return nil
+			}
+		}
+		var changed bool
+		if len(raw) == 0 {
+			changed, err = db.PutIfAbsent(key, next)
+		} else {
+			changed, err = db.Replace(key, raw, next)
+		}
+		if err != nil {
+			return err
+		}
+		if changed {
+			return nil
+		}
+	}
+	return errors.New("HANDOFF_AUTH_CHANGED")
 }
+
 func Export(db *statestore.DB, id, provider string, now time.Time) (map[string]any, error) {
 	if !ident.MatchString(provider) {
 		return nil, errors.New("HANDOFF_INVALID_PROVIDER")

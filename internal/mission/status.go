@@ -2,6 +2,7 @@
 package mission
 
 import (
+	"mcpshka/internal/notify"
 	"os"
 	"path/filepath"
 	"sort"
@@ -44,6 +45,7 @@ type Item struct {
 }
 
 type Report struct {
+	notify.Progress
 	Mission                   *Snapshot   `json:"mission,omitempty"`
 	Missions                  []Reference `json:"missions,omitempty"`
 	MissionsTruncated         bool        `json:"missions_truncated,omitempty"`

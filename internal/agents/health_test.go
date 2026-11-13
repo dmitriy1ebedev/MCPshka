@@ -17,7 +17,7 @@ func TestHealthProviderQuotaAndAuthorizationAreIndependent(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := Health(context.Background(), now)
-	if got[0].Quota.State != "degraded" || got[0].Authorization.State != "unknown" || got[1].State != "unknown" {
+	if got[0].Identity.Quota.State != "EXHAUSTED" || got[0].Identity.Quota.ResetAt == nil || got[0].Quota.State != "degraded" || got[0].Authorization.State != "unknown" || got[1].State != "unknown" {
 		t.Fatalf("quota or missing auth looks healthy: %+v", got)
 	}
 	if err := saveTask(Task{ID: "aaaaaaaaaaaaaaaa", Agent: Codex, State: "done", FinishedAt: now}); err != nil {

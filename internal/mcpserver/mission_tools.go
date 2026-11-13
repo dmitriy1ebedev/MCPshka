@@ -375,7 +375,7 @@ func registerMissionTools(r *toolRegistry, s *missionReader, controllers ...*mis
 				}
 			}
 		}
-		return nil, out, err
+		return nil, mission.WithProgress(out), err
 	})
 }
 

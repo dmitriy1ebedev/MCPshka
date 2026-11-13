@@ -16,6 +16,7 @@ type Reference struct {
 	ID   string `json:"id"`
 }
 type Progress struct {
+	CheckpointRef    string    `json:"checkpoint_ref"`
 	PlannedStep      string    `json:"planned_step"`
 	ObservedState    string    `json:"observed_state"`
 	HoldReason       string    `json:"hold_reason"`
@@ -76,7 +77,7 @@ func Deliver(ctx context.Context, db *statestore.DB, key string, sender Sender, 
 		e.Delivery = &Delivery{State: "pending"}
 	}
 	d := e.Delivery
-	if d.State == "delivered" || d.State == "cancelled" || d.State == "UNKNOWN" || d.State == "sending" || d.Attempts >= 3 || now.Before(d.NextAt) {
+	if d.State == "delivered" || d.State == "sent" || d.State == "cancelled" || d.State == "UNKNOWN" || d.State == "sending" || d.Attempts >= 3 || now.Before(d.NextAt) {
 		return nil
 	}
 	d.State = "sending"
@@ -91,7 +92,11 @@ func Deliver(ctx context.Context, db *statestore.DB, key string, sender Sender, 
 		state = "UNKNOWN"
 	}
 	d.State = state
+	if state == "delivered" {
+		d.State = "sent"
+	}
 	if state == "not_delivered" {
+		d.State = "failed"
 		d.NextAt = now.Add(time.Duration(1<<uint(d.Attempts)) * time.Minute)
 	}
 	next, _ := json.Marshal(e)

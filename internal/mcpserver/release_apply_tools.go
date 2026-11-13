@@ -12,6 +12,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/authn"
+	"mcpshka/internal/notify"
 	"mcpshka/internal/releasequeue"
 	"mcpshka/internal/statestore"
 	"mcpshka/internal/unitbus"
@@ -48,6 +49,7 @@ type ReleaseApplyStatusInput struct {
 }
 
 type ReleaseApplyStatusOutput struct {
+	notify.Progress
 	Version   string `json:"version"`
 	Unit      string `json:"unit"`
 	UnitState string `json:"unit_state" jsonschema:"systemd ActiveState/Result of the apply unit; inactive/unknown once collected."`
@@ -81,6 +83,9 @@ func installedVersion(ctx context.Context) string {
 	}
 	return h.Version
 }
+
+var releaseInstalledVersion = installedVersion
+var releaseUnitOutput = unitbus.Output
 
 func registerReleaseApplyTools(r *toolRegistry, db *statestore.DB) {
 	closed, destructive := false, false
@@ -116,10 +121,10 @@ func registerReleaseApplyTools(r *toolRegistry, db *statestore.DB) {
 		if !releaseApplyVersion.MatchString(in.Version) {
 			return nil, ReleaseApplyStatusOutput{}, errors.New("version must look like 0.1.173")
 		}
-		out := ReleaseApplyStatusOutput{Version: in.Version, Unit: releaseApplyUnitName(in.Version), Installed: installedVersion(ctx), UnitState: "unknown"}
+		out := ReleaseApplyStatusOutput{Version: in.Version, Unit: releaseApplyUnitName(in.Version), Installed: releaseInstalledVersion(ctx), UnitState: "unknown"}
 		show, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		if raw, err := unitbus.Output(show, "show", "--property=ActiveState,Result", "--value", out.Unit+".service"); err == nil {
+		if raw, err := releaseUnitOutput(show, "show", "--property=ActiveState,Result", "--value", out.Unit+".service"); err == nil {
 			out.UnitState = strings.Join(strings.Fields(string(raw)), "/")
 		}
 		if q, err := releasequeue.Read(ctx, db, releasequeue.StatusInput{Version: in.Version}); err == nil && len(q.Releases) > 0 {
@@ -136,6 +141,7 @@ func registerReleaseApplyTools(r *toolRegistry, db *statestore.DB) {
 		default:
 			out.State = "NOT_STARTED"
 		}
+		out.Progress = releasequeue.ProgressOf(out.Queue, out.State, time.Now().UTC())
 		return nil, out, nil
 	})
 }

@@ -6,17 +6,22 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"mcpshka/internal/agents"
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/providers"
 )
 
 type ProvidersStatusResult struct {
-	Providers   []providers.Status `json:"providers"`
-	Unsupported []providers.Policy `json:"unsupported"`
+	Agents      []agents.ProviderHealth `json:"agents"`
+	Providers   []providers.Status      `json:"providers"`
+	Unsupported []providers.Policy      `json:"unsupported"`
 	// BrokerCircuit is the root-broker transport breaker (MCP-070): OPEN
 	// means privileged calls fail fast with BROKER_CIRCUIT_OPEN.
 	BrokerCircuit brokerclient.BreakerState `json:"broker_circuit"`
 }
+
+var providersSnapshot = providers.Snapshot
+var agentProviderHealth = agents.Health
 
 func registerProvidersTool(r *toolRegistry) {
 	closed := false
@@ -27,6 +32,6 @@ func registerProvidersTool(r *toolRegistry) {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, ProvidersStatusResult, error) {
 		ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 		defer cancel()
-		return nil, ProvidersStatusResult{Providers: providers.Snapshot(ctx), Unsupported: providers.Unsupported, BrokerCircuit: brokerclient.Breaker()}, nil
+		return nil, ProvidersStatusResult{Providers: providersSnapshot(ctx), Agents: agentProviderHealth(ctx, time.Now().UTC()), Unsupported: providers.Unsupported, BrokerCircuit: brokerclient.Breaker()}, nil
 	})
 }

@@ -21,8 +21,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"mcpshka/internal/agents"
 	"mcpshka/internal/audit"
 	"mcpshka/internal/authn"
+	"mcpshka/internal/handoff"
 	"mcpshka/internal/memory"
 	"mcpshka/internal/notify"
 	"mcpshka/internal/statestore"
@@ -221,10 +223,13 @@ func Load(ctx context.Context, db *statestore.DB) ([]Item, error) {
 }
 
 type Watcher struct {
-	DB     *statestore.DB
-	Memory memory.Opener
-	Log    *audit.Logger
-	Now    func() time.Time
+	ProviderAuth func(context.Context, time.Time) []agents.ProviderHealth
+	Challenges   func(context.Context, notify.AdminChallenge) (string, error)
+	Sender       notify.Sender
+	DB           *statestore.DB
+	Memory       memory.Opener
+	Log          *audit.Logger
+	Now          func() time.Time
 	// Call invokes one MCPshka tool through its full wrapper.
 	Call func(ctx context.Context, name string, args map[string]any) (map[string]any, error)
 	// Installed reads the running controller version.
@@ -249,7 +254,16 @@ func (w *Watcher) Tick(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	if w.DB != nil {
+		if w.ProviderAuth != nil {
+			for _, h := range w.ProviderAuth(ctx, w.Now()) {
+				if (h.Authorization.State == "ok" || h.Authorization.State == "degraded") && h.Authorization.ObservedAt != nil {
+					_ = handoff.ObserveAuthentication(w.DB, h.Name, h.Authorization.State == "ok", *h.Authorization.ObservedAt)
+				}
+			}
+		}
 		_ = notify.ObserveBackups(ctx, w.DB, w.Now())
+		_ = notify.PollChallenges(ctx, w.DB, w.Challenges, w.Now())
+		_ = notify.DeliverPending(ctx, w.DB, w.Sender, w.Now())
 	}
 	items, err := Load(ctx, w.DB)
 	if err != nil {

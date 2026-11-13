@@ -12,11 +12,14 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"mcpshka/internal/agents"
+	"mcpshka/internal/gitops"
+	"mcpshka/internal/jobs"
 	"mcpshka/internal/systeminfo"
 )
 
 // hostBootTime is swapped by tests.
 var hostBootTime = systeminfo.BootTime
+var agentTaskRead = agents.ReadTask
 
 type AgentTaskInput struct {
 	SessionID      string `json:"admin_session_id" jsonschema:"Active Face ID window."`
@@ -46,7 +49,7 @@ type AgentTaskStatusInput struct {
 	ID string `json:"id" jsonschema:"Task id from agent_task."`
 }
 
-func registerAgentTools(r *toolRegistry) {
+func registerAgentTools(r *toolRegistry, managers ...*jobs.Manager) {
 	closed, nonDestructive := false, false
 	addTool(r, &mcp.Tool{
 		Name:        "agent_task",
@@ -105,8 +108,21 @@ func registerAgentTools(r *toolRegistry) {
 		Description: "State of a delegated agent task: QUEUED (reason and position in the host heavy-task queue), running, done, failed, quota (with reset time) unknown (reconcile its unit before any resume) or interrupted (killed by a host reboot; next_action says how to resume), plus the output tail.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in AgentTaskStatusInput) (*mcp.CallToolResult, agents.Task, error) {
-		t, err := agents.ReadTask(in.ID)
-		return nil, agents.MarkInterrupted(t, hostBootTime()), err
+		t, err := agentTaskRead(in.ID)
+		if t.State == "done" {
+			var git *gitops.Service
+			var proof func(string, string) (bool, string)
+			if len(managers) > 0 && managers[0] != nil {
+				m := managers[0]
+				git = gitops.New(m.Policy())
+				proof = func(root, head string) (bool, string) {
+					j, ok := m.SealedTestEvidence(root, head)
+					return ok && j.State == jobs.Done && j.ExitCode != nil && *j.ExitCode == 0, j.ID
+				}
+			}
+			t = agents.VerifyCompletion(t, git, proof)
+		}
+		return nil, agents.WithProvider(agents.MarkInterrupted(t, hostBootTime()), time.Now().UTC()), err
 	})
 	addTool(r, &mcp.Tool{
 		Name:        "agent_task_list",

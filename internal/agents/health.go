@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mcpshka/internal/healthlayer"
+	"mcpshka/internal/providers"
 )
 
 const providerEvidenceTTL = 5 * time.Minute
@@ -25,10 +26,11 @@ type HealthSignal struct {
 }
 
 type ProviderHealth struct {
-	Name          string       `json:"name"`
-	State         string       `json:"state"`
-	Authorization HealthSignal `json:"authorization"`
-	Quota         HealthSignal `json:"quota"`
+	Identity      providers.Identity `json:"identity"`
+	Name          string             `json:"name"`
+	State         string             `json:"state"`
+	Authorization HealthSignal       `json:"authorization"`
+	Quota         HealthSignal       `json:"quota"`
 }
 
 // Health reads bounded local task evidence only. A completed authenticated turn
@@ -36,7 +38,8 @@ type ProviderHealth struct {
 func Health(ctx context.Context, now time.Time) []ProviderHealth {
 	guide := &healthlayer.Action{Tool: "mcpshka_guide", Args: json.RawMessage(`{"topic":"providers"}`), Approval: "none"}
 	unknown := HealthSignal{State: "unknown", MaxAgeMS: providerEvidenceTTL.Milliseconds(), Source: "no_verified_evidence", NextSafeAction: guide}
-	out := []ProviderHealth{{Name: Codex, State: "unknown", Authorization: unknown, Quota: unknown}, {Name: Claude, State: "unknown", Authorization: unknown, Quota: unknown}}
+	identity := func(name string) providers.Identity { return WithProvider(Task{Agent: name}, now).Identity }
+	out := []ProviderHealth{{Name: Codex, Identity: identity(Codex), State: "unknown", Authorization: unknown, Quota: unknown}, {Name: Claude, Identity: identity(Claude), State: "unknown", Authorization: unknown, Quota: unknown}}
 	dir, err := os.Open(taskDir)
 	if err != nil {
 		return out
@@ -48,7 +51,7 @@ func Health(ctx context.Context, now time.Time) []ProviderHealth {
 	}
 	for _, entry := range entries {
 		if ctx.Err() != nil {
-			return []ProviderHealth{{Name: Codex, State: "unknown", Authorization: unknown, Quota: unknown}, {Name: Claude, State: "unknown", Authorization: unknown, Quota: unknown}}
+			return []ProviderHealth{{Name: Codex, Identity: identity(Codex), State: "unknown", Authorization: unknown, Quota: unknown}, {Name: Claude, Identity: identity(Claude), State: "unknown", Authorization: unknown, Quota: unknown}}
 		}
 		id := strings.TrimSuffix(entry.Name(), ".json")
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || !ValidTaskID(id) {
@@ -91,6 +94,7 @@ func Health(ctx context.Context, now time.Time) []ProviderHealth {
 			out[i].Authorization.NextSafeAction = nil
 		}
 		if task.State == "quota" && newer(out[i].Quota) {
+			out[i].Identity = WithProvider(task, now).Identity
 			out[i].Quota = observe("degraded")
 			if !task.ResetAt.IsZero() && !task.ResetAt.After(now) {
 				out[i].Quota.State = "stale"

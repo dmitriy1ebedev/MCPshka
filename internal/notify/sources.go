@@ -53,5 +53,5 @@ func ObserveBackups(ctx context.Context, db *statestore.DB, now time.Time) error
 	}
 	age, known := report.RecoveryPointAge.Value.(int64)
 	healthy := known && age <= int64(26*time.Hour/time.Second)
-	return Record(db, Event{Key: "backup/freshness", Severity: "WARNING", Message: "Резервная копия устарела или её проверка неизвестна", Source: report.RecoveryPointAge.Source}, healthy, now)
+	return Record(db, Event{Key: "backup/freshness", Severity: "WARNING", Message: "Резервная копия устарела или её проверка неизвестна", Source: report.RecoveryPointAge.Source, Ref: &Reference{"checkpoint", report.RecoveryPointAge.Source}, SourceObservedAt: &now, NextSafeAction: "health_snapshot"}, healthy, now)
 }

@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mcpshka/internal/notify"
 	"mcpshka/internal/ownerweb"
+	"mcpshka/internal/statestore"
 	"os"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/audit"
@@ -129,7 +132,7 @@ func runAdminSession[T any](ctx context.Context, args ...string) (T, error) {
 	return out, nil
 }
 
-func registerAdminSessionTools(r *toolRegistry, files *filesystem.Service) {
+func registerAdminSessionTools(r *toolRegistry, files *filesystem.Service, db *statestore.DB) {
 	registerAdminArchiveTools(r)
 	registerCodexSessionCreateTools(r)
 	closed := false
@@ -188,6 +191,9 @@ func registerAdminSessionTools(r *toolRegistry, files *filesystem.Service) {
 			// Short link: phone terminals wrap the full ID and open only part of it.
 			out.URL = prepared.ApprovalURL
 			out.ChallengeExpiresAt = prepared.ExpiresAt
+			if expiry, err := time.Parse(time.RFC3339Nano, prepared.ExpiresAt); err == nil {
+				_ = notify.TrackAdmin(db, out.SessionID, owner, expiry)
+			}
 		}
 		return nil, out, nil
 	})

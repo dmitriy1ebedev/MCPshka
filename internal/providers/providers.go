@@ -46,11 +46,13 @@ type Signals struct {
 // Status is a policy with a bounded live probe.
 type Status struct {
 	Policy
-	Reachable string  `json:"reachable"` // yes, no, unknown (network only; compatibility)
-	Detail    string  `json:"detail,omitempty"`
-	Signals   Signals `json:"signals"`
-	Readiness string  `json:"readiness"` // CONNECTED only when all six signals are yes
-	Optional  bool    `json:"optional"`  // an optional site never makes MCPshka unhealthy
+	Identity  Identity `json:"identity"`
+	Quota     Quota    `json:"quota"`
+	Reachable string   `json:"reachable"` // yes, no, unknown (network only; compatibility)
+	Detail    string   `json:"detail,omitempty"`
+	Signals   Signals  `json:"signals"`
+	Readiness string   `json:"readiness"` // CONNECTED only when all six signals are yes
+	Optional  bool     `json:"optional"`  // an optional site never makes MCPshka unhealthy
 }
 
 // Unsupported lists integrations that are explicitly not implemented.
@@ -230,5 +232,10 @@ func snapshot(ctx context.Context, probes map[string]probe) []Status {
 		}(i, pr)
 	}
 	wg.Wait()
+	for i := range out {
+		s := &out[i]
+		s.Quota = ObservedQuota(nil, nil, time.Time{}, "", now)
+		s.Identity = Identity{ID: s.Name, Kind: "execution", Trust: "UNTRUSTED", Capabilities: []string{"ci"}, Authenticated: s.Signals.Authenticated, Health: s.Signals.NetworkReachable, Quota: s.Quota}
+	}
 	return out
 }

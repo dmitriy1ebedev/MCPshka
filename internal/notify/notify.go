@@ -101,6 +101,7 @@ func Record(db *statestore.DB, e Event, recovered bool, now time.Time) error {
 		}
 		if len(raw) > 0 && !old.Closed {
 			if e.SourceObservedAt != nil && (old.SourceObservedAt == nil || !e.SourceObservedAt.Before(*old.SourceObservedAt)) {
+				old.Ref = e.Ref
 				old.SourceObservedAt = e.SourceObservedAt
 				old.Progress = e.Progress
 				old.NextSafeAction = e.NextSafeAction
@@ -120,6 +121,13 @@ func Record(db *statestore.DB, e Event, recovered bool, now time.Time) error {
 			e.ObservedAt = now.UTC()
 			e.Closed = false
 			e.Quiet = quiet.Active(now)
+			e.Delivery = &Delivery{State: "pending"}
+		}
+		if e.Delivery == nil {
+			e.Delivery = &Delivery{State: "pending"}
+			if e.Closed {
+				e.Delivery.State = "cancelled"
+			}
 		}
 		next, err := json.Marshal(e)
 		if err != nil {

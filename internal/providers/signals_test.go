@@ -43,7 +43,7 @@ func TestProviderHTTP200IsNotConnected(t *testing.T) {
 	}
 	all := snapshot(context.Background(), map[string]probe{})
 	for _, st := range all {
-		if st.Readiness == "" || st.Signals.NetworkReachable.ObservedAt.IsZero() || (st.Name != "h96") != st.Optional {
+		if st.Identity.ID != st.Name || st.Identity.Quota.State != "UNKNOWN" || st.Quota.State != "UNKNOWN" || st.Readiness == "" || st.Signals.NetworkReachable.ObservedAt.IsZero() || (st.Name != "h96") != st.Optional {
 			t.Fatalf("unprobed site must be explicit UNKNOWN and optional: %+v", st)
 		}
 	}
