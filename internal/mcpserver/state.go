@@ -7,10 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/backupreport"
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
 	"strings"
+	"time"
 )
 
 type StateBackupInput struct {
@@ -68,6 +70,13 @@ func registerStateTools(registry *toolRegistry, m *jobs.Manager, store *idempote
 	})
 	addTool(registry, &mcp.Tool{Name: "state_backup_status", Description: "Probe a durable backup receipt including remote ID, checksum and verified restoration. No archive contents or credentials.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in StateBackupIDInput) (*mcp.CallToolResult, map[string]any, error) {
 		out, err := stateBackupCall(ctx, "probe", in.BackupID)
+		if err == nil {
+			recovery, readErr := backupreport.Read(ctx, m.Database(), time.Now().UTC())
+			if readErr != nil {
+				return nil, out, readErr
+			}
+			out["recovery"] = recovery
+		}
 		return nil, out, err
 	})
 	addTool(registry, &mcp.Tool{Name: "state_restore_verify", Description: "Download/decrypt a previously verified backup into a fresh isolated temporary destination, validate SQLite records, then clean up. Never replaces live state. A required retry key identifies one isolated verification attempt; probe state_backup_status.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in StateRestoreInput) (*mcp.CallToolResult, map[string]any, error) {

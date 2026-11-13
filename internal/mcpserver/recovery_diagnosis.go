@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/authn"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/jobs"
@@ -104,6 +105,7 @@ func recoveryDiagnosis(ctx context.Context, m *jobs.Manager, s *projectlease.Ser
 	}
 	out = RecoveryDiagnosisResult{Trust: "UNTRUSTED", CapturedAt: time.Now().UTC(), Root: root, JobID: in.JobID, ExperienceState: "not_requested"}
 	facts := recoverydiagnosis.Evidence{JobKnown: true, JobState: "not_requested"}
+	_, facts.Authenticated = authn.IdentityFromContext(ctx)
 	out.Revision, e = git.Revision(root)
 	if e != nil {
 		facts.CheckpointIncomplete = true
@@ -116,6 +118,7 @@ func recoveryDiagnosis(ctx context.Context, m *jobs.Manager, s *projectlease.Ser
 	} else {
 		facts.LeaseHeld = lease.Held
 		facts.OwnerVerified = lease.OwnerLiveness == "verified"
+		facts.LegacyOwnerUnbound = lease.Held && lease.ExecutionID == "" && lease.OwnerStartTicks == 0
 		facts.StaleHeartbeat = lease.ReconciliationRequired
 	}
 	activity := m.ProjectActivity(root, 16)
@@ -125,8 +128,11 @@ func recoveryDiagnosis(ctx context.Context, m *jobs.Manager, s *projectlease.Ser
 	if activity.UnknownCount > 0 {
 		facts.JobKnown = false
 	}
-	pending, e := deploy.New(m.Policy(), filepath.Join(filepath.Dir(m.StateDir()), "deploys")).Pending()
-	facts.DeploymentUnverified = pending || e != nil
+	reconciled, e := deploy.New(m.Policy(), filepath.Join(filepath.Dir(m.StateDir()), "deploys")).Reconcile()
+	facts.DeploymentUnverified = reconciled.Pending || e != nil
+	for _, d := range reconciled.Deployments {
+		facts.HistoricalDeployUnknown = facts.HistoricalDeployUnknown || d.ReasonCode == "PERMANENTLY_RETIRED_OUTCOME_UNKNOWN"
+	}
 	if claim, e := workflow.New(m).ProjectClaim(root); e != nil {
 		facts.CheckpointIncomplete = true
 		out.Warnings = append(out.Warnings, "workflow_authority_unverified")

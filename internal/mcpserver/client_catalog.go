@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/catalogdigest"
 	"mcpshka/internal/healthlayer"
 )
 
@@ -207,9 +208,10 @@ const clientCatalogFresh = 72 * time.Hour
 var clientCatalogNow = time.Now
 
 type ClientCatalogStatus struct {
-	ServerTools int                 `json:"server_tools"`
-	Clients     []ClientCatalogView `json:"clients"`
-	NextAction  string              `json:"next_action"`
+	CatalogSHA256 string              `json:"catalog_sha256"`
+	ServerTools   int                 `json:"server_tools"`
+	Clients       []ClientCatalogView `json:"clients"`
+	NextAction    string              `json:"next_action"`
 }
 
 func (c *clientCatalog) view(e *ClientCatalogEntry, current []string, schemas ...map[string]string) ClientCatalogView {
@@ -383,6 +385,9 @@ func registerClientCatalogTool(r *toolRegistry) {
 		Description: "Which MCP clients (ChatGPT, Claude, Codex…) fetched tools/list, when, and which tools each client's last listing lacks. Use it to prove a connector refresh worked or to see why a chat agent cannot find a tool.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, _ EmptyInput) (*mcp.CallToolResult, ClientCatalogStatus, error) {
-		return nil, r.clients.status(r.snapshotRegistry().exposedNames(), r.capabilitySchemas()), nil
+		view := r.snapshotRegistry()
+		out := r.clients.status(view.exposedNames(), view.schemas())
+		out.CatalogSHA256 = catalogdigest.Hash(view.catalog)
+		return nil, out, nil
 	})
 }

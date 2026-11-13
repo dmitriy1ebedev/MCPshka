@@ -9,18 +9,22 @@ import (
 
 	"mcpshka/internal/healthlayer"
 	"mcpshka/internal/heavyqueue"
+	"mcpshka/internal/notify"
 	"mcpshka/internal/ownerweb"
 	"mcpshka/internal/portal"
+	"mcpshka/internal/statestore"
 )
 
 type OwnerPortalResult struct {
-	Indicators []portal.Indicator `json:"indicators"`
-	Links      []portal.Link      `json:"links"`
-	CapturedAt time.Time          `json:"captured_at"`
+	Events      []notify.Event     `json:"events"`
+	EventsState string             `json:"events_state"`
+	Indicators  []portal.Indicator `json:"indicators"`
+	Links       []portal.Link      `json:"links"`
+	CapturedAt  time.Time          `json:"captured_at"`
 }
 
 // MCP-072/078: one-screen owner readiness and valid entry links.
-func registerOwnerPortal(r *toolRegistry, collector *healthlayer.Collector) {
+func registerOwnerPortal(r *toolRegistry, collector *healthlayer.Collector, db *statestore.DB) {
 	closed := false
 	addTool(r, &mcp.Tool{
 		Name:        "owner_portal",
@@ -28,6 +32,12 @@ func registerOwnerPortal(r *toolRegistry, collector *healthlayer.Collector) {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, OwnerPortalResult, error) {
 		out := OwnerPortalResult{CapturedAt: time.Now().UTC()}
+		var eventErr error
+		out.Events, eventErr = notify.Open(ctx, db)
+		out.EventsState = "OBSERVED"
+		if eventErr != nil {
+			out.EventsState = "UNKNOWN"
+		}
 		var sources []portal.SourceState
 		if collector != nil {
 			if rep, err := collector.Read(ctx); err == nil {

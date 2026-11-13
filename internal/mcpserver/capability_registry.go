@@ -24,6 +24,7 @@ import (
 	"mcpshka/internal/agentguide"
 	"mcpshka/internal/authn"
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/catalogdigest"
 	"mcpshka/internal/codemode"
 	"mcpshka/internal/toolstats"
 )
@@ -31,6 +32,7 @@ import (
 const capabilityInstructions = agentguide.DevelopmentInstructions + "\nAI agents: read mcpshka_guide topic=rules once per session (Russian operating rules: do not stop for progress reports, take verdicts from phase_gate/host_triage, retry lost replies with the same idempotency_key, wait for tests with job_wait). Start with capabilities_bootstrap for a compact authorized server catalog, then tool_resolve(goal) for exact schemas. These tools do not execute a plan. Server registration does not prove client exposure, provider authentication or approval; ready/backend_healthy come from observed health and self-tests (capability_selftest, capability_preflight before a roadmap step). If a needed tool is missing from this client's tools/list (stale or truncated snapshot, CLIENT_SCHEMA_STALE), call it through tool_invoke(name, arguments) with the schema from tool_resolve; if tool_invoke is missing too, call exec_start command=mcpshka args=[\"tool-invoke\",\"<name>\",\"<arguments JSON>\"] and read the result with job_output (also args [\"guide\",\"rules\"] and [\"resolve\",\"<goal>\"]); refreshing the connector is optional."
 
 type CapabilityBootstrap struct {
+	CatalogSHA256       string             `json:"catalog_sha256"`
 	DeniedCount         int                `json:"denied_count"`
 	Denied              []CapabilityDenied `json:"denied,omitempty"`
 	DeniedInventoryTool string             `json:"denied_inventory_tool,omitempty"`
@@ -208,6 +210,7 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 			return nil, CapabilityBootstrap{}, err
 		}
 		out := CapabilityBootstrap{ServerVersion: Version, BuildSHA256: build, Revision: revision, RegisteredCount: len(view.catalog), Categories: map[string]int{}, ClientExposed: "unknown", BackendHealthy: "unknown", ProviderAuthenticated: "unknown", Instructions: capabilityInstructions, CapturedAt: time.Now().UTC().Format(time.RFC3339)}
+		out.CatalogSHA256 = catalogdigest.Hash(view.catalog)
 		out.Readiness = map[string]int{}
 		for _, t := range view.catalog {
 			if r.capabilityAvailable(ctx, t) {
