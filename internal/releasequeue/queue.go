@@ -24,6 +24,7 @@ import (
 	"mcpshka/internal/audit"
 	"mcpshka/internal/authn"
 	"mcpshka/internal/memory"
+	"mcpshka/internal/notify"
 	"mcpshka/internal/statestore"
 )
 
@@ -199,6 +200,7 @@ func Mutate(db *statestore.DB, identity authn.Identity, in Input, now time.Time)
 	} else if err := db.Put(key, next); err != nil {
 		return View{}, err
 	}
+	_ = notify.Release(db, it.Version, it.Stage, it.Detail, now)
 	return it.view(), nil
 }
 
@@ -246,6 +248,9 @@ func (w *Watcher) Run() {
 func (w *Watcher) Tick(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
+	if w.DB != nil {
+		_ = notify.ObserveBackups(ctx, w.DB, w.Now())
+	}
 	items, err := Load(ctx, w.DB)
 	if err != nil {
 		return
@@ -262,8 +267,11 @@ func (w *Watcher) Tick(ctx context.Context) {
 		next := it
 		w.step(ctx, &next)
 		raw, _ := json.Marshal(next)
-		if ok, _ := w.DB.Replace(key, before, raw); ok && next.Stage != it.Stage {
-			w.announce(ctx, &next)
+		if ok, _ := w.DB.Replace(key, before, raw); ok {
+			_ = notify.Release(w.DB, next.Version, next.Stage, next.Detail, w.Now())
+			if next.Stage != it.Stage {
+				w.announce(ctx, &next)
+			}
 		}
 		return
 	}
