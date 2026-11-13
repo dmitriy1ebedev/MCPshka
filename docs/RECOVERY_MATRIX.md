@@ -15,6 +15,9 @@
 | Stale accepted/deployment_pending | deploy/TestReconcileSurvivesRestartWithoutReplayingOrClearingStaleAccepted | исходный deployment ID; UNKNOWN остаётся pending |
 | Lease conflict | workflow/TestProfileDriftAndOtherWriterAreRejected | worktree writer claim; второй writer отклонён |
 | Неполные metadata | rootbroker/TestCodexIncompleteMetadataKeepsKnownIDAcrossRestart | intent и IDENTIFIED/HELD; known-ID HOLD после cold read |
+| Потерян ответ установки + cold tick | releasequeue/TestReleaseQueueLostApplyReplyColdTickNeverRepeatsInstall | исходный install, APPLYING; второй apply не вызывается |
+| Потерян ответ job launch + restart | jobs/TestExternalLostStartDurableRestartNoReplay | исходный job binding; создание не повторяется |
+| Restart lease | projectlease/TestTrackedLeaseHeartbeatSurvivesRestart | тот же holder/generation; чужой token не получает writer |
 | Потерян ответ create | rootbroker/TestCodexUnknownReplyAndProbeFailureNeverReplayCreation | исходный intent и CLAIMED/HELD; UNKNOWN без заменяющего create |
 
 Парный rollback проверяется настоящим helper на фейковых файлах и процессах,
