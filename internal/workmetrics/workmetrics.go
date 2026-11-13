@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mcpshka/internal/statestore"
+	"mcpshka/internal/toolstats"
 )
 
 const (
@@ -39,19 +40,21 @@ type Stranded struct {
 }
 
 type Work struct {
-	At              time.Time      `json:"at"`
-	Missions        Missions       `json:"missions"`
-	StrandedLeases  []Stranded     `json:"stranded_leases"`
-	StuckUnknown    int            `json:"stuck_unknown"`
-	StuckOperations map[string]int `json:"stuck_by_operation,omitempty"`
-	Source          string         `json:"source"`
-	Complete        bool           `json:"complete"`
-	Note            string         `json:"note,omitempty"`
+	Outcomes        Outcomes            `json:"outcomes"`
+	Discoverability toolstats.Discovery `json:"discoverability"`
+	At              time.Time           `json:"at"`
+	Missions        Missions            `json:"missions"`
+	StrandedLeases  []Stranded          `json:"stranded_leases"`
+	StuckUnknown    int                 `json:"stuck_unknown"`
+	StuckOperations map[string]int      `json:"stuck_by_operation,omitempty"`
+	Source          string              `json:"source"`
+	Complete        bool                `json:"complete"`
+	Note            string              `json:"note,omitempty"`
 }
 
 // Compute reads the live state store once per prefix within ctx.
 func Compute(ctx context.Context, db *statestore.DB, now time.Time) Work {
-	w := Work{At: now, StrandedLeases: []Stranded{}, Source: "MCPshka state store (missions/, leases/, idempotency/) read now", Complete: true}
+	w := Work{Outcomes: outcomes(ctx, db, now), At: now, StrandedLeases: []Stranded{}, Source: "MCPshka state store (missions/, leases/, idempotency/) read now", Complete: true}
 	if db == nil {
 		w.Complete, w.Note = false, "state store is not SQLite on this host"
 		return w

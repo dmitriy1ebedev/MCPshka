@@ -91,6 +91,11 @@ func registerToolUsage(r *toolRegistry, db *statestore.DB) {
 		out.Overall = toolstats.Summarize(usage)
 		wctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		out.Work = workmetrics.Compute(wctx, db, time.Now())
+		out.Work.Discoverability = toolstats.Default.Discovery(time.Now())
+		if r.clients != nil {
+			h := r.clients.health(view.exposedNames(), view.schemas(), view.revision)
+			out.Work.Discoverability.SchemaStale = h.ClientRefreshNeeded
+		}
 		cancel()
 		if len(usage) > limit {
 			usage = usage[:limit]

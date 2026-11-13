@@ -59,14 +59,16 @@ type Usage struct {
 }
 
 type Stats struct {
-	mu      sync.Mutex
-	started time.Time
-	tools   map[string]*toolCounters
-	spans   []Span
-	next    int
-	path    string
-	ledger  ledger
-	dirty   bool
+	resolutions          []resolution
+	resolutionsTruncated bool
+	mu                   sync.Mutex
+	started              time.Time
+	tools                map[string]*toolCounters
+	spans                []Span
+	next                 int
+	path                 string
+	ledger               ledger
+	dirty                bool
 }
 
 func New(now time.Time) *Stats { return &Stats{started: now, tools: map[string]*toolCounters{}} }
@@ -83,6 +85,7 @@ func (s *Stats) Record(tool, route string, start time.Time, d time.Duration, fai
 		c = &toolCounters{ring: make([]int64, 0, ringPerTool)}
 		s.tools[tool] = c
 	}
+	s.useResolution(tool, start)
 	c.calls++
 	if failed {
 		c.errors++

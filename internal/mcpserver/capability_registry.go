@@ -258,6 +258,13 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 			return nil, ToolResolveResult{Code: "CATALOG_DELTA", Catalog: &delta}, err
 		}
 		out, err := r.resolveCapabilities(ctx, in)
+		if err == nil {
+			names := []string{}
+			for _, c := range out.Candidates {
+				names = append(names, c.Name)
+			}
+			toolstats.Default.Resolution(names, time.Now())
+		}
 		return nil, out, err
 	})
 	registerCapabilityInventory(r)
