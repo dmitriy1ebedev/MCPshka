@@ -16,23 +16,23 @@ func Release(db *statestore.DB, version, stage, detail string, now time.Time) er
 	src := "release_queue/" + version
 	closeKey := func(k string) error { return Record(db, Event{Key: key + k, Severity: "INFO"}, true, now) }
 	if strings.HasPrefix(detail, "waiting for an active Face ID window") {
-		return Record(db, Event{Key: key + "BLOCKED", Severity: "BLOCKED", Message: "Автовыпуск " + version + " ждёт Face ID", Source: src}, false, now)
+		return Record(db, Event{Key: key + "BLOCKED", Severity: "BLOCKED", Message: "Автовыпуск " + version + " ждёт Face ID", Source: src, Ref: &Reference{"release", version}, SourceObservedAt: &now, NextSafeAction: "release_queue_status", Progress: &Progress{PlannedStep: stage, ObservedState: stage, HoldReason: detail, SafeParallelWork: "independent_worktree", Freshness: now}}, false, now)
 	}
 	if err := closeKey("BLOCKED"); err != nil {
 		return err
 	}
 	switch stage {
 	case "QUEUED":
-		return Record(db, Event{Key: key + "START", Severity: "INFO", Message: "Автовыпуск " + version + " начат", Source: src}, false, now)
+		return Record(db, Event{Key: key + "START", Severity: "INFO", Message: "Автовыпуск " + version + " начат", Source: src, Ref: &Reference{"release", version}, SourceObservedAt: &now, NextSafeAction: "release_queue_status", Progress: &Progress{PlannedStep: stage, ObservedState: stage, HoldReason: detail, SafeParallelWork: "independent_worktree", Freshness: now}}, false, now)
 	case "FAILED":
-		return Record(db, Event{Key: key + "FAILED", Severity: "FAILED", Message: "Автовыпуск " + version + " остановлен: " + truncate(detail, 300), Source: src}, false, now)
+		return Record(db, Event{Key: key + "FAILED", Severity: "FAILED", Message: "Автовыпуск " + version + " остановлен: " + truncate(detail, 300), Source: src, Ref: &Reference{"release", version}, SourceObservedAt: &now, NextSafeAction: "release_queue_status", Progress: &Progress{PlannedStep: stage, ObservedState: stage, HoldReason: detail, SafeParallelWork: "independent_worktree", Freshness: now}}, false, now)
 	case "DONE":
 		for _, k := range []string{"START", "FAILED"} {
 			if err := closeKey(k); err != nil {
 				return err
 			}
 		}
-		return Record(db, Event{Key: key + "DONE", Severity: "INFO", Message: "Автовыпуск " + version + " проверен в проде", Source: src}, false, now)
+		return Record(db, Event{Key: key + "DONE", Severity: "INFO", Message: "Автовыпуск " + version + " проверен в проде", Source: src, Ref: &Reference{"release", version}, SourceObservedAt: &now, NextSafeAction: "release_queue_status", Progress: &Progress{PlannedStep: stage, ObservedState: stage, HoldReason: detail, SafeParallelWork: "independent_worktree", Freshness: now}}, false, now)
 	}
 	return nil
 }

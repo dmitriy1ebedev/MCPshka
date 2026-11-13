@@ -20,15 +20,20 @@ const (
 )
 
 type Event struct {
-	Key        string    `json:"key"`
-	Severity   string    `json:"severity"`
-	Message    string    `json:"message"`
-	Source     string    `json:"source"`
-	Count      int       `json:"count"`
-	FirstAt    time.Time `json:"first_at"`
-	ObservedAt time.Time `json:"observed_at"`
-	Closed     bool      `json:"closed"`
-	Quiet      bool      `json:"quiet"`
+	Ref              *Reference `json:"ref,omitempty"`
+	SourceObservedAt *time.Time `json:"source_observed_at,omitempty"`
+	NextSafeAction   string     `json:"next_safe_action,omitempty"`
+	Progress         *Progress  `json:"progress,omitempty"`
+	Delivery         *Delivery  `json:"delivery,omitempty"`
+	Key              string     `json:"key"`
+	Severity         string     `json:"severity"`
+	Message          string     `json:"message"`
+	Source           string     `json:"source"`
+	Count            int        `json:"count"`
+	FirstAt          time.Time  `json:"first_at"`
+	ObservedAt       time.Time  `json:"observed_at"`
+	Closed           bool       `json:"closed"`
+	Quiet            bool       `json:"quiet"`
 }
 type QuietHours struct {
 	StartHour        int `json:"start_hour"`
@@ -52,7 +57,7 @@ func Record(db *statestore.DB, e Event, recovered bool, now time.Time) error {
 	if db == nil {
 		return errors.New("notification state unavailable")
 	}
-	if e.Key == "" || len(e.Key) > 256 || len(e.Message) > 600 || len(e.Source) > 256 {
+	if e.Key == "" || len(e.Key) > 256 || len(e.Message) > 600 || len(e.Source) > 256 || len(e.NextSafeAction) > 512 || !validReference(e.Ref) {
 		return errors.New("invalid event")
 	}
 	switch e.Severity {
@@ -88,14 +93,25 @@ func Record(db *statestore.DB, e Event, recovered bool, now time.Time) error {
 				return err
 			}
 		}
+		if old.Closed && e.Source == "face_id" {
+			return nil
+		}
 		if recovered && (len(raw) == 0 || old.Closed) {
 			return nil
 		}
 		if len(raw) > 0 && !old.Closed {
+			if e.SourceObservedAt != nil && (old.SourceObservedAt == nil || !e.SourceObservedAt.Before(*old.SourceObservedAt)) {
+				old.SourceObservedAt = e.SourceObservedAt
+				old.Progress = e.Progress
+				old.NextSafeAction = e.NextSafeAction
+			}
 			old.Count++
 			old.ObservedAt = now.UTC()
 			if recovered {
 				old.Closed = true
+				if old.Delivery != nil {
+					old.Delivery.State = "cancelled"
+				}
 			}
 			e = old
 		} else {
