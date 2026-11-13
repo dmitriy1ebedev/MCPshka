@@ -48,3 +48,17 @@ func TestAutomaticGoPlanUsesDiffAndReverseDependencies(t *testing.T) {
 		t.Fatal("mandatory workflow skipped", plan, err)
 	}
 }
+
+func TestGoTestNoTimeout(t *testing.T) {
+	got := GoTestNoTimeout(TestPlan{Command: "go", Args: []string{"test", "-p", "1", "./x"}})
+	if strings.Join(got, " ") != "test -timeout=0 -p 1 ./x" {
+		t.Fatal(got)
+	}
+	keep := []string{"test", "-timeout=5m", "./x"}
+	if got := GoTestNoTimeout(TestPlan{Command: "go", Args: keep}); strings.Join(got, " ") != strings.Join(keep, " ") {
+		t.Fatal("explicit timeout replaced:", got)
+	}
+	if got := GoTestNoTimeout(TestPlan{Command: "make", Args: []string{"test"}}); len(got) != 1 {
+		t.Fatal("non-go plan changed:", got)
+	}
+}

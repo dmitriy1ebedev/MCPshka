@@ -75,3 +75,18 @@ func (s *Service) PlanTargetedTest(path string, packages []string, run string) (
 	args = append(args, packages...)
 	return TestPlan{Root: detected.Root, Kind: "go", Command: "go", Args: args, Reason: "explicit Go test filters; one package at a time"}, nil
 }
+
+// GoTestNoTimeout turns off go test's own 10-minute panic: the job watchdog
+// scales the budget with H96 load and extends it on progress, so a second,
+// fixed clock only killed healthy suites on a loaded box.
+func GoTestNoTimeout(plan TestPlan) []string {
+	if plan.Command != "go" || len(plan.Args) == 0 || plan.Args[0] != "test" {
+		return plan.Args
+	}
+	for _, a := range plan.Args {
+		if a == "-timeout" || strings.HasPrefix(a, "-timeout=") {
+			return plan.Args
+		}
+	}
+	return append([]string{"test", "-timeout=0"}, plan.Args[1:]...)
+}

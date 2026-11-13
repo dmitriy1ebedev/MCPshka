@@ -223,6 +223,7 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 					timeout = need
 				}
 			}
+			plan.Args = project.GoTestNoTimeout(plan)
 			opts := projectJobOptions(timeout, in.OutputLimitBytes)
 			plan.Reason += "; " + manager.Budget(plan.Command, plan.Args, plan.Root, opts.Timeout).String()
 			opts.LowPriority = true
