@@ -96,7 +96,11 @@ func registerAgentTools(r *toolRegistry) {
 			if err := os.WriteFile(filepath.Join(agents.TaskDir, id+".prompt"), []byte(prompt), 0640); err != nil {
 				return nil, err
 			}
-			return runAdminSession[map[string]any](ctx, "agent-task", in.SessionID, owner, id, in.Agent, filepath.Clean(in.Path))
+			scope, err := agents.ScopeArgs(in.Path)
+			if err != nil {
+				return nil, err
+			}
+			return runAdminSession[map[string]any](ctx, append([]string{"agent-task", in.SessionID, owner, id, in.Agent}, scope...)...)
 		})
 		return nil, out, err
 	})

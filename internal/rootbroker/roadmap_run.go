@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"mcpshka/internal/agents"
+	"mcpshka/internal/repopath"
 	"mcpshka/internal/roadmaprun"
 )
 
@@ -114,18 +115,30 @@ func runRoadmapRun(ctx context.Context, args []string) ([]byte, error) {
 
 // agent-task SESSION OWNER ID AGENT REPO runs one delegated prompt (written by
 // the service to agents.TaskDir/<id>.prompt) with Codex or Claude Code, so
-// either agent can hand work to the other through MCPshka.
+// either agent can hand work to the other through MCPshka. A worktree task is
+// agent-task SESSION OWNER ID AGENT WORKTREE REPO: the broker cannot see
+// /root/repos, so the server resolves REPO, consent is checked for it and the
+// runner refuses unless the worktree really belongs to it.
 func validateAgentTask(args []string) error {
-	if len(args) != 6 || args[0] != "agent-task" || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" ||
-		!agents.ValidTaskID(args[3]) || (args[4] != agents.Codex && args[4] != agents.Claude) ||
-		!(recipeRepository.MatchString(args[5]) || worktreeOf(args[5]) != "") || filepath.Clean(args[5]) != args[5] || args[5] == "/root/repos/mcpshka-controlled" {
+	if (len(args) != 6 && len(args) != 7) || args[0] != "agent-task" || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" ||
+		!agents.ValidTaskID(args[3]) || (args[4] != agents.Codex && args[4] != agents.Claude) {
 		return errors.New("agent-task requires session, owner, task id, codex|claude and an immediate repository or its /root/repos/wt worktree")
+	}
+	repo := agentTaskRepo(args)
+	if len(args) == 7 && !repopath.Shape(args[5], repo) {
+		return errors.New("agent-task worktree must be /root/repos/wt/<name> of an immediate repository")
+	}
+	if !recipeRepository.MatchString(repo) || filepath.Clean(repo) != repo || repo == "/root/repos/mcpshka-controlled" {
+		return errors.New("agent-task requires an immediate repository or its /root/repos/wt worktree")
 	}
 	return nil
 }
 
+// agentTaskRepo is the repository whose consent covers the task.
+func agentTaskRepo(args []string) string { return args[len(args)-1] }
+
 func agentTaskServiceArgs(args []string) []string {
-	return []string{"--unit=mcpshka-agent-task-runner-" + args[3], "--collect", "--no-block", "--quiet",
+	return append([]string{"--unit=mcpshka-agent-task-runner-" + args[3], "--collect", "--no-block", "--quiet",
 		"--property=Type=exec", "--property=User=root", "--property=Group=root",
 		"--property=RuntimeMaxSec=32400s", "--property=Nice=10", "--property=IOSchedulingClass=best-effort", "--property=IOSchedulingPriority=7",
 		"--property=MemoryMax=256M", "--property=TasksMax=32", "--property=KillMode=control-group",
@@ -135,7 +148,7 @@ func agentTaskServiceArgs(args []string) []string {
 		"--setenv=HOME=/root", "--setenv=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
 		"--setenv=MCPSHKA_AGENT_RUNNER=" + args[3],
 		"--setenv=MCPSHKA_AGENT_SESSION_ID=" + args[1], "--setenv=MCPSHKA_AGENT_OWNER=" + args[2],
-		installedMCPshka, "agent-task", args[3], args[4], args[5]}
+		installedMCPshka, "agent-task", args[3], args[4]}, args[5:]...)
 }
 
 func runAgentTask(ctx context.Context, args []string) ([]byte, error) {

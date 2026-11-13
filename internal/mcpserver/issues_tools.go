@@ -198,7 +198,11 @@ func dispatchIssue(ctx context.Context, session, owner, id, agent, path, actor s
 	if err := os.WriteFile(filepath.Join(agents.TaskDir, task+".prompt"), []byte(prompt), 0640); err != nil {
 		return issues.Issue{}, "", err
 	}
-	if _, err := runAdminSession[map[string]any](ctx, "agent-task", session, owner, task, agent, filepath.Clean(path)); err != nil {
+	scope, err := agents.ScopeArgs(path)
+	if err != nil {
+		return issues.Issue{}, "", err
+	}
+	if _, err := runAdminSession[map[string]any](ctx, append([]string{"agent-task", session, owner, task, agent}, scope...)...); err != nil {
 		return issues.Issue{}, "", err
 	}
 	empty := ""

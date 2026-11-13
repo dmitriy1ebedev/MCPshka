@@ -31,6 +31,7 @@ import (
 	"mcpshka/internal/projectci"
 	"mcpshka/internal/quality"
 	"mcpshka/internal/releaseprep"
+	"mcpshka/internal/repopath"
 	"mcpshka/internal/roadmaprun"
 	"mcpshka/internal/roadmapscan"
 	"mcpshka/internal/systemdsvc"
@@ -253,9 +254,14 @@ func main() {
 	case "roadmap-run":
 		runRoadmap(os.Args[2:])
 	case "agent-task":
-		if len(os.Args) != 5 {
-			fmt.Fprintln(os.Stderr, "usage: mcpshka agent-task <id> <codex|claude> <repo>")
+		if len(os.Args) != 5 && len(os.Args) != 6 {
+			fmt.Fprintln(os.Stderr, "usage: mcpshka agent-task <id> <codex|claude> <repo | worktree repo>")
 			os.Exit(2)
+		}
+		// The broker checked consent for the named repository without seeing
+		// the disk; the runner sees it and refuses a worktree of another one.
+		if len(os.Args) == 6 && repopath.Worktree(os.Args[4]) != os.Args[5] {
+			log.Fatalf("agent-task: %s is not a worktree of %s", os.Args[4], os.Args[5])
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()

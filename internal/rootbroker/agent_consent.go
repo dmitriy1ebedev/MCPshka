@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
-	"mcpshka/internal/repopath"
 	"mcpshka/internal/roadmaprun"
 )
 
@@ -67,15 +66,7 @@ func readAgentConsent(root string, grant AdminSession, now time.Time) (*AgentCon
 	return p.AgentConsent, nil
 }
 
-var worktreeOf = repopath.Worktree
-
 func requireAgentConsent(root string, grant AdminSession, path string, names []string, now time.Time) error {
-	// Consent for a repository covers its own worktrees (13.11: a Codex
-	// task leased the main checkout and could not write its worktree), so a
-	// worktree is checked as the repository it belongs to.
-	if repo := worktreeOf(path); repo != "" {
-		path = repo
-	}
 	requested := &AgentConsent{Path: path, Agents: names}
 	if err := requested.Validate(); err != nil {
 		return err
@@ -110,7 +101,9 @@ func checkAgentAdmission(root string, grant AdminSession, args []string, now tim
 		if err := validateAgentTask(args); err != nil {
 			return err
 		}
-		path, names = args[5], []string{args[4]}
+		// Consent for a repository covers its own worktrees: a worktree task
+		// carries its repository (validated shape), the runner re-checks it.
+		path, names = agentTaskRepo(args), []string{args[4]}
 	case "roadmap-run":
 		if err := validateRoadmapRun(args); err != nil {
 			return err
