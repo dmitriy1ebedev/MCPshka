@@ -2,12 +2,14 @@ package mcpserver
 
 import (
 	"context"
-	"mcpshka/internal/ownerweb"
+	"os"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"mcpshka/internal/healthlayer"
+	"mcpshka/internal/heavyqueue"
+	"mcpshka/internal/ownerweb"
 	"mcpshka/internal/portal"
 )
 
@@ -22,7 +24,7 @@ func registerOwnerPortal(r *toolRegistry, collector *healthlayer.Collector) {
 	closed := false
 	addTool(r, &mcp.Tool{
 		Name:        "owner_portal",
-		Description: "Owner's one-screen readiness for the phone (готовность одним экраном, ссылки портала): up to 8 indicators READY/DEGRADED/BLOCKED/UNKNOWN (tunnel, MCP API, broker, jobs, storage, knowledge, LANE, providers) with the next tool for each non-ready one, plus valid entry links (Funnel/Tailnet, and the «Подключения» settings page for tokens, clouds and agent sign-in) without tokens. Missing evidence stays UNKNOWN. Read-only.",
+		Description: "Owner's one-screen readiness for the phone (готовность одним экраном, ссылки портала): up to 9 indicators READY/DEGRADED/BLOCKED/UNKNOWN (tunnel, MCP API, broker, jobs, storage, knowledge, LANE, providers, home Zigbee/MQTT) with the next tool for each non-ready one, plus valid entry links (Funnel/Tailnet, and the «Подключения» settings page for tokens, clouds and agent sign-in) without tokens. Missing evidence stays UNKNOWN. Read-only.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, OwnerPortalResult, error) {
 		out := OwnerPortalResult{CapturedAt: time.Now().UTC()}
@@ -36,6 +38,8 @@ func registerOwnerPortal(r *toolRegistry, collector *healthlayer.Collector) {
 			}
 		}
 		out.Indicators = portal.Indicators(sources)
+		raw, err := os.ReadFile(heavyqueue.HomeStatusFile)
+		out.Indicators = append(out.Indicators, portal.Home(raw, err, time.Now()))
 		out.Links = portal.Links(ctx)
 		if origin, err := ownerweb.OriginConfigured(); err == nil {
 			// «Подключения»: tokens, clouds and agent sign-in from the phone.

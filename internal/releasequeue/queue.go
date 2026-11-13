@@ -103,6 +103,12 @@ type View struct {
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
 	History         []string  `json:"history,omitempty"`
+	// Chain: source commit → CI (test permit) → candidate (build permit,
+	// source digest) → installed → rollback, never mixing candidate and
+	// production (ROADMAP S1).
+	TestPermit   string `json:"ci_test_permit,omitempty"`
+	BuildPermit  string `json:"candidate_build_permit,omitempty"`
+	SourceDigest string `json:"candidate_source_digest,omitempty"`
 }
 
 type Status struct {
@@ -116,7 +122,8 @@ func terminal(stage string) bool {
 }
 
 func (it *Item) view() View {
-	return View{Version: it.Version, Branch: it.Branch, Commit: it.Commit, Stage: it.Stage, Detail: it.Detail, PreviousVersion: it.PreviousVersion, Owner: it.Identity.ID, Failures: it.Failures, Ticks: it.Ticks, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, History: it.History}
+	return View{Version: it.Version, Branch: it.Branch, Commit: it.Commit, Stage: it.Stage, Detail: it.Detail, PreviousVersion: it.PreviousVersion, Owner: it.Identity.ID, Failures: it.Failures, Ticks: it.Ticks, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, History: it.History,
+		TestPermit: it.TestPermit, BuildPermit: it.BuildPermit, SourceDigest: it.SourceDigest}
 }
 
 // move records a stage change; a repeated stage only refreshes the detail.

@@ -3,14 +3,16 @@
 // broker runs it: every minute it probes Zigbee2MQTT and MQTT and writes
 // heavyqueue.HomeStatusFile, so the heavy queue holds new heavy work while the
 // home is degraded; every five minutes it sets runtime CPU/IO weights — home
-// containers and Docker high, user.slice (AI consoles) low with a 3-core cap.
-// Runtime properties vanish on reboot; /etc/mcpshka/home-priority-off turns it
-// all off.
+// containers and Docker high, user.slice (AI consoles) low with a 3-core cap
+// (priority.go). Runtime properties vanish on reboot; /etc/mcpshka/home-priority-off
+// turns it all off and puts the boot values back.
 package homeguard
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,6 +37,8 @@ type Status struct {
 	State  string    `json:"state"` // ready | degraded
 	Reason string    `json:"reason,omitempty"`
 	At     time.Time `json:"at"`
+	// MQTTMillis is the last publish echo through mosquitto (0: not measured).
+	MQTTMillis int `json:"mqtt_ms,omitempty"`
 }
 
 // Exec runs a host command; tests replace it.
@@ -53,8 +57,10 @@ func hostExec(ctx context.Context, name string, args ...string) ([]byte, error) 
 func Run(ctx context.Context, logf func(error)) {
 	var lastWeights time.Time
 	var mem MemSample
+	reset := false
 	for {
 		if _, err := os.Stat(OffFile); err != nil {
+			reset = false
 			if time.Since(lastWeights) >= 5*time.Minute {
 				if err := Weights(ctx, hostExec); err != nil {
 					logf(err)
@@ -75,6 +81,14 @@ func Run(ctx context.Context, logf func(error)) {
 			}
 		} else {
 			os.Remove(heavyqueue.HomeStatusFile)
+			// The off switch is also the rollback: the weights go back to
+			// what the units had at boot, once, without waiting for a reboot.
+			if !reset {
+				if err := Reset(ctx, hostExec); err != nil {
+					logf(err)
+				}
+				reset, lastWeights = true, time.Time{}
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -84,48 +98,12 @@ func Run(ctx context.Context, logf func(error)) {
 	}
 }
 
-// Weights gives the home the CPU and disk first under contention.
-func Weights(ctx context.Context, run Exec) error {
-	high := []string{"CPUWeight=1000", "IOWeight=1000"}
-	units := map[string][]string{
-		"docker.service":     high,
-		"containerd.service": high,
-		"user.slice":         {"CPUWeight=30", "IOWeight=30", "CPUQuota=300%"},
-	}
-	for _, name := range homeContainers {
-		c, cancel := context.WithTimeout(ctx, 10*time.Second)
-		id, err := run(c, "/usr/bin/docker", "inspect", "-f", idTemplate, name)
-		cancel()
-		if id := strings.TrimSpace(string(id)); err == nil && regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(id) {
-			units["docker-"+id+".scope"] = high
-		}
-	}
-	var first error
-	for unit, props := range units {
-		c, cancel := context.WithTimeout(ctx, 10*time.Second)
-		out, err := run(c, "/usr/bin/systemctl", append([]string{"set-property", "--runtime", "--", unit}, props...)...)
-		cancel()
-		if err != nil && first == nil {
-			first = &weightError{unit, strings.TrimSpace(string(out)), err}
-		}
-	}
-	return first
-}
-
-type weightError struct {
-	unit, out string
-	err       error
-}
-
-func (e *weightError) Error() string {
-	return "home weights " + e.unit + ": " + e.err.Error() + " " + e.out
-}
-
 // Probe calls the home degraded only while a running Zigbee2MQTT or MQTT is
 // unhealthy or the coordinator logged adapter errors in the last two minutes.
 // A container stopped on purpose holds nothing.
 func Probe(ctx context.Context, run Exec, now time.Time) Status {
 	st := Status{State: "ready", At: now.UTC()}
+	bridge := false // a running Z2M without adapter errors: its bridge must say online
 	for _, name := range probed {
 		c, cancel := context.WithTimeout(ctx, 10*time.Second)
 		raw, err := run(c, "/usr/bin/docker", "inspect", "-f", statusTemplate, name)
@@ -137,7 +115,10 @@ func Probe(ctx context.Context, run Exec, now time.Time) Status {
 		if len(f) > 1 && f[1] == "unhealthy" {
 			return Status{State: "degraded", Reason: name + " unhealthy", At: st.At}
 		}
-		if name != "zigbee2mqtt" {
+		if name == "mosquitto" {
+			if why := mqttEcho(ctx, run, &st); why != "" {
+				return Status{State: "degraded", Reason: why, At: st.At, MQTTMillis: st.MQTTMillis}
+			}
 			continue
 		}
 		c, cancel = context.WithTimeout(ctx, 15*time.Second)
@@ -146,8 +127,38 @@ func Probe(ctx context.Context, run Exec, now time.Time) Status {
 		if m := adapterError.Find(logs); err == nil && m != nil {
 			return Status{State: "degraded", Reason: "zigbee2mqtt: " + string(m) + " in the last 2 min", At: st.At}
 		}
+		bridge = true
+	}
+	if bridge && st.MQTTMillis > 0 {
+		c, cancel := context.WithTimeout(ctx, 5*time.Second)
+		state, err := run(c, "/usr/bin/docker", "exec", "mosquitto", "mosquitto_sub", "-h", "127.0.0.1", "-t", "zigbee2mqtt/bridge/state", "-C", "1", "-W", "2")
+		cancel()
+		if err == nil && bytes.Contains(state, []byte(`"offline"`)) {
+			return Status{State: "degraded", Reason: "zigbee2mqtt bridge offline", At: st.At, MQTTMillis: st.MQTTMillis}
+		}
 	}
 	return st
+}
+
+// mqttEcho publishes to a private topic and waits for the broker to deliver
+// it back (mosquitto_rr subscribes to the reply topic first): the publish
+// round trip the home's automations see. No echo in 3 s, or over 2 s, is
+// degraded; the time is kept for owner_portal.
+func mqttEcho(ctx context.Context, run Exec, st *Status) string {
+	const topic = "mcpshka/homeguard/echo"
+	c, cancel := context.WithTimeout(ctx, 6*time.Second)
+	start := time.Now()
+	out, err := run(c, "/usr/bin/docker", "exec", "mosquitto", "mosquitto_rr", "-h", "127.0.0.1", "-t", topic, "-e", topic, "-m", "ping", "-W", "3", "-N")
+	took := time.Since(start)
+	cancel()
+	if err != nil || !bytes.Contains(out, []byte("ping")) {
+		return "mqtt: no publish echo in 3 s"
+	}
+	st.MQTTMillis = max(int(took/time.Millisecond), 1)
+	if took > 2*time.Second {
+		return fmt.Sprintf("mqtt publish echo %d ms", st.MQTTMillis)
+	}
+	return ""
 }
 
 // Write replaces the status file atomically (group mcpshka reads it).

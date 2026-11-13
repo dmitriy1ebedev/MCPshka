@@ -55,6 +55,8 @@ type ReleaseApplyStatusOutput struct {
 	State     string `json:"state" jsonschema:"INSTALLED, APPLYING, FAILED (helper rolled back) or NOT_STARTED."`
 	// Queue is the autorelease of this version, when one was queued.
 	Queue *releasequeue.View `json:"queue,omitempty"`
+	// Stages never collapse into one "done": a release is not acceptance.
+	Stages releasequeue.Stages `json:"stages"`
 }
 
 func releaseApplyUnitName(version string) string {
@@ -108,7 +110,7 @@ func registerReleaseApplyTools(r *toolRegistry, db *statestore.DB) {
 	})
 	addTool(r, &mcp.Tool{
 		Name:        "release_apply_status",
-		Description: "State of a release_apply: installed version from /healthz and the apply unit's systemd state. INSTALLED when the running controller reports the version; queue is the autorelease of this version (stage, detail, history). Read-only.",
+		Description: "State of a release_apply: installed version from /healthz and the apply unit's systemd state. INSTALLED when the running controller reports the version; queue is the autorelease of this version (stage, detail, history, chain commit → CI permit → candidate → installed → rollback); stages keeps implementation_complete, integrated, production_verified and accepted apart. Read-only.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ReleaseApplyStatusInput) (*mcp.CallToolResult, ReleaseApplyStatusOutput, error) {
 		if !releaseApplyVersion.MatchString(in.Version) {
@@ -123,6 +125,7 @@ func registerReleaseApplyTools(r *toolRegistry, db *statestore.DB) {
 		if q, err := releasequeue.Read(ctx, db, releasequeue.StatusInput{Version: in.Version}); err == nil && len(q.Releases) > 0 {
 			out.Queue = &q.Releases[0]
 		}
+		out.Stages = releasequeue.StagesOf(out.Queue, out.Installed, in.Version)
 		switch {
 		case out.Installed == in.Version:
 			out.State = "INSTALLED"

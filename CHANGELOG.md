@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+## [0.12.6] — 2026-11-13
+
+### Добавлено
+- Дом впереди тяжёлого (ROADMAP P5/P8): у всей тяжёлой работы один класс — sealed-тесты, roadmap_run, agent_task и scope заданий `project_test`/`project_build` получают `CPUWeight=20`, `IOWeight=10`; дом (docker, containerd, контейнеры Z2M/MQTT/HA) — 1000/1000.
+- Веса обратимы: `/etc/mcpshka/home-priority-off` сразу возвращает юнитам значения загрузки; `project_verify` показывает дрейф весов (проверка `home_priority`, на выпуск не влияет).
+- homeguard меряет MQTT: публикует в mosquitto и ждёт своё же сообщение (`mosquitto_rr` через Docker Engine API, без CLI); нет эха за 3 с или дольше 2 с — дом degraded, тяжёлая очередь ждёт. Мост Zigbee2MQTT `offline` — тоже degraded. В `owner_portal` — индикатор «Дом: Zigbee/MQTT» с временем эха.
+- `release_apply_status`: стадии `implementation_complete`/`integrated`/`production_verified`/`accepted` раздельно и цепочка версий (commit → CI-permit → кандидат → установлено → откат).
+- Сторож заводит карточку P2, когда одну и ту же команду запускают через `exec_start` 5+ раз за сутки: нужен нативный инструмент.
+- Тест каталога: каждый инструмент, который называют гайды MCPshka и скиллы, существует и не заменён.
+
+### Изменено
+- `docker inspect` брокера (`docker_status`, `docker_inspect`) — через сокет Engine API (MCP-164).
+
 ## [0.12.5] — 2026-11-13
 
 ### Изменено

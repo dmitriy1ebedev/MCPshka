@@ -153,6 +153,7 @@ func (s *Service) Verify(ctx context.Context, path, expectedVersion string) (Res
 	s.addService(ctx, &result, "mcpshka_service", "mcpshka.service")
 	s.addService(ctx, &result, "tunnel_service", "mcpshka-tunnel.service")
 	s.addBrokerResources(ctx, &result)
+	s.addHomePriority(ctx, &result)
 
 	statusCode, body, err := s.get(ctx, "http://127.0.0.1:8765/healthz")
 	healthOK := err == nil && statusCode >= 200 && statusCode < 300 &&
@@ -199,6 +200,9 @@ func (s *Service) Verify(ctx context.Context, path, expectedVersion string) (Res
 	for _, check := range result.Checks {
 		if check.Name == "dns" || check.Name == "outbound_https" {
 			result.ExternalConnectivityOK = result.ExternalConnectivityOK && check.OK
+			continue
+		}
+		if check.Name == "home_priority" {
 			continue
 		}
 		result.OK = result.OK && check.OK

@@ -1,5 +1,5 @@
 // Package portal builds the owner's one-screen readiness view (MCP-072) and
-// the list of valid entry links (MCP-078). At most eight indicators, each
+// the list of valid entry links (MCP-078). At most nine indicators, each
 // READY / DEGRADED / BLOCKED / UNKNOWN; missing or stale evidence is UNKNOWN,
 // never READY. Links never carry credentials, tokens or query strings.
 package portal
@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -18,6 +19,7 @@ type Indicator struct {
 	State  string `json:"state"`
 	Source string `json:"source"`
 	Hint   string `json:"hint,omitempty"`
+	Detail string `json:"detail,omitempty"`
 }
 
 // Source state as health_snapshot reports it per item.
@@ -70,6 +72,32 @@ func Indicators(sources []SourceState) []Indicator {
 		out = append(out, ind)
 	}
 	return out
+}
+
+// Home is the ninth indicator, «Дом: Zigbee/MQTT», from the broker's
+// homeguard status file (raw, read error): degraded holds heavy work; a
+// missing or stale file is UNKNOWN. Detail carries the reason or the MQTT
+// publish echo time.
+func Home(raw []byte, err error, now time.Time) Indicator {
+	ind := Indicator{Name: "Дом: Zigbee/MQTT", Source: "homeguard", State: "UNKNOWN", Hint: "host_triage, docker_logs zigbee2mqtt"}
+	var st struct {
+		State, Reason string
+		At            time.Time
+		MQTT          int `json:"mqtt_ms"`
+	}
+	if err != nil || json.Unmarshal(raw, &st) != nil || now.Sub(st.At) > 3*time.Minute {
+		return ind
+	}
+	switch st.State {
+	case "ready":
+		ind.State, ind.Hint = "READY", ""
+		if st.MQTT > 0 {
+			ind.Detail = "MQTT " + strconv.Itoa(st.MQTT) + " мс"
+		}
+	case "degraded":
+		ind.State, ind.Detail = "DEGRADED", st.Reason+"; тяжёлые задачи ждут"
+	}
+	return ind
 }
 
 type Link struct {

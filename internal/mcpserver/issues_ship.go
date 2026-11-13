@@ -43,7 +43,7 @@ func startIssueSentinel(docker *dockerops.Service, services *systemdsvc.Service,
 		go issueStore().Watch(15*time.Minute, func() []issues.Finding {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 			defer cancel()
-			return hosttriage.Findings(hosttriage.Run(ctx, docker, services, manager, heal...).Problems)
+			return append(hosttriage.Findings(hosttriage.Run(ctx, docker, services, manager, heal...).Problems), issues.ExecFacadeFindings(time.Now())...)
 		}, func(ids []string) { fmt.Fprintf(os.Stderr, "issue sentinel: filed %v\n", ids) })
 	})
 }

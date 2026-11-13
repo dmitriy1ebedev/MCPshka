@@ -1,0 +1,140 @@
+package homeguard
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// weight is one unit's share under contention. Heavy work itself (sealed
+// tests, project_test scopes, agents) carries heavyqueue's low class on its
+// own units; the executor's cgroup identity is pinned to system.slice, so
+// the classes are unit properties, not a separate slice.
+type weight struct{ cpu, io, quota string } // quota: "300%" or none
+
+var fixed = map[string]weight{
+	"docker.service":     {"1000", "1000", ""},
+	"containerd.service": {"1000", "1000", ""},
+	"user.slice":         {"30", "30", "300%"},
+}
+
+var homeWeight = weight{"1000", "1000", ""}
+
+func (w weight) set() []string {
+	p := []string{"CPUWeight=" + w.cpu, "IOWeight=" + w.io}
+	if w.quota != "" {
+		p = append(p, "CPUQuota="+w.quota)
+	}
+	return p
+}
+
+// reset is the boot value: runtime properties exist only because Weights
+// set them, so an empty assignment is the exact backup.
+func (w weight) reset() []string {
+	p := []string{"CPUWeight=", "IOWeight="}
+	if w.quota != "" {
+		p = append(p, "CPUQuota=")
+	}
+	return p
+}
+
+var containerID = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// units lists the fixed units plus the running home containers' scopes.
+func units(ctx context.Context, run Exec) map[string]weight {
+	out := map[string]weight{}
+	for u, w := range fixed {
+		out[u] = w
+	}
+	for _, name := range homeContainers {
+		c, cancel := context.WithTimeout(ctx, 10*time.Second)
+		id, err := run(c, "/usr/bin/docker", "inspect", "-f", idTemplate, name)
+		cancel()
+		if id := strings.TrimSpace(string(id)); err == nil && containerID.MatchString(id) {
+			out["docker-"+id+".scope"] = homeWeight
+		}
+	}
+	return out
+}
+
+func apply(ctx context.Context, run Exec, props func(weight) []string) error {
+	var first error
+	for unit, w := range units(ctx, run) {
+		c, cancel := context.WithTimeout(ctx, 10*time.Second)
+		out, err := run(c, "/usr/bin/systemctl", append([]string{"set-property", "--runtime", "--", unit}, props(w)...)...)
+		cancel()
+		if err != nil && first == nil {
+			first = &weightError{unit, strings.TrimSpace(string(out)), err}
+		}
+	}
+	return first
+}
+
+// Weights gives the home the CPU and disk first under contention.
+func Weights(ctx context.Context, run Exec) error { return apply(ctx, run, weight.set) }
+
+// Reset is the rollback: every unit Weights touches gets its boot value.
+func Reset(ctx context.Context, run Exec) error { return apply(ctx, run, weight.reset) }
+
+type weightError struct {
+	unit, out string
+	err       error
+}
+
+func (e *weightError) Error() string {
+	return "home weights " + e.unit + ": " + e.err.Error() + " " + e.out
+}
+
+// Drift compares the fixed units' properties (`systemctl show` text per
+// unit) with what the guard sets, or with boot values while it is off.
+// The detail names every mismatch; project_verify reports it.
+func Drift(show func(unit string) (string, error), off bool) (bool, string) {
+	names := make([]string, 0, len(fixed))
+	for u := range fixed {
+		names = append(names, u)
+	}
+	sort.Strings(names)
+	var bad []string
+	for _, u := range names {
+		raw, err := show(u)
+		if err != nil {
+			bad = append(bad, u+": unreadable")
+			continue
+		}
+		got := map[string]string{}
+		for _, line := range strings.Split(strings.TrimSpace(raw), "\n") {
+			if k, v, ok := strings.Cut(line, "="); ok {
+				got[k] = v
+			}
+		}
+		want := expected(fixed[u], off)
+		for _, k := range []string{"CPUWeight", "IOWeight", "CPUQuotaPerSecUSec"} {
+			if got[k] != want[k] {
+				bad = append(bad, fmt.Sprintf("%s %s=%s (want %s)", u, k, got[k], want[k]))
+			}
+		}
+	}
+	state := "on"
+	if off {
+		state = "off"
+	}
+	if len(bad) > 0 {
+		return false, "home priority " + state + ", drift: " + strings.Join(bad, "; ")
+	}
+	return true, "home priority " + state + ": weights as set"
+}
+
+func expected(w weight, off bool) map[string]string {
+	if off {
+		return map[string]string{"CPUWeight": "[not set]", "IOWeight": "[not set]", "CPUQuotaPerSecUSec": "infinity"}
+	}
+	quota := "infinity"
+	if pct, err := strconv.Atoi(strings.TrimSuffix(w.quota, "%")); err == nil && w.quota != "" {
+		quota = strconv.Itoa(pct/100) + "s"
+	}
+	return map[string]string{"CPUWeight": w.cpu, "IOWeight": w.io, "CPUQuotaPerSecUSec": quota}
+}

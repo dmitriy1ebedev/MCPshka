@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -28,8 +29,9 @@ var (
 	engineNow   = time.Now
 )
 
-// engineAnswer serves `docker inspect -f <id|status>` and `docker logs
-// --since 2m --tail 400`; ok=false means: run the CLI.
+// engineAnswer serves `docker inspect -f <id|status>`, `docker logs
+// --since 2m --tail 400` and `docker exec NAME argv...`; ok=false means:
+// run the CLI.
 func engineAnswer(ctx context.Context, args []string) ([]byte, bool, error) {
 	switch {
 	case len(args) == 4 && args[0] == "inspect" && args[1] == "-f" && (args[2] == idTemplate || args[2] == statusTemplate) && containerRE.MatchString(args[3]):
@@ -73,6 +75,15 @@ func engineAnswer(ctx context.Context, args []string) ([]byte, bool, error) {
 			return nil, false, nil
 		}
 		return demux(body), true, nil
+	case len(args) >= 3 && args[0] == "exec" && containerRE.MatchString(args[1]):
+		out, code, err := dockerapi.Exec(ctx, args[1], args[2:])
+		if code < 0 {
+			return nil, false, nil
+		}
+		if err == nil && code != 0 {
+			err = fmt.Errorf("exit status %d", code)
+		}
+		return demux(out), true, err
 	}
 	return nil, false, nil
 }

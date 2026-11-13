@@ -22,7 +22,7 @@ func TestBuildScopedCommandUsesHardCgroupProperties(t *testing.T) {
 		"--unit=mcpshka-job-abc-1.scope",
 		"--property=MemoryMax=268435456",
 		"--property=CPUQuota=150%",
-		"--property=TasksMax=64",
+		"--property=TasksMax=64", "--property=CPUWeight=20", "--property=IOWeight=10",
 		"/usr/bin/printf",
 		"hello",
 	} {

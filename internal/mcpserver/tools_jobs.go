@@ -8,6 +8,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/failure"
+	"mcpshka/internal/issues"
 	"mcpshka/internal/jobs"
 	"path/filepath"
 	"strings"
@@ -36,6 +37,7 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 		if err := testRunnerRoute(in.Command, in.Args, in.Workdir); err != nil {
 			return nil, jobs.Snapshot{}, err
 		}
+		issues.NoteExec(in.Command, in.Args, time.Now())
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "candidate-image" {
 			out, err := candidatePublishCompat(ctx, manager, leases, in)
 			return nil, out, err

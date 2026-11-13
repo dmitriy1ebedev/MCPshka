@@ -57,6 +57,12 @@ func testVerifier(t *testing.T) (*Service, string) {
 		if name == "systemctl" && len(args) == 3 && args[0] == "show" && args[2] == "mcpshka-broker.service" {
 			return []byte("CPUQuotaPerSecUSec=1s\nCPUWeight=400\nIOWeight=400\nTasksMax=96\n"), nil
 		}
+		if name == "systemctl" && len(args) == 3 && args[0] == "show" {
+			if args[2] == "user.slice" {
+				return []byte("CPUWeight=30\nIOWeight=30\nCPUQuotaPerSecUSec=3s\n"), nil
+			}
+			return []byte("CPUWeight=1000\nIOWeight=1000\nCPUQuotaPerSecUSec=infinity\n"), nil
+		}
 		if name != "systemctl" || len(args) != 2 || args[0] != "is-active" {
 			return nil, fmt.Errorf("unexpected command %s %v", name, args)
 		}
@@ -111,8 +117,8 @@ func TestVerifyMCPshkaProductionHealthy(t *testing.T) {
 	if result.InstalledVersion != "0.1.a.25" || result.RollbackVersion != "0.1.a.24" {
 		t.Fatalf("versions: %+v", result)
 	}
-	if len(result.Checks) != 10 {
-		t.Fatalf("checks=%d want=10: %+v", len(result.Checks), result.Checks)
+	if len(result.Checks) != 11 {
+		t.Fatalf("checks=%d want=11: %+v", len(result.Checks), result.Checks)
 	}
 	for _, check := range result.Checks {
 		if !check.OK {

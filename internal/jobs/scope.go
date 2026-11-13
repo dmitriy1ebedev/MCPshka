@@ -145,7 +145,7 @@ func buildScopedCommand(id, command string, args []string, memoryLimit int64, cp
 		"--unit=" + unit,
 		"--property=MemoryMax=" + strconv.FormatInt(memoryLimit, 10),
 		"--property=CPUQuota=" + strconv.Itoa(cpuQuotaPercent) + "%",
-		"--property=TasksMax=" + strconv.Itoa(tasksMax),
+		"--property=TasksMax=" + strconv.Itoa(tasksMax), "--property=CPUWeight=20", "--property=IOWeight=10",
 		"--",
 		command,
 	}

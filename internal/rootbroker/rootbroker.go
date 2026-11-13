@@ -160,6 +160,8 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		}
 		if raw, ok := dockerapi.PS(ctx, args); ok {
 			return filterDockerStatus(cfg.DockerRead, raw)
+		} else if raw, ok = dockerapi.Inspect(ctx, args); ok {
+			return raw, nil
 		}
 		bin = "/usr/bin/docker"
 	case "systemd-run":

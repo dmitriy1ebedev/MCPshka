@@ -64,6 +64,7 @@ func (s *Store) ShipRelease(ctx context.Context, repo, version string, verify fu
 // Finding is one host problem the sentinel saw (host_triage).
 type Finding struct {
 	Severity, Kind, Subject, Evidence, Action, Note string
+	Priority                                        string // empty: P1
 }
 
 // FileFindings: a critical finding seen on two passes in a row (no flapping
@@ -89,7 +90,11 @@ func (s *Store) FileFindings(findings []Finding, prev map[string]bool) (map[stri
 			body += "\n**Заметка:** " + f.Note
 		}
 		body += "\n\n**Приёмка:** host_triage без этой проблемы; исправляющий коммит с `Fixes <id>` закроет карточку выпуском."
-		i, err := s.Create(NewIssue{Title: shortTitle(f.Kind + " " + f.Subject + ": " + f.Evidence), Priority: "P1", Category: "Сторож", Body: body, Source: key}, "mcpshka")
+		pr := f.Priority
+		if pr == "" {
+			pr = "P1"
+		}
+		i, err := s.Create(NewIssue{Title: shortTitle(f.Kind + " " + f.Subject + ": " + f.Evidence), Priority: pr, Category: "Сторож", Body: body, Source: key}, "mcpshka")
 		if err == nil {
 			filed = append(filed, i.ID)
 		}

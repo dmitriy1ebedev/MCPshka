@@ -284,6 +284,6 @@ func moduleTestUnitArgs(permitID, launchID string) []string {
 	// its fixed arguments: H96 services keep CPU and IO; the test just waits.
 	tail := len(args) - 4
 	extra := []string{"--property=BindPaths=" + executor.ModuleScratchRoot + "/" + permitID + ":" + executor.ScratchMountPath,
-		"--property=Nice=19", "--property=IOSchedulingClass=idle", "--property=CPUWeight=20"}
+		"--property=Nice=19", "--property=IOSchedulingClass=idle", "--property=CPUWeight=20", "--property=IOWeight=10"}
 	return append(args[:tail:tail], append(extra, args[tail:]...)...)
 }

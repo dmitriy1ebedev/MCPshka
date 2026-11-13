@@ -65,7 +65,7 @@ func roadmapRunServiceArgs(args []string, id string) []string {
 		// Agents compile Go next to Home Assistant, Zigbee and sealed tests on a
 		// 4-CPU, 3.7 GB box (load 30 and swap, BUG-20261022-50): yield CPU and
 		// reclaim memory early, and keep their own builds narrow.
-		"--property=MemoryHigh=2G", "--property=CPUWeight=20", "--property=CPUQuota=150%",
+		"--property=MemoryHigh=2G", "--property=CPUWeight=20", "--property=IOWeight=10", "--property=CPUQuota=150%",
 		"--setenv=GOMAXPROCS=2", "--setenv=GOFLAGS=-p=1", "--setenv=GOMEMLIMIT=768MiB",
 		"--setenv=MCPSHKA_AGENT_SESSION_ID=" + args[1], "--setenv=MCPSHKA_AGENT_OWNER=" + args[2],
 		"--setenv=HOME=/root", "--setenv=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
