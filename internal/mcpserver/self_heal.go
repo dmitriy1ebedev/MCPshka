@@ -41,7 +41,7 @@ func selfHealPage(ctx context.Context, s *selfheal.Service, cursor int) (SelfHea
 	return SelfHealStatusResult{Status: st, NextCursor: end, Truncated: end < len(names)}, nil
 }
 func registerSelfHealTool(r *toolRegistry, s *selfheal.Service) {
-	addTool(r, &mcp.Tool{Name: "self_heal_status", Description: "Read-only Docker self-healing configuration, exact restart allowlist, failure fingerprints, repair history, hourly limits and latest 128 durable incidents. Four container histories per page; continue with next_cursor when truncated. Escalated repairs stay blocked until observed healthy. Does not poll Docker or trigger repairs.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in SelfHealStatusInput) (*mcp.CallToolResult, SelfHealStatusResult, error) {
+	addTool(r, &mcp.Tool{Name: "self_heal_status", Description: "Read-only self-healing configuration, exact container restart allowlist, derived local index-health repairs, failure fingerprints, repair history, hourly limits and latest 128 durable incidents. Four container histories per page; continue with next_cursor when truncated. Escalated repairs stay blocked until observed healthy. Does not poll Docker or trigger repairs.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in SelfHealStatusInput) (*mcp.CallToolResult, SelfHealStatusResult, error) {
 		out, e := selfHealPage(ctx, s, in.Cursor)
 		return nil, out, e
 	})

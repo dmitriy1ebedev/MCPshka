@@ -1,12 +1,15 @@
 package mcpserver
 
 import (
+	"context"
 	"errors"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/dockerops"
 	"mcpshka/internal/failure"
+	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/integrationqueue"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/knowledgeops"
 	"mcpshka/internal/mission"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/selfheal"
@@ -17,6 +20,7 @@ import (
 // job admission and background maintenance share its exact engines; maintenance
 // must not reconstruct a default engine and discard configured authority.
 type workflowCoordinator struct {
+	indexRepairer *knowledgeops.IndexRepairer
 	selfHeal      *selfheal.Service
 	dockerService *dockerops.Service
 	manager       *jobs.Manager
@@ -37,6 +41,7 @@ func newWorkflowCoordinator(manager *jobs.Manager) *workflowCoordinator {
 	}
 	c.dockerService = dockerops.NewFromEnvironment()
 	c.selfHeal = selfheal.New(manager.Database(), c.dockerService, manager.AuditLogger(), cfg)
+	c.indexRepairer = knowledgeops.NewIndexRepairer(manager, c.selfHeal, heavyqueue.HostReady)
 	c.pipelines.Admission = func(root string) error {
 		pending, err := deploys.Pending()
 		if err != nil {
@@ -99,5 +104,10 @@ func (c *workflowCoordinator) Maintain() error {
 	if c.missions != nil {
 		missionErr = c.missions.Maintain()
 	}
-	return errors.Join(c.pipelines.Maintain(), missionErr, maintainApprovedTasks())
+	nativeErr := errors.Join(c.pipelines.Maintain(), missionErr, maintainApprovedTasks())
+	if nativeErr != nil {
+		return nativeErr
+	}
+	_, indexErr := c.indexRepairer.Tick(context.Background())
+	return indexErr
 }

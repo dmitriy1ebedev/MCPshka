@@ -104,6 +104,8 @@ type Service struct {
 	now    func() time.Time
 }
 
+func (s *Service) Enabled() bool { return s != nil && s.config.Enabled }
+
 func New(db *statestore.DB, docker Docker, logger Auditor, c Config) *Service {
 	return &Service{db: db, docker: docker, audit: logger, config: c, now: time.Now}
 }

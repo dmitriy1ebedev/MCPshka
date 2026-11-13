@@ -69,7 +69,10 @@ func (s *Service) RepairScoped(ctx context.Context, target Target, backend Targe
 		return "UNKNOWN", nil
 	}
 	if c.Fingerprint == target.Fingerprint && c.Phase != "" {
-		return c.Phase, nil
+		freshFailure := (c.Phase == "recovered" || c.Phase == "rolled_back") && len(c.History) > 0 && observed.ObservedAt.After(c.History[len(c.History)-1].At)
+		if !freshFailure {
+			return c.Phase, nil
+		}
 	}
 	count := 0
 	for _, r := range c.History {
@@ -78,7 +81,15 @@ func (s *Service) RepairScoped(ctx context.Context, target Target, backend Targe
 		}
 	}
 	if count >= s.config.MaxRepairs {
-		return "ESCALATED_RATE_LIMIT", nil
+		c.Fingerprint, c.Phase = target.Fingerprint, "ESCALATED_RATE_LIMIT"
+		if err := s.event(&st, name, c, c.Phase, now); err != nil {
+			return "HOLD", err
+		}
+		st.Containers[name] = c
+		if err := s.save(st, raw); err != nil {
+			return "HOLD", err
+		}
+		return c.Phase, nil
 	}
 	if len(st.Containers) >= 128 && c.Fingerprint == "" {
 		return "HOLD", errors.New("REPAIR_CAPACITY")
