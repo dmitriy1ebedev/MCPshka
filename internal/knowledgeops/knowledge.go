@@ -108,7 +108,7 @@ func Write(m *jobs.Manager, in KnowledgeWriteInput) (KnowledgeHealth, error) {
 		return KnowledgeHealth{}, knowledgeRefusal(knowledge.ErrLimit)
 	}
 	switch in.Action {
-	case "update", "merge", "supersede", "archive", "delete":
+	case "update", "merge", "supersede", "archive", "revoke", "delete":
 		e = s.Edit(in.Action, in.ID, in.Record, in.Reason, in.ExpectedRevision, in.Sources)
 	case "add":
 		if in.Record == nil {
@@ -139,11 +139,15 @@ func ReadWithRevision(ctx context.Context, m *jobs.Manager, in KnowledgeReadInpu
 	}
 	var value any
 	switch in.Action {
-	case "inspect":
+	case "inspect", "run_evidence":
 		found := false
 		for _, r := range records {
 			if r.ID == in.ID {
 				value = r
+				if in.Action == "run_evidence" {
+					state := s.CheckRunReceipts(r.Run)
+					value = map[string]any{"record": r, "receipt_state": state}
+				}
 				found = true
 				break
 			}

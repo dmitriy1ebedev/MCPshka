@@ -92,7 +92,7 @@ func (s *Store) Edit(action, id string, replacement *Record, reason string, expe
 			fresh.SupersededBy = ""
 			m[fresh.ID] = withRevision(fresh, Record{}, "add", reason)
 			next.SupersededBy = fresh.ID
-		case "archive":
+		case "archive", "revoke":
 			next.State = "archived"
 		case "delete":
 			next.State = "deleted"

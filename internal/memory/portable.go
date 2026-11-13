@@ -90,6 +90,11 @@ func (s *Store) Forget(ctx context.Context, id string, erase bool) (Record, erro
 	} else if r.ValidTo == nil {
 		r.ValidTo, r.SupersededBy = &now, "forgotten"
 	}
+	if erase {
+		sql = strings.Replace(sql, "COMMIT;", invalidateSummariesSQL()+"COMMIT;", 1)
+	} else {
+		sql = "BEGIN IMMEDIATE;\n" + sql + invalidateSummariesSQL() + "COMMIT;"
+	}
 	_, err = s.exec(ctx, sql)
 	return r, err
 }

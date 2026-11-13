@@ -43,7 +43,10 @@ var kindWeight = map[string]float64{
 	"preference": 1.2,
 	// archive: older sections of long logs (checkpoints) — searchable history
 	// that never outranks a rule (0.11.3 item 3).
-	"archive": 0.6,
+	"archive":    0.6,
+	"correction": 1.2, "infrastructure_fact": 1.1, "device": 1.1, "project": 1.1,
+	"constraint": 1.2, "incident": 1.1, "successful_action": 1.1, "failed_approach": 1.1,
+	"recovery_outcome": 1.1, "ai_handoff": 1.1, "known_risk": 1.2, "known_safe_pattern": 1.1,
 }
 
 const (
@@ -319,6 +322,9 @@ func (s *Store) Write(ctx context.Context, r Record) (Record, bool, error) {
 			}
 			old, err := s.Get(ctx, str(rows[0], "id"))
 			return old, false, err
+		}
+		if r.Source != "memory consolidation" {
+			sql += invalidateSummariesSQL()
 		}
 		sql += "UPDATE mem SET valid_to=" + litTime(&r.ValidFrom) + ", superseded_by=" + lit(r.ID) + " WHERE id=" + lit(str(rows[0], "id")) + ";\n"
 	}

@@ -40,21 +40,23 @@ type Revision struct {
 	Before json.RawMessage `json:"before,omitempty"`
 }
 type Record struct {
-	Revision       uint64           `json:"revision,omitempty"`
-	State          string           `json:"state,omitempty"`
-	History        []Revision       `json:"history,omitempty"`
-	ID             string           `json:"id"`
-	Kind           string           `json:"kind"`
-	Source         string           `json:"source"`
-	Scope          string           `json:"scope"`
-	Provenance     string           `json:"provenance"`
-	Confidence     string           `json:"confidence,omitempty"`
-	Freshness      string           `json:"freshness,omitempty"`
-	SupersededBy   string           `json:"superseded_by,omitempty"`
-	Timestamp      time.Time        `json:"timestamp"`
-	EvidenceRefs   []string         `json:"evidence_refs,omitempty"`
-	Fields         map[string]Field `json:"fields"`
-	ExportMetadata bool             `json:"export_metadata"`
+	Run            *RunEvidence      `json:"run,omitempty"`
+	DerivedFrom    map[string]uint64 `json:"derived_from,omitempty"`
+	Revision       uint64            `json:"revision,omitempty"`
+	State          string            `json:"state,omitempty"`
+	History        []Revision        `json:"history,omitempty"`
+	ID             string            `json:"id"`
+	Kind           string            `json:"kind"`
+	Source         string            `json:"source"`
+	Scope          string            `json:"scope"`
+	Provenance     string            `json:"provenance"`
+	Confidence     string            `json:"confidence,omitempty"`
+	Freshness      string            `json:"freshness,omitempty"`
+	SupersededBy   string            `json:"superseded_by,omitempty"`
+	Timestamp      time.Time         `json:"timestamp"`
+	EvidenceRefs   []string          `json:"evidence_refs,omitempty"`
+	Fields         map[string]Field  `json:"fields"`
+	ExportMetadata bool              `json:"export_metadata"`
 }
 type Store struct {
 	mu sync.Mutex
@@ -73,6 +75,8 @@ func safeText(s string, max int) bool {
 	return true
 }
 func clone(r Record) Record {
+	r.Run = cloneRun(r.Run)
+	r.DerivedFrom = cloneDependencies(r.DerivedFrom)
 	r.History = append([]Revision(nil), r.History...)
 	r.EvidenceRefs = append([]string(nil), r.EvidenceRefs...)
 	m := make(map[string]Field, len(r.Fields))
@@ -118,6 +122,9 @@ func validateText(field, value string, max int) error {
 	return nil
 }
 func valid(r Record) error {
+	if err := validRecoveryReferences(r); err != nil {
+		return err
+	}
 	for _, f := range []struct {
 		name, value string
 		max         int
@@ -128,6 +135,9 @@ func valid(r Record) error {
 		if err := validateText(f.name, f.value, f.max); err != nil {
 			return err
 		}
+	}
+	if err := validRun(r.Run); err != nil {
+		return err
 	}
 	if r.Timestamp.IsZero() {
 		return invalid("timestamp", "required")
@@ -141,6 +151,14 @@ func valid(r Record) error {
 		// MCP-110: a client sent local MSK time with a Z suffix; name the server
 		// clock so the caller can correct the zone instead of guessing.
 		return invalid("timestamp", "in the future by "+duration+" (limit 1m); server time is "+time.Now().UTC().Format(time.RFC3339)+": send UTC with Z or an explicit offset such as +03:00")
+	}
+	if len(r.DerivedFrom) > 64 {
+		return ErrLimit
+	}
+	for id, rev := range r.DerivedFrom {
+		if !safeText(id, 128) || id == r.ID || rev == 0 {
+			return ErrInvalid
+		}
 	}
 	if len(r.Fields) == 0 || len(r.Fields) > 128 {
 		return invalid("fields", "requires 1 to 128 entries")
@@ -257,6 +275,7 @@ func (s *Store) change(fn func(map[string]Record) error) error {
 		if e = fn(m); e != nil {
 			return e
 		}
+		invalidateDerived(m)
 		if len(m) > 10000 {
 			return ErrLimit
 		}
@@ -386,6 +405,13 @@ func looksCredential(name, value string) bool {
 	return credentialValue.MatchString(value)
 }
 func metadataCredential(r Record) bool {
+	if r.Run != nil {
+		for _, v := range []string{r.Run.RunID, r.Run.Checkpoint, r.Run.Retention} {
+			if looksCredential("", v) {
+				return true
+			}
+		}
+	}
 	for _, v := range append([]string{r.ID, r.Kind, r.Source, r.Scope, r.Provenance, r.Confidence, r.Freshness, r.SupersededBy}, r.EvidenceRefs...) {
 		if looksCredential("", v) {
 			return true
@@ -442,6 +468,9 @@ func (s *Store) Forget(id string) error {
 		dependents := map[string][]string{}
 		for k, r := range m {
 			refs := append(append([]string{r.Provenance, r.SupersededBy, r.Source}, r.EvidenceRefs...), r.ID)
+			for id := range r.DerivedFrom {
+				refs = append(refs, id)
+			}
 			for _, v := range refs {
 				if v != "" && v != k {
 					dependents[v] = append(dependents[v], k)
@@ -560,6 +589,11 @@ func (s *Store) Projection(ctx context.Context, maxRecords, maxBytes int) ([]Rec
 	for _, r := range out {
 		if parent, local := m[r.Provenance]; local && !allowed[r.Provenance] && !visibleRetiredMetadata(parent) {
 			return nil, "", ErrInvalid
+		}
+		for source := range r.DerivedFrom {
+			if !allowed[source] {
+				return nil, "", ErrInvalid
+			}
 		}
 		for _, ref := range r.EvidenceRefs {
 			if parent, local := m[ref]; local && !allowed[ref] && !visibleRetiredMetadata(parent) {
