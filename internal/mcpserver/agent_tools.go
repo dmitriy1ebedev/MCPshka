@@ -23,6 +23,7 @@ type AgentTaskInput struct {
 	Agent          string `json:"agent" jsonschema:"codex or claude — the agent that should do the work."`
 	Path           string `json:"path" jsonschema:"Repository the agent works in: /root/repos/<name>, or its worktree /root/repos/wt/<name> (the task leases and writes only that worktree; consent for the repository covers it)."`
 	Prompt         string `json:"prompt,omitempty" jsonschema:"Self-contained task (up to 64 KiB): goal, files, acceptance; the agent starts with no prior context. With resume_of: optional addition."`
+	Worktree       bool   `json:"worktree,omitempty" jsonschema:"true: the task gets its own worktree /root/repos/wt/<repo>-agent-<id> on branch agent/<id> from HEAD and writes only there; the main checkout stays free. Path must be the repository."`
 	ResumeOf       string `json:"resume_of,omitempty" jsonschema:"Id of an interrupted, failed, unknown (own unit is probed first) or unscheduled quota task (agent_task_status) to continue: its prompt is reused with an instruction to finish the uncommitted work."`
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key."`
 }
@@ -96,7 +97,15 @@ func registerAgentTools(r *toolRegistry) {
 			if err := os.WriteFile(filepath.Join(agents.TaskDir, id+".prompt"), []byte(prompt), 0640); err != nil {
 				return nil, err
 			}
-			scope, err := agents.ScopeArgs(in.Path)
+			path := in.Path
+			if in.Worktree {
+				wt, err := agents.OwnWorktree(ctx, path, id)
+				if err != nil {
+					return nil, err
+				}
+				path = wt
+			}
+			scope, err := agents.ScopeArgs(path)
 			if err != nil {
 				return nil, err
 			}
