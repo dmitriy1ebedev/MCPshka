@@ -247,8 +247,9 @@ func healthSnapshotCompat(ctx context.Context, m *jobs.Manager, c *healthlayer.C
 // source supplies validated JSON. Declare the protocol schema explicitly.
 func healthOutputSchema() map[string]any {
 	fields := map[string]any{
-		"trust": map[string]any{"type": "string", "enum": []string{"UNTRUSTED"}},
-		"state": map[string]any{"type": "string", "enum": []string{"ok", "degraded", "unknown", "stale"}},
+		"baseline": map[string]any{"type": "array", "maxItems": 6, "items": map[string]any{"type": "object"}},
+		"trust":    map[string]any{"type": "string", "enum": []string{"UNTRUSTED"}},
+		"state":    map[string]any{"type": "string", "enum": []string{"ok", "degraded", "unknown", "stale"}},
 		"counts": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"ok", "degraded", "unknown", "stale"}, "properties": map[string]any{
 			"ok":       map[string]any{"type": "integer", "minimum": 0, "maximum": healthlayer.MaxProbes},
 			"degraded": map[string]any{"type": "integer", "minimum": 0, "maximum": healthlayer.MaxProbes},

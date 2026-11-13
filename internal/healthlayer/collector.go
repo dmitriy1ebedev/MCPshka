@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mcpshka/internal/healthbaseline"
 	"sync"
 	"time"
 )
@@ -59,18 +60,20 @@ type StateCounts struct {
 }
 
 type Report struct {
-	Trust                string      `json:"trust"`
-	State                string      `json:"state"`
-	Counts               StateCounts `json:"counts"`
-	CapturedAt           time.Time   `json:"captured_at"`
-	Cached               bool        `json:"cached"`
-	AgeMS                int64       `json:"age_ms"`
-	DurationMS           int64       `json:"duration_ms"`
-	CacheTTLMS           int64       `json:"cache_ttl_ms"`
-	CollectionDeadlineMS int64       `json:"collection_deadline_ms"`
-	Items                []Item      `json:"items"`
+	Baseline             []healthbaseline.Metric `json:"baseline,omitempty"`
+	Trust                string                  `json:"trust"`
+	State                string                  `json:"state"`
+	Counts               StateCounts             `json:"counts"`
+	CapturedAt           time.Time               `json:"captured_at"`
+	Cached               bool                    `json:"cached"`
+	AgeMS                int64                   `json:"age_ms"`
+	DurationMS           int64                   `json:"duration_ms"`
+	CacheTTLMS           int64                   `json:"cache_ttl_ms"`
+	CollectionDeadlineMS int64                   `json:"collection_deadline_ms"`
+	Items                []Item                  `json:"items"`
 }
 type Collector struct {
+	series   map[string]*healthbaseline.Series
 	probes   []Probe
 	gate     chan struct{}
 	mu       sync.Mutex
@@ -81,7 +84,7 @@ type Collector struct {
 }
 
 func New(p []Probe) *Collector {
-	c := &Collector{probes: append([]Probe(nil), p...), gate: make(chan struct{}, 1), failures: map[string]int{}}
+	c := &Collector{series: map[string]*healthbaseline.Series{}, probes: append([]Probe(nil), p...), gate: make(chan struct{}, 1), failures: map[string]int{}}
 	c.gate <- struct{}{}
 	names := map[string]bool{}
 	c.invalid = len(p) == 0 || len(p) > MaxProbes
@@ -130,6 +133,7 @@ func summarize(items []Item) (string, StateCounts) {
 }
 
 func copyReport(r Report) Report {
+	r.Baseline = append([]healthbaseline.Metric(nil), r.Baseline...)
 	r.Items = append([]Item(nil), r.Items...)
 	for i := range r.Items {
 		r.Items[i].Data = append(json.RawMessage(nil), r.Items[i].Data...)
@@ -274,6 +278,7 @@ func (c *Collector) Read(ctx context.Context) (Report, error) {
 	}
 	c.refreshFreshness(&r)
 	r.State, r.Counts = summarize(r.Items)
+	r.Baseline = c.baseline(r.Items)
 	// Freshness may add actions to formerly OK items at the end of collection.
 	for i := len(r.Items) - 1; i >= 0; i-- {
 		raw, _ := json.Marshal(r)

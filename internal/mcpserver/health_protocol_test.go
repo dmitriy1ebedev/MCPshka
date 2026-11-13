@@ -11,7 +11,7 @@ import (
 func TestHealthNativeProtocolAcceptsObjectEvidence(t *testing.T) {
 	for _, state := range []string{"ok", "unknown"} {
 		t.Run(state, func(t *testing.T) {
-			c := healthlayer.New([]healthlayer.Probe{{Name: "source", Read: func(context.Context) (healthlayer.Sample, error) {
+			c := healthlayer.New([]healthlayer.Probe{{Name: "diag", Read: func(context.Context) (healthlayer.Sample, error) {
 				return healthlayer.Sample{State: state, Data: json.RawMessage(`{"ready":true}`)}, nil
 			}}})
 			srv := mcp.NewServer(&mcp.Implementation{Name: "health-protocol", Version: "1"}, nil)
@@ -39,8 +39,20 @@ func TestHealthNativeProtocolAcceptsObjectEvidence(t *testing.T) {
 				t.Fatal("invalid native evidence")
 			}
 			var evidence healthlayer.Report
-			if e := json.Unmarshal(raw, &evidence); e != nil || evidence.State != state || len(evidence.Items) != 1 {
+			if e := json.Unmarshal(raw, &evidence); e != nil || evidence.State != state || len(evidence.Items) != 1 || state == "ok" && (len(evidence.Baseline) != 1 || evidence.Baseline[0].Name != "diag.ready" || evidence.Baseline[0].Samples != 1) || state == "unknown" && len(evidence.Baseline) != 0 {
 				t.Fatalf("rollup missing from MCP structured response: %+v %v", evidence, e)
+			}
+			cached, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "health_snapshot", Arguments: map[string]any{}})
+			if err != nil || cached.IsError {
+				t.Fatalf("cached read: %v", err)
+			}
+			raw, _ = json.Marshal(cached.StructuredContent)
+			var again healthlayer.Report
+			if err := json.Unmarshal(raw, &again); err != nil || !again.Cached || len(again.Baseline) != len(evidence.Baseline) {
+				t.Fatalf("cache lost baseline: %+v %v", again, err)
+			}
+			if len(again.Baseline) > 0 && again.Baseline[0].Samples != 1 {
+				t.Fatal("cached read added a sample")
 			}
 			if state != "ok" && evidence.Items[0].NextSafeAction == nil {
 				t.Fatal("protocol lost next_safe_action")
