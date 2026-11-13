@@ -16,6 +16,7 @@ import (
 
 	"mcpshka/internal/containerctl"
 	"mcpshka/internal/hostclean"
+	"mcpshka/internal/unitbus"
 )
 
 const (
@@ -142,6 +143,11 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		if err := validateSystemctl(cfg, args); err != nil {
 			return nil, err
 		}
+		// service_status/service_list from the server come here every few
+		// seconds; a validated show answers over the kept-open D-Bus.
+		if out, ok := unitbus.Show(ctx, args...); ok && len(out) <= maxOutputBytes {
+			return out, nil
+		}
 		bin = "/usr/bin/systemctl"
 	case "journalctl":
 		if err := validateJournalctl(cfg, args); err != nil {
@@ -151,6 +157,11 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	case "docker":
 		if err := validateDocker(cfg, args); err != nil {
 			return nil, err
+		}
+		if isDockerPS(args) {
+			if raw, ok := engineStatusRows(ctx); ok {
+				return filterDockerStatus(cfg.DockerRead, raw)
+			}
 		}
 		bin = "/usr/bin/docker"
 	case "systemd-run":

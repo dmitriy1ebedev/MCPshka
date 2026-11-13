@@ -417,6 +417,7 @@ func (w *Watcher) announce(ctx context.Context, it *Item) {
 		// No reminder: a finished release is not a to-do. It stayed in MOTD
 		// as «напомнить: Автовыпуск …» until someone closed it by hand.
 		w.record(ctx, it, "decision", "Автовыпуск "+it.Version+": в проде", "Ветка "+it.Branch+" "+it.Commit[:12]+" выпущена без ручных шагов: "+strings.Join(it.History, "; "))
+		w.closeStops(ctx)
 	case "FAILED":
 		w.remind(ctx, it, "остановлен: "+it.Detail)
 		w.record(ctx, it, "problem", "Автовыпуск "+it.Version+": остановлен", it.Detail+". Ход: "+strings.Join(it.History, "; "))
@@ -426,6 +427,20 @@ func (w *Watcher) announce(ctx context.Context, it *Item) {
 func (w *Watcher) remind(ctx context.Context, it *Item, text string) {
 	now := w.Now().UTC()
 	w.write(ctx, memory.Record{Kind: "reminder", Project: "mcpshka", Title: "Автовыпуск " + it.Version, Body: text, Tags: []string{"release", "autorelease"}, Source: "release_queue/" + it.Version, RemindAt: &now}, "remind:"+it.Version+":"+it.Stage+":"+text)
+}
+
+// closeStops marks delivered the reminders of earlier stopped releases: a
+// release in production carries their fix, and «Автовыпуск 0.11.10» stayed
+// in MOTD a day after 0.12.4 was installed.
+func (w *Watcher) closeStops(ctx context.Context) {
+	if w.Memory == nil {
+		return
+	}
+	s, err := w.Memory()
+	if err != nil {
+		return
+	}
+	_ = s.CloseReminders(ctx, "release_queue/")
 }
 
 func (w *Watcher) record(ctx context.Context, it *Item, kind, title, body string) {

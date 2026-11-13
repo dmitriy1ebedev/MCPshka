@@ -106,6 +106,31 @@ func TestRemindersDue(t *testing.T) {
 	}
 }
 
+func TestCloseRemindersBySource(t *testing.T) {
+	s := store(t)
+	ctx := context.Background()
+	now := time.Date(2026, 11, 12, 16, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	for _, r := range []Record{
+		{Kind: "reminder", Title: "Автовыпуск 0.11.10", Source: "release_queue/0.11.10", RemindAt: &now},
+		{Kind: "reminder", Title: "проверить Drive", Source: "owner", RemindAt: &now},
+	} {
+		if _, _, err := s.Write(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.CloseReminders(ctx, ""); err == nil {
+		t.Fatal("empty prefix accepted")
+	}
+	if err := s.CloseReminders(ctx, "release_queue/"); err != nil {
+		t.Fatal(err)
+	}
+	due, err := s.Due(ctx, false)
+	if err != nil || len(due) != 1 || due[0].Title != "проверить Drive" {
+		t.Fatal(due, err)
+	}
+}
+
 func TestSyncDerivedIsWholeRebuild(t *testing.T) {
 	s := store(t)
 	ctx := context.Background()

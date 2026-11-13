@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"mcpshka/internal/unitbus"
 )
 
 var errAttemptUnknown = errors.New("attempt outcome UNKNOWN; reconcile its unit before any resume")
@@ -54,7 +56,7 @@ func attemptEnded(ctx context.Context, id string) (bool, error) {
 	}
 	probe, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	raw, err := exec.CommandContext(probe, "/usr/bin/systemctl", "show", "--property=ActiveState", "--value", "mcpshka-agent-task-"+id+".service").Output()
+	raw, err := unitbus.Output(probe, "show", "--property=ActiveState", "--value", "mcpshka-agent-task-"+id+".service")
 	state := strings.TrimSpace(string(raw))
 	return err == nil && (state == "inactive" || state == "failed"), err
 }

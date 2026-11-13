@@ -13,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/unitbus"
 )
 
 // Input is the project_release tool input.
@@ -344,7 +346,7 @@ func Status(ctx context.Context, in StatusInput) (Result, error) {
 	}
 	show, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if raw, err := exec.CommandContext(show, "/usr/bin/systemctl", "show", "--property=ActiveState,Result", "--value", out.Unit+".service").Output(); err == nil {
+	if raw, err := unitbus.Output(show, "show", "--property=ActiveState,Result", "--value", out.Unit+".service"); err == nil {
 		out.UnitState = strings.Join(strings.Fields(string(raw)), "/")
 		if strings.HasPrefix(out.UnitState, "activ") && out.State == "NOT_STARTED" {
 			out.State = "STARTED"

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -20,6 +19,7 @@ import (
 	"mcpshka/internal/mission"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/roadmaprun"
+	"mcpshka/internal/unitbus"
 )
 
 // missionLimit items are shown, most urgent first; up to missionObserveCap
@@ -46,7 +46,7 @@ func newMissionReader(m *jobs.Manager) *missionReader {
 func missionUnitState(ctx context.Context, unit string) string {
 	ctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 	defer cancel()
-	raw, err := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "--property=ActiveState", "--value", unit+".service").Output()
+	raw, err := unitbus.Output(ctx, "show", "--property=ActiveState", "--value", unit+".service")
 	if err != nil {
 		return "unknown"
 	}

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/projectrelease"
 	"mcpshka/internal/rootbroker"
+	"mcpshka/internal/unitbus"
 )
 
 var (
@@ -73,7 +73,7 @@ func registerDiagReleaseTools(r *toolRegistry, m *jobs.Manager) {
 		out.Version, out.Unit, out.State = in.Version, rootbroker.DiagReleaseUnit(in.Version), "NOT_STARTED"
 		show, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		if raw, err := exec.CommandContext(show, "/usr/bin/systemctl", "show", "--property=ActiveState,Result", "--value", out.Unit+".service").Output(); err == nil {
+		if raw, err := unitbus.Output(show, "show", "--property=ActiveState,Result", "--value", out.Unit+".service"); err == nil {
 			out.UnitState = strings.Join(strings.Fields(string(raw)), "/")
 			if strings.HasPrefix(out.UnitState, "activ") {
 				out.State = "STARTED"

@@ -16,6 +16,7 @@ import (
 
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/trust"
+	"mcpshka/internal/unitbus"
 )
 
 const (
@@ -618,6 +619,9 @@ func cloneSet(src map[string]struct{}) map[string]struct{} {
 }
 
 func runSystemctl(ctx context.Context, args ...string) ([]byte, error) {
+	if out, ok := unitbus.Show(ctx, args...); ok {
+		return out, nil
+	}
 	cmd := exec.CommandContext(ctx, systemctlPath, args...)
 	return cmd.CombinedOutput()
 }

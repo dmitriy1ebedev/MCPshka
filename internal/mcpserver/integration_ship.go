@@ -18,6 +18,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"mcpshka/internal/shipci"
+	"mcpshka/internal/unitbus"
 )
 
 // integration_ship drives one commit through the whole integration conveyor:
@@ -83,7 +84,7 @@ func defaultShipEnv() shipEnv {
 		unitState: func(ctx context.Context, unit string) (string, error) {
 			child, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
-			out, err := exec.CommandContext(child, "/usr/bin/systemctl", "show", "--property=ActiveState", "--value", unit).Output()
+			out, err := unitbus.Output(child, "show", "--property=ActiveState", "--value", unit)
 			return strings.TrimSpace(string(out)), err
 		},
 		now: time.Now,

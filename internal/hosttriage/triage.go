@@ -184,6 +184,11 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 			add(memoryProblem(why))
 		}
 	}
+	if cur, err := homeguard.ReadMem(time.Now()); err == nil {
+		if p, ok := memoryBudget(cur.TotalKB); ok {
+			add(p)
+		}
+	}
 	if p, ok := volatileJournal(); ok {
 		add(p)
 	}

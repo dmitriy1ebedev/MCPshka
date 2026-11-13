@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os/exec"
 	"regexp"
 	"strings"
 	"time"
@@ -15,6 +14,7 @@ import (
 	"mcpshka/internal/authn"
 	"mcpshka/internal/releasequeue"
 	"mcpshka/internal/statestore"
+	"mcpshka/internal/unitbus"
 )
 
 var releaseApplyVersion = regexp.MustCompile(`^0\.[0-9]{1,4}\.[0-9]{1,6}$`)
@@ -117,7 +117,7 @@ func registerReleaseApplyTools(r *toolRegistry, db *statestore.DB) {
 		out := ReleaseApplyStatusOutput{Version: in.Version, Unit: releaseApplyUnitName(in.Version), Installed: installedVersion(ctx), UnitState: "unknown"}
 		show, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		if raw, err := exec.CommandContext(show, "/usr/bin/systemctl", "show", "--property=ActiveState,Result", "--value", out.Unit+".service").Output(); err == nil {
+		if raw, err := unitbus.Output(show, "show", "--property=ActiveState,Result", "--value", out.Unit+".service"); err == nil {
 			out.UnitState = strings.Join(strings.Fields(string(raw)), "/")
 		}
 		if q, err := releasequeue.Read(ctx, db, releasequeue.StatusInput{Version: in.Version}); err == nil && len(q.Releases) > 0 {

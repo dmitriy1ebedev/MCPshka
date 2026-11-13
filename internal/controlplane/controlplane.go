@@ -11,10 +11,13 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"mcpshka/internal/unitbus"
 )
 
 const (
@@ -717,6 +720,12 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 }
 
 func runBounded(ctx context.Context, path string, args ...string) ([]byte, bool, error) {
+	if filepath.Base(path) == "systemctl" {
+		// The control-path snapshot runs on every status read.
+		if out, ok := unitbus.Show(ctx, args...); ok {
+			return out, len(out) > maxOutputBytes, nil
+		}
+	}
 	buf := &cappedBuffer{limit: maxOutputBytes}
 	cmd := exec.CommandContext(ctx, path, args...)
 	cmd.Stdout = buf

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/unitbus"
 )
 
 type boundedOutput struct{ data []byte }
@@ -25,6 +27,14 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 func systemctl(ctx context.Context, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	// Unit evidence is read on every executor request: over the bus when
+	// the query is a plain show, the same text and budget either way.
+	if out, ok := unitbus.Show(ctx, args...); ok {
+		if len(out) > 8192 {
+			return "", ErrHold
+		}
+		return string(out), nil
+	}
 	c := exec.CommandContext(ctx, "/usr/bin/systemctl", args...)
 	c.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	var b boundedOutput

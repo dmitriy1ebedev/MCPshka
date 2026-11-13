@@ -41,6 +41,11 @@ type Status struct {
 type Exec func(ctx context.Context, name string, args ...string) ([]byte, error)
 
 func hostExec(ctx context.Context, name string, args ...string) ([]byte, error) {
+	if name == "/usr/bin/docker" {
+		if out, ok, err := engineAnswer(ctx, args); ok {
+			return out, err
+		}
+	}
 	return exec.CommandContext(ctx, name, args...).CombinedOutput()
 }
 
@@ -89,7 +94,7 @@ func Weights(ctx context.Context, run Exec) error {
 	}
 	for _, name := range homeContainers {
 		c, cancel := context.WithTimeout(ctx, 10*time.Second)
-		id, err := run(c, "/usr/bin/docker", "inspect", "-f", "{{.Id}}", name)
+		id, err := run(c, "/usr/bin/docker", "inspect", "-f", idTemplate, name)
 		cancel()
 		if id := strings.TrimSpace(string(id)); err == nil && regexp.MustCompile(`^[0-9a-f]{64}$`).MatchString(id) {
 			units["docker-"+id+".scope"] = high
@@ -123,7 +128,7 @@ func Probe(ctx context.Context, run Exec, now time.Time) Status {
 	st := Status{State: "ready", At: now.UTC()}
 	for _, name := range probed {
 		c, cancel := context.WithTimeout(ctx, 10*time.Second)
-		raw, err := run(c, "/usr/bin/docker", "inspect", "-f", "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}", name)
+		raw, err := run(c, "/usr/bin/docker", "inspect", "-f", statusTemplate, name)
 		cancel()
 		f := strings.Fields(string(raw))
 		if err != nil || len(f) == 0 || f[0] != "running" {

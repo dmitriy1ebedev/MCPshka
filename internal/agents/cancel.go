@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"mcpshka/internal/unitbus"
 )
 
 // unitControl stops and observes one systemd unit; tests swap it.
@@ -23,7 +25,7 @@ var systemdUnits = unitControl{
 	ended: func(ctx context.Context, unit string) (bool, error) {
 		c, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		raw, err := exec.CommandContext(c, "/usr/bin/systemctl", "show", "--property=ActiveState", "--value", unit).Output()
+		raw, err := unitbus.Output(c, "show", "--property=ActiveState", "--value", unit)
 		state := strings.TrimSpace(string(raw))
 		return err == nil && (state == "inactive" || state == "failed"), err
 	},

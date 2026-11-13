@@ -537,6 +537,16 @@ func (s *Store) Due(ctx context.Context, mark bool) ([]Record, error) {
 	return out, nil
 }
 
+// CloseReminders marks delivered every open reminder whose source starts
+// with prefix (a finished release closes the stops before it).
+func (s *Store) CloseReminders(ctx context.Context, prefix string) error {
+	if prefix == "" {
+		return errors.New("memory: empty reminder source prefix")
+	}
+	_, err := s.exec(ctx, "UPDATE mem SET reminded=1 WHERE kind='reminder' AND reminded=0 AND valid_to IS NULL AND substr(source,1,"+fmt.Sprint(len([]rune(prefix)))+")="+lit(prefix)+";")
+	return err
+}
+
 // Derived is one record of another store (knowledge) kept as a search copy.
 type Derived struct {
 	ID, Kind, Project, Title, Body, Source string

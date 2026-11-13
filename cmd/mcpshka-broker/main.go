@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"os/user"
 	"path/filepath"
@@ -21,6 +20,7 @@ import (
 	"mcpshka/internal/homeguard"
 	"mcpshka/internal/projectrelease"
 	"mcpshka/internal/rootbroker"
+	"mcpshka/internal/unitbus"
 )
 
 func main() {
@@ -436,8 +436,7 @@ func procStartTime(pid int32) (string, error) {
 func mcpshkaMainPID() (int32, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "--no-pager", "--property=MainPID", "--value", "mcpshka.service")
-	out, err := cmd.Output()
+	out, err := unitbus.Output(ctx, "show", "--no-pager", "--property=MainPID", "--value", "mcpshka.service")
 	if err != nil {
 		return 0, err
 	}

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/unitbus"
 )
 
 // scopeGone requires both a fresh systemd state and kernel cgroup evidence.
@@ -24,7 +26,11 @@ func scopeGone(j *Job) (bool, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	c := exec.CommandContext(ctx, systemctlPath, "show", "--property=LoadState", "--property=ActiveState", "--property=ControlGroup", "--", j.ScopeUnit)
+	args := []string{"show", "--property=LoadState", "--property=ActiveState", "--property=ControlGroup", "--", j.ScopeUnit}
+	if raw, ok := unitbus.Show(ctx, args...); ok && len(raw) <= 4096 {
+		return scopeStateGone(j.ScopeUnit, string(raw))
+	}
+	c := exec.CommandContext(ctx, systemctlPath, args...)
 	var out bytes.Buffer
 	q := &outputQuota{limit: 4096}
 	c.Stdout = &quotaWriter{dst: &out, quota: q}

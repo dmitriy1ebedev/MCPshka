@@ -12,11 +12,12 @@ import (
 	"time"
 
 	"mcpshka/internal/executor"
+	"mcpshka/internal/unitbus"
 )
 
 // BrokerVersion identifies this running broker image, never a file on disk.
 // The controller test enforces equality with its release version literal.
-const BrokerVersion = "0.12.4"
+const BrokerVersion = "0.12.5"
 
 var brokerImageSHA = sync.OnceValue(func() string { return fileSHA("/proc/self/exe") })
 
@@ -62,13 +63,21 @@ type executorUnitHealth struct {
 
 func executorUnitsHealth(ctx context.Context) executorUnitHealth {
 	unknown := executorUnitHealth{State: "unknown", GraceSeconds: 60}
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", "show", "--property=Id,ActiveState,ExecMainStartTimestampMonotonic,RuntimeMaxUSec", "mcpshka-executor-*.service")
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
-	var out limitedBuffer
-	out.limit = 16384
-	cmd.Stdout = &out
-	cmd.Stderr = &out
-	if err := cmd.Run(); err != nil || out.truncated {
+	args := []string{"show", "--property=Id,ActiveState,ExecMainStartTimestampMonotonic,RuntimeMaxUSec", "mcpshka-executor-*.service"}
+	text, ok := unitbus.Show(ctx, args...)
+	if !ok {
+		cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", args...)
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
+		var out limitedBuffer
+		out.limit = 16384
+		cmd.Stdout = &out
+		cmd.Stderr = &out
+		if err := cmd.Run(); err != nil || out.truncated {
+			return unknown
+		}
+		text = out.Bytes()
+	}
+	if len(text) > 16384 {
 		return unknown
 	}
 	raw, err := os.ReadFile("/proc/uptime")
@@ -83,7 +92,7 @@ func executorUnitsHealth(ctx context.Context) executorUnitHealth {
 	if err != nil || uptime <= 0 {
 		return unknown
 	}
-	return parseExecutorUnits(string(out.Bytes()), uint64(uptime*1e6))
+	return parseExecutorUnits(string(text), uint64(uptime*1e6))
 }
 
 func parseExecutorUnits(raw string, uptimeUS uint64) executorUnitHealth {
