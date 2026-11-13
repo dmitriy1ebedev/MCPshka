@@ -65,7 +65,13 @@ func MarkInterrupted(t Task, boot time.Time) Task {
 // CheckResume prevents a second writer while a runner or attempt is alive.
 // UNKNOWN is never automatically retried; an explicit continuation first
 // proves that its unit ended, then reconciles the worktree through ResumePrompt.
-func CheckResume(ctx context.Context, t Task) error {
+// held reports whether the lease store still holds path for owner; a task
+// killed mid-run never recorded its release, but a lease the store no longer
+// holds for it is released (13.11: resume refused after a stale release).
+func CheckResume(ctx context.Context, t Task, held func(path, owner string) bool) error {
+	if t.Lease != nil && t.Lease.State != "released" && t.Lease.State != "not_acquired" && held != nil && !held(t.Path, "agent-task:"+t.ID) {
+		t.Lease.State = "released"
+	}
 	return checkResume(t, func() (bool, error) { return attemptEnded(ctx, t.ID) })
 }
 
@@ -147,7 +153,7 @@ func saveTask(t Task) error {
 		return err
 	}
 	if os.Geteuid() == 0 {
-		if err := f.Chown(994, 994); err != nil {
+		if err := f.Chown(994, 984); err != nil { // mcpshka:mcpshka, 994 is the sgx group
 			return err
 		}
 	}

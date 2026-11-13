@@ -121,7 +121,7 @@ func runTaskChain(ctx context.Context, id, agent, path string, run taskRun, now 
 			return t, fmt.Errorf("successor preparation UNKNOWN; inspect %s before retry: %w", child, err)
 		}
 		if os.Geteuid() == 0 {
-			if err := f.Chown(994, 994); err != nil {
+			if err := f.Chown(994, 984); err != nil { // mcpshka:mcpshka, 994 is the sgx group
 				f.Close()
 				return t, err
 			}

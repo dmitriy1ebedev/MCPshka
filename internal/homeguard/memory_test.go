@@ -43,3 +43,34 @@ func TestReadMem(t *testing.T) {
 		t.Fatalf("%+v %v", s, err)
 	}
 }
+
+// A day of a quiet host, then a load and memory jump: both are anomalies;
+// the same jump at the same hour yesterday is routine.
+func TestAnomaliesAgainstDayAndSeason(t *testing.T) {
+	start := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
+	var pts []Point
+	for i := 0; i < 25*60; i++ {
+		pts = append(pts, Point{At: start.Add(time.Duration(i) * time.Minute), Load1: 1 + float64(i%5)/10, AvailPct: 45})
+	}
+	if a := Anomalies(pts); len(a) != 0 {
+		t.Fatalf("quiet host: %v", a)
+	}
+	end := pts[len(pts)-1].At
+	for i := 1; i <= 3; i++ {
+		pts = append(pts, Point{At: end.Add(time.Duration(i) * time.Minute), Load1: 7, AvailPct: 12})
+	}
+	a := Anomalies(pts)
+	if len(a) != 2 || !strings.HasPrefix(a[0], "load1 7.0") || !strings.HasPrefix(a[1], "MemAvailable % 12.0") {
+		t.Fatalf("jump: %v", a)
+	}
+	// Yesterday at this hour the host looked the same: no news.
+	now := pts[len(pts)-1].At
+	for i := range pts {
+		if d := pts[i].At.Sub(now.Add(-24 * time.Hour)); d > -20*time.Minute && d < 20*time.Minute {
+			pts[i].Load1, pts[i].AvailPct = 7, 12
+		}
+	}
+	if a := Anomalies(pts); len(a) != 0 {
+		t.Fatalf("seasonal: %v", a)
+	}
+}

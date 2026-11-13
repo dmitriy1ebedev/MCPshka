@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
+	"mcpshka/internal/repopath"
 	"mcpshka/internal/roadmaprun"
 )
 
@@ -75,7 +76,9 @@ func requireAgentConsent(root string, grant AdminSession, path string, names []s
 	if err != nil {
 		return err
 	}
-	if approved == nil || approved.Path != path {
+	// Consent for a repository covers its own worktrees (13.11: a Codex
+	// task leased the main checkout and could not write its worktree).
+	if approved == nil || (approved.Path != path && approved.Path != repopath.Worktree(path)) {
 		return errors.New("native_only: no owner-approved agent_consent for this repository")
 	}
 	for _, name := range names {

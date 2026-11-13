@@ -34,7 +34,8 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 	if note := supersededNote(tool.Name); note != "" && !strings.HasPrefix(tool.Description, note) {
 		tool.Description = note + tool.Description
 	}
-	readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
+	fillHints(tool)
+	readOnly := tool.Annotations.ReadOnlyHint
 	captureCapabilityLocked[In, Out](r, tool)
 	r.tools[tool.Name] = readOnly
 	if r.inputs == nil {

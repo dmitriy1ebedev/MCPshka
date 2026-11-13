@@ -192,6 +192,11 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 	if p, ok := volatileJournal(); ok {
 		add(p)
 	}
+	if a := homeguard.Anomalies(homeguard.ReadBaseline()); len(a) > 0 {
+		// ROADMAP P20: the host is unlike its own last day and the same hour yesterday.
+		add(TriageProblem{Severity: "warning", Kind: "anomaly", Subject: "host", Evidence: strings.Join(a, "; "),
+			Action: &TriageAction{Tool: "host_diagnose", Args: map[string]any{"symptom": "slow"}, Approval: "none"}, Note: "robust z-score over 24 h and the same hour yesterday; nothing is changed"})
+	}
 
 	if list, err := services.List(ctx); err == nil {
 		for _, s := range list.Services {

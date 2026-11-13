@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"mcpshka/internal/agents"
+	"mcpshka/internal/repopath"
 	"mcpshka/internal/roadmaprun"
 )
 
@@ -118,8 +119,8 @@ func runRoadmapRun(ctx context.Context, args []string) ([]byte, error) {
 func validateAgentTask(args []string) error {
 	if len(args) != 6 || args[0] != "agent-task" || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" ||
 		!agents.ValidTaskID(args[3]) || (args[4] != agents.Codex && args[4] != agents.Claude) ||
-		!recipeRepository.MatchString(args[5]) || filepath.Clean(args[5]) != args[5] || args[5] == "/root/repos/mcpshka-controlled" {
-		return errors.New("agent-task requires session, owner, task id, codex|claude and an immediate repository")
+		!(recipeRepository.MatchString(args[5]) || repopath.Worktree(args[5]) != "") || filepath.Clean(args[5]) != args[5] || args[5] == "/root/repos/mcpshka-controlled" {
+		return errors.New("agent-task requires session, owner, task id, codex|claude and an immediate repository or its /root/repos/wt worktree")
 	}
 	return nil
 }
@@ -175,9 +176,8 @@ func runAgentTaskCancel(ctx context.Context, args []string) ([]byte, error) {
 		return nil, err
 	}
 	lock.Close()
-	t, err := agents.Cancel(ctx, args[3])
-	if err != nil {
+	if err := agents.StopUnits(ctx, args[3]); err != nil {
 		return nil, err
 	}
-	return json.Marshal(t)
+	return json.Marshal(map[string]any{"id": args[3], "units": "ended"})
 }

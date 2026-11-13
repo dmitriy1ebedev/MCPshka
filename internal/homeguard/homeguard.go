@@ -74,6 +74,9 @@ func Run(ctx context.Context, logf func(error)) {
 				if why := Thrash(mem, cur); why != "" && st.State == "ready" {
 					st = Status{State: "degraded", Reason: why, At: st.At}
 				}
+				if err := appendBaseline(pointOf(mem, cur)); err != nil {
+					logf(err)
+				}
 				mem = cur
 			}
 			if err := Write(heavyqueue.HomeStatusFile, st); err != nil {

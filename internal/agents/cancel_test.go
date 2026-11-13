@@ -54,3 +54,15 @@ func TestCancelFinishedTaskIsNoop(t *testing.T) {
 		t.Fatalf("done task touched: %+v %v %v", got, changed, err)
 	}
 }
+
+// A task killed mid-run never recorded its lease release; once the lease
+// store no longer holds it for the task, a continuation is allowed.
+func TestResumeAfterLeaseFreedByStore(t *testing.T) {
+	task := Task{ID: "cccccccccccccccc", Path: "/root/repos/x", State: "cancelled", Lease: &TaskLeaseCheckpoint{State: "unknown"}}
+	if err := CheckResume(context.Background(), task, func(string, string) bool { return true }); err == nil {
+		t.Fatal("a held lease must block the successor")
+	}
+	if err := CheckResume(context.Background(), task, func(path, owner string) bool { return owner != "agent-task:"+task.ID }); err != nil {
+		t.Fatalf("freed lease: %v", err)
+	}
+}

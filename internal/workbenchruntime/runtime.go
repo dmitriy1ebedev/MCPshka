@@ -224,8 +224,10 @@ func safeGit(ctx context.Context, root string, args ...string) (string, error) {
 // dirtyTree is a refusal before any effect, not a maybe-written HOLD: it read
 // as FENCED_UNKNOWN/HOLD_REASON_UNCLASSIFIED and stopped agents (MCP-105).
 func dirtyTree(root string, cause error) error {
-	e := failure.Rejected("WORKTREE_DIRTY", "workbenchruntime.Plan", "commit the exact test inputs before Workbench admission; nothing was started — commit or stash, then repeat", cause)
-	e.NextSafeAction = failure.Action{Tool: "git_status", Arguments: map[string]any{"path": root}}
+	e := failure.Rejected("WORKTREE_DIRTY", "workbenchruntime.Plan", "commit the exact test inputs before Workbench admission; nothing was started — project_commit the changed files under your lease (git_status lists them), then repeat project_test", cause)
+	// The next step is the commit itself: a client that only saw git_status
+	// stopped after a blocked commit instead of retrying it (13.11, Lane G0).
+	e.NextSafeAction = failure.Action{Tool: "project_commit", Arguments: map[string]any{"path": root}}
 	return e
 }
 

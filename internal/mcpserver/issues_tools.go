@@ -165,6 +165,11 @@ func issueExperience(ctx context.Context, text string) []string {
 	return out
 }
 
+type IssueGetResult struct {
+	issues.Issue
+	Recoveries []issues.Recovery `json:"recoveries,omitempty"`
+}
+
 // dispatchIssue starts agent_task with the card as the task inside an
 // active owner Face ID window and links the task to the card.
 func dispatchIssue(ctx context.Context, session, owner, id, agent, path, actor string) (issues.Issue, string, error) {
@@ -285,9 +290,9 @@ func registerIssueTools(r *toolRegistry, manager *jobs.Manager) {
 		list, counts, err := issueStore().List(issues.Filter{Status: in.Status, Priority: in.Priority, Project: in.Project, Text: in.Text, Limit: in.Limit})
 		return nil, IssueListResult{Issues: list, Counts: counts}, err
 	})
-	addTool(r, &mcp.Tool{Name: "issue_get", Description: "One problem card with body, commit, release, agent task, acceptance and history.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in IssueIDInput) (*mcp.CallToolResult, issues.Issue, error) {
+	addTool(r, &mcp.Tool{Name: "issue_get", Description: "One problem card with body, commit, release, agent task, acceptance and history; recoveries are accepted look-alikes with their fix commit and lesson (what worked last time).", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in IssueIDInput) (*mcp.CallToolResult, IssueGetResult, error) {
 		i, err := issueStore().Get(in.ID)
-		return nil, i, err
+		return nil, IssueGetResult{Issue: i, Recoveries: issueStore().Recoveries(i)}, err
 	})
 	addTool(r, &mcp.Tool{Name: "issue_create", Description: "File a new MCPshka problem card (next MCP-NNN) instead of editing a registry file. First returns similar cards and knowledge-base experience; if they already cover it, add findings with issue_update append instead, else repeat with force=true.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in IssueCreateInput) (*mcp.CallToolResult, IssueCreateResult, error) {
 		actor := issueActor(ctx)

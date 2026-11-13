@@ -36,16 +36,32 @@ var systemdUnits = unitControl{
 // "cancelled"; any stop or probe failure leaves the record unchanged and
 // returns UNKNOWN, so a live writer never looks free. Work already written to
 // the repository is kept: its effect stays unknown until git is inspected.
+//
+// The work is split by who may do it (13.11: the broker failed with
+// "permission denied" on the record): root stops the units (StopUnits), the
+// server, which owns /var/lib/mcpshka/agent-tasks, writes the record
+// (Cancel). The broker has no CAP_DAC_OVERRIDE and that tree is read-only to it.
 func Cancel(ctx context.Context, id string) (Task, error) {
 	t, err := ReadTask(id)
 	if err != nil {
 		return t, err
 	}
-	t, changed, err := cancelTask(ctx, t, systemdUnits, time.Now().UTC())
+	observe := unitControl{stop: func(context.Context, string) error { return nil }, ended: systemdUnits.ended}
+	t, changed, err := cancelTask(ctx, t, observe, time.Now().UTC())
 	if err != nil || !changed {
 		return t, err
 	}
 	return t, saveTask(t)
+}
+
+// StopUnits is root's part: stop the runner and attempt units and see both
+// ended. It reads no record.
+func StopUnits(ctx context.Context, id string) error {
+	if !ValidTaskID(id) {
+		return errors.New("invalid task id")
+	}
+	_, _, err := cancelTask(ctx, Task{ID: id, State: "running"}, systemdUnits, time.Now().UTC())
+	return err
 }
 
 func cancelTask(ctx context.Context, t Task, u unitControl, now time.Time) (Task, bool, error) {

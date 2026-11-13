@@ -21,7 +21,7 @@ var hostBootTime = systeminfo.BootTime
 type AgentTaskInput struct {
 	SessionID      string `json:"admin_session_id" jsonschema:"Active Face ID window."`
 	Agent          string `json:"agent" jsonschema:"codex or claude — the agent that should do the work."`
-	Path           string `json:"path" jsonschema:"Repository the agent works in (immediate /root/repos/<name>)."`
+	Path           string `json:"path" jsonschema:"Repository the agent works in: /root/repos/<name>, or its worktree /root/repos/wt/<name> (the task leases and writes only that worktree; consent for the repository covers it)."`
 	Prompt         string `json:"prompt,omitempty" jsonschema:"Self-contained task (up to 64 KiB): goal, files, acceptance; the agent starts with no prior context. With resume_of: optional addition."`
 	ResumeOf       string `json:"resume_of,omitempty" jsonschema:"Id of an interrupted, failed, unknown (own unit is probed first) or unscheduled quota task (agent_task_status) to continue: its prompt is reused with an instruction to finish the uncommitted work."`
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key."`
@@ -67,7 +67,7 @@ func registerAgentTools(r *toolRegistry) {
 				return nil, nil, err
 			}
 			prev = agents.MarkInterrupted(prev, hostBootTime())
-			if err := agents.CheckResume(ctx, prev); err != nil {
+			if err := agents.CheckResume(ctx, prev, r.leaseHeldBy); err != nil {
 				return nil, nil, err
 			}
 			if prev.Path != filepath.Clean(in.Path) {
@@ -137,7 +137,14 @@ func registerAgentTools(r *toolRegistry) {
 			return nil, nil, errors.New("invalid task id")
 		}
 		out, err := runIdempotent(r.store, in.IdempotencyKey, "agent_task_cancel", in, func() (map[string]any, error) {
-			return runAdminSession[map[string]any](ctx, "agent-task-cancel", in.SessionID, owner, in.ID)
+			if _, err := runAdminSession[map[string]any](ctx, "agent-task-cancel", in.SessionID, owner, in.ID); err != nil {
+				return nil, err
+			}
+			t, err := agents.Cancel(ctx, in.ID)
+			if err != nil {
+				return nil, err
+			}
+			return map[string]any{"task": t, "lease": r.releaseTaskLease(t)}, nil
 		})
 		return nil, out, err
 	})
