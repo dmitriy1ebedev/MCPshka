@@ -13,6 +13,14 @@ var (
 	repoPath     = regexp.MustCompile(`^/root/repos/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 )
 
+// Shape reports whether path has the form of a worktree and repo of an
+// immediate repository. The root broker cannot see /root/repos (ProtectHome),
+// so it checks only shapes; the server resolves and the runner re-checks.
+func Shape(path, repo string) bool {
+	return worktreePath.MatchString(path) && repoPath.MatchString(repo) &&
+		filepath.Clean(path) == path && filepath.Clean(repo) == repo
+}
+
 // Worktree is the repository /root/repos/<name> whose linked worktree
 // path is ("" otherwise): its .git file points into <repo>/.git/worktrees/.
 // An agent task in a worktree leases and writes that worktree only.

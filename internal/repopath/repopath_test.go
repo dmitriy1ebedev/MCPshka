@@ -13,3 +13,14 @@ func TestWorktree(t *testing.T) {
 		}
 	}
 }
+
+func TestShape(t *testing.T) {
+	if !Shape("/root/repos/wt/mcpshka-codex-0.12.9", "/root/repos/mcpshka") {
+		t.Fatal("valid shape refused")
+	}
+	for _, c := range [][2]string{{"/root/repos/mcpshka", "/root/repos/mcpshka"}, {"/root/repos/wt/a/b", "/root/repos/a"}, {"/root/repos/wt/x", "/root/repos/wt/y"}, {"/root/repos/wt/x", "/etc"}} {
+		if Shape(c[0], c[1]) {
+			t.Fatalf("%v accepted", c)
+		}
+	}
+}

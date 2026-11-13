@@ -5,6 +5,23 @@
 
 ## [Unreleased]
 
+## [0.12.9] — 2026-11-13
+
+### Добавлено
+- `agent_task worktree:true`: задача сама создаёт `/root/repos/wt/<repo>-agent-<id>` на ветке `agent/<id>` и не берёт lease основного checkout (P26).
+- `agent_task_status`: `done` только при новых коммитах после `head_before` и PASS `project_test` этого HEAD, иначе `done_unverified` с причиной (P26).
+- `providers_status`/`agent_task_status`: квота провайдера (EXHAUSTED с reset_at, UNKNOWN без подтверждения) и его идентичность; исчерпанная квота не помечает задачу failed; `phase_gate` не принимает AI-ревью как PASS (P13).
+- События «ждёт Face ID» по каждому ожидающему admin_session/approval с дедупом и закрытием после подтверждения; ссылка и следующий безопасный шаг у событий; серверное состояние доставки (pending → sent/failed, ограниченный повтор). Push-канала по-прежнему нет (P18).
+- `release_apply_status`, `mission_status`: planned_step, observed_state, hold_reason, safe_parallel_work, freshness, checkpoint_ref (P18).
+- `project_test` без packages для Go сам берёт пакеты из диффа к merge-base и их обратные зависимости; причина — в plan.reason (P24). `project_context.source_chain`: исходник → CI → кандидат → установлено (P24).
+- `issue_get/issue_create`: fingerprint ошибки, похожие инциденты с suggested_actions; риск по истории только растёт (P19).
+- `tool_usage.work`: тренды за 7/30 дней (инциденты, успех восстановлений, ручные вмешательства) и находимость инструментов (P23).
+- Ограниченный ремонт поискового индекса в серверном тике с проверкой и эскалацией (P15). Отдельный индекс capabilities и delta каталога в `tool_resolve` (P11). Матрица сбоев workflow — тестами на живом коде (P7).
+
+### Исправлено
+- `agent_task` с путём worktree отказывал в проде: брокер работает с `ProtectHome` и не видит `/root/repos`. Теперь сервер сам находит репозиторий worktree и передаёт брокеру оба пути; раннер повторно сверяет их.
+- `agent_task_cancel` не освобождал lease задачи («kept: trusted root SQLite operator required»). Теперь освобождает через брокер, как `project_lease_admin_stale_release`.
+
 ## [0.12.8] — 2026-11-13
 
 ### Добавлено
