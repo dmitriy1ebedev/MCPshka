@@ -20,6 +20,7 @@
 
 ### Исправлено
 - `agent_task` с путём worktree отказывал в проде: брокер работает с `ProtectHome` и не видит `/root/repos`. Теперь сервер сам находит репозиторий worktree и передаёт брокеру оба пути; раннер повторно сверяет их.
+- `project_test` для Go больше не обрывается собственным 10-минутным таймаутом go test под нагрузкой: сроки ведёт сторож задания.
 - `agent_task_cancel` не освобождал lease задачи («kept: trusted root SQLite operator required»). Теперь освобождает через брокер, как `project_lease_admin_stale_release`.
 
 ## [0.12.8] — 2026-11-13
