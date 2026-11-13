@@ -57,24 +57,25 @@ type Acceptance struct {
 }
 
 type Issue struct {
-	ID         string      `json:"id"`
-	Title      string      `json:"title"`
-	Priority   string      `json:"priority"`
-	Status     string      `json:"status"`
-	Category   string      `json:"category,omitempty"`
-	Project    string      `json:"project,omitempty"`
-	Body       string      `json:"body"`
-	StatusNote string      `json:"status_note,omitempty"`
-	Source     string      `json:"source,omitempty"`
-	Commit     string      `json:"commit,omitempty"`
-	Release    string      `json:"release,omitempty"`
-	AgentTask  string      `json:"agent_task,omitempty"`
-	Dispatch   string      `json:"dispatch,omitempty"` // agent requested from the page, awaiting a Face ID window
-	Lesson     string      `json:"lesson,omitempty"`   // knowledge record written on acceptance
-	Acceptance *Acceptance `json:"acceptance,omitempty"`
-	CreatedAt  time.Time   `json:"created_at"`
-	UpdatedAt  time.Time   `json:"updated_at"`
-	History    []Event     `json:"history,omitempty"`
+	HistoricalRisk string      `json:"historical_risk,omitempty"`
+	ID             string      `json:"id"`
+	Title          string      `json:"title"`
+	Priority       string      `json:"priority"`
+	Status         string      `json:"status"`
+	Category       string      `json:"category,omitempty"`
+	Project        string      `json:"project,omitempty"`
+	Body           string      `json:"body"`
+	StatusNote     string      `json:"status_note,omitempty"`
+	Source         string      `json:"source,omitempty"`
+	Commit         string      `json:"commit,omitempty"`
+	Release        string      `json:"release,omitempty"`
+	AgentTask      string      `json:"agent_task,omitempty"`
+	Dispatch       string      `json:"dispatch,omitempty"` // agent requested from the page, awaiting a Face ID window
+	Lesson         string      `json:"lesson,omitempty"`   // knowledge record written on acceptance
+	Acceptance     *Acceptance `json:"acceptance,omitempty"`
+	CreatedAt      time.Time   `json:"created_at"`
+	UpdatedAt      time.Time   `json:"updated_at"`
+	History        []Event     `json:"history,omitempty"`
 }
 
 // Summary is the list view: no body, no history.
@@ -303,7 +304,7 @@ func (s *Store) Create(in NewIssue, actor string) (Issue, error) {
 			}
 		}
 		now := s.now().UTC()
-		i := &Issue{ID: fmt.Sprintf("MCP-%03d", next+1), Title: title, Priority: prio, Status: Open, Category: strings.TrimSpace(in.Category), Project: strings.TrimSpace(in.Project), Body: body, Source: strings.TrimSpace(in.Source), CreatedAt: now, UpdatedAt: now}
+		i := &Issue{ID: fmt.Sprintf("MCP-%03d", next+1), Title: title, Priority: prio, HistoricalRisk: prio, Status: Open, Category: strings.TrimSpace(in.Category), Project: strings.TrimSpace(in.Project), Body: body, Source: strings.TrimSpace(in.Source), CreatedAt: now, UpdatedAt: now}
 		i.event(now, actor, "create", "")
 		all[i.ID] = i
 		out = *i
@@ -346,10 +347,14 @@ func (s *Store) Update(id string, p Patch, actor string) (Issue, error) {
 			return ErrNotFound
 		}
 		now := s.now().UTC()
+		i.HistoricalRisk = historicalRisk(*i)
 		if p.Priority != "" {
 			prio, err := normPriority(p.Priority)
 			if err != nil {
 				return err
+			}
+			if prio < i.HistoricalRisk {
+				i.HistoricalRisk = prio
 			}
 			if prio != i.Priority {
 				i.event(now, actor, "priority "+i.Priority+"→"+prio, p.Note)

@@ -166,6 +166,7 @@ func issueExperience(ctx context.Context, text string) []string {
 }
 
 type IssueGetResult struct {
+	issues.Incident
 	issues.Issue
 	Recoveries []issues.Recovery `json:"recoveries,omitempty"`
 }
@@ -246,6 +247,7 @@ type IssueCreateInput struct {
 }
 
 type IssueCreateResult struct {
+	issues.Incident
 	Issue      *issues.Issue    `json:"issue,omitempty"`
 	Similar    []issues.Summary `json:"similar,omitempty"`
 	Experience []string         `json:"experience,omitempty"`
@@ -292,7 +294,7 @@ func registerIssueTools(r *toolRegistry, manager *jobs.Manager) {
 	})
 	addTool(r, &mcp.Tool{Name: "issue_get", Description: "One problem card with body, commit, release, agent task, acceptance and history; recoveries are accepted look-alikes with their fix commit and lesson (what worked last time).", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in IssueIDInput) (*mcp.CallToolResult, IssueGetResult, error) {
 		i, err := issueStore().Get(in.ID)
-		return nil, IssueGetResult{Issue: i, Recoveries: issueStore().Recoveries(i)}, err
+		return nil, IssueGetResult{Issue: i, Incident: issueStore().IncidentFor(i), Recoveries: issueStore().Recoveries(i)}, err
 	})
 	addTool(r, &mcp.Tool{Name: "issue_create", Description: "File a new MCPshka problem card (next MCP-NNN) instead of editing a registry file. First returns similar cards and knowledge-base experience; if they already cover it, add findings with issue_update append instead, else repeat with force=true.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in IssueCreateInput) (*mcp.CallToolResult, IssueCreateResult, error) {
 		actor := issueActor(ctx)
@@ -301,14 +303,15 @@ func registerIssueTools(r *toolRegistry, manager *jobs.Manager) {
 			return nil, IssueCreateResult{}, err
 		}
 		experience := issueExperience(ctx, in.Title)
+		hints := issueStore().IncidentFor(issues.Issue{Title: in.Title, Body: in.Body, Project: in.Project, Category: in.Category, Priority: in.Priority})
 		if len(similar) > 0 && !in.Force {
-			return nil, IssueCreateResult{Similar: similar, Experience: experience, Next: "check the similar cards (issue_get); same cause → issue_update append; new problem → repeat with force=true"}, nil
+			return nil, IssueCreateResult{Incident: hints, Similar: similar, Experience: experience, Next: "check the similar cards (issue_get); same cause → issue_update append; new problem → repeat with force=true"}, nil
 		}
 		i, err := issueStore().Create(issues.NewIssue{Title: in.Title, Priority: in.Priority, Body: in.Body, Category: in.Category, Project: in.Project, Source: in.Source}, actor)
 		if err != nil {
 			return nil, IssueCreateResult{}, err
 		}
-		return nil, IssueCreateResult{Issue: &i, Similar: similar, Experience: experience, Next: "fix it, then issue_update status=fixed commit=<sha>"}, nil
+		return nil, IssueCreateResult{Incident: hints, Issue: &i, Similar: similar, Experience: experience, Next: "fix it, then issue_update status=fixed commit=<sha>"}, nil
 	})
 	addTool(r, &mcp.Tool{Name: "issue_update", Description: "Change a problem card: status open/in_progress/fixed (with commit)/rejected (with note), priority, commit, release, findings (append). It never closes a card: closing is issue_accept with verified evidence.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in IssueUpdateInput) (*mcp.CallToolResult, issues.Issue, error) {
 		i, err := issueStore().Update(in.ID, issues.Patch{Status: in.Status, Priority: in.Priority, Commit: in.Commit, Release: in.Release, Note: in.Note, Append: in.Append}, issueActor(ctx))
