@@ -24,7 +24,10 @@ import (
 	"mcpshka/internal/workflow"
 )
 
+var contextDrift = projectdrift.ForScope
+
 type ProjectContextInput struct {
+	ExpectedBranch     string `json:"expected_branch,omitempty"`
 	Path               string `json:"path"`
 	ExpectedRoadmapSHA string `json:"expected_roadmap_sha256,omitempty"`
 }
@@ -38,32 +41,33 @@ type ProjectClaim struct {
 	Revision    string `json:"revision"`
 }
 type ProjectContext struct {
-	ProviderLanes            projectinsights.LaneReport `json:"provider_lanes"`
-	ProjectHealth            projectinsights.Report     `json:"project_health"`
-	SourceChain              projectdrift.Chain         `json:"source_chain"`
-	Drift                    []projectdrift.Flag        `json:"drift,omitempty"`
-	Trust                    string                     `json:"trust"`
-	CapturedAt               time.Time                  `json:"captured_at"`
-	Root                     string                     `json:"root"`
-	Revision                 string                     `json:"revision,omitempty"`
-	Git                      gitops.StatusResult        `json:"git"`
-	Roadmap                  *roadmapscan.Snapshot      `json:"roadmap,omitempty"`
-	RoadmapStyle             []string                   `json:"roadmap_style,omitempty"`    // deviations from the shared ROADMAP template and spelling
-	RoadmapProgress          *roadmapscan.Analysis      `json:"roadmap_progress,omitempty"` // done/total and stale or contradicting acceptance marks
-	CurrentItem              *roadmapscan.Phase         `json:"current_item,omitempty"`
-	Claim                    *ProjectClaim              `json:"claim,omitempty"`
-	Profile                  string                     `json:"profile,omitempty"`
-	ProfileSource            string                     `json:"profile_source,omitempty"`
-	Workflows                []string                   `json:"workflows,omitempty"`
-	Test                     *project.TestPlan          `json:"test,omitempty"`
-	Build                    *project.BuildPlan         `json:"build,omitempty"`
-	DeployProfile            string                     `json:"deploy_profile,omitempty"`
-	VerifyProfile            string                     `json:"verify_profile,omitempty"`
-	Lease                    projectlease.Status        `json:"lease"`
-	Jobs                     jobs.ProjectActivity       `json:"jobs"`
-	DeploymentPending        bool                       `json:"deployment_pending"`
-	DeploymentReconciliation deploy.Reconciliation      `json:"deployment_reconciliation"`
-	Warnings                 []string                   `json:"warnings,omitempty"`
+	BranchCheck              projectinsights.BranchCheck `json:"branch_check"`
+	ProviderLanes            projectinsights.LaneReport  `json:"provider_lanes"`
+	ProjectHealth            projectinsights.Report      `json:"project_health"`
+	SourceChain              projectdrift.Chain          `json:"source_chain"`
+	Drift                    []projectdrift.Flag         `json:"drift,omitempty"`
+	Trust                    string                      `json:"trust"`
+	CapturedAt               time.Time                   `json:"captured_at"`
+	Root                     string                      `json:"root"`
+	Revision                 string                      `json:"revision,omitempty"`
+	Git                      gitops.StatusResult         `json:"git"`
+	Roadmap                  *roadmapscan.Snapshot       `json:"roadmap,omitempty"`
+	RoadmapStyle             []string                    `json:"roadmap_style,omitempty"`    // deviations from the shared ROADMAP template and spelling
+	RoadmapProgress          *roadmapscan.Analysis       `json:"roadmap_progress,omitempty"` // done/total and stale or contradicting acceptance marks
+	CurrentItem              *roadmapscan.Phase          `json:"current_item,omitempty"`
+	Claim                    *ProjectClaim               `json:"claim,omitempty"`
+	Profile                  string                      `json:"profile,omitempty"`
+	ProfileSource            string                      `json:"profile_source,omitempty"`
+	Workflows                []string                    `json:"workflows,omitempty"`
+	Test                     *project.TestPlan           `json:"test,omitempty"`
+	Build                    *project.BuildPlan          `json:"build,omitempty"`
+	DeployProfile            string                      `json:"deploy_profile,omitempty"`
+	VerifyProfile            string                      `json:"verify_profile,omitempty"`
+	Lease                    projectlease.Status         `json:"lease"`
+	Jobs                     jobs.ProjectActivity        `json:"jobs"`
+	DeploymentPending        bool                        `json:"deployment_pending"`
+	DeploymentReconciliation deploy.Reconciliation       `json:"deployment_reconciliation"`
+	Warnings                 []string                    `json:"warnings,omitempty"`
 	// NextActions turns each warning into the exact next call (MCP-036).
 	NextActions []string `json:"next_actions,omitempty"`
 }
@@ -86,6 +90,8 @@ func contextNextActions(requested string, out ProjectContext) []string {
 			next = append(next, "git_diff path="+out.Root+" — reconcile unknown work before writing; never reset it")
 		case "deployment_reconciliation_hold":
 			next = append(next, "project_deploy_reconcile — deployment evidence is HOLD")
+		case "branch_mismatch", "claimed_revision_changed":
+			next = append(next, "project_lease_status path="+out.Root+"; git_status path="+out.Root+"; git_worktree op=list path="+out.Root+" — сверьте владельца и независимые scopes до записи")
 		case "claimed_roadmap_changed":
 			next = append(next, "workflow_status for claim "+claimID(out)+" — ROADMAP changed under the claim")
 		}
@@ -209,13 +215,26 @@ func projectContext(m *jobs.Manager, in ProjectContextInput) (ProjectContext, er
 		testJob = j.ID
 		testPass = j.State == jobs.Done && j.ExitCode != nil && *j.ExitCode == 0
 	}
+	claimedRevision := ""
+	if out.Claim != nil {
+		claimedRevision = out.Claim.Revision
+	}
+	out.BranchCheck, err = projectinsights.CheckBranch(out.Git.Branch, in.ExpectedBranch, claimedRevision, out.Revision)
+	if err != nil {
+		return out, err
+	}
+	if out.BranchCheck.State == "MISMATCH" {
+		out.Warnings = append(out.Warnings, "branch_mismatch")
+	}
+	if out.BranchCheck.ClaimRevisionState == "MISMATCH" {
+		out.Warnings = append(out.Warnings, "claimed_revision_changed")
+	}
 	out.SourceChain = projectdrift.SourceChain(context.Background(), m.Database(), out.Root, out.Revision, testJob, testPass, out.CapturedAt)
 	out.ProviderLanes = projectinsights.ProviderLanes(git, out.Root, out.Git.Branch, out.Git.Upstream, out.Revision)
 	out.ProjectHealth = projectinsights.Read(context.Background(), m.Database(), issueStore(), out.Root, out.Lease.CommonGitDir, projectinsights.Facts{GitKnown: out.Revision != "" && out.Git.Root != "", Dirty: out.Git.Dirty, Incomplete: out.Git.Truncated || out.Jobs.Truncated || out.DeploymentReconciliation.ReconciliationRequired, UnknownJobs: out.Jobs.UnknownCount, Warnings: out.Warnings})
 	out.NextActions = contextNextActions(in.Path, out)
-	if out.Root == deploy.DefaultRepoRoot {
-		out.Drift = projectdrift.Read(m.Database(), Version, out.CapturedAt)
-	}
+	common, _ := gitops.CommonDir(out.Root)
+	out.Drift = contextDrift(m.Database(), out.Root, common, Version, out.CapturedAt)
 	raw, err := json.Marshal(out)
 	if err != nil || len(raw) > 32768 {
 		return ProjectContext{}, errors.New("project context exceeds 32 KiB evidence budget")

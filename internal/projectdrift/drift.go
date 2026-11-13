@@ -12,6 +12,7 @@ import (
 	"mcpshka/internal/statestore"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -151,4 +152,12 @@ func Read(db *statestore.DB, controller string, now time.Time) []Flag {
 		}
 	}
 	return Evaluate(roadmap, production, broker, controller, candidate, now)
+}
+
+// ForScope includes linked MCPshka worktrees without attaching production to other projects.
+func ForScope(db *statestore.DB, root, common, controller string, now time.Time) []Flag {
+	if root != "/root/repos/mcpshka" && filepath.Dir(common) != "/root/repos/mcpshka" {
+		return nil
+	}
+	return Read(db, controller, now)
 }
