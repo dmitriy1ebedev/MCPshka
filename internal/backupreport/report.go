@@ -1,0 +1,110 @@
+// Package backupreport derives historical recovery evidence from backup receipts.
+package backupreport
+
+import (
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"mcpshka/internal/statestore"
+	"sort"
+	"strings"
+	"time"
+)
+
+type Metric struct {
+	State      string    `json:"state"`
+	Value      any       `json:"value"`
+	Source     string    `json:"source"`
+	ObservedAt time.Time `json:"observed_at"`
+}
+type Snapshot struct {
+	ID         string    `json:"id"`
+	State      string    `json:"state"`
+	Source     string    `json:"source"`
+	ObservedAt time.Time `json:"observed_at"`
+}
+type Report struct {
+	RecoveryPointAge   Metric `json:"recovery_point_age_seconds"`
+	LastRestoreDrill   Metric `json:"last_restore_drill"`
+	IndependentCopies  Metric `json:"independent_copies"`
+	UnhealthySnapshots Metric `json:"unhealthy_snapshots"`
+	Availability       Metric `json:"current_remote_availability"`
+}
+
+func unknown(now time.Time) Metric {
+	return Metric{State: "UNKNOWN", Source: "state:backups/receipts", ObservedAt: now.UTC()}
+}
+func Read(ctx context.Context, db *statestore.DB, now time.Time) (Report, error) {
+	if db == nil {
+		return FromRecords(nil, now), nil
+	}
+	records, err := db.ReadSmallPrefixContext(ctx, "backups/")
+	return FromRecords(records, now), err
+}
+func FromRecords(records map[string][]byte, now time.Time) Report {
+	out := Report{unknown(now), unknown(now), unknown(now), unknown(now), unknown(now)}
+	var latest, drill time.Time
+	issues := []Snapshot{}
+	source := "state:backups/receipts"
+	drillUncertain := false
+	for key, raw := range records {
+		id := strings.TrimSuffix(strings.TrimPrefix(key, "backups/"), ".json")
+		decoded, err := hex.DecodeString(id)
+		if err != nil || len(decoded) != 16 || key != "backups/"+id+".json" {
+			continue
+		}
+		var r struct {
+			State        string    `json:"state"`
+			RestoreState string    `json:"restore_state"`
+			CreatedAt    time.Time `json:"created_at"`
+			VerifiedAt   time.Time `json:"restore_verified_at"`
+			Records      int64     `json:"restored_records"`
+			FileID       string    `json:"file_id"`
+			Size         int64     `json:"size_bytes"`
+			HTTPStatus   int       `json:"http_status"`
+		}
+		state := ""
+		if json.Unmarshal(raw, &r) != nil {
+			state = "CORRUPTED_RECEIPT"
+		} else {
+			switch {
+			case r.HTTPStatus == 404 || r.HTTPStatus == 410:
+				state = "UNAVAILABLE"
+			case r.State == "failed" || r.RestoreState == "failed":
+				state = "FAILED"
+			case r.State != "verified":
+				state = "UNVERIFIED"
+			}
+		}
+		if r.RestoreState == "failed" || r.RestoreState == "running" {
+			drillUncertain = true
+		}
+		valid := state == "" && !r.CreatedAt.IsZero() && !r.CreatedAt.After(now) && !r.VerifiedAt.Before(r.CreatedAt) && !r.VerifiedAt.After(now) && r.Records > 0 && r.FileID != "" && r.Size > 0
+		if !valid && state == "" {
+			state = "UNVERIFIED"
+		}
+		if state != "" {
+			issues = append(issues, Snapshot{id, state, "state:" + key, now.UTC()})
+			continue
+		}
+		if r.CreatedAt.After(latest) {
+			latest = r.CreatedAt
+		}
+		if r.VerifiedAt.After(drill) {
+			drill = r.VerifiedAt
+		}
+	}
+	if !latest.IsZero() {
+		out.RecoveryPointAge = Metric{"OBSERVED", int64(now.Sub(latest) / time.Second), source, now.UTC()}
+		// All state-backup receipts use the same pinned Drive destination.
+		out.IndependentCopies = Metric{"OBSERVED", 1, source, now.UTC()}
+	}
+	if !drill.IsZero() && !drillUncertain {
+		out.LastRestoreDrill = Metric{"OBSERVED", drill, source, now.UTC()}
+	}
+	if len(records) > 0 {
+		sort.Slice(issues, func(i, j int) bool { return issues[i].ID < issues[j].ID })
+		out.UnhealthySnapshots = Metric{"OBSERVED", issues, source, now.UTC()}
+	}
+	return out
+}
