@@ -7,7 +7,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"mcpshka/internal/statestore"
 	"mcpshka/internal/toolstats"
+	"mcpshka/internal/workmetrics"
 )
 
 type toolRouteKey struct{}
@@ -46,14 +48,15 @@ type ToolUsageResult struct {
 	Chains          toolstats.Chains  `json:"chains"` // runs of calls ≤60 s apart over the span ring
 	Source          string            `json:"source"`
 	Complete        bool              `json:"complete"`
+	Work            workmetrics.Work  `json:"work"` // P23: missions, stranded leases, stuck UNKNOWN
 }
 
 // MCP-065/084/087: process-local telemetry without arguments or results.
-func registerToolUsage(r *toolRegistry) {
+func registerToolUsage(r *toolRegistry, db *statestore.DB) {
 	closed := false
 	addTool(r, &mcp.Tool{
 		Name:        "tool_usage",
-		Description: "Privacy-safe per-tool telemetry since this server process started, plus lifetime totals (total_calls/total_errors since ledger_since, kept across restarts): calls, errors, compatibility-route calls (tool_invoke / exec bridge), latency buckets and p50/p95/p99, last use, status ACTIVE/RARE/NEVER_OBSERVED, exact success_rate and recovery_rate (failures whose next call succeeded) with their counts, overall totals with the unreliable tools (20+ calls, half failed), and recent payload-free spans. No arguments or results are recorded; NEVER_OBSERVED in a short window is not evidence that a tool is obsolete.",
+		Description: "Privacy-safe per-tool telemetry since this server process started, plus lifetime totals (total_calls/total_errors since ledger_since, kept across restarts): calls, errors, compatibility-route calls (tool_invoke / exec bridge), latency buckets and p50/p95/p99, last use, status ACTIVE/RARE/NEVER_OBSERVED, exact success_rate and recovery_rate (failures whose next call succeeded) with their counts, overall totals with the unreliable tools (20+ calls, half failed), recent payload-free spans and work (missions accepted/started, stranded leases, operations stuck pending, each with source and completeness). No arguments or results are recorded; NEVER_OBSERVED in a short window is not evidence that a tool is obsolete.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ToolUsageInput) (*mcp.CallToolResult, ToolUsageResult, error) {
 		spans := in.Spans
@@ -86,6 +89,9 @@ func registerToolUsage(r *toolRegistry) {
 			}
 		}
 		out.Overall = toolstats.Summarize(usage)
+		wctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+		out.Work = workmetrics.Compute(wctx, db, time.Now())
+		cancel()
 		if len(usage) > limit {
 			usage = usage[:limit]
 		}

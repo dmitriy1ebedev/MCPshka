@@ -290,7 +290,12 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 	// The live Face ID grant of the queuing owner; none means wait.
 	session, err := w.invoke(ctx, it, "admin_session_status", map[string]any{})
 	sessionID := str(session, "id")
-	if err != nil || str(session, "state") != "active" || sessionID == "" {
+	if err != nil {
+		// A failed probe is not a missing grant: no Face ID reminder for it.
+		it.Detail, it.UpdatedAt = truncateRunes("admin_session_status failed, retrying: "+err.Error(), 600), now
+		return
+	}
+	if str(session, "state") != "active" || sessionID == "" {
 		const waiting = "waiting for an active Face ID window of "
 		if !strings.HasPrefix(it.Detail, waiting) {
 			// Once per wait: the reminder reaches MOTD and the SessionStart hook.

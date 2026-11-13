@@ -23,8 +23,8 @@ type ReleaseApplyInput struct {
 	SessionID      string `json:"admin_session_id" jsonschema:"Active Face ID window."`
 	Version        string `json:"version" jsonschema:"Release version, for example 0.1.173; the commit's server.go must declare it."`
 	StoreID        string `json:"store_id" jsonschema:"Protected repository store ID (32 hex); its main must be the built commit."`
-	BuildPermit    string `json:"build_permit" jsonschema:"permit_id from release_build_prepare (sealed, successful)."`
-	TestPermit     string `json:"test_permit" jsonschema:"Fenced successful module or GitVerse test permit of the same commit."`
+	BuildPermit    string `json:"build_permit,omitempty" jsonschema:"Install now: permit_id from release_build_prepare (sealed, successful). Not used by queue/cancel."`
+	TestPermit     string `json:"test_permit,omitempty" jsonschema:"Install now: fenced successful module or GitVerse test permit of the same commit. Not used by queue/cancel."`
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key."`
 	Action         string `json:"action,omitempty" jsonschema:"Empty: install now. queue: autorelease branch+commit (the server drives CI, ship, build, install, verify itself in your Face ID window). cancel: stop a queued autorelease before install."`
 	Branch         string `json:"branch,omitempty" jsonschema:"With action=queue: branch holding the commit."`
