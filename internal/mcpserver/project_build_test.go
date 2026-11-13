@@ -144,7 +144,7 @@ func TestEnvironment(t *testing.T) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(out.Plan.Args, " ") != "test -p 1 -run ^TestEnvironment$ ./..." {
+	if strings.Join(out.Plan.Args, " ") != "test -timeout=0 -p 1 -run ^TestEnvironment$ ./..." {
 		t.Fatalf("filters lost: %+v", out.Plan)
 	}
 	conflict, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "project_test", Arguments: map[string]any{"path": root, "timeout_seconds": 80, "idempotency_key": "go-test-storage", "packages": []string{"./..."}, "run": "Other"}})
