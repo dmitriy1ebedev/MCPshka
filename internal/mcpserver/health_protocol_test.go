@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/authn"
 	"mcpshka/internal/healthlayer"
+	"mcpshka/internal/runtimehealth"
 	"testing"
 )
 
@@ -58,5 +60,40 @@ func TestHealthNativeProtocolAcceptsObjectEvidence(t *testing.T) {
 				t.Fatal("protocol lost next_safe_action")
 			}
 		})
+	}
+}
+
+func TestHealthNativeDeploymentRegistry(t *testing.T) {
+	m, _, _ := yieldFixture(t)
+	for _, corrupt := range []bool{false, true} {
+		if corrupt {
+			if err := m.Database().Put("deploys/1792159092901-aaaaaaaaaaaa.json", []byte("{")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		c := healthlayer.New([]healthlayer.Probe{{Name: "jobs_workflow", Read: func(ctx context.Context) (healthlayer.Sample, error) { return runtimehealth.Read(ctx, m) }}})
+		r := &toolRegistry{server: mcp.NewServer(&mcp.Implementation{Name: "deployment-health", Version: "1"}, nil), tools: map[string]bool{}, readers: map[string]probeHandler{}}
+		registerHealthTools(r, c)
+		ctx := authn.WithIdentity(context.Background(), authn.Identity{ID: "reader", Role: "reader", Scopes: []string{"health_snapshot"}})
+		value, err := r.readers["health_snapshot"](ctx, map[string]any{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		report := value.(healthlayer.Report)
+		var data struct {
+			Deployments struct {
+				State string `json:"state"`
+			} `json:"deployments"`
+		}
+		if err := json.Unmarshal(report.Items[0].Data, &data); err != nil {
+			t.Fatal(err)
+		}
+		want := "ok"
+		if corrupt {
+			want = "unknown"
+		}
+		if data.Deployments.State != want || report.State != want {
+			t.Fatalf("corrupt=%v: %+v / %+v", corrupt, report, data)
+		}
 	}
 }
