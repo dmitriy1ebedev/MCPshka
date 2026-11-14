@@ -31,3 +31,21 @@ func TestResourcesReady(t *testing.T) {
 		t.Fatalf("idle uplink must pass: %s", why)
 	}
 }
+
+// A full zram swap alone is normal on H96; with little RAM it holds work.
+func TestSwapFullHoldsNearFloor(t *testing.T) {
+	dir := t.TempDir()
+	memInfo, diskPath, txCounter = filepath.Join(dir, "meminfo"), dir, filepath.Join(dir, "tx")
+	os.WriteFile(memInfo, []byte("MemAvailable: 1048576 kB\nSwapTotal: 1900000 kB\nSwapFree: 10000 kB\n"), 0o644)
+	if ok, why := resourcesReady(time.Now()); !ok {
+		t.Fatalf("1 GiB free with full swap must pass: %s", why)
+	}
+	os.WriteFile(memInfo, []byte("MemAvailable: 450000 kB\nSwapTotal: 1900000 kB\nSwapFree: 10000 kB\n"), 0o644)
+	if ok, why := resourcesReady(time.Now()); ok || !strings.Contains(why, "swap 100% used") {
+		t.Fatalf("440 MiB with full swap must wait: %v %s", ok, why)
+	}
+	os.WriteFile(memInfo, []byte("MemAvailable: 450000 kB\nSwapTotal: 1900000 kB\nSwapFree: 1000000 kB\n"), 0o644)
+	if ok, why := resourcesReady(time.Now()); !ok {
+		t.Fatalf("440 MiB with free swap must pass: %s", why)
+	}
+}

@@ -47,6 +47,9 @@ const (
 type token struct {
 	Hash    string    `json:"hash"`
 	Expires time.Time `json:"expires"`
+	// Site marks a token MCPshka minted itself to wake a CI site or cloud
+	// IDE (MintEphemeral): its runner is ephemeral and named after the site.
+	Site string `json:"site,omitempty"`
 }
 
 // Runner is a registered worker. KeyHash never leaves the hub.
@@ -59,6 +62,9 @@ type Runner struct {
 	Caps     map[string]string `json:"caps,omitempty"`
 	Disabled bool              `json:"disabled,omitempty"`
 	Job      string            `json:"job,omitempty"`
+	// Site: an ephemeral runner a CI run or cloud IDE started on MCPshka's
+	// wake (github, gitverse, moshub, gigaide); dropped once it goes quiet.
+	Site string `json:"site,omitempty"`
 }
 
 // Job is one unit of work: a pinned commit of a project and a fixed argv.
@@ -174,6 +180,9 @@ func (h *Hub) update(fn func(*state) error) error {
 func (h *Hub) expire(s *state) {
 	now := h.Now()
 	s.Tokens = slices.DeleteFunc(s.Tokens, func(t token) bool { return now.After(t.Expires) })
+	s.Runners = slices.DeleteFunc(s.Runners, func(r Runner) bool {
+		return r.Site != "" && r.Job == "" && now.Sub(r.LastSeen) > EphemeralQuiet
+	})
 	for i := range s.Jobs {
 		j := &s.Jobs[i]
 		switch {
@@ -232,6 +241,35 @@ func (h *Hub) NewToken() (string, time.Time, error) {
 	return tok, exp, err
 }
 
+// EphemeralTTL bounds a wake token: a CI run that has not registered by then
+// never will. EphemeralQuiet drops its runner after the run ended.
+const (
+	EphemeralTTL   = 20 * time.Minute
+	EphemeralQuiet = 5 * time.Minute
+)
+
+var siteRE = regexp.MustCompile(`^[a-z][a-z0-9-]{1,23}$`)
+
+// MintEphemeral issues a one-time token for a runner MCPshka itself wakes on
+// a site (forge_ci mode=runner). No Face ID: the site already holds the code,
+// the runner only executes fixed profiles of pinned commits, and its results
+// stay UNTRUSTED evidence.
+func (h *Hub) MintEphemeral(site string) (string, time.Time, error) {
+	if !siteRE.MatchString(site) {
+		return "", time.Time{}, errors.New("site: lowercase name")
+	}
+	tok := "mrt_" + secret()
+	exp := h.Now().Add(EphemeralTTL)
+	err := h.update(func(s *state) error {
+		if len(s.Tokens) >= 16 {
+			s.Tokens = s.Tokens[1:]
+		}
+		s.Tokens = append(s.Tokens, token{Hash: digest(tok), Expires: exp, Site: site})
+		return nil
+	})
+	return tok, exp, err
+}
+
 var nameRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$`)
 
 // Register consumes a token and returns the runner id and its secret key.
@@ -246,6 +284,7 @@ func (h *Hub) Register(tok, name string) (string, string, error) {
 		if i < 0 {
 			return errors.New("registration token unknown, used or expired")
 		}
+		site := s.Tokens[i].Site
 		s.Tokens = slices.Delete(s.Tokens, i, i+1)
 		active := 0
 		for _, r := range s.Runners {
@@ -257,7 +296,7 @@ func (h *Hub) Register(tok, name string) (string, string, error) {
 			return errors.New("too many runners; disable one on the Runners page")
 		}
 		now := h.Now()
-		s.Runners = append(s.Runners, Runner{ID: id, Name: name, KeyHash: digest(key), Created: now, LastSeen: now})
+		s.Runners = append(s.Runners, Runner{ID: id, Name: name, KeyHash: digest(key), Created: now, LastSeen: now, Site: site})
 		return nil
 	})
 	return id, key, err

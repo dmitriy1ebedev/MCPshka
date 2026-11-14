@@ -45,3 +45,29 @@ func TestAgentAttemptRechecksOriginalOwnerAndRevocation(t *testing.T) {
 		t.Fatal("unbound CLI runner reached root", err, calls)
 	}
 }
+
+// Each attempt of a task in its own worktree re-checks the owner's consent
+// for the repository, not the worktree path consent can never name.
+func TestAgentAttemptChecksWorktreeRepository(t *testing.T) {
+	prior, priorRepo := checkAgentRootAdmission, worktreeRepo
+	defer func() { checkAgentRootAdmission, worktreeRepo = prior, priorRepo }()
+	t.Setenv("MCPSHKA_AGENT_SESSION_ID", "s")
+	t.Setenv("MCPSHKA_AGENT_OWNER", "o")
+	worktreeRepo = func(p string) string {
+		if p == "/root/repos/wt/mcpshka-agent-1" {
+			return "/root/repos/mcpshka"
+		}
+		return ""
+	}
+	var got string
+	checkAgentRootAdmission = func(_ context.Context, args []string) ([]byte, error) {
+		got = args[3]
+		return []byte(`{}`), nil
+	}
+	if err := checkAgentAttempt(context.Background(), "codex", "/root/repos/wt/mcpshka-agent-1"); err != nil || got != "/root/repos/mcpshka" {
+		t.Fatal("worktree consent path", got, err)
+	}
+	if err := checkAgentAttempt(context.Background(), "codex", "/root/repos/other"); err != nil || got != "/root/repos/other" {
+		t.Fatal("repository path changed", got, err)
+	}
+}

@@ -234,3 +234,33 @@ func TestFitNamesMissingCaps(t *testing.T) {
 		t.Fatalf("fitting runner: %q", got)
 	}
 }
+
+// A wake token registers an ephemeral runner of its site, once; the runner
+// disappears after it goes quiet, an owner runner stays.
+func TestEphemeralRunnerOfWokenSite(t *testing.T) {
+	h, c := testHub(t)
+	if _, _, err := h.MintEphemeral("GitHub!"); err == nil {
+		t.Fatal("bad site name accepted")
+	}
+	tok, exp, err := h.MintEphemeral("github")
+	if err != nil || exp.Sub(c.t) != EphemeralTTL {
+		t.Fatal(err, exp)
+	}
+	id, _, err := h.Register(tok, "ci-github-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := h.Register(tok, "again"); err == nil {
+		t.Fatal("wake token reused")
+	}
+	owner, _ := register(t, h, "laptop")
+	rs, _, _ := h.Snapshot()
+	if len(rs) != 2 || rs[0].ID != id || rs[0].Site != "github" || rs[1].Site != "" {
+		t.Fatalf("%+v", rs)
+	}
+	c.t = c.t.Add(EphemeralQuiet + time.Minute)
+	rs, _, _ = h.Snapshot()
+	if len(rs) != 1 || rs[0].ID != owner {
+		t.Fatalf("quiet ephemeral runner must go, owner runner stay: %+v", rs)
+	}
+}

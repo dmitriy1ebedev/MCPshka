@@ -145,6 +145,7 @@ func (m *Manager) watchResources(j *Job) {
 		if !obs.Alive {
 			continue
 		}
+		m.memoryPause(j, time.Now())
 		m.mu.RLock()
 		violation := resourceViolation(j, obs, m.clockTicksPerSecond)
 		m.mu.RUnlock()

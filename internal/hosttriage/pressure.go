@@ -2,11 +2,11 @@ package hosttriage
 
 import (
 	"fmt"
-	"mcpshka/internal/hostload"
-	"os"
-	"strconv"
 	"strings"
 	"syscall"
+
+	"mcpshka/internal/heavyqueue"
+	"mcpshka/internal/hostload"
 )
 
 type PhaseGateCheck struct {
@@ -17,8 +17,7 @@ type PhaseGateCheck struct {
 
 // Pressure limits match the DIAG/H96 policy: per logical CPU, not absolute.
 const (
-	gateMinMemAvailable = 0.10
-	gateMinDiskBytes    = 3 << 30
+	gateMinDiskBytes = 3 << 30
 )
 
 func Pressure() PhaseGateCheck {
@@ -28,25 +27,10 @@ func Pressure() PhaseGateCheck {
 	if r.Busy {
 		reasons = append(reasons, "CPU")
 	}
-	if raw, err := os.ReadFile("/proc/meminfo"); err == nil {
-		var total, avail float64
-		for _, line := range strings.Split(string(raw), "\n") {
-			f := strings.Fields(line)
-			if len(f) >= 2 {
-				v, _ := strconv.ParseFloat(f[1], 64)
-				switch f[0] {
-				case "MemTotal:":
-					total = v
-				case "MemAvailable:":
-					avail = v
-				}
-			}
-		}
-		if total > 0 {
-			facts = append(facts, fmt.Sprintf("memory available %.0f%% (limit %.0f%%)", 100*avail/total, 100*gateMinMemAvailable))
-			if avail/total < gateMinMemAvailable {
-				reasons = append(reasons, "memory")
-			}
+	if mem := heavyqueue.Memory(); mem.Available >= 0 {
+		facts = append(facts, "memory "+mem.String())
+		if mem.Low() {
+			reasons = append(reasons, "memory")
 		}
 	}
 	var fs syscall.Statfs_t
