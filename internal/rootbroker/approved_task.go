@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"mcpshka/internal/approvedplan"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,27 +37,7 @@ var (
 	approvedDenied = []string{"/proc", "/sys", "/boot", "/etc/sudoers", "/etc/shadow", "/etc/passwd", taskRoot}
 )
 
-type ApprovedPlan struct {
-	Executable string   `json:"executable"`
-	SHA256     string   `json:"sha256,omitempty"`
-	Args       []string `json:"args"`
-	Workdir    string   `json:"workdir"`
-	Write      []string `json:"write,omitempty"`
-	Network    bool     `json:"network"`
-	Devices    []string `json:"devices,omitempty"`
-	TimeoutSec int      `json:"timeout_sec"`
-	// Inputs are files the command reads (a script, a package): pinned by
-	// SHA-256 like the executable, so an interpreter cannot run swapped code.
-	Inputs    []string          `json:"inputs,omitempty"`
-	InputSHAs map[string]string `json:"input_shas,omitempty"`
-	// Units are the systemd services the command installs: read-only
-	// service_status of them is admitted once the plan ran. Probe is an
-	// http://<private-ip>:<port>/path checked from the host after the run;
-	// Reach are ip:port that must answer before the approval is spent.
-	Units []string `json:"units,omitempty"`
-	Probe string   `json:"probe,omitempty"`
-	Reach []string `json:"reach,omitempty"`
-}
+type ApprovedPlan = approvedplan.Plan
 
 type ApprovedResult struct {
 	AutoExecute     bool         `json:"auto_execute,omitempty"`
@@ -136,6 +117,9 @@ func validateApproved(p ApprovedPlan) error {
 		if !cleanAbs(d) || !strings.HasPrefix(d, "/dev/") {
 			return errors.New("devices must be /dev paths")
 		}
+	}
+	if err := p.ValidateDowngrade(); err != nil {
+		return err
 	}
 	return validateApprovedChecks(p)
 }
@@ -254,6 +238,9 @@ func approvedHash(p ApprovedPlan) string {
 // actually run.
 func approvedPurpose(p ApprovedPlan, hash string) string {
 	s := "root · сеть: " + map[bool]string{true: "да", false: "нет"}[p.Network]
+	if p.AllowDowngrade {
+		s += " · downgrade: " + p.TargetVersion
+	}
 	if len(p.Write) > 0 {
 		s += " · запись: " + strings.Join(p.Write, ", ")
 	}
@@ -346,6 +333,9 @@ func prepareApproved(ctx context.Context, id, planJSON string) (ApprovedResult, 
 	}
 	if got.MissingWrite != "" {
 		return ApprovedResult{}, errors.New(got.MissingWrite)
+	}
+	if err := p.CheckPins(got.SHA256, got.InputSHAs); err != nil {
+		return ApprovedResult{}, err
 	}
 	p.SHA256, p.InputSHAs = got.SHA256, got.InputSHAs
 	if old, err := loadApproved(id); err == nil {
@@ -496,7 +486,7 @@ func RunApprovedTaskWorker(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(r.Plan.TimeoutSec)*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, r.Plan.Executable, r.Plan.Args...)
-	cmd.Dir, cmd.Env = r.Plan.Workdir, []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C", "HOME=/root"}
+	cmd.Dir, cmd.Env = r.Plan.Workdir, r.Plan.Environment()
 	out := &limitedBuffer{limit: 64 << 10}
 	var w io.Writer = out
 	// The same bytes go to a bounded live file so status shows progress

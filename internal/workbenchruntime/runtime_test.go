@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"mcpshka/internal/recipecontract"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -19,7 +20,6 @@ import (
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectprofile"
-	"mcpshka/internal/rootbroker"
 )
 
 func testBinding(t *testing.T, ttl int64) (binding, json.RawMessage) {
@@ -27,7 +27,7 @@ func testBinding(t *testing.T, ttl int64) (binding, json.RawMessage) {
 	b := binding{Schema: runtimeName, JobID: "test-job", Root: "/root/repos/diag", Commit: strings.Repeat("a", 40), TimeoutSeconds: ttl, StartedAt: time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)}
 	b.Bootstrap = bootstrap(b)
 	var err error
-	b.Pin, b.Launch, err = rootbroker.RecipePrepareIdentity(b.Bootstrap)
+	b.Pin, b.Launch, err = recipecontract.RecipePrepareIdentity(b.Bootstrap)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +374,7 @@ func TestRegisteredProfileSealsWholeTreeWithItsArgv(t *testing.T) {
 	b, _ := testBinding(t, 60)
 	b.Argv = []string{"sh", "tests/run_safe.sh"}
 	b.Bootstrap = bootstrap(b)
-	b.Pin, b.Launch, _ = rootbroker.RecipePrepareIdentity(b.Bootstrap)
+	b.Pin, b.Launch, _ = recipecontract.RecipePrepareIdentity(b.Bootstrap)
 	raw := reply(t, b)
 	if _, err := decode(raw); err != nil {
 		t.Fatal(err)
@@ -561,7 +561,7 @@ func TestQueuedTimeDoesNotConsumeRecipeExecutionBudget(t *testing.T) {
 
 func TestAsyncPreparationNeverLaunchesBeforeSeal(t *testing.T) {
 	b, raw := testBinding(t, 60)
-	pending := rootbroker.RecipePrepareState{State: "PREPARING", PermitID: b.Pin.PermitID, LaunchID: b.Launch}
+	pending := recipecontract.RecipePrepareState{State: "PREPARING", PermitID: b.Pin.PermitID, LaunchID: b.Launch}
 	calls := []string{}
 	sealed := false
 	r := &Runtime{now: func() time.Time { return b.StartedAt }}
@@ -612,7 +612,7 @@ func TestAsyncPreparationNeverLaunchesBeforeSeal(t *testing.T) {
 func TestAsyncPreparationRejectsForeignIdentity(t *testing.T) {
 	for _, field := range []string{"permit", "launch", "state"} {
 		b, raw := testBinding(t, 60)
-		p := rootbroker.RecipePrepareState{State: "PREPARING", PermitID: b.Pin.PermitID, LaunchID: b.Launch}
+		p := recipecontract.RecipePrepareState{State: "PREPARING", PermitID: b.Pin.PermitID, LaunchID: b.Launch}
 		switch field {
 		case "permit":
 			p.PermitID = strings.Repeat("f", 32)
@@ -640,7 +640,7 @@ func TestStartAcceptsConcurrentSealWithoutLaunch(t *testing.T) {
 		if args[0] != "prepare-recipe" {
 			t.Fatal("scheduling observation caused launch")
 		}
-		return reply(t, rootbroker.RecipePrepareState{State: "SEALED", PermitID: b.Pin.PermitID, LaunchID: b.Launch}), nil
+		return reply(t, recipecontract.RecipePrepareState{State: "SEALED", PermitID: b.Pin.PermitID, LaunchID: b.Launch}), nil
 	}}
 	if err := r.Start(raw); err != nil {
 		t.Fatal(err)
@@ -662,8 +662,8 @@ func TestNoEffectPreparationRetriesUnderFreshIdentity(t *testing.T) {
 		case "abandon-recipe":
 			return reply(t, map[string]string{"state": "ABANDONED", "permit_id": b.Pin.PermitID}), nil
 		case "prepare-recipe":
-			pin, launch, _ := rootbroker.RecipePrepareIdentity(args[1])
-			return reply(t, rootbroker.RecipePrepareState{State: "PREPARING", PermitID: pin.PermitID, LaunchID: launch}), nil
+			pin, launch, _ := recipecontract.RecipePrepareIdentity(args[1])
+			return reply(t, recipecontract.RecipePrepareState{State: "PREPARING", PermitID: pin.PermitID, LaunchID: launch}), nil
 		}
 		t.Fatal("unexpected root call", args)
 		return nil, nil

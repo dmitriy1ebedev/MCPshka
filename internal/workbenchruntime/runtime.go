@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mcpshka/internal/recipecontract"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -27,7 +28,6 @@ import (
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectprofile"
-	"mcpshka/internal/rootbroker"
 )
 
 const StageCommand = "mcpshka-project-stage"
@@ -169,9 +169,9 @@ func (b binding) source() (string, []string) {
 func (b binding) recipeArgs(action string) []string {
 	_, argv := b.source()
 	args := []string{action, b.Bootstrap, b.Root, b.Commit, strconv.FormatInt(b.TimeoutSeconds, 10)}
-	extras := rootbroker.EncodeRecipeExtras(b.Paths, b.Env)
+	extras := recipecontract.EncodeRecipeExtras(b.Paths, b.Env)
 	if b.Stage != "" {
-		raw, _ := json.Marshal(rootbroker.RecipeExtras{Paths: b.Paths, Env: b.Env, Stage: b.Stage, Artifacts: b.Artifacts})
+		raw, _ := json.Marshal(recipecontract.RecipeExtras{Paths: b.Paths, Env: b.Env, Stage: b.Stage, Artifacts: b.Artifacts})
 		extras = "spec=" + base64.RawURLEncoding.EncodeToString(raw)
 	}
 	if extras != "" {
@@ -193,7 +193,7 @@ func decode(raw []byte) (binding, error) {
 	if err != nil || len(commit) != 20 || hex.EncodeToString(commit) != b.Commit {
 		return b, errors.New("invalid source identity")
 	}
-	pin, launch, err := rootbroker.RecipePrepareIdentity(b.Bootstrap)
+	pin, launch, err := recipecontract.RecipePrepareIdentity(b.Bootstrap)
 	if err != nil || pin != b.Pin || launch != b.Launch {
 		return b, errors.New("runtime identity changed: HOLD")
 	}
@@ -286,7 +286,7 @@ func (r *Runtime) Plan(id, command string, args []string, root string, opts jobs
 		}
 	}
 	b.Bootstrap = bootstrap(b)
-	b.Pin, b.Launch, err = rootbroker.RecipePrepareIdentity(b.Bootstrap)
+	b.Pin, b.Launch, err = recipecontract.RecipePrepareIdentity(b.Bootstrap)
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +311,7 @@ func (r *Runtime) Start(raw json.RawMessage) error {
 	if err != nil {
 		return err
 	}
-	var pending rootbroker.RecipePrepareState
+	var pending recipecontract.RecipePrepareState
 	if json.Unmarshal(data, &pending) == nil && pending.State != "" {
 		if (pending.State == "PREPARING" || pending.State == "SEALED") && pending.PermitID == b.Pin.PermitID && pending.LaunchID == b.Launch {
 			return nil // Observe waits for the sealed source before any launch.
@@ -347,7 +347,7 @@ func (r *Runtime) status(b binding) (executor.Snapshot, error) {
 // prepareWindow outlasts the bounded scheduling RPC (50s client) plus the
 // constructor unit (budget + 5 s RuntimeMaxSec, TimeoutStopSec=5s), after
 // which no unobserved permit can still appear.
-var prepareWindow = 50*time.Second + budget.PhaseMax(rootbroker.RecipePrepareDefault) + 10*time.Second + time.Minute
+var prepareWindow = 50*time.Second + budget.PhaseMax(recipecontract.RecipePrepareDefault) + 10*time.Second + time.Minute
 
 var errStatusUnavailable = errors.New("executor status unavailable")
 
@@ -383,7 +383,7 @@ func (r *Runtime) abandoned(b binding, statusErr error) (jobs.ExternalObservatio
 	next.Attempt++
 	next.StartedAt = r.now().UTC()
 	next.Bootstrap = bootstrap(next)
-	if next.Pin, next.Launch, err = rootbroker.RecipePrepareIdentity(next.Bootstrap); err != nil {
+	if next.Pin, next.Launch, err = recipecontract.RecipePrepareIdentity(next.Bootstrap); err != nil {
 		return failed, nil
 	}
 	raw, err := json.Marshal(next)
@@ -440,7 +440,7 @@ func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObserv
 	if err != nil {
 		if errors.Is(err, errStatusUnavailable) && r.now().Before(b.StartedAt.Add(prepareWindow)) {
 			data, probeErr := r.broker(10*time.Second, b.recipeArgs("recipe-status")...)
-			var pending rootbroker.RecipePrepareState
+			var pending recipecontract.RecipePrepareState
 			if probeErr == nil && json.Unmarshal(data, &pending) == nil && pending.PermitID == b.Pin.PermitID && pending.LaunchID == b.Launch && (pending.State == "PREPARING" || pending.State == "SEALED") {
 				return jobs.ExternalObservation{State: jobs.Running}, nil
 			}

@@ -32,7 +32,7 @@ type StatusInput struct {
 }
 
 const (
-	ApplyDescription  = "Release ANY project on the host from a commit to a verified install with one call, under the Face ID window: root runs the steps of the project's own recipe .mcpshka/release.json taken from that commit (schema mcpshka.release/v1: steps[{name, argv, root, timeout_seconds, expect, fail, retry_seconds, capture}], env, version_file, rollback, rollback_from — fixed argv, no shell, {commit} {version} {root} {name} and captured values). The commit must be on main and checked out clean; a failing step at or after rollback_from runs rollback. A new or changed recipe answers RECIPE_NOT_APPROVED with the one Face ID plan that pins it. Adding a project = adding its recipe file, no MCPshka change. Returns STARTED; follow project_release_status."
+	ApplyDescription  = "Release ANY project on the host from a commit to a verified install with one call, under the Face ID window: root runs the steps of the project's own recipe .mcpshka/release.json taken from that commit (schema mcpshka.release/v1: steps[{name, argv, root, timeout_seconds, expect, fail, retry_seconds, capture}], env, version_file, rollback, rollback_from — fixed argv, no shell, {commit} {version} {root} {name}, {artifact:repo-relative-path} from the verified package export of that commit, and captured values). The commit must be on main and checked out clean; a failing step at or after rollback_from runs rollback. A new or changed recipe answers RECIPE_NOT_APPROVED with the one Face ID plan that pins it. Adding a project = adding its recipe file, no MCPshka change. Returns STARTED; follow project_release_status."
 	StatusDescription = "Progress and result of a project_release: RUNNING with the current step, INSTALLED, FAILED, ROLLED_BACK, ROLLBACK_FAILED, RECIPE_NOT_APPROVED or REFUSED, each step's outcome with its output tail, and the worker unit state. Before a release it shows whether the project's recipe on main is approved. Read-only."
 )
 
@@ -217,7 +217,11 @@ func (w *worker) step(ctx context.Context, s Step, vars map[string]string, env [
 	out := StepOutcome{Name: s.Name}
 	argv := make([]string, len(s.Argv))
 	for i, a := range s.Argv {
-		argv[i] = expand(a, vars)
+		resolved, err := ExpandArtifacts(w.root, w.res.Commit, a)
+		if err != nil {
+			return out, err
+		}
+		argv[i] = expand(resolved, vars)
 	}
 	if strings.HasPrefix(argv[0], "./") {
 		argv[0] = filepath.Join(w.root, argv[0])

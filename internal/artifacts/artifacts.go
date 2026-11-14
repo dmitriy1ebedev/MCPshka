@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"mcpshka/internal/pipeline"
 	"mcpshka/internal/policy"
 )
 
@@ -41,8 +42,10 @@ type Ticket struct {
 	// resumed (HTTP Range) download against it. Empty above MaxHashBytes.
 	SHA256 string `json:"sha256,omitempty"`
 	// Principal is the authenticated identity the ticket is bound to.
-	Principal string `json:"principal,omitempty"`
-	Resume    string `json:"resume"`
+	Principal    string `json:"principal,omitempty"`
+	Resume       string `json:"resume"`
+	pipelineRepo string
+	pipelineRel  string
 }
 
 // MaxHashBytes bounds the hashing done while creating a ticket.
@@ -81,6 +84,30 @@ func (m *Manager) CreateFor(path, principal string) (Ticket, error) {
 	if err != nil {
 		return Ticket{}, err
 	}
+	return m.create(real, principal, "", "")
+}
+
+// CreatePipelineFor grants a ticket for one verified export, not its parent store.
+func (m *Manager) CreatePipelineFor(repo, rel, principal string) (Ticket, error) {
+	repo, err := m.policy.ResolveExisting(repo)
+	if err != nil {
+		return Ticket{}, err
+	}
+	root, head, err := pipeline.RepositoryHead(repo)
+	if err != nil {
+		return Ticket{}, err
+	}
+	if _, err := m.policy.ResolveExisting(root); err != nil {
+		return Ticket{}, err
+	}
+	path, _, err := pipeline.ResolveArtifactAt(root, head, rel)
+	if err != nil {
+		return Ticket{}, err
+	}
+	return m.create(path, principal, root, rel)
+}
+
+func (m *Manager) create(real, principal, repo, rel string) (Ticket, error) {
 	info, err := os.Stat(real)
 	if err != nil {
 		return Ticket{}, err
@@ -105,7 +132,8 @@ func (m *Manager) CreateFor(path, principal string) (Ticket, error) {
 		DownloadPath: "/artifacts/" + id,
 		ExpiresAt:    now.Add(m.ttl),
 		Principal:    principal,
-		Resume:       "HTTP Range requests resume a partial download; verify the whole file against sha256",
+		pipelineRepo: repo, pipelineRel: rel,
+		Resume: "HTTP Range requests resume a partial download; verify the whole file against sha256",
 	}
 	if info.Size() <= MaxHashBytes {
 		sum, err := fileSHA256(real, info)
@@ -115,6 +143,15 @@ func (m *Manager) CreateFor(path, principal string) (Ticket, error) {
 		t.SHA256 = sum
 	}
 
+	if repo != "" {
+		path, sha, err := pipeline.ResolveArtifact(repo, rel)
+		if err != nil {
+			return Ticket{}, err
+		}
+		if path != real || sha != t.SHA256 {
+			return Ticket{}, ErrChanged
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.reapLocked(now)
@@ -147,7 +184,19 @@ func (m *Manager) OpenFor(id, principal string) (Ticket, *os.File, error) {
 	}
 	m.mu.Unlock()
 
-	real, err := m.policy.ResolveExisting(t.SourcePath)
+	var real string
+	var err error
+	if t.pipelineRepo != "" {
+		if _, err = m.policy.ResolveExisting(t.pipelineRepo); err == nil {
+			var sha string
+			real, sha, err = pipeline.ResolveArtifact(t.pipelineRepo, t.pipelineRel)
+			if err == nil && sha != t.SHA256 {
+				err = ErrChanged
+			}
+		}
+	} else {
+		real, err = m.policy.ResolveExisting(t.SourcePath)
+	}
 	if err != nil {
 		return Ticket{}, nil, err
 	}
@@ -168,6 +217,18 @@ func (m *Manager) OpenFor(id, principal string) (Ticket, *os.File, error) {
 		!info.ModTime().UTC().Equal(t.ModTime) {
 		_ = f.Close()
 		return Ticket{}, nil, ErrChanged
+	}
+	if t.pipelineRepo != "" {
+		h := sha256.New()
+		n, e := io.Copy(h, io.LimitReader(f, t.Size+1))
+		if e != nil || n != t.Size || hex.EncodeToString(h.Sum(nil)) != t.SHA256 {
+			f.Close()
+			return Ticket{}, nil, ErrChanged
+		}
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			f.Close()
+			return Ticket{}, nil, err
+		}
 	}
 	return t, f, nil
 }

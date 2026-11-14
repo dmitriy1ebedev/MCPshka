@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -45,7 +46,7 @@ func TestPlanFromAnyIPKAndConfirm(t *testing.T) {
 	if err != nil {
 		t.Skip(err) // host without /usr/bin/python3
 	}
-	if want.ID != "com.go2rtc.pip" || want.Version != "0.2.1" || len(p.Inputs) != 2 || !strings.Contains(p.Args[2], "com.go2rtc.pip") {
+	if want.ID != "com.go2rtc.pip" || want.Version != "0.2.1" || len(p.Inputs) != 2 || p.Args[6] != "com.go2rtc.pip" {
 		t.Fatalf("%+v %+v", p, want)
 	}
 	if strings.ContainsAny(p.Args[2], "\n") {
@@ -78,14 +79,32 @@ func TestPlanFromPinnedExportDowngradeAndReceipt(t *testing.T) {
 	if err != nil {
 		t.Skip(err) // host without /usr/bin/python3
 	}
-	if p.Inputs[1] != pkg || !strings.Contains(p.Args[2], `os.environ['MCPSHKA_WEBOS_ALLOW_DOWNGRADE']="0.1.0"`) || !strings.Contains(p.Args[2], `os.environ['MCPSHKA_WEBOS_IPK']="`+pkg+`"`) {
+	if !p.AllowDowngrade || p.TargetVersion != "0.1.0" || !strings.Contains(strings.Join(p.Environment(), "\n"), "MCPSHKA_ALLOW_DOWNGRADE=0.1.0") || p.Inputs[1] != pkg || p.Args[7] != "0.1.0" || p.Args[5] != pkg {
 		t.Fatalf("export and downgrade must be pinned in the approved plan: %+v", p)
 	}
-	if p, _, _ := PlanFrom(repo, "192.168.0.146", "out/app-0.1.0.ipk", pkg, false); !strings.Contains(p.Args[2], `os.environ['MCPSHKA_WEBOS_ALLOW_DOWNGRADE']=""`) {
+	if p, _, _ := PlanFrom(repo, "192.168.0.146", "out/app-0.1.0.ipk", pkg, false); p.Args[7] != "" {
 		t.Fatal("downgrade allowed without the owner's flag")
 	}
 	if _, _, err := PlanFrom(repo, "192.168.0.146", "out/other.ipk", pkg, false); err == nil {
 		t.Fatal("file of another name accepted")
+	}
+	for _, arg := range p.Args {
+		if len(arg) > 512 {
+			t.Fatalf("approved_task argument exceeds 512 bytes: %d", len(arg))
+		}
+	}
+	installer := "import os,json\ndef main():\n assert os.environ['MCPSHKA_WEBOS_IPK'] == IPK\n assert os.environ['MCPSHKA_WEBOS_ALLOW_DOWNGRADE'] == os.environ['MCPSHKA_ALLOW_DOWNGRADE'] == '0.1.0'\n print(json.dumps({'app_id': APP_ID, 'version': '0.1.0', 'state': 'VERIFIED_ON_TV'}))\n return 0\n"
+	if err := os.WriteFile(filepath.Join(repo, "webos", "install.py"), []byte(installer), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(p.Executable, p.Args...)
+	cmd.Env = p.Environment()
+	raw, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("installer stub: %v: %s", err, raw)
+	}
+	if _, ok := Confirm(string(raw), want); !ok {
+		t.Fatalf("installer receipt not confirmed: %s", raw)
 	}
 	receipt := `{"app_id": "com.go2rtc.pip", "state": "VERIFIED_ON_TV", "version": "0.1.0"}` + "\n" + `{"state": "LAUNCH_ACKNOWLEDGED_NOT_VIDEO_VERIFIED"}`
 	if got, ok := Confirm(receipt, want); !ok || got.Version != "0.1.0" {

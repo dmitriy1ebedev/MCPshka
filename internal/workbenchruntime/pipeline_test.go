@@ -3,11 +3,11 @@ package workbenchruntime
 import (
 	"encoding/base64"
 	"encoding/json"
+	"mcpshka/internal/recipecontract"
 	"reflect"
 	"testing"
 
 	"mcpshka/internal/projectprofile"
-	"mcpshka/internal/rootbroker"
 )
 
 func TestPipelineRuntimeMatchesOnlyPinnedProfileWorkflow(t *testing.T) {
@@ -36,7 +36,7 @@ func TestPipelineBindingPinsExtrasAndArtifacts(t *testing.T) {
 	b.Argv = []string{"make", "build"}
 	b.Artifacts = []string{"app.ipk"}
 	b.Bootstrap = bootstrap(b)
-	b.Pin, b.Launch, _ = rootbroker.RecipePrepareIdentity(b.Bootstrap)
+	b.Pin, b.Launch, _ = recipecontract.RecipePrepareIdentity(b.Bootstrap)
 	raw, _ := json.Marshal(b)
 	if _, err := decode(raw); err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func TestPipelineBindingPinsExtrasAndArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var spec rootbroker.RecipeExtras
+	var spec recipecontract.RecipeExtras
 	if json.Unmarshal(extra, &spec) != nil || spec.Stage != "package" || !reflect.DeepEqual(spec.Artifacts, b.Artifacts) {
 		t.Fatalf("lost pipeline fields: %s", extra)
 	}

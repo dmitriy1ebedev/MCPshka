@@ -374,7 +374,8 @@ type ProjectCandidateCleanupInput struct {
 }
 
 type ArtifactGetInput struct {
-	Path string "json:\"path\" jsonschema:\"Regular file inside an allowed filesystem root. Returns a short-lived download ticket instead of file bytes.\""
+	Path string `json:"path" jsonschema:"Allowed regular file, or repo-relative pipeline artifact when repo is supplied. Returns a short-lived download ticket."`
+	Repo string `json:"repo,omitempty" jsonschema:"Allowed repository: path names a verified project_pipeline package export of its current HEAD; no general pipeline-store access."`
 }
 
 type TrafficRouteStartInput struct {
