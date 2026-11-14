@@ -32,6 +32,7 @@ type KnowledgeWriteInput struct {
 	IdempotencyKey   string            `json:"idempotency_key"`
 }
 type KnowledgeReadResult struct {
+	Packet  map[string]any     `json:"packet,omitempty"`
 	Trust   string             `json:"trust"`
 	Records []knowledge.Record `json:"records"`
 }
