@@ -33,20 +33,15 @@ func registerReleaseQueue(r *toolRegistry, m *jobs.Manager, git *gitops.Service)
 	}
 }
 
-// tidyRelease removes the released branch's worktree when it is clean and
-// nobody holds its lease (the branch itself stays), then packs git.
-func tidyRelease(r *toolRegistry, git *gitops.Service, branch string) []string {
-	notes := []string{}
-	dir := git.WorktreePath(releasequeue.Repo, branch)
-	if _, err := os.Stat(dir); err == nil {
+// tidyRelease clears every merged clean worktree and branch nobody holds
+// (gitops.TidyMerged), then packs git.
+func tidyRelease(r *toolRegistry, git *gitops.Service, _ string) []string {
+	notes := git.TidyMerged(releasequeue.Repo, func(dir string) string {
 		if st, err := r.leases.Status(dir); err == nil && st.Held {
-			notes = append(notes, "worktree "+dir+" kept: lease held by "+st.Owner)
-		} else if _, err := git.Worktree(gitops.WorktreeInput{Op: "remove", Path: releasequeue.Repo, Branch: branch}); err != nil {
-			notes = append(notes, "worktree "+dir+" kept: "+err.Error())
-		} else {
-			notes = append(notes, "worktree "+dir+" removed")
+			return st.Owner
 		}
-	}
+		return ""
+	})
 	if err := git.Compact(releasequeue.Repo); err != nil {
 		return append(notes, "git gc: "+err.Error())
 	}
