@@ -23,7 +23,7 @@ type BrowserRunInput struct {
 	ProcessTimeoutSeconds int               `json:"process_timeout_seconds,omitempty" jsonschema:"Total browser process budget: default 170 seconds, max 300."`
 	NavigationTimeoutMS   int               `json:"navigation_timeout_ms,omitempty" jsonschema:"Page load budget: default 15000 ms, max 60000. Per-step timeout_ms overrides this."`
 	LaunchTimeoutMS       int               `json:"launch_timeout_ms,omitempty" jsonschema:"Chromium startup and CDP attach budget: default 30000 ms, max 60000."`
-	Site                  string            `json:"site" jsonschema:"Host name (HTTPS) or operator-allowlisted private IP:port (HTTP), e.g. 192.168.0.173:8123. Leaving it stops the run."`
+	Site                  string            `json:"site" jsonschema:"gigaide uses the operator-configured workspace host and saved profile. Host name (HTTPS) or operator-allowlisted private IP:port (HTTP), e.g. 192.168.0.173:8123. Leaving it stops the run."`
 	Steps                 []browser.Step    `json:"steps" jsonschema:"Up to 40 steps; end with screenshot to see the result (browser_screenshot)."`
 	Cookies               []map[string]any  `json:"cookies,omitempty" jsonschema:"Optional CDP cookie objects (name, value, domain, path, secure, httpOnly, expires) exported once from the owner's browser; stored only in the site's profile, never returned."`
 	SessionID             string            `json:"admin_session_id,omitempty" jsonschema:"Active Face ID window; required for click, type, cookie/localStorage import (actions as the owner on that site)."`
@@ -56,7 +56,7 @@ func browserJobOptions(processBudget ...time.Duration) jobs.StartOptions {
 	// Assistant's memory and is killed at the deadline.
 	return jobs.StartOptions{Timeout: timeout, OutputLimitBytes: 64 << 10, MemoryLimitBytes: 1 << 30,
 		CPUTimeLimit: 240 * time.Second, CPUQuotaPercent: 150, ProcessLimit: 512, PrivateTemp: true,
-		Env: map[string]string{"MCPSHKA_BROWSER_HTTP_ALLOWLIST": os.Getenv("MCPSHKA_BROWSER_HTTP_ALLOWLIST")}}
+		Env: map[string]string{"MCPSHKA_BROWSER_HTTP_ALLOWLIST": os.Getenv("MCPSHKA_BROWSER_HTTP_ALLOWLIST"), "MCPSHKA_GIGAIDE_WORKSPACE_URL": os.Getenv("MCPSHKA_GIGAIDE_WORKSPACE_URL")}}
 }
 
 // pruneBrowserShots drops screenshots older than a day.
@@ -80,7 +80,7 @@ func registerBrowserTools(r *toolRegistry, m *jobs.Manager) {
 		if _, err := rand.Read(raw); err != nil {
 			return nil, jobs.Snapshot{}, err
 		}
-		spec := browser.Spec{LocalStorage: in.LocalStorage, ProcessTimeoutSeconds: in.ProcessTimeoutSeconds, NavigationTimeoutMS: in.NavigationTimeoutMS, LaunchTimeoutMS: in.LaunchTimeoutMS, ID: hex.EncodeToString(raw), Site: in.Site, Steps: in.Steps, Cookies: in.Cookies}
+		spec := browser.Spec{LocalStorage: in.LocalStorage, ProcessTimeoutSeconds: in.ProcessTimeoutSeconds, NavigationTimeoutMS: in.NavigationTimeoutMS, LaunchTimeoutMS: in.LaunchTimeoutMS, ID: hex.EncodeToString(raw), Site: browser.OperatorSite(in.Site), Steps: in.Steps, Cookies: in.Cookies}
 		if err := spec.Validate(); err != nil {
 			return nil, jobs.Snapshot{}, err
 		}

@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
 	"regexp"
 	"time"
@@ -27,13 +28,23 @@ const (
 
 var (
 	shaRE     = regexp.MustCompile(`^[a-f0-9]{40}$`)
-	Providers = []string{"gitverse", "moshub", "sourcecraft", "gitflic", "github"}
-	Modes     = []string{"plan", "publish", "status", "mirror", "rerun", "pr"}
+	Providers = []string{"gitverse", "moshub", "sourcecraft", "gitflic", "github", "gigaide"}
+	Modes     = []string{"plan", "publish", "status", "mirror", "rerun", "pr", "runner"}
 )
 
 // Argv returns the fixed interpreter argv for provider/mode/commit. Scripts
 // always come from the main checkout, never from a caller-chosen worktree.
 func Argv(provider, mode, commit string) ([]string, error) {
+	if mode == "runner" {
+		switch provider {
+		case "gigaide":
+			return []string{Command, "browser-run"}, nil
+		case "github", "gitverse", "moshub":
+			return []string{"python3", "-I", "-B", Root + "/packaging/" + provider + "/runner_wake.py"}, nil
+		default:
+			return nil, errors.New("runner provider must be github, gitverse, moshub or gigaide")
+		}
+	}
 	if !shaRE.MatchString(commit) {
 		return nil, errors.New("commit must be a full lowercase 40-hex SHA")
 	}
@@ -71,6 +82,9 @@ func Run(ctx context.Context, provider, mode, commit string) ([]byte, int, error
 	if err != nil {
 		return nil, 2, err
 	}
+	if mode == "runner" {
+		return wakeRunner(ctx, provider, argv)
+	}
 	if provider == "gitverse" && mode == "publish" {
 		child, cancel := context.WithTimeout(ctx, PublishTimeout)
 		defer cancel()
@@ -80,10 +94,15 @@ func Run(ctx context.Context, provider, mode, commit string) ([]byte, int, error
 }
 
 func runScript(ctx context.Context, argv []string) ([]byte, int, error) {
+	return runScriptEnv(ctx, argv, nil)
+}
+
+func runScriptEnv(ctx context.Context, argv, env []string) ([]byte, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = Root
+	cmd.Env = append(os.Environ(), env...)
 	var out bytes.Buffer
 	cmd.Stdout = &limited{buf: &out}
 	err := cmd.Run()
