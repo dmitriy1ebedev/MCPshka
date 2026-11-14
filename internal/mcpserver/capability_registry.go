@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"mcpshka/internal/readiness"
+	"mcpshka/internal/tools/pluginops"
 	"mcpshka/internal/tools/webosops"
 	"os"
 	"slices"
@@ -186,6 +187,7 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 	registerAcceptance(r)
 	registerMediaStream(r)
 	webosops.Register(r.install, webosops.Deps{ApprovedCall: approvedCall, RecordGate: recordGate})
+	pluginops.Register(r.install, pluginops.Deps{Hub: pluginHub, RequireAdmin: requireActiveAdmin})
 	registerWebOSTest(r)
 	registerHAConfig(r)
 	registerToolForge(r, defaultAuditPath())

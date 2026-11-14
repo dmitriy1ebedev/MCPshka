@@ -55,6 +55,8 @@ var Contracts = map[string]mutationContract{
 	"docker_smoke":                      replayable(contract("docker_smoke_status", "docker_smoke_status", "idempotency_key")),
 	"project_create":                    contract("state_status", "APPROVAL_REQUIRED", "idempotency_key"),
 	"media_stream":                      contract("state_status", "media_stream", "idempotency_key"),
+	"plugin_call":                       contract("plugin_tools", "plugin_call", "idempotency_key"),
+	"plugin_sync":                       contract("plugin_tools", "plugin_sync", "idempotency_key"),
 	"webos_deploy":                      replayable(contract("state_status", "approved_task_status", "idempotency_key")),
 	"tool_forge":                        contract("state_status", "tool_forge", "idempotency_key"),
 	"ha_exposure_sync":                  contract("state_status", "ha_exposure_sync", "idempotency_key"),

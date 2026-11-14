@@ -38,6 +38,10 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 		p.runnersAPI(ctx, w, r, action)
 		return
 	}
+	if action == "plugins" || strings.HasPrefix(action, "plugin-") {
+		p.pluginsAPI(ctx, w, r, action)
+		return
+	}
 	if action == "cleanup-plan" || action == "cleanup-apply" {
 		p.cleanupAPI(ctx, w, r, action)
 		return

@@ -78,6 +78,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	leases := c.leases
 	pipelines := c.pipelines
 	guard := c.Guard
+	pluginHub.Dir = filepath.Join(filepath.Dir(manager.StateDir()), "mcphub")
 	idempotencyStore := idempotency.NewWithDatabase(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"), manager.Database())
 	systemdServices := systemdsvc.NewFromEnvironment()
 	dockerService := c.dockerService
@@ -274,7 +275,7 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 	// only through the OAuth connector (MCPSHKA_OAUTH_ISSUER), never with the
 	// static bearer tokens. A missing origin disables the listener entirely.
 	ownerweb.ContinueApproval, ownerweb.IssuesAPI, ownerweb.IssuesPage = continuePortalApproval, issuesAPI, issuesPage
-	ownerweb.MemoryDir = manager.StateDir()
+	ownerweb.MemoryDir, ownerweb.Plugins = manager.StateDir(), pluginHub
 	connector, err := ownerweb.NewOAuthServer(manager.Database(), authenticator, mcpHandler)
 	if err != nil {
 		return fmt.Errorf("OAuth connector setup: %w", err)

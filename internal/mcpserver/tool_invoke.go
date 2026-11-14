@@ -4,10 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/mcphub"
 	"mcpshka/internal/tooldef"
 )
+
+// pluginHub is the MCP hub of other servers (MCP-187); Run sets its Dir.
+var pluginHub = mcphub.New("")
 
 // toolInvoker runs one registered tool through its complete wrapper:
 // scope check, admission gate, retry key, receipts and probes. tool_invoke
@@ -57,6 +62,21 @@ func (r *toolRegistry) invoke(ctx context.Context, in ToolInvokeInput) (ToolInvo
 		return ToolInvokeResult{}, errors.New("tool_invoke cannot call itself")
 	}
 	invoke := r.lookupTool(in.Name).invoke
+	if invoke == nil && strings.Contains(in.Name, ".") {
+		// <server>.<tool> of a connected MCP server (MCP-187).
+		invoke = r.lookupTool("plugin_call").invoke
+		args := map[string]any{"name": in.Name}
+		inner := map[string]any{}
+		for k, v := range in.Arguments {
+			if k == "admin_session_id" || k == "idempotency_key" {
+				args[k] = v
+			} else {
+				inner[k] = v
+			}
+		}
+		args["arguments"] = inner
+		in.Arguments = args
+	}
 	if invoke == nil {
 		return ToolInvokeResult{}, fmt.Errorf("unknown tool %q; find it with tool_resolve", in.Name)
 	}
