@@ -249,6 +249,9 @@ func NewWithAudit(root string, p *policy.Policy, logger *audit.Logger) (*Manager
 }
 
 func (m *Manager) Get(id string) (Snapshot, error) {
+	if f := foreignFor(id); f != nil {
+		return f.Get(id)
+	}
 	m.mu.Lock()
 	if j := m.jobs[id]; j != nil && j.External != nil {
 		s, e := m.observeExternal(j, false)
@@ -284,6 +287,9 @@ func (m *Manager) Get(id string) (Snapshot, error) {
 }
 
 func (m *Manager) Read(id, stream string, cursor int64, limit int) (Output, error) {
+	if f := foreignFor(id); f != nil {
+		return f.Read(id, stream, cursor, limit)
+	}
 	m.mu.Lock()
 	if j := m.jobs[id]; j != nil && j.External != nil {
 		if _, err := m.observeExternal(j, false); err != nil {

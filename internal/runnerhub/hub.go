@@ -88,6 +88,12 @@ type Job struct {
 	Error      string    `json:"error,omitempty"`
 	Trust      string    `json:"trust"`
 	KeyHash    string    `json:"idem,omitempty"` // idempotency key digest: a retried call returns the same job
+	// Off-box routing (internal/offbox, sites.go): the site whose runner
+	// leased the job, the sites woken for it, and the H96 job that took over.
+	Site     string `json:"site,omitempty"`
+	Wakes    []Wake `json:"wakes,omitempty"`
+	Workdir  string `json:"workdir,omitempty"`
+	Fallback string `json:"fallback,omitempty"`
 }
 
 type state struct {
@@ -341,7 +347,7 @@ func (h *Hub) Poll(runnerID string, caps map[string]string, wait time.Duration) 
 				if j.State != Queued || !NeedsMet(j.Needs, r.Caps) {
 					continue
 				}
-				j.State, j.Runner, j.LeaseUntil = Leased, r.ID, h.Now().Add(LeaseTTL)
+				j.State, j.Runner, j.LeaseUntil, j.Site = Leased, r.ID, h.Now().Add(LeaseTTL), r.Site
 				j.Attempts++
 				r.Job = j.ID
 				c := *j

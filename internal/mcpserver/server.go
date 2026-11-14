@@ -30,6 +30,7 @@ import (
 	"mcpshka/internal/mcptransport"
 	"mcpshka/internal/mission"
 	"mcpshka/internal/networkops"
+	"mcpshka/internal/offbox"
 	"mcpshka/internal/project"
 	"mcpshka/internal/projectjobs"
 	"mcpshka/internal/projectlease"
@@ -179,6 +180,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	c.missions = missionController
 	ownerweb.ToolCall = ownerWebToolCall(registry)
 	registerRunnerTools(registry, runnerhub.Default)
+	offbox.Default.Resume(manager)
 	registerMissionTools(registry, missionReader, missionController)
 	registerMissionControllerTools(registry, missionController, idempotencyStore)
 	registerHealthTools(registry, healthCollector)

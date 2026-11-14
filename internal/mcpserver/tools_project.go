@@ -196,7 +196,8 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 			TimeoutSeconds   int64
 			OutputLimitBytes int64
 			LeaseTokenSHA256 string
-		}{in.Packages, in.Run, in.Path, in.TimeoutSeconds, in.OutputLimitBytes, holderTokenDigest(in.LeaseToken)}
+			Local            bool
+		}{in.Packages, in.Run, in.Path, in.TimeoutSeconds, in.OutputLimitBytes, holderTokenDigest(in.LeaseToken), in.Local}
 		out, err := runIdempotent(idempotencyStore, in.IdempotencyKey, "project_test", payload, func() (ProjectTestResult, error) {
 			plan, err := projects.PlanTargetedTest(in.Path, in.Packages, in.Run)
 			if len(in.Packages) == 0 && in.Run == "" {
@@ -236,7 +237,13 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 				opts.MemoryLimitBytes = goTestMemoryLimit
 				opts.CPUTimeLimit = goTestCPUTimeLimit
 			}
-			job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
+			startLocal := func() (jobs.Snapshot, error) { return manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts) }
+			if plan.Kind == "go" && len(in.Packages) > 0 && in.Run == "" && !in.Local {
+				if job, ok := offboxTest(ctx, &plan, in.Packages, int(timeout), startLocal); ok {
+					return ProjectTestResult{Plan: plan, Job: job}, nil
+				}
+			}
+			job, err := startLocal()
 			// 0.9.9: a busy H96 names the off-box route instead of letting the
 			// chat wait in the queue; phase_gate accepts a runner's full go test.
 			if err == nil && job.State == jobs.Queued && plan.Kind == "profile" && runnerhub.Default.Fit("") == "" {

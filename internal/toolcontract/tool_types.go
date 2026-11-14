@@ -315,6 +315,7 @@ type ProjectTestInput struct {
 	OutputLimitBytes int64    "json:\"output_limit_bytes,omitempty\" jsonschema:\"Combined stdout+stderr bytes stored on disk; defaults to 33554432 and is capped at 67108864.\""
 	LeaseToken       string   "json:\"lease_token,omitempty\" jsonschema:\"Optional current interactive lease token: the holder may test its own leased project.\""
 	IdempotencyKey   string   "json:\"idempotency_key\" jsonschema:\"Required retry key. Reusing it returns the original test job.\""
+	Local            bool     `json:"local,omitempty" jsonschema:"true: run on H96 now, skipping off-box runners (CI sites, GigaIDE)."`
 }
 
 type ProjectTestResult struct {
