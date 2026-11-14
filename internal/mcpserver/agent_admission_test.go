@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/agents"
 	"mcpshka/internal/authn"
 	"mcpshka/internal/rootbroker"
 )
@@ -111,5 +112,31 @@ func TestAgentConsentBeginArgumentsAndPortal(t *testing.T) {
 		if !strings.Contains(ownerweb.PasskeyHTML, required) {
 			t.Fatal("owner cannot see delegation scope", required)
 		}
+	}
+}
+
+// 14.11.2026: consent for /root/repos/mcpshka must cover its worktrees — the
+// preflight rejected a worktree path before agent_task could map it.
+func TestAgentAdmissionWorktreeUsesRepositoryConsent(t *testing.T) {
+	wd, _ := os.Getwd()
+	wt := strings.TrimSuffix(wd, "/internal/mcpserver")
+	repo := ""
+	if scope, err := agents.ScopeArgs(wt); err == nil && len(scope) == 2 {
+		repo = scope[1]
+	}
+	if repo == "" {
+		t.Skip("tests do not run inside a linked worktree of /root/repos")
+	}
+	prior := agentAdmissionBroker
+	defer func() { agentAdmissionBroker = prior }()
+	var got string
+	agentAdmissionBroker = func(_ context.Context, _, _, path string, _ []string) error {
+		got = path
+		return nil
+	}
+	ctx := authn.WithIdentity(context.Background(), authn.Identity{ID: "owner-a", Role: "operator", Scopes: []string{"agent_task"}})
+	err := toolPreflights["agent_task"](ctx, map[string]any{"path": wt, "agent": "codex", "admin_session_id": strings.Repeat("a", 32)})
+	if err != nil || got != repo {
+		t.Fatal("worktree admission not bound to its repository", got, repo, err)
 	}
 }

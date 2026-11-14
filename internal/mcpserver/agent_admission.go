@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	agentscope "mcpshka/internal/agents"
 	"mcpshka/internal/rootbroker"
 	"mcpshka/internal/toolforge"
 )
@@ -49,6 +50,15 @@ func init() {
 				path = "/root/repos/mcpshka"
 				agent, _ = input["provider"].(string)
 				agents = []string{agent}
+			}
+			if name == "agent_task" {
+				// Consent for a repository covers its worktrees (14.11: a
+				// worktree path failed here before the tool could map it).
+				scope, err := agentscope.ScopeArgs(path)
+				if err != nil {
+					return err
+				}
+				path = scope[len(scope)-1]
 			}
 			if name == "roadmap_run" {
 				agents = nil
