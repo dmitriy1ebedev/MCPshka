@@ -5,6 +5,7 @@
 
 | ID | Симптом | Причина | Исправлено |
 |---|---|---|---|
+| MCP-190 | `release_apply` после удачной установки: «staging failed», причина пустая | coordinated apply перезапускает брокер, пока тот ждёт pipe stage-юнита | 0.13.1: отчёт воркера в /var/lib/mcpshka-release-apply/<v>.json, брокер отвечает из него |
 | — | дома «ничего не грузит», Instagram/YouTube рвутся, load H96 14 | сборка выпуска DIAG шла без пониженного веса CPU и мимо очереди тяжёлых задач, рядом тесты агента и zigbee2mqtt | 0.13.0: юнит DIAG CPUWeight=20/IOWeight=10, `heavyqueue.Run`; сетевые службы H96 — CPUWeight=1000 (drop-in) |
 | — | `agent_task` с путём worktree → POLICY_DENIED при согласии на репозиторий | preflight сверял сырой путь, не репозиторий worktree | 0.13.0: `agentscope.ScopeArgs` в admission |
 | MCP-188 | ChatGPT топтался: `project_run` POLICY_DENIED без маршрута, `webos_deploy` не видел собранный IPK, approved_task отвергал реальный `/root/repos/...` как «нет пути» | нет next_safe_action; deploy читал только репозиторий; брокер с ProtectHome=tmpfs проверял пути записи сам | 0.13.0: `next_safe_action: project_pipeline`, экспорт пайплайна HEAD, проверка путей в инспекторе (п. 4 — ссылки `pipeline:` — следующим выпуском) |
