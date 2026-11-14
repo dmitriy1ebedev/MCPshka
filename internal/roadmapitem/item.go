@@ -147,7 +147,7 @@ var Stages = []string{
 	"1 code — реализуй пункт целиком до его Exit, не заготовку; коммиты «<ID>: …» (fs_write/fs_patch → project_commit)",
 	"2 tests — тесты, которых требуют правила фазы; точечные project_test packages=[…]",
 	"3 ci — forge_ci mode=publish, затем mode=wait на точном HEAD; phase_gate → CODE_TEST_PASS",
-	"4 install — Exit говорит о работающей команде, службе или проде: выпусти и установи (pipeline проекта; нет его — approved_task_prepare, Face ID запроси и продолжай другие пункты). Код в репозитории не равен установленному",
+	"4 install — Exit говорит о работающей команде, службе или проде: выпусти и установи: любой проект — project_release по рецепту .mcpshka/release.json (нет рецепта — напиши его, mcpshka_guide topic=release; новый рецепт владелец подтверждает Face ID, ссылку дай и продолжай другие пункты), MCPshka — release_apply. Код в репозитории не равен установленному",
 	"5 accept — проверь каждое условие Exit заданием MCPshka (exec_start/project_run → job id), запиши phase_checkpoint_record phase=<ID> criteria с evidence job:<id>",
 	"6 close — roadmap_close items=[<ID>]: phase_gate phase=<ID> обязан дать PASS; отметит [x] и закоммитит ROADMAP",
 }
