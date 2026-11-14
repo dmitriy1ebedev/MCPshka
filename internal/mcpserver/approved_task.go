@@ -16,6 +16,7 @@ import (
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/rootbroker"
 	"mcpshka/internal/systemdsvc"
+	"mcpshka/internal/tools/approvedtask"
 )
 
 type ApprovedTaskPrepareInput struct {
@@ -164,7 +165,11 @@ func registerApprovedTask(r *toolRegistry) {
 			return nil, rootbroker.ApprovedResult{}, errors.New("idempotency_key required")
 		}
 		sum := sha256.Sum256([]byte("approved-task\x00" + in.IdempotencyKey))
-		plan, _ := json.Marshal(in.ApprovedPlan)
+		resolved, err := approvedtask.ResolveArtifacts(in.ApprovedPlan)
+		if err != nil {
+			return nil, rootbroker.ApprovedResult{}, err
+		}
+		plan, _ := json.Marshal(resolved)
 		out, err := approvedCall(ctx, "prepare", hex.EncodeToString(sum[:16]), string(plan))
 		return nil, out, err
 	})

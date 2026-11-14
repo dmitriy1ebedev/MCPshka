@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 	"mcpshka/internal/evidence"
 	"mcpshka/internal/rootbroker"
 	"mcpshka/internal/tooldef"
+	"mcpshka/internal/tools/approvedtask"
 	"mcpshka/internal/webos"
 )
 
@@ -52,6 +54,16 @@ func Register(add func(tooldef.Def), d Deps) {
 		plan, want, err := webos.PlanFrom(repo, in.TVIP, in.IPK, pkg, in.AllowDowngrade)
 		if err != nil {
 			return nil, out, err
+		}
+		if source != "repo file" {
+			plan.Inputs[1] = "pipeline:" + in.IPK
+		}
+		plan, err = approvedtask.ResolveArtifacts(plan)
+		if err != nil {
+			return nil, out, err
+		}
+		if plan.Inputs[1] != pkg {
+			return nil, out, fmt.Errorf("pipeline export changed while preparing webOS plan; retry with the same ipk")
 		}
 		out.Expected, out.Source = want, source
 		sum := sha256.Sum256([]byte("webos-deploy\x00" + in.IdempotencyKey))

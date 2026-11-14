@@ -161,12 +161,16 @@ func Register(add func(tooldef.Def), d Deps) {
 
 	add(tooldef.New(&mcp.Tool{
 		Name:        "artifact_get",
-		Description: "Create a short-lived download ticket for an allowed regular file. The file bytes are not returned through MCP context. Use download_path on the authenticated HTTP transport.",
+		Description: "Create a short-lived download ticket for an allowed regular file or, with repo, a verified pipeline package export of its HEAD. The file bytes are not returned through MCP context. Use download_path on the authenticated HTTP transport.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ArtifactGetInput) (*mcp.CallToolResult, artifacts.Ticket, error) {
 		principal := ""
 		if identity, ok := authn.IdentityFromContext(ctx); ok {
 			principal = identity.ID
+		}
+		if in.Repo != "" {
+			out, err := artifactManager.CreatePipelineFor(in.Repo, in.Path, principal)
+			return nil, out, err
 		}
 		out, err := artifactManager.CreateFor(in.Path, principal)
 		return nil, out, err

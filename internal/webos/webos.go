@@ -129,14 +129,16 @@ func PlanFrom(repo, ip, ipk, pkg string, allowDowngrade bool) (rootbroker.Approv
 	if allowDowngrade {
 		down = want.Version
 	}
-	code := fmt.Sprintf(`import os,sys;D=%q;IP=%q;os.environ['MCPSHKA_WEBOS_IPK']=%q;os.environ['MCPSHKA_WEBOS_ALLOW_DOWNGRADE']=%q;sys.path.insert(0,D);sys.argv=['install.py',IP];import install as m;m.IPK=%q;m.APP_ID=%q;rc=m.main();rc and sys.exit(rc);(lambda r:print(%q+' '.join((r.stdout or '').split())))(m.ssh(IP,m.key_path(IP),'cat /media/developer/apps/usr/palm/applications/'+m.APP_ID+'/appinfo.json')) if hasattr(m,'key_path') else None`, webosDir, ip, pkg, down, pkg, want.ID, marker)
+	code := fmt.Sprintf(`import os,sys;D,IP,P,A,V=sys.argv[1:];os.environ['MCPSHKA_WEBOS_IPK']=P;os.environ['MCPSHKA_WEBOS_ALLOW_DOWNGRADE']=V;sys.path.insert(0,D);sys.argv=['install.py',IP];import install as m;m.IPK=P;m.APP_ID=A;rc=m.main();rc and sys.exit(rc);(lambda r:print(%q+' '.join((r.stdout or '').split())))(m.ssh(IP,m.key_path(IP),'cat /media/developer/apps/usr/palm/applications/'+m.APP_ID+'/appinfo.json')) if hasattr(m,'key_path') else None`, marker)
 	plan := rootbroker.ApprovedPlan{
-		Executable: py,
-		Args:       []string{"-I", "-c", code},
-		Workdir:    repo,
-		Network:    true,
-		TimeoutSec: 300,
-		Inputs:     []string{filepath.Join(webosDir, "install.py"), pkg},
+		AllowDowngrade: allowDowngrade,
+		TargetVersion:  down,
+		Executable:     py,
+		Args:           []string{"-I", "-c", code, webosDir, ip, pkg, want.ID, down},
+		Workdir:        repo,
+		Network:        true,
+		TimeoutSec:     300,
+		Inputs:         []string{filepath.Join(webosDir, "install.py"), pkg},
 	}
 	// Developer Mode must answer before the owner's approval is spent
 	// (27.10: Face ID passed, the TV was off, the task FAILED).
