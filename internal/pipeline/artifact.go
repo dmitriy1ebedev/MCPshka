@@ -3,6 +3,8 @@ package pipeline
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"mcpshka/internal/projectprofile"
 	"os"
 	"path/filepath"
 )
@@ -11,8 +13,18 @@ import (
 // head that carries rel, so an installer takes the sealed build itself
 // (14.11: the IPK sat in the pipeline store, webos_deploy looked only in the
 // repo and the chat spent half an hour on "no approved export").
-func PackagedArtifact(base, project, head, rel string) (string, PipelineManifest, error) {
-	var best PipelineManifest
+func PackagedArtifact(base, project, head, rel string) (file string, best PipelineManifest, err error) {
+	defer func() {
+		if err != nil {
+			err = fmt.Errorf("%s: %w; next_safe_action = project_pipeline path=%s stages=[package], then retry with the same path %s", rel, err, project, rel)
+		}
+	}()
+	if err = projectprofile.ValidateArtifacts([]string{rel}); err != nil {
+		return "", best, err
+	}
+	if err = noArtifactAliases(base); err != nil {
+		return "", best, err
+	}
 	entries, err := os.ReadDir(base)
 	if err != nil {
 		return "", best, err
@@ -25,6 +37,10 @@ func PackagedArtifact(base, project, head, rel string) (string, PipelineManifest
 			continue
 		}
 		path := filepath.Join(base, e.Name(), "manifest.json")
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || info.Size() > 65536 || noArtifactAliases(path) != nil {
+			continue
+		}
 		raw, err := os.ReadFile(path)
 		if err != nil || len(raw) > 65536 {
 			continue
@@ -41,6 +57,14 @@ func PackagedArtifact(base, project, head, rel string) (string, PipelineManifest
 	}
 	if best.ManifestPath == "" {
 		return "", best, errors.New("no PASS package export of this HEAD carries it")
+	}
+	if err := noArtifactAliases(best.ManifestPath); err != nil {
+		return "", best, err
+	}
+	for _, a := range best.Artifacts {
+		if err := noArtifactAliases(filepath.Join(filepath.Dir(best.ManifestPath), a.Path)); err != nil {
+			return "", best, err
+		}
 	}
 	if err := verifyPipelineManifest(best); err != nil {
 		return "", best, err
