@@ -186,7 +186,7 @@ func copyProtectedObjectBatch(ctx context.Context, root *os.Root, oids []string,
 	if root == nil || len(oids) == 0 || len(oids) > protectedObjectCount {
 		return ErrHold
 	}
-	r := bufio.NewReaderSize(contextObjectReader{ctx, io.LimitReader(input, protectedObjectBytes+int64(protectedObjectCount*100))}, 512)
+	r := bufio.NewReaderSize(contextObjectReader{Ctx: ctx, R: io.LimitReader(input, protectedObjectBytes+int64(protectedObjectCount*100))}, 512)
 	remaining := protectedObjectBytes
 	for _, oid := range oids {
 		if err := ctx.Err(); err != nil {
