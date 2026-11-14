@@ -9,8 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
+	"mcpshka/internal/releaseapply"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -80,8 +79,12 @@ func runReleaseApply(ctx context.Context, args []string) ([]byte, error) {
 	out := &limitedBuffer{limit: 16 << 10}
 	stderr := &limitedBuffer{limit: 4096}
 	cmd.Stdout, cmd.Stderr = out, stderr
+	started := time.Now()
 	if err := cmd.Run(); err != nil || out.truncated || !json.Valid(out.Bytes()) {
-		return nil, fmt.Errorf("release apply staging failed, nothing installed unless %s exists; inspect unit %s: %.2048s", releaseApplyUnit(args[3]), unit, bytes.TrimSpace(stderr.Bytes()))
+		if raw, ok := releaseapply.Result(args[3], started); ok {
+			return raw, nil // the apply restarted us before the pipe delivered
+		}
+		return nil, fmt.Errorf("release apply staging failed (%v), nothing installed unless %s exists; inspect unit %s: %.2048s", err, releaseApplyUnit(args[3]), unit, bytes.TrimSpace(stderr.Bytes()))
 	}
 	return out.Bytes(), nil
 }
@@ -143,7 +146,7 @@ func RunReleaseApplyWorker(args []string) ([]byte, error) {
 		}
 		images[name] = raw
 	}
-	current, err := currentReleaseVersion()
+	current, err := releaseapply.CurrentVersion(releaseVersion.MatchString)
 	if err != nil {
 		return nil, err
 	}
@@ -175,8 +178,12 @@ func RunReleaseApplyWorker(args []string) ([]byte, error) {
 	if out, err := apply.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("apply not started: %.1024s", bytes.TrimSpace(out))
 	}
-	return json.Marshal(ReleaseApplyResult{Version: version, Commit: receipt.SourceSHA, Controller: receipt.BinarySHA, Broker: receipt.BrokerSHA,
+	raw, err := json.Marshal(ReleaseApplyResult{Version: version, Commit: receipt.SourceSHA, Controller: receipt.BinarySHA, Broker: receipt.BrokerSHA,
 		TestKind: receipt.TestEvidence.Kind, OperationID: plan["operation_id"].(string), Unit: unit, State: "APPLYING"})
+	if err == nil {
+		_ = releaseapply.SaveResult(version, raw)
+	}
+	return raw, err
 }
 
 // rotateReleaseHelper keeps a differing installed helper aside, as
@@ -196,24 +203,6 @@ func rotateReleaseHelper(helper []byte) error {
 func hexSHA(raw []byte) string {
 	s := sha256.Sum256(raw)
 	return hex.EncodeToString(s[:])
-}
-
-// currentReleaseVersion asks the running controller; root never executes
-// the service's binaries.
-func currentReleaseVersion() (string, error) {
-	client := &http.Client{Timeout: 10 * time.Second}
-	res, err := client.Get("http://127.0.0.1:8765/healthz")
-	if err != nil {
-		return "", errors.New("controller health unreadable: HOLD")
-	}
-	defer res.Body.Close()
-	var h struct {
-		Version string `json:"version"`
-	}
-	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&h) != nil || !releaseVersion.MatchString(h.Version) {
-		return "", errors.New("installed version unreadable: HOLD")
-	}
-	return h.Version, nil
 }
 
 // stageReleaseApply writes candidates, helper and plan exactly as
