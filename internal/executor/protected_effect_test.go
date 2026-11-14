@@ -34,8 +34,8 @@ func protectedEffectFixture(t *testing.T) (*Controller, string, IntegrationAppro
 	}
 	var expected string
 	for _, link := range links {
-		if link.kind == "commit" {
-			expected = link.oid
+		if link.Kind == "commit" {
+			expected = link.OID
 		}
 	}
 	_, _, item := integrationApprovalFixture(t)

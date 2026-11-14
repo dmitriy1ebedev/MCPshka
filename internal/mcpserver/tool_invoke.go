@@ -1,14 +1,12 @@
 package mcpserver
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
-	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/tooldef"
 )
 
 // toolInvoker runs one registered tool through its complete wrapper:
@@ -16,71 +14,13 @@ import (
 // adds nothing and skips nothing, so it never widens what a caller may do.
 type toolInvoker func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, any, error)
 
-type invocationRequestKey struct{}
-
 func invocationContext(ctx context.Context, req *mcp.CallToolRequest) context.Context {
-	if req == nil {
-		return ctx
-	}
-	return context.WithValue(ctx, invocationRequestKey{}, req)
+	return tooldef.InvocationContext(ctx, req)
 }
 
 func invokerFor[In, Out any](wrapped func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error), tool *mcp.Tool) toolInvoker {
-	name := tool.Name
-	rawSchema, err := json.Marshal(capabilitySchema[In](tool.InputSchema, true))
-	if err != nil {
-		panic(fmt.Errorf("tool %s input schema: %w", name, err))
-	}
-	var schema jsonschema.Schema
-	if err := json.Unmarshal(rawSchema, &schema); err != nil {
-		panic(fmt.Errorf("tool %s input schema: %w", name, err))
-	}
-	resolved, err := schema.Resolve(&jsonschema.ResolveOptions{ValidateDefaults: true})
-	if err != nil {
-		panic(fmt.Errorf("tool %s input schema: %w", name, err))
-	}
-	return func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, any, error) {
-		if args == nil {
-			args = map[string]any{}
-		}
-		// Match SDK defaults and validation on a private JSON value.
-		raw, err := json.Marshal(args)
-		if err != nil {
-			return nil, nil, err
-		}
-		var normalized any
-		if err := json.Unmarshal(raw, &normalized); err != nil {
-			return nil, nil, err
-		}
-		if err := resolved.ApplyDefaults(&normalized); err != nil {
-			return nil, nil, fmt.Errorf("applying tool schema defaults: %w", err)
-		}
-		if err := resolved.Validate(&normalized); err != nil {
-			return nil, nil, fmt.Errorf("arguments do not match the tool schema: %w", err)
-		}
-		raw, err = json.Marshal(normalized)
-		if err != nil {
-			return nil, nil, err
-		}
-		var in In
-		dec := json.NewDecoder(bytes.NewReader(raw))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&in); err != nil {
-			return nil, nil, fmt.Errorf("arguments do not match the tool schema: %w", err)
-		}
-		request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: name, Arguments: raw}}
-		if original, ok := ctx.Value(invocationRequestKey{}).(*mcp.CallToolRequest); ok && original != nil {
-			params := request.Params
-			*request = *original
-			request.Params = params
-			if original.Params != nil {
-				params := *original.Params
-				params.Name, params.Arguments = name, raw
-				request.Params = &params
-			}
-		}
-		return wrapped(ctx, request, in)
-	}
+	d := tooldef.New(tool, wrapped)
+	return toolInvoker(d.Invoker(d.Handler))
 }
 
 type ToolInvokeInput struct {

@@ -16,6 +16,7 @@ import (
 	"mcpshka/internal/healthlayer"
 	"mcpshka/internal/mission"
 	"mcpshka/internal/roadmaprun"
+	missiontools "mcpshka/internal/tools/mission"
 )
 
 func missionWrite(t *testing.T, path string, v any) {
@@ -37,7 +38,7 @@ func TestMissionSourcesReadOnlyAndNoSecondWriter(t *testing.T) {
 	missionWrite(t, filepath.Join(tasks, id+".json"), agents.Task{ID: id, Path: in.Path, State: "running", StartedAt: now.Add(-time.Hour), Tail: "DO NOT EXPOSE PROMPT", Error: ""})
 	rid := "project-20261023-150000-abcd"
 	missionWrite(t, filepath.Join(runs, rid+".json"), roadmaprun.Journal{ID: rid, Path: in.Path, State: "running", StartedAt: now.Add(-time.Minute), UpdatedAt: now, Phases: []roadmaprun.Phase{{ID: "P8"}}})
-	s := &missionReader{manager: m, tasks: tasks, runs: runs, projects: filepath.Dir(in.Path), unit: func(context.Context, string) string { return "active" }}
+	s := missiontools.New(missiontools.Deps{Manager: m, Tasks: tasks, Runs: runs, Projects: filepath.Dir(in.Path), Unit: func(context.Context, string) string { return "active" }})
 	before, err := leases.Status(in.Path)
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +77,7 @@ func TestMissionSourcesReadOnlyAndNoSecondWriter(t *testing.T) {
 
 func TestMissionNativeContractAndDiscovery(t *testing.T) {
 	m, _, in := yieldFixture(t)
-	s := &missionReader{manager: m, tasks: t.TempDir(), runs: t.TempDir(), projects: filepath.Dir(in.Path), unit: func(context.Context, string) string { return "active" }}
+	s := missiontools.New(missiontools.Deps{Manager: m, Tasks: t.TempDir(), Runs: t.TempDir(), Projects: filepath.Dir(in.Path), Unit: func(context.Context, string) string { return "active" }})
 	srv := mcp.NewServer(&mcp.Implementation{Name: "mission-test", Version: "1"}, nil)
 	r := &toolRegistry{server: srv, tools: map[string]bool{}, readers: map[string]probeHandler{}}
 	registerMissionTools(r, s)
@@ -112,26 +113,9 @@ func TestMissionNativeContractAndDiscovery(t *testing.T) {
 	}
 }
 
-func TestMissionUnsafeRecordsAndBlockers(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "record.json")
-	if err := os.Symlink("/dev/zero", path); err != nil {
-		t.Fatal(err)
-	}
-	if mission.ReadJSON(path, new(agents.Task)) == nil {
-		t.Fatal("followed symlink")
-	}
-	if len(missionBlockers("lease busy; quota; Face ID required; CI failed; worker stopped")) != 5 {
-		t.Fatal("missing blocker classes")
-	}
-	if len(missionBlockers("")) != 0 {
-		t.Fatal("invented blocker")
-	}
-}
-
 func TestMissionIntegrationLeaseAndMissingEvidence(t *testing.T) {
 	m, _, in := yieldFixture(t)
-	s := &missionReader{manager: m, tasks: t.TempDir(), runs: t.TempDir(), projects: t.TempDir(), unit: func(context.Context, string) string { return "active" }}
+	s := missiontools.New(missiontools.Deps{Manager: m, Tasks: t.TempDir(), Runs: t.TempDir(), Projects: t.TempDir(), Unit: func(context.Context, string) string { return "active" }})
 	key := "integration/v1/queues/" + strings.Repeat("a", 64)
 	item := map[string]any{"request": map[string]any{"owner": "test", "path": in.Path, "id": "candidate", "branch": "feature", "commit": strings.Repeat("a", 40), "target_branch": "main", "target_head": strings.Repeat("b", 40), "roadmap_sha256": strings.Repeat("c", 64), "scope": "P8"}, "execution_id": strings.Repeat("d", 32), "state": "pending"}
 	raw, _ := json.Marshal(map[string]any{"version": 1, "items": []any{item}})
@@ -160,7 +144,7 @@ func TestMissionCompletedRunSupersedesOldFailure(t *testing.T) {
 	oldID, newID := "0123456789abcdef", "1123456789abcdef"
 	missionWrite(t, filepath.Join(tasks, oldID+".json"), agents.Task{ID: oldID, Path: in.Path, State: "quota", StartedAt: now.Add(-time.Hour), FinishedAt: now.Add(-time.Minute)})
 	missionWrite(t, filepath.Join(tasks, newID+".json"), agents.Task{ID: newID, Path: in.Path, State: "done", StartedAt: now, FinishedAt: now})
-	s := &missionReader{manager: m, tasks: tasks, runs: t.TempDir(), projects: t.TempDir(), unit: func(context.Context, string) string { return "active" }}
+	s := missiontools.New(missiontools.Deps{Manager: m, Tasks: tasks, Runs: t.TempDir(), Projects: t.TempDir(), Unit: func(context.Context, string) string { return "active" }})
 	report, err := s.Read(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -192,7 +176,7 @@ func TestMissionFreshRoadmapLeaseAndIndependentWork(t *testing.T) {
 	m.Policy().AllowedWorkdirs = append(m.Policy().AllowedWorkdirs, projects)
 	now := time.Now().UTC()
 	missionWrite(t, filepath.Join(runs, rid+".json"), roadmaprun.Journal{ID: rid, Path: in.Path, State: "running", StartedAt: now.Add(-time.Hour), UpdatedAt: now.Add(-time.Hour)})
-	s := &missionReader{manager: m, tasks: t.TempDir(), runs: runs, projects: projects, unit: func(context.Context, string) string { return "active" }}
+	s := missiontools.New(missiontools.Deps{Manager: m, Tasks: t.TempDir(), Runs: runs, Projects: projects, Unit: func(context.Context, string) string { return "active" }})
 	report, err := s.Read(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -219,7 +203,7 @@ func TestMissionSkipsLeaseOfRemovedWorktree(t *testing.T) {
 	if _, err := m.Database().PutIfAbsent("leases/"+strings.Repeat("e", 64)+".json", raw); err != nil {
 		t.Fatal(err)
 	}
-	s := &missionReader{manager: m, tasks: t.TempDir(), runs: t.TempDir(), projects: t.TempDir(), unit: func(context.Context, string) string { return "active" }}
+	s := missiontools.New(missiontools.Deps{Manager: m, Tasks: t.TempDir(), Runs: t.TempDir(), Projects: t.TempDir(), Unit: func(context.Context, string) string { return "active" }})
 	report, err := s.Read(context.Background())
 	if err != nil || report.State == "unknown" {
 		t.Fatalf("dead lease keeps mission unknown: %+v %v", report, err)
@@ -239,7 +223,7 @@ func TestMissionManyDeadLeasesBeyondPageStayKnown(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s := &missionReader{manager: m, tasks: t.TempDir(), runs: t.TempDir(), projects: t.TempDir(), unit: func(context.Context, string) string { return "active" }}
+	s := missiontools.New(missiontools.Deps{Manager: m, Tasks: t.TempDir(), Runs: t.TempDir(), Projects: t.TempDir(), Unit: func(context.Context, string) string { return "active" }})
 	report, err := s.Read(context.Background())
 	if err != nil || report.State == "unknown" || report.Truncated || len(report.Items) != 0 {
 		t.Fatalf("dead leases past one page make mission unknown: %+v %v", report, err)

@@ -14,3 +14,4 @@ error.log
 /CODEX_NOTES.md
 
 /.codex-perf-checkpoint.txt
+/internal/mcpserver/testdata/*.got

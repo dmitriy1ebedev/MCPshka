@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 
 	"mcpshka/internal/issues"
@@ -16,13 +15,10 @@ import (
 func withIssueStore(t *testing.T) *issues.Store {
 	t.Helper()
 	dir := t.TempDir()
-	oldPath, oldOwners := issueStatePath, issueOwnerPath
-	issueStatePath, issueOwnerPath = filepath.Join(dir, "issues.json"), filepath.Join(dir, "owners")
-	issueOnce, issueDB = sync.Once{}, nil
-	t.Cleanup(func() {
-		issueStatePath, issueOwnerPath = oldPath, oldOwners
-		issueOnce, issueDB = sync.Once{}, nil
-	})
+	old := issueService
+	issueService = newIssueService()
+	issueService.StatePath, issueService.OwnerPath = filepath.Join(dir, "issues.json"), filepath.Join(dir, "owners")
+	t.Cleanup(func() { issueService = old })
 	return issueStore()
 }
 

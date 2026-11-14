@@ -5,6 +5,23 @@
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-11-14
+
+### Изменено
+- Крупный рефакторинг без изменения поведения (Codex): семейства инструментов вынесены из `internal/mcpserver` в `internal/tools/*` (clientcatalog, cloud, root_task, health, issues, forge, recovery, integration, capability, project workflow, filesystem, host, network, orchestration, tool_forge, release, task_plan, owner automation, knowledge, admin). `mcpserver` 17 478 → 9 998 строк; из rootbroker и executor вынесено по две подсистемы. Снимок `tools/list` совпадает байт в байт; protectedcore и archlint расширены на вынесенные пакеты. `webos_deploy` — в `internal/tools/webosops`, юнит выпуска DIAG — в `diagprovider`, `heavyqueue.Queue.Run` — общий «дождись очереди и выполни»; снимок `tools/list` при расхождении пишет фактический каталог в `.got` для сверки.
+
+### Добавлено
+- MCP-187: MCPshka — клиентский хаб других MCP-серверов (`internal/mcphub`): каталог, OAuth, журнал вызовов, защита от утечки токенов владельца.
+- `forge_ci`: режим «только код» — `.mcpshka/publish.json {"mode":"code_only"}` публикует на CI-площадку один снимок без истории, README, docs и changelog; status/rerun находят его по исходному коммиту.
+- `project_commit delete=[…]`: удаление файлов и коммит удалений без rm и сырого git.
+- `webos_deploy`: ставит проверенный экспорт пайплайна этого HEAD (`source`), `allow_downgrade`; правила ИИ — «делай сразу» вместо разговоров об обходах (MCP-188).
+
+### Исправлено
+- Шлюз H96 задыхался под сборками (load 14, у домашних устройств «ничего не грузит»): сборка выпуска DIAG шла без пониженного веса CPU и мимо очереди тяжёлых задач. Теперь CPUWeight=20/IOWeight=10 и `heavyqueue` как у всех тяжёлых задач.
+- `agent_task` с путём worktree отклонялся в preflight (POLICY_DENIED) — согласие на репозиторий теперь покрывает его worktree.
+- `project_run` на запрещённой политикой стадии профиля называет `next_safe_action: project_pipeline` вместо голого POLICY_DENIED; проверка путей записи — там, где виден `/root` (MCP-188).
+- Агенты: lease возвращается, когда юнит неизвестной попытки исчез (MCP-186); повтор чтения памяти, убитого своим бюджетом.
+
 ## [0.12.9] — 2026-11-13
 
 ### Добавлено

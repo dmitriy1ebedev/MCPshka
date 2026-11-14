@@ -63,7 +63,7 @@ func (s RunSpec) validate() error {
 	if (s.Profile != "isolated-v1" && s.Profile != "project-test-v1" && s.Profile != "recipe-test-v1" && s.Profile != ModuleTestProfile && s.Profile != CIEvidenceProfile && s.Profile != LocalReleaseProfile) || s.WorkspaceDevice == 0 || s.WorkspaceInode == 0 || len(s.Command) < minArgs || len(s.Command) > 12 {
 		return Hold(failure.PolicyDenied, "RUN_SPEC_INVALID", "executor.RunSpec.validate", "run profile workspace identity or command length invalid", nil)
 	}
-	if (len(s.Runtime) > 0 || len(s.Env) > 0 || s.EnvBuild != nil) && (s.Profile != "recipe-test-v1" || !validRuntimeBinds(s.Runtime) || !validRuntimeEnv(s.Env) || !s.EnvBuild.valid()) {
+	if (len(s.Runtime) > 0 || len(s.Env) > 0 || s.EnvBuild != nil) && (s.Profile != "recipe-test-v1" || !validRuntimeBinds(s.Runtime) || !validRuntimeEnv(s.Env) || !s.EnvBuild.Valid()) {
 		return Hold(failure.PolicyDenied, "RUN_RUNTIME_INVALID", "executor.RunSpec.validate", "runtime bindings environment or build specification invalid", nil)
 	}
 	total := 0

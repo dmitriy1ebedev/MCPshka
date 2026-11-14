@@ -46,11 +46,6 @@ func validateDiagInstall(args []string) error {
 	return nil
 }
 
-// DiagReleaseUnit names the worker unit of one version.
-func DiagReleaseUnit(version string) string {
-	return "mcpshka-diag-release-" + strings.NewReplacer(".", "", "-", "").Replace(version)
-}
-
 func runDiagRelease(ctx context.Context, args []string) ([]byte, error) {
 	if err := validateDiagInstall(args); err != nil {
 		return nil, err
@@ -63,31 +58,14 @@ func runDiagRelease(ctx context.Context, args []string) ([]byte, error) {
 		return nil, err
 	}
 	lock.Close()
-	unit := DiagReleaseUnit(args[4])
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", diagReleaseUnitArgs(unit, args[3], args[4])...)
+	unit := diagprovider.ReleaseUnit(args[4])
+	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", diagprovider.ReleaseUnitArgs(unit, args[3], args[4])...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("diag release not started (unit %s): %.1024s", unit, bytes.TrimSpace(out))
 	}
 	return json.Marshal(DiagReleaseResult{Version: args[4], Commit: args[3], Unit: unit, State: "STARTED"})
 }
-
-// diagReleaseUnitArgs: the build yields the CPU to the gateway's network
-// services (CPUWeight 20 like every other heavy unit; 14.11.2026 a DIAG build
-// beside agent tests drove load to 14 and the home internet stalled) and waits
-// its turn in the host heavy queue inside the worker.
-func diagReleaseUnitArgs(unit, commit, version string) []string {
-	return []string{"--unit=" + unit, "--collect", "--no-block", "--quiet",
-		"--property=Type=oneshot", "--property=User=root", "--property=Group=root", "--property=UMask=0022",
-		"--property=RuntimeMaxSec=1800s", "--property=MemoryMax=1G", "--property=CPUQuota=200%", "--property=TasksMax=64",
-		"--property=Nice=10", "--property=IOSchedulingClass=idle", "--property=CPUWeight=20", "--property=IOWeight=10",
-		"--property=RestrictAddressFamilies=AF_UNIX",
-		"/usr/local/libexec/mcpshka-broker", "diag-release-worker", commit, version}
-}
-
-// diagReleaseQueueLimit bounds the wait for the heavy queue; the build itself
-// keeps its own 840 s budget after admission.
-const diagReleaseQueueLimit = 15 * time.Minute
 
 // DiagReleaseResult is the worker's public report.
 type DiagReleaseResult struct {
@@ -111,8 +89,9 @@ func RunDiagReleaseWorker(args []string) ([]byte, error) {
 	if len(args) != 2 || !validHex(args[0], 40) || !diagVersion.MatchString(args[1]) {
 		return nil, errors.New("diag release worker arguments")
 	}
-	res := DiagReleaseResult{Commit: args[0], Version: args[1], Unit: DiagReleaseUnit(args[1])}
-	err := diagReleaseQueued(func() error {
+	res := DiagReleaseResult{Commit: args[0], Version: args[1], Unit: diagprovider.ReleaseUnit(args[1])}
+	// The heavy queue keeps the build off agent tests and other releases.
+	err := heavyqueue.Host().Run("diag-release", 15*time.Minute, func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 840*time.Second)
 		defer cancel()
 		return diagRelease(ctx, &res)
@@ -129,23 +108,6 @@ func RunDiagReleaseWorker(args []string) ([]byte, error) {
 		_ = writeRootFile(filepath.Join(diagReleaseResults, res.Version+".json"), raw, 0o644)
 	}
 	return raw, err
-}
-
-// diagReleaseQueued runs build after the host heavy queue admits it, so it
-// never overlaps agent tests or another release on H96.
-var diagReleaseQueued = func(build func() error) error {
-	ticket, err := heavyqueue.Host().Enqueue("diag-release")
-	if err != nil {
-		return fmt.Errorf("heavy queue: %w", err)
-	}
-	defer ticket.Close()
-	wait, cancel := context.WithTimeout(context.Background(), diagReleaseQueueLimit)
-	err = ticket.Wait(wait, nil)
-	cancel()
-	if err != nil {
-		return fmt.Errorf("heavy queue: %w", err)
-	}
-	return build()
 }
 
 func diagRelease(ctx context.Context, res *DiagReleaseResult) error {

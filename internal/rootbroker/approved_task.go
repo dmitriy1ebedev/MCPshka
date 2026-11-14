@@ -140,11 +140,8 @@ func validateApproved(p ApprovedPlan) error {
 	return validateApprovedChecks(p)
 }
 
-// pinnedChanged names the first executable or input whose bytes differ from
-// the approved plan, and the first missing write path, both as seen by the
-// inspector: the broker itself runs with ProtectHome=tmpfs, so /root paths
-// do not exist for it (MCP-188: a real /root/repos/... write dir was
-// rejected as missing).
+// pinnedChanged names the first changed executable/input and the first missing
+// write path as the inspector sees them (the broker's /root is tmpfs: MCP-188).
 func pinnedChanged(ctx context.Context, p ApprovedPlan) (changed, missing string) {
 	got, err := runInspector(ctx, p)
 	if err != nil {
@@ -162,11 +159,10 @@ func pinnedChanged(ctx context.Context, p ApprovedPlan) (changed, missing string
 }
 
 type inspection struct {
-	SHA256    string            `json:"sha256"`
-	InputSHAs map[string]string `json:"input_shas"`
-	// MissingWrite names a declared write path absent on the host.
-	MissingWrite string `json:"missing_write,omitempty"`
-	Error        string `json:"error,omitempty"`
+	SHA256       string            `json:"sha256"`
+	InputSHAs    map[string]string `json:"input_shas"`
+	MissingWrite string            `json:"missing_write,omitempty"` // declared write path absent on the host
+	Error        string            `json:"error,omitempty"`
 }
 
 // inspectApproved checks the plan's files and hashes them; it runs inside

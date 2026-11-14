@@ -7,6 +7,7 @@ import (
 	"mcpshka/internal/authn"
 	"mcpshka/internal/mission"
 	"mcpshka/internal/releasequeue"
+	missiontools "mcpshka/internal/tools/mission"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ func TestReleaseAndMissionProgressThroughTools(t *testing.T) {
 	releaseUnitOutput = func(context.Context, ...string) ([]byte, error) { return []byte("inactive\nsuccess"), nil }
 	r := &toolRegistry{server: mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil), tools: map[string]bool{}, readers: map[string]probeHandler{}}
 	registerReleaseApplyTools(r, m.Database())
-	reader := &missionReader{manager: m, tasks: t.TempDir(), runs: t.TempDir(), projects: in.Path, unit: func(context.Context, string) string { return "inactive" }}
+	reader := missiontools.New(missiontools.Deps{Manager: m, Tasks: t.TempDir(), Runs: t.TempDir(), Projects: in.Path, Unit: func(context.Context, string) string { return "inactive" }})
 	registerMissionTools(r, reader)
 	ctx := authn.WithIdentity(context.Background(), authn.Identity{ID: "reader", Role: "reader", Scopes: []string{"release_apply_status", "mission_status"}})
 	v, err := r.readers["release_apply_status"](ctx, map[string]any{"version": q.Version})

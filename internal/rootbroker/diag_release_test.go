@@ -3,6 +3,7 @@ package rootbroker
 import (
 	"archive/tar"
 	"bytes"
+	"mcpshka/internal/diagprovider"
 	"strings"
 	"testing"
 )
@@ -21,8 +22,8 @@ func TestValidateDiagInstall(t *testing.T) {
 			t.Fatalf("accepted %v", bad)
 		}
 	}
-	if DiagReleaseUnit("0.1.11-dev.1") != "mcpshka-diag-release-0111dev1" {
-		t.Fatal(DiagReleaseUnit("0.1.11-dev.1"))
+	if diagprovider.ReleaseUnit("0.1.11-dev.1") != "mcpshka-diag-release-0111dev1" {
+		t.Fatal(diagprovider.ReleaseUnit("0.1.11-dev.1"))
 	}
 }
 
@@ -80,7 +81,7 @@ func TestReverseDependencyPropertiesReadable(t *testing.T) {
 // 14.11.2026: a DIAG build beside agent tests drove H96 to load 14 and the
 // home internet stalled; the build must yield CPU and wait for the queue.
 func TestDiagReleaseYieldsToNetworkAndQueues(t *testing.T) {
-	args := strings.Join(diagReleaseUnitArgs("mcpshka-diag-release-0-6-2", strings.Repeat("a", 40), "0.6.2"), " ")
+	args := strings.Join(diagprovider.ReleaseUnitArgs("mcpshka-diag-release-0-6-2", strings.Repeat("a", 40), "0.6.2"), " ")
 	for _, want := range []string{"--property=CPUWeight=20", "--property=IOWeight=10", "--property=Nice=10", "--property=IOSchedulingClass=idle"} {
 		if !strings.Contains(args, want) {
 			t.Fatal("diag release unit lacks", want, args)

@@ -319,6 +319,23 @@ func (t *Ticket) inspect(admit bool) (Status, error) {
 	return s, nil
 }
 func (t *Ticket) Status() (Status, error) { return t.inspect(false) }
+
+// Run enqueues label, waits at most limit for admission, then runs fn while
+// holding the slot, so fn never overlaps another heavy task on the host.
+func (q Queue) Run(label string, limit time.Duration, fn func() error) error {
+	ticket, err := q.Enqueue(label)
+	if err != nil {
+		return fmt.Errorf("heavy queue: %w", err)
+	}
+	defer ticket.Close()
+	wait, cancel := context.WithTimeout(context.Background(), limit)
+	err = ticket.Wait(wait, nil)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("heavy queue: %w", err)
+	}
+	return fn()
+}
 func (t *Ticket) Wait(ctx context.Context, changed func(Status)) error {
 	poll := t.q.Poll
 	if poll <= 0 {

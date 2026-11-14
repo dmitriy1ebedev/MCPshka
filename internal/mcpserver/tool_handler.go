@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/audit"
 	"mcpshka/internal/authn"
@@ -15,9 +14,9 @@ import (
 	"mcpshka/internal/failure"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/toolcontract"
+	"mcpshka/internal/tooldef"
 	"mcpshka/internal/toolstats"
 	"os"
-	"reflect"
 	"strings"
 	"time"
 )
@@ -29,6 +28,11 @@ import (
 var ownFaceIDGrant = map[string]bool{"approved_task_execute": true}
 
 func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error)) {
+	r.install(tooldef.New(tool, handler))
+}
+
+func (r *toolRegistry) install(d tooldef.Def) {
+	tool := d.Tool
 	r.catalogMu.Lock()
 	defer r.catalogMu.Unlock()
 	if note := supersededNote(tool.Name); note != "" && !strings.HasPrefix(tool.Description, note) {
@@ -36,22 +40,22 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 	}
 	fillHints(tool)
 	readOnly := tool.Annotations.ReadOnlyHint
-	captureCapabilityLocked[In, Out](r, tool)
+	if r.catalog == nil {
+		r.catalog = map[string]*mcp.Tool{}
+	}
+	r.catalog[tool.Name] = d.Catalog()
 	r.tools[tool.Name] = readOnly
 	if r.inputs == nil {
 		r.inputs = map[string]func(map[string]any) (map[string]any, error){}
 	}
 	r.inputs[tool.Name] = func(input map[string]any) (map[string]any, error) {
-		var in In
-		raw, err := json.Marshal(input)
+		in, err := d.Decode(input)
 		if err != nil {
-			return nil, err
-		}
-		if err = json.Unmarshal(raw, &in); err != nil {
 			return nil, err
 		}
 		return object(in)
 	}
+
 	c, known := mutationContracts[tool.Name]
 	if !known && !readOnly && strings.HasPrefix(tool.Name, "x_") {
 		c, known = toolcontract.Replay(tool.Name), true
@@ -67,22 +71,18 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		if err := c.Validate(); err != nil {
 			panic(err)
 		}
-		toolcontract.RequireInputKey(tool.Name, c, reflect.TypeFor[In]())
+		toolcontract.RequireInputKey(tool.Name, c, d.InputType)
 	}
 	if readOnly {
 		r.readers[tool.Name] = func(ctx context.Context, input map[string]any) (any, error) {
-			var in In
-			raw, err := json.Marshal(input)
+			in, err := d.Decode(input)
 			if err != nil {
-				return nil, err
-			}
-			if err = json.Unmarshal(raw, &in); err != nil {
 				return nil, err
 			}
 			if err = authorizeTool(ctx, tool); err != nil {
 				return nil, err
 			}
-			result, out, err := handler(ctx, nil, in)
+			result, out, err := d.Handler(ctx, nil, in)
 			if err == nil && result != nil && result.IsError {
 				err = fmt.Errorf("%s probe reported an MCP error: %s", tool.Name, mcpErrorText(result))
 			}
@@ -90,20 +90,16 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		}
 	}
 	if tool.OutputSchema == nil {
-		// Default inference maps json.RawMessage to a byte array, so outputs
-		// carrying raw JSON (job external bindings) failed validation.
-		if s, err := jsonschema.For[Out](&jsonschema.ForOptions{TypeSchemas: rawJSONSchemas}); err == nil && s.Type == "object" {
-			tool.OutputSchema = s
-		}
+		tool.OutputSchema = d.DefaultOutput()
 	}
-	wrapped := func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
-		var zero Out
+	wrapped := func(ctx context.Context, req *mcp.CallToolRequest, in any) (*mcp.CallToolResult, any, error) {
+		zero := d.Zero
 		ctx = invocationContext(ctx, req)
 		if err := authorizeTool(ctx, tool); err != nil {
 			return nil, zero, err
 		}
 		if readOnly {
-			return handler(ctx, req, in)
+			return d.Handler(ctx, req, in)
 		}
 		input, err := object(in)
 		if err != nil {
@@ -111,20 +107,18 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 		}
 		result, value, err := r.mutate(ctx, tool, input, c,
 			func() (*mcp.CallToolResult, any, error) {
-				result, out, err := handler(ctx, req, in)
+				result, out, err := d.Handler(ctx, req, in)
 				return result, out, err
 			},
 			func(key, operation, fingerprint string) (*mcp.CallToolResult, any, idempotency.State, error) {
-				var receipt contractReceipt[Out]
-				state, err := r.store.ReadResult(key, operation, fingerprint, &receipt)
-				return &mcp.CallToolResult{IsError: receipt.IsError, Content: receiptErrorContent(receipt.ErrorText)}, receipt.Output, state, err
+				isError, text, out, state, err := d.ReadReceipt(r.store, key, operation, fingerprint)
+				return &mcp.CallToolResult{IsError: isError, Content: receiptErrorContent(text)}, out, state, err
 			})
-		out, _ := value.(Out)
-		return result, out, err
+		return result, value, err
 	}
 	wrapped = classifyHandler(wrapped)
 	timed := wrapped
-	wrapped = func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, Out, error) {
+	wrapped = func(ctx context.Context, req *mcp.CallToolRequest, in any) (*mcp.CallToolResult, any, error) {
 		start := time.Now()
 		res, out, err := timed(ctx, req, in)
 		toolstats.Default.Record(tool.Name, routeOf(ctx), start, time.Since(start), err != nil || res != nil && res.IsError)
@@ -133,8 +127,8 @@ func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.
 	if r.invokers == nil {
 		r.invokers = map[string]toolInvoker{}
 	}
-	r.invokers[tool.Name] = invokerFor(wrapped, tool)
-	mcp.AddTool(r.server, tool, wrapped)
+	r.invokers[tool.Name] = toolInvoker(d.Invoker(wrapped))
+	d.Install(r.server, wrapped)
 	if r.catalogRevision != "" {
 		r.refreshCatalogRevisionLocked()
 	}

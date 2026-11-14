@@ -70,7 +70,7 @@ func registerDiagReleaseTools(r *toolRegistry, m *jobs.Manager) {
 			return nil, DiagReleaseStatusOutput{}, errors.New("version like 0.1.11 is required")
 		}
 		out := DiagReleaseStatusOutput{UnitState: "unknown"}
-		out.Version, out.Unit, out.State = in.Version, rootbroker.DiagReleaseUnit(in.Version), "NOT_STARTED"
+		out.Version, out.Unit, out.State = in.Version, diagprovider.ReleaseUnit(in.Version), "NOT_STARTED"
 		show, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
 		if raw, err := unitbus.Output(show, "show", "--property=ActiveState,Result", "--value", out.Unit+".service"); err == nil {

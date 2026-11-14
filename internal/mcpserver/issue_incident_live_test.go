@@ -21,8 +21,8 @@ func TestIssueGetShowsFingerprintAndHistoricalRiskThroughTool(t *testing.T) {
 	if _, err = s.Update(prior.ID, issues.Patch{Priority: "P3"}, "test"); err != nil {
 		t.Fatal(err)
 	}
-	old := issueManager
-	t.Cleanup(func() { issueManager = old })
+	old := issueService.Manager
+	t.Cleanup(func() { issueService.Manager = old })
 	r := &toolRegistry{server: mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil), tools: map[string]bool{}, readers: map[string]probeHandler{}}
 	registerIssueTools(r, nil)
 	ctx := authn.WithIdentity(context.Background(), authn.Identity{ID: "reader", Role: "reader", Scopes: []string{"issue_get"}})

@@ -9,14 +9,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/authn"
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/tools/capabilities"
 )
 
-type CapabilityDenied struct {
-	Name               string `json:"name"`
-	ReasonCode         string `json:"reason_code"`
-	RequiredPermission string `json:"required_permission"`
-	NextSafeAction     string `json:"next_safe_action"`
-}
+type CapabilityDenied = capabilities.CapabilityDenied
+
 type CapabilityInventoryInput struct {
 	Cursor string `json:"cursor,omitempty"`
 	Limit  int    `json:"limit,omitempty"`

@@ -2,18 +2,15 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"mcpshka/internal/ownerweb"
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"time"
 
-	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"mcpshka/internal/approval"
@@ -38,12 +35,13 @@ import (
 	"mcpshka/internal/serverruntime"
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/toolcontract"
+	"mcpshka/internal/tooldef"
 	"mcpshka/internal/toolstats"
 	"mcpshka/internal/trafficcompat"
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.12.9"
+const Version = "0.13.0"
 
 func makeNetworkStageStatus(control controlplane.Snapshot, lane laneprovider.Status, laneErr error, network networkops.StateDigest, networkErr error) NetworkStageStatusResult {
 	return toolcontract.MakeNetworkStageStatus(control, lane, laneErr, network, networkErr)
@@ -93,7 +91,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	}
 	registry := &toolRegistry{audit: manager.AuditLogger(), server: s, store: idempotencyStore, approvals: approvalStore, leases: leases, readers: map[string]probeHandler{}, tools: map[string]bool{}}
 	registry.clients = newClientCatalog(filepath.Join(filepath.Dir(manager.StateDir()), "client-catalog.json"))
-	s.AddReceivingMiddleware(registry.clients.middleware)
+	s.AddReceivingMiddleware(registry.clients.Middleware)
 	s.AddReceivingMiddleware(failureMetadata)
 	registerContractTools(registry)
 	registerRootTaskTools(registry, files)
@@ -377,4 +375,4 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordina
 func requireLoopbackAddr(addr string) error { return mcptransport.RequireLoopbackAddr(addr) }
 
 // rawJSONSchemas describes embedded raw JSON as any JSON value.
-var rawJSONSchemas = map[reflect.Type]*jsonschema.Schema{reflect.TypeFor[json.RawMessage](): {}}
+var rawJSONSchemas = tooldef.RawJSONSchemas
