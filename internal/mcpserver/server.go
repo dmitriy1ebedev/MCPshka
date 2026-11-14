@@ -91,7 +91,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	}
 	registry := &toolRegistry{audit: manager.AuditLogger(), server: s, store: idempotencyStore, approvals: approvalStore, leases: leases, readers: map[string]probeHandler{}, tools: map[string]bool{}}
 	registry.clients = newClientCatalog(filepath.Join(filepath.Dir(manager.StateDir()), "client-catalog.json"))
-	s.AddReceivingMiddleware(registry.clients.middleware)
+	s.AddReceivingMiddleware(registry.clients.Middleware)
 	s.AddReceivingMiddleware(failureMetadata)
 	registerContractTools(registry)
 	registerRootTaskTools(registry, files)

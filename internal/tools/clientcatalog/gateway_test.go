@@ -1,4 +1,4 @@
-package mcpserver
+package clientcatalog
 
 import (
 	"encoding/json"
@@ -7,7 +7,8 @@ import (
 )
 
 func TestGatewayClientCatalogIgnoresInternalToolGrowth(t *testing.T) {
-	c := newClientCatalog("")
+	coreTools := []string{"discover", "status"}
+	c := New(Deps{CoreTools: coreTools})
 	raw, _ := json.Marshal(map[string]any{"client": "gateway-client", "surface": "gateway", "tools": coreTools})
 	var entry ClientCatalogEntry
 	if err := json.Unmarshal(raw, &entry); err != nil {

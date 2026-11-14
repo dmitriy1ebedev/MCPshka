@@ -93,7 +93,7 @@ func registerToolUsage(r *toolRegistry, db *statestore.DB) {
 		out.Work = workmetrics.Compute(wctx, db, time.Now())
 		out.Work.Discoverability = toolstats.Default.Discovery(time.Now())
 		if r.clients != nil {
-			h := r.clients.health(view.exposedNames(), view.schemas(), view.revision)
+			h := r.clients.Health(view.exposedNames(), view.schemas(), view.revision)
 			out.Work.Discoverability.SchemaStale = h.ClientRefreshNeeded
 		}
 		cancel()

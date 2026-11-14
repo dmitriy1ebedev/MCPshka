@@ -65,15 +65,3 @@ func TestCapabilityHealthCannotAcceptFutureIndexTimestamp(t *testing.T) {
 		t.Fatal("future index called current", fields, err)
 	}
 }
-
-func TestCatalogHealthHasBoundedClientSummary(t *testing.T) {
-	c := newClientCatalog("")
-	names := []string{"backup_verify", "health_snapshot"}
-	for i := 0; i < 20; i++ {
-		c.observe(string(rune('a'+i)), string(rune('a'+i)), "1", true, true, []string{"health_snapshot"}, time.Now(), map[string]string{"health_snapshot": "old"})
-	}
-	h := c.health(names, map[string]string{"backup_verify": "new", "health_snapshot": "new"}, "manifest").Evaluate()
-	if !h.Truncated || h.State != "degraded" || h.ExposedCount == nil || *h.ExposedCount != 1 || h.SchemaMismatch == nil || !*h.SchemaMismatch || len(h.MissingActions) != 1 || h.MissingActions[0] != "backup_verify" {
-		t.Fatal(h)
-	}
-}

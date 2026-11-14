@@ -27,8 +27,8 @@ func newCoreServer(r *toolRegistry) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "MCPshka", Version: Version}, &mcp.ServerOptions{Instructions: coreInstructions, HasTools: true})
 	s.AddReceivingMiddleware(failureMetadata)
 	if r.clients != nil {
-		s.AddReceivingMiddleware(r.clients.middlewareFor("gateway"))
-		r.clients.gatewaySchemas = map[string]string{}
+		s.AddReceivingMiddleware(r.clients.MiddlewareFor("gateway"))
+		r.clients.GatewaySchemas = map[string]string{}
 	}
 	for _, name := range coreTools {
 		def := r.lookupTool(name).tool
@@ -38,7 +38,7 @@ func newCoreServer(r *toolRegistry) *mcp.Server {
 		tool := *def
 		tool.OutputSchema = nil
 		if r.clients != nil {
-			r.clients.gatewaySchemas[name] = toolSchemaHash(&tool)
+			r.clients.GatewaySchemas[name] = toolSchemaHash(&tool)
 		}
 		if name == "tool_invoke" {
 			s.AddTool(&tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
