@@ -28,6 +28,23 @@ rc=$HOME/.bashrc
 [ -f "$rc" ] && sed -i '\#bash ~/up#d' "$rc"
 grep -qs '.mcpshka-runner/start' "$rc" || echo "sh '$D/start' >/dev/null 2>&1" >>"$rc"
 if [ -n "$1" ]; then sh "$D/start" --token "$1"; else sh "$D/start"; fi
+# A folder-open task starts a terminal even when the IDE restores none.
+mkdir -p "$D/keeper"
+python3 - "$D" <<'PY'
+import json
+import os
+import sys
+d = sys.argv[1]
+task = {"label": "MCPshka pull runner", "type": "process", "command": "/bin/sh",
+        "args": [os.path.join(d, "start")], "problemMatcher": [],
+        "runOptions": {"runOn": "folderOpen"},
+        "presentation": {"reveal": "silent", "panel": "dedicated"}}
+with open(os.path.join(d, "keeper.code-workspace"), "w") as f:
+    json.dump({"folders": [{"path": "keeper"}],
+               "settings": {"task.allowAutomaticTasks": "on"},
+               "tasks": {"version": "2.0.0", "tasks": [task]}}, f)
+PY
+echo "Автозапуск IDE: откройте $D/keeper.code-workspace и разрешите автоматические задачи"
 sleep 5
 tail -n 3 "$D/log"
 echo "MCPshka runner: $D (autostart on)"

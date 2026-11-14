@@ -56,26 +56,34 @@ type Acceptance struct {
 	At       time.Time `json:"at"`
 }
 
+type DiscoveryDefect struct {
+	ChosenTools        []string `json:"chosen_tools,omitempty"`
+	NativeAlternatives []string `json:"reported_native_alternatives,omitempty"`
+	RegressionCase     string   `json:"regression_case"`
+}
+
 type Issue struct {
-	HistoricalRisk string      `json:"historical_risk,omitempty"`
-	ID             string      `json:"id"`
-	Title          string      `json:"title"`
-	Priority       string      `json:"priority"`
-	Status         string      `json:"status"`
-	Category       string      `json:"category,omitempty"`
-	Project        string      `json:"project,omitempty"`
-	Body           string      `json:"body"`
-	StatusNote     string      `json:"status_note,omitempty"`
-	Source         string      `json:"source,omitempty"`
-	Commit         string      `json:"commit,omitempty"`
-	Release        string      `json:"release,omitempty"`
-	AgentTask      string      `json:"agent_task,omitempty"`
-	Dispatch       string      `json:"dispatch,omitempty"` // agent requested from the page, awaiting a Face ID window
-	Lesson         string      `json:"lesson,omitempty"`   // knowledge record written on acceptance
-	Acceptance     *Acceptance `json:"acceptance,omitempty"`
-	CreatedAt      time.Time   `json:"created_at"`
-	UpdatedAt      time.Time   `json:"updated_at"`
-	History        []Event     `json:"history,omitempty"`
+	DiscoveryComplaints uint64            `json:"catalog_discovery_complaints,omitempty"`
+	DiscoveryCases      []DiscoveryDefect `json:"catalog_discovery_cases,omitempty"`
+	HistoricalRisk      string            `json:"historical_risk,omitempty"`
+	ID                  string            `json:"id"`
+	Title               string            `json:"title"`
+	Priority            string            `json:"priority"`
+	Status              string            `json:"status"`
+	Category            string            `json:"category,omitempty"`
+	Project             string            `json:"project,omitempty"`
+	Body                string            `json:"body"`
+	StatusNote          string            `json:"status_note,omitempty"`
+	Source              string            `json:"source,omitempty"`
+	Commit              string            `json:"commit,omitempty"`
+	Release             string            `json:"release,omitempty"`
+	AgentTask           string            `json:"agent_task,omitempty"`
+	Dispatch            string            `json:"dispatch,omitempty"` // agent requested from the page, awaiting a Face ID window
+	Lesson              string            `json:"lesson,omitempty"`   // knowledge record written on acceptance
+	Acceptance          *Acceptance       `json:"acceptance,omitempty"`
+	CreatedAt           time.Time         `json:"created_at"`
+	UpdatedAt           time.Time         `json:"updated_at"`
+	History             []Event           `json:"history,omitempty"`
 }
 
 // Summary is the list view: no body, no history.
@@ -326,14 +334,15 @@ func (i *Issue) event(at time.Time, actor, action, note string) {
 
 // Patch changes a card. Status cannot become closed here: only Accept closes.
 type Patch struct {
-	Status    string  `json:"status,omitempty"`
-	Priority  string  `json:"priority,omitempty"`
-	Commit    string  `json:"commit,omitempty"`
-	Release   string  `json:"release,omitempty"`
-	AgentTask string  `json:"agent_task,omitempty"`
-	Dispatch  *string `json:"-"`
-	Note      string  `json:"note,omitempty"`
-	Append    string  `json:"append,omitempty"` // text added to the body (findings, repro)
+	Discovery *DiscoveryDefect `json:"discovery_defect,omitempty"`
+	Status    string           `json:"status,omitempty"`
+	Priority  string           `json:"priority,omitempty"`
+	Commit    string           `json:"commit,omitempty"`
+	Release   string           `json:"release,omitempty"`
+	AgentTask string           `json:"agent_task,omitempty"`
+	Dispatch  *string          `json:"-"`
+	Note      string           `json:"note,omitempty"`
+	Append    string           `json:"append,omitempty"` // text added to the body (findings, repro)
 }
 
 func (s *Store) Update(id string, p Patch, actor string) (Issue, error) {
@@ -347,6 +356,28 @@ func (s *Store) Update(id string, p Patch, actor string) (Issue, error) {
 			return ErrNotFound
 		}
 		now := s.now().UTC()
+		if p.Discovery != nil {
+			d := *p.Discovery
+			if len(d.ChosenTools) > 8 || len(d.NativeAlternatives) > 8 || strings.TrimSpace(d.RegressionCase) == "" || len(d.RegressionCase) > 1024 {
+				return errors.New("Укажите сценарий регрессии до 1024 байт и до восьми инструментов в каждом списке")
+			}
+			for _, name := range append(append([]string{}, d.ChosenTools...), d.NativeAlternatives...) {
+				if len(name) == 0 || len(name) > 128 || strings.Trim(name, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
+					return errors.New("Недопустимое имя инструмента в жалобе")
+				}
+			}
+			if i.DiscoveryComplaints < ^uint64(0) {
+				i.DiscoveryComplaints++
+			}
+			i.DiscoveryCases = append(i.DiscoveryCases, d)
+			if len(i.DiscoveryCases) > 16 {
+				i.DiscoveryCases = i.DiscoveryCases[len(i.DiscoveryCases)-16:]
+			}
+			if i.Category == "" {
+				i.Category = "catalog-discovery"
+			}
+			i.event(now, actor, "catalog_discovery_complaint", "")
+		}
 		i.HistoricalRisk = historicalRisk(*i)
 		if p.Priority != "" {
 			prio, err := normPriority(p.Priority)

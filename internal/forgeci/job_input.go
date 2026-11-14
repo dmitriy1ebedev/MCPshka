@@ -36,9 +36,17 @@ func JobInput(provider, mode, commit, idempotencyKey, leaseToken, path string) (
 	if provider == "gitverse" && mode == "publish" {
 		timeout = PublishTimeout + 30*time.Second
 	}
+	if provider == "gigaide" && mode == "runner" {
+		return []string{Sub, provider, mode, commit}, jobs.StartOptions{
+			Env: runnerJobEnv(mode), HolderToken: leaseToken, Timeout: 120 * time.Second,
+			OutputLimitBytes: 32768, MemoryLimitBytes: 1 << 30, CPUTimeLimit: 120 * time.Second,
+			CPUQuotaPercent: 150, ProcessLimit: 512, PrivateTemp: true,
+		}, nil
+	}
 	// Go runtime threads count against ProcessLimit: 16 made the forge-ci
 	// subcommand fail pthread_create at start (BUG-20261024-103).
 	return []string{Sub, provider, mode, commit}, jobs.StartOptions{
+		Env:         runnerJobEnv(mode),
 		HolderToken: leaseToken,
 		Timeout:     timeout, OutputLimitBytes: 32768, MemoryLimitBytes: 256 << 20,
 		CPUTimeLimit: 60 * time.Second, CPUQuotaPercent: 100, ProcessLimit: 64, PrivateTemp: true,

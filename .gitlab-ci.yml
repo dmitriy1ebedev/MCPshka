@@ -1,5 +1,6 @@
 workflow:
   rules:
+    - if: '$MCPSHKA_RUNNER_URL && $MCPSHKA_RUNNER_TOKEN'
     - if: '$CI_COMMIT_BRANCH =~ /^mcpshka-snapshots\/[0-9a-f]{40}$/'
     - when: never
 
@@ -10,6 +11,10 @@ variables:
   MOSHUB_CI_IMAGE: golang:1.26.0-trixie
 
 moshub-test-build:
+  rules:
+    - if: '$MCPSHKA_RUNNER_URL && $MCPSHKA_RUNNER_TOKEN'
+      when: never
+    - if: '$CI_COMMIT_BRANCH =~ /^mcpshka-snapshots\/[0-9a-f]{40}$/'
   image: $MOSHUB_CI_IMAGE
   # MosHub shared runners reject untagged jobs.
   tags: [appsechub]
@@ -20,7 +25,7 @@ moshub-test-build:
     GOPATH: '/home/moshub/go'
     # '|' falls through on network errors too (',' only on 404/410).
     GOPROXY: 'https://proxy.golang.org|https://goproxy.io|direct'
-  before_script:
+  before_script: &runner_tools
     # deb.debian.org (fastly) is unreachable from MosHub runners; use the Yandex mirror.
     # The offline image has the packages and the moshub user already.
     - |
@@ -29,7 +34,7 @@ moshub-test-build:
         cp /etc/apt/sources.list.d/debian.sources /tmp/debian.sources.orig
         for m in https://mirror.yandex.ru http://ftp.ru.debian.org http://deb.debian.org; do
           sed "s|http://deb.debian.org|$m|g" /tmp/debian.sources.orig > /etc/apt/sources.list.d/debian.sources
-          apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::https::Timeout=20 -o Acquire::http::Timeout=20 update -qq && apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::https::Timeout=20 -o Acquire::http::Timeout=20 install -y --no-install-recommends python3 sqlite3 passwd util-linux && break
+          apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::https::Timeout=20 -o Acquire::http::Timeout=20 update -qq && apt-get -o Acquire::ForceIPv4=true -o Acquire::Retries=2 -o Acquire::https::Timeout=20 -o Acquire::http::Timeout=20 install -y --no-install-recommends python3 sqlite3 passwd util-linux curl && break
         done
         command -v sqlite3 >/dev/null
         useradd --create-home --uid 10001 moshub
@@ -42,3 +47,20 @@ moshub-test-build:
     expire_in: 7 days
     paths:
       - moshub-results/summary.json
+
+runner:
+  image: $MOSHUB_CI_IMAGE
+  tags: [appsechub]
+  resource_group: mcpshka-pull-runner
+  timeout: 45m
+  rules:
+    - if: '$MCPSHKA_RUNNER_URL && $MCPSHKA_RUNNER_TOKEN'
+    - when: never
+  before_script: *runner_tools
+  script:
+    - |
+      set +x
+      RUNNER_TEMP=$(runuser -u moshub -- mktemp -d)
+      trap 'rm -rf "$RUNNER_TEMP"' EXIT
+      runuser -u moshub -- curl -fsSL "$MCPSHKA_RUNNER_URL/runner/agent.py" -o "$RUNNER_TEMP/r.py"
+      runuser -u moshub -- python3 "$RUNNER_TEMP/r.py" --url "$MCPSHKA_RUNNER_URL" --name "ci-moshub-$CI_PIPELINE_ID" --conf "$RUNNER_TEMP/k.json" --idle-exit 3

@@ -30,11 +30,13 @@ func registerKnowledgeDIAG(r *toolRegistry, m *jobs.Manager) {
 		o, e := knowledgeops.Health(ctx, m)
 		return nil, o, e
 	})
-	addTool(r, &mcp.Tool{Name: "knowledge_read", Description: "Inspect/export explicitly exportable records only. Secrets and private metadata never leave the SQLite authority; output capped at32KiB.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in KnowledgeReadInput) (*mcp.CallToolResult, KnowledgeReadResult, error) {
+	addTool(r, &mcp.Tool{Name: "knowledge_read", Description: "Inspect/export explicitly exportable records only. action=handoff with id and provider returns a task packet under packet, filtered by the provider trust tier and fresh authenticated observation. Secrets and private metadata never leave the SQLite authority; output capped at32KiB.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in KnowledgeReadInput) (*mcp.CallToolResult, KnowledgeReadResult, error) {
 		raw, e := knowledgeops.Read(m, in)
 		out := KnowledgeReadResult{Trust: "UNTRUSTED", Records: []knowledge.Record{}}
 		if e == nil {
-			if in.Action == "inspect" {
+			if in.Action == "handoff" {
+				e = json.Unmarshal(raw, &out.Packet)
+			} else if in.Action == "inspect" {
 				var r knowledge.Record
 				e = json.Unmarshal(raw, &r)
 				out.Records = append(out.Records, r)

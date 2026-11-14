@@ -20,22 +20,26 @@ type TaskPlanInput struct {
 }
 
 type TaskPlanStep struct {
-	Goal     string `json:"goal"`
-	Tool     string `json:"tool,omitempty"`
-	Effect   string `json:"effect,omitempty"`
-	Needs    string `json:"needs,omitempty"` // none, face_id_session, plan_face_id, approval_grant, not_possible
-	Preview  string `json:"preview,omitempty"`
-	Verify   string `json:"verify,omitempty"`
-	Missing  bool   `json:"missing,omitempty"`
-	Fallback string `json:"fallback,omitempty"`
+	NativeCapabilityAvailable bool   `json:"native_capability_available"`
+	NativeReadiness           string `json:"native_readiness,omitempty"`
+	Goal                      string `json:"goal"`
+	Tool                      string `json:"tool,omitempty"`
+	Effect                    string `json:"effect,omitempty"`
+	Needs                     string `json:"needs,omitempty"` // none, face_id_session, plan_face_id, approval_grant, not_possible
+	Preview                   string `json:"preview,omitempty"`
+	Verify                    string `json:"verify,omitempty"`
+	Missing                   bool   `json:"missing,omitempty"`
+	Fallback                  string `json:"fallback,omitempty"`
 }
 
 type TaskPlanResult struct {
-	State         string         `json:"state"` // READY, PARTIAL, MISSING
-	Steps         []TaskPlanStep `json:"steps"`
-	FaceIDPrompts int            `json:"face_id_prompts"`
-	ToolCalls     int            `json:"estimated_tool_calls"`
-	Next          string         `json:"next_action"`
+	NativeCapabilityAvailable bool           `json:"native_capability_available"`
+	ExpectedExternalCalls     int            `json:"expected_external_calls"` // shortcut: native plans do not delegate; count remote calls when an external adapter is admitted.
+	State                     string         `json:"state"`                   // READY, PARTIAL, MISSING
+	Steps                     []TaskPlanStep `json:"steps"`
+	FaceIDPrompts             int            `json:"face_id_prompts"`
+	ToolCalls                 int            `json:"estimated_tool_calls"`
+	Next                      string         `json:"next_action"`
 }
 
 // RE2 \b is ASCII-only, so Cyrillic separators are matched by whitespace.
@@ -62,7 +66,7 @@ func (r *toolRegistry) taskPlan(ctx context.Context, in TaskPlanInput) (TaskPlan
 	if len(steps) == 0 || len(steps) > 12 {
 		return TaskPlanResult{}, errors.New("task_plan needs 1..12 steps")
 	}
-	out := TaskPlanResult{State: "READY"}
+	out := TaskPlanResult{State: "READY", NativeCapabilityAvailable: true}
 	session, missing := false, 0
 	for _, g := range steps {
 		st := TaskPlanStep{Goal: g}
@@ -79,6 +83,8 @@ func (r *toolRegistry) taskPlan(ctx context.Context, in TaskPlanInput) (TaskPlan
 		}
 		c := res.Candidates[0]
 		st.Tool, st.Effect = c.Name, c.Effect
+		st.NativeCapabilityAvailable, st.NativeReadiness = c.PermissionGranted && r.lookupTool(c.Name).tool != nil, r.cachedReadiness(c.Name).State
+		out.NativeCapabilityAvailable = out.NativeCapabilityAvailable && st.NativeCapabilityAvailable
 		if cov, err := r.coverage(ctx, AdminCoverageInput{Tool: c.Name}); err == nil {
 			st.Needs = cov.Needs
 			switch cov.Needs {
@@ -104,6 +110,7 @@ func (r *toolRegistry) taskPlan(ctx context.Context, in TaskPlanInput) (TaskPlan
 		out.ToolCalls += 1 + boolInt(st.Preview != "")*2
 		out.Steps = append(out.Steps, st)
 	}
+	out.NativeCapabilityAvailable = out.NativeCapabilityAvailable && missing == 0
 	if session {
 		out.FaceIDPrompts++
 	}

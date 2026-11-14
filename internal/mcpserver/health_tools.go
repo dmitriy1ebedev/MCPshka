@@ -7,7 +7,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/controlplane"
-	"mcpshka/internal/deploy"
 	"mcpshka/internal/diagprovider"
 	"mcpshka/internal/dockerops"
 	"mcpshka/internal/healthlayer"
@@ -16,12 +15,10 @@ import (
 	"mcpshka/internal/knowledge"
 	"mcpshka/internal/knowledgeops"
 	"mcpshka/internal/laneprovider"
-	"mcpshka/internal/roadmapscan"
+	"mcpshka/internal/runtimehealth"
 	"mcpshka/internal/selfheal"
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/systeminfo"
-	"mcpshka/internal/workflow"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -109,32 +106,7 @@ func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *s
 			}
 			return healthSample(state, data)
 		}},
-		{Name: "jobs_workflow", Read: func(ctx context.Context) (healthlayer.Sample, error) {
-			if m.Database() == nil {
-				return healthlayer.Sample{}, errors.New("SQLite authority unavailable")
-			}
-			a := m.RegistrySummary(16)
-			claim, e := workflow.New(m).ProjectClaimContext(ctx, deploy.DefaultRepoRoot)
-			if e != nil {
-				return healthlayer.Sample{}, e
-			}
-			state := "ok"
-			if a.UnknownCount > 0 || a.Truncated {
-				state = "unknown"
-			}
-			data := map[string]any{"pending_jobs": a.Count, "unknown_jobs": a.UnknownCount, "truncated": a.Truncated, "workflow_scope": deploy.DefaultRepoRoot}
-			if claim != nil {
-				data["workflow_id"] = claim.ID
-				data["workflow_state"] = claim.State
-			}
-			if room, err := roadmapscan.Headroom(filepath.Join(deploy.DefaultRepoRoot, "ROADMAP.md")); err == nil {
-				data["roadmap"] = room
-				if roadmapBlocksWorkflow(room) && state == "ok" {
-					state = "degraded"
-				}
-			}
-			return healthSample(state, data)
-		}},
+		{Name: "jobs_workflow", Read: func(ctx context.Context) (healthlayer.Sample, error) { return runtimehealth.Read(ctx, m) }},
 		{Name: "knowledge_core", Read: func(ctx context.Context) (healthlayer.Sample, error) {
 			s, e := knowledge.FromDatabaseContext(ctx, m.Database())
 			if e != nil {
@@ -247,8 +219,9 @@ func healthSnapshotCompat(ctx context.Context, m *jobs.Manager, c *healthlayer.C
 // source supplies validated JSON. Declare the protocol schema explicitly.
 func healthOutputSchema() map[string]any {
 	fields := map[string]any{
-		"trust": map[string]any{"type": "string", "enum": []string{"UNTRUSTED"}},
-		"state": map[string]any{"type": "string", "enum": []string{"ok", "degraded", "unknown", "stale"}},
+		"baseline": map[string]any{"type": "array", "maxItems": 6, "items": map[string]any{"type": "object"}},
+		"trust":    map[string]any{"type": "string", "enum": []string{"UNTRUSTED"}},
+		"state":    map[string]any{"type": "string", "enum": []string{"ok", "degraded", "unknown", "stale"}},
 		"counts": map[string]any{"type": "object", "additionalProperties": false, "required": []string{"ok", "degraded", "unknown", "stale"}, "properties": map[string]any{
 			"ok":       map[string]any{"type": "integer", "minimum": 0, "maximum": healthlayer.MaxProbes},
 			"degraded": map[string]any{"type": "integer", "minimum": 0, "maximum": healthlayer.MaxProbes},
@@ -277,8 +250,3 @@ func healthOutputSchema() map[string]any {
 	}
 	return map[string]any{"type": "object", "additionalProperties": false, "required": []string{"trust", "state", "counts", "captured_at", "cached", "age_ms", "duration_ms", "cache_ttl_ms", "collection_deadline_ms", "items"}, "properties": fields}
 }
-
-// roadmapBlocksWorkflow: the 90% warning is advice for the next release notes.
-// Gating exec_/job_/roadmap_run on it blocked every executor at 95% with no
-// job fault (r20 MCP-046/049); only an unloadable roadmap stops the workflow.
-func roadmapBlocksWorkflow(room roadmapscan.Room) bool { return room.Bytes > room.Limit }
