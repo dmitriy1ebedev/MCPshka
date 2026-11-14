@@ -3,7 +3,9 @@
 // (created on first use, never public — owner 08.11: «приватные всегда»),
 // where the project's own .gitverse/workflows run, and reads the result back.
 // It is a mirror: H96 holds the history, so GitVerse main is set exactly to
-// the commit (forced, owner 08.11 — clean mirrors, no divergence). MCPshka's
+// the commit (forced, owner 08.11 — clean mirrors, no divergence), or to
+// its parentless code-only snapshot when the commit's .mcpshka/publish.json
+// says so (snapshot.go; owner 14.11 «только код»). MCPshka's
 // own protected main is not a mirror and never goes through here.
 // A public repository is refused, never pushed.
 package projectci
@@ -154,9 +156,12 @@ type PublishResult struct {
 	Private    bool   `json:"private"`
 	Created    bool   `json:"created"`
 	Commit     string `json:"commit"`
-	Workflow   bool   `json:"workflow"`
-	Output     string `json:"output,omitempty"`
-	Next       string `json:"next"`
+	// Snapshot is the parentless code-only commit the site got instead of
+	// Commit (.mcpshka/publish.json mode code_only); empty for a full mirror.
+	Snapshot string `json:"snapshot,omitempty"`
+	Workflow bool   `json:"workflow"`
+	Output   string `json:"output,omitempty"`
+	Next     string `json:"next"`
 }
 
 // Publish sets the mirror's main to exactly commit.
@@ -180,6 +185,13 @@ func (c *Client) Publish(ctx context.Context, root, commit string) (PublishResul
 		return PublishResult{}, err
 	}
 	res := PublishResult{Repository: Owner + "/" + name, URL: repo.HTMLURL, Private: repo.Private, Created: created, Commit: commit}
+	target, cfg, err := c.siteCommit(ctx, root, commit)
+	if err != nil {
+		return res, err
+	}
+	if cfg.Mode == "code_only" {
+		res.Snapshot = target
+	}
 	_, werr := c.Git(ctx, root, nil, "cat-file", "-e", commit+":.gitverse/workflows")
 	res.Workflow = werr == nil
 	tok, err := c.Token()
@@ -188,7 +200,7 @@ func (c *Client) Publish(ctx context.Context, root, commit string) (PublishResul
 	}
 	helper := `credential.helper=!f(){ echo username=` + Owner + `; printf 'password=%s\n' "$MCPSHKA_GV_TOKEN"; }; f`
 	out, err := c.Git(ctx, root, []string{"MCPSHKA_GV_TOKEN=" + tok, "GIT_TERMINAL_PROMPT=0"},
-		"-c", "credential.helper=", "-c", helper, "push", GitHost+"/"+Owner+"/"+name+".git", "+"+commit+":refs/heads/main")
+		"-c", "credential.helper=", "-c", helper, "push", GitHost+"/"+Owner+"/"+name+".git", "+"+target+":refs/heads/main")
 	res.Output = bounded(strings.ReplaceAll(string(out), tok, "***"), 2048)
 	if err != nil {
 		return res, fmt.Errorf("git push: %v", err)
@@ -246,6 +258,10 @@ func (c *Client) ReadStatus(ctx context.Context, root, commit string) (Status, e
 		return Status{}, errors.New("commit must be a full 40-hex SHA")
 	}
 	st := Status{Repository: Owner + "/" + name, Commit: commit, State: "NO_RUN", Trust: "CI evidence from GitVerse"}
+	target, _, err := c.siteCommit(ctx, root, commit)
+	if err != nil {
+		return st, err
+	}
 	var listing struct {
 		WorkflowRuns []run `json:"workflow_runs"`
 	}
@@ -254,7 +270,7 @@ func (c *Client) ReadStatus(ctx context.Context, root, commit string) (Status, e
 	}
 	var latest run
 	for _, r := range listing.WorkflowRuns {
-		if (r.CommitSHA == commit || r.HeadSHA == commit) && r.ID > latest.ID {
+		if (r.CommitSHA == target || r.HeadSHA == target) && r.ID > latest.ID {
 			latest = r
 		}
 	}
@@ -331,7 +347,11 @@ func (c *Client) Rerun(ctx context.Context, root, commit string) (map[string]any
 	if _, err := c.call(ctx, http.MethodGet, "/repos/"+Owner+"/"+name+"/branches/main", nil, &br); err != nil {
 		return nil, err
 	}
-	if head := br.Commit.ID + br.Commit.SHA; head != commit {
+	target, _, err := c.siteCommit(ctx, root, commit)
+	if err != nil {
+		return nil, err
+	}
+	if head := br.Commit.ID + br.Commit.SHA; head != target {
 		return nil, fmt.Errorf("GitVerse main of %s is %.12s, not %.12s: forge_ci mode=publish this commit first", name, head, commit)
 	}
 	out, err := c.Git(ctx, root, nil, "ls-tree", "--name-only", commit, ".gitverse/workflows/")

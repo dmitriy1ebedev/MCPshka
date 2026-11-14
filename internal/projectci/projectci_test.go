@@ -3,6 +3,7 @@ package projectci
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -43,6 +44,9 @@ func fakeGitVerse(t *testing.T, public bool) (*Client, *[]string, *[]string) {
 	c := &Client{HTTP: srv.Client(), Token: func() (string, error) { return "tok", nil },
 		Git: func(_ context.Context, dir string, env []string, args ...string) ([]byte, error) {
 			git = append(git, strings.Join(env, ",")+"|"+strings.Join(args, " "))
+			if strings.Contains(strings.Join(args, " "), PublishFile) {
+				return nil, errors.New("no publish.json")
+			}
 			return []byte("pushed with tok\n"), nil
 		}}
 	return c, &api, &git
@@ -129,6 +133,9 @@ func TestRerunDispatchesSameCommit(t *testing.T) {
 	defer func() { API = old }()
 	c := &Client{HTTP: srv.Client(), Token: func() (string, error) { return "tok", nil },
 		Git: func(_ context.Context, dir string, env []string, args ...string) ([]byte, error) {
+			if strings.Contains(strings.Join(args, " "), PublishFile) {
+				return nil, errors.New("no publish.json")
+			}
 			if args[0] == "ls-tree" {
 				return []byte(".gitverse/workflows/ci.yml\n.gitverse/workflows/nightly.yml\n"), nil
 			}
