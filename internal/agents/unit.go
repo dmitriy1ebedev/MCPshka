@@ -65,12 +65,31 @@ func attemptUnitArgs(id, runner, dir string, command []string) ([]string, error)
 	if !ValidTaskID(id) || !ValidTaskID(runner) || len(command) == 0 {
 		return nil, errors.New("invalid task attempt identity")
 	}
+	lim := attemptLimit(command[0])
 	return append([]string{"--unit=mcpshka-agent-task-" + id, "--collect", "--wait", "--pipe", "--quiet",
 		"--property=Type=exec", "--property=User=root", "--property=Group=root",
 		"--property=BindsTo=mcpshka-agent-task-runner-" + runner + ".service",
 		"--property=RuntimeMaxSec=10800s", "--property=KillMode=control-group",
-		"--property=MemoryMax=3G", "--property=MemoryHigh=2G", "--property=TasksMax=512",
+		"--property=MemoryMax=" + lim.max, "--property=MemoryHigh=" + lim.high, "--property=MemorySwapMax=" + lim.swap, "--property=TasksMax=512",
 		"--property=CPUWeight=20", "--property=IOWeight=10", "--property=CPUQuota=150%", "--property=Nice=10", "--working-directory=" + dir,
 		"--setenv=HOME=/root", "--setenv=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
 		"--setenv=GOMAXPROCS=2", "--setenv=GOFLAGS=-p=1", "--setenv=GOMEMLIMIT=768MiB", "--"}, command...), nil
+}
+
+// P31.6: each agent CLI gets its own memory envelope on the 3.7 GB H96, so
+// one agent cannot push HA/Zigbee into swap. The CLIs are light (Codex ~130
+// MB, Claude Code ~470 MB RSS); builds and tests they start run as MCPshka
+// jobs under the heavy queue, not inside this unit.
+type unitLimit struct{ high, max, swap string }
+
+var attemptLimits = map[string]unitLimit{
+	"codex":  {high: "512M", max: "1G", swap: "256M"},
+	"claude": {high: "1G", max: "1536M", swap: "256M"},
+}
+
+func attemptLimit(binary string) unitLimit {
+	if l, ok := attemptLimits[filepath.Base(binary)]; ok {
+		return l
+	}
+	return unitLimit{high: "1G", max: "1536M", swap: "256M"}
 }

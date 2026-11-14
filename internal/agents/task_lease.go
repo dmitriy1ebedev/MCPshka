@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -122,8 +123,17 @@ func RunWithTaskLease(ctx context.Context, agent, path, prompt, report string, l
 			}
 		}
 	}()
-	prompt = "Lease проекта уже держит раннер MCPshka: lease_token=" + token +
-		" — передавай его в инструменты записи и project_test. НЕ вызывай project_lease_acquire, project_lease_resume и project_lease_release; не передавай token в отчёты и журналы.\n\n" + prompt
+	// MCP-186: the prompt is the agent CLI's argv, readable in ps/systemctl;
+	// the token goes to a 0600 file next to the report instead.
+	tokenFile := strings.TrimSuffix(report, ".report.md") + ".lease-token"
+	if err := os.WriteFile(tokenFile, []byte(token+"\n"), 0o600); err != nil {
+		stopBeat()
+		<-beatDone
+		return "", errors.Join(errAttemptUnknown, err)
+	}
+	defer os.Remove(tokenFile)
+	prompt = "Lease проекта уже держит раннер MCPshka: lease_token — в файле " + tokenFile +
+		" (прочитай его) — передавай его в инструменты записи и project_test. НЕ вызывай project_lease_acquire, project_lease_resume и project_lease_release; не передавай token в отчёты и журналы.\n\n" + prompt
 	tail, resultErr = run(attempt, agent, path, prompt, report)
 	stopBeat()
 	<-beatDone

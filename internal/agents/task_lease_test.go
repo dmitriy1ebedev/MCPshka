@@ -79,7 +79,7 @@ func TestTaskLeaseOwnsAttemptAndCleansOnlyVerifiedExit(t *testing.T) {
 				return RunWithTaskLease(ctx, agent, dir, prompt, report, lease, func(_ context.Context, _, _, privatePrompt, _ string) (string, error) {
 					calls++
 					current, err := ReadTask(id)
-					if err != nil || current.Lease.State != "held" || !lease.held || !strings.Contains(privatePrompt, "lease_token=borrowed-private-token") || !strings.Contains(privatePrompt, "НЕ вызывай project_lease_acquire") {
+					if err != nil || current.Lease.State != "held" || !lease.held || strings.Contains(privatePrompt, "borrowed-private-token") || !leaseFileHolds(privatePrompt, "borrowed-private-token") || !strings.Contains(privatePrompt, "НЕ вызывай project_lease_acquire") {
 						t.Fatal("unowned attempt", current, err)
 					}
 					var runErr error
@@ -212,4 +212,16 @@ func TestTaskResumeCannotSkipOriginalLeaseReconciliation(t *testing.T) {
 			t.Fatal("ended unit bypassed original lease cleanup", state, err)
 		}
 	}
+}
+
+// leaseFileHolds: the prompt names the 0600 token file instead of the token.
+func leaseFileHolds(prompt, token string) bool {
+	i := strings.Index(prompt, "в файле ")
+	if i < 0 {
+		return false
+	}
+	path := strings.Fields(prompt[i+len("в файле "):])[0]
+	raw, err := os.ReadFile(path)
+	fi, serr := os.Stat(path)
+	return err == nil && serr == nil && fi.Mode().Perm() == 0o600 && strings.TrimSpace(string(raw)) == token
 }
