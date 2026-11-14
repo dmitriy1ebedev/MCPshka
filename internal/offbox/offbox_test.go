@@ -170,3 +170,25 @@ func TestSnapshotCommitPinsWorkingTree(t *testing.T) {
 		t.Fatal("branch moved")
 	}
 }
+
+type wakeJobs struct{ out string }
+
+func (w wakeJobs) Get(id string) (jobs.Snapshot, error) {
+	return jobs.Snapshot{ID: id, State: jobs.Done}, nil
+}
+func (w wakeJobs) Read(id, stream string, c int64, l int) (jobs.Output, error) {
+	return jobs.Output{JobID: id, Text: w.out}, nil
+}
+
+// A wake counts only when the forge job reports accepted.
+func TestJobWakerReadsWakeReport(t *testing.T) {
+	start := func(string) (string, error) { return "j1", nil }
+	ok := JobWaker(start, wakeJobs{`{"schema":"mcpshka.runner-wake/v1","site":"github","state":"accepted"}`})
+	if err := ok(context.Background(), "github"); err != nil {
+		t.Fatal(err)
+	}
+	refused := JobWaker(start, wakeJobs{`{"state":"refused","reason":"LOGIN_NEEDED"}`})
+	if err := refused(context.Background(), "gigaide"); err == nil || !strings.Contains(err.Error(), "LOGIN_NEEDED") {
+		t.Fatal(err)
+	}
+}

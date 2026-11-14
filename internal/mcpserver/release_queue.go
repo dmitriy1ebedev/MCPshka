@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"os"
 	"time"
 
 	"mcpshka/internal/agents"

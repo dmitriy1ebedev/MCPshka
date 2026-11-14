@@ -2,6 +2,8 @@ package offbox
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -64,5 +66,40 @@ func (d *Driver) Resume(local LocalJobs) {
 	jobs.SetForeign(View{Hub: d.Hub, Local: local})
 	for _, id := range d.Hub.Open() {
 		go d.Drive(context.Background(), id, nil)
+	}
+}
+
+// JobWaker wakes a site through the bounded forge_ci runner job that start
+// launches (the interpreter allowlist stays the job manager's): it waits
+// for the job and reads its mcpshka.runner-wake/v1 line.
+func JobWaker(start func(site string) (string, error), jm LocalJobs) Waker {
+	return func(ctx context.Context, site string) error {
+		id, err := start(site)
+		if err != nil {
+			return err
+		}
+		for {
+			s, err := jm.Get(id)
+			if err != nil {
+				return err
+			}
+			if s.State != jobs.Queued && s.State != jobs.Running {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(2 * time.Second):
+			}
+		}
+		out, err := jm.Read(id, "stdout", 0, 4096)
+		if err != nil {
+			return err
+		}
+		var r struct{ State, Reason string }
+		if json.Unmarshal([]byte(strings.TrimSpace(out.Text)), &r) != nil || r.State != "accepted" {
+			return fmt.Errorf("%s wake %s: %s", site, orDefault(r.State, "unreadable"), r.Reason)
+		}
+		return nil
 	}
 }
