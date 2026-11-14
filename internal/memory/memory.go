@@ -187,6 +187,20 @@ func (s *Store) exec(ctx context.Context, sql string) ([]map[string]any, error) 
 	return s.execFor(ctx, 8*time.Second, sql)
 }
 
+// errBudget marks a statement killed by its own budget, not by the caller.
+var errBudget = errors.New("memory sqlite: over budget")
+
+// read is exec for a pure SELECT: one statement killed by its 8 s budget on
+// a loaded H96 (heavy tests, agents) is repeated once with 20 s, so recall
+// and the phase_gate memory exam do not fail on a transient stall.
+func (s *Store) read(ctx context.Context, sql string) ([]map[string]any, error) {
+	rows, err := s.execFor(ctx, 8*time.Second, sql)
+	if errors.Is(err, errBudget) && ctx.Err() == nil {
+		return s.execFor(ctx, 20*time.Second, sql)
+	}
+	return rows, err
+}
+
 // execFor is exec with its own budget: a whole reindex outlasts 8 s on a busy H96.
 func (s *Store) execFor(ctx context.Context, budget time.Duration, sql string) ([]map[string]any, error) {
 	ctx, cancel := context.WithTimeout(ctx, budget)
@@ -208,6 +222,9 @@ func (s *Store) execFor(ctx context.Context, budget time.Duration, sql string) (
 		msg := strings.TrimSpace(stderr.String())
 		if len(msg) > 300 {
 			msg = msg[:300]
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("%w (%s): %v: %s", errBudget, budget, err, msg)
 		}
 		return nil, fmt.Errorf("memory sqlite: %v: %s", err, msg)
 	}
@@ -307,7 +324,7 @@ func (s *Store) Write(ctx context.Context, r Record) (Record, bool, error) {
 		ks := sha256.Sum256([]byte(key))
 		r.Source = "memory:" + hex.EncodeToString(ks[:6])
 	}
-	rows, err := s.exec(ctx, "SELECT id, body, remind_at, reminded FROM mem WHERE tkey="+lit(key)+" AND valid_to IS NULL AND origin='own' LIMIT 1;")
+	rows, err := s.read(ctx, "SELECT id, body, remind_at, reminded FROM mem WHERE tkey="+lit(key)+" AND valid_to IS NULL AND origin='own' LIMIT 1;")
 	if err != nil {
 		return r, false, err
 	}
@@ -379,7 +396,7 @@ func fromRow(m map[string]any) Record {
 }
 
 func (s *Store) Get(ctx context.Context, id string) (Record, error) {
-	rows, err := s.exec(ctx, "SELECT * FROM mem WHERE id="+lit(id)+";")
+	rows, err := s.read(ctx, "SELECT * FROM mem WHERE id="+lit(id)+";")
 	if err != nil {
 		return Record{}, err
 	}
@@ -466,7 +483,7 @@ func (s *Store) Recall(ctx context.Context, q Query) ([]Hit, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.exec(ctx, fmt.Sprintf(`WITH w AS (%s), t AS (%s), s AS (%s)
+	rows, err := s.read(ctx, fmt.Sprintf(`WITH w AS (%s), t AS (%s), s AS (%s)
 SELECT m.*, w.r AS wr, t.r AS tr, s.r AS sr FROM mem m LEFT JOIN w ON w.rid=m.rid LEFT JOIN t ON t.rid=m.rid LEFT JOIN s ON s.rid=m.rid
  WHERE w.rid IS NOT NULL OR t.rid IS NOT NULL OR s.rid IS NOT NULL;`, ranked("mem_word", word), ranked("mem_tri", tri), sem))
 	if err != nil {
@@ -563,7 +580,7 @@ func (s *Store) Recent(ctx context.Context, limit int) ([]Record, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 30
 	}
-	rows, err := s.exec(ctx, fmt.Sprintf("SELECT * FROM mem WHERE valid_to IS NULL AND origin='own' ORDER BY recorded_at DESC LIMIT %d;", limit))
+	rows, err := s.read(ctx, fmt.Sprintf("SELECT * FROM mem WHERE valid_to IS NULL AND origin='own' ORDER BY recorded_at DESC LIMIT %d;", limit))
 	out := make([]Record, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, fromRow(r))
@@ -573,7 +590,7 @@ func (s *Store) Recent(ctx context.Context, limit int) ([]Record, error) {
 
 // Count reports record counts by origin for health and coverage reports.
 func (s *Store) Count(ctx context.Context) (map[string]int, error) {
-	rows, err := s.exec(ctx, "SELECT origin, count(*) AS n FROM mem WHERE valid_to IS NULL GROUP BY origin;")
+	rows, err := s.read(ctx, "SELECT origin, count(*) AS n FROM mem WHERE valid_to IS NULL GROUP BY origin;")
 	out := map[string]int{}
 	for _, r := range rows {
 		n, _ := r["n"].(float64)

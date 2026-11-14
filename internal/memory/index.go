@@ -119,7 +119,7 @@ func (s *Store) meaningRanks(ctx context.Context, q Query) (string, error) {
 	if q.AsOf != nil {
 		cond = "valid_from<=" + litTime(q.AsOf) + " AND (valid_to IS NULL OR valid_to>" + litTime(q.AsOf) + ")"
 	}
-	rows, err := s.exec(ctx, "SELECT rid, vec FROM mem WHERE vec IS NOT NULL AND "+cond+";")
+	rows, err := s.read(ctx, "SELECT rid, vec FROM mem WHERE vec IS NOT NULL AND "+cond+";")
 	if err != nil {
 		return none, err
 	}
