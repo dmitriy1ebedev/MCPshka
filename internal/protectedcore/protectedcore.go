@@ -90,6 +90,7 @@ var components = []Component{
 			"internal/brokerdocker/",
 			"internal/tools/cloud/",
 			"internal/tools/knowledgetools/",
+			"internal/tools/ownerautomation/",
 			"internal/tools/adminops/",
 			"internal/tools/hostops/",
 			"internal/tools/fstools/",
