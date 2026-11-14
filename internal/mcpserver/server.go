@@ -2,18 +2,15 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"mcpshka/internal/ownerweb"
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"time"
 
-	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"mcpshka/internal/approval"
@@ -38,6 +35,7 @@ import (
 	"mcpshka/internal/serverruntime"
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/toolcontract"
+	"mcpshka/internal/tooldef"
 	"mcpshka/internal/toolstats"
 	"mcpshka/internal/trafficcompat"
 	"mcpshka/internal/verify"
@@ -377,4 +375,4 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordina
 func requireLoopbackAddr(addr string) error { return mcptransport.RequireLoopbackAddr(addr) }
 
 // rawJSONSchemas describes embedded raw JSON as any JSON value.
-var rawJSONSchemas = map[reflect.Type]*jsonschema.Schema{reflect.TypeFor[json.RawMessage](): {}}
+var rawJSONSchemas = tooldef.RawJSONSchemas

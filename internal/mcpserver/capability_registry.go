@@ -11,7 +11,6 @@ import (
 	"io"
 	"mcpshka/internal/readiness"
 	"os"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -19,13 +18,13 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/agentguide"
 	"mcpshka/internal/authn"
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/catalogdigest"
 	"mcpshka/internal/codemode"
+	"mcpshka/internal/tooldef"
 	"mcpshka/internal/toolstats"
 )
 
@@ -102,27 +101,7 @@ type ToolResolveResult struct {
 	CallVia string `json:"call_via,omitempty"`
 }
 
-// Match the pinned SDK's generic schema inference without changing its nil-output handling.
-func capabilitySchema[T any](provided any, input bool) any {
-	if provided != nil {
-		return provided
-	}
-	t := reflect.TypeFor[T]()
-	if t == reflect.TypeFor[any]() {
-		if input {
-			return &jsonschema.Schema{Type: "object"}
-		}
-		return nil
-	}
-	if t.Kind() == reflect.Pointer {
-		t = t.Elem()
-	}
-	s, err := jsonschema.ForType(t, &jsonschema.ForOptions{TypeSchemas: rawJSONSchemas})
-	if err != nil {
-		panic(fmt.Errorf("capability schema %v: %w", t, err))
-	}
-	return s
-}
+func capabilitySchema[T any](provided any, input bool) any { return tooldef.Schema[T](provided, input) }
 
 func captureCapability[In, Out any](r *toolRegistry, t *mcp.Tool) {
 	r.catalogMu.Lock()
