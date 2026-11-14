@@ -9,6 +9,7 @@ import (
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/mission"
 	"mcpshka/internal/statestore"
+	missiontools "mcpshka/internal/tools/mission"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -44,7 +45,7 @@ func TestMissionControllerToolsLifecycleAndReplay(t *testing.T) {
 	server := mcp.NewServer(&mcp.Implementation{Name: "missions", Version: "1"}, nil)
 	store := idempotency.New(t.TempDir())
 	r := &toolRegistry{server: server, store: store, readers: map[string]probeHandler{}, tools: map[string]bool{}}
-	reader := &missionReader{manager: m, tasks: t.TempDir(), runs: t.TempDir(), projects: filepath.Dir(in.Path), unit: func(context.Context, string) string { return "active" }}
+	reader := missiontools.New(missiontools.Deps{Manager: m, Tasks: t.TempDir(), Runs: t.TempDir(), Projects: filepath.Dir(in.Path), Unit: func(context.Context, string) string { return "active" }})
 	registerMissionTools(r, reader, controller)
 	registerMissionControllerTools(r, controller, store)
 	r.validate()

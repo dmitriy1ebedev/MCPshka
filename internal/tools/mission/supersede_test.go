@@ -1,4 +1,4 @@
-package mcpserver
+package missiontools
 
 import (
 	"testing"
