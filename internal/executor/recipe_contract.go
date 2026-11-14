@@ -1,0 +1,53 @@
+package executor
+
+import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"mcpshka/internal/failure"
+	"time"
+)
+
+// RecipeExtras are a registered suite's runtime paths and environment, sent
+// as one "spec=<base64url JSON>" argument ahead of the argv.
+type RecipeExtras struct {
+	Stage     string            `json:"stage,omitempty"`
+	Artifacts []string          `json:"artifacts,omitempty"`
+	Paths     []string          `json:"paths,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+}
+
+// EncodeRecipeExtras returns the broker argument for extras, or "" if empty.
+func EncodeRecipeExtras(paths []string, env map[string]string) string {
+	if len(paths) == 0 && len(env) == 0 {
+		return ""
+	}
+	raw, _ := json.Marshal(RecipeExtras{Paths: paths, Env: env})
+	return "spec=" + base64.RawURLEncoding.EncodeToString(raw)
+}
+
+// RecipePrepareIdentity lets observers reconcile a lost preparation response
+// through existing executor status, without replaying preparation or launch.
+func RecipePrepareIdentity(bootstrapID string) (Pin, string, error) {
+	if !idPattern.MatchString(bootstrapID) {
+		return Pin{}, "", Hold(failure.PolicyDenied, "RECIPE_BOOTSTRAP_INVALID", "rootbroker.RecipePrepareIdentity", "recipe bootstrap identity invalid", nil)
+	}
+	derive := func(label string) string {
+		sum := sha256.Sum256([]byte("project-recipe-test-v1:" + bootstrapID + ":" + label))
+		return hex.EncodeToString(sum[:16])
+	}
+	return Pin{PermitID: derive("permit"), LeaseID: derive("lease"), ExecutionID: derive("execution"), Generation: 1}, derive("launch"), nil
+}
+
+// RecipePrepareState describes scheduling only, never authority to launch.
+type RecipePrepareState struct {
+	State    string `json:"state"`
+	PermitID string `json:"permit_id"`
+	LaunchID string `json:"launch_id"`
+}
+
+// RecipePrepareDefault is snapshot preparation's flexible budget at idle;
+// load stretches it up to budget.PhaseMax. It was a fixed 90 s and expired on
+// a loaded H96 (load 5, CI publish alongside) before sealing.
+const RecipePrepareDefault = 2 * time.Minute

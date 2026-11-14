@@ -2,9 +2,7 @@ package rootbroker
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -47,22 +45,10 @@ func validateRecipePrepare(args []string) error {
 	return nil
 }
 
-// RecipeExtras are a registered suite's runtime paths and environment, sent
-// as one "spec=<base64url JSON>" argument ahead of the argv.
-type RecipeExtras struct {
-	Stage     string            `json:"stage,omitempty"`
-	Artifacts []string          `json:"artifacts,omitempty"`
-	Paths     []string          `json:"paths,omitempty"`
-	Env       map[string]string `json:"env,omitempty"`
-}
+type RecipeExtras = executor.RecipeExtras
 
-// EncodeRecipeExtras returns the broker argument for extras, or "" if empty.
 func EncodeRecipeExtras(paths []string, env map[string]string) string {
-	if len(paths) == 0 && len(env) == 0 {
-		return ""
-	}
-	raw, _ := json.Marshal(RecipeExtras{Paths: paths, Env: env})
-	return "spec=" + base64.RawURLEncoding.EncodeToString(raw)
+	return executor.EncodeRecipeExtras(paths, env)
 }
 
 func recipeTail(args []string) (RecipeExtras, []string, error) {
@@ -100,17 +86,8 @@ func recipePrepareTimeout(raw string) (int64, error) {
 	return timeout, nil
 }
 
-// RecipePrepareIdentity lets observers reconcile a lost preparation response
-// through existing executor status, without replaying preparation or launch.
 func RecipePrepareIdentity(bootstrapID string) (executor.Pin, string, error) {
-	if !validHex(bootstrapID, 32) {
-		return executor.Pin{}, "", executor.Hold(failure.PolicyDenied, "RECIPE_BOOTSTRAP_INVALID", "rootbroker.RecipePrepareIdentity", "recipe bootstrap identity invalid", nil)
-	}
-	derive := func(label string) string {
-		sum := sha256.Sum256([]byte("project-recipe-test-v1:" + bootstrapID + ":" + label))
-		return hex.EncodeToString(sum[:16])
-	}
-	return executor.Pin{PermitID: derive("permit"), LeaseID: derive("lease"), ExecutionID: derive("execution"), Generation: 1}, derive("launch"), nil
+	return executor.RecipePrepareIdentity(bootstrapID)
 }
 
 func recipePrepareServiceArgs(args []string) (string, []string, error) {
@@ -223,12 +200,7 @@ func runRecipePrepare(ctx context.Context, args []string) (result []byte, retErr
 	return json.Marshal(RecipePrepareState{State: "PREPARING", PermitID: p.PermitID, LaunchID: launch})
 }
 
-// RecipePrepareState describes scheduling only, never authority to launch.
-type RecipePrepareState struct {
-	State    string `json:"state"`
-	PermitID string `json:"permit_id"`
-	LaunchID string `json:"launch_id"`
-}
+type RecipePrepareState = executor.RecipePrepareState
 
 func recipePreparationState(ctx context.Context, args []string, unit string) (RecipePrepareState, bool, error) {
 	p, launch, _ := RecipePrepareIdentity(args[1])
@@ -414,10 +386,7 @@ func RunRecipePrepareWorker(args []string) ([]byte, error) {
 	return m, err
 }
 
-// RecipePrepareDefault is snapshot preparation's flexible budget at idle;
-// load stretches it up to budget.PhaseMax. It was a fixed 90 s and expired on
-// a loaded H96 (load 5, CI publish alongside) before sealing.
-const RecipePrepareDefault = 2 * time.Minute
+const RecipePrepareDefault = executor.RecipePrepareDefault
 
 func prepareRecipeWorker(ctx context.Context, args []string) ([]byte, error) {
 	if err := recipeSourceClean(ctx, args[2], args[3]); err != nil {
