@@ -1,6 +1,9 @@
 package diagprovider
 
-import "strings"
+import (
+	"mcpshka/internal/heavyqueue"
+	"strings"
+)
 
 // ReleaseUnit names the release worker unit of one DIAG version.
 func ReleaseUnit(version string) string {
@@ -13,10 +16,9 @@ func ReleaseUnit(version string) string {
 // to 14 and the home internet stalled) and waits its turn in the host heavy
 // queue inside the worker.
 func ReleaseUnitArgs(unit, commit, version string) []string {
-	return []string{"--unit=" + unit, "--collect", "--no-block", "--quiet",
+	return heavyqueue.HeavyUnitArgs([]string{"--unit=" + unit, "--collect", "--no-block", "--quiet",
 		"--property=Type=oneshot", "--property=User=root", "--property=Group=root", "--property=UMask=0022",
 		"--property=RuntimeMaxSec=1800s", "--property=MemoryMax=1G", "--property=CPUQuota=200%", "--property=TasksMax=64",
-		"--property=Nice=10", "--property=IOSchedulingClass=idle", "--property=CPUWeight=20", "--property=IOWeight=10",
 		"--property=RestrictAddressFamilies=AF_UNIX",
-		"/usr/local/libexec/mcpshka-broker", "diag-release-worker", commit, version}
+		"/usr/local/libexec/mcpshka-broker", "diag-release-worker", commit, version})
 }

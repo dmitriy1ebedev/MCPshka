@@ -9,6 +9,7 @@ import (
 	"errors"
 	"maps"
 	"mcpshka/internal/budget"
+	"mcpshka/internal/heavyqueue"
 	"os"
 	"os/exec"
 	"os/user"
@@ -138,7 +139,7 @@ func recipePrepareServiceArgs(args []string) (string, []string, error) {
 		"--property=RestrictAddressFamilies=AF_UNIX", "--property=RestrictNamespaces=yes",
 		"--property=ProtectKernelTunables=yes", "--property=ProtectKernelModules=yes", "--property=ProtectControlGroups=yes",
 		executorHelper, "recipe-prepare-worker"}
-	return unit, append(command, args...), nil
+	return unit, heavyqueue.HeavyUnitArgs(append(command, args...)), nil
 }
 
 func preparedRecipeManifest(args []string) (executor.Manifest, error) {

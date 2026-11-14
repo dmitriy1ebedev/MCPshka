@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mcpshka/internal/heavyqueue"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -61,18 +62,15 @@ func roadmapRunServiceArgs(args []string, id string) []string {
 	out := []string{"--unit=mcpshka-roadmap-" + id, "--collect", "--no-block", "--quiet",
 		"--property=Type=exec", "--property=User=root", "--property=Group=root",
 		"--property=RuntimeMaxSec=" + strconv.Itoa(mustAtoi(args[5])*3600+600) + "s",
-		"--property=Nice=10", "--property=IOSchedulingClass=best-effort", "--property=IOSchedulingPriority=7",
 		"--property=MemoryMax=3G", "--property=TasksMax=512", "--property=KillMode=control-group",
-		// Agents compile Go next to Home Assistant, Zigbee and sealed tests on a
-		// 4-CPU, 3.7 GB box (load 30 and swap, BUG-20261022-50): yield CPU and
-		// reclaim memory early, and keep their own builds narrow.
-		"--property=MemoryHigh=2G", "--property=CPUWeight=20", "--property=IOWeight=10", "--property=CPUQuota=150%",
+		// Bound memory and compiler concurrency alongside the shared scheduling class.
+		"--property=MemoryHigh=2G", "--property=CPUQuota=150%",
 		"--setenv=GOMAXPROCS=2", "--setenv=GOFLAGS=-p=1", "--setenv=GOMEMLIMIT=768MiB",
 		"--setenv=MCPSHKA_AGENT_SESSION_ID=" + args[1], "--setenv=MCPSHKA_AGENT_OWNER=" + args[2],
 		"--setenv=HOME=/root", "--setenv=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
 		installedMCPshka, "roadmap-run", id, args[3], args[4], args[5]}
 	out = append(out, args[6:]...)
-	return out
+	return heavyqueue.HeavyUnitArgs(out)
 }
 
 func mustAtoi(s string) int {
@@ -138,17 +136,17 @@ func validateAgentTask(args []string) error {
 func agentTaskRepo(args []string) string { return args[len(args)-1] }
 
 func agentTaskServiceArgs(args []string) []string {
-	return append([]string{"--unit=mcpshka-agent-task-runner-" + args[3], "--collect", "--no-block", "--quiet",
+	return heavyqueue.HeavyUnitArgs(append([]string{"--unit=mcpshka-agent-task-runner-" + args[3], "--collect", "--no-block", "--quiet",
 		"--property=Type=exec", "--property=User=root", "--property=Group=root",
-		"--property=RuntimeMaxSec=32400s", "--property=Nice=10", "--property=IOSchedulingClass=best-effort", "--property=IOSchedulingPriority=7",
+		"--property=RuntimeMaxSec=32400s",
 		"--property=MemoryMax=256M", "--property=TasksMax=32", "--property=KillMode=control-group",
 		// Only the observer lives here; each agent attempt has its own bounded unit.
-		"--property=MemoryHigh=128M", "--property=CPUWeight=20",
+		"--property=MemoryHigh=128M",
 		"--setenv=GOMAXPROCS=2", "--setenv=GOFLAGS=-p=1", "--setenv=GOMEMLIMIT=128MiB",
 		"--setenv=HOME=/root", "--setenv=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
 		"--setenv=MCPSHKA_AGENT_RUNNER=" + args[3],
 		"--setenv=MCPSHKA_AGENT_SESSION_ID=" + args[1], "--setenv=MCPSHKA_AGENT_OWNER=" + args[2],
-		installedMCPshka, "agent-task", args[3], args[4]}, args[5:]...)
+		installedMCPshka, "agent-task", args[3], args[4]}, args[5:]...))
 }
 
 func runAgentTask(ctx context.Context, args []string) ([]byte, error) {

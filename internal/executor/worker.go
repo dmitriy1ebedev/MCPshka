@@ -377,7 +377,7 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 	if e != nil {
 		return e
 	}
-	cg := "/system.slice/mcpshka-executor-" + launchID + ".service"
+	cg := heavyqueue.ExecutorCgroup(launchID)
 	info, e := os.Stat("/sys/fs/cgroup" + cg)
 	if e != nil {
 		return Hold(failure.EvidenceMissing, "WORKER_CGROUP_UNAVAILABLE", "executor.Worker", "worker cgroup unavailable", e)

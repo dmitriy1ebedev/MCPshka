@@ -3,15 +3,15 @@ package executor
 import (
 	"context"
 	"io"
+	"mcpshka/internal/heavyqueue"
 	"os"
 	"strings"
 	"syscall"
 )
 
-// VerifyStopped observes a previously registered incarnation without issuing
-// stop/start/kill. Its caller must hold closed durable launch admission.
+// VerifyStopped observes a registered incarnation under closed launch admission.
 func (SystemdFence) VerifyStopped(ctx context.Context, id string, i Identity) error {
-	if os.Geteuid() != 0 || !idPattern.MatchString(id) || !validIdentity(i) || i.Cgroup != "/system.slice/mcpshka-executor-"+id+".service" {
+	if os.Geteuid() != 0 || !idPattern.MatchString(id) || !validIdentity(i) || !heavyqueue.ExecutorCgroupMatches(i.Cgroup, id) {
 		return ErrHold
 	}
 	boot, err := readSmall("/proc/sys/kernel/random/boot_id")
@@ -57,9 +57,7 @@ func (SystemdFence) VerifyStopped(ctx context.Context, id string, i Identity) er
 }
 
 func bootIDValid(id string) bool {
-	// Reuse the exact identity validator rather than accepting arbitrary boot text.
-	i := Identity{BootID: id, InvocationID: strings.Repeat("a", 32), PID: 1, StartTicks: 1, CgroupDevice: 1, CgroupInode: 1, Cgroup: "/system.slice/mcpshka-executor-" + strings.Repeat("a", 32) + ".service"}
-	return validIdentity(i)
+	return heavyqueue.ValidBootID(id)
 }
 
 func recoveryUnitSafe(raw string, i Identity, currentBoot string) bool {

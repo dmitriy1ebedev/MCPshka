@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"mcpshka/internal/heavyqueue"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -109,20 +110,22 @@ func proveStalePermit(ctx context.Context, s Snapshot, now time.Time) error {
 		if err != nil || !staleUnitInactive(raw, id) {
 			return ErrHold
 		}
-		cg := "/sys/fs/cgroup/system.slice/mcpshka-executor-" + id + ".service"
-		if _, err := os.Lstat(cg); err == nil {
-			// Registered identities are checked against the original inode above.
-			registered := false
-			for _, l := range s.Launches {
-				if l.ID == id && l.Identity != nil {
-					registered = true
+		for _, group := range []string{heavyqueue.ExecutorCgroup(id), "/system.slice/mcpshka-executor-" + id + ".service"} {
+			cg := "/sys/fs/cgroup" + group
+			if _, err := os.Lstat(cg); err == nil {
+				// Registered identities are checked against the original inode above.
+				registered := false
+				for _, l := range s.Launches {
+					if l.ID == id && l.Identity != nil && l.Identity.Cgroup == group {
+						registered = true
+					}
 				}
-			}
-			if !registered {
+				if !registered {
+					return ErrHold
+				}
+			} else if !os.IsNotExist(err) {
 				return ErrHold
 			}
-		} else if !os.IsNotExist(err) {
-			return ErrHold
 		}
 	}
 	if err := noStalePermitProcesses(ctx, "/proc", s.Pin.PermitID, ids); err != nil {
@@ -152,7 +155,7 @@ func staleUnitInactive(raw, id string) bool {
 	if _, ok := props["ControlGroup"]; !ok {
 		return false
 	}
-	if props["ControlGroup"] != "" && props["ControlGroup"] != "/system.slice/mcpshka-executor-"+id+".service" {
+	if props["ControlGroup"] != "" && !heavyqueue.ExecutorCgroupMatches(props["ControlGroup"], id) {
 		return false
 	}
 	if props["InvocationID"] != "" && !idPattern.MatchString(props["InvocationID"]) {

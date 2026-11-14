@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mcpshka/internal/heavyqueue"
 	"os"
 	"strings"
 	"syscall"
@@ -102,7 +103,7 @@ func integrationWorkerIdentity(ctx context.Context, launch string) (Identity, er
 	if err != nil {
 		return Identity{}, ErrHold
 	}
-	cg := "/system.slice/mcpshka-executor-" + launch + ".service"
+	cg := heavyqueue.ExecutorCgroup(launch)
 	info, err := os.Stat("/sys/fs/cgroup" + cg)
 	if err != nil {
 		return Identity{}, ErrHold

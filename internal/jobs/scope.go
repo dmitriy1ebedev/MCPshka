@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/unitbus"
 )
 
@@ -67,38 +68,50 @@ func scopeStateGone(unit, raw string) (bool, error) {
 	if load != "loaded" && load != "not-found" {
 		return false, errors.New("scope load state unknown: HOLD")
 	}
-	expected := "/system.slice/" + unit
-	if group != "" && group != expected {
+	expected := heavyqueue.HeavyCgroup + "/" + unit
+	if group != "" && group != expected && group != "/system.slice/"+unit {
 		return false, errors.New("scope cgroup binding mismatch")
 	}
 	if load == "not-found" && group != "" {
 		return false, errors.New("missing scope has cgroup binding")
 	}
-	rawEvents, err := os.ReadFile(filepath.Join(systemSliceCgroup, unit, "cgroup.events"))
-	if os.IsNotExist(err) {
-		return true, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	if len(rawEvents) > 4096 {
-		return false, errors.New("cgroup events exceeded budget")
-	}
-	for _, line := range strings.Split(string(rawEvents), "\n") {
-		if line == "populated 0" {
-			return true, nil
+	return scopeCgroupsGone(unit, os.ReadFile)
+}
+
+func scopeCgroupsGone(unit string, read func(string) ([]byte, error)) (bool, error) {
+	for _, group := range []string{heavyqueue.HeavyCgroup, "/system.slice"} {
+		raw, err := read("/sys/fs/cgroup" + group + "/" + unit + "/cgroup.events")
+		if os.IsNotExist(err) {
+			continue
 		}
-		if line == "populated 1" {
-			return false, errors.New("scope descendants remain: HOLD")
+		if err != nil {
+			return false, err
+		}
+		if len(raw) > 4096 {
+			return false, errors.New("cgroup events exceeded budget")
+		}
+		empty := false
+		for _, line := range strings.Split(string(raw), "\n") {
+			if line == "populated 0" {
+				if empty {
+					return false, errors.New("duplicate population evidence")
+				}
+				empty = true
+			}
+			if line == "populated 1" {
+				return false, errors.New("scope descendants remain: HOLD")
+			}
+		}
+		if !empty {
+			return false, errors.New("cgroup population unknown: HOLD")
 		}
 	}
-	return false, errors.New("cgroup population unknown: HOLD")
+	return true, nil
 }
 
 const (
-	systemdRunPath    = "/usr/bin/systemd-run"
-	systemctlPath     = "/usr/bin/systemctl"
-	systemSliceCgroup = "/sys/fs/cgroup/system.slice"
+	systemdRunPath = "/usr/bin/systemd-run"
+	systemctlPath  = "/usr/bin/systemctl"
 )
 
 func (m *Manager) EnableSystemdScopes() error {
@@ -145,19 +158,19 @@ func buildScopedCommand(id, command string, args []string, memoryLimit int64, cp
 		"--unit=" + unit,
 		"--property=MemoryMax=" + strconv.FormatInt(memoryLimit, 10),
 		"--property=CPUQuota=" + strconv.Itoa(cpuQuotaPercent) + "%",
-		"--property=TasksMax=" + strconv.Itoa(tasksMax), "--property=CPUWeight=20", "--property=IOWeight=10",
+		"--property=TasksMax=" + strconv.Itoa(tasksMax),
 		"--",
 		command,
 	}
 	scopeArgs = append(scopeArgs, args...)
-	return unit, exec.Command(systemdRunPath, scopeArgs...)
+	return unit, exec.Command(systemdRunPath, heavyqueue.HeavyUnitArgs(scopeArgs)...)
 }
 
 func observeScope(unit string) ProcessObservation {
 	if !validScopeUnit(unit) {
 		return ProcessObservation{ObservedAt: time.Now().UTC()}
 	}
-	return observeCgroup(filepath.Join(systemSliceCgroup, unit))
+	return observeUnitCgroup(unit)
 }
 
 var executorUnit = regexp.MustCompile(`^mcpshka-executor-[a-f0-9]{32}\.service$`)
@@ -169,7 +182,15 @@ func observeExecutorUnit(unit string) ProcessObservation {
 	if !executorUnit.MatchString(unit) {
 		return ProcessObservation{ObservedAt: time.Now().UTC()}
 	}
-	return observeCgroup(filepath.Join(systemSliceCgroup, unit))
+	return observeUnitCgroup(unit)
+}
+
+func observeUnitCgroup(unit string) ProcessObservation {
+	obs := observeCgroup(filepath.Join(cgroupRoot, strings.TrimPrefix(heavyqueue.HeavyCgroup, "/"), unit))
+	if !obs.Alive {
+		return observeCgroup(filepath.Join(cgroupRoot, "system.slice", unit))
+	}
+	return obs
 }
 
 func observeCgroup(root string) ProcessObservation {

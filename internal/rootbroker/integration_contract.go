@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/failure"
+	"mcpshka/internal/heavyqueue"
 	"os/exec"
 	"time"
 )
@@ -17,7 +18,7 @@ func integrationExecutorAction(action string) bool {
 	return false
 }
 func integrationUnitArgs(m executor.IntegrationLaunch) []string {
-	return []string{"--quiet", "--no-block", "--unit=mcpshka-executor-" + m.LaunchID + ".service",
+	return heavyqueue.HeavyUnitArgs([]string{"--quiet", "--no-block", "--unit=mcpshka-executor-" + m.LaunchID + ".service",
 		"--property=Type=exec", "--property=Restart=no", "--property=KillMode=control-group",
 		"--property=RuntimeMaxSec=780s", "--property=TimeoutStopSec=5s",
 		"--property=MemoryMax=512M", "--property=CPUQuota=25%", "--property=TasksMax=32",
@@ -32,7 +33,7 @@ func integrationUnitArgs(m executor.IntegrationLaunch) []string {
 		"--property=AmbientCapabilities=CAP_SETUID CAP_SETGID",
 		"--property=ReadWritePaths=" + executor.AuthorityRoot + " " + m.Claim.Repository.CommonDir,
 		"--property=InaccessiblePaths=-" + DefaultSocketPath,
-		executorHelper, "executor-integration-worker", m.Pin.PermitID, m.LaunchID}
+		executorHelper, "executor-integration-worker", m.Pin.PermitID, m.LaunchID})
 }
 func runIntegrationAction(ctx context.Context, args []string, a executor.IntegrationApproval) (result []byte, retErr error) {
 	budget := time.Duration(0)

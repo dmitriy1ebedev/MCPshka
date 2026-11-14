@@ -135,7 +135,7 @@ func TestRecipeSealedTimeoutCannotChangeOnReplay(t *testing.T) {
 	if strings.Contains(strings.Join(args, " "), "CAP_CHOWN") {
 		t.Fatal("suite without an environment must not gain chown authority")
 	}
-	for _, want := range []string{"CPUQuota=200%", "MemoryMax=1600M", "Nice=19", "IOSchedulingClass=idle", "BindPaths=" + executor.ModuleScratchRoot + "/" + p.PermitID} {
+	for _, want := range []string{"CPUQuota=200%", "MemoryMax=1600M", "Nice=10", "IOSchedulingClass=idle", "BindPaths=" + executor.ModuleScratchRoot + "/" + p.PermitID} {
 		if !strings.Contains(strings.Join(args, " "), want) {
 			t.Fatal("recipe unit lacks build budget", want)
 		}

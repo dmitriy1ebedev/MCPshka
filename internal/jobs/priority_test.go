@@ -32,7 +32,7 @@ func TestHeavyJobPriority(t *testing.T) {
 		}
 	}
 	command, args := lowPriorityCommand("go", []string{"test", "./x"})
-	if command != "/usr/bin/ionice" || !reflect.DeepEqual(args, []string{"-c", "3", "/usr/bin/nice", "-n", "19", "--", "go", "test", "./x"}) {
+	if command != "/usr/bin/ionice" || !reflect.DeepEqual(args, []string{"-c", "3", "/usr/bin/nice", "-n", "10", "--", "go", "test", "./x"}) {
 		t.Fatalf("bad priority argv: %s %v", command, args)
 	}
 	_, cmd := buildScopedCommand("priority", command, args, DefaultMemoryLimit, DefaultCPUQuotaPercent, DefaultProcessLimit)
@@ -58,12 +58,13 @@ func TestHeavyJobEffectivePriority(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.TrimSpace(string(nice)) == "19" && strings.TrimSpace(string(io)) == "idle" {
+		level, parseErr := strconv.Atoi(strings.TrimSpace(string(nice)))
+		if parseErr == nil && level >= 10 && strings.TrimSpace(string(io)) == "idle" {
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("job did not acquire nice=19 and idle IO")
+	t.Fatal("job did not acquire nice>=10 and idle IO")
 }
 
 func TestHeavyJobPreservesExecutableResolution(t *testing.T) {
