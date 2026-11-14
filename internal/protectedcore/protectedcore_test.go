@@ -67,6 +67,7 @@ func TestProtectedPathClassification(t *testing.T) {
 		"internal/hostevents/events.go",
 		"internal/brokerdocker/validate.go",
 		"internal/tools/cloud/cloud_dispatch.go",
+		"internal/tools/knowledgetools/local.go",
 		"internal/tools/adminops/session.go",
 		"internal/tools/hostops/tools_service.go",
 		"internal/tools/fstools/fs.go",
