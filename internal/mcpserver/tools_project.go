@@ -167,6 +167,13 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 			if err != nil {
 				return ProjectRunResult{}, err
 			}
+			// MCP-188: host jobs follow the general command policy, which
+			// keeps interpreters such as python3 off the host. A registered
+			// profile stage runs in the sealed executor instead; name that
+			// route rather than a bare POLICY_DENIED (14.11: go2rtc package).
+			if d, perr := manager.Policy().DecideCommandForWorkdir(plan.Command, plan.Args, plan.Root); perr != nil && !d.Allowed && projectprofile.ValidStage(in.Workflow) {
+				return ProjectRunResult{Plan: plan}, fmt.Errorf("%w; next_safe_action: project_pipeline path=%s stages=[%s] — the same registered profile command runs in the sealed executor on the committed HEAD (commit first; artifacts land in the pipeline store and webos_deploy/installers take them by the same path)", perr, plan.Root, in.Workflow)
+			}
 			opts := profileJobOptions(plan, in.TimeoutSeconds, in.OutputLimitBytes)
 			job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
 			return ProjectRunResult{Plan: plan, Job: job}, err

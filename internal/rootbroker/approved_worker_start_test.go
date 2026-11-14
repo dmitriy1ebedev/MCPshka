@@ -38,3 +38,21 @@ func TestVanishedWorkerWithoutStartMarkRanNothing(t *testing.T) {
 		t.Fatal("legacy record guessed effect none")
 	}
 }
+
+// MCP-188: the broker runs with ProtectHome=tmpfs, so write paths under
+// /root are checked by the inspector (which sees /root), not the broker.
+func TestInspectorReportsMissingWritePath(t *testing.T) {
+	dir := t.TempDir()
+	p := ApprovedPlan{Executable: "/bin/true", Workdir: dir, Write: []string{dir}}
+	got := inspectApproved(p)
+	if got.Error != "" {
+		t.Skip(got.Error) // /bin/true not root-owned on this host
+	}
+	if got.MissingWrite != "" {
+		t.Fatal("existing write path reported missing:", got.MissingWrite)
+	}
+	p.Write = append(p.Write, filepath.Join(dir, "absent"))
+	if got = inspectApproved(p); !strings.Contains(got.MissingWrite, filepath.Join(dir, "absent")) {
+		t.Fatalf("missing write path not reported by the inspector: %+v", got)
+	}
+}

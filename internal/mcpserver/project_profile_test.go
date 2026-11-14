@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -426,4 +427,48 @@ func TestManagedWorkflowHandoffAcrossMCPSessions(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal("second writer never completed")
+}
+
+// MCP-188: a registered profile stage the host policy refuses (python3)
+// names the sealed pipeline route instead of a bare POLICY_DENIED.
+func TestProjectRunDeniedStageNamesPipeline(t *testing.T) {
+	ctx := context.Background()
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.test/ipk\n\ngo 1.26\n"), 0600)
+	os.Mkdir(filepath.Join(root, ".mcpshka"), 0700)
+	profile := projectprofile.Profile{Schema: projectprofile.SchemaV1, Name: "ipk", Match: projectprofile.Match{Module: "example.test/ipk", Markers: []string{"go.mod"}},
+		Workflows: map[string]projectprofile.Workflow{"package": {Command: "python3", Args: []string{"webos/build_ipk.py"}, TimeoutSeconds: 20, OutputLimitBytes: 4096}}}
+	data, _ := json.Marshal(profile)
+	os.WriteFile(filepath.Join(root, ".mcpshka", "profile.json"), data, 0600)
+	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}, AllowedCommandClasses: map[policy.CommandClass]bool{policy.ClassReadOnly: true, policy.ClassMutating: true}}
+	manager, err := jobs.New(t.TempDir(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := New(manager, filesystem.New(p))
+	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "1"}, nil)
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	cs, err := client.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "project_run", Arguments: map[string]any{"path": root, "workflow": "package", "idempotency_key": "mcp-188-run"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := ""
+	for _, c := range res.Content {
+		if tc, ok := c.(*mcp.TextContent); ok {
+			text += tc.Text
+		}
+	}
+	if !res.IsError || !strings.Contains(text, "project_pipeline path="+root+" stages=[package]") || !strings.Contains(text, "not allowed by policy") {
+		t.Fatalf("want the sealed pipeline route, got %q", text)
+	}
 }

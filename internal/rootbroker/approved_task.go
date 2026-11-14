@@ -141,27 +141,32 @@ func validateApproved(p ApprovedPlan) error {
 }
 
 // pinnedChanged names the first executable or input whose bytes differ from
-// the approved plan, as seen by the inspector.
-func pinnedChanged(ctx context.Context, p ApprovedPlan) string {
+// the approved plan, and the first missing write path, both as seen by the
+// inspector: the broker itself runs with ProtectHome=tmpfs, so /root paths
+// do not exist for it (MCP-188: a real /root/repos/... write dir was
+// rejected as missing).
+func pinnedChanged(ctx context.Context, p ApprovedPlan) (changed, missing string) {
 	got, err := runInspector(ctx, p)
 	if err != nil {
-		return "inspection failed: " + err.Error()
+		return "inspection failed: " + err.Error(), ""
 	}
 	if got.SHA256 != p.SHA256 {
-		return p.Executable
+		return p.Executable, ""
 	}
 	for _, in := range p.Inputs {
 		if got.InputSHAs[in] != p.InputSHAs[in] {
-			return in
+			return in, ""
 		}
 	}
-	return ""
+	return "", got.MissingWrite
 }
 
 type inspection struct {
 	SHA256    string            `json:"sha256"`
 	InputSHAs map[string]string `json:"input_shas"`
-	Error     string            `json:"error,omitempty"`
+	// MissingWrite names a declared write path absent on the host.
+	MissingWrite string `json:"missing_write,omitempty"`
+	Error        string `json:"error,omitempty"`
 }
 
 // inspectApproved checks the plan's files and hashes them; it runs inside
@@ -187,6 +192,7 @@ func inspectApproved(p ApprovedPlan) inspection {
 	if out.SHA256 == "" {
 		return fail("executable unreadable")
 	}
+	out.MissingWrite = missingWritePath(p)
 	return out
 }
 
@@ -338,12 +344,12 @@ func prepareApproved(ctx context.Context, id, planJSON string) (ApprovedResult, 
 	if err := validateApproved(p); err != nil {
 		return ApprovedResult{}, err
 	}
-	if missing := missingWritePath(p); missing != "" {
-		return ApprovedResult{}, errors.New(missing)
-	}
 	got, err := runInspector(ctx, p)
 	if err != nil {
 		return ApprovedResult{}, err
+	}
+	if got.MissingWrite != "" {
+		return ApprovedResult{}, errors.New(got.MissingWrite)
 	}
 	p.SHA256, p.InputSHAs = got.SHA256, got.InputSHAs
 	if old, err := loadApproved(id); err == nil {
@@ -387,11 +393,12 @@ func executeApproved(ctx context.Context, id string) (ApprovedResult, error) {
 		return annotateApproved(r, time.Now()), nil
 	}
 	// The executable must still be the reviewed one.
-	if changed := pinnedChanged(ctx, r.Plan); changed != "" || approvedHash(r.Plan) != r.PlanHash {
+	changed, missing := pinnedChanged(ctx, r.Plan)
+	if changed != "" || approvedHash(r.Plan) != r.PlanHash {
 		return r, errors.New("pinned file or plan changed since approval: HOLD " + changed)
 	}
 	// Checked before the grant is consumed, so the approval survives a fix.
-	if missing := missingWritePath(r.Plan); missing != "" {
+	if missing != "" {
 		return annotateApproved(r, time.Now()), errors.New("HOLD, nothing ran: " + missing)
 	}
 	if _, err := grantConsume(approvedScope, id, r.PlanHash); err != nil {
