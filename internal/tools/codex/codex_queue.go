@@ -1,4 +1,4 @@
-package mcpserver
+package codex
 
 // R3 read-only queue visibility. Catalog verification, task admission and
 // Codex dispatch remain separate, approval-gated operations.
@@ -11,6 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/codexcoord"
 	"mcpshka/internal/statestore"
+	"mcpshka/internal/tooldef"
 )
 
 type CodexQueueIDInput struct {
@@ -75,9 +76,9 @@ func queueFromDB(db *statestore.DB) (*codexcoord.Queue, error) {
 	return codexcoord.New(db)
 }
 
-func registerCodexQueueTools(registry *toolRegistry, db *statestore.DB) {
+func RegisterQueue(add func(tooldef.Def), db *statestore.DB) {
 	closed := false
-	addTool(registry, &mcp.Tool{
+	add(tooldef.New(&mcp.Tool{
 		Name:        "codex_queue_plan_preview",
 		Description: "Validate only the shape of a pinned Codex task (model, reasoning, session, worktree, ROADMAP); no Codex RPC, enqueue, ownership grant, model verification or worker launch. Message is returned only as a digest.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -92,8 +93,8 @@ func registerCodexQueueTools(registry *toolRegistry, db *statestore.DB) {
 			Source: "syntactic_preview", Trust: "UNTRUSTED", DispatchEnabled: false,
 			Task: queueSummary(t), NextSafeAction: "live_model_catalog_and_writer_authorization_required",
 		}, nil
-	})
-	addTool(registry, &mcp.Tool{
+	}))
+	add(tooldef.New(&mcp.Tool{
 		Name:        "codex_queue_status",
 		Description: "Read a durable R3 task by ID, without task message content or worker effects. A reservation is not permission to dispatch.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -115,8 +116,8 @@ func registerCodexQueueTools(registry *toolRegistry, db *statestore.DB) {
 			Source: "sqlite", Trust: "UNTRUSTED", DispatchEnabled: false,
 			Task: queueSummary(t), NextSafeAction: next,
 		}, nil
-	})
-	addTool(registry, &mcp.Tool{
+	}))
+	add(tooldef.New(&mcp.Tool{
 		Name:        "codex_queue_pending",
 		Description: "Read a bounded list of pending, not-yet-dispatched R3 tasks. Excludes messages and any implicit execution permission.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -141,5 +142,5 @@ func registerCodexQueueTools(registry *toolRegistry, db *statestore.DB) {
 			rows = append(rows, queueSummary(t))
 		}
 		return nil, CodexQueuePageResult{Source: "sqlite", DispatchEnabled: false, Tasks: rows}, nil
-	})
+	}))
 }

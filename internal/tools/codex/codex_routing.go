@@ -1,4 +1,4 @@
-package mcpserver
+package codex
 
 // Pure R3 model preview: client-provided catalog and turn state are UNTRUSTED.
 // No Codex process, RPC, idempotency entry, or repository lease is touched.
@@ -7,6 +7,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/codexcoord"
+	"mcpshka/internal/tooldef"
 )
 
 type CodexRoutePreviewInput struct {
@@ -26,9 +27,9 @@ type CodexRoutePreviewOutput struct {
 	Switch          *codexcoord.TurnSwitchPlan `json:"switch,omitempty"`
 }
 
-func registerCodexRoutePreview(r *toolRegistry) {
+func RegisterRoute(add func(tooldef.Def)) {
 	closed := false
-	addTool(r, &mcp.Tool{
+	add(tooldef.New(&mcp.Tool{
 		Name:        "codex_route_preview",
 		Description: "Offline model/reasoning and turn-switch preview with caller-supplied UNTRUSTED catalog/evidence. Rejects unsupported exact settings. Never invokes Codex, alters an active turn, changes global model, verifies quota, or authorizes dispatch.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -49,5 +50,5 @@ func registerCodexRoutePreview(r *toolRegistry) {
 			out.Switch = &candidate
 		}
 		return nil, out, nil
-	})
+	}))
 }

@@ -1,4 +1,4 @@
-package mcpserver
+package codex
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/codexcoord"
+	"mcpshka/internal/tooldef"
 )
 
 // All inputs are untrusted caller assertions. This read-only endpoint is for
@@ -48,7 +49,7 @@ type CodexAdmissionPreviewOutput struct {
 	Decisions       []codexcoord.AdmissionDecision `json:"decisions"`
 }
 
-func admissionPreview(in CodexAdmissionPreviewInput) (CodexAdmissionPreviewOutput, error) {
+func AdmissionPreview(in CodexAdmissionPreviewInput) (CodexAdmissionPreviewOutput, error) {
 	out := CodexAdmissionPreviewOutput{Trust: "UNTRUSTED", Source: "caller_supplied_offline_simulation", DispatchEnabled: false}
 	if len(in.Tasks) == 0 || len(in.Tasks) > 32 || len(in.Models) == 0 || len(in.Models) > 32 {
 		return out, errors.New("admission preview budget exceeded")
@@ -81,14 +82,14 @@ func admissionPreview(in CodexAdmissionPreviewInput) (CodexAdmissionPreviewOutpu
 	return out, nil
 }
 
-func registerCodexAdmissionTools(r *toolRegistry) {
+func RegisterAdmission(add func(tooldef.Def)) {
 	closed := false
-	addTool(r, &mcp.Tool{
+	add(tooldef.New(&mcp.Tool{
 		Name:        "codex_admission_preview",
 		Description: "Offline read-only bounded model/reasoning and session/worktree admission simulation. All observations are caller-supplied UNTRUSTED data; READY_FOR_APPROVAL never authorizes or launches Codex, modifies leases or changes Git.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in CodexAdmissionPreviewInput) (*mcp.CallToolResult, CodexAdmissionPreviewOutput, error) {
-		out, err := admissionPreview(in)
+		out, err := AdmissionPreview(in)
 		return nil, out, err
-	})
+	}))
 }

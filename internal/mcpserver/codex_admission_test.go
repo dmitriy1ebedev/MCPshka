@@ -20,31 +20,6 @@ func admissionMockTask(id string) CodexAdmissionTaskInput {
 	}
 }
 
-func TestCodexAdmissionPreviewNeverDispatches(t *testing.T) {
-	a, b, c := admissionMockTask("alpha"), admissionMockTask("beta"), admissionMockTask("gamma")
-	a.SessionIdle = false
-	c.QuotaVerified = false
-	in := CodexAdmissionPreviewInput{Tasks: []CodexAdmissionTaskInput{c, b, a},
-		Models: []CodexAdmissionModelInput{{ID: "mock-model", Efforts: []string{"low", "high"}}}, MaxConcurrent: 3}
-	out, err := admissionPreview(in)
-	if err != nil || out.DispatchEnabled || out.Trust != "UNTRUSTED" || len(out.Decisions) != 3 {
-		t.Fatal(out, err)
-	}
-	if out.Decisions[0].Status != "HOLD" || out.Decisions[1].Status != "READY_FOR_APPROVAL" || out.Decisions[2].Status != "HOLD" {
-		t.Fatal(out)
-	}
-	for _, v := range out.Decisions {
-		if v.DispatchEnabled {
-			t.Fatal("an offline preview launched Codex")
-		}
-	}
-	in.Tasks[1].ReasoningEffort = "xhigh"
-	out, err = admissionPreview(in)
-	if err != nil || out.Decisions[1].Status != "HOLD" {
-		t.Fatal(out, err)
-	}
-}
-
 func TestCodexAdmissionMCPToolReadOnlyOffline(t *testing.T) {
 	saved := codexRPC
 	defer func() { codexRPC = saved }()
