@@ -32,6 +32,9 @@ func TestReceiptMetricsKeepUnknownAndCountDestinations(t *testing.T) {
 	if out.RecoveryPointAge.Value != int64(3600) || out.IndependentCopies.Value != 1 || out.LastRestoreDrill.State != "OBSERVED" || out.Availability.State != "UNKNOWN" {
 		t.Fatal(out)
 	}
+	if out.TransferredBytes.Value != int64(246) || out.RestoreVerifySeconds.Value != int64(60) || out.CloudQuota.State != "UNKNOWN" || out.HostImpact.State != "UNKNOWN" {
+		t.Fatal("P23.4 metrics", out.TransferredBytes, out.RestoreVerifySeconds, out.CloudQuota, out.HostImpact)
+	}
 	issues := out.UnhealthySnapshots.Value.([]Snapshot)
 	if len(issues) != 2 || issues[0].State != "CORRUPTED_RECEIPT" || issues[1].State != "UNAVAILABLE" {
 		t.Fatal(issues)

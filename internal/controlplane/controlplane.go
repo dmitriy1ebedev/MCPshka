@@ -101,6 +101,7 @@ type Snapshot struct {
 	LANEAuthoritative bool            `json:"lane_authoritative"`
 	RollbackReady     bool            `json:"rollback_ready"`
 	EmergencyState    string          `json:"emergency_state"`
+	Loss              Loss            `json:"loss_detection"`
 	Warnings          []string        `json:"warnings,omitempty"`
 }
 
@@ -163,6 +164,7 @@ type Service struct {
 	systemctl string
 	tailscale string
 	ip        string
+	loss      lossDetector
 }
 
 func New() *Service {
@@ -373,6 +375,7 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 	} else {
 		out.EmergencyState = "emergency"
 	}
+	out.Loss = s.loss.observe(out.Primary != "", out.CapturedAt)
 	return out, nil
 }
 

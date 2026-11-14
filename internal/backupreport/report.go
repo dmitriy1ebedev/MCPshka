@@ -30,6 +30,14 @@ type Report struct {
 	IndependentCopies  Metric          `json:"independent_copies"`
 	UnhealthySnapshots Metric          `json:"unhealthy_snapshots"`
 	Availability       Metric          `json:"current_remote_availability"`
+	// P23.4: bytes the verified snapshots moved to the cloud, how long the
+	// latest took from creation to a verified restore, and what is not
+	// measured yet (cloud API quota, CPU/IO/temperature cost on H96) stays
+	// UNKNOWN instead of guessed.
+	TransferredBytes     Metric `json:"transferred_bytes"`
+	RestoreVerifySeconds Metric `json:"restore_verify_seconds"`
+	CloudQuota           Metric `json:"cloud_api_quota"`
+	HostImpact           Metric `json:"host_impact"`
 }
 
 func unknown(now time.Time) Metric {
@@ -43,8 +51,11 @@ func Read(ctx context.Context, db *statestore.DB, now time.Time) (Report, error)
 	return FromRecords(records, now), err
 }
 func FromRecords(records map[string][]byte, now time.Time) Report {
-	out := Report{RecoveryPointAge: unknown(now), LastRestoreDrill: unknown(now), IndependentCopies: unknown(now), UnhealthySnapshots: unknown(now), Availability: unknown(now)}
+	out := Report{RecoveryPointAge: unknown(now), LastRestoreDrill: unknown(now), IndependentCopies: unknown(now), UnhealthySnapshots: unknown(now), Availability: unknown(now),
+		TransferredBytes: unknown(now), RestoreVerifySeconds: unknown(now), CloudQuota: unknown(now), HostImpact: unknown(now)}
 	var latest, drill time.Time
+	var moved int64
+	verifySeconds := int64(-1)
 	issues := []Snapshot{}
 	source := "state:backups/receipts"
 	drillUncertain := false
@@ -90,8 +101,10 @@ func FromRecords(records map[string][]byte, now time.Time) Report {
 			issues = append(issues, Snapshot{id, state, "state:" + key, now.UTC()})
 			continue
 		}
+		moved += r.Size
 		if r.CreatedAt.After(latest) {
 			latest = r.CreatedAt
+			verifySeconds = int64(r.VerifiedAt.Sub(r.CreatedAt) / time.Second)
 			out.OfflineRestore = nil
 			if validDigest(r.CiphertextSHA256) && validDigest(r.ArchiveSHA256) && r.Size <= offlineLimit {
 				out.OfflineRestore = &OfflineRestore{Schema: "mcpshka.offline-restore/v1", ReceiptRef: "state:" + key, FileID: r.FileID, CiphertextSHA256: r.CiphertextSHA256, ArchiveSHA256: r.ArchiveSHA256, SizeBytes: r.Size, SecretsProfileRequired: true, Steps: []string{"Скачать шифротекст по file_id с разрешённой rescue-машины", "Сверить размер и SHA-256 шифротекста", "Расшифровать отдельно разрешённым offline-ключом; ключ не экспортировать", "VerifyOffline: проверить хеш архива, пути, лимиты и обязательные файлы", "Проверить целостность SQLite и контрольные суммы записей в изолированном staging", "Production replay оставить на HOLD до отдельного разрешения и writer fence"}}
@@ -105,6 +118,8 @@ func FromRecords(records map[string][]byte, now time.Time) Report {
 		out.RecoveryPointAge = Metric{"OBSERVED", int64(now.Sub(latest) / time.Second), source, now.UTC()}
 		// All state-backup receipts use the same pinned Drive destination.
 		out.IndependentCopies = Metric{"OBSERVED", 1, source, now.UTC()}
+		out.TransferredBytes = Metric{"OBSERVED", moved, source, now.UTC()}
+		out.RestoreVerifySeconds = Metric{"OBSERVED", verifySeconds, source, now.UTC()}
 	}
 	if !drill.IsZero() && !drillUncertain {
 		out.LastRestoreDrill = Metric{"OBSERVED", drill, source, now.UTC()}

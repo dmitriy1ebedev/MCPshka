@@ -657,3 +657,13 @@ func (s *Service) ValidateHolder(path, token string) (Status, error) {
 	}
 	return publicStatus(r), nil
 }
+
+// BusyCause names the current holder when an acquire failed on a held lease
+// (MCP-186: the busy lease surfaced as an idempotency conflict); else cause.
+func (s *Service) BusyCause(path, owner string, cause error) error {
+	st, err := s.Status(path)
+	if err != nil || !st.Held || st.Owner == owner {
+		return cause
+	}
+	return fmt.Errorf("LEASE_BUSY: %s is held by %s since %s; wait for it or prove it stale (project_lease_admin_stale_preview): %w", st.ProjectRoot, st.Owner, st.AcquiredAt.Format(time.RFC3339), cause)
+}

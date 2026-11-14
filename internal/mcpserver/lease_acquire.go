@@ -76,7 +76,7 @@ func acquireProjectLease(ctx context.Context, d *serverDeps, in ProjectLeaseAcqu
 	if err == nil {
 		return out, nil
 	}
-	cause := err
+	cause := d.leases.BusyCause(in.Path, in.Owner, err)
 	if done, err := replay(); done || err != nil {
 		return out, err
 	}
