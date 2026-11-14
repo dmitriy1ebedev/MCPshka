@@ -89,6 +89,7 @@ var components = []Component{
 			"internal/hostevents/",
 			"internal/brokerdocker/",
 			"internal/tools/cloud/",
+			"internal/tools/health/",
 			"internal/tools/roottask/",
 			"internal/executor/",
 			"internal/projectenv/",
