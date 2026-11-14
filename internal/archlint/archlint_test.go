@@ -30,7 +30,7 @@ var oversized = map[string]int{
 // packageLines caps the non-test Go lines of the packages that grew into
 // monoliths. New tool families go to their own package, not here.
 var packageLines = map[string]int{
-	"internal/mcpserver":  14537,
+	"internal/mcpserver":  14491,
 	"internal/rootbroker": 11995, // +6 (0.12.9): agent-task WORKTREE REPO form, consent for REPO (the broker cannot see /root/repos; the runner re-checks); +8 (P12): fixed diagnostic fields and class wiring in Codex session receipts; logic in internal/codexcoord.  +5 (0.12.8): agent consent checks a worktree as its repository (injectable lookup for the test); +3 (0.12.7): agent-task-cancel only stops units (-1), agent tasks in repository worktrees (+4, helper in internal/repopath); +2 (0.12.6): docker inspect over the Engine API (internal/dockerapi); +4 (0.12.5): systemctl show over D-Bus and docker ps over the Engine API (the clients live in internal/unitbus, internal/dockerapi); +6 (0.12.1): a silent exit-1 approved task explains itself (MCP-177); +8 (0.11.8): Face ID window check for project-release
 	"internal/executor":   10386, // -13 (0.12.5): fence evidence through unitbus.Bounded
 }
@@ -117,7 +117,7 @@ func TestMonolithsDoNotGrow(t *testing.T) {
 // so a stated or learned risk tolerance cannot lower a class.
 func TestPolicyNeverReadsMemory(t *testing.T) {
 	root := repoRoot(t)
-	for _, pkg := range []string{"policy", "approval", "trust", "protectedcore", "rootbroker", "executor", "tools/cloud", "tools/recovery", "tools/workyield", "tools/health", "tools/roottask", "brokerdocker", "hostevents", "gitobjects", "projectenv"} {
+	for _, pkg := range []string{"policy", "approval", "trust", "protectedcore", "rootbroker", "executor", "tools/cloud", "tools/forge", "tools/recovery", "tools/workyield", "tools/health", "tools/roottask", "brokerdocker", "hostevents", "gitobjects", "projectenv"} {
 		files, err := filepath.Glob(filepath.Join(root, "internal", pkg, "*.go"))
 		if err != nil || len(files) == 0 {
 			t.Fatalf("%s: no files (%v)", pkg, err)
