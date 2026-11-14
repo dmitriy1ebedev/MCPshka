@@ -64,6 +64,7 @@ func TestProtectedPathClassification(t *testing.T) {
 		"internal/approval/store.go",
 		"internal/deploy/deploy.go",
 		"internal/rootbroker/rootbroker.go",
+		"internal/tools/cloud/cloud_dispatch.go",
 		"internal/executor/worker.go",
 		"internal/cievidence/cievidence.go",
 		"internal/brokerclient/client.go",
