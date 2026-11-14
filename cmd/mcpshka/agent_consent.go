@@ -7,11 +7,16 @@ import (
 	"strings"
 
 	"mcpshka/internal/agents"
+	"mcpshka/internal/repopath"
 	"mcpshka/internal/roadmaprun"
 	"mcpshka/internal/rootbroker"
 )
 
 var checkAgentRootAdmission = rootbroker.RunAdminSession
+
+// worktreeRepo maps a task worktree to the repository the owner consented
+// to; consent names repositories only (tests swap it).
+var worktreeRepo = repopath.Worktree
 var newAgentTaskLease = func() (agents.TaskLease, error) {
 	auth, err := os.ReadFile("/etc/mcpshka/mcp-auth-header")
 	if err != nil {
@@ -26,6 +31,9 @@ func checkAgentAttempt(ctx context.Context, agent, path string) error {
 	session, owner := os.Getenv("MCPSHKA_AGENT_SESSION_ID"), os.Getenv("MCPSHKA_AGENT_OWNER")
 	if session == "" || owner == "" {
 		return errors.New("native_only: missing owner-approved runner session")
+	}
+	if repo := worktreeRepo(path); repo != "" {
+		path = repo
 	}
 	_, err := checkAgentRootAdmission(ctx, []string{"agent-admission", session, owner, path, agent})
 	return err
