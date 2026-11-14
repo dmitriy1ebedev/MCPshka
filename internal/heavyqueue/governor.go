@@ -35,8 +35,8 @@ func resourcesReady(now time.Time) (bool, string) {
 	if ok, why := homeReady(now); !ok {
 		return false, why
 	}
-	if avail := memAvailable(); avail >= 0 && avail < MinMemAvailable {
-		return false, fmt.Sprintf("low memory: %d MiB available (WAITING_RESOURCE)", avail>>20)
+	if mem := Memory(); mem.Low() {
+		return false, "low memory: " + mem.String() + " (WAITING_RESOURCE)"
 	}
 	var st syscall.Statfs_t
 	if syscall.Statfs(diskPath, &st) == nil {
@@ -73,20 +73,62 @@ func homeReady(now time.Time) (bool, string) {
 	return false, "home degraded: " + st.Reason + " (WAITING_RESOURCE)"
 }
 
-func memAvailable() int64 {
+// Mem is the host memory the governor decides on; -1 means unread.
+type Mem struct{ Available, SwapTotal, SwapFree int64 }
+
+// PauseBelow and ResumeAbove bound a running heavy job's memory pause
+// (internal/jobs): below the first it is frozen, above the second resumed.
+var (
+	PauseBelow  int64 = 250 << 20
+	ResumeAbove int64 = 400 << 20
+)
+
+// SwapFull: on H96 zram is nearly full most of the day, so a full swap alone
+// is normal; together with little RAM it means the next build thrashes.
+func (m Mem) SwapFull() bool { return m.SwapTotal > 0 && m.SwapFree*10 < m.SwapTotal }
+
+// Low holds new heavy work: below the floor, or near it with swap full.
+func (m Mem) Low() bool {
+	if m.Available < 0 {
+		return false
+	}
+	return m.Available < MinMemAvailable || (m.SwapFull() && m.Available < 2*MinMemAvailable)
+}
+
+func (m Mem) String() string {
+	s := fmt.Sprintf("%d MiB available", m.Available>>20)
+	if m.SwapTotal > 0 {
+		s += fmt.Sprintf(", swap %d%% used", 100-100*m.SwapFree/m.SwapTotal)
+	}
+	return s
+}
+
+// Memory reads /proc/meminfo (host_triage and the job pause use it too).
+func Memory() Mem {
+	m := Mem{Available: -1}
 	raw, err := os.ReadFile(memInfo)
 	if err != nil {
-		return -1
+		return m
 	}
 	for _, line := range strings.Split(string(raw), "\n") {
-		if v, ok := strings.CutPrefix(line, "MemAvailable:"); ok {
-			if f := strings.Fields(v); len(f) > 0 {
-				kb, _ := strconv.ParseInt(f[0], 10, 64)
-				return kb << 10
-			}
+		f := strings.Fields(line)
+		if len(f) < 2 {
+			continue
+		}
+		kb, err := strconv.ParseInt(f[1], 10, 64)
+		if err != nil {
+			continue
+		}
+		switch f[0] {
+		case "MemAvailable:":
+			m.Available = kb << 10
+		case "SwapTotal:":
+			m.SwapTotal = kb << 10
+		case "SwapFree:":
+			m.SwapFree = kb << 10
 		}
 	}
-	return -1
+	return m
 }
 
 // txRate is the uplink rate since the previous poll (0 until two samples

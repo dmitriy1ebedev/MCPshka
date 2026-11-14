@@ -103,6 +103,8 @@ type Job struct {
 	CPUQuotaPercent     int                 "json:\"cpu_quota_percent\""
 	ScopeUnit           string              "json:\"scope_unit,omitempty\""
 	ResourceViolation   string              "json:\"resource_violation,omitempty\""
+	Paused              string              `json:"paused,omitempty"`
+	PausedSeconds       int64               `json:"paused_seconds,omitempty"`
 
 	queueDone  chan struct{}
 	cmd        *exec.Cmd
@@ -119,6 +121,9 @@ type Job struct {
 	observed   bool
 	lastTicks  uint64
 	lastWrite  uint64
+
+	// Memory pause (jobs_pause.go).
+	pausedAt, pauseChecked, pauseCooldown time.Time
 }
 
 type Snapshot struct {
@@ -151,6 +156,8 @@ type Snapshot struct {
 	CPUQuotaPercent     int                 "json:\"cpu_quota_percent\""
 	ScopeUnit           string              "json:\"scope_unit,omitempty\""
 	ResourceViolation   string              "json:\"resource_violation,omitempty\""
+	Paused              string              `json:"paused,omitempty"`
+	PausedSeconds       int64               `json:"paused_seconds,omitempty"`
 	Process             *ProcessObservation "json:\"process,omitempty\""
 }
 
@@ -386,6 +393,7 @@ func (m *Manager) terminateJob(pid int, scopeUnit string, _ <-chan struct{}) {
 		terminateScope(scopeUnit, syscall.SIGTERM)
 	}
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	_ = syscall.Kill(-pid, syscall.SIGCONT) // a memory-paused group must see SIGTERM
 	go func() {
 		timer := time.NewTimer(time.Second)
 		defer timer.Stop()
@@ -433,6 +441,7 @@ func snapshot(j *Job) Snapshot {
 		MemoryLimitBytes: j.MemoryLimitBytes, CPUTimeLimitSeconds: j.CPUTimeLimitSeconds,
 		ProcessLimit: j.ProcessLimit, CPUQuotaPercent: j.CPUQuotaPercent,
 		ScopeUnit: j.ScopeUnit, ResourceViolation: j.ResourceViolation,
+		Paused: j.Paused, PausedSeconds: j.PausedSeconds,
 	}
 }
 
