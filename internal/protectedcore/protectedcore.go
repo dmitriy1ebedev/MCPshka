@@ -90,6 +90,7 @@ var components = []Component{
 			"internal/brokerdocker/",
 			"internal/tools/cloud/",
 			"internal/executor/",
+			"internal/gitobjects/",
 			"internal/cievidence/",
 			"internal/brokerclient/",
 			"packaging/native/install-broker.sh",

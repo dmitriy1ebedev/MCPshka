@@ -193,8 +193,8 @@ func protectedFastForward(ctx context.Context, root *os.Root, expected, candidat
 			return err
 		}
 		for _, link := range links {
-			if link.kind == "commit" {
-				todo = append(todo, link.oid)
+			if link.Kind == "commit" {
+				todo = append(todo, link.OID)
 			}
 		}
 		if len(todo) > protectedObjectCount {
