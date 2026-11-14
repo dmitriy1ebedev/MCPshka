@@ -148,12 +148,12 @@ const shipTestCommit = "0123456789abcdef0123456789abcdef01234567"
 
 func shipTestEnv(f *fakeConveyor, now *time.Time) shipEnv {
 	return shipEnv{
-		head:    func(context.Context, string, string) (string, error) { return strings.Repeat("e", 40), nil },
-		roadmap: func(string) (string, error) { return strings.Repeat("d", 64), nil },
-		active: func(_ context.Context, unit string) bool {
+		Head:    func(context.Context, string, string) (string, error) { return strings.Repeat("e", 40), nil },
+		Roadmap: func(string) (string, error) { return strings.Repeat("d", 64), nil },
+		Active: func(_ context.Context, unit string) bool {
 			return f.unitAlive && unit == "mcpshka-executor-"+strings.Repeat("3", 32)+".service"
 		},
-		unitState: func(_ context.Context, unit string) (string, error) {
+		UnitState: func(_ context.Context, unit string) (string, error) {
 			if unit != "mcpshka-executor-"+strings.Repeat("2", 32)+".service" {
 				f.t.Fatal("wrong evidence unit:", unit)
 			}
@@ -165,7 +165,7 @@ func shipTestEnv(f *fakeConveyor, now *time.Time) shipEnv {
 			}
 			return f.testState, nil
 		},
-		now: func() time.Time { *now = now.Add(time.Minute); return *now },
+		Now: func() time.Time { *now = now.Add(time.Minute); return *now },
 	}
 }
 
