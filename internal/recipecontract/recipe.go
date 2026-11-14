@@ -1,11 +1,14 @@
-package executor
+// Package recipecontract holds the wire identities shared by broker and pipeline runtime.
+package recipecontract
 
 import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"mcpshka/internal/executor"
 	"mcpshka/internal/failure"
+	"regexp"
 	"time"
 )
 
@@ -27,17 +30,19 @@ func EncodeRecipeExtras(paths []string, env map[string]string) string {
 	return "spec=" + base64.RawURLEncoding.EncodeToString(raw)
 }
 
+var idPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
 // RecipePrepareIdentity lets observers reconcile a lost preparation response
 // through existing executor status, without replaying preparation or launch.
-func RecipePrepareIdentity(bootstrapID string) (Pin, string, error) {
+func RecipePrepareIdentity(bootstrapID string) (executor.Pin, string, error) {
 	if !idPattern.MatchString(bootstrapID) {
-		return Pin{}, "", Hold(failure.PolicyDenied, "RECIPE_BOOTSTRAP_INVALID", "rootbroker.RecipePrepareIdentity", "recipe bootstrap identity invalid", nil)
+		return executor.Pin{}, "", executor.Hold(failure.PolicyDenied, "RECIPE_BOOTSTRAP_INVALID", "rootbroker.RecipePrepareIdentity", "recipe bootstrap identity invalid", nil)
 	}
 	derive := func(label string) string {
 		sum := sha256.Sum256([]byte("project-recipe-test-v1:" + bootstrapID + ":" + label))
 		return hex.EncodeToString(sum[:16])
 	}
-	return Pin{PermitID: derive("permit"), LeaseID: derive("lease"), ExecutionID: derive("execution"), Generation: 1}, derive("launch"), nil
+	return executor.Pin{PermitID: derive("permit"), LeaseID: derive("lease"), ExecutionID: derive("execution"), Generation: 1}, derive("launch"), nil
 }
 
 // RecipePrepareState describes scheduling only, never authority to launch.

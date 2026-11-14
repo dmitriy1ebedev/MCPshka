@@ -7,6 +7,7 @@ import (
 	"errors"
 	"maps"
 	"mcpshka/internal/budget"
+	"mcpshka/internal/recipecontract"
 	"os"
 	"os/exec"
 	"os/user"
@@ -45,10 +46,10 @@ func validateRecipePrepare(args []string) error {
 	return nil
 }
 
-type RecipeExtras = executor.RecipeExtras
+type RecipeExtras = recipecontract.RecipeExtras
 
 func EncodeRecipeExtras(paths []string, env map[string]string) string {
-	return executor.EncodeRecipeExtras(paths, env)
+	return recipecontract.EncodeRecipeExtras(paths, env)
 }
 
 func recipeTail(args []string) (RecipeExtras, []string, error) {
@@ -87,7 +88,7 @@ func recipePrepareTimeout(raw string) (int64, error) {
 }
 
 func RecipePrepareIdentity(bootstrapID string) (executor.Pin, string, error) {
-	return executor.RecipePrepareIdentity(bootstrapID)
+	return recipecontract.RecipePrepareIdentity(bootstrapID)
 }
 
 func recipePrepareServiceArgs(args []string) (string, []string, error) {
@@ -200,7 +201,7 @@ func runRecipePrepare(ctx context.Context, args []string) (result []byte, retErr
 	return json.Marshal(RecipePrepareState{State: "PREPARING", PermitID: p.PermitID, LaunchID: launch})
 }
 
-type RecipePrepareState = executor.RecipePrepareState
+type RecipePrepareState = recipecontract.RecipePrepareState
 
 func recipePreparationState(ctx context.Context, args []string, unit string) (RecipePrepareState, bool, error) {
 	p, launch, _ := RecipePrepareIdentity(args[1])
@@ -386,7 +387,7 @@ func RunRecipePrepareWorker(args []string) ([]byte, error) {
 	return m, err
 }
 
-const RecipePrepareDefault = executor.RecipePrepareDefault
+const RecipePrepareDefault = recipecontract.RecipePrepareDefault
 
 func prepareRecipeWorker(ctx context.Context, args []string) ([]byte, error) {
 	if err := recipeSourceClean(ctx, args[2], args[3]); err != nil {

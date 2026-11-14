@@ -3,7 +3,7 @@ package workbenchruntime
 import (
 	"encoding/base64"
 	"encoding/json"
-	"mcpshka/internal/executor"
+	"mcpshka/internal/recipecontract"
 	"reflect"
 	"testing"
 
@@ -36,7 +36,7 @@ func TestPipelineBindingPinsExtrasAndArtifacts(t *testing.T) {
 	b.Argv = []string{"make", "build"}
 	b.Artifacts = []string{"app.ipk"}
 	b.Bootstrap = bootstrap(b)
-	b.Pin, b.Launch, _ = executor.RecipePrepareIdentity(b.Bootstrap)
+	b.Pin, b.Launch, _ = recipecontract.RecipePrepareIdentity(b.Bootstrap)
 	raw, _ := json.Marshal(b)
 	if _, err := decode(raw); err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func TestPipelineBindingPinsExtrasAndArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var spec executor.RecipeExtras
+	var spec recipecontract.RecipeExtras
 	if json.Unmarshal(extra, &spec) != nil || spec.Stage != "package" || !reflect.DeepEqual(spec.Artifacts, b.Artifacts) {
 		t.Fatalf("lost pipeline fields: %s", extra)
 	}
