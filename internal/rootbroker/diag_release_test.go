@@ -76,3 +76,14 @@ func TestReverseDependencyPropertiesReadable(t *testing.T) {
 		t.Fatalf("error must name the property: %v", e)
 	}
 }
+
+// 14.11.2026: a DIAG build beside agent tests drove H96 to load 14 and the
+// home internet stalled; the build must yield CPU and wait for the queue.
+func TestDiagReleaseYieldsToNetworkAndQueues(t *testing.T) {
+	args := strings.Join(diagReleaseUnitArgs("mcpshka-diag-release-0-6-2", strings.Repeat("a", 40), "0.6.2"), " ")
+	for _, want := range []string{"--property=CPUWeight=20", "--property=IOWeight=10", "--property=Nice=10", "--property=IOSchedulingClass=idle"} {
+		if !strings.Contains(args, want) {
+			t.Fatal("diag release unit lacks", want, args)
+		}
+	}
+}
