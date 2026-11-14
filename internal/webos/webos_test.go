@@ -67,3 +67,31 @@ func TestPlanFromAnyIPKAndConfirm(t *testing.T) {
 		t.Fatal("old version confirmed")
 	}
 }
+
+func TestPlanFromPinnedExportDowngradeAndReceipt(t *testing.T) {
+	repo, store := t.TempDir(), t.TempDir()
+	os.MkdirAll(filepath.Join(repo, "webos"), 0o755)
+	pkg := filepath.Join(store, "out", "app-0.1.0.ipk")
+	os.MkdirAll(filepath.Dir(pkg), 0o700)
+	fakeIPK(t, pkg, "com.go2rtc.pip", "0.1.0")
+	p, want, err := PlanFrom(repo, "192.168.0.146", "out/app-0.1.0.ipk", pkg, true)
+	if err != nil {
+		t.Skip(err) // host without /usr/bin/python3
+	}
+	if p.Inputs[1] != pkg || !strings.Contains(p.Args[2], `os.environ['MCPSHKA_WEBOS_ALLOW_DOWNGRADE']="0.1.0"`) || !strings.Contains(p.Args[2], `os.environ['MCPSHKA_WEBOS_IPK']="`+pkg+`"`) {
+		t.Fatalf("export and downgrade must be pinned in the approved plan: %+v", p)
+	}
+	if p, _, _ := PlanFrom(repo, "192.168.0.146", "out/app-0.1.0.ipk", pkg, false); !strings.Contains(p.Args[2], `os.environ['MCPSHKA_WEBOS_ALLOW_DOWNGRADE']=""`) {
+		t.Fatal("downgrade allowed without the owner's flag")
+	}
+	if _, _, err := PlanFrom(repo, "192.168.0.146", "out/other.ipk", pkg, false); err == nil {
+		t.Fatal("file of another name accepted")
+	}
+	receipt := `{"app_id": "com.go2rtc.pip", "state": "VERIFIED_ON_TV", "version": "0.1.0"}` + "\n" + `{"state": "LAUNCH_ACKNOWLEDGED_NOT_VIDEO_VERIFIED"}`
+	if got, ok := Confirm(receipt, want); !ok || got.Version != "0.1.0" {
+		t.Fatalf("installer receipt not confirmed: %+v", got)
+	}
+	if _, ok := Confirm(`{"app_id": "com.go2rtc.pip", "state": "REFUSED", "version": "0.1.0"}`, want); ok {
+		t.Fatal("refused receipt confirmed")
+	}
+}

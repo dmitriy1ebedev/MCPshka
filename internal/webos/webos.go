@@ -91,15 +91,29 @@ func IPKInfo(path string) (AppInfo, error) {
 	}
 }
 
-// Plan pins the project's own installer (webos/install.py) and the IPK, and
-// returns the app id and version the TV must report afterwards.
+// Plan pins the project's own installer (webos/install.py) and the repo's IPK.
 func Plan(repo, ip, ipk string) (rootbroker.ApprovedPlan, AppInfo, error) {
+	return PlanFrom(repo, ip, ipk, "", false)
+}
+
+// PlanFrom pins the project's own installer and the IPK file pkg (default
+// repo/ipk; a sealed pipeline export otherwise), and returns the app id and
+// version the TV must report afterwards. The installer learns the pinned file
+// and an owner-approved downgrade from MCPSHKA_WEBOS_IPK and
+// MCPSHKA_WEBOS_ALLOW_DOWNGRADE (=the target version), besides the legacy
+// module globals IPK/APP_ID.
+func PlanFrom(repo, ip, ipk, pkg string, allowDowngrade bool) (rootbroker.ApprovedPlan, AppInfo, error) {
 	clean := filepath.Clean(ipk)
 	if !ipRe.MatchString(ip) || !filepath.IsAbs(repo) || ipk == "" || filepath.IsAbs(ipk) || clean != ipk || strings.HasPrefix(clean, "..") || !strings.HasSuffix(ipk, ".ipk") {
 		return rootbroker.ApprovedPlan{}, AppInfo{}, errors.New("need an absolute repo, the TV's IPv4 and a repo-relative .ipk")
 	}
 	webosDir := filepath.Join(repo, "webos")
-	pkg := filepath.Join(repo, ipk)
+	if pkg == "" {
+		pkg = filepath.Join(repo, ipk)
+	}
+	if !filepath.IsAbs(pkg) || filepath.Base(pkg) != filepath.Base(ipk) {
+		return rootbroker.ApprovedPlan{}, AppInfo{}, errors.New("package file must be the absolute path of the named .ipk")
+	}
 	want, err := IPKInfo(pkg)
 	if err != nil {
 		return rootbroker.ApprovedPlan{}, want, err
@@ -111,7 +125,11 @@ func Plan(repo, ip, ipk string) (rootbroker.ApprovedPlan, AppInfo, error) {
 	// One line (approved_task args carry no newlines): the installer's own
 	// flow with its IPK and app id swapped, then the app's appinfo.json read
 	// back from the TV.
-	code := fmt.Sprintf(`import sys;D=%q;IP=%q;sys.path.insert(0,D);sys.argv=['install.py',IP];import install as m;m.IPK=%q;m.APP_ID=%q;m.main();r=m.ssh(IP,m.key_path(IP),'cat /media/developer/apps/usr/palm/applications/'+m.APP_ID+'/appinfo.json');print(%q+' '.join((r.stdout or '').split()))`, webosDir, ip, pkg, want.ID, marker)
+	down := ""
+	if allowDowngrade {
+		down = want.Version
+	}
+	code := fmt.Sprintf(`import os,sys;D=%q;IP=%q;os.environ['MCPSHKA_WEBOS_IPK']=%q;os.environ['MCPSHKA_WEBOS_ALLOW_DOWNGRADE']=%q;sys.path.insert(0,D);sys.argv=['install.py',IP];import install as m;m.IPK=%q;m.APP_ID=%q;rc=m.main();rc and sys.exit(rc);(lambda r:print(%q+' '.join((r.stdout or '').split())))(m.ssh(IP,m.key_path(IP),'cat /media/developer/apps/usr/palm/applications/'+m.APP_ID+'/appinfo.json')) if hasattr(m,'key_path') else None`, webosDir, ip, pkg, down, pkg, want.ID, marker)
 	plan := rootbroker.ApprovedPlan{
 		Executable: py,
 		Args:       []string{"-I", "-c", code},
@@ -131,12 +149,24 @@ func Plan(repo, ip, ipk string) (rootbroker.ApprovedPlan, AppInfo, error) {
 // DevModeEndpoint is the TV's Developer Mode SSH port.
 func DevModeEndpoint(ip string) string { return net.JoinHostPort(ip, "9922") }
 
-// Confirm reads the TV's appinfo from the task output.
+// Confirm reads the TV's appinfo from the task output: the legacy readback
+// marker, or an installer's own receipt line ({"app_id","version","state":
+// "VERIFIED_ON_TV"|"INSTALLED_READBACK"}) read back from the TV.
 func Confirm(output string, want AppInfo) (AppInfo, bool) {
 	var got AppInfo
 	i := strings.LastIndex(output, marker)
 	if i < 0 {
-		return got, false
+		for _, line := range strings.Split(output, "\n") {
+			var r struct {
+				AppID   string `json:"app_id"`
+				Version string `json:"version"`
+				State   string `json:"state"`
+			}
+			if json.Unmarshal([]byte(strings.TrimSpace(line)), &r) == nil && (r.State == "VERIFIED_ON_TV" || r.State == "INSTALLED_READBACK") {
+				got = AppInfo{ID: r.AppID, Version: r.Version}
+			}
+		}
+		return got, got.ID != "" && got.ID == want.ID && got.Version == want.Version
 	}
 	line, _, _ := strings.Cut(output[i+len(marker):], "\n")
 	if json.Unmarshal([]byte(line), &got) != nil {

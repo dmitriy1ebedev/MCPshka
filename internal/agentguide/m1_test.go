@@ -66,3 +66,22 @@ func TestReleaseGuideAutoreleasePreferredAndSafeguarded(t *testing.T) {
 		}
 	}
 }
+
+// 14.11: ChatGPT spent half an hour on "I will not bypass" around an IPK the
+// pipeline had built; the guide must route a dead end, not invite deliberation.
+func TestRulesActFirstWithoutBypassTalk(t *testing.T) {
+	rules, _ := Read("rules")
+	for _, need := range []string{"**Делай сразу.**", "next_safe_action", "allow_downgrade", "webos_deploy", "открыта MCP-NNN"} {
+		if !strings.Contains(rules, need) {
+			t.Fatal("rules lack", need)
+		}
+	}
+	for _, bad := range []string{"не обходить", "Не обходи", "ради обхода"} {
+		if strings.Contains(rules, bad) {
+			t.Fatal("prohibition wording invites deliberation:", bad)
+		}
+	}
+	if !strings.Contains(DevelopmentInstructions, "делай сразу") {
+		t.Fatal("server instructions lack the act-first line")
+	}
+}
