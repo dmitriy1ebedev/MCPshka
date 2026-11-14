@@ -378,6 +378,7 @@ def upgrade(check_only):
         prepare_heavy_queue()
         record(work,"HELPER_SEALED")
         swapped=False
+        home_priority_started=False
         try:
             for s in reversed(SERVICES):
                 command("/usr/bin/systemctl","stop",s)
@@ -391,6 +392,10 @@ def upgrade(check_only):
             replace(TARGETS[1],images[1])
             replace(TARGETS[0],images[0])
             set_broker_resources()
+            if sha(read(TARGETS[1],owner=0)) != p["broker_sha256"]:
+                raise ValueError("foreign broker before priority installation: HOLD")
+            home_priority_started=True
+            command(str(TARGETS[1]), "home-priority", "--startup")
             for s in SERVICES:
                 command("/usr/bin/systemctl","start",s)
             health(p["version"])
@@ -408,6 +413,10 @@ def upgrade(check_only):
             return {"state":"SUCCEEDED","version":p["version"],"operation_id":p["operation_id"]}
         except BaseException:
             try:
+                if home_priority_started:
+                    if sha(read(TARGETS[1],owner=0)) != p["broker_sha256"]:
+                        raise ValueError("foreign broker before priority rollback: HOLD")
+                    command(str(TARGETS[1]), "home-priority", "--rollback")
                 if swapped:
                     for i,k in ((0,"controller"),(1,"broker")):
                         if sha(read(TARGETS[i],owner=0)) not in (p[k+"_sha256"],p["current_"+k+"_sha256"]):
@@ -511,6 +520,7 @@ def explicit_rollback():
                 command("/usr/bin/systemctl","stop",service)
             if any(active(x) for x in SERVICES):
                 raise ValueError("previous writer still alive: HOLD")
+            command(str(TARGETS[1]), "home-priority", "--rollback")
             replace(TARGETS[1],past[1])
             replace(TARGETS[0],past[0])
             for target,raw,current,previous in (

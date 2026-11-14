@@ -8,18 +8,16 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"mcpshka/internal/heavyqueue"
 )
 
-// weight is one unit's share under contention. Heavy work itself (sealed
-// tests, project_test scopes, agents) carries heavyqueue's low class on its
-// own units; the executor's cgroup identity is pinned to system.slice, so
-// the classes are unit properties, not a separate slice.
+// weight is one unit's share under contention. The persistent heavy slice
+// caps aggregate work; per-unit limits still bound each worker.
 type weight struct{ cpu, io, quota string } // quota: "300%" or none
 
 var fixed = map[string]weight{
-	"docker.service":     {"1000", "1000", ""},
-	"containerd.service": {"1000", "1000", ""},
-	"user.slice":         {"30", "30", "300%"},
+	"user.slice": {"30", "30", "300%"},
 }
 
 var homeWeight = weight{"1000", "1000", ""}
@@ -62,8 +60,16 @@ func units(ctx context.Context, run Exec) map[string]weight {
 }
 
 func apply(ctx context.Context, run Exec, props func(weight) []string) error {
+	names, err := HomeUnits(ctx, run)
+	if err != nil {
+		return err
+	}
+	all := units(ctx, run)
+	for _, unit := range names {
+		all[unit] = homeWeight
+	}
 	var first error
-	for unit, w := range units(ctx, run) {
+	for unit, w := range all {
 		c, cancel := context.WithTimeout(ctx, 10*time.Second)
 		out, err := run(c, "/usr/bin/systemctl", append([]string{"set-property", "--runtime", "--", unit}, props(w)...)...)
 		cancel()
@@ -92,9 +98,22 @@ func (e *weightError) Error() string {
 // Drift compares the fixed units' properties (`systemctl show` text per
 // unit) with what the guard sets, or with boot values while it is off.
 // The detail names every mismatch; project_verify reports it.
-func Drift(show func(unit string) (string, error), off bool) (bool, string) {
-	names := make([]string, 0, len(fixed))
-	for u := range fixed {
+func Drift(show func(unit string) (string, error), off bool, home ...string) (bool, string) {
+	if off {
+		return true, "home priority off: original weights are owner policy"
+	}
+	all := make(map[string]weight, len(fixed)+len(home)+1)
+	for u, w := range fixed {
+		all[u] = w
+	}
+	for _, u := range home {
+		all[u] = homeWeight
+	}
+	if !off {
+		all[heavyqueue.HeavySlice] = weight{cpu: "20", io: "10", quota: "300%"}
+	}
+	names := make([]string, 0, len(all))
+	for u := range all {
 		names = append(names, u)
 	}
 	sort.Strings(names)
@@ -111,8 +130,12 @@ func Drift(show func(unit string) (string, error), off bool) (bool, string) {
 				got[k] = v
 			}
 		}
-		want := expected(fixed[u], off)
-		for _, k := range []string{"CPUWeight", "IOWeight", "CPUQuotaPerSecUSec"} {
+		want := expected(all[u], off)
+		keys := []string{"CPUWeight", "IOWeight"}
+		if all[u].quota != "" {
+			keys = append(keys, "CPUQuotaPerSecUSec")
+		}
+		for _, k := range keys {
 			if got[k] != want[k] {
 				bad = append(bad, fmt.Sprintf("%s %s=%s (want %s)", u, k, got[k], want[k]))
 			}

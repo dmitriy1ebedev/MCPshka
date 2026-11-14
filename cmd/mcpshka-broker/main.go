@@ -29,6 +29,13 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "home-priority":
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if err := homeguard.Command(ctx, os.Args[2:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 	case "storage-request":
 		raw, err := rootbroker.RunStorageRequest(os.Stdin)
 		if err != nil {
