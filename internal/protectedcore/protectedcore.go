@@ -92,6 +92,7 @@ var components = []Component{
 			"internal/tools/knowledgetools/",
 			"internal/tools/ownerautomation/",
 			"internal/tools/networktools/",
+			"internal/tools/orchestration/",
 			"internal/tools/adminops/",
 			"internal/tools/hostops/",
 			"internal/tools/fstools/",

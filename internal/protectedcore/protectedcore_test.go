@@ -70,6 +70,7 @@ func TestProtectedPathClassification(t *testing.T) {
 		"internal/tools/knowledgetools/local.go",
 		"internal/tools/ownerautomation/browser_tools.go",
 		"internal/tools/networktools/network.go",
+		"internal/tools/orchestration/agents.go",
 		"internal/tools/adminops/session.go",
 		"internal/tools/hostops/tools_service.go",
 		"internal/tools/fstools/fs.go",
