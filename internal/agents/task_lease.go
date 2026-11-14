@@ -46,6 +46,9 @@ type taskDiagnosticError struct {
 func (e *taskDiagnosticError) Error() string { return e.text }
 func (e *taskDiagnosticError) Unwrap() error { return e.cause }
 
+// attemptGone proves the attempt unit ended; a variable for tests.
+var attemptGone = attemptEnded
+
 // RunWithTaskLease is called only after the root broker rechecks owner consent.
 // The root runner holds the credential and lends it to one bounded attempt.
 func RunWithTaskLease(ctx context.Context, agent, path, prompt, report string, lease TaskLease, run taskRun) (tail string, resultErr error) {
@@ -80,9 +83,13 @@ func RunWithTaskLease(ctx context.Context, agent, path, prompt, report string, l
 	// Cleanup uses only this task's credential and original key. A live or
 	// unverified child retains authority; quota cannot schedule its successor.
 	defer func() {
+		// MCP-186: an unknown attempt keeps the lease only while its unit may
+		// still write; once systemd shows the unit gone, the lease goes back.
 		if errors.Is(resultErr, errAttemptUnknown) {
-			resultErr = errors.Join(resultErr, save("unknown"))
-			return
+			if gone, err := attemptGone(context.WithoutCancel(ctx), task.id); err != nil || !gone {
+				resultErr = errors.Join(resultErr, save("unknown"))
+				return
+			}
 		}
 		if err := save("releasing"); err != nil {
 			resultErr = errors.Join(errAttemptUnknown, resultErr, err)

@@ -54,12 +54,13 @@ func (l *taskLeaseFixture) Release(_ context.Context, path, token, key string) e
 	return nil
 }
 func TestTaskLeaseOwnsAttemptAndCleansOnlyVerifiedExit(t *testing.T) {
-	for _, mode := range []string{"ok", "quota", "failed", "unit-unknown", "release-unknown", "admission-unknown", "admission-refused"} {
+	for _, mode := range []string{"ok", "quota", "failed", "unit-unknown", "unit-gone", "release-unknown", "admission-unknown", "admission-refused"} {
 		t.Run(mode, func(t *testing.T) {
-			oldDir, oldQueue := taskDir, taskHeavyQueue
-			t.Cleanup(func() { taskDir, taskHeavyQueue = oldDir, oldQueue })
+			oldDir, oldQueue, oldGone := taskDir, taskHeavyQueue, attemptGone
+			t.Cleanup(func() { taskDir, taskHeavyQueue, attemptGone = oldDir, oldQueue, oldGone })
 			taskDir = t.TempDir()
 			taskHeavyQueue = heavyqueue.Queue{Dir: t.TempDir(), Poll: time.Millisecond, Ready: func() (bool, string) { return true, "" }}
+			attemptGone = func(context.Context, string) (bool, error) { return mode == "unit-gone", nil }
 			id, path := "1234567890abcdef", t.TempDir()
 			if err := os.WriteFile(filepath.Join(taskDir, id+".prompt"), []byte("owner task"), 0600); err != nil {
 				t.Fatal(err)
@@ -88,7 +89,7 @@ func TestTaskLeaseOwnsAttemptAndCleansOnlyVerifiedExit(t *testing.T) {
 						runErr = &QuotaError{Agent: Codex, Reset: time.Now().Add(time.Hour)}
 					case "failed":
 						runErr = errors.New("attempt failed borrowed-private-token")
-					case "unit-unknown":
+					case "unit-unknown", "unit-gone":
 						runErr = errors.Join(&QuotaError{Agent: Codex, Reset: time.Now().Add(time.Hour)}, errAttemptUnknown)
 					}
 					return "borrowed-private-token tail", runErr
@@ -105,6 +106,8 @@ func TestTaskLeaseOwnsAttemptAndCleansOnlyVerifiedExit(t *testing.T) {
 				want = "failed"
 			case "unit-unknown":
 				want, state, releases = "unknown", "unknown", 0
+			case "unit-gone": // MCP-186: the unit ended, the lease goes back
+				want, state = "unknown", "released"
 			case "release-unknown":
 				want, state = "unknown", "unknown"
 			case "admission-unknown":
@@ -127,8 +130,9 @@ func TestTaskLeaseHeartbeatStopsAndNeverReleasesUnverifiedAttempt(t *testing.T) 
 	for _, lost := range []bool{false, true} {
 		t.Run(map[bool]string{false: "ok", true: "heartbeat-lost"}[lost], func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				oldDir, oldQueue := taskDir, taskHeavyQueue
-				t.Cleanup(func() { taskDir, taskHeavyQueue = oldDir, oldQueue })
+				oldDir, oldQueue, oldGone := taskDir, taskHeavyQueue, attemptGone
+				t.Cleanup(func() { taskDir, taskHeavyQueue, attemptGone = oldDir, oldQueue, oldGone })
+				attemptGone = func(context.Context, string) (bool, error) { return false, nil }
 				taskDir = t.TempDir()
 				taskHeavyQueue = heavyqueue.Queue{Dir: t.TempDir(), Poll: time.Millisecond, Ready: func() (bool, string) { return true, "" }}
 				const id = "0123456789abcdef"
