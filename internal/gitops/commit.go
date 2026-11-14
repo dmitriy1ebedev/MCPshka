@@ -3,6 +3,7 @@ package gitops
 import (
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -28,11 +29,20 @@ var integratedRoot = "/root/repos/mcpshka"
 // whose client refuses raw git can still check in a reviewed change. The
 // caller holds the project lease; nothing outside files is committed.
 func (s *Service) Commit(path string, files []string, message string) (CommitResult, error) {
+	return s.CommitChanges(path, files, nil, message)
+}
+
+// CommitChanges also removes the delete paths from the working tree and
+// commits their removal, so a client without raw git or rm can delete a file
+// (14.11: README removal failed with «pathspec did not match»). A listed
+// file already gone from the working tree is committed as a deletion.
+func (s *Service) CommitChanges(path string, files, deletes []string, message string) (CommitResult, error) {
 	root, err := s.RepoRoot(path)
 	if err != nil {
 		return CommitResult{}, err
 	}
 	msg := strings.TrimSpace(message)
+	files = append(append([]string{}, files...), deletes...)
 	if len(files) == 0 || len(files) > 200 || msg == "" || len(msg) > 4000 {
 		return CommitResult{}, errors.New("commit needs 1..200 files and a 1..4000 byte message")
 	}
@@ -54,6 +64,17 @@ func (s *Service) Commit(path string, files []string, message string) (CommitRes
 			return CommitResult{}, errors.New("MCPshka main moves only through integration_ship: commit on a work branch (worktree), then ship it")
 		}
 	}
+	for _, f := range deletes {
+		info, err := os.Lstat(filepath.Join(root, f))
+		if err == nil && info.IsDir() {
+			return CommitResult{}, fmt.Errorf("delete %q is a directory: list its files", f)
+		}
+		if err == nil {
+			if err = os.Remove(filepath.Join(root, f)); err != nil {
+				return CommitResult{}, err
+			}
+		}
+	}
 	changed, err := git(append([]string{"status", "--porcelain", "--"}, files...)...)
 	if err != nil {
 		return CommitResult{}, err
@@ -62,8 +83,23 @@ func (s *Service) Commit(path string, files []string, message string) (CommitRes
 		return CommitResult{}, errors.New("none of the files has changes")
 	}
 	// --only commits just these paths even if other paths are staged.
-	if _, err = git(append([]string{"add", "--"}, files...)...); err != nil {
-		return CommitResult{}, err
+	var present, gone []string
+	for _, f := range files {
+		if _, err := os.Lstat(filepath.Join(root, f)); err == nil {
+			present = append(present, f)
+		} else {
+			gone = append(gone, f)
+		}
+	}
+	if len(present) > 0 {
+		if _, err = git(append([]string{"add", "--"}, present...)...); err != nil {
+			return CommitResult{}, err
+		}
+	}
+	if len(gone) > 0 {
+		if _, err = git(append([]string{"rm", "-q", "--cached", "--ignore-unmatch", "--"}, gone...)...); err != nil {
+			return CommitResult{}, err
+		}
 	}
 	if _, err = git(append([]string{"commit", "-q", "--only", "-m", msg, "--"}, files...)...); err != nil {
 		return CommitResult{}, err

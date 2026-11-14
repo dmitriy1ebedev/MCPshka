@@ -46,3 +46,41 @@ func TestCommitOnlyListedFiles(t *testing.T) {
 		t.Fatal("commit without changes accepted")
 	}
 }
+
+// 14.11: a client without rm/raw git must be able to delete a file, and a
+// file already removed (worktree or index) commits as a deletion.
+func TestCommitDeletesFiles(t *testing.T) {
+	root := t.TempDir()
+	run := func(args ...string) string {
+		c := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		c.Dir = root
+		out, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %s", args, out)
+		}
+		return string(out)
+	}
+	run("init", "-q")
+	for _, f := range []string{"README.md", "old.txt", "gone.txt", "keep.txt"} {
+		os.WriteFile(filepath.Join(root, f), []byte(f), 0o644)
+	}
+	run("add", "-A")
+	run("commit", "-qm", "seed")
+	os.Remove(filepath.Join(root, "old.txt")) // removed in the worktree only
+	run("rm", "-q", "gone.txt")               // removed and staged already
+	s := New(&policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}})
+	res, err := s.CommitChanges(root, []string{"old.txt", "gone.txt"}, []string{"README.md"}, "drop docs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := run("ls-tree", "--name-only", "HEAD")
+	if strings.TrimSpace(tree) != "keep.txt" || len(res.Commit) != 40 {
+		t.Fatalf("tree after delete: %q", tree)
+	}
+	if _, err := os.Stat(filepath.Join(root, "README.md")); !os.IsNotExist(err) {
+		t.Fatal("delete did not remove the file from the worktree")
+	}
+	if _, err := s.CommitChanges(root, nil, []string{"keep.txt/.."}, "bad"); err == nil {
+		t.Fatal("unclean delete path accepted")
+	}
+}
