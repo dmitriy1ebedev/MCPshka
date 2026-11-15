@@ -82,7 +82,7 @@ func TestReverseDependencyPropertiesReadable(t *testing.T) {
 // home internet stalled; the build must yield CPU and wait for the queue.
 func TestDiagReleaseYieldsToNetworkAndQueues(t *testing.T) {
 	args := strings.Join(diagprovider.ReleaseUnitArgs("mcpshka-diag-release-0-6-2", strings.Repeat("a", 40), "0.6.2"), " ")
-	for _, want := range []string{"--property=CPUWeight=20", "--property=IOWeight=10", "--property=Nice=10", "--property=IOSchedulingClass=idle"} {
+	for _, want := range []string{"--property=Slice=mcpshka-heavy.slice", "--property=CPUWeight=20", "--property=IOWeight=10", "--property=Nice=10", "--property=IOSchedulingClass=idle"} {
 		if !strings.Contains(args, want) {
 			t.Fatal("diag release unit lacks", want, args)
 		}

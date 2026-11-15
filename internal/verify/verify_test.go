@@ -54,6 +54,12 @@ func testVerifier(t *testing.T) (*Service, string) {
 
 	p := &policy.Policy{AllowedWorkdirs: []string{base}, DeniedCommands: map[string]struct{}{}}
 	run := func(_ context.Context, name string, args ...string) ([]byte, error) {
+		if name == "systemctl" && len(args) > 0 && args[0] == "list-units" {
+			return []byte("docker.service loaded active running\ncontainerd.service loaded active running\n"), nil
+		}
+		if name == "systemctl" && len(args) == 3 && args[2] == "mcpshka-heavy.slice" {
+			return []byte("CPUWeight=20\nIOWeight=10\nCPUQuotaPerSecUSec=3s\n"), nil
+		}
 		if name == "systemctl" && len(args) == 3 && args[0] == "show" && args[2] == "mcpshka-broker.service" {
 			return []byte("CPUQuotaPerSecUSec=1s\nCPUWeight=400\nIOWeight=400\nTasksMax=96\n"), nil
 		}

@@ -65,7 +65,7 @@ func validateExecutor(args []string) error {
 // Outer proc masking conflicts with unprivileged bubblewrap proc mount.
 // The trusted bootstrap has no CAP_SYS_ADMIN; user code gets private proc and no caps.
 func executorUnitArgs(permitID, launchID string) []string {
-	return []string{"--quiet", "--no-block", "--unit=mcpshka-executor-" + launchID + ".service", "--property=Type=exec", "--property=Restart=no", "--property=KillMode=control-group", "--property=RuntimeMaxSec=180s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=512M", "--property=CPUQuota=25%", "--property=TasksMax=32", "--property=UMask=0077", "--property=NoNewPrivileges=yes", "--property=RestrictSUIDSGID=no", "--property=User=root", "--property=Group=root", "--property=PrivateNetwork=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=ProtectSystem=strict", "--property=ProtectHome=yes", "--property=ProtectControlGroups=yes", "--property=ProtectKernelModules=yes", "--property=CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_KILL", "--property=AmbientCapabilities=CAP_SETUID CAP_SETGID", "--property=ReadWritePaths=" + executor.AuthorityRoot + " " + heavyqueue.Directory, "--property=BindPaths=" + executor.AuthorityRoot + "/workspaces/" + permitID + ":" + executor.WorkspaceMountPath, executorHelper, "executor-worker", permitID, launchID}
+	return heavyqueue.HeavyUnitArgs([]string{"--quiet", "--no-block", "--unit=mcpshka-executor-" + launchID + ".service", "--property=Type=exec", "--property=Restart=no", "--property=KillMode=control-group", "--property=RuntimeMaxSec=180s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=512M", "--property=CPUQuota=25%", "--property=TasksMax=32", "--property=UMask=0077", "--property=NoNewPrivileges=yes", "--property=RestrictSUIDSGID=no", "--property=User=root", "--property=Group=root", "--property=PrivateNetwork=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=ProtectSystem=strict", "--property=ProtectHome=yes", "--property=ProtectControlGroups=yes", "--property=ProtectKernelModules=yes", "--property=CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_KILL", "--property=AmbientCapabilities=CAP_SETUID CAP_SETGID", "--property=ReadWritePaths=" + executor.AuthorityRoot + " " + heavyqueue.Directory, "--property=BindPaths=" + executor.AuthorityRoot + "/workspaces/" + permitID + ":" + executor.WorkspaceMountPath, executorHelper, "executor-worker", permitID, launchID})
 }
 func runExecutor(ctx context.Context, args []string) (result []byte, retErr error) {
 	budget := time.Duration(0)
@@ -280,10 +280,8 @@ func moduleTestUnitArgs(permitID, launchID string) []string {
 			args[i] = "--property=TasksMax=256"
 		}
 	}
-	// Insert the scratch bind and background priority before the helper and
-	// its fixed arguments: H96 services keep CPU and IO; the test just waits.
+	// Insert the scratch bind before the helper and its fixed arguments.
 	tail := len(args) - 4
-	extra := []string{"--property=BindPaths=" + executor.ModuleScratchRoot + "/" + permitID + ":" + executor.ScratchMountPath,
-		"--property=Nice=19", "--property=IOSchedulingClass=idle", "--property=CPUWeight=20", "--property=IOWeight=10"}
+	extra := []string{"--property=BindPaths=" + executor.ModuleScratchRoot + "/" + permitID + ":" + executor.ScratchMountPath}
 	return append(args[:tail:tail], append(extra, args[tail:]...)...)
 }

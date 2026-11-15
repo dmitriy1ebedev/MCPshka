@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"mcpshka/internal/codexcoord"
+	"mcpshka/internal/heavyqueue"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -227,7 +228,7 @@ func runAdminCodexSession(ctx context.Context, args []string) (CodexSessionResul
 }
 
 func codexSessionServiceArgs(id string) []string {
-	return []string{"--unit=" + codexSessionUnit(id), "--collect", "--quiet", "--no-block",
+	return heavyqueue.HeavyUnitArgs([]string{"--unit=" + codexSessionUnit(id), "--collect", "--quiet", "--no-block",
 		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
 		"--property=RuntimeMaxSec=40s", "--property=MemoryMax=128M", "--property=CPUQuota=50%", "--property=TasksMax=16",
 		"--property=NoNewPrivileges=yes", "--property=PrivateDevices=yes", "--property=PrivateNetwork=yes",
@@ -236,7 +237,7 @@ func codexSessionServiceArgs(id string) []string {
 		// Peer /proc/exe verification needs ptrace-read against the privileged daemon.
 		"--property=ReadWritePaths=" + taskRoot, "--property=CapabilityBoundingSet=CAP_SYS_PTRACE", "--property=RestrictAddressFamilies=AF_UNIX",
 		"--property=RestrictNamespaces=yes", "--property=ProtectKernelTunables=yes", "--property=ProtectKernelModules=yes", "--property=ProtectControlGroups=yes",
-		"/usr/local/libexec/mcpshka-broker", "codex-session-worker", id}
+		"/usr/local/libexec/mcpshka-broker", "codex-session-worker", id})
 }
 
 type codexClientResult struct {

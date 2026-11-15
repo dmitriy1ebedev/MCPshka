@@ -17,7 +17,7 @@ func TestBuildScopedCommandUsesHardCgroupProperties(t *testing.T) {
 		t.Fatalf("path=%q want=%q", cmd.Path, systemdRunPath)
 	}
 	for _, want := range []string{
-		"--scope",
+		"--scope", "--property=Slice=mcpshka-heavy.slice",
 		"--collect",
 		"--unit=mcpshka-job-abc-1.scope",
 		"--property=MemoryMax=268435456",

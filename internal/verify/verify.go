@@ -202,9 +202,6 @@ func (s *Service) Verify(ctx context.Context, path, expectedVersion string) (Res
 			result.ExternalConnectivityOK = result.ExternalConnectivityOK && check.OK
 			continue
 		}
-		if check.Name == "home_priority" {
-			continue
-		}
 		result.OK = result.OK && check.OK
 	}
 	return result, nil

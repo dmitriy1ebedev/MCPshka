@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"mcpshka/internal/heavyqueue"
 	"os"
 	"os/exec"
 	"strconv"
@@ -14,8 +15,7 @@ import (
 	"mcpshka/internal/unitbus"
 )
 
-// systemctl reads unit evidence over the bus when the query is a plain
-// show, the same text and 8 KiB budget either way.
+// systemctl reads plain show queries over the bus with the same 8 KiB budget.
 func systemctl(ctx context.Context, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -95,14 +95,12 @@ func processTicks(pid int) (uint64, error) {
 	return n, nil
 }
 
-// SystemdFence is usable only by the root-owned controller. It never accepts a
-// caller-selected PID, unit, cgroup or command: identity comes from registration.
-// Missing evidence fails closed, including already stopped units after lost
-// replies. Durable reconciliation must separately resolve those cases.
+// SystemdFence takes registered identities only. Missing evidence fails closed;
+// already stopped units after lost replies require durable reconciliation.
 type SystemdFence struct{}
 
 func (SystemdFence) StopAndVerify(ctx context.Context, id string, i Identity) error {
-	if os.Geteuid() != 0 || !idPattern.MatchString(id) || !validIdentity(i) || i.Cgroup != "/system.slice/mcpshka-executor-"+id+".service" {
+	if os.Geteuid() != 0 || !idPattern.MatchString(id) || !validIdentity(i) || !heavyqueue.ExecutorCgroupMatches(i.Cgroup, id) {
 		return ErrHold
 	}
 	boot, e := readSmall("/proc/sys/kernel/random/boot_id")

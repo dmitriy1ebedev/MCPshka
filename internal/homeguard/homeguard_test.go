@@ -64,6 +64,9 @@ func TestWeightsCoverHomeContainersAndConsoles(t *testing.T) {
 	var calls []string
 	run := func(_ context.Context, name string, args ...string) ([]byte, error) {
 		calls = append(calls, strings.Join(args, " "))
+		if args[0] == "list-units" {
+			return []byte("docker.service loaded active running\ncontainerd.service loaded active running\n"), nil
+		}
 		if args[0] == "inspect" && args[len(args)-1] == "zigbee2mqtt" {
 			return []byte(id + "\n"), nil
 		}
@@ -108,6 +111,9 @@ func TestResetAndDrift(t *testing.T) {
 	var calls []string
 	run := func(_ context.Context, name string, args ...string) ([]byte, error) {
 		calls = append(calls, strings.Join(args, " "))
+		if args[0] == "list-units" {
+			return []byte("docker.service loaded active running\ncontainerd.service loaded active running\n"), nil
+		}
 		return nil, nil
 	}
 	if err := Reset(context.Background(), run); err != nil {
@@ -118,16 +124,17 @@ func TestResetAndDrift(t *testing.T) {
 		t.Fatalf("reset:\n%s", all)
 	}
 	live := map[string]string{
-		"docker.service":     "CPUWeight=1000\nIOWeight=1000\nCPUQuotaPerSecUSec=infinity\n",
-		"containerd.service": "CPUWeight=1000\nIOWeight=1000\nCPUQuotaPerSecUSec=infinity\n",
-		"user.slice":         "CPUWeight=30\nIOWeight=30\nCPUQuotaPerSecUSec=3s\n",
+		"mcpshka-heavy.slice": "CPUWeight=20\nIOWeight=10\nCPUQuotaPerSecUSec=3s\n",
+		"docker.service":      "CPUWeight=1000\nIOWeight=1000\nCPUQuotaPerSecUSec=infinity\n",
+		"containerd.service":  "CPUWeight=1000\nIOWeight=1000\nCPUQuotaPerSecUSec=infinity\n",
+		"user.slice":          "CPUWeight=30\nIOWeight=30\nCPUQuotaPerSecUSec=3s\n",
 	}
 	show := func(u string) (string, error) { return live[u], nil }
 	if ok, d := Drift(show, false); !ok {
 		t.Fatal(d)
 	}
-	if ok, d := Drift(show, true); ok || !strings.Contains(d, "user.slice CPUWeight=30 (want [not set])") {
-		t.Fatalf("off with weights left must drift: %s", d)
+	if ok, d := Drift(show, true); !ok || !strings.Contains(d, "off") {
+		t.Fatalf("off uses original owner policy: %s", d)
 	}
 	live["user.slice"] = "CPUWeight=100\nIOWeight=30\nCPUQuotaPerSecUSec=3s\n"
 	if ok, d := Drift(show, false); ok || !strings.Contains(d, "user.slice CPUWeight=100 (want 30)") {

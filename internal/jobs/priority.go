@@ -8,5 +8,5 @@ func heavyJobPriority(command string, args []string, opts StartOptions) bool {
 
 func lowPriorityCommand(command string, args []string) (string, []string) {
 	// Scope units inherit process scheduling; apply it inside the scope before exec.
-	return "/usr/bin/ionice", append([]string{"-c", "3", "/usr/bin/nice", "-n", "19", "--", command}, args...)
+	return "/usr/bin/ionice", append([]string{"-c", "3", "/usr/bin/nice", "-n", "10", "--", command}, args...)
 }

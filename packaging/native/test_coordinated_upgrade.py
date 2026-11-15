@@ -98,7 +98,12 @@ class PairedUpgradeTests(unittest.TestCase):
                               ("new-gate",b"gate-new"),("new-guarded",b"guarded-new")):
                 (root/name).write_bytes(data)
             statuses={x:True for x in m.SERVICES}
+            home_calls=[]
             def fake_command(*args):
+                if args[1] == "home-priority":
+                    self.assertEqual(targets[1].read_bytes(), b"broker-new")
+                    home_calls.append(args[2])
+                    self.assertFalse(any(statuses.values()))
                 if args[1] == "is-active":
                     if not statuses[args[-1]]: raise RuntimeError("not active")
                 elif args[1] == "stop": statuses[args[-1]]=False
@@ -141,6 +146,7 @@ class PairedUpgradeTests(unittest.TestCase):
                 self.assertEqual(m.journal_status(plan)["state"],"SUCCEEDED")
                 self.assertEqual(m.explicit_rollback()["state"],"ROLLED_BACK")
                 self.assertFalse((root/"mcpshka-broker.service.d"/"90-mcpshka-release-resources.conf").exists())
+                self.assertEqual(home_calls, ["--startup", "--rollback"])
                 self.assertEqual([p.read_bytes() for p in targets],[b"controller-old",b"broker-old"])
                 self.assertEqual(m.explicit_rollback()["state"],"ROLLED_BACK")
 
@@ -156,7 +162,11 @@ class PairedUpgradeTests(unittest.TestCase):
                               ("new-gate",b"gate-new"),("new-guarded",b"guarded-new")):
                 (root/name).write_bytes(data)
             live={x:True for x in m.SERVICES}
+            home_calls=[]
             def command(*a):
+                if a[1]=="home-priority":
+                    self.assertEqual(targets[1].read_bytes(), b"broker-new")
+                    home_calls.append(a[2])
                 if a[1]=="is-active":
                     if not live[a[-1]]:raise RuntimeError("not active")
                 elif a[1]=="stop":live[a[-1]]=False
@@ -189,6 +199,7 @@ class PairedUpgradeTests(unittest.TestCase):
                 stack.enter_context(mock.patch.object(m,"health",side_effect=fail_new))
                 stack.enter_context(mock.patch.object(m.os,"geteuid",return_value=0))
                 with self.assertRaisesRegex(RuntimeError,"rollback verified"):m.upgrade(False)
+                self.assertEqual(home_calls, ["--startup", "--rollback"])
                 self.assertEqual([p.read_bytes() for p in targets],[b"controller-old",b"broker-old"])
                 self.assertTrue(list((root/"coordinated-upgrades"/plan["operation_id"]).glob("*ROLLED_BACK.json")))
                 self.assertFalse((root/"mcpshka-broker.service.d"/"90-mcpshka-release-resources.conf").exists())

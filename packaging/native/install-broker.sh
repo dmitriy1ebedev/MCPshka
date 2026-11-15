@@ -157,6 +157,7 @@ mv -f "$config_tmp" "$BROKER_CONFIG"
 install -o root -g root -m 0644 "$UNIT_SOURCE" "$unit_tmp"
 mv -f "$unit_tmp" "$UNIT_TARGET"
 systemctl daemon-reload
+"$BROKER_TARGET" home-priority --startup
 systemctl enable mcpshka-broker.service >/dev/null
 systemctl restart mcpshka-broker.service
 systemctl --quiet is-active mcpshka-broker.service

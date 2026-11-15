@@ -163,7 +163,7 @@ func integrationAdminServiceArgs(args []string) (string, []string, error) {
 		"--property=AmbientCapabilities=CAP_SETUID CAP_SETGID",
 		network[1], "--property=RestrictNamespaces=yes",
 		"--property=ProtectKernelTunables=yes", "--property=ProtectKernelModules=yes", "--property=ProtectControlGroups=yes")
-	return unit, append(command, worker...), nil
+	return unit, heavyqueue.HeavyUnitArgs(append(command, worker...)), nil
 }
 
 func runIntegrationAdmin(ctx context.Context, args []string) ([]byte, error) {

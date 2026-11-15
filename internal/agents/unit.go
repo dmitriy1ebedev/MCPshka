@@ -3,6 +3,7 @@ package agents
 import (
 	"context"
 	"errors"
+	"mcpshka/internal/heavyqueue"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,14 +67,14 @@ func attemptUnitArgs(id, runner, dir string, command []string) ([]string, error)
 		return nil, errors.New("invalid task attempt identity")
 	}
 	lim := attemptLimit(command[0])
-	return append([]string{"--unit=mcpshka-agent-task-" + id, "--collect", "--wait", "--pipe", "--quiet",
+	return heavyqueue.HeavyUnitArgs(append([]string{"--unit=mcpshka-agent-task-" + id, "--collect", "--wait", "--pipe", "--quiet",
 		"--property=Type=exec", "--property=User=root", "--property=Group=root",
 		"--property=BindsTo=mcpshka-agent-task-runner-" + runner + ".service",
 		"--property=RuntimeMaxSec=10800s", "--property=KillMode=control-group",
 		"--property=MemoryMax=" + lim.max, "--property=MemoryHigh=" + lim.high, "--property=MemorySwapMax=" + lim.swap, "--property=TasksMax=512",
-		"--property=CPUWeight=20", "--property=IOWeight=10", "--property=CPUQuota=150%", "--property=Nice=10", "--working-directory=" + dir,
+		"--property=CPUQuota=150%", "--working-directory=" + dir,
 		"--setenv=HOME=/root", "--setenv=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
-		"--setenv=GOMAXPROCS=2", "--setenv=GOFLAGS=-p=1", "--setenv=GOMEMLIMIT=768MiB", "--"}, command...), nil
+		"--setenv=GOMAXPROCS=2", "--setenv=GOFLAGS=-p=1", "--setenv=GOMEMLIMIT=768MiB", "--"}, command...)), nil
 }
 
 // P31.6: each agent CLI gets its own memory envelope on the 3.7 GB H96, so

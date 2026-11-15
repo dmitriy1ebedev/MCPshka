@@ -131,7 +131,7 @@ func (c *Controller) read(ctx context.Context, p Pin) (Snapshot, []byte, error) 
 				return Snapshot{}, nil, Hold(failure.FencedUnknown, "ABANDONED_STATE_INVALID", "controller.read", "abandoned launch is not fenced", nil)
 			}
 		case "REGISTERED", "FENCED":
-			if l.Identity == nil || !validIdentity(*l.Identity) || l.Identity.Cgroup != "/system.slice/mcpshka-executor-"+l.ID+".service" {
+			if l.Identity == nil || !validIdentity(*l.Identity) || !heavyqueue.ExecutorCgroupMatches(l.Identity.Cgroup, l.ID) {
 				return Snapshot{}, nil, Hold(failure.FencedUnknown, "LAUNCH_IDENTITY_INVALID", "controller.read", "launch identity unverified", nil)
 			}
 		default:
@@ -243,13 +243,12 @@ func (c *Controller) CompleteFence(ctx context.Context, p Pin) error {
 	})
 }
 func validIdentity(i Identity) bool {
-	return regexp.MustCompile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$").MatchString(i.BootID) && idPattern.MatchString(i.InvocationID) && i.PID > 0 && i.StartTicks > 0 && i.CgroupDevice > 0 && i.CgroupInode > 0 && regexp.MustCompile("^/system.slice/mcpshka-executor-[0-9a-f]{32}\\.service$").MatchString(i.Cgroup)
+	return heavyqueue.ValidBootID(i.BootID) && idPattern.MatchString(i.InvocationID) && i.PID > 0 && i.StartTicks > 0 && i.CgroupDevice > 0 && i.CgroupInode > 0 && heavyqueue.ValidExecutorCgroup(i.Cgroup)
 }
 
-// Register is called only by the trusted launcher while worker execution is
-// still gated. Late registration remains accounted for during revocation.
+// Register gates worker execution and accounts for late registration during revocation.
 func (c *Controller) Register(ctx context.Context, p Pin, id string, i Identity) error {
-	if !idPattern.MatchString(id) || !validIdentity(i) || i.Cgroup != "/system.slice/mcpshka-executor-"+id+".service" {
+	if !idPattern.MatchString(id) || !validIdentity(i) || !heavyqueue.ExecutorCgroupMatches(i.Cgroup, id) {
 		return Hold(failure.PolicyDenied, "REGISTRATION_IDENTITY_INVALID", "controller.Register", "registration: invalid launch identity", nil)
 	}
 	return c.change(ctx, p, func(s *Snapshot) error {

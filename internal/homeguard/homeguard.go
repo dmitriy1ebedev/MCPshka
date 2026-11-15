@@ -1,11 +1,10 @@
 // Package homeguard keeps the home ahead of heavy work (BUG-20261109-1:
 // Zigbee2MQTT died under a go test run outside MCPshka limits). The root
 // broker runs it: every minute it probes Zigbee2MQTT and MQTT and writes
-// heavyqueue.HomeStatusFile, so the heavy queue holds new heavy work while the
-// home is degraded; every five minutes it sets runtime CPU/IO weights — home
-// containers and Docker high, user.slice (AI consoles) low with a 3-core cap
-// (priority.go). Runtime properties vanish on reboot; /etc/mcpshka/home-priority-off
-// turns it all off and puts the boot values back.
+// heavyqueue.HomeStatusFile, holding new heavy work while home is degraded.
+// Coordinated upgrades install backed-up systemd policy; the broker refreshes
+// runtime weights every five minutes. The off switch restores runtime weights;
+// the home-priority --rollback command also restores persistent files.
 package homeguard
 
 import (
@@ -62,7 +61,7 @@ func Run(ctx context.Context, logf func(error)) {
 		if _, err := os.Stat(OffFile); err != nil {
 			reset = false
 			if time.Since(lastWeights) >= 5*time.Minute {
-				if err := Weights(ctx, hostExec); err != nil {
+				if err := RuntimePolicy(ctx, hostExec, BackupFile, false); err != nil {
 					logf(err)
 				}
 				lastWeights = time.Now()
@@ -85,12 +84,13 @@ func Run(ctx context.Context, logf func(error)) {
 		} else {
 			os.Remove(heavyqueue.HomeStatusFile)
 			// The off switch is also the rollback: the weights go back to
-			// what the units had at boot, once, without waiting for a reboot.
+			// their saved values, once, without waiting for a reboot.
 			if !reset {
-				if err := Reset(ctx, hostExec); err != nil {
+				if err := RuntimePolicy(ctx, hostExec, BackupFile, true); err != nil {
 					logf(err)
+				} else {
+					reset, lastWeights = true, time.Time{}
 				}
-				reset, lastWeights = true, time.Time{}
 			}
 		}
 		select {

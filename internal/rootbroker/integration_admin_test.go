@@ -99,7 +99,7 @@ func TestModuleTestUnitBindsScratchAndYieldsToTheHost(t *testing.T) {
 	text := strings.Join(args, "\n")
 	for _, want := range []string{"BindPaths=" + executor.ModuleScratchRoot + "/" + permit + ":" + executor.ScratchMountPath,
 		"BindPaths=" + executor.AuthorityRoot + "/workspaces/" + permit + ":" + executor.WorkspaceMountPath,
-		"Nice=19", "IOSchedulingClass=idle", "RuntimeMaxSec=25200s", "MemoryMax=1600M", "CPUQuota=200%", "PrivateNetwork=yes"} {
+		"Nice=10", "IOSchedulingClass=idle", "RuntimeMaxSec=25200s", "MemoryMax=1600M", "CPUQuota=200%", "PrivateNetwork=yes"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("module unit missing %q", want)
 		}
