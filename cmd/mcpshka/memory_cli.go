@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"mcpshka/internal/issues"
 	"mcpshka/internal/memory"
 )
 
@@ -35,6 +36,10 @@ func memoryCommand(ctx context.Context, name string, args []string) {
 	}
 	if name == "memory-brief" {
 		if line := memory.Brief(ctx, dir); line != "" {
+			fmt.Println(line)
+		}
+		// P29.N3: the night review of the problem cards, one line.
+		if line := issues.NightBrief(issues.ReadNight(issues.NightPath(issueRegistry)), time.Now()); line != "" {
 			fmt.Println(line)
 		}
 		return
@@ -161,3 +166,6 @@ func fetchNavec(ctx context.Context, dir string) (string, error) {
 	}
 	return file, err
 }
+
+// issueRegistry is the server's card registry (issuetools.New StatePath).
+const issueRegistry = "/var/lib/mcpshka/issues/issues.json"
