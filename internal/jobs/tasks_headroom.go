@@ -42,6 +42,10 @@ func TasksHeadroom() (current, limit int, ok bool) {
 		return 0, 0, false
 	}
 	dir := filepath.Join(cgroupRoot, path)
+	if filepath.Base(dir) == "server" {
+		// Delegated split (cgroup.go): the service limit sits one level up.
+		dir = filepath.Dir(dir)
+	}
 	read := func(name string) (int, bool) {
 		b, err := os.ReadFile(filepath.Join(dir, name))
 		if err != nil {

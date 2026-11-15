@@ -64,6 +64,14 @@ func NewFromEnvironment() (*jobs.Manager, *filesystem.Service, func(), error) {
 		if err := manager.EnableSystemdScopes(); err != nil {
 			return nil, nil, nil, fmt.Errorf("enable per-job systemd scopes: %w", err)
 		}
+	} else {
+		// P5.3: heavy jobs leave the server's own CPU share (Delegate=yes).
+		heavy, err := manager.EnableDelegatedCgroup()
+		result := "heavy jobs in " + heavy
+		if err != nil {
+			result = "not delegated, heavy jobs share the service cgroup: " + err.Error()
+		}
+		_ = logger.Log(audit.Event{Type: "job_cgroup", Result: result})
 	}
 	files := filesystem.NewWithAudit(p, logger)
 	stopReaper := manager.StartReaper(10*time.Minute, 24*time.Hour)

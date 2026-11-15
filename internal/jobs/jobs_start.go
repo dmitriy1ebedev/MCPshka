@@ -367,7 +367,11 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		return Snapshot{}, errors.New("job manager is shutting down")
 	}
 	mayHaveStarted = true
-	if err := cmd.Start(); err != nil {
+	start := cmd.Start
+	if dir := m.heavyCgroup; dir != "" && heavyJobPriority(command, args, opts) {
+		start = func() error { return startInCgroup(cmd, dir) }
+	}
+	if err := start(); err != nil {
 		if m.starting > 0 {
 			m.starting--
 		}

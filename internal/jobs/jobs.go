@@ -199,6 +199,7 @@ type Manager struct {
 	defaultProcessLimit int
 	clockTicksPerSecond uint64
 	scopeEnabled        bool
+	heavyCgroup         string // delegated heavy/ cgroup, P5.3
 	approvals           *approval.Store
 	closing             bool
 	database            *statestore.DB
