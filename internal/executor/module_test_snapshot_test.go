@@ -221,12 +221,6 @@ func TestModuleScratchBusySerializesWholeModuleTests(t *testing.T) {
 	}
 }
 
-func TestEscapeModulePathUsesCacheCaseEncoding(t *testing.T) {
-	if got := escapeModulePath("github.com/BurntSushi/TOML"); got != "github.com/!burnt!sushi/!t!o!m!l" {
-		t.Fatal(got)
-	}
-}
-
 func TestIntegrationEvidenceAcceptsOnlyExactTestProfiles(t *testing.T) {
 	module := Manifest{Purpose: ModuleTestPurpose, Source: &SourceSnapshot{Package: moduleTestPackage}}
 	spec := RunSpec{Profile: ModuleTestProfile, Command: append([]string(nil), moduleTestCommand...), WorkspaceDevice: 1, WorkspaceInode: 1}

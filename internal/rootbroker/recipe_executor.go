@@ -191,7 +191,7 @@ func runRecipePrepare(ctx context.Context, args []string) (result []byte, retErr
 		return nil, err
 	}
 	// MCP-197: the offline sandbox copies modules only from the trusted cache.
-	_ = warmGoModules(ctx, args[2], args[3])
+	warmGoModules(ctx, args[2], args[3])
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	stderr := &limitedBuffer{limit: 4096}

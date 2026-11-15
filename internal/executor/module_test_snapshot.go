@@ -1,16 +1,15 @@
 package executor
 
 import (
-	"bufio"
 	"context"
 	"fmt"
 	"io"
 	"io/fs"
+	"mcpshka/internal/gomodcache"
 	"mcpshka/internal/snapshotfiles"
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -26,7 +25,7 @@ const (
 	ModuleTestProfile = "module-test-v1"
 	// Root's Go module cache, populated only by root builds verified against
 	// the checksum database. The prepare unit binds it read-only.
-	ModuleCacheRoot = "/root/.local/share/go/pkg/mod"
+	ModuleCacheRoot = gomodcache.Root
 	moduleDepsDir   = ".gomodcache"
 	// Disk-backed per-permit GOCACHE/TMPDIR; tmpfs would spend host RAM.
 	ModuleScratchRoot = AuthorityRoot + "/scratch"
@@ -42,11 +41,6 @@ const (
 var moduleCacheSource = ModuleCacheRoot
 
 var moduleTestCommand = []string{"go", "test", "-p", "1", "-count=1", "./..."}
-
-// Module paths and versions are bounded before they name cache entries; the
-// cache root itself is opened with os.Root, so traversal cannot escape it.
-var modulePathPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._~/-]{0,250}$`)
-var moduleVersionPattern = regexp.MustCompile(`^v[0-9A-Za-z.+-]{1,120}$`)
 
 // PrepareModuleTest seals committed module inputs for the integration gate.
 // It never runs Go tooling on the source; the sandboxed worker does.
@@ -73,58 +67,18 @@ func snapshotLimits(pkg string) (int, int64) {
 	return 10000, 64 << 20
 }
 
-// escapeModulePath applies the module cache case encoding (!x for X).
-func escapeModulePath(p string) string {
-	var b strings.Builder
-	for _, r := range p {
-		if r >= 'A' && r <= 'Z' {
-			b.WriteByte('!')
-			b.WriteRune(r + ('a' - 'A'))
-			continue
-		}
-		b.WriteRune(r)
-	}
-	return b.String()
-}
-
-type moduleRef struct{ path, version string }
-
 // goSumModules reads only the committed go.sum already materialized in base.
-func goSumModules(base *os.Root) ([]moduleRef, error) {
+func goSumModules(base *os.Root) ([]gomodcache.Ref, error) {
 	f, err := base.Open("go.sum")
 	if err != nil {
 		return nil, ErrHold
 	}
 	defer f.Close()
-	seen := map[moduleRef]bool{}
-	out := []moduleRef{}
-	scanner := bufio.NewScanner(io.LimitReader(f, 1<<20))
-	for scanner.Scan() {
-		fields := strings.Fields(scanner.Text())
-		if len(fields) == 0 {
-			continue
-		}
-		if len(fields) != 3 || !strings.HasPrefix(fields[2], "h1:") {
-			return nil, ErrHold
-		}
-		version := strings.TrimSuffix(fields[1], "/go.mod")
-		lower := strings.ToLower(fields[0])
-		if !modulePathPattern.MatchString(lower) || strings.Contains(fields[0], "..") || strings.Contains(fields[0], "//") || !moduleVersionPattern.MatchString(version) {
-			return nil, ErrHold
-		}
-		ref := moduleRef{fields[0], version}
-		if !seen[ref] {
-			seen[ref] = true
-			out = append(out, ref)
-		}
-		if len(out) > 2000 {
-			return nil, ErrHold
-		}
-	}
-	if scanner.Err() != nil {
+	refs, err := gomodcache.ParseSum(f)
+	if err != nil {
 		return nil, ErrHold
 	}
-	return out, nil
+	return refs, nil
 }
 
 type moduleCopyBudget struct {
@@ -159,14 +113,14 @@ func copyModuleDeps(ctx context.Context, base *os.Root, cacheRoot string) error 
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		esc := escapeModulePath(ref.path)
+		esc := gomodcache.Escape(ref.Path)
 		download := path.Join("cache", "download", esc, "@v")
 		for _, ext := range []string{".mod", ".info", ".ziphash"} {
-			if err := copyModuleFile(cache, base, path.Join(download, ref.version+ext), budget); err != nil {
+			if err := copyModuleFile(cache, base, path.Join(download, ref.Version+ext), budget); err != nil {
 				return err
 			}
 		}
-		if err := copyModuleTree(ctx, cache, base, esc+"@"+ref.version, budget); err != nil {
+		if err := copyModuleTree(ctx, cache, base, esc+"@"+ref.Version, budget); err != nil {
 			return err
 		}
 	}
