@@ -193,13 +193,21 @@ func NightBrief(r NightReport, now time.Time) string {
 	return line
 }
 
-// NightDue: the window is 02:00–06:00 local, once per local day, on a quiet
-// host (load below 0.5 per CPU); the review itself is light, so the last
-// hour of the window runs it anyway rather than skip the night.
+const (
+	nightStartHour = 22
+	nightEndHour   = 6
+)
+
+// NightDue runs once per local night, starting in the evening, on a quiet
+// host (load below 0.5 per CPU); the last hour runs even on a busy host.
 func NightDue(now time.Time, last time.Time, loadPerCPU float64) bool {
 	h := now.Hour()
-	if h < 2 || h >= 6 || (loadPerCPU >= 0.5 && h < 5) {
+	if (h < nightStartHour && h >= nightEndHour) || (loadPerCPU >= 0.5 && h != nightEndHour-1) {
 		return false
 	}
-	return last.IsZero() || last.Local().Format("2006-01-02") != now.Format("2006-01-02")
+	start := time.Date(now.Year(), now.Month(), now.Day(), nightStartHour, 0, 0, 0, now.Location())
+	if h < nightEndHour {
+		start = start.AddDate(0, 0, -1)
+	}
+	return last.IsZero() || last.Before(start)
 }

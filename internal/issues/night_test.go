@@ -70,14 +70,42 @@ func TestNightReviewAppendsOnlyOnChange(t *testing.T) {
 }
 
 func TestNightDue(t *testing.T) {
-	at := func(h int) time.Time { return time.Date(2026, 11, 16, h, 10, 0, 0, time.Local) }
-	if NightDue(at(1), time.Time{}, 0) || NightDue(at(6), time.Time{}, 0) {
-		t.Fatal("outside the window")
+	loc, err := time.LoadLocation("Europe/Moscow")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if NightDue(at(3), time.Time{}, 2) || !NightDue(at(5), time.Time{}, 2) {
-		t.Fatal("busy host: wait, last hour runs anyway")
-	}
-	if !NightDue(at(3), at(3).Add(-24*time.Hour), 0) || NightDue(at(4), at(3), 0) {
-		t.Fatal("once per night")
+	at := func(day, h, m int) time.Time { return time.Date(2026, 11, day, h, m, 0, 0, loc) }
+	for _, c := range []struct {
+		name string
+		now  time.Time
+		last time.Time
+		load float64
+		want bool
+	}{
+		{"21:59", at(16, 21, 59), time.Time{}, 0, false},
+		{"22:00", at(16, 22, 0), time.Time{}, 0, true},
+		{"23:30", at(16, 23, 30), time.Time{}, 0, true},
+		{"00:00", at(17, 0, 0), time.Time{}, 0, true},
+		{"03:00", at(17, 3, 0), time.Time{}, 0, true},
+		{"05:59", at(17, 5, 59), time.Time{}, 0, true},
+		{"06:00", at(17, 6, 0), time.Time{}, 0, false},
+		{"12:00", at(17, 12, 0), time.Time{}, 0, false},
+		{"busy evening", at(16, 23, 30), time.Time{}, 2, false},
+		{"busy morning", at(17, 3, 0), time.Time{}, 2, false},
+		{"last hour starts", at(17, 5, 0), time.Time{}, 2, true},
+		{"busy last hour", at(17, 5, 59), time.Time{}, 2, true},
+		{"repeat evening", at(16, 23, 30), at(16, 22, 0), 0, false},
+		{"repeat after midnight", at(17, 3, 0), at(16, 23, 30).UTC(), 0, false},
+		{"repeat morning", at(17, 5, 59), at(17, 3, 0), 2, false},
+		{"previous night", at(17, 3, 0), at(16, 3, 0), 0, true},
+		{"new night same date", at(17, 22, 0), at(17, 3, 0), 0, true},
+		{"before start", at(17, 3, 0), at(16, 21, 59), 0, true},
+		{"year boundary", time.Date(2027, 1, 1, 3, 0, 0, 0, loc), time.Date(2026, 12, 31, 22, 0, 0, 0, loc), 0, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := NightDue(c.now, c.last, c.load); got != c.want {
+				t.Fatalf("NightDue(%v, %v, %v) = %v, want %v", c.now, c.last, c.load, got, c.want)
+			}
+		})
 	}
 }
