@@ -20,6 +20,8 @@ import (
 const UnitRoot = "/etc/systemd/system"
 const BackupFile = "/var/lib/mcpshka-executor/home-priority/backup.json"
 const homeDropIn = "50-gateway-priority.conf"
+
+const serverDelegate = "mcpshka.service.d/50-mcpshka-delegate.conf"
 const homeText = "[Service]\nCPUWeight=1000\nIOWeight=1000\n"
 const sliceText = "[Unit]\nDescription=MCPshka heavy work\n[Slice]\nCPUWeight=20\nIOWeight=10\nCPUQuota=300%\n"
 
@@ -70,6 +72,8 @@ func desiredFiles(names []string) map[string]string {
 	out := map[string]string{
 		heavyqueue.HeavySlice:                   sliceText,
 		"user.slice.d/50-mcpshka-priority.conf": "[Slice]\nCPUWeight=30\nIOWeight=30\nCPUQuota=300%\n",
+		// P5.3: the server splits its own cgroup into server/ and heavy/ (jobs/cgroup.go).
+		serverDelegate: "[Service]\nDelegate=yes\nProtectControlGroups=no\n",
 	}
 	for _, u := range names {
 		out[u+".d/"+homeDropIn] = homeText
@@ -251,7 +255,7 @@ func Install(ctx context.Context, run Exec, root, state string, rollback bool) e
 }
 
 func validPriorityPath(rel string) bool {
-	if rel == heavyqueue.HeavySlice || rel == "user.slice.d/50-mcpshka-priority.conf" {
+	if rel == heavyqueue.HeavySlice || rel == "user.slice.d/50-mcpshka-priority.conf" || rel == serverDelegate {
 		return true
 	}
 	u, tail, ok := strings.Cut(rel, ".d/")
