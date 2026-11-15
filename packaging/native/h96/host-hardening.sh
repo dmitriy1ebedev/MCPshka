@@ -4,15 +4,20 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 
-# 1. Журнал на диске: Armbian каждые 15 мин переводит journald в RAM (relinquish-var).
-S=/usr/lib/armbian/armbian-truncate-logs
-if [ -f "$S" ] && ! dpkg-divert --list "$S" | grep -q .; then
-  dpkg-divert --local --rename --divert "$S.armbian" --add "$S"
-fi
-if [ -f "$S.armbian" ]; then
-  sed 's|^\(\s*\)journalctl --relinquish-var.*|\1: # H96: relinquish-var отключён — журнал на диске|' "$S.armbian" > "$S"
-  chmod 755 "$S"; bash -n "$S"
-fi
+# 1. Журнал на диске: Armbian переводит journald в RAM (relinquish-var) из двух мест —
+#    truncate-logs (каждые 15 мин) и ramlog write (раз в сутки, cron.daily). После
+#    ramlog journald пишет в /run до ребута: 15.11 при отключении света пропали
+#    00:57–14:57 (truncate-logs не возвращает журнал на диск, пока /run непуст).
+for S in /usr/lib/armbian/armbian-truncate-logs /usr/lib/armbian/armbian-ramlog; do
+  if [ -f "$S" ] && ! dpkg-divert --list "$S" | grep -q .; then
+    dpkg-divert --local --rename --divert "$S.armbian" --add "$S"
+  fi
+  if [ -f "$S.armbian" ]; then
+    sed 's|^\(\s*\)journalctl --relinquish-var.*|\1: # H96: relinquish-var отключён — журнал на диске|' "$S.armbian" > "$S"
+    chmod 755 "$S"; bash -n "$S"
+    ! grep -q '^\s*journalctl --relinquish-var' "$S"
+  fi
+done
 journalctl --flush
 
 # 2. earlyoom вместо зависания: ядро без PSI, OOM-killer молчит, пока жив своп.

@@ -406,14 +406,16 @@ func memoryProblem(why string) TriageProblem {
 var journalRoot = "/"
 
 // volatileJournal: /var/log/journal exists (persistent wanted) but journald
-// writes to /run — the day's log dies with the next freeze (MCP-159).
+// writes to /run — the day's log dies with the next freeze or power loss.
+// After relinquish-var the old system.journal stays on disk, untouched, so
+// only the runtime file decides: journald removes it on every flush (15.11:
+// armbian-ramlog left 00:57–14:57 in RAM while the disk file looked fine).
 func volatileJournal() (TriageProblem, bool) {
-	persistent, _ := filepath.Glob(filepath.Join(journalRoot, "var/log/journal/*/system.journal"))
 	volatile, _ := filepath.Glob(filepath.Join(journalRoot, "run/log/journal/*/system.journal"))
-	if _, err := os.Stat(filepath.Join(journalRoot, "var/log/journal")); err != nil || len(persistent) > 0 || len(volatile) == 0 {
+	if _, err := os.Stat(filepath.Join(journalRoot, "var/log/journal")); err != nil || len(volatile) == 0 {
 		return TriageProblem{}, false
 	}
-	return TriageProblem{Severity: "warning", Kind: "journal", Subject: "systemd-journald", Evidence: "/var/log/journal exists but the journal lives in /run (volatile): logs are lost on reboot", Note: "something ran journalctl --relinquish-var (armbian-truncate-logs); journalctl --flush moves it back"}, true
+	return TriageProblem{Severity: "warning", Kind: "journal", Subject: "systemd-journald", Evidence: "/var/log/journal exists but journald writes to /run (volatile): logs are lost on reboot or power loss", Note: "something ran journalctl --relinquish-var (armbian-truncate-logs or armbian-ramlog; packaging/native/h96/host-hardening.sh disables both); journalctl --flush moves it back"}, true
 }
 
 // Findings converts problems for the card sentinel (issues.FileFindings).
