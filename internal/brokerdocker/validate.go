@@ -26,6 +26,10 @@ func Validate(cfg Scope, args []string) error {
 			}
 			return nil
 		}
+	case "mdns":
+		if len(args) == 2 && args[1] == "go2rtc" && slices.Contains(cfg.Read, args[1]) {
+			return nil
+		}
 	case "inspect":
 		if len(args) == 4 && args[1] == "--format" && ValidContainer(args[3]) && slices.Contains(cfg.Read, args[3]) && safeDockerTemplate(args[2]) {
 			return nil

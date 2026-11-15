@@ -38,6 +38,9 @@ func attachSelfHealTriage(ctx context.Context, out *HostTriageResult, s *selfhea
 	}
 	summary := summarizeSelfHeal(st)
 	out.LastSelfHeal = summary.Last
+	if c := st.Containers["go2rtc"]; c.Failure == "go2rtc LAN mDNS socket missing" && c.Fingerprint != "" && c.Phase != "recovered" {
+		out.Problems = append(out.Problems, TriageProblem{Severity: "critical", Kind: "container-mdns", Subject: "go2rtc", Evidence: c.Failure + ": " + c.Phase, Action: &TriageAction{Tool: "self_heal_status", Approval: "none"}})
+	}
 	for i, p := range out.Problems {
 		if p.Kind == "container" && strings.HasPrefix(st.Containers[p.Subject].Phase, "escalated") {
 			out.Problems[i].Action = &TriageAction{Tool: "self_heal_status", Approval: "none"}

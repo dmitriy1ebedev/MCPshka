@@ -85,6 +85,23 @@ rollback reset it. A nonzero `exited` container qualifies immediately only with
 an explicit restart policy other than `no`. Clean exits, empty/`no` restart
 policies on stopped containers and Docker's own restart loops are left alone.
 
+For host-networked `go2rtc`, the same loop also checks the primary private IPv4
+address on the lowest-metric active default-route interface. The broker reads
+`/proc/net/udp` and the go2rtc PID's socket inodes: a wildcard, Tailscale or
+another process's socket does not count as `LAN-IP:5353`. A missing socket
+qualifies two minutes after container startup; all go2rtc repairs have a durable
+15-minute cooldown, in addition to the hourly limit and one-attempt-per-episode
+rule. Recovery requires the LAN socket, even if Docker reports healthy.
+Missing LAN addresses, unreadable process evidence and changed PID/start identity
+stay unknown and cannot clear a failure or prove recovery.
+
+Enable this with the existing self-heal switch and `go2rtc` in both Docker read
+and restart allowlists; no new service or setting is needed. The bounded
+`docker mdns go2rtc` broker observation is read-only and permits no other target.
+Persistent mDNS failures appear as critical `container-mdns/go2rtc` findings in
+`host_triage`; the existing issue sentinel files a card after two 15-minute
+passes. A successful repair remains in self-heal incidents and the audit log.
+
 Each failure fingerprint includes immutable container ID, name, state, health,
 exit code, start/finish timestamps and restart policy. A repair intent and hourly
 attempt are saved to the canonical SQLite state store before calling Docker.

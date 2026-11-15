@@ -41,3 +41,28 @@ func TestSelfHealTriageEscalationStopsRestartRecommendation(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestMDNSFailureBecomesSentinelFinding(t *testing.T) {
+	db, err := statestore.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(`{"containers":{"go2rtc":{"failure":"go2rtc LAN mDNS socket missing","fingerprint":"failure","phase":"escalated: recovery not verified","history":[]}},"incidents":[]}`)
+	if _, err := db.PutIfAbsent("selfheal/state.json", raw); err != nil {
+		t.Fatal(err)
+	}
+	docker := &statusOnlyDocker{}
+	s := selfheal.New(db, docker, nil, selfheal.Config{Enabled: true})
+	out := HostTriageResult{}
+	attachSelfHealTriage(context.Background(), &out, s)
+	findings := Findings(out.Problems)
+	found := false
+	for _, f := range findings {
+		if f.Kind == "container-mdns" && f.Subject == "go2rtc" && f.Severity == "critical" {
+			found = true
+		}
+	}
+	if !found || docker.calls != 0 {
+		t.Fatal("missing read-only issue sentinel finding", findings)
+	}
+}

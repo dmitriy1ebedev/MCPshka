@@ -71,6 +71,7 @@ type Repair struct {
 	Result      string    `json:"result"`
 }
 type Container struct {
+	Failure     string    `json:"failure,omitempty"`
 	Fingerprint string    `json:"fingerprint,omitempty"`
 	FirstSeen   time.Time `json:"first_seen,omitempty"`
 	LastSeen    time.Time `json:"last_seen,omitempty"`
@@ -251,7 +252,11 @@ func (s *Service) stepContainer(ctx context.Context, name string) error {
 			detached = info.Detached
 		}
 	}
-	if !unhealthy && !crashed && !detached {
+	missingMDNS, mdnsKnown := s.missingMDNS(ctx, name, v)
+	if !mdnsKnown && !unhealthy && !crashed && !detached {
+		return nil
+	}
+	if !unhealthy && !crashed && !detached && !missingMDNS {
 		if c.Fingerprint == "" {
 			return nil
 		}
@@ -263,6 +268,7 @@ func (s *Service) stepContainer(ctx context.Context, name string) error {
 			return e
 		}
 		c.Fingerprint = ""
+		c.Failure = ""
 		c.Phase = ""
 		c.FirstSeen = time.Time{}
 		c.LastSeen = time.Time{}
@@ -272,17 +278,31 @@ func (s *Service) stepContainer(ctx context.Context, name string) error {
 	if strings.HasPrefix(c.Phase, "escalated") {
 		return nil
 	}
-	fp := fingerprint(v, info)
+	failure := v
+	if missingMDNS {
+		failure.HealthStatus = mdnsFailure
+	}
+	fp := fingerprint(failure, info)
 	if c.Phase == "recovered" || c.Fingerprint != fp || c.FirstSeen.IsZero() || now.Before(c.LastSeen) || now.Sub(c.LastSeen) > 2*Interval+30*time.Second {
 		c.Fingerprint = fp
 		c.FirstSeen = now
 		c.Phase = "observing"
-		if e = s.event(&st, name, c, "detected", now); e != nil {
+		c.Failure = ""
+		result := "detected"
+		if missingMDNS {
+			c.Failure = mdnsFailure
+			result += ": " + mdnsFailure
+		}
+		if e = s.event(&st, name, c, result, now); e != nil {
 			return e
 		}
 	}
 	c.LastSeen = now
 	if (unhealthy || crashed) && now.Sub(c.FirstSeen) < time.Duration(s.config.UnhealthyMinutes)*time.Minute {
+		st.Containers[name] = c
+		return s.save(st, raw)
+	}
+	if name == "go2rtc" && !mdnsRestartDue(v, c, now) {
 		st.Containers[name] = c
 		return s.save(st, raw)
 	}
@@ -338,6 +358,10 @@ func (s *Service) stepContainer(ctx context.Context, name string) error {
 // every network attached.
 func (s *Service) serving(ctx context.Context, name string, v dockerops.Status) bool {
 	if !v.Running || v.Restarting {
+		return false
+	}
+	missing, known := s.missingMDNS(ctx, name, v)
+	if !known || missing {
 		return false
 	}
 	if v.HealthStatus != "" {

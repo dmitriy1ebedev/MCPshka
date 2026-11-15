@@ -126,6 +126,10 @@ var inspectPaths = map[string][][]string{
 // prints it (the daemon encodes the same types in the same field order);
 // a missing field is null. ok=false means: run the CLI.
 func Inspect(ctx context.Context, args []string) ([]byte, bool) {
+	if slices.Equal(args, []string{"mdns", "go2rtc"}) {
+		raw, _ := json.Marshal(mdns(ctx))
+		return raw, true
+	}
 	if len(args) != 4 || args[0] != "inspect" || args[1] != "--format" || strings.ContainsAny(args[3], "/?#%") {
 		return nil, false
 	}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/dockerapi"
 	"mcpshka/internal/dockerlogs"
 )
 
@@ -537,6 +538,10 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 }
 
 func runDocker(ctx context.Context, maxBytes int, args ...string) ([]byte, bool, error) {
+	if len(args) == 2 && args[0] == "mdns" && args[1] == "go2rtc" {
+		raw, _ := dockerapi.Inspect(ctx, args)
+		return raw, false, nil
+	}
 	buf := &cappedBuffer{limit: maxBytes}
 	cmd := exec.CommandContext(ctx, dockerPath, args...)
 	cmd.Stdout = buf
