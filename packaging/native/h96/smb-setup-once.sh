@@ -68,6 +68,11 @@ printf '\nSet a NEW password for the SMB-only user smbfiles (not your SSH passwo
 smbpasswd -a smbfiles
 smbpasswd -e smbfiles
 systemctl disable --now nmbd.service >/dev/null 2>&1 || true
+# Armbian ships DefaultTimeoutStartSec=10s; on a cold boot under load smbd needs
+# longer (15.11: power loss → smbd timeout → failed unit, MCP-193).
+install -d -m 755 /etc/systemd/system/smbd.service.d
+printf '[Service]\nTimeoutStartSec=90s\nRestart=on-failure\nRestartSec=15s\n' > /etc/systemd/system/smbd.service.d/10-mcpshka-boot.conf
+systemctl daemon-reload
 systemctl enable --now smbd.service
 systemctl restart smbd.service
 systemctl is-active --quiet smbd.service || { echo 'smbd is not active'; exit 4; }
