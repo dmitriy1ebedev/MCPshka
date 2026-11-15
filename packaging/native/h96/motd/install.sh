@@ -13,6 +13,7 @@ HOOK=$ROOT/etc/update-motd.d/32-router-dashboard
 LIBEXEC=$ROOT/usr/local/libexec
 DASH=$LIBEXEC/router-dashboard
 REFRESH=$LIBEXEC/router-motd-refresh
+RENDER=$LIBEXEC/router-motd-compact.awk
 BIN=$ROOT/usr/local/bin
 BACKUPS=$ROOT/var/backups/router-motd
 SNAP=$ROOT/run/router-motd/snapshot
@@ -38,6 +39,8 @@ apply() {
   # Полная цветная сводка уходит из входа в ручную команду `motd`.
   installed || put "$HOOK" "$DASH" || die "перенос сводки"
   put "$SRC/router-motd-refresh" "$REFRESH" || die "установка router-motd-refresh"
+  # Рендерер шести строк: без него снимок — «data unavailable».
+  put "$SRC/router-motd-compact.awk" "$RENDER" && chmod 644 "$RENDER" || die "установка router-motd-compact.awk"
   for f in "$BIN/motd" "$BIN/motd-live"; do
     [[ -f $f ]] && sed "s#/etc/update-motd.d/32-router-dashboard#/usr/local/libexec/router-dashboard#g" "$f" >"$b/.new" && put "$b/.new" "$f"
   done
@@ -47,16 +50,16 @@ apply() {
     timeout 40 systemd-run --quiet --wait --collect --unit=router-motd-refresh -p Nice=19 -p RuntimeMaxSec=30 "$REFRESH" --force; then
     echo "снимок собран фоновым заданием systemd"
   else
-    ROUTER_MOTD_DASHBOARD=$DASH ROUTER_MOTD_SNAPSHOT=$SNAP bash "$REFRESH" --force
+    ROUTER_MOTD_DASHBOARD=$DASH ROUTER_MOTD_SNAPSHOT=$SNAP ROUTER_MOTD_RENDER=$RENDER bash "$REFRESH" --force
   fi
   put "$SRC/router-motd-login" "$HOOK" || die "установка входа"
   check || { echo "проверка не прошла — откат" >&2; rollback; exit 1; }
   echo "установлено; копия: $b; откат: $0 rollback"
 }
 
-# check — что увидит вход: без управляющих байтов, не больше 4096 байт, быстро.
+# check — что увидит вход (текстовый снимок; цвет зависит от TERM): без управляющих байтов, не больше 4096 байт, быстро.
 check() {
-  local out; out=$(ROUTER_MOTD_SNAPSHOT=$SNAP ROUTER_MOTD_RUNNER= ROUTER_MOTD_REFRESH=/bin/true timeout 5 sh "$HOOK") || return 1
+  local out; out=$(ROUTER_MOTD_SNAPSHOT=$SNAP ROUTER_MOTD_COLOR=never ROUTER_MOTD_RUNNER= ROUTER_MOTD_REFRESH=/bin/true timeout 5 sh "$HOOK") || return 1
   [[ -n $out ]] || { echo "снимок пуст" >&2; return 1; }
   local n; n=$(printf '%s' "$out" | wc -c)
   (( n <= 4096 )) || { echo "вывод больше 4096 байт" >&2; return 1; }
@@ -69,7 +72,7 @@ rollback() {
   local b; b=$(readlink -f "$BACKUPS/mcp173-latest") && [[ -f $b/32-router-dashboard ]] || die "нет копии в $BACKUPS/mcp173-latest"
   put "$b/32-router-dashboard" "$HOOK" || die "возврат $HOOK"
   local f; for f in motd motd-live; do [[ -f $b/$f ]] && put "$b/$f" "$BIN/$f"; done
-  rm -f "$DASH" "$REFRESH" "$SNAP"
+  rm -f "$DASH" "$REFRESH" "$RENDER" "$SNAP"
   echo "возвращено из $b"
 }
 
