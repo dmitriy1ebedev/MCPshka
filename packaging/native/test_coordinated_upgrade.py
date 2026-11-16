@@ -127,6 +127,7 @@ class PairedUpgradeTests(unittest.TestCase):
                 stack.enter_context(mock.patch.object(m,"root_dir",lambda _:None))
                 stack.enter_context(mock.patch.object(m,"safe_deploy_lock",lambda _:True))
                 stack.enter_context(mock.patch.object(m,"prepare_heavy_queue"))
+                stack.enter_context(mock.patch.object(m,"schedule_cleanup"))
                 stack.enter_context(mock.patch.object(m,"running_broker_hash",side_effect=lambda: m.sha(targets[1].read_bytes())))
                 stack.enter_context(mock.patch.object(m,"read",side_effect=lambda path, owner=None, limit=128<<20:Path(path).read_bytes()))
                 stack.enter_context(mock.patch.object(m.os,"statvfs",return_value=type("Space",(),{"f_bavail":100000000,"f_frsize":4096,"f_blocks":150000000})()))
@@ -151,6 +152,11 @@ class PairedUpgradeTests(unittest.TestCase):
                 self.assertEqual(m.explicit_rollback()["state"],"ROLLED_BACK")
 
     def test_failure_rolls_back_both(self):
+        for failure in ("health", "priority", "resources", "image", "start", "fence"):
+            with self.subTest(failure=failure):
+                self.failure_rolls_back(failure)
+
+    def failure_rolls_back(self, failure):
         with tempfile.TemporaryDirectory() as name:
             root=Path(name);root.chmod(0o700)
             plan=self.plan(root)
@@ -163,14 +169,23 @@ class PairedUpgradeTests(unittest.TestCase):
                 (root/name).write_bytes(data)
             live={x:True for x in m.SERVICES}
             home_calls=[]
+            starts=[]
             def command(*a):
                 if a[1]=="home-priority":
                     self.assertEqual(targets[1].read_bytes(), b"broker-new")
                     home_calls.append(a[2])
+                    if failure == "priority" and a[2] == "--rollback":
+                        raise RuntimeError("priority rollback exit=1")
                 if a[1]=="is-active":
+                    if failure == "fence" and home_calls:
+                        raise OSError("fence probe unavailable")
                     if not live[a[-1]]:raise RuntimeError("not active")
                 elif a[1]=="stop":live[a[-1]]=False
-                elif a[1]=="start":live[a[-1]]=True
+                elif a[1]=="start":
+                    starts.append(a[-1])
+                    if failure == "start" and a[-1] == m.SERVICES[0]:
+                        raise RuntimeError("start exit=1")
+                    live[a[-1]]=True
                 return b""
             def fail_new(version):
                 if version=="0.1.134":raise RuntimeError("not ready")
@@ -192,17 +207,43 @@ class PairedUpgradeTests(unittest.TestCase):
                 stack.enter_context(mock.patch.object(m,"root_dir",lambda _:None))
                 stack.enter_context(mock.patch.object(m,"safe_deploy_lock",lambda _:True))
                 stack.enter_context(mock.patch.object(m,"prepare_heavy_queue"))
+                stack.enter_context(mock.patch.object(m,"schedule_cleanup"))
                 stack.enter_context(mock.patch.object(m,"running_broker_hash",side_effect=lambda: m.sha(targets[1].read_bytes())))
                 stack.enter_context(mock.patch.object(m,"read",side_effect=lambda path, owner=None, limit=128<<20:Path(path).read_bytes()))
                 stack.enter_context(mock.patch.object(m.os,"statvfs",return_value=type("Space",(),{"f_bavail":100000000,"f_frsize":4096,"f_blocks":150000000})()))
                 stack.enter_context(mock.patch.object(m,"command",side_effect=command))
                 stack.enter_context(mock.patch.object(m,"health",side_effect=fail_new))
                 stack.enter_context(mock.patch.object(m.os,"geteuid",return_value=0))
-                with self.assertRaisesRegex(RuntimeError,"rollback verified"):m.upgrade(False)
+                real_replace = m.replace
+                def replace(path, raw):
+                    if failure == "image" and path == targets[0] and raw == b"controller-old":
+                        raise OSError("restore controller denied")
+                    real_replace(path, raw)
+                stack.enter_context(mock.patch.object(m, "replace", side_effect=replace))
+                if failure == "resources":
+                    stack.enter_context(mock.patch.object(m, "restore_broker_resources", side_effect=OSError("resource restore failed")))
+                with self.assertRaisesRegex(RuntimeError, "rollback verified" if failure == "health" else "rollback UNKNOWN"):
+                    m.upgrade(False)
+                self.assertEqual(starts[-3:], list(m.SERVICES))
+                if failure != "start": self.assertTrue(all(live.values()))
+                events = sorted((root/"coordinated-upgrades"/plan["operation_id"]).glob("*.json"))
+                event = json.loads(events[-1].read_text())
+                self.assertEqual(event["state"], "ROLLED_BACK" if failure == "health" else "ROLLBACK_FAILED")
+                self.assertIn("not ready" if failure != "start" else "start exit=1", event["error"])
+                self.assertIn("Traceback", event["traceback"])
+                if failure != "health": self.assertTrue(event["rollback_errors"])
+                self.assertEqual(targets[1].read_bytes(), b"broker-new" if failure == "fence" else b"broker-old")
+                if failure != "health": return
                 self.assertEqual(home_calls, ["--startup", "--rollback"])
                 self.assertEqual([p.read_bytes() for p in targets],[b"controller-old",b"broker-old"])
                 self.assertTrue(list((root/"coordinated-upgrades"/plan["operation_id"]).glob("*ROLLED_BACK.json")))
                 self.assertFalse((root/"mcpshka-broker.service.d"/"90-mcpshka-release-resources.conf").exists())
+
+    def test_command_preserves_failed_step(self):
+        failed = m.subprocess.CompletedProcess([], 7, b"partial output", b"real failure")
+        with mock.patch.object(m.subprocess, "run", return_value=failed):
+            with self.assertRaisesRegex(RuntimeError, "exit=7.*real failure"):
+                m.command("/usr/bin/systemctl", "start", "fixture.service")
 
     def test_broker_resource_drift_fails_closed(self):
         ok = b"CPUWeight=400\nCPUQuotaPerSecUSec=1s\nIOWeight=400\nTasksMax=96\n"

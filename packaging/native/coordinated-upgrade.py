@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import urllib.request
 
 BIN = Path("/root/repos/mcpshka/bin")
@@ -151,15 +152,19 @@ def create(p, b):
         os.fsync(f.fileno())
     sync_dir(p.parent)
 
-def record(p, state):
+def record(p, state, **details):
     when = str(time.time_ns())
-    create(p / (when + "-" + state + ".json"), json.dumps({"schema":"mcpshka.paired-upgrade-audit/v1","state":state,"at_ns":when},sort_keys=True).encode())
+    create(p / (when + "-" + state + ".json"), json.dumps({"schema":"mcpshka.paired-upgrade-audit/v1","state":state,"at_ns":when, **details},sort_keys=True).encode())
 
 def command(*args):
     proc = subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
                           env={"PATH":"/usr/bin:/bin","LANG":"C","LC_ALL":"C"})
     if proc.returncode or len(proc.stdout)>4096:
-        raise RuntimeError("fixed systemd operation failed: " + args[0])
+        raise RuntimeError("fixed operation failed: " + repr(args) + " exit=" + str(proc.returncode) +
+                           " stderr=" + proc.stderr[:2048].decode("utf-8", "replace") +
+                           " stdout=" + proc.stdout[:1024].decode("utf-8", "replace"))
+    if proc.stderr:
+        print(proc.stderr[:4096].decode("utf-8", "replace"), file=sys.stderr)
     return proc.stdout
 
 def active(unit):
@@ -411,46 +416,80 @@ def upgrade(check_only):
             record(work,"SUCCEEDED")
             schedule_cleanup()
             return {"state":"SUCCEEDED","version":p["version"],"operation_id":p["operation_id"]}
-        except BaseException:
+        except BaseException as exc:
+            failure = failure_details(exc)
             try:
-                if home_priority_started:
-                    if sha(read(TARGETS[1],owner=0)) != p["broker_sha256"]:
-                        raise ValueError("foreign broker before priority rollback: HOLD")
-                    command(str(TARGETS[1]), "home-priority", "--rollback")
-                if swapped:
-                    for i,k in ((0,"controller"),(1,"broker")):
-                        if sha(read(TARGETS[i],owner=0)) not in (p[k+"_sha256"],p["current_"+k+"_sha256"]):
-                            raise ValueError("foreign installed binary: HOLD")
-                        restore=read(work/(k+".previous"),owner=0)
-                        if sha(restore)!=p["current_"+k+"_sha256"]:
-                            raise ValueError("untrusted backup")
-                        replace(TARGETS[i],restore)
-                if swapped:
-                    for target,backup,now,was in (
-                        (GATE_TARGET,"gate.previous",p["gate_sha256"],p["current_gate_sha256"]),
-                        (GUARDED_TARGET,"guarded.previous",p["guarded_helper_sha256"],p["current_guarded_sha256"])):
-                        if sha(read(target,owner=0)) not in (now,was):
-                            raise ValueError("foreign root authority helper during rollback: HOLD")
-                        saved=read(work/backup,owner=0)
-                        if sha(saved)!=was:
-                            raise ValueError("root helper rollback checksum mismatch")
-                        replace(target,saved)
-                if swapped:
-                    restore_broker_resources(work)
-                for s in SERVICES:
-                    command("/usr/bin/systemctl","start",s)
-                health(p["current_version"])
-                if running_broker_hash() != p["current_broker_sha256"]:
-                    raise RuntimeError("rollback broker executable hash mismatch")
-                record(work,"ROLLED_BACK")
-            except BaseException:
-                record(work,"ROLLBACK_FAILED")
-                raise RuntimeError("rollback UNKNOWN; keep journal and inspect root host") from None
-            raise RuntimeError("paired upgrade failed; rollback verified") from None
+                record(work, "APPLY_FAILED", **failure)
+            finally:
+                errors = rollback(work, p, swapped, home_priority_started)
+            record(work, "ROLLBACK_FAILED" if errors else "ROLLED_BACK",
+                   **failure, rollback_errors=errors)
+            if errors:
+                raise RuntimeError("rollback UNKNOWN; keep journal and inspect root host: " +
+                                   failure["error"] + "; " + str(errors)) from exc
+            raise RuntimeError("paired upgrade failed; rollback verified: " + failure["error"]) from exc
     finally:
         if task_fd is not None: os.close(task_fd)
         os.close(fd)
 
+
+
+def failure_details(exc):
+    return {"error": (type(exc).__name__ + ": " + str(exc))[:2048],
+            "traceback": "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))[-2048:]}
+
+
+def rollback(work, plan, swapped, home_priority_started):
+    errors = []
+    def attempt(step, fn):
+        try:
+            fn()
+            return True
+        except BaseException as exc:
+            errors.append({"step": step, **failure_details(exc)})
+            return False
+
+    def restore(target, backup, current, previous):
+        if sha(read(target, owner=0)) not in (current, previous):
+            raise ValueError("foreign installed image/helper: HOLD")
+        saved = read(work / backup, owner=0)
+        if sha(saved) != previous:
+            raise ValueError("untrusted rollback backup: HOLD")
+        replace(target, saved)
+
+    def priority():
+        if sha(read(TARGETS[1], owner=0)) not in (plan["broker_sha256"], plan["current_broker_sha256"]):
+            raise ValueError("foreign broker before priority rollback: HOLD")
+        command(str(TARGETS[1]), "home-priority", "--rollback")
+
+    def fence():
+        if any(active(service) for service in SERVICES):
+            raise RuntimeError("writer still live: HOLD")
+
+    try:
+        for service in reversed(SERVICES):
+            attempt("stop " + service, lambda service=service: command("/usr/bin/systemctl", "stop", service))
+        fenced = attempt("fence", fence)
+        if home_priority_started:
+            attempt("home-priority rollback", priority)
+        if swapped and fenced:
+            for target, backup, key, old_key in ((TARGETS[0], "controller.previous", "controller", "controller"),
+                                                 (TARGETS[1], "broker.previous", "broker", "broker"),
+                                                 (GATE_TARGET, "gate.previous", "gate", "gate"),
+                                                 (GUARDED_TARGET, "guarded.previous", "guarded_helper", "guarded")):
+                attempt("restore " + backup, lambda target=target, backup=backup, key=key, old_key=old_key:
+                        restore(target, backup, plan[key + "_sha256"], plan["current_" + old_key + "_sha256"]))
+            attempt("restore broker resources", lambda: restore_broker_resources(work))
+    finally:
+        # Every start is independent: a failed policy/image/start must not strand the other services.
+        for service in SERVICES:
+            attempt("start " + service, lambda service=service: command("/usr/bin/systemctl", "start", service))
+    attempt("rollback health", lambda: health(plan["current_version"]))
+    def broker_identity():
+        if running_broker_hash() != plan["current_broker_sha256"]:
+            raise RuntimeError("rollback broker executable hash mismatch")
+    attempt("rollback broker identity", broker_identity)
+    return errors
 
 
 def journal_status(plan):
@@ -463,7 +502,7 @@ def journal_status(plan):
     if not entries or len(entries) > 128:
         raise ValueError("unknown or oversized root recovery history: HOLD")
     last = entries[-1]
-    event = parse(read(last,owner=0,limit=2048))
+    event = parse(read(last,owner=0,limit=65536))
     if event.get("schema") != "mcpshka.paired-upgrade-audit/v1" or not isinstance(event.get("state"),str):
         raise ValueError("corrupt immutable maintenance journal: HOLD")
     state = event["state"]
@@ -475,7 +514,9 @@ def journal_status(plan):
     if state == "ROLLED_BACK" and observed == expected_old:
         return {"state":"ROLLED_BACK","version":plan["current_version"],"operation_id":plan["operation_id"]}
     return {"state":"UNKNOWN_HOLD","last_phase":state,"observed_sha256":observed,
-            "operation_id":plan["operation_id"],"next_action":"independent_root_reconcile_or_explicit_rollback"}
+            "operation_id":plan["operation_id"],"error":event.get("error", ""),
+            "traceback":event.get("traceback", ""),"rollback_errors":event.get("rollback_errors", []),
+            "next_action":"independent_root_reconcile_or_explicit_rollback"}
 
 
 def explicit_rollback():
@@ -515,31 +556,11 @@ def explicit_rollback():
                                 else (plan["current_broker_sha256"],plan["broker_sha256"])):
                 raise ValueError("foreign installed binary: HOLD")
         record(opdir,"ROLLBACK_INTENT")
-        try:
-            for service in reversed(SERVICES):
-                command("/usr/bin/systemctl","stop",service)
-            if any(active(x) for x in SERVICES):
-                raise ValueError("previous writer still alive: HOLD")
-            command(str(TARGETS[1]), "home-priority", "--rollback")
-            replace(TARGETS[1],past[1])
-            replace(TARGETS[0],past[0])
-            for target,raw,current,previous in (
-                (GATE_TARGET,root_past[0],plan["gate_sha256"],plan["current_gate_sha256"]),
-                (GUARDED_TARGET,root_past[1],plan["guarded_helper_sha256"],plan["current_guarded_sha256"])):
-                if sha(read(target,owner=0)) not in (current,previous):
-                    raise ValueError("foreign installed root helper: HOLD")
-                replace(target,raw)
-            restore_broker_resources(opdir)
-            for service in SERVICES:
-                command("/usr/bin/systemctl","start",service)
-            health(plan["current_version"])
-            if running_broker_hash()!=plan["current_broker_sha256"]:
-                raise ValueError("restored root broker process checksum changed: HOLD")
-            record(opdir,"ROLLED_BACK")
-            return journal_status(plan)
-        except BaseException:
-            record(opdir,"ROLLBACK_FAILED")
-            raise RuntimeError("rollback status UNKNOWN; preserve evidence and inspect host") from None
+        errors = rollback(opdir, plan, True, True)
+        record(opdir, "ROLLBACK_FAILED" if errors else "ROLLED_BACK", rollback_errors=errors)
+        if errors:
+            raise RuntimeError("rollback status UNKNOWN; preserve evidence and inspect host: " + str(errors))
+        return journal_status(plan)
     finally:
         if task_fd is not None: os.close(task_fd)
         os.close(fd)

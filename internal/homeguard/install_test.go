@@ -2,6 +2,7 @@ package homeguard
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -110,5 +111,64 @@ func TestRollbackPreservesForeignChange(t *testing.T) {
 	raw, _ := os.ReadFile(path)
 	if string(raw) != "owner change" {
 		t.Fatal("changed owner bytes")
+	}
+}
+
+// MCP-219: a deliberately masked DNS service must receive no policy writes,
+// runtime properties or start, including when an older backup mentions it.
+func TestMaskedAndMissingHomeUnitsAreSkipped(t *testing.T) {
+	for _, load := range []string{"masked", "not-found"} {
+		t.Run(load, func(t *testing.T) {
+			root, state := t.TempDir(), filepath.Join(t.TempDir(), "backup.json")
+			run := func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				if name == "/usr/bin/docker" {
+					return nil, errors.New("not running")
+				}
+				switch args[0] {
+				case "list-units":
+					return []byte("dnsmasq.service " + load + " inactive dead\n"), nil
+				case "show":
+					if args[1] == "--property=LoadState" {
+						return []byte(load), nil
+					}
+					return []byte("CPUWeight=100\nIOWeight=100\nCPUQuotaPerSecUSec=infinity\n"), nil
+				}
+				if strings.Contains(strings.Join(args, " "), "dnsmasq") {
+					t.Fatalf("touched unavailable DNS: %v", args)
+				}
+				return nil, nil
+			}
+			if err := Install(context.Background(), run, root, state, false); err != nil {
+				t.Fatal(err)
+			}
+			policy := filepath.Join(root, "dnsmasq.service.d", homeDropIn)
+			if _, err := os.Stat(policy); !os.IsNotExist(err) {
+				t.Fatal("installed DNS policy", err)
+			}
+			if err := replaceFile(policy, []byte(homeText), 0644); err != nil {
+				t.Fatal(err)
+			}
+			// This entry models an old installation made before the unit was masked.
+			if err := withBackup(state, func(b *backup, _ bool) error {
+				b.Runtime["dnsmasq.service"] = []string{"CPUWeight=100", "IOWeight=100"}
+				b.Files["dnsmasq.service.d/"+homeDropIn] = savedFile{After: homeText}
+				raw, _ := json.Marshal(b)
+				return replaceFile(state, raw, 0600)
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := Weights(context.Background(), run); err != nil {
+				t.Fatal(err)
+			}
+			if err := Install(context.Background(), run, root, state, true); err != nil {
+				t.Fatal(err)
+			}
+			if raw, err := os.ReadFile(policy); err != nil || string(raw) != homeText {
+				t.Fatal("DNS policy changed", string(raw), err)
+			}
+			if _, err := os.Stat(state); err != nil {
+				t.Fatal("lost skipped policy backup", err)
+			}
+		})
 	}
 }

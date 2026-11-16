@@ -405,6 +405,8 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 		switch str(st, "state") {
 		case "INSTALLED":
 			it.move(now, "VERIFY", "installed; verifying production")
+		case "HOLD":
+			it.Detail, it.UpdatedAt = "HOLD: "+str(st, "reason"), now
 		case "FAILED":
 			it.move(now, "FAILED", "install failed, the release helper rolled back to "+it.PreviousVersion+" ("+str(st, "unit_state")+")")
 		case "APPLYING":
@@ -418,6 +420,15 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 			it.Detail, it.UpdatedAt = "release_apply started", now
 		}
 	case "VERIFY":
+		st, err := w.invoke(ctx, it, "release_apply_status", map[string]any{"version": it.Version})
+		if err != nil {
+			w.fail(it, now, err)
+			return
+		}
+		if str(st, "state") != "INSTALLED" {
+			it.Detail, it.UpdatedAt = "HOLD: root apply is not verified: "+str(st, "reason"), now
+			return
+		}
 		out, err := w.invoke(ctx, it, "project_verify", map[string]any{"path": Repo, "expected_version": it.Version})
 		if err == nil && out["ok"] == true {
 			it.move(now, "DONE", it.Version+" in production and verified (rollback "+str(out, "rollback_version")+")")

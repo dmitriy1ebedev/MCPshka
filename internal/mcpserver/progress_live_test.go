@@ -30,8 +30,9 @@ func TestReleaseAndMissionProgressThroughTools(t *testing.T) {
 	if err = m.Database().Put(releasequeue.Prefix+q.Version+".json", raw); err != nil {
 		t.Fatal(err)
 	}
-	oldVersion, oldUnit := releaseInstalledVersion, releaseUnitOutput
-	t.Cleanup(func() { releaseInstalledVersion, releaseUnitOutput = oldVersion, oldUnit })
+	oldVersion, oldUnit, oldRoot := releaseInstalledVersion, releaseUnitOutput, releaseRootStatus
+	t.Cleanup(func() { releaseInstalledVersion, releaseUnitOutput, releaseRootStatus = oldVersion, oldUnit, oldRoot })
+	releaseRootStatus = func(context.Context, string) ([]byte, error) { return []byte(`{"state":"NOT_STARTED"}`), nil }
 	releaseInstalledVersion = func(context.Context) string { return "0.12.8" }
 	releaseUnitOutput = func(context.Context, ...string) ([]byte, error) { return []byte("inactive\nsuccess"), nil }
 	r := &toolRegistry{server: mcp.NewServer(&mcp.Implementation{Name: "test", Version: "1"}, nil), tools: map[string]bool{}, readers: map[string]probeHandler{}}

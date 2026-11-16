@@ -172,16 +172,22 @@ func RunReleaseApplyWorker(args []string) ([]byte, error) {
 		}
 	}
 	unit := releaseApplyUnit(version)
+	// Seal the report before the helper can restart our broker/pipe.
+	raw, err := json.Marshal(ReleaseApplyResult{Version: version, Commit: receipt.SourceSHA, Controller: receipt.BinarySHA, Broker: receipt.BrokerSHA,
+		TestKind: receipt.TestEvidence.Kind, OperationID: plan["operation_id"].(string), Unit: unit, State: "APPLYING"})
+	if err != nil {
+		return nil, err
+	}
+	if err = releaseapply.SaveResult(version, raw); err != nil {
+		return nil, fmt.Errorf("apply report not saved; helper not started: %w", err)
+	}
 	apply := exec.CommandContext(ctx, "/usr/bin/systemd-run", "--unit="+unit, "--collect", "--no-block", "--quiet",
 		"--property=Type=oneshot", "/usr/bin/python3", "-I", helper, "--version", version, "--apply")
 	apply.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
-	if out, err := apply.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("apply not started: %.1024s", bytes.TrimSpace(out))
-	}
-	raw, err := json.Marshal(ReleaseApplyResult{Version: version, Commit: receipt.SourceSHA, Controller: receipt.BinarySHA, Broker: receipt.BrokerSHA,
-		TestKind: receipt.TestEvidence.Kind, OperationID: plan["operation_id"].(string), Unit: unit, State: "APPLYING"})
-	if err == nil {
-		_ = releaseapply.SaveResult(version, raw)
+	if output, launchErr := apply.CombinedOutput(); launchErr != nil {
+		failed, _ := json.Marshal(map[string]string{"state": "HOLD", "version": version, "unit": unit, "reason": fmt.Sprintf("apply launch failed: %.1024s", bytes.TrimSpace(output))})
+		saveErr := releaseapply.SaveResult(version, failed)
+		return nil, fmt.Errorf("apply not started: %w (report: %v)", launchErr, saveErr)
 	}
 	return raw, err
 }
