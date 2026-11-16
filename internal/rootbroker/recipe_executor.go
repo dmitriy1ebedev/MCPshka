@@ -24,13 +24,12 @@ import (
 	"mcpshka/internal/failure"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectprofile"
+	"mcpshka/internal/runtimeunitbind"
 )
 
 var recipeRepository = regexp.MustCompile(`^/root/repos/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 
-// validateRecipePrepare accepts the legacy fixed `make test` form (five
-// arguments) or a whole-tree form whose trailing arguments are the project's
-// registered test argv.
+// validateRecipePrepare accepts fixed make-test or registered whole-tree argv.
 func validateRecipePrepare(args []string) error {
 	if len(args) < 5 || args[0] != "prepare-recipe" || !validHex(args[1], 32) || !recipeRepository.MatchString(args[2]) || filepath.Clean(args[2]) != args[2] || !validHex(args[3], 40) {
 		return errors.New("recipe preparation requires fixed bootstrap, immediate repository and commit identities")
@@ -98,21 +97,18 @@ func recipePrepareServiceArgs(args []string) (string, []string, error) {
 	}
 	raw, _ := json.Marshal(args)
 	unit := "mcpshka-recipe-prepare-" + shaHex(raw)[:32]
-	// The fixed parent bind preserves evidence of child symlinks. Only the
-	// trusted constructor sees these read-only repositories; it runs no recipe.
-	// Stdout is unused; stderr carries the refusal (it inherited null, MCP-146).
+	// Parent bind preserves child symlink evidence; constructor never executes the recipe.
+	// Stderr carries refusal; stdout is unused (MCP-146).
 	command := []string{"--unit=" + unit, "--no-block", "--quiet",
 		"--property=StandardOutput=null", "--property=StandardError=journal", "--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
 		// Preparation has its own bounded lifetime, outside the broker RPC.
 		"--property=RuntimeMaxSec=" + strconv.Itoa(int(budget.PhaseMax(RecipePrepareDefault)/time.Second)+5) + "s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=256M", "--property=CPUQuota=100%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=134217728",
 		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=PrivateNetwork=yes",
-		// The trusted module cache is read-only, as for the module gate; a host
-		// without it still prepares non-Go recipes ("-" tolerates absence).
+		// Optional read-only module cache, just like the module gate.
 		"--property=ProtectSystem=strict", "--property=TemporaryFileSystem=/root:mode=0711 /home /run/user", "--property=BindReadOnlyPaths=/root/repos -" + executor.ModuleCacheRoot, "--property=ReadWritePaths=" + executor.AuthorityRoot,
 		// The sealed workspace is handed to the service UID before sealing.
 		"--property=CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER",
-		// Git probes drop to the service UID; NoNewPrivileges plus seccomp
-		// sandboxing makes PID1 deny that setresuid without ambient caps.
+		// Git probes need service UID; seccomp requires ambient caps.
 		"--property=AmbientCapabilities=CAP_SETUID CAP_SETGID",
 		"--property=RestrictAddressFamilies=AF_UNIX", "--property=RestrictNamespaces=yes",
 		"--property=ProtectKernelTunables=yes", "--property=ProtectKernelModules=yes", "--property=ProtectControlGroups=yes",
@@ -417,59 +413,29 @@ func recipeTestUnitArgs(permitID, launchID, pkg string, spec executor.RunSpec) (
 	if !executorID.MatchString(permitID) || !executorID.MatchString(launchID) || spec.Profile != "recipe-test-v1" || !executor.RecipeCommandMatches(pkg, spec.Command) || spec.TimeoutSeconds < 1 || spec.TimeoutSeconds > budget.CeilingSeconds {
 		return nil, executor.Hold(failure.PolicyDenied, "RECIPE_TEST_SPEC_INVALID", "rootbroker.recipeTestUnitArgs", "recipe launch identity command profile or timeout invalid", nil)
 	}
-	// Same budget as a module test (scratch, 200% CPU at Nice 19, idle IO),
-	// bounded by the registered timeout instead of the module hour.
+	// Module limits with recipe-specific timeout.
 	args := moduleTestUnitArgs(permitID, launchID)
 	for i, a := range args {
 		if a == "--property=RuntimeMaxSec=25200s" {
 			args[i] = "--property=RuntimeMaxSec=" + strconv.FormatInt(spec.TimeoutSeconds+21600, 10) + "s"
 		}
-		// A dependency environment may need its networked build sandbox; the
-		// suite's own sandbox stays without network (--unshare-all).
+		// Only dependency setup needs network.
 		if a == "--property=PrivateNetwork=yes" && spec.EnvBuild != nil {
 			args[i] = "--property=PrivateNetwork=no"
 		}
-		// The root worker hands the environment build directory to the guest
-		// UID and publishes it; without CAP_CHOWN the build failed at chown.
+		// Publishing dependency build data requires CAP_CHOWN.
 		if a == "--property=CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_KILL" && spec.EnvBuild != nil {
 			args[i] = "--property=CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_OVERRIDE CAP_KILL CAP_CHOWN CAP_FOWNER"
 		}
 	}
+	key := ""
 	if spec.EnvBuild != nil {
-		// Bind the environment directories before the fixed helper arguments.
-		tail := len(args) - 4
-		args = append(args[:tail:tail], append(executor.EnvUnitBinds(spec.EnvBuild.Key), args[tail:]...)...)
+		key = spec.EnvBuild.Key
 	}
-	// The privileged executor unit has ProtectHome=yes. A recipe's sealed
-	// runtime_paths can live under /root/repos/<project>/private, so the root
-	// worker cannot open them for its descriptor-only guest mount unless the
-	// exact resolved target is explicitly visible in the unit. Bind only
-	// source-validated directories, read-only, never the repository parent.
-	// The unprivileged guest still receives sealed directory descriptors,
-	// not any additional host path authority. MCP-211.
-	if len(spec.Runtime) > 0 {
-		var binds []string
-		usesProtectedHome := false
-		for _, bind := range spec.Runtime {
-			if !filepath.IsAbs(bind.Target) || filepath.Clean(bind.Target) != bind.Target ||
-				strings.ContainsAny(bind.Target, ":\x00\r\n") {
-				return nil, executor.Hold(failure.PolicyDenied, "RECIPE_RUNTIME_TARGET_INVALID", "rootbroker.recipeTestUnitArgs", "sealed runtime target has an unsafe path", nil)
-			}
-			binds = append(binds, "--property=BindReadOnlyPaths="+bind.Target+":"+bind.Target)
-			usesProtectedHome = usesProtectedHome || strings.HasPrefix(bind.Target, "/root/") || bind.Target == "/root"
-		}
-		// ProtectHome=yes makes /root inaccessible even with a nested bind.
-		// ProtectHome=tmpfs masks the rest of /root while permitting an exact
-		// read-only BindReadOnlyPaths; verified with a bounded systemd-run probe.
-		if usesProtectedHome {
-			for i, option := range args {
-				if option == "--property=ProtectHome=yes" {
-					args[i] = "--property=ProtectHome=tmpfs"
-				}
-			}
-		}
-		tail := len(args) - 4
-		args = append(args[:tail:tail], append(binds, args[tail:]...)...)
+	var err error
+	args, err = runtimeunitbind.RecipeArgs(args, key, spec.Runtime)
+	if err != nil {
+		return nil, executor.Hold(failure.PolicyDenied, "RECIPE_RUNTIME_TARGET_INVALID", "rootbroker.recipeTestUnitArgs", "sealed runtime target has an unsafe path", err)
 	}
 	return args, nil
 }

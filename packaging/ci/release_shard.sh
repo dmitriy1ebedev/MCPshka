@@ -7,20 +7,36 @@
 set -eu
 shard=$1
 apt-get update -qq
-apt-get install -y --no-install-recommends software-properties-common tini python3-venv
-# Launchpad is flaky from the runner (SSL EOF, run 1927464): retry, then
-# fail here by name instead of deep in the executor tests.
-for i in 1 2 3; do
-  timeout 120 add-apt-repository -y ppa:git-core/ppa && break
-  echo "::warning::git-core PPA unreachable (attempt $i)"; sleep $((10 * i))
-done
-apt-get update -qq && apt-get install -y --no-install-recommends git
+apt-get install -y --no-install-recommends tini python3-venv
+# GitVerse runner images currently vary between Git 2.43 and 2.56.
+# The sandbox uses --no-lazy-fetch; install pinned upstream Git on older
+# images without relying on the intermittently unavailable git-core PPA.
+if ! git --no-lazy-fetch version >/dev/null 2>&1; then
+  apt-get install -y --no-install-recommends build-essential ca-certificates curl \
+    xz-utils zlib1g-dev libssl-dev libcurl4-openssl-dev libexpat1-dev
+  git_tmp="$(mktemp -d)"
+  trap 'rm -rf "$git_tmp"' EXIT HUP INT TERM
+  curl --fail --silent --show-error --location --retry 3 \
+    --connect-timeout 10 --max-time 150 \
+    https://www.kernel.org/pub/software/scm/git/git-2.47.3.tar.xz \
+    -o "$git_tmp/git-2.47.3.tar.xz"
+  (cd "$git_tmp" && printf '%s  %s\n' \
+    '9c2eb1250781b3e5bfef098572d07fdf132d67e6c065e4307332ade9819a1501' \
+    git-2.47.3.tar.xz | sha256sum -c -)
+  tar -xJf "$git_tmp/git-2.47.3.tar.xz" -C "$git_tmp"
+  (cd "$git_tmp/git-2.47.3" && \
+    make -j2 NO_GETTEXT=YesPlease NO_TCLTK=YesPlease NO_PERL=YesPlease \
+      NO_PYTHON=YesPlease prefix=/opt/mcpshka-ci-git all && \
+    make NO_GETTEXT=YesPlease NO_TCLTK=YesPlease NO_PERL=YesPlease \
+      NO_PYTHON=YesPlease prefix=/opt/mcpshka-ci-git install)
+  export PATH="/opt/mcpshka-ci-git/bin:$PATH"
+fi
 git --no-lazy-fetch version >/dev/null || {
-  echo "::error::Git 2.44+ (--no-lazy-fetch) unavailable on this runner: CI environment, not a code failure; rerun"; exit 1; }
+  echo "::error::Git 2.44+ unavailable after verified bootstrap"; exit 1; }
 id ci >/dev/null 2>&1 || useradd --create-home --uid 10001 ci
 chown -R ci:ci "$GITHUB_WORKSPACE"
 gobin="$(dirname "$(command -v go)")"
-as_ci() { runuser -u ci -- env -i PATH="$gobin:/usr/bin:/bin" HOME=/home/ci LANG=C \
+as_ci() { runuser -u ci -- env -i PATH="$gobin:/opt/mcpshka-ci-git/bin:/usr/bin:/bin" HOME=/home/ci LANG=C \
   GOCACHE=/home/ci/.cache/go-build GOMODCACHE=/home/ci/go/pkg/mod GOFLAGS=-mod=readonly "$@"; }
 all=$(as_ci go list ./...)
 heavy=mcpshka/internal/mcpserver

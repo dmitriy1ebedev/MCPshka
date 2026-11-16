@@ -12,6 +12,7 @@
 - MCP-218: негативные тесты доступа к systemd journal больше не зависят от реестра сервисов на H96.
 - MCP-217 (частично): project_commit удерживает тот же интерактивный writer fence, что fs_patch, на всём протяжении коммита, а не только до проверки lease.
 - MCP-204: регрессионная проверка JSON-схемы project_pipeline и полей attempt, manifest_path, artifacts, permit_id.
+- GitVerse CI: воспроизводимая установка Git 2.47.3 с проверкой SHA-256 на runner с Git 2.43 вместо нестабильного git-core PPA; shard-тесты не ослаблены.
 
 
 ## [0.13.4] — 2026-11-16
