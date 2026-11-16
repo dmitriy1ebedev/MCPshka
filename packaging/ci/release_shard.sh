@@ -26,17 +26,16 @@ if ! git --no-lazy-fetch version >/dev/null 2>&1; then
   tar -xJf "$git_tmp/git-2.47.3.tar.xz" -C "$git_tmp"
   (cd "$git_tmp/git-2.47.3" && \
     make -j2 NO_GETTEXT=YesPlease NO_TCLTK=YesPlease NO_PERL=YesPlease \
-      NO_PYTHON=YesPlease prefix=/opt/mcpshka-ci-git all && \
+      NO_PYTHON=YesPlease prefix=/usr all && \
     make NO_GETTEXT=YesPlease NO_TCLTK=YesPlease NO_PERL=YesPlease \
-      NO_PYTHON=YesPlease prefix=/opt/mcpshka-ci-git install)
-  export PATH="/opt/mcpshka-ci-git/bin:$PATH"
+      NO_PYTHON=YesPlease prefix=/usr install)
 fi
-git --no-lazy-fetch version >/dev/null || {
+/usr/bin/git --no-lazy-fetch version >/dev/null || {
   echo "::error::Git 2.44+ unavailable after verified bootstrap"; exit 1; }
 id ci >/dev/null 2>&1 || useradd --create-home --uid 10001 ci
 chown -R ci:ci "$GITHUB_WORKSPACE"
 gobin="$(dirname "$(command -v go)")"
-as_ci() { runuser -u ci -- env -i PATH="$gobin:/opt/mcpshka-ci-git/bin:/usr/bin:/bin" HOME=/home/ci LANG=C \
+as_ci() { runuser -u ci -- env -i PATH="$gobin:/usr/bin:/bin" HOME=/home/ci LANG=C \
   GOCACHE=/home/ci/.cache/go-build GOMODCACHE=/home/ci/go/pkg/mod GOFLAGS=-mod=readonly "$@"; }
 all=$(as_ci go list ./...)
 heavy=mcpshka/internal/mcpserver
