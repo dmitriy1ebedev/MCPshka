@@ -403,9 +403,12 @@ func writeVerified(root *os.Root, name string, raw []byte, mode os.FileMode) err
 	return nil
 }
 func canonical(v any) []byte { raw, _ := json.Marshal(v); return raw }
+
+var artifactStatfs = syscall.Statfs
+
 func prepare(raw []byte, r request, env environment) (map[string]any, error) {
 	var disk syscall.Statfs_t
-	if syscall.Statfs(env.repo, &disk) != nil || uint64(disk.Bavail)*uint64(disk.Bsize) < max(uint64(3<<30), uint64(disk.Blocks)*uint64(disk.Bsize)/10)+(96<<20) {
+	if artifactStatfs(env.repo, &disk) != nil || uint64(disk.Bavail)*uint64(disk.Bsize) < max(uint64(3<<30), uint64(disk.Blocks)*uint64(disk.Bsize)/10)+(96<<20) {
 		return nil, errors.New("release artifact disk reserve insufficient")
 	}
 	image, broker, id, e := unpack(raw, r)
@@ -426,7 +429,7 @@ func prepare(raw []byte, r request, env environment) (map[string]any, error) {
 }
 func stage(image, broker []byte, id identity, r request, env environment, receiptRaw []byte) (map[string]any, error) {
 	var disk syscall.Statfs_t
-	if syscall.Statfs(env.repo, &disk) != nil || uint64(disk.Bavail)*uint64(disk.Bsize) < max(uint64(3<<30), uint64(disk.Blocks)*uint64(disk.Bsize)/10)+(96<<20) {
+	if artifactStatfs(env.repo, &disk) != nil || uint64(disk.Bavail)*uint64(disk.Bsize) < max(uint64(3<<30), uint64(disk.Blocks)*uint64(disk.Bsize)/10)+(96<<20) {
 		return nil, errors.New("release artifact disk reserve insufficient")
 	}
 	c := r.Receipt

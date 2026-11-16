@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -17,6 +18,12 @@ import (
 
 func uploadFixture(t *testing.T) (*Inbox, string) {
 	t.Helper()
+	previous := inboxStatfs
+	inboxStatfs = func(_ int, st *syscall.Statfs_t) error {
+		*st = syscall.Statfs_t{Bsize: 4096, Blocks: 20 << 18, Bavail: 10 << 18}
+		return nil
+	}
+	t.Cleanup(func() { inboxStatfs = previous })
 	dir := t.TempDir()
 	db, e := statestore.Open(filepath.Join(dir, "state.db"))
 	if e != nil {
@@ -309,5 +316,20 @@ func TestInboxDiskReserveAndExpiredUpload(t *testing.T) {
 	}
 	if _, e := i.Cancel("chat", u.ID); e != nil {
 		t.Fatal("cannot cancel expired owned partial", e)
+	}
+}
+
+func TestInboxDiskReserveFailure(t *testing.T) {
+	i, _ := uploadFixture(t)
+	inboxStatfs = func(_ int, st *syscall.Statfs_t) error {
+		*st = syscall.Statfs_t{Bsize: 4096, Blocks: 20 << 18, Bavail: 2 << 18}
+		return nil
+	}
+	if _, err := i.Begin("chat", "disk", "file", 1, digest([]byte("x"))); err == nil || !strings.Contains(err.Error(), "disk reserve insufficient") {
+		t.Fatal("low disk admitted", err)
+	}
+	inboxStatfs = func(int, *syscall.Statfs_t) error { return syscall.EIO }
+	if _, err := i.Begin("chat", "disk", "file", 1, digest([]byte("x"))); err != syscall.EIO {
+		t.Fatal("statfs error lost", err)
 	}
 }

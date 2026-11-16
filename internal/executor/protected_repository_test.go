@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -18,6 +19,12 @@ func protectedBirthFixture(t *testing.T) (*Controller, string) {
 	if os.Geteuid() == 0 || os.Getenv("MCPSHKA_EXECUTOR_TEST_AS_ROOT") == "service-user" {
 		t.Skip("BUG-20261020-10: protected/candidate birth and fence fixtures require a native unprivileged service-user run; root and its nobody re-exec are not supported")
 	}
+	previous := protectedImportStatfs
+	protectedImportStatfs = func(_ int, st *syscall.Statfs_t) error {
+		*st = syscall.Statfs_t{Bsize: 4096, Blocks: 20 << 18, Bavail: 10 << 18}
+		return nil
+	}
+	t.Cleanup(func() { protectedImportStatfs = previous })
 	parent := t.TempDir()
 	if err := os.Chmod(parent, 0700); err != nil {
 		t.Fatal(err)

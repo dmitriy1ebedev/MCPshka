@@ -299,7 +299,9 @@ func copyProtectedObjectBatch(ctx context.Context, root *os.Root, oids []string,
 
 // Import peak includes object data, bounded scratch, filesystem allocation and
 // SQLite overhead. Recheck on the pinned destination as independent jobs may
-// consume disk after the initial admission check.
+// consume disk after the initial admission check (statfs swapped by tests).
+var protectedImportStatfs = syscall.Fstatfs
+
 func protectedImportSpace(root *os.Root, peak uint64) error {
 	f, err := root.Open(".")
 	if err != nil {
@@ -307,14 +309,12 @@ func protectedImportSpace(root *os.Root, peak uint64) error {
 	}
 	defer f.Close()
 	var st syscall.Statfs_t
-	if syscall.Fstatfs(int(f.Fd()), &st) != nil || st.Bsize <= 0 {
+	if protectedImportStatfs(int(f.Fd()), &st) != nil || st.Bsize <= 0 {
 		return ErrHold
 	}
 	block := uint64(st.Bsize)
-	if st.Blocks > (^uint64(0))/block || st.Bavail > (^uint64(0))/block {
-		return ErrHold
-	}
-	if !protectedImportReserve(st.Blocks*block, st.Bavail*block, peak) {
+	// Overflow is checked first: the reserve math runs only on sane counts.
+	if st.Blocks > (^uint64(0))/block || st.Bavail > (^uint64(0))/block || !protectedImportReserve(st.Blocks*block, st.Bavail*block, peak) {
 		return ErrHold
 	}
 	return nil

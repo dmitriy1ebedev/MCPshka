@@ -86,6 +86,9 @@ func diskReserveOK(total, free, needed uint64) bool {
 	}
 	return free >= reserve && needed <= free-reserve
 }
+
+var inboxStatfs = syscall.Fstatfs
+
 func checkInboxDisk(root *os.Root, needed int64) error {
 	d, e := root.Open(".")
 	if e != nil {
@@ -93,7 +96,7 @@ func checkInboxDisk(root *os.Root, needed int64) error {
 	}
 	defer d.Close()
 	var fs syscall.Statfs_t
-	if e = syscall.Fstatfs(int(d.Fd()), &fs); e != nil {
+	if e = inboxStatfs(int(d.Fd()), &fs); e != nil {
 		return e
 	}
 	if needed < 0 || !diskReserveOK(uint64(fs.Blocks)*uint64(fs.Bsize), uint64(fs.Bavail)*uint64(fs.Bsize), uint64(needed)) {

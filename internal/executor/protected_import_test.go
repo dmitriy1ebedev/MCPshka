@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -183,5 +184,24 @@ func TestProtectedImportCancellationPreservesPublishedObjects(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Join(born.Repository.CommonDir, "objects"))
 	if err != nil || len(entries) != 2 {
 		t.Fatalf("cancelled import mutated storage: %v %+v", err, entries)
+	}
+}
+
+func TestProtectedImportSpaceDiskReserveFailure(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	previous := protectedImportStatfs
+	t.Cleanup(func() { protectedImportStatfs = previous })
+	for _, fault := range []error{nil, syscall.EIO} {
+		protectedImportStatfs = func(_ int, st *syscall.Statfs_t) error {
+			*st = syscall.Statfs_t{Bsize: 4096, Blocks: 20 << 18, Bavail: 2 << 18}
+			return fault
+		}
+		if err := protectedImportSpace(root, 1<<20); !errors.Is(err, ErrHold) {
+			t.Fatal("low or unknown disk admitted", err)
+		}
 	}
 }

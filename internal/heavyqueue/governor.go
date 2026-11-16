@@ -20,9 +20,10 @@ var (
 	MinDiskFree     int64 = 3 << 30
 	MaxStreamTx     int64 = 1500 << 10 // bytes/s on the uplink
 
-	memInfo   = "/proc/meminfo"
-	diskPath  = "/var/lib"
-	txCounter = "/sys/class/net/eth0/statistics/tx_bytes"
+	memInfo    = "/proc/meminfo"
+	diskPath   = "/var/lib"
+	diskStatfs = syscall.Statfs
+	txCounter  = "/sys/class/net/eth0/statistics/tx_bytes"
 
 	txMu   sync.Mutex
 	txLast struct {
@@ -39,7 +40,7 @@ func resourcesReady(now time.Time) (bool, string) {
 		return false, "low memory: " + mem.String() + " (WAITING_RESOURCE)"
 	}
 	var st syscall.Statfs_t
-	if syscall.Statfs(diskPath, &st) == nil {
+	if diskStatfs(diskPath, &st) == nil {
 		if free := int64(st.Bavail) * st.Bsize; free < MinDiskFree {
 			return false, fmt.Sprintf("low disk: %d MiB free on %s (WAITING_RESOURCE)", free>>20, diskPath)
 		}

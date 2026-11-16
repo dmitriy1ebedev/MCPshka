@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -188,6 +189,12 @@ func TestStagingResumesOnlyIdenticalPrivateFilesWithoutFollowingAliases(t *testi
 }
 func stagingFixture(t *testing.T) environment {
 	t.Helper()
+	previous := artifactStatfs
+	artifactStatfs = func(_ string, st *syscall.Statfs_t) error {
+		*st = syscall.Statfs_t{Bsize: 4096, Blocks: 20 << 18, Bavail: 10 << 18}
+		return nil
+	}
+	t.Cleanup(func() { artifactStatfs = previous })
 	parts := localPartsDir
 	localPartsDir = t.TempDir()
 	t.Cleanup(func() { localPartsDir = parts })
@@ -254,5 +261,21 @@ func TestPreparationProducesGateCompatiblePairedManifestAndSurvivesRestart(t *te
 	os.Symlink(filepath.Join(env.repo, "bin"), filepath.Join(alias.repo, "bin"))
 	if _, e := prepare(raw, r, alias); e == nil {
 		t.Fatal("aliased staging root accepted")
+	}
+}
+
+func TestPreparationDiskReserveFailure(t *testing.T) {
+	env := stagingFixture(t)
+	for _, fault := range []error{nil, syscall.EIO} {
+		artifactStatfs = func(_ string, st *syscall.Statfs_t) error {
+			*st = syscall.Statfs_t{Bsize: 4096, Blocks: 20 << 18, Bavail: 2 << 18}
+			return fault
+		}
+		if _, err := prepare(nil, request{}, env); err == nil || !strings.Contains(err.Error(), "disk reserve insufficient") {
+			t.Fatal("prepare admitted low or unknown disk", err)
+		}
+		if _, err := stage(nil, nil, identity{}, request{}, env, nil); err == nil || !strings.Contains(err.Error(), "disk reserve insufficient") {
+			t.Fatal("stage admitted low or unknown disk", err)
+		}
 	}
 }
