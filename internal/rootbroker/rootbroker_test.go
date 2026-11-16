@@ -49,7 +49,11 @@ func TestSystemctlValidation(t *testing.T) {
 
 func TestJournalValidation(t *testing.T) {
 	cfg := testConfig()
-	if err := validateJournalctl(cfg, []string{
+	// Never consult H96 approved-unit records in this synthetic test.
+	validate := func(args []string) error {
+		return validateJournalctlWithOwned(cfg, args, func(string) bool { return false })
+	}
+	if err := validate([]string{
 		"--no-pager", "--output=short-iso-precise", "--unit=ssh.service", "--since=@123", "--lines=10",
 	}); err != nil {
 		t.Fatal(err)
@@ -57,7 +61,7 @@ func TestJournalValidation(t *testing.T) {
 	// DIAG ACTIVE-08: the health surface (diagd) and MCPshka's own recipe
 	// preparers have readable journals.
 	for _, unit := range []string{"diagd.service", "mcpshka-recipe-prepare-47c4ddd9a0fe31c7221c226a90647218.service"} {
-		if err := validateJournalctl(cfg, []string{"--no-pager", "--unit=" + unit, "--lines=10"}); err != nil {
+		if err := validate([]string{"--no-pager", "--unit=" + unit, "--lines=10"}); err != nil {
 			t.Fatalf("%s journal refused: %v", unit, err)
 		}
 	}
@@ -68,9 +72,18 @@ func TestJournalValidation(t *testing.T) {
 		{"--unit=ssh.service", "--since=yesterday"},
 		{"--unit=lane-hostbridge-xray.service", "--lines=10"},
 	} {
-		if err := validateJournalctl(cfg, args); err == nil {
+		if err := validate(args); err == nil {
 			t.Fatalf("unsafe journal form accepted: %v", args)
 		}
+	}
+	// Approved dynamic journal access is still accepted, but only when
+	// provided by the trusted owned-unit observation, not the test fixture.
+	owner := func(u string) bool { return u == "synthetic-authorized.service" }
+	if err := validateJournalctlWithOwned(cfg, []string{"--unit=synthetic-authorized.service", "--lines=10"}, owner); err != nil {
+		t.Fatal("authorized owned-unit journal refused:", err)
+	}
+	if err := validateJournalctlWithOwned(cfg, []string{"--unit=synthetic-unauthorized.service", "--lines=10"}, owner); err == nil {
+		t.Fatal("unowned journal accepted")
 	}
 }
 

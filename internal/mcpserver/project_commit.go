@@ -20,10 +20,16 @@ type ProjectCommitInput struct {
 func registerProjectCommit(r *toolRegistry, git *gitops.Service, leases *projectlease.Service) {
 	addTool(r, &mcp.Tool{Name: "project_commit", Description: "Commit exactly the listed files (and delete: files to remove) with a message as the service user, under your project lease (no hooks, no other staged paths). For clients that refuse raw git: edit with fs_write/fs_patch, then project_commit, then project_test on the new HEAD. Returns the commit SHA and stat.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectCommitInput) (*mcp.CallToolResult, gitops.CommitResult, error) {
 		out, err := runIdempotent(r.store, in.IdempotencyKey, "project_commit", in, func() (gitops.CommitResult, error) {
-			if _, err := leases.ValidateHolder(in.Path, in.LeaseToken); err != nil {
-				return gitops.CommitResult{}, err
-			}
-			return git.CommitChanges(in.Path, in.Files, in.Delete, in.Message)
+			// Keep the interactive writer fence for the entire commit, not just
+			// the preflight. Otherwise a concurrent fs_patch can run after
+			// ValidateHolder and before the Git index/worktree snapshot (MCP-217).
+			var committed gitops.CommitResult
+			err := leases.WithInteractiveHolder(in.Path, in.LeaseToken, func() error {
+				var e error
+				committed, e = git.CommitChanges(in.Path, in.Files, in.Delete, in.Message)
+				return e
+			})
+			return committed, err
 		})
 		return nil, out, err
 	})

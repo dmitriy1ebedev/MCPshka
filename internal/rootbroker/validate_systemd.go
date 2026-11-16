@@ -82,6 +82,13 @@ func unsafeSystemdProperty(raw string) string {
 }
 
 func validateJournalctl(cfg Config, args []string) error {
+	return validateJournalctlWithOwned(cfg, args, unitOwned)
+}
+
+// validateJournalctlWithOwned isolates the authorized-unit observation so
+// negative tests do not depend on the live production owned-unit registry.
+// The production path always passes the real owned-unit authorizer.
+func validateJournalctlWithOwned(cfg Config, args []string, owned func(string) bool) error {
 	unit := ""
 	seenCursor := false
 	seenSince := false
@@ -123,7 +130,7 @@ func validateJournalctl(cfg Config, args []string) error {
 	// Journals follow the health surface too: diagd.service was readable by
 	// status and health but its journal was refused (DIAG ACTIVE-08, MCP-123).
 	// Network units and arbitrary journals stay closed.
-	if !validUnit(unit) || (!contains(cfg.SystemdStatus, unit) && !slices.Contains(systemdsvc.HealthUnits, unit) && !unitOwned(unit) && !systemdsvc.OwnTransientUnit(unit)) {
+	if !validUnit(unit) || (!contains(cfg.SystemdStatus, unit) && !slices.Contains(systemdsvc.HealthUnits, unit) && !owned(unit) && !systemdsvc.OwnTransientUnit(unit)) {
 		return errors.New("journal unit not allowlisted")
 	}
 	return nil
