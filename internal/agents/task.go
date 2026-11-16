@@ -37,7 +37,7 @@ type Task struct {
 	ID         string               `json:"id"`
 	Agent      string               `json:"agent"`
 	Path       string               `json:"path"`
-	State      string               `json:"state"` // QUEUED, running, done, failed, quota, unknown, cancelled
+	State      string               `json:"state"` // QUEUED, running, done, failed, quota, retry_scheduled, unknown, cancelled
 	StartedAt  time.Time            `json:"started_at"`
 	FinishedAt time.Time            `json:"finished_at,omitempty"`
 	ResetAt    time.Time            `json:"reset_at,omitempty"`
@@ -55,7 +55,7 @@ func MarkInterrupted(t Task, boot time.Time) Task {
 	if boot.IsZero() || !t.StartedAt.Before(boot) {
 		return t
 	}
-	killed := (t.State == "running" || t.State == "QUEUED" || (t.State == "quota" && !t.ResumeAt.IsZero())) ||
+	killed := (t.State == "running" || t.State == "QUEUED" || ((t.State == "quota" || t.State == "retry_scheduled") && !t.ResumeAt.IsZero())) ||
 		(t.State == "failed" && strings.HasPrefix(t.Error, "signal: ") && boot.Sub(t.FinishedAt) < 15*time.Minute)
 	if !killed {
 		return t
@@ -88,7 +88,7 @@ func checkResume(t Task, ended func() (bool, error)) error {
 	switch t.State {
 	case "failed", "interrupted", "cancelled":
 		return nil
-	case "quota":
+	case "quota", "retry_scheduled":
 		if t.ResumeAt.IsZero() {
 			return nil
 		}
@@ -98,7 +98,7 @@ func checkResume(t Task, ended func() (bool, error)) error {
 		}
 		return errors.New("attempt unit active or unverified: HOLD; observe agent_task_status id=" + t.ID + " before requesting continuation again")
 	}
-	return errors.New("task is active, already finished, or scheduled for automatic quota resume; observe agent_task_status")
+	return errors.New("task is active, already finished, or scheduled for automatic resume; observe agent_task_status")
 }
 
 // ResumePrompt prefixes the interrupted task's prompt so the new session
@@ -108,6 +108,8 @@ func ResumePrompt(prev Task, original, extra string) (string, error) {
 	reason := "прерванной перезагрузкой хоста"
 	if prev.State == "quota" {
 		reason = "остановленной лимитом квоты"
+	} else if prev.State == "retry_scheduled" {
+		reason = "остановленной сетевой ошибкой исполнителя"
 	} else if prev.State == "unknown" {
 		reason = "с неизвестным итогом; до любых изменений сверь фактические эффекты прошлого запуска"
 	} else if prev.State == "failed" {
@@ -262,6 +264,12 @@ func runTask(ctx context.Context, id, agent, path, resumeOf string, autoResume b
 		if autoResume && !q.Reset.IsZero() && q.Reset.After(time.Now()) {
 			t.ResumeAt = q.Reset.Add(time.Minute)
 			t.NextAction = "runner evaluating quota reset; observe agent_task_status"
+		}
+	} else if transport := new(TransportError); errors.As(rerr, &transport) {
+		t.State, t.Error = "retry_scheduled", rerr.Error()
+		t.NextAction = "transport failure; reconcile before manual resume_of=" + id
+		if autoResume {
+			t.NextAction = "runner evaluating transport retry; observe agent_task_status"
 		}
 	} else if rerr != nil {
 		t.State, t.Error = "failed", rerr.Error()

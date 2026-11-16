@@ -76,8 +76,14 @@ func runHostCleanupPass(ctx context.Context, sample func(context.Context) error,
 		return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
 	}
 	if storageExpired || budgetError(storageErr) {
-		partial("storage step budget exhausted")
+		plan.StorageState, plan.StorageReason = "PARTIAL", "storage step budget exhausted"
 		storageErr = nil
+	}
+	if storageErr != nil {
+		plan.StorageState, plan.StorageReason = "FAILED", storageErr.Error()
+	}
+	if plan.StorageState == "" {
+		plan.StorageState = "COMPLETE"
 	}
 	var cleanupErr error
 	switch {
@@ -94,9 +100,7 @@ func runHostCleanupPass(ctx context.Context, sample func(context.Context) error,
 			cleanupErr = nil
 		}
 		cleanupCancel()
-		if prior.State == "PARTIAL" {
-			partial(prior.Reason)
-		}
+		plan.StorageState, plan.StorageReason = prior.StorageState, prior.StorageReason
 	}
 	if plan.State == "" {
 		plan.State = "COMPLETE"

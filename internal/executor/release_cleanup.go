@@ -38,15 +38,22 @@ func protectedReleasePermits(builds []cleanupBuild, manifests map[string]string,
 }
 
 type ReleaseCleanupItem struct {
-	Bytes    int64  `json:"bytes"`
-	Path     string `json:"path"`
-	Action   string `json:"action"`
-	Reason   string `json:"reason"`
-	identity os.FileInfo
-	digest   string
-	permit   *Snapshot
+	Bytes      int64  `json:"bytes"`
+	Path       string `json:"path"`
+	Action     string `json:"action"`
+	Reason     string `json:"reason"`
+	identity   os.FileInfo
+	digest     string
+	permit     *Snapshot
+	orphanID   string
+	orphanRoot string
+	authority  string
+	uid        uint32
 }
 type ReleaseCleanupPlan struct {
+	StorageState     string               `json:"storage_state,omitempty"`
+	StorageReason    string               `json:"storage_reason,omitempty"`
+	Remaining        int                  `json:"remaining"`
 	State            string               `json:"state,omitempty"`
 	Reason           string               `json:"reason,omitempty"`
 	NextRun          string               `json:"next_run,omitempty"`
@@ -87,6 +94,8 @@ type cleanupUpgrade struct {
 	state               string
 	at                  time.Time
 }
+
+var errCleanupBatchPending = errors.New("cleanup batch incomplete")
 
 var cleanupVersion = regexp.MustCompile(`^0\.[0-9]{1,4}\.[0-9]{1,6}$`)
 var cleanupBinary = regexp.MustCompile(`^mcpshka(?:-broker)?-(0\.[0-9]{1,4}\.[0-9]{1,6})(?:\.[0-9a-f]{12})?(?:\.candidate)?(?:\.ci-receipt\.json|\.release-plan\.json|\.manifest\.json|\.deploy-request(?:\.json)?)?$`)
@@ -169,7 +178,12 @@ func (p *ReleaseCleanupPlan) partial(reason string) {
 }
 
 func (c *Controller) applyReleaseCleanupPlan(ctx context.Context, plan *ReleaseCleanupPlan, binOnly bool) error {
-	plan.State = "COMPLETE"
+	plan.State, plan.Remaining = "COMPLETE", 0
+	for _, item := range plan.Items {
+		if item.Action == "delete" {
+			plan.Remaining++
+		}
+	}
 	for index, item := range plan.Items {
 		if item.Action != "delete" {
 			continue
@@ -181,10 +195,7 @@ func (c *Controller) applyReleaseCleanupPlan(ctx context.Context, plan *ReleaseC
 		// The deployment lock pins installed/rollback policy for this sweep.
 		// Revalidate only the target and its fenced permit, never the inventory.
 		itemCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		err := c.revalidateCleanupItem(itemCtx, item)
-		if err == nil {
-			err = removeCleanupPath(itemCtx, item.Path)
-		}
+		err := c.removeReleaseCleanupItem(itemCtx, item)
 		expired := itemCtx.Err() != nil
 		cancel()
 		if err != nil {
@@ -192,14 +203,17 @@ func (c *Controller) applyReleaseCleanupPlan(ctx context.Context, plan *ReleaseC
 				plan.partial(ctx.Err().Error())
 				return nil
 			}
-			if expired || errors.Is(err, context.DeadlineExceeded) {
-				plan.partial("target budget exhausted: " + item.Path)
+			if expired || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errCleanupBatchPending) {
+				plan.partial("target cleanup pending: " + item.Path + ": " + err.Error())
+			} else {
+				plan.Remaining--
 			}
 			plan.Skipped++
 			plan.Items[index].Action = "keep"
 			plan.Items[index].Reason = "unsafe, changed or incomplete; preserved for next run: " + err.Error()
 			continue
 		}
+		plan.Remaining--
 		plan.Deleted++
 		plan.DeletedBytes += item.Bytes
 		if !binOnly && plan.Deleted >= 8 {
@@ -551,9 +565,46 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 			return plan, e
 		}
 		for _, f := range files {
-			s, known := snapshots[f.Name()]
-			safe := known && s.State == "FENCED" && !keep[f.Name()]
-			add(filepath.Join(parent, f.Name()), safe, "only fenced permits outside current, rollback and uninstalled release dependencies")
+			id := f.Name()
+			s, known := snapshots[id]
+			path := filepath.Join(parent, id)
+			safe := known && s.State == "FENCED" && !keep[id]
+			reason := "only fenced permits outside current, rollback and uninstalled release dependencies"
+			if !known {
+				safe = c.orphanCleanupSafe(ctx, layout, id, path, protectedTrees, protectedImages, installed, current)
+				reason = "orphan retained: age, lock or release evidence not eligible"
+				if safe {
+					reason = "orphan older than 24h with free lock, outside protected releases; evidence retained"
+				}
+			}
+			targets := []string{path}
+			if dir == "release-artifacts" && safe {
+				// The receipt stays at its original path; only bulky payload is removed.
+				targets = nil
+				add(filepath.Join(path, "receipt.json"), false, "release receipt retained as evidence")
+				children, err := os.ReadDir(path)
+				if err != nil {
+					return plan, err
+				}
+				for _, child := range children {
+					if child.Name() != "receipt.json" {
+						targets = append(targets, filepath.Join(path, child.Name()))
+					}
+				}
+			}
+			for _, target := range targets {
+				before := len(plan.Items)
+				add(target, safe, reason)
+				if len(plan.Items) == before {
+					continue
+				}
+				item := &plan.Items[len(plan.Items)-1]
+				if known {
+					item.permit = &s
+				} else if safe {
+					item.orphanID, item.orphanRoot, item.authority, item.uid = id, path, layout.authority, layout.uid
+				}
+			}
 		}
 	}
 	// Persist installation knowledge before deleting obsolete plans.
@@ -678,6 +729,7 @@ func removeCleanupPath(ctx context.Context, path string) error {
 		}
 	}
 	paths := []string{}
+	more := false
 	err = filepath.WalkDir(path, func(p string, d fs.DirEntry, e error) error {
 		if ctx.Err() != nil {
 			return contextFailure(ctx, "cleanup.context", started, ctx.Err())
@@ -685,8 +737,9 @@ func removeCleanupPath(ctx context.Context, path string) error {
 		if e != nil {
 			return e
 		}
-		if len(paths) >= 100000 {
-			return Hold(failure.PolicyDenied, "CLEANUP_TREE_LIMIT", "cleanup.removeCleanupPath", "cleanup traversal exceeds entry limit", nil)
+		if len(paths) >= 4096 {
+			more = true
+			return fs.SkipAll
 		}
 		i, e := d.Info()
 		if e != nil {
@@ -713,14 +766,22 @@ func removeCleanupPath(ctx context.Context, path string) error {
 	if !os.SameFile(st, fresh) {
 		return Hold(failure.FencedUnknown, "CLEANUP_TARGET_CHANGED", "cleanup.removeCleanupPath", "cleanup target inode changed", nil)
 	}
-	// Unlink in reverse traversal order so cancellation can stop between files.
+	// Each validated batch is removed before the next run scans the remainder.
+	removed := 0
 	for i := len(paths) - 1; i >= 0; i-- {
 		if ctx.Err() != nil {
 			return contextFailure(ctx, "cleanup.remove", started, ctx.Err())
 		}
 		if err := root.Remove(paths[i]); err != nil && !os.IsNotExist(err) {
+			if more && errors.Is(err, syscall.ENOTEMPTY) {
+				continue
+			}
 			return err
 		}
+		removed++
+	}
+	if more {
+		return fmt.Errorf("%w: pruned %d entries; continue next run", errCleanupBatchPending, removed)
 	}
 	return nil
 }
@@ -791,4 +852,114 @@ func cleanupBinImageHash(ctx context.Context, path string, layout cleanupLayout,
 		}
 	}
 	return "", errors.New("service candidate has no completed release hash binding")
+}
+
+// Absence of a permit is not enough: age, release evidence and the shared
+// executor lock must all agree. Existing but unreadable evidence is preserved.
+func (c *Controller) orphanCleanupSafe(ctx context.Context, layout cleanupLayout, id, path string, trees, images, installed map[string]bool, current *cleanupUpgrade) bool {
+	if !idPattern.MatchString(id) {
+		return false
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() || time.Since(info.ModTime()) < 24*time.Hour {
+		return false
+	}
+	m, err := layout.manifest(id)
+	if err != nil {
+		if _, statErr := os.Lstat(filepath.Join(layout.authority, id+".manifest.json")); !os.IsNotExist(statErr) {
+			return false
+		}
+	} else if m.Source != nil && trees[m.Source.Tree] {
+		return false
+	}
+	receipt := filepath.Join(layout.authority, "release-artifacts", id, "receipt.json")
+	raw, err := localRead(receipt, 8192, layout.uid)
+	if err == nil {
+		var r releaseprep.LocalReceipt
+		if json.Unmarshal(raw, &r) != nil || r.BuildPermit != id || !installed[r.BinarySHA] || images[r.BinarySHA] || r.BinarySHA == current.Image || r.BinarySHA == current.Previous {
+			return false
+		}
+	} else if !os.IsNotExist(err) {
+		return false
+	}
+	lock, err := cleanupPermitLock(layout.authority, id, layout.uid, false)
+	if err != nil {
+		return false
+	}
+	if lock != nil {
+		lock.Close()
+	}
+	return ctx.Err() == nil
+}
+
+func cleanupPermitLock(authority, id string, uid uint32, create bool) (*os.File, error) {
+	flags := os.O_RDWR | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
+	if create {
+		flags |= os.O_CREATE
+	}
+	f, err := os.OpenFile(filepath.Join(authority, id+".lock"), flags, 0600)
+	if !create && os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil {
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || !info.Mode().IsRegular() || st.Uid != uid || st.Nlink != 1 || info.Mode().Perm()&0077 != 0 {
+			err = errors.New("unsafe cleanup lock")
+		}
+	}
+	if err == nil {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func (c *Controller) removeReleaseCleanupItem(ctx context.Context, item ReleaseCleanupItem) (resultErr error) {
+	if item.orphanID != "" {
+		lock, err := cleanupPermitLock(item.authority, item.orphanID, item.uid, true)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+		// A permit can be created after planning. Recheck while launch is fenced.
+		if _, err = c.db.GetContext(ctx, key(Pin{PermitID: item.orphanID})); !os.IsNotExist(err) {
+			if err != nil {
+				return err
+			}
+			return errors.New("orphan acquired a permit")
+		}
+		dir, err := os.OpenFile(item.orphanRoot, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+		if err != nil {
+			return err
+		}
+		defer dir.Close()
+		info, err := dir.Stat()
+		if err != nil || time.Since(info.ModTime()) < 24*time.Hour {
+			return errors.New("orphan age changed")
+		}
+		// Own partial removal must not make an old orphan young for another day.
+		// The shared lock excludes writers; use the directory FD, never a new path.
+		defer func() {
+			fresh, err := dir.Stat()
+			if err != nil {
+				resultErr = errors.Join(resultErr, err)
+				return
+			}
+			if fresh.ModTime() != info.ModTime() && fresh.Sys().(*syscall.Stat_t).Nlink != 0 {
+				st := info.Sys().(*syscall.Stat_t)
+				resultErr = errors.Join(resultErr, syscall.Futimes(int(dir.Fd()), []syscall.Timeval{syscall.NsecToTimeval(st.Atim.Nano()), syscall.NsecToTimeval(st.Mtim.Nano())}))
+			}
+		}()
+	}
+	if err := c.revalidateCleanupItem(ctx, item); err != nil {
+		return err
+	}
+	return removeCleanupPath(ctx, item.Path)
 }
