@@ -15,7 +15,7 @@ import (
 // budget is raised in the same change, with the reason in the commit: first
 // look for an existing tool to extend (owner, 08.11: no useless or dead-end
 // tools). Lowering it after removing a duplicate is always welcome.
-const maxCatalogTools = 250 // MCP-163 (0.11.3): 40 duplicates and unused specialist families leave tools/list, still callable; was 288: +project_worktree (0.11.1 MCP-161); +memory_write, memory_recall (0.11.0 unified memory; knowledge_* fold into them next); +code_run (0.10.0 Code Mode: one read-only script replaces chains of calls; MCP-163 shrinks the families)
+const maxCatalogTools = 60 // 0.14.0: tools/list is listedTools (53, owner 15.11 «~50, остальное через tool_invoke»); was 250 — MCP-163 (0.11.3): 40 duplicates and unused specialist families leave tools/list, still callable; was 288: +project_worktree (0.11.1 MCP-161); +memory_write, memory_recall (0.11.0 unified memory; knowledge_* fold into them next); +code_run (0.10.0 Code Mode: one read-only script replaces chains of calls; MCP-163 shrinks the families)
 
 // dispatchers carry the contracts of the tools they call.
 var dispatchers = map[string]bool{"integration_ship": true, "tool_invoke": true}
@@ -44,6 +44,11 @@ func TestToolCatalogLint(t *testing.T) {
 		t.Errorf("tools/list has %d tools, budget %d: extend an existing tool, hide a resolve-only family, or raise maxCatalogTools with a reason", n, maxCatalogTools)
 	}
 	known := func(name string) bool { _, ok := props[name]; return ok }
+	for name := range listedTools {
+		if !known(name) {
+			t.Errorf("listedTools names unregistered %s", name)
+		}
+	}
 
 	for old, to := range supersededTools {
 		if !known(to) {

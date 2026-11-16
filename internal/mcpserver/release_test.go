@@ -102,7 +102,7 @@ func TestLocalReleaseIsNotAJob(t *testing.T) {
 }
 
 func TestLocalReleaseMCPDoesNotRequireGitHubArtifactFields(t *testing.T) {
-	client := catalogClient(t, nil)
+	client := fullCatalogClient(t)
 	found := false
 	for _, tool := range catalogTools(t, client) {
 		if tool.Name != "release_prepare" {

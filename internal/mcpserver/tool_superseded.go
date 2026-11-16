@@ -1,7 +1,5 @@
 package mcpserver
 
-import "strings"
-
 // supersededTools are duplicates kept callable for clients with a cached
 // catalog; tool_resolve no longer offers them and nothing may route to them
 // (TestToolCatalogLint). Remove one once tool_usage shows no calls: 0.11.3
@@ -14,31 +12,41 @@ var supersededTools = map[string]string{"idempotency_status": "mutation_probe", 
 	// 0.12.0: the storage_connect page takes app keys and tokens in the browser; rename is the same operation as move.
 	"storage_oauth_app_set": "storage_connect", "storage_auth_accept": "storage_connect", "storage_rename": "storage_move"}
 
-// resolveOnlyPrefixes are specialist families with no call since the usage
-// ledger started (08.11, MCP-163): agent_task drives Codex and cloud agents,
-// the admin recovery tools are reached from the next_safe_action of a failure.
-// They stay registered and callable by name, through tool_invoke and
-// tool_resolve, but tools/list no longer carries them, so a chat client sees a
-// shorter catalog without losing a function; tool_usage keeps counting calls.
-var resolveOnlyPrefixes = []string{
-	"codex_", "cloud_agent_", "cloud_task_", "cloud_fanin",
-	"project_lease_admin_fence_", "project_lease_admin_recover",
-	"executor_admin_stale_", "executor_fence", "workflow_checkpoint_",
-	"git_provider_query", // MCP-184: detailed provider reads stay resolvable, not exposed by default
-	"plugin_",            // MCP-187: hub tools via tool_resolve/tool_invoke (rules п.3), catalog stays ≤ 250
+// listedTools is the whole tools/list of the full catalog since 0.14.0 (owner
+// 15.11.2026 «каталог ~50, остальное через tool_invoke»; MCP-044, MCP-163):
+// the widest and busiest tools by tool_usage (total_calls since 08.11), one
+// per job a chat does. Every other tool stays registered, callable by name,
+// offered by tool_resolve and reached through tool_invoke/code_run with the
+// same policy, Face ID, lease and receipts; tool_usage keeps counting it.
+// Promote a tool here only when chats call it through tool_invoke daily.
+var listedTools = map[string]bool{
+	// discovery and gateway
+	"capabilities_bootstrap": true, "tool_resolve": true, "tool_invoke": true, "code_run": true, "mcpshka_guide": true,
+	// files and git
+	"fs_read": true, "fs_patch": true, "fs_write": true, "fs_find": true, "fs_list": true, "git_status": true, "git_diff": true,
+	// jobs
+	"job_wait": true, "job_output": true, "job_status": true, "job_cancel": true, "exec_start": true,
+	// project work
+	"project_context": true, "project_test": true, "project_commit": true, "project_verify": true, "project_pipeline": true,
+	"project_lease_acquire": true, "project_lease_heartbeat": true, "project_lease_release": true, "project_lease_status": true,
+	// roadmap, issues, memory
+	"roadmap_next": true, "roadmap_close": true, "phase_gate": true, "phase_checkpoint_record": true,
+	"issue_list": true, "issue_get": true, "issue_create": true, "issue_update": true, "issue_accept": true,
+	"memory_recall": true, "memory_write": true,
+	// CI and release
+	"forge_ci": true, "integration_status": true, "release_local": true, "release_apply": true, "release_apply_status": true,
+	// owner approval and agents
+	"admin_session_status": true, "admin_session_begin": true, "approved_task_status": true, "agent_task": true, "agent_task_status": true,
+	// host and home
+	"host_triage": true, "diag_health": true, "service_status": true, "journal_read": true, "ha_state": true, "ha_service_call": true,
 }
 
-// hiddenTool reports a tool kept out of tools/list (superseded or resolve-only).
+// hiddenTool reports a tool kept out of tools/list (superseded or not listed).
 func hiddenTool(name string) bool {
 	if _, ok := supersededTools[name]; ok {
 		return true
 	}
-	for _, p := range resolveOnlyPrefixes {
-		if strings.HasPrefix(name, p) {
-			return true
-		}
-	}
-	return false
+	return !listedTools[name]
 }
 
 func supersededNote(name string) string {
