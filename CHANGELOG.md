@@ -5,6 +5,18 @@
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-11-17
+
+### Изменено
+- Каталог ядра (S5.6, курс на упрощение 15.11): tools/list обычного входа — 53 самых широких и частых инструмента по tool_usage (было ~250). Остальные зарегистрированы и вызываются через tool_invoke/tool_resolve/code_run с той же политикой, Face ID и квитанциями. Бюджет каталога в TestToolCatalogLint — 60.
+- Сторож: exec_facade снимает обёртки nice/ionice/timeout/env и не заводит карточек на команды с нативным маршрутом (go build/test/vet, gofmt, git status/diff) — MCP-191, MCP-205, MCP-207, MCP-208, MCP-222.
+
+### Исправлено
+- MCP-219: coordinated upgrade — каждый шаг отката независим, службы broker → main → tunnel стартуют в finally; masked/отсутствующий unit (dnsmasq) в home-priority пропускается; исключение и traceback пишутся в audit; release_apply_status отдаёт HOLD при ROLLBACK_FAILED/UNKNOWN вместо DONE.
+- MCP-192: потерянный ответ release_apply при рестарте брокера сверяется по отчёту до 60 с (APPLYING/итог), circuit breaker не открывается на плановом рестарте.
+- MCP-223: сетевой сбой Codex/Claude — retry_scheduled с паузами 1/5/15 мин и пробой сети, в пределах бюджета 8 ч / 3 продолжений.
+- MCP-210: уборка executor удаляет workspace без permit со свободным lock старше 24 ч; PARTIAL доводится до конца следующими запусками.
+
 ## [0.13.5] — 2026-11-16
 
 ### Исправлено
