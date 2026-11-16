@@ -135,6 +135,7 @@ func runCommand(ctx context.Context, cmd *exec.Cmd, agent, report string) (strin
 	cmd.Stdout, cmd.Stderr = &out, &out
 	runErr := cmd.Run()
 	tail := redactTaskSecret(ctx, out.String())
+	transport := transportFinal(tail)
 	if agent == Claude && report != "" {
 		if err := writeReport(report, []byte(tail)); err != nil {
 			runErr = errors.Join(runErr, err)
@@ -168,6 +169,9 @@ func runCommand(ctx context.Context, cmd *exec.Cmd, agent, report string) (strin
 	if runErr != nil && capacityFinal(tail) {
 		return tail, &CapacityError{Agent: agent}
 	}
+	if runErr != nil && transport {
+		return tail, &TransportError{Agent: agent, Cause: runErr}
+	}
 	return tail, runErr
 }
 
@@ -195,4 +199,44 @@ func quotaFinal(tail string) bool {
 	}
 	tail = strings.ToLower(tail)
 	return strings.Contains(tail, "usage limit") || strings.Contains(tail, "session limit")
+}
+
+// TransportError is a failed executor connection, after its attempt has ended.
+type TransportError struct {
+	Agent string
+	Cause error
+}
+
+func (e *TransportError) Error() string {
+	return e.Agent + " transport unavailable: " + e.Cause.Error()
+}
+func (e *TransportError) Unwrap() error { return e.Cause }
+
+func transportFinal(tail string) bool {
+	if len(tail) > 2048 {
+		tail = tail[len(tail)-2048:]
+	}
+	tail = strings.ToLower(tail)
+	for _, diagnostic := range []string{
+		"failed to refresh available models: request timed out",
+		"workspace routing discovery timed out",
+		"error: request timed out",
+		"error: dns error",
+		"error: network is unreachable",
+		"stream disconnected before completion",
+		"error sending request for url",
+		"failed to lookup address information",
+	} {
+		if strings.Contains(tail, diagnostic) {
+			return true
+		}
+	}
+	if strings.Contains(tail, "chatgpt.com") || strings.Contains(tail, "api.openai.com") || strings.Contains(tail, "api.anthropic.com") {
+		for _, diagnostic := range []string{"timed out", "timeout", "dns error", "connection refused", "connection reset", "network is unreachable", "temporary failure in name resolution", "reconnecting", "service unavailable"} {
+			if strings.Contains(tail, diagnostic) {
+				return true
+			}
+		}
+	}
+	return false
 }

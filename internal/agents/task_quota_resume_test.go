@@ -46,13 +46,13 @@ func TestTaskRunnerResumesQuotaWithoutHoldingQueue(t *testing.T) {
 		now = now.Add(d)
 		return nil
 	}
-	got, err := runTaskChain(context.Background(), id, Codex, "/root/repos/example", run, func() time.Time { return now }, sleep)
+	got, err := runTaskChain(context.Background(), id, Codex, "/root/repos/example", run, func() time.Time { return now }, sleep, nil)
 	parent, _ := ReadTask(id)
 	if err != nil || got.State != "done" || got.ResumeOf != id || parent.ResumedBy != got.ID || calls != 2 || sleeps != 1 {
 		t.Fatal(got, parent, err, calls, sleeps)
 	}
 	// A replay observes the existing successor; it must never invoke the agent again.
-	again, err := runTaskChain(context.Background(), id, Codex, "/root/repos/example", run, func() time.Time { return now }, sleep)
+	again, err := runTaskChain(context.Background(), id, Codex, "/root/repos/example", run, func() time.Time { return now }, sleep, nil)
 	if err != nil || again.ID != got.ID || calls != 2 {
 		t.Fatal(again, err, calls)
 	}
@@ -68,7 +68,7 @@ func TestTaskRunnerUnknownResetDoesNotResume(t *testing.T) {
 	run := func(context.Context, string, string, string, string) (string, error) {
 		return "", &QuotaError{Agent: Codex}
 	}
-	got, err := runTaskChain(context.Background(), id, Codex, "/root/repos/example", run, time.Now, func(context.Context, time.Duration) error { t.Fatal("unknown reset slept"); return nil })
+	got, err := runTaskChain(context.Background(), id, Codex, "/root/repos/example", run, time.Now, func(context.Context, time.Duration) error { t.Fatal("unknown reset slept"); return nil }, nil)
 	if err != nil || got.State != "quota" || got.ResumedBy != "" || !strings.Contains(got.NextAction, "unknown") {
 		t.Fatal(got, err)
 	}
@@ -137,7 +137,7 @@ func TestTaskRunnerStopsAtBudgetStaleResetAndCancellation(t *testing.T) {
 					t.Fatal("must not wait", mode)
 				}
 				return context.Canceled
-			})
+			}, nil)
 			if calls != 1 || got.ResumedBy != "" || !got.ResumeAt.IsZero() || got.NextAction == "" {
 				t.Fatal(got, err, calls)
 			}
@@ -163,7 +163,7 @@ func TestTaskRunnerNeverReexecutesAnObservedAttempt(t *testing.T) {
 		got, err := runTaskChain(context.Background(), id, Codex, "/root/repos/example", func(context.Context, string, string, string, string) (string, error) {
 			t.Fatal("observed attempt replayed")
 			return "", nil
-		}, time.Now, func(context.Context, time.Duration) error { t.Fatal("unexpected sleep"); return nil })
+		}, time.Now, func(context.Context, time.Duration) error { t.Fatal("unexpected sleep"); return nil }, nil)
 		if err != nil || got.State != state {
 			t.Fatal(got, err)
 		}
@@ -179,7 +179,7 @@ func TestUnknownAttemptNeverSchedulesQuotaResume(t *testing.T) {
 	os.WriteFile(filepath.Join(taskDir, id+".prompt"), []byte("finish"), 0600)
 	got, err := runTaskChain(context.Background(), id, Codex, "/root/repos/example", func(context.Context, string, string, string, string) (string, error) {
 		return "usage limit", errAttemptUnknown
-	}, time.Now, func(context.Context, time.Duration) error { t.Fatal("unknown outcome retried"); return nil })
+	}, time.Now, func(context.Context, time.Duration) error { t.Fatal("unknown outcome retried"); return nil }, nil)
 	if err != nil || got.State != "unknown" || !got.ResumeAt.IsZero() || got.NextAction == "" {
 		t.Fatal(got, err)
 	}
@@ -234,7 +234,7 @@ func TestTaskRunnerUnknownCleanupTakesPrecedenceOverQuota(t *testing.T) {
 	}, time.Now, func(context.Context, time.Duration) error {
 		t.Fatal("unknown lease cleanup scheduled a quota successor")
 		return nil
-	})
+	}, nil)
 	if err != nil || got.State != "unknown" || calls != 1 || got.ResumedBy != "" || !got.ResumeAt.IsZero() {
 		t.Fatal(got, err, calls)
 	}

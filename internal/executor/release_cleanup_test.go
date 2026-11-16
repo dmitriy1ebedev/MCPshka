@@ -6,12 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"mcpshka/internal/releaseprep"
 	"mcpshka/internal/statestore"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -178,6 +180,112 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 		}
 		return m, nil
 	}
+	t.Run("orphan workspaces", func(t *testing.T) {
+		old := time.Now().Add(-25 * time.Hour)
+		paths := map[string]bool{}
+		for i := 10; i < 24; i++ {
+			id := fmt.Sprintf("%032x", i)
+			path := filepath.Join(layout.authority, "workspaces", id)
+			write(filepath.Join(path, "source"), []byte("orphan"))
+			manifests[id] = Manifest{Pin: Pin{PermitID: id}}
+			write(filepath.Join(layout.authority, id+".manifest.json"), marshal(manifests[id]))
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
+			paths[path] = i < 20
+			if i == 20 { // Recently created workspace.
+				if err := os.Chtimes(path, time.Now(), time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if i == 21 {
+				f, err := os.OpenFile(filepath.Join(layout.authority, id+".lock"), os.O_CREATE|os.O_RDWR, 0600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if i >= 22 { // Current and rollback source, despite missing permit.
+				manifests[id] = Manifest{Source: &SourceSnapshot{Tree: strings.Repeat(strconv.Itoa(i-20), 40)}}
+			}
+		}
+		for pass := 0; pass < 2; pass++ {
+			p, err := c.planReleaseCleanup(context.Background(), layout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			items := p.Items[:0]
+			for _, item := range p.Items {
+				if remove, ok := paths[item.Path]; ok {
+					if (item.Action == "delete") != remove {
+						t.Fatalf("orphan policy: %+v", item)
+					}
+					items = append(items, item)
+				}
+			}
+			p.Items = items
+			if err := c.applyReleaseCleanupPlan(context.Background(), &p, false); err != nil {
+				t.Fatal(err)
+			}
+			if pass == 0 && (p.State != "PARTIAL" || p.Deleted != 8) {
+				t.Fatalf("missing progress: %+v", p)
+			}
+			if pass == 1 && (p.State != "COMPLETE" || p.Deleted != 2) {
+				t.Fatalf("did not finish: %+v", p)
+			}
+		}
+		for path, removed := range paths {
+			_, err := os.Stat(path)
+			if os.IsNotExist(err) != removed {
+				t.Fatal(path, err)
+			}
+			if _, err := os.Stat(filepath.Join(layout.authority, filepath.Base(path)+".manifest.json")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	t.Run("orphan artifacts retain receipt and finish", func(t *testing.T) {
+		id := strings.Repeat("c", 32)
+		path := filepath.Join(layout.authority, "release-artifacts", id)
+		receipt := filepath.Join(path, "receipt.json")
+		write(receipt, marshal(releaseprep.LocalReceipt{BuildPermit: id, BinarySHA: hash("image1")}))
+		for i := 0; i < 10; i++ {
+			write(filepath.Join(path, strconv.Itoa(i)), []byte("payload"))
+		}
+		old := time.Now().Add(-25 * time.Hour)
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+		for pass := 0; pass < 2; pass++ {
+			p, err := c.planReleaseCleanup(context.Background(), layout)
+			if err != nil {
+				t.Fatal(err)
+			}
+			items := p.Items[:0]
+			for _, item := range p.Items {
+				if strings.HasPrefix(item.Path, path+"/") {
+					items = append(items, item)
+				}
+			}
+			p.Items = items
+			if err := c.applyReleaseCleanupPlan(context.Background(), &p, false); err != nil {
+				t.Fatal(err)
+			}
+			if pass == 0 && (p.State != "PARTIAL" || p.Deleted != 8 || p.Remaining != 2) {
+				t.Fatalf("missing progress: %+v", p)
+			}
+			if pass == 1 && (p.State != "COMPLETE" || p.Deleted != 2 || p.Remaining != 0) {
+				t.Fatalf("did not finish: %+v", p)
+			}
+		}
+		files, err := os.ReadDir(path)
+		if err != nil || len(files) != 1 || files[0].Name() != "receipt.json" {
+			t.Fatal(files, err)
+		}
+	})
 	// A staged rebuild of an installed old version protects its whole family,
 	// including JSON companions that contain no image bytes themselves.
 	pendingOld := filepath.Join(layout.bin, "mcpshka-0.1.1."+hash("image0")[:12]+".candidate")
@@ -466,6 +574,91 @@ func TestReleaseCleanupRevalidatesOnlyFencedTargetPermit(t *testing.T) {
 				if raw, err := os.ReadFile(path); err != nil || string(raw) != "owned" {
 					t.Fatal("target changed:", err)
 				}
+			}
+		})
+	}
+}
+
+func TestCleanupLargeTreeMakesProgressAcrossRuns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tree")
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 4200; i++ {
+		if err := os.WriteFile(filepath.Join(path, strconv.Itoa(i)), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := removeCleanupPath(context.Background(), path)
+	if err == nil {
+		t.Fatal("large tree should yield to the next bounded pass")
+	}
+	files, readErr := os.ReadDir(path)
+	if readErr != nil || len(files) == 0 || len(files) >= 4200 {
+		t.Fatal("no bounded progress", len(files), err, readErr)
+	}
+	if err := removeCleanupPath(context.Background(), path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+}
+
+func TestOrphanCleanupRechecksPermitAndLock(t *testing.T) {
+	for _, change := range []string{"permit", "lock", "young", "symlink-lock"} {
+		t.Run(change, func(t *testing.T) {
+			base := t.TempDir()
+			db, err := statestore.Open(filepath.Join(base, "state.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := strings.Repeat("a", 32)
+			path := filepath.Join(base, "workspaces", id)
+			if err := os.MkdirAll(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			old := time.Now().Add(-25 * time.Hour)
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
+			info, err := os.Lstat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := ReleaseCleanupItem{Path: path, Action: "delete", identity: info, orphanID: id, orphanRoot: path, authority: base, uid: uint32(os.Geteuid())}
+			switch change {
+			case "permit":
+				if err := db.Put(key(Pin{PermitID: id}), []byte(`{"state":"ACTIVE"}`)); err != nil {
+					t.Fatal(err)
+				}
+			case "lock":
+				f, err := os.OpenFile(filepath.Join(base, id+".lock"), os.O_CREATE|os.O_RDWR, 0600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer f.Close()
+				if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+					t.Fatal(err)
+				}
+			case "young":
+				if err := os.Chtimes(path, time.Now(), time.Now()); err != nil {
+					t.Fatal(err)
+				}
+			case "symlink-lock":
+				if err := os.Symlink(filepath.Join(base, "state.db"), filepath.Join(base, id+".lock")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			plan := ReleaseCleanupPlan{Items: []ReleaseCleanupItem{item}}
+			if err := New(db).applyReleaseCleanupPlan(context.Background(), &plan, false); err != nil {
+				t.Fatal(err)
+			}
+			if plan.Deleted != 0 || plan.Skipped != 1 {
+				t.Fatal(plan)
+			}
+			if _, err := os.Stat(path); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

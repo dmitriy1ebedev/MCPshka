@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -14,7 +15,7 @@ import (
 
 type taskRun func(context.Context, string, string, string, string) (string, error)
 
-// RunTaskRunner keeps an authorized task alive across a known quota reset.
+// RunTaskRunner keeps an authorized task alive across quota and transport failures.
 // The unit's nine-hour bound leaves room for shutdown after this eight-hour budget.
 func RunTaskRunner(ctx context.Context, id, agent, path string, run taskRun) (Task, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Hour)
@@ -28,10 +29,10 @@ func RunTaskRunner(ctx context.Context, id, agent, path string, run taskRun) (Ta
 		case <-timer.C:
 			return nil
 		}
-	})
+	}, agentNetworkReady)
 }
 
-func runTaskChain(ctx context.Context, id, agent, path string, run taskRun, now func() time.Time, sleep func(context.Context, time.Duration) error) (result Task, resultErr error) {
+func runTaskChain(ctx context.Context, id, agent, path string, run taskRun, now func() time.Time, sleep func(context.Context, time.Duration) error, networkReady func(context.Context, string) error) (result Task, resultErr error) {
 	if !ValidTaskID(id) {
 		return Task{}, errors.New("invalid task id")
 	}
@@ -50,7 +51,7 @@ func runTaskChain(ctx context.Context, id, agent, path string, run taskRun, now 
 			return
 		}
 		t, err := ReadTask(id)
-		if err == nil && t.State == "quota" && !t.ResumeAt.IsZero() && t.ResumedBy == "" {
+		if err == nil && (t.State == "quota" || t.State == "retry_scheduled") && !t.ResumeAt.IsZero() && t.ResumedBy == "" {
 			t.ResumeAt = time.Time{}
 			t.NextAction = "runner stopped; reconcile task/lease/jobs before manual resume_of=" + t.ID
 			if err = saveTask(t); err != nil {
@@ -63,6 +64,7 @@ func runTaskChain(ctx context.Context, id, agent, path string, run taskRun, now 
 		return Task{}, err
 	}
 	resumeOf := ""
+	transportRetries := 0
 	for resumes := 0; resumes <= 3; resumes++ {
 		t, readErr := ReadTask(id)
 		if os.IsNotExist(readErr) {
@@ -80,36 +82,50 @@ func runTaskChain(ctx context.Context, id, agent, path string, run taskRun, now 
 			resumeOf, id = t.ID, t.ResumedBy
 			continue
 		}
-		if t.State != "quota" {
+		if t.State != "quota" && t.State != "retry_scheduled" {
 			return t, nil
 		}
-		t.ResumeAt = time.Time{}
-		t.NextAction = "quota reset unknown or stale; obtain provider evidence before manual resume_of=" + t.ID
-		if t.ResetAt.IsZero() || !t.ResetAt.After(now()) {
-			return t, saveTask(t)
-		}
 		at := t.ResetAt.Add(time.Minute)
-		if deadline, ok := ctx.Deadline(); resumes == 3 || (ok && !at.Before(deadline)) {
-			t.NextAction = "quota reset exceeds runner budget; after reset use agent_task resume_of=" + t.ID
+		transport := t.State == "retry_scheduled"
+		if transport {
+			at = now().Add(transportDelay(transportRetries))
+			transportRetries++
+		} else if t.ResetAt.IsZero() || !t.ResetAt.After(now()) {
+			t.ResumeAt = time.Time{}
+			t.NextAction = "quota reset unknown or stale; obtain provider evidence before manual resume_of=" + t.ID
 			return t, saveTask(t)
 		}
-		t.ResumeAt = at
-		t.NextAction = "runner will automatically resume_of=" + t.ID + " after " + at.Format(time.RFC3339) + "; observe agent_task_status"
-		if err = saveTask(t); err != nil {
-			return t, err
-		}
-		// RunTask has already closed its ticket: other projects can use the host.
-		if err = sleep(ctx, at.Sub(now())); err != nil {
-			t.ResumeAt = time.Time{}
-			t.NextAction = "quota wait interrupted; reconcile lease/jobs, then agent_task resume_of=" + t.ID
-			if saveErr := saveTask(t); saveErr != nil {
-				return t, saveErr
+		for {
+			if deadline, ok := ctx.Deadline(); resumes == 3 || (ok && !at.Before(deadline)) {
+				t.ResumeAt = time.Time{}
+				t.NextAction = "retry exceeds runner budget; reconcile before manual resume_of=" + t.ID
+				return t, saveTask(t)
 			}
-			return t, err
+			t.ResumeAt = at
+			t.NextAction = "runner will automatically resume_of=" + t.ID + " after " + at.Format(time.RFC3339) + "; observe agent_task_status"
+			if err = saveTask(t); err != nil {
+				return t, err
+			}
+			// RunTask has closed its ticket; waiting never occupies the host queue.
+			if err = sleep(ctx, at.Sub(now())); err != nil {
+				t.ResumeAt = time.Time{}
+				t.NextAction = "retry wait interrupted; reconcile lease/jobs, then agent_task resume_of=" + t.ID
+				return t, errors.Join(err, saveTask(t))
+			}
+			if err = ctx.Err(); err != nil {
+				return t, err
+			}
+			if networkReady == nil {
+				break
+			}
+			if err = networkReady(ctx, agent); err == nil {
+				break
+			}
+			t.State, t.Error = "retry_scheduled", err.Error()
+			at = now().Add(transportDelay(transportRetries))
+			transportRetries++
 		}
-		if err = ctx.Err(); err != nil {
-			return t, err
-		}
+
 		prompt, err := ResumePrompt(t, original, "")
 		if err != nil {
 			return t, err
@@ -143,4 +159,34 @@ func runTaskChain(ctx context.Context, id, agent, path string, run taskRun, now 
 		resumeOf, id = t.ID, child
 	}
 	return Task{}, errors.New("resume chain limit reached; reconcile agent_task_status")
+}
+
+func transportDelay(attempt int) time.Duration {
+	return []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute}[min(attempt, 2)]
+}
+
+// HTTP errors such as 401/403 prove connectivity without requiring credentials.
+func agentNetworkReady(ctx context.Context, agent string) error {
+	endpoint := "https://chatgpt.com/"
+	if agent == Claude {
+		endpoint = "https://api.anthropic.com/"
+	} else if agent != Codex {
+		return nil
+	}
+	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probe, http.MethodHead, endpoint, nil)
+	if err != nil {
+		return err
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return fmt.Errorf("executor network preflight: %w", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode >= 500 {
+		return fmt.Errorf("executor network preflight: HTTP %d", resp.StatusCode)
+	}
+	return nil
 }

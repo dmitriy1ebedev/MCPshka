@@ -42,8 +42,18 @@ func TestHostCleanupStepDeadlineIsPartial(t *testing.T) {
 				t.Fatal("budget failed unit:", err)
 			}
 			var got map[string]any
-			if json.Unmarshal(raw, &got) != nil || got["state"] != "PARTIAL" || got["next_run"] == "" || !strings.Contains(got["reason"].(string), step) || got["deleted"] != float64(2) || !called {
+			wantState := "PARTIAL"
+			if step == "storage" {
+				wantState = "COMPLETE"
+			}
+			if json.Unmarshal(raw, &got) != nil || got["state"] != wantState || got["deleted"] != float64(2) || !called {
 				t.Fatalf("lost continuation or progress: %s", raw)
+			}
+			if step == "storage" && (got["storage_state"] != "PARTIAL" || !strings.Contains(got["storage_reason"].(string), "storage")) {
+				t.Fatalf("lost sampling status: %s", raw)
+			}
+			if step == "cleanup" && (got["next_run"] == "" || !strings.Contains(got["reason"].(string), step)) {
+				t.Fatalf("lost continuation: %s", raw)
 			}
 			if string(saved) != string(raw) {
 				t.Fatal("persisted report differs from worker result")

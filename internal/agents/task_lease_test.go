@@ -201,7 +201,7 @@ func TestTaskLeaseReleasedBeforeQuotaWaitAndSuccessor(t *testing.T) {
 		}
 		now = now.Add(d)
 		return nil
-	})
+	}, nil)
 	if err != nil || got.State != "done" || calls != 2 || lease.acquires != 2 || lease.releases != 2 || lease.held {
 		t.Fatal(got, err, calls, lease)
 	}
