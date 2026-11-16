@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"sort"
 	"strconv"
 	"strings"
@@ -86,6 +87,7 @@ func previousProperties(raw string, quota bool) ([]string, error) {
 func restoreRuntime(ctx context.Context, run Exec, b *backup, current map[string]weight) error {
 	for u, props := range b.Runtime {
 		if _, exists := current[u]; !exists {
+			log.Printf("home priority: skip unavailable %s runtime restore", u)
 			continue
 		}
 		if out, err := run(ctx, "/usr/bin/systemctl", append([]string{"set-property", "--runtime", "--", u}, props...)...); err != nil {

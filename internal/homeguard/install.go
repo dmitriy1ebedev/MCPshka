@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -38,10 +39,14 @@ func HomeUnits(ctx context.Context, run Exec) ([]string, error) {
 	found := map[string]bool{}
 	for _, line := range strings.Split(string(raw), "\n") {
 		f := strings.Fields(line)
-		if len(f) < 2 || f[1] == "not-found" {
+		if len(f) < 2 {
 			continue
 		}
 		u := f[0]
+		if f[1] == "masked" || f[1] == "not-found" {
+			log.Printf("home priority: skip %s (%s)", u, f[1])
+			continue
+		}
 		if !serviceName.MatchString(u) || strings.Contains(u, "..") {
 			continue
 		}
@@ -55,6 +60,14 @@ func HomeUnits(ctx context.Context, run Exec) ([]string, error) {
 	}
 	sort.Strings(names)
 	return names, nil
+}
+
+// Recheck before touching a stale service backup; removed entries can still
+// restore their original files, but masked/not-found units keep the owner's policy.
+func unavailableUnit(ctx context.Context, run Exec, unit string) bool {
+	raw, err := run(ctx, "/usr/bin/systemctl", "show", "--property=LoadState", "--value", "--", unit)
+	state := strings.TrimSpace(string(raw))
+	return err != nil || state == "masked" || state == "not-found"
 }
 
 type savedFile struct {
@@ -192,9 +205,17 @@ func Install(ctx context.Context, run Exec, root, state string, rollback bool) e
 			}
 			want = desiredFiles(names)
 		}
+		skippedPolicy := false
 		for rel, s := range b.Files {
 			if !validPriorityPath(rel) {
 				return errors.New("invalid priority backup path: HOLD")
+			}
+			if u, tail, ok := strings.Cut(rel, ".d/"); ok && tail == homeDropIn {
+				if _, available := current[u]; !available && unavailableUnit(ctx, run, u) {
+					log.Printf("home priority: skip unavailable %s policy; keep backup", u)
+					skippedPolicy = true
+					continue
+				}
 			}
 			if _, keep := want[rel]; !keep {
 				if err := restoreFile(filepath.Join(root, rel), s); err != nil {
@@ -247,6 +268,9 @@ func Install(ctx context.Context, run Exec, root, state string, rollback bool) e
 		if rollback {
 			if err := restoreRuntime(ctx, run, b, current); err != nil {
 				return err
+			}
+			if skippedPolicy {
+				return nil
 			}
 			return os.Remove(state)
 		}

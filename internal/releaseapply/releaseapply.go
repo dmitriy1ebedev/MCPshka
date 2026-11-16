@@ -54,10 +54,22 @@ func SaveResult(version string, raw []byte) error {
 		tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), filepath.Join(ResultDir, version+".json"))
+	if err := os.Rename(tmp.Name(), filepath.Join(ResultDir, version+".json")); err != nil {
+		return err
+	}
+	dir, err := os.Open(ResultDir)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 // Result returns the report of version written at or after since, so an

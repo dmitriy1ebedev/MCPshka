@@ -37,10 +37,11 @@ func Enabled() bool {
 
 func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 	switch family {
-	case "storage", "health", "systemctl", "journalctl", "docker", "docker-terminal", "systemd-run", "diag-traffic", "state-backup", "codex", "rescue", "rootledger-reap", "executor", "release-probe", "root-task", "passkey", "admin-session", "historical-fence", "wifi-scan", "diag-observer", "docker-smoke", "approved-task", "ha-config", "agent-login", "executor-self-heal", "containers", "cleanup":
+	case "storage", "health", "systemctl", "journalctl", "docker", "docker-terminal", "systemd-run", "diag-traffic", "state-backup", "codex", "rescue", "rootledger-reap", "executor", "release-probe", "release-apply-status", "root-task", "passkey", "admin-session", "historical-fence", "wifi-scan", "diag-observer", "docker-smoke", "approved-task", "ha-config", "agent-login", "executor-self-heal", "containers", "cleanup":
 	default:
 		return nil, errors.New("unsupported privileged broker family")
 	}
+	plannedRestart := family == "release-apply-status" || family == "admin-session" && len(args) == 7 && args[0] == "release-apply"
 	path := brokerSocketPath
 	b := breakerFor(path)
 	if err := b.admit(path); err != nil {
@@ -53,12 +54,16 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 	if err := b.acquire(ctx, deadline); err != nil {
 		return nil, err
 	}
-	slow := false
-	defer func() { b.release(slow) }()
+	slow, released := false, false
+	defer func() {
+		if !released {
+			b.release(slow)
+		}
+	}()
 	dialer := net.Dialer{Timeout: 3 * time.Second}
 	conn, err := dialer.DialContext(ctx, "unix", path)
 	if err != nil {
-		if transportFailure(err) {
+		if !plannedRestart && transportFailure(err) {
 			b.fail("dial: " + err.Error())
 		}
 		return nil, err
@@ -66,6 +71,7 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 	defer conn.Close()
 	_ = conn.SetDeadline(deadline)
 
+	started := time.Now()
 	req := brokerRequest{Family: family, Args: append([]string(nil), args...)}
 	payload, err := json.Marshal(req)
 	if err != nil {
@@ -73,7 +79,9 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 	}
 	payload = append(payload, '\n')
 	if _, err := conn.Write(payload); err != nil {
-		b.fail("write: " + err.Error())
+		if !plannedRestart {
+			b.fail("write: " + err.Error())
+		}
 		return nil, fmt.Errorf("%w (UNKNOWN effect: request may have been delivered; probe before any retry)", err)
 	}
 	if unix, ok := conn.(*net.UnixConn); ok {
@@ -84,8 +92,13 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 	if err != nil {
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			slow = true // the broker took the request: busy, not down
-		} else if transportFailure(err) {
+		} else if !plannedRestart && transportFailure(err) {
 			b.fail("no response: " + err.Error())
+		}
+		if family == "admin-session" && plannedRestart {
+			b.release(slow)
+			released = true
+			return recoverReleaseApply(ctx, args[3], started)
 		}
 		return nil, fmt.Errorf("%w (UNKNOWN effect: response lost; probe before any retry)", err)
 	}
@@ -94,6 +107,11 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 		// The broker closed without answering — e.g. release_apply restarted
 		// it mid-request (MCP-152, 0.9.4 installed fine). Not a verified
 		// failure: the effect is unknown until probed.
+		if family == "admin-session" && plannedRestart {
+			b.release(slow)
+			released = true
+			return recoverReleaseApply(ctx, args[3], started)
+		}
 		return nil, errors.New("broker closed the connection without a response (UNKNOWN effect: response lost; probe before any retry)")
 	}
 	if len(raw) > maxBrokerResponseBytes {
@@ -101,6 +119,11 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 	}
 	var resp brokerResponse
 	if err := json.Unmarshal(raw, &resp); err != nil {
+		if family == "admin-session" && plannedRestart {
+			b.release(slow)
+			released = true
+			return recoverReleaseApply(ctx, args[3], started)
+		}
 		return nil, err
 	}
 	out, truncated := Cap(resp.Output, maxBytes)
