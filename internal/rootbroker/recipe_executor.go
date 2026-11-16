@@ -440,5 +440,36 @@ func recipeTestUnitArgs(permitID, launchID, pkg string, spec executor.RunSpec) (
 		tail := len(args) - 4
 		args = append(args[:tail:tail], append(executor.EnvUnitBinds(spec.EnvBuild.Key), args[tail:]...)...)
 	}
+	// The privileged executor unit has ProtectHome=yes. A recipe's sealed
+	// runtime_paths can live under /root/repos/<project>/private, so the root
+	// worker cannot open them for its descriptor-only guest mount unless the
+	// exact resolved target is explicitly visible in the unit. Bind only
+	// source-validated directories, read-only, never the repository parent.
+	// The unprivileged guest still receives sealed directory descriptors,
+	// not any additional host path authority. MCP-211.
+	if len(spec.Runtime) > 0 {
+		var binds []string
+		usesProtectedHome := false
+		for _, bind := range spec.Runtime {
+			if !filepath.IsAbs(bind.Target) || filepath.Clean(bind.Target) != bind.Target ||
+				strings.ContainsAny(bind.Target, ":\x00\r\n") {
+				return nil, executor.Hold(failure.PolicyDenied, "RECIPE_RUNTIME_TARGET_INVALID", "rootbroker.recipeTestUnitArgs", "sealed runtime target has an unsafe path", nil)
+			}
+			binds = append(binds, "--property=BindReadOnlyPaths="+bind.Target+":"+bind.Target)
+			usesProtectedHome = usesProtectedHome || strings.HasPrefix(bind.Target, "/root/") || bind.Target == "/root"
+		}
+		// ProtectHome=yes makes /root inaccessible even with a nested bind.
+		// ProtectHome=tmpfs masks the rest of /root while permitting an exact
+		// read-only BindReadOnlyPaths; verified with a bounded systemd-run probe.
+		if usesProtectedHome {
+			for i, option := range args {
+				if option == "--property=ProtectHome=yes" {
+					args[i] = "--property=ProtectHome=tmpfs"
+				}
+			}
+		}
+		tail := len(args) - 4
+		args = append(args[:tail:tail], append(binds, args[tail:]...)...)
+	}
 	return args, nil
 }

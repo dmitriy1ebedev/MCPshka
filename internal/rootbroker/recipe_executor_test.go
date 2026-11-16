@@ -132,6 +132,41 @@ func TestRecipeSealedTimeoutCannotChangeOnReplay(t *testing.T) {
 	if !strings.HasSuffix(joined, "executor-worker "+p.PermitID+" "+launch) {
 		t.Fatal("binds must precede the fixed helper arguments", joined)
 	}
+	// A private runtime directory must be available to the root helper despite
+	// ProtectHome=yes. Never expose /root/repos or make the bind writable.
+	private := "/root/repos/ug2/private/engine-test-0.1.a.23"
+	runtimeSpec := spec
+	runtimeSpec.Runtime = []executor.RuntimeBind{{Path: private, Target: private}}
+	runtimeArgs, err := recipeTestUnitArgs(p.PermitID, launch, "make:test", runtimeSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeJoined := strings.Join(runtimeArgs, "\n")
+	if !strings.Contains(runtimeJoined, "--property=ProtectHome=tmpfs") ||
+		strings.Contains(runtimeJoined, "--property=ProtectHome=yes") ||
+		!strings.Contains(runtimeJoined, "--property=BindReadOnlyPaths="+private+":"+private) ||
+		strings.Contains(runtimeJoined, "--property=BindReadOnlyPaths=/root/repos\n") ||
+		strings.Contains(runtimeJoined, "--property=BindPaths="+private) {
+		t.Fatal("runtime bind must be exact and read-only under ProtectHome", runtimeJoined)
+	}
+	if strings.Index(runtimeJoined, "--property=BindReadOnlyPaths="+private) >
+		strings.Index(runtimeJoined, "executor-worker") {
+		t.Fatal("runtime bind must precede fixed helper arguments")
+	}
+	if !strings.Contains(strings.Join(args, " "), "ProtectHome=yes") {
+		t.Fatal("without a private runtime, the worker must keep ProtectHome=yes")
+	}
+	optRuntime := runtimeSpec
+	optRuntime.Runtime = []executor.RuntimeBind{{Path: "/opt/lane/venv", Target: "/opt/lane/venv"}}
+	optArgs, err := recipeTestUnitArgs(p.PermitID, launch, "make:test", optRuntime)
+	if err != nil || !strings.Contains(strings.Join(optArgs, " "), "ProtectHome=yes") {
+		t.Fatal("non-home runtime must retain ProtectHome=yes", err)
+	}
+	badRuntime := runtimeSpec
+	badRuntime.Runtime = []executor.RuntimeBind{{Path: private, Target: "/root/repos/ug2/private/../other"}}
+	if _, err := recipeTestUnitArgs(p.PermitID, launch, "make:test", badRuntime); err == nil {
+		t.Fatal("non-canonical runtime target accepted")
+	}
 	if strings.Contains(strings.Join(args, " "), "CAP_CHOWN") {
 		t.Fatal("suite without an environment must not gain chown authority")
 	}
