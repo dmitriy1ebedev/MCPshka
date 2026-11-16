@@ -230,3 +230,27 @@ func TestPipelineRefusesRevokedSharedProof(t *testing.T) {
 		t.Fatal("reused manifest despite revoked shared proof")
 	}
 }
+
+// MCP-202: a reported FAIL (cancelled package on a clean HEAD) is not a
+// verdict forever; the next call starts a fresh, numbered attempt.
+func TestPipelineRetriesReportedFailure(t *testing.T) {
+	d, r, root := pipelineFixture(t)
+	ctx := context.Background()
+	r.code = 130
+	in := Input{Path: root, Stages: []string{"build"}}
+	if _, err := Advance(ctx, d, in); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := Advance(ctx, d, in); err != nil || out.State != "FAIL" {
+		t.Fatalf("failure not reported: %+v %v", out, err)
+	}
+	// The fixture runtime observes the current code for every job, so the
+	// retry keeps failing; what matters is a new job and a numbered attempt.
+	out, err := Advance(ctx, d, in)
+	if err != nil || out.State != "RUNNING" || r.starts != 2 || out.Evidence[0].Attempt != 2 {
+		t.Fatalf("retry replayed the failed job: %+v %v starts=%d", out, err, r.starts)
+	}
+	if out, err = Advance(ctx, d, in); err != nil || out.State != "FAIL" || out.Evidence[0].Attempt != 2 {
+		t.Fatalf("second attempt not reported: %+v %v", out, err)
+	}
+}

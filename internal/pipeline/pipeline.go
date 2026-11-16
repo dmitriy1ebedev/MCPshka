@@ -56,6 +56,7 @@ type PipelineManifest struct {
 	State         string                      `json:"state"`
 	Artifacts     []executor.PipelineArtifact `json:"artifacts,omitempty"`
 	ManifestPath  string                      `json:"manifest_path,omitempty"`
+	Attempt       int                         `json:"attempt,omitempty"`
 }
 
 type PipelineEvidence struct {
@@ -139,6 +140,17 @@ func Advance(ctx context.Context, d Dependencies, in Input) (Result, error) {
 		id := pipelineIdentity(m)
 		key := "projects/pipeline/" + id + ".json"
 		raw, readErr := db.Get(key)
+		if readErr == nil {
+			// MCP-202: a FAIL already reported is not a verdict on this HEAD
+			// forever; the next call is a fresh, audited attempt.
+			attempt, e := retryFailedStage(d.Manager, db, key, raw, id)
+			if e != nil {
+				return out, e
+			}
+			if attempt > 0 {
+				m.Attempt, readErr = attempt, os.ErrNotExist
+			}
+		}
 		if errors.Is(readErr, os.ErrNotExist) {
 			raw, _ = json.Marshal(m)
 			claimed, e := db.PutIfAbsent(key, raw)
@@ -157,6 +169,14 @@ func Advance(ctx context.Context, d Dependencies, in Input) (Result, error) {
 			opts.LowPriority = true
 			opts.HolderToken = in.LeaseToken
 			job, e := d.Manager.StartWithOptions(workbenchruntime.StageCommand, []string{stage, digest, head}, root, opts)
+			if e != nil && jobs.IsLaunchRejected(e) {
+				// Nothing started (policy, headroom, fork/exec): drop the claim
+				// so the next call is a clean attempt instead of a STARTING HOLD.
+				if deleted, de := db.Delete(key, raw); de != nil || !deleted {
+					return out, fmt.Errorf("stage not started, claim changed concurrently: %w", e)
+				}
+				return out, fmt.Errorf("stage not started, retry with a new key: %w", e)
+			}
 			if e != nil {
 				return out, fmt.Errorf("stage admission unresolved; retained STARTING claim, inspect jobs before recovery: %w", e)
 			}
@@ -286,6 +306,36 @@ func Advance(ctx context.Context, d Dependencies, in Input) (Result, error) {
 	}
 	out.Job = nil
 	return out, nil
+}
+
+// retryFailedStage clears a reported FAIL once its job is terminal and its
+// resources are released, returning the next attempt number (0: no retry).
+func retryFailedStage(manager *jobs.Manager, db interface {
+	Delete(string, []byte) (bool, error)
+}, key string, raw []byte, id string) (int, error) {
+	var m PipelineManifest
+	if json.Unmarshal(raw, &m) != nil || pipelineIdentity(m) != id || m.State != "FAIL" {
+		return 0, nil
+	}
+	if m.JobID != "" {
+		job, e := manager.Get(m.JobID)
+		if e != nil {
+			return 0, e
+		}
+		switch job.State {
+		case jobs.Failed, jobs.Cancelled, jobs.TimedOut:
+		default:
+			return 0, nil
+		}
+		if !job.ResourcesReleased {
+			return 0, errors.New("failed stage still holds resources; retry after job_status shows them released")
+		}
+	}
+	deleted, e := db.Delete(key, raw)
+	if e != nil || !deleted {
+		return 0, errors.New("failed stage changed concurrently; poll again")
+	}
+	return max(m.Attempt, 1) + 1, nil
 }
 
 func pipelineBroker(ctx context.Context, args ...string) ([]byte, error) {

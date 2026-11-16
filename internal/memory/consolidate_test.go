@@ -42,7 +42,11 @@ func TestConsolidateFoldsDuplicatesAndSummarizesDay(t *testing.T) {
 	if err != nil || again.Duplicates != 0 {
 		t.Fatalf("second run must change nothing: %+v %v", again, err)
 	}
-	if n, _ := s.Count(ctx); n["own"] != 3 {
+	want := 3 // two current records and the day summary
+	if today.Weekday() == time.Monday {
+		want++ // and the week summary
+	}
+	if n, _ := s.Count(ctx); n["own"] != want {
 		t.Fatalf("own records after two runs: %v", n)
 	}
 }

@@ -379,7 +379,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		_ = stdout.Close()
 		_ = stderr.Close()
 		_ = os.RemoveAll(jobDir)
-		return Snapshot{}, err
+		return Snapshot{}, rejectBeforeLaunch(err) // fork/exec failed: no process exists
 	}
 	j.PID = cmd.Process.Pid
 	j.BootID, j.StartTicks, err = processIdentity(j.PID)
