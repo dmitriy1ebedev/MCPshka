@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,27 +13,11 @@ import (
 	"time"
 
 	"mcpshka/internal/failure"
+	"mcpshka/internal/releasecleanup"
 	"mcpshka/internal/releaseprep"
 )
 
-type cleanupBuild struct{ Permit, Commit, Tree, Image, Broker string }
-
-// A sealed build with no installation proof is still a future release. Keep
-// every test of its commit, including evidence sealed before release_local.
-func protectedReleasePermits(builds []cleanupBuild, manifests map[string]string, installed map[string]bool, images [2]string) map[string]bool {
-	keep, commits := map[string]bool{}, map[string]bool{}
-	for _, b := range builds {
-		if b.Image == "" || !installed[b.Image] || b.Image == images[0] || b.Image == images[1] {
-			keep[b.Permit], commits[b.Commit] = true, true
-		}
-	}
-	for id, commit := range manifests {
-		if commits[commit] {
-			keep[id] = true
-		}
-	}
-	return keep
-}
+type cleanupBuild = releasecleanup.Build
 
 type ReleaseCleanupItem struct {
 	Bytes      int64  `json:"bytes"`
@@ -80,22 +62,9 @@ type cleanupHistory struct {
 
 const cleanupHistoryKey = "executor/cleanup/history.json"
 
-type cleanupUpgrade struct {
-	Version             string `json:"version"`
-	CurrentVersion      string `json:"current_version"`
-	Operation           string `json:"operation_id"`
-	Image               string `json:"controller_sha256"`
-	Previous            string `json:"current_controller_sha256"`
-	Tree                string `json:"source_tree"`
-	Broker              string `json:"broker_sha256"`
-	PreviousBroker      string `json:"current_broker_sha256"`
-	ControllerCandidate string `json:"controller_candidate,omitempty"`
-	BrokerCandidate     string `json:"broker_candidate,omitempty"`
-	state               string
-	at                  time.Time
-}
+type cleanupUpgrade = releasecleanup.Upgrade
 
-var errCleanupBatchPending = errors.New("cleanup batch incomplete")
+var errCleanupBatchPending = releasecleanup.ErrBatchPending
 
 var cleanupVersion = regexp.MustCompile(`^0\.[0-9]{1,4}\.[0-9]{1,6}$`)
 var cleanupBinary = regexp.MustCompile(`^mcpshka(?:-broker)?-(0\.[0-9]{1,4}\.[0-9]{1,6})(?:\.[0-9a-f]{12})?(?:\.candidate)?(?:\.ci-receipt\.json|\.release-plan\.json|\.manifest\.json|\.deploy-request(?:\.json)?)?$`)
@@ -326,8 +295,8 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 			return plan, Hold(failure.FencedUnknown, "CLEANUP_RELEASE_PLAN_INVALID", "cleanup.planReleaseCleanup", "release plan fields invalid", nil)
 		}
 		trustedPlans[path] = true
-		u.state = history.Operations[u.Operation]
-		u.at = history.Times[u.Operation]
+		u.State = history.Operations[u.Operation]
+		u.At = history.Times[u.Operation]
 		journal := filepath.Join(layout.authority, "coordinated-upgrades", u.Operation)
 		events, e := os.ReadDir(journal)
 		if e != nil && !os.IsNotExist(e) {
@@ -354,12 +323,12 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 			if e != nil {
 				return plan, e
 			}
-			u.state, u.at = ev.State, st.ModTime()
+			u.State, u.At = ev.State, st.ModTime()
 			break
 		}
-		if u.state == "SUCCEEDED" || u.state == "ROLLED_BACK" {
-			history.Operations[u.Operation] = u.state
-			history.Times[u.Operation] = u.at
+		if u.State == "SUCCEEDED" || u.State == "ROLLED_BACK" {
+			history.Operations[u.Operation] = u.State
+			history.Times[u.Operation] = u.At
 			history.Releases[u.Operation] = u
 		}
 		upgrades = append(upgrades, u)
@@ -369,17 +338,17 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 		if seenUpgrades[operation] {
 			continue
 		}
-		u.state, u.at = history.Operations[operation], history.Times[operation]
-		if !validCleanupUpgrade(u) || u.Operation != operation || u.at.IsZero() ||
-			(u.state != "SUCCEEDED" && u.state != "ROLLED_BACK") {
+		u.State, u.At = history.Operations[operation], history.Times[operation]
+		if !validCleanupUpgrade(u) || u.Operation != operation || u.At.IsZero() ||
+			(u.State != "SUCCEEDED" && u.State != "ROLLED_BACK") {
 			return plan, Hold(failure.FencedUnknown, "CLEANUP_HISTORY_INVALID", "cleanup.planReleaseCleanup", "completed release history is invalid", nil)
 		}
 		upgrades = append(upgrades, u)
 	}
-	sort.Slice(upgrades, func(i, j int) bool { return upgrades[i].at.After(upgrades[j].at) })
+	sort.Slice(upgrades, func(i, j int) bool { return upgrades[i].At.After(upgrades[j].At) })
 	var current *cleanupUpgrade
 	for i := range upgrades {
-		if upgrades[i].state == "SUCCEEDED" && upgrades[i].Image == image {
+		if upgrades[i].State == "SUCCEEDED" && upgrades[i].Image == image {
 			current = &upgrades[i]
 			break
 		}
@@ -401,7 +370,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 	// Preserve installation knowledge when obsolete journals and plans go away.
 	installed := history.Images
 	for _, u := range upgrades {
-		if u.state == "SUCCEEDED" {
+		if u.State == "SUCCEEDED" {
 			installed[u.Image] = true
 			installed[u.Previous] = true
 		}
@@ -410,10 +379,10 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 	appliedTrees := map[string]bool{}
 	protectedTrees := map[string]bool{}
 	for _, upgrade := range upgrades {
-		if upgrade.state == "SUCCEEDED" && commitPattern.MatchString(upgrade.Tree) {
+		if upgrade.State == "SUCCEEDED" && commitPattern.MatchString(upgrade.Tree) {
 			appliedTrees[upgrade.Tree] = true
 		}
-		if commitPattern.MatchString(upgrade.Tree) && (upgrade.Version == plan.Current || upgrade.Version == plan.Rollback || (upgrade.state != "SUCCEEDED" && upgrade.state != "ROLLED_BACK")) {
+		if commitPattern.MatchString(upgrade.Tree) && (upgrade.Version == plan.Current || upgrade.Version == plan.Rollback || (upgrade.State != "SUCCEEDED" && upgrade.State != "ROLLED_BACK")) {
 			protectedTrees[upgrade.Tree] = true
 		}
 	}
@@ -487,7 +456,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 			return plan, Hold(failure.FencedUnknown, "CLEANUP_PERMITS_LIMIT", "cleanup.planReleaseCleanup", "cleanup permit scan exceeds limit", nil)
 		}
 	}
-	keep := protectedReleasePermits(builds, manifests, installed, [2]string{image, current.Previous})
+	keep := releasecleanup.ProtectedPermits(builds, manifests, installed, [2]string{image, current.Previous})
 	pendingCommits := map[string]bool{}
 	for _, build := range builds {
 		if !appliedTrees[build.Tree] {
@@ -523,7 +492,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 	// companion family, independently of the version named by the pending plan.
 	protectedPaths := map[string]bool{}
 	for _, upgrade := range upgrades {
-		if upgrade.state != "SUCCEEDED" && upgrade.state != "ROLLED_BACK" {
+		if upgrade.State != "SUCCEEDED" && upgrade.State != "ROLLED_BACK" {
 			protectedPaths[filepath.Clean(upgrade.ControllerCandidate)] = true
 			protectedPaths[filepath.Clean(upgrade.BrokerCandidate)] = true
 		}
@@ -616,7 +585,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 		retain = 2
 	}
 	history.KeepVersions = retain
-	obsolete := obsoleteReleaseVersions(upgrades, plan.Current, plan.Rollback, retain)
+	obsolete := releasecleanup.ObsoleteVersions(upgrades, plan.Current, plan.Rollback, retain)
 	// A pending rebuild can reuse an installed version number. Protect its
 	// whole family so receipts/plans survive together with the pinned image.
 	for _, entry := range entries {
@@ -690,133 +659,6 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 	return plan, nil
 }
 
-// Remove only within a descriptor-rooted tree, never through symlinks or a
-// mount. The private parent and FENCED owner exclude concurrent writers.
-func removeCleanupPath(ctx context.Context, path string) error {
-	started := time.Now()
-	parentFD, err := syscall.Open(filepath.Dir(path), syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	parent := os.NewFile(uintptr(parentFD), "cleanup-parent")
-	defer parent.Close()
-	root, err := os.OpenRoot(fmt.Sprintf("/proc/self/fd/%d", parentFD))
-	if err != nil {
-		return err
-	}
-	defer root.Close()
-	st, err := root.Lstat(filepath.Base(path))
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if st.Mode()&os.ModeSymlink != 0 {
-		return Hold(failure.PolicyDenied, "CLEANUP_SYMLINK_FORBIDDEN", "cleanup.removeCleanupPath", "cleanup target is a symlink", nil)
-	}
-	mounts, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
-		return err
-	}
-	for _, line := range strings.Split(string(mounts), "\n") {
-		f := strings.Fields(line)
-		if len(f) > 4 && (f[4] == path || strings.HasPrefix(f[4], path+"/")) {
-			return Hold(failure.PolicyDenied, "CLEANUP_MOUNT_PROTECTED", "cleanup.removeCleanupPath", "cleanup target contains a mounted filesystem", nil)
-		}
-	}
-	paths := []string{}
-	more := false
-	err = filepath.WalkDir(path, func(p string, d fs.DirEntry, e error) error {
-		if ctx.Err() != nil {
-			return contextFailure(ctx, "cleanup.context", started, ctx.Err())
-		}
-		if e != nil {
-			return e
-		}
-		if len(paths) >= 4096 {
-			more = true
-			return fs.SkipAll
-		}
-		i, e := d.Info()
-		if e != nil {
-			return e
-		}
-		raw, ok := i.Sys().(*syscall.Stat_t)
-		if !ok || raw.Dev != st.Sys().(*syscall.Stat_t).Dev || (!i.IsDir() && !i.Mode().IsRegular()) {
-			return Hold(failure.PolicyDenied, "CLEANUP_TREE_UNSAFE", "cleanup.removeCleanupPath", "cleanup tree contains another device or special file", nil)
-		}
-		rel, e := filepath.Rel(filepath.Dir(path), p)
-		if e != nil {
-			return e
-		}
-		paths = append(paths, rel)
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	fresh, err := root.Lstat(filepath.Base(path))
-	if err != nil {
-		return err
-	}
-	if !os.SameFile(st, fresh) {
-		return Hold(failure.FencedUnknown, "CLEANUP_TARGET_CHANGED", "cleanup.removeCleanupPath", "cleanup target inode changed", nil)
-	}
-	// Each validated batch is removed before the next run scans the remainder.
-	removed := 0
-	for i := len(paths) - 1; i >= 0; i-- {
-		if ctx.Err() != nil {
-			return contextFailure(ctx, "cleanup.remove", started, ctx.Err())
-		}
-		if err := root.Remove(paths[i]); err != nil && !os.IsNotExist(err) {
-			if more && errors.Is(err, syscall.ENOTEMPTY) {
-				continue
-			}
-			return err
-		}
-		removed++
-	}
-	if more {
-		return fmt.Errorf("%w: pruned %d entries; continue next run", errCleanupBatchPending, removed)
-	}
-	return nil
-}
-
-// Input is ordered by terminal journal mtime, newest first. Unknown/unfinished
-// operations pin their own version and rollback, not unrelated completed releases.
-func obsoleteReleaseVersions(upgrades []cleanupUpgrade, current, rollback string, keep int) map[string]bool {
-	obsolete := map[string]bool{}
-	retained := map[string]bool{current: true, rollback: true}
-	recent := map[string]bool{}
-	for _, u := range upgrades {
-		if u.state != "SUCCEEDED" && u.state != "ROLLED_BACK" {
-			retained[u.Version] = true
-			retained[u.CurrentVersion] = true
-		}
-	}
-	for _, u := range upgrades {
-		if u.state != "SUCCEEDED" && u.state != "ROLLED_BACK" {
-			continue
-		}
-		if len(recent) < keep {
-			recent[u.Version] = true
-		}
-		if recent[u.Version] {
-			retained[u.Version] = true
-		}
-	}
-	for _, u := range upgrades {
-		if !retained[u.Version] {
-			obsolete[u.Version] = true
-		}
-	}
-	return obsolete
-}
-
 func validCleanupUpgrade(u cleanupUpgrade) bool {
 	return cleanupVersion.MatchString(u.Version) && cleanupVersion.MatchString(u.CurrentVersion) &&
 		idPattern.MatchString(u.Operation) && digestPattern.MatchString(u.Image) &&
@@ -840,7 +682,7 @@ func cleanupBinImageHash(ctx context.Context, path string, layout cleanupLayout,
 		return "", serviceErr
 	}
 	for _, u := range upgrades {
-		if u.Version != match[1] || (u.state != "SUCCEEDED" && u.state != "ROLLED_BACK") {
+		if u.Version != match[1] || (u.State != "SUCCEEDED" && u.State != "ROLLED_BACK") {
 			continue
 		}
 		expected := u.Image
@@ -882,7 +724,7 @@ func (c *Controller) orphanCleanupSafe(ctx context.Context, layout cleanupLayout
 	} else if !os.IsNotExist(err) {
 		return false
 	}
-	lock, err := cleanupPermitLock(layout.authority, id, layout.uid, false)
+	lock, err := releasecleanup.PermitLock(layout.authority, id, layout.uid, false)
 	if err != nil {
 		return false
 	}
@@ -892,38 +734,9 @@ func (c *Controller) orphanCleanupSafe(ctx context.Context, layout cleanupLayout
 	return ctx.Err() == nil
 }
 
-func cleanupPermitLock(authority, id string, uid uint32, create bool) (*os.File, error) {
-	flags := os.O_RDWR | syscall.O_NOFOLLOW | syscall.O_NONBLOCK
-	if create {
-		flags |= os.O_CREATE
-	}
-	f, err := os.OpenFile(filepath.Join(authority, id+".lock"), flags, 0600)
-	if !create && os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	info, err := f.Stat()
-	if err == nil {
-		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || !info.Mode().IsRegular() || st.Uid != uid || st.Nlink != 1 || info.Mode().Perm()&0077 != 0 {
-			err = errors.New("unsafe cleanup lock")
-		}
-	}
-	if err == nil {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-	}
-	if err != nil {
-		f.Close()
-		return nil, err
-	}
-	return f, nil
-}
-
 func (c *Controller) removeReleaseCleanupItem(ctx context.Context, item ReleaseCleanupItem) (resultErr error) {
 	if item.orphanID != "" {
-		lock, err := cleanupPermitLock(item.authority, item.orphanID, item.uid, true)
+		lock, err := releasecleanup.PermitLock(item.authority, item.orphanID, item.uid, true)
 		if err != nil {
 			return err
 		}
@@ -935,31 +748,15 @@ func (c *Controller) removeReleaseCleanupItem(ctx context.Context, item ReleaseC
 			}
 			return errors.New("orphan acquired a permit")
 		}
-		dir, err := os.OpenFile(item.orphanRoot, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
-		if err != nil {
-			return err
-		}
-		defer dir.Close()
-		info, err := dir.Stat()
-		if err != nil || time.Since(info.ModTime()) < 24*time.Hour {
-			return errors.New("orphan age changed")
-		}
-		// Own partial removal must not make an old orphan young for another day.
-		// The shared lock excludes writers; use the directory FD, never a new path.
-		defer func() {
-			fresh, err := dir.Stat()
-			if err != nil {
-				resultErr = errors.Join(resultErr, err)
-				return
+		return releasecleanup.PreserveOrphanAge(item.orphanRoot, func() error {
+			if err := c.revalidateCleanupItem(ctx, item); err != nil {
+				return err
 			}
-			if fresh.ModTime() != info.ModTime() && fresh.Sys().(*syscall.Stat_t).Nlink != 0 {
-				st := info.Sys().(*syscall.Stat_t)
-				resultErr = errors.Join(resultErr, syscall.Futimes(int(dir.Fd()), []syscall.Timeval{syscall.NsecToTimeval(st.Atim.Nano()), syscall.NsecToTimeval(st.Mtim.Nano())}))
-			}
-		}()
+			return releasecleanup.Remove(ctx, item.Path)
+		})
 	}
 	if err := c.revalidateCleanupItem(ctx, item); err != nil {
 		return err
 	}
-	return removeCleanupPath(ctx, item.Path)
+	return releasecleanup.Remove(ctx, item.Path)
 }

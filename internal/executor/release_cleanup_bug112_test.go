@@ -169,7 +169,7 @@ func TestReleaseCandidateRejectsUntrustedBinding(t *testing.T) {
 		if err := os.WriteFile(path, data, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := cleanupBinImageHash(context.Background(), path, layout, []cleanupUpgrade{{Version: "0.1.187", Image: digest, state: tc.state}}); err == nil {
+		if _, err := cleanupBinImageHash(context.Background(), path, layout, []cleanupUpgrade{{Version: "0.1.187", Image: digest, State: tc.state}}); err == nil {
 			t.Fatal("untrusted candidate accepted", tc)
 		}
 	}

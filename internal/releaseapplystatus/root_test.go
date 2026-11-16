@@ -1,4 +1,4 @@
-package rootbroker
+package releaseapplystatus
 
 import (
 	"encoding/json"
@@ -22,11 +22,11 @@ func TestCoordinatedUpgradeOffline(t *testing.T) {
 }
 
 func TestReleaseApplyStatusRootAudit(t *testing.T) {
-	oldAudit, oldResult := releaseApplyAudit, releaseapply.ResultDir
-	t.Cleanup(func() { releaseApplyAudit, releaseapply.ResultDir = oldAudit, oldResult })
-	releaseApplyAudit, releaseapply.ResultDir = t.TempDir(), t.TempDir()
+	oldAudit, oldResult := AuditDir, releaseapply.ResultDir
+	t.Cleanup(func() { AuditDir, releaseapply.ResultDir = oldAudit, oldResult })
+	AuditDir, releaseapply.ResultDir = t.TempDir(), t.TempDir()
 	op := strings.Repeat("a", 32)
-	dir := filepath.Join(releaseApplyAudit, op)
+	dir := filepath.Join(AuditDir, op)
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestReleaseApplyStatusRootAudit(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(dir, "100-event.json"), raw, 0600); err != nil {
 			t.Fatal(err)
 		}
-		raw, err := Run(t.Context(), Config{}, "release-apply-status", []string{"0.13.5"})
+		raw, err := Root([]string{"0.13.5"})
 		var got map[string]any
 		if err != nil || json.Unmarshal(raw, &got) != nil {
 			t.Fatal(string(raw), err)
@@ -52,7 +52,7 @@ func TestReleaseApplyStatusRootAudit(t *testing.T) {
 			t.Fatal(got)
 		}
 	}
-	if _, err := runReleaseApplyStatus([]string{"../../etc/passwd"}); err == nil {
+	if _, err := Root([]string{"../../etc/passwd"}); err == nil {
 		t.Fatal("accepted path")
 	}
 }

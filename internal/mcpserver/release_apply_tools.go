@@ -13,7 +13,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/authn"
 	"mcpshka/internal/brokerclient"
-	"mcpshka/internal/notify"
+	"mcpshka/internal/releaseapplystatus"
 	"mcpshka/internal/releasequeue"
 	"mcpshka/internal/statestore"
 	"mcpshka/internal/unitbus"
@@ -50,23 +50,7 @@ type ReleaseApplyStatusInput struct {
 	Version string `json:"version" jsonschema:"Version passed to release_apply."`
 }
 
-type ReleaseApplyStatusOutput struct {
-	notify.Progress
-	Version        string              `json:"version"`
-	Unit           string              `json:"unit"`
-	UnitState      string              `json:"unit_state" jsonschema:"systemd ActiveState/Result of the apply unit; inactive/unknown once collected."`
-	Installed      string              `json:"installed_version"`
-	State          string              `json:"state" jsonschema:"INSTALLED, APPLYING, FAILED, HOLD or NOT_STARTED."`
-	Reason         string              `json:"reason,omitempty"`
-	LastPhase      string              `json:"last_phase,omitempty"`
-	Error          string              `json:"error,omitempty"`
-	Traceback      string              `json:"traceback,omitempty"`
-	RollbackErrors []map[string]string `json:"rollback_errors,omitempty"`
-	// Queue is the autorelease of this version, when one was queued.
-	Queue *releasequeue.View `json:"queue,omitempty"`
-	// Stages never collapse into one "done": a release is not acceptance.
-	Stages releasequeue.Stages `json:"stages"`
-}
+type ReleaseApplyStatusOutput = releaseapplystatus.Output
 
 func releaseApplyUnitName(version string) string {
 	return "mcpshka-release-apply-" + strings.ReplaceAll(version, ".", "")
@@ -95,49 +79,6 @@ var releaseInstalledVersion = installedVersion
 var releaseUnitOutput = unitbus.Output
 var releaseRootStatus = func(ctx context.Context, version string) ([]byte, error) {
 	return brokerclient.Run(ctx, "release-apply-status", version)
-}
-
-func reconcileReleaseStatus(out *ReleaseApplyStatusOutput, raw []byte, err error) {
-	var root struct {
-		State          string              `json:"state"`
-		Reason         string              `json:"reason"`
-		LastPhase      string              `json:"last_phase"`
-		Error          string              `json:"error"`
-		Traceback      string              `json:"traceback"`
-		RollbackErrors []map[string]string `json:"rollback_errors"`
-	}
-	if err != nil || json.Unmarshal(raw, &root) != nil {
-		out.State, out.Reason = "HOLD", "root audit unavailable; release outcome is unverified"
-	} else {
-		out.LastPhase, out.Error, out.Traceback, out.RollbackErrors = root.LastPhase, root.Error, root.Traceback, root.RollbackErrors
-		switch root.State {
-		case "SUCCEEDED":
-			if out.Installed == out.Version {
-				out.State = "INSTALLED"
-			} else {
-				out.State, out.Reason = "HOLD", "root succeeded but running version differs"
-			}
-		case "APPLYING":
-			out.State = "APPLYING"
-		case "ROLLED_BACK":
-			out.State, out.Reason = "FAILED", root.Error
-		case "NOT_STARTED":
-			if out.Installed == out.Version {
-				out.State, out.Reason = "HOLD", "installed version has no root apply evidence"
-			}
-		default:
-			out.State, out.Reason = "HOLD", root.Reason
-			if out.Reason == "" {
-				out.Reason = "unrecognized root apply state: " + root.State
-			}
-		}
-	}
-	if out.State != "INSTALLED" {
-		out.Stages.ProductionVerified = false
-		if out.Queue != nil && out.Queue.Stage == "DONE" && (out.State == "HOLD" || out.State == "FAILED") {
-			out.Queue.Stage, out.Queue.Detail = "HOLD", out.Reason
-		}
-	}
 }
 
 func registerReleaseApplyTools(r *toolRegistry, db *statestore.DB) {
@@ -197,7 +138,7 @@ func registerReleaseApplyTools(r *toolRegistry, db *statestore.DB) {
 		rootCtx, stop := context.WithTimeout(ctx, 5*time.Second)
 		raw, rootErr := releaseRootStatus(rootCtx, in.Version)
 		stop()
-		reconcileReleaseStatus(&out, raw, rootErr)
+		releaseapplystatus.Reconcile(&out, raw, rootErr)
 		out.Progress = releasequeue.ProgressOf(out.Queue, out.State, time.Now().UTC())
 		return nil, out, nil
 	})

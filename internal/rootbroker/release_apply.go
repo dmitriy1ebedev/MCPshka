@@ -90,16 +90,7 @@ func runReleaseApply(ctx context.Context, args []string) ([]byte, error) {
 }
 
 // ReleaseApplyResult is what the root worker reports.
-type ReleaseApplyResult struct {
-	Version     string `json:"version"`
-	Commit      string `json:"commit"`
-	Controller  string `json:"controller_sha256"`
-	Broker      string `json:"broker_sha256"`
-	TestKind    string `json:"test_evidence"`
-	OperationID string `json:"operation_id"`
-	Unit        string `json:"unit"`
-	State       string `json:"state"`
-}
+type ReleaseApplyResult = releaseapply.WorkerResult
 
 // RunReleaseApplyWorker runs as root in its own unit (the broker's sandbox
 // hides /root).

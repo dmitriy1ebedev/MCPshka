@@ -86,3 +86,15 @@ func Result(version string, since time.Time) ([]byte, bool) {
 	}
 	return raw, true
 }
+
+// WorkerResult is what the root release worker reports.
+type WorkerResult struct {
+	Version     string `json:"version"`
+	Commit      string `json:"commit"`
+	Controller  string `json:"controller_sha256"`
+	Broker      string `json:"broker_sha256"`
+	TestKind    string `json:"test_evidence"`
+	OperationID string `json:"operation_id"`
+	Unit        string `json:"unit"`
+	State       string `json:"state"`
+}

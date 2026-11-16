@@ -18,7 +18,7 @@ func TestReleaseCandidateServiceOwner(t *testing.T) {
 	}
 	// Root-owned plans and service-owned candidates have different UIDs on host.
 	layout := cleanupLayout{uid: uint32(os.Geteuid() + 1), candidateUID: uint32(os.Geteuid())}
-	upgrades := []cleanupUpgrade{{Version: "0.1.187", Image: digest, state: "SUCCEEDED"}}
+	upgrades := []cleanupUpgrade{{Version: "0.1.187", Image: digest, State: "SUCCEEDED"}}
 	if got, err := cleanupBinImageHash(context.Background(), path, layout, upgrades); err != nil || got != digest {
 		t.Fatalf("candidate not recognized: %s %v", got, err)
 	}
