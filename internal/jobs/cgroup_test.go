@@ -77,3 +77,21 @@ func TestTasksHeadroomReadsParentOfServer(t *testing.T) {
 		t.Fatal("exhausted service cgroup admitted")
 	}
 }
+
+// A heavy job that starts the runtime must never split heavy/ itself
+// (15.11: controllers on heavy/ made every later job start EBUSY).
+func TestDelegatedCgroupRefusesInsideHeavy(t *testing.T) {
+	dir := fakeCgroup(t, "0::/svc/heavy\n")
+	heavy := filepath.Join(dir, "svc/heavy")
+	os.MkdirAll(heavy, 0o755)
+	for _, f := range []string{"cgroup.subtree_control", "cgroup.procs"} {
+		os.WriteFile(filepath.Join(heavy, f), nil, 0o644)
+	}
+	m := &Manager{}
+	if _, err := m.EnableDelegatedCgroup(); err == nil {
+		t.Fatal("split inside heavy/ accepted")
+	}
+	if _, err := os.Stat(filepath.Join(heavy, "heavy")); !os.IsNotExist(err) {
+		t.Fatal("heavy/ was split")
+	}
+}

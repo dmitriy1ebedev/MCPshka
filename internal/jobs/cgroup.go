@@ -53,8 +53,13 @@ func (m *Manager) EnableDelegatedCgroup() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if filepath.Base(base) == "server" {
+	switch filepath.Base(base) {
+	case "server":
 		base = filepath.Dir(base) // already split by an earlier call
+	case "heavy":
+		// A heavy job that starts the runtime (tests, CLI) must not split
+		// heavy/ itself: controllers on it make every later start EBUSY.
+		return "", errors.New("already inside heavy/, not splitting")
 	}
 	if err := syscall.Access(filepath.Join(base, "cgroup.subtree_control"), 2); err != nil {
 		return "", fmt.Errorf("cgroup not delegated (Delegate=yes): %w", err)

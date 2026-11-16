@@ -25,9 +25,14 @@ func (s *Store) Consolidate(ctx context.Context) (ConsolidateReport, error) {
 	now := s.now()
 	var rep ConsolidateReport
 	// 1. Same kind, project and body under different titles: keep the newest.
+	// Summaries are never folded: on Monday the week summary may repeat the
+	// day summary word for word, and both must stay.
+	notSummary := func(t string) string {
+		return " AND (" + t + ".tags IS NULL OR instr(" + t + ".tags," + lit(summaryTag) + ")=0)"
+	}
 	rows, err := s.exec(ctx, `SELECT a.id AS old, (SELECT b.id FROM mem b WHERE b.valid_to IS NULL AND b.origin='own' AND b.kind=a.kind
- AND ifnull(b.project,'')=ifnull(a.project,'') AND b.body=a.body AND b.body<>'' ORDER BY b.recorded_at DESC, b.rid DESC LIMIT 1) AS keep
- FROM mem a WHERE a.valid_to IS NULL AND a.origin='own' AND a.kind<>'reminder' AND a.body<>'' LIMIT 2000;`)
+ AND ifnull(b.project,'')=ifnull(a.project,'') AND b.body=a.body AND b.body<>''`+notSummary("b")+` ORDER BY b.recorded_at DESC, b.rid DESC LIMIT 1) AS keep
+ FROM mem a WHERE a.valid_to IS NULL AND a.origin='own' AND a.kind<>'reminder' AND a.body<>''`+notSummary("a")+` LIMIT 2000;`)
 	if err != nil {
 		return rep, err
 	}

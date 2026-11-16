@@ -46,3 +46,24 @@ func TestConsolidateFoldsDuplicatesAndSummarizesDay(t *testing.T) {
 		t.Fatalf("own records after two runs: %v", n)
 	}
 }
+
+// Monday: the week summary repeats the day summary; neither is folded.
+func TestConsolidateKeepsDayAndWeekSummariesOnMonday(t *testing.T) {
+	s := store(t)
+	ctx := context.Background()
+	monday := time.Date(2026, 11, 16, 9, 0, 0, 0, time.Local)
+	s.now = func() time.Time { return monday.AddDate(0, 0, -1) }
+	if _, _, err := s.Write(ctx, Record{Kind: "lesson", Project: "h96", Title: "Кулер", Body: "Кулер включает HA."}); err != nil {
+		t.Fatal(err)
+	}
+	s.now = func() time.Time { return monday }
+	if rep, err := s.Consolidate(ctx); err != nil || rep.Week == "" {
+		t.Fatalf("first: %+v %v", rep, err)
+	}
+	if again, err := s.Consolidate(ctx); err != nil || again.Duplicates != 0 {
+		t.Fatalf("summaries folded: %+v %v", again, err)
+	}
+	if sum, ok := s.LastSummary(ctx); !ok || !strings.HasPrefix(sum.Title, "Сводка дня ") {
+		t.Fatalf("day summary lost: %+v %v", sum, ok)
+	}
+}
