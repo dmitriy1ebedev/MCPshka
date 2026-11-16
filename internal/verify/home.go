@@ -8,9 +8,13 @@ import (
 	"mcpshka/internal/homeguard"
 )
 
+// homeOffFile is the owner's off switch; tests point it away from the host's
+// real file (the 0.13.5 rollback left /etc/mcpshka/home-priority-off on H96).
+var homeOffFile = homeguard.OffFile
+
 // Home and heavy-slice drift fails project verification.
 func (s *Service) addHomePriority(ctx context.Context, result *Result) {
-	_, err := os.Stat(homeguard.OffFile)
+	_, err := os.Stat(homeOffFile)
 	names, discoverErr := homeguard.HomePriorityUnits(ctx, func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		return s.run(ctx, strings.TrimPrefix(name, "/usr/bin/"), args...)
 	})
