@@ -33,3 +33,49 @@ func TestRunChainsAndLimits(t *testing.T) {
 		}
 	}
 }
+
+func TestRunParallelStoreSpillAndAsk(t *testing.T) {
+	st := NewStore()
+	h := host()
+	h.Store = st
+	h.Ask = func(_ context.Context, q, d string) (string, error) { return q + "|" + d, nil }
+	r, err := Run(context.Background(), Input{Script: "const r = mcp.all([['double', {x: 1}], ['double', {x: 2}], ['fs_write', {}]]); store.set('a', r.map(x => x.ok ? x.value.v : null)); return r.length"}, h)
+	if err == nil && r.Error == "" {
+		t.Fatalf("denied tool inside mcp.all must stop the script: %+v", r)
+	}
+	r, _ = Run(context.Background(), Input{Script: "const r = mcp.all([['double', {x: 1}], ['double', {x: 2}]]); store.set('a', r.map(x => x.value.v)); return r.filter(x => x.ok).length"}, h)
+	if r.Error != "" || r.Result != float64(2) || len(r.Calls) != 2 {
+		t.Fatalf("all: %+v", r)
+	}
+	r, _ = Run(context.Background(), Input{Script: "return store.get('a').reduce((s, v) => s + v, 0) + ':' + llm.ask('sum', {n: 1})"}, h)
+	if r.Error != "" || r.Result != "6:sum|{\"n\":1}" {
+		t.Fatalf("store/ask: %+v", r)
+	}
+	r, _ = Run(context.Background(), Input{Script: "return 'x'.repeat(70000)"}, h)
+	if r.Error != "" || r.Spill == nil || r.Spill.Bytes < 70000 || len(r.Spill.Preview) != previewBytes {
+		t.Fatalf("spill: %+v", r.Spill)
+	}
+	r, _ = Run(context.Background(), Input{Script: "return store.get('" + r.Spill.Key + "').length"}, h)
+	if r.Result != float64(70000) {
+		t.Fatalf("spill read: %+v", r)
+	}
+	r, _ = Run(context.Background(), Input{Script: "return llm.ask('x')"}, host())
+	if !strings.Contains(r.Error, "LLM_UNAVAILABLE") {
+		t.Fatalf("no ask: %+v", r)
+	}
+}
+
+func TestStoreEvictsOldestAndExpires(t *testing.T) {
+	s := NewStore()
+	s.MaxKeys, s.MaxSize = 2, 1<<20
+	_ = s.Set("a", []byte("1"))
+	_ = s.Set("b", []byte("2"))
+	_ = s.Set("c", []byte("3"))
+	if _, ok := s.Get("a"); ok || len(s.Keys()) != 2 {
+		t.Fatalf("evict: %v", s.Keys())
+	}
+	s.TTL = 0
+	if _, ok := s.Get("c"); ok {
+		t.Fatal("expire")
+	}
+}

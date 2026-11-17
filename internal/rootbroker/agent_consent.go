@@ -14,17 +14,44 @@ import (
 
 // AgentConsent is approved with the existing Face ID challenge, never inferred
 // from a model's launch arguments or a provider quota failure.
+// Paths (0.15.0) adds up to four more repositories to the same approval, so
+// one Face ID covers a task that spans MCPshka, DIAG and Lane; the page lists
+// every one of them.
 type AgentConsent struct {
 	Path   string   `json:"path"`
+	Paths  []string `json:"paths,omitempty"`
 	Agents []string `json:"agents"`
+}
+
+// Covers reports whether path is one of the approved repositories.
+func (a *AgentConsent) Covers(path string) bool {
+	if a == nil {
+		return false
+	}
+	if a.Path == path {
+		return true
+	}
+	for _, p := range a.Paths {
+		if p == path {
+			return true
+		}
+	}
+	return false
 }
 
 func (a *AgentConsent) Validate() error {
 	if a == nil {
 		return nil
 	}
-	if !recipeRepository.MatchString(a.Path) || filepath.Clean(a.Path) != a.Path || a.Path == "/root/repos/mcpshka-controlled" || len(a.Agents) < 1 || len(a.Agents) > 4 {
-		return errors.New("agent_consent requires one immediate repository and an explicit agent set")
+	if len(a.Paths) > 4 || len(a.Agents) < 1 || len(a.Agents) > 4 {
+		return errors.New("agent_consent requires one immediate repository (plus up to four in paths) and an explicit agent set")
+	}
+	repos := map[string]bool{}
+	for _, p := range append([]string{a.Path}, a.Paths...) {
+		if !recipeRepository.MatchString(p) || filepath.Clean(p) != p || p == "/root/repos/mcpshka-controlled" || repos[p] {
+			return errors.New("agent_consent requires unique immediate repositories and an explicit agent set")
+		}
+		repos[p] = true
 	}
 	seen := map[string]bool{}
 	for _, name := range a.Agents {
@@ -75,7 +102,7 @@ func requireAgentConsent(root string, grant AdminSession, path string, names []s
 	if err != nil {
 		return err
 	}
-	if approved == nil || approved.Path != path {
+	if approved == nil || !approved.Covers(path) {
 		return errors.New("native_only: no owner-approved agent_consent for this repository")
 	}
 	for _, name := range names {

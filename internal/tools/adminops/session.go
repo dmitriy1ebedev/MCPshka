@@ -23,7 +23,7 @@ type AdminSessionInput struct {
 	SessionID string `json:"session_id,omitempty"`
 }
 type AdminSessionBeginInput struct {
-	AgentConsent   *rootbroker.AgentConsent `json:"agent_consent,omitempty" jsonschema:"Only on the owner's direct request: exact repository and agent names to show and approve through Face ID. Omit for native_only (no additional agents). Never infer consent from quotas or a general task."`
+	AgentConsent   *rootbroker.AgentConsent `json:"agent_consent,omitempty" jsonschema:"Only on the owner's direct request: exact repository (path, plus up to four more in paths) and agent names to show and approve through Face ID. Omit for native_only (no additional agents). Never infer consent from quotas or a general task."`
 	SessionID      string                   `json:"session_id"`
 	Purpose        string                   `json:"purpose,omitempty" jsonschema:"What this Face ID is for, shown on the approval page, e.g. 'Влить 0.1.155 в main: 3 коммита, CI 7/7'. Up to 300 characters."`
 	IdempotencyKey string                   `json:"idempotency_key"`

@@ -15,13 +15,14 @@ import (
 	"fmt"
 	"runtime/metrics"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dop251/goja"
 )
 
 type Input struct {
-	Script         string `json:"script" jsonschema:"JavaScript body; return the result. mcp.call(name, args) returns the tool's output object or throws; console.log(...) is kept. Example: const s = mcp.call('git_status', {path: '/root/repos/lane'}); return s.branch"`
+	Script         string `json:"script" jsonschema:"JavaScript body; return the result. mcp.call(name, args) returns the tool's output object or throws; mcp.all([[name, args], ...]) runs calls in parallel and returns [{ok, value} | {ok:false, error}]; store.set(key, v)/store.get(key)/store.keys() keep values between code_run calls (2 h); llm.ask(question, data) asks a cheap outside model (FreeLLMAPI) after the secret filter; console.log(...) is kept. A result over 64 KiB is saved as store 'spill:N' with a preview. Example: const s = mcp.call('git_status', {path: '/root/repos/lane'}); return s.branch"`
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"1..60, default 20"`
 	MaxCalls       int    `json:"max_calls,omitempty" jsonschema:"1..50 tool calls, default 20"`
 }
@@ -37,6 +38,16 @@ type Result struct {
 	Logs   []string `json:"logs,omitempty"`
 	Calls  []Call   `json:"calls"`
 	Error  string   `json:"error,omitempty"`
+	// Spill names the store key holding the whole result when it was over
+	// the output limit; Result then holds a preview.
+	Spill *Spill `json:"spill,omitempty"`
+}
+
+type Spill struct {
+	Key     string `json:"key"`
+	Bytes   int    `json:"bytes"`
+	Preview string `json:"preview"`
+	Hint    string `json:"hint"`
 }
 
 // Host is what a script reaches: Allowed says whether a tool may be called
@@ -44,7 +55,16 @@ type Result struct {
 type Host struct {
 	Allowed func(name string) bool
 	Invoke  func(ctx context.Context, name string, args map[string]any) (any, error)
+	// Store keeps values between runs; nil disables store.* and spilling.
+	Store *Store
+	// Ask reaches the outside model (llmgateway); nil makes llm.ask throw.
+	Ask func(ctx context.Context, question, data string) (string, error)
 }
+
+const (
+	parallel     = 6
+	previewBytes = 4 << 10
+)
 
 const (
 	maxScript   = 32 << 10
@@ -93,7 +113,7 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 	})
 	_ = vm.Set("console", console)
 	api := vm.NewObject()
-	_ = api.Set("call", func(name string, args map[string]any) goja.Value {
+	admit := func(name string) {
 		if len(out.Calls) >= maxCalls {
 			panic(vm.NewGoError(fmt.Errorf("LIMIT: more than %d calls", maxCalls)))
 		}
@@ -101,21 +121,114 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 			out.Calls = append(out.Calls, Call{Tool: name, Error: "POLICY_DENIED"})
 			panic(vm.NewGoError(fmt.Errorf("POLICY_DENIED: %s is not a read-only tool; call it directly", name)))
 		}
-		start := time.Now()
-		res, err := invoke(ctx, host, name, args)
-		c := Call{Tool: name, MS: time.Since(start).Milliseconds()}
-		if err != nil {
-			c.Error = err.Error()[:min(len(err.Error()), 300)]
-			out.Calls = append(out.Calls, c)
+	}
+	_ = api.Set("call", func(name string, args map[string]any) goja.Value {
+		admit(name)
+		c, v := timedInvoke(ctx, host, name, args)
+		out.Calls = append(out.Calls, c)
+		if c.Error != "" {
 			panic(vm.NewGoError(fmt.Errorf("%s: %s", name, c.Error)))
 		}
-		out.Calls = append(out.Calls, c)
-		var v any
-		raw, _ := json.Marshal(res)
-		_ = json.Unmarshal(raw, &v)
 		return vm.ToValue(v)
 	})
+	// mcp.all runs independent reads concurrently in Go (the VM itself stays
+	// single-threaded): the slowest call sets the time, not the sum.
+	_ = api.Set("all", func(list [][]any) goja.Value {
+		type job struct {
+			name string
+			args map[string]any
+		}
+		jobs := make([]job, 0, len(list))
+		for _, item := range list {
+			name, _ := item[0].(string)
+			args := map[string]any{}
+			if len(item) > 1 {
+				if a, ok := item[1].(map[string]any); ok {
+					args = a
+				}
+			}
+			admit(name)
+			out.Calls = append(out.Calls, Call{Tool: name})
+			jobs = append(jobs, job{name, args})
+		}
+		base := len(out.Calls) - len(jobs)
+		results := make([]map[string]any, len(jobs))
+		calls := make([]Call, len(jobs))
+		sem := make(chan struct{}, parallel)
+		var wg sync.WaitGroup
+		for i, j := range jobs {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				c, v := timedInvoke(ctx, host, j.name, j.args)
+				calls[i] = c
+				if c.Error != "" {
+					results[i] = map[string]any{"ok": false, "tool": j.name, "error": c.Error}
+				} else {
+					results[i] = map[string]any{"ok": true, "tool": j.name, "value": v}
+				}
+			}()
+		}
+		wg.Wait()
+		copy(out.Calls[base:], calls)
+		return vm.ToValue(results)
+	})
 	_ = vm.Set("mcp", api)
+	if host.Store != nil {
+		st := vm.NewObject()
+		_ = st.Set("set", func(key string, v goja.Value) bool {
+			raw, err := json.Marshal(v.Export())
+			if err == nil {
+				err = host.Store.Set(key, raw)
+			}
+			if err != nil {
+				panic(vm.NewGoError(err))
+			}
+			return true
+		})
+		_ = st.Set("get", func(key string) goja.Value {
+			v, ok := host.Store.Get(key)
+			if !ok {
+				return goja.Undefined()
+			}
+			return vm.ToValue(v)
+		})
+		_ = st.Set("keys", func() goja.Value { return vm.ToValue(host.Store.Keys()) })
+		_ = st.Set("del", func(key string) bool { host.Store.Delete(key); return true })
+		_ = vm.Set("store", st)
+	}
+	llm := vm.NewObject()
+	_ = llm.Set("ask", func(question string, data goja.Value) string {
+		if len(out.Calls) >= maxCalls {
+			panic(vm.NewGoError(fmt.Errorf("LIMIT: more than %d calls", maxCalls)))
+		}
+		if host.Ask == nil {
+			panic(vm.NewGoError(errors.New("LLM_UNAVAILABLE: no outside model configured")))
+		}
+		text := ""
+		if data != nil && !goja.IsUndefined(data) && !goja.IsNull(data) {
+			if s, ok := data.Export().(string); ok {
+				text = s
+			} else {
+				raw, _ := json.Marshal(data.Export())
+				text = string(raw)
+			}
+		}
+		start := time.Now()
+		reply, err := host.Ask(ctx, question, text)
+		c := Call{Tool: "llm.ask", MS: time.Since(start).Milliseconds()}
+		if err != nil {
+			c.Error = err.Error()[:min(len(err.Error()), 300)]
+		}
+		out.Calls = append(out.Calls, c)
+		if err != nil {
+			panic(vm.NewGoError(err))
+		}
+		return reply
+	})
+	_ = vm.Set("llm", llm)
 
 	stop := watchHeap(ctx, vm)
 	defer stop()
@@ -142,12 +255,37 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 			return out, nil
 		}
 		if len(raw) > maxOutput {
-			out.Error = fmt.Sprintf("LIMIT: result %d bytes > %d; return less", len(raw), maxOutput)
+			if host.Store == nil {
+				out.Error = fmt.Sprintf("LIMIT: result %d bytes > %d; return less", len(raw), maxOutput)
+				return out, nil
+			}
+			key, err := host.Store.spill(raw)
+			if err != nil {
+				out.Error = fmt.Sprintf("LIMIT: result %d bytes > %d and not saved: %v; return less", len(raw), maxOutput, err)
+				return out, nil
+			}
+			out.Spill = &Spill{Key: key, Bytes: len(raw), Preview: string(raw[:previewBytes]),
+				Hint: "whole result saved: in the next code_run use store.get('" + key + "') and return only what you need"}
 			return out, nil
 		}
 		_ = json.Unmarshal(raw, &out.Result)
 	}
 	return out, nil
+}
+
+// timedInvoke calls one tool and normalises its output to JSON values.
+func timedInvoke(ctx context.Context, host Host, name string, args map[string]any) (Call, any) {
+	start := time.Now()
+	res, err := invoke(ctx, host, name, args)
+	c := Call{Tool: name, MS: time.Since(start).Milliseconds()}
+	if err != nil {
+		c.Error = err.Error()[:min(len(err.Error()), 300)]
+		return c, nil
+	}
+	var v any
+	raw, _ := json.Marshal(res)
+	_ = json.Unmarshal(raw, &v)
+	return c, v
 }
 
 // invoke passes args as JSON would (numbers float64) and turns a tool's
