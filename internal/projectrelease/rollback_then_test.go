@@ -52,10 +52,13 @@ func TestRollbackThenRunsAfterRollback(t *testing.T) {
 			root: "/root/repos/diag",
 			res:  Result{Project: "diag", Commit: commit, Version: "0.7.1", State: "RUNNING"},
 			git: func(_ context.Context, a ...string) ([]byte, error) {
-				if a[0] == "rev-parse" {
+				switch {
+				case a[0] == "rev-parse":
 					return []byte(commit + "\n"), nil
+				case a[0] == "show" && strings.HasSuffix(a[1], RecipePath):
+					return []byte(recipeThen), nil
 				}
-				return []byte(recipeThen), nil
+				return nil, nil
 			},
 			run: func(_ context.Context, s Step, _, _ []string) ([]byte, error) {
 				calls = append(calls, s.Name)
