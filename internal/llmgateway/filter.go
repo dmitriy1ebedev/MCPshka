@@ -28,6 +28,7 @@ var denyPatterns = []struct {
 
 var (
 	privIPv4 = regexp.MustCompile(`\b(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b`)
+	email    = regexp.MustCompile(`(?i)\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b`)
 	macAddr  = regexp.MustCompile(`(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b`)
 	word     = regexp.MustCompile(`[A-Za-z0-9+/=_-]{32,}`)
 	hexOnly  = regexp.MustCompile(`^[0-9a-f]{32,64}$`)
@@ -68,6 +69,7 @@ func Filter(text string) Verdict {
 	n := 0
 	out := privIPv4.ReplaceAllStringFunc(text, func(string) string { n++; return "<lan-ip>" })
 	out = macAddr.ReplaceAllStringFunc(out, func(string) string { n++; return "<mac>" })
+	out = email.ReplaceAllStringFunc(out, func(string) string { n++; return "<email>" })
 	v.Text, v.Redactions = out, n
 	return v
 }

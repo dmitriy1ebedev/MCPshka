@@ -39,12 +39,21 @@ type Config struct {
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
 }
 
-// Gateway is safe for concurrent use.
+// Gateway is safe for concurrent use. Secrets overrides the known-secret
+// source (tests); nil reads SecretSources.
 type Gateway struct {
 	ConfigPath  string
 	JournalPath string
 	HTTP        *http.Client
+	Secrets     func() []string
 	mu          sync.Mutex
+}
+
+func (g *Gateway) secrets() []string {
+	if g.Secrets != nil {
+		return g.Secrets()
+	}
+	return knownSecrets()
 }
 
 var ErrUnavailable = errors.New("LLM_UNAVAILABLE")
@@ -131,6 +140,9 @@ func (g *Gateway) Ask(ctx context.Context, purpose, system, user string, model .
 	vs, vu := Filter(system), Filter(user)
 	rec.Allowed, rec.Redactions = vs.Allowed && vu.Allowed, vs.Redactions+vu.Redactions
 	rec.Reasons = append(vs.Reasons, vu.Reasons...)
+	if leaksKnown(text, g.secrets()) {
+		rec.Allowed, rec.Reasons = false, append(rec.Reasons, "known_secret")
+	}
 	if !rec.Allowed {
 		rec.Status = "REFUSED"
 		return "", fmt.Errorf("EGRESS_REFUSED: text looks like it holds secrets (%s); nothing was sent", strings.Join(rec.Reasons, ","))
