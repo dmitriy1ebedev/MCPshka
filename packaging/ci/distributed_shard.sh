@@ -19,6 +19,7 @@ as_ci() {
     GOMAXPROCS=2 GOMEMLIMIT=1200MiB "$@"
 }
 # Go list runs offline after this download; the MosHub image already has modules.
-as_ci go mod download
+as_ci python3 -c 'import yaml' || { echo "CI infrastructure: PyYAML unavailable"; exit 2; }
+as_ci go mod download || { echo "CI infrastructure: module cache unavailable"; exit 2; }
 as_ci tini -s -g -- go run ./cmd/ci-shard "$CI_SHARD" "$site" "$CI_SOURCE_COMMIT" \
   "$CI_SOURCE_TREE" "$CI_SNAPSHOT" "$CI_PLAN_HASH" "$CI_RUN_ID"

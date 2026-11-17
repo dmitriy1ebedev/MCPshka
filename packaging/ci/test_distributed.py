@@ -22,6 +22,11 @@ class DistributedWorkflows(unittest.TestCase):
    self.assertIn(f'$CI_SHARD_SHARD == "{n}"',job["rules"][0]["if"])
    self.assertIn('$MCPSHKA_DISTRIBUTED == "1"',job["rules"][0]["if"])
   self.assertIn("MCPSHKA_RUNNER_TOKEN",data["workflow"]["rules"][0]["if"])
+ def test_offline_image_has_workflow_dependencies(self):
+  for rel in ("packaging/moshub/ci-image/Dockerfile","packaging/moshub/ci-image/assemble.sh"):
+   text=(ROOT/rel).read_text()
+   for package in ("python3-yaml","sqlite3","tini"):
+    self.assertIn(package,text)
  def test_cloud_installs_yaml_for_runner_contracts(self):
   self.assertIn("PyYAML==",(ROOT/"packaging/native/requirements-cloud.txt").read_text())
   self.assertIn("-r packaging/native/requirements-cloud.txt",(ROOT/".github/workflows/cloud.yml").read_text())

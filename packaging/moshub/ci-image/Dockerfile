@@ -2,7 +2,7 @@
 # everything the suite needs is baked in. Rebuild when go.sum changes.
 FROM golang:1.26.0-trixie
 RUN apt-get update -qq \
- && apt-get install -y --no-install-recommends python3 sqlite3 passwd util-linux tini \
+ && apt-get install -y --no-install-recommends python3 python3-yaml sqlite3 passwd util-linux tini \
  && rm -rf /var/lib/apt/lists/*
 RUN useradd --create-home --uid 10001 moshub
 COPY go.mod go.sum /tmp/mods/
