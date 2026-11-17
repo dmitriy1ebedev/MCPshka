@@ -95,7 +95,7 @@ func (s RunSpec) validate() error {
 		return Hold(failure.PolicyDenied, "RUN_RELEASE_COMMAND_INVALID", "executor.RunSpec.validate", "release command outside sealed boundary", nil)
 	}
 	if s.Profile == ModuleTestProfile {
-		if moduleTestCommandMatches(s.Command) {
+		if moduleTestCommandMatches(s.Command) || distributedShardCommandMatches(s.Command) {
 			return nil
 		}
 		return Hold(failure.PolicyDenied, "RUN_MODULE_COMMAND_INVALID", "executor.RunSpec.validate", "module command outside sealed boundary", nil)
@@ -140,10 +140,10 @@ func readManifest(id string) (Manifest, error) {
 	var m Manifest
 	d := json.NewDecoder(strings.NewReader(string(b)))
 	d.DisallowUnknownFields()
-	if e := d.Decode(&m); e != nil || d.Decode(new(any)) != io.EOF || !validPin(m.Pin) || m.Pin.PermitID != id || (m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != ModuleTestPurpose && m.Purpose != CIEvidencePurpose && m.Purpose != LocalReleasePurpose) || len(m.Runs) == 0 || len(m.Runs) > 32 {
+	if e := d.Decode(&m); e != nil || d.Decode(new(any)) != io.EOF || !validPin(m.Pin) || m.Pin.PermitID != id || (m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != ModuleTestPurpose && m.Purpose != DistributedShardPurpose && m.Purpose != CIEvidencePurpose && m.Purpose != LocalReleasePurpose) || len(m.Runs) == 0 || len(m.Runs) > 32 {
 		return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_INVALID", "executor.readManifest", "manifest encoding identity purpose or runs invalid", e)
 	}
-	if (m.Purpose == "project-test-v1" || m.Purpose == "project-recipe-test-v1" || m.Purpose == ModuleTestPurpose || m.Purpose == LocalReleasePurpose || m.Purpose == CIEvidencePurpose) && (!validSource(m.Source) || len(m.Runs) != 1) {
+	if (m.Purpose == "project-test-v1" || m.Purpose == "project-recipe-test-v1" || m.Purpose == ModuleTestPurpose || m.Purpose == DistributedShardPurpose || m.Purpose == LocalReleasePurpose || m.Purpose == CIEvidencePurpose) && (!validSource(m.Source) || len(m.Runs) != 1) {
 		return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_SOURCE_INVALID", "executor.readManifest", "manifest source identity or run count invalid", nil)
 	}
 	if m.Purpose == "project-test-v1" && !packageSnapshotPattern.MatchString(m.Source.Package) {
@@ -151,6 +151,9 @@ func readManifest(id string) (Manifest, error) {
 	}
 	if m.Purpose == "project-recipe-test-v1" && m.Source.Package != recipeTestPackage && m.Source.Package != treeTestPackage {
 		return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_RECIPE_PACKAGE_INVALID", "executor.readManifest", "manifest recipe package invalid", nil)
+	}
+	if m.Purpose == DistributedShardPurpose && !shardPackageValid(m.Source.Package) {
+		return Manifest{}, ErrHold
 	}
 	if m.Purpose == ModuleTestPurpose && m.Source.Package != moduleTestPackage {
 		return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_MODULE_PACKAGE_INVALID", "executor.readManifest", "manifest module package invalid", nil)
@@ -165,6 +168,9 @@ func readManifest(id string) (Manifest, error) {
 		return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_RELEASE_SOURCE_INVALID", "executor.readManifest", "release manifest package tree or digest invalid", nil)
 	}
 	for id, s := range m.Runs {
+		if m.Purpose == DistributedShardPurpose && (s.Profile != ModuleTestProfile || !distributedShardCommandMatches(s.Command) || s.Command[5] != m.Source.Commit || m.Source.Package != "module:shard-"+s.Command[3]) {
+			return Manifest{}, ErrHold
+		}
 		if (m.Purpose == LocalReleasePurpose) != (s.Profile == LocalReleaseProfile) || (m.Purpose == LocalReleasePurpose && !localReleaseCommandMatches(s.Command)) {
 			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_RELEASE_RUN_INVALID", "executor.readManifest", "release run does not match purpose", nil)
 		}
@@ -433,7 +439,7 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 		maxFiles, maxBytes = snapshotLimits(m.Source.Package)
 	}
 	var scratch *os.File
-	if m.Purpose == ModuleTestPurpose || m.Purpose == LocalReleasePurpose || m.Purpose == "project-recipe-test-v1" {
+	if m.Purpose == ModuleTestPurpose || m.Purpose == DistributedShardPurpose || m.Purpose == LocalReleasePurpose || m.Purpose == "project-recipe-test-v1" {
 		if scratch, e = openModuleScratch(permitID); e != nil {
 			return e
 		}
@@ -534,7 +540,7 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 	childCtx, stopChild := ctx, context.CancelFunc(func() {})
 	if spec.TimeoutSeconds == 0 && heavy != nil {
 		budget := 1780 * time.Second
-		if m.Purpose == ModuleTestPurpose || m.Purpose == LocalReleasePurpose {
+		if m.Purpose == ModuleTestPurpose || m.Purpose == DistributedShardPurpose || m.Purpose == LocalReleasePurpose {
 			budget = 3580 * time.Second
 		}
 		executionSeconds = int64(budget / time.Second)
@@ -607,7 +613,7 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 		// Build cache and temp files are disposable; evidence is the result below.
 		clearModuleScratch()
 	}
-	if m.Purpose == "project-test-v1" || m.Purpose == "project-recipe-test-v1" || m.Purpose == ModuleTestPurpose || m.Purpose == LocalReleasePurpose {
+	if m.Purpose == "project-test-v1" || m.Purpose == "project-recipe-test-v1" || m.Purpose == ModuleTestPurpose || m.Purpose == DistributedShardPurpose || m.Purpose == LocalReleasePurpose {
 		code := -1
 		if cmd.ProcessState != nil {
 			code = cmd.ProcessState.ExitCode()

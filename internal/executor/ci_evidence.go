@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"mcpshka/internal/cievidence"
+	"mcpshka/internal/distributedci"
 )
 
 // The CI evidence gate accepts GitHub's test run of the exact commit instead
@@ -48,6 +49,9 @@ func CIEvidenceIdentity(bootstrapID string) (Pin, string, error) {
 }
 
 func ciEvidencePackageFor(provider string) string {
+	if provider == "distributed" {
+		return "ci:distributed"
+	}
 	if provider == cievidence.GitVerseProvider {
 		return ciGitVersePackage
 	}
@@ -55,7 +59,7 @@ func ciEvidencePackageFor(provider string) string {
 }
 
 func ciEvidencePackageValid(pkg string) bool {
-	return pkg == ciEvidencePackage || pkg == ciGitVersePackage
+	return pkg == ciEvidencePackage || pkg == ciGitVersePackage || pkg == "ci:distributed"
 }
 
 // PrepareCIEvidence seals evidence for commit after checking it against the
@@ -69,7 +73,12 @@ func PrepareCIEvidence(ctx context.Context, bootstrapID, repo, commit string, ev
 		if ev.Verify(commit, strings.TrimSpace(string(tree))) != nil {
 			return nil, ErrHold
 		}
-		if ev.Provider == cievidence.GitVerseProvider {
+		if ev.Provider == "distributed" {
+			p, e := distributedci.LoadPlan(ctx, repo, commit)
+			if e != nil || ev.Distributed == nil || ev.Distributed.Verify(p) != nil {
+				return nil, ErrHold
+			}
+		} else if ev.Provider == cievidence.GitVerseProvider {
 			// GitVerse ran on the recomputed snapshot of this exact tree.
 			snap, e := gitverseSnapshotSHA(ctx, repo, commit, strings.TrimSpace(string(tree)))
 			if e != nil || snap != ev.BaseSHA {
@@ -187,6 +196,9 @@ func verifyCIEvidenceWorkspace(path string, source *SourceSnapshot) (int, string
 	}
 	if err := ev.Verify(source.Commit, ev.Tree); err != nil {
 		return 1, err.Error()
+	}
+	if ev.Provider == "distributed" {
+		return 0, "Distributed CI passed for " + source.Commit + " (tree " + ev.Tree + ", all package shards)"
 	}
 	if ev.Provider == cievidence.GitVerseProvider {
 		return 0, "GitVerse CI passed for " + source.Commit + " (tree " + ev.Tree + ", snapshot " + ev.BaseSHA + ")"

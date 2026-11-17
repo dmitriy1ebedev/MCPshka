@@ -41,7 +41,7 @@ func validateIntegrationAdmin(args []string) error {
 		return errors.New("integration action requires the administrative session and owner")
 	}
 	switch args[0] {
-	case "integration-test-prepare", "integration-ci-prepare", "integration-gitverse-prepare", "release-build-prepare":
+	case "integration-test-prepare", "integration-ci-prepare", "integration-gitverse-prepare", "integration-distributed-prepare", "release-build-prepare":
 		if (len(args) != 5 && len(args) != 6) || !recipeRepository.MatchString(args[3]) || filepath.Clean(args[3]) != args[3] || !validHex(args[4], 40) || (len(args) == 6 && !validAttempt(args[5])) {
 			return errors.New("module test preparation requires an immediate repository, commit and optional attempt 1-9")
 		}
@@ -101,7 +101,7 @@ func CIEvidenceBootstrap(repo, commit, attempt string) string {
 }
 
 func preparesEvidence(action string) bool {
-	return action == "integration-test-prepare" || action == "integration-ci-prepare" || action == "integration-gitverse-prepare" || action == "release-build-prepare"
+	return action == "integration-test-prepare" || action == "integration-ci-prepare" || action == "integration-gitverse-prepare" || action == "integration-distributed-prepare" || action == "release-build-prepare"
 }
 
 func validAttempt(a string) bool { return len(a) == 1 && a[0] >= '1' && a[0] <= '9' }
@@ -130,6 +130,10 @@ func integrationAdminServiceArgs(args []string) (string, []string, error) {
 		worker = append(worker, args[3], args[4], prepareAttempt(args))
 	case "integration-ci-prepare":
 		binds += " " + cievidence.TokenPath
+		network = []string{"--property=PrivateNetwork=no", "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"}
+		worker = append(worker, args[3], args[4], prepareAttempt(args))
+	case "integration-distributed-prepare":
+		binds += " " + executor.ModuleCacheRoot + " -/var/lib/mcpshka/github/api_token -/var/lib/mcpshka/gitverse/api_token -/var/lib/mcpshka/moshub/api_token /var/lib/mcpshka/go -/var/lib/mcpshka/distributed-ci"
 		network = []string{"--property=PrivateNetwork=no", "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"}
 		worker = append(worker, args[3], args[4], prepareAttempt(args))
 	case "integration-gitverse-prepare":
@@ -220,7 +224,11 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 			return nil, err
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 720*time.Second)
+	workerTimeout := 720 * time.Second
+	if args[0] == "integration-distributed-prepare" {
+		workerTimeout = 6 * time.Hour
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), workerTimeout)
 	defer cancel()
 	switch args[0] {
 	case "integration-test-prepare", "release-build-prepare":
@@ -266,6 +274,15 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 				return nil, failure.Context(ctx, "rootbroker.RunIntegrationAdminWorker", 720*time.Second, err)
 			}
 			return nil, err
+		}
+		return json.Marshal(m)
+	case "integration-distributed-prepare":
+		if len(args) != 4 || !recipeRepository.MatchString(args[1]) || !validHex(args[2], 40) || !validAttempt(args[3]) {
+			return nil, executor.ErrHold
+		}
+		m, e := prepareDistributed(ctx, args[1], args[2], args[3])
+		if e != nil {
+			return nil, e
 		}
 		return json.Marshal(m)
 	case "integration-gitverse-prepare":
@@ -418,6 +435,10 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 	}
 	if args[0] == "integration-ci-prepare" {
 		pin, launch, err = executor.CIEvidenceIdentity(CIEvidenceBootstrap(args[3], args[4], prepareAttempt(args)))
+		purpose = executor.CIEvidencePurpose
+	}
+	if args[0] == "integration-distributed-prepare" {
+		pin, launch, err = executor.CIEvidenceIdentity(DistributedEvidenceBootstrap(args[3], args[4], prepareAttempt(args)))
 		purpose = executor.CIEvidencePurpose
 	}
 	if args[0] == "integration-gitverse-prepare" {

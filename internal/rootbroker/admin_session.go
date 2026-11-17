@@ -347,7 +347,7 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		out, err = runAdminCodexSession(ctx, args)
 	case "preview-legacy-lease", "status-legacy-lease", "recover-legacy-lease", "preview-interactive-fence", "repair-interactive-fence", "preview-stale-lease", "release-stale-lease", "preview-stale-permits", "reconcile-stale-permits":
 		return runAdministrativeLeaseRecovery(ctx, args)
-	case "integration-test-prepare", "integration-ci-prepare", "integration-gitverse-prepare", "release-build-prepare", "integration-approve":
+	case "integration-test-prepare", "integration-ci-prepare", "integration-gitverse-prepare", "integration-distributed-prepare", "release-build-prepare", "integration-approve":
 		return runIntegrationAdmin(ctx, args)
 	case "agent-admission":
 		if len(args) != 5 {

@@ -33,7 +33,9 @@ const localBuildScript = "go version > /scratch/toolchain.txt\ngo build -p 2 -tr
 
 var localReleaseCommand = []string{"/bin/sh", "-ec", localBuildScript}
 
-func moduleSnapshot(pkg string) bool { return pkg == moduleTestPackage || pkg == localReleasePackage }
+func moduleSnapshot(pkg string) bool {
+	return pkg == moduleTestPackage || pkg == localReleasePackage || shardPackageValid(pkg)
+}
 func localReleaseCommandMatches(command []string) bool {
 	return strings.Join(command, "\x00") == strings.Join(localReleaseCommand, "\x00")
 }
@@ -235,6 +237,10 @@ func LocalReleaseReceipt(ctx context.Context, build, test string) (releaseprep.L
 		}
 		r.TestEvidence.Kind = map[bool]string{true: "gitverse", false: "github"}[ev.Provider != ""] // 0.9.8 fallback: GitHub
 		r.TestEvidence.Suites = ev.Checks
+		if ev.Provider == "distributed" {
+			r.TestEvidence.Kind = "distributed"
+			r.TestEvidence.Suites = map[string]string{"shard-0": "success", "shard-1": "success", "shard-2": "success"}
+		}
 	default:
 		return r, Hold(failure.PolicyDenied, "EVIDENCE_KIND_INVALID", "release.LocalReleaseReceipt", "unsupported test evidence kind", nil)
 	}
@@ -311,7 +317,7 @@ func localGitVerseEvidence(m Manifest, base, commit, tree string, owner uint32) 
 	if errors.Is(err, os.ErrNotExist) {
 		return ev, missingGitVerseEvidence(m, err)
 	}
-	if err != nil || json.Unmarshal(raw, &ev) != nil || (ev.Provider != cievidence.GitVerseProvider && ev.Provider != "") || ev.Verify(commit, tree) != nil {
+	if err != nil || json.Unmarshal(raw, &ev) != nil || (ev.Provider != cievidence.GitVerseProvider && ev.Provider != "" && ev.Provider != "distributed") || ev.Verify(commit, tree) != nil {
 		return ev, Hold(failure.FencedUnknown, "EVIDENCE_BINDING_INVALID", "release.LocalReleaseReceipt", "CI evidence invalid or bound to another source", err)
 	}
 	return ev, nil

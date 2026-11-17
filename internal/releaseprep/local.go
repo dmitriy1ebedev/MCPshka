@@ -56,6 +56,8 @@ func ParseLocalReceipt(raw []byte) (LocalReceipt, error) {
 	suites := []string{"module"}
 	switch ev.Kind {
 	case "module":
+	case "distributed":
+		suites = []string{"shard-0", "shard-1", "shard-2"}
 	case "gitverse":
 		suites = []string{"release-suite", "snapshot-contracts"}
 	case "github":

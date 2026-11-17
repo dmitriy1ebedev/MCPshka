@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mcpshka/internal/distributedci"
 	"net/http"
 	"regexp"
 	"sort"
@@ -34,7 +35,8 @@ var sha = regexp.MustCompile(`^[a-f0-9]{40}$`)
 var ErrHold = errors.New("CI evidence incomplete or failing: HOLD")
 
 type Evidence struct {
-	Schema string `json:"schema"`
+	Distributed *distributedci.Report `json:"distributed,omitempty"`
+	Schema      string                `json:"schema"`
 	// Provider is empty for GitHub (sealed before providers existed) or
 	// "gitverse"; it selects the repository and required check set.
 	Provider   string            `json:"provider,omitempty"`
@@ -48,6 +50,15 @@ type Evidence struct {
 
 // Verify accepts only a complete, all-success record for this commit and tree.
 func (e Evidence) Verify(commit, tree string) error {
+	if e.Provider == "distributed" {
+		if e.Schema != Schema || e.Repository != "distributed:mcpshka" || e.HeadSHA != commit || e.Tree != tree || !sha.MatchString(commit) || !sha.MatchString(tree) || e.Distributed == nil || e.CheckedAt.IsZero() || e.Distributed.Plan.Commit != commit || e.Distributed.Plan.Tree != tree || e.BaseSHA != e.Distributed.Plan.Snapshot {
+			return ErrHold
+		}
+		return e.Distributed.Verify(e.Distributed.Plan)
+	}
+	if e.Distributed != nil {
+		return ErrHold
+	}
 	if (e.Provider != "" && e.Provider != GitVerseProvider) || e.Schema != Schema || e.Repository != e.repository() || !sha.MatchString(commit) || !sha.MatchString(tree) ||
 		e.HeadSHA != commit || e.Tree != tree || !sha.MatchString(e.BaseSHA) || e.CheckedAt.IsZero() || len(e.Checks) != len(e.required()) {
 		return ErrHold

@@ -147,7 +147,7 @@ func runExecutor(ctx context.Context, args []string) (result []byte, retErr erro
 	}
 	// Permits are root-prepared: synthetic runtime or read-only committed tests.
 	// Administrative project lease fencing is still unavailable.
-	if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != executor.ModuleTestPurpose && m.Purpose != executor.CIEvidencePurpose && m.Purpose != executor.LocalReleasePurpose {
+	if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != executor.ModuleTestPurpose && m.Purpose != executor.DistributedShardPurpose && m.Purpose != executor.CIEvidencePurpose && m.Purpose != executor.LocalReleasePurpose {
 		return nil, executor.Hold(failure.PolicyDenied, "EXECUTOR_PURPOSE_UNSUPPORTED", "rootbroker.runExecutor", "sealed permit purpose unsupported", nil)
 	}
 	if integrationExecutorAction(args[0]) {
@@ -170,7 +170,7 @@ func runExecutor(ctx context.Context, args []string) (result []byte, retErr erro
 		return json.Marshal(s)
 	}
 	if args[0] == "canary-fence" || args[0] == "canary-recover" {
-		if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != executor.ModuleTestPurpose && m.Purpose != executor.CIEvidencePurpose && m.Purpose != executor.LocalReleasePurpose {
+		if m.Purpose != "canary-v1" && m.Purpose != "project-test-v1" && m.Purpose != "project-recipe-test-v1" && m.Purpose != executor.ModuleTestPurpose && m.Purpose != executor.DistributedShardPurpose && m.Purpose != executor.CIEvidencePurpose && m.Purpose != executor.LocalReleasePurpose {
 			return nil, executor.Hold(failure.PolicyDenied, "EXECUTOR_FENCE_PURPOSE_UNSUPPORTED", "rootbroker.runExecutor.fence", "sealed permit purpose cannot be fenced here", nil)
 		}
 		if _, ok := m.Runs[args[2]]; !ok {
@@ -225,7 +225,7 @@ func runExecutor(ctx context.Context, args []string) (result []byte, retErr erro
 		if m.Purpose == "project-test-v1" {
 			unitArgs = projectTestUnitArgs(args[1], args[2])
 		}
-		if m.Purpose == executor.ModuleTestPurpose || m.Purpose == executor.LocalReleasePurpose {
+		if m.Purpose == executor.ModuleTestPurpose || m.Purpose == executor.DistributedShardPurpose || m.Purpose == executor.LocalReleasePurpose {
 			unitArgs = moduleTestUnitArgs(args[1], args[2])
 		}
 		if m.Purpose == "project-recipe-test-v1" {
