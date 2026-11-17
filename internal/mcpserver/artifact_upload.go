@@ -29,12 +29,7 @@ type ArtifactUploadStatusInput struct {
 	ID string `json:"id"`
 }
 
-func uploadOwner(ctx context.Context) string {
-	if identity, ok := authn.IdentityFromContext(ctx); ok {
-		return identity.ID
-	}
-	return "local-stdio"
-}
+var uploadOwner = authn.Owner
 func runArtifactUpload(ctx context.Context, inbox *artifacts.Inbox, m *jobs.Manager, action string, in ArtifactUploadInput) (artifacts.Upload, error) {
 	var zero artifacts.Upload
 	if action != "status" {

@@ -312,6 +312,9 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 		Description: "Cancel a running job by signalling its entire process group; escalates from TERM to KILL after one second if necessary.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in JobIDInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		if err := authorizeScopedWorkReceipt(ctx, manager, in.JobID); err != nil {
+			return nil, jobs.Snapshot{}, err
+		}
 		out, err := manager.Cancel(in.JobID)
 		return nil, out, err
 	})

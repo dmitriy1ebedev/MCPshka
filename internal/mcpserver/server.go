@@ -36,6 +36,7 @@ import (
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/toolcontract"
 	"mcpshka/internal/tooldef"
+	"mcpshka/internal/tools/processtools"
 	"mcpshka/internal/toolstats"
 	"mcpshka/internal/trafficcompat"
 	"mcpshka/internal/verify"
@@ -207,6 +208,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerServiceTools(registry, deps)
 	registerDockerTools(registry, deps)
 	registerJobTools(registry, deps)
+	processtools.Register(registry.install, manager, uploadOwner, testRunnerRoute)
 	registerFilesystemTools(registry, deps)
 	registerHostTools(registry, deps)
 	registerProjectTools(registry, deps)

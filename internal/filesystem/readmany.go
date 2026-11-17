@@ -28,10 +28,19 @@ func (s *Service) ReadMany(files []Known, limit int) ([]BatchFile, error) {
 	if len(files) == 0 || len(files) > MaxBatchFiles {
 		return nil, errors.New("files must hold 1..16 entries")
 	}
+	if limit <= 0 {
+		limit = DefaultReadLimit
+	}
+	limit = min(limit, MaxReadLimit)
+	remaining := limit
 	out := make([]BatchFile, len(files))
 	for i, k := range files {
 		out[i].Path = k.Path
-		r, err := s.Read(k.Path, 0, limit, false)
+		if remaining == 0 {
+			out[i].Truncated = true
+			continue
+		}
+		r, err := s.Read(k.Path, 0, remaining, false)
 		if err != nil {
 			out[i].Error = err.Error()
 			continue
@@ -42,6 +51,7 @@ func (s *Service) ReadMany(files []Known, limit int) ([]BatchFile, error) {
 			continue
 		}
 		out[i].Text, out[i].Base64 = r.Text, r.Base64
+		remaining -= int(r.NextCursor)
 	}
 	return out, nil
 }

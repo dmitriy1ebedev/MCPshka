@@ -33,6 +33,7 @@ type Match struct {
 type FindQuery struct {
 	Path       string
 	Pattern    string
+	Glob       string
 	Mode       string // content (default) or name
 	Regex      bool   // Pattern is an RE2 expression instead of literal text
 	Ignore     []string
@@ -76,6 +77,11 @@ func (s *Service) Find(path, pattern, mode string, maxResults int) (FindResult, 
 func (s *Service) Search(q FindQuery) (FindResult, error) {
 	if q.Pattern == "" {
 		return FindResult{}, errors.New("pattern is empty")
+	}
+	if q.Glob != "" {
+		if _, err := filepath.Match(q.Glob, ""); err != nil {
+			return FindResult{}, err
+		}
 	}
 	root, err := s.policy.ResolveExisting(q.Path)
 	if err != nil {
@@ -185,6 +191,10 @@ func (s *Service) Search(q FindQuery) (FindResult, error) {
 			return nil
 		}
 		if !info.Mode().IsRegular() {
+			return nil
+		}
+		if q.Glob != "" && !ignored([]string{q.Glob}, rel, de.Name()) {
+			done = rel
 			return nil
 		}
 		if info.Size() > MaxSearchFileSize {

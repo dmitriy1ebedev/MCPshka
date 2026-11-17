@@ -7,6 +7,10 @@ import (
 	"strings"
 )
 
+func SessionTool(name string) bool {
+	return strings.HasPrefix(name, "proc_") || strings.HasPrefix(name, "search_")
+}
+
 type mutationContract struct {
 	Probe        string `json:"probe"`
 	Recovery     string `json:"recovery"`
@@ -115,6 +119,14 @@ var Contracts = map[string]mutationContract{
 	"approval_request":                  contract("approval_status", "bounded_expiry", "idempotency_key"),
 	"service_action":                    contract("service_status", "service_action", "idempotency_key"),
 	"docker_action":                     contract("docker_status", "docker_action", "idempotency_key"),
+	"proc_start":                        contract("proc_list", "proc_kill", "idempotency_key"),
+	"proc_send":                         contract("proc_list", "proc_kill", "idempotency_key"),
+	"proc_kill":                         contract("proc_list", "proc_kill", "session_id"),
+	"search_start":                      contract("state_status", "search_stop", "idempotency_key"),
+	"search_stop":                       contract("state_status", "search_stop", "id"),
+	"fs_move":                           contract("state_status", "fs_stat", "idempotency_key"),
+	"fs_mkdir":                          contract("fs_stat", "fs_mkdir", "idempotency_key"),
+	"ps_kill":                           contract("ps_list", "ps_list", "idempotency_key"),
 	"exec_start":                        contract("job_status", "job_cancel", "idempotency_key"),
 	"runner_task":                       contract("runner_status", "runner_status", "idempotency_key"),
 	"job_cancel":                        contract("job_status", "job_cancel", "job_id"),

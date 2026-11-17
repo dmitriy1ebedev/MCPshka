@@ -54,6 +54,9 @@ const (
 )
 
 type StartOptions struct {
+	InteractiveOwner   string // Internal authenticated principal, never supplied by exec_start.
+	InteractiveIdle    time.Duration
+	PTY                bool
 	LowPriority        bool   // Internal: project test/build wrappers also run at low priority.
 	DisableLowPriority bool   // Internal escape hatch; never exposed by MCP inputs.
 	ReservedID         string // Internal managed workflow identity; never supplied by exec_start.
@@ -73,6 +76,12 @@ type StartOptions struct {
 }
 
 type Job struct {
+	SessionOwner        string `json:"session_owner,omitempty"`
+	input               *os.File
+	inputMu             sync.Mutex
+	lastInteraction     time.Time
+	terminal            *os.File
+	terminalDone        chan struct{}
 	Queue               *heavyqueue.Status `json:"queue,omitempty"`
 	externalStarting    bool
 	External            *ExternalBinding    `json:"external,omitempty"`
@@ -127,6 +136,7 @@ type Job struct {
 }
 
 type Snapshot struct {
+	SessionOwner        string              `json:"session_owner,omitempty"`
 	Queue               *heavyqueue.Status  `json:"queue,omitempty"`
 	External            *ExternalBinding    `json:"external,omitempty"`
 	ID                  string              "json:\"id\""
@@ -437,7 +447,8 @@ func snapshot(j *Job) Snapshot {
 		quietSeconds = int64(quietUntil.Sub(quietFrom) / time.Second)
 	}
 	return Snapshot{
-		Queue: cloneQueue(j.Queue), External: cloneExternal(j.External), ID: j.ID, Command: j.Command, CommandClass: j.CommandClass,
+		SessionOwner: j.SessionOwner,
+		Queue:        cloneQueue(j.Queue), External: cloneExternal(j.External), ID: j.ID, Command: j.Command, CommandClass: j.CommandClass,
 		Args:    append([]string(nil), j.Args...),
 		Workdir: j.Workdir, State: j.State, PID: j.PID, ExitCode: j.ExitCode,
 		BootID: j.BootID, StartTicks: j.StartTicks, ResourcesReleased: j.ResourcesReleased, ReconciledAt: j.ReconciledAt,

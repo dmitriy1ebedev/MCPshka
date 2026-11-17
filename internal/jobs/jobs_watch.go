@@ -39,7 +39,7 @@ func (m *Manager) watchTimeout(j *Job, timeout time.Duration) {
 			return
 		}
 		now := time.Now()
-		if add := budget.Extension(j.StartedAt, deadline, now); add > 0 && !j.lastActive.IsZero() && now.Sub(j.lastActive) < progressWindow {
+		if add := budget.Extension(j.StartedAt, deadline, now); j.SessionOwner == "" && add > 0 && !j.lastActive.IsZero() && now.Sub(j.lastActive) < progressWindow {
 			deadline = now.Add(add)
 			j.TimeoutSeconds = int64(deadline.Sub(j.StartedAt) / time.Second)
 			if j.CPUTimeLimitSeconds > 0 && j.CPUQuotaPercent > 0 {
@@ -74,6 +74,9 @@ func (m *Manager) watchTimeout(j *Job, timeout time.Duration) {
 // noteProgress records CPU, disk writes or output as progress and reports a
 // stall when none was seen for the job's stall window.
 func (m *Manager) noteProgress(j *Job, obs ProcessObservation, now time.Time) string {
+	if j.SessionOwner != "" {
+		return ""
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if j.observed && (obs.CPUTicks > j.lastTicks || obs.WriteBytes > j.lastWrite) {
@@ -204,6 +207,7 @@ func resourceViolation(j *Job, obs ProcessObservation, clockTicksPerSecond uint6
 
 func (m *Manager) wait(j *Job, stdout, stderr *os.File) {
 	err := j.cmd.Wait()
+	j.finishInteractive()
 	_ = stdout.Close()
 	_ = stderr.Close()
 

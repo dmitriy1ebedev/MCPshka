@@ -11,12 +11,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"mcpshka/internal/containerctl"
 	"mcpshka/internal/dockerapi"
 	"mcpshka/internal/hostclean"
+	"mcpshka/internal/hostprocess"
 	"mcpshka/internal/unitbus"
 )
 
@@ -81,6 +83,9 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		return runDockerLogsPage(ctx, cfg, args)
 	}
 
+	if family == "process-signal" {
+		return hostprocess.RunSignal(ctx, args)
+	}
 	if family == "storage" {
 		return runStorage(ctx, args)
 	}
@@ -305,14 +310,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	return out.Bytes(), err
 }
 
-func contains(items []string, want string) bool {
-	for _, item := range items {
-		if item == want {
-			return true
-		}
-	}
-	return false
-}
+var contains = slices.Contains[[]string, string]
 
 type limitedBuffer struct {
 	buf       bytes.Buffer

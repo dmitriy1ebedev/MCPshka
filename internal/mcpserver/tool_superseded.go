@@ -8,7 +8,7 @@ package mcpserver
 // 0.11.8 (tool audit, owner 12.11.2026): duplicates are not deleted, they
 // go here — «копилка»: out of tools/list, callable by name, recorded in
 // memory («копилка инструментов») so nobody writes them again.
-var supersededTools = map[string]string{"idempotency_status": "mutation_probe", "knowledge_read": "memory_recall", "project_detect": "project_context",
+var supersededTools = map[string]string{"fs_read_many": "fs_read", "idempotency_status": "mutation_probe", "knowledge_read": "memory_recall", "project_detect": "project_context",
 	// 0.12.0: the storage_connect page takes app keys and tokens in the browser; rename is the same operation as move.
 	"storage_oauth_app_set": "storage_connect", "storage_auth_accept": "storage_connect", "storage_rename": "storage_move"}
 

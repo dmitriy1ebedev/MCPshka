@@ -185,7 +185,7 @@ func (m *Manager) loadExisting() error {
 			s.CommandClass = m.policy.ClassifyCommand(s.Command, s.Args)
 		}
 		m.jobs[s.ID] = &Job{
-			External: s.External, ID: s.ID, Command: s.Command, CommandClass: s.CommandClass,
+			SessionOwner: s.SessionOwner, External: s.External, ID: s.ID, Command: s.Command, CommandClass: s.CommandClass,
 			Args:    append([]string(nil), s.Args...),
 			Workdir: s.Workdir, State: s.State, PID: s.PID, ExitCode: s.ExitCode,
 			BootID: s.BootID, StartTicks: s.StartTicks, ResourcesReleased: s.ResourcesReleased, ReconciledAt: s.ReconciledAt,
