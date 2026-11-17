@@ -1,0 +1,479 @@
+package gitprovider
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mcpshka/internal/distributedci"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const ciWorkflow = "distributed.yml"
+const ciJournal = "/var/lib/mcpshka/distributed-ci"
+
+type CIProvider struct {
+	Client  *Client
+	Repo    string
+	cache   map[int]distributedci.Observation
+	loaded  bool
+	loadErr error
+}
+
+func DistributedProviders(repo string) []distributedci.Provider {
+	out := []distributedci.Provider{}
+	for _, site := range []Site{GitHub, GitVerse, MosHub} {
+		c, e := New(site)
+		if e == nil {
+			out = append(out, &CIProvider{Client: c, Repo: repo})
+		}
+	}
+	return out
+}
+func (p *CIProvider) Name() string { return string(p.Client.site) }
+func (c *Client) ciRoute() string {
+	if c.site == MosHub {
+		return "/projects/87912"
+	}
+	owner := "dmitriy1ebedev"
+	if c.site == GitVerse {
+		owner = "dmitriy_1ebedev"
+	}
+	return "/repos/" + owner + "/mcpshka"
+}
+
+// CI log downloads may redirect to a signed object URL. Credentials are sent
+// only to the fixed API origin, never to that download or to arbitrary hosts.
+func (c *Client) ciRequest(ctx context.Context, method, path string, payload any) ([]byte, error) {
+	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
+		return nil, ErrUnsupported
+	}
+	token, e := c.token(c.site)
+	if e != nil {
+		return nil, e
+	}
+	var body []byte
+	if payload != nil {
+		body, e = json.Marshal(payload)
+		if e != nil {
+			return nil, e
+		}
+	}
+	req, e := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
+	if e != nil {
+		return nil, e
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", "application/json")
+	if c.site == MosHub {
+		req.Header.Set("PRIVATE-TOKEN", token)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if c.site == GitVerse {
+		req.Header.Set("Accept", "application/vnd.gitverse.object+json;version=latest")
+	}
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	res, e := c.http.Do(req)
+	if e != nil {
+		return nil, errors.New("CI API unavailable")
+	}
+	defer res.Body.Close()
+	if res.StatusCode == 302 && method == "GET" && c.site == GitHub && strings.HasSuffix(path, "/logs") {
+		u, e := url.Parse(res.Header.Get("Location"))
+		if e != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !(strings.HasSuffix(u.Hostname(), ".blob.core.windows.net") || strings.HasSuffix(u.Hostname(), ".actions.githubusercontent.com")) {
+			return nil, errors.New("CI download origin rejected")
+		}
+		r, e := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
+		if e != nil {
+			return nil, e
+		}
+		download, e := c.http.Do(r)
+		if e != nil {
+			return nil, errors.New("CI download unavailable")
+		}
+		defer download.Body.Close()
+		res = download
+	}
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return nil, &HTTPError{Status: res.StatusCode, Action: "CI " + method}
+	}
+	if res.Header.Get("X-Next-Page") != "" || strings.Contains(res.Header.Get("Link"), "rel=\"next\"") {
+		return nil, errors.New("CI pagination exceeds budget")
+	}
+	b, e := io.ReadAll(io.LimitReader(res.Body, (4<<20)+1))
+	if e != nil || len(b) > 4<<20 {
+		return nil, errors.New("CI response exceeds budget")
+	}
+	return b, nil
+}
+func (c *Client) ciJSON(ctx context.Context, method, path string, payload, out any) error {
+	b, e := c.ciRequest(ctx, method, path, payload)
+	if e != nil {
+		return e
+	}
+	if out != nil {
+		return json.Unmarshal(b, out)
+	}
+	return nil
+}
+func (p *CIProvider) Probe(ctx context.Context) error {
+	c := p.Client
+	if _, e := c.WhoAmI(ctx); e != nil {
+		return e
+	}
+	var repo map[string]any
+	if e := c.ciJSON(ctx, "GET", c.ciRoute(), nil, &repo); e != nil {
+		return e
+	}
+	if c.site == GitHub {
+		var permissions struct {
+			Enabled bool `json:"enabled"`
+		}
+		if e := c.ciJSON(ctx, "GET", c.ciRoute()+"/actions/permissions", nil, &permissions); e != nil || !permissions.Enabled {
+			return errors.New("GitHub Actions disabled or unauthorized")
+		}
+		// The existing free personal-account plan is 2000 Linux minutes/month.
+		// Unknown billing data is not permission to spend paid minutes.
+		var quota struct {
+			Included int `json:"included_minutes"`
+			Used     int `json:"total_minutes_used"`
+		}
+		if e := c.ciJSON(ctx, "GET", "/users/dmitriy1ebedev/settings/billing/actions", nil, &quota); e != nil || quota.Included <= 0 || quota.Used+60 > quota.Included {
+			return errors.New("GitHub free quota unavailable or exhausted")
+		}
+	}
+	return nil
+}
+func (p *CIProvider) publish(ctx context.Context, plan distributedci.Plan) error {
+	c := p.Client
+	owner := "dmitriy1ebedev"
+	if c.site == GitVerse {
+		owner = "dmitriy_1ebedev"
+	}
+	if c.site == MosHub {
+		owner = "lda6994"
+	}
+	remote, e := remoteURL(c.site, owner, "mcpshka")
+	if e != nil {
+		return e
+	}
+	token, e := c.token(c.site)
+	if e != nil {
+		return e
+	}
+	auth := "Authorization: Bearer " + token
+	if c.site != GitVerse {
+		user := "x-access-token"
+		if c.site == MosHub {
+			user = "oauth2"
+		}
+		auth = "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+token))
+	}
+	ref := "refs/heads/" + distributedci.Ref(plan)
+	probe := func() (string, error) {
+		raw, e := runGit(ctx, p.Repo, auth, "ls-remote", "--heads", remote, ref)
+		if e != nil || raw == "" {
+			return "", e
+		}
+		f := strings.Fields(raw)
+		if len(f) != 2 || f[1] != ref || !shaRE.MatchString(f[0]) {
+			return "", errors.New("invalid CI ref")
+		}
+		return f[0], nil
+	}
+	before, e := probe()
+	if e != nil {
+		return e
+	}
+	if before != "" {
+		if before != plan.Snapshot {
+			return errors.New("immutable CI ref conflict")
+		}
+		return nil
+	}
+	// A snapshot has no parent, so it cannot export local history.
+	raw, e := runGit(ctx, p.Repo, "", "cat-file", "commit", plan.Commit)
+	if e != nil {
+		return e
+	}
+	expected, e := distributedci.SnapshotSHA(plan.Commit, plan.Tree, raw)
+	if e != nil || expected != plan.Snapshot {
+		return errors.New("snapshot mismatch")
+	}
+	var author, committer string
+	for _, line := range strings.Split(strings.SplitN(raw, "\n\n", 2)[0], "\n") {
+		f := strings.Fields(line)
+		if len(f) < 4 {
+			continue
+		}
+		stamp := strings.Join(f[len(f)-2:], " ")
+		if f[0] == "author" {
+			author = stamp
+		}
+		if f[0] == "committer" {
+			committer = stamp
+		}
+	}
+	body := "tree " + plan.Tree + "\nauthor MCPshka Snapshot <snapshot@mcpshka.local> " + author + "\ncommitter MCPshka Snapshot <snapshot@mcpshka.local> " + committer + "\n\nMCPshka immutable snapshot\n\nSource-Commit: " + plan.Commit + "\nSource-Tree: " + plan.Tree + "\n"
+	// hash-object is the only local Git write; no refs or working files change.
+	cmd := execCIHash(ctx, p.Repo, body)
+	if cmd != plan.Snapshot {
+		return errors.New("snapshot object write failed")
+	}
+	_, pushErr := runGit(ctx, p.Repo, auth, "push", "--no-verify", remote, plan.Snapshot+":"+ref)
+	after, e := probe()
+	if e != nil {
+		return ErrUnknownEffect
+	}
+	if after != plan.Snapshot {
+		if pushErr != nil {
+			return errors.New("CI push failed")
+		}
+		return ErrUnknownEffect
+	}
+	return nil
+}
+func (p *CIProvider) Start(ctx context.Context, plan distributedci.Plan, n int) error {
+	if e := p.publish(ctx, plan); e != nil {
+		return e
+	}
+	// Reserve before dispatch: a lost response cannot submit the shard twice.
+	dir := filepath.Join(ciJournal, plan.Commit)
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		return e
+	}
+	path := filepath.Join(dir, p.Name()+"-"+strconv.Itoa(n))
+	f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if e != nil {
+		return ErrUnknownEffect
+	}
+	_, e = f.WriteString(time.Now().UTC().Format(time.RFC3339Nano))
+	if e == nil {
+		e = f.Sync()
+	}
+	ce := f.Close()
+	if e != nil {
+		return e
+	}
+	if ce != nil {
+		return ce
+	}
+	c := p.Client
+	inputs := map[string]string{"shard": strconv.Itoa(n), "source_commit": plan.Commit, "source_tree": plan.Tree, "snapshot": plan.Snapshot, "plan_hash": plan.Hash()}
+	if c.site == MosHub {
+		variables := []map[string]string{{"key": "MCPSHKA_DISTRIBUTED", "value": "1"}}
+		for k, v := range inputs {
+			variables = append(variables, map[string]string{"key": "CI_SHARD_" + strings.ToUpper(k), "value": v})
+		}
+		return c.ciJSON(ctx, "POST", c.ciRoute()+"/pipeline", map[string]any{"ref": distributedci.Ref(plan), "variables": variables}, nil)
+	}
+	payload := map[string]any{"ref": distributedci.Ref(plan), "inputs": inputs}
+	if c.site == GitVerse {
+		payload = map[string]any{"branch": distributedci.Ref(plan), "inputs": inputs}
+	}
+	return c.ciJSON(ctx, "POST", c.ciRoute()+"/actions/workflows/"+ciWorkflow+"/dispatches", payload, nil)
+}
+
+type ciRun struct {
+	ID        int64     `json:"id"`
+	HeadSHA   string    `json:"head_sha"`
+	CommitSHA string    `json:"commit_sha"`
+	SHA       string    `json:"sha"`
+	Ref       string    `json:"ref"`
+	Branch    string    `json:"head_branch"`
+	Status    string    `json:"status"`
+	Created   time.Time `json:"created_at"`
+	Event     string    `json:"event"`
+}
+type ciJob struct {
+	ID         int64     `json:"id"`
+	Name       string    `json:"name"`
+	Status     string    `json:"status"`
+	Conclusion string    `json:"conclusion"`
+	Failure    string    `json:"failure_reason"`
+	Started    time.Time `json:"started_at"`
+	Finished   time.Time `json:"completed_at"`
+	Commit     struct {
+		ID string `json:"id"`
+	} `json:"commit"`
+	Pipeline struct {
+		ID int64 `json:"id"`
+	} `json:"pipeline"`
+}
+
+func (p *CIProvider) Observe(ctx context.Context, plan distributedci.Plan, n int) (distributedci.Observation, bool, error) {
+	if !p.loaded {
+		p.loaded = true
+		p.cache = map[int]distributedci.Observation{}
+		p.loadErr = p.load(ctx, plan)
+	}
+	if p.loadErr != nil {
+		return distributedci.Observation{}, false, p.loadErr
+	}
+	o, ok := p.cache[n]
+	if ok {
+		return o, true, nil
+	}
+	b, e := os.ReadFile(filepath.Join(ciJournal, plan.Commit, p.Name()+"-"+strconv.Itoa(n)))
+	if e == nil {
+		stamp, e := time.Parse(time.RFC3339Nano, string(b))
+		if e != nil {
+			return o, false, errors.New("invalid dispatch receipt")
+		}
+		o = distributedci.Observation{Provider: p.Name(), Shard: n, Commit: plan.Commit, Tree: plan.Tree, Snapshot: plan.Snapshot, PlanHash: plan.Hash(), Packages: plan.Shards[n], State: "RUNNING", RunID: 1, Seconds: time.Since(stamp).Seconds()}
+		if time.Since(stamp) > 15*time.Minute {
+			o.State = "INFRA_FAIL"
+		}
+		return o, true, nil
+	}
+	if !os.IsNotExist(e) {
+		return o, false, e
+	}
+	return o, false, nil
+}
+func (p *CIProvider) load(ctx context.Context, plan distributedci.Plan) error {
+	c := p.Client
+	route := c.ciRoute()
+	var runs []ciRun
+	if c.site == MosHub {
+		if e := c.ciJSON(ctx, "GET", route+"/pipelines?ref="+url.QueryEscape(distributedci.Ref(plan))+"&per_page=100", nil, &runs); e != nil {
+			return e
+		}
+	} else {
+		var data struct {
+			Runs         []ciRun `json:"runs"`
+			WorkflowRuns []ciRun `json:"workflow_runs"`
+		}
+		if e := c.ciJSON(ctx, "GET", route+"/actions/workflows/"+ciWorkflow+"/runs?per_page=100", nil, &data); e != nil {
+			return e
+		}
+		runs = data.WorkflowRuns
+		if c.site == GitVerse {
+			runs = data.Runs
+		}
+	}
+	for _, r := range runs {
+		sha, ref := r.HeadSHA, r.Branch
+		if c.site == GitVerse {
+			sha, ref = r.CommitSHA, strings.TrimPrefix(r.Ref, "refs/heads/")
+		}
+		if c.site == MosHub {
+			sha, ref = r.SHA, r.Ref
+		}
+		if ref != distributedci.Ref(plan) {
+			continue
+		}
+		if sha != plan.Snapshot || r.ID <= 0 {
+			return errors.New("CI run snapshot mismatch")
+		}
+		var jobs []ciJob
+		if c.site == MosHub {
+			if e := c.ciJSON(ctx, "GET", fmt.Sprintf("%s/pipelines/%d/jobs?per_page=100&include_retried=false", route, r.ID), nil, &jobs); e != nil {
+				return e
+			}
+		} else {
+			var data struct {
+				Jobs []ciJob `json:"jobs"`
+			}
+			if e := c.ciJSON(ctx, "GET", fmt.Sprintf("%s/actions/runs/%d/jobs?per_page=100", route, r.ID), nil, &data); e != nil {
+				return e
+			}
+			jobs = data.Jobs
+		}
+		for _, j := range jobs {
+			n := -1
+			for i := range plan.Shards {
+				if j.Name == fmt.Sprintf("distributed-shard-%d", i) {
+					n = i
+				}
+			}
+			if n < 0 {
+				continue
+			}
+			if j.ID <= 0 {
+				return errors.New("invalid CI job")
+			}
+			if c.site == MosHub && (j.Commit.ID != plan.Snapshot || j.Pipeline.ID != r.ID) {
+				return errors.New("CI job snapshot mismatch")
+			}
+			o := distributedci.Observation{Provider: p.Name(), Shard: n, Commit: plan.Commit, Tree: plan.Tree, Snapshot: plan.Snapshot, PlanHash: plan.Hash(), Packages: plan.Shards[n], State: "RUNNING", RunID: r.ID}
+			terminal := j.Status == "completed" || j.Status == "success" || j.Status == "failure" || j.Status == "failed" || j.Status == "cancelled" || j.Status == "canceled" || j.Status == "skipped"
+			if !terminal {
+				if !r.Created.IsZero() && time.Since(r.Created) > 50*time.Minute {
+					o.State = "INFRA_FAIL"
+				}
+			} else {
+				path := fmt.Sprintf("%s/actions/jobs/%d/logs", route, j.ID)
+				if c.site == MosHub {
+					path = fmt.Sprintf("%s/jobs/%d/trace", route, j.ID)
+				}
+				raw, e := c.ciRequest(ctx, "GET", path, nil)
+				if e != nil {
+					return e
+				}
+				parsed, e := ParseCIResult(raw)
+				if e == nil {
+					if parsed.Provider != p.Name() || parsed.RunID != r.ID || parsed.Shard != n || plan.Check(parsed) != nil {
+						return errors.New("CI report identity mismatch")
+					}
+					success := j.Status == "success" || j.Conclusion == "success"
+					if parsed.State == "PASS" && !success {
+						return errors.New("CI report contradicts failed job")
+					}
+					o = parsed
+				} else if j.Status == "cancelled" || j.Status == "canceled" || j.Failure == "runner_system_failure" || j.Failure == "stuck_or_timeout_failure" || CIInfraLog(raw) {
+					o.State = "INFRA_FAIL"
+				} else {
+					return errors.New("CI result missing; failure class unknown")
+				}
+			}
+			prev, exists := p.cache[n]
+			// Any code failure wins across attempts; otherwise newest run wins.
+			if !exists || o.State == "CODE_FAIL" || prev.State != "CODE_FAIL" && o.RunID > prev.RunID {
+				p.cache[n] = o
+			}
+		}
+	}
+	return nil
+}
+func ParseCIResult(raw []byte) (distributedci.Observation, error) {
+	var o distributedci.Observation
+	found := false
+	for _, line := range bytes.Split(raw, []byte("\n")) {
+		i := bytes.Index(line, []byte(distributedci.ResultMarker))
+		if i < 0 {
+			continue
+		}
+		if found {
+			return o, errors.New("duplicate CI result")
+		}
+		found = true
+		d := json.NewDecoder(bytes.NewReader(line[i+len(distributedci.ResultMarker):]))
+		d.DisallowUnknownFields()
+		if d.Decode(&o) != nil || d.Decode(new(any)) != io.EOF {
+			return o, errors.New("malformed CI result")
+		}
+	}
+	if !found {
+		return o, errors.New("CI result missing")
+	}
+	return o, nil
+}
+func CIInfraLog(raw []byte) bool {
+	for _, s := range []string{"dial tcp", "TLS handshake timeout", "no space left on device", "runner system failure", "Failed to pull image", "Cannot connect to the Docker daemon"} {
+		if bytes.Contains(raw, []byte(s)) {
+			return true
+		}
+	}
+	return false
+}

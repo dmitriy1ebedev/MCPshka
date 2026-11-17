@@ -1,0 +1,107 @@
+package distributedci
+
+import (
+	"context"
+	"fmt"
+	"time"
+)
+
+type Provider interface {
+	Name() string
+	Probe(context.Context) error
+	Observe(context.Context, Plan, int) (Observation, bool, error)
+	Start(context.Context, Plan, int) error
+}
+
+// Drive observes every site before selecting winners: a red package cannot
+// be hidden by a later green retry. Only infrastructure failures fail over.
+func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, start bool) Report {
+	r := Report{Schema: Schema, Plan: p, State: "PASS", Trust: "UNTRUSTED"}
+	available := map[string]Provider{}
+	observed := map[string]map[int]Observation{}
+	for _, site := range providers {
+		if site.Probe(ctx) != nil {
+			continue
+		}
+		available[site.Name()] = site
+		observed[site.Name()] = map[int]Observation{}
+		for n := range p.Shards {
+			o, found, e := site.Observe(ctx, p, n)
+			if e != nil {
+				delete(available, site.Name())
+				break
+			}
+			if !found {
+				continue
+			}
+			if e = p.Check(o); e != nil {
+				r.State = "HOLD"
+				return r
+			}
+			observed[site.Name()][n] = o
+			r.Attempts = append(r.Attempts, o)
+			if o.State == "CODE_FAIL" {
+				r.State = "FAILED"
+				return r
+			}
+		}
+	}
+	for n := range p.Shards {
+		order := Assignment(n, day)
+		var chosen *Observation
+		// Preserve any valid success across date rotation and infrastructure retry.
+		for _, site := range Sites {
+			if o, ok := observed[site][n]; ok && o.State == "PASS" {
+				x := o
+				chosen = &x
+				break
+			}
+		}
+		if chosen != nil {
+			r.Shards = append(r.Shards, *chosen)
+			continue
+		}
+		selected := false
+		for _, site := range order {
+			adapter, ok := available[site]
+			if !ok {
+				continue
+			}
+			if o, ok := observed[site][n]; ok {
+				if o.State == "INFRA_FAIL" {
+					continue
+				}
+				r.Shards = append(r.Shards, o)
+				selected = true
+				break
+			}
+			o := Observation{Provider: site, Shard: n, State: "PENDING"}
+			if start {
+				if e := adapter.Start(ctx, p, n); e != nil {
+					o.State = "UNKNOWN"
+				} else {
+					o.State = "RUNNING"
+				}
+			}
+			r.Shards = append(r.Shards, o)
+			selected = true
+			break
+		}
+		if !selected {
+			r.Shards = append(r.Shards, Observation{Provider: "module", Shard: n, State: "REQUIRED"})
+			if r.State == "PASS" {
+				r.State = "MODULE_REQUIRED"
+			}
+		} else {
+			r.State = "RUNNING"
+		}
+	}
+	return r
+}
+func (r Report) Table() string {
+	s := "shard\tprovider\tstate\tseconds\n"
+	for _, o := range r.Shards {
+		s += fmt.Sprintf("%d\t%s\t%s\t%.3f\n", o.Shard, o.Provider, o.State, o.Seconds)
+	}
+	return s
+}
