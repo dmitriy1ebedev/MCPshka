@@ -38,7 +38,7 @@ func TestRunParallelStoreSpillAndAsk(t *testing.T) {
 	st := NewStore()
 	h := host()
 	h.Store = st
-	h.Ask = func(_ context.Context, q, d string) (string, error) { return q + "|" + d, nil }
+	h.Ask = func(_ context.Context, q, d, m string) (string, error) { return q + "|" + d + m, nil }
 	r, err := Run(context.Background(), Input{Script: "const r = mcp.all([['double', {x: 1}], ['double', {x: 2}], ['fs_write', {}]]); store.set('a', r.map(x => x.ok ? x.value.v : null)); return r.length"}, h)
 	if err == nil && r.Error == "" {
 		t.Fatalf("denied tool inside mcp.all must stop the script: %+v", r)

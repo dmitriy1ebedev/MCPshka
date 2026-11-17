@@ -22,7 +22,7 @@ import (
 )
 
 type Input struct {
-	Script         string `json:"script" jsonschema:"JavaScript body; return the result. mcp.call(name, args) returns the tool's output object or throws; mcp.all([[name, args], ...]) runs calls in parallel and returns [{ok, value} | {ok:false, error}]; store.set(key, v)/store.get(key)/store.keys() keep values between code_run calls (2 h); llm.ask(question, data) asks a cheap outside model (FreeLLMAPI) after the secret filter; console.log(...) is kept. A result over 64 KiB is saved as store 'spill:N' with a preview. Example: const s = mcp.call('git_status', {path: '/root/repos/lane'}); return s.branch"`
+	Script         string `json:"script" jsonschema:"JavaScript body; return the result. mcp.call(name, args) returns the tool's output object or throws; mcp.all([[name, args], ...]) runs calls in parallel and returns [{ok, value} | {ok:false, error}]; store.set(key, v)/store.get(key)/store.keys() keep values between code_run calls (2 h); llm.ask(question, data, {model}) asks a cheap outside model (FreeLLMAPI) after the secret filter — ask several models for a quorum; console.log(...) is kept. A result over 64 KiB is saved as store 'spill:N' with a preview. Example: const s = mcp.call('git_status', {path: '/root/repos/lane'}); return s.branch"`
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"1..60, default 20"`
 	MaxCalls       int    `json:"max_calls,omitempty" jsonschema:"1..50 tool calls, default 20"`
 }
@@ -58,7 +58,7 @@ type Host struct {
 	// Store keeps values between runs; nil disables store.* and spilling.
 	Store *Store
 	// Ask reaches the outside model (llmgateway); nil makes llm.ask throw.
-	Ask func(ctx context.Context, question, data string) (string, error)
+	Ask func(ctx context.Context, question, data, model string) (string, error)
 }
 
 const (
@@ -200,7 +200,7 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 		_ = vm.Set("store", st)
 	}
 	llm := vm.NewObject()
-	_ = llm.Set("ask", func(question string, data goja.Value) string {
+	_ = llm.Set("ask", func(question string, data goja.Value, opts map[string]any) string {
 		if len(out.Calls) >= maxCalls {
 			panic(vm.NewGoError(fmt.Errorf("LIMIT: more than %d calls", maxCalls)))
 		}
@@ -216,8 +216,9 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 				text = string(raw)
 			}
 		}
+		model, _ := opts["model"].(string)
 		start := time.Now()
-		reply, err := host.Ask(ctx, question, text)
+		reply, err := host.Ask(ctx, question, text, model)
 		c := Call{Tool: "llm.ask", MS: time.Since(start).Milliseconds()}
 		if err != nil {
 			c.Error = err.Error()[:min(len(err.Error()), 300)]

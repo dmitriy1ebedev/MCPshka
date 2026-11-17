@@ -104,10 +104,17 @@ func (c Config) key() (string, error) {
 
 // Ask sends system+user after Filter and returns the model's reply.
 // purpose names the caller for the journal (code_run, night_review...).
-func (g *Gateway) Ask(ctx context.Context, purpose, system, user string) (string, error) {
+// model overrides the configured one (quorum: several models, one question); "" keeps it.
+func (g *Gateway) Ask(ctx context.Context, purpose, system, user string, model ...string) (string, error) {
 	c, err := g.config()
 	if err != nil {
 		return "", err
+	}
+	if len(model) == 1 && model[0] != "" {
+		if len(model[0]) > 128 || strings.ContainsAny(model[0], " \n\t\"") {
+			return "", errors.New("invalid model name")
+		}
+		c.Model = model[0]
 	}
 	text := system + "\n\n" + user
 	sum := sha256.Sum256([]byte(text))
