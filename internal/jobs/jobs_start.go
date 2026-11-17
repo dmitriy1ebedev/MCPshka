@@ -3,6 +3,7 @@ package jobs
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -79,6 +80,9 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	if baseTimeout <= 0 {
 		baseTimeout = m.defaultTimeout
 	}
+	if opts.InteractiveOwner != "" {
+		timeout = min(baseTimeout, DefaultJobTimeout)
+	}
 	memoryLimit := opts.MemoryLimitBytes
 	if memoryLimit <= 0 {
 		memoryLimit = m.defaultMemoryLimit
@@ -130,6 +134,18 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		return Snapshot{}, errors.New("Go cache maintenance in progress: retry later")
 	}
 	active := m.starting
+	if opts.InteractiveOwner != "" {
+		sessions := m.starting
+		for _, j := range m.jobs {
+			if j.SessionOwner != "" && pendingWriter(j) {
+				sessions++
+			}
+		}
+		if sessions >= MaxInteractiveSessions {
+			m.mu.Unlock()
+			return Snapshot{}, errors.New("interactive session limit reached")
+		}
+	}
 	queued := 0
 	for _, j := range m.jobs {
 		if j.State == Queued {
@@ -188,6 +204,10 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		m.mu.Unlock()
 	}
 
+	if opts.InteractiveOwner != "" && (matchedExternal || heavyJobPriority(command, args, opts)) {
+		releaseReservation()
+		return Snapshot{}, errors.New("interactive sessions require a local lightweight command")
+	}
 	if matchedExternal {
 		opts.OutputLimitBytes = outputLimit
 		opts.Timeout = timeout
@@ -334,7 +354,28 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		}
 	}
 
+	var input, terminal *os.File
+	if opts.InteractiveOwner != "" {
+		input, terminal, err = prepareInteractive(cmd, opts.PTY)
+		if err != nil {
+			releaseReservation()
+			stdout.Close()
+			stderr.Close()
+			os.RemoveAll(jobDir)
+			return Snapshot{}, err
+		}
+		defer cmd.Stdin.(*os.File).Close()
+		defer func() {
+			if launchErr != nil {
+				input.Close()
+				if terminal != nil {
+					terminal.Close()
+				}
+			}
+		}()
+	}
 	j := &Job{
+		SessionOwner: opts.InteractiveOwner, input: input, terminal: terminal, lastInteraction: time.Now(),
 		ID: id, Command: command, CommandClass: decision.Class,
 		Args: append([]string(nil), args...), Workdir: cwd,
 		State: Running, StartedAt: time.Now().UTC(), cmd: cmd,
@@ -449,6 +490,17 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 			handedOff = true
 			go m.admitHeavyJob(j, ticket, os.NewFile(uintptr(dup), "queued-permit"), timeout)
 		}
+	}
+	if terminal != nil {
+		j.terminalDone = make(chan struct{})
+		go func() { defer close(j.terminalDone); _, _ = io.Copy(&quotaWriter{dst: stdout, quota: quota}, terminal) }()
+	}
+	if opts.InteractiveOwner != "" {
+		ttl := opts.InteractiveIdle
+		if ttl <= 0 || ttl > InteractiveIdleTTL {
+			ttl = InteractiveIdleTTL
+		}
+		go m.watchInteractive(j, ttl)
 	}
 	go m.wait(j, stdout, stderr)
 	return initial, nil

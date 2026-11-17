@@ -227,6 +227,9 @@ func Register(add func(tooldef.Def), m *jobs.Manager, s *projectlease.Service, i
 	}))
 }
 func AuthorizeReceipt(ctx context.Context, m *jobs.Manager, id string, identity func(context.Context) string) error {
+	if err := m.AuthorizeInteractive(id, identity(ctx)); err != nil {
+		return err
+	}
 	snapshot, e := m.Get(id)
 	if e != nil {
 		return e
