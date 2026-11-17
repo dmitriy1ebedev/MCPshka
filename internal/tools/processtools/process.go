@@ -65,11 +65,16 @@ func Register(add func(tooldef.Def), m *jobs.Manager, owner func(context.Context
 		}
 		timeout := time.Duration(max(0, min(in.TimeoutMS, 10000))) * time.Millisecond
 		deadline := time.Now().Add(timeout)
-		for {
-			out, err := m.Read(in.SessionID, in.Stream, in.Cursor, in.Limit)
+		// One audit record per call, not per 25 ms poll.
+		var out jobs.Output
+		defer func() {
 			if logger := m.AuditLogger(); logger != nil {
 				_ = logger.Log(audit.Event{Type: "proc_read", JobID: in.SessionID, Result: "observed", Details: map[string]any{"cursor": in.Cursor, "bytes": len(out.Text)}})
 			}
+		}()
+		for {
+			var err error
+			out, err = m.Read(in.SessionID, in.Stream, in.Cursor, in.Limit)
 			if err != nil {
 				return out, err
 			}
