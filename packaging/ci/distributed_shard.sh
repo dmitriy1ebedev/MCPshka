@@ -1,0 +1,24 @@
+#!/bin/sh
+# Fixed CI entry point: bootstrap once, then run the source-bound Go shard.
+set -eu
+site=$1
+if [ "$site" = moshub ]; then
+  account=moshub
+  git --no-lazy-fetch version >/dev/null || { echo "CI infrastructure: Git 2.44+ missing"; exit 2; }
+  command -v tini >/dev/null || { echo "CI infrastructure: tini missing"; exit 2; }
+else
+  sh packaging/ci/release_shard.sh prepare
+  account=ci
+  python3 -m venv /tmp/mcpshka-ci-python
+  /tmp/mcpshka-ci-python/bin/python -m pip install --disable-pip-version-check -r packaging/native/requirements-cloud.txt
+fi
+gobin=$(dirname "$(command -v go)")
+as_ci() {
+  runuser -u "$account" -- env HOME="/home/$account" PATH="/tmp/mcpshka-ci-python/bin:$gobin:/usr/bin:/bin" \
+    GOPATH="/home/$account/go" GOCACHE="/home/$account/.cache/go-build" GOFLAGS=-mod=readonly \
+    GOMAXPROCS=2 GOMEMLIMIT=1200MiB "$@"
+}
+# Go list runs offline after this download; the MosHub image already has modules.
+as_ci go mod download
+as_ci tini -s -g -- go run ./cmd/ci-shard "$CI_SHARD" "$site" "$CI_SOURCE_COMMIT" \
+  "$CI_SOURCE_TREE" "$CI_SNAPSHOT" "$CI_PLAN_HASH" "$CI_RUN_ID"

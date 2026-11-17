@@ -37,6 +37,7 @@ chown -R ci:ci "$GITHUB_WORKSPACE"
 gobin="$(dirname "$(command -v go)")"
 as_ci() { runuser -u ci -- env -i PATH="$gobin:/usr/bin:/bin" HOME=/home/ci LANG=C \
   GOCACHE=/home/ci/.cache/go-build GOMODCACHE=/home/ci/go/pkg/mod GOFLAGS=-mod=readonly "$@"; }
+[ "$shard" != prepare ] || exit 0
 all=$(as_ci go list ./...)
 heavy=mcpshka/internal/mcpserver
 case $shard in

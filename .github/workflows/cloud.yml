@@ -71,7 +71,7 @@ jobs:
           git rev-parse HEAD > "$RUNNER_TEMP/mcpshka-results/source-sha.txt"
           git rev-parse HEAD^{tree} > "$RUNNER_TEMP/mcpshka-results/source-tree.txt"
           go version > "$RUNNER_TEMP/mcpshka-results/toolchain.txt"
-      - name: Install native test dependencies
+      - name: Install native and workflow contract dependencies (PyYAML)
         run: |
           set -eu
           python3 -m venv "$RUNNER_TEMP/mcpshka-python"

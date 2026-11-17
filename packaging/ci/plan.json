@@ -1,6 +1,6 @@
 {
  "schema": "mcpshka.ci-fanout/v1",
- "note": "Площадки не повторяют одну и ту же работу. GitVerse snapshot-contracts — обязательный шлюз (полный go test, vet, build matrix) один раз на коммит. Расширенные проверки делятся: race по пакетам — между race-площадками по весу (LPT), fuzz и ARM64-релиз — GitHub, E2E/sandbox — ноутбук. Недоступная площадка: её шард получают оставшиеся (--sites).",
+ "note": "0.16.1: evidence=distributed использует три стабильных LPT-шарда go vet/go test по weights (fallback: число тестов); назначение GitHub/GitVerse/MosHub вращается по UTC-дню. История весов закреплена в коммите, поэтому повтор и перенос не меняют состав шарда. Следующие настройки gate/race оставлены для legacy evidence=gitverse и расширенных проверок. Площадки не повторяют одну и ту же работу. GitVerse snapshot-contracts — обязательный шлюз (полный go test, vet, build matrix) один раз на коммит. Расширенные проверки делятся: race по пакетам — между race-площадками по весу (LPT), fuzz и ARM64-релиз — GitHub, E2E/sandbox — ноутбук. Недоступная площадка: её шард получают оставшиеся (--sites).",
  "gate": {
   "site": "gitverse",
   "workflow": ".gitverse/workflows/snapshot-contracts.yml"
