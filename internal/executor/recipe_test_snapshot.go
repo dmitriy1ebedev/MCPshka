@@ -6,6 +6,7 @@ import (
 	"errors"
 	"mcpshka/internal/budget"
 	"mcpshka/internal/failure"
+	"mcpshka/internal/snapshotfiles"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -28,34 +29,7 @@ const treeTestPackage = "tree:all"
 // TreeTestPackage names the whole-tree source snapshot for observers.
 const TreeTestPackage = treeTestPackage
 
-// ValidTreeCommand bounds a registered test argv: a bare command found on the
-// sandbox PATH or a committed relative executable, plain arguments.
-func ValidTreeCommand(argv []string) bool {
-	if len(argv) < 1 || len(argv) > 12 {
-		return false
-	}
-	total := 0
-	for _, a := range argv {
-		total += len(a)
-		if a == "" || len(a) > 4096 || strings.ContainsAny(a, "\x00\r\n") {
-			return false
-		}
-	}
-	if total > 16384 {
-		return false
-	}
-	name := argv[0]
-	if strings.HasPrefix(name, "./") {
-		rel := strings.TrimPrefix(name, "./")
-		return rel != "" && treeTestPath(rel)
-	}
-	for _, r := range name {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.' || r == '+') {
-			return false
-		}
-	}
-	return name != "." && name != ".."
-}
+func ValidTreeCommand(argv []string) bool { return snapshotfiles.ValidTreeCommand(argv) }
 
 // RecipeCommandMatches pins the legacy Make snapshot to `make test`; a whole
 // tree carries its registered argv.
@@ -66,17 +40,7 @@ func RecipeCommandMatches(pkg string, argv []string) bool {
 	return pkg == treeTestPackage && ValidTreeCommand(argv)
 }
 
-func treeTestPath(name string) bool {
-	if filepath.Clean(name) != name || strings.Contains(name, "\\") || filepath.IsAbs(name) || name == "." {
-		return false
-	}
-	for _, part := range strings.Split(name, "/") {
-		if part == ".git" || part == ".." {
-			return false
-		}
-	}
-	return true
-}
+func treeTestPath(name string) bool { return snapshotfiles.TreePath(name) }
 
 // PrepareTreeTest seals all tracked files of a commit with a registered argv.
 func PrepareTreeTest(ctx context.Context, bootstrapID, repo, commit string, timeout int64, argv []string, runtimePaths []string, env map[string]string, stages ...StageSpec) (Manifest, error) {
