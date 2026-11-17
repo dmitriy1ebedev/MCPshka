@@ -133,26 +133,10 @@ func validateJournalctlWithOwned(cfg Config, args []string, owned func(string) b
 	// readable without editing this list (rule: state from the live host).
 	// Reading grants no status mutation, shell execution or network authority;
 	// foreign and arbitrary journals stay closed.
-	if !validUnit(unit) || (!contains(cfg.SystemdStatus, unit) && !slices.Contains(systemdsvc.HealthUnits, unit) && !owned(unit) && !systemdsvc.OwnTransientUnit(unit) && !ownProjectJournal(unit)) {
+	if !validUnit(unit) || (!contains(cfg.SystemdStatus, unit) && !slices.Contains(systemdsvc.HealthUnits, unit) && !owned(unit) && !systemdsvc.OwnTransientUnit(unit) && !systemdsvc.OwnProjectJournal(unit)) {
 		return errors.New("journal unit not allowlisted")
 	}
 	return nil
-}
-
-// ownProjectJournal: units of the owner's projects (Lane, DIAG) by name prefix.
-// Transport engines stay closed: their journals can carry client ids and keys.
-func ownProjectJournal(unit string) bool {
-	for _, s := range []string{"xray", "sing-box", "singbox", "awg", "wireguard", "openvpn", "strongswan", "ikev2", "tun2"} {
-		if strings.Contains(unit, s) {
-			return false
-		}
-	}
-	for _, p := range []string{"lane-", "laned", "diag"} {
-		if strings.HasPrefix(unit, p) {
-			return true
-		}
-	}
-	return false
 }
 
 func validateSystemdRun(args []string) error {

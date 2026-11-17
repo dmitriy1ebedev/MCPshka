@@ -23,6 +23,22 @@ func NetworkStatusUnit(name string) bool {
 	return false
 }
 
+// OwnProjectJournal: units of the owner's projects (Lane, DIAG) by name prefix.
+// Transport engines stay closed: their journals can carry client ids and keys.
+func OwnProjectJournal(unit string) bool {
+	for _, s := range []string{"xray", "sing-box", "singbox", "awg", "wireguard", "openvpn", "strongswan", "ikev2", "tun2"} {
+		if strings.Contains(unit, s) {
+			return false
+		}
+	}
+	for _, p := range []string{"lane-", "laned", "diag"} {
+		if strings.HasPrefix(unit, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // laneUnit names a unit of the owner's Lane project.
 func laneUnit(name string) bool {
 	return validServiceName(name) && (name == "laned.service" || strings.HasPrefix(name, "lane-") && len(name) > len("lane-.service"))
