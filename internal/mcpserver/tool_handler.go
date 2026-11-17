@@ -257,7 +257,7 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	if isIntegrationMutation(tool.Name, input) {
 		payload["_integration_owner"] = uploadOwner(ctx)
 	}
-	if isDockerTerminal(tool.Name) {
+	if toolcontract.SessionTool(tool.Name) || isDockerTerminal(tool.Name) {
 		payload["_terminal_owner"] = uploadOwner(ctx)
 	}
 	key = mutationReceiptKey(ctx, tool.Name, key, input)

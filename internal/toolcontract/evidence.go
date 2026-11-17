@@ -106,7 +106,7 @@ func ProbeArguments(name, probe string, in, out map[string]any, before bool) (st
 		} else {
 			args["id"] = out["id"]
 		}
-	case "network_stage_status", "control_path_status", "state_status":
+	case "proc_list", "ps_list", "network_stage_status", "control_path_status", "state_status":
 	case "service_status":
 		args["service"] = in["service"]
 	case "docker_status":
