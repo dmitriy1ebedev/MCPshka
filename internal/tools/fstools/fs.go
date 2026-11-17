@@ -20,6 +20,7 @@ import (
 )
 
 func Register(add func(tooldef.Def), d Deps) {
+	registerPDF(add, d)
 	registerOperations(add, d)
 	registerSearch(add, d)
 	manager := d.Manager

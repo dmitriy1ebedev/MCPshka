@@ -376,6 +376,15 @@ func (s *Service) AtomicWrite(path, encoded, expectedSHA string) (AtomicWriteRes
 	if err != nil || len(data) == 0 || len(data) > MaxReadLimit {
 		return AtomicWriteResult{}, errors.New("invalid content or file exceeds 64 KiB")
 	}
+	return s.atomicWriteData(path, data, expectedSHA)
+}
+
+// atomicWriteData shares the fs_write publication and path checks with PDF output.
+func (s *Service) atomicWriteData(path string, data []byte, expectedSHA string) (AtomicWriteResult, error) {
+	if len(data) == 0 || len(data) > MaxPatchFileSize {
+		return AtomicWriteResult{}, errors.New("file exceeds 4 MiB")
+	}
+	var err error
 	if expectedSHA != "" {
 		if len(expectedSHA) != 64 {
 			return AtomicWriteResult{}, errors.New("expected_sha256 must be a SHA-256 hex digest")

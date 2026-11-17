@@ -132,6 +132,7 @@ var Contracts = map[string]mutationContract{
 	"job_cancel":                        contract("job_status", "job_cancel", "job_id"),
 	"fs_patch":                          contract("fs_read", "fs_patch", "idempotency_key"),
 	"fs_write":                          contract("fs_stat", "fs_write", "idempotency_key"),
+	"pdf_write":                         contract("fs_stat", "pdf_write", "idempotency_key"),
 	"root_task_begin_passkey":           contract("root_task_status", "bounded_expiry", "idempotency_key"),
 	"root_task_authorize":               contract("root_task_status", "bounded_expiry", "idempotency_key"),
 	"root_task_execute":                 contract("root_task_status", "bounded_expiry", "idempotency_key"),
