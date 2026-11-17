@@ -15,6 +15,9 @@ import (
 
 const Schema = "mcpshka.distributed-ci/v1"
 
+var ErrDispatchUnknown = errors.New("CI dispatch outcome unknown; reconcile receipt")
+var ErrEvidence = errors.New("untrusted distributed evidence rejected")
+
 var Sites = []string{"github", "gitverse", "moshub"}
 var shaRE = regexp.MustCompile("^[a-f0-9]{40}$")
 var pkgRE = regexp.MustCompile("^mcpshka(?:/[A-Za-z0-9_.-]+)*$")
@@ -94,6 +97,7 @@ func (p Plan) Hash() string {
 }
 func Assignment(shard int, day time.Time) []string {
 	n := int(day.UTC().Unix() / 86400)
+	n = (n%len(Sites) + len(Sites)) % len(Sites)
 	out := make([]string, len(Sites))
 	for i := range out {
 		out[i] = Sites[(shard+n+i)%len(Sites)]
@@ -101,10 +105,10 @@ func Assignment(shard int, day time.Time) []string {
 	return out
 }
 func (p Plan) Check(o Observation) error {
-	if !slices.Contains(append(slices.Clone(Sites), "module"), o.Provider) || o.Shard < 0 || o.Shard >= len(p.Shards) || o.Commit != p.Commit || o.Tree != p.Tree || o.Snapshot != p.Snapshot || o.PlanHash != p.Hash() || !slices.Equal(o.Packages, p.Shards[o.Shard]) || o.Seconds < 0 || math.IsNaN(o.Seconds) || math.IsInf(o.Seconds, 0) || o.RunID <= 0 {
+	if !slices.Contains(append(slices.Clone(Sites), "module"), o.Provider) || o.Shard < 0 || o.Shard >= len(p.Shards) || o.Commit != p.Commit || o.Tree != p.Tree || o.Snapshot != p.Snapshot || o.PlanHash != p.Hash() || !slices.Equal(o.Packages, p.Shards[o.Shard]) || o.Seconds < 0 || o.Seconds > 6*3600 || math.IsNaN(o.Seconds) || math.IsInf(o.Seconds, 0) || o.RunID <= 0 {
 		return errors.New("untrusted shard identity mismatch")
 	}
-	if o.State != "PASS" && o.State != "CODE_FAIL" && o.State != "INFRA_FAIL" && o.State != "RUNNING" {
+	if o.State != "PASS" && o.State != "CODE_FAIL" && o.State != "INFRA_FAIL" && o.State != "RUNNING" && o.State != "QUEUED" {
 		return errors.New("unknown shard state")
 	}
 	if o.State == "PASS" && len(o.FailedPackages) > 0 {

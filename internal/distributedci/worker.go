@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+var ErrInfrastructure = errors.New("CI infrastructure failure")
+
 const ResultMarker = "MCPSHKA_SHARD_RESULT="
 
 type CheckRunner func(context.Context, string, []string) ([]byte, error)
@@ -25,15 +27,18 @@ func checkRun(ctx context.Context, dir string, args []string) ([]byte, error) {
 	c.Stdout = &b
 	c.Stderr = &b
 	e := c.Run()
+	var startErr *exec.Error
+	if errors.As(e, &startErr) {
+		return nil, ErrInfrastructure
+	}
 	if b.exceeded {
-		return nil, errors.New("CI output limit")
+		return nil, ErrInfrastructure
 	}
 	return b.Bytes(), e
 }
 func RunShard(ctx context.Context, dir string, p Plan, n int, provider string, runID int64, run CheckRunner) Observation {
 	o := Observation{Provider: provider, Shard: n, Commit: p.Commit, Tree: p.Tree, Snapshot: p.Snapshot, PlanHash: p.Hash(), State: "INFRA_FAIL", RunID: runID}
 	start := time.Now()
-	defer func() {}()
 	if n < 0 || n >= len(p.Shards) {
 		return o
 	}
@@ -47,7 +52,14 @@ func RunShard(ctx context.Context, dir string, p Plan, n int, provider string, r
 			continue
 		}
 		o.Seconds = time.Since(start).Seconds()
-		if ctx.Err() != nil || infraOutput(string(raw)) {
+		failedTest := false
+		for _, line := range bytes.Split(raw, []byte("\n")) {
+			var ev struct{ Action, Test string }
+			if json.Unmarshal(line, &ev) == nil && ev.Action == "fail" && ev.Test != "" {
+				failedTest = true
+			}
+		}
+		if !failedTest && (ctx.Err() != nil || errors.Is(e, ErrInfrastructure) || infraOutput(string(raw))) {
 			return o
 		}
 		o.State = "CODE_FAIL"

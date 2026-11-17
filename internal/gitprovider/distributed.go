@@ -22,11 +22,12 @@ const ciWorkflow = "distributed.yml"
 const ciJournal = "/var/lib/mcpshka/distributed-ci"
 
 type CIProvider struct {
-	Client  *Client
-	Repo    string
-	cache   map[int]distributedci.Observation
-	loaded  bool
-	loadErr error
+	quotaRemaining int
+	Client         *Client
+	Repo           string
+	cache          map[int]distributedci.Observation
+	loaded         bool
+	loadErr        error
 }
 
 func DistributedProviders(repo string) []distributedci.Provider {
@@ -142,15 +143,45 @@ func (p *CIProvider) Probe(ctx context.Context) error {
 		if e := c.ciJSON(ctx, "GET", c.ciRoute()+"/actions/permissions", nil, &permissions); e != nil || !permissions.Enabled {
 			return errors.New("GitHub Actions disabled or unauthorized")
 		}
-		// The existing free personal-account plan is 2000 Linux minutes/month.
-		// Unknown billing data is not permission to spend paid minutes.
-		var quota struct {
-			Included int `json:"included_minutes"`
-			Used     int `json:"total_minutes_used"`
-		}
-		if e := c.ciJSON(ctx, "GET", "/users/dmitriy1ebedev/settings/billing/actions", nil, &quota); e != nil || quota.Included <= 0 || quota.Used+60 > quota.Included {
+		remaining, e := c.freeCIMinutes(ctx)
+		if e != nil || remaining < 60 {
 			return errors.New("GitHub free quota unavailable or exhausted")
 		}
+		p.quotaRemaining = remaining
+	}
+	if c.site == GitVerse {
+		var workflows map[string]any
+		return c.ciJSON(ctx, "GET", c.ciRoute()+"/actions/workflows", nil, &workflows)
+	}
+	if c.site == MosHub {
+		var runners []struct {
+			ID     int64    `json:"id"`
+			Status string   `json:"status"`
+			Paused bool     `json:"paused"`
+			Tags   []string `json:"tag_list"`
+		}
+		if e := c.ciJSON(ctx, "GET", c.ciRoute()+"/runners?per_page=100", nil, &runners); e != nil {
+			return e
+		}
+		details := 0
+		for _, r := range runners {
+			if r.Status == "online" && !r.Paused {
+				tags := r.Tags
+				if len(tags) == 0 && r.ID > 0 && details < 3 {
+					details++
+					detail := r
+					if c.ciJSON(ctx, "GET", fmt.Sprintf("/runners/%d", r.ID), nil, &detail) == nil && detail.ID == r.ID && detail.Status == "online" && !detail.Paused {
+						tags = detail.Tags
+					}
+				}
+				for _, tag := range tags {
+					if tag == "appsechub" {
+						return nil
+					}
+				}
+			}
+		}
+		return errors.New("no available MosHub runner with appsechub tag")
 	}
 	return nil
 }
@@ -244,7 +275,16 @@ func (p *CIProvider) publish(ctx context.Context, plan distributedci.Plan) error
 	return nil
 }
 func (p *CIProvider) Start(ctx context.Context, plan distributedci.Plan, n int) error {
+	if p.Client.site == GitHub {
+		if p.quotaRemaining < 50 {
+			return errors.New("GitHub free quota reserved by other shards")
+		}
+		p.quotaRemaining -= 50
+	}
 	if e := p.publish(ctx, plan); e != nil {
+		if strings.Contains(e.Error(), "conflict") || strings.Contains(e.Error(), "mismatch") {
+			return distributedci.ErrEvidence
+		}
 		return e
 	}
 	// Reserve before dispatch: a lost response cannot submit the shard twice.
@@ -255,7 +295,7 @@ func (p *CIProvider) Start(ctx context.Context, plan distributedci.Plan, n int) 
 	path := filepath.Join(dir, p.Name()+"-"+strconv.Itoa(n))
 	f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if e != nil {
-		return ErrUnknownEffect
+		return distributedci.ErrDispatchUnknown
 	}
 	_, e = f.WriteString(time.Now().UTC().Format(time.RFC3339Nano))
 	if e == nil {
@@ -275,13 +315,19 @@ func (p *CIProvider) Start(ctx context.Context, plan distributedci.Plan, n int) 
 		for k, v := range inputs {
 			variables = append(variables, map[string]string{"key": "CI_SHARD_" + strings.ToUpper(k), "value": v})
 		}
-		return c.ciJSON(ctx, "POST", c.ciRoute()+"/pipeline", map[string]any{"ref": distributedci.Ref(plan), "variables": variables}, nil)
+		if c.ciJSON(ctx, "POST", c.ciRoute()+"/pipeline", map[string]any{"ref": distributedci.Ref(plan), "variables": variables}, nil) != nil {
+			return distributedci.ErrDispatchUnknown
+		}
+		return nil
 	}
 	payload := map[string]any{"ref": distributedci.Ref(plan), "inputs": inputs}
 	if c.site == GitVerse {
 		payload = map[string]any{"branch": distributedci.Ref(plan), "inputs": inputs}
 	}
-	return c.ciJSON(ctx, "POST", c.ciRoute()+"/actions/workflows/"+ciWorkflow+"/dispatches", payload, nil)
+	if c.ciJSON(ctx, "POST", c.ciRoute()+"/actions/workflows/"+ciWorkflow+"/dispatches", payload, nil) != nil {
+		return distributedci.ErrDispatchUnknown
+	}
+	return nil
 }
 
 type ciRun struct {
@@ -322,13 +368,27 @@ func (p *CIProvider) Observe(ctx context.Context, plan distributedci.Plan, n int
 	}
 	o, ok := p.cache[n]
 	if ok {
+		if o.State == "RUNNING" || o.State == "QUEUED" {
+			if b, e := os.ReadFile(filepath.Join(ciJournal, plan.Commit, p.Name()+"-"+strconv.Itoa(n))); e == nil {
+				if stamp, e := time.Parse(time.RFC3339Nano, string(b)); e == nil {
+					o.Seconds = max(0, time.Since(stamp).Seconds())
+					limit := 50 * time.Minute
+					if o.State == "QUEUED" {
+						limit = 15 * time.Minute
+					}
+					if time.Since(stamp) > limit {
+						o.State = "INFRA_FAIL"
+					}
+				}
+			}
+		}
 		return o, true, nil
 	}
 	b, e := os.ReadFile(filepath.Join(ciJournal, plan.Commit, p.Name()+"-"+strconv.Itoa(n)))
 	if e == nil {
 		stamp, e := time.Parse(time.RFC3339Nano, string(b))
 		if e != nil {
-			return o, false, errors.New("invalid dispatch receipt")
+			return o, false, distributedci.ErrEvidence
 		}
 		o = distributedci.Observation{Provider: p.Name(), Shard: n, Commit: plan.Commit, Tree: plan.Tree, Snapshot: plan.Snapshot, PlanHash: plan.Hash(), Packages: plan.Shards[n], State: "RUNNING", RunID: 1, Seconds: time.Since(stamp).Seconds()}
 		if time.Since(stamp) > 15*time.Minute {
@@ -358,7 +418,7 @@ func (p *CIProvider) load(ctx context.Context, plan distributedci.Plan) error {
 			return e
 		}
 		runs = data.WorkflowRuns
-		if c.site == GitVerse {
+		if c.site == GitVerse && len(data.Runs) > 0 {
 			runs = data.Runs
 		}
 	}
@@ -374,7 +434,7 @@ func (p *CIProvider) load(ctx context.Context, plan distributedci.Plan) error {
 			continue
 		}
 		if sha != plan.Snapshot || r.ID <= 0 {
-			return errors.New("CI run snapshot mismatch")
+			return distributedci.ErrEvidence
 		}
 		var jobs []ciJob
 		if c.site == MosHub {
@@ -401,15 +461,21 @@ func (p *CIProvider) load(ctx context.Context, plan distributedci.Plan) error {
 				continue
 			}
 			if j.ID <= 0 {
-				return errors.New("invalid CI job")
+				return distributedci.ErrEvidence
 			}
 			if c.site == MosHub && (j.Commit.ID != plan.Snapshot || j.Pipeline.ID != r.ID) {
-				return errors.New("CI job snapshot mismatch")
+				return distributedci.ErrEvidence
 			}
 			o := distributedci.Observation{Provider: p.Name(), Shard: n, Commit: plan.Commit, Tree: plan.Tree, Snapshot: plan.Snapshot, PlanHash: plan.Hash(), Packages: plan.Shards[n], State: "RUNNING", RunID: r.ID}
 			terminal := j.Status == "completed" || j.Status == "success" || j.Status == "failure" || j.Status == "failed" || j.Status == "cancelled" || j.Status == "canceled" || j.Status == "skipped"
 			if !terminal {
-				if !r.Created.IsZero() && time.Since(r.Created) > 50*time.Minute {
+				limit := 50 * time.Minute
+				switch j.Status {
+				case "queued", "pending", "waiting", "created", "waiting_for_resource", "preparing":
+					o.State = "QUEUED"
+					limit = 15 * time.Minute
+				}
+				if !r.Created.IsZero() && time.Since(r.Created) > limit {
 					o.State = "INFRA_FAIL"
 				}
 			} else {
@@ -424,23 +490,30 @@ func (p *CIProvider) load(ctx context.Context, plan distributedci.Plan) error {
 				parsed, e := ParseCIResult(raw)
 				if e == nil {
 					if parsed.Provider != p.Name() || parsed.RunID != r.ID || parsed.Shard != n || plan.Check(parsed) != nil {
-						return errors.New("CI report identity mismatch")
+						return distributedci.ErrEvidence
 					}
 					success := j.Status == "success" || j.Conclusion == "success"
 					if parsed.State == "PASS" && !success {
-						return errors.New("CI report contradicts failed job")
+						return distributedci.ErrEvidence
 					}
 					o = parsed
-				} else if j.Status == "cancelled" || j.Status == "canceled" || j.Failure == "runner_system_failure" || j.Failure == "stuck_or_timeout_failure" || CIInfraLog(raw) {
+				} else if j.Status == "cancelled" || j.Status == "canceled" || j.Conclusion == "cancelled" || j.Conclusion == "timed_out" || j.Conclusion == "startup_failure" || j.Conclusion == "action_required" || j.Failure == "runner_system_failure" || j.Failure == "stuck_or_timeout_failure" || CIInfraLog(raw) {
 					o.State = "INFRA_FAIL"
 				} else {
-					return errors.New("CI result missing; failure class unknown")
+					return distributedci.ErrEvidence
 				}
 			}
 			prev, exists := p.cache[n]
 			// Any code failure wins across attempts; otherwise newest run wins.
 			if !exists || o.State == "CODE_FAIL" || prev.State != "CODE_FAIL" && o.RunID > prev.RunID {
 				p.cache[n] = o
+			}
+		}
+	}
+	if c.site == GitHub {
+		for _, o := range p.cache {
+			if o.State == "RUNNING" || o.State == "QUEUED" {
+				p.quotaRemaining -= 50
 			}
 		}
 	}
@@ -470,7 +543,7 @@ func ParseCIResult(raw []byte) (distributedci.Observation, error) {
 	return o, nil
 }
 func CIInfraLog(raw []byte) bool {
-	for _, s := range []string{"dial tcp", "TLS handshake timeout", "no space left on device", "runner system failure", "Failed to pull image", "Cannot connect to the Docker daemon"} {
+	for _, s := range []string{"dial tcp", "TLS handshake timeout", "no space left on device", "runner system failure", "Failed to pull image", "Cannot connect to the Docker daemon", "Temporary failure resolving", "Connection timed out", "Failed to fetch", "Could not resolve host", "CI infrastructure:", "Job execution failed (system failure)"} {
 		if bytes.Contains(raw, []byte(s)) {
 			return true
 		}

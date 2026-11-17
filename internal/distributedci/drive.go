@@ -2,6 +2,7 @@ package distributedci
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 )
@@ -20,14 +21,17 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 	available := map[string]Provider{}
 	observed := map[string]map[int]Observation{}
 	for _, site := range providers {
-		if site.Probe(ctx) != nil {
-			continue
+		if site.Probe(ctx) == nil {
+			available[site.Name()] = site
 		}
-		available[site.Name()] = site
 		observed[site.Name()] = map[int]Observation{}
 		for n := range p.Shards {
 			o, found, e := site.Observe(ctx, p, n)
 			if e != nil {
+				if errors.Is(e, ErrEvidence) {
+					r.State = "HOLD"
+					return r
+				}
 				delete(available, site.Name())
 				break
 			}
@@ -41,6 +45,7 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 			observed[site.Name()][n] = o
 			r.Attempts = append(r.Attempts, o)
 			if o.State == "CODE_FAIL" {
+				r.Shards = append(r.Shards, o)
 				r.State = "FAILED"
 				return r
 			}
@@ -61,6 +66,18 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 			r.Shards = append(r.Shards, *chosen)
 			continue
 		}
+		for _, site := range Sites {
+			if o, ok := observed[site][n]; ok && (o.State == "RUNNING" || o.State == "QUEUED") {
+				x := o
+				chosen = &x
+				break
+			}
+		}
+		if chosen != nil {
+			r.Shards = append(r.Shards, *chosen)
+			r.State = "RUNNING"
+			continue
+		}
 		selected := false
 		for _, site := range order {
 			adapter, ok := available[site]
@@ -78,7 +95,16 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 			o := Observation{Provider: site, Shard: n, State: "PENDING"}
 			if start {
 				if e := adapter.Start(ctx, p, n); e != nil {
-					o.State = "UNKNOWN"
+					if errors.Is(e, ErrEvidence) {
+						r.State = "HOLD"
+						return r
+					}
+					if errors.Is(e, ErrDispatchUnknown) {
+						o.State = "UNKNOWN"
+					} else {
+						delete(available, site)
+						continue
+					}
 				} else {
 					o.State = "RUNNING"
 				}

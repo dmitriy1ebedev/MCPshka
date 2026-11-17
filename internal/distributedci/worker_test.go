@@ -46,3 +46,18 @@ func slicesContains(a []string, b string) bool {
 	}
 	return false
 }
+
+func TestNetworkErrorInsideFailingTestIsCodeFailure(t *testing.T) {
+	p := fixture(t)
+	o := RunShard(context.Background(), ".", p, 0, "github", 8, func(_ context.Context, _ string, args []string) ([]byte, error) {
+		if args[0] == "vet" {
+			return nil, nil
+		}
+		raw := "{\"Action\":\"output\",\"Package\":\"" + p.Shards[0][0] + "\",\"Test\":\"TestNetwork\",\"Output\":\"dial tcp: failed assertion\"}\n" +
+			"{\"Action\":\"fail\",\"Package\":\"" + p.Shards[0][0] + "\",\"Test\":\"TestNetwork\"}\n"
+		return []byte(raw), errors.New("test failed")
+	})
+	if o.State != "CODE_FAIL" {
+		t.Fatal("a failing test was treated as an infrastructure outage", o)
+	}
+}

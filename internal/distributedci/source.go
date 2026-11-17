@@ -26,6 +26,10 @@ func command(ctx context.Context, dir, name string, args ...string) ([]byte, err
 	c := exec.CommandContext(ctx, name, args...)
 	c.Dir = dir
 	c.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOFLAGS=-mod=readonly")
+	// CLI jobs may have no home; retain an explicit sealed-worker cache.
+	if os.Geteuid() == 0 || os.Geteuid() == 994 && os.Getenv("GOCACHE") == "" {
+		c.Env = append(c.Env, "HOME=/var/lib/mcpshka", "GOPATH=/var/lib/mcpshka/go", "GOCACHE=/var/lib/mcpshka/.cache/go-build")
+	}
 	if os.Geteuid() == 0 {
 		c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 994, Gid: 994}}
 	}
@@ -153,7 +157,7 @@ func LoadPlan(ctx context.Context, repo, commit string) (Plan, error) {
 			return Plan{}, e
 		}
 	}
-	archive, e := command(ctx, repo, "git", "-c", "safe.directory="+repo, "archive", "--format=tar", commit)
+	archive, e := command(ctx, repo, "git", "--no-replace-objects", "-c", "safe.directory="+repo, "archive", "--format=tar", commit)
 	if e != nil {
 		return Plan{}, e
 	}
@@ -167,6 +171,9 @@ func LoadPlan(ctx context.Context, repo, commit string) (Plan, error) {
 		}
 		if e != nil {
 			return Plan{}, e
+		}
+		if h.Typeflag == tar.TypeXGlobalHeader {
+			continue
 		}
 		name := strings.TrimSuffix(h.Name, "/")
 		if name == "" || filepath.Clean(name) != name || filepath.IsAbs(name) || strings.HasPrefix(name, "../") || strings.Contains(name, "\\") {

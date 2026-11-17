@@ -92,3 +92,40 @@ func TestModuleOnlyAfterEveryRemoteFails(t *testing.T) {
 		t.Fatal(r.State)
 	}
 }
+
+func TestRotationPreservesInFlightShard(t *testing.T) {
+	p := fixture(t)
+	d := time.Date(2026, 11, 17, 0, 0, 0, 0, time.UTC)
+	old := Assignment(0, d)[0]
+	a := &fakeSite{name: old, state: "RUNNING"}
+	others := []*fakeSite{}
+	providers := []Provider{a}
+	for _, site := range Sites {
+		if site != old {
+			f := &fakeSite{name: site}
+			others = append(others, f)
+			providers = append(providers, f)
+		}
+	}
+	r := Drive(context.Background(), p, providers, d.Add(24*time.Hour), true)
+	if r.State != "RUNNING" {
+		t.Fatal(r)
+	}
+	for _, f := range others {
+		if f.starts != 0 {
+			t.Fatal("rotation duplicated an in-flight shard", f.name, f.starts)
+		}
+	}
+}
+
+func TestQueuedShardSurvivesRotation(t *testing.T) {
+	p := fixture(t)
+	d := time.Now().UTC()
+	a := &fakeSite{name: "github", state: "QUEUED"}
+	b := &fakeSite{name: "gitverse"}
+	c := &fakeSite{name: "moshub"}
+	r := Drive(context.Background(), p, []Provider{a, b, c}, d.Add(24*time.Hour), true)
+	if r.State != "RUNNING" || b.starts+c.starts != 0 {
+		t.Fatal("queued shard dispatched twice", r)
+	}
+}
