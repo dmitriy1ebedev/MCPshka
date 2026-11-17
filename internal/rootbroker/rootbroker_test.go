@@ -65,6 +65,12 @@ func TestJournalValidation(t *testing.T) {
 			t.Fatalf("%s journal refused: %v", unit, err)
 		}
 	}
+	// Bounded maintenance journals only: arbitrary Lane network units stay denied.
+	for _, unit := range []string{"lane-engines-update.service", "lane-postcheck.service"} {
+		if err := validate([]string{"--no-pager", "--unit=" + unit, "--lines=10"}); err != nil {
+			t.Fatalf("bounded Lane journal refused for %s: %v", unit, err)
+		}
+	}
 	for _, args := range [][]string{
 		{"--unit=unlisted.service", "--lines=10"},
 		{"--unit=ssh.service", "--lines=501"},

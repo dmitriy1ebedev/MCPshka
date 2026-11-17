@@ -129,8 +129,11 @@ func validateJournalctlWithOwned(cfg Config, args []string, owned func(string) b
 	}
 	// Journals follow the health surface too: diagd.service was readable by
 	// status and health but its journal was refused (DIAG ACTIVE-08, MCP-123).
-	// Network units and arbitrary journals stay closed.
-	if !validUnit(unit) || (!contains(cfg.SystemdStatus, unit) && !slices.Contains(systemdsvc.HealthUnits, unit) && !owned(unit) && !systemdsvc.OwnTransientUnit(unit)) {
+	// Network units and arbitrary journals stay closed. Only two fixed
+	// Lane maintenance/diagnostic jobs may expose bounded journal entries;
+	// this grants no status mutation, shell execution or network authority.
+	laneDiagnostic := unit == "lane-engines-update.service" || unit == "lane-postcheck.service"
+	if !validUnit(unit) || (!contains(cfg.SystemdStatus, unit) && !slices.Contains(systemdsvc.HealthUnits, unit) && !owned(unit) && !systemdsvc.OwnTransientUnit(unit) && !laneDiagnostic) {
 		return errors.New("journal unit not allowlisted")
 	}
 	return nil
