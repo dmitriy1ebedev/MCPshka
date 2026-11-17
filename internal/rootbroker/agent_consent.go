@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,29 +15,15 @@ import (
 
 // AgentConsent is approved with the existing Face ID challenge, never inferred
 // from a model's launch arguments or a provider quota failure.
-// Paths (0.15.0) adds up to four more repositories to the same approval, so
-// one Face ID covers a task that spans MCPshka, DIAG and Lane; the page lists
-// every one of them.
+// Paths (0.15.0): up to four more repositories under the same Face ID.
 type AgentConsent struct {
 	Path   string   `json:"path"`
 	Paths  []string `json:"paths,omitempty"`
 	Agents []string `json:"agents"`
 }
 
-// Covers reports whether path is one of the approved repositories.
 func (a *AgentConsent) Covers(path string) bool {
-	if a == nil {
-		return false
-	}
-	if a.Path == path {
-		return true
-	}
-	for _, p := range a.Paths {
-		if p == path {
-			return true
-		}
-	}
-	return false
+	return a != nil && (a.Path == path || slices.Contains(a.Paths, path))
 }
 
 func (a *AgentConsent) Validate() error {
@@ -46,19 +33,13 @@ func (a *AgentConsent) Validate() error {
 	if len(a.Paths) > 4 || len(a.Agents) < 1 || len(a.Agents) > 4 {
 		return errors.New("agent_consent requires one immediate repository (plus up to four in paths) and an explicit agent set")
 	}
-	repos := map[string]bool{}
-	for _, p := range append([]string{a.Path}, a.Paths...) {
-		if !recipeRepository.MatchString(p) || filepath.Clean(p) != p || p == "/root/repos/mcpshka-controlled" || repos[p] {
-			return errors.New("agent_consent requires unique immediate repositories and an explicit agent set")
+	seen, repos := map[string]bool{}, append([]string{a.Path}, a.Paths...)
+	for i, s := range append(repos, a.Agents...) {
+		repo := i < len(repos) && recipeRepository.MatchString(s) && filepath.Clean(s) == s && s != "/root/repos/mcpshka-controlled"
+		if seen[s] || (i < len(repos) && !repo) || (i >= len(repos) && s != "codex" && s != "claude" && s != "codex_cloud" && s != "claude_cloud") {
+			return errors.New("agent_consent needs unique immediate repositories and unique codex, claude, codex_cloud or claude_cloud agents")
 		}
-		repos[p] = true
-	}
-	seen := map[string]bool{}
-	for _, name := range a.Agents {
-		if (name != "codex" && name != "claude" && name != "codex_cloud" && name != "claude_cloud") || seen[name] {
-			return errors.New("agent_consent must name unique codex, claude, codex_cloud or claude_cloud agents")
-		}
-		seen[name] = true
+		seen[s] = true
 	}
 	return nil
 }

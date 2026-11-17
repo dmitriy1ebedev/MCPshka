@@ -3,8 +3,6 @@ package mcpserver
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -12,19 +10,6 @@ import (
 	"mcpshka/internal/codemode"
 	"mcpshka/internal/llmgateway"
 )
-
-// llm is the outside cheap model for llm.ask (FreeLLMAPI, /etc/mcpshka/llm.json);
-// without that file every ask is LLM_UNAVAILABLE and nothing is sent.
-var llm = &llmgateway.Gateway{JournalPath: filepath.Join(stateDirOr("/var/lib/mcpshka/state"), "llm", "sends.jsonl")}
-
-const llmSystem = "Ты помощник, который сжимает данные инструментов для другого ИИ. Отвечай коротко, по-русски, только фактами из данных; чего нет в данных — пиши «нет данных»."
-
-func stateDirOr(def string) string {
-	if d := os.Getenv("MCPSHKA_STATE_DIR"); d != "" {
-		return d
-	}
-	return def
-}
 
 // code_run (internal/codemode): stage 1 is read-only — mcp.call reaches only
 // tools annotated ReadOnlyHint, through r.invoke, the same wrapper as
@@ -50,7 +35,7 @@ func (r *toolRegistry) codeRun(ctx context.Context, in CodeRunInput) (CodeRunRes
 	return codemode.Run(ctx, in, codemode.Host{
 		Store: codemode.Shared,
 		Ask: func(ctx context.Context, question, data, model string) (string, error) {
-			return llm.Ask(ctx, "code_run", llmSystem, question+"\n\nДанные:\n"+data, model)
+			return llmgateway.Shared.Ask(ctx, "code_run", llmgateway.DigestSystem, question+"\n\nДанные:\n"+data, model)
 		},
 		Allowed: func(name string) bool {
 			if name == "code_run" || name == "tool_invoke" {
