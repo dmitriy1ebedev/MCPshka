@@ -33,7 +33,7 @@ type IntegrationShipInput struct {
 	TargetBranch   string `json:"target_branch,omitempty" jsonschema:"Default main."`
 	AdminSessionID string `json:"admin_session_id" jsonschema:"Active Face ID administrative session."`
 	ApprovalID     string `json:"approval_id,omitempty" jsonschema:"ID from integration_approve; ship stops at READY_FOR_APPROVAL until it is given."`
-	Evidence       string `json:"evidence,omitempty" jsonschema:"module (default), gitverse, ci (GitHub) or auto: GitVerse, with GitHub as fallback when the GitVerse site itself fails; the first passing site is sealed. Passed to integration_test_prepare."`
+	Evidence       string `json:"evidence,omitempty" jsonschema:"distributed (package shards across independent CI sites), module (default), gitverse, ci (GitHub) or auto: GitVerse, with GitHub as fallback when the GitVerse site itself fails; the first passing site is sealed. Passed to integration_test_prepare."`
 	Attempt        int    `json:"attempt,omitempty" jsonschema:"Test run 1-9 (default 1); raise it to retest the same commit after a failed run."`
 	Scope          string `json:"scope,omitempty" jsonschema:"ROADMAP scope of the integration item (default P7)."`
 	ID             string `json:"id,omitempty" jsonschema:"Integration item ID; default ship-<commit[:12]>."`
@@ -194,6 +194,8 @@ func Step(ctx context.Context, env Env, in IntegrationShipInput, call Call) (Int
 	gate := shipci.Gate{Call: call, Commit: in.Commit, Key: key, Bucket: bucket}
 	var stage, detail, next string
 	switch in.Evidence {
+	case "distributed":
+		stage, detail, next = gate.Distributed(ctx)
 	case "ci":
 		stage, detail, next = gate.GitHub(ctx)
 	case "gitverse":

@@ -7,6 +7,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"mcpshka/internal/distributedci"
 	"mcpshka/internal/statestore"
 	"mcpshka/internal/toolstats"
 	"mcpshka/internal/workmetrics"
@@ -36,20 +37,21 @@ type ToolUsageInput struct {
 }
 
 type ToolUsageResult struct {
-	HTTP            []toolstats.HTTPUsage `json:"http_routes"`
-	WindowStartedAt time.Time             `json:"window_started_at"`
-	Window          string                `json:"window"`
-	Tools           []toolstats.Usage     `json:"tools"`
-	Spans           []toolstats.Span      `json:"spans"`
-	Never           int                   `json:"never_observed"`
-	LedgerSince     time.Time             `json:"ledger_since,omitempty"`
-	NeverEver       int                   `json:"never_called_since_ledger"`
-	Note            string                `json:"note"`
-	Overall         toolstats.Overall     `json:"overall"`
-	Chains          toolstats.Chains      `json:"chains"` // runs of calls ≤60 s apart over the span ring
-	Source          string                `json:"source"`
-	Complete        bool                  `json:"complete"`
-	Work            workmetrics.Work      `json:"work"` // P23: missions, stranded leases, stuck UNKNOWN
+	CI              []distributedci.ProviderTiming `json:"ci_providers,omitempty"`
+	HTTP            []toolstats.HTTPUsage          `json:"http_routes"`
+	WindowStartedAt time.Time                      `json:"window_started_at"`
+	Window          string                         `json:"window"`
+	Tools           []toolstats.Usage              `json:"tools"`
+	Spans           []toolstats.Span               `json:"spans"`
+	Never           int                            `json:"never_observed"`
+	LedgerSince     time.Time                      `json:"ledger_since,omitempty"`
+	NeverEver       int                            `json:"never_called_since_ledger"`
+	Note            string                         `json:"note"`
+	Overall         toolstats.Overall              `json:"overall"`
+	Chains          toolstats.Chains               `json:"chains"` // runs of calls ≤60 s apart over the span ring
+	Source          string                         `json:"source"`
+	Complete        bool                           `json:"complete"`
+	Work            workmetrics.Work               `json:"work"` // P23: missions, stranded leases, stuck UNKNOWN
 }
 
 // MCP-065/084/087: process-local telemetry without arguments or results.
@@ -102,6 +104,7 @@ func registerToolUsage(r *toolRegistry, db *statestore.DB) {
 			usage = usage[:limit]
 		}
 		out.HTTP = toolstats.Default.HTTPReport()
+		out.CI = distributedci.ReadMetrics()
 		out.Tools = usage
 		if out.Spans == nil {
 			out.Spans = []toolstats.Span{}

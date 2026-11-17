@@ -28,7 +28,7 @@ const (
 
 var (
 	shaRE     = regexp.MustCompile(`^[a-f0-9]{40}$`)
-	Providers = []string{"gitverse", "moshub", "sourcecraft", "gitflic", "github", "gigaide"}
+	Providers = []string{"distributed", "gitverse", "moshub", "sourcecraft", "gitflic", "github", "gigaide"}
 	Modes     = []string{"plan", "publish", "status", "mirror", "rerun", "pr", "runner"}
 )
 
@@ -52,6 +52,8 @@ func Argv(provider, mode, commit string) ([]string, error) {
 		return append([]string{"python3", "-I", "-B", Root + "/packaging/" + script}, rest...)
 	}
 	switch provider + "/" + mode {
+	case "distributed/plan", "distributed/publish", "distributed/status":
+		return []string{Command, Sub, provider, mode, commit}, nil
 	case "gitverse/plan", "gitverse/publish":
 		return py("gitverse/snapshot_immutable.py", mode, "--commit", commit), nil
 	case "gitverse/mirror":
@@ -78,6 +80,9 @@ func Argv(provider, mode, commit string) ([]string, error) {
 // Scripts print only reason codes on failure; stderr is discarded because Git
 // and HTTP errors may carry remote URLs.
 func Run(ctx context.Context, provider, mode, commit string) ([]byte, int, error) {
+	if provider == "distributed" {
+		return runDistributed(ctx, mode, commit)
+	}
 	argv, err := Argv(provider, mode, commit)
 	if err != nil {
 		return nil, 2, err

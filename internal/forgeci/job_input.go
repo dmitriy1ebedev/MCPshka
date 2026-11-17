@@ -33,6 +33,9 @@ func JobInput(provider, mode, commit, idempotencyKey, leaseToken, path string) (
 		return nil, jobs.StartOptions{}, failure.Rejected("FORGE_CI_INPUT", "forge_ci", "input rejected before any job started; correct it and retry with the same key", err)
 	}
 	timeout := 120 * time.Second
+	if provider == "distributed" {
+		timeout = 5 * time.Minute
+	}
 	if provider == "gitverse" && mode == "publish" {
 		timeout = PublishTimeout + 30*time.Second
 	}

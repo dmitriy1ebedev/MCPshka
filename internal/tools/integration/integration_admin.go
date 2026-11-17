@@ -16,7 +16,7 @@ type IntegrationTestPrepareInput struct {
 	Path      string `json:"path" jsonschema:"Canonical repository root, for example /root/repos/mcpshka."`
 	Commit    string `json:"commit" jsonschema:"Full commit SHA of the integration candidate."`
 	Attempt   int    `json:"attempt,omitempty" jsonschema:"Run number 1-9 for this commit (default 1). A permit runs once; use the next attempt to test the same commit again."`
-	Evidence  string `json:"evidence,omitempty" jsonschema:"ci (default): root seals GitHub CI results of this exact commit, nothing is built on the host. gitverse: root recomputes the immutable GitVerse snapshot of the commit and seals its passing release-suite and snapshot-contracts jobs (second CI when GitHub minutes run out; publish the snapshot first with packaging/gitverse/snapshot_immutable.py). module: offline go test ./... in the host sandbox (fallback when CI is unavailable; heavy)."`
+	Evidence  string `json:"evidence,omitempty" jsonschema:"distributed: root re-fetches shard observations, verifies snapshot/tree/coverage, and seals all shards; H96 fallback is limited to missing shards. ci (default): root seals GitHub CI results of this exact commit, nothing is built on the host. gitverse: root recomputes the immutable GitVerse snapshot of the commit and seals its passing release-suite and snapshot-contracts jobs (second CI when GitHub minutes run out; publish the snapshot first with packaging/gitverse/snapshot_immutable.py). module: offline go test ./... in the host sandbox (fallback when CI is unavailable; heavy)."`
 	// Preparation is idempotent per repository and commit; the key only
 	// satisfies the mutation contract's replay ledger.
 	IdempotencyKey string `json:"idempotency_key"`
@@ -54,12 +54,14 @@ func (svc Service) RegisterAdmin(add func(tooldef.Def), e *integrationqueue.Runt
 		action := "integration-ci-prepare"
 		switch in.Evidence {
 		case "", "ci":
+		case "distributed":
+			action = "integration-distributed-prepare"
 		case "gitverse":
 			action = "integration-gitverse-prepare"
 		case "module":
 			action = "integration-test-prepare"
 		default:
-			return nil, nil, errors.New("evidence must be ci, gitverse or module")
+			return nil, nil, errors.New("evidence must be ci, gitverse, distributed or module")
 		}
 		args := []string{action, in.SessionID, owner, in.Path, in.Commit}
 		if in.Attempt > 1 {
