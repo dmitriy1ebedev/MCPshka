@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"sort"
 	"time"
 
 	"mcpshka/internal/audit"
@@ -47,29 +48,44 @@ func (s *Service) AcquireManaged(path, executionID string, m *jobs.Manager) (Acq
 // lease tokens. Local release is serialized with the effect; a different
 // daemon still needs the root writer gate and SQLite holder proof.
 func (s *Service) WithInteractiveHolder(path, token string, effect func() error) error {
+	return s.WithInteractiveHolders([]string{path}, token, effect)
+}
+
+func (s *Service) WithInteractiveHolders(paths []string, token string, effect func() error) error {
 	if token == "" || effect == nil || s.database == nil || s.stateErr != nil {
 		return errors.New("tracked interactive holder and SQLite authority required: HOLD")
 	}
 	s.interactiveMu.Lock()
 	defer s.interactiveMu.Unlock()
-	root, err := s.projectRoot(path)
-	if err != nil {
-		return err
+	roots := []string{}
+	seen := map[string]bool{}
+	for _, path := range paths {
+		root, err := s.projectRoot(path)
+		if err != nil {
+			return err
+		}
+		if !seen[root] {
+			roots = append(roots, root)
+			seen[root] = true
+		}
 	}
-	fence, err := s.lockInteractiveFence(root)
-	if err != nil {
-		return err
-	}
-	defer fence.Close()
-	if err := s.writerAdmission(root); err != nil {
-		return err
-	}
-	holder, err := s.ValidateHolder(root, token)
-	if err != nil {
-		return err
-	}
-	if err := holderReconcile(holder); err != nil {
-		return err
+	sort.Strings(roots)
+	for _, root := range roots {
+		fence, err := s.lockInteractiveFence(root)
+		if err != nil {
+			return err
+		}
+		defer fence.Close()
+		if err := s.writerAdmission(root); err != nil {
+			return err
+		}
+		holder, err := s.ValidateHolder(root, token)
+		if err != nil {
+			return err
+		}
+		if err := holderReconcile(holder); err != nil {
+			return err
+		}
 	}
 	return effect()
 }

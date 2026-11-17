@@ -132,6 +132,10 @@ func inProject(work, root string) bool {
 // Admission and lease CAS share the manager lock. No second native job can
 // pass its lease check between observing an idle project and acquiring its lease.
 func (m *Manager) WithIdleProject(root string, action func() error) error {
+	return m.WithIdleProjects([]string{root}, action)
+}
+
+func (m *Manager) WithIdleProjects(roots []string, action func() error) error {
 	m.ReconcileUnknown(16)
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -139,8 +143,10 @@ func (m *Manager) WithIdleProject(root string, action func() error) error {
 		return failure.RejectedAs(failure.OwnerBusy, "PROJECT_BUSY", "jobs.WithIdleProject", "job admission in progress; nothing was written — repeat the same call shortly", nil)
 	}
 	for _, j := range m.jobs {
-		if inProject(j.Workdir, root) && pendingWriter(j) {
-			return projectBusy(j)
+		for _, root := range roots {
+			if inProject(j.Workdir, root) && pendingWriter(j) {
+				return projectBusy(j)
+			}
 		}
 	}
 	return action()

@@ -20,6 +20,8 @@ import (
 )
 
 func Register(add func(tooldef.Def), d Deps) {
+	registerOperations(add, d)
+	registerSearch(add, d)
 	manager := d.Manager
 	files := d.Files
 	artifactManager := d.Artifacts
