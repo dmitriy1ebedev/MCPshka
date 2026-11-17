@@ -119,6 +119,8 @@ func (r *toolRegistry) install(d tooldef.Def) {
 	wrapped = classifyHandler(wrapped)
 	timed := wrapped
 	wrapped = func(ctx context.Context, req *mcp.CallToolRequest, in any) (*mcp.CallToolResult, any, error) {
+		finishHTTPTool := toolstats.BeginHTTPTool(ctx)
+		defer finishHTTPTool()
 		start := time.Now()
 		res, out, err := timed(ctx, req, in)
 		toolstats.Default.Record(tool.Name, routeOf(ctx), start, time.Since(start), err != nil || res != nil && res.IsError)

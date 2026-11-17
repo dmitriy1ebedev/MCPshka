@@ -78,7 +78,7 @@ func Mux(version string, authenticator *authn.Authenticator, artifactManager *ar
 			"version": version,
 		})
 	})
-	mux.Handle("/mcp", BearerAuth(authenticator, mcpHandler))
+	mux.Handle("/mcp", MeasureMCP(BearerAuth(authenticator, mcpHandler), ""))
 	mux.Handle("/artifacts/", BearerAuth(authenticator, ArtifactDownloadHandler(artifactManager)))
 	return mux
 }

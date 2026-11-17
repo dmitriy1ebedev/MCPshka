@@ -59,6 +59,7 @@ type Usage struct {
 }
 
 type Stats struct {
+	http                 map[string]*httpCounter
 	resolutions          []resolution
 	resolutionsTruncated bool
 	mu                   sync.Mutex

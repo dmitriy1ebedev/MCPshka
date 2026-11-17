@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"mcpshka/internal/authn"
+	"mcpshka/internal/mcptransport"
 	"mcpshka/internal/statestore"
 )
 
@@ -95,7 +96,7 @@ func (o *OAuthServer) register(mux *http.ServeMux) {
 	mux.HandleFunc("/oauth/authorize", o.authorize)
 	mux.HandleFunc("/oauth/approved/", o.approved)
 	mux.HandleFunc("/oauth/token", o.token)
-	mux.Handle("/mcp", http.HandlerFunc(o.bearer))
+	mux.Handle("/mcp", mcptransport.MeasureMCP(http.HandlerFunc(o.bearer), "funnel/claude"))
 }
 
 // oauthAliases reads the extra origins: the Lane port's public URL (through
