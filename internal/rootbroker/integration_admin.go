@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"mcpshka/internal/cievidence"
+	"mcpshka/internal/distributedgate"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/integrationqueue"
@@ -67,37 +68,6 @@ func decodeIntegrationItem(raw string) (integrationqueue.RuntimeItem, error) {
 		return item, errors.New("invalid pending integration item")
 	}
 	return item, nil
-}
-
-// ModuleTestBootstrap derives one permit per repository, commit and attempt,
-// so a lost reply is reconciled by preparing again: the sealed manifest is
-// replayed. A permit runs once; a later attempt is an explicit new run.
-func LocalReleaseBootstrap(repo, commit, attempt string) string {
-	return ModuleTestBootstrap("local-release:"+repo, commit, attempt)
-}
-
-func ModuleTestBootstrap(repo, commit, attempt string) string {
-	seed := "integration-module:" + repo + ":" + commit
-	if attempt != "" && attempt != "1" {
-		seed += ":attempt-" + attempt
-	}
-	return shaHex([]byte(seed))[:32]
-}
-
-// CIEvidenceBootstrap is ModuleTestBootstrap for the CI evidence kind: a new
-// attempt re-reads GitHub, e.g. after a rerun of a failed job.
-// GitVerseEvidenceBootstrap names GitVerse evidence apart from GitHub's, so
-// both may be sealed for one commit without sharing a permit.
-func GitVerseEvidenceBootstrap(repo, commit, attempt string) string {
-	return CIEvidenceBootstrap("gitverse:"+repo, commit, attempt)
-}
-
-func CIEvidenceBootstrap(repo, commit, attempt string) string {
-	seed := "integration-ci:" + repo + ":" + commit
-	if attempt != "" && attempt != "1" {
-		seed += ":attempt-" + attempt
-	}
-	return shaHex([]byte(seed))[:32]
 }
 
 func preparesEvidence(action string) bool {
@@ -235,11 +205,11 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 		if len(args) != 4 || !recipeRepository.MatchString(args[1]) || !validHex(args[2], 40) || !validAttempt(args[3]) {
 			return nil, executor.Hold(failure.PolicyDenied, "MODULE_PREPARE_INPUT_INVALID", "rootbroker.RunIntegrationAdminWorker", "module preparation arguments invalid", nil)
 		}
-		bootstrap := ModuleTestBootstrap(args[1], args[2], args[3])
+		bootstrap := distributedgate.ModuleTestBootstrap(args[1], args[2], args[3])
 		prepare := executor.PrepareModuleTest
 		if args[0] == "release-build-prepare" {
 			prepare = executor.PrepareLocalRelease
-			bootstrap = LocalReleaseBootstrap(args[1], args[2], args[3])
+			bootstrap = distributedgate.LocalReleaseBootstrap(args[1], args[2], args[3])
 		}
 		m, err := prepare(ctx, bootstrap, args[1], args[2])
 		if err != nil && ctx.Err() != nil {
@@ -268,7 +238,7 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 			}
 			return nil, err
 		}
-		m, err := executor.PrepareCIEvidence(ctx, CIEvidenceBootstrap(args[1], args[2], args[3]), args[1], args[2], ev)
+		m, err := executor.PrepareCIEvidence(ctx, distributedgate.CIEvidenceBootstrap(args[1], args[2], args[3]), args[1], args[2], ev)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, failure.Context(ctx, "rootbroker.RunIntegrationAdminWorker", 720*time.Second, err)
@@ -280,7 +250,7 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 		if len(args) != 4 || !recipeRepository.MatchString(args[1]) || !validHex(args[2], 40) || !validAttempt(args[3]) {
 			return nil, executor.ErrHold
 		}
-		m, e := prepareDistributed(ctx, args[1], args[2], args[3])
+		m, e := distributedgate.Prepare(ctx, args[1], args[2], args[3], runExecutor)
 		if e != nil {
 			return nil, e
 		}
@@ -294,7 +264,7 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 			return nil, executor.Hold(failure.AuthRequired, "GITVERSE_CREDENTIAL_UNAVAILABLE", "rootbroker.RunIntegrationAdminWorker", "GitVerse credential unavailable or invalid", err)
 		}
 		h := &http.Client{Timeout: 30 * time.Second}
-		m, err := executor.PrepareGitVerseEvidence(ctx, GitVerseEvidenceBootstrap(args[1], args[2], args[3]), args[1], args[2], func(tree, snapshot string) (cievidence.Evidence, error) {
+		m, err := executor.PrepareGitVerseEvidence(ctx, distributedgate.GitVerseEvidenceBootstrap(args[1], args[2], args[3]), args[1], args[2], func(tree, snapshot string) (cievidence.Evidence, error) {
 			return cievidence.FetchGitVerse(ctx, h, cievidence.GitVerseAPIBase, strings.TrimSpace(string(token)), args[2], tree, snapshot)
 		})
 		if err != nil {
@@ -427,14 +397,14 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 	if err := ctx.Err(); err != nil {
 		return nil, failure.Context(ctx, "rootbroker.startModulePrepare", budget, err)
 	}
-	pin, launch, err := executor.ModuleTestIdentity(ModuleTestBootstrap(args[3], args[4], prepareAttempt(args)))
+	pin, launch, err := executor.ModuleTestIdentity(distributedgate.ModuleTestBootstrap(args[3], args[4], prepareAttempt(args)))
 	purpose := executor.ModuleTestPurpose
 	if args[0] == "release-build-prepare" {
-		pin, launch, err = executor.LocalReleaseIdentity(LocalReleaseBootstrap(args[3], args[4], prepareAttempt(args)))
+		pin, launch, err = executor.LocalReleaseIdentity(distributedgate.LocalReleaseBootstrap(args[3], args[4], prepareAttempt(args)))
 		purpose = executor.LocalReleasePurpose
 	}
 	if args[0] == "integration-ci-prepare" {
-		pin, launch, err = executor.CIEvidenceIdentity(CIEvidenceBootstrap(args[3], args[4], prepareAttempt(args)))
+		pin, launch, err = executor.CIEvidenceIdentity(distributedgate.CIEvidenceBootstrap(args[3], args[4], prepareAttempt(args)))
 		purpose = executor.CIEvidencePurpose
 	}
 	if args[0] == "integration-distributed-prepare" {
@@ -442,7 +412,7 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 		purpose = executor.CIEvidencePurpose
 	}
 	if args[0] == "integration-gitverse-prepare" {
-		pin, launch, err = executor.CIEvidenceIdentity(GitVerseEvidenceBootstrap(args[3], args[4], prepareAttempt(args)))
+		pin, launch, err = executor.CIEvidenceIdentity(distributedgate.GitVerseEvidenceBootstrap(args[3], args[4], prepareAttempt(args)))
 		purpose = executor.CIEvidencePurpose
 	}
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"mcpshka/internal/cievidence"
+	"mcpshka/internal/distributedgate"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/integrationqueue"
 )
@@ -84,8 +85,8 @@ func TestIntegrationAdminUnitsKeepFixedBoundaries(t *testing.T) {
 }
 
 func TestModuleTestBootstrapIsPerRepositoryAndCommit(t *testing.T) {
-	a := ModuleTestBootstrap("/root/repos/mcpshka", strings.Repeat("a", 40), "1")
-	if a != ModuleTestBootstrap("/root/repos/mcpshka", strings.Repeat("a", 40), "") || a == ModuleTestBootstrap("/root/repos/mcpshka", strings.Repeat("b", 40), "1") || a == ModuleTestBootstrap("/root/repos/other", strings.Repeat("a", 40), "1") || a == ModuleTestBootstrap("/root/repos/mcpshka", strings.Repeat("a", 40), "2") || len(a) != 32 {
+	a := distributedgate.ModuleTestBootstrap("/root/repos/mcpshka", strings.Repeat("a", 40), "1")
+	if a != distributedgate.ModuleTestBootstrap("/root/repos/mcpshka", strings.Repeat("a", 40), "") || a == distributedgate.ModuleTestBootstrap("/root/repos/mcpshka", strings.Repeat("b", 40), "1") || a == distributedgate.ModuleTestBootstrap("/root/repos/other", strings.Repeat("a", 40), "1") || a == distributedgate.ModuleTestBootstrap("/root/repos/mcpshka", strings.Repeat("a", 40), "2") || len(a) != 32 {
 		t.Fatal("bootstrap must be stable per repository and commit")
 	}
 	if _, _, err := executor.ModuleTestIdentity(a); err != nil {
@@ -144,7 +145,7 @@ func TestIntegrationCIPrepareIsTheOnlyNetworkedUnit(t *testing.T) {
 	if strings.Contains(text, "AF_INET") || strings.Contains(text, "PrivateNetwork=no") || strings.Contains(text, cievidence.TokenPath) {
 		t.Fatal("module preparation gained network or the GitHub token")
 	}
-	if CIEvidenceBootstrap("/root/repos/mcpshka", commit, "1") == ModuleTestBootstrap("/root/repos/mcpshka", commit, "1") {
+	if distributedgate.CIEvidenceBootstrap("/root/repos/mcpshka", commit, "1") == distributedgate.ModuleTestBootstrap("/root/repos/mcpshka", commit, "1") {
 		t.Fatal("CI and module evidence share a permit identity")
 	}
 }
@@ -166,8 +167,8 @@ func TestLocalBuildPreparationOffline(t *testing.T) {
 func TestLocalBuildAndModuleTestNeverShareBootstrapClaim(t *testing.T) {
 	repo, commit := "/root/repos/mcpshka", strings.Repeat("a", 40)
 	for _, attempt := range []string{"1", "2"} {
-		build := LocalReleaseBootstrap(repo, commit, attempt)
-		if build == ModuleTestBootstrap(repo, commit, attempt) || build == CIEvidenceBootstrap(repo, commit, attempt) || build == GitVerseEvidenceBootstrap(repo, commit, attempt) {
+		build := distributedgate.LocalReleaseBootstrap(repo, commit, attempt)
+		if build == distributedgate.ModuleTestBootstrap(repo, commit, attempt) || build == distributedgate.CIEvidenceBootstrap(repo, commit, attempt) || build == distributedgate.GitVerseEvidenceBootstrap(repo, commit, attempt) {
 			t.Fatal("build consumed test bootstrap claim")
 		}
 	}

@@ -1,6 +1,7 @@
 package rootbroker
 
 import (
+	"mcpshka/internal/distributedgate"
 	"strings"
 	"testing"
 )
@@ -20,7 +21,7 @@ func TestDistributedPrepareUsesIndependentNetworkedPermit(t *testing.T) {
 			t.Fatal("missing", s)
 		}
 	}
-	if DistributedEvidenceBootstrap(args[3], args[4], "1") == GitVerseEvidenceBootstrap(args[3], args[4], "1") {
+	if DistributedEvidenceBootstrap(args[3], args[4], "1") == distributedgate.GitVerseEvidenceBootstrap(args[3], args[4], "1") {
 		t.Fatal("permit collision")
 	}
 	if !preparesEvidence(args[0]) {
