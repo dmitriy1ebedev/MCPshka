@@ -67,6 +67,9 @@ type Recipe struct {
 	// Rollback runs when a step fails at or after RollbackFrom.
 	Rollback     *Step  `json:"rollback,omitempty"`
 	RollbackFrom string `json:"rollback_from,omitempty"`
+	// RollbackThen runs after a successful rollback, in order (restart the
+	// restored service, probe it); a failure there is ROLLBACK_FAILED.
+	RollbackThen []Step `json:"rollback_then,omitempty"`
 }
 
 func validHex(s string, n int) bool { return len(s) == n && hexRe.MatchString(s) }
@@ -150,8 +153,19 @@ func ParseRecipe(raw []byte) (Recipe, error) {
 		if err := check(*r.Rollback); err != nil {
 			return r, errors.New("release recipe: " + err.Error())
 		}
-	} else if r.RollbackFrom != "" {
-		return r, errors.New("release recipe: rollback_from without rollback")
+		if len(r.RollbackThen) > 8 {
+			return r, errors.New("release recipe: rollback_then: at most 8 steps")
+		}
+		for _, s := range r.RollbackThen {
+			if len(s.Capture) != 0 {
+				return r, errors.New("release recipe: rollback_then: no capture")
+			}
+			if err := check(s); err != nil {
+				return r, errors.New("release recipe: rollback_then: " + err.Error())
+			}
+		}
+	} else if r.RollbackFrom != "" || len(r.RollbackThen) != 0 {
+		return r, errors.New("release recipe: rollback_from/rollback_then without rollback")
 	}
 	return r, nil
 }

@@ -203,6 +203,14 @@ func (w *worker) release(ctx context.Context) {
 		if rollback && recipe.Rollback != nil {
 			back, berr := w.step(ctx, *recipe.Rollback, vars, env)
 			res.Steps = append(res.Steps, back)
+			for _, then := range recipe.RollbackThen {
+				if berr != nil {
+					break
+				}
+				var out StepOutcome
+				out, berr = w.step(ctx, then, vars, env)
+				res.Steps = append(res.Steps, out)
+			}
 			if res.State = "ROLLED_BACK"; berr != nil {
 				res.State, res.Error = "ROLLBACK_FAILED", res.Error+"; rollback: "+berr.Error()
 			}

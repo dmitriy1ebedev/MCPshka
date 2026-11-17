@@ -129,14 +129,30 @@ func validateJournalctlWithOwned(cfg Config, args []string, owned func(string) b
 	}
 	// Journals follow the health surface too: diagd.service was readable by
 	// status and health but its journal was refused (DIAG ACTIVE-08, MCP-123).
-	// Network units and arbitrary journals stay closed. Only two fixed
-	// Lane maintenance/diagnostic jobs may expose bounded journal entries;
-	// this grants no status mutation, shell execution or network authority.
-	laneDiagnostic := unit == "lane-engines-update.service" || unit == "lane-postcheck.service"
-	if !validUnit(unit) || (!contains(cfg.SystemdStatus, unit) && !slices.Contains(systemdsvc.HealthUnits, unit) && !owned(unit) && !systemdsvc.OwnTransientUnit(unit) && !laneDiagnostic) {
+	// Own projects' journals are read by prefix, so a new lane-*/diag* unit is
+	// readable without editing this list (rule: state from the live host).
+	// Reading grants no status mutation, shell execution or network authority;
+	// foreign and arbitrary journals stay closed.
+	if !validUnit(unit) || (!contains(cfg.SystemdStatus, unit) && !slices.Contains(systemdsvc.HealthUnits, unit) && !owned(unit) && !systemdsvc.OwnTransientUnit(unit) && !ownProjectJournal(unit)) {
 		return errors.New("journal unit not allowlisted")
 	}
 	return nil
+}
+
+// ownProjectJournal: units of the owner's projects (Lane, DIAG) by name prefix.
+// Transport engines stay closed: their journals can carry client ids and keys.
+func ownProjectJournal(unit string) bool {
+	for _, s := range []string{"xray", "sing-box", "singbox", "awg", "wireguard", "openvpn", "strongswan", "ikev2", "tun2"} {
+		if strings.Contains(unit, s) {
+			return false
+		}
+	}
+	for _, p := range []string{"lane-", "laned", "diag"} {
+		if strings.HasPrefix(unit, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func validateSystemdRun(args []string) error {
