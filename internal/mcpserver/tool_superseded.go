@@ -12,33 +12,21 @@ var supersededTools = map[string]string{"fs_read_many": "fs_read", "idempotency_
 	// 0.12.0: the storage_connect page takes app keys and tokens in the browser; rename is the same operation as move.
 	"storage_oauth_app_set": "storage_connect", "storage_auth_accept": "storage_connect", "storage_rename": "storage_move"}
 
-// listedTools is the whole tools/list of the full catalog since 0.14.0 (owner
-// 15.11.2026 «каталог ~50, остальное через tool_invoke»; MCP-044, MCP-163):
-// the widest and busiest tools by tool_usage (total_calls since 08.11), one
-// per job a chat does. Every other tool stays registered, callable by name,
-// offered by tool_resolve and reached through tool_invoke/code_run with the
-// same policy, Face ID, lease and receipts; tool_usage keeps counting it.
-// Promote a tool here only when chats call it through tool_invoke daily.
+// listedTools is the stable default catalog: 34 busiest tools from the
+// lifetime tool_usage ledger on 2026-11-17, plus discovery and telemetry.
+// Others stay callable through tool_resolve/tool_invoke/code_run.
+// HTTP ?tools=all or MCPSHKA_TOOL_CATALOG=all restores the complete catalog.
 var listedTools = map[string]bool{
-	// discovery and gateway
-	"capabilities_bootstrap": true, "tool_resolve": true, "tool_invoke": true, "code_run": true, "mcpshka_guide": true,
-	// files and git
-	"fs_read": true, "fs_patch": true, "fs_write": true, "fs_find": true, "fs_list": true, "git_status": true, "git_diff": true,
-	// jobs
-	"job_wait": true, "job_output": true, "job_status": true, "job_cancel": true, "exec_start": true,
-	// project work
-	"project_context": true, "project_test": true, "project_commit": true, "project_verify": true, "project_pipeline": true,
-	"project_lease_acquire": true, "project_lease_heartbeat": true, "project_lease_release": true, "project_lease_status": true,
-	// roadmap, issues, memory
-	"roadmap_next": true, "roadmap_close": true, "phase_gate": true, "phase_checkpoint_record": true,
-	"issue_list": true, "issue_get": true, "issue_create": true, "issue_update": true, "issue_accept": true,
-	"memory_recall": true, "memory_write": true,
-	// CI and release
-	"forge_ci": true, "integration_status": true, "release_local": true, "release_apply": true, "release_apply_status": true,
-	// owner approval and agents
-	"admin_session_status": true, "admin_session_begin": true, "approved_task_status": true, "agent_task": true, "agent_task_status": true,
-	// host and home
-	"host_triage": true, "diag_health": true, "service_status": true, "journal_read": true, "ha_state": true, "ha_service_call": true,
+	"capabilities_bootstrap": true, "tool_resolve": true, "tool_invoke": true, "code_run": true,
+	"mcpshka_guide": true, "tool_usage": true, "job_wait": true, "fs_read": true,
+	"fs_patch": true, "job_output": true, "forge_ci": true, "project_lease_heartbeat": true,
+	"exec_start": true, "admin_session_status": true, "fs_write": true, "integration_status": true,
+	"project_test": true, "project_lease_acquire": true, "integration_test_prepare": true, "project_commit": true,
+	"release_local": true, "project_context": true, "fs_find": true, "integration_worker_launch": true,
+	"job_status": true, "diag_release_status": true, "git_status": true, "release_apply_status": true,
+	"integration_worker_status": true, "project_lease_status": true, "fs_list": true, "issue_get": true,
+	"agent_task_status": true, "project_lease_release": true, "ha_state": true, "exec_classify": true,
+	"issue_update": true, "issue_list": true, "phase_gate": true, "approved_task_status": true,
 }
 
 // hiddenTool reports a tool kept out of tools/list (superseded or not listed).

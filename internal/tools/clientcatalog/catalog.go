@@ -101,7 +101,7 @@ func (c *Catalog) MiddlewareFor(surface string) func(mcp.MethodHandler) mcp.Meth
 				return res, err
 			}
 			list, ok := res.(*mcp.ListToolsResult)
-			if ok && surface == "" && ctx.Value(FullCatalogKey{}) == nil {
+			if ok && surface == "" && ctx.Value(FullCatalogKey{}) == nil && os.Getenv("MCPSHKA_TOOL_CATALOG") != "all" {
 				shown := make([]*mcp.Tool, 0, len(list.Tools))
 				for _, t := range list.Tools {
 					if !c.deps.Hidden(t.Name) {

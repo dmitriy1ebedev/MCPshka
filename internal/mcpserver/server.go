@@ -332,10 +332,17 @@ func httpHandlerWithCoordinator(manager *jobs.Manager, files *filesystem.Service
 // connector mounts behind its own token check on the public portal.
 func httpHandlers(manager *jobs.Manager, files *filesystem.Service, authenticator *authn.Authenticator, artifactManager *artifacts.Manager, c *workflowCoordinator) (*http.ServeMux, http.Handler) {
 	full, core := newServers(manager, files, artifactManager, c)
-	mcpHandler := mcp.NewStreamableHTTPHandler(
+	streamHandler := mcp.NewStreamableHTTPHandler(
 		pickServer(full, core),
 		&mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true},
 	)
+
+	mcpHandler := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.URL.Query().Get("tools") == "all" {
+			req = req.WithContext(context.WithValue(req.Context(), fullCatalogKey{}, true))
+		}
+		streamHandler.ServeHTTP(w, req)
+	})
 
 	return mcptransport.Mux(Version, authenticator, artifactManager, mcpHandler), mcpHandler
 }

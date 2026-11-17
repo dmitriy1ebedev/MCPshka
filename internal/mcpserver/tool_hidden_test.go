@@ -20,7 +20,7 @@ func TestHiddenToolsLeaveListButStayCallable(t *testing.T) {
 			t.Errorf("%s is hidden but still in tools/list", tool.Name)
 		}
 	}
-	if !listed["agent_task"] || !listed["tool_invoke"] || !listed["memory_recall"] {
+	if !listed["capabilities_bootstrap"] || !listed["tool_resolve"] || !listed["tool_invoke"] || !listed["code_run"] || !listed["mcpshka_guide"] {
 		t.Fatal("the filter dropped live tools")
 	}
 	ctx := context.Background()
