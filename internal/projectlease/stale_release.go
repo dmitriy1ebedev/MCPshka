@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -27,12 +26,16 @@ const RemoteHolderQuiet = 30 * time.Minute
 
 // endedAgentHolder proves the holder was an agent_task that has ended: its
 // record covers the lease and its unit is no longer active. Swapped by tests.
-var endedAgentHolder = func(root string, acquired, last time.Time) bool {
-	t, ok := agents.EndedTaskCovering(root, acquired, last)
-	if !ok {
+var endedAgentHolder = func(root, owner string, acquired, last time.Time) bool {
+	id, ok := strings.CutPrefix(owner, "agent-task:")
+	if !ok || !agents.ValidTaskID(id) {
 		return false
 	}
-	return exec.Command("/usr/bin/systemctl", "is-active", "--quiet", "mcpshka-agent-task-"+t.ID+".service").Run() != nil
+	t, err := agents.ReadTask(id)
+	if err != nil || t.Path != root || t.StartedAt.IsZero() || t.StartedAt.After(acquired) || t.FinishedAt.IsZero() || t.FinishedAt.Before(last) || t.State == "running" || t.State == "QUEUED" {
+		return false
+	}
+	return agents.TaskUnitsEnded(t.ID)
 }
 
 type StaleReleasePlan struct {
@@ -115,7 +118,7 @@ func (s *Service) staleEvidence(path string, now time.Time) (StaleReleasePlan, [
 		if err := recoveryBoundOwner(r); err != nil {
 			return StaleReleasePlan{}, nil, err
 		}
-	} else if silent := now.Sub(last); silent < RemoteHolderQuiet && !endedAgentHolder(root, r.AcquiredAt, last) {
+	} else if silent := now.Sub(last); silent < RemoteHolderQuiet && !endedAgentHolder(root, r.Owner, r.AcquiredAt, last) {
 		return StaleReleasePlan{}, nil, recoveryHold("remote_holder_recently_active", root, fmt.Sprintf("remote holder heartbeat %s ago, under %s: it may still be working; retry after the quiet period", silent.Round(time.Second), RemoteHolderQuiet), nil)
 	}
 	if err := s.recoveryQuiescent(root); err != nil {

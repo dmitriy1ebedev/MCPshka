@@ -18,11 +18,11 @@ var staleLeaseBroker = func(ctx context.Context, args ...string) ([]byte, error)
 	return brokerclient.Run(ctx, "admin-session", args...)
 }
 
-// releaseTaskLease frees the lease a cancelled task left behind through the
+// releaseTaskLease frees the lease an ended task left behind through the
 // broker path of project_lease_admin_stale_preview/release (root SQLite owner,
-// same proof: its agent_task ended, no jobs), so a cancel is one call.
+// same proof: its agent_task ended, no jobs), so cancel/resume need no manual cleanup.
 func (r *toolRegistry) releaseTaskLease(ctx context.Context, session, owner string, t agents.Task) string {
-	if t.State != "cancelled" || !r.leaseHeldBy(t.Path, "agent-task:"+t.ID) {
+	if (t.State != "cancelled" && t.State != "failed" && t.State != "quota" && t.State != "retry_scheduled" && t.State != "interrupted" && t.State != "unknown") || !r.leaseHeldBy(t.Path, "agent-task:"+t.ID) {
 		return "not held"
 	}
 	// The pinned plan goes back to the broker byte for byte.

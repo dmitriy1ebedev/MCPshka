@@ -53,8 +53,8 @@ func TestStaleReleaseRemoteHolderQuietPeriod(t *testing.T) {
 		t.Skip("stale release is a root operator action")
 	}
 	ended := false
-	defer func(old func(string, time.Time, time.Time) bool) { endedAgentHolder = old }(endedAgentHolder)
-	endedAgentHolder = func(string, time.Time, time.Time) bool { return ended }
+	defer func(old func(string, string, time.Time, time.Time) bool) { endedAgentHolder = old }(endedAgentHolder)
+	endedAgentHolder = func(string, string, time.Time, time.Time) bool { return ended }
 	s, root := heartbeatSQLiteService(t)
 	if _, err := s.AcquireTracked(root, "chatgpt-diag", strings.Repeat("c", 32)); err != nil {
 		t.Fatal(err)

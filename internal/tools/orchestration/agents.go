@@ -69,11 +69,11 @@ func RegisterAgents(add func(tooldef.Def), d AgentDeps, managers ...*jobs.Manage
 				return nil, nil, err
 			}
 			prev = agents.MarkInterrupted(prev, d.BootTime())
-			if err := agents.CheckResume(ctx, prev, d.LeaseHeldBy); err != nil {
-				return nil, nil, err
-			}
 			if prev.Path != filepath.Clean(in.Path) {
-				return nil, nil, errors.New("resume_of belongs to " + prev.Path + "; resume it in the same repository")
+				return nil, nil, errors.New("resume_of belongs to " + prev.Path)
+			}
+			if err := recoverResumeLease(ctx, prev, in.SessionID, owner, d); err != nil {
+				return nil, nil, err
 			}
 			original, err := agents.ReadPrompt(in.ResumeOf)
 			if err != nil {
