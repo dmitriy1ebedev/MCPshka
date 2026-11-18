@@ -25,7 +25,7 @@ import (
 func command(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	c := exec.CommandContext(ctx, name, args...)
 	c.Dir = dir
-	c.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOFLAGS=-mod=readonly")
+	c.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOFLAGS=-mod=readonly -buildvcs=false")
 	// CLI jobs may have no home; retain an explicit sealed-worker cache.
 	if os.Geteuid() == 0 || os.Geteuid() == 994 && os.Getenv("GOCACHE") == "" {
 		c.Env = append(c.Env, "HOME=/var/lib/mcpshka", "GOPATH=/var/lib/mcpshka/go", "GOCACHE=/var/lib/mcpshka/.cache/go-build")
@@ -33,14 +33,35 @@ func command(ctx context.Context, dir, name string, args ...string) ([]byte, err
 	if os.Geteuid() == 0 {
 		c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 994, Gid: 994}}
 	}
-	var b capBuffer
-	b.limit = 64 << 20
-	c.Stdout = &b
+	var b, stderr capBuffer
+	b.limit, stderr.limit = 64<<20, 4<<10
+	c.Stdout, c.Stderr = &b, &stderr
 	err := c.Run()
 	if err != nil || b.exceeded {
-		return nil, errors.New("bounded source command failed")
+		// The temporary snapshot is not a Git checkout: without -buildvcs=false
+		// go list failed silently here and distributed CI never planned.
+		return nil, fmt.Errorf("bounded source command failed: %s %s: %s", name, firstArg(args), lastLine(stderr.String()))
 	}
 	return b.Bytes(), nil
+}
+
+func firstArg(args []string) string {
+	if len(args) == 0 {
+		return ""
+	}
+	return args[0]
+}
+
+// lastLine keeps a diagnosable, bounded tail of a tool error.
+func lastLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
+		s = s[i+1:]
+	}
+	if len(s) > 200 {
+		s = s[:200]
+	}
+	return s
 }
 
 type capBuffer struct {
