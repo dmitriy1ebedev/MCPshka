@@ -110,7 +110,9 @@ func RegisterAgents(add func(tooldef.Def), d AgentDeps, managers ...*jobs.Manage
 			if err != nil {
 				return nil, err
 			}
-			return adminops.Run[map[string]any](ctx, append([]string{"agent-task", in.SessionID, owner, id, in.Agent}, scope...)...)
+			return dispatchPrepared(func() (map[string]any, error) {
+				return adminops.Run[map[string]any](ctx, append([]string{"agent-task", in.SessionID, owner, id, in.Agent}, scope...)...)
+			}, func() error { return agents.AbortPreparation(ctx, in.Path, id, in.Worktree) })
 		})
 		return nil, out, err
 	}))
