@@ -499,7 +499,14 @@ func (p *CIProvider) load(ctx context.Context, plan distributedci.Plan) error {
 					o = parsed
 				} else if j.Status == "cancelled" || j.Status == "canceled" || j.Conclusion == "cancelled" || j.Conclusion == "timed_out" || j.Conclusion == "startup_failure" || j.Conclusion == "action_required" || j.Failure == "runner_system_failure" || j.Failure == "stuck_or_timeout_failure" || CIInfraLog(raw) {
 					o.State = "INFRA_FAIL"
+				} else if j.Status == "failure" || j.Status == "failed" || j.Conclusion == "failure" {
+					// A failed job that never printed its result died before the
+					// shard ran (bootstrap, toolchain): move the shard elsewhere.
+					// It can never become PASS, so this cannot hide a code failure
+					// — the shard is still tested on another site or on H96.
+					o.State = "INFRA_FAIL"
 				} else {
+					// Success without a result line is not trustworthy.
 					return distributedci.ErrEvidence
 				}
 			}

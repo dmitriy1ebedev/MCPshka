@@ -2,6 +2,7 @@
 # Fixed CI entry point: bootstrap once, then run the source-bound Go shard.
 set -eu
 site=$1
+command -v go >/dev/null || { echo "CI infrastructure: Go toolchain missing from PATH"; exit 2; }
 if [ "$site" = moshub ]; then
   account=moshub
   git --no-lazy-fetch version >/dev/null || { echo "CI infrastructure: Git 2.44+ missing"; exit 2; }
