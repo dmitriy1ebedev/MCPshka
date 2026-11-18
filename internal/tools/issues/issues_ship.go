@@ -55,6 +55,11 @@ func (svc *Service) StartSentinel(docker *dockerops.Service, services *systemdsv
 func (svc *Service) nightLoop(probe func() []issues.Finding) {
 	for {
 		time.Sleep(10 * time.Minute)
+		if svc.FixesNight != nil {
+			if err := svc.FixesNight(context.Background()); err != nil {
+				fmt.Fprintf(os.Stderr, "FreeLLM night scheduling: %.200v\n", err)
+			}
+		}
 		last := issues.ReadNight(issues.NightPath(svc.StatePath)).At
 		if !issues.NightDue(time.Now(), last, loadPerCPU()) {
 			continue

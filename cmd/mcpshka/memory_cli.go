@@ -12,8 +12,10 @@ import (
 	"strings"
 	"time"
 
+	"mcpshka/internal/freellm"
 	"mcpshka/internal/issues"
 	"mcpshka/internal/memory"
+	"mcpshka/internal/runnerhub"
 )
 
 // memoryCommand runs the memory CLI (state dir: MCPSHKA_STATE_DIR, default
@@ -35,6 +37,10 @@ func memoryCommand(ctx context.Context, name string, args []string) {
 		dir = "/var/lib/mcpshka/jobs" // jobs.Manager.StateDir
 	}
 	if name == "memory-brief" {
+		fmt.Println(runnerhub.Default.Brief())
+		if line := freellm.Brief(filepath.Join(dir, "fixes")); line != "" {
+			fmt.Println(line)
+		}
 		if line := memory.Brief(ctx, dir); line != "" {
 			fmt.Println(line)
 		}

@@ -41,6 +41,7 @@ type Deps struct {
 	RPC     func(context.Context, ...string) ([]byte, error)
 }
 type Service struct {
+	FixesNight   func(context.Context) error
 	StatePath    string
 	OwnerPath    string
 	Manager      *jobs.Manager

@@ -23,9 +23,18 @@ func (m *Manager) AsyncLLM(ctx context.Context, run func(context.Context) (any, 
 }
 
 func (m *Manager) StartLLM(parent context.Context, run func(context.Context) (any, error)) (Snapshot, error) {
+	return m.startNative(parent, "mcpshka-llm", 600, run)
+}
+
+// StartFixes only orchestrates existing gated tools; checks still use project_test.
+func (m *Manager) StartFixes(parent context.Context, run func(context.Context) (any, error)) (Snapshot, error) {
+	return m.startNative(parent, "mcpshka-fixes", 3600, run)
+}
+
+func (m *Manager) startNative(parent context.Context, command string, seconds int, run func(context.Context) (any, error)) (Snapshot, error) {
 	m.mu.Lock()
 	for _, j := range m.jobs {
-		if j.Command == "mcpshka-llm" && !isTerminal(j.State) {
+		if j.Command == command && !isTerminal(j.State) {
 			m.mu.Unlock()
 			return Snapshot{}, errors.New("BUSY: LLM job already running")
 		}
@@ -41,11 +50,11 @@ func (m *Manager) StartLLM(parent context.Context, run func(context.Context) (an
 	if len(m.policy.AllowedWorkdirs) == 0 {
 		return Snapshot{}, errors.New("LLM job requires an allowed workdir")
 	}
-	s, e := m.StoreReceipt("mcpshka-llm", nil, m.policy.AllowedWorkdirs[0], "")
+	s, e := m.StoreReceipt(command, nil, m.policy.AllowedWorkdirs[0], "")
 	if e != nil {
 		return s, e
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 600*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), time.Duration(seconds)*time.Second)
 	m.mu.Lock()
 	if m.closing {
 		m.mu.Unlock()
@@ -55,7 +64,7 @@ func (m *Manager) StartLLM(parent context.Context, run func(context.Context) (an
 	j := m.jobs[s.ID]
 	j.State = Running
 	j.FinishedAt = time.Time{}
-	j.TimeoutSeconds = 600
+	j.TimeoutSeconds = int64(seconds)
 	j.OutputLimitBytes = llmOutputLimit
 	j.done = make(chan struct{})
 	j.cancelReadOnly = cancel
