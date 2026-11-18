@@ -31,6 +31,8 @@ type ReleaseApplyInput struct {
 	Action         string `json:"action,omitempty" jsonschema:"Empty: install now. queue: autorelease branch+commit (the server drives CI, ship, build, install, verify itself in your Face ID window). cancel: stop a queued autorelease before install."`
 	Branch         string `json:"branch,omitempty" jsonschema:"With action=queue: branch holding the commit."`
 	Commit         string `json:"commit,omitempty" jsonschema:"With action=queue: full 40-hex commit."`
+	ShipItem       string `json:"ship_item,omitempty" jsonschema:"With action=queue: integration_ship id that already shipped this commit by hand, with its original branch and evidence; the queue continues it."`
+	Evidence       string `json:"evidence,omitempty" jsonschema:"With action=queue: integration_ship evidence, auto (default), ci, gitverse, distributed or module."`
 }
 
 type ReleaseApplyOutput struct {
@@ -98,7 +100,7 @@ func registerReleaseApplyTools(r *toolRegistry, db *statestore.DB) {
 		if in.Action != "" {
 			identity, _ := authn.IdentityFromContext(ctx)
 			q, err := runIdempotent(r.store, in.IdempotencyKey, "release_queue", in, func() (releasequeue.View, error) {
-				return releasequeue.Mutate(db, identity, releasequeue.Input{Action: in.Action, Version: in.Version, Branch: in.Branch, Commit: in.Commit, StoreID: in.StoreID}, time.Now().UTC())
+				return releasequeue.Mutate(db, identity, releasequeue.Input{Action: in.Action, Version: in.Version, Branch: in.Branch, Commit: in.Commit, StoreID: in.StoreID, ShipItem: in.ShipItem, Evidence: in.Evidence}, time.Now().UTC())
 			})
 			return nil, ReleaseApplyOutput{Version: in.Version, Commit: q.Commit, State: q.Stage, Queue: &q}, err
 		}

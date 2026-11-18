@@ -14,6 +14,52 @@ import (
 
 // TestReleaseQueueDrivesWholeConveyor walks one release from the queue to a
 // verified install through fake tools, one step per tick, as the queuing owner.
+// A commit shipped by hand (GitHub CI while GitVerse had no runner, 18.11)
+// is continued under its own item and evidence, not shipped again.
+func TestQueueContinuesManualShip(t *testing.T) {
+	db, err := statestore.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := authn.Identity{ID: "chat-owner", Source: "oauth", Role: "operator"}
+	commit := strings.Repeat("a", 40)
+	in := Input{Version: "0.16.5", Branch: "agent/x", Commit: commit, StoreID: strings.Repeat("b", 32), ShipItem: "ship-" + commit[:12] + "-gh", Evidence: "ci"}
+	for _, bad := range []Input{{ShipItem: "ship-" + strings.Repeat("c", 12)}, {ShipItem: "ship-" + commit[:12] + "-../x"}, {Evidence: "magic"}} {
+		b := in
+		if bad.ShipItem != "" {
+			b.ShipItem = bad.ShipItem
+		}
+		if bad.Evidence != "" {
+			b.Evidence = bad.Evidence
+		}
+		if _, err := Mutate(db, owner, b, time.Now()); err == nil {
+			t.Fatalf("refused input accepted: %+v", bad)
+		}
+	}
+	if _, err := Mutate(db, owner, in, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var shipArgs map[string]any
+	w := &Watcher{DB: db, Now: time.Now, Installed: func(context.Context) string { return "0.16.4" }}
+	w.Call = func(_ context.Context, name string, args map[string]any) (map[string]any, error) {
+		switch name {
+		case "admin_session_status":
+			return map[string]any{"state": "active", "id": "s"}, nil
+		case "integration_ship":
+			shipArgs = args
+			return map[string]any{"stage": "PUBLISHED", "permit_id": "p"}, nil
+		}
+		return map[string]any{}, nil
+	}
+	items, _ := Load(context.Background(), db)
+	it := items[0]
+	w.step(context.Background(), &it)
+	w.step(context.Background(), &it)
+	if shipArgs["id"] != in.ShipItem || shipArgs["evidence"] != "ci" || it.Stage != "BUILD" || it.TestPermit != "p" {
+		t.Fatalf("manual ship not continued: %v stage=%s permit=%s", shipArgs, it.Stage, it.TestPermit)
+	}
+}
+
 func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 	db, err := statestore.Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {

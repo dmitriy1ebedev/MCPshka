@@ -150,9 +150,23 @@ func (g Gate) GitVerse(ctx context.Context) (stage, detail, next string, envFail
 			}
 		}
 		return "CI_PUBLISHED", "MCPshka published the snapshot for CI: " + strings.Join(fan, ", "), again, false
+	case noRunner(runs):
+		// No runner took any job (GitVerse quota or outage, 16–18.11: hours in
+		// "waiting"): a site failure, so auto starts GitHub beside it.
+		return "CI_NO_RUNNER", "GitVerse CI is waiting for a runner", again, true
 	default:
 		return "CI_RUNNING", "GitVerse CI is running for this commit", again, false
 	}
+}
+
+// noRunner: every run of the commit still waits for a runner.
+func noRunner(runs []any) bool {
+	for _, r := range runs {
+		if m, _ := r.(map[string]any); Str(m, "status") != "waiting" {
+			return false
+		}
+	}
+	return len(runs) > 0
 }
 
 // Auto returns the evidence kind to seal ("gitverse" or "ci") once a site

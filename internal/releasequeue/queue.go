@@ -56,6 +56,7 @@ const (
 
 var Running atomic.Bool
 var branchRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._/-]{0,100}$`)
+var shipItemRe = regexp.MustCompile(`^ship-[0-9a-f]{12}(-[A-Za-z0-9]{1,32})?$`)
 
 type Input struct {
 	Action         string `json:"action,omitempty" jsonschema:"enqueue (default) or cancel."`
@@ -63,6 +64,8 @@ type Input struct {
 	Branch         string `json:"branch,omitempty" jsonschema:"Branch holding the commit (enqueue)."`
 	Commit         string `json:"commit,omitempty" jsonschema:"Full 40-hex commit (enqueue)."`
 	StoreID        string `json:"store_id,omitempty" jsonschema:"Protected repository store ID (32 hex, enqueue)."`
+	ShipItem       string `json:"ship_item,omitempty" jsonschema:"Existing integration_ship id of this commit to continue (manual ship)."`
+	Evidence       string `json:"evidence,omitempty" jsonschema:"integration_ship evidence: auto (default), ci, gitverse, distributed, module."`
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
@@ -81,6 +84,7 @@ type Item struct {
 	Failures        int            `json:"failures"`
 	Ticks           int            `json:"ticks"`
 	ShipItem        string         `json:"ship_item,omitempty"`
+	Evidence        string         `json:"evidence,omitempty"`
 	ApprovalID      string         `json:"approval_id,omitempty"`
 	TestPermit      string         `json:"test_permit,omitempty"`
 	BuildPermit     string         `json:"build_permit,omitempty"`
@@ -141,6 +145,14 @@ func (it *Item) move(now time.Time, stage, detail string) {
 	it.Stage, it.Detail, it.UpdatedAt = stage, truncateRunes(detail, 600), now
 }
 
+// evidence of the ship; items queued before 0.16.5 kept "auto" implicit.
+func (it Item) evidence() string {
+	if it.Evidence == "" {
+		return "auto"
+	}
+	return it.Evidence
+}
+
 func truncateRunes(s string, n int) string {
 	r := []rune(s)
 	if len(r) > n {
@@ -192,7 +204,23 @@ func Mutate(db *statestore.DB, identity authn.Identity, in Input, now time.Time)
 			return old.view(), errors.New("this version is already being released from another commit: cancel it first")
 		}
 	}
-	it := Item{Version: in.Version, Branch: in.Branch, Commit: in.Commit, StoreID: in.StoreID, Identity: identity, CreatedAt: now, ShipItem: "ship-" + in.Commit[:12]}
+	ship := "ship-" + in.Commit[:12]
+	if in.ShipItem != "" {
+		// A hand-made ship of this commit (another CI site, say) is continued:
+		// re-shipping a commit already on main fences as UNKNOWN.
+		if !shipItemRe.MatchString(in.ShipItem) || !strings.HasPrefix(in.ShipItem, ship) {
+			return View{}, errors.New("ship_item must be the integration_ship id of this commit (ship-<commit[:12]>[-suffix])")
+		}
+		ship = in.ShipItem
+	}
+	switch in.Evidence {
+	case "":
+		in.Evidence = "auto"
+	case "auto", "ci", "gitverse", "distributed", "module":
+	default:
+		return View{}, errors.New("evidence must be auto, ci, gitverse, distributed or module")
+	}
+	it := Item{Version: in.Version, Branch: in.Branch, Commit: in.Commit, StoreID: in.StoreID, Identity: identity, CreatedAt: now, ShipItem: ship, Evidence: in.Evidence}
 	it.move(now, "QUEUED", "queued by "+identity.ID)
 	next, _ := json.Marshal(it)
 	if len(raw) > 0 {
@@ -332,7 +360,7 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 		it.PreviousVersion = w.Installed(ctx)
 		it.move(now, "SHIP", "integration_ship "+it.Branch+" "+it.Commit[:12]+" (installed "+it.PreviousVersion+")")
 	case "SHIP":
-		args := map[string]any{"path": Repo, "branch": it.Branch, "commit": it.Commit, "admin_session_id": sessionID, "evidence": "auto", "id": it.ShipItem}
+		args := map[string]any{"path": Repo, "branch": it.Branch, "commit": it.Commit, "admin_session_id": sessionID, "evidence": it.evidence(), "id": it.ShipItem}
 		if it.ApprovalID != "" {
 			args["approval_id"] = it.ApprovalID
 		}

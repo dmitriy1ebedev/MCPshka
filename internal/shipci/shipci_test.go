@@ -45,6 +45,21 @@ func TestAutoPicksFirstPassingSite(t *testing.T) {
 	}
 }
 
+func TestAutoFallsBackWhenNoRunner(t *testing.T) {
+	var calls []string
+	waiting := map[string]any{"state": "HOLD", "runs": []any{map[string]any{"id": 1, "status": "waiting"}}}
+	ev, stage, _, _ := fake(map[string]map[string]any{"gitverse/status": waiting, "github/status": {"state": "observed_pass"}}, &calls).Auto(context.Background())
+	if ev != "ci" || stage != "" || strings.Contains(strings.Join(calls, ","), "gitverse/rerun") {
+		t.Fatalf("no GitVerse runner → GitHub without rerun: %q %q %v", ev, stage, calls)
+	}
+	calls = nil
+	running := map[string]any{"state": "HOLD", "runs": []any{map[string]any{"id": 1, "status": "running"}}}
+	ev, stage, _, _ = fake(map[string]map[string]any{"gitverse/status": running}, &calls).Auto(context.Background())
+	if ev != "" || stage != "CI_RUNNING" || strings.Contains(strings.Join(calls, ","), "github") {
+		t.Fatalf("a running GitVerse job keeps GitHub idle: %q %q %v", ev, stage, calls)
+	}
+}
+
 func TestAutoStopsOnCodeFailure(t *testing.T) {
 	var calls []string
 	codeFail := map[string]any{"state": "HOLD", "runs": []any{1}, "failure": map[string]any{"failure_class": "TEST_FAILURE"}}
