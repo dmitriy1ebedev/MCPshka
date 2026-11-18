@@ -190,7 +190,10 @@ func (p *CIProvider) Probe(ctx context.Context) error {
 	}
 	if c.site == GitVerse {
 		var workflows map[string]any
-		return c.ciJSON(ctx, "GET", c.ciRoute()+"/actions/workflows", nil, &workflows)
+		if err := c.ciJSON(ctx, "GET", c.ciRoute()+"/actions/workflows", nil, &workflows); err != nil {
+			return err
+		}
+		return c.gitverseRunnerHealth(ctx)
 	}
 	if c.site == MosHub {
 		var runners []struct {
@@ -220,7 +223,7 @@ func (p *CIProvider) Probe(ctx context.Context) error {
 				}
 			}
 		}
-		return errors.New("no available MosHub runner with appsechub tag")
+		return errors.New("CI_NO_RUNNER: no available MosHub runner with appsechub tag")
 	}
 	return nil
 }

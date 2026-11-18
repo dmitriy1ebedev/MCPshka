@@ -44,13 +44,21 @@ type Observation struct {
 	Seconds        float64    `json:"seconds"`
 	RunID          int64      `json:"run_id"`
 }
+type Availability struct {
+	Provider string `json:"provider"`
+	Code     string `json:"code"`
+}
+
 type Report struct {
-	Schema   string        `json:"schema"`
-	Plan     Plan          `json:"plan"`
-	State    string        `json:"state"`
-	Shards   []Observation `json:"shards"`
-	Attempts []Observation `json:"attempts"`
-	Trust    string        `json:"trust"`
+	Unavailable    []Availability `json:"unavailable,omitempty"`
+	Code           string         `json:"code,omitempty"`
+	NextSafeAction string         `json:"next_safe_action,omitempty"`
+	Schema         string         `json:"schema"`
+	Plan           Plan           `json:"plan"`
+	State          string         `json:"state"`
+	Shards         []Observation  `json:"shards"`
+	Attempts       []Observation  `json:"attempts"`
+	Trust          string         `json:"trust"`
 }
 
 func NewPlan(commit, tree, snapshot string, packages []string, weights map[string]float64, counts map[string]int, k int) (Plan, error) {
@@ -115,7 +123,7 @@ func (p Plan) Check(o Observation) error {
 		seen[a.Path] = true
 	}
 
-	if !slices.Contains(append(slices.Clone(Sites), "module"), o.Provider) || o.Shard < 0 || o.Shard >= len(p.Shards) || o.Commit != p.Commit || o.Tree != p.Tree || o.Snapshot != p.Snapshot || o.PlanHash != p.Hash() || !slices.Equal(o.Packages, p.Shards[o.Shard]) || o.Seconds < 0 || o.Seconds > 6*3600 || math.IsNaN(o.Seconds) || math.IsInf(o.Seconds, 0) || o.RunID <= 0 {
+	if !slices.Contains(append(slices.Clone(Sites), "module", "runner"), o.Provider) || o.Shard < 0 || o.Shard >= len(p.Shards) || o.Commit != p.Commit || o.Tree != p.Tree || o.Snapshot != p.Snapshot || o.PlanHash != p.Hash() || !slices.Equal(o.Packages, p.Shards[o.Shard]) || o.Seconds < 0 || o.Seconds > 6*3600 || math.IsNaN(o.Seconds) || math.IsInf(o.Seconds, 0) || o.RunID <= 0 {
 		return errors.New("untrusted shard identity mismatch")
 	}
 	if o.State != "PASS" && o.State != "CODE_FAIL" && o.State != "INFRA_FAIL" && o.State != "RUNNING" && o.State != "QUEUED" {

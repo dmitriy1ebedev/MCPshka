@@ -95,7 +95,11 @@ func Run(ctx context.Context, provider, mode, commit string) ([]byte, int, error
 		defer cancel()
 		return publishWithRetry(child, func(ctx context.Context) ([]byte, int, error) { return runScript(ctx, argv) }, waitRetry)
 	}
-	return runScript(ctx, argv)
+	out, code, err := runScript(ctx, argv)
+	if mode == "status" {
+		out = StatusDiagnosis(provider, out)
+	}
+	return out, code, err
 }
 
 func runScript(ctx context.Context, argv []string) ([]byte, int, error) {

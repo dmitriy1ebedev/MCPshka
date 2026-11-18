@@ -17,12 +17,14 @@ type Provider interface {
 // Drive observes every site before selecting winners: a red package cannot
 // be hidden by a later green retry. Only infrastructure failures fail over.
 func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, start bool) Report {
-	r := Report{Schema: Schema, Plan: p, State: "PASS", Trust: "UNTRUSTED"}
+	r := Report{Schema: Schema, Plan: p, State: "PASS", Trust: "UNTRUSTED", Attempts: []Observation{}}
 	available := map[string]Provider{}
 	observed := map[string]map[int]Observation{}
 	for _, site := range providers {
-		if site.Probe(ctx) == nil {
+		if err := site.Probe(ctx); err == nil {
 			available[site.Name()] = site
+		} else {
+			r.Unavailable = append(r.Unavailable, Availability{Provider: site.Name(), Code: "CI_UNAVAILABLE"})
 		}
 		observed[site.Name()] = map[int]Observation{}
 		for n := range p.Shards {
@@ -55,10 +57,10 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 		}
 	}
 	for n := range p.Shards {
-		order := Assignment(n, day)
+		order := append(Assignment(n, day), "runner")
 		var chosen *Observation
 		// Preserve any valid success across date rotation and infrastructure retry.
-		for _, site := range Sites {
+		for _, site := range append(append([]string{}, Sites...), "runner") {
 			if o, ok := observed[site][n]; ok && o.State == "PASS" {
 				x := o
 				chosen = &x
@@ -69,7 +71,7 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 			r.Shards = append(r.Shards, *chosen)
 			continue
 		}
-		for _, site := range Sites {
+		for _, site := range append(append([]string{}, Sites...), "runner") {
 			if o, ok := observed[site][n]; ok && (o.State == "RUNNING" || o.State == "QUEUED" && available[site] != nil) {
 				x := o
 				chosen = &x
@@ -124,6 +126,10 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 		} else {
 			r.State = "RUNNING"
 		}
+	}
+	if r.State == "MODULE_REQUIRED" {
+		r.Code = "NO_LIVE_CI_PROVIDER"
+		r.NextSafeAction = "restore a configured CI provider and retry distributed CI; for an explicit bounded H96 check use project_test local=true with packages/run"
 	}
 	return r
 }

@@ -41,9 +41,9 @@ func JobInput(provider, mode, commit, idempotencyKey, leaseToken, path string) (
 	if provider == "gitverse" && mode == "publish" {
 		timeout = PublishTimeout + 30*time.Second
 	}
-	if provider == "gigaide" && mode == "runner" {
+	if provider == "gigaide" && mode == "runner" || provider == "distributed" && mode == "publish" {
 		return []string{Sub, provider, mode, commit}, jobs.StartOptions{
-			Env: runnerJobEnv(mode), HolderToken: leaseToken, Timeout: 120 * time.Second,
+			Env: runnerJobEnv(mode), HolderToken: leaseToken, Timeout: timeout,
 			OutputLimitBytes: 32768, MemoryLimitBytes: 1 << 30, CPUTimeLimit: 120 * time.Second,
 			CPUQuotaPercent: 150, ProcessLimit: 512, PrivateTemp: true,
 		}, nil
