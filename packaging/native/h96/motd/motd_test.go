@@ -74,7 +74,9 @@ func refresh(t *testing.T, dashboard string, limit time.Duration, env ...string)
 	t.Helper()
 	snap := filepath.Join(t.TempDir(), "snapshot")
 	render, err := filepath.Abs("router-motd-compact.awk")
-	if err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
 	env = append(env, "ROUTER_MOTD_DASHBOARD="+dashboard, "ROUTER_MOTD_SNAPSHOT="+snap, "ROUTER_MOTD_RENDER="+render)
 	run(t, limit, env, "bash", "router-motd-refresh", "--force")
 	out, err := os.ReadFile(snap + ".plain")
@@ -159,7 +161,7 @@ func TestLoginPrintsSnapshotWithoutWaiting(t *testing.T) {
 	}
 	if !bytes.Contains(out, []byte(" H96  up ")) {
 		raw, _ := os.ReadFile(snap)
-		t.Fatalf("login lost snapshot: input=%q output=%q TERM=%q COLOR=%q", raw[:min(80,len(raw))], out[:min(80,len(out))], os.Getenv("TERM"), os.Getenv("ROUTER_MOTD_COLOR"))
+		t.Fatalf("login lost snapshot: input=%q output=%q TERM=%q COLOR=%q", raw[:min(80, len(raw))], out[:min(80, len(out))], os.Getenv("TERM"), os.Getenv("ROUTER_MOTD_COLOR"))
 	}
 	// Check that login did not spawn the collector asynchronously.
 	time.Sleep(200 * time.Millisecond)
@@ -279,3 +281,34 @@ func TestV2StageInstallAndRollback(t *testing.T) {
 	}
 }
 
+// 18.11: under heavy build load the collector timed out and the login showed
+// "data unavailable"; a fresh good snapshot must survive one slow refresh.
+func TestSlowCollectorKeepsFreshGoodSnapshot(t *testing.T) {
+	needTools(t)
+	dir := t.TempDir()
+	snap := filepath.Join(dir, "snapshot")
+	good := []byte("\nH96  ok диск 74%\n\n")
+	render, err := filepath.Abs("router-motd-compact.awk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stuck := script(t, dir, "stuck", "#!/bin/bash\nsleep 60\n")
+	for _, tc := range []struct {
+		stale string
+		keep  bool
+	}{{"20", true}, {"0", false}} {
+		for _, p := range []string{snap, snap + ".plain"} {
+			if err := os.WriteFile(p, good, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run(t, 8*time.Second, []string{"ROUTER_MOTD_DASHBOARD=" + stuck, "ROUTER_MOTD_SNAPSHOT=" + snap, "ROUTER_MOTD_RENDER=" + render, "ROUTER_MOTD_TIMEOUT=1", "ROUTER_MOTD_STALE_MIN=" + tc.stale}, "bash", "router-motd-refresh", "--force")
+		out, err := os.ReadFile(snap + ".plain")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kept := string(out) == string(good); kept != tc.keep {
+			t.Fatalf("stale=%s keep=%v got:\n%s", tc.stale, tc.keep, out)
+		}
+	}
+}

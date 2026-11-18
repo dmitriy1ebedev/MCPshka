@@ -52,6 +52,9 @@ if (( rc == 0 )) && [[ -s $raw && -r $RENDER ]]; then
     LC_ALL=C awk -v color=0 -v swap_pct="$sp" -f "$RENDER" "$clean"
     printf '\n'
   } >"$plain"
+elif [[ -s $SNAP && -n $(find "$SNAP" -newermt "-${ROUTER_MOTD_STALE_MIN:-20} minutes" 2>/dev/null) ]] \
+    && ! grep -q 'data unavailable' "$SNAP" 2>/dev/null; then
+  exit 0   # перегруз/таймаут: оставить последний хороший снимок, пока он свежий
 else
   printf '\nH96  data unavailable\nFIX  check collector (code %s)\nmore: motd\n\n' "$rc" >"$tmp"
   cp "$tmp" "$plain"
