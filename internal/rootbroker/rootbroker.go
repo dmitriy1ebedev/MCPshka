@@ -19,6 +19,7 @@ import (
 	"mcpshka/internal/dockerapi"
 	"mcpshka/internal/hostclean"
 	"mcpshka/internal/hostprocess"
+	"mcpshka/internal/tools/lanetools"
 	"mcpshka/internal/unitbus"
 )
 
@@ -148,6 +149,8 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	}
 	var bin string
 	switch family {
+	case "lane":
+		return lanetools.Read(ctx, args)
 	case "systemctl":
 		if err := validateSystemctl(cfg, args); err != nil {
 			return nil, err

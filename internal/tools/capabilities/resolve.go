@@ -37,6 +37,7 @@ type Deps struct {
 }
 
 var Aliases = map[string]string{
+	"lane": "lane router wifi devices engines dns лэйн роутер устройства сеть вайфай",
 
 	"executor_admin_stale_preview":   "executor stale orphan abandoned permit preview старые брошенные permit предпросмотр",
 	"executor_admin_stale_reconcile": "executor stale orphan abandoned permit reconcile закрыть брошенные permit сверка",

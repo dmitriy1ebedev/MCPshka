@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mcpshka/internal/tools/lanetools"
 	"net"
 	"strings"
 	"syscall"
@@ -126,7 +127,7 @@ func (s *Server) handle(conn *net.UnixConn) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), commandTimeout)
+	ctx, cancel := lanetools.RequestContext(context.Background(), conn, req.Family, req.Args, commandTimeout)
 	defer cancel()
 	out, runErr := s.Run(ctx, s.Config, req.Family, req.Args)
 	if len(out) > maxOutputBytes {

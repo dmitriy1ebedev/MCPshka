@@ -17,6 +17,7 @@ import (
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectrelease"
+	"mcpshka/internal/tools/lanetools"
 )
 
 var adminDeploymentID = regexp.MustCompile(`^[0-9]{13}-[a-f0-9]{12}$`)
@@ -301,6 +302,8 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 	var out any
 	var err error
 	switch args[0] {
+	case "lane":
+		return lanetools.Admin(ctx, args, adminLegacyLeaseSession)
 	case "inspect":
 		if len(args) != 1 {
 			return nil, errors.New("unexpected inspect arguments")
