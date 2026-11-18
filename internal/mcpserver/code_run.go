@@ -22,7 +22,7 @@ func registerCodeRun(r *toolRegistry) {
 	closed := false
 	tool := &mcp.Tool{
 		Name:        "code_run",
-		Description: "Code Mode: run one short JavaScript that chains READ-ONLY MCPshka tools and returns only the final value — many calls, one round trip, intermediate results stay out of the chat. mcp.call(name, args) → output (throws on error); mcp.all([[name, args], …]) — parallel reads; store.set/get/keys — values kept between code_run calls (2 h), so fetch once and filter later; llm.ask(question, data, {model}) — cheap outside model (FreeLLMAPI) behind a secret filter, for digesting big data; ask 2–3 different models and compare for a quorum; a result over 64 KiB is saved as store 'spill:N' with a preview. Mutating tools are refused (POLICY_DENIED): call those directly. Limits: 60 s, 50 calls, no network/fs/shell. Schemas: tool_resolve.",
+		Description: "Code Mode: run one short JavaScript that chains READ-ONLY MCPshka tools and returns only the final value — many calls, one round trip, intermediate results stay out of the chat. mcp.call(name, args) → output (throws on error); mcp.all([[name, args], …]) — parallel reads; store.set/get/keys — values kept between code_run calls (2 h), so fetch once and filter later; llm.models() lists configured FreeLLMAPI models with cached health/errors; llm.ask(question, data, {model, timeout_seconds, budget_seconds}) returns {text, model, redactions, redaction_types} with probes and failover; llm.compare(question, data, {count:3}) returns distinct answers for controller comparison; llm.scope(card, project, root) skips other repositories; a result over 64 KiB is saved as store 'spill:N' with a preview. Mutating tools are refused (POLICY_DENIED): call those directly. Limits: timeout_seconds up to 600 s (default 20; use 180 for LLM, 300 for comparison), 50 calls, no network/fs/shell. Schemas: tool_resolve.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}
 	addTool(r, tool, func(ctx context.Context, req *mcp.CallToolRequest, in CodeRunInput) (*mcp.CallToolResult, CodeRunResult, error) {
@@ -34,9 +34,7 @@ func registerCodeRun(r *toolRegistry) {
 func (r *toolRegistry) codeRun(ctx context.Context, in CodeRunInput) (CodeRunResult, error) {
 	return codemode.Run(ctx, in, codemode.Host{
 		Store: codemode.Shared,
-		Ask: func(ctx context.Context, question, data, model string) (string, error) {
-			return llmgateway.Shared.Ask(ctx, "code_run", llmgateway.DigestSystem, question+"\n\nДанные:\n"+data, model)
-		},
+		LLM:   llmgateway.Shared,
 		Allowed: func(name string) bool {
 			if name == "code_run" || name == "tool_invoke" {
 				return false

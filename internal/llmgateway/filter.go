@@ -8,22 +8,21 @@ import (
 
 // Egress filter (owner decision 17.11, m-7b7f4331326c / m-7184e949d2d2):
 // code and test logs may go to any provider; secrets never. A secret-like
-// match refuses the whole send (nothing leaves the host); home LAN IPs and
-// MACs are replaced with placeholders, so summaries still make sense.
+// match is removed for LLM sends; Filter keeps strict refusal for other callers.
 
 var denyPatterns = []struct {
 	name string
 	re   *regexp.Regexp
 }{
-	{"private_key", regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`)},
+	{"private_key", regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`)},
 	{"bearer", regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{16,}`)},
-	{"authorization", regexp.MustCompile(`(?i)\bauthorization\s*[:=]\s*\S{12,}`)},
-	{"cookie", regexp.MustCompile(`(?i)\b(set-)?cookie\s*:\s*\S+=\S{8,}`)},
-	{"assignment", regexp.MustCompile(`(?i)\b[a-z0-9_.-]*(password|passwd|secret|token|api[_-]?key|psk|private[_-]?key|client[_-]?secret)[a-z0-9_.-]*["']?\s*[:=]\s*["']?[^\s"',;]{6,}`)},
+	{"authorization", regexp.MustCompile(`(?i)\bauthorization\s*[:=]\s*[^\r\n]+`)},
+	{"cookie", regexp.MustCompile(`(?i)\b(set-)?cookie\s*:\s*[^\r\n]+`)},
+	{"assignment", regexp.MustCompile(`(?i)\b[a-z0-9_.-]*(password|passwd|secret|token|api[_-]?key|psk|private[_-]?key|client[_-]?secret)[a-z0-9_.-]*["']?\s*[:=]{1,2}\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,;}]+)`)},
 	{"jwt", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)},
 	{"provider_key", regexp.MustCompile(`\b(sk-[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|xox[abp]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{35}|tskey-[A-Za-z0-9-]{20,})`)},
 	{"wireguard_key", regexp.MustCompile(`(?i)\b(privatekey|presharedkey)\s*=\s*[A-Za-z0-9+/]{42,44}=`)},
-	{"secret_path", regexp.MustCompile(`(/etc/(shadow|mcpshka/|diag/ha\.token|lane/)|/var/lib/mcpshka/secrets/|\.env\b|/root/\.ssh/)`)},
+	{"secret_path", regexp.MustCompile(`(/etc/(shadow|mcpshka/|diag/ha\.token|lane/)|/var/lib/mcpshka/secrets/|\.env\b|/root/\.ssh/)[^\s"'\x60<>]*`)},
 }
 
 var (
@@ -36,41 +35,48 @@ var (
 
 // Verdict is the filter's decision for one outgoing text.
 type Verdict struct {
-	Allowed    bool     `json:"allowed"`
-	Reasons    []string `json:"reasons,omitempty"`
-	Redactions int      `json:"redactions"`
-	Text       string   `json:"-"`
+	Allowed    bool           `json:"allowed"`
+	Reasons    []string       `json:"reasons,omitempty"`
+	Redactions int            `json:"redactions"`
+	Text       string         `json:"-"`
+	Types      map[string]int `json:"redaction_types,omitempty"`
 }
 
 // Filter decides whether text may leave the host and returns the redacted text.
 func Filter(text string) Verdict {
-	v := Verdict{Allowed: true}
+	v := Redact(text)
+	for _, reason := range v.Reasons {
+		if reason != "lan_ip" && reason != "mac" && reason != "email" {
+			v.Allowed = false
+		}
+	}
+	return v
+}
+
+// Redact removes secret-like spans while keeping the rest of the request usable.
+func Redact(text string) Verdict {
+	v := Verdict{Allowed: true, Types: map[string]int{}}
+	replace := func(kind string) string {
+		v.Redactions++
+		if v.Types[kind] == 0 {
+			v.Reasons = append(v.Reasons, kind)
+		}
+		v.Types[kind]++
+		return "[REDACTED:" + kind + "]"
+	}
 	for _, p := range denyPatterns {
-		if p.re.MatchString(text) {
-			v.Allowed = false
-			v.Reasons = append(v.Reasons, p.name)
-		}
+		text = p.re.ReplaceAllStringFunc(text, func(string) string { return replace(p.name) })
 	}
-	for _, w := range word.FindAllString(text, -1) {
-		// git SHAs and sha256 digests are hex and public; long mixed-case
-		// high-entropy runs are what keys and tokens look like.
-		if hexOnly.MatchString(w) || strings.Trim(w, "-_=/") == "" {
-			continue
+	text = word.ReplaceAllStringFunc(text, func(w string) string {
+		if !hexOnly.MatchString(w) && strings.Trim(w, "-_=/") != "" && entropy(w) >= 4.3 {
+			return replace("high_entropy")
 		}
-		if entropy(w) >= 4.3 {
-			v.Allowed = false
-			v.Reasons = append(v.Reasons, "high_entropy")
-			break
-		}
-	}
-	if !v.Allowed {
-		return v
-	}
-	n := 0
-	out := privIPv4.ReplaceAllStringFunc(text, func(string) string { n++; return "<lan-ip>" })
-	out = macAddr.ReplaceAllStringFunc(out, func(string) string { n++; return "<mac>" })
-	out = email.ReplaceAllStringFunc(out, func(string) string { n++; return "<email>" })
-	v.Text, v.Redactions = out, n
+		return w
+	})
+	text = privIPv4.ReplaceAllStringFunc(text, func(string) string { return replace("lan_ip") })
+	text = macAddr.ReplaceAllStringFunc(text, func(string) string { return replace("mac") })
+	text = email.ReplaceAllStringFunc(text, func(string) string { return replace("email") })
+	v.Text = text
 	return v
 }
 

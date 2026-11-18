@@ -7,14 +7,9 @@
 package llmgateway
 
 import (
-	"bytes"
-	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -32,11 +27,14 @@ const (
 // Config is /etc/mcpshka/llm.json. KeyFile is optional (a local FreeLLMAPI
 // may not need one) and must be 0600 when present.
 type Config struct {
-	BaseURL        string `json:"base_url"`
-	Model          string `json:"model"`
-	KeyFile        string `json:"key_file,omitempty"`
-	MaxInputBytes  int    `json:"max_input_bytes,omitempty"`
-	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
+	BaseURL             string `json:"base_url"`
+	Model               string `json:"model"`
+	KeyFile             string `json:"key_file,omitempty"`
+	MaxInputBytes       int    `json:"max_input_bytes,omitempty"`
+	TimeoutSeconds      int    `json:"timeout_seconds,omitempty"`
+	BudgetSeconds       int    `json:"budget_seconds,omitempty"`
+	ProbeTimeoutSeconds int    `json:"probe_timeout_seconds,omitempty"`
+	HealthCacheMinutes  int    `json:"health_cache_minutes,omitempty"`
 }
 
 // Gateway is safe for concurrent use. Secrets overrides the known-secret
@@ -47,6 +45,10 @@ type Gateway struct {
 	HTTP        *http.Client
 	Secrets     func() []string
 	mu          sync.Mutex
+	health      map[string]Model
+	catalog     []Model
+	catalogAt   time.Time
+	catalogURL  string
 }
 
 func (g *Gateway) secrets() []string {
@@ -93,8 +95,17 @@ func (g *Gateway) config() (Config, error) {
 	if c.MaxInputBytes <= 0 || c.MaxInputBytes > 256<<10 {
 		c.MaxInputBytes = 64 << 10
 	}
-	if c.TimeoutSeconds <= 0 || c.TimeoutSeconds > 120 {
-		c.TimeoutSeconds = 60
+	if c.TimeoutSeconds <= 0 || c.TimeoutSeconds > 300 {
+		c.TimeoutSeconds = 90
+	}
+	if c.BudgetSeconds <= 0 || c.BudgetSeconds > 600 {
+		c.BudgetSeconds = 180
+	}
+	if c.ProbeTimeoutSeconds <= 0 || c.ProbeTimeoutSeconds > 15 {
+		c.ProbeTimeoutSeconds = 5
+	}
+	if c.HealthCacheMinutes <= 0 || c.HealthCacheMinutes > 60 {
+		c.HealthCacheMinutes = 5
 	}
 	return c, nil
 }
@@ -109,95 +120,6 @@ func (c Config) key() (string, error) {
 	}
 	raw, err := os.ReadFile(c.KeyFile)
 	return strings.TrimSpace(string(raw)), err
-}
-
-// Ask sends system+user after Filter and returns the model's reply.
-// purpose names the caller for the journal (code_run, night_review...).
-// model overrides the configured one (quorum: several models, one question); "" keeps it.
-func (g *Gateway) Ask(ctx context.Context, purpose, system, user string, model ...string) (string, error) {
-	c, err := g.config()
-	if err != nil {
-		return "", err
-	}
-	if len(model) == 1 && model[0] != "" {
-		if len(model[0]) > 128 || strings.ContainsAny(model[0], " \n\t\"") {
-			return "", errors.New("invalid model name")
-		}
-		c.Model = model[0]
-	}
-	text := system + "\n\n" + user
-	sum := sha256.Sum256([]byte(text))
-	rec := Send{At: time.Now().UTC().Format(time.RFC3339), Model: c.Model, Purpose: purpose, Bytes: len(text), SHA256: hex.EncodeToString(sum[:8])}
-	if u, err := url.Parse(c.BaseURL); err == nil {
-		rec.Host = u.Host
-	}
-	start := time.Now()
-	defer func() { rec.MS = time.Since(start).Milliseconds(); g.journal(rec) }()
-	if len(text) > c.MaxInputBytes {
-		rec.Status = "TOO_BIG"
-		return "", fmt.Errorf("LIMIT: %d bytes > %d; summarise in the script first", len(text), c.MaxInputBytes)
-	}
-	vs, vu := Filter(system), Filter(user)
-	rec.Allowed, rec.Redactions = vs.Allowed && vu.Allowed, vs.Redactions+vu.Redactions
-	rec.Reasons = append(vs.Reasons, vu.Reasons...)
-	if leaksKnown(text, g.secrets()) {
-		rec.Allowed, rec.Reasons = false, append(rec.Reasons, "known_secret")
-	}
-	if !rec.Allowed {
-		rec.Status = "REFUSED"
-		return "", fmt.Errorf("EGRESS_REFUSED: text looks like it holds secrets (%s); nothing was sent", strings.Join(rec.Reasons, ","))
-	}
-	key, err := c.key()
-	if err != nil {
-		rec.Status = "NO_KEY"
-		return "", err
-	}
-	body, _ := json.Marshal(map[string]any{
-		"model": c.Model,
-		"messages": []map[string]string{
-			{"role": "system", "content": vs.Text},
-			{"role": "user", "content": vu.Text},
-		},
-		"temperature": 0.2,
-	})
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(c.TimeoutSeconds)*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.BaseURL, "/")+"/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		rec.Status = "BAD_REQUEST"
-		return "", err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
-	}
-	client := g.HTTP
-	if client == nil {
-		client = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		rec.Status = "NETWORK"
-		return "", fmt.Errorf("LLM request failed: %v", errors.Unwrap(err))
-	}
-	defer resp.Body.Close()
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, maxReply))
-	rec.Status = fmt.Sprint(resp.StatusCode)
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("LLM status %d", resp.StatusCode)
-	}
-	var out struct {
-		Choices []struct {
-			Message struct {
-				Content string `json:"content"`
-			} `json:"message"`
-		} `json:"choices"`
-	}
-	if json.Unmarshal(data, &out) != nil || len(out.Choices) == 0 {
-		rec.Status = "BAD_REPLY"
-		return "", errors.New("LLM reply has no choices")
-	}
-	return out.Choices[0].Message.Content, nil
 }
 
 func (g *Gateway) journal(rec Send) {

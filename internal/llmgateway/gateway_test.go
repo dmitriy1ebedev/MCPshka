@@ -3,6 +3,7 @@ package llmgateway
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -33,11 +34,21 @@ func TestFilterRefusesSecretsAndRedactsLAN(t *testing.T) {
 }
 
 // Canary: a fake token must never reach the provider; the journal records
-// the refusal without the text.
-func TestAskCanaryNeverSendsAndJournals(t *testing.T) {
+// the redaction without the text.
+func TestAskCanaryRedactsAndJournals(t *testing.T) {
 	var hits atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			_, _ = w.Write([]byte(`{"data":[{"id":"free"}]}`))
+			return
+		}
 		hits.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		for _, secret := range []string{"MCPSHKA_CANARY", "plainlowercaseword42"} {
+			if strings.Contains(string(raw), secret) {
+				t.Error("secret reached provider")
+			}
+		}
 		if r.URL.Path != "/v1/chat/completions" {
 			http.NotFound(w, r)
 			return
@@ -50,21 +61,19 @@ func TestAskCanaryNeverSendsAndJournals(t *testing.T) {
 	_ = os.WriteFile(cfg, []byte(`{"base_url":"`+srv.URL+`/v1","model":"free"}`), 0o600)
 	g := &Gateway{ConfigPath: cfg, JournalPath: filepath.Join(dir, "sends.jsonl"), Secrets: func() []string { return []string{"plainlowercaseword42"} }}
 	canary := "token=MCPSHKA_CANARY_c4n4ryV4lu3"
-	if _, err := g.Ask(context.Background(), "test", "sum up", canary); err == nil || !strings.Contains(err.Error(), "EGRESS_REFUSED") {
-		t.Fatalf("canary: %v", err)
+	if _, err := g.Ask(context.Background(), "test", "sum up", canary); err != nil {
+		t.Fatal(err)
 	}
-	if hits.Load() != 0 {
-		t.Fatal("canary reached provider")
+	if _, err := g.Ask(context.Background(), "test", "sum up", "log: plainlowercaseword42 ok"); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := g.Ask(context.Background(), "test", "sum up", "log: plainlowercaseword42 ok"); err == nil || hits.Load() != 0 {
-		t.Fatalf("known secret sent: %v", err)
-	}
+
 	got, err := g.Ask(context.Background(), "test", "sum up", "Apple TV 192.168.0.236 silent 06:20-06:52")
-	if err != nil || got != "ok" || hits.Load() != 1 {
+	if err != nil || got != "ok" || hits.Load() != 4 {
 		t.Fatalf("ask: %q %v", got, err)
 	}
 	j, _ := os.ReadFile(g.JournalPath)
-	if strings.Contains(string(j), "CANARY") || strings.Contains(string(j), "192.168") || strings.Count(string(j), "\n") != 3 || strings.Contains(string(j), "plainlowercase") {
+	if strings.Contains(string(j), "CANARY") || strings.Contains(string(j), "192.168") || strings.Count(string(j), "\n") != 4 || strings.Contains(string(j), "plainlowercase") {
 		t.Fatalf("journal: %s", j)
 	}
 }

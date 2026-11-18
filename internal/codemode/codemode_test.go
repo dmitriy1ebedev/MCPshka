@@ -38,7 +38,6 @@ func TestRunParallelStoreSpillAndAsk(t *testing.T) {
 	st := NewStore()
 	h := host()
 	h.Store = st
-	h.Ask = func(_ context.Context, q, d, m string) (string, error) { return q + "|" + d + m, nil }
 	r, err := Run(context.Background(), Input{Script: "const r = mcp.all([['double', {x: 1}], ['double', {x: 2}], ['fs_write', {}]]); store.set('a', r.map(x => x.ok ? x.value.v : null)); return r.length"}, h)
 	if err == nil && r.Error == "" {
 		t.Fatalf("denied tool inside mcp.all must stop the script: %+v", r)
@@ -46,10 +45,6 @@ func TestRunParallelStoreSpillAndAsk(t *testing.T) {
 	r, _ = Run(context.Background(), Input{Script: "const r = mcp.all([['double', {x: 1}], ['double', {x: 2}]]); store.set('a', r.map(x => x.value.v)); return r.filter(x => x.ok).length"}, h)
 	if r.Error != "" || r.Result != float64(2) || len(r.Calls) != 2 {
 		t.Fatalf("all: %+v", r)
-	}
-	r, _ = Run(context.Background(), Input{Script: "return store.get('a').reduce((s, v) => s + v, 0) + ':' + llm.ask('sum', {n: 1})"}, h)
-	if r.Error != "" || r.Result != "6:sum|{\"n\":1}" {
-		t.Fatalf("store/ask: %+v", r)
 	}
 	r, _ = Run(context.Background(), Input{Script: "return 'x'.repeat(70000)"}, h)
 	if r.Error != "" || r.Spill == nil || r.Spill.Bytes < 70000 || len(r.Spill.Preview) != previewBytes {

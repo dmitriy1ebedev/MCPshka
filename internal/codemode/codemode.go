@@ -19,11 +19,12 @@ import (
 	"time"
 
 	"github.com/dop251/goja"
+	"mcpshka/internal/llmgateway"
 )
 
 type Input struct {
-	Script         string `json:"script" jsonschema:"JavaScript body; return the result. mcp.call(name, args) returns the tool's output object or throws; mcp.all([[name, args], ...]) runs calls in parallel and returns [{ok, value} | {ok:false, error}]; store.set(key, v)/store.get(key)/store.keys() keep values between code_run calls (2 h); llm.ask(question, data, {model}) asks a cheap outside model (FreeLLMAPI) after the secret filter — ask several models for a quorum; console.log(...) is kept. A result over 64 KiB is saved as store 'spill:N' with a preview. Example: const s = mcp.call('git_status', {path: '/root/repos/lane'}); return s.branch"`
-	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"1..60, default 20"`
+	Script         string `json:"script" jsonschema:"JavaScript body; return the result. mcp.call(name, args) returns the tool's output object or throws; mcp.all([[name, args], ...]) runs calls in parallel and returns [{ok, value} | {ok:false, error}]; store.set(key, v)/store.get(key)/store.keys() keep values between code_run calls (2 h); llm.models() lists models and cached health; llm.ask(question, data, {model, timeout_seconds, budget_seconds}) returns {text, model, redactions, redaction_types}; llm.compare(question, data, {count:3}) returns distinct answers for controller comparison; llm.scope(card, project, root) checks repository scope; console.log(...) is kept. A result over 64 KiB is saved as store 'spill:N' with a preview. Example: const s = mcp.call('git_status', {path: '/root/repos/lane'}); return s.branch"`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"1..600, default 20; set >=180 for LLM failover, >=300 for comparison"`
 	MaxCalls       int    `json:"max_calls,omitempty" jsonschema:"1..50 tool calls, default 20"`
 }
 
@@ -57,8 +58,8 @@ type Host struct {
 	Invoke  func(ctx context.Context, name string, args map[string]any) (any, error)
 	// Store keeps values between runs; nil disables store.* and spilling.
 	Store *Store
-	// Ask reaches the outside model (llmgateway); nil makes llm.ask throw.
-	Ask func(ctx context.Context, question, data, model string) (string, error)
+	// LLM reaches only the configured, filtered outside gateway.
+	LLM *llmgateway.Gateway
 }
 
 const (
@@ -83,7 +84,7 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 	if strings.TrimSpace(in.Script) == "" || len(in.Script) > maxScript {
 		return out, fmt.Errorf("script must be 1..%d bytes", maxScript)
 	}
-	timeout := time.Duration(clamp(in.TimeoutSeconds, 1, 60, 20)) * time.Second
+	timeout := time.Duration(clamp(in.TimeoutSeconds, 1, 600, 20)) * time.Second
 	maxCalls := clamp(in.MaxCalls, 1, 50, 20)
 	select {
 	case slot <- struct{}{}:
@@ -199,37 +200,7 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 		_ = st.Set("del", func(key string) bool { host.Store.Delete(key); return true })
 		_ = vm.Set("store", st)
 	}
-	llm := vm.NewObject()
-	_ = llm.Set("ask", func(question string, data goja.Value, opts map[string]any) string {
-		if len(out.Calls) >= maxCalls {
-			panic(vm.NewGoError(fmt.Errorf("LIMIT: more than %d calls", maxCalls)))
-		}
-		if host.Ask == nil {
-			panic(vm.NewGoError(errors.New("LLM_UNAVAILABLE: no outside model configured")))
-		}
-		text := ""
-		if data != nil && !goja.IsUndefined(data) && !goja.IsNull(data) {
-			if s, ok := data.Export().(string); ok {
-				text = s
-			} else {
-				raw, _ := json.Marshal(data.Export())
-				text = string(raw)
-			}
-		}
-		model, _ := opts["model"].(string)
-		start := time.Now()
-		reply, err := host.Ask(ctx, question, text, model)
-		c := Call{Tool: "llm.ask", MS: time.Since(start).Milliseconds()}
-		if err != nil {
-			c.Error = err.Error()[:min(len(err.Error()), 300)]
-		}
-		out.Calls = append(out.Calls, c)
-		if err != nil {
-			panic(vm.NewGoError(err))
-		}
-		return reply
-	})
-	_ = vm.Set("llm", llm)
+	bindLLM(ctx, vm, host.LLM, &out, maxCalls)
 
 	stop := watchHeap(ctx, vm)
 	defer stop()
