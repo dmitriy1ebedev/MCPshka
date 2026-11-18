@@ -33,15 +33,9 @@ func registerCodeRun(r *toolRegistry) {
 
 func (r *toolRegistry) codeRun(ctx context.Context, in CodeRunInput) (CodeRunResult, error) {
 	return codemode.Run(ctx, in, codemode.Host{
-		Store: codemode.Shared,
-		LLM:   llmgateway.Shared,
-		AsyncLLM: func(ctx context.Context, run func(context.Context) (any, error)) (any, error) {
-			if r.receipts == nil {
-				return nil, errors.New("LLM job manager unavailable")
-			}
-			job, err := r.receipts.StartLLM(ctx, run)
-			return map[string]any{"job": job, "next": "job_wait, then job_output"}, err
-		},
+		Store:    codemode.Shared,
+		LLM:      llmgateway.Shared,
+		AsyncLLM: r.receipts.AsyncLLM,
 		Allowed: func(name string) bool {
 			if name == "code_run" || name == "tool_invoke" {
 				return false

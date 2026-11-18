@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"mcpshka/internal/executor"
+	"mcpshka/internal/transientheal"
 )
 
 // Executor permits whose owner is provably gone (older than an hour, no live
@@ -83,7 +84,8 @@ func runExecutorSelfHeal(ctx context.Context, args []string) ([]byte, error) {
 func selfHealStalePermitsWorker() (SelfHealStalePermitsResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
-	reset := resetFailedTransientUnits(ctx)
+	cfg, _ := LoadConfig("")
+	reset := transientheal.ResetFailed(ctx, cfg.DockerRestart)
 	preview, err := executor.PreviewStalePermitsAuthority(ctx)
 	if err != nil {
 		return SelfHealStalePermitsResult{}, err

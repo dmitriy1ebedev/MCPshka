@@ -136,24 +136,12 @@ func diagRelease(ctx context.Context, res *DiagReleaseResult) error {
 	}
 	built := map[string]string{}
 	for _, name := range []string{"diag", "diagd"} {
-		source, sha, err := ciartifact.Resolve(diagReleaseRepo, res.Commit, "out/distributed/"+name)
-		if err != nil {
-			return fmt.Errorf("verified external CI artifact %s unavailable: forge_ci provider=distributed mode=wait path=%s commit=%s", name, diagReleaseRepo, res.Commit)
-		}
-		raw, err := os.ReadFile(source)
-		if err != nil {
-			return err
-		}
 		out := filepath.Join(work, name)
-		if err = os.WriteFile(out, raw, 0755); err != nil {
-			return err
-		}
-		if fileSHA(out) != sha {
-			return errors.New("external CI artifact changed during copy: SHA-256 mismatch")
+		if err := ciartifact.CopyVerified(diagReleaseRepo, res.Commit, "out/distributed/"+name, out); err != nil {
+			return fmt.Errorf("verified external CI artifact %s unavailable (%v): forge_ci provider=distributed mode=wait path=%s commit=%s", name, err, diagReleaseRepo, res.Commit)
 		}
 		built[name] = out
 	}
-
 	if err := os.Chmod(work, 0o755); err != nil {
 		return err
 	}

@@ -98,6 +98,28 @@ func atomic(path string, raw []byte) error {
 	}
 	return os.Rename(f.Name(), path)
 }
+
+// CopyVerified writes the verified artifact rel of commit to dst (0755) and
+// checks its SHA-256 again after the copy, so a swap mid-copy is caught.
+func CopyVerified(root, commit, rel, dst string) error {
+	src, want, e := Resolve(root, commit, rel)
+	if e != nil {
+		return e
+	}
+	raw, e := os.ReadFile(src)
+	if e == nil {
+		e = os.WriteFile(dst, raw, 0o755)
+	}
+	if e != nil {
+		return e
+	}
+	got, e := os.ReadFile(dst)
+	if h := sha256.Sum256(got); e != nil || hex.EncodeToString(h[:]) != want {
+		return errors.New("external CI artifact changed during copy: SHA-256 mismatch")
+	}
+	return nil
+}
+
 func Resolve(root, commit, rel string) (string, string, error) {
 	dir, e := directory(root, commit)
 	if e != nil {

@@ -1,4 +1,7 @@
-package rootbroker
+// Package transientheal resets the failure bookkeeping of proved idle
+// transient units MCPshka itself started (release units, systemd-run jobs,
+// scopes of managed containers); every other failed unit stays for a human.
+package transientheal
 
 import (
 	"context"
@@ -33,13 +36,14 @@ func ownFailedTransient(unit string, props map[string]string, dockerScopes map[s
 	return strings.Contains(props["ExecStart"], "path=/usr/local/libexec/mcpshka-broker ;") || strings.Contains(props["ExecStart"], "path=/usr/local/bin/mcpshka ;")
 }
 
-// Reset only failure bookkeeping of proved idle, owned transient units.
+// ResetFailed resets only failure bookkeeping of proved idle, owned transient
+// units; managed names the containers whose scopes are ours.
 // The original unit journals remain available; each reset gets a broker log.
-func resetFailedTransientUnits(parent context.Context) int {
+func ResetFailed(parent context.Context, managed []string) int {
 	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	scopes := map[string]bool{}
-	if cfg, e := LoadConfig(""); e == nil {
+	if len(managed) > 0 {
 		if raw, e := dockerapi.Get(ctx, "/containers/json?all=1"); e == nil {
 			var cs []struct {
 				ID    string `json:"Id"`
@@ -48,7 +52,7 @@ func resetFailedTransientUnits(parent context.Context) int {
 			if json.Unmarshal(raw, &cs) == nil {
 				for _, c := range cs {
 					for _, name := range c.Names {
-						if slices.Contains(cfg.DockerRestart, strings.TrimPrefix(name, "/")) {
+						if slices.Contains(managed, strings.TrimPrefix(name, "/")) {
 							scopes["docker-"+c.ID+".scope"] = true
 						}
 					}

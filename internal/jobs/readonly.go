@@ -12,6 +12,16 @@ const llmOutputLimit = 1 << 20
 
 // StartLLM keeps prompts in memory and returns a normal, bounded job receipt.
 // Only the gateway callback may run here; this is not an interpreter launcher.
+// AsyncLLM is code_run's hook: it starts run as an LLM job and hands back
+// the job with the next step; a nil manager refuses instead of panicking.
+func (m *Manager) AsyncLLM(ctx context.Context, run func(context.Context) (any, error)) (any, error) {
+	if m == nil {
+		return nil, errors.New("LLM job manager unavailable")
+	}
+	job, err := m.StartLLM(ctx, run)
+	return map[string]any{"job": job, "next": "job_wait, then job_output"}, err
+}
+
 func (m *Manager) StartLLM(parent context.Context, run func(context.Context) (any, error)) (Snapshot, error) {
 	m.mu.Lock()
 	for _, j := range m.jobs {
