@@ -84,12 +84,24 @@ func (m *Manager) StoreReceipt(command string, args []string, workdir, output st
 	if m.closing {
 		return Snapshot{}, errors.New("job manager is shutting down")
 	}
-	m.seq++
-	id := strconv.FormatInt(time.Now().UnixMilli(), 36) + "-" + strconv.FormatUint(m.seq, 36)
-	dir := filepath.Join(m.root, id)
-	if err := os.Mkdir(dir, 0700); err != nil {
-		return Snapshot{}, err
+	var id, dir string
+	for attempt := 0; ; attempt++ {
+		if attempt >= 1024 {
+			return Snapshot{}, errors.New("receipt ID collision budget exhausted")
+		}
+		m.seq++
+		id = strconv.FormatInt(time.Now().UnixMilli(), 36) + "-" + strconv.FormatUint(m.seq, 36)
+		dir = filepath.Join(m.root, id)
+		err := os.Mkdir(dir, 0700)
+		if os.IsExist(err) {
+			continue
+		}
+		if err != nil {
+			return Snapshot{}, err
+		}
+		break
 	}
+
 	stdout, stderr := filepath.Join(dir, "stdout.log"), filepath.Join(dir, "stderr.log")
 	if err := os.WriteFile(stdout, []byte(output), 0600); err != nil {
 		_ = os.RemoveAll(dir)

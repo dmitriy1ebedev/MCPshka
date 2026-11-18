@@ -16,16 +16,23 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 )
 
+var pinnedToolchain = regexp.MustCompile(`^go[0-9]+\.[0-9]+\.[0-9]+$`)
+
 func command(ctx context.Context, dir, name string, args ...string) ([]byte, error) {
 	c := exec.CommandContext(ctx, name, args...)
 	c.Dir = dir
-	c.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN=local", "GOFLAGS=-mod=readonly -buildvcs=false")
+	toolchain := "local"
+	if pinnedToolchain.MatchString(os.Getenv("GOTOOLCHAIN")) {
+		toolchain = os.Getenv("GOTOOLCHAIN")
+	}
+	c.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN="+toolchain, "GOFLAGS=-mod=readonly -buildvcs=false")
 	// CLI jobs may have no home; retain an explicit sealed-worker cache.
 	if os.Geteuid() == 0 || os.Geteuid() == 994 && os.Getenv("GOCACHE") == "" {
 		c.Env = append(c.Env, "HOME=/var/lib/mcpshka", "GOPATH=/var/lib/mcpshka/go", "GOCACHE=/var/lib/mcpshka/.cache/go-build")
@@ -112,12 +119,17 @@ func inventory(ctx context.Context, dir string) ([]string, map[string]int, map[s
 		return nil, nil, nil, e
 	}
 	packages := strings.Fields(string(raw))
+	moduleRaw, e := command(ctx, dir, "go", "list", "-m")
+	if e != nil {
+		return nil, nil, nil, e
+	}
+	module := strings.TrimSpace(string(moduleRaw))
 	counts := map[string]int{}
 	for _, pkg := range packages {
-		if !pkgRE.MatchString(pkg) {
+		if !pkgRE.MatchString(pkg) || pkg != module && !strings.HasPrefix(pkg, module+"/") {
 			return nil, nil, nil, errors.New("unexpected package")
 		}
-		rel := strings.TrimPrefix(pkg, "mcpshka")
+		rel := strings.TrimPrefix(pkg, module)
 		rel = strings.TrimPrefix(rel, "/")
 		entries, _ := filepath.Glob(filepath.Join(dir, rel, "*_test.go"))
 		for _, name := range entries {
@@ -136,6 +148,9 @@ func inventory(ctx context.Context, dir string) ([]string, map[string]int, map[s
 		Weights map[string]float64 `json:"weights"`
 	}
 	b, e := os.ReadFile(filepath.Join(dir, "packaging/ci/plan.json"))
+	if os.IsNotExist(e) && module != "mcpshka" {
+		return packages, counts, nil, nil
+	}
 	if e != nil {
 		return nil, nil, nil, e
 	}
@@ -235,7 +250,7 @@ func LoadPlan(ctx context.Context, repo, commit string) (Plan, error) {
 	if e != nil {
 		return Plan{}, e
 	}
-	return NewPlan(commit, tree, snap, packages, weights, counts, 3)
+	return NewPlan(commit, tree, snap, packages, weights, counts, len(Sites))
 }
 func Ref(p Plan) string { return "mcpshka-distributed/" + p.Commit }
 func identity(ctx context.Context, dir string) (string, string, string, error) {

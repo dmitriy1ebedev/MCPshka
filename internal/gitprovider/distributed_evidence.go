@@ -18,6 +18,9 @@ func DistributedEvidenceProviders(repo string) []distributedci.Provider {
 	for _, p := range out {
 		p.(*CIProvider).Client.token = func(site Site) (string, error) {
 			path := "/var/lib/mcpshka/" + string(site) + "/api_token"
+			if site == SourceCraft {
+				path = "/var/lib/mcpshka/sourcecraft/token"
+			}
 			fd, e := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 			if e != nil {
 				return "", errors.New("CI credential unavailable")

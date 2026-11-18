@@ -176,7 +176,15 @@ func (m *Manager) loadExisting() error {
 		if s.State == Running || s.State == Queued || s.State == Cancelling {
 			s.State = Unknown
 			s.Error = "mcpshka restarted while job was active: outcome and process ownership require reconciliation"
-			s.FinishedAt = time.Time{}
+			if s.Command == "mcpshka-llm" {
+				s.State = Failed
+				s.ResourcesReleased = true
+				s.Error = "read-only LLM worker interrupted by restart; request again"
+				s.FinishedAt = time.Now().UTC()
+			}
+			if s.State == Unknown {
+				s.FinishedAt = time.Time{}
+			}
 			if err := m.persist(s); err != nil {
 				return err
 			}

@@ -12,7 +12,16 @@ on:
       filter:
         branches: ["mcpshka-snapshots/**"]
 
+    - workflows: [distributed]
+      filter:
+        branches: ["mcpshka-distributed/**/shard-*"]
+
 workflows:
+  distributed:
+    settings:
+      max_cube_duration: 50m
+    tasks:
+      - distributed-shard
   complement:
     settings:
       max_cube_duration: 30m
@@ -45,6 +54,36 @@ tasks:
           - git config --global --add safe.directory "$PWD"
           - printf '{"schema":"mcpshka.forge-report/v1","site":"sourcecraft","commit":"%s","tree":"%s","ref":"%s","checks":{"race":"success","amd64":"success"}}\n' "$SOURCECRAFT_COMMIT_SHA" "$(git rev-parse HEAD^{tree})" "$SOURCECRAFT_COMMIT_REF" > report.json
           - cat report.json
+        artifacts:
+          paths:
+            - report.json
+
+  - name: distributed-shard
+    cubes:
+      - name: identity
+        image: cr.yandex/mirror/golang:1.23.5-bullseye
+        env:
+          GOTOOLCHAIN: go1.26.0
+        script:
+          - sh packaging/ci/release_shard.sh prepare
+          - python3 -m venv /tmp/mcpshka-ci-python
+          - /tmp/mcpshka-ci-python/bin/pip install --disable-pip-version-check -r packaging/native/requirements-cloud.txt
+          - go mod download
+          - runuser -u ci -- env PATH="/tmp/mcpshka-ci-python/bin:$PATH" HOME=/home/ci GOTOOLCHAIN=go1.26.0 SOURCECRAFT_COMMIT_REF="$SOURCECRAFT_COMMIT_REF" go run ./cmd/ci-shard sourcecraft-start
+        artifacts:
+          paths:
+            - report.json
+      - name: shard
+        needs: ["identity"]
+        image: cr.yandex/mirror/golang:1.23.5-bullseye
+        env:
+          GOTOOLCHAIN: go1.26.0
+        script:
+          - sh packaging/ci/release_shard.sh prepare
+          - python3 -m venv /tmp/mcpshka-ci-python
+          - /tmp/mcpshka-ci-python/bin/pip install --disable-pip-version-check -r packaging/native/requirements-cloud.txt
+          - go mod download
+          - runuser -u ci -- env PATH="/tmp/mcpshka-ci-python/bin:$PATH" HOME=/home/ci GOTOOLCHAIN=go1.26.0 SOURCECRAFT_COMMIT_REF="$SOURCECRAFT_COMMIT_REF" go run ./cmd/ci-shard sourcecraft
         artifacts:
           paths:
             - report.json

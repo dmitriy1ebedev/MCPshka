@@ -54,6 +54,9 @@ func readProfile(path string) (Profile, error) {
 }
 
 func validateProfile(profile Profile) error {
+	if profile.CI != nil && (profile.CI.Provider != "distributed" || !profile.CI.ExternalOnly) {
+		return errors.New("CI profile requires distributed external_only")
+	}
 	if profile.Schema != SchemaV1 {
 		return fmt.Errorf("unsupported profile schema %q", profile.Schema)
 	}
@@ -219,6 +222,10 @@ func validCommand(value string) bool {
 
 func cloneProfile(in Profile) Profile {
 	out := in
+	if in.CI != nil {
+		c := *in.CI
+		out.CI = &c
+	}
 	out.Match.Markers = append([]string(nil), in.Match.Markers...)
 	out.Workflows = make(map[string]Workflow, len(in.Workflows))
 	for name, workflow := range in.Workflows {

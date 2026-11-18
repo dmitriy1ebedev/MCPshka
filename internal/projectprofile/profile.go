@@ -46,6 +46,7 @@ type Workflow struct {
 }
 
 type Profile struct {
+	CI          *CI                 `json:"ci,omitempty"`
 	Schema      string              `json:"schema"`
 	Name        string              `json:"name"`
 	Description string              `json:"description,omitempty"`
@@ -92,7 +93,7 @@ func New(p *policy.Policy) *Service {
 	return &Service{
 		policy:   p,
 		projects: project.New(p),
-		builtins: []Profile{diagProfile(), mcpshkaProfile()},
+		builtins: []Profile{diagProfile(), laneProfile(), mcpshkaProfile()},
 	}
 }
 

@@ -1,0 +1,112 @@
+package jobs
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"time"
+)
+
+const llmOutputLimit = 1 << 20
+
+// StartLLM keeps prompts in memory and returns a normal, bounded job receipt.
+// Only the gateway callback may run here; this is not an interpreter launcher.
+func (m *Manager) StartLLM(parent context.Context, run func(context.Context) (any, error)) (Snapshot, error) {
+	m.mu.Lock()
+	for _, j := range m.jobs {
+		if j.Command == "mcpshka-llm" && !isTerminal(j.State) {
+			m.mu.Unlock()
+			return Snapshot{}, errors.New("BUSY: LLM job already running")
+		}
+	}
+	// Reserve capacity across receipt creation as well.
+	if m.llmStarting {
+		m.mu.Unlock()
+		return Snapshot{}, errors.New("BUSY: LLM job starting")
+	}
+	m.llmStarting = true
+	m.mu.Unlock()
+	defer func() { m.mu.Lock(); m.llmStarting = false; m.mu.Unlock() }()
+	if len(m.policy.AllowedWorkdirs) == 0 {
+		return Snapshot{}, errors.New("LLM job requires an allowed workdir")
+	}
+	s, e := m.StoreReceipt("mcpshka-llm", nil, m.policy.AllowedWorkdirs[0], "")
+	if e != nil {
+		return s, e
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 600*time.Second)
+	m.mu.Lock()
+	if m.closing {
+		m.mu.Unlock()
+		cancel()
+		return Snapshot{}, errors.New("job manager closing")
+	}
+	j := m.jobs[s.ID]
+	j.State = Running
+	j.FinishedAt = time.Time{}
+	j.TimeoutSeconds = 600
+	j.OutputLimitBytes = llmOutputLimit
+	j.done = make(chan struct{})
+	j.cancelReadOnly = cancel
+	s = snapshot(j)
+	if e = m.persist(s); e != nil {
+		j.State = Failed
+		close(j.done)
+		m.mu.Unlock()
+		cancel()
+		return Snapshot{}, e
+	}
+	m.mu.Unlock()
+	go func() {
+		defer cancel()
+		var value any
+		var err error
+		func() {
+			defer func() {
+				if recover() != nil {
+					err = errors.New("LLM worker failed")
+				}
+			}()
+			value, err = run(ctx)
+		}()
+		raw, marshalErr := json.Marshal(value)
+		if err == nil {
+			err = marshalErr
+		}
+		if len(raw) > llmOutputLimit {
+			err = errors.New("LLM result exceeds output limit")
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		j.State = Done
+		code := 0
+		if err != nil {
+			j.State = Failed
+			code = 1
+			raw = []byte(`{"error":"LLM job failed; inspect gateway health"}`)
+		}
+		if ctx.Err() != nil {
+			j.State = Cancelled
+			code = 1
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				j.State = TimedOut
+			}
+		}
+		if e := os.WriteFile(j.stdoutPath, raw, 0600); e != nil {
+			j.State = Failed
+			code = 1
+			j.Error = "cannot save LLM result"
+		}
+		j.ExitCode = &code
+		j.OutputStoredBytes = int64(len(raw))
+		j.FinishedAt = time.Now().UTC()
+		j.ResourcesReleased = true
+		j.cancelReadOnly = nil
+		if e := m.persist(snapshot(j)); e != nil {
+			j.Error = "cannot persist LLM completion"
+		}
+		close(j.done)
+	}()
+	return s, nil
+}

@@ -1,6 +1,7 @@
 package jobs
 
 import (
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -76,6 +77,7 @@ type StartOptions struct {
 }
 
 type Job struct {
+	cancelReadOnly      context.CancelFunc
 	SessionOwner        string `json:"session_owner,omitempty"`
 	input               *os.File
 	inputMu             sync.Mutex
@@ -183,6 +185,7 @@ type Output struct {
 }
 
 type Manager struct {
+	llmStarting         bool
 	heavyQueue          heavyqueue.Queue
 	cacheMaintenance    bool
 	external            ExternalRuntime
@@ -379,6 +382,13 @@ func (m *Manager) Cancel(id string) (Snapshot, error) {
 		s, e := m.observeExternal(j, true)
 		m.mu.Unlock()
 		return s, e
+	}
+	if j.cancelReadOnly != nil {
+		j.cancelReadOnly()
+		j.State = Cancelling
+		s := snapshot(j)
+		m.mu.Unlock()
+		return s, nil
 	}
 	if j.State == Unknown {
 		m.mu.Unlock()

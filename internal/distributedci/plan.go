@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -18,9 +19,9 @@ const Schema = "mcpshka.distributed-ci/v1"
 var ErrDispatchUnknown = errors.New("CI dispatch outcome unknown; reconcile receipt")
 var ErrEvidence = errors.New("untrusted distributed evidence rejected")
 
-var Sites = []string{"github", "gitverse", "moshub"}
+var Sites = []string{"github", "gitverse", "moshub", "sourcecraft"}
 var shaRE = regexp.MustCompile("^[a-f0-9]{40}$")
-var pkgRE = regexp.MustCompile("^mcpshka(?:/[A-Za-z0-9_.-]+)*$")
+var pkgRE = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.-]+)*$")
 
 type Plan struct {
 	Commit   string     `json:"commit"`
@@ -30,17 +31,18 @@ type Plan struct {
 	Shards   [][]string `json:"shards"`
 }
 type Observation struct {
-	Provider       string   `json:"provider"`
-	Shard          int      `json:"shard"`
-	Commit         string   `json:"commit"`
-	Tree           string   `json:"source_tree"`
-	Snapshot       string   `json:"snapshot"`
-	PlanHash       string   `json:"plan_hash"`
-	Packages       []string `json:"packages"`
-	State          string   `json:"state"`
-	FailedPackages []string `json:"failed_packages,omitempty"`
-	Seconds        float64  `json:"seconds"`
-	RunID          int64    `json:"run_id"`
+	Artifacts      []Artifact `json:"artifacts,omitempty"`
+	Provider       string     `json:"provider"`
+	Shard          int        `json:"shard"`
+	Commit         string     `json:"commit"`
+	Tree           string     `json:"source_tree"`
+	Snapshot       string     `json:"snapshot"`
+	PlanHash       string     `json:"plan_hash"`
+	Packages       []string   `json:"packages"`
+	State          string     `json:"state"`
+	FailedPackages []string   `json:"failed_packages,omitempty"`
+	Seconds        float64    `json:"seconds"`
+	RunID          int64      `json:"run_id"`
 }
 type Report struct {
 	Schema   string        `json:"schema"`
@@ -58,7 +60,7 @@ func NewPlan(commit, tree, snapshot string, packages []string, weights map[strin
 	}
 	sort.Strings(p.Packages)
 	for i, s := range p.Packages {
-		if !pkgRE.MatchString(s) || (i > 0 && s == p.Packages[i-1]) {
+		if !pkgRE.MatchString(s) || strings.Contains("/"+s+"/", "/../") || strings.Contains("/"+s+"/", "/./") || (i > 0 && s == p.Packages[i-1]) {
 			return p, errors.New("invalid package inventory")
 		}
 	}
@@ -105,6 +107,14 @@ func Assignment(shard int, day time.Time) []string {
 	return out
 }
 func (p Plan) Check(o Observation) error {
+	seen := map[string]bool{}
+	for _, a := range o.Artifacts {
+		if !ValidArtifact(a) || o.Shard != 0 || o.State != "PASS" || seen[a.Path] {
+			return errors.New("invalid CI artifact identity")
+		}
+		seen[a.Path] = true
+	}
+
 	if !slices.Contains(append(slices.Clone(Sites), "module"), o.Provider) || o.Shard < 0 || o.Shard >= len(p.Shards) || o.Commit != p.Commit || o.Tree != p.Tree || o.Snapshot != p.Snapshot || o.PlanHash != p.Hash() || !slices.Equal(o.Packages, p.Shards[o.Shard]) || o.Seconds < 0 || o.Seconds > 6*3600 || math.IsNaN(o.Seconds) || math.IsInf(o.Seconds, 0) || o.RunID <= 0 {
 		return errors.New("untrusted shard identity mismatch")
 	}

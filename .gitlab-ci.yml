@@ -91,3 +91,8 @@ distributed-shard-2:
   extends: .distributed
   rules:
     - if: '$MCPSHKA_DISTRIBUTED == "1" && $CI_SHARD_SHARD == "2"'
+
+distributed-shard-3:
+  extends: .distributed
+  rules:
+    - if: '$MCPSHKA_DISTRIBUTED == "1" && $CI_SHARD_SHARD == "3"'

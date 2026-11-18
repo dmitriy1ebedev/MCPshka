@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -90,6 +91,7 @@ func infraOutput(s string) bool {
 // Worker recomputes the package inventory and plan inside the snapshot. External
 // jobs also verify Git identity; the module worker relies on its sealed manifest.
 func Worker(ctx context.Context, dir string, n int, site, commit, tree, snapshot, hash string, id int64) (Observation, error) {
+	started := time.Now()
 	if site != "module" {
 		c, t, s, e := identity(ctx, dir)
 		if e != nil || c != commit || t != tree || s != snapshot {
@@ -100,10 +102,70 @@ func Worker(ctx context.Context, dir string, n int, site, commit, tree, snapshot
 	if e != nil {
 		return Observation{}, e
 	}
-	p, e := NewPlan(commit, tree, snapshot, packages, weights, counts, 3)
+	p, e := NewPlan(commit, tree, snapshot, packages, weights, counts, len(Sites))
 	if e != nil || p.Hash() != hash || n < 0 || n >= len(p.Shards) {
 		return Observation{}, errors.New("CI shard plan mismatch")
 	}
 	o := RunShard(ctx, dir, p, n, site, id, nil)
+	if o.State == "PASS" {
+		if e := projectChecks(ctx, dir, n); e != nil {
+			if errors.Is(e, ErrInfrastructure) {
+				o.State = "INFRA_FAIL"
+			} else {
+				o.State = "CODE_FAIL"
+				o.FailedPackages = o.Packages
+			}
+		}
+	}
+	if o.State == "PASS" && n == 0 {
+		artifacts, e := buildProject(ctx, dir)
+		if e != nil {
+			if errors.Is(e, ErrInfrastructure) {
+				o.State = "INFRA_FAIL"
+			} else {
+				o.State = "CODE_FAIL"
+				o.FailedPackages = o.Packages
+			}
+		} else {
+			o.Artifacts = artifacts
+		}
+	}
+	o.Seconds = time.Since(started).Seconds()
 	return o, p.Check(o)
+}
+
+// SourceCraftWorker derives the immutable identity locally; no API run fields
+// are trusted as source identity. The result artifact binds the full plan.
+func SourceCraftWorker(ctx context.Context, dir, ref string) (Observation, error) {
+	return sourceCraftWorker(ctx, dir, ref, false)
+}
+func SourceCraftStarted(ctx context.Context, dir, ref string) (Observation, error) {
+	return sourceCraftWorker(ctx, dir, ref, true)
+}
+func sourceCraftWorker(ctx context.Context, dir, ref string, started bool) (Observation, error) {
+	c, t, s, e := identity(ctx, dir)
+	if e != nil {
+		return Observation{}, e
+	}
+	prefix := "mcpshka-distributed/" + c + "/shard-"
+	ref = strings.TrimPrefix(ref, "refs/heads/")
+	if !strings.HasPrefix(ref, prefix) {
+		return Observation{}, errors.New("invalid shard ref")
+	}
+	n, e := strconv.Atoi(strings.TrimPrefix(ref, prefix))
+	if e != nil {
+		return Observation{}, e
+	}
+	packages, counts, weights, e := inventory(ctx, dir)
+	if e != nil {
+		return Observation{}, e
+	}
+	p, e := NewPlan(c, t, s, packages, weights, counts, len(Sites))
+	if e != nil || n < 0 || n >= len(p.Shards) {
+		return Observation{}, errors.New("invalid shard")
+	}
+	if started {
+		return Observation{Provider: "sourcecraft", Shard: n, Commit: c, Tree: t, Snapshot: s, PlanHash: p.Hash(), Packages: p.Shards[n], State: "RUNNING", RunID: 1}, nil
+	}
+	return Worker(ctx, dir, n, "sourcecraft", c, t, s, p.Hash(), 1)
 }

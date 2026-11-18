@@ -16,12 +16,18 @@ class DistributedWorkflows(unittest.TestCase):
    self.assertFalse(data["concurrency"]["cancel-in-progress"])
  def test_moshub_runs_exactly_one_shard_and_preserves_runner_rules(self):
   data=yaml.safe_load((ROOT/".gitlab-ci.yml").read_text())
-  for n in range(3):
+  for n in range(4):
    job=data[f"distributed-shard-{n}"]
    self.assertEqual(job["extends"],".distributed")
    self.assertIn(f'$CI_SHARD_SHARD == "{n}"',job["rules"][0]["if"])
    self.assertIn('$MCPSHKA_DISTRIBUTED == "1"',job["rules"][0]["if"])
   self.assertIn("MCPSHKA_RUNNER_TOKEN",data["workflow"]["rules"][0]["if"])
+ def test_sourcecraft_shard_report(self):
+  data=yaml.safe_load((ROOT/".sourcecraft/ci.yaml").read_text())
+  self.assertIn("distributed",data["workflows"])
+  task=next(t for t in data["tasks"] if t["name"]=="distributed-shard")
+  self.assertIn("report.json",task["cubes"][0]["artifacts"]["paths"])
+  self.assertTrue(any("ci-shard sourcecraft" in s for c in task["cubes"] for s in c["script"]))
  def test_offline_image_has_workflow_dependencies(self):
   for rel in ("packaging/moshub/ci-image/Dockerfile","packaging/moshub/ci-image/assemble.sh"):
    text=(ROOT/rel).read_text()

@@ -42,6 +42,9 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 				r.State = "HOLD"
 				return r
 			}
+			if o.State == "QUEUED" && available[site.Name()] == nil {
+				o.State = "INFRA_FAIL"
+			}
 			observed[site.Name()][n] = o
 			r.Attempts = append(r.Attempts, o)
 			if o.State == "CODE_FAIL" {
@@ -67,7 +70,7 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 			continue
 		}
 		for _, site := range Sites {
-			if o, ok := observed[site][n]; ok && (o.State == "RUNNING" || o.State == "QUEUED") {
+			if o, ok := observed[site][n]; ok && (o.State == "RUNNING" || o.State == "QUEUED" && available[site] != nil) {
 				x := o
 				chosen = &x
 				break

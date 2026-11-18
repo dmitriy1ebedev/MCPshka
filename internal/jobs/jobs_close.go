@@ -32,6 +32,11 @@ func (m *Manager) Close(grace time.Duration) (result error) {
 	targets := make([]shutdownTarget, 0)
 	snapshots := make([]Snapshot, 0)
 	for _, j := range m.jobs {
+		if j.cancelReadOnly != nil {
+			j.cancelReadOnly()
+			targets = append(targets, shutdownTarget{id: j.ID, done: j.done})
+			continue
+		}
 		if j.External != nil {
 			if !isTerminal(j.State) {
 				j.State = Unknown

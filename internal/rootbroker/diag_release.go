@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"mcpshka/internal/ciartifact"
 	"mcpshka/internal/diagprovider"
 	"mcpshka/internal/heavyqueue"
 )
@@ -22,7 +23,7 @@ import (
 // diag-release SESSION OWNER COMMIT VERSION installs a DIAG build under the
 // owner's Face ID window (until now DIAG was copied to /usr/local/bin by
 // hand). The root worker takes the commit only if DIAG's main contains it,
-// extracts it with git archive (regular files only), builds offline, smokes
+// checks its declared version and verified external CI artifacts, smokes
 // the new binary as nobody, swaps diag and diagd keeping .previous, restarts
 // diagd and rolls back if the installed pair does not answer. The result is
 // public JSON in diagReleaseResults; diag_release_status reads it.
@@ -31,12 +32,9 @@ var (
 	diagReleaseRepo    = "/root/repos/diag"
 	diagReleaseBin     = "/usr/local/bin"
 	diagReleaseResults = "/var/lib/mcpshka-diag-release"
-	diagReleaseGo      = "/usr/lib/go-1.27/bin/go"
 	diagVersion        = regexp.MustCompile(`^[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,6}(-[0-9A-Za-z.]{1,32})?$`)
 	diagVersionDecl    = regexp.MustCompile(`(?m)^\s*Version\s*=\s*"([^"]+)"`)
 )
-
-const diagModule = "gitverse.ru/dmitriy_1ebedev/diag/internal/version"
 
 func validateDiagInstall(args []string) error {
 	if len(args) != 5 || args[0] != "diag-release" || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" ||
@@ -90,7 +88,7 @@ func RunDiagReleaseWorker(args []string) ([]byte, error) {
 		return nil, errors.New("diag release worker arguments")
 	}
 	res := DiagReleaseResult{Commit: args[0], Version: args[1], Unit: diagprovider.ReleaseUnit(args[1])}
-	// The heavy queue keeps the build off agent tests and other releases.
+	// The existing queue also bounds installation/smoke beside other releases.
 	err := heavyqueue.Host().Run("diag-release", 15*time.Minute, func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 840*time.Second)
 		defer cancel()
@@ -119,10 +117,6 @@ func diagRelease(ctx context.Context, res *DiagReleaseResult) error {
 	if _, err := git("merge-base", "--is-ancestor", res.Commit, "refs/heads/main"); err != nil {
 		return errors.New("commit is not on DIAG main: HOLD")
 	}
-	date, err := git("log", "-1", "--format=%cI", res.Commit)
-	if err != nil {
-		return err
-	}
 	archive, err := git("archive", "--format=tar", res.Commit)
 	if err != nil {
 		return errors.New("git archive failed")
@@ -140,17 +134,26 @@ func diagRelease(ctx context.Context, res *DiagReleaseResult) error {
 	if m := diagVersionDecl.FindSubmatch(decl); err != nil || m == nil || string(m[1]) != res.Version {
 		return fmt.Errorf("commit %s does not declare DIAG version %s: HOLD", res.Commit[:12], res.Version)
 	}
-	ldflags := fmt.Sprintf("-s -w -X %s.Version=%s -X %s.Commit=%s -X %s.Date=%s", diagModule, res.Version, diagModule, res.Commit[:12], diagModule, strings.TrimSpace(string(date)))
-	built := map[string]string{"diag": filepath.Join(work, "diag"), "diagd": filepath.Join(work, "diagd")}
-	for name, out := range built {
-		cmd := exec.CommandContext(ctx, diagReleaseGo, "build", "-trimpath", "-buildvcs=false", "-ldflags", ldflags, "-o", out, "./cmd/"+name)
-		cmd.Dir = src
-		cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + work, "GOCACHE=" + filepath.Join(work, "cache"), "GOPATH=" + filepath.Join(work, "gopath"),
-			"GOPROXY=off", "GOFLAGS=-mod=readonly", "GOTOOLCHAIN=local", "CGO_ENABLED=0", "GOTELEMETRY=off"}
-		if raw, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("build %s failed: %.1024s", name, bytes.TrimSpace(raw))
+	built := map[string]string{}
+	for _, name := range []string{"diag", "diagd"} {
+		source, sha, err := ciartifact.Resolve(diagReleaseRepo, res.Commit, "out/distributed/"+name)
+		if err != nil {
+			return fmt.Errorf("verified external CI artifact %s unavailable: forge_ci provider=distributed mode=wait path=%s commit=%s", name, diagReleaseRepo, res.Commit)
 		}
+		raw, err := os.ReadFile(source)
+		if err != nil {
+			return err
+		}
+		out := filepath.Join(work, name)
+		if err = os.WriteFile(out, raw, 0755); err != nil {
+			return err
+		}
+		if fileSHA(out) != sha {
+			return errors.New("external CI artifact changed during copy: SHA-256 mismatch")
+		}
+		built[name] = out
 	}
+
 	if err := os.Chmod(work, 0o755); err != nil {
 		return err
 	}

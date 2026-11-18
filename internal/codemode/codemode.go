@@ -23,8 +23,8 @@ import (
 )
 
 type Input struct {
-	Script         string `json:"script" jsonschema:"JavaScript body; return the result. mcp.call(name, args) returns the tool's output object or throws; mcp.all([[name, args], ...]) runs calls in parallel and returns [{ok, value} | {ok:false, error}]; store.set(key, v)/store.get(key)/store.keys() keep values between code_run calls (2 h); llm.models() lists models and cached health; llm.ask(question, data, {model, timeout_seconds, budget_seconds}) returns {text, model, redactions, redaction_types}; llm.compare(question, data, {count:3}) returns distinct answers for controller comparison; llm.scope(card, project, root) checks repository scope; console.log(...) is kept. A result over 64 KiB is saved as store 'spill:N' with a preview. Example: const s = mcp.call('git_status', {path: '/root/repos/lane'}); return s.branch"`
-	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"1..600, default 20; set >=180 for LLM failover, >=300 for comparison"`
+	Script         string `json:"script" jsonschema:"JavaScript body; return the result. mcp.call(name, args) returns the tool's output object or throws; mcp.all([[name, args], ...]) runs calls in parallel and returns [{ok, value} | {ok:false, error}]; store.set(key, v)/store.get(key)/store.keys() keep values between code_run calls (2 h); llm.models(), llm.ask(question, data, {model, timeout_seconds, budget_seconds}) and llm.compare(question, data, {count:3}) return background jobs: job_wait then job_output; llm.scope(card, project, root) checks repository scope; console.log(...) is kept. A result over 64 KiB is saved as store 'spill:N' with a preview. Example: const s = mcp.call('git_status', {path: '/root/repos/lane'}); return s.branch"`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"1..600, default 20; LLM calls return background jobs"`
 	MaxCalls       int    `json:"max_calls,omitempty" jsonschema:"1..50 tool calls, default 20"`
 }
 
@@ -59,7 +59,8 @@ type Host struct {
 	// Store keeps values between runs; nil disables store.* and spilling.
 	Store *Store
 	// LLM reaches only the configured, filtered outside gateway.
-	LLM *llmgateway.Gateway
+	LLM      *llmgateway.Gateway
+	AsyncLLM func(context.Context, func(context.Context) (any, error)) (any, error)
 }
 
 const (
@@ -76,6 +77,7 @@ const (
 )
 
 var slot = make(chan struct{}, 1)
+var toolSlots = make(chan struct{}, parallel)
 
 var removed = []string{"ArrayBuffer", "SharedArrayBuffer", "DataView", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array", "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "Atomics", "WebAssembly"}
 
@@ -172,7 +174,13 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 				}
 			}()
 		}
-		wg.Wait()
+		done := make(chan struct{})
+		go func() { wg.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			panic(vm.NewGoError(ctx.Err()))
+		}
 		copy(out.Calls[base:], calls)
 		return vm.ToValue(results)
 	})
@@ -200,7 +208,7 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 		_ = st.Set("del", func(key string) bool { host.Store.Delete(key); return true })
 		_ = vm.Set("store", st)
 	}
-	bindLLM(ctx, vm, host.LLM, &out, maxCalls)
+	bindLLM(ctx, vm, host.LLM, &out, maxCalls, host.AsyncLLM)
 
 	stop := watchHeap(ctx, vm)
 	defer stop()
@@ -248,7 +256,29 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 // timedInvoke calls one tool and normalises its output to JSON values.
 func timedInvoke(ctx context.Context, host Host, name string, args map[string]any) (Call, any) {
 	start := time.Now()
-	res, err := invoke(ctx, host, name, args)
+	type answer struct {
+		value any
+		err   error
+	}
+	done := make(chan answer, 1)
+	select {
+	case toolSlots <- struct{}{}:
+	case <-ctx.Done():
+		return Call{Tool: name, Error: ctx.Err().Error()}, nil
+	}
+	go func() {
+		defer func() { <-toolSlots }()
+		v, e := invoke(ctx, host, name, args)
+		done <- answer{v, e}
+	}()
+	var res any
+	var err error
+	select {
+	case a := <-done:
+		res, err = a.value, a.err
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
 	c := Call{Tool: name, MS: time.Since(start).Milliseconds()}
 	if err != nil {
 		c.Error = err.Error()[:min(len(err.Error()), 300)]

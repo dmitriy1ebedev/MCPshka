@@ -129,3 +129,31 @@ func TestQueuedShardSurvivesRotation(t *testing.T) {
 		t.Fatal("queued shard dispatched twice", r)
 	}
 }
+
+func TestFourSitesReceiveShareAndOfflineQueueReassigns(t *testing.T) {
+	p := fixture(t)
+	p.Shards = append(p.Shards, []string{"mcpshka/e"})
+	p.Packages = append(p.Packages, "mcpshka/e")
+	providers := []Provider{}
+	sites := []*fakeSite{}
+	for _, name := range Sites {
+		f := &fakeSite{name: name}
+		sites = append(sites, f)
+		providers = append(providers, f)
+	}
+	r := Drive(context.Background(), p, providers, time.Now(), true)
+	if len(r.Shards) != 4 || len(Sites) != 4 {
+		t.Fatal(r)
+	}
+	for _, f := range sites {
+		if f.starts != 1 {
+			t.Fatalf("%s received %d shards", f.name, f.starts)
+		}
+	}
+	a := &fakeSite{name: "moshub", down: true, state: "QUEUED"}
+	b := &fakeSite{name: "sourcecraft"}
+	r = Drive(context.Background(), p, []Provider{a, b}, time.Now(), true)
+	if b.starts != 4 {
+		t.Fatal("offline queue stranded shards", r)
+	}
+}

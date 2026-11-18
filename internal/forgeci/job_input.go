@@ -17,8 +17,10 @@ func JobInput(provider, mode, commit, idempotencyKey, leaseToken, path string) (
 		return nil, jobs.StartOptions{}, errors.New("forge_ci requires retry key")
 	}
 	if path != "" && filepath.Clean(path) != Root {
-		if _, err := projectci.RepoName(path); err != nil || provider != "gitverse" || !slices.Contains([]string{"publish", "status", "rerun", "wait"}, mode) || !shaRE.MatchString(commit) {
-			return nil, jobs.StartOptions{}, failure.Rejected("FORGE_CI_INPUT", "forge_ci", "project CI: provider=gitverse, mode=publish|status|rerun|wait, full 40-hex commit, path=/root/repos/<project>; nothing started", err)
+		_, err := projectci.RepoName(path)
+		projectDistributed := provider == "distributed" && slices.Contains([]string{"plan", "publish", "status", "wait"}, mode)
+		if filepath.Clean(path) != path || err != nil || !(projectDistributed || provider == "gitverse" && slices.Contains([]string{"publish", "status", "rerun", "wait"}, mode)) || !shaRE.MatchString(commit) {
+			return nil, jobs.StartOptions{}, failure.Rejected("FORGE_CI_INPUT", "forge_ci", "project CI: DIAG/Lane provider=distributed mode=plan|publish|status|wait; other projects provider=gitverse mode=publish|status|rerun|wait, full 40-hex commit, path=/root/repos/<project>; nothing started", err)
 		}
 		timeout := 5 * time.Minute
 		if mode == "wait" {

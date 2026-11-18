@@ -62,7 +62,7 @@ func TestGetReportsRunningProcessGroupObservation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.Process != nil && got.Process.Alive && got.Process.ProcessCount > 0 && got.Process.LeaderState != "" {
+		if got.Process != nil && got.Process.Alive && got.Process.ProcessCount > 0 && got.Process.LeaderState != "" && got.Process.RSSBytes > 0 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)

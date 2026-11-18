@@ -89,8 +89,11 @@ func main() {
 		if len(os.Args) == 6 {
 			path := os.Args[5]
 			run = func(ctx context.Context, provider, mode, commit string) ([]byte, int, error) {
+				if provider == "distributed" {
+					return forgeci.RunProject(ctx, mode, commit, path)
+				}
 				if provider != "gitverse" {
-					return nil, 2, errors.New("project CI runs on gitverse")
+					return nil, 2, errors.New("project CI runs on distributed or gitverse")
 				}
 				return projectci.Run(ctx, mode, commit, path)
 			}

@@ -59,3 +59,17 @@ func TestDistributedStatusStaysCompactAfterFailover(t *testing.T) {
 		t.Fatal(string(b))
 	}
 }
+
+func TestDistributedProjectJobInput(t *testing.T) {
+	for _, root := range []string{"/root/repos/diag", "/root/repos/lane"} {
+		for _, mode := range []string{"plan", "publish", "status", "wait"} {
+			args, opts, e := JobInput("distributed", mode, strings.Repeat("a", 40), "key", "private-holder", root)
+			if e != nil || len(args) != 5 || args[4] != root || opts.HolderToken != "private-holder" {
+				t.Fatal(args, e)
+			}
+		}
+	}
+	if _, _, e := JobInput("distributed", "publish", strings.Repeat("a", 40), "key", "", "/root/repos/../lane"); e == nil {
+		t.Fatal("unclean project path")
+	}
+}

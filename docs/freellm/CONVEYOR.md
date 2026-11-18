@@ -54,7 +54,7 @@ timeout_seconds=180 (один ответ) или 300 (сравнение с budg
    Если другого репозитория требует текст задания, явно выставить
    requires_other_project=true. Не включать историю карточки и служебные токены.
 2. До чтения контекста и обращения к LLM вызвать:
-   `llm.scope({project, paths, requires_other_project}, "mcpshka", "/root/repos/wt/mcpshka-0163")`.
+   `llm.scope({project, paths, requires_other_project}, "mcpshka", "/root/repos/mcpshka")`.
    Только eligible=true допускает карточку. Иное поле проекта, абсолютный путь
    снаружи root или относительный ../ дают requires_other_project=true и reason.
    PRJ-005 (tabl) и MCP-198 (workflow go2rtc) пропускаются с этой причиной.
@@ -62,12 +62,12 @@ timeout_seconds=180 (один ответ) или 300 (сравнение с budg
    Это проверка метаданных, не замена проверкам путей/lease инструментов записи.
 3. Прочитать минимальные исходники и тесты. Получить каталог; не ограничиваться
    auto и одним угаданным именем.
-4. Вызвать code_run с timeout_seconds=300 и скриптом:
+4. Вызвать code_run с обычным timeout_seconds=20 и скриптом:
 
 ```js
 const selection = llm.scope(
   {project: "mcpshka", paths: ["internal/example/file.go"]},
-  "mcpshka", "/root/repos/wt/mcpshka-0163"
+  "mcpshka", "/root/repos/mcpshka"
 );
 if (!selection.eligible) return {status: "skipped", reason: selection.reason};
 return llm.compare(
@@ -77,7 +77,18 @@ return llm.compare(
 );
 ```
 
-5. Проверить complete, requested, replies и failures. Каждый reply содержит
+5. Начиная с 0.16.4 llm.compare, llm.ask и llm.models сразу возвращают
+   `{job: {id, state, ...}, next: "job_wait, then job_output"}`. Держать `job_wait`
+   для `job.id` до terminal, затем читать JSON через `job_output` (с пагинацией
+   по `next_cursor`). Внутри результата code_run готовых ответов ещё нет.
+   Отмена клиентского code_run не отменяет уже созданный LLM-job; явная
+   отмена — `job_cancel`. Работает один LLM-job одновременно, бюджет до 600 с;
+   после перезапуска незавершённый read-only job получает failed и его можно
+   запросить заново. Тела запросов и исходные ошибки не пишутся в argv/журнал.
+   Это устраняет обрыв клиента MCP на 60 с: увеличивать синхронный timeout
+   code_run до 180–300 с больше не нужно.
+
+   Проверить complete, requested, replies и failures из JSON job_output. Каждый reply содержит
    text, фактическую model (поле ответа провайдера; при его отсутствии — id
    запроса), redactions и redaction_types. Повтор одного фактического model
    не засчитывается за отдельный голос. Неполный набор не называть кворумом.
@@ -96,7 +107,7 @@ return llm.ask("Объясни ошибку", store.get("card-context"),
   {timeout_seconds: 90, budget_seconds: 170});
 ```
 
-Начиная с 0.16.3 llm.ask возвращает объект; прежний текст доступен как .text.
+В JSON завершённого llm.ask текст доступен как .text; объект также содержит модель и статистику редакций.
 
 ## Редакция и первый прогон
 

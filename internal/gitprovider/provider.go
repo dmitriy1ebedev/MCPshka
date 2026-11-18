@@ -22,9 +22,10 @@ import (
 type Site string
 
 const (
-	GitHub   Site = "github"
-	GitVerse Site = "gitverse"
-	MosHub   Site = "moshub"
+	GitHub      Site = "github"
+	GitVerse    Site = "gitverse"
+	MosHub      Site = "moshub"
+	SourceCraft Site = "sourcecraft"
 )
 
 var segmentRE = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
@@ -71,10 +72,11 @@ type Capability struct {
 }
 
 type Client struct {
-	site  Site
-	base  string
-	http  *http.Client
-	token func(Site) (string, error)
+	ciProject string
+	site      Site
+	base      string
+	http      *http.Client
+	token     func(Site) (string, error)
 }
 
 func New(site Site) (*Client, error) {
@@ -86,6 +88,8 @@ func New(site Site) (*Client, error) {
 		base = "https://api.gitverse.ru"
 	case MosHub:
 		base = "https://hub.mos.ru/api/v4"
+	case SourceCraft:
+		base = "https://api.sourcecraft.tech"
 	default:
 		return nil, fmt.Errorf("unknown git provider: %q", site)
 	}
@@ -101,6 +105,8 @@ func tokenFromVault(site Site) (string, error) {
 		filename = "/var/lib/mcpshka/gitverse/api_token"
 	case MosHub:
 		filename = "/var/lib/mcpshka/moshub/api_token"
+	case SourceCraft:
+		filename = "/var/lib/mcpshka/sourcecraft/token"
 	default:
 		return "", errors.New("unsupported credential provider")
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 )
 
 func host() Host {
@@ -72,5 +73,27 @@ func TestStoreEvictsOldestAndExpires(t *testing.T) {
 	s.TTL = 0
 	if _, ok := s.Get("c"); ok {
 		t.Fatal("expire")
+	}
+}
+
+func TestCancelReleasesSlotWhileToolUnwinds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	entered, release := make(chan struct{}), make(chan struct{})
+	defer close(release)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = Run(ctx, Input{Script: `return mcp.call("slow",{});`}, Host{Allowed: func(string) bool { return true }, Invoke: func(context.Context, string, map[string]any) (any, error) { close(entered); <-release; return nil, nil }})
+	}()
+	<-entered
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("cancel retained slot")
+	}
+	out, e := Run(context.Background(), Input{Script: `return 42;`}, Host{})
+	if e != nil || out.Error != "" {
+		t.Fatal(out, e)
 	}
 }

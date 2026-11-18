@@ -32,9 +32,15 @@ type CIProvider struct {
 
 func DistributedProviders(repo string) []distributedci.Provider {
 	out := []distributedci.Provider{}
-	for _, site := range []Site{GitHub, GitVerse, MosHub} {
+	name := filepath.Base(filepath.Clean(repo))
+	// Callers supply the canonical profile root, never a worktree basename.
+	if !validSegment(name) {
+		return out
+	}
+	for _, site := range []Site{GitHub, GitVerse, MosHub, SourceCraft} {
 		c, e := New(site)
 		if e == nil {
+			c.ciProject = name
 			out = append(out, &CIProvider{Client: c, Repo: repo})
 		}
 	}
@@ -42,6 +48,22 @@ func DistributedProviders(repo string) []distributedci.Provider {
 }
 func (p *CIProvider) Name() string { return string(p.Client.site) }
 func (c *Client) ciRoute() string {
+	if c.ciProject != "" && c.ciProject != "mcpshka" {
+		if c.site == MosHub {
+			return "/projects/" + url.PathEscape("lda6994/"+c.ciProject)
+		}
+		owner := "dmitriy1ebedev"
+		if c.site == GitVerse {
+			owner = "dmitriy_1ebedev"
+		}
+		if c.site == SourceCraft {
+			owner = "lda6994"
+		}
+		return "/repos/" + owner + "/" + c.ciProject
+	}
+	if c.site == SourceCraft {
+		return "/repos/lda6994/mcpshka"
+	}
 	if c.site == MosHub {
 		return "/projects/87912"
 	}
@@ -142,6 +164,10 @@ func (c *Client) ciJSON(ctx context.Context, method, path string, payload, out a
 }
 func (p *CIProvider) Probe(ctx context.Context) error {
 	c := p.Client
+	if c.site == SourceCraft {
+		_, e := c.ciRequest(ctx, "GET", c.ciRoute()+"/cicd/runs?page_size=1", nil)
+		return e
+	}
 	if _, e := c.WhoAmI(ctx); e != nil {
 		return e
 	}
@@ -199,6 +225,9 @@ func (p *CIProvider) Probe(ctx context.Context) error {
 	return nil
 }
 func (p *CIProvider) publish(ctx context.Context, plan distributedci.Plan) error {
+	return p.publishRef(ctx, plan, distributedci.Ref(plan))
+}
+func (p *CIProvider) publishRef(ctx context.Context, plan distributedci.Plan, branch string) error {
 	c := p.Client
 	owner := "dmitriy1ebedev"
 	if c.site == GitVerse {
@@ -207,23 +236,39 @@ func (p *CIProvider) publish(ctx context.Context, plan distributedci.Plan) error
 	if c.site == MosHub {
 		owner = "lda6994"
 	}
-	remote, e := remoteURL(c.site, owner, "mcpshka")
+	name := c.ciProject
+	if name == "" {
+		name = "mcpshka"
+	}
+	remote, e := remoteURL(c.site, owner, name)
+	if c.site == SourceCraft {
+		remote, e = "https://git.sourcecraft.dev/lda6994/"+name+".git", nil
+	}
 	if e != nil {
 		return e
+	}
+	if c.ciProject != "" && c.ciProject != "mcpshka" {
+		var visibility struct {
+			Private    bool   `json:"private"`
+			Visibility string `json:"visibility"`
+		}
+		if c.ciJSON(ctx, "GET", c.ciRoute(), nil, &visibility) != nil || !visibility.Private && visibility.Visibility != "private" {
+			return errors.New("project CI requires an existing private repository")
+		}
 	}
 	token, e := c.token(c.site)
 	if e != nil {
 		return e
 	}
 	auth := "Authorization: Bearer " + token
-	if c.site != GitVerse {
+	if c.site != GitVerse && c.site != SourceCraft {
 		user := "x-access-token"
 		if c.site == MosHub {
 			user = "oauth2"
 		}
 		auth = "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+token))
 	}
-	ref := "refs/heads/" + distributedci.Ref(plan)
+	ref := "refs/heads/" + branch
 	probe := func() (string, error) {
 		raw, e := runGit(ctx, p.Repo, auth, "ls-remote", "--heads", remote, ref)
 		if e != nil || raw == "" {
@@ -288,6 +333,31 @@ func (p *CIProvider) publish(ctx context.Context, plan distributedci.Plan) error
 	return nil
 }
 func (p *CIProvider) Start(ctx context.Context, plan distributedci.Plan, n int) error {
+	if p.Client.site == SourceCraft {
+		if e := p.publishRef(ctx, plan, distributedci.Ref(plan)+"/shard-"+strconv.Itoa(n)); e != nil {
+			return e
+		}
+		dir := p.journalDir(plan.Commit)
+		if e := os.MkdirAll(dir, 0700); e != nil {
+			return e
+		}
+		f, e := os.OpenFile(filepath.Join(dir, p.Name()+"-"+strconv.Itoa(n)), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if os.IsExist(e) {
+			return distributedci.ErrDispatchUnknown
+		}
+		if e != nil {
+			return e
+		}
+		_, e = f.WriteString(time.Now().UTC().Format(time.RFC3339Nano))
+		if e == nil {
+			e = f.Sync()
+		}
+		ce := f.Close()
+		if e != nil {
+			return e
+		}
+		return ce
+	}
 	if p.Client.site == GitHub {
 		if p.quotaRemaining < 50 {
 			return errors.New("GitHub free quota reserved by other shards")
@@ -301,7 +371,7 @@ func (p *CIProvider) Start(ctx context.Context, plan distributedci.Plan, n int) 
 		return e
 	}
 	// Reserve before dispatch: a lost response cannot submit the shard twice.
-	dir := filepath.Join(ciJournal, plan.Commit)
+	dir := p.journalDir(plan.Commit)
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return e
 	}
@@ -374,7 +444,11 @@ func (p *CIProvider) Observe(ctx context.Context, plan distributedci.Plan, n int
 	if !p.loaded {
 		p.loaded = true
 		p.cache = map[int]distributedci.Observation{}
-		p.loadErr = p.load(ctx, plan)
+		if p.Client.site == SourceCraft {
+			p.loadErr = p.loadSourceCraft(ctx, plan)
+		} else {
+			p.loadErr = p.load(ctx, plan)
+		}
 	}
 	if p.loadErr != nil {
 		return distributedci.Observation{}, false, p.loadErr
@@ -382,9 +456,9 @@ func (p *CIProvider) Observe(ctx context.Context, plan distributedci.Plan, n int
 	o, ok := p.cache[n]
 	if ok {
 		if o.State == "RUNNING" || o.State == "QUEUED" {
-			if b, e := os.ReadFile(filepath.Join(ciJournal, plan.Commit, p.Name()+"-"+strconv.Itoa(n))); e == nil {
+			if b, e := os.ReadFile(filepath.Join(p.journalDir(plan.Commit), p.Name()+"-"+strconv.Itoa(n))); e == nil {
 				if stamp, e := time.Parse(time.RFC3339Nano, string(b)); e == nil {
-					o.Seconds = max(0, time.Since(stamp).Seconds())
+					o.Seconds = min(6*3600, max(0, time.Since(stamp).Seconds()))
 					limit := 50 * time.Minute
 					if o.State == "QUEUED" {
 						limit = 15 * time.Minute
@@ -397,13 +471,13 @@ func (p *CIProvider) Observe(ctx context.Context, plan distributedci.Plan, n int
 		}
 		return o, true, nil
 	}
-	b, e := os.ReadFile(filepath.Join(ciJournal, plan.Commit, p.Name()+"-"+strconv.Itoa(n)))
+	b, e := os.ReadFile(filepath.Join(p.journalDir(plan.Commit), p.Name()+"-"+strconv.Itoa(n)))
 	if e == nil {
 		stamp, e := time.Parse(time.RFC3339Nano, string(b))
 		if e != nil {
 			return o, false, distributedci.ErrEvidence
 		}
-		o = distributedci.Observation{Provider: p.Name(), Shard: n, Commit: plan.Commit, Tree: plan.Tree, Snapshot: plan.Snapshot, PlanHash: plan.Hash(), Packages: plan.Shards[n], State: "RUNNING", RunID: 1, Seconds: time.Since(stamp).Seconds()}
+		o = distributedci.Observation{Provider: p.Name(), Shard: n, Commit: plan.Commit, Tree: plan.Tree, Snapshot: plan.Snapshot, PlanHash: plan.Hash(), Packages: plan.Shards[n], State: "QUEUED", RunID: 1, Seconds: min(6*3600, max(0, time.Since(stamp).Seconds()))}
 		if time.Since(stamp) > 15*time.Minute {
 			o.State = "INFRA_FAIL"
 		}
@@ -569,4 +643,11 @@ func CIInfraLog(raw []byte) bool {
 		}
 	}
 	return false
+}
+
+func (p *CIProvider) journalDir(commit string) string {
+	if p.Client.ciProject != "" && p.Client.ciProject != "mcpshka" {
+		return filepath.Join(ciJournal, p.Client.ciProject, commit)
+	}
+	return filepath.Join(ciJournal, commit)
 }

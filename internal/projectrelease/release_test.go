@@ -174,3 +174,24 @@ func TestRecipeIsStrict(t *testing.T) {
 		t.Errorf("any project: %v %v", args, err)
 	}
 }
+
+func TestReleaseUnitStatePropertyOrder(t *testing.T) {
+	for _, raw := range []string{"Result=success\nActiveState=activating\n", "ActiveState=activating\nResult=success\n"} {
+		out := reconcileUnit(Result{State: "RUNNING"}, []byte(raw))
+		if out.State != "RUNNING" {
+			t.Fatal(out)
+		}
+	}
+	stale := reconcileUnit(Result{State: "FAILED", Error: "previous attempt", FinishedAt: "old"}, []byte("Result=success\nActiveState=activating"))
+	if stale.State != "RUNNING" || stale.Error != "" {
+		t.Fatal(stale)
+	}
+	out := reconcileUnit(Result{State: "RUNNING"}, []byte("ActiveState=failed\nResult=timeout"))
+	if out.State != "FAILED" {
+		t.Fatal(out)
+	}
+	out = reconcileUnit(Result{State: "RUNNING"}, nil)
+	if out.State != "RUNNING" {
+		t.Fatal("unknown is not failure", out)
+	}
+}

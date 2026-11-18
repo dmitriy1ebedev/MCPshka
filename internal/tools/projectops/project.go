@@ -9,6 +9,7 @@ import (
 	"mcpshka/internal/budget"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/evidence"
+	"mcpshka/internal/forgeci"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
@@ -161,6 +162,9 @@ func Register(add func(tooldef.Def), d Deps) {
 			Managed          bool
 		}{in.Path, in.Workflow, in.TimeoutSeconds, in.OutputLimitBytes, in.Managed}
 		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "project_run", payload, func() (ProjectRunResult, error) {
+			if c := profiles.CIFor(in.Path); c != nil && c.ExternalOnly && (in.Workflow == "test" || in.Workflow == "build" || in.Workflow == "package" || in.Workflow == "check" || in.Workflow == "lint") {
+				return ProjectRunResult{}, fmt.Errorf("external-only CI profile: forge_ci provider=distributed mode=wait path=%s commit=<HEAD>; H96 only installs verified artifacts", in.Path)
+			}
 			if in.Managed {
 				return StartManagedWorkflow(manager, leases, deploys, profiles, in)
 			}
@@ -207,6 +211,10 @@ func Register(add func(tooldef.Def), d Deps) {
 			Local            bool
 		}{in.Packages, in.Run, in.Path, in.TimeoutSeconds, in.OutputLimitBytes, d.Digest(in.LeaseToken), in.Local}
 		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "project_test", payload, func() (ProjectTestResult, error) {
+			if c := profiles.CIFor(in.Path); c != nil && c.ExternalOnly {
+				job, root, err := distributedProjectJob(manager, git, in.Path, in.IdempotencyKey, in.LeaseToken)
+				return ProjectTestResult{Plan: project.TestPlan{Root: root, Kind: "distributed", Command: forgeci.Command, Reason: "profile requires four-site CI; H96 install only"}, Job: job}, err
+			}
 			plan, err := projects.PlanTargetedTest(in.Path, in.Packages, in.Run)
 			if len(in.Packages) == 0 && in.Run == "" {
 				// An onboarded repository's own test workflow wins over marker guesses.
@@ -276,6 +284,10 @@ func Register(add func(tooldef.Def), d Deps) {
 			LeaseTokenSHA256 string
 		}{in.Path, in.TimeoutSeconds, in.OutputLimitBytes, d.Digest(in.LeaseToken)}
 		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "project_build", payload, func() (ProjectBuildResult, error) {
+			if c := profiles.CIFor(in.Path); c != nil && c.ExternalOnly {
+				job, root, err := distributedProjectJob(manager, git, in.Path, in.IdempotencyKey, in.LeaseToken)
+				return ProjectBuildResult{Plan: project.BuildPlan{Root: root, Kind: "distributed", Command: forgeci.Command, Reason: "profile requires remote build and SHA-256 artifacts"}, Job: job}, err
+			}
 			plan, err := projects.PlanBuild(in.Path)
 			// The profile's build workflow wins over marker guesses: DIAG's
 			// Makefile made it `make` (privileged) and blocked P11 (BUG-20261023-69).
@@ -390,4 +402,24 @@ type Deps struct {
 	Digest                 func(string) string
 	RecordProductionSource func(context.Context, *mcp.CallToolRequest, ProjectVerifyInput, *verify.Result)
 	RecordGate             func(string, string, bool, evidence.Inputs, string, string)
+}
+
+func distributedProjectJob(manager *jobs.Manager, git *gitops.Service, path, key, token string) (jobs.Snapshot, string, error) {
+	s, e := git.Status(path, 4096)
+	if e != nil {
+		return jobs.Snapshot{}, path, e
+	}
+	if s.TrackedDirty || s.Truncated {
+		return jobs.Snapshot{}, s.Root, errors.New("distributed CI requires committed HEAD")
+	}
+	head, e := git.Revision(s.Root)
+	if e != nil {
+		return jobs.Snapshot{}, s.Root, e
+	}
+	args, opts, e := forgeci.JobInput("distributed", "wait", head, key, token, s.Root)
+	if e != nil {
+		return jobs.Snapshot{}, s.Root, e
+	}
+	j, e := manager.StartWithOptions(forgeci.Command, args, s.Root, opts)
+	return j, s.Root, e
 }

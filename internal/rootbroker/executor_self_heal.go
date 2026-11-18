@@ -29,8 +29,9 @@ const (
 
 // SelfHealStalePermitsResult is what one automatic pass did.
 type SelfHealStalePermitsResult struct {
-	Reconciled int `json:"reconciled"`
-	Skipped    int `json:"skipped"`
+	Reconciled  int `json:"reconciled"`
+	Skipped     int `json:"skipped"`
+	ResetFailed int `json:"reset_failed"`
 }
 
 var selfHealGate struct {
@@ -82,11 +83,12 @@ func runExecutorSelfHeal(ctx context.Context, args []string) ([]byte, error) {
 func selfHealStalePermitsWorker() (SelfHealStalePermitsResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
+	reset := resetFailedTransientUnits(ctx)
 	preview, err := executor.PreviewStalePermitsAuthority(ctx)
 	if err != nil {
 		return SelfHealStalePermitsResult{}, err
 	}
-	out := SelfHealStalePermitsResult{Skipped: preview.Skipped}
+	out := SelfHealStalePermitsResult{Skipped: preview.Skipped, ResetFailed: reset}
 	if len(preview.Plan.Permits) == 0 {
 		return out, nil
 	}

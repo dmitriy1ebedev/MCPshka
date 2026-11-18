@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"time"
 
+	"mcpshka/internal/policy"
+	"mcpshka/internal/projectprofile"
 	"mcpshka/internal/unitbus"
 )
 
@@ -170,6 +172,12 @@ func (w *worker) release(ctx context.Context) {
 	if err != nil {
 		w.refuse("REFUSED", err.Error())
 		return
+	}
+	if c := projectprofile.New(policy.Default()).CIFor(w.root); c != nil && c.ExternalOnly {
+		if err := externalRecipe(recipe); err != nil {
+			w.refuse("REFUSED", err.Error())
+			return
+		}
 	}
 	res.RecipeSHA256 = Digest(raw)
 	if pin, err := os.ReadFile(pinPath(res.Project)); err != nil || strings.TrimSpace(string(pin)) != res.RecipeSHA256 {
@@ -358,14 +366,8 @@ func Status(ctx context.Context, in StatusInput) (Result, error) {
 	}
 	show, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if raw, err := unitbus.Output(show, "show", "--property=ActiveState,Result", "--value", out.Unit+".service"); err == nil {
-		out.UnitState = strings.Join(strings.Fields(string(raw)), "/")
-		if strings.HasPrefix(out.UnitState, "activ") && out.State == "NOT_STARTED" {
-			out.State = "STARTED"
-		}
-	}
-	if out.State == "RUNNING" && !strings.HasPrefix(out.UnitState, "activ") {
-		out.State, out.Error = "FAILED", "the worker unit ended without a result (killed or timed out): check the step's real effect before another release"
+	if raw, err := unitbus.Output(show, "show", "--property=ActiveState,Result", out.Unit+".service"); err == nil {
+		out = reconcileUnit(out, raw)
 	}
 	if out.State == "NOT_STARTED" {
 		root := filepath.Join(ReposRoot, name)
@@ -384,4 +386,27 @@ func Status(ctx context.Context, in StatusInput) (Result, error) {
 		}
 	}
 	return out, nil
+}
+
+// Named properties avoid relying on systemctl's property output order.
+func reconcileUnit(out Result, raw []byte) Result {
+	props := map[string]string{}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			props[k] = v
+		}
+	}
+	active := props["ActiveState"]
+	out.UnitState = active + "/" + props["Result"]
+	switch active {
+	case "active", "activating", "reloading", "deactivating":
+		out.State = "RUNNING"
+		out.Error = ""
+	case "failed", "inactive":
+		if out.State == "RUNNING" || out.State == "STARTED" {
+			out.State = "FAILED"
+			out.Error = "the worker unit ended without a result: check the step's real effect before another release"
+		}
+	}
+	return out
 }

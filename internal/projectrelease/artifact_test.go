@@ -33,3 +33,18 @@ func TestMissingRecipeArtifactRunsNoCommand(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalRecipeRequiresReadyArtifact(t *testing.T) {
+	good := Recipe{Steps: []Step{{Name: "install", Argv: []string{"/usr/bin/install", "-m", "0755", "{artifact:out/distributed/diag}", "/usr/local/bin/diag"}}}}
+	if e := externalRecipe(good); e != nil {
+		t.Fatal(e)
+	}
+	bad := good
+	bad.Steps = append([]Step{{Name: "build", Argv: []string{"/usr/bin/make", "build"}}}, good.Steps...)
+	if externalRecipe(bad) == nil {
+		t.Fatal("host compilation allowed")
+	}
+	if externalRecipe(Recipe{Steps: []Step{{Name: "install", Argv: []string{"/usr/bin/install", "build/diag", "/usr/local/bin/diag"}}}}) == nil {
+		t.Fatal("unverified local artifact allowed")
+	}
+}

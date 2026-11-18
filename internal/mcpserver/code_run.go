@@ -22,7 +22,7 @@ func registerCodeRun(r *toolRegistry) {
 	closed := false
 	tool := &mcp.Tool{
 		Name:        "code_run",
-		Description: "Code Mode: run one short JavaScript that chains READ-ONLY MCPshka tools and returns only the final value — many calls, one round trip, intermediate results stay out of the chat. mcp.call(name, args) → output (throws on error); mcp.all([[name, args], …]) — parallel reads; store.set/get/keys — values kept between code_run calls (2 h), so fetch once and filter later; llm.models() lists configured FreeLLMAPI models with cached health/errors; llm.ask(question, data, {model, timeout_seconds, budget_seconds}) returns {text, model, redactions, redaction_types} with probes and failover; llm.compare(question, data, {count:3}) returns distinct answers for controller comparison; llm.scope(card, project, root) skips other repositories; a result over 64 KiB is saved as store 'spill:N' with a preview. Mutating tools are refused (POLICY_DENIED): call those directly. Limits: timeout_seconds up to 600 s (default 20; use 180 for LLM, 300 for comparison), 50 calls, no network/fs/shell. Schemas: tool_resolve.",
+		Description: "Code Mode: run one short JavaScript that chains READ-ONLY MCPshka tools and returns only the final value — many calls, one round trip, intermediate results stay out of the chat. mcp.call(name, args) → output (throws on error); mcp.all([[name, args], …]) — parallel reads; store.set/get/keys — values kept between code_run calls (2 h), so fetch once and filter later; llm.models() starts a model catalog job; llm.ask(question, data, {model, timeout_seconds, budget_seconds}) starts a job returning {text, model, redactions, redaction_types}; llm.compare(question, data, {count:3}) starts a comparison job; llm.scope(card, project, root) skips other repositories; a result over 64 KiB is saved as store 'spill:N' with a preview. Mutating tools are refused (POLICY_DENIED): call those directly. LLM calls return a background job; use job_wait then job_output for its JSON result. Limits: timeout_seconds up to 600 s (default 20; LLM runs in its own bounded job), 50 calls, no network/fs/shell. Schemas: tool_resolve.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}
 	addTool(r, tool, func(ctx context.Context, req *mcp.CallToolRequest, in CodeRunInput) (*mcp.CallToolResult, CodeRunResult, error) {
@@ -35,6 +35,13 @@ func (r *toolRegistry) codeRun(ctx context.Context, in CodeRunInput) (CodeRunRes
 	return codemode.Run(ctx, in, codemode.Host{
 		Store: codemode.Shared,
 		LLM:   llmgateway.Shared,
+		AsyncLLM: func(ctx context.Context, run func(context.Context) (any, error)) (any, error) {
+			if r.receipts == nil {
+				return nil, errors.New("LLM job manager unavailable")
+			}
+			job, err := r.receipts.StartLLM(ctx, run)
+			return map[string]any{"job": job, "next": "job_wait, then job_output"}, err
+		},
 		Allowed: func(name string) bool {
 			if name == "code_run" || name == "tool_invoke" {
 				return false

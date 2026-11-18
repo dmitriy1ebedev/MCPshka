@@ -26,7 +26,7 @@ func TestLoadPlanUsesCommittedInventory(t *testing.T) {
 	}
 	put("go.mod", "module mcpshka\ngo 1.26\n")
 	put("packaging/ci/plan.json", "{\"weights\":{}}")
-	for _, pkg := range []string{"a", "b", "c"} {
+	for _, pkg := range []string{"a", "b", "c", "d"} {
 		put(pkg+"/main.go", "package "+pkg+"\n")
 	}
 	git := func(args ...string) string {
@@ -50,7 +50,7 @@ func TestLoadPlanUsesCommittedInventory(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if len(p.Packages) != 3 {
+	if len(p.Packages) != 4 {
 		t.Fatal("dirty package entered plan", p.Packages)
 	}
 }

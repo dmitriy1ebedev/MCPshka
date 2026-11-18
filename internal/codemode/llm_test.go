@@ -67,3 +67,17 @@ func TestExtendedCodeRunBudget(t *testing.T) {
 		t.Fatalf("%+v %v", result, err)
 	}
 }
+
+func TestLLMCompareReturnsBackgroundHandle(t *testing.T) {
+	h := host()
+	h.LLM = &llmgateway.Gateway{}
+	started := false
+	h.AsyncLLM = func(ctx context.Context, run func(context.Context) (any, error)) (any, error) {
+		started = true
+		return map[string]any{"job": map[string]any{"id": "llm-fixture", "state": "running"}}, nil
+	}
+	out, e := Run(context.Background(), Input{Script: `return llm.compare("review","public").job.id;`}, h)
+	if e != nil || out.Error != "" || out.Result != "llm-fixture" || !started {
+		t.Fatal(out, e)
+	}
+}

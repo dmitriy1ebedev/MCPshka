@@ -88,6 +88,9 @@ func Advance(ctx context.Context, d Dependencies, in Input) (Result, error) {
 		return out, err
 	}
 	root := resolved.Root
+	if c := d.Profiles.CIFor(root); c != nil && c.ExternalOnly {
+		return out, fmt.Errorf("external-only CI profile: forge_ci provider=distributed mode=wait path=%s commit=<HEAD>; install SHA-256 verified CI artifacts", root)
+	}
 	status, err := d.Git.Status(root, 16384)
 	if err != nil {
 		return out, err
