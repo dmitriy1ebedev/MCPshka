@@ -97,10 +97,11 @@ type Job struct {
 }
 
 type state struct {
-	Version int      `json:"version"`
-	Tokens  []token  `json:"tokens,omitempty"`
-	Runners []Runner `json:"runners,omitempty"`
-	Jobs    []Job    `json:"jobs,omitempty"`
+	Version     int         `json:"version"`
+	CloudBudget CloudBudget `json:"cloud_budget"`
+	Tokens      []token     `json:"tokens,omitempty"`
+	Runners     []Runner    `json:"runners,omitempty"`
+	Jobs        []Job       `json:"jobs,omitempty"`
 }
 
 // Hub is the durable runner registry and job queue (one JSON file, 0600).
@@ -172,6 +173,11 @@ func (h *Hub) save(s state) error {
 func (h *Hub) update(fn func(*state) error) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	lock, err := h.lockDisk()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
 	s, err := h.load()
 	if err != nil {
 		return err
@@ -434,16 +440,31 @@ func find(s *state, id string) *Job {
 // Enqueue adds a job whose bundle is already at BundlePath(job.ID).
 func (h *Hub) Enqueue(j Job) (Job, error) {
 	j.State, j.Created, j.Trust = Queued, h.Now(), "UNTRUSTED"
+	createdID := j.ID
 	err := h.update(func(s *state) error {
-		s.Jobs = append(s.Jobs, j)
-		if len(s.Jobs) > maxJobs {
-			for _, old := range s.Jobs[:len(s.Jobs)-maxJobs] {
-				_ = os.Remove(h.BundlePath(old.ID))
+		for _, old := range s.Jobs {
+			if j.KeyHash != "" && old.KeyHash == j.KeyHash {
+				if old.Project != j.Project || old.Commit != j.Commit || old.Kind != j.Kind || !slices.Equal(old.Argv, j.Argv) {
+					return errors.New("runner retry payload conflict")
+				}
+				j = old
+				return nil
 			}
-			s.Jobs = s.Jobs[len(s.Jobs)-maxJobs:]
 		}
+		for len(s.Jobs) >= maxJobs {
+			n := slices.IndexFunc(s.Jobs, func(old Job) bool { return old.State == Done || old.State == Failed || old.State == NoRunner })
+			if n < 0 {
+				return errors.New("runner queue full; active jobs preserved")
+			}
+			_ = os.Remove(h.BundlePath(s.Jobs[n].ID))
+			s.Jobs = append(s.Jobs[:n], s.Jobs[n+1:]...)
+		}
+		s.Jobs = append(s.Jobs, j)
 		return nil
 	})
+	if createdID != j.ID || err != nil {
+		_ = os.Remove(h.BundlePath(createdID))
+	}
 	if err == nil {
 		h.notify()
 	}
@@ -537,7 +558,7 @@ func (h *Hub) Fit(needs string) string {
 	var lack []string
 	live := 0
 	for _, r := range rs {
-		if r.Disabled || h.Now().Sub(r.LastSeen) > 15*time.Minute {
+		if r.Disabled || h.Now().Sub(r.LastSeen) > 2*time.Minute {
 			continue
 		}
 		live++

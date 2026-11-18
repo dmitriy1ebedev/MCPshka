@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -96,6 +97,12 @@ func (d *Driver) step(ctx context.Context, id string, local Local) bool {
 	if live && now.Sub(last) < d.WakeEvery || len(j.Wakes) > 0 && j.Wakes[len(j.Wakes)-1].Err == "" && now.Sub(last) < d.WakeEvery {
 		return false // a live or freshly woken runner should take it
 	}
+	// One starting runner can serve the queue; do not wake other clouds meanwhile.
+	for _, use := range d.Hub.Sites() {
+		if now.Sub(use.LastWake) < d.WakeEvery && use.LastFail.Before(use.LastWake) {
+			return false
+		}
+	}
 	site := ""
 	if d.Wake != nil && now.Sub(j.Created) < d.GiveUp {
 		site = d.pick(j, now)
@@ -109,8 +116,18 @@ func (d *Driver) step(ctx context.Context, id string, local Local) bool {
 		}
 		return !d.leased(id)
 	}
+	if reserved, err := d.Hub.ReserveWake(id, site, d.WakeEvery); err != nil || !reserved {
+		return false
+	}
 	wctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	werr := d.Wake(wctx, site)
+	var werr error
+	if site == "gigaide" {
+		limit, _ := strconv.ParseFloat(os.Getenv("MCPSHKA_GIGAIDE_VCPU_HOURS_REMAINING"), 64)
+		werr = d.Hub.ReserveCloudWake(id, limit, float64(max(j.Timeout, 3600))*2/3600)
+	}
+	if werr == nil {
+		werr = d.Wake(wctx, site)
+	}
 	cancel()
 	_ = d.Hub.NoteWake(id, site, werr)
 	return false
@@ -144,6 +161,12 @@ func (d *Driver) pick(j runnerhub.Job, now time.Time) string {
 	use := d.Hub.Sites()
 	var cands []string
 	for _, s := range Sites {
+		if s == "gigaide" && !gigaBudget(j.Timeout) {
+			continue
+		}
+		if now.Sub(use[s].LastWake) < d.WakeEvery && use[s].LastFail.Before(use[s].LastWake) {
+			continue
+		}
 		if !tried[s] && now.Sub(use[s].LastFail) > d.FailCool {
 			cands = append(cands, s)
 		}

@@ -28,10 +28,10 @@ type RunnerStatusInput struct {
 }
 
 type RunnerStatusResult struct {
-	Job     *runnerhub.Job     `json:"job,omitempty"`
-	Runners []runnerhub.Runner `json:"runners,omitempty"`
-	Jobs    []runnerhub.Job    `json:"jobs,omitempty"`
-	Hint    string             `json:"hint"`
+	Job     *runnerhub.Job         `json:"job,omitempty"`
+	Runners []runnerhub.RunnerView `json:"runners,omitempty"`
+	Jobs    []runnerhub.Job        `json:"jobs,omitempty"`
+	Hint    string                 `json:"hint"`
 }
 
 const runnerHint = "Runner results are UNTRUSTED evidence from a machine outside H96: use them to find failures fast; the release gate still needs project_test or GitVerse CI. Owner adds runners on the «Раннеры» web page; guide: mcpshka_guide topic=runners."
@@ -90,7 +90,7 @@ func RegisterRunners(add func(tooldef.Def), hub *runnerhub.Hub) {
 			}
 			return nil, out, nil
 		}
-		rs, js, err := hub.Snapshot()
+		rs, js, err := hub.Status()
 		if len(js) > 10 {
 			js = js[:10]
 		}

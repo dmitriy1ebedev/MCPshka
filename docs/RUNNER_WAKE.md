@@ -37,3 +37,22 @@ GitHub/GitVerse запускают `runner.yml`, MosHub — отдельный j
 Контракты: [GitHub dispatch](https://docs.github.com/en/rest/actions/workflows),
 [GitLab pipeline](https://docs.gitlab.com/api/pipelines/),
 [VS Code automatic tasks](https://code.visualstudio.com/docs/debugtest/tasks).
+
+## Авторежим 0.16.5
+
+Offbox выбирает живой раннер; если подходящего нет, будит площадки по живости
+и давности использования. GitVerse с waiting/cancelled и MosHub без online
+appsechub-раннера не получают новые задания. При недоступности CI очередь
+доходит до GigaIDE. `postStartCommand` запускает `.devcontainer/start-runner.sh`;
+блокировка агента не даёт повторному пробуждению создать второй процесс.
+
+Для автоматической GigaIDE-побудки нужен наблюдённый остаток бесплатного бюджета
+`MCPSHKA_GIGAIDE_VCPU_HOURS_REMAINING`. Резервируется время ограниченной сессии
+(два vCPU, минимум час); неизвестный или недостаточный остаток запрещает
+побудку. Резерв и одна незавершённая побудка сохраняются между процессами.
+Регистрацию, online/offline и последнюю задачу показывают runner_status и MOTD.
+
+Проверка 18.11: GitVerse API доступен, но последние запуски только waiting
+и мгновенные cancelled; подтверждения исчерпания квоты нет. MosHub API
+доступен, последний наблюдаемый pipeline 95602 от 12.11 завершился failed;
+одного этого статуса недостаточно для вывода о причине или квоте.

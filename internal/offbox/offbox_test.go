@@ -54,6 +54,7 @@ func TestNoRunnerNoWakerFallsBackAtOnce(t *testing.T) {
 
 // Sites are woken one by one, a refusal moves on at once, H96 is last.
 func TestWakesSitesInTurnThenH96(t *testing.T) {
+	t.Setenv("MCPSHKA_GIGAIDE_VCPU_HOURS_REMAINING", "20")
 	d, c, j := testDriver(t)
 	var woke []string
 	d.Wake = func(_ context.Context, site string) error {

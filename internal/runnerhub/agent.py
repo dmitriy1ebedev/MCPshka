@@ -13,7 +13,7 @@ The key is kept in ~/.mcpshka-runner.json (0600) or --conf; /runner/setup
 installs everything with one line and keeps the key in the IDE workspace. Ctrl+C stops it; a job it
 was running goes back to the MCPshka queue by itself after the lease ends.
 """
-import argparse, io, json, os, platform, shutil, signal, socket, subprocess
+import argparse, fcntl, io, json, os, platform, shutil, signal, socket, subprocess
 import re, sys, tarfile, tempfile, threading, time, urllib.error, urllib.request, zipfile
 
 CONF = os.path.expanduser("~/.mcpshka-runner.json")
@@ -204,6 +204,12 @@ def main():
                     help="exit after MIN minutes without jobs so a cloud IDE can sleep and save its free hours (0 = never)")
     a = ap.parse_args()
     conf_path = a.conf
+    lock = open(conf_path + ".lock", "a")
+    os.chmod(conf_path + ".lock", 0o600)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return  # postStartCommand and the IDE terminal may start together
     set_home(conf_path)
     base = a.url.rstrip("/")
     conf = {}
