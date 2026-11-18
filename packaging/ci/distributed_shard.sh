@@ -3,6 +3,11 @@
 set -eu
 site=$1
 command -v go >/dev/null || { echo "CI infrastructure: Go toolchain missing from PATH"; exit 2; }
+: "${CI_SHARD:?CI infrastructure: not passed}" "${CI_SOURCE_COMMIT:?CI infrastructure: not passed}" \
+  "${CI_SOURCE_TREE:?CI infrastructure: not passed}" "${CI_SNAPSHOT:?CI infrastructure: not passed}" \
+  "${CI_PLAN_HASH:?CI infrastructure: not passed}" "${CI_RUN_ID:?CI infrastructure: not passed}"
+: "${GITHUB_WORKSPACE:=$(pwd)}"
+export GITHUB_WORKSPACE
 if [ "$site" = moshub ]; then
   account=moshub
   git --no-lazy-fetch version >/dev/null || { echo "CI infrastructure: Git 2.44+ missing"; exit 2; }

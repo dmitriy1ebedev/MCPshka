@@ -43,5 +43,11 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Vet and test only the assigned packages
-        # sudo resets PATH to secure_path: keep setup-go's toolchain visible.
-        run: sudo -E env "PATH=$PATH" sh packaging/ci/distributed_shard.sh github
+        # sudo resets PATH (secure_path) and drops GITHUB_*/CI_* variables:
+        # pass exactly what the shard needs.
+        run: >-
+          sudo env "PATH=$PATH" "GITHUB_WORKSPACE=$GITHUB_WORKSPACE"
+          "CI_SHARD=$CI_SHARD" "CI_SOURCE_COMMIT=$CI_SOURCE_COMMIT"
+          "CI_SOURCE_TREE=$CI_SOURCE_TREE" "CI_SNAPSHOT=$CI_SNAPSHOT"
+          "CI_PLAN_HASH=$CI_PLAN_HASH" "CI_RUN_ID=$CI_RUN_ID"
+          sh packaging/ci/distributed_shard.sh github
