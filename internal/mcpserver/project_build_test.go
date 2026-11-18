@@ -15,6 +15,7 @@ import (
 	"mcpshka/internal/filesystem"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
+	"mcpshka/internal/projectprofile"
 )
 
 func TestProjectBuildToolStartsAndCompletesBoundedGoBuild(t *testing.T) {
@@ -134,8 +135,21 @@ func TestEnvironment(t *testing.T) {
 	if err := os.Symlink(strings.TrimSpace(string(cache)), filepath.Join(cacheDir, "go-build")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(root, ".mcpshka"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	profile := `{"schema":"mcpshka.project-profile/v1","name":"external-fixture","match":{"module":"fixture.test","markers":["go.mod"]},"ci":{"provider":"distributed","external_only":true},"workflows":{"test":{"command":"go","args":["test","./..."],"timeout_seconds":80,"output_limit_bytes":1048576}}}`
+	if err := os.WriteFile(filepath.Join(root, ".mcpshka/profile.json"), []byte(profile), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := projectprofile.New(p).Resolve(root); err != nil {
+		t.Fatal("fixture profile:", err)
+	}
+	if ci := projectprofile.New(p).CIFor(root); ci == nil || !ci.ExternalOnly {
+		t.Fatal("external-only fixture profile was not resolved")
+	}
 	client := uploadClient(t, manager, "test-runner", "operator")
-	res, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "project_test", Arguments: map[string]any{"path": root, "timeout_seconds": 80, "idempotency_key": "go-test-storage", "packages": []string{"./..."}, "run": "^TestEnvironment$"}})
+	res, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "project_test", Arguments: map[string]any{"path": root, "timeout_seconds": 80, "idempotency_key": "go-test-storage", "local": true, "packages": []string{"./..."}, "run": "^TestEnvironment$"}})
 	if err != nil || res.IsError {
 		t.Fatalf("project_test: %+v %v", res, err)
 	}
@@ -147,7 +161,7 @@ func TestEnvironment(t *testing.T) {
 	if strings.Join(out.Plan.Args, " ") != "test -timeout=0 -p 1 -run ^TestEnvironment$ ./..." {
 		t.Fatalf("filters lost: %+v", out.Plan)
 	}
-	conflict, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "project_test", Arguments: map[string]any{"path": root, "timeout_seconds": 80, "idempotency_key": "go-test-storage", "packages": []string{"./..."}, "run": "Other"}})
+	conflict, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "project_test", Arguments: map[string]any{"path": root, "timeout_seconds": 80, "idempotency_key": "go-test-storage", "local": true, "packages": []string{"./..."}, "run": "Other"}})
 	if err != nil || !conflict.IsError {
 		t.Fatalf("changed filters replayed: %+v %v", conflict, err)
 	}

@@ -46,6 +46,7 @@ func replayable(c mutationContract) mutationContract {
 }
 
 var Contracts = map[string]mutationContract{
+	"lane":                              contract("lane_status", "lane", "idempotency_key"),
 	"phase_checkpoint_record":           contract("phase_gate", "phase_gate", "idempotency_key"),
 	"project_release":                   contract("project_release_status", "project_release_status", "idempotency_key"),
 	"roadmap_close":                     contract("roadmap_next", "roadmap_next", "idempotency_key"),
@@ -128,6 +129,8 @@ var Contracts = map[string]mutationContract{
 	"fs_mkdir":                          contract("fs_stat", "fs_mkdir", "idempotency_key"),
 	"ps_kill":                           contract("ps_list", "ps_list", "idempotency_key"),
 	"exec_start":                        contract("job_status", "job_cancel", "idempotency_key"),
+	"fixes_night":                       contract("job_status", "fixes_review", "idempotency_key"),
+	"fixes_review":                      contract("git_status", "fixes_review", "idempotency_key"),
 	"runner_task":                       contract("runner_status", "runner_status", "idempotency_key"),
 	"job_cancel":                        contract("job_status", "job_cancel", "job_id"),
 	"fs_patch":                          contract("fs_read", "fs_patch", "idempotency_key"),
@@ -178,6 +181,7 @@ var Contracts = map[string]mutationContract{
 	"docker_terminal_open":              contract("docker_terminal_status", "APPROVAL_REQUIRED", "idempotency_key"),
 	"docker_terminal_io":                contract("docker_terminal_status", "bounded_expiry", "idempotency_key"),
 	"service_user_migrate":              contract("control_path_status", "APPROVAL_REQUIRED", "idempotency_key"),
+	"project_artifact_cleanup":          contract("git_status", "project_artifact_cleanup", "idempotency_key"),
 	"project_cleanup_candidates":        contract("state_status", "APPROVAL_REQUIRED", "idempotency_key"),
 	"codex_task_submit":                 contract("codex_task_status", "codex_task_cancel", "idempotency_key"),
 	"codex_session_create":              contract("codex_session_creation_status", "codex_session_creation_status", "idempotency_key"),

@@ -6,7 +6,8 @@ package toolcontract
 
 // openWorld tools reach services outside H96.
 var openWorldTools = map[string]bool{
-	"agent_task": true, "browser_run": true, "browser_screenshot": true, "cloud_agent_task": true, "cloud_agent_poll": true,
+	"fixes_night": true,
+	"agent_task":  true, "browser_run": true, "browser_screenshot": true, "cloud_agent_task": true, "cloud_agent_poll": true,
 	"cloud_agent_observe": true, "cloud_fanin": true, "forge_ci": true, "git_provider_change": true, "git_provider_push": true,
 	"integration_publish_main": true, "integration_ship": true, "runner_task": true, "storage_backup": true, "storage_connect": true,
 	"storage_upload": true, "storage_download": true, "storage_move": true, "storage_mkdir": true, "storage_trash": true,
@@ -16,6 +17,7 @@ var openWorldTools = map[string]bool{
 // additive tools only add commits, records, test runs or leases: nothing an
 // owner loses (an idempotency key makes a retry the same call).
 var additiveTools = map[string]bool{
+	"fixes_night": true, "fixes_review": true,
 	"project_commit": true, "project_test": true, "project_build": true, "project_worktree": true,
 	"project_lease_acquire": true, "project_lease_heartbeat": true, "project_lease_release": true, "project_lease_resume": true,
 	"phase_checkpoint_record": true, "roadmap_close": true, "issue_create": true, "issue_update": true, "issue_accept": true,

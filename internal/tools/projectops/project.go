@@ -27,6 +27,7 @@ import (
 )
 
 func Register(add func(tooldef.Def), d Deps) {
+	registerArtifactCleanup(add, d)
 	manager := d.Manager
 	git := d.Git
 	projects := d.Projects
@@ -211,7 +212,7 @@ func Register(add func(tooldef.Def), d Deps) {
 			Local            bool
 		}{in.Packages, in.Run, in.Path, in.TimeoutSeconds, in.OutputLimitBytes, d.Digest(in.LeaseToken), in.Local}
 		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "project_test", payload, func() (ProjectTestResult, error) {
-			if c := profiles.CIFor(in.Path); c != nil && c.ExternalOnly {
+			if c := profiles.CIFor(in.Path); c != nil && c.ExternalOnly && !in.Local {
 				job, root, err := distributedProjectJob(manager, git, in.Path, in.IdempotencyKey, in.LeaseToken)
 				return ProjectTestResult{Plan: project.TestPlan{Root: root, Kind: "distributed", Command: forgeci.Command, Reason: "profile requires four-site CI; H96 install only"}, Job: job}, err
 			}
