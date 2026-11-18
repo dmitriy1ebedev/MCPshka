@@ -6,6 +6,8 @@ import (
 	"errors"
 	"os"
 	"time"
+
+	"mcpshka/internal/llmgateway"
 )
 
 const llmOutputLimit = 1 << 20
@@ -103,7 +105,9 @@ func (m *Manager) startNative(parent context.Context, command string, seconds in
 		if err != nil {
 			j.State = Failed
 			code = 1
-			raw = []byte(`{"error":"LLM job failed; inspect gateway health"}`)
+			// The real reason (redacted), not a guess: NIGHT_NOT_QUIET read as a
+			// gateway failure on 18.11 (MCP-231).
+			raw, _ = json.Marshal(map[string]string{"error": llmgateway.Redact(err.Error()).Text})
 		}
 		if ctx.Err() != nil {
 			j.State = Cancelled

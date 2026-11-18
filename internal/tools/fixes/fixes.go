@@ -23,8 +23,9 @@ import (
 )
 
 type NightInput struct {
-	Mode           string `json:"mode,omitempty" jsonschema:"manual only; merging requires morning fixes_review."`
-	IdempotencyKey string `json:"idempotency_key"`
+	Mode           string   `json:"mode,omitempty" jsonschema:"manual (default): owner's run, any time of day; merging still requires fixes_review."`
+	Cards          []string `json:"cards,omitempty" jsonschema:"Only these card ids (e.g. MCP-230); empty = all open P1-P3."`
+	IdempotencyKey string   `json:"idempotency_key"`
 }
 type ReviewInput struct {
 	Action         string   `json:"action" jsonschema:"list, accept or reject. Accept cherry-picks the green batch into an existing clean release worktree; never main."`
@@ -40,11 +41,11 @@ func Register(add func(tooldef.Def), m *jobs.Manager, g *gitops.Service, leases 
 		Compare: func(ctx context.Context, data string) (llmgateway.Comparison, error) {
 			return llmgateway.Shared.Compare(ctx, "freellm-night", freellm.PatchSystem, data, llmgateway.Options{Count: 3, BudgetSeconds: 300})
 		}}
-	add(tooldef.New(&mcp.Tool{Name: "fixes_night", Description: "Night FreeLLM conveyor on quiet H96: all open P1-P3 mcpshka/lane/diag cards, recurring failures first within priority. Plan then bounded patch steps in fix/<card> worktrees; project_test receipts. Green branches wait for morning fixes_review. No host mutations or automatic merge. Background job; job_wait/job_output.", Annotations: &mcp.ToolAnnotations{OpenWorldHint: boolPtr(true), DestructiveHint: boolPtr(false)}}, func(ctx context.Context, req *mcp.CallToolRequest, in NightInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+	add(tooldef.New(&mcp.Tool{Name: "fixes_night", Description: "FreeLLM conveyor, any time on the owner's call (the automatic run is nightly on quiet H96): open P1-P3 mcpshka/lane/diag cards or the given cards, recurring failures first within priority. Plan then bounded patch steps in fix/<card> worktrees; project_test receipts. Green branches wait for morning fixes_review. No host mutations or automatic merge. Background job; job_wait/job_output.", Annotations: &mcp.ToolAnnotations{OpenWorldHint: boolPtr(true), DestructiveHint: boolPtr(false)}}, func(ctx context.Context, req *mcp.CallToolRequest, in NightInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
 		ctx = tooldef.InvocationContext(ctx, req)
 		out, err := idempotency.Run(store, in.IdempotencyKey, "fixes_night", in, func() (jobs.Snapshot, error) {
 			return m.StartFixes(ctx, func(ctx context.Context) (any, error) {
-				return conveyor.Run(ctx, in.Mode)
+				return conveyor.Run(ctx, in.Mode, in.Cards...)
 			})
 		})
 		return nil, out, err
@@ -98,7 +99,7 @@ func Register(add func(tooldef.Def), m *jobs.Manager, g *gitops.Service, leases 
 			return nil
 		}
 		_, err := idempotency.Run(store, "freellm-night:"+now.Format("20060102"), "fixes_night_schedule", "manual", func() (jobs.Snapshot, error) {
-			return m.StartFixes(ctx, func(ctx context.Context) (any, error) { return conveyor.Run(ctx, "manual") })
+			return m.StartFixes(ctx, func(ctx context.Context) (any, error) { return conveyor.Run(ctx, "night") })
 		})
 		return err
 	}

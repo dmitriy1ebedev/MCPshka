@@ -111,18 +111,30 @@ func (c *Conveyor) List() ([]Fix, error) {
 	}
 	return out, nil
 }
-func (c *Conveyor) Run(ctx context.Context, mode string) ([]Fix, error) {
+
+// Run works the open cards. "manual" is the owner's call and runs at any time;
+// "night" is the scheduler's call and only runs 22:00-06:00 on a quiet host.
+// cards, when given, limits the run to those card ids. Merging always waits for
+// fixes_review.
+func (c *Conveyor) Run(ctx context.Context, mode string, cards ...string) ([]Fix, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if mode == "" {
 		mode = "manual"
 	}
+	now := c.Now()
+	if mode == "night" {
+		if now.Hour() >= 6 && now.Hour() < 22 || !c.Quiet() {
+			return nil, errors.New("NIGHT_NOT_QUIET: scheduled run only during 22:00-06:00 on a quiet host")
+		}
+		mode = "manual"
+	}
 	if mode != "manual" {
 		return nil, errors.New("merging requires morning fixes_review; mode must be manual")
 	}
-	now := c.Now()
-	if now.Hour() >= 6 && now.Hour() < 22 || !c.Quiet() {
-		return nil, errors.New("NIGHT_NOT_QUIET: run during 22:00-06:00 on a quiet host")
+	only := map[string]bool{}
+	for _, id := range cards {
+		only[strings.ToUpper(strings.TrimSpace(id))] = true
 	}
 	existing, err := c.List()
 	if err != nil {
@@ -142,6 +154,9 @@ func (c *Conveyor) Run(ctx context.Context, mode string) ([]Fix, error) {
 	prioritize(list.Issues)
 	for _, summary := range list.Issues {
 		if summary.Priority != "P1" && summary.Priority != "P2" && summary.Priority != "P3" || !cardID.MatchString(summary.ID) || summary.Status != "open" && summary.Status != "in_progress" {
+			continue
+		}
+		if len(only) > 0 && !only[summary.ID] {
 			continue
 		}
 		if prev, ok := known[summary.ID]; ok {

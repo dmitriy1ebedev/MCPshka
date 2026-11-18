@@ -145,13 +145,13 @@ func TestLostTestDispatchReconcilesSameKey(t *testing.T) {
 
 func TestConveyorDayBusyAutoAndForeignScope(t *testing.T) {
 	c := &Conveyor{Dir: t.TempDir(), Now: func() time.Time { return time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC) }, Quiet: func() bool { return true }}
-	if _, err := c.Run(context.Background(), "manual"); err == nil {
-		t.Fatal("day run")
+	if _, err := c.Run(context.Background(), "night"); err == nil || !strings.Contains(err.Error(), "NIGHT_NOT_QUIET") {
+		t.Fatal("scheduled day run", err)
 	}
 	c.Now = func() time.Time { return time.Date(2026, 11, 18, 2, 0, 0, 0, time.UTC) }
 	c.Quiet = func() bool { return false }
-	if _, err := c.Run(context.Background(), "manual"); err == nil {
-		t.Fatal("busy run")
+	if _, err := c.Run(context.Background(), "night"); err == nil {
+		t.Fatal("scheduled busy run")
 	}
 	t.Setenv("MCPSHKA_FREELLM_AUTO", "")
 	if _, err := c.Run(context.Background(), "auto"); err == nil {
