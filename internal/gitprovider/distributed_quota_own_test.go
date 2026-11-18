@@ -17,6 +17,8 @@ func TestFreeCIMinutesFallsBackToOwnRunTiming(t *testing.T) {
 			if !strings.HasPrefix(r.URL.Query().Get("created"), ">=") {
 				t.Errorf("month filter missing: %q", r.URL.RawQuery)
 			}
+			// A busy month has more pages: the estimate must still work.
+			w.Header().Set("Link", `<https://api.github.com/x?page=2>; rel="next"`)
 			w.Write([]byte(`{"total_count":3,"workflow_runs":[{"id":1},{"id":2}]}`))
 		case strings.HasSuffix(r.URL.Path, "/runs/1/timing"):
 			w.Write([]byte(`{"billable":{"UBUNTU":{"total_ms":600001}}}`))

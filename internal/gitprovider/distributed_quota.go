@@ -91,7 +91,7 @@ func (c *Client) ownRunMinutes(ctx context.Context, now time.Time) (int, error) 
 		} `json:"workflow_runs"`
 	}
 	from := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.UTC).Format("2006-01-02")
-	if e := c.ciJSON(ctx, "GET", c.ciRoute()+"/actions/runs?per_page=50&created=%3E%3D"+from, nil, &runs); e != nil || runs.Runs == nil || runs.Total < 0 {
+	if e := c.ciFirstPage(ctx, c.ciRoute()+"/actions/runs?per_page=50&created=%3E%3D"+from, &runs); e != nil || runs.Runs == nil || runs.Total < 0 {
 		return 0, errors.New("GitHub free quota unavailable")
 	}
 	used := 0.0

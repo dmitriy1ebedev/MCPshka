@@ -55,6 +55,19 @@ func (c *Client) ciRoute() string {
 // CI log downloads may redirect to a signed object URL. Credentials are sent
 // only to the fixed API origin, never to that download or to arbitrary hosts.
 func (c *Client) ciRequest(ctx context.Context, method, path string, payload any) ([]byte, error) {
+	return c.ciDo(ctx, method, path, payload, false)
+}
+
+// ciFirstPage reads one page of a list for estimates (quota), where the
+// unseen remainder is counted pessimistically; evidence reads never use it.
+func (c *Client) ciFirstPage(ctx context.Context, path string, out any) error {
+	b, e := c.ciDo(ctx, "GET", path, nil, true)
+	if e != nil {
+		return e
+	}
+	return json.Unmarshal(b, out)
+}
+func (c *Client) ciDo(ctx context.Context, method, path string, payload any, firstPage bool) ([]byte, error) {
 	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") {
 		return nil, ErrUnsupported
 	}
@@ -108,7 +121,7 @@ func (c *Client) ciRequest(ctx context.Context, method, path string, payload any
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		return nil, &HTTPError{Status: res.StatusCode, Action: "CI " + method}
 	}
-	if res.Header.Get("X-Next-Page") != "" || strings.Contains(res.Header.Get("Link"), "rel=\"next\"") {
+	if !firstPage && (res.Header.Get("X-Next-Page") != "" || strings.Contains(res.Header.Get("Link"), "rel=\"next\"")) {
 		return nil, errors.New("CI pagination exceeds budget")
 	}
 	b, e := io.ReadAll(io.LimitReader(res.Body, (4<<20)+1))
@@ -414,7 +427,7 @@ func (p *CIProvider) load(ctx context.Context, plan distributedci.Plan) error {
 			Runs         []ciRun `json:"runs"`
 			WorkflowRuns []ciRun `json:"workflow_runs"`
 		}
-		if e := c.ciJSON(ctx, "GET", route+"/actions/workflows/"+ciWorkflow+"/runs?per_page=100", nil, &data); e != nil {
+		if e := c.ciJSON(ctx, "GET", route+"/actions/workflows/"+ciWorkflow+"/runs?per_page=100&branch="+url.QueryEscape(distributedci.Ref(plan)), nil, &data); e != nil {
 			return e
 		}
 		runs = data.WorkflowRuns
