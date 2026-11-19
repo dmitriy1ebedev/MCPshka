@@ -98,12 +98,20 @@ func Register(add func(tooldef.Def), m *jobs.Manager, g *gitops.Service, leases 
 		if now.Hour() >= 6 && now.Hour() < 22 || !quiet() {
 			return nil
 		}
+		if _, err := os.Stat(NightOffFile); err == nil {
+			return nil // owner switched the nightly FreeLLM run off
+		}
 		_, err := idempotency.Run(store, "freellm-night:"+now.Format("20060102"), "fixes_night_schedule", "manual", func() (jobs.Snapshot, error) {
 			return m.StartFixes(ctx, func(ctx context.Context) (any, error) { return conveyor.Run(ctx, "night") })
 		})
 		return err
 	}
 }
+
+// NightOffFile, when present, stops the scheduled nightly FreeLLM run;
+// manual fixes_night stays available.
+const NightOffFile = "/etc/mcpshka/freellm-night.off"
+
 func quiet() bool {
 	raw, err := os.ReadFile("/proc/loadavg")
 	if err != nil {
