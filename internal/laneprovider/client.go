@@ -260,11 +260,15 @@ func validID(id, prefix string) bool {
 }
 
 func unixCaller(socketPath string) caller {
+	return boundedCaller(socketPath, maxResponseBytes, callTimeout)
+}
+
+func boundedCaller(socketPath string, maxResponse int, timeout time.Duration) caller {
 	return func(parent context.Context, operation string, params map[string]any) (json.RawMessage, error) {
 		if strings.TrimSpace(operation) == "" {
 			return nil, errors.New("LANE operation is required")
 		}
-		ctx, cancel := context.WithTimeout(parent, callTimeout)
+		ctx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
 		request := struct {
 			APIVersion string         `json:"apiVersion"`
@@ -296,7 +300,7 @@ func unixCaller(socketPath string) caller {
 		if _, err := conn.Write(append(data, '\n')); err != nil {
 			return nil, fmt.Errorf("write LANE API: %w", err)
 		}
-		line, err := readBoundedLine(bufio.NewReaderSize(conn, 4096), maxResponseBytes)
+		line, err := readBoundedLine(bufio.NewReaderSize(conn, 4096), maxResponse)
 		if err != nil {
 			return nil, fmt.Errorf("read LANE API: %w", err)
 		}

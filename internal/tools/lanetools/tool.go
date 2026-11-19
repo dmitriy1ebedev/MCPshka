@@ -12,6 +12,7 @@ import (
 	"mcpshka/internal/authn"
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/idempotency"
+	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/tooldef"
 )
 
@@ -20,7 +21,7 @@ func Register(add func(tooldef.Def), store *idempotency.Store) {
 		out, err := brokerclient.Run(ctx, "lane", `{"action":"status"}`)
 		return nil, json.RawMessage(out), err
 	}))
-	add(tooldef.New(&mcp.Tool{Name: "lane", Description: "Lane orchestration: status, engines status, router status/wifi/clients/history/plan, device list without Face ID. Mutations require Face ID: router apply with plan before_sha256, engines update, dns apply/commit, service mode. Fixed broker recipes; raw Lane JSON with Lane's secret masking. BE900_SESSION_BUSY means wait for the current router session.", OutputSchema: map[string]any{"type": "object"}}, func(ctx context.Context, req *mcp.CallToolRequest, in Input) (*mcp.CallToolResult, json.RawMessage, error) {
+	add(tooldef.New(&mcp.Tool{Name: "lane", Description: "Lane orchestration: status, engines status, router status/wifi/clients/history/plan, device list, diag export (since) without Face ID; device list and diag export read Lane's native read-only socket, the broker is the fallback. Mutations require Face ID: router apply with plan before_sha256, engines update, dns apply/commit, service mode. Fixed broker recipes; raw Lane JSON with Lane's secret masking. BE900_SESSION_BUSY means wait for the current router session.", OutputSchema: map[string]any{"type": "object"}}, func(ctx context.Context, req *mcp.CallToolRequest, in Input) (*mcp.CallToolResult, json.RawMessage, error) {
 		ctx = tooldef.InvocationContext(ctx, req)
 		ctx, cancel := context.WithTimeout(ctx, 17*time.Minute)
 		defer cancel()
@@ -38,6 +39,9 @@ func Register(add func(tooldef.Def), store *idempotency.Store) {
 			return nil, nil, errors.New("LANE_RECIPE_TOO_LARGE: broker accepts up to 4096 bytes")
 		}
 		if !mutation {
+			if out, err := nativeRead(ctx, in); !errors.Is(err, errNoNative) && !errors.Is(err, laneprovider.ErrReaderUnavailable) {
+				return nil, out, err
+			}
 			out, err := brokerclient.Run(ctx, "lane", string(raw))
 			return nil, json.RawMessage(out), err
 		}
@@ -53,4 +57,23 @@ func Register(add func(tooldef.Def), store *idempotency.Store) {
 		})
 		return nil, out, err
 	}))
+}
+
+var errNoNative = errors.New("no native Lane read for this action")
+
+var reader = laneprovider.NewReader()
+
+// nativeRead serves reads straight from Lane's read-only socket (Lane 2.0).
+func nativeRead(ctx context.Context, in Input) (json.RawMessage, error) {
+	switch in.Action {
+	case "device list":
+		return reader.Read(ctx, "lane.device.list", nil)
+	case "diag export":
+		since := in.Since
+		if since == "" {
+			since = "24h"
+		}
+		return reader.Read(ctx, "lane.diag.export", map[string]any{"since": since})
+	}
+	return nil, errNoNative
 }

@@ -9,10 +9,11 @@ import (
 )
 
 type Input struct {
-	Action         string            `json:"action" jsonschema:"status, engines status, router status|wifi|clients|history|plan|apply, device list, engines update, dns apply|commit, service mode."`
+	Action         string            `json:"action" jsonschema:"status, engines status, router status|wifi|clients|history|plan|apply, device list, diag export, engines update, dns apply|commit, service mode."`
 	Name           string            `json:"name,omitempty" jsonschema:"Engine or service name, never CLI arguments."`
 	Mode           string            `json:"mode,omitempty" jsonschema:"service mode: auto, antidpi or vpn."`
 	Tx             string            `json:"tx,omitempty" jsonschema:"dns commit: transaction returned by dns apply."`
+	Since          string            `json:"since,omitempty" jsonschema:"diag export window: 30m, 24h, 7d is 168h; 0 = whole bounded tails. Default 24h."`
 	Form           string            `json:"form,omitempty"`
 	Changes        map[string]string `json:"changes,omitempty"`
 	Confirm        string            `json:"confirm,omitempty" jsonschema:"router apply: before_sha256 from router plan."`
@@ -21,6 +22,8 @@ type Input struct {
 }
 
 var identifier = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,95}$`)
+
+var window = regexp.MustCompile(`^(0|[0-9]{1,4}[smh])$`)
 
 func recipe(in Input) (args []string, stdin []byte, mutation bool, err error) {
 	bad := func() ([]string, []byte, bool, error) {
@@ -36,7 +39,16 @@ func recipe(in Input) (args []string, stdin []byte, mutation bool, err error) {
 	if in.Action != "service mode" && in.Mode != "" || in.Action != "dns commit" && in.Tx != "" {
 		return bad()
 	}
+	if in.Action != "diag export" && in.Since != "" || in.Since != "" && !window.MatchString(in.Since) {
+		return bad()
+	}
 	switch in.Action {
+	case "diag export":
+		since := in.Since
+		if since == "" {
+			since = "24h"
+		}
+		args = []string{"diag", "export", "--since", since}
 	case "status":
 		args = []string{"status"}
 	case "engines status":

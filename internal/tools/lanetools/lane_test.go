@@ -39,6 +39,15 @@ func TestFixedRecipesAndConfirmation(t *testing.T) {
 			t.Fatal(action, args, err)
 		}
 	}
+	for since, ok := range map[string]bool{"": true, "24h": true, "0": true, "30m": true, "7d": false, "1h;rm": false} {
+		args, _, mutation, err := recipe(Input{Action: "diag export", Since: since})
+		if (err == nil) != ok || ok && (mutation || args[0] != "diag" || args[3] == "") {
+			t.Fatal("diag export", since, args, err)
+		}
+	}
+	if _, _, _, err := recipe(Input{Action: "status", Since: "24h"}); err == nil {
+		t.Fatal("since accepted outside diag export")
+	}
 	confirm := strings.Repeat("a", 64)
 	args, stdin, mutation, err := recipe(Input{Action: "router apply", Form: "wireless", Changes: map[string]string{"ssid": "home"}, Confirm: confirm})
 	if err != nil || !mutation || !reflect.DeepEqual(args, []string{"router", "apply"}) {
