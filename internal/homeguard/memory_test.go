@@ -8,6 +8,44 @@ import (
 	"time"
 )
 
+func TestMCP159ReadMemRejectsIncompleteOrInconsistentProcfs(t *testing.T) {
+	dir := t.TempDir()
+	old := ProcRoot
+	ProcRoot = dir
+	defer func() { ProcRoot = old }()
+	mem := filepath.Join(dir, "meminfo")
+	vm := filepath.Join(dir, "vmstat")
+	sample := func(meminfo, vmstat string) error {
+		if err := os.WriteFile(mem, []byte(meminfo), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(vm, []byte(vmstat), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := ReadMem(time.Now())
+		return err
+	}
+	good := "MemTotal: 4000000 kB\nMemAvailable: 1000000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"
+	goodVM := "pswpin 0\npswpout 0\npgmajfault 5\n"
+	if err := sample(good, goodVM); err != nil {
+		t.Fatalf("valid no-swap host refused: %v", err)
+	}
+	for _, tt := range []struct{ name, mem, vm string }{
+		{"no available", "MemTotal: 4000000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n", goodVM},
+		{"no swapfree", "MemTotal: 4000000 kB\nMemAvailable: 1000000 kB\nSwapTotal: 0 kB\n", goodVM},
+		{"inconsistent mem", "MemTotal: 4000000 kB\nMemAvailable: 5000000 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n", goodVM},
+		{"inconsistent swap", "MemTotal: 4000000 kB\nMemAvailable: 1000000 kB\nSwapTotal: 100 kB\nSwapFree: 200 kB\n", goodVM},
+		{"no page faults", good, "pswpin 0\npswpout 0\n"},
+		{"swap overflow", good, "pswpin 18446744073709551615\npswpout 1\npgmajfault 1\n"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := sample(tt.mem, tt.vm); err == nil {
+				t.Fatal("broken procfs sample reported as healthy")
+			}
+		})
+	}
+}
+
 func TestThrashLevelsAndRates(t *testing.T) {
 	t0 := time.Unix(1000, 0)
 	base := MemSample{At: t0, TotalKB: 4000000, AvailKB: 300000, SwapTotalKB: 2000000, SwapFreeKB: 800000}

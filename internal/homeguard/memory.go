@@ -36,12 +36,27 @@ func ReadMem(now time.Time) (MemSample, error) {
 	if err != nil {
 		return s, err
 	}
+	// A partial/truncated procfs snapshot must never be reported as a
+	// healthy reading. Zero can be valid for swap, but missing cannot.
+	for _, key := range []string{"MemTotal:", "MemAvailable:", "SwapTotal:", "SwapFree:"} {
+		if _, ok := mem[key]; !ok {
+			return s, fmt.Errorf("meminfo missing required counter %s", key)
+		}
+	}
+	for _, key := range []string{"pswpin", "pswpout", "pgmajfault"} {
+		if _, ok := vm[key]; !ok {
+			return s, fmt.Errorf("vmstat missing required counter %s", key)
+		}
+	}
 	s.TotalKB, s.AvailKB = mem["MemTotal:"], mem["MemAvailable:"]
 	s.SwapTotalKB, s.SwapFreeKB = mem["SwapTotal:"], mem["SwapFree:"]
-	s.SwapPages, s.MajFaults = vm["pswpin"]+vm["pswpout"], vm["pgmajfault"]
-	if s.TotalKB == 0 {
-		return s, fmt.Errorf("meminfo without MemTotal")
+	if s.TotalKB == 0 || s.AvailKB > s.TotalKB || s.SwapFreeKB > s.SwapTotalKB {
+		return s, fmt.Errorf("invalid procfs memory/swap totals")
 	}
+	if vm["pswpin"] > ^uint64(0)-vm["pswpout"] {
+		return s, fmt.Errorf("vmstat swap counters overflow")
+	}
+	s.SwapPages, s.MajFaults = vm["pswpin"]+vm["pswpout"], vm["pgmajfault"]
 	return s, nil
 }
 
