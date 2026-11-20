@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"mcpshka/internal/repopath"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -69,11 +70,30 @@ func New() *Client {
 	}
 }
 
-// RepoName is the GitVerse repository for a project directory.
+// canonicalMirrorRoot binds a project worktree to its parent repository.
+// A nested worktree must have an independently verified .git link; its
+// directory basename is NEVER used as the GitVerse repository name.
+func canonicalMirrorRoot(root string) string {
+	if filepath.Clean(root) != root {
+		return ""
+	}
+	if filepath.Dir(root) == "/root/repos" {
+		return root
+	}
+	return repopath.Worktree(root)
+}
+
+// RepoName is the GitVerse repository for a canonical project or its verified
+// linked worktree. In particular, a protected MCPshka worktree cannot publish
+// into a second, accidentally unprotected repository name (MCP-232).
 func RepoName(root string) (string, error) {
-	name := strings.ToLower(filepath.Base(filepath.Clean(root)))
-	if filepath.Dir(filepath.Clean(root)) != "/root/repos" || !nameRE.MatchString(name) {
-		return "", errors.New("path must be a project directly under /root/repos")
+	canonical := canonicalMirrorRoot(root)
+	if canonical == "" {
+		return "", errors.New("path must be a canonical /root/repos project or a verified linked worktree")
+	}
+	name := strings.ToLower(filepath.Base(canonical))
+	if !nameRE.MatchString(name) {
+		return "", errors.New("invalid project repository name")
 	}
 	if Protected[name] {
 		return "", errors.New("MCPshka itself uses forge_ci and the integration gate, not project_ci")

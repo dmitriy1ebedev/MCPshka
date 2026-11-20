@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -100,6 +102,33 @@ func TestPublishGitVerse403HasRedactedRemoteEvidence(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "tok") || strings.Contains(out.Output, "tok") {
 		t.Fatal("credential leak from failed push")
+	}
+}
+
+func TestMCP232VerifiedWorktreeUsesCanonicalProtectedMirror(t *testing.T) {
+	if name, err := RepoName("/root/repos/diag"); err != nil || name != "diag" {
+		t.Fatal("immediate project mirror changed", name, err)
+	}
+	for _, path := range []string{
+		"/root/repos/wt/foreign-nonexistent-repo",
+		"/root/repos/wt/lane-agent-unknown",
+		"/root/repos/wt/../lane",
+		"/tmp/lane",
+	} {
+		if name, err := RepoName(path); err == nil {
+			t.Fatalf("unverified worktree %q mirrored as %q", path, name)
+		}
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Dir(filepath.Dir(wd))
+	if got := canonicalMirrorRoot(root); got != "/root/repos/mcpshka" {
+		t.Fatalf("trusted source worktree did not map to original Git common dir: %q", got)
+	}
+	if _, err := RepoName(root); err == nil || !strings.Contains(err.Error(), "MCPshka itself") {
+		t.Fatal("worktree basename bypassed protected repository identity", err)
 	}
 }
 
