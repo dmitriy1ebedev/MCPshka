@@ -22,6 +22,11 @@ var ReadOperations = map[string]bool{
 	"lane.diag.export": true,
 	"lane.device.list": true,
 	"lane.device.show": true,
+	// MCP-240: fixed pure BE900 reads through the native Lane reader socket.
+	"lane.router.status": true,
+	"lane.router.wifi": true,
+	"lane.router.clients": true,
+	"lane.router.history": true,
 }
 
 // ErrReaderUnavailable means the reader socket is absent (Lane before 2.0);
@@ -32,6 +37,15 @@ type Reader struct{ call caller }
 
 func NewReader() *Reader {
 	return &Reader{call: boundedCaller(ReaderSocket, maxReaderResponse, 45*time.Second)}
+}
+
+// MCP-240: BE900 read-only login may take up to 235 seconds on a busy
+// router. Keep the ordinary Lane reader at 45s; only exact native router
+// operations receive a longer transport deadline.
+const routerReadTimeout = 250 * time.Second
+
+func NewRouterReader() *Reader {
+	return &Reader{call: boundedCaller(ReaderSocket, maxReaderResponse, routerReadTimeout)}
 }
 
 // Read returns the Lane "result" of a whitelisted read operation.
