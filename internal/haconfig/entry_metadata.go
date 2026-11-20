@@ -61,3 +61,48 @@ func ReadConfigEntryMetadata(ctx context.Context,api API,domain string,limit int
  })
  return out,nil
 }
+
+// ConfigEntryRekeyPreflight is an observation, not permission to edit HA
+// credentials. It refuses to guess which Meross entry belongs to a device.
+type ConfigEntryRekeyPreflight struct {
+ EntryID string `json:"entry_id"`
+ Domain string `json:"domain"`
+ State string `json:"state,omitempty"`
+ DomainEntries int `json:"domain_entries"`
+ Decision string `json:"decision"`
+ NeedsOwnerApproval bool `json:"needs_owner_approval"`
+ ActualMutation bool `json:"actual_mutation"`
+}
+
+// ReadConfigEntryRekeyPreflight is fail-closed for multiple entries, an
+// unrecognized target or a loaded entry. It never starts a flow.
+func ReadConfigEntryRekeyPreflight(ctx context.Context, api API, domain, entryID string) (ConfigEntryRekeyPreflight,error) {
+ out:=ConfigEntryRekeyPreflight{EntryID:entryID,Domain:domain,Decision:"HOLD",ActualMutation:false}
+ if !entryDomainPattern.MatchString(domain)||!entryIDPattern.MatchString(entryID) {
+  return out,errors.New("invalid scoped config entry identity")
+ }
+ inventory,err:=ReadConfigEntryMetadata(ctx,api,domain,200)
+ if err!=nil{return out,err}
+ out.DomainEntries=inventory.Total
+ if inventory.Truncated||inventory.Total!=1 {
+  out.Decision="HOLD_AMBIGUOUS_ENTRY_SET"
+  return out,nil
+ }
+ item:=inventory.Entries[0]
+ if item.EntryID!=entryID {
+  out.Decision="HOLD_TARGET_NOT_FOUND"
+  return out,nil
+ }
+ out.State=item.State
+ if item.State=="loaded" {
+  out.Decision="HOLD_ALREADY_LOADED"
+  return out,nil
+ }
+ if item.State!="setup_error"&&item.State!="setup_retry" {
+  out.Decision="HOLD_STATE_UNVERIFIED"
+  return out,nil
+ }
+ out.Decision="OWNER_APPROVAL_REQUIRED"
+ out.NeedsOwnerApproval=true
+ return out,nil
+}

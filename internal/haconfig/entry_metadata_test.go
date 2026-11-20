@@ -8,7 +8,7 @@ import (
  "testing"
 )
 
-type mcp241SecretsFixture struct{ calls int; malicious bool }
+type mcp241SecretsFixture struct{ calls int; malicious bool; single bool }
 func (f *mcp241SecretsFixture) REST(_ context.Context,method,path string,_ any,out any)error{
  f.calls++
  if method!="GET"||path!="/api/config/config_entries/entry"{
@@ -22,12 +22,43 @@ func (f *mcp241SecretsFixture) REST(_ context.Context,method,path string,_ any,o
   {"entry_id":"homekit-one","domain":"homekit","state":"loaded","title":"Private Home"},
  }
  if f.malicious {entries[1]["entry_id"]="meross-one"}
+ if f.single {entries=append(entries[:1],entries[2:]...)}
  raw,_:=json.Marshal(entries)
  return json.Unmarshal(raw,out)
 }
 func (f *mcp241SecretsFixture) WS(_ context.Context,_ ...map[string]any)([]json.RawMessage,error){
  return nil,errors.New("websocket not permitted for entry metadata inventory")
 }
+func TestMCP241RekeyPreflightIsReadOnlyAndRequiresUnambiguousOwnerApproval(t *testing.T) {
+	ctx:=context.Background()
+	ambiguous:=&mcp241SecretsFixture{}
+	out,err:=ReadConfigEntryRekeyPreflight(ctx,ambiguous,"meross_lan","meross-one")
+	if err!=nil||out.Decision!="HOLD_AMBIGUOUS_ENTRY_SET"||out.NeedsOwnerApproval||out.ActualMutation||out.DomainEntries!=2 {
+		t.Fatalf("ambiguous Meross entries must HOLD: %+v err=%v",out,err)
+	}
+	unique:=&mcp241SecretsFixture{single:true}
+	out,err=ReadConfigEntryRekeyPreflight(ctx,unique,"meross_lan","meross-one")
+	if err!=nil||out.Decision!="OWNER_APPROVAL_REQUIRED"||!out.NeedsOwnerApproval||out.ActualMutation||out.State!="setup_error" {
+		t.Fatalf("unique unavailable entry not gated: %+v err=%v",out,err)
+	}
+	out,err=ReadConfigEntryRekeyPreflight(ctx,unique,"meross_lan","meross-foreign")
+	if err!=nil||out.Decision!="HOLD_TARGET_NOT_FOUND"||out.NeedsOwnerApproval {
+		t.Fatalf("unknown Meross entry accepted: %+v err=%v",out,err)
+	}
+	for _,tc:=range []struct{domain,id string}{
+		{"meross_lan","../.storage"},{"../.storage","meross-one"},
+	}{
+		before:=unique.calls
+		if _,err:=ReadConfigEntryRekeyPreflight(ctx,unique,tc.domain,tc.id);err==nil||unique.calls!=before {
+			t.Fatal("malformed scoped rekey preflight sent an HA request",tc)
+		}
+	}
+	raw,_:=json.Marshal(out)
+	if strings.Contains(string(raw),"MY_SECRET")||strings.Contains(string(raw),"192.168.0.117") {
+		t.Fatal("rekey preflight leaked HA secrets")
+	}
+}
+
 func TestMCP241ReadConfigEntryMetadataOnlySafeFields(t *testing.T){
  fixture:=&mcp241SecretsFixture{}
  got,err:=ReadConfigEntryMetadata(context.Background(),fixture,"meross_lan",200)
