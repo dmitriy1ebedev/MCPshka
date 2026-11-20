@@ -3,6 +3,7 @@ package hostops
 import (
 	"context"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/hostconfig"
 	"mcpshka/internal/systeminfo"
 	"mcpshka/internal/tooldef"
 )
@@ -11,6 +12,17 @@ func RegisterHost(add func(tooldef.Def), d Deps) {
 	manager := d.Manager
 	makeHostInventory := d.HostInventory
 	closed := false
+
+	// MCP-247/248/249: read installed Caddy Face ID and its import state
+	// natively. No arbitrary paths, shell commands, raw secrets or writes.
+	add(tooldef.New(&mcp.Tool{
+		Name: "host_config_inspect",
+		Description: "Read-only structured Caddy Face ID/OAuth host-config inventory: exact fixed /etc/caddy files only, symlink/size guards, site binds, route parity, masked unexpected directives, SHA256 and import state. Never returns raw configuration or credentials; does not probe live HTTPS.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, hostconfig.Report, error) {
+		out, err := hostconfig.InspectCaddy()
+		return nil, out, err
+	}))
 
 	add(tooldef.New(&mcp.Tool{
 		Name:        "host_storage_inventory",
