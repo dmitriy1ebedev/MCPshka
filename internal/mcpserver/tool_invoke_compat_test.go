@@ -144,6 +144,43 @@ func TestMCP242LsRoutesToNativeFilesystemTool(t *testing.T) {
 	}
 }
 
+func TestMCP245GrepUsesTypedBoundedSearchOrExplicitFallback(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		wantTool, wantPath, wantPattern string
+		wantRegex bool
+	}{
+		{[]string{"-Rni", "timeout", "internal"}, "fs_find", "/root/repos/mcpshka/internal", "(?i)timeout", true},
+		{[]string{"-F", "a.b", "/root/repos/lane"}, "fs_find", "/root/repos/lane", "a.b", false},
+		{[]string{"-Fi", "Ab.c", "docs"}, "fs_find", "/root/repos/mcpshka/docs", "(?i)Ab\\.c", true},
+		{[]string{"-v", "error", "internal"}, "tool_resolve", "", "", false},
+		{[]string{"stream-only"}, "tool_resolve", "", "", false},
+		{[]string{"-R", "one", "dir1", "dir2"}, "tool_resolve", "", "", false},
+	} {
+		err := fileContentSearchRoute("/usr/bin/grep", tc.args, "/root/repos/mcpshka")
+		d := failure.Details(err)
+		if d == nil || !d.NoEffect || d.NextSafeAction.Tool != tc.wantTool {
+			t.Fatalf("unsafe grep route for %v: %v / %+v", tc.args, err, d)
+		}
+		if tc.wantTool == "fs_find" {
+			args := d.NextSafeAction.Arguments
+			if args["path"] != tc.wantPath || args["pattern"] != tc.wantPattern || args["regex"] != tc.wantRegex {
+				t.Fatalf("wrong native search args for %v: %v", tc.args, args)
+			}
+		}
+	}
+	if err := fileContentSearchRoute("rg", []string{"x", "dir"}, "/root/repos/mcpshka"); err != nil {
+		t.Fatal("unrelated CLI changed", err)
+	}
+	c := newStaleSnapshotClient(t)
+	errText, isErr := callText(t, c.session, "exec_start", map[string]any{
+		"command": "grep", "args": []string{"-R", "target", "."},
+		"workdir": c.workdir, "idempotency_key": "mcp245-grep-route"})
+	if !isErr || !strings.Contains(errText, "fs_find") {
+		t.Fatal("MCP caller must receive native fs_find route with no grep process", isErr, errText)
+	}
+}
+
 func TestToolInvokeCompatRequestParsing(t *testing.T) {
 	for _, bad := range []ExecStartInput{
 		{Args: []string{"tool-invoke"}},

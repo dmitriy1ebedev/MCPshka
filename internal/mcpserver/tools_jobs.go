@@ -11,6 +11,7 @@ import (
 	"mcpshka/internal/issues"
 	"mcpshka/internal/jobs"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -38,6 +39,9 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 			return nil, jobs.Snapshot{}, err
 		}
 		if err := fileListRoute(in.Command, in.Args, in.Workdir); err != nil {
+			return nil, jobs.Snapshot{}, err
+		}
+		if err := fileContentSearchRoute(in.Command, in.Args, in.Workdir); err != nil {
 			return nil, jobs.Snapshot{}, err
 		}
 		issues.NoteExec(in.Command, in.Args, time.Now())
@@ -348,6 +352,89 @@ func fileListRoute(command string, args []string, workdir string) error {
 		"directory listings use fs_list with typed path/depth/max_entries; ls via exec_start is not required", nil)
 	e.NoEffect = true
 	e.NextSafeAction = failure.Action{Tool: "fs_list", Arguments: map[string]any{"path": path, "depth": 1, "max_entries": 100}}
+	return e
+}
+
+// fileContentSearchRoute routes ordinary grep file searches to fs_find
+// (MCP-245) before any process is started. Stream filters, multiple targets
+// and unsupported grep syntax are explicitly NOT passed off as equivalent.
+func fileContentSearchRoute(command string, args []string, workdir string) error {
+	if filepath.Base(command) != "grep" {
+		return nil
+	}
+	positions := []string{}
+	recursive, fixed, insensitive, supported, options := false, false, false, true, true
+	for _, arg := range args {
+		if options && arg == "--" {
+			options = false
+			continue
+		}
+		if options && strings.HasPrefix(arg, "--") {
+			switch arg {
+			case "--recursive":
+				recursive = true
+			case "--fixed-strings":
+				fixed = true
+			case "--ignore-case":
+				insensitive = true
+			case "--line-number", "--with-filename", "--no-filename", "--extended-regexp":
+			default:
+				supported = false
+			}
+			continue
+		}
+		if options && len(arg) > 1 && strings.HasPrefix(arg, "-") {
+			for _, flag := range arg[1:] {
+				switch flag {
+				case 'r', 'R':
+					recursive = true
+				case 'F':
+					fixed = true
+				case 'i':
+					insensitive = true
+				case 'n', 'H', 'h', 'l', 'E':
+				default:
+					supported = false
+				}
+			}
+			continue
+		}
+		positions = append(positions, arg)
+	}
+	// "grep pattern" without -r/-R reads stdin, not a directory.
+	if len(positions) == 0 || len(positions) > 2 ||
+		(len(positions) == 1 && !recursive) || !supported {
+		e := failure.NewHold(failure.PolicyDenied, "FILE_SEARCH_ROUTE_NEEDS_PLAN", "mcpserver.exec_start",
+			"grep variant is not equivalent to native fs_find: use tool_resolve and a bounded fs_find/code_run workflow; do not silently reinterpret stdin, flags, or multiple paths", nil)
+		e.NoEffect = true
+		e.NextSafeAction = failure.Action{Tool: "tool_resolve", Arguments: map[string]any{"goal": "search file contents or filter bounded text with fs_find or code_run"}}
+		return e
+	}
+	pattern := positions[0]
+	if pattern == "" {
+		return failure.NewHold(failure.PolicyDenied, "FILE_SEARCH_EMPTY_PATTERN", "mcpserver.exec_start",
+			"empty grep pattern requires an explicit bounded search plan", nil)
+	}
+	path := workdir
+	if len(positions) == 2 {
+		if filepath.IsAbs(positions[1]) {
+			path = positions[1]
+		} else {
+			path = filepath.Join(workdir, positions[1])
+		}
+	}
+	regex := !fixed
+	if insensitive {
+		if fixed {
+			pattern = regexp.QuoteMeta(pattern)
+		}
+		pattern = "(?i)" + pattern
+		regex = true
+	}
+	e := failure.NewHold(failure.PolicyDenied, "FILE_SEARCH_ROUTE_FS_FIND", "mcpserver.exec_start",
+		"filesystem content search uses fs_find (RE2 regex, bounded results and paging); use the returned typed plan instead of spawning grep", nil)
+	e.NoEffect = true
+	e.NextSafeAction = failure.Action{Tool: "fs_find", Arguments: map[string]any{"path": path, "pattern": pattern, "regex": regex, "max_results": 100}}
 	return e
 }
 
