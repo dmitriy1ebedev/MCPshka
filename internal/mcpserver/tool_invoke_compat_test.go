@@ -181,6 +181,42 @@ func TestMCP245GrepUsesTypedBoundedSearchOrExplicitFallback(t *testing.T) {
 	}
 }
 
+func TestMCP227GitAddRoutesToAtomicProjectCommit(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		wantReroute bool
+	}{
+		{[]string{"add", "internal/mcpserver/tools_jobs.go"}, true},
+		{[]string{"-C", "/root/repos/mcpshka", "add", "--", "README.md"}, true},
+		{[]string{"-c", "core.safecrlf=false", "add", "foo"}, true},
+		{[]string{"status", "--short"}, false},
+		{[]string{"diff", "--stat"}, false},
+	} {
+		err := gitAddRoute("/usr/bin/git", tc.args)
+		if !tc.wantReroute {
+			if err != nil {
+				t.Fatalf("non-staging git command refused: %v", err)
+			}
+			continue
+		}
+		d := failure.Details(err)
+		if d == nil || !d.NoEffect || d.NextSafeAction.Tool != "tool_resolve" ||
+			!strings.Contains(err.Error(), "project_commit") {
+			t.Fatalf("git add must route to native lease-guarded project_commit: %v / %+v", err, d)
+		}
+	}
+	if err := gitAddRoute("other", []string{"add"}); err != nil {
+		t.Fatal("non-Git executable changed", err)
+	}
+	c := newStaleSnapshotClient(t)
+	errText, isErr := callText(t, c.session, "exec_start",
+		map[string]any{"command": "git", "args": []string{"add", "README.md"},
+			"workdir": c.workdir, "idempotency_key": "mcp227-stage-route"})
+	if !isErr || !strings.Contains(errText, "project_commit") {
+		t.Fatal("MCP caller did not receive native stage+commit route", isErr, errText)
+	}
+}
+
 func TestToolInvokeCompatRequestParsing(t *testing.T) {
 	for _, bad := range []ExecStartInput{
 		{Args: []string{"tool-invoke"}},

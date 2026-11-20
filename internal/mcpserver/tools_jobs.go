@@ -44,6 +44,9 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 		if err := fileContentSearchRoute(in.Command, in.Args, in.Workdir); err != nil {
 			return nil, jobs.Snapshot{}, err
 		}
+		if err := gitAddRoute(in.Command, in.Args); err != nil {
+			return nil, jobs.Snapshot{}, err
+		}
 		issues.NoteExec(in.Command, in.Args, time.Now())
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "candidate-image" {
 			out, err := candidatePublishCompat(ctx, manager, leases, in)
@@ -435,6 +438,36 @@ func fileContentSearchRoute(command string, args []string, workdir string) error
 		"filesystem content search uses fs_find (RE2 regex, bounded results and paging); use the returned typed plan instead of spawning grep", nil)
 	e.NoEffect = true
 	e.NextSafeAction = failure.Action{Tool: "fs_find", Arguments: map[string]any{"path": path, "pattern": pattern, "regex": regex, "max_results": 100}}
+	return e
+}
+
+// gitAddRoute avoids a mutable shell staging step on the AI development
+// path (MCP-227). project_commit stages exactly listed files atomically under
+// an explicit lease; do not fabricate a commit message or a lease here.
+func gitAddRoute(command string, args []string) error {
+	if filepath.Base(command) != "git" {
+		return nil
+	}
+	i := 0
+	for i < len(args) {
+		switch {
+		case args[i] == "-C" || args[i] == "-c" || args[i] == "--git-dir" || args[i] == "--work-tree":
+			i += 2
+		case strings.HasPrefix(args[i], "-C") || strings.HasPrefix(args[i], "-c") ||
+			strings.HasPrefix(args[i], "--git-dir=") || strings.HasPrefix(args[i], "--work-tree="):
+			i++
+		default:
+			goto commandFound
+		}
+	}
+commandFound:
+	if i >= len(args) || args[i] != "add" {
+		return nil
+	}
+	e := failure.NewHold(failure.PolicyDenied, "GIT_ADD_ROUTE_PROJECT_COMMIT", "mcpserver.exec_start",
+		"for AI code changes git add is redundant: project_commit stages only named files under an active lease and commits atomically; for stage-only intent resolve a native bounded staging operation instead of exec_start", nil)
+	e.NoEffect = true
+	e.NextSafeAction = failure.Action{Tool: "tool_resolve", Arguments: map[string]any{"goal": "project_commit atomic stage and commit selected files under a project lease; or native stage-only git operation"}}
 	return e
 }
 
