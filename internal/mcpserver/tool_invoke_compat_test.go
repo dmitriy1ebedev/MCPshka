@@ -8,6 +8,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"mcpshka/internal/failure"
 	"mcpshka/internal/filesystem"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
@@ -104,6 +105,42 @@ func TestStaleSnapshotClientReachesEveryToolThroughExecStart(t *testing.T) {
 	}
 	if _, errText = c.run("invoke-5", "tool-invoke", "mcpshka_guide", "[1]"); !strings.Contains(errText, "JSON object") {
 		t.Fatal("non-object arguments", errText)
+	}
+}
+
+func TestMCP242LsRoutesToNativeFilesystemTool(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		args []string
+		workdir string
+		want string
+	}{
+		{"ls", nil, "/root/repos/mcpshka", "/root/repos/mcpshka"},
+		{"/usr/bin/ls", []string{"-lah", "internal"}, "/root/repos/mcpshka", "/root/repos/mcpshka/internal"},
+		{"ls", []string{"/root/repos/lane"}, "/root/repos/mcpshka", "/root/repos/lane"},
+	} {
+		err := fileListRoute(tc.command, tc.args, tc.workdir)
+		if err == nil || !strings.Contains(err.Error(), "fs_list") {
+			t.Fatalf("ls must name bounded fs_list: %v", err)
+		}
+		if !strings.Contains(err.Error(), "directory listings") {
+			t.Fatal(err)
+		}
+		d := failure.Details(err)
+		if d == nil || !d.NoEffect || d.NextSafeAction.Tool != "fs_list" ||
+			d.NextSafeAction.Arguments["path"] != tc.want {
+			t.Fatalf("wrong safe native route for %q: %+v", tc.want, d)
+		}
+	}
+	if err := fileListRoute("git", []string{"status"}, "/root/repos/mcpshka"); err != nil {
+		t.Fatal("unrelated CLI must not be rerouted", err)
+	}
+	c := newStaleSnapshotClient(t)
+	errText, isErr := callText(t, c.session, "exec_start",
+		map[string]any{"command": "/usr/bin/ls", "args": []string{"-lah"},
+			"workdir": c.workdir, "idempotency_key": "mcp242-ls-route"})
+	if !isErr || !strings.Contains(errText, "fs_list") {
+		t.Fatal("MCP client must receive usable typed route, no ls process", errText, isErr)
 	}
 }
 

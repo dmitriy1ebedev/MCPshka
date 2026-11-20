@@ -37,6 +37,9 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 		if err := testRunnerRoute(in.Command, in.Args, in.Workdir); err != nil {
 			return nil, jobs.Snapshot{}, err
 		}
+		if err := fileListRoute(in.Command, in.Args, in.Workdir); err != nil {
+			return nil, jobs.Snapshot{}, err
+		}
 		issues.NoteExec(in.Command, in.Args, time.Now())
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "candidate-image" {
 			out, err := candidatePublishCompat(ctx, manager, leases, in)
@@ -318,6 +321,34 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 		out, err := manager.Cancel(in.JobID)
 		return nil, out, err
 	})
+}
+
+// fileListRoute sends directory discovery to the native bounded fs_list
+// instead of spawning ls repeatedly (MCP-242). This is a no-effect admission
+// refusal: it does not use an exec_start job or consume a retry key.
+func fileListRoute(command string, args []string, workdir string) error {
+	if filepath.Base(command) != "ls" {
+		return nil
+	}
+	path := workdir
+	for _, arg := range args {
+		if arg == "--" {
+			continue
+		}
+		if arg != "" && !strings.HasPrefix(arg, "-") {
+			if filepath.IsAbs(arg) {
+				path = arg
+			} else {
+				path = filepath.Join(workdir, arg)
+			}
+			break
+		}
+	}
+	e := failure.NewHold(failure.PolicyDenied, "FILESYSTEM_ROUTE_FS_LIST", "mcpserver.exec_start",
+		"directory listings use fs_list with typed path/depth/max_entries; ls via exec_start is not required", nil)
+	e.NoEffect = true
+	e.NextSafeAction = failure.Action{Tool: "fs_list", Arguments: map[string]any{"path": path, "depth": 1, "max_entries": 100}}
+	return e
 }
 
 // testRunnerRoute keeps one route for tests (MCP-150): exec_start go test ran
