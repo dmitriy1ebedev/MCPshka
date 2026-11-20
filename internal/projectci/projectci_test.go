@@ -79,6 +79,30 @@ func TestPublishCreatesPrivateMirror(t *testing.T) {
 	}
 }
 
+// MCP-206: a provider-side 403 must be actionable and must not expose
+// the HTTPS credential, including if Git echoed it in its diagnostic.
+func TestPublishGitVerse403HasRedactedRemoteEvidence(t *testing.T) {
+	c, _, _ := fakeGitVerse(t, false)
+	original := c.Git
+	c.Git = func(ctx context.Context, dir string, env []string, args ...string) ([]byte, error) {
+		for _, arg := range args {
+			if arg == "push" {
+				return []byte("error: RPC failed; HTTP 403\\nremote: access denied for tok\\n"), errors.New("exit status 128")
+			}
+		}
+		return original(ctx, dir, env, args...)
+	}
+	out, err := c.Publish(context.Background(), "/root/repos/diag", strings.Repeat("a", 40))
+	if err == nil || !strings.Contains(err.Error(), "GITVERSE_PUSH_HTTP_403") ||
+		!strings.Contains(err.Error(), "remote: access denied") ||
+		!strings.Contains(out.Next, "PRIVATE repository write permission") {
+		t.Fatalf("missing actionable HTTP 403 receipt: %+v %v", out, err)
+	}
+	if strings.Contains(err.Error(), "tok") || strings.Contains(out.Output, "tok") {
+		t.Fatal("credential leak from failed push")
+	}
+}
+
 func TestPublicRepoRefused(t *testing.T) {
 	c, _, git := fakeGitVerse(t, true)
 	if _, err := c.Publish(context.Background(), "/root/repos/diag", strings.Repeat("a", 40)); err == nil || !strings.Contains(err.Error(), "PUBLIC") {

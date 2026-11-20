@@ -203,7 +203,15 @@ func (c *Client) Publish(ctx context.Context, root, commit string) (PublishResul
 		"-c", "credential.helper=", "-c", helper, "push", GitHost+"/"+Owner+"/"+name+".git", "+"+target+":refs/heads/main")
 	res.Output = bounded(strings.ReplaceAll(string(out), tok, "***"), 2048)
 	if err != nil {
-		return res, fmt.Errorf("git push: %v", err)
+		// GitVerse 403 for one private repository is not a CI/test failure.
+		// Include only bounded, token-redacted Git output; previously the
+		// useful "remote:" and HTTP diagnostics were omitted from the error.
+		if strings.Contains(res.Output, "HTTP 403") || strings.Contains(res.Output, "403 Forbidden") {
+			res.Next = "GITVERSE_PUSH_HTTP_403: inspect PRIVATE repository write permission, token scope and provider quota; do not blindly retry or change remote history"
+			return res, fmt.Errorf("GITVERSE_PUSH_HTTP_403: %v; git output: %s", err, res.Output)
+		}
+		res.Next = "inspect the bounded Git push output and remote permissions before retrying"
+		return res, fmt.Errorf("git push: %v; git output: %s", err, res.Output)
 	}
 	res.Next = "forge_ci provider=gitverse mode=wait path=" + root + " commit=" + commit + ", then job_wait until done (one job holds the whole CI run; do not stop or report while it runs)"
 	if !res.Workflow {
