@@ -16,10 +16,18 @@ import (
 
 func TestPrepareNewFileUsesCreateOnlyWrite(t *testing.T) {
 	c := &Conveyor{Dir: t.TempDir()}
+	patchCalls := 0
 	c.Compare = func(_ context.Context, request string) (llmgateway.Comparison, error) {
 		text := `{"edits":[{"path":"cmd/demo/main.go","old":"","new":"package main"}]}`
 		if strings.Contains(request, "plan repository patch steps") {
 			text = `{"steps":[{"paths":["cmd/demo/main.go"]}]}`
+		} else {
+			patchCalls++
+			if !strings.Contains(request, "VALIDATION_ERROR") {
+				text = `{"edits":[{"path":"cmd/imaginary/main.go","old":"","new":"package main"}]}`
+			} else if !strings.Contains(request, "not in the current step file allowlist") {
+				t.Fatal("missing validation feedback", request)
+			}
 		}
 		return llmgateway.Comparison{Replies: []llmgateway.Reply{{Model: "one", Text: text}}}, nil
 	}
@@ -63,8 +71,8 @@ func TestPrepareNewFileUsesCreateOnlyWrite(t *testing.T) {
 		}
 	}
 	f, err := c.prepare(context.Background(), Fix{Card: "MCP-209", Branch: "fix/mcp-209", Mode: "manual", At: time.Now()}, issues.Issue{Project: "lane"}, []string{"cmd/demo/main.go"})
-	if err != nil || !written || f.State != "green" {
-		t.Fatal(f.State, written, err)
+	if err != nil || !written || f.State != "green" || patchCalls != 2 {
+		t.Fatal(f.State, written, patchCalls, err)
 	}
 	// Failure to save the credential must still return the acquired lease.
 	if err := os.Mkdir(filepath.Join(c.Dir, "MCP-210.lease-token"), 0700); err != nil {

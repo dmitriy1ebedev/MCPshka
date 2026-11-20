@@ -30,7 +30,7 @@ func TestProjectsPrioritiesAndMultiStepPlans(t *testing.T) {
 		}
 		return llmgateway.Comparison{Replies: []llmgateway.Reply{{Text: `{"steps":[{"paths":["cmd/app/main.go"]},{"paths":["laned/router.py","docs/router.md"]}]}`}}}, nil
 	}}
-	steps, err := c.plan(context.Background(), Fix{Root: "/root/repos/lane"}, issues.Issue{}, []string{"cmd/app/main.go"})
+	steps, err := c.plan(context.Background(), Fix{Root: "/root/repos/lane"}, issues.Issue{}, []string{"cmd/app/main.go", "laned/router.py", "docs/router.md"})
 	if err != nil || len(steps) != 2 || len(steps[1]) != 2 {
 		t.Fatal(steps, err)
 	}
@@ -46,3 +46,25 @@ func TestProjectsPrioritiesAndMultiStepPlans(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanRejectsInventedPathThenRetriesWithAllowlist(t *testing.T) {
+	calls := 0
+	c := &Conveyor{Compare: func(_ context.Context, prompt string) (llmgateway.Comparison, error) {
+		calls++
+		if !strings.Contains(prompt, "available_paths") || !strings.Contains(prompt, "cmd/lane-go/router.go") {
+			t.Fatal("missing trusted file candidates", prompt)
+		}
+		if calls == 1 {
+			return llmgateway.Comparison{Replies: []llmgateway.Reply{{Text: `{"steps":[{"paths":["wrapper/lane.sh"]}]}`}}}, nil
+		}
+		if !strings.Contains(prompt, "unknown/unsafe planned path") {
+			t.Fatal("retry lacks precise validation feedback", prompt)
+		}
+		return llmgateway.Comparison{Replies: []llmgateway.Reply{{Text: `{"steps":[{"paths":["cmd/lane-go/router.go"]}]}`}}}, nil
+	}}
+	steps, err := c.plan(context.Background(), Fix{Root: "/root/repos/lane"}, issues.Issue{}, []string{"cmd/lane-go/router.go"})
+	if err != nil || calls != 2 || len(steps) != 1 || len(steps[0]) != 1 || steps[0][0] != "cmd/lane-go/router.go" {
+		t.Fatal("invented plan was not rejected and corrected", steps, calls, err)
+	}
+}
+

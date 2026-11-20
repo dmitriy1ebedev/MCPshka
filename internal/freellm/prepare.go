@@ -75,13 +75,23 @@ func (c *Conveyor) prepare(ctx context.Context, f Fix, card issues.Issue, paths 
 			files[p], hashes[p] = file.Text, file.SHA256
 		}
 		raw, _ := json.Marshal(map[string]any{"card": card.Title + "\n" + card.Body, "plan": steps, "step": step, "files": files})
-		comparison, err := c.Compare(ctx, llmgateway.Redact(string(raw)).Text)
-		if err != nil {
-			return f, err
-		}
-		proposal, quorum, err := Choose(comparison, files)
-		if err != nil {
-			return f, err
+		request := llmgateway.Redact(string(raw)).Text
+		var proposal Proposal
+		var quorum bool
+		for attempt := 0; attempt < 2; attempt++ {
+			comparison, compareErr := c.Compare(ctx, request)
+			if compareErr != nil {
+				return f, compareErr
+			}
+			proposal, quorum, err = Choose(comparison, files)
+			if err == nil {
+				break
+			}
+			if attempt == 1 {
+				return f, err
+			}
+			request = llmgateway.Redact(string(raw) + "\nVALIDATION_ERROR: " + err.Error() +
+				"\nReturn a complete corrected JSON edit proposal. Use only keys from files and exact old text occurring once.").Text
 		}
 		f.Quorum = f.Quorum && quorum
 		for i, e := range proposal.Edits {
