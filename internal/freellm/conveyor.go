@@ -124,13 +124,18 @@ func (c *Conveyor) Run(ctx context.Context, mode string, cards ...string) ([]Fix
 	}
 	now := c.Now()
 	if mode == "night" {
-		if now.Hour() >= 6 && now.Hour() < 22 || !c.Quiet() {
-			return nil, errors.New("NIGHT_NOT_QUIET: scheduled run only during 22:00-06:00 on a quiet host")
+		if now.Hour() >= 6 && now.Hour() < 22 {
+			return nil, errors.New("NIGHT_NOT_QUIET: scheduled run only during 22:00-06:00")
 		}
 		mode = "manual"
 	}
 	if mode != "manual" {
 		return nil, errors.New("merging requires morning fixes_review; mode must be manual")
+	}
+	// Manual runs may start at any hour but must respect the same H96 load
+	// budget as scheduled runs. Missing load evidence fails closed.
+	if c.Quiet == nil || !c.Quiet() {
+		return nil, errors.New("NIGHT_NOT_QUIET: host is busy or load probe unavailable")
 	}
 	only := map[string]bool{}
 	for _, id := range cards {

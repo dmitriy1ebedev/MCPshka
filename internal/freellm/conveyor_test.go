@@ -150,8 +150,22 @@ func TestConveyorDayBusyAutoAndForeignScope(t *testing.T) {
 	}
 	c.Now = func() time.Time { return time.Date(2026, 11, 18, 2, 0, 0, 0, time.UTC) }
 	c.Quiet = func() bool { return false }
-	if _, err := c.Run(context.Background(), "night"); err == nil {
-		t.Fatal("scheduled busy run")
+	if _, err := c.Run(context.Background(), "night"); err == nil || !strings.Contains(err.Error(), "NIGHT_NOT_QUIET") {
+		t.Fatal("scheduled busy run", err)
+	}
+	if _, err := c.Run(context.Background(), "manual", "MCP-231"); err == nil || !strings.Contains(err.Error(), "NIGHT_NOT_QUIET") {
+		t.Fatal("manual busy run must not start any work", err)
+	}
+	c.Quiet = func() bool { return true }
+	c.Now = func() time.Time { return time.Date(2026, 11, 18, 14, 0, 0, 0, time.UTC) }
+	c.Invoke = func(_ context.Context, name string, _ map[string]any) (any, error) {
+		if name != "issue_list" {
+			t.Fatalf("unexpected side effect %s", name)
+		}
+		return map[string]any{"issues": []any{}}, nil
+	}
+	if out, err := c.Run(context.Background(), "manual", "MCP-231"); err != nil || len(out) != 0 {
+		t.Fatal("daytime manual run on quiet host", out, err)
 	}
 	t.Setenv("MCPSHKA_FREELLM_AUTO", "")
 	if _, err := c.Run(context.Background(), "auto"); err == nil {
