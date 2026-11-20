@@ -349,6 +349,55 @@ func TestCancelAndDeadlineWithoutResultNeverInventDone(t *testing.T) {
 	}
 }
 
+func TestMCP232SealedWorktreeAdmitsOnlyVerifiedGitLinks(t *testing.T) {
+	for _, bad := range []string{
+		"/root/repos/wt/nonexistent-agent-worktree",
+		"/root/repos/wt/not-an-immediate/repo",
+		"/tmp/foreign-worktree",
+		"/root/repos/diag/inner",
+		"/root/repos/wt/../diag",
+	} {
+		if sealedProjectRoot(bad) {
+			t.Fatalf("untrusted sealed scope accepted: %q", bad)
+		}
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// This test executes from an actual worktree in the MCPshka test profile;
+	// direct-checkout test runs still exercise the immediate-root contract.
+	root := filepath.Dir(filepath.Dir(wd))
+	if !sealedProjectRoot(root) {
+		t.Fatalf("current Git checkout not accepted as sealed source: %q", root)
+	}
+	resolved := projectprofile.Resolution{Root: root, Source: "registered", Profile: projectprofile.Profile{
+		Name: "fixture", Workflows: map[string]projectprofile.Workflow{
+			"test": {Command: "sh", Args: []string{"tests/run_safe.sh"}},
+		},
+	}}
+	r := &Runtime{resolve: func(path string) (projectprofile.Resolution, error) {
+		if path != root {
+			return projectprofile.Resolution{}, errors.New("foreign root")
+		}
+		return resolved, nil
+	}}
+	if !r.Match("sh", []string{"tests/run_safe.sh"}, root) {
+		t.Fatal("registered worktree test was not admitted to sealed runtime")
+	}
+	b, _ := testBinding(t, 60)
+	b.Root = root
+	b.Argv = []string{"sh", "tests/run_safe.sh"}
+	b.Bootstrap = bootstrap(b)
+	b.Pin, b.Launch, err = recipecontract.RecipePrepareIdentity(b.Bootstrap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decode(reply(t, b)); err != nil {
+		t.Fatal("valid current sealed worktree binding rejected:", err)
+	}
+}
+
 func TestRegisteredProfileSealsWholeTreeWithItsArgv(t *testing.T) {
 	registered := projectprofile.Resolution{Root: "/root/repos/lane", Source: "registered", Profile: projectprofile.Profile{Name: "lane", Workflows: map[string]projectprofile.Workflow{"test": {Command: "sh", Args: []string{"tests/run_safe.sh"}}}}}
 	r := &Runtime{resolve: func(string) (projectprofile.Resolution, error) { return registered, nil }}

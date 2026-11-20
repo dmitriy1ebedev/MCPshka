@@ -17,6 +17,7 @@ import (
 	"mcpshka/internal/projectjobs"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectprofile"
+	"mcpshka/internal/repopath"
 	"mcpshka/internal/runnerhub"
 	"mcpshka/internal/toolcontract"
 	"mcpshka/internal/tooldef"
@@ -221,10 +222,12 @@ func Register(add func(tooldef.Def), d Deps) {
 				// An onboarded repository's own test workflow wins over marker guesses.
 				if p, perr := profiles.Plan(in.Path, "test"); perr == nil && p.Source != "builtin" {
 					plan, err = project.TestPlan{Root: p.Root, Kind: "profile", Command: p.Command, Args: p.Args, Reason: p.Source + " profile " + p.Profile + " test workflow; обязательные sealed gates сохранены; " + plan.Reason}, nil
-					// Sealed admission takes only immediate /root/repos children; a
-					// nested worktree used to surface as a bare POLICY_DENIED on make.
-					if filepath.Dir(p.Root) != "/root/repos" {
-						return ProjectTestResult{}, fmt.Errorf("sealed profile test needs a repository or sibling worktree directly under /root/repos, got %s: next_action: create the worktree as /root/repos/<project>-<name>, or pass packages/run for a targeted test", p.Root)
+					// Permit nested agent worktrees only when their .git link is
+					// anchored in a real immediate repository, never arbitrary paths.
+					// The Workbench runtime also checks the same identity before
+					// planning and decoding a sealed executor binding.
+					if filepath.Dir(p.Root) != "/root/repos" && repopath.Worktree(p.Root) == "" {
+						return ProjectTestResult{}, fmt.Errorf("sealed profile test needs a verified repository or linked worktree, got %s: next_action: use an existing native project_worktree and verify its Git identity", p.Root)
 					}
 				}
 			}

@@ -28,6 +28,7 @@ import (
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectprofile"
+	"mcpshka/internal/repopath"
 )
 
 const StageCommand = "mcpshka-project-stage"
@@ -103,6 +104,20 @@ func (r *Runtime) sealedExtras(root string) ([]string, map[string]string) {
 	return test.RuntimePaths, test.Env
 }
 
+// sealedProjectRoot accepts canonical immediate repositories and ONLY nested
+// worktrees whose .git link resolves to a real immediate /root/repos Git
+// repository. This prevents a nested arbitrary path from acquiring a sealed
+// executor binding (MCP-232); Plan separately verifies clean HEAD and aliases.
+func sealedProjectRoot(root string) bool {
+	if filepath.Clean(root) != root {
+		return false
+	}
+	if filepath.Dir(root) == "/root/repos" {
+		return true
+	}
+	return repopath.Worktree(root) != ""
+}
+
 // sealedArgv admits exactly the resolved profile's test workflow. The builtin
 // DIAG profile keeps its legacy Make snapshot (nil argv); a registered or
 // repository profile seals the whole tree with its own argv.
@@ -125,7 +140,7 @@ func (r *Runtime) sealedArgv(command string, args []string, root string) ([]stri
 		return argv, ok && executor.ValidTreeCommand(argv)
 	}
 	// Profile resolution probes Git without hook hardening; reject scope first.
-	if filepath.Dir(root) != "/root/repos" || filepath.Clean(root) != root || r.resolve == nil {
+	if !sealedProjectRoot(root) || r.resolve == nil {
 		return nil, false
 	}
 	resolved, err := r.resolve(root)
@@ -183,7 +198,7 @@ func decode(raw []byte) (binding, error) {
 	var b binding
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if len(raw) > 16384 || d.Decode(&b) != nil || d.Decode(new(any)) != io.EOF || b.Schema != runtimeName || b.JobID == "" || len(b.JobID) > 64 || filepath.Dir(b.Root) != "/root/repos" || filepath.Clean(b.Root) != b.Root || len(b.Commit) != 40 || b.TimeoutSeconds < 1 || b.TimeoutSeconds > budget.CeilingSeconds || b.StartedAt.IsZero() || bootstrap(b) != b.Bootstrap || (len(b.Argv) > 0 && !executor.ValidTreeCommand(b.Argv)) {
+	if len(raw) > 16384 || d.Decode(&b) != nil || d.Decode(new(any)) != io.EOF || b.Schema != runtimeName || b.JobID == "" || len(b.JobID) > 64 || !sealedProjectRoot(b.Root) || len(b.Commit) != 40 || b.TimeoutSeconds < 1 || b.TimeoutSeconds > budget.CeilingSeconds || b.StartedAt.IsZero() || bootstrap(b) != b.Bootstrap || (len(b.Argv) > 0 && !executor.ValidTreeCommand(b.Argv)) {
 		return b, errors.New("invalid Workbench binding: HOLD")
 	}
 	if b.Stage != "" && (!projectprofile.ValidStage(b.Stage) || projectprofile.ValidateArtifacts(b.Artifacts) != nil || (len(b.Artifacts) > 0 && b.Stage != "package")) {
@@ -233,7 +248,7 @@ func dirtyTree(root string, cause error) error {
 
 func (r *Runtime) Plan(id, command string, args []string, root string, opts jobs.StartOptions) (json.RawMessage, error) {
 	argv, ok := r.sealedArgv(command, args, root)
-	if !ok || filepath.Dir(root) != "/root/repos" {
+	if !ok || !sealedProjectRoot(root) {
 		return nil, errors.New("unsupported sealed recipe scope")
 	}
 	resolved, err := filepath.EvalSymlinks(root)
