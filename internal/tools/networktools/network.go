@@ -222,6 +222,15 @@ func Register(add func(tooldef.Def), d Deps) {
 	}))
 
 	add(tooldef.New(&mcp.Tool{
+		Name:        "control_plane_https_probe",
+		Description: "Read-only H96-side DNS and verified HTTPS diagnosis of fixed Tailscale controlplane/login endpoints. Optional dial_ip must match current public DNS A response; preserves hostname/SNI and full TLS certificate verification; no shell, proxy or redirects. H96 observation cannot prove iPhone LTE connectivity.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ControlPlaneHTTPSProbeInput) (*mcp.CallToolResult, networkops.ControlHTTPSProbe, error) {
+		out, err := networkops.ProbeControlHTTPS(ctx, strings.TrimSpace(in.Target), strings.TrimSpace(in.DialIP))
+		return nil, out, err
+	}))
+
+	add(tooldef.New(&mcp.Tool{
 		Name:        "traffic_route_start",
 		Description: "Start one bounded passive DIAG route-observation session for an explicitly identified LAN client through the PID-bound root broker: at most 300 s, one pcap hard-capped at 32 MiB (no ring overwrite), MAC re-checked during capture. Stop early with traffic_route_cancel. No route, firewall, DNS, DHCP or service configuration is changed.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
@@ -331,6 +340,13 @@ func Register(add func(tooldef.Def), d Deps) {
 		}
 		return nil, out, err
 	}))
+}
+
+// ControlPlaneHTTPSProbeInput never accepts a raw URL or arbitrary path.
+// Forced IPv4 is admitted only when it appears in the live DNS answer.
+type ControlPlaneHTTPSProbeInput struct {
+	Target string `json:"target" jsonschema:"tailscale_control or tailscale_login; two fixed approved HTTPS endpoints"`
+	DialIP string `json:"dial_ip,omitempty" jsonschema:"optional literal public IPv4 from current target DNS answer; preserve hostname/SNI/TLS"`
 }
 
 // EndpointProbeInput names one of the host's own endpoints (MCP-116).

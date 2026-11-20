@@ -40,6 +40,147 @@ type EndpointProbe struct {
 
 const endpointTimeout = 10 * time.Second
 
+// ControlHTTPSProbe is an explicit H96-side observation, not evidence about
+// an iPhone on LTE or about the security of a VPN failover path (MCP-246).
+// An IP override is admitted only when it belongs to this host's current DNS
+// answer; arbitrary-IP network scanning is outside this read-only contract.
+type ControlHTTPSProbe struct {
+	Target      string   `json:"target"`
+	Source      string   `json:"source"`
+	Host        string   `json:"host"`
+	DNSIPs      []string `json:"dns_ips,omitempty"`
+	Dialed      string   `json:"dialed,omitempty"`
+	DNSMillis   int64    `json:"dns_ms"`
+	TotalMillis int64    `json:"total_ms"`
+	TLSValid    bool     `json:"tls_valid"`
+	TLSVersion  string   `json:"tls_version,omitempty"`
+	StatusCode  int      `json:"status_code,omitempty"`
+	OK          bool     `json:"ok"`
+	Stage       string   `json:"failed_stage,omitempty"`
+	Error       string   `json:"error,omitempty"`
+}
+
+func controlHTTPSHost(target string) (host, path string, err error) {
+	switch target {
+	case "tailscale_control":
+		return "controlplane.tailscale.com", "/key?v=148", nil
+	case "tailscale_login":
+		return "login.tailscale.com", "/", nil
+	default:
+		return "", "", errors.New("target must be tailscale_control or tailscale_login")
+	}
+}
+
+var controlCGNAT = netip.MustParsePrefix("100.64.0.0/10")
+
+func selectControlDNSIP(ips []net.IP, forced string) (net.IP, error) {
+	var candidate net.IP
+	if forced != "" {
+		parsed, err := netip.ParseAddr(forced)
+		if err != nil || !parsed.Is4() || parsed.Zone() != "" {
+			return nil, errors.New("dial_ip must be one literal IPv4 address")
+		}
+		candidate = net.ParseIP(parsed.String()).To4()
+	}
+	var fallback net.IP
+	for _, raw := range ips {
+		ip := raw.To4()
+		if ip == nil || !ip.IsGlobalUnicast() || ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || controlCGNAT.Contains(netip.AddrFrom4([4]byte(ip))) {
+			continue
+		}
+		if fallback == nil {
+			fallback = ip
+		}
+		if candidate != nil && candidate.Equal(ip) {
+			return ip, nil
+		}
+	}
+	if candidate != nil {
+		return nil, errors.New("dial_ip is not in the current verified DNS A answer")
+	}
+	if fallback == nil {
+		return nil, errors.New("no admissible public DNS A address")
+	}
+	return fallback, nil
+}
+
+var lookupControlHTTPSIP = net.DefaultResolver.LookupIP
+
+// ProbeControlHTTPS checks precisely two fixed HTTPS targets, not arbitrary
+// host/path/script. TLS validates the original hostname even with a pinned
+// destination address; proxies and redirects are disabled.
+func ProbeControlHTTPS(ctx context.Context, target, dialIP string) (out ControlHTTPSProbe, err error) {
+	host, requestPath, err := controlHTTPSHost(target)
+	if err != nil {
+		return out, err
+	}
+	out.Target, out.Host, out.Source = target, host, "H96"
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	start := time.Now()
+	defer func() { out.TotalMillis = time.Since(start).Milliseconds() }()
+	ips, lookupErr := lookupControlHTTPSIP(ctx, "ip4", host)
+	out.DNSMillis = time.Since(start).Milliseconds()
+	if lookupErr != nil {
+		out.Stage, out.Error = "dns", "DNS lookup failed"
+		return out, nil
+	}
+	for _, ip := range ips {
+		if ip.To4() != nil {
+			out.DNSIPs = append(out.DNSIPs, ip.String())
+		}
+	}
+	selected, selectErr := selectControlDNSIP(ips, strings.TrimSpace(dialIP))
+	if selectErr != nil {
+		out.Stage, out.Error = "dns", selectErr.Error()
+		return out, nil
+	}
+	out.Dialed = net.JoinHostPort(selected.String(), "443")
+	transport := &http.Transport{
+		Proxy:             nil,
+		DisableKeepAlives: true,
+		TLSClientConfig:   &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12},
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			d := net.Dialer{Timeout: 4 * time.Second}
+			return d.DialContext(ctx, "tcp", out.Dialed)
+		},
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+host+requestPath, nil)
+	if err != nil {
+		return out, err
+	}
+	req.Header.Set("User-Agent", "mcpshka-control-probe")
+	resp, requestErr := client.Do(req)
+	if requestErr != nil {
+		out.Stage = stageOf(requestErr)
+		switch out.Stage {
+		case "tls":
+			out.Error = "TLS certificate or handshake failed"
+		case "connect":
+			out.Error = "TCP connection failed"
+		case "timeout":
+			out.Error = "HTTPS timeout"
+		default:
+			out.Error = "HTTPS request failed"
+		}
+		return out, nil
+	}
+	defer resp.Body.Close()
+	out.StatusCode = resp.StatusCode
+	if resp.TLS != nil {
+		out.TLSValid = true
+		out.TLSVersion = tls.VersionName(resp.TLS.Version)
+	}
+	out.OK = resp.StatusCode >= 200 && resp.StatusCode < 400 && out.TLSValid
+	if !out.OK {
+		out.Stage = "http"
+		out.Error = "HTTPS response is not healthy"
+	}
+	return out, nil
+}
+
 var endpointResolvers = map[string]string{
 	"tailnet": "100.100.100.100:53", // MagicDNS
 	"public":  "1.1.1.1:53",         // how the internet sees a Funnel name
