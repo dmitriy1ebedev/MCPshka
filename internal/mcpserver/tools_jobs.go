@@ -12,6 +12,7 @@ import (
 	"mcpshka/internal/jobs"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -45,6 +46,9 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 			return nil, jobs.Snapshot{}, err
 		}
 		if err := gitAddRoute(in.Command, in.Args); err != nil {
+			return nil, jobs.Snapshot{}, err
+		}
+		if err := jqJSONRoute(in.Command, in.Args, in.Workdir); err != nil {
 			return nil, jobs.Snapshot{}, err
 		}
 		issues.NoteExec(in.Command, in.Args, time.Now())
@@ -468,6 +472,84 @@ commandFound:
 		"for AI code changes git add is redundant: project_commit stages only named files under an active lease and commits atomically; for stage-only intent resolve a native bounded staging operation instead of exec_start", nil)
 	e.NoEffect = true
 	e.NextSafeAction = failure.Action{Tool: "tool_resolve", Arguments: map[string]any{"goal": "project_commit atomic stage and commit selected files under a project lease; or native stage-only git operation"}}
+	return e
+}
+
+// jqJSONRoute replaces the common jq '.path' file.json lookup with a native
+// read-only code_run over bounded fs_read, not a shell or a jq interpreter.
+// Unsupported jq expressions and stdin are reported as a separate planning
+// case: jq's full language is NOT claimed to be implemented (MCP-244).
+func jqJSONRoute(command string, args []string, workdir string) error {
+	if filepath.Base(command) != "jq" {
+		return nil
+	}
+	pos := []string{}
+	supported := true
+	for _, arg := range args {
+		if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+			switch arg {
+			case "-r", "-c", "-cr", "-rc", "--raw-output", "--compact-output":
+			default:
+				supported = false
+			}
+			continue
+		}
+		pos = append(pos, arg)
+	}
+	keys := []any{}
+	if supported && len(pos) == 2 {
+		selector := pos[0]
+		if selector != "." {
+			selector = strings.TrimPrefix(selector, ".[")
+			if selector != pos[0] {
+				selector = "[" + selector
+			}
+			tokens := regexp.MustCompile(`\.[a-zA-Z_][a-zA-Z0-9_]*|\[[0-9]+\]`).FindAllString(selector, -1)
+			if len(tokens) == 0 || strings.Join(tokens, "") != selector {
+				supported = false
+			}
+			for _, token := range tokens {
+				if token[0] == '.' {
+					keys = append(keys, token[1:])
+				} else {
+					index, err := strconv.Atoi(token[1:len(token)-1])
+					if err != nil || index > 1000000 {
+						supported = false
+						break
+					}
+					keys = append(keys, index)
+				}
+			}
+		}
+	}
+	if !supported || len(pos) != 2 {
+		e := failure.NewHold(failure.PolicyDenied, "JSON_QUERY_NEEDS_NATIVE_PLAN", "mcpserver.exec_start",
+			"full jq syntax or stdin streams cannot be translated losslessly; use bounded fs_read + code_run JSON parsing with explicit semantics, not exec_start", nil)
+		e.NoEffect = true
+		e.NextSafeAction = failure.Action{Tool: "tool_resolve", Arguments: map[string]any{"goal": "code_run read-only JSON.parse of fs_read data with explicit filtering"}}
+		return e
+	}
+	path := pos[1]
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(workdir, path)
+	}
+	keyJSON, _ := json.Marshal(keys)
+	// All variable inputs are JSON-encoded literals, not executable JS source.
+	pathJSON, _ := json.Marshal(path)
+	script := "const path=" + string(pathJSON) + ";const keys=" + string(keyJSON) +
+		";let content='';let cursor=0;let complete=false;" +
+		"for(let i=0;i<16;i++){const r=mcp.call('fs_read',{path,cursor,limit:65536});" +
+		"if(r.encoding!=='utf-8'||typeof r.text!=='string')throw Error('JSON must be UTF-8');" +
+		"content+=r.text;if(r.next_cursor>=r.total_bytes){complete=true;break;}" +
+		"if(!Number.isFinite(r.next_cursor)||r.next_cursor<=cursor)throw Error('Invalid file cursor');cursor=r.next_cursor;}" +
+		"if(!complete)throw Error('JSON exceeds bounded 1 MiB read');" +
+		"let value=JSON.parse(content);for(const k of keys){if(value==null||typeof value!=='object'||" +
+		"!Object.prototype.hasOwnProperty.call(value,k))return null;value=value[k];}" +
+		"return value===undefined?null:value;"
+	e := failure.NewHold(failure.PolicyDenied, "JSON_QUERY_ROUTE_CODE_RUN", "mcpserver.exec_start",
+		"simple JSON field extraction uses read-only code_run/fs_read (max 1 MiB, not jq formatting); no jq subprocess started", nil)
+	e.NoEffect = true
+	e.NextSafeAction = failure.Action{Tool: "code_run", Arguments: map[string]any{"script": script, "max_calls": 16, "timeout_seconds": 20}}
 	return e
 }
 

@@ -3,6 +3,8 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -214,6 +216,56 @@ func TestMCP227GitAddRoutesToAtomicProjectCommit(t *testing.T) {
 			"workdir": c.workdir, "idempotency_key": "mcp227-stage-route"})
 	if !isErr || !strings.Contains(errText, "project_commit") {
 		t.Fatal("MCP caller did not receive native stage+commit route", isErr, errText)
+	}
+}
+
+func TestMCP244JQUsesNativeReadOnlyCodeRun(t *testing.T) {
+	for _, tc := range []struct{
+		args []string
+		wantTool, wantSnippet string
+	}{
+		{[]string{"-r", ".deep.value", "fixture.json"}, "code_run", `const keys=["deep","value"]`},
+		{[]string{".[1]", "fixture.json"}, "code_run", "const keys=[1]"},
+		{[]string{".", "fixture.json"}, "code_run", "const keys=[]"},
+		{[]string{".[]", "fixture.json"}, "tool_resolve", ""},
+		{[]string{"--arg", "x", "value", ".deep.value", "fixture.json"}, "tool_resolve", ""},
+		{[]string{".deep.value"}, "tool_resolve", ""},
+	} {
+		err := jqJSONRoute("/usr/bin/jq", tc.args, "/root/repos/mcpshka")
+		d := failure.Details(err)
+		if d == nil || !d.NoEffect || d.NextSafeAction.Tool != tc.wantTool {
+			t.Fatalf("unexpected jq native route for %v: %v / %+v", tc.args, err, d)
+		}
+		if tc.wantTool == "code_run" {
+			script, ok := d.NextSafeAction.Arguments["script"].(string)
+			if !ok || !strings.Contains(script, tc.wantSnippet) ||
+				!strings.Contains(script, "JSON.parse(content)") ||
+				!strings.Contains(script, "mcp.call('fs_read'") ||
+				strings.Contains(script, "exec_start") {
+				t.Fatalf("invalid bounded read-only jq adapter: %q", script)
+			}
+		}
+	}
+	if err := jqJSONRoute("git", []string{".foo", "file.json"}, "/root/repos/mcpshka"); err != nil {
+		t.Fatal("non-jq executable changed", err)
+	}
+	c := newStaleSnapshotClient(t)
+	file := filepath.Join(c.workdir, "fixture.json")
+	if err := os.WriteFile(file, []byte(`{"deep":{"value":"native-json-ok"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	blocked, isErr := callText(t, c.session, "exec_start", map[string]any{
+		"command": "jq", "args": []string{".deep.value", file},
+		"workdir": c.workdir, "idempotency_key": "mcp244-jq-route"})
+	if !isErr || !strings.Contains(blocked, "code_run") {
+		t.Fatal("jq should resolve natively without starting a process", isErr, blocked)
+	}
+	d := failure.Details(jqJSONRoute("jq", []string{".deep.value", file}, c.workdir))
+	script := d.NextSafeAction.Arguments["script"].(string)
+	result, failed := callText(t, c.session, "code_run",
+		map[string]any{"script": script, "max_calls": 2, "timeout_seconds": 20})
+	if failed || !strings.Contains(result, "native-json-ok") {
+		t.Fatal("typed native code_run failed to extract JSON", failed, result)
 	}
 }
 
