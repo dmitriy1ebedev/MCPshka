@@ -67,4 +67,3 @@ func TestPlanRejectsInventedPathThenRetriesWithAllowlist(t *testing.T) {
 		t.Fatal("invented plan was not rejected and corrected", steps, calls, err)
 	}
 }
-
