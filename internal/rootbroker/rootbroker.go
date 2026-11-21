@@ -18,6 +18,7 @@ import (
 	"mcpshka/internal/containerctl"
 	"mcpshka/internal/dockerapi"
 	"mcpshka/internal/hostclean"
+	"mcpshka/internal/hostconfig"
 	"mcpshka/internal/hostprocess"
 	"mcpshka/internal/tools/lanetools"
 	"mcpshka/internal/unitbus"
@@ -126,22 +127,20 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	if family == "rootledger-reap" {
 		return runRootLedgerReap(ctx, args)
 	}
-	if family == "wifi-scan" {
+	switch family {
+	case "wifi-scan":
 		return runWifiScan(ctx, args)
-	}
-	if family == "diag-observer" {
+	case "diag-observer":
 		return runDiagObserver(ctx, args)
-	}
-	if family == "docker-smoke" {
+	case "docker-smoke":
 		return runDockerSmoke(ctx, args)
-	}
-	if family == "ha-config" {
+	case "ha-config":
 		return runHAConfig(args)
-	}
-	if family == "approved-task" {
+	case "smb-share-status":
+		return hostconfig.RunSambaStatus(args)
+	case "approved-task":
 		return runApprovedTask(ctx, args)
-	}
-	if family == "agent-login" {
+	case "agent-login":
 		return runAgentLogin(ctx, args)
 	}
 	if family == "executor-self-heal" {

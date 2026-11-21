@@ -1,6 +1,7 @@
 package rootbroker
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -253,6 +254,12 @@ func TestLoadConfigRejectsBroadPermissionsAndSymlink(t *testing.T) {
 	}
 	if _, err := LoadConfig(link); err == nil {
 		t.Fatal("symlink config accepted")
+	}
+}
+
+func TestMCP250SambaBrokerRejectsArguments(t *testing.T) {
+	if _, err := Run(context.Background(), Config{}, "smb-share-status", []string{"unexpected"}); err == nil {
+		t.Fatal("Samba broker accepted an argument for a fixed-source request")
 	}
 }
 

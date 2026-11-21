@@ -36,6 +36,10 @@ type ReviewInput struct {
 	IdempotencyKey string   `json:"idempotency_key"`
 }
 
+type ReviewResult struct {
+	Fixes []freellm.Fix `json:"fixes"`
+}
+
 func Register(add func(tooldef.Def), m *jobs.Manager, g *gitops.Service, leases *projectlease.Service, store *idempotency.Store, invoke func(context.Context, string, map[string]any) (any, error)) func(context.Context) error {
 	conveyor := &freellm.Conveyor{Dir: filepath.Join(m.StateDir(), "fixes"), Invoke: invoke, Now: time.Now, Quiet: quiet,
 		Compare: func(ctx context.Context, data string) (llmgateway.Comparison, error) {
@@ -50,20 +54,20 @@ func Register(add func(tooldef.Def), m *jobs.Manager, g *gitops.Service, leases 
 		})
 		return nil, out, err
 	}))
-	add(tooldef.New(&mcp.Tool{Name: "fixes_review", Description: "Morning FreeLLM queue: green branches with card, full proposed diff, pinned commit and project_test receipt. list observes; accept cherry-picks a reviewed batch under the release worktree lease; reject records the required reason in each card. Versioning and release retain the existing release gates.", Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(false)}}, func(ctx context.Context, req *mcp.CallToolRequest, in ReviewInput) (*mcp.CallToolResult, []freellm.Fix, error) {
+	add(tooldef.New(&mcp.Tool{Name: "fixes_review", Description: "Morning FreeLLM queue: green branches with card, full proposed diff, pinned commit and project_test receipt. list observes; accept cherry-picks a reviewed batch under the release worktree lease; reject records the required reason in each card. Versioning and release retain the existing release gates.", Annotations: &mcp.ToolAnnotations{DestructiveHint: boolPtr(false), OpenWorldHint: boolPtr(false)}}, func(ctx context.Context, req *mcp.CallToolRequest, in ReviewInput) (*mcp.CallToolResult, ReviewResult, error) {
 		ctx = tooldef.InvocationContext(ctx, req)
 		if in.Action == "list" {
 			if err := conveyor.Refresh(ctx); err != nil {
-				return nil, nil, err
+				return nil, ReviewResult{}, err
 			}
 			out, err := conveyor.List()
-			return nil, out, err
+			return nil, ReviewResult{Fixes: out}, err
 		}
 		if in.Action != "accept" && in.Action != "reject" {
-			return nil, nil, errors.New("action must be list, accept or reject")
+			return nil, ReviewResult{}, errors.New("action must be list, accept or reject")
 		}
 		if in.Action == "reject" && strings.TrimSpace(in.Reason) == "" {
-			return nil, nil, errors.New("rejection reason required")
+			return nil, ReviewResult{}, errors.New("rejection reason required")
 		}
 		payload := in
 		payload.LeaseToken = runnerDigest(in.LeaseToken)
@@ -91,7 +95,7 @@ func Register(add func(tooldef.Def), m *jobs.Manager, g *gitops.Service, leases 
 			}
 			return conveyor.Decide(ctx, in.Cards, reason, accept)
 		})
-		return nil, out, err
+		return nil, ReviewResult{Fixes: out}, err
 	}))
 	return func(ctx context.Context) error {
 		now := time.Now()
