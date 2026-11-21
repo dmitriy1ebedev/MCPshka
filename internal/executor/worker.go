@@ -437,6 +437,9 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 	maxFiles, maxBytes := 10000, int64(64*1024*1024)
 	if m.Source != nil {
 		maxFiles, maxBytes = snapshotLimits(m.Source.Package)
+		if m.Source.Package == treeTestPackage {
+			maxFiles, maxBytes = moduleMaxFiles, moduleMaxBytes
+		}
 	}
 	var scratch *os.File
 	if m.Purpose == ModuleTestPurpose || m.Purpose == DistributedShardPurpose || m.Purpose == LocalReleasePurpose || m.Purpose == "project-recipe-test-v1" {

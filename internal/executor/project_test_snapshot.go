@@ -294,6 +294,9 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 		}
 	}
 	maxFiles, maxBytes := snapshotLimits(pkg)
+	if pkg == treeTestPackage && withModuleDeps {
+		maxFiles, maxBytes = moduleMaxFiles, moduleMaxBytes
+	}
 	return snapshotDigestLimited(base, maxFiles, maxBytes)
 }
 
@@ -495,10 +498,10 @@ func checkSnapshotDisk(total, available uint64, pkg string) error {
 		reserve = tenPercent
 	}
 	need := uint64(128 << 20)
-	if moduleSnapshot(pkg) {
+	if moduleSnapshot(pkg) || pkg == treeTestPackage {
 		need = moduleScratchFree + moduleMaxBytes
 	}
-	if pkg == recipeTestPackage || pkg == treeTestPackage {
+	if pkg == recipeTestPackage {
 		need = moduleScratchFree + 64<<20
 	}
 	if available < reserve+need {
