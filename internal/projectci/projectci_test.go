@@ -123,12 +123,18 @@ func TestMCP232VerifiedWorktreeUsesCanonicalProtectedMirror(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	const protected = "/root/repos/mcpshka"
 	root := filepath.Dir(filepath.Dir(wd))
-	if got := canonicalMirrorRoot(root); got != "/root/repos/mcpshka" {
-		t.Fatalf("trusted source worktree did not map to original Git common dir: %q", got)
+	if filepath.Dir(root) == "/root/repos/wt" {
+		if got := canonicalMirrorRoot(root); got != protected {
+			t.Fatalf("trusted source worktree did not map to original Git common dir: %q", got)
+		}
+		if _, err := RepoName(root); err == nil || !strings.Contains(err.Error(), "MCPshka itself") {
+			t.Fatal("worktree basename bypassed protected repository identity", err)
+		}
 	}
-	if _, err := RepoName(root); err == nil || !strings.Contains(err.Error(), "MCPshka itself") {
-		t.Fatal("worktree basename bypassed protected repository identity", err)
+	if _, err := RepoName(protected); err == nil || !strings.Contains(err.Error(), "MCPshka itself") {
+		t.Fatal("canonical protected repository bypassed mirror protection", err)
 	}
 }
 

@@ -365,11 +365,15 @@ func TestMCP232SealedWorktreeAdmitsOnlyVerifiedGitLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// This test executes from an actual worktree in the MCPshka test profile;
-	// direct-checkout test runs still exercise the immediate-root contract.
-	root := filepath.Dir(filepath.Dir(wd))
+	// Hosted CI checks out outside the managed root. Exercise the same
+	// canonical contract there and verify the actual linked worktree on H96.
+	current := filepath.Dir(filepath.Dir(wd))
+	root := "/root/repos/mcpshka"
+	if filepath.Dir(current) == "/root/repos/wt" {
+		root = current
+	}
 	if !sealedProjectRoot(root) {
-		t.Fatalf("current Git checkout not accepted as sealed source: %q", root)
+		t.Fatalf("managed Git checkout not accepted as sealed source: %q", root)
 	}
 	resolved := projectprofile.Resolution{Root: root, Source: "registered", Profile: projectprofile.Profile{
 		Name: "fixture", Workflows: map[string]projectprofile.Workflow{

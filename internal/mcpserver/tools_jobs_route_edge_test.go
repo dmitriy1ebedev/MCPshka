@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"mcpshka/internal/tools/execroute"
 	"strings"
 	"testing"
 
@@ -22,7 +23,7 @@ func TestRouteEdgeLsOptionsAndEndOfOptions(t *testing.T) {
 	} {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			d := failure.Details(fileListRoute("ls", tc.args, routeEdgeWorkdir))
+			d := failure.Details(execroute.FileList("ls", tc.args, routeEdgeWorkdir))
 			if d == nil || !d.NoEffect || d.NextSafeAction.Tool != "fs_list" || d.NextSafeAction.Arguments["path"] != tc.want {
 				t.Fatalf("ls %v: %+v", tc.args, d)
 			}
@@ -50,7 +51,7 @@ func TestRouteEdgeGrepVariants(t *testing.T) {
 	} {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			d := failure.Details(fileContentSearchRoute("grep", tc.args, routeEdgeWorkdir))
+			d := failure.Details(execroute.FileContentSearch("grep", tc.args, routeEdgeWorkdir))
 			if d == nil || !d.NoEffect || d.NextSafeAction.Tool != tc.wantTool {
 				t.Fatalf("grep %v: %+v", tc.args, d)
 			}
@@ -63,7 +64,7 @@ func TestRouteEdgeGrepVariants(t *testing.T) {
 			}
 		})
 	}
-	err := fileContentSearchRoute("grep", []string{"-r", "", "dir"}, routeEdgeWorkdir)
+	err := execroute.FileContentSearch("grep", []string{"-r", "", "dir"}, routeEdgeWorkdir)
 	if err == nil || !strings.Contains(err.Error(), "empty grep pattern") {
 		t.Fatalf("empty pattern must be refused: %v", err)
 	}
@@ -88,7 +89,7 @@ func TestRouteEdgeGitAddOptionPrefixes(t *testing.T) {
 	} {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			err := gitAddRoute("git", tc.args)
+			err := execroute.GitAdd("git", tc.args)
 			if tc.reroute != (err != nil) {
 				t.Fatalf("git %v: reroute=%v err=%v", tc.args, tc.reroute, err)
 			}
@@ -118,7 +119,7 @@ func TestRouteEdgeJQSelectorsAndLiteralSafety(t *testing.T) {
 	} {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			err := jqJSONRoute("jq", tc.args, routeEdgeWorkdir)
+			err := execroute.JQJSON("jq", tc.args, routeEdgeWorkdir)
 			d := failure.Details(err)
 			if d == nil || !d.NoEffect {
 				t.Fatalf("jq %v: %v / %+v", tc.args, err, d)
@@ -139,7 +140,7 @@ func TestRouteEdgeJQSelectorsAndLiteralSafety(t *testing.T) {
 		})
 	}
 	// A hostile file name is embedded as a JSON string literal, never as code.
-	d := failure.Details(jqJSONRoute("jq", []string{".a", `x"+process.exit()+".json`}, routeEdgeWorkdir))
+	d := failure.Details(execroute.JQJSON("jq", []string{".a", `x"+process.exit()+".json`}, routeEdgeWorkdir))
 	script, _ := d.NextSafeAction.Arguments["script"].(string)
 	if !strings.Contains(script, `const path="`+routeEdgeWorkdir+`/x\"+process.exit()+\".json";`) {
 		t.Fatalf("path must stay a quoted JSON literal: %q", script)

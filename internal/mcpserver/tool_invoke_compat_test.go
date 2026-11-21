@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"mcpshka/internal/tools/execroute"
 	"context"
 	"encoding/json"
 	"os"
@@ -121,7 +122,7 @@ func TestMCP242LsRoutesToNativeFilesystemTool(t *testing.T) {
 		{"/usr/bin/ls", []string{"-lah", "internal"}, "/root/repos/mcpshka", "/root/repos/mcpshka/internal"},
 		{"ls", []string{"/root/repos/lane"}, "/root/repos/mcpshka", "/root/repos/lane"},
 	} {
-		err := fileListRoute(tc.command, tc.args, tc.workdir)
+		err := execroute.FileList(tc.command, tc.args, tc.workdir)
 		if err == nil || !strings.Contains(err.Error(), "fs_list") {
 			t.Fatalf("ls must name bounded fs_list: %v", err)
 		}
@@ -134,7 +135,7 @@ func TestMCP242LsRoutesToNativeFilesystemTool(t *testing.T) {
 			t.Fatalf("wrong safe native route for %q: %+v", tc.want, d)
 		}
 	}
-	if err := fileListRoute("git", []string{"status"}, "/root/repos/mcpshka"); err != nil {
+	if err := execroute.FileList("git", []string{"status"}, "/root/repos/mcpshka"); err != nil {
 		t.Fatal("unrelated CLI must not be rerouted", err)
 	}
 	c := newStaleSnapshotClient(t)
@@ -159,7 +160,7 @@ func TestMCP245GrepUsesTypedBoundedSearchOrExplicitFallback(t *testing.T) {
 		{[]string{"stream-only"}, "tool_resolve", "", "", false},
 		{[]string{"-R", "one", "dir1", "dir2"}, "tool_resolve", "", "", false},
 	} {
-		err := fileContentSearchRoute("/usr/bin/grep", tc.args, "/root/repos/mcpshka")
+		err := execroute.FileContentSearch("/usr/bin/grep", tc.args, "/root/repos/mcpshka")
 		d := failure.Details(err)
 		if d == nil || !d.NoEffect || d.NextSafeAction.Tool != tc.wantTool {
 			t.Fatalf("unsafe grep route for %v: %v / %+v", tc.args, err, d)
@@ -171,7 +172,7 @@ func TestMCP245GrepUsesTypedBoundedSearchOrExplicitFallback(t *testing.T) {
 			}
 		}
 	}
-	if err := fileContentSearchRoute("rg", []string{"x", "dir"}, "/root/repos/mcpshka"); err != nil {
+	if err := execroute.FileContentSearch("rg", []string{"x", "dir"}, "/root/repos/mcpshka"); err != nil {
 		t.Fatal("unrelated CLI changed", err)
 	}
 	c := newStaleSnapshotClient(t)
@@ -194,7 +195,7 @@ func TestMCP227GitAddRoutesToAtomicProjectCommit(t *testing.T) {
 		{[]string{"status", "--short"}, false},
 		{[]string{"diff", "--stat"}, false},
 	} {
-		err := gitAddRoute("/usr/bin/git", tc.args)
+		err := execroute.GitAdd("/usr/bin/git", tc.args)
 		if !tc.wantReroute {
 			if err != nil {
 				t.Fatalf("non-staging git command refused: %v", err)
@@ -207,7 +208,7 @@ func TestMCP227GitAddRoutesToAtomicProjectCommit(t *testing.T) {
 			t.Fatalf("git add must route to native lease-guarded project_commit: %v / %+v", err, d)
 		}
 	}
-	if err := gitAddRoute("other", []string{"add"}); err != nil {
+	if err := execroute.GitAdd("other", []string{"add"}); err != nil {
 		t.Fatal("non-Git executable changed", err)
 	}
 	c := newStaleSnapshotClient(t)
@@ -231,7 +232,7 @@ func TestMCP244JQUsesNativeReadOnlyCodeRun(t *testing.T) {
 		{[]string{"--arg", "x", "value", ".deep.value", "fixture.json"}, "tool_resolve", ""},
 		{[]string{".deep.value"}, "tool_resolve", ""},
 	} {
-		err := jqJSONRoute("/usr/bin/jq", tc.args, "/root/repos/mcpshka")
+		err := execroute.JQJSON("/usr/bin/jq", tc.args, "/root/repos/mcpshka")
 		d := failure.Details(err)
 		if d == nil || !d.NoEffect || d.NextSafeAction.Tool != tc.wantTool {
 			t.Fatalf("unexpected jq native route for %v: %v / %+v", tc.args, err, d)
@@ -246,7 +247,7 @@ func TestMCP244JQUsesNativeReadOnlyCodeRun(t *testing.T) {
 			}
 		}
 	}
-	if err := jqJSONRoute("git", []string{".foo", "file.json"}, "/root/repos/mcpshka"); err != nil {
+	if err := execroute.JQJSON("git", []string{".foo", "file.json"}, "/root/repos/mcpshka"); err != nil {
 		t.Fatal("non-jq executable changed", err)
 	}
 	c := newStaleSnapshotClient(t)
@@ -260,7 +261,7 @@ func TestMCP244JQUsesNativeReadOnlyCodeRun(t *testing.T) {
 	if !isErr || !strings.Contains(blocked, "code_run") {
 		t.Fatal("jq should resolve natively without starting a process", isErr, blocked)
 	}
-	d := failure.Details(jqJSONRoute("jq", []string{".deep.value", file}, c.workdir))
+	d := failure.Details(execroute.JQJSON("jq", []string{".deep.value", file}, c.workdir))
 	script := d.NextSafeAction.Arguments["script"].(string)
 	result, failed := callText(t, c.session, "code_run",
 		map[string]any{"script": script, "max_calls": 2, "timeout_seconds": 20})
