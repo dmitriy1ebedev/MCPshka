@@ -19,7 +19,7 @@ func TestReleaseQueueLostApplyReplyColdTickNeverRepeatsInstall(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	item := Item{Version: "0.12.9", Commit: strings.Repeat("a", 40), Stage: "APPLY", Identity: authn.Identity{ID: "owner"}, CreatedAt: now}
+	item := Item{Version: "0.12.9", Commit: strings.Repeat("a", 40), Stage: "APPLY", Identity: authn.Identity{ID: "owner"}, PreviousVersion: "0.12.8", CreatedAt: now}
 	raw, _ := json.Marshal(item)
 	if err = db.Put(Prefix+item.Version+".json", raw); err != nil {
 		t.Fatal(err)
@@ -33,7 +33,11 @@ func TestReleaseQueueLostApplyReplyColdTickNeverRepeatsInstall(t *testing.T) {
 			if applied > 0 {
 				return map[string]any{"state": "APPLYING"}, nil
 			}
-			return map[string]any{"state": "NOT_STARTED"}, nil
+			return map[string]any{"state": "NOT_STARTED", "installed_version": "0.12.8"}, nil
+		case "phase_gate":
+			return map[string]any{"head": item.Commit, "verdict": "PASS", "checks": []any{
+				map[string]any{"name": "host_pressure", "status": "PASS"},
+			}}, nil
 		case "release_apply":
 			applied++
 			return nil, errors.New("lost reply after accepted install")

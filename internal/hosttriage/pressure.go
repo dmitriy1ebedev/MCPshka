@@ -24,12 +24,15 @@ func Pressure() PhaseGateCheck {
 	var reasons, facts []string
 	r := hostload.Read()
 	facts = append(facts, r.String())
-	if r.Busy {
+	if r.Busy || r.Load1/float64(r.CPUs) > hostload.Enter {
 		reasons = append(reasons, "CPU")
 	}
-	if mem := heavyqueue.Memory(); mem.Available >= 0 {
+	mem := heavyqueue.Memory()
+	if mem.Available < 0 || mem.Total <= 0 {
+		reasons = append(reasons, "memory measurement unavailable")
+	} else {
 		facts = append(facts, "memory "+mem.String())
-		if mem.Low() {
+		if mem.Available*10 < mem.Total || mem.Low() {
 			reasons = append(reasons, "memory")
 		}
 	}
@@ -44,6 +47,8 @@ func Pressure() PhaseGateCheck {
 		if free < need {
 			reasons = append(reasons, "disk")
 		}
+	} else {
+		reasons = append(reasons, "disk measurement unavailable")
 	}
 	c := PhaseGateCheck{Name: "host_pressure", Status: "PASS", Detail: strings.Join(facts, "; ")}
 	if len(reasons) > 0 {

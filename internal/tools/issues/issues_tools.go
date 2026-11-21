@@ -49,7 +49,6 @@ type Service struct {
 	once         sync.Once
 	db           *issues.Store
 	serverMode   bool
-	shipOnce     sync.Once
 	sentinelOnce sync.Once
 }
 
@@ -116,6 +115,9 @@ func (svc *Service) VerifyEvidence(i issues.Issue, evidence string, fromOwnerPag
 		}
 		return nil
 	case "release":
+		if strings.HasPrefix(i.ID, "MCP-") {
+			return errors.New("installed release alone is insufficient; this card needs its installed verification")
+		}
 		if id != svc.deps.Version {
 			return fmt.Errorf("release %s is not the running MCPshka %s", id, svc.deps.Version)
 		}

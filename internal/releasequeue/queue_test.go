@@ -109,6 +109,10 @@ func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 				t.Fatalf("local %v", args)
 			}
 			return map[string]any{"stage": "COLLECTING"}, nil
+		case "phase_gate":
+			return map[string]any{"head": commit, "verdict": "PASS", "checks": []any{
+				map[string]any{"name": "host_pressure", "status": "PASS"},
+			}}, nil
 		case "release_apply_status":
 			if installed {
 				return map[string]any{"state": "INSTALLED"}, nil
@@ -117,7 +121,7 @@ func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 				installed = true
 				return map[string]any{"state": "APPLYING"}, nil
 			}
-			return map[string]any{"state": "NOT_STARTED"}, nil
+			return map[string]any{"state": "NOT_STARTED", "installed_version": "0.11.1"}, nil
 		case "release_apply":
 			applied++
 			return map[string]any{"state": "APPLYING"}, nil
@@ -158,6 +162,42 @@ func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 	w.Tick(context.Background())
 	if len(calls) != n {
 		t.Fatal("terminal release was stepped again")
+	}
+}
+
+func TestReleaseQueueHoldsWithoutExactGateAndOnlyObservesInFlight(t *testing.T) {
+	commit := strings.Repeat("a", 40)
+	for _, tt := range []struct {
+		name, state, verdict, head, pressure, installed string
+		want                                            string
+	}{
+		{"blocked", "NOT_STARTED", "BLOCKED", commit, "PASS", "0.17.1", "phase_gate"},
+		{"other commit", "NOT_STARTED", "PASS", strings.Repeat("b", 40), "PASS", "0.17.1", "phase_gate"},
+		{"pressure", "NOT_STARTED", "PASS", commit, "WARN", "0.17.1", "host_pressure"},
+		{"drift", "NOT_STARTED", "PASS", commit, "PASS", "0.17.0", "rollback checkpoint"},
+		{"unknown", "HOLD", "PASS", commit, "PASS", "0.17.1", "HOLD"},
+		{"running", "APPLYING", "PASS", commit, "PASS", "0.17.1", "installing"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			item := Item{Stage: "APPLY", Version: "0.17.2", PreviousVersion: "0.17.1", Commit: commit}
+			w := &Watcher{Now: time.Now, Call: func(_ context.Context, name string, _ map[string]any) (map[string]any, error) {
+				switch name {
+				case "release_apply_status":
+					return map[string]any{"state": tt.state, "installed_version": tt.installed}, nil
+				case "phase_gate":
+					return map[string]any{"verdict": tt.verdict, "head": tt.head, "checks": []any{
+						map[string]any{"name": "host_pressure", "status": tt.pressure},
+					}}, nil
+				default:
+					t.Fatalf("unexpected tool %s", name)
+					return nil, nil
+				}
+			}}
+			w.step(context.Background(), &item)
+			if item.Stage != "APPLY" || !strings.Contains(item.Detail, tt.want) {
+				t.Fatalf("unexpected release state: %s %s", item.Stage, item.Detail)
+			}
+		})
 	}
 }
 

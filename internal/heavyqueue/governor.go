@@ -75,7 +75,7 @@ func homeReady(now time.Time) (bool, string) {
 }
 
 // Mem is the host memory the governor decides on; -1 means unread.
-type Mem struct{ Available, SwapTotal, SwapFree int64 }
+type Mem struct{ Available, Total, SwapTotal, SwapFree int64 }
 
 // PauseBelow and ResumeAbove bound a running heavy job's memory pause
 // (internal/jobs): below the first it is frozen, above the second resumed.
@@ -121,6 +121,8 @@ func Memory() Mem {
 			continue
 		}
 		switch f[0] {
+		case "MemTotal:":
+			m.Total = kb << 10
 		case "MemAvailable:":
 			m.Available = kb << 10
 		case "SwapTotal:":

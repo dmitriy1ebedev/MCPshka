@@ -23,6 +23,9 @@ func registerReleaseQueue(r *toolRegistry, m *jobs.Manager, git *gitops.Service)
 			Call: func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
 				return r.call(withRoute(ctx, "release_queue"), name, args)
 			}}
+		w.Admit = func(ctx context.Context, previousVersion string) error {
+			return releasequeue.AdmitEnvironment(ctx, m, Version, previousVersion)
+		}
 		w.Challenges = func(ctx context.Context, c notify.AdminChallenge) (string, error) {
 			out, err := runAdminSession[rootbroker.AdminSessionView](ctx, "status", c.ID, c.Owner)
 			return out.State, err

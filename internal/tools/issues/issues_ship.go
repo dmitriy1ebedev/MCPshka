@@ -12,27 +12,56 @@ import (
 	"time"
 
 	"mcpshka/internal/agents"
+	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/dockerops"
 	"mcpshka/internal/hosttriage"
 	"mcpshka/internal/issues"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/memory"
+	"mcpshka/internal/releasequeue"
 	"mcpshka/internal/selfheal"
 	"mcpshka/internal/systemdsvc"
 )
 
-// The card loop closes itself (internal/issues release.go). Only the
-// long-running server (cmd/mcpshka mcp-http) runs it, never tests or CLI.
+// ShipOnStart enables issue background checks only in the HTTP server.
+func (svc *Service) ShipOnStart() { svc.serverMode = true }
 
-// ShipIssuesOnStart accepts the cards this release fixes, after verify settles.
-func (svc *Service) ShipOnStart() {
-	svc.serverMode = true
-	svc.shipOnce.Do(func() {
-		go func() {
-			time.Sleep(30 * time.Second)
-			r, err := svc.Store().ShipRelease(context.Background(), svc.deps.Root, svc.deps.Version, func(i issues.Issue, ev string) error { return svc.VerifyEvidence(i, ev, false) }, svc.lesson)
-			fmt.Fprintf(os.Stderr, "issue ship %s: %v %.300v\n", svc.deps.Version, r, err)
-		}()
+func (svc *Service) reconcileInstalled(manager *jobs.Manager) {
+	if manager == nil {
+		return
+	}
+	version := svc.deps.Version
+	// Register installed checks explicitly. A card without a check keeps its state.
+	card, err := svc.Store().Get("MCP-252")
+	if err != nil || card.Release != version || (card.Status != issues.Fixed && card.Status != issues.Closed) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	items, err := releasequeue.Read(ctx, manager.Database(), releasequeue.StatusInput{Version: version})
+	if err != nil || len(items.Releases) != 1 {
+		return
+	}
+	receipt := items.Releases[0]
+	if receipt.Stage != "DONE" || !strings.Contains(receipt.Detail, "phase_gate PASS;") {
+		return
+	}
+	raw, err := brokerclient.Run(ctx, "release-apply-status", version)
+	var root struct{ State string }
+	if err != nil || json.Unmarshal(raw, &root) != nil || root.State != "SUCCEEDED" {
+		return
+	}
+	passed, detail, observed := memory.Gate(manager.StateDir(), svc.deps.Root)
+	if !observed {
+		return
+	}
+	changed, err := svc.Store().ReconcileInstalled(ctx, svc.deps.Root, issues.InstalledVerdict{
+		ID: card.ID, Commit: card.Commit, Release: version, Head: receipt.Commit,
+		Check: "phase_gate/memory_exam", Pass: passed, Detail: detail,
 	})
+	if changed != "" || err != nil {
+		fmt.Fprintf(os.Stderr, "installed check %s %s %s: %.300v\n", version, card.ID, changed, err)
+	}
 }
 
 // startIssueSentinel files cards for critical host_triage problems that persist.
@@ -46,6 +75,13 @@ func (svc *Service) StartSentinel(docker *dockerops.Service, services *systemdsv
 		return append(hosttriage.Findings(hosttriage.Run(ctx, docker, services, manager, heal...).Problems), issues.ExecFacadeFindings(time.Now())...)
 	}
 	svc.sentinelOnce.Do(func() {
+		go func() {
+			time.Sleep(time.Minute)
+			for {
+				svc.reconcileInstalled(manager)
+				time.Sleep(10 * time.Minute)
+			}
+		}()
 		go svc.Store().Watch(15*time.Minute, probe, func(ids []string) { fmt.Fprintf(os.Stderr, "issue sentinel: filed %v\n", ids) })
 		go svc.nightLoop(probe)
 	})

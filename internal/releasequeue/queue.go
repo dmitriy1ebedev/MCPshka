@@ -262,6 +262,8 @@ type Watcher struct {
 	Call func(ctx context.Context, name string, args map[string]any) (map[string]any, error)
 	// Installed reads the running controller version.
 	Installed func(ctx context.Context) string
+	// Admit checks host-wide jobs and that the rollback binaries run as a pair.
+	Admit func(ctx context.Context, previousVersion string) error
 	// Tidy cleans up after a finished release (the merged branch's clean,
 	// unleased worktree; loose git objects) and says what it did.
 	Tidy func(ctx context.Context, branch string) []string
@@ -337,7 +339,14 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 	it.Ticks++
 	key := func(step string) string { return "release-queue:" + it.Version + ":" + it.Commit + ":" + step }
 	bucket := strconv.FormatInt(now.Unix()/30, 10)
-	// The live Face ID grant of the queuing owner; none means wait.
+	if it.Stage == "VERIFY" {
+		w.verify(ctx, it, now)
+		return
+	}
+	if it.Stage == "APPLY" && !w.readyToApply(ctx, it, now) {
+		return
+	}
+	// Only a stage that can launch work needs the owner's live grant.
 	session, err := w.invoke(ctx, it, "admin_session_status", map[string]any{})
 	sessionID := str(session, "id")
 	if err != nil {
@@ -425,57 +434,97 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 			it.Detail, it.UpdatedAt = s+": "+str(out, "detail"), now
 		}
 	case "APPLY":
-		st, err := w.invoke(ctx, it, "release_apply_status", map[string]any{"version": it.Version})
-		if err != nil {
+		// The same key replays the original apply after a lost reply.
+		if _, err := w.invoke(ctx, it, "release_apply", map[string]any{"admin_session_id": sessionID, "version": it.Version, "store_id": it.StoreID, "build_permit": it.BuildPermit, "test_permit": it.TestPermit, "idempotency_key": key("apply")}); err != nil {
 			w.fail(it, now, err)
 			return
 		}
-		switch str(st, "state") {
-		case "INSTALLED":
-			it.move(now, "VERIFY", "installed; verifying production")
-		case "HOLD":
-			it.Detail, it.UpdatedAt = "HOLD: "+str(st, "reason"), now
-		case "FAILED":
-			it.move(now, "FAILED", "install failed, the release helper rolled back to "+it.PreviousVersion+" ("+str(st, "unit_state")+")")
-		case "APPLYING":
-			it.Detail, it.UpdatedAt = "installing ("+str(st, "unit_state")+")", now
-		default:
-			// The same key replays the original apply after a lost reply.
-			if _, err := w.invoke(ctx, it, "release_apply", map[string]any{"admin_session_id": sessionID, "version": it.Version, "store_id": it.StoreID, "build_permit": it.BuildPermit, "test_permit": it.TestPermit, "idempotency_key": key("apply")}); err != nil {
-				w.fail(it, now, err)
-				return
-			}
-			it.Detail, it.UpdatedAt = "release_apply started", now
-		}
-	case "VERIFY":
-		st, err := w.invoke(ctx, it, "release_apply_status", map[string]any{"version": it.Version})
-		if err != nil {
-			w.fail(it, now, err)
-			return
-		}
-		if str(st, "state") != "INSTALLED" {
-			it.Detail, it.UpdatedAt = "HOLD: root apply is not verified: "+str(st, "reason"), now
-			return
-		}
-		out, err := w.invoke(ctx, it, "project_verify", map[string]any{"path": Repo, "expected_version": it.Version})
-		if err == nil && out["ok"] == true {
-			it.move(now, "DONE", it.Version+" in production and verified (rollback "+str(out, "rollback_version")+")")
-			// Cleanup never changes the outcome of the release (MCP-170).
-			if w.Tidy != nil {
-				for _, note := range w.Tidy(ctx, it.Branch) {
-					it.History = append(it.History, now.UTC().Format("01-02 15:04")+" CLEANUP "+truncateRunes(note, 160))
-				}
-			}
-			return
-		}
-		if err == nil {
-			err = fmt.Errorf("project_verify not ok: installed %s", str(out, "installed_version"))
-		}
-		if it.Failures >= 4 {
-			it.move(now, "FAILED", "installed but verification keeps failing: "+err.Error()+"; roll back to "+it.PreviousVersion+" by hand")
-			return
-		}
+		it.Detail, it.UpdatedAt = "release_apply started", now
+	}
+}
+
+func (w *Watcher) readyToApply(ctx context.Context, it *Item, now time.Time) bool {
+	st, err := w.invoke(ctx, it, "release_apply_status", map[string]any{"version": it.Version})
+	if err != nil {
 		w.fail(it, now, err)
+		return false
+	}
+	switch state := str(st, "state"); state {
+	case "INSTALLED":
+		it.move(now, "VERIFY", "installed; verifying production")
+	case "FAILED":
+		it.move(now, "FAILED", "install failed; observed "+str(st, "observed_state")+", installed "+str(st, "installed_version")+": "+str(st, "hold_reason"))
+	case "APPLYING":
+		it.Detail, it.UpdatedAt = "installing ("+str(st, "unit_state")+")", now
+	case "NOT_STARTED":
+		if installed := str(st, "installed_version"); installed == "" || installed != it.PreviousVersion {
+			it.Detail, it.UpdatedAt = "HOLD: installed version differs from the rollback checkpoint", now
+			return false
+		}
+		err := w.phaseGate(ctx, it, true)
+		if err == nil && w.Admit != nil {
+			err = w.Admit(ctx, it.PreviousVersion)
+		}
+		if err != nil {
+			it.Detail, it.UpdatedAt = truncateRunes("HOLD: "+err.Error(), 600), now
+			return false
+		}
+		return true
+	default:
+		it.Detail, it.UpdatedAt = "HOLD: "+state+" "+str(st, "reason"), now
+	}
+	return false
+}
+
+func (w *Watcher) phaseGate(ctx context.Context, it *Item, applying bool) error {
+	gate, err := w.invoke(ctx, it, "phase_gate", map[string]any{"path": Repo})
+	if err != nil {
+		return err
+	}
+	if str(gate, "head") != it.Commit || str(gate, "verdict") != "PASS" {
+		return fmt.Errorf("phase_gate must PASS on %s: %s", it.Commit, str(gate, "next_action"))
+	}
+	if applying {
+		// A phase remains accepted under transient load; an install must wait.
+		checks, _ := gate["checks"].([]any)
+		for _, value := range checks {
+			check, _ := value.(map[string]any)
+			if str(check, "name") == "host_pressure" && str(check, "status") == "PASS" {
+				return nil
+			}
+		}
+		return errors.New("phase_gate host_pressure is not PASS")
+	}
+	return nil
+}
+
+func (w *Watcher) verify(ctx context.Context, it *Item, now time.Time) {
+	st, err := w.invoke(ctx, it, "release_apply_status", map[string]any{"version": it.Version})
+	if err != nil {
+		w.fail(it, now, err)
+		return
+	}
+	if str(st, "state") != "INSTALLED" {
+		it.Detail, it.UpdatedAt = "HOLD: root apply is not verified: "+str(st, "reason"), now
+		return
+	}
+	out, err := w.invoke(ctx, it, "project_verify", map[string]any{"path": Repo, "expected_version": it.Version})
+	if err == nil && out["ok"] != true {
+		err = fmt.Errorf("project_verify not ok: installed %s", str(out, "installed_version"))
+	}
+	if err == nil {
+		err = w.phaseGate(ctx, it, false)
+	}
+	if err != nil {
+		w.fail(it, now, err)
+		return
+	}
+	it.move(now, "DONE", it.Version+" in production and verified (phase_gate PASS; rollback "+str(out, "rollback_version")+")")
+	// Cleanup never changes the outcome of the release (MCP-170).
+	if w.Tidy != nil {
+		for _, note := range w.Tidy(ctx, it.Branch) {
+			it.History = append(it.History, now.UTC().Format("01-02 15:04")+" CLEANUP "+truncateRunes(note, 160))
+		}
 	}
 }
 
