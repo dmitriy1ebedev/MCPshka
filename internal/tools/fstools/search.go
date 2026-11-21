@@ -11,6 +11,7 @@ import (
 	"mcpshka/internal/tooldef"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"sync"
 	"time"
 )
@@ -38,12 +39,18 @@ type searchSessions struct {
 	items map[string]searchSession
 }
 
+const searchIdleTTL = 10 * time.Minute
+
+type SearchListResult struct {
+	Sessions []string `json:"sessions"`
+}
+
 var searchOwner = authn.Owner
 func (s *searchSessions) start(owner string, q filesystem.FindQuery) (string, error) {
 	s.Lock()
 	defer s.Unlock()
 	for id, v := range s.items {
-		if time.Since(v.last) > 10*time.Minute {
+		if time.Since(v.last) > searchIdleTTL {
 			delete(s.items, id)
 		}
 	}
@@ -62,7 +69,7 @@ func (s *searchSessions) get(id, owner string, stop bool) (filesystem.FindQuery,
 	s.Lock()
 	defer s.Unlock()
 	v, ok := s.items[id]
-	if !ok || v.owner != owner || time.Since(v.last) > 10*time.Minute {
+	if !ok || v.owner != owner || time.Since(v.last) > searchIdleTTL {
 		return filesystem.FindQuery{}, errors.New("search session not found or expired")
 	}
 	if stop {
@@ -73,6 +80,19 @@ func (s *searchSessions) get(id, owner string, stop bool) (filesystem.FindQuery,
 	}
 	return v.q, nil
 }
+func (s *searchSessions) list(owner string) SearchListResult {
+	s.Lock()
+	defer s.Unlock()
+	ids := []string{}
+	for id, session := range s.items {
+		if session.owner == owner && time.Since(session.last) <= searchIdleTTL {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return SearchListResult{Sessions: ids}
+}
+
 func registerSearch(add func(tooldef.Def), d Deps) {
 	sessions := &searchSessions{items: map[string]searchSession{}}
 	add(tooldef.New(&mcp.Tool{Name: "search_start", Description: "Create a content search session over an allowed path using the fs_find engine, RE2 or literal pattern and optional basename/relative-path glob. No index duplication. Up to 32 sessions, 10 minute idle TTL; fetch results with search_more.", Annotations: &mcp.ToolAnnotations{}}, func(ctx context.Context, req *mcp.CallToolRequest, in SearchStartInput) (*mcp.CallToolResult, map[string]any, error) {
@@ -110,6 +130,9 @@ func registerSearch(add func(tooldef.Def), d Deps) {
 		q.Cursor = in.Cursor
 		out, err := d.Files.Search(q)
 		return nil, out, err
+	}))
+	add(tooldef.New(&mcp.Tool{Name: "list_searches", Description: "List your active content search session IDs. Excludes expired sessions without renewing them or sharing search patterns and paths. Use an ID with search_more or search_stop.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, SearchListResult, error) {
+		return nil, sessions.list(searchOwner(ctx)), nil
 	}))
 	add(tooldef.New(&mcp.Tool{Name: "search_stop", Description: "Discard your content search session immediately; idle sessions also expire after ten minutes. No background process or index remains.", Annotations: &mcp.ToolAnnotations{}}, func(ctx context.Context, req *mcp.CallToolRequest, in SearchMoreInput) (*mcp.CallToolResult, map[string]any, error) {
 		_, err := sessions.get(in.ID, searchOwner(ctx), true)

@@ -98,6 +98,11 @@ func TestSearchParityThroughMCP(t *testing.T) {
 	start := parityCall(t, a, "search_start", map[string]any{"path": dir, "pattern": "needle", "glob": "*.go", "max_results": 1, "idempotency_key": "search-one"})
 	id := start["id"].(string)
 	parityDenied(t, b, "search_more", map[string]any{"id": id})
+	own := parityCall(t, a, "list_searches", nil)["sessions"].([]any)
+	foreign := parityCall(t, b, "list_searches", nil)["sessions"].([]any)
+	if len(own) != 1 || own[0] != id || len(foreign) != 0 {
+		t.Fatal(own, foreign)
+	}
 	out := parityCall(t, a, "search_more", map[string]any{"id": id})
 	matches := out["matches"].([]any)
 	if len(matches) != 1 || matches[0].(map[string]any)["line"] != float64(1) {
@@ -109,5 +114,8 @@ func TestSearchParityThroughMCP(t *testing.T) {
 		t.Fatal(out)
 	}
 	parityCall(t, a, "search_stop", map[string]any{"id": id})
+	if got := parityCall(t, a, "list_searches", nil)["sessions"].([]any); len(got) != 0 {
+		t.Fatal(got)
+	}
 	parityDenied(t, a, "search_more", map[string]any{"id": id})
 }

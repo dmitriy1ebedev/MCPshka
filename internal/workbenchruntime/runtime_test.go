@@ -389,9 +389,26 @@ func TestMCP232SealedWorktreeAdmitsOnlyVerifiedGitLinks(t *testing.T) {
 	if !r.Match("sh", []string{"tests/run_safe.sh"}, root) {
 		t.Fatal("registered worktree test was not admitted to sealed runtime")
 	}
+	repo, err := sealedSnapshotRepository(t.Context(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(repo) != "/root/repos" {
+		t.Fatalf("broker would refuse snapshot repository: %q", repo)
+	}
 	b, _ := testBinding(t, 60)
-	b.Root = root
+	b.Root = repo
 	b.Argv = []string{"sh", "tests/run_safe.sh"}
+	workflowArgs := []string{"test", projectprofile.ProfileDigest(resolved.Profile), b.Commit}
+	if !r.Match(WorkflowCommand, workflowArgs, root) {
+		t.Fatal("registered workflow failed sealed admission")
+	}
+	if filepath.Dir(root) == "/root/repos/wt" && r.Match(StageCommand, workflowArgs, root) {
+		t.Fatal("pipeline stage unexpectedly expanded to nested worktrees")
+	}
+	if args := b.recipeArgs("prepare-recipe"); args[2] != repo || args[3] != b.Commit {
+		t.Fatalf("recipe source or revision differs: %v", args)
+	}
 	b.Bootstrap = bootstrap(b)
 	b.Pin, b.Launch, err = recipecontract.RecipePrepareIdentity(b.Bootstrap)
 	if err != nil {

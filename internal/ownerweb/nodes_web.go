@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"mcpshka/internal/nodes"
 )
@@ -38,6 +39,9 @@ func nodeStatuses() []ConnStatus {
 		case s.State != "connected":
 		case n.LastCheck == nil:
 			s.State = "saved"
+		case n.LastCheck.OK && time.Since(n.LastCheck.At) > 10*time.Minute:
+			s.State = "saved"
+			s.Hint = "проверка SSH устарела — проверьте связь снова"
 		case !n.LastCheck.OK:
 			s.State = "offline"
 			s.Hint = "последняя проверка " + n.LastCheck.At.Format("02.01 15:04") + " UTC: " + n.LastCheck.Error
@@ -63,6 +67,7 @@ func itoa(n int) string {
 
 type nodeRequest struct {
 	Name, Host, User, Fingerprint string
+	PeerIP, PeerKey               string
 	Port                          int
 }
 
@@ -101,6 +106,20 @@ func nodeAPI(ctx context.Context, w http.ResponseWriter, action string, in nodeR
 			return
 		}
 		JSON(w, map[string]any{"ok": true}, http.StatusOK)
+	case "node-inspect":
+		profile, err := nodes.Inspect(ctx, name)
+		if err != nil {
+			fail(err)
+			return
+		}
+		JSON(w, map[string]any{"ok": true, "inspection": profile}, http.StatusOK)
+	case "node-mesh":
+		peer, err := nodes.ObserveMesh(ctx, name, strings.TrimSpace(in.PeerIP), strings.TrimSpace(in.PeerKey))
+		if err != nil {
+			fail(err)
+			return
+		}
+		JSON(w, map[string]any{"ok": true, "mesh": peer}, http.StatusOK)
 	case "node-remove":
 		if err := nodes.Remove(name); err != nil {
 			fail(err)

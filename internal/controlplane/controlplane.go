@@ -103,6 +103,7 @@ type Snapshot struct {
 	EmergencyState    string          `json:"emergency_state"`
 	Loss              Loss            `json:"loss_detection"`
 	Warnings          []string        `json:"warnings,omitempty"`
+	ControlRoutes     []OutboundRoute `json:"control_routes,omitempty"`
 }
 
 type MutationRequest struct {
@@ -161,6 +162,7 @@ type Service struct {
 	addresses addressReader
 	rollback  func() bool
 	readFile  func(string) ([]byte, error)
+	resolveIP func(context.Context, string) ([]net.IPAddr, error)
 	systemctl string
 	tailscale string
 	ip        string
@@ -176,6 +178,7 @@ func New() *Service {
 		systemctl: firstExisting("/usr/bin/systemctl", "/bin/systemctl"),
 		tailscale: firstExisting("/usr/bin/tailscale", "/usr/local/bin/tailscale"),
 		readFile:  readProcFile,
+		resolveIP: net.DefaultResolver.LookupIPAddr,
 		ip:        firstExisting("/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip"),
 	}
 }
@@ -375,6 +378,7 @@ func (s *Service) Snapshot(ctx context.Context) (Snapshot, error) {
 	} else {
 		out.EmergencyState = "emergency"
 	}
+	out.ControlRoutes = []OutboundRoute{s.inspectControlRoute(ctx, "api.openai.com")}
 	out.Loss = s.loss.observe(out.Primary != "", out.CapturedAt)
 	return out, nil
 }

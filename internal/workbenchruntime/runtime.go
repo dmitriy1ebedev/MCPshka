@@ -118,12 +118,33 @@ func sealedProjectRoot(root string) bool {
 	return repopath.Worktree(root) != ""
 }
 
+// sealedSnapshotRepository leaves the worktree as the job scope while the
+// broker reads the pinned commit from its canonical object store.
+func sealedSnapshotRepository(ctx context.Context, root string) (string, error) {
+	if filepath.Dir(root) == "/root/repos" {
+		return root, nil
+	}
+	repo := repopath.Worktree(root)
+	resolved, err := filepath.EvalSymlinks(repo)
+	if repo == "" || err != nil || resolved != repo {
+		return "", errors.New("linked worktree repository is not canonical: HOLD")
+	}
+	common, err := safeGit(ctx, root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil || common != filepath.Join(repo, ".git") {
+		return "", errors.New("linked worktree object store changed: HOLD")
+	}
+	return repo, nil
+}
+
 // sealedArgv admits exactly the resolved profile's test workflow. The builtin
 // DIAG profile keeps its legacy Make snapshot (nil argv); a registered or
 // repository profile seals the whole tree with its own argv.
 func (r *Runtime) sealedArgv(command string, args []string, root string) ([]string, bool) {
 	if command == StageCommand || command == WorkflowCommand {
-		if len(args) != 3 || command == StageCommand && !projectprofile.ValidStage(args[0]) || filepath.Dir(root) != "/root/repos" || r.resolve == nil {
+		if len(args) != 3 || !sealedProjectRoot(root) || r.resolve == nil {
+			return nil, false
+		}
+		if command == StageCommand && (filepath.Dir(root) != "/root/repos" || !projectprofile.ValidStage(args[0])) {
 			return nil, false
 		}
 		resolved, err := r.resolve(root)
@@ -272,7 +293,11 @@ func (r *Runtime) Plan(id, command string, args []string, root string, opts jobs
 	if err != nil {
 		return nil, err
 	}
-	b := binding{Schema: runtimeName, JobID: id, Root: root, Commit: commit, TimeoutSeconds: int64(opts.Timeout / time.Second), StartedAt: r.now().UTC(), Argv: argv}
+	repo, err := sealedSnapshotRepository(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	b := binding{Schema: runtimeName, JobID: id, Root: repo, Commit: commit, TimeoutSeconds: int64(opts.Timeout / time.Second), StartedAt: r.now().UTC(), Argv: argv}
 	if len(argv) > 0 {
 		b.Paths, b.Env = r.sealedExtras(root)
 	}

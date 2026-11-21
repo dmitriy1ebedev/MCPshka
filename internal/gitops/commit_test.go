@@ -47,6 +47,40 @@ func TestCommitOnlyListedFiles(t *testing.T) {
 	}
 }
 
+func TestMCP217CommitUsesLiteralPaths(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@t"}, args...)...)
+		cmd.Dir = root
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init", "-q")
+	for _, name := range []string{"a[1].txt", "a1.txt"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("old"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", "-A")
+	git("commit", "-qm", "seed")
+	for _, name := range []string{"a[1].txt", "a1.txt"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("new"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := New(&policy.Policy{AllowedWorkdirs: []string{root}})
+	if _, err := s.Commit(root, []string{"a[1].txt"}, "literal path"); err != nil {
+		t.Fatal(err)
+	}
+	if got := git("show", "--format=", "--name-only", "HEAD"); got != "a[1].txt" {
+		t.Fatalf("commit contains wrong paths: %q", got)
+	}
+}
+
 // 14.11: a client without rm/raw git must be able to delete a file, and a
 // file already removed (worktree or index) commits as a deletion.
 func TestCommitDeletesFiles(t *testing.T) {

@@ -53,7 +53,7 @@ func (s *Service) CommitChanges(path string, files, deletes []string, message st
 		}
 	}
 	git := func(args ...string) (string, error) {
-		out, stderr, _, _, err := runBounded(root, 60*time.Second, 64<<10, "git", append([]string{"-c", "safe.directory=" + root, "-c", "user.name=MCPshka", "-c", "user.email=mcpshka@localhost", "-c", "core.hooksPath=/dev/null"}, args...)...)
+		out, stderr, _, _, err := runBounded(root, 60*time.Second, 64<<10, "git", append([]string{"--literal-pathspecs", "-c", "safe.directory=" + root, "-c", "user.name=MCPshka", "-c", "user.email=mcpshka@localhost", "-c", "core.hooksPath=/dev/null"}, args...)...)
 		if err != nil {
 			return "", commandError("git "+args[0], err, stderr)
 		}

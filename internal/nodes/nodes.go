@@ -60,12 +60,13 @@ func (a Addr) hostPattern() string {
 
 // Node is one entry as the owner sees it.
 type Node struct {
-	Name        string   `json:"name"`
-	Addr        *Addr    `json:"addr,omitempty"`
-	PublicKey   string   `json:"public_key,omitempty"` // line for authorized_keys
-	Pinned      []string `json:"pinned,omitempty"`     // SHA256 fingerprints in known_hosts
-	AddressNote string   `json:"address_note,omitempty"`
-	LastCheck   *Probe   `json:"last_check,omitempty"`
+	Name        string      `json:"name"`
+	Addr        *Addr       `json:"addr,omitempty"`
+	PublicKey   string      `json:"public_key,omitempty"` // line for authorized_keys
+	Pinned      []string    `json:"pinned,omitempty"`     // SHA256 fingerprints in known_hosts
+	AddressNote string      `json:"address_note,omitempty"`
+	LastCheck   *Probe      `json:"last_check,omitempty"`
+	LastInspect *Inspection `json:"last_inspect,omitempty"`
 }
 
 // Probe is the last «Проверить связь» result: the page shows it instead of
@@ -74,6 +75,18 @@ type Probe struct {
 	OK    bool      `json:"ok"`
 	At    time.Time `json:"at"`
 	Error string    `json:"error,omitempty"`
+}
+
+// Inspection is a bounded, read-only capability probe of a pinned SSH node.
+// A key, TCP port or past login alone must never imply a worker is ready.
+type Inspection struct {
+	OK          bool      `json:"ok"`
+	At          time.Time `json:"at"`
+	OS          string    `json:"os,omitempty"`
+	Arch        string    `json:"arch,omitempty"`
+	UID         uint64    `json:"uid,omitempty"`
+	AvailableKB uint64    `json:"available_kb,omitempty"`
+	Error       string    `json:"error,omitempty"`
 }
 
 // HostKey is what a node presents now, compared with the pin.
@@ -129,6 +142,12 @@ func Get(name string) Node {
 		var p Probe
 		if json.Unmarshal(raw, &p) == nil {
 			n.LastCheck = &p
+		}
+	}
+	if raw, err := os.ReadFile(path(name, ".inspect")); err == nil {
+		var p Inspection
+		if json.Unmarshal(raw, &p) == nil {
+			n.LastInspect = &p
 		}
 	}
 	return n
@@ -321,6 +340,65 @@ func Check(ctx context.Context, name string) error {
 	return err
 }
 
+// Inspect logs in without root privileges and obtains a real OS/CPU/disk
+// profile. No install, network mutation, password or privileged command is run.
+// The pinned host key is mandatory; failures clear any prior success verdict.
+func Inspect(ctx context.Context, name string) (Inspection, error) {
+	p := Inspection{At: time.Now().UTC()}
+	if err := check(name); err != nil {
+		return p, err
+	}
+	a, err := address(name)
+	if err != nil {
+		return p, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	// All remote commands are fixed literals, not constructed from user input.
+	// OpenSSH checks the key before sending any authentication credentials.
+	out, err := run(ctx, nil, sshClient,
+		"-F", "/dev/null", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10",
+		"-o", "StrictHostKeyChecking=yes", "-o", "UserKnownHostsFile="+path(name, ".known_hosts"),
+		"-o", "IdentitiesOnly=yes", "-o", "ClearAllForwardings=yes", "-o", "RequestTTY=no",
+		"-T", "-i", path(name, ""), "-p", strconv.Itoa(a.Port), a.User+"@"+a.Host,
+		"uname -s; uname -m; id -u; df -Pk / | tail -n 1")
+	if err == nil {
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		if len(lines) != 4 {
+			err = errors.New("unexpected remote capability probe output")
+		} else {
+			p.OS, p.Arch = strings.TrimSpace(lines[0]), strings.TrimSpace(lines[1])
+			p.UID, err = strconv.ParseUint(strings.TrimSpace(lines[2]), 10, 32)
+			if err == nil && (p.OS != "Linux" || p.Arch == "" || p.UID == 0) {
+				err = errors.New("node must be Linux with a non-root SSH account")
+			}
+			if err == nil {
+				fields := strings.Fields(lines[3])
+				if len(fields) < 4 {
+					err = errors.New("remote disk capacity probe incomplete")
+				} else {
+					p.AvailableKB, err = strconv.ParseUint(fields[3], 10, 64)
+				}
+			}
+		}
+	}
+	p.OK = err == nil
+	if err != nil {
+		p.Error = err.Error()
+		if len(p.Error) > 300 {
+			p.Error = p.Error[len(p.Error)-300:]
+		}
+		p.OS, p.Arch, p.UID, p.AvailableKB = "", "", 0, 0
+	}
+	raw, merr := json.Marshal(p)
+	if merr == nil {
+		if werr := writeAtomic(path(name, ".inspect"), raw); werr != nil && err == nil {
+			err = werr
+		}
+	}
+	return p, err
+}
+
 // Remove moves the node's files aside (never deletes a key outright).
 func Remove(name string) error {
 	if err := check(name); err != nil {
@@ -333,7 +411,7 @@ func Remove(name string) error {
 	if err := os.MkdirAll(aside, 0o700); err != nil {
 		return err
 	}
-	for _, ext := range []string{"", ".pub", ".known_hosts", ".json", ".check"} {
+	for _, ext := range []string{"", ".pub", ".known_hosts", ".json", ".check", ".inspect"} {
 		if err := os.Rename(path(name, ext), filepath.Join(aside, name+ext)); err != nil && !os.IsNotExist(err) {
 			return err
 		}
