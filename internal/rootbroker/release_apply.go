@@ -154,14 +154,6 @@ func RunReleaseApplyWorker(args []string) ([]byte, error) {
 	if err := rotateReleaseHelper(files["coordinated-upgrade.py"]); err != nil {
 		return nil, err
 	}
-	// The outgoing controller becomes the rollback binary: coordinated-upgrade
-	// never refreshed it, so project_verify probed 0.1.166 after 0.1.172
-	// (BUG-20261023-68).
-	if cur, err := os.ReadFile("/usr/local/bin/mcpshka"); err == nil && hexSHA(cur) == plan["current_controller_sha256"] {
-		if err := writeRootFile("/usr/local/bin/mcpshka.previous", cur, 0o755); err != nil {
-			return nil, fmt.Errorf("rollback binary not refreshed: %w", err)
-		}
-	}
 	unit := releaseApplyUnit(version)
 	// Seal the report before the helper can restart our broker/pipe.
 	raw, err := json.Marshal(ReleaseApplyResult{Version: version, Commit: receipt.SourceSHA, Controller: receipt.BinarySHA, Broker: receipt.BrokerSHA,

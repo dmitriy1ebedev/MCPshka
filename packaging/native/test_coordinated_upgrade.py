@@ -91,6 +91,8 @@ class PairedUpgradeTests(unittest.TestCase):
             root.chmod(0o700)
             plan=self.plan(root)
             targets=(root/"controller",root/"broker")
+            reference = root/"controller.previous"
+            reference.write_bytes(b"prior-rollback-version")
             for path,data in zip(targets,(b"controller-old",b"broker-old")):path.write_bytes(data)
             for path,data in zip((Path(plan["controller_candidate"]),Path(plan["broker_candidate"])),(b"controller-new",b"broker-new")):path.write_bytes(data)
             (root/"mcpshka-coordinated-release-0.1.134.json").write_text(json.dumps(plan))
@@ -128,6 +130,7 @@ class PairedUpgradeTests(unittest.TestCase):
                 stack.enter_context(mock.patch.object(m,"safe_deploy_lock",lambda _:True))
                 stack.enter_context(mock.patch.object(m,"prepare_heavy_queue"))
                 stack.enter_context(mock.patch.object(m,"schedule_cleanup"))
+                stack.enter_context(mock.patch.object(m,"verify_installed", return_value=["healthz"]))
                 stack.enter_context(mock.patch.object(m,"running_broker_hash",side_effect=lambda: m.sha(targets[1].read_bytes())))
                 stack.enter_context(mock.patch.object(m,"read",side_effect=lambda path, owner=None, limit=128<<20:Path(path).read_bytes()))
                 stack.enter_context(mock.patch.object(m.os,"statvfs",return_value=type("Space",(),{"f_bavail":100000000,"f_frsize":4096,"f_blocks":150000000})()))
@@ -145,14 +148,16 @@ class PairedUpgradeTests(unittest.TestCase):
                 self.assertEqual((audit/"broker.previous").read_bytes(),b"broker-old")
                 self.assertTrue(list(audit.glob("*SUCCEEDED.json")))
                 self.assertEqual(m.journal_status(plan)["state"],"SUCCEEDED")
+                self.assertEqual(reference.read_bytes(), b"controller-old")
                 self.assertEqual(m.explicit_rollback()["state"],"ROLLED_BACK")
+                self.assertEqual(reference.read_bytes(), b"prior-rollback-version")
                 self.assertFalse((root/"mcpshka-broker.service.d"/"90-mcpshka-release-resources.conf").exists())
                 self.assertEqual(home_calls, ["--startup", "--rollback"])
                 self.assertEqual([p.read_bytes() for p in targets],[b"controller-old",b"broker-old"])
                 self.assertEqual(m.explicit_rollback()["state"],"ROLLED_BACK")
 
     def test_failure_rolls_back_both(self):
-        for failure in ("health", "priority", "resources", "image", "start", "fence"):
+        for failure in ("health", "verify", "verify_timeout", "priority", "resources", "image", "start", "fence"):
             with self.subTest(failure=failure):
                 self.failure_rolls_back(failure)
 
@@ -161,6 +166,8 @@ class PairedUpgradeTests(unittest.TestCase):
             root=Path(name);root.chmod(0o700)
             plan=self.plan(root)
             targets=(root/"controller",root/"broker")
+            reference = root/"controller.previous"
+            reference.write_bytes(b"prior-rollback-version")
             for path,data in zip(targets,(b"controller-old",b"broker-old")):path.write_bytes(data)
             for path,data in zip((Path(plan["controller_candidate"]),Path(plan["broker_candidate"])),(b"controller-new",b"broker-new")):path.write_bytes(data)
             (root/"mcpshka-coordinated-release-0.1.134.json").write_text(json.dumps(plan))
@@ -188,7 +195,12 @@ class PairedUpgradeTests(unittest.TestCase):
                     live[a[-1]]=True
                 return b""
             def fail_new(version):
-                if version=="0.1.134":raise RuntimeError("not ready")
+                if version == "0.1.134" and failure not in ("verify", "verify_timeout"):
+                    raise RuntimeError("not ready")
+            def verify_new(_):
+                if failure == "verify_timeout":
+                    raise m.subprocess.TimeoutExpired("verify-production", 100)
+                raise RuntimeError("installed verifier failed")
             with ExitStack() as stack:
                 stack.enter_context(mock.patch.object(m,"BIN",root))
                 stack.enter_context(mock.patch.object(m,"PLAN",root/"mcpshka-coordinated-release-0.1.134.json"))
@@ -208,11 +220,13 @@ class PairedUpgradeTests(unittest.TestCase):
                 stack.enter_context(mock.patch.object(m,"safe_deploy_lock",lambda _:True))
                 stack.enter_context(mock.patch.object(m,"prepare_heavy_queue"))
                 stack.enter_context(mock.patch.object(m,"schedule_cleanup"))
+                stack.enter_context(mock.patch.object(m,"verify_installed", return_value=["healthz"]))
                 stack.enter_context(mock.patch.object(m,"running_broker_hash",side_effect=lambda: m.sha(targets[1].read_bytes())))
                 stack.enter_context(mock.patch.object(m,"read",side_effect=lambda path, owner=None, limit=128<<20:Path(path).read_bytes()))
                 stack.enter_context(mock.patch.object(m.os,"statvfs",return_value=type("Space",(),{"f_bavail":100000000,"f_frsize":4096,"f_blocks":150000000})()))
                 stack.enter_context(mock.patch.object(m,"command",side_effect=command))
                 stack.enter_context(mock.patch.object(m,"health",side_effect=fail_new))
+                stack.enter_context(mock.patch.object(m,"verify_installed",side_effect=verify_new))
                 stack.enter_context(mock.patch.object(m.os,"geteuid",return_value=0))
                 real_replace = m.replace
                 def replace(path, raw):
@@ -222,22 +236,42 @@ class PairedUpgradeTests(unittest.TestCase):
                 stack.enter_context(mock.patch.object(m, "replace", side_effect=replace))
                 if failure == "resources":
                     stack.enter_context(mock.patch.object(m, "restore_broker_resources", side_effect=OSError("resource restore failed")))
-                with self.assertRaisesRegex(RuntimeError, "rollback verified" if failure == "health" else "rollback UNKNOWN"):
+                rolled_back = failure in ("health", "verify", "verify_timeout")
+                with self.assertRaisesRegex(RuntimeError, "rollback verified" if rolled_back else "rollback UNKNOWN"):
                     m.upgrade(False)
                 self.assertEqual(starts[-3:], list(m.SERVICES))
                 if failure != "start": self.assertTrue(all(live.values()))
                 events = sorted((root/"coordinated-upgrades"/plan["operation_id"]).glob("*.json"))
                 event = json.loads(events[-1].read_text())
-                self.assertEqual(event["state"], "ROLLED_BACK" if failure == "health" else "ROLLBACK_FAILED")
-                self.assertIn("not ready" if failure != "start" else "start exit=1", event["error"])
+                self.assertEqual(event["state"], "ROLLED_BACK" if rolled_back else "ROLLBACK_FAILED")
+                expected_error = {"start": "start exit=1", "verify": "installed verifier failed",
+                                  "verify_timeout": "timed out"}.get(failure, "not ready")
+                self.assertIn(expected_error, event["error"])
                 self.assertIn("Traceback", event["traceback"])
-                if failure != "health": self.assertTrue(event["rollback_errors"])
+                if not rolled_back: self.assertTrue(event["rollback_errors"])
                 self.assertEqual(targets[1].read_bytes(), b"broker-new" if failure == "fence" else b"broker-old")
-                if failure != "health": return
+                if not rolled_back: return
+                self.assertEqual(reference.read_bytes(), b"prior-rollback-version")
                 self.assertEqual(home_calls, ["--startup", "--rollback"])
                 self.assertEqual([p.read_bytes() for p in targets],[b"controller-old",b"broker-old"])
                 self.assertTrue(list((root/"coordinated-upgrades"/plan["operation_id"]).glob("*ROLLED_BACK.json")))
                 self.assertFalse((root/"mcpshka-broker.service.d"/"90-mcpshka-release-resources.conf").exists())
+
+    def test_installed_verifier_requires_the_pair_and_rollback(self):
+        plan = {"version": "0.17.2", "current_version": "0.17.1"}
+        report = {"ok": True, "installed_version": "0.17.2",
+                  "rollback_version": "0.17.1", "checks": [{"name": "healthz", "ok": True}]}
+        def complete(value):
+            return m.subprocess.CompletedProcess([], 0, json.dumps(value).encode(), b"")
+        with mock.patch.object(m.subprocess, "run", return_value=complete(report)) as run:
+            self.assertEqual(m.verify_installed(plan), ["healthz"])
+            self.assertIn("mcpshka", run.call_args.args[0])
+            self.assertEqual(run.call_args.args[0][-1], "verify-production")
+        for bad in (dict(report, ok=False), dict(report, installed_version="0.17.1"),
+                    dict(report, rollback_version=None), dict(report, checks=[])):
+            with mock.patch.object(m.subprocess, "run", return_value=complete(bad)):
+                with self.assertRaises((ValueError, RuntimeError)):
+                    m.verify_installed(plan)
 
     def test_command_preserves_failed_step(self):
         failed = m.subprocess.CompletedProcess([], 7, b"partial output", b"real failure")

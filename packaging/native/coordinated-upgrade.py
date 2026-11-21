@@ -190,6 +190,31 @@ def health(version):
             time.sleep(1)
     raise RuntimeError("controller/tunnel health timed out")
 
+def rollback_reference():
+    return TARGETS[0].with_name(TARGETS[0].name + ".previous")
+
+def verify_installed(plan):
+    # Use the same fixed production verifier as project_verify. Run the exact
+    # installed controller as its service account, under the rollback lock.
+    proc = subprocess.run(
+        ("/usr/sbin/runuser", "--user", "mcpshka", "--",
+         str(TARGETS[0]), "verify-production"),
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        timeout=100, check=False,
+        env={"PATH":"/usr/bin:/bin", "LANG":"C", "LC_ALL":"C",
+             "MCPSHKA_PRIVILEGED_BROKER":"1"})
+    if proc.returncode or len(proc.stdout) > 16384:
+        raise RuntimeError("installed production verifier failed (exit " + str(proc.returncode) + ")")
+    report = parse(proc.stdout)
+    if (not isinstance(report, dict) or report.get("ok") is not True or
+            report.get("installed_version") != plan["version"] or
+            report.get("rollback_version") != plan["current_version"]):
+        raise RuntimeError("installed production verifier did not prove the installed and rollback versions")
+    checks = report.get("checks")
+    if not isinstance(checks, list) or not checks:
+        raise ValueError("installed verifier has no check results")
+    return [check["name"] for check in checks if check["ok"] is True]
+
 def replace(target, data):
     fd, tmp = tempfile.mkstemp(prefix=".mcpshka-pair-",dir=target.parent)
     try:
@@ -364,6 +389,12 @@ def upgrade(check_only):
         record(work,"PREPARED")
         create(work/"controller.previous",old[0])
         create(work/"broker.previous",old[1])
+        try:
+            prior_reference = read(rollback_reference(), owner=0)
+        except FileNotFoundError:
+            pass
+        else:
+            create(work/"controller.prior-rollback", prior_reference)
         create(work/"gate.previous",previous_gate)
         create(work/"guarded.previous",previous_guarded)
         backup_broker_resources(work)
@@ -413,7 +444,9 @@ def upgrade(check_only):
                     sha(read(GATE_TARGET,owner=0))!=p["gate_sha256"] or
                     sha(read(GUARDED_TARGET,owner=0))!=p["guarded_helper_sha256"]):
                 raise RuntimeError("installed controller/broker/gate/helper checksum mismatch")
-            record(work,"SUCCEEDED")
+            replace(rollback_reference(), old[0])
+            checks = verify_installed(p)
+            record(work,"SUCCEEDED", smoke_checks=checks)
             schedule_cleanup()
             return {"state":"SUCCEEDED","version":p["version"],"operation_id":p["operation_id"]}
         except BaseException as exc:
@@ -457,6 +490,18 @@ def rollback(work, plan, swapped, home_priority_started):
             raise ValueError("untrusted rollback backup: HOLD")
         replace(target, saved)
 
+    def restore_reference():
+        saved_path = work/"controller.prior-rollback"
+        try:
+            saved = read(saved_path, owner=0)
+        except FileNotFoundError:
+            return
+        current = read(rollback_reference(), owner=0)
+        if sha(current) != plan["current_controller_sha256"] and current != saved:
+            raise ValueError("rollback reference changed independently: HOLD")
+        if current != saved:
+            replace(rollback_reference(), saved)
+
     def priority():
         if sha(read(TARGETS[1], owner=0)) not in (plan["broker_sha256"], plan["current_broker_sha256"]):
             raise ValueError("foreign broker before priority rollback: HOLD")
@@ -480,6 +525,7 @@ def rollback(work, plan, swapped, home_priority_started):
                 attempt("restore " + backup, lambda target=target, backup=backup, key=key, old_key=old_key:
                         restore(target, backup, plan[key + "_sha256"], plan["current_" + old_key + "_sha256"]))
             attempt("restore broker resources", lambda: restore_broker_resources(work))
+            attempt("restore rollback reference", restore_reference)
     finally:
         # Every start is independent: a failed policy/image/start must not strand the other services.
         for service in SERVICES:
