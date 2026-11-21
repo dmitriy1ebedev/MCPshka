@@ -18,6 +18,10 @@ import (
 	"mcpshka/internal/webos"
 )
 
+type WebOSPairingStatusInput struct {
+	TVIP string `json:"tv_ip,omitempty" jsonschema:"optional private IPv4 LG TV address for read-only TCP/9922 reachability, never SSH or key use"`
+}
+
 type WebOSDeployInput struct {
 	Path           string `json:"path" jsonschema:"project with webos/install.py, e.g. /root/repos/free-my-tv"`
 	IPK            string `json:"ipk" jsonschema:"repo-relative .ipk, e.g. out/webos/go2rtc-webos-pip-0.1.0.ipk: taken from the verified project_pipeline package export of HEAD (same artifact path), else from the repo; app id and version come from its control file"`
@@ -44,6 +48,13 @@ type Deps struct {
 
 func Register(add func(tooldef.Def), d Deps) {
 	approvedCall, recordGate := d.ApprovedCall, d.RecordGate
+	add(tooldef.New(&mcp.Tool{
+		Name:        "webos_pairing_status",
+		Description: "Read-only LG Developer Mode pairing status: key presence and safe permissions, pinned public SSH host fingerprint, optional private IPv4 TCP/9922 reachability. Does not read private key bytes, authenticate SSH, alter known_hosts or provision TV.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in WebOSPairingStatusInput) (*mcp.CallToolResult, webos.PairingStatus, error) {
+		return nil, webos.InspectPairing(ctx, in.TVIP), nil
+	}))
 	add(tooldef.New(&mcp.Tool{Name: "webos_deploy", Description: "Install any webOS IPK of a project (e.g. the go2rtc PiP overlay) on an LG TV through the project's own installer as one approved_task: returns the Face ID approval_url (interpreter, inline code, installer, appinfo and IPK pinned by SHA-256). After the owner approves, run approved_task_execute with task.id, then webos_deploy_status confirms the version read back from the TV.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in WebOSDeployInput) (*mcp.CallToolResult, WebOSDeployResult, error) {
 		var out WebOSDeployResult
 		repo := filepath.Clean(in.Path)

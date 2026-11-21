@@ -178,8 +178,17 @@ func Register(add func(tooldef.Def), d Deps) {
 			// keeps interpreters such as python3 off the host. A registered
 			// profile stage runs in the sealed executor instead; name that
 			// route rather than a bare POLICY_DENIED (14.11: go2rtc package).
-			if d, perr := manager.Policy().DecideCommandForWorkdir(plan.Command, plan.Args, plan.Root); perr != nil && !d.Allowed && projectprofile.ValidStage(in.Workflow) {
-				return ProjectRunResult{Plan: plan}, fmt.Errorf("%w; next_safe_action: project_pipeline path=%s stages=[%s] — the same registered profile command runs in the sealed executor on the committed HEAD (commit first; artifacts land in the pipeline store and webos_deploy/installers take them by the same path)", perr, plan.Root, in.Workflow)
+			if decision, perr := manager.Policy().DecideCommandForWorkdir(plan.Command, plan.Args, plan.Root); perr != nil && !decision.Allowed {
+				// MCP-216: a named, registered browser test is a sealed profile
+				// workflow, not permission for unrestricted host node. Route
+				// it to the same root-owned, pinned Workbench named workflow
+				// as managed=true; never route explicit denylist commands.
+				if sealedBrowserFallback(plan, decision.Reason) {
+					return StartManagedWorkflow(manager, leases, deploys, profiles, in)
+				}
+				if projectprofile.ValidStage(in.Workflow) {
+					return ProjectRunResult{Plan: plan}, fmt.Errorf("%w; next_safe_action: project_pipeline path=%s stages=[%s] — the same registered profile command runs in the sealed executor on the committed HEAD (commit first; artifacts land in the pipeline store and webos_deploy/installers take them by the same path)", perr, plan.Root, in.Workflow)
+				}
 			}
 			opts := projectjobs.ProfileOptions(plan, in.TimeoutSeconds, in.OutputLimitBytes)
 			job, err := manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
