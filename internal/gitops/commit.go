@@ -37,6 +37,18 @@ func (s *Service) Commit(path string, files []string, message string) (CommitRes
 // (14.11: README removal failed with «pathspec did not match»). A listed
 // file already gone from the working tree is committed as a deletion.
 func (s *Service) CommitChanges(path string, files, deletes []string, message string) (CommitResult, error) {
+	return s.commitChanges(path, files, deletes, message, nil)
+}
+
+// CommitVerified checks the index prepared by Git for the requested commit.
+func (s *Service) CommitVerified(path string, files []string, message string, expected map[string]string) (CommitResult, error) {
+	if expected == nil {
+		return CommitResult{}, errors.New("expected source hashes are required")
+	}
+	return s.commitChanges(path, files, nil, message, expected)
+}
+
+func (s *Service) commitChanges(path string, files, deletes []string, message string, expected map[string]string) (CommitResult, error) {
 	root, err := s.RepoRoot(path)
 	if err != nil {
 		return CommitResult{}, err
@@ -63,6 +75,14 @@ func (s *Service) CommitChanges(path string, files, deletes []string, message st
 		if branch, _ := git("rev-parse", "--abbrev-ref", "HEAD"); strings.TrimSpace(branch) == "main" {
 			return CommitResult{}, errors.New("MCPshka main moves only through integration_ship: commit on a work branch (worktree), then ship it")
 		}
+	}
+	hooks := "/dev/null"
+	if expected != nil {
+		hooks, err = verifiedCommitHooks(files, expected)
+		if err != nil {
+			return CommitResult{}, err
+		}
+		defer os.RemoveAll(hooks)
 	}
 	for _, f := range deletes {
 		info, err := os.Lstat(filepath.Join(root, f))
@@ -92,16 +112,20 @@ func (s *Service) CommitChanges(path string, files, deletes []string, message st
 		}
 	}
 	if len(present) > 0 {
-		if _, err = git(append([]string{"add", "--"}, present...)...); err != nil {
+		flags := []string{"add"}
+		if expected != nil {
+			flags = append(flags, "--intent-to-add")
+		}
+		if _, err = git(append(append(flags, "--"), present...)...); err != nil {
 			return CommitResult{}, err
 		}
 	}
-	if len(gone) > 0 {
+	if expected == nil && len(gone) > 0 {
 		if _, err = git(append([]string{"rm", "-q", "--cached", "--ignore-unmatch", "--"}, gone...)...); err != nil {
 			return CommitResult{}, err
 		}
 	}
-	if _, err = git(append([]string{"commit", "-q", "--only", "-m", msg, "--"}, files...)...); err != nil {
+	if _, err = git(append([]string{"-c", "core.hooksPath=" + hooks, "commit", "-q", "--only", "-m", msg, "--"}, files...)...); err != nil {
 		return CommitResult{}, err
 	}
 	head, _ := git("rev-parse", "HEAD")

@@ -45,3 +45,16 @@ func TreePath(name string) bool {
 	}
 	return true
 }
+
+// RecipePath selects the files used by the legacy Make test snapshot.
+func RecipePath(name string) bool {
+	if filepath.Clean(name) != name || strings.Contains(name, "\\") || filepath.IsAbs(name) {
+		return false
+	}
+	for _, part := range strings.Split(name, "/") {
+		if part == ".git" || part == ".." {
+			return false
+		}
+	}
+	return name == "go.mod" || name == "go.sum" || name == "Makefile" || strings.HasPrefix(name, "cmd/") || strings.HasPrefix(name, "internal/") || strings.HasPrefix(name, "schemas/")
+}

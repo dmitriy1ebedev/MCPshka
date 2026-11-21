@@ -413,7 +413,7 @@ func (r *Runtime) abandoned(b binding, statusErr error) (jobs.ExternalObservatio
 	}
 	code := 1
 	failed := jobs.ExternalObservation{State: jobs.Failed, ExitCode: &code, ResourcesReleased: true, Error: "sealed preparation failed before any permit; nothing was launched"}
-	if b.Attempt+1 >= maxPrepareAttempts {
+	if repopath.IsManagedWorktreePath(b.Root) || b.Attempt+1 >= maxPrepareAttempts {
 		failed.Error += fmt.Sprintf(" (after %d attempts)", b.Attempt+1)
 		return failed, nil
 	}

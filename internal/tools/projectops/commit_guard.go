@@ -28,7 +28,10 @@ func verifyCommitSources(root string, files, deleted []string, expected map[stri
 		return fmt.Errorf("CONCURRENT_WRITER_CONFLICT: repository cannot be pinned: %w", err)
 	}
 	defer sourceRoot.Close()
-	paths := append(append([]string(nil), files...), deleted...)
+	if len(deleted) != 0 {
+		return fmt.Errorf("CONCURRENT_WRITER_CONFLICT: expected_files requires deletions already absent and pinned as DELETED in files")
+	}
+	paths := files
 	unique := make(map[string]bool, len(paths))
 	for _, file := range paths {
 		if !filepath.IsLocal(file) || filepath.Clean(file) != file ||
@@ -49,19 +52,10 @@ func verifyCommitSources(root string, files, deleted []string, expected map[stri
 		}
 	}
 
-	deletionsFromFiles := map[string]bool{}
-	for _, file := range files {
-		deletionsFromFiles[file] = true
-	}
 	for _, path := range paths {
 		want := expected[path]
 		if want == "DELETED" {
-			// Files can name an already-removed tracked file. Only an absent
-			// leaf in a real directory is allowed; Delete removes a present
-			// file itself and therefore must always be SHA-pinned.
-			if !deletionsFromFiles[path] {
-				return fmt.Errorf("CONCURRENT_WRITER_CONFLICT: delete operation requires the current file SHA-256 %q", path)
-			}
+			// An absent leaf must still have a real parent directory.
 			parts := strings.Split(path, string(filepath.Separator))
 			current := root
 			for i, part := range parts {

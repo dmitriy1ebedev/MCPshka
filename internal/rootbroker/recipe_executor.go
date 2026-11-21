@@ -95,8 +95,7 @@ func recipePrepareServiceArgs(args []string) (string, []string, error) {
 	if err := validateRecipePrepare(args); err != nil {
 		return "", nil, err
 	}
-	raw, _ := json.Marshal(args)
-	unit := "mcpshka-recipe-prepare-" + shaHex(raw)[:32]
+	unit := recipecontract.RecipePrepareUnit(args)
 	// Parent bind preserves child symlink evidence; constructor never executes the recipe.
 	// Stderr carries refusal; stdout is unused (MCP-146).
 	command := []string{"--unit=" + unit, "--no-block", "--quiet",
@@ -269,10 +268,10 @@ func runRecipeAbandon(ctx context.Context, args []string) (result []byte, retErr
 	}
 
 	prepare := append([]string{"prepare-recipe"}, args[1:]...)
-	unit, _, err := recipePrepareServiceArgs(prepare)
-	if err != nil {
+	if err := recipecontract.ValidateRecipeRequest(args, validateRecipePrepare); err != nil {
 		return nil, err
 	}
+	unit := recipecontract.RecipePrepareUnit(prepare)
 	if _, err := preparedRecipeManifest(prepare); err == nil {
 		return nil, errors.New("recipe permit exists; observe executor status: HOLD")
 	}

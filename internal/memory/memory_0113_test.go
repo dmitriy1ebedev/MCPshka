@@ -57,6 +57,38 @@ func TestQuestionsMakeParaphrasesFindable(t *testing.T) {
 	}
 }
 
+func TestMCP252SourceQuestionsBeatUnrelatedMatches(t *testing.T) {
+	s := store(t)
+	ctx := context.Background()
+	const question = "почему приставка выкидывает меня из панели роутера"
+	const rule = "policy/router-admin"
+	for _, rec := range []Record{
+		{Kind: "decision", Title: "Опрос TP-Link BE900", Body: "Одна административная сессия. Опрос только раз в час.", Source: rule},
+		{Kind: "fact", Title: "Панель роутера на приставке", Body: "Панель открывается в браузере приставки.", Source: "notes/browser"},
+	} {
+		if _, _, err := s.Write(ctx, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	top := func() string {
+		t.Helper()
+		hits, err := s.Recall(ctx, Query{Text: question, Limit: 1})
+		if err != nil || len(hits) != 1 {
+			t.Fatalf("expected one ranked match: %v, %v", hits, err)
+		}
+		return hits[0].Source
+	}
+	if got := top(); got != "notes/browser" {
+		t.Fatalf("fixture must have an unrelated top hit before indexing the question: %q", got)
+	}
+	if err := s.SetQuestions(ctx, map[string][]string{rule: {question}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := top(); got != rule {
+		t.Fatalf("the administrative session rule must rank first: got %q", got)
+	}
+}
+
 // TestImportRefusesUnreadableAndArchivesOldLog: MCP-168 and item 3.
 func TestImportRefusesUnreadableAndArchivesOldLog(t *testing.T) {
 	s := store(t)

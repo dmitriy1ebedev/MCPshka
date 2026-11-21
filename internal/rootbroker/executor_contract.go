@@ -7,6 +7,7 @@ import (
 	"mcpshka/internal/executor"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/heavyqueue"
+	"mcpshka/internal/recipecontract"
 	"os/exec"
 	"regexp"
 	"strconv"
@@ -41,7 +42,7 @@ func validateExecutor(args []string) error {
 		return executor.Hold(failure.PolicyDenied, "RELEASE_OFFSET_INVALID", "rootbroker.validateExecutor", "release offset must be canonical and within image bounds", e)
 	}
 	if len(args) > 0 && (args[0] == "prepare-recipe" || args[0] == "abandon-recipe" || args[0] == "recipe-status") {
-		return validateRecipePrepare(append([]string{"prepare-recipe"}, args[1:]...))
+		return recipecontract.ValidateRecipeRequest(args, validateRecipePrepare)
 	}
 	if len(args) == 2 && args[0] == "candidate-publish" && executorID.MatchString(args[1]) {
 		return nil

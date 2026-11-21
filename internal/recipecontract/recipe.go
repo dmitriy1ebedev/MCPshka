@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/failure"
+	"mcpshka/internal/repopath"
 	"regexp"
 	"time"
 )
@@ -43,6 +44,26 @@ func RecipePrepareIdentity(bootstrapID string) (executor.Pin, string, error) {
 		return hex.EncodeToString(sum[:16])
 	}
 	return executor.Pin{PermitID: derive("permit"), LeaseID: derive("lease"), ExecutionID: derive("execution"), Generation: 1}, derive("launch"), nil
+}
+
+// RecipePrepareUnit identifies the scheduled constructor for these exact arguments.
+func RecipePrepareUnit(prepare []string) string {
+	raw, _ := json.Marshal(prepare)
+	sum := sha256.Sum256(raw)
+	return "mcpshka-recipe-prepare-" + hex.EncodeToString(sum[:16])
+}
+
+// ValidateRecipeRequest accepts the old linked path only to reconcile a
+// refusal. It preserves the original request for the unit and permit probes.
+func ValidateRecipeRequest(args []string, validate func([]string) error) error {
+	if len(args) == 0 {
+		return validate(nil)
+	}
+	prepare := append([]string{"prepare-recipe"}, args[1:]...)
+	if args[0] == "abandon-recipe" && len(args) > 2 && repopath.IsManagedWorktreePath(args[2]) {
+		prepare[2] = "/root/repos/wt"
+	}
+	return validate(prepare)
 }
 
 // RecipePrepareState describes scheduling only, never authority to launch.

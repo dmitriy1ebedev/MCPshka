@@ -6,6 +6,7 @@ import (
 	"errors"
 	"mcpshka/internal/budget"
 	"mcpshka/internal/failure"
+	"mcpshka/internal/repopath"
 	"mcpshka/internal/snapshotfiles"
 	"os"
 	"path/filepath"
@@ -106,6 +107,15 @@ func AbandonRecipePreparation(bootstrapID, repo, commit, pkg string, timeoutSeco
 	if e != nil {
 		return e
 	}
+	if repopath.IsManagedWorktreePath(repo) {
+		// Legacy paths could not enter preparation. Any existing claim means
+		// the scope needs reconciliation. Leave it and the authority untouched.
+		_, err := c.db.Get("executor/bootstrap/" + bootstrapID + ".json")
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return ErrHold
+	}
 	return abandonRecipeClaim(c, bootstrapID, map[string]string{"permit_id": p.PermitID, "repo": repo, "commit": commit, "package": pkg, "timeout_seconds": strconv.FormatInt(timeoutSeconds, 10)}, manifest)
 }
 
@@ -143,14 +153,4 @@ func abandonRecipeClaim(c *Controller, bootstrapID string, fields map[string]str
 	return nil
 }
 
-func recipeTestPath(name string) bool {
-	if filepath.Clean(name) != name || strings.Contains(name, "\\") || filepath.IsAbs(name) {
-		return false
-	}
-	for _, part := range strings.Split(name, "/") {
-		if part == ".git" || part == ".." {
-			return false
-		}
-	}
-	return name == "go.mod" || name == "go.sum" || name == "Makefile" || strings.HasPrefix(name, "cmd/") || strings.HasPrefix(name, "internal/") || strings.HasPrefix(name, "schemas/")
-}
+func recipeTestPath(name string) bool { return snapshotfiles.RecipePath(name) }

@@ -15,13 +15,13 @@ type ProjectCommitInput struct {
 	LeaseToken     string            `json:"lease_token" jsonschema:"current project_lease_acquire token of this repository"`
 	Files          []string          `json:"files" jsonschema:"1..200 repo-relative paths to commit (a file already gone from the working tree is committed as its deletion); nothing else is committed"`
 	Delete         []string          `json:"delete,omitempty" jsonschema:"repo-relative files to remove from the working tree and commit as deleted (no rm or raw git needed); counted with files"`
-	ExpectedFiles  map[string]string `json:"expected_files,omitempty" jsonschema:"optional complete map of every commit file path to SHA-256 immediately before commit; refuses changed, missing or symlink files without modifying Git"`
+	ExpectedFiles  map[string]string `json:"expected_files,omitempty" jsonschema:"optional complete map from files to SHA-256 of the reviewed raw bytes or DELETED for an already-absent file; checks the prospective commit index"`
 	Message        string            `json:"message" jsonschema:"commit message"`
 	IdempotencyKey string            `json:"idempotency_key"`
 }
 
 func RegisterCommit(add func(tooldef.Def), store *idempotency.Store, git *gitops.Service, leases *projectlease.Service) {
-	add(tooldef.New(&mcp.Tool{Name: "project_commit", Description: "Commit exactly the listed files (and delete: files to remove) with a message as the service user, under your project lease (no hooks, no other staged paths). For clients that refuse raw git: edit with fs_write/fs_patch, then project_commit (supply expected_files SHA-256 for a lease-fenced precommit source-drift check), then project_test on the new HEAD. Returns the commit SHA and stat.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectCommitInput) (*mcp.CallToolResult, gitops.CommitResult, error) {
+	add(tooldef.New(&mcp.Tool{Name: "project_commit", Description: "Commit exactly the listed files (and delete: files to remove) with a message as the service user, under your project lease (repository hooks disabled, other staged paths preserved). Supply expected_files to check the exact prospective Git index; use DELETED in files for removals that are already absent. Then project_test on the new HEAD. Returns the commit SHA and stat.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectCommitInput) (*mcp.CallToolResult, gitops.CommitResult, error) {
 		out, err := idempotency.Run(store, in.IdempotencyKey, "project_commit", in, func() (gitops.CommitResult, error) {
 			// Keep the interactive writer fence for the entire commit, not just
 			// the preflight. Otherwise a concurrent fs_patch can run after
@@ -35,7 +35,11 @@ func RegisterCommit(add func(tooldef.Def), store *idempotency.Store, git *gitops
 				if e := verifyCommitSources(root, in.Files, in.Delete, in.ExpectedFiles); e != nil {
 					return e
 				}
-				committed, e = git.CommitChanges(in.Path, in.Files, in.Delete, in.Message)
+				if in.ExpectedFiles != nil {
+					committed, e = git.CommitVerified(in.Path, in.Files, in.Message, in.ExpectedFiles)
+				} else {
+					committed, e = git.CommitChanges(in.Path, in.Files, in.Delete, in.Message)
+				}
 				return e
 			})
 			return committed, err

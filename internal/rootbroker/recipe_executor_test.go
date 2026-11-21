@@ -11,6 +11,29 @@ func recipePrepareArgs() []string {
 	return []string{"prepare-recipe", strings.Repeat("a", 32), "/root/repos/diag", strings.Repeat("b", 40), "300"}
 }
 
+func TestMCP232LegacyWorktreeMayReconcileButNeverPrepare(t *testing.T) {
+	args := recipePrepareArgs()
+	args[2] = "/root/repos/wt/lane-old-recipe"
+	if err := validateExecutor(args); err == nil {
+		t.Fatal("legacy path admitted to sealed preparation")
+	}
+	args[0] = "recipe-status"
+	if err := validateExecutor(args); err == nil {
+		t.Fatal("legacy path admitted to normal recipe status")
+	}
+	args[0] = "abandon-recipe"
+	if err := validateExecutor(args); err != nil {
+		t.Fatalf("legacy preparation cannot be reconciled: %v", err)
+	}
+	if args[2] != "/root/repos/wt/lane-old-recipe" {
+		t.Fatal("validation lost the original path")
+	}
+	args[2] = "/root/repos/wt/../lane"
+	if err := validateExecutor(args); err == nil {
+		t.Fatal("noncanonical legacy path admitted")
+	}
+}
+
 func TestRecipePrepareContractAndUnit(t *testing.T) {
 	a := recipePrepareArgs()
 	unit, args, err := recipePrepareServiceArgs(a)

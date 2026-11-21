@@ -26,8 +26,8 @@ func TestMCP217SourceGuardPinsDeletionsAndRejectsReappearingFiles(t *testing.T) 
 		t.Fatal(err)
 	}
 	hash := mcp217Hash(old)
-	if err := verifyCommitSources(root, nil, []string{"ui/old.js"}, map[string]string{"ui/old.js": hash}); err != nil {
-		t.Fatalf("SHA-pinned project_commit delete refused: %v", err)
+	if err := verifyCommitSources(root, nil, []string{"ui/old.js"}, map[string]string{"ui/old.js": hash}); err == nil {
+		t.Fatal("guarded commit admitted removal of a live pathname")
 	}
 	if err := os.Remove(file); err != nil {
 		t.Fatal(err)
