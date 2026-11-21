@@ -76,7 +76,7 @@ func (c *Conveyor) plan(ctx context.Context, f Fix, card issues.Issue, paths []s
 	for attempt := 0; attempt < 2; attempt++ {
 		request, _ := json.Marshal(map[string]any{
 			"request": "plan repository patch steps; return steps with paths only; every path MUST be listed in available_paths",
-			"card": card.Title + "\n" + card.Body, "available_paths": paths, "validation_error": feedback,
+			"card":    card.Title + "\n" + card.Body, "available_paths": paths, "validation_error": feedback,
 		})
 		result, err := c.Compare(ctx, llmgateway.Redact(string(request)).Text)
 		if err != nil {
@@ -84,7 +84,7 @@ func (c *Conveyor) plan(ctx context.Context, f Fix, card issues.Issue, paths []s
 		}
 		for _, reply := range result.Replies {
 			var plan struct{ Steps []struct{ Paths []string } }
-			if json.Unmarshal([]byte(reply.Text), &plan) != nil || len(plan.Steps) == 0 || len(plan.Steps) > 16 {
+			if decodeBoundedJSONReply(reply.Text, &plan) != nil || len(plan.Steps) == 0 || len(plan.Steps) > 16 {
 				if feedback == "" {
 					feedback = "invalid steps JSON or step count"
 				}

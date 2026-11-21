@@ -14,6 +14,38 @@ import (
 	"mcpshka/internal/llmgateway"
 )
 
+func TestMCP239PrepareRejectsCreateOnlyOverExistingEmptyFile(t *testing.T) {
+	c := &Conveyor{Dir: t.TempDir()}
+	c.Compare = func(_ context.Context, request string) (llmgateway.Comparison, error) {
+		reply := `{"edits":[{"path":"cmd/demo/main.go","old":"","new":"package main"}]}`
+		if strings.Contains(request, "plan repository patch steps") {
+			reply = `{"steps":[{"paths":["cmd/demo/main.go"]}]}`
+		}
+		return llmgateway.Comparison{Replies: []llmgateway.Reply{{Model: "one", Text: reply}}}, nil
+	}
+	released := false
+	c.Invoke = func(_ context.Context, name string, in map[string]any) (any, error) {
+		switch name {
+		case "project_worktree":
+			return map[string]any{"worktree": map[string]any{"path": "/work/fix", "head": "base"}}, nil
+		case "project_lease_acquire":
+			return map[string]any{"token": "fixture"}, nil
+		case "fs_read":
+			return map[string]any{"text": "", "sha256": "existing-empty-file-sha"}, nil
+		case "project_lease_release":
+			released = true
+			return map[string]any{}, nil
+		default:
+			t.Fatalf("existing empty file must never be written: %s", name)
+			return nil, nil
+		}
+	}
+	_, err := c.prepare(context.Background(), Fix{Card: "MCP-239", Branch: "fix/mcp239", At: time.Now()}, issues.Issue{Project: "lane"}, []string{"cmd/demo/main.go"})
+	if err == nil || !strings.Contains(err.Error(), "create-only proposal targets existing file") || !released {
+		t.Fatalf("empty existing file overwrite not blocked/released: %v, %v", err, released)
+	}
+}
+
 func TestPrepareNewFileUsesCreateOnlyWrite(t *testing.T) {
 	c := &Conveyor{Dir: t.TempDir()}
 	patchCalls := 0

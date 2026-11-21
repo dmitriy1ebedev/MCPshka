@@ -94,6 +94,13 @@ func (c *Conveyor) prepare(ctx context.Context, f Fix, card issues.Issue, paths 
 				"\nReturn a complete corrected JSON edit proposal. Use only keys from files and exact old text occurring once.").Text
 		}
 		f.Quorum = f.Quorum && quorum
+		// A blank existing file is still an existing file: create-only must
+		// not overwrite it after a model supplies old="".
+		for _, e := range proposal.Edits {
+			if e.Old == "" && hashes[e.Path] != "" {
+				return f, fmt.Errorf("create-only proposal targets existing file %q", e.Path)
+			}
+		}
 		for i, e := range proposal.Edits {
 			var patched any
 			patchKey := fmt.Sprintf("%s:step:%d:patch:%d", key, step, i)

@@ -208,6 +208,21 @@ func TestChooseErrorKeepsFirstFailureReason(t *testing.T) {
 	}
 }
 
+func TestMCP239DecodeBoundedModelJSONFences(t *testing.T) {
+	valid := `{"edits":[{"path":"internal/demo/demo.go","old":"alpha","new":"ALPHA"}]}`
+	for _, reply := range []string{valid, "  " + valid + "  ", "```json\n" + valid + "\n```", "```JSON\n" + valid + "\n```", "```\n" + valid + "\n```"} {
+		got, _, err := proposalTestChoose(map[string]string{"internal/demo/demo.go": "alpha"}, llmgateway.Reply{Model: "one", Text: reply})
+		if err != nil || len(got.Edits) != 1 {
+			t.Fatalf("valid bounded JSON rejected: %q: %v", reply, err)
+		}
+	}
+	for _, reply := range []string{"prefix " + valid, valid + " trailing", "```yaml\n" + valid + "\n```", "```json\n" + valid + "\n```\nother", strings.Repeat("x", 129<<10)} {
+		if _, _, err := proposalTestChoose(map[string]string{"internal/demo/demo.go": "alpha"}, llmgateway.Reply{Model: "one", Text: reply}); err == nil {
+			t.Fatalf("untrusted mixed or oversized output accepted")
+		}
+	}
+}
+
 func TestPatchSystemKeepsPlanningAndSafetyLimits(t *testing.T) {
 	for _, want := range []string{
 		"Return ONLY JSON",
