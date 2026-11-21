@@ -42,8 +42,22 @@ if(isEnroll){
   document.getElementById('setup').onclick=async()=>{try{const code=document.getElementById('otp').value;if(!/^\d{6}$/.test(code))throw Error('Нужны шесть цифр');const r=await request('/passkey/enroll/begin',{code});opts=r.options;document.getElementById('otp').value='';document.getElementById('setup').hidden=true;document.getElementById('register').hidden=false;status.textContent='Теперь создайте ключ доступа через Face ID.';}catch(e){show(e);}};
   document.getElementById('register').onclick=async()=>{try{const c=await navigator.credentials.create(createOptions(opts));await request('/passkey/enroll/finish',{credential:serialize(c)});enroll.hidden=true;status.textContent='Passkey создан. Вернитесь в ChatGPT.';}catch(e){show(e);}};
 } else if(id.length===32||id.length===0||id.length>=8) {
+  // Persist only the attempt flag (never credential/assertion bytes). A mobile
+  // browser may reload while the committed /finish reply is lost.
+  const pendingKey=()=> 'mcp-approval-finish-v1:'+id;
+  const rememberPending=()=>{try{localStorage.setItem(pendingKey(),String(Date.now()));}catch(e){}};
+  const pendingFromPreviousPage=()=>{try{const at=Number(localStorage.getItem(pendingKey()));return at>0&&Date.now()-at<48*3600*1000;}catch(e){return false;}};
+  const clearPending=()=>{try{localStorage.removeItem(pendingKey());}catch(e){}};
   const load=async()=>{try{const data=await request('/approval/'+id+'/options');opts=data.options;exp=data.expires_at;if(data.state==='authorized'){detail.textContent='Задача '+id;status.textContent='Уже подтверждено через Face ID. Выполнение идёт само — можно вернуться в чат.';return;}if(data.plan_version===2&&data.scope==='mcpshka_administration'&&data.policy==='mcpshka-administration/v1'){detail.textContent=(data.purpose?'Для чего: '+data.purpose+'\n\n':'')+'Face ID откроет MCPshka права на эту задачу до её закрытия, максимум 24 часа. Все проверки и ограничения операций остаются.';detail.textContent+=data.agent_consent?'\n\nРазрешить дополнительных ИИ: '+data.agent_consent.agents.join(', ')+'\nПроекты: '+[data.agent_consent.path].concat(data.agent_consent.paths||[]).join(', ')+'\nДругие агенты и проекты не разрешены.':'\n\nДополнительные ИИ запрещены (native_only).';if(data.state==='active'){status.textContent='Сессия уже открыта. Повторное подтверждение не требуется.';return;}}else if(data.plan_version===1&&data.scope==='homeassistant_automations'){detail.textContent='Версия плана: '+data.plan_version+'\nДействие: изменение автоматизаций Home Assistant (весь automations.yaml).\nИсходный SHA-256: '+data.live_sha+'\nНовый SHA-256: '+data.staged_sha+'\nРазрешение действует только для этой задачи.';}else if(data.plan_version===1&&data.scope==='approved_task'){detail.textContent='Одна команда от root, один раз:\n'+(data.purpose||'')+'\n\nПосле Face ID её выполнит approved_task_execute; если исполняемый файл или закреплённые файлы изменятся, выполнение будет остановлено.';}else if(data.plan_version===1&&data.scope==='mcp_connector'){detail.textContent=(data.purpose||'Подключить Claude к MCPshka')+'\n\nClaude получит инструменты MCPshka от вашего имени; административные действия по-прежнему требуют отдельного Face ID.';}else{throw Error('Неизвестная область разрешения');}btn.hidden=false;}catch(e){show(e);detail.textContent='Подтверждение недоступно';}};
-  (async()=>{if(id.length!==32){try{const r=await request('/approval/resolve/'+(id||'latest'));if(!/^[0-9a-f]{32}$/.test(r.task_id||''))throw Error('');id=r.task_id;history.replaceState(null,'','/approval/'+id);}catch(e){detail.textContent='Нет ожидающего подтверждения по этой ссылке. Попросите новую или откройте '+location.origin+'/approval/';return;}}await load();})();
+  (async()=>{if(id.length!==32){try{const r=await request('/approval/resolve/'+(id||'latest'));if(!/^[0-9a-f]{32}$/.test(r.task_id||''))throw Error('');id=r.task_id;history.replaceState(null,'','/approval/'+id);}catch(e){detail.textContent='Нет ожидающего подтверждения по этой ссылке. Попросите новую или откройте '+location.origin+'/approval/';return;}}await load();
+    if(pendingFromPreviousPage()){
+      finishSent=true;
+      btn.hidden=true;
+      btn.disabled=true;
+      status.textContent='Предыдущая отправка Face ID могла исполниться. Проверяю состояние без повторной отправки.';
+      void reconcileAfterFinish();
+    }
+  })();
   // Reconcile the durable grant using GET only. Never resend a WebAuthn
   // assertion after a lost /finish response: the approved task may have run.
   let finishSent=false;
@@ -57,11 +71,27 @@ if(isEnroll){
       btn.hidden=true;
       btn.disabled=true;
       finishSent=false;
+      clearPending();
       return true;
     } catch(e){return false;}
   };
-  window.addEventListener('pageshow',()=>{if(finishSent)void recoverAuthorization();});
-  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&finishSent)void recoverAuthorization();});
+  // A single GET can fail while iOS switches Wi-Fi to LTE. Retry only GETs,
+  // with one bounded reconciler and no second WebAuthn POST.
+  let recoveryInFlight=false;
+  const reconcileAfterFinish=async()=>{
+    if(recoveryInFlight)return false;
+    recoveryInFlight=true;
+    try{
+      for(let attempt=0;attempt<8;attempt++){
+        if(await recoverAuthorization())return true;
+        if(attempt<7)await new Promise(resolve=>setTimeout(resolve,1500));
+      }
+      return false;
+    }finally{recoveryInFlight=false;}
+  };
+  window.addEventListener('pageshow',()=>{if(finishSent)void reconcileAfterFinish();});
+  window.addEventListener('online',()=>{if(finishSent)void reconcileAfterFinish();});
+  document.addEventListener('visibilitychange',()=>{if(!document.hidden&&finishSent)void reconcileAfterFinish();});
   btn.onclick=async()=>{
     btn.disabled=true;
     try{
@@ -74,15 +104,17 @@ if(isEnroll){
       }
       const c=await navigator.credentials.get(getOptions(opts));
       finishSent=true;
+      rememberPending();
       const result=await request('/approval/'+id+'/finish',{credential:serialize(c)});
-      if(result.scope==='mcp_connector'){location.assign('/oauth/approved/'+id);return;}
+      if(result.scope==='mcp_connector'){clearPending();location.assign('/oauth/approved/'+id);return;}
       detail.textContent='Задача '+id;
       status.textContent='Подтверждено через Face ID. Статус: '+result.state+'. Вернитесь в ChatGPT.';
       btn.hidden=true;
       finishSent=false;
+      clearPending();
     }catch(e){
       if(finishSent){
-        if(await recoverAuthorization())return;
+        if(await reconcileAfterFinish())return;
         status.textContent='Face ID выполнен, но ответ сервера не подтверждён. Не повторяйте операцию: откройте эту ссылку снова для проверки состояния.';
         btn.hidden=true;
         return;

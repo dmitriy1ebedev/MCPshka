@@ -219,12 +219,12 @@ func TestPortalBodyPrefersCodeOverCredential(t *testing.T) {
 func TestPortalFaceIDFinishIsNeverReplayedAfterAssertion(t *testing.T) {
 	html := PasskeyHTML
 	get := strings.Index(html, "navigator.credentials.get(getOptions(opts))")
-	sent := strings.Index(html, "finishSent=true;")
+	sent := strings.Index(html, "finishSent=true;\n      rememberPending();")
 	finish := strings.Index(html, "request('/approval/'+id+'/finish'")
 	if get < 0 || sent < 0 || finish < 0 || !(get < sent && sent < finish) {
 		t.Fatalf("finishSent must be set after the assertion and before /finish: %d %d %d", get, sent, finish)
 	}
-	if strings.Count(html, "finishSent=true;") != 1 || strings.Count(html, "request('/approval/'+id+'/finish'") != 1 {
+	if strings.Count(html, "finishSent=true;\n      rememberPending();") != 1 || strings.Count(html, "request('/approval/'+id+'/finish'") != 1 {
 		t.Fatal("exactly one place may send the assertion")
 	}
 	guard := strings.LastIndex(html, "if(finishSent){")
@@ -233,8 +233,15 @@ func TestPortalFaceIDFinishIsNeverReplayedAfterAssertion(t *testing.T) {
 		t.Fatal("after a possible commit the error path must not re-enable the Face ID button")
 	}
 	for _, want := range []string{
-		"window.addEventListener('pageshow',()=>{if(finishSent)void recoverAuthorization();});",
-		"document.addEventListener('visibilitychange',()=>{if(!document.hidden&&finishSent)void recoverAuthorization();});",
+		"window.addEventListener('pageshow',()=>{if(finishSent)void reconcileAfterFinish();});",
+		"window.addEventListener('online',()=>{if(finishSent)void reconcileAfterFinish();});",
+		"document.addEventListener('visibilitychange',()=>{if(!document.hidden&&finishSent)void reconcileAfterFinish();});",
+		"pendingFromPreviousPage()",
+		"rememberPending();",
+		"clearPending();",
+		"recoveryInFlight=true;",
+		"attempt<8",
+		"await reconcileAfterFinish()",
 		"Date.now()>Date.parse(exp)-15000",
 		"fresh.state==='authorized'||fresh.state==='active'",
 		"Face ID выполнен, но ответ сервера не подтверждён",
