@@ -14,7 +14,10 @@ import (
 // «нет sealed-теста, H96 перегружен»): the project's GitVerse CI, then a
 // runner. With none it names the one cheapest next call — CI or a live
 // runner before project_test on H96.
-func OffBoxTest(root, head string) (string, string) {
+func OffBoxTest(root, head, version string) (string, string) {
+	if detail := installedReleaseCIEvidence(root, head, version); detail != "" {
+		return "PASS", detail
+	}
 	var chk struct{ Status, Detail string }
 	ci := "forge_ci provider=gitverse path=" + root + " commit=" + head
 	hasCI := false

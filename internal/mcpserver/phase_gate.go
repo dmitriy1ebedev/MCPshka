@@ -230,7 +230,7 @@ func evaluatePhaseGate(git *gitops.Service, manager *jobs.Manager, in PhaseGateI
 		}
 	}
 	if !testsPassed && (local == nil || local.Status != "RUNNING") {
-		if state, detail := projectci.OffBoxTest(st.Root, head); state == "PASS" || local == nil || state == "RUNNING" {
+		if state, detail := projectci.OffBoxTest(st.Root, head, Version); state == "PASS" || local == nil || state == "RUNNING" {
 			testsPassed, local = state == "PASS", &PhaseGateCheck{Name: "sealed_test", Status: state, Detail: detail}
 		}
 	}
