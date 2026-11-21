@@ -69,6 +69,37 @@ func TestPlanFromAnyIPKAndConfirm(t *testing.T) {
 	}
 }
 
+func TestMCP194ReadbackPreservesFailedProvisionExit(t *testing.T) {
+	for _, main := range []string{"return 2", "raise SystemExit(2)"} {
+		t.Run(main, func(t *testing.T) {
+			repo := t.TempDir()
+			dir := filepath.Join(repo, "webos")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			fakeIPK(t, filepath.Join(repo, "test.ipk"), "com.go2rtc.pip", "0.2.1")
+			p, want, err := Plan(repo, "192.0.2.10", "test.ipk")
+			if err != nil {
+				t.Fatal(err)
+			}
+			installer := "from types import SimpleNamespace\n" +
+				"def key_path(ip): return 'unused-test-key'\n" +
+				"def ssh(ip, key, command): return SimpleNamespace(stdout='{\"id\":\"com.go2rtc.pip\",\"version\":\"0.2.1\"}')\n" +
+				"def main(): " + main + "\n"
+			if err := os.WriteFile(filepath.Join(dir, "install.py"), []byte(installer), 0600); err != nil {
+				t.Fatal(err)
+			}
+			out, err := exec.CommandContext(t.Context(), p.Executable, p.Args...).CombinedOutput()
+			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 {
+				t.Fatalf("installer exit changed: %v, %s", err, out)
+			}
+			if _, ok := Confirm(string(out), want); !ok {
+				t.Fatalf("observed app version lost after provisioning failed: %s", out)
+			}
+		})
+	}
+}
+
 func TestPlanFromPinnedExportDowngradeAndReceipt(t *testing.T) {
 	repo, store := t.TempDir(), t.TempDir()
 	os.MkdirAll(filepath.Join(repo, "webos"), 0o755)
@@ -109,6 +140,9 @@ func TestPlanFromPinnedExportDowngradeAndReceipt(t *testing.T) {
 	receipt := `{"app_id": "com.go2rtc.pip", "state": "VERIFIED_ON_TV", "version": "0.1.0"}` + "\n" + `{"state": "LAUNCH_ACKNOWLEDGED_NOT_VIDEO_VERIFIED"}`
 	if got, ok := Confirm(receipt, want); !ok || got.Version != "0.1.0" {
 		t.Fatalf("installer receipt not confirmed: %+v", got)
+	}
+	if _, ok := Confirm(strings.Replace(receipt, "VERIFIED_ON_TV", "VERIFIED_ON_TV_RECOVERED", 1), want); !ok {
+		t.Fatal("recovered device receipt not recognized")
 	}
 	if _, ok := Confirm(`{"app_id": "com.go2rtc.pip", "state": "REFUSED", "version": "0.1.0"}`, want); ok {
 		t.Fatal("refused receipt confirmed")

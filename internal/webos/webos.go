@@ -122,14 +122,14 @@ func PlanFrom(repo, ip, ipk, pkg string, allowDowngrade bool) (rootbroker.Approv
 	if err != nil {
 		return rootbroker.ApprovedPlan{}, want, err
 	}
-	// One line (approved_task args carry no newlines): the installer's own
-	// flow with its IPK and app id swapped, then the app's appinfo.json read
-	// back from the TV.
+	// One line (approved_task args carry no newlines). Register the readback
+	// before running the installer, so a failed provision step still reports
+	// an installed version without disguising the installer's exit code.
 	down := ""
 	if allowDowngrade {
 		down = want.Version
 	}
-	code := fmt.Sprintf(`import os,sys;D,IP,P,A,V=sys.argv[1:];os.environ['MCPSHKA_WEBOS_IPK']=P;os.environ['MCPSHKA_WEBOS_ALLOW_DOWNGRADE']=V;sys.path.insert(0,D);sys.argv=['install.py',IP];import install as m;m.IPK=P;m.APP_ID=A;rc=m.main();rc and sys.exit(rc);(lambda r:print(%q+' '.join((r.stdout or '').split())))(m.ssh(IP,m.key_path(IP),'cat /media/developer/apps/usr/palm/applications/'+m.APP_ID+'/appinfo.json')) if hasattr(m,'key_path') else None`, marker)
+	code := fmt.Sprintf(`import atexit,os,sys;D,IP,P,A,V=sys.argv[1:];os.environ['MCPSHKA_WEBOS_IPK']=P;os.environ['MCPSHKA_WEBOS_ALLOW_DOWNGRADE']=V;sys.path.insert(0,D);sys.argv=['install.py',IP];import install as m;m.IPK=P;m.APP_ID=A;atexit.register(lambda:(lambda r:print(%q+' '.join(r.stdout.split())) if r.stdout else None)(m.ssh(IP,m.key_path(IP),'cat /media/developer/apps/usr/palm/applications/'+A+'/appinfo.json'))) if hasattr(m,'key_path') else None;sys.exit(m.main())`, marker)
 	plan := rootbroker.ApprovedPlan{
 		AllowDowngrade: allowDowngrade,
 		TargetVersion:  down,
@@ -164,7 +164,7 @@ func Confirm(output string, want AppInfo) (AppInfo, bool) {
 				Version string `json:"version"`
 				State   string `json:"state"`
 			}
-			if json.Unmarshal([]byte(strings.TrimSpace(line)), &r) == nil && (r.State == "VERIFIED_ON_TV" || r.State == "INSTALLED_READBACK") {
+			if json.Unmarshal([]byte(strings.TrimSpace(line)), &r) == nil && (r.State == "VERIFIED_ON_TV" || r.State == "INSTALLED_READBACK" || r.State == "VERIFIED_ON_TV_RECOVERED") {
 				got = AppInfo{ID: r.AppID, Version: r.Version}
 			}
 		}
