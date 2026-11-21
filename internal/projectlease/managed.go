@@ -321,7 +321,7 @@ func (s *Service) ReleaseIdle(path, token string, m *jobs.Manager, deployments *
 	if token == "" || m == nil || deployments == nil {
 		return out, failure.Rejected("LEASE_RELEASE_UNVERIFIED", "projectlease.ReleaseIdle", "current holder and idle-project authorities required; nothing released", nil)
 	}
-	root, err := s.projectRoot(path)
+	root, err := s.releaseRoot(path)
 	if err != nil {
 		return out, failure.Rejected("LEASE_RELEASE_PATH", "projectlease.ReleaseIdle", "project could not be verified; nothing released", err)
 	}

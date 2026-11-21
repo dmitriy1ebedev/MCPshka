@@ -2,12 +2,15 @@ package projectlease
 
 import (
 	"encoding/json"
-	"mcpshka/internal/policy"
-	"mcpshka/internal/statestore"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"mcpshka/internal/deploy"
+	"mcpshka/internal/jobs"
+	"mcpshka/internal/policy"
+	"mcpshka/internal/statestore"
 )
 
 func TestSQLiteLeaseSurvivesRestartAndRelease(t *testing.T) {
@@ -38,6 +41,49 @@ func TestSQLiteLeaseSurvivesRestartAndRelease(t *testing.T) {
 	}
 	if keys, err := db.List("leases/"); err != nil || len(keys) != 0 {
 		t.Fatal("lease not removed", err)
+	}
+}
+
+func TestSQLiteReleaseAfterWorktreeRemoval(t *testing.T) {
+	service, root := heartbeatSQLiteService(t)
+	removed := filepath.Join(root, "worktree")
+	if err := os.Mkdir(removed, 0700); err != nil {
+		t.Fatal(err)
+	}
+	lease, err := service.Acquire(removed, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(removed); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "absent"), removed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Release(removed, lease.Token); err == nil {
+		t.Fatal("released through a dangling symlink")
+	}
+	if err := os.Remove(removed); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.Release(removed, "wrong"); err == nil {
+		t.Fatal("released with the wrong holder token")
+	}
+	manager, err := jobs.New(filepath.Join(root, "jobs"), service.policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { manager.Close(time.Second) })
+	unknown := deploy.New(service.policy, filepath.Join(t.TempDir(), "deploys"))
+	if _, err := service.ReleaseIdle(removed, lease.Token, manager, unknown); err == nil {
+		t.Fatal("released without verified deployment state")
+	}
+	deployments := deploy.New(service.policy, filepath.Join(root, "deploys"))
+	if out, err := service.ReleaseIdle(removed, lease.Token, manager, deployments); err != nil || !out.Released {
+		t.Fatalf("release the exact missing scope: %+v, %v", out, err)
+	}
+	if got, err := service.Status(removed); err != nil || got.Held {
+		t.Fatalf("missing scope still held: %+v, %v", got, err)
 	}
 }
 

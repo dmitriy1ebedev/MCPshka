@@ -480,7 +480,7 @@ func (s *Service) Release(path, token string) (ReleaseResult, error) {
 	if token == "" {
 		return ReleaseResult{}, errors.New("lease token is required")
 	}
-	root, err := s.projectRoot(path)
+	root, err := s.releaseRoot(path)
 	if err != nil {
 		return ReleaseResult{}, err
 	}
@@ -524,6 +524,19 @@ func (s *Service) Release(path, token string) (ReleaseResult, error) {
 	}
 	_ = syncDir(s.dir)
 	return ReleaseResult{ProjectRoot: root, Released: true}, nil
+}
+
+// A removed checkout still has a lease and an effect lock in the state directory.
+func (s *Service) releaseRoot(path string) (string, error) {
+	root, err := s.projectRoot(path)
+	if !errors.Is(err, os.ErrNotExist) || s.database == nil || s.staleReleasePath(path) != nil {
+		return root, err
+	}
+	r, readErr := s.readRecord(s.leasePath(path))
+	if readErr != nil || r.ProjectRoot != path {
+		return "", err
+	}
+	return path, nil
 }
 
 func (s *Service) projectRoot(path string) (string, error) {
