@@ -8,6 +8,26 @@ import (
 	"time"
 )
 
+func TestSQLiteStateHasHeadroomInBothExecutionModes(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	process := coprocessFor(db.file, false)
+	t.Cleanup(process.stop)
+	for name, run := range map[string]func(context.Context, string) ([]byte, error){
+		"one-shot":  db.runOnce,
+		"coprocess": process.run,
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := run(t.Context(), "PRAGMA max_page_count;")
+			if err != nil || string(out) != "65536\n" {
+				t.Fatalf("SQLite page limit: %q, %v", out, err)
+			}
+		})
+	}
+}
+
 func TestSchemaBudgetDoesNotExtendOrdinaryOperations(t *testing.T) {
 	if operationTimeout != 5*time.Second || openTimeout != 30*time.Second {
 		t.Fatal("unexpected SQLite budgets")

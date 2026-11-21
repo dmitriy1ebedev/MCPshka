@@ -194,7 +194,7 @@ func (c *coprocess) start(ctx context.Context) error {
 	if !ok {
 		return errors.New("SQLite state operation failed")
 	}
-	args := []string{"-safe", "-batch", "-bail", "-noheader", "-cmd", ".timeout 4000", "-cmd", ".limit length 8396800", "-cmd", "PRAGMA max_page_count=16384;"}
+	args := []string{"-safe", "-batch", "-bail", "-noheader", "-cmd", ".timeout 4000", "-cmd", ".limit length 8396800", "-cmd", "PRAGMA max_page_count=" + maxDatabasePages + ";"}
 	if c.readOnly {
 		args = append(args, "-readonly")
 	}
@@ -228,7 +228,7 @@ func (c *coprocess) start(ctx context.Context) error {
 		c.stop()
 		return fmt.Errorf("SQLite state budget initialization failed: %w", err)
 	}
-	if len(lines) != 3 || strings.TrimSpace(string(lines[0])) != "length 8396800" || strings.TrimSpace(string(lines[1])) != "16384" || len(bytes.TrimSpace(lines[2])) != 0 {
+	if len(lines) != 3 || strings.TrimSpace(string(lines[0])) != "length 8396800" || strings.TrimSpace(string(lines[1])) != maxDatabasePages || len(bytes.TrimSpace(lines[2])) != 0 {
 		c.stop()
 		return errors.New("SQLite state budget initialization failed")
 	}
