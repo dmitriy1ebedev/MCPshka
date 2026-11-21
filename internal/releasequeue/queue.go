@@ -86,6 +86,7 @@ type Item struct {
 	ShipItem        string         `json:"ship_item,omitempty"`
 	Evidence        string         `json:"evidence,omitempty"`
 	ApprovalID      string         `json:"approval_id,omitempty"`
+	ApplySession    string         `json:"apply_session,omitempty"`
 	TestPermit      string         `json:"test_permit,omitempty"`
 	BuildPermit     string         `json:"build_permit,omitempty"`
 	LaunchID        string         `json:"launch_id,omitempty"`
@@ -197,7 +198,7 @@ func Mutate(db *statestore.DB, identity authn.Identity, in Input, now time.Time)
 	}
 	if len(raw) > 0 {
 		var old Item
-		if json.Unmarshal(raw, &old) == nil && !terminal(old.Stage) {
+		if json.Unmarshal(raw, &old) == nil && !terminal(old.Stage) && old.Stage != "DISCOVERED" {
 			if old.Commit == in.Commit {
 				return old.view(), nil
 			}
@@ -227,8 +228,8 @@ func Mutate(db *statestore.DB, identity authn.Identity, in Input, now time.Time)
 		if ok, err := db.Replace(key, raw, next); err != nil || !ok {
 			return View{}, errors.New("release changed concurrently: retry")
 		}
-	} else if err := db.Put(key, next); err != nil {
-		return View{}, err
+	} else if ok, err := db.PutIfAbsent(key, next); err != nil || !ok {
+		return View{}, errors.New("release changed concurrently: retry")
 	}
 	_ = notify.Release(db, it.Version, it.Stage, it.Detail, now)
 	return it.view(), nil
@@ -262,6 +263,8 @@ type Watcher struct {
 	Call func(ctx context.Context, name string, args map[string]any) (map[string]any, error)
 	// Installed reads the running controller version.
 	Installed func(ctx context.Context) string
+	// DiscoveryIdle confirms that an observed worktree has no writer or job.
+	DiscoveryIdle func(path string) bool
 	// Admit checks host-wide jobs and that the rollback binaries run as a pair.
 	Admit func(ctx context.Context, previousVersion string) error
 	// Tidy cleans up after a finished release (the merged branch's clean,
@@ -300,7 +303,7 @@ func (w *Watcher) Tick(ctx context.Context) {
 		return
 	}
 	for _, it := range items {
-		if terminal(it.Stage) {
+		if terminal(it.Stage) || it.Stage == "DISCOVERED" {
 			continue
 		}
 		key := Prefix + it.Version + ".json"
@@ -308,17 +311,23 @@ func (w *Watcher) Tick(ctx context.Context) {
 		if err != nil {
 			return
 		}
-		next := it
+		var current Item
+		if json.Unmarshal(before, &current) != nil || terminal(current.Stage) || current.Stage == "DISCOVERED" {
+			continue
+		}
+		next := current
+		next.History = append([]string(nil), current.History...)
 		w.step(ctx, &next)
 		raw, _ := json.Marshal(next)
 		if ok, _ := w.DB.Replace(key, before, raw); ok {
 			_ = notify.Release(w.DB, next.Version, next.Stage, next.Detail, w.Now())
-			if next.Stage != it.Stage {
+			if next.Stage != current.Stage {
 				w.announce(ctx, &next)
 			}
 		}
 		return
 	}
+	w.discover(ctx)
 }
 
 func (w *Watcher) invoke(ctx context.Context, it *Item, name string, args map[string]any) (map[string]any, error) {
@@ -434,8 +443,19 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 			it.Detail, it.UpdatedAt = s+": "+str(out, "detail"), now
 		}
 	case "APPLY":
-		// The same key replays the original apply after a lost reply.
-		if _, err := w.invoke(ctx, it, "release_apply", map[string]any{"admin_session_id": sessionID, "version": it.Version, "store_id": it.StoreID, "build_permit": it.BuildPermit, "test_permit": it.TestPermit, "idempotency_key": key("apply")}); err != nil {
+		if it.ApplySession == "" {
+			// Persist the exact grant before attempting the mutation. Recovery
+			// must use the original request, even after controller restart.
+			it.ApplySession = sessionID
+			it.Detail, it.UpdatedAt = "apply request pinned; awaiting launch", now
+			return
+		}
+		if it.ApplySession != sessionID {
+			it.Detail, it.UpdatedAt = "HOLD: the original apply grant changed; reconcile the original release request", now
+			return
+		}
+		// The same key and input recover the original apply after a lost reply.
+		if _, err := w.invoke(ctx, it, "release_apply", map[string]any{"admin_session_id": it.ApplySession, "version": it.Version, "store_id": it.StoreID, "build_permit": it.BuildPermit, "test_permit": it.TestPermit, "idempotency_key": key("apply")}); err != nil {
 			w.fail(it, now, err)
 			return
 		}
@@ -459,6 +479,10 @@ func (w *Watcher) readyToApply(ctx context.Context, it *Item, now time.Time) boo
 	case "NOT_STARTED":
 		if installed := str(st, "installed_version"); installed == "" || installed != it.PreviousVersion {
 			it.Detail, it.UpdatedAt = "HOLD: installed version differs from the rollback checkpoint", now
+			return false
+		}
+		if !newerRelease(it.Version, it.PreviousVersion) {
+			it.move(now, "FAILED", "automatic apply requires a newer release than the running controller")
 			return false
 		}
 		err := w.phaseGate(ctx, it, true)
@@ -511,6 +535,9 @@ func (w *Watcher) verify(ctx context.Context, it *Item, now time.Time) {
 	out, err := w.invoke(ctx, it, "project_verify", map[string]any{"path": Repo, "expected_version": it.Version})
 	if err == nil && out["ok"] != true {
 		err = fmt.Errorf("project_verify not ok: installed %s", str(out, "installed_version"))
+	}
+	if err == nil && str(out, "rollback_version") != it.PreviousVersion {
+		err = fmt.Errorf("project_verify rollback %s differs from pinned %s", str(out, "rollback_version"), it.PreviousVersion)
 	}
 	if err == nil {
 		err = w.phaseGate(ctx, it, false)

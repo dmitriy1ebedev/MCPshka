@@ -47,6 +47,11 @@ func TestReleaseQueueLostApplyReplyColdTickNeverRepeatsInstall(t *testing.T) {
 	}
 	w := Watcher{DB: db, Now: func() time.Time { return now }, Call: call}
 	w.Tick(context.Background())
+	pinned, err := Load(context.Background(), db)
+	if err != nil || len(pinned) != 1 || pinned[0].ApplySession != "grant" || applied != 0 {
+		t.Fatalf("exact grant must be persisted before apply: %v, %v, %d", pinned, err, applied)
+	}
+	w.Tick(context.Background())
 	cold, err := statestore.Open(path)
 	if err != nil {
 		t.Fatal(err)

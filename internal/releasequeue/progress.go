@@ -17,6 +17,8 @@ func ProgressOf(q *View, observed string, now time.Time) notify.Progress {
 	p.CheckpointRef = "release-queue/" + q.Version + "/" + q.Commit
 	p.HoldReason = q.Detail
 	switch q.Stage {
+	case "DISCOVERED":
+		p.PlannedStep = "release_apply action=queue"
 	case "QUEUED":
 		p.PlannedStep = "integration_ship"
 	case "BUILD":

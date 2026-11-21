@@ -26,6 +26,10 @@ func registerReleaseQueue(r *toolRegistry, m *jobs.Manager, git *gitops.Service)
 		w.Admit = func(ctx context.Context, previousVersion string) error {
 			return releasequeue.AdmitEnvironment(ctx, m, Version, previousVersion)
 		}
+		w.DiscoveryIdle = func(path string) bool {
+			lease, err := r.leases.Status(path)
+			return err == nil && !lease.Held && !lease.ReconciliationRequired && m.ProjectActivityReadOnly(path, 1).Count == 0
+		}
 		w.Challenges = func(ctx context.Context, c notify.AdminChallenge) (string, error) {
 			out, err := runAdminSession[rootbroker.AdminSessionView](ctx, "status", c.ID, c.Owner)
 			return out.State, err
