@@ -33,13 +33,28 @@ func decodeBoundedJSONReply(raw string, out any) error {
 func Choose(result llmgateway.Comparison, files map[string]string) (Proposal, bool, error) {
 	counts := map[string]map[string]bool{}
 	proposals := map[string]Proposal{}
-	first, firstReason := "", ""
+	first := ""
+	var reasons []string
+	seenModels := map[string]bool{}
+	record := func(model, stage, reason string) {
+		if seenModels[model] || len(reasons) >= 6 {
+			return
+		}
+		seenModels[model] = true
+		safe := llmgateway.Redact(fmt.Sprintf("%q %s: %s", model, stage, reason)).Text
+		if len(safe) > 300 {
+			safe = strings.ToValidUTF8(safe[:300], "")
+		}
+		reasons = append(reasons, safe)
+	}
 	for _, reply := range result.Replies {
 		var p Proposal
-		if decodeBoundedJSONReply(reply.Text, &p) != nil || len(p.Edits) == 0 || len(p.Edits) > 4 || reply.Model == "" {
-			if firstReason == "" {
-				firstReason = "invalid JSON edit envelope, empty edits, >4 edits or missing model"
-			}
+		if decodeBoundedJSONReply(reply.Text, &p) != nil {
+			record(reply.Model, "format", "invalid JSON edit envelope")
+			continue
+		}
+		if len(p.Edits) == 0 || len(p.Edits) > 4 || reply.Model == "" {
+			record(reply.Model, "validation", "expected 1 to 4 edits and a model identity")
 			continue
 		}
 		valid, seen := true, map[string]bool{}
@@ -64,9 +79,7 @@ func Choose(result llmgateway.Comparison, files map[string]string) (Proposal, bo
 			}
 			if reason != "" {
 				valid = false
-				if firstReason == "" {
-					firstReason = reason
-				}
+				record(reply.Model, "validation", reason)
 				break
 			}
 			seen[e.Path] = true
@@ -91,5 +104,11 @@ func Choose(result llmgateway.Comparison, files map[string]string) (Proposal, bo
 	if first != "" {
 		return proposals[first], false, nil
 	}
-	return Proposal{}, false, fmt.Errorf("no valid bounded patch proposal: %s", firstReason)
+	for _, failure := range result.Failures {
+		record(failure.Model, "provider", failure.Error)
+	}
+	if len(reasons) == 0 {
+		reasons = append(reasons, "no model replies")
+	}
+	return Proposal{}, false, fmt.Errorf("no valid bounded patch proposal: %s", strings.Join(reasons, "; "))
 }

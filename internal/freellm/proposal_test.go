@@ -70,6 +70,30 @@ func TestChooseRejectsInvalidEnvelopes(t *testing.T) {
 	}
 }
 
+func TestChooseNamesTheFirstFailureStagePerModel(t *testing.T) {
+	const path = "internal/demo/demo.go"
+	result := llmgateway.Comparison{
+		Replies: []llmgateway.Reply{
+			{Model: "bad-format", Text: "unstructured response"},
+			proposalTestReply(t, "bad-match", Edit{Path: path, Old: "wrong", New: "fix"}),
+			proposalTestReply(t, "bad-match", Edit{Path: "internal/demo/extra.go", Old: "", New: "fix"}),
+		},
+		Failures: []llmgateway.Attempt{{Model: "offline", Error: "timeout"}},
+	}
+	_, _, err := Choose(result, map[string]string{path: "actual"})
+	if err == nil {
+		t.Fatal("invalid replies were accepted")
+	}
+	for _, want := range []string{`"bad-format" format`, `"bad-match" validation`, "matched 0 times", `"offline" provider`} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("missing %q in %v", want, err)
+		}
+	}
+	if strings.Contains(err.Error(), "extra.go") {
+		t.Fatalf("second failure for the same model was recorded: %v", err)
+	}
+}
+
 func TestChooseRejectsUnsafeOrAmbiguousEdits(t *testing.T) {
 	const path = "internal/demo/demo.go"
 	big := strings.Repeat("x", 65537)
@@ -193,18 +217,6 @@ func TestChooseQuorumNeedsTwoDistinctModelsAfterInvalidReply(t *testing.T) {
 	}
 	if _, quorum, err = proposalTestChoose(files, proposalTestReply(t, "two", edit), proposalTestReply(t, "two", edit)); err != nil || quorum {
 		t.Fatalf("one model repeated must not reach quorum: %v %v", quorum, err)
-	}
-}
-
-func TestChooseErrorKeepsFirstFailureReason(t *testing.T) {
-	const path = "internal/demo/demo.go"
-	files := map[string]string{path: "alpha"}
-	_, _, err := proposalTestChoose(files,
-		proposalTestReply(t, "one", Edit{Path: "internal/other/other.go", Old: "alpha", New: "ALPHA"}),
-		llmgateway.Reply{Model: "two", Text: "not json"},
-	)
-	if err == nil || !strings.Contains(err.Error(), "not in the current step file allowlist") || strings.Contains(err.Error(), "invalid JSON edit envelope") {
-		t.Fatalf("only the first failure reason must be reported: %v", err)
 	}
 }
 

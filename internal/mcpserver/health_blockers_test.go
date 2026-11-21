@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,6 +18,10 @@ import (
 func TestHealthBrokerVersionIsControllerVersion(t *testing.T) {
 	if rootbroker.BrokerVersion != Version {
 		t.Fatalf("broker %s != controller %s", rootbroker.BrokerVersion, Version)
+	}
+	raw, err := os.ReadFile("../../VERSION")
+	if err != nil || strings.TrimSpace(string(raw)) != Version {
+		t.Fatalf("VERSION file does not match controller version %s: %q %v", Version, raw, err)
 	}
 }
 
