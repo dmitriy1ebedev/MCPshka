@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{font:16px system-ui;color:var(--color-text-primary,CanvasText);padding:8px}
+button{font:inherit;min-height:44px;margin:4px 8px 4px 0;padding:0 12px}
+</style>
+<p id="status" role="status">Ожидаю подготовленный запрос MCPshka.</p>
+<button id="run" type="button" disabled>Run</button>
+<button id="cancel" type="button">Cancel</button>
+<script>
+const statusLine = document.getElementById("status");
+const run = document.getElementById("run");
+const cancel = document.getElementById("cancel");
+let approval, dismissed = false;
+const send = (request) => parent.postMessage({jsonrpc:"2.0", ...request}, "*");
+window.addEventListener("message", ({source, data: message}) => {
+  if (source !== parent || message?.jsonrpc !== "2.0" || dismissed) return;
+  if (message.id === 1 && message.result) send({method:"ui/notifications/initialized",params:{}});
+  if (message.id === 2) {
+    run.disabled = !approval;
+    if (message.error || message.result?.isError) statusLine.textContent = "Откройте ссылку подтверждения из ответа MCPshka.";
+  }
+  if (message.method !== "ui/notifications/tool-result") return;
+  const result = message.params?.structuredContent;
+  approval = undefined;
+  run.disabled = true;
+  statusLine.textContent = "Для этой задачи нет ожидающего подтверждения.";
+  if (result?.state !== "AWAITING_FACE_ID" || result.approval_state !== "awaiting_face_id") return;
+  try {
+    const url = new URL(result.approval_url);
+    const prefix = /^\/approval\/([a-f0-9]{8,32})$/.exec(url.pathname)?.[1];
+    if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash ||
+        !prefix || !/^[a-f0-9]{32}$/.test(result.id) || !result.id.startsWith(prefix)) return;
+    approval = url.href;
+    run.disabled = false;
+    statusLine.textContent = "Run откроет план операции и подтверждение Face ID.";
+  } catch {}
+});
+run.onclick = () => {
+  if (!approval || dismissed) return;
+  run.disabled = true;
+  send({id:2,method:"ui/open-link",params:{url:approval}});
+};
+cancel.onclick = () => {
+  dismissed = true;
+  approval = undefined;
+  run.hidden = cancel.hidden = true;
+  statusLine.textContent = "Карточка закрыта. Запрос останется в ожидании до истечения срока.";
+};
+send({id:1,method:"ui/initialize",params:{appInfo:{name:"MCPshka approval",version:"1.0.0"},appCapabilities:{},protocolVersion:"2026-01-26"}});
+</script>
+</html>
