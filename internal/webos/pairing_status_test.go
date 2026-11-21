@@ -66,6 +66,9 @@ func TestMCP196PairingUsesCheckedDescriptor(t *testing.T) {
 
 func TestMCP196PairingStatusSafeProjection(t *testing.T) {
 	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
 	private := filepath.Join(root, "prisoner_key")
 	pin := filepath.Join(root, "known_hosts")
 	secret := "private-key-fixture"

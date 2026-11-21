@@ -5,11 +5,12 @@ import (
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/issues"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/memory"
 	issuetools "mcpshka/internal/tools/issues"
 )
 
 func newIssueService() *issuetools.Service {
-	return issuetools.New(issuetools.Deps{Version: Version, Root: releaseRoot, Owner: adminOwner, RPC: func(ctx context.Context, args ...string) ([]byte, error) {
+	return issuetools.New(issuetools.Deps{Version: Version, Root: releaseRoot, Owner: adminOwner, MemoryExam: memory.Gate, RPC: func(ctx context.Context, args ...string) ([]byte, error) {
 		return brokerclient.Run(ctx, "admin-session", args...)
 	}})
 }

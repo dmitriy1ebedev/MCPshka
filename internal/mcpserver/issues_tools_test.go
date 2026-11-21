@@ -31,8 +31,8 @@ func TestIssueEvidenceAndPrompt(t *testing.T) {
 	if verifyIssueEvidence(i, "owner", false) == nil || verifyIssueEvidence(i, "owner", true) != nil {
 		t.Fatal("owner acceptance must come only from the page")
 	}
-	if verifyIssueEvidence(i, "release:0.0.1", false) == nil || verifyIssueEvidence(i, "release:"+Version, false) != nil {
-		t.Fatal("release evidence must be the running version")
+	if verifyIssueEvidence(i, "release:0.0.1", false) == nil || verifyIssueEvidence(i, "release:"+Version, false) == nil {
+		t.Fatal("MCP card requires an installed check receipt")
 	}
 	if verifyIssueEvidence(i, "trust me", false) == nil {
 		t.Fatal("free text accepted as evidence")

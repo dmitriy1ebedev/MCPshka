@@ -14,8 +14,7 @@ import (
 	"mcpshka/internal/rootbroker"
 )
 
-// registerReleaseQueue starts the autorelease watcher (internal/releasequeue)
-// once per production process; release_apply action=queue fills its queue.
+// registerReleaseQueue starts the one production autorelease watcher.
 func registerReleaseQueue(r *toolRegistry, m *jobs.Manager, git *gitops.Service) {
 	if db := m.Database(); brokerclient.Enabled() && db != nil && releasequeue.Running.CompareAndSwap(false, true) {
 		w := &releasequeue.Watcher{DB: db, Log: m.AuditLogger(), Now: time.Now, Installed: installedVersion, ProviderAuth: agents.Health,

@@ -70,6 +70,23 @@ func TestChooseRejectsInvalidEnvelopes(t *testing.T) {
 	}
 }
 
+func TestMCP239RejectsCosmeticGoProposal(t *testing.T) {
+	const path = "internal/agentguide/agentguide.go"
+	const comment = "// Package agentguide is the operating guide every AI agent reads from"
+	files := map[string]string{path: comment + "\npackage agentguide\nconst version = 1\n"}
+	cosmetic := proposalTestReply(t, "model", Edit{Path: path, Old: comment, New: comment + " (MCPshka)"})
+	if _, _, err := proposalTestChoose(files, cosmetic); err == nil || !strings.Contains(err.Error(), "only changes comments or whitespace") {
+		t.Fatalf("the observed cosmetic edit must be refused before tests: %v", err)
+	}
+	fix := proposalTestReply(t, "other", Edit{Path: path, Old: "version = 1", New: "version = 2"})
+	if got, _, err := proposalTestChoose(files, cosmetic, fix); err != nil || len(got.Edits) != 1 || got.Edits[0].New != "version = 2" {
+		t.Fatalf("a bounded code edit must still be accepted: %+v %v", got, err)
+	}
+	if !changesGoTokens("//go:build linux\n\npackage p", "//go:build darwin\n\npackage p") {
+		t.Fatal("a build constraint changes compiler input")
+	}
+}
+
 func TestChooseNamesTheFirstFailureStagePerModel(t *testing.T) {
 	const path = "internal/demo/demo.go"
 	result := llmgateway.Comparison{

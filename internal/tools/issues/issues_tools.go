@@ -35,10 +35,11 @@ import (
 // acceptance writes the lesson back into the knowledge base.
 
 type Deps struct {
-	Version string
-	Root    string
-	Owner   func(context.Context) (string, error)
-	RPC     func(context.Context, ...string) ([]byte, error)
+	Version    string
+	Root       string
+	Owner      func(context.Context) (string, error)
+	RPC        func(context.Context, ...string) ([]byte, error)
+	MemoryExam func(stateDir, root string) (pass bool, detail string, observed bool)
 }
 type Service struct {
 	FixesNight   func(context.Context) error

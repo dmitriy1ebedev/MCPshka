@@ -15,7 +15,7 @@ import (
 // tool with the live schema; the active chat develops through native tools.
 var coreTools = []string{
 	"capabilities_bootstrap", "tool_resolve", "tool_invoke",
-	"gateway_status", "gateway_wait", "gateway_reconcile", "get_tool_result",
+	"gateway_status", "gateway_wait", "gateway_reconcile",
 }
 
 const coreInstructions = "Stable MCPshka Gateway v1: discover with capabilities_bootstrap; resolve current internal schemas with tool_resolve; execute through tool_invoke; observe with gateway_status/gateway_wait; reconcile the original receipt with gateway_reconcile. The AI in this chat develops using native tools and durable missions/workflows. Start coding agents only on direct owner permission. Internal catalog changes do not require connector refresh through this stable surface; an already cached client catalog can only be refreshed by the client. " + capabilityInstructions

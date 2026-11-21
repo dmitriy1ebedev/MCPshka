@@ -17,7 +17,6 @@ import (
 	"mcpshka/internal/hosttriage"
 	"mcpshka/internal/issues"
 	"mcpshka/internal/jobs"
-	"mcpshka/internal/memory"
 	"mcpshka/internal/releasequeue"
 	"mcpshka/internal/selfheal"
 	"mcpshka/internal/systemdsvc"
@@ -27,7 +26,7 @@ import (
 func (svc *Service) ShipOnStart() { svc.serverMode = true }
 
 func (svc *Service) reconcileInstalled(manager *jobs.Manager) {
-	if manager == nil {
+	if manager == nil || svc.deps.MemoryExam == nil {
 		return
 	}
 	version := svc.deps.Version
@@ -51,7 +50,7 @@ func (svc *Service) reconcileInstalled(manager *jobs.Manager) {
 	if err != nil || json.Unmarshal(raw, &root) != nil || root.State != "SUCCEEDED" {
 		return
 	}
-	passed, detail, observed := memory.Gate(manager.StateDir(), svc.deps.Root)
+	passed, detail, observed := svc.deps.MemoryExam(manager.StateDir(), svc.deps.Root)
 	if !observed {
 		return
 	}
