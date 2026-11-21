@@ -2,6 +2,7 @@ package agents
 
 import (
 	"context"
+	"errors"
 	"mcpshka/internal/heavyqueue"
 	"os"
 	"path/filepath"
@@ -45,6 +46,44 @@ func TestResetParsingAndCommands(t *testing.T) {
 	q := &QuotaError{Agent: Codex, Reset: r}
 	if got, ok := IsQuota(error(q)); !ok || got.Agent != Codex {
 		t.Fatal("quota error not recognised")
+	}
+}
+
+func TestMCP226ExpiredOwnerGrantKeepsPartialEffectsUnknown(t *testing.T) {
+	for _, line := range []string{
+		"MCPshka: AUTH_REQUIRED", "admin session expired",
+		"admin_session_id expired", "Face ID session expired",
+	} {
+		if !expiredOwnerSessionFinal(line) {
+			t.Fatalf("missed grant expiry: %q", line)
+		}
+	}
+	for _, line := range []string{
+		"token expired", "connection timed out", "usage limit reached",
+		"README mentions admin session expiration", "auth_required in an example",
+	} {
+		if expiredOwnerSessionFinal(line) {
+			t.Fatalf("ordinary output confused with owner grant expiry: %q", line)
+		}
+	}
+	oldQueue, oldDir := taskHeavyQueue, taskDir
+	taskHeavyQueue = heavyqueue.Queue{Dir: t.TempDir(), Poll: time.Millisecond, Ready: func() (bool, string) { return true, "" }}
+	taskDir = t.TempDir()
+	t.Cleanup(func() { taskHeavyQueue, taskDir = oldQueue, oldDir })
+	id := "1234567890abcdef"
+	if err := os.WriteFile(filepath.Join(taskDir, id+".prompt"), []byte("fixture task"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fake := func(context.Context, string, string, string, string) (string, error) {
+		return "partial edits may exist", errors.Join(errors.New("authorization expired"), errAttemptUnknown)
+	}
+	got, err := RunTask(context.Background(), id, Claude, "/root/repos/diag", fake)
+	if err != nil || got.State != "unknown" || !strings.Contains(got.NextAction, "reconcile") || !strings.Contains(got.Tail, "partial edits") {
+		t.Fatalf("expired approval silently retried or marked failed: %+v %v", got, err)
+	}
+	persisted, err := ReadTask(id)
+	if err != nil || persisted.State != "unknown" {
+		t.Fatalf("unknown outcome not durable: %+v %v", persisted, err)
 	}
 }
 

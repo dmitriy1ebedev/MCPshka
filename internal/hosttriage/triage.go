@@ -192,6 +192,11 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 	if p, ok := volatileJournal(); ok {
 		add(p)
 	}
+	// MCP-180: kernel root mount flags are observed but never changed here.
+	// Until a tested OOB rollback exists, no remount/reboot action is offered.
+	for _, p := range rootMountRisk() {
+		add(p)
+	}
 	if a := homeguard.Anomalies(homeguard.ReadBaseline()); len(a) > 0 {
 		// ROADMAP P20: the host is unlike its own last day and the same hour yesterday.
 		add(TriageProblem{Severity: "warning", Kind: "anomaly", Subject: "host", Evidence: strings.Join(a, "; "),

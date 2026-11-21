@@ -7,6 +7,7 @@ package agents
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -169,10 +170,41 @@ func runCommand(ctx context.Context, cmd *exec.Cmd, agent, report string) (strin
 	if runErr != nil && capacityFinal(tail) {
 		return tail, &CapacityError{Agent: agent}
 	}
+	// When a Face ID work-session expires mid-run, the CLI may already have
+	// edited files or applied effects. A failed CLI exit does not prove that
+	// nothing happened. Do not classify this as an ordinary retryable failure.
+	// Preserve a durable UNKNOWN receipt and require task/lease/unit reconciliation.
+	if runErr != nil && expiredOwnerSessionFinal(tail) {
+		return tail, fmt.Errorf("owner authorization expired during task; reconcile before continuation: %w", errAttemptUnknown)
+	}
 	if runErr != nil && transport {
 		return tail, &TransportError{Agent: agent, Cause: runErr}
 	}
 	return tail, runErr
+}
+
+// expiredOwnerSessionFinal uses explicit MCPshka/Face ID diagnostics in the
+// last lines only: prose that happens to contain "expired" is not proof.
+func expiredOwnerSessionFinal(tail string) bool {
+	if len(tail) > 1024 {
+		tail = tail[len(tail)-1024:]
+	}
+	tail = strings.ToLower(tail)
+	for _, evidence := range []string{
+		"admin session expired",
+		"administrative session expired",
+		"admin session is not active",
+		"admin_session_id expired",
+		"face id session expired",
+		"face id authorization expired",
+		"mcpshka: auth_required",
+		"mcpshka: owner authorization expired",
+	} {
+		if strings.Contains(tail, evidence) {
+			return true
+		}
+	}
+	return false
 }
 
 // CapacityError classifies provider overload; it cannot prove earlier effects.
