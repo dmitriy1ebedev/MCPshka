@@ -59,7 +59,8 @@ func TestPasskeyPortalRecoverAuthorizedWithoutReplayingFinish(t *testing.T) {
 		"const data=await request('/approval/'+id+'/options');",
 		"data.state!=='authorized'&&data.state!=='active'",
 		"if(finishSent){",
-		"if(await recoverAuthorization())return;",
+		"if(await recoverAuthorization())return true;",
+		"if(await reconcileAfterFinish())return;",
 		"Не повторяйте операцию",
 	} {
 		if !strings.Contains(PasskeyHTML, part) {
