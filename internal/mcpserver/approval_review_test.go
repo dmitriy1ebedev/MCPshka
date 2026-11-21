@@ -26,8 +26,10 @@ func TestMCP246ApprovalReviewResourceThroughMCP(t *testing.T) {
 		content := res.Contents[0]
 		if content.MIMEType != "text/html;profile=mcp-app" ||
 			!strings.Contains(content.Text, "ui/open-link") ||
-			strings.Contains(content.Text, "tools/call") {
-			t.Fatal("review must open the guarded portal without invoking execution")
+			strings.Count(content.Text, "tools/call") != 1 ||
+			!strings.Contains(content.Text, `name:"get_tool_result"`) ||
+			strings.Contains(content.Text, "approved_task_execute") {
+			t.Fatal("review must open the guarded portal and read only its durable status")
 		}
 		return
 	}

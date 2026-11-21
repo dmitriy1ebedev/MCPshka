@@ -161,6 +161,7 @@ func viewApproved(ctx context.Context, t rootbroker.ApprovedResult) ApprovedTask
 
 func registerApprovedTask(r *toolRegistry) {
 	approvedtask.RegisterReview(r.server)
+	approvedtask.RegisterResult(r.install, r.call)
 	addTool(r, &mcp.Tool{Name: "approved_task_prepare", Meta: mcp.Meta{"ui": map[string]any{"resourceUri": approvedtask.ReviewURI}}, Description: "Plan one root command for the owner's Face ID: absolute root-owned executable (SHA-256 pinned at prepare), argv without a shell, workdir, writable paths, network yes/no, /dev devices, timeout 10..1800 s; optional units (services it installs: read-only service_status afterwards), probe (http://<private-ip>:<port>/path checked from the host after the run) and reach (ip:port that must answer before the approval is spent). Returns approval_url: give it to the owner (the page shows the generated command line). The server continues newly prepared tasks automatically after Face ID, once, in the same sandbox. Poll approved_task_status; no chat acknowledgement. Same key and plan replay the original task; expiry never renews new tasks automatically. A different plan under that key is HOLD. Legacy manual tasks retain their original contract.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in ApprovedTaskPrepareInput) (*mcp.CallToolResult, rootbroker.ApprovedResult, error) {
 		if in.IdempotencyKey == "" {
 			return nil, rootbroker.ApprovedResult{}, errors.New("idempotency_key required")
