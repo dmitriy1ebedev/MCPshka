@@ -84,7 +84,7 @@ func TestPipelineBindingPinsExtrasAndArtifacts(t *testing.T) {
 	b.Bootstrap = bootstrap(b)
 	b.Pin, b.Launch, _ = recipecontract.RecipePrepareIdentity(b.Bootstrap)
 	raw, _ := json.Marshal(b)
-	if _, err := decode(raw); err != nil {
+	if _, err := decode(raw, false); err != nil {
 		t.Fatal(err)
 	}
 	args := b.recipeArgs("prepare-recipe")
@@ -99,7 +99,7 @@ func TestPipelineBindingPinsExtrasAndArtifacts(t *testing.T) {
 	}
 	b.Artifacts = []string{"changed.ipk"}
 	raw, _ = json.Marshal(b)
-	if _, err := decode(raw); err == nil {
+	if _, err := decode(raw, false); err == nil {
 		t.Fatal("artifact binding tampering accepted")
 	}
 }

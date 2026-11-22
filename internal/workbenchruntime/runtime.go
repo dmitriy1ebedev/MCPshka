@@ -215,12 +215,19 @@ func (b binding) recipeArgs(action string) []string {
 	}
 	return append(args, argv...)
 }
-func decode(raw []byte) (binding, error) {
+func decode(raw []byte, recoverLegacy bool) (binding, error) {
 	var b binding
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
-	if len(raw) > 16384 || d.Decode(&b) != nil || d.Decode(new(any)) != io.EOF || b.Schema != runtimeName || b.JobID == "" || len(b.JobID) > 64 || !sealedProjectRoot(b.Root) || len(b.Commit) != 40 || b.TimeoutSeconds < 1 || b.TimeoutSeconds > budget.CeilingSeconds || b.StartedAt.IsZero() || bootstrap(b) != b.Bootstrap || (len(b.Argv) > 0 && !executor.ValidTreeCommand(b.Argv)) {
+	if len(raw) > 16384 || d.Decode(&b) != nil || d.Decode(new(any)) != io.EOF || b.Schema != runtimeName || b.JobID == "" || len(b.JobID) > 64 || len(b.Commit) != 40 || b.TimeoutSeconds < 1 || b.TimeoutSeconds > budget.CeilingSeconds || b.StartedAt.IsZero() || bootstrap(b) != b.Bootstrap || (len(b.Argv) > 0 && !executor.ValidTreeCommand(b.Argv)) {
 		return b, errors.New("invalid Workbench binding: HOLD")
+	}
+	// New bindings point only to canonical immediate snapshot repositories.
+	// Recovering an old job must survive disappearance of its checkout. The
+	// root broker still verifies its original permit and constructor identity.
+	legacy := repopath.IsManagedWorktreePath(b.Root)
+	if filepath.Clean(b.Root) != b.Root || (filepath.Dir(b.Root) != "/root/repos" && !(recoverLegacy && legacy)) {
+		return b, errors.New("invalid Workbench repository binding: HOLD")
 	}
 	if b.Stage != "" && (!projectprofile.ValidStage(b.Stage) || projectprofile.ValidateArtifacts(b.Artifacts) != nil || (len(b.Artifacts) > 0 && b.Stage != "package")) {
 		return b, errors.New("invalid stage binding")
@@ -334,7 +341,7 @@ func (r *Runtime) Plan(id, command string, args []string, root string, opts jobs
 	if err != nil {
 		return nil, err
 	}
-	_, err = decode(raw)
+	_, err = decode(raw, false)
 	return raw, err
 }
 func (r *Runtime) broker(timeout time.Duration, args ...string) ([]byte, error) {
@@ -343,7 +350,7 @@ func (r *Runtime) broker(timeout time.Duration, args ...string) ([]byte, error) 
 	return r.call(ctx, "executor", args...)
 }
 func (r *Runtime) Start(raw json.RawMessage) error {
-	b, err := decode(raw)
+	b, err := decode(raw, false)
 	if err != nil {
 		return err
 	}
@@ -472,11 +479,17 @@ func unitCPU(unit string) (uint64, error) {
 }
 
 func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObservation, error) {
-	b, err := decode(raw)
+	b, err := decode(raw, true)
 	if err != nil {
 		return jobs.ExternalObservation{}, err
 	}
 	s, err := r.status(b)
+	if repopath.IsManagedWorktreePath(b.Root) {
+		if !errors.Is(err, errStatusUnavailable) {
+			return jobs.ExternalObservation{}, errors.New("legacy nested preparation has conflicting permit evidence: HOLD")
+		}
+		return r.abandoned(b, err)
+	}
 	if err != nil {
 		if errors.Is(err, errStatusUnavailable) && r.now().Before(b.StartedAt.Add(prepareWindow)) {
 			data, probeErr := r.broker(10*time.Second, b.recipeArgs("recipe-status")...)

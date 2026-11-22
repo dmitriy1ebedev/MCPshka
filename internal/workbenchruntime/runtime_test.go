@@ -414,7 +414,7 @@ func TestMCP232SealedWorktreeAdmitsOnlyVerifiedGitLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := decode(reply(t, b)); err != nil {
+	if _, err := decode(reply(t, b), false); err != nil {
 		t.Fatal("valid current sealed worktree binding rejected:", err)
 	}
 }
@@ -446,7 +446,7 @@ func TestRegisteredProfileSealsWholeTreeWithItsArgv(t *testing.T) {
 	b.Bootstrap = bootstrap(b)
 	b.Pin, b.Launch, _ = recipecontract.RecipePrepareIdentity(b.Bootstrap)
 	raw := reply(t, b)
-	if _, err := decode(raw); err != nil {
+	if _, err := decode(raw, false); err != nil {
 		t.Fatal(err)
 	}
 	m := testManifest(b)
@@ -529,6 +529,58 @@ func TestPermitlessPreparationFailsOnlyWithRootAbandonProof(t *testing.T) {
 				t.Fatal("abandon probed while the constructor may still run", calls)
 			}
 		})
+	}
+}
+
+func TestRemovedNestedWorktreeCanReconcileWithoutRelaunch(t *testing.T) {
+	b, _ := testBinding(t, 60)
+	b.Root = "/root/repos/wt/mcpshka-removed-recovery-test"
+	b.Bootstrap = bootstrap(b)
+	var err error
+	b.Pin, b.Launch, err = recipecontract.RecipePrepareIdentity(b.Bootstrap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, hasPermit := range []bool{false, true} {
+		calls := 0
+		r := &Runtime{now: func() time.Time { return b.StartedAt.Add(prepareWindow + time.Minute) }}
+		r.call = func(_ context.Context, family string, args ...string) ([]byte, error) {
+			calls++
+			if family != "executor" {
+				t.Fatalf("unexpected broker family: %s", family)
+			}
+			switch args[0] {
+			case "status":
+				if hasPermit {
+					return reply(t, testSnapshot(b)), nil
+				}
+				return nil, executor.ErrHold
+			case "abandon-recipe":
+				if hasPermit || !reflect.DeepEqual(args, b.recipeArgs("abandon-recipe")) {
+					t.Fatalf("unsafe abandon request: %v", args)
+				}
+				return reply(t, map[string]string{"state": "ABANDONED", "permit_id": b.Pin.PermitID}), nil
+			default:
+				t.Fatalf("legacy recovery attempted %v", args)
+				return nil, nil
+			}
+		}
+		if err := r.Start(raw); err == nil || calls != 0 {
+			t.Fatalf("legacy preparation was admitted: calls=%d err=%v", calls, err)
+		}
+		got, err := r.Observe(raw, false)
+		if hasPermit {
+			if err == nil || calls != 1 || got.ResourcesReleased {
+				t.Fatalf("existing legacy permit was not held: calls=%d observation=%+v err=%v", calls, got, err)
+			}
+		} else if err != nil || calls != 2 || !got.ResourcesReleased || got.State != jobs.Failed {
+			t.Fatalf("legacy preparation did not reconcile: calls=%d observation=%+v err=%v", calls, got, err)
+		}
 	}
 }
 
@@ -742,7 +794,7 @@ func TestNoEffectPreparationRetriesUnderFreshIdentity(t *testing.T) {
 	if err != nil || o.State != jobs.Running || len(o.Rebind) == 0 {
 		t.Fatal("no-effect preparation was not retried", o, err)
 	}
-	next, err := decode(o.Rebind)
+	next, err := decode(o.Rebind, false)
 	if err != nil || next.Attempt != 1 || next.Bootstrap == b.Bootstrap || next.JobID != b.JobID || next.Commit != b.Commit {
 		t.Fatal("re-preparation identity", next, err)
 	}
