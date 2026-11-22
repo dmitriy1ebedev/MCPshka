@@ -113,6 +113,7 @@ var components = []Component{
 			"internal/gitobjects/",
 			"internal/cievidence/",
 			"internal/brokerclient/",
+			"internal/brokerwire/",
 			"packaging/native/install-broker.sh",
 			"packaging/native/codex-bridge.py",
 			"packaging/native/diag-traffic-route-observe.py",
