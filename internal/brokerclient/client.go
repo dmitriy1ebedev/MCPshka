@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
+	"log/slog"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/hostload"
 	"net"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -24,6 +26,7 @@ type brokerRequest struct {
 }
 type brokerResponse struct {
 	OK     bool   `json:"ok"`
+	Code   string `json:"code,omitempty"`
 	Output []byte `json:"output,omitempty"`
 	Error  string `json:"error,omitempty"`
 }
@@ -45,14 +48,14 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 	path := brokerSocketPath
 	b := breakerFor(path)
 	if err := b.admit(path); err != nil {
-		return nil, err
+		return nil, failure.NewHold(failure.Disconnected, "BROKER_CIRCUIT_OPEN", "brokerclient.admit", "request not sent; wait for broker readiness", err)
 	}
 	deadline, ok := ctx.Deadline()
 	if !ok {
 		deadline = time.Now().Add(defaultDeadline())
 	}
 	if err := b.acquire(ctx, deadline); err != nil {
-		return nil, err
+		return nil, failure.NewHold(failure.OwnerBusy, "BROKER_BUSY", "brokerclient.acquire", "request not sent; wait for a free broker slot", err)
 	}
 	slow, released := false, false
 	defer func() {
@@ -60,13 +63,16 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 			b.release(slow)
 		}
 	}()
-	dialer := net.Dialer{Timeout: 3 * time.Second}
-	conn, err := dialer.DialContext(ctx, "unix", path)
+	dialCtx, cancelDial := context.WithDeadline(ctx, deadline)
+	conn, err := dialBroker(dialCtx, path)
+	dialCanceled := dialCtx.Err() != nil
+	cancelDial()
 	if err != nil {
-		if !plannedRestart && transportFailure(err) {
+		if !plannedRestart && !dialCanceled && transportFailure(err) {
 			b.fail("dial: " + err.Error())
 		}
-		return nil, err
+		slog.Warn("broker socket failure", "family", family, "phase", "dial", "error", err)
+		return nil, failure.NewHold(failure.Disconnected, "BROKER_DIAL_FAILED", "brokerclient.dial", "request not sent; inspect broker readiness", err)
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(deadline)
@@ -79,10 +85,12 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 	}
 	payload = append(payload, '\n')
 	if _, err := conn.Write(payload); err != nil {
-		if !plannedRestart {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			slow = true
+		} else if !plannedRestart {
 			b.fail("write: " + err.Error())
 		}
-		return nil, fmt.Errorf("%w (UNKNOWN effect: request may have been delivered; probe before any retry)", err)
+		return nil, responseLost(family, "write", started, err)
 	}
 	if unix, ok := conn.(*net.UnixConn); ok {
 		_ = unix.CloseWrite()
@@ -100,9 +108,8 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 			released = true
 			return recoverReleaseApply(ctx, args[3], started)
 		}
-		return nil, fmt.Errorf("%w (UNKNOWN effect: response lost; probe before any retry)", err)
+		return nil, responseLost(family, "read", started, err)
 	}
-	b.ok() // the broker answered: transport is healthy whatever the verdict
 	if len(raw) == 0 {
 		// The broker closed without answering — e.g. release_apply restarted
 		// it mid-request (MCP-152, 0.9.4 installed fine). Not a verified
@@ -112,10 +119,10 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 			released = true
 			return recoverReleaseApply(ctx, args[3], started)
 		}
-		return nil, errors.New("broker closed the connection without a response (UNKNOWN effect: response lost; probe before any retry)")
+		return nil, responseLost(family, "read", started, io.ErrUnexpectedEOF)
 	}
 	if len(raw) > maxBrokerResponseBytes {
-		return nil, errors.New("invalid broker response size")
+		return nil, responseLost(family, "decode", started, errors.New("invalid broker response size"))
 	}
 	var resp brokerResponse
 	if err := json.Unmarshal(raw, &resp); err != nil {
@@ -124,8 +131,9 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 			released = true
 			return recoverReleaseApply(ctx, args[3], started)
 		}
-		return nil, err
+		return nil, responseLost(family, "decode", started, err)
 	}
+	b.ok() // a complete response proves the transport is healthy
 	out, truncated := Cap(resp.Output, maxBytes)
 	if truncated {
 		return out, errors.New("privileged broker client output exceeded limit")
@@ -135,9 +143,42 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 		if msg == "" {
 			msg = "privileged broker request failed"
 		}
+		if resp.Code == "broker_busy_before_dispatch" {
+			slow = true
+			return nil, failure.NewHold(failure.OwnerBusy, "BROKER_BUSY", "brokerclient.admission", "broker rejected the request before dispatch", ErrBusy)
+		}
 		return out, errors.New(msg)
 	}
 	return out, nil
+}
+
+// A refused or absent socket can recover during a broker restart. Only dial
+// again while no connection has been handed to the request writer.
+func dialBroker(ctx context.Context, path string) (net.Conn, error) {
+	dialer := net.Dialer{Timeout: 3 * time.Second}
+	conn, err := dialer.DialContext(ctx, "unix", path)
+	if !errors.Is(err, syscall.ECONNREFUSED) && !errors.Is(err, os.ErrNotExist) {
+		return conn, err
+	}
+	timer := time.NewTimer(100 * time.Millisecond)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return dialer.DialContext(ctx, "unix", path)
+	}
+}
+
+func responseLost(family, phase string, started time.Time, err error) error {
+	code := "BROKER_RESPONSE_LOST"
+	if phase == "write" {
+		code = "BROKER_WRITE_UNCERTAIN"
+	} else if phase == "read" && errors.Is(err, os.ErrDeadlineExceeded) {
+		code = "BROKER_RESPONSE_TIMEOUT"
+	}
+	slog.Warn("broker socket failure", "family", family, "phase", phase, "reason", code, "elapsed_ms", time.Since(started).Milliseconds())
+	return failure.NewHold(failure.FencedUnknown, code, "brokerclient."+phase, "request may have executed; reconcile the original operation before retry", err)
 }
 
 // defaultDeadline is 35 s, stretched up to twice on an oversubscribed host.

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"mcpshka/internal/tools/lanetools"
 	"net"
 	"strings"
@@ -26,6 +27,7 @@ type Request struct {
 
 type Response struct {
 	OK     bool   `json:"ok"`
+	Code   string `json:"code,omitempty"`
 	Output []byte `json:"output,omitempty"`
 	Error  string `json:"error,omitempty"`
 }
@@ -81,7 +83,8 @@ func (s *Server) Serve(ctx context.Context, ln *net.UnixListener) error {
 				s.handle(conn)
 			}()
 		default:
-			_ = writeResponse(conn, Response{OK: false, Error: "broker busy"})
+			_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
+			_ = writeResponse(conn, Response{OK: false, Code: "broker_busy_before_dispatch", Error: "broker busy"})
 			_ = conn.Close()
 		}
 	}
@@ -129,6 +132,7 @@ func (s *Server) handle(conn *net.UnixConn) {
 
 	ctx, cancel := lanetools.RequestContext(context.Background(), conn, req.Family, req.Args, commandTimeout)
 	defer cancel()
+	started := time.Now()
 	out, runErr := s.Run(ctx, s.Config, req.Family, req.Args)
 	if len(out) > maxOutputBytes {
 		out = out[:maxOutputBytes]
@@ -140,7 +144,31 @@ func (s *Server) handle(conn *net.UnixConn) {
 	if runErr != nil {
 		resp.Error = boundedError(runErr.Error())
 	}
-	_ = writeResponse(conn, resp)
+	writeErr := writeResponse(conn, resp)
+	reason := brokerRunReason(ctx, runErr)
+	if reason != "" || writeErr != nil {
+		slog.Warn("broker request outcome", "family", req.Family, "elapsed_ms", time.Since(started).Milliseconds(),
+			"handler_reason", reason, "response_write_failed", writeErr != nil)
+	}
+}
+
+// Classify without logging arguments, output, database paths or raw errors.
+func brokerRunReason(ctx context.Context, err error) string {
+	if err != nil {
+		msg := strings.ToLower(err.Error())
+		switch {
+		case strings.Contains(msg, "database or disk is full"), strings.Contains(msg, "sqlite_full"):
+			return "sqlite_full"
+		case strings.Contains(msg, "database is locked"), strings.Contains(msg, "database table is locked"), strings.Contains(msg, "sqlite_busy"), strings.Contains(msg, "sqlite_locked"):
+			return "sqlite_busy"
+		case errors.Is(err, context.DeadlineExceeded):
+			return "handler_deadline"
+		}
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return "handler_deadline"
+	}
+	return ""
 }
 
 func authorizePeer(cred *syscall.Ucred, allowedUID uint32, allowedPID func() (int32, error)) error {

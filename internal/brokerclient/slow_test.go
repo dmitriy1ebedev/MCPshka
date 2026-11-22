@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"mcpshka/internal/failure"
 	"net"
 	"os"
 	"testing"
@@ -36,8 +37,9 @@ func TestSlowBrokerShrinksLimitNotCircuit(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 		_, err := Run(ctx, "health")
 		cancel()
-		if err == nil || errors.Is(err, ErrCircuitOpen) {
-			t.Fatalf("slow call: %v", err)
+		detail := failure.Details(err)
+		if detail == nil || detail.Class != failure.FencedUnknown || detail.Code != "BROKER_RESPONSE_TIMEOUT" || detail.NoEffect {
+			t.Fatalf("slow call must preserve the uncertain effect and identify the response timeout: %v", err)
 		}
 	}
 	s := Breaker()

@@ -3,6 +3,17 @@
 Как заводить и закрывать — `docs/BUGS.md`; рабочий реестр — таблица «Реестр багов» в локальном ROADMAP.
 Здесь — итог по выпускам: симптом → причина → где исправлено.
 
+## 0.17.2 на H96, 22.11.2026
+
+Владелец вручную установил MCPshka 0.17.2 из коммита `e39e45e586ebb865c8e8c529faacb25b24ddd9a8` (мерж PR №107). Штатный путь `integration_approve → release_local` был заблокирован состояниями `REVOKING` / `FENCED_UNKNOWN`. Нативная сборка выполнена с `CGO_ENABLED=0`, `-trimpath -buildvcs=false -ldflags '-s -w'`.
+
+На H96 сверены версия, контрольные суммы и состояния `mcpshka-broker`, `mcpshka`, `mcpshka-tunnel`: все три службы активны, `NRestarts=0`. `release_apply_status` подтверждает запущенную 0.17.2 и сохраняет `HOLD` из-за отсутствия свидетельства штатной установки. `phase_gate` прошёл для локального `main` на `ffaf95e`.
+
+| Бинарник | SHA-256 установленного файла |
+|---|---|
+| `mcpshka` | `023eb329a02bda99b52ddf500dafcfe802eda9426e96a11554cd096abf10db4e` |
+| `mcpshka-broker` | `ad994e14f1f62a791af8627398e722717712de598a4e5d1c39efb010cb0bb507` |
+
 | ID | Симптом | Причина | Исправлено |
 |---|---|---|---|
 | MCP-190 | `release_apply` после удачной установки: «staging failed», причина пустая | coordinated apply перезапускает брокер, пока тот ждёт pipe stage-юнита | 0.13.1: отчёт воркера в /var/lib/mcpshka-release-apply/<v>.json, брокер отвечает из него |

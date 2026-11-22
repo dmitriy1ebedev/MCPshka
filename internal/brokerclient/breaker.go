@@ -15,8 +15,8 @@ import (
 // (cannot dial, cannot write) counts; a policy/security refusal is a healthy
 // broker answering, and a slow answer on a busy host is overload, not an
 // outage: it halves the number of concurrent calls (AIMD, as in adaptive
-// concurrency limits) instead of opening the circuit (BUG-20261104-35). Requests are never retried: a
-// mutation whose response was lost is reported as UNKNOWN, not repeated.
+// concurrency limits) instead of opening the circuit (BUG-20261104-35).
+// Once a request is sent, a lost reply requires reconciliation.
 // While OPEN, calls fail fast instead of piling up 35 s waits; after the
 // cooldown a HALF_OPEN dial-only probe (no request sent) closes the circuit.
 
