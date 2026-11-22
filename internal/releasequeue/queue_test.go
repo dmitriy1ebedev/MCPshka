@@ -73,7 +73,7 @@ func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 	if _, err := Mutate(db, owner, Input{Version: "0.11.2", Branch: "feat/0.11.2", Commit: strings.Repeat("c", 40), StoreID: strings.Repeat("b", 32)}, time.Now()); err == nil {
 		t.Fatal("a second commit for the same version must be refused")
 	}
-	shipCalls, applied, installed, faceID := 0, 0, false, false
+	shipCalls, polls, applied, installed, faceID := 0, 0, 0, false, false
 	var calls []string
 	w := &Watcher{DB: db, Now: time.Now, Installed: func(context.Context) string { return "0.11.1" }}
 	w.Tidy = func(_ context.Context, branch string) []string { return []string{"worktree of " + branch + " removed"} }
@@ -108,7 +108,11 @@ func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 			if args["test_permit"] != "test-permit" || args["build_permit"] != "build-permit" {
 				t.Fatalf("local %v", args)
 			}
-			return map[string]any{"stage": "COLLECTING"}, nil
+			polls++
+			if polls == 1 {
+				return map[string]any{"stage": "COLLECTING"}, nil
+			}
+			return map[string]any{"stage": "STAGED"}, nil
 		case "phase_gate":
 			return map[string]any{"head": commit, "verdict": "PASS", "checks": []any{
 				map[string]any{"name": "host_pressure", "status": "PASS"},
@@ -147,7 +151,7 @@ func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 		w.Tick(context.Background())
 	}
 	it := stage()
-	if it.Stage != "DONE" || applied != 1 || it.ApprovalID == "" {
+	if it.Stage != "DONE" || polls != 2 || applied != 1 || it.ApprovalID == "" {
 		t.Fatalf("release did not finish once: %+v applied=%d calls=%v", it, applied, calls)
 	}
 	if last := it.History[len(it.History)-1]; !strings.Contains(last, "CLEANUP worktree of feat/0.11.2 removed") {

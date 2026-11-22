@@ -43,7 +43,7 @@ func TestPruneRemovesOnlyExpiredFinishedAllowlistedReceipts(t *testing.T) {
 	if n, err := Prune(db, time.Now(), 100); err != nil || n != 0 {
 		t.Fatalf("fresh receipts pruned: n=%d err=%v", n, err)
 	}
-	later := time.Now().Add(Retention + time.Hour)
+	later := time.Now().Add(73 * time.Hour)
 	if n, err := Prune(db, later, 1); err != nil || n != 1 {
 		t.Fatalf("batch limit: n=%d err=%v", n, err)
 	}

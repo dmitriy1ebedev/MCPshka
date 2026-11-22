@@ -22,6 +22,9 @@ import (
 
 const maxRecord = 4 * 1024 * 1024
 
+// maxDatabasePages bounds a standard 4 KiB-page state database to 256 MiB.
+const maxDatabasePages = "65536"
+
 const (
 	operationTimeout = 5 * time.Second
 	openTimeout      = 30 * time.Second
@@ -338,7 +341,7 @@ func (db *DB) runOnceBudget(parent context.Context, sql string, budget time.Dura
 	defer cancel()
 	// Each connection enforces a 64 MiB database ceiling. WAL and a snapshot
 	// can add another two bounded copies; output artifacts stay outside SQLite.
-	args := []string{"-safe", "-batch", "-bail", "-noheader", "-cmd", ".timeout 4000", "-cmd", ".limit length 8396800", "-cmd", "PRAGMA max_page_count=16384;"}
+	args := []string{"-safe", "-batch", "-bail", "-noheader", "-cmd", ".timeout 4000", "-cmd", ".limit length 8396800", "-cmd", "PRAGMA max_page_count=" + maxDatabasePages + ";"}
 	if db.readOnly {
 		args = append(args, "-readonly")
 	}
@@ -362,7 +365,7 @@ func (db *DB) runOnceBudget(parent context.Context, sql string, budget time.Dura
 		return nil, errors.New("SQLite state operation failed")
 	}
 	lines := bytes.SplitN(out.Bytes(), []byte("\n"), 3)
-	if len(lines) != 3 || strings.TrimSpace(string(lines[0])) != "length 8396800" || strings.TrimSpace(string(lines[1])) != "16384" {
+	if len(lines) != 3 || strings.TrimSpace(string(lines[0])) != "length 8396800" || strings.TrimSpace(string(lines[1])) != maxDatabasePages {
 		return nil, errors.New("SQLite state budget initialization failed")
 	}
 	return lines[2], nil

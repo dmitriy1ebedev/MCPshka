@@ -18,6 +18,9 @@ func OffBoxTest(root, head, version string) (string, string) {
 	if detail := installedReleaseCIEvidence(root, head, version); detail != "" {
 		return "PASS", detail
 	}
+	if detail := stagedReleaseCIEvidence(root, head); detail != "" {
+		return "PASS", detail
+	}
 	var chk struct{ Status, Detail string }
 	ci := "forge_ci provider=gitverse path=" + root + " commit=" + head
 	hasCI := false

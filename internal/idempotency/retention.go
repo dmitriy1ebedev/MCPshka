@@ -17,7 +17,7 @@ var prunableOperations = []string{
 }
 
 // Retention is how long a finished receipt keeps answering retries.
-const Retention = 7 * 24 * time.Hour
+const Retention = 72 * time.Hour
 
 func pruneRule(now time.Time, limit int) statestore.PruneRule {
 	ops := make([]string, 0, 2*len(prunableOperations))

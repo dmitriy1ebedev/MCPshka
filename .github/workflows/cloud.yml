@@ -127,7 +127,8 @@ jobs:
               # LPT share by measured package weight; MosHub runs the rest.
               pkgs=$(python3 packaging/ci/shard.py --site github --suite race --sites "$SHARD_SITES")
               echo "race share ($SHARD_SITES): $pkgs"
-              capture timeout 1600s go test -race -count=1 -p 2 -json $pkgs
+              # Instrumented server tests can exceed Go's default ten-minute package limit.
+              capture timeout 1600s go test -race -timeout=20m -count=1 -p 2 -json $pkgs
               ;;
             fuzz)
               : > "$out/checks.log"

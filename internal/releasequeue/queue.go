@@ -436,9 +436,9 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 			w.fail(it, now, err)
 			return
 		}
-		// Once the build is fenced release_apply re-hashes the images itself.
-		if s := str(out, "stage"); s == "COLLECTING" || s == "STAGED" {
-			it.move(now, "APPLY", "build fenced; installing")
+		// phase_gate needs the staged manifest and receipt.
+		if s := str(out, "stage"); s == "STAGED" {
+			it.move(now, "APPLY", "candidate staged; checking install preconditions")
 		} else {
 			it.Detail, it.UpdatedAt = s+": "+str(out, "detail"), now
 		}
