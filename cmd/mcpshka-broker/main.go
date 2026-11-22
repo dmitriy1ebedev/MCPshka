@@ -152,8 +152,15 @@ func main() {
 			os.Exit(1)
 		}
 		os.Stdout.Write(raw)
-	case "release-apply-worker":
-		raw, err := rootbroker.RunReleaseApplyWorker(os.Args[2:])
+	case "release-owner-apply":
+		raw, err := rootbroker.RunOwnerReleaseApply(os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "owner release apply:", err)
+			os.Exit(1)
+		}
+		os.Stdout.Write(raw)
+	case "release-apply-worker", "release-owner-apply-worker":
+		raw, err := rootbroker.RunReleaseApplyWorker(os.Args[2:], os.Args[1] == "release-owner-apply-worker", false)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "release apply worker:", err)
 			os.Exit(1)

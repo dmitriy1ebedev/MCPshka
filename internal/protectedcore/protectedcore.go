@@ -86,6 +86,7 @@ var components = []Component{
 			"cmd/mcpshka-container-terminal/",
 			"internal/containerterminal/",
 			"internal/rootbroker/",
+			"internal/releaseapply/",
 			"internal/hostevents/",
 			"internal/brokerdocker/",
 			"internal/tools/cloud/",

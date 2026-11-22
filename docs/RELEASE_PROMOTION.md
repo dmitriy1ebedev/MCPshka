@@ -122,6 +122,44 @@ require the explicit one-time root-terminal path above. Do not claim P4/P7 or
 the administrative legacy-lease feature production-DONE merely because this
 candidate and its tests pass.
 
+## Owner console release apply
+
+If the chat approval route becomes unavailable, first reconcile the original
+operation. Keep its retry identity and any unresolved permit. The owner
+console path works once the target is already protected main and both the
+paired build and the exact GitHub CI test are independently sealed and fenced.
+The CI evidence must include the successful ARM64 release check.
+
+Before applying, verify the `phase_gate` and sealed test for that exact
+commit, run and verify a backup of `state.db`, and confirm an independent H96
+management connection. From the authorized local root console, run the
+installed tool with the exact version, protected store, build permit and
+test permit:
+
+```text
+/usr/local/libexec/mcpshka-broker release-owner-apply check VERSION STORE_ID BUILD_PERMIT TEST_PERMIT
+/usr/local/libexec/mcpshka-broker release-owner-apply apply VERSION STORE_ID BUILD_PERMIT TEST_PERMIT
+```
+
+`check` verifies the root-owned evidence and returns the exact source and
+image hashes. It leaves service and install state untouched. Run `apply`
+once after confirming those hashes. It dispatches the same bounded root stage
+unit and coordinated upgrade as `release_apply`. The coordinator preserves
+both current binaries for rollback and writes the immutable upgrade journal.
+The worker writes the release report with `origin=owner_console`. Only the
+terminal successful journal plus the matching running version lets
+`release_apply_status` return `INSTALLED`. The exact root-sealed CI evidence
+is then available to `phase_gate`.
+
+If a permit is still revoking, the protected main differs, a matching sealed
+receipt is missing, or root apply already has history for this version, stop
+and reconcile the original operation. Preserve the existing receipt. A
+locally copied binary pair does not supply this evidence. Inspect status
+after any lost reply. After installation verify the running version and both
+hashes, broker/controller/tunnel health and restart counts, effective
+`max_page_count`, TTL, and an ordinary MCP state write. Use the coordinated
+rollback for a failed post-install check.
+
 ## Historical fence bridge (0.1.136, exact scope)
 
 The human-authorized paired 0.1.134 transition completed successfully in

@@ -97,4 +97,5 @@ type WorkerResult struct {
 	OperationID string `json:"operation_id"`
 	Unit        string `json:"unit"`
 	State       string `json:"state"`
+	Origin      string `json:"origin,omitempty"`
 }

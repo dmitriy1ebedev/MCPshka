@@ -3,9 +3,6 @@ package rootbroker
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,8 +32,6 @@ import (
 // this broker and rolls both binaries back itself if health fails.
 
 var (
-	releaseApplyBin     = "/root/repos/mcpshka/bin"
-	releaseApplyUpgrade = "/root"
 	releaseApplyStore   = "/root/repos/mcpshka-controlled"
 	releaseHelperTarget = "/usr/local/libexec/mcpshka-coordinated-upgrade"
 	releaseVersion      = regexp.MustCompile(`^0\.[0-9]{1,4}\.[0-9]{1,6}$`)
@@ -66,12 +61,36 @@ func runReleaseApply(ctx context.Context, args []string) ([]byte, error) {
 		return nil, err
 	}
 	lock.Close()
-	unit := releaseApplyUnit(args[3]) + "-stage"
+	return dispatchReleaseApply(ctx, args[3:], "release-apply-worker")
+}
+
+// RunOwnerReleaseApply is available only through the installed broker CLI.
+func RunOwnerReleaseApply(args []string) ([]byte, error) {
+	if os.Geteuid() != 0 || len(args) != 5 || !releaseVersion.MatchString(args[1]) || !validHex(args[2], 32) || !validHex(args[3], 32) || !validHex(args[4], 32) {
+		return nil, errors.New("owner release requires root, check or apply, version, store, build permit and test permit")
+	}
+	switch args[0] {
+	case "check":
+		return RunReleaseApplyWorker(args[1:], true, true)
+	case "apply":
+		if err := validateRootOwnedExecutable("/usr/local/libexec/mcpshka-broker"); err != nil {
+			return nil, err
+		}
+		return dispatchReleaseApply(context.Background(), args[1:], "release-owner-apply-worker")
+	default:
+		return nil, errors.New("owner release operation must be check or apply")
+	}
+}
+
+func dispatchReleaseApply(ctx context.Context, args []string, worker string) ([]byte, error) {
+	version := args[0]
+	unit := releaseApplyUnit(version) + "-stage"
 	command := []string{"--unit=" + unit, "--collect", "--wait", "--pipe", "--quiet",
 		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
 		"--property=RuntimeMaxSec=150s", "--property=MemoryMax=512M", "--property=CPUQuota=100%", "--property=TasksMax=32",
 		"--property=Nice=5", "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
-		"/usr/local/libexec/mcpshka-broker", "release-apply-worker", args[3], args[4], args[5], args[6]}
+		"/usr/local/libexec/mcpshka-broker", worker}
+	command = append(command, args...)
 	child, cancel := context.WithTimeout(ctx, 170*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(child, "/usr/bin/systemd-run", command...)
@@ -81,10 +100,10 @@ func runReleaseApply(ctx context.Context, args []string) ([]byte, error) {
 	cmd.Stdout, cmd.Stderr = out, stderr
 	started := time.Now()
 	if err := cmd.Run(); err != nil || out.truncated || !json.Valid(out.Bytes()) {
-		if raw, ok := releaseapply.Result(args[3], started); ok {
+		if raw, ok := releaseapply.Result(version, started); ok {
 			return raw, nil // the apply restarted us before the pipe delivered
 		}
-		return nil, fmt.Errorf("release apply staging failed (%v), nothing installed unless %s exists; inspect unit %s: %.2048s", err, releaseApplyUnit(args[3]), unit, bytes.TrimSpace(stderr.Bytes()))
+		return nil, fmt.Errorf("release apply staging failed (%v), nothing installed unless %s exists; inspect unit %s: %.2048s", err, releaseApplyUnit(version), unit, bytes.TrimSpace(stderr.Bytes()))
 	}
 	return out.Bytes(), nil
 }
@@ -94,7 +113,7 @@ type ReleaseApplyResult = releaseapply.WorkerResult
 
 // RunReleaseApplyWorker runs as root in its own unit (the broker's sandbox
 // hides /root).
-func RunReleaseApplyWorker(args []string) ([]byte, error) {
+func RunReleaseApplyWorker(args []string, ownerConsole, checkOnly bool) ([]byte, error) {
 	if os.Geteuid() != 0 {
 		return nil, errors.New("release apply worker must run as root")
 	}
@@ -107,6 +126,11 @@ func RunReleaseApplyWorker(args []string) ([]byte, error) {
 	receipt, err := executor.LocalReleaseReceipt(ctx, build, test)
 	if err != nil {
 		return nil, fmt.Errorf("sealed release receipt: %w", err)
+	}
+	if ownerConsole {
+		if err := releaseapply.CheckOwnerEvidence(version, receipt.TestEvidence.Kind, receipt.TestEvidence.Suites["checks (release-arm64)"]); err != nil {
+			return nil, err
+		}
 	}
 	gitDir := filepath.Join(releaseApplyStore, store+".git")
 	protected := func(a ...string) ([]byte, error) {
@@ -141,11 +165,21 @@ func RunReleaseApplyWorker(args []string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	plan, err := stageReleaseApply(version, current, receipt.Tree, images, files)
+	origin := ""
+	if ownerConsole {
+		origin = "owner_console"
+		if current == version {
+			return nil, errors.New("requested version is already running; reconcile release_apply_status: HOLD")
+		}
+		if checkOnly {
+			return json.Marshal(ReleaseApplyResult{Version: version, Commit: receipt.SourceSHA, Controller: receipt.BinarySHA, Broker: receipt.BrokerSHA, TestKind: receipt.TestEvidence.Kind, State: "EVIDENCE_VERIFIED", Origin: origin})
+		}
+	}
+	plan, err := releaseapply.Stage(version, current, receipt.Tree, images, files)
 	if err != nil {
 		return nil, err
 	}
-	helper := filepath.Join(releaseApplyUpgrade, "mcpshka-upgrade-"+version, "coordinated-upgrade.py")
+	helper := releaseapply.StagedHelper(version)
 	check := exec.CommandContext(ctx, "/usr/bin/python3", "-I", helper, "--version", version, "--check")
 	check.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8"}
 	if out, err := check.CombinedOutput(); err != nil {
@@ -157,7 +191,7 @@ func RunReleaseApplyWorker(args []string) ([]byte, error) {
 	unit := releaseApplyUnit(version)
 	// Seal the report before the helper can restart our broker/pipe.
 	raw, err := json.Marshal(ReleaseApplyResult{Version: version, Commit: receipt.SourceSHA, Controller: receipt.BinarySHA, Broker: receipt.BrokerSHA,
-		TestKind: receipt.TestEvidence.Kind, OperationID: plan["operation_id"].(string), Unit: unit, State: "APPLYING"})
+		TestKind: receipt.TestEvidence.Kind, OperationID: plan["operation_id"].(string), Unit: unit, State: "APPLYING", Origin: origin})
 	if err != nil {
 		return nil, err
 	}
@@ -189,83 +223,8 @@ func rotateReleaseHelper(helper []byte) error {
 	return os.Rename(releaseHelperTarget, releaseHelperTarget+".previous-"+time.Now().UTC().Format("200601021504"))
 }
 
-func hexSHA(raw []byte) string {
-	s := sha256.Sum256(raw)
-	return hex.EncodeToString(s[:])
-}
-
-// stageReleaseApply writes candidates, helper and plan exactly as
-// /root/mcpshka-run/bootstrap-stage.py does, all root-owned.
-func stageReleaseApply(version, current, tree string, images, files map[string][]byte) (map[string]any, error) {
-	paths := map[string]string{}
-	for kind, prefix := range map[string]string{"controller": "mcpshka-", "broker": "mcpshka-broker-"} {
-		digest := hexSHA(images[kind])
-		dst := filepath.Join(releaseApplyBin, prefix+version+"."+digest[:12]+".candidate")
-		if existing, err := os.ReadFile(dst); err != nil || hexSHA(existing) != digest {
-			if err := writeRootFile(dst, images[kind], 0o700); err != nil {
-				return nil, err
-			}
-		}
-		paths[kind] = dst
-	}
-	dir := filepath.Join(releaseApplyUpgrade, "mcpshka-upgrade-"+version)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, err
-	}
-	helper := filepath.Join(dir, "coordinated-upgrade.py")
-	if err := writeRootFile(helper, files["coordinated-upgrade.py"], 0o600); err != nil {
-		return nil, err
-	}
-	installed := func(p string) string {
-		raw, err := os.ReadFile(p)
-		if err != nil {
-			return ""
-		}
-		return hexSHA(raw)
-	}
-	planPath := filepath.Join(releaseApplyBin, "mcpshka-coordinated-release-"+version+".json")
-	op := make([]byte, 16)
-	if _, err := rand.Read(op); err != nil {
-		return nil, err
-	}
-	operation := hex.EncodeToString(op)
-	if raw, err := os.ReadFile(planPath); err == nil {
-		var old map[string]any
-		if json.Unmarshal(raw, &old) == nil {
-			if id, ok := old["operation_id"].(string); ok && validHex(id, 32) {
-				operation = id
-			}
-		}
-	}
-	plan := map[string]any{
-		"schema": "mcpshka.coordinated-upgrade/v1", "operation_id": operation,
-		"version": version, "current_version": current, "ci_run": 0, "source_tree": tree,
-		"controller_sha256": hexSHA(images["controller"]), "broker_sha256": hexSHA(images["broker"]),
-		"current_controller_sha256": installed("/usr/local/bin/mcpshka"),
-		"current_broker_sha256":     installed("/usr/local/libexec/mcpshka-broker"),
-		"controller_candidate":      paths["controller"], "broker_candidate": paths["broker"],
-		"helper_sha256":          hexSHA(files["coordinated-upgrade.py"]),
-		"gate_sha256":            hexSHA(files["release-gate.py"]),
-		"guarded_helper_sha256":  hexSHA(files["self-deploy.sh"]),
-		"current_gate_sha256":    installed("/usr/local/libexec/mcpshka-self-deploy"),
-		"current_guarded_sha256": installed("/usr/local/libexec/mcpshka-self-deploy-guarded"),
-	}
-	raw, err := json.Marshal(plan)
-	if err != nil {
-		return nil, err
-	}
-	return plan, writeRootFile(planPath, raw, 0o600)
-}
+func hexSHA(raw []byte) string { return releaseapply.HexSHA(raw) }
 
 func writeRootFile(path string, data []byte, mode os.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".release-apply-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(data); err != nil || tmp.Chmod(mode) != nil || tmp.Sync() != nil || tmp.Close() != nil {
-		tmp.Close()
-		return fmt.Errorf("write %s", filepath.Base(path))
-	}
-	return os.Rename(tmp.Name(), path)
+	return releaseapply.WriteRootFile(path, data, mode)
 }
