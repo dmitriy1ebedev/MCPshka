@@ -45,6 +45,16 @@ type Workflow struct {
 	Env          map[string]string `json:"env,omitempty"`
 }
 
+// SealedArgv makes the managed job deadline authoritative for Go test
+// workflows with no explicit package timeout.
+func (w Workflow) SealedArgv(stage string) []string {
+	args := w.Args
+	if stage == "test" {
+		args = project.GoTestNoTimeout(project.TestPlan{Command: w.Command, Args: w.Args})
+	}
+	return append([]string{w.Command}, args...)
+}
+
 type Profile struct {
 	CI          *CI                 `json:"ci,omitempty"`
 	Schema      string              `json:"schema"`

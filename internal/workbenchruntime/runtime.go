@@ -157,7 +157,7 @@ func (r *Runtime) sealedArgv(command string, args []string, root string) ([]stri
 				return nil, false
 			}
 		}
-		argv := append([]string{w.Command}, w.Args...)
+		argv := w.SealedArgv(args[0])
 		return argv, ok && executor.ValidTreeCommand(argv)
 	}
 	// Profile resolution probes Git without hook hardening; reject scope first.
@@ -169,14 +169,14 @@ func (r *Runtime) sealedArgv(command string, args []string, root string) ([]stri
 		return nil, false
 	}
 	test, ok := resolved.Profile.Workflows["test"]
-	if !ok || !slices.Equal(args, test.Args) {
+	argv := test.SealedArgv("test")
+	if !ok || (!slices.Equal(args, test.Args) && !slices.Equal(args, argv[1:])) {
 		return nil, false
 	}
 	if resolved.Source == "builtin" {
 		legacy := resolved.Profile.Name == "diag" && (command == "make" || command == "/usr/bin/make") && test.Command == "make" && len(args) == 1 && args[0] == "test"
 		return nil, legacy
 	}
-	argv := append([]string{test.Command}, test.Args...)
 	return argv, command == test.Command && executor.ValidTreeCommand(argv)
 }
 func bootstrap(b binding) string {
@@ -310,7 +310,7 @@ func (r *Runtime) Plan(id, command string, args []string, root string, opts jobs
 			return nil, err
 		}
 		w := resolved.Profile.Workflows[args[0]]
-		if projectprofile.ProfileDigest(resolved.Profile) != args[1] || !slices.Equal(argv, append([]string{w.Command}, w.Args...)) {
+		if projectprofile.ProfileDigest(resolved.Profile) != args[1] || !slices.Equal(argv, w.SealedArgv(args[0])) {
 			return nil, errors.New("profile changed during admission")
 		}
 		if command == StageCommand {

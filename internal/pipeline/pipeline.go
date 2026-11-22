@@ -113,7 +113,7 @@ func Advance(ctx context.Context, d Dependencies, in Input) (Result, error) {
 		if !ok {
 			return out, fmt.Errorf("profile %s has no %s workflow", resolved.Profile.Name, stage)
 		}
-		if w.TimeoutSeconds > budget.CeilingSeconds || !executor.ValidTreeCommand(append([]string{w.Command}, w.Args...)) {
+		if w.TimeoutSeconds > budget.CeilingSeconds || !executor.ValidTreeCommand(w.SealedArgv(stage)) {
 			return out, fmt.Errorf("%s outside sealed executor limits", stage)
 		}
 		if stage == "package" && len(w.Artifacts) == 0 {
@@ -132,12 +132,12 @@ func Advance(ctx context.Context, d Dependencies, in Input) (Result, error) {
 	}
 	for _, stage := range stages {
 		w := resolved.Profile.Workflows[stage]
-		m := PipelineManifest{Schema: "mcpshka.pipeline/v1", Project: root, HEAD: head, Tree: tree, ProfileDigest: digest, Stage: stage, Command: append([]string{w.Command}, w.Args...), State: "STARTING", StartedAt: time.Now().UTC()}
+		m := PipelineManifest{Schema: "mcpshka.pipeline/v1", Project: root, HEAD: head, Tree: tree, ProfileDigest: digest, Stage: stage, Command: w.SealedArgv(stage), State: "STARTING", StartedAt: time.Now().UTC()}
 		m.Profile = resolved.Profile.Name
 		m.Commands = map[string][]string{}
 		for _, name := range projectprofile.StageOrder {
 			if workflow, ok := resolved.Profile.Workflows[name]; ok {
-				m.Commands[name] = append([]string{workflow.Command}, workflow.Args...)
+				m.Commands[name] = workflow.SealedArgv(name)
 			}
 		}
 		id := pipelineIdentity(m)

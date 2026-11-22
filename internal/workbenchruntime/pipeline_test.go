@@ -30,6 +30,52 @@ func TestPipelineRuntimeMatchesOnlyPinnedProfileWorkflow(t *testing.T) {
 	}
 }
 
+func TestSealedGoTestUsesManagedTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		stage string
+		args  []string
+		want  []string
+	}{
+		{"test", []string{"test", "-p", "1", "./..."}, []string{"go", "test", "-timeout=0", "-p", "1", "./..."}},
+		{"test", []string{"test", "-timeout=4m", "./..."}, []string{"go", "test", "-timeout=4m", "./..."}},
+		{"verify", []string{"test", "./..."}, []string{"go", "test", "./..."}},
+	} {
+		profile := projectprofile.Profile{
+			Schema: projectprofile.SchemaV1, Name: "fixture",
+			Workflows: map[string]projectprofile.Workflow{tc.stage: {Command: "go", Args: tc.args}},
+		}
+		r := &Runtime{resolve: func(string) (projectprofile.Resolution, error) {
+			return projectprofile.Resolution{Source: "registered", Profile: profile}, nil
+		}}
+		digest := projectprofile.ProfileDigest(profile)
+		for _, command := range []string{StageCommand, WorkflowCommand} {
+			got, ok := r.sealedArgv(command, []string{tc.stage, digest, "head"}, "/root/repos/fixture")
+			if !ok || !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("%s %s: got %v (admitted %t), want %v", command, tc.stage, got, ok, tc.want)
+			}
+		}
+	}
+}
+
+func TestManagedProjectTestMatchesNormalizedProfileArgs(t *testing.T) {
+	workflow := projectprofile.Workflow{Command: "go", Args: []string{"test", "-p", "1", "./..."}}
+	r := &Runtime{resolve: func(string) (projectprofile.Resolution, error) {
+		return projectprofile.Resolution{Source: "registered", Profile: projectprofile.Profile{
+			Workflows: map[string]projectprofile.Workflow{"test": workflow},
+		}}, nil
+	}}
+	want := []string{"go", "test", "-timeout=0", "-p", "1", "./..."}
+	for _, args := range [][]string{workflow.Args, want[1:]} {
+		got, ok := r.sealedArgv("go", args, "/root/repos/fixture")
+		if !ok || !reflect.DeepEqual(got, want) {
+			t.Errorf("go %v: got %v (admitted %t), want %v", args, got, ok, want)
+		}
+	}
+	if r.Match("go", []string{"test", "-timeout=0", "./internal/projectprofile"}, "/root/repos/fixture") {
+		t.Fatal("targeted tests must not be admitted as full sealed profile tests")
+	}
+}
+
 func TestPipelineBindingPinsExtrasAndArtifacts(t *testing.T) {
 	b, _ := testBinding(t, 60)
 	b.Stage = "package"
