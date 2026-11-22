@@ -11,6 +11,34 @@ import (
 	"testing"
 )
 
+func TestCapacityReportsEffectiveLimit(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	capacity, err := db.Capacity()
+	if err != nil || capacity.MaxPageCount != 65536 || capacity.PageSize <= 0 || capacity.PageCount <= 0 ||
+		capacity.AvailablePages != capacity.MaxPageCount-capacity.PageCount+capacity.FreelistCount || capacity.Warning != "" {
+		t.Fatalf("unexpected SQLite capacity: %+v, %v", capacity, err)
+	}
+}
+
+func TestCapacityThresholdAccountsForReusablePages(t *testing.T) {
+	for _, tc := range []struct {
+		pages, free, available int64
+		warn                   bool
+	}{
+		{80, 0, 20, false},
+		{81, 0, 19, true},
+		{100, 25, 25, false},
+	} {
+		got, err := pageCapacity(4096, tc.pages, tc.free, 100)
+		if err != nil || got.AvailablePages != tc.available || (got.Warning != "") != tc.warn {
+			t.Fatalf("%+v: got %+v, %v", tc, got, err)
+		}
+	}
+}
+
 func TestDurableAtomicRecords(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.db")
 	db, err := Open(path)

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/audit"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/integrationqueue"
@@ -152,5 +153,39 @@ func TestInvokerAppliesSchemaDefaultsWithoutChangingCaller(t *testing.T) {
 				t.Fatal("caller arguments mutated", args)
 			}
 		})
+	}
+}
+
+func TestBeforeAuditRefusalDoesNotStrandFreshReceipt(t *testing.T) {
+	ctx := context.Background()
+	store := idempotency.New(t.TempDir())
+	logDir := filepath.Join(t.TempDir(), "audit")
+	logger, err := audit.New(filepath.Join(logDir, "tool.jsonl"), 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(logDir); err != nil {
+		t.Fatal(err)
+	}
+	r := &toolRegistry{server: mcp.NewServer(&mcp.Implementation{Name: "audit-refusal", Version: "1"}, nil), store: store, audit: logger, readers: map[string]probeHandler{}, tools: map[string]bool{}}
+	r.readers["project_lease_admin_recovery_status"] = func(context.Context, map[string]any) (any, error) {
+		return map[string]any{"state": "observed"}, nil
+	}
+	addTool(r, &mcp.Tool{Name: "project_lease_admin_recover"}, func(context.Context, *mcp.CallToolRequest, AdminLegacyLeaseRecoverInput) (*mcp.CallToolResult, projectlease.AcquireResult, error) {
+		t.Fatal("handler ran without the before-audit record")
+		return nil, projectlease.AcquireResult{}, nil
+	})
+	args, err := object(AdminLegacyLeaseRecoverInput{Path: t.TempDir(), SessionID: "session", IdempotencyKey: "unstarted-recovery"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = r.invokers["project_lease_admin_recover"](ctx, args)
+	if !failure.IsNoEffect(err) {
+		t.Fatalf("missing verified no-effect refusal: %v", err)
+	}
+	key := mutationReceiptKey(ctx, "project_lease_admin_recover", "unstarted-recovery", args)
+	hash := sha256.Sum256([]byte(key))
+	if s, lookupErr := store.Lookup("contract:" + hex.EncodeToString(hash[:])); !errors.Is(lookupErr, os.ErrNotExist) {
+		t.Fatalf("fresh unstarted receipt was left behind: %+v, %v", s, lookupErr)
 	}
 }

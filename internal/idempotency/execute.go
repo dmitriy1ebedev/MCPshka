@@ -63,3 +63,12 @@ func Run[T any](store *Store, key, operation string, payload any, fn func() (T, 
 	}
 	return out, nil
 }
+
+// RejectBeforeAudit releases a fresh receipt when the initial audit failed
+// before its handler could start. The original receipt of a replay stays held.
+func (store *Store) RejectBeforeAudit(key string, begin BeginResult, cause error) error {
+	if begin.Fresh && store.Discard(key, begin.Entry.Operation, begin.Entry.Fingerprint) == nil {
+		return failure.Rejected("MUTATION_AUDIT_UNAVAILABLE", "mcpserver.mutate", "before audit could not be written; handler never ran", cause)
+	}
+	return errors.New("cannot persist before audit; mutation held")
+}

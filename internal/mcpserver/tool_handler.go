@@ -363,7 +363,7 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	var auditBefore, auditAfter contractEvidence
 	if r.audit != nil {
 		if err = r.audit.Log(audit.Event{Type: "mutation_contract", Result: "started", Details: map[string]any{"tool": tool.Name, "key_sha256": hex.EncodeToString(sum[:]), "fingerprint": fingerprint}}); err != nil {
-			return nil, nil, errors.New("cannot persist before audit; mutation held")
+			return nil, nil, r.store.RejectBeforeAudit(ledgerKey, begin, err)
 		}
 		defer func() {
 			_ = r.audit.Log(audit.Event{Type: "mutation_contract", Result: phase, Details: map[string]any{"tool": tool.Name, "key_sha256": hex.EncodeToString(sum[:]), "before": auditBefore, "after": auditAfter}})

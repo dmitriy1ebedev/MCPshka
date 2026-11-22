@@ -139,6 +139,14 @@ Both acquisition caches validate the current holder token, including the outer m
 
 ## P6 recovery fairness (0.1.65)
 
+### SQLite capacity and unresolved retry receipts
+
+`state_status` reports the effective SQLite page limit, occupied percentage, reusable freelist pages, and remaining page budget. `SQLITE_CAPACITY_HIGH` means occupied pages exceed 80% of the effective limit. Freelist pages are counted as usable capacity. Check the capacity and unresolved receipts before scheduling more workload when this warning appears.
+
+The 72-hour retention window applies only to finished receipts for allowlisted operations. Age alone never resolves a pending effect. Use the original tool and retry identity with `mutation_probe` or the tool's named reconciler. Confirm the effect from durable job results and authority records. Receipts proven to precede any effect can be discarded by the normal handler. A verified completion can become eligible for its ordinary retention policy. Missing proof, stale ownership, and protected operations retain the original receipt and fence. Avoid starting replacement attempts while any such evidence is unresolved.
+
+If the before-audit write fails on a fresh request, the handler never ran. The tool may release that unstarted receipt so the same request can be retried after audit is healthy. An older pending receipt remains held.
+
 Bounded background UNKNOWN reconciliation now rotates deterministically through pending records. A persistent HOLD (missing process identity, active owner, or scoped ownership) no longer repeatedly occupies the same bounded inspection page while later records wait. Each attempt still requires independent process-disappearance evidence; reconciliation never fabricates an exit result, releases an unverified owner, or retries its mutation. This is one P6 recovery improvement, not the P6 chaos acceptance gate.
 
 ## P6 isolated fault-injection acceptance (0.1.66)
