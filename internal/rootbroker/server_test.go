@@ -3,6 +3,7 @@ package rootbroker
 import (
 	"context"
 	"errors"
+	"mcpshka/internal/brokerwire"
 	"testing"
 )
 
@@ -18,8 +19,8 @@ func TestBrokerRunReasonSeparatesSQLiteAndHandlerTimeout(t *testing.T) {
 		{nil, ""},
 	}
 	for _, tc := range cases {
-		if got := brokerRunReason(context.Background(), tc.err); got != tc.want {
-			t.Errorf("brokerRunReason(%v) = %q, want %q", tc.err, got, tc.want)
+		if got := brokerwire.RunReason(context.Background(), tc.err); got != tc.want {
+			t.Errorf("brokerwire.RunReason(%v) = %q, want %q", tc.err, got, tc.want)
 		}
 	}
 }

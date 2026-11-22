@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
+	"mcpshka/internal/brokerwire"
 	"mcpshka/internal/tools/lanetools"
 	"net"
 	"strings"
@@ -17,20 +17,12 @@ import (
 const (
 	DefaultSocketPath = "/run/mcpshka-broker/broker.sock"
 	MaxRequestBytes   = 16 * 1024
-	MaxResponseBytes  = 128 * 1024
+	MaxResponseBytes  = brokerwire.MaxResponseBytes
 )
 
-type Request struct {
-	Family string   `json:"family"`
-	Args   []string `json:"args"`
-}
+type Request = brokerwire.Request
 
-type Response struct {
-	OK     bool   `json:"ok"`
-	Code   string `json:"code,omitempty"`
-	Output []byte `json:"output,omitempty"`
-	Error  string `json:"error,omitempty"`
-}
+type Response = brokerwire.Response
 
 type BrokerRunner func(context.Context, Config, string, []string) ([]byte, error)
 
@@ -84,7 +76,7 @@ func (s *Server) Serve(ctx context.Context, ln *net.UnixListener) error {
 			}()
 		default:
 			_ = conn.SetWriteDeadline(time.Now().Add(time.Second))
-			_ = writeResponse(conn, Response{OK: false, Code: "broker_busy_before_dispatch", Error: "broker busy"})
+			_ = brokerwire.WriteResponse(conn, Response{OK: false, Code: "broker_busy_before_dispatch", Error: "broker busy"})
 			_ = conn.Close()
 		}
 	}
@@ -96,36 +88,36 @@ func (s *Server) handle(conn *net.UnixConn) {
 
 	cred, err := peerCred(conn)
 	if err != nil {
-		_ = writeResponse(conn, Response{OK: false, Error: "peer authentication failed"})
+		_ = brokerwire.WriteResponse(conn, Response{OK: false, Error: "peer authentication failed"})
 		return
 	}
 	if err := authorizePeer(cred, s.AllowedUID, s.AllowedPID); err != nil {
-		_ = writeResponse(conn, Response{OK: false, Error: err.Error()})
+		_ = brokerwire.WriteResponse(conn, Response{OK: false, Error: err.Error()})
 		return
 	}
 
 	data, err := io.ReadAll(io.LimitReader(conn, MaxRequestBytes+1))
 	if err != nil {
-		_ = writeResponse(conn, Response{OK: false, Error: "read request failed"})
+		_ = brokerwire.WriteResponse(conn, Response{OK: false, Error: "read request failed"})
 		return
 	}
 	if len(data) == 0 || len(data) > MaxRequestBytes {
-		_ = writeResponse(conn, Response{OK: false, Error: "request size invalid"})
+		_ = brokerwire.WriteResponse(conn, Response{OK: false, Error: "request size invalid"})
 		return
 	}
 	var req Request
 	if err := json.Unmarshal(data, &req); err != nil {
-		_ = writeResponse(conn, Response{OK: false, Error: "invalid request json"})
+		_ = brokerwire.WriteResponse(conn, Response{OK: false, Error: "invalid request json"})
 		return
 	}
 	req.Family = strings.TrimSpace(req.Family)
 	if len(req.Args) > 32 {
-		_ = writeResponse(conn, Response{OK: false, Error: "too many arguments"})
+		_ = brokerwire.WriteResponse(conn, Response{OK: false, Error: "too many arguments"})
 		return
 	}
 	for _, arg := range req.Args {
 		if len(arg) > 4096 || strings.ContainsRune(arg, '\x00') {
-			_ = writeResponse(conn, Response{OK: false, Error: "invalid argument"})
+			_ = brokerwire.WriteResponse(conn, Response{OK: false, Error: "invalid argument"})
 			return
 		}
 	}
@@ -144,31 +136,7 @@ func (s *Server) handle(conn *net.UnixConn) {
 	if runErr != nil {
 		resp.Error = boundedError(runErr.Error())
 	}
-	writeErr := writeResponse(conn, resp)
-	reason := brokerRunReason(ctx, runErr)
-	if reason != "" || writeErr != nil {
-		slog.Warn("broker request outcome", "family", req.Family, "elapsed_ms", time.Since(started).Milliseconds(),
-			"handler_reason", reason, "response_write_failed", writeErr != nil)
-	}
-}
-
-// Classify without logging arguments, output, database paths or raw errors.
-func brokerRunReason(ctx context.Context, err error) string {
-	if err != nil {
-		msg := strings.ToLower(err.Error())
-		switch {
-		case strings.Contains(msg, "database or disk is full"), strings.Contains(msg, "sqlite_full"):
-			return "sqlite_full"
-		case strings.Contains(msg, "database is locked"), strings.Contains(msg, "database table is locked"), strings.Contains(msg, "sqlite_busy"), strings.Contains(msg, "sqlite_locked"):
-			return "sqlite_busy"
-		case errors.Is(err, context.DeadlineExceeded):
-			return "handler_deadline"
-		}
-	}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return "handler_deadline"
-	}
-	return ""
+	brokerwire.WriteOutcome(ctx, conn, req.Family, started, resp, runErr)
 }
 
 func authorizePeer(cred *syscall.Ucred, allowedUID uint32, allowedPID func() (int32, error)) error {
@@ -189,20 +157,6 @@ func authorizePeer(cred *syscall.Ucred, allowedUID uint32, allowedPID func() (in
 		return errors.New("peer pid not authorized")
 	}
 	return nil
-}
-
-func writeResponse(conn *net.UnixConn, resp Response) error {
-	data, err := json.Marshal(resp)
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	if len(data) > MaxResponseBytes {
-		data, _ = json.Marshal(Response{OK: false, Error: "response size exceeded"})
-		data = append(data, '\n')
-	}
-	_, err = conn.Write(data)
-	return err
 }
 
 func boundedError(v string) string {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"mcpshka/internal/brokerwire"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/hostload"
 	"net"
@@ -17,19 +18,10 @@ import (
 
 const maxBytes = 64 * 1024
 
-// The broker wire protocol is mirrored here without a dependency on rootbroker.
-const maxBrokerResponseBytes = 128 * 1024
+const maxBrokerResponseBytes = brokerwire.MaxResponseBytes
 
-type brokerRequest struct {
-	Family string   `json:"family"`
-	Args   []string `json:"args"`
-}
-type brokerResponse struct {
-	OK     bool   `json:"ok"`
-	Code   string `json:"code,omitempty"`
-	Output []byte `json:"output,omitempty"`
-	Error  string `json:"error,omitempty"`
-}
+type brokerRequest = brokerwire.Request
+type brokerResponse = brokerwire.Response
 
 var brokerSocketPath = "/run/mcpshka-broker/broker.sock"
 
