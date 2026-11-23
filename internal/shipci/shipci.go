@@ -139,6 +139,11 @@ func (g Gate) GitVerse(ctx context.Context) (stage, detail, next string, envFail
 		}
 		env := failure != nil && Str(failure, "failure_class") != "TEST_FAILURE"
 		return "CI_FAILED", d, "fix the failure, commit, then integration_ship with the new commit (do not rerun the same commit)", env
+	case Str(st, "state") == "HOLD" && Str(st, "diagnosis", "code") == "CI_PLATFORM_CANCELLED":
+		// MCP-271: provider cancellation is not a running job or a code
+		// failure. Preserve the root CI gate; Auto may check independent
+		// GitHub evidence and dispatch one idempotent provider rerun.
+		return "CI_FAILED", "GitVerse CI provider cancelled execution; no source test verdict", again, true
 	case len(runs) == 0:
 		if _, err := g.Call(ctx, "forge_ci", map[string]any{"provider": "gitverse", "mode": "publish", "commit": g.Commit, "idempotency_key": g.Key("ci-publish:gitverse")}); err != nil {
 			return "CI_PUBLISHING", "GitVerse publish failed: " + err.Error(), again, true

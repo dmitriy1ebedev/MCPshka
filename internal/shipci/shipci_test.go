@@ -60,6 +60,48 @@ func TestAutoFallsBackWhenNoRunner(t *testing.T) {
 	}
 }
 
+// MCP-271: GitVerse can return HOLD with a nonempty cancelled run and a
+// diagnosis outside the older "failure" field. This is provider failure,
+// NOT evidence that the source tests failed or that CI is still running.
+func TestAutoFallsBackWhenGitVersePlatformCancelled(t *testing.T) {
+	var calls []string
+	cancelled := map[string]any{
+		"state": "HOLD",
+		"diagnosis": map[string]any{
+			"code":   "CI_PLATFORM_CANCELLED",
+			"reason": "Provider cancelled execution; quota is not verified",
+		},
+		"runs": []any{map[string]any{"id": 2185586, "status": "cancelled"}},
+	}
+	g := fake(map[string]map[string]any{
+		"gitverse/status": cancelled,
+		"github/status":   {"state": "observed_pass"},
+	}, &calls)
+	ev, stage, detail, _ := g.Auto(context.Background())
+	if ev != "ci" || stage != "" || detail != "" {
+		t.Fatalf("cancelled GitVerse must use verified GitHub evidence: %q %q %q %v", ev, stage, detail, calls)
+	}
+	seen := strings.Join(calls, ",")
+	if !strings.Contains(seen, "gitverse/rerun") || !strings.Contains(seen, "github/status") {
+		t.Fatalf("cancelled provider must attempt one rerun and check independent CI: %v", calls)
+	}
+}
+
+func TestGitVersePlatformCancellationIsNotCodeFailure(t *testing.T) {
+	var calls []string
+	g := fake(map[string]map[string]any{
+		"gitverse/status": {
+			"state":     "HOLD",
+			"diagnosis": map[string]any{"code": "CI_PLATFORM_CANCELLED"},
+			"runs":      []any{map[string]any{"status": "cancelled"}},
+		},
+	}, &calls)
+	stage, detail, _, providerFailure := g.GitVerse(context.Background())
+	if stage != "CI_FAILED" || !providerFailure || !strings.Contains(detail, "cancelled") {
+		t.Fatalf("cancelled GitVerse run is a provider failure, not CI_RUNNING or source test failure: %q %q %v %v", stage, detail, providerFailure, calls)
+	}
+}
+
 func TestAutoStopsOnCodeFailure(t *testing.T) {
 	var calls []string
 	codeFail := map[string]any{"state": "HOLD", "runs": []any{1}, "failure": map[string]any{"failure_class": "TEST_FAILURE"}}
