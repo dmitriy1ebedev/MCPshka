@@ -28,6 +28,7 @@ import (
 	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/integrationqueue"
 	"mcpshka/internal/systemdsvc"
+	"mcpshka/internal/ventagit"
 )
 
 // Integration actions run under the owner's active Face ID grant. The broker
@@ -241,7 +242,7 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 		if args[1] == cievidence.VentaRoot {
 			// Root verifies the exact local source tree and branch. GitHub is
 			// then queried only in the compiled-in Venta repository.
-			tree, branch, identityErr := ventaLocalGitIdentity(ctx, args[1], args[2])
+			tree, branch, identityErr := ventagit.LocalIdentity(ctx, args[1], args[2])
 			if identityErr != nil {
 				return nil, identityErr
 			}

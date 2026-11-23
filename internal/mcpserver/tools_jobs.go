@@ -10,6 +10,7 @@ import (
 	"mcpshka/internal/issues"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/tools/execroute"
+	"mcpshka/internal/tools/jobgc"
 	"strings"
 	"time"
 )
@@ -329,7 +330,7 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 		out, err := manager.Cancel(in.JobID)
 		return nil, out, err
 	})
-	registerJobArtifactGC(registry, manager)
+	jobgc.Register(registry.install, manager, registry.store, requireActiveAdmin)
 }
 
 // testRunnerRoute preserves compatibility for legacy MCP tests and callers;

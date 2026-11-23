@@ -1,4 +1,5 @@
-package rootbroker
+// Package ventagit reads the Venta candidate's local Git identity for root CI provenance.
+package ventagit
 
 import (
 	"context"
@@ -13,10 +14,10 @@ import (
 	"mcpshka/internal/cievidence"
 )
 
-// ventaLocalGitIdentity derives the candidate's sole local branch and source
+// LocalIdentity derives the candidate's sole local branch and source
 // tree using a read-only, credential-free Git process. A caller cannot supply
 // its own remote repository, checked job list, branch, or expected tree.
-func ventaLocalGitIdentity(parent context.Context, repo, commit string) (string, string, error) {
+func LocalIdentity(parent context.Context, repo, commit string) (string, string, error) {
 	if repo != cievidence.VentaRoot || len(commit) != 40 {
 		return "", "", errors.New("external CI project root or commit invalid: HOLD")
 	}
