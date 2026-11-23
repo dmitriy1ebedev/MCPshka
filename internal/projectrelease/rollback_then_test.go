@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mcpshka/internal/projectprofile"
 )
 
 // DIAG-shaped: two binaries restored by one cp, then the service restarted.
@@ -50,6 +52,7 @@ func TestRollbackThenRunsAfterRollback(t *testing.T) {
 		var calls []string
 		w := &worker{
 			root: "/root/repos/diag",
+			ci:   func(string) *projectprofile.CI { return nil },
 			res:  Result{Project: "diag", Commit: commit, Version: "0.7.1", State: "RUNNING"},
 			git: func(_ context.Context, a ...string) ([]byte, error) {
 				switch {

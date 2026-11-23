@@ -85,6 +85,9 @@ type worker struct {
 	run   func(ctx context.Context, s Step, argv []string, env []string) ([]byte, error)
 	sleep func(time.Duration)
 	save  func(Result)
+	// ci reads the project's CI profile (live by default); tests pin it so
+	// the host's own /root/repos tree does not decide their outcome.
+	ci func(root string) *projectprofile.CI
 }
 
 // RunWorker runs as root in its own unit and always leaves a result file.
@@ -173,7 +176,10 @@ func (w *worker) release(ctx context.Context) {
 		w.refuse("REFUSED", err.Error())
 		return
 	}
-	if c := projectprofile.New(policy.Default()).CIFor(w.root); c != nil && c.ExternalOnly {
+	if w.ci == nil {
+		w.ci = projectprofile.New(policy.Default()).CIFor
+	}
+	if c := w.ci(w.root); c != nil && c.ExternalOnly {
 		if err := externalRecipe(recipe); err != nil {
 			w.refuse("REFUSED", err.Error())
 			return

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mcpshka/internal/projectprofile"
 )
 
 // A Lane-shaped recipe: stage, wait for a gate, install, verify; a foreign
@@ -55,6 +57,7 @@ func fakeWorker(t *testing.T, pinned bool, run func(s Step, argv []string) ([]by
 		run:   func(_ context.Context, s Step, argv, _ []string) ([]byte, error) { return run(s, argv) },
 		sleep: func(time.Duration) {},
 		save:  func(Result) {},
+		ci:    func(string) *projectprofile.CI { return nil },
 	}
 }
 
