@@ -17,8 +17,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"mcpshka/internal/repopath"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -262,15 +262,18 @@ type run struct {
 	ID        int64  `json:"id"`
 	CommitSHA string `json:"commit_sha"`
 	HeadSHA   string `json:"head_sha"`
+	Event     string `json:"event"`
+	Ref       string `json:"ref"`
 	Status    string `json:"status"`
 }
 
-// Verdict maps one GitVerse status word.
+// Verdict maps one GitVerse status word. A skipped primary workflow cannot
+// establish CI success, while skipped *jobs* are handled as non-applicable.
 func Verdict(s string) string {
 	switch strings.ToLower(s) {
 	case "success", "completed_success", "passed":
 		return "PASS"
-	case "failure", "failed", "error", "cancelled", "canceled", "timed_out", "skipped_failure":
+	case "failure", "failed", "error", "cancelled", "canceled", "timed_out", "skipped_failure", "skipped":
 		return "FAIL"
 	}
 	return "RUNNING"
@@ -298,7 +301,19 @@ func (c *Client) ReadStatus(ctx context.Context, root, commit string) (Status, e
 	}
 	var latest run
 	for _, r := range listing.WorkflowRuns {
-		if (r.CommitSHA == target || r.HeadSHA == target) && r.ID > latest.ID {
+		if r.CommitSHA != target && r.HeadSHA != target {
+			continue
+		}
+		// This mirror's CI runs on main push or explicit dispatch. A later
+		// workflow_run (e.g. a skipped GitHub-only release publisher) is not
+		// evidence for the primary project validation.
+		if r.Event != "" && r.Event != "push" && r.Event != "workflow_dispatch" {
+			continue
+		}
+		if r.Ref != "" && r.Ref != "refs/heads/main" && r.Ref != "main" {
+			continue
+		}
+		if r.ID > latest.ID {
 			latest = r
 		}
 	}
@@ -317,8 +332,15 @@ func (c *Client) ReadStatus(ctx context.Context, root, commit string) (Status, e
 	if _, err := c.call(ctx, http.MethodGet, "/repos/"+Owner+"/"+name+"/actions/runs/"+strconv.FormatInt(latest.ID, 10)+"/jobs", nil, &jobs); err == nil && len(jobs.Jobs) > 0 {
 		st.Jobs = map[string]string{}
 		state := "PASS"
+		applicable := 0
 		for _, j := range jobs.Jobs {
 			st.Jobs[j.Name] = j.Status
+			// GitVerse skips non-applicable HA/HACS jobs without invalidating
+			// successful native tests. Skips must never keep CI RUNNING.
+			if strings.EqualFold(j.Status, "skipped") {
+				continue
+			}
+			applicable++
 			switch Verdict(j.Status) {
 			case "FAIL":
 				state = "FAIL"
@@ -337,7 +359,12 @@ func (c *Client) ReadStatus(ctx context.Context, root, commit string) (Status, e
 				}
 			}
 		}
-		st.State = state
+		if applicable == 0 {
+			st.State = "FAIL"
+			st.Next = "all GitVerse CI jobs skipped: no applicable verification"
+		} else {
+			st.State = state
+		}
 	}
 	if st.State == "FAIL" && len(st.Failures) > 0 {
 		st.Infra = true
