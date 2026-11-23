@@ -29,6 +29,7 @@ func TestJobArtifactGCToolPreviewAndApprovalGuard(t *testing.T) {
 	manager.SetReapReferences(func() (map[string]bool, error) {
 		return map[string]bool{}, nil
 	})
+	manager.SetLeaseGuard(func(string, string) error { return nil })
 	client := mcp.NewClient(&mcp.Implementation{Name: "artifact-gc-test", Version: "1"}, nil)
 	st, ct := mcp.NewInMemoryTransports()
 	ss, err := server.Connect(ctx, st, nil)

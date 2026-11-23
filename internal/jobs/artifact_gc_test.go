@@ -39,6 +39,7 @@ func TestArtifactGCPreviewThenApplyPreservesReceipts(t *testing.T) {
 	workflow := gcFixture(t, m, work, "workflow-"+strings.Repeat("a", 32), Done, 90, "go-build600")
 	referenced := gcFixture(t, m, work, "gc-referenced", Done, 90, "go-build700")
 	m.SetReapReferences(func() (map[string]bool, error) { return map[string]bool{"gc-referenced": true}, nil })
+	m.SetLeaseGuard(func(string, string) error { return nil })
 	preview, err := m.ArtifactGC(time.Now().UTC(), false, "")
 	if err != nil || preview.Eligible != 2 || preview.Deleted != 0 || preview.PlanSHA256 == "" {
 		t.Fatalf("unsafe preview: %+v %v", preview, err)
@@ -81,6 +82,8 @@ func TestArtifactGCPreviewThenApplyPreservesReceipts(t *testing.T) {
 
 func TestArtifactGCRefusesSymlinksAndHardlinks(t *testing.T) {
 	m, work := testManager(t)
+	m.SetReapReferences(func() (map[string]bool, error) { return map[string]bool{}, nil })
+	m.SetLeaseGuard(func(string, string) error { return nil })
 	external := t.TempDir()
 	evil := gcFixture(t, m, work, "gc-symlink", Done, 45, "go-build800")
 	if err := os.RemoveAll(evil); err != nil {
@@ -131,5 +134,28 @@ func TestArtifactGCFailClosedOnUnavailableAuthorityAndHeldLease(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestArtifactGCWithoutAuthoritiesFailsClosed(t *testing.T) {
+	m, work := testManager(t)
+	build := gcFixture(t, m, work, "gc-unconfigured", Done, 60, "go-build1900")
+	now := time.Now().UTC()
+	preview, err := m.ArtifactGC(now, false, "")
+	if err != nil || preview.State != "HOLD" || preview.Eligible != 0 {
+		t.Fatalf("missing references must fail closed: %+v %v", preview, err)
+	}
+	m.SetReapReferences(func() (map[string]bool, error) { return nil, nil })
+	preview, err = m.ArtifactGC(now, false, "")
+	if err != nil || preview.State != "HOLD" {
+		t.Fatalf("nil references must fail closed: %+v %v", preview, err)
+	}
+	m.SetReapReferences(func() (map[string]bool, error) { return map[string]bool{}, nil })
+	preview, err = m.ArtifactGC(now, false, "")
+	if err != nil || preview.State != "HOLD" || preview.Reason != "project lease authority not configured" {
+		t.Fatalf("missing lease guard must fail closed: %+v %v", preview, err)
+	}
+	if _, err := os.Stat(build); err != nil {
+		t.Fatal("gc touched tree without authorities:", err)
 	}
 }

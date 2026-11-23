@@ -7,11 +7,9 @@ import (
 	"fmt"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/brokerclient"
-	"mcpshka/internal/failure"
 	"mcpshka/internal/issues"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/tools/execroute"
-	"path/filepath"
 	"strings"
 	"time"
 )
@@ -334,21 +332,8 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 	registerJobArtifactGC(registry, manager)
 }
 
-// testRunnerRoute keeps one route for tests (MCP-150): exec_start go test ran
-// on the live tree with the generic budget, outside the test history and the
-// heavy queue's test limits, duplicating project_test packages/run.
+// testRunnerRoute preserves compatibility for legacy MCP tests and callers;
+// the bounded admission policy lives in its own execroute module.
 func testRunnerRoute(command string, args []string, workdir string) error {
-	base := filepath.Base(command)
-	isTest := len(args) > 0 && (base == "go" && args[0] == "test" ||
-		(base == "npm" || base == "pnpm" || base == "yarn") && args[0] == "test" ||
-		base == "python3" && len(args) > 1 && args[0] == "-m" && args[1] == "pytest") ||
-		base == "pytest"
-	if !isTest {
-		return nil
-	}
-	e := failure.NewHold(failure.PolicyDenied, "TEST_ROUTE_PROJECT_TEST", "mcpserver.exec_start",
-		"tests run through project_test (packages and run select a subset; no arguments run the project profile), not exec_start", nil)
-	e.NoEffect = true
-	e.NextSafeAction = failure.Action{Tool: "project_test", Arguments: map[string]any{"path": workdir}}
-	return e
+	return execroute.TestRunnerRoute(command, args, workdir)
 }

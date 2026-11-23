@@ -67,19 +67,23 @@ func (m *Manager) ArtifactGC(now time.Time, apply bool, expectedPlan string) (Ar
 	m.mu.RLock()
 	references := m.reapReferences
 	m.mu.RUnlock()
-	refs := map[string]bool{}
-	if references != nil {
-		live, err := references()
-		if err != nil {
-			out.State, out.Reason = "HOLD", "lease/job reference authority unavailable"
-			return out, nil
-		}
-		if live != nil {
-			refs = live
-		}
+	// The reaper may tick before the workflow coordinator installs its
+	// authoritative reference provider; missing authority must fail closed.
+	if references == nil {
+		out.State, out.Reason = "HOLD", "lease/job reference authority not configured"
+		return out, nil
+	}
+	refs, err := references()
+	if err != nil || refs == nil {
+		out.State, out.Reason = "HOLD", "lease/job reference authority unavailable"
+		return out, nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.leaseGuard == nil {
+		out.State, out.Reason = "HOLD", "project lease authority not configured"
+		return out, nil
+	}
 
 	ids := make([]string, 0, len(m.jobs))
 	for id := range m.jobs {
