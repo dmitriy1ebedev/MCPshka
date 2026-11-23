@@ -1,7 +1,6 @@
 package mcpserver
 
 import (
-	"mcpshka/internal/tools/execroute"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +10,7 @@ import (
 	"mcpshka/internal/failure"
 	"mcpshka/internal/issues"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/tools/execroute"
 	"path/filepath"
 	"strings"
 	"time"
@@ -331,6 +331,7 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 		out, err := manager.Cancel(in.JobID)
 		return nil, out, err
 	})
+	registerJobArtifactGC(registry, manager)
 }
 
 // testRunnerRoute keeps one route for tests (MCP-150): exec_start go test ran
