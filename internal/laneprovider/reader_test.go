@@ -12,6 +12,25 @@ import (
 	"time"
 )
 
+func TestMCP240NativeRouterReaderOnlyPureReadVerbs(t *testing.T) {
+	seen:=map[string]int{}
+	reader:=&Reader{call:func(_ context.Context,operation string, params map[string]any)(json.RawMessage,error) {
+		if len(params)!=0 {t.Fatal("read-only router unexpectedly received params",operation,params)}
+		seen[operation]++
+		return json.RawMessage(`{"ok":true,"actual_mutation":false,"result":{"driver":"be900"}}`),nil
+	}}
+	for _,operation:=range []string{"lane.router.status","lane.router.wifi","lane.router.clients","lane.router.history"} {
+		if !ReadOperations[operation] {t.Fatal("required read op not allowed",operation)}
+		out,err:=reader.Read(context.Background(),operation,nil)
+		if err!=nil || !strings.Contains(string(out),`"actual_mutation":false`) {t.Fatal(operation,err,string(out))}
+	}
+	for _,operation:=range []string{"lane.router.apply","lane.router.plan","lane.router.snapshot","lane.router.wifiwatch","lane.router.rollback","lane.router.device-ip"} {
+		if _,err:=reader.Read(context.Background(),operation,nil);err==nil ||
+			!strings.Contains(err.Error(),"LANE_READ_FORBIDDEN") {t.Fatal("unsafe router op was not fenced",operation,err)}
+	}
+	if len(seen)!=4 {t.Fatal("not all safe read ops were routed exactly once",seen)}
+}
+
 func TestReaderRefusesNonReadOperations(t *testing.T) {
 	r := &Reader{call: func(context.Context, string, map[string]any) (json.RawMessage, error) {
 		t.Fatal("forbidden operation reached the socket")
