@@ -146,6 +146,17 @@ func Step(ctx context.Context, env Env, in IntegrationShipInput, call Call) (Int
 		in.ID = "ship-" + in.Commit[:12]
 	}
 	out := IntegrationShipResult{Commit: in.Commit, ItemID: in.ID}
+	// MCP-269: the provider CI and sealed root evidence are currently pinned
+	// to the MCPshka repository. Never query its CI for another project's
+	// commit or report a cross-project CI_PUBLISHED as if it were valid.
+	// The offline module evidence route remains available for supported Go
+	// projects, subject to its own root-gated approval and tests.
+	if in.Path != "/root/repos/mcpshka" && in.Evidence != "module" {
+		out.Stage = "CI_PROVENANCE_UNSUPPORTED"
+		out.Detail = "root-verified provider CI evidence is not configured for this project (MCP-269)"
+		out.NextAction = "add and independently test a trusted per-project provider CI profile before protected integration; do not bypass Face ID or protected main"
+		return out, nil
+	}
 	// The item ID is part of the key: a new item for the same commit (after a
 	// cancel) replayed the old item's worker launch (BUG-20261104-37).
 	key := func(step string) string {

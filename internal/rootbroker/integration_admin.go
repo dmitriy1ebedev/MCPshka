@@ -46,6 +46,12 @@ func validateIntegrationAdmin(args []string) error {
 		if (len(args) != 5 && len(args) != 6) || !recipeRepository.MatchString(args[3]) || filepath.Clean(args[3]) != args[3] || !validHex(args[4], 40) || (len(args) == 6 && !validAttempt(args[5])) {
 			return errors.New("module test preparation requires an immediate repository, commit and optional attempt 1-9")
 		}
+		// MCP-269: cievidence currently authenticates only the immutable
+		// MCPshka GitHub/GitVerse check sets. A different source repository
+		// MUST NOT inherit that evidence or start a networked prepare unit.
+		if args[0] != "integration-test-prepare" && args[0] != "release-build-prepare" && args[3] != "/root/repos/mcpshka" {
+			return errors.New("external project provider CI provenance unsupported: MCP-269")
+		}
 		return nil
 	case "integration-approve":
 		if len(args) != 6 || !validHex(args[3], 32) || !validHex(args[4], 32) {

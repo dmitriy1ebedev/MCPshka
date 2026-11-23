@@ -432,7 +432,7 @@ func TestIntegrationShipDrivesCIItself(t *testing.T) {
 	}
 	now := time.Unix(1_800_000_000, 0)
 	env := shipTestEnv(f, &now)
-	in := IntegrationShipInput{Path: "/root/repos/demo", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32), Evidence: "gitverse"}
+	in := IntegrationShipInput{Path: "/root/repos/mcpshka", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32), Evidence: "gitverse"}
 	step := func(want string) IntegrationShipResult {
 		t.Helper()
 		out, err := r.shipStep(context.Background(), env, in)
