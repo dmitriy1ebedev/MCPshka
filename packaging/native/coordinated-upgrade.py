@@ -196,15 +196,20 @@ def rollback_reference():
 def verify_installed(plan):
     # Use the same fixed production verifier as project_verify. Run the exact
     # installed controller as its service account, under the rollback lock.
+    # No MCPSHKA_PRIVILEGED_BROKER: the broker admits only the MainPID of
+    # mcpshka.service, so a runuser child is always reset (MCP-275). As the
+    # unprivileged service user the verifier probes binary versions directly.
     proc = subprocess.run(
         ("/usr/sbin/runuser", "--user", "mcpshka", "--",
          str(TARGETS[0]), "verify-production"),
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         timeout=100, check=False,
-        env={"PATH":"/usr/bin:/bin", "LANG":"C", "LC_ALL":"C",
-             "MCPSHKA_PRIVILEGED_BROKER":"1"})
-    if proc.returncode or len(proc.stdout) > 16384:
-        raise RuntimeError("installed production verifier failed (exit " + str(proc.returncode) + ")")
+        env={"PATH":"/usr/bin:/bin", "LANG":"C", "LC_ALL":"C"})
+    if len(proc.stdout) > 16384:
+        raise RuntimeError("installed production verifier output exceeds limit")
+    if proc.returncode:
+        raise RuntimeError("installed production verifier failed (exit " + str(proc.returncode) +
+                           ")" + failed_checks(proc.stdout))
     report = parse(proc.stdout)
     if (not isinstance(report, dict) or report.get("ok") is not True or
             report.get("installed_version") != plan["version"] or
@@ -214,6 +219,16 @@ def verify_installed(plan):
     if not isinstance(checks, list) or not checks:
         raise ValueError("installed verifier has no check results")
     return [check["name"] for check in checks if check["ok"] is True]
+
+def failed_checks(stdout):
+    # Name failing checks in the journal so a rollback is never silent.
+    try:
+        checks = parse(stdout).get("checks") or []
+        bad = ["%s: %s" % (str(c.get("name"))[:40], str(c.get("detail"))[:160])
+               for c in checks if isinstance(c, dict) and c.get("ok") is not True]
+    except Exception:
+        return ""
+    return ("; failed: " + " | ".join(bad[:6])) if bad else ""
 
 def replace(target, data):
     fd, tmp = tempfile.mkstemp(prefix=".mcpshka-pair-",dir=target.parent)

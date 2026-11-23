@@ -267,6 +267,13 @@ class PairedUpgradeTests(unittest.TestCase):
             self.assertEqual(m.verify_installed(plan), ["healthz"])
             self.assertIn("mcpshka", run.call_args.args[0])
             self.assertEqual(run.call_args.args[0][-1], "verify-production")
+            self.assertNotIn("MCPSHKA_PRIVILEGED_BROKER", run.call_args.kwargs["env"])
+        failing = dict(report, ok=False, checks=[{"name": "installed_version", "ok": False,
+                                                  "detail": "connection reset"}])
+        with mock.patch.object(m.subprocess, "run", return_value=m.subprocess.CompletedProcess(
+                [], 1, json.dumps(failing).encode(), b"")):
+            with self.assertRaisesRegex(RuntimeError, "exit 1.*installed_version: connection reset"):
+                m.verify_installed(plan)
         for bad in (dict(report, ok=False), dict(report, installed_version="0.17.1"),
                     dict(report, rollback_version=None), dict(report, checks=[])):
             with mock.patch.object(m.subprocess, "run", return_value=complete(bad)):
