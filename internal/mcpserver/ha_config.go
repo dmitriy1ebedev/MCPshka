@@ -40,6 +40,17 @@ type HAInventoryInput struct {
 	Limit      int    `json:"limit,omitempty" jsonschema:"rows, default 200, max 500"`
 }
 
+// MCP-241: no key, IP, device secret, HA .storage read or options flow.
+type HAConfigEntriesInput struct {
+	Domain string `json:"domain,omitempty" jsonschema:"optional safe integration domain, such as meross_lan"`
+	Limit int `json:"limit,omitempty" jsonschema:"maximum entry metadata rows; default 100, max 200"`
+}
+
+type HARekeyPreflightInput struct {
+	Domain string `json:"domain" jsonschema:"exact HA integration domain, e.g. meross_lan"`
+	EntryID string `json:"entry_id" jsonschema:"exact existing HA config entry ID; rekey is never started by this read"`
+}
+
 type HAInventoryResult struct {
 	Rows      []haconfig.Row    `json:"rows"`
 	Exports   []haconfig.Export `json:"exports"`
@@ -83,6 +94,22 @@ func registerHAConfig(r *toolRegistry) {
 			return nil, out, err
 		}
 		return nil, out, json.Unmarshal(raw, &out)
+	})
+	addTool(r, &mcp.Tool{
+		Name: "ha_config_entries",
+		Description: "Read-only sanitized Home Assistant integration config-entry inventory. Filter by domain (e.g. meross_lan) to inspect existing entry IDs/states and detect duplicates before an owner-approved rekey. No title, host, key, pairing code, options, .storage or raw responses are exposed; no config/flow mutation.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in HAConfigEntriesInput) (*mcp.CallToolResult, haconfig.ConfigEntryMetadataResult, error) {
+		out, err := haconfig.ReadConfigEntryMetadata(ctx, api, in.Domain, in.Limit)
+		return nil, out, err
+	})
+	addTool(r, &mcp.Tool{
+		Name: "ha_rekey_preflight",
+		Description: "Read-only rekey readiness check for exactly one existing Home Assistant integration entry. HOLD on ambiguous domain, missing target, unknown state or already loaded entry; approval still required and no key, flow or integration config is read or changed.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in HARekeyPreflightInput) (*mcp.CallToolResult, haconfig.ConfigEntryRekeyPreflight, error) {
+		out, err := haconfig.ReadConfigEntryRekeyPreflight(ctx, api, in.Domain, in.EntryID)
+		return nil, out, err
 	})
 	addTool(r, &mcp.Tool{Name: "ha_inventory", Description: "Home Assistant inventory: each entity with its device, integration, area, Zigbee2MQTT origin, entity category and the export entries (HomeKit bridges, Yaha Cloud/Alice) that already include it, plus every export list. Reads registries over HA's WebSocket API and export options through their options flows (aborted, nothing saved). Read-only.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in HAInventoryInput) (*mcp.CallToolResult, HAInventoryResult, error) {
 		inv, err := haconfig.Load(ctx, api)
