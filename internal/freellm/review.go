@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 )
 
 func (c *Conveyor) Decide(ctx context.Context, ids []string, reject string, accept func([]Fix) error) ([]Fix, error) {
@@ -70,14 +71,32 @@ func Brief(dir string) string {
 	if len(all) == 0 {
 		return ""
 	}
-	green, blocked := 0, 0
+	// Only green branches need the owner (fixes_review); blocked cards had no
+	// valid patch from the model and testing ones are still in project_test,
+	// so they are counted apart and never shown as «ждут проверки».
+	green, testing, blocked := 0, 0, 0
 	for _, f := range all {
-		if f.State == "green" {
+		switch f.State {
+		case "green":
 			green++
-		}
-		if f.State == "blocked" || f.State == "testing" || f.State == "dispatching_test" {
+		case "testing", "dispatching_test":
+			testing++
+		case "blocked":
 			blocked++
 		}
 	}
-	return fmt.Sprintf("FreeLLM: зелёных веток %d, ждут проверки %d · fixes_review", green, blocked)
+	var parts []string
+	if green > 0 {
+		parts = append(parts, fmt.Sprintf("ждут проверки %d · fixes_review", green))
+	}
+	if testing > 0 {
+		parts = append(parts, fmt.Sprintf("в тесте %d", testing))
+	}
+	if blocked > 0 {
+		parts = append(parts, fmt.Sprintf("без патча %d", blocked))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "FreeLLM: " + strings.Join(parts, ", ")
 }
