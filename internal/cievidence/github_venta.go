@@ -162,6 +162,12 @@ func FetchVenta(ctx context.Context, h *http.Client, base, token, sourceCommit, 
 		if _, seen := evidence.Checks[run.Name]; seen {
 			continue
 		}
+		// The check name alone is not trusted. An unrelated GitHub App could
+		// publish an identically named success on the same commit. Require
+		// GitHub's first-party Actions App (verified id 15368, slug).
+		if run.App.ID != 15368 || run.App.Slug != "github-actions" {
+			return Evidence{}, fmt.Errorf("%w: CI check issuer is not GitHub Actions", ErrHold)
+		}
 		associated := false
 		for _, associatedPR := range run.PullRequests {
 			if associatedPR.Number == selected.Number &&

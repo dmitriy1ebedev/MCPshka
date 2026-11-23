@@ -126,6 +126,12 @@ func (c client) get(ctx context.Context, path string, out any) error {
 }
 
 type checkRun struct {
+	// GitHub Actions is a trusted first-party GitHub App, not a caller-defined
+	// check-run publisher. Only the Venta-specific gate requires this issuer.
+	App struct {
+		ID   int64  `json:"id"`
+		Slug string `json:"slug"`
+	} `json:"app"`
 	ID           int64  `json:"id"`
 	Name         string `json:"name"`
 	HeadSHA      string `json:"head_sha"`

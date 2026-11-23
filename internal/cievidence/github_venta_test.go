@@ -27,6 +27,7 @@ type ventaEvidenceFixture struct {
 	failingJob       bool
 	wrongAssociation bool
 	wrongHead        bool
+	spoofedCheckApp  bool
 	duplicatePR      bool
 }
 
@@ -88,8 +89,13 @@ func (f ventaEvidenceFixture) server(t *testing.T) *httptest.Server {
 				if f.wrongAssociation && i == 0 {
 					number = 99
 				}
+				appID, appSlug := int64(15368), "github-actions"
+				if f.spoofedCheckApp && i == 0 {
+					appID, appSlug = 11111, "attacker-app"
+				}
 				checks = append(checks, map[string]any{
 					"id": 100 + i, "name": name, "head_sha": sha, "status": "completed",
+					"app":        map[string]any{"id": appID, "slug": appSlug},
 					"conclusion": conclusion,
 					"pull_requests": []any{map[string]any{
 						"number": number, "base": map[string]any{"sha": ventaMainBase},
@@ -152,6 +158,7 @@ func TestVentaProofFailsClosedOnMissingOrForeignSignals(t *testing.T) {
 		{"failed_latest_check", ventaEvidenceFixture{failingJob: true}},
 		{"unrelated_check_pr", ventaEvidenceFixture{wrongAssociation: true}},
 		{"different_check_head", ventaEvidenceFixture{wrongHead: true}},
+		{"spoofed_github_check_app", ventaEvidenceFixture{spoofedCheckApp: true}},
 		{"ambiguous_pr", ventaEvidenceFixture{duplicatePR: true}},
 	}
 	for _, tt := range cases {
