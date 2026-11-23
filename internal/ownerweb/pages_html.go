@@ -34,7 +34,7 @@ function needLogin(e){if(e&&e.status===401){$('#status').replaceChildren('Нуж
 function gib(b){return b>=1<<30?(b/(1<<30)).toFixed(1)+' ГиБ':(b/(1<<20)).toFixed(0)+' МиБ';}
 `
 
-const pageNav = `<nav><a href="/connections">Подключения</a><a href="/connections/resources">Ресурсы</a><a href="/connections/containers">Контейнеры</a><a href="/connections/code">Код</a><a href="/connections/ide">IDE</a><a href="/connections/runners">Раннеры</a><a href="/connections/issues">Проблемы</a><a href="/connections/memory">Память</a><a href="/connections/plugins">Плагины</a></nav>`
+const pageNav = `<nav><a href="/connections">Подключения</a><a href="/connections/resources">Ресурсы</a><a href="/connections/containers">Контейнеры</a><a href="/connections/code">Код</a><a href="/connections/ide">IDE</a><a href="/connections/runners">Раннеры</a><a href="/connections/live">Вход на сайт</a><a href="/connections/issues">Проблемы</a><a href="/connections/memory">Память</a><a href="/connections/plugins">Плагины</a></nav>`
 
 // ownerPage assembles a page: title, body HTML, page script.
 func ownerPage(title, body, script string) string {
@@ -42,13 +42,20 @@ func ownerPage(title, body, script string) string {
 }
 
 // servePage writes an owner page with a fresh script nonce.
-func servePage(w http.ResponseWriter, r *http.Request, html string) {
+func servePage(w http.ResponseWriter, r *http.Request, html string) { servePageCSP(w, r, html, "") }
+
+// servePageCSP adds one extra CSP directive (e.g. img-src data:).
+func servePageCSP(w http.ResponseWriter, r *http.Request, html, extra string) {
 	if r.Method != http.MethodGet {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
 	nonce := RandomHex(16)
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+	csp := "default-src 'none'; script-src 'nonce-" + nonce + "'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+	if extra != "" {
+		csp += "; " + extra
+	}
+	w.Header().Set("Content-Security-Policy", csp)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = io.WriteString(w, strings.Replace(html, "<script>", "<script nonce=\""+nonce+"\">", 1))

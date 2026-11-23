@@ -31,7 +31,7 @@ func wakeGigaIDE(ctx context.Context, workspace string, run func(context.Context
 		login = login || strings.Contains(lower, "login") || strings.Contains(lower, "sign in") || strings.Contains(lower, "/auth/")
 	}
 	if login {
-		return wakeReport("gigaide", "refused", "LOGIN_NEEDED: владелец один раз входит в GigaIDE через browser_run site=gigaide")
+		return wakeReport("gigaide", "refused", "LOGIN_NEEDED: владелец один раз входит на странице /connections/live?site=gigaide")
 	}
 	if result.State != "done" {
 		return wakeReport("gigaide", "refused", "WORKSPACE_WAKE_UNVERIFIED")

@@ -6,7 +6,14 @@ import (
 )
 
 // ProfileDir is the site's persistent profile.
-func ProfileDir(site string) string { return filepath.Join(StateDir, "profiles", site) }
+// The GigaIDE workspace opens from a GitVerse account, so it shares that
+// profile: one owner login covers both.
+func ProfileDir(site string) string {
+	if site != "gigaide" && site == OperatorSite("gigaide") {
+		site = "gitverse.ru"
+	}
+	return filepath.Join(StateDir, "profiles", site)
+}
 
 // ShotPath is a run's screenshot.
 func ShotPath(id string) string { return filepath.Join(StateDir, "shots", id+".png") }

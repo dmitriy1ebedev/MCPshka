@@ -21,7 +21,7 @@ var oversized = map[string]int{
 	"internal/executor/release_cleanup.go":            794,
 	"internal/controlplane/controlplane.go":           777,
 	"internal/projectlease/root_sealed_retirement.go": 766,
-	"internal/browser/browser.go":                     742,
+	"internal/browser/browser.go":                     704,
 	"internal/deploy/deploy.go":                       743,
 	"internal/systemdsvc/service.go":                  732,
 	"internal/roadmaprun/run.go":                      724,

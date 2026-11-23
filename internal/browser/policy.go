@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"encoding/json"
 	"net"
 	"net/netip"
 	"net/url"
@@ -55,4 +56,44 @@ func authURL(raw string) bool {
 		return false
 	}
 	return strings.HasPrefix(u.Path, "/auth/authorize") || strings.HasPrefix(u.Path, "/auth/login")
+}
+
+// CDP decisions are sent without waiting inside the read loop. Chromium holds
+// each request until this check, including server redirects and script navigation.
+func (b *cdp) routeRequest(raw json.RawMessage) {
+	var r struct {
+		RequestID    string `json:"requestId"`
+		ResourceType string `json:"resourceType"`
+		Request      struct {
+			URL string `json:"url"`
+		} `json:"request"`
+	}
+	if json.Unmarshal(raw, &r) != nil {
+		return
+	}
+	method := "Fetch.continueRequest"
+	params := map[string]any{"requestId": r.RequestID}
+	document := r.ResourceType == "Document" && !(b.free && strings.HasPrefix(r.Request.URL, "https://"))
+	if !requestAllowed(r.Request.URL, b.site, document) {
+		method = "Fetch.failRequest"
+		params["errorReason"] = "BlockedByClient"
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.next++
+	msg, _ := json.Marshal(map[string]any{"id": b.next, "sessionId": b.session, "method": method, "params": params})
+	_, _ = b.w.Write(append(msg, 0))
+}
+func (b *cdp) observeResponse(raw json.RawMessage) {
+	var r struct {
+		Type     string `json:"type"`
+		Response struct {
+			Status int `json:"status"`
+		} `json:"response"`
+	}
+	if json.Unmarshal(raw, &r) == nil && r.Type == "Document" && (r.Response.Status == 401 || r.Response.Status == 403) {
+		b.mu.Lock()
+		b.authRequired = true
+		b.mu.Unlock()
+	}
 }

@@ -397,6 +397,7 @@ func (b *cdp) step(ctx context.Context, spec Spec, st Step, res *Result) StepRes
 type cdp struct {
 	site         string
 	authRequired bool
+	free         bool // live owner page: any https document (SSO hops)
 	cmd          *exec.Cmd
 	w            *os.File
 	r            *bufio.Reader
@@ -700,43 +701,4 @@ func navigationError(raw json.RawMessage) error {
 		return errors.New(r.ErrorText)
 	}
 	return nil
-}
-
-// CDP decisions are sent without waiting inside the read loop. Chromium holds
-// each request until this check, including server redirects and script navigation.
-func (b *cdp) routeRequest(raw json.RawMessage) {
-	var r struct {
-		RequestID    string `json:"requestId"`
-		ResourceType string `json:"resourceType"`
-		Request      struct {
-			URL string `json:"url"`
-		} `json:"request"`
-	}
-	if json.Unmarshal(raw, &r) != nil {
-		return
-	}
-	method := "Fetch.continueRequest"
-	params := map[string]any{"requestId": r.RequestID}
-	if !requestAllowed(r.Request.URL, b.site, r.ResourceType == "Document") {
-		method = "Fetch.failRequest"
-		params["errorReason"] = "BlockedByClient"
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.next++
-	msg, _ := json.Marshal(map[string]any{"id": b.next, "sessionId": b.session, "method": method, "params": params})
-	_, _ = b.w.Write(append(msg, 0))
-}
-func (b *cdp) observeResponse(raw json.RawMessage) {
-	var r struct {
-		Type     string `json:"type"`
-		Response struct {
-			Status int `json:"status"`
-		} `json:"response"`
-	}
-	if json.Unmarshal(raw, &r) == nil && r.Type == "Document" && (r.Response.Status == 401 || r.Response.Status == 403) {
-		b.mu.Lock()
-		b.authRequired = true
-		b.mu.Unlock()
-	}
 }
