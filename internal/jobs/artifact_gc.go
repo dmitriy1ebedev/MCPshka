@@ -20,8 +20,8 @@ import (
 // ArtifactGC keeps authoritative SQLite metadata, stdout/stderr receipts and
 // recovery evidence. It only removes disposable Go compiler scratch trees.
 const (
-	successfulArtifactRetention   = 14 * 24 * time.Hour
-	unsuccessfulArtifactRetention = 30 * 24 * time.Hour
+	successfulArtifactRetention   = 72 * time.Hour
+	unsuccessfulArtifactRetention = 96 * time.Hour
 	maxArtifactGCItems            = 8
 	maxArtifactGCBytes            = 512 << 20
 )

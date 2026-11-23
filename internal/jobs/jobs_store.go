@@ -110,7 +110,7 @@ func (m *Manager) StartReaper(interval, retention time.Duration) func() {
 				m.ReconcileUnknown(16)
 				// MCP-170: reap disposable compiler scratch only. Never erase
 				// authoritative job metadata, stdout/stderr or recovery receipts
-				// in a periodic maintenance sweep. Retention is 14/30 days.
+				// in a periodic maintenance sweep. Retention is 72/96 hours (owner decision 23.11, MCP-274).
 				_, _ = m.ArtifactGC(now, true, "")
 				_ = m.maintainGoCache(context.Background())
 			case <-stop:

@@ -31,10 +31,10 @@ func gcFixture(t *testing.T, m *Manager, work, id string, state State, days int,
 
 func TestArtifactGCPreviewThenApplyPreservesReceipts(t *testing.T) {
 	m, work := testManager(t)
-	eligible := gcFixture(t, m, work, "gc-done-old", Done, 16, "go-build100")
-	failedOld := gcFixture(t, m, work, "gc-failed-old", TimedOut, 32, "go-build200")
-	recent := gcFixture(t, m, work, "gc-done-recent", Done, 3, "go-build300")
-	failYoung := gcFixture(t, m, work, "gc-failed-young", Failed, 20, "go-build400")
+	eligible := gcFixture(t, m, work, "gc-done-old", Done, 4, "go-build100")
+	failedOld := gcFixture(t, m, work, "gc-failed-old", TimedOut, 5, "go-build200")
+	recent := gcFixture(t, m, work, "gc-done-recent", Done, 2, "go-build300")
+	failYoung := gcFixture(t, m, work, "gc-failed-young", Failed, 3, "go-build400")
 	unknown := gcFixture(t, m, work, "gc-unknown-old", Unknown, 90, "go-build500")
 	workflow := gcFixture(t, m, work, "workflow-"+strings.Repeat("a", 32), Done, 90, "go-build600")
 	referenced := gcFixture(t, m, work, "gc-referenced", Done, 90, "go-build700")

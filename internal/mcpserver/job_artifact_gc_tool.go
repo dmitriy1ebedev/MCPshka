@@ -21,7 +21,7 @@ func registerJobArtifactGC(r *toolRegistry, manager *jobs.Manager) {
 	destructive := true
 	addTool(r, &mcp.Tool{
 		Name:        "job_artifact_gc_preview",
-		Description: "Read-only, bounded SHA-pinned inventory of reproducible compiler scratch under terminal MCPshka jobs. Keeps SQLite receipts, logs, unknown/leased/referenced workflows; 14 days successful, 30 days unsuccessful.",
+		Description: "Read-only, bounded SHA-pinned inventory of reproducible compiler scratch under terminal MCPshka jobs. Keeps SQLite receipts, logs, unknown/leased/referenced workflows; 72 hours successful, 96 hours unsuccessful.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in EmptyInput) (*mcp.CallToolResult, jobs.ArtifactGCReport, error) {
 		result, err := manager.ArtifactGC(time.Now().UTC(), false, "")
