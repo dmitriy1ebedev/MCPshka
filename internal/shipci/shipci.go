@@ -97,6 +97,10 @@ func (g Gate) GitHub(ctx context.Context) (stage, detail, next string) {
 	switch {
 	case Str(st, "state") == "observed_pass":
 		return "", "", ""
+	case Str(st, "state") == "observed_fail" && Str(st, "diagnosis", "code") == "CI_ACCOUNT_BLOCKED":
+		// S5.DIAGCI: GitHub refused the jobs before any runner; no commit
+		// fixes that, so say so instead of «fix the failure».
+		return "CI_ACCOUNT_BLOCKED", "GitHub rejected every job before a runner: Actions minutes/billing of the account", "restore GitHub Actions minutes, or ship with evidence=module (sealed test on H96)"
 	case Str(st, "state") == "observed_fail":
 		return "CI_FAILED", "GitHub checks failed for this commit", "fix the failure, commit, then integration_ship with the new commit"
 	case Str(st, "code") == "no_run_for_commit":

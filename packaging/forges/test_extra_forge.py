@@ -66,6 +66,16 @@ class GitHubStatus(unittest.TestCase):
             out = run(ef.status_github, C, "t")[1]
         self.assertEqual((out["state"], out["code"]), ("HOLD", "no_run_for_commit"))
 
+    def test_jobs_rejected_before_a_runner_are_an_account_block(self):
+        bad = {"path": ".github/workflows/cloud.yml", "conclusion": "failure", "id": 9}
+        rejected = {"jobs": [{"conclusion": "failure", "steps": [], "runner_name": None}] * 3}
+        ran = {"jobs": [{"conclusion": "failure", "steps": [{"name": "test"}], "runner_name": "GitHub Actions 1"}]}
+        for jobs, code in ((rejected, "CI_ACCOUNT_BLOCKED"), (ran, "CI_TEST_FAILED")):
+            with mock.patch.object(ef, "api_get", side_effect=[self.runs(bad), jobs]):
+                out = run(ef.status_github, C, "t")[1]
+            self.assertEqual(out["state"], "observed_fail")
+            self.assertEqual(out["diagnosis"]["code"], code)
+
     def test_newest_run_decides(self):
         old = {"path": ".github/workflows/cloud.yml", "conclusion": "cancelled", "id": 1}
         new = {"path": ".github/workflows/cloud.yml", "conclusion": "success", "id": 2}

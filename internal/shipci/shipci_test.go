@@ -123,3 +123,16 @@ func TestLeaseHeldIsItsOwnStage(t *testing.T) {
 		t.Fatalf("held lease: %q %q %q %v", ev, stage, next, calls)
 	}
 }
+
+func TestGitHubAccountBlockIsNotACodeFailure(t *testing.T) {
+	var calls []string
+	blocked := map[string]any{"state": "observed_fail", "diagnosis": map[string]any{"code": "CI_ACCOUNT_BLOCKED"}}
+	stage, _, next := fake(map[string]map[string]any{"github/status": blocked}, &calls).GitHub(context.Background())
+	if stage != "CI_ACCOUNT_BLOCKED" || !strings.Contains(next, "evidence=module") {
+		t.Fatalf("account block: %q %q", stage, next)
+	}
+	stage, _, _ = fake(map[string]map[string]any{"github/status": {"state": "observed_fail"}}, &calls).GitHub(context.Background())
+	if stage != "CI_FAILED" {
+		t.Fatalf("code failure: %q", stage)
+	}
+}

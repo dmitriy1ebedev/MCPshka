@@ -254,8 +254,24 @@ def status_github(commit, value):
     failed = [x for x in newest.values() if x["status"] == "completed" and x["conclusion"] not in ("success", "skipped", "neutral")]
     passed = all(w in newest and newest[w]["status"] == "completed" and newest[w]["conclusion"] == "success" for w in REQUIRED["github"])
     result = "observed_fail" if failed else "observed_pass" if passed else "HOLD"
-    emit("github", state=result, runs=seen, commit=commit, **({"code": "pending"} if result == "HOLD" else {}))
+    extra = {"code": "pending"} if result == "HOLD" else {}
+    if failed:
+        extra["diagnosis"] = github_rejection(failed[0]["run"], value)
+    emit("github", state=result, runs=seen, commit=commit, **extra)
     return 0
+
+
+def github_rejection(run, value):
+    """S5.DIAGCI: jobs that failed with no step and no runner never ran — the
+    account refused them (Actions minutes or billing of a private repo, 23.11)
+    — which no new commit fixes; a job with steps failed in the code."""
+    try:
+        jobs = api_get("github", "/actions/runs/%s/jobs?per_page=50" % int(run), value).get("jobs", [])
+    except Exception:
+        jobs = []
+    if jobs and all(not j.get("steps") and not j.get("runner_name") and j.get("conclusion") == "failure" for j in jobs):
+        return {"code": "CI_ACCOUNT_BLOCKED", "reason": "GitHub rejected every job before a runner (0 steps): Actions minutes/billing of the account; rerunning or a new commit does not help", "jobs": len(jobs)}
+    return {"code": "CI_TEST_FAILED", "reason": "jobs ran and failed: read their logs", "jobs": len(jobs)}
 
 
 def main(argv=None):
