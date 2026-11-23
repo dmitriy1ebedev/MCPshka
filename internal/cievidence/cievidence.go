@@ -39,13 +39,16 @@ type Evidence struct {
 	Schema      string                `json:"schema"`
 	// Provider is empty for GitHub (sealed before providers existed) or
 	// "gitverse"; it selects the repository and required check set.
-	Provider   string            `json:"provider,omitempty"`
-	Repository string            `json:"repository"`
-	HeadSHA    string            `json:"head_sha"`
-	Tree       string            `json:"tree"`
-	BaseSHA    string            `json:"base_sha"`
-	Checks     map[string]string `json:"checks"`
-	CheckedAt  time.Time         `json:"checked_at"`
+	Provider   string `json:"provider,omitempty"`
+	Repository string `json:"repository"`
+	HeadSHA    string `json:"head_sha"`
+	// External-project evidence binds remote code to this exact local source.
+	SourceSHA   string            `json:"source_sha,omitempty"`
+	PullRequest int               `json:"pull_request,omitempty"`
+	Tree        string            `json:"tree"`
+	BaseSHA     string            `json:"base_sha"`
+	Checks      map[string]string `json:"checks"`
+	CheckedAt   time.Time         `json:"checked_at"`
 }
 
 // Verify accepts only a complete, all-success record for this commit and tree.
@@ -57,6 +60,27 @@ func (e Evidence) Verify(commit, tree string) error {
 		return e.Distributed.Verify(e.Distributed.Plan)
 	}
 	if e.Distributed != nil {
+		return ErrHold
+	}
+	if e.Provider == VentaProvider {
+		// Root fetched authenticated GitHub PR checks for a different commit
+		// object whose complete Git tree equals the pinned local source tree.
+		if e.Schema != Schema || e.Repository != VentaRepository ||
+			e.SourceSHA != commit || !sha.MatchString(commit) ||
+			!sha.MatchString(e.HeadSHA) || !sha.MatchString(tree) ||
+			e.Tree != tree || !sha.MatchString(e.BaseSHA) ||
+			e.PullRequest < 1 || e.CheckedAt.IsZero() ||
+			len(e.Checks) != len(VentaRequiredChecks) {
+			return ErrHold
+		}
+		for _, name := range VentaRequiredChecks {
+			if e.Checks[name] != "success" {
+				return fmt.Errorf("%w: %s=%q", ErrHold, name, e.Checks[name])
+			}
+		}
+		return nil
+	}
+	if e.SourceSHA != "" || e.PullRequest != 0 {
 		return ErrHold
 	}
 	if (e.Provider != "" && e.Provider != GitVerseProvider) || e.Schema != Schema || e.Repository != e.repository() || !sha.MatchString(commit) || !sha.MatchString(tree) ||
@@ -102,13 +126,20 @@ func (c client) get(ctx context.Context, path string, out any) error {
 }
 
 type checkRun struct {
+	// GitHub Actions is a trusted first-party GitHub App, not a caller-defined
+	// check-run publisher. Only the Venta-specific gate requires this issuer.
+	App struct {
+		ID   int64  `json:"id"`
+		Slug string `json:"slug"`
+	} `json:"app"`
 	ID           int64  `json:"id"`
 	Name         string `json:"name"`
 	HeadSHA      string `json:"head_sha"`
 	Status       string `json:"status"`
 	Conclusion   string `json:"conclusion"`
 	PullRequests []struct {
-		Base struct {
+		Number int `json:"number"`
+		Base   struct {
 			SHA string `json:"sha"`
 		} `json:"base"`
 	} `json:"pull_requests"`

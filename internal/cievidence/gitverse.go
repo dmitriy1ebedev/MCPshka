@@ -30,6 +30,9 @@ var GitVerseRequiredChecks = []string{"release-suite", "snapshot-contracts"}
 
 // required returns the check set the evidence's provider must pass.
 func (e Evidence) required() []string {
+	if e.Provider == VentaProvider {
+		return VentaRequiredChecks
+	}
 	if e.Provider == GitVerseProvider {
 		return GitVerseRequiredChecks
 	}
@@ -37,6 +40,9 @@ func (e Evidence) required() []string {
 }
 
 func (e Evidence) repository() string {
+	if e.Provider == VentaProvider {
+		return VentaRepository
+	}
 	if e.Provider == GitVerseProvider {
 		return GitVerseRepository
 	}

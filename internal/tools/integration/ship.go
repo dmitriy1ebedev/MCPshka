@@ -151,7 +151,8 @@ func Step(ctx context.Context, env Env, in IntegrationShipInput, call Call) (Int
 	// commit or report a cross-project CI_PUBLISHED as if it were valid.
 	// The offline module evidence route remains available for supported Go
 	// projects, subject to its own root-gated approval and tests.
-	if in.Path != "/root/repos/mcpshka" && in.Evidence != "module" {
+	trustedVentaCI := in.Path == "/root/repos/venta-aw730-homeassistant" && in.Evidence == "ci"
+	if in.Path != "/root/repos/mcpshka" && !trustedVentaCI && in.Evidence != "module" {
 		out.Stage = "CI_PROVENANCE_UNSUPPORTED"
 		out.Detail = "root-verified provider CI evidence is not configured for this project (MCP-269)"
 		out.NextAction = "add and independently test a trusted per-project provider CI profile before protected integration; do not bypass Face ID or protected main"
@@ -202,21 +203,28 @@ func Step(ctx context.Context, env Env, in IntegrationShipInput, call Call) (Int
 	// MCPshka drives CI itself (owner 03.11.2026: «не только ИИ-агенты, но и
 	// сама MCPshka»): with GitVerse evidence it publishes the snapshot, fans
 	// it out to MosHub and GitHub, and waits for the run before sealing.
-	gate := shipci.Gate{Call: call, Commit: in.Commit, Key: key, Bucket: bucket}
-	var stage, detail, next string
-	switch in.Evidence {
-	case "distributed":
-		stage, detail, next = gate.Distributed(ctx)
-	case "ci":
-		stage, detail, next = gate.GitHub(ctx)
-	case "gitverse":
-		stage, detail, next, _ = gate.GitVerse(ctx)
-	case "auto":
-		in.Evidence, stage, detail, next = gate.Auto(ctx)
-	}
-	if stage != "" {
-		out.Stage, out.Detail, out.NextAction = stage, detail, next
-		return out, nil
+	// MCPshka's forge_ci publisher is for the MCPshka repository. For
+	// the explicitly trusted Venta project, the ROOT preparation worker
+	// independently fetches authenticated GitHub PR checks, verifies exact
+	// local/remote source-tree equality and seals that result. Do not call
+	// the MCPshka CI publisher for a foreign source SHA.
+	if !trustedVentaCI {
+		gate := shipci.Gate{Call: call, Commit: in.Commit, Key: key, Bucket: bucket}
+		var stage, detail, next string
+		switch in.Evidence {
+		case "distributed":
+			stage, detail, next = gate.Distributed(ctx)
+		case "ci":
+			stage, detail, next = gate.GitHub(ctx)
+		case "gitverse":
+			stage, detail, next, _ = gate.GitVerse(ctx)
+		case "auto":
+			in.Evidence, stage, detail, next = gate.Auto(ctx)
+		}
+		if stage != "" {
+			out.Stage, out.Detail, out.NextAction = stage, detail, next
+			return out, nil
+		}
 	}
 	prep, err := call(ctx, "integration_test_prepare", map[string]any{"admin_session_id": in.AdminSessionID, "path": in.Path, "commit": in.Commit, "evidence": in.Evidence, "attempt": in.Attempt, "idempotency_key": key("prepare:" + bucket)})
 	if err != nil {
