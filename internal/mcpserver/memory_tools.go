@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -19,6 +20,11 @@ func registerMemory(r *toolRegistry, m *jobs.Manager) {
 		go memory.Night(m.StateDir(), func(line string) { _ = m.AuditLogger().Log(audit.Event{Type: "memory_consolidate", Result: line}) })
 	}
 	addTool(r, &mcp.Tool{Name: "memory_write", Description: "«Запиши в базу …»: one distilled record (decision, lesson, problem, fact, preference, note); «напомни …» is kind=reminder with remind_at. Give questions: 5–10 ways the owner would ask for it. The same title with a new body supersedes the old one and keeps its history; question_sets only adds questions to existing records by source; «забудь …» is forget=<id> (leaves recall, stays in history; erase=true removes it with its index). Requires retry key.", Annotations: &mcp.ToolAnnotations{}}, func(ctx context.Context, _ *mcp.CallToolRequest, in memory.WriteInput) (*mcp.CallToolResult, memory.WriteResult, error) {
+		if in.Optimize != "" || in.OptimizeUndo != "" {
+			if err := memoryFaceID(ctx, in.AdminSessionID); err != nil {
+				return nil, memory.WriteResult{}, err
+			}
+		}
 		out, e := memory.WriteWith(ctx, open, in)
 		return nil, out, e
 	})
@@ -26,4 +32,18 @@ func registerMemory(r *toolRegistry, m *jobs.Manager) {
 		out, e := memory.RecallWith(ctx, open, in)
 		return nil, out, e
 	})
+}
+
+// memoryFaceID: optimize rewrites what the owner's memory answers, so it acts
+// as the owner (reversible, but not without the Face ID window).
+func memoryFaceID(ctx context.Context, id string) error {
+	type view struct {
+		State string `json:"state"`
+	}
+	if owner, err := adminOwner(ctx); err == nil {
+		if s, err := runAdminSession[view](ctx, "status", id, owner); err == nil && s.State == "active" {
+			return nil
+		}
+	}
+	return errors.New("memory optimize acts as the owner: an active Face ID window (admin_session_id) is required")
 }

@@ -68,6 +68,8 @@ func memoryCommand(ctx context.Context, name string, args []string) {
 			project = args[1]
 		}
 		out, err = st.ImportMarkdown(ctx, args[0], project)
+	case "memory-audit":
+		out, err = st.Audit(ctx)
 	case "memory-consolidate":
 		out, err = st.Consolidate(ctx)
 	case "memory-export":
