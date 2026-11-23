@@ -263,3 +263,77 @@ func TestWaitHoldsUntilTerminal(t *testing.T) {
 		t.Fatalf("expired wait must say continue: %+v", st)
 	}
 }
+
+// MCP-272: an unrelated downstream release workflow can finish after the
+// primary validation on the same Git SHA. It must never hide a passing CI run.
+func mcp272CIClient(t *testing.T, runs, jobs, selectedRun string) *Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/actions/runs"):
+			_, _ = w.Write([]byte(runs))
+		case strings.HasSuffix(r.URL.Path, "/runs/"+selectedRun+"/jobs"):
+			_, _ = w.Write([]byte(jobs))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	old := API
+	API = srv.URL
+	t.Cleanup(func() { API = old })
+	return &Client{
+		HTTP:  srv.Client(),
+		Token: func() (string, error) { return "tok", nil },
+		Git: func(_ context.Context, _ string, _ []string, args ...string) ([]byte, error) {
+			if strings.Contains(strings.Join(args, " "), PublishFile) {
+				return nil, errors.New("no publish.json")
+			}
+			return []byte("stub"), nil
+		},
+	}
+}
+
+func TestMCP272SkippedPublisherCannotMaskValidGitVerseCI(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	runs := `{"workflow_runs":[{"id":2190544,"commit_sha":"` + sha + `","event":"workflow_run","ref":"refs/heads/main","status":"skipped"},{"id":2190525,"commit_sha":"` + sha + `","event":"push","ref":"refs/heads/main","status":"success"}]}`
+	jobs := `{"jobs":[{"id":1,"name":"Python tests and repository checks","status":"success"},{"id":2,"name":"HACS / Marketplace validation","status":"skipped"},{"id":3,"name":"Disposable Home Assistant smoke","status":"skipped"}]}`
+	c := mcp272CIClient(t, runs, jobs, "2190525")
+	st, err := c.ReadStatus(context.Background(), "/root/repos/diag", sha)
+	if err != nil || st.RunID != 2190525 || st.State != "PASS" {
+		t.Fatalf("selected skipped downstream run instead of passing validation: %+v, %v", st, err)
+	}
+	if st.Jobs["HACS / Marketplace validation"] != "skipped" {
+		t.Fatalf("missing non-applicable job in evidence: %+v", st.Jobs)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	st, err = c.Wait(ctx, "/root/repos/diag", sha, time.Millisecond)
+	if err != nil || st.State != "PASS" || st.RunID != 2190525 {
+		t.Fatalf("wait must terminate on primary CI success: %+v, %v", st, err)
+	}
+}
+
+func TestMCP272AllSkippedPrimaryGitVerseJobsFailClosed(t *testing.T) {
+	sha := strings.Repeat("b", 40)
+	runs := `{"workflow_runs":[{"id":2190623,"commit_sha":"` + sha + `","event":"push","ref":"refs/heads/main","status":"skipped"}]}`
+	jobs := `{"jobs":[{"id":5,"name":"unit","status":"skipped"},{"id":6,"name":"hassfest","status":"skipped"}]}`
+	c := mcp272CIClient(t, runs, jobs, "2190623")
+	st, err := c.ReadStatus(context.Background(), "/root/repos/diag", sha)
+	if err != nil || st.State != "FAIL" || !strings.Contains(st.Next, "all GitVerse CI jobs skipped") {
+		t.Fatalf("all skipped must not be green or run forever: %+v, %v", st, err)
+	}
+	if Verdict("skipped") != "FAIL" {
+		t.Fatal("a skipped primary workflow is not a passing test")
+	}
+}
+
+func TestMCP272PublisherOnlyCannotSupplyProjectCIEvidence(t *testing.T) {
+	sha := strings.Repeat("c", 40)
+	runs := `{"workflow_runs":[{"id":2190640,"commit_sha":"` + sha + `","event":"workflow_run","ref":"refs/heads/main","status":"skipped"}]}`
+	c := mcp272CIClient(t, runs, `{"jobs":[]}`, "2190640")
+	st, err := c.ReadStatus(context.Background(), "/root/repos/diag", sha)
+	if err != nil || st.State != "NO_RUN" || st.RunID != 0 {
+		t.Fatalf("downstream-only workflow is not project CI: %+v, %v", st, err)
+	}
+}
