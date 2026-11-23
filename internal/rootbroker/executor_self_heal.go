@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"mcpshka/internal/executor"
+	"mcpshka/internal/projectlease"
+	"mcpshka/internal/selfheal"
 	"mcpshka/internal/transientheal"
 )
 
@@ -29,11 +31,7 @@ const (
 )
 
 // SelfHealStalePermitsResult is what one automatic pass did.
-type SelfHealStalePermitsResult struct {
-	Reconciled  int `json:"reconciled"`
-	Skipped     int `json:"skipped"`
-	ResetFailed int `json:"reset_failed"`
-}
+type SelfHealStalePermitsResult = selfheal.Result
 
 var selfHealGate struct {
 	sync.Mutex
@@ -90,7 +88,7 @@ func selfHealStalePermitsWorker() (SelfHealStalePermitsResult, error) {
 	if err != nil {
 		return SelfHealStalePermitsResult{}, err
 	}
-	out := SelfHealStalePermitsResult{Skipped: preview.Skipped, ResetFailed: reset}
+	out := SelfHealStalePermitsResult{Skipped: preview.Skipped, ResetFailed: reset, Leases: projectlease.AutoReleaseDefault(time.Now())}
 	if len(preview.Plan.Permits) == 0 {
 		return out, nil
 	}
