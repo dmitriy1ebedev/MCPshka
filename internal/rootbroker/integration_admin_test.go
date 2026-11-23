@@ -55,6 +55,23 @@ func TestIntegrationAdminRequiresSessionAndFixedIdentities(t *testing.T) {
 	}
 }
 
+func TestCrossProjectProviderEvidenceFailsBeforeLaunchingRootWorker(t *testing.T) {
+	session, owner := strings.Repeat("e", 32), "owner:test"
+	for _, action := range []string{"integration-ci-prepare", "integration-gitverse-prepare", "integration-distributed-prepare"} {
+		args := []string{action, session, owner, "/root/repos/venta-aw730-homeassistant", strings.Repeat("a", 40)}
+		if err := validateIntegrationAdmin(args); err == nil || !strings.Contains(err.Error(), "MCP-269") {
+			t.Fatalf("%s must reject external provider CI before network/root execution, err=%v", action, err)
+		}
+		if _, _, err := integrationAdminServiceArgs(args); err == nil {
+			t.Fatalf("%s must not create a root preparation unit for foreign CI", action)
+		}
+	}
+	module := []string{"integration-test-prepare", session, owner, "/root/repos/other-go-project", strings.Repeat("a", 40)}
+	if err := validateIntegrationAdmin(module); err != nil {
+		t.Fatalf("root-gated module evidence for other Go projects must stay available: %v", err)
+	}
+}
+
 func TestIntegrationAdminUnitsKeepFixedBoundaries(t *testing.T) {
 	session, owner := strings.Repeat("e", 32), "owner:test"
 	unit, prepare, err := integrationAdminServiceArgs([]string{"integration-test-prepare", session, owner, "/root/repos/mcpshka", strings.Repeat("a", 40)})
