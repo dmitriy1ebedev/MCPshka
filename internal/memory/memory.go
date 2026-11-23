@@ -54,6 +54,9 @@ const (
 	maxBody  = 4000
 	maxTags  = 16
 	rrfK     = 4.0 // low k: rank matters more than kind/canon multipliers
+	// canonWeight: the owner's curated rules (CLAUDE/Codex memory files,
+	// canon records) outrank chat extractions that merely mention them.
+	canonWeight = 1.25
 	// Candidates per index before fusion; the reply is cut to Limit.
 	candidates = 50
 )
@@ -519,8 +522,8 @@ SELECT m.*, w.r AS wr, t.r AS tr, s.r AS sr FROM mem m LEFT JOIN w ON w.rid=m.ri
 			why = append(why, fmt.Sprintf("смысл #%d", int(v)))
 		}
 		score *= kindWeight[r.Kind]
-		if r.Canon {
-			score *= 1.1
+		if r.Canon || curated(r.Source) {
+			score *= canonWeight
 			why = append(why, "канон")
 		}
 		if q.Project != "" && strings.EqualFold(q.Project, r.Project) {
@@ -598,4 +601,15 @@ func (s *Store) Count(ctx context.Context) (map[string]int, error) {
 		out[str(r, "origin")] = int(n)
 	}
 	return out, err
+}
+
+// curated: a whole file of the owner's AI memory (feedback, project, user
+// rules) is canon by origin; its checkpoint/log sections (#n) are not.
+func curated(source string) bool {
+	for _, p := range []string{"claude-memory:feedback-", "claude-memory:project-", "claude-memory:user-"} {
+		if strings.HasPrefix(source, p) {
+			return !strings.Contains(source, "#")
+		}
+	}
+	return false
 }

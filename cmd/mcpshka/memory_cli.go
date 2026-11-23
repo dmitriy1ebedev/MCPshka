@@ -51,7 +51,7 @@ func memoryCommand(ctx context.Context, name string, args []string) {
 		return
 	}
 	st, err := memory.OpenExisting(dir)
-	if err == nil && (name == "memory-vectors" || name == "memory-questions" || name == "memory-inbox") {
+	if err == nil && (name == "memory-vectors" || name == "memory-questions" || name == "memory-inbox" || name == "memory-sync" || name == "memory-optimize") {
 		st, err = memory.Open(dir) // schema upgrade before a reindex
 	}
 	if err != nil {
@@ -69,18 +69,26 @@ func memoryCommand(ctx context.Context, name string, args []string) {
 		}
 		out, err = st.ImportMarkdown(ctx, args[0], project)
 	case "memory-sync":
-		// Root session hook: Claude Code/Codex sessions and the Claude memory
-		// files (checkpoint sections older than the newest become archive).
+		// Root session hook: new turns of Claude Code/Codex sessions.
 		roots := args
 		if len(roots) == 0 {
 			roots = []string{"/root/.claude/projects", "/root/.codex/sessions"}
 		}
-		if _, e := st.ImportMarkdown(ctx, "/root/.claude/projects/-/memory", "claude-code"); e != nil {
-			log.Print(e)
-		}
+		// The memory files themselves are imported by memory-import (owner
+		// run, exam-checked): a blind reimport here moved the exam (23.11).
 		out, err = st.SyncSessions(ctx, roots)
 	case "memory-audit":
 		out, err = st.Audit(ctx)
+	case "memory-optimize", "memory-undo":
+		// Root on the box acts as the owner; MCP clients need Face ID.
+		if len(args) != 1 {
+			log.Fatal("usage: mcpshka " + name + " <plan_sha|op>")
+		}
+		if name == "memory-optimize" {
+			out, err = st.Optimize(ctx, args[0])
+		} else {
+			out, err = st.Undo(ctx, args[0])
+		}
 	case "memory-consolidate":
 		out, err = st.Consolidate(ctx)
 	case "memory-export":
