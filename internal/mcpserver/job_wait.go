@@ -80,7 +80,8 @@ func waitJob(ctx context.Context, m *jobs.Manager, id string, seconds int) (JobW
 	initial := s.State
 	timer := time.NewTimer(time.Duration(seconds) * time.Second)
 	defer timer.Stop()
-	ticker := time.NewTicker(100 * time.Millisecond)
+	// Bound polling overhead for long waits without changing the 45 s deadline.
+	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 wait:
 	for seconds > 0 && s.State == initial && (s.State == jobs.Queued || s.State == jobs.Running || s.State == jobs.Cancelling) {
