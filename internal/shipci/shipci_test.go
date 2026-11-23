@@ -136,3 +136,22 @@ func TestGitHubAccountBlockIsNotACodeFailure(t *testing.T) {
 		t.Fatalf("code failure: %q", stage)
 	}
 }
+
+// Three cancellations in a row stop republish/rerun and file one card.
+func TestGitVerseStuckStopsRetries(t *testing.T) {
+	var calls []string
+	c := map[string]any{"status": "cancelled"}
+	g := fake(map[string]map[string]any{
+		"gitverse/status": {"state": "HOLD", "diagnosis": map[string]any{"code": "CI_PLATFORM_CANCELLED"}, "runs": []any{c, c, c}},
+		"github/status":   {"state": "observed_pass"},
+	}, &calls)
+	ev, stage, _, _ := g.Auto(context.Background())
+	seen := strings.Join(calls, ",")
+	if ev != "ci" || stage != "" || strings.Contains(seen, "gitverse/rerun") || strings.Contains(seen, "gitverse/publish") {
+		t.Fatalf("stuck GitVerse must not be rerun, GitHub decides: %q %q %v", ev, stage, calls)
+	}
+	stage, _, _, env := g.GitVerse(context.Background())
+	if stage != "CI_STUCK" || env {
+		t.Fatalf("stage %q env %v", stage, env)
+	}
+}

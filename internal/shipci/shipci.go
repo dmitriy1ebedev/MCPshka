@@ -143,6 +143,15 @@ func (g Gate) GitVerse(ctx context.Context) (stage, detail, next string, envFail
 		}
 		env := failure != nil && Str(failure, "failure_class") != "TEST_FAILURE"
 		return "CI_FAILED", d, "fix the failure, commit, then integration_ship with the new commit (do not rerun the same commit)", env
+	case cancelledStreak(runs) >= stuckAfter:
+		// ROADMAP S5.DIAGCI: GitVerse cancelled 34 runs in a row (17–23.11)
+		// while every poll republished or reran. Three in a row is the site,
+		// not the code: stop touching it, file one card, let GitHub decide.
+		card := "card not filed"
+		if out, err := g.Call(ctx, "issue_create", map[string]any{"title": "GitVerse CI cancels every run of " + short(g.Commit), "priority": "P2", "category": "CI", "force": true, "source": "integration_ship", "body": "GitVerse cancelled the last " + fmt.Sprint(stuckAfter) + " runs of commit " + g.Commit + " in a row; MCPshka stopped republishing and rerunning it. Check the site (runner, quota, private repos) before the next publish.", "idempotency_key": g.Key("ci-stuck-card")}); err == nil {
+			card = "card " + Str(out, "issue", "id")
+		}
+		return "CI_STUCK", "GitVerse cancelled the last " + fmt.Sprint(stuckAfter) + " runs in a row: no more republish/rerun (" + card + ")", "the site is broken, not the code: GitHub evidence, or integration_ship evidence=module after local tests", false
 	case Str(st, "state") == "HOLD" && Str(st, "diagnosis", "code") == "CI_PLATFORM_CANCELLED":
 		// MCP-271: provider cancellation is not a running job or a code
 		// failure. Preserve the root CI gate; Auto may check independent
@@ -167,6 +176,23 @@ func (g Gate) GitVerse(ctx context.Context) (stage, detail, next string, envFail
 		return "CI_RUNNING", "GitVerse CI is running for this commit", again, false
 	}
 }
+
+// stuckAfter identical provider cancellations stop the gate's retries.
+const stuckAfter = 3
+
+// cancelledStreak counts the newest runs (first in the list) cancelled in a row.
+func cancelledStreak(runs []any) int {
+	n := 0
+	for _, r := range runs {
+		if m, _ := r.(map[string]any); Str(m, "status") != "cancelled" {
+			break
+		}
+		n++
+	}
+	return n
+}
+
+func short(sha string) string { return sha[:min(len(sha), 12)] }
 
 // noRunner: every run of the commit still waits for a runner.
 func noRunner(runs []any) bool {
