@@ -32,6 +32,12 @@ func registerCodeRun(r *toolRegistry) {
 }
 
 func (r *toolRegistry) codeRun(ctx context.Context, in CodeRunInput) (CodeRunResult, error) {
+	if in.Async {
+		in.Async = false
+		seconds := min(max(in.TimeoutSeconds, 1), 600) + 30
+		job, err := r.receipts.StartCode(ctx, seconds, func(c context.Context) (any, error) { return r.codeRun(c, in) })
+		return CodeRunResult{Calls: []codemode.Call{}, Result: map[string]any{"job": job.ID, "next": "job_wait, then job_output"}}, err
+	}
 	return codemode.Run(ctx, in, codemode.Host{
 		Store:    codemode.Shared,
 		LLM:      llmgateway.Shared,

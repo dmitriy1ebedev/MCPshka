@@ -29,6 +29,12 @@ func (m *Manager) StartLLM(parent context.Context, run func(context.Context) (an
 }
 
 // StartFixes only orchestrates existing gated tools; checks still use project_test.
+// StartCode runs one async code_run script as a native job (S5.CM.5): it
+// keeps going after the chat that started it is closed.
+func (m *Manager) StartCode(parent context.Context, seconds int, run func(context.Context) (any, error)) (Snapshot, error) {
+	return m.startNative(parent, "mcpshka-code", seconds, run)
+}
+
 func (m *Manager) StartFixes(parent context.Context, run func(context.Context) (any, error)) (Snapshot, error) {
 	return m.startNative(parent, "mcpshka-fixes", 3600, run)
 }
