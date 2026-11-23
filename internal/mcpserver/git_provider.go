@@ -31,7 +31,7 @@ func registerGitProviderTools(r *toolRegistry) {
 		v, e := gitcontrol.Query(ctx, in)
 		return nil, v, e
 	})
-	addTool(r, &mcp.Tool{Name: "git_provider_change", Description: "Owner-approved typed GitHub/GitVerse/MosHub repository creation/update/collaborator with read-back, protected service credentials and idempotency.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, _ *mcp.CallToolRequest, in gitcontrol.ChangeInput) (*mcp.CallToolResult, gitcontrol.ChangeResult, error) {
+	addTool(r, &mcp.Tool{Name: "git_provider_change", Description: "Owner-approved typed GitHub/GitVerse/MosHub repository creation/update/collaborator and genuine public GitHub fork with parent read-back, protected credentials and idempotency.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, _ *mcp.CallToolRequest, in gitcontrol.ChangeInput) (*mcp.CallToolResult, gitcontrol.ChangeResult, error) {
 		v, e := gitcontrol.Change(ctx, in, r.store, gitProviderAdmin, adminOwner)
 		return nil, v, e
 	})

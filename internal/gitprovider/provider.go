@@ -46,16 +46,21 @@ func (e *HTTPError) Is(target error) bool {
 }
 
 type Repository struct {
-	ID            any             `json:"id,omitempty"`
-	Name          string          `json:"name"`
-	FullName      string          `json:"full_name"`
-	HTMLURL       string          `json:"html_url"`
-	CloneURL      string          `json:"clone_url"`
-	Private       bool            `json:"private"`
-	Visibility    string          `json:"visibility"`
-	DefaultBranch string          `json:"default_branch,omitempty"`
-	Archived      bool            `json:"archived,omitempty"`
-	Permissions   map[string]bool `json:"permissions,omitempty"`
+	ID            any               `json:"id,omitempty"`
+	Name          string            `json:"name"`
+	FullName      string            `json:"full_name"`
+	HTMLURL       string            `json:"html_url"`
+	CloneURL      string            `json:"clone_url"`
+	Private       bool              `json:"private"`
+	Visibility    string            `json:"visibility"`
+	DefaultBranch string            `json:"default_branch,omitempty"`
+	Archived      bool              `json:"archived,omitempty"`
+	Permissions   map[string]bool   `json:"permissions,omitempty"`
+	Fork          bool              `json:"fork,omitempty"`
+	Parent        *RepositoryParent `json:"parent,omitempty"`
+}
+type RepositoryParent struct {
+	FullName string `json:"full_name"`
 }
 type Result struct {
 	Provider   Site       `json:"provider"`
@@ -140,6 +145,9 @@ func (c *Client) Capability() Capability {
 	k := Capability{Provider: c.site, Supported: []string{"whoami", "get", "list", "create", "update", "branches", "ci_runs"}}
 	if c.site != MosHub {
 		k.Supported = append(k.Supported, "collaborator")
+	}
+	if c.site == GitHub {
+		k.Supported = append(k.Supported, "fork")
 	}
 	if _, err := c.token(c.site); err == nil {
 		k.CredentialPresent = true
@@ -367,6 +375,93 @@ func (c *Client) Create(ctx context.Context, owner, name, description string, pr
 	}
 	return Result{Provider: c.site, State: "CREATED", Created: true, Repository: verified}, nil
 }
+
+// Fork creates a genuine public GitHub fork, preserving GitHub parent metadata.
+// It never uploads an existing local history and never follows auth redirects.
+// The POST is made at most once; an uncertain result is read back, not retried.
+func (c *Client) Fork(ctx context.Context, parentOwner, parentName, owner, name string) (Result, error) {
+	if c.site != GitHub {
+		return Result{}, ErrUnsupported
+	}
+	if !validSegment(parentOwner) || !validSegment(parentName) || !validSegment(owner) || !validSegment(name) {
+		return Result{}, errors.New("invalid fork repository identity")
+	}
+	login, err := c.WhoAmI(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	if !strings.EqualFold(login, owner) {
+		return Result{}, errors.New("fork destination must be authenticated GitHub owner")
+	}
+	upstream, err := c.Get(ctx, parentOwner, parentName)
+	if err != nil {
+		return Result{}, err
+	}
+	if upstream.Private || !strings.EqualFold(upstream.FullName, parentOwner+"/"+parentName) {
+		return Result{}, errors.New("only a verified public upstream can be forked")
+	}
+	matches := func(r Repository) bool {
+		return strings.EqualFold(r.FullName, owner+"/"+name) &&
+			r.Fork && !r.Private && r.Parent != nil &&
+			strings.EqualFold(r.Parent.FullName, parentOwner+"/"+parentName)
+	}
+	current, err := c.Get(ctx, owner, name)
+	if err == nil {
+		if matches(current) {
+			return Result{Provider: GitHub, State: "ALREADY_FORK", Repository: current}, nil
+		}
+		return Result{}, errors.New("destination exists and is not a verified fork of upstream")
+	}
+	var h *HTTPError
+	// HTTP 301 may be a stale GitHub redirect from an owner-renamed repo.
+	// Do not follow it with credentials; the exact fork POST will decide if
+	// the path is available, followed by independent GET of the new path.
+	if !errors.As(err, &h) || (h.Status != http.StatusNotFound && h.Status != http.StatusMovedPermanently) {
+		return Result{}, err
+	}
+	var submitted Repository
+	route := "/repos/" + url.PathEscape(parentOwner) + "/" + url.PathEscape(parentName) + "/forks"
+	postErr := c.request(ctx, http.MethodPost, route, map[string]any{
+		"name": name, "default_branch_only": false,
+	}, &submitted)
+	if postErr != nil {
+		var rejected *HTTPError
+		if errors.As(postErr, &rejected) &&
+			rejected.Status != http.StatusConflict && rejected.Status != http.StatusUnprocessableEntity {
+			return Result{}, postErr
+		}
+	}
+	// Reconcile a provider timeout, 422 collision or a successful 202 by GET.
+	// A missing or mismatched destination must never be treated as success.
+	for i := 0; i < 12; i++ {
+		found, getErr := c.Get(ctx, owner, name)
+		if getErr == nil {
+			if !matches(found) {
+				return Result{}, errors.New("fork destination is not the expected public parent")
+			}
+			state := "CREATED"
+			if postErr != nil {
+				state = "RECONCILED"
+			}
+			return Result{Provider: GitHub, State: state, Created: postErr == nil,
+				Reconciled: postErr != nil, Repository: found}, nil
+		}
+		var missing *HTTPError
+		if !errors.As(getErr, &missing) ||
+			(missing.Status != http.StatusNotFound && missing.Status != http.StatusMovedPermanently) {
+			return Result{}, fmt.Errorf("%w: fork verification unavailable", ErrUnknownEffect)
+		}
+		if i < 11 {
+			select {
+			case <-ctx.Done():
+				return Result{}, fmt.Errorf("%w: fork verification cancelled", ErrUnknownEffect)
+			case <-time.After(time.Second):
+			}
+		}
+	}
+	return Result{}, fmt.Errorf("%w: GitHub fork not yet verifiable; inspect exact repository before any retry", ErrUnknownEffect)
+}
+
 func (c *Client) Update(ctx context.Context, owner, name string, changes map[string]any) (Result, error) {
 	route, err := repoPath(c.site, owner, name)
 	if err != nil {

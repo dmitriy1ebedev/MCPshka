@@ -27,9 +27,11 @@ type QueryInput struct {
 }
 type ChangeInput struct {
 	Provider       string         `json:"provider" jsonschema:"github, gitverse or moshub."`
-	Action         string         `json:"action" jsonschema:"create, update or collaborator."`
+	Action         string         `json:"action" jsonschema:"create, update, collaborator or fork (GitHub only)."`
 	Owner          string         `json:"owner"`
 	Repo           string         `json:"repo"`
+	ParentOwner    string         `json:"parent_owner,omitempty"`
+	ParentRepo     string         `json:"parent_repo,omitempty"`
 	Description    string         `json:"description,omitempty"`
 	Private        *bool          `json:"private,omitempty"`
 	Changes        map[string]any `json:"changes,omitempty"`
@@ -100,6 +102,10 @@ func Change(ctx context.Context, in ChangeInput, db *idempotency.Store, authenti
 		if in.Private == nil {
 			return ChangeResult{}, errors.New("private must be explicit")
 		}
+	case "fork":
+		if in.Provider != "github" || in.ParentOwner == "" || in.ParentRepo == "" || in.Private == nil || *in.Private {
+			return ChangeResult{}, errors.New("GitHub fork requires upstream parent and explicit public visibility")
+		}
 	case "update":
 		if len(in.Changes) == 0 {
 			return ChangeResult{}, errors.New("update fields required")
@@ -118,6 +124,11 @@ func Change(ctx context.Context, in ChangeInput, db *idempotency.Store, authenti
 	return idempotency.Run(db, "git-provider:"+owner+":"+in.IdempotencyKey, "git_provider_change", in, func() (ChangeResult, error) {
 		result := ChangeResult{Action: in.Action, Provider: in.Provider}
 		switch in.Action {
+		case "fork":
+			repo, e := c.Fork(ctx, in.ParentOwner, in.ParentRepo, in.Owner, in.Repo)
+			result.State = repo.State
+			result.Result = repo
+			return result, e
 		case "create":
 			repo, e := c.Create(ctx, in.Owner, in.Repo, in.Description, *in.Private)
 			result.State = repo.State
