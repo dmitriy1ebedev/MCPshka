@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestNothingToLose(t *testing.T) {
@@ -42,5 +43,12 @@ func TestNothingToLose(t *testing.T) {
 	}
 	if why := NothingToLose(filepath.Join(t.TempDir(), "gone")); why == "" {
 		t.Fatal("an invisible path must not count as nothing to lose")
+	}
+}
+
+func TestAutoReleaseNotesEmptyStore(t *testing.T) {
+	var s *Service
+	if notes := s.AutoReleaseNotes(time.Now()); len(notes) != 0 {
+		t.Fatalf("nil service released: %v", notes)
 	}
 }

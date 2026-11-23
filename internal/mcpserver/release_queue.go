@@ -41,12 +41,12 @@ func registerReleaseQueue(r *toolRegistry, m *jobs.Manager, git *gitops.Service)
 // tidyRelease clears every merged clean worktree and branch nobody holds
 // (gitops.TidyMerged), then packs git.
 func tidyRelease(r *toolRegistry, git *gitops.Service, _ string) []string {
-	notes := git.TidyMerged(releasequeue.Repo, func(dir string) string {
+	notes := append(r.leases.AutoReleaseNotes(time.Now()), git.TidyMerged(releasequeue.Repo, func(dir string) string {
 		if st, err := r.leases.Status(dir); err == nil && st.Held {
 			return st.Owner
 		}
 		return ""
-	})
+	})...)
 	if err := git.Compact(releasequeue.Repo); err != nil {
 		return append(notes, "git gc: "+err.Error())
 	}

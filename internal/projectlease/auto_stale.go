@@ -72,6 +72,17 @@ func (s *Service) AutoReleaseStale(now time.Time, lost func(path string) string)
 	return out
 }
 
+// AutoReleaseNotes is the pass after a finished release (S5.LEASE,
+// 23.11: 0.17.4 left two merged worktrees under leases of sessions dead for
+// hours): it frees what has nothing to lose, so TidyMerged can remove them.
+func (s *Service) AutoReleaseNotes(now time.Time) []string {
+	var notes []string
+	for _, path := range s.AutoReleaseStale(now, NothingToLose).Released {
+		notes = append(notes, "stale lease released: "+path)
+	}
+	return notes
+}
+
 // AutoReleaseDefault is the maintenance pass over the live lease store.
 func AutoReleaseDefault(now time.Time) AutoStaleResult {
 	return New("/var/lib/mcpshka/leases", policy.Default()).AutoReleaseStale(now, NothingToLose)
