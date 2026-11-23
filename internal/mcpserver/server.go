@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"mcpshka/internal/ownerweb"
+	"mcpshka/internal/tools/gitunlock"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -123,7 +124,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerDocTools(registry, manager)
 	registerClientCatalogTool(registry)
 	registerAgentTools(registry, manager)
-	registerGitUnlockTool(registry, manager, leases)
+	gitunlock.Register(registry.install, registry.store, manager, leases)
 	registerRescueTools(registry)
 	registerCodexTools(registry, idempotencyStore)
 	registerCodexIntentTools(registry, manager.Database())

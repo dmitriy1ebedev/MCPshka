@@ -1,4 +1,6 @@
-package mcpserver
+// Package gitunlock removes a stale .git/index.lock as an MCP tool (moved
+// out of mcpserver in 0.18.0, S5.LEAN).
+package gitunlock
 
 import (
 	"context"
@@ -13,8 +15,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"mcpshka/internal/gitops"
+	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/projectlease"
+	"mcpshka/internal/tooldef"
+	"mcpshka/internal/tools/fstools"
 )
 
 // A git process that dies mid-commit leaves .git/index.lock and every later
@@ -125,17 +130,18 @@ func gitUnlock(leases *projectlease.Service, git *gitops.Service, in GitUnlockIn
 	return out, nil
 }
 
-func registerGitUnlockTool(r *toolRegistry, manager *jobs.Manager, leases *projectlease.Service) {
+// Register installs project_git_unlock.
+func Register(add func(tooldef.Def), store *idempotency.Store, manager *jobs.Manager, leases *projectlease.Service) {
 	closed, nonDestructive := false, false
 	git := gitops.New(manager.Policy())
-	addTool(r, &mcp.Tool{
+	add(tooldef.New(&mcp.Tool{
 		Name:        "project_git_unlock",
 		Description: "Remove a stale .git/index.lock left by a git command that died (every commit fails while it exists): only when it is at least 30 minutes old, no git process works in the repository, and the project lease is free or held by you (lease_token).",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in GitUnlockInput) (*mcp.CallToolResult, GitUnlockResult, error) {
-		out, err := runIdempotent(r.store, in.IdempotencyKey, "project_git_unlock", struct{ Path, Token string }{in.Path, holderTokenDigest(in.LeaseToken)}, func() (GitUnlockResult, error) {
+		out, err := idempotency.Run(store, in.IdempotencyKey, "project_git_unlock", struct{ Path, Token string }{in.Path, fstools.HolderTokenDigest(in.LeaseToken)}, func() (GitUnlockResult, error) {
 			return gitUnlock(leases, git, in, time.Now())
 		})
 		return nil, out, err
-	})
+	}))
 }
