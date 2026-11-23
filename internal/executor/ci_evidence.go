@@ -84,9 +84,15 @@ func PrepareCIEvidence(ctx context.Context, bootstrapID, repo, commit string, ev
 			if e != nil || snap != ev.BaseSHA {
 				return nil, fmt.Errorf("GitVerse evidence is not for the snapshot of %s: HOLD", commit)
 			}
-		} else if e := ciTestedTreeMatches(ctx, repo, ev.BaseSHA, commit, strings.TrimSpace(string(tree))); e != nil {
-			return nil, e
+		} else if ev.Provider != cievidence.VentaProvider {
+			if e := ciTestedTreeMatches(ctx, repo, ev.BaseSHA, commit, strings.TrimSpace(string(tree))); e != nil {
+				return nil, e
+			}
 		}
+		// Venta's authenticated provider already verifies the remote PR base
+		// is an ancestor of the tested remote commit and that its tree is
+		// identical to this local source tree. Its GitHub commit identity may
+		// differ from the locally authored source commit.
 		raw, e := json.Marshal(ev)
 		if e != nil || len(raw) > ciEvidenceMaxBytes {
 			return nil, ErrHold

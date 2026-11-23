@@ -49,7 +49,7 @@ func validateIntegrationAdmin(args []string) error {
 		// MCP-269: cievidence currently authenticates only the immutable
 		// MCPshka GitHub/GitVerse check sets. A different source repository
 		// MUST NOT inherit that evidence or start a networked prepare unit.
-		if args[0] != "integration-test-prepare" && args[0] != "release-build-prepare" && args[3] != "/root/repos/mcpshka" {
+		if args[0] != "integration-test-prepare" && args[0] != "release-build-prepare" && args[3] != "/root/repos/mcpshka" && !(args[0] == "integration-ci-prepare" && args[3] == cievidence.VentaRoot) {
 			return errors.New("external project provider CI provenance unsupported: MCP-269")
 		}
 		return nil
@@ -237,7 +237,20 @@ func RunIntegrationAdminWorker(args []string) ([]byte, error) {
 			return nil, executor.Hold(failure.AuthRequired, "CI_CREDENTIAL_UNAVAILABLE", "rootbroker.RunIntegrationAdminWorker", "CI credential unavailable or invalid", err)
 		}
 		h := &http.Client{Timeout: 30 * time.Second}
-		ev, err := cievidence.Fetch(ctx, h, cievidence.APIBase, strings.TrimSpace(string(token)), args[2])
+		var ev cievidence.Evidence
+		if args[1] == cievidence.VentaRoot {
+			// Root verifies the exact local source tree and branch. GitHub is
+			// then queried only in the compiled-in Venta repository.
+			tree, branch, identityErr := ventaLocalGitIdentity(ctx, args[1], args[2])
+			if identityErr != nil {
+				return nil, identityErr
+			}
+			ev, err = cievidence.FetchVenta(ctx, h, cievidence.APIBase,
+				strings.TrimSpace(string(token)), args[2], tree, branch)
+		} else {
+			ev, err = cievidence.Fetch(ctx, h, cievidence.APIBase,
+				strings.TrimSpace(string(token)), args[2])
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, failure.Context(ctx, "rootbroker.RunIntegrationAdminWorker", 720*time.Second, err)

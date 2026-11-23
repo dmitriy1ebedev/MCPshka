@@ -57,14 +57,27 @@ func TestIntegrationAdminRequiresSessionAndFixedIdentities(t *testing.T) {
 
 func TestCrossProjectProviderEvidenceFailsBeforeLaunchingRootWorker(t *testing.T) {
 	session, owner := strings.Repeat("e", 32), "owner:test"
-	for _, action := range []string{"integration-ci-prepare", "integration-gitverse-prepare", "integration-distributed-prepare"} {
-		args := []string{action, session, owner, "/root/repos/venta-aw730-homeassistant", strings.Repeat("a", 40)}
+	for _, action := range []string{"integration-gitverse-prepare", "integration-distributed-prepare"} {
+		args := []string{action, session, owner, cievidence.VentaRoot, strings.Repeat("a", 40)}
 		if err := validateIntegrationAdmin(args); err == nil || !strings.Contains(err.Error(), "MCP-269") {
-			t.Fatalf("%s must reject external provider CI before network/root execution, err=%v", action, err)
+			t.Fatalf("%s must reject unsupported external CI, err=%v", action, err)
 		}
 		if _, _, err := integrationAdminServiceArgs(args); err == nil {
 			t.Fatalf("%s must not create a root preparation unit for foreign CI", action)
 		}
+	}
+	for _, path := range []string{"/root/repos/other-project", "/root/repos/mcpshka-evil"} {
+		args := []string{"integration-ci-prepare", session, owner, path, strings.Repeat("a", 40)}
+		if err := validateIntegrationAdmin(args); err == nil {
+			t.Fatalf("arbitrary external project must be rejected: %s", path)
+		}
+	}
+	trusted := []string{"integration-ci-prepare", session, owner, cievidence.VentaRoot, strings.Repeat("a", 40)}
+	if err := validateIntegrationAdmin(trusted); err != nil {
+		t.Fatalf("compiled-in Venta GitHub project must be allowed to reach root fetch: %v", err)
+	}
+	if _, _, err := integrationAdminServiceArgs(trusted); err != nil {
+		t.Fatalf("trusted provider cannot construct a restricted root worker: %v", err)
 	}
 	module := []string{"integration-test-prepare", session, owner, "/root/repos/other-go-project", strings.Repeat("a", 40)}
 	if err := validateIntegrationAdmin(module); err != nil {
