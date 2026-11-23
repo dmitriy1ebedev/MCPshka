@@ -156,6 +156,15 @@ func (m *Manager) ArtifactGC(now time.Time, apply bool, expectedPlan string) (Ar
 		out.State, out.Reason = "HOLD", "candidate plan changed; preview again"
 		return out, nil
 	}
+	// Keep every destructive path confined to the job storage root even if
+	// another process swaps a checked intermediate directory for a symlink.
+	// Root.RemoveAll refuses traversal outside that directory.
+	storage, err := os.OpenRoot(m.root)
+	if err != nil {
+		out.State, out.Reason = "HOLD", "job storage root unavailable"
+		return out, nil
+	}
+	defer storage.Close()
 	var spent int64
 	for _, item := range out.Items {
 		if out.Deleted >= maxArtifactGCItems || spent+item.Bytes > maxArtifactGCBytes {
@@ -174,7 +183,7 @@ func (m *Manager) ArtifactGC(now time.Time, apply bool, expectedPlan string) (Ar
 			out.Skipped++
 			continue
 		}
-		if err := os.RemoveAll(path); err != nil {
+		if err := storage.RemoveAll(filepath.FromSlash(item.Path)); err != nil {
 			out.Skipped++
 			continue
 		}

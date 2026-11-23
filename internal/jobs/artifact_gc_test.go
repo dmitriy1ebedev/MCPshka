@@ -94,6 +94,14 @@ func TestArtifactGCRefusesSymlinksAndHardlinks(t *testing.T) {
 	if err := os.Link(original, filepath.Join(external, "linked.a")); err != nil {
 		t.Fatal(err)
 	}
+	parentRedirect := gcFixture(t, m, work, "gc-parent-link", Done, 45, "go-build1000")
+	parentTmp := filepath.Dir(parentRedirect)
+	if err := os.RemoveAll(parentTmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(external, parentTmp); err != nil {
+		t.Fatal(err)
+	}
 	preview, err := m.ArtifactGC(time.Now().UTC(), false, "")
 	if err != nil || preview.Eligible != 0 {
 		t.Fatalf("unsafe links shortlisted: %+v %v", preview, err)
