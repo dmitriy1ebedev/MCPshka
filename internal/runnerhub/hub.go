@@ -165,6 +165,7 @@ func (h *Hub) save(s state) error {
 	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 		return err
 	}
+	keepOwner(tmp, h.Dir)
 	return os.Rename(tmp, h.path())
 }
 

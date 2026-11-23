@@ -15,6 +15,7 @@ func (h *Hub) lockDisk() (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	keepOwner(f.Name(), h.Dir)
 	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		f.Close()
 		return nil, err
