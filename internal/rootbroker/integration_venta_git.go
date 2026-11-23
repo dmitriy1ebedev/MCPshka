@@ -3,7 +3,6 @@ package rootbroker
 import (
 	"context"
 	"errors"
-	"os"
 	"os/exec"
 	"os/user"
 	"strconv"
