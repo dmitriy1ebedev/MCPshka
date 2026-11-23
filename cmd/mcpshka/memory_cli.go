@@ -68,6 +68,17 @@ func memoryCommand(ctx context.Context, name string, args []string) {
 			project = args[1]
 		}
 		out, err = st.ImportMarkdown(ctx, args[0], project)
+	case "memory-sync":
+		// Root session hook: Claude Code/Codex sessions and the Claude memory
+		// files (checkpoint sections older than the newest become archive).
+		roots := args
+		if len(roots) == 0 {
+			roots = []string{"/root/.claude/projects", "/root/.codex/sessions"}
+		}
+		if _, e := st.ImportMarkdown(ctx, "/root/.claude/projects/-/memory", "claude-code"); e != nil {
+			log.Print(e)
+		}
+		out, err = st.SyncSessions(ctx, roots)
 	case "memory-audit":
 		out, err = st.Audit(ctx)
 	case "memory-consolidate":

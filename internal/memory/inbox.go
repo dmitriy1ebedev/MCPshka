@@ -219,9 +219,10 @@ const inboxGuide = "выжми: 0–5 записей memory_write (kind decision
 
 // InboxNext returns the oldest pending chunks as hits.
 func (s *Store) InboxNext(ctx context.Context, limit int) ([]Hit, error) {
-	if limit <= 0 || limit > 5 {
+	if limit <= 0 {
 		limit = 2
 	}
+	limit = min(limit, 10) // session chunks are half size: a batch of ten fits one reply
 	rows, err := s.exec(ctx, inboxSchema+fmt.Sprintf("\nSELECT id, title, text, at FROM mem_inbox WHERE state='pending' ORDER BY at, id LIMIT %d;", limit))
 	hits := make([]Hit, 0, len(rows))
 	for _, r := range rows {
