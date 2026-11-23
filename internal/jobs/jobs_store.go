@@ -108,7 +108,10 @@ func (m *Manager) StartReaper(interval, retention time.Duration) func() {
 			select {
 			case now := <-ticker.C:
 				m.ReconcileUnknown(16)
-				_, _ = m.Reap(retention, now)
+				// MCP-170: reap disposable compiler scratch only. Never erase
+				// authoritative job metadata, stdout/stderr or recovery receipts
+				// in a periodic maintenance sweep. Retention is 14/30 days.
+				_, _ = m.ArtifactGC(now, true, "")
 				_ = m.maintainGoCache(context.Background())
 			case <-stop:
 				return
