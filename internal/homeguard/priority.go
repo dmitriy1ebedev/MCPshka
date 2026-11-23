@@ -18,6 +18,10 @@ type weight struct{ cpu, io, quota string } // quota: "300%" or none
 
 var fixed = map[string]weight{
 	"user.slice": {"30", "30", "300%"},
+	// P5.3: all heavy work together (sealed tests, release builds, agents)
+	// never takes the fourth core from the home; weights matter only under
+	// contention, so an idle box still builds on everything.
+	heavyqueue.HeavySlice: {"20", "10", "300%"},
 }
 
 var homeWeight = weight{"1000", "1000", ""}
