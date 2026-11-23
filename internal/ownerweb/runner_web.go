@@ -3,6 +3,7 @@ package ownerweb
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -69,14 +70,14 @@ func runnerRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	runner, err := Runners.Auth(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
 	if err != nil {
-		jsonErr(w, err.Error(), http.StatusUnauthorized)
+		jsonErr(w, err.Error(), refusalStatus(err))
 		return
 	}
 	switch {
 	case action == "poll" && r.Method == http.MethodPost:
 		job, err := Runners.Poll(runner.ID, in.Caps, runnerPollWait)
 		if err != nil {
-			jsonErr(w, err.Error(), http.StatusUnauthorized)
+			jsonErr(w, err.Error(), refusalStatus(err))
 			return
 		}
 		JSON(w, map[string]any{"job": job}, http.StatusOK)
@@ -177,3 +178,13 @@ $('#tok').onclick=async()=>{try{const t=await call('/connections/api/runner-toke
 $('#copy').onclick=async()=>{try{await navigator.clipboard.writeText($('#cmd').textContent);$('#copy').textContent='Скопировано';}catch(e){$('#copy').textContent='Выделите и скопируйте';}};
 load();setInterval(()=>{if(!document.hidden)load();},20000);
 `)
+
+// refusalStatus: 401 only for a refused key; a registry the server cannot
+// read is 503, which the agent waits out instead of exiting (23.11: a
+// root-owned runners.json turned into «key refused» and killed the runner).
+func refusalStatus(err error) int {
+	if errors.Is(err, runnerhub.ErrRefused) {
+		return http.StatusUnauthorized
+	}
+	return http.StatusServiceUnavailable
+}

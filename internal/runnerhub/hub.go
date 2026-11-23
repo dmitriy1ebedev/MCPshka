@@ -328,8 +328,13 @@ func (h *Hub) Auth(key string) (Runner, error) {
 			return r, nil
 		}
 	}
-	return Runner{}, errors.New("runner key unknown or disabled")
+	return Runner{}, ErrRefused
 }
+
+// ErrRefused is the only answer that means «this key will never work»: an
+// unknown or disabled runner. Anything else (an unreadable registry, a full
+// disk) is the server's trouble and must not make the agent give up.
+var ErrRefused = errors.New("runner key unknown or disabled")
 
 // Poll waits up to wait for a job this runner can run and leases it.
 func (h *Hub) Poll(runnerID string, caps map[string]string, wait time.Duration) (*Job, error) {
@@ -342,7 +347,7 @@ func (h *Hub) Poll(runnerID string, caps map[string]string, wait time.Duration) 
 		err := h.update(func(s *state) error {
 			ri := slices.IndexFunc(s.Runners, func(r Runner) bool { return r.ID == runnerID })
 			if ri < 0 || s.Runners[ri].Disabled {
-				return errors.New("runner disabled")
+				return ErrRefused
 			}
 			r := &s.Runners[ri]
 			r.LastSeen, r.Caps = h.Now(), boundedCaps(caps)

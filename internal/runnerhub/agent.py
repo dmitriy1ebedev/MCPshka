@@ -229,20 +229,29 @@ def main():
     key, delay = conf["key"], 5
     ensure_tools()
     log("waiting for jobs at", base, "caps:", " ".join(sorted(k for k in caps() if k not in ("os", "arch", "cpus"))))
-    idle_since = time.monotonic()
+    idle_since, refused = time.monotonic(), 0
     while True:
         if a.idle_exit > 0 and time.monotonic() - idle_since > a.idle_exit * 60:
             log("no jobs for", a.idle_exit, "min: exiting so the workspace can sleep; autostart brings me back")
             return
         try:
             r = api(base, "poll", {"caps": caps()}, key, timeout=70)
-            delay = 5
+            delay, refused = 5, 0
             if r.get("job"):
                 run_job(base, key, r["job"])
                 idle_since = time.monotonic()
         except urllib.error.HTTPError as e:
+            # 401/403 is final only when it persists: a proxy or a server
+            # restart can answer one wrongly, and an exited agent needs the
+            # owner to come back to the workspace.
             if e.code in (401, 403):
-                sys.exit("runner key refused (disabled on «Раннеры»?): delete %s and register again" % conf_path)
+                refused = refused or time.monotonic()
+                if time.monotonic() - refused > 30 * 60:
+                    sys.exit("runner key refused for 30 min (disabled on «Раннеры»?): delete %s and register again" % conf_path)
+                log("poll: key refused, retrying:", e)
+                time.sleep(60)
+                continue
+            refused = 0
             log("poll:", e)
             time.sleep(delay)
             delay = min(delay * 2, 300)
