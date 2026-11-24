@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"errors"
+	"mcpshka/internal/unitfence"
 	"testing"
 	"time"
 )
@@ -71,23 +72,23 @@ func TestRecoveryUnitRejectsNewInvocationAndRequiresAbsenceAfterReboot(t *testin
 	i := *s.Launches[0].Identity
 	stopped := "InvocationID=" + i.InvocationID + "\nControlGroup=\nMainPID=0\nRestart=no\nKillMode=control-group\nActiveState=inactive\nLoadState=loaded\n"
 	absent := "InvocationID=\nControlGroup=\nMainPID=0\nRestart=no\nKillMode=control-group\nActiveState=inactive\nLoadState=not-found\n"
-	if !recoveryUnitSafe(stopped, i, i.BootID) || !recoveryUnitSafe(absent, i, i.BootID) {
+	if !unitfence.RecoveryUnitSafe(stopped, i, i.BootID) || !unitfence.RecoveryUnitSafe(absent, i, i.BootID) {
 		t.Fatal("valid read-only unit proof rejected")
 	}
 	newBoot := "433f15c2-05e7-40dd-855e-d82b4c8d7e70"
-	if recoveryUnitSafe(stopped, i, newBoot) || !recoveryUnitSafe(absent, i, newBoot) {
+	if unitfence.RecoveryUnitSafe(stopped, i, newBoot) || !unitfence.RecoveryUnitSafe(absent, i, newBoot) {
 		t.Fatal("reboot requires absent unit")
 	}
 	i.InvocationID = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
-	if recoveryUnitSafe(stopped, i, i.BootID) || recoveryUnitSafe(absent, i, "garbage") {
+	if unitfence.RecoveryUnitSafe(stopped, i, i.BootID) || unitfence.RecoveryUnitSafe(absent, i, "garbage") {
 		t.Fatal("replacement invocation accepted")
 	}
 	for _, events := range []string{"", "populated 1\n", "populated 0\npopulated 0\n", "populated 0 extra\n"} {
-		if emptyCgroupEvents(events) {
+		if unitfence.EmptyCgroupEvents(events) {
 			t.Fatalf("unsafe cgroup proof: %q", events)
 		}
 	}
-	if !emptyCgroupEvents("populated 0\nfrozen 0\n") {
+	if !unitfence.EmptyCgroupEvents("populated 0\nfrozen 0\n") {
 		t.Fatal("empty cgroup rejected")
 	}
 }

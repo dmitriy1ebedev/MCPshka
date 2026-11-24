@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"mcpshka/internal/statestore"
+	"mcpshka/internal/unitfence"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,11 +147,11 @@ func TestUnitEvidenceRejectsIncarnationAndRestart(t *testing.T) {
 	id := "dddddddddddddddddddddddddddddddd"
 	i := Identity{BootID: "433f15c2-05e7-40dd-855e-d82b4c8d7e7f", InvocationID: "ffffffffffffffffffffffffffffffff", Cgroup: "/system.slice/mcpshka-executor-" + id + ".service", CgroupDevice: 1, CgroupInode: 2, PID: 3, StartTicks: 4}
 	raw := "InvocationID=" + i.InvocationID + "\nControlGroup=" + i.Cgroup + "\nMainPID=3\nRestart=no\nKillMode=control-group\nActiveState=active\nLoadState=loaded\n"
-	if e := verifyUnit(raw, i, false); e != nil {
+	if e := unitfence.VerifyUnit(raw, i, false); e != nil {
 		t.Fatal(e)
 	}
 	for _, bad := range []string{strings.Replace(raw, "Restart=no", "Restart=always", 1), strings.Replace(raw, i.InvocationID, "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", 1), raw + "MainPID=4\n", strings.Replace(raw, "MainPID=3", "MainPID=4", 1), strings.Replace(raw, i.Cgroup, "/system.slice/another.service", 1)} {
-		if e := verifyUnit(bad, i, false); e == nil {
+		if e := unitfence.VerifyUnit(bad, i, false); e == nil {
 			t.Fatalf("unsafe unit evidence accepted: %s", bad)
 		}
 	}
@@ -262,24 +263,24 @@ func TestDeletedCgroupEvidenceRejectsReplacementAndLiveDirectory(t *testing.T) {
 	original := syscall.Stat_t{Dev: 1, Ino: 2, Nlink: 2}
 	deleted := original
 	deleted.Nlink = 2 // kernfs preserves nlink after deletion on target kernel
-	if !verifiedDeletedCgroup(original, deleted, true, true) {
+	if !unitfence.VerifiedDeletedCgroup(original, deleted, true, true) {
 		t.Fatal("pinned deleted cgroup rejected")
 	}
 	live := original
 	replacement := deleted
 	replacement.Ino = 3
-	if verifiedDeletedCgroup(original, live, true, false) || verifiedDeletedCgroup(original, replacement, true, true) || verifiedDeletedCgroup(original, deleted, false, true) {
+	if unitfence.VerifiedDeletedCgroup(original, live, true, false) || unitfence.VerifiedDeletedCgroup(original, replacement, true, true) || unitfence.VerifiedDeletedCgroup(original, deleted, false, true) {
 		t.Fatal("unverified disappearance accepted")
 	}
 }
 
 func TestAbsentUnitEvidenceRejectsReincarnationAndIncompleteEvidence(t *testing.T) {
 	raw := "LoadState=not-found\nActiveState=inactive\nMainPID=0\nInvocationID=\nControlGroup=\nRestart=no\nKillMode=control-group\n"
-	if !absentUnitEvidence(raw) {
+	if !unitfence.AbsentUnitEvidence(raw) {
 		t.Fatal("complete unit GC evidence rejected")
 	}
 	for _, bad := range []string{strings.Replace(raw, "InvocationID=\n", "Unknown=\n", 1), strings.Replace(raw, "ControlGroup=\n", "Unknown=\n", 1), strings.Replace(raw, "MainPID=0", "MainPID=77", 1), strings.Replace(raw, "InvocationID=\n", "InvocationID=abc\n", 1), strings.Replace(raw, "LoadState=not-found", "LoadState=loaded", 1), raw + "MainPID=0\n", strings.Replace(raw, "ControlGroup=\n", "ControlGroup=/system.slice/replacement.service\n", 1)} {
-		if absentUnitEvidence(bad) {
+		if unitfence.AbsentUnitEvidence(bad) {
 			t.Fatal("unsafe disappearance evidence accepted")
 		}
 	}

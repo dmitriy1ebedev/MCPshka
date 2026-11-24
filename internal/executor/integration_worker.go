@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"mcpshka/internal/heavyqueue"
+	"mcpshka/internal/unitfence"
 	"os"
 	"strings"
 	"syscall"
@@ -80,7 +81,7 @@ func IntegrationWorker(ctx context.Context, permit, launch string) error {
 	return ctx.Err()
 }
 func integrationWorkerIdentity(ctx context.Context, launch string) (Identity, error) {
-	unit, err := unitEvidence(ctx, launch)
+	unit, err := unitfence.UnitEvidence(ctx, launch)
 	if err != nil {
 		return Identity{}, ErrHold
 	}
@@ -95,11 +96,11 @@ func integrationWorkerIdentity(ctx context.Context, launch string) (Identity, er
 		}
 		props[k] = v
 	}
-	boot, err := readSmall("/proc/sys/kernel/random/boot_id")
+	boot, err := unitfence.ReadSmall("/proc/sys/kernel/random/boot_id")
 	if err != nil {
 		return Identity{}, ErrHold
 	}
-	ticks, err := processTicks(os.Getpid())
+	ticks, err := unitfence.ProcessTicks(os.Getpid())
 	if err != nil {
 		return Identity{}, ErrHold
 	}
@@ -113,7 +114,7 @@ func integrationWorkerIdentity(ctx context.Context, launch string) (Identity, er
 		return Identity{}, ErrHold
 	}
 	identity := Identity{BootID: strings.TrimSpace(string(boot)), InvocationID: props["InvocationID"], Cgroup: cg, CgroupDevice: uint64(st.Dev), CgroupInode: st.Ino, PID: os.Getpid(), StartTicks: ticks}
-	if !validIdentity(identity) || verifyUnit(unit, identity, false) != nil {
+	if !unitfence.ValidIdentity(identity) || unitfence.VerifyUnit(unit, identity, false) != nil {
 		return Identity{}, ErrHold
 	}
 	return identity, nil

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"mcpshka/internal/heavyqueue"
+	"mcpshka/internal/unitfence"
 	"os"
 	"strings"
 	"time"
@@ -80,7 +81,7 @@ func (c *Controller) readFenceApproval(ctx context.Context, p Pin, id string) (F
 		return FenceApproval{}, nil, err
 	}
 	var r FenceApproval
-	if json.Unmarshal(b, &r) != nil || r.ID != id || r.Pin != p || !idPattern.MatchString(r.LaunchID) || !validIdentity(r.Identity) || !heavyqueue.ExecutorCgroupMatches(r.Identity.Cgroup, r.LaunchID) || r.Authorization == "" || len(r.Authorization) > 256 || strings.ContainsAny(r.Authorization, "\r\n\x00") || r.ApprovedAt.IsZero() || !r.ExpiresAt.After(r.ApprovedAt) || r.ExpiresAt.Sub(r.ApprovedAt) > 15*time.Minute {
+	if json.Unmarshal(b, &r) != nil || r.ID != id || r.Pin != p || !idPattern.MatchString(r.LaunchID) || !unitfence.ValidIdentity(r.Identity) || !heavyqueue.ExecutorCgroupMatches(r.Identity.Cgroup, r.LaunchID) || r.Authorization == "" || len(r.Authorization) > 256 || strings.ContainsAny(r.Authorization, "\r\n\x00") || r.ApprovedAt.IsZero() || !r.ExpiresAt.After(r.ApprovedAt) || r.ExpiresAt.Sub(r.ApprovedAt) > 15*time.Minute {
 		return FenceApproval{}, nil, ErrHold
 	}
 	switch r.State {

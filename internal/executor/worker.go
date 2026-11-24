@@ -7,6 +7,7 @@ import (
 	"io"
 	"mcpshka/internal/budget"
 	"mcpshka/internal/sandboxbind"
+	"mcpshka/internal/unitfence"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -361,7 +362,7 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 	if !ok {
 		return Hold(failure.PolicyDenied, "WORKER_LAUNCH_ABSENT", "executor.Worker", "launch absent from sealed manifest", nil)
 	}
-	unit, e := unitEvidence(ctx, launchID)
+	unit, e := unitfence.UnitEvidence(ctx, launchID)
 	if e != nil {
 		return e
 	}
@@ -376,11 +377,11 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 		}
 		props[k] = v
 	}
-	boot, e := readSmall("/proc/sys/kernel/random/boot_id")
+	boot, e := unitfence.ReadSmall("/proc/sys/kernel/random/boot_id")
 	if e != nil {
 		return e
 	}
-	ticks, e := processTicks(os.Getpid())
+	ticks, e := unitfence.ProcessTicks(os.Getpid())
 	if e != nil {
 		return e
 	}
@@ -394,7 +395,7 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 		return Hold(failure.EvidenceMissing, "WORKER_CGROUP_METADATA_MISSING", "executor.Worker", "worker cgroup metadata unavailable", nil)
 	}
 	identity := Identity{BootID: strings.TrimSpace(string(boot)), InvocationID: props["InvocationID"], Cgroup: cg, CgroupDevice: uint64(st.Dev), CgroupInode: st.Ino, PID: os.Getpid(), StartTicks: ticks}
-	if !validIdentity(identity) || verifyUnit(unit, identity, false) != nil {
+	if !unitfence.ValidIdentity(identity) || unitfence.VerifyUnit(unit, identity, false) != nil {
 		return Hold(failure.FencedUnknown, "WORKER_IDENTITY_UNVERIFIED", "executor.Worker", "worker unit identity unverified", nil)
 	}
 	var heavy *heavyqueue.Ticket
@@ -588,7 +589,7 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 		cmd.Stderr = &out
 		cmd.WaitDelay = 3 * time.Second
 		if e := cmd.Start(); e != nil {
-			status, _ := readSmall("/proc/self/status")
+			status, _ := unitfence.ReadSmall("/proc/self/status")
 			evidence := []string{}
 			for _, line := range strings.Split(string(status), "\n") {
 				if strings.HasPrefix(line, "CapEff:") || strings.HasPrefix(line, "NoNewPrivs:") || strings.HasPrefix(line, "Seccomp:") {

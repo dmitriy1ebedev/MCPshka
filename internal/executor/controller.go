@@ -10,6 +10,7 @@ import (
 	"mcpshka/internal/failure"
 	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/statestore"
+	"mcpshka/internal/unitfence"
 	"os"
 	"regexp"
 	"time"
@@ -24,15 +25,7 @@ type Pin struct {
 	Generation  uint64 `json:"generation"`
 	ExecutionID string `json:"execution_id"`
 }
-type Identity struct {
-	BootID       string `json:"boot_id"`
-	InvocationID string `json:"invocation_id"`
-	Cgroup       string `json:"cgroup"`
-	CgroupDevice uint64 `json:"cgroup_device"`
-	CgroupInode  uint64 `json:"cgroup_inode"`
-	PID          int    `json:"pid"`
-	StartTicks   uint64 `json:"start_ticks"`
-}
+type Identity = unitfence.Identity
 type Launch struct {
 	ID          string    `json:"id"`
 	State       string    `json:"state"`
@@ -131,7 +124,7 @@ func (c *Controller) read(ctx context.Context, p Pin) (Snapshot, []byte, error) 
 				return Snapshot{}, nil, Hold(failure.FencedUnknown, "ABANDONED_STATE_INVALID", "controller.read", "abandoned launch is not fenced", nil)
 			}
 		case "REGISTERED", "FENCED":
-			if l.Identity == nil || !validIdentity(*l.Identity) || !heavyqueue.ExecutorCgroupMatches(l.Identity.Cgroup, l.ID) {
+			if l.Identity == nil || !unitfence.ValidIdentity(*l.Identity) || !heavyqueue.ExecutorCgroupMatches(l.Identity.Cgroup, l.ID) {
 				return Snapshot{}, nil, Hold(failure.FencedUnknown, "LAUNCH_IDENTITY_INVALID", "controller.read", "launch identity unverified", nil)
 			}
 		default:
@@ -242,13 +235,10 @@ func (c *Controller) CompleteFence(ctx context.Context, p Pin) error {
 		return nil
 	})
 }
-func validIdentity(i Identity) bool {
-	return heavyqueue.ValidBootID(i.BootID) && idPattern.MatchString(i.InvocationID) && i.PID > 0 && i.StartTicks > 0 && i.CgroupDevice > 0 && i.CgroupInode > 0 && heavyqueue.ValidExecutorCgroup(i.Cgroup)
-}
 
 // Register gates worker execution and accounts for late registration during revocation.
 func (c *Controller) Register(ctx context.Context, p Pin, id string, i Identity) error {
-	if !idPattern.MatchString(id) || !validIdentity(i) || !heavyqueue.ExecutorCgroupMatches(i.Cgroup, id) {
+	if !idPattern.MatchString(id) || !unitfence.ValidIdentity(i) || !heavyqueue.ExecutorCgroupMatches(i.Cgroup, id) {
 		return Hold(failure.PolicyDenied, "REGISTRATION_IDENTITY_INVALID", "controller.Register", "registration: invalid launch identity", nil)
 	}
 	return c.change(ctx, p, func(s *Snapshot) error {

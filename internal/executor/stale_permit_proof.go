@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"mcpshka/internal/heavyqueue"
+	"mcpshka/internal/unitfence"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,7 +23,7 @@ func legacyPermitAge(s Snapshot, boot string, uptime time.Duration) bool {
 		return false
 	}
 	for _, l := range s.Launches {
-		if l.Identity == nil || !validIdentity(*l.Identity) {
+		if l.Identity == nil || !unitfence.ValidIdentity(*l.Identity) {
 			continue
 		}
 		age := uptime
@@ -44,12 +45,12 @@ func proveStalePermit(ctx context.Context, s Snapshot, now time.Time) error {
 	if os.Geteuid() != 0 || (s.State != "ACTIVE" && s.State != "REVOKING") {
 		return ErrHold
 	}
-	boot, err := readSmall("/proc/sys/kernel/random/boot_id")
+	boot, err := unitfence.ReadSmall("/proc/sys/kernel/random/boot_id")
 	if err != nil {
 		return ErrHold
 	}
 	bootID := strings.TrimSpace(string(boot))
-	if !bootIDValid(bootID) {
+	if !unitfence.BootIDValid(bootID) {
 		return ErrHold
 	}
 	var info syscall.Sysinfo_t
@@ -102,11 +103,11 @@ func proveStalePermit(ctx context.Context, s Snapshot, now time.Time) error {
 		}
 	}
 	for id := range ids {
-		job, err := systemctl(ctx, "show", "--property=Job", "--value", "--", "mcpshka-executor-"+id+".service")
+		job, err := unitfence.Systemctl(ctx, "show", "--property=Job", "--value", "--", "mcpshka-executor-"+id+".service")
 		if err != nil || strings.TrimSpace(job) != "" {
 			return ErrHold
 		}
-		raw, err := unitEvidence(ctx, id)
+		raw, err := unitfence.UnitEvidence(ctx, id)
 		if err != nil || !staleUnitInactive(raw, id) {
 			return ErrHold
 		}
@@ -131,7 +132,7 @@ func proveStalePermit(ctx context.Context, s Snapshot, now time.Time) error {
 	if err := noStalePermitProcesses(ctx, "/proc", s.Pin.PermitID, ids); err != nil {
 		return err
 	}
-	end, err := readSmall("/proc/sys/kernel/random/boot_id")
+	end, err := unitfence.ReadSmall("/proc/sys/kernel/random/boot_id")
 	if err != nil || !bytes.Equal(boot, end) {
 		return ErrHold
 	}
@@ -209,7 +210,7 @@ func noStalePermitProcesses(ctx context.Context, procRoot, permit string, ids ma
 				return ErrHold
 			}
 		}
-		cg, err := readSmall(pidPath + "/cgroup")
+		cg, err := unitfence.ReadSmall(pidPath + "/cgroup")
 		if os.IsNotExist(err) {
 			continue
 		}
