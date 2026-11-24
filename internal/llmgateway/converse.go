@@ -74,7 +74,14 @@ func (g *Gateway) Converse(ctx context.Context, purpose string, msgs []Message, 
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(c.BudgetSeconds)*time.Second)
 	defer cancel()
 	var failures []string
-	for i, ep := range brainFirst(c.endpoints()) {
+	eps := brainFirst(c.endpoints())
+	if model != "" {
+		eps = g.serving(ctx, eps, model)
+		if len(eps) == 0 {
+			return Turn{}, fmt.Errorf("LLM no endpoint lists model %q", model)
+		}
+	}
+	for _, ep := range eps {
 		if size > ep.MaxInputBytes {
 			failures = append(failures, ep.BaseURL+": input over limit")
 			continue
@@ -93,7 +100,7 @@ func (g *Gateway) Converse(ctx context.Context, purpose string, msgs []Message, 
 		if ep.BrainModel != "" {
 			pick = ep.BrainModel
 		}
-		if model != "" && i == 0 {
+		if model != "" {
 			pick = model
 		}
 		start := time.Now()
@@ -248,6 +255,29 @@ func brainFirst(eps []Config) []Config {
 	for _, e := range eps {
 		if e.BrainModel == "" {
 			out = append(out, e)
+		}
+	}
+	return out
+}
+
+// serving keeps the endpoints whose catalog lists model (any AI the owner
+// configured: GigaChat, FreeLLM, an OpenAI-compatible Claude or GPT key).
+func (g *Gateway) serving(ctx context.Context, eps []Config, model string) []Config {
+	var out []Config
+	for _, ep := range eps {
+		key, err := ep.key()
+		if err != nil {
+			continue
+		}
+		list, err := g.models(ctx, ep, key)
+		if err != nil {
+			continue
+		}
+		for _, m := range list {
+			if m.ID == model {
+				out = append(out, ep)
+				break
+			}
 		}
 	}
 	return out

@@ -188,7 +188,7 @@ func JQJSON(command string, args []string, workdir string) error {
 				if token[0] == '.' {
 					keys = append(keys, token[1:])
 				} else {
-					index, err := strconv.Atoi(token[1:len(token)-1])
+					index, err := strconv.Atoi(token[1 : len(token)-1])
 					if err != nil || index > 1000000 {
 						supported = false
 						break

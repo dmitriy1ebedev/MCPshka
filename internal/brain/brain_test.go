@@ -45,7 +45,7 @@ func TestRunStopsAtStepBudget(t *testing.T) {
 		if funcs == nil {
 			return llmgateway.Turn{Text: "итог"}, nil
 		}
-		return llmgateway.Turn{Call: &llmgateway.FunctionCall{Name: "memory_recall", Arguments: map[string]any{"query": "x"}}}, nil
+		return llmgateway.Turn{Call: &llmgateway.FunctionCall{Name: "memory_recall", Arguments: map[string]any{"text": "x"}}}, nil
 	}
 	out, err := Run(context.Background(), llm, func(context.Context, string, map[string]any) (string, error) { return strings.Repeat("я", 9000), nil }, "задача", 2)
 	if err != nil || out.Answer != "итог" || len(out.Steps) != 2 || len(out.Steps[0].Result) > maxTrace+40 {

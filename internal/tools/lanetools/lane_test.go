@@ -22,24 +22,24 @@ type deadlineConn struct {
 func (c *deadlineConn) SetDeadline(at time.Time) error { c.deadline = at; return nil }
 
 func TestMCP240NativeRouterReadRoutingHasNoWriteOperation(t *testing.T) {
-	cases:=map[string]string{
-		"router status":"lane.router.status",
-		"router wifi":"lane.router.wifi",
-		"router clients":"lane.router.clients",
-		"router history":"lane.router.history",
-		"device list":"lane.device.list",
-		"diag export":"lane.diag.export",
+	cases := map[string]string{
+		"router status":  "lane.router.status",
+		"router wifi":    "lane.router.wifi",
+		"router clients": "lane.router.clients",
+		"router history": "lane.router.history",
+		"device list":    "lane.device.list",
+		"diag export":    "lane.diag.export",
 	}
-	for action,want:=range cases {
-		got,ok:=nativeReadOperation(action)
-		if !ok||got!=want||!laneprovider.ReadOperations[got] {
-			t.Fatalf("%q: got=%q allowed=%v",action,got,ok)
+	for action, want := range cases {
+		got, ok := nativeReadOperation(action)
+		if !ok || got != want || !laneprovider.ReadOperations[got] {
+			t.Fatalf("%q: got=%q allowed=%v", action, got, ok)
 		}
 	}
-	for _,action:=range []string{"router plan","router apply","router snapshot","router restore","router wifiwatch",
-		"dns apply","engines update","service mode","router device-ip"} {
-		if got,ok:=nativeReadOperation(action);ok {
-			t.Fatalf("write/mutable read action %q escaped reader gate as %q",action,got)
+	for _, action := range []string{"router plan", "router apply", "router snapshot", "router restore", "router wifiwatch",
+		"dns apply", "engines update", "service mode", "router device-ip"} {
+		if got, ok := nativeReadOperation(action); ok {
+			t.Fatalf("write/mutable read action %q escaped reader gate as %q", action, got)
 		}
 	}
 }

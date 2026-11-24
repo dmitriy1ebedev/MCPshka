@@ -200,7 +200,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerDockerSmoke(registry, manager)
 	registerKnowledgeLocal(registry, manager)
 	registerMemory(registry, manager)
-	registerBrain(registry)
+	registerBrain(registry, manager.StateDir())
 	inbox := artifactInbox(manager)
 	registerArtifactUploads(registry, manager, inbox)
 	registerReleases(registry, manager, idempotencyStore)

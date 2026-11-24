@@ -46,6 +46,7 @@ type SearchListResult struct {
 }
 
 var searchOwner = authn.Owner
+
 func (s *searchSessions) start(owner string, q filesystem.FindQuery) (string, error) {
 	s.Lock()
 	defer s.Unlock()
