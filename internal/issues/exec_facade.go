@@ -30,7 +30,7 @@ var execWrappers = map[string]bool{"nice": true, "ionice": true, "timeout": true
 // execRouted already have a native tool; the facade is the AI's routing
 // mistake, not a missing tool, so no card (MCP-191, MCP-205, MCP-207): the
 // guide (rules п.10) and exec_start's refusal name the route.
-var execRouted = map[string]string{"go build": "project_build", "go test": "project_test", "go vet": "project_test", "gofmt": "project_commit", "git status": "git_status", "git diff": "git_diff"}
+var execRouted = map[string]string{"go build": "project_build", "go test": "project_test", "go vet": "project_test", "gofmt": "project_commit", "git status": "git_status", "git diff": "git_diff", "git log": "git_log", "git rev-parse": "git_log", "git show": "git_log", "git fetch": "git_provider_query"}
 
 // execKey is the command's base name and its first non-flag argument:
 // `git status` and `git log` are different facades, `-C dir` is noise.

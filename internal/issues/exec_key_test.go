@@ -14,7 +14,10 @@ func TestExecKeyNamesTheRealCommand(t *testing.T) {
 		want    string
 	}{
 		{"plain command", "/usr/bin/df", nil, "df"},
-		{"first non-flag argument", "git", []string{"log", "--oneline"}, "git log"},
+		{"first non-flag argument", "git", []string{"blame", "--porcelain"}, "git blame"},
+		{"routed git log (MCP-266)", "git", []string{"log", "--oneline"}, ""},
+		{"routed git rev-parse (MCP-261)", "git", []string{"rev-parse", "HEAD"}, ""},
+		{"routed git fetch (MCP-268)", "git", []string{"fetch", "origin"}, ""},
 		{"git add is a counted facade", "git", []string{"add", "README.md"}, "git add"},
 		{"dash C and paths are noise", "/usr/bin/git", []string{"-C", "/root/repos/x", "diff"}, ""},
 		{"wrapper with flag and number", "nice", []string{"-n", "15", "make", "all"}, "make all"},

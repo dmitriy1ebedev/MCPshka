@@ -60,6 +60,15 @@ func Register(add func(tooldef.Def), d Deps) {
 	}))
 
 	add(tooldef.New(&mcp.Tool{
+		Name:        "git_log",
+		Description: "git log / git rev-parse without a shell: the commit a ref (default HEAD; branch, tag, HEAD~n, sha) resolves to and its newest commits (limit ≤ 50) as «sha ISO-date subject». Remote state: git_provider_query.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in GitLogInput) (*mcp.CallToolResult, gitops.LogResult, error) {
+		out, err := git.Log(in.Path, in.Ref, in.Limit)
+		return nil, out, err
+	}))
+
+	add(tooldef.New(&mcp.Tool{
 		Name:        "project_detect",
 		Description: "Identify a project root, Git state and common language/build markers without executing project code.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -389,6 +398,12 @@ func Register(add func(tooldef.Def), d Deps) {
 
 type GitStatusInput = toolcontract.GitStatusInput
 type GitDiffInput = toolcontract.GitDiffInput
+
+type GitLogInput struct {
+	Path  string `json:"path" jsonschema:"repository or worktree under an allowed root"`
+	Ref   string `json:"ref,omitempty" jsonschema:"HEAD (default), branch, tag, HEAD~n or commit"`
+	Limit int    `json:"limit,omitempty" jsonschema:"commits, 1..50 (default 1)"`
+}
 type ProjectDetectInput = toolcontract.ProjectDetectInput
 type ProjectProfileInput = toolcontract.ProjectProfileInput
 type ProjectOnboardPreview = toolcontract.ProjectOnboardPreview

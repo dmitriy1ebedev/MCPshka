@@ -7,16 +7,16 @@ import (
 
 func TestExecRepeatsBecomeFacadeFindings(t *testing.T) {
 	now := time.Now()
-	if execKey("/usr/bin/git", []string{"-C", "/root/repos/x", "log", "--oneline"}) != "git log" || execKey("mcpshka", []string{"tool-invoke"}) != "" {
+	if execKey("/usr/bin/git", []string{"-C", "/root/repos/x", "blame", "--porcelain"}) != "git blame" || execKey("mcpshka", []string{"tool-invoke"}) != "" {
 		t.Fatal("key")
 	}
 	for i := 0; i < execFacadeCalls; i++ {
-		NoteExec("/usr/bin/git", []string{"-C", "/r", "log"}, now.Add(time.Duration(i)*time.Minute))
+		NoteExec("/usr/bin/git", []string{"-C", "/r", "blame"}, now.Add(time.Duration(i)*time.Minute))
 	}
-	NoteExec("/usr/bin/git", []string{"blame"}, now)
+	NoteExec("/usr/bin/git", []string{"bisect"}, now)
 	NoteExec("/usr/bin/df", nil, now.Add(-2*execFacadeWindow))
 	f := ExecFacadeFindings(now.Add(time.Hour))
-	if len(f) != 1 || f[0].Subject != "git log" || f[0].Priority != "P2" {
+	if len(f) != 1 || f[0].Subject != "git blame" || f[0].Priority != "P2" {
 		t.Fatalf("%+v", f)
 	}
 	if f := ExecFacadeFindings(now.Add(execFacadeWindow + time.Hour)); len(f) != 0 {
