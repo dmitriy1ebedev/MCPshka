@@ -32,6 +32,13 @@ type conn struct {
 	r      *bufio.Reader
 	serial uint32
 	dest   string
+	// direct: systemd's private socket. systemd sends every signal to every
+	// direct connection unconditionally (no Subscribe needed, Unsubscribe
+	// does not stop it), so a connection kept open between calls fills with
+	// unread signals (H96 25.11: 315 KB queued in a minute) and the next call
+	// skips 64 of them and fails with "no reply". A direct connection serves
+	// one call and is closed.
+	direct bool
 }
 
 var shared struct {
@@ -51,7 +58,7 @@ func dial(ctx context.Context) (*conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &conn{nc: nc, r: bufio.NewReaderSize(nc, 64<<10)}
+	c := &conn{nc: nc, r: bufio.NewReaderSize(nc, 64<<10), direct: !hello}
 	if hello {
 		c.dest = "org.freedesktop.systemd1"
 	}
@@ -158,12 +165,12 @@ func do(ctx context.Context, fn func(*conn) error) error {
 		}
 		shared.c = c
 	}
-	if err := fn(shared.c); err != nil {
+	err := fn(shared.c)
+	if err != nil || shared.c.direct {
 		shared.c.nc.Close()
 		shared.c = nil
-		return err
 	}
-	return nil
+	return err
 }
 
 // prop is one property in the order systemd lists it.
