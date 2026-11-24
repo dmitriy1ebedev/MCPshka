@@ -61,10 +61,17 @@ if(isEnroll){
   // Reconcile the durable grant using GET only. Never resend a WebAuthn
   // assertion after a lost /finish response: the approved task may have run.
   let finishSent=false;
+  // stillWaiting: the last GET reached the server and it still issues a fresh
+  // challenge, so the earlier /finish produced no grant (MCP-243).
+  let stillWaiting=false;
   const recoverAuthorization=async()=>{
+    stillWaiting=false;
     try {
       const data=await request('/approval/'+id+'/options');
-      if(data.state!=='authorized'&&data.state!=='active')return false;
+      if(data.state!=='authorized'&&data.state!=='active'){
+        if(data.options){stillWaiting=true;opts=data.options;exp=data.expires_at;}
+        return false;
+      }
       if(data.scope==='mcp_connector'){location.assign('/oauth/approved/'+id);return true;}
       detail.textContent='Задача '+id;
       status.textContent='Сервер подтвердил Face ID. Выполнение может продолжаться — проверьте результат в ChatGPT.';
@@ -85,6 +92,16 @@ if(isEnroll){
       for(let attempt=0;attempt<8;attempt++){
         if(await recoverAuthorization())return true;
         if(attempt<7)await new Promise(resolve=>setTimeout(resolve,1500));
+      }
+      if(stillWaiting){
+        // The server is the authority: no grant was made, so a NEW assertion
+        // over its fresh challenge is safe. The old one is never resent.
+        finishSent=false;
+        clearPending();
+        status.textContent='Сервер не получил прошлое подтверждение. Нажмите кнопку ещё раз — будет новый запрос Face ID.';
+        btn.hidden=false;
+        btn.disabled=false;
+        return true;
       }
       return false;
     }finally{recoveryInFlight=false;}
