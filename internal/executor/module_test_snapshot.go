@@ -40,9 +40,7 @@ const (
 // moduleCacheSource is the fixed root cache; tests point it at a fixture.
 var moduleCacheSource = ModuleCacheRoot
 
-// -timeout: the go default (10m per package binary) killed internal/mcpserver
-// on a loaded H96 while every other package passed (0.18.0 sealed runs).
-var moduleTestCommand = []string{"go", "test", "-p", "1", "-count=1", "-timeout=45m", "./..."}
+var moduleTestCommand = []string{"go", "test", "-p", "1", "-count=1", "-timeout=45m", "./..."} // go's 10m default killed mcpserver on H96
 
 // PrepareModuleTest seals committed module inputs for the integration gate.
 // It never runs Go tooling on the source; the sandboxed worker does.
