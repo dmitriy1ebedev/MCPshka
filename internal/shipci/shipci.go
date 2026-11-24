@@ -143,7 +143,7 @@ func (g Gate) GitVerse(ctx context.Context) (stage, detail, next string, envFail
 		}
 		env := failure != nil && Str(failure, "failure_class") != "TEST_FAILURE"
 		return "CI_FAILED", d, "fix the failure, commit, then integration_ship with the new commit (do not rerun the same commit)", env
-	case cancelledStreak(runs) >= stuckAfter:
+	case cancelledStreak(runs, st["recent_outcomes"]) >= stuckAfter:
 		// ROADMAP S5.DIAGCI: GitVerse cancelled 34 runs in a row (17–23.11)
 		// while every poll republished or reran. Three in a row is the site,
 		// not the code: stop touching it, file one card, let GitHub decide.
@@ -181,8 +181,20 @@ func (g Gate) GitVerse(ctx context.Context) (stage, detail, next string, envFail
 const stuckAfter = 3
 
 // cancelledStreak counts the newest runs (first in the list) cancelled in a row.
-func cancelledStreak(runs []any) int {
+// cancelledStreak counts the newest cancelled runs. ci_status lists only the
+// newest run in runs; its recent_outcomes (newest three) carry the streak,
+// without them the stop could never see more than one cancellation.
+func cancelledStreak(runs []any, recent any) int {
 	n := 0
+	if list, ok := recent.([]any); ok {
+		for _, s := range list {
+			if s != "cancelled" && s != "canceled" {
+				break
+			}
+			n++
+		}
+		return n
+	}
 	for _, r := range runs {
 		if m, _ := r.(map[string]any); Str(m, "status") != "cancelled" {
 			break
