@@ -26,6 +26,10 @@ type Match struct {
 	Path string "json:\"path\""
 	Line int    "json:\"line,omitempty\""
 	Text string "json:\"text,omitempty\""
+	// Before and After are up to ContextLines neighbouring lines (Desktop
+	// Commander contextLines), clipped like Text.
+	Before []string `json:"before,omitempty"`
+	After  []string `json:"after,omitempty"`
 }
 
 // FindQuery is one bounded search. There is no server-side session: Cursor
@@ -40,6 +44,8 @@ type FindQuery struct {
 	Cursor     string
 	MaxResults int
 	Timeout    time.Duration
+	// ContextLines adds 0..5 lines around each content match.
+	ContextLines int
 }
 
 // FindSkipped counts what the walk could not or would not search.
@@ -201,7 +207,7 @@ func (s *Service) Search(q FindQuery) (FindResult, error) {
 			out.Skipped.Large++
 			return nil
 		}
-		line, err := searchFile(path, hit, from, q.MaxResults, &out)
+		line, err := searchFile(path, hit, from, q.MaxResults, min(max(q.ContextLines, 0), 5), &out)
 		switch {
 		case errors.Is(err, errResultLimit):
 			return stop("max_results", rel, line)
@@ -232,8 +238,9 @@ func (s *Service) Search(q FindQuery) (FindResult, error) {
 var errBinary = errors.New("binary file")
 
 // searchFile scans lines after line `from`; on the result limit it returns
-// the line to resume after.
-func searchFile(path string, hit func([]byte) bool, from, maxResults int, out *FindResult) (int, error) {
+// the line to resume after. With ctx > 0 each match carries up to ctx lines
+// before and after it, taken from the same single read of the file.
+func searchFile(path string, hit func([]byte) bool, from, maxResults, ctx int, out *FindResult) (int, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, err
@@ -245,17 +252,54 @@ func searchFile(path string, hit func([]byte) bool, from, maxResults int, out *F
 	}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(nil, MaxSearchFileSize+1024)
+	var prev []string // the last ctx lines
+	var open []int    // matches still collecting After
+	clip := func(s string) string {
+		if len(s) > 300 {
+			return s[:300]
+		}
+		return s
+	}
+	follow := func(text string) {
+		keep := open[:0]
+		for _, i := range open {
+			m := &out.Matches[i]
+			if m.After = append(m.After, text); len(m.After) < ctx {
+				keep = append(keep, i)
+			}
+		}
+		open = keep
+	}
 	for line := 1; sc.Scan(); line++ {
-		if line <= from || !hit(sc.Bytes()) {
-			continue
+		text := ""
+		if ctx > 0 {
+			text = clip(sc.Text())
+			follow(text)
 		}
-		text := sc.Text()
-		if len(text) > 300 {
-			text = text[:300]
+		if line > from && hit(sc.Bytes()) {
+			if ctx == 0 {
+				text = clip(sc.Text())
+			}
+			m := Match{Path: path, Line: line, Text: text}
+			if len(prev) > 0 {
+				m.Before = append([]string(nil), prev...)
+			}
+			out.Matches = append(out.Matches, m)
+			if ctx > 0 {
+				open = append(open, len(out.Matches)-1)
+			}
+			if len(out.Matches) >= maxResults {
+				// The last match still gets its following lines.
+				for k := 0; k < ctx && len(open) > 0 && sc.Scan(); k++ {
+					follow(clip(sc.Text()))
+				}
+				return line, errResultLimit
+			}
 		}
-		out.Matches = append(out.Matches, Match{Path: path, Line: line, Text: text})
-		if len(out.Matches) >= maxResults {
-			return line, errResultLimit
+		if ctx > 0 {
+			if prev = append(prev, text); len(prev) > ctx {
+				prev = prev[1:]
+			}
 		}
 	}
 	return 0, sc.Err()

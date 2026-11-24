@@ -62,7 +62,7 @@ func Register(add func(tooldef.Def), d Deps) {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in FSFindInput) (*mcp.CallToolResult, filesystem.FindResult, error) {
 		out, err := files.Search(filesystem.FindQuery{Path: in.Path, Pattern: in.Pattern, Mode: in.Mode, Regex: in.Regex, Ignore: in.Ignore,
-			Cursor: in.Cursor, MaxResults: in.MaxResults, Timeout: time.Duration(in.TimeoutMS) * time.Millisecond})
+			Cursor: in.Cursor, MaxResults: in.MaxResults, Timeout: time.Duration(in.TimeoutMS) * time.Millisecond, ContextLines: in.ContextLines})
 		return nil, out, err
 	}))
 
