@@ -100,7 +100,11 @@ func Register(add func(tooldef.Def), d Deps) {
 				if e := pipelines.Guard(filepath.Dir(in.Path), ""); e != nil {
 					return e
 				}
-				return leases.WithInteractiveHolder(filepath.Dir(in.Path), in.LeaseToken, apply)
+				if e := leases.WithInteractiveHolder(filepath.Dir(in.Path), in.LeaseToken, apply); e != nil {
+					return e
+				}
+				leases.NoteWrite(in.Path, in.LeaseToken, out.NewSHA256)
+				return nil
 			})
 			return out, err
 		})
@@ -155,7 +159,11 @@ func Register(add func(tooldef.Def), d Deps) {
 				if err := pipelines.Guard(anchor, ""); err != nil {
 					return err
 				}
-				return leases.WithInteractiveHolder(anchor, in.LeaseToken, apply)
+				if err := leases.WithInteractiveHolder(anchor, in.LeaseToken, apply); err != nil {
+					return err
+				}
+				leases.NoteWrite(in.Path, in.LeaseToken, result.NewSHA256)
+				return nil
 			})
 			return result, err
 		})
