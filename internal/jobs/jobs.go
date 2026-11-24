@@ -332,9 +332,6 @@ func (m *Manager) Read(id, stream string, cursor int64, limit int) (Output, erro
 		return m.readEphemeral(id, stream, cursor, limit, state)
 	}
 
-	if cursor < 0 {
-		return Output{}, errors.New("cursor must be >= 0")
-	}
 	if limit <= 0 {
 		limit = DefaultReadLimit
 	}
@@ -352,6 +349,12 @@ func (m *Manager) Read(id, stream string, cursor int64, limit int) (Output, erro
 		return Output{}, err
 	}
 	total := info.Size()
+	// A negative cursor reads the last -cursor bytes, like Desktop
+	// Commander's read_process_output offset -N: the tail in one call.
+	if cursor < 0 {
+		limit = int(min(int64(limit), -cursor))
+		cursor = max(0, total+cursor)
+	}
 	if cursor > total {
 		cursor = total
 	}

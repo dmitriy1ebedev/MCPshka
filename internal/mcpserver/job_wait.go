@@ -3,7 +3,6 @@ package mcpserver
 import (
 	"context"
 	"errors"
-	"math"
 	"strings"
 	"time"
 
@@ -83,15 +82,7 @@ wait:
 	}
 	// Split the shared 2 KiB budget so stderr cannot hide stdout or vice versa.
 	for _, stream := range []string{"stdout", "stderr"} {
-		end, err := m.Read(id, stream, math.MaxInt64, 1)
-		if err != nil {
-			return out, err
-		}
-		cursor := end.TotalBytes - 1024
-		if cursor < 0 {
-			cursor = 0
-		}
-		tail, err := m.Read(id, stream, cursor, 1024)
+		tail, err := m.Read(id, stream, -1024, 1024)
 		if err != nil {
 			return out, err
 		}

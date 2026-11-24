@@ -156,7 +156,7 @@ type JobIDInput struct {
 type JobOutputInput struct {
 	JobID  string "json:\"job_id\" jsonschema:\"Job identifier returned by exec_start.\""
 	Stream string "json:\"stream,omitempty\" jsonschema:\"stdout or stderr; defaults to stdout.\""
-	Cursor int64  "json:\"cursor,omitempty\" jsonschema:\"Byte cursor. Use next_cursor from the previous response.\""
+	Cursor int64  "json:\"cursor,omitempty\" jsonschema:\"Byte cursor; use next_cursor from the previous response. Negative: the last -cursor bytes (-2000 = tail).\""
 	Limit  int    "json:\"limit,omitempty\" jsonschema:\"Maximum bytes to return, capped at 65536.\""
 }
 
@@ -175,14 +175,15 @@ type FSReadInput struct {
 }
 
 type FSFindInput struct {
-	Path       string   "json:\"path\" jsonschema:\"Directory or file inside an allowed filesystem root.\""
-	Pattern    string   "json:\"pattern\" jsonschema:\"Literal text to search for (an RE2 expression with regex=true).\""
-	Mode       string   "json:\"mode,omitempty\" jsonschema:\"content or name; defaults to content.\""
-	MaxResults int      "json:\"max_results,omitempty\" jsonschema:\"Maximum returned matches, capped at 200.\""
-	Regex      bool     `json:"regex,omitempty" jsonschema:"Treat pattern as an RE2 regular expression."`
-	Ignore     []string `json:"ignore,omitempty" jsonschema:"Up to 16 glob patterns (file or folder name, or path relative to the search root) to leave out, e.g. *_test.go."`
-	Cursor     string   `json:"cursor,omitempty" jsonschema:"cursor from the previous answer (status max_results or timed_out) to continue the same search."`
-	TimeoutMS  int      `json:"timeout_ms,omitempty" jsonschema:"Time budget, default 5000, max 20000; on expiry the answer is timed_out with a cursor."`
+	Path         string   "json:\"path\" jsonschema:\"Directory or file inside an allowed filesystem root.\""
+	Pattern      string   "json:\"pattern\" jsonschema:\"Literal text to search for (an RE2 expression with regex=true).\""
+	Mode         string   "json:\"mode,omitempty\" jsonschema:\"content or name; defaults to content.\""
+	MaxResults   int      "json:\"max_results,omitempty\" jsonschema:\"Maximum returned matches, capped at 200.\""
+	Regex        bool     `json:"regex,omitempty" jsonschema:"Treat pattern as an RE2 regular expression."`
+	Ignore       []string `json:"ignore,omitempty" jsonschema:"Up to 16 glob patterns (file or folder name, or path relative to the search root) to leave out, e.g. *_test.go."`
+	Cursor       string   `json:"cursor,omitempty" jsonschema:"cursor from the previous answer (status max_results or timed_out) to continue the same search."`
+	TimeoutMS    int      `json:"timeout_ms,omitempty" jsonschema:"Time budget, default 5000, max 20000; on expiry the answer is timed_out with a cursor."`
+	ContextLines int      `json:"context_lines,omitempty" jsonschema:"content mode: 0..5 lines before and after each match (before/after)."`
 }
 
 type FSPatchInput struct {
