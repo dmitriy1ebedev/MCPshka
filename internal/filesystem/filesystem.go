@@ -269,7 +269,7 @@ func (s *Service) Patch(path, oldText, newText, expectedSHA256 string, expectedR
 	}
 	count := bytes.Count(data, []byte(oldText))
 	if count != expectedReplacements {
-		return PatchResult{}, fmt.Errorf("replacement count mismatch: found=%d expected=%d", count, expectedReplacements)
+		return PatchResult{}, patchMiss(data, oldText, count, expectedReplacements)
 	}
 	next := bytes.Replace(data, []byte(oldText), []byte(newText), expectedReplacements)
 	newHashBytes := sha256.Sum256(next)
