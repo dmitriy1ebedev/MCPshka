@@ -45,14 +45,22 @@ func Register(add func(tooldef.Def), d Deps) {
 
 	add(tooldef.New(&mcp.Tool{
 		Name:        "fs_read",
-		Description: "Read a bounded byte range or tail of an allowed regular file. UTF-8 is returned as text; other bytes are base64. Small files include SHA-256 for safe edits. files=[{path, sha256?}] reads up to 16 files in one call instead: an unchanged file (same sha256) comes back without text, a failing file carries its own error.",
+		Description: "Read a bounded byte range, a tail, or from a 1-based line of an allowed regular file. UTF-8 is returned as text (a window never splits a character); other bytes are base64. Small files include SHA-256 for safe edits. files=[{path, sha256?}] reads up to 16 files in one call instead: an unchanged file (same sha256) comes back without text, a failing file carries its own error.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in FSReadInput) (*mcp.CallToolResult, filesystem.ReadResult, error) {
 		if len(in.Files) > 0 {
 			batch, err := files.ReadMany(in.Files, in.Limit)
 			return nil, filesystem.ReadResult{Trust: trust.Untrusted, Files: batch}, err
 		}
-		out, err := files.Read(in.Path, in.Cursor, in.Limit, in.Tail)
+		cursor := in.Cursor
+		if in.Line > 0 {
+			off, err := files.LineOffset(in.Path, in.Line)
+			if err != nil {
+				return nil, filesystem.ReadResult{}, err
+			}
+			cursor = off
+		}
+		out, err := files.Read(in.Path, cursor, in.Limit, in.Tail)
 		return nil, out, err
 	}))
 

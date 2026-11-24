@@ -197,6 +197,31 @@ func (s *Service) Read(path string, cursor int64, limit int, tail bool) (ReadRes
 		return ReadResult{}, err
 	}
 	buf = buf[:n]
+	// A byte window may cut a UTF-8 character at either edge (Cyrillic is two
+	// bytes): drop those 1–3 bytes so text stays text instead of turning the
+	// whole window into base64; the cursors say exactly what was returned.
+	if !utf8.Valid(buf) {
+		lead := 0
+		for lead < 3 && lead < len(buf) && cursor > 0 && !utf8.RuneStart(buf[lead]) {
+			lead++
+		}
+		end := len(buf)
+		if next := cursor + int64(n); next < total {
+			for cut := 1; cut <= 3 && end-cut >= lead; cut++ {
+				if utf8.RuneStart(buf[end-cut]) {
+					if !utf8.FullRune(buf[end-cut:]) {
+						end -= cut
+					}
+					break
+				}
+			}
+		}
+		if trimmed := buf[lead:end]; utf8.Valid(trimmed) {
+			cursor += int64(lead)
+			buf = trimmed
+			n = len(buf)
+		}
+	}
 	next := cursor + int64(n)
 	out := ReadResult{
 		Trust: trust.Untrusted, Path: real, Cursor: cursor, NextCursor: next, TotalBytes: total,
