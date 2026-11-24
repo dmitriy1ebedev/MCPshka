@@ -22,6 +22,9 @@ const UnitRoot = "/etc/systemd/system"
 const BackupFile = "/var/lib/mcpshka-executor/home-priority/backup.json"
 const homeDropIn = "50-gateway-priority.conf"
 
+// rolledBackMark is what a release rollback writes into OffFile.
+const rolledBackMark = "home priority rolled back\n"
+
 const serverDelegate = "mcpshka.service.d/50-mcpshka-delegate.conf"
 const homeText = "[Service]\nCPUWeight=1000\nIOWeight=1000\n"
 const sliceText = "[Unit]\nDescription=MCPshka heavy work\n[Slice]\nCPUWeight=20\nIOWeight=10\nCPUQuota=300%\n"
@@ -297,14 +300,12 @@ func Command(ctx context.Context, args []string) error {
 		return errors.New("usage: home-priority [--rollback]")
 	}
 	if startup {
-		if _, err := os.Stat(OffFile); err == nil {
-			return nil
-		} else if !os.IsNotExist(err) {
+		if keep, err := keepOff(OffFile); err != nil || keep {
 			return err
 		}
 	}
 	if rollback {
-		if err := replaceFile(OffFile, []byte("home priority rolled back\n"), 0600); err != nil {
+		if err := replaceFile(OffFile, []byte(rolledBackMark), 0600); err != nil {
 			return err
 		}
 	} else if err := os.Remove(OffFile); !startup && err != nil && !os.IsNotExist(err) {
@@ -353,4 +354,24 @@ func withBackup(state string, fn func(*backup, bool) error) error {
 	}
 
 	return fn(&b, err == nil)
+}
+
+// keepOff decides a --startup run: the owner's off switch is kept, while the
+// mark a failed upgrade's rollback left is cleared so the next good install
+// turns priority back on (23.11: it stayed off for a day after a rollback).
+func keepOff(path string) (bool, error) {
+	raw, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if string(raw) != rolledBackMark {
+		return true, nil
+	}
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	return false, nil
 }
