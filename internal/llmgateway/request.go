@@ -21,6 +21,11 @@ func (g *Gateway) request(ctx context.Context, c Config, key, method, path strin
 		return nil, errors.New("LLM invalid request")
 	}
 	req.Header.Set("Content-Type", "application/json")
+	release, err := g.slot(ctx, c)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	bearer, err := g.bearer(ctx, c, key)
 	if err != nil {
 		return nil, err

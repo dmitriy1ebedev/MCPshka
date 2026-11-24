@@ -7,6 +7,7 @@
 package llmgateway
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,6 +39,11 @@ type Config struct {
 	// OAuth exchanges the key for a short-lived bearer (GigaChat style);
 	// without it the key itself is the bearer.
 	OAuth *OAuth `json:"oauth,omitempty"`
+	// Dialect of function calling: "" (OpenAI tools) or "gigachat" (functions).
+	Dialect string `json:"dialect,omitempty"`
+	// Concurrency caps simultaneous requests to this endpoint (GigaChat
+	// Freemium: 1 stream); 0 means unlimited.
+	Concurrency int `json:"concurrency,omitempty"`
 	// Fallback endpoints are tried in order when this one yields nothing
 	// (e.g. a self-hosted FreeLLMAPI first, then GigaChat). No nesting.
 	Fallback []Config `json:"fallback,omitempty"`
@@ -54,6 +60,30 @@ type Gateway struct {
 	health      map[string]Model
 	catalogs    map[string]catalog
 	tokens      map[string]token
+	slots       map[string]chan struct{}
+}
+
+// slot waits for a free request slot of an endpoint with a concurrency cap.
+func (g *Gateway) slot(ctx context.Context, c Config) (func(), error) {
+	if c.Concurrency <= 0 {
+		return func() {}, nil
+	}
+	g.mu.Lock()
+	if g.slots == nil {
+		g.slots = map[string]chan struct{}{}
+	}
+	ch, ok := g.slots[c.BaseURL]
+	if !ok || cap(ch) != c.Concurrency {
+		ch = make(chan struct{}, c.Concurrency)
+		g.slots[c.BaseURL] = ch
+	}
+	g.mu.Unlock()
+	select {
+	case ch <- struct{}{}:
+		return func() { <-ch }, nil
+	case <-ctx.Done():
+		return nil, errors.New("LLM endpoint busy (concurrency limit)")
+	}
 }
 
 type catalog struct {
@@ -136,6 +166,9 @@ func (c *Config) normalize() error {
 	}
 	if c.HealthCacheMinutes <= 0 || c.HealthCacheMinutes > 60 {
 		c.HealthCacheMinutes = 5
+	}
+	if c.Dialect != "" && c.Dialect != "openai" && c.Dialect != "gigachat" {
+		return fmt.Errorf("%w: dialect must be openai or gigachat", ErrUnavailable)
 	}
 	if c.OAuth != nil {
 		if err := c.OAuth.validate(); err != nil {
