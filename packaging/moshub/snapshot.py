@@ -7,6 +7,7 @@ The snapshot ref is immutable and never modifies remote main.
 """
 import argparse
 from contextlib import contextmanager
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -94,7 +96,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         raise RuntimeError("moshub_unexpected_redirect")
 
 
-def api(path, missing_ok=False):
+def api(path, missing_ok=False, first_page=False):
     # Fixed origin, no proxies or redirects; never expose response bodies/errors.
     token = private_file(TOKEN, 4096).strip()
     if not token or b"\n" in token or b"\r" in token:
@@ -104,7 +106,7 @@ def api(path, missing_ok=False):
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     try:
         with opener.open(req, timeout=12) as response:
-            if response.status != 200 or response.headers.get("X-Next-Page"):
+            if response.status != 200 or (response.headers.get("X-Next-Page") and not first_page):
                 raise RuntimeError("moshub_api_incomplete")
             payload = response.read(LIMIT + 1)
     except urllib.error.HTTPError as exc:
@@ -200,9 +202,33 @@ def runners_online():
     except Exception:
         return True
     if not isinstance(runners, list) or not runners:
-        return True
+        # Shared runners are not listed for the project: judge by history.
+        return not stuck_history()
     return any(isinstance(r, dict) and r.get("status") == "online" and r.get("active", True) is not False
                for r in runners)
+
+
+STUCK_STREAK = 3
+PROBE_AFTER = 24 * 3600
+
+
+def stuck_history(now=None):
+    """True when the newest STUCK_STREAK finished snapshot pipelines never
+    started (every job stuck_or_timeout_failure): 12–24.11.2026 every
+    pipeline was stuck, no shared runner took the appsechub tag. One probe
+    publish a day still goes through, so a returning runner is noticed."""
+    try:
+        pipes = api("/pipelines?scope=finished&per_page=%d" % STUCK_STREAK, first_page=True)
+        if not isinstance(pipes, list) or len(pipes) < STUCK_STREAK:
+            return False
+        for p in pipes:
+            jobs = api("/pipelines/%d/jobs?per_page=20" % int(p["id"]), first_page=True)
+            if not jobs or any(j.get("failure_reason") != "stuck_or_timeout_failure" for j in jobs):
+                return False
+        newest = datetime.fromisoformat(pipes[0]["created_at"].replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return False
+    return (now or time.time()) - newest < PROBE_AFTER
 
 
 def publish(sha, tree):

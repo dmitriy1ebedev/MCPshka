@@ -108,6 +108,19 @@ class SnapshotTests(unittest.TestCase):
                 self.assertTrue(m.runners_online())
             with patch.object(m, "api", return_value=[{"status": "offline"}, {"status": "online"}]):
                 self.assertTrue(m.runners_online())
+            stuck = [{"failure_reason": "stuck_or_timeout_failure"}]
+            pipes = [{"id": 3, "created_at": "2026-11-24T10:00:00.000+03:00"}, {"id": 2}, {"id": 1}]
+            now = m.datetime.fromisoformat("2026-11-24T12:00:00+03:00").timestamp()
+            with patch.object(m, "api", side_effect=[pipes, stuck, stuck, stuck]):
+                self.assertTrue(m.stuck_history(now))
+            with patch.object(m, "api", side_effect=[pipes, stuck, stuck, stuck]):
+                self.assertFalse(m.stuck_history(now + 2 * m.PROBE_AFTER))  # daily probe
+            with patch.object(m, "api", side_effect=[pipes, stuck, [{"failure_reason": "script_failure"}], stuck]):
+                self.assertFalse(m.stuck_history(now))
+            with patch.object(m, "api", side_effect=[[], pipes, stuck, stuck, stuck]):
+                self.assertFalse(m.runners_online())
+            with patch.object(m, "api", side_effect=RuntimeError("moshub_api_unavailable_or_unauthorized")):
+                self.assertFalse(m.stuck_history())
             with patch.object(m, "branch_commit", return_value="d" * 40):
                 with self.assertRaisesRegex(RuntimeError, "remote_ref_conflict"):
                     m.publish(sha, tree)

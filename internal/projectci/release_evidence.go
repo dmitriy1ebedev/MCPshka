@@ -36,6 +36,10 @@ func releaseCIEvidence(raw []byte, head, version string) string {
 	switch r.Kind {
 	case "github", "gitverse", "distributed":
 		return r.Kind + " CI sealed in the root release receipt for " + head[:12]
+	case "module":
+		// The release queue's sealed H96 test (evidence=module) is the gate
+		// root installed on; without it VERIFY held «no test for HEAD» (0.18.0).
+		return "sealed H96 module test in the root release receipt for " + head[:12]
 	default:
 		return ""
 	}

@@ -259,7 +259,26 @@ func runCommand(parent context.Context, name string, args ...string) ([]byte, er
 	return cmd.CombinedOutput()
 }
 
-func binaryVersion(parent context.Context, path string) (string, error) {
+// binaryVersion probes twice more after a failure: right after an install
+// the probe unit failed once under load (0.18.0: «exit status 1» on both
+// binaries, PASS a minute later), and project_verify is the release gate.
+func binaryVersion(parent context.Context, path string) (version string, err error) {
+	for try := 0; try < 3; try++ {
+		if try > 0 {
+			select {
+			case <-parent.Done():
+				return "", err
+			case <-time.After(3 * time.Second):
+			}
+		}
+		if version, err = probeVersion(parent, path); err == nil {
+			return version, nil
+		}
+	}
+	return "", err
+}
+
+func probeVersion(parent context.Context, path string) (string, error) {
 	// The isolated probe of a 46 MB binary takes ~23 s on H96; the broker
 	// allows 30 s (BUG-20261023-68).
 	ctx, cancel := context.WithTimeout(parent, 28*time.Second)

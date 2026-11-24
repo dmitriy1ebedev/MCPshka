@@ -14,6 +14,8 @@ func TestMCP253PhaseGateRequiresExactSuccessfulRootCIReceipt(t *testing.T) {
 	}{
 		{"SUCCEEDED", "0.17.0", head, "github", true},
 		{"SUCCEEDED", "0.17.0", head, "gitverse", true},
+		{"SUCCEEDED", "0.17.0", head, "module", true},
+		{"SUCCEEDED", "0.17.0", head, "runner", false},
 		{"SUCCEEDED", "0.17.0", head, "", false},
 		{"APPLYING", "0.17.0", head, "github", false},
 		{"ROLLED_BACK", "0.17.0", head, "github", false},
