@@ -21,6 +21,35 @@ def result(state="completed", conclusion=None, head=SHA, branch=BRANCH,
 
 
 class TestCIStatus(unittest.TestCase):
+    def test_last_ran_ignores_runs_cancelled_before_start(self):
+        runs = [{"status": "cancelled", "started": "2026-11-24T12:00:40Z", "stopped": "2026-11-24T12:00:40Z"},
+                {"status": "waiting", "started": "1970-01-01T00:00:00Z", "stopped": "1970-01-01T00:00:00Z"},
+                {"status": "success", "started": "2026-11-16T16:03:41Z", "stopped": "2026-11-16T16:08:06Z"},
+                {"status": "failure", "started": "2026-11-15T10:00:00Z", "stopped": "2026-11-15T10:03:00Z"}]
+        self.assertEqual(m.last_ran(runs), "2026-11-16T16:03:41Z")
+        self.assertIsNone(m.last_ran(runs[:2]))
+        self.assertTrue(m.never_started(runs[0]) and m.never_started(runs[1]))
+        self.assertFalse(m.never_started(runs[2]))
+
+    def test_control_sample_is_bounded_and_survives_errors(self):
+        class Res:
+            def __init__(self, body):
+                self.body = body
+            def read(self, n):
+                return self.body
+            def __enter__(self):
+                return self
+            def __exit__(self, *a):
+                return False
+        def get(url):
+            if "/lane/" in url:
+                raise OSError("down")
+            return Res(b'{"total_count":1,"workflow_runs":[{"status":"success","started":"2026-11-14T11:14:03Z","stopped":"2026-11-14T11:18:30Z"}]}')
+        sample = m.control_sample(get, [])
+        self.assertEqual(sample["repos"]["diag"]["last_ran"], "2026-11-14T11:14:03Z")
+        self.assertEqual(sample["repos"]["lane"], {"last_ran": None, "error": "unavailable"})
+        self.assertIsNone(sample["this_repo_last_ran"])
+
     def test_documented_gitverse_completed_is_not_success(self):
         value = m.interpret(result(), BRANCH, SHA)
         self.assertEqual(value["state"], "HOLD")

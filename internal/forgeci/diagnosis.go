@@ -2,8 +2,57 @@ package forgeci
 
 import (
 	"encoding/json"
+	"sort"
 	"strings"
+	"time"
 )
+
+var now = time.Now
+
+// controlDiagnosis reads the control sample ci_status adds when this
+// repository's newest run never started (S5.DIAGCI): other repositories of
+// the account that really ran recently mean a block of this repository;
+// none of them running for two days means the account or platform runner.
+func controlDiagnosis(report map[string]any) (string, string) {
+	sample, ok := report["control"].(map[string]any)
+	if !ok {
+		return "", ""
+	}
+	parse := func(v any) (time.Time, bool) {
+		s, _ := v.(string)
+		t, err := time.Parse(time.RFC3339, s)
+		return t, err == nil
+	}
+	repos, _ := sample["repos"].(map[string]any)
+	names := make([]string, 0, len(repos))
+	for name := range repos {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	var other time.Time
+	otherName := ""
+	for _, name := range names {
+		row, _ := repos[name].(map[string]any)
+		if t, ok := parse(row["last_ran"]); ok && t.After(other) {
+			other, otherName = t, name
+		}
+	}
+	own, ownOK := parse(sample["this_repo_last_ran"])
+	if otherName != "" && now().Sub(other) < 48*time.Hour && (!ownOK || own.Before(other)) {
+		return "CI_REPO_BLOCKED", "runs of this repository never start while " + otherName + " ran at " + other.UTC().Format(time.RFC3339) +
+			": a setting, privacy or quota of this repository on the platform, not a runner outage"
+	}
+	last := other
+	if ownOK && own.After(last) {
+		last = own
+	}
+	since := "never seen"
+	if !last.IsZero() {
+		since = last.UTC().Format(time.RFC3339)
+	}
+	return "CI_ACCOUNT_STALLED", "no repository of the account has run CI since " + since +
+		": the account or platform runner is down; do not republish or cancel, use evidence=module"
+}
 
 // repeatedFailure is the shared terminal failure of the newest three runs
 // (providers list runs newest first), or "" (S5.DIAGCI, 17–23.11: 34
@@ -81,7 +130,10 @@ func StatusDiagnosis(provider string, raw []byte) []byte {
 		}
 	}
 	repeated := repeatedFailure(runStatuses)
+	controlCode, controlReason := controlDiagnosis(report)
 	switch {
+	case controlCode != "":
+		code, reason = controlCode, controlReason
 	case repeated != "":
 		code, reason = "CI_REPEATED_FAILURE", "3 runs of this commit in a row ended "+repeated+": stop republishing and cancelling; file one card (issue_create) with the run ids and fix the cause"
 	case waiting && unavailable:

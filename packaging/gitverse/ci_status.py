@@ -11,6 +11,11 @@ import urllib.parse
 import urllib.request
 
 TOKEN = "/var/lib/mcpshka/gitverse/api_token"
+# Control sample (S5.DIAGCI): other repositories of the same GitVerse account.
+# When this repository's runs never start, their newest real run tells a
+# repository-level block from a stalled account or platform.
+CONTROL = ("dmitriy_1ebedev/diag", "dmitriy_1ebedev/lane")
+API = "https://api.gitverse.ru/repos/"
 URL = "https://api.gitverse.ru/repos/dmitriy_1ebedev/mcpshka/actions/runs"
 JOBS_URL = "https://api.gitverse.ru/repos/dmitriy_1ebedev/mcpshka/actions/jobs"
 LIMIT = 128 * 1024
@@ -87,7 +92,8 @@ def interpret(payload, branch, expected):
             raise ValueError("unknown_run_state_" + re.sub("[^a-z_]", "", str(status).lower())[:24])
         # A documented "completed" without a conclusion remains UNKNOWN.
         matched.append({"id": ident, "head_sha": head, "status": status,
-                        "conclusion": conclusion})
+                        "conclusion": conclusion, "started": item.get("started"),
+                        "stopped": item.get("stopped")})
     recent = sorted(matched, key=lambda run: run["id"], reverse=True)
     matched = recent[:1]
     # GitVerse lists newest first: once the snapshot run is found in a listing
@@ -107,6 +113,40 @@ def interpret(payload, branch, expected):
             # stop a republish (S5.DIAGCI); the state above uses only the newest.
             "recent_outcomes": [x["conclusion"] or x["status"] for x in recent[:3]],
             "trust": "UNTRUSTED", "deploy_authorized": False}
+
+
+def last_ran(runs):
+    """Start time of the newest run that really executed: a run cancelled
+    before a runner took it has started == stopped (24.11: 34 such runs)."""
+    best = None
+    for item in runs if isinstance(runs, list) else []:
+        if not isinstance(item, dict):
+            continue
+        started, stopped = item.get("started"), item.get("stopped")
+        if not isinstance(started, str) or started.startswith("1970"):
+            continue
+        if item.get("status") in ("running", "in_progress") or started != stopped:
+            if best is None or started > best:
+                best = started
+    return best
+
+
+def never_started(run):
+    return run.get("status") in ("waiting", "queued", "pending", "requested") or (
+        run.get("status") in ("cancelled", "canceled") and run.get("started") == run.get("stopped"))
+
+
+def control_sample(get, own_runs):
+    sample = {"this_repo_last_ran": last_ran(own_runs), "repos": {}}
+    for repo in CONTROL:
+        try:
+            with get(API + repo + "/actions/runs?per_page=5&page=1") as res:
+                data = res.read(LIMIT + 1)
+            payload = json.loads(data) if len(data) <= LIMIT else {}
+            sample["repos"][repo.split("/")[-1]] = {"last_ran": last_ran(payload.get("workflow_runs"))}
+        except Exception:
+            sample["repos"][repo.split("/")[-1]] = {"last_ran": None, "error": "unavailable"}
+    return sample
 
 
 # Failure diagnosis: aggregate "failure" alone left agents blind (request
@@ -283,6 +323,8 @@ def main():
         report = interpret({"total_count": total, "workflow_runs": runs}, args.branch, args.expected_head)
         if report["runs"] and report["runs"][0]["conclusion"] == "failure":
             report["failure"] = diagnose(get, report["runs"][0]["id"], secret)
+        if not report["runs"] or never_started(report["runs"][0]):
+            report["control"] = control_sample(get, runs)
         print(json.dumps(report, sort_keys=True))
         return 0
     except FileNotFoundError:
