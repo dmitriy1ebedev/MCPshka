@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mcpshka/internal/dockerterminal"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -119,7 +120,8 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		return hostclean.Dispatch(ctx, hostclean.Exec, args)
 	}
 	if family == "docker-terminal" {
-		return runDockerTerminal(ctx, cfg, args)
+		dockerterminal.RootOwned = validateRootOwnedExecutable
+		return dockerterminal.Run(ctx, cfg.DockerTerminal, args)
 	}
 	if family == "executor" {
 		return runExecutor(ctx, args)

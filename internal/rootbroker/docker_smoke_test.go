@@ -1,6 +1,7 @@
 package rootbroker
 
 import (
+	"mcpshka/internal/selftest"
 	"os"
 	"strings"
 	"testing"
@@ -111,20 +112,20 @@ func TestDockerSmokeAliveTransitionalStates(t *testing.T) {
 
 func TestSelfTestState(t *testing.T) {
 	req := map[string]bool{"a": true}
-	if s := selfTestState([]SelfTestCheck{{Name: "a", OK: true}, {Name: "b", OK: true}}, req); s != "ready" {
+	if s := selftest.State([]selftest.Check{{Name: "a", OK: true}, {Name: "b", OK: true}}, req); s != "ready" {
 		t.Fatal(s)
 	}
-	if s := selfTestState([]SelfTestCheck{{Name: "a", OK: true}, {Name: "b"}}, req); s != "degraded" {
+	if s := selftest.State([]selftest.Check{{Name: "a", OK: true}, {Name: "b"}}, req); s != "degraded" {
 		t.Fatal(s)
 	}
-	if s := selfTestState([]SelfTestCheck{{Name: "a"}, {Name: "b", OK: true}}, req); s != "blocked" {
+	if s := selftest.State([]selftest.Check{{Name: "a"}, {Name: "b", OK: true}}, req); s != "blocked" {
 		t.Fatal(s)
 	}
 }
 
 func TestProbeWritableDirLeavesNothing(t *testing.T) {
 	dir := t.TempDir() + "/state"
-	if err := probeWritableDir(dir); err != nil {
+	if err := selftest.ProbeWritableDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	if left, _ := os.ReadDir(dir); len(left) != 0 {

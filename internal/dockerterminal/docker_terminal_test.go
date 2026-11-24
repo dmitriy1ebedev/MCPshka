@@ -1,4 +1,4 @@
-package rootbroker
+package dockerterminal
 
 import (
 	"archive/tar"
@@ -17,7 +17,7 @@ import (
 	"testing"
 )
 
-func terminalFixture(t *testing.T) (*terminalManager, Config, terminalReceipt) {
+func terminalFixture(t *testing.T) (*terminalManager, []string, terminalReceipt) {
 	t.Helper()
 	parent := t.TempDir()
 	if e := os.Chmod(parent, 0700); e != nil {
@@ -45,7 +45,7 @@ func terminalFixture(t *testing.T) (*terminalManager, Config, terminalReceipt) {
 	if e := m.save(r); e != nil {
 		t.Fatal(e)
 	}
-	return m, Config{DockerTerminal: []string{"homeassistant"}}, r
+	return m, []string{"homeassistant"}, r
 }
 
 type rewriteDockerTransport struct {
@@ -175,7 +175,7 @@ func TestSupervisorStatusRequiresDedicatedIdentityAndNarrowCapabilities(t *testi
 
 func TestTerminalWriterScopeUsesImmutableContainerID(t *testing.T) {
 	m, cfg, r := terminalFixture(t)
-	cfg.DockerTerminal = append(cfg.DockerTerminal, "torrserver")
+	cfg = append(cfg, "torrserver")
 	out, e := m.scope(context.Background(), "alice", "torrserver")
 	if e != nil || out.ID != r.Status.ID || out.State == "free" {
 		t.Fatalf("rename released writer: %+v %v", out, e)

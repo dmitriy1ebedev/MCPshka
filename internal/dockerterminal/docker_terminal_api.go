@@ -1,4 +1,4 @@
-package rootbroker
+package dockerterminal
 
 import (
 	"bufio"

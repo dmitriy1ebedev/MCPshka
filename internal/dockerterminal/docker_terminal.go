@@ -1,4 +1,4 @@
-package rootbroker
+package dockerterminal
 
 import (
 	"archive/tar"
@@ -12,9 +12,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mcpshka/internal/brokerdocker"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,6 +28,10 @@ import (
 )
 
 const terminalHelper = "/usr/local/libexec/mcpshka-container-terminal"
+
+// RootOwned checks that the helper is root-owned and not writable; the broker
+// wires its own check, unwired it refuses.
+var RootOwned = func(string) error { return errors.New("docker terminal: helper check not wired") }
 
 type TerminalInput struct {
 	Action    string `json:"action"`
@@ -135,7 +141,7 @@ func (m *terminalManager) load(id string) (terminalReceipt, error) {
 	if e = json.Unmarshal(b, &r); e != nil {
 		return r, e
 	}
-	if r.Status.ID != id || r.Owner == "" || !validContainer(r.Status.Container) || r.Operations == nil {
+	if r.Status.ID != id || r.Owner == "" || !brokerdocker.ValidContainer(r.Status.Container) || r.Operations == nil {
 		return r, errors.New("terminal receipt identity unverified: HOLD")
 	}
 	return r, nil
@@ -342,7 +348,7 @@ func (m *terminalManager) helper(ctx context.Context, name string) (string, stri
 	if e != nil || strings.TrimSpace(string(dumpable)) != "0" {
 		return "", "", errors.New("privileged executable dump protection unverified: HOLD")
 	}
-	if e := validateRootOwnedExecutable(terminalHelper); e != nil {
+	if e := RootOwned(terminalHelper); e != nil {
 		return "", "", e
 	}
 	f, e := os.Open(terminalHelper)
@@ -436,7 +442,7 @@ func (m *terminalManager) helper(ctx context.Context, name string) (string, stri
 	return inspect.ID, path, nil
 }
 
-func (m *terminalManager) run(ctx context.Context, cfg Config, in TerminalInput) (TerminalStatus, error) {
+func (m *terminalManager) run(ctx context.Context, allowed []string, in TerminalInput) (TerminalStatus, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var zero TerminalStatus
@@ -447,13 +453,13 @@ func (m *terminalManager) run(ctx context.Context, cfg Config, in TerminalInput)
 		return zero, e
 	}
 	if in.Action == "status" && in.ID == "" {
-		if !validContainer(in.Container) || !contains(cfg.DockerTerminal, in.Container) {
+		if !brokerdocker.ValidContainer(in.Container) || !slices.Contains(allowed, in.Container) {
 			return zero, errors.New("terminal container not allowlisted")
 		}
 		return m.scope(ctx, in.Owner, in.Container)
 	}
 	if in.Action == "open" {
-		if !validContainer(in.Container) || !contains(cfg.DockerTerminal, in.Container) || in.Key == "" || len(in.Key) > 128 {
+		if !brokerdocker.ValidContainer(in.Container) || !slices.Contains(allowed, in.Container) || in.Key == "" || len(in.Key) > 128 {
 			return zero, errors.New("terminal open denied")
 		}
 		sum := sha256.Sum256([]byte(in.Owner + "\x00" + in.Key))
@@ -554,7 +560,7 @@ func (m *terminalManager) run(ctx context.Context, cfg Config, in TerminalInput)
 	if r.Owner != in.Owner {
 		return zero, errors.New("foreign terminal denied")
 	}
-	if !contains(cfg.DockerTerminal, r.Status.Container) {
+	if !slices.Contains(allowed, r.Status.Container) {
 		return zero, errors.New("terminal capability revoked: HOLD")
 	}
 	if e = m.reconcile(ctx, &r); e != nil {
@@ -640,7 +646,7 @@ func (m *terminalManager) run(ctx context.Context, cfg Config, in TerminalInput)
 	return r.Status, nil
 }
 
-func runDockerTerminal(ctx context.Context, cfg Config, args []string) ([]byte, error) {
+func Run(ctx context.Context, allowed []string, args []string) ([]byte, error) {
 	if len(args) != 1 || len(args[0]) > 4096 {
 		return nil, errors.New("invalid terminal request")
 	}
@@ -653,7 +659,7 @@ func runDockerTerminal(ctx context.Context, cfg Config, args []string) ([]byte, 
 	if d.Decode(new(any)) != io.EOF {
 		return nil, errors.New("one terminal request required")
 	}
-	out, e := dockerTerminals.run(ctx, cfg, in)
+	out, e := dockerTerminals.run(ctx, allowed, in)
 	b, marshal := json.Marshal(out)
 	if e != nil {
 		return b, e
