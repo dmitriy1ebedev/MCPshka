@@ -404,6 +404,39 @@ func (s *Service) AtomicWrite(path, encoded, expectedSHA string) (AtomicWriteRes
 	return s.atomicWriteData(path, data, expectedSHA)
 }
 
+// AtomicAppend publishes prev+chunk atomically (fs_write append=true): the
+// way to build a file larger than one 64 KiB call, as RDC write_file does
+// with mode append. expected_sha256 of the current file is required and
+// re-checked under the write; the result stays within 4 MiB.
+func (s *Service) AtomicAppend(path, encoded, expectedSHA string) (AtomicWriteResult, error) {
+	if expectedSHA == "" {
+		return AtomicWriteResult{}, errors.New("append requires expected_sha256 from fs_read or the previous fs_write")
+	}
+	if len(encoded) == 0 || len(encoded) > 90000 {
+		return AtomicWriteResult{}, errors.New("bounded base64 content required")
+	}
+	chunk, err := base64.StdEncoding.Strict().DecodeString(encoded)
+	if err != nil || len(chunk) == 0 || len(chunk) > MaxReadLimit {
+		return AtomicWriteResult{}, errors.New("invalid content or chunk exceeds 64 KiB")
+	}
+	real, err := s.policy.ResolveExisting(path)
+	if err != nil {
+		return AtomicWriteResult{}, err
+	}
+	info, err := os.Lstat(real)
+	if err != nil {
+		return AtomicWriteResult{}, err
+	}
+	if !info.Mode().IsRegular() || info.Size()+int64(len(chunk)) > MaxPatchFileSize {
+		return AtomicWriteResult{}, errors.New("append target must be a regular file staying within 4 MiB")
+	}
+	prev, err := os.ReadFile(real)
+	if err != nil {
+		return AtomicWriteResult{}, err
+	}
+	return s.atomicWriteData(path, append(prev, chunk...), expectedSHA)
+}
+
 // atomicWriteData shares the fs_write publication and path checks with PDF output.
 func (s *Service) atomicWriteData(path string, data []byte, expectedSHA string) (AtomicWriteResult, error) {
 	if len(data) == 0 || len(data) > MaxPatchFileSize {

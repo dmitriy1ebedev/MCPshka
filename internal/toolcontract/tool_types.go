@@ -214,6 +214,7 @@ type FSWriteInput struct {
 	ContentBase64  string `json:"content_base64" jsonschema:"Canonical base64 file content, max 64 KiB."`
 	ExpectedSHA256 string `json:"expected_sha256,omitempty" jsonschema:"Existing file SHA-256 from fs_read; omit only when creating a new file."`
 	LeaseToken     string `json:"lease_token,omitempty" jsonschema:"Optional current tracked interactive lease token; only the exact holder may write under an active lease."`
+	Append         bool   `json:"append,omitempty" jsonschema:"Add the content to the end of the existing file (expected_sha256 required; result up to 4 MiB): write a large file in 64 KiB chunks."`
 	IdempotencyKey string `json:"idempotency_key"`
 }
 
