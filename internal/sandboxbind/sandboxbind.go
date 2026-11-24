@@ -1,4 +1,6 @@
-package executor
+// Package sandboxbind resolves and passes host runtime paths (a suite's venv,
+// engine) read-only into the executor sandbox.
+package sandboxbind
 
 import (
 	"bufio"
@@ -18,11 +20,11 @@ import (
 // and the root worker passes it to the sandbox read-only as a descriptor, so
 // the guest UID never needs host permission to reach it.
 
-// RuntimeAllowlist is the root-owned list of host prefixes a suite may see.
-const RuntimeAllowlist = "/etc/mcpshka/runtime-paths.allow"
+// Allowlist is the root-owned list of host prefixes a suite may see.
+const Allowlist = "/etc/mcpshka/runtime-paths.allow"
 
-// RuntimeBind maps a profile path to its resolved host directory.
-type RuntimeBind struct {
+// Bind maps a profile path to its resolved host directory.
+type Bind struct {
 	Path   string `json:"path"`
 	Target string `json:"target"`
 }
@@ -37,7 +39,7 @@ var runtimeEnvKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 // reservedRuntimeEnv are set by the sandbox itself and never by a profile.
 var reservedRuntimeEnv = map[string]bool{"PATH": true, "HOME": true, "TMPDIR": true, "LANG": true, "GOCACHE": true, "GOMODCACHE": true, "GOFLAGS": true, "GOPROXY": true, "GOTOOLCHAIN": true, "GOTMPDIR": true}
 
-func validRuntimeEnv(env map[string]string) bool {
+func ValidEnv(env map[string]string) bool {
 	if len(env) > maxRuntimeEnv {
 		return false
 	}
@@ -56,7 +58,7 @@ func cleanAbs(p string) bool {
 	return filepath.IsAbs(p) && filepath.Clean(p) == p && p != "/" && !strings.ContainsAny(p, "\x00\r\n:")
 }
 
-func validRuntimeBinds(binds []RuntimeBind) bool {
+func ValidBinds(binds []Bind) bool {
 	if len(binds) > maxRuntimeBinds {
 		return false
 	}
@@ -81,11 +83,11 @@ func readRuntimeAllowlist(path string) ([]string, error) {
 		return nil, nil
 	}
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > 16384 {
-		return nil, ErrHold
+		return nil, failure.ErrHold
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, ErrHold
+		return nil, failure.ErrHold
 	}
 	defer f.Close()
 	var prefixes []string
@@ -96,7 +98,7 @@ func readRuntimeAllowlist(path string) ([]string, error) {
 			continue
 		}
 		if !cleanAbs(line) {
-			return nil, ErrHold
+			return nil, failure.ErrHold
 		}
 		prefixes = append(prefixes, line)
 	}
@@ -112,22 +114,22 @@ func underAny(p string, prefixes []string) bool {
 	return false
 }
 
-// ResolveRuntimeBinds turns profile paths into checked host directories: the
+// Resolve turns profile paths into checked host directories: the
 // declared path and its symlink-resolved target must both fall under the
 // tested repository (its own untracked data, e.g. private/, never .git) or an
 // allowlisted prefix, and the target must be a real directory (MCP-146: an
 // empty owner list rejected a project's own private engine without a reason).
-func ResolveRuntimeBinds(paths []string, allowlist string, repo ...string) ([]RuntimeBind, error) {
+func Resolve(paths []string, allowlist string, repo ...string) ([]Bind, error) {
 	if len(paths) == 0 {
 		return nil, nil
 	}
-	const site = "executor.ResolveRuntimeBinds"
+	const site = "executor.Resolve"
 	if len(paths) > maxRuntimeBinds {
-		return nil, Hold(failure.PolicyDenied, "RUNTIME_PATHS_TOO_MANY", site, "at most 8 runtime_paths", nil)
+		return nil, hold(failure.PolicyDenied, "RUNTIME_PATHS_TOO_MANY", site, "at most 8 runtime_paths", nil)
 	}
 	prefixes, err := readRuntimeAllowlist(allowlist)
 	if err != nil {
-		return nil, Hold(failure.PolicyDenied, "RUNTIME_ALLOWLIST_UNTRUSTED", site, allowlist+" must be a root-owned regular file of clean absolute prefixes", err)
+		return nil, hold(failure.PolicyDenied, "RUNTIME_ALLOWLIST_UNTRUSTED", site, allowlist+" must be a root-owned regular file of clean absolute prefixes", err)
 	}
 	var own []string
 	for _, r := range repo {
@@ -143,31 +145,31 @@ func ResolveRuntimeBinds(paths []string, allowlist string, repo ...string) ([]Ru
 		}
 		return underAny(p, prefixes)
 	}
-	var out []RuntimeBind
+	var out []Bind
 	for _, p := range paths {
 		if !cleanAbs(p) || !allowed(p) {
-			return nil, Hold(failure.PolicyDenied, "RUNTIME_PATH_NOT_ALLOWED", site, "runtime path "+p+" is outside the tested repository and "+allowlist, nil)
+			return nil, hold(failure.PolicyDenied, "RUNTIME_PATH_NOT_ALLOWED", site, "runtime path "+p+" is outside the tested repository and "+allowlist, nil)
 		}
 		target, err := filepath.EvalSymlinks(p)
 		if err != nil || !allowed(target) {
-			return nil, Hold(failure.PolicyDenied, "RUNTIME_PATH_ESCAPES", site, "runtime path "+p+" is missing or resolves outside the allowed prefixes", err)
+			return nil, hold(failure.PolicyDenied, "RUNTIME_PATH_ESCAPES", site, "runtime path "+p+" is missing or resolves outside the allowed prefixes", err)
 		}
 		info, err := os.Stat(target)
 		if err != nil || !info.IsDir() {
-			return nil, Hold(failure.PolicyDenied, "RUNTIME_PATH_NOT_DIR", site, "runtime path "+p+" must be a directory", err)
+			return nil, hold(failure.PolicyDenied, "RUNTIME_PATH_NOT_DIR", site, "runtime path "+p+" must be a directory", err)
 		}
-		out = append(out, RuntimeBind{Path: p, Target: target})
+		out = append(out, Bind{Path: p, Target: target})
 	}
-	if !validRuntimeBinds(out) {
-		return nil, Hold(failure.PolicyDenied, "RUNTIME_PATH_RESERVED", site, "runtime paths must be distinct and must not cover sandbox paths", nil)
+	if !ValidBinds(out) {
+		return nil, hold(failure.PolicyDenied, "RUNTIME_PATH_RESERVED", site, "runtime paths must be distinct and must not cover sandbox paths", nil)
 	}
 	return out, nil
 }
 
-// runtimeSandboxArgs binds each resolved target read-only from inherited
+// SandboxArgs binds each resolved target read-only from inherited
 // descriptor firstFD+i at its own path and links the declared path to it, then
 // sets the profile environment in a stable order.
-func runtimeSandboxArgs(binds []RuntimeBind, env map[string]string, firstFD int) []string {
+func SandboxArgs(binds []Bind, env map[string]string, firstFD int) []string {
 	var args []string
 	for i, b := range binds {
 		args = append(args, "--ro-bind-fd", strconv.Itoa(firstFD+i), b.Target)
@@ -186,15 +188,15 @@ func runtimeSandboxArgs(binds []RuntimeBind, env map[string]string, firstFD int)
 	return args
 }
 
-// openRuntimeBinds opens each sealed target as root before the guest starts,
+// Open opens each sealed target as root before the guest starts,
 // re-checking that the declared path still resolves to the sealed directory.
-func openRuntimeBinds(binds []RuntimeBind) ([]*os.File, error) {
+func Open(binds []Bind) ([]*os.File, error) {
 	var files []*os.File
 	fail := func() ([]*os.File, error) {
 		for _, f := range files {
 			f.Close()
 		}
-		return nil, ErrHold
+		return nil, failure.ErrHold
 	}
 	for _, b := range binds {
 		if target, err := filepath.EvalSymlinks(b.Path); err != nil || target != b.Target {
@@ -207,4 +209,11 @@ func openRuntimeBinds(binds []RuntimeBind) ([]*os.File, error) {
 		files = append(files, f)
 	}
 	return files, nil
+}
+
+func hold(class failure.Class, code, site, message string, cause error) error {
+	if failure.Details(cause) != nil {
+		return cause
+	}
+	return failure.NewHold(class, code, site, message, cause)
 }

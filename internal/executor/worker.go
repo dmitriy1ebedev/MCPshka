@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"mcpshka/internal/budget"
+	"mcpshka/internal/sandboxbind"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -63,7 +64,7 @@ func (s RunSpec) validate() error {
 	if (s.Profile != "isolated-v1" && s.Profile != "project-test-v1" && s.Profile != "recipe-test-v1" && s.Profile != ModuleTestProfile && s.Profile != CIEvidenceProfile && s.Profile != LocalReleaseProfile) || s.WorkspaceDevice == 0 || s.WorkspaceInode == 0 || len(s.Command) < minArgs || len(s.Command) > 12 {
 		return Hold(failure.PolicyDenied, "RUN_SPEC_INVALID", "executor.RunSpec.validate", "run profile workspace identity or command length invalid", nil)
 	}
-	if (len(s.Runtime) > 0 || len(s.Env) > 0 || s.EnvBuild != nil) && (s.Profile != "recipe-test-v1" || !validRuntimeBinds(s.Runtime) || !validRuntimeEnv(s.Env) || !s.EnvBuild.Valid()) {
+	if (len(s.Runtime) > 0 || len(s.Env) > 0 || s.EnvBuild != nil) && (s.Profile != "recipe-test-v1" || !sandboxbind.ValidBinds(s.Runtime) || !sandboxbind.ValidEnv(s.Env) || !s.EnvBuild.Valid()) {
 		return Hold(failure.PolicyDenied, "RUN_RUNTIME_INVALID", "executor.RunSpec.validate", "runtime bindings environment or build specification invalid", nil)
 	}
 	total := 0
@@ -281,7 +282,7 @@ func recipeWorkerArgs(base []string, s RunSpec) []string {
 	args = append(args, "--bind-fd", "4", "/scratch", "--setenv", "TMPDIR", "/scratch/tmp", "--setenv", "GOTMPDIR", "/scratch/tmp", "--setenv", "GOFLAGS", "-mod=readonly", "--setenv", "GOSUMDB", "off", "--setenv", "GOMEMLIMIT", "1200MiB", "--setenv", "PYTHONDONTWRITEBYTECODE", "1")
 	// Descriptors 3 (workspace) and 4 (scratch) precede the runtime binds;
 	// the built environment, if any, comes last.
-	args = append(args, runtimeSandboxArgs(s.Runtime, s.Env, 5)...)
+	args = append(args, sandboxbind.SandboxArgs(s.Runtime, s.Env, 5)...)
 	if s.EnvBuild != nil {
 		args = append(args, "--ro-bind-fd", strconv.Itoa(5+len(s.Runtime)), EnvMount,
 			"--setenv", "PATH", EnvMount+"/bin:"+EnvMount+"/node_modules/.bin:"+sandboxPath,
@@ -496,7 +497,7 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 	if m.Purpose == CIEvidencePurpose {
 		return runCIEvidence(ctx, c, m, launchID, identity, path)
 	}
-	runtimeFiles, e := openRuntimeBinds(spec.Runtime)
+	runtimeFiles, e := sandboxbind.Open(spec.Runtime)
 	if e != nil {
 		return e
 	}

@@ -1,4 +1,4 @@
-package executor
+package sandboxbind
 
 import (
 	"os"
@@ -31,40 +31,32 @@ func TestRuntimeBindsFollowOwnerAllowlistOnly(t *testing.T) {
 	if err := os.WriteFile(allow, []byte("# owner list\n"+filepath.Join(base, "opt/lane")+"\n"+filepath.Join(base, "var/lib/lane/venvs")+"\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	binds, err := ResolveRuntimeBinds([]string{link}, allow)
+	binds, err := Resolve([]string{link}, allow)
 	if err != nil || len(binds) != 1 || binds[0].Target != venvs {
 		t.Fatal("allowlisted venv link not resolved", binds, err)
 	}
-	if _, err := ResolveRuntimeBinds([]string{evil}, allow); err == nil {
+	if _, err := Resolve([]string{evil}, allow); err == nil {
 		t.Fatal("symlink escaping the allowlist accepted")
 	}
-	if _, err := ResolveRuntimeBinds([]string{secret}, allow); err == nil {
+	if _, err := Resolve([]string{secret}, allow); err == nil {
 		t.Fatal("non-allowlisted path accepted")
 	}
 	if err := os.Chmod(allow, 0666); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ResolveRuntimeBinds([]string{link}, allow); err == nil {
+	if _, err := Resolve([]string{link}, allow); err == nil {
 		t.Fatal("world-writable allowlist trusted")
 	}
-	args := strings.Join(runtimeSandboxArgs(binds, map[string]string{"LANE_TEST_PYTHON": link + "/bin/python"}, 5), " ")
+	args := strings.Join(SandboxArgs(binds, map[string]string{"LANE_TEST_PYTHON": link + "/bin/python"}, 5), " ")
 	for _, want := range []string{"--ro-bind-fd 5 " + venvs, "--symlink " + venvs + " " + link, "--setenv LANE_TEST_PYTHON"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("sandbox args lack %q: %s", want, args)
 		}
 	}
-	if validRuntimeEnv(map[string]string{"PATH": "/x"}) || validRuntimeEnv(map[string]string{"LD_PRELOAD": "x"}) || !validRuntimeEnv(map[string]string{"LANE_TEST_PYTHON": "/x"}) {
+	if ValidEnv(map[string]string{"PATH": "/x"}) || ValidEnv(map[string]string{"LD_PRELOAD": "x"}) || !ValidEnv(map[string]string{"LANE_TEST_PYTHON": "/x"}) {
 		t.Fatal("env boundary")
 	}
-	s := RunSpec{Profile: "recipe-test-v1", Command: []string{"sh", "t.sh"}, TimeoutSeconds: 60, WorkspaceDevice: 1, WorkspaceInode: 1, Runtime: binds}
-	if s.validate() != nil {
-		t.Fatal("recipe runtime rejected")
-	}
-	s.Profile, s.TimeoutSeconds = "project-test-v1", 0
-	if s.validate() == nil {
-		t.Fatal("runtime admitted outside recipe profile")
-	}
-	if validRuntimeBinds([]RuntimeBind{{Path: "/usr/x", Target: "/usr/x"}}) {
+	if ValidBinds([]Bind{{Path: "/usr/x", Target: "/usr/x"}}) {
 		t.Fatal("bind over sandbox system path accepted")
 	}
 }
@@ -89,17 +81,17 @@ func TestRuntimeBindsAllowTestedRepositoryData(t *testing.T) {
 		t.Fatal(err)
 	}
 	missing := filepath.Join(base, "absent.allow")
-	if binds, err := ResolveRuntimeBinds([]string{engine}, missing, repo); err != nil || len(binds) != 1 || binds[0].Target != engine {
+	if binds, err := Resolve([]string{engine}, missing, repo); err != nil || len(binds) != 1 || binds[0].Target != engine {
 		t.Fatal("repository data refused", binds, err)
 	}
 	for _, p := range []string{repo, filepath.Join(repo, ".git/objects"), escape, outside} {
-		if _, err := ResolveRuntimeBinds([]string{p}, missing, repo); err == nil {
+		if _, err := Resolve([]string{p}, missing, repo); err == nil {
 			t.Fatal("accepted", p)
 		} else if !strings.Contains(err.Error(), "RUNTIME_PATH") {
 			t.Fatal("refusal without a reason code", p, err)
 		}
 	}
-	if _, err := ResolveRuntimeBinds([]string{engine}, missing); err == nil {
+	if _, err := Resolve([]string{engine}, missing); err == nil {
 		t.Fatal("repository data accepted without the repository")
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"mcpshka/internal/budget"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/repopath"
+	"mcpshka/internal/sandboxbind"
 	"mcpshka/internal/snapshotfiles"
 	"os"
 	"path/filepath"
@@ -45,10 +46,10 @@ func treeTestPath(name string) bool { return snapshotfiles.TreePath(name) }
 
 // PrepareTreeTest seals all tracked files of a commit with a registered argv.
 func PrepareTreeTest(ctx context.Context, bootstrapID, repo, commit string, timeout int64, argv []string, runtimePaths []string, env map[string]string, stages ...StageSpec) (Manifest, error) {
-	if len(stages) > 1 || !validRecipeTimeout(timeout) || !ValidTreeCommand(argv) || !validRuntimeEnv(env) {
+	if len(stages) > 1 || !validRecipeTimeout(timeout) || !ValidTreeCommand(argv) || !sandboxbind.ValidEnv(env) {
 		return Manifest{}, Hold(failure.PolicyDenied, "TREE_TEST_SPEC_INVALID", "executor.PrepareTreeTest", "test command, timeout, stage or env (A-Z keys, no PATH/HOME/LD_*) invalid", nil)
 	}
-	binds, err := ResolveRuntimeBinds(runtimePaths, RuntimeAllowlist, repo)
+	binds, err := sandboxbind.Resolve(runtimePaths, RuntimeAllowlist, repo)
 	if err != nil {
 		return Manifest{}, err
 	}
