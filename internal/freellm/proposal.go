@@ -93,7 +93,13 @@ func Choose(result llmgateway.Comparison, files map[string]string) (Proposal, bo
 			continue
 		}
 		valid, seen := true, map[string]bool{}
-		for _, e := range p.Edits {
+		for i := range p.Edits {
+			if text, ok := files[p.Edits[i].Path]; ok && p.Edits[i].Old != "" && strings.Count(text, p.Edits[i].Old) == 0 {
+				if old, repl, fixed := repairOld(text, p.Edits[i].Old, p.Edits[i].New); fixed {
+					p.Edits[i].Old, p.Edits[i].New = old, repl
+				}
+			}
+			e := p.Edits[i]
 			text, ok := files[e.Path]
 			reason := ""
 			switch {
