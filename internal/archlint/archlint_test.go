@@ -83,6 +83,39 @@ func TestFilesStayReadable(t *testing.T) {
 	}
 }
 
+// capSlack is the room a cap keeps above the package: small fixes merged
+// from parallel branches, not a whole tool family.
+const capSlack = 40
+
+// mcpserverTools caps the tools still declared inside internal/mcpserver: a
+// new tool gets its own package internal/tools/<name> (template:
+// internal/tools/jobgc); moving one out lowers the number.
+const mcpserverTools = 111
+
+func TestNewToolsLiveInTheirOwnPackage(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(repoRoot(t), "internal/mcpserver", "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n += strings.Count(string(raw), "&mcp.Tool{")
+	}
+	if n > mcpserverTools {
+		t.Errorf("internal/mcpserver declares %d tools, cap %d: put the new tool in internal/tools/<name>", n, mcpserverTools)
+	}
+	if n < mcpserverTools {
+		t.Errorf("internal/mcpserver declares %d tools: lower mcpserverTools from %d", n, mcpserverTools)
+	}
+}
+
 func TestMonolithsDoNotGrow(t *testing.T) {
 	root := repoRoot(t)
 	for pkg, limit := range packageLines {
@@ -99,8 +132,10 @@ func TestMonolithsDoNotGrow(t *testing.T) {
 		if n > limit {
 			t.Errorf("%s has %d lines, cap %d: put the new family in its own package", pkg, n, limit)
 		}
-		if n < limit-500 {
-			t.Logf("%s shrank to %d lines: lower its cap from %d", pkg, n, limit)
+		// A ratchet (ROADMAP S5.LEAN): a cut lowers the cap in the same
+		// change, so the freed room cannot fill up again unnoticed.
+		if n < limit-capSlack {
+			t.Errorf("%s shrank to %d lines: lower its cap from %d to %d", pkg, n, limit, n)
 		}
 	}
 }
