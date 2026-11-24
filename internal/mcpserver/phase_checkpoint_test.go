@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"mcpshka/internal/phasegate"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"os"
@@ -29,9 +30,9 @@ func phaseFixture(t *testing.T) (string, *gitops.Service, *jobs.Manager) {
 			t.Fatal(err, string(out))
 		}
 	}
-	old := checkpointStateRoot
-	checkpointStateRoot = filepath.Join(base, "state")
-	t.Cleanup(func() { checkpointStateRoot = old })
+	old := phasegate.CheckpointStateRoot
+	phasegate.CheckpointStateRoot = filepath.Join(base, "state")
+	t.Cleanup(func() { phasegate.CheckpointStateRoot = old })
 	p := &policy.Policy{AllowedWorkdirs: []string{base}, DeniedCommands: map[string]struct{}{}}
 	manager, err := jobs.New(filepath.Join(base, "jobs"), p)
 	if err != nil {
@@ -166,7 +167,7 @@ func TestPhaseCheckpointMalformedCriterionRejectedBeforeReceiptMCP134(t *testing
 
 func TestPhaseCheckpointShapeRejectsAllInvalidCriteriaBeforeIO(t *testing.T) {
 	base := PhaseCheckpointInput{Phase: "P39", Criteria: []PhaseCriterion{{Name: "soak_7d", Status: "PENDING"}}}
-	if err := validatePhaseCheckpointShape(base); err != nil {
+	if err := phasegate.ValidateShape(base); err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range []PhaseCheckpointInput{
@@ -176,7 +177,7 @@ func TestPhaseCheckpointShapeRejectsAllInvalidCriteriaBeforeIO(t *testing.T) {
 		{Phase: "P39", Criteria: []PhaseCriterion{{Name: "soak_7d", Status: "PENDING", Note: strings.Repeat("n", 301)}}},
 		{Phase: "P39", Criteria: []PhaseCriterion{{Name: "soak_7d", Status: "PENDING"}}, ValidForHours: 2161},
 	} {
-		if err := validatePhaseCheckpointShape(bad); err == nil {
+		if err := phasegate.ValidateShape(bad); err == nil {
 			t.Fatalf("accepted invalid shape: %+v", bad)
 		}
 	}

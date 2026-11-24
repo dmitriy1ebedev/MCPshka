@@ -6,6 +6,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/agents"
 	"mcpshka/internal/authn"
+	"mcpshka/internal/phasegate"
 	"mcpshka/internal/providers"
 	"os"
 	"path/filepath"
@@ -49,9 +50,9 @@ func TestProviderContractsThroughTools(t *testing.T) {
 
 func TestPhaseGateRejectsAIObservationThroughTool(t *testing.T) {
 	m, _, in := yieldFixture(t)
-	old := checkpointStateRoot
-	checkpointStateRoot = t.TempDir()
-	t.Cleanup(func() { checkpointStateRoot = old })
+	old := phasegate.CheckpointStateRoot
+	phasegate.CheckpointStateRoot = t.TempDir()
+	t.Cleanup(func() { phasegate.CheckpointStateRoot = old })
 	dir := filepath.Dir(checkpointPaths(in.Path, "P13")[0])
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)

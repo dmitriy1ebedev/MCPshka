@@ -1,7 +1,6 @@
-package mcpserver
+package phasegate
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,8 +9,6 @@ import (
 	"regexp"
 	"strings"
 	"time"
-
-	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"mcpshka/internal/failure"
 	"mcpshka/internal/gitops"
@@ -49,10 +46,10 @@ type PhaseCheckpointOutput struct {
 
 var criterionName = regexp.MustCompile(`^[a-z0-9][a-z0-9_.-]{0,63}$`)
 
-// validatePhaseCheckpointShape runs before a mutation receipt is allocated.
+// ValidateShape runs before a mutation receipt is allocated.
 // Rejecting a malformed criterion inside the handler left PENDING/UNKNOWN
 // even though no checkpoint had been written (MCP-134).
-func validatePhaseCheckpointShape(in PhaseCheckpointInput) error {
+func ValidateShape(in PhaseCheckpointInput) error {
 	if !phaseID.MatchString(in.Phase) {
 		return errors.New("phase must be a short roadmap id like P02")
 	}
@@ -76,8 +73,8 @@ func validatePhaseCheckpointShape(in PhaseCheckpointInput) error {
 	return nil
 }
 
-func recordPhaseCheckpoint(git *gitops.Service, manager *jobs.Manager, in PhaseCheckpointInput, now time.Time) (PhaseCheckpointOutput, error) {
-	if err := validatePhaseCheckpointShape(in); err != nil {
+func Record(git *gitops.Service, manager *jobs.Manager, in PhaseCheckpointInput, now time.Time) (PhaseCheckpointOutput, error) {
+	if err := ValidateShape(in); err != nil {
 		return PhaseCheckpointOutput{}, err
 	}
 	root, err := git.RepoRoot(in.Path)
@@ -93,11 +90,11 @@ func recordPhaseCheckpoint(git *gitops.Service, manager *jobs.Manager, in PhaseC
 		return PhaseCheckpointOutput{}, err
 	}
 	if doc.Gates == nil {
-		doc.Gates = map[string]checkpointGate{}
+		doc.Gates = map[string]CheckpointGate{}
 	}
 	for _, c := range in.Criteria {
 		status := strings.ToUpper(strings.TrimSpace(c.Status))
-		g := checkpointGate{Status: status, Evidence: strings.TrimSpace(c.Evidence), MinDurationSeconds: c.MinDurationSeconds, Note: c.Note, RecordedAt: now}
+		g := CheckpointGate{Status: status, Evidence: strings.TrimSpace(c.Evidence), MinDurationSeconds: c.MinDurationSeconds, Note: c.Note, RecordedAt: now}
 		if status == "PASS" {
 			if problem := gateEvidenceProblem(manager, root, g); problem != "" {
 				return PhaseCheckpointOutput{}, failure.Rejected("PHASE_EVIDENCE_INVALID", "phase_checkpoint.validate", fmt.Sprintf("criterion %s: %s", c.Name, problem), nil)
@@ -110,7 +107,7 @@ func recordPhaseCheckpoint(git *gitops.Service, manager *jobs.Manager, in PhaseC
 	if in.ValidForHours > 0 {
 		doc.ExpiresAt = now.Add(time.Duration(in.ValidForHours) * time.Hour)
 	}
-	path := checkpointPaths(root, in.Phase)[0]
+	path := CheckpointPaths(root, in.Phase)[0]
 	raw, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return PhaseCheckpointOutput{}, err
@@ -137,29 +134,4 @@ func recordPhaseCheckpoint(git *gitops.Service, manager *jobs.Manager, in PhaseC
 		out.ExpiresAt = doc.ExpiresAt.UTC().Format(time.RFC3339)
 	}
 	return out, nil
-}
-
-func registerPhaseCheckpointTool(registry *toolRegistry, manager *jobs.Manager, git *gitops.Service) {
-	// Structural admission precedes r.store.Begin. No-effects never create an
-	// UNKNOWN idempotency receipt; effectful errors remain fail-closed.
-	toolPreflights["phase_checkpoint_record"] = func(_ context.Context, input map[string]any) error {
-		raw, err := json.Marshal(input)
-		if err != nil {
-			return err
-		}
-		var in PhaseCheckpointInput
-		if err := json.Unmarshal(raw, &in); err != nil {
-			return fmt.Errorf("invalid checkpoint input: %w", err)
-		}
-		return validatePhaseCheckpointShape(in)
-	}
-	closed := false
-	addTool(registry, &mcp.Tool{
-		Name:        "phase_checkpoint_record",
-		Description: "Record a roadmap phase's own acceptance criteria (soak, recovery, neighbour impact…) for phase_gate. Each PASS must cite evidence: job:<id> of a successful MCPshka job in this project (with min_duration_seconds for soak criteria) or knowledge:<id>. Bound to the current HEAD; optional valid_for_hours. Waivers are not accepted (owner decision). A shared project test is never phase evidence by itself.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, IdempotentHint: true, OpenWorldHint: &closed},
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in PhaseCheckpointInput) (*mcp.CallToolResult, PhaseCheckpointOutput, error) {
-		out, err := recordPhaseCheckpoint(git, manager, in, time.Now().UTC())
-		return nil, out, err
-	})
 }

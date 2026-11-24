@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"mcpshka/internal/hosttriage"
+	"mcpshka/internal/phasegate"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,10 +25,10 @@ func TestPhaseGateUsesCheckpointFactsAndRequiresSealedTest(t *testing.T) {
 			t.Fatal(err, string(out))
 		}
 	}
-	old := checkpointStateRoot
-	checkpointStateRoot = filepath.Join(base, "state")
-	defer func() { checkpointStateRoot = old }()
-	dir := filepath.Join(checkpointStateRoot, "diag-checkpoints")
+	old := phasegate.CheckpointStateRoot
+	phasegate.CheckpointStateRoot = filepath.Join(base, "state")
+	defer func() { phasegate.CheckpointStateRoot = old }()
+	dir := filepath.Join(phasegate.CheckpointStateRoot, "diag-checkpoints")
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
