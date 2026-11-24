@@ -34,6 +34,7 @@ import (
 	"mcpshka/internal/repopath"
 	"mcpshka/internal/roadmaprun"
 	"mcpshka/internal/roadmapscan"
+	"mcpshka/internal/selfprof"
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/systeminfo"
 	"mcpshka/internal/verify"
@@ -109,6 +110,7 @@ func main() {
 			log.Fatal(err)
 		}
 	case "mcp-http":
+		selfprof.Arm("/var/lib/mcpshka/prof")
 		mcpserver.ShipIssuesOnStart()
 		addr := os.Getenv("MCPSHKA_HTTP_ADDR")
 		token := os.Getenv("MCPSHKA_TOKEN")

@@ -11,6 +11,7 @@ import (
 	"mcpshka/internal/hostcleanup"
 	"mcpshka/internal/projectrelease"
 	"mcpshka/internal/rootbroker"
+	"mcpshka/internal/selfprof"
 	"mcpshka/internal/unitbus"
 	"net"
 	"os"
@@ -368,6 +369,7 @@ func serve() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	selfprof.Arm("/var/lib/mcpshka-executor/prof")
 	maintenanceCtx, cancelMaintenance := context.WithCancel(ctx)
 	maintenanceDone := make(chan struct{})
 	go func() {
