@@ -45,7 +45,7 @@ func invokerFor[In, Out any](wrapped func(context.Context, *mcp.CallToolRequest,
 			return nil, nil, fmt.Errorf("applying tool schema defaults: %w", err)
 		}
 		if err := resolved.Validate(&normalized); err != nil {
-			return nil, nil, fmt.Errorf("arguments do not match the tool schema: %w", err)
+			return nil, nil, fmt.Errorf("arguments do not match the tool schema: %w; %s", err, SchemaHint(resolved.Schema(), args))
 		}
 		raw, err = json.Marshal(normalized)
 		if err != nil {
@@ -55,7 +55,7 @@ func invokerFor[In, Out any](wrapped func(context.Context, *mcp.CallToolRequest,
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&in); err != nil {
-			return nil, nil, fmt.Errorf("arguments do not match the tool schema: %w", err)
+			return nil, nil, fmt.Errorf("arguments do not match the tool schema: %w; %s", err, SchemaHint(resolved.Schema(), args))
 		}
 		request := &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: name, Arguments: raw}}
 		if original, ok := ctx.Value(invocationRequestKey{}).(*mcp.CallToolRequest); ok && original != nil {

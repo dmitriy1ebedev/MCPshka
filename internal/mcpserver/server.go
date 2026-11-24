@@ -102,6 +102,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registry.clients = newClientCatalog(filepath.Join(filepath.Dir(manager.StateDir()), "client-catalog.json"))
 	s.AddReceivingMiddleware(registry.clients.Middleware)
 	s.AddReceivingMiddleware(failureMetadata)
+	s.AddReceivingMiddleware(schemaHints(registry))
 	registerContractTools(registry)
 	registerRootTaskTools(registry, files)
 	registerAdminSessionTools(registry, files, manager.Database())

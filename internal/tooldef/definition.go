@@ -58,8 +58,8 @@ func New[In, Out any](tool *mcp.Tool, handler func(context.Context, *mcp.CallToo
 			return &t
 		},
 		DefaultOutput: func() any { return defaultOutput[Out]() },
-		Install: func(server *mcp.Server, h Handler) { mcp.AddTool(server, tool, typed[In, Out](h)) },
-		Invoker: func(h Handler) Invoker { return invokerFor(typed[In, Out](h), tool) },
+		Install:       func(server *mcp.Server, h Handler) { mcp.AddTool(server, tool, typed[In, Out](h)) },
+		Invoker:       func(h Handler) Invoker { return invokerFor(typed[In, Out](h), tool) },
 		ReadReceipt: func(store *idempotency.Store, key, operation, fingerprint string) (bool, string, any, idempotency.State, error) {
 			var receipt toolcontract.Receipt[Out]
 			state, err := store.ReadResult(key, operation, fingerprint, &receipt)
