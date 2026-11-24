@@ -173,13 +173,28 @@ func restoreFile(path string, s savedFile) error {
 	if cur.Exists == s.Exists && bytes.Equal(cur.Before, s.Before) && (!s.Exists || cur.Mode == s.Mode) {
 		return nil
 	}
-	if !cur.Exists || string(cur.Before) != s.After {
+	if !cur.Exists || (string(cur.Before) != s.After && !sameDirectives(string(cur.Before), s.After)) {
 		return fmt.Errorf("foreign priority change %s: HOLD", path)
 	}
 	if s.Exists {
 		return replaceFile(path, s.Before, s.Mode)
 	}
 	return os.Remove(path)
+}
+
+// sameDirectives compares unit files without comments and blank lines.
+func sameDirectives(a, b string) bool {
+	strip := func(s string) string {
+		var out []string
+		for _, line := range strings.Split(s, "\n") {
+			line = strings.TrimSpace(line)
+			if line != "" && !strings.HasPrefix(line, "#") && !strings.HasPrefix(line, ";") {
+				out = append(out, line)
+			}
+		}
+		return strings.Join(out, "\n")
+	}
+	return strip(a) == strip(b)
 }
 
 // Install journals originals before any mutation. It is restartable after partial writes
@@ -255,7 +270,10 @@ func Install(ctx context.Context, run Exec, root, state string, rollback bool) e
 			if cur.Exists && string(cur.Before) == content {
 				continue
 			}
-			if cur.Exists != s.Exists || !bytes.Equal(cur.Before, s.Before) {
+			// A hand-written copy with the same directives (comments aside) is
+			// ours in effect: adopt it instead of holding the whole policy.
+			adopt := cur.Exists && sameDirectives(string(cur.Before), content)
+			if !adopt && (cur.Exists != s.Exists || !bytes.Equal(cur.Before, s.Before)) {
 				return fmt.Errorf("foreign priority change %s: HOLD", path)
 			}
 			if err = replaceFile(path, []byte(content), 0644); err != nil {
