@@ -109,6 +109,7 @@ func (g *Gateway) bearer(ctx context.Context, c Config, key string) (string, err
 	req.Header.Set("Authorization", "Basic "+key)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "mcpshka-llmgateway")
 	if h := c.OAuth.RequestIDHeader; h != "" {
 		req.Header.Set(h, requestID())
 	}

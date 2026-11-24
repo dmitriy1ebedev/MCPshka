@@ -29,7 +29,9 @@ type Message struct {
 
 // FunctionCall is the model's request to run one function.
 type FunctionCall struct {
-	ID        string         `json:"id,omitempty"`
+	ID string `json:"id,omitempty"`
+	// StateID is GigaChat's functions_state_id, echoed back with the call.
+	StateID   string         `json:"state_id,omitempty"`
 	Name      string         `json:"name"`
 	Arguments map[string]any `json:"arguments"`
 }
@@ -44,6 +46,19 @@ type Turn struct {
 // Converse sends one step of a function-calling dialogue to the first
 // endpoint whose model answers. Every message is redacted like Ask's input;
 // the dialect (OpenAI tools or GigaChat functions) comes from the endpoint.
+type sessionKey struct{}
+
+// WithSession tags a dialogue so a provider can cache its stable prefix
+// (GigaChat X-Session-ID: cached prompt tokens are not billed).
+func WithSession(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, sessionKey{}, id)
+}
+
+func sessionOf(ctx context.Context) string {
+	id, _ := ctx.Value(sessionKey{}).(string)
+	return id
+}
+
 func (g *Gateway) Converse(ctx context.Context, purpose string, msgs []Message, funcs []Function, model string) (Turn, error) {
 	c, err := g.config()
 	if err != nil {
@@ -59,7 +74,7 @@ func (g *Gateway) Converse(ctx context.Context, purpose string, msgs []Message, 
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(c.BudgetSeconds)*time.Second)
 	defer cancel()
 	var failures []string
-	for i, ep := range c.endpoints() {
+	for i, ep := range brainFirst(c.endpoints()) {
 		if size > ep.MaxInputBytes {
 			failures = append(failures, ep.BaseURL+": input over limit")
 			continue
@@ -75,6 +90,9 @@ func (g *Gateway) Converse(ctx context.Context, purpose string, msgs []Message, 
 			clean[i] = m
 		}
 		pick := ep.Model
+		if ep.BrainModel != "" {
+			pick = ep.BrainModel
+		}
 		if model != "" && i == 0 {
 			pick = model
 		}
@@ -109,9 +127,13 @@ func (g *Gateway) converse(ctx context.Context, c Config, key, model string, msg
 		case m.Role == "function" && !giga:
 			w = map[string]any{"role": "tool", "tool_call_id": m.CallID, "content": m.Content}
 		case m.Role == "function":
-			w["name"] = m.Name
+			// GigaChat wants the result as a JSON document inside content.
+			w["name"], w["content"] = m.Name, jsonContent(m.Content)
 		case m.Call != nil && giga:
 			w["function_call"] = map[string]any{"name": m.Call.Name, "arguments": m.Call.Arguments}
+			if m.Call.StateID != "" {
+				w["functions_state_id"] = m.Call.StateID
+			}
 		case m.Call != nil:
 			args, _ := json.Marshal(m.Call.Arguments)
 			w["tool_calls"] = []any{map[string]any{"id": m.Call.ID, "type": "function",
@@ -138,6 +160,7 @@ func (g *Gateway) converse(ctx context.Context, c Config, key, model string, msg
 		Choices []struct {
 			Message struct {
 				Content      string `json:"content"`
+				StateID      string `json:"functions_state_id"`
 				FunctionCall *struct {
 					Name      string          `json:"name"`
 					Arguments json.RawMessage `json:"arguments"`
@@ -162,7 +185,7 @@ func (g *Gateway) converse(ctx context.Context, c Config, key, model string, msg
 	turn := Turn{Text: msg.Content, Model: out.Model}
 	switch {
 	case msg.FunctionCall != nil:
-		turn.Call = &FunctionCall{Name: msg.FunctionCall.Name}
+		turn.Call = &FunctionCall{Name: msg.FunctionCall.Name, StateID: msg.StateID}
 		turn.Call.Arguments, err = callArgs(msg.FunctionCall.Arguments)
 	case len(msg.ToolCalls) > 0:
 		tc := msg.ToolCalls[0]
@@ -176,6 +199,15 @@ func (g *Gateway) converse(ctx context.Context, c Config, key, model string, msg
 		return Turn{}, errors.New("LLM reply has no content")
 	}
 	return turn, nil
+}
+
+// jsonContent keeps a JSON result as is and wraps plain text as {"result": …}.
+func jsonContent(s string) string {
+	if json.Valid([]byte(s)) && strings.HasPrefix(strings.TrimSpace(s), "{") {
+		return s
+	}
+	b, _ := json.Marshal(map[string]string{"result": s})
+	return string(b)
 }
 
 // callArgs accepts an object (GigaChat) or a JSON string holding one (OpenAI).
@@ -203,4 +235,20 @@ func hostOf(base string) string {
 		h = h[:i]
 	}
 	return h
+}
+
+// brainFirst orders endpoints with a brain_model ahead of the rest.
+func brainFirst(eps []Config) []Config {
+	out := make([]Config, 0, len(eps))
+	for _, e := range eps {
+		if e.BrainModel != "" {
+			out = append(out, e)
+		}
+	}
+	for _, e := range eps {
+		if e.BrainModel == "" {
+			out = append(out, e)
+		}
+	}
+	return out
 }

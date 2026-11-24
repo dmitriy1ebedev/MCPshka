@@ -21,6 +21,11 @@ func (g *Gateway) request(ctx context.Context, c Config, key, method, path strin
 		return nil, errors.New("LLM invalid request")
 	}
 	req.Header.Set("Content-Type", "application/json")
+	// api.giga.chat refuses requests without a User-Agent.
+	req.Header.Set("User-Agent", "mcpshka-llmgateway")
+	if id := sessionOf(ctx); id != "" && len(id) <= 64 {
+		req.Header.Set("X-Session-ID", id)
+	}
 	release, err := g.slot(ctx, c)
 	if err != nil {
 		return nil, err

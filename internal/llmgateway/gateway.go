@@ -44,6 +44,9 @@ type Config struct {
 	// Concurrency caps simultaneous requests to this endpoint (GigaChat
 	// Freemium: 1 stream); 0 means unlimited.
 	Concurrency int `json:"concurrency,omitempty"`
+	// BrainModel marks the endpoint as MCPshka's brain (function calling):
+	// Converse tries such endpoints first, with this model.
+	BrainModel string `json:"brain_model,omitempty"`
 	// Fallback endpoints are tried in order when this one yields nothing
 	// (e.g. a self-hosted FreeLLMAPI first, then GigaChat). No nesting.
 	Fallback []Config `json:"fallback,omitempty"`
