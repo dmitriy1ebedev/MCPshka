@@ -4,6 +4,7 @@
 
 ## Монолиты и open-core
 - Из mcpserver вынесены phase gate (`internal/phasegate`), project_context (`internal/projectctx`), классификация сбоев (`internal/failure`), approved_task (`internal/tools/approvedtask`). Из rootbroker — docker terminal, self-test, Docker smoke, agentlogin, wifiscan, rootledgerreap, diagobserver, diagcontract, hostcleanup, установка DIAG (`internal/diagrelease`). Из executor — `internal/unitfence`, `internal/sandboxbind`. Проверка `systemd-run` — `internal/transientunit`. Потолки archlint: mcpserver 8795, rootbroker 9553, executor 9806.
+- **Храповик archlint:** пакет, ставший меньше своего потолка больше чем на 40 строк, роняет тест: потолок опускается в том же коммите. Число инструментов внутри mcpserver не растёт (111): новый инструмент идёт в `internal/tools/<имя>` (S5.LEAN).
 - **Граница open-core:** archlint не даёт ядру новых импортов домашних дополнений (Lane, HA, Venta, webOS, go2rtc, Wi-Fi, DIAG); `opencore` — аудит дерева перед публикацией (почты, tailnet, частные IP, домашние пути, секреты — маскированы).
 
 ## Из Remote Desktop Commander
