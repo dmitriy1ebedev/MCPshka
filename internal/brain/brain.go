@@ -58,7 +58,9 @@ var Functions = []llmgateway.Function{
 	{Name: "tool_resolve", Description: "Найти инструмент MCPshka под цель и получить его точную схему аргументов",
 		Parameters: object(map[string]any{"goal": str("что нужно сделать, своими словами")}, "goal")},
 	{Name: "invoke", Description: "Вызвать инструмент MCPshka по точному имени с аргументами по его схеме",
-		Parameters: object(map[string]any{"name": str("точное имя инструмента"), "arguments": map[string]any{"type": "object", "description": "аргументы по схеме из tool_resolve"}}, "name")},
+		// GigaChat requires declared properties on every object parameter, so
+		// free-form arguments travel as a JSON string.
+		Parameters: object(map[string]any{"name": str("точное имя инструмента"), "arguments_json": str(`аргументы JSON-объектом по схеме из tool_resolve, например {"topic":"rules"}`)}, "name")},
 	{Name: "memory_recall", Description: "Найти в памяти MCPshka прошлые решения, проблемы и факты",
 		Parameters: object(map[string]any{"query": str("слова поиска")}, "query")},
 }
@@ -126,6 +128,11 @@ func dispatch(ctx context.Context, call Call, fc *llmgateway.FunctionCall) (stri
 	case "invoke":
 		name, _ = fc.Arguments["name"].(string)
 		args, _ = fc.Arguments["arguments"].(map[string]any)
+		if raw, ok := fc.Arguments["arguments_json"].(string); ok && strings.TrimSpace(raw) != "" {
+			if json.Unmarshal([]byte(raw), &args) != nil {
+				return `{"error":"arguments_json is not a JSON object"}`, Step{Tool: name, Error: "arguments_json is not a JSON object"}
+			}
+		}
 	default:
 		name = ""
 	}

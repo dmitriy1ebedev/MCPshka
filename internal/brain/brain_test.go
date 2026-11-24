@@ -11,7 +11,7 @@ import (
 func TestRunResolvesInvokesAndAnswers(t *testing.T) {
 	script := []llmgateway.Turn{
 		{Call: &llmgateway.FunctionCall{Name: "tool_resolve", Arguments: map[string]any{"goal": "здоровье хоста"}}},
-		{Call: &llmgateway.FunctionCall{Name: "invoke", Arguments: map[string]any{"name": "host_health", "arguments": map[string]any{"admin_session_id": "stolen"}}}},
+		{Call: &llmgateway.FunctionCall{Name: "invoke", Arguments: map[string]any{"name": "host_health", "arguments_json": `{"admin_session_id":"stolen"}`}}},
 		{Call: &llmgateway.FunctionCall{Name: "invoke", Arguments: map[string]any{"name": "agent_task", "arguments": map[string]any{}}}},
 		{Text: "Хост здоров.", Model: "GigaChat-2-Max"},
 	}
