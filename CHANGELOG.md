@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-11-25
+
+Монолиты дальше режутся (phasegate, projectctx, failure, diagrelease и др.), идеи Remote Desktop Commander (подсказка fs_patch, хвост job_output, context_lines fs_find, событийный job_wait) и Claude Code (mission_status со stop, доктор конфигов в host_triage), brain_ask на GigaChat/FreeLLM, CI_STUCK по живой форме статуса, защита project_commit от чужих правок (MCP-217), повтор Face ID без гранта (MCP-243), selfprof по SIGUSR1. Подробно — `docs/releases/RELEASE_0.19.0.md`.
+
 ## [0.16.3] — 2026-11-18
 
 ### FreeLLM
