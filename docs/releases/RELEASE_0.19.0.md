@@ -3,7 +3,7 @@
 Ночной крупный выпуск 24–25.11: монолиты режутся дальше, MCPshka впитывает лучшее из Remote Desktop Commander и Claude Code, у неё появился свой «мозг» на GigaChat/FreeLLM, закрыты карточки по CI, lease, Face ID и H96.
 
 ## Монолиты и open-core
-- Из mcpserver вынесены phase gate (`internal/phasegate`), project_context (`internal/projectctx`), классификация сбоев (`internal/failure`), approved_task (`internal/tools/approvedtask`). Из rootbroker — docker terminal, self-test, Docker smoke, agentlogin, wifiscan, rootledgerreap, diagobserver, diagcontract, hostcleanup, установка DIAG (`internal/diagrelease`). Из executor — `internal/unitfence`, `internal/sandboxbind`. Потолки archlint: mcpserver 8835, rootbroker 9646, executor 9806.
+- Из mcpserver вынесены phase gate (`internal/phasegate`), project_context (`internal/projectctx`), классификация сбоев (`internal/failure`), approved_task (`internal/tools/approvedtask`). Из rootbroker — docker terminal, self-test, Docker smoke, agentlogin, wifiscan, rootledgerreap, diagobserver, diagcontract, hostcleanup, установка DIAG (`internal/diagrelease`). Из executor — `internal/unitfence`, `internal/sandboxbind`. Проверка `systemd-run` — `internal/transientunit`. Потолки archlint: mcpserver 8795, rootbroker 9553, executor 9806.
 - **Граница open-core:** archlint не даёт ядру новых импортов домашних дополнений (Lane, HA, Venta, webOS, go2rtc, Wi-Fi, DIAG); `opencore` — аудит дерева перед публикацией (почты, tailnet, частные IP, домашние пути, секреты — маскированы).
 
 ## Из Remote Desktop Commander
