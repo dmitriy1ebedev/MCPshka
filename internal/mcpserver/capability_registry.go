@@ -43,7 +43,7 @@ func captureCapability[In, Out any](r *toolRegistry, t *mcp.Tool) {
 	defer r.catalogMu.Unlock()
 	captureCapabilityLocked[In, Out](r, t)
 	if r.catalogRevision != "" {
-		r.refreshCatalogRevisionLocked()
+		r.catalogDirty = true
 	}
 }
 
@@ -198,7 +198,7 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 	registerGatewayTools(r)
 	registerIntegrationShip(r)
 	r.catalogMu.Lock()
-	r.refreshCatalogRevisionLocked()
+	r.catalogDirty = true // hashed on first snapshot, not on every server build
 	r.catalogMu.Unlock()
 }
 

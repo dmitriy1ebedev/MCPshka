@@ -75,7 +75,7 @@ func (r *toolRegistry) fillProbeArgs(probe string, args, in map[string]any) map[
 // handler calls it: explicit mapping, then schema fill from a full input.
 func (r *toolRegistry) allProbeGaps() []string {
 	var out []string
-	view := r.snapshotRegistry()
+	view := r.registryView()
 	names := make([]string, 0, len(view.tools))
 	for name, readOnly := range view.tools {
 		if !readOnly {

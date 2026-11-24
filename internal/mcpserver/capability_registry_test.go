@@ -60,6 +60,7 @@ func catalogTools(t *testing.T, c *mcp.ClientSession) []*mcp.Tool {
 	t.Helper()
 	var tools []*mcp.Tool
 	p := &mcp.ListToolsParams{}
+	seen := map[string]bool{}
 	for {
 		page, err := c.ListTools(context.Background(), p)
 		if err != nil {
@@ -69,6 +70,11 @@ func catalogTools(t *testing.T, c *mcp.ClientSession) []*mcp.Tool {
 		if page.NextCursor == "" {
 			return tools
 		}
+		// A cursor that comes back again is an endless listing, not a slow one.
+		if seen[page.NextCursor] || len(seen) > 1000 {
+			t.Fatalf("tools/list pagination does not terminate: cursor %q repeated after %d pages, %d tools", page.NextCursor, len(seen), len(tools))
+		}
+		seen[page.NextCursor] = true
 		p.Cursor = page.NextCursor
 	}
 }

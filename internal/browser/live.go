@@ -25,14 +25,19 @@ type Live struct {
 	started time.Time
 	mu      sync.Mutex
 	touched time.Time
+	viewed  time.Time // last frame request: the owner still has the page open
 	seen    []string
 }
 
 const (
-	LiveIdle   = 4 * time.Minute
-	LiveMax    = 20 * time.Minute
-	LiveWidth  = 412
-	LiveHeight = 820
+	LiveIdle = 4 * time.Minute
+	// LiveUnwatched closes Chromium once the owner closed the page: the page
+	// polls frames every 1.5 s while visible, so a long silence means nobody is looking
+	// (24.11: a forgotten page held 9 processes and blocked MCPshka jobs).
+	LiveUnwatched = 2 * time.Minute // room to fetch an SMS code in another app
+	LiveMax       = 20 * time.Minute
+	LiveWidth     = 412
+	LiveHeight    = 820
 )
 
 var (
@@ -85,7 +90,7 @@ func StartLive(site string) (*Live, error) {
 	case <-load:
 	case <-time.After(12 * time.Second):
 	}
-	l := &Live{b: b, cancel: cancel, Site: site, started: time.Now(), touched: time.Now()}
+	l := &Live{b: b, cancel: cancel, Site: site, started: time.Now(), touched: time.Now(), viewed: time.Now()}
 	current = l
 	go l.reap(ctx)
 	return l, nil
@@ -124,7 +129,7 @@ func (l *Live) reap(ctx context.Context) {
 			return
 		case <-t.C:
 			l.mu.Lock()
-			idle := time.Since(l.touched) > LiveIdle
+			idle := time.Since(l.touched) > LiveIdle || time.Since(l.viewed) > LiveUnwatched
 			l.mu.Unlock()
 			if idle {
 				StopLiveIf(l)
@@ -170,6 +175,9 @@ func liveCtx() (context.Context, context.CancelFunc) {
 
 // Frame is the current page as JPEG with its URL and title.
 func (l *Live) Frame() (jpeg []byte, href, title string, err error) {
+	l.mu.Lock()
+	l.viewed = time.Now()
+	l.mu.Unlock()
 	c, cancel := liveCtx()
 	defer cancel()
 	raw, err := l.b.call(c, "Page.captureScreenshot", map[string]any{"format": "jpeg", "quality": 55})

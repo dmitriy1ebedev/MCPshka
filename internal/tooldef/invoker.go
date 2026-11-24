@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -25,18 +27,7 @@ func InvocationContext(ctx context.Context, req *mcp.CallToolRequest) context.Co
 
 func invokerFor[In, Out any](wrapped func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error), tool *mcp.Tool) Invoker {
 	name := tool.Name
-	rawSchema, err := json.Marshal(Schema[In](tool.InputSchema, true))
-	if err != nil {
-		panic(fmt.Errorf("tool %s input schema: %w", name, err))
-	}
-	var schema jsonschema.Schema
-	if err := json.Unmarshal(rawSchema, &schema); err != nil {
-		panic(fmt.Errorf("tool %s input schema: %w", name, err))
-	}
-	resolved, err := schema.Resolve(&jsonschema.ResolveOptions{ValidateDefaults: true})
-	if err != nil {
-		panic(fmt.Errorf("tool %s input schema: %w", name, err))
-	}
+	resolved := resolvedInput[In](tool)
 	return func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, any, error) {
 		if args == nil {
 			args = map[string]any{}
@@ -79,4 +70,33 @@ func invokerFor[In, Out any](wrapped func(context.Context, *mcp.CallToolRequest,
 		}
 		return wrapped(ctx, request, in)
 	}
+}
+
+// resolvedInputs caches resolved input schemas inferred from a Go type: they
+// are immutable once resolved, and re-resolving them for every tool on every
+// server build cost a third of New() (0.18.0 sealed test).
+var resolvedInputs sync.Map // reflect.Type -> *jsonschema.Resolved
+
+func resolvedInput[In any](tool *mcp.Tool) *jsonschema.Resolved {
+	if tool.InputSchema == nil {
+		if r, ok := resolvedInputs.Load(reflect.TypeFor[In]()); ok {
+			return r.(*jsonschema.Resolved)
+		}
+	}
+	rawSchema, err := json.Marshal(Schema[In](tool.InputSchema, true))
+	if err != nil {
+		panic(fmt.Errorf("tool %s input schema: %w", tool.Name, err))
+	}
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(rawSchema, &schema); err != nil {
+		panic(fmt.Errorf("tool %s input schema: %w", tool.Name, err))
+	}
+	resolved, err := schema.Resolve(&jsonschema.ResolveOptions{ValidateDefaults: true})
+	if err != nil {
+		panic(fmt.Errorf("tool %s input schema: %w", tool.Name, err))
+	}
+	if tool.InputSchema == nil {
+		resolvedInputs.Store(reflect.TypeFor[In](), resolved)
+	}
+	return resolved
 }

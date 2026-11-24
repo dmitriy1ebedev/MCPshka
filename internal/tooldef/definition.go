@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -56,12 +57,7 @@ func New[In, Out any](tool *mcp.Tool, handler func(context.Context, *mcp.CallToo
 			t.OutputSchema = Schema[Out](tool.OutputSchema, false)
 			return &t
 		},
-		DefaultOutput: func() any {
-			if s, err := jsonschema.For[Out](&jsonschema.ForOptions{TypeSchemas: RawJSONSchemas}); err == nil && s.Type == "object" {
-				return s
-			}
-			return nil
-		},
+		DefaultOutput: func() any { return defaultOutput[Out]() },
 		Install: func(server *mcp.Server, h Handler) { mcp.AddTool(server, tool, typed[In, Out](h)) },
 		Invoker: func(h Handler) Invoker { return invokerFor(typed[In, Out](h), tool) },
 		ReadReceipt: func(store *idempotency.Store, key, operation, fingerprint string) (bool, string, any, idempotency.State, error) {
@@ -78,4 +74,28 @@ func typed[In, Out any](h Handler) func(context.Context, *mcp.CallToolRequest, I
 		out, _ := value.(Out)
 		return result, out, err
 	}
+}
+
+// defaultOutputs keeps one inferred output schema per Go type. A stable
+// pointer lets the SDK SchemaCache reuse its resolution; a fresh schema on
+// every server build was re-resolved each time (0.85 s of New() on H96).
+var defaultOutputs sync.Map // reflect.Type -> *jsonschema.Schema (nil: none)
+
+func defaultOutput[Out any]() any {
+	t := reflect.TypeFor[Out]()
+	if v, ok := defaultOutputs.Load(t); ok {
+		if s := v.(*jsonschema.Schema); s != nil {
+			return s
+		}
+		return nil
+	}
+	var out *jsonschema.Schema
+	if s, err := jsonschema.For[Out](&jsonschema.ForOptions{TypeSchemas: RawJSONSchemas}); err == nil && s.Type == "object" {
+		out = s
+	}
+	v, _ := defaultOutputs.LoadOrStore(t, out)
+	if s := v.(*jsonschema.Schema); s != nil {
+		return s
+	}
+	return nil
 }

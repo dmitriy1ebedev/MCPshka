@@ -31,6 +31,9 @@ type toolRegistry struct {
 	inflight         keyClaims
 	catalog          map[string]*mcp.Tool
 	catalogRevision  string
+	// catalogDirty defers the catalog hash to the next snapshot: refreshing it
+	// on every late install made New() quadratic (0.18.0 sealed test 600 s).
+	catalogDirty bool
 	policyRevision   string
 	gate             mutationGate
 	yieldRecovery    func(context.Context, string, string, map[string]any) (WorkYieldResult, error)
@@ -54,7 +57,7 @@ type toolRegistry struct {
 }
 
 func (r *toolRegistry) validate() {
-	view := r.snapshotRegistry()
+	view := r.registryView()
 	for name, readOnly := range view.tools {
 		if readOnly {
 			// Status probes such as self_heal_status have no mutation/replay contract.

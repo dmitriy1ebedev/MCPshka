@@ -52,6 +52,11 @@ func leaseRecoveryStatus(status projectlease.Status, activity jobs.ProjectActivi
 	return toolcontract.LeaseRecoveryStatus(status, activity)
 }
 
+// toolSchemaCache shares inferred and resolved tool schemas between server
+// builds: inferring and resolving ~330 schemas took most of each New() (2-3 s
+// on H96), which made internal/mcpserver hit the 10 min test limit.
+var toolSchemaCache = mcp.NewSchemaCache()
+
 func New(manager *jobs.Manager, files *filesystem.Service) *mcp.Server {
 	return newServer(manager, files, artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive))
 }
@@ -71,7 +76,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	if artifactManager == nil {
 		artifactManager = artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive)
 	}
-	s := mcp.NewServer(&mcp.Implementation{Name: "MCPshka", Version: Version}, &mcp.ServerOptions{Instructions: capabilityInstructions, HasTools: true})
+	s := mcp.NewServer(&mcp.Implementation{Name: "MCPshka", Version: Version}, &mcp.ServerOptions{Instructions: capabilityInstructions, HasTools: true, SchemaCache: toolSchemaCache})
 	git := gitops.New(manager.Policy())
 	projects := project.New(manager.Policy())
 	profiles := projectprofile.New(manager.Policy())

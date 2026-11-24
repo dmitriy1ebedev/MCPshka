@@ -132,7 +132,7 @@ func (r *toolRegistry) install(d tooldef.Def) {
 	r.invokers[tool.Name] = toolInvoker(d.Invoker(wrapped))
 	d.Install(r.server, wrapped)
 	if r.catalogRevision != "" {
-		r.refreshCatalogRevisionLocked()
+		r.catalogDirty = true
 	}
 }
 

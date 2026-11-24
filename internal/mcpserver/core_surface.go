@@ -24,7 +24,7 @@ const coreInstructions = "Stable MCPshka Gateway v1: discover with capabilities_
 // the full server, so authorization, gates, retry keys and receipts are
 // identical; a tool missing from the build is simply not listed.
 func newCoreServer(r *toolRegistry) *mcp.Server {
-	s := mcp.NewServer(&mcp.Implementation{Name: "MCPshka", Version: Version}, &mcp.ServerOptions{Instructions: coreInstructions, HasTools: true})
+	s := mcp.NewServer(&mcp.Implementation{Name: "MCPshka", Version: Version}, &mcp.ServerOptions{Instructions: coreInstructions, HasTools: true, SchemaCache: toolSchemaCache})
 	s.AddReceivingMiddleware(failureMetadata)
 	if r.clients != nil {
 		s.AddReceivingMiddleware(r.clients.MiddlewareFor("gateway"))

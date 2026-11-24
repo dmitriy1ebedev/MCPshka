@@ -37,8 +37,27 @@ func (r *toolRegistry) contractsLocked() map[string]mutationContract {
 	return out
 }
 
+// registryView is snapshotRegistry without the catalog revision: startup
+// validation needs only names and contracts, and hashing the whole catalog
+// (~0.6 s on H96) on every server build was a fifth of New().
+func (r *toolRegistry) registryView() registrySnapshot {
+	r.catalogMu.RLock()
+	defer r.catalogMu.RUnlock()
+	return registrySnapshot{maps.Clone(r.catalog), maps.Clone(r.tools), r.contractsLocked(), ""}
+}
+
 func (r *toolRegistry) snapshotRegistry() registrySnapshot {
 	r.catalogMu.RLock()
+	if r.catalogDirty {
+		r.catalogMu.RUnlock()
+		r.catalogMu.Lock()
+		if r.catalogDirty {
+			r.refreshCatalogRevisionLocked()
+			r.catalogDirty = false
+		}
+		r.catalogMu.Unlock()
+		r.catalogMu.RLock()
+	}
 	defer r.catalogMu.RUnlock()
 	return registrySnapshot{maps.Clone(r.catalog), maps.Clone(r.tools), r.contractsLocked(), r.catalogRevision}
 }
@@ -84,6 +103,7 @@ func (s registrySnapshot) schemas() map[string]string {
 
 // Called only while publishing a complete registration under catalogMu.
 func (r *toolRegistry) refreshCatalogRevisionLocked() {
+	r.catalogDirty = false
 	names := make([]string, 0, len(r.catalog))
 	for name := range r.catalog {
 		names = append(names, name)
