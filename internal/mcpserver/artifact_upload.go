@@ -30,6 +30,7 @@ type ArtifactUploadStatusInput struct {
 }
 
 var uploadOwner = authn.Owner
+
 func runArtifactUpload(ctx context.Context, inbox *artifacts.Inbox, m *jobs.Manager, action string, in ArtifactUploadInput) (artifacts.Upload, error) {
 	var zero artifacts.Upload
 	if action != "status" {

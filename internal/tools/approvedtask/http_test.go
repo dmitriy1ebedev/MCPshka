@@ -1,4 +1,4 @@
-package mcpserver
+package approvedtask
 
 import (
 	"context"

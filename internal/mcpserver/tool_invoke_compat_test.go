@@ -1,9 +1,9 @@
 package mcpserver
 
 import (
-	"mcpshka/internal/tools/execroute"
 	"context"
 	"encoding/json"
+	"mcpshka/internal/tools/execroute"
 	"os"
 	"path/filepath"
 	"strings"
@@ -135,9 +135,9 @@ func TestMCP255FixesReviewListsWithoutPathAndReplays(t *testing.T) {
 func TestMCP242LsRoutesToNativeFilesystemTool(t *testing.T) {
 	for _, tc := range []struct {
 		command string
-		args []string
+		args    []string
 		workdir string
-		want string
+		want    string
 	}{
 		{"ls", nil, "/root/repos/mcpshka", "/root/repos/mcpshka"},
 		{"/usr/bin/ls", []string{"-lah", "internal"}, "/root/repos/mcpshka", "/root/repos/mcpshka/internal"},
@@ -170,9 +170,9 @@ func TestMCP242LsRoutesToNativeFilesystemTool(t *testing.T) {
 
 func TestMCP245GrepUsesTypedBoundedSearchOrExplicitFallback(t *testing.T) {
 	for _, tc := range []struct {
-		args []string
+		args                            []string
 		wantTool, wantPath, wantPattern string
-		wantRegex bool
+		wantRegex                       bool
 	}{
 		{[]string{"-Rni", "timeout", "internal"}, "fs_find", "/root/repos/mcpshka/internal", "(?i)timeout", true},
 		{[]string{"-F", "a.b", "/root/repos/lane"}, "fs_find", "/root/repos/lane", "a.b", false},
@@ -207,7 +207,7 @@ func TestMCP245GrepUsesTypedBoundedSearchOrExplicitFallback(t *testing.T) {
 
 func TestMCP227GitAddRoutesToAtomicProjectCommit(t *testing.T) {
 	for _, tc := range []struct {
-		args []string
+		args        []string
 		wantReroute bool
 	}{
 		{[]string{"add", "internal/mcpserver/tools_jobs.go"}, true},
@@ -242,8 +242,8 @@ func TestMCP227GitAddRoutesToAtomicProjectCommit(t *testing.T) {
 }
 
 func TestMCP244JQUsesNativeReadOnlyCodeRun(t *testing.T) {
-	for _, tc := range []struct{
-		args []string
+	for _, tc := range []struct {
+		args                  []string
 		wantTool, wantSnippet string
 	}{
 		{[]string{"-r", ".deep.value", "fixture.json"}, "code_run", `const keys=["deep","value"]`},

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"mcpshka/internal/ownerweb"
+	"mcpshka/internal/tools/approvedtask"
 	"mcpshka/internal/tools/gitunlock"
 	"net/http"
 	"os"
@@ -282,7 +283,7 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 	// Optional Face ID portal has a separate socket. MCP is reachable there
 	// only through the OAuth connector (MCPSHKA_OAUTH_ISSUER), never with the
 	// static bearer tokens. A missing origin disables the listener entirely.
-	ownerweb.ContinueApproval, ownerweb.IssuesAPI, ownerweb.IssuesPage = continuePortalApproval, issuesAPI, issuesPage
+	ownerweb.ContinueApproval, ownerweb.IssuesAPI, ownerweb.IssuesPage = approvedtask.ContinuePortal, issuesAPI, issuesPage
 	ownerweb.MemoryDir, ownerweb.Plugins = manager.StateDir(), pluginHub
 	connector, err := ownerweb.NewOAuthServer(manager.Database(), authenticator, mcpHandler)
 	if err != nil {

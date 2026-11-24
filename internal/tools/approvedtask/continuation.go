@@ -1,19 +1,18 @@
-package mcpserver
+package approvedtask
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"time"
-
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/rootbroker"
+	"time"
 )
 
 // Continuation uses the same broker grant and pinned plan as a manual execute.
 // It never grants permissions, renews an approval or launches another AI.
 func continueApprovedTask(ctx context.Context, id string) (rootbroker.ApprovedResult, error) {
-	cur, err := approvedCall(ctx, "status", id)
+	cur, err := Call(ctx, "status", id)
 	if err != nil {
 		return cur, err
 	}
@@ -23,10 +22,10 @@ func continueApprovedTask(ctx context.Context, id string) (rootbroker.ApprovedRe
 	if err := reachPreflight(ctx, cur.Plan); err != nil {
 		return cur, err
 	}
-	return approvedCall(ctx, "execute", id)
+	return Call(ctx, "execute", id)
 }
 
-func maintainApprovedTasks() error {
+func Maintain() error {
 	if !brokerclient.Enabled() {
 		return nil
 	}
@@ -49,7 +48,7 @@ func maintainApprovedTasks() error {
 }
 
 // WebAuthn completion is the event trigger; durable maintenance recovers a lost event.
-func continuePortalApproval(ctx context.Context, raw []byte) {
+func ContinuePortal(ctx context.Context, raw []byte) {
 	var result struct {
 		Scope  string `json:"scope"`
 		TaskID string `json:"task_id"`

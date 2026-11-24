@@ -33,18 +33,18 @@ type toolRegistry struct {
 	catalogRevision  string
 	// catalogDirty defers the catalog hash to the next snapshot: refreshing it
 	// on every late install made New() quadratic (0.18.0 sealed test 600 s).
-	catalogDirty bool
-	policyRevision   string
-	gate             mutationGate
-	yieldRecovery    func(context.Context, string, string, map[string]any) (WorkYieldResult, error)
-	server           *mcp.Server
-	audit            *audit.Logger
-	store            *idempotency.Store
-	approvals        *approval.Store
-	leases           *projectlease.Service
-	readers          map[string]probeHandler
-	tools            map[string]bool
-	inputs           map[string]func(map[string]any) (map[string]any, error)
+	catalogDirty   bool
+	policyRevision string
+	gate           mutationGate
+	yieldRecovery  func(context.Context, string, string, map[string]any) (WorkYieldResult, error)
+	server         *mcp.Server
+	audit          *audit.Logger
+	store          *idempotency.Store
+	approvals      *approval.Store
+	leases         *projectlease.Service
+	readers        map[string]probeHandler
+	tools          map[string]bool
+	inputs         map[string]func(map[string]any) (map[string]any, error)
 	// invokers hold each tool's fully wrapped handler for tool_invoke.
 	invokers map[string]toolInvoker
 	// receipts stores exec_start tool-invoke compatibility results as jobs.

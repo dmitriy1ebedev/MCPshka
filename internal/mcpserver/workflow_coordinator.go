@@ -13,6 +13,7 @@ import (
 	"mcpshka/internal/mission"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/selfheal"
+	"mcpshka/internal/tools/approvedtask"
 	"mcpshka/internal/workflow"
 )
 
@@ -104,7 +105,7 @@ func (c *workflowCoordinator) Maintain() error {
 	if c.missions != nil {
 		missionErr = c.missions.Maintain()
 	}
-	nativeErr := errors.Join(c.pipelines.Maintain(), missionErr, maintainApprovedTasks())
+	nativeErr := errors.Join(c.pipelines.Maintain(), missionErr, approvedtask.Maintain())
 	if nativeErr != nil {
 		return nativeErr
 	}
