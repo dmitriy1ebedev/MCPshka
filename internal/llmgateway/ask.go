@@ -91,18 +91,44 @@ func (g *Gateway) run(ctx context.Context, purpose, system, user string, opts Op
 			return out, fmt.Errorf("timeout/budget must be 1..%d seconds or 0 for config", setting.max)
 		}
 	}
-	if opts.TimeoutSeconds > 0 {
-		c.TimeoutSeconds = opts.TimeoutSeconds
-	}
 	if opts.BudgetSeconds > 0 {
 		c.BudgetSeconds = opts.BudgetSeconds
 	}
 	if len(system)+len(user)+2 > c.MaxInputBytes {
 		return out, errors.New("LIMIT: LLM input too large; summarise first")
 	}
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(c.BudgetSeconds)*time.Second)
+	defer cancel()
+	answered := map[string]bool{}
+	for i, ep := range c.endpoints() {
+		if opts.TimeoutSeconds > 0 {
+			ep.TimeoutSeconds = opts.TimeoutSeconds
+		}
+		if i > 0 && len(system)+len(user)+2 > ep.MaxInputBytes {
+			out.Failures = append(out.Failures, Attempt{Model: ep.BaseURL, Error: "input over this endpoint's limit"})
+			continue
+		}
+		err := g.runEndpoint(ctx, ep, purpose, system, user, opts.Model, n, &out, answered)
+		if err != nil && len(c.Fallback) == 0 {
+			return out, err
+		}
+		if err != nil {
+			out.Failures = append(out.Failures, Attempt{Model: ep.BaseURL, Error: err.Error()})
+		}
+		if len(out.Replies) == n || ctx.Err() != nil {
+			break
+		}
+	}
+	out.Complete = len(out.Replies) == n
+	return out, nil
+}
+
+// runEndpoint asks one endpoint's models in preference order until n
+// distinct replies are collected in out.
+func (g *Gateway) runEndpoint(ctx context.Context, c Config, purpose, system, user, model string, n int, out *Comparison, answered map[string]bool) error {
 	key, err := c.key()
 	if err != nil {
-		return out, err
+		return err
 	}
 	vs, vu := g.redact(system, key), g.redact(user, key)
 	types := map[string]int{}
@@ -112,13 +138,11 @@ func (g *Gateway) run(ctx context.Context, purpose, system, user string, opts Op
 	for kind, v := range vu.Types {
 		types[kind] += v
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(c.BudgetSeconds)*time.Second)
-	defer cancel()
 	models, err := g.models(ctx, c, key)
 	if err != nil {
-		return out, err
+		return err
 	}
-	preferred := opts.Model
+	preferred := model
 	if preferred == "" {
 		preferred = c.Model
 	}
@@ -128,7 +152,6 @@ func (g *Gateway) run(ctx context.Context, purpose, system, user string, opts Op
 		}
 		return models[i].State == "alive" && models[j].State != "alive"
 	})
-	answered := map[string]bool{}
 	for _, m := range models {
 		if ctx.Err() != nil {
 			out.Failures = append(out.Failures, Attempt{Error: "LLM total budget exhausted"})
@@ -169,8 +192,7 @@ func (g *Gateway) run(ctx context.Context, purpose, system, user string, opts Op
 			break
 		}
 	}
-	out.Complete = len(out.Replies) == n
-	return out, nil
+	return nil
 }
 
 func (g *Gateway) attempt(ctx context.Context, c Config, key, model, purpose, system, user string, probe bool, redactions int, types map[string]int) (Reply, error) {

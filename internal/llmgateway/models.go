@@ -39,8 +39,9 @@ func (g *Gateway) Models(ctx context.Context) ([]Model, error) {
 
 func (g *Gateway) models(ctx context.Context, c Config, key string) ([]Model, error) {
 	g.mu.Lock()
-	cached := g.catalogURL == c.BaseURL && time.Since(g.catalogAt) < time.Duration(c.HealthCacheMinutes)*time.Minute
-	list := append([]Model(nil), g.catalog...)
+	entry, cached := g.catalogs[c.BaseURL]
+	cached = cached && time.Since(entry.at) < time.Duration(c.HealthCacheMinutes)*time.Minute
+	list := append([]Model(nil), entry.models...)
 	g.mu.Unlock()
 	if !cached {
 		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -65,7 +66,10 @@ func (g *Gateway) models(ctx context.Context, c Config, key string) ([]Model, er
 			list = append(list, Model{ID: m.ID, ExecutionStatus: m.ExecutionStatus, State: "unknown"})
 		}
 		g.mu.Lock()
-		g.catalog, g.catalogAt, g.catalogURL = append([]Model(nil), list...), time.Now(), c.BaseURL
+		if g.catalogs == nil {
+			g.catalogs = map[string]catalog{}
+		}
+		g.catalogs[c.BaseURL] = catalog{models: append([]Model(nil), list...), at: time.Now()}
 		g.mu.Unlock()
 	}
 	g.mu.Lock()

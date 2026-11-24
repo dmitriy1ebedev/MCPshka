@@ -21,16 +21,18 @@ func (g *Gateway) request(ctx context.Context, c Config, key, method, path strin
 		return nil, errors.New("LLM invalid request")
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
+	bearer, err := g.bearer(ctx, c, key)
+	if err != nil {
+		return nil, err
 	}
-	client := g.HTTP
-	if client == nil {
-		client = &http.Client{}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
 	// Never forward credentials or filtered data to redirect destinations.
-	bounded := *client
-	bounded.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	bounded, err := c.client(g.HTTP)
+	if err != nil {
+		return nil, err
+	}
 	resp, err := bounded.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -45,7 +47,7 @@ func (g *Gateway) request(ctx context.Context, c Config, key, method, path strin
 	}
 	if resp.StatusCode != http.StatusOK {
 		// Redact before truncating: truncation must not hide a secret's recognisable shape.
-		safe := g.redact(string(data), key).Text
+		safe := g.redact(string(data), key, bearer).Text
 		safe = strings.Join(strings.Fields(safe), " ")
 		return nil, fmt.Errorf("LLM status %d: %s", resp.StatusCode, safe[:min(len(safe), 512)])
 	}

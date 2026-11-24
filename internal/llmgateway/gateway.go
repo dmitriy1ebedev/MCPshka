@@ -35,6 +35,12 @@ type Config struct {
 	BudgetSeconds       int    `json:"budget_seconds,omitempty"`
 	ProbeTimeoutSeconds int    `json:"probe_timeout_seconds,omitempty"`
 	HealthCacheMinutes  int    `json:"health_cache_minutes,omitempty"`
+	// OAuth exchanges the key for a short-lived bearer (GigaChat style);
+	// without it the key itself is the bearer.
+	OAuth *OAuth `json:"oauth,omitempty"`
+	// Fallback endpoints are tried in order when this one yields nothing
+	// (e.g. a self-hosted FreeLLMAPI first, then GigaChat). No nesting.
+	Fallback []Config `json:"fallback,omitempty"`
 }
 
 // Gateway is safe for concurrent use. Secrets overrides the known-secret
@@ -46,9 +52,13 @@ type Gateway struct {
 	Secrets     func() []string
 	mu          sync.Mutex
 	health      map[string]Model
-	catalog     []Model
-	catalogAt   time.Time
-	catalogURL  string
+	catalogs    map[string]catalog
+	tokens      map[string]token
+}
+
+type catalog struct {
+	models []Model
+	at     time.Time
 }
 
 func (g *Gateway) secrets() []string {
@@ -88,9 +98,29 @@ func (g *Gateway) config() (Config, error) {
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return c, fmt.Errorf("%w: %s: %v", ErrUnavailable, path, err)
 	}
+	if err := c.normalize(); err != nil {
+		return c, err
+	}
+	for i := range c.Fallback {
+		if len(c.Fallback[i].Fallback) > 0 {
+			return c, fmt.Errorf("%w: fallback endpoints cannot nest", ErrUnavailable)
+		}
+		if err := c.Fallback[i].normalize(); err != nil {
+			return c, err
+		}
+	}
+	return c, nil
+}
+
+// endpoints is the primary followed by its fallbacks.
+func (c Config) endpoints() []Config {
+	return append([]Config{c}, c.Fallback...)
+}
+
+func (c *Config) normalize() error {
 	u, err := url.Parse(c.BaseURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || c.Model == "" {
-		return c, fmt.Errorf("%w: base_url must be http(s)://host[/v1], model required", ErrUnavailable)
+		return fmt.Errorf("%w: base_url must be http(s)://host[/v1], model required", ErrUnavailable)
 	}
 	if c.MaxInputBytes <= 0 || c.MaxInputBytes > 256<<10 {
 		c.MaxInputBytes = 64 << 10
@@ -107,7 +137,12 @@ func (g *Gateway) config() (Config, error) {
 	if c.HealthCacheMinutes <= 0 || c.HealthCacheMinutes > 60 {
 		c.HealthCacheMinutes = 5
 	}
-	return c, nil
+	if c.OAuth != nil {
+		if err := c.OAuth.validate(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c Config) key() (string, error) {
