@@ -16,7 +16,11 @@ import (
 const maxHistoryPatch = 64 << 20
 
 var shaRE = regexp.MustCompile("^[a-f0-9]{40}$")
-var secretRE = regexp.MustCompile("(?i)(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{24,}|-----BEGIN [A-Z ]+PRIVATE KEY-----)")
+
+// A private-key header counts only with a key body after it (a real line
+// break, a diff prefix, or an escaped \n inside a string): test fixtures
+// such as Lane's "-----BEGIN …-----\n" + "A" * 80 blocked every backup (24.11).
+var secretRE = regexp.MustCompile(`(?i)(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{24,}|-----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----(?:\r?\n[+ -]?|\\n)[A-Za-z0-9+/=]{40,})`)
 var forbiddenNameRE = regexp.MustCompile("(?i)(?:^|/)(?:id_rsa|id_ed25519|credentials[.]json|secrets[.]json|[.]env[.]local|[.]env[.]production|[^/]+[.]p12|[^/]+[.]pfx)$")
 
 type PushResult struct {
