@@ -10,6 +10,7 @@ import (
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectprofile"
 	"mcpshka/internal/selfheal"
+	"mcpshka/internal/verify"
 	"mcpshka/internal/workbenchruntime"
 	"os"
 	"path/filepath"
@@ -72,6 +73,15 @@ func NewFromEnvironment() (*jobs.Manager, *filesystem.Service, func(), error) {
 			result = "not delegated, heavy jobs share the service cgroup: " + err.Error()
 		}
 		_ = logger.Log(audit.Event{Type: "job_cgroup", Result: result})
+	}
+	verify.HeavyPlacement = func() (bool, string) {
+		if manager.SystemdScopesEnabled() {
+			return true, "per-job systemd scopes"
+		}
+		if heavy := manager.HeavyCgroup(); heavy != "" {
+			return true, "heavy jobs in " + heavy
+		}
+		return false, "heavy jobs share the server cgroup: Delegate=yes takes effect at the next mcpshka.service start"
 	}
 	files := filesystem.NewWithAudit(p, logger)
 	stopReaper := manager.StartReaper(10*time.Minute, 24*time.Hour)
