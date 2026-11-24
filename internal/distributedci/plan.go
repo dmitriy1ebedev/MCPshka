@@ -47,6 +47,9 @@ type Observation struct {
 type Availability struct {
 	Provider string `json:"provider"`
 	Code     string `json:"code"`
+	// Detail is the clipped probe error, so an unavailable site says why
+	// (24.11: all three sites reported CI_UNAVAILABLE with no cause).
+	Detail string `json:"detail,omitempty"`
 }
 
 type Report struct {

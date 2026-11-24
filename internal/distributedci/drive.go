@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -24,7 +25,7 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 		if err := site.Probe(ctx); err == nil {
 			available[site.Name()] = site
 		} else {
-			r.Unavailable = append(r.Unavailable, Availability{Provider: site.Name(), Code: "CI_UNAVAILABLE"})
+			r.Unavailable = append(r.Unavailable, Availability{Provider: site.Name(), Code: "CI_UNAVAILABLE", Detail: probeDetail(err)})
 		}
 		observed[site.Name()] = map[int]Observation{}
 		for n := range p.Shards {
@@ -137,6 +138,15 @@ func (r Report) Table() string {
 	s := "shard\tprovider\tstate\tseconds\n"
 	for _, o := range r.Shards {
 		s += fmt.Sprintf("%d\t%s\t%s\t%.3f\n", o.Shard, o.Provider, o.State, o.Seconds)
+	}
+	return s
+}
+
+// probeDetail keeps the first 200 bytes of a probe error on one line.
+func probeDetail(err error) string {
+	s := strings.Join(strings.Fields(err.Error()), " ")
+	if len(s) > 200 {
+		s = s[:200]
 	}
 	return s
 }
