@@ -43,8 +43,17 @@ func waitJob(ctx context.Context, m *jobs.Manager, id string, seconds int) (JobW
 	initial := s.State
 	timer := time.NewTimer(time.Duration(seconds) * time.Second)
 	defer timer.Stop()
-	// Bound polling overhead for long waits without changing the 45 s deadline.
-	ticker := time.NewTicker(500 * time.Millisecond)
+	// A local job signals its next phase (MCP-273: each read queries the
+	// systemd scope); the slow tick only backs it up. Jobs without a signal
+	// are polled as before.
+	changed := m.Changed(id)
+	tick := func() time.Duration {
+		if changed != nil {
+			return 5 * time.Second
+		}
+		return 500 * time.Millisecond
+	}
+	ticker := time.NewTicker(tick())
 	defer ticker.Stop()
 wait:
 	for seconds > 0 && s.State == initial && (s.State == jobs.Queued || s.State == jobs.Running || s.State == jobs.Cancelling) {
@@ -53,11 +62,18 @@ wait:
 			return JobWaitResult{}, ctx.Err()
 		case <-timer.C:
 			break wait
-		case <-ticker.C:
-			s, err = m.Get(id)
-			if err != nil {
-				return JobWaitResult{}, err
+		case <-changed:
+			if next := m.Changed(id); next != changed {
+				changed = next
+			} else {
+				changed = nil // closed and not replaced: fall back to polling
 			}
+			ticker.Reset(tick())
+		case <-ticker.C:
+		}
+		s, err = m.Get(id)
+		if err != nil {
+			return JobWaitResult{}, err
 		}
 	}
 	out := JobWaitResult{}
