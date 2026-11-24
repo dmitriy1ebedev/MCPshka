@@ -83,7 +83,12 @@ func Stage(version, current, tree string, images, files map[string][]byte) (map[
 	if err != nil {
 		return nil, err
 	}
-	return plan, WriteRootFile(planPath, raw, 0o600)
+	if err := WriteRootFile(planPath, raw, 0o600); err != nil {
+		return nil, err
+	}
+	// Only the staged and the running release stay; older images go.
+	PruneCandidates(releaseApplyBin, version, current)
+	return plan, nil
 }
 
 func WriteRootFile(path string, data []byte, mode os.FileMode) error {
