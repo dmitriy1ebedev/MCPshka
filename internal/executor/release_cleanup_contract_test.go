@@ -69,10 +69,15 @@ func TestReleaseCleanupKeepsOlderContractManifestAndContinues(t *testing.T) {
 		if tc.wantErr {
 			continue
 		}
+		visible := false
 		for _, item := range plan.Items {
+			visible = visible || strings.Contains(item.Reason, "older contract")
 			if strings.Contains(item.Path, old) && item.Action == "delete" {
 				t.Fatalf("older-contract permit data scheduled for deletion: %+v", item)
 			}
+		}
+		if !visible {
+			t.Fatal("older-contract manifest not reported in the plan")
 		}
 	}
 }

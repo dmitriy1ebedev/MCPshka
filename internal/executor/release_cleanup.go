@@ -435,6 +435,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 				// hourly pass and 2 GB of workspaces piled up).
 				if d := failure.Details(e); d != nil && olderManifestContract[d.Code] {
 					unknownManifests[s.Pin.PermitID] = true
+					plan.Items = append(plan.Items, ReleaseCleanupItem{Path: filepath.Join(layout.authority, s.Pin.PermitID+".manifest.json"), Action: "keep", Reason: "manifest sealed under an older contract (" + d.Code + "): permit data kept"})
 					continue
 				}
 				return plan, Hold(failure.FencedUnknown, "CLEANUP_MANIFEST_INVALID", "cleanup.planReleaseCleanup", "existing execution manifest invalid", e)
