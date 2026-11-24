@@ -33,7 +33,7 @@ func TestClassifyFailureUsesTodaysRealMessages(t *testing.T) {
 		var c *classifiedError
 		got := FailureClass("")
 		if errors.As(err, &c) {
-			got = c.class
+			got = c.Class
 		} else if detail := failure.Details(err); detail != nil {
 			got = FailureClass(detail.Class)
 		}
@@ -69,7 +69,7 @@ func TestFailureMarksMatchWholeWords(t *testing.T) {
 		"approval token required for release_prepare": FailApprovalRequired,
 	} {
 		var c *classifiedError
-		if !errors.As(classifyFailure(errors.New(text)), &c) || c.class != want {
+		if !errors.As(classifyFailure(errors.New(text)), &c) || c.Class != want {
 			t.Fatalf("%q: got %v, want %s", text, c, want)
 		}
 	}

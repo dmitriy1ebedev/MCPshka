@@ -43,7 +43,7 @@ func TestAgentAdmissionRejectsBeforeAnyMutationReceipt(t *testing.T) {
 		t.Fatal("native_only admitted an effect", effects, err)
 	}
 	var classified *classifiedError
-	if !errors.As(classifyFailure(err), &classified) || classified.class != FailPolicyDenied {
+	if !errors.As(classifyFailure(err), &classified) || classified.Class != FailPolicyDenied {
 		t.Fatal("owner prohibition misclassified", classifyFailure(err))
 	}
 	sum := sha256.Sum256([]byte("admission-retry"))
