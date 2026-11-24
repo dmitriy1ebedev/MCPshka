@@ -159,3 +159,23 @@ func TestArtifactGCWithoutAuthoritiesFailsClosed(t *testing.T) {
 		t.Fatal("gc touched tree without authorities:", err)
 	}
 }
+
+// 24.11: timed-out tests of removed worktrees kept 858 MB of compiler
+// scratch because a vanished workdir was treated as protection.
+func TestArtifactGCCollectsScratchOfRemovedWorktree(t *testing.T) {
+	m, work := testManager(t)
+	gone := filepath.Join(work, "removed-worktree")
+	scratch := gcFixture(t, m, gone, "gc-vanished", TimedOut, 5, "go-build900")
+	m.SetReapReferences(func() (map[string]bool, error) { return map[string]bool{}, nil })
+	m.SetLeaseGuard(func(string, string) error { return errors.New("no project at this path") })
+	preview, err := m.ArtifactGC(time.Now().UTC(), false, "")
+	if err != nil || preview.Eligible != 1 {
+		t.Fatalf("%+v %v", preview, err)
+	}
+	if applied, err := m.ArtifactGC(time.Now().UTC(), true, preview.PlanSHA256); err != nil || applied.Deleted != 1 {
+		t.Fatalf("%+v %v", applied, err)
+	}
+	if _, err := os.Lstat(scratch); !os.IsNotExist(err) {
+		t.Fatal("scratch kept")
+	}
+}

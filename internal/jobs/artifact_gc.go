@@ -95,9 +95,13 @@ func (m *Manager) ArtifactGC(now time.Time, apply bool, expectedPlan string) (Ar
 		if j == nil || !isTerminal(j.State) || j.FinishedAt.IsZero() || j.FinishedAt.After(now) ||
 			refs[id] || strings.HasPrefix(id, "workflow-") ||
 			j.Error == "mcpshka restarted while job was active" ||
-			(j.External != nil && !j.ResourcesReleased) || workdirVanished(j.Workdir) {
+			(j.External != nil && !j.ResourcesReleased) {
 			continue
 		}
+		// The scratch lives in the job's own directory: a removed worktree
+		// (the common case for timed-out tests in wt/…) does not protect it,
+		// it only means there is no project lease left to consult.
+		vanished := workdirVanished(j.Workdir)
 		ttl := unsuccessfulArtifactRetention
 		if j.State == Done {
 			ttl = successfulArtifactRetention
@@ -106,7 +110,7 @@ func (m *Manager) ArtifactGC(now time.Time, apply bool, expectedPlan string) (Ar
 		if age < ttl {
 			continue
 		}
-		if m.leaseGuard != nil && m.leaseGuard(j.Workdir, "") != nil {
+		if !vanished && m.leaseGuard != nil && m.leaseGuard(j.Workdir, "") != nil {
 			continue
 		}
 		if j.PID > 0 || j.ScopeUnit != "" {
