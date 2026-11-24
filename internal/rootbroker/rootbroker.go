@@ -20,6 +20,7 @@ import (
 	"mcpshka/internal/hostprocess"
 	"mcpshka/internal/rootledgerreap"
 	"mcpshka/internal/tools/lanetools"
+	"mcpshka/internal/transientunit"
 	"mcpshka/internal/unitbus"
 	"mcpshka/internal/wifiscan"
 	"os"
@@ -181,7 +182,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		}
 		bin = "/usr/bin/docker"
 	case "systemd-run":
-		if err := validateSystemdRun(args); err != nil {
+		if err := transientunit.ValidateRun(args); err != nil {
 			return nil, err
 		}
 		bin = "/usr/bin/systemd-run"

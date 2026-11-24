@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mcpshka/internal/transientunit"
 	"net"
 	"os"
 	"path/filepath"
@@ -13,17 +14,7 @@ import (
 	"syscall"
 )
 
-func validBareVersion(v string) bool {
-	if v == "" || len(v) > 64 {
-		return false
-	}
-	for _, r := range v {
-		if r == ' ' || r == '\t' || r == '\r' || r == '\n' || r == '/' || r == '\\' {
-			return false
-		}
-	}
-	return true
-}
+var validBareVersion = transientunit.ValidVersion
 
 func validateDiagTraffic(args []string) error {
 	if len(args) == 0 {
