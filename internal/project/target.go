@@ -80,7 +80,10 @@ func (s *Service) PlanTargetedTest(path string, packages []string, run string) (
 // scales the budget with H96 load and extends it on progress, so a second,
 // fixed clock only killed healthy suites on a loaded box.
 func GoTestNoTimeout(plan TestPlan) []string {
-	if plan.Command != "go" || len(plan.Args) == 0 || plan.Args[0] != "test" {
+	// A registered profile test runs sealed only with its exact registered
+	// argv; an added flag turned go2rtc's Go profile into an ordinary job
+	// with no HEAD receipt for phase_gate (MCP-270).
+	if plan.Kind == "profile" || plan.Command != "go" || len(plan.Args) == 0 || plan.Args[0] != "test" {
 		return plan.Args
 	}
 	for _, a := range plan.Args {
