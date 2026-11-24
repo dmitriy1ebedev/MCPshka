@@ -256,6 +256,12 @@ func NewWithAudit(root string, p *policy.Policy, logger *audit.Logger) (*Manager
 		defaultProcessLimit: DefaultProcessLimit,
 		clockTicksPerSecond: defaultClockTicks,
 	}
+	// Every Go job shares this HOME; with telemetry on, go leaves a detached
+	// child writing there after the job ends (BUG-20261024-86): its writes
+	// outlive the job's accounting and raced the test HOME cleanup (24.11).
+	if err := disableGoTelemetry(home); err != nil {
+		return nil, err
+	}
 	if err := m.loadExisting(); err != nil {
 		return nil, err
 	}
