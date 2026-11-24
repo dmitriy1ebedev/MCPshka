@@ -50,82 +50,42 @@ func registerJobTools(registry *toolRegistry, d *serverDeps) {
 			return nil, jobs.Snapshot{}, err
 		}
 		issues.NoteExec(in.Command, in.Args, time.Now())
-		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "candidate-image" {
-			out, err := candidatePublishCompat(ctx, manager, leases, in)
-			return nil, out, err
-		}
-		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "executor-fence" {
-			out, e := executorFenceCompat(ctx, manager, in)
-			return nil, out, e
-		}
-		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "executor-canary" {
-			out, e := executorCanaryCompat(ctx, manager, in)
-			return nil, out, e
-		}
-		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "health-snapshot" {
-			out, e := healthSnapshotCompat(ctx, manager, healthCollector, in)
-			return nil, out, e
-		}
-		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "release-prepare" {
-			out, err := releasePrepareCompat(ctx, manager, idempotencyStore, in)
-			return nil, out, err
-		}
-		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "admin-archive" {
-			out, err := adminArchiveCompat(ctx, manager, in)
-			return nil, out, err
-		}
-		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "codex-session" {
-			out, err := codexSessionCompat(ctx, manager, in)
-			return nil, out, err
-		}
-		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "artifact-upload" {
-			out, err := artifactUploadCompat(ctx, manager, inbox, in)
-			return nil, out, err
-		}
-		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "lease-review" {
-			out, err := leaseReviewCompat(manager, leases, in)
-			return nil, out, err
-		}
-		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "recovery-diagnose" {
-			out, e := recoveryDiagnosisCompat(ctx, manager, leases, in)
-			return nil, out, e
-		}
-		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "work-yield" {
-			out, err := workYieldCompat(ctx, manager, leases, in)
-			return nil, out, err
-		}
-		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "lease-heartbeat" {
-			out, err := leaseHeartbeatCompat(manager, leases, in)
-			return nil, out, err
-		}
-		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "project-context" {
-			if _, err := manager.Policy().CheckWorkdir(in.Workdir); err != nil {
-				return nil, jobs.Snapshot{}, err
+		// Compatibility routes of `exec_start command=mcpshka <sub> …` for
+		// clients with old schemas: one table instead of 17 identical ifs;
+		// workdir marks the routes that check the workdir first.
+		if self := in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka"; self && len(in.Args) > 0 {
+			type compatRoute struct {
+				workdir bool
+				run     func() (jobs.Snapshot, error)
 			}
-			out, err := projectContextCompat(manager, in)
-			return nil, out, err
-		}
-		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "integration-worker" {
-			out, err := integrationWorkerCompat(ctx, manager, in)
-			return nil, out, err
-		}
-		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "integration-recover" {
-			out, err := integrationRecoveryCompat(ctx, manager, in)
-			return nil, out, err
-		}
-		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "integration" {
-			if _, err := manager.Policy().CheckWorkdir(in.Workdir); err != nil {
-				return nil, jobs.Snapshot{}, err
+			routes := map[string]compatRoute{
+				"candidate-image":     {false, func() (jobs.Snapshot, error) { return candidatePublishCompat(ctx, manager, leases, in) }},
+				"executor-fence":      {false, func() (jobs.Snapshot, error) { return executorFenceCompat(ctx, manager, in) }},
+				"executor-canary":     {false, func() (jobs.Snapshot, error) { return executorCanaryCompat(ctx, manager, in) }},
+				"health-snapshot":     {false, func() (jobs.Snapshot, error) { return healthSnapshotCompat(ctx, manager, healthCollector, in) }},
+				"release-prepare":     {false, func() (jobs.Snapshot, error) { return releasePrepareCompat(ctx, manager, idempotencyStore, in) }},
+				"admin-archive":       {false, func() (jobs.Snapshot, error) { return adminArchiveCompat(ctx, manager, in) }},
+				"codex-session":       {false, func() (jobs.Snapshot, error) { return codexSessionCompat(ctx, manager, in) }},
+				"artifact-upload":     {false, func() (jobs.Snapshot, error) { return artifactUploadCompat(ctx, manager, inbox, in) }},
+				"lease-review":        {false, func() (jobs.Snapshot, error) { return leaseReviewCompat(manager, leases, in) }},
+				"recovery-diagnose":   {false, func() (jobs.Snapshot, error) { return recoveryDiagnosisCompat(ctx, manager, leases, in) }},
+				"work-yield":          {false, func() (jobs.Snapshot, error) { return workYieldCompat(ctx, manager, leases, in) }},
+				"lease-heartbeat":     {false, func() (jobs.Snapshot, error) { return leaseHeartbeatCompat(manager, leases, in) }},
+				"project-context":     {true, func() (jobs.Snapshot, error) { return projectContextCompat(manager, in) }},
+				"integration-worker":  {false, func() (jobs.Snapshot, error) { return integrationWorkerCompat(ctx, manager, in) }},
+				"integration-recover": {false, func() (jobs.Snapshot, error) { return integrationRecoveryCompat(ctx, manager, in) }},
+				"integration":         {true, func() (jobs.Snapshot, error) { return integrationCompat(ctx, integrations, manager, in) }},
+				"pipeline":            {true, func() (jobs.Snapshot, error) { return pipelineCompat(pipelines, manager, in) }},
 			}
-			out, err := integrationCompat(ctx, integrations, manager, in)
-			return nil, out, err
-		}
-		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && in.Args[0] == "pipeline" {
-			if _, err := manager.Policy().CheckWorkdir(in.Workdir); err != nil {
-				return nil, jobs.Snapshot{}, err
+			if route, ok := routes[in.Args[0]]; ok {
+				if route.workdir {
+					if _, err := manager.Policy().CheckWorkdir(in.Workdir); err != nil {
+						return nil, jobs.Snapshot{}, err
+					}
+				}
+				out, err := route.run()
+				return nil, out, err
 			}
-			out, err := pipelineCompat(pipelines, manager, in)
-			return nil, out, err
 		}
 		if (in.Command == "mcpshka" || in.Command == "/usr/local/bin/mcpshka") && len(in.Args) > 0 && (in.Args[0] == "project-task" || in.Args[0] == "lease-reconcile") {
 			if len(in.Env) > 0 || in.ApprovalToken != "" || in.PlanHash != "" || strings.TrimSpace(in.IdempotencyKey) == "" {
