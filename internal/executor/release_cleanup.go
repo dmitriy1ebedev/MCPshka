@@ -19,6 +19,17 @@ import (
 
 type cleanupBuild = releasecleanup.Build
 
+// olderManifestContract are readManifest refusals of a trusted, decodable
+// manifest whose runs or source no longer match the current rules.
+// Ownership, encoding and identity failures still stop the pass.
+var olderManifestContract = map[string]bool{
+	"MANIFEST_SOURCE_INVALID": true, "MANIFEST_TEST_PACKAGE_INVALID": true, "MANIFEST_RECIPE_PACKAGE_INVALID": true,
+	"MANIFEST_MODULE_PACKAGE_INVALID": true, "MANIFEST_CI_PACKAGE_INVALID": true, "MANIFEST_CANARY_SOURCE_INVALID": true,
+	"MANIFEST_RELEASE_SOURCE_INVALID": true, "MANIFEST_RELEASE_RUN_INVALID": true, "MANIFEST_TEST_RUN_INVALID": true,
+	"MANIFEST_MODULE_RUN_INVALID": true, "MANIFEST_CI_RUN_INVALID": true, "MANIFEST_RECIPE_RUN_INVALID": true,
+	"MANIFEST_CI_PROFILE_INVALID": true, "MANIFEST_CANARY_PROFILE_INVALID": true,
+}
+
 type ReleaseCleanupItem struct {
 	Bytes      int64  `json:"bytes"`
 	Path       string `json:"path"`
@@ -415,6 +426,14 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 				// Administrative permits have no execution manifest. Keep their data;
 				// a corrupt existing manifest still stops the whole destructive pass.
 				if _, statErr := os.Lstat(filepath.Join(layout.authority, s.Pin.PermitID+".manifest.json")); os.IsNotExist(statErr) {
+					unknownManifests[s.Pin.PermitID] = true
+					continue
+				}
+				// A trusted manifest that only fails today's stricter run/source
+				// rules was sealed under an older contract: keep its permit's
+				// data and go on (24.11: one module-test manifest stopped every
+				// hourly pass and 2 GB of workspaces piled up).
+				if d := failure.Details(e); d != nil && olderManifestContract[d.Code] {
 					unknownManifests[s.Pin.PermitID] = true
 					continue
 				}
