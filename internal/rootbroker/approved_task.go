@@ -69,6 +69,8 @@ type ApprovedResult struct {
 	ApprovalState    string     `json:"approval_state,omitempty"`
 	ApprovalDeadline *time.Time `json:"approval_deadline,omitempty"`
 	NextSafeAction   string     `json:"next_safe_action,omitempty"`
+	// CoveredBy is the admin session that stood in for this plan's Face ID.
+	CoveredBy string `json:"covered_by_session,omitempty"`
 }
 
 func (r ApprovedResult) terminal() bool {
@@ -298,6 +300,8 @@ func runApprovedTask(ctx context.Context, args []string) ([]byte, error) {
 		r, err = prepareApproved(ctx, id, args[2])
 	case args[0] == "execute" && len(args) == 2:
 		r, err = executeApproved(ctx, id)
+	case args[0] == "authorize-session" && len(args) == 4:
+		r, err = authorizeApprovedSession(id, args[2], args[3], time.Now())
 	case args[0] == "status" && len(args) == 2:
 		r, err = approvedStatus(ctx, id)
 	default:
@@ -406,6 +410,7 @@ func executeApproved(ctx context.Context, id string) (ApprovedResult, error) {
 		"--property=MemoryMax=512M", "--property=TasksMax=128", "--property=NoNewPrivileges=yes",
 		"--property=PrivateTmp=yes", "--property=ProtectSystem=strict", "--property=ProtectHome=read-only",
 		"--property=ReadWritePaths=" + strings.Join(append([]string{approvedDir(id)}, r.Plan.Write...), " ")}
+	props = append(props, sessionSandbox(r)...)
 	if !r.Plan.Network {
 		props = append(props, "--property=PrivateNetwork=yes")
 	}

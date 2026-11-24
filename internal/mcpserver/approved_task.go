@@ -6,5 +6,5 @@ import "mcpshka/internal/tools/approvedtask"
 func registerApprovedTask(r *toolRegistry) {
 	approvedtask.RegisterReview(r.server)
 	approvedtask.RegisterResult(r.install, r.call)
-	approvedtask.Register(r.install)
+	approvedtask.Register(r.install, adminOwner)
 }
