@@ -254,6 +254,9 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 	for _, p := range configProblems(configDir) {
 		add(p)
 	}
+	for _, p := range gitOwnerProblems(reposDir) {
+		add(p)
+	}
 
 	if len(heal) > 0 && heal[0] != nil {
 		attachSelfHealTriage(ctx, &out, heal[0])
