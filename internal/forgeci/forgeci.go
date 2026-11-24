@@ -91,6 +91,13 @@ func Run(ctx context.Context, provider, mode, commit string) ([]byte, int, error
 		return wakeRunner(ctx, provider, argv)
 	}
 	if provider == "gitverse" && mode == "publish" {
+		if statusArgv, err := Argv(provider, "status", commit); err == nil {
+			if out, _, err := runScript(ctx, statusArgv); err == nil {
+				if stop, ok := RepeatedFailureStop(StatusDiagnosis(provider, out)); ok {
+					return stop, 3, errors.New("CI_REPEATED_FAILURE: this commit failed the same way 3 times in a row; not republishing — file a card and fix the cause")
+				}
+			}
+		}
 		child, cancel := context.WithTimeout(ctx, PublishTimeout)
 		defer cancel()
 		return publishWithRetry(child, func(ctx context.Context) ([]byte, int, error) { return runScript(ctx, argv) }, waitRetry)

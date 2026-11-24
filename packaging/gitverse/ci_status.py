@@ -88,7 +88,8 @@ def interpret(payload, branch, expected):
         # A documented "completed" without a conclusion remains UNKNOWN.
         matched.append({"id": ident, "head_sha": head, "status": status,
                         "conclusion": conclusion})
-    matched = sorted(matched, key=lambda run: run["id"], reverse=True)[:1]
+    recent = sorted(matched, key=lambda run: run["id"], reverse=True)
+    matched = recent[:1]
     # GitVerse lists newest first: once the snapshot run is found in a listing
     # that is strictly newest-first, nothing newer can follow it, so a partial
     # listing (more than MAX_RUNS runs) is enough. Unordered listings still hold.
@@ -102,6 +103,9 @@ def interpret(payload, branch, expected):
     return {"schema": "mcpshka.gitverse-ci-observation/v1", "state": state,
             "branch": branch, "expected_head": expected, "runs": matched,
             "complete_page": complete,
+            # Newest three outcomes of this snapshot: three identical failures
+            # stop a republish (S5.DIAGCI); the state above uses only the newest.
+            "recent_outcomes": [x["conclusion"] or x["status"] for x in recent[:3]],
             "trust": "UNTRUSTED", "deploy_authorized": False}
 
 
