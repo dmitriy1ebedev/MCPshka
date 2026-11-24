@@ -42,6 +42,9 @@ type Item struct {
 	UnitState      string    `json:"unit_state"`
 	NextCheck      time.Time `json:"next_check"`
 	NextSafeAction Action    `json:"next_safe_action"`
+	// Stop is the exact call that stops this work (owner: one list of what
+	// runs, each with its stop); approval names what that call still needs.
+	Stop *Action `json:"stop,omitempty"`
 }
 
 type Report struct {
@@ -92,6 +95,14 @@ func Evaluate(now time.Time, observations []Observation, free []string, complete
 		case "integration":
 			i.NextSafeAction.Tool = "integration_status"
 			i.NextSafeAction.Args = map[string]string{"path": o.Path, "id": o.ID}
+			i.Stop = &Action{Tool: "integration_cancel", Args: map[string]string{"path": o.Path, "id": o.ID}, Approval: "none"}
+		case "job":
+			i.NextSafeAction.Tool = "job_status"
+			i.NextSafeAction.Args = map[string]string{"job_id": o.ID}
+			i.Stop = &Action{Tool: "job_cancel", Args: map[string]string{"job_id": o.ID}, Approval: "none"}
+		}
+		if o.Kind == "agent_task" && o.Running {
+			i.Stop = &Action{Tool: "agent_task_cancel", Args: map[string]string{"id": o.ID}, Approval: "admin_session"}
 		}
 		if o.EvidenceAt.IsZero() || o.EvidenceAt.After(now) {
 			i.State = "unknown"

@@ -328,8 +328,21 @@ func (s *Reader) Read(ctx context.Context) (mission.Report, error) {
 		miss("job_activity")
 	}
 	for _, j := range activity.Jobs {
+		path := j.Workdir
 		if root, ok := mission.ProjectRoot(s.d.Projects, j.Workdir); ok {
 			busy[root] = true
+			path = root
+		}
+		// Queue jobs (tests, builds, exec) join the list with their stop. The
+		// live process is the evidence, so a long test is not "stalled".
+		o := mission.Observation{Kind: "job", ID: j.ID, Path: path, Phase: string(j.State), EvidenceAt: now}
+		if j.State == jobs.Unknown {
+			o.BlockedBy = []string{"unknown_job"}
+		}
+		if len(observations) < missionObserveCap {
+			observations = append(observations, o)
+		} else {
+			miss("observation_limit")
 		}
 	}
 	var free []string
@@ -367,7 +380,7 @@ func (s *Reader) Read(ctx context.Context) (mission.Report, error) {
 }
 
 func Register(add func(tooldef.Def), s *Reader, controllers ...*mission.Controller) {
-	add(tooldef.New(&mcp.Tool{Name: "mission_status", Description: "Read a durable SQLite mission by optional id; without id, return the recorded mission index plus bounded read-only progress from agent_task, roadmap_run, integration queues and project leases. evidence_age is seconds (null when missing/future); stalled heartbeat after 30min or a stopped worker is degraded, never authorization to restart or take a lease. Unknown/truncated sources stay explicit. Pending integration without timestamp/approval/CI proof remains unknown; blocker classes use recorded errors, never guessed account-wide state. Independent work lists advisory unleased immediate /root/repos projects/worktrees; acquire a lease before writing. No prompts, secrets, reconciliation or background work.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in mission.StatusInput) (*mcp.CallToolResult, mission.Report, error) {
+	add(tooldef.New(&mcp.Tool{Name: "mission_status", Description: "Read a durable SQLite mission by optional id; without id, return the recorded mission index plus bounded read-only progress from agent_task, roadmap_run, integration queues, project leases and queue jobs (tests, builds, exec) — one list of what runs; stop is the exact call that stops an item. evidence_age is seconds (null when missing/future); stalled heartbeat after 30min or a stopped worker is degraded, never authorization to restart or take a lease. Unknown/truncated sources stay explicit. Pending integration without timestamp/approval/CI proof remains unknown; blocker classes use recorded errors, never guessed account-wide state. Independent work lists advisory unleased immediate /root/repos projects/worktrees; acquire a lease before writing. No prompts, secrets, reconciliation or background work.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in mission.StatusInput) (*mcp.CallToolResult, mission.Report, error) {
 		out, err := s.Read(ctx)
 		if err == nil && len(controllers) > 0 {
 			if in.ID != "" {
