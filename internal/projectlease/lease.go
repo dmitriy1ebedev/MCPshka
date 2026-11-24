@@ -68,6 +68,8 @@ type Status struct {
 	ReconciliationRequired bool       `json:"reconciliation_required"`
 	OwnerLiveness          string     `json:"owner_liveness,omitempty"`
 	Reclaimable            bool       `json:"reclaimable"`
+	// RecoveryHold is why maintenance keeps a managed lease (MCP-265).
+	RecoveryHold string `json:"recovery_hold,omitempty"`
 }
 
 type AcquireResult struct {
@@ -417,7 +419,11 @@ func (s *Service) Status(path string) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	return publicStatus(r), nil
+	out := publicStatus(r)
+	if r.OwnerJobID != "" {
+		out.RecoveryHold = s.RecoveryHold(root)
+	}
+	return out, nil
 }
 
 // lockInteractiveFence protects a synchronous holder effect and lease release

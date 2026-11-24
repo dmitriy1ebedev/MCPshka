@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"sync"
 	"time"
 
 	"mcpshka/internal/audit"
@@ -177,7 +178,14 @@ func (s *Service) RecoverManaged(path string, m *jobs.Manager, deployments *depl
 		return out, nil
 	}
 	jobRoot, err := s.projectRoot(job.Workdir)
-	if err != nil || jobRoot != root || job.PID <= 0 || job.StartTicks == 0 || job.BootID == "" {
+	if err != nil || jobRoot != root {
+		out.Hold = "owner job is outside the project"
+		return out, nil
+	}
+	// MCP-265: an external (workbench) job has no local PID; its runtime
+	// binding is the identity and WithGoneOwner demands terminal + fenced.
+	external := job.External != nil
+	if !external && (job.PID <= 0 || job.StartTicks == 0 || job.BootID == "") {
 		out.Hold = "owner PID/start-time/boot binding unavailable"
 		return out, nil
 	}
@@ -185,7 +193,7 @@ func (s *Service) RecoverManaged(path string, m *jobs.Manager, deployments *depl
 		out.Hold = "owner process identity changed"
 		return out, nil
 	}
-	if r.OwnerPID == 0 {
+	if r.OwnerPID == 0 && !external {
 		r.OwnerPID, r.OwnerStartTicks, r.OwnerBootID = job.PID, job.StartTicks, job.BootID
 		replacement, e := json.Marshal(r)
 		if e != nil {
@@ -268,11 +276,46 @@ func (s *Service) MaintainManaged(m *jobs.Manager, deployments *deploy.Service) 
 		if i >= 16 {
 			return
 		}
-		_, _ = s.RecoverManaged(root, m, deployments)
+		rec, err := s.RecoverManaged(root, m, deployments)
+		if err != nil && rec.Hold == "" {
+			rec.Hold = err.Error()
+		}
+		s.noteHold(root, rec.Hold, m)
 	}
 }
 
 var errLeaseScanBudget = errors.New("lease scan budget exceeded")
+
+// noteHold remembers why a managed lease is not released and audits each
+// new reason once (MCP-265: a silent hold left owners guessing).
+func (s *Service) noteHold(root, hold string, m *jobs.Manager) {
+	holdMu.Lock()
+	prev := holds[root]
+	if hold == "" || hold == "owner job active" {
+		delete(holds, root)
+	} else {
+		holds[root] = hold
+	}
+	holdMu.Unlock()
+	if hold != prev && hold != "" && hold != "owner job active" {
+		if logger := m.AuditLogger(); logger != nil {
+			_ = logger.Log(audit.Event{Type: "project_lease_recovery", Workdir: root, Result: "hold: " + hold})
+		}
+	}
+}
+
+// RecoveryHold is the last reason the managed lease of root was kept.
+func (s *Service) RecoveryHold(root string) string {
+	holdMu.Lock()
+	defer holdMu.Unlock()
+	return holds[root]
+}
+
+// Every Service instance of the daemon shares the maintenance view.
+var (
+	holdMu sync.Mutex
+	holds  = map[string]string{}
+)
 
 // ReferencedJobs returns job IDs that own a managed lease. Their receipts stay
 // authoritative for recovery, so the job reaper must keep them.
