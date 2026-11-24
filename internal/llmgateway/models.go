@@ -20,7 +20,8 @@ type Model struct {
 
 func concrete(id string) bool {
 	return validModel(id) && id != "auto" && !strings.HasPrefix(id, "auto:") && id != "fusion" &&
-		id != "default" && id != "opus" && id != "sonnet" && id != "haiku" && !strings.HasPrefix(id, "claude-")
+		id != "default" && id != "opus" && id != "sonnet" && id != "haiku" && !strings.HasPrefix(id, "claude-") &&
+		!strings.Contains(strings.ToLower(id), "embedding") // vectors, not chat (GigaChat lists both)
 }
 
 // Models uses only the configured gateway and its existing private key file.
