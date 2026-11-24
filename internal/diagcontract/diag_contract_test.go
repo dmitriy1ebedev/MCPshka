@@ -1,4 +1,4 @@
-package rootbroker
+package diagcontract
 
 import (
 	"strings"
@@ -7,12 +7,12 @@ import (
 
 func TestDiagBoundedExecutorPinsCommandAndLimits(t *testing.T) {
 	args := []string{"native", "0.1.1", strings.Repeat("a", 64)}
-	argv := diagBoundedExecArgs("diag-smoke", diagSmokeHelper, args)
+	argv := BoundedExecArgs("diag-smoke", SmokeHelper, args)
 	need := []string{
 		"--property=RuntimeMaxSec=25s", "--property=MemoryMax=256M",
 		"--property=CPUQuota=50%", "--property=TasksMax=16",
 		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes",
-		"--property=ProtectHome=read-only", diagSmokeHelper,
+		"--property=ProtectHome=read-only", SmokeHelper,
 	}
 	for _, value := range need {
 		found := false
@@ -28,7 +28,7 @@ func TestDiagBoundedExecutorPinsCommandAndLimits(t *testing.T) {
 	if len(argv) < len(args) || strings.Join(argv[len(argv)-len(args):], "|") != strings.Join(args, "|") {
 		t.Fatalf("unexpected helper argument propagation: %q", argv)
 	}
-	a := diagBoundedExecArgs("diag-smoke", diagSmokeHelper, args)
+	a := BoundedExecArgs("diag-smoke", SmokeHelper, args)
 	if strings.Join(argv, "|") != strings.Join(a, "|") {
 		t.Fatal("identical scheduling identity not deterministic")
 	}
@@ -37,7 +37,7 @@ func TestDiagBoundedExecutorPinsCommandAndLimits(t *testing.T) {
 func TestDiagSmokeContractFailClosed(t *testing.T) {
 	sha := strings.Repeat("a", 64)
 	for _, mode := range []string{"native", "docker", "astra"} {
-		if err := validateDiagSmoke([]string{mode, "0.1.1", sha}); err != nil {
+		if err := ValidateSmoke([]string{mode, "0.1.1", sha}); err != nil {
 			t.Fatalf("%s rejected: %v", mode, err)
 		}
 	}
@@ -47,7 +47,7 @@ func TestDiagSmokeContractFailClosed(t *testing.T) {
 		{"docker", "0.1.1", sha, "/var/run/docker.sock"}, nil,
 	}
 	for _, v := range bad {
-		if validateDiagSmoke(v) == nil {
+		if ValidateSmoke(v) == nil {
 			t.Fatalf("accepted unsafe smoke %q", v)
 		}
 	}
@@ -60,7 +60,7 @@ func TestDiagReleaseContractFailClosed(t *testing.T) {
 		{"icloud-upload", "0.1.1", capsule, sha}, {"deploy", "0.1.1", binary, sha},
 		{"status", strings.Repeat("c", 32)},
 	} {
-		if err := validateDiagRelease(v); err != nil {
+		if err := ValidateRelease(v); err != nil {
 			t.Fatalf("valid request %q rejected %v", v, err)
 		}
 	}
@@ -80,7 +80,7 @@ func TestDiagReleaseContractFailClosed(t *testing.T) {
 		{"status", "../foreign"}, {"status", strings.Repeat("g", 32)},
 		{"restore", "0.1.1", binary, sha}, nil,
 	} {
-		if validateDiagRelease(v) == nil {
+		if ValidateRelease(v) == nil {
 			t.Fatalf("accepted unsafe release %q", v)
 		}
 	}
@@ -93,7 +93,7 @@ func TestDiagReleaseCannotSelectDestinationOrRuntime(t *testing.T) {
 		{"icloud-upload", "0.1.1", capsule, sha, "--remote=untrusted:"},
 		{"deploy", "0.1.1", capsule, sha, "--shell"},
 	} {
-		if validateDiagRelease(v) == nil {
+		if ValidateRelease(v) == nil {
 			t.Fatalf("runtime override accepted: %q", v)
 		}
 	}

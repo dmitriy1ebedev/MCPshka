@@ -1,14 +1,13 @@
-package rootbroker
+package hostcleanup
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mcpshka/internal/executor"
 	"strings"
 	"testing"
 	"time"
-
-	"mcpshka/internal/executor"
 )
 
 func TestHostCleanupStepDeadlineIsPartial(t *testing.T) {

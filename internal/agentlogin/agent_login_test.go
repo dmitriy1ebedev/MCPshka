@@ -1,4 +1,4 @@
-package rootbroker
+package agentlogin
 
 import "testing"
 
@@ -15,7 +15,7 @@ func TestParseDeviceLogin(t *testing.T) {
 
 func TestAgentLoginRejectsUnknownActions(t *testing.T) {
 	for _, a := range [][]string{nil, {"codex-logout"}, {"codex-begin", "x"}} {
-		if _, err := runAgentLogin(t.Context(), a); err == nil {
+		if _, err := Run(t.Context(), a); err == nil {
 			t.Fatalf("%v accepted", a)
 		}
 	}

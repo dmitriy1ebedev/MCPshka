@@ -1,4 +1,4 @@
-package rootbroker
+package rootledgerreap
 
 import (
 	"context"
@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mcpshka/internal/boundedbuf"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,11 +33,11 @@ func validateRootLedgerReap(args []string) error {
 	return nil
 }
 
-func runRootLedgerReap(ctx context.Context, args []string) ([]byte, error) {
+func Run(ctx context.Context, args []string) ([]byte, error) {
 	if err := validateRootLedgerReap(args); err != nil {
 		return nil, err
 	}
-	if err := validateRootOwnedExecutable(rootLedgerReapHelper); err != nil {
+	if err := RootOwned(rootLedgerReapHelper); err != nil {
 		return nil, err
 	}
 	id := args[1]
@@ -72,8 +73,8 @@ func runRootLedgerReap(ctx context.Context, args []string) ([]byte, error) {
 		"/usr/bin/python3", rootLedgerReapHelper, args[0], id}
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", argv...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C.UTF-8"}
-	var output limitedBuffer
-	output.limit = 4096
+	var output boundedbuf.Buffer
+	output.Limit = 4096
 	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("schedule pinned rootledger-reap failed: %w", err)

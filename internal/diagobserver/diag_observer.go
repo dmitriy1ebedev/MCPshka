@@ -1,10 +1,11 @@
-package rootbroker
+package diagobserver
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"mcpshka/internal/boundedbuf"
 	"os"
 	"os/exec"
 	"regexp"
@@ -25,7 +26,7 @@ var (
 
 const diagObserverMax = 64 << 10
 
-func runDiagObserver(ctx context.Context, args []string) ([]byte, error) {
+func Run(ctx context.Context, args []string) ([]byte, error) {
 	if len(args) == 0 {
 		return readDiagObserverStatus()
 	}
@@ -48,8 +49,8 @@ func runDiagObserver(ctx context.Context, args []string) ([]byte, error) {
 	defer cancel()
 	cmd := exec.CommandContext(child, diagObserverBin, append(argv, "--json", "--status-path", diagObserverPath, "--window", args[1])...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
-	var out limitedBuffer
-	out.limit = diagObserverMax
+	var out boundedbuf.Buffer
+	out.Limit = diagObserverMax
 	cmd.Stdout = &out
 	runErr := cmd.Run()
 	raw := out.Bytes()

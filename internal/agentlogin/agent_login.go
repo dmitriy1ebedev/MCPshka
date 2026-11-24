@@ -1,4 +1,4 @@
-package rootbroker
+package agentlogin
 
 import (
 	"context"
@@ -89,13 +89,13 @@ func codexStatusLine(ctx context.Context) string {
 	return "status unavailable"
 }
 
-func runAgentLogin(ctx context.Context, args []string) ([]byte, error) {
+func Run(ctx context.Context, args []string) ([]byte, error) {
 	if len(args) != 1 || (args[0] != "codex-begin" && args[0] != "codex-status") {
 		return nil, errors.New("agent-login supports codex-begin and codex-status only")
 	}
 	// The broker runs with ProtectHome, so /root may be hidden here; PID1
 	// starts the unit outside the sandbox. A visible binary must be root's.
-	if err := validateRootOwnedTool(codexBinary); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := RootOwnedTool(codexBinary); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
 	var out AgentLogin

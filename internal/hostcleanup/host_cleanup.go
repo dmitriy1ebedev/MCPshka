@@ -1,22 +1,22 @@
-package rootbroker
+package hostcleanup
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
-	"time"
-
 	"mcpshka/internal/executor"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/heavyqueue"
+	"mcpshka/internal/releaseapply"
+	"os"
+	"os/exec"
+	"time"
 )
 
 // PID 1 owns each bounded maintenance worker. Broker restart after apply
 // schedules an immediate pass; a busy deployment lock postpones deletion.
-func RunHostCleanup(ctx context.Context, report func(error)) {
+func Run(ctx context.Context, report func(error)) {
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
@@ -32,7 +32,7 @@ func RunHostCleanup(ctx context.Context, report func(error)) {
 			"--property=Nice=19", "--property=IOSchedulingClass=idle", "--property=PrivateNetwork=yes",
 			"--property=NoNewPrivileges=yes", "--property=ProtectSystem=strict", "--property=PrivateTmp=yes",
 			"--property=ReadWritePaths=/root /var/lib/mcpshka /var/lib/mcpshka-executor /run/mcpshka-self-deploy.lock",
-			executorHelper, "host-cleanup-worker"}
+			Helper, "host-cleanup-worker"}
 		cmd := exec.CommandContext(child, "/usr/bin/systemd-run", args...)
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
 		if out, err := cmd.CombinedOutput(); err != nil && ctx.Err() == nil && report != nil {
@@ -42,9 +42,9 @@ func RunHostCleanup(ctx context.Context, report func(error)) {
 		timer.Reset(time.Hour)
 	}
 }
-func RunHostCleanupWorker() ([]byte, error) {
+func RunWorker() ([]byte, error) {
 	if os.Geteuid() != 0 {
-		return nil, executor.Hold(failure.PolicyDenied, "HOST_CLEANUP_ROOT_REQUIRED", "rootbroker.RunHostCleanupWorker", "host cleanup worker requires root", nil)
+		return nil, executor.Hold(failure.PolicyDenied, "HOST_CLEANUP_ROOT_REQUIRED", "rootbroker.RunWorker", "host cleanup worker requires root", nil)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Second)
 	defer cancel()
@@ -53,7 +53,7 @@ func RunHostCleanupWorker() ([]byte, error) {
 			return executor.MaintainReleaseStorage(ctx, true)
 		},
 		func(raw []byte) error {
-			return writeRootFile(executor.AuthorityRoot+"/cleanup-last-plan.json", raw, 0600)
+			return releaseapply.WriteRootFile(executor.AuthorityRoot+"/cleanup-last-plan.json", raw, 0600)
 		})
 }
 

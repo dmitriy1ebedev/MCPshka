@@ -8,15 +8,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mcpshka/internal/agentlogin"
 	"mcpshka/internal/containerctl"
+	"mcpshka/internal/diagcontract"
+	"mcpshka/internal/diagobserver"
 	"mcpshka/internal/dockerapi"
 	"mcpshka/internal/dockersmoke"
 	"mcpshka/internal/dockerterminal"
 	"mcpshka/internal/hostclean"
 	"mcpshka/internal/hostconfig"
 	"mcpshka/internal/hostprocess"
+	"mcpshka/internal/rootledgerreap"
 	"mcpshka/internal/tools/lanetools"
 	"mcpshka/internal/unitbus"
+	"mcpshka/internal/wifiscan"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,13 +131,13 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		return runExecutor(ctx, args)
 	}
 	if family == "rootledger-reap" {
-		return runRootLedgerReap(ctx, args)
+		return rootledgerreap.Run(ctx, args)
 	}
 	switch family {
 	case "wifi-scan":
-		return runWifiScan(ctx, args)
+		return wifiscan.Run(ctx, args)
 	case "diag-observer":
-		return runDiagObserver(ctx, args)
+		return diagobserver.Run(ctx, args)
 	case "docker-smoke":
 		return dockersmoke.Run(ctx, args)
 	case "ha-config":
@@ -142,7 +147,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	case "approved-task":
 		return runApprovedTask(ctx, args)
 	case "agent-login":
-		return runAgentLogin(ctx, args)
+		return agentlogin.Run(ctx, args)
 	}
 	if family == "executor-self-heal" {
 		return runExecutorSelfHeal(ctx, args)
@@ -229,21 +234,21 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		}
 		bin = diagTrafficHelper
 	case "diag-smoke":
-		if err := validateDiagSmoke(args); err != nil {
+		if err := diagcontract.ValidateSmoke(args); err != nil {
 			return nil, err
 		}
-		if err := validateRootOwnedExecutable(diagSmokeHelper); err != nil {
+		if err := validateRootOwnedExecutable(diagcontract.SmokeHelper); err != nil {
 			return nil, fmt.Errorf("diag smoke helper not installed: %w", err)
 		}
-		bin = diagSmokeHelper
+		bin = diagcontract.SmokeHelper
 	case "diag-release":
-		if err := validateDiagRelease(args); err != nil {
+		if err := diagcontract.ValidateRelease(args); err != nil {
 			return nil, err
 		}
-		if err := validateRootOwnedExecutable(diagReleaseHelper); err != nil {
+		if err := validateRootOwnedExecutable(diagcontract.ReleaseHelper); err != nil {
 			return nil, fmt.Errorf("diag release helper not installed: %w", err)
 		}
-		bin = diagReleaseHelper
+		bin = diagcontract.ReleaseHelper
 	default:
 		return nil, fmt.Errorf("unsupported broker family %q", family)
 	}
@@ -281,7 +286,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		// Only a root-owned, pinned helper may SCHEDULE a durable DIAG job.
 		// No arbitrary executable, flags, Docker socket, shell or OAuth path
 		// can be supplied by an MCP client. The helper must return quickly.
-		cmd = exec.CommandContext(child, "/usr/bin/systemd-run", diagBoundedExecArgs(family, bin, args)...)
+		cmd = exec.CommandContext(child, "/usr/bin/systemd-run", diagcontract.BoundedExecArgs(family, bin, args)...)
 	}
 	cmd.Env = []string{
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -352,6 +357,8 @@ func ConfigPathFromEnv() string {
 func init() {
 	dockerterminal.RootOwned = validateRootOwnedExecutable
 	dockersmoke.RootOwned = validateRootOwnedExecutable
+	agentlogin.RootOwnedTool = validateRootOwnedTool
+	rootledgerreap.RootOwned = validateRootOwnedExecutable
 }
 
 func tail(s string, n int) string { return s[max(0, len(s)-n):] }

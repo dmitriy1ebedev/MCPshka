@@ -8,6 +8,7 @@ import (
 	"mcpshka/internal/dockersmoke"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/homeguard"
+	"mcpshka/internal/hostcleanup"
 	"mcpshka/internal/projectrelease"
 	"mcpshka/internal/rootbroker"
 	"mcpshka/internal/unitbus"
@@ -107,7 +108,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "host-cleanup-worker":
-		raw, err := rootbroker.RunHostCleanupWorker()
+		raw, err := hostcleanup.RunWorker()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "host cleanup:", err)
 			os.Exit(1)
@@ -386,7 +387,7 @@ func serve() error {
 	cleanupDone := make(chan struct{})
 	go func() {
 		defer close(cleanupDone)
-		rootbroker.RunHostCleanup(maintenanceCtx, func(err error) { fmt.Fprintf(os.Stderr, "host cleanup: %.512s\n", err) })
+		hostcleanup.Run(maintenanceCtx, func(err error) { fmt.Fprintf(os.Stderr, "host cleanup: %.512s\n", err) })
 	}()
 	defer func() { cancelMaintenance(); <-cleanupDone }()
 	homeDone := make(chan struct{})

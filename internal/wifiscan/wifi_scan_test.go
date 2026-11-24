@@ -1,4 +1,4 @@
-package rootbroker
+package wifiscan
 
 import "testing"
 

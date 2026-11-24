@@ -1,9 +1,10 @@
-package rootbroker
+package wifiscan
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mcpshka/internal/boundedbuf"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,7 +36,7 @@ func validateWifiScan(args []string) error {
 	return nil
 }
 
-func runWifiScan(ctx context.Context, args []string) ([]byte, error) {
+func Run(ctx context.Context, args []string) ([]byte, error) {
 	if err := validateWifiScan(args); err != nil {
 		return nil, err
 	}
@@ -49,8 +50,8 @@ func runWifiScan(ctx context.Context, args []string) ([]byte, error) {
 	defer cancel()
 	cmd := exec.CommandContext(child, "/usr/sbin/iw", "dev", args[0], "scan")
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C"}
-	var out limitedBuffer
-	out.limit = maxOutputBytes
+	var out boundedbuf.Buffer
+	out.Limit = maxOutputBytes
 	cmd.Stdout, cmd.Stderr = &out, &out
 	runErr := cmd.Run()
 	text := string(out.Bytes())

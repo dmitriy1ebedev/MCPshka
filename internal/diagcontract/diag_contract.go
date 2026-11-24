@@ -1,4 +1,4 @@
-package rootbroker
+package diagcontract
 
 import (
 	"crypto/sha256"
@@ -10,9 +10,9 @@ import (
 )
 
 const (
-	diagReleaseRoot   = "/var/lib/chatops/projects/diag/releases"
-	diagSmokeHelper   = "/usr/local/libexec/mcpshka-diag-smoke"
-	diagReleaseHelper = "/usr/local/libexec/mcpshka-diag-release"
+	diagReleaseRoot = "/var/lib/chatops/projects/diag/releases"
+	SmokeHelper     = "/usr/local/libexec/mcpshka-diag-smoke"
+	ReleaseHelper   = "/usr/local/libexec/mcpshka-diag-release"
 )
 
 var diagVersionPattern = regexp.MustCompile(`^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,4}$`)
@@ -23,7 +23,7 @@ var diagRunPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 // Docker command, config path, user-chosen release root, or runtime flags.
 // The pinned root-owned helpers must separately verify SEALED manifest,
 // hashes, no-follow opens, exclusivity and durable detached job ownership.
-func validateDiagSmoke(args []string) error {
+func ValidateSmoke(args []string) error {
 	if len(args) != 3 {
 		return errors.New("diag smoke requires fixed mode, version and checksum")
 	}
@@ -40,7 +40,7 @@ func validateDiagSmoke(args []string) error {
 // staging tree. Only iCloud upload is authorized; no generic cloud transport,
 // Docker execution, destination override, or sudo is exposed.
 // A successful syntactic validation is NOT evidence of a sealed artifact.
-func validateDiagRelease(args []string) error {
+func ValidateRelease(args []string) error {
 	if len(args) == 2 && args[0] == "status" && diagRunPattern.MatchString(args[1]) {
 		return nil
 	}
@@ -77,7 +77,7 @@ func validateDiagRelease(args []string) error {
 // The privileged helper has a short, resource-capped scheduling window.
 // Long Docker/iCloud-sync/deploy work MUST run under a separate durable, bounded
 // worker owned by a DIAG run ID; broker calls must never wait for it.
-func diagBoundedExecArgs(family, executable string, args []string) []string {
+func BoundedExecArgs(family, executable string, args []string) []string {
 	digest := sha256.Sum256([]byte(family + "\x00" + strings.Join(args, "\x00")))
 	argv := []string{
 		"--quiet", "--collect", "--wait", "--pipe",
