@@ -15,7 +15,7 @@ import (
 // only shrink as wiring moves behind plugin registration.
 var privatePackages = []string{
 	"lanelink", "laneprovider", "haconfig", "haprovider", "ventagit", "webos", "mediapipe", "wifiscan",
-	"diagcontract", "diagobserver", "diagprovider", "tools/hatools", "tools/lanetools", "tools/webosops",
+	"diagcontract", "diagobserver", "diagprovider", "diagrelease", "tools/hatools", "tools/lanetools", "tools/webosops",
 }
 
 var coreImporters = map[string]bool{
