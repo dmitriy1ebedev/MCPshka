@@ -10,6 +10,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/authn"
+	"mcpshka/internal/projectctx"
 	"mcpshka/internal/projectdrift"
 	"mcpshka/internal/statestore"
 )
@@ -17,9 +18,9 @@ import (
 func TestProjectContextBranchAndProductionDriftThroughProtocol(t *testing.T) {
 	withIssueStore(t)
 	m, _, in := yieldFixture(t)
-	old := contextDrift
-	t.Cleanup(func() { contextDrift = old })
-	contextDrift = func(_ *statestore.DB, root, common, controller string, now time.Time) []projectdrift.Flag {
+	old := projectctx.Drift
+	t.Cleanup(func() { projectctx.Drift = old })
+	projectctx.Drift = func(_ *statestore.DB, root, common, controller string, now time.Time) []projectdrift.Flag {
 		if root != in.Path || common == "" {
 			t.Fatal("scope identity missing")
 		}
