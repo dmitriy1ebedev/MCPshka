@@ -133,12 +133,37 @@ func (d *Driver) step(ctx context.Context, id string, local Local) bool {
 	return false
 }
 
+// localRunOf is the H96 job that already took over another off-box job of
+// the same project, commit and kind, or "".
+func (d *Driver) localRunOf(id string) string {
+	j, err := d.Hub.Job(id)
+	if err != nil || j.Commit == "" {
+		return ""
+	}
+	_, jobs, err := d.Hub.Snapshot()
+	if err != nil {
+		return ""
+	}
+	for _, o := range jobs {
+		if o.ID != id && o.Fallback != "" && o.Project == j.Project && o.Commit == j.Commit && o.Kind == j.Kind {
+			return o.Fallback
+		}
+	}
+	return ""
+}
+
 func (d *Driver) leased(id string) bool {
 	j, err := d.Hub.Job(id)
 	return err == nil && j.State == runnerhub.Leased
 }
 
 func (d *Driver) fallback(id string, local Local) {
+	// S5.DIAGCI: at most one heavy H96 run per commit; a second test of the
+	// same commit reads that run instead of loading the box again.
+	if prev := d.localRunOf(id); prev != "" {
+		_ = d.Hub.SetFallback(id, "", "HOLD: H96 already ran this commit locally (job "+prev+"): read its result with job_wait, or fix the off-box runner; one local fallback per commit")
+		return
+	}
 	if local == nil {
 		_ = d.Hub.SetFallback(id, "", "no H96 route after a restart: run project_test again")
 		return
