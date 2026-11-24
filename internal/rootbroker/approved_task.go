@@ -11,6 +11,7 @@ import (
 	"io"
 	"maps"
 	"mcpshka/internal/approvedplan"
+	"mcpshka/internal/dockersmoke"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -442,7 +443,7 @@ func approvedStatus(ctx context.Context, id string) (ApprovedResult, error) {
 		// Only a state systemd reports counts as stopped: an empty answer
 		// (systemctl itself failed) is not evidence the worker ended.
 		alive := false
-		switch unitState(ctx, approvedUnit(id)) {
+		switch dockersmoke.UnitState(ctx, approvedUnit(id)) {
 		case "active", "activating", "reloading", "refreshing", "deactivating", "":
 			alive = true
 		}
@@ -450,7 +451,7 @@ func approvedStatus(ctx context.Context, id string) (ApprovedResult, error) {
 		if r2, e := loadApproved(id); e == nil && r2.terminal() {
 			return annotateApproved(r2, time.Now()), nil
 		}
-		if !alive && r.StartedAt != nil && time.Since(*r.StartedAt) > dockerSmokeStartGrace {
+		if !alive && r.StartedAt != nil && time.Since(*r.StartedAt) > dockersmoke.StartGrace {
 			r = endedWithoutResult(r, time.Now().UTC())
 		} else if live := readLiveTail(id); live != "" {
 			r.Output, r.OutputLive = live, true

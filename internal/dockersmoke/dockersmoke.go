@@ -1,4 +1,4 @@
-package rootbroker
+package dockersmoke
 
 import (
 	"context"
@@ -8,6 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mcpshka/internal/boundedbuf"
+	"mcpshka/internal/executor"
+	"mcpshka/internal/heavyqueue"
+	"mcpshka/internal/releaseapply"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,9 +20,6 @@ import (
 	"strings"
 	"syscall"
 	"time"
-
-	"mcpshka/internal/executor"
-	"mcpshka/internal/heavyqueue"
 )
 
 // Packaging smoke for a project's own Docker image (DIAG P12). MCPshka never
@@ -41,7 +42,15 @@ const (
 	dockerSmokeStderrMax  = 1 << 10
 )
 
+// Helper is the root-owned broker binary that runs the worker; RootOwned
+// is the broker's check of it (unwired, it refuses).
+const Helper = "/usr/local/libexec/mcpshka-broker"
+
+var RootOwned = func(string) error { return errors.New("docker smoke: helper check not wired") }
+
 var (
+	repoPattern           = regexp.MustCompile(`^/root/repos/[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+	commitPattern         = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	dockerSmokeID         = regexp.MustCompile(`^[0-9a-f]{32}$`)
 	dockerSmokeFile       = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$`)
 	dockerSmokeKey        = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
@@ -94,10 +103,10 @@ type DockerSmokeResult struct {
 func (r DockerSmokeResult) terminal() bool { return r.State == "DONE" || r.State == "FAILED" }
 
 func validateDockerSmoke(req DockerSmokeRequest) error {
-	if !recipeRepository.MatchString(req.Repo) || strings.Contains(req.Repo, "..") {
+	if !repoPattern.MatchString(req.Repo) || strings.Contains(req.Repo, "..") {
 		return errors.New("docker smoke: repo must be /root/repos/<name>")
 	}
-	if !validHex(req.Commit, 40) {
+	if !commitPattern.MatchString(req.Commit) {
 		return errors.New("docker smoke: commit must be a full 40-hex SHA")
 	}
 	if !dockerSmokeFile.MatchString(req.Dockerfile) || strings.Contains(req.Dockerfile, "..") {
@@ -167,7 +176,7 @@ func dockerSmokeUnit(id string) string {
 	return "mcpshka-docker-smoke-" + id + ".service"
 }
 
-func runDockerSmoke(ctx context.Context, args []string) ([]byte, error) {
+func Run(ctx context.Context, args []string) ([]byte, error) {
 	if len(args) != 2 {
 		return nil, errors.New("docker smoke: start <request JSON> or status <id>")
 	}
@@ -206,13 +215,13 @@ func startDockerSmoke(ctx context.Context, req DockerSmokeRequest) ([]byte, erro
 		return nil, err
 	}
 	raw, _ := json.Marshal(req)
-	if err := writeRootFile(filepath.Join(dir, "request.json"), raw, 0o600); err != nil {
+	if err := releaseapply.WriteRootFile(filepath.Join(dir, "request.json"), raw, 0o600); err != nil {
 		return nil, err
 	}
 	if err := saveDockerSmoke(DockerSmokeResult{ID: id, State: "STARTING", Repo: req.Repo, Commit: req.Commit, StartedAt: time.Now().UTC()}); err != nil {
 		return nil, err
 	}
-	if err := validateRootOwnedExecutable(executorHelper); err != nil {
+	if err := RootOwned(Helper); err != nil {
 		return nil, err
 	}
 	// The worker only talks to dockerd; dockerd's own cgroup bears the build,
@@ -222,7 +231,7 @@ func startDockerSmoke(ctx context.Context, req DockerSmokeRequest) ([]byte, erro
 		"--property=RuntimeMaxSec=10800s", "--property=TimeoutStopSec=20s", "--property=MemoryMax=256M", "--property=CPUQuota=25%", "--property=TasksMax=64",
 		"--property=Nice=10", "--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=ProtectSystem=strict",
 		"--property=ReadWritePaths="+dockerSmokeRoot+" "+heavyqueue.Directory+" /run/docker.sock",
-		executorHelper, "docker-smoke-worker", id)
+		Helper, "docker-smoke-worker", id)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("docker smoke: start worker: %w: %.512s", err, out)
@@ -244,7 +253,7 @@ func saveDockerSmoke(r DockerSmokeResult) error {
 	if err != nil {
 		return err
 	}
-	return writeRootFile(filepath.Join(dockerSmokeDir(r.ID), "result.json"), raw, 0o600)
+	return releaseapply.WriteRootFile(filepath.Join(dockerSmokeDir(r.ID), "result.json"), raw, 0o600)
 }
 
 func dockerSmokeStatus(ctx context.Context, id string) ([]byte, error) {
@@ -255,7 +264,7 @@ func dockerSmokeStatus(ctx context.Context, id string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !r.terminal() && !dockerSmokeAlive(r, time.Now(), unitState(ctx, dockerSmokeUnit(id))) {
+	if !r.terminal() && !dockerSmokeAlive(r, time.Now(), UnitState(ctx, dockerSmokeUnit(id))) {
 		// Re-read: the worker may have finished between the two reads.
 		if r2, e := loadDockerSmoke(id); e == nil && r2.terminal() {
 			r = r2
@@ -270,9 +279,9 @@ func dockerSmokeStatus(ctx context.Context, id string) ([]byte, error) {
 	return json.Marshal(r)
 }
 
-// dockerSmokeStartGrace covers the gap between systemd-run --no-block and
+// StartGrace covers the gap between systemd-run --no-block and
 // the unit becoming visible to systemctl.
-const dockerSmokeStartGrace = 2 * time.Minute
+const StartGrace = 2 * time.Minute
 
 // dockerSmokeAlive reports whether a non-terminal result still has a worker:
 // systemd's transitional states count as alive (BUG-107: activating was read
@@ -283,12 +292,13 @@ func dockerSmokeAlive(r DockerSmokeResult, now time.Time, state string) bool {
 	case "active", "activating", "reloading", "refreshing", "deactivating":
 		return true
 	}
-	return r.State == "STARTING" && now.Sub(r.StartedAt) < dockerSmokeStartGrace
+	return r.State == "STARTING" && now.Sub(r.StartedAt) < StartGrace
 }
 
 // unitState returns systemctl is-active's word for unit ("" when unknown);
 // is-active exits non-zero for every state but active, so only stdout counts.
-func unitState(ctx context.Context, unit string) string {
+// UnitState is systemctl is-active of unit ("" when unknown).
+func UnitState(ctx context.Context, unit string) string {
 	cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", "is-active", unit)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
 	out, _ := cmd.Output()
@@ -307,7 +317,7 @@ func pruneDockerSmoke(now time.Time) {
 }
 
 // RunDockerSmokeWorker runs inside the transient unit started above.
-func RunDockerSmokeWorker(args []string) error {
+func RunWorker(args []string) error {
 	if os.Geteuid() != 0 || len(args) != 1 || !dockerSmokeID.MatchString(args[0]) {
 		return errors.New("docker smoke worker requires root and an id")
 	}
@@ -381,7 +391,7 @@ func dockerSmokeEnv(id string) []string {
 func dockerCommand(ctx context.Context, env []string, stdin io.Reader, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "/usr/bin/docker", args...)
 	cmd.Env, cmd.Stdin = env, stdin
-	out := &limitedBuffer{limit: 64 << 10}
+	out := &boundedbuf.Buffer{Limit: 64 << 10}
 	cmd.Stdout, cmd.Stderr = out, out
 	err := cmd.Run()
 	return string(out.Bytes()), err
@@ -499,7 +509,7 @@ func dockerSmokeRunOne(id string, i int, image, volume string, run DockerSmokeRu
 	start := time.Now()
 	cmd := exec.Command("/usr/bin/docker", dockerSmokeRunArgs(id, i, image, volume, run)...)
 	cmd.Env = env
-	stdout, stderr := &limitedBuffer{limit: dockerSmokeStdoutMax}, &limitedBuffer{limit: 16 << 10}
+	stdout, stderr := &boundedbuf.Buffer{Limit: dockerSmokeStdoutMax}, &boundedbuf.Buffer{Limit: 16 << 10}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	out := DockerSmokeRunResult{Name: run.Name, ExitCode: -1}
 	if err := cmd.Start(); err != nil {

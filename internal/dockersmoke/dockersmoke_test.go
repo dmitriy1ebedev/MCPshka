@@ -1,4 +1,4 @@
-package rootbroker
+package dockersmoke
 
 import (
 	"mcpshka/internal/selftest"
@@ -104,7 +104,7 @@ func TestDockerSmokeAliveTransitionalStates(t *testing.T) {
 	if !dockerSmokeAlive(fresh, now, "inactive") {
 		t.Error("fresh STARTING before systemd loads the unit reported dead")
 	}
-	stale := DockerSmokeResult{State: "STARTING", StartedAt: now.Add(-dockerSmokeStartGrace - time.Second)}
+	stale := DockerSmokeResult{State: "STARTING", StartedAt: now.Add(-StartGrace - time.Second)}
 	if dockerSmokeAlive(stale, now, "inactive") {
 		t.Error("STARTING past the grace window reported alive")
 	}

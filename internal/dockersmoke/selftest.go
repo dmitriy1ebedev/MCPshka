@@ -1,19 +1,17 @@
-package rootbroker
+package dockersmoke
 
 import (
 	"context"
+	"mcpshka/internal/selftest"
 	"os"
 	"strings"
 	"time"
-
-	"mcpshka/internal/selftest"
 )
 
-// dockerSmokeSelfTest repeats what startDockerSmoke and its worker need, as
-// the broker itself: a writable state directory under the executor authority
-// root (BUG-106 moved it there), the root-owned worker helper, systemd-run
-// and a reachable dockerd. The probe file is removed again.
-func dockerSmokeSelfTest(ctx context.Context) selftest.Result {
+// SelfTest repeats what Run and its worker need, as the broker itself: a
+// writable state directory under the executor authority root (BUG-106), the
+// root-owned worker helper, systemd-run and a reachable dockerd.
+func SelfTest(ctx context.Context) selftest.Result {
 	var checks []selftest.Check
 	add := func(name string, err error) {
 		c := selftest.Check{Name: name, OK: err == nil}
@@ -23,7 +21,7 @@ func dockerSmokeSelfTest(ctx context.Context) selftest.Result {
 		checks = append(checks, c)
 	}
 	add("state_dir_writable", selftest.ProbeWritableDir(dockerSmokeRoot))
-	add("worker_helper", validateRootOwnedExecutable(executorHelper))
+	add("worker_helper", RootOwned(Helper))
 	add("systemd_run", selftest.ExecutableFile("/usr/bin/systemd-run"))
 	// The heavy queue belongs to the controller: the worker unit gets it as a
 	// ReadWritePath and the controller reports queue positions, so the
@@ -38,3 +36,4 @@ func dockerSmokeSelfTest(ctx context.Context) selftest.Result {
 	required := map[string]bool{"state_dir_writable": true, "worker_helper": true, "systemd_run": true, "dockerd": true}
 	return selftest.Result{Capability: "docker_smoke", State: selftest.State(checks, required), UID: os.Geteuid(), Checks: checks, CapturedAt: time.Now().UTC()}
 }
+

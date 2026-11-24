@@ -5,13 +5,15 @@ package rootbroker
 
 import (
 	"context"
+	"errors"
+	"io"
+	"mcpshka/internal/gomodcache"
+	"mcpshka/internal/heavyqueue"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"time"
-
-	"mcpshka/internal/gomodcache"
-	"mcpshka/internal/heavyqueue"
 )
 
 const goModWarmDir = "/run/mcpshka-gomod-warm"
@@ -45,4 +47,21 @@ func warmGoModules(ctx context.Context, repo, commit string) {
 	if cmd.Run() != nil && child.Err() == nil {
 		_ = os.RemoveAll(dir) // failed outright; ExecStopPost cleans the rest
 	}
+}
+
+func repoGit(ctx context.Context, repo string, stdout io.Writer, args ...string) error {
+	info, err := os.Lstat(repo)
+	if err != nil || !info.IsDir() {
+		return errors.New("repository is not a directory")
+	}
+	st := info.Sys().(*syscall.Stat_t)
+	if st.Uid == 0 {
+		return errors.New("refusing a root-owned repository")
+	}
+	full := append([]string{"-C", repo, "-c", "core.fsmonitor=false", "-c", "safe.directory=" + repo}, args...)
+	cmd := exec.CommandContext(ctx, "/usr/bin/git", full...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "HOME=/nonexistent", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_TERMINAL_PROMPT=0"}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: st.Uid, Gid: st.Gid, Groups: []uint32{}}}
+	cmd.Stdout = stdout
+	return cmd.Run()
 }

@@ -8,21 +8,21 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mcpshka/internal/containerctl"
+	"mcpshka/internal/dockerapi"
+	"mcpshka/internal/dockersmoke"
 	"mcpshka/internal/dockerterminal"
+	"mcpshka/internal/hostclean"
+	"mcpshka/internal/hostconfig"
+	"mcpshka/internal/hostprocess"
+	"mcpshka/internal/tools/lanetools"
+	"mcpshka/internal/unitbus"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
-
-	"mcpshka/internal/containerctl"
-	"mcpshka/internal/dockerapi"
-	"mcpshka/internal/hostclean"
-	"mcpshka/internal/hostconfig"
-	"mcpshka/internal/hostprocess"
-	"mcpshka/internal/tools/lanetools"
-	"mcpshka/internal/unitbus"
 )
 
 const (
@@ -120,7 +120,6 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		return hostclean.Dispatch(ctx, hostclean.Exec, args)
 	}
 	if family == "docker-terminal" {
-		dockerterminal.RootOwned = validateRootOwnedExecutable
 		return dockerterminal.Run(ctx, cfg.DockerTerminal, args)
 	}
 	if family == "executor" {
@@ -135,7 +134,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	case "diag-observer":
 		return runDiagObserver(ctx, args)
 	case "docker-smoke":
-		return runDockerSmoke(ctx, args)
+		return dockersmoke.Run(ctx, args)
 	case "ha-config":
 		return runHAConfig(args)
 	case "smb-share-status":
@@ -348,3 +347,11 @@ func ConfigPathFromEnv() string {
 	}
 	return DefaultConfigPath
 }
+
+// Families in their own packages check their root-owned helpers this way.
+func init() {
+	dockerterminal.RootOwned = validateRootOwnedExecutable
+	dockersmoke.RootOwned = validateRootOwnedExecutable
+}
+
+func tail(s string, n int) string { return s[max(0, len(s)-n):] }

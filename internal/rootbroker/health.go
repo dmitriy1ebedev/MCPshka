@@ -4,14 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mcpshka/internal/dockersmoke"
+	"mcpshka/internal/executor"
+	"mcpshka/internal/unitbus"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	"mcpshka/internal/executor"
-	"mcpshka/internal/unitbus"
 )
 
 // BrokerVersion identifies this running broker image, never a file on disk.
@@ -44,7 +44,7 @@ func runHealth(ctx context.Context, args []string) ([]byte, error) {
 		units := executorUnitsHealth(unitCtx)
 		return json.Marshal(map[string]any{"permits": permits, "units": units, "recovery": recoveryHealth(executor.IntegrationMaintenanceFailures())})
 	case "docker_smoke":
-		return json.Marshal(dockerSmokeSelfTest(child))
+		return json.Marshal(dockersmoke.SelfTest(child))
 	case "host_events":
 		return json.Marshal(hostEvents(child))
 	default:

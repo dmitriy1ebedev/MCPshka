@@ -4,6 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/dockersmoke"
+	"mcpshka/internal/executor"
+	"mcpshka/internal/homeguard"
+	"mcpshka/internal/projectrelease"
+	"mcpshka/internal/rootbroker"
+	"mcpshka/internal/unitbus"
 	"net"
 	"os"
 	"os/signal"
@@ -14,13 +21,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-
-	"mcpshka/internal/brokerclient"
-	"mcpshka/internal/executor"
-	"mcpshka/internal/homeguard"
-	"mcpshka/internal/projectrelease"
-	"mcpshka/internal/rootbroker"
-	"mcpshka/internal/unitbus"
 )
 
 func main() {
@@ -126,7 +126,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "docker-smoke-worker":
-		if err := rootbroker.RunDockerSmokeWorker(os.Args[2:]); err != nil {
+		if err := dockersmoke.RunWorker(os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, "docker smoke worker:", err)
 			os.Exit(1)
 		}
