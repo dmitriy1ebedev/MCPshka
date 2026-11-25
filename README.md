@@ -5,40 +5,12 @@ MCPshka is a small remote-control agent for AI clients and personal automation.
 The goal is not to clone a general remote desktop product. The goal is to provide a predictable, bounded and auditable control plane for Linux hosts, especially small always-on ARM64 systems.
 
 
-## Текущий выпуск: 0.11.5 (2026-11-11)
+## Текущий выпуск: 0.19.1 (2026-11-25)
 
-- **20 пунктов бэклога ROADMAP** (`docs/releases/RELEASE_0.11.5.md`): `fs_find` со статусами, курсором, regex и игнор-шаблонами; `fs_read files=[…]` — пакетное чтение по хешам; `tool_resolve format=ts` и история отказов инструмента; `tool_usage` с долей успеха, восстановлением и цепочками; `tool_forge audit` с отчётом в числах; `project_context.roadmap_progress`; память — просмотр по id, «забудь», фильтры `kind`/`tag`, вид `preference`, `mcpshka memory-export` / `memory-import-file`; `trust: UNTRUSTED` в ответах браузера.
-
-### 0.11.4
-
-- **Исправление 0.11.3**: вопросы к записям (`memory_write questions`, `mcpshka memory-questions`) больше не падают по 8-секундному тайм-ауту sqlite — переиндексируется только своя запись, полная пересборка получает 2 минуты. [docs/releases/RELEASE_0.11.4.md](docs/releases/RELEASE_0.11.4.md).
-
-### 0.11.3
-
-- **Память, которая находит**: экзамен памяти (`mcpshka memory-eval`, `phase_gate memory_exam`), вопросы-синонимы к записям, поиск по смыслу (векторы navec, на H96 только таблица), архив старых разделов журналов; на «вспомни / поищи в базе» любой ИИ сначала вызывает `memory_recall`, Claude Code — хуком; выжимка архивов чатов через `memory-inbox`. Каталог инструментов 288 → 248 видимых (MCP-163), единый шаблон ROADMAP и орфография (`roadmap_style`). [docs/releases/RELEASE_0.11.3.md](docs/releases/RELEASE_0.11.3.md).
-
-### Ранее: 0.11.2 (2026-11-10)
-
-- **Сам выпускает**: `release_apply action=queue version branch commit store_id` — дальше сервер сам ведёт CI, вливание, сборку, установку и проверку в Face ID-окне, ход — `release_apply_status`, итог — в памяти и MOTD. **Память** (0.11.x): `memory_write`/`memory_recall`/напоминания, страница «Память», ночная консолидация и сводка дня в SessionStart. [docs/releases/RELEASE_0.11.2.md](docs/releases/RELEASE_0.11.2.md).
-
-### Ранее: 0.9.9 (2026-11-09)
-
-- **ИИ держит задачу сам**: `forge_ci mode=wait` ждёт CI проекта одним заданием, правила гайда согласованы — чат не останавливается на каждом прогоне. **Дом важнее тяжёлого**: Zigbee/MQTT получают CPU первыми, при их сбое тяжёлая очередь ждёт. [docs/releases/RELEASE_0.9.9.md](docs/releases/RELEASE_0.9.9.md).
-- **Тяжёлое — вне H96** (0.9.8): CI GitVerse любого проекта (`forge_ci path=`, повтор `mode=rerun`), раннеры в облачных IDE (подключение одной строкой со страницы «Раннеры»), `phase_gate` сам называет следующий тест вне H96. Гайд — `mcpshka_guide topic=runners`; выпуск — [docs/releases/RELEASE_0.9.8.md](docs/releases/RELEASE_0.9.8.md).
-
-### Ранее (0.6.0, 2026-11-04)
-
-- **Гибкая перегрузка**: занятость хоста — по сглаженному числу готовых процессов с гистерезисом, а не по load1; broker под нагрузкой сужает окно запросов и отвечает `BROKER_BUSY` вместо размыкания цепи.
-- **GitHub CI**: `integration_ship evidence=ci` — полноценная замена GitVerse (снимок, PR, ожидание прогона).
-
-- **«Подключения»** (`https://<портал>/connections`, ссылка в `owner_portal`): один Face ID с телефона. Токены GitHub/GitVerse/MosHub/SourceCraft/GitFlic/Home Assistant/Telegram/Claude проверяются у провайдера; Google Диск, Яндекс Диск, Dropbox и OneDrive подключаются кнопкой «Подключить» без своих OAuth-приложений; Mail.ru, WebDAV, S3, ntfy, Tailscale, Cloudflare, restic — формы с проверкой; Codex — вход по одноразовому коду. Секреты только записываются.
-- **Face ID-подтверждения**: ссылки короткие (`https://<портал>/approval/<8 символов>`), а `https://<портал>/approval/` без номера открывает последнее ожидающее подтверждение — удобно держать закладкой на телефоне.
-- Разработку ведёт ИИ в чате руками MCPshka; агенты Codex/Claude — только по прямому указанию человека.
-- Гибкие таймауты для всех действий: бюджет по истории и нагрузке, сторож зависаний, продление работающих задач, один потолок 6 ч. CI на GitVerse/MosHub/GitHub и зеркала MCPshka запускает сама при `integration_ship`.
-- MCPshka сама закрывает доказанно брошенные разрешения executor (с 0.4.0).
-- 0.5.1: гибкий бюджет больше 1800 с проходит весь sealed-путь; лимиты таймаута в цепочке заданий — только общий потолок (тест-сторож); доказательства восстановления не ломаются на больших репозиториях.
-- Что менялось — [CHANGELOG.md](CHANGELOG.md); баги и причины — [BUGLOG.md](BUGLOG.md); выпуск — [docs/releases/RELEASE_0.5.1.md](docs/releases/RELEASE_0.5.1.md); CI-распределение — [docs/CI_FANOUT.md](docs/CI_FANOUT.md).
-- Разделы ниже про 0.1.x — история архитектуры; актуальные правила работы — `mcpshka_guide topic=rules`.
+- Открытое ядро на GitHub под Apache-2.0. MCP-сервер на Go для ИИ-клиентов (ChatGPT, Claude, GigaChat и другие): ограниченный, проверяемый и журналируемый доступ к Linux-хосту, проектам, CI, выпуску и дому. Разработку ведёт ИИ инструментами MCPshka. Опасное подтверждается Face ID владельца, тяжёлое идёт через очередь.
+- Что менялось — [CHANGELOG.md](CHANGELOG.md); баги и причины — [BUGLOG.md](BUGLOG.md); выпуски — `docs/releases/`; правила работы ИИ — `mcpshka_guide topic=rules`.
+- Открытое ядро выгружается инструментом `opencore_publish` из канонического main: секреты, коннекторы и домашние адреса владельца в публичное дерево не попадают (`.mcpshka/opencore.json`).
+- Разделы ниже про 0.1.x — история архитектуры.
 
 ## Design goals
 
@@ -250,10 +222,14 @@ A command returns a job identifier. Output is read separately with a byte cursor
 
 ## Security status
 
-0.1.a.42 is a prototype and must not be exposed directly to the public Internet. Its HTTP listener is intentionally restricted to loopback and requires a bearer token.
+The HTTP listener stays on loopback with a bearer token; remote clients reach it through an authenticated tunnel (OAuth), and owner-only actions need a WebAuthn (Face ID) approval.
 
 Command classes are risk routing, not a sandbox: an allowed interpreter or build tool can still execute arbitrary code. Destructive commands now require a separate one-time approval capability, while explicitly denied commands remain unapprovable. The project still needs a dedicated service identity/sandbox boundary and OAuth-capable authentication before wider remote deployment.
 
 Claude Free is an explicit compatibility target through its single custom remote MCP connector; see docs/CLIENT_COMPATIBILITY.md.
 
 See docs/OPEN_SOURCE_RESEARCH.md and ROADMAP.md.
+
+## License
+
+Apache License 2.0 — see [LICENSE](LICENSE) and [NOTICE](NOTICE).

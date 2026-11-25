@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+## [0.19.1] — 2026-11-25
+
+Открытое ядро (opencore_preview/publish, CI в приватный mcpshka-ci, Apache-2.0), roadmap_close для потоков S (MCP-278), systemctl через системную шину (MCP-256), selfheal для Zigbee2MQTT после сбоя рестартов Docker, ночной бэкап при базе больше 64 МиБ, FAIL-строки из середины лога, валидный JSON для brain_ask, FreeLLM auto, mcp.mutate в code_run (S5.CM.6). Подробно — `docs/releases/RELEASE_0.19.1.md`.
+
 ## [0.19.0] — 2026-11-25
 
 Монолиты дальше режутся (phasegate, projectctx, failure, diagrelease и др.), идеи Remote Desktop Commander (подсказка fs_patch, хвост job_output, context_lines fs_find, событийный job_wait) и Claude Code (mission_status со stop, доктор конфигов в host_triage), brain_ask на GigaChat/FreeLLM, CI_STUCK по живой форме статуса, защита project_commit от чужих правок (MCP-217), повтор Face ID без гранта (MCP-243), selfprof по SIGUSR1. Подробно — `docs/releases/RELEASE_0.19.0.md`.
