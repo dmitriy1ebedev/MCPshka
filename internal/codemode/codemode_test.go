@@ -97,3 +97,39 @@ func TestCancelReleasesSlotWhileToolUnwinds(t *testing.T) {
 		t.Fatal(out, e)
 	}
 }
+
+// S5.CM.6: a mutation without its retry key is POLICY_DENIED and never
+// dispatched; with the key it goes through the same dispatcher, keyed.
+func TestMutateNeedsTheRetryKey(t *testing.T) {
+	var sent []string
+	h := host()
+	h.Invoke = func(_ context.Context, name string, a map[string]any) (any, error) {
+		sent = append(sent, name)
+		return map[string]any{"receipt": "r-1"}, nil
+	}
+	h.Mutable = func(name string, a map[string]any) (string, error) {
+		k, _ := a["idempotency_key"].(string)
+		if name != "fs_write" || k == "" {
+			return "", errPolicy
+		}
+		return k, nil
+	}
+	r, _ := Run(context.Background(), Input{Script: "return mcp.mutate('fs_write', {path: '/x'})"}, h)
+	if !strings.Contains(r.Error, "POLICY_DENIED") || len(sent) != 0 {
+		t.Fatalf("without key: %+v sent %v", r, sent)
+	}
+	r, _ = Run(context.Background(), Input{Script: "return mcp.mutate('fs_write', {path: '/x', idempotency_key: 'k1'}).receipt"}, h)
+	if r.Error != "" || r.Result != "r-1" || len(sent) != 1 || r.Calls[0].Key != "k1" {
+		t.Fatalf("with key: %+v sent %v", r, sent)
+	}
+	h.Mutable = nil
+	if r, _ = Run(context.Background(), Input{Script: "mcp.mutate('fs_write', {idempotency_key: 'k2'})"}, h); !strings.Contains(r.Error, "POLICY_DENIED") || len(sent) != 1 {
+		t.Fatalf("a host without Mutable must refuse: %+v", r)
+	}
+}
+
+var errPolicy = &policyErr{}
+
+type policyErr struct{}
+
+func (*policyErr) Error() string { return "no key" }

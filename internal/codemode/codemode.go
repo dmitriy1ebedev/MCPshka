@@ -23,7 +23,7 @@ import (
 )
 
 type Input struct {
-	Script         string `json:"script" jsonschema:"JavaScript body; return the result. mcp.call(name, args) returns the tool's output object or throws; mcp.all([[name, args], ...]) runs calls in parallel and returns [{ok, value} | {ok:false, error}]; store.set(key, v)/store.get(key)/store.keys() keep values between code_run calls (2 h); llm.models(), llm.ask(question, data, {model, timeout_seconds, budget_seconds}) and llm.compare(question, data, {count:3}) return background jobs: job_wait then job_output; llm.scope(card, project, root) checks repository scope; console.log(...) is kept. A result over 64 KiB is saved as store 'spill:N' with a preview. Example: const s = mcp.call('git_status', {path: '/root/repos/lane'}); return s.branch"`
+	Script         string `json:"script" jsonschema:"JavaScript body; return the result. mcp.call(name, args) returns the tool's output object or throws; mcp.all([[name, args], ...]) runs calls in parallel and returns [{ok, value} | {ok:false, error}]; mcp.mutate(name, args) runs one mutating tool only with its idempotency_key (else POLICY_DENIED; UNKNOWN → same call, same key); store.set(key, v)/store.get(key)/store.keys() keep values between code_run calls (2 h); llm.models(), llm.ask(question, data, {model, timeout_seconds, budget_seconds}) and llm.compare(question, data, {count:3}) return background jobs: job_wait then job_output; llm.scope(card, project, root) checks repository scope; console.log(...) is kept. A result over 64 KiB is saved as store 'spill:N' with a preview. Example: const s = mcp.call('git_status', {path: '/root/repos/lane'}); return s.branch"`
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"1..600, default 20; LLM calls return background jobs"`
 	MaxCalls       int    `json:"max_calls,omitempty" jsonschema:"1..50 tool calls, default 20"`
 	Async          bool   `json:"async,omitempty" jsonschema:"Run as a background job that survives the chat (CI wait + logs, up to timeout_seconds): returns {job}; job_wait then job_output give the usual result"`
@@ -33,6 +33,9 @@ type Call struct {
 	Tool  string `json:"tool"`
 	MS    int64  `json:"ms"`
 	Error string `json:"error,omitempty"`
+	// Key is the retry key of an mcp.mutate call: the same call with the
+	// same key returns the original receipt; UNKNOWN is reconciled with it.
+	Key string `json:"idempotency_key,omitempty"`
 }
 
 type Result struct {
@@ -56,6 +59,10 @@ type Spill struct {
 // at all, Invoke calls it and returns its output.
 type Host struct {
 	Allowed func(name string) bool
+	// Mutable admits one mcp.mutate call (S5.CM.6): nil, or an error naming
+	// why not (no mutation contract, no retry key, approval-only tool);
+	// it returns the call's retry key. Nil Mutable refuses every mutation.
+	Mutable func(name string, args map[string]any) (string, error)
 	Invoke  func(ctx context.Context, name string, args map[string]any) (any, error)
 	// Store keeps values between runs; nil disables store.* and spilling.
 	Store *Store
@@ -75,6 +82,7 @@ const (
 	maxLogs     = 64
 	heapGrowth  = 128 << 20
 	stackFrames = 256
+	maxMutations = 10
 )
 
 var slot = make(chan struct{}, 1)
@@ -184,6 +192,34 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 		}
 		copy(out.Calls[base:], calls)
 		return vm.ToValue(results)
+	})
+	// mcp.mutate (stage 2): one mutating call at a time, never in mcp.all,
+	// only with its retry key; Face ID, lease and receipts are the tool's own
+	// through the same dispatcher as a direct call.
+	mutations := 0
+	_ = api.Set("mutate", func(name string, args map[string]any) goja.Value {
+		if len(out.Calls) >= maxCalls || mutations >= maxMutations {
+			panic(vm.NewGoError(fmt.Errorf("LIMIT: at most %d calls and %d mutations", maxCalls, maxMutations)))
+		}
+		k, err := "", errors.New("mutations are disabled")
+		if host.Mutable != nil {
+			k, err = host.Mutable(name, args)
+		}
+		if err != nil {
+			out.Calls = append(out.Calls, Call{Tool: name, Error: "POLICY_DENIED"})
+			panic(vm.NewGoError(fmt.Errorf("POLICY_DENIED: %s: %v", name, err)))
+		}
+		mutations++
+		c, v := timedInvoke(ctx, host, name, args)
+		c.Key = k
+		if c.Error != "" && ctx.Err() != nil {
+			c.Error = "UNKNOWN: run ended before the reply; repeat the same call with the same idempotency_key (or mutation_probe) before anything else"
+		}
+		out.Calls = append(out.Calls, c)
+		if c.Error != "" {
+			panic(vm.NewGoError(fmt.Errorf("%s: %s", name, c.Error)))
+		}
+		return vm.ToValue(v)
 	})
 	_ = vm.Set("mcp", api)
 	if host.Store != nil {
