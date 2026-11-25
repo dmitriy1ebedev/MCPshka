@@ -73,10 +73,11 @@ func clip(s string, n int) string {
 }
 
 // Parse reads the phases the way project_context counts them (roadmapscan
-// headings). A roadmap without phase headings is one queue «Q».
+// headings) plus the stream sections (S1–S5, C1…) whose items are closed
+// the same way. A roadmap without phase headings is one queue «Q».
 func Parse(content string) []Phase {
 	lines := strings.Split(content, "\n")
-	heads := roadmapscan.Headings(content)
+	heads := roadmapscan.ItemHeadings(content)
 	if len(heads) == 0 {
 		heads = []roadmapscan.Heading{{ID: "Q", Title: "Очередь", Line: -1}}
 	}
@@ -112,7 +113,12 @@ func Parse(content string) []Phase {
 			if id := entryID.FindStringSubmatch(text); id != nil && !seen[id[1]] {
 				e.ID = id[1]
 			} else {
+				// Positional id; an explicit one may already hold the number
+				// ("S5.6 Каталог" is S5's 4th box, the 6th one gets S5.6a).
 				e.ID = fmt.Sprintf("%s.%d", h.ID, len(p.Entries)+1)
+				for s := 'a'; seen[e.ID] && s <= 'z'; s++ {
+					e.ID = fmt.Sprintf("%s.%d%c", h.ID, len(p.Entries)+1, s)
+				}
 			}
 			seen[e.ID] = true
 			if x := exitRe.FindStringSubmatch(text); x != nil {

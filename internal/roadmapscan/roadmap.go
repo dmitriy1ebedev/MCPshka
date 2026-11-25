@@ -104,6 +104,32 @@ func Headings(content string) []Heading {
 	return nil
 }
 
+// ItemHeadings is Headings plus, in a "## P" roadmap, the cross-cutting
+// stream sections ("## S5 — …", "## C2 — …"): their checkboxes are items
+// that roadmap_close must find (MCP-278), but they never count as phases.
+func ItemHeadings(content string) []Heading {
+	var out []Heading
+	inFence := false
+	for i, raw := range strings.Split(content, "\n") {
+		line := strings.TrimSuffix(raw, "\r")
+		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+		m := heading.FindStringSubmatch(line)
+		if m == nil {
+			m = anyHeading.FindStringSubmatch(line)
+		}
+		if m != nil {
+			out = append(out, Heading{ID: m[1], Title: strings.TrimSpace(m[2]), Line: i, Level: len(line) - len(strings.TrimLeft(line, "#"))})
+		}
+	}
+	return out
+}
+
 // Load does not modify files or derive permissions from their contents.
 // expectedSHA256 is required for a previously approved/pinned plan.
 // The returned Next is advisory only: DONE still requires acceptance evidence.

@@ -135,3 +135,27 @@ func TestCloseAcceptedRefusesUnacceptedItemsWithoutEffect(t *testing.T) {
 		t.Fatalf("warning: %q", o.Warning)
 	}
 }
+// MCP-278: the 0.19.0 acceptance recorded checkpoints for items of the S5
+// stream (S5.13, K2.1…), but roadmap_close only saw "## P" phases.
+const streams = "# R\n\n## S5 — Каталог\n\n- [ ] первый\n- [ ] S5.3 явный\n- [x] второй по счёту\n\n### S5.CM — Code Mode\n\n- [ ] третий\n- [ ] K2.1 память\n\n## P0 — База\n\n- [ ] пункт фазы\n"
+
+func TestStreamItemsAreClosable(t *testing.T) {
+	ids := map[string]string{}
+	for _, p := range Parse(streams) {
+		for _, e := range p.Entries {
+			ids[e.ID] = p.ID
+		}
+	}
+	for id, phase := range map[string]string{"S5.1": "S5", "S5.3": "S5", "S5.3a": "S5", "S5.4": "S5", "K2.1": "S5", "P0.1": "P0"} {
+		if ids[id] != phase {
+			t.Fatalf("%s: phase %q, ids %v", id, ids[id], ids)
+		}
+	}
+	out, closed, _, err := Close(streams, []string{"S5.4", "K2.1"}, "25.11.2026", "0.19.1")
+	if err != nil || len(closed) != 2 || !strings.Contains(out, "- [x] третий — закрыт 25.11.2026: 0.19.1") || !strings.Contains(out, "- [x] K2.1 память") {
+		t.Fatalf("close: %v %v\n%s", closed, err, out)
+	}
+	if o, err := Next(streams); err != nil || o.Phase != "P0" {
+		t.Fatalf("next must stay on the P phase: %+v %v", o, err)
+	}
+}
