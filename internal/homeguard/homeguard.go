@@ -56,6 +56,7 @@ func hostExec(ctx context.Context, name string, args ...string) ([]byte, error) 
 func Run(ctx context.Context, logf func(error)) {
 	var lastWeights time.Time
 	var mem MemSample
+	var rev Reviver
 	reset := false
 	for {
 		if _, err := os.Stat(OffFile); err != nil {
@@ -67,6 +68,9 @@ func Run(ctx context.Context, logf func(error)) {
 				lastWeights = time.Now()
 			}
 			now := time.Now()
+			for _, line := range rev.Revive(ctx, hostExec, now) {
+				logf(fmt.Errorf("%s", line))
+			}
 			st := Probe(ctx, hostExec, now)
 			if cur, err := ReadMem(now); err == nil {
 				// The home first; memory trouble holds heavy work just the same (MCP-159).
