@@ -26,7 +26,9 @@ func TestNoNewPython(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() && (d.Name() == ".git" || d.Name() == "node_modules" || d.Name() == "testdata") {
+		// Dot directories hold caches (.gomodcache in sealed workspaces) and
+		// VCS data, never MCPshka sources.
+		if d.IsDir() && path != root && (strings.HasPrefix(d.Name(), ".") || d.Name() == "node_modules" || d.Name() == "testdata") {
 			return filepath.SkipDir
 		}
 		if d.IsDir() || !strings.HasSuffix(path, ".py") {
@@ -44,6 +46,11 @@ func TestNoNewPython(t *testing.T) {
 		t.Fatal(err)
 	}
 	for f := range allowed {
+		// A sealed workspace may omit whole directories (docs/history): only
+		// a file missing from a directory that is present counts as gone.
+		if _, err := os.Stat(filepath.Join(root, filepath.Dir(f))); err != nil {
+			continue
+		}
 		if !seen[f] {
 			t.Errorf("%s is gone: remove it from python_allowlist.txt", f)
 		}
