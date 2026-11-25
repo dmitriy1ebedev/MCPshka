@@ -10,7 +10,7 @@
 | MCP-278 | roadmap_close отказывал PASS-пунктам S5.13, S5.24–S5.30, K2.x | разбор пунктов не видел `###` внутри потоков S/C | 0.19.1: roadmapscan.ItemHeadings |
 | MCP-256 | каждый systemctl через брокер 3,08 с, response_write_failed, BROKER_CIRCUIT_OPEN у клиента | от root unitbus шёл в приватный сокет systemd; поток сигналов transient-юнитов задерживал ответ GetAll дольше 3 с (исправление 0.19.0 — одно соединение на вызов — не помогло) | 0.19.1: системная шина первой |
 | — | 25.11 04:46–06:25 дом без Zigbee: zigbee2mqtt exited | у контейнера умер shim, рестарты Docker не прошли и оставили exit 0 с State.Error; selfheal считал это docker stop | 0.19.1: State.Error = сбой |
-| — | mcpshka-state-backup failed («bounded backup operation failed»), за ним lane-postcheck | Python-помощник ограничивал базу 64 МиБ, живая база 67,8 МБ; логи заданий тоже шли в общий бюджет | 0.19.1: 65536 страниц, логи в бюджете 32 МиБ |
+| — | mcpshka-state-backup failed («bounded backup operation failed»), за ним lane-postcheck | Python-помощник ограничивал базу 64 МиБ, живая база 67,8 МБ; логи заданий тоже шли в общий бюджет | 0.19.1: бэкап на Go внутри брокера (Python-помощник с хоста выпуском не обновлялся), логи в бюджете 32 МиБ |
 | — | единственная строка FAIL sealed-прогона пропала в вырезанной середине | бюджет вывода head/tail | 0.19.1: строки сбоев сохраняются |
 | — | brain_ask отвечал по обрезанному JSON | обрезка результата на 6 КБ посередине | 0.19.1: compact JSON |
 | — | FreeLLM «auto» пропадал из маршрутизатора | фильтр serving() сверял только Model | 0.19.1: учитывается BrainModel |
