@@ -6,7 +6,8 @@
     "docs/h96",
     "docs/ISSUE_REGISTRY_*.md",
     "docs/CLOUD_TASK_JOURNAL.md",
-    "docs/DIAG_TIER2_MCPshka_DEFECTS_*.md"
+    "docs/DIAG_TIER2_MCPshka_DEFECTS_*.md",
+    ".gitverse/workflows/moshub-ci-image.yml"
   ],
   "fixtures": [
     "internal/gitprovider/push_test.go",
