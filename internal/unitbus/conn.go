@@ -16,10 +16,14 @@ import (
 	"time"
 )
 
-// One connection per process, kept open: root talks to systemd directly on
-// its private socket (no bus daemon, no Hello), a service user goes through
-// the system bus. Any failure closes the connection; the next call dials
-// again, and the caller falls back to systemctl for this one.
+// One connection per process, kept open, through the system bus: the bus
+// daemon delivers only the signals a client subscribed to (none here).
+// systemd's private socket is the fallback when the bus is absent: it sends
+// every signal to every direct connection, and on H96 (25.11, 0.19.0) even
+// a fresh one-call connection missed its 3 s reply under a stream of
+// transient units — each broker systemctl request took 3.08 s and its
+// client had already gone (MCP-256). Any failure closes the connection; the
+// next call dials again, and the caller falls back to systemctl for this one.
 
 var (
 	privateSocket = "/run/systemd/private"
@@ -48,7 +52,7 @@ var shared struct {
 
 func dial(ctx context.Context) (*conn, error) {
 	path, hello := systemSocket, true
-	if os.Geteuid() == 0 {
+	if _, err := os.Stat(systemSocket); err != nil && os.Geteuid() == 0 {
 		if _, err := os.Stat(privateSocket); err == nil {
 			path, hello = privateSocket, false
 		}
