@@ -12,7 +12,7 @@ import sys
 REPO = Path("/root/repos/mcpshka")
 KEY = Path("/var/lib/mcpshka/gitverse/id_ed25519")
 HOSTS = Path("/var/lib/mcpshka/gitverse/known_hosts")
-REMOTE = "git@gitverse.ru:dmitriy_1ebedev/mcpshka.git"
+REMOTE = "git@gitverse.ru:dmitriy_1ebedev/mcpshka-ci.git"
 FINGERPRINT = "SHA256:IL4khwaSrT4uHCu9LTUW7dRJyMB5XkOJnFrP0nmdMXU"
 MAX_OUTPUT = 8192
 

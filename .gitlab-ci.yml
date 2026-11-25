@@ -7,7 +7,7 @@ workflow:
 
 variables:
   # Set the project CI variable MOSHUB_CI_IMAGE to the pinned offline image
-  # (registry-hub.mos.ru/lda6994/mcpshka/ci@sha256:..., built by GitVerse CI)
+  # (registry-hub.mos.ru/lda6994/mcpshka-ci/ci@sha256:..., built by GitVerse CI)
   # so jobs need no Internet; without it the stock image installs packages.
   MOSHUB_CI_IMAGE: golang:1.26.0-trixie
 

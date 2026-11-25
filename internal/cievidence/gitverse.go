@@ -18,10 +18,10 @@ import (
 // can never count.
 const (
 	GitVerseProvider   = "gitverse"
-	GitVerseRepository = "gitverse:dmitriy_1ebedev/mcpshka"
+	GitVerseRepository = "gitverse:dmitriy_1ebedev/mcpshka-ci"
 	GitVerseAPIBase    = "https://api.gitverse.ru"
 	GitVerseTokenPath  = "/var/lib/mcpshka/gitverse/api_token"
-	gitverseRepoPath   = "/repos/dmitriy_1ebedev/mcpshka"
+	gitverseRepoPath   = "/repos/dmitriy_1ebedev/mcpshka-ci"
 )
 
 // GitVerseRequiredChecks are the snapshot workflow jobs that run the full

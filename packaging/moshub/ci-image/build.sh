@@ -6,7 +6,7 @@
 # MosHub runners are x86, so PLATFORMS defaults to linux/amd64.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
-IMAGE=registry-hub.mos.ru/lda6994/mcpshka/ci
+IMAGE=registry-hub.mos.ru/lda6994/mcpshka-ci/ci
 TAG=go1.26-$(sha256sum go.sum | cut -c1-12)
 ctx=$(mktemp -d); trap 'rm -rf "$ctx"' EXIT
 cp go.mod go.sum packaging/moshub/ci-image/Dockerfile "$ctx/"

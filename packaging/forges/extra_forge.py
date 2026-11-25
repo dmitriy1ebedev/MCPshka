@@ -32,8 +32,8 @@ LIMIT = 4 << 20
 SITES = {
     "sourcecraft": {
         "token": Path("/var/lib/mcpshka/sourcecraft/token"),
-        "git": "https://git.sourcecraft.dev/lda6994/mcpshka.git",
-        "api": "https://api.sourcecraft.tech/repos/lda6994/mcpshka",
+        "git": "https://git.sourcecraft.dev/lda6994/mcpshka-ci.git",
+        "api": "https://api.sourcecraft.tech/repos/lda6994/mcpshka-ci",
     },
     "gitflic": {
         "token": Path("/var/lib/mcpshka/gitflic/token"),

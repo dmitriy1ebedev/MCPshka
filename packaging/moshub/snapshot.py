@@ -23,7 +23,7 @@ import urllib.request
 
 REPO = Path(__file__).resolve().parents[2]
 TOKEN = Path("/var/lib/mcpshka/moshub/api_token")
-PROJECT = "lda6994/mcpshka"
+PROJECT = "lda6994/mcpshka-ci"
 PROJECT_ID = 87912
 LIMIT = 32768
 PROJECT_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\Z")

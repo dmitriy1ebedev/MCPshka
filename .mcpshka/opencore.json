@@ -32,20 +32,20 @@
     },
     {
       "site": "gitverse",
-      "url": "git@gitverse.ru:dmitriy_1ebedev/mcpshka-core.git",
+      "url": "git@gitverse.ru:dmitriy_1ebedev/MCPshka.git",
       "auth": "ssh",
       "key": "/var/lib/mcpshka/gitverse/id_ed25519",
       "known_hosts": "/var/lib/mcpshka/gitverse/known_hosts"
     },
     {
       "site": "moshub",
-      "url": "https://hub.mos.ru/lda6994/mcpshka-core.git",
+      "url": "https://hub.mos.ru/lda6994/MCPshka.git",
       "auth": "basic:oauth2",
       "token_file": "/var/lib/mcpshka/moshub/api_token"
     },
     {
       "site": "sourcecraft",
-      "url": "https://git.sourcecraft.dev/lda6994/mcpshka-core.git",
+      "url": "https://git.sourcecraft.dev/lda6994/MCPshka.git",
       "auth": "bearer",
       "token_file": "/var/lib/mcpshka/sourcecraft/token"
     }

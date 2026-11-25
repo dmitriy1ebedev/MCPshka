@@ -1,7 +1,7 @@
 # MosHub CI snapshots
 
 MosHub is the third CI provider, alongside GitHub and GitVerse. The private
-project is `lda6994/mcpshka` (87912), accessed only through verified HTTPS.
+project is `lda6994/mcpshka-ci` (87912), accessed only through verified HTTPS.
 SSH is not used: its host identity has not been established.
 
 `python3 -B packaging/moshub/snapshot.py plan` reports the clean committed

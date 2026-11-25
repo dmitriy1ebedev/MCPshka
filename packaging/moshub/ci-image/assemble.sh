@@ -9,7 +9,7 @@
 # dpkg-deb, debian-archive-keyring, registry login in $DOCKER_CONFIG.
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
-IMAGE=${IMAGE:-registry-hub.mos.ru/lda6994/mcpshka/ci}
+IMAGE=${IMAGE:-registry-hub.mos.ru/lda6994/mcpshka-ci/ci}
 # trixie: git 2.47 (MCPshka passes --no-lazy-fetch, git >= 2.44; bookworm's
 # 2.39 exits 129 in every snapshot test, MosHub pipeline 92941).
 SUITE=${SUITE:-trixie}

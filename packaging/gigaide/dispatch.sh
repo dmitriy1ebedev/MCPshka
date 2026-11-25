@@ -5,7 +5,7 @@
 #   dispatch.sh status  <source sha>  print the worker's summary.json, if any
 set -euo pipefail
 K=/var/lib/mcpshka/gitverse
-R=git@gitverse.ru:dmitriy_1ebedev/mcpshka.git
+R=git@gitverse.ru:dmitriy_1ebedev/mcpshka-ci.git
 export GIT_SSH_COMMAND="ssh -F /dev/null -i $K/id_ed25519 -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=$K/known_hosts -o StrictHostKeyChecking=yes -o ConnectTimeout=8"
 mode=${1:?publish|status}; sha=${2:?source sha}
 [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo "sha must be 40-hex"; exit 2; }

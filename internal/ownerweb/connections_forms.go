@@ -344,7 +344,7 @@ func checkClaudeToken(_ context.Context, _ *http.Client, token string) ConnCheck
 }
 
 // gitverseSecretURL is the Actions secret the MosHub image workflow pushes with.
-var gitverseSecretURL = "https://api.gitverse.ru/repos/dmitriy_1ebedev/mcpshka/actions/secrets/MOSHUB_REGISTRY_TOKEN"
+var gitverseSecretURL = "https://api.gitverse.ru/repos/dmitriy_1ebedev/mcpshka-ci/actions/secrets/MOSHUB_REGISTRY_TOKEN"
 
 // pushMosHubSecret copies the saved MosHub token into the GitVerse Actions
 // secret on the owner's press (Face ID session), using the saved GitVerse token.

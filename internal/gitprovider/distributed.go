@@ -62,7 +62,7 @@ func (c *Client) ciRoute() string {
 		return "/repos/" + owner + "/" + c.ciProject
 	}
 	if c.site == SourceCraft {
-		return "/repos/lda6994/mcpshka"
+		return "/repos/lda6994/mcpshka-ci"
 	}
 	if c.site == MosHub {
 		return "/projects/87912"
@@ -74,17 +74,14 @@ func (c *Client) ciRoute() string {
 	return "/repos/" + owner + "/" + snapshotRepo(c.site)
 }
 
-// GitHubCIRepository holds MCPshka's private CI snapshots on GitHub (0.19.1):
-// the public "mcpshka" carries only the open-core export, never a snapshot
-// of the canonical tree with the owner's journals.
+// GitHubCIRepository names MCPshka's private CI repository on every site
+// (0.19.1): the public "MCPshka" carries only the open-core export, never a
+// snapshot of the canonical tree with the owner's journals.
 const GitHubCIRepository = "mcpshka-ci"
 
-func snapshotRepo(site Site) string {
-	if site == GitHub {
-		return GitHubCIRepository
-	}
-	return "mcpshka"
-}
+// snapshotRepo is the private CI repository on every site (0.19.1): the
+// public "MCPshka" carries only the open-core export.
+func snapshotRepo(Site) string { return GitHubCIRepository }
 
 // CI log downloads may redirect to a signed object URL. Credentials are sent
 // only to the fixed API origin, never to that download or to arbitrary hosts.
