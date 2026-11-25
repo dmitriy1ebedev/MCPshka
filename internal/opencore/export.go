@@ -27,8 +27,13 @@ const ConfigPath = ".mcpshka/opencore.json"
 // path.Match globs tried against every path prefix ("docs/history" drops
 // the folder, "docs/ISSUE_REGISTRY_*.md" the files).
 type Config struct {
-	Repository string   `json:"repository"`
-	Exclude    []string `json:"exclude"`
+	Repository string `json:"repository"`
+	// Targets are the public repositories (default: GitHub Repository).
+	Targets []Target `json:"targets,omitempty"`
+	// Overlay is a directory whose files replace or add paths in the export
+	// only (the public CI); the directory itself is not exported.
+	Overlay string   `json:"overlay,omitempty"`
+	Exclude []string `json:"exclude"`
 	// Fixtures are globs of files whose secret-shaped strings are known fakes
 	// (the secret scanners' own tests); every other secret finding blocks.
 	Fixtures []string `json:"fixtures"`
@@ -52,14 +57,15 @@ type Rule struct {
 
 // Manifest describes one export; Digest covers every path, mode and content.
 type Manifest struct {
-	Source     string `json:"source_commit"`
-	Repository string `json:"repository"`
-	Files    int      `json:"files"`
-	Excluded int      `json:"excluded"`
-	Replaced int      `json:"replaced_files"`
-	Digest   string   `json:"tree_digest"`
-	Blocking []Finding `json:"blocking,omitempty"`
-	Audit    Report   `json:"audit"`
+	Source     string    `json:"source_commit"`
+	Repository string    `json:"repository"`
+	Targets    []Target  `json:"targets"`
+	Files      int       `json:"files"`
+	Excluded   int       `json:"excluded"`
+	Replaced   int       `json:"replaced_files"`
+	Digest     string    `json:"tree_digest"`
+	Blocking   []Finding `json:"blocking,omitempty"`
+	Audit      Report    `json:"audit"`
 }
 
 var shaRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -107,9 +113,26 @@ func Export(ctx context.Context, repo, commit, dest string, rules []Rule) (Manif
 	if err := os.MkdirAll(dest, 0o750); err != nil {
 		return Manifest{}, err
 	}
-	m := Manifest{Source: commit, Repository: cfg.Repository}
-	type entry struct{ rel, sum string; mode int64 }
+	m := Manifest{Source: commit, Repository: cfg.Repository, Targets: cfg.Targets}
+	if len(m.Targets) == 0 {
+		m.Targets = []Target{GitHubTarget(cfg.Repository)}
+	}
+	type entry struct {
+		rel, sum string
+		mode     int64
+	}
 	var entries []entry
+	// Overlay paths win over the same path of the tree, whatever the order.
+	overlay := map[string]bool{}
+	prefix := strings.TrimSuffix(cfg.Overlay, "/") + "/"
+	if cfg.Overlay != "" {
+		scan := tar.NewReader(bytes.NewReader(archive))
+		for h, err := scan.Next(); err == nil; h, err = scan.Next() {
+			if rel, ok := strings.CutPrefix(path.Clean(h.Name), prefix); ok && h.Typeflag == tar.TypeReg {
+				overlay[rel] = true
+			}
+		}
+	}
 	tr := tar.NewReader(bytes.NewReader(archive))
 	for {
 		h, err := tr.Next()
@@ -122,6 +145,11 @@ func Export(ctx context.Context, repo, commit, dest string, rules []Rule) (Manif
 		}
 		rel := path.Clean(h.Name)
 		if h.Typeflag != tar.TypeReg || rel == "." || strings.HasPrefix(rel, "../") || rel == "pax_global_header" {
+			continue
+		}
+		if o, ok := strings.CutPrefix(rel, prefix); ok && cfg.Overlay != "" {
+			rel = o
+		} else if overlay[rel] {
 			continue
 		}
 		if cfg.excluded(rel) {

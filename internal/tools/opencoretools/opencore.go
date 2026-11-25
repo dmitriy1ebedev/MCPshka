@@ -5,7 +5,6 @@
 package opencoretools
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -99,7 +98,7 @@ func Register(add func(tooldef.Def), store *idempotency.Store, requireAdmin func
 	}))
 	add(tooldef.New(&mcp.Tool{
 		Name:        "opencore_publish",
-		Description: "Publish the open core of a canonical main commit to the public GitHub repository named in .mcpshka/opencore.json: same export as opencore_preview (blocked on any secret or owner identifier), committed on top of the public main without force. Its CI runs there; the tree digest ties it to the source commit.",
+		Description: "Publish the open core of a canonical main commit to every public repository in .mcpshka/opencore.json (GitHub, GitVerse, MosHub, SourceCraft): same export as opencore_preview (blocked on any secret or owner identifier), committed on top of the public main without force. Its CI runs there; the tree digest ties it to the source commit.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, IdempotentHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in PublishInput) (*mcp.CallToolResult, Result, error) {
 		if strings.TrimSpace(in.IdempotencyKey) == "" {
@@ -120,17 +119,20 @@ func Register(add func(tooldef.Def), store *idempotency.Store, requireAdmin func
 			defer os.RemoveAll(dest)
 			child, cancel := context.WithTimeout(ctx, 10*time.Minute)
 			defer cancel()
-			cmd := exec.CommandContext(child, "python3", "-I", filepath.Join(Root, "packaging/forges/opencore_push.py"),
-				"--tree", dest, "--commit", commit, "--digest", m.Digest, "--repo", m.Repository, "--version", in.Version)
-			var stdout bytes.Buffer
-			cmd.Stdout = &stdout
-			runErr := cmd.Run()
-			res := Result{Manifest: m, Publish: json.RawMessage(bytes.TrimSpace(stdout.Bytes()))}
-			if !json.Valid(res.Publish) {
-				res.Publish = nil
+			// Every target gets the same tree; one failing site does not stop the others.
+			var all []json.RawMessage
+			var failed []string
+			for _, t := range m.Targets {
+				raw, err := opencore.Publish{Tree: dest, Commit: commit, Digest: m.Digest, Version: in.Version, Target: t}.Run(child)
+				all = append(all, raw)
+				if err != nil {
+					failed = append(failed, t.Site)
+				}
 			}
-			if runErr != nil {
-				return res, errors.New("open core push did not complete: " + strings.TrimSpace(stdout.String()))
+			raw, _ := json.Marshal(all)
+			res := Result{Manifest: m, Publish: raw}
+			if len(failed) > 0 {
+				return res, errors.New("open core push did not complete on: " + strings.Join(failed, ", ") + "; repeat with the same idempotency_key after fixing")
 			}
 			return res, nil
 		})

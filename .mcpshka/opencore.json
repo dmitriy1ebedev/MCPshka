@@ -1,5 +1,5 @@
 {
-  "repository": "dmitriy1ebedev/mcpshka",
+  "repository": "dmitriy1ebedev/MCPshka",
   "exclude": [
     "docs/archive",
     "docs/history",
@@ -22,5 +22,33 @@
     "internal/credhandle/credhandle_test.go",
     "packaging/lab/test_codex_bridge.py",
     "packaging/lab/canary_chaos.py"
-  ]
+  ],
+  "targets": [
+    {
+      "site": "github",
+      "url": "https://github.com/dmitriy1ebedev/MCPshka.git",
+      "auth": "basic:x-access-token",
+      "token_file": "/var/lib/mcpshka/github/api_token"
+    },
+    {
+      "site": "gitverse",
+      "url": "git@gitverse.ru:dmitriy_1ebedev/mcpshka-core.git",
+      "auth": "ssh",
+      "key": "/var/lib/mcpshka/gitverse/id_ed25519",
+      "known_hosts": "/var/lib/mcpshka/gitverse/known_hosts"
+    },
+    {
+      "site": "moshub",
+      "url": "https://hub.mos.ru/lda6994/mcpshka-core.git",
+      "auth": "basic:oauth2",
+      "token_file": "/var/lib/mcpshka/moshub/api_token"
+    },
+    {
+      "site": "sourcecraft",
+      "url": "https://git.sourcecraft.dev/lda6994/mcpshka-core.git",
+      "auth": "bearer",
+      "token_file": "/var/lib/mcpshka/sourcecraft/token"
+    }
+  ],
+  "overlay": "packaging/opencore/public"
 }

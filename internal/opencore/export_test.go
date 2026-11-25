@@ -68,6 +68,33 @@ func TestExportDropsPrivatePathsAndReplacesIdentifiers(t *testing.T) {
 	}
 }
 
+func TestExportOverlayReplacesPublicCI(t *testing.T) {
+	repo, commit := gitRepo(t, map[string]string{
+		ConfigPath:       `{"repository":"o/r","overlay":"packaging/opencore/public"}`,
+		".gitlab-ci.yml": "private snapshots only\n",
+		"packaging/opencore/public/.gitlab-ci.yml":          "public main\n",
+		"packaging/opencore/public/.github/workflows/a.yml": "on: push\n",
+		"LICENSE": "Apache License\n",
+	})
+	dest := filepath.Join(t.TempDir(), "out")
+	m, err := Export(context.Background(), repo, commit, dest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci, _ := os.ReadFile(filepath.Join(dest, ".gitlab-ci.yml"))
+	if string(ci) != "public main\n" || m.Files != 3 {
+		t.Fatalf("%q %+v", ci, m)
+	}
+	for _, p := range []string{".github/workflows/a.yml", "LICENSE"} {
+		if _, err := os.Stat(filepath.Join(dest, p)); err != nil {
+			t.Fatal(p, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dest, "packaging/opencore")); !os.IsNotExist(err) {
+		t.Fatal("overlay source exported")
+	}
+}
+
 func TestExportBlocksRealSecretsAndLeftovers(t *testing.T) {
 	repo, commit := gitRepo(t, map[string]string{
 		ConfigPath: policy,
