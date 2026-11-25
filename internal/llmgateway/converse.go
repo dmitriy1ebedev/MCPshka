@@ -265,6 +265,13 @@ func brainFirst(eps []Config) []Config {
 func (g *Gateway) serving(ctx context.Context, eps []Config, model string) []Config {
 	var out []Config
 	for _, ep := range eps {
+		// The model the owner configured for this endpoint is served by it
+		// even when its catalog does not list it: FreeLLMAPI routes "auto"
+		// but /v1/models names only the concrete models (0.19.0 acceptance).
+		if model == ep.Model || model == ep.BrainModel {
+			out = append(out, ep)
+			continue
+		}
 		key, err := ep.key()
 		if err != nil {
 			continue

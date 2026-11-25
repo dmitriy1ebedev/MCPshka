@@ -48,3 +48,33 @@ func TestConverseDialects(t *testing.T) {
 		}
 	}
 }
+
+
+// 0.19.0 acceptance: model "auto" of a FreeLLMAPI endpoint was refused —
+// its /v1/models lists only concrete models; the configured model counts.
+func TestConfiguredRouterModelIsServed(t *testing.T) {
+	var asked string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			w.Write([]byte(`{"data":[{"id":"gemini-2.5-flash"}]}`))
+			return
+		}
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		asked, _ = body["model"].(string)
+		w.Write([]byte(`{"model":"gemini-2.5-flash","choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer srv.Close()
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "llm.json")
+	raw, _ := json.Marshal(map[string]any{"base_url": srv.URL + "/v1", "model": "auto"})
+	os.WriteFile(cfg, raw, 0600)
+	g := &Gateway{ConfigPath: cfg, JournalPath: filepath.Join(dir, "j"), Secrets: func() []string { return nil }}
+	turn, err := g.Converse(context.Background(), "ask", []Message{{Role: "user", Content: "hi"}}, nil, "auto")
+	if err != nil || turn.Text != "ok" || asked != "auto" {
+		t.Fatalf("%+v %v asked=%q", turn, err, asked)
+	}
+	if _, err := g.Converse(context.Background(), "ask", []Message{{Role: "user", Content: "hi"}}, nil, "other-model"); err == nil {
+		t.Fatal("a model no endpoint lists or configures must be refused")
+	}
+}
