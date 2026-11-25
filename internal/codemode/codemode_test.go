@@ -122,9 +122,10 @@ func TestMutateNeedsTheRetryKey(t *testing.T) {
 	if r.Error != "" || r.Result != "r-1" || len(sent) != 1 || r.Calls[0].Key != "k1" {
 		t.Fatalf("with key: %+v sent %v", r, sent)
 	}
+	// The default gate is the mutation contract: a read-only tool is refused.
 	h.Mutable = nil
-	if r, _ = Run(context.Background(), Input{Script: "mcp.mutate('fs_write', {idempotency_key: 'k2'})"}, h); !strings.Contains(r.Error, "POLICY_DENIED") || len(sent) != 1 {
-		t.Fatalf("a host without Mutable must refuse: %+v", r)
+	if r, _ = Run(context.Background(), Input{Script: "mcp.mutate('fs_read', {idempotency_key: 'k2'})"}, h); !strings.Contains(r.Error, "POLICY_DENIED") || len(sent) != 1 {
+		t.Fatalf("the default gate must refuse a tool without a contract: %+v", r)
 	}
 }
 

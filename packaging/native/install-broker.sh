@@ -39,7 +39,6 @@ python3 -I -S - "$BROKER_SOURCE" "$TERMINAL_SOURCE" "$UNIT_SOURCE" "$DIAG_TRAFFI
   "$USER_UNIT_SOURCE" "$ROOT_DIR/packaging/native/install-broker.sh" \
   "$ROOT_DIR/packaging/native/release-probe.py" \
   "$ROOT_DIR/packaging/native/state-store.py" \
-  "$ROOT_DIR/packaging/native/state-backup.py" \
   "$ROOT_DIR/packaging/native/codex-bridge.py" \
   "$RESCUE_SOURCE" <<'RELEASE_INPUTS'
 import os, pathlib, stat, sys
@@ -95,7 +94,6 @@ install -o root -g root -m 0755 "$SELF_DEPLOY_SOURCE" "$SELF_DEPLOY_TARGET"
 install -o root -g root -m 0755 "$GUARDED_DEPLOY_SOURCE" "$GUARDED_DEPLOY_TARGET"
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/release-probe.py" /usr/local/libexec/mcpshka-release-probe.py
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/state-store.py" /usr/local/libexec/mcpshka-state-store.py
-install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/state-backup.py" /usr/local/libexec/mcpshka-state-backup.py
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/codex-bridge.py" /usr/local/libexec/mcpshka-codex-bridge.py
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/cloud/dispatch.py" /usr/local/libexec/mcpshka-cloud-agent.py
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/gitverse/snapshot_immutable.py" /usr/local/libexec/mcpshka-cloud-snapshot.py

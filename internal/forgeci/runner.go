@@ -1,7 +1,6 @@
 package forgeci
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"mcpshka/internal/gitprovider"
@@ -33,11 +32,13 @@ func wakeRunner(ctx context.Context, site string, argv []string) ([]byte, int, e
 	if err := provider.Probe(ctx); err != nil {
 		return wakeReport(site, "refused", "CI_CAPACITY_UNAVAILABLE")
 	}
-	return dispatchRunner(ctx, site, argv, runnerhub.Default, runScriptEnv)
+	return dispatchRunner(ctx, site, runnerhub.Default, client.DispatchRunner)
 }
 
-func dispatchRunner(ctx context.Context, site string, argv []string, hub *runnerhub.Hub,
-	run func(context.Context, []string, []string) ([]byte, int, error)) ([]byte, int, error) {
+// dispatchRunner mints a one-time registration token and sends it with
+// one POST (post); the token never reaches a child process or the output.
+func dispatchRunner(ctx context.Context, site string, hub *runnerhub.Hub,
+	post func(ctx context.Context, origin, token string) error) ([]byte, int, error) {
 	origin, err := ownerweb.OriginConfigured()
 	if err != nil {
 		return wakeReport(site, "refused", "ORIGIN_NOT_CONFIGURED")
@@ -46,12 +47,11 @@ func dispatchRunner(ctx context.Context, site string, argv []string, hub *runner
 	if err != nil {
 		return wakeReport(site, "refused", "TOKEN_UNAVAILABLE")
 	}
-	out, code, err := run(ctx, argv, []string{"MCPSHKA_RUNNER_URL=" + origin, "MCPSHKA_RUNNER_TOKEN=" + token})
-	// No child output or error can disclose the registration credential.
-	if err != nil {
+	// Even an error may follow acceptance: never replay this POST.
+	if err := post(ctx, origin, token); err != nil {
 		return wakeReport(site, "refused", "DISPATCH_UNVERIFIED_DO_NOT_REPLAY")
 	}
-	return bytes.ReplaceAll(out, []byte(token), []byte("[redacted]")), code, nil
+	return wakeReport(site, "accepted", "DISPATCH_ACCEPTED")
 }
 
 func wakeReport(site, state, reason string) ([]byte, int, error) {

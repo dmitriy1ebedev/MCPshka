@@ -222,10 +222,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		if err := validateStateBackup(args); err != nil {
 			return nil, err
 		}
-		bin = "/usr/local/libexec/mcpshka-state-backup.py"
-		if err := validateRootOwnedExecutable(bin); err != nil {
-			return nil, err
-		}
+		bin, _ = os.Executable() // S5.GO: the broker's own Go code (statebackup)
 	case "diag-traffic":
 		if err := validateDiagTraffic(args); err != nil {
 			return nil, err
@@ -273,7 +270,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 			argv = append(argv, args[1:]...)
 		}
 		if family == "state-backup" {
-			argv = append(argv, args[1])
+			argv = append(argv[:len(argv)-3], bin, "state-backup", args[0], args[1])
 		}
 		if family == "release-probe" {
 			argv = append(argv[:len(argv)-3], "--property=CapabilityBoundingSet=CAP_DAC_READ_SEARCH", "--property=ProtectSystem=strict", "--property=ProtectHome=read-only", "--property=ReadWritePaths=/usr/local/bin", "/usr/bin/python3", "-I", "-S", bin, args[0], args[1])

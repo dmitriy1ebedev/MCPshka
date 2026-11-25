@@ -9,12 +9,7 @@ import (
 
 	"mcpshka/internal/codemode"
 	"mcpshka/internal/llmgateway"
-	"mcpshka/internal/toolcontract"
 )
-
-// code_run (internal/codemode): stage 1 is read-only — mcp.call reaches only
-// tools annotated ReadOnlyHint, through r.invoke, the same wrapper as
-// tool_invoke (scope, audit, receipts, tool_usage spans with route=code).
 
 type CodeRunInput = codemode.Input
 type CodeRunResult = codemode.Result
@@ -30,23 +25,6 @@ func registerCodeRun(r *toolRegistry) {
 		out, err := r.codeRun(invocationContext(ctx, req), in)
 		return &mcp.CallToolResult{IsError: out.Error != ""}, out, err
 	})
-}
-
-// codeRunMutable admits an mcp.mutate call only for a tool with a
-// mutation contract (probe, recovery, retry key) whose key is present;
-// approval-only (irreversible) tools and the dispatchers stay direct.
-func codeRunMutable(name string, args map[string]any) (string, error) {
-	if name == "code_run" || name == "tool_invoke" || name == "exec_start" {
-		return "", errors.New("call it directly")
-	}
-	c, ok := toolcontract.Contracts[name]
-	if !ok {
-		return "", errors.New("no mutation contract: read-only tools go through mcp.call, others are called directly")
-	}
-	if c.Irreversible {
-		return "", errors.New("approval-only mutation: call it directly")
-	}
-	return toolcontract.RetryKey(c, args)
 }
 
 func (r *toolRegistry) codeRun(ctx context.Context, in CodeRunInput) (CodeRunResult, error) {
@@ -69,7 +47,6 @@ func (r *toolRegistry) codeRun(ctx context.Context, in CodeRunInput) (CodeRunRes
 			t := r.catalog[name]
 			return t != nil && t.Annotations != nil && t.Annotations.ReadOnlyHint
 		},
-		Mutable: codeRunMutable,
 		Invoke: func(ctx context.Context, name string, args map[string]any) (any, error) {
 			res, err := r.invoke(withRoute(ctx, "code"), ToolInvokeInput{Name: name, Arguments: args})
 			if err == nil && res.IsError {

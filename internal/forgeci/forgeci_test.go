@@ -12,9 +12,9 @@ const sha = "59f7e51a05d78a315218db016712328bac8e666e"
 
 func TestArgvFixedScripts(t *testing.T) {
 	for _, tc := range []struct{ provider, mode, want string }{
-		{"gitverse", "publish", Root + "/packaging/gitverse/snapshot_immutable.py publish --commit " + sha},
-		{"gitverse", "rerun", Root + "/packaging/gitverse/ci_rerun.py --commit " + sha},
-		{"gitverse", "status", Root + "/packaging/gitverse/ci_status.py --branch mcpshka-snapshots/" + sha},
+		{"gitverse", "publish", Command + " " + Sub + " gitverse publish " + sha},
+		{"gitverse", "rerun", Command + " " + Sub + " gitverse rerun " + sha},
+		{"gitverse", "status", Command + " " + Sub + " gitverse status " + sha},
 		{"moshub", "plan", Root + "/packaging/moshub/snapshot.py plan --commit " + sha},
 		{"moshub", "status", Root + "/packaging/moshub/ci_status.py " + sha},
 		{"sourcecraft", "publish", Root + "/packaging/forges/extra_forge.py sourcecraft publish --commit " + sha},
@@ -29,7 +29,7 @@ func TestArgvFixedScripts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Join(argv[:3], " ") != "python3 -I -B" || strings.Join(argv[3:], " ") != tc.want {
+		if got := strings.Join(argv, " "); got != tc.want && got != "python3 -I -B "+tc.want {
 			t.Fatalf("%s/%s: %q", tc.provider, tc.mode, argv)
 		}
 	}

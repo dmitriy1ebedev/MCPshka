@@ -8,6 +8,7 @@ import (
 	"mcpshka/internal/dockersmoke"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/homeguard"
+	"mcpshka/internal/statebackup"
 	"mcpshka/internal/hostcleanup"
 	"mcpshka/internal/projectrelease"
 	"mcpshka/internal/rootbroker"
@@ -31,6 +32,17 @@ func main() {
 		os.Exit(2)
 	}
 	switch os.Args[1] {
+	case "state-backup":
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		out, err := statebackup.Main(ctx, os.Args[2:])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "state-backup: %.512s\n", err)
+			fmt.Println(`{"error":"bounded backup operation failed"}`)
+			os.Exit(1)
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(out)
+		return
 	case "home-priority":
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
@@ -398,6 +410,12 @@ func serve() error {
 		homeguard.Run(maintenanceCtx, func(err error) { fmt.Fprintf(os.Stderr, "home guard: %.512s\n", err) })
 	}()
 	defer func() { cancelMaintenance(); <-homeDone }()
+	backupDone := make(chan struct{})
+	go func() {
+		defer close(backupDone)
+		statebackup.Schedule(maintenanceCtx, func(err error) { fmt.Fprintf(os.Stderr, "state backup: %.512s\n", err) })
+	}()
+	defer func() { cancelMaintenance(); <-backupDone }()
 	srv := &rootbroker.Server{Config: cfg, AllowedUID: uint32(uid64), AllowedPID: cachedMainPID(mcpshkaMainPID, procStartTime), MaxConcurrent: 8}
 	return srv.Serve(ctx, ln)
 }

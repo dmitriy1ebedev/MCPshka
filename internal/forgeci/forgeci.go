@@ -40,7 +40,7 @@ func Argv(provider, mode, commit string) ([]string, error) {
 		case "gigaide":
 			return []string{Command, "browser-run"}, nil
 		case "github", "gitverse", "moshub":
-			return []string{"python3", "-I", "-B", Root + "/packaging/" + provider + "/runner_wake.py"}, nil
+			return []string{Command, Sub, provider, "runner"}, nil // in-process: gitprovider.DispatchRunner
 		default:
 			return nil, errors.New("runner provider must be github, gitverse, moshub or gigaide")
 		}
@@ -54,14 +54,8 @@ func Argv(provider, mode, commit string) ([]string, error) {
 	switch provider + "/" + mode {
 	case "distributed/plan", "distributed/publish", "distributed/status":
 		return []string{Command, Sub, provider, mode, commit}, nil
-	case "gitverse/plan", "gitverse/publish":
-		return py("gitverse/snapshot_immutable.py", mode, "--commit", commit), nil
-	case "gitverse/mirror":
-		return py("gitverse/mirror_main.py", "publish", "--commit", commit), nil
-	case "gitverse/rerun":
-		return py("gitverse/ci_rerun.py", "--commit", commit), nil
-	case "gitverse/status":
-		return py("gitverse/ci_status.py", "--branch", "mcpshka-snapshots/"+commit), nil
+	case "gitverse/plan", "gitverse/publish", "gitverse/mirror", "gitverse/rerun", "gitverse/status":
+		return []string{Command, Sub, provider, mode, commit}, nil // in-process: gvRun
 	case "moshub/plan", "moshub/publish":
 		return py("moshub/snapshot.py", mode, "--commit", commit), nil
 	case "moshub/status":
@@ -91,8 +85,8 @@ func Run(ctx context.Context, provider, mode, commit string) ([]byte, int, error
 		return wakeRunner(ctx, provider, argv)
 	}
 	if provider == "gitverse" && mode == "publish" {
-		if statusArgv, err := Argv(provider, "status", commit); err == nil {
-			if out, _, err := runScript(ctx, statusArgv); err == nil {
+		{
+			if out, _, err := gvRun(ctx, "status", commit); err == nil {
 				if stop, ok := RepeatedFailureStop(StatusDiagnosis(provider, out)); ok {
 					return stop, 3, errors.New("CI_REPEATED_FAILURE: this commit failed the same way 3 times in a row; not republishing — file a card and fix the cause")
 				}
@@ -100,9 +94,17 @@ func Run(ctx context.Context, provider, mode, commit string) ([]byte, int, error
 		}
 		child, cancel := context.WithTimeout(ctx, PublishTimeout)
 		defer cancel()
-		return publishWithRetry(child, func(ctx context.Context) ([]byte, int, error) { return runScript(ctx, argv) }, waitRetry)
+		return publishWithRetry(child, func(ctx context.Context) ([]byte, int, error) { return gvRun(ctx, mode, commit) }, waitRetry)
 	}
-	out, code, err := runScript(ctx, argv)
+	var out []byte
+	var code int
+	if provider == "gitverse" {
+		ctx, cancel := context.WithTimeout(ctx, deadline)
+		defer cancel()
+		out, code, err = gvRun(ctx, mode, commit)
+	} else {
+		out, code, err = runScript(ctx, argv)
+	}
 	if mode == "status" {
 		out = StatusDiagnosis(provider, out)
 	}

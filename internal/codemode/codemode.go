@@ -20,6 +20,7 @@ import (
 
 	"github.com/dop251/goja"
 	"mcpshka/internal/llmgateway"
+	"mcpshka/internal/toolcontract"
 )
 
 type Input struct {
@@ -59,9 +60,9 @@ type Spill struct {
 // at all, Invoke calls it and returns its output.
 type Host struct {
 	Allowed func(name string) bool
-	// Mutable admits one mcp.mutate call (S5.CM.6): nil, or an error naming
-	// why not (no mutation contract, no retry key, approval-only tool);
-	// it returns the call's retry key. Nil Mutable refuses every mutation.
+	// Mutable admits one mcp.mutate call (S5.CM.6) and returns its retry
+	// key, or says why not (no mutation contract, no key, approval-only
+	// tool). Nil means toolcontract.ScriptMutable.
 	Mutable func(name string, args map[string]any) (string, error)
 	Invoke  func(ctx context.Context, name string, args map[string]any) (any, error)
 	// Store keeps values between runs; nil disables store.* and spilling.
@@ -201,10 +202,11 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 		if len(out.Calls) >= maxCalls || mutations >= maxMutations {
 			panic(vm.NewGoError(fmt.Errorf("LIMIT: at most %d calls and %d mutations", maxCalls, maxMutations)))
 		}
-		k, err := "", errors.New("mutations are disabled")
-		if host.Mutable != nil {
-			k, err = host.Mutable(name, args)
+		admit := host.Mutable
+		if admit == nil {
+			admit = toolcontract.ScriptMutable
 		}
+		k, err := admit(name, args)
 		if err != nil {
 			out.Calls = append(out.Calls, Call{Tool: name, Error: "POLICY_DENIED"})
 			panic(vm.NewGoError(fmt.Errorf("POLICY_DENIED: %s: %v", name, err)))
