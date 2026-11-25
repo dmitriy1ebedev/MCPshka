@@ -45,7 +45,7 @@
     },
     {
       "site": "sourcecraft",
-      "url": "https://git.sourcecraft.dev/lda6994/MCPshka.git",
+      "url": "https://git.sourcecraft.dev/lda6994/mcpshka.git",
       "auth": "bearer",
       "token_file": "/var/lib/mcpshka/sourcecraft/token"
     }
