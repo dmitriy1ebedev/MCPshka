@@ -196,7 +196,7 @@ func tcpProbe(addr string) probe {
 
 var probes = map[string]probe{
 	"gitverse": httpProbe("https://api.gitverse.ru/repos/dmitriy_1ebedev/mcpshka-ci", "Authorization", "/var/lib/mcpshka/gitverse/api_token"),
-	"moshub":   httpProbe("https://hub.mos.ru/api/v4/projects/87912", "PRIVATE-TOKEN", "/var/lib/mcpshka/moshub/api_token"),
+	"moshub":   httpProbe("https://hub.mos.ru/api/v4/projects/91385", "PRIVATE-TOKEN", "/var/lib/mcpshka/moshub/api_token"),
 	"github":   httpProbe("https://api.github.com/zen", "", ""),
 	"vps":      tcpProbe("195.133.66.248:22"),
 }

@@ -190,9 +190,9 @@ func TestMosHubProbeReadsRunnerDetailsForTags(t *testing.T) {
 		switch r.URL.Path {
 		case "/user":
 			w.Write([]byte("{\"username\":\"lda6994\"}"))
-		case "/projects/87912":
+		case "/projects/91385":
 			w.Write([]byte("{}"))
-		case "/projects/87912/runners":
+		case "/projects/91385/runners":
 			w.Write([]byte("[{\"id\":42,\"status\":\"online\",\"paused\":false}]"))
 		case "/runners/42":
 			w.Write([]byte("{\"id\":42,\"status\":\"online\",\"paused\":false,\"tag_list\":[\"appsechub\"]}"))

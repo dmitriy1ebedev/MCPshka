@@ -7,7 +7,7 @@
 
 ## [0.19.1] — 2026-11-25
 
-Открытое ядро (opencore_preview/publish, CI в приватный mcpshka-ci, Apache-2.0), roadmap_close для потоков S (MCP-278), systemctl через системную шину (MCP-256), selfheal для Zigbee2MQTT после сбоя рестартов Docker, ночной бэкап при базе больше 64 МиБ, FAIL-строки из середины лога, валидный JSON для brain_ask, FreeLLM auto, mcp.mutate в code_run (S5.CM.6), S5.GO: бэкап состояния на Go внутри брокера и храповик против нового Python. Подробно — `docs/releases/RELEASE_0.19.1.md`.
+Открытое ядро (opencore_preview/publish, CI в приватный mcpshka-ci, Apache-2.0), roadmap_close для потоков S (MCP-278), systemctl через системную шину (MCP-256), selfheal для Zigbee2MQTT после сбоя рестартов Docker, ночной бэкап при базе больше 64 МиБ, FAIL-строки из середины лога, валидный JSON для brain_ask, FreeLLM auto, mcp.mutate в code_run (S5.CM.6), S5.GO: бэкап состояния, будильник раннеров, публикация открытого ядра и forge_ci GitVerse на Go, храповик против нового Python; открытое ядро на GitHub, GitVerse, MosHub и SourceCraft со своим CI; приватные CI-репо — mcpshka-ci; brain_ask укладывает историю в окно модели. Подробно — `docs/releases/RELEASE_0.19.1.md`.
 
 ## [0.19.0] — 2026-11-25
 

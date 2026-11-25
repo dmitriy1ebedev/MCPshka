@@ -24,7 +24,7 @@ import urllib.request
 REPO = Path(__file__).resolve().parents[2]
 TOKEN = Path("/var/lib/mcpshka/moshub/api_token")
 PROJECT = "lda6994/mcpshka-ci"
-PROJECT_ID = 87912
+PROJECT_ID = 91385
 LIMIT = 32768
 PROJECT_RE = re.compile(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*\Z")
 SHA_RE = re.compile(r"[0-9a-f]{40}\Z")
@@ -101,7 +101,7 @@ def api(path, missing_ok=False, first_page=False):
     token = private_file(TOKEN, 4096).strip()
     if not token or b"\n" in token or b"\r" in token:
         raise RuntimeError("credential_invalid")
-    req = urllib.request.Request("https://hub.mos.ru/api/v4/projects/87912" + path,
+    req = urllib.request.Request("https://hub.mos.ru/api/v4/projects/91385" + path,
                                  headers={"PRIVATE-TOKEN": token.decode("ascii")})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     try:

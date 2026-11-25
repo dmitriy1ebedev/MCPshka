@@ -87,7 +87,7 @@ class StatusTests(unittest.TestCase):
 
         with mock.patch.object(m, "private_file", return_value=b"tok"), mock.patch.object(m.urllib.request, "build_opener", return_value=Opener()):
             m.retry(123)
-        self.assertEqual(sent, {"url": "https://hub.mos.ru/api/v4/projects/87912/pipelines/123/retry", "method": "POST"})
+        self.assertEqual(sent, {"url": "https://hub.mos.ru/api/v4/projects/91385/pipelines/123/retry", "method": "POST"})
         with self.assertRaises(RuntimeError):
             m.retry(0)
 

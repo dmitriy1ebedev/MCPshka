@@ -12,7 +12,7 @@ import (
 
 func TestDispatchRunnerOnePostPerSite(t *testing.T) {
 	tok := "mrt_" + strings.Repeat("a", 64)
-	for site, want := range map[Site]string{GitHub: "/repos/dmitriy1ebedev/mcpshka-ci/actions/workflows/runner.yml/dispatches", GitVerse: "/repos/dmitriy_1ebedev/mcpshka-ci/actions/workflows/runner.yml/dispatches", MosHub: "/projects/87912/pipeline"} {
+	for site, want := range map[Site]string{GitHub: "/repos/dmitriy1ebedev/mcpshka-ci/actions/workflows/runner.yml/dispatches", GitVerse: "/repos/dmitriy_1ebedev/mcpshka-ci/actions/workflows/runner.yml/dispatches", MosHub: "/projects/91385/pipeline"} {
 		var got []string
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			b, _ := io.ReadAll(r.Body)

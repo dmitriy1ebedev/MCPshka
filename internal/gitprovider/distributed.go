@@ -65,7 +65,7 @@ func (c *Client) ciRoute() string {
 		return "/repos/lda6994/mcpshka-ci"
 	}
 	if c.site == MosHub {
-		return "/projects/87912"
+		return "/projects/91385"
 	}
 	owner := "dmitriy1ebedev"
 	if c.site == GitVerse {

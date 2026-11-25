@@ -66,7 +66,7 @@ jobs:
           # of the project variable (owner 03.11.2026: «сама MCPshka»).
           ref=$(tail -n1 moshub-ci-image.txt)
           code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT -H "PRIVATE-TOKEN: $TOKEN" \
-            --data-urlencode "value=$ref" https://hub.mos.ru/api/v4/projects/87912/variables/MOSHUB_CI_IMAGE)
+            --data-urlencode "value=$ref" https://hub.mos.ru/api/v4/projects/91385/variables/MOSHUB_CI_IMAGE)
           echo "MOSHUB_CI_IMAGE -> $ref (HTTP $code)"
           [ "$code" = 200 ]
       - name: Pinned image reference

@@ -91,7 +91,7 @@ def retry(pipeline_id):
     require(type(pipeline_id) is int and pipeline_id > 0)
     token = private_file(TOKEN, 4096).strip()
     require(token and b"\n" not in token and b"\r" not in token)
-    req = urllib.request.Request(f"https://hub.mos.ru/api/v4/projects/87912/pipelines/{pipeline_id}/retry",
+    req = urllib.request.Request(f"https://hub.mos.ru/api/v4/projects/91385/pipelines/{pipeline_id}/retry",
                                  headers={"PRIVATE-TOKEN": token.decode("ascii")}, method="POST")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
     try:
