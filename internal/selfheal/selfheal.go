@@ -237,13 +237,17 @@ func (s *Service) stepContainer(ctx context.Context, name string) error {
 	}
 	unhealthy := v.Running && !v.Restarting && v.HealthStatus == "unhealthy"
 	var info dockerops.Inspect
-	if unhealthy || (v.Status == "exited" && v.ExitCode != 0) {
+	// A failed restart leaves its reason in State.Error, even with exit
+	// code 0 (25.11 04:46: Zigbee2MQTT's shim died, Docker's restarts failed
+	// and it stayed down with exit 0 for 1.5 h). A docker stop leaves it empty.
+	failed := v.Status == "exited" && (v.ExitCode != 0 || strings.TrimSpace(v.Error) != "")
+	if unhealthy || failed {
 		info, e = s.docker.Inspect(ctx, name)
 		if e != nil {
 			return nil
 		}
 	}
-	crashed := v.Status == "exited" && !v.Restarting && v.ExitCode != 0 && info.RestartPolicy != "" && info.RestartPolicy != "no"
+	crashed := failed && !v.Restarting && info.RestartPolicy != "" && info.RestartPolicy != "no"
 	// A running container cut off from its network looks fine to Status;
 	// it was reported "cleared" while serving nothing (torrserver 10.11).
 	detached := false

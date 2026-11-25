@@ -173,10 +173,13 @@ func TestStoppedAndCrashed(t *testing.T) {
 		code   int
 		policy string
 		want   int
-	}{{0, "no", 0}, {143, "no", 0}, {1, "no", 0}, {0, "always", 0}, {1, "", 0}, {1, "unless-stopped", 1}} {
-		t.Run(tc.policy+string(rune('0'+tc.code)), func(t *testing.T) {
+		err    string
+	}{{0, "no", 0, ""}, {143, "no", 0, ""}, {1, "no", 0, ""}, {0, "always", 0, ""}, {1, "", 0, ""}, {1, "unless-stopped", 1, ""},
+		// 25.11: Docker's own restarts failed and left exit 0 with a reason.
+		{0, "unless-stopped", 1, "failed to create task for container: file exists"}, {0, "no", 0, "failed to create task"}} {
+		t.Run(tc.policy+string(rune('0'+tc.code))+tc.err, func(t *testing.T) {
 			f := setup(t)
-			f.d.status = dockerops.Status{Name: "zigbee2mqtt", Status: "exited", ExitCode: tc.code}
+			f.d.status = dockerops.Status{Name: "zigbee2mqtt", Status: "exited", ExitCode: tc.code, Error: tc.err}
 			f.d.policy = tc.policy
 			f.step(t)
 			if f.d.calls != 0 {
