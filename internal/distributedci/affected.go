@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -243,7 +244,12 @@ func RunAffected(ctx context.Context, list string, out io.Writer) int {
 		return 2
 	}
 	pkgs := strings.Split(list, " ")
-	for _, args := range [][]string{append([]string{"vet", "-p", "1"}, pkgs...), append([]string{"test", "-p", "1", "-count=1", "-timeout=45m"}, pkgs...)} {
+	// Architecture checks first: they fail in seconds.
+	steps := [][]string{append([]string{"vet", "-p", "1"}, pkgs...), append([]string{"test", "-p", "1", "-count=1", "-timeout=45m"}, pkgs...)}
+	if slices.Contains(pkgs, archlintDir) {
+		steps = append([][]string{{"test", "-count=1", archlintDir}}, steps...)
+	}
+	for _, args := range steps {
 		c := exec.CommandContext(ctx, "go", args...)
 		c.Stdout, c.Stderr = out, out
 		if e := c.Run(); e != nil {
