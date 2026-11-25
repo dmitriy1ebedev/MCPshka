@@ -42,7 +42,7 @@ type Result struct {
 }
 
 const (
-	maxResult = 6000
+	maxResult = 12000
 	maxTrace  = 400
 )
 
@@ -210,7 +210,7 @@ func dispatch(ctx context.Context, call Call, fc *llmgateway.FunctionCall) (stri
 		step.Error = clip(err.Error(), maxTrace)
 		text = `{"error":` + quote(clip(err.Error(), maxResult)) + `}`
 	}
-	text = clip(text, maxResult)
+	text = clip(compact(text, maxResult), maxResult)
 	step.Result = clip(text, maxTrace)
 	return text, step
 }
