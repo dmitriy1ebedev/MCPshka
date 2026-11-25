@@ -17,6 +17,23 @@ def run(fn, *args):
     return code, json.loads(buf.getvalue())
 
 
+class PrivateOnly(unittest.TestCase):
+    """0.19.1: a snapshot or mirror is the canonical tree; GitHub must say
+    the target repository is private before anything is pushed."""
+
+    def test_public_repository_is_refused(self):
+        ok = mock.Mock(returncode=0, stdout=b"")
+        for mode in (ef.publish, ef.mirror):
+            with mock.patch.object(ef, "token", return_value="t"), mock.patch.object(ef, "api_get", return_value={"private": False}), \
+                    mock.patch.object(ef, "git", return_value=ok) as git:
+                code, out = run(mode, "github", C)
+                self.assertEqual((code, out["code"]), (2, "repository_not_private"))
+                self.assertFalse([c for c in git.call_args_list if c.args and c.args[0] == "push"])
+
+    def test_ci_repository_is_the_private_one(self):
+        self.assertTrue(ef.SITES["github"]["git"].endswith("/mcpshka-ci.git"))
+
+
 class Verdict(unittest.TestCase):
     def test_report_must_name_commit_and_tree(self):
         good = {"commit": C, "tree": T, "checks": {"race": "success", "amd64": "success"}}

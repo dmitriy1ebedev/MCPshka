@@ -42,8 +42,10 @@ SITES = {
     },
     "github": {
         "token": Path("/var/lib/mcpshka/github/api_token"),
-        "git": "https://github.com/dmitriy1ebedev/mcpshka.git",
-        "api": "https://api.github.com/repos/dmitriy1ebedev/mcpshka",
+        # Private CI repository: the public "mcpshka" gets only the open-core
+        # export (opencore_push.py), never a snapshot of the canonical tree.
+        "git": "https://github.com/dmitriy1ebedev/mcpshka-ci.git",
+        "api": "https://api.github.com/repos/dmitriy1ebedev/mcpshka-ci",
         "user": "x-access-token",
     },
 }
@@ -105,9 +107,20 @@ def remote_head(site, ref, header):
     return line.split()[0] if line else ""
 
 
+def private_repo(site):
+    """Snapshots and mirrors carry the canonical tree: GitHub must say the
+    target repository is private before anything is pushed there."""
+    if site != "github":
+        return True
+    info = api_get("github", "", token("github"))
+    return isinstance(info, dict) and info.get("private") is True
+
+
 def publish(site, commit):
     if git("cat-file", "-e", commit + "^{commit}").returncode != 0:
         return hold(site, "unknown_commit")
+    if not private_repo(site):
+        return hold(site, "repository_not_private")
     header = git_auth_header(site, token(site))
     ref = "refs/heads/mcpshka-snapshots/" + commit
     before = remote_head(site, ref, header)
@@ -127,6 +140,8 @@ def publish(site, commit):
 def mirror(site, commit):
     """Fast-forward the site's main: SourceCraft fires triggers only from a
     configuration present on its default branch."""
+    if not private_repo(site):
+        return hold(site, "repository_not_private")
     header = git_auth_header(site, token(site))
     before = remote_head(site, "refs/heads/main", header)
     if before == commit:
@@ -144,7 +159,8 @@ def api_get(site, path, value, raw=False):
     headers = {"Authorization": auth_header(site, value), "Accept": "application/json"}
     if site == "github":
         headers.update({"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "mcpshka-forge-ci"})
-    req = urllib.request.Request(SITES[site]["api"] + path if path.startswith("/") else path, headers=headers)
+    url = SITES[site]["api"] + path if path == "" or path.startswith("/") else path
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=30) as r:
         body = r.read(LIMIT + 1)
     if len(body) > LIMIT:

@@ -10,7 +10,7 @@ import subprocess
 import sys
 
 GITHUB_ED25519_SHA256 = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"
-DEFAULT_REPO = "git@github.com:dmitriy1ebedev/mcpshka.git"
+DEFAULT_REPO = "git@github.com:dmitriy1ebedev/mcpshka-ci.git"
 
 def check(directory: Path, *, connect=False, repo=DEFAULT_REPO, runner=subprocess.run):
     issues = []

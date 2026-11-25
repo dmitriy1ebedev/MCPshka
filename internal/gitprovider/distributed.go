@@ -71,7 +71,19 @@ func (c *Client) ciRoute() string {
 	if c.site == GitVerse {
 		owner = "dmitriy_1ebedev"
 	}
-	return "/repos/" + owner + "/mcpshka"
+	return "/repos/" + owner + "/" + snapshotRepo(c.site)
+}
+
+// GitHubCIRepository holds MCPshka's private CI snapshots on GitHub (0.19.1):
+// the public "mcpshka" carries only the open-core export, never a snapshot
+// of the canonical tree with the owner's journals.
+const GitHubCIRepository = "mcpshka-ci"
+
+func snapshotRepo(site Site) string {
+	if site == GitHub {
+		return GitHubCIRepository
+	}
+	return "mcpshka"
 }
 
 // CI log downloads may redirect to a signed object URL. Credentials are sent
@@ -240,8 +252,8 @@ func (p *CIProvider) publishRef(ctx context.Context, plan distributedci.Plan, br
 		owner = "lda6994"
 	}
 	name := c.ciProject
-	if name == "" {
-		name = "mcpshka"
+	if name == "" || name == "mcpshka" {
+		name = snapshotRepo(c.site)
 	}
 	remote, e := remoteURL(c.site, owner, name)
 	if c.site == SourceCraft {
@@ -250,13 +262,14 @@ func (p *CIProvider) publishRef(ctx context.Context, plan distributedci.Plan, br
 	if e != nil {
 		return e
 	}
-	if c.ciProject != "" && c.ciProject != "mcpshka" {
+	if c.ciProject != "" && c.ciProject != "mcpshka" || c.site == GitHub {
+		// A snapshot is the private tree: it goes only to a private repository.
 		var visibility struct {
 			Private    bool   `json:"private"`
 			Visibility string `json:"visibility"`
 		}
 		if c.ciJSON(ctx, "GET", c.ciRoute(), nil, &visibility) != nil || !visibility.Private && visibility.Visibility != "private" {
-			return errors.New("project CI requires an existing private repository")
+			return errors.New("CI snapshots go only to an existing private repository")
 		}
 	}
 	token, e := c.token(c.site)

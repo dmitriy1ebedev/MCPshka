@@ -17,7 +17,7 @@ func TestCIProbeQuotaUnknownAndExhausted(t *testing.T) {
 			switch r.URL.Path {
 			case "/user":
 				w.Write([]byte("{\"login\":\"dmitriy1ebedev\"}"))
-			case "/repos/dmitriy1ebedev/mcpshka/actions/permissions":
+			case "/repos/dmitriy1ebedev/mcpshka-ci/actions/permissions":
 				w.Write([]byte("{\"enabled\":true}"))
 			case "/users/dmitriy1ebedev/settings/billing/actions":
 				w.Write([]byte(body))

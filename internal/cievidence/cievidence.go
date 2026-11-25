@@ -19,6 +19,9 @@ import (
 const (
 	Schema     = "mcpshka.ci-evidence/v1"
 	Repository = "dmitriy1ebedev/mcpshka"
+	// APIRepository is where the GitHub check runs live: the private CI
+	// repository (0.19.1). Repository stays the receipts' identity label.
+	APIRepository = "dmitriy1ebedev/mcpshka-ci"
 	APIBase    = "https://api.github.com"
 	// TokenPath is root-only; the preparation unit binds it read-only.
 	TokenPath = "/root/.config/gh-mcpshka.token"
@@ -157,7 +160,7 @@ func Fetch(ctx context.Context, h *http.Client, base, token, commit string) (Evi
 	var runs struct {
 		CheckRuns []checkRun `json:"check_runs"`
 	}
-	if err := c.get(ctx, "/repos/"+Repository+"/commits/"+commit+"/check-runs?per_page=100", &runs); err != nil {
+	if err := c.get(ctx, "/repos/"+APIRepository+"/commits/"+commit+"/check-runs?per_page=100", &runs); err != nil {
 		return Evidence{}, err
 	}
 	sort.Slice(runs.CheckRuns, func(i, j int) bool { return runs.CheckRuns[i].ID > runs.CheckRuns[j].ID })
@@ -192,7 +195,7 @@ func Fetch(ctx context.Context, h *http.Client, base, token, commit string) (Evi
 			SHA string `json:"sha"`
 		} `json:"tree"`
 	}
-	if err := c.get(ctx, "/repos/"+Repository+"/git/commits/"+commit, &commitObj); err != nil {
+	if err := c.get(ctx, "/repos/"+APIRepository+"/git/commits/"+commit, &commitObj); err != nil {
 		return Evidence{}, err
 	}
 	ev.Tree = commitObj.Tree.SHA

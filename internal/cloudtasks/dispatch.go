@@ -11,7 +11,7 @@ import (
 const dispatchPrefix = "cloudtasks/dispatch/"
 
 var commitID = regexp.MustCompile(`^[0-9a-f]{40}$`)
-var dispatchPR = regexp.MustCompile(`^https://github.com/dmitriy1ebedev/mcpshka/pull/[1-9][0-9]*$`)
+var dispatchPR = regexp.MustCompile(`^https://github.com/dmitriy1ebedev/mcpshka(?:-ci)?/pull/[1-9][0-9]*$`)
 
 // DispatchRequest is sent only to the owner-bound administrative broker.
 // The journal stores its digest, never instructions or account credentials.

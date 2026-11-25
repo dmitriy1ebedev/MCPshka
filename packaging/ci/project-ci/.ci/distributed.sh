@@ -10,7 +10,7 @@ revision=$(cat .ci/mcpshka-revision)
 case "$revision" in *[!0-9a-f]*|'') exit 2;; esac
 [ "${#revision}" -eq 40 ] || exit 2
 git init -q "$worker_dir/source"
-git -C "$worker_dir/source" fetch -q --depth=1 https://github.com/dmitriy1ebedev/mcpshka.git "$revision"
+git -C "$worker_dir/source" fetch -q --depth=1 https://github.com/dmitriy1ebedev/mcpshka-ci.git "$revision"
 git -C "$worker_dir/source" -c core.hooksPath=/dev/null checkout -q --detach FETCH_HEAD
 [ "$(git -C "$worker_dir/source" rev-parse HEAD)" = "$revision" ] || exit 2
 export GITHUB_WORKSPACE="$project_dir"
