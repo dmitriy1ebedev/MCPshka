@@ -7,6 +7,9 @@ PROFILE=pathlib.Path('/etc/mcpshka/state-backup.json')
 SELF='/usr/local/libexec/mcpshka-state-backup.py'
 spec=importlib.util.spec_from_file_location('state','/usr/local/libexec/mcpshka-state-store.py');state=importlib.util.module_from_spec(spec);spec.loader.exec_module(state)
 LIMIT=96*1024*1024
+# Job logs are bounded artifacts, not authority: newest first up to this
+# budget, the rest is counted as skipped instead of failing the backup.
+LOG_BUDGET=32*1024*1024
 
 def require_active():
  marker=state.safe_path(ROOT/'state.mode')
@@ -68,16 +71,19 @@ def snapshot(destination):
  state.atomic(destination/'state.mode',b'sqlite-v1\n')
  # Output files are bounded artifacts, not a second record authority. Completed
  # outputs are immutable; active outputs are copied only up to observed bytes.
- total=(destination/'state.db').stat().st_size
  with state.connect(destination/'state.db') as db:data=state.records(db)
+ logs=[]
  for key,payload,_ in data:
   if not key.startswith('jobs/') or not key.endswith('/metadata.json'):continue
   folder=pathlib.PurePosixPath(key).parent
   for name in ('stdout.log','stderr.log'):
    source=state.safe_path(ROOT/folder/name)
-   if not source.exists():continue
-   size=source.stat().st_size;total+=size
-   if total>state.MAX_BYTES:raise ValueError('artifact budget exceeded')
+   if source.exists():logs.append((source.stat().st_mtime,folder,name,source))
+ total=skipped=0
+ for _,folder,name,source in sorted(logs,key=lambda x:x[0],reverse=True):
+   size=source.stat().st_size
+   if total+size>LOG_BUDGET:skipped+=1;continue
+   total+=size
    target=destination/folder/name;target.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
    fd=os.open(source,os.O_RDONLY|os.O_NOFOLLOW)
    try:
@@ -92,9 +98,10 @@ def snapshot(destination):
  source=ROOT/'audit.jsonl'
  if source.exists():
   size=source.stat().st_size
-  if total+size>state.MAX_BYTES:raise ValueError('audit budget exceeded')
+  if size>LIMIT:raise ValueError('audit budget exceeded')
   with open(source,'rb') as f:state.atomic(destination/'audit.jsonl',f.read(size))
- return state.status(destination)
+ out=state.status(destination);out['logs_skipped']=skipped
+ return out
 
 def unpack(archive,target):
  target.mkdir(mode=0o700);total=0

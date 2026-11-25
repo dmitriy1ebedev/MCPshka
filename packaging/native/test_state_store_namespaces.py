@@ -60,7 +60,9 @@ class NamespaceTest(unittest.TestCase):
         self.assertEqual(store.deadline_seconds(0), 15)
         self.assertEqual(store.deadline_seconds(1), 17)
         self.assertEqual(store.deadline_seconds(32 * mib), 79)
-        self.assertEqual(store.deadline_seconds(store.MAX_BYTES), 143)
+        self.assertEqual(store.deadline_seconds(64 * mib), 143)
+        self.assertEqual(store.deadline_seconds(store.MAX_BYTES), store.MAX_SECONDS)
+        self.assertEqual(store.MAX_BYTES, 256 * mib)
         self.assertEqual(store.deadline_seconds(1 << 40), store.MAX_SECONDS)
 
     def test_unsafe_keys_fail(self):

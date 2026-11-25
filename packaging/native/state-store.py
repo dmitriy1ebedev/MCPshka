@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """Bounded state authority migration and recovery. Never prints record contents."""
 import argparse, contextlib, hashlib, json, os, pathlib, sqlite3, stat, sys, tempfile, time
-MAX_BYTES=64*1024*1024
+# Same ceiling as the Go store (statestore.maxDatabasePages 65536 x 4 KiB):
+# at 64 MiB this helper refused the live 67.8 MB database and the nightly
+# backup failed (25.11).
+PAGE_SIZE=4096
+MAX_PAGES=65536
+MAX_BYTES=MAX_PAGES*PAGE_SIZE
 MAX_RECORD=4*1024*1024
 MAX_RECORDS=250000
 # Validation time grows with the database: a fixed 15 s window rolled back a
@@ -47,7 +52,7 @@ def _connect(path):
  try:
   db=sqlite3.connect(path,timeout=4)
   if db.execute('PRAGMA journal_mode').fetchone()[0]!='wal':raise ValueError('WAL required')
-  db.execute('PRAGMA max_page_count=16384')
+  db.execute('PRAGMA max_page_count=%d'%MAX_PAGES)
  finally:
   if os.geteuid()!=original:os.seteuid(original)
  db.execute('PRAGMA trusted_schema=OFF')

@@ -46,6 +46,22 @@ class BackupTests(unittest.TestCase):
    self.assertIn('schema_version',result);self.assertIsInstance(result['schema_version'],int)
    self.assertIn('rpo_seconds',result)
    self.assertEqual(list((module.ROOT/'backup-work').iterdir()),[])
+ def test_job_logs_over_budget_are_skipped_not_fatal(self):
+  # 25.11: 1.9 GB of job logs must not fail the backup; newest kept first.
+  source=SOURCE.read_text().replace('/usr/local/libexec/mcpshka-state-store.py',str(SOURCE.with_name('state-store.py').resolve()))
+  module=types.ModuleType('backup');exec(compile(source,str(SOURCE),'exec'),module.__dict__)
+  with tempfile.TemporaryDirectory() as td,tempfile.TemporaryDirectory() as out:
+   import os
+   module.ROOT=pathlib.Path(td);state=module.state;module.LOG_BUDGET=10
+   for i,name in enumerate(('old','new')):
+    state.atomic(module.ROOT/('jobs/'+name+'/metadata.json'),b'{"state":"done"}')
+    state.atomic(module.ROOT/('jobs/'+name+'/stdout.log'),b'12345678')
+    os.utime(module.ROOT/('jobs/'+name+'/stdout.log'),(1000+i,1000+i))
+   state.activate(module.ROOT)
+   summary=module.snapshot(pathlib.Path(out))
+   self.assertEqual(summary['logs_skipped'],1)
+   self.assertTrue((pathlib.Path(out)/'jobs/new/stdout.log').exists())
+   self.assertFalse((pathlib.Path(out)/'jobs/old/stdout.log').exists())
  def test_restore_failure_reports_safe_status_without_credentials(self):
   source=SOURCE.read_text().replace('/usr/local/libexec/mcpshka-state-store.py',str(SOURCE.with_name('state-store.py').resolve()))
   module=types.ModuleType('backup');exec(compile(source,str(SOURCE),'exec'),module.__dict__)
