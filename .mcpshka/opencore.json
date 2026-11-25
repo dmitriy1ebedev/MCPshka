@@ -1,0 +1,26 @@
+{
+  "repository": "dmitriy1ebedev/mcpshka",
+  "exclude": [
+    "docs/archive",
+    "docs/history",
+    "docs/h96",
+    "docs/ISSUE_REGISTRY_*.md",
+    "docs/CLOUD_TASK_JOURNAL.md",
+    "docs/DIAG_TIER2_MCPshka_DEFECTS_*.md"
+  ],
+  "fixtures": [
+    "internal/gitprovider/push_test.go",
+    "internal/gitprovider/secret_pattern_test.go",
+    "internal/knowledge/chat_dates_test.go",
+    "internal/knowledge/revisions_test.go",
+    "internal/llmgateway/flow_test.go",
+    "internal/llmgateway/gateway_test.go",
+    "internal/mcphub/hub_test.go",
+    "internal/memory/portable_test.go",
+    "internal/memory/sessions_test.go",
+    "internal/opencore/*_test.go",
+    "internal/credhandle/credhandle_test.go",
+    "packaging/lab/test_codex_bridge.py",
+    "packaging/lab/canary_chaos.py"
+  ]
+}

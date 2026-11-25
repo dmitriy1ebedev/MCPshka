@@ -134,6 +134,7 @@ var Contracts = map[string]mutationContract{
 	"runner_task":                       contract("runner_status", "runner_status", "idempotency_key"),
 	"job_cancel":                        contract("job_status", "job_cancel", "job_id"),
 	"job_artifact_gc_apply":             contract("job_artifact_gc_preview", "job_artifact_gc_preview", "idempotency_key"),
+	"opencore_publish":                  contract("state_status", "opencore_preview", "idempotency_key"),
 	"fs_patch":                          contract("fs_read", "fs_patch", "idempotency_key"),
 	"fs_write":                          contract("fs_stat", "fs_write", "idempotency_key"),
 	"pdf_write":                         contract("fs_stat", "pdf_write", "idempotency_key"),

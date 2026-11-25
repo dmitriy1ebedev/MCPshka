@@ -11,6 +11,7 @@ import (
 	"mcpshka/internal/readiness"
 	"mcpshka/internal/tools/approvedtask"
 	"mcpshka/internal/tools/hatools"
+	"mcpshka/internal/tools/opencoretools"
 	"mcpshka/internal/tools/pluginops"
 	"mcpshka/internal/tools/webosops"
 	"os"
@@ -192,6 +193,7 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 	pluginops.Register(r.install, pluginops.Deps{Hub: pluginHub, RequireAdmin: requireActiveAdmin})
 	registerWebOSTest(r)
 	hatools.Register(r.install, requireActiveAdmin)
+	opencoretools.Register(r.install, r.store, requireActiveAdmin)
 	registerToolForge(r, defaultAuditPath())
 	registerAdminCoverage(r)
 	registerToolInvoke(r)
