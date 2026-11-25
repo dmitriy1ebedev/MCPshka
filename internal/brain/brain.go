@@ -43,6 +43,9 @@ type Result struct {
 
 const (
 	maxResult = 12000
+	// historyBudget keeps the whole conversation under the gateway's default
+	// 64 KiB input limit with room for the function schemas.
+	historyBudget = 40000
 	maxTrace  = 400
 )
 
@@ -146,6 +149,10 @@ func (rec *Record) Drive(ctx context.Context, llm LLM, call Call, save func(*Rec
 		if spent {
 			funcs = nil // the budget is spent: the model must answer now
 		}
+		// The conversation grows by a tool result per step: old results are
+		// shortened to fit the model's input window (25.11: GigaChat failed
+		// on step 11 with "input over limit").
+		rec.Messages = fit(rec.Messages, historyBudget)
 		turn, err := llm(ctx, rec.Messages, funcs)
 		if err != nil {
 			if ctx.Err() != nil {
