@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mcpshka/internal/distributedci"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/hostload"
 	"os"
@@ -239,7 +240,10 @@ func LocalReleaseReceipt(ctx context.Context, build, test string) (releaseprep.L
 		r.TestEvidence.Suites = ev.Checks
 		if ev.Provider == "distributed" {
 			r.TestEvidence.Kind = "distributed"
-			r.TestEvidence.Suites = map[string]string{"shard-0": "success", "shard-1": "success", "shard-2": "success"}
+			r.TestEvidence.Suites = map[string]string{}
+			for _, s := range distributedci.ShardSuites() {
+				r.TestEvidence.Suites[s] = "success"
+			}
 		}
 	default:
 		return r, Hold(failure.PolicyDenied, "EVIDENCE_KIND_INVALID", "release.LocalReleaseReceipt", "unsupported test evidence kind", nil)
