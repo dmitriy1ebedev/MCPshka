@@ -42,6 +42,12 @@ func TestTrackedDocsSpelling(t *testing.T) {
 	}
 	for _, f := range files {
 		raw, err := os.ReadFile(filepath.Join(root, f))
+		if os.IsNotExist(err) && f == "README.ru.md" {
+			// Sealed snapshots of a controller older than 0.19.2 do not
+			// carry README.ru.md yet (0.19.2 ship, 25.11).
+			t.Logf("%s not in this snapshot: not graded", f)
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
