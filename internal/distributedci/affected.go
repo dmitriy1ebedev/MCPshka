@@ -31,6 +31,7 @@ const (
 	affectedMaxPackages = 120
 	affectedMaxBytes    = 4000
 	archlintDir         = "./internal/archlint"
+	spellingDir         = "./internal/roadmapstyle"
 )
 
 var affectedPkgRE = regexp.MustCompile(`^\./(internal|cmd)(/[A-Za-z0-9_][A-Za-z0-9_.-]*)+$`)
@@ -92,6 +93,7 @@ type listedPackage struct {
 // and closes over reverse dependencies. ok=false selects the full suite.
 func SelectAffected(graph map[string][]string, changed []string) ([]string, bool) {
 	selected := map[string]bool{}
+	docs := false
 	for _, f := range changed {
 		if f == "" {
 			continue
@@ -109,6 +111,9 @@ func SelectAffected(graph map[string][]string, changed []string) ([]string, bool
 		}
 		if !found && !ignorable(f) {
 			return nil, false
+		}
+		if !found && strings.HasSuffix(f, ".md") {
+			docs = true
 		}
 	}
 	reverse := map[string][]string{}
@@ -133,6 +138,10 @@ func SelectAffected(graph map[string][]string, changed []string) ([]string, bool
 	}
 	if _, ok := graph[archlintDir]; ok {
 		selected[archlintDir] = true
+	}
+	// Documents are graded by the spelling gate.
+	if _, ok := graph[spellingDir]; ok && docs {
+		selected[spellingDir] = true
 	}
 	out := make([]string, 0, len(selected))
 	for p := range selected {

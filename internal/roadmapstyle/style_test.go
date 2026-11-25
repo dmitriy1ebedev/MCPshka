@@ -32,7 +32,7 @@ func TestTemplatePassesAndDeviationsAreNamed(t *testing.T) {
 // own documents (ROADMAPs are local and graded by project_context/phase_gate).
 func TestTrackedDocsSpelling(t *testing.T) {
 	root := filepath.Join("..", "..")
-	files := []string{"README.md", "CHANGELOG.md", "BUGLOG.md"}
+	files := []string{"README.md", "README.ru.md", "CHANGELOG.md", "BUGLOG.md"}
 	for _, pattern := range []string{"docs/*.md", "docs/releases/*.md", "internal/agentguide/guide/*.md"} {
 		m, _ := filepath.Glob(filepath.Join(root, pattern))
 		for _, f := range m {
