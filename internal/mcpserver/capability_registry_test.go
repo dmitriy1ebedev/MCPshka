@@ -257,7 +257,15 @@ func catalogCall(t *testing.T, c *mcp.ClientSession, name string, args map[strin
 	t.Helper()
 	r, err := c.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil || r.IsError {
-		t.Fatalf("%s: %v / %+v", name, err, r)
+		text := ""
+		if r != nil {
+			for _, c := range r.Content {
+				if tc, ok := c.(*mcp.TextContent); ok {
+					text += tc.Text
+				}
+			}
+		}
+		t.Fatalf("%s: %v: %s", name, err, text)
 	}
 	raw, err := json.Marshal(r.StructuredContent)
 	if err != nil {

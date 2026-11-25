@@ -32,6 +32,7 @@ type ToolForgeInput struct {
 
 type ToolForgeResult struct {
 	Findings   []toolforge.Finding   `json:"findings,omitempty"`
+	Omitted    int                   `json:"findings_omitted,omitempty" jsonschema:"findings left out to stay within the mutation output budget"`
 	Report     *toolforge.Report     `json:"report,omitempty"` // audit: the catalog in numbers
 	Composites []toolforge.Composite `json:"composites,omitempty"`
 	Done       string                `json:"done,omitempty"`
@@ -104,7 +105,7 @@ func Register(add func(tooldef.Def), d Deps, auditPath string) {
 					live = append(live, t)
 				}
 			}
-			out.Findings = toolforge.Audit(live)
+			out.Findings, out.Omitted = boundFindings(toolforge.Audit(live))
 			report := toolforge.Summarize(tools, d.Hidden, func(n string) string { return d.Readiness(n) }, d.Superseded, toolforge.Requests())
 			out.Report = &report
 		case "list":
@@ -215,4 +216,20 @@ type Deps struct {
 	Readiness         func(string) string
 	RequireAdmin      func(context.Context, string) error
 	Call              func(context.Context, string, map[string]any) (map[string]any, error)
+}
+
+// findingsBudget keeps an audit inside the 128 KiB mutation output budget
+// with room for the report: the 0.19.0 catalog in the sealed suite produced
+// more findings than that and every audit failed "output budget exceeded".
+const findingsBudget = 96 << 10
+
+func boundFindings(all []toolforge.Finding) ([]toolforge.Finding, int) {
+	size := 0
+	for i, f := range all {
+		raw, _ := json.Marshal(f)
+		if size += len(raw) + 1; size > findingsBudget {
+			return all[:i], len(all) - i
+		}
+	}
+	return all, 0
 }
