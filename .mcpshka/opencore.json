@@ -39,7 +39,7 @@
     },
     {
       "site": "moshub",
-      "url": "https://hub.mos.ru/lda6994/MCPshka.git",
+      "url": "https://hub.mos.ru/lda6994/mcpshka.git",
       "auth": "basic:oauth2",
       "token_file": "/var/lib/mcpshka/moshub/api_token"
     },
