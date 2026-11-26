@@ -98,8 +98,10 @@ func (s Sources) Measure(ctx context.Context, p Period, now time.Time) Autonomy 
 		if chat.Truncated {
 			a.Notes = append(a.Notes, "imported chat scan reached its budget")
 		}
-		if p.Project != "" {
-			a.Notes = append(a.Notes, "imported chats are attributed through project-tagged memory records")
+		if chat.Unscoped {
+			a.OwnerSource = "imported chat owner turns, all projects (no chat names this project)"
+		} else if p.Project != "" {
+			a.Notes = append(a.Notes, "imported chats are attributed through project-tagged records or by naming the project")
 		}
 	case calls.sessions > 0:
 		a.OwnerNudges, a.OwnerSource = &calls.resumes, "session journal: explicit mission resume calls (proxy)"

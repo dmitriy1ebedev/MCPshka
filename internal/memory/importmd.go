@@ -80,6 +80,17 @@ func (s *Store) ImportMarkdown(ctx context.Context, dir, project string) (rep Im
 		if meta["name"] != "" {
 			name = meta["name"]
 		}
+		// S5.TIDY.2: a checkpoint archive file is history the owner keeps
+		// on disk; it stays out of the index, and what an older import put
+		// there is closed.
+		if strings.Contains(name, "checkpoint-archive") {
+			n, err := s.closeOthers(ctx, "claude-memory:"+name, nil)
+			if err != nil {
+				return rep, err
+			}
+			rep.Closed += n
+			continue
+		}
 		kind := mdKind[meta["type"]]
 		if kind == "" {
 			kind = "note"

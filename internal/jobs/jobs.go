@@ -384,6 +384,12 @@ func (m *Manager) Read(id, stream string, cursor int64, limit int) (Output, erro
 }
 
 func (m *Manager) Cancel(id string) (Snapshot, error) {
+	if f := foreignFor(id); f != nil {
+		if c, ok := f.(ForeignCanceller); ok {
+			return c.Cancel(id)
+		}
+		return Snapshot{}, errors.New("this off-box job source cannot cancel; the job ends by its own timeout")
+	}
 	m.mu.Lock()
 	j, ok := m.jobs[id]
 	if !ok {

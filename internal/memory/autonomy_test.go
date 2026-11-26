@@ -38,7 +38,8 @@ func TestMeasureNudgesReadsOnlyOwnerTurns(t *testing.T) {
 	if got := measure(""); got.Nudges != 2 || got.Chunks != 1 {
 		t.Fatalf("%+v", got)
 	}
-	if got := measure("/root/repos/demo"); got.Chunks != 0 {
+	// MCP-286: no chat of the project — all chats count, marked Unscoped.
+	if got := measure("/root/repos/demo"); !got.Unscoped || got.Nudges != 2 {
 		t.Fatalf("unattributed: %+v", got)
 	}
 	rows, err := s.exec(ctx, "SELECT id FROM mem_inbox;")
@@ -48,7 +49,11 @@ func TestMeasureNudgesReadsOnlyOwnerTurns(t *testing.T) {
 	if _, _, err := s.Write(ctx, Record{Kind: "note", Title: "Chat import", Body: "A project decision.", Source: str(rows[0], "id"), Project: "demo"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := measure("/root/repos/demo"); got.Nudges != 2 {
+	if got := measure("/root/repos/demo"); got.Nudges != 2 || got.Unscoped {
 		t.Fatalf("attributed: %+v", got)
+	}
+	// A chat that names the project counts as the project's.
+	if got := measure("/root/repos/Pachuli"); !got.Unscoped {
+		t.Fatalf("other project: %+v", got)
 	}
 }

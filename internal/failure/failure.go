@@ -82,10 +82,10 @@ func DefaultAction(class Class) Action {
 		a.Tool = "health_snapshot"
 	case FencedUnknown:
 		a.Tool = "mutation_contracts"
-	case Deadline:
-		goal = "inspect deadline budget before retry"
-	case Transient:
-		goal = "inspect interrupted operation before retry"
+	// Goals are exact tool names, so tool_resolve answers with that one
+	// schema (exact_name) instead of a vague search (0.19.4).
+	case Deadline, Transient:
+		goal = "idempotency_status" // read the key's receipt, then retry with the same key
 	case OwnerBusy:
 		goal = "project_lease_status"
 	case PolicyDenied:
@@ -93,7 +93,7 @@ func DefaultAction(class Class) Action {
 	case ApprovalRequired:
 		goal = "approval status"
 	case FailedVerified:
-		goal = "inspect verified failure"
+		goal = "interaction_recovery_diagnose"
 	case EvidenceMissing:
 		goal = "integration_test_prepare"
 	}

@@ -106,6 +106,10 @@ func Export(ctx context.Context, repo, commit, dest string, rules []Rule) (Manif
 		return Manifest{}, fmt.Errorf("%s: %w", ConfigPath, err)
 	}
 	rules = normalize(rules)
+	version := ""
+	if v, err := gitOut(ctx, repo, "show", commit+":VERSION"); err == nil {
+		version = strings.TrimSpace(string(v))
+	}
 	archive, err := gitOut(ctx, repo, "archive", "--format=tar", commit)
 	if err != nil {
 		return Manifest{}, err
@@ -164,6 +168,9 @@ func Export(ctx context.Context, repo, commit, dest string, rules []Rule) (Manif
 		if out, changed := apply(data, rules); changed {
 			data = out
 			m.Replaced++
+		}
+		if rel == "README.md" || rel == "README.ru.md" {
+			data = VersionBadge(data, version)
 		}
 		mode := int64(0o644)
 		if h.Mode&0o111 != 0 {
