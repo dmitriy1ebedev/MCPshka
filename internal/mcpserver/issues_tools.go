@@ -8,7 +8,6 @@ import (
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/memory"
 	issuetools "mcpshka/internal/tools/issues"
-	"time"
 )
 
 func newIssueService() *issuetools.Service {
@@ -24,15 +23,7 @@ func verifyIssueEvidence(i issues.Issue, evidence string, fromOwnerPage bool) er
 	return issueService.VerifyEvidence(i, evidence, fromOwnerPage)
 }
 func registerIssueTools(r *toolRegistry, manager *jobs.Manager) {
-	issueService.SetSnapshot(func(ctx context.Context, project string) string {
-		readers := map[string]issuesnap.Reader{}
-		for _, name := range []string{"health_snapshot", "gateway_status", "tool_usage", "project_context"} {
-			if read := r.readers[name]; read != nil {
-				readers[name] = issuesnap.Reader(read)
-			}
-		}
-		return issuesnap.Build(ctx, Version, project, readers, time.Now())
-	})
+	issueService.SetSnapshot(issuesnap.With(Version, func(n string) issuesnap.Reader { return issuesnap.Reader(r.readers[n]) }))
 	issueService.Register(r.install, manager, r.store)
 }
 

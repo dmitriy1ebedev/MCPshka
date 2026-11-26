@@ -88,7 +88,11 @@ func TestRefusalNamesOtherBrainWithoutSwitching(t *testing.T) {
 		http.Error(w, `{"error":{"code":"rate_limit_exceeded"}}`, http.StatusTooManyRequests)
 	}))
 	defer free.Close()
-	giga := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { gigaHits++ }))
+	giga := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/models" { // the catalog read is not a call
+			gigaHits++
+		}
+	}))
 	defer giga.Close()
 	dir := t.TempDir()
 	cfg := filepath.Join(dir, "llm.json")
