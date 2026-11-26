@@ -56,7 +56,7 @@ func TestPublicShardRefusesSecretsBeforePush(t *testing.T) {
 		t.Fatal(err)
 	}
 	tree, digest := s.Tree, s.Manifest.Digest
-	s.Close()
+	defer s.Close()
 	for _, tc := range []struct{ name, content string }{
 		{"token", "ghp_" + strings.Repeat("A", 40)},
 		{"key", "-----BEGIN " + "PRIVATE KEY-----\n" + strings.Repeat("A", 64)},
@@ -71,7 +71,7 @@ func TestPublicShardRefusesSecretsBeforePush(t *testing.T) {
 				t.Fatal("injected input passed the export gate")
 			}
 			p := distributedci.Plan{Commit: rev, Tree: tree, Digest: digest, Snapshot: strings.Repeat("a", 40)}
-			if err := publishPublicShard(ctx, repo, filepath.Join(dir, "journal"), p, 0, target, rules); !errors.Is(err, distributedci.ErrEvidence) {
+			if err := publishPublicShard(ctx, repo, filepath.Join(dir, "journal"), p, 0, target, s); !errors.Is(err, distributedci.ErrEvidence) {
 				t.Fatalf("expected HOLD, got %v", err)
 			}
 			if got := git(repo, "ls-remote", "--heads", remote, distributedci.ShardRef(p, 0)); got != "" {

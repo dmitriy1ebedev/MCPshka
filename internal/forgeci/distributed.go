@@ -7,6 +7,7 @@ import (
 	"mcpshka/internal/ciartifact"
 	"mcpshka/internal/distributedci"
 	"mcpshka/internal/gitprovider"
+	"mcpshka/internal/opencore"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectprofile"
 	"time"
@@ -16,7 +17,18 @@ func runDistributed(ctx context.Context, mode, commit string) ([]byte, int, erro
 	if mode != "plan" && mode != "publish" && mode != "status" {
 		return nil, 2, errors.New("distributed mode must be plan, publish or status")
 	}
-	p, e := distributedci.LoadPublicPlan(ctx, Root, commit)
+	var p distributedci.Plan
+	var s *opencore.CISnapshot
+	var e error
+	if mode == "publish" {
+		s, e = opencore.StageCI(ctx, Root, commit, opencore.HostRules(ctx))
+		if e == nil {
+			defer s.Close()
+			p, e = distributedci.PlanPublicSnapshot(ctx, Root, commit, s)
+		}
+	} else {
+		p, e = distributedci.LoadPublicPlan(ctx, Root, commit)
+	}
 	if e != nil {
 		b, _ := json.Marshal(map[string]string{"state": "HOLD", "code": "DISTRIBUTED_PLAN_REFUSED", "detail": e.Error()})
 		return b, 1, nil
@@ -25,7 +37,7 @@ func runDistributed(ctx context.Context, mode, commit string) ([]byte, int, erro
 		b, e := json.Marshal(p)
 		return b, 0, e
 	}
-	providers := append(gitprovider.DistributedProviders(Root, p), pullProvider(ctx, p, mode == "publish"))
+	providers := append(gitprovider.PublicCIProviders(Root, p, s), pullProvider(ctx, p, mode == "publish"))
 	r := distributedci.Drive(ctx, p, providers, time.Now(), mode == "publish")
 	observeModule(ctx, &r)
 	if e := distributedci.SaveMetrics(r); e != nil {

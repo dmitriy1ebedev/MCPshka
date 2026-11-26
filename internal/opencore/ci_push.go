@@ -51,7 +51,8 @@ func (s *CISnapshot) PushCI(ctx context.Context, target Target, ref, snapshot, b
 	if actual, err := git(body, "hash-object", "-w", "-t", "commit", "--stdin"); err != nil || actual != snapshot {
 		return ErrBlocked
 	}
-	if err := s.Audit(ctx); err != nil {
+	// StageCI audited these bytes. Recheck their identity before each push.
+	if s.Tree != s.verifiedTree || s.verifyTree(ctx) != nil {
 		return ErrBlocked
 	}
 	if before == expected {

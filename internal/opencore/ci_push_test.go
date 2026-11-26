@@ -52,13 +52,20 @@ func TestCIPushUsesOnlyAuditedTree(t *testing.T) {
 	target := Target{Site: "github", URL: remote, Auth: "none"}
 	put(filepath.Join(s.Dir, "public.txt"), "modified after staging")
 	if err := s.PushCI(ctx, target, ref, sha, body); err == nil {
-		t.Fatal("modified tree passed second audit")
+		t.Fatal("modified tree passed its identity check")
 	}
 	if result := git(repo, "", "ls-remote", "--heads", remote); result != "" {
 		t.Fatal("modified export created a ref")
 	}
 	put(filepath.Join(s.Dir, "public.txt"), "public")
 	if err := s.PushCI(ctx, target, ref, sha, body); err != nil {
+		t.Fatal(err)
+	}
+	other := "refs/heads/ci/" + rev[:12] + "/shard-1"
+	if err := s.PushCI(ctx, target, other, sha, body); err != nil {
+		t.Fatalf("reusing the audited snapshot for a second shard: %v", err)
+	}
+	if err := target.PruneCI(ctx, other, sha); err != nil {
 		t.Fatal(err)
 	}
 	if result := git(remote, "", "ls-tree", "--name-only", sha); result != "public.txt" {

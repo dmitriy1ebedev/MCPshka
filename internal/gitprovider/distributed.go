@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"mcpshka/internal/distributedci"
+	"mcpshka/internal/opencore"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,6 +24,7 @@ const ciJournal = "/var/lib/mcpshka/distributed-ci"
 
 type CIProvider struct {
 	public         bool
+	snapshot       *opencore.CISnapshot
 	quotaRemaining int
 	Client         *Client
 	Repo           string

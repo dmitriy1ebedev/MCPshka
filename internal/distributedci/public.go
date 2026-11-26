@@ -22,12 +22,20 @@ func LoadPublicPlan(ctx context.Context, repo, commit string) (Plan, error) {
 		return Plan{}, err
 	}
 	defer s.Close()
+	return PlanPublicSnapshot(ctx, repo, commit, s)
+}
+
+// PlanPublicSnapshot inventories an export already staged for publication.
+func PlanPublicSnapshot(ctx context.Context, repo, commit string, s *opencore.CISnapshot) (Plan, error) {
+	if s == nil || s.Manifest.Source != commit {
+		return Plan{}, ErrEvidence
+	}
 	for _, path := range []string{".github/workflows/distributed.yml", ".gitverse/workflows/distributed.yml", ".gitlab-ci.yml", ".sourcecraft/ci.yaml"} {
 		if _, err := os.Stat(filepath.Join(s.Dir, path)); err != nil {
 			return Plan{}, fmt.Errorf("HOLD: public shard workflow unavailable: %s", path)
 		}
 	}
-	if err = s.AllowInventory(); err != nil {
+	if err := s.AllowInventory(); err != nil {
 		return Plan{}, err
 	}
 	packages, counts, weights, err := inventory(ctx, s.Dir)

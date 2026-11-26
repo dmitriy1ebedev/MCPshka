@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -16,12 +15,11 @@ import (
 
 // CISnapshot keeps public Git objects isolated from the canonical repository.
 type CISnapshot struct {
-	Manifest  Manifest
-	Dir, Tree string
-	gitDir    string
-	scratch   string
-	rules     []Rule
-	fixtures  []string
+	Manifest     Manifest
+	Dir, Tree    string
+	gitDir       string
+	scratch      string
+	verifiedTree string
 }
 
 func StageCI(ctx context.Context, repo, commit string, rules []Rule) (*CISnapshot, error) {
@@ -36,7 +34,8 @@ func StageCI(ctx context.Context, repo, commit string, rules []Rule) (*CISnapsho
 	if err != nil {
 		return nil, err
 	}
-	s := &CISnapshot{scratch: scratch, Dir: filepath.Join(scratch, "export"), gitDir: filepath.Join(scratch, "objects.git"), rules: normalize(rules)}
+	s := &CISnapshot{scratch: scratch, Dir: filepath.Join(scratch, "export"), gitDir: filepath.Join(scratch, "objects.git")}
+	normalized := normalize(rules)
 	keep := false
 	defer func() {
 		if !keep {
@@ -60,7 +59,7 @@ func StageCI(ctx context.Context, repo, commit string, rules []Rule) (*CISnapsho
 		case strings.HasPrefix(line, "@@ "):
 			inHunk = true
 		case inHunk && strings.HasPrefix(line, "+"):
-			if _, changed := apply([]byte(line[1:]), s.rules); changed {
+			if _, changed := apply([]byte(line[1:]), normalized); changed {
 				return nil, ErrBlocked
 			}
 			for _, finding := range scanLine(line[1:]) {
@@ -74,12 +73,6 @@ func StageCI(ctx context.Context, repo, commit string, rules []Rule) (*CISnapsho
 	if err != nil || len(s.Manifest.Blocking) != 0 {
 		return nil, errors.New("HOLD: open core export audit failed")
 	}
-	raw, err := gitOut(ctx, repo, "show", commit+":"+ConfigPath)
-	var cfg Config
-	if err != nil || json.Unmarshal(raw, &cfg) != nil {
-		return nil, ErrBlocked
-	}
-	s.fixtures = cfg.Fixtures
 	if _, err = gitOut(ctx, scratch, "init", "--bare", "--template=", s.gitDir); err != nil {
 		return nil, err
 	}
@@ -94,20 +87,12 @@ func StageCI(ctx context.Context, repo, commit string, rules []Rule) (*CISnapsho
 	if err = s.verifyTree(ctx); err != nil {
 		return nil, err
 	}
+	s.verifiedTree = s.Tree
 	keep = true
 	return s, nil
 }
 
 func (s *CISnapshot) Close() { _ = os.RemoveAll(s.scratch) }
-
-// Audit repeats the export audit on the bytes bound to the Git tree.
-func (s *CISnapshot) Audit(ctx context.Context) error {
-	if err := s.verifyTree(ctx); err != nil {
-		return err
-	}
-	_, _, err := auditExport(s.Dir, s.rules, s.fixtures)
-	return err
-}
 
 func (s *CISnapshot) verifyTree(ctx context.Context) error {
 	raw, err := gitOut(ctx, s.gitDir, "ls-tree", "-rz", s.Tree)

@@ -45,7 +45,7 @@ func JobInput(provider, mode, commit, idempotencyKey, leaseToken, path string) (
 		// Export, audit and package inventory are local CPU work even when
 		// every test shard runs off-host. Admit this job through the heavy queue.
 		return []string{Sub, provider, mode, commit}, jobs.StartOptions{
-			HolderToken: leaseToken, Timeout: 10 * time.Minute,
+			Env: runnerJobEnv(mode), HolderToken: leaseToken, Timeout: 10 * time.Minute,
 			OutputLimitBytes: 32768, MemoryLimitBytes: 1 << 30, CPUTimeLimit: 6 * time.Minute,
 			CPUQuotaPercent: 100, ProcessLimit: 512, PrivateTemp: true, LowPriority: true,
 		}, nil
