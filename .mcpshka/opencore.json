@@ -52,7 +52,7 @@
     },
     {
       "site": "gitflic",
-      "url": "https://gitflic.ru/project/lda6994/mcpshka-core.git",
+      "url": "https://gitflic.ru/project/lda6994/mcpshka.git",
       "auth": "basic:lda6994",
       "token_file": "/var/lib/mcpshka/gitflic/token"
     }

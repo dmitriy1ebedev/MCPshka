@@ -37,8 +37,8 @@ SITES = {
     },
     "gitflic": {
         "token": Path("/var/lib/mcpshka/gitflic/token"),
-        "git": "https://gitflic.ru/project/lda6994/mcpshka.git",
-        "api": "https://api.gitflic.ru/project/lda6994/mcpshka",
+        "git": "https://gitflic.ru/project/lda6994/mcpshka-ci.git",
+        "api": "https://api.gitflic.ru/project/lda6994/mcpshka-ci",
     },
     "github": {
         "token": Path("/var/lib/mcpshka/github/api_token"),
