@@ -74,6 +74,25 @@ func TestQueueContinuesManualShip(t *testing.T) {
 	}
 }
 
+func TestQueueStopsOnArchitectureFailure(t *testing.T) {
+	item := Item{Stage: "SHIP", Commit: strings.Repeat("a", 40)}
+	w := &Watcher{Now: time.Now, Call: func(_ context.Context, name string, _ map[string]any) (map[string]any, error) {
+		switch name {
+		case "admin_session_status":
+			return map[string]any{"state": "active", "id": "session"}, nil
+		case "integration_ship":
+			return map[string]any{"stage": "ARCHLINT_FAILED", "detail": "executor exceeds its cap"}, nil
+		default:
+			t.Fatalf("unexpected release step %s", name)
+			return nil, nil
+		}
+	}}
+	w.step(context.Background(), &item)
+	if item.Stage != "FAILED" || !strings.Contains(item.Detail, "executor exceeds its cap") || item.TestPermit != "" {
+		t.Fatalf("release should stop before evidence and build: %+v", item)
+	}
+}
+
 func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 	db, err := statestore.Open(filepath.Join(t.TempDir(), "state.db"))
 	if err != nil {

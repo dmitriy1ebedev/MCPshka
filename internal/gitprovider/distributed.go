@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"mcpshka/internal/distributedci"
+	"mcpshka/internal/opencore"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,6 +24,7 @@ const ciJournal = "/var/lib/mcpshka/distributed-ci"
 
 type CIProvider struct {
 	public         bool
+	snapshot       *opencore.CISnapshot
 	quotaRemaining int
 	Client         *Client
 	Repo           string
@@ -122,6 +124,8 @@ func (c *Client) ciDo(ctx context.Context, method, path string, payload any, fir
 	req.Header.Set("Content-Type", "application/json")
 	if c.site == MosHub {
 		req.Header.Set("PRIVATE-TOKEN", token)
+	} else if c.site == GitFlic {
+		req.Header.Set("Authorization", "token "+token)
 	} else {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}

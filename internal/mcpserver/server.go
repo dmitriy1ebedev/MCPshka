@@ -226,6 +226,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerLeaseTools(registry, deps)
 	registerDeployTools(registry, deps)
 	registerCapabilityTools(registry, manager.Policy())
+	registerIntegrationShip(registry, integrations)
 	registry.validate()
 	return s, newCoreServer(registry)
 }

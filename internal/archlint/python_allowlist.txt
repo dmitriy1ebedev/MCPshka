@@ -15,8 +15,6 @@ packaging/cloud/__init__.py
 packaging/cloud/source_digest.py
 packaging/cloud/test_dispatch.py
 packaging/cloud/test_source_digest.py
-packaging/forges/extra_forge.py
-packaging/forges/test_extra_forge.py
 packaging/gitverse/snapshot_immutable.py
 packaging/gitverse/test_snapshot_immutable.py
 packaging/__init__.py

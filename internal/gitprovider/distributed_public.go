@@ -22,6 +22,15 @@ var publicCI = map[Site]struct {
 	SourceCraft: {opencore.Target{Site: "sourcecraft", URL: "https://git.sourcecraft.dev/lda6994/mcpshka.git", Auth: "bearer", TokenFile: "/var/lib/mcpshka/sourcecraft/token"}, "/repos/lda6994/mcpshka"},
 }
 
+// PublicCIProviders shares the staged, audited export across shard dispatches.
+func PublicCIProviders(repo string, plan distributedci.Plan, snapshot *opencore.CISnapshot) []distributedci.Provider {
+	out := DistributedProviders(repo, plan)
+	for _, provider := range out {
+		provider.(*CIProvider).snapshot = snapshot
+	}
+	return out
+}
+
 func (p *CIProvider) route() string {
 	if p.public {
 		return publicCI[p.Client.site].route
@@ -34,7 +43,7 @@ func (p *CIProvider) startPublic(ctx context.Context, plan distributedci.Plan, n
 	if !ok || !p.public || plan.Digest == "" || n < 0 || n >= len(plan.Shards) {
 		return distributedci.ErrEvidence
 	}
-	if err := publishPublicShard(ctx, p.Repo, p.journalDir(plan.Commit), plan, n, target.target, opencore.HostRules(ctx)); err != nil {
+	if err := publishPublicShard(ctx, p.Repo, p.journalDir(plan.Commit), plan, n, target.target, p.snapshot); err != nil {
 		return err
 	}
 	if p.Client.site != SourceCraft {
@@ -53,13 +62,8 @@ func (p *CIProvider) startPublic(ctx context.Context, plan distributedci.Plan, n
 	return nil
 }
 
-func publishPublicShard(ctx context.Context, repo, journal string, plan distributedci.Plan, n int, target opencore.Target, rules []opencore.Rule) error {
-	s, err := opencore.StageCI(ctx, repo, plan.Commit, rules)
-	if err != nil {
-		return distributedci.ErrEvidence
-	}
-	defer s.Close()
-	if s.Tree != plan.Tree || s.Manifest.Digest != plan.Digest {
+func publishPublicShard(ctx context.Context, repo, journal string, plan distributedci.Plan, n int, target opencore.Target, s *opencore.CISnapshot) error {
+	if s == nil || s.Manifest.Source != plan.Commit || s.Tree != plan.Tree || s.Manifest.Digest != plan.Digest {
 		return distributedci.ErrEvidence
 	}
 	found := false
