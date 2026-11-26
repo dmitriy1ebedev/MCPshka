@@ -315,6 +315,10 @@ func normalize(r Record, now time.Time) (Record, error) {
 // no-op; with a new body the current record is closed and superseded (the
 // bi-temporal history is kept). It returns the stored record.
 func (s *Store) Write(ctx context.Context, r Record) (Record, bool, error) {
+	return s.write(ctx, r, "", nil)
+}
+
+func (s *Store) write(ctx context.Context, r Record, guard string, checkpoint func(string) string) (Record, bool, error) {
 	r, err := normalize(r, s.now())
 	if err != nil {
 		return r, false, err
@@ -332,10 +336,21 @@ func (s *Store) Write(ctx context.Context, r Record) (Record, bool, error) {
 	if err != nil {
 		return r, false, err
 	}
-	sql := "BEGIN IMMEDIATE;\n"
+	sql := "BEGIN IMMEDIATE;\n" + guard
+	if guard != "" {
+		oldID := ""
+		if len(rows) != 0 {
+			oldID = str(rows[0], "id")
+		}
+		sql += "INSERT INTO archive_fence SELECT coalesce((SELECT id FROM mem WHERE tkey=" + lit(key) + " AND valid_to IS NULL AND origin='own' LIMIT 1),'')=" + lit(oldID) + ";\n"
+	}
 	if len(rows) == 1 {
 		old := fromRow(rows[0])
 		if old.Body == r.Body && old.Reminded == r.Reminded && sameTime(old.RemindAt, r.RemindAt) {
+			if checkpoint != nil {
+				_, err := s.exec(ctx, sql+checkpoint(old.ID)+"COMMIT;")
+				return old, false, err
+			}
 			if questions != "" {
 				err := s.SetQuestions(ctx, map[string][]string{r.Source: r.Questions})
 				old, gerr := s.Get(ctx, str(rows[0], "id"))
@@ -356,8 +371,11 @@ func (s *Store) Write(ctx context.Context, r Record) (Record, bool, error) {
 			questions = str(rows[0], "questions")
 		}
 	}
-	sql += insertSQL(r, key, packVec(vectorsAt(filepath.Dir(s.file)).Embed(vecText(r, questions)))) + "COMMIT;"
-	if _, err = s.exec(ctx, sql); err != nil {
+	sql += insertSQL(r, key, packVec(vectorsAt(filepath.Dir(s.file)).Embed(vecText(r, questions))))
+	if checkpoint != nil {
+		sql += checkpoint(r.ID)
+	}
+	if _, err = s.exec(ctx, sql+"COMMIT;"); err != nil {
 		return r, false, err
 	}
 	return r, true, nil

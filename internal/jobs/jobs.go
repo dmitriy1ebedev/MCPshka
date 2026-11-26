@@ -47,6 +47,9 @@ const (
 	Queued     State = "QUEUED"
 	Running    State = "running"
 	Done       State = "done"
+	Idle       State = "idle"
+	NoEffect   State = "no_effect"
+	Partial    State = "partial"
 	Failed     State = "failed"
 	Cancelling State = "cancelling"
 	Cancelled  State = "cancelled"
@@ -490,7 +493,7 @@ func streamOrDefault(s string) string {
 }
 
 func isTerminal(s State) bool {
-	return s == Done || s == Failed || s == Cancelled || s == TimedOut
+	return s == Done || s == Idle || s == NoEffect || s == Partial || s == Failed || s == Cancelled || s == TimedOut
 }
 
 func (m *Manager) Policy() *policy.Policy {
