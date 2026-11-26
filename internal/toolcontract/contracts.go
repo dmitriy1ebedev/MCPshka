@@ -8,7 +8,7 @@ import (
 )
 
 func SessionTool(name string) bool {
-	return strings.HasPrefix(name, "proc_") || strings.HasPrefix(name, "search_")
+	return name == "phase_checkpoint_supersede" || strings.HasPrefix(name, "proc_") || strings.HasPrefix(name, "search_")
 }
 
 type mutationContract struct {
@@ -48,6 +48,7 @@ func replayable(c mutationContract) mutationContract {
 var Contracts = map[string]mutationContract{
 	"lane":                              contract("lane_status", "lane", "idempotency_key"),
 	"phase_checkpoint_record":           contract("phase_gate", "phase_gate", "idempotency_key"),
+	"phase_checkpoint_supersede":        replayable(contract("phase_gate", "phase_gate", "idempotency_key")),
 	"project_release":                   contract("project_release_status", "project_release_status", "idempotency_key"),
 	"roadmap_close":                     contract("roadmap_next", "roadmap_next", "idempotency_key"),
 	"issue_create":                      contract("issue_list", "issue_list", "idempotency_key"),
@@ -98,6 +99,7 @@ var Contracts = map[string]mutationContract{
 	"integration_recover":               contract("integration_recovery_status", "integration_recovery_status", "idempotency_key"),
 	"integration_test_prepare":          contract("state_status", "state_status", "idempotency_key"),
 	"integration_approve":               contract("integration_status", "integration_status", "idempotency_key"),
+	"integration_import_github_main":    replayable(contract("integration_status", "integration_status", "idempotency_key")),
 	"integration_publish_main":          replayable(contract("integration_recovery_status", "integration_recovery_status", "idempotency_key")),
 	"project_work_yield":                contract("project_lease_status", "project_work_yield_status", "idempotency_key"),
 	"artifact_upload_begin":             contract("artifact_upload_status", "artifact_upload_cancel", "idempotency_key"),
