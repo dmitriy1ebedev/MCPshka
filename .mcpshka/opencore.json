@@ -49,6 +49,12 @@
       "url": "https://git.sourcecraft.dev/lda6994/mcpshka.git",
       "auth": "bearer",
       "token_file": "/var/lib/mcpshka/sourcecraft/token"
+    },
+    {
+      "site": "gitflic",
+      "url": "https://gitflic.ru/project/lda6994/mcpshka-core.git",
+      "auth": "bearer",
+      "token_file": "/var/lib/mcpshka/gitflic/token"
     }
   ],
   "overlay": "packaging/opencore/public"
