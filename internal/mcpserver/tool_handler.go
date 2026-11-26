@@ -18,7 +18,6 @@ import (
 	"mcpshka/internal/tools/autonomy"
 	"os"
 	"strings"
-	"time"
 )
 
 // ownFaceIDGrant lists irreversible tools authorized by their own per-task

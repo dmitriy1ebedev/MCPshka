@@ -20,6 +20,7 @@ var nudge = regexp.MustCompile(`(?i)^\s*(продолжай(те)?|дальше|
 
 // MeasureNudges reads the original imported inbox chunks, including distilled
 // ones. Old chunks have one timestamp and no independent project label.
+// Times compare through julianday: RFC3339Nano strings ("…00.5Z" < "…00Z") do not.
 func MeasureNudges(ctx context.Context, dir, project string, since, until time.Time) (Nudges, error) {
 	var out Nudges
 	if dir == "" {
@@ -38,7 +39,7 @@ func MeasureNudges(ctx context.Context, dir, project string, since, until time.T
 		scope = " AND id IN (SELECT source FROM mem WHERE project IN (" + lit(project) + "," + lit(filepath.Base(project)) + ") AND origin='own')"
 	}
 	const limit = 1000
-	rows, err = s.exec(ctx, "SELECT text FROM mem_inbox WHERE file LIKE 'session:%' AND at >= "+litTime(&since)+" AND at < "+litTime(&until)+scope+fmt.Sprintf(" ORDER BY at DESC,id LIMIT %d;", limit+1))
+	rows, err = s.exec(ctx, "SELECT text FROM mem_inbox WHERE file LIKE 'session:%' AND julianday(at) >= julianday("+litTime(&since)+") AND julianday(at) < julianday("+litTime(&until)+")"+scope+fmt.Sprintf(" ORDER BY at DESC,id LIMIT %d;", limit+1))
 	if err != nil {
 		return out, err
 	}
