@@ -254,7 +254,7 @@ func identity(ctx context.Context, dir string) (string, string, string, error) {
 // caller removes it.
 func materialize(ctx context.Context, repo, commit string) (string, error) {
 	var fs syscall.Statfs_t
-	const scratchRoot = "/var/tmp"
+	scratchRoot := os.TempDir() // sealed sandboxes have no writable /var/tmp
 	if syscall.Statfs(scratchRoot, &fs) != nil || fs.Bavail*uint64(fs.Bsize) < max(uint64(3<<30), fs.Blocks*uint64(fs.Bsize)/10)+(64<<20) {
 		return "", errors.New("temporary disk reserve unavailable")
 	}
