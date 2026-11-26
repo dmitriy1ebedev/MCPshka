@@ -105,6 +105,7 @@ var Contracts = map[string]mutationContract{
 	"artifact_upload_finish":            contract("artifact_upload_status", "artifact_upload_status", "idempotency_key"),
 	"artifact_upload_cancel":            contract("artifact_upload_status", "artifact_upload_status", "idempotency_key"),
 	"knowledge_write":                   contract("knowledge_health", "knowledge_health", "idempotency_key"),
+	"memory_archive":                    replayable(contract("memory_archive_status", "memory_archive", "idempotency_key")),
 	"memory_write":                      contract("state_status", "state_status", "idempotency_key"),
 	"search_reindex":                    contract("index_health", "index_health", "idempotency_key"),
 	"diag_investigation_start":          contract("diag_investigation_status", "diag_investigation_cancel", "idempotency_key"),

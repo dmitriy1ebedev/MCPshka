@@ -21,7 +21,7 @@ var additiveTools = map[string]bool{
 	"project_commit": true, "project_test": true, "project_build": true, "project_worktree": true,
 	"project_lease_acquire": true, "project_lease_heartbeat": true, "project_lease_release": true, "project_lease_resume": true,
 	"phase_checkpoint_record": true, "roadmap_close": true, "issue_create": true, "issue_update": true, "issue_accept": true,
-	"memory_write": true, "knowledge_write": true, "job_wait": true, "workflow_start": true, "mission_tick": true,
+	"memory_write": true, "memory_archive": true, "knowledge_write": true, "job_wait": true, "workflow_start": true, "mission_tick": true,
 }
 
 // OpenWorld reports a tool that reaches services outside H96.
