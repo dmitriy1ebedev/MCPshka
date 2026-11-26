@@ -14,7 +14,11 @@ import (
 func registerBrain(r *toolRegistry, stateDir string) {
 	runner := &brain.Runner{
 		Dir: filepath.Join(stateDir, "brain"),
-		LLM: func(model string) brain.LLM { return llmgateway.Shared.Sticky("brain", model) },
+		LLM: func(model string) brain.LLM {
+			return func(ctx context.Context, msgs []llmgateway.Message, funcs []llmgateway.Function) (llmgateway.Turn, error) {
+				return llmgateway.Shared.Converse(ctx, "brain", msgs, funcs, model)
+			}
+		},
 		Call: func(ctx context.Context, name string, args map[string]any) (string, error) {
 			res, err := r.invoke(ctx, ToolInvokeInput{Name: name, Arguments: args})
 			if err != nil {

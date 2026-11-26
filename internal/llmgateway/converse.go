@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -42,9 +41,6 @@ type Turn struct {
 	Text  string        `json:"text,omitempty"`
 	Call  *FunctionCall `json:"call,omitempty"`
 	Model string        `json:"model"`
-	// Substitute is the brain model of another endpoint that answered
-	// because the requested model's endpoints did not (FreeLLM 429 for 7 h).
-	Substitute string `json:"substitute,omitempty"`
 }
 
 // Converse sends one step of a function-calling dialogue to the first
@@ -80,17 +76,12 @@ func (g *Gateway) Converse(ctx context.Context, purpose string, msgs []Message, 
 	var failures []string
 	eps := brainFirst(c.endpoints())
 	if model != "" {
-		serving := g.serving(ctx, eps, model)
-		if len(serving) > 0 {
-			serving = substitutes(serving, eps)
-		}
-		eps = serving
+		eps = g.serving(ctx, eps, model)
 		if len(eps) == 0 {
 			return Turn{}, fmt.Errorf("LLM no endpoint lists model %q", model)
 		}
 	}
-	served := len(eps) - countSubstitutes(eps)
-	for i, ep := range eps {
+	for _, ep := range eps {
 		if size > ep.MaxInputBytes {
 			failures = append(failures, ep.BaseURL+": input over limit")
 			continue
@@ -109,8 +100,7 @@ func (g *Gateway) Converse(ctx context.Context, purpose string, msgs []Message, 
 		if ep.BrainModel != "" {
 			pick = ep.BrainModel
 		}
-		substitute := model != "" && i >= served
-		if model != "" && !substitute {
+		if model != "" {
 			pick = model
 		}
 		start := time.Now()
@@ -122,9 +112,6 @@ func (g *Gateway) Converse(ctx context.Context, purpose string, msgs []Message, 
 		g.journal(Send{At: start.UTC().Format(time.RFC3339), Host: hostOf(ep.BaseURL), Model: pick, Purpose: purpose + ":converse",
 			Bytes: size, Allowed: true, Status: status, MS: time.Since(start).Milliseconds()})
 		if err == nil {
-			if substitute {
-				turn.Substitute = pick
-			}
 			return turn, nil
 		}
 		failures = append(failures, pick+": "+err.Error())
@@ -132,7 +119,30 @@ func (g *Gateway) Converse(ctx context.Context, purpose string, msgs []Message, 
 			break
 		}
 	}
-	return Turn{}, fmt.Errorf("LLM no endpoint answered: %s", strings.Join(failures, "; "))
+	return Turn{}, fmt.Errorf("LLM no endpoint answered: %s%s", strings.Join(failures, "; "), otherBrains(c.endpoints(), eps))
+}
+
+// otherBrains names the brain models of endpoints this request did not try.
+// Helpers run only on the owner's request (26.11), so the gateway never
+// switches models itself: the chat's own AI decides whether to ask another.
+func otherBrains(all, tried []Config) string {
+	var names []string
+	for _, ep := range all {
+		if ep.BrainModel == "" {
+			continue
+		}
+		seen := false
+		for _, t := range tried {
+			seen = seen || t.BaseURL == ep.BaseURL
+		}
+		if !seen {
+			names = append(names, ep.BrainModel)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	return "; other configured models: " + strings.Join(names, ", ") + " (model=<name>, only if the owner asked for a helper)"
 }
 
 func (g *Gateway) converse(ctx context.Context, c Config, key, model string, msgs []Message, funcs []Function) (Turn, error) {
@@ -271,58 +281,6 @@ func brainFirst(eps []Config) []Config {
 		}
 	}
 	return out
-}
-
-// substitutes appends to the endpoints serving an explicit model the other
-// endpoints that have a brain model of their own (owner 26.11: GigaChat has
-// tens of millions of tokens while FreeLLM is rate-limited for hours).
-func substitutes(serving, all []Config) []Config {
-	out := append([]Config(nil), serving...)
-	for _, ep := range all {
-		if ep.BrainModel != "" && !containsEndpoint(serving, ep) {
-			sub := ep
-			sub.substitute = true
-			out = append(out, sub)
-		}
-	}
-	return out
-}
-
-func containsEndpoint(eps []Config, ep Config) bool {
-	for _, e := range eps {
-		if e.BaseURL == ep.BaseURL && e.Model == ep.Model {
-			return true
-		}
-	}
-	return false
-}
-
-func countSubstitutes(eps []Config) int {
-	n := 0
-	for _, ep := range eps {
-		if ep.substitute {
-			n++
-		}
-	}
-	return n
-}
-
-// Sticky is one dialogue's caller: after a substitute answered, the rest of
-// the dialogue stays on it, since function-call state belongs to a provider.
-func (g *Gateway) Sticky(purpose, model string) func(context.Context, []Message, []Function) (Turn, error) {
-	var mu sync.Mutex
-	return func(ctx context.Context, msgs []Message, funcs []Function) (Turn, error) {
-		mu.Lock()
-		m := model
-		mu.Unlock()
-		turn, err := g.Converse(ctx, purpose, msgs, funcs, m)
-		if err == nil && turn.Substitute != "" {
-			mu.Lock()
-			model = turn.Substitute
-			mu.Unlock()
-		}
-		return turn, err
-	}
 }
 
 // serving keeps the endpoints whose catalog lists model (any AI the owner

@@ -49,8 +49,7 @@ type Config struct {
 	BrainModel string `json:"brain_model,omitempty"`
 	// Fallback endpoints are tried in order when this one yields nothing
 	// (e.g. a self-hosted FreeLLMAPI first, then GigaChat). No nesting.
-	Fallback   []Config `json:"fallback,omitempty"`
-	substitute bool     // set by substitutes: asked with its own brain model
+	Fallback []Config `json:"fallback,omitempty"`
 }
 
 // Gateway is safe for concurrent use. Secrets overrides the known-secret
