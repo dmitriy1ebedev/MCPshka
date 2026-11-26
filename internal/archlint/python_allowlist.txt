@@ -5,7 +5,6 @@ docs/history/test_rootledger_reap.py
 internal/officedocs/office.py
 internal/rootbroker/codex-bridge.py
 internal/rootbroker/codex_session_client.py
-internal/runnerhub/agent.py
 packaging/ci/shard.py
 packaging/ci/test_distributed.py
 packaging/ci/test_project_distributed.py
