@@ -124,6 +124,8 @@ func (c *Client) ciDo(ctx context.Context, method, path string, payload any, fir
 	req.Header.Set("Content-Type", "application/json")
 	if c.site == MosHub {
 		req.Header.Set("PRIVATE-TOKEN", token)
+	} else if c.site == GitFlic {
+		req.Header.Set("Authorization", "token "+token)
 	} else {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
