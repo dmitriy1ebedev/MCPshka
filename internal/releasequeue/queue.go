@@ -419,7 +419,7 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 			}
 			it.ApprovalID = str(a, "id")
 			it.Detail, it.UpdatedAt = "approved in the Face ID window", now
-		case stage == "TEST_FAILED" || stage == "CI_FAILED" || stage == "TEST_LOST" || stage == "TEST_FENCE_UNVERIFIED":
+		case stage == "ARCHLINT_FAILED" || stage == "TEST_FAILED" || stage == "CI_FAILED" || stage == "TEST_LOST" || stage == "TEST_FENCE_UNVERIFIED":
 			it.move(now, "FAILED", stage+": "+str(out, "detail"))
 		default:
 			it.Detail, it.UpdatedAt = stage+": "+str(out, "detail"), now

@@ -204,7 +204,6 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 	registerToolInvoke(r)
 	registerCodeRun(r)
 	registerGatewayTools(r)
-	registerIntegrationShip(r)
 	r.catalogMu.Lock()
 	r.catalogDirty = true // hashed on first snapshot, not on every server build
 	r.catalogMu.Unlock()
