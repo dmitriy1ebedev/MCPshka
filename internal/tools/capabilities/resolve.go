@@ -172,7 +172,9 @@ func Resolve(ctx context.Context, d Deps, in ToolResolveInput) (ToolResolveResul
 			}
 			own := Words(name + " " + strings.ReplaceAll(name, "_", " ") + " " + t.Description + " " + Aliases[name] + " " + AliasesRU[name])
 			score = Score(goalWords, own, Words(d.CategoryAliases(name)))
-			if guessed && !coversParts(goalWords, own) {
+			// The parts must be in the tool's name or aliases: a description
+			// mentioning "dispatch" does not make cloud_agent_observe cloud_dispatch.
+			if guessed && !coversParts(goalWords, Words(strings.ReplaceAll(name, "_", " ")+" "+Aliases[name]+" "+AliasesRU[name])) {
 				score = 0
 			}
 			if score > 0 {
