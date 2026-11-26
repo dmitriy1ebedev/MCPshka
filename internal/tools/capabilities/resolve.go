@@ -45,6 +45,7 @@ var Aliases = map[string]string{
 	"self_heal_status":       "self healing repair status самолечение самовосстановление контейнеров история ремонтов лимиты",
 	"fs_find":                "find files search files найти файл поиск файлов",
 	"git_status":             "git status состояние гит",
+	"git_provider_push":      "git_push git push public mirror push mirror to GitVerse GitHub HTTPS опубликовать зеркало пуш гит",
 	"project_context":        "project context контекст проекта",
 	"phase_gate":             "phase gate verdict гейт фазы готовность закрыть этап roadmap",
 	"mcpshka_guide":          "guide help справка правила инструкция как работать индекс инструментов",
