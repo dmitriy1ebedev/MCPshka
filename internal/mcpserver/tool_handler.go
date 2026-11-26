@@ -96,7 +96,7 @@ func (r *toolRegistry) install(d tooldef.Def) {
 		zero := d.Zero
 		ctx = invocationContext(ctx, req)
 		if err := authorizeTool(ctx, tool); err != nil {
-			return nil, zero, err
+			return nil, zero, failure.BeforeDispatch(err)
 		}
 		if readOnly {
 			return d.Handler(ctx, req, in)
@@ -298,6 +298,9 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	}
 	replayPending := false
 	if !begin.Fresh {
+		if refused := toolcontract.ReplayCacheRefusal(begin.Entry); refused != nil {
+			return nil, nil, refused
+		}
 		_, _, state, err := readReceipt(ledgerKey, operation, fingerprint)
 		if err != nil {
 			return nil, nil, err
@@ -379,10 +382,10 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 		if begin.Fresh {
 			if discardErr := r.store.Discard(ledgerKey, operation, fingerprint); discardErr == nil {
 				phase = "rejected_no_effect"
-				return nil, nil, fmt.Errorf("before probe failed; nothing was done, the same call may be repeated: %w", err)
+				return nil, nil, failure.BeforeDispatch(fmt.Errorf("before probe failed; nothing was done, the same call may be repeated: %w", err))
 			}
 		}
-		return nil, nil, fmt.Errorf("before probe failed; request held: %w", err)
+		return nil, nil, failure.NewHold(failure.FencedUnknown, "BEFORE_PROBE_FAILED", "mcpserver.mutate", "before probe failed; request held", err)
 	}
 	// A request whose budget is already spent must not start the handler: it
 	// would fail mid-way and leave an UNKNOWN receipt (MCP-135).
@@ -410,6 +413,13 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 				held.NextSafeAction = failure.Action{Tool: "gateway_reconcile", Arguments: map[string]any{"tool": tool.Name, "key": recoveryKey}}
 				return result, out, held
 			}
+			if failure.Details(err).Code == failure.GoCacheMaintenance {
+				recorded := toolcontract.RecordCacheRefusal(r.store, ledgerKey, operation, fingerprint, err)
+				if failure.IsNoEffect(recorded) {
+					phase = "rejected_no_effect"
+				}
+				return result, out, recorded
+			}
 			if discardErr := r.store.Discard(ledgerKey, operation, fingerprint); discardErr == nil {
 				phase = "rejected_no_effect"
 			}
@@ -427,7 +437,7 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	after, err := r.evidence(ctx, tool.Name, input, output, false)
 	auditAfter = after
 	if err != nil {
-		return result, out, fmt.Errorf("after probe failed; effect UNKNOWN: %w", err)
+		return result, out, failure.NewHold(failure.FencedUnknown, "AFTER_PROBE_FAILED", "mcpserver.mutate", "after probe failed; effect UNKNOWN", err)
 	}
 	receipt := contractReceipt[any]{Output: out, Before: before, After: after}
 	if result != nil && result.IsError {
@@ -435,7 +445,7 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 		receipt.ErrorText = mcpErrorText(result)
 	}
 	if err = r.store.Complete(ledgerKey, operation, fingerprint, receipt); err != nil {
-		return result, out, fmt.Errorf("effect UNKNOWN: cannot persist receipt: %w", err)
+		return result, out, failure.NewHold(failure.FencedUnknown, "RECEIPT_WRITE_FAILED", "mcpserver.mutate", "effect UNKNOWN: cannot persist receipt", err)
 	}
 	phase = "completed"
 	if result == nil {
