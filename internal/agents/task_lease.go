@@ -46,6 +46,31 @@ type taskDiagnosticError struct {
 func (e *taskDiagnosticError) Error() string { return e.text }
 func (e *taskDiagnosticError) Unwrap() error { return e.cause }
 
+// releaseWait bounds how long a finished attempt waits for its own pending
+// job (a test it started) before giving the lease back.
+var releaseWait, releasePoll = 30 * time.Minute, 20 * time.Second
+
+// releaseWhenIdle: 26.11 two Codex tasks hit their quota while their own
+// tests were queued; Release answered PROJECT_BUSY (nothing written) and the
+// tasks became UNKNOWN instead of quota-ended. A no-effect refusal is
+// repeated with the same key until the job ends or the bound passes.
+func releaseWhenIdle(ctx context.Context, lease TaskLease, path, token, key string) error {
+	deadline := time.Now().Add(releaseWait)
+	for {
+		c, cancel := context.WithTimeout(ctx, 45*time.Second)
+		err := lease.Release(c, path, token, key)
+		cancel()
+		if err == nil || !failure.IsNoEffect(err) || time.Now().After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(releasePoll):
+		}
+	}
+}
+
 // heartbeatMisses consecutive transient heartbeat failures stop an attempt.
 const heartbeatMisses = 5
 
@@ -98,9 +123,7 @@ func RunWithTaskLease(ctx context.Context, agent, path, prompt, report string, l
 			resultErr = errors.Join(errAttemptUnknown, resultErr, err)
 			return
 		}
-		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
-		defer cancel()
-		if err := lease.Release(releaseCtx, path, token, checkpoint.ReleaseKey); err != nil {
+		if err := releaseWhenIdle(context.WithoutCancel(ctx), lease, path, token, checkpoint.ReleaseKey); err != nil {
 			resultErr = errors.Join(errAttemptUnknown, resultErr, err, save("unknown"))
 			return
 		}
