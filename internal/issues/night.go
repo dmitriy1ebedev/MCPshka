@@ -37,6 +37,7 @@ var nightOrder = []string{NightGone, NightAwaitAccept, NightAgentDone, NightStil
 
 // NightInput is what the review sees of the live host.
 type NightInput struct {
+	Autonomy string
 	Now      time.Time
 	Findings []Finding                // this pass of host_triage, any severity
 	Prod     string                   // installed MCPshka version
@@ -50,9 +51,10 @@ type NightCard struct {
 }
 
 type NightReport struct {
-	At    time.Time   `json:"at"`
-	Prod  string      `json:"prod"`
-	Cards []NightCard `json:"cards"`
+	Autonomy string      `json:"autonomy,omitempty"`
+	At       time.Time   `json:"at"`
+	Prod     string      `json:"prod"`
+	Cards    []NightCard `json:"cards"`
 }
 
 // versionLess compares 0.N.M versions; unparsable is never less.
@@ -114,7 +116,7 @@ func (s *Store) NightReview(in NightInput) (NightReport, error) {
 		return NightReport{}, err
 	}
 	day := in.Now.Format("02.01")
-	rep := NightReport{At: in.Now.UTC(), Prod: in.Prod}
+	rep := NightReport{At: in.Now.UTC(), Prod: in.Prod, Autonomy: in.Autonomy}
 	for _, sum := range list {
 		i, err := s.Get(sum.ID)
 		if err != nil {
@@ -189,6 +191,9 @@ func NightBrief(r NightReport, now time.Time) string {
 	line := fmt.Sprintf("Ночной разбор %s: карточек %d", r.At.Local().Format("02.01 15:04"), len(r.Cards))
 	if len(parts) > 0 {
 		line += " · " + strings.Join(parts, " · ")
+	}
+	if r.Autonomy != "" {
+		line += "\n" + r.Autonomy
 	}
 	return line
 }

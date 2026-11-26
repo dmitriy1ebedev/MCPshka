@@ -38,6 +38,7 @@ import (
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/toolcontract"
 	"mcpshka/internal/tooldef"
+	"mcpshka/internal/tools/autonomy"
 	"mcpshka/internal/tools/processtools"
 	"mcpshka/internal/toolstats"
 	"mcpshka/internal/trafficcompat"
@@ -119,6 +120,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerGitProviderTools(registry)
 	registerGitProviderPush(registry, manager)
 	registerToolUsage(registry, manager.Database())
+	autonomy.Register(registry.install, manager)
 	registerSalvageTool(registry, git)
 	registerHostRebootPlan(registry, manager)
 	registerRoadmapTools(registry, manager)
