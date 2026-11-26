@@ -234,6 +234,11 @@ func Evaluate(git *gitops.Service, manager *jobs.Manager, in PhaseGateInput) (Ph
 			testsPassed, local = state == "PASS", &PhaseGateCheck{Name: "sealed_test", Status: state, Detail: detail}
 		}
 	}
+	if local.Status == "MISSING" {
+		// 26.11 go2rtc: a PASS of project_test with eight packages was taken
+		// for the full test; only the profile run seals the exact HEAD.
+		local.Detail += "; a targeted project_test (packages/run) never seals: run project_test path=" + st.Root + " without packages on the committed HEAD " + head[:12]
+	}
 	add(*local)
 	if pass, detail, ok := memory.Gate(manager.StateDir(), st.Root); ok { // 0.11.3 item 1
 		add(PhaseGateCheck{Name: "memory_exam", Status: map[bool]string{true: "PASS", false: "FAIL"}[pass], Detail: detail})
