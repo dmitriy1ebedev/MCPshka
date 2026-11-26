@@ -22,6 +22,8 @@ import (
 	"mcpshka/internal/selfheal"
 	"mcpshka/internal/statestore"
 	"mcpshka/internal/systemdsvc"
+	"mcpshka/internal/tools/autonomy"
+	"mcpshka/internal/workmetrics"
 )
 
 // ShipOnStart enables issue background checks only in the HTTP server.
@@ -88,12 +90,12 @@ func (svc *Service) StartSentinel(docker *dockerops.Service, services *systemdsv
 		if manager != nil {
 			db = manager.Database()
 		}
-		go svc.nightLoop(probe, db)
+		go svc.nightLoop(probe, db, autonomy.Sources(manager))
 	})
 }
 
 // nightLoop runs the night review (P29.N1) once per night on a quiet host.
-func (svc *Service) nightLoop(probe func() []issues.Finding, db *statestore.DB) {
+func (svc *Service) nightLoop(probe func() []issues.Finding, db *statestore.DB, sources workmetrics.Sources) {
 	for {
 		time.Sleep(10 * time.Minute)
 		if svc.FixesNight != nil {
@@ -105,8 +107,12 @@ func (svc *Service) nightLoop(probe func() []issues.Finding, db *statestore.DB) 
 		if !issues.NightDue(time.Now(), last, loadPerCPU()) {
 			continue
 		}
+		findings := probe()
 		now := time.Now()
-		rep, err := svc.Store().NightReview(issues.NightInput{Now: now, Findings: probe(), Prod: svc.deps.Version, Agent: agentState})
+		ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+		metrics := sources.Measure(ctx, workmetrics.Period{Since: now.Add(-24 * time.Hour), Until: now, StuckSeconds: int(workmetrics.StuckAfter / time.Second)}, now)
+		cancel()
+		rep, err := svc.Store().NightReview(issues.NightInput{Now: now, Findings: findings, Prod: svc.deps.Version, Agent: agentState, Autonomy: metrics.Brief()})
 		fmt.Fprintf(os.Stderr, "issue night review: %s, %d cards, %s: %v\n", rep.State, rep.Processed, rep.Blocker, err)
 		if err := runoutcome.Record(db, "issue-night", now.UTC().Format(time.RFC3339Nano), rep.Result, now); err != nil {
 			fmt.Fprintf(os.Stderr, "issue night outcome: %.200v\n", err)

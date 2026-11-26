@@ -15,7 +15,7 @@ import (
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/toolcontract"
 	"mcpshka/internal/tooldef"
-	"mcpshka/internal/toolstats"
+	"mcpshka/internal/tools/autonomy"
 	"os"
 	"strings"
 	"time"
@@ -117,15 +117,7 @@ func (r *toolRegistry) install(d tooldef.Def) {
 		return result, value, err
 	}
 	wrapped = classifyHandler(wrapped)
-	timed := wrapped
-	wrapped = func(ctx context.Context, req *mcp.CallToolRequest, in any) (*mcp.CallToolResult, any, error) {
-		finishHTTPTool := toolstats.BeginHTTPTool(ctx)
-		defer finishHTTPTool()
-		start := time.Now()
-		res, out, err := timed(ctx, req, in)
-		toolstats.Default.Record(tool.Name, routeOf(ctx), start, time.Since(start), err != nil || res != nil && res.IsError)
-		return res, out, err
-	}
+	wrapped = autonomy.Track(r.audit, tool.Name, routeOf, wrapped)
 	if r.invokers == nil {
 		r.invokers = map[string]toolInvoker{}
 	}
@@ -365,11 +357,12 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	phase := "UNKNOWN"
 	var auditBefore, auditAfter contractEvidence
 	if r.audit != nil {
-		if err = r.audit.Log(audit.Event{Type: "mutation_contract", Result: "started", Details: map[string]any{"tool": tool.Name, "key_sha256": hex.EncodeToString(sum[:]), "fingerprint": fingerprint}}); err != nil {
+		project := autonomy.MutationProject(input)
+		if err = r.audit.Log(audit.Event{Type: "mutation_contract", Workdir: project, Result: "started", Details: map[string]any{"tool": tool.Name, "key_sha256": hex.EncodeToString(sum[:]), "receipt_key_sha256": begin.Entry.KeyHash, "fingerprint": fingerprint}}); err != nil {
 			return nil, nil, r.store.RejectBeforeAudit(ledgerKey, begin, err)
 		}
 		defer func() {
-			_ = r.audit.Log(audit.Event{Type: "mutation_contract", Result: phase, Details: map[string]any{"tool": tool.Name, "key_sha256": hex.EncodeToString(sum[:]), "before": auditBefore, "after": auditAfter}})
+			_ = r.audit.Log(audit.Event{Type: "mutation_contract", Workdir: project, Result: phase, Details: map[string]any{"tool": tool.Name, "key_sha256": hex.EncodeToString(sum[:]), "receipt_key_sha256": begin.Entry.KeyHash, "before": auditBefore, "after": auditAfter}})
 		}()
 	}
 	before, err := r.evidence(ctx, tool.Name, input, nil, true)
