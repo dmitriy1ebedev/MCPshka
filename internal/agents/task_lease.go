@@ -46,6 +46,9 @@ type taskDiagnosticError struct {
 func (e *taskDiagnosticError) Error() string { return e.text }
 func (e *taskDiagnosticError) Unwrap() error { return e.cause }
 
+// heartbeatMisses consecutive transient heartbeat failures stop an attempt.
+const heartbeatMisses = 5
+
 // attemptGone proves the attempt unit ended; a variable for tests.
 var attemptGone = attemptEnded
 
@@ -116,17 +119,27 @@ func RunWithTaskLease(ctx context.Context, agent, path, prompt, report string, l
 		defer close(beatDone)
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
+		misses := 0
 		for n := 1; ; n++ {
 			select {
 			case <-beat.Done():
 				return
 			case <-ticker.C:
-				if err := lease.Heartbeat(beat, path, token, fmt.Sprintf("agent-task-%s-beat-%d", task.id, n)); err != nil {
-					if beat.Err() == nil {
-						stopAttempt(errors.Join(errAttemptUnknown, err))
-					}
-					return
-				}
+			}
+			err := lease.Heartbeat(beat, path, token, fmt.Sprintf("agent-task-%s-beat-%d", task.id, n))
+			if beat.Err() != nil {
+				return
+			}
+			if err == nil {
+				misses = 0
+				continue
+			}
+			// MCP-288: a missed beat under memory pressure or a busy broker
+			// is not a lost lease, which outlives many minutes of silence.
+			// Only a verified refusal or a run of misses ends the attempt.
+			if misses++; failure.IsNoEffect(err) || misses >= heartbeatMisses {
+				stopAttempt(errors.Join(errAttemptUnknown, err))
+				return
 			}
 		}
 	}()

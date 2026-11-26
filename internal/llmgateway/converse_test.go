@@ -78,3 +78,39 @@ func TestConfiguredRouterModelIsServed(t *testing.T) {
 		t.Fatal("a model no endpoint lists or configures must be refused")
 	}
 }
+
+// 26.11: brain_ask model=gpt-oss-120b failed with FreeLLM 429 (reset ~7 h)
+// while GigaChat had tens of millions of tokens; the brain endpoint answers
+// as a named substitute and the dialogue stays on it.
+func TestExplicitModelFallsBackToBrainSubstitute(t *testing.T) {
+	var freeHits, gigaHits int
+	free := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		freeHits++
+		http.Error(w, `{"error":{"code":"rate_limit_exceeded"}}`, http.StatusTooManyRequests)
+	}))
+	defer free.Close()
+	var asked string
+	giga := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gigaHits++
+		var body map[string]any
+		json.NewDecoder(r.Body).Decode(&body)
+		asked, _ = body["model"].(string)
+		w.Write([]byte(`{"model":"GigaChat-2-Max","choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer giga.Close()
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "llm.json")
+	raw, _ := json.Marshal(map[string]any{"base_url": free.URL + "/v1", "model": "gpt-oss-120b",
+		"fallback": []any{map[string]any{"base_url": giga.URL + "/v1", "model": "GigaChat-2", "dialect": "gigachat", "brain_model": "GigaChat-2-Max"}}})
+	os.WriteFile(cfg, raw, 0600)
+	g := &Gateway{ConfigPath: cfg, JournalPath: filepath.Join(dir, "j"), Secrets: func() []string { return nil }}
+	ask := g.Sticky("brain", "gpt-oss-120b")
+	turn, err := ask(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil)
+	if err != nil || turn.Text != "ok" || turn.Substitute != "GigaChat-2-Max" || asked != "GigaChat-2-Max" {
+		t.Fatalf("%+v %v asked=%q", turn, err, asked)
+	}
+	before := freeHits
+	if _, err := ask(context.Background(), []Message{{Role: "user", Content: "hi"}}, nil); err != nil || freeHits != before || gigaHits != 2 {
+		t.Fatal("the dialogue must stay on its substitute", err, freeHits, gigaHits)
+	}
+}
