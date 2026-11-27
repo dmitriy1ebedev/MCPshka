@@ -25,7 +25,7 @@ import (
 
 type Input struct {
 	Script         string `json:"script" jsonschema:"JavaScript body; return the result. mcp.call(name, args) returns the tool's output object or throws; mcp.all([[name, args], ...]) runs calls in parallel and returns [{ok, value} | {ok:false, error}]; mcp.mutate(name, args) runs one mutating tool only with its idempotency_key (else POLICY_DENIED; UNKNOWN → same call, same key); store.set(key, v)/store.get(key)/store.keys() keep values between code_run calls (2 h); llm.models(), llm.ask(question, data, {model, timeout_seconds, budget_seconds}) and llm.compare(question, data, {count:3}) return background jobs: job_wait then job_output; llm.scope(card, project, root) checks repository scope; console.log(...) is kept. A result over 64 KiB is saved as store 'spill:N' with a preview. Example: const s = mcp.call('git_status', {path: '/root/repos/lane'}); return s.branch"`
-	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"1..600, default 20; LLM calls return background jobs"`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"1..600, default 20; runs taking over 2 s return a background job"`
 	MaxCalls       int    `json:"max_calls,omitempty" jsonschema:"1..50 tool calls, default 50"`
 	Async          bool   `json:"async,omitempty" jsonschema:"Run as a background job that survives the chat (CI wait + logs, up to timeout_seconds): returns {job}; job_wait then job_output give the usual result"`
 }
@@ -73,8 +73,9 @@ type Host struct {
 }
 
 const (
-	parallel     = 6
-	previewBytes = 4 << 10
+	defaultTimeoutSeconds = 20
+	parallel              = 6
+	previewBytes          = 4 << 10
 )
 
 const (
@@ -99,7 +100,7 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 	if strings.TrimSpace(in.Script) == "" || len(in.Script) > maxScript {
 		return out, fmt.Errorf("script must be 1..%d bytes", maxScript)
 	}
-	timeout := time.Duration(clamp(in.TimeoutSeconds, 1, 600, 20)) * time.Second
+	timeout := time.Duration(clamp(in.TimeoutSeconds, 1, 600, defaultTimeoutSeconds)) * time.Second
 	maxCalls := clamp(in.MaxCalls, 1, 50, 50) // 26.11: a 15-file check hit the old default 20
 	wait := time.NewTimer(slotWait)
 	defer wait.Stop()

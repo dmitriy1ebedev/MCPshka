@@ -189,6 +189,7 @@ type Output struct {
 
 type Manager struct {
 	llmStarting         bool
+	codeRunning         int
 	heavyQueue          heavyqueue.Queue
 	cacheMaintenance    bool
 	external            ExternalRuntime
