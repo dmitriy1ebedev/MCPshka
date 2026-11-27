@@ -28,7 +28,6 @@ func TestGrantWindowWarnsThenEnds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
 	now := time.Date(2026, 11, 27, 8, 0, 0, 0, time.UTC)
 	c := AdminChallenge{ID: "fc7cc86404466b5090e028f09676952b", Owner: "openai-tunnel", ExpiresAt: now.Add(5 * time.Minute)}
 	if err := TrackAdmin(db, c.ID, c.Owner, c.ExpiresAt); err != nil {

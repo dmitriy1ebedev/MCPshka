@@ -2,7 +2,6 @@ package mcpserver
 
 import (
 	"context"
-	"path/filepath"
 	"time"
 
 	"mcpshka/internal/agents"
@@ -16,9 +15,6 @@ import (
 	"mcpshka/internal/rootbroker"
 	"mcpshka/internal/webpush"
 )
-
-// pushDir holds the VAPID key and the owner's PWA subscriptions.
-func pushDir(m *jobs.Manager) string { return filepath.Join(filepath.Dir(m.StateDir()), "webpush") }
 
 // registerReleaseQueue starts the one production autorelease watcher.
 func registerReleaseQueue(r *toolRegistry, m *jobs.Manager, git *gitops.Service) {
@@ -41,13 +37,9 @@ func registerReleaseQueue(r *toolRegistry, m *jobs.Manager, git *gitops.Service)
 		}
 		w.Grants = func(ctx context.Context, c notify.AdminChallenge) (string, time.Time, error) {
 			out, err := runAdminSession[rootbroker.AdminSessionView](ctx, "status", c.ID, c.Owner)
-			if err != nil || out.GrantExpiresAt == nil {
-				return out.State, time.Time{}, err
-			}
-			return out.State, *out.GrantExpiresAt, nil
+			return out.State, out.GrantEnd(), err
 		}
-		origin, _ := ownerweb.OriginConfigured()
-		w.Sender = webpush.Sender{Store: webpush.Shared(pushDir(m)), Subject: origin}
+		w.Sender = webpush.Sender{Store: webpush.Shared(webpush.Dir(m.StateDir())), Subject: ownerweb.PushSubject()}
 		w.Tidy = func(_ context.Context, branch string) []string { return tidyRelease(r, git, branch) }
 		go w.Run()
 	}

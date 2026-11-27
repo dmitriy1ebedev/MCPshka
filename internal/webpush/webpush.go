@@ -65,6 +65,9 @@ func Shared(dir string) *Store {
 	return shared
 }
 
+// Dir is the private directory next to the server state.
+func Dir(stateDir string) string { return filepath.Join(filepath.Dir(stateDir), "webpush") }
+
 func Open(dir string) *Store {
 	return &Store{dir: dir, client: &http.Client{Timeout: 10 * time.Second}, now: time.Now}
 }

@@ -89,6 +89,12 @@ func icon(size int) []byte {
 	return icons[size]
 }
 
+// PushSubject is the VAPID "sub": the portal origin.
+func PushSubject() string {
+	origin, _ := OriginConfigured()
+	return origin
+}
+
 func pwaStatic(body, ctype, csp string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !portalGuard(w, r) {

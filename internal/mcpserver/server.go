@@ -291,7 +291,7 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 	// static bearer tokens. A missing origin disables the listener entirely.
 	ownerweb.ContinueApproval, ownerweb.IssuesAPI, ownerweb.IssuesPage = approvedtask.ContinuePortal, issuesAPI, issuesPage
 	ownerweb.MemoryDir, ownerweb.Plugins = manager.StateDir(), pluginHub
-	ownerweb.PushStore = webpush.Shared(pushDir(manager))
+	ownerweb.PushStore = webpush.Shared(webpush.Dir(manager.StateDir()))
 	connector, err := ownerweb.NewOAuthServer(manager.Database(), authenticator, mcpHandler)
 	if err != nil {
 		return fmt.Errorf("OAuth connector setup: %w", err)
