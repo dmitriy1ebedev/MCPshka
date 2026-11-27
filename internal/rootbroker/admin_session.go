@@ -52,14 +52,6 @@ type AdminSessionView struct {
 	AgentConsent       *AgentConsent `json:"agent_consent,omitempty"`
 }
 
-// GrantEnd is the end of the granted window, zero when there is none.
-func (v AdminSessionView) GrantEnd() time.Time {
-	if v.GrantExpiresAt == nil {
-		return time.Time{}
-	}
-	return *v.GrantExpiresAt
-}
-
 func validateAdminSession(p AdminSession, now time.Time) error {
 	issued, err := time.Parse(time.RFC3339Nano, p.AuthorizedAt)
 	if p.Schema != AdminSessionSchema || p.Policy != AdminSessionPolicy || !validHex(p.ID, 32) || !safeOwner(p.Owner) || p.Owner == "local-stdio" || p.AuthMethod != "webauthn" || p.Generation <= 0 || p.Generation >= 1<<53 || err != nil || issued.IsZero() || issued.After(now) || (p.State != "active" && p.State != "revoked" && p.State != "closed" && p.State != "expired") {
