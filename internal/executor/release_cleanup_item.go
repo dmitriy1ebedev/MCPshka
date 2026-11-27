@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"mcpshka/internal/releasecleanup"
@@ -111,8 +112,72 @@ func (c *Controller) removeReleaseCleanupItem(ctx context.Context, item ReleaseC
 			return releasecleanup.Remove(ctx, item.Path)
 		})
 	}
+	if item.permit != nil && strings.HasSuffix(item.Path, ".lock") && item.authority != "" {
+		lock, err := releasecleanup.PermitLock(item.authority, item.permit.Pin.PermitID, item.uid, false)
+		if err != nil || lock == nil {
+			return err
+		}
+		defer lock.Close()
+		info, err := lock.Stat()
+		if err != nil || !os.SameFile(item.identity, info) {
+			return errors.New("permit lock identity changed")
+		}
+	}
 	if err := c.revalidateCleanupItem(ctx, item); err != nil {
 		return err
 	}
 	return releasecleanup.Remove(ctx, item.Path)
+}
+
+// Scratch can outlive a stopped worker. Keep held, live and release-related
+// data; orphan cleanup uses the same evidence and lock checks as workspaces.
+func (c *Controller) planPermitRemainders(ctx context.Context, plan *ReleaseCleanupPlan, layout cleanupLayout, snapshots map[string]Snapshot, keep, trees, images, installed map[string]bool, current *cleanupUpgrade, add func(string, bool, string)) error {
+	scratch := filepath.Join(layout.authority, "scratch")
+	entries, err := os.ReadDir(scratch)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, entry := range entries {
+		id := entry.Name()
+		if !entry.IsDir() || !idPattern.MatchString(id) || keep[id] {
+			continue
+		}
+		path := filepath.Join(scratch, id)
+		info, err := entry.Info()
+		if err != nil || time.Since(info.ModTime()) < 24*time.Hour {
+			continue
+		}
+		s, known := snapshots[id]
+		switch {
+		case known && s.State == "FENCED":
+			add(path, true, "fenced sandbox scratch older than 24h outside retained releases")
+		case !known && c.orphanCleanupSafe(ctx, layout, id, path, trees, images, installed, current):
+			before := len(plan.Items)
+			add(path, true, "orphan sandbox scratch older than 24h with free lock")
+			if len(plan.Items) > before {
+				item := &plan.Items[before]
+				item.orphanID, item.orphanRoot, item.authority, item.uid = id, path, layout.authority, layout.uid
+			}
+		}
+	}
+	for id, s := range snapshots {
+		if s.State != "FENCED" || keep[id] {
+			continue
+		}
+		path := filepath.Join(layout.authority, id+".lock")
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || time.Since(info.ModTime()) < 24*time.Hour {
+			continue
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || st.Uid != layout.uid || st.Nlink != 1 || info.Mode().Perm()&0077 != 0 {
+			continue
+		}
+		before := len(plan.Items)
+		add(path, true, "fenced permit lock older than 24h outside retained releases")
+		if len(plan.Items) > before {
+			plan.Items[before].authority, plan.Items[before].uid = layout.authority, layout.uid
+		}
+	}
+	return nil
 }
