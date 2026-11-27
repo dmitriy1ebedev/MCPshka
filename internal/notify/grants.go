@@ -23,8 +23,8 @@ func rememberGrant(db *statestore.DB, c AdminChallenge) error {
 	return db.Put(grantPrefix+c.ID+".json", raw)
 }
 
-// GrantProbe reads a session's state and grant end (zero when unknown).
-type GrantProbe func(context.Context, AdminChallenge) (string, time.Time, error)
+// GrantProbe reads a session's state and grant end (nil when unknown).
+type GrantProbe func(context.Context, AdminChallenge) (string, *time.Time, error)
 
 // ObserveGrants turns the end of a Face ID window into owner events: a warning
 // GrantWarn before it ends and a BLOCKED event once it has ended, so the
@@ -55,9 +55,13 @@ func ObserveGrants(ctx context.Context, db *statestore.DB, probe GrantProbe, now
 		return err
 	}
 	for _, g := range all {
-		state, expires, err := probe(ctx, g.c)
+		state, end, err := probe(ctx, g.c)
 		if err != nil {
 			continue // unknown is not "fine" and not "expired": look again next tick
+		}
+		var expires time.Time
+		if end != nil {
+			expires = *end
 		}
 		soon := Event{Key: "face-id-window/" + g.c.Owner + "/soon", Severity: "WARNING", Source: "face_id", NextSafeAction: "admin_session_prepare"}
 		ended := Event{Key: "face-id-window/" + g.c.Owner + "/ended", Severity: "BLOCKED", Source: "face_id", NextSafeAction: "admin_session_prepare"}

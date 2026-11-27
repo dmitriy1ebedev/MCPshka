@@ -38,7 +38,7 @@ func TestGrantWindowWarnsThenEnds(t *testing.T) {
 	if err := PollChallenges(context.Background(), db, func(context.Context, AdminChallenge) (string, error) { return state, nil }, now); err != nil {
 		t.Fatal(err)
 	}
-	probe := func(context.Context, AdminChallenge) (string, time.Time, error) { return state, expires, nil }
+	probe := func(context.Context, AdminChallenge) (string, *time.Time, error) { return state, &expires, nil }
 	if err := ObserveGrants(context.Background(), db, probe, now); err != nil {
 		t.Fatal(err)
 	}
