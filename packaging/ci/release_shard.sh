@@ -34,6 +34,13 @@ fi
   echo "::error::Git 2.44+ unavailable after verified bootstrap"; exit 1; }
 id ci >/dev/null 2>&1 || useradd --create-home --uid 10001 ci
 chown -R ci:ci "$GITHUB_WORKSPACE"
+# Newer runner images (Ubuntu 26.04) keep /home/runner 0750: user ci could
+# not reach go.mod and Go reported "no modules specified". The VM is
+# disposable, so open only traversal (o+x) on the workspace ancestors.
+d="$GITHUB_WORKSPACE"
+while [ "$d" != / ]; do d=$(dirname "$d"); chmod o+x "$d"; done
+runuser -u ci -- test -r "$GITHUB_WORKSPACE/go.mod" || {
+  echo "CI infrastructure: workspace not readable by user ci"; exit 2; }
 gobin="$(dirname "$(command -v go)")"
 as_ci() { runuser -u ci -- env -i PATH="$gobin:/usr/bin:/bin" HOME=/home/ci LANG=C \
   GOCACHE=/home/ci/.cache/go-build GOMODCACHE=/home/ci/go/pkg/mod GOFLAGS=-mod=readonly "$@"; }
