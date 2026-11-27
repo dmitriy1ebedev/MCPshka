@@ -61,7 +61,12 @@ func PollChallenges(ctx context.Context, db *statestore.DB, probe func(context.C
 			}
 			switch state {
 			case "pending":
-			case "active", "expired", "revoked", "closed":
+			case "active":
+				pending = false
+				if err := rememberGrant(db, c); err != nil {
+					return err
+				}
+			case "expired", "revoked", "closed":
 				pending = false
 			default:
 				return nil

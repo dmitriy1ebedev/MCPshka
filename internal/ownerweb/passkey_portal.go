@@ -248,6 +248,7 @@ func PasskeyOnlyHandler(connector *OAuthServer) http.Handler {
 	registerStorageConnectRoutes(mux)
 	registerConnectionsRoutes(mux)
 	registerRunnerRoutes(mux)
+	registerPWARoutes(mux)
 	if connector != nil {
 		connector.register(mux)
 	}

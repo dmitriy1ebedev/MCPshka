@@ -267,6 +267,7 @@ func Load(ctx context.Context, db *statestore.DB) ([]Item, error) {
 type Watcher struct {
 	ProviderAuth func(context.Context, time.Time) []agents.ProviderHealth
 	Challenges   func(context.Context, notify.AdminChallenge) (string, error)
+	Grants       notify.GrantProbe
 	Sender       notify.Sender
 	DB           *statestore.DB
 	Memory       memory.Opener
@@ -309,6 +310,7 @@ func (w *Watcher) Tick(ctx context.Context) {
 		}
 		_ = notify.ObserveBackups(ctx, w.DB, w.Now())
 		_ = notify.PollChallenges(ctx, w.DB, w.Challenges, w.Now())
+		_ = notify.ObserveGrants(ctx, w.DB, w.Grants, w.Now())
 		_ = notify.DeliverPending(ctx, w.DB, w.Sender, w.Now())
 	}
 	items, err := Load(ctx, w.DB)
