@@ -101,7 +101,7 @@ func recipePrepareServiceArgs(args []string) (string, []string, error) {
 	command := []string{"--unit=" + unit, "--no-block", "--quiet",
 		"--property=StandardOutput=null", "--property=StandardError=journal", "--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
 		// Preparation has its own bounded lifetime, outside the broker RPC.
-		"--property=RuntimeMaxSec=" + strconv.Itoa(int(budget.PhaseMax(RecipePrepareDefault)/time.Second)+5) + "s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=256M", "--property=CPUQuota=100%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=134217728",
+		"--property=RuntimeMaxSec=" + strconv.Itoa(int(budget.PhaseMax(recipecontract.RecipePrepareBudget(len(args) > 5))/time.Second)+5) + "s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=256M", "--property=CPUQuota=100%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=134217728",
 		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=PrivateNetwork=yes",
 		// Optional read-only module cache, just like the module gate.
 		"--property=ProtectSystem=strict", "--property=TemporaryFileSystem=/root:mode=0711 /home /run/user", "--property=BindReadOnlyPaths=/root/repos -" + executor.ModuleCacheRoot, "--property=ReadWritePaths=" + executor.AuthorityRoot,
@@ -373,7 +373,7 @@ func RunRecipePrepareWorker(args []string) ([]byte, error) {
 	if err != nil || resolved != args[2] {
 		return nil, executor.Hold(failure.PolicyDenied, "RECIPE_PATH_ALIASED", "rootbroker.RunRecipePrepareWorker", "recipe repository path is aliased or unavailable", err)
 	}
-	limit := budget.Phase(RecipePrepareDefault)
+	limit := budget.Phase(recipecontract.RecipePrepareBudget(len(args) > 5))
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	m, err := prepareRecipeWorker(ctx, args)
