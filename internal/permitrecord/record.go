@@ -10,6 +10,7 @@ import (
 
 const AuthorityRoot = "/var/lib/mcpshka-executor"
 const Prefix = "executor/permits/"
+const ScanLimit = 512
 
 var idPattern = regexp.MustCompile("^[0-9a-f]{32}$")
 

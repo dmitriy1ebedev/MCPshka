@@ -1,0 +1,186 @@
+package stalepermit
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"regexp"
+	"sort"
+	"time"
+
+	"mcpshka/internal/failure"
+	"mcpshka/internal/permitrecord"
+	"mcpshka/internal/statestore"
+)
+
+const maxStalePermits = 32
+
+var digestPattern = regexp.MustCompile("^[0-9a-f]{64}$")
+
+type Entry struct {
+	Pin          permitrecord.Pin `json:"pin"`
+	RecordSHA256 string           `json:"record_sha256"`
+}
+type Plan struct {
+	Permits []Entry `json:"permits"`
+}
+type PreviewResult struct {
+	Plan    Plan `json:"plan"`
+	Skipped int  `json:"skipped"`
+}
+type Result struct {
+	Reconciled int `json:"reconciled"`
+}
+type stalePermitAudit struct {
+	Entry         Entry     `json:"entry"`
+	Before        []byte    `json:"before"`
+	Authorization string    `json:"authorization"`
+	ReconciledAt  time.Time `json:"reconciled_at"`
+	AfterSHA256   string    `json:"after_sha256"`
+}
+
+func recordHash(raw []byte) string { sum := sha256.Sum256(raw); return hex.EncodeToString(sum[:]) }
+func staleAuditKey(p Entry) string {
+	return "executor/stale-permit-audit/" + p.Pin.PermitID + "-" + p.RecordSHA256 + ".json"
+}
+
+func ValidPlan(p Plan) bool {
+	if len(p.Permits) == 0 || len(p.Permits) > maxStalePermits {
+		return false
+	}
+	previous := ""
+	for _, entry := range p.Permits {
+		if !permitrecord.ValidPin(entry.Pin) || entry.Pin.PermitID <= previous || !digestPattern.MatchString(entry.RecordSHA256) {
+			return false
+		}
+		previous = entry.Pin.PermitID
+	}
+	return true
+}
+
+// ReadRecord reads the authoritative permit and validates its generation binding.
+type ReadRecord func(context.Context, permitrecord.Pin) (permitrecord.Snapshot, []byte, error)
+
+// Proof checks whether the recorded permit can be safely fenced.
+type Proof func(context.Context, permitrecord.Snapshot, time.Time) error
+
+func Preview(ctx context.Context, db *statestore.DB, read ReadRecord, now time.Time, proof Proof) (PreviewResult, error) {
+	out := PreviewResult{Plan: Plan{Permits: []Entry{}}}
+	if db == nil || read == nil || proof == nil {
+		return out, failure.ErrHold
+	}
+	// One paged scan filters terminal history; only live candidates pay the
+	// authoritative per-record read (two sqlite3 starts each for root).
+	var pins []permitrecord.Pin
+	seen := 0
+	err := db.ScanContext(ctx, permitrecord.Prefix, func(k string, raw []byte) error {
+		if seen++; seen > permitrecord.ScanLimit {
+			return failure.ErrHold
+		}
+		var stored permitrecord.Snapshot
+		if len(raw) > 8192 || json.Unmarshal(raw, &stored) != nil || k != permitrecord.Key(stored.Pin) {
+			return failure.ErrHold
+		}
+		if stored.State != "FENCED" {
+			pins = append(pins, stored.Pin)
+		}
+		return nil
+	})
+	if err != nil {
+		return out, err
+	}
+	for _, pin := range pins {
+		s, b, err := read(ctx, pin)
+		if err != nil {
+			return out, err
+		}
+		if s.State == "FENCED" {
+			continue
+		}
+		if proof(ctx, s, now) != nil {
+			if ctx.Err() != nil {
+				return out, ctx.Err()
+			}
+			out.Skipped++
+			continue
+		}
+		if len(out.Plan.Permits) == maxStalePermits {
+			return out, failure.ErrHold
+		}
+		out.Plan.Permits = append(out.Plan.Permits, Entry{Pin: s.Pin, RecordSHA256: recordHash(b)})
+	}
+	sort.Slice(out.Plan.Permits, func(i, j int) bool { return out.Plan.Permits[i].Pin.PermitID < out.Plan.Permits[j].Pin.PermitID })
+	return out, nil
+}
+
+func staleEntry(ctx context.Context, db *statestore.DB, read ReadRecord, entry Entry, now time.Time, proof Proof) (permitrecord.Snapshot, []byte, bool, error) {
+	s, raw, err := read(ctx, entry.Pin)
+	if err != nil {
+		return s, nil, false, err
+	}
+	if s.State == "FENCED" {
+		audit, err := db.GetContext(ctx, staleAuditKey(entry))
+		var a stalePermitAudit
+		if err != nil || json.Unmarshal(audit, &a) != nil || a.Entry != entry || recordHash(a.Before) != entry.RecordSHA256 || a.AfterSHA256 != recordHash(raw) || a.Authorization == "" || a.ReconciledAt.IsZero() {
+			return s, nil, false, failure.ErrHold
+		}
+		return s, raw, true, nil
+	}
+	if len(raw) > 8192 || recordHash(raw) != entry.RecordSHA256 || proof(ctx, s, now) != nil {
+		return s, nil, false, failure.ErrHold
+	}
+	return s, raw, false, nil
+}
+
+// ReconcileLocked requires the caller to hold the admission locks for the plan.
+func ReconcileLocked(ctx context.Context, db *statestore.DB, read ReadRecord, p Plan, authorization string, now time.Time, proof Proof) (Result, error) {
+	out := Result{}
+	if !ValidPlan(p) || authorization == "" || db == nil || read == nil || proof == nil {
+		return out, failure.ErrHold
+	}
+	for _, entry := range p.Permits {
+		if _, _, _, err := staleEntry(ctx, db, read, entry, now, proof); err != nil {
+			return out, err
+		}
+	}
+	for _, entry := range p.Permits {
+		s, raw, done, err := staleEntry(ctx, db, read, entry, now, proof)
+		if err != nil {
+			return out, err
+		}
+		if done {
+			out.Reconciled++
+			continue
+		}
+		if s.Revision == ^uint64(0) {
+			return out, failure.ErrHold
+		}
+		s.State = "FENCED"
+		s.Revision++
+		for i := range s.Launches {
+			if s.Launches[i].Identity == nil {
+				s.Launches[i].State = "ABANDONED"
+			} else {
+				s.Launches[i].State = "FENCED"
+			}
+		}
+		replacement, err := json.Marshal(s)
+		if err != nil {
+			return out, err
+		}
+		audit, err := json.Marshal(stalePermitAudit{Entry: entry, Before: raw, Authorization: authorization, ReconciledAt: now, AfterSHA256: recordHash(replacement)})
+		if err != nil {
+			return out, err
+		}
+		ok, err := db.ReplaceWithJournal(permitrecord.Key(entry.Pin), raw, replacement, staleAuditKey(entry), audit)
+		if err != nil {
+			return out, err
+		}
+		if !ok {
+			return out, failure.ErrHold
+		}
+		out.Reconciled++
+	}
+	return out, nil
+}

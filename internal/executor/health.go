@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"mcpshka/internal/permitrecord"
 )
 
-const maxHealthPermits = 512
+const maxHealthPermits = permitrecord.ScanLimit
 
 var errHealthScanFull = errors.New("health permit window full")
 
