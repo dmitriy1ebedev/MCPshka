@@ -23,12 +23,12 @@ func TestCandidateCopyApprovalPinsSourceAndRejectsChanges(t *testing.T) {
 	}
 	id, candidate := strings.Repeat("8", 32), strings.Repeat("7", 32)
 	probe := &candidateStoppedProbe{}
-	p, err := c.approveCandidateCopy(context.Background(), parent, id, candidate, name, hash, owner, probe)
+	p, err := c.candidateStore(probe).ApproveCopy(context.Background(), parent, id, candidate, name, hash, owner)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		got, f, err := c.openApprovedCandidate(context.Background(), id, parent)
+		got, f, err := c.candidateStore(nil).OpenApproved(context.Background(), id, parent)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -37,13 +37,13 @@ func TestCandidateCopyApprovalPinsSourceAndRejectsChanges(t *testing.T) {
 		}
 		f.Close()
 	}
-	if _, err := c.approveCandidateCopy(context.Background(), parent, id, candidate, name, hash, owner, probe); err != nil {
+	if _, err := c.candidateStore(probe).ApproveCopy(context.Background(), parent, id, candidate, name, hash, owner); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(path, []byte("changed"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, f, err := c.openApprovedCandidate(context.Background(), id, parent); !errors.Is(err, ErrHold) {
+	if _, f, err := c.candidateStore(nil).OpenApproved(context.Background(), id, parent); !errors.Is(err, ErrHold) {
 		if f != nil {
 			f.Close()
 		}
@@ -61,14 +61,14 @@ func TestCandidateCopyApprovalRejectsCallerPathsAndUnknownOwner(t *testing.T) {
 	}
 	id, candidate := strings.Repeat("8", 32), strings.Repeat("7", 32)
 	for _, bad := range []string{"../" + name, "/root/secret.candidate", "mcpshka-a\n.candidate", "mcpshka- .candidate", "other.candidate"} {
-		if _, err := c.approveCandidateCopy(context.Background(), parent, id, candidate, bad, hash, owner, &candidateStoppedProbe{}); !errors.Is(err, ErrHold) {
+		if _, err := c.candidateStore(&candidateStoppedProbe{}).ApproveCopy(context.Background(), parent, id, candidate, bad, hash, owner); !errors.Is(err, ErrHold) {
 			t.Fatalf("path accepted: %q %v", bad, err)
 		}
 	}
-	if _, err := c.approveCandidateCopy(context.Background(), parent, id, candidate, name, hash, owner, &candidateStoppedProbe{deny: true}); !errors.Is(err, ErrHold) {
+	if _, err := c.candidateStore(&candidateStoppedProbe{deny: true}).ApproveCopy(context.Background(), parent, id, candidate, name, hash, owner); !errors.Is(err, ErrHold) {
 		t.Fatal("unknown owner accepted", err)
 	}
-	if _, f, err := c.openApprovedCandidate(context.Background(), id, parent); !errors.Is(err, ErrHold) {
+	if _, f, err := c.candidateStore(nil).OpenApproved(context.Background(), id, parent); !errors.Is(err, ErrHold) {
 		if f != nil {
 			f.Close()
 		}
