@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"sync"
 	"time"
 
@@ -64,13 +63,13 @@ func runExecutorSelfHeal(ctx context.Context, args []string) ([]byte, error) {
 	if err := validateRootOwnedExecutable("/usr/local/libexec/mcpshka-broker"); err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...)
+	cmd := brokerCommand(ctx, "/usr/bin/systemd-run", command...)
 	out := &limitedBuffer{limit: 65536}
 	cmd.Stdout = out
 	stderr := &limitedBuffer{limit: 4096}
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("executor self-heal worker outcome UNKNOWN; the next pass rechecks every proof (unit %s): %s", unit, stderr.Bytes())
+		return nil, fmt.Errorf("executor self-heal worker outcome UNKNOWN; the next pass rechecks every proof (unit %s): %w: %s", unit, err, stderr.Bytes())
 	}
 	if out.truncated || !json.Valid(out.Bytes()) {
 		return nil, errors.New("invalid executor self-heal worker result: UNKNOWN")

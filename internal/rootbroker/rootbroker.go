@@ -15,6 +15,7 @@ import (
 	"mcpshka/internal/dockerapi"
 	"mcpshka/internal/dockersmoke"
 	"mcpshka/internal/dockerterminal"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/hostclean"
 	"mcpshka/internal/hostconfig"
 	"mcpshka/internal/hostprocess"
@@ -25,7 +26,6 @@ import (
 	"mcpshka/internal/unitbus"
 	"mcpshka/internal/wifiscan"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -249,7 +249,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	}
 	child, cancel := context.WithTimeout(ctx, commandTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(child, bin, args...)
+	cmd := brokerCommand(child, bin, args...)
 	if family == "codex" || family == "state-backup" || family == "rescue" || family == "release-probe" {
 		// Keep the broker's ProtectHome/PrivateTmp/read-only filesystem intact.
 		// Only pinned short-lived capability clients run in bounded transient units.
@@ -272,7 +272,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		if family == "release-probe" {
 			argv = append(argv[:len(argv)-3], "--property=CapabilityBoundingSet=CAP_DAC_READ_SEARCH", "--property=ProtectSystem=strict", "--property=ProtectHome=read-only", "--property=ReadWritePaths=/usr/local/bin", "/usr/bin/python3", "-I", "-S", bin, args[0], args[1])
 		}
-		cmd = exec.CommandContext(child, "/usr/bin/systemd-run", argv...)
+		cmd = brokerCommand(child, "/usr/bin/systemd-run", argv...)
 		if family == "codex" {
 			cmd.Stdin = strings.NewReader(args[1])
 		}
@@ -281,7 +281,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		// Only a root-owned, pinned helper may SCHEDULE a durable DIAG job.
 		// No arbitrary executable, flags, Docker socket, shell or OAuth path
 		// can be supplied by an MCP client. The helper must return quickly.
-		cmd = exec.CommandContext(child, "/usr/bin/systemd-run", diagcontract.BoundedExecArgs(family, bin, args)...)
+		cmd = brokerCommand(child, "/usr/bin/systemd-run", diagcontract.BoundedExecArgs(family, bin, args)...)
 	}
 	cmd.Env = []string{
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -304,7 +304,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		}
 		return filterDockerStatus(cfg.DockerRead, out.Bytes())
 	}
-	if child.Err() != nil {
+	if child.Err() != nil && failure.Details(err) == nil {
 		return out.Bytes(), child.Err()
 	}
 	if out.truncated {
@@ -313,6 +313,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 	return out.Bytes(), err
 }
 
+var brokerCommand = transientunit.CommandContext
 var contains = slices.Contains[[]string, string]
 
 type limitedBuffer struct {

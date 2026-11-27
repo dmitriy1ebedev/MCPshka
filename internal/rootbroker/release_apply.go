@@ -93,7 +93,7 @@ func dispatchReleaseApply(ctx context.Context, args []string, worker string) ([]
 	command = append(command, args...)
 	child, cancel := context.WithTimeout(ctx, 170*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(child, "/usr/bin/systemd-run", command...)
+	cmd := brokerCommand(child, "/usr/bin/systemd-run", command...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	out := &limitedBuffer{limit: 16 << 10}
 	stderr := &limitedBuffer{limit: 4096}
@@ -198,7 +198,7 @@ func RunReleaseApplyWorker(args []string, ownerConsole, checkOnly bool) ([]byte,
 	if err = releaseapply.SaveResult(version, raw); err != nil {
 		return nil, fmt.Errorf("apply report not saved; helper not started: %w", err)
 	}
-	apply := exec.CommandContext(ctx, "/usr/bin/systemd-run", "--unit="+unit, "--collect", "--no-block", "--quiet",
+	apply := brokerCommand(ctx, "/usr/bin/systemd-run", "--unit="+unit, "--collect", "--no-block", "--quiet",
 		"--property=Type=oneshot", "/usr/bin/python3", "-I", helper, "--version", version, "--apply")
 	apply.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	if output, launchErr := apply.CombinedOutput(); launchErr != nil {

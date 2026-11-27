@@ -139,6 +139,10 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 			slow = true
 			return nil, failure.NewHold(failure.OwnerBusy, "BROKER_BUSY", "brokerclient.admission", "broker rejected the request before dispatch", ErrBusy)
 		}
+		switch resp.Code {
+		case brokerwire.SystemdStartTimeout, brokerwire.SystemdResultUnverified:
+			return out, failure.NewHold(failure.FencedUnknown, resp.Code, "brokerclient.launch", msg, nil)
+		}
 		return out, errors.New(msg)
 	}
 	return out, nil

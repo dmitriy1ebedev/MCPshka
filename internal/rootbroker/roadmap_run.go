@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"mcpshka/internal/heavyqueue"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"time"
@@ -101,12 +100,12 @@ func runRoadmapRun(ctx context.Context, args []string) ([]byte, error) {
 	if alive, err := administrativeWorkerAlive(ctx, unit+".service"); err != nil || alive {
 		return nil, fmt.Errorf("roadmap run %s already active or unobservable: HOLD", id)
 	}
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", roadmapRunServiceArgs(args, id)...)
+	cmd := brokerCommand(ctx, "/usr/bin/systemd-run", roadmapRunServiceArgs(args, id)...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	stderr := &limitedBuffer{limit: 4096}
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil || stderr.truncated {
-		return nil, fmt.Errorf("roadmap run start UNKNOWN; inspect unit %s: %.4096s", unit, stderr.Bytes())
+		return nil, errors.Join(fmt.Errorf("roadmap run start UNKNOWN; inspect unit %s: %.4096s", unit, stderr.Bytes()), err)
 	}
 	return json.Marshal(RoadmapRunStart{ID: id, Unit: unit, State: "STARTED"})
 }
@@ -165,12 +164,12 @@ func runAgentTask(ctx context.Context, args []string) ([]byte, error) {
 	if alive, err := administrativeWorkerAlive(ctx, unit+".service"); err != nil || alive {
 		return nil, fmt.Errorf("agent task %s already active or unobservable: HOLD", args[3])
 	}
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", agentTaskServiceArgs(args)...)
+	cmd := brokerCommand(ctx, "/usr/bin/systemd-run", agentTaskServiceArgs(args)...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	stderr := &limitedBuffer{limit: 4096}
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil || stderr.truncated {
-		return nil, fmt.Errorf("agent task start UNKNOWN; inspect unit %s: %.4096s", unit, stderr.Bytes())
+		return nil, errors.Join(fmt.Errorf("agent task start UNKNOWN; inspect unit %s: %.4096s", unit, stderr.Bytes()), err)
 	}
 	return json.Marshal(RoadmapRunStart{ID: args[3], Unit: unit, State: "STARTED"})
 }

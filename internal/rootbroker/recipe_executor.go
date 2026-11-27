@@ -162,7 +162,7 @@ func runRecipePrepare(ctx context.Context, args []string) (result []byte, retErr
 		budget = time.Until(deadline)
 	}
 	defer func() {
-		if retErr != nil && ctx.Err() != nil {
+		if retErr != nil && ctx.Err() != nil && failure.Details(retErr) == nil {
 			retErr = failure.Context(ctx, "rootbroker.runRecipePrepare", budget, retErr)
 		}
 	}()
@@ -187,7 +187,7 @@ func runRecipePrepare(ctx context.Context, args []string) (result []byte, retErr
 	}
 	// MCP-197: the offline sandbox copies modules only from the trusted cache.
 	warmGoModules(ctx, args[2], args[3])
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...)
+	cmd := brokerCommand(ctx, "/usr/bin/systemd-run", command...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	stderr := &limitedBuffer{limit: 4096}
 	cmd.Stderr = stderr

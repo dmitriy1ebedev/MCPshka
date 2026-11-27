@@ -9,7 +9,6 @@ import (
 	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/pipelineartifact"
 	"mcpshka/internal/recipecontract"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"time"
@@ -75,7 +74,7 @@ func runExecutor(ctx context.Context, args []string) (result []byte, retErr erro
 		budget = time.Until(deadline)
 	}
 	defer func() {
-		if retErr != nil && ctx.Err() != nil {
+		if retErr != nil && ctx.Err() != nil && failure.Details(retErr) == nil {
 			retErr = failure.Context(ctx, "rootbroker.runExecutor", budget, retErr)
 		}
 	}()
@@ -237,7 +236,7 @@ func runExecutor(ctx context.Context, args []string) (result []byte, retErr erro
 				return err
 			}
 		}
-		cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", unitArgs...)
+		cmd := brokerCommand(ctx, "/usr/bin/systemd-run", unitArgs...)
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 		var out limitedBuffer
 		out.limit = 4096

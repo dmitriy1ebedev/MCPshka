@@ -162,12 +162,12 @@ func runIntegrationAdmin(ctx context.Context, args []string) ([]byte, error) {
 	if preparesEvidence(args[0]) {
 		return startModulePrepare(ctx, args, unit, command)
 	}
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...)
+	cmd := brokerCommand(ctx, "/usr/bin/systemd-run", command...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	out, stderr := &limitedBuffer{limit: 65536}, &limitedBuffer{limit: 4096}
 	cmd.Stdout, cmd.Stderr = out, stderr
 	if err := cmd.Run(); err != nil || out.truncated || stderr.truncated {
-		return nil, fmt.Errorf("integration %s outcome UNKNOWN; inspect unit %s and executor status before any retry: %.4096s", args[0], unit, stderr.Bytes())
+		return nil, errors.Join(fmt.Errorf("integration %s outcome UNKNOWN; inspect unit %s and executor status before any retry: %.4096s", args[0], unit, stderr.Bytes()), err)
 	}
 	if !json.Valid(out.Bytes()) {
 		return nil, errors.New("invalid integration worker result: UNKNOWN")
@@ -487,7 +487,7 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 	if found {
 		return finish(state)
 	}
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...)
+	cmd := brokerCommand(ctx, "/usr/bin/systemd-run", command...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	stderr := &limitedBuffer{limit: 4096}
 	cmd.Stderr = stderr
@@ -502,7 +502,7 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 			}
 			return finish(state)
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && failure.Details(err) == nil {
 			return nil, failure.Context(ctx, "rootbroker.startModulePrepare.schedule", budget, err)
 		}
 		return nil, executor.Hold(failure.FencedUnknown, "PREPARE_SCHEDULE_UNVERIFIED", "rootbroker.startModulePrepare.schedule", "preparation scheduling unverified; inspect unit before retry", err)
