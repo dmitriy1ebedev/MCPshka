@@ -30,6 +30,7 @@ import (
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectci"
 	"mcpshka/internal/quality"
+	"mcpshka/internal/rdcusage"
 	"mcpshka/internal/releaseprep"
 	"mcpshka/internal/repopath"
 	"mcpshka/internal/roadmaprun"
@@ -56,6 +57,10 @@ func main() {
 	defer stop()
 
 	switch cmd {
+	case "rdc-brief":
+		if usage, err := rdcusage.Read(ctx, rdcusage.LogPath, time.Now()); err == nil {
+			fmt.Println(usage.MOTD())
+		}
 	case "release-artifact":
 		if len(os.Args) != 3 {
 			log.Fatal("release-artifact requires bounded metadata")
