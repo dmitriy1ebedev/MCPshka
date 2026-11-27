@@ -16,6 +16,8 @@ import (
 	"mcpshka/internal/policy"
 )
 
+const goBuildCacheLimit = 1 << 30
+
 var goCacheEntry = regexp.MustCompile(`^[0-9a-f]{64}-[ad]$`)
 
 func gitIndependentOfGoCache(command string, args []string) bool {
@@ -97,9 +99,6 @@ func (m *Manager) maintainGoCache(ctx context.Context) (result error) {
 				expired = append(expired, path)
 			}
 			size += info.Size()
-			if size > 1<<30 {
-				return fs.SkipAll
-			}
 		}
 		return nil
 	})
@@ -123,10 +122,10 @@ func (m *Manager) maintainGoCache(ctx context.Context) (result error) {
 			return err
 		}
 	}
-	if size <= 1<<30 {
+	if size <= goBuildCacheLimit {
 		return nil
 	}
-	m.log(audit.Event{Type: "go_cache_maintenance", Result: "started", Details: map[string]any{"observed_bytes": size, "threshold_bytes": 1 << 30}})
+	m.log(audit.Event{Type: "go_cache_maintenance", Result: "started", Details: map[string]any{"observed_bytes": size, "threshold_bytes": goBuildCacheLimit}})
 	clean, stop := context.WithTimeout(ctx, 20*time.Second)
 	defer stop()
 	// Go reads its telemetry mode from a file, not GOTELEMETRY: without "off"

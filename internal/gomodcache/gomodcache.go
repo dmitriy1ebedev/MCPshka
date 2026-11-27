@@ -17,6 +17,12 @@ import (
 // Root is root's module cache, filled only by checksum-verified downloads.
 const Root = "/root/.local/share/go/pkg/mod"
 
+// JobRoot is the service-owned cache for native jobs and CI planning. It is
+// separate from Root, which is trusted by the sealed executor.
+const JobRoot = "/var/lib/mcpshka/go/pkg/mod"
+
+const JobHome = "/var/lib/mcpshka/jobs/.home"
+
 // ErrSum: go.sum is not the plain committed format.
 var ErrSum = errors.New("go.sum outside the bounded format")
 
@@ -83,8 +89,7 @@ func Escape(p string) string {
 }
 
 // Missing lists path@version of go.sum modules whose code is absent from
-// cache. A sealed snapshot copies only what is there; anything listed fails
-// inside the offline sandbox with a misleading read-only error.
+// cache. The offline sandbox cannot fetch or extract missing dependencies.
 func Missing(goSum []byte, cache string) ([]string, error) {
 	refs, err := ParseSum(bytes.NewReader(goSum))
 	if err != nil {

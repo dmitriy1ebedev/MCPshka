@@ -21,6 +21,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"mcpshka/internal/gomodcache"
 )
 
 var pinnedToolchain = regexp.MustCompile(`^go[0-9]+\.[0-9]+\.[0-9]+$`)
@@ -33,9 +35,9 @@ func command(ctx context.Context, dir, name string, args ...string) ([]byte, err
 		toolchain = os.Getenv("GOTOOLCHAIN")
 	}
 	c.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN="+toolchain, "GOFLAGS=-mod=readonly -buildvcs=false")
-	// CLI jobs may have no home; retain an explicit sealed-worker cache.
+	// Local CLI jobs and native jobs share the service-owned module cache.
 	if os.Geteuid() == 0 || os.Geteuid() == 994 && os.Getenv("GOCACHE") == "" {
-		c.Env = append(c.Env, "HOME=/var/lib/mcpshka", "GOPATH=/var/lib/mcpshka/go", "GOCACHE=/var/lib/mcpshka/.cache/go-build")
+		c.Env = append(c.Env, "HOME=/var/lib/mcpshka", "GOPATH=/var/lib/mcpshka/go", "GOMODCACHE="+gomodcache.JobRoot, "GOCACHE=/var/lib/mcpshka/.cache/go-build")
 	}
 	if os.Geteuid() == 0 {
 		c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 994, Gid: 994}}
