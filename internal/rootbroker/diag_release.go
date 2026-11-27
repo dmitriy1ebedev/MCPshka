@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"time"
 
 	"mcpshka/internal/diagprovider"
@@ -45,10 +44,10 @@ func runDiagRelease(ctx context.Context, args []string) ([]byte, error) {
 	}
 	lock.Close()
 	unit := diagprovider.ReleaseUnit(args[4])
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", diagprovider.ReleaseUnitArgs(unit, args[3], args[4])...)
+	cmd := brokerCommand(ctx, "/usr/bin/systemd-run", diagprovider.ReleaseUnitArgs(unit, args[3], args[4])...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	if out, err := cmd.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("diag release not started (unit %s): %.1024s", unit, bytes.TrimSpace(out))
+		return nil, fmt.Errorf("diag release not started (unit %s): %w: %.1024s", unit, err, bytes.TrimSpace(out))
 	}
 	return json.Marshal(DiagReleaseResult{Version: args[4], Commit: args[3], Unit: unit, State: "STARTED"})
 }

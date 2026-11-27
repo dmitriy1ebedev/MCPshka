@@ -220,7 +220,7 @@ func runAdminCodexSession(ctx context.Context, args []string) (CodexSessionResul
 	lock.Close()
 	lock = nil
 	command := codexSessionServiceArgs(id)
-	if err := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...).Run(); err != nil {
+	if err := brokerCommand(ctx, "/usr/bin/systemd-run", command...).Run(); err != nil {
 		out, e := publicCodexSessionStatus(ctx, p)
 		return out, e
 	}

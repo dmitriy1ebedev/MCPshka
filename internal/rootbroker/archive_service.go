@@ -197,7 +197,7 @@ func runAdminArchive(ctx context.Context, args []string) (ArchiveResult, error) 
 		lock = nil
 		_, command := archiveServiceArgs(session, owner, s.Scope, guards)
 		// The immutable dispatch event precedes launch; a lost reply never relaunches.
-		if err := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...).Run(); err != nil {
+		if err := brokerCommand(ctx, "/usr/bin/systemd-run", command...).Run(); err != nil {
 			out, probeErr := archiveStatus(ctx, s, session, owner)
 			if probeErr != nil {
 				return out, probeErr

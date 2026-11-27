@@ -38,13 +38,6 @@ func (m *Manager) StartLLM(parent context.Context, run func(context.Context) (an
 	return m.startNative(parent, "mcpshka-llm", 600, run)
 }
 
-// StartFixes only orchestrates existing gated tools; checks still use project_test.
-// StartCode runs one async code_run script as a native job (S5.CM.5): it
-// keeps going after the chat that started it is closed.
-func (m *Manager) StartCode(parent context.Context, seconds int, run func(context.Context) (any, error)) (Snapshot, error) {
-	return m.startNative(parent, "mcpshka-code", seconds, run)
-}
-
 func (m *Manager) StartFixes(parent context.Context, run func(context.Context) (any, error)) (Snapshot, error) {
 	return m.startNative(parent, "mcpshka-fixes", 3600, run)
 }
@@ -65,6 +58,10 @@ func (m *Manager) startNative(parent context.Context, command string, seconds in
 	m.llmStarting = true
 	m.mu.Unlock()
 	defer func() { m.mu.Lock(); m.llmStarting = false; m.mu.Unlock() }()
+	return m.startNativeJob(parent, command, seconds, run)
+}
+
+func (m *Manager) startNativeJob(parent context.Context, command string, seconds int, run func(context.Context) (any, error)) (Snapshot, error) {
 	if len(m.policy.AllowedWorkdirs) == 0 {
 		return Snapshot{}, errors.New("LLM job requires an allowed workdir")
 	}
@@ -97,16 +94,7 @@ func (m *Manager) startNative(parent context.Context, command string, seconds in
 	m.mu.Unlock()
 	go func() {
 		defer cancel()
-		var value any
-		var err error
-		func() {
-			defer func() {
-				if recover() != nil {
-					err = errors.New("LLM worker failed")
-				}
-			}()
-			value, err = run(ctx)
-		}()
+		value, err := runNative(ctx, run)
 		raw, marshalErr := json.Marshal(value)
 		if err == nil {
 			err = marshalErr
@@ -163,4 +151,13 @@ func (m *Manager) startNative(parent context.Context, command string, seconds in
 		close(j.done)
 	}()
 	return s, nil
+}
+
+func runNative(ctx context.Context, run func(context.Context) (any, error)) (value any, err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("native job worker failed")
+		}
+	}()
+	return run(ctx)
 }

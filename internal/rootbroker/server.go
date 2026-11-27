@@ -132,11 +132,7 @@ func (s *Server) handle(conn *net.UnixConn) {
 			runErr = errors.New("broker output exceeded limit")
 		}
 	}
-	resp := Response{OK: runErr == nil, Output: out}
-	if runErr != nil {
-		resp.Error = boundedError(runErr.Error())
-	}
-	brokerwire.WriteOutcome(ctx, conn, req.Family, started, resp, runErr)
+	brokerwire.WriteOutcome(ctx, conn, req.Family, started, brokerwire.NewResponse(out, runErr), runErr)
 }
 
 func authorizePeer(cred *syscall.Ucred, allowedUID uint32, allowedPID func() (int32, error)) error {
@@ -157,14 +153,6 @@ func authorizePeer(cred *syscall.Ucred, allowedUID uint32, allowedPID func() (in
 		return errors.New("peer pid not authorized")
 	}
 	return nil
-}
-
-func boundedError(v string) string {
-	v = strings.TrimSpace(v)
-	if len(v) > 2048 {
-		v = v[:2048]
-	}
-	return v
 }
 
 func peerCred(conn *net.UnixConn) (*syscall.Ucred, error) {

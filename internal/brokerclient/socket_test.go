@@ -9,6 +9,9 @@ import (
 	"sort"
 	"testing"
 	"time"
+
+	"mcpshka/internal/brokerwire"
+	"mcpshka/internal/failure"
 )
 
 // This is a wire-protocol test. Importing rootbroker here would create a
@@ -61,9 +64,19 @@ func testBrokerWire(t *testing.T, wantFamily string, wantArgs []string, response
 	} else if err == nil {
 		t.Fatal("broker error response was accepted")
 	}
+	if response.Code == brokerwire.SystemdStartTimeout {
+		if details := failure.Details(err); details == nil || details.Code != response.Code || details.Class != failure.FencedUnknown {
+			t.Fatalf("broker lost typed reason: %v", err)
+		}
+	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestUnixSocketBrokerPreservesStartTimeout(t *testing.T) {
+	err := failure.NewHold(failure.FencedUnknown, brokerwire.SystemdStartTimeout, "test", "start timed out", nil)
+	testBrokerWire(t, "systemd-run", []string{"sentinel"}, brokerwire.NewResponse(nil, err))
 }
 
 func TestUnixSocketBrokerAllowsSystemdRunFamily(t *testing.T) {

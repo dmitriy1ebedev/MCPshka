@@ -19,6 +19,7 @@ import (
 	"mcpshka/internal/homeguard"
 	"mcpshka/internal/issues"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/rdcusage"
 	"mcpshka/internal/selfheal"
 	"mcpshka/internal/systemdsvc"
 )
@@ -43,6 +44,7 @@ type TriageProblem struct {
 }
 
 type HostTriageResult struct {
+	RDC24h       *rdcusage.Summary  `json:"rdc_24h,omitempty" jsonschema:"Informational Remote Desktop Commander usage over the last 24 hours."`
 	LastSelfHeal *selfheal.Incident `json:"last_self_heal,omitempty"`
 	CheckedAt    time.Time          `json:"checked_at"`
 	Healthy      bool               `json:"healthy"`
@@ -135,6 +137,9 @@ func StoppedOnPurpose(ctx context.Context, docker *dockerops.Service, state, sta
 
 func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Service, manager *jobs.Manager, heal ...*selfheal.Service) HostTriageResult {
 	out := HostTriageResult{CheckedAt: time.Now().UTC(), Problems: []TriageProblem{}}
+	if usage, err := rdcusage.Read(ctx, rdcusage.LogPath, out.CheckedAt); err == nil {
+		out.RDC24h = &usage
+	}
 	add := func(p TriageProblem) { out.Problems = append(out.Problems, p) }
 
 	if list, err := docker.List(ctx, dockerops.MaxListEntries); err != nil {

@@ -312,3 +312,14 @@ func TestSlowCollectorKeepsFreshGoodSnapshot(t *testing.T) {
 		}
 	}
 }
+
+func TestRefreshShowsRDCUsage(t *testing.T) {
+	needTools(t)
+	dir := t.TempDir()
+	dash := script(t, dir, "dash", "#!/bin/sh\necho H96\n")
+	rdc := script(t, dir, "mcpshka", "#!/bin/sh\n[ \"$1\" = rdc-brief ] && echo 'RDC сутки: 42 (start_process 17)'\n")
+	out := refresh(t, dash, 10*time.Second, "ROUTER_MOTD_MCPSHKA="+rdc)
+	if !bytes.Contains(out, []byte("RDC сутки: 42 (start_process 17)\n")) {
+		t.Fatalf("RDC metric missing from MOTD: %q", out)
+	}
+}

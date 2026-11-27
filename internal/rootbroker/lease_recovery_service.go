@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -138,7 +137,7 @@ func runAdministrativeLeaseRecovery(ctx context.Context, args []string) ([]byte,
 		return nil, err
 	}
 	lock.Close()
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...)
+	cmd := brokerCommand(ctx, "/usr/bin/systemd-run", command...)
 	out := &limitedBuffer{limit: 65536}
 	cmd.Stdout = out
 	stderr := &limitedBuffer{limit: 4096}
@@ -149,7 +148,7 @@ func runAdministrativeLeaseRecovery(ctx context.Context, args []string) ([]byte,
 			// HOLD, not an unknown effect (it read "do not replay" before).
 			return nil, fmt.Errorf("lease recovery %s refused, nothing changed: %s", args[0], stderr.Bytes())
 		}
-		return nil, fmt.Errorf("lease recovery worker outcome UNKNOWN; inspect unit %s and current holder; do not replay: %s", unit, stderr.Bytes())
+		return nil, fmt.Errorf("lease recovery worker outcome UNKNOWN; inspect unit %s and current holder; do not replay: %w: %s", unit, err, stderr.Bytes())
 	}
 	if out.truncated || !json.Valid(out.Bytes()) {
 		return nil, errors.New("invalid lease recovery worker result: UNKNOWN")

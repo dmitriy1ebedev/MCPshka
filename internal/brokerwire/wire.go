@@ -9,9 +9,16 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+
+	"mcpshka/internal/failure"
 )
 
 const MaxResponseBytes = 128 * 1024
+
+const (
+	SystemdStartTimeout     = "SYSTEMD_START_TIMEOUT"
+	SystemdResultUnverified = "SYSTEMD_RESULT_UNVERIFIED"
+)
 
 type Request struct {
 	Family string   `json:"family"`
@@ -23,6 +30,18 @@ type Response struct {
 	Code   string `json:"code,omitempty"`
 	Output []byte `json:"output,omitempty"`
 	Error  string `json:"error,omitempty"`
+}
+
+func NewResponse(out []byte, err error) Response {
+	resp := Response{OK: err == nil, Output: out}
+	if err != nil {
+		msg := strings.TrimSpace(err.Error())
+		resp.Error = msg[:min(len(msg), 2048)]
+		if reason := failure.Details(err); reason != nil {
+			resp.Code = reason.Code
+		}
+	}
+	return resp
 }
 
 func WriteOutcome(ctx context.Context, w io.Writer, family string, started time.Time, resp Response, runErr error) {

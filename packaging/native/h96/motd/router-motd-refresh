@@ -2,7 +2,7 @@
 # router-motd-refresh (MCP-173) — собирает сводку H96 в фоне и кладёт снимок,
 # который router-motd-login печатает при входе по SSH.
 # Подробная исходная сводка проходит очистку, затем compact AWK формирует
-# шесть мобильных строк шириной <=48 видимых колонок и объемом <=1000 байт.
+# мобильные строки шириной <=48 видимых колонок и объемом <=1000 байт.
 # ANSI SGR цвета задаются только рендерером, не приходят из входных данных.
 # Сбор ограничен по времени; не уложился или упал — в снимке одна строка об этом.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -42,14 +42,18 @@ if (( rc == 0 )) && [[ -s $raw && -r $RENDER ]]; then
   if [[ ! $sp =~ ^[0-9]+$ ]]; then
     sp=$(LC_ALL=C awk '/^SwapTotal:/{t=$2}/^SwapFree:/{f=$2}END{if(t>0)printf "%d",(t-f)*100/t;else print 0}' /proc/meminfo 2>/dev/null)
   fi
+  rdc=$(timeout -k 1 2 "${ROUTER_MOTD_MCPSHKA:-/usr/local/bin/mcpshka}" rdc-brief 2>/dev/null) || rdc=
+  [[ $rdc =~ ^RDC\ сутки:\ [0-9]+\ \(start_process\ [0-9]+\)$ ]] || rdc=
   {
     printf '\n'
     LC_ALL=C awk -v color=1 -v swap_pct="$sp" -f "$RENDER" "$clean"
+    [[ -z $rdc ]] || printf '%s\n' "$rdc"
     printf '\n'
   } >"$tmp"
   {
     printf '\n'
     LC_ALL=C awk -v color=0 -v swap_pct="$sp" -f "$RENDER" "$clean"
+    [[ -z $rdc ]] || printf '%s\n' "$rdc"
     printf '\n'
   } >"$plain"
 elif [[ -s $SNAP && -n $(find "$SNAP" -newermt "-${ROUTER_MOTD_STALE_MIN:-20} minutes" 2>/dev/null) ]] \
