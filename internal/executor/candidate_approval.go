@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"mcpshka/internal/candidateimage"
 )
 
 const CandidateSourceRoot = "/root/repos/mcpshka/bin"
@@ -15,7 +17,7 @@ type CandidateCopyApproval struct {
 	Version                       int
 	ID, CandidateID, Name, SHA256 string
 	Owner                         CandidateOwner
-	Source                        candidateArtifactIdentity
+	Source                        candidateimage.ArtifactIdentity
 	Parent                        RepositoryIdentity
 	ParentMount                   uint64
 }
@@ -84,7 +86,7 @@ func (c *Controller) approveCandidateCopy(ctx context.Context, parent, id, candi
 		return CandidateCopyApproval{}, ErrHold
 	}
 	parentID := RepositoryIdentity{CommonDir: parent, Device: uint64(st.Dev), Inode: st.Ino}
-	mount, err := candidateMount(root)
+	mount, err := candidateimage.Mount(root)
 	if err != nil {
 		return CandidateCopyApproval{}, err
 	}
@@ -181,7 +183,7 @@ func (c *Controller) openApprovedCandidate(ctx context.Context, id, parent strin
 		return p, nil, ErrHold
 	}
 	st, ok := info.Sys().(*syscall.Stat_t)
-	mount, mountErr := candidateMount(dir)
+	mount, mountErr := candidateimage.Mount(dir)
 	if !ok || uint64(st.Dev) != p.Parent.Device || st.Ino != p.Parent.Inode || mountErr != nil || mount != p.ParentMount {
 		return p, nil, ErrHold
 	}

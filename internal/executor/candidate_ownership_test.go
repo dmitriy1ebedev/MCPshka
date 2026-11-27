@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"mcpshka/internal/candidateimage"
 )
 
 func TestCandidateStoreLockSerializesIndependentCallers(t *testing.T) {
@@ -256,7 +258,7 @@ func TestCandidateOwnershipCreateWindowRemainsUnknown(t *testing.T) {
 	raw, _ := json.Marshal(born)
 	unknown := born
 	unknown.State = "CREATE_INTENT"
-	unknown.Artifact = candidateArtifactIdentity{}
+	unknown.Artifact = candidateimage.ArtifactIdentity{}
 	next, _ := json.Marshal(unknown)
 	if ok, err := c.db.Replace(candidateOwnershipKey(id), raw, next); err != nil || !ok {
 		t.Fatal(ok, err)

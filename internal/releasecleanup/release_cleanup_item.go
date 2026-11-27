@@ -1,4 +1,4 @@
-package executor
+package releasecleanup
 
 // Per-item safety checks and removal of the release cleanup plan.
 
@@ -11,21 +11,22 @@ import (
 	"strings"
 	"time"
 
-	"mcpshka/internal/releasecleanup"
+	"mcpshka/internal/candidateimage"
+	"mcpshka/internal/permitrecord"
 	"mcpshka/internal/releaseprep"
 )
 
-func validCleanupUpgrade(u cleanupUpgrade) bool {
+func validCleanupUpgrade(u Upgrade) bool {
 	return cleanupVersion.MatchString(u.Version) && cleanupVersion.MatchString(u.CurrentVersion) &&
-		idPattern.MatchString(u.Operation) && digestPattern.MatchString(u.Image) &&
+		permitrecord.ValidID(u.Operation) && digestPattern.MatchString(u.Image) &&
 		digestPattern.MatchString(u.Previous) && digestPattern.MatchString(u.Broker) &&
 		digestPattern.MatchString(u.PreviousBroker) && (u.Tree == "" || commitPattern.MatchString(u.Tree))
 }
 
 // Staging belongs to the service user. Only a completed paired release can
 // authorize that owner's bytes; arbitrary service files are never evidence.
-func cleanupBinImageHash(ctx context.Context, path string, layout cleanupLayout, upgrades []cleanupUpgrade) (string, error) {
-	digest, err := protectedImageHash(ctx, path, layout.uid)
+func cleanupBinImageHash(ctx context.Context, path string, layout Layout, upgrades []Upgrade) (string, error) {
+	digest, err := candidateimage.ProtectedImageHash(ctx, path, layout.UID)
 	if err == nil {
 		return digest, nil
 	}
@@ -33,7 +34,7 @@ func cleanupBinImageHash(ctx context.Context, path string, layout cleanupLayout,
 	if match == nil || !strings.HasSuffix(path, ".candidate") {
 		return "", err
 	}
-	digest, serviceErr := protectedImageHash(ctx, path, layout.candidateUID)
+	digest, serviceErr := candidateimage.ProtectedImageHash(ctx, path, layout.CandidateUID)
 	if serviceErr != nil {
 		return "", serviceErr
 	}
@@ -54,24 +55,24 @@ func cleanupBinImageHash(ctx context.Context, path string, layout cleanupLayout,
 
 // Absence of a permit is not enough: age, release evidence and the shared
 // executor lock must all agree. Existing but unreadable evidence is preserved.
-func (c *Controller) orphanCleanupSafe(ctx context.Context, layout cleanupLayout, id, path string, trees, images, installed map[string]bool, current *cleanupUpgrade) bool {
-	if !idPattern.MatchString(id) {
+func (c *cleaner) orphanCleanupSafe(ctx context.Context, layout Layout, id, path string, trees, images, installed map[string]bool, current *Upgrade) bool {
+	if !permitrecord.ValidID(id) {
 		return false
 	}
 	info, err := os.Lstat(path)
 	if err != nil || !info.IsDir() || time.Since(info.ModTime()) < 24*time.Hour {
 		return false
 	}
-	m, err := layout.manifest(id)
+	m, err := layout.ReadManifest(id)
 	if err != nil {
-		if _, statErr := os.Lstat(filepath.Join(layout.authority, id+".manifest.json")); !os.IsNotExist(statErr) {
+		if _, statErr := os.Lstat(filepath.Join(layout.Authority, id+".manifest.json")); !os.IsNotExist(statErr) {
 			return false
 		}
 	} else if m.Source != nil && trees[m.Source.Tree] {
 		return false
 	}
-	receipt := filepath.Join(layout.authority, "release-artifacts", id, "receipt.json")
-	raw, err := localRead(receipt, 8192, layout.uid)
+	receipt := filepath.Join(layout.Authority, "release-artifacts", id, "receipt.json")
+	raw, err := releaseprep.ReadLocalFile(receipt, 8192, layout.UID)
 	if err == nil {
 		var r releaseprep.LocalReceipt
 		if json.Unmarshal(raw, &r) != nil || r.BuildPermit != id || !installed[r.BinarySHA] || images[r.BinarySHA] || r.BinarySHA == current.Image || r.BinarySHA == current.Previous {
@@ -80,7 +81,7 @@ func (c *Controller) orphanCleanupSafe(ctx context.Context, layout cleanupLayout
 	} else if !os.IsNotExist(err) {
 		return false
 	}
-	lock, err := releasecleanup.PermitLock(layout.authority, id, layout.uid, false)
+	lock, err := PermitLock(layout.Authority, id, layout.UID, false)
 	if err != nil {
 		return false
 	}
@@ -90,29 +91,29 @@ func (c *Controller) orphanCleanupSafe(ctx context.Context, layout cleanupLayout
 	return ctx.Err() == nil
 }
 
-func (c *Controller) removeReleaseCleanupItem(ctx context.Context, item ReleaseCleanupItem) (resultErr error) {
+func (c *cleaner) removeReleaseCleanupItem(ctx context.Context, item ReleaseCleanupItem) (resultErr error) {
 	if item.orphanID != "" {
-		lock, err := releasecleanup.PermitLock(item.authority, item.orphanID, item.uid, true)
+		lock, err := PermitLock(item.authority, item.orphanID, item.uid, true)
 		if err != nil {
 			return err
 		}
 		defer lock.Close()
 		// A permit can be created after planning. Recheck while launch is fenced.
-		if _, err = c.db.GetContext(ctx, key(Pin{PermitID: item.orphanID})); !os.IsNotExist(err) {
+		if _, err = c.db.GetContext(ctx, permitrecord.Key(permitrecord.Pin{PermitID: item.orphanID})); !os.IsNotExist(err) {
 			if err != nil {
 				return err
 			}
 			return errors.New("orphan acquired a permit")
 		}
-		return releasecleanup.PreserveOrphanAge(item.orphanRoot, func() error {
+		return PreserveOrphanAge(item.orphanRoot, func() error {
 			if err := c.revalidateCleanupItem(ctx, item); err != nil {
 				return err
 			}
-			return releasecleanup.Remove(ctx, item.Path)
+			return Remove(ctx, item.Path)
 		})
 	}
 	if err := c.revalidateCleanupItem(ctx, item); err != nil {
 		return err
 	}
-	return releasecleanup.Remove(ctx, item.Path)
+	return Remove(ctx, item.Path)
 }

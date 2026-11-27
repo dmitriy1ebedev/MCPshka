@@ -8,10 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"mcpshka/internal/failure"
 	"os"
-	"syscall"
 	"time"
+
+	"mcpshka/internal/candidateimage"
+	"mcpshka/internal/failure"
 )
 
 type CandidateRetirement struct {
@@ -21,7 +22,7 @@ type CandidateRetirement struct {
 	Protected          [2]string
 }
 
-const CandidateDeploymentLock = "/run/mcpshka-self-deploy.lock"
+const CandidateDeploymentLock = candidateimage.CandidateDeploymentLock
 
 // Fixed root-only maintenance boundary. No caller path or ownership claim is
 // accepted; a fingerprint authorizes only this already-owned image.
@@ -34,7 +35,7 @@ func RetireCandidateImage(ctx context.Context, id, fingerprint string) (Candidat
 		return CandidateRetirement{}, err
 	}
 	var result CandidateRetirement
-	err = withCandidateDeploymentLock(ctx, func() error {
+	err = candidateimage.WithDeploymentLock(ctx, func() error {
 		return withCandidateStoreLock(ctx, CandidateArtifactRoot, 0, func() error {
 			raw, err := c.db.GetContext(ctx, candidateOwnershipKey(id))
 			var born CandidateOwnership
@@ -61,46 +62,6 @@ func RetireCandidateImage(ctx context.Context, id, fingerprint string) (Candidat
 	return result, err
 }
 
-func withCandidateDeploymentLock(ctx context.Context, fn func() error) error {
-	started := time.Now()
-	if ctx.Err() != nil {
-		return contextFailure(ctx, "candidate.withCandidateDeploymentLock", started, ctx.Err())
-	}
-	parent, err := os.Lstat("/run")
-	if err != nil || !parent.IsDir() || parent.Mode()&os.ModeSymlink != 0 || parent.Mode().Perm()&0022 != 0 {
-		return Hold(failure.PolicyDenied, "DEPLOY_LOCK_PARENT_UNSAFE", "candidate.withCandidateDeploymentLock", "deployment lock parent unsafe", err)
-	}
-	pst, ok := parent.Sys().(*syscall.Stat_t)
-	if !ok || pst.Uid != 0 {
-		return Hold(failure.PolicyDenied, "DEPLOY_LOCK_PARENT_OWNER", "candidate.withCandidateDeploymentLock", "deployment lock parent owner invalid", nil)
-	}
-	fd, err := syscall.Open(CandidateDeploymentLock, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		return Hold(failure.EvidenceMissing, "DEPLOY_LOCK_MISSING", "candidate.withCandidateDeploymentLock", "deployment lock unavailable", err)
-	}
-	defer syscall.Close(fd)
-	var st syscall.Stat_t
-	if syscall.Fstat(fd, &st) != nil || st.Uid != 0 || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Mode&07777 != 0600 || st.Nlink != 1 {
-		return Hold(failure.PolicyDenied, "DEPLOY_LOCK_UNSAFE", "candidate.withCandidateDeploymentLock", "deployment lock owner, type, links or mode invalid", nil)
-	}
-	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if err != syscall.EWOULDBLOCK && err != syscall.EAGAIN {
-			return Hold(failure.Transient, "DEPLOY_LOCK_FAILED", "candidate.withCandidateDeploymentLock", "deployment lock failed", err)
-		}
-		return Hold(failure.OwnerBusy, "DEPLOY_LOCK_BUSY", "candidate.withCandidateDeploymentLock", "deployment lock held by another operation", err)
-	}
-	defer syscall.Flock(fd, syscall.LOCK_UN)
-	current, err := os.Lstat(CandidateDeploymentLock)
-	if err != nil || !current.Mode().IsRegular() {
-		return Hold(failure.FencedUnknown, "DEPLOY_LOCK_PATH_CHANGED", "candidate.withCandidateDeploymentLock", "deployment lock path changed", err)
-	}
-	cst, ok := current.Sys().(*syscall.Stat_t)
-	if !ok || cst.Dev != st.Dev || cst.Ino != st.Ino {
-		return Hold(failure.FencedUnknown, "DEPLOY_LOCK_IDENTITY_CHANGED", "candidate.withCandidateDeploymentLock", "deployment lock inode changed", nil)
-	}
-	return fn()
-}
-
 func candidateRetirementKey(id string) string {
 	return "executor/candidate-retirements/v1/" + id + ".json"
 }
@@ -122,33 +83,6 @@ func candidateRetirementFingerprint(p CandidateRetirement) string {
 	raw, _ := json.Marshal(p)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
-}
-
-func protectedImageHash(ctx context.Context, path string, uid uint32) (string, error) {
-	started := time.Now()
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		return "", Hold(failure.EvidenceMissing, "PROTECTED_IMAGE_UNAVAILABLE", "candidate.protectedImageHash", "protected image unavailable", err)
-	}
-	defer f.Close()
-	before, err := candidateArtifact(f)
-	if err != nil || before.UID != uid {
-		return "", Hold(failure.PolicyDenied, "PROTECTED_IMAGE_OWNER", "candidate.protectedImageHash", "protected image metadata or owner invalid", err)
-	}
-	hash, err := candidateHash(ctx, f, before.Size)
-	if err != nil {
-		return "", contextFailure(ctx, "candidate.protectedImageHash", started, err)
-	}
-	after, err := candidateArtifact(f)
-	pathInfo, pathErr := os.Lstat(path)
-	if err != nil || before != after || pathErr != nil || !pathInfo.Mode().IsRegular() {
-		return "", Hold(failure.FencedUnknown, "PROTECTED_IMAGE_CHANGED", "candidate.protectedImageHash", "protected image changed during hashing", err)
-	}
-	st, ok := pathInfo.Sys().(*syscall.Stat_t)
-	if !ok || uint64(st.Dev) != before.Device || st.Ino != before.Inode || st.Ctim.Sec*1e9+st.Ctim.Nsec != before.Ctime {
-		return "", Hold(failure.FencedUnknown, "PROTECTED_IMAGE_IDENTITY", "candidate.protectedImageHash", "protected image inode or ctime changed", nil)
-	}
-	return hash, nil
 }
 
 // The caller holds the deployment lock and store lock, in that order. Public
@@ -206,7 +140,7 @@ func (c *Controller) retireCandidateLocked(ctx context.Context, parent, id, fing
 	}
 	plan := CandidateRetirement{Version: 1, State: "PLANNED", Candidate: born}
 	for i, path := range protected {
-		plan.Protected[i], err = protectedImageHash(ctx, path, uid)
+		plan.Protected[i], err = candidateimage.ProtectedImageHash(ctx, path, uid)
 		if err != nil {
 			return CandidateRetirement{}, err
 		}

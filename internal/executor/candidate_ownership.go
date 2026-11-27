@@ -3,8 +3,6 @@ package executor
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -12,7 +10,7 @@ import (
 	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
+	"mcpshka/internal/candidateimage"
 )
 
 const CandidateArtifactRoot = AuthorityRoot + "/candidates"
@@ -20,13 +18,6 @@ const CandidateArtifactRoot = AuthorityRoot + "/candidates"
 type CandidateOwner struct {
 	Pin                    Pin
 	LaunchID, PermitCommit string
-}
-
-type candidateArtifactIdentity struct {
-	Device, Inode, Mount, Links uint64
-	UID                         uint32
-	Mode                        os.FileMode
-	Size, Mtime, Ctime          int64
 }
 
 type CandidateOwnership struct {
@@ -37,56 +28,11 @@ type CandidateOwnership struct {
 	Parent            RepositoryIdentity
 	ParentMount       uint64
 	Owner             CandidateOwner
-	Artifact          candidateArtifactIdentity
+	Artifact          candidateimage.ArtifactIdentity
 }
 
 func candidateOwnershipKey(id string) string {
 	return "executor/candidate-ownership/v1/" + id + ".json"
-}
-
-func candidateMount(f *os.File) (uint64, error) {
-	var st unix.Statx_t
-	if unix.Statx(int(f.Fd()), "", unix.AT_EMPTY_PATH, unix.STATX_MNT_ID, &st) != nil || st.Mask&unix.STATX_MNT_ID == 0 {
-		return 0, ErrHold
-	}
-	return st.Mnt_id, nil
-}
-
-func candidateArtifact(f *os.File) (candidateArtifactIdentity, error) {
-	info, err := f.Stat()
-	if err != nil {
-		return candidateArtifactIdentity{}, ErrHold
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || !info.Mode().IsRegular() || st.Nlink != 1 || info.Size() < 0 || info.Size() > 128<<20 {
-		return candidateArtifactIdentity{}, ErrHold
-	}
-	mount, err := candidateMount(f)
-	if err != nil {
-		return candidateArtifactIdentity{}, err
-	}
-	return candidateArtifactIdentity{uint64(st.Dev), st.Ino, mount, uint64(st.Nlink), st.Uid, info.Mode(), info.Size(), info.ModTime().UnixNano(), st.Ctim.Sec*1e9 + st.Ctim.Nsec}, nil
-}
-
-func candidateHash(ctx context.Context, f *os.File, size int64) (string, error) {
-	h := sha256.New()
-	buf := make([]byte, 32<<10)
-	for offset := int64(0); offset < size; {
-		if err := ctx.Err(); err != nil {
-			return "", err
-		}
-		chunk := int64(len(buf))
-		if chunk > size-offset {
-			chunk = size - offset
-		}
-		n, err := f.ReadAt(buf[:chunk], offset)
-		if n == 0 || err != nil && err != io.EOF {
-			return "", ErrHold
-		}
-		h.Write(buf[:n])
-		offset += int64(n)
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func (c *Controller) candidateOwnerStopped(ctx context.Context, owner CandidateOwner, observer stoppedObserver) error {
@@ -110,15 +56,15 @@ func inspectCandidateOwnership(ctx context.Context, root *os.Root, born Candidat
 		return ErrHold
 	}
 	defer f.Close()
-	before, err := candidateArtifact(f)
+	before, err := candidateimage.Artifact(f)
 	if err != nil || before != born.Artifact || before.UID != uid || before.Mode != 0400 || before.Mount != born.ParentMount {
 		return ErrHold
 	}
-	hash, err := candidateHash(ctx, f, before.Size)
+	hash, err := candidateimage.Hash(ctx, f, before.Size)
 	if err != nil {
 		return err
 	}
-	after, err := candidateArtifact(f)
+	after, err := candidateimage.Artifact(f)
 	if err != nil || after != before || hash != born.SHA256 {
 		return ErrHold
 	}
@@ -255,7 +201,7 @@ func (c *Controller) publishCandidateLocked(ctx context.Context, parent, id stri
 		return CandidateOwnership{}, ErrHold
 	}
 	defer dir.Close()
-	parentMount, err := candidateMount(dir)
+	parentMount, err := candidateimage.Mount(dir)
 	if err != nil {
 		return CandidateOwnership{}, err
 	}
@@ -285,7 +231,7 @@ func (c *Controller) publishCandidateLocked(ctx context.Context, parent, id stri
 		intent.Size = created.Size
 		comparison := created
 		comparison.State = "CREATE_INTENT"
-		comparison.Artifact = candidateArtifactIdentity{}
+		comparison.Artifact = candidateimage.ArtifactIdentity{}
 		if comparison != intent {
 			return CandidateOwnership{}, ErrHold
 		}
@@ -301,7 +247,7 @@ func (c *Controller) publishCandidateLocked(ctx context.Context, parent, id stri
 		if created.State != "CREATE_INTENT" && created.State != "CREATED" {
 			return CandidateOwnership{}, ErrHold
 		}
-		if created.State == "CREATE_INTENT" && created.Artifact != (candidateArtifactIdentity{}) {
+		if created.State == "CREATE_INTENT" && created.Artifact != (candidateimage.ArtifactIdentity{}) {
 			return CandidateOwnership{}, ErrHold
 		}
 	} else {
@@ -339,7 +285,7 @@ func (c *Controller) publishCandidateLocked(ctx context.Context, parent, id stri
 		}
 		defer f.Close()
 		// A create-before-record crash stays UNKNOWN; never adopt that pathname.
-		identity, err := candidateArtifact(f)
+		identity, err := candidateimage.Artifact(f)
 		if err != nil || identity.UID != uid || identity.Mount != parentMount || f.Sync() != nil || dir.Sync() != nil {
 			return CandidateOwnership{}, ErrHold
 		}
@@ -357,16 +303,16 @@ func (c *Controller) publishCandidateLocked(ctx context.Context, parent, id stri
 			return CandidateOwnership{}, ErrHold
 		}
 		defer f.Close()
-		current, err := candidateArtifact(f)
+		current, err := candidateimage.Artifact(f)
 		if err != nil || !sameCreatedCandidate(current, created.Artifact, uid, parentMount) {
 			return CandidateOwnership{}, ErrHold
 		}
 		if current.Size == intent.Size {
-			hash, err := candidateHash(ctx, f, current.Size)
+			hash, err := candidateimage.Hash(ctx, f, current.Size)
 			if err != nil {
 				return CandidateOwnership{}, err
 			}
-			after, err := candidateArtifact(f)
+			after, err := candidateimage.Artifact(f)
 			if err != nil || after != current {
 				return CandidateOwnership{}, ErrHold
 			}
@@ -382,7 +328,7 @@ func (c *Controller) publishCandidateLocked(ctx context.Context, parent, id stri
 			return CandidateOwnership{}, ErrHold
 		}
 		defer writable.Close()
-		opened, err := candidateArtifact(writable)
+		opened, err := candidateimage.Artifact(writable)
 		if err != nil || opened != current {
 			return CandidateOwnership{}, ErrHold
 		}
@@ -392,7 +338,7 @@ func (c *Controller) publishCandidateLocked(ctx context.Context, parent, id stri
 	if err != nil {
 		return CandidateOwnership{}, err
 	}
-	target, err := candidateArtifact(f)
+	target, err := candidateimage.Artifact(f)
 	if err != nil || !sameCreatedCandidate(target, created.Artifact, uid, parentMount) || target.Mode.Perm() != 0600 || before.Device == target.Device && before.Inode == target.Inode {
 		return CandidateOwnership{}, ErrHold
 	}
@@ -423,33 +369,33 @@ func (c *Controller) publishCandidateLocked(ctx context.Context, parent, id stri
 		}
 		offset += int64(n)
 	}
-	after, err := candidateArtifact(source)
+	after, err := candidateimage.Artifact(source)
 	if err != nil || after != before {
 		return CandidateOwnership{}, ErrHold
 	}
 	return c.finishCandidatePublication(ctx, parent, root, dir, f, created, raw, uid)
 }
 
-func candidateSource(ctx context.Context, source *os.File, digest string, size int64) (candidateArtifactIdentity, error) {
+func candidateSource(ctx context.Context, source *os.File, digest string, size int64) (candidateimage.ArtifactIdentity, error) {
 	if source == nil {
-		return candidateArtifactIdentity{}, ErrHold
+		return candidateimage.ArtifactIdentity{}, ErrHold
 	}
-	before, err := candidateArtifact(source)
+	before, err := candidateimage.Artifact(source)
 	if err != nil || size >= 0 && before.Size != size {
-		return candidateArtifactIdentity{}, ErrHold
+		return candidateimage.ArtifactIdentity{}, ErrHold
 	}
-	hash, err := candidateHash(ctx, source, before.Size)
+	hash, err := candidateimage.Hash(ctx, source, before.Size)
 	if err != nil {
-		return candidateArtifactIdentity{}, err
+		return candidateimage.ArtifactIdentity{}, err
 	}
-	after, err := candidateArtifact(source)
+	after, err := candidateimage.Artifact(source)
 	if err != nil || after != before || hash != digest {
-		return candidateArtifactIdentity{}, ErrHold
+		return candidateimage.ArtifactIdentity{}, ErrHold
 	}
 	return before, nil
 }
 
-func sameCreatedCandidate(current, created candidateArtifactIdentity, uid uint32, mount uint64) bool {
+func sameCreatedCandidate(current, created candidateimage.ArtifactIdentity, uid uint32, mount uint64) bool {
 	return created.Inode != 0 && current.Device == created.Device && current.Inode == created.Inode && current.Mount == created.Mount && current.Mount == mount && current.UID == uid && created.UID == uid && current.Links == 1 && created.Links == 1 && (current.Mode == 0600 || current.Mode == 0400)
 }
 
@@ -471,7 +417,7 @@ func revalidateCandidateParent(parent string, expected RepositoryIdentity, mount
 	if !ok || uint64(meta.Dev) != expected.Device || meta.Ino != expected.Inode {
 		return ErrHold
 	}
-	observed, err := candidateMount(dir)
+	observed, err := candidateimage.Mount(dir)
 	if err != nil || observed != mount {
 		return ErrHold
 	}
@@ -479,7 +425,7 @@ func revalidateCandidateParent(parent string, expected RepositoryIdentity, mount
 }
 
 func (c *Controller) finishCandidatePublication(ctx context.Context, parent string, root *os.Root, dir, f *os.File, created CandidateOwnership, raw []byte, uid uint32) (CandidateOwnership, error) {
-	artifact, err := candidateArtifact(f)
+	artifact, err := candidateimage.Artifact(f)
 	if err != nil || !sameCreatedCandidate(artifact, created.Artifact, uid, created.ParentMount) || artifact.Size != created.Size {
 		return CandidateOwnership{}, ErrHold
 	}
@@ -491,7 +437,7 @@ func (c *Controller) finishCandidatePublication(ctx context.Context, parent stri
 	if f.Sync() != nil || dir.Sync() != nil {
 		return CandidateOwnership{}, ErrHold
 	}
-	artifact, err = candidateArtifact(f)
+	artifact, err = candidateimage.Artifact(f)
 	if err != nil {
 		return CandidateOwnership{}, err
 	}

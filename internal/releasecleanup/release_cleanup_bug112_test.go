@@ -1,4 +1,4 @@
-package executor
+package releasecleanup
 
 import (
 	"context"
@@ -6,11 +6,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"mcpshka/internal/statestore"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"mcpshka/internal/statestore"
 )
 
 // Root-owned legacy plans can outlive their journals. They must protect their
@@ -21,7 +22,7 @@ func TestReleaseCleanupBinLayoutBUG112(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	layout := cleanupLayout{bin: filepath.Join(base, "bin"), home: base, authority: filepath.Join(base, "authority"), parts: filepath.Join(base, "parts"), installed: filepath.Join(base, "controller"), installedBroker: filepath.Join(base, "broker"), uid: uint32(os.Geteuid()), keepVersions: 2}
+	layout := Layout{Bin: filepath.Join(base, "bin"), Home: base, Authority: filepath.Join(base, "authority"), Parts: filepath.Join(base, "parts"), Installed: filepath.Join(base, "controller"), InstalledBroker: filepath.Join(base, "broker"), UID: uint32(os.Geteuid()), KeepVersions: 2}
 	hash := func(s string) string { sum := sha256.Sum256([]byte(s)); return hex.EncodeToString(sum[:]) }
 	write := func(path string, raw []byte) {
 		t.Helper()
@@ -40,10 +41,10 @@ func TestReleaseCleanupBinLayoutBUG112(t *testing.T) {
 		}
 		return b
 	}
-	write(layout.installed, []byte("controller194"))
-	write(layout.installedBroker, []byte("broker194"))
+	write(layout.Installed, []byte("controller194"))
+	write(layout.InstalledBroker, []byte("broker194"))
 	history := cleanupHistory{Images: map[string]bool{}, Builds: map[string]string{}, Operations: map[string]string{}, Times: map[string]time.Time{}}
-	plans := map[int]cleanupUpgrade{}
+	plans := map[int]Upgrade{}
 	files := map[int][]string{}
 	for _, v := range []int{180, 187, 188, 189, 190, 191, 192, 193, 194, 195} {
 		version := fmt.Sprintf("0.1.%d", v)
@@ -51,9 +52,9 @@ func TestReleaseCleanupBinLayoutBUG112(t *testing.T) {
 		if v == 187 {
 			previous = 180
 		}
-		u := cleanupUpgrade{Version: version, CurrentVersion: fmt.Sprintf("0.1.%d", previous), Operation: fmt.Sprintf("%032x", v), Tree: fmt.Sprintf("%040x", v), Image: hash(fmt.Sprint("controller", v)), Previous: hash(fmt.Sprint("controller", previous)), Broker: hash(fmt.Sprint("broker", v)), PreviousBroker: hash(fmt.Sprint("broker", previous))}
+		u := Upgrade{Version: version, CurrentVersion: fmt.Sprintf("0.1.%d", previous), Operation: fmt.Sprintf("%032x", v), Tree: fmt.Sprintf("%040x", v), Image: hash(fmt.Sprint("controller", v)), Previous: hash(fmt.Sprint("controller", previous)), Broker: hash(fmt.Sprint("broker", v)), PreviousBroker: hash(fmt.Sprint("broker", previous))}
 		plans[v] = u
-		write(filepath.Join(layout.bin, "mcpshka-coordinated-release-"+version+".json"), encode(u))
+		write(filepath.Join(layout.Bin, "mcpshka-coordinated-release-"+version+".json"), encode(u))
 		if v == 180 {
 			continue
 		} // No journal/history: retained as UNKNOWN.
@@ -67,7 +68,7 @@ func TestReleaseCleanupBinLayoutBUG112(t *testing.T) {
 			if name == broker {
 				raw = []byte(fmt.Sprint("broker", v))
 			}
-			path := filepath.Join(layout.bin, name)
+			path := filepath.Join(layout.Bin, name)
 			write(path, raw)
 			files[v] = append(files[v], path)
 		}
@@ -80,14 +81,14 @@ func TestReleaseCleanupBinLayoutBUG112(t *testing.T) {
 			if v == 195 {
 				state = "SWAPPING"
 			}
-			event := filepath.Join(layout.authority, "coordinated-upgrades", u.Operation, "100-"+state+".json")
+			event := filepath.Join(layout.Authority, "coordinated-upgrades", u.Operation, "100-"+state+".json")
 			write(event, encode(map[string]string{"state": state}))
 			at := time.Now().Add(time.Duration(v-200) * time.Hour)
 			if err := os.Chtimes(event, at, at); err != nil {
 				t.Fatal(err)
 			}
-			write(filepath.Join(layout.authority, "coordinated-upgrades", u.Operation, "controller.previous"), []byte(fmt.Sprint("controller", previous)))
-			write(filepath.Join(layout.authority, "coordinated-upgrades", u.Operation, "broker.previous"), []byte(fmt.Sprint("broker", previous)))
+			write(filepath.Join(layout.Authority, "coordinated-upgrades", u.Operation, "controller.previous"), []byte(fmt.Sprint("controller", previous)))
+			write(filepath.Join(layout.Authority, "coordinated-upgrades", u.Operation, "broker.previous"), []byte(fmt.Sprint("broker", previous)))
 		}
 	}
 	writeHistory := func() {
@@ -99,7 +100,7 @@ func TestReleaseCleanupBinLayoutBUG112(t *testing.T) {
 	writeHistory()
 	check := func(protectedOld bool) ReleaseCleanupPlan {
 		t.Helper()
-		plan, err := New(db).planReleaseCleanup(context.Background(), layout)
+		plan, err := newCleaner(db).planReleaseCleanup(context.Background(), layout)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -117,7 +118,7 @@ func TestReleaseCleanupBinLayoutBUG112(t *testing.T) {
 					t.Errorf("%s: got %q, want %s", filepath.Base(path), actions[path], want)
 				}
 			}
-			path := filepath.Join(layout.bin, fmt.Sprintf("mcpshka-coordinated-release-0.1.%d.json", v))
+			path := filepath.Join(layout.Bin, fmt.Sprintf("mcpshka-coordinated-release-0.1.%d.json", v))
 			if want == "delete" && actions[path] != "delete" {
 				t.Errorf("completed plan remains: %s", path)
 			}
@@ -125,7 +126,7 @@ func TestReleaseCleanupBinLayoutBUG112(t *testing.T) {
 				t.Errorf("protected plan removed: %s", path)
 			}
 		}
-		if actions[filepath.Join(layout.bin, "mcpshka-coordinated-release-0.1.180.json")] == "delete" {
+		if actions[filepath.Join(layout.Bin, "mcpshka-coordinated-release-0.1.180.json")] == "delete" {
 			t.Fatal("unproven legacy release retired")
 		}
 		if plan.Current != "0.1.194" || plan.Rollback != "0.1.193" {
@@ -142,14 +143,14 @@ func TestReleaseCleanupBinLayoutBUG112(t *testing.T) {
 	// Pending candidates can reference an old-version filename.
 	pending := plans[195]
 	pending.ControllerCandidate, pending.BrokerCandidate = files[188][0], files[188][1]
-	write(filepath.Join(layout.bin, "mcpshka-coordinated-release-0.1.195.json"), encode(pending))
+	write(filepath.Join(layout.Bin, "mcpshka-coordinated-release-0.1.195.json"), encode(pending))
 	check(true)
 	// An unfinished operation's rollback can be older than the installed rollback.
 	pending = plans[195]
 	pending.CurrentVersion = "0.1.188"
 	pending.Previous = plans[188].Image
 	pending.PreviousBroker = plans[188].Broker
-	write(filepath.Join(layout.bin, "mcpshka-coordinated-release-0.1.195.json"), encode(pending))
+	write(filepath.Join(layout.Bin, "mcpshka-coordinated-release-0.1.195.json"), encode(pending))
 	check(true)
 }
 
@@ -159,7 +160,7 @@ func TestReleaseCandidateRejectsUntrustedBinding(t *testing.T) {
 	sum := sha256.Sum256(data)
 	digest := hex.EncodeToString(sum[:])
 	base := t.TempDir()
-	layout := cleanupLayout{uid: uint32(os.Geteuid() + 1), candidateUID: uint32(os.Geteuid())}
+	layout := Layout{UID: uint32(os.Geteuid() + 1), CandidateUID: uint32(os.Geteuid())}
 	for _, tc := range []struct{ name, state string }{
 		{"mcpshka-0.1.187." + digest[:12] + ".candidate", "SWAPPING"},
 		{"mcpshka-0.1.187.000000000000.candidate", "SUCCEEDED"},
@@ -169,7 +170,7 @@ func TestReleaseCandidateRejectsUntrustedBinding(t *testing.T) {
 		if err := os.WriteFile(path, data, 0700); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := cleanupBinImageHash(context.Background(), path, layout, []cleanupUpgrade{{Version: "0.1.187", Image: digest, State: tc.state}}); err == nil {
+		if _, err := cleanupBinImageHash(context.Background(), path, layout, []Upgrade{{Version: "0.1.187", Image: digest, State: tc.state}}); err == nil {
 			t.Fatal("untrusted candidate accepted", tc)
 		}
 	}

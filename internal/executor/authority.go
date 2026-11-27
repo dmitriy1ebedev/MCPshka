@@ -2,15 +2,17 @@ package executor
 
 import (
 	"context"
-	"mcpshka/internal/failure"
-	"mcpshka/internal/statestore"
 	"os"
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/failure"
+	"mcpshka/internal/permitrecord"
+	"mcpshka/internal/statestore"
 )
 
-const AuthorityRoot = "/var/lib/mcpshka-executor"
+const AuthorityRoot = permitrecord.AuthorityRoot
 
 // OpenAuthority never creates, migrates or repairs privileged storage. The
 // approved installer must prepare it. Workers and the daemon cannot open it.
