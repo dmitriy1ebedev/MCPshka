@@ -1,6 +1,7 @@
 package runnerhub
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -95,6 +96,18 @@ func TestRunnerLeaseCycle(t *testing.T) {
 	rs, _, _ := h.Snapshot()
 	if len(rs) != 1 || rs[0].KeyHash != "" || rs[0].Job != "" {
 		t.Fatalf("snapshot leaks or keeps job: %+v", rs)
+	}
+}
+
+// A stale temp file from a killed writer does not block saving (29.11).
+func TestSaveIgnoresStaleTemp(t *testing.T) {
+	h, _ := testHub(t)
+	if err := os.WriteFile(h.path()+".tmp", []byte("{"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	job(t, h)
+	if _, js, err := h.Snapshot(); err != nil || len(js) != 1 {
+		t.Fatalf("jobs %v, %v", js, err)
 	}
 }
 

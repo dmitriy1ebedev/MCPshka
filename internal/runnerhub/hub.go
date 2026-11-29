@@ -161,8 +161,20 @@ func (h *Hub) save(s state) error {
 	if err != nil {
 		return err
 	}
-	tmp := h.path() + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	// A unique temp file: a writer killed mid-save (29.11: a root process
+	// left a half-written runners.json.tmp) must not block every later save.
+	f, err := os.CreateTemp(h.Dir, "runners.json.*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err = f.Write(raw); err == nil {
+		err = f.Close()
+	} else {
+		f.Close()
+	}
+	if err != nil {
 		return err
 	}
 	keepOwner(tmp, h.Dir)
