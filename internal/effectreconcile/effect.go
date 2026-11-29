@@ -173,15 +173,8 @@ func Run[T any](ctx context.Context, store *idempotency.Store, key, operation, r
 		}
 		return result, holdCause(operation, retryKey, err)
 	}
-	// Only an ambiguous outcome is reconciled by observing the effect. A plain
-	// error is the action's own answer: record it, as idempotency.Run did.
-	var unknown interface{ UnknownOutcome() bool }
-	if !errors.As(err, &unknown) || !unknown.UnknownOutcome() {
-		if saveErr := store.Fail(key, operation, fp, err); saveErr != nil {
-			return result, holdCause(operation, retryKey, err)
-		}
-		return result, err
-	}
+	// Any other error may hide an applied effect (a lost reply): observe it.
+	// Explicit refusals must say so with failure.Rejected to skip this.
 	intent.Finished = true
 	raw, _ = json.Marshal(intent)
 	if err := store.UpdateObservation(key, operation, fp, pending, raw); err != nil {

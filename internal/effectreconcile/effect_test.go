@@ -3,6 +3,7 @@ package effectreconcile
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"mcpshka/internal/failure"
@@ -38,6 +39,19 @@ func TestObservedActions(t *testing.T) {
 					})
 				}
 				result, err := run()
+				if scenario == "absent" || scenario == "unavailable" {
+					// A refusal proven before dispatch frees the key and keeps its reason (BUG-20261103-5).
+					if d := failure.Details(err); calls != 1 || d == nil || d.Code != "NO_DISPATCH" {
+						t.Fatalf("refusal changed: calls=%d error=%v", calls, err)
+					}
+					if _, ok := Probe(ctx, store, "retry", "test", "owner", observe); ok {
+						t.Fatal("refused receipt kept")
+					}
+					if _, err = run(); calls != 2 || failure.Details(err).Code != "NO_DISPATCH" {
+						t.Fatal("corrected retry blocked", calls, err)
+					}
+					return
+				}
 				v, ok := Probe(ctx, store, "retry", "test", "owner", observe)
 				if !ok {
 					t.Fatal("lost durable receipt")
@@ -47,15 +61,10 @@ func TestObservedActions(t *testing.T) {
 					if err != nil || calls != 1 || result["id"] != "observed" || v.Outcome != Succeeded {
 						t.Fatalf("effect not recovered: calls=%d result=%v verdict=%+v error=%v", calls, result, v, err)
 					}
-				case "absent":
-					if d := failure.Details(err); calls != 2 || d == nil || d.Code != "EFFECT_ABSENT" || v.Outcome != Failed || v.Proof["source"] != kind {
-						t.Fatalf("bounded retry failed: calls=%d verdict=%+v error=%v", calls, v, err)
+				case "no-effect-not-proven":
+					if !errors.Is(err, failure.ErrHold) || !strings.Contains(err.Error(), "reply lost") && !strings.Contains(failure.Details(err).Error(), "reply lost") {
+						t.Fatalf("hold lost the cause: %v", err)
 					}
-					_, _ = run()
-					if calls != 2 {
-						t.Fatal("terminal receipt was retried")
-					}
-				case "unavailable", "no-effect-not-proven":
 
 					d := failure.Details(err)
 					if calls != 1 || v.Outcome != Unknown || v.RetryAllowed || d == nil || d.NextSafeAction.Tool != "mutation_probe" {

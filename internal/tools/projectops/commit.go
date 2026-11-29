@@ -52,7 +52,7 @@ func RegisterCommit(add func(tooldef.Def), store *idempotency.Store, git *gitops
 				// expected_files is the caller's own reviewed pin and wins.
 				if in.ExpectedFiles == nil {
 					if changed := leases.ForeignChanges(root, in.LeaseToken, in.Files); len(changed) > 0 {
-						return fmt.Errorf("HOLD (MCP-217): %s changed after your last fs_write/fs_patch under this lease — another writer? fs_read them and re-apply, or pass expected_files for the content you reviewed", strings.Join(changed, ", "))
+						return failure.Rejected("COMMIT_FOREIGN_CHANGE", "project_commit", fmt.Sprintf("HOLD (MCP-217): %s changed after your last fs_write/fs_patch under this lease — another writer? fs_read them and re-apply, or pass expected_files for the content you reviewed", strings.Join(changed, ", ")), nil)
 					}
 				}
 				deletes := in.Delete

@@ -289,7 +289,7 @@ func (s *Service) Action(ctx context.Context, name, action string) (Status, erro
 			return Status{}, err
 		}
 		if action == "stop" && len(dependents) > 0 {
-			return Status{}, fmt.Errorf("CASCADE_HOLD: stopping %s also stops active dependents %s; stop them explicitly first or use restart", name, strings.Join(dependents, ", "))
+			return Status{}, failure.Rejected("CASCADE_HOLD", "service_action", fmt.Sprintf("stopping %s also stops active dependents %s; stop them explicitly first or use restart", name, strings.Join(dependents, ", ")), nil)
 		}
 	}
 	child, cancel := context.WithTimeout(ctx, commandTimeout)
