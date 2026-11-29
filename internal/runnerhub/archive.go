@@ -87,12 +87,14 @@ func NeedsMet(needs string, caps map[string]string) bool {
 }
 
 // Archive writes `git archive` of the pinned commit to BundlePath(id).
+// The tree, not the commit: a commit adds a pax global header that runners
+// before 0.19.6 refuse (29.11, GigaIDE).
 func (h *Hub) Archive(ctx context.Context, j Job) error {
 	if err := os.MkdirAll(filepath.Dir(h.BundlePath(j.ID)), 0o700); err != nil {
 		return err
 	}
 	out := h.BundlePath(j.ID)
-	cmd := exec.CommandContext(ctx, "git", "-C", j.Project, "archive", "--format=tar.gz", "-o", out, j.Commit)
+	cmd := exec.CommandContext(ctx, "git", "-C", j.Project, "archive", "--format=tar.gz", "-o", out, j.Commit+"^{tree}")
 	if msg, err := cmd.CombinedOutput(); err != nil {
 		_ = os.Remove(out)
 		return fmt.Errorf("git archive %s: %v: %s", j.Commit[:12], err, strings.TrimSpace(string(msg)))
