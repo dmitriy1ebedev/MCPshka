@@ -428,6 +428,12 @@ func (h *Hub) Result(runnerID, jobID string, exit int, output, errText string) e
 		if exit != 0 || errText != "" {
 			j.State = Failed
 		}
+		// No exit code and no output: the runner could not even start the test
+		// (unpack, toolchain). That says nothing about the code, so H96 runs it
+		// like a test no runner took (29.11: GigaIDE failed every test).
+		if exit < 0 && output == "" && errText != "" {
+			j.State, j.Error = NoRunner, "runner could not start the test: "+j.Error+"; H96 runs it"
+		}
 		h.releaseRunner(s, runnerID)
 		_ = os.Remove(h.BundlePath(j.ID))
 		return nil

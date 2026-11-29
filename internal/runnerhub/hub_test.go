@@ -98,6 +98,23 @@ func TestRunnerLeaseCycle(t *testing.T) {
 	}
 }
 
+// A runner that cannot start the test (29.11: unpack refused the archive)
+// gives it back to H96 instead of failing the commit.
+func TestUnstartedTestGoesToH96(t *testing.T) {
+	h, _ := testHub(t)
+	id, _ := register(t, h, "gigaide")
+	j := job(t, h)
+	if got, _ := h.Poll(id, map[string]string{"go": "auto"}, 0); got == nil {
+		t.Fatal("not leased")
+	}
+	if err := h.Result(id, j.ID, -1, "", "unsupported archive entry"); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := h.Job(j.ID); s.State != NoRunner || !strings.Contains(s.Error, "unsupported archive entry") {
+		t.Fatalf("unstarted test: %+v", s)
+	}
+}
+
 func TestRunnerGivesUpAndNoRunner(t *testing.T) {
 	h, c := testHub(t)
 	id, _ := register(t, h, "lap")
