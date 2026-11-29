@@ -54,14 +54,16 @@ type token struct {
 
 // Runner is a registered worker. KeyHash never leaves the hub.
 type Runner struct {
-	ID       string            `json:"id"`
-	Name     string            `json:"name"`
-	KeyHash  string            `json:"key_hash,omitempty"`
-	Created  time.Time         `json:"created"`
-	LastSeen time.Time         `json:"last_seen"`
-	Caps     map[string]string `json:"caps,omitempty"`
-	Disabled bool              `json:"disabled,omitempty"`
-	Job      string            `json:"job,omitempty"`
+	IdleSince    time.Time         `json:"idle_since,omitempty"`
+	IdlePushSent bool              `json:"idle_push_sent,omitempty"`
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	KeyHash      string            `json:"key_hash,omitempty"`
+	Created      time.Time         `json:"created"`
+	LastSeen     time.Time         `json:"last_seen"`
+	Caps         map[string]string `json:"caps,omitempty"`
+	Disabled     bool              `json:"disabled,omitempty"`
+	Job          string            `json:"job,omitempty"`
 	// Site: an ephemeral runner a CI run or cloud IDE started on MCPshka's
 	// wake (github, gitverse, moshub, gigaide); dropped once it goes quiet.
 	Site string `json:"site,omitempty"`
@@ -97,11 +99,12 @@ type Job struct {
 }
 
 type state struct {
-	Version     int         `json:"version"`
-	CloudBudget CloudBudget `json:"cloud_budget"`
-	Tokens      []token     `json:"tokens,omitempty"`
-	Runners     []Runner    `json:"runners,omitempty"`
-	Jobs        []Job       `json:"jobs,omitempty"`
+	GigaOpenPushAt time.Time   `json:"giga_open_push_at,omitempty"`
+	Version        int         `json:"version"`
+	CloudBudget    CloudBudget `json:"cloud_budget"`
+	Tokens         []token     `json:"tokens,omitempty"`
+	Runners        []Runner    `json:"runners,omitempty"`
+	Jobs           []Job       `json:"jobs,omitempty"`
 }
 
 // Hub is the durable runner registry and job queue (one JSON file, 0600).
@@ -218,6 +221,8 @@ func (h *Hub) releaseRunner(s *state, id string) {
 	for i := range s.Runners {
 		if s.Runners[i].ID == id {
 			s.Runners[i].Job = ""
+			s.Runners[i].IdleSince = h.Now()
+			s.Runners[i].IdlePushSent = false
 		}
 	}
 }
@@ -597,7 +602,7 @@ func (h *Hub) Fit(needs string) string {
 	var lack []string
 	live := 0
 	for _, r := range rs {
-		if r.Disabled || h.Now().Sub(r.LastSeen) > 2*time.Minute {
+		if !r.Live(h.Now()) {
 			continue
 		}
 		live++

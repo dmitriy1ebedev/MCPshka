@@ -1,9 +1,8 @@
 // Package offbox keeps tests off H96: a targeted project_test becomes a
 // runner job (internal/runnerhub) on a snapshot of the working tree, and a
 // driver brings a runner up for it — a live one first, else it wakes the CI
-// sites and cloud IDEs in turn (GitHub, GitVerse, MosHub, GigaIDE), the least
-// recently used first so no single free quota drains. H96 runs the test only
-// when no site served it in time.
+// sites in turn. GigaIDE gets an owner push when no runner can take the job.
+// H96 runs the test only when no site served it in time.
 package offbox
 
 import (
@@ -13,16 +12,16 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"mcpshka/internal/runnerhub"
+	"mcpshka/internal/webpush"
 )
 
 // Sites in preference order for equal use; a site without a waker is skipped.
-var Sites = []string{"github", "gitverse", "moshub", "gigaide"}
+var Sites = []string{"github", "gitverse", "moshub"}
 
 // Waker starts a temporary runner on site (forge_ci mode=runner).
 type Waker func(ctx context.Context, site string) error
@@ -32,6 +31,7 @@ type Local func() (string, error)
 
 type Driver struct {
 	Hub  *runnerhub.Hub
+	Push func(context.Context, webpush.Message) (int, error)
 	Wake Waker // nil: no site can be woken, only live runners serve
 	Now  func() time.Time
 	Poll time.Duration
@@ -39,8 +39,9 @@ type Driver struct {
 	// up for the next one. GiveUp: total time before H96 takes the test.
 	WakeEvery, GiveUp, FailCool time.Duration
 
-	mu      sync.Mutex
-	driving map[string]bool
+	gigaOnce sync.Once
+	mu       sync.Mutex
+	driving  map[string]bool
 }
 
 func New(hub *runnerhub.Hub, wake Waker) *Driver {
@@ -94,6 +95,7 @@ func (d *Driver) step(ctx context.Context, id string, local Local) bool {
 		last = j.Wakes[n-1].At
 	}
 	live := d.Hub.Fit(j.Needs) == ""
+	waitingForGigaIDE := !live && now.Sub(j.Created) < d.GiveUp && (d.Push != nil || local == nil) && d.requestGigaIDE(ctx, j)
 	if live && now.Sub(last) < d.WakeEvery || len(j.Wakes) > 0 && j.Wakes[len(j.Wakes)-1].Err == "" && now.Sub(last) < d.WakeEvery {
 		return false // a live or freshly woken runner should take it
 	}
@@ -108,7 +110,7 @@ func (d *Driver) step(ctx context.Context, id string, local Local) bool {
 		site = d.pick(j, now)
 	}
 	if site == "" {
-		if live && now.Sub(j.Created) < d.GiveUp {
+		if waitingForGigaIDE || live && now.Sub(j.Created) < d.GiveUp {
 			return false
 		}
 		if ok, _ := d.Hub.GiveUp(id, "no off-box runner took the test in time; H96 runs it"); ok {
@@ -120,14 +122,7 @@ func (d *Driver) step(ctx context.Context, id string, local Local) bool {
 		return false
 	}
 	wctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	var werr error
-	if site == "gigaide" {
-		limit, _ := strconv.ParseFloat(os.Getenv("MCPSHKA_GIGAIDE_VCPU_HOURS_REMAINING"), 64)
-		werr = d.Hub.ReserveCloudWake(id, limit, float64(max(j.Timeout, 3600))*2/3600)
-	}
-	if werr == nil {
-		werr = d.Wake(wctx, site)
-	}
+	werr := d.Wake(wctx, site)
 	cancel()
 	_ = d.Hub.NoteWake(id, site, werr)
 	return false
@@ -186,9 +181,6 @@ func (d *Driver) pick(j runnerhub.Job, now time.Time) string {
 	use := d.Hub.Sites()
 	var cands []string
 	for _, s := range Sites {
-		if s == "gigaide" && !gigaBudget(j.Timeout) {
-			continue
-		}
 		if now.Sub(use[s].LastWake) < d.WakeEvery && use[s].LastFail.Before(use[s].LastWake) {
 			continue
 		}

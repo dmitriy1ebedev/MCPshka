@@ -2,12 +2,15 @@ package projectops
 
 import (
 	"context"
+	"testing"
 
 	"mcpshka/internal/forgeci"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/offbox"
+	"mcpshka/internal/ownerweb"
 	"mcpshka/internal/project"
 	"mcpshka/internal/runnerhub"
+	"mcpshka/internal/webpush"
 )
 
 // offboxTest: a targeted Go test goes off H96 first (internal/offbox).
@@ -20,6 +23,12 @@ func OffboxTest(ctx context.Context, plan *project.TestPlan, packages []string, 
 // wireOffbox: sites are woken by forge_ci mode=runner jobs; rj- ids are
 // served through the job tools.
 func WireOffbox(m *jobs.Manager) {
+	if !testing.Testing() {
+		store := webpush.Shared(webpush.Dir(m.StateDir()))
+		offbox.Default.ConfigureGigaIDE(context.Background(), func(ctx context.Context, msg webpush.Message) (int, error) {
+			return store.Send(ctx, ownerweb.PushSubject(), msg)
+		})
+	}
 	offbox.Default.Wake = offbox.JobWaker(func(site string) (string, error) {
 		args, opts, err := forgeci.JobInput(site, "runner", "", "offbox-wake-"+runnerhub.NewJobID(), "", "")
 		if err != nil {

@@ -25,7 +25,8 @@ const pwaWorker = `self.addEventListener('install',e=>self.skipWaiting());
 self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));
 self.addEventListener('push',e=>{let d={title:'MCPshka',body:'',url:'/connections'};try{d={...d,...e.data.json()}}catch{}
 e.waitUntil(self.registration.showNotification(d.title,{body:d.body,icon:'/connections/push/icon-192.png',badge:'/connections/push/icon-192.png',tag:d.tag||undefined,data:{url:d.url||'/connections'}}))});
-self.addEventListener('notificationclick',e=>{e.notification.close();const url=new URL(e.notification.data?.url||'/connections',self.location.origin);if(url.origin!==self.location.origin)return;
+self.addEventListener('notificationclick',e=>{e.notification.close();const url=new URL(e.notification.data?.url||'/connections',self.location.origin);if(url.origin!==self.location.origin){
+if(e.notification.tag==='gigaide-open'&&url.protocol==='https:'&&!url.username&&!url.password)e.waitUntil(clients.openWindow(url.href));return;}
 e.waitUntil(clients.matchAll({type:'window',includeUncontrolled:true}).then(ws=>{for(const w of ws){if('focus'in w){w.navigate(url.href);return w.focus()}}return clients.openWindow(url.href)}))});
 `
 

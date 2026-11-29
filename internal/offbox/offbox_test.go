@@ -76,8 +76,6 @@ func TestWakesSitesInTurnThenH96(t *testing.T) {
 		t.Fatal(woke, calls)
 	}
 	c.t = c.t.Add(d.WakeEvery)
-	d.step(ctx, j.ID, localStub(&calls)) // gigaide
-	c.t = c.t.Add(d.WakeEvery)
 	if !d.step(ctx, j.ID, localStub(&calls)) || calls != 1 {
 		t.Fatal("after every site H96 must run it", woke, calls)
 	}
