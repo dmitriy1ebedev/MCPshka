@@ -228,8 +228,15 @@ func (s *Store) Remove(endpoint string) error {
 	return s.save(out)
 }
 
+// MaxPayload is the largest plaintext one aes128gcm record carries in a
+// 4096-byte push message (RFC 8291 §4: 4096 − 86 header − 16 tag − 1 pad).
+const MaxPayload = 3993
+
 // Encrypt builds an RFC 8291 aes128gcm body for one subscription.
 func Encrypt(sub Subscription, payload []byte, random io.Reader) ([]byte, error) {
+	if len(payload) > MaxPayload {
+		return nil, errors.New("WEBPUSH_PAYLOAD_TOO_LARGE")
+	}
 	uaRaw, err := unb64(sub.Keys.P256dh)
 	if err != nil {
 		return nil, err
@@ -323,7 +330,16 @@ type Message struct {
 // Send pushes to every subscription; gone ones (404/410) are dropped.
 // It returns how many push services accepted the message.
 func (s *Store) Send(ctx context.Context, subject string, m Message) (int, error) {
-	payload, _ := json.Marshal(m)
+	for r := []rune(m.Body); ; r = r[:len(r)*3/4] {
+		m.Body = string(r)
+		if b, _ := json.Marshal(m); len(b) <= MaxPayload || len(r) == 0 {
+			break
+		}
+	}
+	payload, err := json.Marshal(m)
+	if err != nil {
+		return 0, err
+	}
 	s.mu.Lock()
 	k, err := s.key()
 	var subs []Subscription

@@ -148,3 +148,12 @@ func TestSenderLinksAndSkipsOld(t *testing.T) {
 		t.Fatal(st, err)
 	}
 }
+
+func TestLinkAcceptsPrefixedIDAndCapsPayload(t *testing.T) {
+	if got := Link(notify.Event{Ref: &notify.Reference{Kind: "challenge", ID: "approval/fc7cc86404466b50"}}); got != "/approval/fc7cc864" {
+		t.Fatalf("prefixed challenge id: %s", got)
+	}
+	if _, err := Encrypt(Subscription{}, make([]byte, MaxPayload+1), nil); err == nil {
+		t.Fatal("oversized payload must be refused")
+	}
+}
