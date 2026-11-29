@@ -281,8 +281,9 @@ func moduleTestUnitArgs(permitID, launchID string) []string {
 			args[i] = "--property=TasksMax=256"
 		}
 	}
-	// Insert the scratch bind before the helper and its fixed arguments.
+	// PID1 exposes the root cache outside ProtectHome, read-only to the guest.
 	tail := len(args) - 4
-	extra := []string{"--property=BindPaths=" + executor.ModuleScratchRoot + "/" + permitID + ":" + executor.ScratchMountPath}
+	extra := []string{"--property=BindPaths=" + executor.ModuleScratchRoot + "/" + permitID + ":" + executor.ScratchMountPath,
+		"--property=BindReadOnlyPaths=-" + executor.ModuleCacheRoot + ":" + executor.ModuleCacheMountPath}
 	return append(args[:tail:tail], append(extra, args[tail:]...)...)
 }

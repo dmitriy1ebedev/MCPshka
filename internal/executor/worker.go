@@ -215,8 +215,17 @@ const suiteRecordMargin = 20 * time.Second
 // state; /etc/alternatives is bound read-only so their symlinks resolve.
 const sandboxPath = "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/go/bin"
 
-func workerArgs(_ string, s RunSpec) []string {
-	args := []string{"--unshare-all", "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache", "--ro-bind-try", "/etc/alternatives", "/etc/alternatives", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run", "--bind-fd", "3", "/workspace", "--chdir", "/workspace", "--setenv", "PATH", sandboxPath, "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C", "--setenv", "GOMAXPROCS", "1", "--setenv", "GOTOOLCHAIN", "local", "--setenv", "GOWORK", "off", "--setenv", "GOPROXY", "off", "--setenv", "GOCACHE", "/tmp/go-cache", "--setenv", "GOMODCACHE", "/tmp/go-mod", "--"}
+func workerArgs(sealedCache string, s RunSpec) []string {
+	args := []string{"--unshare-all", "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache", "--ro-bind-try", "/etc/alternatives", "/etc/alternatives", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run", "--bind-fd", "3", "/workspace", "--chdir", "/workspace", "--setenv", "PATH", sandboxPath, "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C", "--setenv", "GOMAXPROCS", "1", "--setenv", "GOTOOLCHAIN", "local", "--setenv", "GOWORK", "off", "--setenv", "GOPROXY", "off", "--setenv", "GOCACHE", "/tmp/go-cache", "--setenv", "GOMODCACHE"}
+	switch {
+	case sealedCache == "/workspace/"+moduleDepsDir:
+		args = append(args, sealedCache)
+	case sealedCache == guestModuleCache:
+		args = append(args, guestModuleCache, "--ro-bind", ModuleCacheMountPath, guestModuleCache)
+	default:
+		args = append(args, "/tmp/go-mod")
+	}
+	args = append(args, "--")
 	if s.Profile == "recipe-test-v1" {
 		return recipeWorkerArgs(args, s)
 	}
@@ -271,10 +280,6 @@ func recipeWorkerArgs(base []string, s RunSpec) []string {
 			args = append(args, base[i], "/scratch/go-cache")
 			i++
 			continue
-		case "GOMODCACHE":
-			args = append(args, base[i], "/workspace/"+moduleDepsDir)
-			i++
-			continue
 		case "--":
 			continue
 		}
@@ -320,10 +325,6 @@ func moduleWorkerArgs(base []string, s RunSpec) []string {
 			continue
 		case "GOCACHE":
 			args = append(args, base[i], "/scratch/go-cache")
-			i++
-			continue
-		case "GOMODCACHE":
-			args = append(args, base[i], "/workspace/"+moduleDepsDir)
 			i++
 			continue
 		case "--":
@@ -487,10 +488,11 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 	}); e != nil {
 		return e
 	}
+	var sealedCache, moduleDigest string
 	if m.Source != nil {
-		digest, e := snapshotDigestLimited(path, maxFiles, maxBytes)
-		if e != nil || digest != m.Source.Digest {
-			return Hold(failure.FencedUnknown, "WORKER_DIGEST_MISMATCH", "executor.Worker.workspace", "workspace digest changed or unverified", e)
+		sealedCache, moduleDigest, e = verifyWorkerSource(ctx, m.Source, path, ModuleCacheMountPath, maxFiles, maxBytes)
+		if e != nil {
+			return Hold(failure.FencedUnknown, "WORKER_DIGEST_MISMATCH", "executor.Worker.workspace", "workspace or module cache changed or unverified", e)
 		}
 	}
 	// Keep launch admission locked through registration and child start. A
@@ -572,7 +574,7 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 		if s.State != "ACTIVE" {
 			return Hold(failure.FencedUnknown, "WORKER_PERMIT_NOT_ACTIVE", "executor.Worker.start", "worker launch requires ACTIVE permit", nil)
 		}
-		cmd = exec.CommandContext(childCtx, "/usr/bin/bwrap", workerArgs(permitID, spec)...)
+		cmd = exec.CommandContext(childCtx, "/usr/bin/bwrap", workerArgs(sealedCache, spec)...)
 		cmd.Dir = "/"
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
 		cmd.ExtraFiles = []*os.File{workspace}
@@ -609,7 +611,7 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 		heavy = nil
 	}
 	if m.Purpose == LocalReleasePurpose && waitErr == nil {
-		waitErr = sealLocalRelease(m, ScratchMountPath, filepath.Join(AuthorityRoot, "release-artifacts", permitID))
+		waitErr = collectLocalRelease(m, ScratchMountPath, filepath.Join(AuthorityRoot, "release-artifacts", permitID), moduleDigest, 994)
 	}
 	if spec.Stage == "package" && waitErr == nil {
 		waitErr = sealPipelineArtifacts(spec.Artifacts, ScratchMountPath, filepath.Join(AuthorityRoot, "pipeline-artifacts", permitID), 994)

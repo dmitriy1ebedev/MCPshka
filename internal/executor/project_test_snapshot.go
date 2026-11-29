@@ -285,19 +285,19 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 	if !mod || !source || (pkg == recipeTestPackage && (!makefile || !schema)) {
 		return "", Hold(failure.EvidenceMissing, "SOURCE_FILES_MISSING", "snapshot.materializeProjectTest", "required module or source files missing", nil)
 	}
-	if withModuleDeps {
-		if e := copyModuleDeps(ctx, root, moduleCacheSource); e != nil {
-			return "", e
-		}
-		if e := sealModuleDeps(root); e != nil {
-			return "", e
-		}
-	}
 	maxFiles, maxBytes := snapshotLimits(pkg)
 	if pkg == treeTestPackage && withModuleDeps {
 		maxFiles, maxBytes = moduleMaxFiles, moduleMaxBytes
 	}
-	return snapshotDigestLimited(base, maxFiles, maxBytes)
+	digest, err := snapshotDigestLimited(base, maxFiles, maxBytes)
+	if err != nil || !withModuleDeps {
+		return digest, err
+	}
+	modules, err := cachedModuleDigest(ctx, root, moduleCacheSource)
+	if err != nil {
+		return "", err
+	}
+	return sourceWithModules(digest, modules), nil
 }
 
 // Root-only committed-source bootstrap. No repository mutation or project lease transfer.
@@ -422,16 +422,18 @@ func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, 
 		return Manifest{}, Hold(failure.PolicyDenied, "SEALED_RUN_INVALID", "snapshot.prepareSealedTestWith", "prepare: sealed run specification invalid", nil)
 	}
 	m := Manifest{Purpose: purpose, Pin: p, Source: &SourceSnapshot{Repo: repo, Commit: commit, Package: pkg, Digest: digest}, Runs: map[string]RunSpec{launch: spec}}
-	if purpose == LocalReleasePurpose {
+	if purpose == LocalReleasePurpose || purpose == ModuleTestPurpose || purpose == CIEvidencePurpose {
 		tree, err := gitSnapshotRead(ctx, repo, "rev-parse", "--verify", commit+"^{tree}")
 		if err != nil || !commitPattern.MatchString(strings.TrimSpace(string(tree))) {
 			return Manifest{}, Hold(failure.EvidenceMissing, "RELEASE_TREE_UNAVAILABLE", "snapshot.prepareSealedTestWith", "prepare: release tree identity unavailable", nil)
 		}
+		m.Source.Tree = strings.TrimSpace(string(tree))
+	}
+	if purpose == LocalReleasePurpose {
 		sourceDigest, err := releaseSourceDigest(base)
 		if err != nil {
 			return Manifest{}, err
 		}
-		m.Source.Tree = strings.TrimSpace(string(tree))
 		m.Source.ReleaseDigest = sourceDigest
 	}
 	if e = c.Create(p); e != nil {

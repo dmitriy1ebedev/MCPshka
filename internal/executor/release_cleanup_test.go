@@ -63,6 +63,17 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 		}
 		manifests[id] = Manifest{Pin: pin, Purpose: LocalReleasePurpose, Source: &SourceSnapshot{Commit: commit, Tree: commit}}
 		write(filepath.Join(layout.authority, "workspaces", id, "source"), []byte("sealed source"))
+		write(filepath.Join(layout.authority, "release-artifacts", id, "controller"), []byte(imageName))
+		scratch := filepath.Join(layout.authority, "scratch", id)
+		write(filepath.Join(scratch, "go-cache", ".hidden", "scratch"), []byte("scratch"))
+		lock := filepath.Join(layout.authority, id+".lock")
+		write(lock, nil)
+		old := time.Now().Add(-25 * time.Hour)
+		for _, path := range []string{scratch, lock} {
+			if err := os.Chtimes(path, old, old); err != nil {
+				t.Fatal(err)
+			}
+		}
 		write(filepath.Join(layout.authority, "release-artifacts", id, "receipt.json"), marshal(releaseprep.LocalReceipt{BuildPermit: id, SourceSHA: commit, BinarySHA: hash(imageName), BrokerSHA: hash("broker" + strconv.Itoa(i))}))
 		version := "0.1." + strconv.Itoa(i)
 		write(filepath.Join(layout.bin, "mcpshka-"+version+".candidate"), []byte(imageName))
@@ -269,6 +280,38 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 	if _, err := db.Get(cleanupHistoryKey); !os.IsNotExist(err) {
 		t.Fatal("read-only plan wrote history")
 	}
+	assertFamilies := func(plan ReleaseCleanupPlan, keepOld bool) {
+		t.Helper()
+		actions := map[string]string{}
+		for _, item := range plan.Items {
+			actions[item.Path] = item.Action
+		}
+		for i := 1; i <= 4; i++ {
+			id := strings.Repeat(strconv.Itoa(i), 32)
+			targets := []string{
+				filepath.Join(layout.authority, "workspaces", id),
+				filepath.Join(layout.authority, "release-artifacts", id, "controller"),
+				filepath.Join(layout.authority, "scratch", id),
+				filepath.Join(layout.authority, id+".lock"),
+			}
+			if i <= 3 {
+				targets = append(targets, filepath.Join(layout.authority, "coordinated-upgrades", id))
+			}
+			for _, path := range targets {
+				if (actions[path] == "delete") != (i == 1 && !keepOld) {
+					t.Errorf("release %d, %s: action %q, keepOld %v", i, path, actions[path], keepOld)
+				}
+			}
+		}
+	}
+	assertFamilies(plan, false)
+	larger := layout
+	larger.keepVersions = 3
+	withRecent, err := c.planReleaseCleanup(context.Background(), larger)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertFamilies(withRecent, true)
 	if plan.Current != "0.1.3" || plan.Rollback != "0.1.2" {
 		t.Fatalf("%+v", plan)
 	}

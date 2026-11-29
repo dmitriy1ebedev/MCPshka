@@ -104,6 +104,8 @@ func (m *Manager) StartReaper(interval, retention time.Duration) func() {
 		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		// Check the cache on controller startup, including the release restart.
+		_ = m.maintainGoCache(context.Background())
 		for {
 			select {
 			case now := <-ticker.C:

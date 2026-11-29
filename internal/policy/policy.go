@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"mcpshka/internal/gomodcache"
 )
 
 type CommandClass string
@@ -445,12 +447,16 @@ func MinimalEnv(home string) []string {
 		home = "/var/lib/mcpshka/home"
 	}
 	cache := filepath.Join(home, ".cache")
+	modCache := filepath.Join(cache, "go-mod")
+	if filepath.Clean(home) == gomodcache.JobHome {
+		modCache = gomodcache.JobRoot
+	}
 	return []string{
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 		"HOME=" + home,
 		"XDG_CACHE_HOME=" + cache,
 		"GOCACHE=" + filepath.Join(cache, "go-build"),
-		"GOMODCACHE=" + filepath.Join(cache, "go-mod"),
+		"GOMODCACHE=" + modCache,
 		"GOPATH=" + filepath.Join(home, "go"),
 		"NPM_CONFIG_CACHE=" + filepath.Join(cache, "npm"),
 		"LANG=C.UTF-8",

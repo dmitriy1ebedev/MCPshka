@@ -378,6 +378,15 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 		}
 	}
 	plan.Current, plan.Rollback = current.Version, current.CurrentVersion
+	retain := layout.keepVersions
+	if retain == 0 {
+		retain = history.KeepVersions
+	}
+	if retain == 0 {
+		retain = 2
+	}
+	history.KeepVersions = retain
+	obsolete := releasecleanup.ObsoleteVersions(upgrades, plan.Current, plan.Rollback, retain)
 	// Preserve installation knowledge when obsolete journals and plans go away.
 	installed := history.Images
 	for _, u := range upgrades {
@@ -389,12 +398,16 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 	// The applying worker saves installation/receipt knowledge before removal.
 	appliedTrees := map[string]bool{}
 	protectedTrees := map[string]bool{}
+	retainedImages := map[string]bool{image: true, current.Previous: true}
 	for _, upgrade := range upgrades {
 		if upgrade.State == "SUCCEEDED" && commitPattern.MatchString(upgrade.Tree) {
 			appliedTrees[upgrade.Tree] = true
 		}
-		if commitPattern.MatchString(upgrade.Tree) && (upgrade.Version == plan.Current || upgrade.Version == plan.Rollback || (upgrade.State != "SUCCEEDED" && upgrade.State != "ROLLED_BACK")) {
-			protectedTrees[upgrade.Tree] = true
+		if !obsolete[upgrade.Version] {
+			retainedImages[upgrade.Image] = true
+			if commitPattern.MatchString(upgrade.Tree) {
+				protectedTrees[upgrade.Tree] = true
+			}
 		}
 	}
 	treePermits := map[string]bool{}
@@ -476,7 +489,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 			return plan, Hold(failure.FencedUnknown, "CLEANUP_PERMITS_LIMIT", "cleanup.planReleaseCleanup", "cleanup permit scan exceeds limit", nil)
 		}
 	}
-	keep := releasecleanup.ProtectedPermits(builds, manifests, installed, [2]string{image, current.Previous})
+	keep := releasecleanup.ProtectedPermits(builds, manifests, installed, retainedImages)
 	pendingCommits := map[string]bool{}
 	for _, build := range builds {
 		if !appliedTrees[build.Tree] {
@@ -539,9 +552,7 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 		if filepath.Dir(path) == layout.parts {
 			id, _, _ = strings.Cut(id, "-")
 		}
-		if filepath.Base(path) == "go-cache" {
-			id = filepath.Base(filepath.Dir(path))
-		}
+		id = strings.TrimSuffix(id, ".lock")
 		if snapshot, ok := snapshots[id]; ok {
 			item.permit = &snapshot
 		}
@@ -596,16 +607,6 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 			}
 		}
 	}
-	// Persist installation knowledge before deleting obsolete plans.
-	retain := layout.keepVersions
-	if retain == 0 {
-		retain = history.KeepVersions
-	}
-	if retain == 0 {
-		retain = 2
-	}
-	history.KeepVersions = retain
-	obsolete := releasecleanup.ObsoleteVersions(upgrades, plan.Current, plan.Rollback, retain)
 	// A pending rebuild can reuse an installed version number. Protect its
 	// whole family so receipts/plans survive together with the pinned image.
 	for _, entry := range entries {
@@ -649,16 +650,8 @@ func (c *Controller) planReleaseCleanup(ctx context.Context, layout cleanupLayou
 			add(path, true, "obsolete completed release plan; history persisted")
 		}
 	}
-	scratch, e := os.ReadDir(filepath.Join(layout.authority, "scratch"))
-	if e != nil && !os.IsNotExist(e) {
-		return plan, e
-	}
-	for _, entry := range scratch {
-		snapshot, known := snapshots[entry.Name()]
-		path := filepath.Join(layout.authority, "scratch", entry.Name(), "go-cache")
-		if info, err := os.Lstat(path); err == nil && known && snapshot.State == "FENCED" && time.Since(info.ModTime()) > 7*24*time.Hour {
-			add(path, true, "fenced sandbox Go cache older than seven days")
-		}
+	if err := c.planPermitRemainders(ctx, &plan, layout, snapshots, keep, protectedTrees, protectedImages, installed, current, add); err != nil {
+		return plan, err
 	}
 	parts, e := os.ReadDir(layout.parts)
 	if e != nil && !os.IsNotExist(e) {

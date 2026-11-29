@@ -159,10 +159,7 @@ func localWrite(path string, raw []byte) error {
 	}
 	return e
 }
-func sealLocalRelease(m Manifest, scratch, dest string) error {
-	return collectLocalRelease(m, scratch, WorkspaceMountPath, dest, 994)
-}
-func collectLocalRelease(m Manifest, scratch, workspace, dest string, owner uint32) error {
+func collectLocalRelease(m Manifest, scratch, dest, modules string, owner uint32) error {
 	if m.Source == nil || m.Purpose != LocalReleasePurpose {
 		return Hold(failure.PolicyDenied, "RELEASE_MANIFEST_INVALID", "release.collectLocalRelease", "release source or purpose invalid", nil)
 	}
@@ -170,11 +167,10 @@ func collectLocalRelease(m Manifest, scratch, workspace, dest string, owner uint
 	if e != nil || !strings.HasPrefix(string(version), "go version go") {
 		return Hold(failure.EvidenceMissing, "TOOLCHAIN_EVIDENCE_INVALID", "release.collectLocalRelease", "toolchain evidence missing or invalid", e)
 	}
-	cache, e := snapshotDigestLimited(filepath.Join(workspace, moduleDepsDir), moduleMaxFiles, moduleMaxBytes)
-	if e != nil {
-		return e
+	if !digestPattern.MatchString(modules) {
+		return Hold(failure.EvidenceMissing, "RELEASE_MODULES_UNVERIFIED", "release.collectLocalRelease", "verified module cache digest missing", nil)
 	}
-	env := sha256.Sum256([]byte(string(version) + "\x00GOFLAGS=-mod=readonly\x00GOOS=linux\x00GOARCH=arm64\x00CGO_ENABLED=1\x00CC=gcc\x00" + cache))
+	env := sha256.Sum256([]byte(string(version) + "\x00GOFLAGS=-mod=readonly\x00GOOS=linux\x00GOARCH=arm64\x00CGO_ENABLED=1\x00CC=gcc\x00" + modules))
 	r := releaseprep.LocalReceipt{Schema: releaseprep.LocalSchema, Provider: "h96-local", Repository: cievidence.Repository, SourceSHA: m.Source.Commit, HeadSHA: m.Source.Commit, Tree: m.Source.Tree, SourceDigest: m.Source.ReleaseDigest, BuildPermit: m.Pin.PermitID, BuildEnvDigest: hex.EncodeToString(env[:])}
 	if e = os.MkdirAll(filepath.Dir(dest), 0700); e != nil {
 		return e
