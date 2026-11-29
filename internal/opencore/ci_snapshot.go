@@ -51,23 +51,8 @@ func StageCI(ctx context.Context, repo, commit string, rules []Rule) (*CISnapsho
 	if err != nil {
 		return nil, ErrBlocked
 	}
-	inHunk := false
-	for _, line := range strings.Split(string(diff), "\n") {
-		switch {
-		case strings.HasPrefix(line, "diff --git "):
-			inHunk = false
-		case strings.HasPrefix(line, "@@ "):
-			inHunk = true
-		case inHunk && strings.HasPrefix(line, "+"):
-			if _, changed := apply([]byte(line[1:]), normalized); changed {
-				return nil, ErrBlocked
-			}
-			for _, finding := range scanLine(line[1:]) {
-				if finding.Kind == "secret" {
-					return nil, ErrBlocked
-				}
-			}
-		}
+	if err := newIdentifiers(string(diff), normalized); err != nil {
+		return nil, err
 	}
 	s.Manifest, err = Export(ctx, repo, commit, s.Dir, rules)
 	if err != nil || len(s.Manifest.Blocking) != 0 {
@@ -172,4 +157,45 @@ func (s *CISnapshot) AllowInventory() error {
 		}
 		return os.Chmod(path, mode)
 	})
+}
+
+// newIdentifiers refuses a patch that adds a secret or more owner identifier
+// occurrences to a file than it removes (a rewritten one-line snapshot keeps
+// its old, already sanitized identifiers). The error names file and kind.
+func newIdentifiers(diff string, rules []Rule) error {
+	type key struct{ file, rule string }
+	net := map[key]int{}
+	file, inHunk := "", false
+	for _, line := range strings.Split(diff, "\n") {
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			inHunk, file = false, line[strings.LastIndex(line, " b/")+3:]
+		case strings.HasPrefix(line, "@@ "):
+			inHunk = true
+		case inHunk && (strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-")):
+			sign := 1
+			if line[0] == '-' {
+				sign = -1
+			}
+			for _, r := range rules {
+				if _, hit := apply([]byte(line[1:]), []Rule{r}); hit {
+					n := max(1, strings.Count(strings.ToLower(line[1:]), strings.ToLower(r.From)))
+					net[key{file, r.From}] += sign * n
+				}
+			}
+			if sign > 0 {
+				for _, f := range scanLine(line[1:]) {
+					if f.Kind == "secret" {
+						return fmt.Errorf("%w: %s: secret %s", ErrBlocked, file, f.Excerpt)
+					}
+				}
+			}
+		}
+	}
+	for k, n := range net {
+		if n > 0 {
+			return fmt.Errorf("%w: %s: owner identifier %s (+%d)", ErrBlocked, k.file, mask(k.rule), n)
+		}
+	}
+	return nil
 }
