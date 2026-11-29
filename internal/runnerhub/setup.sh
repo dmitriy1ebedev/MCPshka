@@ -43,16 +43,17 @@ grep -qs '.mcpshka-runner/start' "$rc" || echo "sh '$D/start' >/dev/null 2>&1" >
 if [ -n "${1:-}" ]; then sh "$D/start" --token "$1"; else sh "$D/start"; fi
 
 # The folder-open task starts the runner when no terminal is restored.
-mkdir -p "$D/keeper"
+# The workspace folder is the runner directory itself: an empty keeper/
+# folder did not survive a GigaIDE restart and the task had no cwd (29.11).
 cat >"$D/keeper.code-workspace" <<'WORKSPACE'
 {
-  "folders": [{"path": "keeper"}],
+  "folders": [{"path": "."}],
   "settings": {"task.allowAutomaticTasks": "on"},
   "tasks": {"version": "2.0.0", "tasks": [{
     "label": "MCPshka pull runner",
     "type": "process",
     "command": "/bin/sh",
-    "args": ["${workspaceFolder}/../start"],
+    "args": ["${workspaceFolder}/start"],
     "problemMatcher": [],
     "runOptions": {"runOn": "folderOpen"},
     "presentation": {"reveal": "silent", "panel": "dedicated"}
