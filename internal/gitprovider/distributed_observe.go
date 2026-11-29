@@ -123,7 +123,13 @@ func (p *CIProvider) loadRef(ctx context.Context, plan distributedci.Plan, branc
 		if p.public && c.site == GitHub {
 			runsPath = route + "/actions/runs"
 		}
-		if e := c.ciJSON(ctx, "GET", runsPath+"?per_page=100&branch="+url.QueryEscape(branch), nil, &data); e != nil {
+		query := "?per_page=100&branch=" + url.QueryEscape(branch)
+		if c.site == GitVerse {
+			// GitVerse answers 400 to a branch filter with "/" (ci/<id>/shard-N,
+			// 29.11); the ref check below selects the runs instead.
+			query = "?per_page=100"
+		}
+		if e := c.ciJSON(ctx, "GET", runsPath+query, nil, &data); e != nil {
 			return e
 		}
 		runs = data.WorkflowRuns

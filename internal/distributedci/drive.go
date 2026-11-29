@@ -35,6 +35,9 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 					r.State = "HOLD"
 					return r
 				}
+				if available[site.Name()] != nil {
+					r.Unavailable = append(r.Unavailable, Availability{Provider: site.Name(), Code: "CI_OBSERVE_FAILED", Detail: probeDetail(e)})
+				}
 				delete(available, site.Name())
 				break
 			}
@@ -108,6 +111,8 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 					if errors.Is(e, ErrDispatchUnknown) {
 						o.State = "UNKNOWN"
 					} else {
+						// A silent failover hid why a site never got a shard (GitVerse, 29.11).
+						r.Unavailable = append(r.Unavailable, Availability{Provider: site, Code: "CI_START_FAILED", Detail: probeDetail(e)})
 						delete(available, site)
 						continue
 					}
