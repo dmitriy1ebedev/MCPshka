@@ -28,7 +28,27 @@ case "$(uname -s):$(uname -m)" in
 esac
 tmp=$(mktemp "$D/.runner.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
-curl -fsSL --connect-timeout 10 --max-time 120 --retry 2 "$U/runner/download/linux-$arch" -o "$tmp"
+etag=
+attempt=1
+while :; do
+    if headers=$(curl -fsSL --connect-timeout 10 --speed-limit 1024 --speed-time 30 \
+        -C - -H "If-Range: $etag" -D - -o "$tmp" "$U/runner/download/linux-$arch"); then
+        break
+    else
+        status=$?
+    fi
+    [ "$attempt" -lt 5 ] || exit "$status"
+    attempt=$((attempt + 1))
+    # A full response to If-Range means the executable changed or ranges are unsupported.
+    case "$status" in
+        33) : >"$tmp"; etag= ;;
+        18|28|56)
+            response_etag=$(printf '%s\n' "$headers" | awk 'tolower($1) == "etag:" { gsub(/\r/, "", $2); value=$2 } END { print value }')
+            if [ -z "$etag" ]; then etag=$response_etag; fi
+            ;;
+    esac
+    sleep 1
+done
 chmod 700 "$tmp"
 mv "$tmp" "$D/runner"
 nohup "$D/runner" --url "$U" --conf "$D/key.json" "$@" >>"$D/log" 2>&1 &
