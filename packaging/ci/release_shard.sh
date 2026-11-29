@@ -15,7 +15,7 @@ if grep -qs bullseye /etc/os-release; then
   echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99archive
 fi
 apt-get update -qq
-apt-get install -y --no-install-recommends tini python3-venv
+apt-get install -y --no-install-recommends tini python3-venv sqlite3
 # GitVerse runner images currently vary between Git 2.43 and 2.56.
 # The sandbox uses --no-lazy-fetch; install pinned upstream Git on older
 # images without relying on the intermittently unavailable git-core PPA.

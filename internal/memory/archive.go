@@ -154,7 +154,7 @@ func (s *Store) ArchiveProcessed(ctx context.Context, source string) (map[string
 }
 
 func (s *Store) archiveFence(id string) string {
-	return "id=" + lit(id) + " AND finished=0 AND expires>max(unixepoch()," + strconv.FormatInt(s.now().Unix(), 10) + ")"
+	return "id=" + lit(id) + " AND finished=0 AND expires>max(CAST(strftime('%s','now') AS INTEGER)," + strconv.FormatInt(s.now().Unix(), 10) + ")"
 }
 
 func (s *Store) ArchiveCommit(ctx context.Context, source, owner, key string, d ArchiveDecision) (ArchiveReceipt, error) {
