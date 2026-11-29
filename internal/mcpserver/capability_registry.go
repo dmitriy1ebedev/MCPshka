@@ -198,7 +198,7 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 	pluginops.Register(r.install, pluginops.Deps{Hub: pluginHub, RequireAdmin: requireActiveAdmin})
 	registerWebOSTest(r)
 	hatools.Register(r.install, requireActiveAdmin)
-	opencoretools.Register(r.install, r.store, requireActiveAdmin)
+	opencoretools.Register(r.install, r.store, requireActiveAdmin, uploadOwner, r.receipts.StartWithOptions, r.receipts.Get)
 	registerToolForge(r, defaultAuditPath())
 	registerAdminCoverage(r)
 	registerToolInvoke(r)

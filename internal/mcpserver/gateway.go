@@ -34,7 +34,7 @@ func registerGatewayTools(r *toolRegistry) {
 		out, err := r.gatewayWait(ctx, in)
 		return nil, out, err
 	})
-	addTool(r, &mcp.Tool{Name: "gateway_reconcile", Description: "Reconcile the ORIGINAL mutation tool, retry key and exact input through mutation_probe. Never executes, clears UNKNOWN or invents a new retry key. Recovery uses invoke with the live schema and original safety gates.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, _ *mcp.CallToolRequest, in MutationProbeInput) (*mcp.CallToolResult, ToolInvokeResult, error) {
+	addTool(r, &mcp.Tool{Name: "gateway_reconcile", Description: "Reconcile the original mutation and retry key through mutation_probe without dispatching the action. Verified resource observations may settle a receipt. Recovery uses the live schema, original request and existing safety gates.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, _ *mcp.CallToolRequest, in MutationProbeInput) (*mcp.CallToolResult, ToolInvokeResult, error) {
 		args, err := object(in)
 		if err != nil {
 			return nil, ToolInvokeResult{}, err

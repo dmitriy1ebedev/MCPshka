@@ -12,7 +12,7 @@ import (
 )
 
 func validReservedID(id string) bool {
-	if len(id) != 41 || !strings.HasPrefix(id, "workflow-") {
+	if len(id) != 41 || !(strings.HasPrefix(id, "workflow-") || strings.HasPrefix(id, "opencore-")) {
 		return false
 	}
 	for _, c := range id[9:] {

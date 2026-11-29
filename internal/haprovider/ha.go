@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"mcpshka/internal/failure"
 )
 
 const (
@@ -204,9 +206,11 @@ func (c *Client) CheckConfig(ctx context.Context) (CheckResult, error) {
 }
 
 type CallResult struct {
-	Domain  string  `json:"domain"`
-	Service string  `json:"service"`
-	Changed []State `json:"changed"`
+	BackupID  string  `json:"backup_id,omitempty"`
+	SizeBytes int64   `json:"size_bytes,omitempty"`
+	Domain    string  `json:"domain"`
+	Service   string  `json:"service"`
+	Changed   []State `json:"changed"`
 }
 
 // CallService invokes one service; reload_* and homeassistant.* reloads are
@@ -223,7 +227,7 @@ func (c *Client) CallService(ctx context.Context, domain, service string, data m
 	}
 	var changed []State
 	if err := c.do(ctx, http.MethodPost, "/api/services/"+domain+"/"+service, data, &changed); err != nil {
-		return CallResult{}, err
+		return CallResult{}, failure.NewHold(failure.FencedUnknown, "HA_EFFECT_UNVERIFIED", "ha_service_call", "Home Assistant has not verified the effect of the service request", err)
 	}
 	out := CallResult{Domain: domain, Service: service, Changed: []State{}}
 	for i, s := range changed {

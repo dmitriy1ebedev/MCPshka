@@ -10,6 +10,7 @@ import (
 	"mcpshka/internal/audit"
 	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/policy"
+	"mcpshka/internal/repopath"
 )
 
 // Plan must be read-only. Start is invoked once, only after its binding is durable.
@@ -29,8 +30,7 @@ type ExternalObservation struct {
 	Error             string
 	// Unit names the running executor unit, read only for progress.
 	Unit string
-	// Rebind replaces the job's binding after the runtime restarted a
-	// proven no-effect attempt under a fresh identity (State Running).
+	// Rebind names the fresh identity to persist before retrying a proven no-effect attempt.
 	Rebind json.RawMessage
 }
 type ExternalBinding struct {
@@ -214,6 +214,17 @@ func (m *Manager) observeExternal(j *Job, cancel bool) (Snapshot, error) {
 		j.FinishedAt = before.FinishedAt
 		return snapshot(j), persistErr
 	}
+	if len(o.Rebind) > 0 && j.State == Running {
+		// Persist the next identity before asking the backend to dispatch it.
+		// A lost scheduling response still reconciles this exact binding.
+		if startErr := m.external.Start(j.External.Binding); startErr != nil {
+			j.State = Unknown
+			j.Error = "external retry outcome unknown: " + startErr.Error()
+			if persistErr := m.persist(snapshot(j)); persistErr != nil {
+				return snapshot(j), persistErr
+			}
+		}
+	}
 	if before.State != j.State {
 		m.log(audit.Event{Type: "job_external_observed", JobID: j.ID, Command: j.Command, Workdir: j.Workdir, Result: string(j.State), Details: map[string]any{"resources_released": j.ResourcesReleased}})
 	}
@@ -248,11 +259,15 @@ func (m *Manager) SealedTestEvidence(root, commit string) (Snapshot, bool) {
 			continue
 		}
 		var b struct {
-			Root   string `json:"root"`
-			Commit string `json:"commit"`
-			Stage  string `json:"stage,omitempty"`
+			Root     string `json:"root"`
+			Worktree string `json:"worktree"`
+			Commit   string `json:"commit"`
+			Stage    string `json:"stage,omitempty"`
 		}
-		if json.Unmarshal(j.External.Binding, &b) != nil || b.Root != root || b.Commit != commit || (b.Stage != "" && b.Stage != "test") {
+		if json.Unmarshal(j.External.Binding, &b) != nil || b.Commit != commit || (b.Stage != "" && b.Stage != "test") {
+			continue
+		}
+		if b.Worktree == "" && b.Root != root || b.Worktree != "" && (b.Worktree != root || !repopath.Shape(root, b.Root)) {
 			continue
 		}
 		if best == nil || j.StartedAt.After(best.StartedAt) {
