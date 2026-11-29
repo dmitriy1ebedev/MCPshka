@@ -160,6 +160,35 @@ func TestUnpackRejectsTraversal(t *testing.T) {
 	}
 }
 
+// git archive puts a pax global header first; the runner refused it (29.11).
+func TestUnpackSkipsGlobalHeader(t *testing.T) {
+	var out bytes.Buffer
+	gz := gzip.NewWriter(&out)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": "a4c29658"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.WriteHeader(tarHeader("go.mod", "module x\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte("module x\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := unpack(dir, bytes.NewReader(out.Bytes())); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "go.mod")); err != nil || string(raw) != "module x\n" {
+		t.Fatalf("go.mod = %q, %v", raw, err)
+	}
+}
+
 func archive(t *testing.T, name, raw string) []byte {
 	t.Helper()
 	var out bytes.Buffer

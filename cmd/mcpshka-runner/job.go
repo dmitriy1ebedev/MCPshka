@@ -144,6 +144,10 @@ func unpack(dir string, input io.Reader) error {
 		if err != nil {
 			return err
 		}
+		// git archive starts with a pax global header (the commit id): metadata, not a file.
+		if h.Typeflag == tar.TypeXGlobalHeader {
+			continue
+		}
 		name := filepath.Clean(h.Name)
 		if entries >= 100000 || !filepath.IsLocal(name) || h.Size < 0 || h.Size > (512<<20)-total {
 			return errors.New("archive entry exceeds runner limits")
