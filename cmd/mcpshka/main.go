@@ -23,11 +23,9 @@ import (
 	"mcpshka/internal/forgeci"
 	"mcpshka/internal/gitprovider"
 	"mcpshka/internal/installplan"
-	"mcpshka/internal/jobs"
 	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/mcpserver"
 	"mcpshka/internal/officedocs"
-	"mcpshka/internal/opencore"
 	"mcpshka/internal/perfbudget"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectci"
@@ -40,7 +38,6 @@ import (
 	"mcpshka/internal/selfprof"
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/systeminfo"
-	"mcpshka/internal/tools/opencoretools"
 	"mcpshka/internal/verify"
 )
 
@@ -89,21 +86,6 @@ func main() {
 		}
 		if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
 			log.Fatal("git-provider result unavailable; reconcile remote head")
-		}
-	case opencoretools.Worker:
-		if len(os.Args) != 4 {
-			log.Fatal("opencore-publish requires pinned commit and version")
-		}
-		result, err := opencoretools.Run(ctx, os.Args[2], os.Args[3])
-		if encodeErr := json.NewEncoder(os.Stdout).Encode(result); encodeErr != nil {
-			log.Print("open core result unavailable; reconcile public refs")
-			os.Exit(jobs.PublicationUnknownExit)
-		}
-		if errors.Is(err, opencore.ErrEffectUnverified) {
-			os.Exit(jobs.PublicationUnknownExit)
-		}
-		if err != nil {
-			log.Fatal(err)
 		}
 	case forgeci.Sub:
 		if len(os.Args) != 5 && len(os.Args) != 6 {

@@ -67,10 +67,6 @@ func (e *Error) Error() string {
 	}
 	return fmt.Sprintf("[%s] %s at %s: %s%s; disposition=%s; next_safe_action: %s", e.Class, e.Code, e.Site, message, budget, Disposition(e.Class), e.NextSafeAction.String())
 }
-func (e *Error) UnknownOutcome() bool {
-	return e.Hold && (e.Class == FencedUnknown || e.Class == Deadline || e.Class == Transient)
-}
-
 func (e *Error) Unwrap() error        { return e.cause }
 func (e *Error) Is(target error) bool { return e.Hold && target == ErrHold }
 

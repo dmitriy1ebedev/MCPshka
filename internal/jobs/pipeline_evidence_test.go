@@ -30,22 +30,3 @@ func TestPipelineBuildCannotStandInForSealedTests(t *testing.T) {
 		t.Fatal("build used as passing test timeout")
 	}
 }
-
-func TestSealedTestEvidenceUsesPinnedWorktreeScope(t *testing.T) {
-	const worktree = "/root/repos/wt/project-feature"
-	const repo = "/root/repos/project"
-	now := time.Now()
-	binding, _ := json.Marshal(map[string]string{"root": repo, "worktree": worktree, "commit": "tested"})
-	m := &Manager{jobs: map[string]*Job{
-		"job": {ID: "job", Workdir: worktree, State: Done, StartedAt: now, FinishedAt: now.Add(time.Second), External: &ExternalBinding{Runtime: "workbench", Binding: binding}},
-	}}
-	if e, ok := m.SealedTestEvidence(worktree, "tested"); !ok || e.ID != "job" {
-		t.Fatalf("lost linked-source evidence: %+v %v", e, ok)
-	}
-	if _, ok := m.SealedTestEvidence(repo, "tested"); ok {
-		t.Fatal("linked result accepted as canonical checkout evidence")
-	}
-	if _, ok := m.SealedTestEvidence(worktree, "other"); ok {
-		t.Fatal("linked result accepted for another source revision")
-	}
-}

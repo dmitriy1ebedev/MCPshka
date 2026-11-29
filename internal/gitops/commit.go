@@ -37,7 +37,7 @@ func (s *Service) Commit(path string, files []string, message string) (CommitRes
 // (14.11: README removal failed with «pathspec did not match»). A listed
 // file already gone from the working tree is committed as a deletion.
 func (s *Service) CommitChanges(path string, files, deletes []string, message string) (CommitResult, error) {
-	return s.commitChanges(path, files, deletes, message, nil, "")
+	return s.commitChanges(path, files, deletes, message, nil)
 }
 
 // CommitVerified checks the index prepared by Git for the requested commit.
@@ -45,10 +45,10 @@ func (s *Service) CommitVerified(path string, files []string, message string, ex
 	if expected == nil {
 		return CommitResult{}, errors.New("expected source hashes are required")
 	}
-	return s.commitChanges(path, files, nil, message, expected, "")
+	return s.commitChanges(path, files, nil, message, expected)
 }
 
-func (s *Service) commitChanges(path string, files, deletes []string, message string, expected map[string]string, marker string) (CommitResult, error) {
+func (s *Service) commitChanges(path string, files, deletes []string, message string, expected map[string]string) (CommitResult, error) {
 	root, err := s.RepoRoot(path)
 	if err != nil {
 		return CommitResult{}, err
@@ -65,11 +65,7 @@ func (s *Service) commitChanges(path string, files, deletes []string, message st
 		}
 	}
 	git := func(args ...string) (string, error) {
-		var env []string
-		if marker != "" {
-			env = []string{"GIT_REFLOG_ACTION=" + marker}
-		}
-		out, stderr, _, _, err := runBoundedEnv(root, 60*time.Second, 64<<10, env, "git", append([]string{"--literal-pathspecs", "-c", "safe.directory=" + root, "-c", "user.name=MCPshka", "-c", "user.email=mcpshka@localhost", "-c", "core.hooksPath=/dev/null"}, args...)...)
+		out, stderr, _, _, err := runBounded(root, 60*time.Second, 64<<10, "git", append([]string{"--literal-pathspecs", "-c", "safe.directory=" + root, "-c", "user.name=MCPshka", "-c", "user.email=mcpshka@localhost", "-c", "core.hooksPath=/dev/null"}, args...)...)
 		if err != nil {
 			return "", commandError("git "+args[0], err, stderr)
 		}
@@ -129,7 +125,7 @@ func (s *Service) commitChanges(path string, files, deletes []string, message st
 			return CommitResult{}, err
 		}
 	}
-	if _, err = git(append([]string{"-c", "core.hooksPath=" + hooks, "-c", "core.logAllRefUpdates=true", "commit", "-q", "--only", "-m", msg, "--"}, files...)...); err != nil {
+	if _, err = git(append([]string{"-c", "core.hooksPath=" + hooks, "commit", "-q", "--only", "-m", msg, "--"}, files...)...); err != nil {
 		return CommitResult{}, err
 	}
 	head, _ := git("rev-parse", "HEAD")

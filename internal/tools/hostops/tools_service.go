@@ -5,8 +5,7 @@ import (
 	"errors"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/audit"
-	"mcpshka/internal/authn"
-	"mcpshka/internal/effectreconcile"
+	"mcpshka/internal/idempotency"
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/tooldef"
 	"strings"
@@ -70,16 +69,9 @@ func RegisterService(add func(tooldef.Def), d Deps) {
 			Service string
 			Action  string
 		}{Service: in.Service, Action: action}
-		out, err := effectreconcile.Run(ctx, idempotencyStore, in.IdempotencyKey, "service_action", in.IdempotencyKey, authn.Owner(ctx), payload,
-			func() (effectreconcile.Target, string, error) {
-				if err := systemdServices.ValidateAction(in.Service, action); err != nil {
-					return effectreconcile.Target{}, "", err
-				}
-				before, err := systemdServices.Status(ctx, in.Service)
-				return effectreconcile.Target{Kind: "systemd", Name: in.Service, Action: action}, effectreconcile.ServiceGeneration(before), err
-			}, effectreconcile.SystemdProbe(systemdServices), func() (systemdsvc.Status, error) {
-				return systemdServices.Action(ctx, in.Service, action)
-			})
+		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "service_action", payload, func() (systemdsvc.Status, error) {
+			return systemdServices.Action(ctx, in.Service, action)
+		})
 		if logger := manager.AuditLogger(); logger != nil {
 			result := action + "_ok"
 			if err != nil {

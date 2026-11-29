@@ -11,7 +11,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/approval"
 	"mcpshka/internal/audit"
-	"mcpshka/internal/effectreconcile"
 	"mcpshka/internal/healthlayer"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
@@ -25,7 +24,6 @@ var mutationContracts = toolcontract.Contracts
 
 type probeHandler func(context.Context, map[string]any) (any, error)
 type toolRegistry struct {
-	backupEffect     effectreconcile.Observe
 	catalogMu        sync.RWMutex
 	compositeMu      sync.Mutex
 	dynamicContracts map[string]mutationContract
@@ -168,7 +166,7 @@ func registerContractTools(r *toolRegistry) {
 	addTool(r, &mcp.Tool{Name: "mutation_contracts", Description: "Compact mandatory mutation contracts: retry key, live probe, compensation or approval-gated irreversibility, output cap and before/after evidence. Job cancellation stops future execution; it cannot undo arbitrary completed command side effects.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in EmptyInput) (*mcp.CallToolResult, map[string]mutationContract, error) {
 		return nil, r.snapshotRegistry().contracts, nil
 	})
-	addTool(r, &mcp.Tool{Name: "mutation_probe", Description: "Reconcile the original durable mutation receipt without replaying the action. Supported operations verify the resource and persist SUCCEEDED or FAILED when proven. Unavailable evidence leaves UNKNOWN with next_safe_action. Optional exact input adds a bounded live observation. No secrets are returned.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in MutationProbeInput) (*mcp.CallToolResult, map[string]any, error) {
+	addTool(r, &mcp.Tool{Name: "mutation_probe", Description: "Reconcile a durable mutation receipt without replaying its effect. PENDING remains UNKNOWN; never clears it or authorizes a new key. Optional exact input adds a bounded live resource observation. No result payloads or secrets are returned.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in MutationProbeInput) (*mcp.CallToolResult, map[string]any, error) {
 		out, err := r.probeMutation(ctx, in)
 		return nil, out, err
 	})
@@ -226,7 +224,6 @@ func mutationReceiptKey(ctx context.Context, name, key string, input map[string]
 
 func (r *toolRegistry) probeMutation(ctx context.Context, in MutationProbeInput) (map[string]any, error) {
 	opts := toolcontract.ProbeOptions{
-		BackupEffect:             r.backupEffect,
 		ReceiptKey:               mutationReceiptKey(ctx, in.Tool, in.Key, in.Input),
 		PrincipalScoped:          in.Tool == "memory_archive" || toolcontract.SessionTool(in.Tool) || isInteractiveLeaseMutation(in.Tool) || exclusiveYield(in.Tool, in.Input) || isRecoveryCompat(in.Tool, in.Input) || isIntegrationMutation(in.Tool, in.Input),
 		RetirementRejectedPrefix: retirementRejectedBeforeWorker,
@@ -242,7 +239,7 @@ func (r *toolRegistry) probeMutation(ctx context.Context, in MutationProbeInput)
 		opts.HandlerKey = mutationReceiptKey(ctx, in.Tool, in.Key, in.Input)
 		opts.HandlerOperation = leaseAcquireOperation
 	}
-	if in.Tool == "forge_ci" || in.Tool == "opencore_publish" {
+	if in.Tool == "forge_ci" {
 		// Forge handler receipts are scoped to the authenticated owner, unlike legacy outer receipts.
 		opts.HandlerKey = uploadOwner(ctx) + "\x00" + in.Key
 	}

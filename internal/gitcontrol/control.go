@@ -8,8 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"mcpshka/internal/effectreconcile"
-	"mcpshka/internal/failure"
 	"mcpshka/internal/forgeci"
 	"mcpshka/internal/gitprovider"
 	"mcpshka/internal/idempotency"
@@ -123,8 +121,7 @@ func Change(ctx context.Context, in ChangeInput, db *idempotency.Store, authenti
 	if err != nil {
 		return ChangeResult{}, err
 	}
-	key := "git-provider:" + owner + ":" + in.IdempotencyKey
-	act := func() (ChangeResult, error) {
+	return idempotency.Run(db, "git-provider:"+owner+":"+in.IdempotencyKey, "git_provider_change", in, func() (ChangeResult, error) {
 		result := ChangeResult{Action: in.Action, Provider: in.Provider}
 		switch in.Action {
 		case "fork":
@@ -149,19 +146,6 @@ func Change(ctx context.Context, in ChangeInput, db *idempotency.Store, authenti
 			return result, e
 		}
 		return result, fmt.Errorf("unsupported Git provider action")
-	}
-	if in.Action == "create" || in.Action == "fork" {
-		target := effectreconcile.Target{Kind: "provider-" + in.Action, Action: in.Action, Provider: in.Provider, Namespace: in.Owner, Name: in.Repo, Parent: in.ParentOwner + "/" + in.ParentRepo, Private: *in.Private}
-		return effectreconcile.Run(ctx, db, key, "git_provider_change", in.IdempotencyKey, owner, in, func() (effectreconcile.Target, string, error) {
-			return target, "", nil
-		}, effectreconcile.ProviderProbe(c.Get), act)
-	}
-	return idempotency.Run(db, key, "git_provider_change", in, func() (ChangeResult, error) {
-		result, err := act()
-		if errors.Is(err, gitprovider.ErrUnknownEffect) {
-			return result, failure.NewHold(failure.FencedUnknown, "PROVIDER_EFFECT_UNVERIFIED", "git_provider_change", "verify the original provider resource", nil)
-		}
-		return result, err
 	})
 }
 func Push(ctx context.Context, in PushInput, m *jobs.Manager, db *idempotency.Store, authenticate Auth, who Principal) (jobs.Snapshot, error) {

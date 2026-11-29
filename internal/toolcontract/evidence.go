@@ -36,7 +36,7 @@ func ProbeArguments(name, probe string, in, out map[string]any, before bool) (st
 			probe = "state_status"
 		}
 	case "git_provider_query":
-		if before && name == "git_provider_change" && (in["action"] == "create" || in["action"] == "fork") {
+		if before && name == "git_provider_change" && in["action"] == "create" {
 			probe = "state_status"
 		} else {
 			args["provider"] = in["provider"]
@@ -109,10 +109,6 @@ func ProbeArguments(name, probe string, in, out map[string]any, before bool) (st
 			probe = "storage_providers"
 		} else {
 			args["id"] = out["id"]
-		}
-	case "ha_check_config":
-		if name == "ha_service_call" && in["domain"] == "backup" {
-			probe = "state_status"
 		}
 	case "proc_list", "ps_list", "network_stage_status", "control_path_status", "state_status":
 	case "service_status":
@@ -314,7 +310,7 @@ func Observe(ctx context.Context, probe string, args map[string]any, handler fun
 	// file bytes, messages, tokens, commands and logs never enter evidence.
 	if summary, e := Object(result); e == nil {
 		ev.Snapshot = map[string]any{}
-		for _, key := range []string{"active_state", "sub_state", "state", "running", "health", "exit_code", "resources_released", "id", "exists", "sha256", "size_bytes", "version"} {
+		for _, key := range []string{"active_state", "sub_state", "state", "running", "health", "id", "exists", "sha256", "size_bytes", "version"} {
 			switch v := summary[key].(type) {
 			case bool, float64:
 				ev.Snapshot[key] = v

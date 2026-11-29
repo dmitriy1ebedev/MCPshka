@@ -3,12 +3,9 @@ package projectops
 import (
 	"context"
 	"fmt"
-	"mcpshka/internal/authn"
-	"mcpshka/internal/effectreconcile"
-	"mcpshka/internal/failure"
+	"strings"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/tooldef"
-	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/gitops"
@@ -27,16 +24,7 @@ type ProjectCommitInput struct {
 
 func RegisterCommit(add func(tooldef.Def), store *idempotency.Store, git *gitops.Service, leases *projectlease.Service) {
 	add(tooldef.New(&mcp.Tool{Name: "project_commit", Description: "Commit exactly the listed files (and delete: files to remove) with a message as the service user, under your project lease (repository hooks disabled, other staged paths preserved). Supply expected_files to check the exact prospective Git index; use DELETED in files for removals that are already absent. Then project_test on the new HEAD. Returns the commit SHA and stat.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectCommitInput) (*mcp.CallToolResult, gitops.CommitResult, error) {
-		owner := authn.Owner(ctx)
-		marker := effectreconcile.CommitMarker(owner, in.IdempotencyKey)
-		out, err := effectreconcile.Run(ctx, store, in.IdempotencyKey, "project_commit", in.IdempotencyKey, owner, in, func() (effectreconcile.Target, string, error) {
-			root, err := git.RepoRoot(in.Path)
-			if err != nil {
-				return effectreconcile.Target{}, "", err
-			}
-			head, _ := gitops.CommitHEAD(root)
-			return effectreconcile.Target{Kind: "git-ref", Name: root, Action: marker}, head, nil
-		}, effectreconcile.CommitProbe, func() (gitops.CommitResult, error) {
+		out, err := idempotency.Run(store, in.IdempotencyKey, "project_commit", in, func() (gitops.CommitResult, error) {
 			// Keep the interactive writer fence for the entire commit, not just
 			// the preflight. Otherwise a concurrent fs_patch can run after
 			// ValidateHolder and before the Git index/worktree snapshot (MCP-217).
@@ -47,19 +35,19 @@ func RegisterCommit(add func(tooldef.Def), store *idempotency.Store, git *gitops
 					return e
 				}
 				if e := verifyCommitSources(root, in.Files, in.Delete, in.ExpectedFiles); e != nil {
-					return failure.Rejected("COMMIT_INPUT_UNVERIFIED", "project_commit", "commit source checks rejected before Git mutation", e)
+					return e
 				}
 				// expected_files is the caller's own reviewed pin and wins.
 				if in.ExpectedFiles == nil {
 					if changed := leases.ForeignChanges(root, in.LeaseToken, in.Files); len(changed) > 0 {
-						return failure.Rejected("COMMIT_FOREIGN_CHANGE", "project_commit", fmt.Sprintf("HOLD (MCP-217): %s changed after your last fs_write/fs_patch under this lease — another writer? fs_read them and re-apply, or pass expected_files for the content you reviewed", strings.Join(changed, ", ")), nil)
+						return fmt.Errorf("HOLD (MCP-217): %s changed after your last fs_write/fs_patch under this lease — another writer? fs_read them and re-apply, or pass expected_files for the content you reviewed", strings.Join(changed, ", "))
 					}
 				}
-				deletes := in.Delete
 				if in.ExpectedFiles != nil {
-					deletes = nil
+					committed, e = git.CommitVerified(in.Path, in.Files, in.Message, in.ExpectedFiles)
+				} else {
+					committed, e = git.CommitChanges(in.Path, in.Files, in.Delete, in.Message)
 				}
-				committed, e = git.CommitTracked(in.Path, in.Files, deletes, in.Message, in.ExpectedFiles, marker)
 				return e
 			})
 			return committed, err

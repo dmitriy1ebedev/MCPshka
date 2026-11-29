@@ -22,10 +22,8 @@ import (
 	"mcpshka/internal/authn"
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/controlplane"
-	"mcpshka/internal/effectreconcile"
 	"mcpshka/internal/filesystem"
 	"mcpshka/internal/gitops"
-	"mcpshka/internal/haprovider"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/laneprovider"
@@ -371,8 +369,7 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordina
 	logger := manager.AuditLogger()
 	coordinator := newWorkflowCoordinator(manager)
 	coordinator.leases.MaintainManaged(manager, coordinator.deploys)
-	settleEffects := effectreconcile.Maintenance(idempotency.NewWithDatabase(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"), manager.Database()), haprovider.New().ObserveBackup)
-	stopMaintenance := startWorkflowMaintenance(10*time.Second, func() error { return errors.Join(coordinator.Maintain(), settleEffects()) }, func(err error) {
+	stopMaintenance := startWorkflowMaintenance(10*time.Second, coordinator.Maintain, func(err error) {
 		_ = logger.Log(audit.Event{Type: "workflow_maintenance", Result: err.Error()})
 	})
 	stopSelfHeal := coordinator.selfHeal.Start(func(err error) {

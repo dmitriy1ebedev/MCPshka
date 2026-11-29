@@ -25,7 +25,6 @@ const (
 var ErrConflict = errors.New("idempotency key already used for a different operation")
 
 type Entry struct {
-	Observation json.RawMessage `json:"observation,omitempty"`
 	KeyHash     string          `json:"key_hash"`
 	Operation   string          `json:"operation"`
 	Fingerprint string          `json:"fingerprint"`
@@ -222,10 +221,6 @@ func (s *Store) finish(key, operation, fingerprint string, state State, result j
 		}
 		return fmt.Errorf("idempotency record already terminal: %s", entry.State)
 	}
-	return s.finishEntry(final, previous, entry, state, result, message)
-}
-
-func (s *Store) finishEntry(final string, previous []byte, entry Entry, state State, result json.RawMessage, message string) error {
 	entry.State = state
 	entry.FinishedAt = time.Now().UTC()
 	entry.Result = result

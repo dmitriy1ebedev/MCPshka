@@ -7,11 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"mcpshka/internal/approval"
-	"mcpshka/internal/authn"
-	"mcpshka/internal/effectreconcile"
-	"mcpshka/internal/failure"
 	"mcpshka/internal/idempotency"
-	"mcpshka/internal/jobs"
 	"os"
 	"strings"
 )
@@ -19,7 +15,6 @@ import (
 // ProbeOptions binds protocol-specific ownership and recovery to receipt inspection.
 // Callbacks inspect existing evidence; the probe never replays a mutation.
 type ProbeOptions struct {
-	BackupEffect             effectreconcile.Observe
 	Contract                 *Contract
 	ReceiptKey               string
 	HandlerKey               string
@@ -88,16 +83,6 @@ func ProbeMutation(ctx context.Context, store *idempotency.Store, in MutationPro
 			return out, nil
 		}
 	}
-	if outcome, ok := probeEffect(ctx, store, in, authn.Owner(ctx), opts.BackupEffect); ok {
-		out["outcome"], out["retry_allowed"], out["effect_receipt"] = outcome.Outcome, outcome.RetryAllowed, outcome.Proof
-		if outcome.RetryAllowed {
-			out["message"] = "Absence verified. Repeat only the exact original call with the same retry key."
-			out["next_safe_action"] = failure.Action{Tool: "tool_resolve", Arguments: map[string]any{"goal": in.Tool}}
-		} else if outcome.Outcome == effectreconcile.Unknown {
-			out["next_safe_action"] = failure.Action{Tool: "mutation_probe", Arguments: map[string]any{"tool": in.Tool, "key": in.Key}}
-		}
-		return out, nil
-	}
 	var receipt Receipt[map[string]any]
 	_, err = store.ReadResult(key, status.Operation, status.Fingerprint, &receipt)
 	if err != nil {
@@ -132,7 +117,7 @@ func ProbeMutation(ctx context.Context, store *idempotency.Store, in MutationPro
 			// runIdempotent keeps unknown-outcome errors PENDING, so a
 			// FAILED handler receipt is a definite refusal: a missing
 			// parent directory left fs_write UNKNOWN forever (BUG-20261023-70).
-			if !effectOperation(in.Tool) && opts.HandlerUnknown != nil && !opts.HandlerUnknown(errors.New(inner.Error)) {
+			if !opts.HandlerUnknown(errors.New(inner.Error)) {
 				out["handler_receipt"] = "failed"
 				out["handler_error"] = strings.ToValidUTF8(inner.Error[:min(len(inner.Error), 512)], "")
 				out["outcome"] = "handler_failed"
@@ -147,9 +132,6 @@ func ProbeMutation(ctx context.Context, store *idempotency.Store, in MutationPro
 			out["handler_receipt"] = "atomic_yield_proof"
 			out["outcome"] = "release_committed"
 		}
-	}
-	if len(receipt.Output) == 0 && in.Tool == "opencore_publish" && status.State == idempotency.Pending {
-		receipt.Output = map[string]any{"id": jobs.PublicationID(authn.Owner(ctx), in.Key)}
 	}
 	handles := map[string]any{}
 	for _, field := range []string{"id", "deployment_id", "run_id", "backup_id", "queue_id", "session_id", "yield_id"} {
@@ -167,18 +149,12 @@ func ProbeMutation(ctx context.Context, store *idempotency.Store, in MutationPro
 	}
 	out["before"] = receipt.Before
 	out["after"] = receipt.After
-	if opts.Observe != nil && (len(in.Input) > 0 || jobOutcomeTool(in.Tool) && (handles["id"] != nil || handles["job_id"] != nil)) {
+	if len(in.Input) > 0 {
 		evidence, e := opts.Observe(ctx, receipt.Output)
 		out["live"] = evidence
 		if e != nil {
 			out["live_state"] = "UNKNOWN"
 		}
-		if jobOutcomeTool(in.Tool) {
-			jobOutcome(in.Tool, out, evidence, handles, receipt.Output, e)
-		}
-	}
-	if out["outcome"] == "UNKNOWN" && out["next_safe_action"] == nil && effectOperation(in.Tool) {
-		out["next_safe_action"] = failure.Action{Tool: "mutation_probe", Arguments: map[string]any{"tool": in.Tool, "key": in.Key}}
 	}
 	return out, nil
 }
