@@ -25,6 +25,7 @@ func enqueueGigaTest(t *testing.T, d *Driver, j runnerhub.Job) runnerhub.Job {
 	if err != nil {
 		t.Fatal(err)
 	}
+	next.ID = runnerhub.NewJobID()
 	next, err = d.Hub.Enqueue(next)
 	if err != nil {
 		t.Fatal(err)
