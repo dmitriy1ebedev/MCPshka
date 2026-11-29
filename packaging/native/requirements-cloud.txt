@@ -1,2 +1,4 @@
-websockets==17.1
+websockets==17.1; python_version >= "3.11"
+# SourceCraft: only golang:1.23.5-bullseye (Python 3.9) is in the Yandex mirror.
+websockets==15.0.1; python_version < "3.11"
 PyYAML==6.0.3
