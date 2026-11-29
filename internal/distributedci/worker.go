@@ -73,6 +73,7 @@ func RunShard(ctx context.Context, dir string, p Plan, n int, provider string, r
 		if len(o.FailedPackages) == 0 {
 			o.FailedPackages = slices.Clone(o.Packages)
 		}
+		o.Failure = failureExcerpt(raw, 8<<10)
 		return o
 	}
 	o.State = "PASS"
@@ -188,4 +189,38 @@ func PushWorker(ctx context.Context, dir, ref, site string, id int64, started bo
 		return Observation{Provider: site, Shard: n, Commit: c, Tree: t, Snapshot: s, PlanHash: p.Hash(), Packages: p.Shards[n], State: "RUNNING", RunID: id}, nil
 	}
 	return Worker(ctx, dir, n, site, c, t, s, p.Hash(), id)
+}
+
+// failureExcerpt keeps the output of failed tests (go test -json) or, for vet
+// and build errors, the plain tail, at most limit bytes.
+func failureExcerpt(raw []byte, limit int) string {
+	var b strings.Builder
+	out := map[string][]string{}
+	for _, line := range bytes.Split(raw, []byte("\n")) {
+		var ev struct{ Action, Package, Test, Output string }
+		if json.Unmarshal(line, &ev) != nil {
+			continue
+		}
+		k := ev.Package + " " + ev.Test
+		switch ev.Action {
+		case "output":
+			out[k] = append(out[k], ev.Output)
+		case "fail":
+			for _, s := range out[k] {
+				if b.Len()+len(s) > limit {
+					return b.String()
+				}
+				b.WriteString(s)
+			}
+			delete(out, k)
+		}
+	}
+	if b.Len() == 0 {
+		s := string(raw)
+		if len(s) > limit {
+			s = s[len(s)-limit:]
+		}
+		return s
+	}
+	return b.String()
 }

@@ -71,6 +71,9 @@ type Observation struct {
 	FailedPackages []string   `json:"failed_packages,omitempty"`
 	Seconds        float64    `json:"seconds"`
 	RunID          int64      `json:"run_id"`
+	// Failure is a bounded excerpt of failing test output for the CI log; it
+	// never enters the report, whose readers refuse unknown fields.
+	Failure string `json:"-"`
 }
 type Availability struct {
 	Provider string `json:"provider"`

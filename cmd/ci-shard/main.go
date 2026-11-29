@@ -42,6 +42,7 @@ func main() {
 			os.Exit(2)
 		}
 		fmt.Println(distributedci.ResultMarker + string(b))
+		printFailure(o)
 		// Keep the SourceCraft artifact available for CODE_FAIL and INFRA_FAIL too.
 		if os.Args[1] == "push" && o.State != "PASS" {
 			os.Exit(1)
@@ -73,7 +74,16 @@ func main() {
 		os.Exit(2)
 	}
 	fmt.Println(distributedci.ResultMarker + string(b))
+	printFailure(o)
 	if o.State != "PASS" {
 		os.Exit(1)
+	}
+}
+
+// printFailure puts failing test output into the CI log: the report keeps only
+// package names, and «CODE_FAIL» without a reason cannot be fixed.
+func printFailure(o distributedci.Observation) {
+	if o.Failure != "" {
+		fmt.Fprintln(os.Stderr, "MCPSHKA_SHARD_FAILURE begin\n"+o.Failure+"\nMCPSHKA_SHARD_FAILURE end")
 	}
 }
