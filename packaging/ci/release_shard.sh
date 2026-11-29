@@ -15,20 +15,23 @@ if grep -qs bullseye /etc/os-release; then
   echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99archive
 fi
 apt-get update -qq
-apt-get install -y --no-install-recommends tini python3-venv sqlite3 unzip
+apt-get install -y --no-install-recommends tini python3-venv python3-yaml sqlite3 unzip
+# Tests run /usr/bin/sleep as on H96; bullseye without usrmerge has /bin/sleep.
+[ -e /usr/bin/sleep ] || ln -s /bin/sleep /usr/bin/sleep
 # statestore runs /usr/bin/sqlite3 -safe (3.37+) and memory needs 3.38+ SQL;
 # bullseye ships 3.34 and the official binary needs glibc 2.34. Build the
 # pinned amalgamation (same version as H96) when the image is older.
-if ! /usr/bin/sqlite3 -safe :memory: 'select unixepoch();' >/dev/null 2>&1; then
+if ! /usr/bin/sqlite3 -safe :memory: 'select unixepoch(); create virtual table t using fts5(x);' >/dev/null 2>&1; then
   sq_tmp="$(mktemp -d)"
   curl --fail --silent --show-error --location --retry 3 --max-time 120 \
     -o "$sq_tmp/a.zip" https://www.sqlite.org/2024/sqlite-amalgamation-3460100.zip
   echo "77823cb110929c2bcb0f5d48e4833b5c59a8a6e40cdea3936b99e199dbbe5784  $sq_tmp/a.zip" | sha256sum -c -
   unzip -q "$sq_tmp/a.zip" -d "$sq_tmp"
-  gcc -O2 -o /usr/bin/sqlite3 "$sq_tmp/sqlite-amalgamation-3460100/shell.c" \
+  gcc -O2 -DSQLITE_ENABLE_FTS4 -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_MATH_FUNCTIONS \
+    -o /usr/bin/sqlite3 "$sq_tmp/sqlite-amalgamation-3460100/shell.c" \
     "$sq_tmp/sqlite-amalgamation-3460100/sqlite3.c" -lpthread -ldl -lm
   rm -rf "$sq_tmp"
-  /usr/bin/sqlite3 -safe :memory: 'select sqlite_version();'
+  /usr/bin/sqlite3 -safe :memory: 'select sqlite_version(); create virtual table t using fts5(x);'
 fi
 # GitVerse runner images currently vary between Git 2.43 and 2.56.
 # The sandbox uses --no-lazy-fetch; install pinned upstream Git on older
