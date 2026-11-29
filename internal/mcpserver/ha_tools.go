@@ -28,9 +28,7 @@ type HAServiceCallInput struct {
 
 func registerHATools(registry *toolRegistry, store *idempotency.Store) {
 	ha := haprovider.New()
-	registry.backupEffect = ha.ObserveBackup
-	closed := false
-	destructive := false
+	closed, destructive := false, false
 	addTool(registry, &mcp.Tool{
 		Name:        "ha_states",
 		Description: "Home Assistant entities filtered by domain and/or text (id or friendly name), without attributes. Read-only, bounded.",
