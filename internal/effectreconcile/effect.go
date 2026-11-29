@@ -61,8 +61,11 @@ func claim(key string) (func(), bool) {
 	return func() { live.Delete(key) }, true
 }
 
-func hold(operation, retryKey string) error {
-	e := failure.NewHold(failure.FencedUnknown, "EFFECT_UNVERIFIED", operation, "the original effect could not be established", nil)
+func hold(operation, retryKey string) error { return holdCause(operation, retryKey, nil) }
+
+// holdCause keeps the action's own error, so an unverified effect still says why.
+func holdCause(operation, retryKey string, cause error) error {
+	e := failure.NewHold(failure.FencedUnknown, "EFFECT_UNVERIFIED", operation, "the original effect could not be established", cause)
 	e.NextSafeAction = failure.Action{Tool: "mutation_probe", Arguments: map[string]any{"tool": operation, "key": retryKey}}
 	return e
 }
@@ -120,6 +123,9 @@ func Run[T any](ctx context.Context, store *idempotency.Store, key, operation, r
 		}
 		intent = Intent{Owner: owner, Target: target, Before: before}
 	} else {
+		if begin.Entry.State == idempotency.Failed && begin.Entry.Error != "" {
+			return result, errors.New("previous idempotent attempt failed: " + begin.Entry.Error)
+		}
 		if len(raw) == 0 && begin.Entry.State == idempotency.Completed {
 			return readTerminal[T](store, key, status, operation, retryKey)
 		}
@@ -137,43 +143,55 @@ func Run[T any](ctx context.Context, store *idempotency.Store, key, operation, r
 			return result, hold(operation, retryKey)
 		}
 	}
-	for ctx.Err() == nil {
-		intent.Attempt++
-		intent.Finished, intent.NoEffect = false, false
-		pending, _ := json.Marshal(intent)
-		if err := store.UpdateObservation(key, operation, fp, raw, pending); err != nil {
+	if ctx.Err() != nil {
+		return result, hold(operation, retryKey)
+	}
+	intent.Attempt++
+	intent.Finished, intent.NoEffect = false, false
+	pending, _ := json.Marshal(intent)
+	if err := store.UpdateObservation(key, operation, fp, raw, pending); err != nil {
+		return result, hold(operation, retryKey)
+	}
+	value, err := act()
+	if err == nil {
+		if err := store.Complete(key, operation, fp, value); err == nil {
+			return value, nil
+		}
+		return result, hold(operation, retryKey)
+	}
+	if verified := failure.Details(err); verified != nil && verified.Class == failure.FailedVerified && verified.EffectApplied && verified.Receipt != nil {
+		if saveErr := store.FailWithResult(key, operation, fp, err, verified.Receipt); saveErr != nil {
 			return result, hold(operation, retryKey)
 		}
-		value, err := act()
-		if err == nil {
-			if err := store.Complete(key, operation, fp, value); err == nil {
-				return value, nil
-			}
-			return result, hold(operation, retryKey)
-		}
-		if verified := failure.Details(err); verified != nil && verified.Class == failure.FailedVerified && verified.EffectApplied && verified.Receipt != nil {
-			if saveErr := store.FailWithResult(key, operation, fp, err, verified.Receipt); saveErr != nil {
-				return result, hold(operation, retryKey)
-			}
+		return result, err
+	}
+	// A refusal proven to precede any effect frees the key for the corrected
+	// retry and keeps its own reason (BUG-20261103-5); no silent re-dispatch.
+	if failure.IsNoEffect(err) {
+		if store.Discard(key, operation, fp) == nil {
 			return result, err
 		}
-		intent.Finished, intent.NoEffect = true, failure.IsNoEffect(err)
-		raw, _ = json.Marshal(intent)
-		if err := store.UpdateObservation(key, operation, fp, pending, raw); err != nil {
-			return result, hold(operation, retryKey)
-		}
-		verdict, err := settle(context.WithoutCancel(ctx), store, key, status, intent, observer)
-		if err != nil {
-			return result, hold(operation, retryKey)
-		}
-		if verdict.Outcome != Unknown {
-			return readTerminal[T](store, key, status, operation, retryKey)
-		}
-		if !verdict.RetryAllowed {
-			break
-		}
+		return result, holdCause(operation, retryKey, err)
 	}
-	return result, hold(operation, retryKey)
+	// Only an ambiguous outcome is reconciled by observing the effect. A plain
+	// error is the action's own answer: record it, as idempotency.Run did.
+	var unknown interface{ UnknownOutcome() bool }
+	if !errors.As(err, &unknown) || !unknown.UnknownOutcome() {
+		if saveErr := store.Fail(key, operation, fp, err); saveErr != nil {
+			return result, holdCause(operation, retryKey, err)
+		}
+		return result, err
+	}
+	intent.Finished = true
+	raw, _ = json.Marshal(intent)
+	if err := store.UpdateObservation(key, operation, fp, pending, raw); err != nil {
+		return result, holdCause(operation, retryKey, err)
+	}
+	verdict, serr := settle(context.WithoutCancel(ctx), store, key, status, intent, observer)
+	if serr == nil && verdict.Outcome != Unknown {
+		return readTerminal[T](store, key, status, operation, retryKey)
+	}
+	return result, holdCause(operation, retryKey, err)
 }
 
 func readTerminal[T any](store *idempotency.Store, key string, s idempotency.Status, operation, retryKey string) (T, error) {
