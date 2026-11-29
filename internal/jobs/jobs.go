@@ -65,6 +65,7 @@ type StartOptions struct {
 	DisableLowPriority bool   // Internal escape hatch; never exposed by MCP inputs.
 	ReservedID         string // Internal managed workflow identity; never supplied by exec_start.
 	PrivateTemp        bool   // Internal: temporary files live within the durable job directory.
+	RequireExternal    bool   // Internal: a sealed workflow must never fall back to host execution.
 	OutputLimitBytes   int64
 	Timeout            time.Duration
 	Env                map[string]string

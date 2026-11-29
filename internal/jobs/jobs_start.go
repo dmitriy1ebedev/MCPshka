@@ -37,6 +37,9 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	external := m.external
 	m.mu.RUnlock()
 	matchedExternal := external != nil && external.Match(command, args, cwd)
+	if opts.RequireExternal && !matchedExternal {
+		return Snapshot{}, errors.New("sealed test profile not admitted by external runtime; nothing started; inspect project_profile and sealed argv limits, or use verified external CI")
+	}
 	decision, err := m.commandDecision(command, args, cwd, matchedExternal)
 	approvalID := ""
 	if err != nil && decision.Class == policy.ClassDestructive &&

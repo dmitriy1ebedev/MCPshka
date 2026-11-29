@@ -267,6 +267,7 @@ func Register(add func(tooldef.Def), d Deps) {
 			plan.Reason += "; " + manager.Budget(plan.Command, plan.Args, plan.Root, opts.Timeout).String()
 			opts.LowPriority = true
 			opts.HolderToken = in.LeaseToken
+			opts.RequireExternal = plan.Kind == "profile"
 			if plan.Kind == "go" {
 				opts.PrivateTemp = true
 				// Linking large test binaries alongside the go command peaks just

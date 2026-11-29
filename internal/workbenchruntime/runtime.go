@@ -408,12 +408,16 @@ func (r *Runtime) status(b binding) (executor.Snapshot, error) {
 // which no unobserved permit can still appear.
 var prepareWindow = 50*time.Second + budget.PhaseMax(recipecontract.RecipePrepareDefault) + 10*time.Second + time.Minute
 
+func prepareWindowFor(b binding) time.Duration {
+	return 50*time.Second + budget.PhaseMax(recipecontract.RecipePrepareBudget(len(b.Argv) > 0)) + 10*time.Second + time.Minute
+}
+
 var errStatusUnavailable = errors.New("executor status unavailable")
 
 // abandoned turns a preparation that never sealed a permit into a verified
 // failure; any other status error stays unresolved.
 func (r *Runtime) abandoned(b binding, statusErr error, finished, cancelled bool) (jobs.ExternalObservation, error) {
-	if !finished && r.now().Before(b.StartedAt.Add(prepareWindow)) {
+	if !finished && r.now().Before(b.StartedAt.Add(prepareWindowFor(b))) {
 		return jobs.ExternalObservation{}, statusErr
 	}
 	data, err := r.broker(30*time.Second, b.recipeArgs("abandon-recipe")...)
@@ -499,7 +503,7 @@ func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObserv
 		return r.abandoned(b, err, false, cancel)
 	}
 	if err != nil {
-		if errors.Is(err, errStatusUnavailable) && r.now().Before(b.StartedAt.Add(prepareWindow)) {
+		if errors.Is(err, errStatusUnavailable) && r.now().Before(b.StartedAt.Add(prepareWindowFor(b))) {
 			data, probeErr := r.broker(10*time.Second, b.recipeArgs("recipe-status")...)
 			var pending recipecontract.RecipePrepareState
 			if probeErr == nil && json.Unmarshal(data, &pending) == nil && pending.PermitID == b.Pin.PermitID && pending.LaunchID == b.Launch {

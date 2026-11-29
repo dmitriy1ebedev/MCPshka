@@ -544,6 +544,38 @@ func TestPermitlessPreparationFailsOnlyWithRootAbandonProof(t *testing.T) {
 	}
 }
 
+func TestWholeTreePreparationCannotBeAbandonedAtLegacyDeadline(t *testing.T) {
+	b, _ := testBinding(t, 60)
+	b.Argv = []string{"go", "test", "./..."}
+	b.Bootstrap = bootstrap(b)
+	b.Pin, b.Launch, _ = recipecontract.RecipePrepareIdentity(b.Bootstrap)
+	raw := reply(t, b)
+	now := b.StartedAt.Add(prepareWindow + time.Second)
+	r := &Runtime{now: func() time.Time { return now }}
+	abandoned := false
+	r.call = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "status", "recipe-status":
+			return nil, executor.ErrHold
+		case "abandon-recipe":
+			abandoned = true
+			return reply(t, map[string]string{"state": "ABANDONED", "permit_id": b.Pin.PermitID}), nil
+		default:
+			t.Fatalf("unexpected call: %v", args)
+			return nil, nil
+		}
+	}
+	b.Attempt = maxPrepareAttempts - 1
+	raw = reply(t, b)
+	if o, err := r.Observe(raw, false); err == nil || o.ResourcesReleased || abandoned {
+		t.Fatal("whole-tree preparation was abandoned early", o, err)
+	}
+	now = b.StartedAt.Add(prepareWindowFor(b) + time.Second)
+	if o, err := r.Observe(raw, false); err != nil || o.State != jobs.Failed || !o.ResourcesReleased || !abandoned {
+		t.Fatal("whole-tree preparation did not reconcile after root proof", o, err)
+	}
+}
+
 func TestRemovedNestedWorktreeCanReconcileWithoutRelaunch(t *testing.T) {
 	b, _ := testBinding(t, 60)
 	b.Root = "/root/repos/wt/mcpshka-removed-recovery-test"
