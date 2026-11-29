@@ -6,6 +6,14 @@
 # then vets and tests unprivileged as user ci.
 set -eu
 shard=$1
+# Debian 11 left deb.debian.org for archive.debian.org (2026): its security
+# index still lists packages the pool no longer has (404). The only Go image
+# in the Yandex mirror is bullseye, so read bullseye from the archive.
+if grep -qs bullseye /etc/os-release; then
+  sed -i 's#http://deb.debian.org/debian-security#http://archive.debian.org/debian-security#; s#http://deb.debian.org/debian#http://archive.debian.org/debian#' \
+    /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list.d/*.list 2>/dev/null || true
+  echo 'Acquire::Check-Valid-Until "false";' > /etc/apt/apt.conf.d/99archive
+fi
 apt-get update -qq
 apt-get install -y --no-install-recommends tini python3-venv
 # GitVerse runner images currently vary between Git 2.43 and 2.56.
