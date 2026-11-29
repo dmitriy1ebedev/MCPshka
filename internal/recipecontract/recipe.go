@@ -16,6 +16,7 @@ import (
 // RecipeExtras are a registered suite's runtime paths and environment, sent
 // as one "spec=<base64url JSON>" argument ahead of the argv.
 type RecipeExtras struct {
+	Worktree  string            `json:"worktree,omitempty"`
 	Stage     string            `json:"stage,omitempty"`
 	Artifacts []string          `json:"artifacts,omitempty"`
 	Paths     []string          `json:"paths,omitempty"`

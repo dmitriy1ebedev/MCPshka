@@ -438,23 +438,32 @@ func (s *Service) Resources(ctx context.Context, name string) (Resources, error)
 	}, nil
 }
 
-func (s *Service) Action(ctx context.Context, name, action string) (Status, error) {
+func (s *Service) ValidateAction(name, action string) error {
 	if !validContainerName(name) {
-		return Status{}, fmt.Errorf("invalid container name %q", name)
+		return fmt.Errorf("invalid container name %q", name)
 	}
 	action = strings.ToLower(strings.TrimSpace(action))
 	switch action {
 	case "start", "stop", "restart":
 	default:
-		return Status{}, fmt.Errorf("unsupported docker action %q", action)
+		return fmt.Errorf("unsupported docker action %q", action)
 	}
 	_, mutationAllowed := s.mutationAllowed[name]
 	_, restartAllowed := s.restartAllowed[name]
 	// Starting a stopped container that may be restarted is no wider than a
 	// restart (08.11: Zigbee2MQTT exited and docker_action start was refused).
 	if !mutationAllowed && !((action == "restart" || action == "start") && restartAllowed) {
-		return Status{}, fmt.Errorf("container %q is not in the mutation allowlist for %s", name, action)
+		return fmt.Errorf("container %q is not in the mutation allowlist for %s", name, action)
 	}
+	return nil
+}
+
+func (s *Service) Action(ctx context.Context, name, action string) (Status, error) {
+	action = strings.ToLower(strings.TrimSpace(action))
+	if err := s.ValidateAction(name, action); err != nil {
+		return Status{}, err
+	}
+
 	s.mutationMu.Lock()
 	defer s.mutationMu.Unlock()
 

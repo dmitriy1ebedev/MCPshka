@@ -366,6 +366,10 @@ func (b *limitedBuffer) Stats() (int64, bool) {
 }
 
 func runBounded(workdir string, timeout time.Duration, limit int, command string, args ...string) ([]byte, []byte, int64, bool, error) {
+	return runBoundedEnv(workdir, timeout, limit, nil, command, args...)
+}
+
+func runBoundedEnv(workdir string, timeout time.Duration, limit int, env []string, command string, args ...string) ([]byte, []byte, int64, bool, error) {
 	if limit <= 0 {
 		return nil, nil, 0, false, errors.New("limit must be > 0")
 	}
@@ -374,7 +378,7 @@ func runBounded(workdir string, timeout time.Duration, limit int, command string
 
 	cmd := exec.CommandContext(ctx, command, args...)
 	cmd.Dir = workdir
-	cmd.Env = policy.MinimalEnv("/var/lib/mcpshka/home")
+	cmd.Env = append(policy.MinimalEnv("/var/lib/mcpshka/home"), env...)
 	var stdout, stderr limitedBuffer
 	stdout.limit = limit
 	stderr.limit = 8 * 1024
