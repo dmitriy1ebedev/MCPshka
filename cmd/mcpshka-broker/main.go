@@ -15,6 +15,7 @@ import (
 	"mcpshka/internal/selfprof"
 	"mcpshka/internal/statebackup"
 	"mcpshka/internal/unitbus"
+	native "mcpshka/packaging/native"
 	"net"
 	"os"
 	"os/signal"
@@ -28,6 +29,7 @@ import (
 )
 
 func main() {
+	rootbroker.ReleaseGate = native.ReleaseGate
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
