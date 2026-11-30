@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location("immutable", Path(__file__).with_name("snapshot_immutable.py"))
 m = importlib.util.module_from_spec(spec)
@@ -67,6 +68,14 @@ class ImmutableSnapshotTests(unittest.TestCase):
         sha, tree = m.source_identity()
         (self.root / "untracked_secret").write_text("not part of Git HEAD")
         self.assertEqual((sha, tree), m.source_identity())
+
+    def test_publish_refuses_public_repository_before_ssh(self):
+        opener = Mock()
+        opener.open.return_value.__enter__ = Mock(return_value=Mock(read=Mock(return_value=b'{"private": false}')))
+        opener.open.return_value.__exit__ = Mock(return_value=False)
+        with patch.object(m, "private_file", return_value=b"fixture"), patch.object(m.urllib.request, "build_opener", return_value=opener):
+            with self.assertRaisesRegex(RuntimeError, "repository_not_private"):
+                m.verify_private()
 
     def test_official_host_pin_exact(self):
         good = "4096 " + m.FINGERPRINT + " gitverse.ru (RSA)\n"

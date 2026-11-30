@@ -8,6 +8,7 @@ import re
 import stat
 import subprocess
 import sys
+import urllib.request
 
 REPO = Path("/root/repos/mcpshka")
 KEY = Path("/var/lib/mcpshka/gitverse/id_ed25519")
@@ -15,6 +16,8 @@ HOSTS = Path("/var/lib/mcpshka/gitverse/known_hosts")
 REMOTE = "git@gitverse.ru:dmitriy_1ebedev/mcpshka-ci.git"
 FINGERPRINT = "SHA256:IL4khwaSrT4uHCu9LTUW7dRJyMB5XkOJnFrP0nmdMXU"
 MAX_OUTPUT = 8192
+API_REPO = "https://api.gitverse.ru/repos/dmitriy_1ebedev/mcpshka-ci"
+API_TOKEN = Path("/var/lib/mcpshka/gitverse/api_token")
 
 
 def hold(code, detail=""):
@@ -150,12 +153,39 @@ def remote_ref(ref, env):
     return sha
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise RuntimeError("provider_redirect_rejected")
+
+
+def verify_private():
+    try:
+        token = private_file(API_TOKEN).decode("ascii").strip()
+        req = urllib.request.Request(API_REPO, headers={
+            "Authorization": "Bearer " + token,
+            "Accept": "application/vnd.gitverse.object+json;version=latest",
+        })
+        with urllib.request.build_opener(NoRedirect).open(req, timeout=12) as res:
+            raw = res.read(65537)
+        if len(raw) > 65536:
+            raise ValueError("response over budget")
+        repo = json.loads(raw)
+        if repo.get("private") is True and repo.get("visibility") in (None, "", "private"):
+            return
+    except Exception:
+        pass
+    raise RuntimeError("repository_not_private")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("mode", choices=["plan", "publish"])
+    parser.add_argument("mode", choices=["plan", "publish", "verify-private"])
     parser.add_argument("--commit", default="")
     args = parser.parse_args()
     try:
+        if args.mode == "verify-private":
+            verify_private()
+            return 0
         sha, tree = source_identity(args.commit)
         ref = "refs/heads/mcpshka-snapshots/" + sha
         result = {"schema": "mcpshka.gitverse-immutable/v1", "source_commit": sha,
@@ -165,6 +195,7 @@ def main():
             result["state"] = "PLANNED_UNVERIFIED"
             print(json.dumps(result, sort_keys=True))
             return 0
+        verify_private()
         env = ssh_env()
         snap, env = snapshot_commit(sha, tree, env)
         existing = remote_ref(ref, env)

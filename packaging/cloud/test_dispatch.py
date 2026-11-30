@@ -52,7 +52,8 @@ class DispatchTests(unittest.TestCase):
                 self.assertEqual(r["state"], "submitted" if output.startswith("https:") else "unknown")
                 self.assertFalse(r["deploy_authorized"])
 
-    def test_snapshot_ref_is_never_rewritten(self):
+    @patch.object(m, "github", return_value={"private": True})
+    def test_snapshot_ref_is_never_rewritten(self, _request):
         mod = Mock()
         mod.source_identity.return_value = ("a" * 40, "c" * 40)
         mod.snapshot_commit.return_value = ("b" * 40, {})
@@ -83,6 +84,14 @@ class DispatchTests(unittest.TestCase):
             self.assertIsNone(m.result_pr(self.receipt(), [bad]))
         good["body"] = "unrelated task"
         self.assertIsNone(m.result_pr(self.receipt(), [good]))
+
+    def test_public_repo_refused_before_git(self):
+        with patch.object(m, "github", return_value={"private": False}) as request:
+            helper = Mock()
+            with self.assertRaisesRegex(RuntimeError, "repository_not_private"):
+                m.publish(helper, self.receipt()["commit"], "fixture")
+            request.assert_called_once_with("", "fixture")
+            self.assertEqual(helper.mock_calls, [])
 
     def test_completed_without_pr_is_not_result(self):
         r = self.receipt()

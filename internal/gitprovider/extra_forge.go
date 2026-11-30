@@ -83,11 +83,16 @@ func (c *Client) extraForge(ctx context.Context, mode, repo, commit string, git 
 			return hold("unknown_commit")
 		}
 	}
-	if c.site == GitHub {
-		var info Repository
-		if c.ciJSON(ctx, "GET", c.ciRoute(), nil, &info) != nil || !info.Private {
-			return hold("repository_not_private")
-		}
+	u, err := url.Parse(target.remote)
+	if err != nil {
+		return hold("repository_not_private")
+	}
+	route := strings.TrimSuffix(u.Path, ".git")
+	if c.site != GitFlic {
+		route = "/repos" + route
+	}
+	if err := c.RequirePrivateCI(ctx, route); err != nil {
+		return hold(err.Error())
 	}
 	token, err := c.token(c.site)
 	if err != nil || len(token) > 512 || strings.IndexFunc(token, unicode.IsSpace) >= 0 {

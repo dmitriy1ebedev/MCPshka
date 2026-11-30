@@ -262,7 +262,7 @@ func (p *CIProvider) publishRef(ctx context.Context, plan distributedci.Plan, br
 	if c.site == GitVerse {
 		owner = "dmitriy_1ebedev"
 	}
-	if c.site == MosHub {
+	if c.site == MosHub || c.site == SourceCraft {
 		owner = "lda6994"
 	}
 	name := c.ciProject
@@ -271,18 +271,17 @@ func (p *CIProvider) publishRef(ctx context.Context, plan distributedci.Plan, br
 	}
 	remote, e := remoteURL(c.site, owner, name)
 	if c.site == SourceCraft {
-		remote, e = "https://git.sourcecraft.dev/lda6994/"+name+".git", nil
+		remote, e = "https://git.sourcecraft.dev/"+owner+"/"+name+".git", nil
 	}
 	if e != nil {
 		return e
 	}
-	// Canonical snapshots always require verified private visibility.
-	var visibility struct {
-		Private    bool   `json:"private"`
-		Visibility string `json:"visibility"`
+	route, e := repoPath(c.site, owner, name)
+	if e != nil {
+		return e
 	}
-	if c.ciJSON(ctx, "GET", p.route(), nil, &visibility) != nil || !visibility.Private && visibility.Visibility != "private" {
-		return errors.New("CI snapshots go only to an existing private repository")
+	if e := c.RequirePrivateCI(ctx, route); e != nil {
+		return e
 	}
 	token, e := c.token(c.site)
 	if e != nil {
@@ -296,9 +295,12 @@ func (p *CIProvider) publishRef(ctx context.Context, plan distributedci.Plan, br
 		}
 		auth = "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+token))
 	}
+	git := func(args ...string) (string, error) {
+		return runGitWithAuth(ctx, p.Repo, "http."+remote+".extraHeader", auth, append([]string{"-c", "http.followRedirects=false"}, args...)...)
+	}
 	ref := "refs/heads/" + branch
 	probe := func() (string, error) {
-		raw, e := runGit(ctx, p.Repo, auth, "ls-remote", "--heads", remote, ref)
+		raw, e := git("ls-remote", "--heads", remote, ref)
 		if e != nil || raw == "" {
 			return "", e
 		}
@@ -336,7 +338,7 @@ func (p *CIProvider) publishRef(ctx context.Context, plan distributedci.Plan, br
 	if cmd != plan.Snapshot {
 		return errors.New("snapshot object write failed")
 	}
-	_, pushErr := runGit(ctx, p.Repo, auth, "push", "--no-verify", remote, plan.Snapshot+":"+ref)
+	_, pushErr := git("push", "--no-verify", remote, plan.Snapshot+":"+ref)
 	after, e := probe()
 	if e != nil {
 		return ErrUnknownEffect

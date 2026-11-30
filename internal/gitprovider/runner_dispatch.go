@@ -7,6 +7,42 @@ import (
 	"regexp"
 )
 
+// RunnerCIProvider selects the same public route as the audited shard export.
+func RunnerCIProvider(c *Client, private bool) CIProvider {
+	return CIProvider{Client: c, public: !private}
+}
+
+func (p *CIProvider) ProbeRunner(ctx context.Context) error {
+	if !p.public {
+		if err := p.Client.RequirePrivateCI(ctx, p.route()); err != nil {
+			return err
+		}
+	}
+	return p.Probe(ctx)
+}
+
+// DispatchOpenCore starts the workflow already installed by the open-core
+// export. Public jobs carry no pull-runner registration or private archives.
+func (p *CIProvider) DispatchOpenCore(ctx context.Context) error {
+	if _, ok := publicCI[p.Client.site]; !p.public || !ok {
+		return ErrUnsupported
+	}
+	route := p.route()
+	path := route + "/actions/workflows/open-core.yml/dispatches"
+	payload := map[string]any{"ref": "main"}
+	switch p.Client.site {
+	case GitVerse:
+		path += "?branch=main"
+		payload = map[string]any{}
+	case MosHub:
+		path = route + "/pipeline"
+	case SourceCraft:
+		path = route + "/cicd/runs"
+		payload = map[string]any{"head": map[string]string{"branch": "main"}, "workflows": []map[string]string{{"name": "test"}}}
+	}
+	return p.Client.ciJSON(ctx, "POST", path, payload, nil)
+}
+
 var runnerToken = regexp.MustCompile(`^mrt_[a-f0-9]{64}$`)
 
 // DispatchRunner asks the site's CI to start one temporary pull runner with

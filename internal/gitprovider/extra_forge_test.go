@@ -23,22 +23,32 @@ func testExtraForge(site Site, answer func(*http.Request) string) *Client {
 func TestExtraForgeProtectsPrivateAndImmutableRefs(t *testing.T) {
 	ctx := context.Background()
 	commit := strings.Repeat("a", 40)
-	for _, mode := range []string{"publish", "mirror"} {
-		client := testExtraForge(GitHub, func(*http.Request) string { return `{"private":false}` })
-		out, code := client.extraForge(ctx, mode, ".", commit, func(_ context.Context, _, _, _ string, args ...string) (string, error) {
-			if args[0] != "cat-file" {
-				t.Fatalf("remote Git called on public repo: %v", args)
+	for site, route := range map[Site]string{
+		GitHub: "/repos/dmitriy1ebedev/mcpshka-ci", SourceCraft: "/repos/lda6994/mcpshka-ci", GitFlic: "/project/lda6994/mcpshka-ci",
+	} {
+		modes := []string{"publish", "mirror"}
+		if site == GitFlic {
+			modes = modes[:1]
+		}
+		for _, mode := range modes {
+			client := testExtraForge(site, func(r *http.Request) string {
+				if r.Method != "GET" || r.URL.Path != route {
+					t.Errorf("visibility checked at %s", r.URL)
+				}
+				return `{"private":false,"visibility":"public"}`
+			})
+			out, code := client.extraForge(ctx, mode, ".", commit, func(_ context.Context, _, _, _ string, args ...string) (string, error) {
+				if args[0] != "cat-file" {
+					t.Fatalf("remote Git called on public repo: %v", args)
+				}
+				return "", nil
+			})
+			if code != 2 || out["code"] != "repository_not_private" {
+				t.Fatalf("public %s = %v", mode, out)
 			}
-			return "", nil
-		})
-		if code != 2 || out["code"] != "repository_not_private" {
-			t.Fatalf("public %s = %v", mode, out)
 		}
 	}
-	client := testExtraForge(GitFlic, func(*http.Request) string {
-		t.Fatal("unexpected provider API call")
-		return ""
-	})
+	client := testExtraForge(GitFlic, func(*http.Request) string { return `{"private":true}` })
 	ref := "refs/heads/" + forgeSnapshot + commit
 	for _, existing := range []string{"", strings.Repeat("b", 40)} {
 		pushed := false

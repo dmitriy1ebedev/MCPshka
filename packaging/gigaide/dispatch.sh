@@ -12,6 +12,7 @@ mode=${1:?publish|status}; sha=${2:?source sha}
 cd /root/repos/mcpshka
 case $mode in
   publish)
+    python3 -I -B packaging/gitverse/snapshot_immutable.py verify-private
     snap=$(git ls-remote "$R" "refs/heads/mcpshka-snapshots/$sha" | cut -f1)
     [ -n "$snap" ] || { echo "HOLD: publish the GitVerse snapshot first (forge_ci provider=gitverse mode=publish)"; exit 2; }
     git fetch -q "$R" "refs/heads/mcpshka-snapshots/$sha"

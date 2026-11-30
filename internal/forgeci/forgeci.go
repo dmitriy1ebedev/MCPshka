@@ -37,13 +37,21 @@ var (
 // always come from the main checkout, never from a caller-chosen worktree.
 func Argv(provider, mode, commit string) ([]string, error) {
 	if mode == "runner" {
+		if commit != "" && commit != "private" {
+			return nil, errors.New("runner accepts an empty commit for open core or private for a pull runner")
+		}
 		switch provider {
 		case "gigaide":
 			return []string{Command, "browser-run"}, nil
 		case "github", "gitverse", "moshub":
-			return []string{Command, Sub, provider, "runner"}, nil // in-process: gitprovider.DispatchRunner
+			return []string{Command, Sub, provider, "runner", commit}, nil
+		case "sourcecraft":
+			if commit == "" {
+				return []string{Command, Sub, provider, "runner", commit}, nil
+			}
+			return nil, errors.New("SourceCraft supports open-core runner wake only")
 		default:
-			return nil, errors.New("runner provider must be github, gitverse, moshub or gigaide")
+			return nil, errors.New("runner provider must be github, gitverse, moshub, sourcecraft or gigaide")
 		}
 	}
 	if !shaRE.MatchString(commit) {
@@ -83,7 +91,7 @@ func Run(ctx context.Context, provider, mode, commit string) ([]byte, int, error
 		return nil, 2, err
 	}
 	if mode == "runner" {
-		return wakeRunner(ctx, provider, argv)
+		return wakeRunner(ctx, provider, commit == "private")
 	}
 	if provider == "gitverse" && mode == "publish" {
 		{
