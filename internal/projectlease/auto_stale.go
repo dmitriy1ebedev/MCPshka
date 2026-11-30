@@ -13,8 +13,9 @@ import (
 
 // AutoStaleAfter is how long a dead holder's lease waits before the server
 // releases it alone (S5.LEASE, owner 23.11: a ChatGPT/Codex session that went
-// away must not hold a merged branch for a day).
-const AutoStaleAfter = 2 * time.Hour
+// away must not hold a merged branch for a day; R2 30.11: 30 min — the proof
+// of a dead holder and a clean merged worktree is what makes it safe).
+const AutoStaleAfter = 30 * time.Minute
 
 // AutoStaleResult is one maintenance pass: released scopes and, for the rest,
 // why each was kept (shown in the brief, with the Face ID tools as the way out).

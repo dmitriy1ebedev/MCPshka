@@ -55,8 +55,11 @@ func StageCI(ctx context.Context, repo, commit string, rules []Rule) (*CISnapsho
 		return nil, err
 	}
 	s.Manifest, err = Export(ctx, repo, commit, s.Dir, rules)
-	if err != nil || len(s.Manifest.Blocking) != 0 {
-		return nil, errors.New("HOLD: open core export audit failed")
+	if len(s.Manifest.Blocking) != 0 {
+		return nil, &BlockedError{Findings: s.Manifest.Blocking}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("HOLD: open core export audit failed: %w", err)
 	}
 	if _, err = gitOut(ctx, scratch, "init", "--bare", "--template=", s.gitDir); err != nil {
 		return nil, err

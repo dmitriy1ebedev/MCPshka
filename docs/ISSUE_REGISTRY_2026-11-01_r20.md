@@ -1276,7 +1276,9 @@ ChatGPT | Claude | DeepSeek | GigaChat | local AI
 
 **Основание / статус.** Потребность владельца; проект уже имеет root broker, service guards и CLI, но единой завершённой mobile-enrollment installer-последовательности на current 0.2.8 не подтверждено. **Функциональная постановка на разработку**.
 
-### MCP-080 · P0 · VPS node onboarding / privileged bootstrap
+### MCP-080 · P3 (было P0) · VPS node onboarding / privileged bootstrap
+
+**30.11.2026 (R7): DEFERRED, P0 → P3.** VPS-стенд выведен 09.11, OOB-туннель и vps-nl выключены — проверять не на чем. Вернуть в работу вместе с узлами Lane (ROADMAP K2) или новым VPS; до тех пор не блокирует выпуски.
 
 **Суть.** На мобильной панели нет действия «Добавить VPS», выполняющего весь путь: ввод адреса, выбор существующего пользователя, проверка SSH, bootstrap узла, проверка безопасности, привязка к MCPshka. Сегодня `providers_status` показывает один VPS как доступный по TCP, но не выполняет onboarding.
 
@@ -1286,7 +1288,9 @@ ChatGPT | Claude | DeepSeek | GigaChat | local AI
 
 **Основание / статус.** Запрос владельца, tool_resolve «подключить новый VPS SSH Tailscale VPN» дал network_snapshot/project_onboard/providers_status, но не нашёл node onboarding; providers_status `vps` reachable TCP 22 не означает подключённый worker. **Новый системный capability, текущим tool_resolve не найден как готовая операция**.
 
-### MCP-081 · P0 · Mesh VPN / node-to-node pairing
+### MCP-081 · P3 (было P0) · Mesh VPN / node-to-node pairing
+
+**30.11.2026 (R7): DEFERRED, P0 → P3.** VPS-стенд выведен 09.11, OOB-туннель и vps-nl выключены — проверять не на чем. Вернуть в работу вместе с узлами Lane (ROADMAP K2) или новым VPS; до тех пор не блокирует выпуски.
 
 **Суть.** Новые узлы должны видеть друг друга по частной сети через управляемую overlay VPN, а не по открытым портам. Требуется безопасное присоединение и взаимная проверка каналов, с отдельными правами доступа. На H96 уже есть Tailscale и другие критические VPN маршруты, их нельзя менять ради удобного setup.
 
@@ -1533,7 +1537,9 @@ ChatGPT | Claude | DeepSeek | GigaChat | local AI
 
 ## Дополнение r15: новые не дублирующие карточки VPN/MCP отказоустойчивости
 
-### MCP-094 · P0 · Control plane / VPN fault-domain independence
+### MCP-094 · P3 (было P0) · Control plane / VPN fault-domain independence
+
+**30.11.2026 (R7): DEFERRED, P0 → P3.** VPS-стенд выведен 09.11, OOB-туннель и vps-nl выключены — проверять не на чем. Вернуть в работу вместе с узлами Lane (ROADMAP K2) или новым VPS; до тех пор не блокирует выпуски.
 
 **Суть.** При отказе основного VPN одновременно пропадает ChatGPT→MCPshka HTTPS tunnel, что исключает штатные диагностику, восстановление и запуск заданий через основной control plane. Признаки: в ходе r14 обновления MCP инструмент ответил "Tunnel-client has not been seen for 300 seconds", RDC Armbian был offline (последний контакт ~5h); владелец сообщил, что основной VPN сейчас не работает. Причинно-следственная связь ещё не доказана: возможны VPN kill-switch/full-tunnel, маршрут default через tunvpn, DNS, ISP/eth0, crash/systemd tunnel-client, OpenAI endpoint 443, общая проблема доступа или токен.
 
@@ -1551,7 +1557,9 @@ ChatGPT | Claude | DeepSeek | GigaChat | local AI
 - Tunnel-client health+ready+poll and actual MCP tools/list/read-only invocation over cloud, not only process active
 - H96 routes, Tailscale, DNS, Home Assistant, MQTT, Zigbee remain unchanged outside approved scope; rollback exercise complete
 
-### MCP-095 · P0 · Disaster recovery / independent OOB and standby MCP connectivity
+### MCP-095 · P3 (было P0) · Disaster recovery / independent OOB and standby MCP connectivity
+
+**30.11.2026 (R7): DEFERRED, P0 → P3.** VPS-стенд выведен 09.11, OOB-туннель и vps-nl выключены — проверять не на чем. Вернуть в работу вместе с узлами Lane (ROADMAP K2) или новым VPS; до тех пор не блокирует выпуски.
 
 **Суть.** Нет доказанного действительно независимого пути для доступа к H96, когда основной VPN и MCP туннель недоступны. Частный Tailscale полезен для управления с телефона и VPS, но ChatGPT cloud не состоит в личном tailnet. Резервный канал для ChatGPT должен быть отдельным: активный OpenAI tunnel-client на внешнем VPS с зашифрованным доступом к приватной MCPshka по overlay, либо отдельно проверенный TLS/MCP edge в VPS; не предполагать работоспособность двух tunnel-client на одном tunnel ID без подтверждения документацией.
 
@@ -1632,7 +1640,9 @@ ChatGPT | Claude | DeepSeek | GigaChat | local AI
 - Unsupported native MCP clients use an authenticated approved gateway; no automatic promise of GigaChat/DeepSeek compatibility without adapter acceptance
 - No model receives broad secrets, server root, unbounded execution or control of state journal
 
-### MCP-099 · P0 · Universal distributed executor / host & SaaS adapters
+### MCP-099 · P3 (было P0) · Universal distributed executor / host & SaaS adapters
+
+**30.11.2026 (R7): DEFERRED, P0 → P3.** VPS-стенд выведен 09.11, OOB-туннель и vps-nl выключены — проверять не на чем. Вернуть в работу вместе с узлами Lane (ROADMAP K2) или новым VPS; до тех пор не блокирует выпуски.
 
 **Суть.** Создать одно типизированное исполнительное ядро, выполняющее ограниченные и проверяемые операции на H96, VPS и других хостах через доверенный node agent, и отдельные API-драйверы для GitHub/GitVerse/облачных сервисов. LANE status/test/plan/apply/rollback — лишь первый адаптер, а не особое исключение и не универсальная root-команда. MCP-082 описывает распределение ресурсов; здесь не хватает общего контракта жизненного цикла операции, эффектов и evidence на всех типах узлов.
 

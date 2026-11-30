@@ -406,6 +406,8 @@ func main() {
 		}
 	case "state-store-support":
 		fmt.Println("sqlite-v1")
+	case "lease-reset":
+		os.Exit(leaseResetCommand(os.Args[2:]))
 	case "memory-import", "memory-sync", "memory-audit", "memory-optimize", "memory-undo", "memory-brief", "memory-consolidate", "memory-eval", "memory-vectors", "memory-questions", "memory-recall", "memory-inbox", "memory-export", "memory-import-file":
 		memoryCommand(ctx, os.Args[1], os.Args[2:])
 	case "version":

@@ -216,6 +216,26 @@ func auditExport(dest string, rules []Rule, fixtures []string) (Report, []Findin
 // ErrBlocked: the export still carries a secret or an owner identifier.
 var ErrBlocked = errors.New("open core export blocked: secret-shaped strings or owner identifiers remain (see blocking)")
 
+// BlockedError names where an export is blocked as file:line:kind (never the
+// excerpt): 29.11 a refused distributed plan said only «remain», and the
+// owner had to rerun the audit by hand to find the file (R8).
+type BlockedError struct{ Findings []Finding }
+
+func (e *BlockedError) Unwrap() error { return ErrBlocked }
+
+func (e *BlockedError) Error() string {
+	const show = 10
+	parts := make([]string, 0, show+1)
+	for i, f := range e.Findings {
+		if i == show {
+			parts = append(parts, fmt.Sprintf("+%d more", len(e.Findings)-show))
+			break
+		}
+		parts = append(parts, fmt.Sprintf("%s:%d:%s", f.File, f.Line, f.Kind))
+	}
+	return ErrBlocked.Error() + ": " + strings.Join(parts, ", ")
+}
+
 // Secret kinds always block; the generic kinds (email, private IP, tailnet,
 // home path) are mostly fixtures and product defaults and only count.
 func blocking(dest string, rep Report, rules []Rule, fixtures []string) ([]Finding, error) {
