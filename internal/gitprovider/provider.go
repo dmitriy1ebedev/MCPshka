@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/failure"
 )
 
 type Site string
@@ -362,6 +364,9 @@ func (c *Client) Create(ctx context.Context, owner, name, description string, pr
 			return Result{Provider: c.site, State: "RECONCILED", Reconciled: true, Repository: found}, nil
 		}
 		var h *HTTPError
+		if errors.As(err, &h) && h.Action == http.MethodPost && h.Status == http.StatusTooManyRequests {
+			return Result{}, failure.Rejected("PROVIDER_RATE_LIMIT", "git_provider_change", "provider refused the create request before making a repository", err)
+		}
 		if errors.As(err, &h) && h.Status != 409 && h.Status != 422 {
 			return Result{}, err
 		}

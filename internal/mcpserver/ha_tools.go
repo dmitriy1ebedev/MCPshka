@@ -28,6 +28,7 @@ type HAServiceCallInput struct {
 
 func registerHATools(registry *toolRegistry, store *idempotency.Store) {
 	ha := haprovider.New()
+	registry.backupEffect = ha.ObserveBackup
 	closed := false
 	destructive := false
 	addTool(registry, &mcp.Tool{
@@ -59,6 +60,10 @@ func registerHATools(registry *toolRegistry, store *idempotency.Store) {
 		Description: "Call one Home Assistant service (turn_on/off, automation.trigger, <domain>.reload, homeassistant.reload_core_config…). Stop/restart of Home Assistant itself is refused. Check ha_state before and after.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in HAServiceCallInput) (*mcp.CallToolResult, haprovider.CallResult, error) {
+		if in.Domain == "backup" && in.Service == "create" && len(in.Data) == 0 {
+			out, err := ha.CreateBackup(ctx, store, uploadOwner(ctx), in.IdempotencyKey, in)
+			return nil, out, err
+		}
 		out, err := runIdempotent(store, in.IdempotencyKey, "ha_service_call", in, func() (haprovider.CallResult, error) {
 			return ha.CallService(ctx, in.Domain, in.Service, in.Data)
 		})

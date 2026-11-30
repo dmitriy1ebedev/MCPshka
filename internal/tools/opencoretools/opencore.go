@@ -8,6 +8,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mcpshka/internal/failure"
+	"mcpshka/internal/jobs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,7 +26,11 @@ import (
 // Root is the canonical checkout the release conveyor publishes from.
 var Root = "/root/repos/mcpshka"
 
-const work = "/var/lib/mcpshka/opencore"
+const (
+	work    = "/var/lib/mcpshka/opencore"
+	Worker  = "opencore-publish"
+	command = "/usr/local/bin/mcpshka"
+)
 
 type PreviewInput struct {
 	Commit string `json:"commit,omitempty" jsonschema:"Full 40-hex commit of the canonical repository; default its main."`
@@ -63,12 +69,15 @@ func resolve(ctx context.Context, commit string) (string, error) {
 }
 
 // export rebuilds the tree of commit under the service's work folder.
-func export(ctx context.Context, commit string) (string, opencore.Manifest, error) {
-	if err := os.MkdirAll(work, 0o700); err != nil {
+func export(ctx context.Context, parent, commit string) (string, opencore.Manifest, error) {
+	if err := os.MkdirAll(parent, 0o700); err != nil {
 		return "", opencore.Manifest{}, err
 	}
-	dest := filepath.Join(work, "tree-"+commit[:12])
-	os.RemoveAll(dest)
+	scratch, err := os.MkdirTemp(parent, "export-")
+	if err != nil {
+		return "", opencore.Manifest{}, err
+	}
+	dest := filepath.Join(scratch, "tree")
 	m, err := opencore.Export(ctx, Root, commit, dest, opencore.HostRules(ctx))
 	if len(m.Audit.Findings) > 40 {
 		m.Audit.Findings, m.Audit.Truncated = m.Audit.Findings[:40], true
@@ -77,7 +86,7 @@ func export(ctx context.Context, commit string) (string, opencore.Manifest, erro
 }
 
 // Register installs the read-only preview and the Face ID-gated publish.
-func Register(add func(tooldef.Def), store *idempotency.Store, requireAdmin func(context.Context, string) error) {
+func Register(add func(tooldef.Def), store *idempotency.Store, requireAdmin func(context.Context, string) error, owner func(context.Context) string, start func(string, []string, string, jobs.StartOptions) (jobs.Snapshot, error), lookup func(string) (jobs.Snapshot, error)) {
 	destructive, closed := false, false
 	add(tooldef.New(&mcp.Tool{
 		Name:        "opencore_preview",
@@ -88,8 +97,8 @@ func Register(add func(tooldef.Def), store *idempotency.Store, requireAdmin func
 		if err != nil {
 			return nil, Result{}, err
 		}
-		dest, m, err := export(ctx, commit)
-		os.RemoveAll(dest)
+		dest, m, err := export(ctx, work, commit)
+		cleanExport(dest)
 		res := Result{Manifest: m, Next: "opencore_publish with the same commit and an active Face ID session"}
 		if err != nil {
 			res.Next = "fix the blocking findings in the canonical tree (or the export policy " + opencore.ConfigPath + "), commit, preview again"
@@ -98,46 +107,100 @@ func Register(add func(tooldef.Def), store *idempotency.Store, requireAdmin func
 	}))
 	add(tooldef.New(&mcp.Tool{
 		Name:        "opencore_publish",
-		Description: "Publish the open core of a canonical main commit to every public repository in .mcpshka/opencore.json (GitHub, GitVerse, MosHub, SourceCraft): same export as opencore_preview (blocked on any secret or owner identifier), committed on top of the public main without force. Its CI runs there; the tree digest ties it to the source commit.",
+		Description: "Queue one bounded open-core publication job for a pinned canonical main commit. Wait with job_wait and read per-site receipts with job_output. The export is audited before any push and public main updates are non-forced.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, IdempotentHint: true, OpenWorldHint: &closed},
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in PublishInput) (*mcp.CallToolResult, Result, error) {
-		if strings.TrimSpace(in.IdempotencyKey) == "" {
-			return nil, Result{}, errors.New("idempotency_key is required")
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in PublishInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		if strings.TrimSpace(in.IdempotencyKey) == "" || len(in.IdempotencyKey) > 180 || !validVersion(in.Version) {
+			return nil, jobs.Snapshot{}, failure.Rejected("OPENCORE_INPUT", "opencore_publish", "valid retry key and release version required", nil)
 		}
 		if err := requireAdmin(ctx, in.AdminSessionID); err != nil {
-			return nil, Result{}, err
+			return nil, jobs.Snapshot{}, failure.RejectedAs(failure.AuthRequired, "OPENCORE_ADMIN_REQUIRED", "opencore_publish", "Face ID authorization refused before queueing", err)
 		}
-		out, err := idempotency.Run(store, in.IdempotencyKey, "opencore_publish", in, func() (Result, error) {
-			commit, err := resolve(ctx, in.Commit)
-			if err != nil {
-				return Result{}, err
-			}
-			dest, m, err := export(ctx, commit)
-			if err != nil {
-				return Result{Manifest: m}, err
-			}
-			defer os.RemoveAll(dest)
-			// Detached from the request: a client that gives up after 60 s must
-			// not cut the slowest site off mid-push (25.11: SourceCraft lagged).
-			child, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
-			defer cancel()
-			// Every target gets the same tree; one failing site does not stop the others.
-			var all []json.RawMessage
-			var failed []string
-			for _, t := range m.Targets {
-				raw, err := opencore.Publish{Tree: dest, Commit: commit, Digest: m.Digest, Version: in.Version, Target: t}.Run(child)
-				all = append(all, raw)
-				if err != nil {
-					failed = append(failed, t.Site)
+		if prior, err := store.Lookup(in.IdempotencyKey); err == nil && prior.Operation == "opencore_publish" {
+			return nil, jobs.Snapshot{}, failure.NewHold(failure.FencedUnknown, "OPENCORE_LEGACY_RECEIPT", "opencore_publish", "reconcile the public refs of the prior synchronous publication", nil)
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, jobs.Snapshot{}, err
+		}
+		actor := owner(ctx)
+		key := actor + "\x00" + in.IdempotencyKey
+		id := jobs.PublicationID(actor, in.IdempotencyKey)
+		if receipt, err := store.Lookup(key); err == nil && receipt.Operation == "opencore_publish" && receipt.State == idempotency.Pending {
+			fp, fpErr := idempotency.Fingerprint(receipt.Operation, in)
+			if fpErr == nil && fp == receipt.Fingerprint {
+				if job, lookupErr := lookup(id); lookupErr == nil && job.Command == command && len(job.Args) == 3 && job.Args[0] == Worker {
+					if err := store.Complete(key, receipt.Operation, fp, job); err == nil {
+						return nil, job, nil
+					}
 				}
 			}
-			raw, _ := json.Marshal(all)
-			res := Result{Manifest: m, Publish: raw}
-			if len(failed) > 0 {
-				return res, errors.New("open core push did not complete on: " + strings.Join(failed, ", ") + "; repeat with the same idempotency_key after fixing")
+		}
+		out, err := idempotency.Run(store, key, "opencore_publish", in, func() (jobs.Snapshot, error) {
+			commit, err := resolve(ctx, in.Commit)
+			if err != nil {
+				return jobs.Snapshot{}, failure.Rejected("OPENCORE_SOURCE_UNVERIFIED", "opencore_publish", "canonical publication source unverified", err)
 			}
-			return res, nil
+			job, err := start(command, []string{Worker, commit, in.Version}, Root, jobs.StartOptions{
+				ReservedID: id, Timeout: 10 * time.Minute, CPUTimeLimit: 3 * time.Minute, MemoryLimitBytes: 256 << 20,
+				ProcessLimit: 64, OutputLimitBytes: 64 << 10, LowPriority: true, PrivateTemp: true,
+			})
+			if jobs.IsLaunchRejected(err) {
+				err = failure.Rejected("OPENCORE_JOB_REJECTED", "opencore_publish", "publication worker was not started", err)
+			} else if err != nil {
+				e := failure.NewHold(failure.FencedUnknown, "OPENCORE_ADMISSION_UNVERIFIED", "opencore_publish", "observe the reserved publication job", nil)
+				e.NextSafeAction = failure.Action{Tool: "job_status", Arguments: map[string]any{"job_id": id}}
+				err = e
+			}
+			return job, err
 		})
 		return nil, out, err
 	}))
+}
+
+var versionRE = regexp.MustCompile("^[0-9][0-9A-Za-z.+-]{0,63}$")
+
+func validVersion(version string) bool { return version == "" || versionRE.MatchString(version) }
+
+func cleanExport(dest string) {
+	if dest != "" {
+		_ = os.RemoveAll(filepath.Dir(dest))
+	}
+}
+
+// Run uses the regular job worker's lifetime. Each target gets the same pin.
+func Run(ctx context.Context, commit, version string) (Result, error) {
+	if !shaRE.MatchString(commit) || !validVersion(version) {
+		return Result{}, errors.New("invalid pinned publication")
+	}
+	if _, err := resolve(ctx, commit); err != nil {
+		return Result{}, err
+	}
+	dest, manifest, err := export(ctx, os.TempDir(), commit)
+	defer cleanExport(dest)
+	res := Result{Manifest: manifest}
+	// Target authentication paths are worker inputs only.
+	res.Manifest.Targets = nil
+	if err != nil {
+		return res, err
+	}
+	all := make([]json.RawMessage, 0, len(manifest.Targets))
+	var failed []string
+	uncertain := false
+	for _, target := range manifest.Targets {
+		publish := opencore.Publish{Tree: dest, Commit: commit, Digest: manifest.Digest, Version: version, Target: target,
+			GitDir: filepath.Join(filepath.Dir(dest), "publish-"+target.Site+".git")}
+		raw, err := publish.Run(ctx)
+		all = append(all, raw)
+		if err != nil {
+			failed = append(failed, target.Site)
+			uncertain = uncertain || errors.Is(err, opencore.ErrEffectUnverified)
+		}
+	}
+	res.Publish, _ = json.Marshal(all)
+	if uncertain {
+		return res, opencore.ErrEffectUnverified
+	}
+	if len(failed) != 0 {
+		return res, errors.New("publication unverified on: " + strings.Join(failed, ", ") + "; inspect per-site receipts")
+	}
+	return res, nil
 }

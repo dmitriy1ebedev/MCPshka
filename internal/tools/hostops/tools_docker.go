@@ -5,9 +5,10 @@ import (
 	"errors"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/audit"
+	"mcpshka/internal/authn"
 	"mcpshka/internal/dockerlogs"
 	"mcpshka/internal/dockerops"
-	"mcpshka/internal/idempotency"
+	"mcpshka/internal/effectreconcile"
 	"mcpshka/internal/tooldef"
 	"strings"
 )
@@ -77,9 +78,16 @@ func RegisterDocker(add func(tooldef.Def), d Deps) {
 			Container string
 			Action    string
 		}{Container: in.Container, Action: action}
-		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "docker_action", payload, func() (dockerops.Status, error) {
-			return dockerService.Action(ctx, in.Container, action)
-		})
+		out, err := effectreconcile.Run(ctx, idempotencyStore, in.IdempotencyKey, "docker_action", in.IdempotencyKey, authn.Owner(ctx), payload,
+			func() (effectreconcile.Target, string, error) {
+				if err := dockerService.ValidateAction(in.Container, action); err != nil {
+					return effectreconcile.Target{}, "", err
+				}
+				before, err := dockerService.Status(ctx, in.Container)
+				return effectreconcile.Target{Kind: "docker", Name: in.Container, Action: action}, effectreconcile.DockerGeneration(before), err
+			}, effectreconcile.DockerProbe(dockerService), func() (dockerops.Status, error) {
+				return dockerService.Action(ctx, in.Container, action)
+			})
 		if logger := manager.AuditLogger(); logger != nil {
 			result := action + "_ok"
 			if err != nil {
