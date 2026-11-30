@@ -115,7 +115,7 @@ func Register(add func(tooldef.Def), files *filesystem.Service, db *statestore.D
 		out, err := Run[rootbroker.AdminSessionView](ctx, "status", in.SessionID, owner)
 		return nil, out, err
 	}))
-	add(tooldef.New(&mcp.Tool{Name: "admin_session_begin", Description: "Create a purpose-specific Face ID link for one administrative work session. Default native_only forbids additional AI agents. Only on the owner's explicit delegation request provide agent_consent, displayed on the Face ID page. Reuses an active grant only with the same agent scope; changing scope requires closing it and fresh owner approval. Only the challenge expires after five minutes.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminSessionBeginInput) (*mcp.CallToolResult, AdminSessionBeginResult, error) {
+	add(tooldef.New(&mcp.Tool{Name: "admin_session_begin", Description: "Create a purpose-specific Face ID link for one administrative work session. Default native_only forbids additional AI agents. Only on the owner's explicit delegation request provide agent_consent, displayed on the Face ID page. A new session_id while a window is active is a renewal («продли Face ID»): one link, and approval replaces the window with no close step; agent consent stays or is dropped, never widened. Only the challenge expires after five minutes.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminSessionBeginInput) (*mcp.CallToolResult, AdminSessionBeginResult, error) {
 		owner, err := Owner(ctx)
 		if err != nil {
 			return nil, AdminSessionBeginResult{}, err

@@ -46,6 +46,7 @@ func adminPasskeyBegin(id, owner, purpose string, requested ...*AgentConsent) (p
 	if err != nil {
 		return passkeyPublic{}, err
 	}
+	renews := ""
 	if current.State == "active" {
 		if current.Owner != owner {
 			return passkeyPublic{}, errors.New("another administrative owner is active: HOLD")
@@ -54,13 +55,22 @@ func adminPasskeyBegin(id, owner, purpose string, requested ...*AgentConsent) (p
 		if err != nil {
 			return passkeyPublic{}, err
 		}
-		if !reflect.DeepEqual(approved, consent) {
-			return passkeyPublic{}, errors.New("active session has different agent_consent; close it before a new owner approval")
+		if id == current.ID {
+			return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: current.ID, State: "active", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, AgentConsent: approved}, nil
 		}
-		return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: current.ID, State: "active", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, AgentConsent: approved}, nil
+		// Renewal (R3, owner 30.11: «продли» without close/prepare steps): a new
+		// session id while a window is active issues a challenge that replaces
+		// the window on approval. Agent consent may stay or be dropped, never widen.
+		if consent != nil && !reflect.DeepEqual(approved, consent) {
+			return passkeyPublic{}, errors.New("renewal cannot widen agent_consent: request the same consent or none")
+		}
+		renews = current.ID
+		if purpose == "" {
+			purpose = "Продление окна Face ID"
+		}
 	}
 	if previous, e := readPasskeySession(passkeySessionPath(id)); e == nil {
-		if !reflect.DeepEqual(previous.AgentConsent, consent) || previous.ID != id || previous.Owner != owner || previous.Scope != adminSessionScope || previous.Policy != AdminSessionPolicy || previous.PlanVersion != adminSessionPlanVersion || previous.Generation != current.Generation {
+		if !reflect.DeepEqual(previous.AgentConsent, consent) || previous.Renews != renews || previous.ID != id || previous.Owner != owner || previous.Scope != adminSessionScope || previous.Policy != AdminSessionPolicy || previous.PlanVersion != adminSessionPlanVersion || previous.Generation != current.Generation {
 			return passkeyPublic{}, errors.New("administrative challenge differs: HOLD")
 		}
 		if err := validateAdminChallenge(previous, current, time.Now()); err != nil {
@@ -72,7 +82,7 @@ func adminPasskeyBegin(id, owner, purpose string, requested ...*AgentConsent) (p
 		// The same session asked again after its 5-minute challenge lapsed:
 		// re-issue it in place instead of failing on the existing file.
 		p, created, err := renewable(raw, id, time.Now())
-		if err != nil || !reflect.DeepEqual(p.AgentConsent, consent) || p.Owner != owner || adminRenewAllowed(p, current) != nil {
+		if err != nil || !reflect.DeepEqual(p.AgentConsent, consent) || p.Renews != renews || p.Owner != owner || adminRenewAllowed(p, current) != nil {
 			return passkeyPublic{}, errors.New("administrative challenge expired or superseded: prepare a new session")
 		}
 		if p, err = reissueChallenge(p, created, time.Now()); err != nil {
@@ -92,7 +102,7 @@ func adminPasskeyBegin(id, owner, purpose string, requested ...*AgentConsent) (p
 	if err != nil {
 		return passkeyPublic{}, err
 	}
-	p := passkeySession{PlanVersion: adminSessionPlanVersion, ID: id, Owner: owner, Scope: adminSessionScope, Policy: AdminSessionPolicy, Generation: current.Generation, ExpiresAt: time.Now().Add(passkeySessionTTL), CreatedAt: time.Now(), Data: *data, Options: raw, Purpose: purpose, AgentConsent: consent}
+	p := passkeySession{PlanVersion: adminSessionPlanVersion, ID: id, Owner: owner, Scope: adminSessionScope, Policy: AdminSessionPolicy, Generation: current.Generation, ExpiresAt: time.Now().Add(passkeySessionTTL), CreatedAt: time.Now(), Data: *data, Options: raw, Purpose: purpose, AgentConsent: consent, Renews: renews}
 	if err := writeRootOnly(passkeySessionPath(id), p, true); err != nil {
 		return passkeyPublic{}, errors.New("administrative challenge already exists; inspect status")
 	}
@@ -102,17 +112,26 @@ func adminPasskeyBegin(id, owner, purpose string, requested ...*AgentConsent) (p
 // adminRenewAllowed lets a lapsed administrative challenge renew only within
 // the generation it was issued for and while no session is active.
 func adminRenewAllowed(p passkeySession, current AdminSession) error {
-	if p.Cancelled || p.Generation != current.Generation || current.State == "active" || p.Data.UserVerification != protocol.VerificationRequired {
+	if p.Cancelled || p.Generation != current.Generation || !windowOpenFor(p, current) || p.Data.UserVerification != protocol.VerificationRequired {
 		return errors.New("administrative challenge superseded or closed: prepare a new session")
 	}
 	return p.AgentConsent.Validate()
 }
 
 func validateAdminChallenge(p passkeySession, current AdminSession, now time.Time) error {
-	if p.Cancelled || p.PlanVersion != adminSessionPlanVersion || !validHex(p.ID, 32) || !safeOwner(p.Owner) || p.Owner == "local-stdio" || p.Scope != adminSessionScope || p.Policy != AdminSessionPolicy || p.Generation != current.Generation || !now.Before(p.ExpiresAt) || p.Data.UserVerification != protocol.VerificationRequired || current.State == "active" {
+	if p.Cancelled || p.PlanVersion != adminSessionPlanVersion || !validHex(p.ID, 32) || !safeOwner(p.Owner) || p.Owner == "local-stdio" || p.Scope != adminSessionScope || p.Policy != AdminSessionPolicy || p.Generation != current.Generation || !now.Before(p.ExpiresAt) || p.Data.UserVerification != protocol.VerificationRequired || !windowOpenFor(p, current) {
 		return errors.New("administrative challenge expired, superseded or unbound: HOLD")
 	}
 	return p.AgentConsent.Validate()
+}
+
+// windowOpenFor: a fresh challenge needs no active window; a renewal needs
+// exactly the window it was issued to replace (same generation is checked too).
+func windowOpenFor(p passkeySession, current AdminSession) bool {
+	if p.Renews == "" {
+		return current.State != "active"
+	}
+	return current.State == "active" && current.ID == p.Renews && current.Owner == p.Owner
 }
 
 func adminPasskeyFinish(id, blob string) (AdminSession, error) {

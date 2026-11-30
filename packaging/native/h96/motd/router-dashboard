@@ -100,8 +100,11 @@ s_mcpshka() {
       (( exp > now )) && fid="${SEP}Face ID до $(date -d @$exp '+%d.%m %H:%M')" || fid="${SEP}${Y}Face ID истёк${N}"
     fi
   fi
-  local mem; mem=$(MCPSHKA_STATE_DIR=/var/lib/mcpshka/jobs timeout 2 mcpshka memory-brief 2>/dev/null | sed -n 's/.*напомнить: \([0-9]*\) — \(.*\)/\1: \2/p' | awk '{s=$0; if(length(s)>48){s=substr(s,1,48); sub(/[ ,.;:]+[^ ]*$/,"",s); s=s"…"} print s}')
+  local brief mem mis; brief=$(MCPSHKA_STATE_DIR=/var/lib/mcpshka/jobs timeout 2 mcpshka memory-brief 2>/dev/null)
+  mem=$(sed -n 's/.*напомнить: \([0-9]*\) — \(.*\)/\1: \2/p' <<<"$brief" | awk '{s=$0; if(length(s)>48){s=substr(s,1,48); sub(/[ ,.;:]+[^ ]*$/,"",s); s=s"…"} print s}')
   [[ -n $mem ]] && fid+="${SEP}${Y}напомнить ${mem}${N}"
+  mis=$(sed -n 's/^Миссии ждут чат: \([0-9]*\).*/\1/p' <<<"$brief")   # R4: брошенные миссии
+  [[ -n $mis ]] && fid+="${SEP}${Y}миссии ждут чат: ${mis}${N}"
   label "MCPshka"; printf '%b %b%s%b%b%s%b\n' "$st" "$B" "$ver" "$N" "$SEP" "$( (( jobs )) && echo "${C}тест идёт (${jobs})${N}" || echo "песочница свободна")" "$fid"
 }
 

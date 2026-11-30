@@ -15,6 +15,7 @@ import (
 	"mcpshka/internal/freellm"
 	"mcpshka/internal/issues"
 	"mcpshka/internal/memory"
+	"mcpshka/internal/mission"
 	"mcpshka/internal/runnerhub"
 	"mcpshka/internal/runoutcome"
 	"mcpshka/internal/statestore"
@@ -45,6 +46,11 @@ func memoryCommand(ctx context.Context, name string, args []string) {
 		}
 		if line := memory.Brief(ctx, dir); line != "" {
 			fmt.Println(line)
+		}
+		if db, err := statestore.OpenReadOnlyContext(ctx, filepath.Join(filepath.Dir(dir), "state.db")); err == nil {
+			if line := mission.StuckBrief(db, time.Now()); line != "" {
+				fmt.Println(line)
+			}
 		}
 		// P29.N3: the night review of the problem cards, one line.
 		if line := issues.NightBrief(issues.ReadNight(issues.NightPath(issueRegistry)), time.Now()); line != "" {

@@ -60,6 +60,8 @@ type passkeySession struct {
 	Purpose string `json:"purpose,omitempty"`
 	// CreatedAt is when the plan was prepared; zero for older sessions.
 	CreatedAt time.Time `json:"created_at,omitzero"`
+	// Renews is the active window this challenge replaces on approval (R3).
+	Renews string `json:"renews,omitempty"`
 }
 type passkeyPublic struct {
 	AgentConsent *AgentConsent   `json:"agent_consent,omitempty"`
