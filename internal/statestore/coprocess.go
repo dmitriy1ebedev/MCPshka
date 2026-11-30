@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -17,6 +16,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/sqlitecli"
 )
 
 // A long-lived sqlite3 CLI per database file replaces one process per query
@@ -93,6 +94,7 @@ type coprocess struct {
 	idle     *time.Timer
 	calls    uint64
 	used     time.Time
+	stderr   *sqliteDiagnostic
 }
 
 // errNoCoprocessSlot sends a request down the one-shot path when every live
@@ -182,7 +184,7 @@ func (c *coprocess) stop() {
 	}
 	_ = c.cmd.Wait()
 	liveMu.Lock()
-	c.cmd, c.in, c.out = nil, nil, nil
+	c.cmd, c.in, c.out, c.stderr = nil, nil, nil, nil
 	liveMu.Unlock()
 }
 
@@ -192,13 +194,13 @@ func (c *coprocess) start(ctx context.Context) error {
 	}
 	dev, ino, ok := fileIdentity(c.file)
 	if !ok {
-		return errors.New("SQLite state operation failed")
+		return errors.New("SQLite state IO: database identity unavailable")
 	}
 	args := []string{"-safe", "-batch", "-bail", "-noheader", "-cmd", ".timeout 4000", "-cmd", ".limit length 8396800", "-cmd", "PRAGMA max_page_count=" + maxDatabasePages + ";"}
 	if c.readOnly {
 		args = append(args, "-readonly")
 	}
-	cmd := exec.Command("/usr/bin/sqlite3", append(args, c.file)...)
+	cmd := exec.Command(sqlitecli.Path(), append(args, c.file)...)
 	if os.Geteuid() == 0 {
 		if info, err := os.Stat(c.file); err == nil {
 			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != 0 {
@@ -206,63 +208,71 @@ func (c *coprocess) start(ctx context.Context) error {
 			}
 		}
 	}
-	cmd.Stderr = io.Discard
+	var stderr sqliteDiagnostic
+	cmd.Stderr = &stderr
 	in, err := cmd.StdinPipe()
 	if err != nil {
-		return err
+		return stderr.failure(ctx)
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		_ = in.Close()
+		return stderr.failure(ctx)
 	}
 	if err := cmd.Start(); err != nil {
-		return errors.New("SQLite state operation failed")
+		return stderr.failure(ctx)
 	}
 	liveMu.Lock()
 	c.cmd, c.in, c.out, c.dev, c.ino = cmd, in, bufio.NewReaderSize(stdout, 64<<10), dev, ino
+	c.stderr = &stderr
 	liveMu.Unlock()
 	// Budget lines are printed by -cmd before stdin is read.
-	init, err := c.exchange(ctx, "PRAGMA trusted_schema=OFF;", operationTimeout)
-	lines := bytes.SplitN(init.prefix, []byte("\n"), 3)
+	init, err := c.exchange(ctx, "PRAGMA trusted_schema=OFF;")
 	if err != nil {
 		c.stop()
-		return fmt.Errorf("SQLite state budget initialization failed: %w", err)
+		return err
 	}
+	lines := bytes.SplitN(init, []byte("\n"), 3)
 	if len(lines) != 3 || strings.TrimSpace(string(lines[0])) != "length 8396800" || strings.TrimSpace(string(lines[1])) != maxDatabasePages || len(bytes.TrimSpace(lines[2])) != 0 {
 		c.stop()
-		return errors.New("SQLite state budget initialization failed")
+		return errors.New("SQLite state IO: budget initialization failed")
 	}
 	return nil
 }
 
-type exchangeResult struct {
-	prefix []byte
-}
-
-// exchange writes sql followed by a nonce sentinel and returns stdout up to it.
-func (c *coprocess) exchange(ctx context.Context, sql string, limit time.Duration) (exchangeResult, error) {
+// exchange writes SQL and reads the reply concurrently so the context also
+// covers a full stdin pipe while sqlite3 is starting or waiting on a lock.
+func (c *coprocess) exchange(ctx context.Context, sql string) ([]byte, error) {
 	var nonce [16]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
-		return exchangeResult{}, err
+		return nil, err
 	}
-	marker := "mcpshka-end-" + hex.EncodeToString(nonce[:])
-	ctx, cancel := context.WithTimeout(ctx, limit)
-	defer cancel()
+	marker := []byte("mcpshka-end-" + hex.EncodeToString(nonce[:]))
 	type reply struct {
 		out []byte
 		err error
 	}
-	done := make(chan reply, 1)
-	reader := c.out
+	done := make(chan reply, 2)
+	reader, writer, stderr := c.out, c.in, c.stderr
+	var ioTasks sync.WaitGroup
+	ioTasks.Add(2)
+	defer ioTasks.Wait()
 	go func() {
+		defer ioTasks.Done()
+		if _, err := io.WriteString(writer, sql+"\nSELECT '"+string(marker)+"';\n"); err != nil {
+			done <- reply{err: err}
+		}
+	}()
+	go func() {
+		defer ioTasks.Done()
 		var out limitedBuffer
 		for {
-			line, err := reader.ReadBytes('\n')
-			if err != nil {
-				done <- reply{err: errors.New("SQLite state operation failed")}
+			line, err := reader.ReadSlice('\n')
+			if err != nil && !errors.Is(err, bufio.ErrBufferFull) {
+				done <- reply{err: err}
 				return
 			}
-			if strings.TrimRight(string(line), "\r\n") == marker {
+			if err == nil && bytes.Equal(bytes.TrimRight(line, "\r\n"), marker) {
 				done <- reply{out: out.Bytes()}
 				return
 			}
@@ -272,23 +282,15 @@ func (c *coprocess) exchange(ctx context.Context, sql string, limit time.Duratio
 			}
 		}
 	}()
-	if _, err := io.WriteString(c.in, sql+"\nSELECT '"+marker+"';\n"); err != nil {
-		c.stop()
-		<-done
-		return exchangeResult{}, errors.New("SQLite state operation failed")
-	}
 	select {
 	case r := <-done:
-		if r.err != nil {
-			c.stop()
-			return exchangeResult{}, r.err
+		if r.err == nil {
+			return r.out, nil
 		}
-		return exchangeResult{prefix: r.out}, nil
 	case <-ctx.Done():
-		c.stop()
-		<-done
-		return exchangeResult{}, fmt.Errorf("state operation interrupted: %w", ctx.Err())
 	}
+	c.stop()
+	return nil, stderr.failure(ctx)
 }
 
 func (c *coprocess) run(ctx context.Context, sql string) ([]byte, error) {
@@ -313,6 +315,14 @@ func (c *coprocess) run(ctx context.Context, sql string) ([]byte, error) {
 			c.stop()
 		}
 	}
+	// A cold start shares a longer budget with its first query. Warm
+	// requests retain a shorter budget, always capped by the caller.
+	budget := operationTimeout
+	if c.cmd == nil {
+		budget = openTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
 	if c.cmd == nil {
 		if !reserveSlot(c) {
 			return nil, errNoCoprocessSlot
@@ -325,13 +335,5 @@ func (c *coprocess) run(ctx context.Context, sql string) ([]byte, error) {
 	liveMu.Lock()
 	c.used = time.Now()
 	liveMu.Unlock()
-	deadline := 5 * time.Second
-	r, err := c.exchange(ctx, sql, deadline)
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("state operation interrupted: %w", ctx.Err())
-		}
-		return nil, err
-	}
-	return r.prefix, nil
+	return c.exchange(ctx, sql)
 }

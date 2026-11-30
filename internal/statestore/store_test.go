@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"mcpshka/internal/sqlitecli"
 )
 
 func TestCapacityReportsEffectiveLimit(t *testing.T) {
@@ -104,13 +106,13 @@ func TestCorruptionAndUnknownSchemaFailClosed(t *testing.T) {
 	if _, err := db.PutIfAbsent("jobs/a/metadata.json", []byte("secret")); err != nil {
 		t.Fatal(err)
 	}
-	if err := exec.Command("/usr/bin/sqlite3", path, "UPDATE records SET payload=x'00'").Run(); err != nil {
+	if err := exec.Command(sqlitecli.Path(), path, "UPDATE records SET payload=x'00'").Run(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Get("jobs/a/metadata.json"); err == nil {
 		t.Fatal("corrupt record accepted")
 	}
-	if err := exec.Command("/usr/bin/sqlite3", path, "PRAGMA user_version=99").Run(); err != nil {
+	if err := exec.Command(sqlitecli.Path(), path, "PRAGMA user_version=99").Run(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Open(path); err == nil {
@@ -137,7 +139,7 @@ func TestUnsafePathAndSnapshotSchemaTwo(t *testing.T) {
 	if _, err := Open(link); err == nil {
 		t.Fatal("symlink database accepted")
 	}
-	if err := exec.Command("/usr/bin/sqlite3", path, "ALTER TABLE records ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=2").Run(); err != nil {
+	if err := exec.Command(sqlitecli.Path(), path, "ALTER TABLE records ADD COLUMN size_bytes INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=2").Run(); err != nil {
 		t.Fatal(err)
 	}
 	db, err = Open(path)
@@ -160,7 +162,7 @@ func TestUntrustedSchemaCannotBecomeFilesystemAuthority(t *testing.T) {
 		t.Fatal(err)
 	}
 	sql := "CREATE TRIGGER injected AFTER INSERT ON records BEGIN SELECT writefile('" + filepath.Join(root, "escaped") + "',x'00'); END;"
-	if err := exec.Command("/usr/bin/sqlite3", file, sql).Run(); err != nil {
+	if err := exec.Command(sqlitecli.Path(), file, sql).Run(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Open(file); err == nil {
@@ -211,7 +213,7 @@ func TestSafeConnectionRejectsTriggerAddedAfterOpen(t *testing.T) {
 	}
 	target := filepath.Join(root, "escaped")
 	sql := "CREATE TRIGGER injected AFTER INSERT ON records BEGIN SELECT writefile('" + target + "',x'00'); END;"
-	if err := exec.Command("/usr/bin/sqlite3", file, sql).Run(); err != nil {
+	if err := exec.Command(sqlitecli.Path(), file, sql).Run(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.PutIfAbsent("jobs/a", []byte("data")); err == nil {
@@ -219,5 +221,39 @@ func TestSafeConnectionRejectsTriggerAddedAfterOpen(t *testing.T) {
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
 		t.Fatal("filesystem side effect")
+	}
+}
+
+func TestRunnerBinaryIsUsedBySQLiteInBothModes(t *testing.T) {
+	actual := sqlitecli.Path()
+	dir := t.TempDir()
+	wrapper, log := filepath.Join(dir, "sqlite3"), filepath.Join(dir, "calls")
+	script := "#!/bin/sh\nprintf 'called\\n' >> \"$SQLITE_TEST_CALLS\"\nexec \"$SQLITE_TEST_ACTUAL\" \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SQLITE_TEST_CALLS", log)
+	t.Setenv("SQLITE_TEST_ACTUAL", actual)
+	t.Setenv(sqlitecli.TestPathEnv, wrapper)
+	db, err := Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	invoked := func() int {
+		t.Helper()
+		raw, err := os.ReadFile(log)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bytes.Count(raw, []byte("called\n"))
+	}
+	n := invoked()
+	c := &coprocess{file: db.file}
+	t.Cleanup(c.stop)
+	if out, err := c.run(t.Context(), "SELECT 1;"); err != nil || string(out) != "1\n" {
+		t.Fatalf("coprocess query: %q %v", out, err)
+	}
+	if invoked() != n+1 {
+		t.Fatal("coprocess did not launch the runner's SQLite")
 	}
 }

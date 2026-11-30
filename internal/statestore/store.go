@@ -8,8 +8,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -18,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/sqlitecli"
 )
 
 const maxRecord = 4 * 1024 * 1024
@@ -26,7 +26,7 @@ const maxRecord = 4 * 1024 * 1024
 const maxDatabasePages = "65536"
 
 const (
-	operationTimeout = 5 * time.Second
+	operationTimeout = 10 * time.Second
 	openTimeout      = 30 * time.Second
 )
 
@@ -89,8 +89,7 @@ func openContext(parentCtx context.Context, file string, readOnly bool) (*DB, er
 	}
 	db := &DB{file: file, readOnly: readOnly}
 	// Opening checks and initializes the schema before publishing the DB handle.
-	// One shared budget tolerates cold starts without extending ordinary queries
-	// or entering the coprocess path with its independent startup timeout.
+	// All schema checks and initialization share one cold-start budget.
 	ctx, cancel := context.WithTimeout(parentCtx, openTimeout)
 	defer cancel()
 	run := func(sql string) ([]byte, error) { return db.runOnceBudget(ctx, sql, openTimeout) }
@@ -123,10 +122,29 @@ func openContext(parentCtx context.Context, file string, readOnly bool) (*DB, er
 			return nil, errors.New("read-only authority schema unavailable")
 		}
 		out, err = run("SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%';")
-		if err != nil || strings.TrimSpace(string(out)) != "0" {
+		if err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(string(out)) != "0" {
 			return nil, errors.New("unrecognized database; initialization refused")
 		}
-		_, err = run("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS records (path TEXT PRIMARY KEY, payload BLOB NOT NULL, sha256 TEXT NOT NULL); PRAGMA user_version=1; COMMIT;")
+		// Changing journal mode can report BUSY immediately. Retry only
+		// this idempotent step, never a script with an uncertain commit.
+		for {
+			_, err = run("PRAGMA journal_mode=WAL;")
+			if !errors.Is(err, errSQLiteBusy) {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return nil, sqliteDiagnostic(nil).failure(ctx)
+			case <-time.After(100 * time.Millisecond):
+			}
+		}
+		if err != nil {
+			return nil, err
+		}
+		_, err = run("BEGIN IMMEDIATE; CREATE TABLE IF NOT EXISTS records (path TEXT PRIMARY KEY, payload BLOB NOT NULL, sha256 TEXT NOT NULL); PRAGMA user_version=1; COMMIT;")
 		if err != nil {
 			return nil, err
 		}
@@ -136,7 +154,10 @@ func openContext(parentCtx context.Context, file string, readOnly bool) (*DB, er
 		return nil, errors.New("unsupported state schema")
 	}
 	out, err = check("PRAGMA journal_mode;")
-	if err != nil || strings.TrimSpace(string(out)) != "wal" {
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(string(out)) != "wal" {
 		return nil, errors.New("state database must use WAL")
 	}
 	columns := "path:TEXT:0:1,payload:BLOB:1:0,sha256:TEXT:1:0"
@@ -144,7 +165,10 @@ func openContext(parentCtx context.Context, file string, readOnly bool) (*DB, er
 		columns += ",size_bytes:INTEGER:1:0"
 	}
 	out, err = check("SELECT count(*) FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND NOT (type='table' AND name='records'); SELECT group_concat(name||':'||type||':'||\"notnull\"||':'||pk, ',') FROM pragma_table_info('records'); PRAGMA page_size;")
-	if err != nil || strings.TrimSpace(string(out)) != "0\n"+columns+"\n4096" {
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(string(out)) != "0\n"+columns+"\n4096" {
 		return nil, errors.New("unrecognized state schema")
 	}
 	return db, nil
@@ -333,7 +357,7 @@ func (db *DB) runContext(parent context.Context, sql string) ([]byte, error) {
 // runOnce is the original one-process-per-query path, kept as the
 // MCPSHKA_SQLITE_COPROCESS=0 fallback.
 func (db *DB) runOnce(parent context.Context, sql string) ([]byte, error) {
-	return db.runOnceBudget(parent, sql, operationTimeout)
+	return db.runOnceBudget(parent, sql, openTimeout)
 }
 
 func (db *DB) runOnceBudget(parent context.Context, sql string, budget time.Duration) ([]byte, error) {
@@ -346,7 +370,7 @@ func (db *DB) runOnceBudget(parent context.Context, sql string, budget time.Dura
 		args = append(args, "-readonly")
 	}
 	args = append(args, db.file)
-	cmd := exec.CommandContext(ctx, "/usr/bin/sqlite3", args...)
+	cmd := exec.CommandContext(ctx, sqlitecli.Path(), args...)
 	if os.Geteuid() == 0 {
 		if info, err := os.Stat(db.file); err == nil {
 			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != 0 {
@@ -355,18 +379,16 @@ func (db *DB) runOnceBudget(parent context.Context, sql string, budget time.Dura
 		}
 	}
 	cmd.Stdin = strings.NewReader("PRAGMA trusted_schema=OFF; " + sql)
-	cmd.Stderr = io.Discard
+	var stderr sqliteDiagnostic
+	cmd.Stderr = &stderr
 	var out limitedBuffer
 	cmd.Stdout = &out
 	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("state operation interrupted: %w", ctx.Err())
-		}
-		return nil, errors.New("SQLite state operation failed")
+		return nil, stderr.failure(ctx)
 	}
 	lines := bytes.SplitN(out.Bytes(), []byte("\n"), 3)
 	if len(lines) != 3 || strings.TrimSpace(string(lines[0])) != "length 8396800" || strings.TrimSpace(string(lines[1])) != maxDatabasePages {
-		return nil, errors.New("SQLite state budget initialization failed")
+		return nil, errors.New("SQLite state IO: budget initialization failed")
 	}
 	return lines[2], nil
 }

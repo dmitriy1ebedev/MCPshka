@@ -15,10 +15,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"mcpshka/internal/sqlitecli"
 )
 
 type toolchain struct {
 	goHome, bin, py string
+	sqlite          string
 	capabilities    map[string]string
 }
 
@@ -61,13 +64,11 @@ func (t *toolchain) prepare(ctx context.Context) {
 			c["go"] = strings.TrimSpace(string(out))
 		}
 	}
-	if t.lookup("sqlite3") == "" && runtime.GOARCH == "amd64" {
-		if err := t.installSQLite(ctx); err != nil {
-			fmt.Fprintln(os.Stderr, "sqlite3:", err)
-		}
-	}
-	if t.lookup("sqlite3") != "" {
-		c["sqlite3"] = "1"
+	sqlite, version := t.prepareSQLite(ctx)
+	t.sqlite = sqlite
+	if sqlite != "" {
+		c["sqlite3"] = version
+		c["sqlite3_fts5"] = "1"
 	}
 	if python := t.lookup("python3"); python != "" {
 		_, err := t.probe(ctx, 20*time.Second, python, "-c", "import yaml")
@@ -151,6 +152,44 @@ func (t toolchain) goFor(ctx context.Context, work string) (string, error) {
 	return p, nil
 }
 
+func (t toolchain) sqliteVersion(ctx context.Context, p string) string {
+	if p == "" {
+		return ""
+	}
+	raw, err := t.probe(ctx, 5*time.Second, p, "-version")
+	fields := strings.Fields(string(raw))
+	if err != nil || len(fields) == 0 || !sqlitecli.Supported(fields[0]) {
+		return ""
+	}
+	out, err := t.probe(ctx, 5*time.Second, p, "-batch", "-bail", "-init", "/dev/null", ":memory:",
+		"CREATE VIRTUAL TABLE probe USING fts5(body); SELECT 'fts5';")
+	if err != nil || strings.TrimSpace(string(out)) != "fts5" {
+		return ""
+	}
+	return fields[0]
+}
+
+func (t toolchain) prepareSQLite(ctx context.Context) (string, string) {
+	private := filepath.Join(t.bin, "sqlite3")
+	system, _ := exec.LookPath("sqlite3")
+	for _, p := range []string{private, system} {
+		if v := t.sqliteVersion(ctx, p); v != "" {
+			absolute, err := filepath.Abs(p)
+			if err == nil {
+				return absolute, v
+			}
+		}
+	}
+	if runtime.GOOS == "linux" && runtime.GOARCH == "amd64" {
+		if err := t.installSQLite(ctx); err != nil {
+			fmt.Fprintln(os.Stderr, "sqlite3:", err)
+		} else if v := t.sqliteVersion(ctx, private); v != "" {
+			return private, v
+		}
+	}
+	return "", ""
+}
+
 var sqliteRelease = regexp.MustCompile(`PRODUCT,[^,]*,([0-9]{4}/sqlite-tools-linux-x64-[0-9]+\.zip)`)
 
 func download(ctx context.Context, url string) (io.ReadCloser, error) {
@@ -224,6 +263,9 @@ func (t toolchain) installSQLite(ctx context.Context) error {
 		}
 		if err := os.Chmod(f.Name(), 0755); err != nil {
 			return err
+		}
+		if t.sqliteVersion(ctx, f.Name()) == "" {
+			return fmt.Errorf("downloaded sqlite3 lacks version >= 3.46 or FTS5")
 		}
 		return os.Rename(f.Name(), filepath.Join(t.bin, "sqlite3"))
 	}

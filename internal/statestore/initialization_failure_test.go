@@ -3,6 +3,7 @@ package statestore
 import (
 	"bufio"
 	"context"
+	"errors"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -42,12 +43,16 @@ func TestBudgetInitializationFailureDoesNotExecuteSQL(t *testing.T) {
 		t.Fatal("lock fixture timed out")
 	}
 	// The CLI's -cmd pragma times out first; stdin must never run afterward.
-	released := make(chan struct{})
-	go func() { time.Sleep(4500 * time.Millisecond); input.Close(); close(released) }()
 	_, err = db.runOnceBudget(context.Background(), "INSERT INTO records VALUES ('unsafe', X'61', 'irrelevant');", 15*time.Second)
-	<-released
-	if err == nil {
-		t.Fatal("locked initialization succeeded")
+	if !errors.Is(err, errSQLiteBusy) {
+		t.Fatalf("locked initialization should report BUSY: %v", err)
+	}
+	// Release only after sqlite3 has reported BUSY, regardless of scheduler load.
+	if err := input.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := helper.Wait(); err != nil {
+		t.Fatal(err)
 	}
 	out, readErr := db.runOnce(context.Background(), "SELECT count(*) FROM records WHERE path='unsafe';")
 	if readErr != nil || strings.TrimSpace(string(out)) != "0" {
