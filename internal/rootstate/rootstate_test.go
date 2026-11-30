@@ -69,3 +69,21 @@ func TestOpenLockedAndSaveJSON(t *testing.T) {
 		t.Fatalf("not rewritten in place: %q", raw)
 	}
 }
+
+func TestTraversableDirIsOwned0711AndRefusesSymlinks(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "scratch")
+	if err := TraversableDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(dir); err != nil || info.Mode().Perm() != 0711 {
+		t.Fatalf("mode: %v %v", info, err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := TraversableDir(link); err == nil {
+		t.Fatal("symlink accepted")
+	}
+}

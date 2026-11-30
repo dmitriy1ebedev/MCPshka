@@ -50,13 +50,17 @@ func command(ctx context.Context, dir, name string, args ...string) ([]byte, err
 		c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 994, Gid: 994}}
 	}
 	var b, stderr capBuffer
-	b.limit, stderr.limit = 64<<20, 4<<10
+	b.limit, stderr.limit, stderr.truncate = 64<<20, 4<<10, true
 	c.Stdout, c.Stderr = &b, &stderr
 	err := c.Run()
 	if err != nil || b.exceeded {
 		// The temporary snapshot is not a Git checkout: without -buildvcs=false
 		// go list failed silently here and distributed CI never planned.
-		return nil, fmt.Errorf("bounded source command failed: %s %s: %s", name, firstArg(args), lastLine(stderr.String()))
+		detail := lastLine(stderr.String())
+		if stderr.exceeded {
+			detail, _, _ = strings.Cut(strings.TrimSpace(stderr.String()), "\n")
+		}
+		return nil, fmt.Errorf("bounded source command failed: %s %s: %v: %s", name, firstArg(args), err, detail)
 	}
 	return b.Bytes(), nil
 }
@@ -84,11 +88,18 @@ type capBuffer struct {
 	bytes.Buffer
 	limit    int
 	exceeded bool
+	// truncate keeps the head and drains the rest (stderr): rejecting a
+	// whole 32 KiB chunk left the error empty (30.11 go list failures).
+	truncate bool
 }
 
 func (b *capBuffer) Write(p []byte) (int, error) {
 	if b.Len()+len(p) > b.limit {
 		b.exceeded = true
+		if b.truncate {
+			b.Buffer.Write(p[:max(0, b.limit-b.Len())])
+			return len(p), nil
+		}
 		return 0, errors.New("output limit")
 	}
 	return b.Buffer.Write(p)

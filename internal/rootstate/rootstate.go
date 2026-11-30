@@ -131,3 +131,19 @@ func SyncParent(path string) error {
 	defer dir.Close()
 	return dir.Sync()
 }
+
+// TraversableDir makes path a root-owned 0711 directory (not a symlink):
+// other UIDs may reach named children but cannot list it.
+func TraversableDir(path string) error {
+	if err := os.Mkdir(path, 0711); err != nil && !os.IsExist(err) {
+		return err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); !ok || !info.IsDir() || int(st.Uid) != os.Geteuid() {
+		return ErrUnsafe
+	}
+	return os.Chmod(path, 0711)
+}
