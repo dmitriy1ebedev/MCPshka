@@ -16,6 +16,7 @@ import (
 	"mcpshka/internal/toolcontract"
 	"mcpshka/internal/tooldef"
 	"mcpshka/internal/tools/autonomy"
+	"mcpshka/internal/tools/jobtools"
 	"os"
 	"strings"
 )
@@ -132,8 +133,13 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	readReceipt func(string, string, string) (*mcp.CallToolResult, any, idempotency.State, error),
 ) (*mcp.CallToolResult, any, error) {
 	// Runs before the admission gate: the target tool enters it itself.
-	if isToolInvokeCompat(tool.Name, input) {
-		snapshot, err := r.toolInvokeCompat(ctx, input)
+	if jobtools.IsToolInvokeCompat(tool.Name, input) {
+		snapshot, err := jobtools.InvokeCompat(withRoute(ctx, "exec_compat"), input, r.receipts, r.invoke, func(name string) any {
+			if tool := r.lookupTool(name).tool; tool != nil {
+				return tool.InputSchema
+			}
+			return nil
+		})
 		if err != nil {
 			return nil, nil, err
 		}

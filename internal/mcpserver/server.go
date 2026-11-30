@@ -27,6 +27,7 @@ import (
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/haprovider"
 	"mcpshka/internal/idempotency"
+	"mcpshka/internal/issues"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/mcptransport"
@@ -42,9 +43,11 @@ import (
 	"mcpshka/internal/toolcontract"
 	"mcpshka/internal/tooldef"
 	"mcpshka/internal/tools/autonomy"
+	"mcpshka/internal/tools/execroute"
+	"mcpshka/internal/tools/jobgc"
+	"mcpshka/internal/tools/jobtools"
 	"mcpshka/internal/tools/processtools"
 	"mcpshka/internal/toolstats"
-	"mcpshka/internal/trafficcompat"
 	"mcpshka/internal/verify"
 )
 
@@ -221,8 +224,13 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerApprovalTools(registry, deps)
 	registerServiceTools(registry, deps)
 	registerDockerTools(registry, deps)
-	registerJobTools(registry, deps)
-	processtools.Register(registry.install, manager, uploadOwner, testRunnerRoute)
+	registry.receipts = manager
+	jobtools.Service{
+		Manager: manager, Store: idempotencyStore, RunExecCompat: deps.runExecCompat, NoteExec: issues.NoteExec,
+		AuthorizeScopedReceipt: authorizeScopedWorkReceipt, AuthorizeUploadReceipt: authorizeUploadReceipt,
+	}.Register(registry.install)
+	jobgc.Register(registry.install, manager, registry.store, requireActiveAdmin)
+	processtools.Register(registry.install, manager, uploadOwner, execroute.TestRunnerRoute)
 	registerFilesystemTools(registry, deps)
 	registerHostTools(registry, deps)
 	registerProjectTools(registry, deps)
@@ -232,14 +240,6 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerIntegrationShip(registry, integrations)
 	registry.validate()
 	return s, newCoreServer(registry)
-}
-
-type trafficRouteCompatPlan = trafficcompat.Plan
-
-var parseTrafficRouteCompat = trafficcompat.Parse
-
-func runTrafficRouteCompat(ctx context.Context, manager *jobs.Manager, store *idempotency.Store, in ExecStartInput, plan trafficRouteCompatPlan) (jobs.Snapshot, error) {
-	return trafficcompat.Run(ctx, manager, store, in, plan)
 }
 
 func runIdempotent[T any](store *idempotency.Store, key, operation string, payload any, fn func() (T, error)) (T, error) {

@@ -26,6 +26,7 @@ import (
 	"mcpshka/internal/catalogdigest"
 	"mcpshka/internal/tooldef"
 	"mcpshka/internal/tools/capabilities"
+	"mcpshka/internal/tools/jobtools"
 	"mcpshka/internal/toolstats"
 )
 
@@ -227,7 +228,7 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 		},
 		Revision: r.capabilityRevisionFor, Denial: r.capabilityDenial, Available: r.capabilityAvailable, Readiness: r.cachedReadiness,
 		Superseded:      func(name string) bool { _, ok := supersededTools[name]; return ok },
-		CategoryAliases: categoryAliases, History: func(name string) (int, int) { return toolHistory(name) }, InvokeHint: toolInvokeCompatHint,
+		CategoryAliases: categoryAliases, History: func(name string) (int, int) { return toolHistory(name) }, InvokeHint: jobtools.InvokeCompatHint,
 	}, in)
 }
 

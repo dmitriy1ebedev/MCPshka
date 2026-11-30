@@ -1,4 +1,4 @@
-package mcpserver
+package jobtools
 
 import (
 	"context"
@@ -10,22 +10,15 @@ import (
 	"mcpshka/internal/tools/processtools"
 )
 
-type JobStatusInput = processtools.JobStatusInput
-type JobWaitInput = processtools.JobWaitInput
-type JobWaitResult = processtools.JobWaitResult
-
-func jobStatusView(s jobs.Snapshot, verbose bool) (map[string]any, error) {
-	return processtools.JobStatusView(s, verbose)
-}
-
 // maxJobWaitSeconds keeps one job_wait inside common client call timeouts.
 const maxJobWaitSeconds = 45
 
-func waitJob(ctx context.Context, m *jobs.Manager, id string, seconds int) (JobWaitResult, error) {
+// Wait returns a compact status and bounded output after a state change or timeout.
+func Wait(ctx context.Context, m *jobs.Manager, id string, seconds int) (processtools.JobWaitResult, error) {
 	// An oversized wait is clamped, not refused: the refusal looked like a
 	// blocker to clients waiting on a long test (MCP-117).
 	if seconds < 0 {
-		return JobWaitResult{}, errors.New("timeout_seconds must not be negative")
+		return processtools.JobWaitResult{}, errors.New("timeout_seconds must not be negative")
 	}
 	// MCP clients abort a call at about 60 s (Claude Code timed out at 60,
 	// 90 and 120 on 01.11), losing the answer; a shorter wait just repolls.
@@ -33,11 +26,11 @@ func waitJob(ctx context.Context, m *jobs.Manager, id string, seconds int) (JobW
 		seconds = maxJobWaitSeconds
 	}
 	if err := ctx.Err(); err != nil {
-		return JobWaitResult{}, err
+		return processtools.JobWaitResult{}, err
 	}
 	s, err := m.Get(id)
 	if err != nil {
-		return JobWaitResult{}, err
+		return processtools.JobWaitResult{}, err
 	}
 	initial := s.State
 	timer := time.NewTimer(time.Duration(seconds) * time.Second)
@@ -58,7 +51,7 @@ wait:
 	for seconds > 0 && s.State == initial && (s.State == jobs.Queued || s.State == jobs.Running || s.State == jobs.Cancelling) {
 		select {
 		case <-ctx.Done():
-			return JobWaitResult{}, ctx.Err()
+			return processtools.JobWaitResult{}, ctx.Err()
 		case <-timer.C:
 			break wait
 		case <-changed:
@@ -72,11 +65,11 @@ wait:
 		}
 		s, err = m.Get(id)
 		if err != nil {
-			return JobWaitResult{}, err
+			return processtools.JobWaitResult{}, err
 		}
 	}
-	out := JobWaitResult{}
-	out.Status, err = jobStatusView(s, false)
+	out := processtools.JobWaitResult{}
+	out.Status, err = processtools.JobStatusView(s, false)
 	if err != nil {
 		return out, err
 	}
