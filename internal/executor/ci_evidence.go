@@ -205,7 +205,7 @@ func verifyCIEvidenceWorkspace(path string, source *SourceSnapshot) (int, string
 		return 1, err.Error()
 	}
 	if ev.Provider == "distributed" {
-		return 0, "Distributed CI passed for " + source.Commit + " (tree " + ev.Tree + ", all package shards)"
+		return 0, "Distributed CI passed for " + source.Commit + " (tree " + ev.Tree + ", all package shards)\n" + ev.Distributed.Table()
 	}
 	if ev.Provider == cievidence.GitVerseProvider {
 		return 0, "GitVerse CI passed for " + source.Commit + " (tree " + ev.Tree + ", snapshot " + ev.BaseSHA + ")"

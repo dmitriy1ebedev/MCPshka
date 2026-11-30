@@ -106,7 +106,7 @@ func integrationAdminServiceArgs(args []string) (string, []string, error) {
 		network = []string{"--property=PrivateNetwork=no", "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"}
 		worker = append(worker, args[3], args[4], prepareAttempt(args))
 	case "integration-distributed-prepare":
-		binds += " " + executor.ModuleCacheRoot + " -/var/lib/mcpshka/github/api_token -/var/lib/mcpshka/gitverse/api_token -/var/lib/mcpshka/moshub/api_token /var/lib/mcpshka/go -/var/lib/mcpshka/distributed-ci"
+		binds += " " + executor.ModuleCacheRoot + " -/var/lib/mcpshka/github/api_token -/var/lib/mcpshka/gitverse/api_token -/var/lib/mcpshka/moshub/api_token -/var/lib/mcpshka/sourcecraft/token /var/lib/mcpshka/go -/var/lib/mcpshka/distributed-ci"
 		network = []string{"--property=PrivateNetwork=no", "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"}
 		worker = append(worker, args[3], args[4], prepareAttempt(args))
 	case "integration-gitverse-prepare":

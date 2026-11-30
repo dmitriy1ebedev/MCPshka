@@ -46,7 +46,7 @@ func runDistributed(ctx context.Context, mode, commit string) ([]byte, int, erro
 		b, e := json.Marshal(p)
 		return b, 0, e
 	}
-	providers := append(gitprovider.PublicCIProviders(Root, p, s), pullProvider(ctx, p, mode == "publish"))
+	providers := gitprovider.PublicCIProviders(Root, p, s)
 	r := distributedci.Drive(ctx, p, providers, time.Now(), mode == "publish")
 	observeModule(ctx, &r)
 	if e := distributedci.SaveMetrics(r); e != nil {
@@ -63,7 +63,7 @@ func runDistributed(ctx context.Context, mode, commit string) ([]byte, int, erro
 func distributedStatus(r distributedci.Report) map[string]any {
 	rows := make([]map[string]any, 0, len(r.Shards))
 	for _, o := range r.Shards {
-		rows = append(rows, map[string]any{"shard": o.Shard, "provider": o.Provider, "state": o.State, "seconds": o.Seconds, "run_id": o.RunID, "failed_packages": o.FailedPackages})
+		rows = append(rows, map[string]any{"shard": o.Shard, "provider": o.Provider, "state": o.State, "seconds": o.Seconds, "run_id": o.RunID, "run_slug": o.RunSlug, "job_id": o.JobID, "failed_packages": o.FailedPackages})
 	}
 	return map[string]any{"schema": r.Schema, "state": r.State, "commit": r.Plan.Commit, "source_tree": r.Plan.Tree, "export_digest": r.Plan.Digest, "snapshot": r.Plan.Snapshot, "plan_hash": r.Plan.Hash(), "shards": rows, "table": r.Table(), "trust": "UNTRUSTED", "unavailable": r.Unavailable, "code": r.Code, "next_safe_action": r.NextSafeAction}
 }

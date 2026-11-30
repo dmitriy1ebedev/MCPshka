@@ -106,6 +106,7 @@ func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 	if _, err := Mutate(db, owner, Input{Version: "0.11.2", Branch: "feat/0.11.2", Commit: strings.Repeat("c", 40), StoreID: strings.Repeat("b", 32)}, time.Now()); err == nil {
 		t.Fatal("a second commit for the same version must be refused")
 	}
+	const shardTable = "shard\tprovider\tstate\trun/job id\tseconds\n0\tH96\tPASS\tlocal-job\t1.250\n"
 	shipCalls, polls, applied, installed, faceID := 0, 0, 0, false, false
 	var calls []string
 	w := &Watcher{DB: db, Now: time.Now, Installed: func(context.Context) string { return "0.11.1" }}
@@ -122,12 +123,15 @@ func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 			}
 			return map[string]any{"id": strings.Repeat("d", 32), "state": "active"}, nil
 		case "integration_ship":
+			if args["evidence"] != "auto" {
+				t.Fatal(args)
+			}
 			shipCalls++
 			switch {
 			case args["approval_id"] == nil && shipCalls < 3:
 				return map[string]any{"stage": "CI_RUNNING"}, nil
 			case args["approval_id"] == nil:
-				return map[string]any{"stage": "READY_FOR_APPROVAL", "permit_id": "test-permit"}, nil
+				return map[string]any{"stage": "READY_FOR_APPROVAL", "permit_id": "test-permit", "shard_table": shardTable}, nil
 			}
 			return map[string]any{"stage": "PUBLISHED", "done": true}, nil
 		case "integration_approve":
@@ -191,6 +195,9 @@ func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 		t.Fatalf("no cleanup after DONE: %v", it.History)
 	}
 	raw, _ := json.Marshal(it.view())
+	if it.view().ShardTable != shardTable {
+		t.Fatal("shard evidence table was lost")
+	}
 	if strings.Contains(string(raw), "oauth") {
 		t.Fatalf("view leaks identity details: %s", raw)
 	}

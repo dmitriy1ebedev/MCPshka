@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -95,13 +96,16 @@ func (d *Driver) step(ctx context.Context, id string, local Local) bool {
 		last = j.Wakes[n-1].At
 	}
 	live := d.Hub.Fit(j.Needs) == ""
-	waitingForGigaIDE := !live && now.Sub(j.Created) < d.GiveUp && (d.Push != nil || local == nil) && d.requestGigaIDE(ctx, j)
+	use := d.Hub.Sites()
+	if !live && d.capacityFallback(id, local, use, now) {
+		return !d.leased(id)
+	}
 	if live && now.Sub(last) < d.WakeEvery || len(j.Wakes) > 0 && j.Wakes[len(j.Wakes)-1].Err == "" && now.Sub(last) < d.WakeEvery {
 		return false // a live or freshly woken runner should take it
 	}
 	// One starting runner can serve the queue; do not wake other clouds meanwhile.
-	for _, use := range d.Hub.Sites() {
-		if now.Sub(use.LastWake) < d.WakeEvery && use.LastFail.Before(use.LastWake) {
+	for _, site := range use {
+		if now.Sub(site.LastWake) < d.WakeEvery && site.LastFail.Before(site.LastWake) {
 			return false
 		}
 	}
@@ -110,7 +114,7 @@ func (d *Driver) step(ctx context.Context, id string, local Local) bool {
 		site = d.pick(j, now)
 	}
 	if site == "" {
-		if waitingForGigaIDE || live && now.Sub(j.Created) < d.GiveUp {
+		if now.Sub(j.Created) < d.GiveUp && (live || (d.Push != nil || local == nil) && d.requestGigaIDE(ctx, j)) {
 			return false
 		}
 		if ok, _ := d.Hub.GiveUp(id, "no off-box runner took the test in time; H96 runs it"); ok {
@@ -124,12 +128,16 @@ func (d *Driver) step(ctx context.Context, id string, local Local) bool {
 	wctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	werr := d.Wake(wctx, site)
 	cancel()
-	_ = d.Hub.NoteWake(id, site, werr)
+	if d.Hub.NoteWake(id, site, werr) == nil && werr != nil && capacityRefused(werr.Error()) && d.Hub.Fit(j.Needs) != "" {
+		if d.capacityFallback(id, local, d.Hub.Sites(), d.Now()) {
+			return !d.leased(id)
+		}
+	}
 	return false
 }
 
 // localRunOf is the H96 job that already took over another off-box job of
-// the same project, commit and kind, or "".
+// the same project, commit and command, or "".
 func (d *Driver) localRunOf(id string) string {
 	j, err := d.Hub.Job(id)
 	if err != nil || j.Commit == "" {
@@ -140,7 +148,7 @@ func (d *Driver) localRunOf(id string) string {
 		return ""
 	}
 	for _, o := range jobs {
-		if o.ID != id && o.Fallback != "" && o.Project == j.Project && o.Commit == j.Commit && o.Kind == j.Kind {
+		if o.ID != id && o.Fallback != "" && o.Project == j.Project && o.Commit == j.Commit && o.Kind == j.Kind && slices.Equal(o.Argv, j.Argv) {
 			return o.Fallback
 		}
 	}
@@ -156,7 +164,7 @@ func (d *Driver) fallback(id string, local Local) {
 	// S5.DIAGCI: at most one heavy H96 run per commit; a second test of the
 	// same commit reads that run instead of loading the box again.
 	if prev := d.localRunOf(id); prev != "" {
-		_ = d.Hub.SetFallback(id, "", "HOLD: H96 already ran this commit locally (job "+prev+"): read its result with job_wait, or fix the off-box runner; one local fallback per commit")
+		_ = d.Hub.SetFallback(id, "", "HOLD: H96 already ran this commit locally (job "+prev+"): read its result with job_wait, or fix the off-box runner; one local fallback per commit and command")
 		return
 	}
 	if local == nil {

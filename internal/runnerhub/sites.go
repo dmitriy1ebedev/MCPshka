@@ -15,6 +15,7 @@ type Wake struct {
 // SiteUse is what the balancer knows of a site, derived from the job log.
 type SiteUse struct {
 	LastWake, LastServed, LastFail time.Time
+	LastError                      string
 }
 
 // NoteWake records a wake of site for job id (err: the site refused).
@@ -83,7 +84,9 @@ func (h *Hub) Sites() map[string]SiteUse {
 		}
 		for _, w := range j.Wakes {
 			u := out[w.Site]
-			u.LastWake = later(u.LastWake, w.At)
+			if !w.At.Before(u.LastWake) {
+				u.LastWake, u.LastError = w.At, w.Err
+			}
 			if w.Err != "" {
 				u.LastFail = later(u.LastFail, w.At)
 			}

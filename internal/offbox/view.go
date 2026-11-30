@@ -28,7 +28,20 @@ func (v View) Get(id string) (jobs.Snapshot, error) {
 		return jobs.Snapshot{}, jobs.ErrNotFound
 	}
 	if j.Fallback != "" && v.Local != nil {
-		return v.Local.Get(j.Fallback)
+		s, err := v.Local.Get(j.Fallback)
+		if err == nil {
+			q := heavyqueue.Status{}
+			if s.Queue != nil {
+				q = *s.Queue
+			}
+			if q.Reason == "" {
+				q.Reason = j.Error
+			} else {
+				q.Reason = j.Error + "; " + q.Reason
+			}
+			s.Queue = &q
+		}
+		return s, err
 	}
 	return snapshot(j), nil
 }
@@ -100,7 +113,7 @@ func snapshot(j runnerhub.Job) jobs.Snapshot {
 		s.ExitCode = &code
 		q.State, q.Reason = "DONE", "ran off-box on "+orDefault(j.Site, "runner "+j.Runner)
 	default: // NO_RUNNER: H96 fallback is starting or failed to start
-		s.State, q.State, q.Reason = jobs.Queued, "QUEUED", "no off-box runner in time; starting on H96"
+		s.State, q.State, q.Reason = jobs.Queued, "QUEUED", j.Error
 		if strings.Contains(j.Error, "fallback failed") {
 			s.State = jobs.Failed
 		}

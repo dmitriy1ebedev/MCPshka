@@ -189,6 +189,7 @@ func (p *CIProvider) loadSourceCraft(ctx context.Context, plan distributedci.Pla
 						if o.Commit != plan.Commit || o.Provider != "sourcecraft" {
 							continue
 						}
+						o.RunSlug = r.Slug
 						if plan.Check(o) != nil || o.State == "PASS" && r.Status != "success" {
 							return distributedci.ErrEvidence
 						}

@@ -12,6 +12,7 @@ import (
 
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/runnerhub"
+	"mcpshka/internal/webpush"
 )
 
 type clock struct{ t time.Time }
@@ -189,5 +190,28 @@ func TestJobWakerReadsWakeReport(t *testing.T) {
 	refused := JobWaker(start, wakeJobs{`{"state":"refused","reason":"LOGIN_NEEDED"}`})
 	if err := refused(context.Background(), "gigaide"); err == nil || !strings.Contains(err.Error(), "LOGIN_NEEDED") {
 		t.Fatal(err)
+	}
+}
+
+func TestAllWakesAtCapacityFallBackImmediatelyAndShowWhy(t *testing.T) {
+	t.Setenv("MCPSHKA_GIGAIDE_WORKSPACE_URL", "https://example.org/gigaide")
+	t.Setenv("MCPSHKA_GIGAIDE_VCPU_HOURS_REMAINING", "20")
+	d, _, j := testDriver(t)
+	d.Push = func(context.Context, webpush.Message) (int, error) {
+		t.Fatal("requested an owner to open GigaIDE")
+		return 0, nil
+	}
+	var attempts []string
+	d.Wake = JobWaker(func(site string) (string, error) { attempts = append(attempts, site); return site, nil }, wakeJobs{`{"state":"refused","reason":"CI_CAPACITY_UNAVAILABLE"}`})
+	calls := 0
+	for i := range Sites {
+		done := d.step(context.Background(), j.ID, localStub(&calls))
+		if done != (i == len(Sites)-1) {
+			t.Fatalf("after %v: done=%v", attempts, done)
+		}
+	}
+	s, err := (View{Hub: d.Hub, Local: localJobs{}}).Get(j.ID)
+	if err != nil || calls != 1 || s.ID != "h96-job" || s.Queue == nil || !strings.Contains(s.Queue.Reason, "all CI wakes returned CI_CAPACITY_UNAVAILABLE") {
+		t.Fatalf("calls=%d status=%+v queue=%+v err=%v", calls, s, s.Queue, err)
 	}
 }

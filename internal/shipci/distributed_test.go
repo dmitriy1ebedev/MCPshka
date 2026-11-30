@@ -11,7 +11,7 @@ func TestDistributedGateNeverSealsCodeFailure(t *testing.T) {
 		g := Gate{Commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Bucket: "1", Key: func(s string) string { return s }, Call: func(_ context.Context, tool string, args map[string]any) (map[string]any, error) {
 			switch tool {
 			case "forge_ci":
-				if args["provider"] != "distributed" {
+				if args["provider"] != "distributed" || args["mode"] != "publish" {
 					t.Fatal(args)
 				}
 				return map[string]any{"id": "job"}, nil

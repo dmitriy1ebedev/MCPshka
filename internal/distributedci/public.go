@@ -64,8 +64,16 @@ func PlanPublicSnapshot(ctx context.Context, repo, commit string, s *opencore.CI
 	if err != nil {
 		return Plan{}, err
 	}
-	p, err := NewPlan(commit, s.Tree, snapshotSHA(body), packages, weights, counts, len(Sites))
-	p.Digest = s.Manifest.Digest
+	return snapshotPlan(commit, s.Tree, snapshotSHA(body), s.Manifest.Digest, packages, weights, counts)
+}
+
+// Export filters may remove test files. A public shard must keep the same package assignment in the sealed private checkout.
+func snapshotPlan(commit, tree, snapshot, digest string, packages []string, weights map[string]float64, counts map[string]int) (Plan, error) {
+	if digest != "" {
+		counts = nil
+	}
+	p, err := NewPlan(commit, tree, snapshot, packages, weights, counts, len(Sites))
+	p.Digest = digest
 	return p, err
 }
 

@@ -8,6 +8,9 @@ import (
 
 func (g Gate) Distributed(ctx context.Context) (stage, detail, next string) {
 	st, e := g.Observe(ctx, "distributed", "publish", g.Key("distributed:"+slot(g.Bucket)))
+	if stage, detail, next, ok := leaseHeld(e); ok {
+		return stage, detail, next
+	}
 	if e != nil {
 		return "CI_OBSERVING", e.Error(), again
 	}
@@ -17,7 +20,7 @@ func (g Gate) Distributed(ctx context.Context) (stage, detail, next string) {
 	case "FAILED":
 		return "FAILED", fmt.Sprint(st["shards"]), "fix failing package on its reported provider, commit, then retry"
 	case "HOLD":
-		return "CI_HOLD", "distributed snapshot or shard identity could not be verified", "inspect the provider observation"
+		return "CI_HOLD", holdDetail(st), "inspect the provider observation"
 	default:
 		return "CI_RUNNING", Str(st, "table"), again
 	}
@@ -33,4 +36,11 @@ func slot(bucket string) string {
 		return bucket
 	}
 	return "s" + strconv.FormatInt(n/9, 10)
+}
+
+func holdDetail(st map[string]any) string {
+	if detail := Str(st, "detail"); detail != "" {
+		return detail
+	}
+	return "distributed snapshot or shard identity could not be verified"
 }

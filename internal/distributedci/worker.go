@@ -111,8 +111,7 @@ func Worker(ctx context.Context, dir string, n int, site, commit, tree, snapshot
 	if e != nil {
 		return Observation{}, e
 	}
-	p, e := NewPlan(commit, tree, snapshot, packages, weights, counts, len(Sites))
-	p.Digest = digest
+	p, e := snapshotPlan(commit, tree, snapshot, digest, packages, weights, counts)
 	if e != nil || p.Hash() != hash || n < 0 || n >= len(p.Shards) {
 		return Observation{}, errors.New("CI shard plan mismatch")
 	}
@@ -180,8 +179,7 @@ func PushWorker(ctx context.Context, dir, ref, site string, id int64, started bo
 	if e != nil {
 		return Observation{}, e
 	}
-	p, e = NewPlan(c, t, s, packages, weights, counts, len(Sites))
-	p.Digest = digest
+	p, e = snapshotPlan(c, t, s, digest, packages, weights, counts)
 	if e != nil {
 		return Observation{}, e
 	}

@@ -35,7 +35,7 @@ type IntegrationShipInput struct {
 	TargetBranch   string `json:"target_branch,omitempty" jsonschema:"Default main."`
 	AdminSessionID string `json:"admin_session_id" jsonschema:"Active Face ID administrative session."`
 	ApprovalID     string `json:"approval_id,omitempty" jsonschema:"ID from integration_approve; ship stops at READY_FOR_APPROVAL until it is given."`
-	Evidence       string `json:"evidence,omitempty" jsonschema:"distributed (package shards across independent CI sites), module (default), gitverse, ci (GitHub) or auto: GitVerse, with GitHub as fallback when the GitVerse site itself fails; the first passing site is sealed. Passed to integration_test_prepare."`
+	Evidence       string `json:"evidence,omitempty" jsonschema:"distributed (package shards across independent CI sites), module (default), gitverse, ci (GitHub) or auto: distributed CI with H96 for missing shards. Passed to integration_test_prepare."`
 	Attempt        int    `json:"attempt,omitempty" jsonschema:"Test run 1-9 (default 1); raise it to retest the same commit after a failed run."`
 	Scope          string `json:"scope,omitempty" jsonschema:"ROADMAP scope of the integration item (default P7)."`
 	ID             string `json:"id,omitempty" jsonschema:"Integration item ID; default ship-<commit[:12]>."`
@@ -49,6 +49,7 @@ type IntegrationShipResult struct {
 	PermitID   string `json:"permit_id,omitempty"`
 	LaunchID   string `json:"launch_id,omitempty"`
 	ApprovalID string `json:"approval_id,omitempty"`
+	ShardTable string `json:"shard_table,omitempty"`
 	Detail     string `json:"detail,omitempty"`
 	NextAction string `json:"next_action"`
 }
@@ -225,14 +226,13 @@ func Step(ctx context.Context, env Env, in IntegrationShipInput, call Call) (Int
 		gate := shipci.Gate{Call: call, Commit: in.Commit, Key: key, Bucket: bucket}
 		var stage, detail, next string
 		switch in.Evidence {
-		case "distributed":
+		case "auto", "distributed":
+			in.Evidence = "distributed"
 			stage, detail, next = gate.Distributed(ctx)
 		case "ci":
 			stage, detail, next = gate.GitHub(ctx)
 		case "gitverse":
 			stage, detail, next, _ = gate.GitVerse(ctx)
-		case "auto":
-			in.Evidence, stage, detail, next = gate.Auto(ctx)
 		}
 		if stage != "" {
 			out.Stage, out.Detail, out.NextAction = stage, detail, next
@@ -319,6 +319,11 @@ func Step(ctx context.Context, env Env, in IntegrationShipInput, call Call) (Int
 		return out, nil
 	}
 
+	if in.Evidence == "distributed" {
+		if _, rows, found := strings.Cut(Str(st, "result", "output"), "\n"+distributedci.ShardTableHeader); found {
+			out.ShardTable = distributedci.ShardTableHeader + rows
+		}
+	}
 	// 3. Review stays an explicit act: ship never approves. The owner (or the
 	// agent acting in the owner's Face ID window) calls integration_approve
 	// after reading the target..candidate diff and passes its id back here.
