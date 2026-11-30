@@ -14,6 +14,7 @@ import (
 	"mcpshka/internal/rootbroker/diagtraffic"
 	"mcpshka/internal/selfprof"
 	"mcpshka/internal/statebackup"
+	"mcpshka/internal/storagefabric"
 	"mcpshka/internal/unitbus"
 	native "mcpshka/packaging/native"
 	"net"
@@ -75,7 +76,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "storage-request":
-		raw, err := rootbroker.RunStorageRequest(os.Stdin)
+		raw, err := storagefabric.RunRequest(os.Stdin)
 		if err != nil {
 			// The broker relays this one line (stderr goes nowhere); it is
 			// our own error text, never rclone output or credentials.
@@ -84,7 +85,7 @@ func main() {
 		}
 		os.Stdout.Write(raw)
 	case "storage-job":
-		if len(os.Args) != 3 || rootbroker.RunStorageJob(os.Args[2]) != nil {
+		if len(os.Args) != 3 || storagefabric.RunJob(os.Args[2]) != nil {
 			os.Exit(1)
 		}
 	case "codex-session-worker":

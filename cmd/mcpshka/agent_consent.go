@@ -25,8 +25,9 @@ var newAgentTaskLease = func() (agents.TaskLease, error) {
 	return roadmaprun.HTTPLease{URL: "http://127.0.0.1:8765/mcp", Auth: strings.TrimSpace(string(auth))}, nil
 }
 
-// Recheck the original owner grant on quota successors and every roadmap
-// attempt; revocation stops new admissions without killing an existing writer.
+// Recheck the owner's grant on quota successors and every roadmap attempt:
+// a renewed window or the task's own expired one continues it (MCP-226);
+// close or revoke stops new admissions without killing an existing writer.
 func checkAgentAttempt(ctx context.Context, agent, path string) error {
 	session, owner := os.Getenv("MCPSHKA_AGENT_SESSION_ID"), os.Getenv("MCPSHKA_AGENT_OWNER")
 	if session == "" || owner == "" {
@@ -35,7 +36,7 @@ func checkAgentAttempt(ctx context.Context, agent, path string) error {
 	if repo := worktreeRepo(path); repo != "" {
 		path = repo
 	}
-	_, err := checkAgentRootAdmission(ctx, []string{"agent-admission", session, owner, path, agent})
+	_, err := checkAgentRootAdmission(ctx, []string{"agent-continue", session, owner, path, agent})
 	return err
 }
 

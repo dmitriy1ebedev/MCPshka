@@ -289,8 +289,8 @@ func WorkflowRouteForGoal(goal string) ([]string, string) {
 	// R2: «сбрось блокировку <проект>» names no lease at all.
 	if has("lease", "лиз", "writer") && has("занят", "блокировк", "завис", "stale", "recover", "reclaim", "снят", "освобод", "восстанов") ||
 		has("блокировк") && has("сброс", "сбрось", "сним", "снят", "освобод") {
-		return []string{"project_lease_admin_stale_preview", "project_lease_admin_stale_release", "project_lease_status"},
-			"Probe holder and deployment first. Require active Face ID, original pinned stale-preview and stopped-writer evidence before release; otherwise HOLD; give the Face ID link as the last line. From a shell on the host: mcpshka lease-reset <project> (dead holder and clean merged worktree only). Never force an active lease, kill sessions or replay UNKNOWN."
+		return []string{"project_lease_admin_stale_preview", "project_lease_admin_stale_release", "project_lease_admin_force_reset", "project_lease_status"},
+			"Probe holder and deployment first. Require active Face ID, original pinned stale-preview and stopped-writer evidence before release; otherwise HOLD; give the Face ID link as the last line. Only on the owner's explicit «принудительно»: project_lease_admin_force_reset (work → rescue/<lease>, old holder gets LEASE_REVOKED_BY_OWNER). From a shell on the host: sudo mcpshka lease-reset [--force] <project>. Never kill sessions or replay UNKNOWN."
 	}
 	if has("mcpshka", "мспишк", "мспшк", "мцпшк", "mspshka") && !has("diag", "диаг", "lane", "лэйн") && has("подним", "обнов", "выпуст", "выпуск", "релиз", "выкат", "install", "upgrade", "deploy", "release") {
 		return []string{"release_prepare", "project_deploy", "project_verify"},

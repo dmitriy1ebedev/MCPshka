@@ -348,10 +348,15 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		out, err = runAdminArchive(ctx, args)
 	case "codex-create", "codex-status", "codex-load":
 		out, err = runAdminCodexSession(ctx, args)
-	case "preview-legacy-lease", "status-legacy-lease", "recover-legacy-lease", "preview-interactive-fence", "repair-interactive-fence", "preview-stale-lease", "release-stale-lease", "preview-stale-permits", "reconcile-stale-permits":
+	case "preview-legacy-lease", "status-legacy-lease", "recover-legacy-lease", "preview-interactive-fence", "repair-interactive-fence", "preview-stale-lease", "release-stale-lease", "force-revoke-lease", "preview-stale-permits", "reconcile-stale-permits":
 		return runAdministrativeLeaseRecovery(ctx, args)
 	case "integration-test-prepare", "integration-ci-prepare", "integration-gitverse-prepare", "integration-distributed-prepare", "release-build-prepare", "integration-approve":
 		return runIntegrationAdmin(ctx, args)
+	case "agent-continue":
+		if err := continueAgentAttempt(taskRoot, args, time.Now()); err != nil {
+			return nil, err
+		}
+		out = map[string]any{"state": "authorized", "path": args[3], "agents": args[4]}
 	case "agent-admission":
 		if len(args) != 5 {
 			return nil, errors.New("invalid agent admission request")

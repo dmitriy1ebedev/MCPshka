@@ -170,6 +170,7 @@ var Contracts = map[string]mutationContract{
 	"project_commit":                    replayable(contract("project_lease_status", "project_lease_status", "idempotency_key")),
 	"project_worktree":                  contract("git_status", "project_worktree", "idempotency_key"),
 	"project_git_unlock":                contract("project_lease_status", "project_lease_status", "idempotency_key"),
+	"project_lease_admin_force_reset":   contract("project_lease_status", "project_lease_status", "idempotency_key"),
 	"project_lease_admin_stale_release": replayable(contract("project_lease_status", "project_lease_status", "idempotency_key")),
 	"workflow_checkpoint_start":         contract("workflow_checkpoint_status", "workflow_checkpoint_start", "idempotency_key"),
 	"project_test":                      contract("job_status", "job_cancel", "idempotency_key"),

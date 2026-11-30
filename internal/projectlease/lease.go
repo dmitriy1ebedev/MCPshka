@@ -668,10 +668,13 @@ func (s *Service) ValidateHolder(path, token string) (Status, error) {
 	// Plain errors: acquire calls this after its effect, so only the caller
 	// that checks first may mark a refusal no-effect (jobs admission does).
 	r, err := s.readRecord(s.leasePath(root))
-	if err != nil {
-		return Status{}, errors.New("lease receipt is stale: no lease is held on " + root + "; omit lease_token if your lease is on another worktree, or reconcile and use a new acquisition key")
-	}
-	if token == "" || len(token) != len(r.Token) || subtle.ConstantTimeCompare([]byte(token), []byte(r.Token)) != 1 {
+	if err != nil || token == "" || len(token) != len(r.Token) || subtle.ConstantTimeCompare([]byte(token), []byte(r.Token)) != 1 {
+		if revoked, ok := s.Revoked(token); ok {
+			return Status{}, revoked // R2: the owner's forced reset, named as such
+		}
+		if err != nil {
+			return Status{}, errors.New("lease receipt is stale: no lease is held on " + root + "; omit lease_token if your lease is on another worktree, or reconcile and use a new acquisition key")
+		}
 		return Status{}, errors.New("lease receipt belongs to a previous holder: reconcile")
 	}
 	return publicStatus(r), nil

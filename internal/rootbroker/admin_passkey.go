@@ -60,10 +60,10 @@ func adminPasskeyBegin(id, owner, purpose string, requested ...*AgentConsent) (p
 		}
 		// Renewal (R3, owner 30.11: «продли» without close/prepare steps): a new
 		// session id while a window is active issues a challenge that replaces
-		// the window on approval. Agent consent may stay or be dropped, never widen.
-		if consent != nil && !reflect.DeepEqual(approved, consent) {
-			return passkeyPublic{}, errors.New("renewal cannot widen agent_consent: request the same consent or none")
-		}
+		// the window on approval. The requested agent consent (the same, none or
+		// another) is shown on the Face ID page like any other: the owner's
+		// approval of it is the change of consent without closing the window.
+		_ = approved
 		renews = current.ID
 		if purpose == "" {
 			purpose = "Продление окна Face ID"

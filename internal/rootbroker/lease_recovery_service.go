@@ -49,7 +49,7 @@ func validateLegacyLeaseRequest(args []string) error {
 		if _, err := decodeStalePermitPlan(args[3]); err != nil {
 			return err
 		}
-	case "preview-stale-lease":
+	case "preview-stale-lease", "force-revoke-lease":
 		if !staleLeaseRepository(args[3]) {
 			return errors.New("bounded canonical repository lease path required")
 		}
@@ -82,7 +82,7 @@ func legacyLeaseServiceArgs(args []string) (string, []string, error) {
 		return "", nil, err
 	}
 	unit := "mcpshka-lease-recovery-" + shaHex(raw)[:32]
-	repair := args[0] == "preview-interactive-fence" || args[0] == "repair-interactive-fence" || args[0] == "preview-stale-lease" || args[0] == "release-stale-lease"
+	repair := args[0] == "preview-interactive-fence" || args[0] == "repair-interactive-fence" || args[0] == "preview-stale-lease" || args[0] == "release-stale-lease" || args[0] == "force-revoke-lease"
 	bind := "/root/repos"
 	capabilities := "CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_SYS_PTRACE"
 	if args[0] == "recover-legacy-lease" {
@@ -199,7 +199,7 @@ func RunLegacyLeaseWorker(args []string) ([]byte, error) {
 		out, err = adminStalePermits(args, time.Now())
 	case selfHealStalePermits:
 		out, err = selfHealStalePermitsWorker()
-	case "preview-stale-lease", "release-stale-lease":
+	case "preview-stale-lease", "release-stale-lease", "force-revoke-lease":
 		out, err = adminStaleLease(args, time.Now())
 	}
 	if err != nil {
@@ -245,8 +245,12 @@ func adminStaleLease(args []string, now time.Time) (any, error) {
 	}
 	defer lock.Close()
 	s := projectlease.New("/var/lib/mcpshka/leases", policy.Default())
-	if args[0] == "preview-stale-lease" {
+	switch args[0] {
+	case "preview-stale-lease":
 		return s.PreviewStaleRelease(args[3], now)
+	case "force-revoke-lease":
+		// R2: the owner decided under Face ID; work goes to rescue/<lease>.
+		return s.ForceRevoke(args[3], args[2], now)
 	}
 	p, err := decodeStaleReleasePlan(args[3])
 	if err != nil {

@@ -22,7 +22,7 @@ func TestAgentAttemptRechecksOriginalOwnerAndRevocation(t *testing.T) {
 	denied := errors.New("native_only: revoked")
 	checkAgentRootAdmission = func(_ context.Context, args []string) ([]byte, error) {
 		calls++
-		if strings.Join(args, "|") != "agent-admission|original-session|owner-a|/root/repos/mcpshka|codex" {
+		if strings.Join(args, "|") != "agent-continue|original-session|owner-a|/root/repos/mcpshka|codex" {
 			t.Fatal("runner expanded permission", args)
 		}
 		if calls > 1 {
