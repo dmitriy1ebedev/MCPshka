@@ -16,9 +16,9 @@ import (
 
 // Stuck sites and stale jobs (30.11, owner: «проверка зависших площадок и
 // отмена неактуальных заданий»). A site whose shard is stuck (queued past
-// 15 min, running past 50 min, or failing every package) gets that run
+// 15 min, running past 20 min, or failing due to the site) gets that run
 // cancelled and is quarantined, so the next drives skip it and the shard
-// goes to the next site. A cancelled release cancels its commit's runs.
+// can be reassigned to H96. A cancelled release cancels its commit's runs.
 
 const quarantineFor = 3 * time.Hour
 
@@ -55,28 +55,49 @@ func (p *CIProvider) Stuck(ctx context.Context, plan distributedci.Plan, n int, 
 	_ = f.Close()
 	child, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	_ = p.cancelRef(child, distributedci.ShardRef(plan, n))
+	branch := distributedci.ShardRef(plan, n)
+	if p.Client.site == SourceCraft {
+		// SourceCraft has no public cancellation endpoint. Prune only the pinned ref.
+		err = publicCI[p.Client.site].target.PruneCI(child, "refs/heads/"+branch, plan.Snapshot)
+	} else {
+		err = p.cancelRef(child, branch, plan.Snapshot)
+	}
+	if err != nil {
+		reason += "; provider stop unconfirmed"
+	}
 	if os.MkdirAll(filepath.Dir(quarantinePath(p.Name())), 0o700) == nil {
 		_ = os.WriteFile(quarantinePath(p.Name()), []byte(time.Now().Add(quarantineFor).UTC().Format(time.RFC3339)+"\n"+reason+"\n"), 0o600)
 	}
 }
 
-// cancelRef cancels unfinished runs of branch. GitVerse and SourceCraft have
-// no cancel API; their refs are pruned and the run ends on its own limit.
-func (p *CIProvider) cancelRef(ctx context.Context, branch string) error {
+// cancelRef cancels unfinished runs pinned to this branch and snapshot.
+func (p *CIProvider) cancelRef(ctx context.Context, branch, snapshot string) error {
 	c, route := p.Client, p.route()
 	switch c.site {
-	case GitHub:
+	case GitHub, GitVerse:
 		var data struct {
-			Runs []ciRun `json:"workflow_runs"`
+			GitHub   []ciRun `json:"workflow_runs"`
+			GitVerse []ciRun `json:"runs"`
 		}
-		if err := c.ciJSON(ctx, "GET", route+"/actions/runs?per_page=20&branch="+url.QueryEscape(branch), nil, &data); err != nil {
+		path := route + "/actions/runs?per_page=20&branch=" + url.QueryEscape(branch)
+		if c.site == GitVerse {
+			// GitVerse rejects branch filters with slashes; match the exact ref below.
+			path = route + "/actions/workflows/" + ciWorkflow + "/runs?per_page=100"
+		}
+		if err := c.ciJSON(ctx, "GET", path, nil, &data); err != nil {
 			return err
 		}
 		var result error
-		for _, r := range data.Runs {
-			if r.Branch == branch && r.ID > 0 && r.Status != "completed" {
-				result = errors.Join(result, c.ciJSON(ctx, "POST", fmt.Sprintf("%s/actions/runs/%d/cancel", route, r.ID), nil, nil))
+		for _, r := range append(data.GitHub, data.GitVerse...) {
+			ref, sha := r.Branch, r.HeadSHA
+			if c.site == GitVerse {
+				ref, sha = strings.TrimPrefix(r.Ref, "refs/heads/"), r.CommitSHA
+			}
+			switch r.Status {
+			case "queued", "pending", "waiting", "requested", "in_progress", "running", "created", "action_required":
+				if ref == branch && sha == snapshot && r.ID > 0 {
+					result = errors.Join(result, c.ciJSON(ctx, "POST", fmt.Sprintf("%s/actions/runs/%d/cancel", route, r.ID), nil, nil))
+				}
 			}
 		}
 		return result
@@ -89,7 +110,7 @@ func (p *CIProvider) cancelRef(ctx context.Context, branch string) error {
 		for _, r := range runs {
 			switch r.Status {
 			case "created", "waiting_for_resource", "preparing", "pending", "running", "scheduled", "manual":
-				if r.Ref == branch && r.ID > 0 {
+				if r.Ref == branch && r.SHA == snapshot && r.ID > 0 {
 					result = errors.Join(result, c.ciJSON(ctx, "POST", fmt.Sprintf("%s/pipelines/%d/cancel", route, r.ID), nil, nil))
 				}
 			}
@@ -133,7 +154,7 @@ func CancelCommit(ctx context.Context, repo, commit string) ([]string, error) {
 		}
 		branch := "ci/" + commit[:12] + "/shard-" + shard
 		child, cancel := context.WithTimeout(ctx, 15*time.Second)
-		err = errors.Join(p.cancelRef(child, branch), publicCI[Site(site)].target.PruneCI(child, "refs/heads/"+branch, sha))
+		err = errors.Join(p.cancelRef(child, branch, sha), publicCI[Site(site)].target.PruneCI(child, "refs/heads/"+branch, sha))
 		cancel()
 		if err == nil {
 			err = os.Remove(filepath.Join(dir, rec.Name()))

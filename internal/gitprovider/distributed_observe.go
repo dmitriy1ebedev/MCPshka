@@ -45,6 +45,15 @@ type ciJob struct {
 	} `json:"pipeline"`
 }
 
+const queuedShardLimit = 15 * time.Minute
+
+func (p *CIProvider) runningShardLimit() time.Duration {
+	if p.public {
+		return 20 * time.Minute
+	}
+	return 50 * time.Minute
+}
+
 func (p *CIProvider) Observe(ctx context.Context, plan distributedci.Plan, n int) (distributedci.Observation, bool, error) {
 	if !p.loaded {
 		p.loaded = true
@@ -65,9 +74,9 @@ func (p *CIProvider) Observe(ctx context.Context, plan distributedci.Plan, n int
 			if b, e := os.ReadFile(journal); e == nil {
 				if stamp, e := time.Parse(time.RFC3339Nano, strings.SplitN(string(b), "\n", 2)[0]); e == nil {
 					o.Seconds = min(6*3600, max(0, time.Since(stamp).Seconds()))
-					limit := 50 * time.Minute
+					limit := p.runningShardLimit()
 					if o.State == "QUEUED" {
-						limit = 15 * time.Minute
+						limit = queuedShardLimit
 					}
 					if time.Since(stamp) > limit {
 						o.State = "INFRA_FAIL"
@@ -84,7 +93,7 @@ func (p *CIProvider) Observe(ctx context.Context, plan distributedci.Plan, n int
 			return o, false, distributedci.ErrEvidence
 		}
 		o = distributedci.Observation{Provider: p.Name(), Shard: n, Commit: plan.Commit, Tree: plan.Tree, Snapshot: plan.Snapshot, PlanHash: plan.Hash(), Packages: plan.Shards[n], State: "QUEUED", RunID: 1, Seconds: min(6*3600, max(0, time.Since(stamp).Seconds()))}
-		if time.Since(stamp) > 15*time.Minute {
+		if time.Since(stamp) > queuedShardLimit {
 			o.State = "INFRA_FAIL"
 		}
 		return o, true, nil
@@ -190,14 +199,18 @@ func (p *CIProvider) loadRef(ctx context.Context, plan distributedci.Plan, branc
 			o := distributedci.Observation{Provider: p.Name(), Shard: n, Commit: plan.Commit, Tree: plan.Tree, Snapshot: plan.Snapshot, PlanHash: plan.Hash(), Packages: plan.Shards[n], State: "RUNNING", RunID: r.ID}
 			terminal := j.Status == "completed" || j.Status == "success" || j.Status == "failure" || j.Status == "failed" || j.Status == "cancelled" || j.Status == "canceled" || j.Status == "skipped"
 			if !terminal {
-				limit := 50 * time.Minute
+				limit := p.runningShardLimit()
 				switch j.Status {
 				case "queued", "pending", "waiting", "created", "waiting_for_resource", "preparing":
 					o.State = "QUEUED"
-					limit = 15 * time.Minute
+					limit = queuedShardLimit
 				}
-				if !r.Created.IsZero() && time.Since(r.Created) > limit {
-					o.State = "INFRA_FAIL"
+				if !r.Created.IsZero() {
+					age := time.Since(r.Created)
+					o.Seconds = min(6*3600, max(0, age.Seconds()))
+					if age > limit {
+						o.State = "INFRA_FAIL"
+					}
 				}
 			} else {
 				path := fmt.Sprintf("%s/actions/jobs/%d/logs", route, j.ID)

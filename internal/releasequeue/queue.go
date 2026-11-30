@@ -89,6 +89,7 @@ type Item struct {
 	ApprovalID      string         `json:"approval_id,omitempty"`
 	ApplySession    string         `json:"apply_session,omitempty"`
 	TestPermit      string         `json:"test_permit,omitempty"`
+	ShardTable      string         `json:"shard_table,omitempty"`
 	BuildPermit     string         `json:"build_permit,omitempty"`
 	LaunchID        string         `json:"launch_id,omitempty"`
 	SourceDigest    string         `json:"source_digest,omitempty"`
@@ -116,6 +117,7 @@ type View struct {
 	// source digest) → installed → rollback, never mixing candidate and
 	// production (ROADMAP S1).
 	TestPermit   string `json:"ci_test_permit,omitempty"`
+	ShardTable   string `json:"shard_table,omitempty"`
 	BuildPermit  string `json:"candidate_build_permit,omitempty"`
 	SourceDigest string `json:"candidate_source_digest,omitempty"`
 }
@@ -132,7 +134,7 @@ func terminal(stage string) bool {
 
 func (it *Item) view() View {
 	return View{Version: it.Version, Branch: it.Branch, Commit: it.Commit, Stage: it.Stage, Detail: it.Detail, PreviousVersion: it.PreviousVersion, Owner: it.Identity.ID, Failures: it.Failures, Ticks: it.Ticks, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, History: it.History,
-		TestPermit: it.TestPermit, BuildPermit: it.BuildPermit, SourceDigest: it.SourceDigest}
+		TestPermit: it.TestPermit, ShardTable: it.ShardTable, BuildPermit: it.BuildPermit, SourceDigest: it.SourceDigest}
 }
 
 // move records a stage change; a repeated stage only refreshes the detail.
@@ -405,6 +407,9 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 		if p := str(out, "permit_id"); p != "" {
 			it.TestPermit = p
 		}
+		if table := str(out, "shard_table"); table != "" {
+			it.ShardTable = table
+		}
 		stage := str(out, "stage")
 		switch {
 		case stage == "PUBLISHED":
@@ -421,7 +426,7 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 			}
 			it.ApprovalID = str(a, "id")
 			it.Detail, it.UpdatedAt = "approved in the Face ID window", now
-		case stage == "ARCHLINT_FAILED" || stage == "TEST_FAILED" || stage == "CI_FAILED" || stage == "TEST_LOST" || stage == "TEST_FENCE_UNVERIFIED":
+		case stage == "ARCHLINT_FAILED" || stage == "FAILED" || stage == "TEST_FAILED" || stage == "CI_FAILED" || stage == "TEST_LOST" || stage == "TEST_FENCE_UNVERIFIED":
 			it.move(now, "FAILED", stage+": "+str(out, "detail"))
 		default:
 			it.Detail, it.UpdatedAt = stage+": "+str(out, "detail"), now
@@ -580,7 +585,7 @@ func (w *Watcher) announce(ctx context.Context, it *Item) {
 	case "DONE":
 		// No reminder: a finished release is not a to-do. It stayed in MOTD
 		// as «напомнить: Автовыпуск …» until someone closed it by hand.
-		w.record(ctx, it, "decision", "Автовыпуск "+it.Version+": в проде", "Ветка "+it.Branch+" "+it.Commit[:12]+" выпущена без ручных шагов: "+strings.Join(it.History, "; "))
+		w.record(ctx, it, "decision", "Автовыпуск "+it.Version+": в проде", "Ветка "+it.Branch+" "+it.Commit[:12]+" выпущена без ручных шагов.\n"+it.ShardTable+"\n"+strings.Join(it.History, "; "))
 		w.closeStops(ctx)
 	case "FAILED":
 		w.remind(ctx, it, "остановлен: "+it.Detail)

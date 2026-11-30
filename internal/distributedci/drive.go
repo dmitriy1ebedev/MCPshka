@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -25,6 +27,7 @@ type StuckReporter interface {
 // be hidden by a later green retry. Only infrastructure failures fail over.
 func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, start bool) Report {
 	r := Report{Schema: Schema, Plan: p, State: "PASS", Trust: "UNTRUSTED", Attempts: []Observation{}}
+	release := p.Digest != ""
 	available := map[string]Provider{}
 	observed := map[string]map[int]Observation{}
 	for _, site := range providers {
@@ -50,7 +53,7 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 			if !found {
 				continue
 			}
-			if e = p.Check(o); e != nil {
+			if e = p.Check(o); e != nil || o.Shard != n || o.Provider != site.Name() {
 				r.State = "HOLD"
 				return r
 			}
@@ -71,8 +74,14 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 			}
 		}
 	}
+	fallback := false
 	for n := range p.Shards {
 		order := append(Assignment(n, day), "runner")
+		if release {
+			// Anchor the primary site to the candidate so polling across midnight cannot change it.
+			rotation, _ := strconv.ParseUint(p.Commit[:min(8, len(p.Commit))], 16, 32)
+			order = []string{Sites[(n+int(rotation%uint64(len(Sites))))%len(Sites)]}
+		}
 		var chosen *Observation
 		// Preserve any valid success across date rotation and infrastructure retry.
 		for _, site := range append(append([]string{}, Sites...), "runner") {
@@ -137,23 +146,44 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 		}
 		if !selected {
 			r.Shards = append(r.Shards, Observation{Provider: "module", Shard: n, State: "REQUIRED"})
-			if r.State == "PASS" {
-				r.State = "MODULE_REQUIRED"
-			}
+			fallback = true
 		} else {
 			r.State = "RUNNING"
 		}
 	}
-	if r.State == "MODULE_REQUIRED" {
+	if fallback && r.State == "PASS" {
+		r.State = "MODULE_REQUIRED"
 		r.Code = "NO_LIVE_CI_PROVIDER"
-		r.NextSafeAction = "restore a configured CI provider and retry distributed CI; for an explicit bounded H96 check use project_test local=true with packages/run"
+		r.NextSafeAction = "restore a configured CI provider and retry distributed CI"
+		if release {
+			if slices.ContainsFunc(r.Shards, func(o Observation) bool { return o.State == "PASS" }) {
+				r.Code = "H96_SHARDS_REQUIRED"
+			}
+			r.NextSafeAction = "seal the missing shards with integration_test_prepare evidence=distributed"
+		}
 	}
 	return r
 }
+
+const ShardTableHeader = "shard\tprovider\tstate\trun/job id\tseconds\n"
+
 func (r Report) Table() string {
-	s := "shard\tprovider\tstate\tseconds\n"
+	s := ShardTableHeader
 	for _, o := range r.Shards {
-		s += fmt.Sprintf("%d\t%s\t%s\t%.3f\n", o.Shard, o.Provider, o.State, o.Seconds)
+		where, id := o.Provider, "-"
+		if o.RunID > 0 {
+			id = strconv.FormatInt(o.RunID, 10)
+		}
+		if o.RunSlug != "" {
+			id = o.RunSlug
+		}
+		if where == "module" {
+			where, id = "H96", "-"
+			if o.JobID != "" {
+				id = o.JobID
+			}
+		}
+		s += fmt.Sprintf("%d\t%s\t%s\t%s\t%.3f\n", o.Shard, where, o.State, id, o.Seconds)
 	}
 	return s
 }

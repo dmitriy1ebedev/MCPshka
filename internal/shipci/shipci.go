@@ -1,9 +1,4 @@
-// Package shipci is the CI gate of integration_ship: it drives the CI sites
-// through the forge_ci tool and says when the exact commit passed. With
-// evidence=auto (0.9.8, owner 09.11: «запасной CI») GitVerse and GitHub run
-// side by side and the first site that passes is sealed; a code failure on
-// any site stops, a failure of the GitVerse site itself reruns it while
-// GitHub keeps going.
+// Package shipci drives and observes CI for integration_ship.
 package shipci
 
 import (
@@ -154,8 +149,7 @@ func (g Gate) GitVerse(ctx context.Context) (stage, detail, next string, envFail
 		return "CI_STUCK", "GitVerse cancelled the last " + fmt.Sprint(stuckAfter) + " runs in a row: no more republish/rerun (" + card + ")", "the site is broken, not the code: GitHub evidence, or integration_ship evidence=module after local tests", false
 	case Str(st, "state") == "HOLD" && Str(st, "diagnosis", "code") == "CI_PLATFORM_CANCELLED":
 		// MCP-271: provider cancellation is not a running job or a code
-		// failure. Preserve the root CI gate; Auto may check independent
-		// GitHub evidence and dispatch one idempotent provider rerun.
+		// failure. Keep the root CI gate closed.
 		return "CI_FAILED", "GitVerse CI provider cancelled execution; no source test verdict", again, true
 	case len(runs) == 0:
 		if _, err := g.Call(ctx, "forge_ci", map[string]any{"provider": "gitverse", "mode": "publish", "commit": g.Commit, "idempotency_key": g.Key("ci-publish:gitverse")}); err != nil {
@@ -214,35 +208,4 @@ func noRunner(runs []any) bool {
 		}
 	}
 	return len(runs) > 0
-}
-
-// Auto returns the evidence kind to seal ("gitverse" or "ci") once a site
-// passed, or the stage to report while none has.
-func (g Gate) Auto(ctx context.Context) (evidence, stage, detail, next string) {
-	gvStage, gvDetail, gvNext, envFail := g.GitVerse(ctx)
-	if gvStage == "" {
-		return "gitverse", "", "", ""
-	}
-	if gvStage == "CI_FAILED" && !envFail {
-		return "", gvStage, gvDetail, gvNext
-	}
-	if gvStage == "CI_PUBLISHED" || gvStage == "CI_RUNNING" || gvStage == "LEASE_HELD" {
-		// GitHub runs in parallel only when GitVerse is unhealthy: its
-		// minutes are scarce, and a healthy GitVerse is enough.
-		return "", gvStage, gvDetail, gvNext
-	}
-	if gvStage == "CI_FAILED" {
-		// The site failed, not the code: one rerun of the same snapshot.
-		if _, err := g.Call(ctx, "forge_ci", map[string]any{"provider": "gitverse", "mode": "rerun", "commit": g.Commit, "idempotency_key": g.Key("gv-rerun")}); err == nil {
-			gvDetail += "; rerun dispatched once"
-		}
-	}
-	ghStage, ghDetail, ghNext := g.GitHub(ctx)
-	if ghStage == "" {
-		return "ci", "", "", ""
-	}
-	if ghStage == "CI_FAILED" {
-		return "", ghStage, ghDetail, ghNext
-	}
-	return "", "CI_FALLBACK", "GitVerse: " + gvDetail + " — fallback GitHub: " + ghDetail + "; the first site that passes is sealed", again
 }
