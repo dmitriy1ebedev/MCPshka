@@ -7,7 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"mcpshka/internal/distributedci"
 )
@@ -60,8 +63,11 @@ type scCube struct {
 }
 
 type scRun struct {
-	Slug      string `json:"slug"`
-	Status    string `json:"status"`
+	Slug   string `json:"slug"`
+	Status string `json:"status"`
+	Dates  struct {
+		Created time.Time `json:"created_at"`
+	} `json:"dates"`
 	Workflows []struct {
 		Slug  string `json:"slug"`
 		Tasks []struct {
@@ -75,7 +81,29 @@ type scRun struct {
 // list carries no tasks (29.11: tasks=[]), and a run's own view gives empty
 // download URLs, so each run is read whole and each cube's artifacts are
 // fetched from cicd/artifacts, where the signed URL lives.
-func (p *CIProvider) sourceCraftRuns(ctx context.Context) ([]scRun, error) {
+// sourceCraftSince is the first dispatch of this commit to SourceCraft minus
+// a margin: older runs cannot hold its shards, and reading each of the 20
+// recent runs whole made a publish take ~75 s (30.11). Zero reads them all.
+func (p *CIProvider) sourceCraftSince(commit string) time.Time {
+	var first time.Time
+	entries, _ := os.ReadDir(p.journalDir(commit))
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), "sourcecraft-") || strings.HasSuffix(e.Name(), ".stuck") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(p.journalDir(commit), e.Name()))
+		stamp, perr := time.Parse(time.RFC3339Nano, strings.SplitN(string(b), "\n", 2)[0])
+		if err == nil && perr == nil && (first.IsZero() || stamp.Before(first)) {
+			first = stamp
+		}
+	}
+	if first.IsZero() {
+		return first
+	}
+	return first.Add(-2 * time.Minute)
+}
+
+func (p *CIProvider) sourceCraftRuns(ctx context.Context, since time.Time) ([]scRun, error) {
 	var list struct {
 		Runs []scRun `json:"runs"`
 	}
@@ -84,6 +112,9 @@ func (p *CIProvider) sourceCraftRuns(ctx context.Context) ([]scRun, error) {
 	}
 	out := make([]scRun, 0, len(list.Runs))
 	for _, r := range list.Runs {
+		if !since.IsZero() && !r.Dates.Created.IsZero() && r.Dates.Created.Before(since) {
+			continue
+		}
 		if r.Slug != "" && !hasCubes(r) {
 			var full scRun
 			if e := p.Client.ciJSON(ctx, "GET", p.route()+"/cicd/runs/"+url.PathEscape(r.Slug), nil, &full); e != nil {
@@ -134,7 +165,7 @@ func needsURL(as []scArtifact) bool {
 }
 
 func (p *CIProvider) loadSourceCraft(ctx context.Context, plan distributedci.Plan) error {
-	runs, e := p.sourceCraftRuns(ctx)
+	runs, e := p.sourceCraftRuns(ctx, p.sourceCraftSince(plan.Commit))
 	if e != nil {
 		return e
 	}
@@ -174,7 +205,7 @@ func (p *CIProvider) loadSourceCraft(ctx context.Context, plan distributedci.Pla
 }
 
 func (p *CIProvider) fetchSourceCraftBuild(ctx context.Context, plan distributedci.Plan, o distributedci.Observation, a distributedci.Artifact) ([]byte, error) {
-	runs, e := p.sourceCraftRuns(ctx)
+	runs, e := p.sourceCraftRuns(ctx, p.sourceCraftSince(plan.Commit))
 	if e != nil {
 		return nil, e
 	}
