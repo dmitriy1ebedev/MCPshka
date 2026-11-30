@@ -15,7 +15,7 @@ import (
 // A lost recovery response leaves the receipt PENDING. The same key re-runs
 // the journal-replaying backend and returns the successor instead of UNKNOWN.
 func TestReplayPendingContractCompletesLostRecoveryResponse(t *testing.T) {
-	if !mutationContracts["project_lease_admin_recover"].ReplayPending || mutationContracts["service_action"].ReplayPending {
+	if !mutationContracts["project_lease_admin_recover"].ReplayPending || mutationContracts["traffic_route_cancel"].ReplayPending {
 		t.Fatal("replay must stay limited to journal-replaying recovery")
 	}
 	store := idempotency.New(t.TempDir())

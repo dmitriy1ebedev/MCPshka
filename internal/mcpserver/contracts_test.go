@@ -11,21 +11,31 @@ import (
 	"time"
 )
 
+// A plain (non-journaling) handler: service_action and docker_action replay
+// PENDING because their real handlers journal through effectreconcile.Run
+// (R1), so the generic contract is tested on a fixture tool.
+func fixtureContract(t *testing.T) {
+	t.Helper()
+	mutationContracts["contract_fixture_action"] = mutationContract{Probe: "contract_fixture_status", Recovery: "contract_fixture_status", Key: "idempotency_key", OutputLimit: 131072, BeforeAfter: true}
+	t.Cleanup(func() { delete(mutationContracts, "contract_fixture_action") })
+}
+
 func TestMutationContractReplayAndUnknown(t *testing.T) {
 	for _, lost := range []bool{false, true} {
 		t.Run(fmt.Sprint(lost), func(t *testing.T) {
+			fixtureContract(t)
 			store := idempotency.New(t.TempDir())
 			server := mcp.NewServer(&mcp.Implementation{Name: "contract-test", Version: "1"}, nil)
 			effects, probes := 0, 0
 			r := &toolRegistry{server: server, store: store, readers: map[string]probeHandler{}, tools: map[string]bool{}}
-			r.readers["service_status"] = func(context.Context, map[string]any) (any, error) {
+			r.readers["contract_fixture_status"] = func(context.Context, map[string]any) (any, error) {
 				probes++
 				if lost && probes == 2 {
 					return nil, errors.New("lost after response")
 				}
 				return map[string]any{"effects": effects}, nil
 			}
-			addTool(r, &mcp.Tool{Name: "service_action", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(context.Context, *mcp.CallToolRequest, ServiceActionInput) (*mcp.CallToolResult, map[string]any, error) {
+			addTool(r, &mcp.Tool{Name: "contract_fixture_action", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(context.Context, *mcp.CallToolRequest, ServiceActionInput) (*mcp.CallToolResult, map[string]any, error) {
 				effects++
 				return nil, map[string]any{"accepted": true}, nil
 			})
@@ -41,13 +51,13 @@ func TestMutationContractReplayAndUnknown(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer cs.Close()
-			missing, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "service_action", Arguments: map[string]any{"service": "allowed.service", "action": "restart"}})
+			missing, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "contract_fixture_action", Arguments: map[string]any{"service": "allowed.service", "action": "restart"}})
 			if err != nil || !missing.IsError || effects != 0 {
 				t.Fatal("missing key reached handler", err)
 			}
 			args := map[string]any{"service": "allowed.service", "action": "restart", "idempotency_key": "once"}
 			for range 2 {
-				result, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "service_action", Arguments: args})
+				result, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "contract_fixture_action", Arguments: args})
 				if err != nil || result.IsError != lost {
 					t.Fatalf("lost=%v error=%v result=%+v", lost, err, result)
 				}
@@ -56,7 +66,7 @@ func TestMutationContractReplayAndUnknown(t *testing.T) {
 				t.Fatalf("effect replayed: effects=%d probes=%d", effects, probes)
 			}
 			args["action"] = "stop"
-			result, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "service_action", Arguments: args})
+			result, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "contract_fixture_action", Arguments: args})
 			if err != nil || !result.IsError || effects != 1 {
 				t.Fatal("conflicting payload executed", err)
 			}

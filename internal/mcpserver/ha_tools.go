@@ -5,6 +5,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"mcpshka/internal/effectreconcile"
 	"mcpshka/internal/haprovider"
 	"mcpshka/internal/idempotency"
 )
@@ -68,3 +69,7 @@ func registerHATools(registry *toolRegistry, store *idempotency.Store) {
 		return nil, out, err
 	})
 }
+
+// backupObserver settles HA backup receipts in mutation_probe (R1) while the
+// home add-on stays behind this file (archlint: core imports no add-on).
+func backupObserver() effectreconcile.Observe { return haprovider.New().ObserveBackup }

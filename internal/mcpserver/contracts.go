@@ -11,7 +11,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/approval"
 	"mcpshka/internal/audit"
-	"mcpshka/internal/haprovider"
 	"mcpshka/internal/healthlayer"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
@@ -225,7 +224,7 @@ func mutationReceiptKey(ctx context.Context, name, key string, input map[string]
 
 func (r *toolRegistry) probeMutation(ctx context.Context, in MutationProbeInput) (map[string]any, error) {
 	opts := toolcontract.ProbeOptions{
-		BackupEffect:             haprovider.New().ObserveBackup,
+		BackupEffect:             backupObserver(),
 		ReceiptKey:               mutationReceiptKey(ctx, in.Tool, in.Key, in.Input),
 		PrincipalScoped:          in.Tool == "memory_archive" || toolcontract.SessionTool(in.Tool) || isInteractiveLeaseMutation(in.Tool) || exclusiveYield(in.Tool, in.Input) || isRecoveryCompat(in.Tool, in.Input) || isIntegrationMutation(in.Tool, in.Input),
 		RetirementRejectedPrefix: retirementRejectedBeforeWorker,
