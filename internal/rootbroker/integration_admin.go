@@ -133,7 +133,7 @@ func integrationAdminServiceArgs(args []string) (string, []string, error) {
 	}
 	command := append(base, mode...)
 	command = append(command,
-		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
+		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077", "--property=Environment=MCPSHKA_SCRATCH="+executor.AuthorityRoot+"/scratch",
 		"--property=RuntimeMaxSec=22330s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=512M", "--property=CPUQuota=50%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=1073741824",
 		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", network[0],
 		"--property=ProtectSystem=strict", "--property=TemporaryFileSystem=/root:mode=0711 /home /run/user", "--property=BindReadOnlyPaths="+binds, "--property=ReadWritePaths="+executor.AuthorityRoot+" "+heavyqueue.Directory,

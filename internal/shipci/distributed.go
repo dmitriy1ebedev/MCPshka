@@ -3,10 +3,11 @@ package shipci
 import (
 	"context"
 	"fmt"
+	"strconv"
 )
 
 func (g Gate) Distributed(ctx context.Context) (stage, detail, next string) {
-	st, e := g.Observe(ctx, "distributed", "publish", g.Key("distributed:"+g.Bucket))
+	st, e := g.Observe(ctx, "distributed", "publish", g.Key("distributed:"+slot(g.Bucket)))
 	if e != nil {
 		return "CI_OBSERVING", e.Error(), again
 	}
@@ -20,4 +21,16 @@ func (g Gate) Distributed(ctx context.Context) (stage, detail, next string) {
 	default:
 		return "CI_RUNNING", Str(st, "table"), again
 	}
+}
+
+// slot holds one publish job across polls for 3 min (nine 20 s buckets). A
+// publish (snapshot audit + four sites) takes ~75 s; a fresh key per poll
+// started a new job each time and the 40 s wait never saw a result, so
+// 0.19.8 sat at CI_OBSERVING with every shard green (30.11).
+func slot(bucket string) string {
+	n, err := strconv.ParseInt(bucket, 10, 64)
+	if err != nil {
+		return bucket
+	}
+	return "s" + strconv.FormatInt(n/9, 10)
 }

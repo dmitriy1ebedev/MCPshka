@@ -26,6 +26,11 @@ func StageCI(ctx context.Context, repo, commit string, rules []Rule) (*CISnapsho
 	// The process temp dir: a sealed test sandbox has no writable /var/tmp
 	// (26.11 release test failed on a hard-coded path).
 	scratchRoot := os.TempDir()
+	// 30.11: the root preparation unit's private /tmp sits on a 1.9 GB tmpfs;
+	// it names a disk scratch instead.
+	if s := os.Getenv("MCPSHKA_SCRATCH"); filepath.IsAbs(s) {
+		scratchRoot = s
+	}
 	var fs syscall.Statfs_t
 	if syscall.Statfs(scratchRoot, &fs) != nil || fs.Bavail*uint64(fs.Bsize) < max(uint64(3<<30), fs.Blocks*uint64(fs.Bsize)/10)+(128<<20) {
 		return nil, errors.New("open core scratch disk reserve unavailable")

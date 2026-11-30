@@ -40,6 +40,12 @@ func command(ctx context.Context, dir, name string, args ...string) ([]byte, err
 		c.Env = append(c.Env, "HOME=/var/lib/mcpshka", "GOPATH=/var/lib/mcpshka/go", "GOMODCACHE="+gomodcache.JobRoot, "GOCACHE=/var/lib/mcpshka/.cache/go-build")
 	}
 	if os.Geteuid() == 0 {
+		// 30.11: the root preparation unit sees the service cache read-only
+		// (ProtectSystem=strict) and go list failed writing it; its private
+		// /tmp is writable and goes with the unit.
+		c.Env = append(c.Env, "GOCACHE="+filepath.Join(os.TempDir(), "mcpshka-go-build"))
+	}
+	if os.Geteuid() == 0 {
 		c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 994, Gid: 994}}
 	}
 	var b, stderr capBuffer
