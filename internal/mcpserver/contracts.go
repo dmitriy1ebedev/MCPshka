@@ -11,7 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/approval"
 	"mcpshka/internal/audit"
-	"mcpshka/internal/effectreconcile"
+	"mcpshka/internal/haprovider"
 	"mcpshka/internal/healthlayer"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
@@ -25,7 +25,6 @@ var mutationContracts = toolcontract.Contracts
 
 type probeHandler func(context.Context, map[string]any) (any, error)
 type toolRegistry struct {
-	backupEffect     effectreconcile.Observe
 	catalogMu        sync.RWMutex
 	compositeMu      sync.Mutex
 	dynamicContracts map[string]mutationContract
@@ -226,7 +225,7 @@ func mutationReceiptKey(ctx context.Context, name, key string, input map[string]
 
 func (r *toolRegistry) probeMutation(ctx context.Context, in MutationProbeInput) (map[string]any, error) {
 	opts := toolcontract.ProbeOptions{
-		BackupEffect:             r.backupEffect,
+		BackupEffect:             haprovider.New().ObserveBackup,
 		ReceiptKey:               mutationReceiptKey(ctx, in.Tool, in.Key, in.Input),
 		PrincipalScoped:          in.Tool == "memory_archive" || toolcontract.SessionTool(in.Tool) || isInteractiveLeaseMutation(in.Tool) || exclusiveYield(in.Tool, in.Input) || isRecoveryCompat(in.Tool, in.Input) || isIntegrationMutation(in.Tool, in.Input),
 		RetirementRejectedPrefix: retirementRejectedBeforeWorker,
