@@ -112,7 +112,7 @@ func Parse(content string) []Phase {
 					e.State = "superseded"
 				}
 			}
-			if id := roadmapscan.EntryID(text); id != "" && !seen[id] {
+			if id := entryID(h, text); id != "" && !seen[id] {
 				e.ID = id
 			} else {
 				// Positional id; an explicit one may already hold the number
@@ -137,6 +137,14 @@ func Parse(content string) []Phase {
 		phases = append(phases, p)
 	}
 	return phases
+}
+
+// entryID: release blocks name items by their leading word («AUTO.»).
+func entryID(h roadmapscan.Heading, text string) string {
+	if h.Version {
+		return roadmapscan.VersionEntryID(text)
+	}
+	return roadmapscan.EntryID(text)
 }
 
 func (p Phase) done() int {
