@@ -18,6 +18,7 @@ import (
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectrelease"
+	"mcpshka/internal/rootstate"
 	"mcpshka/internal/tools/lanetools"
 )
 
@@ -188,7 +189,7 @@ func saveAdminSession(root string, p AdminSession, now time.Time) error {
 	if err := auditAdminSession(root, "transition_started", p); err != nil {
 		return err
 	}
-	if err := writeRootOnly(filepath.Join(root, adminSessionFile), p, false); err != nil {
+	if err := rootstate.WriteJSON(filepath.Join(root, adminSessionFile), p, false); err != nil {
 		return err
 	}
 	if err := auditAdminSession(root, "transition_committed", p); err != nil {
@@ -231,7 +232,7 @@ func endAdminSession(root, id, owner, state string, now time.Time) (AdminSession
 			return out, err
 		}
 		challenge.Cancelled = true
-		if err := writeRootOnly(path, challenge, false); err != nil {
+		if err := rootstate.WriteJSON(path, challenge, false); err != nil {
 			return out, err
 		}
 		return out, auditAdminSession(root, "challenge_cancellation_committed", out)
@@ -461,10 +462,10 @@ func authorizeAdminTask(args []string, now time.Time) (rootTaskResult, error) {
 		return rootTaskResult{}, err
 	}
 	defer f.Close()
-	if err := saveJSONState(f, p); err != nil {
+	if err := rootstate.SaveJSON(f, p); err != nil {
 		return rootTaskResult{}, err
 	}
-	if err := syncRootParent(taskPath(id)); err != nil {
+	if err := rootstate.SyncParent(taskPath(id)); err != nil {
 		return rootTaskResult{}, err
 	}
 	if err := saveRootApproval(p); err != nil {

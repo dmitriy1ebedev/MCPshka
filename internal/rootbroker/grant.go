@@ -12,6 +12,8 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
+
+	"mcpshka/internal/rootstate"
 )
 
 // A one-shot grant: the controller binds what it wants approved into one
@@ -82,7 +84,7 @@ func grantBegin(scope, owner, id, binding, purpose string) (passkeyPublic, error
 		return passkeyPublic{}, e
 	}
 	p := passkeySession{PlanVersion: rootTaskPlanVersion, ID: id, Owner: owner, Scope: scope, LiveSHA: binding, ExpiresAt: time.Now().Add(passkeySessionTTL), CreatedAt: time.Now(), Data: *session, Options: raw, Purpose: purpose}
-	if e = writeRootOnly(passkeySessionPath(id), p, true); e != nil {
+	if e = rootstate.WriteJSON(passkeySessionPath(id), p, true); e != nil {
 		return passkeyPublic{}, errors.New("grant request already exists")
 	}
 	return passkeyPublic{PlanVersion: p.PlanVersion, TaskID: p.ID, State: "pending", Origin: origin, ApprovalURL: approvalLink(origin, id, time.Now()), Options: p.Options, ExpiresAt: p.ExpiresAt, Scope: p.Scope, Purpose: p.Purpose}, nil
@@ -131,10 +133,10 @@ func grantFinish(scope, owner, id, blob string) (passkeyPublic, error) {
 	if !updated {
 		return passkeyPublic{}, errors.New("passkey credential not registered")
 	}
-	if e = writeRootOnly(passkeyStoreFile, u, false); e != nil {
+	if e = rootstate.WriteJSON(passkeyStoreFile, u, false); e != nil {
 		return passkeyPublic{}, e
 	}
-	if e = writeRootOnly(grantPath(scope, id), grant{ID: id, Binding: p.LiveSHA, AuthorizedAt: time.Now().UTC()}, true); e != nil {
+	if e = rootstate.WriteJSON(grantPath(scope, id), grant{ID: id, Binding: p.LiveSHA, AuthorizedAt: time.Now().UTC()}, true); e != nil {
 		return passkeyPublic{}, errors.New("grant already confirmed")
 	}
 	_ = os.Remove(passkeySessionPath(id))
@@ -164,7 +166,7 @@ func grantConsume(scope, id, binding string) (passkeyPublic, error) {
 		return passkeyPublic{}, errors.New("grant used or expired")
 	}
 	g.Consumed = true
-	if e = writeRootOnly(grantPath(scope, id), g, false); e != nil {
+	if e = rootstate.WriteJSON(grantPath(scope, id), g, false); e != nil {
 		return passkeyPublic{}, e
 	}
 	return passkeyPublic{TaskID: id, State: "consumed", Scope: scope}, nil

@@ -14,6 +14,8 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
+
+	"mcpshka/internal/rootstate"
 )
 
 func adminPasskeyBegin(id, owner, purpose string, requested ...*AgentConsent) (passkeyPublic, error) {
@@ -103,7 +105,7 @@ func adminPasskeyBegin(id, owner, purpose string, requested ...*AgentConsent) (p
 		return passkeyPublic{}, err
 	}
 	p := passkeySession{PlanVersion: adminSessionPlanVersion, ID: id, Owner: owner, Scope: adminSessionScope, Policy: AdminSessionPolicy, Generation: current.Generation, ExpiresAt: time.Now().Add(passkeySessionTTL), CreatedAt: time.Now(), Data: *data, Options: raw, Purpose: purpose, AgentConsent: consent, Renews: renews}
-	if err := writeRootOnly(passkeySessionPath(id), p, true); err != nil {
+	if err := rootstate.WriteJSON(passkeySessionPath(id), p, true); err != nil {
 		return passkeyPublic{}, errors.New("administrative challenge already exists; inspect status")
 	}
 	return passkeyPublic{PlanVersion: adminSessionPlanVersion, TaskID: id, State: "pending", Scope: adminSessionScope, Policy: AdminSessionPolicy, Origin: origin, ApprovalURL: approvalLink(origin, id, time.Now()), Options: raw, ExpiresAt: p.ExpiresAt, AgentConsent: p.AgentConsent}, nil
@@ -195,7 +197,7 @@ func adminPasskeyFinish(id, blob string) (AdminSession, error) {
 	if err := validateAdminSession(grant, time.Now()); err != nil {
 		return AdminSession{}, err
 	}
-	if err := writeRootOnly(passkeyStoreFile, u, false); err != nil {
+	if err := rootstate.WriteJSON(passkeyStoreFile, u, false); err != nil {
 		return AdminSession{}, err
 	}
 	if err := saveAdminSession(taskRoot, grant, time.Now()); err != nil {

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
+
+	"mcpshka/internal/rootstate"
 )
 
 func testAdminSession(now time.Time) AdminSession {
@@ -135,7 +137,7 @@ func TestAdminPendingChallengeCanBeCancelledBeforeFaceID(t *testing.T) {
 	p := passkeySession{PlanVersion: adminSessionPlanVersion, ID: strings.Repeat("a", 32), Owner: "owner:test", Scope: adminSessionScope, Policy: AdminSessionPolicy, ExpiresAt: now.Add(time.Minute)}
 	p.Data.UserVerification = protocol.VerificationRequired
 	path := filepath.Join(root, "passkey-"+p.ID+".json")
-	if err := writeRootOnly(path, p, true); err != nil {
+	if err := rootstate.WriteJSON(path, p, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := endAdminSession(root, p.ID, "other-owner", "revoked", now); err == nil {

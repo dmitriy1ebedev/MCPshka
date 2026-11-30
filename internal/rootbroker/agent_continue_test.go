@@ -9,6 +9,8 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
+
+	"mcpshka/internal/rootstate"
 )
 
 // MCP-226: a task admitted in a window keeps starting attempts after the
@@ -29,7 +31,7 @@ func TestAgentContinueOutlivesExpiryNotClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	record["agent_consent"] = map[string]any{"path": "/root/repos/mcpshka", "agents": []string{"codex"}}
-	if err := writeRootOnly(filepath.Join(root, "passkey-"+grant.ID+".json"), record, true); err != nil {
+	if err := rootstate.WriteJSON(filepath.Join(root, "passkey-"+grant.ID+".json"), record, true); err != nil {
 		t.Fatal(err)
 	}
 	args := func(agent string) []string {

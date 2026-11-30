@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"mcpshka/internal/rootstate"
 )
 
 type archivePin struct {
@@ -133,7 +135,7 @@ func (s archiveSpec) move() error {
 		return err
 	}
 	for _, path := range []string{s.Source, s.Destination} {
-		if err := syncRootParent(path); err != nil {
+		if err := rootstate.SyncParent(path); err != nil {
 			return err
 		}
 	}
@@ -216,7 +218,7 @@ func (s archiveSpec) event(r archiveRecord) error {
 	if err := unix.Renameat2(unix.AT_FDCWD, f.Name(), unix.AT_FDCWD, path, unix.RENAME_NOREPLACE); err != nil {
 		return err
 	}
-	return syncRootParent(path)
+	return rootstate.SyncParent(path)
 }
 
 func (s archiveSpec) load(id string) (archiveRecord, error) {

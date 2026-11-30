@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"mcpshka/internal/rootstate"
 )
 
 // A root-owned receipt survives installer replacement without authorizing replay.
@@ -116,7 +118,7 @@ func sealLegacyRetirement(ctx context.Context, args []string) ([]byte, error) {
 		return nil, errors.New("legacy root chain unverified: HOLD")
 	}
 	record := permanentRetirement{Schema: "mcpshka.permanent-retirement/v1", State: "NONREPLAYABLE_OUTCOME_UNKNOWN", DeploymentID: args[3], ReceiptSHA256: args[4], FenceSHA256: historicSHA(fence), AuthorizationSessionID: current.ID, RetiredAt: time.Now().Unix()}
-	if err := writeRootOnly(retirementPath(dir, args[3]), record, true); err != nil {
+	if err := rootstate.WriteJSON(retirementPath(dir, args[3]), record, true); err != nil {
 		return nil, err
 	}
 	return readPermanentRetirement(dir, proofArgs, time.Now(), historicalRootRead)

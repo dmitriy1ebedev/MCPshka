@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+
+	"mcpshka/internal/rootstate"
 )
 
 const rootTaskPlanVersion = 1
@@ -25,7 +27,7 @@ func validateRootApproval(p rootTaskPermit, h rootTaskApprovalHead) error {
 
 // Called while holding the shared HA mutation lock.
 func saveRootApproval(p rootTaskPermit) error {
-	return writeRootOnly(filepath.Join(taskRoot, "ha-active-approval.json"),
+	return rootstate.WriteJSON(filepath.Join(taskRoot, "ha-active-approval.json"),
 		rootTaskApprovalHead{PlanVersion: rootTaskPlanVersion, TaskID: p.ID, StagedSHA: p.StagedSHA}, false)
 }
 

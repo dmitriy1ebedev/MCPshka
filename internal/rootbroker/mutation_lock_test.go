@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"mcpshka/internal/rootstate"
 )
 
 func TestMutationLockFencesConcurrentConfigWriters(t *testing.T) {
@@ -30,10 +32,10 @@ func TestMutationLockFencesConcurrentConfigWriters(t *testing.T) {
 
 func TestProtectedReceiptsPersistAndRejectExclusiveReplay(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "receipt.json")
-	if err := writeRootOnly(path, map[string]string{"state": "authorized"}, true); err != nil {
+	if err := rootstate.WriteJSON(path, map[string]string{"state": "authorized"}, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeRootOnly(path, map[string]string{"state": "replaced"}, true); err == nil {
+	if err := rootstate.WriteJSON(path, map[string]string{"state": "replaced"}, true); err == nil {
 		t.Fatal("exclusive receipt replay overwrote authorization")
 	}
 	f, err := os.OpenFile(path, os.O_RDWR, 0600)
@@ -41,7 +43,7 @@ func TestProtectedReceiptsPersistAndRejectExclusiveReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if err := saveJSONState(f, map[string]string{"state": "applied"}); err != nil {
+	if err := rootstate.SaveJSON(f, map[string]string{"state": "applied"}); err != nil {
 		t.Fatal(err)
 	}
 	content, err := os.ReadFile(path)

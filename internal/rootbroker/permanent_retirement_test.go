@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mcpshka/internal/rootstate"
 )
 
 func TestPermanentRetirementReopensWithoutInstallerImages(t *testing.T) {
@@ -16,7 +18,7 @@ func TestPermanentRetirementReopensWithoutInstallerImages(t *testing.T) {
 	args := []string{legacyFenceID, historicSHA([]byte("original receipt")), historicSHA(fence)}
 	r := permanentRetirement{Schema: "mcpshka.permanent-retirement/v1", State: "NONREPLAYABLE_OUTCOME_UNKNOWN", DeploymentID: args[0], ReceiptSHA256: args[1], FenceSHA256: args[2], AuthorizationSessionID: strings.Repeat("a", 32), RetiredAt: now.Unix()}
 	path := retirementPath(dir, args[0])
-	if err := writeRootOnly(path, r, true); err != nil {
+	if err := rootstate.WriteJSON(path, r, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, args[0]+".json"), fence, 0600); err != nil {
@@ -37,7 +39,7 @@ func TestPermanentRetirementReopensWithoutInstallerImages(t *testing.T) {
 		}
 	}
 	original, _ := os.ReadFile(path)
-	if writeRootOnly(path, r, true) == nil {
+	if rootstate.WriteJSON(path, r, true) == nil {
 		t.Fatal("immutable record overwritten")
 	}
 	after, _ := os.ReadFile(path)
@@ -87,7 +89,7 @@ func TestPermanentRetirementRejectsCorruptionAliasesAndPartialWrite(t *testing.T
 		if _, err := readPermanentRetirement(dir, args, now, read); err == nil {
 			t.Fatalf("bad retirement accepted: %s", raw)
 		}
-		if writeRootOnly(path, r, true) == nil {
+		if rootstate.WriteJSON(path, r, true) == nil {
 			t.Fatal("partial/corrupt retirement silently replaced")
 		}
 	}

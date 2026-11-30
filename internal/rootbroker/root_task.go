@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"mcpshka/internal/releaseapplystatus"
+	"mcpshka/internal/rootstate"
+	"mcpshka/internal/totp"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -64,14 +66,6 @@ func readFixedRegular(path string) ([]byte, os.FileInfo, error) {
 }
 func shaHex(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
 
-func syncRootParent(path string) error {
-	dir, err := os.Open(filepath.Dir(path))
-	if err != nil {
-		return err
-	}
-	defer dir.Close()
-	return dir.Sync()
-}
 func safeOwner(owner string) bool {
 	if len(owner) < 1 || len(owner) > 160 {
 		return false
@@ -198,7 +192,7 @@ func authorizeRootTask(args []string, now time.Time) (rootTaskResult, error) {
 	if liveHash == stagedHash {
 		return rootTaskResult{}, errors.New("staged content must differ from production")
 	}
-	if e = consumeTOTP(code, now, totpSeedFile, totpLedgerFile); e != nil {
+	if e = totp.Consume(code, now, totpSeedFile, totpLedgerFile); e != nil {
 		return rootTaskResult{}, e
 	}
 	p := rootTaskPermit{AuthMethod: "totp", AuthorizedAt: now.UTC().Format(time.RFC3339Nano), PlanVersion: rootTaskPlanVersion, ID: id, Scope: scope, Owner: owner, LiveSHA: liveHash, StagedSHA: stagedHash, State: "authorized", ExpiresAt: now.Add(rootTaskTTL)}
@@ -207,7 +201,7 @@ func authorizeRootTask(args []string, now time.Time) (rootTaskResult, error) {
 		return rootTaskResult{}, e
 	}
 	defer f.Close()
-	if e = saveJSONState(f, p); e != nil {
+	if e = rootstate.SaveJSON(f, p); e != nil {
 		return rootTaskResult{}, e
 	}
 	if e = saveRootApproval(p); e != nil {
@@ -359,7 +353,7 @@ func applyHA(ctx context.Context, p rootTaskPermit, b64parts []string) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	if e = syncRootParent(taskBackup(p.ID)); e != nil {
+	if e = rootstate.SyncParent(taskBackup(p.ID)); e != nil {
 		return e
 	}
 	// Recheck after backup to refuse a concurrent, independently changed config.
@@ -404,7 +398,7 @@ func applyHA(ctx context.Context, p rootTaskPermit, b64parts []string) error {
 	if e = os.Rename(tmp, haAutomations); e != nil {
 		return e
 	}
-	return syncRootParent(haAutomations)
+	return rootstate.SyncParent(haAutomations)
 }
 func rollbackHA(p rootTaskPermit) error {
 	lock, err := openMutationLock(filepath.Join(taskRoot, "ha-automations.lock"))
@@ -466,7 +460,7 @@ func rollbackHA(p rootTaskPermit) error {
 	if err = os.Rename(tmp, haAutomations); err != nil {
 		return err
 	}
-	return syncRootParent(haAutomations)
+	return rootstate.SyncParent(haAutomations)
 }
 
 func executeRootTask(ctx context.Context, args []string, now time.Time) (rootTaskResult, error) {
@@ -543,7 +537,7 @@ func executeRootTask(ctx context.Context, args []string, now time.Time) (rootTas
 	default:
 		return rootTaskResult{}, errors.New("unsupported root task action")
 	}
-	if e = saveJSONState(f, p); e != nil {
+	if e = rootstate.SaveJSON(f, p); e != nil {
 		return rootTaskResult{}, fmt.Errorf("action performed but task receipt could not be saved: %w", e)
 	}
 	out := permitResult(p)

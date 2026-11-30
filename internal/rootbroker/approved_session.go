@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"mcpshka/internal/approvedplan"
+	"mcpshka/internal/rootstate"
 )
 
 // authorizeApprovedSession (MCP-246) lets the owner's live admin session
@@ -45,7 +46,7 @@ func authorizeApprovedSession(id, sessionID, owner string, now time.Time) (Appro
 		return r, err
 	}
 	defer glock.Close()
-	if err := writeRootOnly(grantPath(approvedScope, id), grant{ID: id, Binding: r.PlanHash, AuthorizedAt: now.UTC()}, true); err != nil {
+	if err := rootstate.WriteJSON(grantPath(approvedScope, id), grant{ID: id, Binding: r.PlanHash, AuthorizedAt: now.UTC()}, true); err != nil {
 		return annotateApproved(r, now), errors.New("approval already confirmed")
 	}
 	_ = os.Remove(passkeySessionPath(id))

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"mcpshka/internal/codexcoord"
 	"mcpshka/internal/heavyqueue"
+	"mcpshka/internal/rootstate"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -214,7 +215,7 @@ func runAdminCodexSession(ctx context.Context, args []string) (CodexSessionResul
 		return zero, err
 	}
 	// The immutable intent is the dispatch barrier, including a lost launch reply.
-	if err := writeRootOnly(codexSessionPath(taskRoot, id, "intent"), p, true); err != nil {
+	if err := rootstate.WriteJSON(codexSessionPath(taskRoot, id, "intent"), p, true); err != nil {
 		return zero, err
 	}
 	lock.Close()
@@ -312,7 +313,7 @@ func executeCodexSessionIntent(ctx context.Context, root string, p codexSessionI
 	r.State = "CLAIMED"
 	r.Diagnostic = codexcoord.SessionDiagnostic(p.Action, false, false, false)
 	r.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	if err = writeRootOnly(codexSessionPath(root, p.ID, r.State), r, true); err != nil {
+	if err = rootstate.WriteJSON(codexSessionPath(root, p.ID, r.State), r, true); err != nil {
 		return CodexSessionResult{}, err
 	}
 	input := map[string]any{"action": p.Action}
@@ -330,7 +331,7 @@ func executeCodexSessionIntent(ctx context.Context, root string, p codexSessionI
 		r.PolicyVerified = data.PolicyVerified
 		r.Servers = data.Servers
 		r.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		if err = writeRootOnly(codexSessionPath(root, p.ID, r.State), r, true); err != nil {
+		if err = rootstate.WriteJSON(codexSessionPath(root, p.ID, r.State), r, true); err != nil {
 			return CodexSessionResult{}, err
 		}
 		if !r.PolicyVerified {
@@ -353,7 +354,7 @@ func executeCodexSessionIntent(ctx context.Context, root string, p codexSessionI
 	}
 	r.Diagnostic = codexcoord.SessionDiagnostic(p.Action, identified, r.PolicyVerified, r.Isolated)
 	r.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	if err = writeRootOnly(codexSessionPath(root, p.ID, r.State), r, true); err != nil {
+	if err = rootstate.WriteJSON(codexSessionPath(root, p.ID, r.State), r, true); err != nil {
 		return CodexSessionResult{}, err
 	}
 	return codexSessionStatus(ctx, root, p)

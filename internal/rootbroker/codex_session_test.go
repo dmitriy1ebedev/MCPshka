@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mcpshka/internal/rootstate"
 )
 
 func codexIntentFixture(t *testing.T, load bool) (string, codexSessionIntent) {
@@ -27,7 +29,7 @@ func codexIntentFixture(t *testing.T, load bool) (string, codexSessionIntent) {
 		p.ThreadID = "thread_existing123"
 	}
 	p.ID = codexSessionID(p.AdminSessionID, p.Owner, p.CreationKey, p.LoadKey)
-	if err := writeRootOnly(codexSessionPath(root, p.ID, "intent"), p, true); err != nil {
+	if err := rootstate.WriteJSON(codexSessionPath(root, p.ID, "intent"), p, true); err != nil {
 		t.Fatal(err)
 	}
 	return root, p
@@ -97,7 +99,7 @@ func TestCodexColdClaimAndIdentifiedPhaseNeverBecomeASecondCreate(t *testing.T) 
 		t.Run(map[bool]string{false: "claimed_before_rpc_loss", true: "identified_before_probe_loss"}[identified], func(t *testing.T) {
 			root, p := codexIntentFixture(t, false)
 			r := codexSessionEvent{Schema: codexSessionSchema, ID: p.ID, State: "CLAIMED", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-			if err := writeRootOnly(codexSessionPath(root, p.ID, r.State), r, true); err != nil {
+			if err := rootstate.WriteJSON(codexSessionPath(root, p.ID, r.State), r, true); err != nil {
 				t.Fatal(err)
 			}
 			if identified {
@@ -105,7 +107,7 @@ func TestCodexColdClaimAndIdentifiedPhaseNeverBecomeASecondCreate(t *testing.T) 
 				r.ThreadID = "thread_created123"
 				r.SessionID = r.ThreadID
 				r.PolicyVerified = true
-				if err := writeRootOnly(codexSessionPath(root, p.ID, r.State), r, true); err != nil {
+				if err := rootstate.WriteJSON(codexSessionPath(root, p.ID, r.State), r, true); err != nil {
 					t.Fatal(err)
 				}
 			}

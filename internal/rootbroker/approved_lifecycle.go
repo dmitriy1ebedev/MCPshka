@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"mcpshka/internal/rootstate"
 )
 
 // Lifecycle of an approved_task beyond "run once" (owner session 26–27.10):
@@ -308,7 +310,7 @@ func recordOwnedUnits(r ApprovedResult) error {
 		return err
 	}
 	defer lock.Close()
-	return writeRootOnly(ownedPath(), mergeOwned(readOwnedUnits(), r, time.Now().UTC()), false)
+	return rootstate.WriteJSON(ownedPath(), mergeOwned(readOwnedUnits(), r, time.Now().UTC()), false)
 }
 
 // unitOwned admits read-only status of a unit an approved plan installed.
