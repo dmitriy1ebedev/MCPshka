@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+
+	"mcpshka/internal/distributedci"
 )
 
 func (g Gate) Distributed(ctx context.Context) (stage, detail, next string) {
@@ -18,7 +20,11 @@ func (g Gate) Distributed(ctx context.Context) (stage, detail, next string) {
 	case "PASS", "MODULE_REQUIRED":
 		return "", "", ""
 	case "FAILED":
-		return "FAILED", fmt.Sprint(st["shards"]), "fix failing package on its reported provider, commit, then retry"
+		detail := Str(st, "detail")
+		if detail == "" {
+			detail = fmt.Sprint(st["shards"])
+		}
+		return "FAILED", distributedci.FailureLine(detail), "fix failing package on its reported provider, commit, then retry"
 	case "HOLD":
 		return "CI_HOLD", holdDetail(st), "inspect the provider observation"
 	default:

@@ -60,7 +60,8 @@ func (g Gate) Observe(ctx context.Context, provider, mode, key string) (map[stri
 	if _, err := g.Call(ctx, "job_wait", map[string]any{"job_id": id, "timeout_seconds": 40}); err != nil {
 		return nil, err
 	}
-	text, err := g.Call(ctx, "job_output", map[string]any{"job_id": id})
+	// Read the full bounded forge report, including JSON escaping of log text.
+	text, err := g.Call(ctx, "job_output", map[string]any{"job_id": id, "limit": 32 << 10})
 	if err != nil {
 		return nil, err
 	}

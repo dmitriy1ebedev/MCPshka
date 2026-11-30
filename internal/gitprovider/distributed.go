@@ -138,9 +138,9 @@ func (c *Client) ciDo(ctx context.Context, method, path string, payload any, fir
 		return nil, errors.New("CI API unavailable")
 	}
 	defer res.Body.Close()
-	if res.StatusCode == 302 && method == "GET" && c.site == GitHub && strings.HasSuffix(path, "/logs") {
+	if res.StatusCode == 302 && method == "GET" && (c.site == GitHub || c.site == GitVerse) && strings.HasSuffix(path, "/logs") {
 		u, e := url.Parse(res.Header.Get("Location"))
-		if e != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !(strings.HasSuffix(u.Hostname(), ".blob.core.windows.net") || strings.HasSuffix(u.Hostname(), ".actions.githubusercontent.com")) {
+		if e != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !ciLogHost(c.site, u.Hostname()) {
 			return nil, errors.New("CI download origin rejected")
 		}
 		r, e := http.NewRequestWithContext(ctx, "GET", u.String(), nil)

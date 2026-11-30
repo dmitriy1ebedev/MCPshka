@@ -55,7 +55,8 @@ func observeModule(ctx context.Context, r *distributedci.Report) {
 				break
 			}
 			if m.State == "CODE_FAIL" {
-				r.State = "FAILED"
+				m.Failure = distributedci.LogFailure(s.Result.Output)
+				r.State, r.FailureExcerpt, r.Detail = "FAILED", distributedci.FailureExcerpt(m.Failure), m.FailureDetail()
 				r.Shards[i] = m
 				return
 			}
