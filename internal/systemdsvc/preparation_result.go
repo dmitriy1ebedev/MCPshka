@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,7 +32,11 @@ func (r PreparationResult) path() (string, error) {
 	}
 	if st, ok := info.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Geteuid() ||
 		!info.IsDir() || info.Mode().Perm() != 0700 {
-		return "", errors.New("unsafe preparation result directory")
+		uid := -1
+		if ok {
+			uid = int(st.Uid)
+		}
+		return "", fmt.Errorf("unsafe preparation result directory (mode %v uid %d, want drwx------ uid %d)", info.Mode(), uid, os.Geteuid())
 	}
 	return filepath.Join(r.Dir, r.Unit+".result.json"), nil
 }

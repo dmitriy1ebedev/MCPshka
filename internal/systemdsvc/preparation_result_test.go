@@ -2,12 +2,19 @@ package systemdsvc
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestPreparationResultResetsOnlyAfterReadingAndSaving(t *testing.T) {
-	r := PreparationResult{Dir: t.TempDir(), Unit: "mcpshka-integration-admin-" + strings.Repeat("a", 32)}
+	// CI runners hand out temp dirs with other modes (SourceCraft, 30.11).
+	dir := filepath.Join(t.TempDir(), "results")
+	if err := os.Mkdir(dir, 0700); err != nil || os.Chmod(dir, 0700) != nil {
+		t.Fatal(err)
+	}
+	r := PreparationResult{Dir: dir, Unit: "mcpshka-integration-admin-" + strings.Repeat("a", 32)}
 	read := false
 	resets := 0
 	want := `{"state":"FAILED","log_excerpt":"read from journal"}`
