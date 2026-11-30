@@ -7,6 +7,7 @@ import (
 	"mcpshka/internal/ownerweb"
 	"mcpshka/internal/runnerhub"
 	"os"
+	"strings"
 )
 
 func runnerJobEnv(mode string) map[string]string {
@@ -30,7 +31,10 @@ func wakeRunner(ctx context.Context, site string, argv []string) ([]byte, int, e
 	}
 	provider := gitprovider.CIProvider{Client: client, Repo: Root}
 	if err := provider.Probe(ctx); err != nil {
-		return wakeReport(site, "refused", "CI_CAPACITY_UNAVAILABLE")
+		// The class stays stable for callers; the detail says which check
+		// failed (quarantine, minutes, Actions disabled, auth) — 30.11 all
+		// three sites refused with nothing to act on.
+		return wakeReport(site, "refused", "CI_CAPACITY_UNAVAILABLE", err.Error())
 	}
 	return dispatchRunner(ctx, site, runnerhub.Default, client.DispatchRunner)
 }
@@ -54,11 +58,25 @@ func dispatchRunner(ctx context.Context, site string, hub *runnerhub.Hub,
 	return wakeReport(site, "accepted", "DISPATCH_ACCEPTED")
 }
 
-func wakeReport(site, state, reason string) ([]byte, int, error) {
-	out, err := json.Marshal(map[string]string{"schema": "mcpshka.runner-wake/v1", "site": site, "state": state, "reason": reason})
+func wakeReport(site, state, reason string, detail ...string) ([]byte, int, error) {
+	report := map[string]string{"schema": "mcpshka.runner-wake/v1", "site": site, "state": state, "reason": reason}
+	if len(detail) > 0 && detail[0] != "" {
+		report["detail"] = wakeDetail(detail[0])
+	}
+	out, err := json.Marshal(report)
 	code := 2
 	if state == "accepted" {
 		code = 0
 	}
 	return out, code, err
+}
+
+// wakeDetail keeps one bounded line of a probe error. Provider errors carry
+// HTTP status and route, never the token (it travels in a header).
+func wakeDetail(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200]) + "…"
+	}
+	return s
 }

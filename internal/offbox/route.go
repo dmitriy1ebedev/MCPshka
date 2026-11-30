@@ -96,8 +96,11 @@ func JobWaker(start func(site string) (string, error), jm LocalJobs) Waker {
 		if err != nil {
 			return err
 		}
-		var r struct{ State, Reason string }
+		var r struct{ State, Reason, Detail string }
 		if json.Unmarshal([]byte(strings.TrimSpace(out.Text)), &r) != nil || r.State != "accepted" {
+			if r.Detail != "" {
+				return fmt.Errorf("%s wake %s: %s (%s)", site, orDefault(r.State, "unreadable"), r.Reason, r.Detail)
+			}
 			return fmt.Errorf("%s wake %s: %s", site, orDefault(r.State, "unreadable"), r.Reason)
 		}
 		return nil
