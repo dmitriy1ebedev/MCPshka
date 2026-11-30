@@ -36,22 +36,22 @@ func TestSpecStaysOnItsSite(t *testing.T) {
 }
 
 func TestLocalHTTPRequiresExactConfiguredEndpoint(t *testing.T) {
-	t.Setenv("MCPSHKA_BROWSER_HTTP_ALLOWLIST", "192.168.0.173:8123")
+	t.Setenv("MCPSHKA_BROWSER_HTTP_ALLOWLIST", "192.168.77.10:8123")
 	for _, tc := range []struct {
 		url, site string
 		want      bool
 	}{
-		{"http://192.168.0.173:8123/lovelace", "192.168.0.173:8123", true},
-		{"http://192.168.0.173:8124/", "192.168.0.173:8123", false},
-		{"http://192.168.0.174:8123/", "192.168.0.174:8123", false},
+		{"http://192.168.77.10:8123/lovelace", "192.168.77.10:8123", true},
+		{"http://192.168.77.10:8124/", "192.168.77.10:8123", false},
+		{"http://192.168.77.11:8123/", "192.168.77.11:8123", false},
 		{"http://gitverse.ru/", "gitverse.ru", false},
-		{"http://user@192.168.0.173:8123/", "192.168.0.173:8123", false},
+		{"http://user@192.168.77.10:8123/", "192.168.77.10:8123", false},
 	} {
 		if got := OnSite(tc.url, tc.site); got != tc.want {
 			t.Errorf("%s: %v", tc.url, got)
 		}
 	}
-	spec := Spec{Site: "192.168.0.173:8123", Steps: []Step{{Action: "goto", URL: "http://192.168.0.173:8123/"}}}
+	spec := Spec{Site: "192.168.77.10:8123", Steps: []Step{{Action: "goto", URL: "http://192.168.77.10:8123/"}}}
 	if err := spec.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -66,14 +66,14 @@ func TestLocalHTTPRequiresExactConfiguredEndpoint(t *testing.T) {
 }
 
 func TestRedirectPolicyBeforeNetwork(t *testing.T) {
-	t.Setenv("MCPSHKA_BROWSER_HTTP_ALLOWLIST", "192.168.0.173:8123")
+	t.Setenv("MCPSHKA_BROWSER_HTTP_ALLOWLIST", "192.168.77.10:8123")
 	for _, tc := range []struct {
 		raw, site      string
 		document, want bool
 	}{
-		{"http://192.168.0.173:8123/", "gitverse.ru", true, false},
-		{"http://192.168.0.174:8123/", "192.168.0.173:8123", true, false},
-		{"http://192.168.0.173:8123/", "192.168.0.173:8123", true, true},
+		{"http://192.168.77.10:8123/", "gitverse.ru", true, false},
+		{"http://192.168.77.11:8123/", "192.168.77.10:8123", true, false},
+		{"http://192.168.77.10:8123/", "192.168.77.10:8123", true, true},
 		{"http://public.example/a.js", "public.example", false, false},
 		{"https://cdn.example/a.js", "gitverse.ru", false, true},
 	} {

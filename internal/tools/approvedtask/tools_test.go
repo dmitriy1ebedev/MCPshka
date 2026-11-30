@@ -19,7 +19,7 @@ func stubApprovedHost(t *testing.T, unit string, httpCode int, dialErr error) *i
 	return &calls
 }
 
-var noisePlan = rootbroker.ApprovedPlan{Units: []string{"go2rtc-ha-noise.service"}, Probe: "http://192.168.0.173:8795/activity"}
+var noisePlan = rootbroker.ApprovedPlan{Units: []string{"go2rtc-ha-noise.service"}, Probe: "http://192.168.77.10:8795/activity"}
 
 // 27.10 HA noise bridge: unit active, /activity 200, yet the task FAILED on
 // its own sandboxed urllib check. The host observation is evidence, but an
@@ -58,12 +58,12 @@ func TestViewApprovedSkipsHostChecksWhenNothingRan(t *testing.T) {
 // unreachable target is a HOLD before the approval is spent.
 func TestReachPreflightHoldsOnUnreachableTarget(t *testing.T) {
 	stubApprovedHost(t, "", 0, errors.New("connect: no route to host"))
-	err := reachPreflight(context.Background(), rootbroker.ApprovedPlan{Reach: []string{"192.168.0.146:9922"}})
-	if err == nil || !strings.Contains(err.Error(), "192.168.0.146:9922 unreachable") {
+	err := reachPreflight(context.Background(), rootbroker.ApprovedPlan{Reach: []string{"192.168.77.40:9922"}})
+	if err == nil || !strings.Contains(err.Error(), "192.168.77.40:9922 unreachable") {
 		t.Fatalf("%v", err)
 	}
 	stubApprovedHost(t, "", 0, nil)
-	if err := reachPreflight(context.Background(), rootbroker.ApprovedPlan{Reach: []string{"192.168.0.146:9922"}}); err != nil {
+	if err := reachPreflight(context.Background(), rootbroker.ApprovedPlan{Reach: []string{"192.168.77.40:9922"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := reachPreflight(context.Background(), rootbroker.ApprovedPlan{Reach: []string{"8.8.8.8:53"}}); err == nil {

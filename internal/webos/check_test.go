@@ -67,15 +67,15 @@ func TestConsumerRateCountsOnlyTheTV(t *testing.T) {
 	var sent atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := sent.Add(100000)
-		fmt.Fprintf(w, `{"consumers":[{"remote_addr":"192.168.0.146:5000","send":%d},{"remote_addr":"192.168.0.9:1","send":999999}]}`, n)
+		fmt.Fprintf(w, `{"consumers":[{"remote_addr":"192.168.77.40:5000","send":%d},{"remote_addr":"192.168.0.9:1","send":999999}]}`, n)
 	}))
 	defer srv.Close()
 	Go2RTC = srv.URL
-	rate, found, err := consumerRate(t.Context(), "pip", "192.168.0.146", 100*time.Millisecond)
+	rate, found, err := consumerRate(t.Context(), "pip", "192.168.77.40", 100*time.Millisecond)
 	if err != nil || !found || rate != 1000000 {
 		t.Fatalf("rate %d found %v err %v", rate, found, err)
 	}
-	if _, found, _ := consumerRate(t.Context(), "pip", "192.168.0.50", time.Millisecond); found {
+	if _, found, _ := consumerRate(t.Context(), "pip", "192.168.77.50", time.Millisecond); found {
 		t.Fatal("foreign consumer counted")
 	}
 }

@@ -27,7 +27,7 @@ func TestFilterRefusesSecretsAndRedactsLAN(t *testing.T) {
 			t.Fatalf("allowed secret %q", s)
 		}
 	}
-	v := Filter("Apple TV 192.168.0.236 58:d3:49:f2:c2:8c lost at 06:20, commit 13d787fb6a42e463a07a1fc1001aa63770a5bb12")
+	v := Filter("Apple TV 192.168.77.60 02:00:00:00:00:60 lost at 06:20, commit 13d787fb6a42e463a07a1fc1001aa63770a5bb12")
 	if !v.Allowed || strings.Contains(v.Text, "192.168") || strings.Contains(v.Text, "58:d3") || v.Redactions != 2 || !strings.Contains(v.Text, "13d787fb") {
 		t.Fatalf("redaction: %+v", v)
 	}
@@ -68,7 +68,7 @@ func TestAskCanaryRedactsAndJournals(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	got, err := g.Ask(context.Background(), "test", "sum up", "Apple TV 192.168.0.236 silent 06:20-06:52")
+	got, err := g.Ask(context.Background(), "test", "sum up", "Apple TV 192.168.77.60 silent 06:20-06:52")
 	if err != nil || got != "ok" || hits.Load() != 4 {
 		t.Fatalf("ask: %q %v", got, err)
 	}

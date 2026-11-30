@@ -8,7 +8,7 @@ func TestRequireLoopbackAddr(t *testing.T) {
 			t.Fatalf("loopback %q rejected: %v", addr, err)
 		}
 	}
-	for _, addr := range []string{"0.0.0.0:8765", ":8765", "192.168.0.173:8765"} {
+	for _, addr := range []string{"0.0.0.0:8765", ":8765", "192.168.77.10:8765"} {
 		if err := RequireLoopbackAddr(addr); err == nil {
 			t.Fatalf("non-loopback %q accepted", addr)
 		}

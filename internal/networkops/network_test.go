@@ -10,7 +10,7 @@ import (
 func TestSnapshotParsesBoundedSources(t *testing.T) {
 	run := func(ctx context.Context, path string, max int, args ...string) ([]byte, bool, error) {
 		if slices.Contains(args, "address") {
-			return []byte(`[{"ifindex":2,"ifname":"eth0","operstate":"UP","mtu":1500,"addr_info":[{"local":"192.168.0.173","prefixlen":24}]}]`), false, nil
+			return []byte(`[{"ifindex":2,"ifname":"eth0","operstate":"UP","mtu":1500,"addr_info":[{"local":"192.168.77.10","prefixlen":24}]}]`), false, nil
 		}
 		if slices.Contains(args, "route") {
 			return []byte(`[{"dst":"default","gateway":"192.168.0.1","dev":"eth0","metric":100},{"dst":"192.168.0.0/24","dev":"eth0"}]`), false, nil
@@ -30,7 +30,7 @@ func TestSnapshotParsesBoundedSources(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(out.Links) != 1 || out.Links[0].Addresses[0] != "192.168.0.173/24" {
+	if len(out.Links) != 1 || out.Links[0].Addresses[0] != "192.168.77.10/24" {
 		t.Fatalf("links=%+v", out.Links)
 	}
 	if len(out.Routes) != 2 || out.Routes[0].Gateway != "192.168.0.1" {
@@ -69,7 +69,7 @@ func TestVPNAwarenessFingerprintDigestAndConnectivity(t *testing.T) {
 			{Family: "ipv4", Destination: "default", Gateway: "192.168.0.1", Device: "eth0"},
 			{Family: "ipv6", Destination: "default", Gateway: "fe80::1", Device: "eth0"},
 		},
-		DNS: DNS{Nameservers: []string{"192.168.0.173"}},
+		DNS: DNS{Nameservers: []string{"192.168.77.10"}},
 	})
 	if snapshot.Fingerprint == "" || len(snapshot.VPNs) != 3 {
 		t.Fatalf("vpn/fingerprint=%+v %q", snapshot.VPNs, snapshot.Fingerprint)

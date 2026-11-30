@@ -20,7 +20,7 @@ func TestControlRouteObservedWithoutClaimingIndependentFailover(t *testing.T) {
 			if len(args) != 4 || args[0] != "-4" || args[1] != "route" || args[2] != "get" || args[3] != "104.18.1.1" {
 				t.Fatalf("unexpected route command %v", args)
 			}
-			return []byte("104.18.1.1 via 192.168.0.1 dev eth0 src 192.168.0.173 uid 1000"), false, nil
+			return []byte("104.18.1.1 via 192.168.0.1 dev eth0 src 192.168.77.10 uid 1000"), false, nil
 		}
 		return previousRun(ctx, executable, args...)
 	}
@@ -33,7 +33,7 @@ func TestControlRouteObservedWithoutClaimingIndependentFailover(t *testing.T) {
 	}
 	r := snap.ControlRoutes[0]
 	if r.Status != "OBSERVED" || r.Interface != "eth0" || r.Gateway != "192.168.0.1" ||
-		r.SourceIP != "192.168.0.173" || r.VerifiedIndependence {
+		r.SourceIP != "192.168.77.10" || r.VerifiedIndependence {
 		t.Fatalf("observed route promoted to failover proof: %+v", r)
 	}
 }

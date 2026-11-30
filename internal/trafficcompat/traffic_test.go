@@ -8,8 +8,8 @@ import (
 func TestParseTrafficRouteCompat(t *testing.T) {
 	plan, compat, err := Parse("mcpshka", []string{
 		"traffic-route", "start",
-		"--client", "192.168.0.146",
-		"--mac", "64:cb:e9:6f:a9:c4",
+		"--client", "192.168.77.40",
+		"--mac", "02:00:00:00:00:46",
 		"--duration", "300",
 		"--request-id", "youtube-20261007-1",
 	})
@@ -37,7 +37,7 @@ func TestParseTrafficRouteCompat(t *testing.T) {
 	}{
 		{"python3", []string{"traffic-route", "start"}, false},
 		{"mcpshka", []string{"version"}, false},
-		{"mcpshka", []string{"traffic-route", "start", "--client", "192.168.0.146"}, true},
+		{"mcpshka", []string{"traffic-route", "start", "--client", "192.168.77.40"}, true},
 		{"mcpshka", []string{"traffic-route", "report", "--run", "x", "--root", "/tmp"}, true},
 	} {
 		_, gotCompat, gotErr := Parse(tc.command, tc.args)

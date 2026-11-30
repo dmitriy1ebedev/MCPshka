@@ -20,7 +20,7 @@ func testControlService(t *testing.T) *Service {
 		case "/fake/systemctl":
 			return []byte(activeServices), false, nil
 		case "/fake/tailscale":
-			return []byte(`{"BackendState":"Running","TailscaleIPs":["100.89.153.22"],"Self":{"Online":true},"Peer":{"nodekey:test":{"HostName":"vps-canary","DNSName":"vps-canary.example.ts.net.","OS":"linux","TailscaleIPs":["100.64.0.10","fd7a:115c:a1e0::10"],"Online":true,"Active":true,"ExitNode":true},"nodekey:infra":{"HostName":"funnel-ingress-node","TailscaleIPs":["fd7a:115c:a1e0::1"],"Online":true}}}`), false, nil
+			return []byte(`{"BackendState":"Running","TailscaleIPs":["100.77.0.10"],"Self":{"Online":true},"Peer":{"nodekey:test":{"HostName":"vps-canary","DNSName":"vps-canary.example.ts.net.","OS":"linux","TailscaleIPs":["100.64.0.10","fd7a:115c:a1e0::10"],"Online":true,"Active":true,"ExitNode":true},"nodekey:infra":{"HostName":"funnel-ingress-node","TailscaleIPs":["fd7a:115c:a1e0::1"],"Online":true}}}`), false, nil
 		default:
 			return nil, false, errors.New("unexpected command")
 		}
@@ -36,7 +36,7 @@ func testControlService(t *testing.T) *Service {
 		}
 	}
 	s := newService(run, probe, func() ([]string, error) {
-		return []string{"192.168.0.173"}, nil
+		return []string{"192.168.77.10"}, nil
 	}, "/fake/systemctl", "/fake/tailscale")
 	s.rollback = func() bool { return true }
 	return s

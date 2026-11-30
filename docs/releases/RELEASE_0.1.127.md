@@ -37,5 +37,5 @@ loaded/active. Task submission requires an already loaded owner session; an abse
 session is not resumed or replaced by another writer.
 
 DNS observation only: dnscrypt-proxy active; dnsmasq fails to bind
-192.168.0.174:53 (address in use). No DNS/network configuration or services changed.
+192.168.77.11:53 (address in use). No DNS/network configuration or services changed.
 These observations are evidence, not acceptance of P4/P12 or a new OOB path.

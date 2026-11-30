@@ -16,7 +16,7 @@ Existing host configuration contains a `gdrive` rclone remote and three root-aut
 
 The fixture was encrypted to the three already authorized administrator public keys; no new private key or password was created. Decryption used the existing server identity by file reference, with no key material printed. Private keys are not uploaded. Future recovery must retain a decrypt-capable private identity independently of this host; possession of an SSH authorization alone does not prove long-term key retention.
 
-Drive folder: https://drive.google.com/drive/folders/1dmGZnMvzAWIfOmBeYmOHq6-CmWb67wUg . Private encrypted test fixture: https://drive.google.com/file/d/1XKSj6VL1XBCAu-o2_-NkDbJMUKQ40Od9/view . Size: 12,720 bytes. This is a small test fixture, not a complete production-state backup.
+Drive folder: https://drive.google.com/drive/folders/0000000000000000000000000000000ex . Private encrypted test fixture: https://drive.google.com/file/d/1XKSj6VL1XBCAu-o2_-NkDbJMUKQ40Od9/view . Size: 12,720 bytes. This is a small test fixture, not a complete production-state backup.
 
 The existing rclone shared-client profile receives HTTP 403 on root/name listing. Supplying the verified folder ID enabled upload; `rclone backend copyid` with the observed file ID enabled download without name listing. The connected Google Drive connector independently confirmed the file exists and is not shared. Downloaded ciphertext matched the upload's SHA-256; decrypted database matched the source; clean restoration reproduced all nine original files exactly. No duplicate retry uploads were made.
 

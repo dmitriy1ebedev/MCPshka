@@ -16,7 +16,7 @@ import (
 
 func TestDiagTrafficValidation(t *testing.T) {
 	ok := [][]string{
-		{"start", "--client", "192.168.0.146", "--mac", "64:cb:e9:6f:a9:c4", "--duration", "300", "--root", RunsRoot},
+		{"start", "--client", "192.168.77.40", "--mac", "02:00:00:00:00:46", "--duration", "300", "--root", RunsRoot},
 		{"status", "--run", "20261007T200000Z-deadbeef", "--root", RunsRoot, "--json"},
 		{"report", "--run", "20261007T200000Z-deadbeef", "--root", RunsRoot, "--json"},
 		{"stop", "--run", "20261007T200000Z-deadbeef", "--root", RunsRoot, "--json"},
@@ -27,14 +27,14 @@ func TestDiagTrafficValidation(t *testing.T) {
 		}
 	}
 	bad := [][]string{
-		{"start", "--client", "8.8.8.8", "--mac", "64:cb:e9:6f:a9:c4", "--duration", "300", "--root", RunsRoot},
-		{"start", "--client", "192.168.0.146", "--mac", "00:00:00:00:00:00", "--duration", "300", "--root", RunsRoot},
-		{"start", "--client", "192.168.0.146", "--mac", "64:cb:e9:6f:a9:c4", "--duration", "301", "--root", RunsRoot},
+		{"start", "--client", "8.8.8.8", "--mac", "02:00:00:00:00:46", "--duration", "300", "--root", RunsRoot},
+		{"start", "--client", "192.168.77.40", "--mac", "00:00:00:00:00:00", "--duration", "300", "--root", RunsRoot},
+		{"start", "--client", "192.168.77.40", "--mac", "02:00:00:00:00:46", "--duration", "301", "--root", RunsRoot},
 		{"stop", "--run", "../escape", "--root", RunsRoot, "--json"},
-		{"start", "--client", "192.168.0.146", "--mac", "64:cb:e9:6f:a9:c4", "--duration", "300", "--root", "/tmp"},
+		{"start", "--client", "192.168.77.40", "--mac", "02:00:00:00:00:46", "--duration", "300", "--root", "/tmp"},
 		{"status", "--run", "../escape", "--root", RunsRoot, "--json"},
 		{"report", "--run", "good-run", "--root", "/tmp", "--json"},
-		{"start", "--client", "192.168.0.146"},
+		{"start", "--client", "192.168.77.40"},
 	}
 	for _, args := range bad {
 		if err := Validate(args); err == nil {
@@ -54,7 +54,7 @@ func testRun(t *testing.T) runDir {
 }
 
 func TestARPAndIPv6Identity(t *testing.T) {
-	const client = "192.168.0.50"
+	const client = "192.168.77.50"
 	const mac = "aa:bb:cc:dd:ee:ff"
 	raw := "IP address HW type Flags HW address Mask Device\n" +
 		client + " 0x1 0x0 00:00:00:00:00:00 * eth0\n" +
@@ -71,17 +71,17 @@ func TestARPAndIPv6Identity(t *testing.T) {
 
 func TestReportKeepsIPv4IPv6QUICAndMarks(t *testing.T) {
 	d := testRun(t)
-	text := "2026-11-26 00:00:00 eth0 In IP 192.168.0.50.53000 > 192.168.0.1.53: UDP, 10 A? Example.org.\n" +
+	text := "2026-11-26 00:00:00 eth0 In IP 192.168.77.50.53000 > 192.168.0.1.53: UDP, 10 A? Example.org.\n" +
 		"2026-11-26 00:00:01 wg0 Out x ethertype IPv6 (0x86dd), length 100:\n" +
 		"    2001:db8::2.50000 > 2001:db8::9.443: UDP, length 80\n" +
 		"2026-11-26 00:00:02 eth0 In IP 192.168.0.60.53000 > 192.168.0.1.53: UDP, 10 A? unrelated.org.\n"
 	if err := d.writeFile("pcap_text_0.txt", []byte(text)); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.writeFile("conntrack.events.log", []byte("src=192.168.0.50 mark=0x10\n")); err != nil {
+	if err := d.writeFile("conntrack.events.log", []byte("src=192.168.77.50 mark=0x10\n")); err != nil {
 		t.Fatal(err)
 	}
-	r := d.summarize(netip.MustParseAddr("192.168.0.50"), []netip.Addr{netip.MustParseAddr("2001:db8::2")}, []pcapFile{})
+	r := d.summarize(netip.MustParseAddr("192.168.77.50"), []netip.Addr{netip.MustParseAddr("2001:db8::2")}, []pcapFile{})
 	if r.Packets != 2 || r.IPv4Packets != 1 || r.IPv6Packets != 1 || r.QUIC != 1 ||
 		!slices.Equal(r.Interfaces, []count{{"eth0", 1}, {"wg0", 1}}) ||
 		!slices.Equal(r.DNS, []count{{"example.org", 1}}) || !slices.Equal(r.Marks, []count{{"0x10", 1}}) {

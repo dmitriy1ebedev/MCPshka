@@ -89,7 +89,7 @@ func TestEvaluateTailscaleSSH(t *testing.T) {
 	}
 	cases := map[string]sshEvidence{
 		"no listener":       {SelfIPs: self, OnlinePeers: peers, Sockets: socks[1:], RulesOK: true},
-		"lan-only listener": {SelfIPs: self, OnlinePeers: peers, Sockets: append([]tcpSocket{{Local: net.ParseIP("192.168.0.173"), LocalPort: 22, State: tcpListen}}, socks[1:]...), RulesOK: true},
+		"lan-only listener": {SelfIPs: self, OnlinePeers: peers, Sockets: append([]tcpSocket{{Local: net.ParseIP("192.168.77.10"), LocalPort: 22, State: tcpListen}}, socks[1:]...), RulesOK: true},
 		"peer offline":      {SelfIPs: self, OnlinePeers: map[string]bool{}, Sockets: socks, RulesOK: true},
 		"non-tailnet peer":  {SelfIPs: self, OnlinePeers: map[string]bool{"192.168.0.5": true}, Sockets: []tcpSocket{socks[0], {Local: self[0], Remote: net.ParseIP("192.168.0.5"), LocalPort: 22, State: tcpEstablished}}, RulesOK: true},
 		"rules wrong":       {SelfIPs: self, OnlinePeers: peers, Sockets: socks, RulesReason: "fwmark rule 5210 precedes tailscale rule 5245"},

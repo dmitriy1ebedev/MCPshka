@@ -4,12 +4,12 @@
 entry in `/etc/mcpshka/mcpshka.env`, loaded by the MCPshka service:
 
 ```text
-MCPSHKA_BROWSER_HTTP_ALLOWLIST=192.168.0.173:8123
+MCPSHKA_BROWSER_HTTP_ALLOWLIST=192.168.77.10:8123
 ```
 
 The default allowlist is empty. Entries are comma-separated literal private or
 loopback IP addresses with an exact port; public IPs and DNS names cannot enable
-HTTP. The tool's `site` is the same endpoint (`192.168.0.173:8123`). Redirects and
+HTTP. The tool's `site` is the same endpoint (`192.168.77.10:8123`). Redirects and
 page requests are checked before sending. A run cannot supply its own allowlist.
 Changes to the service environment take effect on its next approved restart.
 

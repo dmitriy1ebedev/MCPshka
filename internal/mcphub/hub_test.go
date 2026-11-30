@@ -163,7 +163,7 @@ func TestGuardHostSecretsAndRedact(t *testing.T) {
 }
 
 func TestPublicOnly(t *testing.T) {
-	for _, ip := range []string{"127.0.0.1", "192.168.0.173", "10.1.2.3", "100.108.44.203", "169.254.1.1", "::1", "fd00::1", "0.0.0.0"} {
+	for _, ip := range []string{"127.0.0.1", "192.168.77.10", "10.1.2.3", "100.108.44.203", "169.254.1.1", "::1", "fd00::1", "0.0.0.0"} {
 		if Public(net.ParseIP(ip)) {
 			t.Fatal("private allowed", ip)
 		}

@@ -73,7 +73,7 @@ func TestApprovedEffectSeparatesNothingRanFromUnknown(t *testing.T) {
 
 func TestApprovedChecksArePinnedAndBounded(t *testing.T) {
 	ok := ApprovedPlan{Executable: "/usr/bin/true", Workdir: "/", TimeoutSec: 30,
-		Units: []string{"go2rtc-ha-noise.service"}, Probe: "http://192.168.0.173:8795/activity", Reach: []string{"192.168.0.146:9922", "127.0.0.1:8123"}}
+		Units: []string{"go2rtc-ha-noise.service"}, Probe: "http://192.168.77.10:8795/activity", Reach: []string{"192.168.77.40:9922", "127.0.0.1:8123"}}
 	if err := validateApproved(ok); err != nil {
 		t.Fatal(err)
 	}
@@ -89,10 +89,10 @@ func TestApprovedChecksArePinnedAndBounded(t *testing.T) {
 		},
 		"public reach":    func(p *ApprovedPlan) { p.Reach = []string{"8.8.8.8:53"} },
 		"hostname reach":  func(p *ApprovedPlan) { p.Reach = []string{"tv.local:9922"} },
-		"no port":         func(p *ApprovedPlan) { p.Reach = []string{"192.168.0.146"} },
-		"https probe":     func(p *ApprovedPlan) { p.Probe = "https://192.168.0.173:8795/" },
-		"probe user":      func(p *ApprovedPlan) { p.Probe = "http://u:p@192.168.0.173:8795/" },
-		"probe no port":   func(p *ApprovedPlan) { p.Probe = "http://192.168.0.173/activity" },
+		"no port":         func(p *ApprovedPlan) { p.Reach = []string{"192.168.77.40"} },
+		"https probe":     func(p *ApprovedPlan) { p.Probe = "https://192.168.77.10:8795/" },
+		"probe user":      func(p *ApprovedPlan) { p.Probe = "http://u:p@192.168.77.10:8795/" },
+		"probe no port":   func(p *ApprovedPlan) { p.Probe = "http://192.168.77.10/activity" },
 		"probe public ip": func(p *ApprovedPlan) { p.Probe = "http://1.1.1.1:80/" },
 	}
 	for name, mutate := range bad {
@@ -104,7 +104,7 @@ func TestApprovedChecksArePinnedAndBounded(t *testing.T) {
 	}
 	h := approvedHash(ok)
 	s := approvedPurpose(ok, h)
-	for _, want := range []string{"go2rtc-ha-noise.service", "192.168.0.146:9922", "http://192.168.0.173:8795/activity"} {
+	for _, want := range []string{"go2rtc-ha-noise.service", "192.168.77.40:9922", "http://192.168.77.10:8795/activity"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("approval page lacks %q: %s", want, s)
 		}

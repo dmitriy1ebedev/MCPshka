@@ -42,7 +42,7 @@ func TestPlanFromAnyIPKAndConfirm(t *testing.T) {
 	repo := t.TempDir()
 	os.MkdirAll(filepath.Join(repo, "webos"), 0o755)
 	fakeIPK(t, filepath.Join(repo, "go2rtc-webos-pip.ipk"), "com.go2rtc.pip", "0.2.1")
-	p, want, err := Plan(repo, "192.168.0.146", "go2rtc-webos-pip.ipk")
+	p, want, err := Plan(repo, "192.168.77.40", "go2rtc-webos-pip.ipk")
 	if err != nil {
 		t.Skip(err) // host without /usr/bin/python3
 	}
@@ -52,10 +52,10 @@ func TestPlanFromAnyIPKAndConfirm(t *testing.T) {
 	if strings.ContainsAny(p.Args[2], "\n") {
 		t.Fatal("inline code must be one line")
 	}
-	if len(p.Reach) != 1 || p.Reach[0] != "192.168.0.146:9922" {
+	if len(p.Reach) != 1 || p.Reach[0] != "192.168.77.40:9922" {
 		t.Fatalf("Developer Mode must be a reach preflight before the approval is spent: %v", p.Reach)
 	}
-	for _, bad := range [][2]string{{"192.168.0.999", "go2rtc-webos-pip.ipk"}, {"192.168.0.146", "../x.ipk"}, {"192.168.0.146", "x.tar"}} {
+	for _, bad := range [][2]string{{"192.168.0.999", "go2rtc-webos-pip.ipk"}, {"192.168.77.40", "../x.ipk"}, {"192.168.77.40", "x.tar"}} {
 		if _, _, err := Plan(repo, bad[0], bad[1]); err == nil {
 			t.Fatalf("accepted %v", bad)
 		}
@@ -106,17 +106,17 @@ func TestPlanFromPinnedExportDowngradeAndReceipt(t *testing.T) {
 	pkg := filepath.Join(store, "out", "app-0.1.0.ipk")
 	os.MkdirAll(filepath.Dir(pkg), 0o700)
 	fakeIPK(t, pkg, "com.go2rtc.pip", "0.1.0")
-	p, want, err := PlanFrom(repo, "192.168.0.146", "out/app-0.1.0.ipk", pkg, true)
+	p, want, err := PlanFrom(repo, "192.168.77.40", "out/app-0.1.0.ipk", pkg, true)
 	if err != nil {
 		t.Skip(err) // host without /usr/bin/python3
 	}
 	if !p.AllowDowngrade || p.TargetVersion != "0.1.0" || !strings.Contains(strings.Join(p.Environment(), "\n"), "MCPSHKA_ALLOW_DOWNGRADE=0.1.0") || p.Inputs[1] != pkg || p.Args[7] != "0.1.0" || p.Args[5] != pkg {
 		t.Fatalf("export and downgrade must be pinned in the approved plan: %+v", p)
 	}
-	if p, _, _ := PlanFrom(repo, "192.168.0.146", "out/app-0.1.0.ipk", pkg, false); p.Args[7] != "" {
+	if p, _, _ := PlanFrom(repo, "192.168.77.40", "out/app-0.1.0.ipk", pkg, false); p.Args[7] != "" {
 		t.Fatal("downgrade allowed without the owner's flag")
 	}
-	if _, _, err := PlanFrom(repo, "192.168.0.146", "out/other.ipk", pkg, false); err == nil {
+	if _, _, err := PlanFrom(repo, "192.168.77.40", "out/other.ipk", pkg, false); err == nil {
 		t.Fatal("file of another name accepted")
 	}
 	for _, arg := range p.Args {

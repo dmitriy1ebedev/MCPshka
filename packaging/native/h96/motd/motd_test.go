@@ -77,6 +77,8 @@ func refresh(t *testing.T, dashboard string, limit time.Duration, env ...string)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The host's mcpshka adds a live «RDC сутки» line; fixtures stay six lines.
+	env = append([]string{"ROUTER_MOTD_MCPSHKA=/bin/false"}, env...)
 	env = append(env, "ROUTER_MOTD_DASHBOARD="+dashboard, "ROUTER_MOTD_SNAPSHOT="+snap, "ROUTER_MOTD_RENDER="+render)
 	run(t, limit, env, "bash", "router-motd-refresh", "--force")
 	out, err := os.ReadFile(snap + ".plain")

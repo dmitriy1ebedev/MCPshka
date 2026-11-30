@@ -27,7 +27,7 @@ func TestOneScreenIndicatorsAndCleanLinks(t *testing.T) {
 	if _, ok := Clean("javascript:alert(1)"); ok {
 		t.Fatal("non-http link accepted")
 	}
-	links := BuildLinks("armbian.tail346625.ts.net")
+	links := BuildLinks("armbian.example.ts.net")
 	if len(links) != 2 || links[0].Mode != "PUBLIC" || !strings.HasPrefix(links[1].URL, "https://armbian.") {
 		t.Fatalf("links: %+v", links)
 	}
