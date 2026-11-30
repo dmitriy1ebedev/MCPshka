@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"mcpshka/internal/gomodcache"
 )
 
 // Item is one cleanable place.
@@ -48,8 +50,7 @@ var (
 	// JournalKeep is what the journal keeps after vacuum.
 	JournalKeep int64 = 200 << 20
 
-	goProcs = map[string]bool{"go": true, "compile": true, "link": true, "vet": true, "asm": true, "cgo": true}
-	sizeRE  = regexp.MustCompile(`([\d.]+)\s*([kKMGT]?i?B)`)
+	sizeRE = regexp.MustCompile(`([\d.]+)\s*([kKMGT]?i?B)`)
 )
 
 func dirSize(root string) int64 {
@@ -67,15 +68,8 @@ func dirSize(root string) int64 {
 
 // goBusy names a running Go toolchain process, if any.
 func goBusy() string {
-	entries, _ := os.ReadDir(ProcRoot)
-	for _, e := range entries {
-		if _, err := strconv.Atoi(e.Name()); err != nil {
-			continue
-		}
-		comm, err := os.ReadFile(filepath.Join(ProcRoot, e.Name(), "comm"))
-		if err == nil && goProcs[strings.TrimSpace(string(comm))] {
-			return "идёт сборка или тест Go (процесс " + strings.TrimSpace(string(comm)) + ") — позже"
-		}
+	if name := gomodcache.ActiveGoProcess(ProcRoot); name != "" {
+		return "идёт сборка или тест Go (процесс " + name + ") — позже"
 	}
 	return ""
 }

@@ -11,6 +11,7 @@ import (
 func TestMinimalEnvModuleCache(t *testing.T) {
 	local := t.TempDir()
 	for home, want := range map[string]string{
+		"/var/lib/mcpshka/home":       "/var/lib/mcpshka/go/pkg/mod",
 		"/var/lib/mcpshka/jobs/.home": "/var/lib/mcpshka/go/pkg/mod",
 		local:                         filepath.Join(local, ".cache", "go-mod"),
 	} {
