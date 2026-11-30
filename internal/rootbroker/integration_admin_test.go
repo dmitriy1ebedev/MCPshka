@@ -109,7 +109,7 @@ func TestIntegrationAdminUnitsKeepFixedBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	text = strings.Join(approve, "\n")
-	if !strings.Contains(text, "--wait") || strings.Contains(text, "--no-block") || strings.Contains(text, executor.ModuleCacheRoot) || !strings.Contains(text, "integration-approve\n"+owner+"\n") {
+	if !strings.Contains(text, "--wait") || !strings.Contains(text, "--collect") || strings.Contains(text, "--no-block") || strings.Contains(text, executor.ModuleCacheRoot) || !strings.Contains(text, "integration-approve\n"+owner+"\n") {
 		t.Fatal("approval unit boundaries changed", text)
 	}
 }
