@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+
+	"mcpshka/internal/ciscratch"
 )
 
 // CISnapshot keeps public Git objects isolated from the canonical repository.
@@ -19,6 +21,7 @@ type CISnapshot struct {
 	Dir, Tree    string
 	gitDir       string
 	scratch      string
+	lock         *os.File
 	verifiedTree string
 }
 
@@ -35,7 +38,7 @@ func StageCI(ctx context.Context, repo, commit string, rules []Rule) (*CISnapsho
 	if syscall.Statfs(scratchRoot, &fs) != nil || fs.Bavail*uint64(fs.Bsize) < max(uint64(3<<30), fs.Blocks*uint64(fs.Bsize)/10)+(128<<20) {
 		return nil, errors.New("open core scratch disk reserve unavailable")
 	}
-	scratch, err := os.MkdirTemp(scratchRoot, "mcpshka-open-ci-")
+	scratch, err := os.MkdirTemp(scratchRoot, ciscratch.Prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -47,6 +50,12 @@ func StageCI(ctx context.Context, repo, commit string, rules []Rule) (*CISnapsho
 			s.Close()
 		}
 	}()
+	if scratchRoot == ciscratch.Root {
+		s.lock, err = ciscratch.Lock(scratch, syscall.LOCK_SH)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if !sha40.MatchString(commit) {
 		return nil, ErrBlocked
 	}
@@ -85,7 +94,12 @@ func StageCI(ctx context.Context, repo, commit string, rules []Rule) (*CISnapsho
 	return s, nil
 }
 
-func (s *CISnapshot) Close() { _ = os.RemoveAll(s.scratch) }
+func (s *CISnapshot) Close() {
+	_ = os.RemoveAll(s.scratch)
+	if s.lock != nil {
+		_ = s.lock.Close()
+	}
+}
 
 func (s *CISnapshot) verifyTree(ctx context.Context) error {
 	raw, err := gitOut(ctx, s.gitDir, "ls-tree", "-rz", s.Tree)

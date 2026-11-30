@@ -43,15 +43,8 @@ func Remove(ctx context.Context, path string) error {
 	if st.Mode()&os.ModeSymlink != 0 {
 		return failure.NewHold(failure.PolicyDenied, "CLEANUP_SYMLINK_FORBIDDEN", "cleanup.removeCleanupPath", "cleanup target is a symlink", nil)
 	}
-	mounts, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
+	if err := protectMounts(path); err != nil {
 		return err
-	}
-	for _, line := range strings.Split(string(mounts), "\n") {
-		f := strings.Fields(line)
-		if len(f) > 4 && (f[4] == path || strings.HasPrefix(f[4], path+"/")) {
-			return failure.NewHold(failure.PolicyDenied, "CLEANUP_MOUNT_PROTECTED", "cleanup.removeCleanupPath", "cleanup target contains a mounted filesystem", nil)
-		}
 	}
 	paths := []string{}
 	more := false
@@ -117,4 +110,18 @@ func contextError(ctx context.Context, site string, started time.Time) error {
 		budget = max(time.Duration(0), deadline.Sub(started))
 	}
 	return failure.Context(ctx, site, budget, ctx.Err())
+}
+
+func protectMounts(path string) error {
+	mounts, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(string(mounts), "\n") {
+		f := strings.Fields(line)
+		if len(f) > 4 && (f[4] == path || strings.HasPrefix(f[4], path+"/")) {
+			return failure.NewHold(failure.PolicyDenied, "CLEANUP_MOUNT_PROTECTED", "cleanup.removeCleanupPath", "cleanup target contains a mounted filesystem", nil)
+		}
+	}
+	return nil
 }

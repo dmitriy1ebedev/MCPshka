@@ -42,6 +42,8 @@ type ReleaseCleanupItem struct {
 	orphanRoot string
 	authority  string
 	uid        uint32
+	ciScratch  bool
+	legacyProc string
 }
 type ReleaseCleanupPlan struct {
 	StorageState     string               `json:"storage_state,omitempty"`
@@ -52,6 +54,7 @@ type ReleaseCleanupPlan struct {
 	NextRun          string               `json:"next_run,omitempty"`
 	CapturedAt       time.Time            `json:"captured_at"`
 	Current          string               `json:"current"`
+	KeepVersions     int                  `json:"keep_versions"`
 	Rollback         string               `json:"rollback"`
 	Items            []ReleaseCleanupItem `json:"items"`
 	Deleted          int                  `json:"deleted"`
@@ -71,13 +74,15 @@ type cleanupHistory struct {
 	Times        map[string]time.Time `json:"times"`
 }
 
+const defaultKeepVersions = 3
+
 const cleanupHistoryKey = "executor/cleanup/history.json"
 
 var cleanupVersion = regexp.MustCompile(`^0\.[0-9]{1,4}\.[0-9]{1,6}$`)
 var cleanupBinary = regexp.MustCompile(`^mcpshka(?:-broker)?-(0\.[0-9]{1,4}\.[0-9]{1,6})(?:\.[0-9a-f]{12})?(?:\.candidate)?(?:\.ci-receipt\.json|\.release-plan\.json|\.manifest\.json|\.deploy-request(?:\.json)?)?$`)
 
 // Maintain regenerates and applies a plan under the shared deployment lock.
-func Maintain(ctx context.Context, db *statestore.DB, layout Layout, apply, binOnly bool) (ReleaseCleanupPlan, error) {
+func Maintain(ctx context.Context, db *statestore.DB, layout Layout, apply bool) (ReleaseCleanupPlan, error) {
 	var plan ReleaseCleanupPlan
 	c := newCleaner(db)
 	err := candidateimage.WithDeploymentLock(ctx, func() error {
@@ -87,21 +92,11 @@ func Maintain(ctx context.Context, db *statestore.DB, layout Layout, apply, binO
 		if err != nil {
 			return err
 		}
-		if binOnly {
-			items := plan.Items[:0]
-			for _, item := range plan.Items {
-				if filepath.Dir(item.Path) == layout.Bin {
-					items = append(items, item)
-				}
-			}
-			plan.Items = items
-		}
 		for i, item := range plan.Items {
 			if item.Action != "delete" {
 				continue
 			}
-			// Versioned bin artifacts are regular files; tree maintenance keeps
-			// its existing bounded traversal and is outside the release report.
+			// Count individual files without an unbounded preview walk of trees.
 			if info, e := os.Lstat(item.Path); e == nil && info.Mode().IsRegular() {
 				plan.Items[i].Bytes = info.Size()
 			}
@@ -118,7 +113,7 @@ func Maintain(ctx context.Context, db *statestore.DB, layout Layout, apply, binO
 		if err := c.db.Put(cleanupHistoryKey, raw); err != nil {
 			return err
 		}
-		return c.applyReleaseCleanupPlan(ctx, &plan, binOnly)
+		return c.applyReleaseCleanupPlan(ctx, &plan)
 	})
 	if ctx.Err() != nil {
 		plan.partial(ctx.Err().Error())
@@ -138,7 +133,7 @@ func (p *ReleaseCleanupPlan) partial(reason string) {
 	p.State, p.Reason, p.NextRun = "PARTIAL", reason, "next hourly host cleanup run"
 }
 
-func (c *cleaner) applyReleaseCleanupPlan(ctx context.Context, plan *ReleaseCleanupPlan, binOnly bool) error {
+func (c *cleaner) applyReleaseCleanupPlan(ctx context.Context, plan *ReleaseCleanupPlan) error {
 	plan.State, plan.Remaining = "COMPLETE", 0
 	for _, item := range plan.Items {
 		if item.Action == "delete" {
@@ -177,7 +172,7 @@ func (c *cleaner) applyReleaseCleanupPlan(ctx context.Context, plan *ReleaseClea
 		plan.Remaining--
 		plan.Deleted++
 		plan.DeletedBytes += item.Bytes
-		if !binOnly && plan.Deleted >= 8 {
+		if plan.Deleted >= 8 {
 			for _, pending := range plan.Items[index+1:] {
 				if pending.Action == "delete" {
 					plan.partial("per-run deletion limit reached")
@@ -345,12 +340,9 @@ func (c *cleaner) planReleaseCleanup(ctx context.Context, layout Layout) (Releas
 	plan.Current, plan.Rollback = current.Version, current.CurrentVersion
 	retain := layout.KeepVersions
 	if retain == 0 {
-		retain = history.KeepVersions
+		retain = max(history.KeepVersions, defaultKeepVersions)
 	}
-	if retain == 0 {
-		retain = 2
-	}
-	history.KeepVersions = retain
+	plan.KeepVersions, history.KeepVersions = retain, retain
 	obsolete := ObsoleteVersions(upgrades, plan.Current, plan.Rollback, retain)
 	// Preserve installation knowledge when obsolete journals and plans go away.
 	installed := history.Images
@@ -499,6 +491,7 @@ func (c *cleaner) planReleaseCleanup(ctx context.Context, layout Layout) (Releas
 	for _, build := range builds {
 		if keep[build.Permit] && (!appliedTrees[build.Tree] || !installed[build.Image]) {
 			protectedImages[build.Image] = true
+			retainedImages[build.Image] = true
 		}
 	}
 
@@ -519,9 +512,15 @@ func (c *cleaner) planReleaseCleanup(ctx context.Context, layout Layout) (Releas
 		}
 		id = strings.TrimSuffix(id, ".lock")
 		if snapshot, ok := snapshots[id]; ok {
-			item.permit = &snapshot
+			item.permit, item.authority, item.uid = &snapshot, layout.Authority, layout.UID
 		}
 		plan.Items = append(plan.Items, item)
+	}
+	if err := planLegacyModules(ctx, &plan, layout.LegacyModuleRoots, layout.CandidateUID, "/proc"); err != nil {
+		return plan, err
+	}
+	if err := planCIScratch(ctx, &plan, layout.CIScratch, layout.UID); err != nil {
+		return plan, err
 	}
 	for _, dir := range []string{"release-artifacts", "workspaces"} {
 		parent := filepath.Join(layout.Authority, dir)
@@ -533,10 +532,10 @@ func (c *cleaner) planReleaseCleanup(ctx context.Context, layout Layout) (Releas
 			id := f.Name()
 			s, known := snapshots[id]
 			path := filepath.Join(parent, id)
-			safe := known && s.State == "FENCED" && !keep[id]
+			safe := known && s.State == "FENCED" && !keep[id] && lockAvailable(layout, id)
 			reason := "only fenced permits outside current, rollback and uninstalled release dependencies"
 			if !known {
-				safe = c.orphanCleanupSafe(ctx, layout, id, path, protectedTrees, protectedImages, installed, current)
+				safe = c.orphanCleanupSafe(ctx, layout, id, path, protectedTrees, retainedImages, installed, current)
 				reason = "orphan retained: age, lock or release evidence not eligible"
 				if safe {
 					reason = "orphan older than 24h with free lock, outside protected releases; evidence retained"
@@ -565,7 +564,7 @@ func (c *cleaner) planReleaseCleanup(ctx context.Context, layout Layout) (Releas
 				}
 				item := &plan.Items[len(plan.Items)-1]
 				if known {
-					item.permit = &s
+					item.permit, item.authority, item.uid = &s, layout.Authority, layout.UID
 				} else if safe {
 					item.orphanID, item.orphanRoot, item.authority, item.uid = id, path, layout.Authority, layout.UID
 				}
@@ -615,7 +614,7 @@ func (c *cleaner) planReleaseCleanup(ctx context.Context, layout Layout) (Releas
 			add(path, true, "obsolete completed release plan; history persisted")
 		}
 	}
-	if err := c.planPermitRemainders(ctx, &plan, layout, snapshots, keep, protectedTrees, protectedImages, installed, current, add); err != nil {
+	if err := c.planPermitRemainders(ctx, &plan, layout, snapshots, protectedTrees, retainedImages, installed, current, add); err != nil {
 		return plan, err
 	}
 	parts, e := os.ReadDir(layout.Parts)

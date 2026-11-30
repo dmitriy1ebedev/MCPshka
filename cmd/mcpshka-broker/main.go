@@ -120,12 +120,16 @@ func main() {
 		}
 		os.Stdout.Write(raw)
 	case "release-cleanup-worker":
-		if os.Geteuid() != 0 || len(os.Args) != 4 || (os.Args[2] != "apply" && os.Args[2] != "dry-run") {
+		if os.Geteuid() != 0 || (len(os.Args) < 3 || len(os.Args) > 4) || (os.Args[2] != "apply" && os.Args[2] != "dry-run") {
 			os.Exit(2)
 		}
-		keep, err := strconv.Atoi(os.Args[3])
-		if err != nil {
-			os.Exit(2)
+		var keep int
+		if len(os.Args) == 4 {
+			n, err := strconv.Atoi(os.Args[3])
+			if err != nil || n < 1 || n > 100 {
+				os.Exit(2)
+			}
+			keep = n
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
@@ -133,12 +137,23 @@ func main() {
 		state := "SUCCEEDED"
 		if err != nil {
 			state = "HELD"
+		} else if plan.State == "PARTIAL" {
+			state = plan.State
 		}
 		report := map[string]any{"state": state, "dry_run": plan.DryRun,
-			"current": plan.Current, "rollback": plan.Rollback, "keep": keep,
+			"current": plan.Current, "rollback": plan.Rollback, "keep": plan.KeepVersions, "remaining": plan.Remaining,
 			"deleted": plan.Deleted, "deleted_bytes": plan.DeletedBytes,
 			"would_delete": plan.WouldDelete, "would_delete_bytes": plan.WouldDeleteBytes,
 			"skipped": plan.Skipped}
+		if plan.DryRun {
+			legacy := []executor.ReleaseCleanupItem{}
+			for _, item := range plan.Items {
+				if strings.HasSuffix(item.Path, "/go-mod") || strings.HasSuffix(item.Path, "/gomod-lane") {
+					legacy = append(legacy, item)
+				}
+			}
+			report["legacy_go_caches"] = legacy
+		}
 		json.NewEncoder(os.Stderr).Encode(report)
 		json.NewEncoder(os.Stdout).Encode(report)
 		if err != nil {

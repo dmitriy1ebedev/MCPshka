@@ -448,7 +448,8 @@ func MinimalEnv(home string) []string {
 	}
 	cache := filepath.Join(home, ".cache")
 	modCache := filepath.Join(cache, "go-mod")
-	if filepath.Clean(home) == gomodcache.JobHome {
+	switch filepath.Clean(home) {
+	case gomodcache.JobHome, "/var/lib/mcpshka/home":
 		modCache = gomodcache.JobRoot
 	}
 	return []string{

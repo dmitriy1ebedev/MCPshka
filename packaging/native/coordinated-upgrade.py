@@ -627,7 +627,7 @@ def explicit_rollback():
         os.close(fd)
 
 
-def retain_after_success(result, keep_gates=6, keep_versions=2, dry_run=False):
+def retain_after_success(result, keep_gates=6, keep_versions=None, dry_run=False):
     if result.get("state") != "SUCCEEDED":
         return result
     # Called after upgrade() releases both locks. Each fixed worker rechecks
@@ -637,9 +637,10 @@ def retain_after_success(result, keep_gates=6, keep_versions=2, dry_run=False):
              "--version", result["version"], "--keep", str(keep_gates))
     if dry_run:
         gates += ("--dry-run",)
-    commands = (("gates", gates),
-                ("bin", (str(TARGETS[1]), "release-cleanup-worker",
-                         "dry-run" if dry_run else "apply", str(keep_versions))))
+    release = (str(TARGETS[1]), "release-cleanup-worker", "dry-run" if dry_run else "apply")
+    if keep_versions is not None:
+        release += (str(keep_versions),)
+    commands = (("gates", gates), ("bin", release))
     for name, args in commands:
         try:
             completed = subprocess.run(args, stdin=subprocess.DEVNULL,
@@ -687,7 +688,7 @@ if __name__=="__main__":
     a.add_argument("--status",action="store_true")
     a.add_argument("--rollback",action="store_true")
     ap.add_argument("--keep-gates", type=int, default=6)
-    ap.add_argument("--keep-versions", type=int, default=2)
+    ap.add_argument("--keep-versions", type=int)
     ap.add_argument("--retention-dry-run", action="store_true")
     ap.add_argument("--plan-sha256", default="", help="Pinned plan digest for Face ID broker invocation")
     ap.add_argument("--session-id", default="")
@@ -695,7 +696,7 @@ if __name__=="__main__":
     ap.add_argument("--generation", type=int, default=0)
     ap.add_argument("--version", required=True, help="Exact reviewed 0.1.N release version")
     args=ap.parse_args()
-    if not 1 <= args.keep_gates <= 100 or not 1 <= args.keep_versions <= 100:
+    if not 1 <= args.keep_gates <= 100 or (args.keep_versions is not None and not 1 <= args.keep_versions <= 100):
         ap.error("retention counts must be 1..100")
     if not re.fullmatch(r"0\.[0-9]{1,3}\.[0-9]{1,6}", args.version):
         ap.error("invalid version")
