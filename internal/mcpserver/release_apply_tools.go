@@ -13,6 +13,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/authn"
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/gitprovider"
 	"mcpshka/internal/releaseapplystatus"
 	"mcpshka/internal/releasequeue"
 	"mcpshka/internal/statestore"
@@ -102,6 +103,11 @@ func registerReleaseApplyTools(r *toolRegistry, db *statestore.DB) {
 			q, err := runIdempotent(r.store, in.IdempotencyKey, "release_queue", in, func() (releasequeue.View, error) {
 				return releasequeue.Mutate(db, identity, releasequeue.Input{Action: in.Action, Version: in.Version, Branch: in.Branch, Commit: in.Commit, StoreID: in.StoreID, ShipItem: in.ShipItem, Evidence: in.Evidence, IdempotencyKey: in.IdempotencyKey}, time.Now().UTC())
 			})
+			if in.Action == "cancel" && err == nil && q.Stage == "CANCELLED" { // 30.11: its sealed test must not keep the H96 queue
+				_, _ = runAdminSession[map[string]any](ctx, "abort-tests", in.SessionID, owner, q.Commit)
+				sweep, stop := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+				go func() { defer stop(); _, _ = gitprovider.CancelCommit(sweep, "/root/repos/mcpshka", q.Commit) }()
+			}
 			return nil, ReleaseApplyOutput{Version: in.Version, Commit: q.Commit, State: q.Stage, Queue: &q}, err
 		}
 		out, err := runIdempotent(r.store, in.IdempotencyKey, "release_apply", in, func() (ReleaseApplyOutput, error) {

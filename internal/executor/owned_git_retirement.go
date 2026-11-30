@@ -66,7 +66,7 @@ func RetireOwnedGitBranch(ctx context.Context, id string) (GitBranchRetirement, 
 						if l.State != "FENCED" || (SystemdFence{}).VerifyStopped(ctx, l.ID, *l.Identity) != nil {
 							return ErrHold
 						}
-						return c.candidateOwnerStopped(ctx, CandidateOwner{a.TestPin, a.LaunchID, a.Request.Commit}, SystemdFence{})
+						return c.candidateOwnerStopped(ctx, CandidateOwner{Pin: a.TestPin, LaunchID: a.LaunchID, PermitCommit: a.Request.Commit}, SystemdFence{})
 					}
 					var err error
 					result, err = c.retireOwnedGitBranchFiles(ctx, ProtectedRepositoryRoot, 0, a, runtime.Claim.Generation, SystemdFence{}, proof, nil)

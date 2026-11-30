@@ -38,6 +38,12 @@ func pruneCIJournals(ctx context.Context, root string, now time.Time, prune func
 			continue
 		}
 		for _, record := range records {
+			if strings.HasSuffix(record.Name(), ".stuck") {
+				if info, err := record.Info(); err == nil && now.Sub(info.ModTime()) > 72*time.Hour {
+					_ = os.Remove(filepath.Join(location, record.Name()))
+				}
+				continue
+			}
 			site, shard, ok := strings.Cut(record.Name(), "-")
 			if _, known := publicCI[Site(site)]; !ok || !known || len(shard) != 1 || shard[0] < '0' || shard[0] > '3' || !record.Type().IsRegular() {
 				continue

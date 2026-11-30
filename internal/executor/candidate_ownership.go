@@ -48,7 +48,7 @@ func PublishCandidateImage(ctx context.Context, id string, pin Pin, source *os.F
 	if err != nil || s.Result == nil {
 		return CandidateOwnership{}, ErrHold
 	}
-	owner := CandidateOwner{pin, s.Result.LaunchID, m.Source.Commit}
+	owner := CandidateOwner{Pin: pin, LaunchID: s.Result.LaunchID, PermitCommit: m.Source.Commit}
 	var born CandidateOwnership
 	err = candidateimage.WithStoreLock(ctx, CandidateArtifactRoot, 0, func() error {
 		return c.WithPermitLock(ctx, pin, func() error {

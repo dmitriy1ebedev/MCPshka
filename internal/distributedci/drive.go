@@ -15,6 +15,12 @@ type Provider interface {
 	Start(context.Context, Plan, int) error
 }
 
+// StuckReporter is told once a shard of a site is stuck or broken by its
+// environment: it cancels that run there and quarantines the site.
+type StuckReporter interface {
+	Stuck(ctx context.Context, p Plan, shard int, reason string)
+}
+
 // Drive observes every site before selecting winners: a red package cannot
 // be hidden by a later green retry. Only infrastructure failures fail over.
 func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, start bool) Report {
@@ -50,6 +56,11 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 			}
 			if o.State == "QUEUED" && available[site.Name()] == nil {
 				o.State = "INFRA_FAIL"
+			}
+			if o.State == "INFRA_FAIL" && start {
+				if s, ok := site.(StuckReporter); ok {
+					s.Stuck(ctx, p, n, fmt.Sprintf("shard %d stuck or broken by the site (%.0f s)", n, o.Seconds))
+				}
 			}
 			observed[site.Name()][n] = o
 			r.Attempts = append(r.Attempts, o)

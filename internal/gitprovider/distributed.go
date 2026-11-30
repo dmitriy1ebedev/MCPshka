@@ -178,6 +178,11 @@ func (c *Client) ciJSON(ctx context.Context, method, path string, payload, out a
 }
 func (p *CIProvider) Probe(ctx context.Context) error {
 	c := p.Client
+	if p.public {
+		if err := quarantined(p.Name(), time.Now()); err != nil {
+			return err
+		}
+	}
 	if c.site == SourceCraft {
 		_, e := c.ciRequest(ctx, "GET", p.route()+"/cicd/runs?page_size=1", nil)
 		return e

@@ -14,8 +14,17 @@ import (
 )
 
 func runDistributed(ctx context.Context, mode, commit string) ([]byte, int, error) {
+	if mode == "cancel" { // a commit nobody waits for: its site runs and refs go
+		done, err := gitprovider.CancelCommit(ctx, Root, commit)
+		b, _ := json.Marshal(map[string]any{"state": "CANCELLED", "cancelled": done})
+		if err != nil {
+			b, _ = json.Marshal(map[string]any{"state": "PARTIAL", "cancelled": done, "detail": err.Error()})
+			return b, 1, nil
+		}
+		return b, 0, nil
+	}
 	if mode != "plan" && mode != "publish" && mode != "status" {
-		return nil, 2, errors.New("distributed mode must be plan, publish or status")
+		return nil, 2, errors.New("distributed mode must be plan, publish, status or cancel")
 	}
 	var p distributedci.Plan
 	var s *opencore.CISnapshot

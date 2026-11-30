@@ -25,7 +25,7 @@ func ApproveCandidateCopy(ctx context.Context, permit, approval, candidate, name
 	if err != nil || s.Result == nil {
 		return CandidateCopyApproval{}, ErrHold
 	}
-	owner := CandidateOwner{m.Pin, s.Result.LaunchID, m.Source.Commit}
+	owner := CandidateOwner{Pin: m.Pin, LaunchID: s.Result.LaunchID, PermitCommit: m.Source.Commit}
 	var result CandidateCopyApproval
 	err = c.WithPermitLock(ctx, m.Pin, func() error {
 		var err error
