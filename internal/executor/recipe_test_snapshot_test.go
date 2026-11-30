@@ -326,7 +326,9 @@ func testSharedModuleMount(t *testing.T, args []string, base, cache string) {
 		s := string(out)
 		if strings.Contains(s, "No permissions to create a new namespace") ||
 			strings.Contains(s, "Creating new namespace failed: Operation not permitted") ||
-			strings.Contains(s, "Can't open source /usr: Function not implemented") {
+			strings.Contains(s, "Can't open source /usr: Function not implemented") ||
+			// CI runners keep Go outside the sandbox binds (/opt/hostedtoolcache).
+			strings.Contains(s, "go: not found") {
 			t.Skipf("test environment blocks bubblewrap setup: %s", s)
 		}
 		t.Fatalf("shared read-only cache probe: %v %s", err, s)
