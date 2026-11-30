@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -45,7 +46,23 @@ type Fix struct {
 	Mode     string     `json:"mode"`
 	Quorum   bool       `json:"quorum"`
 	At       time.Time  `json:"at"`
+	// Attempts counts model tries; records before 0.19.10 read as one.
+	Attempts int `json:"attempts,omitempty"`
 }
+
+// Blocked cards are retried: a sticky "blocked" froze 22 cards for weeks
+// although the model-edit repair that would have saved them shipped (MCP-239).
+const (
+	retryBlockedAfter = 72 * time.Hour
+	maxAttempts       = 3
+)
+
+func attempts(f Fix) int { return max(f.Attempts, 1) }
+
+func retryable(f Fix, now time.Time) bool {
+	return f.State == "blocked" && attempts(f) < maxAttempts && now.Sub(f.At) >= retryBlockedAfter
+}
+
 type Conveyor struct {
 	Dir     string
 	Invoke  func(context.Context, string, map[string]any) (any, error)
@@ -168,7 +185,9 @@ func (c *Conveyor) run(ctx context.Context, mode string, observe func(Fix, Fix),
 		if len(only) > 0 && !only[summary.ID] {
 			continue
 		}
-		if prev, ok := known[summary.ID]; ok {
+		prev, ok := known[summary.ID]
+		retry := ok && retryable(prev, now)
+		if ok && !retry {
 			before := prev
 			if prev.State == "testing" {
 				token, e := os.ReadFile(filepath.Join(c.Dir, prev.Card+".lease-token"))
@@ -195,7 +214,12 @@ func (c *Conveyor) run(ctx context.Context, mode string, observe func(Fix, Fix),
 			continue
 		}
 		paths := codePath.FindAllString(card.Body, -1)
-		f := Fix{Project: project, Root: root, Card: card.ID, Branch: "fix/" + strings.ToLower(card.ID), State: "preparing", Mode: mode, At: now}
+		f := Fix{Project: project, Root: root, Card: card.ID, Branch: "fix/" + strings.ToLower(card.ID), State: "preparing", Mode: mode, At: now, Attempts: 1}
+		if retry {
+			// A fresh branch: the blocked try may have left its worktree.
+			f.Attempts = attempts(prev) + 1
+			f.Branch += "-" + strconv.Itoa(f.Attempts)
+		}
 		if err := c.save(f); err != nil {
 			return out, err
 		}

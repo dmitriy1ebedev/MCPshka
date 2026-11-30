@@ -176,3 +176,20 @@ func TestConveyorDayBusyAutoAndForeignScope(t *testing.T) {
 		t.Fatal("automatic merge bypasses morning review")
 	}
 }
+
+func TestBlockedFixRetriesAfterCooldownAndCapsAttempts(t *testing.T) {
+	now := time.Date(2026, 11, 30, 23, 0, 0, 0, time.UTC)
+	old := Fix{State: "blocked", At: now.Add(-11 * 24 * time.Hour)}
+	if !retryable(old, now) || attempts(old) != 1 {
+		t.Fatal("a pre-0.19.10 blocked record must retry")
+	}
+	if retryable(Fix{State: "blocked", At: now.Add(-time.Hour)}, now) {
+		t.Fatal("retried inside the cooldown")
+	}
+	if retryable(Fix{State: "blocked", At: old.At, Attempts: maxAttempts}, now) {
+		t.Fatal("retried past the attempt cap")
+	}
+	if retryable(Fix{State: "green", At: old.At}, now) {
+		t.Fatal("only blocked fixes retry")
+	}
+}
