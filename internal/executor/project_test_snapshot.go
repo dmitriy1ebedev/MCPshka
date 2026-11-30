@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"mcpshka/internal/failure"
-	"mcpshka/internal/snapshotfiles"
 	"os"
 	"os/exec"
 	"os/user"
@@ -19,16 +17,13 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/failure"
+	"mcpshka/internal/permitrecord"
+	"mcpshka/internal/snapshotfiles"
 )
 
-type SourceSnapshot struct {
-	Repo          string `json:"repo"`
-	Commit        string `json:"commit"`
-	Package       string `json:"package"`
-	Digest        string `json:"digest"`
-	Tree          string `json:"tree,omitempty"`
-	ReleaseDigest string `json:"release_digest,omitempty"`
-}
+type SourceSnapshot = permitrecord.SourceSnapshot
 
 var commitPattern = regexp.MustCompile("^[0-9a-f]{40}$")
 var packageSnapshotPattern = regexp.MustCompile("^internal/[a-z][a-z0-9]*$")

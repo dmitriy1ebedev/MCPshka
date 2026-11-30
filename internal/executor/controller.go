@@ -7,56 +7,35 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"mcpshka/internal/failure"
-	"mcpshka/internal/heavyqueue"
-	"mcpshka/internal/statestore"
-	"mcpshka/internal/unitfence"
 	"os"
 	"regexp"
 	"time"
+
+	"mcpshka/internal/failure"
+	"mcpshka/internal/heavyqueue"
+	"mcpshka/internal/permitrecord"
+	"mcpshka/internal/statestore"
+	"mcpshka/internal/unitfence"
 )
 
 var ErrHold = failure.ErrHold
 var idPattern = regexp.MustCompile("^[0-9a-f]{32}$")
 
-type Pin struct {
-	PermitID    string `json:"permit_id"`
-	LeaseID     string `json:"lease_id"`
-	Generation  uint64 `json:"generation"`
-	ExecutionID string `json:"execution_id"`
-}
-type Identity = unitfence.Identity
-type Launch struct {
-	ID          string    `json:"id"`
-	State       string    `json:"state"`
-	Identity    *Identity `json:"identity,omitempty"`
-	FenceReason string    `json:"fence_reason,omitempty"`
-	ReservedAt  time.Time `json:"reserved_at,omitempty"`
-}
-type Snapshot struct {
-	Queue      *heavyqueue.Status `json:"queue,omitempty"`
-	CreatedAt  time.Time          `json:"created_at,omitempty"`
-	NextAction string             `json:"next_action,omitempty"`
-	Pin        Pin                `json:"pin"`
-	Revision   uint64             `json:"revision"`
-	State      string             `json:"state"`
-	Launches   []Launch           `json:"launches"`
-	Result     *ExecutionResult   `json:"result,omitempty"`
-	Source     *SourceSnapshot    `json:"source,omitempty"`
-}
+type Pin = permitrecord.Pin
+type Identity = permitrecord.Identity
+type Launch = permitrecord.Launch
+type Snapshot = permitrecord.Snapshot
 type Controller struct {
 	db        *statestore.DB
 	authority bool
 }
 
 func New(db *statestore.DB) *Controller { return &Controller{db: db} }
-func validPin(p Pin) bool {
-	return idPattern.MatchString(p.PermitID) && idPattern.MatchString(p.LeaseID) && p.Generation > 0 && idPattern.MatchString(p.ExecutionID)
-}
+func validPin(p Pin) bool               { return permitrecord.ValidPin(p) }
 func generationKey(p Pin) string {
 	return fmt.Sprintf("executor/generations/%s-%d.json", p.LeaseID, p.Generation)
 }
-func key(p Pin) string { return "executor/permits/" + p.PermitID + ".json" }
+func key(p Pin) string { return permitrecord.Key(p) }
 func (c *Controller) Create(p Pin) error {
 	if c.db == nil || !validPin(p) {
 		return Hold(failure.PolicyDenied, "PERMIT_INPUT_INVALID", "controller.Create", "database or permit pin invalid", nil)

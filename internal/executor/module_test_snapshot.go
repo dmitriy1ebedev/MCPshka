@@ -5,16 +5,18 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io/fs"
-	"mcpshka/internal/distributedci"
-	"mcpshka/internal/failure"
-	"mcpshka/internal/gomodcache"
-	"mcpshka/internal/snapshotfiles"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/distributedci"
+	"mcpshka/internal/failure"
+	"mcpshka/internal/gomodcache"
+	"mcpshka/internal/releasecleanup"
+	"mcpshka/internal/snapshotfiles"
 )
 
 // The whole-module profile is the integration test gate: `go test ./...` over
@@ -22,7 +24,7 @@ import (
 // read-only module cache. Missing modules are never fetched.
 const (
 	moduleTestPackage = "module:all"
-	ModuleTestPurpose = "project-module-test-v1"
+	ModuleTestPurpose = releasecleanup.ModuleTestPurpose
 	ModuleTestProfile = "module-test-v1"
 	// Root's Go module cache, populated only by root builds verified against
 	// the checksum database. The prepare and worker units bind it read-only.

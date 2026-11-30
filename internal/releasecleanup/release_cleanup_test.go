@@ -1,4 +1,4 @@
-package executor
+package releasecleanup
 
 import (
 	"context"
@@ -6,9 +6,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"mcpshka/internal/releasecleanup"
-	"mcpshka/internal/releaseprep"
-	"mcpshka/internal/statestore"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,6 +13,10 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"mcpshka/internal/permitrecord"
+	"mcpshka/internal/releaseprep"
+	"mcpshka/internal/statestore"
 )
 
 // Exercise the real planner and descriptor-relative deletion against a private
@@ -26,8 +27,8 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := New(db)
-	layout := cleanupLayout{bin: filepath.Join(base, "bin"), home: base, authority: filepath.Join(base, "authority"), parts: filepath.Join(base, "parts"), installed: filepath.Join(base, "installed"), installedBroker: filepath.Join(base, "broker-installed"), uid: uint32(os.Geteuid())}
+	c := newCleaner(db)
+	layout := Layout{Bin: filepath.Join(base, "bin"), Home: base, Authority: filepath.Join(base, "authority"), Parts: filepath.Join(base, "parts"), Installed: filepath.Join(base, "installed"), InstalledBroker: filepath.Join(base, "broker-installed"), UID: uint32(os.Geteuid())}
 	write := func(path string, raw []byte) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -45,8 +46,8 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 		return raw
 	}
 	hash := func(raw string) string { sum := sha256.Sum256([]byte(raw)); return hex.EncodeToString(sum[:]) }
-	write(layout.installed, []byte("image3"))
-	write(layout.installedBroker, []byte("broker3"))
+	write(layout.Installed, []byte("image3"))
+	write(layout.InstalledBroker, []byte("broker3"))
 	manifests := map[string]Manifest{}
 	for i := 1; i <= 4; i++ {
 		id := strings.Repeat(strconv.Itoa(i), 32)
@@ -56,17 +57,17 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 			imageName = "image0"
 		}
 		commit := strings.Repeat(strconv.Itoa(i), 40)
-		pin := Pin{PermitID: id, LeaseID: strings.Repeat("a", 32), Generation: uint64(i), ExecutionID: strings.Repeat("b", 32)}
-		snapshot := Snapshot{Pin: pin, Revision: 1, State: "FENCED"}
-		if err := db.Put(key(pin), marshal(snapshot)); err != nil {
+		pin := permitrecord.Pin{PermitID: id, LeaseID: strings.Repeat("a", 32), Generation: uint64(i), ExecutionID: strings.Repeat("b", 32)}
+		snapshot := permitrecord.Snapshot{Pin: pin, Revision: 1, State: "FENCED"}
+		if err := db.Put(permitrecord.Key(pin), marshal(snapshot)); err != nil {
 			t.Fatal(err)
 		}
-		manifests[id] = Manifest{Pin: pin, Purpose: LocalReleasePurpose, Source: &SourceSnapshot{Commit: commit, Tree: commit}}
-		write(filepath.Join(layout.authority, "workspaces", id, "source"), []byte("sealed source"))
-		write(filepath.Join(layout.authority, "release-artifacts", id, "controller"), []byte(imageName))
-		scratch := filepath.Join(layout.authority, "scratch", id)
+		manifests[id] = Manifest{Pin: pin, Purpose: LocalReleasePurpose, Source: &permitrecord.SourceSnapshot{Commit: commit, Tree: commit}}
+		write(filepath.Join(layout.Authority, "workspaces", id, "source"), []byte("sealed source"))
+		write(filepath.Join(layout.Authority, "release-artifacts", id, "controller"), []byte(imageName))
+		scratch := filepath.Join(layout.Authority, "scratch", id)
 		write(filepath.Join(scratch, "go-cache", ".hidden", "scratch"), []byte("scratch"))
-		lock := filepath.Join(layout.authority, id+".lock")
+		lock := filepath.Join(layout.Authority, id+".lock")
 		write(lock, nil)
 		old := time.Now().Add(-25 * time.Hour)
 		for _, path := range []string{scratch, lock} {
@@ -74,47 +75,47 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		write(filepath.Join(layout.authority, "release-artifacts", id, "receipt.json"), marshal(releaseprep.LocalReceipt{BuildPermit: id, SourceSHA: commit, BinarySHA: hash(imageName), BrokerSHA: hash("broker" + strconv.Itoa(i))}))
+		write(filepath.Join(layout.Authority, "release-artifacts", id, "receipt.json"), marshal(releaseprep.LocalReceipt{BuildPermit: id, SourceSHA: commit, BinarySHA: hash(imageName), BrokerSHA: hash("broker" + strconv.Itoa(i))}))
 		version := "0.1." + strconv.Itoa(i)
-		write(filepath.Join(layout.bin, "mcpshka-"+version+".candidate"), []byte(imageName))
-		write(filepath.Join(layout.bin, "mcpshka-broker-"+version+".candidate"), []byte("broker3"))
+		write(filepath.Join(layout.Bin, "mcpshka-"+version+".candidate"), []byte(imageName))
+		write(filepath.Join(layout.Bin, "mcpshka-broker-"+version+".candidate"), []byte("broker3"))
 		for _, suffix := range []string{".ci-receipt.json", ".release-plan.json", ".manifest.json", ".deploy-request.json", ".deploy-request"} {
-			write(filepath.Join(layout.bin, "mcpshka-"+version+".candidate"+suffix), []byte("{}"))
+			write(filepath.Join(layout.Bin, "mcpshka-"+version+".candidate"+suffix), []byte("{}"))
 		}
-		write(filepath.Join(layout.home, "mcpshka-upgrade-"+version, "helper"), []byte("helper"))
+		write(filepath.Join(layout.Home, "mcpshka-upgrade-"+version, "helper"), []byte("helper"))
 		if i <= 3 {
 			operation := strings.Repeat(strconv.Itoa(i), 32)
-			write(filepath.Join(layout.bin, "mcpshka-coordinated-release-"+version+".json"), marshal(cleanupUpgrade{Tree: commit, Version: version, CurrentVersion: "0.1." + strconv.Itoa(i-1), Operation: operation, Image: hash("image" + strconv.Itoa(i)), Previous: hash("image" + strconv.Itoa(i-1)), Broker: hash("broker" + strconv.Itoa(i)), PreviousBroker: hash("broker" + strconv.Itoa(i-1))}))
-			write(filepath.Join(layout.authority, "coordinated-upgrades", operation, "controller.previous"), []byte("image"+strconv.Itoa(i-1)))
-			write(filepath.Join(layout.authority, "coordinated-upgrades", operation, "broker.previous"), []byte("broker"+strconv.Itoa(i-1)))
-			event := filepath.Join(layout.authority, "coordinated-upgrades", operation, "100-SUCCEEDED.json")
+			write(filepath.Join(layout.Bin, "mcpshka-coordinated-release-"+version+".json"), marshal(Upgrade{Tree: commit, Version: version, CurrentVersion: "0.1." + strconv.Itoa(i-1), Operation: operation, Image: hash("image" + strconv.Itoa(i)), Previous: hash("image" + strconv.Itoa(i-1)), Broker: hash("broker" + strconv.Itoa(i)), PreviousBroker: hash("broker" + strconv.Itoa(i-1))}))
+			write(filepath.Join(layout.Authority, "coordinated-upgrades", operation, "controller.previous"), []byte("image"+strconv.Itoa(i-1)))
+			write(filepath.Join(layout.Authority, "coordinated-upgrades", operation, "broker.previous"), []byte("broker"+strconv.Itoa(i-1)))
+			event := filepath.Join(layout.Authority, "coordinated-upgrades", operation, "100-SUCCEEDED.json")
 			write(event, []byte(`{"state":"SUCCEEDED"}`))
 			past := time.Now().Add(-time.Duration(4-i) * time.Hour)
 			if err := os.Chtimes(event, past, past); err != nil {
 				t.Fatal(err)
 			}
 		}
-		write(filepath.Join(layout.parts, id+"-controller.part"), []byte("partial"))
+		write(filepath.Join(layout.Parts, id+"-controller.part"), []byte("partial"))
 	}
-	unexpectedPart := filepath.Join(layout.parts, strings.Repeat("1", 32)+"-unexpected.part", "user-data")
-	unexpectedPlan := filepath.Join(layout.bin, "mcpshka-0.1.1.release-plan.json", "user-data")
+	unexpectedPart := filepath.Join(layout.Parts, strings.Repeat("1", 32)+"-unexpected.part", "user-data")
+	unexpectedPlan := filepath.Join(layout.Bin, "mcpshka-0.1.1.release-plan.json", "user-data")
 	write(unexpectedPart, []byte("not a transfer file"))
 	write(unexpectedPlan, []byte("not a plan file"))
 	evidenceID := strings.Repeat("5", 32)
 	buildID := strings.Repeat("4", 32)
-	pin := Pin{PermitID: evidenceID, LeaseID: strings.Repeat("a", 32), Generation: 5, ExecutionID: strings.Repeat("b", 32)}
-	if err := db.Put(key(pin), marshal(Snapshot{Pin: pin, Revision: 1, State: "FENCED"})); err != nil {
+	pin := permitrecord.Pin{PermitID: evidenceID, LeaseID: strings.Repeat("a", 32), Generation: 5, ExecutionID: strings.Repeat("b", 32)}
+	if err := db.Put(permitrecord.Key(pin), marshal(permitrecord.Snapshot{Pin: pin, Revision: 1, State: "FENCED"})); err != nil {
 		t.Fatal(err)
 	}
-	manifests[evidenceID] = Manifest{Pin: pin, Purpose: CIEvidencePurpose, Source: &SourceSnapshot{Commit: strings.Repeat("4", 40)}}
-	evidence := filepath.Join(layout.authority, "workspaces", evidenceID, "evidence.json")
+	manifests[evidenceID] = Manifest{Pin: pin, Purpose: CIEvidencePurpose, Source: &permitrecord.SourceSnapshot{Commit: strings.Repeat("4", 40)}}
+	evidence := filepath.Join(layout.Authority, "workspaces", evidenceID, "evidence.json")
 	write(evidence, []byte("GitVerse evidence for uninstalled release"))
 	legacyID := strings.Repeat("6", 32)
-	legacyPin := Pin{PermitID: legacyID, LeaseID: strings.Repeat("a", 32), Generation: 6, ExecutionID: strings.Repeat("b", 32)}
-	if err := db.Put(key(legacyPin), marshal(Snapshot{Pin: legacyPin, Revision: 1, State: "FENCED"})); err != nil {
+	legacyPin := permitrecord.Pin{PermitID: legacyID, LeaseID: strings.Repeat("a", 32), Generation: 6, ExecutionID: strings.Repeat("b", 32)}
+	if err := db.Put(permitrecord.Key(legacyPin), marshal(permitrecord.Snapshot{Pin: legacyPin, Revision: 1, State: "FENCED"})); err != nil {
 		t.Fatal(err)
 	}
-	legacyWorkspace := filepath.Join(layout.authority, "workspaces", legacyID, "unknown")
+	legacyWorkspace := filepath.Join(layout.Authority, "workspaces", legacyID, "unknown")
 	write(legacyWorkspace, []byte("unclassified administrative permit"))
 	orphanEvidence := ""
 	for i := 7; i <= 8; i++ {
@@ -123,27 +124,27 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 		if i == 8 {
 			source = strings.Repeat("1", 40)
 		}
-		pin := Pin{PermitID: id, LeaseID: strings.Repeat("a", 32), Generation: uint64(i), ExecutionID: strings.Repeat("b", 32)}
-		if err := db.Put(key(pin), marshal(Snapshot{Pin: pin, Revision: 1, State: "FENCED"})); err != nil {
+		pin := permitrecord.Pin{PermitID: id, LeaseID: strings.Repeat("a", 32), Generation: uint64(i), ExecutionID: strings.Repeat("b", 32)}
+		if err := db.Put(permitrecord.Key(pin), marshal(permitrecord.Snapshot{Pin: pin, Revision: 1, State: "FENCED"})); err != nil {
 			t.Fatal(err)
 		}
-		manifests[id] = Manifest{Pin: pin, Purpose: CIEvidencePurpose, Source: &SourceSnapshot{Commit: source, Tree: source}}
-		path := filepath.Join(layout.authority, "workspaces", id, "evidence.json")
+		manifests[id] = Manifest{Pin: pin, Purpose: CIEvidencePurpose, Source: &permitrecord.SourceSnapshot{Commit: source, Tree: source}}
+		path := filepath.Join(layout.Authority, "workspaces", id, "evidence.json")
 		write(path, []byte("CI sealed before build"))
 		if i == 7 {
 			orphanEvidence = path
 		}
 	}
 	// A plan staged by the service user before 0.1.149 (here: a second hard
-	// link, rejected by the same localRead check) must not stop the sweep
+	// link, rejected by the same releaseprep.ReadLocalFile check) must not stop the sweep
 	// (BUG-20261024-89).
-	legacyPlan := filepath.Join(layout.bin, "mcpshka-coordinated-release-0.1.0.json")
+	legacyPlan := filepath.Join(layout.Bin, "mcpshka-coordinated-release-0.1.0.json")
 	write(legacyPlan, []byte(`{"version":"0.1.0"}`))
 	if err := os.Link(legacyPlan, filepath.Join(base, "legacy-plan-link")); err != nil {
 		t.Fatal(err)
 	}
 	manifestCalls := 0
-	layout.manifest = func(id string) (Manifest, error) {
+	layout.ReadManifest = func(id string) (Manifest, error) {
 		manifestCalls++
 		m, ok := manifests[id]
 		if !ok {
@@ -156,10 +157,10 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 		paths := map[string]bool{}
 		for i := 10; i < 24; i++ {
 			id := fmt.Sprintf("%032x", i)
-			path := filepath.Join(layout.authority, "workspaces", id)
+			path := filepath.Join(layout.Authority, "workspaces", id)
 			write(filepath.Join(path, "source"), []byte("orphan"))
-			manifests[id] = Manifest{Pin: Pin{PermitID: id}}
-			write(filepath.Join(layout.authority, id+".manifest.json"), marshal(manifests[id]))
+			manifests[id] = Manifest{Pin: permitrecord.Pin{PermitID: id}}
+			write(filepath.Join(layout.Authority, id+".manifest.json"), marshal(manifests[id]))
 			if err := os.Chtimes(path, old, old); err != nil {
 				t.Fatal(err)
 			}
@@ -170,7 +171,7 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 				}
 			}
 			if i == 21 {
-				f, err := os.OpenFile(filepath.Join(layout.authority, id+".lock"), os.O_CREATE|os.O_RDWR, 0600)
+				f, err := os.OpenFile(filepath.Join(layout.Authority, id+".lock"), os.O_CREATE|os.O_RDWR, 0600)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -180,7 +181,7 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 				}
 			}
 			if i >= 22 { // Current and rollback source, despite missing permit.
-				manifests[id] = Manifest{Source: &SourceSnapshot{Tree: strings.Repeat(strconv.Itoa(i-20), 40)}}
+				manifests[id] = Manifest{Source: &permitrecord.SourceSnapshot{Tree: strings.Repeat(strconv.Itoa(i-20), 40)}}
 			}
 		}
 		for pass := 0; pass < 2; pass++ {
@@ -213,14 +214,14 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 			if os.IsNotExist(err) != removed {
 				t.Fatal(path, err)
 			}
-			if _, err := os.Stat(filepath.Join(layout.authority, filepath.Base(path)+".manifest.json")); err != nil {
+			if _, err := os.Stat(filepath.Join(layout.Authority, filepath.Base(path)+".manifest.json")); err != nil {
 				t.Fatal(err)
 			}
 		}
 	})
 	t.Run("orphan artifacts retain receipt and finish", func(t *testing.T) {
 		id := strings.Repeat("c", 32)
-		path := filepath.Join(layout.authority, "release-artifacts", id)
+		path := filepath.Join(layout.Authority, "release-artifacts", id)
 		receipt := filepath.Join(path, "receipt.json")
 		write(receipt, marshal(releaseprep.LocalReceipt{BuildPermit: id, BinarySHA: hash("image1")}))
 		for i := 0; i < 10; i++ {
@@ -259,14 +260,14 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 	})
 	// A staged rebuild of an installed old version protects its whole family,
 	// including JSON companions that contain no image bytes themselves.
-	pendingOld := filepath.Join(layout.bin, "mcpshka-0.1.1."+hash("image0")[:12]+".candidate")
+	pendingOld := filepath.Join(layout.Bin, "mcpshka-0.1.1."+hash("image0")[:12]+".candidate")
 	write(pendingOld, []byte("image0"))
 	pendingPlan, err := c.planReleaseCleanup(context.Background(), layout)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, item := range pendingPlan.Items {
-		if filepath.Dir(item.Path) == layout.bin && strings.Contains(filepath.Base(item.Path), "0.1.1.") && item.Action == "delete" {
+		if filepath.Dir(item.Path) == layout.Bin && strings.Contains(filepath.Base(item.Path), "0.1.1.") && item.Action == "delete" {
 			t.Fatalf("pending version lost its companions: %+v", item)
 		}
 	}
@@ -289,13 +290,13 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 		for i := 1; i <= 4; i++ {
 			id := strings.Repeat(strconv.Itoa(i), 32)
 			targets := []string{
-				filepath.Join(layout.authority, "workspaces", id),
-				filepath.Join(layout.authority, "release-artifacts", id, "controller"),
-				filepath.Join(layout.authority, "scratch", id),
-				filepath.Join(layout.authority, id+".lock"),
+				filepath.Join(layout.Authority, "workspaces", id),
+				filepath.Join(layout.Authority, "release-artifacts", id, "controller"),
+				filepath.Join(layout.Authority, "scratch", id),
+				filepath.Join(layout.Authority, id+".lock"),
 			}
 			if i <= 3 {
-				targets = append(targets, filepath.Join(layout.authority, "coordinated-upgrades", id))
+				targets = append(targets, filepath.Join(layout.Authority, "coordinated-upgrades", id))
 			}
 			for _, path := range targets {
 				if (actions[path] == "delete") != (i == 1 && !keepOld) {
@@ -306,7 +307,7 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 	}
 	assertFamilies(plan, false)
 	larger := layout
-	larger.keepVersions = 3
+	larger.KeepVersions = 3
 	withRecent, err := c.planReleaseCleanup(context.Background(), larger)
 	if err != nil {
 		t.Fatal(err)
@@ -323,7 +324,7 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 	binPlan := plan
 	binPlan.Items = nil
 	for _, item := range plan.Items {
-		if filepath.Dir(item.Path) == layout.bin {
+		if filepath.Dir(item.Path) == layout.Bin {
 			binPlan.Items = append(binPlan.Items, item)
 		}
 	}
@@ -335,17 +336,17 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 		t.Fatalf("deletion rebuilt the whole plan: %d additional manifest reads", manifestCalls-beforeCalls)
 	}
 
-	retiredPlan := filepath.Join(layout.bin, "mcpshka-coordinated-release-0.1.1.json")
+	retiredPlan := filepath.Join(layout.Bin, "mcpshka-coordinated-release-0.1.1.json")
 	if _, err := os.Lstat(retiredPlan); !os.IsNotExist(err) {
 		t.Fatal("old bin plan was not retired", err)
 	}
 	foreignPlanData := filepath.Join(retiredPlan, "user-data")
 	write(foreignPlanData, []byte("not a release plan"))
-	plan, err = New(db).planReleaseCleanup(context.Background(), layout)
+	plan, err = newCleaner(db).planReleaseCleanup(context.Background(), layout)
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldWorkspace := filepath.Join(layout.authority, "workspaces", strings.Repeat("1", 32))
+	oldWorkspace := filepath.Join(layout.Authority, "workspaces", strings.Repeat("1", 32))
 	retiredWorkspace := false
 	for _, item := range plan.Items {
 		if item.Path == oldWorkspace && item.Action == "delete" {
@@ -357,22 +358,22 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 	}
 	for _, item := range plan.Items {
 		if item.Action == "delete" {
-			if err := releasecleanup.Remove(context.Background(), item.Path); err != nil {
+			if err := Remove(context.Background(), item.Path); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
-	for _, path := range []string{foreignPlanData, legacyPlan, orphanEvidence, unexpectedPart, unexpectedPlan, legacyWorkspace, evidence, filepath.Join(layout.authority, "release-artifacts", buildID, "receipt.json"), filepath.Join(layout.bin, "mcpshka-0.1.2.candidate"), filepath.Join(layout.bin, "mcpshka-0.1.3.candidate"), filepath.Join(layout.bin, "mcpshka-0.1.4.candidate")} {
+	for _, path := range []string{foreignPlanData, legacyPlan, orphanEvidence, unexpectedPart, unexpectedPlan, legacyWorkspace, evidence, filepath.Join(layout.Authority, "release-artifacts", buildID, "receipt.json"), filepath.Join(layout.Bin, "mcpshka-0.1.2.candidate"), filepath.Join(layout.Bin, "mcpshka-0.1.3.candidate"), filepath.Join(layout.Bin, "mcpshka-0.1.4.candidate")} {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("protected %s: %v", path, err)
 		}
 	}
-	for _, path := range []string{filepath.Join(layout.bin, "mcpshka-0.1.1.candidate.manifest.json"), filepath.Join(layout.bin, "mcpshka-0.1.1.candidate.deploy-request.json"), filepath.Join(layout.bin, "mcpshka-0.1.1.candidate.release-plan.json"), filepath.Join(layout.bin, "mcpshka-0.1.1.candidate.ci-receipt.json"), filepath.Join(layout.authority, "workspaces", strings.Repeat("8", 32)), filepath.Join(layout.authority, "workspaces", strings.Repeat("1", 32)), filepath.Join(layout.bin, "mcpshka-0.1.1.candidate"), filepath.Join(layout.home, "mcpshka-upgrade-0.1.1")} {
+	for _, path := range []string{filepath.Join(layout.Bin, "mcpshka-0.1.1.candidate.manifest.json"), filepath.Join(layout.Bin, "mcpshka-0.1.1.candidate.deploy-request.json"), filepath.Join(layout.Bin, "mcpshka-0.1.1.candidate.release-plan.json"), filepath.Join(layout.Bin, "mcpshka-0.1.1.candidate.ci-receipt.json"), filepath.Join(layout.Authority, "workspaces", strings.Repeat("8", 32)), filepath.Join(layout.Authority, "workspaces", strings.Repeat("1", 32)), filepath.Join(layout.Bin, "mcpshka-0.1.1.candidate"), filepath.Join(layout.Home, "mcpshka-upgrade-0.1.1")} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("obsolete %s remains: %v", path, err)
 		}
 	}
-	next, err := New(db).planReleaseCleanup(context.Background(), layout)
+	next, err := newCleaner(db).planReleaseCleanup(context.Background(), layout)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -387,7 +388,7 @@ func TestReleaseCleanupBudgetIsPartial(t *testing.T) {
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 	plan := ReleaseCleanupPlan{Items: []ReleaseCleanupItem{{Action: "delete", Path: filepath.Join(t.TempDir(), "target")}}}
-	if err := New(nil).applyReleaseCleanupPlan(ctx, &plan, false); err != nil {
+	if err := newCleaner(nil).applyReleaseCleanupPlan(ctx, &plan, false); err != nil {
 		t.Fatal("budget must not fail the worker:", err)
 	}
 	raw, _ := json.Marshal(plan)
@@ -437,7 +438,7 @@ func TestReleaseCleanupPreservesChangedTarget(t *testing.T) {
 				item.identity = nil
 			}
 			plan := ReleaseCleanupPlan{Items: []ReleaseCleanupItem{item}}
-			if err := New(nil).applyReleaseCleanupPlan(context.Background(), &plan, false); err != nil {
+			if err := newCleaner(nil).applyReleaseCleanupPlan(context.Background(), &plan, false); err != nil {
 				t.Fatal(err)
 			}
 			if plan.Deleted != 0 || plan.Skipped != 1 {
@@ -464,7 +465,7 @@ func TestReleaseCleanupCountLimitIsPartial(t *testing.T) {
 		}
 		plan.Items = append(plan.Items, ReleaseCleanupItem{Path: path, Action: "delete", identity: info})
 	}
-	if err := New(nil).applyReleaseCleanupPlan(context.Background(), &plan, false); err != nil {
+	if err := newCleaner(nil).applyReleaseCleanupPlan(context.Background(), &plan, false); err != nil {
 		t.Fatal(err)
 	}
 	if plan.Deleted != 8 || plan.State != "PARTIAL" || plan.NextRun == "" {
@@ -491,7 +492,7 @@ func TestReleaseCleanupRevalidatesOnlyFencedTargetPermit(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			original := Snapshot{Pin: Pin{PermitID: strings.Repeat("1", 32), LeaseID: strings.Repeat("2", 32), ExecutionID: strings.Repeat("3", 32), Generation: 1}, Revision: 1, State: "FENCED"}
+			original := permitrecord.Snapshot{Pin: permitrecord.Pin{PermitID: strings.Repeat("1", 32), LeaseID: strings.Repeat("2", 32), ExecutionID: strings.Repeat("3", 32), Generation: 1}, Revision: 1, State: "FENCED"}
 			fresh := original
 			switch change {
 			case "active":
@@ -506,12 +507,12 @@ func TestReleaseCleanupRevalidatesOnlyFencedTargetPermit(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := db.Put(key(original.Pin), raw); err != nil {
+				if err := db.Put(permitrecord.Key(original.Pin), raw); err != nil {
 					t.Fatal(err)
 				}
 			}
 			plan := ReleaseCleanupPlan{Items: []ReleaseCleanupItem{{Path: path, Action: "delete", identity: info, permit: &original}}}
-			if err := New(db).applyReleaseCleanupPlan(context.Background(), &plan, false); err != nil {
+			if err := newCleaner(db).applyReleaseCleanupPlan(context.Background(), &plan, false); err != nil {
 				t.Fatal(err)
 			}
 			if change == "unchanged" {
@@ -557,7 +558,7 @@ func TestOrphanCleanupRechecksPermitAndLock(t *testing.T) {
 			item := ReleaseCleanupItem{Path: path, Action: "delete", identity: info, orphanID: id, orphanRoot: path, authority: base, uid: uint32(os.Geteuid())}
 			switch change {
 			case "permit":
-				if err := db.Put(key(Pin{PermitID: id}), []byte(`{"state":"ACTIVE"}`)); err != nil {
+				if err := db.Put(permitrecord.Key(permitrecord.Pin{PermitID: id}), []byte(`{"state":"ACTIVE"}`)); err != nil {
 					t.Fatal(err)
 				}
 			case "lock":
@@ -579,7 +580,7 @@ func TestOrphanCleanupRechecksPermitAndLock(t *testing.T) {
 				}
 			}
 			plan := ReleaseCleanupPlan{Items: []ReleaseCleanupItem{item}}
-			if err := New(db).applyReleaseCleanupPlan(context.Background(), &plan, false); err != nil {
+			if err := newCleaner(db).applyReleaseCleanupPlan(context.Background(), &plan, false); err != nil {
 				t.Fatal(err)
 			}
 			if plan.Deleted != 0 || plan.Skipped != 1 {

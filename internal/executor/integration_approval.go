@@ -14,14 +14,11 @@ import (
 	"time"
 
 	"mcpshka/internal/integrationqueue"
+	"mcpshka/internal/repopath"
 )
 
 // RepositoryIdentity pins the shared Git directory, not just one checkout.
-type RepositoryIdentity struct {
-	CommonDir string `json:"common_dir"`
-	Device    uint64 `json:"device"`
-	Inode     uint64 `json:"inode"`
-}
+type RepositoryIdentity = repopath.DirectoryIdentity
 
 // IntegrationReview is supplied exclusively by a root-authorized review
 // producer. Its digest identifies the reviewed evidence; it is never inferred
