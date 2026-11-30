@@ -218,8 +218,12 @@ func NextPhase(content, want string) (Order, error) {
 	if explicit {
 		return Order{}, fmt.Errorf("roadmap has no section %s", want)
 	}
-	return Order{}, errors.New("roadmap has no open items")
+	return Order{}, ErrNoOpenItems
 }
+
+// ErrNoOpenItems is a terminal observation, not a fault: roadmap_close's
+// after-probe read it as failure and fenced the final closure (MCP-293).
+var ErrNoOpenItems = errors.New("roadmap has no open items")
 
 // Close marks the named open items [x] with the date and a note. Items
 // already done are returned in already and left untouched.

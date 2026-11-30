@@ -197,3 +197,13 @@ func TestMixedRoadmapStreamIDs(t *testing.T) {
 		t.Fatalf("close = %v, already = %v, err = %v", closed, already, err)
 	}
 }
+
+func TestNextFileOnClosedRoadmapIsTerminal(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "ROADMAP.md")
+	if err := os.WriteFile(p, []byte("## P1 — Done\n\n- [x] P1.1 Готово. Exit: ok\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NextFile("/r", p, 0, ""); !errors.Is(err, ErrNoOpenItems) {
+		t.Fatalf("closed roadmap: %v", err)
+	}
+}

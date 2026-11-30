@@ -63,6 +63,9 @@ func RegisterRoadmap(add func(tooldef.Def), manager *jobs.Manager, d RoadmapDeps
 		file := roadmaprun.MainRoadmap(root)
 		n, _ := git.CommitsSince(root, file)
 		order, err := roadmapitem.NextFile(root, file, n, in.Phase)
+		if errors.Is(err, roadmapitem.ErrNoOpenItems) {
+			return nil, roadmapitem.Order{Root: root, Roadmap: file, Progress: "complete", Stages: []string{}, DoneWhen: "all items closed", Report: "ROADMAP закрыт", Warning: "Открытых пунктов нет: ROADMAP закрыт."}, nil
+		}
 		return nil, order, err
 	}))
 	add(tooldef.New(&mcp.Tool{
