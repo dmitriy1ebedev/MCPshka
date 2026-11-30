@@ -354,16 +354,7 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 	case "integration-test-prepare", "integration-ci-prepare", "integration-gitverse-prepare", "integration-distributed-prepare", "release-build-prepare", "integration-approve":
 		return runIntegrationAdmin(ctx, args)
 	case "abort-tests": // release cancel stops that commit's sealed tests (30.11)
-		lock, _, e := adminLegacyLeaseSession(args, time.Now())
-		if e != nil || len(args) != 4 {
-			return nil, errors.Join(e, errors.New("abort-tests SESSION OWNER COMMIT"))
-		}
-		defer lock.Close()
-		units, e := executorabort.Commit(ctx, args[3])
-		if e != nil {
-			return nil, e
-		}
-		out = map[string]any{"stopped": units}
+		return executorabort.Admin(ctx, args, func() (io.Closer, error) { l, _, e := adminLegacyLeaseSession(args, time.Now()); return l, e })
 	case "agent-continue":
 		if err := continueAgentAttempt(taskRoot, args, time.Now()); err != nil {
 			return nil, err

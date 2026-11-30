@@ -6,6 +6,8 @@ package executorabort
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -64,4 +66,19 @@ func Commit(ctx context.Context, commit string) ([]string, error) {
 		stopped = append(stopped, unit)
 	}
 	return stopped, nil
+}
+
+// Admin is the broker op "abort-tests SESSION OWNER COMMIT"; lock checks the
+// Face ID window and holds it while the tests stop.
+func Admin(ctx context.Context, args []string, lock func() (io.Closer, error)) ([]byte, error) {
+	l, err := lock()
+	if err != nil || len(args) != 4 {
+		return nil, errors.Join(err, errors.New("abort-tests SESSION OWNER COMMIT"))
+	}
+	defer l.Close()
+	units, err := Commit(ctx, args[3])
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"stopped": units})
 }
