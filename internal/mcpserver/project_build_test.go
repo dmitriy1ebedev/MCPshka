@@ -16,6 +16,7 @@ import (
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectprofile"
+	"mcpshka/internal/tools/jobtools"
 )
 
 func TestProjectBuildToolStartsAndCompletesBoundedGoBuild(t *testing.T) {
@@ -257,7 +258,7 @@ func TestProjectBuildPrefersProfileOverMakefile(t *testing.T) {
 	}
 	// The job creates its private HOME asynchronously; finish it before TempDir cleanup.
 	for {
-		result, err := waitJob(ctx, manager, out.Job.ID, 30)
+		result, err := jobtools.Wait(ctx, manager, out.Job.ID, 30)
 		if err != nil {
 			t.Fatal(err)
 		}
