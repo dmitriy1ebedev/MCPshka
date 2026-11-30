@@ -6,9 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,6 +15,8 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
+	"mcpshka/internal/approvallink"
+	"mcpshka/internal/passkeycred"
 	"mcpshka/internal/rootstate"
 	"mcpshka/internal/totp"
 )
@@ -34,15 +34,7 @@ const (
 	passkeyPlanTTL = time.Hour
 )
 
-type passkeyUser struct {
-	ID          []byte                `json:"id"`
-	Credentials []webauthn.Credential `json:"credentials"`
-}
-
-func (u passkeyUser) WebAuthnID() []byte                         { return u.ID }
-func (u passkeyUser) WebAuthnName() string                       { return "MCPshka owner" }
-func (u passkeyUser) WebAuthnDisplayName() string                { return "MCPshka root approvals" }
-func (u passkeyUser) WebAuthnCredentials() []webauthn.Credential { return u.Credentials }
+type passkeyUser = passkeycred.User
 
 type passkeySession struct {
 	AgentConsent *AgentConsent        `json:"agent_consent,omitempty"`
@@ -84,32 +76,9 @@ type passkeyPublic struct {
 func passkeySessionPath(id string) string { return filepath.Join(taskRoot, "passkey-"+id+".json") }
 
 func passkeyConfig() (*webauthn.WebAuthn, string, error) {
-	raw, _, e := readFixedRegular(passkeyOriginFile)
-	if e != nil {
-		return nil, "", errors.New("passkey HTTPS origin not provisioned")
-	}
-	origin := strings.TrimSpace(string(raw))
-	u, e := url.Parse(origin)
-	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-		return nil, "", errors.New("passkey origin must be a fixed HTTPS origin")
-	}
-	rp, e := webauthn.New(&webauthn.Config{RPID: u.Hostname(), RPDisplayName: "MCPshka", RPOrigins: []string{origin}})
-	if e != nil {
-		return nil, "", fmt.Errorf("passkey relying party configuration invalid: %w", e)
-	}
-	return rp, origin, nil
+	return passkeycred.Config(passkeyOriginFile)
 }
-func readPasskeyUser() (passkeyUser, error) {
-	raw, _, e := readFixedRegular(passkeyStoreFile)
-	if e != nil {
-		return passkeyUser{}, errors.New("passkey not enrolled")
-	}
-	var u passkeyUser
-	if e = json.Unmarshal(raw, &u); e != nil || len(u.ID) < 16 || len(u.Credentials) < 1 || len(u.Credentials) > 4 {
-		return passkeyUser{}, errors.New("invalid passkey credential store")
-	}
-	return u, nil
-}
+func readPasskeyUser() (passkeyUser, error) { return passkeycred.ReadUser(passkeyStoreFile) }
 func readPasskeySession(path string) (passkeySession, error) {
 	var p passkeySession
 	raw, _, e := readFixedRegular(path)
@@ -224,78 +193,27 @@ func passkeyBegin(id, owner, liveHash, stageHash string) (passkeyPublic, error) 
 	return passkeyPublic{PlanVersion: rootTaskPlanVersion, TaskID: id, State: "pending", Origin: origin, ApprovalURL: approvalLink(origin, id, time.Now()), Options: raw, ExpiresAt: p.ExpiresAt, Scope: p.Scope, LiveSHA: liveHash, StagedSHA: stageHash}, nil
 }
 
-// approvalShortLen is the ID prefix used in links handed to the owner: phone
-// terminals wrap the full 32-character link and open only its first line.
-const approvalShortLen = 8
-
-// approvalLink uses the shortest unambiguous active prefix. It fails closed
-// to the full ID if the pending session cannot be resolved safely.
+// approvalLink hands the owner the shortest unambiguous link (approvallink).
 func approvalLink(origin, id string, now time.Time) string {
 	return approvalLinkIn(taskRoot, origin, id, now)
 }
 
-func approvalLinkIn(dir, origin, id string, now time.Time) string {
-	if !validHex(id, 32) {
-		return ""
-	}
-	for n := approvalShortLen; n < len(id); n++ {
-		resolved, err := passkeyResolve(dir, id[:n], now)
-		if err == nil && resolved.TaskID == id {
-			return origin + "/approval/" + id[:n]
-		}
-	}
-	return origin + "/approval/" + id
+func approvalStore(dir string) approvallink.Store {
+	return approvallink.Store{Dir: dir, PlanTTL: passkeyPlanTTL, ChallengeTTL: passkeySessionTTL,
+		Scopes: map[string]bool{adminSessionScope: true, connectorScope: true, connectionsScope: true, approvedScope: true, "homeassistant_automations": true},
+		Read:   func(p string) ([]byte, error) { raw, _, e := readFixedRegular(p); return raw, e }}
 }
 
-// passkeyResolve maps a short link prefix, or "latest" for the bookmarked
-// /approval/ page, to one pending approval younger than passkeyPlanTTL. It
-// reveals only the ID; Face ID is still required to finish the approval.
+func approvalLinkIn(dir, origin, id string, now time.Time) string {
+	return approvalStore(dir).Link(origin, id, now)
+}
+
 func passkeyResolve(dir, prefix string, now time.Time) (passkeyPublic, error) {
-	if prefix == "latest" {
-		prefix = ""
-	} else if len(prefix) < approvalShortLen || len(prefix) > 31 || !validHex(prefix, len(prefix)) {
-		return passkeyPublic{}, errors.New("invalid approval link")
-	}
-	names, e := filepath.Glob(filepath.Join(dir, "passkey-"+prefix+"*.json"))
+	p, e := approvalStore(dir).Resolve(prefix, now)
 	if e != nil {
 		return passkeyPublic{}, e
 	}
-	var best passkeySession
-	var bestAt time.Time
-	found := 0
-	for _, name := range names {
-		raw, _, err := readFixedRegular(name)
-		if err != nil {
-			continue
-		}
-		var p passkeySession
-		if json.Unmarshal(raw, &p) != nil || !validHex(p.ID, 32) || p.Cancelled || filepath.Base(name) != "passkey-"+p.ID+".json" {
-			continue
-		}
-		switch p.Scope {
-		case adminSessionScope, connectorScope, connectionsScope, approvedScope, "homeassistant_automations":
-		default:
-			continue
-		}
-		created := p.CreatedAt
-		if created.IsZero() {
-			created = p.ExpiresAt.Add(-passkeySessionTTL)
-		}
-		if now.Sub(created) > passkeyPlanTTL {
-			continue
-		}
-		found++
-		if created.After(bestAt) {
-			best, bestAt = p, created
-		}
-	}
-	if found == 0 {
-		return passkeyPublic{}, errors.New("no pending approval for this link")
-	}
-	if prefix != "" && found > 1 {
-		return passkeyPublic{}, errors.New("approval link is ambiguous: use the full link")
-	}
-	return passkeyPublic{TaskID: best.ID, State: "pending", Scope: best.Scope}, nil
+	return passkeyPublic{TaskID: p.ID, State: "pending", Scope: p.Scope}, nil
 }
 
 func passkeyOptions(id string) (passkeyPublic, error) {
