@@ -32,6 +32,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"mcpshka/internal/sqlitecli"
 )
 
 // Kinds a record may have; weight is the re-rank signal of each kind.
@@ -209,7 +211,7 @@ func (s *Store) read(ctx context.Context, sql string) ([]map[string]any, error) 
 func (s *Store) execFor(ctx context.Context, budget time.Duration, sql string) ([]map[string]any, error) {
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/bin/sqlite3", "-safe", "-batch", "-bail", "-json", "-cmd", ".timeout 4000", s.file)
+	cmd := exec.CommandContext(ctx, sqlitecli.Path(), "-safe", "-batch", "-bail", "-json", "-cmd", ".timeout 4000", s.file)
 	// Root (MOTD, hooks) runs sqlite3 as the file owner, so WAL side files
 	// never become root-owned and lock the daemon out.
 	if os.Geteuid() == 0 {

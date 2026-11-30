@@ -16,6 +16,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/sqlitecli"
 )
 
 // A long-lived sqlite3 CLI per database file replaces one process per query
@@ -198,7 +200,7 @@ func (c *coprocess) start(ctx context.Context) error {
 	if c.readOnly {
 		args = append(args, "-readonly")
 	}
-	cmd := exec.Command("/usr/bin/sqlite3", append(args, c.file)...)
+	cmd := exec.Command(sqlitecli.Path(), append(args, c.file)...)
 	if os.Geteuid() == 0 {
 		if info, err := os.Stat(c.file); err == nil {
 			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != 0 {

@@ -622,8 +622,12 @@ func (h *Hub) Fit(needs string) string {
 			return ""
 		}
 		for _, n := range strings.Fields(needs) {
-			if r.Caps[n] == "" && !slices.Contains(lack, n) {
-				lack = append(lack, n)
+			label := n
+			if n == "sqlite3" {
+				label = "sqlite3 >= 3.46 with FTS5"
+			}
+			if !needMet(n, r.Caps) && !slices.Contains(lack, label) {
+				lack = append(lack, label)
 			}
 		}
 	}

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/sqlitecli"
 )
 
 const maxRecord = 4 * 1024 * 1024
@@ -368,7 +370,7 @@ func (db *DB) runOnceBudget(parent context.Context, sql string, budget time.Dura
 		args = append(args, "-readonly")
 	}
 	args = append(args, db.file)
-	cmd := exec.CommandContext(ctx, "/usr/bin/sqlite3", args...)
+	cmd := exec.CommandContext(ctx, sqlitecli.Path(), args...)
 	if os.Geteuid() == 0 {
 		if info, err := os.Stat(db.file); err == nil {
 			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != 0 {

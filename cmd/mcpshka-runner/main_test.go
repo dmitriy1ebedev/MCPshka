@@ -20,8 +20,8 @@ import (
 func TestRunnerProtocol(t *testing.T) {
 	bin := t.TempDir()
 	for name, script := range map[string]string{
-		"go":      "#!/bin/sh\nif [ \"$1\" = env ]; then echo go1.26.0; exit; fi\ncat fixture; exit 7\n",
-		"sqlite3": "#!/bin/sh\nexit 0\n",
+		"go":      "#!/bin/sh\nif [ \"$1\" = env ]; then echo go1.26.0; exit; fi\ntest \"$MCPSHKA_TEST_SQLITE3\" = \"$(command -v sqlite3)\" || exit 8\ncat fixture; exit 7\n",
+		"sqlite3": "#!/bin/sh\nif [ \"$1\" = -version ]; then echo '3.46.1 fixture'; else echo fts5; fi\n",
 		"python3": "#!/bin/sh\nexit 0\n",
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0700); err != nil {
@@ -51,7 +51,9 @@ func TestRunnerProtocol(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"id":"fixture-id","key":"fixture-key"}`))
 		case "/runner/poll":
-			if r.Method != http.MethodPost || !strings.Contains(string(body["caps"]), `"pyyaml":"1"`) {
+			if r.Method != http.MethodPost || !strings.Contains(string(body["caps"]), `"pyyaml":"1"`) ||
+				!strings.Contains(string(body["caps"]), `"sqlite3":"3.46.1"`) ||
+				!strings.Contains(string(body["caps"]), `"sqlite3_fts5":"1"`) {
 				t.Errorf("bad capabilities: %s", body["caps"])
 			}
 			if results.Load() == 0 {
@@ -211,4 +213,27 @@ func archive(t *testing.T, name, raw string) []byte {
 
 func tarHeader(name, raw string) *tar.Header {
 	return &tar.Header{Name: name, Mode: 0600, Size: int64(len(raw))}
+}
+
+func TestSQLiteProbeChecksVersionAndFTS5(t *testing.T) {
+	tools := newToolchain(t.TempDir(), t.TempDir())
+	for _, tc := range []struct{ name, version, fts, want string }{
+		{"old", "3.45.9", "echo fts5", ""},
+		{"missing FTS5", "3.46.1", "exit 1", ""},
+		{"empty success", "3.46.1", "exit 0", ""},
+		{"supported", "3.46.0", "echo fts5", "3.46.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "sqlite3")
+			script := "#!/bin/sh\nif [ \"$1\" = -version ]; then echo '" + tc.version + " fixture'; exit 0; fi\n" +
+				"[ \"$5\" = ':memory:' ] || exit 2\n" +
+				"case \"$6\" in *'USING fts5'*) " + tc.fts + ";; *) exit 3;; esac\n"
+			if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if v := tools.sqliteVersion(t.Context(), path); v != tc.want {
+				t.Fatalf("SQLite probe = %q, want %q", v, tc.want)
+			}
+		})
+	}
 }

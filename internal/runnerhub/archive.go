@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"mcpshka/internal/sqlitecli"
 )
 
 // Profiles are the only commands a runner executes. A job never carries a
@@ -79,7 +81,7 @@ var capRE = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
 // NeedsMet reports whether caps carry every space-separated need.
 func NeedsMet(needs string, caps map[string]string) bool {
 	for _, n := range strings.Fields(needs) {
-		if caps[n] == "" {
+		if !needMet(n, caps) {
 			return false
 		}
 	}
@@ -108,4 +110,11 @@ var setupScript string
 // Setup is the one-line installer served at /runner/setup for origin.
 func Setup(origin string) []byte {
 	return []byte(strings.ReplaceAll(setupScript, "@ORIGIN@", strings.ReplaceAll(origin, "'", "'\"'\"'")))
+}
+
+func needMet(need string, caps map[string]string) bool {
+	if need == "sqlite3" {
+		return sqlitecli.Supported(caps[need]) && caps["sqlite3_fts5"] == "1"
+	}
+	return caps[need] != ""
 }

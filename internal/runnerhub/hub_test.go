@@ -198,9 +198,23 @@ func TestRunnerPlanRefusesFreeForm(t *testing.T) {
 }
 
 func TestNeedsMetRequiresEveryCap(t *testing.T) {
-	caps := map[string]string{"go": "go1.26", "sqlite3": "1"}
+	caps := map[string]string{"go": "go1.26", "sqlite3": "3.46.1", "sqlite3_fts5": "1"}
 	if !NeedsMet("", caps) || !NeedsMet("go sqlite3", caps) || NeedsMet("go sqlite3 pyyaml", caps) {
 		t.Fatal("needs must all be present")
+	}
+	for _, v := range []string{"", "1", "3.9.0", "3.45.99", "3.46", "3.46.0rc1"} {
+		caps["sqlite3"] = v
+		if NeedsMet("sqlite3", caps) {
+			t.Errorf("accepted SQLite %q", v)
+		}
+	}
+	caps["sqlite3"] = "3.46.0"
+	if !NeedsMet("sqlite3", caps) {
+		t.Fatal("rejected minimum version")
+	}
+	caps["sqlite3_fts5"] = "0"
+	if NeedsMet("sqlite3", caps) {
+		t.Fatal("accepted SQLite without FTS5")
 	}
 }
 
@@ -254,7 +268,7 @@ func TestFitNamesMissingCaps(t *testing.T) {
 	if _, err := h.Poll(id, map[string]string{"go": "go1.26"}, 0); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.Fit("go sqlite3 pyyaml"); !strings.Contains(got, "sqlite3, pyyaml") {
+	if got := h.Fit("go sqlite3 pyyaml"); !strings.Contains(got, "sqlite3 >= 3.46 with FTS5, pyyaml") {
 		t.Fatalf("missing caps: %q", got)
 	}
 	if got := h.Fit("go"); got != "" {
@@ -289,5 +303,27 @@ func TestEphemeralRunnerOfWokenSite(t *testing.T) {
 	rs, _, _ = h.Snapshot()
 	if len(rs) != 1 || rs[0].ID != owner {
 		t.Fatalf("quiet ephemeral runner must go, owner runner stay: %+v", rs)
+	}
+}
+
+func TestPollReservesSQLiteJobsForSupportedRunners(t *testing.T) {
+	h, _ := testHub(t)
+	id, _ := register(t, h, "sqlite-runner")
+	j, err := h.Enqueue(Job{ID: NewJobID(), Needs: "go sqlite3"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	caps := map[string]string{"go": "auto", "sqlite3": "1", "sqlite3_fts5": "1"}
+	if got, err := h.Poll(id, caps, 0); err != nil || got != nil {
+		t.Fatalf("old runner got a SQLite job: %+v %v", got, err)
+	}
+	caps["sqlite3"] = "3.46.1"
+	delete(caps, "sqlite3_fts5")
+	if got, err := h.Poll(id, caps, 0); err != nil || got != nil {
+		t.Fatalf("runner without FTS5 got a SQLite job: %+v %v", got, err)
+	}
+	caps["sqlite3_fts5"] = "1"
+	if got, err := h.Poll(id, caps, 0); err != nil || got == nil || got.ID != j.ID {
+		t.Fatalf("compatible runner should lease its SQLite job: %+v %v", got, err)
 	}
 }

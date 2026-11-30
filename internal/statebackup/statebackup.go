@@ -28,12 +28,12 @@ import (
 	"time"
 
 	"mcpshka/internal/site"
+	"mcpshka/internal/sqlitecli"
 )
 
 const (
 	ageBin      = "/usr/local/libexec/mcpshka-age"
 	rcloneBin   = "/usr/bin/rclone"
-	sqliteBin   = "/usr/bin/sqlite3"
 	maxArchive  = 512 << 20 // database (≤256 MiB) + logs + audit, before gzip
 	maxMembers  = 20000
 	auditBudget = 64 << 20
@@ -127,7 +127,7 @@ func (e Env) sql(ctx context.Context, query string) ([]byte, error) {
 	if mode, err := os.ReadFile(filepath.Join(e.Root, "state.mode")); err != nil || strings.TrimSpace(string(mode)) != "sqlite-v1" {
 		return nil, errors.New("active SQLite authority required")
 	}
-	return e.Run(ctx, true, sqliteBin, "-batch", "-bail", "-noheader", "-cmd", ".timeout 4000", db, query)
+	return e.Run(ctx, true, sqlitecli.Path(), "-batch", "-bail", "-noheader", "-cmd", ".timeout 4000", db, query)
 }
 
 // Get reads one receipt; os.ErrNotExist when absent.
@@ -356,7 +356,7 @@ func (e Env) snapshot(ctx context.Context, temp, archive string) (summary, error
 	if _, err := e.sql(ctx, ".backup '"+copyDB+"'"); err != nil {
 		return s, err
 	}
-	out, err := e.Run(ctx, false, sqliteBin, "-readonly", "-batch", "-noheader", copyDB, "SELECT count(*) FROM records;")
+	out, err := e.Run(ctx, false, sqlitecli.Path(), "-readonly", "-batch", "-noheader", copyDB, "SELECT count(*) FROM records;")
 	if err != nil {
 		return s, err
 	}
@@ -466,7 +466,7 @@ func (e Env) verify(ctx context.Context, p Profile, r map[string]any, name, temp
 	if err := Unpack(archive, dest); err != nil {
 		return 0, 0, err
 	}
-	out, err := e.Run(ctx, false, sqliteBin, "-readonly", "-batch", "-noheader", filepath.Join(dest, "state.db"), "SELECT count(*) FROM records; PRAGMA user_version;")
+	out, err := e.Run(ctx, false, sqlitecli.Path(), "-readonly", "-batch", "-noheader", filepath.Join(dest, "state.db"), "SELECT count(*) FROM records; PRAGMA user_version;")
 	if err != nil {
 		return 0, 0, err
 	}

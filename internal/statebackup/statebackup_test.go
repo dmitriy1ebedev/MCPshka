@@ -10,18 +10,20 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mcpshka/internal/sqlitecli"
 )
 
 // fixture: a real SQLite state database; sqlite3 and the rest run locally,
 // age and rclone are replaced by file copies (the Drive is a directory).
 func fixture(t *testing.T) (Env, string) {
 	t.Helper()
-	if _, err := exec.LookPath("sqlite3"); err != nil {
+	if _, err := exec.LookPath(sqlitecli.Path()); err != nil {
 		t.Skip("sqlite3 missing")
 	}
 	root, drive := t.TempDir(), t.TempDir()
 	db := filepath.Join(root, "state.db")
-	if out, err := exec.Command("sqlite3", db, "PRAGMA journal_mode=WAL; CREATE TABLE records(path TEXT PRIMARY KEY, payload BLOB NOT NULL, sha256 TEXT NOT NULL); INSERT INTO records VALUES('jobs/old/metadata.json',X'7B7D','x'),('jobs/new/metadata.json',X'7B7D','x'); PRAGMA user_version=1;").CombinedOutput(); err != nil {
+	if out, err := exec.Command(sqlitecli.Path(), db, "PRAGMA journal_mode=WAL; CREATE TABLE records(path TEXT PRIMARY KEY, payload BLOB NOT NULL, sha256 TEXT NOT NULL); INSERT INTO records VALUES('jobs/old/metadata.json',X'7B7D','x'),('jobs/new/metadata.json',X'7B7D','x'); PRAGMA user_version=1;").CombinedOutput(); err != nil {
 		t.Fatal(err, string(out))
 	}
 	os.WriteFile(filepath.Join(root, "state.mode"), []byte("sqlite-v1\n"), 0o600)
