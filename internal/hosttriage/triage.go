@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/diagprovider"
 	"mcpshka/internal/dockerops"
 	"mcpshka/internal/heavyqueue"
@@ -27,6 +29,26 @@ import (
 // host_triage answers «разберись» from a chat: what is wrong on the host, the
 // evidence, and the exact MCPshka call that fixes it. It never acts itself;
 // the chat runs the actions, then calls host_triage again to re-check.
+
+const ExpiredFaceIDNotice = "Face ID: окно истекло"
+
+func ExpiredFaceIDWindow(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	raw, err := brokerclient.Run(ctx, "admin-session", "window")
+	var view struct {
+		State string `json:"state"`
+	}
+	return err == nil && json.Unmarshal(raw, &view) == nil && view.State == "expired"
+}
+
+func AttachFaceIDWindow(out *HostTriageResult) {
+	out.Problems = append(out.Problems, TriageProblem{
+		Severity: "warning", Kind: "face_id", Subject: "Face ID", Evidence: ExpiredFaceIDNotice,
+		Action: &TriageAction{Tool: "admin_session_prepare", Approval: "face_id"},
+		Note:   "Напишите в чат «продли Face ID».",
+	})
+}
 
 type TriageAction struct {
 	Tool     string         `json:"tool"`

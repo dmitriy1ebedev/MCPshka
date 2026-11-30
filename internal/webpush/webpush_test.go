@@ -150,6 +150,9 @@ func TestSenderLinksAndSkipsOld(t *testing.T) {
 }
 
 func TestLinkAcceptsPrefixedIDAndCapsPayload(t *testing.T) {
+	if got := Link(notify.Event{Ref: &notify.Reference{Kind: "face-id-renewal", ID: "fc7cc86404466b50"}}); got != "/connections#face-id" {
+		t.Fatalf("Face ID renewal link = %q", got)
+	}
 	if got := Link(notify.Event{Ref: &notify.Reference{Kind: "challenge", ID: "approval/fc7cc86404466b50"}}); got != "/approval/fc7cc864" {
 		t.Fatalf("prefixed challenge id: %s", got)
 	}

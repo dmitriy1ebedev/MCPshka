@@ -42,6 +42,8 @@ func newConnTestPortal(t *testing.T) (*connPortal, *[]string) {
 				return json.RawMessage(`{"state":"PENDING","options":{"publicKey":{"challenge":"AA"}}}`), nil
 			case family == "passkey" && args[0] == "connections-consume":
 				return json.RawMessage(`{"state":"CONSUMED"}`), nil
+			case family == "admin-session" && args[0] == "renew-current":
+				return json.RawMessage(`{"state":"pending","approval_url":"https://h96.example/approval/fc7cc864"}`), nil
 			case family == "storage":
 				return json.RawMessage(`{"state":"observed","providers":[{"id":"drive","state":"credential_present","authenticated":"unverified"}]}`), nil
 			}
@@ -120,6 +122,30 @@ func TestConnectionsAPINeedsFaceIDSession(t *testing.T) {
 	p.route(rr, r)
 	if rr.Code != http.StatusForbidden || len(*calls) != 0 {
 		t.Fatalf("cross-origin login reached the broker: %d %v", rr.Code, *calls)
+	}
+}
+
+func TestConnectionsFaceIDRenewalRequiresOwnerAndSameOrigin(t *testing.T) {
+	p, calls := newConnTestPortal(t)
+	const path = "/connections/api/renew-face-id"
+	rr := httptest.NewRecorder()
+	p.route(rr, connReq(http.MethodPost, path, "{}"))
+	if rr.Code != http.StatusUnauthorized || len(*calls) != 0 {
+		t.Fatalf("unauthenticated renewal reached broker: %d", rr.Code)
+	}
+	session := connLoginFlow(t, p)
+	before := len(*calls)
+	rr = httptest.NewRecorder()
+	r := connReq(http.MethodPost, path, "{}", session)
+	r.Header.Set("Origin", "https://evil.example")
+	p.route(rr, r)
+	if rr.Code != http.StatusForbidden || len(*calls) != before {
+		t.Fatalf("cross-origin renewal reached broker: %d", rr.Code)
+	}
+	rr = httptest.NewRecorder()
+	p.route(rr, connReq(http.MethodPost, path, "{}", session))
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "/approval/fc7cc864") || len(*calls) != before+1 || (*calls)[before] != "admin-session renew-current" {
+		t.Fatalf("renewal did not return challenge: %d %s", rr.Code, rr.Body)
 	}
 }
 

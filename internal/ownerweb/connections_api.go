@@ -62,6 +62,15 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if action == "renew-face-id" {
+		out, err := p.broker(ctx, "admin-session", "renew-current")
+		if err != nil {
+			jsonErr(w, "Не удалось подготовить продление Face ID", http.StatusServiceUnavailable)
+			return
+		}
+		JSON(w, out, http.StatusOK)
+		return
+	}
 	var in struct {
 		ID, Token, ClientID, ClientSecret, Landed string
 		Fields                                    map[string]string

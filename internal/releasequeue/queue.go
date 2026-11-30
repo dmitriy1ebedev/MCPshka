@@ -267,14 +267,14 @@ func Load(ctx context.Context, db *statestore.DB) ([]Item, error) {
 }
 
 type Watcher struct {
-	ProviderAuth func(context.Context, time.Time) []agents.ProviderHealth
-	Challenges   func(context.Context, notify.AdminChallenge) (string, error)
-	Grants       notify.GrantProbe
-	Sender       notify.Sender
-	DB           *statestore.DB
-	Memory       memory.Opener
-	Log          *audit.Logger
-	Now          func() time.Time
+	ProviderAuth  func(context.Context, time.Time) []agents.ProviderHealth
+	Challenges    func(context.Context, notify.AdminChallenge) (string, error)
+	ObserveGrants func(context.Context, time.Time) error
+	Sender        notify.Sender
+	DB            *statestore.DB
+	Memory        memory.Opener
+	Log           *audit.Logger
+	Now           func() time.Time
 	// Call invokes one MCPshka tool through its full wrapper.
 	Call func(ctx context.Context, name string, args map[string]any) (map[string]any, error)
 	// Installed reads the running controller version.
@@ -312,7 +312,9 @@ func (w *Watcher) Tick(ctx context.Context) {
 		}
 		_ = notify.ObserveBackups(ctx, w.DB, w.Now())
 		_ = notify.PollChallenges(ctx, w.DB, w.Challenges, w.Now())
-		_ = notify.ObserveGrants(ctx, w.DB, w.Grants, w.Now())
+		if w.ObserveGrants != nil {
+			_ = w.ObserveGrants(ctx, w.Now())
+		}
 		_ = notify.DeliverPending(ctx, w.DB, w.Sender, w.Now())
 	}
 	items, err := Load(ctx, w.DB)

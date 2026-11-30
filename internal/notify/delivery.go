@@ -39,7 +39,7 @@ func validReference(r *Reference) bool {
 		return false
 	}
 	switch r.Kind {
-	case "job", "issue", "release", "challenge", "checkpoint":
+	case "job", "issue", "release", "challenge", "checkpoint", "face-id-renewal":
 		return true
 	}
 	return false

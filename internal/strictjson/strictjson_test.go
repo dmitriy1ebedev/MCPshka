@@ -2,6 +2,18 @@ package strictjson
 
 import "testing"
 
+func TestDecodeFieldsRequiresExactFieldSpelling(t *testing.T) {
+	var r struct {
+		A string `json:"a"`
+	}
+	if err := DecodeFields([]byte(`{"a":"x"}`), &r, []string{"a"}); err != nil || r.A != "x" {
+		t.Fatal(r, err)
+	}
+	if err := DecodeFields([]byte(`{"A":"x"}`), &r, []string{"a"}); err == nil {
+		t.Fatal("case-insensitive field accepted")
+	}
+}
+
 func TestDecodeUniqueRefusesDuplicatesExtraAndMissing(t *testing.T) {
 	type rec struct {
 		A string `json:"a"`

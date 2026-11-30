@@ -36,9 +36,12 @@ func registerReleaseQueue(r *toolRegistry, m *jobs.Manager, git *gitops.Service)
 			out, err := runAdminSession[rootbroker.AdminSessionView](ctx, "status", c.ID, c.Owner)
 			return out.State, err
 		}
-		w.Grants = func(ctx context.Context, c notify.AdminChallenge) (string, *time.Time, error) {
-			out, err := runAdminSession[rootbroker.AdminSessionView](ctx, "status", c.ID, c.Owner)
-			return out.State, out.GrantExpiresAt, err
+		w.ObserveGrants = func(ctx context.Context, now time.Time) error {
+			out, err := runAdminSession[rootbroker.AdminSessionView](ctx, "window")
+			if err != nil {
+				return err
+			}
+			return notify.ObserveCurrentGrant(ctx, db, out.ID, out.Owner, out.State, out.GrantExpiresAt, now)
 		}
 		w.Sender = webpush.Sender{Store: webpush.Shared(webpush.Dir(m.StateDir())), Subject: ownerweb.PushSubject()}
 		w.Tidy = func(_ context.Context, branch string) []string { return tidyRelease(r, git, branch) }

@@ -22,6 +22,7 @@ import (
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/forgeci"
 	"mcpshka/internal/gitprovider"
+	"mcpshka/internal/hosttriage"
 	"mcpshka/internal/installplan"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/laneprovider"
@@ -60,6 +61,10 @@ func main() {
 	defer stop()
 
 	switch cmd {
+	case "face-id-brief":
+		if hosttriage.ExpiredFaceIDWindow(ctx) {
+			fmt.Println(hosttriage.ExpiredFaceIDNotice)
+		}
 	case "rdc-brief":
 		if usage, err := rdcusage.Read(ctx, rdcusage.LogPath, time.Now()); err == nil {
 			fmt.Println(usage.MOTD())
