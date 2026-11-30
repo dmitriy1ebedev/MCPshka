@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"mcpshka/internal/candidateimage"
@@ -61,7 +60,7 @@ func (c *cleaner) orphanCleanupSafe(ctx context.Context, layout Layout, id, path
 		return false
 	}
 	info, err := os.Lstat(path)
-	if err != nil || !info.IsDir() || time.Since(info.ModTime()) < 24*time.Hour {
+	if err != nil || !info.IsDir() || time.Since(info.ModTime()) <= staleAge {
 		return false
 	}
 	m, err := layout.ReadManifest(id)
@@ -82,102 +81,140 @@ func (c *cleaner) orphanCleanupSafe(ctx context.Context, layout Layout, id, path
 	} else if !os.IsNotExist(err) {
 		return false
 	}
-	lock, err := PermitLock(layout.Authority, id, layout.UID, false)
-	if err != nil {
-		return false
-	}
-	if lock != nil {
-		lock.Close()
-	}
-	return ctx.Err() == nil
+	return ctx.Err() == nil && lockAvailable(layout, id)
 }
 
-func (c *cleaner) removeReleaseCleanupItem(ctx context.Context, item ReleaseCleanupItem) (resultErr error) {
-	if item.orphanID != "" {
-		lock, err := PermitLock(item.authority, item.orphanID, item.uid, true)
+func (c *cleaner) removeReleaseCleanupItem(ctx context.Context, item ReleaseCleanupItem) error {
+	if item.legacyProc != "" {
+		return c.removeLegacyModules(ctx, item)
+	}
+	if item.ciScratch {
+		return c.removeCIScratch(ctx, item)
+	}
+	isLock := strings.HasSuffix(item.Path, ".lock") && filepath.Dir(item.Path) == item.authority
+	if item.orphanID != "" || item.permit != nil && item.authority != "" {
+		id := item.orphanID
+		if item.permit != nil {
+			id = item.permit.Pin.PermitID
+		}
+		lock, err := PermitLock(item.authority, id, item.uid, item.orphanID != "" && !isLock)
 		if err != nil {
 			return err
 		}
-		defer lock.Close()
-		// A permit can be created after planning. Recheck while launch is fenced.
-		if _, err = c.db.GetContext(ctx, permitrecord.Key(permitrecord.Pin{PermitID: item.orphanID})); !os.IsNotExist(err) {
-			if err != nil {
-				return err
-			}
-			return errors.New("orphan acquired a permit")
+		if lock != nil {
+			defer lock.Close()
 		}
-		return PreserveOrphanAge(item.orphanRoot, func() error {
-			if err := c.revalidateCleanupItem(ctx, item); err != nil {
-				return err
+		if isLock {
+			if lock == nil {
+				return errors.New("permit lock disappeared")
 			}
-			return Remove(ctx, item.Path)
-		})
+			info, err := lock.Stat()
+			if err != nil || !os.SameFile(item.identity, info) {
+				return errors.New("permit lock identity changed")
+			}
+		}
+		if item.orphanID != "" {
+			// A permit can be created after planning. Recheck while launch is fenced.
+			if _, err := c.db.GetContext(ctx, permitrecord.Key(permitrecord.Pin{PermitID: id})); !os.IsNotExist(err) {
+				if err != nil {
+					return err
+				}
+				return errors.New("orphan acquired a permit")
+			}
+			if isLock && !standaloneLock(item.authority, id) {
+				return errors.New("orphan lock acquired permit data")
+			}
+		}
 	}
-	if item.permit != nil && strings.HasSuffix(item.Path, ".lock") && item.authority != "" {
-		lock, err := PermitLock(item.authority, item.permit.Pin.PermitID, item.uid, false)
-		if err != nil || lock == nil {
+	remove := func() error {
+		if err := c.revalidateCleanupItem(ctx, item); err != nil {
 			return err
 		}
-		defer lock.Close()
-		info, err := lock.Stat()
-		if err != nil || !os.SameFile(item.identity, info) {
-			return errors.New("permit lock identity changed")
-		}
+		return Remove(ctx, item.Path)
 	}
-	if err := c.revalidateCleanupItem(ctx, item); err != nil {
-		return err
+	if item.orphanRoot != "" {
+		return PreserveOrphanAge(item.orphanRoot, remove)
 	}
-	return Remove(ctx, item.Path)
+	return remove()
 }
 
-// Scratch can outlive a stopped worker. Keep held, live and release-related
-// data; orphan cleanup uses the same evidence and lock checks as workspaces.
-func (c *cleaner) planPermitRemainders(ctx context.Context, plan *ReleaseCleanupPlan, layout Layout, snapshots map[string]permitrecord.Snapshot, keep, trees, images, installed map[string]bool, current *Upgrade, add func(string, bool, string)) error {
+func standaloneLock(authority, id string) bool {
+	for _, path := range []string{id + ".manifest.json", "workspaces/" + id, "scratch/" + id, "release-artifacts/" + id, "pipeline-artifacts/" + id} {
+		if _, err := os.Lstat(filepath.Join(authority, path)); !os.IsNotExist(err) {
+			return false
+		}
+	}
+	return true
+}
+
+func lockAvailable(layout Layout, id string) bool {
+	lock, err := PermitLock(layout.Authority, id, layout.UID, false)
+	if lock != nil {
+		lock.Close()
+	}
+	return err == nil
+}
+
+// Scratch and locks are transient. Fenced release receipts and rollback
+// images live elsewhere, and active or unproven workers keep their scratch.
+func (c *cleaner) planPermitRemainders(ctx context.Context, plan *ReleaseCleanupPlan, layout Layout, snapshots map[string]permitrecord.Snapshot, trees, images, installed map[string]bool, current *Upgrade, add func(string, bool, string)) error {
 	scratch := filepath.Join(layout.Authority, "scratch")
 	entries, err := os.ReadDir(scratch)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		id := entry.Name()
-		if !entry.IsDir() || !permitrecord.ValidID(id) || keep[id] {
+		if !entry.IsDir() || !permitrecord.ValidID(id) {
 			continue
 		}
 		path := filepath.Join(scratch, id)
 		info, err := entry.Info()
-		if err != nil || time.Since(info.ModTime()) < 24*time.Hour {
+		if err != nil || time.Since(info.ModTime()) <= staleAge {
 			continue
 		}
 		s, known := snapshots[id]
-		switch {
-		case known && s.State == "FENCED":
-			add(path, true, "fenced sandbox scratch older than 24h outside retained releases")
-		case !known && c.orphanCleanupSafe(ctx, layout, id, path, trees, images, installed, current):
-			before := len(plan.Items)
+		before := len(plan.Items)
+		if known && s.State == "FENCED" && lockAvailable(layout, id) {
+			add(path, true, "fenced sandbox scratch older than 24h")
+		} else if !known && c.orphanCleanupSafe(ctx, layout, id, path, trees, images, installed, current) {
 			add(path, true, "orphan sandbox scratch older than 24h with free lock")
-			if len(plan.Items) > before {
-				item := &plan.Items[before]
-				item.orphanID, item.orphanRoot, item.authority, item.uid = id, path, layout.Authority, layout.UID
+		}
+		if len(plan.Items) > before {
+			item := &plan.Items[before]
+			item.orphanRoot = path
+			if !known {
+				item.orphanID, item.authority, item.uid = id, layout.Authority, layout.UID
 			}
 		}
 	}
-	for id, s := range snapshots {
-		if s.State != "FENCED" || keep[id] {
+	entries, err = os.ReadDir(layout.Authority)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		id, isLock := strings.CutSuffix(entry.Name(), ".lock")
+		if !isLock || !entry.Type().IsRegular() || !permitrecord.ValidID(id) {
 			continue
 		}
-		path := filepath.Join(layout.Authority, id+".lock")
-		info, err := os.Lstat(path)
-		if err != nil || !info.Mode().IsRegular() || time.Since(info.ModTime()) < 24*time.Hour {
+		s, known := snapshots[id]
+		if known && s.State != "FENCED" || !known && !standaloneLock(layout.Authority, id) {
 			continue
 		}
-		st, ok := info.Sys().(*syscall.Stat_t)
-		if !ok || st.Uid != layout.UID || st.Nlink != 1 || info.Mode().Perm()&0077 != 0 {
+		info, err := entry.Info()
+		if err != nil || time.Since(info.ModTime()) <= staleAge || !lockAvailable(layout, id) {
 			continue
 		}
 		before := len(plan.Items)
-		add(path, true, "fenced permit lock older than 24h outside retained releases")
-		if len(plan.Items) > before {
-			plan.Items[before].authority, plan.Items[before].uid = layout.Authority, layout.UID
+		add(filepath.Join(layout.Authority, entry.Name()), true, "inactive permit lock older than 24h")
+		if !known && len(plan.Items) > before {
+			plan.Items[before].orphanID, plan.Items[before].authority, plan.Items[before].uid = id, layout.Authority, layout.UID
 		}
 	}
 	return nil

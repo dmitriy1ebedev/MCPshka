@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mcpshka/internal/ciscratch"
 	"mcpshka/internal/failure"
 	"net/http"
 	"os"
@@ -89,10 +90,6 @@ func prepareAttempt(args []string) string {
 	return "1"
 }
 
-// ciScratch holds root's open-core exports: the service UID runs go list on
-// them, and AuthorityRoot must stay 0700 (30.11: permission denied).
-const ciScratch = "/var/lib/mcpshka-ci-scratch"
-
 func integrationAdminServiceArgs(args []string) (string, []string, error) {
 	if err := validateIntegrationAdmin(args); err != nil {
 		return "", nil, err
@@ -137,10 +134,10 @@ func integrationAdminServiceArgs(args []string) (string, []string, error) {
 	}
 	command := append(base, mode...)
 	command = append(command,
-		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077", "--property=Environment=MCPSHKA_SCRATCH="+ciScratch,
+		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077", "--property=Environment=MCPSHKA_SCRATCH="+ciscratch.Root,
 		"--property=RuntimeMaxSec=22330s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=512M", "--property=CPUQuota=50%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=1073741824",
 		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", network[0],
-		"--property=ProtectSystem=strict", "--property=TemporaryFileSystem=/root:mode=0711 /home /run/user", "--property=BindReadOnlyPaths="+binds, "--property=ReadWritePaths="+executor.AuthorityRoot+" "+heavyqueue.Directory+" "+ciScratch,
+		"--property=ProtectSystem=strict", "--property=TemporaryFileSystem=/root:mode=0711 /home /run/user", "--property=BindReadOnlyPaths="+binds, "--property=ReadWritePaths="+executor.AuthorityRoot+" "+heavyqueue.Directory+" "+ciscratch.Root,
 		"--property=CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER",
 		// Git reads drop to the service UID; ambient caps let PID1-sandboxed
 		// setresuid succeed under NoNewPrivileges, as for recipe preparation.
@@ -164,7 +161,7 @@ func runIntegrationAdmin(ctx context.Context, args []string) ([]byte, error) {
 	}
 	lock.Close()
 	if preparesEvidence(args[0]) {
-		if err := rootstate.TraversableDir(ciScratch); err != nil {
+		if err := rootstate.TraversableDir(ciscratch.Root); err != nil {
 			return nil, err
 		}
 		return startModulePrepare(ctx, args, unit, command)

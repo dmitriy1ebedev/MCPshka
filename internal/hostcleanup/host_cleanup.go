@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mcpshka/internal/ciscratch"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/gitprovider"
@@ -32,7 +33,7 @@ func Run(ctx context.Context, report func(error)) {
 			"--property=RuntimeMaxSec=90s", "--property=MemoryMax=256M", "--property=CPUQuota=25%", "--property=TasksMax=16",
 			"--property=Nice=19", "--property=IOSchedulingClass=idle", "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
 			"--property=NoNewPrivileges=yes", "--property=ProtectSystem=strict", "--property=PrivateTmp=yes",
-			"--property=ReadWritePaths=/root /var/lib/mcpshka /var/lib/mcpshka-executor /run/mcpshka-self-deploy.lock",
+			"--property=ReadWritePaths=/root /var/lib/mcpshka /var/lib/mcpshka-executor /run/mcpshka-self-deploy.lock -" + ciscratch.Root,
 			Helper, "host-cleanup-worker"}
 		cmd := exec.CommandContext(child, "/usr/bin/systemd-run", args...)
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}

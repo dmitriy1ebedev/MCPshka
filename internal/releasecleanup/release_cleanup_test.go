@@ -28,7 +28,7 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := newCleaner(db)
-	layout := Layout{Bin: filepath.Join(base, "bin"), Home: base, Authority: filepath.Join(base, "authority"), Parts: filepath.Join(base, "parts"), Installed: filepath.Join(base, "installed"), InstalledBroker: filepath.Join(base, "broker-installed"), UID: uint32(os.Geteuid())}
+	layout := Layout{Bin: filepath.Join(base, "bin"), Home: base, Authority: filepath.Join(base, "authority"), Parts: filepath.Join(base, "parts"), Installed: filepath.Join(base, "installed"), InstalledBroker: filepath.Join(base, "broker-installed"), UID: uint32(os.Geteuid()), KeepVersions: 2}
 	write := func(path string, raw []byte) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -199,7 +199,7 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 				}
 			}
 			p.Items = items
-			if err := c.applyReleaseCleanupPlan(context.Background(), &p, false); err != nil {
+			if err := c.applyReleaseCleanupPlan(context.Background(), &p); err != nil {
 				t.Fatal(err)
 			}
 			if pass == 0 && (p.State != "PARTIAL" || p.Deleted != 8) {
@@ -243,7 +243,7 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 				}
 			}
 			p.Items = items
-			if err := c.applyReleaseCleanupPlan(context.Background(), &p, false); err != nil {
+			if err := c.applyReleaseCleanupPlan(context.Background(), &p); err != nil {
 				t.Fatal(err)
 			}
 			if pass == 0 && (p.State != "PARTIAL" || p.Deleted != 8 || p.Remaining != 2) {
@@ -292,8 +292,14 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 			targets := []string{
 				filepath.Join(layout.Authority, "workspaces", id),
 				filepath.Join(layout.Authority, "release-artifacts", id, "controller"),
+			}
+			for _, path := range []string{
 				filepath.Join(layout.Authority, "scratch", id),
 				filepath.Join(layout.Authority, id+".lock"),
+			} {
+				if actions[path] != "delete" {
+					t.Errorf("stale fenced remainder %s: action %q", path, actions[path])
+				}
 			}
 			if i <= 3 {
 				targets = append(targets, filepath.Join(layout.Authority, "coordinated-upgrades", id))
@@ -307,10 +313,13 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 	}
 	assertFamilies(plan, false)
 	larger := layout
-	larger.KeepVersions = 3
+	larger.KeepVersions = 0
 	withRecent, err := c.planReleaseCleanup(context.Background(), larger)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if withRecent.KeepVersions != 3 {
+		t.Fatalf("default retention was %d", withRecent.KeepVersions)
 	}
 	assertFamilies(withRecent, true)
 	if plan.Current != "0.1.3" || plan.Rollback != "0.1.2" {
@@ -329,7 +338,7 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 		}
 	}
 	beforeCalls := manifestCalls
-	if err := c.applyReleaseCleanupPlan(context.Background(), &binPlan, true); err != nil {
+	if err := c.applyReleaseCleanupPlan(context.Background(), &binPlan); err != nil {
 		t.Fatal(err)
 	}
 	if manifestCalls != beforeCalls {
@@ -388,7 +397,7 @@ func TestReleaseCleanupBudgetIsPartial(t *testing.T) {
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 	plan := ReleaseCleanupPlan{Items: []ReleaseCleanupItem{{Action: "delete", Path: filepath.Join(t.TempDir(), "target")}}}
-	if err := newCleaner(nil).applyReleaseCleanupPlan(ctx, &plan, false); err != nil {
+	if err := newCleaner(nil).applyReleaseCleanupPlan(ctx, &plan); err != nil {
 		t.Fatal("budget must not fail the worker:", err)
 	}
 	raw, _ := json.Marshal(plan)
@@ -438,7 +447,7 @@ func TestReleaseCleanupPreservesChangedTarget(t *testing.T) {
 				item.identity = nil
 			}
 			plan := ReleaseCleanupPlan{Items: []ReleaseCleanupItem{item}}
-			if err := newCleaner(nil).applyReleaseCleanupPlan(context.Background(), &plan, false); err != nil {
+			if err := newCleaner(nil).applyReleaseCleanupPlan(context.Background(), &plan); err != nil {
 				t.Fatal(err)
 			}
 			if plan.Deleted != 0 || plan.Skipped != 1 {
@@ -465,7 +474,7 @@ func TestReleaseCleanupCountLimitIsPartial(t *testing.T) {
 		}
 		plan.Items = append(plan.Items, ReleaseCleanupItem{Path: path, Action: "delete", identity: info})
 	}
-	if err := newCleaner(nil).applyReleaseCleanupPlan(context.Background(), &plan, false); err != nil {
+	if err := newCleaner(nil).applyReleaseCleanupPlan(context.Background(), &plan); err != nil {
 		t.Fatal(err)
 	}
 	if plan.Deleted != 8 || plan.State != "PARTIAL" || plan.NextRun == "" {
@@ -512,7 +521,7 @@ func TestReleaseCleanupRevalidatesOnlyFencedTargetPermit(t *testing.T) {
 				}
 			}
 			plan := ReleaseCleanupPlan{Items: []ReleaseCleanupItem{{Path: path, Action: "delete", identity: info, permit: &original}}}
-			if err := newCleaner(db).applyReleaseCleanupPlan(context.Background(), &plan, false); err != nil {
+			if err := newCleaner(db).applyReleaseCleanupPlan(context.Background(), &plan); err != nil {
 				t.Fatal(err)
 			}
 			if change == "unchanged" {
@@ -580,7 +589,7 @@ func TestOrphanCleanupRechecksPermitAndLock(t *testing.T) {
 				}
 			}
 			plan := ReleaseCleanupPlan{Items: []ReleaseCleanupItem{item}}
-			if err := newCleaner(db).applyReleaseCleanupPlan(context.Background(), &plan, false); err != nil {
+			if err := newCleaner(db).applyReleaseCleanupPlan(context.Background(), &plan); err != nil {
 				t.Fatal(err)
 			}
 			if plan.Deleted != 0 || plan.Skipped != 1 {

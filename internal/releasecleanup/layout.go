@@ -9,6 +9,8 @@ import (
 
 // Layout describes the trusted release storage and manifest reader.
 type Layout struct {
+	LegacyModuleRoots                                       []string
+	CIScratch                                               string
 	KeepVersions                                            int
 	Bin, Home, Authority, Parts, Installed, InstalledBroker string
 	UID, CandidateUID                                       uint32
