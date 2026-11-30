@@ -1,70 +1,70 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
-	"time"
 
-	"mcpshka/internal/policy"
 	"mcpshka/internal/projectlease"
+	"mcpshka/internal/rootbroker"
 )
 
-// leaseResetCommand is the owner's «сбрось блокировку <проект>» from a shell
-// (R2). Without --force it frees a lease only when the holder is proven gone
-// and nothing would be lost. With --force the owner decided: uncommitted work
-// goes to branch rescue/<lease>, the lease is revoked, and the old holder's
-// next call answers LEASE_REVOKED_BY_OWNER. Root on the box is the owner
-// (like memory-optimize); the root broker writes the same store as root.
-func leaseResetCommand(args []string) int {
+func leaseResetCommand(ctx context.Context, args []string) int {
 	out := json.NewEncoder(os.Stdout)
-	force := len(args) == 2 && args[0] == "--force"
-	if force {
-		args = args[1:]
-	}
-	if len(args) != 1 {
-		_ = out.Encode(map[string]string{"state": "HOLD", "reason": "usage: mcpshka lease-reset [--force] <project path>"})
+	flags := flag.NewFlagSet("lease reset", flag.ContinueOnError)
+	force := flags.Bool("force", false, "revoke the observed lease on the owner's explicit decision")
+	session := flags.String("session-id", os.Getenv("MCPSHKA_ADMIN_SESSION_ID"), "active owner Face ID session ID")
+	owner := flags.String("owner", os.Getenv("MCPSHKA_ADMIN_OWNER"), "authenticated owner ID")
+	if flags.Parse(args) != nil || flags.NArg() != 1 || *session == "" || *owner == "" {
+		fmt.Fprintln(os.Stderr, "usage: mcpshka lease reset [--force] --session-id <active Face ID session> --owner <owner ID> <project>")
 		return 2
 	}
-	if os.Geteuid() != 0 {
-		_ = out.Encode(map[string]string{"state": "HOLD", "reason": "run as root on the box (sudo): the owner's shell"})
-		return 2
-	}
-	path, err := filepath.Abs(args[0])
+	path, err := filepath.Abs(flags.Arg(0))
 	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
-	s := projectlease.New("/var/lib/mcpshka/leases", policy.Default())
-	var result map[string]any
-	code := 0
-	if force {
-		result, code = leaseForce(s, path, "owner-shell", time.Now())
-	} else {
-		result, code = leaseReset(s, path, time.Now(), projectlease.NothingToLose)
+	result, err := leaseReset(ctx, rootbroker.RunAdminSession, path, *session, *owner, *force)
+	if err != nil {
+		_ = out.Encode(map[string]string{"state": "HOLD", "reason": err.Error()})
+		return 1
 	}
-	_ = out.Encode(result)
-	return code
+	_, err = fmt.Fprintln(os.Stdout, string(result))
+	if err != nil {
+		return 1
+	}
+	return 0
 }
 
-func leaseReset(s *projectlease.Service, path string, now time.Time, lost func(string) string) (map[string]any, int) {
-	plan, err := s.PreviewStaleRelease(path, now)
-	if err != nil {
-		return map[string]any{"state": "HOLD", "project": path, "reason": err.Error(), "next_safe_action": "mcpshka lease-reset --force " + path + " (the owner decides; work goes to a rescue branch)"}, 1
+func leaseReset(ctx context.Context, broker func(context.Context, []string) ([]byte, error), path, session, owner string, force bool) ([]byte, error) {
+	if !force {
+		plan, err := broker(ctx, []string{"preview-stale-lease", session, owner, path})
+		if err != nil {
+			return nil, err
+		}
+		return broker(ctx, []string{"release-stale-lease", session, owner, string(plan)})
 	}
-	if why := lost(path); why != "" {
-		return map[string]any{"state": "HOLD", "project": path, "lease_id": plan.LeaseID, "reason": why, "next_safe_action": "mcpshka lease-reset --force " + path + " saves it to rescue/" + plan.LeaseID}, 1
-	}
-	released, err := s.ReleaseStale(plan, now)
-	if err != nil {
-		return map[string]any{"state": "HOLD", "project": path, "lease_id": plan.LeaseID, "reason": err.Error()}, 1
-	}
-	return map[string]any{"state": "RELEASED", "project": path, "lease_id": plan.LeaseID, "owner": plan.Owner, "released": released.Released}, 0
-}
 
-func leaseForce(s *projectlease.Service, path, by string, now time.Time) (map[string]any, int) {
-	r, err := s.ForceRevoke(path, by, now)
+	raw, err := broker(ctx, []string{"status-legacy-lease", session, owner, path})
 	if err != nil {
-		return map[string]any{"state": "HOLD", "project": path, "reason": err.Error()}, 1
+		return nil, err
 	}
-	return map[string]any{"state": "REVOKED", "project": path, "lease_id": r.LeaseID, "owner": r.Owner, "rescue_branch": r.RescueBranch, "rescue_commit": r.RescueCommit}, 0
+	var status projectlease.Status
+	if err := json.Unmarshal(raw, &status); err != nil {
+		return nil, err
+	}
+	if !status.Held || status.ProjectRoot != path {
+		return nil, errors.New("no held lease for the exact scope")
+	}
+	plan, err := json.Marshal(projectlease.ForceResetPlan{
+		Path: path, LeaseID: status.LeaseID, Generation: status.Generation, GitCommonDir: status.CommonGitDir,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return broker(ctx, []string{"force-revoke-lease", session, owner, string(plan)})
 }

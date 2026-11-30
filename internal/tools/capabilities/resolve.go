@@ -287,10 +287,10 @@ func WorkflowRouteForGoal(goal string) ([]string, string) {
 			"Prepare a new Face ID window and give its short /approval/<8 hex> link as the last line of the reply; begin after the owner approves. Work already started in the old window continues; never reuse an expired session id."
 	}
 	// R2: «сбрось блокировку <проект>» names no lease at all.
-	if has("lease", "лиз", "writer") && has("занят", "блокировк", "завис", "stale", "recover", "reclaim", "снят", "освобод", "восстанов") ||
-		has("блокировк") && has("сброс", "сбрось", "сним", "снят", "освобод") {
-		return []string{"project_lease_admin_stale_preview", "project_lease_admin_stale_release", "project_lease_admin_force_reset", "project_lease_status"},
-			"Probe holder and deployment first. Require active Face ID, original pinned stale-preview and stopped-writer evidence before release; otherwise HOLD; give the Face ID link as the last line. Only on the owner's explicit «принудительно»: project_lease_admin_force_reset (work → rescue/<lease>, old holder gets LEASE_REVOKED_BY_OWNER). From a shell on the host: sudo mcpshka lease-reset [--force] <project>. Never kill sessions or replay UNKNOWN."
+	if has("lease", "лиз", "writer") && has("сброс", "занят", "блокировк", "завис", "stale", "recover", "reclaim", "снят", "освобод", "восстанов") ||
+		has("блокировк") && has("сброс", "сним", "снят", "освобод") {
+		return []string{"project_lease_admin_stale_preview", "project_lease_status", "admin_session_prepare", "admin_session_begin", "project_lease_admin_stale_release", "project_lease_admin_force_reset"},
+			"Check the holder and deployment. If a Face ID window is needed, call admin_session_prepare then admin_session_begin, and put the approval link on the last line. After approval, run stale_preview and release its exact plan. Only on the owner's explicit «принудительно», use force_reset pinned to the observed lease. Work is saved in rescue/<lease> and the old holder gets LEASE_REVOKED_BY_OWNER. Shell: sudo mcpshka lease reset [--force] <project>. Reconcile UNKNOWN before any new operation."
 	}
 	if has("mcpshka", "мспишк", "мспшк", "мцпшк", "mspshka") && !has("diag", "диаг", "lane", "лэйн") && has("подним", "обнов", "выпуст", "выпуск", "релиз", "выкат", "install", "upgrade", "deploy", "release") {
 		return []string{"release_prepare", "project_deploy", "project_verify"},

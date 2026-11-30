@@ -107,7 +107,7 @@ func TestStaleLeaseWorkerNestedScopesStayReadOnly(t *testing.T) {
 		}
 		p := projectlease.StaleReleasePlan{Path: path, LeaseID: "lease", Owner: "owner", RecordSHA256: strings.Repeat("a", 64), LastHeartbeat: time.Now().UTC()}
 		raw, _ := json.Marshal(p)
-		if _, err := decodeStaleReleasePlan(string(raw)); err == nil {
+		if _, err := projectlease.DecodeStaleReleasePlan(string(raw)); err == nil {
 			t.Fatalf("unsafe release accepted: %s", path)
 		}
 	}

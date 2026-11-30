@@ -5,6 +5,7 @@ import (
 
 	"mcpshka/internal/agents"
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/tools/adminops"
 )
 
 // leaseHeldBy: an unreadable lease counts as held, so doubt never frees it.
@@ -26,11 +27,7 @@ func (r *toolRegistry) releaseTaskLease(ctx context.Context, session, owner stri
 		return "not held"
 	}
 	// The pinned plan goes back to the broker byte for byte.
-	plan, err := staleLeaseBroker(ctx, "preview-stale-lease", session, owner, t.Path)
-	if err == nil {
-		_, err = staleLeaseBroker(ctx, "release-stale-lease", session, owner, string(plan))
-	}
-	if err != nil {
+	if err := adminops.ReleaseEndedTaskLease(ctx, staleLeaseBroker, session, owner, t.Path, "agent-task:"+t.ID); err != nil {
 		return "kept: " + err.Error()
 	}
 	return "released"
