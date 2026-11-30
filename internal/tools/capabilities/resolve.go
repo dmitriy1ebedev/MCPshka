@@ -281,6 +281,11 @@ func WorkflowRouteForGoal(goal string) ([]string, string) {
 		}
 		return false
 	}
+	// R3: «продли Face ID» from any chat — the push message tells the owner to say it.
+	if has("face id", "faceid", "фейс", "фэйс", "face-id") && has("продл", "обнов", "renew", "extend", "истёк", "истек", "кончил", "закончил") {
+		return []string{"admin_session_prepare", "admin_session_begin", "admin_session_status"},
+			"Prepare a new Face ID window and give its short /approval/<8 hex> link as the last line of the reply; begin after the owner approves. Work already started in the old window continues; never reuse an expired session id."
+	}
 	// R2: «сбрось блокировку <проект>» names no lease at all.
 	if has("lease", "лиз", "writer") && has("занят", "блокировк", "завис", "stale", "recover", "reclaim", "снят", "освобод", "восстанов") ||
 		has("блокировк") && has("сброс", "сбрось", "сним", "снят", "освобод") {
