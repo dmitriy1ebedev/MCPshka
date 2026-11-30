@@ -85,6 +85,7 @@ type Item struct {
 	Failures        int            `json:"failures"`
 	Ticks           int            `json:"ticks"`
 	ShipItem        string         `json:"ship_item,omitempty"`
+	Attempt         int            `json:"attempt,omitempty"`
 	Evidence        string         `json:"evidence,omitempty"`
 	ApprovalID      string         `json:"approval_id,omitempty"`
 	ApplySession    string         `json:"apply_session,omitempty"`
@@ -205,8 +206,8 @@ func mutate(ctx context.Context, db *statestore.DB, identity authn.Identity, in 
 	if !commitRe.MatchString(in.Commit) || !branchRe.MatchString(in.Branch) || !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(in.StoreID) {
 		return View{}, errors.New("enqueue needs branch, full 40-hex commit and 32-hex store_id")
 	}
+	var old Item
 	if len(raw) > 0 {
-		var old Item
 		if json.Unmarshal(raw, &old) == nil && !terminal(old.Stage) && old.Stage != "DISCOVERED" {
 			if old.Commit == in.Commit {
 				return old.view(), nil
@@ -236,7 +237,11 @@ func mutate(ctx context.Context, db *statestore.DB, identity authn.Identity, in 
 	default:
 		return View{}, errors.New("evidence must be auto, ci, gitverse, distributed or module")
 	}
-	it := Item{Version: in.Version, Branch: in.Branch, Commit: in.Commit, StoreID: in.StoreID, Identity: identity, CreatedAt: now, ShipItem: ship, Evidence: in.Evidence}
+	attempt, err := nextShipAttempt(old, in.Commit)
+	if err != nil {
+		return old.view(), err
+	}
+	it := Item{Attempt: attempt, Version: in.Version, Branch: in.Branch, Commit: in.Commit, StoreID: in.StoreID, Identity: identity, CreatedAt: now, ShipItem: ship, Evidence: in.Evidence}
 	it.move(now, "QUEUED", "queued by "+identity.ID)
 	next, _ := json.Marshal(it)
 	if len(raw) > 0 {
@@ -395,7 +400,7 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 		it.PreviousVersion = w.Installed(ctx)
 		it.move(now, "SHIP", "integration_ship "+it.Branch+" "+it.Commit[:12]+" (installed "+it.PreviousVersion+")")
 	case "SHIP":
-		args := map[string]any{"path": Repo, "branch": it.Branch, "commit": it.Commit, "admin_session_id": sessionID, "evidence": it.evidence(), "id": it.ShipItem}
+		args := map[string]any{"path": Repo, "branch": it.Branch, "commit": it.Commit, "admin_session_id": sessionID, "evidence": it.evidence(), "id": it.ShipItem, "attempt": max(1, it.Attempt)}
 		if it.ApprovalID != "" {
 			args["approval_id"] = it.ApprovalID
 		}
@@ -419,7 +424,7 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 			}
 			it.move(now, "BUILD", "main published; sealing the paired build")
 		case stage == "READY_FOR_APPROVAL" && it.ApprovalID == "":
-			a, err := w.invoke(ctx, it, "integration_approve", map[string]any{"admin_session_id": sessionID, "path": Repo, "id": it.ShipItem, "store_id": it.StoreID, "permit_id": it.TestPermit, "idempotency_key": key("approve")})
+			a, err := w.invoke(ctx, it, "integration_approve", map[string]any{"admin_session_id": sessionID, "path": Repo, "id": it.ShipItem, "store_id": it.StoreID, "permit_id": it.TestPermit, "idempotency_key": key(approvalStep(it.Attempt))})
 			if err != nil {
 				w.fail(it, now, err)
 				return

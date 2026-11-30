@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -255,11 +256,13 @@ func TestReleaseQueueStopsOnFailedTestAndCancel(t *testing.T) {
 	if _, err := Mutate(db, owner, in, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	w := &Watcher{DB: db, Now: time.Now, Installed: func(context.Context) string { return "" }, Call: func(_ context.Context, name string, _ map[string]any) (map[string]any, error) {
+	var attempts []any
+	w := &Watcher{DB: db, Now: time.Now, Installed: func(context.Context) string { return "" }, Call: func(_ context.Context, name string, args map[string]any) (map[string]any, error) {
 		if name == "admin_session_status" {
 			return map[string]any{"id": strings.Repeat("d", 32), "state": "active"}, nil
 		}
-		return map[string]any{"stage": "TEST_FAILED", "detail": "sealed test FAILED"}, nil
+		attempts = append(attempts, args["attempt"])
+		return map[string]any{"stage": "TEST_FAILED", "detail": "sealed test preparation failed"}, nil
 	}}
 	w.Tick(context.Background())
 	w.Tick(context.Background())
@@ -267,6 +270,19 @@ func TestReleaseQueueStopsOnFailedTestAndCancel(t *testing.T) {
 	if items[0].Stage != "FAILED" {
 		t.Fatalf("failed test must stop the release: %+v", items[0])
 	}
+	for _, action := range []string{"cancel", "queue", "queue"} {
+		input := in
+		input.Action = action
+		if _, err := Mutate(db, owner, input, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.Tick(context.Background())
+	w.Tick(context.Background())
+	if !slices.Equal(attempts, []any{1, 2}) {
+		t.Fatal(attempts)
+	}
+
 	in.Version, in.Commit = "0.11.4", strings.Repeat("f", 40)
 	if _, err := Mutate(db, owner, in, time.Now()); err != nil {
 		t.Fatal(err)
