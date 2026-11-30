@@ -246,6 +246,12 @@ func Step(ctx context.Context, env Env, in IntegrationShipInput, call Call) (Int
 	out.PermitID, out.LaunchID = Str(prep, "permit_id"), Str(prep, "launch_id")
 	if Str(prep, "state") == "FAILED" {
 		out.Stage, out.Detail = "TEST_FAILED", "sealed test preparation failed: "+Str(prep, "reason")
+		if in.Evidence == "distributed" {
+			if _, diagnostic, ok := strings.Cut(Str(prep, "log_excerpt"), "distributed CI FAILED: "); ok {
+				line, _, _ := strings.Cut(diagnostic, "\n")
+				out.Detail = distributedci.FailureLine(line)
+			}
+		}
 		out.NextAction = Str(prep, "next_action")
 		return out, nil
 	}

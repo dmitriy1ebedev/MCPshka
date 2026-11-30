@@ -21,7 +21,7 @@ func runnerJobEnv(mode string) map[string]string {
 	}
 }
 
-func wakeRunner(ctx context.Context, site string, argv []string) ([]byte, int, error) {
+func wakeRunner(ctx context.Context, site string, private bool) ([]byte, int, error) {
 	if site == "gigaide" {
 		return wakeGigaIDE(ctx, os.Getenv("MCPSHKA_GIGAIDE_WORKSPACE_URL"), browserRun)
 	}
@@ -29,14 +29,20 @@ func wakeRunner(ctx context.Context, site string, argv []string) ([]byte, int, e
 	if err != nil {
 		return wakeReport(site, "refused", "CI_AUTH_UNAVAILABLE")
 	}
-	provider := gitprovider.CIProvider{Client: client, Repo: Root}
-	if err := provider.Probe(ctx); err != nil {
+	provider := gitprovider.RunnerCIProvider(client, private)
+	if err := provider.ProbeRunner(ctx); err != nil {
 		// The class stays stable for callers; the detail says which check
 		// failed (quarantine, minutes, Actions disabled, auth) — 30.11 all
 		// three sites refused with nothing to act on.
 		return wakeReport(site, "refused", "CI_CAPACITY_UNAVAILABLE", err.Error())
 	}
-	return dispatchRunner(ctx, site, runnerhub.Default, client.DispatchRunner)
+	if private {
+		return dispatchRunner(ctx, site, runnerhub.Default, client.DispatchRunner)
+	}
+	if err := provider.DispatchOpenCore(ctx); err != nil {
+		return wakeReport(site, "refused", "DISPATCH_UNVERIFIED_DO_NOT_REPLAY")
+	}
+	return wakeReport(site, "accepted", "DISPATCH_ACCEPTED")
 }
 
 // dispatchRunner mints a one-time registration token and sends it with

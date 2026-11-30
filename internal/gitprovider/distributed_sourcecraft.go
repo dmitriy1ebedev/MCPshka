@@ -195,6 +195,9 @@ func (p *CIProvider) loadSourceCraft(ctx context.Context, plan distributedci.Pla
 						}
 						prev, ok := p.cache[o.Shard]
 						if !ok || o.State == "CODE_FAIL" || prev.State != "CODE_FAIL" && prev.State != "PASS" {
+							if o.State == "CODE_FAIL" {
+								o.Failure = p.sourceCraftFailure(ctx, r.Slug, w.Slug, t.Slug, c.Slug)
+							}
 							p.cache[o.Shard] = o
 						}
 					}

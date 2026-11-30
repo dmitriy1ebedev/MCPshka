@@ -231,6 +231,9 @@ func (p *CIProvider) loadRef(ctx context.Context, plan distributedci.Plan, branc
 						return distributedci.ErrEvidence
 					}
 					o = parsed
+					if o.State == "CODE_FAIL" {
+						o.Failure = distributedci.LogFailure(string(raw))
+					}
 				} else if j.Status == "cancelled" || j.Status == "canceled" || j.Conclusion == "cancelled" || j.Conclusion == "timed_out" || j.Conclusion == "startup_failure" || j.Conclusion == "action_required" || j.Failure == "runner_system_failure" || j.Failure == "stuck_or_timeout_failure" || CIInfraLog(raw) {
 					o.State = "INFRA_FAIL"
 				} else if j.Status == "failure" || j.Status == "failed" || j.Conclusion == "failure" {

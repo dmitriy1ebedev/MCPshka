@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -172,6 +173,18 @@ func TestGitVerseStatusAndRerunOverHTTP(t *testing.T) {
 // The snapshot pushed to GitVerse must be the commit the release gate
 // recomputes (executor.gitverseSnapshotSHA): same identity, dates, message.
 func TestGitVerseSnapshotPublishAndMirror(t *testing.T) {
+	gvFixtureToken(t)
+	var private atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/repos/"+gvProject || r.Header.Get("Authorization") != "Bearer fixture-token" {
+			t.Error("GitVerse privacy checked at wrong destination")
+		}
+		json.NewEncoder(w).Encode(map[string]bool{"private": private.Load()})
+	}))
+	defer server.Close()
+	oldAPI := gvAPI
+	gvAPI = server.URL + "/repos/"
+	defer func() { gvAPI = oldAPI }()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git")
 	}
@@ -198,6 +211,16 @@ func TestGitVerseSnapshotPublishAndMirror(t *testing.T) {
 	gvRepo, gvRemote, gvSSH = repo, remote, func() ([]string, error) { return nil, nil }
 	defer func() { gvRepo, gvRemote, gvSSH = oldRepo, oldRemote, nil }()
 	ctx := context.Background()
+	for _, mode := range []string{"publish", "mirror"} {
+		out, code, _ := gvRun(ctx, mode, head)
+		if code == 0 || !strings.Contains(string(out), "repository_not_private") {
+			t.Fatal(mode, string(out))
+		}
+	}
+	if refs := run(remote, "for-each-ref"); refs != "" {
+		t.Fatal(refs)
+	}
+	private.Store(true)
 	var first map[string]any
 	for i, want := range []string{"PUBLISHED", "ALREADY_PRESENT"} {
 		out, code, err := gvRun(ctx, "publish", head)

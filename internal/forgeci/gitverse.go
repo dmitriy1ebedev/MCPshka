@@ -253,6 +253,9 @@ func gvSnapshot(ctx context.Context, mode, commit string) ([]byte, int, error) {
 		res["state"] = "PLANNED_UNVERIFIED"
 		return emitJSON(res, 0)
 	}
+	if err := gvRequirePrivate(ctx); err != nil {
+		return gvHold(err)
+	}
 	env, err := gvSSHEnv(ctx)
 	if err != nil {
 		return gvHold(err)
@@ -295,6 +298,9 @@ func gvMirror(ctx context.Context, commit string) ([]byte, int, error) {
 		}
 		if m, err := git1(ctx, nil, "rev-parse", "refs/heads/main"); err != nil || m != commit {
 			return errors.New("commit_is_not_local_main")
+		}
+		if err := gvRequirePrivate(ctx); err != nil {
+			return err
 		}
 		env, err := gvSSHEnv(ctx)
 		if err != nil {

@@ -65,7 +65,11 @@ func distributedStatus(r distributedci.Report) map[string]any {
 	for _, o := range r.Shards {
 		rows = append(rows, map[string]any{"shard": o.Shard, "provider": o.Provider, "state": o.State, "seconds": o.Seconds, "run_id": o.RunID, "run_slug": o.RunSlug, "job_id": o.JobID, "failed_packages": o.FailedPackages})
 	}
-	return map[string]any{"schema": r.Schema, "state": r.State, "commit": r.Plan.Commit, "source_tree": r.Plan.Tree, "export_digest": r.Plan.Digest, "snapshot": r.Plan.Snapshot, "plan_hash": r.Plan.Hash(), "shards": rows, "table": r.Table(), "trust": "UNTRUSTED", "unavailable": r.Unavailable, "code": r.Code, "next_safe_action": r.NextSafeAction}
+	out := map[string]any{"schema": r.Schema, "state": r.State, "commit": r.Plan.Commit, "source_tree": r.Plan.Tree, "export_digest": r.Plan.Digest, "snapshot": r.Plan.Snapshot, "plan_hash": r.Plan.Hash(), "shards": rows, "table": r.Table(), "trust": "UNTRUSTED", "unavailable": r.Unavailable, "code": r.Code, "next_safe_action": r.NextSafeAction}
+	if r.State == "FAILED" {
+		out["failure_excerpt"], out["detail"] = r.FailureExcerpt, r.Detail
+	}
+	return out
 }
 
 // RunProject uses the same shard planner and provider evidence for opt-in

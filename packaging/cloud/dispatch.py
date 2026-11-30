@@ -79,14 +79,18 @@ def git_environment(token):
     # Fixed HTTPS host; credentials live only in this root child's environment.
     env = dict(os.environ)
     env.update(GIT_TERMINAL_PROMPT="0", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null",
-               GIT_CONFIG_COUNT="3", GIT_CONFIG_KEY_0="http.https://github.com/.extraheader",
+               GIT_CONFIG_COUNT="4", GIT_CONFIG_KEY_0="http.https://github.com/.extraheader",
                GIT_CONFIG_VALUE_0="AUTHORIZATION: basic " + base64.b64encode(("x-access-token:" + token).encode()).decode(),
                GIT_CONFIG_KEY_1="core.hooksPath", GIT_CONFIG_VALUE_1="/dev/null",
-               GIT_CONFIG_KEY_2="credential.helper", GIT_CONFIG_VALUE_2="")
+               GIT_CONFIG_KEY_2="credential.helper", GIT_CONFIG_VALUE_2="",
+               GIT_CONFIG_KEY_3="http.followRedirects", GIT_CONFIG_VALUE_3="false")
     return env
 
 
 def publish(m, commit, token):
+    repo = github("", token)
+    if repo.get("private") is not True or repo.get("visibility") not in (None, "", "private"):
+        raise RuntimeError("repository_not_private")
     source, tree = m.source_identity(commit)
     snap, _ = m.snapshot_commit(source, tree, os.environ.copy())
     branch = "mcpshka-snapshots/" + source

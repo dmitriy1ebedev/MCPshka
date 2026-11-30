@@ -76,3 +76,28 @@ func TestSourceCraftRunsSkipsRunsBeforeDispatch(t *testing.T) {
 		t.Fatal(runs, details, err)
 	}
 }
+
+func TestSourceCraftFailureLogMatchesCube(t *testing.T) {
+	const path = "/repos/lda6994/mcpshka/cicd/logs/run-9/distributed/distributed-shard/shard"
+	calls := 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != path || r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Errorf("unexpected CI log request: %s", r.URL)
+		}
+		switch r.URL.Query().Get("page") {
+		case "1":
+			w.Write([]byte(`{"logs":"MCPSHKA_SHARD_FAILURE begin\nexample_test.go:42:", "page_complete":true,"done":true}`))
+		case "2":
+			w.Write([]byte(`{"logs":" mismatch\nMCPSHKA_SHARD_FAILURE end\n", "done":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer s.Close()
+	p := CIProvider{public: true, Client: &Client{site: SourceCraft, base: s.URL, http: s.Client(), token: func(Site) (string, error) { return "fixture", nil }}}
+	got := p.sourceCraftFailure(context.Background(), "run-9", "distributed", "distributed-shard", "shard")
+	if got != "example_test.go:42: mismatch" || calls != 2 {
+		t.Fatal(got, calls)
+	}
+}

@@ -16,11 +16,17 @@ func TestDistributedGateNeverSealsCodeFailure(t *testing.T) {
 				}
 				return map[string]any{"id": "job"}, nil
 			case "job_output":
-				return map[string]any{"text": "{\"state\":\"" + state + "\"}"}, nil
+				if args["limit"] != 32<<10 {
+					t.Fatal("forge report read can truncate an escaped failure excerpt")
+				}
+				return map[string]any{"text": "{\"state\":\"" + state + "\",\"detail\":\"pkg\\nsample_test.go:42\"}"}, nil
 			}
 			return map[string]any{}, nil
 		}}
-		stage, _, _ := g.Distributed(context.Background())
+		stage, detail, _ := g.Distributed(context.Background())
+		if state == "FAILED" && detail != "pkg sample_test.go:42" {
+			t.Fatal(detail)
+		}
 		if (stage == "") != (state == "PASS" || state == "MODULE_REQUIRED") {
 			t.Fatal(state, stage)
 		}

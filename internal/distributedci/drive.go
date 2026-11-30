@@ -68,6 +68,8 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 			observed[site.Name()][n] = o
 			r.Attempts = append(r.Attempts, o)
 			if o.State == "CODE_FAIL" {
+				r.FailureExcerpt = FailureExcerpt(o.Failure)
+				r.Detail = o.FailureDetail()
 				r.Shards = append(r.Shards, o)
 				r.State = "FAILED"
 				return r

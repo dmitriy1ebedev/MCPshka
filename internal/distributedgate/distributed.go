@@ -59,6 +59,9 @@ func distributedFallback(ctx context.Context, runExecutor func(context.Context, 
 	if e != nil || p.Check(o) != nil || o.Provider != "module" || o.Shard != n || o.State == "PASS" && !executor.DistributedShardSucceeded(s) {
 		return o, false, errors.New("module shard result mismatch")
 	}
+	if o.State == "CODE_FAIL" {
+		o.Failure = distributedci.LogFailure(s.Result.Output)
+	}
 	o.JobID = launch
 	return o, true, nil
 }
@@ -73,7 +76,10 @@ func Prepare(ctx context.Context, repo, commit, attempt string, runExecutor func
 	local := map[int]distributedci.Observation{}
 	for {
 		r := distributedci.Drive(ctx, p, gitprovider.DistributedEvidenceProviders(repo, p), time.Now(), false)
-		if r.State == "FAILED" || r.State == "HOLD" {
+		if r.State == "FAILED" {
+			return executor.Manifest{}, fmt.Errorf("distributed CI FAILED: %s", r.Detail)
+		}
+		if r.State == "HOLD" {
 			return executor.Manifest{}, fmt.Errorf("distributed CI %s: %s", r.State, r.Table())
 		}
 		complete, err := completeShards(&r, local, func(n int) (distributedci.Observation, bool, error) {
@@ -138,7 +144,7 @@ func completeShards(r *distributedci.Report, local map[int]distributedci.Observa
 			break
 		}
 		if l.State == "CODE_FAIL" {
-			return false, fmt.Errorf("FAILED: %v on module", l.FailedPackages)
+			return false, fmt.Errorf("distributed CI FAILED: %s", l.FailureDetail())
 		}
 		if l.State != "PASS" {
 			return false, errors.New("module shard infrastructure failure")

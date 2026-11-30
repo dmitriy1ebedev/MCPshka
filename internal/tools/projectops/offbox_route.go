@@ -30,7 +30,7 @@ func WireOffbox(m *jobs.Manager) {
 		})
 	}
 	offbox.Default.Wake = offbox.JobWaker(func(site string) (string, error) {
-		args, opts, err := forgeci.JobInput(site, "runner", "", "offbox-wake-"+runnerhub.NewJobID(), "", "")
+		args, opts, err := forgeci.JobInput(site, "runner", "private", "offbox-wake-"+runnerhub.NewJobID(), "", "")
 		if err != nil {
 			return "", err
 		}

@@ -88,6 +88,8 @@ type Availability struct {
 }
 
 type Report struct {
+	FailureExcerpt string         `json:"failure_excerpt,omitempty"`
+	Detail         string         `json:"detail,omitempty"`
 	Unavailable    []Availability `json:"unavailable,omitempty"`
 	Code           string         `json:"code,omitempty"`
 	NextSafeAction string         `json:"next_safe_action,omitempty"`
