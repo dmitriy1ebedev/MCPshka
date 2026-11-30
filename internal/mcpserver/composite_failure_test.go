@@ -67,8 +67,9 @@ func TestReadProbeRejectsMCPError(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.receipts = manager
-	if _, err := r.toolInvokeCompat(context.Background(), map[string]any{"command": "mcpshka", "args": []string{"tool-invoke", "fixture_refusal", "{}"}, "workdir": root, "idempotency_key": "refusal"}); err == nil {
-		t.Fatal("MCP refusal became a successful compatibility job")
+	input := map[string]any{"command": "mcpshka", "args": []any{"tool-invoke", "fixture_refusal", "{}"}, "workdir": root, "idempotency_key": "refusal"}
+	if _, _, err := r.mutate(context.Background(), &mcp.Tool{Name: "exec_start"}, input, mutationContract{}, nil, nil); err == nil || !strings.Contains(err.Error(), "backend refused") {
+		t.Fatalf("expected the MCP refusal from the compatibility target: %v", err)
 	}
 }
 
