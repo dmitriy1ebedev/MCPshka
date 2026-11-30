@@ -11,6 +11,7 @@ import (
 	"mcpshka/internal/memory"
 	"mcpshka/internal/notify"
 	"mcpshka/internal/ownerweb"
+	"mcpshka/internal/releaseapplystatus"
 	"mcpshka/internal/releasequeue"
 	"mcpshka/internal/rootbroker"
 	"mcpshka/internal/webpush"
@@ -19,7 +20,7 @@ import (
 // registerReleaseQueue starts the one production autorelease watcher.
 func registerReleaseQueue(r *toolRegistry, m *jobs.Manager, git *gitops.Service) {
 	if db := m.Database(); brokerclient.Enabled() && db != nil && releasequeue.Running.CompareAndSwap(false, true) {
-		w := &releasequeue.Watcher{DB: db, Log: m.AuditLogger(), Now: time.Now, Installed: installedVersion, ProviderAuth: agents.Health,
+		w := &releasequeue.Watcher{DB: db, Log: m.AuditLogger(), Now: time.Now, Installed: releaseapplystatus.InstalledVersion, ProviderAuth: agents.Health,
 			Memory: func() (*memory.Store, error) { return memory.Open(m.StateDir()) },
 			Call: func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
 				return r.call(withRoute(ctx, "release_queue"), name, args)

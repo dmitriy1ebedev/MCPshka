@@ -2,10 +2,7 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
-	"net/http"
 	"regexp"
 	"strings"
 	"time"
@@ -59,26 +56,7 @@ func releaseApplyUnitName(version string) string {
 	return "mcpshka-release-apply-" + strings.ReplaceAll(version, ".", "")
 }
 
-func installedVersion(ctx context.Context) string {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1:8765/healthz", nil)
-	if err != nil {
-		return ""
-	}
-	res, err := (&http.Client{Timeout: 5 * time.Second}).Do(req)
-	if err != nil {
-		return ""
-	}
-	defer res.Body.Close()
-	var h struct {
-		Version string `json:"version"`
-	}
-	if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 4096)).Decode(&h) != nil {
-		return ""
-	}
-	return h.Version
-}
-
-var releaseInstalledVersion = installedVersion
+var releaseInstalledVersion = releaseapplystatus.InstalledVersion
 var releaseUnitOutput = unitbus.Output
 var releaseRootStatus = func(ctx context.Context, version string) ([]byte, error) {
 	return brokerclient.Run(ctx, "release-apply-status", version)
