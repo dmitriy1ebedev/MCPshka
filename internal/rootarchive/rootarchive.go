@@ -1,6 +1,13 @@
-package rootbroker
+// Package rootarchive moves one pinned root-owned directory aside exactly
+// once: the inventory (names, bytes, owner, mode) is checked before and after
+// a RENAME_NOREPLACE, and each phase leaves a create-once event record, so a
+// lost reply is reconciled from the records instead of replayed. The broker
+// keeps the authority (Face ID window, grants); this is the mechanics.
+package rootarchive
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -10,39 +17,36 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"mcpshka/internal/releaseapplystatus"
 	"mcpshka/internal/rootstate"
+	"mcpshka/internal/strictjson"
 )
 
-type archivePin struct {
+// Pin is one expected file of the archived directory.
+type Pin struct {
 	Name   string
 	SHA256 string
 	Mode   os.FileMode
 }
 
-type archiveSpec struct {
+// Spec names the directory, where it goes and what it must contain.
+type Spec struct {
 	Scope, Root, Source, Destination string
 	UID                              uint32
-	Files                            []archivePin
+	Files                            []Pin
 }
 
-func bootstrapArchive() archiveSpec {
-	return archiveSpec{Scope: "bootstrap-110", Root: taskRoot,
-		Source:      "/var/lib/mcpshka-release-gates/bootstrap-0.1.110-20261015",
-		Destination: taskRoot + "/bootstrap-0.1.110-20261015", UID: 0,
-		Files: []archivePin{
-			{Name: "receipt.json", SHA256: "5740579dc8094c4bcb683e5188db5b5293ec0987bcbaf4eda66ad0f36e7bd1d5", Mode: 0600},
-			{Name: "mcpshka-self-deploy.previous", SHA256: "182f5b61baa0eaa707bd8d99f079061c2cd6dda1f4aeccb101d43085a3da1195", Mode: 0700},
-		}}
-}
+// Digest binds records to this exact Spec.
+func (s Spec) Digest() string { raw, _ := json.Marshal(s); return shaHex(raw) }
 
-func (s archiveSpec) digest() string { raw, _ := json.Marshal(s); return shaHex(raw) }
-
-func archiveID(session, owner, scope string) string {
+// ID is the archive intent of one session, owner and scope.
+func ID(session, owner, scope string) string {
 	raw, _ := json.Marshal([]string{session, owner, scope})
 	return shaHex(raw)[:32]
 }
 
-func archiveDirectory(path string, uid uint32) error {
+// Directory accepts only a real 0700 directory owned by uid.
+func Directory(path string, uid uint32) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -55,8 +59,8 @@ func archiveDirectory(path string, uid uint32) error {
 	return nil
 }
 
-func (s archiveSpec) inventory(path string) error {
-	if err := archiveDirectory(path, s.UID); err != nil {
+func (s Spec) inventory(path string) error {
+	if err := Directory(path, s.UID); err != nil {
 		return err
 	}
 	entries, err := os.ReadDir(path)
@@ -68,7 +72,7 @@ func (s archiveSpec) inventory(path string) error {
 	}
 	for _, pin := range s.Files {
 		name := filepath.Join(path, pin.Name)
-		raw, info, err := readFixedRegular(name)
+		raw, info, err := releaseapplystatus.ReadProtected(name)
 		if err != nil {
 			return err
 		}
@@ -88,7 +92,7 @@ func (s archiveSpec) inventory(path string) error {
 	return nil
 }
 
-func archiveExists(path string) (bool, error) {
+func exists(path string) (bool, error) {
 	_, err := os.Lstat(path)
 	if os.IsNotExist(err) {
 		return false, nil
@@ -96,17 +100,18 @@ func archiveExists(path string) (bool, error) {
 	return err == nil, err
 }
 
-func (s archiveSpec) observe() (string, error) {
+// Observe reports SOURCE_VERIFIED or ARCHIVED_VERIFIED; anything else is a HOLD.
+func (s Spec) Observe() (string, error) {
 	for _, parent := range []string{filepath.Dir(s.Source), filepath.Dir(s.Destination)} {
-		if err := archiveDirectory(parent, s.UID); err != nil {
+		if err := Directory(parent, s.UID); err != nil {
 			return "", err
 		}
 	}
-	source, err := archiveExists(s.Source)
+	source, err := exists(s.Source)
 	if err != nil {
 		return "", err
 	}
-	destination, err := archiveExists(s.Destination)
+	destination, err := exists(s.Destination)
 	if err != nil {
 		return "", err
 	}
@@ -123,8 +128,9 @@ func (s archiveSpec) observe() (string, error) {
 	return state, nil
 }
 
-func (s archiveSpec) move() error {
-	state, err := s.observe()
+// Move archives a SOURCE_VERIFIED directory and confirms the effect.
+func (s Spec) Move() error {
+	state, err := s.Observe()
 	if err != nil {
 		return err
 	}
@@ -139,7 +145,7 @@ func (s archiveSpec) move() error {
 			return err
 		}
 	}
-	state, err = s.observe()
+	state, err = s.Observe()
 	if err != nil {
 		return err
 	}
@@ -149,7 +155,8 @@ func (s archiveSpec) move() error {
 	return nil
 }
 
-type archiveRecord struct {
+// Record is one phase event of an archive intent.
+type Record struct {
 	Schema        string `json:"schema"`
 	ID            string `json:"id"`
 	Scope         string `json:"scope"`
@@ -163,19 +170,21 @@ type archiveRecord struct {
 	Effect        string `json:"effect"`
 }
 
-var archivePhases = []string{"PREPARED", "DISPATCHED", "RUNNING", "HELD", "VERIFIED"}
+// Phases in order; a record of a later phase needs the earlier ones.
+var Phases = []string{"PREPARED", "DISPATCHED", "RUNNING", "HELD", "VERIFIED"}
 
-func (s archiveSpec) eventPath(id, phase string) string {
+func (s Spec) eventPath(id, phase string) string {
 	return filepath.Join(s.Root, "archive-"+id+"-"+phase+".json")
 }
 
-func (s archiveSpec) validate(r archiveRecord) error {
+// Validate checks a record's binding to this Spec.
+func (s Spec) Validate(r Record) error {
 	known := false
-	for _, phase := range archivePhases {
+	for _, phase := range Phases {
 		known = known || r.Phase == phase
 	}
 	at, err := time.Parse(time.RFC3339Nano, r.At)
-	if !known || r.Schema != "mcpshka.archive/v1" || !validHex(r.Session, 32) || !safeOwner(r.Owner) || r.Owner == "local-stdio" || r.Scope != s.Scope || r.ID != archiveID(r.Session, r.Owner, r.Scope) || r.CatalogSHA256 != s.digest() || r.Generation <= 0 || r.Generation >= 1<<53 || (r.InitialState != "SOURCE_VERIFIED" && r.InitialState != "ARCHIVED_VERIFIED") || err != nil || at.IsZero() {
+	if !known || r.Schema != "mcpshka.archive/v1" || !validHex(r.Session, 32) || !safeOwner(r.Owner) || r.Owner == "local-stdio" || r.Scope != s.Scope || r.ID != ID(r.Session, r.Owner, r.Scope) || r.CatalogSHA256 != s.Digest() || r.Generation <= 0 || r.Generation >= 1<<53 || (r.InitialState != "SOURCE_VERIFIED" && r.InitialState != "ARCHIVED_VERIFIED") || err != nil || at.IsZero() {
 		return errors.New("archive record binding changed: HOLD")
 	}
 	if (r.Phase != "VERIFIED" && r.Effect != "") || (r.Phase == "VERIFIED" && r.Effect != "archive_move_verified" && r.Effect != "observed_existing_archive" && r.Effect != "archive_effect_reconciled") {
@@ -184,12 +193,13 @@ func (s archiveSpec) validate(r archiveRecord) error {
 	return nil
 }
 
-func (s archiveSpec) event(r archiveRecord) error {
+// Event writes the record of r.Phase once (create, never replace).
+func (s Spec) Event(r Record) error {
 	r.At = time.Now().UTC().Format(time.RFC3339Nano)
-	if err := s.validate(r); err != nil {
+	if err := s.Validate(r); err != nil {
 		return err
 	}
-	if err := archiveDirectory(s.Root, s.UID); err != nil {
+	if err := Directory(s.Root, s.UID); err != nil {
 		return err
 	}
 	raw, err := json.Marshal(r)
@@ -221,17 +231,18 @@ func (s archiveSpec) event(r archiveRecord) error {
 	return rootstate.SyncParent(path)
 }
 
-func (s archiveSpec) load(id string) (archiveRecord, error) {
-	var latest archiveRecord
+// Load returns the latest phase of an intent; os.ErrNotExist when none.
+func (s Spec) Load(id string) (Record, error) {
+	var latest Record
 	if !validHex(id, 32) {
 		return latest, errors.New("invalid archive identity")
 	}
-	if err := archiveDirectory(s.Root, s.UID); err != nil {
+	if err := Directory(s.Root, s.UID); err != nil {
 		return latest, err
 	}
 	dispatched := false
-	for i, phase := range archivePhases {
-		raw, info, err := readFixedRegular(s.eventPath(id, phase))
+	for i, phase := range Phases {
+		raw, info, err := releaseapplystatus.ReadProtected(s.eventPath(id, phase))
 		if os.IsNotExist(err) {
 			continue
 		}
@@ -242,11 +253,11 @@ func (s archiveSpec) load(id string) (archiveRecord, error) {
 		if !ok || st.Uid != s.UID || st.Nlink != 1 || info.Mode() != 0600 {
 			return latest, errors.New("unsafe archive event: HOLD")
 		}
-		var r archiveRecord
-		if err := decodeUniqueHistorical(raw, &r, 11); err != nil {
+		var r Record
+		if err := strictjson.DecodeUnique(raw, &r, 11); err != nil {
 			return latest, err
 		}
-		if err := s.validate(r); err != nil {
+		if err := s.Validate(r); err != nil {
 			return latest, err
 		}
 		if r.ID != id || r.Phase != phase || (i > 0 && latest.ID == "") || (i > 1 && !dispatched) {
@@ -262,4 +273,31 @@ func (s archiveSpec) load(id string) (archiveRecord, error) {
 		return latest, os.ErrNotExist
 	}
 	return latest, nil
+}
+
+func shaHex(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+
+func validHex(v string, length int) bool {
+	if len(v) != length {
+		return false
+	}
+	for _, c := range v {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// safeOwner: printable ASCII without spaces, 1–160 bytes (the broker's rule).
+func safeOwner(owner string) bool {
+	if len(owner) < 1 || len(owner) > 160 {
+		return false
+	}
+	for _, r := range owner {
+		if r < 33 || r > 126 {
+			return false
+		}
+	}
+	return true
 }

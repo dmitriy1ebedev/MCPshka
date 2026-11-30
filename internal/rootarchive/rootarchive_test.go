@@ -1,4 +1,4 @@
-package rootbroker
+package rootarchive
 
 import (
 	"errors"
@@ -7,13 +7,13 @@ import (
 	"testing"
 )
 
-func archiveFixture(t *testing.T) archiveSpec {
+func archiveFixture(t *testing.T) Spec {
 	t.Helper()
 	root := t.TempDir()
 	if err := os.Chmod(root, 0700); err != nil {
 		t.Fatal(err)
 	}
-	s := archiveSpec{Scope: "bootstrap-110", Root: root, Source: filepath.Join(root, "source"), Destination: filepath.Join(root, "archive"), UID: uint32(os.Geteuid()), Files: []archivePin{{Name: "receipt.json", SHA256: shaHex([]byte("receipt")), Mode: 0600}, {Name: "previous", SHA256: shaHex([]byte("rollback")), Mode: 0700}}}
+	s := Spec{Scope: "bootstrap-110", Root: root, Source: filepath.Join(root, "source"), Destination: filepath.Join(root, "archive"), UID: uint32(os.Geteuid()), Files: []Pin{{Name: "receipt.json", SHA256: shaHex([]byte("receipt")), Mode: 0600}, {Name: "previous", SHA256: shaHex([]byte("rollback")), Mode: 0700}}}
 	if err := os.Mkdir(s.Source, 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -27,13 +27,13 @@ func archiveFixture(t *testing.T) archiveSpec {
 
 func TestArchiveNoReplacePreservesBytesModesAndOriginals(t *testing.T) {
 	s := archiveFixture(t)
-	if got, err := s.observe(); err != nil || got != "SOURCE_VERIFIED" {
+	if got, err := s.Observe(); err != nil || got != "SOURCE_VERIFIED" {
 		t.Fatalf("before: %s %v", got, err)
 	}
-	if err := s.move(); err != nil {
+	if err := s.Move(); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := s.observe(); err != nil || got != "ARCHIVED_VERIFIED" {
+	if got, err := s.Observe(); err != nil || got != "ARCHIVED_VERIFIED" {
 		t.Fatalf("after: %s %v", got, err)
 	}
 	if _, err := os.Lstat(s.Source); !os.IsNotExist(err) {
@@ -50,7 +50,7 @@ func TestArchiveNoReplacePreservesBytesModesAndOriginals(t *testing.T) {
 			t.Fatal("archive mode changed")
 		}
 	}
-	if err := s.move(); err == nil {
+	if err := s.Move(); err == nil {
 		t.Fatal("archive effect replayed")
 	}
 }
@@ -91,10 +91,10 @@ func TestArchiveNamespaceDriftAlwaysHoldsWithoutOverwrite(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.observe(); err == nil {
+			if _, err := s.Observe(); err == nil {
 				t.Fatal("namespace drift accepted")
 			}
-			if err := s.move(); err == nil {
+			if err := s.Move(); err == nil {
 				t.Fatal("unverified source moved")
 			}
 		})
@@ -103,54 +103,54 @@ func TestArchiveNamespaceDriftAlwaysHoldsWithoutOverwrite(t *testing.T) {
 
 func TestArchiveIntentSurvivesReloadAndCannotBeRewritten(t *testing.T) {
 	s := archiveFixture(t)
-	r := archiveRecord{Schema: "mcpshka.archive/v1", ID: archiveID("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner", s.Scope), Scope: s.Scope, Session: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Owner: "owner", Generation: 1, CatalogSHA256: s.digest(), Phase: "PREPARED", InitialState: "SOURCE_VERIFIED"}
-	if err := s.event(r); err != nil {
+	r := Record{Schema: "mcpshka.archive/v1", ID: ID("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "owner", s.Scope), Scope: s.Scope, Session: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Owner: "owner", Generation: 1, CatalogSHA256: s.Digest(), Phase: "PREPARED", InitialState: "SOURCE_VERIFIED"}
+	if err := s.Event(r); err != nil {
 		t.Fatal(err)
 	}
-	got, err := s.load(r.ID)
+	got, err := s.Load(r.ID)
 	if err != nil || got.Phase != "PREPARED" {
 		t.Fatalf("reload: %+v %v", got, err)
 	}
 	r.Phase = "DISPATCHED"
-	if err := s.event(r); err != nil {
+	if err := s.Event(r); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.event(r); err == nil {
+	if err := s.Event(r); err == nil {
 		t.Fatal("immutable dispatch event overwritten")
 	}
 	r.Phase = "RUNNING"
-	if err := s.event(r); err != nil {
+	if err := s.Event(r); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.move(); err != nil {
+	if err := s.Move(); err != nil {
 		t.Fatal(err)
 	}
-	got, err = s.load(r.ID)
+	got, err = s.Load(r.ID)
 	if err != nil || got.Phase != "RUNNING" {
 		t.Fatal("interrupted worker lost its intent")
 	}
-	if state, err := s.observe(); err != nil || state != "ARCHIVED_VERIFIED" {
+	if state, err := s.Observe(); err != nil || state != "ARCHIVED_VERIFIED" {
 		t.Fatal("crash after rename cannot be reconciled")
 	}
 	r.Phase = "VERIFIED"
 	r.Effect = "archive_effect_reconciled"
-	if err := s.event(r); err != nil {
+	if err := s.Event(r); err != nil {
 		t.Fatal(err)
 	}
-	got, err = s.load(r.ID)
+	got, err = s.Load(r.ID)
 	if err != nil || got.Phase != "VERIFIED" {
 		t.Fatal("reconciled receipt missing")
 	}
 	r.CatalogSHA256 = shaHex([]byte("changed catalogue"))
 	r.Phase = "HELD"
-	if err := s.event(r); err == nil {
+	if err := s.Event(r); err == nil {
 		t.Fatal("changed catalogue admitted")
 	}
 }
 
 func TestArchiveOperationBindsOwnerSessionAndScope(t *testing.T) {
-	a := archiveID("session", "owner", "scope")
-	for _, b := range []string{archiveID("other", "owner", "scope"), archiveID("session", "other", "scope"), archiveID("session", "owner", "other")} {
+	a := ID("session", "owner", "scope")
+	for _, b := range []string{ID("other", "owner", "scope"), ID("session", "other", "scope"), ID("session", "owner", "other")} {
 		if a == b {
 			t.Fatal("archive identity lost its authority binding")
 		}

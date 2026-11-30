@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/strictjson"
 )
 
 const (
@@ -71,39 +73,6 @@ func historicSHA(b []byte) string {
 	h := sha256.Sum256(b)
 	return hex.EncodeToString(h[:])
 }
-func decodeUniqueHistorical(raw []byte, out any, count int) error {
-	if len(raw) == 0 || len(raw) > 8192 {
-		return errors.New("historical record too large: HOLD")
-	}
-	d := json.NewDecoder(strings.NewReader(string(raw)))
-	tok, e := d.Token()
-	if e != nil || tok != json.Delim('{') {
-		return errors.New("invalid historical object: HOLD")
-	}
-	seen := map[string]bool{}
-	for d.More() {
-		tok, e = d.Token()
-		k, ok := tok.(string)
-		if e != nil || !ok || seen[k] {
-			return errors.New("duplicate historical field: HOLD")
-		}
-		seen[k] = true
-		var x json.RawMessage
-		if e = d.Decode(&x); e != nil {
-			return e
-		}
-	}
-	if _, e = d.Token(); e != nil {
-		return e
-	}
-	var x any
-	if d.Decode(&x) != io.EOF || len(seen) != count {
-		return errors.New("historical object extra/missing fields: HOLD")
-	}
-	d = json.NewDecoder(strings.NewReader(string(raw)))
-	d.DisallowUnknownFields()
-	return d.Decode(out)
-}
 
 // Pure policy verifier: the broker adds the root-only file provenance check.
 func verifyHistoricalBridge(fenceRaw, oldGate, oldGuarded, newGate, newGuarded, eventRaw []byte, marker string, now time.Time) error {
@@ -111,7 +80,7 @@ func verifyHistoricalBridge(fenceRaw, oldGate, oldGuarded, newGate, newGuarded, 
 }
 func verifyHistoricalBridgePins(p historicalPins, fenceRaw, oldGate, oldGuarded, newGate, newGuarded, eventRaw []byte, marker string, now time.Time) error {
 	var f historicalFence
-	if e := decodeUniqueHistorical(fenceRaw, &f, 9); e != nil {
+	if e := strictjson.DecodeUnique(fenceRaw, &f, 9); e != nil {
 		return e
 	}
 	if f.Schema != "mcpshka.deployment-fence/v1" || f.DeploymentID != p.ID ||
@@ -129,7 +98,7 @@ func verifyHistoricalBridgePins(p historicalPins, fenceRaw, oldGate, oldGuarded,
 		return errors.New("historical journal not terminal success: HOLD")
 	}
 	var event historicalJournalEvent
-	if e := decodeUniqueHistorical(eventRaw, &event, 3); e != nil {
+	if e := strictjson.DecodeUnique(eventRaw, &event, 3); e != nil {
 		return e
 	}
 	stamp := strings.TrimSuffix(marker, "-SUCCEEDED.json")

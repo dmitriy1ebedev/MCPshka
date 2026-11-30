@@ -9,22 +9,43 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"mcpshka/internal/rootarchive"
 )
 
-func preparedArchiveIntent(t *testing.T, phase string) (archiveSpec, AdminSession) {
+// archiveFixture is a pinned source directory in a private temp root.
+func archiveFixture(t *testing.T) rootarchive.Spec {
+	t.Helper()
+	root := t.TempDir()
+	if err := os.Chmod(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := rootarchive.Spec{Scope: "bootstrap-110", Root: root, Source: filepath.Join(root, "source"), Destination: filepath.Join(root, "archive"), UID: uint32(os.Geteuid()), Files: []rootarchive.Pin{{Name: "receipt.json", SHA256: shaHex([]byte("receipt")), Mode: 0600}, {Name: "previous", SHA256: shaHex([]byte("rollback")), Mode: 0700}}}
+	if err := os.Mkdir(s.Source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for i, raw := range [][]byte{[]byte("receipt"), []byte("rollback")} {
+		if err := os.WriteFile(filepath.Join(s.Source, s.Files[i].Name), raw, s.Files[i].Mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s
+}
+
+func preparedArchiveIntent(t *testing.T, phase string) (rootarchive.Spec, AdminSession) {
 	t.Helper()
 	s := archiveFixture(t)
 	p := testAdminSession(time.Now().UTC())
 	if err := saveAdminSession(s.Root, p, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	r := archiveRecord{Schema: "mcpshka.archive/v1", ID: archiveID(p.ID, p.Owner, s.Scope), Scope: s.Scope, Session: p.ID, Owner: p.Owner, Generation: p.Generation, CatalogSHA256: s.digest(), InitialState: "SOURCE_VERIFIED", Phase: "PREPARED"}
-	if err := s.event(r); err != nil {
+	r := rootarchive.Record{Schema: "mcpshka.archive/v1", ID: rootarchive.ID(p.ID, p.Owner, s.Scope), Scope: s.Scope, Session: p.ID, Owner: p.Owner, Generation: p.Generation, CatalogSHA256: s.Digest(), InitialState: "SOURCE_VERIFIED", Phase: "PREPARED"}
+	if err := s.Event(r); err != nil {
 		t.Fatal(err)
 	}
 	if phase != "PREPARED" {
 		r.Phase = "DISPATCHED"
-		if err := s.event(r); err != nil {
+		if err := s.Event(r); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -40,14 +61,14 @@ func TestArchiveWorkerUsesGenerationBoundIntentOnlyOnce(t *testing.T) {
 	if _, err := executeArchiveIntent(context.Background(), s, p.ID, p.Owner, func() error { t.Fatal("claimed worker rescanned"); return nil }); err == nil {
 		t.Fatal("same archive intent ran twice")
 	}
-	if state, err := s.observe(); err != nil || state != "ARCHIVED_VERIFIED" {
+	if state, err := s.Observe(); err != nil || state != "ARCHIVED_VERIFIED" {
 		t.Fatal("repeat lost archive")
 	}
 }
 
 func TestArchiveObservedPriorMoveNeverClaimsItsExecution(t *testing.T) {
 	s, p := preparedArchiveIntent(t, "DISPATCHED")
-	if err := s.move(); err != nil {
+	if err := s.Move(); err != nil {
 		t.Fatal(err)
 	}
 	out, err := executeArchiveIntent(context.Background(), s, p.ID, p.Owner, func() error { return nil })
@@ -84,7 +105,7 @@ func TestArchiveRevocationOwnerConflictAndTimeoutPreventEffects(t *testing.T) {
 			if _, err := executeArchiveIntent(ctx, s, p.ID, owner, scan); err == nil {
 				t.Fatal("unsafe archive admitted")
 			}
-			if state, err := s.observe(); err != nil || state != "SOURCE_VERIFIED" {
+			if state, err := s.Observe(); err != nil || state != "SOURCE_VERIFIED" {
 				t.Fatal("rejected archive changed files")
 			}
 		})
@@ -104,11 +125,11 @@ func TestArchiveInterruptionAfterMoveRetainsUnknownEvidence(t *testing.T) {
 	if err == nil {
 		t.Fatal("uncertain post-effect observation became success")
 	}
-	r, err := s.load(archiveID(p.ID, p.Owner, s.Scope))
+	r, err := s.Load(rootarchive.ID(p.ID, p.Owner, s.Scope))
 	if err != nil || r.Phase != "HELD" {
 		t.Fatal("uncertain worker audit missing")
 	}
-	if state, err := s.observe(); err != nil || state != "ARCHIVED_VERIFIED" {
+	if state, err := s.Observe(); err != nil || state != "ARCHIVED_VERIFIED" {
 		t.Fatal("exact renamed files cannot be reconciled")
 	}
 	if _, err := executeArchiveIntent(context.Background(), s, p.ID, p.Owner, func() error { return nil }); err == nil {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"mcpshka/internal/rootstate"
+	"mcpshka/internal/strictjson"
 )
 
 // A root-owned receipt survives installer replacement without authorizing replay.
@@ -33,7 +34,7 @@ func readPermanentRetirement(dir string, args []string, now time.Time, read func
 		return nil, err
 	}
 	var record permanentRetirement
-	if err := decodeUniqueHistorical(raw, &record, 7); err != nil {
+	if err := strictjson.DecodeUnique(raw, &record, 7); err != nil {
 		return nil, err
 	}
 	var fields map[string]json.RawMessage

@@ -8,7 +8,9 @@ import (
 	"errors"
 	"mcpshka/internal/codexcoord"
 	"mcpshka/internal/heavyqueue"
+	"mcpshka/internal/rootarchive"
 	"mcpshka/internal/rootstate"
+	"mcpshka/internal/strictjson"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -74,7 +76,7 @@ func codexSessionUnit(id string) string { return "mcpshka-codex-session-" + id +
 
 func readCodexSessionIntent(root, id string) (codexSessionIntent, error) {
 	var p codexSessionIntent
-	if err := archiveDirectory(root, uint32(os.Geteuid())); err != nil {
+	if err := rootarchive.Directory(root, uint32(os.Geteuid())); err != nil {
 		return p, err
 	}
 	if !validHex(id, 32) {
@@ -84,7 +86,7 @@ func readCodexSessionIntent(root, id string) (codexSessionIntent, error) {
 	if err != nil {
 		return p, err
 	}
-	if err = decodeUniqueHistorical(raw, &p, 10); err != nil {
+	if err = strictjson.DecodeUnique(raw, &p, 10); err != nil {
 		return p, err
 	}
 	at, e := time.Parse(time.RFC3339Nano, p.At)
@@ -96,7 +98,7 @@ func readCodexSessionIntent(root, id string) (codexSessionIntent, error) {
 
 func readCodexSessionEvent(root string, p codexSessionIntent) (codexSessionEvent, error) {
 	latest := codexSessionEvent{Schema: codexSessionSchema, ID: p.ID, State: "DISPATCHED", ThreadID: p.ThreadID}
-	if err := archiveDirectory(root, uint32(os.Geteuid())); err != nil {
+	if err := rootarchive.Directory(root, uint32(os.Geteuid())); err != nil {
 		return latest, err
 	}
 	claimed, identified := false, false
@@ -109,7 +111,7 @@ func readCodexSessionEvent(root string, p codexSessionIntent) (codexSessionEvent
 			return latest, err
 		}
 		var r codexSessionEvent
-		if err = decodeUniqueHistorical(raw, &r, codexcoord.SessionEventFields(raw)); err != nil {
+		if err = strictjson.DecodeUnique(raw, &r, codexcoord.SessionEventFields(raw)); err != nil {
 			return latest, err
 		}
 		at, e := time.Parse(time.RFC3339Nano, r.ObservedAt)
