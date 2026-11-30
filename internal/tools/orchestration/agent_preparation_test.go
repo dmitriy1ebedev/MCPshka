@@ -51,6 +51,16 @@ func TestPreparedMutationLockBusyRollsBack(t *testing.T) {
 	}
 }
 
+func TestExpiredAdmissionRollsBackPreparedSuccessor(t *testing.T) {
+	clean := false
+	_, err := dispatchPrepared(func() (map[string]any, error) {
+		return nil, errors.New("AGENT_ADMISSION_REJECTED: owner grant expired")
+	}, func() error { clean = true; return nil })
+	if !clean || !failure.IsNoEffect(err) {
+		t.Fatal(clean, err)
+	}
+}
+
 func TestPreparedUnknownAndFailedRollbackStayFenced(t *testing.T) {
 	for _, err := range []error{errors.New("lost reply"), brokerclient.ErrBusy} {
 		_, got := dispatchPrepared(func() (map[string]any, error) { return nil, err }, func() error {

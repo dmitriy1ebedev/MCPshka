@@ -293,7 +293,10 @@ func main() {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		t, err := agents.RunTaskRunner(ctx, os.Args[2], os.Args[3], os.Args[4], runAuthorizedAgentTask)
+		if runner := os.Getenv("MCPSHKA_AGENT_RUNNER"); runner != "" && runner != os.Args[2] {
+			log.Fatal("agent-task: task ID differs from its admitted runner")
+		}
+		t, err := agents.RunTaskRunner(ctx, os.Args[2], os.Args[3], os.Args[4], runAuthorizedAgentTask, os.Getenv("MCPSHKA_AGENT_RESUME_OF"))
 		if err != nil {
 			log.Fatal(err)
 		}

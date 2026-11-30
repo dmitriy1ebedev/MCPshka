@@ -52,7 +52,7 @@ func RegisterAgents(add func(tooldef.Def), d AgentDeps, managers ...*jobs.Manage
 	closed, nonDestructive := false, false
 	add(tooldef.New(&mcp.Tool{
 		Name:        "agent_task",
-		Description: "Delegate one self-contained task to another coding agent on the host — Codex CLI or Claude Code — under the active Face ID window. Both reach the same MCPshka tools, so Codex can hand work to Claude Code and vice versa (for example when one hits its usage limit). Poll agent_task_status; state quota carries reset_at and resume_at: the runner resumes automatically after a known reset within its budget, with resumed_by linking the successor. Unknown resets require provider evidence. resume_of continues an interrupted or unscheduled quota task.",
+		Description: "Delegate one self-contained task to another coding agent on the host — Codex CLI or Claude Code — under the active Face ID window. Both reach the same MCPshka tools, so Codex can hand work to Claude Code and vice versa (for example when one hits its usage limit). Poll agent_task_status; state quota carries reset_at and resume_at: the runner resumes automatically after a known reset within its budget, with resumed_by linking the successor. Unknown resets require provider evidence. Admitted work can finish within the runner budget after the Face ID window ends or is replaced. Under an active Face ID window, resume_of continues an interrupted, failed, unknown or unscheduled quota task when its prior units are proven inactive.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in AgentTaskInput) (*mcp.CallToolResult, map[string]any, error) {
 		owner, err := adminops.Owner(ctx)
@@ -62,41 +62,59 @@ func RegisterAgents(add func(tooldef.Def), d AgentDeps, managers ...*jobs.Manage
 		if in.Agent != agents.Codex && in.Agent != agents.Claude {
 			return nil, nil, errors.New("agent must be codex or claude")
 		}
-		prompt := in.Prompt
-		if in.ResumeOf != "" {
-			prev, err := agents.ReadTask(in.ResumeOf)
-			if err != nil {
-				return nil, nil, err
-			}
-			prev = agents.MarkInterrupted(prev, d.BootTime())
-			if prev.Path != filepath.Clean(in.Path) {
-				return nil, nil, errors.New("resume_of belongs to " + prev.Path)
-			}
-			if err := recoverResumeLease(ctx, prev, in.SessionID, owner, d); err != nil {
-				return nil, nil, err
-			}
-			original, err := agents.ReadPrompt(in.ResumeOf)
-			if err != nil {
-				return nil, nil, err
-			}
-			if prompt, err = agents.ResumePrompt(prev, original, in.Prompt); err != nil {
-				return nil, nil, err
-			}
-		}
-		if len(prompt) == 0 || len(prompt) > 64<<10 {
-			return nil, nil, errors.New("prompt must be 1..65536 bytes")
-		}
 		out, err := idempotency.Run(d.Store, in.IdempotencyKey, "agent_task", in, func() (map[string]any, error) {
+			prompt := in.Prompt
+			if in.ResumeOf != "" {
+				if in.Worktree {
+					return nil, errors.New("resume_of must reuse the original worktree")
+				}
+				prev, err := agents.ReadTask(in.ResumeOf)
+				if err != nil {
+					return nil, err
+				}
+				prev = agents.MarkInterrupted(prev, d.BootTime())
+				if prev.Path != filepath.Clean(in.Path) {
+					return nil, errors.New("resume_of belongs to " + prev.Path)
+				}
+				if prev.Agent != in.Agent {
+					return nil, errors.New("resume_of must reuse the original agent")
+				}
+				if err := recoverResumeLease(ctx, &prev, in.SessionID, owner, d); err != nil {
+					return nil, err
+				}
+				original, err := agents.ReadPrompt(in.ResumeOf)
+				if err != nil {
+					return nil, err
+				}
+				if prompt, err = agents.ResumePrompt(prev, original, in.Prompt); err != nil {
+					return nil, err
+				}
+			}
+			if len(prompt) == 0 || len(prompt) > 64<<10 {
+				return nil, errors.New("prompt must be 1..65536 bytes")
+			}
 			raw := make([]byte, 8)
 			if _, err := rand.Read(raw); err != nil {
 				return nil, err
 			}
 			id := hex.EncodeToString(raw)
+			if in.ResumeOf != "" {
+				id = agents.ManualSuccessorID(in.ResumeOf)
+			}
 			if err := os.MkdirAll(agents.TaskDir, 0750); err != nil {
 				return nil, err
 			}
-			if err := os.WriteFile(filepath.Join(agents.TaskDir, id+".prompt"), []byte(prompt), 0640); err != nil {
+			promptPath := filepath.Join(agents.TaskDir, id+".prompt")
+			f, err := os.OpenFile(promptPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0640)
+			if errors.Is(err, os.ErrExist) {
+				return nil, errors.New("successor already prepared; observe agent_task_status id=" + id)
+			}
+			if err != nil {
 				return nil, err
+			}
+			_, writeErr := f.WriteString(prompt)
+			if err := errors.Join(writeErr, f.Close()); err != nil {
+				return nil, errors.Join(err, os.Remove(promptPath))
 			}
 			path := in.Path
 			if in.Worktree {
@@ -113,10 +131,14 @@ func RegisterAgents(add func(tooldef.Def), d AgentDeps, managers ...*jobs.Manage
 			}
 			scope, err := agents.ScopeArgs(path)
 			if err != nil {
-				return nil, err
+				return nil, errors.Join(err, agents.AbortPreparation(context.WithoutCancel(ctx), in.Path, id, in.Worktree))
+			}
+			args := append([]string{"agent-task", in.SessionID, owner, id, in.Agent}, scope...)
+			if in.ResumeOf != "" {
+				args = append(args, "resume-of="+in.ResumeOf)
 			}
 			return dispatchPrepared(func() (map[string]any, error) {
-				return adminops.Run[map[string]any](ctx, append([]string{"agent-task", in.SessionID, owner, id, in.Agent}, scope...)...)
+				return adminops.Run[map[string]any](ctx, args...)
 			}, func() error { return agents.AbortPreparation(ctx, in.Path, id, in.Worktree) })
 		})
 		return nil, out, err

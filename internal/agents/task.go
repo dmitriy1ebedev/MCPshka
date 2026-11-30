@@ -119,7 +119,8 @@ func ResumePrompt(prev Task, original, extra string) (string, error) {
 	}
 	fmt.Fprintf(&b, "Это продолжение задачи %s (%s, %s), %s (запуск %s). "+
 		"Сначала git status и git diff; продолжай сохранённую работу, не начинай заново и не откатывай сделанное. "+
-		"Проверь project_context, project_lease_status и jobs/deploy прошлого запуска. Чужой или неподтверждённый lease не обходи; восстановление только штатными инструментами и под Face ID, если требуется.\n\n",
+		"Проверь project_context, project_lease_status и jobs/deploy прошлого запуска. Чужой или неподтверждённый lease не обходи; восстановление только штатными инструментами и под Face ID, если требуется. "+
+		"Сохраняй законченные и проверенные части работы небольшими локальными коммитами.\n\n",
 		prev.ID, prev.Agent, prev.Path, reason, prev.StartedAt.Format(time.RFC3339))
 	if strings.TrimSpace(extra) != "" {
 		b.WriteString("Дополнение к задаче:\n" + extra + "\n\n")
