@@ -53,8 +53,11 @@ func Register(add func(tooldef.Def), d Deps) {
 			return nil, filesystem.ReadResult{Trust: trust.Untrusted, Files: batch}, err
 		}
 		cursor := in.Cursor
-		if in.Line > 0 {
+		if in.Line != 0 {
 			off, err := files.LineOffset(in.Path, in.Line)
+			if in.Line < 0 { // R5: Desktop Commander's negative offset — the last -line lines
+				off, err = files.TailLineOffset(in.Path, -in.Line)
+			}
 			if err != nil {
 				return nil, filesystem.ReadResult{}, err
 			}

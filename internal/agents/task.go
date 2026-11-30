@@ -241,6 +241,13 @@ func runTask(ctx context.Context, id, agent, path, resumeOf string, autoResume b
 		t.State, t.Error, t.FinishedAt = "failed", err.Error(), time.Now().UTC()
 		return t, saveTask(t)
 	}
+	// R6 (MCP-304): the ticket admits the start only. Holding it for the
+	// agent's whole life (up to 3 h of mostly remote thinking) made the
+	// owner's publish and tests — and the agent's own project_test jobs —
+	// wait behind it; the attempt unit runs in the heavy slice at low weight
+	// and its builds go through the queue as jobs.
+	_ = ticket.Close()
+	t.Queue = nil
 	t.Journal = &Journal{Purpose: purposeOf(string(prompt))}
 	t.Journal.HeadBefore, t.Journal.Branch = gitHead(ctx, path)
 	runCtx, stopRun := context.WithTimeout(ctx, 3*time.Hour)

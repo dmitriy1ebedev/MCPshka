@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"mcpshka/internal/site"
 )
 
 // Policy is one site's standing rule from the owner.
@@ -90,7 +92,6 @@ var Policies = []Policy{
 	{Name: "gitverse", Role: "второй CI: release-suite на неизменяемом снимке", FreeQuota: "по тарифу GitVerse", PaidAllowed: false, Dispatch: "forge_ci provider=gitverse mode=publish → forge_ci mode=status → integration_test_prepare evidence=gitverse", Rule: "доказательство принимается только для пересчитанного снимка точного дерева"},
 	{Name: "moshub", Role: "третья независимая площадка CI", FreeQuota: "по тарифу MosHub", PaidAllowed: false, Dispatch: "forge_ci provider=moshub mode=publish/status (раннер без интернета: образ packaging/moshub/ci-image)", Rule: "SSH не доверяем: ключи хоста не совпадают с опубликованными"},
 	{Name: "gigaide", Role: "автоматический pull-раннер для тестов и шардов CI", FreeQuota: "подтверждённый остаток vCPU-часов", PaidAllowed: false, Dispatch: "offbox будит настроенное пространство через forge_ci provider=gigaide mode=runner; результат — в runner_status", Rule: "только бесплатная квота; платное запрещено владельцем — MCPshka откажет"},
-	{Name: "vps", Role: "внешняя проверка доступности H96, лёгкие задачи", FreeQuota: "1 vCPU / 1 ГБ", PaidAllowed: false, Dispatch: "ssh mcpshka-build@195.133.66.248 (ключ MCPshka)", Rule: "не для тестов MCPshka (мало памяти)"},
 	{Name: "h96", Role: "деплой, verify, изолированные тесты проектов", FreeQuota: "прод-хост", PaidAllowed: false, Dispatch: "project_test / integration evidence=module", Rule: "тяжёлое — по одному, с низким приоритетом"},
 }
 
@@ -132,7 +133,8 @@ func httpProbe(url, header, tokenFile string) probe {
 		}
 		s.Configured = Signal{"yes", "no credential required for this probe", now}
 		if tokenFile != "" {
-			raw, err := os.ReadFile(tokenFile)
+			// R10: a systemd credential mcpshka.<forge>-token wins over the file.
+			raw, err := site.Credential(filepath.Base(filepath.Dir(tokenFile))+"-token", tokenFile)
 			if err != nil || len(strings.TrimSpace(string(raw))) == 0 {
 				s.Configured = Signal{"no", "token unavailable to the service", now}
 			} else {
@@ -198,7 +200,6 @@ var probes = map[string]probe{
 	"gitverse": httpProbe("https://api.gitverse.ru/repos/dmitriy_1ebedev/mcpshka-ci", "Authorization", "/var/lib/mcpshka/gitverse/api_token"),
 	"moshub":   httpProbe("https://hub.mos.ru/api/v4/projects/91385", "PRIVATE-TOKEN", "/var/lib/mcpshka/moshub/api_token"),
 	"github":   httpProbe("https://api.github.com/zen", "", ""),
-	"vps":      tcpProbe("195.133.66.248:22"),
 }
 
 // Snapshot probes every reachable site concurrently within ctx.

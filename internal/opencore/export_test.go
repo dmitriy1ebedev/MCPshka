@@ -37,27 +37,28 @@ func gitRepo(t *testing.T, files map[string]string) (string, string) {
 
 const policy = `{"repository":"o/r","exclude":["docs/history","docs/ISSUE_*.md"],"fixtures":["fake_test.go"]}`
 
-func TestExportDropsPrivatePathsAndReplacesIdentifiers(t *testing.T) {
-	repo, commit := gitRepo(t, map[string]string{
+func TestExportIsTreeAsIsAndBlocksOwnerIdentifiers(t *testing.T) {
+	files := map[string]string{
 		ConfigPath:                 policy,
-		"main.go":                  "package main // bind 192.168.9.73, not 192.168.9.730 nor 10.192.168.9.73; peer host.tail9.ts.net\n",
+		"main.go":                  "package main // bind 192.0.2.10; peer host.example.ts.net\n",
 		"docs/history/x.md":        "секрет владельца",
 		"docs/ISSUE_REGISTRY_1.md": "карточки",
-		"docs/README.md":           "MAC 64:00:00:AA:BB:CC",
+		"docs/README.md":           "MAC 02:00:00:00:00:46",
 		"fake_test.go":             "var k = \"ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890\"\n",
-	})
-	rules := []Rule{{From: "192.168.9.73", To: "192.168.77.10"}, {From: "tail9.ts.net", To: "example.ts.net"}, {From: "64:00:00:aa:bb:cc", To: "02:00:00:00:00:46"}}
+	}
+	rules := []Rule{{From: "192.168.9.73", To: "192.0.2.10"}, {From: "tail9.ts.net", To: "example.ts.net"}}
+	repo, commit := gitRepo(t, files)
 	dest := filepath.Join(t.TempDir(), "out")
 	m, err := Export(context.Background(), repo, commit, dest, rules)
 	if err != nil {
 		t.Fatalf("%v %+v", err, m.Blocking)
 	}
-	if m.Files != 3 || m.Excluded != 3 || m.Replaced != 2 {
+	if m.Files != 3 || m.Excluded != 3 || m.Replaced != 0 {
 		t.Fatalf("manifest %+v", m)
 	}
 	src, _ := os.ReadFile(filepath.Join(dest, "main.go"))
-	if want := "bind 192.168.77.10, not 192.168.9.730 nor 10.192.168.9.73; peer host.example.ts.net"; !strings.Contains(string(src), want) {
-		t.Fatalf("main.go: %s", src)
+	if string(src) != files["main.go"] {
+		t.Fatalf("export rewrote main.go: %s", src)
 	}
 	if _, err := os.Stat(filepath.Join(dest, "docs/history")); !os.IsNotExist(err) {
 		t.Fatal("excluded folder exported")
@@ -65,6 +66,12 @@ func TestExportDropsPrivatePathsAndReplacesIdentifiers(t *testing.T) {
 	again := filepath.Join(t.TempDir(), "again")
 	if m2, err := Export(context.Background(), repo, commit, again, rules); err != nil || m2.Digest != m.Digest {
 		t.Fatalf("export is not deterministic: %v %s %s", err, m2.Digest, m.Digest)
+	}
+	files["main.go"] = "package main // bind 192.168.9.73; peer host.tail9.ts.net\n"
+	repo, commit = gitRepo(t, files)
+	m, err = Export(context.Background(), repo, commit, filepath.Join(t.TempDir(), "leak"), rules)
+	if !errors.Is(err, ErrBlocked) || len(m.Blocking) == 0 || m.Blocking[0].File != "main.go" {
+		t.Fatalf("owner value exported: %v %+v", err, m.Blocking)
 	}
 }
 

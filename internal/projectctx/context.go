@@ -139,7 +139,7 @@ func Build(m *jobs.Manager, in Input, issueStore *issues.Store, version string) 
 	projects := project.New(p)
 	detected, err := projects.Detect(in.Path)
 	if err != nil {
-		return Context{}, err
+		return Context{}, importHint(in.Path, err)
 	}
 	out := Context{Trust: "UNTRUSTED", CapturedAt: time.Now().UTC(), Root: detected.Root}
 	git := gitops.New(p)

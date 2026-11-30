@@ -165,10 +165,9 @@ func Export(ctx context.Context, repo, commit, dest string, rules []Rule) (Manif
 			os.RemoveAll(dest)
 			return Manifest{}, err
 		}
-		if out, changed := apply(data, rules); changed {
-			data = out
-			m.Replaced++
-		}
+		// R10: the export is the tree as is. An owner identifier is no longer
+		// rewritten here (48 fragile rules); the audit below blocks it with
+		// file:line:kind and the value moves to the site overlay.
 		if rel == "README.md" || rel == "README.ru.md" {
 			data = VersionBadge(data, version)
 		}
@@ -293,7 +292,7 @@ func normalize(rules []Rule) []Rule {
 }
 
 // apply replaces whole identifiers only: "192.168.0.17" must not rewrite
-// "192.168.0.173" or "10.192.168.0.17", so a match touching another letter
+// "192.0.2.10" or "10.192.168.0.17", so a match touching another letter
 // or digit on a word-edged side is left alone. Case-insensitive (MACs, DNS).
 func apply(data []byte, rules []Rule) ([]byte, bool) {
 	if len(rules) == 0 || bytes.IndexByte(data[:min(len(data), 8<<10)], 0) >= 0 {

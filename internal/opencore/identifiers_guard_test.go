@@ -32,13 +32,10 @@ func TestNoOwnerIdentifiersInTestsAndDocs(t *testing.T) {
 	if err != nil {
 		t.Skip("git ls-files unavailable")
 	}
-	// These pin runtime host templates until the site overlay (R10 step 2).
-	runtimePinned := map[string]bool{"internal/hostconfig/caddy_test.go": true, "internal/ownerweb/passkey_prefix_test.go": true}
+	// R10 step 2: the whole tree — code, tests, docs, packaging — carries no
+	// owner value; the box's own live in /etc/mcpshka/site.d (internal/site).
 	var bad []string
 	for _, f := range strings.Fields(string(out)) {
-		if !strings.HasSuffix(f, "_test.go") && !strings.HasPrefix(f, "docs/") || runtimePinned[f] {
-			continue
-		}
 		data, err := os.ReadFile(filepath.Join(root, f))
 		if err != nil {
 			continue

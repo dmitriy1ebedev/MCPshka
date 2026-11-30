@@ -8,10 +8,13 @@ import (
 	"testing"
 )
 
+// R10: the fixture uses the documentation defaults of the site overlay.
+func init() { os.Setenv("MCPSHKA_SITE_DIR", filepath.Join(os.TempDir(), "mcpshka-no-site.d")) }
+
 func faceIDFixture(extra string) string {
 	route := "@allowed path /approval/* /oauth/* /mcp /.well-known/oauth-authorization-server"
-	return "http://:8798 {\n    bind 172.17.0.1\n    " + route + "\n    reverse_proxy 127.0.0.1:8799 {\n        header_up Host pristavka.tail346625.ts.net\n        header_up X-Forwarded-Proto https\n    }\n}\n" +
-		"pristavka.tail346625.ts.net {\n    bind 192.168.0.173\n    " + route + "\n    reverse_proxy 127.0.0.1:8799 {\n        header_up Host pristavka.tail346625.ts.net\n        header_up X-Forwarded-Proto https\n    }\n" + extra + "\n}\n"
+	return "http://:8798 {\n    bind 172.17.0.1\n    " + route + "\n    reverse_proxy 127.0.0.1:8799 {\n        header_up Host h96-host.example.ts.net\n        header_up X-Forwarded-Proto https\n    }\n}\n" +
+		"h96-host.example.ts.net {\n    bind 192.0.2.10\n    " + route + "\n    reverse_proxy 127.0.0.1:8799 {\n        header_up Host h96-host.example.ts.net\n        header_up X-Forwarded-Proto https\n    }\n" + extra + "\n}\n"
 }
 
 func TestMCP247248249CaddyInspectReturnsOnlySafeStructuredFacts(t *testing.T) {
@@ -33,7 +36,7 @@ func TestMCP247248249CaddyInspectReturnsOnlySafeStructuredFacts(t *testing.T) {
 	if report.Size != int64(len(content)) || len(report.SHA256) != 64 {
 		t.Fatal("metadata/hash missing", report.Size, report.SHA256)
 	}
-	if report.Sites[0].Bind != "172.17.0.1" || report.Sites[1].Bind != "192.168.0.173" ||
+	if report.Sites[0].Bind != "172.17.0.1" || report.Sites[1].Bind != "192.0.2.10" ||
 		report.Sites[1].Upstream != "127.0.0.1:8799" ||
 		report.Sites[1].ForwardedProto != "https" {
 		t.Fatalf("RDC inventory mismatch: %+v", report.Sites)

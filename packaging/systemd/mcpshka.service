@@ -21,6 +21,9 @@ TimeoutStopSec=10s
 KillMode=mixed
 
 StateDirectory=mcpshka
+# R10: secrets as systemd credentials from /etc/credstore/mcpshka.* (absent = none);
+# the service reads $CREDENTIALS_DIRECTORY/mcpshka.<name> before its old files.
+ImportCredential=mcpshka.*
 StateDirectoryMode=0700
 
 NoNewPrivileges=true

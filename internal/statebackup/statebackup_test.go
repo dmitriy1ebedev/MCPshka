@@ -33,7 +33,11 @@ func fixture(t *testing.T) (Env, string) {
 		os.Chtimes(f, ts, ts)
 	}
 	prof := filepath.Join(root, "profile.json")
-	os.WriteFile(prof, []byte(`{"folder_id":"`+FolderID+`","recipients":["age1x"],"identity_ref":"/k","rclone_config":"/c"}`), 0o600)
+	siteDir := filepath.Join(root, "site.d") // R10: the approved folder comes from the site overlay
+	os.MkdirAll(siteDir, 0o700)
+	os.WriteFile(filepath.Join(siteDir, "10.env"), []byte("MCPSHKA_SITE_DRIVE_FOLDER=1x\n"), 0o600)
+	os.Setenv("MCPSHKA_SITE_DIR", siteDir)
+	os.WriteFile(prof, []byte(`{"folder_id":"1x","recipients":["age1x"],"identity_ref":"/k","rclone_config":"/c"}`), 0o600)
 	e := Env{Root: root, Profile: prof, Self: "/bin/true", Now: func() time.Time { return time.Date(2026, 11, 25, 5, 0, 0, 0, time.UTC) }}
 	e.Run = func(ctx context.Context, _ bool, name string, args ...string) ([]byte, error) {
 		cp := func(a, b string) ([]byte, error) {

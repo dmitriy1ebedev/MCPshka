@@ -172,7 +172,7 @@ type FSReadInput struct {
 	Cursor int64              "json:\"cursor,omitempty\" jsonschema:\"Byte cursor for bounded reads.\""
 	Limit  int                "json:\"limit,omitempty\" jsonschema:\"Maximum bytes to return, capped at 65536.\""
 	Tail   bool               "json:\"tail,omitempty\" jsonschema:\"When true, read the final limit bytes instead of cursor position.\""
-	Line   int                "json:\"line,omitempty\" jsonschema:\"Instead of cursor: start at this 1-based line (e.g. a line from fs_find).\""
+	Line   int                "json:\"line,omitempty\" jsonschema:\"Instead of cursor: start at this 1-based line (e.g. a line from fs_find); negative -N starts at the last N lines (a log tail).\""
 }
 
 type FSFindInput struct {

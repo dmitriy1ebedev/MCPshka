@@ -26,11 +26,11 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/site"
 )
 
 const (
-	// FolderID is the only approved destination (owner's private Drive folder).
-	FolderID    = "1dmGZnMvzAWIfOmBeYmOHq6-CmWb67wUg"
 	ageBin      = "/usr/local/libexec/mcpshka-age"
 	rcloneBin   = "/usr/bin/rclone"
 	sqliteBin   = "/usr/bin/sqlite3"
@@ -102,7 +102,7 @@ func (e Env) profile() (Profile, error) {
 	if err = json.Unmarshal(raw, &p); err != nil {
 		return p, err
 	}
-	if p.FolderID != FolderID {
+	if p.FolderID == "" || p.FolderID != site.Value(site.DriveFolder) { // R10: the approved folder lives in the site overlay
 		return p, errors.New("unapproved destination")
 	}
 	if len(p.Recipients) == 0 || p.IdentityRef == "" || p.RcloneConfig == "" {

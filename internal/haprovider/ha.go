@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"mcpshka/internal/failure"
+	"mcpshka/internal/site"
 )
 
 const (
@@ -66,6 +67,10 @@ type StatesResult struct {
 }
 
 func (c *Client) token() (string, error) {
+	// R10: the systemd credential mcpshka.ha-token, when imported, wins.
+	if raw, err := site.Credential("ha-token", ""); err == nil && strings.TrimSpace(string(raw)) != "" {
+		return strings.TrimSpace(string(raw)), nil
+	}
 	info, err := os.Stat(c.TokenPath)
 	if err != nil {
 		return "", fmt.Errorf("Home Assistant token unavailable at %s: %w", c.TokenPath, err)
