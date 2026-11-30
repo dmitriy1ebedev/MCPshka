@@ -23,6 +23,7 @@ import (
 	"syscall"
 
 	"mcpshka/internal/gomodcache"
+	"mcpshka/internal/opencore"
 )
 
 var pinnedToolchain = regexp.MustCompile(`^go[0-9]+\.[0-9]+\.[0-9]+$`)
@@ -151,6 +152,9 @@ func inventory(ctx context.Context, dir string) ([]string, map[string]int, map[s
 	}
 	module := strings.TrimSpace(string(moduleRaw))
 	counts := map[string]int{}
+	// Count only test files the export keeps: a private checkout (H96 module
+	// shard) must weigh packages exactly like the public one.
+	exported := opencore.ExcludedIn(dir)
 	for _, pkg := range packages {
 		if !pkgRE.MatchString(pkg) || pkg != module && !strings.HasPrefix(pkg, module+"/") {
 			return nil, nil, nil, errors.New("unexpected package")
@@ -159,6 +163,9 @@ func inventory(ctx context.Context, dir string) ([]string, map[string]int, map[s
 		rel = strings.TrimPrefix(rel, "/")
 		entries, _ := filepath.Glob(filepath.Join(dir, rel, "*_test.go"))
 		for _, name := range entries {
+			if r, e := filepath.Rel(dir, name); e == nil && exported(r) {
+				continue
+			}
 			f, e := parser.ParseFile(token.NewFileSet(), name, nil, 0)
 			if e != nil {
 				return nil, nil, nil, e

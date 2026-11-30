@@ -135,3 +135,20 @@ func TestPlaceholdersKeepTheAddressClass(t *testing.T) {
 		}
 	}
 }
+
+func TestExcludedInFollowsCheckoutPolicy(t *testing.T) {
+	dir := t.TempDir()
+	if ExcludedIn(dir)("docs/history/a_test.go") {
+		t.Fatal("no policy must exclude nothing")
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".mcpshka"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ConfigPath), []byte(`{"exclude":["docs/history","internal/secret_*_test.go"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ex := ExcludedIn(dir)
+	if !ex("docs/history/a_test.go") || !ex("internal/secret_x_test.go") || ex("internal/a_test.go") {
+		t.Fatal("policy not applied")
+	}
+}

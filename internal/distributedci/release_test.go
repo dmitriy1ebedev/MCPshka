@@ -89,15 +89,17 @@ func TestReleaseShardsUseH96OnlyForUnavailableOrStuckSites(t *testing.T) {
 	}
 }
 
-func TestPublicShardAssignmentSurvivesExportedTestFileDifferences(t *testing.T) {
+func TestSnapshotPlanKeepsCountsForOlderControllers(t *testing.T) {
 	p := fixture(t)
 	digest := strings.Repeat("d", 64)
-	exported, err := snapshotPlan(p.Commit, p.Tree, p.Snapshot, digest, p.Packages, nil, map[string]int{"mcpshka/a": 1})
+	counts := map[string]int{"mcpshka/c": 100}
+	legacy, err := NewPlan(p.Commit, p.Tree, p.Snapshot, p.Packages, nil, counts, len(Sites))
 	if err != nil {
 		t.Fatal(err)
 	}
-	private, err := snapshotPlan(p.Commit, p.Tree, p.Snapshot, digest, p.Packages, nil, map[string]int{"mcpshka/c": 100})
-	if err != nil || exported.Hash() != private.Hash() {
-		t.Fatalf("snapshot assignment mismatch: %v %v %v", exported.Shards, private.Shards, err)
+	legacy.Digest = digest
+	got, err := snapshotPlan(p.Commit, p.Tree, p.Snapshot, digest, p.Packages, nil, counts)
+	if err != nil || got.Hash() != legacy.Hash() {
+		t.Fatalf("plan hash drifted from the 0.19.8 controller: %v %v %v", got.Shards, legacy.Shards, err)
 	}
 }

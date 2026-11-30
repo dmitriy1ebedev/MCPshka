@@ -67,11 +67,10 @@ func PlanPublicSnapshot(ctx context.Context, repo, commit string, s *opencore.CI
 	return snapshotPlan(commit, s.Tree, snapshotSHA(body), s.Manifest.Digest, packages, weights, counts)
 }
 
-// Export filters may remove test files. A public shard must keep the same package assignment in the sealed private checkout.
+// The assignment is part of the plan hash every controller version checks:
+// counts stay in it (dropping them in 0.19.9 held the release driven by 0.19.8);
+// inventory counts only exported test files, so private and public agree.
 func snapshotPlan(commit, tree, snapshot, digest string, packages []string, weights map[string]float64, counts map[string]int) (Plan, error) {
-	if digest != "" {
-		counts = nil
-	}
 	p, err := NewPlan(commit, tree, snapshot, packages, weights, counts, len(Sites))
 	p.Digest = digest
 	return p, err

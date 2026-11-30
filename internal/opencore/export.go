@@ -86,6 +86,17 @@ func (c Config) excluded(rel string) bool {
 	return false
 }
 
+// ExcludedIn reports which paths of the checkout at dir its own export policy
+// leaves out; without a readable policy (an exported tree) nothing is excluded.
+func ExcludedIn(dir string) func(rel string) bool {
+	var cfg Config
+	raw, err := os.ReadFile(filepath.Join(dir, ConfigPath))
+	if err != nil || json.Unmarshal(raw, &cfg) != nil {
+		return func(string) bool { return false }
+	}
+	return func(rel string) bool { return cfg.excluded(filepath.ToSlash(rel)) }
+}
+
 // Export writes the open core of commit into dest (which must not exist):
 // git archive of the exact commit, minus the excluded paths, with rules
 // applied to text files. It refuses to leave a tree that still holds a
