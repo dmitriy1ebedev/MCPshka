@@ -31,6 +31,9 @@ func FileLimit(name string) int {
 	return maxFileLines
 }
 
+// PackageLimit returns the line cap of a monolith package, 0 when it has none.
+func PackageLimit(name string) int { return packageLines[name] }
+
 // Growth reports the same upper limits enforced by the architecture tests.
 func Growth(counts map[string]int) []string {
 	totals := map[string]int{}

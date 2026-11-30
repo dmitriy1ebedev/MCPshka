@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"mcpshka/internal/archlint"
 )
 
 func TestArchitecturePreflightChecksAllAdmittedBranchesTogether(t *testing.T) {
@@ -24,8 +26,10 @@ func TestArchitecturePreflightChecksAllAdmittedBranchesTogether(t *testing.T) {
 		}
 	}
 	gitTest(t, root, "checkout", "main")
-	for i := range 13 {
-		write(fmt.Sprintf("baseline%d.go", i), 670)
+	// One branch fits under the live cap, two together exceed it.
+	limit := archlint.PackageLimit("internal/mcpserver")
+	for i, left := 0, limit-41; left > 0; i, left = i+1, left-670 {
+		write(fmt.Sprintf("baseline%d.go", i), min(left, 670))
 	}
 	gitTest(t, root, "add", "internal")
 	gitTest(t, root, "commit", "-m", "baseline below package cap")
@@ -46,7 +50,7 @@ func TestArchitecturePreflightChecksAllAdmittedBranchesTogether(t *testing.T) {
 	if _, err := queue.Enqueue(ctx, req); err != nil {
 		t.Fatal(err)
 	}
-	if err := queue.ArchitecturePreflight(ctx, root, "main", second); err == nil || !strings.Contains(err.Error(), "internal/mcpserver has 8760 lines, cap 8751") {
+	if err := queue.ArchitecturePreflight(ctx, root, "main", second); err == nil || !strings.Contains(err.Error(), fmt.Sprintf("internal/mcpserver has %d lines, cap %d", limit+9, limit)) {
 		t.Fatalf("combined preflight = %v", err)
 	}
 	if refs := gitTest(t, root, "rev-parse", "main", "HEAD"); refs != req.TargetHead+"\n"+second {
