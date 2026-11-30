@@ -41,6 +41,7 @@ func registerReleaseQueue(r *toolRegistry, m *jobs.Manager, git *gitops.Service)
 			return out.State, out.GrantExpiresAt, err
 		}
 		w.Sender = webpush.Sender{Store: webpush.Shared(webpush.Dir(m.StateDir())), Subject: ownerweb.PushSubject()}
+		w.Review = releasequeue.ReviewBranch
 		w.Tidy = func(_ context.Context, branch string) []string { return tidyRelease(r, git, branch) }
 		go w.Run()
 	}

@@ -75,6 +75,30 @@ func TestQueueContinuesManualShip(t *testing.T) {
 	}
 }
 
+func TestQueueStopsOnDiffReviewBeforeShip(t *testing.T) {
+	item := Item{Stage: "QUEUED", Commit: strings.Repeat("a", 40)}
+	w := &Watcher{Now: time.Now, Installed: func(context.Context) string { return "0.19.9" },
+		Review: func(context.Context, string) ([]string, error) {
+			return []string{"internal/x/x.go imports mcpshka/packaging/native: no Go package there"}, nil
+		},
+		Call: func(_ context.Context, name string, _ map[string]any) (map[string]any, error) {
+			if name != "admin_session_status" {
+				t.Fatalf("unexpected release step %s", name)
+			}
+			return map[string]any{"state": "active", "id": "session"}, nil
+		}}
+	w.step(context.Background(), &item)
+	if item.Stage != "FAILED" || !strings.Contains(item.Detail, "REV: internal/x/x.go") {
+		t.Fatalf("review must stop the release before integration_ship: %+v", item)
+	}
+	item = Item{Stage: "QUEUED", Commit: strings.Repeat("a", 40)}
+	w.Review = func(context.Context, string) ([]string, error) { return nil, context.DeadlineExceeded }
+	w.step(context.Background(), &item)
+	if item.Stage != "SHIP" {
+		t.Fatalf("a failed review defers to the sealed test: %+v", item)
+	}
+}
+
 func TestQueueStopsOnArchitectureFailure(t *testing.T) {
 	item := Item{Stage: "SHIP", Commit: strings.Repeat("a", 40)}
 	w := &Watcher{Now: time.Now, Call: func(_ context.Context, name string, _ map[string]any) (map[string]any, error) {

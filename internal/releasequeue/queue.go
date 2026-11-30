@@ -288,6 +288,9 @@ type Watcher struct {
 	DiscoveryIdle func(path string) bool
 	// Admit checks host-wide jobs and that the rollback binaries run as a pair.
 	Admit func(ctx context.Context, previousVersion string) error
+	// Review lists the mistakes of the branch diff that fail the release
+	// before the sealed test (REV); nil skips it, an error defers to the test.
+	Review func(ctx context.Context, commit string) ([]string, error)
 	// Tidy cleans up after a finished release (the merged branch's clean,
 	// unleased worktree; loose git objects) and says what it did.
 	Tidy func(ctx context.Context, branch string) []string
@@ -397,6 +400,12 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 	}
 	switch it.Stage {
 	case "QUEUED":
+		if w.Review != nil {
+			if findings, err := w.Review(ctx, it.Commit); err == nil && len(findings) > 0 {
+				it.move(now, "FAILED", truncateRunes("REV: "+strings.Join(findings, "; "), 600))
+				return
+			}
+		}
 		it.PreviousVersion = w.Installed(ctx)
 		it.move(now, "SHIP", "integration_ship "+it.Branch+" "+it.Commit[:12]+" (installed "+it.PreviousVersion+")")
 	case "SHIP":
