@@ -24,12 +24,14 @@ import (
 	"mcpshka/internal/agents"
 	"mcpshka/internal/audit"
 	"mcpshka/internal/authn"
+	"mcpshka/internal/cardlane"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/handoff"
 	"mcpshka/internal/integrationqueue"
 	"mcpshka/internal/memory"
 	"mcpshka/internal/notify"
 	"mcpshka/internal/statestore"
+	"mcpshka/internal/versionbump"
 )
 
 var VersionRe = regexp.MustCompile(`^0\.[0-9]{1,4}\.[0-9]{1,6}$`)
@@ -272,6 +274,7 @@ func Load(ctx context.Context, db *statestore.DB) ([]Item, error) {
 }
 
 type Watcher struct {
+	ObserveCards  func(context.Context) error
 	ProviderAuth  func(context.Context, time.Time) []agents.ProviderHealth
 	Challenges    func(context.Context, notify.AdminChallenge) (string, error)
 	ObserveGrants func(context.Context, time.Time) error
@@ -322,6 +325,9 @@ func (w *Watcher) Tick(ctx context.Context) {
 		_ = notify.PollChallenges(ctx, w.DB, w.Challenges, w.Now())
 		if w.ObserveGrants != nil {
 			_ = w.ObserveGrants(ctx, w.Now())
+		}
+		if w.ObserveCards != nil {
+			_ = w.ObserveCards(ctx)
 		}
 		_ = notify.DeliverPending(ctx, w.DB, w.Sender, w.Now())
 	}
@@ -581,6 +587,12 @@ func (w *Watcher) verify(ctx context.Context, it *Item, now time.Time) {
 	if err != nil {
 		w.fail(it, now, err)
 		return
+	}
+	if version, parseErr := versionbump.Parse(it.Version); parseErr == nil && version.Patch == 0 {
+		if err := cardlane.RecordInstalled(w.DB, it.Version, "", it.Commit, now); err != nil {
+			it.Detail, it.UpdatedAt = "HOLD: cannot journal installed train: "+err.Error(), now
+			return
+		}
 	}
 	it.move(now, "DONE", it.Version+" in production and verified (phase_gate PASS; rollback "+str(out, "rollback_version")+")")
 	// Cleanup never changes the outcome of the release (MCP-170).

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"mcpshka/internal/authn"
+	"mcpshka/internal/cardlane"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/integrationqueue"
 	"mcpshka/internal/statestore"
@@ -115,6 +116,34 @@ func TestQueueStopsOnArchitectureFailure(t *testing.T) {
 	w.step(context.Background(), &item)
 	if item.Stage != "FAILED" || !strings.Contains(item.Detail, "executor exceeds its cap") || item.TestPermit != "" {
 		t.Fatalf("release should stop before evidence and build: %+v", item)
+	}
+}
+
+func TestVerifyJournalsInstalledTrain(t *testing.T) {
+	db, err := statestore.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := &Item{Version: "0.20.0", PreviousVersion: "0.19.1", Commit: strings.Repeat("a", 40), Stage: "VERIFY"}
+	w := &Watcher{DB: db, Call: func(_ context.Context, name string, _ map[string]any) (map[string]any, error) {
+		switch name {
+		case "release_apply_status":
+			return map[string]any{"state": "INSTALLED"}, nil
+		case "project_verify":
+			return map[string]any{"ok": true, "rollback_version": item.PreviousVersion}, nil
+		case "phase_gate":
+			return map[string]any{"head": item.Commit, "verdict": "PASS"}, nil
+		default:
+			t.Fatalf("unexpected tool %s", name)
+			return nil, nil
+		}
+	}}
+	now := time.Now().UTC()
+	w.verify(context.Background(), item, now)
+	raw, err := db.Get("versions/0.20.0")
+	var got cardlane.VersionRecord
+	if err != nil || json.Unmarshal(raw, &got) != nil || item.Stage != "DONE" || got.Kind != "train" || got.BaseTrain != item.Version || got.Commit != item.Commit || !got.InstalledAt.Equal(now) {
+		t.Fatalf("stage=%s detail=%s journal=%s err=%v", item.Stage, item.Detail, raw, err)
 	}
 }
 
