@@ -2,7 +2,6 @@ package executor
 
 import (
 	"context"
-	"errors"
 	"os"
 
 	"mcpshka/internal/candidateimage"
@@ -23,30 +22,5 @@ func RetireCandidateImage(ctx context.Context, id, fingerprint string) (Candidat
 	if err != nil {
 		return CandidateRetirement{}, err
 	}
-	var result CandidateRetirement
-	err = candidateimage.WithDeploymentLock(ctx, func() error {
-		return candidateimage.WithStoreLock(ctx, CandidateArtifactRoot, 0, func() error {
-			raw, err := c.db.GetContext(ctx, candidateimage.OwnershipKey(id))
-			var born CandidateOwnership
-			if err != nil || candidateimage.DecodeRecord(raw, &born) != nil {
-				return Hold(failure.FencedUnknown, "CANDIDATE_RECORD_UNAVAILABLE", "candidate.RetireCandidateImage", "candidate ownership record unavailable", err)
-			}
-			invoke := func() error {
-				var err error
-				result, err = c.candidateStore(SystemdFence{}).RetireLocked(ctx, CandidateArtifactRoot, id, fingerprint, [2]string{"/usr/local/bin/mcpshka", "/usr/local/bin/mcpshka.previous"}, 0)
-				return err
-			}
-			root, err := os.OpenRoot(CandidateArtifactRoot)
-			if err != nil {
-				return Hold(failure.EvidenceMissing, "CANDIDATE_STORE_UNAVAILABLE", "candidate.RetireCandidateImage", "candidate store unavailable", err)
-			}
-			_, pathErr := root.Lstat(id + ".candidate")
-			root.Close()
-			if errors.Is(pathErr, os.ErrNotExist) {
-				return invoke()
-			}
-			return c.WithPermitLock(ctx, born.Owner.Pin, invoke)
-		})
-	})
-	return result, err
+	return c.candidateStore(SystemdFence{}).Retire(ctx, CandidateArtifactRoot, id, fingerprint, [2]string{"/usr/local/bin/mcpshka", "/usr/local/bin/mcpshka.previous"}, 0, c.WithPermitLock)
 }

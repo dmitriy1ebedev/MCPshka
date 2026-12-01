@@ -36,16 +36,5 @@ func ReconcileStalePermitsAuthority(ctx context.Context, p StalePermitPlan, auth
 	if err != nil {
 		return StalePermitResult{}, err
 	}
-	var out StalePermitResult
-	var locked func(int) error
-	locked = func(index int) error {
-		if index < len(p.Permits) {
-			return c.WithPermitLock(ctx, p.Permits[index].Pin, func() error { return locked(index + 1) })
-		}
-		var e error
-		out, e = stalepermit.ReconcileLocked(ctx, c.db, c.read, p, authorization, time.Now().UTC(), proveStalePermit)
-		return e
-	}
-	err = locked(0)
-	return out, err
+	return stalepermit.Reconcile(ctx, c.db, c.read, c.WithPermitLock, p, authorization, proveStalePermit)
 }

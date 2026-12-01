@@ -7,7 +7,7 @@ import (
 	"mcpshka/internal/candidateimage"
 )
 
-const CandidateSourceRoot = "/root/repos/mcpshka/bin"
+const CandidateSourceRoot = candidateimage.SourceRoot
 
 type CandidateCopyApproval = candidateimage.CandidateCopyApproval
 
@@ -55,10 +55,10 @@ func PublishApprovedCandidate(ctx context.Context, id string) (CandidateOwnershi
 	if err != nil {
 		return CandidateOwnership{}, err
 	}
-	raw, err := c.db.GetContext(ctx, candidateimage.ApprovalKey(id))
-	var approval CandidateCopyApproval
-	if err != nil || candidateimage.DecodeRecord(raw, &approval) != nil || approval.ID != id || approval.Version != 1 || approval.Parent.CommonDir != CandidateSourceRoot || !idPattern.MatchString(approval.CandidateID) {
-		return CandidateOwnership{}, ErrHold
+	store := c.candidateStore(SystemdFence{})
+	approval, err := store.ReadApproval(ctx, id, CandidateSourceRoot)
+	if err != nil {
+		return CandidateOwnership{}, err
 	}
 	_, m, err := OpenPermit(approval.Owner.Pin.PermitID)
 	if err != nil || m.Pin != approval.Owner.Pin || !validSource(m.Source) || m.Source.Commit != approval.Owner.PermitCommit || m.Source.Repo != "/root/repos/mcpshka" {
@@ -67,16 +67,8 @@ func PublishApprovedCandidate(ctx context.Context, id string) (CandidateOwnershi
 	if err := c.candidateOwnerStopped(ctx, approval.Owner, SystemdFence{}); err != nil {
 		return CandidateOwnership{}, err
 	}
-	if prior, err := c.db.GetContext(ctx, candidateimage.OwnershipKey(approval.CandidateID)); err == nil {
-		var born CandidateOwnership
-		if candidateimage.DecodeRecord(prior, &born) != nil || born.Owner != approval.Owner || born.SHA256 != approval.SHA256 {
-			return CandidateOwnership{}, ErrHold
-		}
-		if born.State == "READY" {
-			return PublishCandidateImage(ctx, approval.CandidateID, approval.Owner.Pin, nil, approval.SHA256)
-		}
-	} else if !os.IsNotExist(err) {
+	if err := store.RequireReady(ctx, approval); err != nil {
 		return CandidateOwnership{}, err
 	}
-	return CandidateOwnership{}, ErrHold
+	return PublishCandidateImage(ctx, approval.CandidateID, approval.Owner.Pin, nil, approval.SHA256)
 }

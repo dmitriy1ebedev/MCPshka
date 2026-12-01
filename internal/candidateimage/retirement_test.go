@@ -1,4 +1,4 @@
-package executor
+package candidateimage
 
 import (
 	"context"
@@ -8,14 +8,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"mcpshka/internal/failure"
+	"mcpshka/internal/statestore"
 )
 
-func candidateRetirementFixture(t *testing.T) (*Controller, string, string, [2]string, *candidateStoppedProbe) {
+func candidateRetirementFixture(t *testing.T) (*statestore.DB, string, string, [2]string, *candidateStoppedProbe) {
 	t.Helper()
-	c, parent, owner, source, hash := candidateOwnerFixture(t)
+	db, parent, owner, source, hash := candidateOwnerFixture(t)
 	id := strings.Repeat("9", 32)
 	probe := &candidateStoppedProbe{}
-	if _, err := publishCandidate(c, context.Background(), parent, id, owner, source, hash, uint32(os.Geteuid()), probe); err != nil {
+	if _, err := publishCandidate(db, context.Background(), parent, id, owner, source, hash, uint32(os.Geteuid()), probe); err != nil {
 		t.Fatal(err)
 	}
 	var protected [2]string
@@ -25,23 +28,23 @@ func candidateRetirementFixture(t *testing.T) (*Controller, string, string, [2]s
 			t.Fatal(err)
 		}
 	}
-	return c, parent, id, protected, probe
+	return db, parent, id, protected, probe
 }
 
 func TestCandidateRetirementDeleteReplayAndCrashRecovery(t *testing.T) {
 	for _, crash := range []bool{false, true} {
 		t.Run(map[bool]string{false: "normal", true: "after_unlink"}[crash], func(t *testing.T) {
-			c, parent, id, protected, probe := candidateRetirementFixture(t)
+			db, parent, id, protected, probe := candidateRetirementFixture(t)
 			ctx := context.Background()
 			uid := uint32(os.Geteuid())
-			plan, err := c.candidateStore(probe).RetireLocked(ctx, parent, id, "", protected, uid)
+			plan, err := NewStore(db, probe.verify, nil).RetireLocked(ctx, parent, id, "", protected, uid)
 			if err != nil || plan.State != "PLANNED" {
 				t.Fatalf("plan %+v %v", plan, err)
 			}
 			if crash {
 				plan.State = "DELETE_INTENT"
 				raw, _ := json.Marshal(plan)
-				if ok, err := c.db.PutIfAbsent("executor/candidate-retirements/v1/"+id+".json", raw); err != nil || !ok {
+				if ok, err := db.PutIfAbsent(retirementKey(id), raw); err != nil || !ok {
 					t.Fatal(err)
 				}
 				if err := os.Remove(filepath.Join(parent, id+".candidate")); err != nil {
@@ -58,7 +61,7 @@ func TestCandidateRetirementDeleteReplayAndCrashRecovery(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				got, err := c.candidateStore(probe).RetireLocked(ctx, parent, id, plan.Fingerprint, protected, uid)
+				got, err := NewStore(db, probe.verify, nil).RetireLocked(ctx, parent, id, plan.Fingerprint, protected, uid)
 				if err != nil || got.State != "DELETED" {
 					t.Fatalf("delete/replay %+v %v", got, err)
 				}
@@ -69,7 +72,7 @@ func TestCandidateRetirementDeleteReplayAndCrashRecovery(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(parent, id+".candidate"), []byte("replacement"), 0400); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := c.candidateStore(probe).RetireLocked(ctx, parent, id, plan.Fingerprint, protected, uid); !errors.Is(err, ErrHold) {
+			if _, err := NewStore(db, probe.verify, nil).RetireLocked(ctx, parent, id, plan.Fingerprint, protected, uid); !errors.Is(err, failure.ErrHold) {
 				t.Fatal("replacement lost", err)
 			}
 		})
@@ -79,11 +82,11 @@ func TestCandidateRetirementDeleteReplayAndCrashRecovery(t *testing.T) {
 func TestCandidateRetirementPreservesProtectedAndModifiedImages(t *testing.T) {
 	for _, change := range []string{"installed", "rollback", "modified", "symlink", "fence", "fingerprint"} {
 		t.Run(change, func(t *testing.T) {
-			c, parent, id, protected, probe := candidateRetirementFixture(t)
+			db, parent, id, protected, probe := candidateRetirementFixture(t)
 			ctx := context.Background()
 			uid := uint32(os.Geteuid())
 			path := filepath.Join(parent, id+".candidate")
-			plan, err := c.candidateStore(probe).RetireLocked(ctx, parent, id, "", protected, uid)
+			plan, err := NewStore(db, probe.verify, nil).RetireLocked(ctx, parent, id, "", protected, uid)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -116,7 +119,7 @@ func TestCandidateRetirementPreservesProtectedAndModifiedImages(t *testing.T) {
 			case "fingerprint":
 				plan.Fingerprint = strings.Repeat("0", 64)
 			}
-			if _, err := c.candidateStore(probe).RetireLocked(ctx, parent, id, plan.Fingerprint, protected, uid); !errors.Is(err, ErrHold) {
+			if _, err := NewStore(db, probe.verify, nil).RetireLocked(ctx, parent, id, plan.Fingerprint, protected, uid); !errors.Is(err, failure.ErrHold) {
 				t.Fatal("unsafe delete accepted", err)
 			}
 			if _, err := os.Lstat(path); err != nil {

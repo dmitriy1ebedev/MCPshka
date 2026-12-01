@@ -133,12 +133,28 @@ func staleEntry(ctx context.Context, db *statestore.DB, read ReadRecord, entry E
 	return s, raw, false, nil
 }
 
-// ReconcileLocked requires the caller to hold the admission locks for the plan.
-func ReconcileLocked(ctx context.Context, db *statestore.DB, read ReadRecord, p Plan, authorization string, now time.Time, proof Proof) (Result, error) {
-	out := Result{}
-	if !ValidPlan(p) || authorization == "" || db == nil || read == nil || proof == nil {
-		return out, failure.ErrHold
+// Reconcile acquires every permit's admission lock in plan order before applying.
+func Reconcile(ctx context.Context, db *statestore.DB, read ReadRecord, withLock func(context.Context, permitrecord.Pin, func() error) error, p Plan, authorization string, proof Proof) (Result, error) {
+	if !ValidPlan(p) || authorization == "" || withLock == nil || db == nil || read == nil || proof == nil {
+		return Result{}, failure.ErrHold
 	}
+	var out Result
+	var locked func(int) error
+	locked = func(index int) error {
+		if index < len(p.Permits) {
+			return withLock(ctx, p.Permits[index].Pin, func() error { return locked(index + 1) })
+		}
+		var err error
+		out, err = reconcileLocked(ctx, db, read, p, authorization, time.Now().UTC(), proof)
+		return err
+	}
+	err := locked(0)
+	return out, err
+}
+
+// reconcileLocked requires the caller to hold the admission locks for the plan.
+func reconcileLocked(ctx context.Context, db *statestore.DB, read ReadRecord, p Plan, authorization string, now time.Time, proof Proof) (Result, error) {
+	out := Result{}
 	for _, entry := range p.Permits {
 		if _, _, _, err := staleEntry(ctx, db, read, entry, now, proof); err != nil {
 			return out, err

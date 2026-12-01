@@ -45,6 +45,40 @@ func candidateRetirementFingerprint(p CandidateRetirement) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// Retire serializes retirement against deployment, store mutations and the
+// owner's permit. A missing file can be reconciled without a permit lock.
+func (s Store) Retire(ctx context.Context, parent, id, fingerprint string, protected [2]string, uid uint32, withPermitLock PermitLock) (CandidateRetirement, error) {
+	if s.db == nil || withPermitLock == nil {
+		return CandidateRetirement{}, failure.ErrHold
+	}
+	var result CandidateRetirement
+	err := WithDeploymentLock(ctx, func() error {
+		return WithStoreLock(ctx, parent, uid, func() error {
+			raw, err := s.db.GetContext(ctx, OwnershipKey(id))
+			var born CandidateOwnership
+			if err != nil || DecodeRecord(raw, &born) != nil {
+				return failure.Hold(failure.FencedUnknown, "CANDIDATE_RECORD_UNAVAILABLE", "candidate.RetireCandidateImage", "candidate ownership record unavailable", err)
+			}
+			invoke := func() error {
+				var err error
+				result, err = s.RetireLocked(ctx, parent, id, fingerprint, protected, uid)
+				return err
+			}
+			root, err := os.OpenRoot(parent)
+			if err != nil {
+				return failure.Hold(failure.EvidenceMissing, "CANDIDATE_STORE_UNAVAILABLE", "candidate.RetireCandidateImage", "candidate store unavailable", err)
+			}
+			_, pathErr := root.Lstat(id + ".candidate")
+			root.Close()
+			if errors.Is(pathErr, os.ErrNotExist) {
+				return invoke()
+			}
+			return withPermitLock(ctx, born.Owner.Pin, invoke)
+		})
+	})
+	return result, err
+}
+
 // RetireLocked requires the deployment lock and store lock, in that order. Public
 // entry points fix protected paths; worker-supplied hashes cannot protect files.
 func (s Store) RetireLocked(ctx context.Context, parent, id, fingerprint string, protected [2]string, uid uint32) (CandidateRetirement, error) {
