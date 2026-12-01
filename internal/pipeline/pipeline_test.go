@@ -154,7 +154,8 @@ func TestPipelineProgressReuseAndInvalidation(t *testing.T) {
 	if err != nil || r.starts != 7 {
 		t.Fatalf("config not invalidated: %+v %v", out, err)
 	}
-	os.WriteFile(filepath.Join(root, "dirty"), []byte("uncommitted"), 0600)
+	// A tracked change is a dirty input; untracked files are not (MCP-315).
+	os.WriteFile(filepath.Join(root, "go.mod"), []byte("module uncommitted\n"), 0600)
 	if _, err = Advance(ctx, d, in); err == nil {
 		t.Fatal("dirty inputs admitted")
 	}
@@ -252,5 +253,24 @@ func TestPipelineRetriesReportedFailure(t *testing.T) {
 	}
 	if out, err = Advance(ctx, d, in); err != nil || out.State != "FAIL" || out.Evidence[0].Attempt != 2 {
 		t.Fatalf("second attempt not reported: %+v %v", out, err)
+	}
+}
+
+// MCP-315: another chat's untracked files do not block the committed HEAD;
+// a tracked change still does.
+func TestPipelineIgnoresUntrackedWork(t *testing.T) {
+	d, _, root := pipelineFixture(t)
+	ctx := context.Background()
+	if err := os.WriteFile(filepath.Join(root, "build_v37.py"), []byte("x"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Advance(ctx, d, Input{Path: root, Stages: []string{"prepare"}}); err != nil && strings.Contains(err.Error(), "committed clean HEAD") {
+		t.Fatal("untracked work blocked the pipeline", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module changed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Advance(ctx, d, Input{Path: root, Stages: []string{"prepare"}}); err == nil || !strings.Contains(err.Error(), "committed clean HEAD") {
+		t.Fatal("tracked change must block", err)
 	}
 }
