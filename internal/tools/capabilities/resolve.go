@@ -246,6 +246,7 @@ func Resolve(ctx context.Context, d Deps, in ToolResolveInput) (ToolResolveResul
 	if len(out.Candidates) > 0 {
 		out.EstimatedToolCalls = 1
 		out.CallVia = "If a candidate is missing from your tools/list, call tool_invoke(name, arguments); without tool_invoke, " + d.InvokeHint
+		out.NextCall = nextCall(out.Candidates[0])
 	}
 	return out, nil
 }
