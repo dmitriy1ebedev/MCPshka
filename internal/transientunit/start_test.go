@@ -34,11 +34,11 @@ func TestLaunchRetriesOnceWithLoadAdjustedBudget(t *testing.T) {
 			t.Fatalf("stderr=%q calls=%v error=%v", stderr.String(), calls, err)
 		}
 		want := [][]string{
-			{"--unit=mcpshka-test", "--property=Type=exec", "--property=TimeoutStartSec=3000ms", "/usr/bin/true", "--quiet"},
-			{"--unit=mcpshka-test", "--property=Type=exec", "--property=TimeoutStartSec=8000ms", "/usr/bin/true", "--quiet"},
+			{"--unit=mcpshka-test", "--property=Type=exec", "--property=TimeoutStartSec=5000ms", "/usr/bin/true", "--quiet"},
+			{"--unit=mcpshka-test", "--property=Type=exec", "--property=TimeoutStartSec=15000ms", "/usr/bin/true", "--quiet"},
 		}
 		if multiplier == 2 {
-			want[0][2], want[1][2] = "--property=TimeoutStartSec=6000ms", "--property=TimeoutStartSec=16000ms"
+			want[0][2], want[1][2] = "--property=TimeoutStartSec=10000ms", "--property=TimeoutStartSec=30000ms"
 		}
 		for i := range calls {
 			if !slices.Equal(calls[i], want[i]) {
@@ -101,7 +101,7 @@ func TestConfiguredStartCeiling(t *testing.T) {
 			}
 			return "", nil
 		}, func(string, bool) bool { return true }, nil)
-	if err != nil || !slices.Equal(got, []string{"--property=TimeoutStartSec=6000ms", "--property=TimeoutStartSec=10000ms"}) {
+	if err != nil || !slices.Equal(got, []string{"--property=TimeoutStartSec=10000ms", "--property=TimeoutStartSec=10000ms"}) {
 		t.Fatalf("got %v, err=%v", got, err)
 	}
 }
