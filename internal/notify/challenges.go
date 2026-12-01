@@ -72,7 +72,7 @@ func PollChallenges(ctx context.Context, db *statestore.DB, probe func(context.C
 				return nil
 			}
 		}
-		if err := ObserveChallenges(db, []Challenge{{c.ID, pending, now}}, now); err != nil {
+		if err := ObserveChallenges(db, []Challenge{{c.ID, pending, now, c.ExpiresAt}}, now); err != nil {
 			return err
 		}
 		if !pending {
@@ -89,7 +89,7 @@ func PollChallenges(ctx context.Context, db *statestore.DB, probe func(context.C
 		if json.Unmarshal(raw, &a) != nil || a.ID == "" || a.ExpiresAt.IsZero() {
 			return errors.New("NOTIFY_CORRUPTED")
 		}
-		return ObserveChallenges(db, []Challenge{{"approval/" + a.ID, a.State == approval.StatePending && now.Before(a.ExpiresAt), now}}, now)
+		return ObserveChallenges(db, []Challenge{{"approval/" + a.ID, a.State == approval.StatePending && now.Before(a.ExpiresAt), now, a.ExpiresAt}}, now)
 	})
 	if err != nil {
 		return err
