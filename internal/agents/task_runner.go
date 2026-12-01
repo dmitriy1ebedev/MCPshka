@@ -17,10 +17,15 @@ type taskRun func(context.Context, string, string, string, string) (string, erro
 
 // RunTaskRunner keeps an authorized task alive across quota and transport failures.
 // The unit's nine-hour bound leaves room for shutdown after this eight-hour budget.
-func RunTaskRunner(ctx context.Context, id, agent, path string, run taskRun) (Task, error) {
+func RunTaskRunner(ctx context.Context, id, selection, path string, run taskRun) (Task, error) {
+	agent := ParseTaskAgent(selection)
+	if agent.Name == "" {
+		return Task{}, errors.New("invalid agent task selection")
+	}
+	ctx = context.WithValue(ctx, effortKey{}, agent.Effort)
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Hour)
 	defer cancel()
-	return runTaskChain(ctx, id, agent, path, run, time.Now, func(ctx context.Context, d time.Duration) error {
+	return runTaskChain(ctx, id, agent.Name, path, run, time.Now, func(ctx context.Context, d time.Duration) error {
 		timer := time.NewTimer(d)
 		defer timer.Stop()
 		select {
