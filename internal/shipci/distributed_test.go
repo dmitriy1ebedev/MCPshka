@@ -51,3 +51,21 @@ func TestDistributedPublishKeyHoldsAcrossPolls(t *testing.T) {
 		t.Fatal("publish job replaced across polls:", keys)
 	}
 }
+
+// 01.12: the H96 shard starts beside the platforms, not after them.
+func TestDistributedGateStartsRequiredShardEarly(t *testing.T) {
+	for text, want := range map[string]string{
+		"{\"state\":\"RUNNING\",\"shards\":[{\"state\":\"RUNNING\"},{\"state\":\"REQUIRED\"}]}": "",
+		"{\"state\":\"RUNNING\",\"shards\":[{\"state\":\"RUNNING\"},{\"state\":\"PASS\"}]}":     "CI_RUNNING",
+	} {
+		g := Gate{Commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Bucket: "1", Key: func(s string) string { return s }, Call: func(_ context.Context, tool string, args map[string]any) (map[string]any, error) {
+			if tool == "job_output" {
+				return map[string]any{"text": text}, nil
+			}
+			return map[string]any{"id": "job"}, nil
+		}}
+		if stage, _, _ := g.Distributed(context.Background()); stage != want {
+			t.Fatalf("%s: %q", text, stage)
+		}
+	}
+}

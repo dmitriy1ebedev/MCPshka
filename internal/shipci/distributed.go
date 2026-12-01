@@ -28,8 +28,23 @@ func (g Gate) Distributed(ctx context.Context) (stage, detail, next string) {
 	case "HOLD":
 		return "CI_HOLD", holdDetail(st), "inspect the provider observation"
 	default:
+		// A shard no platform takes runs on H96 now, beside the platforms:
+		// the preparation drives both (01.12: it waited ~20 min for them).
+		if moduleRequired(st["shards"]) {
+			return "", "", ""
+		}
 		return "CI_RUNNING", Str(st, "table"), again
 	}
+}
+
+func moduleRequired(shards any) bool {
+	list, _ := shards.([]any)
+	for _, s := range list {
+		if m, ok := s.(map[string]any); ok && Str(m, "state") == "REQUIRED" {
+			return true
+		}
+	}
+	return false
 }
 
 // slot holds one publish job across polls for 3 min (nine 20 s buckets). A
