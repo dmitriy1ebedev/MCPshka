@@ -70,7 +70,11 @@ func main() {
 		os.Exit(2)
 	}
 	b, _ := json.Marshal(o)
-	if os.WriteFile("report.json", b, 0644) != nil {
+	// The H96 module shard runs in a read-only sealed workspace and reports
+	// through the result marker only (01.12: a 22-minute PASS was lost to a
+	// silent exit 2 on report.json).
+	if os.Args[2] != "module" && os.WriteFile("report.json", b, 0644) != nil {
+		fmt.Fprintln(os.Stderr, "CI shard report.json not written")
 		os.Exit(2)
 	}
 	fmt.Println(distributedci.ResultMarker + string(b))
