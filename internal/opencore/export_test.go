@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -43,6 +44,9 @@ func TestExportIsTreeAsIsAndBlocksOwnerIdentifiers(t *testing.T) {
 		"main.go":                  "package main // bind 192.0.2.10; peer host.example.ts.net\n",
 		"docs/history/x.md":        "секрет владельца",
 		"docs/ISSUE_REGISTRY_1.md": "карточки",
+		"README.md":                "# MCP\n\nExisting version text\n",
+		"README.ru.md":             "# MCP\r\n\r\nОписание\r\n",
+		"VERSION":                  "1.2.3\n",
 		"docs/README.md":           "MAC 02:00:00:00:00:46",
 		"fake_test.go":             "var k = \"ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890\"\n",
 	}
@@ -53,12 +57,14 @@ func TestExportIsTreeAsIsAndBlocksOwnerIdentifiers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v %+v", err, m.Blocking)
 	}
-	if m.Files != 3 || m.Excluded != 3 || m.Replaced != 0 {
+	if m.Files != 6 || m.Excluded != 3 || m.Replaced != 0 {
 		t.Fatalf("manifest %+v", m)
 	}
-	src, _ := os.ReadFile(filepath.Join(dest, "main.go"))
-	if string(src) != files["main.go"] {
-		t.Fatalf("export rewrote main.go: %s", src)
+	for _, name := range []string{"main.go", "README.md", "README.ru.md", "VERSION", "docs/README.md", "fake_test.go"} {
+		got, err := os.ReadFile(filepath.Join(dest, name))
+		if err != nil || string(got) != files[name] {
+			t.Fatalf("export did not preserve %s: %v", name, err)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(dest, "docs/history")); !os.IsNotExist(err) {
 		t.Fatal("excluded folder exported")
@@ -67,10 +73,10 @@ func TestExportIsTreeAsIsAndBlocksOwnerIdentifiers(t *testing.T) {
 	if m2, err := Export(context.Background(), repo, commit, again, rules); err != nil || m2.Digest != m.Digest {
 		t.Fatalf("export is not deterministic: %v %s %s", err, m2.Digest, m.Digest)
 	}
-	files["main.go"] = "package main // bind 192.168.9.73; peer host.tail9.ts.net\n"
+	files["main.go"] = "package main\n// bind 192.168.9.73; peer host.tail9.ts.net\n"
 	repo, commit = gitRepo(t, files)
 	m, err = Export(context.Background(), repo, commit, filepath.Join(t.TempDir(), "leak"), rules)
-	if !errors.Is(err, ErrBlocked) || len(m.Blocking) == 0 || m.Blocking[0].File != "main.go" {
+	if !errors.Is(err, ErrBlocked) || len(m.Blocking) == 0 || !strings.Contains(err.Error(), "main.go:2:owner_identifier") || strings.Contains(err.Error(), rules[0].From) {
 		t.Fatalf("owner value exported: %v %+v", err, m.Blocking)
 	}
 }
@@ -120,19 +126,14 @@ func TestExportBlocksRealSecretsAndLeftovers(t *testing.T) {
 	}
 }
 
-func TestPlaceholdersKeepTheAddressClass(t *testing.T) {
-	got := map[string]string{}
-	for _, r := range placeholders([]string{"192.168.9.73", "127.0.0.1", "172.17.0.1", "100.64.10.20", "fd7a:115c:a1e0::1:2"}, []string{"100.64.30.40"}) {
-		got[r.From] = r.To
+func TestAddressRulesExcludeGenericAddresses(t *testing.T) {
+	var got []string
+	for _, r := range addressRules([]string{"192.168.9.73", "127.0.0.1", "172.17.0.1", "100.64.10.20", "fd7a:115c:a1e0::1:2"}) {
+		got = append(got, r.From)
 	}
-	want := map[string]string{"192.168.9.73": "192.168.77.10", "100.64.10.20": "100.77.0.10", "fd7a:115c:a1e0::1:2": "fd7a:115c:a1e0::77:10", "100.64.30.40": "100.77.1.10"}
-	if len(got) != len(want) {
-		t.Fatalf("%v", got)
-	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Fatalf("%s → %s, want %s (%v)", k, got[k], v, got)
-		}
+	want := []string{"192.168.9.73", "100.64.10.20", "fd7a:115c:a1e0::1:2"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
 }
 

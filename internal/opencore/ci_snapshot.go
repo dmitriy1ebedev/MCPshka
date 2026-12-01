@@ -199,9 +199,10 @@ func newIdentifiers(diff string, rules []Rule) error {
 			if line[0] == '-' {
 				sign = -1
 			}
+			low := strings.ToLower(line[1:])
 			for _, r := range rules {
-				if _, hit := apply([]byte(line[1:]), []Rule{r}); hit {
-					n := max(1, strings.Count(strings.ToLower(line[1:]), strings.ToLower(r.From)))
+				if identifierIndex([]byte(low), []byte(strings.ToLower(r.From))) >= 0 {
+					n := max(1, strings.Count(low, strings.ToLower(r.From)))
 					net[key{file, r.From}] += sign * n
 				}
 			}
