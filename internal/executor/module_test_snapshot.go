@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -50,8 +51,9 @@ var moduleTestCommand = []string{"/bin/sh", "-ec", "go test -count=1 ./internal/
 
 // The affected profile (ROADMAP S5.FAST.3) runs the integration gate over the
 // packages a merge touches. Root seals the list into the run environment;
-// the release receipt refuses it, a release always needs module:all.
+// the release receipt only admits the dedicated, root-verified card profile.
 const moduleAffectedPackage = "module:affected"
+const moduleCardPackage = "module:card-affected"
 
 func moduleAffectedRun(s RunSpec) bool {
 	return s.Profile == ModuleTestProfile && distributedci.AffectedRun(s.Command, s.Env) && len(s.Runtime) == 0 && s.EnvBuild == nil
@@ -61,12 +63,19 @@ func moduleAffectedRun(s RunSpec) bool {
 func moduleGateRun(m Manifest, s RunSpec) bool {
 	return s.Profile == ModuleTestProfile && m.Source != nil &&
 		(m.Source.Package == moduleTestPackage && moduleTestCommandMatches(s.Command) && len(s.Env) == 0 ||
-			m.Source.Package == moduleAffectedPackage && moduleAffectedRun(s))
+			m.Source.Package == moduleAffectedPackage && moduleAffectedRun(s) ||
+			m.Source.Package == moduleCardPackage && moduleAffectedRun(s) && slices.Contains(strings.Fields(s.Env[distributedci.AffectedEnv]), "./internal/archlint"))
 }
 
 // PrepareModuleGate seals the integration gate: the affected packages when
 // the merge allows it, otherwise the full module suite.
 func PrepareModuleGate(ctx context.Context, bootstrapID, repo, commit string) (Manifest, error) {
+	if pkgs, card, err := cardGatePackages(ctx, repo, commit); card {
+		if err != nil {
+			return Manifest{}, err
+		}
+		return prepareAffected(ctx, bootstrapID, repo, commit, moduleCardPackage, pkgs)
+	}
 	if pkgs := distributedci.AffectedOrFull(ctx, repo, commit); pkgs != nil {
 		return PrepareModuleTestAffected(ctx, bootstrapID, repo, commit, pkgs)
 	}
@@ -75,11 +84,15 @@ func PrepareModuleGate(ctx context.Context, bootstrapID, repo, commit string) (M
 
 // PrepareModuleTestAffected seals the integration gate over pkgs only.
 func PrepareModuleTestAffected(ctx context.Context, bootstrapID, repo, commit string, pkgs []string) (Manifest, error) {
+	return prepareAffected(ctx, bootstrapID, repo, commit, moduleAffectedPackage, pkgs)
+}
+
+func prepareAffected(ctx context.Context, bootstrapID, repo, commit, profile string, pkgs []string) (Manifest, error) {
 	list := strings.Join(pkgs, " ")
 	if !distributedci.ValidAffectedPackages(list) {
 		return Manifest{}, Hold(failure.PolicyDenied, "AFFECTED_PACKAGES_INVALID", "snapshot.PrepareModuleTestAffected", "affected package list invalid", nil)
 	}
-	return prepareSnapshotTest(ctx, bootstrapID, repo, commit, moduleAffectedPackage, ModuleTestPurpose, ModuleTestProfile, append([]string(nil), distributedci.AffectedCommand...), 0, func(s *RunSpec) {
+	return prepareSnapshotTest(ctx, bootstrapID, repo, commit, profile, ModuleTestPurpose, ModuleTestProfile, append([]string(nil), distributedci.AffectedCommand...), 0, func(s *RunSpec) {
 		s.Env = map[string]string{distributedci.AffectedEnv: list}
 	})
 }

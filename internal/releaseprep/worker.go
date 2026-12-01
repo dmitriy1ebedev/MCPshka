@@ -158,7 +158,7 @@ func strict(raw []byte, out any) error {
 			return e
 		}
 	case *LocalReceipt:
-		fields, e := exactFields(raw, "schema provider repository source_sha head_sha tree source_digest build_permit build_env_digest binary_sha256 broker_binary_sha256 test_evidence", "")
+		fields, e := exactFields(raw, "schema provider repository source_sha head_sha tree source_digest build_permit build_env_digest binary_sha256 broker_binary_sha256 test_evidence", "kind card card_version store_id")
 		if e != nil {
 			return e
 		}

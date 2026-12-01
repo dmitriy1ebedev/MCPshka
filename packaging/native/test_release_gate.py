@@ -439,6 +439,17 @@ class ReleaseGateTests(unittest.TestCase):
                                     conclusion='success', suites={'module': 'success'}))
         d = self.sealed_local_build(r)
         gate.validate_receipt(r, p)
+        patch_plan = dict(p, current_version='0.20.0', version='0.20.1')
+        affected = dict(r, kind='card', card='MCP-293', card_version='0.20.1', store_id='e' * 32,
+                        test_evidence=dict(r['test_evidence'], kind='affected',
+                                           suites={'affected': 'success', 'archlint': 'success'}))
+        gate.validate_receipt(affected, patch_plan)
+        for changed in (dict(affected, kind='train'), dict(affected, card_version='0.20.2'),
+                        dict(affected, test_evidence=dict(affected['test_evidence'], suites={'affected': 'success'}))):
+            with self.assertRaisesRegex(ValueError, 'HOLD'):
+                gate.validate_receipt(changed, patch_plan)
+        with self.assertRaisesRegex(ValueError, 'HOLD'):
+            gate.validate_receipt(affected, dict(patch_plan, current_version='0.19.1'))
         with self.assertRaisesRegex(ValueError, 'own test evidence: HOLD'):
             gate.validate_receipt(dict(r, test_evidence=dict(r['test_evidence'], id=r['build_permit'])), p)
         os.chmod(d / 'controller', 0o600)

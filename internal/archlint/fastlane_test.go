@@ -13,7 +13,7 @@ func TestFastLaneAllowed(t *testing.T) {
 			names = append(names, prefix+"_other.go")
 		}
 		for _, name := range names {
-			if ok, reason := FastLaneAllowed([]string{"internal/cardflag/flags.go", name}); ok || !strings.Contains(reason, name) {
+			if ok, reason := FastLaneAllowed([]string{"internal/issues/view.go", name}); ok || !strings.Contains(reason, name) {
 				t.Errorf("%q: allowed=%v, reason=%q", name, ok, reason)
 			}
 		}
@@ -23,7 +23,7 @@ func TestFastLaneAllowed(t *testing.T) {
 			t.Errorf("accepted invalid repository path %q", name)
 		}
 	}
-	if ok, reason := FastLaneAllowed([]string{"internal/cardflag/flags.go", "docs/go.mod.md", "internal/rootbroker_test/tool.go"}); !ok || reason != "" {
+	if ok, reason := FastLaneAllowed([]string{"internal/issues/view.go", "docs/go.mod.md", "internal/rootbroker_test/tool.go"}); !ok || reason != "" {
 		t.Fatalf("ordinary card: allowed=%v, reason=%q", ok, reason)
 	}
 }

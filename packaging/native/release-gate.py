@@ -42,6 +42,7 @@ class DeploymentFenced(ValueError):
 # the 0.9.8 fallback when the GitVerse site itself is down.
 LOCAL_TEST_SUITES = {
     'module': ('module',),
+    'affected': ('affected', 'archlint'),
     'gitverse': ('release-suite', 'snapshot-contracts'),
     'github': ('admin-recovery', 'checks (build)', 'checks (fuzz)', 'checks (race)',
                'checks (release)', 'checks (release-arm64)', 'isolated-workbench'),
@@ -535,10 +536,23 @@ def validate_receipt(receipt, plan):
             raise ValueError('invalid CI identity: HOLD')
 
 
+CARD_RECEIPT_FIELDS = {'kind', 'card', 'card_version', 'store_id'}
+
+
 def validate_local_receipt(receipt, plan):
     fields = {'schema', 'provider', 'repository', 'source_sha', 'head_sha', 'tree',
               'source_digest', 'build_permit', 'build_env_digest', 'binary_sha256',
               'broker_binary_sha256', 'test_evidence'}
+    ev = receipt.get('test_evidence')
+    affected = isinstance(ev, dict) and ev.get('kind') == 'affected'
+    if affected:
+        fields |= CARD_RECEIPT_FIELDS
+        version = re.fullmatch(r'0\.(0|[1-9][0-9]{0,2})\.([1-9][0-9]{0,5})', plan['version'])
+        if (receipt.get('kind') != 'card' or not version or receipt.get('card_version') != plan['version'] or
+                plan['current_version'] != f'0.{version[1]}.{int(version[2]) - 1}' or
+                not re.fullmatch(r'MCP-[0-9]{3,10}', str(receipt.get('card'))) or
+                not re.fullmatch(r'[a-f0-9]{32}', str(receipt.get('store_id')))):
+            raise ValueError('affected evidence requires the next card release: HOLD')
     if (set(receipt) != fields or plan.get('schema') != 'mcpshka.release-plan/v2' or
             plan.get('ci_run') != 0 or receipt['provider'] != 'h96-local' or
             receipt['repository'] != 'dmitriy1ebedev/mcpshka' or
@@ -552,7 +566,6 @@ def validate_local_receipt(receipt, plan):
                         ('binary_sha256', 64), ('broker_binary_sha256', 64)]:
         if not isinstance(receipt[field], str) or not re.fullmatch('[a-f0-9]{' + str(size) + '}', receipt[field]):
             raise ValueError('invalid local identity: HOLD')
-    ev = receipt['test_evidence']
     if (not isinstance(ev, dict) or set(ev) != {'kind', 'id', 'tree', 'conclusion', 'suites'} or
             not isinstance(ev['kind'], str) or ev['kind'] not in LOCAL_TEST_SUITES or
             not isinstance(ev['id'], str) or not re.fullmatch('[a-f0-9]{32}', ev['id']) or
@@ -577,8 +590,10 @@ def verify_local_authority(receipt):
             stat.S_IMODE(info.st_mode) != 0o700):
         raise ValueError('unsafe sealed local build: HOLD')
     sealed = strict_json(read_regular(directory / 'receipt.json', 8192, owner=LOCAL_OWNER))
-    if not isinstance(sealed, dict) or set(sealed) != set(receipt) or any(
-            sealed[k] != receipt[k] for k in receipt if k != 'test_evidence'):
+    # The root executor issues card metadata after validating the protected Git proof.
+    build_fields = set(receipt) - CARD_RECEIPT_FIELDS
+    if not isinstance(sealed, dict) or set(sealed) != build_fields or any(
+            sealed[k] != receipt[k] for k in build_fields if k != 'test_evidence'):
         raise ValueError('receipt differs from sealed local build: HOLD')
     for name, field in (('controller', 'binary_sha256'), ('broker', 'broker_binary_sha256')):
         if sha(read_regular(directory / name, LIMIT, owner=LOCAL_OWNER)) != receipt[field]:

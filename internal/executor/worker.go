@@ -157,7 +157,7 @@ func readManifest(id string) (Manifest, error) {
 	if m.Purpose == DistributedShardPurpose && !shardPackageValid(m.Source.Package) {
 		return Manifest{}, ErrHold
 	}
-	if m.Purpose == ModuleTestPurpose && m.Source.Package != moduleTestPackage && m.Source.Package != moduleAffectedPackage {
+	if m.Purpose == ModuleTestPurpose && m.Source.Package != moduleTestPackage && m.Source.Package != moduleAffectedPackage && m.Source.Package != moduleCardPackage {
 		return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_MODULE_PACKAGE_INVALID", "executor.readManifest", "manifest module package invalid", nil)
 	}
 	if m.Purpose == CIEvidencePurpose && !ciEvidencePackageValid(m.Source.Package) {

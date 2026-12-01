@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"mcpshka/internal/releaseapply"
+	"mcpshka/internal/versionbump"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -136,6 +137,9 @@ func RunReleaseApplyWorker(args []string, ownerConsole, checkOnly bool) ([]byte,
 	if err != nil {
 		return nil, fmt.Errorf("sealed release receipt: %w", err)
 	}
+	if receipt.TestEvidence.Kind == "affected" && (receipt.Kind != "card" || receipt.StoreID != store || receipt.CardVersion != version) {
+		return nil, errors.New("affected receipt does not match this card release: HOLD")
+	}
 	if ownerConsole {
 		if err := releaseapply.CheckOwnerEvidence(version, receipt.TestEvidence.Kind, receipt.TestEvidence.Suites["checks (release-arm64)"]); err != nil {
 			return nil, err
@@ -174,6 +178,13 @@ func RunReleaseApplyWorker(args []string, ownerConsole, checkOnly bool) ([]byte,
 	if err != nil {
 		return nil, err
 	}
+	if receipt.TestEvidence.Kind == "affected" {
+		next, err := versionbump.Parse(receipt.CardVersion)
+		predecessor, ok := next.PreviousCard()
+		if err != nil || !ok || predecessor.String() != current {
+			return nil, errors.New("affected card release must follow the installed immediate predecessor: HOLD")
+		}
+	}
 	origin := ""
 	if ownerConsole {
 		origin = "owner_console"
@@ -194,7 +205,7 @@ func RunReleaseApplyWorker(args []string, ownerConsole, checkOnly bool) ([]byte,
 	if out, err := check.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("coordinated check refused: %.1024s", bytes.TrimSpace(out))
 	}
-	if err := rotateReleaseHelper(files["coordinated-upgrade.py"]); err != nil {
+	if err := releaseapply.RotateHelper(releaseHelperTarget, files["coordinated-upgrade.py"]); err != nil {
 		return nil, err
 	}
 	unit := releaseApplyUnit(version)
@@ -216,20 +227,6 @@ func RunReleaseApplyWorker(args []string, ownerConsole, checkOnly bool) ([]byte,
 		return nil, fmt.Errorf("apply not started: %w (report: %v)", launchErr, saveErr)
 	}
 	return raw, err
-}
-
-// rotateReleaseHelper keeps a differing installed helper aside, as
-// apply-release.sh does: the helper seals itself only where none is
-// installed and holds when the installed copy differs.
-func rotateReleaseHelper(helper []byte) error {
-	installed, err := os.ReadFile(releaseHelperTarget)
-	if errors.Is(err, os.ErrNotExist) || err == nil && hexSHA(installed) == hexSHA(helper) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(releaseHelperTarget, releaseHelperTarget+".previous-"+time.Now().UTC().Format("200601021504"))
 }
 
 func hexSHA(raw []byte) string { return releaseapply.HexSHA(raw) }

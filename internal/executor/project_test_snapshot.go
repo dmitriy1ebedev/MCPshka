@@ -20,6 +20,7 @@ import (
 
 	"mcpshka/internal/failure"
 	"mcpshka/internal/permitrecord"
+	"mcpshka/internal/releaseprep"
 	"mcpshka/internal/snapshotfiles"
 )
 
@@ -179,7 +180,7 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 		if moduleSnapshot(pkg) {
 			allowed = moduleTestPath(name)
 			if pkg == localReleasePackage {
-				allowed = releaseSourcePath(name)
+				allowed = releaseprep.ReleaseSourcePath(name)
 			}
 		}
 		if pkg == treeTestPackage {
@@ -425,7 +426,7 @@ func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, 
 		m.Source.Tree = strings.TrimSpace(string(tree))
 	}
 	if purpose == LocalReleasePurpose {
-		sourceDigest, err := releaseSourceDigest(base)
+		sourceDigest, err := releaseprep.ReleaseSourceDigest(base, moduleDepsDir)
 		if err != nil {
 			return Manifest{}, err
 		}

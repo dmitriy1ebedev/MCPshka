@@ -45,7 +45,7 @@ func TestLocalReleaseSourceDigestMatchesCloud(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := releaseSourceDigest(base)
+	got, err := releaseprep.ReleaseSourceDigest(base, moduleDepsDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,12 +55,12 @@ func TestLocalReleaseSourceDigestMatchesCloud(t *testing.T) {
 		t.Fatalf("cloud source framing changed: %s", got)
 	}
 	os.WriteFile(filepath.Join(base, ".gomodcache/cache"), []byte("changed deps"), 0644)
-	again, err := releaseSourceDigest(base)
+	again, err := releaseprep.ReleaseSourceDigest(base, moduleDepsDir)
 	if err != nil || again != got {
 		t.Fatal("cache entered source digest", err)
 	}
 	os.Symlink("/etc/passwd", filepath.Join(base, "cmd/alias.go"))
-	if _, err := releaseSourceDigest(base); err == nil {
+	if _, err := releaseprep.ReleaseSourceDigest(base, moduleDepsDir); err == nil {
 		t.Fatal("symlink source accepted")
 	}
 }

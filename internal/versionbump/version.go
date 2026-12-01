@@ -52,6 +52,11 @@ type Edit struct {
 // Plan verifies all pins before giving the caller any changes. The caller
 // applies the edits under the project lease and commits exactly these paths.
 func Plan(root string, from, to Version) ([]Edit, error) {
+	return PlanFrom(func(path string) ([]byte, error) { return os.ReadFile(filepath.Join(root, path)) }, from, to)
+}
+
+// PlanFrom verifies version pins read from an immutable source.
+func PlanFrom(read func(string) ([]byte, error), from, to Version) ([]Edit, error) {
 	for _, v := range []Version{from, to} {
 		if _, err := Parse(v.String()); err != nil {
 			return nil, err
@@ -66,7 +71,7 @@ func Plan(root string, from, to Version) ([]Edit, error) {
 		{"internal/mcpserver/server.go", "const Version = "},
 		{"internal/rootbroker/health.go", "const BrokerVersion = "},
 	} {
-		raw, err := os.ReadFile(filepath.Join(root, pin.path))
+		raw, err := read(pin.path)
 		if err != nil {
 			return nil, err
 		}
