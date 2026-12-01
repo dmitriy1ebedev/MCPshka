@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"mcpshka/internal/releaseapply"
-	"mcpshka/internal/versionbump"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -137,9 +136,6 @@ func RunReleaseApplyWorker(args []string, ownerConsole, checkOnly bool) ([]byte,
 	if err != nil {
 		return nil, fmt.Errorf("sealed release receipt: %w", err)
 	}
-	if receipt.TestEvidence.Kind == "affected" && (receipt.Kind != "card" || receipt.StoreID != store || receipt.CardVersion != version) {
-		return nil, errors.New("affected receipt does not match this card release: HOLD")
-	}
 	if ownerConsole {
 		if err := releaseapply.CheckOwnerEvidence(version, receipt.TestEvidence.Kind, receipt.TestEvidence.Suites["checks (release-arm64)"]); err != nil {
 			return nil, err
@@ -178,12 +174,8 @@ func RunReleaseApplyWorker(args []string, ownerConsole, checkOnly bool) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	if receipt.TestEvidence.Kind == "affected" {
-		next, err := versionbump.Parse(receipt.CardVersion)
-		predecessor, ok := next.PreviousCard()
-		if err != nil || !ok || predecessor.String() != current {
-			return nil, errors.New("affected card release must follow the installed immediate predecessor: HOLD")
-		}
+	if err := releaseapply.CheckCardReceipt(receipt.TestEvidence.Kind, receipt.Kind, receipt.StoreID, receipt.CardVersion, store, version, current); err != nil {
+		return nil, err
 	}
 	origin := ""
 	if ownerConsole {
