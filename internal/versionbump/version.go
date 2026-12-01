@@ -91,5 +91,5 @@ func PlanFrom(read func(string) ([]byte, error), from, to Version) ([]Edit, erro
 		}
 		edits = append(edits, Edit{pin.path, raw, []byte(strings.Join(lines, "\n"))})
 	}
-	return edits, nil
+	return append(edits, badgeEdits(read, from, to)...), nil
 }
