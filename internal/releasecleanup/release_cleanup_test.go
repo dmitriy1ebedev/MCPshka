@@ -199,7 +199,7 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 				}
 			}
 			p.Items = items
-			if err := c.applyReleaseCleanupPlan(context.Background(), &p); err != nil {
+			if err := c.applyReleaseCleanupPlan(context.Background(), &p, stepClock()); err != nil {
 				t.Fatal(err)
 			}
 			if pass == 0 && (p.State != "PARTIAL" || p.Deleted != 8) {
@@ -243,7 +243,7 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 				}
 			}
 			p.Items = items
-			if err := c.applyReleaseCleanupPlan(context.Background(), &p); err != nil {
+			if err := c.applyReleaseCleanupPlan(context.Background(), &p, stepClock()); err != nil {
 				t.Fatal(err)
 			}
 			if pass == 0 && (p.State != "PARTIAL" || p.Deleted != 8 || p.Remaining != 2) {
@@ -338,7 +338,7 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 		}
 	}
 	beforeCalls := manifestCalls
-	if err := c.applyReleaseCleanupPlan(context.Background(), &binPlan); err != nil {
+	if err := c.applyReleaseCleanupPlan(context.Background(), &binPlan, stepClock()); err != nil {
 		t.Fatal(err)
 	}
 	if manifestCalls != beforeCalls {
@@ -397,7 +397,7 @@ func TestReleaseCleanupBudgetIsPartial(t *testing.T) {
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
 	plan := ReleaseCleanupPlan{Items: []ReleaseCleanupItem{{Action: "delete", Path: filepath.Join(t.TempDir(), "target")}}}
-	if err := newCleaner(nil).applyReleaseCleanupPlan(ctx, &plan); err != nil {
+	if err := newCleaner(nil).applyReleaseCleanupPlan(ctx, &plan, stepClock()); err != nil {
 		t.Fatal("budget must not fail the worker:", err)
 	}
 	raw, _ := json.Marshal(plan)
@@ -447,7 +447,7 @@ func TestReleaseCleanupPreservesChangedTarget(t *testing.T) {
 				item.identity = nil
 			}
 			plan := ReleaseCleanupPlan{Items: []ReleaseCleanupItem{item}}
-			if err := newCleaner(nil).applyReleaseCleanupPlan(context.Background(), &plan); err != nil {
+			if err := newCleaner(nil).applyReleaseCleanupPlan(context.Background(), &plan, stepClock()); err != nil {
 				t.Fatal(err)
 			}
 			if plan.Deleted != 0 || plan.Skipped != 1 {
@@ -457,6 +457,31 @@ func TestReleaseCleanupPreservesChangedTarget(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestReleaseCleanupSweepsAllWithinBudgetAndCountsTrees(t *testing.T) {
+	plan := ReleaseCleanupPlan{}
+	base := t.TempDir()
+	for i := 0; i < 20; i++ {
+		path := filepath.Join(base, strconv.Itoa(i))
+		if err := os.MkdirAll(filepath.Join(path, "sub"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "sub", "f"), make([]byte, 100), 0600); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Lstat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan.Items = append(plan.Items, ReleaseCleanupItem{Path: path, Action: "delete", identity: info})
+	}
+	if err := newCleaner(nil).applyReleaseCleanupPlan(context.Background(), &plan, time.Now); err != nil {
+		t.Fatal(err)
+	}
+	if plan.Deleted != 20 || plan.State != "COMPLETE" || plan.DeletedBytes != 2000 {
+		t.Fatalf("one sweep must clear 20 trees and count their bytes: %+v", plan)
 	}
 }
 
@@ -474,7 +499,7 @@ func TestReleaseCleanupCountLimitIsPartial(t *testing.T) {
 		}
 		plan.Items = append(plan.Items, ReleaseCleanupItem{Path: path, Action: "delete", identity: info})
 	}
-	if err := newCleaner(nil).applyReleaseCleanupPlan(context.Background(), &plan); err != nil {
+	if err := newCleaner(nil).applyReleaseCleanupPlan(context.Background(), &plan, stepClock()); err != nil {
 		t.Fatal(err)
 	}
 	if plan.Deleted != 8 || plan.State != "PARTIAL" || plan.NextRun == "" {
@@ -521,7 +546,7 @@ func TestReleaseCleanupRevalidatesOnlyFencedTargetPermit(t *testing.T) {
 				}
 			}
 			plan := ReleaseCleanupPlan{Items: []ReleaseCleanupItem{{Path: path, Action: "delete", identity: info, permit: &original}}}
-			if err := newCleaner(db).applyReleaseCleanupPlan(context.Background(), &plan); err != nil {
+			if err := newCleaner(db).applyReleaseCleanupPlan(context.Background(), &plan, stepClock()); err != nil {
 				t.Fatal(err)
 			}
 			if change == "unchanged" {
@@ -589,7 +614,7 @@ func TestOrphanCleanupRechecksPermitAndLock(t *testing.T) {
 				}
 			}
 			plan := ReleaseCleanupPlan{Items: []ReleaseCleanupItem{item}}
-			if err := newCleaner(db).applyReleaseCleanupPlan(context.Background(), &plan); err != nil {
+			if err := newCleaner(db).applyReleaseCleanupPlan(context.Background(), &plan, stepClock()); err != nil {
 				t.Fatal(err)
 			}
 			if plan.Deleted != 0 || plan.Skipped != 1 {
@@ -599,5 +624,15 @@ func TestOrphanCleanupRechecksPermitAndLock(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// stepClock advances 4.5 s per reading: the 40 s budget ends a sweep after
+// eight deletions, the limit these tests were written against.
+func stepClock() func() time.Time {
+	t := time.Unix(0, 0)
+	return func() time.Time {
+		t = t.Add(4500 * time.Millisecond)
+		return t
 	}
 }
