@@ -287,7 +287,13 @@ func (t *Train) enqueue(ctx context.Context, now time.Time, r *train.Run, items 
 	if store == "" {
 		return errors.New("no protected store from the installed release")
 	}
-	_, err = t.call(ctx, r, "release_apply", map[string]any{"action": "queue", "version": r.Version, "branch": r.Branch, "commit": r.Commit, "store_id": store, "evidence": "auto", "idempotency_key": "train:" + r.ID + ":" + r.Commit})
+	// release_apply admits only an active Face ID window (01.12: the first
+	// nightly train held at FULL_TEST on a missing admin_session_id).
+	window, err := t.window(ctx, r, now)
+	if err != nil {
+		return err
+	}
+	_, err = t.call(ctx, r, "release_apply", map[string]any{"action": "queue", "version": r.Version, "branch": r.Branch, "commit": r.Commit, "store_id": store, "evidence": "auto", "admin_session_id": window, "idempotency_key": "train:" + r.ID + ":" + r.Commit})
 	if err == nil {
 		r.Move(now, "FULL_TEST", "queued full release_apply with evidence=auto")
 	}

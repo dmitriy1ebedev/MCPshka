@@ -28,8 +28,9 @@ func TestTrainSchedule(t *testing.T) {
 		{"nine", before, yesterday, night, 9, true, "waiting"},
 		{"ten", before, yesterday, before, 10, true, "ten_cards"},
 		{"already tested", before, yesterday, night, 10, false, "waiting"},
-		{"nightly", night, yesterday, night, 0, false, "nightly"},
-		{"already tonight", night, night, night.AddDate(0, 0, 1), 0, false, "waiting"},
+		{"nightly", night, yesterday, night, 1, false, "nightly"},
+		{"no cards", night, yesterday, night.AddDate(0, 0, 1), 0, false, "no_cards"},
+		{"already tonight", night, night, night.AddDate(0, 0, 1), 1, false, "waiting"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

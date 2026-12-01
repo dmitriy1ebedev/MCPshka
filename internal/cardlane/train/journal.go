@@ -78,6 +78,11 @@ func Schedule(now, lastAttempt time.Time, cards int, newCards bool) (time.Time, 
 	if cards >= Threshold && newCards {
 		return now, "ten_cards"
 	}
+	// 01.12: a nightly train with no card pinned 0.21.0 identical to the
+	// installed release and held a full run; nothing to integrate, no train.
+	if cards == 0 {
+		return night.AddDate(0, 0, 1), "no_cards"
+	}
 	if lastAttempt.Before(night) {
 		return now, "nightly"
 	}
