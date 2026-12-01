@@ -21,7 +21,7 @@ var Profiles = map[string]struct {
 	Argv  []string
 	Needs string
 }{
-	"go-test":  {[]string{"go", "test", "-count=1"}, "go"},
+	"go-test":  {[]string{"go", "test", "-count=1"}, "go sqlite3"},
 	"go-vet":   {[]string{"go", "vet"}, "go"},
 	"go-build": {[]string{"go", "build"}, "go"},
 }
@@ -56,7 +56,13 @@ func Plan(project, commit, profile string, packages []string, timeout int) (Job,
 	}
 	timeout = min(timeout, 3*3600)
 	argv := append(append([]string{}, p.Argv...), packages...)
-	return Job{Project: filepath.Clean(project), Commit: commit, Kind: profile, Argv: argv, Needs: strings.TrimSpace(p.Needs + " " + projectNeeds(project)), Timeout: timeout}, nil
+	needs := strings.Fields(p.Needs)
+	for _, need := range strings.Fields(projectNeeds(project)) {
+		if !slices.Contains(needs, need) {
+			needs = append(needs, need)
+		}
+	}
+	return Job{Project: filepath.Clean(project), Commit: commit, Kind: profile, Argv: argv, Needs: strings.Join(needs, " "), Timeout: timeout}, nil
 }
 
 // projectNeeds reads the tools a project's tests need beyond its toolchain
@@ -114,7 +120,8 @@ func Setup(origin string) []byte {
 
 func needMet(need string, caps map[string]string) bool {
 	if need == "sqlite3" {
-		return sqlitecli.Supported(caps[need]) && caps["sqlite3_fts5"] == "1"
+		version, ok := strings.CutSuffix(caps[need], "+fts5")
+		return ok && sqlitecli.Supported(version)
 	}
 	return caps[need] != ""
 }

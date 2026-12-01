@@ -40,9 +40,17 @@ func localStub(calls *int) Local {
 	return func() (string, error) { *calls++; return "h96-job", nil }
 }
 
-// Nothing off-box can serve: H96 takes the test at once, as before.
-func TestNoRunnerNoWakerFallsBackAtOnce(t *testing.T) {
+// A live runner without verified SQLite leaves the test on H96.
+func TestIncompatibleRunnerNoWakerFallsBackAtOnce(t *testing.T) {
 	d, _, j := testDriver(t)
+	tok, _, _ := d.Hub.MintEphemeral("github")
+	rid, _, err := d.Hub.Register(tok, "ci-github-old")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.Hub.Poll(rid, map[string]string{"go": "1", "sqlite3": "1"}, 0); err != nil || got != nil {
+		t.Fatalf("incompatible runner leased job: %v, %v", got, err)
+	}
 	calls := 0
 	if !d.step(context.Background(), j.ID, localStub(&calls)) || calls != 1 {
 		t.Fatal("must fall back to H96 at once", calls)
@@ -97,7 +105,7 @@ func TestLeasedJobStaysOffBox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := d.Hub.Poll(rid, map[string]string{"go": "1"}, 0); err != nil || got == nil {
+	if got, err := d.Hub.Poll(rid, map[string]string{"go": "1", "sqlite3": "3.46.1+fts5"}, 0); err != nil || got == nil {
 		t.Fatal("poll", err)
 	}
 	d.Wake = func(context.Context, string) error { t.Fatal("woke while leased"); return nil }
