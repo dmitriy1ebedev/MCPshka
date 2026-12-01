@@ -580,7 +580,7 @@ def journal_status(plan):
             "next_action":"independent_root_reconcile_or_explicit_rollback"}
 
 
-def explicit_rollback():
+def explicit_rollback(expected_previous=""):
     if os.geteuid() != 0:
         raise ValueError("root operator required")
     plan = validate(parse(read(PLAN,limit=16384)))
@@ -599,6 +599,12 @@ def explicit_rollback():
             raise ValueError("unsafe privileged rollback exclusion lock: HOLD")
         fcntl.flock(task_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         state = journal_status(plan)
+        if expected_previous:
+            major, minor, patch = (int(n) for n in plan["version"].split("."))
+            if patch == 0 or f"{major}.{minor}.{patch-1}" != expected_previous or plan["current_version"] != expected_previous:
+                raise ValueError("card rollback plan does not pin the immediate predecessor: HOLD")
+            if state["state"] not in ("SUCCEEDED", "ROLLED_BACK"):
+                raise ValueError("card rollback requires a verified installed pair: HOLD")
         if state["state"] == "ROLLED_BACK":
             return state
         if state["state"] not in ("SUCCEEDED","UNKNOWN_HOLD"):
@@ -687,6 +693,7 @@ if __name__=="__main__":
     a.add_argument("--apply",action="store_true")
     a.add_argument("--status",action="store_true")
     a.add_argument("--rollback",action="store_true")
+    ap.add_argument("--expected-previous-version", default="")
     ap.add_argument("--keep-gates", type=int, default=6)
     ap.add_argument("--keep-versions", type=int)
     ap.add_argument("--retention-dry-run", action="store_true")
@@ -700,6 +707,8 @@ if __name__=="__main__":
         ap.error("retention counts must be 1..100")
     if not re.fullmatch(r"0\.[0-9]{1,3}\.[0-9]{1,6}", args.version):
         ap.error("invalid version")
+    if args.expected_previous_version and not args.rollback:
+        ap.error("expected previous version requires rollback")
     PLAN = BIN / ("mcpshka-coordinated-release-" + args.version + ".json")
     globals()["PLAN"] = PLAN
     if args.plan_sha256:
@@ -724,7 +733,7 @@ if __name__=="__main__":
         info=validate(parse(read(PLAN,limit=16384)))
         print(json.dumps(journal_status(info),sort_keys=True))
     elif args.rollback:
-        print(json.dumps(explicit_rollback(),sort_keys=True))
+        print(json.dumps(explicit_rollback(args.expected_previous_version),sort_keys=True))
     else:
         result = upgrade(args.check)
         result = retain_after_success(result, args.keep_gates, args.keep_versions, args.retention_dry_run)

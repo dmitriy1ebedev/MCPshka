@@ -149,7 +149,10 @@ class PairedUpgradeTests(unittest.TestCase):
                 self.assertTrue(list(audit.glob("*SUCCEEDED.json")))
                 self.assertEqual(m.journal_status(plan)["state"],"SUCCEEDED")
                 self.assertEqual(reference.read_bytes(), b"controller-old")
-                self.assertEqual(m.explicit_rollback()["state"],"ROLLED_BACK")
+                with self.assertRaisesRegex(ValueError, "immediate predecessor"):
+                    m.explicit_rollback("0.1.132")
+                self.assertEqual([p.read_bytes() for p in targets], [b"controller-new", b"broker-new"])
+                self.assertEqual(m.explicit_rollback("0.1.133")["state"],"ROLLED_BACK")
                 self.assertEqual(reference.read_bytes(), b"prior-rollback-version")
                 self.assertFalse((root/"mcpshka-broker.service.d"/"90-mcpshka-release-resources.conf").exists())
                 self.assertEqual(home_calls, ["--startup", "--rollback"])
