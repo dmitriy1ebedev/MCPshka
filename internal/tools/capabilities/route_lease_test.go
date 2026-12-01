@@ -5,6 +5,13 @@ import (
 	"testing"
 )
 
+func TestCardWorkOrderWorkflowRoute(t *testing.T) {
+	got, _ := WorkflowRouteForGoal("готовь код на закрытие MCP-123")
+	if len(got) != 1 || got[0] != "card_next" {
+		t.Fatalf("unexpected route: %v", got)
+	}
+}
+
 func TestOwnerPhraseResetLockRoutesToStaleRelease(t *testing.T) {
 	for _, goal := range []string{"сбрось блокировку mcpshka", "сними блокировку lane", "lease занят", "сбрось лиз diag"} {
 		got, how := WorkflowRouteForGoal(goal)

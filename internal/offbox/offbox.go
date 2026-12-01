@@ -91,6 +91,12 @@ func (d *Driver) step(ctx context.Context, id string, local Local) bool {
 	case runnerhub.Leased:
 		return false // a runner has it; a lost lease puts it back to Queued
 	}
+	if cardSiteExpired(j, now) {
+		if ok, _ := d.Hub.GiveUp(id, "no site claimed the card test in 90 seconds; using H96"); ok {
+			d.fallback(id, local)
+		}
+		return !d.leased(id)
+	}
 	last := j.Created
 	if n := len(j.Wakes); n > 0 {
 		last = j.Wakes[n-1].At
@@ -125,7 +131,11 @@ func (d *Driver) step(ctx context.Context, id string, local Local) bool {
 	if reserved, err := d.Hub.ReserveWake(id, site, d.WakeEvery); err != nil || !reserved {
 		return false
 	}
-	wctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	wakeBudget := 2 * time.Minute
+	if cardTestJob(j) {
+		wakeBudget = min(wakeBudget, cardSiteWait-now.Sub(j.Created))
+	}
+	wctx, cancel := context.WithTimeout(ctx, wakeBudget)
 	werr := d.Wake(wctx, site)
 	cancel()
 	if d.Hub.NoteWake(id, site, werr) == nil && werr != nil && capacityRefused(werr.Error()) && d.Hub.Fit(j.Needs) != "" {
@@ -168,7 +178,7 @@ func (d *Driver) fallback(id string, local Local) {
 		return
 	}
 	if local == nil {
-		_ = d.Hub.SetFallback(id, "", "no H96 route after a restart: run project_test again")
+		_ = d.Hub.SetFallback(id, "", RestartedFallback)
 		return
 	}
 	lid, err := local()

@@ -3,7 +3,8 @@ package capabilities
 // toolAliasesRU are the Russian words owners and chat agents use for the
 // everyday tools; categoryAliases covers the rest at a lower weight.
 var AliasesRU = map[string]string{
-	"lane": "роутер wifi лэйн устройства движки dns режим сервиса",
+	"card_next": "готовь код на закрытие MCP-NNN наряд карточки",
+	"lane":      "роутер wifi лэйн устройства движки dns режим сервиса",
 
 	"executor_admin_stale_preview":   "executor stale orphan abandoned permit preview старые брошенные permit предпросмотр",
 	"executor_admin_stale_reconcile": "executor stale orphan abandoned permit reconcile закрыть брошенные permit сверка",

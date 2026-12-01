@@ -2,6 +2,8 @@ package projectops
 
 import (
 	"context"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"mcpshka/internal/forgeci"
@@ -9,9 +11,16 @@ import (
 	"mcpshka/internal/offbox"
 	"mcpshka/internal/ownerweb"
 	"mcpshka/internal/project"
+	"mcpshka/internal/repopath"
 	"mcpshka/internal/runnerhub"
 	"mcpshka/internal/webpush"
 )
+
+func cardTest(ctx context.Context, in ProjectTestInput) bool {
+	return len(in.Packages) > 0 && in.Run == "" && offbox.IsCardTest(ctx, in.Path) &&
+		filepath.Dir(in.Path) == "/root/repos/wt" && strings.HasPrefix(in.Path, offbox.CardTestPrefix) &&
+		repopath.Worktree(in.Path) == "/root/repos/mcpshka"
+}
 
 // offboxTest: a targeted Go test goes off H96 first (internal/offbox).
 func OffboxTest(ctx context.Context, plan *project.TestPlan, packages []string, timeout int, local func() (jobs.Snapshot, error)) (jobs.Snapshot, bool) {

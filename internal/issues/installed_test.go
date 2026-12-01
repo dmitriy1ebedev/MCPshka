@@ -4,6 +4,7 @@ import (
 	"context"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -50,5 +51,32 @@ func TestInstalledVerificationClosesAndReopensOnlyItsOwnReceipt(t *testing.T) {
 	proof.Commit, proof.Head = head, fix
 	if _, err := s.ReconcileInstalled(ctx, repo, proof); err == nil {
 		t.Fatal("fix outside the installed tree was accepted")
+	}
+}
+
+func TestMarkCardInstalledPinsVerifiedReleaseOnce(t *testing.T) {
+	s := NewStore(filepath.Join(t.TempDir(), "issues.json"))
+	i, err := s.Create(NewIssue{Title: "Verified card", Body: "Exit: verified patch", Priority: "P1"}, "owner")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit := strings.Repeat("a", 40)
+	const version = "0.20.1"
+	if err := s.MarkCardInstalled(i.ID, commit, version, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	fixed, err := s.Get(i.ID)
+	if err != nil || fixed.Status != Fixed || fixed.Release != version || fixed.Commit != commit {
+		t.Fatalf("fixed card: %+v, %v", fixed, err)
+	}
+	if err := s.MarkCardInstalled(i.ID, commit, version, "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkCardInstalled(i.ID, strings.Repeat("b", 40), version, "owner"); err == nil {
+		t.Fatal("a different commit replaced the fixed card receipt")
+	}
+	replayed, err := s.Get(i.ID)
+	if err != nil || replayed.UpdatedAt != fixed.UpdatedAt || replayed.Commit != commit {
+		t.Fatalf("card changed on replay: %+v, %v", replayed, err)
 	}
 }

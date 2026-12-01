@@ -281,6 +281,9 @@ func WorkflowRouteForGoal(goal string) ([]string, string) {
 		}
 		return false
 	}
+	if strings.Contains(strings.ToLower(goal), "готовь код на закрытие mcp-") {
+		return []string{"card_next"}, "Pass the MCP-NNN identifier as card and follow its work order."
+	}
 	// R3: «продли Face ID» from any chat — the push message tells the owner to say it.
 	if has("face id", "faceid", "фейс", "фэйс", "face-id") && has("продл", "обнов", "renew", "extend", "истёк", "истек", "кончил", "закончил") {
 		return []string{"admin_session_prepare", "admin_session_begin", "admin_session_status"},

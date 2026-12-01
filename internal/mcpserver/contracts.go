@@ -212,7 +212,7 @@ func isInteractiveLeaseMutation(name string) bool {
 
 func isCardMutation(name string, input map[string]any) bool {
 	action, _ := input["action"].(string)
-	return name == "card_flag" || name == "release_apply" && action == "rollback"
+	return name == "card_flag" || name == "module_ship" || name == "release_apply" && action == "rollback"
 }
 
 func mutationReceiptKey(ctx context.Context, name, key string, input map[string]any) string {
