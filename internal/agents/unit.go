@@ -80,11 +80,14 @@ func attemptUnitArgs(id, runner, dir string, command []string) ([]string, error)
 // P31.6: each agent CLI gets its own memory envelope on the 3.7 GB H96, so
 // one agent cannot push HA/Zigbee into swap. The CLIs are light (Codex ~130
 // MB, Claude Code ~470 MB RSS); builds and tests they start run as MCPshka
-// jobs under the heavy queue, not inside this unit.
+// jobs under the heavy queue, not inside this unit. Codex still compiles
+// targeted tests itself: 01.12 one go test of internal/mcpserver (~570 MB)
+// crawled for 2.5 h against MemoryHigh=512M (MCP-311), so Codex gets the
+// same envelope as Claude Code.
 type unitLimit struct{ high, max, swap string }
 
 var attemptLimits = map[string]unitLimit{
-	"codex":  {high: "512M", max: "1G", swap: "256M"},
+	"codex":  {high: "1G", max: "1536M", swap: "256M"},
 	"claude": {high: "1G", max: "1536M", swap: "256M"},
 }
 

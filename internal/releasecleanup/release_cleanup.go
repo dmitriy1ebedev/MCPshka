@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -113,7 +114,7 @@ func Maintain(ctx context.Context, db *statestore.DB, layout Layout, apply bool)
 		if err := c.db.Put(cleanupHistoryKey, raw); err != nil {
 			return err
 		}
-		return c.applyReleaseCleanupPlan(ctx, &plan)
+		return c.applyReleaseCleanupPlan(ctx, &plan, time.Now)
 	})
 	if ctx.Err() != nil {
 		plan.partial(ctx.Err().Error())
@@ -133,7 +134,42 @@ func (p *ReleaseCleanupPlan) partial(reason string) {
 	p.State, p.Reason, p.NextRun = "PARTIAL", reason, "next hourly host cleanup run"
 }
 
-func (c *cleaner) applyReleaseCleanupPlan(ctx context.Context, plan *ReleaseCleanupPlan) error {
+// One sweep runs under the worker's 60 s deadline: a time budget instead
+// of 8 items (01.12: 114 obsolete items took 14 hourly runs).
+const (
+	runBudget         = 40 * time.Second
+	maxDeletesPerRun  = 256
+	maxDirWalkEntries = 100000
+)
+
+func dirBytes(path string) int64 {
+	var total int64
+	entries := 0
+	filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if entries >= maxDirWalkEntries {
+			return filepath.SkipAll
+		}
+		entries++
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if info.Mode().IsRegular() {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
+}
+
+func (c *cleaner) applyReleaseCleanupPlan(ctx context.Context, plan *ReleaseCleanupPlan, now func() time.Time) error {
+	start := now()
 	plan.State, plan.Remaining = "COMPLETE", 0
 	for _, item := range plan.Items {
 		if item.Action == "delete" {
@@ -148,8 +184,30 @@ func (c *cleaner) applyReleaseCleanupPlan(ctx context.Context, plan *ReleaseClea
 			plan.partial(ctx.Err().Error())
 			return nil
 		}
-		// The deployment lock pins installed/rollback policy for this sweep.
-		// Revalidate only the target and its fenced permit, never the inventory.
+		if now().Sub(start) >= runBudget {
+			for _, pending := range plan.Items[index:] {
+				if pending.Action == "delete" {
+					plan.partial("per-run cleanup budget reached")
+					break
+				}
+			}
+			break
+		}
+		if plan.Deleted >= maxDeletesPerRun {
+			for _, pending := range plan.Items[index:] {
+				if pending.Action == "delete" {
+					plan.partial("per-run cleanup budget reached")
+					break
+				}
+			}
+			break
+		}
+		if item.Bytes == 0 {
+			if info, err := os.Lstat(item.Path); err == nil && info.IsDir() && (info.Mode()&os.ModeSymlink) == 0 {
+				item.Bytes = dirBytes(item.Path)
+				plan.Items[index].Bytes = item.Bytes
+			}
+		}
 		itemCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := c.removeReleaseCleanupItem(itemCtx, item)
 		expired := itemCtx.Err() != nil
@@ -172,15 +230,6 @@ func (c *cleaner) applyReleaseCleanupPlan(ctx context.Context, plan *ReleaseClea
 		plan.Remaining--
 		plan.Deleted++
 		plan.DeletedBytes += item.Bytes
-		if plan.Deleted >= 8 {
-			for _, pending := range plan.Items[index+1:] {
-				if pending.Action == "delete" {
-					plan.partial("per-run deletion limit reached")
-					break
-				}
-			}
-			break
-		}
 	}
 	return nil
 }
