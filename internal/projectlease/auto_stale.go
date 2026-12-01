@@ -32,7 +32,7 @@ const (
 // AutoStaleResult is one maintenance pass: released scopes and, for the rest,
 // why each was kept (shown in the brief, with the Face ID tools as the way out).
 type AutoStaleResult struct {
-	Released []string          `json:"released,omitempty"`
+	Released []string `json:"released,omitempty"`
 	// WorkLeft names released scopes whose work was left in the tree.
 	WorkLeft map[string]string `json:"work_left,omitempty"`
 	Kept     map[string]string `json:"kept,omitempty"`
