@@ -104,14 +104,16 @@ type Query struct {
 	Due     bool       `json:"due,omitempty" jsonschema:"List reminders whose time has come instead of searching."`
 	// WithoutQuestions lists current records with no questions yet, so any
 	// AI can fill them with memory_write question_sets (0.11.3 item 2).
-	Inbox            bool `json:"inbox,omitempty" jsonschema:"Next pending chat-archive chunks to distil (text may be empty); each says how: memory_write records with source=<chunk id>, or inbox_skip."`
-	WithoutQuestions bool `json:"without_questions,omitempty" jsonschema:"List current records that have no recall questions yet (text may be empty), newest first; fill them with memory_write question_sets."`
-	Audit            bool `json:"audit,omitempty" jsonschema:"Read-only memory audit (text may be empty): stale checkpoint sections, duplicate bodies, superseded «X a.b.c в проде» facts, records without source, and the plan with its plan_sha for memory_write optimize."`
+	Inbox               bool    `json:"inbox,omitempty" jsonschema:"Next pending chat-archive chunks to distil (text may be empty); each says how: memory_write records with source=<chunk id>, or inbox_skip."`
+	WithoutQuestions    bool    `json:"without_questions,omitempty" jsonschema:"List current records that have no recall questions yet (text may be empty), newest first; fill them with memory_write question_sets."`
+	SimilarityThreshold float64 `json:"similarity_threshold,omitempty" jsonschema:"With audit: similarity in (0, 1]; 0 uses the default 0.85."`
+	Audit               bool    `json:"audit,omitempty" jsonschema:"Read-only memory audit (text may be empty): stale checkpoint sections, duplicate bodies, superseded «X a.b.c в проде» facts, records without source, and the plan with its plan_sha for memory_write optimize."`
 }
 
 type Store struct {
-	file string
-	now  func() time.Time
+	file   string
+	now    func() time.Time
+	txRead func(string) ([]map[string]any, error)
 }
 
 // Open creates the private memory file and its schema if needed.
@@ -200,27 +202,25 @@ var errBudget = errors.New("memory sqlite: over budget")
 // a loaded H96 (heavy tests, agents) is repeated once with 20 s, so recall
 // and the phase_gate memory exam do not fail on a transient stall.
 func (s *Store) read(ctx context.Context, sql string) ([]map[string]any, error) {
-	rows, err := s.execFor(ctx, 8*time.Second, sql)
+	if s.txRead != nil {
+		return s.txRead(sql)
+	}
+	rows, err := s.runSQL(ctx, 8*time.Second, sql, true)
 	if errors.Is(err, errBudget) && ctx.Err() == nil {
-		return s.execFor(ctx, 20*time.Second, sql)
+		return s.runSQL(ctx, 20*time.Second, sql, true)
 	}
 	return rows, err
 }
 
 // execFor is exec with its own budget: a whole reindex outlasts 8 s on a busy H96.
 func (s *Store) execFor(ctx context.Context, budget time.Duration, sql string) ([]map[string]any, error) {
+	return s.runSQL(ctx, budget, sql, false)
+}
+
+func (s *Store) runSQL(ctx context.Context, budget time.Duration, sql string, readOnly bool) ([]map[string]any, error) {
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, sqlitecli.Path(), "-safe", "-batch", "-bail", "-json", "-cmd", ".timeout 4000", s.file)
-	// Root (MOTD, hooks) runs sqlite3 as the file owner, so WAL side files
-	// never become root-owned and lock the daemon out.
-	if os.Geteuid() == 0 {
-		if info, err := os.Stat(s.file); err == nil {
-			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != 0 {
-				cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: st.Uid, Gid: st.Gid}}
-			}
-		}
-	}
+	cmd := s.sqliteCommand(ctx, readOnly)
 	cmd.Stdin = strings.NewReader("PRAGMA trusted_schema=OFF;\n" + sql)
 	var out, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &stderr
@@ -234,7 +234,29 @@ func (s *Store) execFor(ctx context.Context, budget time.Duration, sql string) (
 		}
 		return nil, fmt.Errorf("memory sqlite: %v: %s", err, msg)
 	}
-	raw := bytes.TrimSpace(out.Bytes())
+	return decodeRows(out.Bytes())
+}
+
+func (s *Store) sqliteCommand(ctx context.Context, readOnly bool) *exec.Cmd {
+	args := []string{"-safe", "-batch", "-bail", "-json", "-cmd", ".timeout 4000"}
+	if readOnly {
+		args = append(args, "-readonly")
+	}
+	cmd := exec.CommandContext(ctx, sqlitecli.Path(), append(args, s.file)...)
+	// Root (MOTD, hooks) runs sqlite3 as the file owner, so WAL side files
+	// never become root-owned and lock the daemon out.
+	if os.Geteuid() == 0 {
+		if info, err := os.Stat(s.file); err == nil {
+			if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Uid != 0 {
+				cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: st.Uid, Gid: st.Gid}}
+			}
+		}
+	}
+	return cmd
+}
+
+func decodeRows(raw []byte) ([]map[string]any, error) {
+	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
 		return nil, nil
 	}
@@ -441,15 +463,19 @@ func (s *Store) Get(ctx context.Context, id string) (Record, error) {
 // tokens splits plain words; digits and letters only, at most 12.
 func tokens(text string) []string {
 	out := []string{}
-	for _, f := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r)
-	}) {
+	for _, f := range wordTokens(text) {
 		first, _ := utf8.DecodeRuneInString(f)
 		if (utf8.RuneCountInString(f) >= 2 || unspaced(first)) && len(out) < 24 {
 			out = append(out, f)
 		}
 	}
 	return out
+}
+
+func wordTokens(text string) []string {
+	return strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r)
+	})
 }
 
 // matchQueries builds the FTS5 expressions for any language: word prefixes of
@@ -512,7 +538,7 @@ func (s *Store) Recall(ctx context.Context, q Query) ([]Hit, error) {
 			return "SELECT NULL AS rid, NULL AS r WHERE 0"
 		}
 		// title and questions name the point, a long body only supports it
-		return fmt.Sprintf("SELECT rowid AS rid, row_number() OVER (ORDER BY bm25(%[1]s,3,0.5,2)) AS r FROM %[1]s WHERE %[1]s MATCH %[2]s ORDER BY bm25(%[1]s,3,0.5,2) LIMIT %[3]d", table, lit(expr), candidates)
+		return fmt.Sprintf("SELECT %[1]s.rowid AS rid, row_number() OVER (ORDER BY bm25(%[1]s,3,0.5,2), %[1]s.rowid) AS r FROM %[1]s CROSS JOIN mem ON mem.rid=%[1]s.rowid WHERE %[1]s MATCH %[2]s AND (%[4]s) ORDER BY bm25(%[1]s,3,0.5,2), %[1]s.rowid LIMIT %[3]d", table, lit(expr), candidates, q.validSQL())
 	}
 	sem, err := s.meaningRanks(ctx, q)
 	if err != nil {
@@ -565,7 +591,12 @@ SELECT m.*, w.r AS wr, t.r AS tr, s.r AS sr FROM mem m LEFT JOIN w ON w.rid=m.ri
 		score *= 0.7 + 0.3*math.Exp(-math.Max(age, 0)/90)
 		hits = append(hits, Hit{Record: r, Score: math.Round(score*1e6) / 1e6, Why: strings.Join(why, ", ")})
 	}
-	sort.SliceStable(hits, func(i, j int) bool { return hits[i].Score > hits[j].Score })
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].Score == hits[j].Score {
+			return hits[i].ID < hits[j].ID
+		}
+		return hits[i].Score > hits[j].Score
+	})
 	if len(hits) > q.Limit {
 		hits = hits[:q.Limit]
 	}
@@ -575,7 +606,7 @@ SELECT m.*, w.r AS wr, t.r AS tr, s.r AS sr FROM mem m LEFT JOIN w ON w.rid=m.ri
 // recallTagged lists the newest current records of a tag when no words are
 // given (26.11 audit: memory_recall tag=аудит-0193 text="" was refused).
 func (s *Store) recallTagged(ctx context.Context, q Query) ([]Hit, error) {
-	rows, err := s.read(ctx, "SELECT * FROM mem WHERE valid_to IS NULL AND (' '||tags||' ') LIKE "+lit("% "+strings.ReplaceAll(strings.ReplaceAll(q.Tag, "%", ""), "_", "")+" %")+" ORDER BY recorded_at DESC LIMIT 200;")
+	rows, err := s.read(ctx, "SELECT * FROM mem WHERE "+q.validSQL()+" AND (' '||tags||' ') LIKE "+lit("% "+strings.ReplaceAll(strings.ReplaceAll(q.Tag, "%", ""), "_", "")+" %")+" ORDER BY recorded_at DESC LIMIT 200;")
 	if err != nil {
 		return nil, err
 	}
