@@ -1,20 +1,28 @@
 package main
 
 import (
-	"path/filepath"
+	"context"
+	"errors"
+	"reflect"
 	"testing"
-	"time"
-
-	"mcpshka/internal/policy"
-	"mcpshka/internal/projectlease"
 )
 
-func TestLeaseResetHoldsWithoutStaleLease(t *testing.T) {
-	root := t.TempDir()
-	s := projectlease.New(filepath.Join(root, "leases"), policy.Default())
-	called := false
-	out, code := leaseReset(s, filepath.Join(root, "project"), time.Now(), func(string) string { called = true; return "" })
-	if code != 1 || out["state"] != "HOLD" || out["reason"] == "" || called {
-		t.Fatalf("code=%d out=%v lostChecked=%v", code, out, called)
+func TestLeaseResetRequiresOwnerPreview(t *testing.T) {
+	denied := errors.New("Face ID required")
+	for _, authorization := range []error{denied, nil} {
+		var calls [][]string
+		plan := `{"path":"/root/repos/demo","lease_id":"abc","generation":2}`
+		broker := func(_ context.Context, args []string) ([]byte, error) {
+			calls = append(calls, args)
+			return []byte(plan), authorization
+		}
+		_, err := leaseReset(context.Background(), broker, "/root/repos/demo", "session", "owner", false)
+		want := [][]string{{"preview-stale-lease", "session", "owner", "/root/repos/demo"}}
+		if authorization == nil {
+			want = append(want, []string{"release-stale-lease", "session", "owner", plan})
+		}
+		if !errors.Is(err, authorization) || !reflect.DeepEqual(calls, want) {
+			t.Fatalf("calls=%v err=%v", calls, err)
+		}
 	}
 }

@@ -315,6 +315,17 @@ func TestSlowCollectorKeepsFreshGoodSnapshot(t *testing.T) {
 	}
 }
 
+func TestRefreshShowsExpiredFaceIDWindow(t *testing.T) {
+	needTools(t)
+	dir := t.TempDir()
+	dash := script(t, dir, "dash", "#!/bin/sh\necho H96\n")
+	faceID := script(t, dir, "mcpshka", "#!/bin/sh\n[ \"$1\" = face-id-brief ] && echo 'Face ID: окно истекло'\n")
+	out := refresh(t, dash, 10*time.Second, "ROUTER_MOTD_MCPSHKA="+faceID)
+	if !bytes.Contains(out, []byte("Face ID: окно истекло\n")) {
+		t.Fatalf("expired window missing from MOTD: %q", out)
+	}
+}
+
 func TestRefreshShowsRDCUsage(t *testing.T) {
 	needTools(t)
 	dir := t.TempDir()

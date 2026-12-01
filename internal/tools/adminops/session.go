@@ -49,13 +49,52 @@ type AdminSessionRetireInput struct {
 	IdempotencyKey        string `json:"idempotency_key"`
 }
 
+type StaleLeaseReleaseInput struct {
+	Path           string                        `json:"path"`
+	SessionID      string                        `json:"session_id"`
+	Plan           projectlease.StaleReleasePlan `json:"plan"`
+	IdempotencyKey string                        `json:"idempotency_key"`
+}
+
+func RegisterStaleLease(add func(tooldef.Def), withIdle func(string, func() error) error) {
+	closed := false
+	add(tooldef.New(&mcp.Tool{Name: "project_lease_admin_stale_preview", Description: "Prove a lease's holder is gone (bound owner process dead, or a remote chat silent 30 min or its agent_task ended; no project job, deployment or process using the worktree) under the owner's Face ID window and return the pinned release plan. Read-only; nothing is released.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminLegacyLeasePreviewInput) (*mcp.CallToolResult, projectlease.StaleReleasePlan, error) {
+		owner, err := Owner(ctx)
+		if err != nil {
+			return nil, projectlease.StaleReleasePlan{}, err
+		}
+		out, err := Run[projectlease.StaleReleasePlan](ctx, "preview-stale-lease", in.SessionID, owner, in.Path)
+		return nil, out, err
+	}))
+	add(tooldef.New(&mcp.Tool{Name: "project_lease_admin_stale_release", Description: "Release exactly the pinned stale lease from project_lease_admin_stale_preview after re-proving the holder is gone and the project has no jobs. Requires active owner Face ID. Saves pending changes to rescue/<lease> before removal and journals LEASE_REVOKED_BY_OWNER.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in StaleLeaseReleaseInput) (*mcp.CallToolResult, projectlease.OwnerStaleReleaseResult, error) {
+		var out projectlease.OwnerStaleReleaseResult
+		owner, err := Owner(ctx)
+		if err != nil {
+			return nil, out, err
+		}
+		if in.IdempotencyKey == "" || in.Path != in.Plan.Path {
+			return nil, out, errors.New("exact pinned release scope and retry key required")
+		}
+		raw, err := json.Marshal(in.Plan)
+		if err != nil {
+			return nil, out, err
+		}
+		err = withIdle(in.Path, func() error {
+			var e error
+			out, e = Run[projectlease.OwnerStaleReleaseResult](ctx, "release-stale-lease", in.SessionID, owner, string(raw))
+			return e
+		})
+		return nil, out, err
+	}))
+}
+
 type AdminLegacyLeasePreviewInput struct {
 	SessionID string `json:"session_id"`
 	Path      string `json:"path"`
 }
 type AdminLeaseForceResetInput struct {
-	SessionID      string `json:"session_id"`
-	Path           string `json:"path"`
+	SessionID string `json:"session_id"`
+	projectlease.ForceResetPlan
 	IdempotencyKey string `json:"idempotency_key" jsonschema:"Retry key; after a lost reply check project_lease_status before repeating."`
 }
 type AdminLegacyLeaseRecoverInput struct {
@@ -93,9 +132,22 @@ func Run[T any](ctx context.Context, args ...string) (T, error) {
 	return out, nil
 }
 
+func ReleaseEndedTaskLease(ctx context.Context, call func(context.Context, ...string) ([]byte, error), session, owner, path, holder string) error {
+	raw, err := call(ctx, "preview-stale-lease", session, owner, path)
+	if err != nil {
+		return err
+	}
+	var plan projectlease.StaleReleasePlan
+	if json.Unmarshal(raw, &plan) != nil || plan.Path != path || plan.Owner != holder {
+		return errors.New("lease holder changed before stale preview")
+	}
+	_, err = call(ctx, "release-stale-lease", session, owner, string(raw))
+	return err
+}
+
 func Register(add func(tooldef.Def), files *filesystem.Service, db *statestore.DB) {
 	closed := false
-	add(tooldef.New(&mcp.Tool{Name: "admin_session_prepare", Description: "Prepare one owner-bound administrative Face ID session for related tasks. The work grant has no mandatory clock expiry; explicit close/revoke ends it. Existing operation allowlists, hash pins and release gates still apply.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, AdminSessionBeginResult, error) {
+	add(tooldef.New(&mcp.Tool{Name: "admin_session_prepare", Description: "Prepare one owner-bound administrative Face ID session for related tasks. The work grant expires within 24 hours and can be closed or revoked earlier. Existing operation allowlists, hash pins and release gates still apply.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, AdminSessionBeginResult, error) {
 		if _, err := Owner(ctx); err != nil {
 			return nil, AdminSessionBeginResult{}, err
 		}
@@ -120,7 +172,7 @@ func Register(add func(tooldef.Def), files *filesystem.Service, db *statestore.D
 		out, err := Run[rootbroker.AdminSessionView](ctx, "status", in.SessionID, owner)
 		return nil, out, err
 	}))
-	add(tooldef.New(&mcp.Tool{Name: "admin_session_begin", Description: "Create a purpose-specific Face ID link for one administrative work session. Default native_only forbids additional AI agents. Only on the owner's explicit delegation request provide agent_consent, displayed on the Face ID page. A new session_id while a window is active is a renewal («продли Face ID»): one link, and approval replaces the window with no close step; the agent consent shown on the page (same, none or changed) takes effect with it. Only the challenge expires after five minutes.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminSessionBeginInput) (*mcp.CallToolResult, AdminSessionBeginResult, error) {
+	add(tooldef.New(&mcp.Tool{Name: "admin_session_begin", Description: "Create a purpose-specific Face ID link for one administrative work session. Default native_only forbids additional AI agents. Only on the owner's explicit delegation request provide agent_consent, displayed on the Face ID page. A new session_id while a window is active is a renewal («продли Face ID»): one link, and approval replaces the window with no close step; the agent consent shown on the page (same, none or changed) takes effect with it. The challenge expires after five minutes; an approved window lasts at most 24 hours.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminSessionBeginInput) (*mcp.CallToolResult, AdminSessionBeginResult, error) {
 		owner, err := Owner(ctx)
 		if err != nil {
 			return nil, AdminSessionBeginResult{}, err
@@ -195,12 +247,16 @@ func Register(add func(tooldef.Def), files *filesystem.Service, db *statestore.D
 		out, err := Run[projectlease.Status](ctx, "status-legacy-lease", in.SessionID, owner, in.Path)
 		return nil, out, err
 	}))
-	add(tooldef.New(&mcp.Tool{Name: "project_lease_admin_force_reset", Description: "Owner's forced «сбрось блокировку принудительно» (R2) under the active Face ID window, when the holder is alive or the stale proof holds but the owner decided: uncommitted work (tracked and untracked) is saved to branch rescue/<lease> without touching the worktree, then the lease is revoked; the old holder's next call answers LEASE_REVOKED_BY_OWNER with that branch. Only on the owner's explicit word; try project_lease_admin_stale_preview first. A repeat after success answers no lease.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &closed, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminLeaseForceResetInput) (*mcp.CallToolResult, projectlease.ForcedRevocation, error) {
+	add(tooldef.New(&mcp.Tool{Name: "project_lease_admin_force_reset", Description: "Owner's forced «сбрось блокировку принудительно» (R2) under the active Face ID window, when the holder is alive or the stale proof holds but the owner decided: uncommitted work (tracked and untracked) is saved to branch rescue/<lease> without touching the worktree, then the lease is revoked; the old holder's next call answers LEASE_REVOKED_BY_OWNER with that branch. Only on the owner's explicit word. Pin lease_id, generation and git_common_dir from project_lease_status. Local writers, active jobs and deployments must be reconciled first.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &closed, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminLeaseForceResetInput) (*mcp.CallToolResult, projectlease.ForcedRevocation, error) {
 		owner, err := Owner(ctx)
 		if err != nil || in.IdempotencyKey == "" {
 			return nil, projectlease.ForcedRevocation{}, errors.Join(err, errors.New("retry key required"))
 		}
-		out, err := Run[projectlease.ForcedRevocation](ctx, "force-revoke-lease", in.SessionID, owner, in.Path)
+		raw, err := json.Marshal(in.ForceResetPlan)
+		if err != nil {
+			return nil, projectlease.ForcedRevocation{}, err
+		}
+		out, err := Run[projectlease.ForcedRevocation](ctx, "force-revoke-lease", in.SessionID, owner, string(raw))
 		return nil, out, err
 	}))
 	add(tooldef.New(&mcp.Tool{Name: "project_lease_admin_recovery_preview", Description: "Prepare a pinned legacy lease recovery plan under an active owner-bound Face ID administrative session. Reports required root-sealed OS fencing and live process inspection. Read-only; no transfer.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in AdminLegacyLeasePreviewInput) (*mcp.CallToolResult, projectlease.RootSealedRecoveryPreview, error) {

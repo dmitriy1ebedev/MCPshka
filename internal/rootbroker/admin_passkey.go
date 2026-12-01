@@ -2,6 +2,8 @@ package rootbroker
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -26,6 +28,33 @@ func adminPasskeyBegin(id, owner, purpose string, requested ...*AgentConsent) (p
 	if len(requested) == 1 {
 		consent = requested[0]
 	}
+	return beginAdminPasskey(id, owner, purpose, consent, "")
+}
+
+func renewAdminPasskey() (passkeyPublic, error) {
+	now := time.Now()
+	current, err := readAdminSession(taskRoot, now)
+	if err != nil {
+		return passkeyPublic{}, err
+	}
+	if current.State != "active" && current.State != "expired" {
+		return passkeyPublic{}, errors.New("no Face ID window to renew")
+	}
+	var consent *AgentConsent
+	if current.State == "active" {
+		consent, err = readAgentConsent(taskRoot, current, now)
+		if err != nil {
+			return passkeyPublic{}, err
+		}
+	}
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return passkeyPublic{}, err
+	}
+	return beginAdminPasskey(hex.EncodeToString(nonce[:]), current.Owner, "Продление окна Face ID", consent, current.ID)
+}
+
+func beginAdminPasskey(id, owner, purpose string, consent *AgentConsent, expectedWindow string) (passkeyPublic, error) {
 	if err := consent.Validate(); err != nil {
 		return passkeyPublic{}, err
 	}
@@ -48,7 +77,10 @@ func adminPasskeyBegin(id, owner, purpose string, requested ...*AgentConsent) (p
 	if err != nil {
 		return passkeyPublic{}, err
 	}
-	renews := ""
+	if expectedWindow != "" && (current.ID != expectedWindow || (current.State != "active" && current.State != "expired")) {
+		return passkeyPublic{}, errors.New("Face ID window changed; prepare renewal again")
+	}
+	renews := expectedWindow
 	if current.State == "active" {
 		if current.Owner != owner {
 			return passkeyPublic{}, errors.New("another administrative owner is active: HOLD")
@@ -133,7 +165,7 @@ func windowOpenFor(p passkeySession, current AdminSession) bool {
 	if p.Renews == "" {
 		return current.State != "active"
 	}
-	return current.State == "active" && current.ID == p.Renews && current.Owner == p.Owner
+	return (current.State == "active" || current.State == "expired") && current.ID == p.Renews && current.Owner == p.Owner
 }
 
 func adminPasskeyFinish(id, blob string) (AdminSession, error) {

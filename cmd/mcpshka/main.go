@@ -22,6 +22,7 @@ import (
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/forgeci"
 	"mcpshka/internal/gitprovider"
+	"mcpshka/internal/hosttriage"
 	"mcpshka/internal/installplan"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/laneprovider"
@@ -60,6 +61,10 @@ func main() {
 	defer stop()
 
 	switch cmd {
+	case "face-id-brief":
+		if hosttriage.ExpiredFaceIDWindow(ctx) {
+			fmt.Println(hosttriage.ExpiredFaceIDNotice)
+		}
 	case "rdc-brief":
 		if usage, err := rdcusage.Read(ctx, rdcusage.LogPath, time.Now()); err == nil {
 			fmt.Println(usage.MOTD())
@@ -293,7 +298,10 @@ func main() {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		t, err := agents.RunTaskRunner(ctx, os.Args[2], os.Args[3], os.Args[4], runAuthorizedAgentTask)
+		if runner := os.Getenv("MCPSHKA_AGENT_RUNNER"); runner != "" && runner != os.Args[2] {
+			log.Fatal("agent-task: task ID differs from its admitted runner")
+		}
+		t, err := agents.RunTaskRunner(ctx, os.Args[2], os.Args[3], os.Args[4], runAuthorizedAgentTask, os.Getenv("MCPSHKA_AGENT_RESUME_OF"))
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -406,8 +414,14 @@ func main() {
 		}
 	case "state-store-support":
 		fmt.Println("sqlite-v1")
+	case "lease":
+		if len(os.Args) < 3 || os.Args[2] != "reset" {
+			fmt.Fprintln(os.Stderr, "usage: mcpshka lease reset [options] <project>")
+			os.Exit(2)
+		}
+		os.Exit(leaseResetCommand(ctx, os.Args[3:]))
 	case "lease-reset":
-		os.Exit(leaseResetCommand(os.Args[2:]))
+		os.Exit(leaseResetCommand(ctx, os.Args[2:]))
 	case "memory-import", "memory-sync", "memory-audit", "memory-optimize", "memory-undo", "memory-brief", "memory-consolidate", "memory-eval", "memory-vectors", "memory-questions", "memory-recall", "memory-inbox", "memory-export", "memory-import-file":
 		memoryCommand(ctx, os.Args[1], os.Args[2:])
 	case "version":

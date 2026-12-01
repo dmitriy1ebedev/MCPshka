@@ -7,11 +7,21 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"slices"
 	"strings"
 )
 
 // DecodeUnique decodes raw (≤ 8 KiB) into out.
 func DecodeUnique(raw []byte, out any, count int) error {
+	return decode(raw, out, count, nil)
+}
+
+// DecodeFields additionally requires the exact spelling of every field.
+func DecodeFields(raw []byte, out any, fields []string) error {
+	return decode(raw, out, len(fields), fields)
+}
+
+func decode(raw []byte, out any, count int, fields []string) error {
 	if len(raw) == 0 || len(raw) > 8192 {
 		return errors.New("historical record too large: HOLD")
 	}
@@ -24,7 +34,7 @@ func DecodeUnique(raw []byte, out any, count int) error {
 	for d.More() {
 		tok, e = d.Token()
 		k, ok := tok.(string)
-		if e != nil || !ok || seen[k] {
+		if e != nil || !ok || seen[k] || (fields != nil && !slices.Contains(fields, k)) {
 			return errors.New("duplicate historical field: HOLD")
 		}
 		seen[k] = true

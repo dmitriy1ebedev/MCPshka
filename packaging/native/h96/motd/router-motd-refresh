@@ -56,6 +56,11 @@ if (( rc == 0 )) && [[ -s $raw && -r $RENDER ]]; then
     [[ -z $rdc ]] || printf '%s\n' "$rdc"
     printf '\n'
   } >"$plain"
+  face_id=$(timeout -k 1 2 "${ROUTER_MOTD_MCPSHKA:-/usr/local/bin/mcpshka}" face-id-brief 2>/dev/null) || face_id=
+  if [[ $face_id == "Face ID: окно истекло" ]] && (( $(wc -c <"$tmp") + 40 <= 1000 && $(wc -c <"$plain") + 40 <= 1000 )); then
+    printf '%s\n' "$face_id" >>"$tmp"
+    printf '%s\n' "$face_id" >>"$plain"
+  fi
 elif [[ -s $SNAP && -n $(find "$SNAP" -newermt "-${ROUTER_MOTD_STALE_MIN:-20} minutes" 2>/dev/null) ]] \
     && ! grep -q 'data unavailable' "$SNAP" 2>/dev/null; then
   exit 0   # перегруз/таймаут: оставить последний хороший снимок, пока он свежий

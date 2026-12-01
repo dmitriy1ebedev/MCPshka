@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"context"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/diagprovider"
 	"mcpshka/internal/dockerops"
 	"mcpshka/internal/healthlayer"
@@ -26,6 +27,9 @@ func registerHostTriageTool(registry *toolRegistry, docker *dockerops.Service, s
 		out := hosttriage.Run(ctx, docker, services, manager, heal...)
 		attachExecution(ctx, registry.health, &out)
 		hosttriage.AttachDiagnosis(ctx, &out, diagprovider.NewNative(manager))
+		if brokerclient.Enabled() && hosttriage.ExpiredFaceIDWindow(ctx) {
+			hosttriage.AttachFaceIDWindow(&out)
+		}
 		return nil, out, nil
 	})
 }

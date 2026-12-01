@@ -23,6 +23,22 @@ func rememberGrant(db *statestore.DB, c AdminChallenge) error {
 	return db.Put(grantPrefix+c.ID+".json", raw)
 }
 
+// ObserveCurrentGrant follows the broker's current grant, including windows
+// renewed directly from the owner portal.
+func ObserveCurrentGrant(ctx context.Context, db *statestore.DB, id, owner, state string, expires *time.Time, now time.Time) error {
+	if expires != nil && id != "" && owner != "" {
+		if err := rememberGrant(db, AdminChallenge{ID: id, Owner: owner, ExpiresAt: *expires}); err != nil {
+			return err
+		}
+	}
+	return ObserveGrants(ctx, db, func(_ context.Context, c AdminChallenge) (string, *time.Time, error) {
+		if c.ID == id && c.Owner == owner {
+			return state, expires, nil
+		}
+		return "superseded", nil, nil
+	}, now)
+}
+
 // GrantProbe reads a session's state and grant end (nil when unknown).
 type GrantProbe func(context.Context, AdminChallenge) (string, *time.Time, error)
 
@@ -63,29 +79,26 @@ func ObserveGrants(ctx context.Context, db *statestore.DB, probe GrantProbe, now
 		if end != nil {
 			expires = *end
 		}
-		soon := Event{Key: "face-id-window/" + g.c.Owner + "/soon", Severity: "WARNING", Source: "face_id", NextSafeAction: "admin_session_prepare"}
-		ended := Event{Key: "face-id-window/" + g.c.Owner + "/ended", Severity: "BLOCKED", Source: "face_id", NextSafeAction: "admin_session_prepare"}
+		key := "face-id-window/" + g.c.Owner + "/" + g.c.ID
+		ref := &Reference{Kind: "face-id-renewal", ID: g.c.ID}
+		soon := Event{Key: key + "/soon", Severity: "WARNING", Source: "face_id", NextSafeAction: "admin_session_prepare", Ref: ref}
+		ended := Event{Key: key + "/ended", Severity: "BLOCKED", Source: "face_id", NextSafeAction: "admin_session_prepare", Ref: ref}
 		switch {
 		case state == "active" && !expires.IsZero() && now.Before(expires.Add(-GrantWarn)):
 			_ = Record(db, soon, true, now)
 			_ = Record(db, ended, true, now)
 		case state == "active" && !expires.IsZero() && now.Before(expires):
-			soon.Message = "Окно Face ID закончится в " + msk(expires) + " — продлите: напишите в чат «продли Face ID»"
+			soon.Message = "Окно Face ID закончится в " + msk(expires) + " — продлите по ссылке или напишите в чат «продли Face ID»"
 			soon.SourceObservedAt = &now
 			_ = Record(db, soon, false, now)
-		case state == "expired" || state == "active" && !expires.IsZero() && !now.Before(expires):
+		case !expires.IsZero() && (state == "expired" || state == "active" && !now.Before(expires)):
 			_ = Record(db, soon, true, now)
-			end := expires
-			if end.IsZero() {
-				end = now
-			}
-			ended.Message = "Окно Face ID закончилось в " + msk(end) + " — чаты не могут подтверждать действия. Напишите в чат «продли Face ID»"
+			ended.Message = "Окно Face ID закончилось в " + msk(expires) + ". Продлите его по ссылке или напишите в чат «продли Face ID»"
 			ended.SourceObservedAt = &now
 			_ = Record(db, ended, false, now)
-			if now.Sub(end) > 24*time.Hour {
-				_, _ = db.Delete(grantPrefix+g.c.ID+".json", g.raw)
-			}
 		default: // closed, revoked, replaced: a newer window takes over
+			_ = Record(db, soon, true, now)
+			_ = Record(db, ended, true, now)
 			_, _ = db.Delete(grantPrefix+g.c.ID+".json", g.raw)
 		}
 	}

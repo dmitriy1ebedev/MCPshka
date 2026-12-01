@@ -20,6 +20,9 @@ var severityTitle = map[string]string{"BLOCKED": "MCPshka ждёт вас", "FAI
 // Link is where tapping the push leads: a Face ID challenge opens its short
 // approval link, everything else the owner portal.
 func Link(e notify.Event) string {
+	if e.Ref != nil && e.Ref.Kind == "face-id-renewal" {
+		return "/connections#face-id"
+	}
 	if e.Ref != nil && e.Ref.Kind == "challenge" {
 		id := strings.TrimPrefix(e.Ref.ID, "approval/")
 		if len(id) >= 8 && strings.Trim(id[:8], "0123456789abcdef") == "" {

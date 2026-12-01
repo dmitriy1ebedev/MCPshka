@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -17,6 +16,7 @@ import (
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectprofile"
 	"mcpshka/internal/statestore"
+	"mcpshka/internal/transientunit"
 )
 
 const legacyLeaseRepository = "/root/repos/mcpshka"
@@ -30,7 +30,7 @@ func validateLegacyLeaseRequest(args []string) error {
 	}
 	switch args[0] {
 	case "preview-legacy-lease", "status-legacy-lease":
-		if !staleLeaseRepository(args[3]) {
+		if !projectlease.RecoveryRepository(args[3]) {
 			return errors.New("bounded canonical registered repository required")
 		}
 	case "preview-interactive-fence":
@@ -49,12 +49,16 @@ func validateLegacyLeaseRequest(args []string) error {
 		if _, err := decodeStalePermitPlan(args[3]); err != nil {
 			return err
 		}
-	case "preview-stale-lease", "force-revoke-lease":
-		if !staleLeaseRepository(args[3]) {
+	case "preview-stale-lease":
+		if !projectlease.RecoveryRepository(args[3]) {
 			return errors.New("bounded canonical repository lease path required")
 		}
+	case "force-revoke-lease":
+		if _, err := projectlease.DecodeForceResetPlan(args[3]); err != nil {
+			return err
+		}
 	case "release-stale-lease":
-		if _, err := decodeStaleReleasePlan(args[3]); err != nil {
+		if _, err := projectlease.DecodeStaleReleasePlan(args[3]); err != nil {
 			return err
 		}
 	case "recover-legacy-lease":
@@ -64,7 +68,7 @@ func validateLegacyLeaseRequest(args []string) error {
 		decoder := json.NewDecoder(bytes.NewReader([]byte(args[3])))
 		decoder.DisallowUnknownFields()
 		var p projectlease.RootSealedRecovery
-		if decoder.Decode(&p) != nil || decoder.Decode(new(any)) != io.EOF || !staleLeaseRepository(p.Path) || p.FenceRoot != p.Path || !recoveryCommonDir(p.Path, p.GitCommonDir) || p.Authorization != "" || p.LeaseID == "" || p.Owner == "" || (p.ExecutionID != "" && !validHex(p.ExecutionID, 32)) || !validHash(p.RecordSHA256) || (p.WorktreeSHA256 != "" && !validHash(p.WorktreeSHA256)) || !validHex(p.SnapshotTree, 40) || !validHash(p.JournalID) || p.NewOwner != "operator-root:mcpshka-one-tree-"+p.JournalID[:16] {
+		if decoder.Decode(&p) != nil || decoder.Decode(new(any)) != io.EOF || !projectlease.RecoveryRepository(p.Path) || p.FenceRoot != p.Path || !projectlease.RecoveryCommonDir(p.Path, p.GitCommonDir) || p.Authorization != "" || p.LeaseID == "" || p.Owner == "" || (p.ExecutionID != "" && !validHex(p.ExecutionID, 32)) || !validHash(p.RecordSHA256) || (p.WorktreeSHA256 != "" && !validHash(p.WorktreeSHA256)) || !validHex(p.SnapshotTree, 40) || !validHash(p.JournalID) || p.NewOwner != "operator-root:mcpshka-one-tree-"+p.JournalID[:16] {
 			return errors.New("invalid pinned project lease recovery plan")
 		}
 	default:
@@ -77,46 +81,27 @@ func legacyLeaseServiceArgs(args []string) (string, []string, error) {
 	if err := validateLegacyLeaseRequest(args); err != nil {
 		return "", nil, err
 	}
-	raw, err := json.Marshal(args)
-	if err != nil {
-		return "", nil, err
-	}
-	unit := "mcpshka-lease-recovery-" + shaHex(raw)[:32]
-	repair := args[0] == "preview-interactive-fence" || args[0] == "repair-interactive-fence" || args[0] == "preview-stale-lease" || args[0] == "release-stale-lease" || args[0] == "force-revoke-lease"
-	bind := "/root/repos"
-	capabilities := "CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_SYS_PTRACE"
-	if args[0] == "recover-legacy-lease" {
-		capabilities += " CAP_CHOWN CAP_FOWNER"
-	}
-	if repair {
-		// The fixed parent bind preserves evidence of child aliases. No project code runs here.
-		bind = "/root/repos"
-		capabilities += " CAP_CHOWN"
-	}
-	command := []string{"--unit=" + unit, "--collect", "--wait", "--pipe", "--quiet",
-		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
-		"--property=RuntimeMaxSec=45s", "--property=MemoryMax=128M", "--property=CPUQuota=50%", "--property=TasksMax=16", "--property=KillMode=control-group",
-		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=PrivateNetwork=yes",
-		"--property=ProtectSystem=strict", "--property=ProtectHome=tmpfs",
-		"--property=BindReadOnlyPaths=" + bind,
-		"--property=ReadWritePaths=/var/lib/mcpshka /var/lib/mcpshka-executor",
-		"--property=CapabilityBoundingSet=" + capabilities,
-		// statestore drops sqlite3 to the database owner. With NoNewPrivileges
-		// and seccomp sandboxing PID1 otherwise denies that setresuid (EPERM),
-		// leaving the worker without SQLite lease authority.
-		"--property=AmbientCapabilities=CAP_SETUID CAP_SETGID",
-		"--property=RestrictAddressFamilies=AF_UNIX", "--property=RestrictNamespaces=yes",
-		"--property=ProtectKernelTunables=yes", "--property=ProtectKernelModules=yes", "--property=ProtectControlGroups=yes",
-		"/usr/local/libexec/mcpshka-broker", "lease-recovery-worker"}
-	if args[0] == "recover-legacy-lease" {
+	var legacyDir, rescueDir string
+	switch args[0] {
+	case "recover-legacy-lease":
 		var p projectlease.RootSealedRecovery
 		if err := json.Unmarshal([]byte(args[3]), &p); err != nil {
 			return "", nil, err
 		}
-		command = append(command[:len(command)-2], append([]string{"--property=ReadWritePaths=" + p.GitCommonDir}, command[len(command)-2:]...)...)
+		legacyDir = p.GitCommonDir
+	case "force-revoke-lease":
+		p, _ := projectlease.DecodeForceResetPlan(args[3])
+		rescueDir = p.GitCommonDir
+	case "release-stale-lease":
+		p, _ := projectlease.DecodeStaleReleasePlan(args[3])
+		rescueDir = p.GitCommonDir
 	}
-
-	return unit, append(command, args...), nil
+	raw, err := json.Marshal(args)
+	if err != nil {
+		return "", nil, err
+	}
+	unit, command := transientunit.LeaseRecoveryArgs(args, raw, legacyDir, rescueDir)
+	return unit, command, nil
 }
 
 func leaseRecoveryReadOnly(action string) bool {
@@ -208,34 +193,6 @@ func RunLegacyLeaseWorker(args []string) ([]byte, error) {
 	return json.Marshal(out)
 }
 
-// Only stale-record recovery admits nested scopes; fence repair stays immediate.
-// The root worker checks every path component and the exact record ownership.
-func staleLeaseRepository(path string) bool {
-	if filepath.Clean(path) != path || !strings.HasPrefix(path, "/root/repos/") {
-		return filepath.Clean(path) == path && projectlease.DeadScratchClone(path)
-	}
-	parts := strings.Split(strings.TrimPrefix(path, "/root/repos/"), "/")
-	if len(parts) > 9 || !fenceRepairRepository("/root/repos/"+parts[0]) {
-		return false
-	}
-	for _, part := range parts[1:] {
-		if len(part) == 0 || len(part) > 128 || strings.Trim(part, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-") != "" {
-			return false
-		}
-	}
-	return true
-}
-
-func decodeStaleReleasePlan(raw string) (projectlease.StaleReleasePlan, error) {
-	var p projectlease.StaleReleasePlan
-	d := json.NewDecoder(bytes.NewReader([]byte(raw)))
-	d.DisallowUnknownFields()
-	if len(raw) > 4096 || d.Decode(&p) != nil || d.Decode(new(any)) != io.EOF || !staleLeaseRepository(p.Path) || p.LeaseID == "" || p.Owner == "" || !validHash(p.RecordSHA256) || p.LastHeartbeat.IsZero() {
-		return p, errors.New("invalid stale lease release plan")
-	}
-	return p, nil
-}
-
 // adminStaleLease previews or releases a lease whose holder is provably
 // gone, under the owner's active Face ID window (BUG-20261020-20).
 func adminStaleLease(args []string, now time.Time) (any, error) {
@@ -249,21 +206,22 @@ func adminStaleLease(args []string, now time.Time) (any, error) {
 	case "preview-stale-lease":
 		return s.PreviewStaleRelease(args[3], now)
 	case "force-revoke-lease":
-		// R2: the owner decided under Face ID; work goes to rescue/<lease>.
-		return s.ForceRevoke(args[3], args[2], now)
+		p, err := projectlease.DecodeForceResetPlan(args[3])
+		if err != nil {
+			return nil, err
+		}
+		return s.ForceRevoke(p, args[2], now)
 	}
-	p, err := decodeStaleReleasePlan(args[3])
+	p, err := projectlease.DecodeStaleReleasePlan(args[3])
 	if err != nil {
 		return nil, err
 	}
-	return s.ReleaseStale(p, now)
-}
-
-// Linked worktrees may share a registered project's Git authority. Live Git
-// identity is rechecked inside the root worker, never trusted from this shape.
-func recoveryCommonDir(path, common string) bool {
-	if common == path+"/.git" {
-		return true
+	receipt, err := s.RevokeStaleByOwner(p, args[2], now)
+	if err != nil {
+		return nil, err
 	}
-	return strings.HasSuffix(common, "/.git") && staleLeaseRepository(strings.TrimSuffix(common, "/.git"))
+	return projectlease.OwnerStaleReleaseResult{
+		ReleaseResult: projectlease.ReleaseResult{ProjectRoot: p.Path, Released: true},
+		Revocation:    receipt,
+	}, nil
 }

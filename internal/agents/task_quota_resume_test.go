@@ -185,6 +185,32 @@ func TestUnknownAttemptNeverSchedulesQuotaResume(t *testing.T) {
 	}
 }
 
+func TestTaskRunnerPersistsManualResumeOfUnknown(t *testing.T) {
+	oldDir, oldQueue := taskDir, taskHeavyQueue
+	t.Cleanup(func() { taskDir, taskHeavyQueue = oldDir, oldQueue })
+	taskDir = t.TempDir()
+	taskHeavyQueue = heavyqueue.Queue{Dir: t.TempDir(), Poll: time.Millisecond, Ready: func() (bool, string) { return true, "" }}
+	parent, path := "1234567890abcdef", t.TempDir()
+	id := ManualSuccessorID(parent)
+	if err := saveTask(Task{ID: parent, Agent: Codex, Path: path, State: "unknown"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(taskDir, id+".prompt"), []byte("continue saved work"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	run := func(context.Context, string, string, string, string) (string, error) {
+		calls++
+		return "TASK_DONE", nil
+	}
+	for i := 0; i < 2; i++ {
+		resumed, err := runTaskChain(context.Background(), id, Codex, path, run, time.Now, nil, nil, parent)
+		if err != nil || resumed.State != "done" || resumed.ResumeOf != parent || calls != 1 {
+			t.Fatal(resumed, err, calls)
+		}
+	}
+}
+
 func TestManualResumeProbesUnknownAndRejectsScheduledTasks(t *testing.T) {
 	for _, tc := range []struct {
 		state                                       string

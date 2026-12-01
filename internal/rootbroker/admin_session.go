@@ -19,6 +19,7 @@ import (
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectrelease"
 	"mcpshka/internal/rootstate"
+	"mcpshka/internal/strictjson"
 	"mcpshka/internal/tools/lanetools"
 )
 
@@ -82,34 +83,9 @@ func readAdminSession(root string, now time.Time) (AdminSession, error) {
 	if err != nil {
 		return AdminSession{}, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	first, err := dec.Token()
-	if err != nil || first != json.Delim('{') {
-		return AdminSession{}, errors.New("invalid administrative session JSON: HOLD")
-	}
-	allowed := map[string]bool{"schema": true, "id": true, "owner": true, "policy": true, "auth_method": true, "authorized_at": true, "generation": true, "state": true}
-	seen := map[string]bool{}
-	for dec.More() {
-		token, err := dec.Token()
-		key, ok := token.(string)
-		if err != nil || !ok || !allowed[key] || seen[key] {
-			return AdminSession{}, errors.New("unknown or duplicate administrative session field: HOLD")
-		}
-		seen[key] = true
-		var value json.RawMessage
-		if err := dec.Decode(&value); err != nil {
-			return AdminSession{}, err
-		}
-	}
-	if _, err = dec.Token(); err != nil {
-		return AdminSession{}, err
-	}
-	var extra any
-	if len(seen) != 8 || dec.Decode(&extra) != io.EOF {
-		return AdminSession{}, errors.New("incomplete or trailing administrative session data: HOLD")
-	}
+	allowed := []string{"schema", "id", "owner", "policy", "auth_method", "authorized_at", "generation", "state"}
 	var p AdminSession
-	if err := json.Unmarshal(raw, &p); err != nil {
+	if err := strictjson.DecodeFields(raw, &p, allowed); err != nil {
 		return p, err
 	}
 	if err := validateAdminSession(p, now); err != nil {
@@ -328,6 +304,23 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 			}
 		}
 		out, err = adminPasskeyBegin(args[1], args[2], purpose, consent)
+	case "renew-current":
+		if len(args) != 1 {
+			return nil, errors.New("unexpected renewal arguments")
+		}
+		out, err = renewAdminPasskey()
+	case "window":
+		if len(args) != 1 {
+			return nil, errors.New("unexpected window arguments")
+		}
+		p, readErr := readAdminSession(taskRoot, time.Now())
+		err = readErr
+		view := AdminSessionView{AdminSession: p}
+		if p.State == "active" || p.State == "expired" {
+			expires := adminSessionExpiry(p)
+			view.GrantExpiresAt = &expires
+		}
+		out = view
 	case "status":
 		if len(args) != 3 {
 			return nil, errors.New("status requires session ID and authenticated owner")
