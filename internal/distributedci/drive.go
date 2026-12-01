@@ -80,9 +80,17 @@ func Drive(ctx context.Context, p Plan, providers []Provider, day time.Time, sta
 	for n := range p.Shards {
 		order := append(Assignment(n, day), "runner")
 		if release {
-			// Anchor the primary site to the candidate so polling across midnight cannot change it.
+			// Anchor the order to the candidate so polling across midnight
+			// cannot change it: the primary site first, then the other sites
+			// in rotation, so an unavailable or stuck site hands its shard to
+			// a live platform and H96 builds only when every site is out
+			// (S5.FAST.4: 0.21.0 put two shards on H96 for 40 min while
+			// GitHub finished its own in 55 s).
 			rotation, _ := strconv.ParseUint(p.Commit[:min(8, len(p.Commit))], 16, 32)
-			order = []string{Sites[(n+int(rotation%uint64(len(Sites))))%len(Sites)]}
+			order = order[:0]
+			for k := range Sites {
+				order = append(order, Sites[(n+int(rotation%uint64(len(Sites)))+k)%len(Sites)])
+			}
 		}
 		var chosen *Observation
 		// Preserve any valid success across date rotation and infrastructure retry.

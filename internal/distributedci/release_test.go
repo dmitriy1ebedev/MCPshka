@@ -10,22 +10,18 @@ import (
 
 type releaseSite struct {
 	fakeSite
-	assigned      int
-	stateForShard string
-	started       []int
-	stuck         []int
+	states  map[int]string
+	started []int
+	stuck   []int
 }
 
 func (s *releaseSite) Observe(ctx context.Context, p Plan, n int) (Observation, bool, error) {
-	if n != s.assigned {
-		return Observation{}, false, nil
-	}
-	s.state = s.stateForShard
+	s.state = s.states[n]
 	return s.fakeSite.Observe(ctx, p, n)
 }
 func (s *releaseSite) Start(_ context.Context, _ Plan, n int) error {
 	s.started = append(s.started, n)
-	s.stateForShard = "RUNNING"
+	s.states[n] = "RUNNING"
 	return nil
 }
 func (s *releaseSite) Stuck(_ context.Context, _ Plan, n int, _ string) {
@@ -33,14 +29,18 @@ func (s *releaseSite) Stuck(_ context.Context, _ Plan, n int, _ string) {
 	s.down = true
 }
 
-func TestReleaseShardsUseH96OnlyForUnavailableOrStuckSites(t *testing.T) {
+// S5.FAST.4: a release shard whose primary site is unavailable or stuck
+// goes to the next live site in the candidate's rotation; H96 builds only
+// when every site is out.
+func TestReleaseShardsFailOverToLiveSitesBeforeH96(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		down, stuck []int
+		want        map[int]string // shard -> site; "module" for H96
 	}{
-		{"one-site-down", []int{1}, nil},
-		{"all-sites-down", []int{0, 1, 2, 3}, nil},
-		{"stuck", nil, []int{0}},
+		{"one-site-down", []int{1}, nil, map[int]string{0: "github", 1: "moshub", 2: "moshub", 3: "sourcecraft"}},
+		{"all-sites-down", []int{0, 1, 2, 3}, nil, map[int]string{0: "module", 1: "module", 2: "module", 3: "module"}},
+		{"stuck", nil, []int{0}, map[int]string{0: "gitverse", 1: "gitverse", 2: "moshub", 3: "sourcecraft"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := fixture(t)
@@ -49,40 +49,43 @@ func TestReleaseShardsUseH96OnlyForUnavailableOrStuckSites(t *testing.T) {
 			p.Packages = append(p.Packages, "mcpshka/extra")
 			p.Shards = append(p.Shards, []string{"mcpshka/extra"})
 			var providers []Provider
-			var sites []*releaseSite
+			byName := map[string]*releaseSite{}
 			for n, name := range Sites {
-				site := &releaseSite{fakeSite: fakeSite{name: name, down: slices.Contains(tc.down, n)}, assigned: n}
+				site := &releaseSite{fakeSite: fakeSite{name: name, down: slices.Contains(tc.down, n)}, states: map[int]string{}}
 				if slices.Contains(tc.stuck, n) {
-					site.stateForShard = "INFRA_FAIL"
+					site.states[n] = "INFRA_FAIL"
 				}
-				sites = append(sites, site)
+				byName[name] = site
 				providers = append(providers, site)
 			}
 			day := time.Now()
 			r := Drive(context.Background(), p, providers, day, true)
 			for n, row := range r.Shards {
-				if slices.Contains(tc.down, n) || slices.Contains(tc.stuck, n) {
-					if row.Provider != "module" || row.State != "REQUIRED" || len(sites[n].started) != 0 {
-						t.Fatalf("shard %d: %+v, starts %v", n, row, sites[n].started)
+				want := tc.want[n]
+				if want == "module" {
+					if row.Provider != "module" || row.State != "REQUIRED" {
+						t.Fatalf("shard %d: %+v", n, row)
 					}
-					if slices.Contains(tc.stuck, n) && !slices.Equal(sites[n].stuck, []int{n}) {
-						t.Fatalf("shard %d not reported for cancellation and quarantine", n)
-					}
-				} else {
-					if row.Provider != sites[n].name || !slices.Equal(sites[n].started, []int{n}) {
-						t.Fatalf("shard %d: %+v, starts %v", n, row, sites[n].started)
-					}
-					sites[n].stateForShard = "PASS"
+					continue
+				}
+				if row.Provider != want || !slices.Contains(byName[want].started, n) {
+					t.Fatalf("shard %d: %+v, want %s (starts %v)", n, row, want, byName[want].started)
+				}
+				byName[want].states[n] = "PASS"
+			}
+			for n := range tc.stuck {
+				if site := byName[Sites[tc.stuck[n]]]; !slices.Equal(site.stuck, []int{tc.stuck[n]}) {
+					t.Fatalf("stuck shard not reported for cancellation and quarantine: %v", site.stuck)
 				}
 			}
 			r = Drive(context.Background(), p, providers, day.Add(24*time.Hour), false)
-			if r.State != "MODULE_REQUIRED" {
-				t.Fatalf("expected only local shards outstanding: %+v", r)
-			}
 			for n, row := range r.Shards {
-				missing := slices.Contains(tc.down, n) || slices.Contains(tc.stuck, n)
-				if missing != (row.Provider == "module") || !missing && row.State != "PASS" {
-					t.Fatalf("shard %d: %+v", n, row)
+				if tc.want[n] == "module" {
+					if row.Provider != "module" {
+						t.Fatalf("shard %d: %+v", n, row)
+					}
+				} else if row.Provider != tc.want[n] || row.State != "PASS" {
+					t.Fatalf("shard %d after rotation: %+v", n, row)
 				}
 			}
 		})
