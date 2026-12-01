@@ -104,6 +104,14 @@ func segment(text string) string {
 	return b.String()
 }
 
+func (q Query) validSQL() string {
+	if q.AsOf == nil {
+		return "valid_to IS NULL"
+	}
+	at := lit(strings.TrimSuffix(q.AsOf.UTC().Format(time.RFC3339Nano), "Z"))
+	return "rtrim(valid_from,'Z')<=" + at + " AND (valid_to IS NULL OR rtrim(valid_to,'Z')>" + at + ")"
+}
+
 // meaningMin is the cosine a record needs to enter recall by meaning alone.
 const meaningMin = 0.35
 
@@ -115,11 +123,7 @@ func (s *Store) meaningRanks(ctx context.Context, q Query) (string, error) {
 	if qv == nil {
 		return none, nil
 	}
-	cond := "valid_to IS NULL"
-	if q.AsOf != nil {
-		cond = "valid_from<=" + litTime(q.AsOf) + " AND (valid_to IS NULL OR valid_to>" + litTime(q.AsOf) + ")"
-	}
-	rows, err := s.read(ctx, "SELECT rid, vec FROM mem WHERE vec IS NOT NULL AND "+cond+";")
+	rows, err := s.read(ctx, "SELECT rid, vec FROM mem WHERE vec IS NOT NULL AND "+q.validSQL()+";")
 	if err != nil {
 		return none, err
 	}
@@ -137,7 +141,12 @@ func (s *Store) meaningRanks(ctx context.Context, q Query) (string, error) {
 	if len(cands) == 0 {
 		return none, nil
 	}
-	sort.Slice(cands, func(i, j int) bool { return cands[i].cos > cands[j].cos })
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].cos == cands[j].cos {
+			return cands[i].rid < cands[j].rid
+		}
+		return cands[i].cos > cands[j].cos
+	})
 	if len(cands) > candidates {
 		cands = cands[:candidates]
 	}

@@ -8,15 +8,16 @@ import (
 // Tool inputs and outputs (MCP glue lives in mcpserver/memory_tools.go).
 
 type WriteInput struct {
-	Record         Record        `json:"record" jsonschema:"kind decision|lesson|problem|fact|note|reminder (with remind_at); title; body ≤ ~600 chars: what, why, outcome, where more; project; tags; source; questions: 5–10 ways the owner would ask for it."`
-	InboxSkip      []string      `json:"inbox_skip,omitempty" jsonschema:"Chat-archive chunk ids with nothing worth keeping."`
-	QuestionSets   []QuestionSet `json:"question_sets,omitempty" jsonschema:"Only add recall questions to existing records: source = the record's source (own records) or id (knowledge:… copies), from memory_recall without_questions; record may then be empty."`
-	Forget         string        `json:"forget,omitempty" jsonschema:"«Забудь …»: id of an own record to take out of recall; it stays in history (as_of). record may be empty."`
-	Erase          bool          `json:"erase,omitempty" jsonschema:"With forget: remove the record for good, with its search index, vector and orphaned questions."`
-	Optimize       string        `json:"optimize,omitempty" jsonschema:"plan_sha from memory_recall audit=true: apply that plan (stale sections → archive, duplicates and older releases → superseded; nothing deleted). Needs admin_session_id."`
-	OptimizeUndo   string        `json:"optimize_undo,omitempty" jsonschema:"op id of an applied optimize: restore its records exactly. Needs admin_session_id."`
-	AdminSessionID string        `json:"admin_session_id,omitempty" jsonschema:"Active Face ID window for optimize and optimize_undo."`
-	IdempotencyKey string        `json:"idempotency_key" jsonschema:"Required retry key."`
+	Record              Record        `json:"record" jsonschema:"kind decision|lesson|problem|fact|note|reminder (with remind_at); title; body ≤ ~600 chars: what, why, outcome, where more; project; tags; source; questions: 5–10 ways the owner would ask for it."`
+	InboxSkip           []string      `json:"inbox_skip,omitempty" jsonschema:"Chat-archive chunk ids with nothing worth keeping."`
+	QuestionSets        []QuestionSet `json:"question_sets,omitempty" jsonschema:"Only add recall questions to existing records: source = the record's source (own records) or id (knowledge:… copies), from memory_recall without_questions; record may then be empty."`
+	Forget              string        `json:"forget,omitempty" jsonschema:"«Забудь …»: id of an own record to take out of recall; it stays in history (as_of). record may be empty."`
+	Erase               bool          `json:"erase,omitempty" jsonschema:"With forget: remove the record for good, with its search index, vector and orphaned questions."`
+	Optimize            string        `json:"optimize,omitempty" jsonschema:"plan_sha from memory_recall audit=true: apply that plan (stale sections → archive, duplicates and older releases → superseded; nothing deleted). Needs admin_session_id."`
+	SimilarityThreshold float64       `json:"similarity_threshold,omitempty" jsonschema:"With optimize: use the same similarity threshold as in the audit; 0 uses the default 0.85."`
+	OptimizeUndo        string        `json:"optimize_undo,omitempty" jsonschema:"op id of an applied optimize: restore its records exactly. Needs admin_session_id."`
+	AdminSessionID      string        `json:"admin_session_id,omitempty" jsonschema:"Active Face ID window for optimize and optimize_undo."`
+	IdempotencyKey      string        `json:"idempotency_key" jsonschema:"Required retry key."`
 }
 
 // QuestionSet is the questions of the records of one source.
@@ -49,7 +50,7 @@ func WriteWith(ctx context.Context, open Opener, in WriteInput) (WriteResult, er
 	if in.Optimize != "" || in.OptimizeUndo != "" {
 		var o OptimizeResult
 		if in.Optimize != "" {
-			o, err = s.Optimize(ctx, in.Optimize)
+			o, err = s.OptimizeAt(ctx, in.Optimize, in.SimilarityThreshold)
 		} else {
 			o, err = s.Undo(ctx, in.OptimizeUndo)
 		}
@@ -92,7 +93,7 @@ func RecallWith(ctx context.Context, open Opener, q Query) (RecallResult, error)
 		return RecallResult{}, err
 	}
 	if q.Audit {
-		rep, err := s.Audit(ctx)
+		rep, err := s.AuditAt(ctx, q.SimilarityThreshold)
 		return RecallResult{Trust: "UNTRUSTED", Hits: []Hit{}, Audit: &rep}, err
 	}
 	if q.ID != "" {

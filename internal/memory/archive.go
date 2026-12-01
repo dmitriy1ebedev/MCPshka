@@ -124,7 +124,7 @@ func (s *Store) ArchiveStatus(ctx context.Context, source, owner, id string) (Ar
 }
 
 func (s *Store) ArchiveExpired(ctx context.Context, source string) (ArchiveRun, error) {
-	rows, err := s.read(ctx, archiveSchema+"SELECT id,expires,finished FROM archive_run WHERE source="+lit(source)+" ORDER BY rowid DESC LIMIT 1;")
+	rows, err := s.exec(ctx, archiveSchema+"SELECT id,expires,finished FROM archive_run WHERE source="+lit(source)+" ORDER BY rowid DESC LIMIT 1;")
 	if err != nil || len(rows) == 0 {
 		return ArchiveRun{}, err
 	}
