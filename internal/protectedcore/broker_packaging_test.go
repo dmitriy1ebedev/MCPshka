@@ -28,6 +28,7 @@ func TestBrokerPackagingAllowsOnlyBoundedTrafficCapture(t *testing.T) {
 	for _, want := range []string{
 		"ProtectSystem=strict",
 		"ReadWritePaths=/var/lib/diag/traffic-runs",
+		"/var/lib/mcpshka-ci-scratch", // SCRATCH-RO: CI shards write here
 		"RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET",
 		"CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW",
 		"AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW",
@@ -53,6 +54,7 @@ func TestBrokerPackagingAllowsOnlyBoundedTrafficCapture(t *testing.T) {
 	installText := string(installer)
 	for _, want := range []string{
 		"TRAFFIC_RUNS_ROOT=\"/var/lib/diag/traffic-runs\"",
+		"rm -f /etc/systemd/system/mcpshka-broker.service.d/60-ci-scratch.conf",
 		"install -d -o root -g mcpshka -m 2770 \"$TRAFFIC_RUNS_ROOT\"",
 	} {
 		if !strings.Contains(installText, want) {

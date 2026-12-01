@@ -46,6 +46,7 @@ var Aliases = map[string]string{
 	"fs_find":                "find files search files найти файл поиск файлов",
 	"git_status":             "git status состояние гит",
 	"git_provider_push":      "git_push git push public mirror push mirror to GitVerse GitHub HTTPS опубликовать зеркало пуш гит",
+	"git_provider_clone":     "git clone clone repository from GitVerse GitHub MosHub onboard missing checkout склонировать репозиторий забрать проект с площадки",
 	"project_context":        "project context контекст проекта",
 	"phase_gate":             "phase gate verdict гейт фазы готовность закрыть этап roadmap",
 	"mcpshka_guide":          "guide help справка правила инструкция как работать индекс инструментов",
@@ -245,6 +246,7 @@ func Resolve(ctx context.Context, d Deps, in ToolResolveInput) (ToolResolveResul
 	if len(out.Candidates) > 0 {
 		out.EstimatedToolCalls = 1
 		out.CallVia = "If a candidate is missing from your tools/list, call tool_invoke(name, arguments); without tool_invoke, " + d.InvokeHint
+		out.NextCall = nextCall(out.Candidates[0])
 	}
 	return out, nil
 }

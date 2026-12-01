@@ -79,6 +79,8 @@ type ToolResolveResult struct {
 	Instructions       string                `json:"instructions,omitempty"`
 	// CallVia tells a client with a stale tools/list how to reach a candidate.
 	CallVia string `json:"call_via,omitempty"`
+	// NextCall is the ready call for the top candidate (MCP-307).
+	NextCall *NextCall `json:"next_call,omitempty"`
 }
 
 type CapabilityDenied struct {

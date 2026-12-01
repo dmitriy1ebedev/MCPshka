@@ -220,6 +220,13 @@ func (e Env) Worker(ctx context.Context, id string, restore bool) (map[string]an
 
 func errorClass(err error) string {
 	s := err.Error()
+	// MCP-313: rclone's shared Google client ran out of quota and retried
+	// for 15 min until systemd killed the worker; name it.
+	for _, k := range []string{"rateLimitExceeded", "Quota exceeded", "userRateLimitExceeded"} {
+		if strings.Contains(s, k) {
+			return "quota"
+		}
+	}
 	for _, k := range []string{"budget", "checksum", "mismatch", "rclone", "age", "sqlite3", "profile", "destination", "archive"} {
 		if strings.Contains(s, k) {
 			return k
@@ -245,6 +252,7 @@ func (e Env) work(ctx context.Context, id string, r map[string]any, restore bool
 	if err = os.MkdirAll(scratch, 0o700); err != nil {
 		return nil, err
 	}
+	sweepScratch(scratch, e.Now())
 	temp, err := os.MkdirTemp(scratch, id+"-")
 	if err != nil {
 		return nil, err
@@ -318,9 +326,30 @@ func (e Env) work(ctx context.Context, id string, r map[string]any, restore bool
 	return r, e.save(ctx, id, r)
 }
 
+// rcloneCallLimit bounds one rclone call: a quota refusal is retried by
+// rclone's pacer for as long as it is allowed to (MCP-313).
+var rcloneCallLimit = 5 * time.Minute
+
 func (e Env) rclone(ctx context.Context, p Profile, args ...string) ([]byte, error) {
-	base := []string{"--config", p.RcloneConfig, "--drive-root-folder-id", p.FolderID, "--contimeout", "15s", "--timeout", "120s", "--retries", "3", "--low-level-retries", "5"}
-	return e.Run(ctx, false, rcloneBin, append(append([]string{args[0]}, base...), args[1:]...)...)
+	ctx, cancel := context.WithTimeout(ctx, rcloneCallLimit)
+	defer cancel()
+	base := []string{"--config", p.RcloneConfig, "--drive-root-folder-id", p.FolderID, "--contimeout", "15s", "--timeout", "120s", "--retries", "2", "--low-level-retries", "3"}
+	out, err := e.Run(ctx, false, rcloneBin, append(append([]string{args[0]}, base...), args[1:]...)...)
+	if err != nil && ctx.Err() != nil {
+		err = fmt.Errorf("rclone %s over %s (Drive quota or network): %w", args[0], rcloneCallLimit, err)
+	}
+	return out, err
+}
+
+// sweepScratch removes work dirs a killed worker left behind (its deferred
+// RemoveAll never ran): two 106 MB dirs after 30.11 and 01.12.
+func sweepScratch(dir string, now time.Time) {
+	ents, _ := os.ReadDir(dir)
+	for _, ent := range ents {
+		if info, err := ent.Info(); err == nil && ent.IsDir() && now.Sub(info.ModTime()) > 2*time.Hour {
+			_ = os.RemoveAll(filepath.Join(dir, ent.Name()))
+		}
+	}
 }
 
 func fileSum(name string) (string, int64, error) {

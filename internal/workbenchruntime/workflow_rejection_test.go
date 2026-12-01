@@ -37,6 +37,13 @@ func TestDirtySealedWorkflowHasVerifiedNoEffect(t *testing.T) {
 	}
 	access := policy.Default()
 	access.AllowedWorkdirs = []string{root}
+	// MCP-315: untracked work is not in the sealed snapshot and does not block.
+	if _, err := WorkflowPlan(projectprofile.New(access), access, root, "fast"); failure.Details(err) != nil && failure.Details(err).Code == "WORKFLOW_INPUTS_UNCOMMITTED" {
+		t.Fatal("untracked work blocked a committed candidate", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module fixture\n\ngo 1.27\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	_, err := WorkflowPlan(projectprofile.New(access), access, root, "fast")
 	if !failure.IsNoEffect(err) {
 		t.Fatal("read-only preflight turned into ambiguous effect", err)

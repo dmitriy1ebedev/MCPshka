@@ -166,9 +166,11 @@ func gateEvidenceProblem(manager *jobs.Manager, root string, g CheckpointGate) s
 		if manager == nil {
 			return "job evidence cannot be read"
 		}
-		job, err := manager.Get(id)
+		job, err := manager.JobReceipt(id)
 		if err != nil {
-			return "evidence job " + id + " not found"
+			// MCP-296: a reaped job without a receipt is not evidence, and
+			// prose about it is not either; the way out is a fresh run.
+			return "EVIDENCE_UNAVAILABLE: evidence job " + id + " and its receipt are gone; accept again: project_test path=" + root + " on HEAD, then phase_checkpoint_record with job:<new id>"
 		}
 		if job.State != jobs.Done || job.ExitCode == nil || *job.ExitCode != 0 {
 			return "evidence job " + id + " is " + string(job.State) + ", not a success"

@@ -15,5 +15,5 @@ func importHint(path string, err error) error {
 		return err
 	}
 	name := filepath.Base(filepath.Clean(path))
-	return fmt.Errorf("%w; NOT_FOUND: to work on it import it: project_repo_preview path=/root/repos/%s source=%s (a /root/<name> directory is moved in; omit for an empty repo) → project_repo_adopt (Face ID)", err, name, path)
+	return fmt.Errorf("%w; NOT_FOUND: to work on it import it: project_repo_preview path=/root/repos/%s source=%s (a /root/<name> directory is moved in; omit for an empty repo) → project_repo_adopt (Face ID); a project that lives only on GitHub/GitVerse/MosHub: adopt the empty directory, then git_provider_clone provider=… owner=… repo=%s path=/root/repos/%s (MCP-305)", err, name, path, name, name)
 }

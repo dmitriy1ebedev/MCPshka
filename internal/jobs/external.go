@@ -248,6 +248,16 @@ func validExternal(b *ExternalBinding) bool {
 	return b != nil && b.Runtime != "" && len(b.Runtime) <= 128 && len(b.Binding) > 0 && len(b.Binding) <= MaxReadLimit && json.Valid(b.Binding)
 }
 
+// projectWorkflowCommand is workbenchruntime.WorkflowCommand: project_run of
+// a named profile workflow (browser, lint, …) in the sealed executor.
+const projectWorkflowCommand = "mcpshka-project-workflow"
+
+// partialWorkflow is a sealed run of one named workflow other than the full
+// test. MCP-298: a passing browser smoke was cited as the full sealed_test.
+func partialWorkflow(j *Job) bool {
+	return j.Command == projectWorkflowCommand && (len(j.Args) == 0 || j.Args[0] != "test")
+}
+
 // SealedTestEvidence returns the newest externally sealed job whose binding
 // names exactly root and commit, so gates can cite a committed test result.
 func (m *Manager) SealedTestEvidence(root, commit string) (Snapshot, bool) {
@@ -255,7 +265,7 @@ func (m *Manager) SealedTestEvidence(root, commit string) (Snapshot, bool) {
 	defer m.mu.RUnlock()
 	var best *Job
 	for _, j := range m.jobs {
-		if j.External == nil || j.Workdir != root {
+		if j.External == nil || j.Workdir != root || partialWorkflow(j) {
 			continue
 		}
 		var b struct {
@@ -287,7 +297,7 @@ func (m *Manager) LastSealedSuccess(root string) (time.Duration, bool) {
 	defer m.mu.RUnlock()
 	var best *Job
 	for _, j := range m.jobs {
-		if j.External == nil || j.Workdir != root || j.State != Done || j.FinishedAt.IsZero() {
+		if j.External == nil || j.Workdir != root || j.State != Done || j.FinishedAt.IsZero() || partialWorkflow(j) {
 			continue
 		}
 		var b struct {

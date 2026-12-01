@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/notify"
 	"mcpshka/internal/ownerweb"
 	"mcpshka/internal/statestore"
@@ -115,7 +116,12 @@ type AdminSessionBeginResult struct {
 func Owner(ctx context.Context) (string, error) {
 	identity, ok := authn.IdentityFromContext(ctx)
 	if !ok || identity.ID == "" || identity.ID == "local-stdio" {
-		return "", errors.New("authenticated administrative owner required")
+		// MCP-314: a ChatGPT session driving the host CLI (RDC, mcpshka
+		// tool-invoke) got this bare refusal and a diagnose loop instead.
+		e := failure.Rejected("OWNER_ROUTE_REQUIRED", "adminops.Owner",
+			"authenticated administrative owner required: Face ID starts only from the owner's connected chat (the MCPshka connector), not from a host CLI/RDC call; run admin_session_prepare there. A dead chat's project lease frees itself after 6 h (its files stay).", nil)
+		e.NextSafeAction = failure.Action{Tool: "admin_session_prepare", Arguments: map[string]any{}}
+		return "", e
 	}
 	return identity.ID, nil
 }

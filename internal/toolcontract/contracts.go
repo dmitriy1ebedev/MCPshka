@@ -88,6 +88,7 @@ var Contracts = map[string]mutationContract{
 	"forge_ci":                          contract("job_status", "job_cancel", "idempotency_key"),
 	"git_provider_change":               replayable(contract("git_provider_query", "git_provider_query", "idempotency_key")),
 	"git_provider_push":                 contract("job_status", "job_cancel", "idempotency_key"),
+	"git_provider_clone":                contract("job_status", "job_cancel", "idempotency_key"),
 	"integration_worker_launch":         contract("integration_approval_status", "integration_worker_status", "idempotency_key"),
 	"integration_worker_fence":          contract("integration_worker_status", "integration_worker_status", "idempotency_key"),
 	"integration_worker_recover":        contract("integration_worker_status", "integration_worker_status", "idempotency_key"),

@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -54,5 +55,32 @@ func TestAutoReleaseNotesEmptyStore(t *testing.T) {
 	var s *Service
 	if notes := s.AutoReleaseNotes(time.Now()); len(notes) != 0 {
 		t.Fatalf("nil service released: %v", notes)
+	}
+}
+
+// MCP-314: a dead chat's uncommitted work keeps its lease only for
+// AutoStaleKeepWorkAfter; then the lease goes and the work stays in place.
+func TestAutoReleaseDeadHolderLeavesWorkAfterKeepPeriod(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("stale release is a root operator action")
+	}
+	s, root := heartbeatSQLiteService(t)
+	if _, err := s.AcquireTracked(root, "chat-apple-health", strings.Repeat("c", 32)); err != nil {
+		t.Fatal(err)
+	}
+	dirty := func(string) string { return reasonDirty }
+	early := s.AutoReleaseStale(time.Now().Add(RemoteHolderQuiet+time.Hour), dirty)
+	if len(early.Released) != 0 || early.Kept[root] != reasonDirty {
+		t.Fatal("dirty lease of a recently dead holder released", early)
+	}
+	if other := s.AutoReleaseStale(time.Now().Add(AutoStaleKeepWorkAfter+time.Hour), func(string) string { return "worktree status unreadable" }); len(other.Released) != 0 {
+		t.Fatal("unreadable tree released", other)
+	}
+	late := s.AutoReleaseStale(time.Now().Add(AutoStaleKeepWorkAfter+time.Hour), dirty)
+	if len(late.Released) != 1 || late.Released[0] != root || !strings.Contains(late.WorkLeft[root], "left in place") {
+		t.Fatal("dead holder kept the lease past the keep period", late)
+	}
+	if st, _ := s.Status(root); st.Held {
+		t.Fatal("lease still held")
 	}
 }

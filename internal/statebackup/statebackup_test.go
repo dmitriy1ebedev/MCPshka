@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -149,5 +150,27 @@ func TestDue(t *testing.T) {
 		if Due(c.now, c.last) != c.want {
 			t.Fatal(c)
 		}
+	}
+}
+
+func TestQuotaRefusalAndKilledWorkerLeftovers(t *testing.T) {
+	if c := errorClass(errors.New("googleapi: Error 403: Quota exceeded for quota metric 'Queries', rateLimitExceeded")); c != "quota" {
+		t.Fatal("quota refusal classed", c)
+	}
+	dir := t.TempDir()
+	old, fresh := filepath.Join(dir, "a-1"), filepath.Join(dir, "b-2")
+	for _, d := range []string{old, fresh} {
+		if err := os.MkdirAll(filepath.Join(d, "snapshot"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	_ = os.Chtimes(old, now.Add(-3*time.Hour), now.Add(-3*time.Hour))
+	sweepScratch(dir, now)
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatal("killed worker's dir kept")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatal("running worker's dir removed")
 	}
 }

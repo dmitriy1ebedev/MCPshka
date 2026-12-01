@@ -31,9 +31,12 @@ func WorkflowPlan(profiles *projectprofile.Service, access *policy.Policy, path,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	dirty, err := safeGit(ctx, plan.Root, "status", "--porcelain=v1", "--untracked-files=normal")
+	// MCP-315: the sealed run reads the commit's Git objects, so untracked
+	// files (another chat's preserved work) cannot be inputs; only changes
+	// to tracked files mean HEAD is not what the caller meant to test.
+	dirty, err := trackedDirty(ctx, plan.Root)
 	if err != nil || dirty != "" {
-		rejected := failure.Rejected("WORKFLOW_INPUTS_UNCOMMITTED", "workbenchruntime.WorkflowPlan", "Commit exact workflow inputs before sealed execution.", err)
+		rejected := failure.Rejected("WORKFLOW_INPUTS_UNCOMMITTED", "workbenchruntime.WorkflowPlan", "Commit exact workflow inputs before sealed execution: tracked files differ from HEAD (untracked files are ignored, they are not in the sealed snapshot).", err)
 		rejected.NextSafeAction = failure.Action{Tool: "project_context", Arguments: map[string]any{"path": plan.Root}}
 		return plan, rejected
 	}

@@ -258,6 +258,14 @@ func (b *cappedBuffer) Write(v []byte) (int, error) {
 	}
 	return b.Buffer.Write(v)
 }
+
+// trackedDirty lists tracked changes only: the sealed snapshot is built from
+// the commit's Git objects, so untracked files (another chat's preserved
+// work) are never inputs and must not block a run (MCP-315).
+func trackedDirty(ctx context.Context, root string) (string, error) {
+	return safeGit(ctx, root, "status", "--porcelain=v1", "--untracked-files=no")
+}
+
 func safeGit(ctx context.Context, root string, args ...string) (string, error) {
 	fixed := []string{"--no-replace-objects", "--no-lazy-fetch", "-c", "safe.directory=" + root, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-C", root}
 	c := exec.CommandContext(ctx, "/usr/bin/git", append(fixed, args...)...)
@@ -299,7 +307,7 @@ func (r *Runtime) Plan(id, command string, args []string, root string, opts jobs
 	if err != nil || top != root {
 		return nil, errors.New("canonical Git root required")
 	}
-	dirty, err := safeGit(ctx, root, "status", "--porcelain=v1", "--untracked-files=normal")
+	dirty, err := trackedDirty(ctx, root)
 	if err != nil || dirty != "" {
 		return nil, dirtyTree(root, err)
 	}

@@ -81,16 +81,21 @@ func main() {
 			log.Fatal("release artifact result unavailable; reconcile original job")
 		}
 	case "git-provider":
-		if len(os.Args) != 7 || os.Args[2] != "push" {
-			log.Fatal("git-provider expects push PROVIDER OWNER REPO ABSOLUTE_PROJECT_PATH")
+		if len(os.Args) != 7 || (os.Args[2] != "push" && os.Args[2] != "clone") {
+			log.Fatal("git-provider expects push|clone PROVIDER OWNER REPO ABSOLUTE_PROJECT_PATH")
 		}
 		client, err := gitprovider.New(gitprovider.Site(os.Args[3]))
 		if err != nil {
 			log.Fatal(err)
 		}
-		result, err := client.Push(ctx, os.Args[6], os.Args[4], os.Args[5])
+		var result any
+		if os.Args[2] == "clone" {
+			result, err = client.Clone(ctx, os.Args[6], os.Args[4], os.Args[5])
+		} else {
+			result, err = client.Push(ctx, os.Args[6], os.Args[4], os.Args[5])
+		}
 		if err != nil {
-			log.Fatal("git-provider push HOLD: ", err)
+			log.Fatal("git-provider ", os.Args[2], " HOLD: ", err)
 		}
 		if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
 			log.Fatal("git-provider result unavailable; reconcile remote head")

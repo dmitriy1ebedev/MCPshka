@@ -95,3 +95,12 @@ func TestWakeReportCarriesBoundedProbeDetail(t *testing.T) {
 		t.Fatalf("detail without a cause: %s", out)
 	}
 }
+
+func TestGigaIDEWakeNamesWhyTheSpaceStayedDown(t *testing.T) {
+	out, code, _ := wakeGigaIDE(context.Background(), "https://gigaide.example/workspace", func(context.Context, browser.Spec) browser.Result {
+		return browser.Result{State: "failed", FailureStage: "timeout", FinalURL: "https://ide.example/space/secret-id", Title: "Workspace is starting"}
+	})
+	if code == 0 || !strings.Contains(string(out), "stage=timeout host=ide.example title=Workspace is starting") || strings.Contains(string(out), "secret-id") {
+		t.Fatal(string(out), code)
+	}
+}

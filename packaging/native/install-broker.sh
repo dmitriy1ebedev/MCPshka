@@ -148,6 +148,8 @@ mv -f "$config_tmp" "$BROKER_CONFIG"
 
 install -o root -g root -m 0644 "$UNIT_SOURCE" "$unit_tmp"
 mv -f "$unit_tmp" "$UNIT_TARGET"
+# SCRATCH-RO: the unit now lists the CI scratch itself; drop the 01.12 stopgap.
+rm -f /etc/systemd/system/mcpshka-broker.service.d/60-ci-scratch.conf
 systemctl daemon-reload
 "$BROKER_TARGET" home-priority --startup
 systemctl enable mcpshka-broker.service >/dev/null
