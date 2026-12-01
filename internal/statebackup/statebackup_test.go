@@ -1,10 +1,10 @@
 package statebackup
 
 import (
-	"errors"
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
