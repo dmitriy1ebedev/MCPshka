@@ -108,7 +108,11 @@ func atoi(s string) int {
 func Command(ctx context.Context, agent, dir, prompt, report string) (*exec.Cmd, error) {
 	switch agent {
 	case Codex:
-		return exec.CommandContext(ctx, "codex", "exec", "-s", "danger-full-access", "-c", "model_reasoning_effort=medium", "-C", dir, "-o", report, prompt), nil
+		effort, _ := ctx.Value(effortKey{}).(string)
+		if effort == "" {
+			effort = defaultEffort
+		}
+		return exec.CommandContext(ctx, "codex", "exec", "-s", "danger-full-access", "-c", "model_reasoning_effort="+effort, "-C", dir, "-o", report, prompt), nil
 	case Claude:
 		cmd := exec.CommandContext(ctx, "claude", "-p", prompt, "--permission-mode", "auto", "--allowedTools", "mcp__mcpshka", "--output-format", "text")
 		cmd.Dir = dir

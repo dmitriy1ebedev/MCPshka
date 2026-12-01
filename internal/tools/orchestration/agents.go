@@ -20,13 +20,14 @@ import (
 )
 
 type AgentTaskInput struct {
-	SessionID      string `json:"admin_session_id" jsonschema:"Active Face ID window."`
-	Agent          string `json:"agent" jsonschema:"codex or claude — the agent that should do the work."`
-	Path           string `json:"path" jsonschema:"Repository the agent works in: /root/repos/<name>, or its worktree /root/repos/wt/<name> (the task leases and writes only that worktree; consent for the repository covers it)."`
-	Prompt         string `json:"prompt,omitempty" jsonschema:"Self-contained task (up to 64 KiB): goal, files, acceptance; the agent starts with no prior context. With resume_of: optional addition."`
-	Worktree       bool   `json:"worktree,omitempty" jsonschema:"true: the task gets its own worktree /root/repos/wt/<repo>-agent-<id> on branch agent/<id> from HEAD and writes only there; the main checkout stays free. Path must be the repository."`
-	ResumeOf       string `json:"resume_of,omitempty" jsonschema:"Id of an interrupted, failed, unknown (own unit is probed first) or unscheduled quota task (agent_task_status) to continue: its prompt is reused with an instruction to finish the uncommitted work."`
-	IdempotencyKey string `json:"idempotency_key" jsonschema:"Required retry key."`
+	SessionID      string  `json:"admin_session_id" jsonschema:"Active Face ID window."`
+	Agent          string  `json:"agent" jsonschema:"codex or claude — the agent that should do the work."`
+	Effort         *string `json:"effort,omitempty" jsonschema:"Codex reasoning effort: low, medium (default), or high."`
+	Path           string  `json:"path" jsonschema:"Repository the agent works in: /root/repos/<name>, or its worktree /root/repos/wt/<name> (the task leases and writes only that worktree; consent for the repository covers it)."`
+	Prompt         string  `json:"prompt,omitempty" jsonschema:"Self-contained task (up to 64 KiB): goal, files, acceptance; the agent starts with no prior context. With resume_of: optional addition."`
+	Worktree       bool    `json:"worktree,omitempty" jsonschema:"true: the task gets its own worktree /root/repos/wt/<repo>-agent-<id> on branch agent/<id> from HEAD and writes only there; the main checkout stays free. Path must be the repository."`
+	ResumeOf       string  `json:"resume_of,omitempty" jsonschema:"Id of an interrupted, failed, unknown (own unit is probed first) or unscheduled quota task (agent_task_status) to continue: its prompt is reused with an instruction to finish the uncommitted work."`
+	IdempotencyKey string  `json:"idempotency_key" jsonschema:"Required retry key."`
 }
 
 type AgentTaskCancelInput struct {
@@ -61,6 +62,13 @@ func RegisterAgents(add func(tooldef.Def), d AgentDeps, managers ...*jobs.Manage
 		}
 		if in.Agent != agents.Codex && in.Agent != agents.Claude {
 			return nil, nil, errors.New("agent must be codex or claude")
+		}
+		selection := in.Agent
+		if in.Effort != nil {
+			selection += ":" + *in.Effort
+			if agents.ParseTaskAgent(selection).Name == "" {
+				return nil, nil, errors.New("effort is for Codex and must be low, medium or high")
+			}
 		}
 		out, err := idempotency.Run(d.Store, in.IdempotencyKey, "agent_task", in, func() (map[string]any, error) {
 			prompt := in.Prompt
@@ -133,7 +141,7 @@ func RegisterAgents(add func(tooldef.Def), d AgentDeps, managers ...*jobs.Manage
 			if err != nil {
 				return nil, errors.Join(err, agents.AbortPreparation(context.WithoutCancel(ctx), in.Path, id, in.Worktree))
 			}
-			args := append([]string{"agent-task", in.SessionID, owner, id, in.Agent}, scope...)
+			args := append([]string{"agent-task", in.SessionID, owner, id, selection}, scope...)
 			if in.ResumeOf != "" {
 				args = append(args, "resume-of="+in.ResumeOf)
 			}
@@ -145,7 +153,7 @@ func RegisterAgents(add func(tooldef.Def), d AgentDeps, managers ...*jobs.Manage
 	}))
 	add(tooldef.New(&mcp.Tool{
 		Name:        "agent_task_status",
-		Description: "State of a delegated agent task: QUEUED (reason and position in the host heavy-task queue), running, done, failed, quota (with reset time) unknown (reconcile its unit before any resume) or interrupted (killed by a host reboot; next_action says how to resume), plus the output tail.",
+		Description: "State of a delegated agent task: QUEUED (reason and position in the host heavy-task queue), running, done, failed, quota (with reset time) unknown (reconcile its unit before any resume) or interrupted (killed by a host reboot; next_action says how to resume), plus the output tail and cumulative Codex token usage when available.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in AgentTaskStatusInput) (*mcp.CallToolResult, agents.Task, error) {
 		t, err := d.TaskRead(in.ID)
@@ -162,7 +170,8 @@ func RegisterAgents(add func(tooldef.Def), d AgentDeps, managers ...*jobs.Manage
 			}
 			t = agents.VerifyCompletion(t, git, proof)
 		}
-		return nil, agents.WithProvider(agents.MarkInterrupted(t, d.BootTime()), time.Now().UTC()), err
+		t = agents.WithProvider(agents.MarkInterrupted(t, d.BootTime()), time.Now().UTC())
+		return nil, agents.WithTokenUsage(t), err
 	}))
 	add(tooldef.New(&mcp.Tool{
 		Name:        "agent_task_list",

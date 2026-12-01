@@ -288,7 +288,7 @@ func main() {
 		runRoadmap(os.Args[2:])
 	case "agent-task":
 		if len(os.Args) != 5 && len(os.Args) != 6 {
-			fmt.Fprintln(os.Stderr, "usage: mcpshka agent-task <id> <codex|claude> <repo | worktree repo>")
+			fmt.Fprintln(os.Stderr, "usage: mcpshka agent-task <id> <codex[:low|medium|high]|claude> <repo | worktree repo>")
 			os.Exit(2)
 		}
 		// The broker checked consent for the named repository without seeing

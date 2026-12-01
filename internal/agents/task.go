@@ -46,6 +46,7 @@ type Task struct {
 	NextAction string               `json:"next_action,omitempty"`
 	Journal    *Journal             `json:"journal,omitempty"`
 	Lease      *TaskLeaseCheckpoint `json:"lease,omitempty"`
+	TokenUsage *TokenUsage          `json:"token_usage,omitempty"`
 }
 
 // MarkInterrupted turns a task the host reboot killed into state

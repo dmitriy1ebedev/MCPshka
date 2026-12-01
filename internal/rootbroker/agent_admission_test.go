@@ -73,6 +73,8 @@ func TestAgentAdmissionUsesRootPinnedOwnerScope(t *testing.T) {
 		{"other_project", "/root/repos/diag", "codex", false},
 		{"sibling_scope", "/root/repos/mcpshka-forge", "codex", false},
 		{"own_worktree", "/root/repos/wt/mcpshka-codex /root/repos/mcpshka", "codex", true},
+		{"own_worktree_with_effort", "/root/repos/wt/mcpshka-codex /root/repos/mcpshka", "codex:low", true},
+		{"unsupported_effort", "/root/repos/wt/mcpshka-codex /root/repos/mcpshka", "codex:xhigh", false},
 		{"other_worktree", "/root/repos/wt/diag-codex /root/repos/diag", "codex", false},
 		{"worktree_as_repo", "/root/repos/wt/x /root/repos/wt/y", "codex", false},
 	} {

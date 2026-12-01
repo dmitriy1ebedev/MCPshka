@@ -119,7 +119,7 @@ func runRoadmapRun(ctx context.Context, args []string) ([]byte, error) {
 // runner refuses unless the worktree really belongs to it.
 func validateAgentTask(args []string) error {
 	if (len(args) != 6 && len(args) != 7) || args[0] != "agent-task" || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" ||
-		!agents.ValidTaskID(args[3]) || (args[4] != agents.Codex && args[4] != agents.Claude) {
+		!agents.ValidTaskID(args[3]) || agents.ParseTaskAgent(args[4]).Name == "" {
 		return errors.New("agent-task requires session, owner, task id, codex|claude and an immediate repository or its /root/repos/wt worktree")
 	}
 	repo := agentTaskRepo(args)
