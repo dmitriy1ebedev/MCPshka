@@ -67,7 +67,7 @@ func dispatchRunner(ctx context.Context, site string, hub *runnerhub.Hub,
 func wakeReport(site, state, reason string, detail ...string) ([]byte, int, error) {
 	report := map[string]string{"schema": "mcpshka.runner-wake/v1", "site": site, "state": state, "reason": reason}
 	if len(detail) > 0 && detail[0] != "" {
-		report["detail"] = wakeDetail(detail[0])
+		report["detail"] = wakeFailureDetail(detail[0])
 	}
 	out, err := json.Marshal(report)
 	code := 2
@@ -77,9 +77,9 @@ func wakeReport(site, state, reason string, detail ...string) ([]byte, int, erro
 	return out, code, err
 }
 
-// wakeDetail keeps one bounded line of a probe error. Provider errors carry
+// wakeFailureDetail keeps one bounded line of a probe error. Provider errors carry
 // HTTP status and route, never the token (it travels in a header).
-func wakeDetail(s string) string {
+func wakeFailureDetail(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	if r := []rune(s); len(r) > 200 {
 		s = string(r[:200]) + "…"
