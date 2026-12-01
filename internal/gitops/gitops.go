@@ -204,15 +204,27 @@ func (s *Service) IsAncestor(path, commit string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	_, stderr, _, _, err := runBounded(root, 3*time.Second, 128, "git", "merge-base", "--is-ancestor", commit, "HEAD")
-	if err == nil {
-		return true, nil
+	// Only exit 1 means "not an ancestor". A slow disk (MCP-299: IO wait
+	// 24-46 %, git in D state) gets one longer try, then an error the gate
+	// reports as UNKNOWN, never as a false history mismatch.
+	for _, budget := range []time.Duration{3 * time.Second, 20 * time.Second} {
+		var stderr []byte
+		_, stderr, _, _, err = runBounded(root, budget, 128, "git", "merge-base", "--is-ancestor", commit, "HEAD")
+		if err == nil {
+			return true, nil
+		}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			// 1: not an ancestor; 128 "not a valid commit": the object is
+			// gone from this repository, which is a history mismatch too.
+			if exit.ExitCode() == 1 || exit.ExitCode() == 128 && bytes.Contains(bytes.ToLower(stderr), []byte("not a valid commit")) {
+				return false, nil
+			}
+			return false, commandError("git ancestry", err, stderr)
+		}
+		err = commandError("git ancestry", err, stderr)
 	}
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 1 {
-		return false, nil
-	}
-	return false, commandError("git ancestry", err, stderr)
+	return false, err
 }
 
 func (s *Service) Tree(path string) (string, error) {
