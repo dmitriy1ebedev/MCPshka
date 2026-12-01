@@ -62,3 +62,11 @@ func TestValidAffectedPackages(t *testing.T) {
 		}
 	}
 }
+
+func TestSelectAffectedDepthStopsAtDirectImporters(t *testing.T) {
+	got, ok := SelectAffectedDepth(affectedGraph(), []string{"internal/a/x.go"}, 1)
+	want := []string{"./internal/a", "./internal/archlint", "./internal/b"}
+	if !ok || !slices.Equal(got, want) {
+		t.Fatalf("%v %v", got, ok)
+	}
+}

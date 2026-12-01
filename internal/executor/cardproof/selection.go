@@ -22,7 +22,7 @@ func GatePackages(ctx context.Context, git cardcandidate.GitRead, repo, commit s
 	if _, err := cardcandidate.VerifyCandidate(git, strings.TrimSpace(string(main)), commit); err != nil {
 		return nil, true, err
 	}
-	pkgs, err := distributedci.Affected(ctx, repo, c.Code, c.Base)
+	pkgs, err := distributedci.CardAffected(ctx, repo, c.Code, c.Base)
 	if err == nil && !slices.Contains(pkgs, "./internal/archlint") {
 		err = failure.ErrHold
 	}

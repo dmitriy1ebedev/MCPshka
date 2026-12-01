@@ -249,8 +249,14 @@ func (w *Watcher) testCard(ctx context.Context, it *Item, now time.Time) {
 	it.move(now, "CARD_BUMP", "affected tests and archlint passed")
 }
 
+// cardTestTimeout grows with the selection: 7 min for a small card, a
+// minute per package beyond seven, at most 20 min.
+func cardTestTimeout(packages int) int {
+	return min(1200, 420+60*max(0, packages-7))
+}
+
 func (w *Watcher) startCardTests(ctx context.Context, it *Item, now time.Time, local bool) {
-	packages, err := distributedci.Affected(ctx, Repo, it.Code, it.Base)
+	packages, err := distributedci.CardAffected(ctx, Repo, it.Code, it.Base)
 	if err == nil && len(packages) == 0 {
 		err = errors.New("affected selection requires the full suite; use the release train")
 	}
@@ -274,7 +280,7 @@ func (w *Watcher) startCardTests(ctx context.Context, it *Item, now time.Time, l
 	if local {
 		key += ":resumed-h96"
 	}
-	out, err := w.invoke(offbox.WithCardTest(ctx, it.cardPath()), it, "project_test", map[string]any{"path": it.cardPath(), "packages": packages, "timeout_seconds": 420, "local": local, "idempotency_key": key})
+	out, err := w.invoke(offbox.WithCardTest(ctx, it.cardPath()), it, "project_test", map[string]any{"path": it.cardPath(), "packages": packages, "timeout_seconds": cardTestTimeout(len(packages)), "local": local, "idempotency_key": key})
 	if err == nil {
 		if id := str(out, "job", "id"); id != "" {
 			it.CardJob = id
