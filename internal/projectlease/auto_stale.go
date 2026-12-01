@@ -17,10 +17,24 @@ import (
 // of a dead holder and a clean merged worktree is what makes it safe).
 const AutoStaleAfter = 30 * time.Minute
 
+// AutoStaleKeepWorkAfter: a proven-dead holder that left uncommitted or
+// unmerged work loses its lease too once silent this long. Releasing touches
+// no file; the work stays in the tree for the next holder (MCP-314: a dead
+// ChatGPT chat held apple-health-shortcuts for four days over three
+// untracked files, and only a Face ID could free it).
+const AutoStaleKeepWorkAfter = 6 * time.Hour
+
+const (
+	reasonDirty    = "worktree has uncommitted changes"
+	reasonUnmerged = "HEAD is not in main yet"
+)
+
 // AutoStaleResult is one maintenance pass: released scopes and, for the rest,
 // why each was kept (shown in the brief, with the Face ID tools as the way out).
 type AutoStaleResult struct {
 	Released []string          `json:"released,omitempty"`
+	// WorkLeft names released scopes whose work was left in the tree.
+	WorkLeft map[string]string `json:"work_left,omitempty"`
 	Kept     map[string]string `json:"kept,omitempty"`
 }
 
@@ -30,7 +44,7 @@ type AutoStaleResult struct {
 // and lost(path) is empty — the worktree is clean and its HEAD is in main.
 // Everything else stays for project_lease_admin_stale_preview.
 func (s *Service) AutoReleaseStale(now time.Time, lost func(path string) string) AutoStaleResult {
-	out := AutoStaleResult{Kept: map[string]string{}}
+	out := AutoStaleResult{Kept: map[string]string{}, WorkLeft: map[string]string{}}
 	if s == nil || s.database == nil {
 		return out
 	}
@@ -57,17 +71,23 @@ func (s *Service) AutoReleaseStale(now time.Time, lost func(path string) string)
 			continue
 		}
 		plan, err := s.PreviewStaleRelease(r.ProjectRoot, now)
-		switch {
-		case err != nil:
+		if err != nil {
 			out.Kept[r.ProjectRoot] = err.Error()
-		default:
-			if why := lost(r.ProjectRoot); why != "" {
-				out.Kept[r.ProjectRoot] = why
-			} else if _, err := s.ReleaseStale(plan, now); err != nil {
-				out.Kept[r.ProjectRoot] = err.Error()
-			} else {
-				out.Released = append(out.Released, r.ProjectRoot)
-			}
+			continue
+		}
+		why := lost(r.ProjectRoot)
+		workOnly := why == reasonDirty || why == reasonUnmerged
+		if why != "" && !(workOnly && now.Sub(last) >= AutoStaleKeepWorkAfter) {
+			out.Kept[r.ProjectRoot] = why
+			continue
+		}
+		if _, err := s.ReleaseStale(plan, now); err != nil {
+			out.Kept[r.ProjectRoot] = err.Error()
+			continue
+		}
+		out.Released = append(out.Released, r.ProjectRoot)
+		if why != "" {
+			out.WorkLeft[r.ProjectRoot] = why + "; left in place"
 		}
 	}
 	return out
@@ -78,8 +98,13 @@ func (s *Service) AutoReleaseStale(now time.Time, lost func(path string) string)
 // hours): it frees what has nothing to lose, so TidyMerged can remove them.
 func (s *Service) AutoReleaseNotes(now time.Time) []string {
 	var notes []string
-	for _, path := range s.AutoReleaseStale(now, NothingToLose).Released {
-		notes = append(notes, "stale lease released: "+path)
+	res := s.AutoReleaseStale(now, NothingToLose)
+	for _, path := range res.Released {
+		note := "stale lease released: " + path
+		if left := res.WorkLeft[path]; left != "" {
+			note += " (" + left + ")"
+		}
+		notes = append(notes, note)
 	}
 	return notes
 }
@@ -112,10 +137,10 @@ func NothingToLose(path string) string {
 	if st, err := git("status", "--porcelain", "--untracked-files=normal"); err != nil {
 		return "worktree status unreadable"
 	} else if strings.TrimSpace(string(st)) != "" {
-		return "worktree has uncommitted changes"
+		return reasonDirty
 	}
 	if _, err := git("merge-base", "--is-ancestor", "HEAD", "main"); err != nil {
-		return "HEAD is not in main yet"
+		return reasonUnmerged
 	}
 	return ""
 }
