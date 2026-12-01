@@ -27,7 +27,9 @@ SERVICES = ("mcpshka-broker.service", "mcpshka.service", "mcpshka-tunnel.service
 # Release-owned drop-in only: never replace the owner's broker.json or
 # other systemd overrides. Existing bytes are journalled for exact rollback.
 BROKER_RESOURCES = Path("/etc/systemd/system/mcpshka-broker.service.d/90-mcpshka-release-resources.conf")
-BROKER_RESOURCE_TEXT = b"[Service]\nCPUQuota=100%\nCPUWeight=400\nIOWeight=400\nTasksMax=96\n"
+# ReadWritePaths: the CI scratch of root preparation units (SCRATCH-RO,
+# 01.12: a release never rewrote the source unit, so it stayed missing).
+BROKER_RESOURCE_TEXT = b"[Service]\nCPUQuota=100%\nCPUWeight=400\nIOWeight=400\nTasksMax=96\nReadWritePaths=-/var/lib/mcpshka-ci-scratch\n"
 BROKER_RESOURCE_SHOW = {"CPUQuotaPerSecUSec": "1s", "CPUWeight": "400", "IOWeight": "400", "TasksMax": "96"}
 
 ROOT = Path("/var/lib/mcpshka-executor")
