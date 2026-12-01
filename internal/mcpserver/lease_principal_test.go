@@ -7,6 +7,17 @@ import (
 	"mcpshka/internal/authn"
 )
 
+func TestCardReceiptsCannotCrossAuthenticatedPrincipals(t *testing.T) {
+	a := authn.WithIdentity(context.Background(), authn.Identity{ID: "owner-a"})
+	b := authn.WithIdentity(context.Background(), authn.Identity{ID: "owner-b"})
+	for _, name := range []string{"card_flag", "release_apply"} {
+		input := map[string]any{"action": "rollback"}
+		if mutationReceiptKey(a, name, "same-known-key", input) == mutationReceiptKey(b, name, "same-known-key", input) {
+			t.Error("card receipt can cross authenticated principal", name)
+		}
+	}
+}
+
 func TestLeaseReceiptsCannotCrossAuthenticatedPrincipals(t *testing.T) {
 	a := authn.WithIdentity(context.Background(), authn.Identity{ID: "owner-a", Role: "operator", Scopes: []string{"*"}})
 	b := authn.WithIdentity(context.Background(), authn.Identity{ID: "owner-b", Role: "operator", Scopes: []string{"*"}})

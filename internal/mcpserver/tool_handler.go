@@ -11,6 +11,7 @@ import (
 	"mcpshka/internal/audit"
 	"mcpshka/internal/authn"
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/cardflag"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/toolcontract"
@@ -82,7 +83,7 @@ func (r *toolRegistry) install(d tooldef.Def) {
 			if err = authorizeTool(ctx, tool); err != nil {
 				return nil, err
 			}
-			result, out, err := d.Handler(ctx, nil, in)
+			result, out, err := d.Handler(cardflag.WithStore(ctx, r.cardFlags), nil, in)
 			if err == nil && result != nil && result.IsError {
 				err = fmt.Errorf("%s probe reported an MCP error: %s", tool.Name, mcpErrorText(result))
 			}
@@ -94,7 +95,7 @@ func (r *toolRegistry) install(d tooldef.Def) {
 	}
 	wrapped := func(ctx context.Context, req *mcp.CallToolRequest, in any) (*mcp.CallToolResult, any, error) {
 		zero := d.Zero
-		ctx = invocationContext(ctx, req)
+		ctx = cardflag.WithStore(invocationContext(ctx, req), r.cardFlags)
 		if err := authorizeTool(ctx, tool); err != nil {
 			return nil, zero, failure.BeforeDispatch(err)
 		}

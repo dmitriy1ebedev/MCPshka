@@ -6,6 +6,7 @@ import (
 
 	"mcpshka/internal/agents"
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/cardflag"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/memory"
@@ -14,11 +15,14 @@ import (
 	"mcpshka/internal/releaseapplystatus"
 	"mcpshka/internal/releasequeue"
 	"mcpshka/internal/rootbroker"
+	cardtools "mcpshka/internal/tools/cardlane"
 	"mcpshka/internal/webpush"
 )
 
 // registerReleaseQueue starts the one production autorelease watcher.
 func registerReleaseQueue(r *toolRegistry, m *jobs.Manager, git *gitops.Service) {
+	r.cardFlags = cardflag.New(m.Database())
+	cardtools.Register(r.install, r.cardFlags)
 	if db := m.Database(); brokerclient.Enabled() && db != nil && releasequeue.Running.CompareAndSwap(false, true) {
 		w := &releasequeue.Watcher{DB: db, Log: m.AuditLogger(), Now: time.Now, Installed: releaseapplystatus.InstalledVersion, ProviderAuth: agents.Health,
 			Memory: func() (*memory.Store, error) { return memory.Open(m.StateDir()) },
@@ -46,6 +50,7 @@ func registerReleaseQueue(r *toolRegistry, m *jobs.Manager, git *gitops.Service)
 		w.Sender = webpush.Sender{Store: webpush.Shared(webpush.Dir(m.StateDir())), Subject: ownerweb.PushSubject()}
 		w.Review = releasequeue.ReviewBranch
 		w.Tidy = func(_ context.Context, branch string) []string { return tidyRelease(r, git, branch) }
+		r.cardObserver = cardtools.Observe(w, r.cardFlags, Version, releaseRootStatus)
 		go w.Run()
 	}
 }

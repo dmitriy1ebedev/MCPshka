@@ -11,6 +11,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/approval"
 	"mcpshka/internal/audit"
+	"mcpshka/internal/cardflag"
+	"mcpshka/internal/cardlane"
 	"mcpshka/internal/healthlayer"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
@@ -24,6 +26,8 @@ var mutationContracts = toolcontract.Contracts
 
 type probeHandler func(context.Context, map[string]any) (any, error)
 type toolRegistry struct {
+	cardFlags        *cardflag.Store
+	cardObserver     *cardlane.Observer
 	catalogMu        sync.RWMutex
 	compositeMu      sync.Mutex
 	dynamicContracts map[string]mutationContract
@@ -206,8 +210,13 @@ func isInteractiveLeaseMutation(name string) bool {
 	return false
 }
 
+func isCardMutation(name string, input map[string]any) bool {
+	action, _ := input["action"].(string)
+	return name == "card_flag" || name == "release_apply" && action == "rollback"
+}
+
 func mutationReceiptKey(ctx context.Context, name, key string, input map[string]any) string {
-	if isInteractiveLeaseMutation(name) {
+	if isInteractiveLeaseMutation(name) || isCardMutation(name, input) {
 		return yieldHash(uploadOwner(ctx) + "\x00" + name + "\x00" + key)
 	}
 	if strings.HasPrefix(name, "storage_") || strings.HasPrefix(name, "backup_") || name == "knowledge_import_chat" || name == "memory_archive" {
@@ -226,7 +235,7 @@ func (r *toolRegistry) probeMutation(ctx context.Context, in MutationProbeInput)
 	opts := toolcontract.ProbeOptions{
 		BackupEffect:             haClient().ObserveBackup,
 		ReceiptKey:               mutationReceiptKey(ctx, in.Tool, in.Key, in.Input),
-		PrincipalScoped:          in.Tool == "memory_archive" || toolcontract.SessionTool(in.Tool) || isInteractiveLeaseMutation(in.Tool) || exclusiveYield(in.Tool, in.Input) || isRecoveryCompat(in.Tool, in.Input) || isIntegrationMutation(in.Tool, in.Input),
+		PrincipalScoped:          in.Tool == "memory_archive" || isCardMutation(in.Tool, in.Input) || toolcontract.SessionTool(in.Tool) || isInteractiveLeaseMutation(in.Tool) || exclusiveYield(in.Tool, in.Input) || isRecoveryCompat(in.Tool, in.Input) || isIntegrationMutation(in.Tool, in.Input),
 		RetirementRejectedPrefix: retirementRejectedBeforeWorker,
 		HandlerUnknown: func(err error) bool {
 			var class *classifiedError
