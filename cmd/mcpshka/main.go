@@ -39,6 +39,7 @@ import (
 	"mcpshka/internal/roadmaprun"
 	"mcpshka/internal/roadmapscan"
 	"mcpshka/internal/selfprof"
+	"mcpshka/internal/site"
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/systeminfo"
 	"mcpshka/internal/tools/opencoretools"
@@ -147,6 +148,9 @@ func main() {
 		mcpserver.ShipIssuesOnStart()
 		addr := os.Getenv("MCPSHKA_HTTP_ADDR")
 		token := os.Getenv("MCPSHKA_TOKEN")
+		if raw, err := site.Credential("http-token", ""); err == nil {
+			token = strings.TrimSpace(string(raw))
+		}
 		if err := mcpserver.RunHTTP(ctx, addr, token); err != nil && err != context.Canceled {
 			log.Fatal(err)
 		}
