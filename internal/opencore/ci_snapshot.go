@@ -59,8 +59,8 @@ func StageCI(ctx context.Context, repo, commit string, rules []Rule) (*CISnapsho
 	if !sha40.MatchString(commit) {
 		return nil, ErrBlocked
 	}
-	// Existing owner identifiers are sanitized by Export. A new occurrence
-	// in the candidate's patch must be reviewed before it can be published.
+	// Audit added lines even in paths the public export policy excludes.
+	// Export separately audits every file in the resulting public tree.
 	diff, err := gitOut(ctx, repo, "diff-tree", "--root", "--no-commit-id", "-m", "--first-parent", "--no-ext-diff", "--no-textconv", "-r", "-p", "-U0", commit)
 	if err != nil {
 		return nil, ErrBlocked

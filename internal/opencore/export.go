@@ -97,9 +97,9 @@ func ExcludedIn(dir string) func(rel string) bool {
 }
 
 // Export writes the open core of commit into dest (which must not exist):
-// git archive of the exact commit, minus the excluded paths, with rules
-// applied to text files. It refuses to leave a tree that still holds a
-// secret-shaped string or any rule's From (ErrBlocked, dest removed).
+// git archive of the exact commit with the configured exclusions and public
+// CI overlay. Auditing refuses to leave a tree containing a secret-shaped
+// string or any rule's From (ErrBlocked, dest removed).
 func Export(ctx context.Context, repo, commit, dest string, rules []Rule) (Manifest, error) {
 	if !shaRE.MatchString(commit) {
 		return Manifest{}, errors.New("commit must be a full 40-hex SHA")
