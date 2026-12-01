@@ -87,9 +87,11 @@ s_alerts() {
 }
 
 s_mcpshka() {
-  local hz ver st jobs fid=""
+  local hz ver summary st jobs fid=""
   hz=$(curl -s -m 1 http://127.0.0.1:8765/healthz 2>/dev/null)
   ver=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' <<<"$hz"); st=$OK
+  summary=$(sed -n 's/.*"version_summary":"\([^"]*\)".*/\1/p' <<<"$hz")
+  [[ -n "$summary" ]] && ver=$summary
   [[ -z "$ver" ]] && { ver="не отвечает"; st=$BAD; }
   jobs=$(systemctl list-units --no-legend --plain --state=active 'mcpshka-executor-*' 2>/dev/null | grep -c .)
   local f=/var/lib/mcpshka-executor/admin-session-current.json

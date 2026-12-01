@@ -240,6 +240,20 @@ func TestConnectionsPageHasNonceCSP(t *testing.T) {
 	}
 }
 
+func TestConnectionsPageShowsReleaseSummary(t *testing.T) {
+	p, _ := newConnTestPortal(t)
+	old := ReleaseVersion
+	t.Cleanup(func() { ReleaseVersion = old })
+	ReleaseVersion = func(context.Context) string {
+		return "0.20.1 · поезд 0.20.0 + 1 карточка (MCP-293) <test>"
+	}
+	rr := httptest.NewRecorder()
+	p.route(rr, connReq(http.MethodGet, "/connections", ""))
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "MCP-293) &lt;test&gt;") {
+		t.Fatalf("release summary missing from page: %d", rr.Code)
+	}
+}
+
 func TestConnectionsCatalogIsConsistent(t *testing.T) {
 	seen := map[string]bool{}
 	for _, c := range connCatalog {
