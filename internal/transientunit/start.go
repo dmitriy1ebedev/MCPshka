@@ -126,9 +126,11 @@ func launch(ctx context.Context, args []string, phase func(time.Duration) time.D
 		if !execType {
 			return args // A oneshot may perform effects during activation.
 		}
-		bound := phase(3 * time.Second)
+		// MCP-304: under swap execve of the 30 MB broker took 6+ s on H96
+		// (27.11 cluster; 01.12 storage-request, state-backup worker).
+		bound := phase(5 * time.Second)
 		if retry {
-			bound = phase(8 * time.Second)
+			bound = phase(15 * time.Second)
 		}
 		if configured > 0 {
 			bound = min(bound, configured)
