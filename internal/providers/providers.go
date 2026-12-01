@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -196,15 +197,23 @@ func tcpProbe(addr string) probe {
 	}
 }
 
-var probes = map[string]probe{
-	"gitverse": httpProbe("https://api.gitverse.ru/repos/dmitriy_1ebedev/mcpshka-ci", "Authorization", "/var/lib/mcpshka/gitverse/api_token"),
-	"moshub":   httpProbe("https://hub.mos.ru/api/v4/projects/91385", "PRIVATE-TOKEN", "/var/lib/mcpshka/moshub/api_token"),
-	"github":   httpProbe("https://api.github.com/zen", "", ""),
+func siteProbes() map[string]probe {
+	probes := map[string]probe{"github": httpProbe("https://api.github.com/zen", "", "")}
+	if repo := site.Value(site.GitVerseCIRepo); repo != "" {
+		owner, name, ok := strings.Cut(repo, "/")
+		if ok && owner != "" && name != "" && !strings.Contains(name, "/") {
+			probes["gitverse"] = httpProbe("https://api.gitverse.ru/repos/"+url.PathEscape(owner)+"/"+url.PathEscape(name), "Authorization", "/var/lib/mcpshka/gitverse/api_token")
+		}
+	}
+	if project := site.Value(site.MosHubCIProject); project != "" {
+		probes["moshub"] = httpProbe("https://hub.mos.ru/api/v4/projects/"+url.PathEscape(project), "PRIVATE-TOKEN", "/var/lib/mcpshka/moshub/api_token")
+	}
+	return probes
 }
 
 // Snapshot probes every reachable site concurrently within ctx.
 func Snapshot(ctx context.Context) []Status {
-	return snapshot(ctx, probes)
+	return snapshot(ctx, siteProbes())
 }
 
 func snapshot(ctx context.Context, probes map[string]probe) []Status {

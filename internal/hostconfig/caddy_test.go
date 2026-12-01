@@ -13,8 +13,8 @@ func init() { os.Setenv("MCPSHKA_SITE_DIR", filepath.Join(os.TempDir(), "mcpshka
 
 func faceIDFixture(extra string) string {
 	route := "@allowed path /approval/* /oauth/* /mcp /.well-known/oauth-authorization-server"
-	return "http://:8798 {\n    bind 172.17.0.1\n    " + route + "\n    reverse_proxy 127.0.0.1:8799 {\n        header_up Host h96-host.example.ts.net\n        header_up X-Forwarded-Proto https\n    }\n}\n" +
-		"h96-host.example.ts.net {\n    bind 192.0.2.10\n    " + route + "\n    reverse_proxy 127.0.0.1:8799 {\n        header_up Host h96-host.example.ts.net\n        header_up X-Forwarded-Proto https\n    }\n" + extra + "\n}\n"
+	return "http://:8798 {\n    bind 172.17.0.1\n    " + route + "\n    reverse_proxy 127.0.0.1:8799 {\n        header_up Host node.example.test\n        header_up X-Forwarded-Proto https\n    }\n}\n" +
+		"node.example.test {\n    bind 192.0.2.10\n    " + route + "\n    reverse_proxy 127.0.0.1:8799 {\n        header_up Host node.example.test\n        header_up X-Forwarded-Proto https\n    }\n" + extra + "\n}\n"
 }
 
 func TestMCP247248249CaddyInspectReturnsOnlySafeStructuredFacts(t *testing.T) {
@@ -114,5 +114,24 @@ func TestMCP247CaddyRefusesFIFOWithoutBlocking(t *testing.T) {
 	}
 	if _, _, err := readFixedNoFollow(path); err == nil || err.Error() != "HOST_CONFIG_UNSAFE_OR_OVERSIZE" {
 		t.Fatalf("FIFO must be rejected as a non-regular file: %v", err)
+	}
+}
+
+func TestCaddyInspectUsesSiteOverlayForPackagedConfig(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("MCPSHKA_SITE_DIR", dir)
+	values := "MCPSHKA_SITE_HOST=portal\nMCPSHKA_SITE_TAILNET=example.test\nMCPSHKA_SITE_LAN_IP=192.0.2.27\nMCPSHKA_SITE_CADDY_BRIDGE_IP=198.51.100.27\n"
+	if err := os.WriteFile(filepath.Join(dir, "10-test.env"), []byte(values), 0600); err != nil {
+		t.Fatal(err)
+	}
+	main := filepath.Join(dir, "Caddyfile")
+	if err := os.WriteFile(main, []byte("import /etc/caddy/mcpshka-faceid.caddy\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := inspect("../../packaging/tunnel/mcpshka-faceid.caddy", main)
+	if err != nil || len(report.Sites) != 2 || !report.LANConfigPresent ||
+		report.Sites[0].Bind != "198.51.100.27" || report.Sites[1].Name != "portal.example.test" ||
+		report.Sites[1].Bind != "192.0.2.27" {
+		t.Fatalf("packaged Caddyfile with overlay: %+v, %v", report, err)
 	}
 }
