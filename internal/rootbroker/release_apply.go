@@ -17,7 +17,21 @@ import (
 	"mcpshka/internal/executor"
 )
 
-// The root-sealed receipt binds the tested commit, protected main and image pins.
+// release-apply SESSION OWNER VERSION STORE BUILD_PERMIT TEST_PERMIT installs
+// a paired release under the owner's Face ID window instead of the owner
+// running apply-release.sh over SSH (every release until 0.1.172 needed it).
+//
+// Nothing the service user wrote is trusted: the commit, tree and image
+// hashes come from the root-sealed local release receipt, which also binds a
+// successful fenced test of the same commit; the commit must be the
+// protected store's main (integrated and reviewed); the images are the
+// root-owned build artifacts; the coordinated-upgrade helper, release gate
+// and guarded helper are read from that commit in the protected store. The
+// root worker then writes the same plan bootstrap-stage.py writes, runs the
+// helper's --check and starts its --apply in its own unit, which restarts
+// this broker and rolls both binaries back itself if health fails.
+// release-card-rollback (0.20, M1) returns to the immediate predecessor
+// 0.X.(Y-1) under the same window; the helper refuses any other target.
 var (
 	releaseApplyStore   = "/root/repos/mcpshka-controlled"
 	releaseHelperTarget = "/usr/local/libexec/mcpshka-coordinated-upgrade"
