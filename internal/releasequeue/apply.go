@@ -34,7 +34,7 @@ func (w *Watcher) readyToApply(ctx context.Context, it *Item, now time.Time) boo
 			it.Detail, it.UpdatedAt = "HOLD: installed version differs from the rollback checkpoint", now
 			return false
 		}
-		if !newerRelease(it.Version, it.PreviousVersion) {
+		if !NewerRelease(it.Version, it.PreviousVersion) {
 			it.move(now, "FAILED", "automatic apply requires a newer release than the running controller")
 			return false
 		}

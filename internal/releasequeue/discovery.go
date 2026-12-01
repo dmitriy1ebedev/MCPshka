@@ -40,7 +40,7 @@ func (w *Watcher) discover(ctx context.Context) {
 		branch, branchOK := strings.CutPrefix(parts[2], "branch refs/heads/")
 		candidate, named := strings.CutPrefix(filepath.Base(path), "mcpshka-release-")
 		if !pathOK || !headOK || !branchOK || !named || filepath.Dir(path) != "/root/repos/wt" ||
-			!commitRe.MatchString(head) || !branchRe.MatchString(branch) || !newerRelease(candidate, version) {
+			!commitRe.MatchString(head) || !branchRe.MatchString(branch) || !NewerRelease(candidate, version) {
 			continue
 		}
 		key := Prefix + candidate + ".json"
@@ -70,7 +70,8 @@ func (w *Watcher) discover(ctx context.Context) {
 	}
 }
 
-func newerRelease(candidate, installed string) bool {
+// NewerRelease compares canonical release versions.
+func NewerRelease(candidate, installed string) bool {
 	if !VersionRe.MatchString(candidate) || !VersionRe.MatchString(installed) {
 		return false
 	}

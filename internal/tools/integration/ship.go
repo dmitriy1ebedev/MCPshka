@@ -339,6 +339,11 @@ func Step(ctx context.Context, env Env, in IntegrationShipInput, call Call) (Int
 	case Str(st, "result", "state") != "SUCCEEDED":
 		out.Stage, out.NextAction = "TEST_FAILED", "fix the commit, or repeat with attempt "+strconv.Itoa(in.Attempt+1)+" for a flaky run"
 		out.Detail = "sealed test " + Str(st, "result", "state")
+		if packages := distributedci.FailedGoPackages(Str(st, "result", "output")); len(packages) > 0 {
+			for _, pkg := range packages {
+				out.Detail += "\nFAIL " + pkg
+			}
+		}
 		if (in.Evidence == "module" || in.Evidence == "affected") && strings.Contains("\n"+Str(st, "result", "output")+"\n", "\n"+distributedci.ArchlintFailed+"\n") {
 			out.Detail = "archlint failed on the sealed candidate; the remaining tests were skipped"
 			out.NextAction = "inspect the sealed test output and fix the architecture violations before resubmitting"

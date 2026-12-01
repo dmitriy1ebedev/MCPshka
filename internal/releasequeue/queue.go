@@ -96,6 +96,7 @@ type Item struct {
 	Evidence        string         `json:"evidence,omitempty"`
 	ApprovalID      string         `json:"approval_id,omitempty"`
 	ApplySession    string         `json:"apply_session,omitempty"`
+	TestLaunch      string         `json:"test_launch,omitempty"`
 	TestPermit      string         `json:"test_permit,omitempty"`
 	ShardTable      string         `json:"shard_table,omitempty"`
 	BuildPermit     string         `json:"build_permit,omitempty"`
@@ -500,6 +501,7 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 		}
 		if p := str(out, "permit_id"); p != "" {
 			it.TestPermit = p
+			it.TestLaunch = str(out, "launch_id")
 		}
 		if table := str(out, "shard_table"); table != "" {
 			it.ShardTable = table

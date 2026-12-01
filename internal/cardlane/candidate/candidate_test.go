@@ -61,6 +61,31 @@ func TestCommitBumpPreservesCodeAndCheckout(t *testing.T) {
 	if retry, err := CommitBump(t.Context(), repo, branch, "MCP-293", base, code, "0.20.1"); err != nil || retry != head {
 		t.Fatalf("replay: %s, %v", retry, err)
 	}
+
+	run("checkout", "main")
+	run("merge", "--ff-only", head)
+	write("docs/other.md", "another card\n")
+	run("add", ".")
+	run("commit", "-m", "unrelated card")
+	tip := run("rev-parse", "HEAD")
+	deltas := []Delta{{Base: base, Code: code}}
+	train, err := TrainCommit(t.Context(), repo, "train/rehearsal", tip, "0.21.0", deltas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := run("show", train+":VERSION"); got != "0.21.0" {
+		t.Fatalf("minor version = %q", got)
+	}
+	if got := run("ls-tree", "-r", "--name-only", train, "--", "docs"); got != "docs/other.md" {
+		t.Fatalf("revert should preserve the other card: %q", got)
+	}
+	if got := run("rev-parse", "HEAD"); got != tip {
+		t.Fatalf("rehearsal changed main: %s", got)
+	}
+	if retry, err := TrainCommit(t.Context(), repo, "train/rehearsal", tip, "0.21.0", deltas); err != nil || retry != train {
+		t.Fatalf("train replay: %s, %v", retry, err)
+	}
+
 	if _, err := VerifyCandidate(git, base, code); err == nil || !strings.Contains(err.Error(), "kind=card") {
 		t.Fatalf("code without the release commit was accepted: %v", err)
 	}
