@@ -281,6 +281,11 @@ func identity(ctx context.Context, dir string) (string, string, string, error) {
 func materialize(ctx context.Context, repo, commit string) (string, error) {
 	var fs syscall.Statfs_t
 	scratchRoot := os.TempDir() // sealed sandboxes have no writable /var/tmp
+	// 01.12: the root preparation unit's /tmp is a 1.9 GB tmpfs, below the
+	// 3 GB reserve; it names a disk scratch (as opencore.CISnapshot does).
+	if s := os.Getenv("MCPSHKA_SCRATCH"); filepath.IsAbs(s) {
+		scratchRoot = s
+	}
 	if syscall.Statfs(scratchRoot, &fs) != nil || fs.Bavail*uint64(fs.Bsize) < max(uint64(3<<30), fs.Blocks*uint64(fs.Bsize)/10)+(64<<20) {
 		return "", errors.New("temporary disk reserve unavailable")
 	}
