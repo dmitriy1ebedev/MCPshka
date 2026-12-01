@@ -145,7 +145,7 @@ func agentTaskServiceArgs(args []string, predecessor ...string) []string {
 		"--setenv=GOMAXPROCS=2", "--setenv=GOFLAGS=-p=1", "--setenv=GOMEMLIMIT=128MiB",
 		"--setenv=HOME=/root", "--setenv=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
 		"--setenv=MCPSHKA_AGENT_RUNNER=" + args[3],
-		"--setenv=MCPSHKA_AGENT_ADMITTED=" + args[4] + ":" + args[5],
+		"--setenv=MCPSHKA_AGENT_ADMITTED=" + agents.ParseTaskAgent(args[4]).Name + ":" + args[5], // effort is not scope (01.12)
 		"--setenv=MCPSHKA_AGENT_SESSION_ID=" + args[1], "--setenv=MCPSHKA_AGENT_OWNER=" + args[2],
 	}
 	if len(predecessor) > 0 && predecessor[0] != "" {
