@@ -45,10 +45,28 @@ func RunInUnit(ctx context.Context, agent, dir, prompt, report string) (string, 
 		}
 	}
 	// A lost systemd-run response is not proof that its agent stopped.
-	if ended, probeErr := attemptEnded(context.Background(), id); probeErr != nil || !ended {
+	if !attemptSettled(context.Background(), id, attemptEnded, attemptProbePause) {
 		return tail, errAttemptUnknown
 	}
 	return tail, err
+}
+
+// attemptProbePause spaces the end probes; a variable for tests.
+var attemptProbePause = 10 * time.Second
+
+// attemptSettled asks systemd up to six times. MCP-312: on 01.12 an attempt
+// stopped at RuntimeMaxSec under heavy swap, one 5-second probe did not
+// answer and three hours of finished work were filed as UNKNOWN.
+func attemptSettled(ctx context.Context, id string, probe func(context.Context, string) (bool, error), pause time.Duration) bool {
+	for i := 0; i < 6; i++ {
+		if ended, err := probe(ctx, id); err == nil && ended {
+			return true
+		}
+		if i < 5 {
+			time.Sleep(pause)
+		}
+	}
+	return false
 }
 
 func attemptEnded(ctx context.Context, id string) (bool, error) {
