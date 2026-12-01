@@ -38,7 +38,9 @@ func rolloutUsage(sessions string, t Task) *TokenUsage {
 		end = t.FinishedAt
 	}
 	start := t.StartedAt.In(time.Local)
-	const filenameTime = "rollout-2006-01-02T15:04:05"
+	// Codex names rollouts rollout-2026-12-01T20-18-14-<uuid>.jsonl (dashes,
+	// local time); the colon layout skipped every file (01.12, CX-COST).
+	const filenameTime = "rollout-2006-01-02T15-04-05"
 	minName, maxName := start.Format(filenameTime), end.In(start.Location()).Format(filenameTime)+"~"
 	day := time.Date(start.Year(), start.Month(), start.Day(), 0, 0, 0, 0, start.Location())
 	var best *os.File

@@ -21,7 +21,7 @@ func TestRolloutUsageMatchesTaskAndReadsLatestTotal(t *testing.T) {
 			t.Fatal(err)
 		}
 		header := fmt.Sprintf(`{"type":"session_meta","payload":{"timestamp":%q,"cwd":%q,"source":%q}}`, at.UTC().Format(time.RFC3339Nano), cwd, source)
-		if err := os.WriteFile(filepath.Join(dir, at.Format("rollout-2006-01-02T15:04:05")+"-session.jsonl"), []byte(header+"\n"+body), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, at.Format("rollout-2006-01-02T15-04-05")+"-session.jsonl"), []byte(header+"\n"+body), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
