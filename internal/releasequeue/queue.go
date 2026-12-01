@@ -158,15 +158,42 @@ func (it *Item) view() View {
 }
 
 // move records a stage change; a repeated stage only refreshes the detail.
+// detailStep is the step code a detail starts with («CI_RUNNING: …»).
+func detailStep(detail string) string {
+	code, _, found := strings.Cut(detail, ":")
+	if !found || code == "" || strings.ToUpper(code) != code || strings.ContainsAny(code, " \t") {
+		return ""
+	}
+	return code
+}
+
+// timeStep records when a stage or a step inside it began, so the owner sees
+// where a release spent its time (01.12: an hour in SHIP was invisible).
+func (it *Item) timeStep(now time.Time, step string) {
+	entry := CardStage{Stage: step, At: now.UTC(), ElapsedSeconds: int64(now.Sub(it.CreatedAt) / time.Second)}
+	if n := len(it.CardStages); n != 0 {
+		if it.CardStages[n-1].Stage == step {
+			return
+		}
+		entry.PreviousStageSeconds = int64(now.Sub(it.CardStages[n-1].At) / time.Second)
+	}
+	it.CardStages = append(it.CardStages, entry)
+	if len(it.CardStages) > 2*historyLimit {
+		it.CardStages = it.CardStages[len(it.CardStages)-2*historyLimit:]
+	}
+}
+
+// noteStep times a step change inside the current stage, however the
+// detail was set.
+func (it *Item) noteStep(now time.Time, prior string) {
+	if step := detailStep(it.Detail); step != "" && step != detailStep(prior) {
+		it.timeStep(now, it.Stage+"/"+step)
+	}
+}
+
 func (it *Item) move(now time.Time, stage, detail string) {
 	if stage != it.Stage {
-		if it.Card != "" {
-			entry := CardStage{Stage: stage, At: now.UTC(), ElapsedSeconds: int64(now.Sub(it.CreatedAt) / time.Second)}
-			if n := len(it.CardStages); n != 0 {
-				entry.PreviousStageSeconds = int64(now.Sub(it.CardStages[n-1].At) / time.Second)
-			}
-			it.CardStages = append(it.CardStages, entry)
-		}
+		it.timeStep(now, stage)
 		it.Failures = 0
 		it.History = append(it.History, now.UTC().Format("01-02 15:04")+" "+stage+" "+truncateRunes(detail, 160))
 		if len(it.History) > historyLimit {
@@ -403,6 +430,9 @@ func (w *Watcher) advance(ctx context.Context, cardOnly bool) {
 		next.History = append([]string(nil), current.History...)
 		next.CardStages = append([]CardStage(nil), current.CardStages...)
 		w.step(ctx, &next)
+		if next.Stage == current.Stage {
+			next.noteStep(w.Now().UTC(), current.Detail)
+		}
 		raw, _ := json.Marshal(next)
 		var saved bool
 		if next.Card != "" && terminal(next.Stage) {
