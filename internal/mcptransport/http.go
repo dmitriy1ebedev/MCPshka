@@ -80,6 +80,9 @@ func Mux(version string, authenticator *authn.Authenticator, artifactManager *ar
 		if len(describe) != 0 {
 			data["version_summary"] = describe[0](r.Context())
 		}
+		if len(describe) > 1 && describe[1] != nil {
+			data["train_summary"] = describe[1](r.Context())
+		}
 		_ = json.NewEncoder(w).Encode(data)
 	})
 	mux.Handle("/mcp", MeasureMCP(BearerAuth(authenticator, mcpHandler), ""))

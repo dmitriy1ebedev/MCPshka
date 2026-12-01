@@ -162,6 +162,7 @@ var Contracts = map[string]mutationContract{
 	"brain_cancel":                      contract("state_status", "brain_status", "idempotency_key"),
 	"agent_task_cancel":                 contract("state_status", "agent_task_status", "idempotency_key"),
 	"diag_release_apply":                contract("diag_release_status", "diag_release_status", "idempotency_key"),
+	"train_run":                         replayable(contract("train_status", "train_run", "idempotency_key")),
 	"module_ship":                       replayable(contract("issue_get", "module_ship", "idempotency_key")),
 	"card_flag":                         contract("card_flags", "card_flags", "idempotency_key"),
 	"release_apply":                     contract("release_apply_status", "release_apply_status", "idempotency_key"),

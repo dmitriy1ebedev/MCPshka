@@ -87,10 +87,11 @@ s_alerts() {
 }
 
 s_mcpshka() {
-  local hz ver summary st jobs fid=""
+  local hz ver summary train st jobs fid=""
   hz=$(curl -s -m 1 http://127.0.0.1:8765/healthz 2>/dev/null)
   ver=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' <<<"$hz"); st=$OK
   summary=$(sed -n 's/.*"version_summary":"\([^"]*\)".*/\1/p' <<<"$hz")
+  train=$(sed -n 's/.*"train_summary":"\([^"]*\)".*/\1/p' <<<"$hz")
   [[ -n "$summary" ]] && ver=$summary
   [[ -z "$ver" ]] && { ver="не отвечает"; st=$BAD; }
   jobs=$(systemctl list-units --no-legend --plain --state=active 'mcpshka-executor-*' 2>/dev/null | grep -c .)
@@ -107,6 +108,7 @@ s_mcpshka() {
   [[ -n $mem ]] && fid+="${SEP}${Y}напомнить ${mem}${N}"
   mis=$(sed -n 's/^Миссии ждут чат: \([0-9]*\).*/\1/p' <<<"$brief")   # R4: брошенные миссии
   [[ -n $mis ]] && fid+="${SEP}${Y}миссии ждут чат: ${mis}${N}"
+  [[ -n "$train" ]] && fid+="${SEP}${train}"
   label "MCPshka"; printf '%b %b%s%b%b%s%b\n' "$st" "$B" "$ver" "$N" "$SEP" "$( (( jobs )) && echo "${C}тест идёт (${jobs})${N}" || echo "песочница свободна")" "$fid"
 }
 

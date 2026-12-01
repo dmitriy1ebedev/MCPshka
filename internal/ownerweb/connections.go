@@ -237,7 +237,7 @@ func (p *connPortal) check(ctx context.Context, c connProvider, token string) Co
 }
 
 // ReleaseVersion is supplied by the controller when it mounts the portal.
-var ReleaseVersion func(context.Context) string
+var ReleaseVersion, TrainSummary func(context.Context) string
 
 // page serves the single-page UI with a per-response script nonce.
 func (p *connPortal) page(w http.ResponseWriter, r *http.Request) {
@@ -251,6 +251,9 @@ func (p *connPortal) page(w http.ResponseWriter, r *http.Request) {
 	page := connectionsHTML
 	if ReleaseVersion != nil {
 		page = strings.Replace(page, "<!-- release-version -->", `<p class="sub">`+html.EscapeString(ReleaseVersion(r.Context()))+"</p>", 1)
+	}
+	if TrainSummary != nil {
+		page = strings.Replace(page, "<!-- release-train -->", `<p class="sub">`+html.EscapeString(TrainSummary(r.Context()))+"</p>", 1)
 	}
 	_, _ = io.WriteString(w, strings.Replace(page, "<script>", "<script nonce=\""+nonce+"\">", 1))
 }

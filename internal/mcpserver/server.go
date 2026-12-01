@@ -22,6 +22,7 @@ import (
 	"mcpshka/internal/authn"
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/cardlane"
+	"mcpshka/internal/cardlane/train"
 	"mcpshka/internal/controlplane"
 	"mcpshka/internal/effectreconcile"
 	"mcpshka/internal/filesystem"
@@ -294,7 +295,7 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 	// static bearer tokens. A missing origin disables the listener entirely.
 	ownerweb.ContinueApproval, ownerweb.IssuesAPI, ownerweb.IssuesPage = approvedtask.ContinuePortal, issuesAPI, issuesPage
 	ownerweb.MemoryDir, ownerweb.Plugins = manager.StateDir(), pluginHub
-	ownerweb.ReleaseVersion = cardlane.Describe(manager.Database(), Version)
+	ownerweb.ReleaseVersion, ownerweb.TrainSummary = cardlane.Describe(manager.Database(), Version), train.Describe(manager.Database(), Version)
 	ownerweb.PushStore = webpush.Shared(webpush.Dir(manager.StateDir()))
 	connector, err := ownerweb.NewOAuthServer(manager.Database(), authenticator, mcpHandler)
 	if err != nil {
@@ -362,7 +363,7 @@ func httpHandlers(manager *jobs.Manager, files *filesystem.Service, authenticato
 		streamHandler.ServeHTTP(w, req)
 	})
 
-	return mcptransport.Mux(Version, authenticator, artifactManager, mcpHandler, cardlane.Describe(manager.Database(), Version)), mcpHandler
+	return mcptransport.Mux(Version, authenticator, artifactManager, mcpHandler, cardlane.Describe(manager.Database(), Version), train.Describe(manager.Database(), Version)), mcpHandler
 }
 
 func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordinator, func(), error) {
