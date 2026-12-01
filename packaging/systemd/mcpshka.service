@@ -21,11 +21,9 @@ TimeoutStopSec=10s
 KillMode=mixed
 
 StateDirectory=mcpshka
-# These credentials are optional and can be supplied through /etc/credstore.
-LoadCredential=mcpshka.http-token
-LoadCredential=mcpshka.ha-token
-LoadCredential=mcpshka.gitverse-token
-LoadCredential=mcpshka.moshub-token
+# R10: optional secrets from /etc/credstore/mcpshka.* — ImportCredential
+# skips absent ones (a missing LoadCredential= source fails the unit);
+# the service reads $CREDENTIALS_DIRECTORY/mcpshka.<name> before old files.
 ImportCredential=mcpshka.*
 StateDirectoryMode=0700
 
