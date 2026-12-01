@@ -17,20 +17,7 @@ import (
 	"mcpshka/internal/executor"
 )
 
-// release-apply SESSION OWNER VERSION STORE BUILD_PERMIT TEST_PERMIT installs
-// a paired release under the owner's Face ID window instead of the owner
-// running apply-release.sh over SSH (every release until 0.1.172 needed it).
-//
-// Nothing the service user wrote is trusted: the commit, tree and image
-// hashes come from the root-sealed local release receipt, which also binds a
-// successful fenced test of the same commit; the commit must be the
-// protected store's main (integrated and reviewed); the images are the
-// root-owned build artifacts; the coordinated-upgrade helper, release gate
-// and guarded helper are read from that commit in the protected store. The
-// root worker then writes the same plan bootstrap-stage.py writes, runs the
-// helper's --check and starts its --apply in its own unit, which restarts
-// this broker and rolls both binaries back itself if health fails.
-
+// The root-sealed receipt binds the tested commit, protected main and image pins.
 var (
 	releaseApplyStore   = "/root/repos/mcpshka-controlled"
 	releaseHelperTarget = "/usr/local/libexec/mcpshka-coordinated-upgrade"
@@ -50,6 +37,14 @@ func releaseApplyUnit(version string) string {
 }
 
 func runReleaseApply(ctx context.Context, args []string) ([]byte, error) {
+	if len(args) == 4 && args[0] == "release-card-rollback" {
+		lock, _, err := adminLegacyLeaseSession(args, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		defer lock.Close()
+		return releaseapply.StartCardRollback(ctx, args[3])
+	}
 	if err := validateReleaseApply(args); err != nil {
 		return nil, err
 	}

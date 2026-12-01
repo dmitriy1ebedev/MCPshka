@@ -383,7 +383,7 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		}
 		lock.Close()
 		return projectrelease.Start(ctx, args)
-	case "release-apply":
+	case "release-apply", "release-card-rollback":
 		return runReleaseApply(ctx, args)
 	default:
 		return nil, errors.New("unsupported administrative session action")

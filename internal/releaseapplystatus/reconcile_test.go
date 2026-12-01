@@ -27,3 +27,17 @@ func TestReleaseApplyRootAuditOverridesLiveVersion(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+func TestReleaseApplyStatusReportsVerifiedRollback(t *testing.T) {
+	out := Output{Version: "0.20.3", Installed: "0.20.2"}
+	raw := []byte(`{"state":"ROLLED_BACK","version":"0.20.3","rolled_back_to":"0.20.2"}`)
+	Reconcile(&out, raw, nil)
+	if out.RolledBackTo != "0.20.2" || out.Reason != "rollback verified" {
+		t.Fatal(out)
+	}
+	out.Installed = "0.20.3"
+	Reconcile(&out, raw, nil)
+	if out.RolledBackTo != "" {
+		t.Fatal(out)
+	}
+}

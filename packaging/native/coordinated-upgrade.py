@@ -471,7 +471,7 @@ def upgrade(check_only):
             finally:
                 errors = rollback(work, p, swapped, home_priority_started)
             record(work, "ROLLBACK_FAILED" if errors else "ROLLED_BACK",
-                   **failure, rollback_errors=errors)
+                   **failure, rollback_errors=errors, rolled_back_to=p["current_version"])
             if errors:
                 raise RuntimeError("rollback UNKNOWN; keep journal and inspect root host: " +
                                    failure["error"] + "; " + str(errors)) from exc
@@ -624,7 +624,8 @@ def explicit_rollback(expected_previous=""):
                 raise ValueError("foreign installed binary: HOLD")
         record(opdir,"ROLLBACK_INTENT")
         errors = rollback(opdir, plan, True, True)
-        record(opdir, "ROLLBACK_FAILED" if errors else "ROLLED_BACK", rollback_errors=errors)
+        record(opdir, "ROLLBACK_FAILED" if errors else "ROLLED_BACK",
+               rollback_errors=errors, rolled_back_to=plan["current_version"])
         if errors:
             raise RuntimeError("rollback status UNKNOWN; preserve evidence and inspect host: " + str(errors))
         return journal_status(plan)
