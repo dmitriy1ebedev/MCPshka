@@ -37,6 +37,10 @@ func registerGitProviderTools(r *toolRegistry) {
 	})
 }
 func registerGitProviderPush(r *toolRegistry, m *jobs.Manager) {
+	addTool(r, &mcp.Tool{Name: "git_provider_clone", Description: "Face ID: fill the empty /root/repos/<name> that project_repo_adopt created from the exact GitHub/GitVerse/MosHub repository (onboarding a project that lives only on a provider). Never overwrites: a non-empty directory is refused.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, _ *mcp.CallToolRequest, in gitcontrol.CloneInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
+		v, e := gitcontrol.Clone(ctx, in, m, r.store, gitProviderAdmin, adminOwner)
+		return nil, v, e
+	})
 	addTool(r, &mcp.Tool{Name: "git_provider_push", Description: "FaceID+leased bounded Git HEAD push: exact registered HTTPS remote, history scan, no force and remote SHA verification.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, _ *mcp.CallToolRequest, in gitcontrol.PushInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
 		v, e := gitcontrol.Push(ctx, in, m, r.store, gitProviderAdmin, adminOwner)
 		return nil, v, e

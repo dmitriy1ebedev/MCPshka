@@ -205,3 +205,50 @@ func Push(ctx context.Context, in PushInput, m *jobs.Manager, db *idempotency.St
 		})
 	})
 }
+
+// CloneInput fills an empty adopted project directory from a provider.
+type CloneInput struct {
+	Provider       string `json:"provider" jsonschema:"github, gitverse or moshub."`
+	Owner          string `json:"owner"`
+	Repo           string `json:"repo"`
+	Path           string `json:"path" jsonschema:"/root/repos/<name>: the empty directory project_repo_adopt created."`
+	AdminSessionID string `json:"admin_session_id"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+// Clone is the last onboarding step of a project that exists only on a
+// provider (MCP-305): project_repo_preview → project_repo_adopt → clone.
+func Clone(ctx context.Context, in CloneInput, m *jobs.Manager, db *idempotency.Store, authenticate Auth, who Principal) (jobs.Snapshot, error) {
+	if !validKey(in.IdempotencyKey) {
+		return jobs.Snapshot{}, errors.New("idempotency key required")
+	}
+	if err := authenticate(ctx, in.AdminSessionID); err != nil {
+		return jobs.Snapshot{}, err
+	}
+	switch in.Provider {
+	case "github", "gitverse", "moshub":
+	default:
+		return jobs.Snapshot{}, errors.New("invalid git provider")
+	}
+	if in.Owner == "" || in.Repo == "" || in.Path == "" || len(in.Owner) > 100 || len(in.Repo) > 100 {
+		return jobs.Snapshot{}, errors.New("exact remote and path required")
+	}
+	root, err := m.Policy().ResolveExisting(in.Path)
+	if err != nil {
+		return jobs.Snapshot{}, fmt.Errorf("%w; create it first: project_repo_preview path=%s → project_repo_adopt (Face ID)", err, filepath.Clean(in.Path))
+	}
+	if filepath.Clean(in.Path) != root {
+		return jobs.Snapshot{}, errors.New("path must be canonical")
+	}
+	actor, err := who(ctx)
+	if err != nil {
+		return jobs.Snapshot{}, err
+	}
+	return idempotency.Run(db, "git-provider-clone:"+actor+":"+in.IdempotencyKey, "git_provider_clone", in, func() (jobs.Snapshot, error) {
+		args := []string{"git-provider", "clone", in.Provider, in.Owner, in.Repo, root}
+		return m.StartWithOptions(forgeci.Command, args, root, jobs.StartOptions{
+			Timeout: 5 * time.Minute, OutputLimitBytes: 8192, MemoryLimitBytes: 512 << 20,
+			CPUTimeLimit: 240 * time.Second, CPUQuotaPercent: 100, ProcessLimit: 32, PrivateTemp: true,
+		})
+	})
+}

@@ -3,7 +3,6 @@ package gitprovider
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -205,16 +204,7 @@ func (c *Client) Push(ctx context.Context, dir, owner, name string) (PushResult,
 	if err != nil {
 		return result, err
 	}
-	auth := ""
-	if c.site == GitVerse {
-		auth = "Authorization: Bearer " + token
-	} else {
-		username := "x-access-token"
-		if c.site == MosHub {
-			username = "oauth2"
-		}
-		auth = "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(username+":"+token))
-	}
+	auth := authHeader(c.site, token)
 	// Never log or return git's credentials/header/command environment.
 	git := func(args ...string) (string, error) {
 		return runGitWithAuth(ctx, dir, "http."+u+".extraHeader", auth, append([]string{"-c", "http.followRedirects=false"}, args...)...)
