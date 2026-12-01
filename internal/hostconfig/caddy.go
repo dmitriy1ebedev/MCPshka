@@ -95,10 +95,15 @@ func inspect(faceid, main string) (Report, error) {
 	report.SHA256, report.Size, report.ModifiedAt = hex.EncodeToString(sum[:]), info.Size(), info.ModTime().UTC()
 	var current *Site
 	// R10: the box names come from the site overlay, not the core tree.
-	fqdn, lan := site.FQDN(), site.Value(site.LANIP)
+	fqdn, lan, bridge := site.FQDN(), site.Value(site.LANIP), site.Value(site.CaddyBridgeIP)
+	overlay := strings.NewReplacer(
+		"{$MCPSHKA_SITE_HOST:node}.{$MCPSHKA_SITE_TAILNET:example.test}", fqdn,
+		"{$MCPSHKA_SITE_LAN_IP:192.0.2.10}", lan,
+		"{$MCPSHKA_SITE_CADDY_BRIDGE_IP:172.17.0.1}", bridge,
+	)
 	for _, rawLine := range strings.Split(string(raw), "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "}" && line == rawLine {
+		line := overlay.Replace(strings.TrimSpace(rawLine))
+		if rawLine == "}" {
 			current = nil
 			continue
 		}
@@ -121,7 +126,7 @@ func inspect(faceid, main string) (Report, error) {
 		}
 		switch {
 		case strings.HasPrefix(line, "bind "):
-			if value := strings.TrimPrefix(line, "bind "); value == "172.17.0.1" || value == lan {
+			if value := strings.TrimPrefix(line, "bind "); value == bridge || value == lan {
 				current.Bind = value
 			} else {
 				current.Bind = "UNEXPECTED_REDACTED"

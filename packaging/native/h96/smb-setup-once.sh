@@ -5,6 +5,7 @@ set -Eeuo pipefail
 for f in /etc/mcpshka/site.d/*.env; do if [[ -r $f ]]; then . "$f"; fi; done
 LAN_IP=${MCPSHKA_SITE_LAN_IP:?set in /etc/mcpshka/site.d}
 TS_IP=${MCPSHKA_SITE_TAILSCALE_IP:?set in /etc/mcpshka/site.d}
+LAN_CIDR=${MCPSHKA_SITE_LAN_CIDR:-${LAN_IP%.*}.0/24}
 umask 077
 
 if (( EUID != 0 )); then
@@ -45,7 +46,7 @@ if [[ ! -e /etc/samba/smb.conf ]]; then
     disable netbios = yes
     interfaces = lo eth0 tailscale0
     bind interfaces only = yes
-    hosts allow = 127.0.0.1 192.168.0.0/24 100.64.0.0/10
+    hosts allow = 127.0.0.1 ${LAN_CIDR} 100.64.0.0/10
     hosts deny = ALL
 
 [Files]

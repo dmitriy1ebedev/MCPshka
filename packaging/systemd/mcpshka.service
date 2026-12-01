@@ -21,8 +21,11 @@ TimeoutStopSec=10s
 KillMode=mixed
 
 StateDirectory=mcpshka
-# R10: secrets as systemd credentials from /etc/credstore/mcpshka.* (absent = none);
-# the service reads $CREDENTIALS_DIRECTORY/mcpshka.<name> before its old files.
+# These credentials are optional and can be supplied through /etc/credstore.
+LoadCredential=mcpshka.http-token
+LoadCredential=mcpshka.ha-token
+LoadCredential=mcpshka.gitverse-token
+LoadCredential=mcpshka.moshub-token
 ImportCredential=mcpshka.*
 StateDirectoryMode=0700
 
