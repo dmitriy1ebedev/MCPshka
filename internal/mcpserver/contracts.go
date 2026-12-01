@@ -230,7 +230,7 @@ func (r *toolRegistry) probeMutation(ctx context.Context, in MutationProbeInput)
 		RetirementRejectedPrefix: retirementRejectedBeforeWorker,
 		HandlerUnknown: func(err error) bool {
 			var class *classifiedError
-			return errors.As(classifyFailure(err), &class) && class.Class == FailFencedUnknown
+			return toolcontract.TransportTimeout(err.Error()) || errors.As(classifyFailure(err), &class) && class.Class == FailFencedUnknown
 		},
 		Observe: func(ctx context.Context, out map[string]any) (contractEvidence, error) {
 			return r.evidence(ctx, in.Tool, in.Input, out, false)
