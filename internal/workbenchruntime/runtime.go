@@ -258,6 +258,7 @@ func (b *cappedBuffer) Write(v []byte) (int, error) {
 	}
 	return b.Buffer.Write(v)
 }
+
 // trackedDirty lists tracked changes only: the sealed snapshot is built from
 // the commit's Git objects, so untracked files (another chat's preserved
 // work) are never inputs and must not block a run (MCP-315).
