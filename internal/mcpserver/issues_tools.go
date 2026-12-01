@@ -19,7 +19,9 @@ func newIssueService() *issuetools.Service {
 var issueService = newIssueService()
 
 func issueStore() *issues.Store { return issueService.Store() }
+
 var verifyIssueEvidence = issueService.VerifyEvidence
+
 func registerIssueTools(r *toolRegistry, manager *jobs.Manager) {
 	issueService.SetSnapshot(issuesnap.With(Version, func(n string) issuesnap.Reader { return issuesnap.Reader(r.readers[n]) }))
 	issueService.Register(r.install, manager, r.store)
