@@ -49,3 +49,28 @@ func TestSealedTestEvidenceUsesPinnedWorktreeScope(t *testing.T) {
 		t.Fatal("linked result accepted for another source revision")
 	}
 }
+
+func TestSealedTestEvidenceIgnoresPartialWorkflow(t *testing.T) {
+	const root = "/root/repos/project"
+	now := time.Now()
+	binding, _ := json.Marshal(map[string]string{"root": root, "commit": "head"})
+	ext := func() *ExternalBinding { return &ExternalBinding{Runtime: "workbench", Binding: binding} }
+	m := &Manager{jobs: map[string]*Job{
+		"full":    {ID: "full", Workdir: root, State: Done, StartedAt: now, FinishedAt: now.Add(time.Second), External: ext(), Command: "./tests/run.sh"},
+		"browser": {ID: "browser", Workdir: root, State: Done, StartedAt: now.Add(time.Minute), FinishedAt: now.Add(2 * time.Minute), External: ext(), Command: "mcpshka-project-workflow", Args: []string{"browser", "digest", "head"}},
+	}}
+	if e, ok := m.SealedTestEvidence(root, "head"); !ok || e.ID != "full" {
+		t.Fatalf("later browser workflow replaced full evidence: %+v %v", e, ok)
+	}
+	delete(m.jobs, "full")
+	if e, ok := m.SealedTestEvidence(root, "head"); ok {
+		t.Fatalf("browser workflow accepted as sealed_test: %+v", e)
+	}
+	m.jobs["test"] = &Job{ID: "test", Workdir: root, State: Done, StartedAt: now, FinishedAt: now.Add(time.Second), External: ext(), Command: "mcpshka-project-workflow", Args: []string{"test", "digest", "head"}}
+	if e, ok := m.SealedTestEvidence(root, "head"); !ok || e.ID != "test" {
+		t.Fatalf("test workflow lost: %+v %v", e, ok)
+	}
+	if _, ok := m.SealedTestEvidence(root, "other"); ok {
+		t.Fatal("changed HEAD kept evidence")
+	}
+}
