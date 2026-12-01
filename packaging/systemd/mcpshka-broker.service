@@ -21,7 +21,7 @@ ProtectSystem=strict
 # visible, read-only, for integration status/launch/fence (workers get RW).
 ProtectHome=tmpfs
 BindReadOnlyPaths=-/root/repos/mcpshka-controlled
-ReadWritePaths=/var/lib/diag/traffic-runs /var/lib/mcpshka-executor /opt/homeassistant/config
+ReadWritePaths=/var/lib/diag/traffic-runs /var/lib/mcpshka-executor /opt/homeassistant/config /var/lib/mcpshka-ci-scratch
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
