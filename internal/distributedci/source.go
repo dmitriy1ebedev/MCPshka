@@ -279,14 +279,23 @@ func identity(ctx context.Context, dir string) (string, string, string, error) {
 // directory (bounded to 64 MiB / 30000 files) owned by the Go user; the
 // caller removes it.
 func materialize(ctx context.Context, repo, commit string) (string, error) {
-	var fs syscall.Statfs_t
-	scratchRoot := os.TempDir() // sealed sandboxes have no writable /var/tmp
-	// 01.12: the root preparation unit's /tmp is a 1.9 GB tmpfs, below the
-	// 3 GB reserve; it names a disk scratch (as opencore.CISnapshot does).
+	// Scratch with the 3 GB reserve: the named disk scratch of root units
+	// (MCPSHKA_SCRATCH), then /tmp, then /var/tmp. On H96 /tmp is a 1.9 GB
+	// tmpfs; the service's PrivateTmp /var/tmp is on disk, sealed root units
+	// have none (01.12: card lane and preparation failed on /tmp).
+	scratchRoot := ""
+	candidates := []string{os.TempDir(), "/var/tmp"}
 	if s := os.Getenv("MCPSHKA_SCRATCH"); filepath.IsAbs(s) {
-		scratchRoot = s
+		candidates = append([]string{s}, candidates...)
 	}
-	if syscall.Statfs(scratchRoot, &fs) != nil || fs.Bavail*uint64(fs.Bsize) < max(uint64(3<<30), fs.Blocks*uint64(fs.Bsize)/10)+(64<<20) {
+	for _, c := range candidates {
+		var fs syscall.Statfs_t
+		if syscall.Statfs(c, &fs) == nil && fs.Bavail*uint64(fs.Bsize) >= max(uint64(3<<30), fs.Blocks*uint64(fs.Bsize)/10)+(64<<20) && syscall.Access(c, 2) == nil {
+			scratchRoot = c
+			break
+		}
+	}
+	if scratchRoot == "" {
 		return "", errors.New("temporary disk reserve unavailable")
 	}
 	dir, e := os.MkdirTemp(scratchRoot, "mcpshka-shard-")
