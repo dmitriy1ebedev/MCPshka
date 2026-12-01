@@ -7,7 +7,7 @@ import (
 	"mcpshka/internal/candidateimage"
 )
 
-const CandidateArtifactRoot = AuthorityRoot + "/candidates"
+const CandidateArtifactRoot = candidateimage.ArtifactRoot
 
 type CandidateOwner = candidateimage.CandidateOwner
 type CandidateOwnership = candidateimage.CandidateOwnership
@@ -49,13 +49,5 @@ func PublishCandidateImage(ctx context.Context, id string, pin Pin, source *os.F
 		return CandidateOwnership{}, ErrHold
 	}
 	owner := CandidateOwner{Pin: pin, LaunchID: s.Result.LaunchID, PermitCommit: m.Source.Commit}
-	var born CandidateOwnership
-	err = candidateimage.WithStoreLock(ctx, CandidateArtifactRoot, 0, func() error {
-		return c.WithPermitLock(ctx, pin, func() error {
-			var err error
-			born, err = c.candidateStore(SystemdFence{}).PublishLocked(ctx, CandidateArtifactRoot, id, owner, source, digest, 0)
-			return err
-		})
-	})
-	return born, err
+	return c.candidateStore(SystemdFence{}).Publish(ctx, CandidateArtifactRoot, id, owner, source, digest, 0, c.WithPermitLock)
 }

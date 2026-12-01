@@ -6,8 +6,14 @@ import (
 	"regexp"
 
 	"mcpshka/internal/failure"
+	"mcpshka/internal/permitrecord"
 	"mcpshka/internal/statestore"
 )
+
+const ArtifactRoot = permitrecord.AuthorityRoot + "/candidates"
+
+// PermitLock binds a candidate operation to the authority's admission lock.
+type PermitLock func(context.Context, permitrecord.Pin, func() error) error
 
 var commitPattern = regexp.MustCompile("^[0-9a-f]{40}$")
 var digestPattern = regexp.MustCompile("^[0-9a-f]{64}$")

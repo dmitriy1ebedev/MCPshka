@@ -13,6 +13,8 @@ import (
 	"mcpshka/internal/repopath"
 )
 
+const SourceRoot = "/root/repos/mcpshka/bin"
+
 type CandidateCopyApproval struct {
 	Version                       int
 	ID, CandidateID, Name, SHA256 string
@@ -90,13 +92,42 @@ func (s Store) ApproveCopy(ctx context.Context, parent, id, candidate, name, has
 	return p, nil
 }
 
-func (s Store) OpenApproved(ctx context.Context, id, parent string) (CandidateCopyApproval, *os.File, error) {
+// ReadApproval loads the sealed approval for a candidate and source directory.
+func (s Store) ReadApproval(ctx context.Context, id, parent string) (CandidateCopyApproval, error) {
+	var p CandidateCopyApproval
 	if s.db == nil || !permitrecord.ValidID(id) {
-		return CandidateCopyApproval{}, nil, failure.ErrHold
+		return p, failure.ErrHold
 	}
 	raw, err := s.db.GetContext(ctx, ApprovalKey(id))
-	var p CandidateCopyApproval
-	if err != nil || DecodeRecord(raw, &p) != nil || p.Version != 1 || p.ID != id || !permitrecord.ValidID(p.CandidateID) || !permitrecord.ValidPin(p.Owner.Pin) || !permitrecord.ValidID(p.Owner.LaunchID) || !commitPattern.MatchString(p.Owner.PermitCommit) || p.Parent.CommonDir != parent || !candidateSourceName(p.Name) || !digestPattern.MatchString(p.SHA256) {
+	if err != nil || DecodeRecord(raw, &p) != nil || p.Version != 1 || p.ID != id || !permitrecord.ValidID(p.CandidateID) || p.Parent.CommonDir != parent {
+		return p, failure.ErrHold
+	}
+	return p, nil
+}
+
+// RequireReady confirms the approved image was already published. The caller
+// still has to revalidate the file under the publication locks.
+func (s Store) RequireReady(ctx context.Context, approval CandidateCopyApproval) error {
+	if s.db == nil {
+		return failure.ErrHold
+	}
+	prior, err := s.db.GetContext(ctx, OwnershipKey(approval.CandidateID))
+	if err != nil {
+		if os.IsNotExist(err) {
+			return failure.ErrHold
+		}
+		return err
+	}
+	var born CandidateOwnership
+	if DecodeRecord(prior, &born) != nil || born.Owner != approval.Owner || born.SHA256 != approval.SHA256 || born.State != "READY" {
+		return failure.ErrHold
+	}
+	return nil
+}
+
+func (s Store) OpenApproved(ctx context.Context, id, parent string) (CandidateCopyApproval, *os.File, error) {
+	p, err := s.ReadApproval(ctx, id, parent)
+	if err != nil || !permitrecord.ValidPin(p.Owner.Pin) || !permitrecord.ValidID(p.Owner.LaunchID) || !commitPattern.MatchString(p.Owner.PermitCommit) || !candidateSourceName(p.Name) || !digestPattern.MatchString(p.SHA256) {
 		return p, nil, failure.ErrHold
 	}
 	directory, err := os.OpenRoot(parent)

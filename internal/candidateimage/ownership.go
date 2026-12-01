@@ -124,6 +124,22 @@ func WithStoreLock(ctx context.Context, parent string, uid uint32, fn func() err
 	return fn()
 }
 
+// Publish takes the store lock before the owner's permit lock.
+func (s Store) Publish(ctx context.Context, parent, id string, owner CandidateOwner, source *os.File, digest string, uid uint32, withPermitLock PermitLock) (CandidateOwnership, error) {
+	if withPermitLock == nil {
+		return CandidateOwnership{}, failure.ErrHold
+	}
+	var born CandidateOwnership
+	err := WithStoreLock(ctx, parent, uid, func() error {
+		return withPermitLock(ctx, owner.Pin, func() error {
+			var err error
+			born, err = s.PublishLocked(ctx, parent, id, owner, source, digest, uid)
+			return err
+		})
+	})
+	return born, err
+}
+
 // PublishLocked requires the store and permit locks.
 func (s Store) PublishLocked(ctx context.Context, parent, id string, owner CandidateOwner, source *os.File, digest string, uid uint32) (CandidateOwnership, error) {
 	if err := ctx.Err(); err != nil {
