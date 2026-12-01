@@ -59,8 +59,7 @@ func TestRunnerProtocol(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":"fixture-id","key":"fixture-key"}`))
 		case "/runner/poll":
 			if r.Method != http.MethodPost || !strings.Contains(string(body["caps"]), `"pyyaml":"1"`) ||
-				!strings.Contains(string(body["caps"]), `"sqlite3":"3.46.1"`) ||
-				!strings.Contains(string(body["caps"]), `"sqlite3_fts5":"1"`) {
+				!strings.Contains(string(body["caps"]), `"sqlite3":"3.46.1+fts5"`) {
 				t.Errorf("bad capabilities: %s", body["caps"])
 			}
 			if results.Load() == 0 {

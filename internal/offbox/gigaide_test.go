@@ -90,7 +90,7 @@ func TestGigaIDEIdlePush(t *testing.T) {
 	}
 	poll := func() *runnerhub.Job {
 		t.Helper()
-		got, err := d.Hub.Poll(id, map[string]string{"go": "1"}, 0)
+		got, err := d.Hub.Poll(id, map[string]string{"go": "1", "sqlite3": "3.46.1+fts5"}, 0)
 		if err != nil {
 			t.Fatal(err)
 		}

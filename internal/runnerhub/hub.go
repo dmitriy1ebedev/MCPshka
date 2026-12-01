@@ -153,6 +153,13 @@ func (h *Hub) load() (state, error) {
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return s, fmt.Errorf("runner state unreadable: %w", err)
 	}
+	// Jobs queued before SQLite became a default test requirement still need it.
+	for i := range s.Jobs {
+		j := &s.Jobs[i]
+		if (j.State == Queued || j.State == Leased) && j.Kind == "go-test" && !slices.Contains(strings.Fields(j.Needs), "sqlite3") {
+			j.Needs = strings.TrimSpace(j.Needs + " sqlite3")
+		}
+	}
 	return s, nil
 }
 
@@ -624,7 +631,7 @@ func (h *Hub) Fit(needs string) string {
 		for _, n := range strings.Fields(needs) {
 			label := n
 			if n == "sqlite3" {
-				label = "sqlite3 >= 3.46 with FTS5"
+				label = "sqlite3 >= 3.46 with FTS5 and JSON"
 			}
 			if !needMet(n, r.Caps) && !slices.Contains(lack, label) {
 				lack = append(lack, label)

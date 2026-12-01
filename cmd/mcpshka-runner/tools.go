@@ -63,8 +63,7 @@ func (t *toolchain) prepare(ctx context.Context) {
 	sqlite, version := t.prepareSQLite(ctx)
 	t.sqlite = sqlite
 	if sqlite != "" {
-		c["sqlite3"] = version
-		c["sqlite3_fts5"] = "1"
+		c["sqlite3"] = version + "+fts5"
 	}
 	if python := t.lookup("python3"); python != "" {
 		_, err := t.probe(ctx, 20*time.Second, python, "-c", "import yaml")
