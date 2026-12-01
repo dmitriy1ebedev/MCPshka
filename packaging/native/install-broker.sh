@@ -78,6 +78,7 @@ fi
 install -d -o root -g root -m 0700 /var/lib/mcpshka-executor
 install -d -o mcpshka -g mcpshka -m 2770 /var/lib/mcpshka/heavy-queue
 install -d -o root -g root -m 0700 /var/lib/mcpshka-executor/candidates
+install -d -o root -g root -m 0711 /var/lib/mcpshka-ci-scratch
 install -d -o root -g root -m 0755 /usr/local/libexec
 install -o root -g root -m 0755 "$BROKER_SOURCE" "$BROKER_TARGET"
 install -o root -g root -m 0755 "$TERMINAL_SOURCE" /usr/local/libexec/mcpshka-container-terminal

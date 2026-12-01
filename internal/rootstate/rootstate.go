@@ -145,5 +145,8 @@ func TraversableDir(path string) error {
 	if st, ok := info.Sys().(*syscall.Stat_t); !ok || !info.IsDir() || int(st.Uid) != os.Geteuid() {
 		return ErrUnsafe
 	}
+	if info.Mode().Perm() == 0711 {
+		return nil // the broker's sandbox may see it read-only (30.11)
+	}
 	return os.Chmod(path, 0711)
 }
