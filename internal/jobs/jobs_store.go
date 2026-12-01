@@ -58,6 +58,10 @@ func (m *Manager) Reap(retention time.Duration, now time.Time) (int, error) {
 				continue
 			}
 		}
+		if err := m.keepReceipt(j); err != nil {
+			m.mu.Unlock()
+			continue // never reap evidence we could not keep (MCP-296)
+		}
 		delete(m.jobs, id)
 		m.mu.Unlock()
 
