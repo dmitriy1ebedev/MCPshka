@@ -35,10 +35,15 @@ const inboxSchema = `CREATE TABLE IF NOT EXISTS mem_inbox(id TEXT PRIMARY KEY, f
  text TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending', made INTEGER NOT NULL DEFAULT 0, at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS mem_inbox_state ON mem_inbox(state);`
 
-// InboxReport is the distillation coverage.
+// InboxReport reports import status and coverage.
 type InboxReport struct {
 	runoutcome.Result
-	Files     int `json:"files,omitempty"`
+	Files int `json:"files,omitempty"`
+	InboxCoverage
+}
+
+// InboxCoverage counts the states of the stored chunks.
+type InboxCoverage struct {
 	Pending   int `json:"pending"`
 	Distilled int `json:"distilled"`
 	Skipped   int `json:"skipped"`
@@ -216,8 +221,21 @@ func (s *Store) InboxScan(ctx context.Context) (InboxReport, error) {
 
 // Inbox reports the coverage.
 func (s *Store) Inbox(ctx context.Context) (InboxReport, error) {
-	rep := InboxReport{}
-	rows, err := s.exec(ctx, inboxSchema+"\nSELECT state, count(*) AS n, sum(made) AS made FROM mem_inbox GROUP BY state;")
+	if _, err := s.exec(ctx, inboxSchema); err != nil {
+		return InboxReport{}, err
+	}
+	coverage, err := s.inboxCoverage(ctx)
+	return InboxReport{InboxCoverage: coverage}, err
+}
+
+// Audit must also work against older stores whose inbox has never been used.
+func (s *Store) inboxCoverage(ctx context.Context) (InboxCoverage, error) {
+	rep := InboxCoverage{}
+	tables, err := s.read(ctx, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mem_inbox';")
+	if err != nil || len(tables) == 0 {
+		return rep, err
+	}
+	rows, err := s.read(ctx, "SELECT state, count(*) AS n, sum(made) AS made FROM mem_inbox GROUP BY state;")
 	for _, r := range rows {
 		n, _ := r["n"].(float64)
 		made, _ := r["made"].(float64)
@@ -258,6 +276,7 @@ func (s *Store) InboxNext(ctx context.Context, limit int) ([]Hit, error) {
 // inboxMark records a distilled record of a chunk or skips chunks.
 func (s *Store) inboxMark(ctx context.Context, made string, skip []string) error {
 	sql := inboxSchema + "\n"
+	made, _, _ = strings.Cut(made, " #")
 	if strings.HasPrefix(made, "chat:") {
 		sql += "UPDATE mem_inbox SET state='distilled', made=made+1 WHERE id=" + lit(made) + ";\n"
 	}

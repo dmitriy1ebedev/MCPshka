@@ -1,0 +1,21 @@
+[Unit]
+Description=MCPshka overnight memory distillation with GigaChat
+ConditionPathExists=/var/lib/mcpshka/jobs/memory.db
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/mcpshka memory-distill
+Environment=MCPSHKA_STATE_DIR=/var/lib/mcpshka/jobs
+Nice=15
+CPUWeight=10
+IOWeight=10
+IOSchedulingClass=idle
+MemoryMax=384M
+TimeoutStartSec=10min
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/mcpshka/jobs
