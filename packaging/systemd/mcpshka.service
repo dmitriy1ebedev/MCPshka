@@ -1,8 +1,8 @@
 [Unit]
 Description=MCPshka MCP remote-control agent
 Documentation=file:/root/repos/mcpshka/README.md
-After=network-online.target mcpshka-broker.service
-Wants=network-online.target
+After=mcpshka-broker.service
+Before=multi-user.target
 Requires=mcpshka-broker.service
 
 [Service]

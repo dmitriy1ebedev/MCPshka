@@ -1,6 +1,7 @@
 [Unit]
 Description=MCPshka narrow privileged broker
-After=systemd-journald.service docker.service
+After=systemd-journald.service
+Before=multi-user.target
 Wants=systemd-journald.service
 
 [Service]

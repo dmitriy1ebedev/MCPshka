@@ -2,8 +2,8 @@
 Description=MCPshka OpenAI Secure MCP Tunnel
 Documentation=https://developers.openai.com/api/docs/guides/secure-mcp-tunnels/
 Requires=mcpshka.service
-After=network-online.target mcpshka.service
-Wants=network-online.target
+After=mcpshka.service
+Before=multi-user.target
 
 [Service]
 Type=simple

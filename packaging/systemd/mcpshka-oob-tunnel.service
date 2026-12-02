@@ -1,7 +1,6 @@
 [Unit]
 Description=MCPshka out-of-band path: reverse SSH to the stand VPS (independent of mcpshka and LANE)
-After=network-online.target
-Wants=network-online.target
+Before=multi-user.target
 
 [Service]
 User=mcpshka
