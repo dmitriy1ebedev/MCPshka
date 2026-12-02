@@ -2,11 +2,56 @@ package orchestration
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"mcpshka/internal/agents"
+	"mcpshka/internal/failure"
+	"mcpshka/internal/roadmaprun"
 )
+
+func TestRoadmapWriteTargetUsesCheckoutLease(t *testing.T) {
+	root := t.TempDir()
+	main := filepath.Join(root, "main")
+	worktree := filepath.Join(root, "worktree")
+	for _, dir := range []string{main, worktree} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shared := filepath.Join(main, "ROADMAP.md")
+	if err := os.WriteFile(shared, []byte("# Shared"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(worktree, ".git"), []byte("gitdir: ../main/.git/worktrees/test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := roadmaprun.MainRoadmap(worktree); got != shared {
+		t.Fatalf("shared roadmap read: %s", got)
+	}
+	_, err := roadmapWriteTarget(worktree)
+	if detail := failure.Details(err); detail == nil || detail.Code != "ROADMAP_LEASE_SCOPE" || detail.NextSafeAction.Arguments["path"] != main {
+		t.Fatalf("shared roadmap write must point to its owning checkout: %v", err)
+	}
+	local := filepath.Join(worktree, "ROADMAP.md")
+	if err := os.Symlink(shared, local); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := roadmapWriteTarget(worktree); err == nil {
+		t.Fatal("symlink must not authorize cross-checkout write")
+	}
+	if err := os.Remove(local); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(local, []byte("# Local"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := roadmapWriteTarget(worktree); err != nil || got != local || roadmaprun.MainRoadmap(worktree) != local {
+		t.Fatalf("local roadmap: %q, %v", got, err)
+	}
+}
 
 func TestResumeReleasesOnlyProvenDeadTaskLease(t *testing.T) {
 	old := resumeUnitsEnded

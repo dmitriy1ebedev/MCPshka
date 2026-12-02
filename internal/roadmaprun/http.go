@@ -132,6 +132,9 @@ func MainRoadmap(path string) string {
 	if !ok {
 		return own
 	}
+	if !filepath.IsAbs(gitdir) {
+		gitdir = filepath.Join(path, gitdir)
+	}
 	common := filepath.Clean(filepath.Join(gitdir, "..", ".."))
 	return filepath.Join(filepath.Dir(common), "ROADMAP.md")
 }
