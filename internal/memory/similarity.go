@@ -5,6 +5,7 @@ import (
 	"math"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 const defaultSimilarity = 0.85
@@ -14,6 +15,10 @@ type similarityDoc struct {
 	weights map[string]float64
 	vector  []float32
 	body    string
+	// marks are the title tokens with digits (versions, dates, card ids):
+	// two records that name different ones are different facts however
+	// alike their text (0.19.10 and 0.20.0 release notes, 02.12).
+	marks string
 }
 
 func (s *Store) similarGroups(ctx context.Context, recs []auditRec, threshold float64, clashes map[[2]string]bool) ([][]auditRec, error) {
@@ -25,6 +30,7 @@ func (s *Store) similarGroups(ctx context.Context, recs []auditRec, threshold fl
 	for i, r := range recs {
 		d := &docs[i]
 		d.body = normalizeBody(r.body)
+		d.marks = titleMarks(r.title)
 		d.vector = vectors.Embed(r.title + " " + r.title + " " + r.body)
 		d.weights = map[string]float64{}
 		for _, field := range []struct {
@@ -73,6 +79,9 @@ func (s *Store) similarGroups(ctx context.Context, recs []auditRec, threshold fl
 				continue
 			}
 			b := docs[j]
+			if a.marks != b.marks {
+				continue
+			}
 			score := 1.0
 			if len(a.body) < 40 || a.body != b.body {
 				score = similarityScore(a, b)
@@ -138,6 +147,17 @@ func (s *Store) similarGroups(ctx context.Context, recs []auditRec, threshold fl
 		groups = append(groups, group)
 	}
 	return groups, nil
+}
+
+func titleMarks(title string) string {
+	var marks []string
+	for _, word := range wordTokens(title) {
+		if strings.ContainsAny(word, "0123456789") {
+			marks = append(marks, word)
+		}
+	}
+	sort.Strings(marks)
+	return strings.Join(marks, " ")
 }
 
 // Cosine over BM25 weights keeps the lexical score comparable across queries.
