@@ -10,6 +10,7 @@ import (
 
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/failure"
+	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/jobs"
 )
 
@@ -17,6 +18,22 @@ func recoveryHold(code, root, message string, cause error) error {
 	e := failure.NewHold(failure.EvidenceMissing, code, "projectlease.recovery", message, cause)
 	e.NextSafeAction = failure.Action{Tool: "project_context", Arguments: map[string]any{"path": root}}
 	return e
+}
+
+// recoveryRefusal is for proof failures before any lease or Git mutation.
+func recoveryRefusal(code, root, message string, cause error) error {
+	if prior := failure.Details(cause); prior != nil {
+		refusal := *prior
+		refusal.Hold, refusal.NoEffect = false, true
+		return &refusal
+	}
+	refusal := failure.RejectedAs(failure.EvidenceMissing, code, "projectlease.recovery", message, cause)
+	refusal.NextSafeAction = failure.Action{Tool: "project_lease_status", Arguments: map[string]any{"path": root}}
+	return refusal
+}
+
+func ownerFromPreviousBoot(r record, boot string) bool {
+	return r.OwnerPID > 0 && r.OwnerStartTicks > 0 && heavyqueue.ValidBootID(r.OwnerBootID) && heavyqueue.ValidBootID(boot) && r.OwnerBootID != boot
 }
 
 // Read durable job authority, including queued work and isolated executions
@@ -65,7 +82,7 @@ func recoveryBoundOwner(r record) error {
 	}
 	gone, err := (jobs.OwnerIdentity{PID: r.OwnerPID, StartTicks: r.OwnerStartTicks, BootID: r.OwnerBootID}).Gone()
 	if err != nil || !gone {
-		return recoveryHold("owner_identity_unverified", r.ProjectRoot, "bound owner must be verified gone", err)
+		return recoveryHold("owner_identity_unverified", r.ProjectRoot, "owner process must be verified gone", err)
 	}
 	return nil
 }

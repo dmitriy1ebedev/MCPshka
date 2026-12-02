@@ -14,18 +14,10 @@ import (
 	"mcpshka/internal/transientheal"
 )
 
-// Executor permits whose owner is provably gone (older than an hour, no live
-// unit, no process carrying the permit, record pinned by SHA-256) blocked
-// project_test/project_run until the owner ran the Face ID admin reconcile
-// (ChatGPT audit 03.11.2026). The controller now asks the broker to fence
-// exactly those, on its own: the same preview, the same proof rechecked
-// under every admission lock at its CAS, the same audit receipt, with the
-// authorization naming self-heal. Nothing is killed or stopped and an
-// unprovable record stays for the owner.
-
+// Automatic reconciliation uses the same abandoned-permit proof and CAS as an
+// owner-authorized recovery.
 const (
 	selfHealStalePermits      = "self-heal-stale-permits"
-	selfHealAuthorization     = "self-heal:proven-abandoned-permits:v1"
 	selfHealStalePermitsEvery = 10 * time.Minute
 )
 
@@ -82,19 +74,7 @@ func selfHealStalePermitsWorker() (SelfHealStalePermitsResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	cfg, _ := LoadConfig("")
-	reset := transientheal.ResetFailed(ctx, cfg.DockerRestart)
-	preview, err := executor.PreviewStalePermitsAuthority(ctx)
-	if err != nil {
-		return SelfHealStalePermitsResult{}, err
-	}
-	out := SelfHealStalePermitsResult{Skipped: preview.Skipped, ResetFailed: reset, Leases: projectlease.AutoReleaseDefault(time.Now())}
-	if len(preview.Plan.Permits) == 0 {
-		return out, nil
-	}
-	res, err := executor.ReconcileStalePermitsAuthority(ctx, preview.Plan, selfHealAuthorization)
-	if err != nil {
-		return out, err
-	}
-	out.Reconciled = res.Reconciled
-	return out, nil
+	out, err := selfheal.ReconcileLeaseAndPermits(ctx, projectlease.AutoReleaseDefault, executor.PreviewStalePermitsAuthority)
+	out.ResetFailed = transientheal.ResetFailed(ctx, cfg.DockerRestart)
+	return out, err
 }

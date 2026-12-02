@@ -48,6 +48,8 @@ func (s *Service) AutoReleaseStale(now time.Time, lost func(path string) string)
 	if s == nil || s.database == nil {
 		return out
 	}
+	boot, _ := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	bootID := strings.TrimSpace(string(boot))
 	keys, err := s.database.List("leases/")
 	if err != nil {
 		return out
@@ -65,7 +67,7 @@ func (s *Service) AutoReleaseStale(now time.Time, lost func(path string) string)
 		if r.HeartbeatAt.After(last) {
 			last = r.HeartbeatAt
 		}
-		if quiet := now.Sub(last); quiet < AutoStaleAfter {
+		if quiet := now.Sub(last); quiet < AutoStaleAfter && !ownerFromPreviousBoot(r, bootID) {
 			// cheap check first: the full evidence scans /proc and jobs
 			out.Kept[r.ProjectRoot] = "heartbeat " + quiet.Round(time.Minute).String() + " ago, under " + AutoStaleAfter.String()
 			continue

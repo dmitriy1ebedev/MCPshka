@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/selfheal"
 )
 
 // startExecutorSelfHeal fences provably abandoned executor permits without
@@ -25,11 +26,12 @@ func startExecutorSelfHeal(first, every time.Duration, run func(context.Context)
 			pass, done := context.WithTimeout(ctx, 60*time.Second)
 			raw, err := run(pass)
 			done()
-			var out struct {
-				Reconciled int `json:"reconciled"`
-			}
+			var out selfheal.Result
 			if err == nil {
 				err = json.Unmarshal(raw, &out)
+				if err == nil && out.PermitBlocker != nil {
+					err = out.PermitBlocker
+				}
 			}
 			if ctx.Err() != nil {
 				return

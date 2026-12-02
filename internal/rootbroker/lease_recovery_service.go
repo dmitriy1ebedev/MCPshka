@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"mcpshka/internal/brokerwire"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/policy"
@@ -105,25 +106,6 @@ func legacyLeaseServiceArgs(args []string) (string, []string, error) {
 	return unit, command, nil
 }
 
-type leaseRecoveryRefusal struct {
-	Refusal *failure.Error `json:"lease_recovery_refusal"`
-}
-
-func recoveryWorkerRefusal(err error) ([]byte, error) {
-	if refusal := failure.Details(err); refusal != nil && refusal.NoEffect {
-		return json.Marshal(leaseRecoveryRefusal{Refusal: refusal})
-	}
-	return nil, err
-}
-
-func recoveryWorkerResponse(raw []byte) ([]byte, error) {
-	var result leaseRecoveryRefusal
-	if json.Unmarshal(raw, &result) == nil && result.Refusal != nil && result.Refusal.NoEffect {
-		return nil, result.Refusal
-	}
-	return raw, nil
-}
-
 func leaseRecoveryReadOnly(action string) bool {
 	return strings.HasPrefix(action, "preview-") || strings.HasPrefix(action, "status-")
 }
@@ -159,7 +141,7 @@ func runAdministrativeLeaseRecovery(ctx context.Context, args []string) ([]byte,
 	if out.truncated || !json.Valid(out.Bytes()) {
 		return nil, errors.New("invalid lease recovery worker result: UNKNOWN")
 	}
-	return recoveryWorkerResponse(out.Bytes())
+	return brokerwire.DecodeRecoveryResponse(out.Bytes())
 }
 
 // The worker revalidates the live grant under the existing lock before any CAS.
@@ -209,7 +191,7 @@ func RunLegacyLeaseWorker(args []string) ([]byte, error) {
 		out, err = adminStaleLease(args, time.Now())
 	}
 	if err != nil {
-		return recoveryWorkerRefusal(err)
+		return brokerwire.EncodeRecoveryRefusal(err)
 	}
 	return json.Marshal(out)
 }

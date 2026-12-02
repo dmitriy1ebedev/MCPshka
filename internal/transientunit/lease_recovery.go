@@ -13,7 +13,7 @@ func LeaseRecoveryArgs(args []string, raw []byte, legacyDir, rescueDir string) (
 	switch args[0] {
 	case "recover-legacy-lease":
 		capabilities += " CAP_CHOWN CAP_FOWNER"
-	case "preview-interactive-fence", "repair-interactive-fence", "preview-stale-lease", "release-stale-lease", "force-revoke-lease":
+	case "preview-interactive-fence", "repair-interactive-fence", "preview-stale-lease", "release-stale-lease", "force-revoke-lease", "self-heal-stale-permits":
 		capabilities += " CAP_CHOWN"
 	}
 	command := []string{"--unit=" + unit, "--collect", "--wait", "--pipe", "--quiet",

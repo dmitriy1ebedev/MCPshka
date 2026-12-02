@@ -81,39 +81,39 @@ func (s *Service) revokeByOwner(plan ForceResetPlan, stale *StaleReleasePlan, by
 		var live StaleReleasePlan
 		live, raw, err = s.staleEvidence(path, now)
 		if err == nil && live != *stale {
-			return ForcedRevocation{}, recoveryHold("STALE_RECOVERY_PLAN", path, "lease changed since preview; request a fresh preview", nil)
+			return ForcedRevocation{}, recoveryRefusal("STALE_RECOVERY_PLAN", path, "lease changed since preview; request a fresh preview", nil)
 		}
 	} else {
 		raw, err = s.database.Get(key)
 	}
 
 	if err != nil {
-		return ForcedRevocation{}, fmt.Errorf("no lease to revoke: %w", err)
+		return ForcedRevocation{}, recoveryRefusal("LEASE_REVOKE_RECORD_UNAVAILABLE", path, "could not read lease to revoke", err)
 	}
 	var r record
 	if err := json.Unmarshal(raw, &r); err != nil || r.ProjectRoot != path || r.Token == "" {
 		return ForcedRevocation{}, errors.New("lease record does not own the exact scope: HOLD")
 	}
 	if leaseIdentity(r) != plan.LeaseID || r.Generation != plan.Generation || r.CommonGitDir != plan.GitCommonDir {
-		return ForcedRevocation{}, errors.New("lease identity changed: observe the current holder")
+		return ForcedRevocation{}, recoveryRefusal("LEASE_REVOKE_IDENTITY_CHANGED", path, "lease identity changed; observe current holder", nil)
 	}
 	if stale == nil {
 		if err := s.recoveryQuiescent(path); err != nil {
-			return ForcedRevocation{}, err
+			return ForcedRevocation{}, recoveryRefusal("LEASE_REVOKE_WRITERS_UNVERIFIED", path, "project writer status is unverified", err)
 		}
 		holders, err := recoveryProcessHolders(path)
 		if err != nil || len(holders) != 0 {
-			return ForcedRevocation{}, errors.New("local writers are active or unobservable: HOLD")
+			return ForcedRevocation{}, recoveryRefusal("LEASE_REVOKE_LOCAL_WRITERS", path, "local writers are active or unobservable", err)
 		}
 	}
 	fence, err := s.lockInteractiveFence(path)
 	if err != nil {
-		return ForcedRevocation{}, err
+		return ForcedRevocation{}, recoveryRefusal("LEASE_REVOKE_FENCE_UNAVAILABLE", path, "lease fence could not be acquired", err)
 	}
 	defer fence.Close()
 	current, err := s.database.Get(key)
 	if err != nil || (string(current) != string(raw) && (stale != nil || !sameLeaseExceptHeartbeat(current, r))) {
-		return ForcedRevocation{}, errors.New("lease changed before rescue: observe the current holder")
+		return ForcedRevocation{}, recoveryRefusal("LEASE_REVOKE_IDENTITY_CHANGED", path, "lease changed before rescue; observe current holder", nil)
 	}
 	raw = current
 	out := ForcedRevocation{Path: path, LeaseID: plan.LeaseID, Owner: r.Owner, Generation: r.Generation, RevokedBy: by, RevokedAt: now.UTC(), ReasonCode: "LEASE_REVOKED_BY_OWNER"}

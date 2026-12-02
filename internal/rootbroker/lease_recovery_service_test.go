@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"mcpshka/internal/brokerwire"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/projectlease"
 )
@@ -32,11 +33,11 @@ func TestRecoveryWorkerKeepsObservationAndOwnerBusyDistinct(t *testing.T) {
 		{busy, failure.OwnerBusy, "ADMIN_SESSION_LOCK_BUSY"},
 		{evidence, failure.EvidenceMissing, "PERMIT_RECORD_UNREADABLE"},
 	} {
-		raw, err := recoveryWorkerRefusal(tc.err)
+		raw, err := brokerwire.EncodeRecoveryRefusal(tc.err)
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = recoveryWorkerResponse(raw)
+		_, err = brokerwire.DecodeRecoveryResponse(raw)
 		details := failure.Details(err)
 		if details == nil || details.Class != tc.class || details.Code != tc.code || !details.NoEffect ||
 			details.NextSafeAction.Tool == "" {

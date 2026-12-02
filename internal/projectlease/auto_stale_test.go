@@ -1,6 +1,7 @@
 package projectlease
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -48,6 +49,38 @@ func TestNothingToLose(t *testing.T) {
 	}
 	if why := NothingToLose(filepath.Join(t.TempDir(), "gone")); why == "" {
 		t.Fatal("an invisible path must not count as nothing to lose")
+	}
+}
+
+func TestAutoReleasePreviousBootBeforeHeartbeatGrace(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("stale release is a root operator action")
+	}
+	s, root := heartbeatSQLiteService(t)
+	if _, err := s.AcquireTracked(root, "previous-boot-owner", strings.Repeat("c", 32)); err != nil {
+		t.Fatal(err)
+	}
+	key := "leases/" + filepath.Base(s.leasePath(root))
+	raw, err := s.database.Get(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var r record
+	if err := json.Unmarshal(raw, &r); err != nil {
+		t.Fatal(err)
+	}
+	r.OwnerPID, r.OwnerStartTicks = 2147483000, 1
+	r.OwnerBootID = "9a510dee-aa1a-471d-86d5-720f79d283ad"
+	raw, err = json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.database.Put(key, raw); err != nil {
+		t.Fatal(err)
+	}
+	out := s.AutoReleaseStale(time.Now(), func(string) string { return "" })
+	if len(out.Released) != 1 || out.Released[0] != root {
+		t.Fatalf("previous-boot lease was kept: %+v", out)
 	}
 }
 

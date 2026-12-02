@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"mcpshka/internal/failure"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/rootbroker"
 )
@@ -30,7 +31,12 @@ func leaseResetCommand(ctx context.Context, args []string) int {
 	}
 	result, err := leaseReset(ctx, rootbroker.RunAdminSession, path, *session, *owner, *force)
 	if err != nil {
-		_ = out.Encode(map[string]string{"state": "HOLD", "reason": err.Error()})
+		result := map[string]any{"state": "HOLD", "reason": err.Error()}
+		if detail := failure.Details(err); detail != nil {
+			result["reason_code"] = detail.Code
+			result["next_safe_action"] = detail.NextSafeAction
+		}
+		_ = out.Encode(result)
 		return 1
 	}
 	_, err = fmt.Fprintln(os.Stdout, string(result))

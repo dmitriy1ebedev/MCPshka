@@ -89,3 +89,22 @@ func WriteResponse(conn io.Writer, resp Response) error {
 	_, err = conn.Write(data)
 	return err
 }
+
+type leaseRecoveryRefusal struct {
+	Refusal *failure.Error `json:"lease_recovery_refusal"`
+}
+
+func EncodeRecoveryRefusal(err error) ([]byte, error) {
+	if refusal := failure.Details(err); refusal != nil && refusal.NoEffect {
+		return json.Marshal(leaseRecoveryRefusal{Refusal: refusal})
+	}
+	return nil, err
+}
+
+func DecodeRecoveryResponse(raw []byte) ([]byte, error) {
+	var result leaseRecoveryRefusal
+	if json.Unmarshal(raw, &result) == nil && result.Refusal != nil && result.Refusal.NoEffect {
+		return nil, result.Refusal
+	}
+	return raw, nil
+}

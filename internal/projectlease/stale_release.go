@@ -152,6 +152,9 @@ func (s *Service) staleEvidence(path string, now time.Time) (StaleReleasePlan, [
 // PreviewStaleRelease returns the pinned plan when the holder is provably gone.
 func (s *Service) PreviewStaleRelease(path string, now time.Time) (StaleReleasePlan, error) {
 	p, _, err := s.staleEvidence(path, now)
+	if err != nil {
+		err = recoveryRefusal("STALE_LEASE_EVIDENCE_UNAVAILABLE", path, "could not verify stale lease evidence", err)
+	}
 	return p, err
 }
 
@@ -183,25 +186,25 @@ func (s *Service) ReleaseStale(p StaleReleasePlan, now time.Time) (ReleaseResult
 	// transfer in between changes the record and the delete fails.
 	live, raw, err := s.staleEvidence(p.Path, now)
 	if err != nil {
-		return ReleaseResult{}, err
+		return ReleaseResult{}, recoveryRefusal("STALE_LEASE_EVIDENCE_UNAVAILABLE", p.Path, "could not reverify stale lease evidence", err)
 	}
 	if live != p {
-		return ReleaseResult{}, recoveryHold("STALE_RECOVERY_PLAN", p.Path, "lease changed since preview; request a fresh preview", nil)
+		return ReleaseResult{}, recoveryRefusal("STALE_RECOVERY_PLAN", p.Path, "lease changed since preview; request a fresh preview", nil)
 	}
 	fence, err := s.lockInteractiveFence(p.Path)
 	if err != nil {
-		return ReleaseResult{}, err
+		return ReleaseResult{}, recoveryRefusal("STALE_LEASE_FENCE_UNAVAILABLE", p.Path, "lease fence could not be acquired", err)
 	}
 	defer fence.Close()
 	if err := s.staleReleasePath(p.Path); err != nil {
-		return ReleaseResult{}, err
+		return ReleaseResult{}, recoveryRefusal("STALE_LEASE_SCOPE_CHANGED", p.Path, "lease scope changed", err)
 	}
 	ok, err := s.database.DeleteWithJournal("leases/"+filepath.Base(s.leasePath(p.Path)), raw, journalKey, receipt)
 	if err != nil {
 		return ReleaseResult{}, fmt.Errorf("stale lease release outcome UNKNOWN; reconcile holder and audit journal: %w", err)
 	}
 	if !ok {
-		return ReleaseResult{}, recoveryHold("STALE_RECOVERY_PLAN", p.Path, "lease changed during release; request a fresh preview", nil)
+		return ReleaseResult{}, recoveryRefusal("STALE_RECOVERY_PLAN", p.Path, "lease changed during release; request a fresh preview", nil)
 	}
 	return ReleaseResult{ProjectRoot: p.Path, Released: true}, nil
 }
