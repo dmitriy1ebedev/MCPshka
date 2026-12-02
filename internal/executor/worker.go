@@ -181,14 +181,14 @@ func decodeManifest(id string, b []byte, historical bool) (Manifest, error) {
 		if m.Purpose == DistributedShardPurpose && (s.Profile != ModuleTestProfile || !distributedShardCommandMatches(s.Command) || s.Command[5] != m.Source.Commit || m.Source.Package != "module:shard-"+s.Command[3]) {
 			return Manifest{}, ErrHold
 		}
-		legacy := historical && m.Purpose == LocalReleasePurpose && historicalReleaseCommandMatches(s.Command)
+		legacy := historical && (m.Purpose == LocalReleasePurpose && historicalReleaseCommandMatches(s.Command) || m.Purpose == ModuleTestPurpose && s.Profile == ModuleTestProfile && m.Source != nil && m.Source.Package == moduleTestPackage && len(s.Env) == 0 && strings.Contains("|go test -p 1 -count=1 ./...|go test -p 1 -count=1 -timeout=45m ./...|", "|"+strings.Join(s.Command, " ")+"|")) // MCP-319: pre-gate module runs, observation only
 		if (m.Purpose == LocalReleasePurpose) != (s.Profile == LocalReleaseProfile) || (m.Purpose == LocalReleasePurpose && !legacy && !localReleaseCommandMatches(s.Command)) {
 			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_RELEASE_RUN_INVALID", "executor.readManifest", "release run does not match purpose", nil)
 		}
 		if m.Purpose == "project-test-v1" && (s.Profile != "project-test-v1" || strings.Join(s.Command, " ") != "go test -p 1 ./"+m.Source.Package) {
 			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_TEST_RUN_INVALID", "executor.readManifest", "test run does not match sealed source", nil)
 		}
-		if m.Purpose == ModuleTestPurpose && !moduleGateRun(m, s) {
+		if m.Purpose == ModuleTestPurpose && !legacy && !moduleGateRun(m, s) {
 			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_MODULE_RUN_INVALID", "executor.readManifest", "module run does not match sealed purpose", nil)
 		}
 		if m.Purpose == CIEvidencePurpose && (s.Profile != CIEvidenceProfile || !ciEvidenceCommandMatches(s.Command)) {
@@ -208,7 +208,7 @@ func decodeManifest(id string, b []byte, historical bool) (Manifest, error) {
 		}
 		// Check the remaining fields without altering the observed manifest.
 		if legacy {
-			s.Command = localReleaseCommand
+			s.Command = map[string][]string{LocalReleasePurpose: localReleaseCommand, ModuleTestPurpose: moduleTestCommand}[m.Purpose]
 		}
 		if err := s.validate(); err != nil {
 			return Manifest{}, err

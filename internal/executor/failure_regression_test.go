@@ -55,6 +55,44 @@ go build -p 2 -trimpath -buildvcs=false -o /scratch/broker ./cmd/mcpshka-broker`
 	}
 }
 
+// MCP-319: 56 module permits sealed before the archlint pre-check kept the
+// read-only maintenance in HOLD; observation admits exactly those forms.
+func TestHistoricalModuleManifestObservation(t *testing.T) {
+	pin, launch := snapshotIdentity(ModuleTestPurpose, strings.Repeat("e", 32))
+	source := &SourceSnapshot{Repo: "/root/repos/mcpshka", Commit: strings.Repeat("a", 40), Tree: strings.Repeat("b", 40), Digest: strings.Repeat("c", 64), Package: moduleTestPackage}
+	plain := []string{"go", "test", "-p", "1", "-count=1", "./..."}
+	timed := []string{"go", "test", "-p", "1", "-count=1", "-timeout=45m", "./..."}
+	for _, tc := range []struct {
+		name            string
+		command         []string
+		env             map[string]string
+		strict, observe bool
+	}{
+		{"current", moduleTestCommand, nil, true, true},
+		{"historical", plain, nil, false, true},
+		{"historical-timeout", timed, nil, false, true},
+		{"modified", append(append([]string(nil), plain...), "-run=X"), nil, false, false},
+		{"env", plain, map[string]string{"X": "1"}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := RunSpec{Profile: ModuleTestProfile, Command: tc.command, Env: tc.env, WorkspaceDevice: 1, WorkspaceInode: 2}
+			raw, err := json.Marshal(Manifest{Purpose: ModuleTestPurpose, Pin: pin, Source: source, Runs: map[string]RunSpec{launch: spec}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for historical, want := range map[bool]bool{false: tc.strict, true: tc.observe} {
+				got, err := decodeManifest(pin.PermitID, raw, historical)
+				if (err == nil) != want {
+					t.Fatalf("historical=%t: %v", historical, err)
+				}
+				if want && !slices.Equal(got.Runs[launch].Command, tc.command) {
+					t.Fatal("observation changed the sealed command")
+				}
+			}
+		})
+	}
+}
+
 func TestSnapshotDeadlineHasReasonAndBudget(t *testing.T) {
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
