@@ -3,8 +3,8 @@ Description=MCPshka independent tunnel recovery timer
 
 [Timer]
 OnBootSec=30s
-OnUnitActiveSec=15s
-AccuracySec=1s
+OnUnitActiveSec=60s
+AccuracySec=5s
 Unit=mcpshka-rescue.service
 
 [Install]
