@@ -49,7 +49,7 @@ func TestLocalReleaseSourceDigestMatchesCloud(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Computed by packaging/cloud/source_digest.py for this committed fixture.
+	// Computed by ci-shard source-digest for this committed fixture.
 	const want = "085aa7f94a1ad31a32669aaae011c7425c4ad2245778764c22839a34f2bff2e5"
 	if got != want {
 		t.Fatalf("cloud source framing changed: %s", got)

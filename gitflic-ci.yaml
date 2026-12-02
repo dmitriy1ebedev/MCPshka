@@ -15,6 +15,7 @@ contracts-vet-fuzz:
     - python3 -B -m unittest discover -s packaging/moshub -p 'test_*.py'
     - python3 -B -m unittest discover -s packaging/cloud -p 'test_*.py'
     - python3 -B -m unittest discover -s packaging/forges -p 'test_*.py'
+    - go test ./cmd/ci-shard
     - GOFLAGS=-mod=readonly go vet ./...
     - go test -run '^$' -fuzz FuzzMutationRetryKey -fuzztime 60s ./internal/mcpserver
     - git config --global --add safe.directory "$PWD"

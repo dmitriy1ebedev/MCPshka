@@ -44,7 +44,7 @@ moshub-test-build:
       fi
     - chown -R moshub:moshub "$CI_PROJECT_DIR"
   script:
-    - runuser -u moshub -- python3 -B packaging/moshub/run_ci.py
+    - runuser -u moshub -- go run ./cmd/ci-shard moshub
   artifacts:
     when: always
     expire_in: 7 days

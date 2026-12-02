@@ -82,7 +82,9 @@ jobs:
         run: |
           python3 -B -m unittest discover -s packaging/cloud -p 'test_*.py'
           python3 -B -m unittest discover -s packaging/gitverse -p 'test_*.py'
-          python3 packaging/cloud/source_digest.py --repo . > "$RUNNER_TEMP/mcpshka-results/source-identity.json"
+          go test ./cmd/ci-shard
+          go build -o "$RUNNER_TEMP/ci-shard" ./cmd/ci-shard
+          "$RUNNER_TEMP/ci-shard" source-digest --repo . > "$RUNNER_TEMP/mcpshka-results/source-identity.json"
       - name: Run checks with bounded logs
         shell: bash
         run: |
@@ -119,14 +121,14 @@ jobs:
               cp "$out/source-sha.txt" "$out/source-tree.txt" "$out/source-identity.json" "$out/toolchain.txt" "$broker_out/"
               ;;
             build)
-              capture timeout 420s python3 packaging/lab/build_matrix.py
+              capture timeout 420s "$RUNNER_TEMP/ci-shard" build-matrix
               ;;
             release)
               capture timeout 1600s python3 packaging/native/test-plan.py RELEASE --run --timeout 1500
               ;;
             race)
               # LPT share by measured package weight; MosHub runs the rest.
-              pkgs=$(python3 packaging/ci/shard.py --site github --suite race --sites "$SHARD_SITES")
+              pkgs=$("$RUNNER_TEMP/ci-shard" plan --site github --suite race --sites "$SHARD_SITES")
               echo "race share ($SHARD_SITES): $pkgs"
               # Instrumented server tests can exceed Go's default ten-minute package limit.
               capture timeout 1600s go test -race -timeout=20m -count=1 -p 2 -json $pkgs

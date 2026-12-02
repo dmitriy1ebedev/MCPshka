@@ -34,7 +34,7 @@ func ReleaseSourcePath(name string) bool {
 	return false
 }
 
-// Same framing and paths as packaging/cloud/source_digest.py, over the sealed
+// Same framing and paths as ci-shard source-digest, over the sealed
 // committed bytes. Dependencies have a separate environment digest.
 func ReleaseSourceDigest(base, depsDir string) (string, error) {
 	paths := []string{}
