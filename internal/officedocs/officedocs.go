@@ -2,8 +2,8 @@
 // common kind (OpenDocument, MS Office, CSV, plain text): cells and formulas,
 // formatting, tables, text, charts, Basic macros and a rendered preview.
 //
-// One run is one bounded job: `mcpshka doc-run <spec>` starts the embedded
-// Python-UNO worker over a private headless LibreOffice. The source file is
+// One run is one bounded job: `mcpshka doc-run <spec>` uses the native Go
+// worker or the explicitly selected Python-UNO backend. The source file is
 // never changed; results land in the run's own folder under WorkDir.
 // Document content is UNTRUSTED data: macros of an opened file never run on
 // their own, and running code (script, macro_run) needs the Face ID window.
@@ -36,7 +36,7 @@ const (
 	// DownloadDir is where the storage broker leaves cloud downloads
 	// (storagefabric.DocumentsDir).
 	DownloadDir = "/var/cache/mcpshka-documents"
-	// MaxSourceBytes bounds a document LibreOffice is asked to load on H96.
+	// MaxSourceBytes bounds documents read on H96.
 	MaxSourceBytes = 64 << 20
 	keepRuns       = 7 * 24 * time.Hour
 	python         = "/usr/bin/python3"
@@ -55,18 +55,19 @@ var (
 
 // Spec is one run; the worker reads it as JSON.
 type Spec struct {
-	ID       string           `json:"id"`
-	Action   string           `json:"action"`
-	Path     string           `json:"path"`
-	Output   string           `json:"output,omitempty"`
-	Workdir  string           `json:"workdir"`
-	Sheet    string           `json:"sheet,omitempty"`
-	Range    string           `json:"range,omitempty"`
-	MaxCells int              `json:"max_cells,omitempty"`
-	Macros   bool             `json:"macros"`
-	Ops      []map[string]any `json:"ops,omitempty"`
-	Script   string           `json:"script,omitempty"`
-	Preview  bool             `json:"preview,omitempty"`
+	ID        string           `json:"id"`
+	Action    string           `json:"action"`
+	Path      string           `json:"path"`
+	Output    string           `json:"output,omitempty"`
+	Workdir   string           `json:"workdir"`
+	Sheet     string           `json:"sheet,omitempty"`
+	Range     string           `json:"range,omitempty"`
+	MaxCells  int              `json:"max_cells,omitempty"`
+	Macros    bool             `json:"macros"`
+	Ops       []map[string]any `json:"ops,omitempty"`
+	Script    string           `json:"script,omitempty"`
+	Preview   bool             `json:"preview,omitempty"`
+	LegacyUNO bool             `json:"legacy_uno,omitempty"`
 }
 
 // NewID returns a fresh run id.
@@ -209,15 +210,22 @@ func Run(ctx context.Context, specFile string, out io.Writer) error {
 	if err = os.MkdirAll(spec.Workdir, 0o700); err != nil {
 		return err
 	}
+	if !spec.LegacyUNO {
+		return runNative(ctx, spec, out)
+	}
+	return runLegacy(ctx, spec, raw, out)
+}
+
+func runLegacy(ctx context.Context, spec Spec, raw []byte, out io.Writer) error {
 	script := filepath.Join(spec.Workdir, ".worker.py")
 	private := filepath.Join(spec.Workdir, ".spec.json")
-	if err = os.WriteFile(script, worker, 0o600); err == nil {
-		err = os.WriteFile(private, raw, 0o600)
-	}
-	if err != nil {
+	if err := os.WriteFile(script, worker, 0o600); err != nil {
 		return err
 	}
 	defer os.Remove(script)
+	if err := os.WriteFile(private, raw, 0o600); err != nil {
+		return err
+	}
 	defer os.Remove(private)
 	cmd := exec.CommandContext(ctx, python, "-I", "-B", script, private)
 	cmd.Dir = spec.Workdir
@@ -239,6 +247,10 @@ func Result(path string) (string, int64, error) {
 	if err != nil || !st.Mode().IsRegular() {
 		return "", 0, errors.New("document run output not found (runs are kept for a week)")
 	}
+	return fileDigest(path)
+}
+
+func fileDigest(path string) (string, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return "", 0, err
