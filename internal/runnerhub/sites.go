@@ -119,6 +119,30 @@ func (h *Hub) Peek(id string) (Job, error) {
 	return Job{}, errors.New("runner job not found")
 }
 
+// Working reports a live runner busy with another job: the queue behind it
+// is served in turn, so it is not a reason to give up on off-box runners.
+func (h *Hub) Working() bool {
+	h.mu.Lock()
+	s, err := h.load()
+	h.mu.Unlock()
+	if err != nil {
+		return false
+	}
+	h.expire(&s)
+	now := h.Now()
+	for _, j := range s.Jobs {
+		if j.State != Leased {
+			continue
+		}
+		for _, r := range s.Runners {
+			if r.ID == j.Runner && r.Live(now) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Open lists queued or running off-box jobs (those with a Workdir) without
 // writing the state file.
 func (h *Hub) Open() []string {

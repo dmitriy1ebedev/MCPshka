@@ -120,6 +120,11 @@ func (d *Driver) step(ctx context.Context, id string, local Local) bool {
 		site = d.pick(j, now)
 	}
 	if site == "" {
+		// 02.12: two jobs queued behind full runs on a live GigaIDE runner were
+		// given up after 12 min; a busy capable runner gets 4× the wait.
+		if live && now.Sub(j.Created) < 4*d.GiveUp && d.Hub.Working() {
+			return false
+		}
 		if now.Sub(j.Created) < d.GiveUp && (live || (d.Push != nil || local == nil) && d.requestGigaIDE(ctx, j)) {
 			return false
 		}

@@ -46,6 +46,26 @@ func job(t *testing.T, h *Hub) Job {
 	return j
 }
 
+// A live runner running one job keeps the queue behind it waiting (02.12).
+func TestWorkingSeesOnlyLiveBusyRunner(t *testing.T) {
+	h, c := testHub(t)
+	id, _ := register(t, h, "gigaide")
+	job(t, h)
+	if h.Working() {
+		t.Fatal("queued job counted as work")
+	}
+	if got, _ := h.Poll(id, map[string]string{"go": "auto", "sqlite3": "3.46.1+fts5"}, 0); got == nil {
+		t.Fatal("no lease")
+	}
+	if !h.Working() {
+		t.Fatal("leased job on a live runner is not work")
+	}
+	c.t = c.t.Add(3 * time.Minute)
+	if h.Working() {
+		t.Fatal("silent runner still counted as working")
+	}
+}
+
 // The GitHub-Actions-style cycle: one-time token → key → lease → heartbeat →
 // result; a sleeping runner loses the lease and the job returns to the queue.
 func TestRunnerLeaseCycle(t *testing.T) {
