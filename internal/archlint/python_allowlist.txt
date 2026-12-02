@@ -2,8 +2,6 @@
 # tree is listed here; the list only shrinks — a ported or deleted file is
 # removed in the same commit, a new .py fails TestNoNewPython.
 internal/officedocs/office.py
-internal/rootbroker/codex-bridge.py
-internal/rootbroker/codex_session_client.py
 packaging/ci/shard.py
 packaging/ci/test_distributed.py
 packaging/ci/test_project_distributed.py
@@ -24,7 +22,6 @@ packaging/moshub/test_ci.py
 packaging/moshub/test_ci_status.py
 packaging/moshub/test_snapshot.py
 packaging/native/cloud-results.py
-packaging/native/codex-bridge.py
 packaging/native/coordinated-upgrade.py
 packaging/native/migrate-auth-registry.py
 packaging/native/oob.py
@@ -35,10 +32,6 @@ packaging/native/rescue.py
 packaging/native/rootledger-reap.py
 packaging/native/state-store.py
 packaging/native/test_cloud_results.py
-packaging/native/test_codex_bridge_boundaries.py
-packaging/native/test_codex_bridge_null.py
-packaging/native/test_codex_bridge.py
-packaging/native/test_codex_session_client.py
 packaging/native/test_coordinated_upgrade.py
 packaging/native/test_deploy_health.py
 packaging/native/test_deployment_fences.py
