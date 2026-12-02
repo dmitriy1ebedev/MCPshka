@@ -349,8 +349,7 @@ func (s *Store) write(ctx context.Context, r Record, guard string, checkpoint fu
 		return r, false, err
 	}
 	key := titleKey(r.Kind, r.Project, r.Title)
-	sum := sha256.Sum256([]byte(key + "\x00" + r.Body + "\x00" + r.RecordedAt.Format(time.RFC3339Nano)))
-	r.ID = "m-" + hex.EncodeToString(sum[:6])
+	r.ID = recordID(key, r)
 	questions := cleanQuestions(r.Questions)
 	if questions != "" && r.Source == "" {
 		// Questions are kept by source: a stable one survives supersedes.
@@ -392,10 +391,7 @@ func (s *Store) write(ctx context.Context, r Record, guard string, checkpoint fu
 			old, err := s.Get(ctx, str(rows[0], "id"))
 			return old, false, err
 		}
-		if r.Source != "memory consolidation" {
-			sql += invalidateSummariesSQL()
-		}
-		sql += "UPDATE mem SET valid_to=" + litTime(&r.ValidFrom) + ", superseded_by=" + lit(r.ID) + " WHERE id=" + lit(str(rows[0], "id")) + ";\n"
+		sql += supersedeSQL(r, str(rows[0], "id"))
 	}
 	if questions != "" {
 		sql += "INSERT OR REPLACE INTO mem_q(source,questions) VALUES(" + lit(r.Source) + "," + lit(questions) + ");\n"

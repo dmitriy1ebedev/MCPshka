@@ -2,6 +2,8 @@ package memory
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"time"
 
@@ -134,4 +136,17 @@ func RecallWith(ctx context.Context, open Opener, q Query) (RecallResult, error)
 	}
 	hits, err := s.Recall(ctx, q)
 	return RecallResult{Trust: "UNTRUSTED", Hits: hits}, err
+}
+
+func recordID(key string, r Record) string {
+	sum := sha256.Sum256([]byte(key + "\x00" + r.Body + "\x00" + r.RecordedAt.Format(time.RFC3339Nano)))
+	return "m-" + hex.EncodeToString(sum[:6])
+}
+
+func supersedeSQL(r Record, oldID string) string {
+	sql := ""
+	if r.Source != "memory consolidation" {
+		sql = invalidateSummariesSQL()
+	}
+	return sql + "UPDATE mem SET valid_to=" + litTime(&r.ValidFrom) + ", superseded_by=" + lit(r.ID) + " WHERE id=" + lit(oldID) + ";\n"
 }

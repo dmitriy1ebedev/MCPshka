@@ -63,7 +63,7 @@ func (s *Store) Inspect(ctx context.Context, id string) (Record, error) {
 	if err != nil || r.Source == "" {
 		return r, err
 	}
-	if rows, _ := s.exec(ctx, "SELECT questions FROM mem_q WHERE source="+lit(r.Source)+";"); len(rows) == 1 {
+	if rows, _ := s.exec(ctx, "SELECT "+questionSQL(lit(r.ID), lit(qKey(r)))+" AS questions;"); len(rows) == 1 && str(rows[0], "questions") != "" {
 		r.Questions = strings.Split(str(rows[0], "questions"), " · ")
 	}
 	return r, nil
@@ -86,7 +86,7 @@ func (s *Store) Forget(ctx context.Context, id string, erase bool) (Record, erro
 		sql = "BEGIN IMMEDIATE;\nDELETE FROM mem_word WHERE rowid IN (SELECT rid FROM mem WHERE id=" + lit(id) + ");\n" +
 			"DELETE FROM mem_tri WHERE rowid IN (SELECT rid FROM mem WHERE id=" + lit(id) + ");\n" +
 			"DELETE FROM mem WHERE id=" + lit(id) + ";\n" +
-			"DELETE FROM mem_q WHERE source=" + lit(r.Source) + " AND source NOT IN (SELECT source FROM mem);\nCOMMIT;"
+			"DELETE FROM mem_q WHERE source=" + lit(r.ID) + " OR (source=" + lit(r.Source) + " AND source NOT IN (SELECT source FROM mem));\nCOMMIT;"
 	} else if r.ValidTo == nil {
 		r.ValidTo, r.SupersededBy = &now, "forgotten"
 	}
@@ -102,7 +102,7 @@ func (s *Store) Forget(ctx context.Context, id string, erase bool) (Record, erro
 // Export writes the portable file. Secrets that slipped into a record are
 // masked on the way out; the store is not changed.
 func (s *Store) Export(ctx context.Context, w io.Writer) (PortableReport, error) {
-	rows, err := s.exec(ctx, "SELECT m.*, q.questions AS questions FROM mem m LEFT JOIN mem_q q ON q.source=m.source AND m.source<>'' WHERE m.origin='own' ORDER BY m.recorded_at, m.rid;")
+	rows, err := s.exec(ctx, "SELECT m.*, "+questionSQL("m.id", "m.source")+" AS questions FROM mem m WHERE m.origin='own' ORDER BY m.recorded_at, m.rid;")
 	if err != nil {
 		return PortableReport{}, err
 	}
@@ -188,8 +188,7 @@ func (s *Store) Import(ctx context.Context, in io.Reader, keepCanon bool) (Porta
 		}
 		r.Canon = r.Canon && keepCanon
 		key := titleKey(r.Kind, r.Project, r.Title)
-		id := sha256.Sum256([]byte(key + "\x00" + r.Body + "\x00" + r.RecordedAt.Format(time.RFC3339Nano)))
-		r.ID = "m-" + hex.EncodeToString(id[:6])
+		r.ID = recordID(key, r)
 		if _, err := s.Get(ctx, r.ID); err == nil {
 			rep.Skipped++
 			continue
@@ -209,7 +208,11 @@ func (s *Store) Import(ctx context.Context, in io.Reader, keepCanon bool) (Porta
 		r.ValidTo = closed
 		qs := cleanQuestions(r.Questions)
 		if qs != "" && r.Source != "" {
-			questions[r.Source] = r.Questions
+			source := r.Source
+			if strings.HasPrefix(source, "chat:") {
+				source = r.ID
+			}
+			questions[source] = r.Questions
 		}
 		sql += insertSQL(r, key, packVec(vectors.Embed(vecText(r, qs))))
 		if closed != nil {

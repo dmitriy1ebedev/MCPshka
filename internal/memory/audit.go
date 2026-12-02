@@ -42,6 +42,7 @@ type AuditReport struct {
 	PlanSHA             string         `json:"plan_sha,omitempty"`
 	SimilarGroups       [][]string     `json:"similar_groups,omitempty"`
 	SimilarityThreshold float64        `json:"similarity_threshold"`
+	Inbox               InboxCoverage  `json:"inbox"`
 	Control             ControlReport  `json:"control"`
 	Next                string         `json:"next,omitempty"`
 }
@@ -82,6 +83,9 @@ func (s *Store) AuditAt(ctx context.Context, threshold float64) (AuditReport, er
 	rep, planned, err := s.auditPlan(ctx, threshold)
 	if err == nil {
 		rep.Control, err = s.control(ctx, planned)
+	}
+	if err == nil {
+		rep.Inbox, err = s.inboxCoverage(ctx)
 	}
 	return rep, err
 }
