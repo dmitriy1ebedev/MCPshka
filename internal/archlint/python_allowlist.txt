@@ -3,7 +3,6 @@
 # removed in the same commit, a new .py fails TestNoNewPython.
 docs/history/test_rootledger_reap.py
 internal/officedocs/office.py
-internal/rootbroker/codex-bridge.py
 packaging/ci/shard.py
 packaging/ci/test_distributed.py
 packaging/ci/test_project_distributed.py
@@ -17,7 +16,6 @@ packaging/gitverse/snapshot_immutable.py
 packaging/gitverse/test_snapshot_immutable.py
 packaging/__init__.py
 packaging/lab/build_matrix.py
-packaging/lab/test_codex_bridge.py
 packaging/lab/test_oob.py
 packaging/lab/test_rescue.py
 packaging/lab/test_runtime_state.py
@@ -28,7 +26,6 @@ packaging/moshub/test_ci.py
 packaging/moshub/test_ci_status.py
 packaging/moshub/test_snapshot.py
 packaging/native/cloud-results.py
-packaging/native/codex-bridge.py
 packaging/native/coordinated-upgrade.py
 packaging/native/migrate-auth-registry.py
 packaging/native/oob.py
@@ -39,9 +36,6 @@ packaging/native/rescue.py
 packaging/native/rootledger-reap.py
 packaging/native/state-store.py
 packaging/native/test_cloud_results.py
-packaging/native/test_codex_bridge_boundaries.py
-packaging/native/test_codex_bridge_null.py
-packaging/native/test_codex_bridge.py
 packaging/native/test_coordinated_upgrade.py
 packaging/native/test_deploy_health.py
 packaging/native/test_deployment_fences.py

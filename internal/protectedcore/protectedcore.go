@@ -114,7 +114,6 @@ var components = []Component{
 			"internal/brokerclient/",
 			"internal/brokerwire/",
 			"packaging/native/install-broker.sh",
-			"packaging/native/codex-bridge.py",
 			"packaging/systemd/mcpshka-broker.service",
 		},
 	},

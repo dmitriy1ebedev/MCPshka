@@ -197,7 +197,7 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 			}
 			defer lock.Close()
 		}
-		bin = codexBridgePath()
+		bin = "/usr/local/libexec/mcpshka-broker"
 		if err := validateRootOwnedExecutable(bin); err != nil {
 			return nil, err
 		}
@@ -263,6 +263,9 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 			unit += fmt.Sprintf("-%x", nonce)
 		}
 		argv := []string{"--quiet", "--collect", "--wait", "--pipe", "--unit=" + unit, "--property=Type=exec", "--property=RuntimeMaxSec=30s", "--property=TimeoutStartSec=30s", "--property=MemoryMax=256M", "--property=CPUQuota=50%", "--property=TasksMax=32", "--property=UMask=0077", "--property=NoNewPrivileges=yes", "/usr/bin/python3", bin, args[0]}
+		if family == "codex" {
+			argv = append(argv[:len(argv)-3], bin, "codex-bridge", args[0])
+		}
 		if family == "rescue" {
 			argv = append(argv, args[1:]...)
 		}

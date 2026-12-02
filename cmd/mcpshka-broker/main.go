@@ -11,6 +11,7 @@ import (
 	"mcpshka/internal/hostcleanup"
 	"mcpshka/internal/projectrelease"
 	"mcpshka/internal/rootbroker"
+	"mcpshka/internal/rootbroker/codexdaemon"
 	"mcpshka/internal/rootbroker/diagtraffic"
 	"mcpshka/internal/selfprof"
 	"mcpshka/internal/statebackup"
@@ -86,6 +87,16 @@ func main() {
 		os.Stdout.Write(raw)
 	case "storage-job":
 		if len(os.Args) != 3 || storagefabric.RunJob(os.Args[2]) != nil {
+			os.Exit(1)
+		}
+	case "codex-bridge":
+		if os.Geteuid() != 0 {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
+		ok := codexdaemon.Bridge(ctx, os.Args[2:], os.Stdin, os.Stdout)
+		cancel()
+		if !ok {
 			os.Exit(1)
 		}
 	case "codex-session-worker":
