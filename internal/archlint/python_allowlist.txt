@@ -4,7 +4,6 @@
 docs/history/test_rootledger_reap.py
 internal/officedocs/office.py
 internal/rootbroker/codex-bridge.py
-internal/rootbroker/codex_session_client.py
 packaging/ci/shard.py
 packaging/ci/test_distributed.py
 packaging/ci/test_project_distributed.py
@@ -43,7 +42,6 @@ packaging/native/test_cloud_results.py
 packaging/native/test_codex_bridge_boundaries.py
 packaging/native/test_codex_bridge_null.py
 packaging/native/test_codex_bridge.py
-packaging/native/test_codex_session_client.py
 packaging/native/test_coordinated_upgrade.py
 packaging/native/test_deploy_health.py
 packaging/native/test_deployment_fences.py

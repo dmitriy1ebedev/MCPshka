@@ -1,25 +1,20 @@
 package rootbroker
 
 import (
-	"bytes"
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"mcpshka/internal/codexcoord"
 	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/rootarchive"
+	"mcpshka/internal/rootbroker/codexdaemon"
 	"mcpshka/internal/rootstate"
 	"mcpshka/internal/strictjson"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"time"
 )
-
-//go:embed codex_session_client.py
-var codexSessionClient string
 
 const codexSessionSchema = "mcpshka.codex-session/v1"
 
@@ -243,33 +238,14 @@ func codexSessionServiceArgs(id string) []string {
 		"/usr/local/libexec/mcpshka-broker", "codex-session-worker", id})
 }
 
-type codexClientResult struct {
-	ThreadID       string   `json:"thread_id"`
-	SessionID      string   `json:"codex_session_id"`
-	PolicyVerified bool     `json:"policy_verified"`
-	Isolated       bool     `json:"isolated"`
-	Servers        []string `json:"disabled_servers"`
-}
+type codexClientResult = codexdaemon.SessionResult
 
 func callCodexSessionClient(ctx context.Context, input any) (codexClientResult, error) {
-	var out codexClientResult
-	raw, err := json.Marshal(input)
-	if err != nil {
-		return out, err
-	}
-	cmd := exec.CommandContext(ctx, "/usr/bin/python3", "-I", "-c", codexSessionClient)
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "LANG=C.UTF-8"}
-	cmd.Stdin = bytes.NewReader(raw)
-	var output limitedBuffer
-	output.limit = 16384
-	cmd.Stdout = &output
-	if cmd.Run() != nil || output.truncated {
-		return out, errors.New("Codex daemon result unconfirmed")
-	}
-	if err = json.Unmarshal(output.Bytes(), &out); err != nil {
-		return out, err
-	}
-	return out, nil
+	fields, _ := input.(map[string]any)
+	action, _ := fields["action"].(string)
+	thread, _ := fields["thread_id"].(string)
+	servers, _ := fields["servers"].([]string)
+	return codexdaemon.Session(ctx, action, thread, servers)
 }
 
 func RunCodexSessionWorker(ctx context.Context, args []string) (CodexSessionResult, error) {
