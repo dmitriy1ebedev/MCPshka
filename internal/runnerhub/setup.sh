@@ -9,7 +9,7 @@ for d in /workspaces "$HOME/workspace"; do
   if [ -d "$d" ] && [ -w "$d" ]; then D=$d; break; fi
 done
 D=$D/.mcpshka-runner
-mkdir -p "$D"
+mkdir -p "$D" "$D/keeper"
 echo '*' >"$D/.gitignore"
 [ -f "$D/key.json" ] || [ ! -f "$HOME/.mcpshka-runner.json" ] || cp "$HOME/.mcpshka-runner.json" "$D/key.json"
 printf '%s\n' "$U" >"$D/origin"
@@ -20,6 +20,9 @@ cat >"$start" <<'START'
 set -eu
 umask 077
 D=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# Workspaces saved before 29.11 open keeper/ and run ../start from it: keep
+# the folder so their auto task still finds its cwd (GigaIDE 02.12).
+mkdir -p "$D/keeper"
 U=$(cat "$D/origin")
 case "$(uname -s):$(uname -m)" in
   Linux:x86_64|Linux:amd64) arch=amd64 ;;
