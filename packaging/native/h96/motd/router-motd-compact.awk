@@ -37,6 +37,16 @@ END {
  ver=a(mcp,"ok ","[0-9]+([.][0-9]+)*")
  mok=(ver!="");if(!mok)ver="down"
  lok=(index(lane,"ok ")>0)
+ ping_faults=a(lane,"пинг-сбои ","[0-9]+/[0-9]+")
+ split(ping_faults,pings,"/")
+ lane_warn=(pings[1]+0>0)
+ # First failing exit by its short name (soshelper-nl-1 -> nl-1).
+ ping_exit=a(lane,"(10м): ","[A-Za-z0-9_.-]+")
+ if(match(ping_exit,/[A-Za-z0-9_.]+-[0-9]+$/))ping_exit=substr(ping_exit,RSTART,RLENGTH)
+ if(length(ping_exit)>12)ping_exit=substr(ping_exit,1,11) "~"
+ if(ping_exit!="")ping_faults=ping_exit (pings[1]+0>1?" +" (pings[1]-1):"")
+ lane_unknown=(index(lane,"пинг: нет данных")>0 || index(lane,"выходы ?")>0 || lane=="")
+ lane_label=(!lok?"err":lane_warn?"warn":lane_unknown?"?":"ok")
  # The detailed dashboard already applies Docker restart-policy and exit-code
  # exceptions (e.g. intentionally stopped torrserver). Reuse its verdict.
  # Both "ok 14/14" and "СБОЙ 13/14 - zigbee2mqtt" carry the count.
@@ -67,18 +77,20 @@ END {
  tok=(index(net,"Tailscale ok")>0)
  ip="?";if(match(net,/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/))ip=substr(net,RSTART,RLENGTH)
  tc=(temp+0>=75?re:(temp+0>=65?ye:gr))
- sc=(swap_pct+0>=85?re:(swap_pct+0>=70?ye:gr))
+ sc=(index(alert,"память:")>0 && swap_pct+0>=95 ? re : (swap_pct+0>=90 ? ye : gr))
  dc=(disk+0>=92?re:(disk+0>=85?ye:gr))
  out("H96","up " up "  load " (load!=""?load:"?") "  temp " c(temp!=""?temp:"?",tc))
  out("RAM",(ram!=""?ram:"?") "  swap " c(swap_pct "%",sc) "  disk " c(disk!=""?disk:"?",dc))
- out("MCP",c(ver (mok?" ok":" err"),mok?gr:re) "  Lane " c(lok?"ok":"err",lok?gr:re) "  svc " c(sv (sok?" ok":" err"),sok?gr:re))
+ out("MCP",c(ver (mok?" ok":" err"),mok?gr:re) "  Lane " c(lane_label,lok?(lane_warn||lane_unknown?ye:gr):re) "  svc " c(sv (sok?" ok":" err"),sok?gr:re))
  out("NET","TS " c(tok?"ok":"err",tok?gr:re) "  " ip)
  if(!sok)fixadd(badservice!=""?badservice:"services")
  if(temp!="" && temp+0>=65)fixadd("cool CPU " temp)
- if(swap_pct!="?" && swap_pct+0>=70)fixadd("swap " swap_pct "%")
+ if(index(alert,"память:")>0)fixadd("RAM pressure")
  if(disk!="" && disk+0>=85)fixadd("disk " disk)
  if(!mok)fixadd("MCP")
- if(!lok)fixadd("Lane")
+ if(!lok)fixadd("Lane path")
+ else if(lane_warn)fixadd("Lane ping " ping_faults)
+ else if(lane_unknown)fixadd("Lane exits ?")
  if(!tok)fixadd("Tailscale")
  if(fix=="")fix="none"
  if(hidden) { if(length(fix)+5<=40)fix=fix " +" hidden;else fix="see motd +" hidden }

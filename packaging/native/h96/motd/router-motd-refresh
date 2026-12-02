@@ -9,7 +9,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 DASH=${ROUTER_MOTD_DASHBOARD:-/usr/local/libexec/router-dashboard}
 SNAP=${ROUTER_MOTD_SNAPSHOT:-/run/router-motd/snapshot}
 RENDER=${ROUTER_MOTD_RENDER:-/usr/local/libexec/router-motd-compact.awk}
-LIMIT=${ROUTER_MOTD_TIMEOUT:-15}
+LIMIT=${ROUTER_MOTD_TIMEOUT:-25}   # CPUQuota=50% и nice 19: под нагрузкой 15 с не хватало (code 124)
 dir=${SNAP%/*}
 mkdir -p "$dir" 2>/dev/null || exit 0
 exec 9>"$dir/.lock" || exit 0
