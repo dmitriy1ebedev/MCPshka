@@ -155,7 +155,13 @@ func (m *Manager) Reconcile(id string) (Snapshot, error) {
 	if j.ResourcesReleased {
 		return snapshot(j), nil
 	}
-	gone, err := unknownGroupGone(j)
+	// An in-process code_run has no child process: the restart that made it
+	// UNKNOWN also ended it (02.12: one such job held every install in HOLD).
+	gone := j.Command == "mcpshka-code" && j.PID <= 0
+	var err error
+	if !gone {
+		gone, err = unknownGroupGone(j)
+	}
 	if err != nil || !gone {
 		return Snapshot{}, err
 	}

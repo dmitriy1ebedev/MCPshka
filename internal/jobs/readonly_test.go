@@ -107,3 +107,36 @@ func TestNativeScheduledJobKeepsNoEffectReceipt(t *testing.T) {
 		t.Fatal(out, err)
 	}
 }
+
+// 02.12: an in-process code_run interrupted by a restart stayed UNKNOWN with
+// no PID, Reconcile answered HOLD forever and every release install waited.
+func TestCodeRunRestartIsReleasedNotHeld(t *testing.T) {
+	m, work := testManager(t)
+	s, e := m.StoreReceipt("mcpshka-code", nil, work, "")
+	if e != nil {
+		t.Fatal(e)
+	}
+	s.State, s.PID = Running, 0
+	if e = m.persist(s); e != nil {
+		t.Fatal(e)
+	}
+	restored, e := New(m.root, m.policy)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if j, e := restored.Get(s.ID); e != nil || j.State != Failed || !j.ResourcesReleased {
+		t.Fatal(j, e)
+	}
+	// A record already persisted as UNKNOWN by an older version reconciles too.
+	s.State, s.ResourcesReleased = Unknown, false
+	if e = m.persist(s); e != nil {
+		t.Fatal(e)
+	}
+	legacy, e := New(m.root, m.policy)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if j, e := legacy.Reconcile(s.ID); e != nil || !j.ResourcesReleased {
+		t.Fatal(j, e)
+	}
+}
