@@ -74,3 +74,76 @@ func TestSyncSessionsPartialLineHasNoEffect(t *testing.T) {
 		t.Fatal(report, err)
 	}
 }
+
+func TestSyncSessionsFinalAndArchivedRollout(t *testing.T) {
+	s := store(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	active, archive := filepath.Join(dir, "sessions"), filepath.Join(dir, "archived_sessions")
+	for _, root := range []string{active, archive} {
+		if err := os.Mkdir(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(active, "rollout-fixture.jsonl")
+	first := `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"real prompt"}]}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"discard commentary"}]}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"discard tool preface"}]}}
+{"type":"response_item","payload":{"type":"custom_tool_call","input":"discard tool input"}}
+`
+	if err := os.WriteFile(file, []byte(first), 0600); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, text string) {
+		t.Helper()
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.WriteString(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	roots := []string{active, archive}
+	if rep, err := s.SyncSessions(ctx, roots); err != nil || rep.Chunks != 1 {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	moved := filepath.Join(archive, filepath.Base(file))
+	if err := os.Rename(file, moved); err != nil {
+		t.Fatal(err)
+	}
+	write(moved, `{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Codex final"}]}}
+{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Codex final"}}
+`)
+	claude := filepath.Join(active, "claude.jsonl")
+	if err := os.WriteFile(claude, []byte(`{"type":"user","message":{"role":"user","content":"Claude prompt"}}
+{"type":"user","isMeta":true,"message":{"role":"user","content":"discard injected"}}
+{"type":"assistant","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"text","text":"discard Claude preface"}]}}
+{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Claude final"}]}}
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := s.SyncSessions(ctx, roots); err != nil || rep.Chunks != 2 || rep.Inbox.Pending != 3 {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	hits, err := s.InboxNext(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body strings.Builder
+	for _, h := range hits {
+		body.WriteString(h.Body)
+	}
+	for _, want := range []string{"real prompt", "Claude prompt", "Codex final", "Claude final"} {
+		if strings.Count(body.String(), want) != 1 {
+			t.Fatalf("want one %q in %q", want, body.String())
+		}
+	}
+	if strings.Contains(body.String(), "discard") {
+		t.Fatalf("unexpected input in %q", body.String())
+	}
+}

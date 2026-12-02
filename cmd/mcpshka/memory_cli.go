@@ -80,7 +80,7 @@ func memoryCommand(ctx context.Context, name string, args []string) {
 		// Root session hook: new turns of Claude Code/Codex sessions.
 		roots := args
 		if len(roots) == 0 {
-			roots = []string{"/root/.claude/projects", "/root/.codex/sessions"}
+			roots = memory.SessionRoots
 		}
 		// The memory files themselves are imported by memory-import (owner
 		// run, exam-checked): a blind reimport here moved the exam (23.11).
