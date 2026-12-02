@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -27,17 +26,17 @@ func TestOneshotRestartLoopRecovery(t *testing.T) {
 	start := func() {
 		appendEvent(startingID, "Starting route setup")
 		exit++
-		bin := "/usr/bin/false"
+		// The modelled unit succeeds only with the recovery drop-in loaded; no
+		// host binary is run (CI runners lack /usr/bin/true, 02.12 SourceCraft).
+		ok := false
 		if loaded != "" {
 			raw, err := os.ReadFile(loaded)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.Contains(string(raw), "Environment=LANE_GO_DISABLE=1") {
-				bin = "/usr/bin/true"
-			}
+			ok = strings.Contains(string(raw), "Environment=LANE_GO_DISABLE=1")
 		}
-		if err := exec.CommandContext(ctx, bin).Run(); err != nil {
+		if !ok {
 			state, sub, result, job, status = "activating", "auto-restart", "exit-code", 7, 1
 			jobs = fmt.Sprintf("8 multi-user.target start waiting\n└─ Waiting for job 7 (%s/start)\n7 %s start running\n", p.unit, p.unit)
 			appendEvent(failureResultID, "Failed with result 'exit-code'")
