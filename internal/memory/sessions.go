@@ -30,7 +30,7 @@ import (
 var SessionRoots = []string{"/root/.claude/projects", "/root/.codex/sessions", "/root/.codex/archived_sessions"}
 
 const (
-	sessionChunk = 3000     // chars of one session chunk (owner words + turn summaries)
+	sessionChunk = 3000     // UTF-8 bytes per inbox chunk
 	syncBudget   = 64 << 20 // bytes read per run; the next run continues
 )
 
@@ -117,12 +117,18 @@ func turnText(raw []byte) (role, text string, at time.Time) {
 		s = strings.Join(b, "\n")
 	}
 	s = strings.TrimSpace(s)
-	injected := m.Role == "user" && strings.HasPrefix(s, "<") && l.Type == "response_item"
-	for _, tag := range []string{"<system-reminder>", "<local-command-", "<command-name>", "<task-notification>", "<bash-"} {
-		injected = injected || m.Role == "user" && strings.HasPrefix(s, tag)
+	if role == "user" {
+		for _, prefix := range []string{"<environment_context>", "<permissions instructions>", "<collaboration_mode>", "<skills_instructions>", "<system-reminder>", "<local-command-", "<command-name>", "<task-notification>", "<bash-"} {
+			if strings.HasPrefix(s, prefix) {
+				return "", "", at
+			}
+		}
+		if l.Type == "response_item" && strings.HasPrefix(s, "# AGENTS.md instructions\n") && strings.Contains(s, "<INSTRUCTIONS>") {
+			return "", "", at
+		}
 	}
-	if s == "" || injected {
-		return "", "", at // <environment_context>, <system-reminder>, command echoes
+	if s == "" {
+		return "", "", at
 	}
 	return role, s, at
 }
@@ -235,6 +241,7 @@ func (s *Store) syncFile(ctx context.Context, file, key string, offset, budget i
 	}
 	r := bufio.NewReaderSize(f, 1<<20)
 	var chunks []string
+	var chunk strings.Builder
 	var first time.Time
 	var owner, pending string
 	flush := func() {
@@ -245,14 +252,16 @@ func (s *Store) syncFile(ctx context.Context, file, key string, offset, budget i
 		if pending != "" {
 			text += "assistant: " + knowledge.MaskSecrets(pending) + "\n"
 		}
+		if chunk.Len() > 0 && chunk.Len()+len(text) > sessionChunk {
+			chunks = append(chunks, chunk.String())
+			chunk.Reset()
+		}
 		for len(text) > sessionChunk {
 			part := truncate(text, sessionChunk)
 			chunks = append(chunks, part)
 			text = text[len(part):]
 		}
-		if text != "" {
-			chunks = append(chunks, text)
-		}
+		chunk.WriteString(text)
 		owner, pending = "", ""
 	}
 	read := int64(0)
@@ -301,6 +310,9 @@ func (s *Store) syncFile(ctx context.Context, file, key string, offset, budget i
 		return 0, 0, nil
 	}
 	flush()
+	if chunk.Len() > 0 {
+		chunks = append(chunks, chunk.String())
+	}
 	if first.IsZero() {
 		first = s.now()
 	}

@@ -29,7 +29,7 @@ func TestSyncSessionsIncremental(t *testing.T) {
 	codex := filepath.Join(dir, "2026", "b.jsonl")
 	_ = os.MkdirAll(filepath.Dir(codex), 0o700)
 	_ = os.WriteFile(codex, []byte(`{"timestamp":"2026-11-23T11:00:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>cwd</environment_context>"}]}}
-{"timestamp":"2026-11-23T11:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"почини lane"}]}}
+{"timestamp":"2026-11-23T11:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<config>почини lane</config>"}]}}
 {"timestamp":"2026-11-23T11:00:02Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"lane починен"}]}}
 `), 0o600)
 	rep, err := s.SyncSessions(ctx, []string{dir})
@@ -41,7 +41,7 @@ func TestSyncSessionsIncremental(t *testing.T) {
 	for _, h := range hits {
 		all += h.Body
 	}
-	for _, want := range []string{"owner: собери релиз", "assistant: Выпуск 0.17.5 установлен", "owner: почини lane", "assistant: lane починен"} {
+	for _, want := range []string{"owner: собери релиз", "assistant: Выпуск 0.17.5 установлен", "owner: <config>почини lane</config>", "assistant: lane починен"} {
 		if !strings.Contains(all, want) {
 			t.Fatalf("missing %q in %q", want, all)
 		}
