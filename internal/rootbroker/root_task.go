@@ -267,6 +267,8 @@ if len(ids)!=len(obj) or not all(isinstance(x,str) and x for x in ids) or len(id
 	return nil
 }
 
+var errMutationLockBusy = errors.New("configuration mutation busy: HOLD")
+
 // Both apply and rollback hold the same resource lock, even across task IDs.
 func openMutationLock(path string) (*os.File, error) {
 	fd, err := syscall.Open(path, syscall.O_RDWR|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_CLOEXEC|syscall.O_NONBLOCK, 0600)
@@ -286,7 +288,10 @@ func openMutationLock(path string) (*os.File, error) {
 	}
 	if err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		f.Close()
-		return nil, errors.New("configuration mutation busy: HOLD")
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, errMutationLockBusy
+		}
+		return nil, err
 	}
 	return f, nil
 }

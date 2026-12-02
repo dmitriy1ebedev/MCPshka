@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -60,6 +61,27 @@ func staleProof(_ context.Context, s permitrecord.Snapshot, _ time.Time) error {
 		return failure.ErrHold
 	}
 	return nil
+}
+
+func TestStalePermitsPreviewPastFencedHistory(t *testing.T) {
+	c, pin := staleFixture(t)
+	for i := 1; i <= permitrecord.ScanLimit; i++ {
+		historical := pin
+		historical.PermitID = fmt.Sprintf("%032x", i)
+		c.put(t, permitrecord.Snapshot{Pin: historical, State: "FENCED", Revision: 2})
+	}
+	got, err := c.preview(context.Background(), time.Now(), staleProof)
+	if err != nil || len(got.Plan.Permits) != 1 || got.Plan.Permits[0].Pin != pin {
+		t.Fatalf("preview after fenced history: %+v, %v", got, err)
+	}
+
+	c.put(t, permitrecord.Snapshot{Pin: pin, State: "unknown", Revision: 3})
+	_, err = c.preview(context.Background(), time.Now(), staleProof)
+	refusal := failure.Details(err)
+	if refusal == nil || !refusal.NoEffect || refusal.Code != "PERMIT_RECORD_UNREADABLE" ||
+		refusal.Class == failure.OwnerBusy || refusal.NextSafeAction.Tool != "health_snapshot" {
+		t.Fatalf("unverifiable preview: %v", err)
+	}
 }
 
 func TestStalePermitsPreviewReadOnlyAndAuditedReplay(t *testing.T) {

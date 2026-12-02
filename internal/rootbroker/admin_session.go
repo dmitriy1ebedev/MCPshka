@@ -15,6 +15,7 @@ import (
 
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/executorabort"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectrelease"
@@ -476,6 +477,12 @@ func adminLegacyLeaseSessionAt(root string, args []string, now time.Time) (*os.F
 		return nil, AdminSession{}, errors.New("invalid legacy recovery administrative identity")
 	}
 	lock, err := openAdminSessionLock(root)
+	if errors.Is(err, errMutationLockBusy) {
+		refusal := failure.RejectedAs(failure.OwnerBusy, "ADMIN_SESSION_LOCK_BUSY", "rootbroker.admin_session",
+			"another administrative operation holds the session lock", nil)
+		refusal.NextSafeAction = failure.Action{Tool: "admin_session_status", Arguments: map[string]any{}}
+		return nil, AdminSession{}, refusal
+	}
 	if err != nil {
 		return nil, AdminSession{}, err
 	}

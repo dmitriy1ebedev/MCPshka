@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"mcpshka/internal/deploy"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectprofile"
@@ -104,6 +105,25 @@ func legacyLeaseServiceArgs(args []string) (string, []string, error) {
 	return unit, command, nil
 }
 
+type leaseRecoveryRefusal struct {
+	Refusal *failure.Error `json:"lease_recovery_refusal"`
+}
+
+func recoveryWorkerRefusal(err error) ([]byte, error) {
+	if refusal := failure.Details(err); refusal != nil && refusal.NoEffect {
+		return json.Marshal(leaseRecoveryRefusal{Refusal: refusal})
+	}
+	return nil, err
+}
+
+func recoveryWorkerResponse(raw []byte) ([]byte, error) {
+	var result leaseRecoveryRefusal
+	if json.Unmarshal(raw, &result) == nil && result.Refusal != nil && result.Refusal.NoEffect {
+		return nil, result.Refusal
+	}
+	return raw, nil
+}
+
 func leaseRecoveryReadOnly(action string) bool {
 	return strings.HasPrefix(action, "preview-") || strings.HasPrefix(action, "status-")
 }
@@ -129,16 +149,17 @@ func runAdministrativeLeaseRecovery(ctx context.Context, args []string) ([]byte,
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
 		if leaseRecoveryReadOnly(args[0]) {
-			// A preview or status changes nothing: its refusal is a verified
-			// HOLD, not an unknown effect (it read "do not replay" before).
-			return nil, fmt.Errorf("lease recovery %s refused, nothing changed: %s", args[0], stderr.Bytes())
+			refusal := failure.RejectedAs(failure.EvidenceMissing, "LEASE_RECOVERY_OBSERVATION_FAILED", "rootbroker.lease_recovery",
+				fmt.Sprintf("could not observe lease recovery worker %s: %s", unit, strings.TrimSpace(string(stderr.Bytes()))), nil)
+			refusal.NextSafeAction = failure.Action{Tool: "health_snapshot", Arguments: map[string]any{}}
+			return nil, refusal
 		}
 		return nil, fmt.Errorf("lease recovery worker outcome UNKNOWN; inspect unit %s and current holder; do not replay: %w: %s", unit, err, stderr.Bytes())
 	}
 	if out.truncated || !json.Valid(out.Bytes()) {
 		return nil, errors.New("invalid lease recovery worker result: UNKNOWN")
 	}
-	return out.Bytes(), nil
+	return recoveryWorkerResponse(out.Bytes())
 }
 
 // The worker revalidates the live grant under the existing lock before any CAS.
@@ -188,7 +209,7 @@ func RunLegacyLeaseWorker(args []string) ([]byte, error) {
 		out, err = adminStaleLease(args, time.Now())
 	}
 	if err != nil {
-		return nil, err
+		return recoveryWorkerRefusal(err)
 	}
 	return json.Marshal(out)
 }

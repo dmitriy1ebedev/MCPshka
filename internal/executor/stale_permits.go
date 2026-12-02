@@ -5,6 +5,7 @@ import (
 	"os"
 	"time"
 
+	"mcpshka/internal/failure"
 	"mcpshka/internal/stalepermit"
 )
 
@@ -20,7 +21,10 @@ func ValidStalePermitPlan(p StalePermitPlan) bool { return stalepermit.ValidPlan
 func PreviewStalePermitsAuthority(ctx context.Context) (StalePermitPreview, error) {
 	c, err := openAuthority(ctx, true)
 	if err != nil {
-		return StalePermitPreview{}, err
+		refusal := failure.RejectedAs(failure.EvidenceMissing, "PERMIT_AUTHORITY_UNAVAILABLE", "executor.stale_permits",
+			"could not open executor permit authority read-only", nil)
+		refusal.NextSafeAction = failure.Action{Tool: "health_snapshot", Arguments: map[string]any{}}
+		return StalePermitPreview{}, refusal
 	}
 	return stalepermit.Preview(ctx, c.db, c.read, time.Now().UTC(), proveStalePermit)
 }

@@ -65,50 +65,64 @@ type ReadRecord func(context.Context, permitrecord.Pin) (permitrecord.Snapshot, 
 // Proof checks whether the recorded permit can be safely fenced.
 type Proof func(context.Context, permitrecord.Snapshot, time.Time) error
 
+func previewRefusal(code, message string) *failure.Error {
+	e := failure.RejectedAs(failure.EvidenceMissing, code, "stalepermit.preview", message, nil)
+	e.NextSafeAction = failure.Action{Tool: "health_snapshot", Arguments: map[string]any{}}
+	return e
+}
+
 func Preview(ctx context.Context, db *statestore.DB, read ReadRecord, now time.Time, proof Proof) (PreviewResult, error) {
 	out := PreviewResult{Plan: Plan{Permits: []Entry{}}}
 	if db == nil || read == nil || proof == nil {
-		return out, failure.ErrHold
+		return out, previewRefusal("PERMIT_AUTHORITY_UNAVAILABLE", "executor permit authority unavailable")
 	}
-	// One paged scan filters terminal history; only live candidates pay the
-	// authoritative per-record read (two sqlite3 starts each for root).
+	ctx, cancel := context.WithTimeout(ctx, 35*time.Second)
+	defer cancel()
+	// Terminal history is checked in pages and cannot crowd live permits out.
 	var pins []permitrecord.Pin
-	seen := 0
-	err := db.ScanContext(ctx, permitrecord.Prefix, func(k string, raw []byte) error {
-		if seen++; seen > permitrecord.ScanLimit {
-			return failure.ErrHold
-		}
+	err := db.ScanComplete(ctx, permitrecord.Prefix, func(k string, raw []byte) error {
 		var stored permitrecord.Snapshot
-		if len(raw) > 8192 || json.Unmarshal(raw, &stored) != nil || k != permitrecord.Key(stored.Pin) {
-			return failure.ErrHold
+		if len(raw) > 8192 || json.Unmarshal(raw, &stored) != nil || !permitrecord.ValidPin(stored.Pin) ||
+			k != permitrecord.Key(stored.Pin) || stored.Revision == 0 {
+			return previewRefusal("PERMIT_RECORD_UNREADABLE", "executor permit record has invalid identity or revision")
 		}
-		if stored.State != "FENCED" {
+		switch stored.State {
+		case "FENCED":
+		case "ACTIVE", "REVOKING":
+			if len(pins) == permitrecord.ScanLimit {
+				return previewRefusal("PERMIT_ACTIVE_WINDOW_FULL", "too many nonterminal executor permits to verify")
+			}
 			pins = append(pins, stored.Pin)
+		default:
+			return previewRefusal("PERMIT_RECORD_UNREADABLE", "executor permit record has invalid state")
 		}
 		return nil
 	})
 	if err != nil {
-		return out, err
+		if failure.Details(err) != nil {
+			return out, err
+		}
+		return out, previewRefusal("PERMIT_AUTHORITY_SCAN_FAILED", "executor permit history could not be verified within the read budget")
 	}
 	for _, pin := range pins {
 		s, b, err := read(ctx, pin)
 		if err != nil {
-			return out, err
+			return out, previewRefusal("PERMIT_RECORD_READ_FAILED", "a nonterminal executor permit could not be read")
 		}
 		if s.State == "FENCED" {
 			continue
 		}
 		if proof(ctx, s, now) != nil {
 			if ctx.Err() != nil {
-				return out, ctx.Err()
+				return out, previewRefusal("PERMIT_PROBE_TIMEOUT", "executor unit and process proof exceeded the read budget")
 			}
 			out.Skipped++
 			continue
 		}
-		if len(out.Plan.Permits) == maxStalePermits {
-			return out, failure.ErrHold
-		}
 		out.Plan.Permits = append(out.Plan.Permits, Entry{Pin: s.Pin, RecordSHA256: recordHash(b)})
+		if len(out.Plan.Permits) == maxStalePermits {
+			break
+		}
 	}
 	sort.Slice(out.Plan.Permits, func(i, j int) bool { return out.Plan.Permits[i].Pin.PermitID < out.Plan.Permits[j].Pin.PermitID })
 	return out, nil

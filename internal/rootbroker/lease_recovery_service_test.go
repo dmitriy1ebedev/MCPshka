@@ -7,11 +7,42 @@ import (
 	"testing"
 	"time"
 
+	"mcpshka/internal/failure"
 	"mcpshka/internal/projectlease"
 )
 
 func leaseWorkerArgs(action string) []string {
 	return []string{action, strings.Repeat("a", 32), "owner", "/root/repos/mcpshka"}
+}
+
+func TestRecoveryWorkerKeepsObservationAndOwnerBusyDistinct(t *testing.T) {
+	root, now := adminTestRoot(t), time.Now().UTC()
+	lock, err := openAdminSessionLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	_, _, busy := adminLegacyLeaseSessionAt(root, leaseWorkerArgs("preview-stale-permits"), now)
+	evidence := failure.RejectedAs(failure.EvidenceMissing, "PERMIT_RECORD_UNREADABLE", "stalepermit.preview", "invalid permit record", nil)
+	for _, tc := range []struct {
+		err   error
+		class failure.Class
+		code  string
+	}{
+		{busy, failure.OwnerBusy, "ADMIN_SESSION_LOCK_BUSY"},
+		{evidence, failure.EvidenceMissing, "PERMIT_RECORD_UNREADABLE"},
+	} {
+		raw, err := recoveryWorkerRefusal(tc.err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = recoveryWorkerResponse(raw)
+		details := failure.Details(err)
+		if details == nil || details.Class != tc.class || details.Code != tc.code || !details.NoEffect ||
+			details.NextSafeAction.Tool == "" {
+			t.Fatalf("worker dropped refusal: %v", err)
+		}
+	}
 }
 
 func TestLegacyLeaseWorkerBoundaries(t *testing.T) {

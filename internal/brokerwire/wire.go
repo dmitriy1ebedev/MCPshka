@@ -26,10 +26,11 @@ type Request struct {
 }
 
 type Response struct {
-	OK     bool   `json:"ok"`
-	Code   string `json:"code,omitempty"`
-	Output []byte `json:"output,omitempty"`
-	Error  string `json:"error,omitempty"`
+	OK      bool           `json:"ok"`
+	Code    string         `json:"code,omitempty"`
+	Output  []byte         `json:"output,omitempty"`
+	Error   string         `json:"error,omitempty"`
+	Refusal *failure.Error `json:"refusal,omitempty"`
 }
 
 func NewResponse(out []byte, err error) Response {
@@ -39,6 +40,9 @@ func NewResponse(out []byte, err error) Response {
 		resp.Error = msg[:min(len(msg), 2048)]
 		if reason := failure.Details(err); reason != nil {
 			resp.Code = reason.Code
+			if reason.NoEffect {
+				resp.Refusal = reason
+			}
 		}
 	}
 	return resp

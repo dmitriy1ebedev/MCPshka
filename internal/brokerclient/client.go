@@ -131,6 +131,9 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 		return out, errors.New("privileged broker client output exceeded limit")
 	}
 	if !resp.OK {
+		if resp.Refusal != nil && resp.Refusal.NoEffect && resp.Refusal.Code != "" && resp.Refusal.Code == resp.Code {
+			return out, resp.Refusal
+		}
 		msg := strings.TrimSpace(resp.Error)
 		if msg == "" {
 			msg = "privileged broker request failed"
