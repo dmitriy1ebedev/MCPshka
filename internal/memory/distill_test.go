@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -143,23 +144,35 @@ func addDistillChunks(t *testing.T, s *Store, n int) {
 	}
 }
 
-func TestDistillNightPreservesCanonicalRecord(t *testing.T) {
-	s := store(t)
-	ctx := context.Background()
-	s.now = func() time.Time { return time.Date(2026, 12, 2, 3, 0, 0, 0, time.Local) }
-	existing, _, err := s.Write(ctx, Record{Kind: "lesson", Title: "Persist the cursor", Body: "Owner-provided memory.", Canon: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	addDistillChunks(t, s, 1)
-	report, err := s.distillNight(ctx, nil, func(context.Context, string, string, string) (string, error) {
-		return distillFixture, nil
-	}, func() float64 { return 0 })
-	if err != nil || report.Failed != 1 || report.Inbox.Pending != 1 || report.Inbox.Records != 0 {
-		t.Fatalf("%+v %v", report, err)
-	}
-	records, err := s.Recent(ctx, 10)
-	if err != nil || len(records) != 1 || records[0].ID != existing.ID {
-		t.Fatalf("canonical record changed: %+v %v", records, err)
+// A GigaChat draft never replaces an existing record, canon or not (02.12:
+// it returned valid JSON but distorted facts).
+func TestDistillNightNeverReplacesExistingRecord(t *testing.T) {
+	for _, canon := range []bool{true, false} {
+		s := store(t)
+		ctx := context.Background()
+		s.now = func() time.Time { return time.Date(2026, 12, 2, 3, 0, 0, 0, time.Local) }
+		existing, _, err := s.Write(ctx, Record{Kind: "lesson", Title: "Persist the cursor", Body: "Owner-provided memory.", Canon: canon})
+		if err != nil {
+			t.Fatal(err)
+		}
+		addDistillChunks(t, s, 1)
+		report, err := s.distillNight(ctx, nil, func(context.Context, string, string, string) (string, error) {
+			return distillFixture, nil
+		}, func() float64 { return 0 })
+		if err != nil || report.Failed != 0 || report.Inbox.Pending != 0 {
+			t.Fatalf("canon=%v: %+v %v", canon, report, err)
+		}
+		records, err := s.Recent(ctx, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range records {
+			if r.Title == "Persist the cursor" && r.ID != existing.ID {
+				t.Fatalf("canon=%v: draft replaced the record: %+v", canon, r)
+			}
+			if r.ID != existing.ID && (r.Canon || !slices.Contains(r.Tags, "gigachat-draft")) {
+				t.Fatalf("canon=%v: draft not marked: %+v", canon, r)
+			}
+		}
 	}
 }

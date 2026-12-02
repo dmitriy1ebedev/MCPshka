@@ -141,7 +141,10 @@ func (s *Store) finishDistill(ctx context.Context, id string, records []Record) 
 	now := s.now()
 	vectors := vectorsAt(filepath.Dir(s.file))
 	for _, record := range records {
-		record.Source = id
+		// GigaChat drafts never become canon and never replace a record
+		// (02.12 check: valid JSON, but it distorted facts).
+		record.Source, record.Canon = id, false
+		record.Tags = append(record.Tags, "gigachat-draft")
 		r, err := normalize(record, now)
 		if err != nil {
 			return err
@@ -149,25 +152,15 @@ func (s *Store) finishDistill(ctx context.Context, id string, records []Record) 
 		key := titleKey(r.Kind, r.Project, r.Title)
 		r.ID = recordID(key, r)
 		active := " FROM mem WHERE tkey=" + lit(key) + " AND valid_to IS NULL AND origin='own' ORDER BY rid DESC LIMIT 1"
-		rows, err := s.read(ctx, "SELECT id,body,canon"+active+";")
+		rows, err := s.read(ctx, "SELECT id"+active+";")
 		if err != nil {
 			return err
 		}
-		oldID := ""
 		if len(rows) > 0 {
-			old := rows[0]
-			oldID = str(old, "id")
-			if str(old, "body") == r.Body {
-				continue
-			}
-			if old["canon"] == float64(1) {
-				return fmt.Errorf("distillation conflicts with a canonical record")
-			}
+			continue // an existing record wins over a draft
 		}
-		sql.WriteString("INSERT INTO distill_fence SELECT coalesce((SELECT id" + active + "),'')=" + lit(oldID) + ";\n")
-		if oldID != "" {
-			sql.WriteString(supersedeSQL(r, oldID))
-		}
+		// The topic must still be free at commit time.
+		sql.WriteString("INSERT INTO distill_fence SELECT NOT EXISTS(SELECT 1" + active + ");\n")
 		questions := cleanQuestions(r.Questions)
 		sql.WriteString("INSERT INTO mem_q(source,questions) VALUES(" + lit(r.ID) + "," + lit(questions) + ");\n")
 		sql.WriteString(insertSQL(r, key, packVec(vectors.Embed(vecText(r, questions)))))
