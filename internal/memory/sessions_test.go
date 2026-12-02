@@ -17,7 +17,7 @@ func TestSyncSessionsIncremental(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := []string{
-		`{"type":"user","timestamp":"2026-11-23T10:00:00Z","message":{"role":"user","content":"собери релиз, токен ghp_abcdefghijklmnopqrstuvwxyz0123456789"}}`,
+		`{"type":"user","timestamp":"2026-11-23T10:00:00Z","message":{"role":"user","content":"собери релиз, токен ` + fakeGitHubToken + `"}}`,
 		`{"type":"assistant","timestamp":"2026-11-23T10:00:05Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"x"}]}}`,
 		`{"type":"user","timestamp":"2026-11-23T10:00:06Z","message":{"role":"user","content":[{"type":"tool_result","content":"secret output"}]}}`,
 		`{"type":"assistant","timestamp":"2026-11-23T10:00:07Z","message":{"role":"assistant","content":[{"type":"text","text":"промежуточно"}]}}`,
@@ -46,7 +46,7 @@ func TestSyncSessionsIncremental(t *testing.T) {
 			t.Fatalf("missing %q in %q", want, all)
 		}
 	}
-	for _, bad := range []string{"ghp_abcdefghijklmnopqrstuvwxyz0123456789", "secret output", "промежуточно", "environment_context"} {
+	for _, bad := range []string{fakeGitHubToken, "secret output", "промежуточно", "environment_context"} {
 		if strings.Contains(all, bad) {
 			t.Fatalf("leaked %q", bad)
 		}

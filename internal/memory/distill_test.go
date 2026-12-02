@@ -23,7 +23,7 @@ func TestDistillNightKeepsFailedChunksPending(t *testing.T) {
 	calls := 0
 	ask := func(_ context.Context, purpose, prompt, body string) (string, error) {
 		t.Helper()
-		if purpose != "memory.distill" || prompt == "" || strings.Contains(body, "ghp_abcdefghijklmnopqrstuvwxyz0123456789") {
+		if purpose != "memory.distill" || prompt == "" || strings.Contains(body, fakeGitHubToken) {
 			t.Fatal("unexpected model input")
 		}
 		reply := replies[calls]
@@ -137,7 +137,7 @@ func addDistillChunks(t *testing.T, s *Store, n int) {
 	t.Helper()
 	q := inboxSchema + "\n"
 	for i := range n {
-		q += fmt.Sprintf("INSERT INTO mem_inbox(id,file,title,text,at) VALUES('chat:%02d','fixture','fixture','owner: ghp_abcdefghijklmnopqrstuvwxyz0123456789','2026-12-01');\n", i)
+		q += fmt.Sprintf("INSERT INTO mem_inbox(id,file,title,text,at) VALUES('chat:%02d','fixture','fixture','owner: %s','2026-12-01');\n", i, fakeGitHubToken)
 	}
 	if _, err := s.exec(context.Background(), q); err != nil {
 		t.Fatal(err)
