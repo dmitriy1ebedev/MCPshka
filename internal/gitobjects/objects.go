@@ -13,9 +13,23 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 )
 
 var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// validatedCommits remembers, per object root, commits whose whole closure
+// was hashed in this process. Git objects are content-addressed and the
+// protected store is append-only and ownership-scanned, so a later Validate
+// stops at them instead of re-reading all history: the full walk took >30 s
+// at 20k loose objects (02.12, integration_recover HOLD on every ship) and
+// would hit MaxCount for good as history grows.
+var validatedCommits sync.Map // root name -> *sync.Map(commit oid -> struct{})
+
+func validatedSet(root *os.Root) *sync.Map {
+	v, _ := validatedCommits.LoadOrStore(root.Name(), &sync.Map{})
+	return v.(*sync.Map)
+}
 
 const MaxBytes = int64(256 << 20)
 const MaxCount = 32768
@@ -40,6 +54,10 @@ func Validate(ctx context.Context, root *os.Root, commit string) error {
 	if root == nil || !commitPattern.MatchString(commit) {
 		return failure.ErrHold
 	}
+	done := validatedSet(root)
+	if _, ok := done.Load(commit); ok {
+		return nil
+	}
 	todo := []Link{{commit, "commit"}}
 	seen := make(map[string]string)
 	remaining := MaxBytes
@@ -55,6 +73,11 @@ func Validate(ctx context.Context, root *os.Root, commit string) error {
 			}
 			continue
 		}
+		if link.Kind == "commit" {
+			if _, ok := done.Load(link.OID); ok {
+				continue
+			}
+		}
 		if len(seen) >= MaxCount || !commitPattern.MatchString(link.OID) {
 			return failure.ErrHold
 		}
@@ -69,6 +92,11 @@ func Validate(ctx context.Context, root *os.Root, commit string) error {
 			return failure.ErrHold
 		}
 		todo = append(todo, links...)
+	}
+	for oid, kind := range seen {
+		if kind == "commit" {
+			done.Store(oid, struct{}{})
+		}
 	}
 	return nil
 }
