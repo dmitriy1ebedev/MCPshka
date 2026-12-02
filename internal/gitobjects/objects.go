@@ -21,7 +21,7 @@ var commitPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
 // validatedCommits remembers, per object root, commits whose whole closure
 // was hashed in this process. Git objects are content-addressed and the
 // protected store is append-only and ownership-scanned, so a later Validate
-// stops at them instead of re-reading all history: the full walk took >30 s
+// can reuse their closure after checking the requested commit itself: the full walk took >30 s
 // at 20k loose objects (02.12, integration_recover HOLD on every ship) and
 // would hit MaxCount for good as history grows.
 var validatedCommits sync.Map // root name -> *sync.Map(commit oid -> struct{})
@@ -47,15 +47,21 @@ func (r ContextReader) Read(p []byte) (int, error) {
 	return r.R.Read(p)
 }
 
-// validateProtectedObjects checks the exact loose-object closure, not merely
-// ref text or existence. No Git executable, packs, alternates or hooks run.
-// Fresh validation is required before recovery retires an integration claim.
+// Validate checks the requested loose commit and verifies its closure. It
+// reuses already verified closures in the protected append-only store.
 func Validate(ctx context.Context, root *os.Root, commit string) error {
 	if root == nil || !commitPattern.MatchString(commit) {
 		return failure.ErrHold
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	done := validatedSet(root)
 	if _, ok := done.Load(commit); ok {
+		kind, _, _, err := Read(ctx, root, commit, MaxBytes)
+		if err != nil || kind != "commit" {
+			return failure.ErrHold
+		}
 		return nil
 	}
 	todo := []Link{{commit, "commit"}}
