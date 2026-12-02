@@ -41,10 +41,12 @@ func RegisterCommit(add func(tooldef.Def), store *idempotency.Store, git *gitops
 			// the preflight. Otherwise a concurrent fs_patch can run after
 			// ValidateHolder and before the Git index/worktree snapshot (MCP-217).
 			var committed gitops.CommitResult
+			entered := false
 			err := leases.WithInteractiveHolder(in.Path, in.LeaseToken, func() error {
+				entered = true
 				root, e := git.RepoRoot(in.Path)
 				if e != nil {
-					return e
+					return failure.Rejected("COMMIT_REPOSITORY_UNVERIFIED", "project_commit", "repository could not be verified", e)
 				}
 				if e := verifyCommitSources(root, in.Files, in.Delete, in.ExpectedFiles); e != nil {
 					return failure.Rejected("COMMIT_INPUT_UNVERIFIED", "project_commit", "commit source checks rejected before Git mutation", e)
@@ -62,6 +64,11 @@ func RegisterCommit(add func(tooldef.Def), store *idempotency.Store, git *gitops
 				committed, e = git.CommitTracked(in.Path, in.Files, deletes, in.Message, in.ExpectedFiles, marker)
 				return e
 			})
+			if err != nil && !entered && !failure.IsNoEffect(err) {
+				refusal := failure.RejectedAs(failure.OwnerBusy, "COMMIT_ADMISSION_REFUSED", "project_commit", "commit did not enter the writer fence", err)
+				refusal.NextSafeAction = failure.Action{Tool: "project_lease_status", Arguments: map[string]any{"path": in.Path}}
+				return committed, refusal
+			}
 			return committed, err
 		})
 		return nil, out, err

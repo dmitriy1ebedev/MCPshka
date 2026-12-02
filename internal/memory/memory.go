@@ -33,6 +33,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"mcpshka/internal/failure"
 	"mcpshka/internal/sqlitecli"
 )
 
@@ -366,7 +367,7 @@ func (s *Store) write(ctx context.Context, r Record, guard string, checkpoint fu
 	}
 	rows, err := s.read(ctx, "SELECT id, body, remind_at, reminded FROM mem WHERE tkey="+lit(key)+" AND valid_to IS NULL AND origin='own' LIMIT 1;")
 	if err != nil {
-		return r, false, err
+		return r, false, failure.Rejected("MEMORY_READ_UNVERIFIED", "memory.write", "current record could not be read before writing", err)
 	}
 	sql := "BEGIN IMMEDIATE;\n" + guard
 	if guard != "" {

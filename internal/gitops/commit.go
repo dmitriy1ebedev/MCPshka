@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"mcpshka/internal/failure"
 	"mcpshka/internal/trust"
 )
 
@@ -49,19 +50,22 @@ func (s *Service) CommitVerified(path string, files []string, message string, ex
 }
 
 func (s *Service) commitChanges(path string, files, deletes []string, message string, expected map[string]string, marker string) (CommitResult, error) {
+	refuse := func(code, message string, cause error) (CommitResult, error) {
+		return CommitResult{}, failure.Rejected(code, "gitops.commitChanges", message, cause)
+	}
 	root, err := s.RepoRoot(path)
 	if err != nil {
-		return CommitResult{}, err
+		return refuse("COMMIT_REPOSITORY_UNVERIFIED", "repository could not be verified", err)
 	}
 	msg := strings.TrimSpace(message)
 	files = append(append([]string{}, files...), deletes...)
 	if len(files) == 0 || len(files) > 200 || msg == "" || len(msg) > 4000 {
-		return CommitResult{}, errors.New("commit needs 1..200 files and a 1..4000 byte message")
+		return refuse("COMMIT_INPUT_INVALID", "commit needs 1..200 files and a 1..4000 byte message", nil)
 	}
 	for _, f := range files {
 		clean := filepath.Clean(f)
 		if f == "" || filepath.IsAbs(f) || clean != f || strings.HasPrefix(clean, "..") || strings.HasPrefix(clean, ".git/") || clean == ".git" {
-			return CommitResult{}, fmt.Errorf("file %q must be a clean path inside the repository", f)
+			return refuse("COMMIT_INPUT_INVALID", fmt.Sprintf("file %q must be a clean path inside the repository", f), nil)
 		}
 	}
 	git := func(args ...string) (string, error) {
@@ -77,34 +81,50 @@ func (s *Service) commitChanges(path string, files, deletes []string, message st
 	}
 	if root == integratedRoot {
 		if branch, _ := git("rev-parse", "--abbrev-ref", "HEAD"); strings.TrimSpace(branch) == "main" {
-			return CommitResult{}, errors.New("MCPshka main moves only through integration_ship: commit on a work branch (worktree), then ship it")
+			return refuse("COMMIT_INTEGRATED_MAIN", "MCPshka main moves only through integration_ship: commit on a work branch (worktree), then ship it", nil)
 		}
 	}
 	hooks := "/dev/null"
 	if expected != nil {
 		hooks, err = verifiedCommitHooks(files, expected)
 		if err != nil {
-			return CommitResult{}, err
+			return refuse("COMMIT_HOOK_UNAVAILABLE", "could not prepare commit verification", err)
 		}
 		defer os.RemoveAll(hooks)
 	}
+	var toRemove []string
 	for _, f := range deletes {
 		info, err := os.Lstat(filepath.Join(root, f))
-		if err == nil && info.IsDir() {
-			return CommitResult{}, fmt.Errorf("delete %q is a directory: list its files", f)
+		switch {
+		case os.IsNotExist(err):
+		case err != nil:
+			return refuse("COMMIT_DELETE_UNVERIFIED", "could not inspect file to delete", err)
+		case info.IsDir():
+			return refuse("COMMIT_DELETE_DIRECTORY", fmt.Sprintf("delete %q is a directory: list its files", f), nil)
+		default:
+			toRemove = append(toRemove, f)
 		}
-		if err == nil {
-			if err = os.Remove(filepath.Join(root, f)); err != nil {
-				return CommitResult{}, err
+	}
+	for i, f := range toRemove {
+		if err := os.Remove(filepath.Join(root, f)); err != nil && !os.IsNotExist(err) {
+			if i == 0 {
+				return refuse("COMMIT_DELETE_REFUSED", "could not remove first file", err)
 			}
+			return CommitResult{}, err
 		}
 	}
 	changed, err := git(append([]string{"status", "--porcelain", "--"}, files...)...)
 	if err != nil {
+		if len(toRemove) == 0 {
+			return refuse("COMMIT_STATUS_UNVERIFIED", "Git status could not be read", err)
+		}
 		return CommitResult{}, err
 	}
 	if strings.TrimSpace(changed) == "" {
-		return CommitResult{}, errors.New("none of the files has changes")
+		if len(toRemove) == 0 {
+			return refuse("COMMIT_NO_CHANGES", "none of the files has changes", nil)
+		}
+		return CommitResult{}, fmt.Errorf("files removed but Git has no changes for the listed paths")
 	}
 	// --only commits just these paths even if other paths are staged.
 	var present, gone []string

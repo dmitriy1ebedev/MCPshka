@@ -3,6 +3,9 @@ package memory
 import (
 	"context"
 	"strings"
+	"time"
+
+	"mcpshka/internal/failure"
 )
 
 // Tool inputs and outputs (MCP glue lives in mcpserver/memory_tools.go).
@@ -43,9 +46,15 @@ type RecallResult struct {
 type Opener func() (*Store, error)
 
 func WriteWith(ctx context.Context, open Opener, in WriteInput) (WriteResult, error) {
+	metadataOnly := in.Record.Title == "" && in.Record.Body == "" && (len(in.InboxSkip) > 0 || len(in.QuestionSets) > 0)
+	if in.Optimize == "" && in.OptimizeUndo == "" && in.Forget == "" && !metadataOnly {
+		if _, err := normalize(in.Record, time.Time{}); err != nil {
+			return WriteResult{}, failure.Rejected("MEMORY_RECORD_INVALID", "memory.WriteWith", "invalid memory record", err)
+		}
+	}
 	s, err := open()
 	if err != nil {
-		return WriteResult{}, err
+		return WriteResult{}, failure.Rejected("MEMORY_STORE_UNAVAILABLE", "memory.WriteWith", "memory store could not be opened", err)
 	}
 	if in.Optimize != "" || in.OptimizeUndo != "" {
 		var o OptimizeResult
@@ -81,6 +90,9 @@ func WriteWith(ctx context.Context, open Opener, in WriteInput) (WriteResult, er
 		}
 	}
 	r, changed, err := s.Write(ctx, in.Record)
+	if failure.IsNoEffect(err) && (len(in.InboxSkip) > 0 || len(in.QuestionSets) > 0) {
+		err = failure.NewHold(failure.FencedUnknown, "MEMORY_PARTIAL_WRITE", "memory.WriteWith", "metadata was written before the record could be written", err)
+	}
 	if err == nil && changed && strings.HasPrefix(r.Source, "chat:") {
 		err = s.inboxMark(ctx, r.Source, nil)
 	}
