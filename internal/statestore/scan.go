@@ -31,6 +31,19 @@ func (db *DB) Scan(prefix string, visit func(string, []byte) error) error {
 // coprocess, so a per-record GetContext loop paid one sqlite3 start per
 // record: 97 permits missed the broker's 4 s health budget at load 12.
 func (db *DB) ScanContext(ctx context.Context, prefix string, visit func(string, []byte) error) error {
+	return db.scanContext(ctx, prefix, 10000, visit)
+}
+
+// ScanComplete verifies every matching record within a mandatory deadline.
+// Recovery must fail closed on an incomplete scan without a fixed history cap.
+func (db *DB) ScanComplete(ctx context.Context, prefix string, visit func(string, []byte) error) error {
+	if _, ok := ctx.Deadline(); !ok {
+		return errors.New("complete state scan requires a deadline")
+	}
+	return db.scanContext(ctx, prefix, 0, visit)
+}
+
+func (db *DB) scanContext(ctx context.Context, prefix string, limit int, visit func(string, []byte) error) error {
 	if prefix != "" && !validKey(strings.TrimSuffix(prefix, "/")) {
 		return errors.New("invalid prefix")
 	}
@@ -46,8 +59,11 @@ func (db *DB) ScanContext(ctx context.Context, prefix string, visit func(string,
 			return nil
 		}
 		for _, line := range lines {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			count++
-			if count > 10000 {
+			if limit > 0 && count > limit {
 				return errors.New("state scan budget exceeded")
 			}
 			parts := strings.Split(line, "|")

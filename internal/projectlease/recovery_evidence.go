@@ -1,10 +1,12 @@
 package projectlease
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/failure"
@@ -23,11 +25,20 @@ func (s *Service) recoveryQuiescent(root string) error {
 	if s.database == nil {
 		return recoveryHold("job_authority_unavailable", root, "SQLite job authority required", nil)
 	}
-	seen := 0
-	err := s.database.Scan("jobs/", func(key string, raw []byte) error {
-		if seen++; seen > 4096 {
-			return errors.New("job evidence budget exceeded")
-		}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	if err := s.recoveryJobs(ctx, root); err != nil {
+		return recoveryHold("project_jobs_unverified", root, "reconcile project jobs before transfer", err)
+	}
+	pending, err := deploy.New(s.policy, filepath.Join(filepath.Dir(s.dir), "deploy")).Pending()
+	if err != nil || pending {
+		return recoveryHold("deployment_state_unverified", root, "deployment authority unavailable or pending", err)
+	}
+	return nil
+}
+
+func (s *Service) recoveryJobs(ctx context.Context, root string) error {
+	return s.database.ScanComplete(ctx, "jobs/", func(key string, raw []byte) error {
 		var j jobs.Snapshot
 		if !strings.HasSuffix(key, "/metadata.json") || json.Unmarshal(raw, &j) != nil || j.Workdir == "" {
 			return errors.New("job evidence unreadable")
@@ -44,14 +55,6 @@ func (s *Service) recoveryQuiescent(root string) error {
 		}
 		return errors.New("project job pending or resources not verified released: " + j.ID)
 	})
-	if err != nil {
-		return recoveryHold("project_jobs_unverified", root, "reconcile project jobs before transfer", err)
-	}
-	pending, err := deploy.New(s.policy, filepath.Join(filepath.Dir(s.dir), "deploy")).Pending()
-	if err != nil || pending {
-		return recoveryHold("deployment_state_unverified", root, "deployment authority unavailable or pending", err)
-	}
-	return nil
 }
 
 // An unbound remote owner still needs the independent sealed OS boundary.
