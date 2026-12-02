@@ -135,7 +135,7 @@ func InvokeCompat(ctx context.Context, input map[string]any, receipts *jobs.Mana
 	if len(text) > jobs.MaxReadLimit {
 		return jobs.Snapshot{}, fmt.Errorf("%s result is %d bytes, over the %d-byte receipt cap; narrow the request", request.Name, len(text), jobs.MaxReadLimit)
 	}
-	return receipts.StoreReceipt("mcpshka", command.Args[:min(len(command.Args), 2)], command.Workdir, string(text))
+	return receipts.StoreToolReceipt("mcpshka", command.Args[:min(len(command.Args), 2)], command.Workdir, string(text))
 }
 
 // needsRetryKey reports whether the target's input schema has idempotency_key.
