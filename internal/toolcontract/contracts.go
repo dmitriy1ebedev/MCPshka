@@ -8,7 +8,7 @@ import (
 )
 
 func SessionTool(name string) bool {
-	return name == "phase_checkpoint_supersede" || strings.HasPrefix(name, "proc_") || strings.HasPrefix(name, "search_")
+	return name == "phase_checkpoint_supersede" || name == "systemd_recovery" || strings.HasPrefix(name, "proc_") || strings.HasPrefix(name, "search_")
 }
 
 type mutationContract struct {
@@ -47,6 +47,7 @@ func replayable(c mutationContract) mutationContract {
 
 var Contracts = map[string]mutationContract{
 	"lane":                              contract("lane_status", "lane", "idempotency_key"),
+	"systemd_recovery":                  contract("systemd_recovery_status", "systemd_recovery_status", "idempotency_key"),
 	"phase_checkpoint_record":           contract("phase_gate", "phase_gate", "idempotency_key"),
 	"phase_checkpoint_supersede":        replayable(contract("phase_gate", "phase_gate", "idempotency_key")),
 	"project_release":                   contract("project_release_status", "project_release_status", "idempotency_key"),

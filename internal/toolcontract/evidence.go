@@ -115,6 +115,8 @@ func ProbeArguments(name, probe string, in, out map[string]any, before bool) (st
 			probe = "state_status"
 		}
 	case "proc_list", "ps_list", "network_stage_status", "control_path_status", "state_status":
+	case "systemd_recovery_status":
+		args["recipe"] = in["recipe"]
 	case "service_status":
 		args["service"] = in["service"]
 	case "docker_status":

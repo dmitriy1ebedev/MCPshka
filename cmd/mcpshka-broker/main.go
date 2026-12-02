@@ -8,6 +8,7 @@ import (
 	"mcpshka/internal/dockersmoke"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/homeguard"
+	"mcpshka/internal/hostboot"
 	"mcpshka/internal/hostcleanup"
 	"mcpshka/internal/projectrelease"
 	"mcpshka/internal/rootbroker"
@@ -195,6 +196,13 @@ func main() {
 			fmt.Fprintln(os.Stderr, "docker smoke worker:", err)
 			os.Exit(1)
 		}
+	case "systemd-recovery-worker":
+		raw, err := hostboot.Worker(context.Background(), os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Stdout.Write(raw)
 	case "integration-admin-worker":
 		raw, err := rootbroker.RunIntegrationAdminWorker(os.Args[2:])
 		if err != nil {

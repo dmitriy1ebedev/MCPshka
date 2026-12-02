@@ -162,6 +162,8 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 	if usage, err := rdcusage.Read(ctx, rdcusage.LogPath, out.CheckedAt); err == nil {
 		out.RDC24h = &usage
 	}
+	boot, looping := bootProblems(readBoot(ctx))
+	out.Problems = append(out.Problems, boot...)
 	add := func(p TriageProblem) { out.Problems = append(out.Problems, p) }
 
 	if list, err := docker.List(ctx, dockerops.MaxListEntries); err != nil {
@@ -234,7 +236,7 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 		for _, s := range list.Services {
 			// A unit disabled on purpose (laned until LANE ships) is not down;
 			// it showed critical once 0.1.174 made it status-readable.
-			if !serviceDown(s.ActiveState, s.LoadState, s.UnitFileState) {
+			if looping[s.Service] || !serviceDown(s.ActiveState, s.LoadState, s.UnitFileState) {
 				continue
 			}
 			p := TriageProblem{Severity: "critical", Kind: "service", Subject: s.Service, Evidence: fmt.Sprintf("%s/%s result=%s", s.ActiveState, s.SubState, s.Result)}
@@ -255,6 +257,9 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 
 	if units, err := failedUnits(ctx); err == nil {
 		for _, u := range units {
+			if looping[u] {
+				continue
+			}
 			p := TriageProblem{Severity: "warning", Kind: "failed_unit", Subject: u, Evidence: "systemd unit in failed state"}
 			if strings.HasPrefix(u, "mcpshka-executor-") || strings.HasPrefix(u, "mcpshka-recipe-prepare-") || strings.HasPrefix(u, "mcpshka-lease-recovery-") || strings.HasPrefix(u, "mcpshka-integration-admin-") || strings.HasPrefix(u, "mcpshka-agent-task-") {
 				p.Severity, p.Note = "info", "finished MCPshka worker unit; evidence only, cleared on the next fence"

@@ -16,6 +16,7 @@ import (
 	"mcpshka/internal/dockersmoke"
 	"mcpshka/internal/dockerterminal"
 	"mcpshka/internal/failure"
+	"mcpshka/internal/hostboot"
 	"mcpshka/internal/hostclean"
 	"mcpshka/internal/hostconfig"
 	"mcpshka/internal/hostprocess"
@@ -91,32 +92,27 @@ func Run(ctx context.Context, cfg Config, family string, args []string) ([]byte,
 		return runDockerLogsPage(ctx, cfg, args)
 	}
 
-	if family == "process-signal" {
+	switch family {
+	case "process-signal":
 		return hostprocess.RunSignal(ctx, args)
-	}
-	if family == "storage" {
+	case "storage":
 		return runStorage(ctx, args)
-	}
-	if family == "health" {
+	case "health":
 		return runHealth(ctx, args)
-	}
-	if family == "release-apply-status" {
+	case "release-apply-status":
 		return runReleaseApplyStatus(args)
-	}
-	if family == "release-proof" {
+	case "release-proof":
 		return runReleaseProof(ctx, args)
-	}
-	if family == "historical-fence" {
+	case "historical-fence":
 		return runHistoricalFenceProof(ctx, args)
-	}
-	if family == "admin-session" {
+	case "admin-session":
 		return RunAdminSession(ctx, args)
-	}
-	if family == "root-task" {
+	case "root-task":
 		return RunRootTask(ctx, args)
-	}
-	if family == "passkey" {
+	case "passkey":
 		return RunPasskey(ctx, args)
+	case "host-boot":
+		return hostboot.Read(ctx, args)
 	}
 	if family == "containers" {
 		return containerctl.Dispatch(ctx, containerctl.Docker, args)

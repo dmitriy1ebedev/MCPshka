@@ -9,9 +9,11 @@ import (
 	"mcpshka/internal/hostconfig"
 	"mcpshka/internal/systeminfo"
 	"mcpshka/internal/tooldef"
+	"mcpshka/internal/tools/systemdrecovery"
 )
 
 func RegisterHost(add func(tooldef.Def), d Deps) {
+	systemdrecovery.Register(add)
 	manager := d.Manager
 	makeHostInventory := d.HostInventory
 	closed := false

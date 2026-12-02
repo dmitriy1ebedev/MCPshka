@@ -16,6 +16,7 @@ import (
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/executorabort"
 	"mcpshka/internal/failure"
+	"mcpshka/internal/hostboot"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectrelease"
@@ -281,6 +282,8 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 	var out any
 	var err error
 	switch args[0] {
+	case "systemd-recovery":
+		return hostboot.Admin(ctx, args, adminLegacyLeaseSession)
 	case "lane":
 		return lanetools.Admin(ctx, args, adminLegacyLeaseSession)
 	case "inspect":
