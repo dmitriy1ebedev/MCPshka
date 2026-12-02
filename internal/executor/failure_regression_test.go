@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -15,6 +17,43 @@ import (
 	"mcpshka/internal/candidateimage"
 	"mcpshka/internal/failure"
 )
+
+func TestHistoricalReleaseManifestObservation(t *testing.T) {
+	pin, launch := snapshotIdentity(LocalReleasePurpose, strings.Repeat("a", 32))
+	const script = `go version > /scratch/toolchain.txt
+go build -p 2 -trimpath -buildvcs=false -o /scratch/controller ./cmd/mcpshka
+go build -p 2 -trimpath -buildvcs=false -o /scratch/broker ./cmd/mcpshka-broker`
+	legacy := []string{"/bin/sh", "-ec", script}
+	source := &SourceSnapshot{Repo: "/root/repos/mcpshka", Commit: strings.Repeat("a", 40), Tree: strings.Repeat("b", 40), Digest: strings.Repeat("c", 64), ReleaseDigest: strings.Repeat("d", 64), Package: localReleasePackage}
+	for _, tc := range []struct {
+		name, purpose, profile string
+		command                []string
+		strict, observe        bool
+	}{
+		{"current", LocalReleasePurpose, LocalReleaseProfile, localReleaseCommand, true, true},
+		{"historical", LocalReleasePurpose, LocalReleaseProfile, legacy, false, true},
+		{"modified", LocalReleasePurpose, LocalReleaseProfile, []string{"/bin/sh", "-ec", script + "\ntrue"}, false, false},
+		{"profile", LocalReleasePurpose, "recipe-test-v1", legacy, false, false},
+		{"purpose", ModuleTestPurpose, LocalReleaseProfile, legacy, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := RunSpec{Profile: tc.profile, Command: tc.command, WorkspaceDevice: 1, WorkspaceInode: 2}
+			raw, err := json.Marshal(Manifest{Purpose: tc.purpose, Pin: pin, Source: source, Runs: map[string]RunSpec{launch: spec}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for historical, want := range map[bool]bool{false: tc.strict, true: tc.observe} {
+				got, err := decodeManifest(pin.PermitID, raw, historical)
+				if (err == nil) != want {
+					t.Fatalf("historical=%t: %v", historical, err)
+				}
+				if want && !slices.Equal(got.Runs[launch].Command, tc.command) {
+					t.Fatal("observation changed the sealed command")
+				}
+			}
+		})
+	}
+}
 
 func TestSnapshotDeadlineHasReasonAndBudget(t *testing.T) {
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))

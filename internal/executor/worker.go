@@ -122,6 +122,10 @@ func (s RunSpec) validate() error {
 	return Hold(failure.PolicyDenied, "RUN_COMMAND_UNSUPPORTED", "executor.RunSpec.validate", "command outside sealed profile boundary", nil)
 }
 func readManifest(id string) (Manifest, error) {
+	return readSealedManifest(id, false)
+}
+
+func readSealedManifest(id string, historical bool) (Manifest, error) {
 	if os.Geteuid() != 0 || !idPattern.MatchString(id) {
 		return Manifest{}, Hold(failure.PolicyDenied, "MANIFEST_ACCESS_INVALID", "executor.readManifest", "manifest read requires root and valid permit identity", nil)
 	}
@@ -139,6 +143,10 @@ func readManifest(id string) (Manifest, error) {
 	if e != nil || len(b) > 65536 {
 		return Manifest{}, Hold(failure.EvidenceMissing, "MANIFEST_READ_FAILED", "executor.readManifest", "manifest unreadable or exceeds byte limit", e)
 	}
+	return decodeManifest(id, b, historical)
+}
+
+func decodeManifest(id string, b []byte, historical bool) (Manifest, error) {
 	var m Manifest
 	d := json.NewDecoder(strings.NewReader(string(b)))
 	d.DisallowUnknownFields()
@@ -173,7 +181,8 @@ func readManifest(id string) (Manifest, error) {
 		if m.Purpose == DistributedShardPurpose && (s.Profile != ModuleTestProfile || !distributedShardCommandMatches(s.Command) || s.Command[5] != m.Source.Commit || m.Source.Package != "module:shard-"+s.Command[3]) {
 			return Manifest{}, ErrHold
 		}
-		if (m.Purpose == LocalReleasePurpose) != (s.Profile == LocalReleaseProfile) || (m.Purpose == LocalReleasePurpose && !localReleaseCommandMatches(s.Command)) {
+		legacy := historical && m.Purpose == LocalReleasePurpose && historicalReleaseCommandMatches(s.Command)
+		if (m.Purpose == LocalReleasePurpose) != (s.Profile == LocalReleaseProfile) || (m.Purpose == LocalReleasePurpose && !legacy && !localReleaseCommandMatches(s.Command)) {
 			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_RELEASE_RUN_INVALID", "executor.readManifest", "release run does not match purpose", nil)
 		}
 		if m.Purpose == "project-test-v1" && (s.Profile != "project-test-v1" || strings.Join(s.Command, " ") != "go test -p 1 ./"+m.Source.Package) {
@@ -196,6 +205,10 @@ func readManifest(id string) (Manifest, error) {
 		}
 		if !idPattern.MatchString(id) {
 			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_RUN_INVALID", "executor.readManifest", "manifest run identity or specification invalid", nil)
+		}
+		// Check the remaining fields without altering the observed manifest.
+		if legacy {
+			s.Command = localReleaseCommand
 		}
 		if err := s.validate(); err != nil {
 			return Manifest{}, err
@@ -649,11 +662,20 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 
 // OpenPermit reads only root-owned immutable authority; it never issues a permit.
 func OpenPermit(id string) (*Controller, Manifest, error) {
+	return openPermit(id, false)
+}
+
+// ObservePermit admits historical manifests for read-only inspection.
+func ObservePermit(id string) (*Controller, Manifest, error) {
+	return openPermit(id, true)
+}
+
+func openPermit(id string, historical bool) (*Controller, Manifest, error) {
 	c, e := OpenAuthority()
 	if e != nil {
 		return nil, Manifest{}, e
 	}
-	m, e := readManifest(id)
+	m, e := readSealedManifest(id, historical)
 	if e != nil {
 		return nil, Manifest{}, e
 	}

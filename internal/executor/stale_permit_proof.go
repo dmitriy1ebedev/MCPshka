@@ -9,7 +9,7 @@ import (
 
 func proveStalePermit(ctx context.Context, s Snapshot, now time.Time) error {
 	return stalepermit.Prove(ctx, s, now, func(id string) (Pin, []string, error) {
-		m, err := readManifest(id)
+		m, err := readSealedManifest(id, true)
 		if err != nil {
 			return Pin{}, nil, err
 		}

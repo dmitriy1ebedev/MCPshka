@@ -46,6 +46,14 @@ func moduleSnapshot(pkg string) bool {
 func localReleaseCommandMatches(command []string) bool {
 	return strings.Join(command, "\x00") == strings.Join(localReleaseCommand, "\x00")
 }
+
+// Sealed releases prepared before runner assets were embedded used this argv.
+func historicalReleaseCommandMatches(command []string) bool {
+	const script = `go version > /scratch/toolchain.txt
+go build -p 2 -trimpath -buildvcs=false -o /scratch/controller ./cmd/mcpshka
+go build -p 2 -trimpath -buildvcs=false -o /scratch/broker ./cmd/mcpshka-broker`
+	return len(command) == 3 && command[0] == "/bin/sh" && command[1] == "-ec" && command[2] == script
+}
 func PrepareLocalRelease(ctx context.Context, bootstrap, repo, commit string) (Manifest, error) {
 	return prepareSnapshotTest(ctx, bootstrap, repo, commit, localReleasePackage, LocalReleasePurpose, LocalReleaseProfile, append([]string(nil), localReleaseCommand...), 0)
 }

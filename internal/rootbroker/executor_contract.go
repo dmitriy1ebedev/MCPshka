@@ -142,7 +142,11 @@ func runExecutor(ctx context.Context, args []string) (result []byte, retErr erro
 		}
 		return json.Marshal(r)
 	}
-	c, m, e := executor.OpenPermit(args[1])
+	openPermit := executor.OpenPermit
+	if args[0] == "status" {
+		openPermit = executor.ObservePermit
+	}
+	c, m, e := openPermit(args[1])
 	if e != nil {
 		return nil, e
 	}
