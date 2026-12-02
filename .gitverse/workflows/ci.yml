@@ -39,7 +39,8 @@ jobs:
           python3 -B -m unittest discover -s packaging/cloud -p 'test_*.py'
           python3 -B -m unittest discover -s packaging/gitverse -p 'test_*.py'
           python3 -B -m unittest discover -s packaging/moshub -p 'test_*.py'
-          python3 packaging/cloud/source_digest.py --repo .
+          go test ./cmd/ci-shard
+          go run ./cmd/ci-shard source-digest --repo .
 
   build-arm64:
     runs-on: ubuntu-latest
@@ -52,7 +53,7 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Verify Linux ARM64 cross-build
-        run: python3 packaging/lab/build_matrix.py --arch arm64
+        run: go run ./cmd/ci-shard build-matrix --arch arm64
 
   build-amd64:
     runs-on: ubuntu-latest
@@ -65,4 +66,4 @@ jobs:
           go-version-file: go.mod
           cache: true
       - name: Verify Linux AMD64 build
-        run: python3 packaging/lab/build_matrix.py --arch amd64
+        run: go run ./cmd/ci-shard build-matrix --arch amd64

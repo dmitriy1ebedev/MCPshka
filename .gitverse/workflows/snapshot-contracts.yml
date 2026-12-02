@@ -23,7 +23,8 @@ jobs:
         run: |
           test -z "$(git status --porcelain --untracked-files=no)"
           git rev-parse HEAD^{tree}
-          python3 packaging/cloud/source_digest.py --repo .
+          go test ./cmd/ci-shard
+          go run ./cmd/ci-shard source-digest --repo .
       - name: Bounded independent host and policy regression
         run: go test -p 1 -count=1 ./internal/systeminfo ./internal/policy
       - name: Offline GitVerse and CI contracts
@@ -87,7 +88,7 @@ jobs:
       - name: Go vet and tests, shard 2 of 3 (unprivileged)
         run: sh packaging/ci/release_shard.sh 2
       - name: Linux ARM64 cross-build
-        run: python3 packaging/lab/build_matrix.py --arch arm64
+        run: go run ./cmd/ci-shard build-matrix --arch arm64
 
   release-suite:
     if: startsWith(gitverse.ref, 'refs/heads/mcpshka-snapshots/')

@@ -11,6 +11,21 @@ import (
 )
 
 func main() {
+	if len(os.Args) >= 2 {
+		switch os.Args[1] {
+		case "plan":
+			os.Exit(runPackagePlan(os.Args[2:]))
+		case "moshub":
+			if len(os.Args) != 2 {
+				os.Exit(2)
+			}
+			os.Exit(runMosHub())
+		case "build-matrix":
+			os.Exit(runBuildMatrix(os.Args[2:]))
+		case "source-digest":
+			os.Exit(runSourceDigest(os.Args[2:]))
+		}
+	}
 	if len(os.Args) == 2 && os.Args[1] == "affected" {
 		// Sealed integration gate over the root-selected packages (S5.FAST.3).
 		os.Exit(distributedci.RunAffected(context.Background(), os.Getenv(distributedci.AffectedEnv), os.Stdout))
