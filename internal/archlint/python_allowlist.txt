@@ -1,7 +1,6 @@
 # S5.GO (25.11, owner): MCPshka goes Go-only. Every Python file still in the
 # tree is listed here; the list only shrinks — a ported or deleted file is
 # removed in the same commit, a new .py fails TestNoNewPython.
-docs/history/test_rootledger_reap.py
 internal/officedocs/office.py
 internal/rootbroker/codex-bridge.py
 internal/rootbroker/codex_session_client.py
@@ -18,10 +17,6 @@ packaging/gitverse/snapshot_immutable.py
 packaging/gitverse/test_snapshot_immutable.py
 packaging/__init__.py
 packaging/lab/build_matrix.py
-packaging/lab/test_codex_bridge.py
-packaging/lab/test_oob.py
-packaging/lab/test_rescue.py
-packaging/lab/test_runtime_state.py
 packaging/moshub/ci_status.py
 packaging/moshub/run_ci.py
 packaging/moshub/snapshot.py

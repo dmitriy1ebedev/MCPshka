@@ -20,9 +20,7 @@
     "internal/memory/portable_test.go",
     "internal/memory/sessions_test.go",
     "internal/opencore/*_test.go",
-    "internal/credhandle/credhandle_test.go",
-    "packaging/lab/test_codex_bridge.py",
-    "packaging/lab/canary_chaos.py"
+    "internal/credhandle/credhandle_test.go"
   ],
   "targets": [
     {
