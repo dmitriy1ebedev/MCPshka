@@ -77,6 +77,19 @@ func TestGigaIDEOpenPush(t *testing.T) {
 	}
 }
 
+func TestGigaIDEOpenPushUsesStartPage(t *testing.T) {
+	start := "https://gitverse.example/owner/repo/gigaide"
+	t.Setenv("MCPSHKA_GIGAIDE_WORKSPACE_URL", "https://ide.example/workspace")
+	t.Setenv("MCPSHKA_GIGAIDE_START_URL", start)
+	t.Setenv("MCPSHKA_GIGAIDE_VCPU_HOURS_REMAINING", "2")
+	d, _, j := testDriver(t)
+	messages := captureGigaPush(d)
+	d.step(t.Context(), j.ID, nil)
+	if len(*messages) != 1 || (*messages)[0].URL != start {
+		t.Fatalf("push must open the start page, a sleeping workspace answers 404: %+v", *messages)
+	}
+}
+
 func TestGigaIDEIdlePush(t *testing.T) {
 	d, c, j := testDriver(t)
 	messages := captureGigaPush(d)

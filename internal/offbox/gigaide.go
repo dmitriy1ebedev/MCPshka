@@ -24,12 +24,18 @@ func (d *Driver) requestGigaIDE(ctx context.Context, j runnerhub.Job) bool {
 	if d.Push == nil {
 		return true // The daemon checks jobs queued by short-lived CI drivers.
 	}
+	// A sleeping workspace answers 404 on its own address; the push must open
+	// the page that starts it (GitVerse → GigaIDE), when the owner set one.
+	open := workspace
+	if start, err := url.Parse(os.Getenv("MCPSHKA_GIGAIDE_START_URL")); err == nil && start.Scheme == "https" && start.Hostname() != "" && start.User == nil {
+		open = start.String()
+	}
 	queued, err := d.Hub.ReserveGigaIDEOpen(j.ID)
 	if err != nil {
 		return false
 	}
 	if queued > 0 {
-		d.sendGigaIDE(ctx, webpush.Message{Title: "MCPshka", Body: fmt.Sprintf("Открой GigaIDE: %d задач ждут", queued), URL: workspace, Tag: "gigaide-open"})
+		d.sendGigaIDE(ctx, webpush.Message{Title: "MCPshka", Body: fmt.Sprintf("Открой GigaIDE: %d задач ждут", queued), URL: open, Tag: "gigaide-open"})
 	}
 	return true
 }
