@@ -17,6 +17,7 @@ type Options struct {
 	TimeoutSeconds int    `json:"timeout_seconds,omitempty"`
 	BudgetSeconds  int    `json:"budget_seconds,omitempty"`
 	Count          int    `json:"count,omitempty"`
+	onlyGigaChat   bool
 }
 
 type Reply struct {
@@ -45,6 +46,12 @@ func (g *Gateway) Ask(ctx context.Context, purpose, system, user string, model .
 		opts.Model = model[0]
 	}
 	r, err := g.AskDetailed(ctx, purpose, system, user, opts)
+	return r.Text, err
+}
+
+// AskGigaChat sends data only to the configured GigaChat provider.
+func (g *Gateway) AskGigaChat(ctx context.Context, purpose, system, user string) (string, error) {
+	r, err := g.AskDetailed(ctx, purpose, system, user, Options{onlyGigaChat: true, BudgetSeconds: 45, TimeoutSeconds: 25})
 	return r.Text, err
 }
 
@@ -95,21 +102,28 @@ func (g *Gateway) run(ctx context.Context, purpose, system, user string, opts Op
 	if opts.BudgetSeconds > 0 {
 		c.BudgetSeconds = opts.BudgetSeconds
 	}
-	if len(system)+len(user)+2 > c.MaxInputBytes {
+	if !opts.onlyGigaChat && len(system)+len(user)+2 > c.MaxInputBytes {
 		return out, errors.New("LIMIT: LLM input too large; summarise first")
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(c.BudgetSeconds)*time.Second)
 	defer cancel()
 	answered := map[string]bool{}
 	for i, ep := range preferEndpoint(c.endpoints(), opts.Model) {
+		if opts.onlyGigaChat && ep.Dialect != "gigachat" {
+			continue
+		}
 		if opts.TimeoutSeconds > 0 {
 			ep.TimeoutSeconds = opts.TimeoutSeconds
 		}
-		if i > 0 && len(system)+len(user)+2 > ep.MaxInputBytes {
+		if (i > 0 || opts.onlyGigaChat) && len(system)+len(user)+2 > ep.MaxInputBytes {
 			out.Failures = append(out.Failures, Attempt{Model: ep.BaseURL, Error: "input over this endpoint's limit"})
 			continue
 		}
-		err := g.runEndpoint(ctx, ep, purpose, system, user, opts.Model, n, &out, answered)
+		model := opts.Model
+		if opts.onlyGigaChat && ep.BrainModel != "" {
+			model = ep.BrainModel
+		}
+		err := g.runEndpoint(ctx, ep, purpose, system, user, model, opts.onlyGigaChat, n, &out, answered)
 		if err != nil && len(c.Fallback) == 0 {
 			return out, err
 		}
@@ -141,7 +155,7 @@ func preferEndpoint(eps []Config, model string) []Config {
 
 // runEndpoint asks one endpoint's models in preference order until n
 // distinct replies are collected in out.
-func (g *Gateway) runEndpoint(ctx context.Context, c Config, purpose, system, user, model string, n int, out *Comparison, answered map[string]bool) error {
+func (g *Gateway) runEndpoint(ctx context.Context, c Config, purpose, system, user, model string, onlyGigaChat bool, n int, out *Comparison, answered map[string]bool) error {
 	key, err := c.key()
 	if err != nil {
 		return err
@@ -169,6 +183,9 @@ func (g *Gateway) runEndpoint(ctx context.Context, c Config, purpose, system, us
 		return models[i].State == "alive" && models[j].State != "alive"
 	})
 	for _, m := range models {
+		if onlyGigaChat && !strings.HasPrefix(strings.ToLower(m.ID), "gigachat") {
+			continue
+		}
 		if ctx.Err() != nil {
 			out.Failures = append(out.Failures, Attempt{Error: "LLM total budget exhausted"})
 			break
