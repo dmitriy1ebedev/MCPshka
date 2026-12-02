@@ -78,6 +78,13 @@ func (t *toolchain) prepare(ctx context.Context) {
 			c["pyyaml"] = "1"
 		}
 	}
+	// MCPshka snapshot tests call /usr/bin/git with --no-lazy-fetch (git 2.44+):
+	// an older system git fails them with exit 129, so the hub must see it.
+	if out, err := t.probe(ctx, 10*time.Second, "/usr/bin/git", "--version"); err == nil {
+		if f := strings.Fields(string(out)); len(f) >= 3 {
+			c["git"] = f[2]
+		}
+	}
 	t.capabilities = c
 }
 

@@ -88,7 +88,7 @@ s_alerts() {
 
 s_mcpshka() {
   local hz ver summary train st jobs fid=""
-  hz=$(curl -s -m 1 http://127.0.0.1:8765/healthz 2>/dev/null)
+  hz=$(curl -s -m 1 http://127.0.0.1:8765/healthz 2>/dev/null || curl -s -m 3 http://127.0.0.1:8765/healthz 2>/dev/null)  # under load 1 s is not «down»
   ver=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' <<<"$hz"); st=$OK
   summary=$(sed -n 's/.*"version_summary":"\([^"]*\)".*/\1/p' <<<"$hz")
   train=$(sed -n 's/.*"train_summary":"\([^"]*\)".*/\1/p' <<<"$hz")
