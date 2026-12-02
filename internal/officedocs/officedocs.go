@@ -2,8 +2,9 @@
 // common kind (OpenDocument, MS Office, CSV, plain text): cells and formulas,
 // formatting, tables, text, charts, Basic macros and a rendered preview.
 //
-// One run is one bounded job: `mcpshka doc-run <spec>` uses the native Go
-// worker or the explicitly selected Python-UNO backend. The source file is
+// One run is one bounded job: `mcpshka doc-run <spec>` reads text, DOCX and
+// XLSX with the native Go worker and hands everything it does not cover to the
+// Python-UNO worker over a private headless LibreOffice. The source file is
 // never changed; results land in the run's own folder under WorkDir.
 // Document content is UNTRUSTED data: macros of an opened file never run on
 // their own, and running code (script, macro_run) needs the Face ID window.
@@ -11,6 +12,7 @@ package officedocs
 
 import (
 	"context"
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	_ "embed"
@@ -67,7 +69,6 @@ type Spec struct {
 	Ops       []map[string]any `json:"ops,omitempty"`
 	Script    string           `json:"script,omitempty"`
 	Preview   bool             `json:"preview,omitempty"`
-	LegacyUNO bool             `json:"legacy_uno,omitempty"`
 }
 
 // NewID returns a fresh run id.
@@ -210,10 +211,22 @@ func Run(ctx context.Context, specFile string, out io.Writer) error {
 	if err = os.MkdirAll(spec.Workdir, 0o700); err != nil {
 		return err
 	}
-	if !spec.LegacyUNO {
-		return runNative(ctx, spec, out)
+	return runAuto(ctx, spec, raw, out, runLegacy)
+}
+
+// runAuto tries the native Go reader first and falls back to LibreOffice
+// whenever it refuses (formats, conversions, previews, scripts, advanced ops),
+// so moving to Go never takes a capability away (S5.GO.6).
+func runAuto(ctx context.Context, spec Spec, raw []byte, out io.Writer, legacy func(context.Context, Spec, []byte, io.Writer) error) error {
+	var native bytes.Buffer
+	err := runNative(ctx, spec, &native)
+	if errors.Is(err, errLegacy) {
+		return legacy(ctx, spec, raw, out)
 	}
-	return runLegacy(ctx, spec, raw, out)
+	if _, werr := out.Write(native.Bytes()); werr != nil && err == nil {
+		return werr
+	}
+	return err
 }
 
 func runLegacy(ctx context.Context, spec Spec, raw []byte, out io.Writer) error {

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -151,17 +152,23 @@ func TestNativeFailureEnvelope(t *testing.T) {
 	sp := spec("inspect")
 	sp.Path = "sample.odt"
 	var out bytes.Buffer
-	if err := runNative(context.Background(), sp, &out); err == nil ||
-		!strings.Contains(out.String(), "legacy_uno=true") || !strings.Contains(out.String(), "\"state\":\"failed\"") {
+	if err := runNative(context.Background(), sp, &out); !errors.Is(err, errLegacy) || !strings.Contains(out.String(), "\"state\":\"failed\"") {
 		t.Fatalf("unexpected failure: %v, %s", err, out.String())
+	}
+	out.Reset()
+	called := false
+	legacy := func(_ context.Context, got Spec, _ []byte, w io.Writer) error {
+		called = got.Path == sp.Path
+		_, err := w.Write([]byte("{\"state\":\"done\",\"via\":\"uno\"}\n"))
+		return err
+	}
+	if err := runAuto(context.Background(), sp, nil, &out, legacy); err != nil || !called || strings.Contains(out.String(), "failed") {
+		t.Fatalf("refused native run did not fall back to UNO alone: %v %q", err, out.String())
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	out.Reset()
 	if err := runNative(ctx, sp, &out); !errors.Is(err, context.Canceled) {
 		t.Fatalf("unexpected cancellation: %v", err)
-	}
-	if !NewSpec("inspect", Input{LegacyUNO: true}).LegacyUNO {
-		t.Fatal("legacy flag lost between tool input and worker spec")
 	}
 }

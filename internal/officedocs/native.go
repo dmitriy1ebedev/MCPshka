@@ -26,9 +26,11 @@ func isText(ext string) bool {
 	return false
 }
 
-func legacyRequired() error {
-	return errors.New("this document or operation requires legacy_uno=true")
-}
+// errLegacy: the native reader does not cover this document or operation;
+// Run then hands the same spec to the LibreOffice (UNO) worker.
+var errLegacy = errors.New("native Go reader does not cover this document or operation")
+
+func legacyRequired() error { return errLegacy }
 
 func runNative(ctx context.Context, spec Spec, out io.Writer) error {
 	res := fields{"schema": "mcpshka.doc/v1", "trust": "UNTRUSTED", "state": "failed", "id": spec.ID, "action": spec.Action}
