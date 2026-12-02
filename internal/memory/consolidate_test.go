@@ -51,6 +51,29 @@ func TestConsolidateFoldsDuplicatesAndSummarizesDay(t *testing.T) {
 	}
 }
 
+func TestConsolidateFoldsAcrossBatchesAndHistoricalLimit(t *testing.T) {
+	s := store(t)
+	ctx := context.Background()
+	if _, err := s.exec(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2260)
+INSERT INTO mem(id,kind,title,body,valid_from,recorded_at,tkey)
+SELECT printf('seed-%d',i),'note',printf('seed %d',i),
+CASE WHEN i<=2000 THEN printf('unique %d',i) ELSE 'duplicate' END,
+'2026-10-01T10:00:00Z','2026-10-01T10:00:00Z',printf('seed-%d',i) FROM n;`); err != nil {
+		t.Fatal(err)
+	}
+	s.now = func() time.Time { return time.Date(2026, 12, 2, 10, 0, 0, 0, time.Local) }
+	if rep, err := s.Consolidate(ctx); err != nil || rep.Duplicates != 259 || rep.Processed != 259 {
+		t.Fatalf("first consolidation: %+v %v", rep, err)
+	}
+	rows, err := s.read(ctx, "SELECT count(*) AS n FROM mem WHERE superseded_by='seed-2260' AND valid_to IS NOT NULL;")
+	if err != nil || len(rows) != 1 || rows[0]["n"] != float64(259) {
+		t.Fatalf("superseded versions: %v %v", rows, err)
+	}
+	if rep, err := s.Consolidate(ctx); err != nil || rep.Duplicates != 0 {
+		t.Fatalf("retry: %+v %v", rep, err)
+	}
+}
+
 // Monday: the week summary repeats the day summary; neither is folded.
 func TestConsolidateKeepsDayAndWeekSummariesOnMonday(t *testing.T) {
 	s := store(t)
