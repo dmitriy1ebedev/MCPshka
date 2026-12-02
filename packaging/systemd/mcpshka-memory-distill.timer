@@ -1,0 +1,9 @@
+[Unit]
+Description=Run MCPshka memory distillation during the local night window
+
+[Timer]
+OnCalendar=*-*-* 03..05:00/15:00
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
