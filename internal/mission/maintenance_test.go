@@ -3,6 +3,7 @@ package mission
 import (
 	"context"
 	"testing"
+	"time"
 )
 
 func TestMissionMaintenanceContinuesProvenTaskWithoutChatTurn(t *testing.T) {
@@ -82,5 +83,45 @@ func TestMaintenanceSpacesBlockedRechecks(t *testing.T) {
 	}
 	if preflights == first {
 		t.Fatal("blocked mission never re-checked after the spacing window")
+	}
+}
+
+// 02.12: ten BLOCKED missions re-ran a full preflight every 10 s tick in
+// rotation. An unchanged re-check doubles the wait up to reconcileMax.
+func TestMaintenanceDoublesUnchangedBlockedWait(t *testing.T) {
+	f := controllerFixture(t)
+	original := f.service.call
+	preflights := 0
+	f.service.call = func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
+		if name == "capability_preflight" {
+			preflights++
+			return map[string]any{"verdict": "blocked", "blocker": "test refusal"}, nil
+		}
+		return original(ctx, name, args)
+	}
+	oldEvery, oldMax := reconcileEvery, reconcileMax
+	reconcileEvery, reconcileMax = 40*time.Millisecond, time.Hour
+	t.Cleanup(func() { reconcileEvery, reconcileMax = oldEvery, oldMax })
+	s, err := f.service.Start(context.Background(), StartInput{Plan: Plan{Path: f.root, Goal: "S1 blocked", Mode: "CLOSE_STEP", Step: "S1"}, IdempotencyKey: "blocked-backoff"})
+	if err != nil || s.State != "BLOCKED" {
+		t.Fatalf("fixture mission not blocked: %+v %v", s, err)
+	}
+	if err := f.service.Maintain(); err != nil {
+		t.Fatal(err)
+	}
+	first := preflights
+	time.Sleep(50 * time.Millisecond) // past reconcileEvery, inside the doubled wait
+	if err := f.service.Maintain(); err != nil {
+		t.Fatal(err)
+	}
+	if preflights != first {
+		t.Fatalf("unchanged blocked mission re-checked before its doubled wait: %d → %d", first, preflights)
+	}
+	time.Sleep(60 * time.Millisecond)
+	if err := f.service.Maintain(); err != nil {
+		t.Fatal(err)
+	}
+	if preflights == first {
+		t.Fatal("blocked mission never re-checked after the doubled wait")
 	}
 }

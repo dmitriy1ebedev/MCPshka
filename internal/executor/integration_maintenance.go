@@ -16,6 +16,34 @@ import (
 // forgets the memo, so each launch is still re-proved once per incarnation.
 var settledIntegrations sync.Map
 
+// integrationBackoff spaces re-checks of a launch that keeps answering HOLD
+// or an error: each proof walks the whole protected .git tree, and stuck
+// launches re-walked it every 30 s (~15% of a core in the broker, 02.12).
+// A live launch (no error) is re-checked every sweep as before.
+var integrationBackoff sync.Map // permit -> integrationWait
+
+type integrationWait struct {
+	next time.Time
+	wait time.Duration
+}
+
+const (
+	integrationBackoffMin = time.Minute
+	integrationBackoffMax = 15 * time.Minute
+)
+
+func noteIntegrationOutcome(permit string, err error) {
+	if err == nil {
+		integrationBackoff.Delete(permit)
+		return
+	}
+	wait := integrationBackoffMin
+	if v, ok := integrationBackoff.Load(permit); ok {
+		wait = min(2*v.(integrationWait).wait, integrationBackoffMax)
+	}
+	integrationBackoff.Store(permit, integrationWait{next: time.Now().Add(wait), wait: wait})
+}
+
 // integrationSweepFailures counts consecutive failed sweeps for health.
 var integrationSweepFailures atomic.Int64
 
@@ -93,6 +121,10 @@ func MaintainIntegrationWorkers(ctx context.Context, after string) (string, erro
 			after = key
 			continue
 		}
+		if v, ok := integrationBackoff.Load(permit); ok && time.Now().Before(v.(integrationWait).next) {
+			after = key
+			continue
+		}
 		if worked == integrationPerSweep {
 			break
 		}
@@ -114,6 +146,9 @@ func MaintainIntegrationWorkers(ctx context.Context, after string) (string, erro
 		cancel()
 		if settled {
 			settledIntegrations.Store(permit, struct{}{})
+			integrationBackoff.Delete(permit)
+		} else {
+			noteIntegrationOutcome(permit, err)
 		}
 		if err != nil && !errors.Is(err, ErrHold) {
 			failed = err
