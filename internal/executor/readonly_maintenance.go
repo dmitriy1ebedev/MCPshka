@@ -56,7 +56,7 @@ func MaintainReadonlyWorkers(ctx context.Context, after string) (string, error) 
 		if stored.State == "FENCED" {
 			continue
 		}
-		m, err := readManifest(id)
+		m, err := readSealedManifest(id, true) // read-only: older sealed permits too (MCP-319)
 		if err != nil {
 			failed = Hold(failure.EvidenceMissing, "MAINTENANCE_MANIFEST_MISSING", "maintenance.MaintainReadonlyWorkers", "maintenance manifest unavailable", err)
 			continue

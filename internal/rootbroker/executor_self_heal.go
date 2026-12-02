@@ -19,6 +19,7 @@ import (
 const (
 	selfHealStalePermits      = "self-heal-stale-permits"
 	selfHealStalePermitsEvery = 10 * time.Minute
+	selfHealWorkerBudget      = 25 * time.Second
 )
 
 // SelfHealStalePermitsResult is what one automatic pass did.
@@ -71,7 +72,8 @@ func runExecutorSelfHeal(ctx context.Context, args []string) ([]byte, error) {
 
 // selfHealStalePermitsWorker runs inside the fixed root worker unit.
 func selfHealStalePermitsWorker() (SelfHealStalePermitsResult, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	// Whole worker must answer inside the broker deadline (02.12 BROKER_RESPONSE_LOST).
+	ctx, cancel := context.WithTimeout(context.Background(), selfHealWorkerBudget)
 	defer cancel()
 	cfg, _ := LoadConfig("")
 	out, err := selfheal.ReconcileLeaseAndPermits(ctx, projectlease.AutoReleaseDefault, executor.PreviewStalePermitsAuthority)
