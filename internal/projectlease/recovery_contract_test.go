@@ -69,7 +69,7 @@ func TestRecoveryQuiescenceKeepsFailedAndUnknownJobsFenced(t *testing.T) {
 
 func TestRecoveryJobsPastHistoricalLimit(t *testing.T) {
 	s, root := heartbeatSQLiteService(t)
-	check := func(ctx context.Context) error { return s.recoveryJobs(ctx, root) }
+	check := func(ctx context.Context) error { return s.recoveryJobs(ctx, root, false) }
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	if err := check(ctx); err != nil {

@@ -11,6 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/approval"
 	"mcpshka/internal/audit"
+	"mcpshka/internal/authn"
 	"mcpshka/internal/cardflag"
 	"mcpshka/internal/cardlane"
 	"mcpshka/internal/healthlayer"
@@ -216,6 +217,9 @@ func isCardMutation(name string, input map[string]any) bool {
 }
 
 func mutationReceiptKey(ctx context.Context, name, key string, input map[string]any) string {
+	if name == "project_lease_acquire" || name == "project_lease_resume" {
+		return yieldHash(authn.ClientOwner(ctx) + "\x00" + name + "\x00" + key)
+	}
 	if isInteractiveLeaseMutation(name) || isCardMutation(name, input) {
 		return yieldHash(uploadOwner(ctx) + "\x00" + name + "\x00" + key)
 	}

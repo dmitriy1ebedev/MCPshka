@@ -44,7 +44,7 @@ func (s *Service) recoveryQuiescent(root string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
 	defer cancel()
-	if err := s.recoveryJobs(ctx, root); err != nil {
+	if err := s.recoveryJobs(ctx, root, false); err != nil {
 		return recoveryHold("project_jobs_unverified", root, "reconcile project jobs before transfer", err)
 	}
 	pending, err := deploy.New(s.policy, filepath.Join(filepath.Dir(s.dir), "deploy")).Pending()
@@ -54,7 +54,7 @@ func (s *Service) recoveryQuiescent(root string) error {
 	return nil
 }
 
-func (s *Service) recoveryJobs(ctx context.Context, root string) error {
+func (s *Service) recoveryJobs(ctx context.Context, root string, requireSettled bool) error {
 	return s.database.ScanComplete(ctx, "jobs/", func(key string, raw []byte) error {
 		var j jobs.Snapshot
 		if !strings.HasSuffix(key, "/metadata.json") || json.Unmarshal(raw, &j) != nil || j.Workdir == "" {
@@ -62,6 +62,9 @@ func (s *Service) recoveryJobs(ctx context.Context, root string) error {
 		}
 		if j.Workdir != root && !strings.HasPrefix(j.Workdir, root+"/") {
 			return nil
+		}
+		if requireSettled && j.State == jobs.Unknown {
+			return errors.New("project job outcome UNKNOWN: " + j.ID)
 		}
 		gone, err := jobs.RecoveryResourcesGone(j)
 		if err != nil {

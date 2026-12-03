@@ -38,6 +38,7 @@ type record struct {
 	Generation      uint64    `json:"generation,omitempty"`
 	ProjectRoot     string    `json:"project_root"`
 	Owner           string    `json:"owner"`
+	Principal       string    `json:"principal,omitempty"`
 	Token           string    `json:"token"`
 	AcquiredAt      time.Time `json:"acquired_at"`
 	ExecutionID     string    `json:"execution_id,omitempty"`
@@ -267,20 +268,20 @@ func (s *Service) Acquire(path, owner string) (AcquireResult, error) {
 // lease. Legacy Acquire remains compatible, but untracked leases must never be
 // automatically reclaimed on elapsed time alone.
 func (s *Service) AcquireTracked(path, owner, executionID string) (AcquireResult, error) {
-	return s.acquire(path, owner, executionID, "", nil)
+	return s.acquire(path, owner, executionID, "", "", nil)
 }
 
 // AcquireCommit is the daemon's trusted same-database receipt transaction.
 type AcquireCommit func(*statestore.DB, string, []byte, string, AcquireResult) error
 
-func (s *Service) AcquireJournaled(path, owner, executionID string, commit AcquireCommit) (AcquireResult, error) {
+func (s *Service) AcquireJournaled(path, owner, executionID, principal string, commit AcquireCommit) (AcquireResult, error) {
 	if s.database == nil || executionID == "" || commit == nil {
 		return AcquireResult{}, errors.New("journaled lease requires SQLite and its original operation receipt")
 	}
-	return s.acquire(path, owner, executionID, "", commit)
+	return s.acquire(path, owner, executionID, "", principal, commit)
 }
 
-func (s *Service) acquire(path, owner, executionID, ownerJobID string, commit AcquireCommit) (AcquireResult, error) {
+func (s *Service) acquire(path, owner, executionID, ownerJobID, principal string, commit AcquireCommit) (AcquireResult, error) {
 	if executionID != "" && !validExecutionID(executionID) {
 		return AcquireResult{}, errors.New("invalid lease execution id")
 	}
@@ -317,6 +318,7 @@ func (s *Service) acquire(path, owner, executionID, ownerJobID string, commit Ac
 	r := record{
 		ProjectRoot: root,
 		Owner:       owner,
+		Principal:   principal,
 		Token:       token,
 		Generation:  1,
 		AcquiredAt:  now,
@@ -588,14 +590,7 @@ func (s *Service) readRecord(path string) (record, error) {
 	if err != nil {
 		return record{}, err
 	}
-	var r record
-	if err := json.Unmarshal(data, &r); err != nil {
-		return record{}, fmt.Errorf("decode lease: %w", err)
-	}
-	if r.ProjectRoot == "" || r.Owner == "" || r.Token == "" || r.AcquiredAt.IsZero() {
-		return record{}, errors.New("invalid lease record")
-	}
-	return r, nil
+	return decodeRecord(data)
 }
 
 func publicStatus(r record) Status {

@@ -317,7 +317,7 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 		}
 	}
 	if !begin.Fresh && !replayPending {
-		if tool.Name == "module_ship" || tool.Name == "train_run" {
+		if tool.Name == "module_ship" || tool.Name == "train_run" || (tool.Name == "project_lease_resume" && (input["token"] == nil || input["token"] == "")) {
 			return handler()
 		}
 		previousResult, previous, _, err := readReceipt(ledgerKey, operation, fingerprint)

@@ -28,3 +28,13 @@ func TestLeaseReceiptsCannotCrossAuthenticatedPrincipals(t *testing.T) {
 		}
 	}
 }
+
+func TestLeaseCredentialReceiptsDistinguishOAuthClients(t *testing.T) {
+	a := authn.WithIdentity(context.Background(), authn.Identity{ID: "shared-owner", Source: "oauth", OAuthClientID: "client-a"})
+	b := authn.WithIdentity(context.Background(), authn.Identity{ID: "shared-owner", Source: "oauth", OAuthClientID: "client-b"})
+	for _, name := range []string{"project_lease_acquire", "project_lease_resume"} {
+		if mutationReceiptKey(a, name, "same-key", nil) == mutationReceiptKey(b, name, "same-key", nil) {
+			t.Errorf("%s receipt can cross OAuth client boundaries", name)
+		}
+	}
+}

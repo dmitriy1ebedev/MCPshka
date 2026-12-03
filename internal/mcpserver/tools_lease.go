@@ -76,9 +76,9 @@ func registerLeaseTools(registry *toolRegistry, d *serverDeps) {
 		return nil, status, nil
 	})
 
-	addTool(registry, &mcp.Tool{Name: "project_lease_resume", Description: "Voluntary idle-worktree handoff using the current holder token. Rotates token/execution and generation atomically with an audit journal; preserves all files. Same key replays the same successor. Owner-family names grant no authority.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in projectlease.ResumeInput) (*mcp.CallToolResult, projectlease.AcquireResult, error) {
+	addTool(registry, &mcp.Tool{Name: "project_lease_resume", Description: "Rotate an idle project lease using the current token or, for the original authenticated MCP client, its active admin_session_id. Preserves files and fences the previous token. Retry with the same key.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in projectlease.ResumeInput) (*mcp.CallToolResult, projectlease.AcquireResult, error) {
 		in.IdempotencyKey = mutationReceiptKey(ctx, "project_lease_resume", in.IdempotencyKey, nil)
-		out, err := leases.Resume(in, manager, d.deploys, pipelines.Guard)
+		out, err := leases.Resume(ctx, in, manager, d.deploys, pipelines.Guard, requireActiveAdmin)
 		return nil, out, err
 	})
 

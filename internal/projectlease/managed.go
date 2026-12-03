@@ -39,7 +39,7 @@ func (s *Service) AcquireManaged(path, executionID string, m *jobs.Manager) (Acq
 	var out AcquireResult
 	err = m.WithIdleProject(root, func() error {
 		var e error
-		out, e = s.acquire(root, "workflow:"+executionID, executionID, "workflow-"+executionID, nil)
+		out, e = s.acquire(root, "workflow:"+executionID, executionID, "workflow-"+executionID, "", nil)
 		return e
 	})
 	return out, err
@@ -57,6 +57,16 @@ func (s *Service) WithInteractiveHolders(paths []string, token string, effect fu
 	if token == "" || effect == nil || s.database == nil || s.stateErr != nil {
 		return errors.New("tracked interactive holder and SQLite authority required: HOLD")
 	}
+	return s.withInteractiveFences(paths, func(root string) error {
+		holder, err := s.ValidateHolder(root, token)
+		if err != nil {
+			return err
+		}
+		return holderReconcile(holder)
+	}, effect)
+}
+
+func (s *Service) withInteractiveFences(paths []string, admit func(string) error, effect func() error) error {
 	s.interactiveMu.Lock()
 	defer s.interactiveMu.Unlock()
 	roots := []string{}
@@ -81,12 +91,10 @@ func (s *Service) WithInteractiveHolders(paths []string, token string, effect fu
 		if err := s.writerAdmission(root); err != nil {
 			return err
 		}
-		holder, err := s.ValidateHolder(root, token)
-		if err != nil {
-			return err
-		}
-		if err := holderReconcile(holder); err != nil {
-			return err
+		if admit != nil {
+			if err := admit(root); err != nil {
+				return err
+			}
 		}
 	}
 	return effect()

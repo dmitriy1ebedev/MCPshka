@@ -1,6 +1,7 @@
 package projectlease
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,10 +31,10 @@ func TestResumeFencesOldTokenReplaysAndPreservesDirtyWork(t *testing.T) {
 	in := ResumeInput{Path: root, Token: old.Token, Owner: "chat-family:second", IdempotencyKey: "handoff"}
 	wrong := in
 	wrong.Token = "wrong"
-	if _, err := s.Resume(wrong, m, d, guard); err == nil {
+	if _, err := s.Resume(context.Background(), wrong, m, d, guard, nil); err == nil {
 		t.Fatal("family name granted ownership")
 	}
-	next, err := s.Resume(in, m, d, guard)
+	next, err := s.Resume(context.Background(), in, m, d, guard, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +50,7 @@ func TestResumeFencesOldTokenReplaysAndPreservesDirtyWork(t *testing.T) {
 	if _, err := s.AcquireTracked(root, "third", strings.Repeat("d", 32)); err == nil {
 		t.Fatal("two writers admitted")
 	}
-	replay, err := s.Resume(in, m, d, guard)
+	replay, err := s.Resume(context.Background(), in, m, d, guard, nil)
 	if err != nil || replay.Token != next.Token {
 		t.Fatal("lost response not replayable", err)
 	}
@@ -60,7 +61,7 @@ func TestResumeFencesOldTokenReplaysAndPreservesDirtyWork(t *testing.T) {
 	if _, err := s.Release(root, next.Token); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Resume(in, m, d, guard); err == nil {
+	if _, err := s.Resume(context.Background(), in, m, d, guard, nil); err == nil {
 		t.Fatal("completed handoff resurrected")
 	}
 }
@@ -85,7 +86,7 @@ func TestConcurrentResumeCannotCreateTwoWriters(t *testing.T) {
 	for _, owner := range []string{"successor-a", "successor-b"} {
 		go func(owner string) {
 			service := New(s.dir, s.policy)
-			holder, err := service.Resume(ResumeInput{Path: root, Token: old.Token, Owner: owner, IdempotencyKey: owner}, m, d, func(string, string) error { return nil })
+			holder, err := service.Resume(context.Background(), ResumeInput{Path: root, Token: old.Token, Owner: owner, IdempotencyKey: owner}, m, d, func(string, string) error { return nil }, nil)
 			results <- result{holder, err}
 		}(owner)
 	}

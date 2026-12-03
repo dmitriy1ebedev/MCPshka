@@ -48,7 +48,7 @@ func TestAtomicLeaseAndCredentialReceiptShareOneCommit(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			_, err = s.AcquireJournaled(root, "owner", strings.Repeat("a", 32), func(authority *statestore.DB, recordKey string, data []byte, gate string, result AcquireResult) error {
+			_, err = s.AcquireJournaled(root, "owner", strings.Repeat("a", 32), "", func(authority *statestore.DB, recordKey string, data []byte, gate string, result AcquireResult) error {
 				if outcome == "before" {
 					return errors.New("fault before commit")
 				}
