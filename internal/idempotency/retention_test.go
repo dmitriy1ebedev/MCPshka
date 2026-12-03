@@ -67,6 +67,7 @@ func TestPruneRemovesOnlyExpiredFinishedAllowlistedReceipts(t *testing.T) {
 		t.Fatal("empty operation allowlist accepted")
 	}
 }
+
 // P0-2: polling receipts (forge_ci, contract/integration_test_prepare,
 // release_local) expire like other bounded calls; release_apply stays.
 func TestPruneCoversPollingReceipts(t *testing.T) {

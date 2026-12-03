@@ -57,8 +57,18 @@ func (g Gate) Observe(ctx context.Context, provider, mode, key string) (map[stri
 	if id == "" {
 		return nil, errors.New("forge_ci: no job id")
 	}
-	if _, err := g.Call(ctx, "job_wait", map[string]any{"job_id": id, "timeout_seconds": 40}); err != nil {
-		return nil, err
+	// 03.12: under load a distributed publish takes ~45 s; one 40 s wait and
+	// one poll per 3-min slot meant the queue never saw a result and started
+	// a new publish every tick while CI was green. Wait up to 3×40 s (job_wait
+	// caps at 45 s; the worker unit has 3 min).
+	for i := 0; i < 3; i++ {
+		w, err := g.Call(ctx, "job_wait", map[string]any{"job_id": id, "timeout_seconds": 40})
+		if err != nil {
+			return nil, err
+		}
+		if Str(w, "next") == "" { // job_wait sets next only while the job runs
+			break
+		}
 	}
 	// Read the full bounded forge report, including JSON escaping of log text.
 	text, err := g.Call(ctx, "job_output", map[string]any{"job_id": id, "limit": 32 << 10})
