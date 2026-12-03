@@ -316,9 +316,13 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 
 func HTTPHandler(manager *jobs.Manager, args ...any) http.Handler {
 	files := filesystem.NewWithAudit(manager.Policy(), manager.AuditLogger())
+	artifactManager := artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive)
 	token := ""
 	switch len(args) {
 	case 1:
+		if a, ok := args[0].(*authn.Authenticator); ok && a != nil {
+			return httpHandlerWithAuthenticator(manager, files, a, artifactManager)
+		}
 		token, _ = args[0].(string)
 	case 2:
 		if supplied, ok := args[0].(*filesystem.Service); ok && supplied != nil {
@@ -326,7 +330,6 @@ func HTTPHandler(manager *jobs.Manager, args ...any) http.Handler {
 		}
 		token, _ = args[1].(string)
 	}
-	artifactManager := artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive)
 	return httpHandlerWithArtifacts(manager, files, token, artifactManager)
 }
 

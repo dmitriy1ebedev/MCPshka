@@ -35,6 +35,11 @@ type stand struct {
 
 func newStand(t *testing.T) *stand {
 	t.Helper()
+	return newStandWithHandler(t, func(m *jobs.Manager) http.Handler { return mcpserver.HTTPHandler(m, bearer) })
+}
+
+func newStandWithHandler(t *testing.T, handler func(*jobs.Manager) http.Handler) *stand {
+	t.Helper()
 	base, work := t.TempDir(), t.TempDir()
 	// The production layout: SQLite authority next to the jobs root (as
 	// /var/lib/mcpshka/{state.db,state.mode,jobs}); without it leases are
@@ -49,24 +54,32 @@ func newStand(t *testing.T) *stand {
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := httptest.NewServer(mcpserver.HTTPHandler(manager, bearer))
+	srv := httptest.NewServer(handler(manager))
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { manager.Close(5 * time.Second) })
 	return &stand{t: t, manager: manager, work: work, srv: srv}
 }
 
-type authTransport struct{ base http.RoundTripper }
+type authTransport struct {
+	base  http.RoundTripper
+	token string
+}
 
 func (a authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	r = r.Clone(r.Context())
-	r.Header.Set("Authorization", "Bearer "+bearer)
+	r.Header.Set("Authorization", "Bearer "+a.token)
 	return a.base.RoundTrip(r)
 }
 
 // connect opens a fresh MCP session; closing it models a dropped client.
 func (s *stand) connect() *mcp.ClientSession {
 	s.t.Helper()
-	ct := &mcp.StreamableClientTransport{Endpoint: s.srv.URL + "/mcp", HTTPClient: &http.Client{Transport: authTransport{http.DefaultTransport}, Timeout: 2 * time.Minute}}
+	return s.connectWithBearer(bearer)
+}
+
+func (s *stand) connectWithBearer(token string) *mcp.ClientSession {
+	s.t.Helper()
+	ct := &mcp.StreamableClientTransport{Endpoint: s.srv.URL + "/mcp", HTTPClient: &http.Client{Transport: authTransport{base: http.DefaultTransport, token: token}, Timeout: 2 * time.Minute}}
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "e2e", Version: "1"}, nil).Connect(context.Background(), ct, nil)
 	if err != nil {
 		s.t.Fatal(err)
