@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"mcpshka/internal/freellm"
 	"mcpshka/internal/issues"
 	"mcpshka/internal/llmgateway"
 	"mcpshka/internal/memory"
@@ -44,9 +43,6 @@ func memoryCommand(ctx context.Context, name string, args []string) {
 	}
 	if name == "memory-brief" {
 		fmt.Println(runnerhub.Default.Brief())
-		if line := freellm.Brief(filepath.Join(dir, "fixes")); line != "" {
-			fmt.Println(line)
-		}
 		if line := memory.Brief(ctx, dir); line != "" {
 			fmt.Println(line)
 		}

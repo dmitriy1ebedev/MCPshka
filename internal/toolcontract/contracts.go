@@ -131,8 +131,6 @@ var Contracts = map[string]mutationContract{
 	"fs_mkdir":                          contract("fs_stat", "fs_mkdir", "idempotency_key"),
 	"ps_kill":                           contract("ps_list", "ps_list", "idempotency_key"),
 	"exec_start":                        contract("job_status", "job_cancel", "idempotency_key"),
-	"fixes_night":                       contract("job_status", "fixes_review", "idempotency_key"),
-	"fixes_review":                      contract("git_status", "fixes_review", "idempotency_key"),
 	"runner_task":                       contract("runner_status", "runner_status", "idempotency_key"),
 	"job_cancel":                        contract("job_status", "job_cancel", "job_id"),
 	"autonomy_baseline_save":            Replay("autonomy_baseline_save"),

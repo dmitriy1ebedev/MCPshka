@@ -188,7 +188,7 @@ func (m *Manager) loadExisting() error {
 			if s.Command == "mcpshka-llm" || s.Command == "mcpshka-fixes" || s.Command == "mcpshka-code" && s.PID <= 0 {
 				s.State = Failed
 				s.ResourcesReleased = true
-				s.Error = "native worker interrupted by restart; inspect original child jobs and fixes_review before continuing"
+				s.Error = "native worker interrupted by restart; inspect original child jobs before continuing"
 				s.FinishedAt = time.Now().UTC()
 			}
 			if s.State == Unknown {

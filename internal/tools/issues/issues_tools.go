@@ -44,7 +44,6 @@ type Deps struct {
 	Snapshot func(ctx context.Context, project string) string
 }
 type Service struct {
-	FixesNight   func(context.Context) error
 	StatePath    string
 	OwnerPath    string
 	Manager      *jobs.Manager

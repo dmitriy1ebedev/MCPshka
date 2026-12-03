@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"mcpshka/internal/llmgateway"
-	"mcpshka/internal/runoutcome"
 )
 
 const llmOutputLimit = 1 << 20
@@ -17,10 +16,6 @@ var (
 	errNativeJobRunning  = errors.New("BUSY: LLM job already running")
 	errNativeJobStarting = errors.New("BUSY: LLM job starting")
 )
-
-func IsNativeJobBusy(err error) bool {
-	return errors.Is(err, errNativeJobRunning) || errors.Is(err, errNativeJobStarting)
-}
 
 // StartLLM keeps prompts in memory and returns a normal, bounded job receipt.
 // Only the gateway callback may run here; this is not an interpreter launcher.
@@ -36,10 +31,6 @@ func (m *Manager) AsyncLLM(ctx context.Context, run func(context.Context) (any, 
 
 func (m *Manager) StartLLM(parent context.Context, run func(context.Context) (any, error)) (Snapshot, error) {
 	return m.startNative(parent, "mcpshka-llm", 600, run)
-}
-
-func (m *Manager) StartFixes(parent context.Context, run func(context.Context) (any, error)) (Snapshot, error) {
-	return m.startNative(parent, "mcpshka-fixes", 3600, run)
 }
 
 func (m *Manager) startNative(parent context.Context, command string, seconds int, run func(context.Context) (any, error)) (Snapshot, error) {
@@ -106,26 +97,9 @@ func (m *Manager) startNativeJob(parent context.Context, command string, seconds
 		defer m.mu.Unlock()
 		j.State = Done
 		code := 0
-		if reported, ok := value.(interface{ Outcome() runoutcome.Result }); ok {
-			outcome := reported.Outcome()
-			switch outcome.State {
-			case "idle":
-				j.State = Idle
-			case "no_effect":
-				j.State = NoEffect
-				j.Error = outcome.Blocker
-				code = 1
-			case "partial":
-				j.State = Partial
-				j.Error = outcome.Blocker
-				code = 1
-			}
-		}
 		if err != nil {
 			j.State = Failed
 			code = 1
-			// The real reason (redacted), not a guess: NIGHT_NOT_QUIET read as a
-			// gateway failure on 18.11 (MCP-231).
 			raw, _ = json.Marshal(map[string]string{"error": llmgateway.Redact(err.Error()).Text})
 		}
 		if ctx.Err() != nil {

@@ -111,27 +111,6 @@ func TestStaleSnapshotClientReachesEveryToolThroughExecStart(t *testing.T) {
 	}
 }
 
-func TestMCP255FixesReviewListsWithoutPathAndReplays(t *testing.T) {
-	session := fullCatalogClient(t)
-	args := map[string]any{"action": "list", "idempotency_key": "free-review-list"}
-	for _, call := range []struct {
-		name string
-		args map[string]any
-	}{
-		{"fixes_review", args},
-		{"tool_invoke", map[string]any{"name": "fixes_review", "arguments": args}},
-	} {
-		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: call.name, Arguments: call.args})
-		if err != nil || res.IsError {
-			t.Fatalf("%s failed: %+v, %v", call.name, res, err)
-		}
-		raw, err := json.Marshal(res.StructuredContent)
-		if err != nil || !strings.Contains(string(raw), `"fixes":[]`) {
-			t.Fatalf("%s lost the empty queue: %s, %v", call.name, raw, err)
-		}
-	}
-}
-
 func TestMCP242LsRoutesToNativeFilesystemTool(t *testing.T) {
 	for _, tc := range []struct {
 		command string

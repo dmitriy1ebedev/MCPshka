@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/dop251/goja"
-	"mcpshka/internal/freellm"
 	"mcpshka/internal/llmgateway"
 )
 
@@ -85,15 +84,6 @@ func bindLLM(ctx context.Context, vm *goja.Runtime, gateway *llmgateway.Gateway,
 			return call("llm.models", func() (any, error) { return async[0](ctx, run) })
 		}
 		return call("llm.models", func() (any, error) { return gateway.Models(ctx) })
-	})
-	_ = llm.Set("scope", func(card map[string]any, project, root string) goja.Value {
-		raw, _ := json.Marshal(card)
-		var c freellm.Card
-		if err := json.Unmarshal(raw, &c); err != nil {
-			panic(vm.NewGoError(err))
-		}
-		selected := freellm.Select(c, project, root)
-		return vm.ToValue(map[string]any{"eligible": selected.Eligible, "requires_other_project": selected.RequiresOtherProject, "reason": selected.Reason})
 	})
 	_ = vm.Set("llm", llm)
 }
