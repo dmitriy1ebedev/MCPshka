@@ -126,6 +126,38 @@ func TestHeavyJobsQueueBeforeExecutionBudget(t *testing.T) {
 		}
 	}
 }
+func TestLightTestsBypassHeavyQueueAndRunSerially(t *testing.T) {
+	m, work := testManager(t)
+	defer m.Close(time.Second)
+	m.heavyQueue.Ready = func() (bool, string) { return false, "busy" }
+	m.lightQueue.Poll = time.Millisecond
+	heavy, err := m.StartWithOptions("true", nil, work, StartOptions{LowPriority: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := StartOptions{LowPriority: true, LightTest: true, MemoryLimitBytes: 1280 << 20, CPUQuotaPercent: 50}
+	first, err := m.StartWithOptions("sleep", []string{"0.2"}, work, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := m.StartWithOptions("true", nil, work, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := waitForTerminal(t, m, first.ID)
+	b := waitForTerminal(t, m, second.ID)
+	h, err := m.Get(heavy.ID)
+	if err != nil || h.State != Queued {
+		t.Fatalf("heavy queue advanced: %+v, %v", h, err)
+	}
+	if a.State != Done || b.State != Done || b.StartedAt.Before(a.FinishedAt) {
+		t.Fatalf("light jobs did not finish in order: %+v, %+v", a, b)
+	}
+	if a.MemoryLimitBytes != opts.MemoryLimitBytes || a.CPUQuotaPercent != opts.CPUQuotaPercent {
+		t.Fatalf("light resource limits missing: %+v", a)
+	}
+}
+
 func TestCancelQueuedHeavyJobNeverExecutes(t *testing.T) {
 	m, work := testManager(t)
 	defer m.Close(time.Second)

@@ -82,6 +82,9 @@ func TestProjectCoreWithoutOptionalServices(t *testing.T) {
 	if tested.Job.ID == firstJob || tested.Job.ExitCode == nil || *tested.Job.ExitCode == 0 {
 		t.Fatalf("changed worktree reused prior test: %+v", tested.Job)
 	}
+	if queue := tested.Job.Queue; queue == nil || !strings.HasPrefix(queue.Label, "light-test:") {
+		t.Fatalf("previous fast test did not select the light queue: %+v", queue)
+	}
 	commit := map[string]any{"path": work, "files": []string{"payload.txt"}, "message": "update payload"}
 	invoke("project_commit", commit, nil)
 	patch("broken", "after")

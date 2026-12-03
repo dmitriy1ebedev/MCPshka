@@ -28,6 +28,7 @@ import (
 	"mcpshka/internal/workbenchruntime"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 func Register(add func(tooldef.Def), d Deps) {
@@ -271,7 +272,8 @@ func Register(add func(tooldef.Def), d Deps) {
 			}
 			plan.Args = project.GoTestNoTimeout(plan)
 			opts := projectjobs.Options(timeout, in.OutputLimitBytes)
-			plan.Reason += "; " + manager.Budget(plan.Command, plan.Args, plan.Root, opts.Timeout).String()
+			decision := manager.Budget(plan.Command, plan.Args, plan.Root, opts.Timeout)
+			plan.Reason += "; " + decision.String()
 			opts.LowPriority = true
 			opts.HolderToken = in.LeaseToken
 			opts.Principal = principal
@@ -284,10 +286,16 @@ func Register(add func(tooldef.Def), d Deps) {
 				opts.MemoryLimitBytes = projectjobs.TestMemoryLimit
 				opts.CPUTimeLimit = projectjobs.TestCPUTimeLimit
 			}
+			if !opts.RequireExternal && ((decision.P95 > 0 && decision.P95 <= 10*time.Second) || (decision.P95 == 0 && plan.Kind == "go" && project.HasFewTestPackages(plan))) {
+				opts.LightTest = true
+				opts.Env = map[string]string{"GOMAXPROCS": "1", "GOMEMLIMIT": "384MiB"}
+				opts.MemoryLimitBytes = 1280 << 20
+				opts.CPUQuotaPercent = 50
+			}
 			startLocal := func() (jobs.Snapshot, error) {
 				return manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
 			}
-			if plan.Kind == "go" && len(in.Packages) > 0 && in.Run == "" && !in.Local && !d.LocalOnly && d.Write != nil {
+			if plan.Kind == "go" && len(in.Packages) > 0 && in.Run == "" && !opts.LightTest && !in.Local && !d.LocalOnly && d.Write != nil {
 				snapshot := func(ctx context.Context, root string) (commit string, err error) {
 					err = d.Write(ctx, []string{root}, in.LeaseToken, func(string) error {
 						commit, err = offbox.SnapshotCommit(ctx, root)

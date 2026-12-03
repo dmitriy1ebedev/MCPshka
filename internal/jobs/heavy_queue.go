@@ -101,4 +101,5 @@ func (m *Manager) UseHostHeavyQueue() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.heavyQueue = heavyqueue.Host()
+	m.lightQueue = heavyqueue.HostLight()
 }

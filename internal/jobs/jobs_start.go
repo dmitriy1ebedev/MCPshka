@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -141,7 +142,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	}
 	queued := 0
 	for _, j := range m.jobs {
-		if j.State == Queued {
+		if j.State == Queued && (j.Queue != nil && strings.HasPrefix(j.Queue.Label, "light-test:")) == opts.LightTest {
 			queued++
 		}
 		if pendingWriter(j) && j.State != Queued {
@@ -274,7 +275,10 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	var ticket *heavyqueue.Ticket
 	handedOff := false
 	if heavyJobPriority(command, args, opts) {
-		queue := m.heavyQueue
+		queue, label := m.heavyQueue, "job:"
+		if opts.LightTest {
+			queue, label = m.lightQueue, "light-test:"
+		}
 		ready := queue.Ready
 		queue.Ready = func() (bool, string) {
 			m.mu.RLock()
@@ -294,7 +298,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 			}
 			return heavyqueue.HostReady()
 		}
-		ticket, err = queue.EnqueueScoped("job:"+id, cwd)
+		ticket, err = queue.EnqueueScoped(label+id, cwd)
 		if err != nil {
 			releaseReservation()
 			stdout.Close()

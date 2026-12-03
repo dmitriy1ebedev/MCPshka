@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -38,6 +39,30 @@ type listedPackage struct {
 	Dir, ImportPath                    string
 	Imports, TestImports, XTestImports []string
 	Error                              *struct{ Err string }
+}
+
+// HasFewTestPackages reports whether the Go test plan expands to at most two packages.
+func HasFewTestPackages(plan TestPlan) bool {
+	// Local Go plans put package selectors after -p 1 and optional -run.
+	parallel := slices.Index(plan.Args, "-p")
+	if parallel < 0 || parallel+2 > len(plan.Args) {
+		return false
+	}
+	packages := plan.Args[parallel+2:]
+	if len(packages) >= 2 && packages[0] == "-run" {
+		packages = packages[2:]
+	}
+	if len(packages) == 0 || len(packages) > 2 {
+		return false
+	}
+	if !slices.ContainsFunc(packages, func(pkg string) bool { return strings.Contains(pkg, "...") }) {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	raw, err := selectionCommand(ctx, plan.Root, "go", append([]string{"list"}, packages...)...)
+	count := len(bytes.Fields(raw))
+	return err == nil && count > 0 && count <= 2
 }
 
 // changedTest selects the merge-base diff and transitive reverse dependencies.
