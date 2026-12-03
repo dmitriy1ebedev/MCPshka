@@ -100,7 +100,7 @@ func (c *Controller) Report(ctx context.Context, id string) (Summary, error) {
 			UnknownCount int  `json:"unknown_count"`
 		} `json:"jobs"`
 	}
-	if c.read(ctx, "project_context", map[string]any{"path": s.Path}, &project) == nil {
+	if c.read(ctx, "project_context", map[string]any{"path": s.Path, "detail": true}, &project) == nil {
 		if project.DeploymentPending {
 			out.Production = "PENDING; project_deploy_status"
 		}

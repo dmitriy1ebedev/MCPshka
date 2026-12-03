@@ -90,13 +90,19 @@ func (s *Service) Detect(path string) (Result, error) {
 			}
 		}
 	}
-	if b, err := readSmallFile(filepath.Join(result.Root, "go.mod"), 65536); err == nil {
+	result.Description = ModulePath(result.Root)
+	return result, nil
+}
+
+// ModulePath reads the declared Go module identity.
+func ModulePath(root string) string {
+	if b, err := readSmallFile(filepath.Join(root, "go.mod"), 65536); err == nil {
 		line := strings.SplitN(string(b), "\n", 2)[0]
 		if strings.HasPrefix(line, "module ") {
-			result.Description = strings.TrimPrefix(line, "module ")
+			return strings.TrimPrefix(line, "module ")
 		}
 	}
-	return result, nil
+	return ""
 }
 
 type TestPlan struct {

@@ -52,7 +52,7 @@ func TestProjectContextBranchAndProductionDriftThroughProtocol(t *testing.T) {
 		}
 		return out
 	}
-	out := call(map[string]any{"path": in.Path, "expected_branch": "foreign/branch"})
+	out := call(map[string]any{"path": in.Path, "detail": true, "expected_branch": "foreign/branch"})
 	if out.BranchCheck.State != "MISMATCH" || !slices.Contains(out.Warnings, "branch_mismatch") || len(out.Drift) != 3 || out.Lease.LeaseID != in.LeaseID || !out.Lease.Held {
 		t.Fatalf("%+v", out)
 	}
@@ -64,7 +64,7 @@ func TestProjectContextBranchAndProductionDriftThroughProtocol(t *testing.T) {
 	if !strings.Contains(strings.Join(out.NextActions, " "), "git_worktree op=list") {
 		t.Fatal(out.NextActions)
 	}
-	if got := call(map[string]any{"path": in.Path}); got.BranchCheck.State != "UNVERIFIED" {
+	if got := call(map[string]any{"path": in.Path, "detail": true}); got.BranchCheck.State != "UNVERIFIED" {
 		t.Fatal("branch ownership invented", got.BranchCheck)
 	}
 }

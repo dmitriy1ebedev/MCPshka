@@ -178,11 +178,23 @@ func TestProjectContextResumesSamePrincipal(t *testing.T) {
 	resumed := s.connect()
 	defer resumed.Close()
 	args := map[string]any{"path": s.work}
-	var handoff projectctx.Context
-	if _, e := call(t, resumed, "project_context", args, &handoff); e != "" {
+	var brief map[string]json.RawMessage
+	if _, e := call(t, resumed, "project_context", args, &brief); e != "" {
 		t.Fatal(e)
 	}
-	if !handoff.Git.Dirty || handoff.LastStep == nil || handoff.LastStep.Tool != "fs_write" || handoff.LastStep.Result != "completed" ||
+	for _, key := range []string{"git", "lease", "jobs", "last_step", "next"} {
+		if len(brief[key]) == 0 {
+			t.Fatalf("compact handoff is missing %q", key)
+		}
+	}
+	if len(brief) != 5 {
+		t.Fatalf("compact handoff includes extra evidence: %v", brief)
+	}
+	var handoff projectctx.Context
+	if _, e := call(t, resumed, "project_context", map[string]any{"path": s.work, "detail": true}, &handoff); e != "" {
+		t.Fatal(e)
+	}
+	if handoff.Root != s.work || handoff.Revision == "" || !handoff.Git.Dirty || handoff.LastStep == nil || handoff.LastStep.Tool != "fs_write" || handoff.LastStep.Result != "completed" ||
 		handoff.Next == nil || handoff.Next.Tool != "project_test" || handoff.Next.Arguments["path"] != s.work {
 		t.Fatalf("unexpected handoff: dirty=%v step=%+v next=%+v", handoff.Git.Dirty, handoff.LastStep, handoff.Next)
 	}
