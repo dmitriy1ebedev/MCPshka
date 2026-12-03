@@ -169,39 +169,43 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerCloudCodex(registry)
 	registerWorkYield(registry, manager, leases)
 	registerRecoveryDiagnosis(registry, manager, leases)
-	healthCollector := newHealthCollector(manager, controlService, systemdServices, dockerService, laneService, registry, c.selfHeal)
-	missionReader := newMissionReader(manager)
-	missionController := mission.NewController(manager.Database(), git, func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
-		reader := registry.lookupTool(name).reader
-		if reader == nil {
-			return nil, fmt.Errorf("read-only mission dependency unavailable: %s", name)
-		}
-		out, err := reader(ctx, args)
-		if err != nil {
-			return nil, err
-		}
-		return object(out)
-	})
-	missionController.WorkflowControl = func(id, task, mode string, deadline *time.Time) error {
-		if err := c.pipelines.BindMission(id, task, deadline); err != nil {
-			return err
-		}
-		if mode == "bind" {
-			return nil
-		}
-		return c.pipelines.ControlMission(id, task, mode)
-	}
-	missionController.WorkflowDispatch = func(plan projectprofile.PipelinePin, task string, deadline *time.Time, snapshot []byte) error {
-		_, err := c.pipelines.StartMission(plan, task, deadline, snapshot)
-		return err
-	}
-	c.pipelines.OnTerminal = missionController.WorkflowCompleted
-	c.missions = missionController
 	ownerweb.ToolCall = ownerWebToolCall(registry)
 	registerRunnerTools(registry, runnerhub.Default)
-	wireOffbox(manager)
-	registerMissionTools(registry, missionReader, missionController)
-	registerMissionControllerTools(registry, missionController, idempotencyStore)
+	if os.Getenv("MCPSHKA_DISABLE_OPTIONAL_SERVICES") == "" {
+		missionReader := newMissionReader(manager)
+		missionController := mission.NewController(manager.Database(), git, func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
+			reader := registry.lookupTool(name).reader
+			if reader == nil {
+				return nil, fmt.Errorf("read-only mission dependency unavailable: %s", name)
+			}
+			out, err := reader(ctx, args)
+			if err != nil {
+				return nil, err
+			}
+			return object(out)
+		})
+		missionController.WorkflowControl = func(id, task, mode string, deadline *time.Time) error {
+			if err := pipelines.BindMission(id, task, deadline); err != nil {
+				return err
+			}
+			if mode == "bind" {
+				return nil
+			}
+			return pipelines.ControlMission(id, task, mode)
+		}
+		missionController.WorkflowDispatch = func(plan projectprofile.PipelinePin, task string, deadline *time.Time, snapshot []byte) error {
+			_, err := pipelines.StartMission(plan, task, deadline, snapshot)
+			return err
+		}
+		pipelines.OnTerminal = missionController.WorkflowCompleted
+		c.missions = missionController
+		wireOffbox(manager)
+		registerMissionTools(registry, missionReader, missionController)
+		registerMissionControllerTools(registry, missionController, idempotencyStore)
+		registerMemory(registry, manager)
+		registerForgeCI(registry, manager, idempotencyStore)
+	}
+	healthCollector := newHealthCollector(manager, controlService, systemdServices, dockerService, laneService, registry, c.selfHeal)
 	registerHealthTools(registry, healthCollector)
 	registerOwnerPortal(registry, healthCollector, manager.Database())
 	registerTaskPlan(registry)
@@ -212,12 +216,10 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerStorageConnect(registry, manager)
 	registerDockerSmoke(registry, manager)
 	registerKnowledgeLocal(registry, manager)
-	registerMemory(registry, manager)
 	registerBrain(registry, manager.StateDir())
 	inbox := artifactInbox(manager)
 	registerArtifactUploads(registry, manager, inbox)
 	registerReleases(registry, manager, idempotencyStore)
-	registerForgeCI(registry, manager, idempotencyStore)
 	deps := &serverDeps{manager: manager, files: files, artifactManager: artifactManager, git: git, projects: projects,
 		profiles: profiles, deploys: deploys, verifier: verifier, leases: leases, pipelines: pipelines, guard: guard,
 		idempotencyStore: idempotencyStore, systemdServices: systemdServices, dockerService: dockerService,

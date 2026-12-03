@@ -21,7 +21,9 @@ var healthOutputSchema = health.OutputSchema
 
 func newHealthCollector(m *jobs.Manager, control *controlplane.Service, units *systemdsvc.Service, docker *dockerops.Service, lane *laneprovider.Service, registry *toolRegistry, heal ...*selfheal.Service) *healthlayer.Collector {
 	extra := blockerHealthProbes(brokerclient.Run)
-	extra = append(extra, missionHealthProbe(newMissionReader(m)))
+	if registry.lookupTool("mission_status").reader != nil {
+		extra = append(extra, missionHealthProbe(newMissionReader(m)))
+	}
 	extra = append(extra, providerHealthProbes(registry, m, brokerclient.Run)...)
 	return health.NewCollector(m, control, units, docker, lane, extra, heal...)
 }

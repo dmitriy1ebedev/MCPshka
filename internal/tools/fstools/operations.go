@@ -31,16 +31,18 @@ func (d Deps) withWrite(paths []string, token string, apply func() error) error 
 		}
 		anchors = append(anchors, real)
 	}
+	return d.withWriteAnchors(anchors, token, apply)
+}
+
+func (d Deps) withWriteAnchors(anchors []string, token string, apply func() error) error {
 	return d.Manager.WithIdleProjects(anchors, func() error {
-		for _, a := range anchors {
-			if token == "" {
-				if err := d.Guard(a, ""); err != nil {
-					return err
-				}
-			} else {
-				if err := d.Pipelines.Guard(a, ""); err != nil {
-					return err
-				}
+		guard := d.Guard
+		if token != "" {
+			guard = d.WorkflowGuard
+		}
+		for _, anchor := range anchors {
+			if err := guard(anchor, ""); err != nil {
+				return err
 			}
 		}
 		if token != "" {

@@ -20,5 +20,5 @@ func registerProjectTools(registry *toolRegistry, d *serverDeps) {
 	registerProjectCommit(registry, d.git, d.leases)
 	registerProjectWorktree(registry, d.git, d.leases)
 	registerPipelineTool(registry, d)
-	projectops.Register(registry.install, projectops.Deps{Manager: d.manager, Git: d.git, Projects: d.projects, Profiles: d.profiles, Deploys: d.deploys, Verifier: d.verifier, Leases: d.leases, Store: d.idempotencyStore, Digest: holderTokenDigest, RecordProductionSource: d.recordProductionSource, RecordGate: recordGate})
+	projectops.Register(registry.install, projectops.Deps{Manager: d.manager, Git: d.git, Projects: d.projects, Profiles: d.profiles, Deploys: d.deploys, Verifier: d.verifier, Leases: d.leases, Store: d.idempotencyStore, LocalOnly: registry.lookupTool("forge_ci").tool == nil, Digest: holderTokenDigest, RecordProductionSource: d.recordProductionSource, RecordGate: recordGate})
 }

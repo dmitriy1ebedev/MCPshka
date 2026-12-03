@@ -231,7 +231,7 @@ func Register(add func(tooldef.Def), d Deps) {
 			Local            bool
 		}{in.Packages, in.Run, in.Path, in.TimeoutSeconds, in.OutputLimitBytes, d.Digest(in.LeaseToken), in.Local}
 		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "project_test", payload, func() (ProjectTestResult, error) {
-			if c := profiles.CIFor(in.Path); c != nil && c.ExternalOnly && !in.Local && !cardTest(ctx, in) {
+			if c := profiles.CIFor(in.Path); c != nil && c.ExternalOnly && !in.Local && !d.LocalOnly && !cardTest(ctx, in) {
 				job, root, err := distributedProjectJob(manager, git, in.Path, in.IdempotencyKey, in.LeaseToken)
 				return ProjectTestResult{Plan: project.TestPlan{Root: root, Kind: "distributed", Command: forgeci.Command, Reason: "profile requires four-site CI; H96 install only"}, Job: job}, err
 			}
@@ -279,7 +279,7 @@ func Register(add func(tooldef.Def), d Deps) {
 			startLocal := func() (jobs.Snapshot, error) {
 				return manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
 			}
-			if plan.Kind == "go" && len(in.Packages) > 0 && in.Run == "" && !in.Local {
+			if plan.Kind == "go" && len(in.Packages) > 0 && in.Run == "" && !in.Local && !d.LocalOnly {
 				if job, ok := OffboxTest(ctx, &plan, in.Packages, int(timeout), startLocal); ok {
 					return ProjectTestResult{Plan: plan, Job: job}, nil
 				}
@@ -287,7 +287,7 @@ func Register(add func(tooldef.Def), d Deps) {
 			job, err := startLocal()
 			// 0.9.9: a busy H96 names the off-box route instead of letting the
 			// chat wait in the queue; phase_gate accepts a runner's full go test.
-			if err == nil && job.State == jobs.Queued && plan.Kind == "profile" && runnerhub.Default.Fit("") == "" {
+			if err == nil && job.State == jobs.Queued && plan.Kind == "profile" && !d.LocalOnly && runnerhub.Default.Fit("") == "" {
 				plan.Reason += "; H96 queue is busy and a live runner is free: runner_task path=" + plan.Root + " commit=<HEAD> profile=go-test (Go projects) runs the same HEAD off-box now (keep this job; phase_gate accepts whichever passes first)"
 			}
 			return ProjectTestResult{Plan: plan, Job: job}, err
@@ -428,6 +428,7 @@ type Deps struct {
 	Verifier               *verify.Service
 	Leases                 *projectlease.Service
 	Store                  *idempotency.Store
+	LocalOnly              bool
 	Digest                 func(string) string
 	RecordProductionSource func(context.Context, *mcp.CallToolRequest, ProjectVerifyInput, *verify.Result)
 	RecordGate             func(string, string, bool, evidence.Inputs, string, string)
