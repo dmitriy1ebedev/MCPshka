@@ -1,6 +1,7 @@
 package mcpserver
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -8,7 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"mcpshka/internal/toolcontract"
+	"mcpshka/internal/tooldef"
 )
 
 // maxCatalogTools is the catalog budget. A new tool fails this lint until the
@@ -50,9 +54,12 @@ func TestToolCatalogLint(t *testing.T) {
 		}
 	}
 
-	for old, to := range supersededTools {
+	for old, to := range retiredTools {
+		if known(old) {
+			t.Errorf("retired tool %s is still registered", old)
+		}
 		if !known(to) {
-			t.Errorf("superseded %s points to unregistered %s", old, to)
+			t.Errorf("retired %s points to unregistered %s", old, to)
 		}
 	}
 	for name, ct := range toolcontract.Contracts {
@@ -98,8 +105,8 @@ func TestToolCatalogLint(t *testing.T) {
 				t.Errorf("%s: next step names unregistered tool %s", at(m[0]), name)
 				continue
 			}
-			if _, old := supersededTools[name]; old {
-				t.Errorf("%s: next step routes to superseded %s, use %s", at(m[0]), name, supersededTools[name])
+			if _, old := retiredTools[name]; old {
+				t.Errorf("%s: next step routes to retired %s, use %s", at(m[0]), name, retiredTools[name])
 			}
 			// The literal's own Args follow within a few lines; a greedy tail in
 			// the regex would swallow the next Tool: field, so cut it here.
@@ -132,4 +139,19 @@ func TestToolCatalogLint(t *testing.T) {
 func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+func TestRetiredToolNamesReturnReplacement(t *testing.T) {
+	client := fullCatalogClient(t)
+	for name, replacement := range retiredTools {
+		for _, call := range []mcp.CallToolParams{
+			{Name: name, Arguments: map[string]any{}},
+			{Name: "tool_invoke", Arguments: map[string]any{"name": name}},
+		} {
+			result, err := client.CallTool(context.Background(), &call)
+			if err != nil || !result.IsError || !strings.Contains(tooldef.MCPErrorText(result), name+" удалён, используйте "+replacement) {
+				t.Fatalf("%s via %s: %+v, %v", name, call.Name, result, err)
+			}
+		}
+	}
 }

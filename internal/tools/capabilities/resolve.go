@@ -30,7 +30,6 @@ type Deps struct {
 	Denial          func(context.Context, *mcp.Tool) *CapabilityDenied
 	Available       func(context.Context, *mcp.Tool) bool
 	Readiness       func(string) readiness.CapabilityReadiness
-	Superseded      func(string) bool
 	CategoryAliases func(string) string
 	History         func(string) (int, int)
 	InvokeHint      string
@@ -160,7 +159,7 @@ func Resolve(ctx context.Context, d Deps, in ToolResolveInput) (ToolResolveResul
 	// extra words failed coversParts. A registered name inside the goal wins.
 	if len(matches) == 0 {
 		for _, tok := range strings.FieldsFunc(goal, func(r rune) bool { return !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_') }) {
-			if t, ok := view.Catalog[tok]; ok && strings.Contains(tok, "_") && d.Available(ctx, t) && !d.Superseded(tok) {
+			if t, ok := view.Catalog[tok]; ok && strings.Contains(tok, "_") && d.Available(ctx, t) {
 				matches = []match{{tok, 10000}}
 				break
 			}
@@ -172,10 +171,6 @@ func Resolve(ctx context.Context, d Deps, in ToolResolveInput) (ToolResolveResul
 		for _, name := range view.Names {
 			t := view.Catalog[name]
 			if !d.Available(ctx, t) {
-				continue
-			}
-			// A superseded duplicate answers only its exact name.
-			if d.Superseded(name) && goal != name {
 				continue
 			}
 			score := 0

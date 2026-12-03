@@ -31,11 +31,6 @@ type KnowledgeWriteInput struct {
 	Data             string            `json:"data,omitempty"`
 	IdempotencyKey   string            `json:"idempotency_key"`
 }
-type KnowledgeReadResult struct {
-	Packet  map[string]any     `json:"packet,omitempty"`
-	Trust   string             `json:"trust"`
-	Records []knowledge.Record `json:"records"`
-}
 type KnowledgeSearchResult struct {
 	Trust string            `json:"trust"`
 	Hits  []searchindex.Hit `json:"hits"`
@@ -189,10 +184,6 @@ func ReadWithRevision(ctx context.Context, m *jobs.Manager, in KnowledgeReadInpu
 		return nil, "", knowledge.ErrLimit
 	}
 	return json.RawMessage(raw), rev, nil
-}
-func Read(m *jobs.Manager, in KnowledgeReadInput) (json.RawMessage, error) {
-	raw, _, e := ReadWithRevision(context.Background(), m, in)
-	return raw, e
 }
 
 const indexHealthKey = "searchindex/v1/health"

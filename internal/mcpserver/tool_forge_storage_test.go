@@ -12,9 +12,6 @@ func TestToolForgeAuditRealStorageDescriptions(t *testing.T) {
 	var tools []toolforge.Tool
 	var upload toolforge.Tool
 	for _, tool := range catalogTools(t, client) {
-		if _, old := supersededTools[tool.Name]; old {
-			continue // duplicates kept callable; they overlap by definition
-		}
 		ro := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
 		item := toolforge.Tool{Name: tool.Name, Description: tool.Description, ReadOnly: ro}
 		tools = append(tools, item)

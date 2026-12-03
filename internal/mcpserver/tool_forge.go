@@ -118,5 +118,5 @@ func (r *toolRegistry) registerComposite(c toolforge.Composite) {
 }
 
 func registerToolForge(r *toolRegistry, auditPath string) {
-	forgeops.Register(r.install, forgeops.Deps{Catalog: r.forgeCatalog, RegisterComposite: r.registerComposite, Superseded: supersededTools, Hidden: hiddenTool, Readiness: func(n string) string { return r.cachedReadiness(n).State }, RequireAdmin: requireActiveAdmin, Call: r.call}, auditPath)
+	forgeops.Register(r.install, forgeops.Deps{Catalog: r.forgeCatalog, RegisterComposite: r.registerComposite, Superseded: retiredTools, Hidden: hiddenTool, Readiness: func(n string) string { return r.cachedReadiness(n).State }, RequireAdmin: requireActiveAdmin, Call: r.call}, auditPath)
 }

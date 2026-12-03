@@ -50,7 +50,7 @@ func TestGuidesNameLiveTools(t *testing.T) {
 		}
 		for _, m := range guideToken.FindAllStringSubmatch(string(raw), -1) {
 			name := m[1]
-			if to, old := supersededTools[name]; old {
+			if to, old := retiredTools[name]; old {
 				bad = append(bad, filepath.Base(filepath.Dir(f))+"/"+filepath.Base(f)+": "+name+" is superseded by "+to)
 			} else if !known[name] && !inputs[name] && !guideFields[name] {
 				bad = append(bad, filepath.Base(f)+": "+name+" is no tool, input or listed field")

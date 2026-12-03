@@ -23,6 +23,33 @@ import (
 	"strings"
 )
 
+// retiredTools translates names still present in cached clients.
+var retiredTools = map[string]string{
+	"fs_read_many": "fs_read", "idempotency_status": "mutation_probe",
+	"knowledge_read": "memory_recall", "project_detect": "project_context",
+	"storage_oauth_app_set": "storage_connect", "storage_auth_accept": "storage_connect", "storage_rename": "storage_move",
+}
+
+func retiredToolError(name string) error {
+	if replacement := retiredTools[name]; replacement != "" {
+		return fmt.Errorf("%s удалён, используйте %s", name, replacement)
+	}
+	return nil
+}
+
+func refuseRetiredTools(next mcp.MethodHandler) mcp.MethodHandler {
+	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+		if method == "tools/call" {
+			if params, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok && params != nil {
+				if err := retiredToolError(params.Name); err != nil {
+					return toolError(err), nil
+				}
+			}
+		}
+		return next(ctx, method, req)
+	}
+}
+
 // ownFaceIDGrant lists tools whose Face ID grant is verified by the root broker.
 var ownFaceIDGrant = map[string]bool{"approved_task_execute": true}
 
@@ -34,9 +61,6 @@ func (r *toolRegistry) install(d tooldef.Def) {
 	tool := d.Tool
 	r.catalogMu.Lock()
 	defer r.catalogMu.Unlock()
-	if note := supersededNote(tool.Name); note != "" && !strings.HasPrefix(tool.Description, note) {
-		tool.Description = note + tool.Description
-	}
 	fillHints(tool)
 	readOnly := tool.Annotations.ReadOnlyHint
 	if r.catalog == nil {

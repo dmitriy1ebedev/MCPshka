@@ -227,7 +227,6 @@ func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveIn
 			return capabilities.Snapshot{Catalog: v.catalog, ReadOnly: v.tools, Contracts: v.contracts, Names: v.names(), Revision: v.revision}
 		},
 		Revision: r.capabilityRevisionFor, Denial: r.capabilityDenial, Available: r.capabilityAvailable, Readiness: r.cachedReadiness,
-		Superseded:      func(name string) bool { _, ok := supersededTools[name]; return ok },
 		CategoryAliases: categoryAliases, History: func(name string) (int, int) { return toolHistory(name) }, InvokeHint: jobtools.InvokeCompatHint,
 	}, in)
 }

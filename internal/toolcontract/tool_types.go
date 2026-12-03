@@ -232,10 +232,6 @@ type GitDiffInput struct {
 	Limit        int    "json:\"limit,omitempty\" jsonschema:\"Maximum returned diff bytes, capped at 131072.\""
 }
 
-type ProjectDetectInput struct {
-	Path string "json:\"path\" jsonschema:\"Project path inside an allowed filesystem root.\""
-}
-
 type ProjectProfileInput struct {
 	Path string "json:\"path\" jsonschema:\"Project path whose reusable workflow profile should be resolved.\""
 }
@@ -306,10 +302,6 @@ type ProjectLeaseReleaseInput struct {
 	Path           string "json:\"path\" jsonschema:\"Project path whose canonical repository lease should be released.\""
 	Token          string "json:\"token\" jsonschema:\"Secret lease token returned by project_lease_acquire.\""
 	IdempotencyKey string "json:\"idempotency_key\" jsonschema:\"Required retry key for this exact lease release.\""
-}
-
-type IdempotencyStatusInput struct {
-	Key string "json:\"key\" jsonschema:\"Idempotency key whose durable state should be inspected.\""
 }
 
 type ProjectTestInput struct {

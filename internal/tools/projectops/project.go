@@ -73,15 +73,6 @@ func Register(add func(tooldef.Def), d Deps) {
 	}))
 
 	add(tooldef.New(&mcp.Tool{
-		Name:        "project_detect",
-		Description: "Identify a project root, Git state and common language/build markers without executing project code.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectDetectInput) (*mcp.CallToolResult, project.Result, error) {
-		out, err := projects.Detect(in.Path)
-		return nil, out, err
-	}))
-
-	add(tooldef.New(&mcp.Tool{
 		Name:        "project_profile",
 		Description: "Resolve a reusable bounded workflow profile for a project. Repository-local .mcpshka/profile.json overrides built-in profiles after strict validation.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -430,7 +421,6 @@ type GitLogInput struct {
 	Ref   string `json:"ref,omitempty" jsonschema:"HEAD (default), branch, tag, HEAD~n or commit"`
 	Limit int    `json:"limit,omitempty" jsonschema:"commits, 1..50 (default 1)"`
 }
-type ProjectDetectInput = toolcontract.ProjectDetectInput
 type ProjectProfileInput = toolcontract.ProjectProfileInput
 type ProjectOnboardPreview = toolcontract.ProjectOnboardPreview
 type ProjectOnboardInput = toolcontract.ProjectOnboardInput

@@ -53,6 +53,9 @@ func (r *toolRegistry) invoke(ctx context.Context, in ToolInvokeInput) (ToolInvo
 	if in.Name == "tool_invoke" {
 		return ToolInvokeResult{}, errors.New("tool_invoke cannot call itself")
 	}
+	if err := retiredToolError(in.Name); err != nil {
+		return ToolInvokeResult{}, err
+	}
 	invoke := r.lookupTool(in.Name).invoke
 	if invoke == nil && strings.Contains(in.Name, ".") {
 		// <server>.<tool> of a connected MCP server (MCP-187).

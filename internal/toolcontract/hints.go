@@ -11,7 +11,7 @@ var openWorldTools = map[string]bool{
 	"cloud_agent_observe": true, "cloud_fanin": true, "forge_ci": true, "git_provider_change": true, "git_provider_push": true,
 	"integration_import_github_main": true, "integration_publish_main": true, "integration_ship": true, "runner_task": true, "storage_backup": true, "storage_connect": true,
 	"storage_upload": true, "storage_download": true, "storage_move": true, "storage_mkdir": true, "storage_trash": true,
-	"storage_oauth_app_set": true, "knowledge_import_chat": true,
+	"knowledge_import_chat": true,
 }
 
 // additive tools only add commits, records, test runs or leases: nothing an

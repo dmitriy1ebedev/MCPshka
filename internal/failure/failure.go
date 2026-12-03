@@ -89,7 +89,7 @@ func DefaultAction(class Class) Action {
 	// Goals are exact tool names, so tool_resolve answers with that one
 	// schema (exact_name) instead of a vague search (0.19.4).
 	case Deadline, Transient:
-		goal = "idempotency_status" // read the key's receipt, then retry with the same key
+		goal = "mutation_probe" // reconcile the original mutation receipt
 	case OwnerBusy:
 		goal = "project_lease_status"
 	case PolicyDenied:

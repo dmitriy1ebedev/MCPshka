@@ -112,6 +112,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	s.AddReceivingMiddleware(registry.clients.Middleware)
 	s.AddReceivingMiddleware(failureMetadata)
 	s.AddReceivingMiddleware(schemaHints(registry))
+	s.AddReceivingMiddleware(refuseRetiredTools)
 	s.AddReceivingMiddleware(calllog.For(filepath.Dir(manager.StateDir())).Middleware) // P0-5
 	registerContractTools(registry)
 	registerRootTaskTools(registry, files)

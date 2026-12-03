@@ -93,19 +93,15 @@ func Register(add func(tooldef.Def), d Deps, auditPath string) {
 			d.RegisterComposite(c)
 		}
 	}
-	add(tooldef.New(&mcp.Tool{Name: "tool_forge", Description: "Improve MCPshka's own toolset. audit: report (the catalog in numbers: registered, listed, hidden, deprecated duplicates with replacements, contracts, readiness states, unused mutations, missing capabilities from open requests) and findings (overlapping tools to merge, mutations without contracts, tools without readiness, unused mutations). list: approved composites. compose (Face ID): register a composite tool x_* chaining existing tools with {{input.k}}/{{steps.N.k}} arguments — available immediately, every step keeps its own gates. remove (Face ID): drop a composite. request: record a capability that needs new code (goal, missing, acceptance) for an agent and a release. Use when tool_resolve answers CAPABILITY_MISSING.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in ToolForgeInput) (*mcp.CallToolResult, ToolForgeResult, error) {
+	add(tooldef.New(&mcp.Tool{Name: "tool_forge", Description: "Improve MCPshka's own toolset. audit: report (the catalog in numbers: registered, listed, hidden, retired names with replacements, contracts, readiness states, unused mutations, missing capabilities from open requests) and findings (overlapping tools to merge, mutations without contracts, tools without readiness, unused mutations). list: approved composites. compose (Face ID): register a composite tool x_* chaining existing tools with {{input.k}}/{{steps.N.k}} arguments — available immediately, every step keeps its own gates. remove (Face ID): drop a composite. request: record a capability that needs new code (goal, missing, acceptance) for an agent and a release. Use when tool_resolve answers CAPABILITY_MISSING.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in ToolForgeInput) (*mcp.CallToolResult, ToolForgeResult, error) {
 		var out ToolForgeResult
 		switch in.Action {
 		case "audit":
-			var tools, live []toolforge.Tool
-			for _, t := range d.Catalog(auditPath) {
-				tools = append(tools, t)
-				// A superseded tool is a recorded duplicate already: no overlap finding about it.
-				if _, dup := d.Superseded[t.Name]; !dup {
-					live = append(live, t)
-				}
+			var tools []toolforge.Tool
+			for _, tool := range d.Catalog(auditPath) {
+				tools = append(tools, tool)
 			}
-			out.Findings, out.Omitted = boundFindings(toolforge.Audit(live))
+			out.Findings, out.Omitted = boundFindings(toolforge.Audit(tools))
 			report := toolforge.Summarize(tools, d.Hidden, func(n string) string { return d.Readiness(n) }, d.Superseded, toolforge.Requests())
 			out.Report = &report
 		case "list":

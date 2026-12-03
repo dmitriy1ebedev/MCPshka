@@ -69,8 +69,4 @@ func registerOperations(add func(tooldef.Def), d Deps) {
 		})
 		return nil, out, err
 	}))
-	add(tooldef.New(&mcp.Tool{Name: "fs_read_many", Description: "Read 1..16 allowed files with an aggregate byte budget, at most 64 KiB. Alias of fs_read files; each failed path carries its own error.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in FSReadInput) (*mcp.CallToolResult, []filesystem.BatchFile, error) {
-		out, err := d.Files.ReadMany(in.Files, in.Limit)
-		return nil, out, err
-	}))
 }
