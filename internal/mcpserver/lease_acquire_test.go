@@ -139,8 +139,10 @@ func TestLeaseReleaseWrappedCallWaitsForOriginalNativeJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := r.invokers["project_lease_release"](context.Background(), args); !failure.IsNoEffect(err) {
-		t.Fatal("public release lost live job ownership or fabricated UNKNOWN", err)
+	// P0-1 (03.12): the owner's release with its own job running is deferred,
+	// not refused; the lease stays until the job ends.
+	if _, raw, err := r.invokers["project_lease_release"](context.Background(), args); err != nil || !raw.(projectlease.ReleaseResult).Deferred {
+		t.Fatal("public release lost live job ownership, refused or fabricated UNKNOWN", raw, err)
 	}
 	if _, err := leases.ValidateHolder(held.Path, held.Token); err != nil {
 		t.Fatal("live holder lost", err)

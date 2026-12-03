@@ -21,7 +21,7 @@ var prunableOperations = []string{
 	// and admin/recovery receipts stay as before.
 	"forge_ci", "integration_test_prepare", "release_local", "project_commit",
 	"issue_update", "issue_create", "issue_accept", "ha_service_call",
-	"phase_checkpoint_record", "project_lease_acquire_atomic/v1",
+	"phase_checkpoint_record",
 }
 
 // Retention is how long a finished receipt keeps answering retries.
