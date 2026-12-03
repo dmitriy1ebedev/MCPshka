@@ -99,7 +99,7 @@ type Query struct {
 	Project string     `json:"project,omitempty"`
 	Kind    string     `json:"kind,omitempty" jsonschema:"Only this kind: problem (incidents), preference (how the owner works), decision, lesson, fact, note."`
 	Tag     string     `json:"tag,omitempty" jsonschema:"Only records with this tag, e.g. a device or an artifact name."`
-	Limit   int        `json:"limit,omitempty" jsonschema:"1-20, default 5."`
+	Limit   int        `json:"limit,omitempty" jsonschema:"Search: 1-20, default 5. Inbox: up to 50, subject to response budget."`
 	AsOf    *time.Time `json:"as_of,omitempty" jsonschema:"Answer as of this time: superseded facts valid then are returned."`
 	ID      string     `json:"id,omitempty" jsonschema:"Inspect one record by id (any age) with its questions instead of searching; text may be empty."`
 	Due     bool       `json:"due,omitempty" jsonschema:"List reminders whose time has come instead of searching."`

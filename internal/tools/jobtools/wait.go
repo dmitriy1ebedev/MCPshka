@@ -32,7 +32,6 @@ func Wait(ctx context.Context, m *jobs.Manager, id string, seconds int) (process
 	if err != nil {
 		return processtools.JobWaitResult{}, err
 	}
-	initial := s.State
 	timer := time.NewTimer(time.Duration(seconds) * time.Second)
 	defer timer.Stop()
 	// A local job signals its next phase (MCP-273: each read queries the
@@ -48,7 +47,10 @@ func Wait(ctx context.Context, m *jobs.Manager, id string, seconds int) (process
 	ticker := time.NewTicker(tick())
 	defer ticker.Stop()
 wait:
-	for seconds > 0 && s.State == initial && (s.State == jobs.Queued || s.State == jobs.Running || s.State == jobs.Cancelling) {
+	// Wait for the end, not for any change: QUEUED→RUNNING used to end the
+	// wait at once, so a queued test cost an extra round trip (audit 03.12:
+	// job_wait was 13% of all calls).
+	for seconds > 0 && (s.State == jobs.Queued || s.State == jobs.Running || s.State == jobs.Cancelling) {
 		select {
 		case <-ctx.Done():
 			return processtools.JobWaitResult{}, ctx.Err()
@@ -72,6 +74,9 @@ wait:
 	out.Status, err = processtools.JobStatusView(s, false)
 	if err != nil {
 		return out, err
+	}
+	if s.State == jobs.Queued || s.State == jobs.Running || s.State == jobs.Cancelling {
+		out.Next = "job still " + strings.ToLower(string(s.State)) + ": call job_wait job_id=" + id + " again in this same turn; nothing to report yet"
 	}
 	// Split the shared 2 KiB budget so stderr cannot hide stdout or vice versa.
 	for _, stream := range []string{"stdout", "stderr"} {

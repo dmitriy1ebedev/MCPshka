@@ -112,7 +112,7 @@ func registerLeaseTools(registry *toolRegistry, d *serverDeps) {
 
 	addTool(registry, &mcp.Tool{
 		Name:        "project_lease_release",
-		Description: "Release only the current holder's lease after native jobs/resources and deployment are verified idle. Active or UNKNOWN jobs keep ownership; wait on their original IDs.",
+		Description: "Release the current holder's lease once native jobs/resources and deployment are idle. While the holder's own project jobs are still queued or running the reply is deferred=true: the lease stays held and the server releases it when they end — do not repeat the call. UNKNOWN jobs keep ownership.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectLeaseReleaseInput) (*mcp.CallToolResult, projectlease.ReleaseResult, error) {
 		payload := struct {
@@ -123,7 +123,7 @@ func registerLeaseTools(registry *toolRegistry, d *serverDeps) {
 			return leases.ReleaseIdle(in.Path, in.Token, manager, d.deploys)
 		})
 		if logger := manager.AuditLogger(); logger != nil {
-			result := "released"
+			result := map[bool]string{false: "released", true: "deferred until " + out.WaitingFor + " ends"}[out.Deferred]
 			if err != nil {
 				result = err.Error()
 			}

@@ -80,6 +80,11 @@ type AcquireResult struct {
 type ReleaseResult struct {
 	ProjectRoot string `json:"project_root"`
 	Released    bool   `json:"released"`
+	// Deferred: the holder asked while its own jobs ran; the daemon releases
+	// the lease when they end (WaitingFor names one of them).
+	Deferred   bool   `json:"deferred,omitempty"`
+	WaitingFor string `json:"waiting_for,omitempty"`
+	Note       string `json:"note,omitempty"`
 }
 
 // AdministrativeReview reports the evidence required before an operator may

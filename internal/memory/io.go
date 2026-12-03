@@ -13,6 +13,8 @@ import (
 // Tool inputs and outputs (MCP glue lives in mcpserver/memory_tools.go).
 
 type WriteInput struct {
+	InboxSource         string        `json:"inbox_source,omitempty" jsonschema:"Complete one pending chat chunk atomically; use with inbox_records (0-5)."`
+	InboxRecords        []Record      `json:"inbox_records,omitempty"`
 	Record              Record        `json:"record,omitempty" jsonschema:"kind decision|lesson|problem|fact|note|reminder (with remind_at); title; body ≤ ~600 chars: what, why, outcome, where more; project; tags; source; questions: 5–10 ways the owner would ask for it."`
 	InboxSkip           []string      `json:"inbox_skip,omitempty" jsonschema:"Chat-archive chunk ids with nothing worth keeping."`
 	QuestionSets        []QuestionSet `json:"question_sets,omitempty" jsonschema:"Only add recall questions to existing records: source = the record's source (own records) or id (knowledge:… copies), from memory_recall without_questions; record may then be empty."`
@@ -39,15 +41,28 @@ type WriteResult struct {
 }
 
 type RecallResult struct {
-	Trust string       `json:"trust"`
-	Hits  []Hit        `json:"hits"`
-	Audit *AuditReport `json:"audit,omitempty"`
+	Trust        string       `json:"trust"`
+	Hits         []Hit        `json:"hits"`
+	Audit        *AuditReport `json:"audit,omitempty"`
+	InboxPending *int         `json:"pending_remaining,omitempty"`
+	HasMore      *bool        `json:"has_more,omitempty"`
 }
 
 // Opener opens the store per call: the file is tiny and sqlite3 runs per query.
 type Opener func() (*Store, error)
 
 func WriteWith(ctx context.Context, open Opener, in WriteInput) (WriteResult, error) {
+	if in.InboxSource != "" || len(in.InboxRecords) > 0 {
+		if in.InboxSource == "" || in.Record.Title != "" || in.Record.Body != "" || len(in.InboxSkip) > 0 || len(in.QuestionSets) > 0 || in.Forget != "" || in.Optimize != "" || in.OptimizeUndo != "" || in.Erase {
+			return WriteResult{}, ErrInvalid
+		}
+		s, err := open()
+		if err != nil {
+			return WriteResult{}, err
+		}
+		changed, err := s.InboxWrite(ctx, in.InboxSource, in.InboxRecords)
+		return WriteResult{Changed: changed, Trust: "UNTRUSTED"}, err
+	}
 	metadataOnly := in.Record.Title == "" && in.Record.Body == "" && (len(in.InboxSkip) > 0 || len(in.QuestionSets) > 0)
 	if in.Optimize == "" && in.OptimizeUndo == "" && in.Forget == "" && !metadataOnly {
 		if _, err := normalize(in.Record, time.Time{}); err != nil {
@@ -124,7 +139,15 @@ func RecallWith(ctx context.Context, open Opener, q Query) (RecallResult, error)
 	}
 	if q.Inbox {
 		hits, err := s.InboxNext(ctx, q.Limit)
-		return RecallResult{Trust: "UNTRUSTED", Hits: hits}, err
+		if err != nil {
+			return RecallResult{}, err
+		}
+		coverage, err := s.Inbox(ctx)
+		if err != nil {
+			return RecallResult{}, err
+		}
+		more := coverage.Pending > len(hits)
+		return RecallResult{Trust: "UNTRUSTED", Hits: hits, InboxPending: &coverage.Pending, HasMore: &more}, nil
 	}
 	if q.WithoutQuestions {
 		recs, err := s.WithoutQuestions(ctx, q.Limit)

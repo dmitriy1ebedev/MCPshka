@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"mcpshka/internal/calllog"
 	"mcpshka/internal/ownerweb"
 	"mcpshka/internal/tools/approvedtask"
 	"mcpshka/internal/tools/gitunlock"
@@ -112,6 +113,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	s.AddReceivingMiddleware(registry.clients.Middleware)
 	s.AddReceivingMiddleware(failureMetadata)
 	s.AddReceivingMiddleware(schemaHints(registry))
+	s.AddReceivingMiddleware(calllog.For(filepath.Dir(manager.StateDir())).Middleware) // P0-5
 	registerContractTools(registry)
 	registerRootTaskTools(registry, files)
 	registerAdminSessionTools(registry, files, manager.Database())
