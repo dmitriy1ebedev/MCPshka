@@ -333,6 +333,8 @@ func main() {
 	case "project-adopt":
 		// Run by the root broker in a bounded unit under the Face ID window.
 		runProjectAdopt(os.Args[2:])
+	case "archlint":
+		os.Exit(archlintCommand(os.Args[2:]))
 	case "arch-report":
 		// MCP-061: read-only package graph of a Go module source tree.
 		root := "."
@@ -436,7 +438,7 @@ func main() {
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|api-surface|quality|perf-compare|install-plan|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|archlint|api-surface|quality|perf-compare|install-plan|version]\n")
 		os.Exit(2)
 	}
 }

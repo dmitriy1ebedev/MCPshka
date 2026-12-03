@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"mcpshka/internal/archlint"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/trust"
 )
@@ -78,6 +79,10 @@ func (s *Service) commitChanges(path string, files, deletes []string, message st
 			return "", commandError("git "+args[0], err, stderr)
 		}
 		return string(out), nil
+	}
+	// The cap matrix at commit time, not at integration_ship (03.12).
+	if v, err := archlint.CheckTree(root); err == nil && len(v) > 0 {
+		return refuse("COMMIT_ARCHLINT_CAP", "archlint caps (mcpshka archlint shows the matrix): "+strings.Join(v, "; ")+": move the family to its own package", nil)
 	}
 	if root == integratedRoot {
 		if branch, _ := git("rev-parse", "--abbrev-ref", "HEAD"); strings.TrimSpace(branch) == "main" {
