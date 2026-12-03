@@ -175,5 +175,5 @@ func (s *Service) WritePDF(ctx context.Context, path, title, text, markdown, exp
 			return AtomicWriteResult{}, e
 		}
 	}
-	return s.atomicWriteData(path, data, expectedSHA)
+	return s.atomicWriteData(path, data, expectedSHA, false)
 }

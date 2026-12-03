@@ -1,6 +1,9 @@
 package authn
 
-import "context"
+import (
+	"context"
+	"errors"
+)
 
 // Principal identifies the authenticated MCP credential across connections.
 // OAuth clients can act for the same registry identity, so their verified
@@ -32,4 +35,14 @@ func ClientOwner(ctx context.Context) string {
 		return principal
 	}
 	return Owner(ctx)
+}
+
+// ProjectPrincipal distinguishes local stdio from a remote credential without
+// a verified client identity.
+func ProjectPrincipal(ctx context.Context) (string, error) {
+	principal := Principal(ctx)
+	if _, remote := IdentityFromContext(ctx); remote && principal == "" {
+		return "", errors.New("project effect requires a verified MCP principal")
+	}
+	return principal, nil
 }

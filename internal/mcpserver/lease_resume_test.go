@@ -13,6 +13,7 @@ import (
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/statestore"
+	"mcpshka/internal/tooldef"
 )
 
 func TestLeaseResumeTransportReplayAndStaleReceipt(t *testing.T) {
@@ -54,7 +55,7 @@ func TestLeaseResumeTransportReplayAndStaleReceipt(t *testing.T) {
 	decode := func(result *mcp.CallToolResult) projectlease.AcquireResult {
 		t.Helper()
 		if result.IsError {
-			t.Fatal(result.Content)
+			t.Fatal(tooldef.MCPErrorText(result))
 		}
 		raw, _ := json.Marshal(result.StructuredContent)
 		var holder projectlease.AcquireResult
@@ -71,7 +72,7 @@ func TestLeaseResumeTransportReplayAndStaleReceipt(t *testing.T) {
 		t.Fatal("invalid resumed holder")
 	}
 	if out := call("project_lease_release", map[string]any{"path": root, "token": next.Token, "idempotency_key": "release"}); out.IsError {
-		t.Fatal(out.Content)
+		t.Fatal(tooldef.MCPErrorText(out))
 	}
 	if out := call("project_lease_resume", args); !out.IsError {
 		t.Fatal("cached receipt resurrected successor")

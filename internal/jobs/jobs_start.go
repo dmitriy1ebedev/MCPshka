@@ -72,9 +72,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	if outputLimit <= 0 {
 		outputLimit = m.defaultOutputCap
 	}
-	if outputLimit > MaxJobOutputLimit {
-		outputLimit = MaxJobOutputLimit
-	}
+	outputLimit = min(outputLimit, MaxJobOutputLimit)
 	// One flexible rule for every job (internal/budget): history, host load,
 	// stall watchdog, extension while progressing, one ceiling.
 	plan := m.Budget(command, args, cwd, opts.Timeout)
@@ -90,9 +88,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	if memoryLimit <= 0 {
 		memoryLimit = m.defaultMemoryLimit
 	}
-	if memoryLimit > MaxMemoryLimit {
-		memoryLimit = MaxMemoryLimit
-	}
+	memoryLimit = min(memoryLimit, MaxMemoryLimit)
 	cpuTimeLimit := opts.CPUTimeLimit
 	cpuBase := baseTimeout
 	if cpuTimeLimit <= 0 {
@@ -106,23 +102,17 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	if timeout > cpuBase && cpuBase > 0 {
 		cpuTimeLimit = time.Duration(float64(cpuTimeLimit) * float64(timeout) / float64(cpuBase))
 	}
-	if cpuTimeLimit > MaxCPUTimeLimit {
-		cpuTimeLimit = MaxCPUTimeLimit
-	}
+	cpuTimeLimit = min(cpuTimeLimit, MaxCPUTimeLimit)
 	processLimit := opts.ProcessLimit
 	if processLimit <= 0 {
 		processLimit = m.defaultProcessLimit
 	}
-	if processLimit > MaxProcessLimit {
-		processLimit = MaxProcessLimit
-	}
+	processLimit = min(processLimit, MaxProcessLimit)
 	cpuQuotaPercent := opts.CPUQuotaPercent
 	if cpuQuotaPercent <= 0 {
 		cpuQuotaPercent = DefaultCPUQuotaPercent
 	}
-	if cpuQuotaPercent > MaxCPUQuotaPercent {
-		cpuQuotaPercent = MaxCPUQuotaPercent
-	}
+	cpuQuotaPercent = min(cpuQuotaPercent, MaxCPUQuotaPercent)
 
 	m.ReconcileUnknown(16)
 	m.mu.Lock()
@@ -167,6 +157,15 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		err := fmt.Errorf("concurrent job limit reached: %d", m.maxConcurrent)
 		m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: cwd, Result: err.Error()})
 		return Snapshot{}, err
+	}
+	if opts.Principal != "" && opts.ReservedID == "" && m.principalHolder != nil {
+		opts.HolderToken, err = m.principalHolder(cwd, opts.Principal, opts.HolderToken, decision.Class == policy.ClassReadOnly, func(root string) error {
+			return m.idleProjectsLocked([]string{root})
+		})
+		if err != nil {
+			m.mu.Unlock()
+			return Snapshot{}, holderRefusal(cwd, err)
+		}
 	}
 	if opts.HolderToken != "" {
 		if opts.ReservedID != "" || m.holderGuard == nil {

@@ -16,7 +16,6 @@ import (
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/mcpserver"
 	"mcpshka/internal/projectctx"
-	"mcpshka/internal/projectlease"
 )
 
 func TestProjectCoreWithoutOptionalServices(t *testing.T) {
@@ -25,6 +24,9 @@ func TestProjectCoreWithoutOptionalServices(t *testing.T) {
 	cs := s.connect()
 	defer cs.Close()
 	git := seedCoreRepo(t, s.work)
+	work := filepath.Join(s.work, "checkout")
+	git("worktree", "add", "-qb", "core", work)
+	git = coreGit(t, work)
 
 	for _, name := range []string{"memory_recall", "forge_ci", "mission_status"} {
 		if _, e := call(t, cs, "tool_invoke", map[string]any{"name": name, "arguments": map[string]any{}}, nil); !strings.Contains(e, "unknown tool") {
@@ -49,30 +51,23 @@ func TestProjectCoreWithoutOptionalServices(t *testing.T) {
 			}
 		}
 	}
-	var lease struct {
-		Token string `json:"token"`
-	}
-	invoke("project_lease_acquire", map[string]any{"path": s.work, "owner": "core-e2e", "idempotency_key": "acquire"}, &lease)
-	file := filepath.Join(s.work, "payload.txt")
+	file := filepath.Join(work, "payload.txt")
 	var read struct {
 		SHA256 string `json:"sha256"`
 	}
 	invoke("fs_read", map[string]any{"path": file}, &read)
 	invoke("fs_patch", map[string]any{
 		"path": file, "expected_sha256": read.SHA256, "old_text": "before", "new_text": "after",
-		"lease_token": lease.Token,
 	}, nil)
 	var tested struct {
 		Job jobs.Snapshot `json:"job"`
 	}
-	invoke("project_test", map[string]any{
-		"path": s.work, "lease_token": lease.Token,
-	}, &tested)
+	invoke("project_test", map[string]any{"path": work}, &tested)
 	if tested.Job.ExitCode == nil || *tested.Job.ExitCode != 0 {
 		t.Fatalf("test did not pass within one call: %+v", tested.Job)
 	}
 	invoke("project_commit", map[string]any{
-		"path": s.work, "files": []string{"payload.txt"}, "message": "update payload", "lease_token": lease.Token,
+		"path": work, "files": []string{"payload.txt"}, "message": "update payload",
 	}, nil)
 	if got := git("show", "HEAD:payload.txt"); got != "after\n" {
 		t.Fatalf("committed payload = %q", got)
@@ -80,11 +75,31 @@ func TestProjectCoreWithoutOptionalServices(t *testing.T) {
 	if got := git("status", "--porcelain"); got != "" {
 		t.Fatalf("worktree still dirty: %s", got)
 	}
+	var execJob jobs.Snapshot
+	invoke("exec_start", map[string]any{"command": "git", "args": []string{"update-index", "--refresh"}, "workdir": work, "idempotency_key": "exec-core"}, &execJob)
+	finished, err := s.manager.WaitFor(context.Background(), execJob.ID, 10*time.Second)
+	if err != nil || finished.ExitCode == nil || *finished.ExitCode != 0 {
+		t.Fatalf("project exec: %+v %v", finished, err)
+	}
 }
 
-func seedCoreRepo(t *testing.T, path string) func(...string) string {
+func TestProjectScopeRefusesOutsideWrite(t *testing.T) {
+	s := newStand(t)
+	cs := s.connect()
+	defer cs.Close()
+	outside := filepath.Join(s.work, "outside.txt")
+	_, rejected := call(t, cs, "fs_write", map[string]any{"path": outside, "content_base64": "eA=="}, nil)
+	if !strings.Contains(rejected, "PROJECT_SCOPE_REQUIRED") || !strings.Contains(rejected, "Face ID") {
+		t.Fatalf("outside project: %s", rejected)
+	}
+	if _, err := os.Stat(outside); !os.IsNotExist(err) {
+		t.Fatalf("unexpected outside file: %v", err)
+	}
+}
+
+func coreGit(t *testing.T, path string) func(...string) string {
 	t.Helper()
-	git := func(args ...string) string {
+	return func(args ...string) string {
 		t.Helper()
 		cmd := exec.Command("git", args...)
 		cmd.Dir = path
@@ -94,6 +109,11 @@ func seedCoreRepo(t *testing.T, path string) func(...string) string {
 		}
 		return string(out)
 	}
+}
+
+func seedCoreRepo(t *testing.T, path string) func(...string) string {
+	t.Helper()
+	git := coreGit(t, path)
 	for name, content := range map[string]string{
 		"payload.txt": "before\n",
 		"Makefile":    "test:\n\tgrep -qx after payload.txt\n",
@@ -132,12 +152,8 @@ func TestProjectContextResumesSamePrincipal(t *testing.T) {
 	seedCoreRepo(t, s.work)
 	first := s.connect()
 	defer first.Close()
-	var lease projectlease.AcquireResult
-	if _, e := call(t, first, "project_lease_acquire", map[string]any{"path": s.work, "owner": "original", "idempotency_key": "original-acquire"}, &lease); e != "" {
-		t.Fatal(e)
-	}
 	if _, e := call(t, first, "fs_write", map[string]any{
-		"path": filepath.Join(s.work, "unfinished.txt"), "content_base64": "dW5maW5pc2hlZA==", "lease_token": lease.Token,
+		"path": filepath.Join(s.work, "unfinished.txt"), "content_base64": "dW5maW5pc2hlZA==",
 	}, nil); e != "" {
 		t.Fatal(e)
 	}
@@ -158,5 +174,12 @@ func TestProjectContextResumesSamePrincipal(t *testing.T) {
 	var unrelated projectctx.Context
 	if _, e := call(t, stranger, "project_context", args, &unrelated); e != "" || unrelated.LastStep != nil || unrelated.Next != nil {
 		t.Fatalf("other principal got handoff: %s step=%+v next=%+v", e, unrelated.LastStep, unrelated.Next)
+	}
+	write := map[string]any{"path": filepath.Join(s.work, "resumed.txt"), "content_base64": "cmVzdW1lZA=="}
+	if _, e := call(t, stranger, "fs_write", write, nil); !strings.Contains(e, "LEASE_PRINCIPAL_UNVERIFIED") {
+		t.Fatalf("another principal got write authority: %s", e)
+	}
+	if _, e := call(t, resumed, "fs_write", write, nil); e != "" {
+		t.Fatal(e)
 	}
 }

@@ -149,7 +149,7 @@ func TestEnvironment(t *testing.T) {
 	if ci := projectprofile.New(p).CIFor(root); ci == nil || !ci.ExternalOnly {
 		t.Fatal("external-only fixture profile was not resolved")
 	}
-	client := uploadClient(t, manager, "test-runner", "operator")
+	client := uploadClient(t, manager, "", "")
 	res, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "project_test", Arguments: map[string]any{"path": root, "timeout_seconds": 80, "idempotency_key": "go-test-storage", "local": true, "packages": []string{"./..."}, "run": "^TestEnvironment$"}})
 	if err != nil || res.IsError {
 		t.Fatalf("project_test: %+v %v", res, err)

@@ -60,7 +60,10 @@ func uploadManager(t *testing.T) *jobs.Manager {
 }
 func uploadClient(t *testing.T, m *jobs.Manager, owner, role string) *mcp.ClientSession {
 	t.Helper()
-	ctx := authn.WithIdentity(context.Background(), authn.Identity{ID: owner, Role: role, Scopes: []string{"*"}})
+	ctx := context.Background()
+	if owner != "" {
+		ctx = authn.WithIdentity(ctx, authn.Identity{ID: owner, Role: role, Scopes: []string{"*"}})
+	}
 	server := New(m, filesystem.New(m.Policy()))
 	st, ct := mcp.NewInMemoryTransports()
 	ss, e := server.Connect(ctx, st, nil)

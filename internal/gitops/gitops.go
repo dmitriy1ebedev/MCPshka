@@ -133,6 +133,9 @@ func CommonDir(root string) (string, error) {
 	if info.IsDir() {
 		return dotgit, nil
 	}
+	if !info.Mode().IsRegular() || info.Size() > 4096 {
+		return "", errors.New("unreadable .git file")
+	}
 	raw, err := os.ReadFile(dotgit)
 	if err != nil || len(raw) > 4096 {
 		return "", errors.New("unreadable .git file")
@@ -144,9 +147,17 @@ func CommonDir(root string) (string, error) {
 	if !filepath.IsAbs(gitdir) {
 		gitdir = filepath.Join(root, gitdir)
 	}
-	common, err := os.ReadFile(filepath.Join(gitdir, "commondir"))
-	if err != nil {
+	commonFile := filepath.Join(gitdir, "commondir")
+	info, err = os.Lstat(commonFile)
+	if os.IsNotExist(err) {
 		return filepath.Clean(gitdir), nil
+	}
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 {
+		return "", errors.New("unreadable commondir file")
+	}
+	common, err := os.ReadFile(commonFile)
+	if err != nil || len(common) > 4096 {
+		return "", errors.New("unreadable commondir file")
 	}
 	dir := strings.TrimSpace(string(common))
 	if !filepath.IsAbs(dir) {

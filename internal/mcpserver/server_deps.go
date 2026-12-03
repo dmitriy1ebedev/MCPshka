@@ -41,7 +41,6 @@ type serverDeps struct {
 	verifier         *verify.Service
 	leases           *projectlease.Service
 	pipelines        *workflow.Engine
-	guard            func(string, string) error
 	idempotencyStore *idempotency.Store
 	systemdServices  *systemdsvc.Service
 	dockerService    *dockerops.Service

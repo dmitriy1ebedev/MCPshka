@@ -90,12 +90,16 @@ func Register(add func(tooldef.Def), d Deps) {
 			LeaseTokenSHA256     string
 		}{in.Path, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements, hex.EncodeToString(holderDigest[:])}
 		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "fs_patch", payload, func() (filesystem.PatchResult, error) {
+			real, err := d.Manager.Policy().ResolveExisting(in.Path)
+			if err != nil {
+				return filesystem.PatchResult{}, err
+			}
 			var out filesystem.PatchResult
-			err := d.withWriteAnchors([]string{filepath.Dir(in.Path)}, in.LeaseToken, func() error {
+			err = d.Write(ctx, []string{filepath.Dir(real)}, in.LeaseToken, func(token string) error {
 				var err error
-				out, err = files.Patch(in.Path, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements)
+				out, err = files.Patch(real, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements)
 				if err == nil {
-					leases.NoteWrite(in.Path, in.LeaseToken, out.NewSHA256)
+					leases.NoteWrite(real, token, out.NewSHA256)
 				}
 				return err
 			})
@@ -123,34 +127,17 @@ func Register(add func(tooldef.Def), d Deps) {
 			Append                                                bool
 		}{in.Path, in.ContentBase64, in.ExpectedSHA256, HolderTokenDigest(in.LeaseToken), in.Append}
 		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "fs_write", payload, func() (filesystem.AtomicWriteResult, error) {
-			var result filesystem.AtomicWriteResult
-			// A new file may need new folders (.gitverse/workflows): every check
-			// runs on the deepest existing folder, and only then are the missing
-			// ones created under it (08.11: ChatGPT and Claude got «lstat: no such file»).
-			anchor, missing := filesystem.ExistingAnchor(filepath.Clean(in.Path))
-			err := d.withWriteAnchors([]string{anchor}, in.LeaseToken, func() error {
-				if len(missing) > 0 {
-					if err := files.CanCreateIn(anchor); err != nil {
-						return err
-					}
-				}
-				if err := filesystem.MakeMissing(missing); err != nil {
-					return err
-				}
-				var writeErr error
+			return d.writeFile(ctx, in.Path, in.LeaseToken, func(token string) (result filesystem.AtomicWriteResult, err error) {
 				if in.Append {
-					result, writeErr = files.AtomicAppend(in.Path, in.ContentBase64, in.ExpectedSHA256)
+					result, err = files.AtomicAppend(in.Path, in.ContentBase64, in.ExpectedSHA256)
 				} else {
-					result, writeErr = files.AtomicWrite(in.Path, in.ContentBase64, in.ExpectedSHA256)
+					result, err = files.AtomicWrite(in.Path, in.ContentBase64, in.ExpectedSHA256)
 				}
-				if writeErr != nil {
-					filesystem.RemoveMissing(missing)
-					return writeErr
+				if err == nil {
+					leases.NoteWrite(in.Path, token, result.NewSHA256)
 				}
-				leases.NoteWrite(in.Path, in.LeaseToken, result.NewSHA256)
-				return nil
+				return result, err
 			})
-			return result, err
 		})
 		return nil, out, err
 	}))
@@ -191,11 +178,10 @@ type FSStatInput = toolcontract.FSStatInput
 type FSWriteInput = toolcontract.FSWriteInput
 type ArtifactGetInput = toolcontract.ArtifactGetInput
 type Deps struct {
-	Manager       *jobs.Manager
-	Files         *filesystem.Service
-	Artifacts     *artifacts.Manager
-	Leases        *projectlease.Service
-	WorkflowGuard func(string, string) error
-	Guard         func(string, string) error
-	Store         *idempotency.Store
+	Manager   *jobs.Manager
+	Files     *filesystem.Service
+	Artifacts *artifacts.Manager
+	Leases    *projectlease.Service
+	Write     func(context.Context, []string, string, func(string) error) error
+	Store     *idempotency.Store
 }

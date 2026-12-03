@@ -24,7 +24,7 @@ func TestReleaseCleanupNeedsReadEvidenceNotWriterPermission(t *testing.T) {
 	}
 	d := &serverDeps{manager: manager, leases: leases, pipelines: workflow.New(manager),
 		deploys: deploy.New(manager.Policy(), filepath.Join(filepath.Dir(manager.StateDir()), "deploys")),
-		guard:   func(string, string) error { return errors.New("protected writer admission intentionally closed") }}
+	}
 	if err := d.releaseScopesIdle(context.Background(), in.Path); err != nil {
 		t.Fatal("read-only cleanup demanded writer authority", err)
 	}

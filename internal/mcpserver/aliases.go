@@ -19,6 +19,5 @@ var (
 	mergeStateBackupHealth    = health.MergeStateBackup
 	startManagedWorkflow      = projectops.StartManagedWorkflow
 	managedServices           = projectops.ManagedServices
-	offboxTest                = projectops.OffboxTest
 	wireOffbox                = projectops.WireOffbox
 )

@@ -11,7 +11,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"mcpshka/internal/authn"
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/toolcontract"
@@ -138,6 +140,10 @@ func (s Service) Register(add func(tooldef.Def)) {
 			LeaseTokenSHA256 string
 		}{in.Command, in.Args, in.Workdir, in.TimeoutSeconds, in.OutputLimitBytes, in.MemoryLimitBytes, in.CPUTimeSeconds, in.ProcessLimit, in.CPUQuotaPercent, in.PlanHash, in.Env, fstools.HolderTokenDigest(in.LeaseToken)}
 		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "exec_start", payload, func() (jobs.Snapshot, error) {
+			principal, err := authn.ProjectPrincipal(ctx)
+			if err != nil {
+				return jobs.Snapshot{}, failure.BeforeDispatch(err)
+			}
 			opts := jobs.StartOptions{
 				OutputLimitBytes: in.OutputLimitBytes,
 				MemoryLimitBytes: in.MemoryLimitBytes,
@@ -147,6 +153,7 @@ func (s Service) Register(add func(tooldef.Def)) {
 				PlanHash:         in.PlanHash,
 				Env:              in.Env,
 				HolderToken:      in.LeaseToken,
+				Principal:        principal,
 			}
 			if in.CPUTimeSeconds > 0 {
 				opts.CPUTimeLimit = time.Duration(in.CPUTimeSeconds) * time.Second

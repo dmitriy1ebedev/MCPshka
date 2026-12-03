@@ -118,10 +118,7 @@ func (s *Service) GuardHolder(path, token string) error {
 	if err != nil {
 		return err
 	}
-	if err := holderReconcile(holder); err != nil {
-		return err
-	}
-	return nil
+	return holderReconcile(holder)
 }
 
 // Guard applies at the shared native-job admission point. Reserved identities

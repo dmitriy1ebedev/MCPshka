@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/audit"
+	"mcpshka/internal/authn"
 	"mcpshka/internal/budget"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/evidence"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/forgeci"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/offbox"
 	"mcpshka/internal/project"
 	"mcpshka/internal/projectjobs"
 	"mcpshka/internal/projectlease"
@@ -231,8 +234,12 @@ func Register(add func(tooldef.Def), d Deps) {
 			Local            bool
 		}{in.Packages, in.Run, in.Path, in.TimeoutSeconds, in.OutputLimitBytes, d.Digest(in.LeaseToken), in.Local}
 		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "project_test", payload, func() (ProjectTestResult, error) {
+			principal, err := authn.ProjectPrincipal(ctx)
+			if err != nil {
+				return ProjectTestResult{}, failure.BeforeDispatch(err)
+			}
 			if c := profiles.CIFor(in.Path); c != nil && c.ExternalOnly && !in.Local && !d.LocalOnly && !cardTest(ctx, in) {
-				job, root, err := distributedProjectJob(manager, git, in.Path, in.IdempotencyKey, in.LeaseToken)
+				job, root, err := distributedProjectJob(manager, git, in.Path, in.IdempotencyKey, in.LeaseToken, principal)
 				return ProjectTestResult{Plan: project.TestPlan{Root: root, Kind: "distributed", Command: forgeci.Command, Reason: "profile requires four-site CI; H96 install only"}, Job: job}, err
 			}
 			plan, err := projects.PlanTargetedTest(in.Path, in.Packages, in.Run)
@@ -267,6 +274,7 @@ func Register(add func(tooldef.Def), d Deps) {
 			plan.Reason += "; " + manager.Budget(plan.Command, plan.Args, plan.Root, opts.Timeout).String()
 			opts.LowPriority = true
 			opts.HolderToken = in.LeaseToken
+			opts.Principal = principal
 			opts.RequireExternal = plan.Kind == "profile"
 			if plan.Kind == "go" {
 				opts.PrivateTemp = true
@@ -279,8 +287,17 @@ func Register(add func(tooldef.Def), d Deps) {
 			startLocal := func() (jobs.Snapshot, error) {
 				return manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
 			}
-			if plan.Kind == "go" && len(in.Packages) > 0 && in.Run == "" && !in.Local && !d.LocalOnly {
-				if job, ok := OffboxTest(ctx, &plan, in.Packages, int(timeout), startLocal); ok {
+			if plan.Kind == "go" && len(in.Packages) > 0 && in.Run == "" && !in.Local && !d.LocalOnly && d.Write != nil {
+				snapshot := func(ctx context.Context, root string) (commit string, err error) {
+					err = d.Write(ctx, []string{root}, in.LeaseToken, func(string) error {
+						commit, err = offbox.SnapshotCommit(ctx, root)
+						return err
+					})
+					return commit, err
+				}
+				job, reason, ok := offbox.Default.Route(ctx, plan.Root, in.Packages, int(timeout), snapshot, startLocal)
+				plan.Reason += reason
+				if ok {
 					return ProjectTestResult{Plan: plan, Job: job}, nil
 				}
 			}
@@ -308,7 +325,7 @@ func Register(add func(tooldef.Def), d Deps) {
 		}{in.Path, in.TimeoutSeconds, in.OutputLimitBytes, d.Digest(in.LeaseToken)}
 		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "project_build", payload, func() (ProjectBuildResult, error) {
 			if c := profiles.CIFor(in.Path); c != nil && c.ExternalOnly {
-				job, root, err := distributedProjectJob(manager, git, in.Path, in.IdempotencyKey, in.LeaseToken)
+				job, root, err := distributedProjectJob(manager, git, in.Path, in.IdempotencyKey, in.LeaseToken, "")
 				return ProjectBuildResult{Plan: project.BuildPlan{Root: root, Kind: "distributed", Command: forgeci.Command, Reason: "profile requires remote build and SHA-256 artifacts"}, Job: job}, err
 			}
 			plan, err := projects.PlanBuild(in.Path)
@@ -429,12 +446,13 @@ type Deps struct {
 	Leases                 *projectlease.Service
 	Store                  *idempotency.Store
 	LocalOnly              bool
+	Write                  func(context.Context, []string, string, func(string) error) error
 	Digest                 func(string) string
 	RecordProductionSource func(context.Context, *mcp.CallToolRequest, ProjectVerifyInput, *verify.Result)
 	RecordGate             func(string, string, bool, evidence.Inputs, string, string)
 }
 
-func distributedProjectJob(manager *jobs.Manager, git *gitops.Service, path, key, token string) (jobs.Snapshot, string, error) {
+func distributedProjectJob(manager *jobs.Manager, git *gitops.Service, path, key, token, principal string) (jobs.Snapshot, string, error) {
 	s, e := git.Status(path, 4096)
 	if e != nil {
 		return jobs.Snapshot{}, path, e
@@ -450,6 +468,7 @@ func distributedProjectJob(manager *jobs.Manager, git *gitops.Service, path, key
 	if e != nil {
 		return jobs.Snapshot{}, s.Root, e
 	}
+	opts.Principal = principal
 	j, e := manager.StartWithOptions(forgeci.Command, args, s.Root, opts)
 	return j, s.Root, e
 }

@@ -58,6 +58,7 @@ const (
 )
 
 type StartOptions struct {
+	Principal          string // Verified MCP principal, never a tool argument.
 	InteractiveOwner   string // Internal authenticated principal, never supplied by exec_start.
 	InteractiveIdle    time.Duration
 	PTY                bool
@@ -196,6 +197,7 @@ type Manager struct {
 	external            ExternalRuntime
 	mu                  sync.RWMutex
 	leaseGuard          func(string, string) error
+	principalHolder     func(path, principal, token string, readOnly bool, idle func(string) error) (string, error)
 	holderGuard         func(string, string) error
 	holderKeepalive     func(string, string) error
 	reapReferences      func() (map[string]bool, error)

@@ -95,7 +95,6 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	verifier := verify.New(manager.Policy())
 	leases := c.leases
 	pipelines := c.pipelines
-	guard := c.Guard
 	pluginHub.Dir = filepath.Join(filepath.Dir(manager.StateDir()), "mcphub")
 	idempotencyStore := idempotency.NewWithDatabase(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"), manager.Database())
 	systemdServices := systemdsvc.NewFromEnvironment()
@@ -221,7 +220,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerArtifactUploads(registry, manager, inbox)
 	registerReleases(registry, manager, idempotencyStore)
 	deps := &serverDeps{manager: manager, files: files, artifactManager: artifactManager, git: git, projects: projects,
-		profiles: profiles, deploys: deploys, verifier: verifier, leases: leases, pipelines: pipelines, guard: guard,
+		profiles: profiles, deploys: deploys, verifier: verifier, leases: leases, pipelines: pipelines,
 		idempotencyStore: idempotencyStore, systemdServices: systemdServices, dockerService: dockerService,
 		networkService: networkService, controlService: controlService, laneService: laneService,
 		approvalStore: approvalStore, healthCollector: healthCollector, inbox: inbox, integrations: integrations, c: c, s: s}
