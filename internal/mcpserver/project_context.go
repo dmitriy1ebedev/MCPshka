@@ -17,23 +17,18 @@ type (
 	ProjectContext      = projectctx.Context
 )
 
-var (
-	contextNextActions            = projectctx.NextActions
-	applyDeploymentReconciliation = projectctx.ApplyDeploymentReconciliation
-)
-
-func projectContext(m *jobs.Manager, in ProjectContextInput) (ProjectContext, error) {
-	return projectctx.Build(m, in, issueStore(), Version)
+func projectContext(ctx context.Context, m *jobs.Manager, in ProjectContextInput) (ProjectContext, error) {
+	return projectctx.Build(ctx, m, in, issueStore(), Version)
 }
 
 func registerProjectContext(r *toolRegistry, m *jobs.Manager) {
-	addTool(r, &mcp.Tool{Name: "project_context", Description: "Bounded read-only AI handoff: canonical project/Git identity, pinned ROADMAP/current item, roadmap_progress (done/total, phases declared DONE with open items or finished without acceptance, status table drift), durable workflow claim, writer lease, pending jobs/deploy and test/build/deploy/verify capabilities. UNTRUSTED evidence; no ownership transfer or mutation.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectContextInput) (*mcp.CallToolResult, ProjectContext, error) {
-		out, err := projectContext(m, in)
+	addTool(r, &mcp.Tool{Name: "project_context", Description: "Bounded read-only AI handoff: last step and result for this principal, worktree dirtiness and next action; canonical project/Git identity, pinned ROADMAP/current item, roadmap_progress (done/total, phases declared DONE with open items or finished without acceptance, status table drift), durable workflow claim, writer lease, pending jobs/deploy and test/build/deploy/verify capabilities. UNTRUSTED evidence; no ownership transfer or mutation.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectContextInput) (*mcp.CallToolResult, ProjectContext, error) {
+		out, err := projectContext(ctx, m, in)
 		return nil, out, err
 	})
 }
 
-func projectContextCompat(m *jobs.Manager, in ExecStartInput) (jobs.Snapshot, error) {
+func projectContextCompat(ctx context.Context, m *jobs.Manager, in ExecStartInput) (jobs.Snapshot, error) {
 	if len(in.Env) != 0 || in.ApprovalToken != "" || in.PlanHash != "" || len(in.Args) < 2 || len(in.Args) > 3 {
 		return jobs.Snapshot{}, errors.New("project-context requires PATH [ROADMAP_SHA] and no overrides")
 	}
@@ -41,7 +36,7 @@ func projectContextCompat(m *jobs.Manager, in ExecStartInput) (jobs.Snapshot, er
 	if len(in.Args) == 3 {
 		request.ExpectedRoadmapSHA = in.Args[2]
 	}
-	out, err := projectContext(m, request)
+	out, err := projectContext(ctx, m, request)
 	if err != nil {
 		return jobs.Snapshot{}, err
 	}

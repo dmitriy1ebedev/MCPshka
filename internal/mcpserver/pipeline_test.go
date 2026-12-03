@@ -235,7 +235,7 @@ func TestPipelineMCPContractsAndWriterFences(t *testing.T) {
 			t.Fatalf("start/retry: %+v %v", res, err)
 		}
 	}
-	contextResult, err := projectContext(manager, ProjectContextInput{Path: root, ExpectedRoadmapSHA: scan.SHA256})
+	contextResult, err := projectContext(context.Background(), manager, ProjectContextInput{Path: root, ExpectedRoadmapSHA: scan.SHA256})
 	if err != nil || contextResult.Claim == nil || contextResult.Claim.ID != "mcp-canary" || contextResult.CurrentItem == nil || contextResult.CurrentItem.ID != "P7" {
 		t.Fatalf("handoff lost durable claim: %+v %v", contextResult, err)
 	}

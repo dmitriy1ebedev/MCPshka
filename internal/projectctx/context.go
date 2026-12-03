@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"mcpshka/internal/deploy"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/issues"
 	"mcpshka/internal/jobs"
@@ -78,7 +79,9 @@ type Context struct {
 	DeploymentReconciliation deploy.Reconciliation       `json:"deployment_reconciliation"`
 	Warnings                 []string                    `json:"warnings,omitempty"`
 	// NextActions turns each warning into the exact next call (MCP-036).
-	NextActions []string `json:"next_actions,omitempty"`
+	NextActions []string        `json:"next_actions,omitempty"`
+	LastStep    *Step           `json:"last_step,omitempty"`
+	Next        *failure.Action `json:"next,omitempty"`
 }
 
 // NextActions maps warnings to concrete, read-first next steps.
@@ -116,9 +119,7 @@ func claimID(out Context) string {
 	return out.Claim.ID
 }
 
-// A deployment evidence failure must not blind the read-only AI handoff.
-// Unknown or broken privileged fence evidence remains a HOLD, never idle.
-// ApplyDeploymentReconciliation records deployment evidence; an error is a HOLD.
+// ApplyDeploymentReconciliation records deployment evidence and treats errors as HOLD.
 func ApplyDeploymentReconciliation(out *Context, observed deploy.Reconciliation, reconcileErr error) {
 	out.DeploymentReconciliation = observed
 	if reconcileErr != nil {
@@ -134,7 +135,7 @@ func ApplyDeploymentReconciliation(out *Context, observed deploy.Reconciliation,
 
 // Build reads the evidence. Read-only, never authority to take over, execute
 // or mark a phase DONE. version is the running controller (drift check).
-func Build(m *jobs.Manager, in Input, issueStore *issues.Store, version string) (Context, error) {
+func Build(ctx context.Context, m *jobs.Manager, in Input, issueStore *issues.Store, version string) (Context, error) {
 	p := m.Policy()
 	projects := project.New(p)
 	detected, err := projects.Detect(in.Path)
@@ -246,6 +247,7 @@ func Build(m *jobs.Manager, in Input, issueStore *issues.Store, version string) 
 	out.NextActions = NextActions(in.Path, out)
 	common, _ := gitops.CommonDir(out.Root)
 	out.Drift = Drift(m.Database(), out.Root, common, version, out.CapturedAt)
+	out.readLastStep(ctx, m)
 	raw, err := json.Marshal(out)
 	if err != nil || len(raw) > 32768 {
 		return Context{}, errors.New("project context exceeds 32 KiB evidence budget")

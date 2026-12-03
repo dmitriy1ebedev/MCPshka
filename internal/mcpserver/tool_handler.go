@@ -14,6 +14,7 @@ import (
 	"mcpshka/internal/cardflag"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/idempotency"
+	"mcpshka/internal/projectctx"
 	"mcpshka/internal/toolcontract"
 	"mcpshka/internal/tooldef"
 	"mcpshka/internal/tools/autonomy"
@@ -22,10 +23,7 @@ import (
 	"strings"
 )
 
-// ownFaceIDGrant lists irreversible tools authorized by their own per-task
-// Face ID grant, verified by the root broker against the pinned plan: the
-// legacy local grant (mcpshka approval-grant in a root shell) on top of it
-// sent the owner to a terminal after Face ID (26.10, LG IPK build).
+// ownFaceIDGrant lists tools whose Face ID grant is verified by the root broker.
 var ownFaceIDGrant = map[string]bool{"approved_task_execute": true}
 
 func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error)) {
@@ -367,22 +365,26 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	}
 	phase, reason := "UNKNOWN", "BEFORE_PROBE_FAILED"
 	var auditBefore, auditAfter contractEvidence
+	var output map[string]any
+	var toolFailed bool
 	if r.audit != nil {
-		project := autonomy.MutationProject(input)
-		if err = r.audit.Log(audit.Event{Type: "mutation_contract", Workdir: project, Result: "started", Details: map[string]any{"tool": tool.Name, "key_sha256": hex.EncodeToString(sum[:]), "receipt_key_sha256": begin.Entry.KeyHash, "fingerprint": fingerprint}}); err != nil {
+		details := map[string]any{"tool": tool.Name, "key_sha256": hex.EncodeToString(sum[:]), "receipt_key_sha256": begin.Entry.KeyHash, "fingerprint": fingerprint}
+		event := audit.Event{Type: "mutation_contract", Workdir: autonomy.MutationProject(input), Result: "started", Details: details}
+		if err = r.audit.Log(event); err != nil {
 			return nil, nil, r.store.RejectBeforeAudit(ledgerKey, begin, err)
 		}
+		root, owner := projectctx.StepScope(ctx, r.receipts, tool.Name, input)
 		defer func() {
-			_ = r.audit.Log(audit.Event{Type: "mutation_contract", Workdir: project, Result: phase, Details: map[string]any{"tool": tool.Name, "key_sha256": hex.EncodeToString(sum[:]), "receipt_key_sha256": begin.Entry.KeyHash, "before": auditBefore, "after": auditAfter, "reason_code": reason}})
+			event.Result = phase
+			details["before"], details["after"], details["reason_code"] = auditBefore, auditAfter, reason
+			projectctx.RecordStep(details, root, owner, output, toolFailed)
+			_ = r.audit.Log(event)
 		}()
 	}
 	before, err := r.evidence(ctx, tool.Name, input, nil, true)
 	auditBefore = before
 	if err != nil {
-		// Nothing ran yet: a fresh key is released, so the same call can be
-		// repeated once the probe works, instead of an UNKNOWN receipt that
-		// forbids both retry and a new key (MCP-132). A replayed pending key
-		// keeps its hold — the earlier attempt may have had an effect.
+		// A fresh key can be released before dispatch. A replay may already have had an effect.
 		if begin.Fresh {
 			if discardErr := r.store.Discard(ledgerKey, operation, fingerprint); discardErr == nil {
 				phase = "rejected_no_effect"
@@ -438,7 +440,7 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	if err != nil || len(encoded) > c.OutputLimit {
 		return nil, nil, errors.New("mutation output budget exceeded; reconcile held request")
 	}
-	output, err := object(out)
+	output, err = object(out)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -450,6 +452,7 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	}
 	receipt := contractReceipt[any]{Output: out, Before: before, After: after}
 	if result != nil && result.IsError {
+		toolFailed = true
 		receipt.IsError = true
 		receipt.ErrorText = mcpErrorText(result)
 	}

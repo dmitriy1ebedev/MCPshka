@@ -18,6 +18,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"mcpshka/internal/audit"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/mcpserver"
 	"mcpshka/internal/policy"
@@ -38,7 +39,7 @@ func newStand(t *testing.T) *stand {
 	return newStandWithHandler(t, func(m *jobs.Manager) http.Handler { return mcpserver.HTTPHandler(m, bearer) })
 }
 
-func newStandWithHandler(t *testing.T, handler func(*jobs.Manager) http.Handler) *stand {
+func newStandWithHandler(t *testing.T, handler func(*jobs.Manager) http.Handler, journal ...bool) *stand {
 	t.Helper()
 	base, work := t.TempDir(), t.TempDir()
 	// The production layout: SQLite authority next to the jobs root (as
@@ -50,7 +51,15 @@ func newStandWithHandler(t *testing.T, handler func(*jobs.Manager) http.Handler)
 	if err := os.WriteFile(filepath.Join(base, "state.mode"), []byte("sqlite-v1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	manager, err := jobs.New(filepath.Join(base, "jobs"), &policy.Policy{AllowedWorkdirs: []string{work}, DeniedCommands: map[string]struct{}{}})
+	var log *audit.Logger
+	if len(journal) > 0 && journal[0] {
+		var err error
+		log, err = audit.New(filepath.Join(base, "audit.jsonl"), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	manager, err := jobs.NewWithAudit(filepath.Join(base, "jobs"), &policy.Policy{AllowedWorkdirs: []string{work}, DeniedCommands: map[string]struct{}{}}, log)
 	if err != nil {
 		t.Fatal(err)
 	}

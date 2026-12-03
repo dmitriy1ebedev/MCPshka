@@ -1,7 +1,9 @@
 package mcpserver
 
 import (
+	"context"
 	"errors"
+	"mcpshka/internal/projectctx"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,7 +46,7 @@ func TestProjectContextFindsNextItemProfilesAndPreservesDirtyWork(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := projectContext(m, ProjectContextInput{Path: root})
+	got, err := projectContext(context.Background(), m, ProjectContextInput{Path: root})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +60,7 @@ func TestProjectContextFindsNextItemProfilesAndPreservesDirtyWork(t *testing.T) 
 	if err := os.WriteFile(filepath.Join(nested, "go.mod"), []byte("module nested\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := projectContext(m, ProjectContextInput{Path: nested}); err != nil || got.Root != root || got.CurrentItem == nil || got.CurrentItem.ID != "P7" {
+	if got, err := projectContext(context.Background(), m, ProjectContextInput{Path: nested}); err != nil || got.Root != root || got.CurrentItem == nil || got.CurrentItem.ID != "P7" {
 		t.Fatalf("nested Git ownership lost: %+v %v", got, err)
 	}
 	scan, err := roadmapscan.Load(filepath.Join(root, "ROADMAP.md"), "")
@@ -68,7 +70,7 @@ func TestProjectContextFindsNextItemProfilesAndPreservesDirtyWork(t *testing.T) 
 	if err := os.WriteFile(filepath.Join(root, "ROADMAP.md"), []byte("## P7 — Changed\n- [ ] item\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := projectContext(m, ProjectContextInput{Path: root, ExpectedRoadmapSHA: scan.SHA256}); err == nil {
+	if _, err := projectContext(context.Background(), m, ProjectContextInput{Path: root, ExpectedRoadmapSHA: scan.SHA256}); err == nil {
 		t.Fatal("stale roadmap pin accepted")
 	}
 	b, err := os.ReadFile(filepath.Join(root, "unknown.txt"))
@@ -81,7 +83,7 @@ func TestProjectContextFindsNextItemProfilesAndPreservesDirtyWork(t *testing.T) 
 	if err := syscall.Mkfifo(filepath.Join(root, "ROADMAP.md"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := projectContext(m, ProjectContextInput{Path: root}); err == nil {
+	if _, err := projectContext(context.Background(), m, ProjectContextInput{Path: root}); err == nil {
 		t.Fatal("FIFO roadmap accepted")
 	}
 }
@@ -89,7 +91,7 @@ func TestProjectContextFindsNextItemProfilesAndPreservesDirtyWork(t *testing.T) 
 func TestProjectContextDeploymentReconciliationHOLDDoesNotHideEvidence(t *testing.T) {
 	out := ProjectContext{}
 	observed := deploy.Reconciliation{Trust: "UNTRUSTED", Pending: false}
-	applyDeploymentReconciliation(&out, observed, errors.New("historical deployment fence pin mismatch: HOLD"))
+	projectctx.ApplyDeploymentReconciliation(&out, observed, errors.New("historical deployment fence pin mismatch: HOLD"))
 	if !out.DeploymentPending || !out.DeploymentReconciliation.Pending ||
 		!out.DeploymentReconciliation.ReconciliationRequired ||
 		out.DeploymentReconciliation.Trust != "UNTRUSTED" ||
@@ -99,12 +101,12 @@ func TestProjectContextDeploymentReconciliationHOLDDoesNotHideEvidence(t *testin
 	// The failure is surfaced only as a generic, bounded warning; no privileged
 	// receipt, root path, or credential is copied into read-only handoff output.
 	out = ProjectContext{}
-	applyDeploymentReconciliation(&out, deploy.Reconciliation{Trust: "UNTRUSTED", Pending: true, ReconciliationRequired: true}, nil)
+	projectctx.ApplyDeploymentReconciliation(&out, deploy.Reconciliation{Trust: "UNTRUSTED", Pending: true, ReconciliationRequired: true}, nil)
 	if !out.DeploymentPending || len(out.Warnings) != 0 {
 		t.Fatalf("known pending state lost: %+v", out)
 	}
 	out = ProjectContext{}
-	applyDeploymentReconciliation(&out, deploy.Reconciliation{Trust: "UNTRUSTED", Pending: false}, nil)
+	projectctx.ApplyDeploymentReconciliation(&out, deploy.Reconciliation{Trust: "UNTRUSTED", Pending: false}, nil)
 	if out.DeploymentPending || len(out.Warnings) != 0 {
 		t.Fatalf("verified idle state was blocked: %+v", out)
 	}

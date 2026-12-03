@@ -33,7 +33,7 @@ func (d *serverDeps) runExecCompat(ctx context.Context, in ExecStartInput) (jobs
 			"recovery-diagnose":   {false, func() (jobs.Snapshot, error) { return recoveryDiagnosisCompat(ctx, manager, d.leases, in) }},
 			"work-yield":          {false, func() (jobs.Snapshot, error) { return workYieldCompat(ctx, manager, d.leases, in) }},
 			"lease-heartbeat":     {false, func() (jobs.Snapshot, error) { return leaseHeartbeatCompat(manager, d.leases, in) }},
-			"project-context":     {true, func() (jobs.Snapshot, error) { return projectContextCompat(manager, in) }},
+			"project-context":     {true, func() (jobs.Snapshot, error) { return projectContextCompat(ctx, manager, in) }},
 			"integration-worker":  {false, func() (jobs.Snapshot, error) { return integrationWorkerCompat(ctx, manager, in) }},
 			"integration-recover": {false, func() (jobs.Snapshot, error) { return integrationRecoveryCompat(ctx, manager, in) }},
 			"integration":         {true, func() (jobs.Snapshot, error) { return integrationCompat(ctx, d.integrations, manager, in) }},
