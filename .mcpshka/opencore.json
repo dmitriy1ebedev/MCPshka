@@ -3,6 +3,7 @@
   "exclude": [
     "docs/archive",
     "docs/history",
+    "docs/audit",
     "docs/h96",
     "docs/ISSUE_REGISTRY_*.md",
     "docs/CLOUD_TASK_JOURNAL.md",
