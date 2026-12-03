@@ -256,7 +256,7 @@ if not isinstance(obj,list) or not obj or len(obj)>1000: raise ValueError("autom
 ids=[x.get("id") for x in obj if isinstance(x,dict)]
 if len(ids)!=len(obj) or not all(isinstance(x,str) and x for x in ids) or len(ids)!=len(set(ids)): raise ValueError("unique automation IDs required")
 `
-	child, cancel := context.WithTimeout(ctx, 5*time.Second)
+	child, cancel := context.WithTimeout(ctx, 30*time.Second) // cold python3 under load took >5 s
 	defer cancel()
 	cmd := exec.CommandContext(child, "/usr/bin/python3", "-I", "-c", py)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "PYTHONNOUSERSITE=1"}
