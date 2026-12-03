@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mcpshka/internal/gitops"
 	"mcpshka/internal/toolcontract"
 	"strings"
 	"sync"
@@ -47,6 +48,7 @@ type toolRegistry struct {
 	store          *idempotency.Store
 	approvals      *approval.Store
 	leases         *projectlease.Service
+	git            *gitops.Service
 	readers        map[string]probeHandler
 	tools          map[string]bool
 	inputs         map[string]func(map[string]any) (map[string]any, error)

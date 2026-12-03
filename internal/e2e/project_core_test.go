@@ -66,9 +66,26 @@ func TestProjectCoreWithoutOptionalServices(t *testing.T) {
 	if tested.Job.ExitCode == nil || *tested.Job.ExitCode != 0 {
 		t.Fatalf("test did not pass within one call: %+v", tested.Job)
 	}
-	invoke("project_commit", map[string]any{
-		"path": work, "files": []string{"payload.txt"}, "message": "update payload",
-	}, nil)
+	firstJob := tested.Job.ID
+	invoke("project_test", map[string]any{"path": work}, &tested)
+	if tested.Job.ID != firstJob {
+		t.Fatal("unchanged worktree started a duplicate test")
+	}
+	patch := func(old, next string) {
+		invoke("fs_read", map[string]any{"path": file}, &read)
+		invoke("fs_patch", map[string]any{
+			"path": file, "expected_sha256": read.SHA256, "old_text": old, "new_text": next,
+		}, nil)
+	}
+	patch("after", "broken")
+	invoke("project_test", map[string]any{"path": work}, &tested)
+	if tested.Job.ID == firstJob || tested.Job.ExitCode == nil || *tested.Job.ExitCode == 0 {
+		t.Fatalf("changed worktree reused prior test: %+v", tested.Job)
+	}
+	commit := map[string]any{"path": work, "files": []string{"payload.txt"}, "message": "update payload"}
+	invoke("project_commit", commit, nil)
+	patch("broken", "after")
+	invoke("project_commit", commit, nil)
 	if got := git("show", "HEAD:payload.txt"); got != "after\n" {
 		t.Fatalf("committed payload = %q", got)
 	}

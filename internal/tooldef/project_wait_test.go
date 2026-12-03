@@ -49,12 +49,12 @@ func TestCoreInputSuppliesStableKey(t *testing.T) {
 		Path string `json:"path"`
 		Key  string `json:"idempotency_key,omitempty"`
 	}
-	d := New(&mcp.Tool{Name: "project_commit"}, func(context.Context, *mcp.CallToolRequest, input) (*mcp.CallToolResult, gitops.CommitResult, error) {
+	d := New(&mcp.Tool{Name: "fs_write"}, func(context.Context, *mcp.CallToolRequest, input) (*mcp.CallToolResult, gitops.CommitResult, error) {
 		return nil, gitops.CommitResult{}, nil
 	})
 	makeKey := func(path, key string) string {
 		t.Helper()
-		out, err := d.CoreInput(context.Background(), map[string]any{"path": path, "idempotency_key": key}, input{Path: path, Key: key})
+		out, err := d.CoreInput(context.Background(), map[string]any{"path": path, "idempotency_key": key}, input{Path: path, Key: key}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

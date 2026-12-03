@@ -107,7 +107,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 		approvalStore = approval.New(filepath.Join(filepath.Dir(manager.StateDir()), "approvals"))
 		manager.SetApprovalStore(approvalStore)
 	}
-	registry := &toolRegistry{audit: manager.AuditLogger(), server: s, store: idempotencyStore, approvals: approvalStore, leases: leases, readers: map[string]probeHandler{}, tools: map[string]bool{}}
+	registry := &toolRegistry{audit: manager.AuditLogger(), server: s, store: idempotencyStore, approvals: approvalStore, leases: leases, git: git, readers: map[string]probeHandler{}, tools: map[string]bool{}}
 	registry.clients = newClientCatalog(filepath.Join(filepath.Dir(manager.StateDir()), "client-catalog.json"))
 	s.AddReceivingMiddleware(registry.clients.Middleware)
 	s.AddReceivingMiddleware(failureMetadata)

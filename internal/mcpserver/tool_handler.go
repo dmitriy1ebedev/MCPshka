@@ -105,7 +105,7 @@ func (r *toolRegistry) install(d tooldef.Def) {
 		if err != nil {
 			return nil, zero, err
 		}
-		if in, err = d.CoreInput(ctx, input, in); err != nil {
+		if in, err = d.CoreInput(ctx, input, in, r.git); err != nil {
 			return nil, zero, err
 		}
 		mutate := func(ctx context.Context) (*mcp.CallToolResult, any, error) {

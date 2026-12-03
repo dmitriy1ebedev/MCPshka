@@ -9,18 +9,39 @@ import (
 	"golang.org/x/sync/singleflight"
 	"mcpshka/internal/authn"
 	"mcpshka/internal/failure"
+	"mcpshka/internal/gitops"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/toolcontract"
 )
 
 // CoreInput supplies the same retry key for the same intent across chats.
-func (d Def) CoreInput(ctx context.Context, input map[string]any, in any) (any, error) {
+func (d Def) CoreInput(ctx context.Context, input map[string]any, in any, git *gitops.Service) (any, error) {
 	switch d.Tool.Name {
 	case "fs_patch", "fs_write", "fs_move", "fs_mkdir", "project_test", "project_commit":
 		if key, _ := input["idempotency_key"].(string); key == "" {
 			delete(input, "idempotency_key")
-			key, err := idempotency.Fingerprint(authn.ClientOwner(ctx)+"\x00"+d.Tool.Name, input)
+			domain := authn.ClientOwner(ctx) + "\x00" + d.Tool.Name
+			if d.Tool.Name == "project_test" || d.Tool.Name == "project_commit" {
+				path, _ := input["path"].(string)
+				var paths []string
+				if d.Tool.Name == "project_commit" {
+					for _, field := range []string{"files", "delete"} {
+						items, _ := input[field].([]any)
+						for _, item := range items {
+							if name, ok := item.(string); ok {
+								paths = append(paths, name)
+							}
+						}
+					}
+				}
+				state, err := git.RetryState(path, paths)
+				if err != nil {
+					return nil, fmt.Errorf("project retry state: %w (supply an explicit idempotency_key to retry)", err)
+				}
+				domain += "\x00" + state
+			}
+			key, err := idempotency.Fingerprint(domain, input)
 			if err != nil {
 				return nil, err
 			}
