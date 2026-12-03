@@ -21,6 +21,10 @@ func LeaseRecoveryArgs(args []string, raw []byte, legacyDir, rescueDir string) (
 		"--property=RuntimeMaxSec=45s", "--property=MemoryMax=128M", "--property=CPUQuota=50%", "--property=TasksMax=16", "--property=KillMode=control-group",
 		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=PrivateNetwork=yes",
 		"--property=ProtectSystem=strict", "--property=ProtectHome=tmpfs",
+		// ProtectHome's /root is 0700: git dropped to the repo owner (mcpshka)
+		// could not enter /root/repos, so every stale release failed with
+		// "exact worktree is unavailable" (R7, 03.12). Empty /root, 0711.
+		"--property=TemporaryFileSystem=/root:mode=0711",
 		"--property=BindReadOnlyPaths=/root/repos",
 		"--property=ReadWritePaths=/var/lib/mcpshka /var/lib/mcpshka-executor",
 		"--property=CapabilityBoundingSet=" + capabilities,

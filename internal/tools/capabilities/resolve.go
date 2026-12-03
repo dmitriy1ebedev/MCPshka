@@ -155,6 +155,17 @@ func Resolve(ctx context.Context, d Deps, in ToolResolveInput) (ToolResolveResul
 	}
 	// 26.11 audit: guessed names (git_push, issue_search, project_issue_create)
 	// were one token and matched nothing; their parts find the real tool.
+	// R5 (audit 03.12): "project_worktree create branch" and "agent_task start
+	// codex task" named a real tool and still got CAPABILITY_MISSING — the
+	// extra words failed coversParts. A registered name inside the goal wins.
+	if len(matches) == 0 {
+		for _, tok := range strings.FieldsFunc(goal, func(r rune) bool { return !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_') }) {
+			if t, ok := view.Catalog[tok]; ok && strings.Contains(tok, "_") && d.Available(ctx, t) && !d.Superseded(tok) {
+				matches = []match{{tok, 10000}}
+				break
+			}
+		}
+	}
 	goalWords := splitGuessedNames(Words(goal))
 	guessed := len(goalWords) > len(Words(goal))
 	if len(matches) == 0 {

@@ -207,7 +207,7 @@ func rescueCommit(ctx context.Context, path, commonDir, id string) (string, erro
 	}
 	top, err := git(nil, "rev-parse", "--show-toplevel")
 	if err != nil || top != path {
-		return "", errors.New("exact worktree is unavailable: HOLD")
+		return "", fmt.Errorf("exact worktree is unavailable (%q, %v): HOLD", top, err)
 	}
 	liveCommonDir, err := git(nil, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if err != nil || liveCommonDir != commonDir {
