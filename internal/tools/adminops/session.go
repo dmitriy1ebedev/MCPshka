@@ -123,7 +123,7 @@ func Owner(ctx context.Context) (string, error) {
 		e.NextSafeAction = failure.Action{Tool: "admin_session_prepare", Arguments: map[string]any{}}
 		return "", e
 	}
-	return identity.ID, nil
+	return authn.ClientOwner(ctx), nil
 }
 
 func Run[T any](ctx context.Context, args ...string) (T, error) {

@@ -456,6 +456,7 @@ func (o *OAuthServer) bearer(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "connector identity revoked", http.StatusForbidden)
 		return
 	}
+	identity.OAuthClientID = g.Client
 	// The public Host was matched to the issuer above. The MCP handler's own
 	// DNS-rebinding guard refuses any non-loopback Host on a loopback socket,
 	// and the portal always listens on loopback behind the HTTPS proxy.
