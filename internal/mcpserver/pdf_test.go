@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"mcpshka/internal/filesystem"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
 )
@@ -25,7 +24,7 @@ func TestPDFThroughMCPAndDiscovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer manager.Close(time.Second)
-	client := parityClient(t, New(manager, filesystem.New(p)), "pdf-owner")
+	client := uploadClient(t, manager, "", "")
 	path := filepath.Join(dir, "nested", "report.pdf")
 	args := map[string]any{"path": path, "title": "Отчёт", "markdown": "# Кириллица\n- Проверка\n", "idempotency_key": "pdf-create"}
 	via := parityCall(t, client, "tool_invoke", map[string]any{"name": "pdf_write", "arguments": args})

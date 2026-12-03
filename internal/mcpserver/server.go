@@ -252,10 +252,7 @@ func runIdempotent[T any](store *idempotency.Store, key, operation string, paylo
 	return idempotency.Run(store, key, operation, payload, fn)
 }
 
-const (
-	goTestMemoryLimit  = projectjobs.TestMemoryLimit
-	goTestCPUTimeLimit = projectjobs.TestCPUTimeLimit
-)
+const goTestCPUTimeLimit = projectjobs.TestCPUTimeLimit
 
 var projectJobOptions = projectjobs.Options
 var profileJobOptions = projectjobs.ProfileOptions

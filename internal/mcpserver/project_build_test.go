@@ -181,12 +181,12 @@ func TestEnvironment(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	if out.Job.MemoryLimitBytes != goTestMemoryLimit || out.Job.CPUTimeLimitSeconds != int64(goTestCPUTimeLimit/time.Second) {
-		t.Fatalf("Go test limits: memory=%d cpu=%d", out.Job.MemoryLimitBytes, out.Job.CPUTimeLimitSeconds)
+	if out.Job.MemoryLimitBytes != 1280<<20 || out.Job.CPUQuotaPercent != 50 || out.Job.CPUTimeLimitSeconds != int64(goTestCPUTimeLimit/time.Second) {
+		t.Fatalf("light Go test limits: memory=%d cpu_quota=%d cpu_time=%d", out.Job.MemoryLimitBytes, out.Job.CPUQuotaPercent, out.Job.CPUTimeLimitSeconds)
 	}
 	tmp := filepath.Join(state, out.Job.ID, "tmp")
 	got, err := os.ReadFile(filepath.Join(tmp, "environment"))
-	if err != nil || string(got) != "2\n"+tmp {
+	if err != nil || string(got) != "1\n"+tmp {
 		t.Fatalf("unmanaged Go environment: %q %v", got, err)
 	}
 }
