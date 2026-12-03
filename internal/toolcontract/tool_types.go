@@ -2,7 +2,9 @@ package toolcontract
 
 import (
 	"mcpshka/internal/controlplane"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/filesystem"
+	"mcpshka/internal/gitops"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/networkops"
@@ -193,7 +195,7 @@ type FSPatchInput struct {
 	NewText              string "json:\"new_text\" jsonschema:\"Replacement text.\""
 	ExpectedSHA256       string "json:\"expected_sha256\" jsonschema:\"SHA-256 returned by fs_read; required to prevent stale writes.\""
 	ExpectedReplacements int    "json:\"expected_replacements,omitempty\" jsonschema:\"Exact match count required; defaults to 1.\""
-	IdempotencyKey       string "json:\"idempotency_key\" jsonschema:\"Required retry key for this exact patch request.\""
+	IdempotencyKey       string "json:\"idempotency_key,omitempty\" jsonschema:\"Retry key, derived from the caller and arguments when omitted.\""
 	LeaseToken           string "json:\"lease_token,omitempty\" jsonschema:\"Optional current tracked interactive lease token; only the exact holder may patch under an active lease.\""
 }
 
@@ -215,7 +217,7 @@ type FSWriteInput struct {
 	ExpectedSHA256 string `json:"expected_sha256,omitempty" jsonschema:"Existing file SHA-256 from fs_read; omit only when creating a new file."`
 	LeaseToken     string `json:"lease_token,omitempty" jsonschema:"Optional current tracked interactive lease token; only the exact holder may write under an active lease."`
 	Append         bool   `json:"append,omitempty" jsonschema:"Add the content to the end of the existing file (expected_sha256 required; result up to 4 MiB): write a large file in 64 KiB chunks."`
-	IdempotencyKey string `json:"idempotency_key"`
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }
 
 type GitStatusInput struct {
@@ -317,13 +319,19 @@ type ProjectTestInput struct {
 	TimeoutSeconds   int64    "json:\"timeout_seconds,omitempty\" jsonschema:\"Wall-clock timeout in seconds; defaults to 1800 and is capped at 21600.\""
 	OutputLimitBytes int64    "json:\"output_limit_bytes,omitempty\" jsonschema:\"Combined stdout+stderr bytes stored on disk; defaults to 33554432 and is capped at 67108864.\""
 	LeaseToken       string   "json:\"lease_token,omitempty\" jsonschema:\"Optional current interactive lease token: the holder may test its own leased project.\""
-	IdempotencyKey   string   "json:\"idempotency_key\" jsonschema:\"Required retry key. Reusing it returns the original test job.\""
+	IdempotencyKey   string   "json:\"idempotency_key,omitempty\" jsonschema:\"Retry key, derived when omitted. Set a fresh key to rerun an identical request.\""
 	Local            bool     `json:"local,omitempty" jsonschema:"true: run on H96 now, skipping off-box runners (CI sites, GigaIDE)."`
 }
 
 type ProjectTestResult struct {
 	Plan project.TestPlan "json:\"plan\""
 	Job  jobs.Snapshot    "json:\"job\""
+	Next *failure.Action  `json:"next,omitempty"`
+}
+
+type ProjectCommitResult struct {
+	gitops.CommitResult
+	Next *failure.Action `json:"next,omitempty"`
 }
 
 type ProjectBuildInput struct {

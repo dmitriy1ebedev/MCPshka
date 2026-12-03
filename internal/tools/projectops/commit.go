@@ -7,6 +7,7 @@ import (
 	"mcpshka/internal/effectreconcile"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/idempotency"
+	"mcpshka/internal/toolcontract"
 	"mcpshka/internal/tooldef"
 	"strings"
 
@@ -22,11 +23,11 @@ type ProjectCommitInput struct {
 	Delete         []string          `json:"delete,omitempty" jsonschema:"repo-relative files to remove from the working tree and commit as deleted (no rm or raw git needed); counted with files"`
 	ExpectedFiles  map[string]string `json:"expected_files,omitempty" jsonschema:"optional complete map from files to SHA-256 of the reviewed raw bytes or DELETED for an already-absent file; checks the prospective commit index"`
 	Message        string            `json:"message" jsonschema:"commit message"`
-	IdempotencyKey string            `json:"idempotency_key"`
+	IdempotencyKey string            `json:"idempotency_key,omitempty"`
 }
 
 func RegisterCommit(add func(tooldef.Def), store *idempotency.Store, git *gitops.Service, leases *projectlease.Service) {
-	add(tooldef.New(&mcp.Tool{Name: "project_commit", Description: "Commit exactly the listed files (and delete: files to remove) with a message as the service user, under your project lease (repository hooks disabled, other staged paths preserved). Supply expected_files to check the exact prospective Git index; use DELETED in files for removals that are already absent. Then project_test on the new HEAD. Returns the commit SHA and stat.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectCommitInput) (*mcp.CallToolResult, gitops.CommitResult, error) {
+	add(tooldef.New(&mcp.Tool{Name: "project_commit", Description: "Commit exactly the listed files (and delete: files to remove) with a message as the service user, under your project lease (repository hooks disabled, other staged paths preserved). Supply expected_files to check the exact prospective Git index; use DELETED in files for removals that are already absent. Waits up to 45 seconds for the commit SHA and stat. If next is returned, call again with the original arguments and the retry key from next.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectCommitInput) (*mcp.CallToolResult, toolcontract.ProjectCommitResult, error) {
 		owner := authn.Owner(ctx)
 		marker := effectreconcile.CommitMarker(owner, in.IdempotencyKey)
 		out, err := effectreconcile.Run(ctx, store, in.IdempotencyKey, "project_commit", in.IdempotencyKey, owner, in, func() (effectreconcile.Target, string, error) {
@@ -71,7 +72,7 @@ func RegisterCommit(add func(tooldef.Def), store *idempotency.Store, git *gitops
 			}
 			return committed, err
 		})
-		return nil, out, err
+		return nil, toolcontract.ProjectCommitResult{CommitResult: out}, err
 	}))
 }
 

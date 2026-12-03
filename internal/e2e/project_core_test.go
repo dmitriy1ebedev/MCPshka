@@ -1,6 +1,8 @@
 package e2e
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -8,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/jobs"
 )
 
@@ -45,8 +48,20 @@ func TestProjectCoreWithoutOptionalServices(t *testing.T) {
 	}
 	invoke := func(name string, args map[string]any, out any) {
 		t.Helper()
-		if _, e := call(t, cs, name, args, out); e != "" {
-			t.Fatalf("%s: %s", name, e)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "tool_invoke", Arguments: map[string]any{"name": name, "arguments": args}})
+		if err != nil || res.IsError {
+			t.Fatalf("%s: %v %v", name, res, err)
+		}
+		data, err := json.Marshal(res.StructuredContent.(map[string]any)["output"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if out != nil {
+			if err := json.Unmarshal(data, out); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	var lease struct {
@@ -60,29 +75,19 @@ func TestProjectCoreWithoutOptionalServices(t *testing.T) {
 	invoke("fs_read", map[string]any{"path": file}, &read)
 	invoke("fs_patch", map[string]any{
 		"path": file, "expected_sha256": read.SHA256, "old_text": "before", "new_text": "after",
-		"idempotency_key": "patch", "lease_token": lease.Token,
+		"lease_token": lease.Token,
 	}, nil)
 	var tested struct {
 		Job jobs.Snapshot `json:"job"`
 	}
 	invoke("project_test", map[string]any{
-		"path": s.work, "idempotency_key": "test", "lease_token": lease.Token,
+		"path": s.work, "lease_token": lease.Token,
 	}, &tested)
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		var result struct {
-			Status jobs.Snapshot `json:"status"`
-		}
-		invoke("job_wait", map[string]any{"job_id": tested.Job.ID, "timeout_seconds": 2}, &result)
-		if result.Status.ExitCode != nil && *result.Status.ExitCode == 0 {
-			break
-		}
-		if result.Status.State != jobs.Queued && result.Status.State != jobs.Running || time.Now().After(deadline) {
-			t.Fatalf("test did not pass: %+v", result.Status)
-		}
+	if tested.Job.ExitCode == nil || *tested.Job.ExitCode != 0 {
+		t.Fatalf("test did not pass within one call: %+v", tested.Job)
 	}
 	invoke("project_commit", map[string]any{
-		"path": s.work, "files": []string{"payload.txt"}, "message": "update payload", "idempotency_key": "commit", "lease_token": lease.Token,
+		"path": s.work, "files": []string{"payload.txt"}, "message": "update payload", "lease_token": lease.Token,
 	}, nil)
 	if got := git("show", "HEAD:payload.txt"); got != "after\n" {
 		t.Fatalf("committed payload = %q", got)

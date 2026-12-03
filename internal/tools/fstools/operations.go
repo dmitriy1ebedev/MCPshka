@@ -13,12 +13,12 @@ type MoveInput struct {
 	Destination    string `json:"destination"`
 	Overwrite      bool   `json:"overwrite,omitempty"`
 	LeaseToken     string `json:"lease_token,omitempty"`
-	IdempotencyKey string `json:"idempotency_key"`
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }
 type MkdirInput struct {
 	Path           string `json:"path"`
 	LeaseToken     string `json:"lease_token,omitempty"`
-	IdempotencyKey string `json:"idempotency_key"`
+	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }
 
 func (d Deps) withWrite(paths []string, token string, apply func() error) error {

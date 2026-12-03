@@ -93,6 +93,7 @@ func (r *toolRegistry) install(d tooldef.Def) {
 	if tool.OutputSchema == nil {
 		tool.OutputSchema = d.DefaultOutput()
 	}
+	wait := d.ProjectWaiter(r.receipts)
 	wrapped := func(ctx context.Context, req *mcp.CallToolRequest, in any) (*mcp.CallToolResult, any, error) {
 		zero := d.Zero
 		ctx = cardflag.WithStore(invocationContext(ctx, req), r.cardFlags)
@@ -106,16 +107,17 @@ func (r *toolRegistry) install(d tooldef.Def) {
 		if err != nil {
 			return nil, zero, err
 		}
-		result, value, err := r.mutate(ctx, tool, input, c,
-			func() (*mcp.CallToolResult, any, error) {
-				result, out, err := d.Handler(ctx, req, in)
-				return result, out, err
-			},
-			func(key, operation, fingerprint string) (*mcp.CallToolResult, any, idempotency.State, error) {
-				isError, text, out, state, err := d.ReadReceipt(r.store, key, operation, fingerprint)
-				return &mcp.CallToolResult{IsError: isError, Content: receiptErrorContent(text)}, out, state, err
-			})
-		return result, value, err
+		if in, err = d.CoreInput(ctx, input, in); err != nil {
+			return nil, zero, err
+		}
+		mutate := func(ctx context.Context) (*mcp.CallToolResult, any, error) {
+			return r.mutate(ctx, tool, input, c, func() (*mcp.CallToolResult, any, error) { return d.Handler(ctx, req, in) },
+				func(key, operation, fingerprint string) (*mcp.CallToolResult, any, idempotency.State, error) {
+					isError, text, out, state, err := d.ReadReceipt(r.store, key, operation, fingerprint)
+					return &mcp.CallToolResult{IsError: isError, Content: receiptErrorContent(text)}, out, state, err
+				})
+		}
+		return wait(ctx, input, mutate)
 	}
 	wrapped = classifyHandler(wrapped)
 	wrapped = autonomy.Track(r.audit, tool.Name, routeOf, wrapped)
