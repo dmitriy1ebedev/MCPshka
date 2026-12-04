@@ -8,21 +8,15 @@ import (
 	"mcpshka/internal/tools/toolgroup"
 )
 
-var toolGroupDescriptions = map[string]string{
-	"codex_queue":   "Preview a pinned Codex task or read durable queue status and pending entries. These actions have no worker or admission effects.",
-	"admin":         "Prepare a pinned privileged operation, observe its status, or execute a legacy plan with the owner's Face ID. Select action prepare, status or execute and use its exact fields.",
-	"lease_recover": "Review project lease ownership or recover an orphaned, stale, or legacy writer lease. Choose an action. Recovery plans, Face ID and writer fences apply to each action.",
-}
-
 // Grouped operations keep their original internal names for scopes,
 // durable receipts and probes. Only the dispatcher is a public MCP tool.
 func (r *toolRegistry) registerToolGroups() {
 	r.groupActions = map[string]map[string]*mcp.Tool{}
 	r.groupChildren = map[string]*mcp.Tool{}
-	for name, prefix := range toolgroup.Prefixes {
+	for name, group := range toolgroup.Groups {
 		actions := map[string]*mcp.Tool{}
 		for child, tool := range r.catalog {
-			action, ok := strings.CutPrefix(child, prefix)
+			action, ok := strings.CutPrefix(child, group.Prefix)
 			if !ok {
 				continue
 			}
@@ -35,7 +29,7 @@ func (r *toolRegistry) registerToolGroups() {
 			continue
 		}
 		r.groupActions[name] = actions
-		d := toolgroup.New(name, toolGroupDescriptions[name], actions, func(ctx context.Context, child string, args map[string]any) (*mcp.CallToolResult, any, error) {
+		d := toolgroup.New(name, group.Description, actions, func(ctx context.Context, child string, args map[string]any) (*mcp.CallToolResult, any, error) {
 			return r.lookupTool(child).invoke(ctx, args)
 		})
 		r.catalog[name] = d.Catalog()

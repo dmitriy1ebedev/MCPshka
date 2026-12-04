@@ -61,7 +61,7 @@ one-writer project leases.
 
 Durable cloud task journal (see `docs/CLOUD_TASK_JOURNAL.md`) now provides
 SQLite-backed, idempotent staging and CAS-protected observations in the Go
-service layer, plus read-only `cloud_task_status` and `cloud_task_list` tools.
+service layer, plus the read-only `cloud_task` tool with `action=status` and `action=list`.
 Its writers are not exposed to cloud agents until an authenticated provider
 adapter and protected mutation admission have been reviewed. It does not dispatch
 workers or authorize production.

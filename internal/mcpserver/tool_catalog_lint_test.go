@@ -24,7 +24,7 @@ import (
 const maxCatalogTools = 40 // 0.16.0: busiest tools from the lifetime ledger plus discovery.
 
 // dispatchers carry the contracts of the tools they call.
-var dispatchers = map[string]bool{"integration_ship": true, "tool_invoke": true, "admin": true, "lease_recover": true}
+var dispatchers = map[string]bool{"integration_ship": true, "tool_invoke": true}
 
 // TestToolCatalogLint is the standing tool audit: every "next step" MCPshka
 // hands an AI (failure next_safe_action, host_triage actions, JSON hints in
@@ -72,7 +72,7 @@ func TestToolCatalogLint(t *testing.T) {
 			t.Errorf("retired %s points to unregistered %s", old, to)
 		}
 	}
-	operation := func(name string) bool { return known(name) || toolgroup.Prefixes[toolgroup.Retired[name]] != "" }
+	operation := func(name string) bool { return known(name) || toolgroup.Groups[toolgroup.Retired[name]].Prefix != "" }
 	for name, ct := range toolcontract.Contracts {
 		if !operation(name) {
 			t.Errorf("contract for unregistered tool %s", name)
@@ -84,7 +84,7 @@ func TestToolCatalogLint(t *testing.T) {
 		}
 	}
 	for _, tool := range tools {
-		if tool.Annotations != nil && !tool.Annotations.ReadOnlyHint && !dispatchers[tool.Name] {
+		if tool.Annotations != nil && !tool.Annotations.ReadOnlyHint && !dispatchers[tool.Name] && toolgroup.Groups[tool.Name].Prefix == "" {
 			if _, ok := toolcontract.Contracts[tool.Name]; !ok {
 				t.Errorf("mutating %s has no probe/recovery contract", tool.Name)
 			}
@@ -159,6 +159,7 @@ func TestRetiredToolNamesReturnReplacement(t *testing.T) {
 			{Name: name, Arguments: map[string]any{}},
 			{Name: "tool_invoke", Arguments: map[string]any{"name": name}},
 			{Name: "tool_resolve", Arguments: map[string]any{"goal": name}},
+			{Name: "code_run", Arguments: map[string]any{"script": `return mcp.call("` + name + `", {})`}},
 		} {
 			result, err := client.CallTool(context.Background(), &call)
 			if err != nil || !result.IsError || !strings.Contains(tooldef.MCPErrorText(result), toolgroup.RetiredError(name).Error()) {
