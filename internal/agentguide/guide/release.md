@@ -7,7 +7,7 @@
 
 Один путь для всех: `project_release` (статус — `project_release_status`). Проект сам описывает выпуск в `.mcpshka/release.json` (schema `mcpshka.release/v1`): шаги `argv` без shell, `root` где нужен root, `expect`/`fail`/`retry_seconds` для ожидания, `capture` для значений, `rollback` + `rollback_from` для отката, подстановки `{commit} {version} {root} {name}`. Новый проект = новый файл рецепта, правка MCPshka не нужна.
 1. Нет рецепта — напиши его в ветке проекта (установка, проба работающей команды, откат), закоммить, влей в main, CI на точном коммите.
-2. `project_release` (Face ID окно, commit с main, version). Новый или изменённый рецепт отвечает `RECIPE_NOT_APPROVED` с готовым планом `approved_task_prepare`: дай владельцу ссылку Face ID и продолжай другие пункты; после подтверждения повтори с новым ключом.
+2. `project_release` (Face ID окно, commit с main, version). Новый или изменённый рецепт отвечает `RECIPE_NOT_APPROVED` с готовым планом `admin` с `action=prepare`: дай владельцу ссылку Face ID и продолжай другие пункты; после подтверждения повтори с новым ключом.
 3. «Установлено» — только `project_release_status` = `INSTALLED`; затем проверка Exit пункта заданием MCPshka.
 Ребут хоста рецептом не делается: если новая раскладка вступает в силу только после загрузки, это решение владельца (`host_reboot_plan`).
 

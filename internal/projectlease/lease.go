@@ -687,5 +687,5 @@ func (s *Service) BusyCause(path, owner string, cause error) error {
 	if err != nil || !st.Held || st.Owner == owner {
 		return cause
 	}
-	return fmt.Errorf("LEASE_BUSY: %s is held by %s since %s; wait for it or prove it stale (project_lease_admin_stale_preview): %w", st.ProjectRoot, st.Owner, st.AcquiredAt.Format(time.RFC3339), cause)
+	return fmt.Errorf("LEASE_BUSY: %s is held by %s since %s; wait for it or prove it stale (lease_recover action=stale_preview): %w", st.ProjectRoot, st.Owner, st.AcquiredAt.Format(time.RFC3339), cause)
 }

@@ -177,7 +177,7 @@ func recoverableInteractive(r record, root string) bool {
 
 func principalResumeRefusal(root string) error {
 	e := failure.RejectedAs(failure.EvidenceMissing, "LEASE_PRINCIPAL_UNVERIFIED", "projectlease.Resume", "current interactive lease is not bound to this authenticated MCP principal", nil)
-	e.NextSafeAction = failure.Action{Tool: "project_lease_admin_review", Arguments: map[string]any{"path": root}}
+	e.NextSafeAction = failure.Action{Tool: "lease_recover", Arguments: map[string]any{"action": "review", "path": root}}
 	return e
 }
 

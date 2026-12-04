@@ -67,7 +67,7 @@ func RegisterStaleLease(add func(tooldef.Def), withIdle func(string, func() erro
 		out, err := Run[projectlease.StaleReleasePlan](ctx, "preview-stale-lease", in.SessionID, owner, in.Path)
 		return nil, out, err
 	}))
-	add(tooldef.New(&mcp.Tool{Name: "project_lease_admin_stale_release", Description: "Release exactly the pinned stale lease from project_lease_admin_stale_preview after re-proving the holder is gone and the project has no jobs. Requires active owner Face ID. Saves pending changes to rescue/<lease> before removal and journals LEASE_REVOKED_BY_OWNER.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in StaleLeaseReleaseInput) (*mcp.CallToolResult, projectlease.OwnerStaleReleaseResult, error) {
+	add(tooldef.New(&mcp.Tool{Name: "project_lease_admin_stale_release", Description: "Release exactly the pinned stale lease from lease_recover action=stale_preview after re-proving the holder is gone and the project has no jobs. Requires active owner Face ID. Saves pending changes to rescue/<lease> before removal and journals LEASE_REVOKED_BY_OWNER.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in StaleLeaseReleaseInput) (*mcp.CallToolResult, projectlease.OwnerStaleReleaseResult, error) {
 		var out projectlease.OwnerStaleReleaseResult
 		owner, err := Owner(ctx)
 		if err != nil {

@@ -99,7 +99,7 @@ var capabilityContracts = []struct {
 	{"storage_", capabilityContract{privilege: "root_broker", required: []string{"broker"}}},
 	{"backup_", capabilityContract{privilege: "root_broker", required: []string{"broker"}}},
 	{"state_", capabilityContract{privilege: "root_broker", required: []string{"broker"}}},
-	{"approved_task", capabilityContract{privilege: "face_id", directories: []string{"/var/lib/mcpshka-executor/approved"}, limits: "one run per Face ID; MemoryMax=512M TasksMax=128; no shell", recovery: "approved_task_status", required: []string{"broker"}}},
+	{"approved_task", capabilityContract{privilege: "face_id", directories: []string{"/var/lib/mcpshka-executor/approved"}, limits: "one run per Face ID; MemoryMax=512M TasksMax=128; no shell", recovery: "admin action=status", required: []string{"broker"}}},
 	{"root_task", capabilityContract{privilege: "face_id", recovery: "root_task_status", required: []string{"broker"}}},
 	{"admin_session", capabilityContract{privilege: "face_id", required: []string{"broker"}}},
 	{"mission_", capabilityContract{privilege: "service_uid", required: []string{"mission"}}},
@@ -120,6 +120,9 @@ func Declared(name string) bool {
 }
 
 func contractFor(name string) (capabilityContract, bool) {
+	if name == "admin" {
+		name = "approved_task"
+	}
 	for _, e := range capabilityContracts {
 		if strings.HasPrefix(name, e.prefix) {
 			return e.c, true

@@ -28,6 +28,7 @@ func TestCodexIntentAPIOfflineNoCodexCalls(t *testing.T) {
 	registry := &toolRegistry{server: server, store: idempotency.New(t.TempDir()), readers: map[string]probeHandler{}, tools: map[string]bool{}}
 	registerCodexIntentTools(registry, db)
 	registerCodexQueueTools(registry, db)
+	registry.registerToolGroups()
 	st, ct := mcp.NewInMemoryTransports()
 	ctx := context.Background()
 	ss, e := server.Connect(ctx, st, nil)
@@ -96,7 +97,7 @@ func TestCodexIntentAPIOfflineNoCodexCalls(t *testing.T) {
 	if _, e = q.Enqueue(task, []codexcoord.Model{{ID: "fast-model", Efforts: []string{"low"}}}); e != nil {
 		t.Fatal(e)
 	}
-	clean := call("codex_queue_status", map[string]any{"id": task.ID})
+	clean := call("codex_queue", map[string]any{"action": "status", "id": task.ID})
 	if clean["next_safe_action"] != "catalog_and_owner_checks_required" {
 		t.Fatal(clean)
 	}
@@ -109,7 +110,7 @@ func TestCodexIntentAPIOfflineNoCodexCalls(t *testing.T) {
 				t.Fatal(e)
 			}
 		}
-		status := call("codex_queue_status", map[string]any{"id": task.ID})
+		status := call("codex_queue", map[string]any{"action": "status", "id": task.ID})
 		if status["dispatch_enabled"] != false || status["next_safe_action"] != "reconcile_dispatch_claims_without_replay" {
 			t.Fatalf("hidden unresolved dispatch: %v", status)
 		}

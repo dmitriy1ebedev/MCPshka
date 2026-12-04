@@ -29,6 +29,7 @@ type Deps struct {
 	Revision        func(context.Context, string) (string, string, error)
 	Denial          func(context.Context, *mcp.Tool) *CapabilityDenied
 	Available       func(context.Context, *mcp.Tool) bool
+	ForScope        func(context.Context, *mcp.Tool) *mcp.Tool
 	Readiness       func(string) readiness.CapabilityReadiness
 	CategoryAliases func(string) string
 	History         func(string) (int, int)
@@ -136,7 +137,7 @@ func Resolve(ctx context.Context, d Deps, in ToolResolveInput) (ToolResolveResul
 	var matches []match
 	preferred, routeInstructions := WorkflowRouteForGoal(goal)
 	// An exact registered tool name must beat semantic intent routing. Otherwise
-	// `project_lease_admin_recover` could silently resolve to stale_preview.
+	// `lease_recover` could silently resolve to stale_preview.
 	if _, exactName := view.Catalog[goal]; exactName {
 		preferred = nil
 		routeInstructions = ""
@@ -198,13 +199,13 @@ func Resolve(ctx context.Context, d Deps, in ToolResolveInput) (ToolResolveResul
 		matches = matches[:3]
 	}
 	for _, m := range matches {
-		t := view.Catalog[m.name]
+		t := d.ForScope(ctx, view.Catalog[m.name])
 		rd := d.Readiness(t.Name)
 		c := CapabilityCandidate{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, OutputSchema: t.OutputSchema, Confidence: "lexical", Why: "Matched registered name, description or RU/EN alias; recommendation only.", Effect: "read_only", RequiredPermission: t.Name, PermissionGranted: true, ServerCapability: "registered", ClientExposed: "unknown", ProviderAuthenticated: "unknown", BackendHealthy: rd.BackendHealthy, Ready: rd.State, Constraints: "Native MCPshka entrypoint. Readiness is from existing evidence (" + readinessHint(rd) + "); client exposure is not probed. Original argument, policy, lease, approval and deployment gates still apply."}
 		if m.score == 10000 {
 			c.Confidence = "exact_name"
 		}
-		if !view.ReadOnly[t.Name] {
+		if t.Annotations == nil || !t.Annotations.ReadOnlyHint {
 			c.Effect = "gated_mutation"
 			// Dispatchers registered outside addTool (tool_invoke,
 			// integration_ship) carry the contracts of the tools they call.
@@ -300,8 +301,8 @@ func WorkflowRouteForGoal(goal string) ([]string, string) {
 	// R2: «сбрось блокировку <проект>» names no lease at all.
 	if has("lease", "лиз", "writer") && has("сброс", "занят", "блокировк", "завис", "stale", "recover", "reclaim", "снят", "освобод", "восстанов") ||
 		has("блокировк") && has("сброс", "сним", "снят", "освобод") {
-		return []string{"project_lease_admin_stale_preview", "project_lease_status", "admin_session_prepare", "admin_session_begin", "project_lease_admin_stale_release", "project_lease_admin_force_reset"},
-			"Check the holder and deployment. If a Face ID window is needed, call admin_session_prepare then admin_session_begin, and put the approval link on the last line. After approval, run stale_preview and release its exact plan. Only on the owner's explicit «принудительно», use force_reset pinned to the observed lease. Work is saved in rescue/<lease> and the old holder gets LEASE_REVOKED_BY_OWNER. Shell: sudo mcpshka lease reset [--force] <project>. Reconcile UNKNOWN before any new operation."
+		return []string{"lease_recover", "project_lease_status", "admin_session_prepare", "admin_session_begin"},
+			"Check the holder and deployment. If a Face ID window is needed, call admin_session_prepare then admin_session_begin, and put the approval link on the last line. After approval, call lease_recover action=stale_preview, then action=stale_release with its exact plan. Only on the owner's explicit «принудительно», use lease_recover action=force_reset pinned to the observed lease. Work is saved in rescue/<lease> and the old holder gets LEASE_REVOKED_BY_OWNER. Shell: sudo mcpshka lease reset [--force] <project>. Reconcile UNKNOWN before any new operation."
 	}
 	if has("mcpshka", "мспишк", "мспшк", "мцпшк", "mspshka") && !has("diag", "диаг", "lane", "лэйн") && has("подним", "обнов", "выпуст", "выпуск", "релиз", "выкат", "install", "upgrade", "deploy", "release") {
 		return []string{"release_prepare", "project_deploy", "project_verify"},

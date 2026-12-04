@@ -38,7 +38,6 @@ import (
 	"mcpshka/internal/networkops"
 	"mcpshka/internal/project"
 	"mcpshka/internal/projectjobs"
-	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectprofile"
 	"mcpshka/internal/runnerhub"
 	"mcpshka/internal/serverruntime"
@@ -50,6 +49,7 @@ import (
 	"mcpshka/internal/tools/jobgc"
 	"mcpshka/internal/tools/jobtools"
 	"mcpshka/internal/tools/processtools"
+	"mcpshka/internal/tools/toolgroup"
 	"mcpshka/internal/toolstats"
 	"mcpshka/internal/verify"
 )
@@ -58,9 +58,6 @@ const Version = "0.24.1"
 
 func makeNetworkStageStatus(control controlplane.Snapshot, lane laneprovider.Status, laneErr error, network networkops.StateDigest, networkErr error) NetworkStageStatusResult {
 	return toolcontract.MakeNetworkStageStatus(control, lane, laneErr, network, networkErr)
-}
-func leaseRecoveryStatus(status projectlease.Status, activity jobs.ProjectActivity) ProjectLeaseRecoveryStatus {
-	return toolcontract.LeaseRecoveryStatus(status, activity)
 }
 
 // toolSchemaCache shares inferred and resolved tool schemas between server
@@ -112,7 +109,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	s.AddReceivingMiddleware(registry.clients.Middleware)
 	s.AddReceivingMiddleware(failureMetadata)
 	s.AddReceivingMiddleware(schemaHints(registry))
-	s.AddReceivingMiddleware(refuseRetiredTools)
+	s.AddReceivingMiddleware(toolgroup.RefuseRetired(toolError))
 	s.AddReceivingMiddleware(calllog.For(filepath.Dir(manager.StateDir())).Middleware) // P0-5
 	registerContractTools(registry)
 	registerRootTaskTools(registry, files)
@@ -245,6 +242,7 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerCapabilityTools(registry, manager.Policy())
 	registerIntegrationShip(registry, integrations)
 	registry.validate()
+	registry.registerToolGroups()
 	return s, newCoreServer(registry)
 }
 

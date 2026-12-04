@@ -11,8 +11,10 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"mcpshka/internal/authn"
 	"mcpshka/internal/toolcontract"
 	"mcpshka/internal/tooldef"
+	"mcpshka/internal/tools/toolgroup"
 )
 
 // maxCatalogTools is the catalog budget. A new tool fails this lint until the
@@ -22,7 +24,7 @@ import (
 const maxCatalogTools = 40 // 0.16.0: busiest tools from the lifetime ledger plus discovery.
 
 // dispatchers carry the contracts of the tools they call.
-var dispatchers = map[string]bool{"integration_ship": true, "tool_invoke": true}
+var dispatchers = map[string]bool{"integration_ship": true, "tool_invoke": true, "admin": true, "lease_recover": true}
 
 // TestToolCatalogLint is the standing tool audit: every "next step" MCPshka
 // hands an AI (failure next_safe_action, host_triage actions, JSON hints in
@@ -40,8 +42,16 @@ func TestToolCatalogLint(t *testing.T) {
 		raw, _ := json.Marshal(tool.InputSchema)
 		var s struct {
 			Properties map[string]any `json:"properties"`
+			OneOf      []struct {
+				Properties map[string]any `json:"properties"`
+			} `json:"oneOf"`
 		}
 		_ = json.Unmarshal(raw, &s)
+		for _, choice := range s.OneOf {
+			for key := range choice.Properties {
+				s.Properties[key] = choice.Properties[key]
+			}
+		}
 		props[tool.Name] = s.Properties
 	}
 	if n := len(catalogTools(t, catalogClient(t, nil))); n > maxCatalogTools {
@@ -54,7 +64,7 @@ func TestToolCatalogLint(t *testing.T) {
 		}
 	}
 
-	for old, to := range retiredTools {
+	for old, to := range toolgroup.Retired {
 		if known(old) {
 			t.Errorf("retired tool %s is still registered", old)
 		}
@@ -62,12 +72,13 @@ func TestToolCatalogLint(t *testing.T) {
 			t.Errorf("retired %s points to unregistered %s", old, to)
 		}
 	}
+	operation := func(name string) bool { return known(name) || toolgroup.Prefixes[toolgroup.Retired[name]] != "" }
 	for name, ct := range toolcontract.Contracts {
-		if !known(name) {
+		if !operation(name) {
 			t.Errorf("contract for unregistered tool %s", name)
 		}
 		for _, ref := range []string{ct.Probe, ct.Recovery} {
-			if ref != "bounded_expiry" && ref != "APPROVAL_REQUIRED" && !known(ref) {
+			if ref != "bounded_expiry" && ref != "APPROVAL_REQUIRED" && !operation(ref) {
 				t.Errorf("contract %s: probe/recovery %s is not a tool", name, ref)
 			}
 		}
@@ -105,8 +116,8 @@ func TestToolCatalogLint(t *testing.T) {
 				t.Errorf("%s: next step names unregistered tool %s", at(m[0]), name)
 				continue
 			}
-			if _, old := retiredTools[name]; old {
-				t.Errorf("%s: next step routes to retired %s, use %s", at(m[0]), name, retiredTools[name])
+			if _, old := toolgroup.Retired[name]; old {
+				t.Errorf("%s: next step routes to retired %s, use %s", at(m[0]), name, toolgroup.Retired[name])
 			}
 			// The literal's own Args follow within a few lines; a greedy tail in
 			// the regex would swallow the next Tool: field, so cut it here.
@@ -143,15 +154,35 @@ func itoa(n int) string {
 
 func TestRetiredToolNamesReturnReplacement(t *testing.T) {
 	client := fullCatalogClient(t)
-	for name, replacement := range retiredTools {
+	for name := range toolgroup.Retired {
 		for _, call := range []mcp.CallToolParams{
 			{Name: name, Arguments: map[string]any{}},
 			{Name: "tool_invoke", Arguments: map[string]any{"name": name}},
+			{Name: "tool_resolve", Arguments: map[string]any{"goal": name}},
 		} {
 			result, err := client.CallTool(context.Background(), &call)
-			if err != nil || !result.IsError || !strings.Contains(tooldef.MCPErrorText(result), name+" удалён, используйте "+replacement) {
+			if err != nil || !result.IsError || !strings.Contains(tooldef.MCPErrorText(result), toolgroup.RetiredError(name).Error()) {
 				t.Fatalf("%s via %s: %+v, %v", name, call.Name, result, err)
 			}
 		}
+	}
+}
+
+func TestGroupedToolsKeepActionScopes(t *testing.T) {
+	client := newCatalogClient(t, &authn.Identity{
+		ID: "status-only", Role: "operator", Scopes: []string{"tool_resolve", "approved_task_status"},
+	}, true)
+	resolved := catalogCall(t, client, "tool_resolve", map[string]any{"goal": "admin"})
+	candidate := resolved["candidates"].([]any)[0].(map[string]any)
+	schema := candidate["input_schema"].(map[string]any)
+	actions := schema["properties"].(map[string]any)["action"].(map[string]any)["enum"].([]any)
+	if len(actions) != 1 || actions[0] != "status" || candidate["effect"] != "read_only" {
+		t.Fatalf("admin discovery widened action permissions: %+v", candidate)
+	}
+	result, err := client.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "admin", Arguments: map[string]any{"action": "execute", "id": "test", "idempotency_key": "test"},
+	})
+	if err != nil || !result.IsError || !strings.Contains(tooldef.MCPErrorText(result), "lacks scope") {
+		t.Fatalf("admin action bypassed its scope: %+v, %v", result, err)
 	}
 }
