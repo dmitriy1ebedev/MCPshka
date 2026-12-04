@@ -66,7 +66,9 @@ func (r *toolRegistry) install(d tooldef.Def) {
 	if r.catalog == nil {
 		r.catalog = map[string]*mcp.Tool{}
 	}
-	r.catalog[tool.Name] = d.Catalog()
+	catalogTool := d.Catalog()
+	r.catalog[tool.Name] = catalogTool
+	tool.OutputSchema = catalogTool.OutputSchema
 	r.tools[tool.Name] = readOnly
 	if r.inputs == nil {
 		r.inputs = map[string]func(map[string]any) (map[string]any, error){}
@@ -111,9 +113,6 @@ func (r *toolRegistry) install(d tooldef.Def) {
 			}
 			return out, err
 		}
-	}
-	if tool.OutputSchema == nil {
-		tool.OutputSchema = d.DefaultOutput()
 	}
 	wait := d.ProjectWaiter(r.receipts)
 	wrapped := func(ctx context.Context, req *mcp.CallToolRequest, in any) (*mcp.CallToolResult, any, error) {

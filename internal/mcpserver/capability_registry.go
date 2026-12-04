@@ -57,6 +57,7 @@ func captureCapabilityLocked[In, Out any](r *toolRegistry, t *mcp.Tool) {
 	tt := *t
 	tt.InputSchema = capabilitySchema[In](t.InputSchema, true)
 	tt.OutputSchema = capabilitySchema[Out](t.OutputSchema, false)
+	t.OutputSchema = tt.OutputSchema
 	r.catalog[t.Name] = &tt
 }
 
