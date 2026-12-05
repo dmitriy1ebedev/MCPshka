@@ -11,12 +11,11 @@ import (
 	"reflect"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
+	"mcpshka/internal/adminsession"
 	"mcpshka/internal/rootstate"
 )
 
@@ -61,7 +60,7 @@ func beginAdminPasskey(id, owner, purpose string, consent *AgentConsent, expecte
 	if !validHex(id, 32) || !safeOwner(owner) || owner == "local-stdio" {
 		return passkeyPublic{}, errors.New("authenticated session ID and owner required")
 	}
-	if !validPurpose(purpose) {
+	if !adminsession.ValidPurpose(purpose) {
 		return passkeyPublic{}, errors.New("purpose must be up to 300 printable characters")
 	}
 	rp, origin, err := passkeyConfig()
@@ -236,18 +235,4 @@ func adminPasskeyFinish(id, blob string) (AdminSession, error) {
 		return AdminSession{}, err
 	}
 	return grant, nil
-}
-
-// validPurpose bounds the operator text shown on the Face ID page; the page
-// renders it as text, never markup.
-func validPurpose(s string) bool {
-	if !utf8.ValidString(s) || utf8.RuneCountInString(s) > 300 {
-		return false
-	}
-	for _, r := range s {
-		if unicode.IsControl(r) {
-			return false
-		}
-	}
-	return true
 }

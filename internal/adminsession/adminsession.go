@@ -7,6 +7,8 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // Require admits a call only under the named, active Face ID window.
@@ -28,4 +30,18 @@ func Require(ctx context.Context, session string, owner func(context.Context) (s
 		return errors.New("Face ID session not active: admin_session_prepare → admin_session_begin, then retry with its admin_session_id")
 	}
 	return nil
+}
+
+// ValidPurpose bounds the operator text shown on the Face ID page; the page
+// renders it as text, never markup.
+func ValidPurpose(s string) bool {
+	if !utf8.ValidString(s) || utf8.RuneCountInString(s) > 300 {
+		return false
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
 }

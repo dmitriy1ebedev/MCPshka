@@ -55,6 +55,7 @@ type AdminSessionView struct {
 	ChallengeExpiresAt *time.Time    `json:"challenge_expires_at,omitempty"`
 	GrantExpiresAt     *time.Time    `json:"grant_expires_at,omitempty"`
 	AgentConsent       *AgentConsent `json:"agent_consent,omitempty"`
+	NextStep           string        `json:"next_step,omitempty"`
 }
 
 func validateAdminSession(p AdminSession, now time.Time) error {
@@ -225,21 +226,31 @@ func endAdminSession(root, id, owner, state string, now time.Time) (AdminSession
 	return p, saveAdminSession(root, p, now)
 }
 
-func adminSessionStatus(id, owner string, now time.Time) (AdminSessionView, error) {
+func adminSessionStatus(root, id, owner string, now time.Time) (AdminSessionView, error) {
 	if !safeOwner(owner) || owner == "local-stdio" || (id != "" && !validHex(id, 32)) {
 		return AdminSessionView{}, errors.New("authenticated administrative owner required")
 	}
-	p, err := readAdminSession(taskRoot, now)
+	p, err := readAdminSession(root, now)
 	if err != nil {
 		return AdminSessionView{}, err
 	}
 	if id == "" || p.ID == id {
 		if p.ID != "" && p.Owner != owner {
-			return AdminSessionView{}, errors.New("administrative session belongs to another owner")
+			if id != "" {
+				return AdminSessionView{}, errors.New("administrative session belongs to another owner")
+			}
+			// Report only whether a fresh grant can start. Do not disclose the
+			// other client's ID, principal, generation, consent or timestamps.
+			view := AdminSessionView{AdminSession: AdminSession{Schema: AdminSessionSchema, Policy: AdminSessionPolicy, State: "not_found"}, NextStep: "prepare a fresh Face ID from this connection"}
+			if p.State == "active" {
+				view.State = "blocked"
+				view.NextStep = "close the Face ID window from the connection that opened it, or wait for it to expire (at most 24 hours after approval); then prepare a fresh Face ID"
+			}
+			return view, nil
 		}
 		view := AdminSessionView{AdminSession: p}
 		if p.State == "active" {
-			view.AgentConsent, err = readAgentConsent(taskRoot, p, now)
+			view.AgentConsent, err = readAgentConsent(root, p, now)
 			if err != nil {
 				return AdminSessionView{}, err
 			}
@@ -250,7 +261,7 @@ func adminSessionStatus(id, owner string, now time.Time) (AdminSessionView, erro
 		}
 		return view, nil
 	}
-	raw, err := readAdminRecord(passkeySessionPath(id), 65536)
+	raw, err := readAdminRecord(filepath.Join(root, filepath.Base(passkeySessionPath(id))), 65536)
 	if os.IsNotExist(err) {
 		return AdminSessionView{AdminSession: AdminSession{Schema: AdminSessionSchema, Policy: AdminSessionPolicy, ID: id, State: "not_found"}}, nil
 	}
@@ -329,7 +340,7 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		if len(args) != 3 {
 			return nil, errors.New("status requires session ID and authenticated owner")
 		}
-		out, err = adminSessionStatus(args[1], args[2], time.Now())
+		out, err = adminSessionStatus(taskRoot, args[1], args[2], time.Now())
 	case "revoke", "close":
 		if len(args) != 3 {
 			return nil, errors.New("end requires session ID and authenticated owner")
