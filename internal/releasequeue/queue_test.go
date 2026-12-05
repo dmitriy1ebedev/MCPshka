@@ -26,7 +26,7 @@ func TestQueueContinuesManualShip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner := authn.Identity{ID: "chat-owner", Source: "oauth", Role: "operator"}
+	owner := authn.Identity{ID: "chat-owner", Source: "oauth", Role: "operator", OAuthClientID: "test-client"}
 	commit := strings.Repeat("a", 40)
 	in := Input{Version: "0.16.5", Branch: "agent/x", Commit: commit, StoreID: strings.Repeat("b", 32), ShipItem: "ship-0196-aaaaaaaa", Evidence: "ci"}
 	lookup := func(_ context.Context, _, id, candidate string) (integrationqueue.Request, string, error) {
@@ -152,7 +152,7 @@ func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	owner := authn.Identity{ID: "chat-owner", Source: "oauth", Role: "operator"}
+	owner := authn.Identity{ID: "chat-owner", Source: "oauth", Role: "operator", OAuthClientID: "test-client"}
 	commit := strings.Repeat("a", 40)
 	if _, err := Mutate(db, owner, Input{Version: "0.11.2", Branch: "feat/0.11.2", Commit: commit, StoreID: strings.Repeat("b", 32)}, time.Now()); err != nil {
 		t.Fatal(err)
@@ -342,5 +342,46 @@ func TestReleaseQueueStopsOnFailedTestAndCancel(t *testing.T) {
 	}
 	if v, err := Mutate(db, owner, Input{Action: "cancel", Version: "0.11.4"}, time.Now()); err != nil || v.Stage != "CANCELLED" {
 		t.Fatalf("cancel: %+v %v", v, err)
+	}
+}
+
+func TestQueuePersistsVerifiedOAuthClientBinding(t *testing.T) {
+	db, err := statestore.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	owner := authn.Identity{ID: "account", Source: "oauth", Role: "operator", OAuthClientID: "verified-test-client"}
+	expected := authn.Principal(authn.WithIdentity(ctx, owner))
+	in := Input{Version: "0.24.4", Branch: "fix/oauth-binding", Commit: strings.Repeat("a", 40), StoreID: strings.Repeat("b", 32)}
+	if _, err := Mutate(db, owner, in, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := db.Get(Prefix + in.Version + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reloaded Item
+	if err := json.Unmarshal(raw, &reloaded); err != nil {
+		t.Fatal(err)
+	}
+	public, err := json.Marshal(reloaded.view())
+	if err != nil || strings.Contains(string(public), owner.OAuthClientID) {
+		t.Fatal("public release status exposed internal OAuth client binding")
+	}
+	calls := 0
+	w := Watcher{Call: func(actor context.Context, _ string, _ map[string]any) (map[string]any, error) {
+		calls++
+		if got := authn.Principal(actor); got == "" || got != expected {
+			t.Fatal("queued worker did not restore the verified OAuth client")
+		}
+		return nil, nil
+	}}
+	if _, err := w.invoke(ctx, &reloaded, "admin_session_status", nil); err != nil || calls != 1 {
+		t.Fatalf("durable grant probe failed: calls=%d err=%v", calls, err)
+	}
+	reloaded.OAuthClientID = ""
+	if _, err := w.invoke(ctx, &reloaded, "admin_session_status", nil); err == nil || calls != 1 {
+		t.Fatalf("old OAuth queue row fell back to an unbound identity: calls=%d err=%v", calls, err)
 	}
 }

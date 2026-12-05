@@ -82,7 +82,7 @@ func (w *Watcher) EnqueueCard(ctx context.Context, owner authn.Identity, in Card
 	if err := cardcandidate.CheckDiff(git, base, in.Commit); err != nil {
 		return View{}, err
 	}
-	it := Item{Identity: owner, Card: in.Card, CardKey: key, Branch: in.Branch, Code: in.Commit, Commit: in.Commit, Base: base, Evidence: "affected", CreatedAt: start}
+	it := Item{Identity: owner, OAuthClientID: owner.OAuthClientID, Card: in.Card, CardKey: key, Branch: in.Branch, Code: in.Commit, Commit: in.Commit, Base: base, Evidence: "affected", CreatedAt: start}
 	it.move(start, "CARD_REVIEW", "checking main..code with FastLaneAllowed and REV")
 	findings, err := diffreview.Review(ctx, func(_ context.Context, args ...string) ([]byte, error) { return git(args...) }, base, in.Commit, opencore.ExcludedIn(Repo))
 	if err != nil {

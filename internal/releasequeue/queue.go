@@ -87,6 +87,7 @@ type Item struct {
 	Commit          string         `json:"commit"`
 	StoreID         string         `json:"store_id"`
 	Identity        authn.Identity `json:"identity"`
+	OAuthClientID   string         `json:"oauth_client_id,omitempty"` // verified binding; internal queue state only
 	Stage           string         `json:"stage"`
 	Detail          string         `json:"detail,omitempty"`
 	Failures        int            `json:"failures"`
@@ -300,7 +301,7 @@ func mutate(ctx context.Context, db *statestore.DB, identity authn.Identity, in 
 	if err != nil {
 		return old.view(), err
 	}
-	it := Item{Attempt: attempt, Version: in.Version, Branch: in.Branch, Commit: in.Commit, StoreID: in.StoreID, Identity: identity, CreatedAt: now, ShipItem: ship, Evidence: in.Evidence}
+	it := Item{Attempt: attempt, Version: in.Version, Branch: in.Branch, Commit: in.Commit, StoreID: in.StoreID, Identity: identity, OAuthClientID: identity.OAuthClientID, CreatedAt: now, ShipItem: ship, Evidence: in.Evidence}
 	it.move(now, "QUEUED", "queued by "+identity.ID)
 	next, _ := json.Marshal(it)
 	if len(raw) > 0 {
@@ -455,7 +456,14 @@ func (w *Watcher) advance(ctx context.Context, cardOnly bool) {
 }
 
 func (w *Watcher) invoke(ctx context.Context, it *Item, name string, args map[string]any) (map[string]any, error) {
-	return w.Call(authn.WithIdentity(ctx, it.Identity), name, args)
+	identity := it.Identity
+	if identity.Source == "oauth" {
+		if it.OAuthClientID == "" {
+			return nil, errors.New("queued OAuth client binding missing: HOLD; reconcile this release from the original authenticated connection")
+		}
+		identity.OAuthClientID = it.OAuthClientID
+	}
+	return w.Call(authn.WithIdentity(ctx, identity), name, args)
 }
 
 // fail counts a transient failure; past the budget the release stops.
