@@ -14,7 +14,7 @@ probes, Face ID dispatcher, current limitations and owner setup, see
 
 | Worker | Capability and verified route | Outstanding block |
 | --- | --- | --- |
-| Local Codex | Existing MCPshka `codex_sessions_list`, `codex_session_read`, queue/status/cancel; bounded local daemon bridge | Session notLoaded is not a quota exhaustion proof; R3 durable dispatch/model/effort admission not DONE |
+| Local Codex | Existing MCPshka `codex_intent action=codex_sessions_list`, `codex_intent action=codex_session_read`, queue/status/cancel; bounded local daemon bridge | Session notLoaded is not a quota exhaustion proof; R3 durable dispatch/model/effort admission not DONE |
 | Codex Cloud | Official CLI `codex cloud list --json --limit 1..20`, `codex cloud exec --env ENV_ID QUERY`; existing login had worked in a prior isolated check | `codex` executable not on current MCPshka job PATH; cloud task provider identity and safe worker authority not verified |
 | Copilot Cloud | GitHub agent-task REST API has task list/get/start endpoints; repo-scoped user access token with Agent tasks permission required | The installed GitHub connector blocks `/agents/...` APIs; user-token permission, paid eligibility and repo policy not verified |
 | GitVerse | Private snapshot mirror plus existing cloud CI | Recent write rejected; new dispatch and quotas not verified |

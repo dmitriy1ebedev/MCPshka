@@ -11,7 +11,7 @@ with the current writer lease.
 - `artifact_upload_chunk`: `id`, confirmed `offset`, canonical `data_base64`, new retry key per distinct chunk.
 - `artifact_upload_status`: `id`; returns the confirmed offset and lifecycle.
 - `artifact_upload_finish`: `id`, retry key; verifies the complete SHA-256 and returns the inbox path.
-- `artifact_upload_cancel`: `id`, retry key; deletes only an incomplete owned blob.
+- `admin action=artifact_upload_cancel`: `id`, retry key; deletes only an incomplete owned blob.
 
 Limits: 16 MiB/file, 24 KiB decoded/chunk, 64 MiB reserved inbox bytes, 32 blob files.
 Incomplete entries expire after 24 hours; expiry stops writes without deleting user data.

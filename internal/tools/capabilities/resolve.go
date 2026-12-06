@@ -39,8 +39,7 @@ type Deps struct {
 var Aliases = map[string]string{
 	"lane": "lane router wifi devices engines dns лэйн роутер устройства сеть вайфай",
 
-	"executor_admin_stale_preview":   "executor stale orphan abandoned permit preview старые брошенные permit предпросмотр",
-	"executor_admin_stale_reconcile": "executor stale orphan abandoned permit reconcile закрыть брошенные permit сверка",
+	"executor_admin_stale_preview": "executor stale orphan abandoned permit preview старые брошенные permit предпросмотр",
 
 	"self_heal_status":       "self healing repair status самолечение самовосстановление контейнеров история ремонтов лимиты",
 	"fs_find":                "find files search files найти файл поиск файлов",
@@ -65,8 +64,8 @@ var Aliases = map[string]string{
 	"mission_status":         "mission progress phase heartbeat blockers independent work status наблюдаемость блокировок прогресс миссии",
 	"agent_task":             "delegate agent codex claude поручить задачу другому агенту",
 	"agent_task_cancel":      "cancel stop agent task отменить остановить задачу агента",
-	"cloud_agent_task":       "launch cloud codex immutable snapshot задача облачного агента",
-	"cloud_agent_poll":       "poll cloud task provider status опрос облачного агента",
+	"admin":                  "backup state executor stale orphan abandoned permit reconcile",
+	"cloud_task":             "launch cloud codex immutable snapshot задача облачного агента poll cloud task provider status опрос облачного агента",
 	"project_repo_preview":   "create move adopt project repository /root/repos chown root-owned создать перенести проект в repos отдать права",
 	"project_repo_adopt":     "create move adopt project repository /root/repos chown root-owned создать перенести проект в repos отдать права",
 	"diag_release_apply":     "install update DIAG release diag diagd обновить установить диаг",

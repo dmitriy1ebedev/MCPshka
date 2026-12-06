@@ -24,11 +24,11 @@ Linux root password, or enable a generic root shell.
 
 ### First scope: Home Assistant automation management
 
-`root_task_prepare` calculates the current production/staged hashes.
-`root_task_authorize` consumes one Apple Passwords verification code and
+`admin action=root_task_prepare` calculates the current production/staged hashes.
+`admin action=root_task_authorize` consumes one Apple Passwords verification code and
 creates the time-limited task authorization.
 `root_task_execute` supports `apply`, `rollback` or `close` with **no**
-subsequent TOTP code. `root_task_status` checks progress without consuming it.
+subsequent TOTP code. `admin action=root_task_status` checks progress without consuming it.
 
 The initial implementation supports ONLY
 `/opt/homeassistant/config/automations.yaml`, using staged content already
@@ -73,13 +73,13 @@ Verify that device clock is synchronized before using TOTP.
 
 ## Task flow
 
-1. User asks for a defined operation. The assistant uses `root_task_prepare`
+1. User asks for a defined operation. The assistant uses `admin action=root_task_prepare`
    and explains the affected resources, reviewed change and expected result.
-2. Prefer `root_task_begin_passkey`: the owner opens the task-specific HTTPS
+2. Prefer `admin action=root_task_begin_passkey`: the owner opens the task-specific HTTPS
    page and confirms with a passkey requiring user verification. The broker
    verifies the assertion and automatically applies the exact approved bytes;
    no additional chat message or execution command is needed.
-3. TOTP remains an alternative through `root_task_authorize`. A six-digit
+3. TOTP remains an alternative through `admin action=root_task_authorize`. A six-digit
    code can be retained in chat history; never send the enrollment seed.
    Subsequent allowed task actions do not consume another code.
 4. Inspect the durable result and actual configuration, then close the task.

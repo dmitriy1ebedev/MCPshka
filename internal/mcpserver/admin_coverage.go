@@ -53,7 +53,7 @@ func (r *toolRegistry) coverage(ctx context.Context, in AdminCoverageInput) (Adm
 	}
 	if c, ok := r.contractFor(name); ok && c.Irreversible {
 		out.Needs, out.Covered = "approval_grant", false
-		out.Action = "irreversible: a Face ID session does not cover it; call mutation_approval_request with the exact payload, let the owner grant it, then pass contract_approval_token"
+		out.Action = "irreversible: a Face ID session does not cover it; call admin action=mutation_approval_request with the exact payload, let the owner grant it, then pass contract_approval_token"
 		return out, nil
 	}
 	raw, _ := json.Marshal(t.InputSchema)

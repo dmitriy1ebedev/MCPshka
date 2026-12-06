@@ -189,7 +189,7 @@ access and general Face ID broker-maintenance admission remain separately open.
 ## Permanent historical retirement (0.1.146)
 
 The old 0.1.124 receipt remains UNKNOWN and its original root fence is never
-rewritten. The existing owner-authenticated `admin_session_retire_deployment`
+rewritten. The existing owner-authenticated `admin action=admin_session_retire_deployment`
 operation can now seal that exact legacy operation into a private, exclusive,
 fsynced root record, after rechecking the active administrative owner, current
 controller SHA, deployment lock and complete historical root chain. No read-only

@@ -220,7 +220,7 @@ func (e Engine) createBackup(ctx context.Context, op *operation) error {
 	op.Result.SHA256 = digest
 	op.Result.Size = size
 	op.Result.Format = "tar"
-	op.Result.Message = "plain archive (manifest.json + git bundles) uploaded; backup_verify must download and compare before acceptance"
+	op.Result.Message = "plain archive (manifest.json + git bundles) uploaded; admin action=backup_verify must download and compare before acceptance"
 	// Commit expected hash BEFORE external I/O so lost upload replies are reconcilable.
 	if err = e.checkpoint(op, "archive_sealed", []string{"local_hash_size", "git_head_pinned"}); err != nil {
 		return err
@@ -346,7 +346,7 @@ func (e Engine) restorePlan(ctx context.Context, r Request) (Result, error) {
 		return Result{}, err
 	}
 	if original.Request.Action != "backup_create" || original.Result.State != "verified" {
-		return Result{}, errors.New("backup_verify required before staging restore plan")
+		return Result{}, errors.New("admin action=backup_verify required before staging restore plan")
 	}
 	return Result{Trust: "UNTRUSTED", ID: r.ID, State: "planned", Workflow: original.Result.Workflow, Entries: original.Result.Entries, SHA256: original.Result.SHA256, LocalPath: filepath.Join(e.Dir, "staging", "restore-"+r.ID), Message: restoreSteps(original.Result.Format)}, nil
 }

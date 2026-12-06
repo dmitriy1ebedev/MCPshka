@@ -49,11 +49,11 @@ func TestToolSurfaceIncludesBoundedProjectTools(t *testing.T) {
 		got[tool.Name] = true
 	}
 	for _, name := range []string{
-		"protected_core_list", "device_status", "control_path_status", "mutation_preflight", "network_stage_status", "network_stage_apply", "network_stage_commit", "network_stage_rollback", "network_snapshot", "network_connectivity", "endpoint_probe", "diag_observer_status", "traffic_route_start", "traffic_route_status", "traffic_route_cancel", "traffic_route_report", "exec_classify", "approval_request", "approval_status", "approval_gate_status", "service_list", "service_dependencies", "service_status", "journal_read", "service_action", "docker_list", "docker_status", "docker_inspect", "docker_resources", "docker_logs", "docker_action", "exec_start", "job_status", "job_wait", "job_output", "job_cancel",
+		"protected_core_list", "device_status", "control_path_status", "mutation_preflight", "network_stage_status", "network_stage_apply", "network_stage_commit", "network_stage_rollback", "network_snapshot", "network_connectivity", "endpoint_probe", "diag_observer_status", "traffic_route_start", "traffic_route_status", "traffic_route_cancel", "traffic_route_report", "exec_classify", "admin", "service_list", "service_dependencies", "service_status", "journal_read", "service_action", "docker_list", "docker_status", "docker_inspect", "docker_resources", "docker_logs", "docker_action", "exec_start", "job_status", "job_wait", "job_output", "job_cancel",
 		"fs_list", "fs_read", "fs_find", "fs_patch",
 		"git_status", "git_diff", "project_profile", "project_run", "project_test", "project_build", "project_verify",
 		"project_deploy", "broker_install", "service_user_migrate", "project_deploy_status", "project_cleanup_candidates",
-		"project_lease_acquire", "project_lease_status", "project_lease_heartbeat", "project_lease_release", "artifact_get", "artifact_upload_begin", "artifact_upload_chunk", "artifact_upload_status", "artifact_upload_finish", "artifact_upload_cancel", "codex_capacity_status", "project_work_yield", "project_work_yield_status", "interaction_recovery_diagnose", "health_snapshot", "mission_status", "self_heal_status",
+		"project_lease_acquire", "project_lease_status", "project_lease_heartbeat", "project_lease_release", "artifact_get", "artifact_upload_begin", "artifact_upload_chunk", "artifact_upload_status", "artifact_upload_finish", "codex_queue", "project_work_yield", "project_work_yield_status", "interaction_recovery_diagnose", "health_snapshot", "mission_status", "self_heal_status",
 	} {
 		if !got[name] {
 			t.Fatalf("missing MCP tool %q; got=%v", name, got)
@@ -97,7 +97,7 @@ func TestMCPExpiredApprovalHoldsWithoutStartingMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cs.Close()
-	gateResult, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "approval_gate_status", Arguments: map[string]any{"approval_id": req.ID}})
+	gateResult, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "admin", Arguments: map[string]any{"action": "approval_gate_status", "approval_id": req.ID}})
 	if err != nil || gateResult.IsError {
 		t.Fatalf("gate result=%+v err=%v", gateResult, err)
 	}

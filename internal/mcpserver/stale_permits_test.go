@@ -23,7 +23,7 @@ func TestStalePermitToolsExposeReadOnlyPreviewAndMutationContract(t *testing.T) 
 	if !ok || contract.Validate() != nil || contract.Probe != "executor_admin_stale_preview" || contract.Key != "idempotency_key" || !contract.ReplayPending {
 		t.Fatal("missing mutation contract")
 	}
-	for _, name := range []string{"executor_admin_stale_preview", "executor_admin_stale_reconcile"} {
+	for _, name := range []string{"executor_admin_stale_preview", "admin"} {
 		if toolAliasesRU[name] == "" || capabilityAliases[name] == "" {
 			t.Fatal("missing aliases", name)
 		}

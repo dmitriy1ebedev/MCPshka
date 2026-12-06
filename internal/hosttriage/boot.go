@@ -37,7 +37,7 @@ func bootProblems(view hostboot.Boot) (problems []TriageProblem, looping map[str
 		}
 		if recipe := hostboot.RecipeForUnit(loop.Unit); recipe != "" {
 			p.Action = &TriageAction{Tool: "systemd_recovery", Args: map[string]any{"action": "apply", "recipe": recipe}, Approval: "face_id"}
-			p.Note = "Use an active Face ID admin_session_id and an idempotency_key. Check systemd_recovery_status before persisting."
+			p.Note = "Use an active Face ID admin_session_id and an idempotency_key. Check admin action=systemd_recovery_status before persisting."
 		}
 		problems = append(problems, p)
 	}

@@ -282,7 +282,7 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	if irreversible && token == "" {
 		prior, e := r.store.Lookup(ledgerKey)
 		if e != nil || prior.State != idempotency.Completed || prior.Operation != operation {
-			return nil, nil, errors.New("APPROVAL_REQUIRED: create mutation_approval_request and obtain a local administrative grant")
+			return nil, nil, errors.New("APPROVAL_REQUIRED: call admin action=mutation_approval_request and obtain a local administrative grant")
 		}
 	}
 	defer r.inflight.claim(ledgerKey)()

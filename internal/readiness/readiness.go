@@ -100,7 +100,7 @@ var capabilityContracts = []struct {
 	{"backup_", capabilityContract{privilege: "root_broker", required: []string{"broker"}}},
 	{"state_", capabilityContract{privilege: "root_broker", required: []string{"broker"}}},
 	{"approved_task", capabilityContract{privilege: "face_id", directories: []string{"/var/lib/mcpshka-executor/approved"}, limits: "one run per Face ID; MemoryMax=512M TasksMax=128; no shell", recovery: "admin action=status", required: []string{"broker"}}},
-	{"root_task", capabilityContract{privilege: "face_id", recovery: "root_task_status", required: []string{"broker"}}},
+	{"root_task", capabilityContract{privilege: "face_id", recovery: "admin action=root_task_status", required: []string{"broker"}}},
 	{"admin_session", capabilityContract{privilege: "face_id", required: []string{"broker"}}},
 	{"mission_", capabilityContract{privilege: "service_uid", required: []string{"mission"}}},
 	{"roadmap_run", capabilityContract{privilege: "face_id", recovery: "roadmap_run_status", required: []string{"jobs_workflow"}, optional: []string{"providers", "resources"}}},

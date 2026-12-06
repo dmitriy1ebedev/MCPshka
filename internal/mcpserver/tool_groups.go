@@ -16,11 +16,10 @@ func (r *toolRegistry) registerToolGroups() {
 	for name, group := range toolgroup.Groups {
 		actions := map[string]*mcp.Tool{}
 		for child, tool := range r.catalog {
-			action, ok := strings.CutPrefix(child, group.Prefix)
-			if !ok {
+			if toolgroup.Retired[child] != name {
 				continue
 			}
-			actions[action] = tool
+			actions[strings.TrimPrefix(child, group.Prefix)] = tool
 			r.groupChildren[child] = tool
 			delete(r.catalog, child)
 			r.server.RemoveTools(child)
