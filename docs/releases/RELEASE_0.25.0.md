@@ -7,3 +7,5 @@
 - docs/audit/CORE_BENCH.md — замер Core (DC 6 вызовов/20 с, MCPshka 0.24.1 5/12 с).
 
 Наработки Codex (bbce19e2, 3f1688ba) и фикс MCP-335 собраны в один выпуск — Claude Code.
+
+Известное: вливание 122e0fc7 застряло (MCP-338, integration_recover > 30 с после прерванного worker) — выпуск повторён новым коммитом.
