@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 
 	"mcpshka/internal/evidence"
 	"mcpshka/internal/executor"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
@@ -29,7 +31,7 @@ type pipelineTestRuntime struct {
 
 func (*pipelineTestRuntime) Name() string { return workbenchruntime.New(nil).Name() }
 func (*pipelineTestRuntime) Match(command string, args []string, root string) bool {
-	return command == workbenchruntime.StageCommand
+	return filepath.IsAbs(command) && command == workbenchruntime.StageCommand && len(args) == 4 && args[0] == policy.SealedStageFlag
 }
 func (*pipelineTestRuntime) Plan(id, command string, args []string, root string, opts jobs.StartOptions) (json.RawMessage, error) {
 	return json.RawMessage(`{"fixture":true}`), nil
@@ -272,5 +274,20 @@ func TestPipelineIgnoresUntrackedWork(t *testing.T) {
 	}
 	if _, err := Advance(ctx, d, Input{Path: root, Stages: []string{"prepare"}}); err == nil || !strings.Contains(err.Error(), "committed clean HEAD") {
 		t.Fatal("tracked change must block", err)
+	}
+}
+
+func TestPipelineMissingWorkerRefusesWithoutClaim(t *testing.T) {
+	d, r, root := pipelineFixture(t)
+	d.Manager.SetExternalRuntime(nil)
+	in := Input{Path: root, Stages: []string{"build"}}
+	_, err := Advance(context.Background(), d, in)
+	var refused *failure.Error
+	if !errors.As(err, &refused) || refused.Code != "PIPELINE_WORKER_UNAVAILABLE" {
+		t.Fatalf("missing worker: %v", err)
+	}
+	d.Manager.SetExternalRuntime(r)
+	if _, err := Advance(context.Background(), d, in); err != nil || r.starts != 1 {
+		t.Fatalf("retry: starts=%d, %v", r.starts, err)
 	}
 }

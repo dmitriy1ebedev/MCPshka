@@ -31,7 +31,12 @@ import (
 	"mcpshka/internal/repopath"
 )
 
-const StageCommand = "mcpshka-project-stage"
+const StageCommand = policy.SealedStageCommand
+
+func StageArgs(stage, digest, head string) []string {
+	return []string{policy.SealedStageFlag, stage, digest, head}
+}
+
 const WorkflowCommand = "mcpshka-project-workflow"
 
 const runtimeName = "mcpshka-workbench/v1"
@@ -141,6 +146,12 @@ func sealedSnapshotRepository(ctx context.Context, root string) (string, error) 
 // DIAG profile keeps its legacy Make snapshot (nil argv); a registered or
 // repository profile seals the whole tree with its own argv.
 func (r *Runtime) sealedArgv(command string, args []string, root string) ([]string, bool) {
+	if command == StageCommand {
+		if len(args) != 4 || args[0] != policy.SealedStageFlag {
+			return nil, false
+		}
+		args = args[1:]
+	}
 	if command == StageCommand || command == WorkflowCommand {
 		if len(args) != 3 || !sealedProjectRoot(root) || r.resolve == nil {
 			return nil, false
@@ -329,6 +340,9 @@ func (r *Runtime) Plan(id, command string, args []string, root string, opts jobs
 		return nil, failure.Rejected("LEGACY_WORKTREE_UNSUPPORTED", "workbenchruntime.Plan", "linked source requires a registered tree-test profile", nil)
 	}
 	if command == StageCommand || command == WorkflowCommand {
+		if command == StageCommand {
+			args = args[1:]
+		}
 		if b.Commit != args[2] {
 			return nil, errors.New("pipeline HEAD changed during admission")
 		}

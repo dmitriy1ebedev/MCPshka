@@ -19,6 +19,7 @@ import (
 	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/evidence"
 	"mcpshka/internal/executor"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/pipelineartifact"
@@ -131,7 +132,9 @@ func Advance(ctx context.Context, d Dependencies, in Input) (Result, error) {
 		return out, err
 	}
 	if d.Manager.ExternalRuntimeName() != workbenchruntime.New(d.Manager.Policy()).Name() {
-		return out, errors.New("sealed executor backend unavailable: HOLD")
+		err := failure.RejectedAs(failure.Disconnected, "PIPELINE_WORKER_UNAVAILABLE", "pipeline.Advance", "sealed Workbench runtime is unavailable", nil)
+		err.NextSafeAction = failure.Action{Tool: "project_profile", Arguments: map[string]any{"path": root}}
+		return out, err
 	}
 	for _, stage := range stages {
 		w := resolved.Profile.Workflows[stage]
@@ -174,7 +177,8 @@ func Advance(ctx context.Context, d Dependencies, in Input) (Result, error) {
 			opts := d.Options(plan, 0, 0)
 			opts.LowPriority = true
 			opts.HolderToken = in.LeaseToken
-			job, e := d.Manager.StartWithOptions(workbenchruntime.StageCommand, []string{stage, digest, head}, root, opts)
+			opts.RequireExternal = true
+			job, e := d.Manager.StartWithOptions(workbenchruntime.StageCommand, workbenchruntime.StageArgs(stage, digest, head), root, opts)
 			if e != nil && jobs.IsLaunchRejected(e) {
 				// Nothing started (policy, headroom, fork/exec): drop the claim
 				// so the next call is a clean attempt instead of a STARTING HOLD.

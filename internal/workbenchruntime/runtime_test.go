@@ -407,7 +407,7 @@ func TestMCP232SealedWorktreeAdmitsOnlyVerifiedGitLinks(t *testing.T) {
 	if !r.Match(WorkflowCommand, workflowArgs, root) {
 		t.Fatal("registered workflow failed sealed admission")
 	}
-	if filepath.Dir(root) == "/root/repos/wt" && r.Match(StageCommand, workflowArgs, root) {
+	if filepath.Dir(root) == "/root/repos/wt" && r.Match(StageCommand, StageArgs(workflowArgs[0], workflowArgs[1], workflowArgs[2]), root) {
 		t.Fatal("pipeline stage unexpectedly expanded to nested worktrees")
 	}
 	if args := b.recipeArgs("prepare-recipe"); args[2] != repo || args[3] != b.Commit {
