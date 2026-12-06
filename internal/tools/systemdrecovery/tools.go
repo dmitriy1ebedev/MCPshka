@@ -51,7 +51,7 @@ func Register(add func(tooldef.Def)) {
 		}
 		ctx, cancel := context.WithTimeout(ctx, 32*time.Second)
 		defer cancel()
-		out, err := brokerclient.Run(ctx, "admin-session", "systemd-recovery", in.AdminSessionID, authn.ClientOwner(ctx), in.Action, in.Recipe)
+		out, err := brokerclient.Run(ctx, "admin-session", "systemd-recovery", in.AdminSessionID, authn.AdminOwner(ctx), in.Action, in.Recipe)
 		if detail := failure.Details(err); detail != nil && detail.Hold && !detail.NoEffect {
 			detail.NextSafeAction = failure.Action{Tool: "admin", Arguments: map[string]any{"action": "systemd_recovery_status", "recipe": in.Recipe}}
 		}

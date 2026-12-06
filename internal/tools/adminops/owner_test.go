@@ -21,3 +21,20 @@ func TestOwnerRefusalLeadsToConnectedChat(t *testing.T) {
 		t.Fatal(id, err)
 	}
 }
+
+func TestOwnerSharesWindowAcrossVerifiedClients(t *testing.T) {
+	for _, id := range []authn.Identity{
+		{ID: "openai-tunnel", Source: "registry"},
+		{ID: "openai-tunnel", Source: "oauth", OAuthClientID: "claude"},
+		{ID: "openai-tunnel", Source: "oauth", OAuthClientID: "codex"},
+		{ID: "different-owner", Source: "oauth", OAuthClientID: "claude"},
+	} {
+		ctx := authn.WithIdentity(context.Background(), id)
+		if owner, err := Owner(ctx); err != nil || owner != id.ID {
+			t.Fatalf("client %q: owner=%q err=%v", id.OAuthClientID, owner, err)
+		}
+		if id.Source == "oauth" && authn.Principal(ctx) == id.ID {
+			t.Fatal("client-bound principal lost")
+		}
+	}
+}
