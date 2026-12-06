@@ -44,7 +44,7 @@ func New(name string, description string, actions map[string]*mcp.Tool, call fun
 		if choice.Properties == nil {
 			choice.Properties = map[string]*jsonschema.Schema{}
 		}
-		if choice.Properties["action"] != nil {
+		if choice.Properties["action"] != nil && child.Name != "release_apply" {
 			panic("group action conflicts with input field: " + child.Name)
 		}
 		choice.Properties["action"] = &jsonschema.Schema{Type: "string", Enum: []any{action}}
@@ -75,7 +75,9 @@ func Operation(name string, in map[string]any, actions map[string]*mcp.Tool) (st
 		return "", nil, fmt.Errorf("unknown %s action %q; choose an action from tool_resolve", name, action)
 	}
 	args := maps.Clone(in)
-	delete(args, "action")
+	if child.Name != "release_apply" {
+		delete(args, "action")
+	}
 	return child.Name, args, nil
 }
 

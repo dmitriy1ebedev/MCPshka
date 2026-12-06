@@ -24,7 +24,7 @@ import (
 const maxCatalogTools = 40 // 0.16.0: busiest tools from the lifetime ledger plus discovery.
 
 // dispatchers carry the contracts of the tools they call.
-var dispatchers = map[string]bool{"integration_ship": true, "tool_invoke": true}
+var dispatchers = map[string]bool{"integration_ship": true, "ship": true, "tool_invoke": true}
 
 // TestToolCatalogLint is the standing tool audit: every "next step" MCPshka
 // hands an AI (failure next_safe_action, host_triage actions, JSON hints in
@@ -72,7 +72,9 @@ func TestToolCatalogLint(t *testing.T) {
 			t.Errorf("retired %s points to unregistered %s", old, to)
 		}
 	}
-	operation := func(name string) bool { return known(name) || toolgroup.Groups[toolgroup.Retired[name]].Prefix != "" }
+	operation := func(name string) bool {
+		return known(name) || toolgroup.Retired[name] == "ship" || toolgroup.Groups[toolgroup.Retired[name]].Prefix != ""
+	}
 	for name, ct := range toolcontract.Contracts {
 		if !operation(name) {
 			t.Errorf("contract for unregistered tool %s", name)

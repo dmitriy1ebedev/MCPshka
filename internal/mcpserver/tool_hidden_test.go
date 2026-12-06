@@ -73,3 +73,27 @@ func TestIntegrationShipCallableByName(t *testing.T) {
 		t.Fatalf("integration_ship is not callable by name: %s", text)
 	}
 }
+
+func TestShipUsesDurableRelease(t *testing.T) {
+	oldVersion, oldUnit, oldRoot := releaseInstalledVersion, releaseUnitOutput, releaseRootStatus
+	t.Cleanup(func() { releaseInstalledVersion, releaseUnitOutput, releaseRootStatus = oldVersion, oldUnit, oldRoot })
+	releaseInstalledVersion = func(context.Context) string { return "0.12.8" }
+	releaseUnitOutput = func(context.Context, ...string) ([]byte, error) { return []byte("inactive\n"), nil }
+	releaseRootStatus = func(context.Context, string) ([]byte, error) { return []byte("{\"state\":\"NOT_STARTED\"}"), nil }
+	c := catalogClient(t, nil)
+	for _, tool := range catalogTools(t, c) {
+		if tool.Name == "release_apply_status" || tool.Name == "integration_status" {
+			t.Fatalf("compatibility operation leaked to the default catalog: %s", tool.Name)
+		}
+	}
+	result, err := c.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "ship", Arguments: map[string]any{"action": "status", "version": "0.999.99999"},
+	})
+	if err != nil || result.IsError {
+		t.Fatalf("observe release: %+v %v", result, err)
+	}
+	body, _ := json.Marshal(result)
+	if !strings.Contains(string(body), "0.999.99999") {
+		t.Fatalf("release status missing: %s", body)
+	}
+}

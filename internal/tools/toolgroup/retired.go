@@ -21,7 +21,8 @@ var Groups = map[string]struct {
 
 // Retired translates names still present in cached clients.
 var Retired = map[string]string{
-	"fs_read_many": "fs_read", "idempotency_status": "mutation_probe",
+	"release_apply_status": "ship",
+	"fs_read_many":         "fs_read", "idempotency_status": "mutation_probe",
 	"knowledge_read": "memory_recall", "project_detect": "project_context",
 	"storage_oauth_app_set": "storage_connect", "storage_auth_accept": "storage_connect", "storage_rename": "storage_move",
 	"codex_queue_plan_preview": "codex_queue", "codex_queue_status": "codex_queue", "codex_queue_pending": "codex_queue",
@@ -85,6 +86,8 @@ func RetiredError(name string) error {
 	if replacement := Retired[name]; replacement != "" {
 		if prefix := Groups[replacement].Prefix; prefix != "" {
 			replacement += " action=" + strings.TrimPrefix(name, prefix)
+		} else if name == "release_apply_status" {
+			replacement += " action=status"
 		}
 		return fmt.Errorf("%s удалён, используйте %s", name, replacement)
 	}
