@@ -336,3 +336,38 @@ func TestProjectContextAcceptsClaudeCachedOutputSchema(t *testing.T) {
 		t.Fatalf("old client rejects project_context: %v", err)
 	}
 }
+
+func TestHostCapabilities(t *testing.T) {
+	s := newStandWithPolicy(t, func(m *jobs.Manager) http.Handler {
+		return mcpserver.HTTPHandler(m, bearer)
+	}, policy.Default())
+	cs := s.connect()
+	defer cs.Close()
+	var got map[string]any
+	if _, err := call(t, cs, "host_capabilities", map[string]any{}, &got); err != "" {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"os", "arch", "init"} {
+		if value, _ := got[name].(string); value == "" {
+			t.Errorf("missing %s: %v", name, got)
+		}
+	}
+	for _, name := range []string{"memory_total_kb", "memory_available_kb", "disk_total_bytes", "disk_free_bytes"} {
+		if _, ok := got[name].(float64); !ok {
+			t.Errorf("missing %s: %v", name, got)
+		}
+	}
+	versions, _ := got["versions"].(map[string]any)
+	for _, name := range []string{"go", "python", "git", "docker"} {
+		if value, _ := versions[name].(string); value == "" {
+			t.Errorf("missing version for %s: %v", name, versions)
+		}
+	}
+	if got["default_profile"] != "operator" || len(got["allowed_workdirs"].([]any)) != 1 ||
+		len(got["denied_commands"].([]any)) == 0 {
+		t.Fatalf("unexpected policy: %v", got)
+	}
+	if classes, _ := json.Marshal(got["allowed_command_classes"]); string(classes) != `["read_only","mutating"]` {
+		t.Fatalf("unexpected command classes: %s", classes)
+	}
+}
