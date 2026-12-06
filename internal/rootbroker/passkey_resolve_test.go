@@ -43,7 +43,14 @@ func TestPasskeyResolveShortAndLatestLinks(t *testing.T) {
 	if got, err := passkeyResolve(dir, "latest", now); err != nil || got.TaskID != newer {
 		t.Fatalf("latest: %+v %v", got, err)
 	}
-	for _, bad := range []string{stale[:8], cancelled[:8], "abc", "AAAAAAAA", "../../etc", "eeeeeeee"} {
+	// MCP-342: a stale, cancelled or unknown link opens the current request,
+	// marked replaced; malformed ones still fail.
+	for _, old := range []string{stale[:8], cancelled[:8], "eeeeeeee"} {
+		if got, err := passkeyResolve(dir, old, now); err != nil || got.TaskID != newer || !got.Replaced {
+			t.Fatalf("%q: %+v %v", old, got, err)
+		}
+	}
+	for _, bad := range []string{"abc", "AAAAAAAA", "../../etc"} {
 		if got, err := passkeyResolve(dir, bad, now); err == nil {
 			t.Fatalf("%q resolved to %+v", bad, got)
 		}
