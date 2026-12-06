@@ -8,6 +8,7 @@ import (
 	"mcpshka/internal/failure"
 	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/integrationqueue"
+	"mcpshka/internal/jobretention"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/knowledgeops"
 	"mcpshka/internal/mission"
@@ -64,7 +65,7 @@ func newWorkflowCoordinator(manager *jobs.Manager) *workflowCoordinator {
 	manager.SetHolderGuard(c.HolderGuard)
 	manager.SetPrincipalHolder(c.leases.JobHolder(c.pipelines.Guard))
 	manager.SetHolderKeepalive(c.HolderKeepalive)
-	manager.SetReapReferences(c.leases.ReferencedJobs)
+	manager.SetReapReferences(jobretention.References(manager.Database(), c.leases.ReferencedJobs))
 	return c
 }
 

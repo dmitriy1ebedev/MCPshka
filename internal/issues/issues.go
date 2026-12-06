@@ -134,6 +134,9 @@ func (s *Store) load() (map[string]*Issue, error) {
 	}
 	out := make(map[string]*Issue, len(f.Issues))
 	for _, i := range f.Issues {
+		if i == nil {
+			return nil, errors.New("issue registry has an empty record")
+		}
 		out[i.ID] = i
 	}
 	return out, nil

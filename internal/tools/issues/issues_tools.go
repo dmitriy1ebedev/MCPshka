@@ -55,7 +55,7 @@ type Service struct {
 }
 
 func New(d Deps) *Service {
-	return &Service{StatePath: "/var/lib/mcpshka/issues/issues.json", OwnerPath: "/var/lib/mcpshka/issues/owners", deps: d}
+	return &Service{StatePath: issues.DefaultPath, OwnerPath: "/var/lib/mcpshka/issues/owners", deps: d}
 }
 
 // SetSnapshot installs the fact gatherer once the tool registry exists.
@@ -114,11 +114,16 @@ func (svc *Service) VerifyEvidence(i issues.Issue, evidence string, fromOwnerPag
 			return errors.New("jobs unavailable")
 		}
 		j, err := svc.Manager.Get(id)
+		state, exitCode := j.State, j.ExitCode
 		if err != nil {
-			return errors.New("job " + id + " not found")
+			receipt, err := svc.Manager.JobReceipt(id)
+			if err != nil {
+				return errors.New("job " + id + " not found")
+			}
+			state, exitCode = receipt.State, receipt.ExitCode
 		}
-		if j.State != jobs.Done || j.ExitCode == nil || *j.ExitCode != 0 {
-			return errors.New("job " + id + " is " + string(j.State) + ", not a passing run")
+		if state != jobs.Done || exitCode == nil || *exitCode != 0 {
+			return errors.New("job " + id + " is " + string(state) + ", not a passing run")
 		}
 		return nil
 	case "release":
