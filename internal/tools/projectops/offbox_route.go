@@ -21,6 +21,8 @@ func cardTest(ctx context.Context, in ProjectTestInput) bool {
 		repopath.Worktree(in.Path) == "/root/repos/mcpshka"
 }
 
+const wakeWorkdir = "/root/repos"
+
 // wireOffbox: sites are woken by forge_ci mode=runner jobs; rj- ids are
 // served through the job tools.
 func WireOffbox(m *jobs.Manager) {
@@ -35,7 +37,11 @@ func WireOffbox(m *jobs.Manager) {
 		if err != nil {
 			return "", err
 		}
-		s, err := m.StartWithOptions(forgeci.Command, args, forgeci.Root, opts)
+		// The wake only calls a forge API. Run from /root/repos, not the
+		// project: an interactive lease on mcpshka (the very project_test
+		// asking for a runner) refused every site with "interactive or legacy
+		// project lease held" and every off-box test fell back to H96 (06.12).
+		s, err := m.StartWithOptions(forgeci.Command, args, wakeWorkdir, opts)
 		return s.ID, err
 	}, m)
 	offbox.Default.Resume(m)
