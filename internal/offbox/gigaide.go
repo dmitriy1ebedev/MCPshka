@@ -26,7 +26,9 @@ func (d *Driver) requestGigaIDE(ctx context.Context, j runnerhub.Job) bool {
 	}
 	// A sleeping workspace answers 404 on its own address; the push must open
 	// the page that starts it (GitVerse → GigaIDE), when the owner set one.
-	open := workspace
+	// Without a start page the push leads to MCPshka's connections page, not
+	// to the 404 of the sleeping workspace (06.12 owner screenshot).
+	open := "/connections"
 	if start, err := url.Parse(os.Getenv("MCPSHKA_GIGAIDE_START_URL")); err == nil && start.Scheme == "https" && start.Hostname() != "" && start.User == nil {
 		open = start.String()
 	}
