@@ -18,43 +18,48 @@ import (
 // (forge_ci mode=runner). Without it only live runners take tests off H96.
 var Default = New(runnerhub.Default, nil)
 
-// Route sends a targeted Go test of the working tree root to a runner off
-// H96 (GitHub, GitVerse, MosHub, GigaIDE; H96 last). ok=false: no off-box
-// route right now, the caller runs it on H96 as before.
-func (d *Driver) Route(ctx context.Context, root string, packages []string, timeout int, snapshot func(context.Context, string) (string, error), local func() (jobs.Snapshot, error)) (s jobs.Snapshot, reason string, ok bool) {
+// Route sends eligible targeted tests to off-box runners. An empty ID and
+// nil error means the checkout is outside the configured routing scope.
+func (d *Driver) Route(ctx context.Context, root string, packages []string, timeout int, pin func(context.Context, string) (string, error), local Local) (jobs.Snapshot, error) {
 	if testing.Testing() && d == Default { // unit tests never queue into production
-		return s, "", false
+		return jobs.Snapshot{}, nil
 	}
 	repo := root
 	if r := repopath.Worktree(root); r != "" {
 		repo = r
 	}
 	if filepath.Dir(repo) != "/root/repos" {
-		return s, "", false
+		return jobs.Snapshot{}, nil
 	}
 	job, err := runnerhub.Plan(repo, strings.Repeat("0", 40), "go-test", packages, timeout)
-	if err != nil || d.Wake == nil && d.Hub.Fit(job.Needs) != "" {
-		return s, "", false
+	if err != nil {
+		return jobs.Snapshot{}, fmt.Errorf("off-box test plan: %w", err)
+	}
+	if d.Wake == nil {
+		if why := d.Hub.Fit(job.Needs); why != "" && local == nil {
+			return jobs.Snapshot{}, fmt.Errorf("off-box runner unavailable: %s", why)
+		}
 	}
 	sctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	commit, err := snapshot(sctx, root)
+	commit, err := pin(sctx, root)
 	if err != nil {
-		return s, "", false
+		return jobs.Snapshot{}, fmt.Errorf("off-box snapshot: %w", err)
 	}
-	job.Commit, job.Workdir, job.ID = commit, root, runnerhub.NewJobID()
-	if d.Hub.Archive(sctx, job) != nil {
-		return s, "", false
+	job.Commit, job.Workdir, job.ID, job.OffboxOnly = commit, root, runnerhub.NewJobID(), local == nil
+	if err := d.Hub.Archive(sctx, job); err != nil {
+		return jobs.Snapshot{}, fmt.Errorf("off-box archive: %w", err)
 	}
-	if job, err = d.Hub.Enqueue(job); err != nil {
-		return s, "", false
+	job, err = d.Hub.Enqueue(job)
+	if err != nil {
+		return jobs.Snapshot{}, fmt.Errorf("off-box queue: %w", err)
 	}
-	go d.Drive(context.Background(), job.ID, func() (string, error) {
-		s, err := local()
-		return s.ID, err
-	})
-	s, err = View{Hub: d.Hub}.Get(job.ID)
-	return s, "; off-box: runner job " + job.ID + " on snapshot " + commit[:12] + " (live runner or woken CI site/GigaIDE; H96 only if none takes it) — job_wait/job_output take this id", err == nil
+	go d.Drive(context.Background(), job.ID, local)
+	state, err := (View{Hub: d.Hub}).Get(job.ID)
+	if err != nil {
+		return snapshot(job), nil
+	}
+	return state, nil
 }
 
 // Resume shows runner jobs through the H96 job tools and restarts drivers of

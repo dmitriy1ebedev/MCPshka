@@ -12,6 +12,7 @@ import (
 
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/runnerhub"
+	"mcpshka/internal/tools/jobtools"
 	"mcpshka/internal/webpush"
 )
 
@@ -221,5 +222,42 @@ func TestAllWakesAtCapacityFallBackImmediatelyAndShowWhy(t *testing.T) {
 	s, err := (View{Hub: d.Hub, Local: localJobs{}}).Get(j.ID)
 	if err != nil || calls != 1 || s.ID != "h96-job" || s.Queue == nil || !strings.Contains(s.Queue.Reason, "all CI wakes returned CI_CAPACITY_UNAVAILABLE") {
 		t.Fatalf("calls=%d status=%+v queue=%+v err=%v", calls, s, s.Queue, err)
+	}
+}
+
+func TestOffboxWaitShowsSiteRefusalWithoutHostFallback(t *testing.T) {
+	d, c, j := testDriver(t)
+	j.ID, j.OffboxOnly = runnerhub.NewJobID(), true
+	if _, err := d.Hub.Enqueue(j); err != nil {
+		t.Fatal(err)
+	}
+	d.Wake = func(context.Context, string) error {
+		return errors.New("dispatch refused")
+	}
+	calls := 0
+	d.step(context.Background(), j.ID, localStub(&calls))
+	jobs.SetForeign(View{Hub: d.Hub})
+	t.Cleanup(func() { jobs.SetForeign(nil) })
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	r, err := jobtools.Wait(ctx, new(jobs.Manager), j.ID, 30)
+	if err != nil || r.Status["error"] != "github: dispatch refused" || !strings.Contains(r.Stderr, "github: dispatch refused") {
+		t.Fatalf("queued refusal: result=%+v err=%v", r, err)
+	}
+	c.t = c.t.Add(d.GiveUp + time.Second)
+	d.step(context.Background(), j.ID, localStub(&calls))
+	got, err := (View{Hub: d.Hub}).Get(j.ID)
+	if err != nil || got.State != jobs.Failed || !strings.Contains(got.Error, "github: dispatch refused") || calls != 0 {
+		t.Fatalf("terminal refusal: job=%+v fallback=%d err=%v", got, calls, err)
+	}
+}
+
+func TestRouteReportsSnapshotFailure(t *testing.T) {
+	d, _, _ := testDriver(t)
+	d.Wake = func(context.Context, string) error { return nil }
+	pin := func(context.Context, string) (string, error) { return "", errors.New("checkout busy") }
+	job, err := d.Route(context.Background(), "/root/repos/demo", []string{"./internal/x"}, 60, pin, nil)
+	if job.ID != "" || err == nil || !strings.Contains(err.Error(), "off-box snapshot: checkout busy") {
+		t.Fatalf("job=%+v err=%v", job, err)
 	}
 }

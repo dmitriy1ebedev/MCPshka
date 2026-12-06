@@ -84,14 +84,17 @@ func (d *Driver) step(ctx context.Context, id string, local Local) bool {
 	case runnerhub.Done, runnerhub.Failed:
 		return true
 	case runnerhub.NoRunner:
-		if j.Fallback == "" {
+		if !j.OffboxOnly && j.Fallback == "" {
 			d.fallback(id, local)
 		}
 		return true
 	case runnerhub.Leased:
 		return false // a runner has it; a lost lease puts it back to Queued
 	}
-	if cardSiteExpired(j, now) {
+	if j.OffboxOnly {
+		local = nil
+	}
+	if !j.OffboxOnly && cardSiteExpired(j, now) {
 		if ok, _ := d.Hub.GiveUp(id, "no site claimed the card test in 90 seconds; using H96"); ok {
 			d.fallback(id, local)
 		}
@@ -128,7 +131,9 @@ func (d *Driver) step(ctx context.Context, id string, local Local) bool {
 		if now.Sub(j.Created) < d.GiveUp && (live || (d.Push != nil || local == nil) && d.requestGigaIDE(ctx, j)) {
 			return false
 		}
-		if ok, _ := d.Hub.GiveUp(id, "no off-box runner took the test in time; H96 runs it"); ok {
+		if j.OffboxOnly {
+			_, _ = d.Hub.GiveUp(id, "no off-box runner took the test in time")
+		} else if ok, _ := d.Hub.GiveUp(id, "no off-box runner took the test in time; H96 runs it"); ok {
 			d.fallback(id, local)
 		}
 		return !d.leased(id)

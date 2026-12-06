@@ -298,9 +298,19 @@ func Register(add func(tooldef.Def), d Deps) {
 					})
 					return commit, err
 				}
-				job, reason, ok := offbox.Default.Route(ctx, plan.Root, in.Packages, int(timeout), snapshot, startLocal)
-				plan.Reason += reason
-				if ok {
+				var fallback offbox.Local
+				if cardTest(ctx, in) {
+					fallback = func() (string, error) {
+						job, err := startLocal()
+						return job.ID, err
+					}
+				}
+				job, err := offbox.Default.Route(ctx, plan.Root, in.Packages, int(timeout), snapshot, fallback)
+				if err != nil {
+					return ProjectTestResult{}, failure.BeforeDispatch(err)
+				}
+				if job.ID != "" {
+					plan.Reason += "; routed off-box; use job_wait for site status"
 					return ProjectTestResult{Plan: plan, Job: job}, nil
 				}
 			}
