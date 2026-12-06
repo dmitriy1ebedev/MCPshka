@@ -262,6 +262,10 @@ func Register(add func(tooldef.Def), d Deps) {
 				}
 			}
 			plan.Args = project.GoTestNoTimeout(plan)
+			if plan.Kind == "go" {
+				// The mutable checkout can replace test inputs with the same size and mtime.
+				plan.Args = append([]string{"test", "-count=1"}, plan.Args[1:]...)
+			}
 			opts := projectjobs.Options(timeout, in.OutputLimitBytes)
 			decision := manager.Budget(plan.Command, plan.Args, plan.Root, opts.Timeout)
 			plan.Reason += "; " + decision.String()

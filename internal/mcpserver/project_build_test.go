@@ -110,7 +110,9 @@ func TestProjectTestGoUsesManagedTemporaryStorage(t *testing.T) {
 		"environment_test.go": `package fixture
 import ("os"; "path/filepath"; "testing")
 func TestEnvironment(t *testing.T) {
- if err := os.WriteFile(filepath.Join(os.TempDir(), "environment"), []byte(os.Getenv("GOMAXPROCS")+"\n"+os.TempDir()), 0600); err != nil { t.Fatal(err) }
+ input, err := os.ReadFile("fixture.txt")
+ if err != nil { t.Fatal(err) }
+ if err := os.WriteFile(filepath.Join(os.TempDir(), "environment"), []byte(os.Getenv("GOMAXPROCS")+"\n"+os.TempDir()+"\n"+string(input)), 0600); err != nil { t.Fatal(err) }
 }
 `,
 	} {
@@ -118,6 +120,22 @@ func TestEnvironment(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	fixture := filepath.Join(root, "fixture.txt")
+	stamp := time.Now().Add(-time.Hour)
+	replace := func(body string) {
+		t.Helper()
+		pending := fixture + ".new"
+		if err := os.WriteFile(pending, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(pending, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(pending, fixture); err != nil {
+			t.Fatal(err)
+		}
+	}
+	replace("old")
 	p := &policy.Policy{AllowedWorkdirs: []string{root}, DeniedCommands: map[string]struct{}{}, AllowedCommandClasses: map[policy.CommandClass]bool{policy.ClassReadOnly: true, policy.ClassMutating: true}}
 	manager, err := jobs.New(state, p)
 	if err != nil {
@@ -159,36 +177,49 @@ func TestEnvironment(t *testing.T) {
 	if err := json.Unmarshal(raw, &out); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Join(out.Plan.Args, " ") != "test -timeout=0 -p 1 -run ^TestEnvironment$ ./..." {
+	if strings.Join(out.Plan.Args, " ") != "test -count=1 -timeout=0 -p 1 -run ^TestEnvironment$ ./..." {
 		t.Fatalf("filters lost: %+v", out.Plan)
 	}
 	conflict, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "project_test", Arguments: map[string]any{"path": root, "timeout_seconds": 80, "idempotency_key": "go-test-storage", "local": true, "packages": []string{"./..."}, "run": "Other"}})
 	if err != nil || !conflict.IsError {
 		t.Fatalf("changed filters replayed: %+v %v", conflict, err)
 	}
-	for {
-		s, err := manager.Get(out.Job.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if s.State == jobs.Done {
-			break
-		}
-		if (s.State != jobs.Running && s.State != jobs.Queued) || ctx.Err() != nil {
-			stdout, _ := manager.Read(out.Job.ID, "stdout", 0, 4096)
-			stderr, _ := manager.Read(out.Job.ID, "stderr", 0, 4096)
-			t.Fatalf("Go fixture did not succeed: %+v stdout=%q stderr=%q", s, stdout.Text, stderr.Text)
-		}
-		time.Sleep(25 * time.Millisecond)
-	}
 	if out.Job.MemoryLimitBytes != 1280<<20 || out.Job.CPUQuotaPercent != 50 || out.Job.CPUTimeLimitSeconds != int64(goTestCPUTimeLimit/time.Second) {
 		t.Fatalf("light Go test limits: memory=%d cpu_quota=%d cpu_time=%d", out.Job.MemoryLimitBytes, out.Job.CPUQuotaPercent, out.Job.CPUTimeLimitSeconds)
 	}
-	tmp := filepath.Join(state, out.Job.ID, "tmp")
-	got, err := os.ReadFile(filepath.Join(tmp, "environment"))
-	if err != nil || string(got) != "1\n"+tmp {
-		t.Fatalf("unmanaged Go environment: %q %v", got, err)
+	check := func(id, want string) {
+		for {
+			s, err := manager.Get(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s.State == jobs.Done {
+				break
+			}
+			if (s.State != jobs.Running && s.State != jobs.Queued) || ctx.Err() != nil {
+				stdout, _ := manager.Read(id, "stdout", 0, 4096)
+				stderr, _ := manager.Read(id, "stderr", 0, 4096)
+				t.Fatalf("Go fixture did not succeed: %+v stdout=%q stderr=%q", s, stdout.Text, stderr.Text)
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		tmp := filepath.Join(state, id, "tmp")
+		got, err := os.ReadFile(filepath.Join(tmp, "environment"))
+		if err != nil || string(got) != "1\n"+tmp+"\n"+want {
+			t.Fatalf("unmanaged Go environment: %q %v", got, err)
+		}
 	}
+	check(out.Job.ID, "old")
+	replace("new")
+	res, err = client.CallTool(ctx, &mcp.CallToolParams{Name: "project_test", Arguments: map[string]any{"path": root, "timeout_seconds": 80, "idempotency_key": "go-test-storage-replaced", "local": true, "packages": []string{"./..."}, "run": "^TestEnvironment$"}})
+	if err != nil || res.IsError {
+		t.Fatalf("project_test after replacement: %+v %v", res, err)
+	}
+	raw, _ = json.Marshal(res.StructuredContent)
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	check(out.Job.ID, "new")
 }
 
 func TestProjectTestRejectsUnsafeTargets(t *testing.T) {
