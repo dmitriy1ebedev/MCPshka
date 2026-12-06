@@ -18,6 +18,12 @@ func Require(ctx context.Context, session string, owner func(context.Context) (s
 	if strings.TrimSpace(session) == "" {
 		return errors.New("admin_session_id required: name the Face ID window (admin_session_status) explicitly")
 	}
+	return RequireWindow(ctx, session, owner, state)
+}
+
+// RequireWindow also accepts the owner's current window when a caller has
+// already proved ownership of the exact lease it wants to resume.
+func RequireWindow(ctx context.Context, session string, owner func(context.Context) (string, error), state func(ctx context.Context, session, owner string) (string, error)) error {
 	who, err := owner(ctx)
 	if err != nil {
 		return err

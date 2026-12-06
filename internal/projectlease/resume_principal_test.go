@@ -32,7 +32,7 @@ func TestResumeOriginalPrincipal(t *testing.T) {
 	original := as("client-a")
 	active := true
 	requireAdmin := func(ctx context.Context, id string) error {
-		if active && id == "session-a" && authn.Principal(ctx) == "client-a" {
+		if active && (id == "" || id == "session-a") && authn.Principal(ctx) == "client-a" {
 			return nil
 		}
 		return errors.New("inactive for caller")
@@ -81,8 +81,8 @@ func TestResumeOriginalPrincipal(t *testing.T) {
 	reject(as("client-b"), in, "LEASE_PRINCIPAL_UNVERIFIED")
 	missing := in
 	missing.AdminSessionID = ""
-	reject(original, missing, "LEASE_ADMIN_SESSION_REQUIRED")
 	active = false
+	reject(original, missing, "LEASE_ADMIN_SESSION_REQUIRED")
 	reject(original, in, "LEASE_ADMIN_SESSION_REQUIRED")
 	active = true
 	legacy := record
@@ -113,6 +113,7 @@ func TestResumeOriginalPrincipal(t *testing.T) {
 	if err := os.WriteFile(name, []byte("unfinished work"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	in = missing
 	next, err := s.Resume(original, in, m, d, guard, requireAdmin)
 	if err != nil {
 		t.Fatal(err)

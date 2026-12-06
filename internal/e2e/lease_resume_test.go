@@ -41,7 +41,7 @@ func TestLeaseResumeWithOriginalBearer(t *testing.T) {
 	var activeA atomic.Bool
 	activeA.Store(true)
 	readSession := func(_ context.Context, session, owner string) (string, error) {
-		if (session == sessionA && owner == ownerA && activeA.Load()) || (session == sessionB && owner == ownerB) {
+		if ((session == "" || session == sessionA) && owner == ownerA && activeA.Load()) || (session == sessionB && owner == ownerB) {
 			return "active", nil
 		}
 		return "inactive", nil
@@ -84,7 +84,7 @@ func TestLeaseResumeWithOriginalBearer(t *testing.T) {
 	if _, e := call(t, a, "project_lease_resume", args, nil); !strings.Contains(e, "LEASE_ADMIN_SESSION_REQUIRED") {
 		t.Fatalf("original bearer with the other client's session: %s", e)
 	}
-	args["admin_session_id"] = sessionA
+	delete(args, "admin_session_id")
 	var next projectlease.AcquireResult
 	if _, e := call(t, a, "project_lease_resume", args, &next); e != "" {
 		t.Fatalf("resume in new MCP session: %s", e)

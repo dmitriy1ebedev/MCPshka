@@ -17,6 +17,14 @@ func WithSessionStatusReader(ctx context.Context, read SessionStatusReader) cont
 }
 
 func RequireActive(ctx context.Context, session string) error {
+	return adminsession.Require(ctx, session, Owner, sessionStatusReader(ctx))
+}
+
+func RequireLeaseWindow(ctx context.Context, session string) error {
+	return adminsession.RequireWindow(ctx, session, Owner, sessionStatusReader(ctx))
+}
+
+func sessionStatusReader(ctx context.Context) SessionStatusReader {
 	read, _ := ctx.Value(sessionStatusKey{}).(SessionStatusReader)
 	if read == nil {
 		read = func(ctx context.Context, session, owner string) (string, error) {
@@ -24,5 +32,5 @@ func RequireActive(ctx context.Context, session string) error {
 			return v.State, err
 		}
 	}
-	return adminsession.Require(ctx, session, Owner, read)
+	return read
 }
