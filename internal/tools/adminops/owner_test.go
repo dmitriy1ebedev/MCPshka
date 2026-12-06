@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
+
+	"mcpshka/internal/rootbroker"
 
 	"mcpshka/internal/authn"
 	"mcpshka/internal/failure"
@@ -36,5 +39,31 @@ func TestOwnerSharesWindowAcrossVerifiedClients(t *testing.T) {
 		if id.Source == "oauth" && authn.Principal(ctx) == id.ID {
 			t.Fatal("client-bound principal lost")
 		}
+	}
+}
+
+func TestWindowRefusalCarriesVerifiedScopeAndExpiry(t *testing.T) {
+	expiry := time.Now().Add(-time.Hour)
+	ctx := authn.WithIdentity(t.Context(), authn.Identity{ID: "owner"})
+	view := rootbroker.AdminSessionView{
+		AdminSession:   rootbroker.AdminSession{ID: "window", Owner: "owner", State: "expired"},
+		GrantExpiresAt: &expiry,
+	}
+	ctx = WithSessionStatusReader(ctx, func(context.Context, string, string) (rootbroker.AdminSessionView, error) {
+		return view, nil
+	})
+	err := RequireActive(ctx, "window")
+	e := failure.ToolEnvelope(err, "", false)
+	if e.AuthWindow == nil || e.AuthWindow.State != "expired" || e.AuthWindow.Scope != rootbroker.AdminSessionPolicy || e.AuthWindow.ExpiresAt == nil || !expiry.Equal(*e.AuthWindow.ExpiresAt) {
+		t.Fatalf("refusal: %+v", e)
+	}
+	view.State = "active"
+	if err := RequireActive(ctx, "window"); err != nil {
+		t.Fatal(err)
+	}
+	err = RequireActive(ctx, "other")
+	e = failure.ToolEnvelope(err, "", false)
+	if e.AuthWindow == nil || e.AuthWindow.ExpiresAt != nil {
+		t.Fatalf("unbound window disclosed: %+v", e)
 	}
 }

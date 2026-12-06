@@ -113,7 +113,7 @@ func requireAdminSession(p AdminSession, id, owner string, generation int64, now
 		return err
 	}
 	if !safeOwner(owner) || owner == "local-stdio" || p.ID != id || p.Owner != owner || p.Generation != generation || p.State != "active" {
-		return errors.New("administrative session inactive, foreign or superseded: HOLD")
+		return failure.AdminWindowRefusal(AdminSessionPolicy, p.State, adminSessionExpiry(p), p.ID == id && p.Owner == owner && p.Generation == generation)
 	}
 	return nil
 }

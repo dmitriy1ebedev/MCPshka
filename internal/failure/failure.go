@@ -34,14 +34,21 @@ type Action struct {
 
 func (a Action) String() string { b, _ := json.Marshal(a); return string(b) }
 
+type AuthWindow struct {
+	Scope     string     `json:"scope"`
+	State     string     `json:"state"`
+	ExpiresAt *time.Time `json:"expires_at"`
+}
+
 type Error struct {
-	Class          Class  `json:"class"`
-	Disposition    string `json:"disposition"`
-	Code           string `json:"reason_code"`
-	Site           string `json:"site"`
-	Message        string `json:"message"`
-	NextSafeAction Action `json:"next_safe_action"`
-	Hold           bool   `json:"hold,omitempty"`
+	AuthWindow     *AuthWindow `json:"auth_window,omitempty"`
+	Class          Class       `json:"class"`
+	Disposition    string      `json:"disposition"`
+	Code           string      `json:"reason_code"`
+	Site           string      `json:"site"`
+	Message        string      `json:"message"`
+	NextSafeAction Action      `json:"next_safe_action"`
+	Hold           bool        `json:"hold,omitempty"`
 	// NoEffect: refused before any side effect (input validation, a
 	// precondition checked first). The mutation layer releases the retry
 	// key, so the caller may correct the input and reuse it (BUG-20261103-5).
@@ -168,4 +175,15 @@ func RejectedAs(class Class, code, site, message string, cause error) *Error {
 func IsNoEffect(err error) bool {
 	var e *Error
 	return errors.As(err, &e) && e.NoEffect
+}
+
+func AdminWindowRefusal(scope, state string, expires time.Time, bound bool) *Error {
+	e := RejectedAs(AuthRequired, "ADMIN_SESSION_REQUIRED", "rootbroker.admin_session",
+		"an active Face ID window for this owner is required", nil)
+	e.AuthWindow = &AuthWindow{Scope: scope, State: "unverified"}
+	if bound {
+		e.AuthWindow.State, e.AuthWindow.ExpiresAt = state, &expires
+		e.NextSafeAction.Tool = "admin_session_prepare"
+	}
+	return e
 }
