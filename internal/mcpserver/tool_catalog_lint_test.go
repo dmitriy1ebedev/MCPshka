@@ -154,6 +154,11 @@ func itoa(n int) string {
 
 func TestRetiredToolNamesReturnReplacement(t *testing.T) {
 	client := fullCatalogClient(t)
+	for _, tool := range catalogTools(t, client) {
+		if err := toolgroup.RetiredError(tool.Name); err != nil {
+			t.Fatalf("retired tool listed in full catalog: %v", err)
+		}
+	}
 	for name := range toolgroup.Retired {
 		for _, call := range []mcp.CallToolParams{
 			{Name: name, Arguments: map[string]any{}},
