@@ -91,6 +91,9 @@ func (e *Engine) Maintain() error {
 	if e.db == nil {
 		return nil
 	}
+	worker := *e
+	worker.db = e.db.ForMaintenance()
+	e = &worker
 	completionErr := e.maintainCompletion()
 	keys, err := e.db.List("pipelines/v1/claims/")
 	if err != nil {

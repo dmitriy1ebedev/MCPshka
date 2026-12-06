@@ -376,7 +376,7 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordina
 	logger := manager.AuditLogger()
 	coordinator := newWorkflowCoordinator(manager)
 	coordinator.leases.MaintainManaged(manager, coordinator.deploys)
-	settleEffects := effectreconcile.Maintenance(idempotency.NewWithDatabase(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"), manager.Database()), haprovider.New().ObserveBackup)
+	settleEffects := effectreconcile.Maintenance(idempotency.NewWithDatabase(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"), manager.Database().ForMaintenance()), haprovider.New().ObserveBackup)
 	stopMaintenance := startWorkflowMaintenance(10*time.Second, func() error { return errors.Join(coordinator.Maintain(), settleEffects()) }, func(err error) {
 		_ = logger.Log(audit.Event{Type: "workflow_maintenance", Result: err.Error()})
 	})

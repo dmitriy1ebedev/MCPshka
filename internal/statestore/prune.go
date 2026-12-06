@@ -47,7 +47,7 @@ func (db *DB) PruneFinished(prefix string, rule PruneRule) (int, error) {
 		" AND json_extract(CAST(payload AS TEXT),'$.finished_at')>='2001'" +
 		" AND json_extract(CAST(payload AS TEXT),'$.finished_at')<" + before +
 		" ORDER BY path LIMIT " + strconv.Itoa(rule.Limit)
-	out, err := db.run("DELETE FROM records WHERE path IN (" + match + "); SELECT changes();")
+	out, err := db.ForMaintenance().run("DELETE FROM records WHERE path IN (" + match + "); SELECT changes();")
 	if err != nil {
 		return 0, err
 	}

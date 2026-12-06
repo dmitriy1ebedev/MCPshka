@@ -265,7 +265,7 @@ func (s *Service) MaintainManaged(m *jobs.Manager, deployments *deploy.Service) 
 	// One paged scan replaces a listing plus one SQLite round trip per lease.
 	var roots []string
 	seen := 0
-	err := s.database.Scan("leases/", func(_ string, data []byte) error {
+	err := s.database.ForMaintenance().Scan("leases/", func(_ string, data []byte) error {
 		if seen++; seen > 128 {
 			return errLeaseScanBudget
 		}

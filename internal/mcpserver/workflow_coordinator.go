@@ -42,7 +42,7 @@ func newWorkflowCoordinator(manager *jobs.Manager) *workflowCoordinator {
 		cfg.Enabled = false
 	}
 	c.dockerService = dockerops.NewFromEnvironment()
-	c.selfHeal = selfheal.New(manager.Database(), c.dockerService, manager.AuditLogger(), cfg)
+	c.selfHeal = selfheal.New(manager.Database().ForMaintenance(), c.dockerService, manager.AuditLogger(), cfg)
 	c.indexRepairer = knowledgeops.NewIndexRepairer(manager, c.selfHeal, heavyqueue.HostReady)
 	c.pipelines.Admission = func(root string) error {
 		pending, err := deploys.Pending()
@@ -65,7 +65,7 @@ func newWorkflowCoordinator(manager *jobs.Manager) *workflowCoordinator {
 	manager.SetHolderGuard(c.HolderGuard)
 	manager.SetPrincipalHolder(c.leases.JobHolder(c.pipelines.Guard))
 	manager.SetHolderKeepalive(c.HolderKeepalive)
-	manager.SetReapReferences(jobretention.References(manager.Database(), c.leases.ReferencedJobs))
+	manager.SetReapReferences(jobretention.References(manager.Database().ForMaintenance(), c.leases.ReferencedJobs))
 	return c
 }
 
