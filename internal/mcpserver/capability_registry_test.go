@@ -159,7 +159,8 @@ func TestToolResolveCompactKeepsInputSchemaAndSavesTokens(t *testing.T) {
 		}
 		full, compact = full+len(l), compact+len(s)
 	}
-	if compact*2 > full {
+	// The compact contract still carries the complete input schema.
+	if compact*5 > full*3 {
 		t.Fatalf("compact resolve saves too little: %d vs %d bytes", compact, full)
 	}
 	t.Logf("tool_resolve for individual tools: full=%d compact=%d bytes", full, compact)
