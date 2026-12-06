@@ -165,6 +165,15 @@ func Resolve(ctx context.Context, d Deps, in ToolResolveInput) (ToolResolveResul
 			}
 		}
 	}
+	// P3-2: a fragment of a tool name ("ha_entity", "lease recover") finds
+	// that tool before lexical scoring over descriptions.
+	if _, exact := view.Catalog[goal]; len(matches) == 0 && !exact {
+		for i, name := range NameFragment(goal, view.Names) {
+			if t := view.Catalog[name]; d.Available(ctx, t) {
+				matches = append(matches, match{name, 9000 - i})
+			}
+		}
+	}
 	goalWords := splitGuessedNames(Words(goal))
 	guessed := len(goalWords) > len(Words(goal))
 	if len(matches) == 0 {
