@@ -337,8 +337,12 @@ func Register(add func(tooldef.Def), d Deps) {
 			LeaseTokenSHA256 string
 		}{in.Path, in.TimeoutSeconds, in.OutputLimitBytes, d.Digest(in.LeaseToken)}
 		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "project_build", payload, func() (ProjectBuildResult, error) {
+			principal, err := authn.ProjectPrincipal(ctx)
+			if err != nil {
+				return ProjectBuildResult{}, failure.BeforeDispatch(err)
+			}
 			if c := profiles.CIFor(in.Path); c != nil && c.ExternalOnly {
-				job, root, err := distributedProjectJob(manager, git, in.Path, in.IdempotencyKey, in.LeaseToken, "")
+				job, root, err := distributedProjectJob(manager, git, in.Path, in.IdempotencyKey, in.LeaseToken, principal)
 				return ProjectBuildResult{Plan: project.BuildPlan{Root: root, Kind: "distributed", Command: forgeci.Command, Reason: "profile requires remote build and SHA-256 artifacts"}, Job: job}, err
 			}
 			plan, err := projects.PlanBuild(in.Path)
@@ -353,6 +357,7 @@ func Register(add func(tooldef.Def), d Deps) {
 			opts := projectjobs.Options(in.TimeoutSeconds, in.OutputLimitBytes)
 			opts.LowPriority = true
 			opts.HolderToken = in.LeaseToken
+			opts.Principal = principal
 			if plan.Command == "go" {
 				// The Go compiler/linker now exceeds 1 GiB on H96; use the test envelope.
 				opts.MemoryLimitBytes = projectjobs.TestMemoryLimit

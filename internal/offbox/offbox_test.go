@@ -135,10 +135,10 @@ func TestViewFollowsFallback(t *testing.T) {
 	calls := 0
 	d.step(context.Background(), j.ID, localStub(&calls))
 	v := View{Hub: d.Hub, Local: localJobs{}}
-	if s, _ := v.Get(j.ID); s.ID != "h96-job" || s.State != jobs.Done {
+	if s, _ := v.Get(j.ID); s.ID != j.ID || s.State != jobs.Done {
 		t.Fatalf("%+v", s)
 	}
-	if o, _ := v.Read(j.ID, "", 0, 0); o.Text != "ok h96" {
+	if o, _ := v.Read(j.ID, "", 0, 0); o.JobID != j.ID || o.Text != "ok h96" {
 		t.Fatalf("%+v", o)
 	}
 }
@@ -259,5 +259,16 @@ func TestRouteReportsSnapshotFailure(t *testing.T) {
 	job, err := d.Route(context.Background(), "/root/repos/demo", []string{"./internal/x"}, 60, pin, nil)
 	if job.ID != "" || err == nil || !strings.Contains(err.Error(), "off-box snapshot: checkout busy") {
 		t.Fatalf("job=%+v err=%v", job, err)
+	}
+}
+
+func TestOffboxOutputUsesLocalCursorContract(t *testing.T) {
+	out := jobs.ReadText("rj-test", "", "0123456789", -4, 3, jobs.Done)
+	if out.Text != "678" || out.Cursor != 6 || out.NextCursor != 9 || !out.Truncated {
+		t.Fatalf("tail: %+v", out)
+	}
+	out = jobs.ReadText("rj-test", "", "0123456789", -1<<63, 3, jobs.Done)
+	if out.Text != "012" || out.Cursor != 0 {
+		t.Fatalf("long tail: %+v", out)
 	}
 }

@@ -30,6 +30,7 @@ func (v View) Get(id string) (jobs.Snapshot, error) {
 	if j.Fallback != "" && v.Local != nil {
 		s, err := v.Local.Get(j.Fallback)
 		if err == nil {
+			s.ID = id
 			q := heavyqueue.Status{}
 			if s.Queue != nil {
 				q = *s.Queue
@@ -55,7 +56,9 @@ func (v View) Read(id, stream string, cursor int64, limit int) (jobs.Output, err
 		return jobs.Output{}, jobs.ErrNotFound
 	}
 	if j.Fallback != "" && v.Local != nil {
-		return v.Local.Read(j.Fallback, stream, cursor, limit)
+		out, err := v.Local.Read(j.Fallback, stream, cursor, limit)
+		out.JobID = id
+		return out, err
 	}
 	text := j.Output
 	if stream == "stderr" {
@@ -72,12 +75,12 @@ func (v View) Cancel(id string) (jobs.Snapshot, error) {
 		return jobs.Snapshot{}, jobs.ErrNotFound
 	}
 	if j.Fallback != "" && v.Local != nil {
-		if c, ok := v.Local.(interface {
-			Cancel(string) (jobs.Snapshot, error)
-		}); ok {
-			return c.Cancel(j.Fallback)
+		if c, ok := v.Local.(jobs.ForeignCanceller); ok {
+			s, err := c.Cancel(j.Fallback)
+			s.ID = id
+			return s, err
 		}
-		return v.Local.Get(j.Fallback)
+		return v.Get(id)
 	}
 	return snapshot(j), nil
 }

@@ -317,6 +317,9 @@ func (m *Manager) Get(id string) (Snapshot, error) {
 }
 
 func (m *Manager) Read(id, stream string, cursor int64, limit int) (Output, error) {
+	if stream != "" && stream != "stdout" && stream != "stderr" {
+		return Output{}, errors.New("stream must be stdout or stderr")
+	}
 	if f := foreignFor(id); f != nil {
 		return f.Read(id, stream, cursor, limit)
 	}
@@ -339,20 +342,10 @@ func (m *Manager) Read(id, stream string, cursor int64, limit int) (Output, erro
 	path := j.stdoutPath
 	if stream == "stderr" {
 		path = j.stderrPath
-	} else if stream != "" && stream != "stdout" {
-		m.mu.RUnlock()
-		return Output{}, errors.New("stream must be stdout or stderr")
 	}
 	m.mu.RUnlock()
 	if ephemeralView {
 		return m.readEphemeral(id, stream, cursor, limit, state)
-	}
-
-	if limit <= 0 {
-		limit = DefaultReadLimit
-	}
-	if limit > MaxReadLimit {
-		limit = MaxReadLimit
 	}
 
 	f, err := os.Open(path)
@@ -365,15 +358,7 @@ func (m *Manager) Read(id, stream string, cursor int64, limit int) (Output, erro
 		return Output{}, err
 	}
 	total := info.Size()
-	// A negative cursor reads the last -cursor bytes, like Desktop
-	// Commander's read_process_output offset -N: the tail in one call.
-	if cursor < 0 {
-		limit = int(min(int64(limit), -cursor))
-		cursor = max(0, total+cursor)
-	}
-	if cursor > total {
-		cursor = total
-	}
+	cursor, limit = outputWindow(total, cursor, limit)
 	if _, err := f.Seek(cursor, io.SeekStart); err != nil {
 		return Output{}, err
 	}
