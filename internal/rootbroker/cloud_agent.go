@@ -94,7 +94,7 @@ func runCloudAgent(ctx context.Context, args []string) ([]byte, error) {
 		}
 	}()
 	if err = cmd.Run(); err != nil || out.truncated {
-		return nil, errors.New("cloud adapter outcome UNKNOWN; inspect durable cloud_task_status; do not resubmit")
+		return nil, errors.New("cloud adapter outcome UNKNOWN; inspect durable cloud_task action=status; do not resubmit")
 	}
 	if !json.Valid(out.Bytes()) {
 		return nil, errors.New("invalid cloud adapter response: HOLD")

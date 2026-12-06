@@ -214,5 +214,5 @@ func pinPath(name string) string { return filepath.Join(StateDir, "pins", name+"
 
 // approveHint is the exact Face ID plan that pins a recipe.
 func approveHint(name, sha string) string {
-	return fmt.Sprintf(`рецепт выпуска не подтверждён владельцем: approved_task_prepare executable=%s args=["project-release-pin","%s","%s"] workdir=/ network=false timeout_sec=60 write=["%s"] — дай владельцу approval_url (Face ID), после approved_task_status=done повтори project_release с новым ключом`, Broker, name, sha, StateDir)
+	return fmt.Sprintf(`рецепт выпуска не подтверждён владельцем: admin action=prepare executable=%s args=["project-release-pin","%s","%s"] workdir=/ network=false timeout_sec=60 write=["%s"] — дай владельцу approval_url (Face ID), после approved_task_status=done повтори project_release с новым ключом`, Broker, name, sha, StateDir)
 }

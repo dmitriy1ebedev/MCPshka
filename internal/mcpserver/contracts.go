@@ -20,6 +20,7 @@ import (
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/readiness"
+	"mcpshka/internal/tools/toolgroup"
 )
 
 type mutationContract = toolcontract.Contract
@@ -36,6 +37,8 @@ type toolRegistry struct {
 	shipRuns         sync.Map
 	inflight         keyClaims
 	catalog          map[string]*mcp.Tool
+	groupActions     map[string]map[string]*mcp.Tool
+	groupChildren    map[string]*mcp.Tool
 	catalogRevision  string
 	// catalogDirty defers the catalog hash to the next snapshot: refreshing it
 	// on every late install made New() quadratic (0.18.0 sealed test 600 s).
@@ -178,6 +181,11 @@ func registerContractTools(r *toolRegistry) {
 		return nil, out, err
 	})
 	addTool(r, &mcp.Tool{Name: "mutation_approval_request", Description: "Request, never grant, a one-time administrative approval bound to an exact irreversible tool payload. Use approval_status; a trusted local administrator grants through the existing approval CLI.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in MutationApprovalInput) (*mcp.CallToolResult, approval.Request, error) {
+		var err error
+		in.Tool, in.Input, err = toolgroup.Operation(in.Tool, in.Input, r.groupActions[in.Tool])
+		if err != nil {
+			return nil, approval.Request{}, err
+		}
 		c, ok := r.contractFor(in.Tool)
 		if !ok || !c.Irreversible {
 			return nil, approval.Request{}, errors.New("tool is not approval-gated irreversible")
@@ -238,6 +246,11 @@ func mutationReceiptKey(ctx context.Context, name, key string, input map[string]
 }
 
 func (r *toolRegistry) probeMutation(ctx context.Context, in MutationProbeInput) (map[string]any, error) {
+	var err error
+	in.Tool, in.Input, err = toolgroup.Operation(in.Tool, in.Input, r.groupActions[in.Tool])
+	if err != nil {
+		return nil, err
+	}
 	opts := toolcontract.ProbeOptions{
 		BackupEffect:             haClient().ObserveBackup,
 		ReceiptKey:               mutationReceiptKey(ctx, in.Tool, in.Key, in.Input),

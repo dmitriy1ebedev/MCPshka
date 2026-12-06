@@ -15,7 +15,7 @@ func TestCardWorkOrderWorkflowRoute(t *testing.T) {
 func TestOwnerPhraseResetLockRoutesToStaleRelease(t *testing.T) {
 	for _, goal := range []string{"сбрось блокировку mcpshka", "сними блокировку lane", "lease занят", "сбрось лиз diag"} {
 		got, how := WorkflowRouteForGoal(goal)
-		if strings.Join(got, ",") != "project_lease_admin_stale_preview,project_lease_status,admin_session_prepare,admin_session_begin,project_lease_admin_stale_release,project_lease_admin_force_reset" || !strings.Contains(how, "last line") {
+		if strings.Join(got, ",") != "lease_recover,project_lease_status,admin_session_prepare,admin_session_begin" || !strings.Contains(how, "last line") {
 			t.Fatalf("%q -> %v", goal, got)
 		}
 	}

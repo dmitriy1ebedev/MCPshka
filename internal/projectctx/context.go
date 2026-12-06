@@ -102,6 +102,18 @@ func (out Context) MarshalJSON() ([]byte, error) {
 	return json.Marshal(full(out))
 }
 
+// ClaudeCachedOutput returns the current handoff text and the projection accepted by
+// Claude.ai clients that cached the closed schema from before the compact handoff.
+func (out Context) ClaudeCachedOutput() (string, json.RawMessage, error) {
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return "", nil, err
+	}
+	out.LastStep, out.Next = nil, nil
+	legacy, err := json.Marshal(out)
+	return string(raw), legacy, err
+}
+
 // NextActions maps warnings to concrete, read-first next steps.
 func NextActions(requested string, out Context) []string {
 	var next []string

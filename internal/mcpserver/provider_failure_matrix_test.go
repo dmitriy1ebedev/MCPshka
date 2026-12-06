@@ -95,12 +95,13 @@ func TestProviderFailureMatrixRetainsOriginalDispatch(t *testing.T) {
 			}
 			r := &toolRegistry{server: mcp.NewServer(&mcp.Implementation{Name: "matrix", Version: "1"}, nil), tools: map[string]bool{}, readers: map[string]probeHandler{}}
 			registerCloudTaskStatus(r, db)
+			r.registerToolGroups()
 			ctx := authn.WithIdentity(context.Background(), authn.Identity{ID: "owner", Role: "reader", Scopes: []string{"cloud_task_status"}})
-			value, err := r.readers["cloud_task_status"](ctx, map[string]any{"id": first.ID})
-			if err != nil {
-				t.Fatal(err)
+			value, err := r.invoke(ctx, ToolInvokeInput{Name: "cloud_task", Arguments: map[string]any{"action": "status", "id": first.ID}})
+			if err != nil || value.IsError {
+				t.Fatalf("cloud task status: %+v, %v", value, err)
 			}
-			status := value.(CloudTaskResult)
+			status := value.Output.(CloudTaskResult)
 			if !status.Found || status.Dispatch == nil || status.Dispatch.ID != first.ID || status.Dispatch.State != tc.want || status.DeployAuthorized || status.DispatchEnabled || status.Dispatch.DeployAuthorized {
 				t.Fatal(status)
 			}

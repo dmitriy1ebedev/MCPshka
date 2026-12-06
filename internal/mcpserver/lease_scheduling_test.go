@@ -46,7 +46,7 @@ func TestGoneLeaseHolderNamesStaleRecovery(t *testing.T) {
 		t.Fatal("running run marked gone")
 	}
 	base := leaseSchedulingStatus(rr, jobs.ProjectActivity{}, nil, nil)
-	if got := markHolderGone(base, rr, jobs.ProjectActivity{}, nil, "roadmap_run_stopped", ""); got.WriterScopeState != "orphaned" || !strings.HasPrefix(got.NextAction, "project_lease_admin_stale_preview") {
+	if got := markHolderGone(base, rr, jobs.ProjectActivity{}, nil, "roadmap_run_stopped", ""); got.WriterScopeState != "orphaned" || !strings.HasPrefix(got.NextAction, "lease_recover action=stale_preview") {
 		t.Fatalf("%+v", got)
 	}
 	if got := markHolderGone(base, rr, jobs.ProjectActivity{Count: 1}, nil, "roadmap_run_stopped", ""); got.WriterScopeState == "orphaned" {

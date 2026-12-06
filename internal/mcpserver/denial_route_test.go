@@ -12,7 +12,7 @@ func TestPolicyDenialCarriesRiskAndAllowedRoute(t *testing.T) {
 		"write /etc/fstab denied: path outside allowlist": "fs_patch",
 		"restart of protected unit zigbee2mqtt denied":    "service_action",
 		"policy denied: nft ruleset change":               "network_stage_apply",
-		"policy: arbitrary command as root shell":         "approved_task_prepare",
+		"policy: arbitrary command as root shell":         "admin action=prepare",
 		"token lacks scope mcpshka:admin":                 "admin_session_prepare",
 		"denied by policy":                                "tool_resolve",
 	}

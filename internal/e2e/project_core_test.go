@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/authn"
 	"mcpshka/internal/jobs"
@@ -213,5 +214,37 @@ func TestProjectContextResumesSamePrincipal(t *testing.T) {
 	}
 	if _, e := call(t, resumed, "fs_write", write, nil); e != "" {
 		t.Fatal(e)
+	}
+}
+
+func TestProjectContextAcceptsClaudeCachedOutputSchema(t *testing.T) {
+	s := newStand(t)
+	seedCoreRepo(t, s.work)
+	transport := &mcp.StreamableClientTransport{Endpoint: s.srv.URL + "/mcp", HTTPClient: &http.Client{Transport: authTransport{base: http.DefaultTransport, token: bearer}}}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "Anthropic/ClaudeAI", Version: "1.0.0"}, nil).Connect(ctx, transport, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "project_context", Arguments: map[string]any{"path": s.work}})
+	if err != nil || res.IsError {
+		t.Fatalf("project_context: %v %v", res, err)
+	}
+	data, err := os.ReadFile("../mcpserver/testdata/project_context.precompact.schema.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema jsonschema.Schema
+	if err := json.Unmarshal(data, &schema); err != nil {
+		t.Fatal(err)
+	}
+	cached, err := schema.Resolve(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cached.Validate(res.StructuredContent); err != nil {
+		t.Fatalf("old client rejects project_context: %v", err)
 	}
 }

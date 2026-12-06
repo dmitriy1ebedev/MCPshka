@@ -13,6 +13,7 @@ import (
 	"mcpshka/internal/tools/hatools"
 	"mcpshka/internal/tools/opencoretools"
 	"mcpshka/internal/tools/pluginops"
+	"mcpshka/internal/tools/toolgroup"
 	"mcpshka/internal/tools/webosops"
 	"os"
 	"slices"
@@ -57,6 +58,7 @@ func captureCapabilityLocked[In, Out any](r *toolRegistry, t *mcp.Tool) {
 	tt := *t
 	tt.InputSchema = capabilitySchema[In](t.InputSchema, true)
 	tt.OutputSchema = capabilitySchema[Out](t.OutputSchema, false)
+	t.OutputSchema = tt.OutputSchema
 	r.catalog[t.Name] = &tt
 }
 
@@ -221,12 +223,18 @@ var changeGoal = capabilities.ChangeGoal
 var allReadOnly = capabilities.AllReadOnly
 
 func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveInput) (ToolResolveResult, error) {
+	if err := toolgroup.RetiredError(strings.TrimSpace(in.Goal)); err != nil {
+		return ToolResolveResult{}, err
+	}
 	return capabilities.Resolve(ctx, capabilities.Deps{
 		Snapshot: func() capabilities.Snapshot {
 			v := r.snapshotRegistry()
 			return capabilities.Snapshot{Catalog: v.catalog, ReadOnly: v.tools, Contracts: v.contracts, Names: v.names(), Revision: v.revision}
 		},
 		Revision: r.capabilityRevisionFor, Denial: r.capabilityDenial, Available: r.capabilityAvailable, Readiness: r.cachedReadiness,
+		ForScope: func(ctx context.Context, t *mcp.Tool) *mcp.Tool {
+			return toolgroup.ForScope(t, r.groupActions[t.Name], func(child *mcp.Tool) bool { return authorizeTool(ctx, child) == nil })
+		},
 		CategoryAliases: categoryAliases, History: func(name string) (int, int) { return toolHistory(name) }, InvokeHint: jobtools.InvokeCompatHint,
 	}, in)
 }

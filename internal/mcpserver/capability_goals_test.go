@@ -38,7 +38,7 @@ func TestRussianGoalsResolveToTheRightTool(t *testing.T) {
 		{"подними MCPshka до 0.8.1 на приставке с CI и откатом", "release_prepare"},
 		{"выпустить новую версию mcpshka через подписанный CI artifact", "release_prepare"},
 		{"release MCPshka verified GitHub ARM64 install production", "release_prepare"},
-		{"при занятом Git lease найти штатный путь его восстановления", "project_lease_admin_stale_preview"},
+		{"при занятом Git lease найти штатный путь его восстановления", "lease_recover"},
 		{"освободить место на диске", "host_housekeeping_plan"},
 		{"проверить конфигурацию home assistant", "ha_check_config"},
 		{"статус интеграции", "integration_status"},

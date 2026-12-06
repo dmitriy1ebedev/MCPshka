@@ -22,7 +22,7 @@ protected-release changes into this feature branch. It is deliberately not a sec
   interrupted before the local CAS may complete safely. A terminal status
   cannot silently return to running. Foreign worker IDs, stale revisions,
   conflicting event reuse and missing evidence HOLD.
-- `cloud_task_status` / `cloud_task_list`: read-only MCP tools backed by the
+- `cloud_task` with `action=status` or `action=list`: read-only access to the
   existing SQLite state authority. They never return task instructions,
   credentials, provider-derived source code or deploy permissions.
 - Capacity is capped at 64 staged tasks and list/read results at 20. No

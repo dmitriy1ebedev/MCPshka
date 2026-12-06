@@ -27,7 +27,7 @@ func TestApprovalViewDistinguishesAwaitingFromExpired(t *testing.T) {
 			r.RenewedAt = &at
 			return r
 		}, approvalSignals{}, "awaiting_face_id", "approval_url"},
-		{"fresh Face ID", nil, approvalSignals{Grant: true, GrantAuthorized: now.Add(-2 * time.Minute)}, "authorized", "approved_task_execute"},
+		{"fresh Face ID", nil, approvalSignals{Grant: true, GrantAuthorized: now.Add(-2 * time.Minute)}, "authorized", "admin action=execute"},
 		{"Face ID lapsed before execute", nil, approvalSignals{Grant: true, GrantAuthorized: now.Add(-11 * time.Minute)}, "authorization_expired", "SAME idempotency_key"},
 		{"spent but not recorded", nil, approvalSignals{Grant: true, GrantAuthorized: now, GrantConsumed: true}, "consumed_unrecorded", "UNKNOWN"},
 	}

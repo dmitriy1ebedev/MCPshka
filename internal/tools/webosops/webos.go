@@ -55,7 +55,7 @@ func Register(add func(tooldef.Def), d Deps) {
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in WebOSPairingStatusInput) (*mcp.CallToolResult, webos.PairingStatus, error) {
 		return nil, webos.InspectPairing(ctx, in.TVIP), nil
 	}))
-	add(tooldef.New(&mcp.Tool{Name: "webos_deploy", Description: "Install any webOS IPK of a project (e.g. the go2rtc PiP overlay) on an LG TV through the project's own installer as one approved_task: returns the Face ID approval_url (interpreter, inline code, installer, appinfo and IPK pinned by SHA-256). After the owner approves, run approved_task_execute with task.id, then webos_deploy_status confirms the version read back from the TV.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in WebOSDeployInput) (*mcp.CallToolResult, WebOSDeployResult, error) {
+	add(tooldef.New(&mcp.Tool{Name: "webos_deploy", Description: "Install any webOS IPK of a project (e.g. the go2rtc PiP overlay) on an LG TV through the project's own installer as one approved_task: returns the Face ID approval_url (interpreter, inline code, installer, appinfo and IPK pinned by SHA-256). After the owner approves, run admin action=execute with task.id, then webos_deploy_status confirms the version read back from the TV.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in WebOSDeployInput) (*mcp.CallToolResult, WebOSDeployResult, error) {
 		var out WebOSDeployResult
 		repo := filepath.Clean(in.Path)
 		pkg, source, err := webos.Package(repo, in.IPK)

@@ -20,7 +20,7 @@ func TestAutomaticApprovalNeedsNoChatAcknowledgement(t *testing.T) {
 	now := time.Now()
 	r := automaticApprovalFixture(t, now)
 	state, _, next := approvalView(r, approvalSignals{Grant: true, GrantAuthorized: now}, now)
-	if state != "authorized" || strings.Contains(next, "call approved_task_execute") || !strings.Contains(next, "server") {
+	if state != "authorized" || strings.Contains(next, "call admin action=execute") || !strings.Contains(next, "server") {
 		t.Fatalf("approved task still waits for a chat turn: %s %q", state, next)
 	}
 }

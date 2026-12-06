@@ -28,6 +28,7 @@ func TestCodexIntentAPIOfflineNoCodexCalls(t *testing.T) {
 	registry := &toolRegistry{server: server, store: idempotency.New(t.TempDir()), readers: map[string]probeHandler{}, tools: map[string]bool{}}
 	registerCodexIntentTools(registry, db)
 	registerCodexQueueTools(registry, db)
+	registry.registerToolGroups()
 	st, ct := mcp.NewInMemoryTransports()
 	ctx := context.Background()
 	ss, e := server.Connect(ctx, st, nil)
@@ -57,30 +58,30 @@ func TestCodexIntentAPIOfflineNoCodexCalls(t *testing.T) {
 		}
 		return out
 	}
-	create := map[string]any{"id": "alpha", "session_id": "session_alpha123", "worktree": "/tmp/r3-alpha", "roadmap_sha256": strings.Repeat("a", 64), "message": "offline plan", "model": "fast-model", "reasoning_effort": "low", "idempotency_key": "create-alpha"}
+	create := map[string]any{"action": "create", "id": "alpha", "session_id": "session_alpha123", "worktree": "/tmp/r3-alpha", "roadmap_sha256": strings.Repeat("a", 64), "message": "offline plan", "model": "fast-model", "reasoning_effort": "low", "idempotency_key": "create-alpha"}
 	for i := 0; i < 2; i++ {
-		v := call("codex_intent_create", create)
+		v := call("codex_intent", create)
 		if v["dispatch_enabled"] != false || v["catalog_verified"] != false || v["state"] != "draft" {
 			t.Fatalf("unsafe create %v", v)
 		}
 	}
-	v := call("codex_intent_status", map[string]any{"id": "alpha"})
+	v := call("codex_intent", map[string]any{"action": "status", "id": "alpha"})
 	if v["found"] != true || v["dispatch_enabled"] != false {
 		t.Fatal(v)
 	}
-	missing := call("codex_intent_status", map[string]any{"id": "absent"})
+	missing := call("codex_intent", map[string]any{"action": "status", "id": "absent"})
 	if missing["found"] != false {
 		t.Fatal(missing)
 	}
-	changed := call("codex_intent_update", map[string]any{"id": "alpha", "expected_revision": 1, "model": "deep-model", "reasoning_effort": "high", "idempotency_key": "change-alpha"})
+	changed := call("codex_intent", map[string]any{"action": "update", "id": "alpha", "expected_revision": 1, "model": "deep-model", "reasoning_effort": "high", "idempotency_key": "change-alpha"})
 	if changed["revision"] != float64(2) || changed["model"] != "deep-model" {
 		t.Fatal(changed)
 	}
-	listed := call("codex_intent_list", map[string]any{"limit": 2})
+	listed := call("codex_intent", map[string]any{"action": "list", "limit": 2})
 	if listed["dispatch_enabled"] != false || len(listed["intents"].([]any)) != 1 {
 		t.Fatal(listed)
 	}
-	cancel := call("codex_intent_cancel", map[string]any{"id": "alpha", "expected_revision": 2, "idempotency_key": "cancel-alpha"})
+	cancel := call("codex_intent", map[string]any{"action": "cancel", "id": "alpha", "expected_revision": 2, "idempotency_key": "cancel-alpha"})
 	if cancel["state"] != "cancelled" || cancel["dispatch_enabled"] != false {
 		t.Fatal(cancel)
 	}
@@ -96,7 +97,7 @@ func TestCodexIntentAPIOfflineNoCodexCalls(t *testing.T) {
 	if _, e = q.Enqueue(task, []codexcoord.Model{{ID: "fast-model", Efforts: []string{"low"}}}); e != nil {
 		t.Fatal(e)
 	}
-	clean := call("codex_queue_status", map[string]any{"id": task.ID})
+	clean := call("codex_queue", map[string]any{"action": "status", "id": task.ID})
 	if clean["next_safe_action"] != "catalog_and_owner_checks_required" {
 		t.Fatal(clean)
 	}
@@ -109,7 +110,7 @@ func TestCodexIntentAPIOfflineNoCodexCalls(t *testing.T) {
 				t.Fatal(e)
 			}
 		}
-		status := call("codex_queue_status", map[string]any{"id": task.ID})
+		status := call("codex_queue", map[string]any{"action": "status", "id": task.ID})
 		if status["dispatch_enabled"] != false || status["next_safe_action"] != "reconcile_dispatch_claims_without_replay" {
 			t.Fatalf("hidden unresolved dispatch: %v", status)
 		}

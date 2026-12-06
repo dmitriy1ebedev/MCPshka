@@ -9,6 +9,7 @@ import (
 
 	"mcpshka/internal/codemode"
 	"mcpshka/internal/llmgateway"
+	"mcpshka/internal/tools/toolgroup"
 )
 
 type CodeRunInput = codemode.Input
@@ -36,10 +37,14 @@ func (r *toolRegistry) codeRun(ctx context.Context, in CodeRunInput) (CodeRunRes
 			if name == "code_run" || name == "tool_invoke" {
 				return false
 			}
-			r.catalogMu.RLock()
-			defer r.catalogMu.RUnlock()
-			t := r.catalog[name]
+			t := r.lookupTool(name).tool
 			return t != nil && t.Annotations != nil && t.Annotations.ReadOnlyHint
+		},
+		Operation: func(name string, args map[string]any) (string, map[string]any, error) {
+			if err := toolgroup.RetiredError(name); err != nil {
+				return "", nil, err
+			}
+			return toolgroup.Operation(name, args, r.groupActions[name])
 		},
 		Invoke: func(ctx context.Context, name string, args map[string]any) (any, error) {
 			res, err := r.invoke(withRoute(ctx, "code"), ToolInvokeInput{Name: name, Arguments: args})

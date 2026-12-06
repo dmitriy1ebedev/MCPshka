@@ -44,7 +44,7 @@ var listedTools = map[string]bool{
 	"job_status": true, "diag_release_status": true, "git_status": true, "release_apply_status": true,
 	"integration_worker_status": true, "project_lease_status": true, "fs_list": true, "issue_get": true,
 	"agent_task_status": true, "project_lease_release": true, "ha_state": true, "exec_classify": true,
-	"issue_update": true, "issue_list": true, "phase_gate": true, "approved_task_status": true,
+	"issue_update": true, "issue_list": true, "phase_gate": true, "admin": true,
 }
 
 func hiddenTool(name string) bool { return !listedTools[name] }

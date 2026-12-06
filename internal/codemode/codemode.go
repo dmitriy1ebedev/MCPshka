@@ -60,6 +60,9 @@ type Spill struct {
 // at all, Invoke calls it and returns its output.
 type Host struct {
 	Allowed func(name string) bool
+	// Operation resolves grouped actions for admission. Invoke receives the
+	// public name and original arguments.
+	Operation func(name string, args map[string]any) (string, map[string]any, error)
 	// Mutable admits one mcp.mutate call (S5.CM.6) and returns its retry
 	// key, or says why not (no mutation contract, no key, approval-only
 	// tool). Nil means toolcontract.ScriptMutable.
@@ -134,17 +137,25 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 	})
 	_ = vm.Set("console", console)
 	api := vm.NewObject()
-	admit := func(name string) {
+	operation := host.Operation
+	if operation == nil {
+		operation = func(name string, args map[string]any) (string, map[string]any, error) { return name, args, nil }
+	}
+	admit := func(name string, args map[string]any) {
 		if len(out.Calls) >= maxCalls {
 			panic(vm.NewGoError(fmt.Errorf("LIMIT: more than %d calls", maxCalls)))
 		}
-		if !host.Allowed(name) {
+		target, _, err := operation(name, args)
+		if err == nil && !host.Allowed(target) {
+			err = fmt.Errorf("%s is not a read-only tool; call it directly", name)
+		}
+		if err != nil {
 			out.Calls = append(out.Calls, Call{Tool: name, Error: "POLICY_DENIED"})
-			panic(vm.NewGoError(fmt.Errorf("POLICY_DENIED: %s is not a read-only tool; call it directly", name)))
+			panic(vm.NewGoError(fmt.Errorf("POLICY_DENIED: %w", err)))
 		}
 	}
 	_ = api.Set("call", func(name string, args map[string]any) goja.Value {
-		admit(name)
+		admit(name, args)
 		c, v := timedInvoke(ctx, host, name, args)
 		out.Calls = append(out.Calls, c)
 		if c.Error != "" {
@@ -168,7 +179,7 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 					args = a
 				}
 			}
-			admit(name)
+			admit(name, args)
 			out.Calls = append(out.Calls, Call{Tool: name})
 			jobs = append(jobs, job{name, args})
 		}
@@ -214,7 +225,11 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 		if admit == nil {
 			admit = toolcontract.ScriptMutable
 		}
-		k, err := admit(name, args)
+		target, input, err := operation(name, args)
+		var k string
+		if err == nil {
+			k, err = admit(target, input)
+		}
 		if err != nil {
 			out.Calls = append(out.Calls, Call{Tool: name, Error: "POLICY_DENIED"})
 			panic(vm.NewGoError(fmt.Errorf("POLICY_DENIED: %s: %v", name, err)))
