@@ -21,6 +21,9 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"mcpshka/internal/gomodcache"
+	"mcpshka/internal/opencore"
 )
 
 var pinnedToolchain = regexp.MustCompile(`^go[0-9]+\.[0-9]+\.[0-9]+$`)
@@ -33,21 +36,31 @@ func command(ctx context.Context, dir, name string, args ...string) ([]byte, err
 		toolchain = os.Getenv("GOTOOLCHAIN")
 	}
 	c.Env = append(os.Environ(), "GOPROXY=off", "GOSUMDB=off", "GOTOOLCHAIN="+toolchain, "GOFLAGS=-mod=readonly -buildvcs=false")
-	// CLI jobs may have no home; retain an explicit sealed-worker cache.
+	// Local CLI jobs and native jobs share the service-owned module cache.
 	if os.Geteuid() == 0 || os.Geteuid() == 994 && os.Getenv("GOCACHE") == "" {
-		c.Env = append(c.Env, "HOME=/var/lib/mcpshka", "GOPATH=/var/lib/mcpshka/go", "GOCACHE=/var/lib/mcpshka/.cache/go-build")
+		c.Env = append(c.Env, "HOME=/var/lib/mcpshka", "GOPATH=/var/lib/mcpshka/go", "GOMODCACHE="+gomodcache.JobRoot, "GOCACHE=/var/lib/mcpshka/.cache/go-build")
+	}
+	if os.Geteuid() == 0 {
+		// 30.11: the root preparation unit sees the service cache read-only
+		// (ProtectSystem=strict) and go list failed writing it; its private
+		// /tmp is writable and goes with the unit.
+		c.Env = append(c.Env, "GOCACHE="+filepath.Join(os.TempDir(), "mcpshka-go-build"))
 	}
 	if os.Geteuid() == 0 {
 		c.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 994, Gid: 994}}
 	}
 	var b, stderr capBuffer
-	b.limit, stderr.limit = 64<<20, 4<<10
+	b.limit, stderr.limit, stderr.truncate = 64<<20, 4<<10, true
 	c.Stdout, c.Stderr = &b, &stderr
 	err := c.Run()
 	if err != nil || b.exceeded {
 		// The temporary snapshot is not a Git checkout: without -buildvcs=false
 		// go list failed silently here and distributed CI never planned.
-		return nil, fmt.Errorf("bounded source command failed: %s %s: %s", name, firstArg(args), lastLine(stderr.String()))
+		detail := lastLine(stderr.String())
+		if stderr.exceeded {
+			detail, _, _ = strings.Cut(strings.TrimSpace(stderr.String()), "\n")
+		}
+		return nil, fmt.Errorf("bounded source command failed: %s %s: %v: %s", name, firstArg(args), err, detail)
 	}
 	return b.Bytes(), nil
 }
@@ -75,11 +88,18 @@ type capBuffer struct {
 	bytes.Buffer
 	limit    int
 	exceeded bool
+	// truncate keeps the head and drains the rest (stderr): rejecting a
+	// whole 32 KiB chunk left the error empty (30.11 go list failures).
+	truncate bool
 }
 
 func (b *capBuffer) Write(p []byte) (int, error) {
 	if b.Len()+len(p) > b.limit {
 		b.exceeded = true
+		if b.truncate {
+			b.Buffer.Write(p[:max(0, b.limit-b.Len())])
+			return len(p), nil
+		}
 		return 0, errors.New("output limit")
 	}
 	return b.Buffer.Write(p)
@@ -143,6 +163,9 @@ func inventory(ctx context.Context, dir string) ([]string, map[string]int, map[s
 	}
 	module := strings.TrimSpace(string(moduleRaw))
 	counts := map[string]int{}
+	// Count only test files the export keeps: a private checkout (H96 module
+	// shard) must weigh packages exactly like the public one.
+	exported := opencore.ExcludedIn(dir)
 	for _, pkg := range packages {
 		if !pkgRE.MatchString(pkg) || pkg != module && !strings.HasPrefix(pkg, module+"/") {
 			return nil, nil, nil, errors.New("unexpected package")
@@ -151,6 +174,9 @@ func inventory(ctx context.Context, dir string) ([]string, map[string]int, map[s
 		rel = strings.TrimPrefix(rel, "/")
 		entries, _ := filepath.Glob(filepath.Join(dir, rel, "*_test.go"))
 		for _, name := range entries {
+			if r, e := filepath.Rel(dir, name); e == nil && exported(r) {
+				continue
+			}
 			f, e := parser.ParseFile(token.NewFileSet(), name, nil, 0)
 			if e != nil {
 				return nil, nil, nil, e
@@ -253,9 +279,23 @@ func identity(ctx context.Context, dir string) (string, string, string, error) {
 // directory (bounded to 64 MiB / 30000 files) owned by the Go user; the
 // caller removes it.
 func materialize(ctx context.Context, repo, commit string) (string, error) {
-	var fs syscall.Statfs_t
-	scratchRoot := os.TempDir() // sealed sandboxes have no writable /var/tmp
-	if syscall.Statfs(scratchRoot, &fs) != nil || fs.Bavail*uint64(fs.Bsize) < max(uint64(3<<30), fs.Blocks*uint64(fs.Bsize)/10)+(64<<20) {
+	// Scratch with the 3 GB reserve: the named disk scratch of root units
+	// (MCPSHKA_SCRATCH), then /tmp, then /var/tmp. On H96 /tmp is a 1.9 GB
+	// tmpfs; the service's PrivateTmp /var/tmp is on disk, sealed root units
+	// have none (01.12: card lane and preparation failed on /tmp).
+	scratchRoot := ""
+	candidates := []string{os.TempDir(), "/var/tmp"}
+	if s := os.Getenv("MCPSHKA_SCRATCH"); filepath.IsAbs(s) {
+		candidates = append([]string{s}, candidates...)
+	}
+	for _, c := range candidates {
+		var fs syscall.Statfs_t
+		if syscall.Statfs(c, &fs) == nil && fs.Bavail*uint64(fs.Bsize) >= max(uint64(3<<30), fs.Blocks*uint64(fs.Bsize)/10)+(64<<20) && syscall.Access(c, 2) == nil {
+			scratchRoot = c
+			break
+		}
+	}
+	if scratchRoot == "" {
 		return "", errors.New("temporary disk reserve unavailable")
 	}
 	dir, e := os.MkdirTemp(scratchRoot, "mcpshka-shard-")

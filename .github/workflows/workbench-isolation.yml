@@ -44,7 +44,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/mcpshka-isolation-results"
           git rev-parse HEAD > "$RUNNER_TEMP/mcpshka-isolation-results/source-sha.txt"
           git rev-parse HEAD^{tree} > "$RUNNER_TEMP/mcpshka-isolation-results/source-tree.txt"
-          python3 packaging/cloud/source_digest.py --repo . > "$RUNNER_TEMP/mcpshka-isolation-results/source-identity.json"
+          go run ./cmd/ci-shard source-digest --repo . > "$RUNNER_TEMP/mcpshka-isolation-results/source-identity.json"
           go version > "$RUNNER_TEMP/mcpshka-isolation-results/toolchain.txt"
       - name: Build pinned non-setuid bubblewrap in runner temp
         run: |

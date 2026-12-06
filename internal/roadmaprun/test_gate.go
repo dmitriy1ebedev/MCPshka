@@ -19,7 +19,7 @@ func HTTPTest(url, auth string) func(context.Context, string, string, string, fu
 			} `json:"git"`
 		}
 		var before project
-		if err := callTool(ctx, url, auth, "project_context", map[string]any{"path": path}, &before); err != nil {
+		if err := callTool(ctx, url, auth, "project_context", map[string]any{"path": path, "detail": true}, &before); err != nil {
 			return "", "", "", err
 		}
 		if before.Revision == "" || before.Git.Dirty {
@@ -96,7 +96,7 @@ func HTTPTest(url, auth string) func(context.Context, string, string, string, fu
 					return id, "", "sealed project_test failed: " + wait.Stdout + "\n" + wait.Stderr, nil
 				}
 				var after project
-				if err := callTool(ctx, url, auth, "project_context", map[string]any{"path": path}, &after); err != nil {
+				if err := callTool(ctx, url, auth, "project_context", map[string]any{"path": path, "detail": true}, &after); err != nil {
 					return id, "", "", err
 				}
 				if after.Git.Dirty || after.Revision != before.Revision {

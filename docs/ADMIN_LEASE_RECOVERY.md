@@ -1,7 +1,7 @@
 # Administrative main-repository lease recovery
 
-The authenticated `project_lease_admin_recovery_status`, preview and recover
-operations use a short-lived PID1 worker. The broker retains its existing
+The authenticated `lease_recover` actions `recovery_status`,
+`recovery_preview` and `recover` use a short-lived PID1 worker. The broker retains its existing
 ProtectHome/ProtectSystem paths and capabilities. The fixed worker exposes only
 `/root/repos/mcpshka` read-only from home and writable MCPshka SQLite/session
 state, with a private network, 45-second lifetime and bounded CPU/RAM/tasks.

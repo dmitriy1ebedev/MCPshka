@@ -117,7 +117,9 @@ class SnapshotTests(unittest.TestCase):
                 self.assertFalse(m.stuck_history(now + 2 * m.PROBE_AFTER))  # daily probe
             with patch.object(m, "api", side_effect=[pipes, stuck, [{"failure_reason": "script_failure"}], stuck]):
                 self.assertFalse(m.stuck_history(now))
-            with patch.object(m, "api", side_effect=[[], pipes, stuck, stuck, stuck]):
+            # Pin the clock: the fixture pipelines are from 24.11, and with the real
+            # time the daily probe window made this branch flip (CI red on 02.12).
+            with patch.object(m, "api", side_effect=[[], pipes, stuck, stuck, stuck]), patch.object(m.time, "time", return_value=now):
                 self.assertFalse(m.runners_online())
             with patch.object(m, "api", side_effect=RuntimeError("moshub_api_unavailable_or_unauthorized")):
                 self.assertFalse(m.stuck_history())

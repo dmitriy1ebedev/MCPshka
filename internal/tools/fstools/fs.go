@@ -14,7 +14,6 @@ import (
 	"mcpshka/internal/toolcontract"
 	"mcpshka/internal/tooldef"
 	"mcpshka/internal/trust"
-	"mcpshka/internal/workflow"
 	"path/filepath"
 	"time"
 )
@@ -23,12 +22,9 @@ func Register(add func(tooldef.Def), d Deps) {
 	registerPDF(add, d)
 	registerOperations(add, d)
 	registerSearch(add, d)
-	manager := d.Manager
 	files := d.Files
 	artifactManager := d.Artifacts
 	leases := d.Leases
-	pipelines := d.Pipelines
-	guard := d.Guard
 	idempotencyStore := d.Store
 	closed := false
 	destructive := true
@@ -53,8 +49,11 @@ func Register(add func(tooldef.Def), d Deps) {
 			return nil, filesystem.ReadResult{Trust: trust.Untrusted, Files: batch}, err
 		}
 		cursor := in.Cursor
-		if in.Line > 0 {
+		if in.Line != 0 {
 			off, err := files.LineOffset(in.Path, in.Line)
+			if in.Line < 0 { // R5: Desktop Commander's negative offset — the last -line lines
+				off, err = files.TailLineOffset(in.Path, -in.Line)
+			}
 			if err != nil {
 				return nil, filesystem.ReadResult{}, err
 			}
@@ -91,28 +90,18 @@ func Register(add func(tooldef.Def), d Deps) {
 			LeaseTokenSHA256     string
 		}{in.Path, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements, hex.EncodeToString(holderDigest[:])}
 		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "fs_patch", payload, func() (filesystem.PatchResult, error) {
+			real, err := d.Manager.Policy().ResolveExisting(in.Path)
+			if err != nil {
+				return filesystem.PatchResult{}, err
+			}
 			var out filesystem.PatchResult
-			err := manager.WithIdleProject(filepath.Dir(in.Path), func() error {
-				apply := func() error {
-					var e error
-					out, e = files.Patch(in.Path, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements)
-					return e
+			err = d.Write(ctx, []string{filepath.Dir(real)}, in.LeaseToken, func(token string) error {
+				var err error
+				out, err = files.Patch(real, in.OldText, in.NewText, in.ExpectedSHA256, in.ExpectedReplacements)
+				if err == nil {
+					leases.NoteWrite(real, token, out.NewSHA256)
 				}
-				if in.LeaseToken == "" {
-					if e := guard(filepath.Dir(in.Path), ""); e != nil {
-						return e
-					}
-					return apply()
-				}
-				// A holder token does not override workflow/deployment fencing.
-				if e := pipelines.Guard(filepath.Dir(in.Path), ""); e != nil {
-					return e
-				}
-				if e := leases.WithInteractiveHolder(filepath.Dir(in.Path), in.LeaseToken, apply); e != nil {
-					return e
-				}
-				leases.NoteWrite(in.Path, in.LeaseToken, out.NewSHA256)
-				return nil
+				return err
 			})
 			return out, err
 		})
@@ -138,49 +127,17 @@ func Register(add func(tooldef.Def), d Deps) {
 			Append                                                bool
 		}{in.Path, in.ContentBase64, in.ExpectedSHA256, HolderTokenDigest(in.LeaseToken), in.Append}
 		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "fs_write", payload, func() (filesystem.AtomicWriteResult, error) {
-			var result filesystem.AtomicWriteResult
-			// A new file may need new folders (.gitverse/workflows): every check
-			// runs on the deepest existing folder, and only then are the missing
-			// ones created under it (08.11: ChatGPT and Claude got «lstat: no such file»).
-			anchor, missing := filesystem.ExistingAnchor(filepath.Clean(in.Path))
-			err := manager.WithIdleProject(anchor, func() error {
-				apply := func() error {
-					if len(missing) > 0 {
-						if err := files.CanCreateIn(anchor); err != nil {
-							return err
-						}
-					}
-					if err := filesystem.MakeMissing(missing); err != nil {
-						return err
-					}
-					var writeErr error
-					if in.Append {
-						result, writeErr = files.AtomicAppend(in.Path, in.ContentBase64, in.ExpectedSHA256)
-					} else {
-						result, writeErr = files.AtomicWrite(in.Path, in.ContentBase64, in.ExpectedSHA256)
-					}
-					if writeErr != nil {
-						filesystem.RemoveMissing(missing)
-					}
-					return writeErr
+			return d.writeFile(ctx, in.Path, in.LeaseToken, func(token string) (result filesystem.AtomicWriteResult, err error) {
+				if in.Append {
+					result, err = files.AtomicAppend(in.Path, in.ContentBase64, in.ExpectedSHA256)
+				} else {
+					result, err = files.AtomicWrite(in.Path, in.ContentBase64, in.ExpectedSHA256)
 				}
-				if in.LeaseToken == "" {
-					if err := guard(anchor, ""); err != nil {
-						return err
-					}
-					return apply()
+				if err == nil {
+					leases.NoteWrite(in.Path, token, result.NewSHA256)
 				}
-				// Same holder path as fs_patch: workflow fencing still applies.
-				if err := pipelines.Guard(anchor, ""); err != nil {
-					return err
-				}
-				if err := leases.WithInteractiveHolder(anchor, in.LeaseToken, apply); err != nil {
-					return err
-				}
-				leases.NoteWrite(in.Path, in.LeaseToken, result.NewSHA256)
-				return nil
+				return result, err
 			})
-			return result, err
 		})
 		return nil, out, err
 	}))
@@ -225,7 +182,6 @@ type Deps struct {
 	Files     *filesystem.Service
 	Artifacts *artifacts.Manager
 	Leases    *projectlease.Service
-	Pipelines *workflow.Engine
-	Guard     func(string, string) error
+	Write     func(context.Context, []string, string, func(string) error) error
 	Store     *idempotency.Store
 }

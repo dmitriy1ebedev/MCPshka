@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
+
+	"mcpshka/internal/rootstate"
 )
 
 func testAdminSession(now time.Time) AdminSession {
@@ -135,7 +137,7 @@ func TestAdminPendingChallengeCanBeCancelledBeforeFaceID(t *testing.T) {
 	p := passkeySession{PlanVersion: adminSessionPlanVersion, ID: strings.Repeat("a", 32), Owner: "owner:test", Scope: adminSessionScope, Policy: AdminSessionPolicy, ExpiresAt: now.Add(time.Minute)}
 	p.Data.UserVerification = protocol.VerificationRequired
 	path := filepath.Join(root, "passkey-"+p.ID+".json")
-	if err := writeRootOnly(path, p, true); err != nil {
+	if err := rootstate.WriteJSON(path, p, true); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := endAdminSession(root, p.ID, "other-owner", "revoked", now); err == nil {
@@ -351,5 +353,38 @@ func TestHistoricalFenceBridgeRequiresExactRootChain(t *testing.T) {
 	raw, _ = json.Marshal(wrong)
 	if e := check(raw, oldGate, oldGuarded, newGate, newGuarded, event, marker); e == nil {
 		t.Fatal("foreign passkey owner accepted")
+	}
+}
+
+func TestAdminSessionStatusRedactsOtherConnection(t *testing.T) {
+	root, now := adminTestRoot(t), time.Now().UTC()
+	p := testAdminSession(now)
+	if err := saveAdminSession(root, p, now); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, state string
+		at          time.Time
+	}{
+		{"active", "blocked", now},
+		{"exact expiry boundary", "not_found", now.Add(AdminSessionMaxAge)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := adminSessionStatus(root, "", "owner:other", tc.at)
+			want := AdminSession{Schema: AdminSessionSchema, Policy: AdminSessionPolicy, State: tc.state}
+			if err != nil || got.AdminSession != want || got.NextStep == "" || got.ChallengeExpiresAt != nil || got.GrantExpiresAt != nil || got.AgentConsent != nil {
+				t.Fatalf("unexpected foreign session status: %+v, %v", got, err)
+			}
+			if _, err := adminSessionStatus(root, p.ID, "owner:other", tc.at); err == nil {
+				t.Fatal("foreign explicit session lookup was allowed")
+			}
+			if err := requireAdminSession(p, p.ID, "owner:other", p.Generation, tc.at); err == nil {
+				t.Fatal("foreign grant was accepted")
+			}
+		})
+	}
+	after, err := readAdminSession(root, now)
+	if err != nil || after != p {
+		t.Fatalf("read-only probe changed grant: %+v, %v", after, err)
 	}
 }

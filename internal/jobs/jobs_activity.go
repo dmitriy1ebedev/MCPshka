@@ -72,6 +72,17 @@ func (m *Manager) ProjectActivityReadOnly(root string, limit int) ProjectActivit
 // StoreReceipt persists a bounded control-plane response without consuming a
 // process slot. A receipt completing does not mean the detached operation did.
 func (m *Manager) StoreReceipt(command string, args []string, workdir, output string) (Snapshot, error) {
+	return m.storeReceipt(command, args, workdir, output, false)
+}
+
+// StoreToolReceipt stores the result of a tool call that returned without an
+// error (exec_start tool-invoke): exit 0, so issue_accept and phase evidence
+// can cite it like any passing run (MCP-313: a verified backup read was refused).
+func (m *Manager) StoreToolReceipt(command string, args []string, workdir, output string) (Snapshot, error) {
+	return m.storeReceipt(command, args, workdir, output, true)
+}
+
+func (m *Manager) storeReceipt(command string, args []string, workdir, output string, passed bool) (Snapshot, error) {
 	cwd, err := m.policy.CheckWorkdir(workdir)
 	if err != nil {
 		return Snapshot{}, err
@@ -115,6 +126,10 @@ func (m *Manager) StoreReceipt(command string, args []string, workdir, output st
 	j := &Job{ID: id, Command: command, CommandClass: policy.ClassReadOnly, Args: append([]string(nil), args...),
 		Workdir: cwd, State: Done, StartedAt: now, FinishedAt: now, OutputLimitBytes: MaxReadLimit,
 		OutputStoredBytes: int64(len(output)), stdoutPath: stdout, stderrPath: stderr}
+	if passed {
+		code := 0
+		j.ExitCode, j.ResourcesReleased = &code, true
+	}
 	s := snapshot(j)
 	if err := m.persist(s); err != nil {
 		_ = os.RemoveAll(dir)
@@ -140,7 +155,13 @@ func (m *Manager) Reconcile(id string) (Snapshot, error) {
 	if j.ResourcesReleased {
 		return snapshot(j), nil
 	}
-	gone, err := unknownGroupGone(j)
+	// An in-process code_run has no child process: the restart that made it
+	// UNKNOWN also ended it (02.12: one such job held every install in HOLD).
+	gone := j.Command == "mcpshka-code" && j.PID <= 0
+	var err error
+	if !gone {
+		gone, err = unknownGroupGone(j)
+	}
 	if err != nil || !gone {
 		return Snapshot{}, err
 	}

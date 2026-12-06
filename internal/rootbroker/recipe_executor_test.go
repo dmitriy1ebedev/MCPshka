@@ -73,6 +73,21 @@ func TestRecipePrepareContractAndUnit(t *testing.T) {
 	}
 }
 
+func TestWholeTreePreparationHasIndependentBoundedBudget(t *testing.T) {
+	tree := append(recipePrepareArgs(), "go", "test", "./...")
+	_, args, err := recipePrepareServiceArgs(tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(args, "\n")
+	if !strings.Contains(joined, "--property=RuntimeMaxSec=605s") ||
+		!strings.Contains(joined, "--property=MemoryMax=256M") ||
+		!strings.Contains(joined, "--property=CPUQuota=100%") ||
+		!strings.Contains(joined, "--property=PrivateNetwork=yes") {
+		t.Fatal("whole-tree budget or isolation changed", joined)
+	}
+}
+
 func TestRecipePrepareRejectsCallerAuthority(t *testing.T) {
 	for _, change := range []struct {
 		i int

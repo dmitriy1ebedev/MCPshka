@@ -12,7 +12,7 @@ import (
 func TestMCP246ApprovalReviewResourceThroughMCP(t *testing.T) {
 	c := fullCatalogClient(t)
 	for _, tool := range catalogTools(t, c) {
-		if tool.Name != "approved_task_prepare" {
+		if tool.Name != "admin" {
 			continue
 		}
 		ui, _ := tool.Meta["ui"].(map[string]any)
@@ -28,7 +28,7 @@ func TestMCP246ApprovalReviewResourceThroughMCP(t *testing.T) {
 			!strings.Contains(content.Text, "ui/open-link") ||
 			strings.Count(content.Text, "tools/call") != 1 ||
 			!strings.Contains(content.Text, `name:"get_tool_result"`) ||
-			strings.Contains(content.Text, "approved_task_execute") {
+			strings.Contains(content.Text, "admin action=execute") {
 			t.Fatal("review must open the guarded portal and read only its durable status")
 		}
 		return

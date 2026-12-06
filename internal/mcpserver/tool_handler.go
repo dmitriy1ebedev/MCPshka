@@ -11,19 +11,19 @@ import (
 	"mcpshka/internal/audit"
 	"mcpshka/internal/authn"
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/cardflag"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/idempotency"
+	"mcpshka/internal/projectctx"
 	"mcpshka/internal/toolcontract"
 	"mcpshka/internal/tooldef"
 	"mcpshka/internal/tools/autonomy"
+	"mcpshka/internal/tools/jobtools"
 	"os"
 	"strings"
 )
 
-// ownFaceIDGrant lists irreversible tools authorized by their own per-task
-// Face ID grant, verified by the root broker against the pinned plan: the
-// legacy local grant (mcpshka approval-grant in a root shell) on top of it
-// sent the owner to a terminal after Face ID (26.10, LG IPK build).
+// ownFaceIDGrant lists tools whose Face ID grant is verified by the root broker.
 var ownFaceIDGrant = map[string]bool{"approved_task_execute": true}
 
 func addTool[In, Out any](r *toolRegistry, tool *mcp.Tool, handler func(context.Context, *mcp.CallToolRequest, In) (*mcp.CallToolResult, Out, error)) {
@@ -34,15 +34,14 @@ func (r *toolRegistry) install(d tooldef.Def) {
 	tool := d.Tool
 	r.catalogMu.Lock()
 	defer r.catalogMu.Unlock()
-	if note := supersededNote(tool.Name); note != "" && !strings.HasPrefix(tool.Description, note) {
-		tool.Description = note + tool.Description
-	}
 	fillHints(tool)
 	readOnly := tool.Annotations.ReadOnlyHint
 	if r.catalog == nil {
 		r.catalog = map[string]*mcp.Tool{}
 	}
-	r.catalog[tool.Name] = d.Catalog()
+	catalogTool := d.Catalog()
+	r.catalog[tool.Name] = catalogTool
+	tool.OutputSchema = catalogTool.OutputSchema
 	r.tools[tool.Name] = readOnly
 	if r.inputs == nil {
 		r.inputs = map[string]func(map[string]any) (map[string]any, error){}
@@ -81,19 +80,17 @@ func (r *toolRegistry) install(d tooldef.Def) {
 			if err = authorizeTool(ctx, tool); err != nil {
 				return nil, err
 			}
-			result, out, err := d.Handler(ctx, nil, in)
+			result, out, err := d.Handler(cardflag.WithStore(ctx, r.cardFlags), nil, in)
 			if err == nil && result != nil && result.IsError {
 				err = fmt.Errorf("%s probe reported an MCP error: %s", tool.Name, mcpErrorText(result))
 			}
 			return out, err
 		}
 	}
-	if tool.OutputSchema == nil {
-		tool.OutputSchema = d.DefaultOutput()
-	}
+	wait := d.ProjectWaiter(r.receipts)
 	wrapped := func(ctx context.Context, req *mcp.CallToolRequest, in any) (*mcp.CallToolResult, any, error) {
 		zero := d.Zero
-		ctx = invocationContext(ctx, req)
+		ctx = cardflag.WithStore(invocationContext(ctx, req), r.cardFlags)
 		if err := authorizeTool(ctx, tool); err != nil {
 			return nil, zero, failure.BeforeDispatch(err)
 		}
@@ -104,16 +101,17 @@ func (r *toolRegistry) install(d tooldef.Def) {
 		if err != nil {
 			return nil, zero, err
 		}
-		result, value, err := r.mutate(ctx, tool, input, c,
-			func() (*mcp.CallToolResult, any, error) {
-				result, out, err := d.Handler(ctx, req, in)
-				return result, out, err
-			},
-			func(key, operation, fingerprint string) (*mcp.CallToolResult, any, idempotency.State, error) {
-				isError, text, out, state, err := d.ReadReceipt(r.store, key, operation, fingerprint)
-				return &mcp.CallToolResult{IsError: isError, Content: receiptErrorContent(text)}, out, state, err
-			})
-		return result, value, err
+		if in, err = d.CoreInput(ctx, input, in, r.git); err != nil {
+			return nil, zero, err
+		}
+		mutate := func(ctx context.Context) (*mcp.CallToolResult, any, error) {
+			return r.mutate(ctx, tool, input, c, func() (*mcp.CallToolResult, any, error) { return d.Handler(ctx, req, in) },
+				func(key, operation, fingerprint string) (*mcp.CallToolResult, any, idempotency.State, error) {
+					isError, text, out, state, err := d.ReadReceipt(r.store, key, operation, fingerprint)
+					return &mcp.CallToolResult{IsError: isError, Content: receiptErrorContent(text)}, out, state, err
+				})
+		}
+		return wait(ctx, input, mutate)
 	}
 	wrapped = classifyHandler(wrapped)
 	wrapped = autonomy.Track(r.audit, tool.Name, routeOf, wrapped)
@@ -132,8 +130,13 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	readReceipt func(string, string, string) (*mcp.CallToolResult, any, idempotency.State, error),
 ) (*mcp.CallToolResult, any, error) {
 	// Runs before the admission gate: the target tool enters it itself.
-	if isToolInvokeCompat(tool.Name, input) {
-		snapshot, err := r.toolInvokeCompat(ctx, input)
+	if jobtools.IsToolInvokeCompat(tool.Name, input) {
+		snapshot, err := jobtools.InvokeCompat(withRoute(ctx, "exec_compat"), input, r.receipts, r.invoke, func(name string) any {
+			if tool := r.lookupTool(name).tool; tool != nil {
+				return tool.InputSchema
+			}
+			return nil
+		})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -310,6 +313,9 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 		}
 	}
 	if !begin.Fresh && !replayPending {
+		if tool.Name == "module_ship" || tool.Name == "train_run" || (tool.Name == "project_lease_resume" && (input["token"] == nil || input["token"] == "")) {
+			return handler()
+		}
 		previousResult, previous, _, err := readReceipt(ledgerKey, operation, fingerprint)
 		if err != nil {
 			return nil, nil, err
@@ -353,24 +359,28 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 		}
 		return previousResult, previous, nil
 	}
-	phase := "UNKNOWN"
+	phase, reason := "UNKNOWN", "BEFORE_PROBE_FAILED"
 	var auditBefore, auditAfter contractEvidence
+	var output map[string]any
+	var toolFailed bool
 	if r.audit != nil {
-		project := autonomy.MutationProject(input)
-		if err = r.audit.Log(audit.Event{Type: "mutation_contract", Workdir: project, Result: "started", Details: map[string]any{"tool": tool.Name, "key_sha256": hex.EncodeToString(sum[:]), "receipt_key_sha256": begin.Entry.KeyHash, "fingerprint": fingerprint}}); err != nil {
+		details := map[string]any{"tool": tool.Name, "key_sha256": hex.EncodeToString(sum[:]), "receipt_key_sha256": begin.Entry.KeyHash, "fingerprint": fingerprint}
+		event := audit.Event{Type: "mutation_contract", Workdir: autonomy.MutationProject(input), Result: "started", Details: details}
+		if err = r.audit.Log(event); err != nil {
 			return nil, nil, r.store.RejectBeforeAudit(ledgerKey, begin, err)
 		}
+		root, owner := projectctx.StepScope(ctx, r.receipts, tool.Name, input)
 		defer func() {
-			_ = r.audit.Log(audit.Event{Type: "mutation_contract", Workdir: project, Result: phase, Details: map[string]any{"tool": tool.Name, "key_sha256": hex.EncodeToString(sum[:]), "receipt_key_sha256": begin.Entry.KeyHash, "before": auditBefore, "after": auditAfter}})
+			event.Result = phase
+			details["before"], details["after"], details["reason_code"] = auditBefore, auditAfter, reason
+			projectctx.RecordStep(details, root, owner, output, toolFailed)
+			_ = r.audit.Log(event)
 		}()
 	}
 	before, err := r.evidence(ctx, tool.Name, input, nil, true)
 	auditBefore = before
 	if err != nil {
-		// Nothing ran yet: a fresh key is released, so the same call can be
-		// repeated once the probe works, instead of an UNKNOWN receipt that
-		// forbids both retry and a new key (MCP-132). A replayed pending key
-		// keeps its hold — the earlier attempt may have had an effect.
+		// A fresh key can be released before dispatch. A replay may already have had an effect.
 		if begin.Fresh {
 			if discardErr := r.store.Discard(ledgerKey, operation, fingerprint); discardErr == nil {
 				phase = "rejected_no_effect"
@@ -379,15 +389,16 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 		}
 		return nil, nil, failure.NewHold(failure.FencedUnknown, "BEFORE_PROBE_FAILED", "mcpserver.mutate", "before probe failed; request held", err)
 	}
-	// A request whose budget is already spent must not start the handler: it
-	// would fail mid-way and leave an UNKNOWN receipt (MCP-135).
+	// An expired request must release its key before the handler runs (MCP-135).
 	if ctxErr := ctx.Err(); ctxErr != nil && begin.Fresh {
+		reason = "CONTEXT_DEADLINE"
 		if discardErr := r.store.Discard(ledgerKey, operation, fingerprint); discardErr == nil {
 			phase = "rejected_no_effect"
 			return nil, nil, failure.RejectedAs(failure.Deadline, "CONTEXT_DEADLINE", "mcpserver.tool_handler", "request budget was spent before the tool ran; nothing was done — repeat the same call", ctxErr)
 		}
 	}
 	if irreversible {
+		reason = "APPROVAL_CONSUME_FAILED"
 		if _, err = r.approvals.ConsumeWithPlan(token, "mcp:"+tool.Name, []string{fingerprint}, "/root/repos/mcpshka", fingerprint); err != nil {
 			return nil, nil, err
 		}
@@ -395,9 +406,11 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 
 	result, out, err := handler()
 	if err != nil {
-		// A refusal proven to precede any effect releases the key: a
-		// validation error left it PENDING forever, so the corrected retry
-		// got "already used" or "outcome UNKNOWN" (BUG-20261103-5).
+		reason = "HANDLER_ERROR_UNCLASSIFIED"
+		if details := failure.Details(err); details != nil {
+			reason = details.Code
+		}
+		// A proven pre-effect refusal releases the retry key.
 		if failure.IsNoEffect(err) {
 			if !begin.Fresh {
 				held := failure.NewHold(failure.FencedUnknown, "REPLAY_REFUSED_ORIGINAL_UNKNOWN", "mcpserver.mutate", "This retry was refused before execution; the original effect remains UNKNOWN. Reconcile the original receipt.", err)
@@ -417,15 +430,17 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 			}
 		}
 		return result, out, err
-	} // Otherwise remains PENDING even if a side effect preceded an error.
+	}
+	reason = "OUTPUT_ENCODING_FAILED"
 	encoded, err := json.Marshal(out)
 	if err != nil || len(encoded) > c.OutputLimit {
 		return nil, nil, errors.New("mutation output budget exceeded; reconcile held request")
 	}
-	output, err := object(out)
+	output, err = object(out)
 	if err != nil {
 		return nil, nil, err
 	}
+	reason = "AFTER_PROBE_FAILED"
 	after, err := r.evidence(ctx, tool.Name, input, output, false)
 	auditAfter = after
 	if err != nil {
@@ -433,13 +448,15 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	}
 	receipt := contractReceipt[any]{Output: out, Before: before, After: after}
 	if result != nil && result.IsError {
+		toolFailed = true
 		receipt.IsError = true
 		receipt.ErrorText = mcpErrorText(result)
 	}
+	reason = "RECEIPT_WRITE_FAILED"
 	if err = r.store.Complete(ledgerKey, operation, fingerprint, receipt); err != nil {
 		return result, out, failure.NewHold(failure.FencedUnknown, "RECEIPT_WRITE_FAILED", "mcpserver.mutate", "effect UNKNOWN: cannot persist receipt", err)
 	}
-	phase = "completed"
+	phase, reason = "completed", ""
 	if result == nil {
 		result = &mcp.CallToolResult{}
 	}

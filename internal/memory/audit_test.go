@@ -19,7 +19,7 @@ func TestAuditOptimizeUndo(t *testing.T) {
 		}
 		return rec
 	}
-	stale := write(old, Record{Kind: "fact", Title: "checkpoint 39", Body: "main c401002 не влито lanelink", Source: "claude-memory:mcpshka-recovery-checkpoint#39.1"})
+	stale := write(old, Record{Kind: "fact", Title: "Orchard log 39", Body: "Thermal chamber fan was calibrated", Source: "claude-memory:mcpshka-recovery-checkpoint#39.1"})
 	fresh := write(now, Record{Kind: "fact", Title: "checkpoint 80", Body: "0.17.5 в проде", Source: "claude-memory:mcpshka-recovery-checkpoint#80"})
 	dupOld := write(old, Record{Kind: "note", Title: "ssh тоннель A", Body: "Тоннель поднимается через lane и проверяется table 110 после перезапуска", Source: "x"})
 	dupNew := write(now, Record{Kind: "note", Title: "ssh тоннель B", Body: "тоннель поднимается через  lane и проверяется table 110 после перезапуска", Source: "y"})

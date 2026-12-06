@@ -48,8 +48,7 @@ func match(globs []string, rel string) bool {
 	return false
 }
 
-// Rule replaces one owner identifier (address, tailnet name, MAC) with a
-// neutral placeholder of the same shape, so tests keep their meaning.
+// Rule identifies an owner value that blocks export. To is legacy metadata.
 type Rule struct {
 	From string `json:"from"`
 	To   string `json:"to"`
@@ -86,10 +85,21 @@ func (c Config) excluded(rel string) bool {
 	return false
 }
 
+// ExcludedIn reports which paths of the checkout at dir its own export policy
+// leaves out; without a readable policy (an exported tree) nothing is excluded.
+func ExcludedIn(dir string) func(rel string) bool {
+	var cfg Config
+	raw, err := os.ReadFile(filepath.Join(dir, ConfigPath))
+	if err != nil || json.Unmarshal(raw, &cfg) != nil {
+		return func(string) bool { return false }
+	}
+	return func(rel string) bool { return cfg.excluded(filepath.ToSlash(rel)) }
+}
+
 // Export writes the open core of commit into dest (which must not exist):
-// git archive of the exact commit, minus the excluded paths, with rules
-// applied to text files. It refuses to leave a tree that still holds a
-// secret-shaped string or any rule's From (ErrBlocked, dest removed).
+// git archive of the exact commit with the configured exclusions and public
+// CI overlay. Auditing refuses to leave a tree containing a secret-shaped
+// string or any rule's From (ErrBlocked, dest removed).
 func Export(ctx context.Context, repo, commit, dest string, rules []Rule) (Manifest, error) {
 	if !shaRE.MatchString(commit) {
 		return Manifest{}, errors.New("commit must be a full 40-hex SHA")
@@ -106,10 +116,6 @@ func Export(ctx context.Context, repo, commit, dest string, rules []Rule) (Manif
 		return Manifest{}, fmt.Errorf("%s: %w", ConfigPath, err)
 	}
 	rules = normalize(rules)
-	version := ""
-	if v, err := gitOut(ctx, repo, "show", commit+":VERSION"); err == nil {
-		version = strings.TrimSpace(string(v))
-	}
 	archive, err := gitOut(ctx, repo, "archive", "--format=tar", commit)
 	if err != nil {
 		return Manifest{}, err
@@ -165,13 +171,6 @@ func Export(ctx context.Context, repo, commit, dest string, rules []Rule) (Manif
 			os.RemoveAll(dest)
 			return Manifest{}, err
 		}
-		if out, changed := apply(data, rules); changed {
-			data = out
-			m.Replaced++
-		}
-		if rel == "README.md" || rel == "README.ru.md" {
-			data = VersionBadge(data, version)
-		}
 		mode := int64(0o644)
 		if h.Mode&0o111 != 0 {
 			mode = 0o755
@@ -208,13 +207,33 @@ func auditExport(dest string, rules []Rule, fixtures []string) (Report, []Findin
 	}
 	findings, err := blocking(dest, rep, rules, fixtures)
 	if err == nil && len(findings) != 0 {
-		err = ErrBlocked
+		err = &BlockedError{Findings: findings}
 	}
 	return rep, findings, err
 }
 
 // ErrBlocked: the export still carries a secret or an owner identifier.
 var ErrBlocked = errors.New("open core export blocked: secret-shaped strings or owner identifiers remain (see blocking)")
+
+// BlockedError names where an export is blocked as file:line:kind (never the
+// excerpt): 29.11 a refused distributed plan said only «remain», and the
+// owner had to rerun the audit by hand to find the file (R8).
+type BlockedError struct{ Findings []Finding }
+
+func (e *BlockedError) Unwrap() error { return ErrBlocked }
+
+func (e *BlockedError) Error() string {
+	const show = 10
+	parts := make([]string, 0, show+1)
+	for i, f := range e.Findings {
+		if i == show {
+			parts = append(parts, fmt.Sprintf("+%d more", len(e.Findings)-show))
+			break
+		}
+		parts = append(parts, fmt.Sprintf("%s:%d:%s", f.File, f.Line, f.Kind))
+	}
+	return ErrBlocked.Error() + ": " + strings.Join(parts, ", ")
+}
 
 // Secret kinds always block; the generic kinds (email, private IP, tailnet,
 // home path) are mostly fixtures and product defaults and only count.
@@ -244,10 +263,18 @@ func blocking(dest string, rep Report, rules []Rule, fixtures []string) ([]Findi
 		if err != nil {
 			return err
 		}
+		if bytes.IndexByte(data[:min(len(data), 8<<10)], 0) >= 0 {
+			return nil
+		}
+		low := bytes.ToLower(data)
+		rel, err := filepath.Rel(dest, p)
+		if err != nil {
+			return err
+		}
 		for _, r := range rules {
-			if _, left := apply(data, []Rule{r}); left {
-				rel, _ := filepath.Rel(dest, p)
-				out = append(out, Finding{File: rel, Kind: "owner_identifier", Excerpt: mask(r.From)})
+			if at := identifierIndex(low, []byte(strings.ToLower(r.From))); at >= 0 {
+				line := bytes.Count(low[:at], []byte{'\n'}) + 1
+				out = append(out, Finding{File: rel, Line: line, Kind: "owner_identifier", Excerpt: mask(r.From)})
 			}
 		}
 		return nil
@@ -255,62 +282,37 @@ func blocking(dest string, rep Report, rules []Rule, fixtures []string) ([]Findi
 	return out, err
 }
 
-// normalize drops empty and self rules and orders longer identifiers first,
-// so "a.tail1.ts.net" is replaced before "tail1.ts.net".
+// normalize drops short and duplicate audit identifiers.
 func normalize(rules []Rule) []Rule {
 	seen := map[string]bool{}
 	var out []Rule
 	for _, r := range rules {
-		r.From, r.To = strings.TrimSpace(r.From), strings.TrimSpace(r.To)
-		if len(r.From) < 4 || r.From == r.To || seen[strings.ToLower(r.From)] {
+		r.From = strings.TrimSpace(r.From)
+		if len(r.From) < 4 || seen[strings.ToLower(r.From)] {
 			continue
 		}
 		seen[strings.ToLower(r.From)] = true
 		out = append(out, r)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return len(out[i].From) > len(out[j].From) })
 	return out
 }
 
-// apply replaces whole identifiers only: "192.168.0.17" must not rewrite
-// "192.168.77.10" or "10.192.168.0.17", so a match touching another letter
-// or digit on a word-edged side is left alone. Case-insensitive (MACs, DNS).
-func apply(data []byte, rules []Rule) ([]byte, bool) {
-	if len(rules) == 0 || bytes.IndexByte(data[:min(len(data), 8<<10)], 0) >= 0 {
-		return data, false
+// identifierIndex finds a whole identifier in lowercase input. A dot before a
+// numeric identifier can extend an address; a dot before a DNS suffix is valid.
+func identifierIndex(low, from []byte) int {
+	for i := 0; ; {
+		j := bytes.Index(low[i:], from)
+		if j < 0 {
+			return -1
+		}
+		start, end := i+j, i+j+len(from)
+		whole := (start == 0 || !isWord(from[0]) || !isWord(low[start-1]) && !(isDigit(from[0]) && low[start-1] == '.')) &&
+			(end == len(low) || !isWord(from[len(from)-1]) || !isWord(low[end]))
+		if whole {
+			return start
+		}
+		i = start + 1
 	}
-	changed := false
-	for _, r := range rules {
-		from := []byte(strings.ToLower(r.From))
-		if !bytes.Contains(bytes.ToLower(data), from) {
-			continue
-		}
-		low := bytes.ToLower(data)
-		var out bytes.Buffer
-		last := 0
-		for i := 0; ; {
-			j := bytes.Index(low[i:], from)
-			if j < 0 {
-				break
-			}
-			start, end := i+j, i+j+len(from)
-			// A dotted number before an address makes it part of a longer
-			// one; a dot before a DNS suffix is just the next label.
-			whole := (start == 0 || !isWord(from[0]) || !isWord(low[start-1]) && !(isDigit(from[0]) && low[start-1] == '.')) &&
-				(end == len(low) || !isWord(from[len(from)-1]) || !isWord(low[end]))
-			if whole {
-				out.Write(data[last:start])
-				out.WriteString(r.To)
-				last, changed = end, true
-			}
-			i = end
-		}
-		if last > 0 {
-			out.Write(data[last:])
-			data = out.Bytes()
-		}
-	}
-	return data, changed
 }
 
 func isDigit(c byte) bool { return c >= '0' && c <= '9' }

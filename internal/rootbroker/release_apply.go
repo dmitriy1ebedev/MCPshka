@@ -30,7 +30,8 @@ import (
 // root worker then writes the same plan bootstrap-stage.py writes, runs the
 // helper's --check and starts its --apply in its own unit, which restarts
 // this broker and rolls both binaries back itself if health fails.
-
+// release-card-rollback (0.20, M1) returns to the immediate predecessor
+// 0.X.(Y-1) under the same window; the helper refuses any other target.
 var (
 	releaseApplyStore   = "/root/repos/mcpshka-controlled"
 	releaseHelperTarget = "/usr/local/libexec/mcpshka-coordinated-upgrade"
@@ -50,6 +51,14 @@ func releaseApplyUnit(version string) string {
 }
 
 func runReleaseApply(ctx context.Context, args []string) ([]byte, error) {
+	if len(args) == 4 && args[0] == "release-card-rollback" {
+		lock, _, err := adminLegacyLeaseSession(args, time.Now())
+		if err != nil {
+			return nil, err
+		}
+		defer lock.Close()
+		return releaseapply.StartCardRollback(ctx, args[3])
+	}
 	if err := validateReleaseApply(args); err != nil {
 		return nil, err
 	}
@@ -93,7 +102,7 @@ func dispatchReleaseApply(ctx context.Context, args []string, worker string) ([]
 	command = append(command, args...)
 	child, cancel := context.WithTimeout(ctx, 170*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(child, "/usr/bin/systemd-run", command...)
+	cmd := brokerCommand(child, "/usr/bin/systemd-run", command...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	out := &limitedBuffer{limit: 16 << 10}
 	stderr := &limitedBuffer{limit: 4096}
@@ -165,6 +174,9 @@ func RunReleaseApplyWorker(args []string, ownerConsole, checkOnly bool) ([]byte,
 	if err != nil {
 		return nil, err
 	}
+	if err := releaseapply.CheckCardReceipt(receipt.TestEvidence.Kind, receipt.Kind, receipt.StoreID, receipt.CardVersion, store, version, current); err != nil {
+		return nil, err
+	}
 	origin := ""
 	if ownerConsole {
 		origin = "owner_console"
@@ -185,7 +197,7 @@ func RunReleaseApplyWorker(args []string, ownerConsole, checkOnly bool) ([]byte,
 	if out, err := check.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("coordinated check refused: %.1024s", bytes.TrimSpace(out))
 	}
-	if err := rotateReleaseHelper(files["coordinated-upgrade.py"]); err != nil {
+	if err := releaseapply.RotateHelper(releaseHelperTarget, files["coordinated-upgrade.py"]); err != nil {
 		return nil, err
 	}
 	unit := releaseApplyUnit(version)
@@ -198,7 +210,7 @@ func RunReleaseApplyWorker(args []string, ownerConsole, checkOnly bool) ([]byte,
 	if err = releaseapply.SaveResult(version, raw); err != nil {
 		return nil, fmt.Errorf("apply report not saved; helper not started: %w", err)
 	}
-	apply := exec.CommandContext(ctx, "/usr/bin/systemd-run", "--unit="+unit, "--collect", "--no-block", "--quiet",
+	apply := brokerCommand(ctx, "/usr/bin/systemd-run", "--unit="+unit, "--collect", "--no-block", "--quiet",
 		"--property=Type=oneshot", "/usr/bin/python3", "-I", helper, "--version", version, "--apply")
 	apply.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	if output, launchErr := apply.CombinedOutput(); launchErr != nil {
@@ -207,20 +219,6 @@ func RunReleaseApplyWorker(args []string, ownerConsole, checkOnly bool) ([]byte,
 		return nil, fmt.Errorf("apply not started: %w (report: %v)", launchErr, saveErr)
 	}
 	return raw, err
-}
-
-// rotateReleaseHelper keeps a differing installed helper aside, as
-// apply-release.sh does: the helper seals itself only where none is
-// installed and holds when the installed copy differs.
-func rotateReleaseHelper(helper []byte) error {
-	installed, err := os.ReadFile(releaseHelperTarget)
-	if errors.Is(err, os.ErrNotExist) || err == nil && hexSHA(installed) == hexSHA(helper) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(releaseHelperTarget, releaseHelperTarget+".previous-"+time.Now().UTC().Format("200601021504"))
 }
 
 func hexSHA(raw []byte) string { return releaseapply.HexSHA(raw) }

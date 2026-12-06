@@ -9,9 +9,16 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+
+	"mcpshka/internal/failure"
 )
 
 const MaxResponseBytes = 128 * 1024
+
+const (
+	SystemdStartTimeout     = "SYSTEMD_START_TIMEOUT"
+	SystemdResultUnverified = "SYSTEMD_RESULT_UNVERIFIED"
+)
 
 type Request struct {
 	Family string   `json:"family"`
@@ -19,10 +26,26 @@ type Request struct {
 }
 
 type Response struct {
-	OK     bool   `json:"ok"`
-	Code   string `json:"code,omitempty"`
-	Output []byte `json:"output,omitempty"`
-	Error  string `json:"error,omitempty"`
+	OK      bool           `json:"ok"`
+	Code    string         `json:"code,omitempty"`
+	Output  []byte         `json:"output,omitempty"`
+	Error   string         `json:"error,omitempty"`
+	Refusal *failure.Error `json:"refusal,omitempty"`
+}
+
+func NewResponse(out []byte, err error) Response {
+	resp := Response{OK: err == nil, Output: out}
+	if err != nil {
+		msg := strings.TrimSpace(err.Error())
+		resp.Error = msg[:min(len(msg), 2048)]
+		if reason := failure.Details(err); reason != nil {
+			resp.Code = reason.Code
+			if reason.NoEffect {
+				resp.Refusal = reason
+			}
+		}
+	}
+	return resp
 }
 
 func WriteOutcome(ctx context.Context, w io.Writer, family string, started time.Time, resp Response, runErr error) {
@@ -65,4 +88,23 @@ func WriteResponse(conn io.Writer, resp Response) error {
 	}
 	_, err = conn.Write(data)
 	return err
+}
+
+type leaseRecoveryRefusal struct {
+	Refusal *failure.Error `json:"lease_recovery_refusal"`
+}
+
+func EncodeRecoveryRefusal(err error) ([]byte, error) {
+	if refusal := failure.Details(err); refusal != nil && refusal.NoEffect {
+		return json.Marshal(leaseRecoveryRefusal{Refusal: refusal})
+	}
+	return nil, err
+}
+
+func DecodeRecoveryResponse(raw []byte) ([]byte, error) {
+	var result leaseRecoveryRefusal
+	if json.Unmarshal(raw, &result) == nil && result.Refusal != nil && result.Refusal.NoEffect {
+		return nil, result.Refusal
+	}
+	return raw, nil
 }

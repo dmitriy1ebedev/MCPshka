@@ -112,7 +112,7 @@ func Parse(content string) []Phase {
 					e.State = "superseded"
 				}
 			}
-			if id := roadmapscan.EntryID(text); id != "" && !seen[id] {
+			if id := entryID(h, text); id != "" && !seen[id] {
 				e.ID = id
 			} else {
 				// Positional id; an explicit one may already hold the number
@@ -137,6 +137,14 @@ func Parse(content string) []Phase {
 		phases = append(phases, p)
 	}
 	return phases
+}
+
+// entryID: release blocks name items by their leading word («AUTO.»).
+func entryID(h roadmapscan.Heading, text string) string {
+	if h.Version {
+		return roadmapscan.VersionEntryID(text)
+	}
+	return roadmapscan.EntryID(text)
 }
 
 func (p Phase) done() int {
@@ -210,8 +218,12 @@ func NextPhase(content, want string) (Order, error) {
 	if explicit {
 		return Order{}, fmt.Errorf("roadmap has no section %s", want)
 	}
-	return Order{}, errors.New("roadmap has no open items")
+	return Order{}, ErrNoOpenItems
 }
+
+// ErrNoOpenItems is a terminal observation, not a fault: roadmap_close's
+// after-probe read it as failure and fenced the final closure (MCP-293).
+var ErrNoOpenItems = errors.New("roadmap has no open items")
 
 // Close marks the named open items [x] with the date and a note. Items
 // already done are returned in already and left untouched.
@@ -254,6 +266,13 @@ func Close(content string, ids []string, date, note string) (out string, closed,
 
 // CloseFile applies Close to path with compare-and-swap, keeping its mode.
 func CloseFile(path string, ids []string, date, note string) (closed, already []string, err error) {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, nil, errors.New("ROADMAP must be a regular file in this checkout")
+	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		return nil, nil, err
@@ -261,10 +280,6 @@ func CloseFile(path string, ids []string, date, note string) (closed, already []
 	out, closed, already, err := Close(string(raw), ids, date, note)
 	if err != nil || len(closed) == 0 {
 		return nil, already, err
-	}
-	st, err := os.Stat(path)
-	if err != nil {
-		return nil, nil, err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".roadmap-close-*")
 	if err != nil {
@@ -282,6 +297,9 @@ func CloseFile(path string, ids []string, date, note string) (closed, already []
 	}
 	if err != nil {
 		return nil, nil, err
+	}
+	if current, err := os.Lstat(path); err != nil || !os.SameFile(st, current) {
+		return nil, nil, errors.New("ROADMAP replaced concurrently; nothing closed, call roadmap_close again")
 	}
 	if again, rerr := os.ReadFile(path); rerr != nil || string(again) != string(raw) {
 		return nil, nil, errors.New("ROADMAP changed concurrently; nothing closed, call roadmap_close again")
@@ -323,28 +341,46 @@ type CloseResult struct {
 // one (the item's own phase gate passes); a refusal changes nothing.
 // commit records the edited roadmap and may return no revision.
 func CloseAccepted(in CloseInput, file string, held error, blocker func(id string) string, commit func(msg string) (string, error)) (CloseResult, error) {
-	refuse := func(code, msg string) (CloseResult, error) {
-		return CloseResult{}, failure.Rejected(code, "roadmap_close", msg, nil)
+	if err := CheckClose(in, held, blocker); err != nil {
+		return CloseResult{}, err
 	}
+	return ApplyClose(in, file, commit)
+}
+
+// CheckClose verifies the acceptance gates before taking a writer lock.
+func CheckClose(in CloseInput, held error, blocker func(id string) string) error {
 	if len(in.Items) == 0 || len(in.Items) > 20 || len(in.Note) > 200 || strings.ContainsAny(in.Note, "\r\n") {
-		return refuse("ROADMAP_CLOSE_INPUT", "items: 1..20 ids; note: one line ≤200 chars")
+		return failure.Rejected("ROADMAP_CLOSE_INPUT", "roadmap_close", "items: 1..20 ids; note: one line ≤200 chars", nil)
 	}
 	if held != nil {
-		return refuse("LEASE_NOT_HELD", held.Error())
+		refusal := failure.Rejected("LEASE_NOT_HELD", "roadmap_close", "ROADMAP lease not held", held)
+		refusal.NextSafeAction = failure.Action{Tool: "project_lease_status", Arguments: map[string]any{"path": in.Path}}
+		return refusal
 	}
 	for _, id := range in.Items {
 		if why := blocker(id); why != "" {
-			return refuse("ROADMAP_ITEM_NOT_ACCEPTED", "пункт "+id+" не принят, ROADMAP не изменён: "+why)
+			refusal := failure.Rejected("ROADMAP_ITEM_NOT_ACCEPTED", "roadmap_close", "пункт "+id+" не принят, ROADMAP не изменён: "+why, nil)
+			refusal.NextSafeAction = failure.Action{Tool: "phase_gate", Arguments: map[string]any{"path": in.Path, "phase": id}}
+			return refusal
 		}
 	}
+	return nil
+}
+
+// ApplyClose edits the admitted ROADMAP and commits the change if tracked.
+func ApplyClose(in CloseInput, file string, commit func(msg string) (string, error)) (CloseResult, error) {
 	var res CloseResult
 	var err error
 	if res.Closed, res.Already, err = CloseFile(file, in.Items, time.Now().Format("02.01.2006"), in.Note); err != nil {
-		return refuse("ROADMAP_CLOSE_REFUSED", err.Error())
+		refusal := failure.Rejected("ROADMAP_CLOSE_REFUSED", "roadmap_close", "ROADMAP was not replaced", err)
+		refusal.NextSafeAction = failure.Action{Tool: "roadmap_next", Arguments: map[string]any{"path": in.Path}}
+		return res, refusal
 	}
 	if len(res.Closed) > 0 {
 		if res.Commit, err = commit("roadmap: close " + strings.Join(res.Closed, ", ")); err != nil {
-			return res, err
+			held := failure.NewHold(failure.FencedUnknown, "ROADMAP_COMMIT_UNVERIFIED", "roadmap_close", "ROADMAP was edited; commit outcome requires inspection", err)
+			held.NextSafeAction = failure.Action{Tool: "project_context", Arguments: map[string]any{"path": in.Path}}
+			return res, held
 		}
 	}
 	if raw, err := os.ReadFile(file); err == nil {

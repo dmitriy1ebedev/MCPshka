@@ -38,6 +38,7 @@ type record struct {
 	Generation      uint64    `json:"generation,omitempty"`
 	ProjectRoot     string    `json:"project_root"`
 	Owner           string    `json:"owner"`
+	Principal       string    `json:"principal,omitempty"`
 	Token           string    `json:"token"`
 	AcquiredAt      time.Time `json:"acquired_at"`
 	ExecutionID     string    `json:"execution_id,omitempty"`
@@ -80,6 +81,11 @@ type AcquireResult struct {
 type ReleaseResult struct {
 	ProjectRoot string `json:"project_root"`
 	Released    bool   `json:"released"`
+	// Deferred: the holder asked while its own jobs ran; the daemon releases
+	// the lease when they end (WaitingFor names one of them).
+	Deferred   bool   `json:"deferred,omitempty"`
+	WaitingFor string `json:"waiting_for,omitempty"`
+	Note       string `json:"note,omitempty"`
 }
 
 // AdministrativeReview reports the evidence required before an operator may
@@ -262,20 +268,20 @@ func (s *Service) Acquire(path, owner string) (AcquireResult, error) {
 // lease. Legacy Acquire remains compatible, but untracked leases must never be
 // automatically reclaimed on elapsed time alone.
 func (s *Service) AcquireTracked(path, owner, executionID string) (AcquireResult, error) {
-	return s.acquire(path, owner, executionID, "", nil)
+	return s.acquire(path, owner, executionID, "", "", nil)
 }
 
 // AcquireCommit is the daemon's trusted same-database receipt transaction.
 type AcquireCommit func(*statestore.DB, string, []byte, string, AcquireResult) error
 
-func (s *Service) AcquireJournaled(path, owner, executionID string, commit AcquireCommit) (AcquireResult, error) {
+func (s *Service) AcquireJournaled(path, owner, executionID, principal string, commit AcquireCommit) (AcquireResult, error) {
 	if s.database == nil || executionID == "" || commit == nil {
 		return AcquireResult{}, errors.New("journaled lease requires SQLite and its original operation receipt")
 	}
-	return s.acquire(path, owner, executionID, "", commit)
+	return s.acquire(path, owner, executionID, "", principal, commit)
 }
 
-func (s *Service) acquire(path, owner, executionID, ownerJobID string, commit AcquireCommit) (AcquireResult, error) {
+func (s *Service) acquire(path, owner, executionID, ownerJobID, principal string, commit AcquireCommit) (AcquireResult, error) {
 	if executionID != "" && !validExecutionID(executionID) {
 		return AcquireResult{}, errors.New("invalid lease execution id")
 	}
@@ -312,6 +318,7 @@ func (s *Service) acquire(path, owner, executionID, ownerJobID string, commit Ac
 	r := record{
 		ProjectRoot: root,
 		Owner:       owner,
+		Principal:   principal,
 		Token:       token,
 		Generation:  1,
 		AcquiredAt:  now,
@@ -583,14 +590,7 @@ func (s *Service) readRecord(path string) (record, error) {
 	if err != nil {
 		return record{}, err
 	}
-	var r record
-	if err := json.Unmarshal(data, &r); err != nil {
-		return record{}, fmt.Errorf("decode lease: %w", err)
-	}
-	if r.ProjectRoot == "" || r.Owner == "" || r.Token == "" || r.AcquiredAt.IsZero() {
-		return record{}, errors.New("invalid lease record")
-	}
-	return r, nil
+	return decodeRecord(data)
 }
 
 func publicStatus(r record) Status {
@@ -668,10 +668,13 @@ func (s *Service) ValidateHolder(path, token string) (Status, error) {
 	// Plain errors: acquire calls this after its effect, so only the caller
 	// that checks first may mark a refusal no-effect (jobs admission does).
 	r, err := s.readRecord(s.leasePath(root))
-	if err != nil {
-		return Status{}, errors.New("lease receipt is stale: no lease is held on " + root + "; omit lease_token if your lease is on another worktree, or reconcile and use a new acquisition key")
-	}
-	if token == "" || len(token) != len(r.Token) || subtle.ConstantTimeCompare([]byte(token), []byte(r.Token)) != 1 {
+	if err != nil || token == "" || len(token) != len(r.Token) || subtle.ConstantTimeCompare([]byte(token), []byte(r.Token)) != 1 {
+		if revoked, ok := s.Revoked(token); ok {
+			return Status{}, revoked // R2: the owner's forced reset, named as such
+		}
+		if err != nil {
+			return Status{}, errors.New("lease receipt is stale: no lease is held on " + root + "; omit lease_token if your lease is on another worktree, or reconcile and use a new acquisition key")
+		}
 		return Status{}, errors.New("lease receipt belongs to a previous holder: reconcile")
 	}
 	return publicStatus(r), nil
@@ -684,5 +687,5 @@ func (s *Service) BusyCause(path, owner string, cause error) error {
 	if err != nil || !st.Held || st.Owner == owner {
 		return cause
 	}
-	return fmt.Errorf("LEASE_BUSY: %s is held by %s since %s; wait for it or prove it stale (project_lease_admin_stale_preview): %w", st.ProjectRoot, st.Owner, st.AcquiredAt.Format(time.RFC3339), cause)
+	return fmt.Errorf("LEASE_BUSY: %s is held by %s since %s; wait for it or prove it stale (lease_recover action=stale_preview): %w", st.ProjectRoot, st.Owner, st.AcquiredAt.Format(time.RFC3339), cause)
 }

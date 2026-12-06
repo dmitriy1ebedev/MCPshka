@@ -96,7 +96,9 @@ func Advance(ctx context.Context, d Dependencies, in Input) (Result, error) {
 	if err != nil {
 		return out, err
 	}
-	if status.Dirty || status.Truncated {
+	// The sealed snapshot is the commit's objects: untracked files (another
+	// chat's preserved work) are not inputs and do not block (MCP-315).
+	if status.TrackedDirty || status.Truncated {
 		return out, errors.New("pipeline requires committed clean HEAD: HOLD")
 	}
 	head, err := d.Git.Revision(root)

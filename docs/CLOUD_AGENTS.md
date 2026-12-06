@@ -99,7 +99,7 @@ GitHub token читается только root из существующего
 У токена должны быть права на чтение и создание ветки этого репозитория.
 
 Состояния: `blocked`, `unknown`, `submitted`, `running`, `awaiting_pr`,
-`failed`, `result`. `cloud_task_status id=…` и `cloud_task_list` читают SQLite
+`failed`, `result`. `cloud_task` с `action=status id=…` или `action=list` читает SQLite
 без сети. Новые квитанции находятся в поле `dispatch`/`dispatches`, старое
 поле `receipt`/`tasks` совместимо с прежним журналом наблюдений.
 

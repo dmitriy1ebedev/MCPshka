@@ -9,6 +9,9 @@ import (
 	"sort"
 	"testing"
 	"time"
+
+	"mcpshka/internal/brokerwire"
+	"mcpshka/internal/failure"
 )
 
 // This is a wire-protocol test. Importing rootbroker here would create a
@@ -61,9 +64,32 @@ func testBrokerWire(t *testing.T, wantFamily string, wantArgs []string, response
 	} else if err == nil {
 		t.Fatal("broker error response was accepted")
 	}
+	if response.Refusal != nil {
+		details := failure.Details(err)
+		if details == nil || !details.NoEffect || details.Class != response.Refusal.Class ||
+			details.Code != response.Refusal.Code || details.NextSafeAction.Tool != response.Refusal.NextSafeAction.Tool {
+			t.Fatalf("broker lost observation refusal: %v", err)
+		}
+	}
+	if response.Code == brokerwire.SystemdStartTimeout {
+		if details := failure.Details(err); details == nil || details.Code != response.Code || details.Class != failure.FencedUnknown {
+			t.Fatalf("broker lost typed reason: %v", err)
+		}
+	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRecoveryWorkerRefusalAcrossUnixSocket(t *testing.T) {
+	err := failure.RejectedAs(failure.EvidenceMissing, "PERMIT_RECORD_UNREADABLE", "stalepermit.preview", "invalid permit record", nil)
+	err.NextSafeAction = failure.Action{Tool: "health_snapshot"}
+	testBrokerWire(t, "admin-session", []string{"preview-stale-permits"}, brokerwire.NewResponse(nil, err))
+}
+
+func TestUnixSocketBrokerPreservesStartTimeout(t *testing.T) {
+	err := failure.NewHold(failure.FencedUnknown, brokerwire.SystemdStartTimeout, "test", "start timed out", nil)
+	testBrokerWire(t, "systemd-run", []string{"sentinel"}, brokerwire.NewResponse(nil, err))
 }
 
 func TestUnixSocketBrokerAllowsSystemdRunFamily(t *testing.T) {

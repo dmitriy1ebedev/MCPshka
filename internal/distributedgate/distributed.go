@@ -59,6 +59,10 @@ func distributedFallback(ctx context.Context, runExecutor func(context.Context, 
 	if e != nil || p.Check(o) != nil || o.Provider != "module" || o.Shard != n || o.State == "PASS" && !executor.DistributedShardSucceeded(s) {
 		return o, false, errors.New("module shard result mismatch")
 	}
+	if o.State == "CODE_FAIL" {
+		o.Failure = distributedci.LogFailure(s.Result.Output)
+	}
+	o.JobID = launch
 	return o, true, nil
 }
 
@@ -72,40 +76,19 @@ func Prepare(ctx context.Context, repo, commit, attempt string, runExecutor func
 	local := map[int]distributedci.Observation{}
 	for {
 		r := distributedci.Drive(ctx, p, gitprovider.DistributedEvidenceProviders(repo, p), time.Now(), false)
-		if r.State == "FAILED" || r.State == "HOLD" {
+		if r.State == "FAILED" {
+			return executor.Manifest{}, fmt.Errorf("distributed CI FAILED: %s", r.Detail)
+		}
+		if r.State == "HOLD" {
 			return executor.Manifest{}, fmt.Errorf("distributed CI %s: %s", r.State, r.Table())
 		}
-		pending := false
-		for i, o := range r.Shards {
-			if o.State == "PASS" {
-				continue
-			}
-			if l, ok := local[o.Shard]; ok {
-				r.Shards[i] = l
-				continue
-			}
-			if o.Provider != "module" {
-				pending = true
-				continue
-			}
-			l, done, e := distributedFallback(ctx, runExecutor, repo, attempt, p, o.Shard)
-			if e != nil {
-				return executor.Manifest{}, e
-			}
-			if !done {
-				pending = true
-				break
-			}
-			if l.State == "CODE_FAIL" {
-				return executor.Manifest{}, fmt.Errorf("FAILED: %v on module", l.FailedPackages)
-			}
-			if l.State != "PASS" {
-				return executor.Manifest{}, errors.New("module shard infrastructure failure")
-			}
-			local[o.Shard] = l
-			r.Shards[i] = l
+		complete, err := completeShards(&r, local, func(n int) (distributedci.Observation, bool, error) {
+			return distributedFallback(ctx, runExecutor, repo, attempt, p, n)
+		})
+		if err != nil {
+			return executor.Manifest{}, err
 		}
-		if !pending && len(r.Shards) == len(p.Shards) {
+		if complete {
 			r.State = "PASS"
 			if e = r.Verify(p); e != nil {
 				return executor.Manifest{}, e
@@ -125,4 +108,50 @@ func Prepare(ctx context.Context, repo, commit, attempt string, runExecutor func
 		case <-timer.C:
 		}
 	}
+}
+
+// completeShards only schedules missing shards, with at most one local shard in flight.
+func completeShards(r *distributedci.Report, local map[int]distributedci.Observation, fallback func(int) (distributedci.Observation, bool, error)) (bool, error) {
+	pending := false
+	active := -1
+	for n, result := range local {
+		if result.State == "" {
+			active = n
+			break
+		}
+	}
+	for i, o := range r.Shards {
+		l, started := local[o.Shard]
+		if o.State == "PASS" && !started {
+			continue
+		}
+		if l.State == "PASS" {
+			r.Shards[i] = l
+			continue
+		}
+		// A definitive dispatch refusal can leave no provider run for root to observe.
+		if active >= 0 && active != o.Shard || !started && o.Provider != "module" && o.State != "PENDING" {
+			pending = true
+			continue
+		}
+		l, done, e := fallback(o.Shard)
+		if e != nil {
+			return false, e
+		}
+		if !done {
+			local[o.Shard] = distributedci.Observation{}
+			pending = true
+			break
+		}
+		if l.State == "CODE_FAIL" {
+			return false, fmt.Errorf("distributed CI FAILED: %s", l.FailureDetail())
+		}
+		if l.State != "PASS" {
+			return false, errors.New("module shard infrastructure failure")
+		}
+		active = -1
+		local[o.Shard] = l
+		r.Shards[i] = l
+	}
+	return !pending && len(r.Shards) == len(r.Plan.Shards), nil
 }

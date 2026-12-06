@@ -21,7 +21,7 @@ var Default = New(runnerhub.Default, nil)
 // Route sends a targeted Go test of the working tree root to a runner off
 // H96 (GitHub, GitVerse, MosHub, GigaIDE; H96 last). ok=false: no off-box
 // route right now, the caller runs it on H96 as before.
-func (d *Driver) Route(ctx context.Context, root string, packages []string, timeout int, local func() (jobs.Snapshot, error)) (s jobs.Snapshot, reason string, ok bool) {
+func (d *Driver) Route(ctx context.Context, root string, packages []string, timeout int, snapshot func(context.Context, string) (string, error), local func() (jobs.Snapshot, error)) (s jobs.Snapshot, reason string, ok bool) {
 	if testing.Testing() && d == Default { // unit tests never queue into production
 		return s, "", false
 	}
@@ -38,7 +38,7 @@ func (d *Driver) Route(ctx context.Context, root string, packages []string, time
 	}
 	sctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	commit, err := SnapshotCommit(sctx, root)
+	commit, err := snapshot(sctx, root)
 	if err != nil {
 		return s, "", false
 	}
@@ -96,8 +96,11 @@ func JobWaker(start func(site string) (string, error), jm LocalJobs) Waker {
 		if err != nil {
 			return err
 		}
-		var r struct{ State, Reason string }
+		var r struct{ State, Reason, Detail string }
 		if json.Unmarshal([]byte(strings.TrimSpace(out.Text)), &r) != nil || r.State != "accepted" {
+			if r.Detail != "" {
+				return fmt.Errorf("%s wake %s: %s (%s)", site, orDefault(r.State, "unreadable"), r.Reason, r.Detail)
+			}
 			return fmt.Errorf("%s wake %s: %s", site, orDefault(r.State, "unreadable"), r.Reason)
 		}
 		return nil

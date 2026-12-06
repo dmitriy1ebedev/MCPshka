@@ -9,6 +9,31 @@ import (
 	"mcpshka/internal/agents"
 )
 
+func TestAdmittedTaskSurvivesWindowRotation(t *testing.T) {
+	const path = "/root/repos/wt/mcpshka-task"
+	t.Setenv("MCPSHKA_AGENT_RUNNER", "0123456789abcdef")
+	t.Setenv("MCPSHKA_AGENT_ADMITTED", "codex:"+path)
+	t.Setenv("MCPSHKA_AGENT_SESSION_ID", "")
+	if err := checkTaskAttempt(context.Background(), true, "codex", path); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("MCPSHKA_AGENT_SESSION_ID", "replacement-with-different-consent")
+	if err := checkTaskAttempt(context.Background(), true, "codex", path); err != nil {
+		t.Fatal(err)
+	}
+	if checkTaskAttempt(context.Background(), false, "codex", path) == nil ||
+		checkTaskAttempt(context.Background(), true, "claude", path) == nil ||
+		checkTaskAttempt(context.Background(), true, "/wrong-agent", path) == nil ||
+		checkTaskAttempt(context.Background(), true, "codex", "/root/repos/mcpshka") == nil {
+		t.Fatal("task admission escaped its root runner scope")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if !errors.Is(checkTaskAttempt(ctx, true, "codex", path), context.Canceled) {
+		t.Fatal("task admission ignored runner cancellation")
+	}
+}
+
 func TestAgentAttemptRechecksOriginalOwnerAndRevocation(t *testing.T) {
 	prior, priorLease := checkAgentRootAdmission, newAgentTaskLease
 	defer func() { checkAgentRootAdmission, newAgentTaskLease = prior, priorLease }()
@@ -22,7 +47,7 @@ func TestAgentAttemptRechecksOriginalOwnerAndRevocation(t *testing.T) {
 	denied := errors.New("native_only: revoked")
 	checkAgentRootAdmission = func(_ context.Context, args []string) ([]byte, error) {
 		calls++
-		if strings.Join(args, "|") != "agent-admission|original-session|owner-a|/root/repos/mcpshka|codex" {
+		if strings.Join(args, "|") != "agent-continue|original-session|owner-a|/root/repos/mcpshka|codex" {
 			t.Fatal("runner expanded permission", args)
 		}
 		if calls > 1 {

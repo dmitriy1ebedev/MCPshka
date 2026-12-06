@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -37,27 +38,33 @@ func gitRepo(t *testing.T, files map[string]string) (string, string) {
 
 const policy = `{"repository":"o/r","exclude":["docs/history","docs/ISSUE_*.md"],"fixtures":["fake_test.go"]}`
 
-func TestExportDropsPrivatePathsAndReplacesIdentifiers(t *testing.T) {
-	repo, commit := gitRepo(t, map[string]string{
+func TestExportIsTreeAsIsAndBlocksOwnerIdentifiers(t *testing.T) {
+	files := map[string]string{
 		ConfigPath:                 policy,
-		"main.go":                  "package main // bind 192.168.9.73, not 192.168.9.730 nor 10.192.168.9.73; peer host.tail9.ts.net\n",
+		"main.go":                  "package main // bind 192.0.2.10; peer host.example.ts.net\n",
 		"docs/history/x.md":        "секрет владельца",
 		"docs/ISSUE_REGISTRY_1.md": "карточки",
-		"docs/README.md":           "MAC 64:00:00:AA:BB:CC",
+		"README.md":                "# MCP\n\nExisting version text\n",
+		"README.ru.md":             "# MCP\r\n\r\nОписание\r\n",
+		"VERSION":                  "1.2.3\n",
+		"docs/README.md":           "MAC 02:00:00:00:00:46",
 		"fake_test.go":             "var k = \"ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890\"\n",
-	})
-	rules := []Rule{{From: "192.168.9.73", To: "192.168.77.10"}, {From: "tail9.ts.net", To: "example.ts.net"}, {From: "64:00:00:aa:bb:cc", To: "02:00:00:00:00:46"}}
+	}
+	rules := []Rule{{From: "192.168.9.73", To: "192.0.2.10"}, {From: "tail9.ts.net", To: "example.ts.net"}}
+	repo, commit := gitRepo(t, files)
 	dest := filepath.Join(t.TempDir(), "out")
 	m, err := Export(context.Background(), repo, commit, dest, rules)
 	if err != nil {
 		t.Fatalf("%v %+v", err, m.Blocking)
 	}
-	if m.Files != 3 || m.Excluded != 3 || m.Replaced != 2 {
+	if m.Files != 6 || m.Excluded != 3 || m.Replaced != 0 {
 		t.Fatalf("manifest %+v", m)
 	}
-	src, _ := os.ReadFile(filepath.Join(dest, "main.go"))
-	if want := "bind 192.168.77.10, not 192.168.9.730 nor 10.192.168.9.73; peer host.example.ts.net"; !strings.Contains(string(src), want) {
-		t.Fatalf("main.go: %s", src)
+	for _, name := range []string{"main.go", "README.md", "README.ru.md", "VERSION", "docs/README.md", "fake_test.go"} {
+		got, err := os.ReadFile(filepath.Join(dest, name))
+		if err != nil || string(got) != files[name] {
+			t.Fatalf("export did not preserve %s: %v", name, err)
+		}
 	}
 	if _, err := os.Stat(filepath.Join(dest, "docs/history")); !os.IsNotExist(err) {
 		t.Fatal("excluded folder exported")
@@ -65,6 +72,12 @@ func TestExportDropsPrivatePathsAndReplacesIdentifiers(t *testing.T) {
 	again := filepath.Join(t.TempDir(), "again")
 	if m2, err := Export(context.Background(), repo, commit, again, rules); err != nil || m2.Digest != m.Digest {
 		t.Fatalf("export is not deterministic: %v %s %s", err, m2.Digest, m.Digest)
+	}
+	files["main.go"] = "package main\n// bind 192.168.9.73; peer host.tail9.ts.net\n"
+	repo, commit = gitRepo(t, files)
+	m, err = Export(context.Background(), repo, commit, filepath.Join(t.TempDir(), "leak"), rules)
+	if !errors.Is(err, ErrBlocked) || len(m.Blocking) == 0 || !strings.Contains(err.Error(), "main.go:2:owner_identifier") || strings.Contains(err.Error(), rules[0].From) {
+		t.Fatalf("owner value exported: %v %+v", err, m.Blocking)
 	}
 }
 
@@ -113,18 +126,30 @@ func TestExportBlocksRealSecretsAndLeftovers(t *testing.T) {
 	}
 }
 
-func TestPlaceholdersKeepTheAddressClass(t *testing.T) {
-	got := map[string]string{}
-	for _, r := range placeholders([]string{"192.168.9.73", "127.0.0.1", "172.17.0.1", "100.64.10.20", "fd7a:115c:a1e0::1:2"}, []string{"100.64.30.40"}) {
-		got[r.From] = r.To
+func TestAddressRulesExcludeGenericAddresses(t *testing.T) {
+	var got []string
+	for _, r := range addressRules([]string{"192.168.9.73", "127.0.0.1", "172.17.0.1", "100.64.10.20", "fd7a:115c:a1e0::1:2"}) {
+		got = append(got, r.From)
 	}
-	want := map[string]string{"192.168.9.73": "192.168.77.10", "100.64.10.20": "100.77.0.10", "fd7a:115c:a1e0::1:2": "fd7a:115c:a1e0::77:10", "100.64.30.40": "100.77.1.10"}
-	if len(got) != len(want) {
-		t.Fatalf("%v", got)
+	want := []string{"192.168.9.73", "100.64.10.20", "fd7a:115c:a1e0::1:2"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
 	}
-	for k, v := range want {
-		if got[k] != v {
-			t.Fatalf("%s → %s, want %s (%v)", k, got[k], v, got)
-		}
+}
+
+func TestExcludedInFollowsCheckoutPolicy(t *testing.T) {
+	dir := t.TempDir()
+	if ExcludedIn(dir)("docs/history/a_test.go") {
+		t.Fatal("no policy must exclude nothing")
+	}
+	if err := os.MkdirAll(filepath.Join(dir, ".mcpshka"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ConfigPath), []byte(`{"exclude":["docs/history","internal/secret_*_test.go"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ex := ExcludedIn(dir)
+	if !ex("docs/history/a_test.go") || !ex("internal/secret_x_test.go") || ex("internal/a_test.go") {
+		t.Fatal("policy not applied")
 	}
 }

@@ -4,11 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"mcpshka/internal/statestore"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"mcpshka/internal/statestore"
 )
 
 func TestHealthPermitAgeDoesNotFence(t *testing.T) {
@@ -66,6 +67,31 @@ func TestHealthBoundedPermitScanNeverInventsOK(t *testing.T) {
 	r, err := c.Health(context.Background(), time.Now().UTC())
 	if err != nil || !r.Truncated || r.State != "unknown" || r.Checked != maxHealthPermits {
 		t.Fatalf("unbounded or false green: %+v %v", r, err)
+	}
+}
+
+func TestHealthScansPastFencedHistory(t *testing.T) {
+	db, err := statestore.Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	for i := 1; i <= maxHealthPermits+1; i++ {
+		s := Snapshot{Pin: Pin{PermitID: fmt.Sprintf("%032x", i), LeaseID: fmt.Sprintf("%032x", i+1000), ExecutionID: fmt.Sprintf("%032x", i+2000), Generation: 1}, Revision: 1, State: "FENCED", CreatedAt: now.Add(-2 * time.Hour)}
+		if i == maxHealthPermits+1 {
+			s.State = "ACTIVE"
+		}
+		raw, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Put(key(s.Pin), raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := New(db).Health(t.Context(), now)
+	if err != nil || res.Truncated || res.Pending != 1 || res.Overdue != 1 {
+		t.Fatalf("health missed active permit: %+v, %v", res, err)
 	}
 }
 

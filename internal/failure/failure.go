@@ -67,6 +67,10 @@ func (e *Error) Error() string {
 	}
 	return fmt.Sprintf("[%s] %s at %s: %s%s; disposition=%s; next_safe_action: %s", e.Class, e.Code, e.Site, message, budget, Disposition(e.Class), e.NextSafeAction.String())
 }
+func (e *Error) UnknownOutcome() bool {
+	return e.Hold && (e.Class == FencedUnknown || e.Class == Deadline || e.Class == Transient)
+}
+
 func (e *Error) Unwrap() error        { return e.cause }
 func (e *Error) Is(target error) bool { return e.Hold && target == ErrHold }
 
@@ -85,7 +89,7 @@ func DefaultAction(class Class) Action {
 	// Goals are exact tool names, so tool_resolve answers with that one
 	// schema (exact_name) instead of a vague search (0.19.4).
 	case Deadline, Transient:
-		goal = "idempotency_status" // read the key's receipt, then retry with the same key
+		goal = "mutation_probe" // reconcile the original mutation receipt
 	case OwnerBusy:
 		goal = "project_lease_status"
 	case PolicyDenied:

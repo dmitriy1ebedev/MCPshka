@@ -26,7 +26,7 @@ type BrowserRunInput struct {
 	ProcessTimeoutSeconds int               `json:"process_timeout_seconds,omitempty" jsonschema:"Total browser process budget: default 170 seconds, max 300."`
 	NavigationTimeoutMS   int               `json:"navigation_timeout_ms,omitempty" jsonschema:"Page load budget: default 15000 ms, max 60000. Per-step timeout_ms overrides this."`
 	LaunchTimeoutMS       int               `json:"launch_timeout_ms,omitempty" jsonschema:"Chromium startup and CDP attach budget: default 30000 ms, max 60000."`
-	Site                  string            `json:"site" jsonschema:"gigaide uses the operator-configured workspace host and saved profile. Host name (HTTPS) or operator-allowlisted private IP:port (HTTP), e.g. 192.168.77.10:8123. Leaving it stops the run."`
+	Site                  string            `json:"site" jsonschema:"gigaide uses the operator-configured workspace host and saved profile. Host name (HTTPS) or operator-allowlisted private IP:port (HTTP), e.g. 192.0.2.10:8123. Leaving it stops the run."`
 	Steps                 []browser.Step    `json:"steps" jsonschema:"Up to 40 steps; end with screenshot to see the result (browser_screenshot)."`
 	Cookies               []map[string]any  `json:"cookies,omitempty" jsonschema:"Optional CDP cookie objects (name, value, domain, path, secure, httpOnly, expires) exported once from the owner's browser; stored only in the site's profile, never returned."`
 	SessionID             string            `json:"admin_session_id,omitempty" jsonschema:"Active Face ID window; required for click, type, cookie/localStorage import (actions as the owner on that site)."`

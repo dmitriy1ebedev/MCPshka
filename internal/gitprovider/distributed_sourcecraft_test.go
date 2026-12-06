@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"mcpshka/internal/distributedci"
 )
@@ -53,5 +54,50 @@ func TestBuildArtifactDownloadRejectsForeignRedirect(t *testing.T) {
 	c := &Client{site: GitHub, base: s.URL, http: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}, token: func(Site) (string, error) { return "fixture", nil }}
 	if _, e := c.downloadCI(context.Background(), "/artifact"); e == nil {
 		t.Fatal("credential destination not checked")
+	}
+}
+
+// 30.11: runs older than the commit's first dispatch are not read whole.
+func TestSourceCraftRunsSkipsRunsBeforeDispatch(t *testing.T) {
+	details := 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/cicd/runs/") {
+			details++
+			w.Write([]byte(`{"slug":"x","workflows":[]}`))
+			return
+		}
+		w.Write([]byte(`{"runs":[{"slug":"2","dates":{"created_at":"2026-11-30T08:00:00Z"}},{"slug":"1","dates":{"created_at":"2026-11-29T08:00:00Z"}}]}`))
+	}))
+	defer s.Close()
+	c := &Client{site: SourceCraft, base: s.URL, http: s.Client(), token: func(Site) (string, error) { return "fixture", nil }}
+	adapter := CIProvider{Client: c, public: true}
+	runs, err := adapter.sourceCraftRuns(context.Background(), time.Date(2026, 11, 30, 7, 58, 0, 0, time.UTC))
+	if err != nil || len(runs) != 1 || details != 1 {
+		t.Fatal(runs, details, err)
+	}
+}
+
+func TestSourceCraftFailureLogMatchesCube(t *testing.T) {
+	const path = "/repos/lda6994/mcpshka/cicd/logs/run-9/distributed/distributed-shard/shard"
+	calls := 0
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != path || r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Errorf("unexpected CI log request: %s", r.URL)
+		}
+		switch r.URL.Query().Get("page") {
+		case "1":
+			w.Write([]byte(`{"logs":"MCPSHKA_SHARD_FAILURE begin\nexample_test.go:42:", "page_complete":true,"done":true}`))
+		case "2":
+			w.Write([]byte(`{"logs":" mismatch\nMCPSHKA_SHARD_FAILURE end\n", "done":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer s.Close()
+	p := CIProvider{public: true, Client: &Client{site: SourceCraft, base: s.URL, http: s.Client(), token: func(Site) (string, error) { return "fixture", nil }}}
+	got := p.sourceCraftFailure(context.Background(), "run-9", "distributed", "distributed-shard", "shard")
+	if got != "example_test.go:42: mismatch" || calls != 2 {
+		t.Fatal(got, calls)
 	}
 }

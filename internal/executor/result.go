@@ -7,19 +7,11 @@ import (
 	"os"
 	"time"
 	"unicode/utf8"
+
+	"mcpshka/internal/permitrecord"
 )
 
-type ExecutionResult struct {
-	Pin        Pin       `json:"pin"`
-	LaunchID   string    `json:"launch_id"`
-	Identity   Identity  `json:"identity"`
-	ExitCode   int       `json:"exit_code"`
-	WaitFailed bool      `json:"wait_failed"`
-	Output     string    `json:"output"`
-	ObservedAt time.Time `json:"observed_at"`
-	State      string    `json:"state"`
-	Trust      string    `json:"trust"`
-}
+type ExecutionResult = permitrecord.ExecutionResult
 
 func resultKey(p Pin) string { return "executor/results/" + p.PermitID + ".json" }
 func validResult(r ExecutionResult, s Snapshot) bool {

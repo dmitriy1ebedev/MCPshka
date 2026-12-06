@@ -153,7 +153,7 @@ func (j *Journal) Finish(old, next DispatchReceipt) (DispatchReceipt, error) {
 		return old, err
 	}
 	if !won {
-		return old, errors.New("cloud dispatch CAS conflict: inspect cloud_task_status")
+		return old, errors.New("cloud dispatch CAS conflict: inspect cloud_task action=status")
 	}
 	return j.Dispatch(old.ID)
 }

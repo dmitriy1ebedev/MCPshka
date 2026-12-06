@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"mcpshka/internal/deploy"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/issues"
 	"mcpshka/internal/jobs"
@@ -32,6 +33,7 @@ var Drift = projectdrift.ForScope
 
 // Input is the project_context tool input.
 type Input struct {
+	Detail             bool   `json:"detail,omitempty" jsonschema:"Include full project evidence. Defaults to true for MCPshka only."`
 	ExpectedBranch     string `json:"expected_branch,omitempty"`
 	Path               string `json:"path"`
 	ExpectedRoadmapSHA string `json:"expected_roadmap_sha256,omitempty"`
@@ -50,6 +52,8 @@ type Claim struct {
 
 // Context is the bounded read-only AI handoff of one project.
 type Context struct {
+	Summary
+	brief                    bool
 	BranchCheck              projectinsights.BranchCheck `json:"branch_check"`
 	ProviderLanes            projectinsights.LaneReport  `json:"provider_lanes"`
 	ProjectHealth            projectinsights.Report      `json:"project_health"`
@@ -59,7 +63,6 @@ type Context struct {
 	CapturedAt               time.Time                   `json:"captured_at"`
 	Root                     string                      `json:"root"`
 	Revision                 string                      `json:"revision,omitempty"`
-	Git                      gitops.StatusResult         `json:"git"`
 	Roadmap                  *roadmapscan.Snapshot       `json:"roadmap,omitempty"`
 	RoadmapStyle             []string                    `json:"roadmap_style,omitempty"`    // deviations from the shared ROADMAP template and spelling
 	RoadmapProgress          *roadmapscan.Analysis       `json:"roadmap_progress,omitempty"` // done/total and stale or contradicting acceptance marks
@@ -72,13 +75,43 @@ type Context struct {
 	Build                    *project.BuildPlan          `json:"build,omitempty"`
 	DeployProfile            string                      `json:"deploy_profile,omitempty"`
 	VerifyProfile            string                      `json:"verify_profile,omitempty"`
-	Lease                    projectlease.Status         `json:"lease"`
-	Jobs                     jobs.ProjectActivity        `json:"jobs"`
 	DeploymentPending        bool                        `json:"deployment_pending"`
 	DeploymentReconciliation deploy.Reconciliation       `json:"deployment_reconciliation"`
 	Warnings                 []string                    `json:"warnings,omitempty"`
 	// NextActions turns each warning into the exact next call (MCP-036).
 	NextActions []string `json:"next_actions,omitempty"`
+}
+
+// Summary is the evidence necessary to resume a project.
+type Summary struct {
+	Git      gitops.StatusResult  `json:"git"`
+	Lease    projectlease.Status  `json:"lease"`
+	Jobs     jobs.ProjectActivity `json:"jobs"`
+	LastStep *Step                `json:"last_step,omitempty"`
+	Next     *failure.Action      `json:"next,omitempty"`
+}
+
+func (out Context) MarshalJSON() ([]byte, error) {
+	if out.brief {
+		return json.Marshal(map[string]any{
+			"git": out.Git, "lease": out.Lease, "jobs": out.Jobs,
+			"last_step": out.LastStep, "next": out.Next,
+		})
+	}
+	type full Context
+	return json.Marshal(full(out))
+}
+
+// ClaudeCachedOutput returns the current handoff text and the projection accepted by
+// Claude.ai clients that cached the closed schema from before the compact handoff.
+func (out Context) ClaudeCachedOutput() (string, json.RawMessage, error) {
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return "", nil, err
+	}
+	out.LastStep, out.Next = nil, nil
+	legacy, err := json.Marshal(out)
+	return string(raw), legacy, err
 }
 
 // NextActions maps warnings to concrete, read-first next steps.
@@ -116,9 +149,7 @@ func claimID(out Context) string {
 	return out.Claim.ID
 }
 
-// A deployment evidence failure must not blind the read-only AI handoff.
-// Unknown or broken privileged fence evidence remains a HOLD, never idle.
-// ApplyDeploymentReconciliation records deployment evidence; an error is a HOLD.
+// ApplyDeploymentReconciliation records deployment evidence and treats errors as HOLD.
 func ApplyDeploymentReconciliation(out *Context, observed deploy.Reconciliation, reconcileErr error) {
 	out.DeploymentReconciliation = observed
 	if reconcileErr != nil {
@@ -134,12 +165,12 @@ func ApplyDeploymentReconciliation(out *Context, observed deploy.Reconciliation,
 
 // Build reads the evidence. Read-only, never authority to take over, execute
 // or mark a phase DONE. version is the running controller (drift check).
-func Build(m *jobs.Manager, in Input, issueStore *issues.Store, version string) (Context, error) {
+func Build(ctx context.Context, m *jobs.Manager, in Input, issueStore *issues.Store, version string) (Context, error) {
 	p := m.Policy()
 	projects := project.New(p)
 	detected, err := projects.Detect(in.Path)
 	if err != nil {
-		return Context{}, err
+		return Context{}, importHint(in.Path, err)
 	}
 	out := Context{Trust: "UNTRUSTED", CapturedAt: time.Now().UTC(), Root: detected.Root}
 	git := gitops.New(p)
@@ -152,6 +183,29 @@ func Build(m *jobs.Manager, in Input, issueStore *issues.Store, version string) 
 	}
 	if out.Git.Dirty || out.Git.Truncated {
 		out.Warnings = append(out.Warnings, "dirty_or_incomplete_inspection_requires_reconciliation")
+	}
+	state := filepath.Dir(m.StateDir())
+	out.Lease, err = projectlease.New(filepath.Join(state, "leases"), p).Status(out.Root)
+	if err != nil {
+		return out, err
+	}
+	out.Jobs = m.ProjectActivity(out.Root, 16)
+	out.readLastStep(ctx, m)
+	if !in.Detail && project.ModulePath(out.Root) != "mcpshka" {
+		branch, err := projectinsights.CheckBranch(out.Git.Branch, in.ExpectedBranch, "", "")
+		if err != nil {
+			return out, err
+		}
+		if branch.State == "MISMATCH" {
+			out.Next = &failure.Action{Tool: "git_status", Arguments: map[string]any{"path": out.Root}}
+		}
+		if in.ExpectedRoadmapSHA != "" {
+			if _, err := roadmapscan.Load(filepath.Join(out.Root, "ROADMAP.md"), in.ExpectedRoadmapSHA); err != nil {
+				return out, err
+			}
+		}
+		out.brief = true
+		return out.bounded()
 	}
 	out.Revision, err = git.Revision(out.Root)
 	if err != nil {
@@ -168,12 +222,6 @@ func Build(m *jobs.Manager, in Input, issueStore *issues.Store, version string) 
 	} else {
 		out.Warnings = append(out.Warnings, "roadmap_missing")
 	}
-	state := filepath.Dir(m.StateDir())
-	out.Lease, err = projectlease.New(filepath.Join(state, "leases"), p).Status(out.Root)
-	if err != nil {
-		return out, err
-	}
-	out.Jobs = m.ProjectActivity(out.Root, 16)
 	reconciliation, reconcileErr := deploy.New(p, filepath.Join(state, "deploys")).Reconcile()
 	ApplyDeploymentReconciliation(&out, reconciliation, reconcileErr)
 	claim, err := workflow.New(m).ProjectClaim(out.Root)
@@ -246,6 +294,10 @@ func Build(m *jobs.Manager, in Input, issueStore *issues.Store, version string) 
 	out.NextActions = NextActions(in.Path, out)
 	common, _ := gitops.CommonDir(out.Root)
 	out.Drift = Drift(m.Database(), out.Root, common, version, out.CapturedAt)
+	return out.bounded()
+}
+
+func (out Context) bounded() (Context, error) {
 	raw, err := json.Marshal(out)
 	if err != nil || len(raw) > 32768 {
 		return Context{}, errors.New("project context exceeds 32 KiB evidence budget")

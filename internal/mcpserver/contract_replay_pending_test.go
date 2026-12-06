@@ -15,7 +15,7 @@ import (
 // A lost recovery response leaves the receipt PENDING. The same key re-runs
 // the journal-replaying backend and returns the successor instead of UNKNOWN.
 func TestReplayPendingContractCompletesLostRecoveryResponse(t *testing.T) {
-	if !mutationContracts["project_lease_admin_recover"].ReplayPending || mutationContracts["service_action"].ReplayPending {
+	if !mutationContracts["project_lease_admin_recover"].ReplayPending || mutationContracts["traffic_route_cancel"].ReplayPending {
 		t.Fatal("replay must stay limited to journal-replaying recovery")
 	}
 	store := idempotency.New(t.TempDir())
@@ -37,6 +37,7 @@ func TestReplayPendingContractCompletesLostRecoveryResponse(t *testing.T) {
 		}
 		return nil, projectlease.AcquireResult{Token: "successor", Status: status}, nil
 	})
+	r.registerToolGroups()
 	st, ct := mcp.NewInMemoryTransports()
 	ctx := context.Background()
 	ss, err := server.Connect(ctx, st, nil)
@@ -49,11 +50,11 @@ func TestReplayPendingContractCompletesLostRecoveryResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer cs.Close()
-	args := map[string]any{"path": "/root/repos/mcpshka", "session_id": "s", "idempotency_key": "recover-once",
+	args := map[string]any{"action": "recover", "path": "/root/repos/mcpshka", "session_id": "s", "idempotency_key": "recover-once",
 		"plan": map[string]any{"Path": "/root/repos/mcpshka", "FenceRoot": "", "GitCommonDir": "", "LeaseID": "", "Generation": 0,
 			"ExecutionID": "", "Owner": "", "RecordSHA256": "", "SnapshotTree": "", "JournalID": "", "Authorization": "", "NewOwner": ""}}
 	for i, wantErr := range []bool{true, false, false} {
-		result, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "project_lease_admin_recover", Arguments: args})
+		result, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "lease_recover", Arguments: args})
 		if err != nil || result.IsError != wantErr {
 			t.Fatalf("call %d: err=%v result=%+v", i, err, result)
 		}
@@ -68,13 +69,13 @@ func TestReplayPendingContractCompletesLostRecoveryResponse(t *testing.T) {
 		t.Fatalf("handler calls=%d, want one replay then a cached receipt", calls)
 	}
 	status.ExecutionID = strings.Repeat("c", 32)
-	stale, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "project_lease_admin_recover", Arguments: args})
+	stale, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "lease_recover", Arguments: args})
 	if err != nil || !stale.IsError {
 		t.Fatal("cached receipt accepted changed broker successor", err)
 	}
 	status.ExecutionID = strings.Repeat("b", 32)
 	activeSession = false
-	expired, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "project_lease_admin_recover", Arguments: args})
+	expired, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "lease_recover", Arguments: args})
 	if err != nil || !expired.IsError {
 		t.Fatal("cached receipt bypassed expired Face ID", err)
 	}

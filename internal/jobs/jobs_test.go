@@ -558,6 +558,22 @@ func TestProjectActivityIsBoundedAndDoesNotExposeSecrets(t *testing.T) {
 	}
 }
 
+func TestToolReceiptIsPassingRun(t *testing.T) {
+	m, work := testManager(t)
+	plain, err := m.StoreReceipt("mcpshka", []string{"jobs-audit"}, work, "{}")
+	if err != nil || plain.ExitCode != nil {
+		t.Fatalf("control-plane receipt claims an exit: %+v %v", plain, err)
+	}
+	tool, err := m.StoreToolReceipt("mcpshka", []string{"tool-invoke", "state_backup_status"}, work, "{}")
+	if err != nil || tool.State != Done || tool.ExitCode == nil || *tool.ExitCode != 0 {
+		t.Fatalf("tool-invoke receipt is not a passing run (MCP-313): %+v %v", tool, err)
+	}
+	got, err := m.Get(tool.ID)
+	if err != nil || got.ExitCode == nil || *got.ExitCode != 0 {
+		t.Fatalf("stored tool receipt lost its exit: %+v %v", got, err)
+	}
+}
+
 func TestUnknownReconcileAndReceiptRemainAvailable(t *testing.T) {
 	m, work := testManager(t)
 	m.maxConcurrent = 1

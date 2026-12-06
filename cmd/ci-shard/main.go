@@ -11,6 +11,21 @@ import (
 )
 
 func main() {
+	if len(os.Args) >= 2 {
+		switch os.Args[1] {
+		case "plan":
+			os.Exit(runPackagePlan(os.Args[2:]))
+		case "moshub":
+			if len(os.Args) != 2 {
+				os.Exit(2)
+			}
+			os.Exit(runMosHub())
+		case "build-matrix":
+			os.Exit(runBuildMatrix(os.Args[2:]))
+		case "source-digest":
+			os.Exit(runSourceDigest(os.Args[2:]))
+		}
+	}
 	if len(os.Args) == 2 && os.Args[1] == "affected" {
 		// Sealed integration gate over the root-selected packages (S5.FAST.3).
 		os.Exit(distributedci.RunAffected(context.Background(), os.Getenv(distributedci.AffectedEnv), os.Stdout))
@@ -42,6 +57,7 @@ func main() {
 			os.Exit(2)
 		}
 		fmt.Println(distributedci.ResultMarker + string(b))
+		printFailure(o)
 		// Keep the SourceCraft artifact available for CODE_FAIL and INFRA_FAIL too.
 		if os.Args[1] == "push" && o.State != "PASS" {
 			os.Exit(1)
@@ -69,11 +85,24 @@ func main() {
 		os.Exit(2)
 	}
 	b, _ := json.Marshal(o)
-	if os.WriteFile("report.json", b, 0644) != nil {
+	// The H96 module shard runs in a read-only sealed workspace and reports
+	// through the result marker only (01.12: a 22-minute PASS was lost to a
+	// silent exit 2 on report.json).
+	if os.Args[2] != "module" && os.WriteFile("report.json", b, 0644) != nil {
+		fmt.Fprintln(os.Stderr, "CI shard report.json not written")
 		os.Exit(2)
 	}
 	fmt.Println(distributedci.ResultMarker + string(b))
+	printFailure(o)
 	if o.State != "PASS" {
 		os.Exit(1)
+	}
+}
+
+// printFailure puts failing test output into the CI log: the report keeps only
+// package names, and «CODE_FAIL» without a reason cannot be fixed.
+func printFailure(o distributedci.Observation) {
+	if o.Failure != "" {
+		fmt.Fprintln(os.Stderr, "MCPSHKA_SHARD_FAILURE begin\n"+o.Failure+"\nMCPSHKA_SHARD_FAILURE end")
 	}
 }

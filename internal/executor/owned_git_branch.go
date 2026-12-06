@@ -56,7 +56,7 @@ func PrepareOwnedGitBranch(ctx context.Context, storeID, id, permitID, branch st
 	if err != nil {
 		return OwnedGitBranch{}, ErrHold
 	}
-	owner := CandidateOwner{m.Pin, s.Result.LaunchID, m.Source.Commit}
+	owner := CandidateOwner{Pin: m.Pin, LaunchID: s.Result.LaunchID, PermitCommit: m.Source.Commit}
 	var result OwnedGitBranch
 	err = c.withIntegrationLock(ctx, repo, func() error {
 		if err := verifyProtectedRepositoryStorage(ctx, repo); err != nil {

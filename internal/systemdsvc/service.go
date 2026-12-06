@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/trust"
 )
 
@@ -29,6 +30,7 @@ const (
 )
 
 type Status struct {
+	InvocationID   string `json:"invocation_id,omitempty"`
 	Service        string `json:"service"`
 	LoadState      string `json:"load_state,omitempty"`
 	ActiveState    string `json:"active_state,omitempty"`
@@ -254,19 +256,28 @@ func validDependencyUnitName(name string) bool {
 	return true
 }
 
-func (s *Service) Action(ctx context.Context, name, action string) (Status, error) {
+func (s *Service) ValidateAction(name, action string) error {
 	action = strings.ToLower(strings.TrimSpace(action))
 	switch action {
 	case "start", "stop", "restart":
 	default:
-		return Status{}, fmt.Errorf("unsupported systemd action %q", action)
+		return fmt.Errorf("unsupported systemd action %q", action)
 	}
 	if err := s.requireActionAllowed(name, action); err != nil {
-		return Status{}, err
+		return err
 	}
 	if name == "mcpshka.service" {
-		return Status{}, errors.New("mcpshka.service mutation is reserved for guarded self-deploy")
+		return errors.New("mcpshka.service mutation is reserved for guarded self-deploy")
 	}
+	return nil
+}
+
+func (s *Service) Action(ctx context.Context, name, action string) (Status, error) {
+	action = strings.ToLower(strings.TrimSpace(action))
+	if err := s.ValidateAction(name, action); err != nil {
+		return Status{}, err
+	}
+
 	// MCP-104: stopping a unit also stops every active unit that Requires=,
 	// BindsTo= or is PartOf= it (the Lane drill took CONNECT, DoH, TUN and the
 	// route down with Xray). Refuse a cascading stop; after a restart verify the
@@ -278,7 +289,7 @@ func (s *Service) Action(ctx context.Context, name, action string) (Status, erro
 			return Status{}, err
 		}
 		if action == "stop" && len(dependents) > 0 {
-			return Status{}, fmt.Errorf("CASCADE_HOLD: stopping %s also stops active dependents %s; stop them explicitly first or use restart", name, strings.Join(dependents, ", "))
+			return Status{}, failure.Rejected("CASCADE_HOLD", "service_action", fmt.Sprintf("stopping %s also stops active dependents %s; stop them explicitly first or use restart", name, strings.Join(dependents, ", ")), nil)
 		}
 	}
 	child, cancel := context.WithTimeout(ctx, commandTimeout)
@@ -298,7 +309,10 @@ func (s *Service) Action(ctx context.Context, name, action string) (Status, erro
 		}
 	}
 	if len(down) > 0 {
-		return st, fmt.Errorf("CASCADE_INCOMPLETE: %s restarted but dependents are not active: %s", name, strings.Join(down, ", "))
+		e := failure.NewHold(failure.FailedVerified, "CASCADE_INCOMPLETE", "service_action", fmt.Sprintf("%s restarted but dependents are not active: %s", name, strings.Join(down, ", ")), nil)
+		e.Hold, e.EffectApplied = false, true
+		e.Receipt = map[string]any{"service": name, "reason_code": e.Code, "dependents_down": down}
+		return st, e
 	}
 	return st, nil
 }
@@ -361,7 +375,7 @@ func (s *Service) Status(ctx context.Context, name string) (Status, error) {
 	out, err := s.run(child,
 		"show",
 		"--no-pager",
-		"--property=Id,LoadState,ActiveState,SubState,UnitFileState,MainPID,NRestarts,ExecMainStatus,ExecMainCode,Result,StatusText",
+		"--property=Id,LoadState,ActiveState,SubState,UnitFileState,MainPID,NRestarts,ExecMainStatus,ExecMainCode,Result,StatusText,InvocationID",
 		name,
 	)
 	if err != nil {
@@ -386,6 +400,8 @@ func (s *Service) Status(ctx context.Context, name string) (Status, error) {
 			status.SubState = value
 		case "UnitFileState":
 			status.UnitFileState = value
+		case "InvocationID":
+			status.InvocationID = value
 		case "MainPID":
 			status.MainPID, _ = strconv.Atoi(value)
 		case "NRestarts":

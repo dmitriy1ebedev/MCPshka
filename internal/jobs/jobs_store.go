@@ -58,6 +58,10 @@ func (m *Manager) Reap(retention time.Duration, now time.Time) (int, error) {
 				continue
 			}
 		}
+		if err := m.keepReceipt(j); err != nil {
+			m.mu.Unlock()
+			continue // never reap evidence we could not keep (MCP-296)
+		}
 		delete(m.jobs, id)
 		m.mu.Unlock()
 
@@ -104,6 +108,8 @@ func (m *Manager) StartReaper(interval, retention time.Duration) func() {
 		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		// Check the cache on controller startup, including the release restart.
+		_ = m.maintainGoCache(context.Background())
 		for {
 			select {
 			case now := <-ticker.C:
@@ -179,10 +185,10 @@ func (m *Manager) loadExisting() error {
 		if s.State == Running || s.State == Queued || s.State == Cancelling {
 			s.State = Unknown
 			s.Error = "mcpshka restarted while job was active: outcome and process ownership require reconciliation"
-			if s.Command == "mcpshka-llm" || s.Command == "mcpshka-fixes" {
+			if s.Command == "mcpshka-llm" || s.Command == "mcpshka-fixes" || s.Command == "mcpshka-code" && s.PID <= 0 {
 				s.State = Failed
 				s.ResourcesReleased = true
-				s.Error = "native worker interrupted by restart; inspect original child jobs and fixes_review before continuing"
+				s.Error = "native worker interrupted by restart; inspect original child jobs before continuing"
 				s.FinishedAt = time.Now().UTC()
 			}
 			if s.State == Unknown {

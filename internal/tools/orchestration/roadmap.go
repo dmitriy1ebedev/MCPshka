@@ -1,13 +1,11 @@
 package orchestration
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
-	"mcpshka/internal/idempotency"
-	"mcpshka/internal/projectlease"
-	"mcpshka/internal/tooldef"
-	"mcpshka/internal/tools/adminops"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -15,10 +13,15 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"mcpshka/internal/failure"
 	"mcpshka/internal/gitops"
+	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/projectlease"
 	"mcpshka/internal/roadmapitem"
 	"mcpshka/internal/roadmaprun"
+	"mcpshka/internal/tooldef"
+	"mcpshka/internal/tools/adminops"
 )
 
 type RoadmapNextInput struct {
@@ -53,7 +56,7 @@ func RegisterRoadmap(add func(tooldef.Def), manager *jobs.Manager, d RoadmapDeps
 	registerCheckpointSupersede(add, d, git, manager)
 	add(tooldef.New(&mcp.Tool{
 		Name:        "roadmap_next",
-		Description: "«Делай пункты roadmap» starts here: the work order for the next unfinished checkbox of any project's ROADMAP, in the selected phase or in the phase project_context names — item id, text and its Exit criterion, the phase rules, the stages to done and how to report. An item is done only when roadmap_close marked it [x]; commits are not items. Reads the main checkout's ROADMAP for worktrees. To record an owner-approved replacement in Markdown, use [~] and append <!-- superseded: knowledge:m-… --> or a commit:<full SHA> reference. Superseded items are skipped.",
+		Description: "«Делай пункты roadmap» starts here: the work order for the next unfinished checkbox of any project's ROADMAP, in the selected phase or in the phase project_context names — item id, text and its Exit criterion, the phase rules, the stages to done and how to report. An item is done only when roadmap_close marked it [x]; commits are not items. Reads this checkout's ROADMAP, falling back to the main checkout's ROADMAP when absent. Shared ROADMAP edits require the lease of the checkout that owns the file. To record an owner-approved replacement in Markdown, use [~] and append <!-- superseded: knowledge:m-… --> or a commit:<full SHA> reference. Superseded items are skipped.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in RoadmapNextInput) (*mcp.CallToolResult, roadmapitem.Order, error) {
 		root, err := git.RepoRoot(in.Path)
@@ -63,11 +66,14 @@ func RegisterRoadmap(add func(tooldef.Def), manager *jobs.Manager, d RoadmapDeps
 		file := roadmaprun.MainRoadmap(root)
 		n, _ := git.CommitsSince(root, file)
 		order, err := roadmapitem.NextFile(root, file, n, in.Phase)
+		if errors.Is(err, roadmapitem.ErrNoOpenItems) {
+			return nil, roadmapitem.Order{Root: root, Roadmap: file, Progress: "complete", Stages: []string{}, DoneWhen: "all items closed", Report: "ROADMAP закрыт", Warning: "Открытых пунктов нет: ROADMAP закрыт."}, nil
+		}
 		return nil, order, err
 	}))
 	add(tooldef.New(&mcp.Tool{
 		Name:        "roadmap_close",
-		Description: "Close roadmap items: marks the named checkboxes [x] with the date and your note and commits ROADMAP.md under your lease — only when phase_gate phase=<item id> is PASS for every one (clean Git, test of exact HEAD, the item's own checkpoint from phase_checkpoint_record with job evidence for its Exit). A refusal changes nothing and names the missing step. Returns the next work order.",
+		Description: "Close roadmap items: marks the named checkboxes [x] with the date and your note and commits a tracked ROADMAP.md under the lease of its checkout (an ignored local ROADMAP is only edited) — only when phase_gate phase=<item id> is PASS for every one (clean Git, test of exact HEAD, the item's own checkpoint from phase_checkpoint_record with job evidence for its Exit). A refusal changes nothing and names the missing step. Returns the next work order.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, IdempotentHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in roadmapitem.CloseInput) (*mcp.CallToolResult, roadmapitem.CloseResult, error) {
 		out, err := idempotency.Run(d.Store, in.IdempotencyKey, "roadmap_close", in, func() (roadmapitem.CloseResult, error) {
@@ -75,17 +81,7 @@ func RegisterRoadmap(add func(tooldef.Def), manager *jobs.Manager, d RoadmapDeps
 			if err != nil {
 				return roadmapitem.CloseResult{}, err
 			}
-			file := roadmaprun.MainRoadmap(root)
-			_, held := d.Leases.ValidateHolder(root, in.LeaseToken)
-			return roadmapitem.CloseAccepted(in, file, held, func(id string) string {
-				return d.Gate(root, id)
-			}, func(msg string) (string, error) {
-				if _, tracked := git.CommitsSince(root, file); !tracked {
-					return "", nil // an untracked roadmap (Lane, MCPshka) is only edited
-				}
-				c, err := git.Commit(root, []string{"ROADMAP.md"}, msg)
-				return c.Commit, err
-			})
+			return closeRoadmap(root, in, d, git, manager)
 		})
 		return nil, out, err
 	}))
@@ -134,6 +130,80 @@ func RegisterRoadmap(add func(tooldef.Def), manager *jobs.Manager, d RoadmapDeps
 		runs, truncated, err := roadmaprun.Recent(in.Path, d.BootTime())
 		return nil, RoadmapRunStatusResult{Runs: runs, Truncated: truncated}, err
 	}))
+}
+
+func roadmapWriteTarget(root string) (string, error) {
+	file := filepath.Join(root, "ROADMAP.md")
+	info, err := os.Lstat(file)
+	if err == nil && info.Mode().IsRegular() {
+		return file, nil
+	}
+	if shared := roadmaprun.MainRoadmap(root); shared != file && os.IsNotExist(err) {
+		refusal := failure.Rejected("ROADMAP_LEASE_SCOPE", "roadmap_close", "shared ROADMAP belongs to "+filepath.Dir(shared)+"; use its checkout and lease to edit or close items", nil)
+		refusal.NextSafeAction = failure.Action{Tool: "project_lease_status", Arguments: map[string]any{"path": filepath.Dir(shared)}}
+		return "", refusal
+	}
+	refusal := failure.Rejected("ROADMAP_FILE_UNAVAILABLE", "roadmap_close", "ROADMAP must be a regular file in this checkout", err)
+	refusal.NextSafeAction = failure.Action{Tool: "roadmap_next", Arguments: map[string]any{"path": root}}
+	return "", refusal
+}
+
+func closeRoadmap(root string, in roadmapitem.CloseInput, d RoadmapDeps, git *gitops.Service, manager *jobs.Manager) (out roadmapitem.CloseResult, err error) {
+	file, err := roadmapWriteTarget(root)
+	if err != nil {
+		return out, err
+	}
+	before, err := os.ReadFile(file)
+	if err != nil {
+		return out, failure.Rejected("ROADMAP_READ_FAILED", "roadmap_close", "could not read ROADMAP", err)
+	}
+	head, err := gitops.CommitHEAD(root)
+	if err != nil {
+		return out, failure.Rejected("ROADMAP_HEAD_UNVERIFIED", "roadmap_close", "could not pin Git HEAD before acceptance", err)
+	}
+	_, held := d.Leases.ValidateHolder(root, in.LeaseToken)
+	if err := roadmapitem.CheckClose(in, held, func(id string) string { return d.Gate(root, id) }); err != nil {
+		return out, err
+	}
+	admitted := false
+	err = manager.WithIdleProject(root, func() error {
+		admitted = true
+		entered := false
+		err := d.Leases.WithInteractiveHolder(root, in.LeaseToken, func() error {
+			entered = true
+			if _, err := roadmapWriteTarget(root); err != nil {
+				return err
+			}
+			currentHead, headErr := gitops.CommitHEAD(root)
+			status, statusErr := git.Status(root, 0)
+			current, readErr := os.ReadFile(file)
+			if headErr != nil || statusErr != nil || readErr != nil || currentHead != head || status.TrackedDirty || status.Truncated || !bytes.Equal(current, before) {
+				refusal := failure.Rejected("ROADMAP_ACCEPTANCE_CHANGED", "roadmap_close", "ROADMAP or Git evidence changed during acceptance; run the item's gate again", errors.Join(headErr, statusErr, readErr))
+				refusal.NextSafeAction = failure.Action{Tool: "phase_gate", Arguments: map[string]any{"path": root, "phase": in.Items[0]}}
+				return refusal
+			}
+			out, err = roadmapitem.ApplyClose(in, file, func(msg string) (string, error) {
+				if _, tracked := git.CommitsSince(root, file); !tracked {
+					return "", nil
+				}
+				c, err := git.Commit(root, []string{"ROADMAP.md"}, msg)
+				return c.Commit, err
+			})
+			return err
+		})
+		if err != nil && !entered && !failure.IsNoEffect(err) {
+			refusal := failure.RejectedAs(failure.OwnerBusy, "ROADMAP_WRITER_REFUSED", "roadmap_close", "ROADMAP write did not enter the writer fence", err)
+			refusal.NextSafeAction = failure.Action{Tool: "project_lease_status", Arguments: map[string]any{"path": root}}
+			return refusal
+		}
+		return err
+	})
+	if err != nil && !admitted && !failure.IsNoEffect(err) {
+		refusal := failure.RejectedAs(failure.OwnerBusy, "ROADMAP_PROJECT_BUSY", "roadmap_close", "project did not admit a ROADMAP edit", err)
+		refusal.NextSafeAction = failure.Action{Tool: "project_context", Arguments: map[string]any{"path": root}}
+		return out, refusal
+	}
+	return out, err
 }
 
 type RoadmapDeps struct {

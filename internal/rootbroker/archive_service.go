@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/rootarchive"
 )
 
 type ArchiveResult struct {
@@ -27,7 +29,7 @@ type ArchiveResult struct {
 	RetryAllowed bool   `json:"retry_allowed"`
 }
 
-func archiveRequest(args []string) (archiveSpec, string, string, error) {
+func archiveRequest(args []string) (rootarchive.Spec, string, string, error) {
 	s := bootstrapArchive()
 	if len(args) != 4 || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" || args[3] != s.Scope {
 		return s, "", "", errors.New("fixed archive scope and authenticated session required")
@@ -77,10 +79,10 @@ func administrativeWorkerAlive(ctx context.Context, unit string) (bool, error) {
 	}
 }
 
-func archiveStatus(ctx context.Context, s archiveSpec, session, owner string) (ArchiveResult, error) {
-	id := archiveID(session, owner, s.Scope)
+func archiveStatus(ctx context.Context, s rootarchive.Spec, session, owner string) (ArchiveResult, error) {
+	id := rootarchive.ID(session, owner, s.Scope)
 	out := ArchiveResult{ID: id, Scope: s.Scope, Unit: archiveUnit(id), State: "NOT_PREPARED", NextAction: "prepare"}
-	r, err := s.load(id)
+	r, err := s.Load(id)
 	if err != nil && !os.IsNotExist(err) {
 		return out, err
 	}
@@ -91,7 +93,7 @@ func archiveStatus(ctx context.Context, s archiveSpec, session, owner string) (A
 		out.Phase, out.State, out.Effect = r.Phase, r.Phase, r.Effect
 		out.NextAction = "inspect_preserve_evidence"
 	}
-	state, err := s.observe()
+	state, err := s.Observe()
 	if err != nil {
 		out.State, out.ReasonCode = "HOLD", "ARCHIVE_EVIDENCE_CONFLICT"
 		return out, nil
@@ -121,7 +123,7 @@ func archiveStatus(ctx context.Context, s archiveSpec, session, owner string) (A
 	return out, nil
 }
 
-func requireArchiveGrant(s archiveSpec, session, owner string, generation int64) (AdminSession, error) {
+func requireArchiveGrant(s rootarchive.Spec, session, owner string, generation int64) (AdminSession, error) {
 	current, err := readAdminSession(s.Root, time.Now())
 	if err != nil {
 		return current, err
@@ -149,18 +151,18 @@ func runAdminArchive(ctx context.Context, args []string) (ArchiveResult, error) 
 			lock.Close()
 		}
 	}()
-	r, err := s.load(archiveID(session, owner, s.Scope))
+	r, err := s.Load(rootarchive.ID(session, owner, s.Scope))
 	if os.IsNotExist(err) && args[0] == "archive-prepare" {
 		current, err := requireArchiveGrant(s, session, owner, 0)
 		if err != nil {
 			return ArchiveResult{}, err
 		}
-		state, err := s.observe()
+		state, err := s.Observe()
 		if err != nil {
 			return ArchiveResult{}, err
 		}
-		r = archiveRecord{Schema: "mcpshka.archive/v1", ID: archiveID(session, owner, s.Scope), Scope: s.Scope, Session: session, Owner: owner, Generation: current.Generation, CatalogSHA256: s.digest(), Phase: "PREPARED", InitialState: state}
-		if err := s.event(r); err != nil {
+		r = rootarchive.Record{Schema: "mcpshka.archive/v1", ID: rootarchive.ID(session, owner, s.Scope), Scope: s.Scope, Session: session, Owner: owner, Generation: current.Generation, CatalogSHA256: s.Digest(), Phase: "PREPARED", InitialState: state}
+		if err := s.Event(r); err != nil {
 			return ArchiveResult{}, err
 		}
 	} else if err != nil {
@@ -190,14 +192,14 @@ func runAdminArchive(ctx context.Context, args []string) (ArchiveResult, error) 
 			return ArchiveResult{}, errors.New("archive mount inventory changed: HOLD")
 		}
 		r.Phase = "DISPATCHED"
-		if err := s.event(r); err != nil {
+		if err := s.Event(r); err != nil {
 			return ArchiveResult{}, err
 		}
 		lock.Close()
 		lock = nil
 		_, command := archiveServiceArgs(session, owner, s.Scope, guards)
 		// The immutable dispatch event precedes launch; a lost reply never relaunches.
-		if err := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...).Run(); err != nil {
+		if err := brokerCommand(ctx, "/usr/bin/systemd-run", command...).Run(); err != nil {
 			out, probeErr := archiveStatus(ctx, s, session, owner)
 			if probeErr != nil {
 				return out, probeErr
@@ -216,7 +218,7 @@ func runAdminArchive(ctx context.Context, args []string) (ArchiveResult, error) 
 		if alive {
 			return ArchiveResult{}, errors.New("archive worker still active: wait same unit")
 		}
-		state, err := s.observe()
+		state, err := s.Observe()
 		if err != nil {
 			return ArchiveResult{}, err
 		}
@@ -224,7 +226,7 @@ func runAdminArchive(ctx context.Context, args []string) (ArchiveResult, error) 
 			return archiveStatus(ctx, s, session, owner)
 		}
 		r.Phase, r.Effect = "VERIFIED", "archive_effect_reconciled"
-		if err := s.event(r); err != nil {
+		if err := s.Event(r); err != nil {
 			return ArchiveResult{}, err
 		}
 	default:
@@ -274,7 +276,7 @@ func archiveMountBoundary(parent string, allowed []string, uid uint32) (string, 
 		permitted := false
 		for _, candidate := range allowed {
 			if name == candidate {
-				if err := archiveDirectory(filepath.Join(parent, name), uid); err != nil {
+				if err := rootarchive.Directory(filepath.Join(parent, name), uid); err != nil {
 					return "", "", err
 				}
 				permitted, found[candidate] = true, true
@@ -295,7 +297,7 @@ func archiveMountBoundary(parent string, allowed []string, uid uint32) (string, 
 }
 
 func archiveServiceArgs(session, owner, scope, guards string) (string, []string) {
-	id := archiveID(session, owner, scope)
+	id := rootarchive.ID(session, owner, scope)
 	return archiveUnit(id), []string{"--unit=" + archiveUnit(id), "--collect", "--wait", "--quiet",
 		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
 		"--property=RuntimeMaxSec=45s", "--property=MemoryMax=128M", "--property=CPUQuota=50%", "--property=TasksMax=16",
@@ -368,8 +370,8 @@ func RunArchiveWorker(ctx context.Context, args []string) (ArchiveResult, error)
 	return executeArchiveIntent(ctx, s, session, owner, func() error { return archiveNoLaunchers("/proc") })
 }
 
-func executeArchiveIntent(ctx context.Context, s archiveSpec, session, owner string, scan func() error) (ArchiveResult, error) {
-	r, err := s.load(archiveID(session, owner, s.Scope))
+func executeArchiveIntent(ctx context.Context, s rootarchive.Spec, session, owner string, scan func() error) (ArchiveResult, error) {
+	r, err := s.Load(rootarchive.ID(session, owner, s.Scope))
 	if err != nil {
 		return ArchiveResult{}, err
 	}
@@ -389,13 +391,13 @@ func executeArchiveIntent(ctx context.Context, s archiveSpec, session, owner str
 		return ArchiveResult{}, err
 	}
 	r.Phase = "RUNNING"
-	if err := s.event(r); err != nil {
+	if err := s.Event(r); err != nil {
 		return ArchiveResult{}, err
 	}
-	state, err := s.observe()
+	state, err := s.Observe()
 	effect := "observed_existing_archive"
 	if err == nil && state == "SOURCE_VERIFIED" {
-		err = s.move()
+		err = s.Move()
 		effect = "archive_move_verified"
 	}
 	if err == nil {
@@ -403,14 +405,24 @@ func executeArchiveIntent(ctx context.Context, s archiveSpec, session, owner str
 	}
 	if err != nil {
 		r.Phase = "HELD"
-		if auditErr := s.event(r); auditErr != nil {
+		if auditErr := s.Event(r); auditErr != nil {
 			return ArchiveResult{}, fmt.Errorf("archive effect UNKNOWN and audit unconfirmed: %w", auditErr)
 		}
 		return ArchiveResult{}, errors.New("archive effect unconfirmed; inspect same operation, never replay")
 	}
 	r.Phase, r.Effect = "VERIFIED", effect
-	if err := s.event(r); err != nil {
+	if err := s.Event(r); err != nil {
 		return ArchiveResult{}, err
 	}
 	return archiveStatus(ctx, s, session, owner)
+}
+
+func bootstrapArchive() rootarchive.Spec {
+	return rootarchive.Spec{Scope: "bootstrap-110", Root: taskRoot,
+		Source:      "/var/lib/mcpshka-release-gates/bootstrap-0.1.110-20261015",
+		Destination: taskRoot + "/bootstrap-0.1.110-20261015", UID: 0,
+		Files: []rootarchive.Pin{
+			{Name: "receipt.json", SHA256: "5740579dc8094c4bcb683e5188db5b5293ec0987bcbaf4eda66ad0f36e7bd1d5", Mode: 0600},
+			{Name: "mcpshka-self-deploy.previous", SHA256: "182f5b61baa0eaa707bd8d99f079061c2cd6dda1f4aeccb101d43085a3da1195", Mode: 0700},
+		}}
 }

@@ -42,7 +42,7 @@ func warmGoModules(ctx context.Context, repo, commit string) {
 	}
 	child, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(child, "/usr/bin/systemd-run", heavyqueue.HeavyUnitArgs(gomodcache.WarmArgs(unit, dir))...)
+	cmd := brokerCommand(child, "/usr/bin/systemd-run", heavyqueue.HeavyUnitArgs(gomodcache.WarmArgs(unit, dir))...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	if cmd.Run() != nil && child.Err() == nil {
 		_ = os.RemoveAll(dir) // failed outright; ExecStopPost cleans the rest

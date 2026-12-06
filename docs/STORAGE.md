@@ -15,7 +15,6 @@ SQLite остаётся истиной knowledge. Облако — недове�
 
 Подключение — по ссылке `storage_connect provider=drive|yandex|dropbox`: страница ведёт по шагам,
 ключи и токены вводятся в браузере и в чат не попадают (`docs/STORAGE_CONNECT.md`).
-Прежний приём JSON через `storage_auth_accept` скрыт из каталога (вызывается по имени).
 
 Для iCloud команды OAuth нет: `rclone authorize "iclouddrive"` не заменяет
 Apple ID/2FA. Нужен отдельный одобренный официальный bridge; этот срез не
@@ -152,7 +151,7 @@ archive/delete/superseded не участвуют в активном поиск
 Параметр `revision` выбирает один прежний снимок; ответ ограничен 64 KiB.
 История входит в общий бюджет SQLite 4 MiB, отдельно от лимита текущей статьи.
 Не передавайте его внешним AI provider как portable projection.
-`knowledge_read/search` сохраняют прежнюю экспортную границу.
+`knowledge_search` сохраняет прежнюю экспортную границу.
 
 `knowledge_import_chat(artifact_id, format, idempotency_key)`:
 форматы `chatgpt`, `claude`, `markdown`, `chatgpt_zip`, `claude_zip`.

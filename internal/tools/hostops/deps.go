@@ -29,7 +29,6 @@ type DockerActionInput = toolcontract.DockerActionInput
 type EmptyInput = toolcontract.EmptyInput
 type ProtectedCoreResult = toolcontract.ProtectedCoreResult
 type MutationPreflightInput = toolcontract.MutationPreflightInput
-type IdempotencyStatusInput = toolcontract.IdempotencyStatusInput
 type ServiceStatusInput = toolcontract.ServiceStatusInput
 type ServiceActionInput = toolcontract.ServiceActionInput
 type JournalReadInput = toolcontract.JournalReadInput

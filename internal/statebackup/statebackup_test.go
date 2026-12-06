@@ -4,24 +4,27 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"mcpshka/internal/sqlitecli"
 )
 
 // fixture: a real SQLite state database; sqlite3 and the rest run locally,
 // age and rclone are replaced by file copies (the Drive is a directory).
 func fixture(t *testing.T) (Env, string) {
 	t.Helper()
-	if _, err := exec.LookPath("sqlite3"); err != nil {
+	if _, err := exec.LookPath(sqlitecli.Path()); err != nil {
 		t.Skip("sqlite3 missing")
 	}
 	root, drive := t.TempDir(), t.TempDir()
 	db := filepath.Join(root, "state.db")
-	if out, err := exec.Command("sqlite3", db, "PRAGMA journal_mode=WAL; CREATE TABLE records(path TEXT PRIMARY KEY, payload BLOB NOT NULL, sha256 TEXT NOT NULL); INSERT INTO records VALUES('jobs/old/metadata.json',X'7B7D','x'),('jobs/new/metadata.json',X'7B7D','x'); PRAGMA user_version=1;").CombinedOutput(); err != nil {
+	if out, err := exec.Command(sqlitecli.Path(), db, "PRAGMA journal_mode=WAL; CREATE TABLE records(path TEXT PRIMARY KEY, payload BLOB NOT NULL, sha256 TEXT NOT NULL); INSERT INTO records VALUES('jobs/old/metadata.json',X'7B7D','x'),('jobs/new/metadata.json',X'7B7D','x'); PRAGMA user_version=1;").CombinedOutput(); err != nil {
 		t.Fatal(err, string(out))
 	}
 	os.WriteFile(filepath.Join(root, "state.mode"), []byte("sqlite-v1\n"), 0o600)
@@ -33,7 +36,11 @@ func fixture(t *testing.T) (Env, string) {
 		os.Chtimes(f, ts, ts)
 	}
 	prof := filepath.Join(root, "profile.json")
-	os.WriteFile(prof, []byte(`{"folder_id":"`+FolderID+`","recipients":["age1x"],"identity_ref":"/k","rclone_config":"/c"}`), 0o600)
+	siteDir := filepath.Join(root, "site.d") // R10: the approved folder comes from the site overlay
+	os.MkdirAll(siteDir, 0o700)
+	os.WriteFile(filepath.Join(siteDir, "10.env"), []byte("MCPSHKA_SITE_DRIVE_FOLDER=1x\n"), 0o600)
+	os.Setenv("MCPSHKA_SITE_DIR", siteDir)
+	os.WriteFile(prof, []byte(`{"folder_id":"1x","recipients":["age1x"],"identity_ref":"/k","rclone_config":"/c"}`), 0o600)
 	e := Env{Root: root, Profile: prof, Self: "/bin/true", Now: func() time.Time { return time.Date(2026, 11, 25, 5, 0, 0, 0, time.UTC) }}
 	e.Run = func(ctx context.Context, _ bool, name string, args ...string) ([]byte, error) {
 		cp := func(a, b string) ([]byte, error) {
@@ -143,5 +150,27 @@ func TestDue(t *testing.T) {
 		if Due(c.now, c.last) != c.want {
 			t.Fatal(c)
 		}
+	}
+}
+
+func TestQuotaRefusalAndKilledWorkerLeftovers(t *testing.T) {
+	if c := errorClass(errors.New("googleapi: Error 403: Quota exceeded for quota metric 'Queries', rateLimitExceeded")); c != "quota" {
+		t.Fatal("quota refusal classed", c)
+	}
+	dir := t.TempDir()
+	old, fresh := filepath.Join(dir, "a-1"), filepath.Join(dir, "b-2")
+	for _, d := range []string{old, fresh} {
+		if err := os.MkdirAll(filepath.Join(d, "snapshot"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	_ = os.Chtimes(old, now.Add(-3*time.Hour), now.Add(-3*time.Hour))
+	sweepScratch(dir, now)
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatal("killed worker's dir kept")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatal("running worker's dir removed")
 	}
 }

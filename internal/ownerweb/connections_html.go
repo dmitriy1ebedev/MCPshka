@@ -18,9 +18,9 @@ button{padding:9px 14px;border:0;border-radius:8px;background:var(--acc);color:#
 a{color:var(--acc)}.msg{font-size:13px;margin-top:6px;overflow-wrap:anywhere}.code{font:600 22px ui-monospace,Menlo,monospace;letter-spacing:.08em}
 #status{min-height:1.4em;color:var(--mute)}button{min-height:40px;line-height:1.2}form button,.acts button{flex:0 0 auto}@media (max-width:560px){form,.acts{flex-direction:column;align-items:stretch}form input{flex:none;width:100%}form button,.acts button,form.stack button{width:100%;align-self:stretch}}form.stack{flex-direction:column;align-items:stretch}form.stack input{flex:none;width:100%}form.stack button{align-self:flex-start}details{margin-top:8px}summary{cursor:pointer}
 </style></head><body><main>
-<h1>Подключения</h1><p class="sub">Токены, облака и вход агентов MCPshka. Секреты только записываются: страница показывает аккаунт, права и последние 4 символа. </p><p class="sub"><a href="/connections/resources">Ресурсы</a> · <a href="/connections/containers">Контейнеры</a> · <a href="/connections/code">Код</a> · <a href="/connections/ide">IDE</a> · <a href="/connections/runners">Раннеры</a> · <a href="/connections/issues">Проблемы</a> · <a href="/connections/memory">Память</a> · <a href="/connections/plugins">Плагины</a></p>
+<h1>Подключения</h1><!-- release-version --><!-- release-train --><p class="sub">Токены, облака и вход агентов MCPshka. Секреты только записываются: страница показывает аккаунт, права и последние 4 символа. </p><p class="sub"><a href="/connections/resources">Ресурсы</a> · <a href="/connections/containers">Контейнеры</a> · <a href="/connections/code">Код</a> · <a href="/connections/ide">IDE</a> · <a href="/connections/runners">Раннеры</a> · <a href="/connections/issues">Проблемы</a> · <a href="/connections/memory">Память</a> · <a href="/connections/plugins">Плагины</a></p>
 <section id="gate" class="card"><div class="t">Вход через Face ID</div><div class="why">Сессия на 30 минут в этом браузере.</div><div class="acts"><button id="login">Войти</button></div></section>
-<p id="status"></p><div id="list" hidden></div>
+<p id="status"></p><section id="face-id" class="card" hidden><button id="renew">Продлить окно Face ID</button></section><div id="list" hidden></div>
 <div class="acts" id="tail" hidden><button class="sec" id="logout">Выйти</button></div>
 </main><script>
 const $=id=>document.getElementById(id);const status=$('status');
@@ -88,8 +88,9 @@ function render(list){const root=$('list');root.replaceChildren();let group='';
   const msg=el('div','msg');
   if(c.kind==='token'){tokenForm(c,box,msg);ciSecret(c,box,msg);}else if(c.kind==='cloud')cloudForm(c,box,msg);else if(c.kind==='agent')agentForm(c,box,msg);else if(c.kind==='form')formForm(c,box,msg);else if(c.kind==='lane')laneForm(c,box,msg);else if(c.kind==='brain')brainForm(c,box,msg);else if(c.kind==='node')nodeForm(c,box,msg);else if(c.kind==='node-add')nodeAddForm(c,box,msg);
   box.append(msg);root.append(box);}}
-async function load(){const d=await call('/connections/api/catalog');render(d.connections);$('gate').hidden=true;$('list').hidden=false;$('tail').hidden=false;status.textContent='';}
-function relogin(){$('gate').hidden=false;$('list').hidden=true;$('tail').hidden=true;status.textContent='Сессия истекла — войдите снова.';}
+async function load(){const d=await call('/connections/api/catalog');render(d.connections);$('gate').hidden=true;$('list').hidden=false;$('tail').hidden=false;$('face-id').hidden=false;status.textContent='';}
+function relogin(){$('gate').hidden=false;$('list').hidden=true;$('tail').hidden=true;$('face-id').hidden=true;status.textContent='Сессия истекла — войдите снова.';}
+$('renew').onclick=async()=>{const b=$('renew');b.disabled=true;try{const r=await call('/connections/api/renew-face-id',{});const u=new URL(r.approval_url,location.origin);if(u.origin!==location.origin||!u.pathname.startsWith('/approval/'))throw new Error('Ссылка Face ID недоступна');location.assign(u);}catch(x){status.textContent=x.message;if(x.status===401)relogin();b.disabled=false;}};
 $('login').onclick=async()=>{const b=$('login');b.disabled=true;status.textContent='Жду Face ID…';try{const s=await call('/connections/login',{});const c=await navigator.credentials.get(getOptions(s.options));await call('/approval/'+s.id+'/finish',{credential:serialize(c)});await call('/connections/session',{});await load();}catch(x){status.textContent=String(x.message||x);}b.disabled=false;};
 $('logout').onclick=async()=>{try{await call('/connections/logout',{});}catch(e){}relogin();status.textContent='Вы вышли.';};
 load().catch(e=>{if(e.status!==401)status.textContent=e.message;});

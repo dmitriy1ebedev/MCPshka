@@ -100,7 +100,7 @@ func (c *Controller) Report(ctx context.Context, id string) (Summary, error) {
 			UnknownCount int  `json:"unknown_count"`
 		} `json:"jobs"`
 	}
-	if c.read(ctx, "project_context", map[string]any{"path": s.Path}, &project) == nil {
+	if c.read(ctx, "project_context", map[string]any{"path": s.Path, "detail": true}, &project) == nil {
 		if project.DeploymentPending {
 			out.Production = "PENDING; project_deploy_status"
 		}
@@ -138,7 +138,7 @@ func (c *Controller) Report(ctx context.Context, id string) (Summary, error) {
 			// step that ends it (MCP-155).
 			if !lease.HeartbeatAt.IsZero() && time.Since(lease.HeartbeatAt) > 30*time.Minute && lease.Activity.Count == 0 {
 				out.Holder += fmt.Sprintf(" (silent %s, no jobs)", time.Since(lease.HeartbeatAt).Round(time.Minute))
-				out.UserActionRequired = "owner Face ID admin session, then project_lease_admin_stale_preview + project_lease_admin_stale_release path=" + s.Path + "; do not repeat identical ticks meanwhile"
+				out.UserActionRequired = "owner Face ID admin session, then lease_recover action=stale_preview, then action=stale_release path=" + s.Path + "; do not repeat identical ticks meanwhile"
 			}
 		}
 	}

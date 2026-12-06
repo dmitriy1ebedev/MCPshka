@@ -30,10 +30,23 @@ func TestGoCacheMaintenance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = f.Truncate((1 << 30) + 1); err != nil {
+	if err = f.Truncate(goBuildCacheLimit); err != nil {
 		t.Fatal(err)
 	}
 	if err = f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.maintainGoCache(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(file); err != nil {
+		t.Fatalf("cache cleaned at the limit: %v", err)
+	}
+	hidden := filepath.Join(cache, ".hidden")
+	if err := os.Mkdir(hidden, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(hidden, "extra"), []byte("x"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	m.mu.Lock()

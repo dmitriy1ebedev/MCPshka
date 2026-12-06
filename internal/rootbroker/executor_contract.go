@@ -9,7 +9,6 @@ import (
 	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/pipelineartifact"
 	"mcpshka/internal/recipecontract"
-	"os/exec"
 	"regexp"
 	"strconv"
 	"time"
@@ -75,7 +74,7 @@ func runExecutor(ctx context.Context, args []string) (result []byte, retErr erro
 		budget = time.Until(deadline)
 	}
 	defer func() {
-		if retErr != nil && ctx.Err() != nil {
+		if retErr != nil && ctx.Err() != nil && failure.Details(retErr) == nil {
 			retErr = failure.Context(ctx, "rootbroker.runExecutor", budget, retErr)
 		}
 	}()
@@ -143,7 +142,11 @@ func runExecutor(ctx context.Context, args []string) (result []byte, retErr erro
 		}
 		return json.Marshal(r)
 	}
-	c, m, e := executor.OpenPermit(args[1])
+	openPermit := executor.OpenPermit
+	if args[0] == "status" {
+		openPermit = executor.ObservePermit
+	}
+	c, m, e := openPermit(args[1])
 	if e != nil {
 		return nil, e
 	}
@@ -237,7 +240,7 @@ func runExecutor(ctx context.Context, args []string) (result []byte, retErr erro
 				return err
 			}
 		}
-		cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", unitArgs...)
+		cmd := brokerCommand(ctx, "/usr/bin/systemd-run", unitArgs...)
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 		var out limitedBuffer
 		out.limit = 4096
@@ -282,8 +285,9 @@ func moduleTestUnitArgs(permitID, launchID string) []string {
 			args[i] = "--property=TasksMax=256"
 		}
 	}
-	// Insert the scratch bind before the helper and its fixed arguments.
+	// PID1 exposes the root cache outside ProtectHome, read-only to the guest.
 	tail := len(args) - 4
-	extra := []string{"--property=BindPaths=" + executor.ModuleScratchRoot + "/" + permitID + ":" + executor.ScratchMountPath}
+	extra := []string{"--property=BindPaths=" + executor.ModuleScratchRoot + "/" + permitID + ":" + executor.ScratchMountPath,
+		"--property=BindReadOnlyPaths=-" + executor.ModuleCacheRoot + ":" + executor.ModuleCacheMountPath}
 	return append(args[:tail:tail], append(extra, args[tail:]...)...)
 }

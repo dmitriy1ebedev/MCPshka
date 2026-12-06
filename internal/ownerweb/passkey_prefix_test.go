@@ -15,11 +15,12 @@ func TestMCP225CaddyTemplateHasMatchingLANFaceIDRoutes(t *testing.T) {
 	caddy := string(raw)
 	for _, want := range []string{
 		"http://:8798 {",
-		"bind 172.17.0.1",
-		"h96-host.example.ts.net {",
-		"bind 192.168.77.10",
+		// R10: the box names come from the site overlay (Caddy env placeholders).
+		"bind {$MCPSHKA_SITE_CADDY_BRIDGE_IP:172.17.0.1}",
+		"{$MCPSHKA_SITE_HOST:node}.{$MCPSHKA_SITE_TAILNET:example.test} {",
+		"bind {$MCPSHKA_SITE_LAN_IP:192.0.2.10}",
 		"reverse_proxy 127.0.0.1:8799",
-		"header_up Host h96-host.example.ts.net",
+		"header_up Host {$MCPSHKA_SITE_HOST:node}.{$MCPSHKA_SITE_TAILNET:example.test}",
 		"header_up X-Forwarded-Proto https",
 	} {
 		if !strings.Contains(caddy, want) {

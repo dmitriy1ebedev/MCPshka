@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"mcpshka/internal/gitops"
 	"mcpshka/internal/toolcontract"
 	"strings"
 	"sync"
@@ -11,11 +12,15 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/approval"
 	"mcpshka/internal/audit"
+	"mcpshka/internal/authn"
+	"mcpshka/internal/cardflag"
+	"mcpshka/internal/cardlane"
 	"mcpshka/internal/healthlayer"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/readiness"
+	"mcpshka/internal/tools/toolgroup"
 )
 
 type mutationContract = toolcontract.Contract
@@ -24,12 +29,16 @@ var mutationContracts = toolcontract.Contracts
 
 type probeHandler func(context.Context, map[string]any) (any, error)
 type toolRegistry struct {
+	cardFlags        *cardflag.Store
+	cardObserver     *cardlane.Observer
 	catalogMu        sync.RWMutex
 	compositeMu      sync.Mutex
 	dynamicContracts map[string]mutationContract
 	shipRuns         sync.Map
 	inflight         keyClaims
 	catalog          map[string]*mcp.Tool
+	groupActions     map[string]map[string]*mcp.Tool
+	groupChildren    map[string]*mcp.Tool
 	catalogRevision  string
 	// catalogDirty defers the catalog hash to the next snapshot: refreshing it
 	// on every late install made New() quadratic (0.18.0 sealed test 600 s).
@@ -42,6 +51,7 @@ type toolRegistry struct {
 	store          *idempotency.Store
 	approvals      *approval.Store
 	leases         *projectlease.Service
+	git            *gitops.Service
 	readers        map[string]probeHandler
 	tools          map[string]bool
 	inputs         map[string]func(map[string]any) (map[string]any, error)
@@ -166,11 +176,16 @@ func registerContractTools(r *toolRegistry) {
 	addTool(r, &mcp.Tool{Name: "mutation_contracts", Description: "Compact mandatory mutation contracts: retry key, live probe, compensation or approval-gated irreversibility, output cap and before/after evidence. Job cancellation stops future execution; it cannot undo arbitrary completed command side effects.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in EmptyInput) (*mcp.CallToolResult, map[string]mutationContract, error) {
 		return nil, r.snapshotRegistry().contracts, nil
 	})
-	addTool(r, &mcp.Tool{Name: "mutation_probe", Description: "Reconcile a durable mutation receipt without replaying its effect. PENDING remains UNKNOWN; never clears it or authorizes a new key. Optional exact input adds a bounded live resource observation. No result payloads or secrets are returned.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in MutationProbeInput) (*mcp.CallToolResult, map[string]any, error) {
+	addTool(r, &mcp.Tool{Name: "mutation_probe", Description: "Reconcile the original durable mutation receipt without replaying the action. Supported operations verify the resource and persist SUCCEEDED or FAILED when proven. Unavailable evidence leaves UNKNOWN with next_safe_action. Optional exact input adds a bounded live observation. No secrets are returned.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in MutationProbeInput) (*mcp.CallToolResult, map[string]any, error) {
 		out, err := r.probeMutation(ctx, in)
 		return nil, out, err
 	})
 	addTool(r, &mcp.Tool{Name: "mutation_approval_request", Description: "Request, never grant, a one-time administrative approval bound to an exact irreversible tool payload. Use approval_status; a trusted local administrator grants through the existing approval CLI.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in MutationApprovalInput) (*mcp.CallToolResult, approval.Request, error) {
+		var err error
+		in.Tool, in.Input, err = toolgroup.Operation(in.Tool, in.Input, r.groupActions[in.Tool])
+		if err != nil {
+			return nil, approval.Request{}, err
+		}
 		c, ok := r.contractFor(in.Tool)
 		if !ok || !c.Irreversible {
 			return nil, approval.Request{}, errors.New("tool is not approval-gated irreversible")
@@ -206,8 +221,16 @@ func isInteractiveLeaseMutation(name string) bool {
 	return false
 }
 
+func isCardMutation(name string, input map[string]any) bool {
+	action, _ := input["action"].(string)
+	return name == "card_flag" || name == "module_ship" || name == "train_run" || name == "release_apply" && action == "rollback"
+}
+
 func mutationReceiptKey(ctx context.Context, name, key string, input map[string]any) string {
-	if isInteractiveLeaseMutation(name) {
+	if name == "project_lease_acquire" || name == "project_lease_resume" {
+		return yieldHash(authn.ClientOwner(ctx) + "\x00" + name + "\x00" + key)
+	}
+	if isInteractiveLeaseMutation(name) || isCardMutation(name, input) {
 		return yieldHash(uploadOwner(ctx) + "\x00" + name + "\x00" + key)
 	}
 	if strings.HasPrefix(name, "storage_") || strings.HasPrefix(name, "backup_") || name == "knowledge_import_chat" || name == "memory_archive" {
@@ -223,13 +246,19 @@ func mutationReceiptKey(ctx context.Context, name, key string, input map[string]
 }
 
 func (r *toolRegistry) probeMutation(ctx context.Context, in MutationProbeInput) (map[string]any, error) {
+	var err error
+	in.Tool, in.Input, err = toolgroup.Operation(in.Tool, in.Input, r.groupActions[in.Tool])
+	if err != nil {
+		return nil, err
+	}
 	opts := toolcontract.ProbeOptions{
+		BackupEffect:             haClient().ObserveBackup,
 		ReceiptKey:               mutationReceiptKey(ctx, in.Tool, in.Key, in.Input),
-		PrincipalScoped:          in.Tool == "memory_archive" || toolcontract.SessionTool(in.Tool) || isInteractiveLeaseMutation(in.Tool) || exclusiveYield(in.Tool, in.Input) || isRecoveryCompat(in.Tool, in.Input) || isIntegrationMutation(in.Tool, in.Input),
+		PrincipalScoped:          in.Tool == "memory_archive" || isCardMutation(in.Tool, in.Input) || toolcontract.SessionTool(in.Tool) || isInteractiveLeaseMutation(in.Tool) || exclusiveYield(in.Tool, in.Input) || isRecoveryCompat(in.Tool, in.Input) || isIntegrationMutation(in.Tool, in.Input),
 		RetirementRejectedPrefix: retirementRejectedBeforeWorker,
 		HandlerUnknown: func(err error) bool {
 			var class *classifiedError
-			return errors.As(classifyFailure(err), &class) && class.Class == FailFencedUnknown
+			return toolcontract.TransportTimeout(err.Error()) || errors.As(classifyFailure(err), &class) && class.Class == FailFencedUnknown
 		},
 		Observe: func(ctx context.Context, out map[string]any) (contractEvidence, error) {
 			return r.evidence(ctx, in.Tool, in.Input, out, false)
@@ -239,7 +268,7 @@ func (r *toolRegistry) probeMutation(ctx context.Context, in MutationProbeInput)
 		opts.HandlerKey = mutationReceiptKey(ctx, in.Tool, in.Key, in.Input)
 		opts.HandlerOperation = leaseAcquireOperation
 	}
-	if in.Tool == "forge_ci" {
+	if in.Tool == "forge_ci" || in.Tool == "opencore_publish" {
 		// Forge handler receipts are scoped to the authenticated owner, unlike legacy outer receipts.
 		opts.HandlerKey = uploadOwner(ctx) + "\x00" + in.Key
 	}

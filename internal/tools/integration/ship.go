@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"mcpshka/internal/distributedci"
-	"mcpshka/internal/integrationqueue"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"mcpshka/internal/cardlane/candidate"
+	"mcpshka/internal/diffreview"
+	"mcpshka/internal/distributedci"
+	"mcpshka/internal/integrationqueue"
 	"mcpshka/internal/shipci"
 	"mcpshka/internal/unitbus"
 )
@@ -35,7 +37,7 @@ type IntegrationShipInput struct {
 	TargetBranch   string `json:"target_branch,omitempty" jsonschema:"Default main."`
 	AdminSessionID string `json:"admin_session_id" jsonschema:"Active Face ID administrative session."`
 	ApprovalID     string `json:"approval_id,omitempty" jsonschema:"ID from integration_approve; ship stops at READY_FOR_APPROVAL until it is given."`
-	Evidence       string `json:"evidence,omitempty" jsonschema:"distributed (package shards across independent CI sites), module (default), gitverse, ci (GitHub) or auto: GitVerse, with GitHub as fallback when the GitVerse site itself fails; the first passing site is sealed. Passed to integration_test_prepare."`
+	Evidence       string `json:"evidence,omitempty" jsonschema:"distributed (package shards across independent CI sites), module (default), affected (card release), gitverse, ci (GitHub) or auto: distributed CI with H96 for missing shards. Passed to integration_test_prepare."`
 	Attempt        int    `json:"attempt,omitempty" jsonschema:"Test run 1-9 (default 1); raise it to retest the same commit after a failed run."`
 	Scope          string `json:"scope,omitempty" jsonschema:"ROADMAP scope of the integration item (default P7)."`
 	ID             string `json:"id,omitempty" jsonschema:"Integration item ID; default ship-<commit[:12]>."`
@@ -49,6 +51,7 @@ type IntegrationShipResult struct {
 	PermitID   string `json:"permit_id,omitempty"`
 	LaunchID   string `json:"launch_id,omitempty"`
 	ApprovalID string `json:"approval_id,omitempty"`
+	ShardTable string `json:"shard_table,omitempty"`
 	Detail     string `json:"detail,omitempty"`
 	NextAction string `json:"next_action"`
 }
@@ -161,6 +164,19 @@ func Step(ctx context.Context, env Env, in IntegrationShipInput, call Call) (Int
 		out.NextAction = "add and independently test a trusted per-project provider CI profile before protected integration; do not bypass Face ID or protected main"
 		return out, nil
 	}
+	if in.Evidence == "affected" {
+		if in.TargetBranch != "main" {
+			return out, errors.New("affected evidence requires a card release to main")
+		}
+		git := func(args ...string) ([]byte, error) { return diffreview.Repo(in.Path)(ctx, args...) }
+		c, err := cardcandidate.ReadCandidate(git, in.Commit)
+		if err != nil {
+			return out, err
+		}
+		if _, err = cardcandidate.VerifyCandidate(git, c.Base, in.Commit); err != nil {
+			return out, err
+		}
+	}
 	// The item ID is part of the key: a new item for the same commit (after a
 	// cancel) replayed the old item's worker launch (BUG-20261104-37).
 	key := func(step string) string {
@@ -182,6 +198,12 @@ func Step(ctx context.Context, env Env, in IntegrationShipInput, call Call) (Int
 		head, err := env.Head(ctx, in.Path, in.TargetBranch)
 		if err != nil || !shipCommit.MatchString(head) {
 			return out, errors.New("target branch head unreadable: HOLD")
+		}
+		if in.Evidence == "affected" {
+			git := func(args ...string) ([]byte, error) { return diffreview.Repo(in.Path)(ctx, args...) }
+			if _, err := cardcandidate.VerifyCandidate(git, head, in.Commit); err != nil {
+				return out, err
+			}
 		}
 		// The ROADMAP pin is part of the key: a refused enqueue (ROADMAP over
 		// the size limit) burnt the key and the fixed retry conflicted
@@ -212,7 +234,11 @@ func Step(ctx context.Context, env Env, in IntegrationShipInput, call Call) (Int
 	}
 
 	// 2. Sealed test evidence for the exact commit. Polling needs a fresh key.
-	bucket := strconv.FormatInt(env.Now().Unix()/20, 10)
+	interval := int64(20)
+	if in.Evidence == "affected" {
+		interval = 5
+	}
+	bucket := strconv.FormatInt(env.Now().Unix()/interval, 10)
 	// MCPshka drives CI itself (owner 03.11.2026: «не только ИИ-агенты, но и
 	// сама MCPshka»): with GitVerse evidence it publishes the snapshot, fans
 	// it out to MosHub and GitHub, and waits for the run before sealing.
@@ -225,14 +251,13 @@ func Step(ctx context.Context, env Env, in IntegrationShipInput, call Call) (Int
 		gate := shipci.Gate{Call: call, Commit: in.Commit, Key: key, Bucket: bucket}
 		var stage, detail, next string
 		switch in.Evidence {
-		case "distributed":
+		case "auto", "distributed":
+			in.Evidence = "distributed"
 			stage, detail, next = gate.Distributed(ctx)
 		case "ci":
 			stage, detail, next = gate.GitHub(ctx)
 		case "gitverse":
 			stage, detail, next, _ = gate.GitVerse(ctx)
-		case "auto":
-			in.Evidence, stage, detail, next = gate.Auto(ctx)
 		}
 		if stage != "" {
 			out.Stage, out.Detail, out.NextAction = stage, detail, next
@@ -246,11 +271,21 @@ func Step(ctx context.Context, env Env, in IntegrationShipInput, call Call) (Int
 	out.PermitID, out.LaunchID = Str(prep, "permit_id"), Str(prep, "launch_id")
 	if Str(prep, "state") == "FAILED" {
 		out.Stage, out.Detail = "TEST_FAILED", "sealed test preparation failed: "+Str(prep, "reason")
+		if in.Evidence == "distributed" {
+			if _, diagnostic, ok := strings.Cut(Str(prep, "log_excerpt"), "distributed CI FAILED: "); ok {
+				line, _, _ := strings.Cut(diagnostic, "\n")
+				out.Detail = distributedci.FailureLine(line)
+			}
+		}
 		out.NextAction = Str(prep, "next_action")
 		return out, nil
 	}
 	if Str(prep, "state") != "SEALED" {
 		return again("TEST_PREPARING", "sealed test is being prepared ("+Str(prep, "state")+")")
+	}
+	if in.Evidence == "affected" && Str(prep, "manifest", "source", "package") != "module:card-affected" {
+		out.Stage, out.Detail = "TEST_FAILED", "card release requires sealed affected and archlint tests"
+		return out, nil
 	}
 	st, err := Canary(ctx, call, in.Path, "status", out.PermitID, out.LaunchID, key("status:"+bucket))
 	if err != nil {
@@ -304,7 +339,12 @@ func Step(ctx context.Context, env Env, in IntegrationShipInput, call Call) (Int
 	case Str(st, "result", "state") != "SUCCEEDED":
 		out.Stage, out.NextAction = "TEST_FAILED", "fix the commit, or repeat with attempt "+strconv.Itoa(in.Attempt+1)+" for a flaky run"
 		out.Detail = "sealed test " + Str(st, "result", "state")
-		if in.Evidence == "module" && strings.Contains("\n"+Str(st, "result", "output")+"\n", "\n"+distributedci.ArchlintFailed+"\n") {
+		if packages := distributedci.FailedGoPackages(Str(st, "result", "output")); len(packages) > 0 {
+			for _, pkg := range packages {
+				out.Detail += "\nFAIL " + pkg
+			}
+		}
+		if (in.Evidence == "module" || in.Evidence == "affected") && strings.Contains("\n"+Str(st, "result", "output")+"\n", "\n"+distributedci.ArchlintFailed+"\n") {
 			out.Detail = "archlint failed on the sealed candidate; the remaining tests were skipped"
 			out.NextAction = "inspect the sealed test output and fix the architecture violations before resubmitting"
 		}
@@ -319,6 +359,11 @@ func Step(ctx context.Context, env Env, in IntegrationShipInput, call Call) (Int
 		return out, nil
 	}
 
+	if in.Evidence == "distributed" {
+		if _, rows, found := strings.Cut(Str(st, "result", "output"), "\n"+distributedci.ShardTableHeader); found {
+			out.ShardTable = distributedci.ShardTableHeader + rows
+		}
+	}
 	// 3. Review stays an explicit act: ship never approves. The owner (or the
 	// agent acting in the owner's Face ID window) calls integration_approve
 	// after reading the target..candidate diff and passes its id back here.

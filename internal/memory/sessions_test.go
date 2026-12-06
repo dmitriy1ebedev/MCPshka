@@ -17,7 +17,7 @@ func TestSyncSessionsIncremental(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := []string{
-		`{"type":"user","timestamp":"2026-11-23T10:00:00Z","message":{"role":"user","content":"собери релиз, токен ghp_abcdefghijklmnopqrstuvwxyz0123456789"}}`,
+		`{"type":"user","timestamp":"2026-11-23T10:00:00Z","message":{"role":"user","content":"собери релиз, токен ` + fakeGitHubToken + `"}}`,
 		`{"type":"assistant","timestamp":"2026-11-23T10:00:05Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"x"}]}}`,
 		`{"type":"user","timestamp":"2026-11-23T10:00:06Z","message":{"role":"user","content":[{"type":"tool_result","content":"secret output"}]}}`,
 		`{"type":"assistant","timestamp":"2026-11-23T10:00:07Z","message":{"role":"assistant","content":[{"type":"text","text":"промежуточно"}]}}`,
@@ -29,7 +29,7 @@ func TestSyncSessionsIncremental(t *testing.T) {
 	codex := filepath.Join(dir, "2026", "b.jsonl")
 	_ = os.MkdirAll(filepath.Dir(codex), 0o700)
 	_ = os.WriteFile(codex, []byte(`{"timestamp":"2026-11-23T11:00:00Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>cwd</environment_context>"}]}}
-{"timestamp":"2026-11-23T11:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"почини lane"}]}}
+{"timestamp":"2026-11-23T11:00:01Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<config>почини lane</config>"}]}}
 {"timestamp":"2026-11-23T11:00:02Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"lane починен"}]}}
 `), 0o600)
 	rep, err := s.SyncSessions(ctx, []string{dir})
@@ -41,12 +41,12 @@ func TestSyncSessionsIncremental(t *testing.T) {
 	for _, h := range hits {
 		all += h.Body
 	}
-	for _, want := range []string{"owner: собери релиз", "assistant: Выпуск 0.17.5 установлен", "owner: почини lane", "assistant: lane починен"} {
+	for _, want := range []string{"owner: собери релиз", "assistant: Выпуск 0.17.5 установлен", "owner: <config>почини lane</config>", "assistant: lane починен"} {
 		if !strings.Contains(all, want) {
 			t.Fatalf("missing %q in %q", want, all)
 		}
 	}
-	for _, bad := range []string{"ghp_abcdefghijklmnopqrstuvwxyz0123456789", "secret output", "промежуточно", "environment_context"} {
+	for _, bad := range []string{fakeGitHubToken, "secret output", "промежуточно", "environment_context"} {
 		if strings.Contains(all, bad) {
 			t.Fatalf("leaked %q", bad)
 		}
@@ -72,5 +72,78 @@ func TestSyncSessionsPartialLineHasNoEffect(t *testing.T) {
 	report, err := s.SyncSessions(context.Background(), []string{dir})
 	if err != nil || report.State != "no_effect" || report.Effect || report.NextSafeAction == "" {
 		t.Fatal(report, err)
+	}
+}
+
+func TestSyncSessionsFinalAndArchivedRollout(t *testing.T) {
+	s := store(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	active, archive := filepath.Join(dir, "sessions"), filepath.Join(dir, "archived_sessions")
+	for _, root := range []string{active, archive} {
+		if err := os.Mkdir(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(active, "rollout-fixture.jsonl")
+	first := `{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"real prompt"}]}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"discard commentary"}]}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"discard tool preface"}]}}
+{"type":"response_item","payload":{"type":"custom_tool_call","input":"discard tool input"}}
+`
+	if err := os.WriteFile(file, []byte(first), 0600); err != nil {
+		t.Fatal(err)
+	}
+	write := func(path, text string) {
+		t.Helper()
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.WriteString(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	roots := []string{active, archive}
+	if rep, err := s.SyncSessions(ctx, roots); err != nil || rep.Chunks != 1 {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	moved := filepath.Join(archive, filepath.Base(file))
+	if err := os.Rename(file, moved); err != nil {
+		t.Fatal(err)
+	}
+	write(moved, `{"type":"response_item","payload":{"type":"message","role":"assistant","phase":"final_answer","content":[{"type":"output_text","text":"Codex final"}]}}
+{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Codex final"}}
+`)
+	claude := filepath.Join(active, "claude.jsonl")
+	if err := os.WriteFile(claude, []byte(`{"type":"user","message":{"role":"user","content":"Claude prompt"}}
+{"type":"user","isMeta":true,"message":{"role":"user","content":"discard injected"}}
+{"type":"assistant","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"text","text":"discard Claude preface"}]}}
+{"type":"assistant","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Claude final"}]}}
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if rep, err := s.SyncSessions(ctx, roots); err != nil || rep.Chunks != 2 || rep.Inbox.Pending != 3 {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	hits, err := s.InboxNext(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body strings.Builder
+	for _, h := range hits {
+		body.WriteString(h.Body)
+	}
+	for _, want := range []string{"real prompt", "Claude prompt", "Codex final", "Claude final"} {
+		if strings.Count(body.String(), want) != 1 {
+			t.Fatalf("want one %q in %q", want, body.String())
+		}
+	}
+	if strings.Contains(body.String(), "discard") {
+		t.Fatalf("unexpected input in %q", body.String())
 	}
 }

@@ -16,6 +16,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"mcpshka/internal/failure"
+	"mcpshka/internal/site"
 )
 
 const (
@@ -64,6 +67,10 @@ type StatesResult struct {
 }
 
 func (c *Client) token() (string, error) {
+	// R10: the systemd credential mcpshka.ha-token, when imported, wins.
+	if raw, err := site.Credential("ha-token", ""); err == nil && strings.TrimSpace(string(raw)) != "" {
+		return strings.TrimSpace(string(raw)), nil
+	}
 	info, err := os.Stat(c.TokenPath)
 	if err != nil {
 		return "", fmt.Errorf("Home Assistant token unavailable at %s: %w", c.TokenPath, err)
@@ -118,7 +125,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, out any)
 		if len(msg) > 300 {
 			msg = msg[:300]
 		}
-		return fmt.Errorf("Home Assistant %s %s: HTTP %d %s", method, path, resp.StatusCode, msg)
+		return &statusError{fmt.Sprintf("Home Assistant %s %s: HTTP %d %s", method, path, resp.StatusCode, msg), resp.StatusCode}
 	}
 	if out == nil {
 		return nil
@@ -203,10 +210,20 @@ func (c *Client) CheckConfig(ctx context.Context) (CheckResult, error) {
 	return r, nil
 }
 
+// statusError is a non-2xx answer: Home Assistant received the request.
+type statusError struct {
+	text string
+	code int
+}
+
+func (e *statusError) Error() string { return e.text }
+
 type CallResult struct {
-	Domain  string  `json:"domain"`
-	Service string  `json:"service"`
-	Changed []State `json:"changed"`
+	BackupID  string  `json:"backup_id,omitempty"`
+	SizeBytes int64   `json:"size_bytes,omitempty"`
+	Domain    string  `json:"domain"`
+	Service   string  `json:"service"`
+	Changed   []State `json:"changed"`
 }
 
 // CallService invokes one service; reload_* and homeassistant.* reloads are
@@ -223,7 +240,13 @@ func (c *Client) CallService(ctx context.Context, domain, service string, data m
 	}
 	var changed []State
 	if err := c.do(ctx, http.MethodPost, "/api/services/"+domain+"/"+service, data, &changed); err != nil {
-		return CallResult{}, err
+		// HA answered 4xx: it refused the request, nothing ran. Only a lost
+		// transport or a 5xx leaves the effect unknown.
+		var status *statusError
+		if errors.As(err, &status) && status.code < 500 {
+			return CallResult{}, failure.Rejected("HA_SERVICE_REFUSED", "ha_service_call", "Home Assistant refused the service request", err)
+		}
+		return CallResult{}, failure.NewHold(failure.FencedUnknown, "HA_EFFECT_UNVERIFIED", "ha_service_call", "Home Assistant has not verified the effect of the service request", err)
 	}
 	out := CallResult{Domain: domain, Service: service, Changed: []State{}}
 	for i, s := range changed {

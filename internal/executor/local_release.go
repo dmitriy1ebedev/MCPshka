@@ -8,26 +8,26 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"mcpshka/internal/distributedci"
-	"mcpshka/internal/failure"
-	"mcpshka/internal/hostload"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
 	"mcpshka/internal/cievidence"
+	"mcpshka/internal/distributedci"
+	"mcpshka/internal/failure"
+	"mcpshka/internal/hostload"
+	"mcpshka/internal/releasecleanup"
 	"mcpshka/internal/releaseprep"
 )
 
 // MaxReleaseImage bounds one paired release image. 0.1.176's controller
 // outgrew the old 32 MiB and could not be sealed (BUG-20261023-80).
-const MaxReleaseImage = 64 << 20
+const MaxReleaseImage = releaseprep.MaxLocalImage
 
-const LocalReleasePurpose = "project-local-release-v1"
+const LocalReleasePurpose = releasecleanup.LocalReleasePurpose
 const LocalReleaseProfile = "local-release-v1"
 const localReleasePackage = "release:paired"
 const localBuildScript = `go version > /scratch/toolchain.txt
@@ -41,10 +41,18 @@ go build -p 2 -trimpath -buildvcs=false -o /scratch/broker ./cmd/mcpshka-broker`
 var localReleaseCommand = []string{"/bin/sh", "-ec", localBuildScript}
 
 func moduleSnapshot(pkg string) bool {
-	return pkg == moduleTestPackage || pkg == moduleAffectedPackage || pkg == localReleasePackage || shardPackageValid(pkg)
+	return pkg == moduleTestPackage || pkg == moduleAffectedPackage || pkg == moduleCardPackage || pkg == localReleasePackage || shardPackageValid(pkg)
 }
 func localReleaseCommandMatches(command []string) bool {
 	return strings.Join(command, "\x00") == strings.Join(localReleaseCommand, "\x00")
+}
+
+// Sealed releases prepared before runner assets were embedded used this argv.
+func historicalReleaseCommandMatches(command []string) bool {
+	const script = `go version > /scratch/toolchain.txt
+go build -p 2 -trimpath -buildvcs=false -o /scratch/controller ./cmd/mcpshka
+go build -p 2 -trimpath -buildvcs=false -o /scratch/broker ./cmd/mcpshka-broker`
+	return len(command) == 3 && command[0] == "/bin/sh" && command[1] == "-ec" && command[2] == script
 }
 func PrepareLocalRelease(ctx context.Context, bootstrap, repo, commit string) (Manifest, error) {
 	return prepareSnapshotTest(ctx, bootstrap, repo, commit, localReleasePackage, LocalReleasePurpose, LocalReleaseProfile, append([]string(nil), localReleaseCommand...), 0)
@@ -56,152 +64,15 @@ func LocalReleaseIdentity(bootstrap string) (Pin, string, error) {
 	p, l := snapshotIdentity(LocalReleasePurpose, bootstrap)
 	return p, l, nil
 }
-func releaseSourcePath(name string) bool {
-	if filepath.Clean(name) != name || filepath.IsAbs(name) || strings.Contains(name, "\\") {
-		return false
-	}
-	for _, part := range strings.Split(name, "/") {
-		if part == ".." || part == ".git" {
-			return false
-		}
-	}
-	if name == "go.mod" || name == "go.sum" || name == "Makefile" {
-		return true
-	}
-	for _, prefix := range []string{"cmd/", "internal/", "packaging/", "skills/", ".github/workflows/", ".gitverse/workflows/"} {
-		if strings.HasPrefix(name, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-// Same framing and paths as packaging/cloud/source_digest.py, over the sealed
-// committed bytes. Dependencies have a separate environment digest.
-func releaseSourceDigest(base string) (string, error) {
-	paths := []string{}
-	var total int64
-	err := filepath.WalkDir(base, func(p string, d os.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, e := filepath.Rel(base, p)
-		if e != nil {
-			return e
-		}
-		if d.IsDir() {
-			if rel == moduleDepsDir {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !releaseSourcePath(filepath.ToSlash(rel)) {
-			// docs/, README.md and the like are not release source: CI skips them too.
-			return nil
-		}
-		info, e := d.Info()
-		if e != nil || !info.Mode().IsRegular() || info.Size() > 16<<20 {
-			return Hold(failure.PolicyDenied, "RELEASE_SOURCE_UNSAFE", "release.releaseSourceDigest", "release source file unavailable or unsafe", e)
-		}
-		total += info.Size()
-		if total > 128<<20 || len(paths) >= 20000 {
-			return Hold(failure.PolicyDenied, "RELEASE_SOURCE_LIMIT", "release.releaseSourceDigest", "release source limit exceeded", nil)
-		}
-		paths = append(paths, rel)
-		return nil
-	})
-	if err != nil || len(paths) == 0 {
-		return "", Hold(failure.EvidenceMissing, "RELEASE_SOURCE_MISSING", "release.releaseSourceDigest", "release source unavailable or empty", err)
-	}
-	sort.Strings(paths)
-	h := sha256.New()
-	h.Write([]byte("mcpshka-release-source/v1\x00"))
-	for _, p := range paths {
-		raw, e := os.ReadFile(filepath.Join(base, p))
-		if e != nil {
-			return "", e
-		}
-		part := sha256.Sum256(raw)
-		h.Write([]byte(filepath.ToSlash(p) + "\x00"))
-		h.Write(part[:])
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
 func localRead(path string, limit int64, owner uint32) ([]byte, error) {
-	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
-	if err != nil {
-		return nil, err
-	}
-	f := os.NewFile(uintptr(fd), path)
-	defer f.Close()
-	var st syscall.Stat_t
-	if syscall.Fstat(fd, &st) != nil || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Uid != owner || st.Nlink != 1 || st.Size > limit {
-		return nil, Hold(failure.PolicyDenied, "LOCAL_FILE_UNSAFE", "release.localRead", "local file owner, type, links or size invalid", nil)
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
-	var after syscall.Stat_t
-	if err != nil || int64(len(raw)) != st.Size || syscall.Fstat(fd, &after) != nil || st.Mtim != after.Mtim || st.Ctim != after.Ctim || st.Size != after.Size {
-		return nil, Hold(failure.FencedUnknown, "LOCAL_FILE_CHANGED", "release.localRead", "local file changed or incomplete read", err)
-	}
-	return raw, nil
+	return releaseprep.ReadLocalFile(path, limit, owner)
 }
-func localWrite(path string, raw []byte) error {
-	f, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0400)
-	if e != nil {
-		return e
-	}
-	_, e = f.Write(raw)
-	if e == nil {
-		e = f.Sync()
-	}
-	if ce := f.Close(); e == nil {
-		e = ce
-	}
-	return e
-}
-func sealLocalRelease(m Manifest, scratch, dest string) error {
-	return collectLocalRelease(m, scratch, WorkspaceMountPath, dest, 994)
-}
-func collectLocalRelease(m Manifest, scratch, workspace, dest string, owner uint32) error {
+func collectLocalRelease(m Manifest, scratch, dest, modules string, owner uint32) error {
 	if m.Source == nil || m.Purpose != LocalReleasePurpose {
 		return Hold(failure.PolicyDenied, "RELEASE_MANIFEST_INVALID", "release.collectLocalRelease", "release source or purpose invalid", nil)
 	}
-	version, e := localRead(filepath.Join(scratch, "toolchain.txt"), 512, owner)
-	if e != nil || !strings.HasPrefix(string(version), "go version go") {
-		return Hold(failure.EvidenceMissing, "TOOLCHAIN_EVIDENCE_INVALID", "release.collectLocalRelease", "toolchain evidence missing or invalid", e)
-	}
-	cache, e := snapshotDigestLimited(filepath.Join(workspace, moduleDepsDir), moduleMaxFiles, moduleMaxBytes)
-	if e != nil {
-		return e
-	}
-	env := sha256.Sum256([]byte(string(version) + "\x00GOFLAGS=-mod=readonly\x00GOOS=linux\x00GOARCH=arm64\x00CGO_ENABLED=1\x00CC=gcc\x00" + cache))
-	r := releaseprep.LocalReceipt{Schema: releaseprep.LocalSchema, Provider: "h96-local", Repository: cievidence.Repository, SourceSHA: m.Source.Commit, HeadSHA: m.Source.Commit, Tree: m.Source.Tree, SourceDigest: m.Source.ReleaseDigest, BuildPermit: m.Pin.PermitID, BuildEnvDigest: hex.EncodeToString(env[:])}
-	if e = os.MkdirAll(filepath.Dir(dest), 0700); e != nil {
-		return e
-	}
-	if e = os.Mkdir(dest, 0700); e != nil {
-		return e
-	}
-	for _, name := range []string{"controller", "broker"} {
-		raw, e := localRead(filepath.Join(scratch, name), MaxReleaseImage, owner)
-		if e != nil || len(raw) < 64 {
-			return Hold(failure.EvidenceMissing, "RELEASE_IMAGE_MISSING", "release.collectLocalRelease", "paired release image missing or too short", e)
-		}
-		if e = localWrite(filepath.Join(dest, name), raw); e != nil {
-			return e
-		}
-		hash := sha256.Sum256(raw)
-		if name == "controller" {
-			r.BinarySHA = hex.EncodeToString(hash[:])
-		} else {
-			r.BrokerSHA = hex.EncodeToString(hash[:])
-		}
-	}
-	raw, e := json.Marshal(r)
-	if e != nil {
-		return e
-	}
-	return localWrite(filepath.Join(dest, "receipt.json"), raw)
+	r := releaseprep.LocalReceipt{Schema: releaseprep.LocalSchema, Provider: "h96-local", Repository: cievidence.Repository, SourceSHA: m.Source.Commit, HeadSHA: m.Source.Commit, Tree: m.Source.Tree, SourceDigest: m.Source.ReleaseDigest, BuildPermit: m.Pin.PermitID}
+	return releaseprep.CollectLocalBuild(r, scratch, dest, modules, owner)
 }
 func successfulLocalPermit(ctx context.Context, id string) (Manifest, error) {
 	started := time.Now()
@@ -235,11 +106,21 @@ func LocalReleaseReceipt(ctx context.Context, build, test string) (releaseprep.L
 	r.TestEvidence = releaseprep.TestEvidence{ID: test, Tree: r.Tree, Conclusion: "success"}
 	switch t.Purpose {
 	case ModuleTestPurpose:
-		if t.Source.Package != moduleTestPackage {
-			return r, Hold(failure.EvidenceMissing, "TEST_EVIDENCE_PARTIAL", "release.LocalReleaseReceipt", "the integration test covered only the affected packages; a release needs the full module suite", nil)
+		switch t.Source.Package {
+		case moduleTestPackage:
+			r.TestEvidence.Kind = "module"
+			r.TestEvidence.Suites = map[string]string{"module": "success"}
+		case moduleCardPackage:
+			proof, err := verifyCardReleaseProof(ctx, t)
+			if err != nil || t.Source.Tree != m.Source.Tree {
+				return r, Hold(failure.EvidenceMissing, "TEST_EVIDENCE_PARTIAL", "release.LocalReleaseReceipt", "affected evidence requires a root-verified card", err)
+			}
+			r.Kind, r.Card, r.CardVersion, r.StoreID = "card", proof.Candidate.Card, proof.Candidate.Version, proof.Store
+			r.TestEvidence.Kind = "affected"
+			r.TestEvidence.Suites = map[string]string{"affected": "success", "archlint": "success"}
+		default:
+			return r, ErrHold
 		}
-		r.TestEvidence.Kind = "module"
-		r.TestEvidence.Suites = map[string]string{"module": "success"}
 	case CIEvidencePurpose:
 		ev, e := localGitVerseEvidence(t, filepath.Join(AuthorityRoot, "workspaces", test), r.SourceSHA, r.Tree, 0)
 		if e != nil {

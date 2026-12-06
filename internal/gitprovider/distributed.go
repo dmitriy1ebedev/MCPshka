@@ -138,9 +138,9 @@ func (c *Client) ciDo(ctx context.Context, method, path string, payload any, fir
 		return nil, errors.New("CI API unavailable")
 	}
 	defer res.Body.Close()
-	if res.StatusCode == 302 && method == "GET" && c.site == GitHub && strings.HasSuffix(path, "/logs") {
+	if res.StatusCode == 302 && method == "GET" && (c.site == GitHub || c.site == GitVerse) && strings.HasSuffix(path, "/logs") {
 		u, e := url.Parse(res.Header.Get("Location"))
-		if e != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !(strings.HasSuffix(u.Hostname(), ".blob.core.windows.net") || strings.HasSuffix(u.Hostname(), ".actions.githubusercontent.com")) {
+		if e != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || !ciLogHost(c.site, u.Hostname()) {
 			return nil, errors.New("CI download origin rejected")
 		}
 		r, e := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
@@ -178,6 +178,11 @@ func (c *Client) ciJSON(ctx context.Context, method, path string, payload, out a
 }
 func (p *CIProvider) Probe(ctx context.Context) error {
 	c := p.Client
+	if p.public {
+		if err := quarantined(p.Name(), time.Now()); err != nil {
+			return err
+		}
+	}
 	if c.site == SourceCraft {
 		_, e := c.ciRequest(ctx, "GET", p.route()+"/cicd/runs?page_size=1", nil)
 		return e
@@ -257,7 +262,7 @@ func (p *CIProvider) publishRef(ctx context.Context, plan distributedci.Plan, br
 	if c.site == GitVerse {
 		owner = "dmitriy_1ebedev"
 	}
-	if c.site == MosHub {
+	if c.site == MosHub || c.site == SourceCraft {
 		owner = "lda6994"
 	}
 	name := c.ciProject
@@ -266,18 +271,17 @@ func (p *CIProvider) publishRef(ctx context.Context, plan distributedci.Plan, br
 	}
 	remote, e := remoteURL(c.site, owner, name)
 	if c.site == SourceCraft {
-		remote, e = "https://git.sourcecraft.dev/lda6994/"+name+".git", nil
+		remote, e = "https://git.sourcecraft.dev/"+owner+"/"+name+".git", nil
 	}
 	if e != nil {
 		return e
 	}
-	// Canonical snapshots always require verified private visibility.
-	var visibility struct {
-		Private    bool   `json:"private"`
-		Visibility string `json:"visibility"`
+	route, e := repoPath(c.site, owner, name)
+	if e != nil {
+		return e
 	}
-	if c.ciJSON(ctx, "GET", p.route(), nil, &visibility) != nil || !visibility.Private && visibility.Visibility != "private" {
-		return errors.New("CI snapshots go only to an existing private repository")
+	if e := c.RequirePrivateCI(ctx, route); e != nil {
+		return e
 	}
 	token, e := c.token(c.site)
 	if e != nil {
@@ -291,9 +295,12 @@ func (p *CIProvider) publishRef(ctx context.Context, plan distributedci.Plan, br
 		}
 		auth = "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(user+":"+token))
 	}
+	git := func(args ...string) (string, error) {
+		return runGitWithAuth(ctx, p.Repo, "http."+remote+".extraHeader", auth, append([]string{"-c", "http.followRedirects=false"}, args...)...)
+	}
 	ref := "refs/heads/" + branch
 	probe := func() (string, error) {
-		raw, e := runGit(ctx, p.Repo, auth, "ls-remote", "--heads", remote, ref)
+		raw, e := git("ls-remote", "--heads", remote, ref)
 		if e != nil || raw == "" {
 			return "", e
 		}
@@ -331,7 +338,7 @@ func (p *CIProvider) publishRef(ctx context.Context, plan distributedci.Plan, br
 	if cmd != plan.Snapshot {
 		return errors.New("snapshot object write failed")
 	}
-	_, pushErr := runGit(ctx, p.Repo, auth, "push", "--no-verify", remote, plan.Snapshot+":"+ref)
+	_, pushErr := git("push", "--no-verify", remote, plan.Snapshot+":"+ref)
 	after, e := probe()
 	if e != nil {
 		return ErrUnknownEffect

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 
+	"mcpshka/internal/archlint"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/trust"
 )
 
@@ -37,7 +39,7 @@ func (s *Service) Commit(path string, files []string, message string) (CommitRes
 // (14.11: README removal failed with «pathspec did not match»). A listed
 // file already gone from the working tree is committed as a deletion.
 func (s *Service) CommitChanges(path string, files, deletes []string, message string) (CommitResult, error) {
-	return s.commitChanges(path, files, deletes, message, nil)
+	return s.commitChanges(path, files, deletes, message, nil, "")
 }
 
 // CommitVerified checks the index prepared by Git for the requested commit.
@@ -45,62 +47,89 @@ func (s *Service) CommitVerified(path string, files []string, message string, ex
 	if expected == nil {
 		return CommitResult{}, errors.New("expected source hashes are required")
 	}
-	return s.commitChanges(path, files, nil, message, expected)
+	return s.commitChanges(path, files, nil, message, expected, "")
 }
 
-func (s *Service) commitChanges(path string, files, deletes []string, message string, expected map[string]string) (CommitResult, error) {
+func (s *Service) commitChanges(path string, files, deletes []string, message string, expected map[string]string, marker string) (CommitResult, error) {
+	refuse := func(code, message string, cause error) (CommitResult, error) {
+		return CommitResult{}, failure.Rejected(code, "gitops.commitChanges", message, cause)
+	}
 	root, err := s.RepoRoot(path)
 	if err != nil {
-		return CommitResult{}, err
+		return refuse("COMMIT_REPOSITORY_UNVERIFIED", "repository could not be verified", err)
 	}
 	msg := strings.TrimSpace(message)
 	files = append(append([]string{}, files...), deletes...)
 	if len(files) == 0 || len(files) > 200 || msg == "" || len(msg) > 4000 {
-		return CommitResult{}, errors.New("commit needs 1..200 files and a 1..4000 byte message")
+		return refuse("COMMIT_INPUT_INVALID", "commit needs 1..200 files and a 1..4000 byte message", nil)
 	}
 	for _, f := range files {
 		clean := filepath.Clean(f)
 		if f == "" || filepath.IsAbs(f) || clean != f || strings.HasPrefix(clean, "..") || strings.HasPrefix(clean, ".git/") || clean == ".git" {
-			return CommitResult{}, fmt.Errorf("file %q must be a clean path inside the repository", f)
+			return refuse("COMMIT_INPUT_INVALID", fmt.Sprintf("file %q must be a clean path inside the repository", f), nil)
 		}
 	}
 	git := func(args ...string) (string, error) {
-		out, stderr, _, _, err := runBounded(root, 60*time.Second, 64<<10, "git", append([]string{"--literal-pathspecs", "-c", "safe.directory=" + root, "-c", "user.name=MCPshka", "-c", "user.email=mcpshka@localhost", "-c", "core.hooksPath=/dev/null"}, args...)...)
+		var env []string
+		if marker != "" {
+			env = []string{"GIT_REFLOG_ACTION=" + marker}
+		}
+		out, stderr, _, _, err := runBoundedEnv(root, 60*time.Second, 64<<10, env, "git", append([]string{"--literal-pathspecs", "-c", "safe.directory=" + root, "-c", "user.name=MCPshka", "-c", "user.email=mcpshka@localhost", "-c", "core.hooksPath=/dev/null"}, args...)...)
 		if err != nil {
 			return "", commandError("git "+args[0], err, stderr)
 		}
 		return string(out), nil
 	}
+	// The cap matrix at commit time, not at integration_ship (03.12).
+	if v, err := archlint.CheckTree(root); err == nil && len(v) > 0 {
+		return refuse("COMMIT_ARCHLINT_CAP", "archlint caps (mcpshka archlint shows the matrix): "+strings.Join(v, "; ")+": move the family to its own package", nil)
+	}
 	if root == integratedRoot {
 		if branch, _ := git("rev-parse", "--abbrev-ref", "HEAD"); strings.TrimSpace(branch) == "main" {
-			return CommitResult{}, errors.New("MCPshka main moves only through integration_ship: commit on a work branch (worktree), then ship it")
+			return refuse("COMMIT_INTEGRATED_MAIN", "MCPshka main moves only through integration_ship: commit on a work branch (worktree), then ship it", nil)
 		}
 	}
 	hooks := "/dev/null"
 	if expected != nil {
 		hooks, err = verifiedCommitHooks(files, expected)
 		if err != nil {
-			return CommitResult{}, err
+			return refuse("COMMIT_HOOK_UNAVAILABLE", "could not prepare commit verification", err)
 		}
 		defer os.RemoveAll(hooks)
 	}
+	var toRemove []string
 	for _, f := range deletes {
 		info, err := os.Lstat(filepath.Join(root, f))
-		if err == nil && info.IsDir() {
-			return CommitResult{}, fmt.Errorf("delete %q is a directory: list its files", f)
+		switch {
+		case os.IsNotExist(err):
+		case err != nil:
+			return refuse("COMMIT_DELETE_UNVERIFIED", "could not inspect file to delete", err)
+		case info.IsDir():
+			return refuse("COMMIT_DELETE_DIRECTORY", fmt.Sprintf("delete %q is a directory: list its files", f), nil)
+		default:
+			toRemove = append(toRemove, f)
 		}
-		if err == nil {
-			if err = os.Remove(filepath.Join(root, f)); err != nil {
-				return CommitResult{}, err
+	}
+	for i, f := range toRemove {
+		if err := os.Remove(filepath.Join(root, f)); err != nil && !os.IsNotExist(err) {
+			if i == 0 {
+				return refuse("COMMIT_DELETE_REFUSED", "could not remove first file", err)
 			}
+			return CommitResult{}, err
 		}
 	}
 	changed, err := git(append([]string{"status", "--porcelain", "--"}, files...)...)
 	if err != nil {
+		if len(toRemove) == 0 {
+			return refuse("COMMIT_STATUS_UNVERIFIED", "Git status could not be read", err)
+		}
 		return CommitResult{}, err
 	}
 	if strings.TrimSpace(changed) == "" {
-		return CommitResult{}, errors.New("none of the files has changes")
+		if len(toRemove) == 0 {
+			return refuse("COMMIT_NO_CHANGES", "none of the files has changes", nil)
+		}
+		return CommitResult{}, fmt.Errorf("files removed but Git has no changes for the listed paths")
 	}
 	// --only commits just these paths even if other paths are staged.
 	var present, gone []string
@@ -125,7 +154,7 @@ func (s *Service) commitChanges(path string, files, deletes []string, message st
 			return CommitResult{}, err
 		}
 	}
-	if _, err = git(append([]string{"-c", "core.hooksPath=" + hooks, "commit", "-q", "--only", "-m", msg, "--"}, files...)...); err != nil {
+	if _, err = git(append([]string{"-c", "core.hooksPath=" + hooks, "-c", "core.logAllRefUpdates=true", "commit", "-q", "--only", "-m", msg, "--"}, files...)...); err != nil {
 		return CommitResult{}, err
 	}
 	head, _ := git("rev-parse", "HEAD")

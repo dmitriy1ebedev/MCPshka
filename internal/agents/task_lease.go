@@ -176,7 +176,8 @@ func RunWithTaskLease(ctx context.Context, agent, path, prompt, report string, l
 	}
 	defer os.Remove(tokenFile)
 	prompt = "Lease проекта уже держит раннер MCPshka: lease_token — в файле " + tokenFile +
-		" (прочитай его) — передавай его в инструменты записи и project_test. НЕ вызывай project_lease_acquire, project_lease_resume и project_lease_release; не передавай token в отчёты и журналы.\n\n" + prompt
+		" (прочитай его) — передавай его в инструменты записи и project_test. НЕ вызывай project_lease_acquire, project_lease_resume и project_lease_release; не передавай token в отчёты и журналы.\n" +
+		"Сохраняй проверенные этапы небольшими локальными коммитами.\n\n" + prompt
 	tail, resultErr = run(attempt, agent, path, prompt, report)
 	stopBeat()
 	<-beatDone

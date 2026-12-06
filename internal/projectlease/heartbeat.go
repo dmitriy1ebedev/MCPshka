@@ -32,6 +32,9 @@ func (s *Service) HeartbeatRefresh(path, token string) (Status, error) {
 	key := "leases/" + filepath.Base(s.leasePath(root))
 	previous, err := s.database.Get(key)
 	if err != nil {
+		if revoked, ok := s.Revoked(token); ok {
+			return Status{}, revoked
+		}
 		return Status{}, err
 	}
 	var r record
@@ -45,6 +48,9 @@ func (s *Service) HeartbeatRefresh(path, token string) (Status, error) {
 		return Status{}, errors.New("legacy lease lacks tracked execution identity: HOLD")
 	}
 	if len(token) != len(r.Token) || subtle.ConstantTimeCompare([]byte(token), []byte(r.Token)) != 1 {
+		if revoked, ok := s.Revoked(token); ok {
+			return Status{}, revoked
+		}
 		return Status{}, errors.New("lease holder token mismatch")
 	}
 	now := time.Now().UTC()

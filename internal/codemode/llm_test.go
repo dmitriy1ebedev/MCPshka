@@ -16,7 +16,7 @@ import (
 	"mcpshka/internal/llmgateway"
 )
 
-func TestLLMModelsAskCompareScopeAndLimits(t *testing.T) {
+func TestLLMModelsAskCompareAndLimits(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" {
 			_, _ = io.WriteString(w, `{"data":[{"id":"one"},{"id":"two"},{"id":"three"}]}`)
@@ -42,11 +42,9 @@ func TestLLMModelsAskCompareScopeAndLimits(t *testing.T) {
  llm.ask("warm up", "public", {model:"one"});
  const reply = llm.ask("explain", {code:"password=fakecanary123"}, {model:"two", timeout_seconds:91, budget_seconds:180});
  const comparison = llm.compare("review", "public code");
- const scope = llm.scope({project:"go2rtc",paths:[".gitverse/workflows/ci.yml"]},"mcpshka","/repo/mcpshka");
  return catalog.length === 3 && reply.model === "two" && reply.redactions === 1 &&
  reply.redaction_types.assignment === 1 && reply.text === "answer two" &&
- comparison.complete && comparison.requested === 3 && comparison.replies.length === 3 &&
- scope.requires_other_project && !scope.eligible;
+ comparison.complete && comparison.requested === 3 && comparison.replies.length === 3;
  `
 	result, err := Run(context.Background(), Input{Script: script, TimeoutSeconds: 300}, h)
 	if err != nil || result.Error != "" || result.Result != true || len(result.Calls) != 4 {

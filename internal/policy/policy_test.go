@@ -4,8 +4,23 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 )
+
+func TestMinimalEnvModuleCache(t *testing.T) {
+	local := t.TempDir()
+	for home, want := range map[string]string{
+		"/var/lib/mcpshka/home":       "/var/lib/mcpshka/go/pkg/mod",
+		"/var/lib/mcpshka/jobs/.home": "/var/lib/mcpshka/go/pkg/mod",
+		local:                         filepath.Join(local, ".cache", "go-mod"),
+	} {
+		want = "GOMODCACHE=" + want
+		if env := MinimalEnv(home); !slices.Contains(env, want) {
+			t.Errorf("home %s: missing %q in %q", home, want, env)
+		}
+	}
+}
 
 func TestExtendEnv(t *testing.T) {
 	base := []string{"PATH=/bin", "HOME=/tmp"}

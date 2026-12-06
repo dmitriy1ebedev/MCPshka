@@ -2,15 +2,17 @@ package executor
 
 import (
 	"context"
-	"mcpshka/internal/failure"
-	"mcpshka/internal/statestore"
 	"os"
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/failure"
+	"mcpshka/internal/permitrecord"
+	"mcpshka/internal/statestore"
 )
 
-const AuthorityRoot = "/var/lib/mcpshka-executor"
+const AuthorityRoot = permitrecord.AuthorityRoot
 
 // OpenAuthority never creates, migrates or repairs privileged storage. The
 // approved installer must prepare it. Workers and the daemon cannot open it.
@@ -85,10 +87,6 @@ func (c *Controller) WithPermitLock(ctx context.Context, p Pin, fn func() error)
 		return Hold(failure.Transient, "PERMIT_LOCK_OPEN_FAILED", "authority.WithPermitLock", "permit lock cannot be opened", e)
 	}
 	defer syscall.Close(fd)
-	var st syscall.Stat_t
-	if syscall.Fstat(fd, &st) != nil || st.Uid != 0 || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Mode&0077 != 0 || st.Nlink != 1 {
-		return Hold(failure.PolicyDenied, "PERMIT_LOCK_UNSAFE", "authority.WithPermitLock", "permit lock owner, type, links or mode unsafe", nil)
-	}
 	for {
 		e = syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
 		if e == nil {
@@ -106,6 +104,10 @@ func (c *Controller) WithPermitLock(ctx context.Context, p Pin, fn func() error)
 		}
 	}
 	defer syscall.Flock(fd, syscall.LOCK_UN)
+	var st syscall.Stat_t
+	if syscall.Fstat(fd, &st) != nil || st.Uid != 0 || st.Mode&syscall.S_IFMT != syscall.S_IFREG || st.Mode&0077 != 0 || st.Nlink != 1 {
+		return Hold(failure.PolicyDenied, "PERMIT_LOCK_UNSAFE", "authority.WithPermitLock", "permit lock owner, type, links or mode unsafe", nil)
+	}
 	if _, e = c.Inspect(ctx, p); e != nil {
 		return e
 	}

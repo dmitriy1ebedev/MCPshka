@@ -4,15 +4,94 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
-	"mcpshka/internal/failure"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	"mcpshka/internal/candidateimage"
+	"mcpshka/internal/failure"
 )
+
+func TestHistoricalReleaseManifestObservation(t *testing.T) {
+	pin, launch := snapshotIdentity(LocalReleasePurpose, strings.Repeat("a", 32))
+	const script = `go version > /scratch/toolchain.txt
+go build -p 2 -trimpath -buildvcs=false -o /scratch/controller ./cmd/mcpshka
+go build -p 2 -trimpath -buildvcs=false -o /scratch/broker ./cmd/mcpshka-broker`
+	legacy := []string{"/bin/sh", "-ec", script}
+	source := &SourceSnapshot{Repo: "/root/repos/mcpshka", Commit: strings.Repeat("a", 40), Tree: strings.Repeat("b", 40), Digest: strings.Repeat("c", 64), ReleaseDigest: strings.Repeat("d", 64), Package: localReleasePackage}
+	for _, tc := range []struct {
+		name, purpose, profile string
+		command                []string
+		strict, observe        bool
+	}{
+		{"current", LocalReleasePurpose, LocalReleaseProfile, localReleaseCommand, true, true},
+		{"historical", LocalReleasePurpose, LocalReleaseProfile, legacy, false, true},
+		{"modified", LocalReleasePurpose, LocalReleaseProfile, []string{"/bin/sh", "-ec", script + "\ntrue"}, false, false},
+		{"profile", LocalReleasePurpose, "recipe-test-v1", legacy, false, false},
+		{"purpose", ModuleTestPurpose, LocalReleaseProfile, legacy, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := RunSpec{Profile: tc.profile, Command: tc.command, WorkspaceDevice: 1, WorkspaceInode: 2}
+			raw, err := json.Marshal(Manifest{Purpose: tc.purpose, Pin: pin, Source: source, Runs: map[string]RunSpec{launch: spec}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for historical, want := range map[bool]bool{false: tc.strict, true: tc.observe} {
+				got, err := decodeManifest(pin.PermitID, raw, historical)
+				if (err == nil) != want {
+					t.Fatalf("historical=%t: %v", historical, err)
+				}
+				if want && !slices.Equal(got.Runs[launch].Command, tc.command) {
+					t.Fatal("observation changed the sealed command")
+				}
+			}
+		})
+	}
+}
+
+// MCP-319: 56 module permits sealed before the archlint pre-check kept the
+// read-only maintenance in HOLD; observation admits exactly those forms.
+func TestHistoricalModuleManifestObservation(t *testing.T) {
+	pin, launch := snapshotIdentity(ModuleTestPurpose, strings.Repeat("e", 32))
+	source := &SourceSnapshot{Repo: "/root/repos/mcpshka", Commit: strings.Repeat("a", 40), Tree: strings.Repeat("b", 40), Digest: strings.Repeat("c", 64), Package: moduleTestPackage}
+	plain := []string{"go", "test", "-p", "1", "-count=1", "./..."}
+	timed := []string{"go", "test", "-p", "1", "-count=1", "-timeout=45m", "./..."}
+	for _, tc := range []struct {
+		name            string
+		command         []string
+		env             map[string]string
+		strict, observe bool
+	}{
+		{"current", moduleTestCommand, nil, true, true},
+		{"historical", plain, nil, false, true},
+		{"historical-timeout", timed, nil, false, true},
+		{"modified", append(append([]string(nil), plain...), "-run=X"), nil, false, false},
+		{"env", plain, map[string]string{"X": "1"}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := RunSpec{Profile: ModuleTestProfile, Command: tc.command, Env: tc.env, WorkspaceDevice: 1, WorkspaceInode: 2}
+			raw, err := json.Marshal(Manifest{Purpose: ModuleTestPurpose, Pin: pin, Source: source, Runs: map[string]RunSpec{launch: spec}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for historical, want := range map[bool]bool{false: tc.strict, true: tc.observe} {
+				got, err := decodeManifest(pin.PermitID, raw, historical)
+				if (err == nil) != want {
+					t.Fatalf("historical=%t: %v", historical, err)
+				}
+				if want && !slices.Equal(got.Runs[launch].Command, tc.command) {
+					t.Fatal("observation changed the sealed command")
+				}
+			}
+		})
+	}
+}
 
 func TestSnapshotDeadlineHasReasonAndBudget(t *testing.T) {
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
@@ -75,7 +154,7 @@ func TestAdmissionReasonClassAction(t *testing.T) {
 		{"invalid pin", func() error { return New(nil).Create(Pin{}) }, "PERMIT_INPUT_INVALID", failure.PolicyDenied, "tool_resolve", "allowed read-only alternative"},
 		{"invalid launch", func() error { return New(nil).Reserve(context.Background(), Pin{}, "") }, "LAUNCH_INPUT_INVALID", failure.PolicyDenied, "tool_resolve", "allowed read-only alternative"},
 		{"no fence backend", func() error { return New(nil).Fence(context.Background(), Pin{}, nil) }, "FENCE_BACKEND_MISSING", failure.FencedUnknown, "mutation_contracts", ""},
-		{"invalid ownership record", func() error { return decodeCandidateRecord([]byte("{"), new(CandidateOwnership)) }, "CANDIDATE_RECORD_INVALID", failure.FencedUnknown, "mutation_contracts", ""},
+		{"invalid ownership record", func() error { return candidateimage.DecodeRecord([]byte("{"), new(CandidateOwnership)) }, "CANDIDATE_RECORD_INVALID", failure.FencedUnknown, "mutation_contracts", ""},
 		{"invalid maintenance input", func() error { return New(nil).maintainReadonlyPermit(context.Background(), Manifest{}, nil, nil) }, "MAINTENANCE_INPUT_INVALID", failure.PolicyDenied, "tool_resolve", "allowed read-only alternative"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

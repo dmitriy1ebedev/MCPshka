@@ -3,6 +3,8 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"mcpshka/internal/calllog"
+	"mcpshka/internal/tools/toolgroup"
 	"net/http"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -26,6 +28,8 @@ const coreInstructions = "Stable MCPshka Gateway v1: discover with capabilities_
 func newCoreServer(r *toolRegistry) *mcp.Server {
 	s := mcp.NewServer(&mcp.Implementation{Name: "MCPshka", Version: Version}, &mcp.ServerOptions{Instructions: coreInstructions, HasTools: true, SchemaCache: toolSchemaCache})
 	s.AddReceivingMiddleware(failureMetadata)
+	s.AddReceivingMiddleware(toolgroup.RefuseRetired(toolError))
+	s.AddReceivingMiddleware(calllog.Last().Middleware)
 	if r.clients != nil {
 		s.AddReceivingMiddleware(r.clients.MiddlewareFor("gateway"))
 		r.clients.GatewaySchemas = map[string]string{}

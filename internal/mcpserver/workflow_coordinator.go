@@ -62,6 +62,7 @@ func newWorkflowCoordinator(manager *jobs.Manager) *workflowCoordinator {
 	}
 	manager.SetLeaseGuard(c.Guard)
 	manager.SetHolderGuard(c.HolderGuard)
+	manager.SetPrincipalHolder(c.leases.JobHolder(c.pipelines.Guard))
 	manager.SetHolderKeepalive(c.HolderKeepalive)
 	manager.SetReapReferences(c.leases.ReferencedJobs)
 	return c

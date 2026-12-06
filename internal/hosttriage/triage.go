@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -13,12 +14,14 @@ import (
 	"strings"
 	"time"
 
+	"mcpshka/internal/brokerclient"
 	"mcpshka/internal/diagprovider"
 	"mcpshka/internal/dockerops"
 	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/homeguard"
 	"mcpshka/internal/issues"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/rdcusage"
 	"mcpshka/internal/selfheal"
 	"mcpshka/internal/systemdsvc"
 )
@@ -26,6 +29,26 @@ import (
 // host_triage answers «разберись» from a chat: what is wrong on the host, the
 // evidence, and the exact MCPshka call that fixes it. It never acts itself;
 // the chat runs the actions, then calls host_triage again to re-check.
+
+const ExpiredFaceIDNotice = "Face ID: окно истекло"
+
+func ExpiredFaceIDWindow(ctx context.Context) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	raw, err := brokerclient.Run(ctx, "admin-session", "window")
+	var view struct {
+		State string `json:"state"`
+	}
+	return err == nil && json.Unmarshal(raw, &view) == nil && view.State == "expired"
+}
+
+func AttachFaceIDWindow(out *HostTriageResult) {
+	out.Problems = append(out.Problems, TriageProblem{
+		Severity: "warning", Kind: "face_id", Subject: "Face ID", Evidence: ExpiredFaceIDNotice,
+		Action: &TriageAction{Tool: "admin_session_prepare", Approval: "face_id"},
+		Note:   "Напишите в чат «продли Face ID».",
+	})
+}
 
 type TriageAction struct {
 	Tool     string         `json:"tool"`
@@ -43,6 +66,7 @@ type TriageProblem struct {
 }
 
 type HostTriageResult struct {
+	RDC24h       *rdcusage.Summary  `json:"rdc_24h,omitempty" jsonschema:"Informational Remote Desktop Commander usage over the last 24 hours."`
 	LastSelfHeal *selfheal.Incident `json:"last_self_heal,omitempty"`
 	CheckedAt    time.Time          `json:"checked_at"`
 	Healthy      bool               `json:"healthy"`
@@ -135,6 +159,11 @@ func StoppedOnPurpose(ctx context.Context, docker *dockerops.Service, state, sta
 
 func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Service, manager *jobs.Manager, heal ...*selfheal.Service) HostTriageResult {
 	out := HostTriageResult{CheckedAt: time.Now().UTC(), Problems: []TriageProblem{}}
+	if usage, err := rdcusage.Read(ctx, rdcusage.LogPath, out.CheckedAt); err == nil {
+		out.RDC24h = &usage
+	}
+	boot, looping := bootProblems(readBoot(ctx))
+	out.Problems = append(out.Problems, boot...)
 	add := func(p TriageProblem) { out.Problems = append(out.Problems, p) }
 
 	if list, err := docker.List(ctx, dockerops.MaxListEntries); err != nil {
@@ -207,7 +236,7 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 		for _, s := range list.Services {
 			// A unit disabled on purpose (laned until LANE ships) is not down;
 			// it showed critical once 0.1.174 made it status-readable.
-			if !serviceDown(s.ActiveState, s.LoadState, s.UnitFileState) {
+			if looping[s.Service] || !serviceDown(s.ActiveState, s.LoadState, s.UnitFileState) {
 				continue
 			}
 			p := TriageProblem{Severity: "critical", Kind: "service", Subject: s.Service, Evidence: fmt.Sprintf("%s/%s result=%s", s.ActiveState, s.SubState, s.Result)}
@@ -228,6 +257,9 @@ func Run(ctx context.Context, docker *dockerops.Service, services *systemdsvc.Se
 
 	if units, err := failedUnits(ctx); err == nil {
 		for _, u := range units {
+			if looping[u] {
+				continue
+			}
 			p := TriageProblem{Severity: "warning", Kind: "failed_unit", Subject: u, Evidence: "systemd unit in failed state"}
 			if strings.HasPrefix(u, "mcpshka-executor-") || strings.HasPrefix(u, "mcpshka-recipe-prepare-") || strings.HasPrefix(u, "mcpshka-lease-recovery-") || strings.HasPrefix(u, "mcpshka-integration-admin-") || strings.HasPrefix(u, "mcpshka-agent-task-") {
 				p.Severity, p.Note = "info", "finished MCPshka worker unit; evidence only, cleared on the next fence"

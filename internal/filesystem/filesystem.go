@@ -300,33 +300,8 @@ func (s *Service) Patch(path, oldText, newText, expectedSHA256 string, expectedR
 	newHashBytes := sha256.Sum256(next)
 	newHash := hex.EncodeToString(newHashBytes[:])
 
-	tmp, err := os.CreateTemp(filepath.Dir(real), ".mcpshka-patch-*")
-	if err != nil {
+	if err := publishAtomic(real, next, info, info.Mode().Perm(), oldHash); err != nil {
 		return PatchResult{}, err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if err := tmp.Chmod(info.Mode().Perm()); err != nil {
-		_ = tmp.Close()
-		return PatchResult{}, err
-	}
-	if _, err := tmp.Write(next); err != nil {
-		_ = tmp.Close()
-		return PatchResult{}, err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return PatchResult{}, err
-	}
-	if err := tmp.Close(); err != nil {
-		return PatchResult{}, err
-	}
-	if err := os.Rename(tmpName, real); err != nil {
-		return PatchResult{}, err
-	}
-	if dir, err := os.Open(filepath.Dir(real)); err == nil {
-		_ = dir.Sync()
-		_ = dir.Close()
 	}
 	result := PatchResult{
 		Path: real, Replacements: count, OldSHA256: oldHash,
@@ -391,9 +366,20 @@ type AtomicWriteResult struct {
 	Bytes     int    `json:"bytes"`
 }
 
-// AtomicWrite creates a new file or replaces an existing regular file only
-// when its observed SHA matches. It never accepts symlink endpoints.
+// AtomicWrite creates or replaces a regular file. Appending requires the SHA
+// of the existing file and shares the same atomic publication checks.
 func (s *Service) AtomicWrite(path, encoded, expectedSHA string) (AtomicWriteResult, error) {
+	return s.writeChunk(path, encoded, expectedSHA, false)
+}
+
+func (s *Service) AtomicAppend(path, encoded, expectedSHA string) (AtomicWriteResult, error) {
+	if expectedSHA == "" {
+		return AtomicWriteResult{}, errors.New("append requires expected_sha256 from fs_read or the previous fs_write")
+	}
+	return s.writeChunk(path, encoded, expectedSHA, true)
+}
+
+func (s *Service) writeChunk(path, encoded, expectedSHA string, appendChunk bool) (AtomicWriteResult, error) {
 	if len(encoded) == 0 || len(encoded) > 90000 {
 		return AtomicWriteResult{}, errors.New("bounded base64 content required")
 	}
@@ -401,44 +387,11 @@ func (s *Service) AtomicWrite(path, encoded, expectedSHA string) (AtomicWriteRes
 	if err != nil || len(data) == 0 || len(data) > MaxReadLimit {
 		return AtomicWriteResult{}, errors.New("invalid content or file exceeds 64 KiB")
 	}
-	return s.atomicWriteData(path, data, expectedSHA)
-}
-
-// AtomicAppend publishes prev+chunk atomically (fs_write append=true): the
-// way to build a file larger than one 64 KiB call, as RDC write_file does
-// with mode append. expected_sha256 of the current file is required and
-// re-checked under the write; the result stays within 4 MiB.
-func (s *Service) AtomicAppend(path, encoded, expectedSHA string) (AtomicWriteResult, error) {
-	if expectedSHA == "" {
-		return AtomicWriteResult{}, errors.New("append requires expected_sha256 from fs_read or the previous fs_write")
-	}
-	if len(encoded) == 0 || len(encoded) > 90000 {
-		return AtomicWriteResult{}, errors.New("bounded base64 content required")
-	}
-	chunk, err := base64.StdEncoding.Strict().DecodeString(encoded)
-	if err != nil || len(chunk) == 0 || len(chunk) > MaxReadLimit {
-		return AtomicWriteResult{}, errors.New("invalid content or chunk exceeds 64 KiB")
-	}
-	real, err := s.policy.ResolveExisting(path)
-	if err != nil {
-		return AtomicWriteResult{}, err
-	}
-	info, err := os.Lstat(real)
-	if err != nil {
-		return AtomicWriteResult{}, err
-	}
-	if !info.Mode().IsRegular() || info.Size()+int64(len(chunk)) > MaxPatchFileSize {
-		return AtomicWriteResult{}, errors.New("append target must be a regular file staying within 4 MiB")
-	}
-	prev, err := os.ReadFile(real)
-	if err != nil {
-		return AtomicWriteResult{}, err
-	}
-	return s.atomicWriteData(path, append(prev, chunk...), expectedSHA)
+	return s.atomicWriteData(path, data, expectedSHA, appendChunk)
 }
 
 // atomicWriteData shares the fs_write publication and path checks with PDF output.
-func (s *Service) atomicWriteData(path string, data []byte, expectedSHA string) (AtomicWriteResult, error) {
+func (s *Service) atomicWriteData(path string, data []byte, expectedSHA string, appendChunk bool) (AtomicWriteResult, error) {
 	if len(data) == 0 || len(data) > MaxPatchFileSize {
 		return AtomicWriteResult{}, errors.New("file exceeds 4 MiB")
 	}
@@ -482,57 +435,16 @@ func (s *Service) atomicWriteData(path string, data []byte, expectedSHA string) 
 		if !strings.EqualFold(oldSHA, expectedSHA) {
 			return AtomicWriteResult{}, errors.New("SHA mismatch: HOLD")
 		}
+		if appendChunk {
+			if len(prev)+len(data) > MaxPatchFileSize {
+				return AtomicWriteResult{}, errors.New("append target must stay within 4 MiB")
+			}
+			data = append(prev, data...)
+		}
 		mode = original.Mode().Perm()
 	}
-	temp, err := os.CreateTemp(filepath.Dir(real), ".mcpshka-atomic-*")
-	if err != nil {
+	if err := publishAtomic(real, data, original, mode, oldSHA); err != nil {
 		return AtomicWriteResult{}, err
-	}
-	defer os.Remove(temp.Name())
-	if err = temp.Chmod(mode); err != nil {
-		temp.Close()
-		return AtomicWriteResult{}, err
-	}
-	if _, err = temp.Write(data); err == nil {
-		err = temp.Sync()
-	}
-	closeErr := temp.Close()
-	if err != nil {
-		return AtomicWriteResult{}, err
-	}
-	if closeErr != nil {
-		return AtomicWriteResult{}, closeErr
-	}
-	if created {
-		// Publish by link, never clobber an independently created file.
-		if err = os.Link(temp.Name(), real); err != nil {
-			return AtomicWriteResult{}, err
-		}
-	} else {
-		fresh, statErr := os.Lstat(real)
-		if statErr != nil || !fresh.Mode().IsRegular() || !os.SameFile(original, fresh) {
-			return AtomicWriteResult{}, errors.New("file identity changed: HOLD")
-		}
-		now, readErr := os.ReadFile(real)
-		if readErr != nil {
-			return AtomicWriteResult{}, readErr
-		}
-		sum := sha256.Sum256(now)
-		if !strings.EqualFold(hex.EncodeToString(sum[:]), expectedSHA) {
-			return AtomicWriteResult{}, errors.New("file changed during write: HOLD")
-		}
-		if err = os.Rename(temp.Name(), real); err != nil {
-			return AtomicWriteResult{}, err
-		}
-	}
-	d, err := os.Open(filepath.Dir(real))
-	if err != nil {
-		return AtomicWriteResult{}, err
-	}
-	err = d.Sync()
-	_ = d.Close()
-	if err != nil {
-		return AtomicWriteResult{}, fmt.Errorf("published but directory sync unknown: %w", err)
 	}
 	sum := sha256.Sum256(data)
 	out := AtomicWriteResult{Path: real, Created: created, OldSHA256: oldSHA, NewSHA256: hex.EncodeToString(sum[:]), Bytes: len(data)}
@@ -540,4 +452,58 @@ func (s *Service) atomicWriteData(path string, data []byte, expectedSHA string) 
 		_ = s.audit.Log(audit.Event{Type: "fs_write", Result: "done", Details: map[string]any{"path": real, "created": created, "old_sha256": oldSHA, "new_sha256": out.NewSHA256}})
 	}
 	return out, nil
+}
+
+func publishAtomic(real string, data []byte, original os.FileInfo, mode os.FileMode, expectedSHA string) error {
+	temp, err := os.CreateTemp(filepath.Dir(real), ".mcpshka-atomic-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp.Name())
+	if err = temp.Chmod(mode); err != nil {
+		temp.Close()
+		return err
+	}
+	if _, err = temp.Write(data); err == nil {
+		err = temp.Sync()
+	}
+	closeErr := temp.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if original == nil {
+		// Publish by link, never clobber an independently created file.
+		if err = os.Link(temp.Name(), real); err != nil {
+			return err
+		}
+	} else {
+		fresh, statErr := os.Lstat(real)
+		if statErr != nil || !fresh.Mode().IsRegular() || !os.SameFile(original, fresh) {
+			return errors.New("file identity changed: HOLD")
+		}
+		now, readErr := os.ReadFile(real)
+		if readErr != nil {
+			return readErr
+		}
+		sum := sha256.Sum256(now)
+		if !strings.EqualFold(hex.EncodeToString(sum[:]), expectedSHA) {
+			return errors.New("file changed during write: HOLD")
+		}
+		if err = os.Rename(temp.Name(), real); err != nil {
+			return err
+		}
+	}
+	d, err := os.Open(filepath.Dir(real))
+	if err != nil {
+		return err
+	}
+	err = d.Sync()
+	_ = d.Close()
+	if err != nil {
+		return fmt.Errorf("published but directory sync unknown: %w", err)
+	}
+	return nil
 }

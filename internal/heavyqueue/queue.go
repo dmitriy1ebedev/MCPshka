@@ -40,6 +40,12 @@ type Queue struct {
 }
 
 func Host() Queue { return Queue{Dir: Directory, Poll: 5 * time.Second, Ready: HostReady} }
+
+// HostLight has one ticket in flight and shares the host's resource checks.
+func HostLight() Queue {
+	return Queue{Dir: filepath.Join(Directory, "light"), Poll: time.Second, Ready: func() (bool, string) { return resourcesReady(time.Now()) }}
+}
+
 func HostReady() (bool, string) {
 	if r := hostload.Read(); r.Busy {
 		return false, "host busy: " + r.String()

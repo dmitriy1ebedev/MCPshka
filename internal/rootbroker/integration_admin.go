@@ -9,14 +9,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mcpshka/internal/ciscratch"
 	"mcpshka/internal/failure"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
-	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -27,6 +26,7 @@ import (
 	"mcpshka/internal/executor"
 	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/integrationqueue"
+	"mcpshka/internal/rootstate"
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/ventagit"
 )
@@ -108,7 +108,7 @@ func integrationAdminServiceArgs(args []string) (string, []string, error) {
 		network = []string{"--property=PrivateNetwork=no", "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"}
 		worker = append(worker, args[3], args[4], prepareAttempt(args))
 	case "integration-distributed-prepare":
-		binds += " " + executor.ModuleCacheRoot + " -/var/lib/mcpshka/github/api_token -/var/lib/mcpshka/gitverse/api_token -/var/lib/mcpshka/moshub/api_token /var/lib/mcpshka/go -/var/lib/mcpshka/distributed-ci"
+		binds += " " + executor.ModuleCacheRoot + " -/var/lib/mcpshka/github/api_token -/var/lib/mcpshka/gitverse/api_token -/var/lib/mcpshka/moshub/api_token -/var/lib/mcpshka/sourcecraft/token /var/lib/mcpshka/go -/var/lib/mcpshka/distributed-ci"
 		network = []string{"--property=PrivateNetwork=no", "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6"}
 		worker = append(worker, args[3], args[4], prepareAttempt(args))
 	case "integration-gitverse-prepare":
@@ -128,15 +128,16 @@ func integrationAdminServiceArgs(args []string) (string, []string, error) {
 		mode = []string{"--no-block"}
 	}
 	base := []string{"--unit=" + unit, "--quiet"}
+	// Async preparations retain PID1's result until the broker records it.
 	if !preparesEvidence(args[0]) {
 		base = append(base, "--collect")
 	}
 	command := append(base, mode...)
 	command = append(command,
-		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
-		"--property=RuntimeMaxSec=22330s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=512M", "--property=CPUQuota=50%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=1073741824",
+		"--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077", "--property=Environment=MCPSHKA_SCRATCH="+ciscratch.Root,
+		"--property=RuntimeMaxSec=22330s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=512M", "--property=CPUQuota=50%", "--property=TasksMax=128", "--property=KillMode=control-group", "--property=LimitFSIZE=1073741824",
 		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", network[0],
-		"--property=ProtectSystem=strict", "--property=TemporaryFileSystem=/root:mode=0711 /home /run/user", "--property=BindReadOnlyPaths="+binds, "--property=ReadWritePaths="+executor.AuthorityRoot+" "+heavyqueue.Directory,
+		"--property=ProtectSystem=strict", "--property=TemporaryFileSystem=/root:mode=0711 /home /run/user", "--property=BindReadOnlyPaths="+binds, "--property=ReadWritePaths="+executor.AuthorityRoot+" "+heavyqueue.Directory+" "+ciscratch.Root,
 		"--property=CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_CHOWN CAP_FOWNER",
 		// Git reads drop to the service UID; ambient caps let PID1-sandboxed
 		// setresuid succeed under NoNewPrivileges, as for recipe preparation.
@@ -160,14 +161,17 @@ func runIntegrationAdmin(ctx context.Context, args []string) ([]byte, error) {
 	}
 	lock.Close()
 	if preparesEvidence(args[0]) {
+		if err := rootstate.TraversableDir(ciscratch.Root); err != nil {
+			return nil, err
+		}
 		return startModulePrepare(ctx, args, unit, command)
 	}
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...)
+	cmd := brokerCommand(ctx, "/usr/bin/systemd-run", command...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	out, stderr := &limitedBuffer{limit: 65536}, &limitedBuffer{limit: 4096}
 	cmd.Stdout, cmd.Stderr = out, stderr
 	if err := cmd.Run(); err != nil || out.truncated || stderr.truncated {
-		return nil, fmt.Errorf("integration %s outcome UNKNOWN; inspect unit %s and executor status before any retry: %.4096s", args[0], unit, stderr.Bytes())
+		return nil, errors.Join(fmt.Errorf("integration %s outcome UNKNOWN; inspect unit %s and executor status before any retry: %.4096s", args[0], unit, stderr.Bytes()), err)
 	}
 	if !json.Valid(out.Bytes()) {
 		return nil, errors.New("invalid integration worker result: UNKNOWN")
@@ -448,8 +452,13 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 		if m.Purpose != purpose || m.Source == nil || m.Source.Repo != args[3] || m.Source.Commit != args[4] {
 			return nil, executor.Hold(failure.FencedUnknown, "PREPARE_MANIFEST_MISMATCH", "rootbroker.startModulePrepare", "sealed preparation identity or source mismatch", nil)
 		}
-		return sealedModulePrepareState(ctx, c, m, launch)
+		raw, err := sealedModulePrepareState(ctx, c, m, launch)
+		if err == nil {
+			systemdsvc.ResetFailedPreparations(ctx, unit+".service")
+		}
+		return raw, err
 	}
+	result := systemdsvc.PreparationResult{Dir: executor.AuthorityRoot, Unit: unit}
 	probe := func() (modulePrepareState, bool, error) {
 		child, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
@@ -474,11 +483,19 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 				if m.Purpose != purpose || m.Source == nil || m.Source.Repo != args[3] || m.Source.Commit != args[4] {
 					return nil, executor.Hold(failure.FencedUnknown, "PREPARE_MANIFEST_MISMATCH", "rootbroker.startModulePrepare", "sealed preparation identity or source mismatch", nil)
 				}
-				return sealedModulePrepareState(ctx, c, m, launch)
+				raw, err := sealedModulePrepareState(ctx, c, m, launch)
+				if err == nil {
+					systemdsvc.ResetFailedPreparations(ctx, unit+".service")
+				}
+				return raw, err
 			}
 		}
-		state = preparationLog(ctx, state, systemdsvc.WorkflowExcerpt)
-		return json.Marshal(state)
+		if state.State != "FAILED" {
+			return json.Marshal(state)
+		}
+		return result.Finish(ctx, func() ([]byte, error) {
+			return json.Marshal(preparationLog(ctx, state, systemdsvc.WorkflowExcerpt))
+		})
 	}
 	state, found, err := probe()
 	if err != nil {
@@ -487,7 +504,10 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 	if found {
 		return finish(state)
 	}
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...)
+	if previous, err := result.Load(); previous != nil || err != nil {
+		return previous, err
+	}
+	cmd := brokerCommand(ctx, "/usr/bin/systemd-run", command...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	stderr := &limitedBuffer{limit: 4096}
 	cmd.Stderr = stderr
@@ -502,13 +522,13 @@ func startModulePrepare(ctx context.Context, args []string, unit string, command
 			}
 			return finish(state)
 		}
-		if ctx.Err() != nil {
+		if ctx.Err() != nil && failure.Details(err) == nil {
 			return nil, failure.Context(ctx, "rootbroker.startModulePrepare.schedule", budget, err)
 		}
 		return nil, executor.Hold(failure.FencedUnknown, "PREPARE_SCHEDULE_UNVERIFIED", "rootbroker.startModulePrepare.schedule", "preparation scheduling unverified; inspect unit before retry", err)
 	}
 	resetEarlierAttempts(ctx, args)
-	resetStaleAdminUnits(ctx, time.Now())
+	systemdsvc.ResetStalePreparationUnits(ctx, time.Now())
 	return json.Marshal(out)
 }
 
@@ -531,65 +551,7 @@ func earlierAttemptUnits(args []string) []string {
 // are kept so polling sees FAILED, and stayed failed forever, keeping MOTD
 // and host_triage red (BUG-20261023-67). reset-failed leaves active units.
 func resetEarlierAttempts(ctx context.Context, args []string) {
-	units := earlierAttemptUnits(args)
-	if len(units) == 0 {
-		return
-	}
-	child, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(child, "/usr/bin/systemctl", append([]string{"reset-failed", "--quiet"}, units...)...)
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
-	_ = cmd.Run()
-}
-
-// adminUnitRetention is how long a failed integration-admin unit stays as
-// polling evidence; afterwards nobody polls it and it only kept
-// `systemctl --failed` and MOTD red (MCP-107).
-const adminUnitRetention = time.Hour
-
-var adminUnitName = regexp.MustCompile(`^mcpshka-integration-admin-[a-f0-9]{32}\.service$`)
-
-// staleAdminUnits selects failed admin units that entered the inactive state
-// before the retention window. Unknown timestamps are kept.
-func staleAdminUnits(failed map[string]time.Time, now time.Time) []string {
-	var out []string
-	for unit, at := range failed {
-		if adminUnitName.MatchString(unit) && !at.IsZero() && now.Sub(at) > adminUnitRetention {
-			out = append(out, unit)
-		}
-	}
-	sort.Strings(out)
-	return out
-}
-
-func resetStaleAdminUnits(ctx context.Context, now time.Time) {
-	child, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	env := []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
-	list := exec.CommandContext(child, "/usr/bin/systemctl", "list-units", "--failed", "--plain", "--no-legend", "--no-pager", "mcpshka-integration-admin-*")
-	list.Env = env
-	raw, err := list.Output()
-	if err != nil {
-		return
-	}
-	failed := map[string]time.Time{}
-	for _, line := range strings.Split(string(raw), "\n") {
-		if f := strings.Fields(line); len(f) > 0 && adminUnitName.MatchString(f[0]) && len(failed) < 32 {
-			show := exec.CommandContext(child, "/usr/bin/systemctl", "show", "-p", "InactiveEnterTimestamp", "--value", "--timestamp=unix", f[0])
-			show.Env = env
-			ts, err := show.Output()
-			var at time.Time
-			if sec, perr := strconv.ParseInt(strings.TrimPrefix(strings.TrimSpace(string(ts)), "@"), 10, 64); err == nil && perr == nil && sec > 0 {
-				at = time.Unix(sec, 0)
-			}
-			failed[f[0]] = at
-		}
-	}
-	if units := staleAdminUnits(failed, now); len(units) > 0 {
-		reset := exec.CommandContext(child, "/usr/bin/systemctl", append([]string{"reset-failed", "--quiet"}, units...)...)
-		reset.Env = env
-		_ = reset.Run()
-	}
+	systemdsvc.ResetFailedPreparations(ctx, earlierAttemptUnits(args)...)
 }
 
 func preparationLog(ctx context.Context, state modulePrepareState, read func(context.Context, string) (string, error)) modulePrepareState {

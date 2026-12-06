@@ -26,8 +26,14 @@ func qKey(r Record) string {
 
 // qSQL reads the questions of a record inside SQL.
 func qSQL(r Record) string {
-	k := qKey(r)
-	return "COALESCE((SELECT ' '||questions FROM mem_q WHERE source=" + lit(k) + " AND " + lit(k) + "<>''),'')"
+	return "COALESCE(' '||" + questionSQL(lit(r.ID), lit(qKey(r))) + ",'')"
+}
+
+// Own records normally share questions by source across revisions. An
+// id-specific set lets distinct topics cite the same exact chat chunk.
+func questionSQL(id, source string) string {
+	return "COALESCE((SELECT questions FROM mem_q WHERE source=" + id +
+		"),(SELECT questions FROM mem_q WHERE source=" + source + " AND " + source + "<>''))"
 }
 
 // insertSQL adds the row and its index entries; the tags column of both
@@ -104,6 +110,14 @@ func segment(text string) string {
 	return b.String()
 }
 
+func (q Query) validSQL() string {
+	if q.AsOf == nil {
+		return "valid_to IS NULL"
+	}
+	at := lit(strings.TrimSuffix(q.AsOf.UTC().Format(time.RFC3339Nano), "Z"))
+	return "rtrim(valid_from,'Z')<=" + at + " AND (valid_to IS NULL OR rtrim(valid_to,'Z')>" + at + ")"
+}
+
 // meaningMin is the cosine a record needs to enter recall by meaning alone.
 const meaningMin = 0.35
 
@@ -115,11 +129,7 @@ func (s *Store) meaningRanks(ctx context.Context, q Query) (string, error) {
 	if qv == nil {
 		return none, nil
 	}
-	cond := "valid_to IS NULL"
-	if q.AsOf != nil {
-		cond = "valid_from<=" + litTime(q.AsOf) + " AND (valid_to IS NULL OR valid_to>" + litTime(q.AsOf) + ")"
-	}
-	rows, err := s.read(ctx, "SELECT rid, vec FROM mem WHERE vec IS NOT NULL AND "+cond+";")
+	rows, err := s.read(ctx, "SELECT rid, vec FROM mem WHERE vec IS NOT NULL AND "+q.validSQL()+";")
 	if err != nil {
 		return none, err
 	}
@@ -137,7 +147,12 @@ func (s *Store) meaningRanks(ctx context.Context, q Query) (string, error) {
 	if len(cands) == 0 {
 		return none, nil
 	}
-	sort.Slice(cands, func(i, j int) bool { return cands[i].cos > cands[j].cos })
+	sort.Slice(cands, func(i, j int) bool {
+		if cands[i].cos == cands[j].cos {
+			return cands[i].rid < cands[j].rid
+		}
+		return cands[i].cos > cands[j].cos
+	})
 	if len(cands) > candidates {
 		cands = cands[:candidates]
 	}
@@ -154,7 +169,7 @@ func (s *Store) WithoutQuestions(ctx context.Context, limit int) ([]Record, erro
 	if limit <= 0 || limit > 20 {
 		limit = 20
 	}
-	rows, err := s.exec(ctx, fmt.Sprintf("SELECT * FROM mem WHERE valid_to IS NULL AND kind<>'archive' AND ((origin='own' AND source<>'' AND source NOT IN (SELECT source FROM mem_q)) OR (origin<>'own' AND id NOT IN (SELECT source FROM mem_q))) ORDER BY recorded_at DESC LIMIT %d;", limit))
+	rows, err := s.exec(ctx, fmt.Sprintf("SELECT * FROM mem WHERE valid_to IS NULL AND kind<>'archive' AND id NOT IN (SELECT source FROM mem_q) AND ((origin='own' AND source<>'' AND source NOT IN (SELECT source FROM mem_q)) OR origin<>'own') ORDER BY recorded_at DESC LIMIT %d;", limit))
 	out := make([]Record, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, fromRow(r))
@@ -226,7 +241,11 @@ func (s *Store) reindex(ctx context.Context, where string) error {
 		}
 		b.WriteString(indexSQL(r, qSQL(r)))
 		vec := "NULL"
-		if v := packVec(vecs.Embed(vecText(r, qs[qKey(r)]))); v != "" {
+		questions := qs[r.ID]
+		if questions == "" {
+			questions = qs[qKey(r)]
+		}
+		if v := packVec(vecs.Embed(vecText(r, questions))); v != "" {
 			vec = lit(v)
 		}
 		b.WriteString("UPDATE mem SET vec=" + vec + " WHERE id=" + lit(r.ID) + ";\n")

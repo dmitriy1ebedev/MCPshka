@@ -6,7 +6,6 @@ import (
 	"mcpshka/internal/filesystem"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/tooldef"
-	"path/filepath"
 )
 
 type PDFReadInput struct {
@@ -37,25 +36,9 @@ func registerPDF(add func(tooldef.Def), d Deps) {
 			Append                                              bool
 		}{in.Path, in.Title, in.Text, in.Markdown, in.ExpectedSHA256, HolderTokenDigest(in.LeaseToken), in.Append}
 		out, err := idempotency.Run(d.Store, in.IdempotencyKey, "pdf_write", payload, func() (filesystem.AtomicWriteResult, error) {
-			var result filesystem.AtomicWriteResult
-			err := d.withWrite([]string{in.Path}, in.LeaseToken, func() error {
-				anchor, missing := filesystem.ExistingAnchor(filepath.Clean(in.Path))
-				if len(missing) > 0 {
-					if err := d.Files.CanCreateIn(anchor); err != nil {
-						return err
-					}
-				}
-				if err := filesystem.MakeMissing(missing); err != nil {
-					return err
-				}
-				var err error
-				result, err = d.Files.WritePDF(ctx, in.Path, in.Title, in.Text, in.Markdown, in.ExpectedSHA256, in.Append)
-				if err != nil {
-					filesystem.RemoveMissing(missing)
-				}
-				return err
+			return d.writeFile(ctx, in.Path, in.LeaseToken, func(string) (filesystem.AtomicWriteResult, error) {
+				return d.Files.WritePDF(ctx, in.Path, in.Title, in.Text, in.Markdown, in.ExpectedSHA256, in.Append)
 			})
-			return result, err
 		})
 		return nil, out, err
 	}))

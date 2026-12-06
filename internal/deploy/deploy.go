@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"mcpshka/internal/brokerclient"
-	"mcpshka/internal/executor"
+	"mcpshka/internal/candidateimage"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/statestore"
 )
@@ -83,17 +83,17 @@ type ServiceUserMigrationStatus struct {
 }
 
 type CandidateCleanup struct {
-	Root            string                        `json:"root"`
-	CurrentVersion  string                        `json:"current_version"`
-	RollbackVersion string                        `json:"rollback_version,omitempty"`
-	Keep            []string                      `json:"keep"`
-	Remove          []string                      `json:"remove"`
-	RemoveBytes     int64                         `json:"remove_bytes"`
-	Fingerprint     string                        `json:"fingerprint"`
-	Applied         bool                          `json:"applied"`
-	Unknown         []string                      `json:"unknown,omitempty"`
-	HoldReason      string                        `json:"hold_reason,omitempty"`
-	Receipt         *executor.CandidateRetirement `json:"receipt,omitempty"`
+	Root            string                              `json:"root"`
+	CurrentVersion  string                              `json:"current_version"`
+	RollbackVersion string                              `json:"rollback_version,omitempty"`
+	Keep            []string                            `json:"keep"`
+	Remove          []string                            `json:"remove"`
+	RemoveBytes     int64                               `json:"remove_bytes"`
+	Fingerprint     string                              `json:"fingerprint"`
+	Applied         bool                                `json:"applied"`
+	Unknown         []string                            `json:"unknown,omitempty"`
+	HoldReason      string                              `json:"hold_reason,omitempty"`
+	Receipt         *candidateimage.CandidateRetirement `json:"receipt,omitempty"`
 	removeItems     []candidateIdentity
 }
 
@@ -538,8 +538,8 @@ func (s *Service) CleanupOwnedCandidate(ctx context.Context, path, id, fingerpri
 	if err != nil {
 		return CandidateCleanup{}, err
 	}
-	var receipt executor.CandidateRetirement
-	if err := json.Unmarshal(raw, &receipt); err != nil || receipt.Version != 1 || receipt.Candidate.ID != id || receipt.Candidate.Parent.CommonDir != executor.CandidateArtifactRoot || receipt.Fingerprint == "" || fingerprint != "" && fingerprint != receipt.Fingerprint || receipt.State != "PLANNED" && receipt.State != "DELETE_INTENT" && receipt.State != "DELETED" {
+	var receipt candidateimage.CandidateRetirement
+	if err := json.Unmarshal(raw, &receipt); err != nil || receipt.Version != 1 || receipt.Candidate.ID != id || receipt.Candidate.Parent.CommonDir != candidateimage.ArtifactRoot || receipt.Fingerprint == "" || fingerprint != "" && fingerprint != receipt.Fingerprint || receipt.State != "PLANNED" && receipt.State != "DELETE_INTENT" && receipt.State != "DELETED" {
 		return CandidateCleanup{}, fmt.Errorf("candidate receipt invalid: HOLD")
 	}
 	out := CandidateCleanup{Root: root, Fingerprint: receipt.Fingerprint, Keep: []string{}, Remove: []string{}, Receipt: &receipt, Applied: receipt.State == "DELETED"}

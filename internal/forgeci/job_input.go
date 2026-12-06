@@ -42,12 +42,15 @@ func JobInput(provider, mode, commit, idempotencyKey, leaseToken, path string) (
 		timeout = PublishTimeout + 30*time.Second
 	}
 	if provider == "distributed" && mode == "publish" {
-		// Export, audit and package inventory are local CPU work even when
-		// every test shard runs off-host. Admit this job through the heavy queue.
+		// Export, audit and package inventory are a few CPU minutes; the
+		// shards run off-host. 30.11: admitted through the heavy FIFO, the
+		// publish waited 40+ min behind H96's own sealed test, so the balancer
+		// never sent work out exactly when H96 was busy. It bypasses the FIFO,
+		// capped at half a core instead.
 		return []string{Sub, provider, mode, commit}, jobs.StartOptions{
 			Env: runnerJobEnv(mode), HolderToken: leaseToken, Timeout: 10 * time.Minute,
 			OutputLimitBytes: 32768, MemoryLimitBytes: 1 << 30, CPUTimeLimit: 6 * time.Minute,
-			CPUQuotaPercent: 100, ProcessLimit: 512, PrivateTemp: true, LowPriority: true,
+			CPUQuotaPercent: 50, ProcessLimit: 512, PrivateTemp: true, DisableLowPriority: true,
 		}, nil
 	}
 	if provider == "gigaide" && mode == "runner" {

@@ -20,15 +20,16 @@ func PermitLock(authority, id string, uid uint32, create bool) (*os.File, error)
 	if err != nil {
 		return nil, err
 	}
-	info, err := f.Stat()
+	err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	var info os.FileInfo
+	if err == nil {
+		info, err = f.Stat()
+	}
 	if err == nil {
 		st, ok := info.Sys().(*syscall.Stat_t)
 		if !ok || !info.Mode().IsRegular() || st.Uid != uid || st.Nlink != 1 || info.Mode().Perm()&0077 != 0 {
 			err = errors.New("unsafe cleanup lock")
 		}
-	}
-	if err == nil {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 	}
 	if err != nil {
 		f.Close()
@@ -44,7 +45,7 @@ func PreserveOrphanAge(path string, remove func() error) (resultErr error) {
 	}
 	defer dir.Close()
 	info, err := dir.Stat()
-	if err != nil || time.Since(info.ModTime()) < 24*time.Hour {
+	if err != nil || time.Since(info.ModTime()) <= staleAge {
 		return errors.New("orphan age changed")
 	}
 	// Own partial removal must not make an old orphan young for another day.

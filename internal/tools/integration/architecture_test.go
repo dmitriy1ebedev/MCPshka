@@ -82,3 +82,39 @@ func TestShipReportsSealedArchlintFailure(t *testing.T) {
 		t.Fatalf("sealed refusal = %+v, %v", out, err)
 	}
 }
+
+func TestShipAutoUsesFencedDistributedEvidence(t *testing.T) {
+	in := IntegrationShipInput{Path: "/root/repos/mcpshka", Branch: "candidate", Commit: strings.Repeat("a", 40), AdminSessionID: "admin", Evidence: "auto"}
+	table := distributedci.ShardTableHeader + "0\tH96\tPASS\t" + strings.Repeat("b", 32) + "\t3.100\n"
+	out, err := Step(context.Background(), Env{Now: time.Now}, in, func(_ context.Context, tool string, args map[string]any) (map[string]any, error) {
+		switch tool {
+		case "integration_status":
+			return map[string]any{"found": true, "item": map[string]any{"request": map[string]any{"commit": in.Commit}}}, nil
+		case "forge_ci":
+			if args["provider"] != "distributed" || args["mode"] != "publish" {
+				t.Fatal(args)
+			}
+			return map[string]any{"id": "forge"}, nil
+		case "job_wait":
+			return nil, nil
+		case "integration_test_prepare":
+			if args["evidence"] != "distributed" || args["admin_session_id"] != in.AdminSessionID {
+				t.Fatal(args)
+			}
+			return map[string]any{"state": "SEALED", "permit_id": "permit"}, nil
+		case "exec_start":
+			return map[string]any{"id": "executor"}, nil
+		case "job_output":
+			if args["job_id"] == "forge" {
+				return map[string]any{"text": `{"state":"MODULE_REQUIRED","table":"untrusted"}`}, nil
+			}
+			raw, _ := json.Marshal(map[string]any{"state": "FENCED", "result": map[string]any{"state": "SUCCEEDED", "output": "verified\n" + table}})
+			return map[string]any{"text": string(raw)}, nil
+		default:
+			return nil, errors.New("unexpected tool " + tool)
+		}
+	})
+	if err != nil || out.Stage != "READY_FOR_APPROVAL" || out.ShardTable != table {
+		t.Fatalf("%+v, %v", out, err)
+	}
+}

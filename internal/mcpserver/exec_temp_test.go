@@ -52,7 +52,7 @@ func TestExecStartBuildKeepsTemp(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			client := uploadClient(t, manager, "holder", "operator")
+			client := uploadClient(t, manager, "", "")
 			args := map[string]any{"command": command, "args": []string{tc.subcommand}, "workdir": work, "timeout_seconds": 10, "idempotency_key": "temp-" + tc.name}
 			want := ""
 			if tc.custom {

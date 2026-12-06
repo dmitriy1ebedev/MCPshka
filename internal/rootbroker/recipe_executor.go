@@ -11,7 +11,6 @@ import (
 	"mcpshka/internal/recipecontract"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -22,8 +21,9 @@ import (
 
 	"mcpshka/internal/executor"
 	"mcpshka/internal/failure"
-	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectprofile"
+	"mcpshka/internal/recipesource"
+	"mcpshka/internal/repopath"
 	"mcpshka/internal/runtimeunitbind"
 )
 
@@ -39,7 +39,7 @@ func validateRecipePrepare(args []string) error {
 	}
 	if len(args) > 5 {
 		extras, argv, err := recipeTail(args)
-		if err != nil || !executor.ValidTreeCommand(argv) || len(extras.Paths) > 8 {
+		if err != nil || !executor.ValidTreeCommand(argv) || len(extras.Paths) > 8 || (extras.Worktree != "" && !repopath.Shape(extras.Worktree, args[2])) {
 			return errors.New("registered test argv is outside the sealed command boundary")
 		}
 	}
@@ -62,7 +62,7 @@ func recipeTail(args []string) (RecipeExtras, []string, error) {
 		}
 		d := json.NewDecoder(strings.NewReader(string(raw)))
 		d.DisallowUnknownFields()
-		if d.Decode(&extras) != nil || (len(extras.Paths) == 0 && len(extras.Env) == 0 && extras.Stage == "") || (extras.Stage != "" && !projectprofile.ValidStage(extras.Stage)) || projectprofile.ValidateArtifacts(extras.Artifacts) != nil || (len(extras.Artifacts) > 0 && extras.Stage != "package") {
+		if d.Decode(&extras) != nil || (len(extras.Paths) == 0 && len(extras.Env) == 0 && extras.Stage == "" && extras.Worktree == "") || (extras.Stage != "" && !projectprofile.ValidStage(extras.Stage)) || projectprofile.ValidateArtifacts(extras.Artifacts) != nil || (len(extras.Artifacts) > 0 && extras.Stage != "package") {
 			return extras, nil, errors.New("invalid recipe extras")
 		}
 		tail = tail[1:]
@@ -101,7 +101,7 @@ func recipePrepareServiceArgs(args []string) (string, []string, error) {
 	command := []string{"--unit=" + unit, "--no-block", "--quiet",
 		"--property=StandardOutput=null", "--property=StandardError=journal", "--property=Type=exec", "--property=User=root", "--property=Group=root", "--property=UMask=0077",
 		// Preparation has its own bounded lifetime, outside the broker RPC.
-		"--property=RuntimeMaxSec=" + strconv.Itoa(int(budget.PhaseMax(RecipePrepareDefault)/time.Second)+5) + "s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=256M", "--property=CPUQuota=100%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=134217728",
+		"--property=RuntimeMaxSec=" + strconv.Itoa(int(budget.PhaseMax(recipecontract.RecipePrepareBudget(len(args) > 5))/time.Second)+5) + "s", "--property=TimeoutStopSec=5s", "--property=MemoryMax=256M", "--property=CPUQuota=100%", "--property=TasksMax=16", "--property=KillMode=control-group", "--property=LimitFSIZE=134217728",
 		"--property=NoNewPrivileges=yes", "--property=PrivateTmp=yes", "--property=PrivateDevices=yes", "--property=PrivateNetwork=yes",
 		// Optional read-only module cache, just like the module gate.
 		"--property=ProtectSystem=strict", "--property=TemporaryFileSystem=/root:mode=0711 /home /run/user", "--property=BindReadOnlyPaths=/root/repos -" + executor.ModuleCacheRoot, "--property=ReadWritePaths=" + executor.AuthorityRoot,
@@ -162,7 +162,7 @@ func runRecipePrepare(ctx context.Context, args []string) (result []byte, retErr
 		budget = time.Until(deadline)
 	}
 	defer func() {
-		if retErr != nil && ctx.Err() != nil {
+		if retErr != nil && ctx.Err() != nil && failure.Details(retErr) == nil {
 			retErr = failure.Context(ctx, "rootbroker.runRecipePrepare", budget, retErr)
 		}
 	}()
@@ -187,7 +187,7 @@ func runRecipePrepare(ctx context.Context, args []string) (result []byte, retErr
 	}
 	// MCP-197: the offline sandbox copies modules only from the trusted cache.
 	warmGoModules(ctx, args[2], args[3])
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...)
+	cmd := brokerCommand(ctx, "/usr/bin/systemd-run", command...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	stderr := &limitedBuffer{limit: 4096}
 	cmd.Stderr = stderr
@@ -296,56 +296,8 @@ func runRecipeAbandon(ctx context.Context, args []string) (result []byte, retErr
 	return json.Marshal(map[string]string{"state": "ABANDONED", "permit_id": p.PermitID})
 }
 
-func recipeSourceClean(ctx context.Context, repo, commit string) (retErr error) {
-	budget := time.Duration(0)
-	if deadline, ok := ctx.Deadline(); ok {
-		budget = time.Until(deadline)
-	}
-	defer func() {
-		if retErr != nil && ctx.Err() != nil {
-			retErr = failure.Context(ctx, "rootbroker.recipeSourceClean", budget, retErr)
-		}
-	}()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	if err := projectlease.ValidateGitStatusInputs(ctx, repo); err != nil {
-		return err
-	}
-	account, err := user.Lookup("mcpshka")
-	if err != nil || account.Uid != "994" {
-		return executor.Hold(failure.PolicyDenied, "RECIPE_ACCOUNT_INVALID", "rootbroker.recipeSourceClean", "recipe Git account unavailable or unexpected", err)
-	}
-	gid, err := strconv.ParseUint(account.Gid, 10, 32)
-	if err != nil || gid == 0 || gid == uint64(^uint32(0)) {
-		return executor.Hold(failure.PolicyDenied, "RECIPE_GROUP_INVALID", "rootbroker.recipeSourceClean", "recipe Git group invalid", err)
-	}
-	git := func(args ...string) (string, error) {
-		fixed := []string{"--no-replace-objects", "--no-lazy-fetch", "-c", "safe.directory=" + repo, "-c", "protocol.allow=never", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-C", repo}
-		cmd := exec.CommandContext(ctx, "/usr/bin/git", append(fixed, args...)...)
-		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0"}
-		cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: 994, Gid: uint32(gid), NoSetGroups: false}}
-		out := &limitedBuffer{limit: 8192}
-		cmd.Stdout = out
-		if err := cmd.Run(); err != nil || out.truncated {
-			return "", executor.Hold(failure.FailedVerified, "RECIPE_GIT_FAILED", "rootbroker.recipeSourceClean.git", "recipe Git read failed or exceeded output limit", err)
-		}
-		return string(out.Bytes()), nil
-	}
-	root, err := git("rev-parse", "--show-toplevel")
-	if err != nil || strings.TrimSpace(root) != repo {
-		return executor.Hold(failure.FencedUnknown, "RECIPE_ROOT_MISMATCH", "rootbroker.recipeSourceClean", "recipe repository root unverified", err)
-	}
-	head, err := git("rev-parse", "--verify", "HEAD")
-	if err != nil || strings.TrimSpace(head) != commit {
-		return executor.Hold(failure.FencedUnknown, "RECIPE_HEAD_MISMATCH", "rootbroker.recipeSourceClean", "recipe commit changed or unverified", err)
-	}
-	dirty, err := git("status", "--porcelain=v1", "--untracked-files=no", "--ignore-submodules=all")
-	if err != nil || dirty != "" {
-		return executor.Hold(failure.FencedUnknown, "RECIPE_SOURCE_DIRTY", "rootbroker.recipeSourceClean", "recipe source is dirty or unverified", err)
-	}
-	return nil
+func recipeSourceClean(ctx context.Context, repo, commit string) error {
+	return recipesource.Check(ctx, repo, "", commit)
 }
 
 // RunRecipePrepareWorker is dispatched only by the installed fixed PID1 helper.
@@ -373,7 +325,7 @@ func RunRecipePrepareWorker(args []string) ([]byte, error) {
 	if err != nil || resolved != args[2] {
 		return nil, executor.Hold(failure.PolicyDenied, "RECIPE_PATH_ALIASED", "rootbroker.RunRecipePrepareWorker", "recipe repository path is aliased or unavailable", err)
 	}
-	limit := budget.Phase(RecipePrepareDefault)
+	limit := budget.Phase(recipecontract.RecipePrepareBudget(len(args) > 5))
 	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	m, err := prepareRecipeWorker(ctx, args)
@@ -388,7 +340,8 @@ func RunRecipePrepareWorker(args []string) ([]byte, error) {
 const RecipePrepareDefault = recipecontract.RecipePrepareDefault
 
 func prepareRecipeWorker(ctx context.Context, args []string) ([]byte, error) {
-	if err := recipeSourceClean(ctx, args[2], args[3]); err != nil {
+	extras, _, _ := recipeTail(args)
+	if err := recipesource.Check(ctx, args[2], extras.Worktree, args[3]); err != nil {
 		return nil, err
 	}
 	timeout, _ := recipePrepareTimeout(args[4])
@@ -396,7 +349,6 @@ func prepareRecipeWorker(ctx context.Context, args []string) ([]byte, error) {
 		return executor.PrepareRecipeTest(ctx, args[1], args[2], args[3], timeout)
 	}
 	if pkg, argv := recipeSource(args); pkg == executor.TreeTestPackage {
-		extras, _, _ := recipeTail(args)
 		prepare = func() (executor.Manifest, error) {
 			return executor.PrepareTreeTest(ctx, args[1], args[2], args[3], timeout, argv, extras.Paths, extras.Env, executor.StageSpec{Stage: extras.Stage, Artifacts: extras.Artifacts})
 		}

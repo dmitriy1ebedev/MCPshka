@@ -1,6 +1,7 @@
 package officedocs
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -82,25 +83,18 @@ func TestRunAcceptsOnlyToolSpecsAndResultOnlyRunOutputs(t *testing.T) {
 	}
 }
 
-// The worker's plain-text path needs no LibreOffice; it is checked wherever
-// python3 exists (CI images, H96).
 func TestWorkerEditsPlainText(t *testing.T) {
-	if _, err := os.Stat(python); err != nil {
-		t.Skip("python3 not installed")
-	}
 	dir := t.TempDir()
-	os.WriteFile(filepath.Join(dir, "office.py"), worker, 0o600)
 	os.WriteFile(filepath.Join(dir, "a.txt"), []byte("привет мир\nвторая\n"), 0o600)
 	sp := Spec{ID: "0123456789abcdef", Action: "edit", Path: filepath.Join(dir, "a.txt"), Output: filepath.Join(dir, "b.md"), Workdir: dir,
 		Ops: []map[string]any{{"op": "replace", "find": "мир", "replace": "MCPshka"}, {"op": "append", "text": "конец"}, {"op": "set_lines", "at": 2, "count": 1, "lines": []string{"2", "3"}}}}
-	raw, _ := json.Marshal(sp)
-	os.WriteFile(filepath.Join(dir, "spec.json"), raw, 0o600)
-	out, err := runWorker(dir)
-	if err != nil {
-		t.Fatalf("%v: %s", err, out)
+	sp.Ops[2]["lines"] = []any{"2", "3"}
+	var out bytes.Buffer
+	if err := runNative(context.Background(), sp, &out); err != nil {
+		t.Fatalf("%v: %s", err, out.String())
 	}
 	got, _ := os.ReadFile(sp.Output)
-	if string(got) != "привет MCPshka\n2\n3\nконец\n" || !strings.Contains(out, `"state": "done"`) || !strings.Contains(out, `"replaced": 1`) {
-		t.Fatalf("%q\n%s", got, out)
+	if string(got) != "привет MCPshka\n2\n3\nконец\n" || !strings.Contains(out.String(), `"state":"done"`) || !strings.Contains(out.String(), `"replaced":1`) {
+		t.Fatalf("%q\n%s", got, out.String())
 	}
 }

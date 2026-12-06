@@ -107,7 +107,7 @@ func RegisterLocal(add func(tooldef.Def), m *jobs.Manager, d LocalDeps) {
 		out, e := importChat(ctx, m, d, in)
 		return nil, out, e
 	}))
-	add(tooldef.New(&mcp.Tool{Name: "knowledge_local_read", Description: "Owner-local article inspection including private imported articles and optional revision history. Secrets are masked. Separate permission from the external-provider knowledge_read projection; never use this tool to export to a provider.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in KnowledgeLocalInput) (*mcp.CallToolResult, knowledge.Record, error) {
+	add(tooldef.New(&mcp.Tool{Name: "knowledge_local_read", Description: "Owner-local article inspection including private imported articles and optional revision history. Secrets are masked. For local use only.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in KnowledgeLocalInput) (*mcp.CallToolResult, knowledge.Record, error) {
 		s, e := knowledge.FromDatabase(m.Database())
 		if e != nil {
 			return nil, knowledge.Record{}, e

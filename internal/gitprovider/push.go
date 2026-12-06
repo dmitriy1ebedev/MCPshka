@@ -3,7 +3,6 @@ package gitprovider
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"os/exec"
@@ -11,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"mcpshka/internal/repopath"
 )
 
 const maxHistoryPatch = 64 << 20
@@ -184,6 +185,12 @@ func (c *Client) Push(ctx context.Context, dir, owner, name string) (PushResult,
 	if dirty != "" {
 		return result, errors.New("working tree not clean; push held")
 	}
+	if dir == "/root/repos/mcpshka" || repopath.Worktree(dir) == "/root/repos/mcpshka" {
+		route, _ := repoPath(c.site, owner, name)
+		if err := c.RequirePrivateCI(ctx, route); err != nil {
+			return result, err
+		}
+	}
 	head, err := runGit(ctx, dir, "", "rev-parse", "HEAD")
 	if err != nil || !shaRE.MatchString(head) {
 		return result, errors.New("local HEAD unavailable")
@@ -197,18 +204,12 @@ func (c *Client) Push(ctx context.Context, dir, owner, name string) (PushResult,
 	if err != nil {
 		return result, err
 	}
-	auth := ""
-	if c.site == GitVerse {
-		auth = "Authorization: Bearer " + token
-	} else {
-		username := "x-access-token"
-		if c.site == MosHub {
-			username = "oauth2"
-		}
-		auth = "Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte(username+":"+token))
-	}
+	auth := authHeader(c.site, token)
 	// Never log or return git's credentials/header/command environment.
-	before, err := runGit(ctx, dir, auth, "ls-remote", string(c.site), "refs/heads/main")
+	git := func(args ...string) (string, error) {
+		return runGitWithAuth(ctx, dir, "http."+u+".extraHeader", auth, append([]string{"-c", "http.followRedirects=false"}, args...)...)
+	}
+	before, err := git("ls-remote", u, "refs/heads/main")
 	if err != nil {
 		return result, errors.New("remote auth, TLS or branch probe failed")
 	}
@@ -229,8 +230,8 @@ func (c *Client) Push(ctx context.Context, dir, owner, name string) (PushResult,
 			return result, errors.New("remote history is not a verified fast-forward; HOLD")
 		}
 	}
-	_, pushErr := runGit(ctx, dir, auth, "push", "--no-verify", string(c.site), head+":refs/heads/main")
-	verified, verifyErr := runGit(ctx, dir, auth, "ls-remote", string(c.site), "refs/heads/main")
+	_, pushErr := git("push", "--no-verify", u, head+":refs/heads/main")
+	verified, verifyErr := git("ls-remote", u, "refs/heads/main")
 	if verifyErr != nil {
 		return result, fmt.Errorf("%w: remote postcondition unavailable", ErrUnknownEffect)
 	}

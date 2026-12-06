@@ -74,7 +74,7 @@ const capSlack = 40
 // mcpserverTools caps the tools still declared inside internal/mcpserver: a
 // new tool gets its own package internal/tools/<name> (template:
 // internal/tools/jobgc); moving one out lowers the number.
-const mcpserverTools = 110
+const mcpserverTools = 102
 
 func TestNewToolsLiveInTheirOwnPackage(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join(repoRoot(t), "internal/mcpserver", "*.go"))

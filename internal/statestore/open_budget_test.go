@@ -28,8 +28,8 @@ func TestSQLiteStateHasHeadroomInBothExecutionModes(t *testing.T) {
 	}
 }
 
-func TestSchemaBudgetDoesNotExtendOrdinaryOperations(t *testing.T) {
-	if operationTimeout != 5*time.Second || openTimeout != 30*time.Second {
+func TestSQLiteBudgetsRespectCallerDeadline(t *testing.T) {
+	if operationTimeout != 10*time.Second || openTimeout != 30*time.Second {
 		t.Fatal("unexpected SQLite budgets")
 	}
 	db, err := Open(filepath.Join(t.TempDir(), "state.db"))

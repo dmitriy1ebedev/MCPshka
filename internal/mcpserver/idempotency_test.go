@@ -88,24 +88,26 @@ func TestExecStartIdempotencyPreventsDuplicateMutation(t *testing.T) {
 	}
 
 	statusRes, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
-		Name:      "idempotency_status",
-		Arguments: map[string]any{"key": "retry-once"},
+		Name:      "mutation_probe",
+		Arguments: map[string]any{"key": "retry-once", "tool": "exec_start"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if statusRes.IsError {
-		t.Fatalf("idempotency_status failed: %+v", statusRes.Content)
+		t.Fatalf("mutation_probe failed: %+v", statusRes.Content)
 	}
 	b, err := json.Marshal(statusRes.StructuredContent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var status idempotency.Status
+	var status struct {
+		Receipt idempotency.Status `json:"receipt"`
+	}
 	if err := json.Unmarshal(b, &status); err != nil {
 		t.Fatal(err)
 	}
-	if status.State != idempotency.Completed || status.Operation != "exec_start" {
+	if status.Receipt.State != idempotency.Completed || status.Receipt.Operation != "contract/exec_start" {
 		t.Fatalf("unexpected status: %+v", status)
 	}
 

@@ -330,3 +330,42 @@ func TestWholeSecretPathAndKnownMultilineValue(t *testing.T) {
 		t.Fatal(got, n)
 	}
 }
+
+func TestAskGigaChatDoesNotUseOtherProviders(t *testing.T) {
+	var primaryCalls, gigaCalls atomic.Int32
+	g := fixture(t, func(w http.ResponseWriter, _ *http.Request) {
+		primaryCalls.Add(1)
+		http.Error(w, "unexpected provider", http.StatusBadRequest)
+	})
+	config, err := g.config()
+	if err != nil {
+		t.Fatal(err)
+	}
+	giga := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"data":[{"id":"other"},{"id":"GigaChat-2-Max"}]}`)
+			return
+		}
+		gigaCalls.Add(1)
+		var request struct{ Model string }
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil || request.Model != "GigaChat-2-Max" {
+			t.Errorf("unexpected model %q: %v", request.Model, err)
+		}
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+	}))
+	defer giga.Close()
+	config.Fallback = []Config{{BaseURL: giga.URL + "/v1", Dialect: "gigachat", Model: "GigaChat-2-Max"}}
+	data, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(g.ConfigPath, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := g.AskGigaChat(context.Background(), "memory.distill", "system", "chat chunk"); err == nil {
+		t.Fatal("expected provider error")
+	}
+	if gigaCalls.Load() == 0 || primaryCalls.Load() != 0 {
+		t.Fatalf("GigaChat requests=%d, primary requests=%d", gigaCalls.Load(), primaryCalls.Load())
+	}
+}

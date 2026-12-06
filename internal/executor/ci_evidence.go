@@ -16,6 +16,7 @@ import (
 
 	"mcpshka/internal/cievidence"
 	"mcpshka/internal/distributedci"
+	"mcpshka/internal/releasecleanup"
 )
 
 // The CI evidence gate accepts GitHub's test run of the exact commit instead
@@ -24,7 +25,7 @@ import (
 // and records the usual fenced result, so approval and the protected worker
 // keep one evidence path for both kinds.
 const (
-	CIEvidencePurpose = "project-ci-evidence-v1"
+	CIEvidencePurpose = releasecleanup.CIEvidencePurpose
 	CIEvidenceProfile = "ci-evidence-v1"
 	ciEvidencePackage = "ci:github"
 	// GitVerse evidence is labelled with its own site (roadmap 0.1.172 (4)).
@@ -204,7 +205,7 @@ func verifyCIEvidenceWorkspace(path string, source *SourceSnapshot) (int, string
 		return 1, err.Error()
 	}
 	if ev.Provider == "distributed" {
-		return 0, "Distributed CI passed for " + source.Commit + " (tree " + ev.Tree + ", all package shards)"
+		return 0, "Distributed CI passed for " + source.Commit + " (tree " + ev.Tree + ", all package shards)\n" + ev.Distributed.Table()
 	}
 	if ev.Provider == cievidence.GitVerseProvider {
 		return 0, "GitVerse CI passed for " + source.Commit + " (tree " + ev.Tree + ", snapshot " + ev.BaseSHA + ")"

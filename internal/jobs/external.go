@@ -10,6 +10,7 @@ import (
 	"mcpshka/internal/audit"
 	"mcpshka/internal/heavyqueue"
 	"mcpshka/internal/policy"
+	"mcpshka/internal/repopath"
 )
 
 // Plan must be read-only. Start is invoked once, only after its binding is durable.
@@ -29,8 +30,7 @@ type ExternalObservation struct {
 	Error             string
 	// Unit names the running executor unit, read only for progress.
 	Unit string
-	// Rebind replaces the job's binding after the runtime restarted a
-	// proven no-effect attempt under a fresh identity (State Running).
+	// Rebind names the fresh identity to persist before retrying a proven no-effect attempt.
 	Rebind json.RawMessage
 }
 type ExternalBinding struct {
@@ -214,6 +214,17 @@ func (m *Manager) observeExternal(j *Job, cancel bool) (Snapshot, error) {
 		j.FinishedAt = before.FinishedAt
 		return snapshot(j), persistErr
 	}
+	if len(o.Rebind) > 0 && j.State == Running {
+		// Persist the next identity before asking the backend to dispatch it.
+		// A lost scheduling response still reconciles this exact binding.
+		if startErr := m.external.Start(j.External.Binding); startErr != nil {
+			j.State = Unknown
+			j.Error = "external retry outcome unknown: " + startErr.Error()
+			if persistErr := m.persist(snapshot(j)); persistErr != nil {
+				return snapshot(j), persistErr
+			}
+		}
+	}
 	if before.State != j.State {
 		m.log(audit.Event{Type: "job_external_observed", JobID: j.ID, Command: j.Command, Workdir: j.Workdir, Result: string(j.State), Details: map[string]any{"resources_released": j.ResourcesReleased}})
 	}
@@ -237,6 +248,16 @@ func validExternal(b *ExternalBinding) bool {
 	return b != nil && b.Runtime != "" && len(b.Runtime) <= 128 && len(b.Binding) > 0 && len(b.Binding) <= MaxReadLimit && json.Valid(b.Binding)
 }
 
+// projectWorkflowCommand is workbenchruntime.WorkflowCommand: project_run of
+// a named profile workflow (browser, lint, …) in the sealed executor.
+const projectWorkflowCommand = "mcpshka-project-workflow"
+
+// partialWorkflow is a sealed run of one named workflow other than the full
+// test. MCP-298: a passing browser smoke was cited as the full sealed_test.
+func partialWorkflow(j *Job) bool {
+	return j.Command == projectWorkflowCommand && (len(j.Args) == 0 || j.Args[0] != "test")
+}
+
 // SealedTestEvidence returns the newest externally sealed job whose binding
 // names exactly root and commit, so gates can cite a committed test result.
 func (m *Manager) SealedTestEvidence(root, commit string) (Snapshot, bool) {
@@ -244,15 +265,19 @@ func (m *Manager) SealedTestEvidence(root, commit string) (Snapshot, bool) {
 	defer m.mu.RUnlock()
 	var best *Job
 	for _, j := range m.jobs {
-		if j.External == nil || j.Workdir != root {
+		if j.External == nil || j.Workdir != root || partialWorkflow(j) {
 			continue
 		}
 		var b struct {
-			Root   string `json:"root"`
-			Commit string `json:"commit"`
-			Stage  string `json:"stage,omitempty"`
+			Root     string `json:"root"`
+			Worktree string `json:"worktree"`
+			Commit   string `json:"commit"`
+			Stage    string `json:"stage,omitempty"`
 		}
-		if json.Unmarshal(j.External.Binding, &b) != nil || b.Root != root || b.Commit != commit || (b.Stage != "" && b.Stage != "test") {
+		if json.Unmarshal(j.External.Binding, &b) != nil || b.Commit != commit || (b.Stage != "" && b.Stage != "test") {
+			continue
+		}
+		if b.Worktree == "" && b.Root != root || b.Worktree != "" && (b.Worktree != root || !repopath.Shape(root, b.Root)) {
 			continue
 		}
 		if best == nil || j.StartedAt.After(best.StartedAt) {
@@ -272,7 +297,7 @@ func (m *Manager) LastSealedSuccess(root string) (time.Duration, bool) {
 	defer m.mu.RUnlock()
 	var best *Job
 	for _, j := range m.jobs {
-		if j.External == nil || j.Workdir != root || j.State != Done || j.FinishedAt.IsZero() {
+		if j.External == nil || j.Workdir != root || j.State != Done || j.FinishedAt.IsZero() || partialWorkflow(j) {
 			continue
 		}
 		var b struct {

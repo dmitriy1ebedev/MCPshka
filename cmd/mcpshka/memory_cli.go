@@ -12,9 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"mcpshka/internal/freellm"
 	"mcpshka/internal/issues"
+	"mcpshka/internal/llmgateway"
 	"mcpshka/internal/memory"
+	"mcpshka/internal/mission"
 	"mcpshka/internal/runnerhub"
 	"mcpshka/internal/runoutcome"
 	"mcpshka/internal/statestore"
@@ -30,6 +31,8 @@ import (
 //	memory-vectors [NAVEC.tar]    build the meaning table (downloads the pinned pack) and reindex
 //	memory-questions FILE.json    {"<source>": ["question", …]} → recall questions, reindex
 //	memory-inbox                  cut new chat exports in memory-inbox into chunks; coverage
+//	memory-sync [DIR...]          import local session turns without using a model
+//	memory-distill                run the overnight GigaChat batch
 //	memory-recall WORDS…          best three records (UserPromptSubmit hook of Claude Code)
 //	memory-export FILE            portable JSON lines (mcpshka.memory/v1): own records, history, questions; secrets masked
 //	memory-import-file FILE [keep-canon]   read such a file; ids recomputed, repeats skipped, canon kept only on request
@@ -40,11 +43,13 @@ func memoryCommand(ctx context.Context, name string, args []string) {
 	}
 	if name == "memory-brief" {
 		fmt.Println(runnerhub.Default.Brief())
-		if line := freellm.Brief(filepath.Join(dir, "fixes")); line != "" {
-			fmt.Println(line)
-		}
 		if line := memory.Brief(ctx, dir); line != "" {
 			fmt.Println(line)
+		}
+		if db, err := statestore.OpenReadOnlyContext(ctx, filepath.Join(filepath.Dir(dir), "state.db")); err == nil {
+			if line := mission.StuckBrief(db, time.Now()); line != "" {
+				fmt.Println(line)
+			}
 		}
 		// P29.N3: the night review of the problem cards, one line.
 		if line := issues.NightBrief(issues.ReadNight(issues.NightPath(issueRegistry)), time.Now()); line != "" {
@@ -53,7 +58,7 @@ func memoryCommand(ctx context.Context, name string, args []string) {
 		return
 	}
 	st, err := memory.OpenExisting(dir)
-	if err == nil && (name == "memory-vectors" || name == "memory-questions" || name == "memory-inbox" || name == "memory-sync" || name == "memory-optimize") {
+	if err == nil && (name == "memory-vectors" || name == "memory-questions" || name == "memory-inbox" || name == "memory-sync" || name == "memory-distill" || name == "memory-optimize") {
 		st, err = memory.Open(dir) // schema upgrade before a reindex
 	}
 	if err != nil {
@@ -74,11 +79,20 @@ func memoryCommand(ctx context.Context, name string, args []string) {
 		// Root session hook: new turns of Claude Code/Codex sessions.
 		roots := args
 		if len(roots) == 0 {
-			roots = []string{"/root/.claude/projects", "/root/.codex/sessions"}
+			roots = memory.SessionRoots
 		}
 		// The memory files themselves are imported by memory-import (owner
 		// run, exam-checked): a blind reimport here moved the exam (23.11).
 		out, err = st.SyncSessions(ctx, roots)
+	case "memory-distill":
+		if len(args) != 0 {
+			log.Fatal("usage: mcpshka memory-distill")
+		}
+		gateway := &llmgateway.Gateway{
+			JournalPath: filepath.Join(dir, "memory-distill-llm", "sends.jsonl"),
+			HealthPath:  filepath.Join(dir, "memory-distill-llm", "health.json"),
+		}
+		out, err = st.DistillNight(ctx, memory.SessionRoots, gateway.AskGigaChat)
 	case "memory-audit":
 		out, err = st.Audit(ctx)
 	case "memory-optimize", "memory-undo":

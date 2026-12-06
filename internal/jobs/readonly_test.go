@@ -4,8 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-
-	"mcpshka/internal/runoutcome"
 )
 
 func TestLLMJobSurvivesClientAndCancels(t *testing.T) {
@@ -86,24 +84,35 @@ func TestLLMJobOutputIsBounded(t *testing.T) {
 	}
 }
 
-type testScheduledOutcome struct{ runoutcome.Result }
-
-func (r testScheduledOutcome) Outcome() runoutcome.Result { return r.Result }
-
-func TestNativeScheduledJobKeepsNoEffectReceipt(t *testing.T) {
-	m, _ := testManager(t)
-	j, err := m.StartFixes(context.Background(), func(context.Context) (any, error) {
-		return testScheduledOutcome{runoutcome.Resolve(0, true, "cursor_blocked", "inspect saved offset")}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
+// 02.12: an in-process code_run interrupted by a restart stayed UNKNOWN with
+// no PID, Reconcile answered HOLD forever and every release install waited.
+func TestCodeRunRestartIsReleasedNotHeld(t *testing.T) {
+	m, work := testManager(t)
+	s, e := m.StoreReceipt("mcpshka-code", nil, work, "")
+	if e != nil {
+		t.Fatal(e)
 	}
-	j = waitForTerminal(t, m, j.ID)
-	if j.State != NoEffect || j.Error != "cursor_blocked" || j.ExitCode == nil || *j.ExitCode == 0 {
-		t.Fatal(j)
+	s.State, s.PID = Running, 0
+	if e = m.persist(s); e != nil {
+		t.Fatal(e)
 	}
-	out, err := m.Read(j.ID, "stdout", 0, 1024)
-	if err != nil || !strings.Contains(out.Text, "inspect saved offset") {
-		t.Fatal(out, err)
+	restored, e := New(m.root, m.policy)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if j, e := restored.Get(s.ID); e != nil || j.State != Failed || !j.ResourcesReleased {
+		t.Fatal(j, e)
+	}
+	// A record already persisted as UNKNOWN by an older version reconciles too.
+	s.State, s.ResourcesReleased = Unknown, false
+	if e = m.persist(s); e != nil {
+		t.Fatal(e)
+	}
+	legacy, e := New(m.root, m.policy)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if j, e := legacy.Reconcile(s.ID); e != nil || !j.ResourcesReleased {
+		t.Fatal(j, e)
 	}
 }

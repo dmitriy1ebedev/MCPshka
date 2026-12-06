@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/sqlitecli"
 )
 
 const outputLimit = 256 << 10
@@ -83,7 +85,11 @@ func (t toolchain) command(ctx context.Context, j *job, work, goPath string) (in
 	defer cancel()
 	cmd := exec.CommandContext(ctx, goPath, j.Argv[1:]...)
 	cmd.Dir = work
-	cmd.Env = append(t.env(), "PATH="+filepath.Dir(goPath)+":"+t.path())
+	path := filepath.Dir(goPath) + ":" + t.path()
+	if t.sqlite != "" {
+		path = filepath.Dir(t.sqlite) + ":" + path
+	}
+	cmd.Env = append(t.env(), "PATH="+path, sqlitecli.TestPathEnv+"="+t.sqlite)
 	if _, exists := os.LookupEnv("GOFLAGS"); !exists {
 		cmd.Env = append(cmd.Env, "GOFLAGS=-mod=mod")
 	}
@@ -143,6 +149,10 @@ func unpack(dir string, input io.Reader) error {
 		}
 		if err != nil {
 			return err
+		}
+		// git archive starts with a pax global header (the commit id): metadata, not a file.
+		if h.Typeflag == tar.TypeXGlobalHeader {
+			continue
 		}
 		name := filepath.Clean(h.Name)
 		if entries >= 100000 || !filepath.IsLocal(name) || h.Size < 0 || h.Size > (512<<20)-total {

@@ -10,11 +10,11 @@ import (
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
+	"mcpshka/internal/agents"
 	"mcpshka/internal/roadmaprun"
 )
 
-// AgentConsent is approved with the existing Face ID challenge, never inferred
-// from a model's launch arguments or a provider quota failure.
+// AgentConsent requires Face ID approval instead of inference from launch arguments or quota failure.
 // Paths (0.15.0): up to four more repositories under the same Face ID.
 type AgentConsent struct {
 	Path   string   `json:"path"`
@@ -111,7 +111,7 @@ func checkAgentAdmission(root string, grant AdminSession, args []string, now tim
 		}
 		// Consent for a repository covers its own worktrees: a worktree task
 		// carries its repository (validated shape), the runner re-checks it.
-		path, names = agentTaskRepo(args), []string{args[4]}
+		path, names = agentTaskRepo(args), []string{agents.ParseTaskAgent(args[4]).Name}
 	case "roadmap-run":
 		if err := validateRoadmapRun(args); err != nil {
 			return err

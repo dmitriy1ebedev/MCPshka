@@ -124,7 +124,7 @@ func (s *Store) ArchiveStatus(ctx context.Context, source, owner, id string) (Ar
 }
 
 func (s *Store) ArchiveExpired(ctx context.Context, source string) (ArchiveRun, error) {
-	rows, err := s.read(ctx, archiveSchema+"SELECT id,expires,finished FROM archive_run WHERE source="+lit(source)+" ORDER BY rowid DESC LIMIT 1;")
+	rows, err := s.exec(ctx, archiveSchema+"SELECT id,expires,finished FROM archive_run WHERE source="+lit(source)+" ORDER BY rowid DESC LIMIT 1;")
 	if err != nil || len(rows) == 0 {
 		return ArchiveRun{}, err
 	}
@@ -154,7 +154,7 @@ func (s *Store) ArchiveProcessed(ctx context.Context, source string) (map[string
 }
 
 func (s *Store) archiveFence(id string) string {
-	return "id=" + lit(id) + " AND finished=0 AND expires>max(unixepoch()," + strconv.FormatInt(s.now().Unix(), 10) + ")"
+	return "id=" + lit(id) + " AND finished=0 AND expires>max(CAST(strftime('%s','now') AS INTEGER)," + strconv.FormatInt(s.now().Unix(), 10) + ")"
 }
 
 func (s *Store) ArchiveCommit(ctx context.Context, source, owner, key string, d ArchiveDecision) (ArchiveReceipt, error) {

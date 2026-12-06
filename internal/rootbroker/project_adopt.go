@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -58,16 +57,16 @@ func runProjectAdopt(ctx context.Context, args []string) ([]byte, error) {
 	defer lock.Close()
 	child, cancel := context.WithTimeout(ctx, 320*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(child, "/usr/bin/systemd-run", projectAdoptServiceArgs(args)...)
+	cmd := brokerCommand(child, "/usr/bin/systemd-run", projectAdoptServiceArgs(args)...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	out := &limitedBuffer{limit: 64 << 10}
 	stderr := &limitedBuffer{limit: 4096}
 	cmd.Stdout, cmd.Stderr = out, stderr
 	if err := cmd.Run(); err != nil || out.truncated {
 		if args[3] == "apply" {
-			return nil, fmt.Errorf("project handover outcome UNKNOWN; preview again before any retry: %.4096s", stderr.Bytes())
+			return nil, fmt.Errorf("project handover outcome UNKNOWN; preview again before any retry: %w: %.4096s", err, stderr.Bytes())
 		}
-		return nil, fmt.Errorf("project preview failed: %.4096s", stderr.Bytes())
+		return nil, errors.Join(fmt.Errorf("project preview failed: %.4096s", stderr.Bytes()), err)
 	}
 	return out.Bytes(), nil
 }

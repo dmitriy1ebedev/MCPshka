@@ -263,12 +263,12 @@ func (p RootSealedRecoveryPreview) WithState() RootSealedRecoveryPreview {
 	reason := strings.ToLower(p.Reason)
 	p.Blockers = []string{}
 	p.Disposition = "blocker"
-	p.NextAction = "project_lease_admin_recovery_preview"
+	p.NextAction = "lease_recover action=recovery_preview"
 	switch {
 	case p.Ready:
 		p.State = "AUTH_OK"
 		p.Disposition = "ready"
-		p.NextAction = "project_lease_admin_recover"
+		p.NextAction = "lease_recover action=recover"
 	case strings.Contains(reason, "bound owner"):
 		p.State = "OWNERSHIP_BLOCKED"
 		p.Blockers = append(p.Blockers, "owner_identity_unverified")

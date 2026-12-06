@@ -7,12 +7,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
-	"mcpshka/internal/integrationqueue"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"golang.org/x/sys/unix"
+	"mcpshka/internal/integrationqueue"
+	"mcpshka/internal/repopath"
 )
 
 const ProtectedRepositoryRoot = "/root/repos/mcpshka-controlled"
@@ -56,24 +56,7 @@ func PrepareProtectedRepository(ctx context.Context, id string) (ProtectedReposi
 }
 
 func protectedDirectoryIdentity(path string, owner uint32) (RepositoryIdentity, error) {
-	info, err := os.Lstat(path)
-	if err != nil || !info.IsDir() || info.Mode().Perm() != 0700 {
-		return RepositoryIdentity{}, ErrHold
-	}
-	canonical, err := filepath.EvalSymlinks(path)
-	if err != nil || canonical != path {
-		return RepositoryIdentity{}, ErrHold
-	}
-	fd, err := unix.Open(path, unix.O_PATH|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
-	if err != nil {
-		return RepositoryIdentity{}, ErrHold
-	}
-	defer unix.Close(fd)
-	var st unix.Stat_t
-	if unix.Fstat(fd, &st) != nil || st.Uid != owner || st.Mode&0777 != 0700 {
-		return RepositoryIdentity{}, ErrHold
-	}
-	return RepositoryIdentity{CommonDir: path, Device: uint64(st.Dev), Inode: st.Ino}, nil
+	return repopath.ProtectedDirectoryIdentity(path, owner)
 }
 
 // Private owner parameter is only for unprivileged real-filesystem tests.

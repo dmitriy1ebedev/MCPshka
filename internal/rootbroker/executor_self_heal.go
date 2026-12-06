@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os/exec"
 	"sync"
 	"time"
 
@@ -15,19 +14,12 @@ import (
 	"mcpshka/internal/transientheal"
 )
 
-// Executor permits whose owner is provably gone (older than an hour, no live
-// unit, no process carrying the permit, record pinned by SHA-256) blocked
-// project_test/project_run until the owner ran the Face ID admin reconcile
-// (ChatGPT audit 03.11.2026). The controller now asks the broker to fence
-// exactly those, on its own: the same preview, the same proof rechecked
-// under every admission lock at its CAS, the same audit receipt, with the
-// authorization naming self-heal. Nothing is killed or stopped and an
-// unprovable record stays for the owner.
-
+// Automatic reconciliation uses the same abandoned-permit proof and CAS as an
+// owner-authorized recovery.
 const (
 	selfHealStalePermits      = "self-heal-stale-permits"
-	selfHealAuthorization     = "self-heal:proven-abandoned-permits:v1"
 	selfHealStalePermitsEvery = 10 * time.Minute
+	selfHealWorkerBudget      = 25 * time.Second
 )
 
 // SelfHealStalePermitsResult is what one automatic pass did.
@@ -64,13 +56,13 @@ func runExecutorSelfHeal(ctx context.Context, args []string) ([]byte, error) {
 	if err := validateRootOwnedExecutable("/usr/local/libexec/mcpshka-broker"); err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...)
+	cmd := brokerCommand(ctx, "/usr/bin/systemd-run", command...)
 	out := &limitedBuffer{limit: 65536}
 	cmd.Stdout = out
 	stderr := &limitedBuffer{limit: 4096}
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("executor self-heal worker outcome UNKNOWN; the next pass rechecks every proof (unit %s): %s", unit, stderr.Bytes())
+		return nil, fmt.Errorf("executor self-heal worker outcome UNKNOWN; the next pass rechecks every proof (unit %s): %w: %s", unit, err, stderr.Bytes())
 	}
 	if out.truncated || !json.Valid(out.Bytes()) {
 		return nil, errors.New("invalid executor self-heal worker result: UNKNOWN")
@@ -80,22 +72,11 @@ func runExecutorSelfHeal(ctx context.Context, args []string) ([]byte, error) {
 
 // selfHealStalePermitsWorker runs inside the fixed root worker unit.
 func selfHealStalePermitsWorker() (SelfHealStalePermitsResult, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	// Whole worker must answer inside the broker deadline (02.12 BROKER_RESPONSE_LOST).
+	ctx, cancel := context.WithTimeout(context.Background(), selfHealWorkerBudget)
 	defer cancel()
 	cfg, _ := LoadConfig("")
-	reset := transientheal.ResetFailed(ctx, cfg.DockerRestart)
-	preview, err := executor.PreviewStalePermitsAuthority(ctx)
-	if err != nil {
-		return SelfHealStalePermitsResult{}, err
-	}
-	out := SelfHealStalePermitsResult{Skipped: preview.Skipped, ResetFailed: reset, Leases: projectlease.AutoReleaseDefault(time.Now())}
-	if len(preview.Plan.Permits) == 0 {
-		return out, nil
-	}
-	res, err := executor.ReconcileStalePermitsAuthority(ctx, preview.Plan, selfHealAuthorization)
-	if err != nil {
-		return out, err
-	}
-	out.Reconciled = res.Reconciled
-	return out, nil
+	out, err := selfheal.ReconcileLeaseAndPermits(ctx, projectlease.AutoReleaseDefault, executor.PreviewStalePermitsAuthority)
+	out.ResetFailed = transientheal.ResetFailed(ctx, cfg.DockerRestart)
+	return out, err
 }

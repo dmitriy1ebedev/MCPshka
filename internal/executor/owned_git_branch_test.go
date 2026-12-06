@@ -11,7 +11,7 @@ import (
 
 func ownedGitBranchFixture(t *testing.T) (*Controller, string, RepositoryIdentity, CandidateOwner) {
 	t.Helper()
-	c, parent, owner, _, _ := candidateOwnerFixture(t)
+	c, parent, owner := candidateOwnerFixture(t)
 	born, err := c.prepareProtectedRepository(context.Background(), parent, protectedBirthID, uint32(os.Geteuid()))
 	if err != nil {
 		t.Fatal(err)

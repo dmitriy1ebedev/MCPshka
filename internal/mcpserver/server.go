@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"mcpshka/internal/calllog"
 	"mcpshka/internal/ownerweb"
 	"mcpshka/internal/tools/approvedtask"
 	"mcpshka/internal/tools/gitunlock"
+	"mcpshka/internal/webpush"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,10 +22,15 @@ import (
 	"mcpshka/internal/audit"
 	"mcpshka/internal/authn"
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/cardlane"
+	"mcpshka/internal/cardlane/train"
 	"mcpshka/internal/controlplane"
+	"mcpshka/internal/effectreconcile"
 	"mcpshka/internal/filesystem"
 	"mcpshka/internal/gitops"
+	"mcpshka/internal/haprovider"
 	"mcpshka/internal/idempotency"
+	"mcpshka/internal/issues"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/mcptransport"
@@ -31,7 +38,6 @@ import (
 	"mcpshka/internal/networkops"
 	"mcpshka/internal/project"
 	"mcpshka/internal/projectjobs"
-	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectprofile"
 	"mcpshka/internal/runnerhub"
 	"mcpshka/internal/serverruntime"
@@ -39,19 +45,19 @@ import (
 	"mcpshka/internal/toolcontract"
 	"mcpshka/internal/tooldef"
 	"mcpshka/internal/tools/autonomy"
+	"mcpshka/internal/tools/execroute"
+	"mcpshka/internal/tools/jobgc"
+	"mcpshka/internal/tools/jobtools"
 	"mcpshka/internal/tools/processtools"
+	"mcpshka/internal/tools/toolgroup"
 	"mcpshka/internal/toolstats"
-	"mcpshka/internal/trafficcompat"
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.19.4"
+const Version = "0.25.0"
 
 func makeNetworkStageStatus(control controlplane.Snapshot, lane laneprovider.Status, laneErr error, network networkops.StateDigest, networkErr error) NetworkStageStatusResult {
 	return toolcontract.MakeNetworkStageStatus(control, lane, laneErr, network, networkErr)
-}
-func leaseRecoveryStatus(status projectlease.Status, activity jobs.ProjectActivity) ProjectLeaseRecoveryStatus {
-	return toolcontract.LeaseRecoveryStatus(status, activity)
 }
 
 // toolSchemaCache shares inferred and resolved tool schemas between server
@@ -86,7 +92,6 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	verifier := verify.New(manager.Policy())
 	leases := c.leases
 	pipelines := c.pipelines
-	guard := c.Guard
 	pluginHub.Dir = filepath.Join(filepath.Dir(manager.StateDir()), "mcphub")
 	idempotencyStore := idempotency.NewWithDatabase(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"), manager.Database())
 	systemdServices := systemdsvc.NewFromEnvironment()
@@ -99,11 +104,13 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 		approvalStore = approval.New(filepath.Join(filepath.Dir(manager.StateDir()), "approvals"))
 		manager.SetApprovalStore(approvalStore)
 	}
-	registry := &toolRegistry{audit: manager.AuditLogger(), server: s, store: idempotencyStore, approvals: approvalStore, leases: leases, readers: map[string]probeHandler{}, tools: map[string]bool{}}
+	registry := &toolRegistry{audit: manager.AuditLogger(), server: s, store: idempotencyStore, approvals: approvalStore, leases: leases, git: git, readers: map[string]probeHandler{}, tools: map[string]bool{}}
 	registry.clients = newClientCatalog(filepath.Join(filepath.Dir(manager.StateDir()), "client-catalog.json"))
 	s.AddReceivingMiddleware(registry.clients.Middleware)
 	s.AddReceivingMiddleware(failureMetadata)
 	s.AddReceivingMiddleware(schemaHints(registry))
+	s.AddReceivingMiddleware(toolgroup.RefuseRetired(toolError))
+	s.AddReceivingMiddleware(calllog.For(filepath.Dir(manager.StateDir())).Middleware) // P0-5
 	registerContractTools(registry)
 	registerRootTaskTools(registry, files)
 	registerAdminSessionTools(registry, files, manager.Database())
@@ -159,39 +166,43 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerCloudCodex(registry)
 	registerWorkYield(registry, manager, leases)
 	registerRecoveryDiagnosis(registry, manager, leases)
-	healthCollector := newHealthCollector(manager, controlService, systemdServices, dockerService, laneService, registry, c.selfHeal)
-	missionReader := newMissionReader(manager)
-	missionController := mission.NewController(manager.Database(), git, func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
-		reader := registry.lookupTool(name).reader
-		if reader == nil {
-			return nil, fmt.Errorf("read-only mission dependency unavailable: %s", name)
-		}
-		out, err := reader(ctx, args)
-		if err != nil {
-			return nil, err
-		}
-		return object(out)
-	})
-	missionController.WorkflowControl = func(id, task, mode string, deadline *time.Time) error {
-		if err := c.pipelines.BindMission(id, task, deadline); err != nil {
-			return err
-		}
-		if mode == "bind" {
-			return nil
-		}
-		return c.pipelines.ControlMission(id, task, mode)
-	}
-	missionController.WorkflowDispatch = func(plan projectprofile.PipelinePin, task string, deadline *time.Time, snapshot []byte) error {
-		_, err := c.pipelines.StartMission(plan, task, deadline, snapshot)
-		return err
-	}
-	c.pipelines.OnTerminal = missionController.WorkflowCompleted
-	c.missions = missionController
 	ownerweb.ToolCall = ownerWebToolCall(registry)
 	registerRunnerTools(registry, runnerhub.Default)
-	wireOffbox(manager)
-	registerMissionTools(registry, missionReader, missionController)
-	registerMissionControllerTools(registry, missionController, idempotencyStore)
+	if os.Getenv("MCPSHKA_DISABLE_OPTIONAL_SERVICES") == "" {
+		missionReader := newMissionReader(manager)
+		missionController := mission.NewController(manager.Database(), git, func(ctx context.Context, name string, args map[string]any) (map[string]any, error) {
+			reader := registry.lookupTool(name).reader
+			if reader == nil {
+				return nil, fmt.Errorf("read-only mission dependency unavailable: %s", name)
+			}
+			out, err := reader(ctx, args)
+			if err != nil {
+				return nil, err
+			}
+			return object(out)
+		})
+		missionController.WorkflowControl = func(id, task, mode string, deadline *time.Time) error {
+			if err := pipelines.BindMission(id, task, deadline); err != nil {
+				return err
+			}
+			if mode == "bind" {
+				return nil
+			}
+			return pipelines.ControlMission(id, task, mode)
+		}
+		missionController.WorkflowDispatch = func(plan projectprofile.PipelinePin, task string, deadline *time.Time, snapshot []byte) error {
+			_, err := pipelines.StartMission(plan, task, deadline, snapshot)
+			return err
+		}
+		pipelines.OnTerminal = missionController.WorkflowCompleted
+		c.missions = missionController
+		wireOffbox(manager)
+		registerMissionTools(registry, missionReader, missionController)
+		registerMissionControllerTools(registry, missionController, idempotencyStore)
+		registerMemory(registry, manager)
+		registerForgeCI(registry, manager, idempotencyStore)
+	}
+	healthCollector := newHealthCollector(manager, controlService, systemdServices, dockerService, laneService, registry, c.selfHeal)
 	registerHealthTools(registry, healthCollector)
 	registerOwnerPortal(registry, healthCollector, manager.Database())
 	registerTaskPlan(registry)
@@ -202,14 +213,12 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerStorageConnect(registry, manager)
 	registerDockerSmoke(registry, manager)
 	registerKnowledgeLocal(registry, manager)
-	registerMemory(registry, manager)
 	registerBrain(registry, manager.StateDir())
 	inbox := artifactInbox(manager)
 	registerArtifactUploads(registry, manager, inbox)
 	registerReleases(registry, manager, idempotencyStore)
-	registerForgeCI(registry, manager, idempotencyStore)
 	deps := &serverDeps{manager: manager, files: files, artifactManager: artifactManager, git: git, projects: projects,
-		profiles: profiles, deploys: deploys, verifier: verifier, leases: leases, pipelines: pipelines, guard: guard,
+		profiles: profiles, deploys: deploys, verifier: verifier, leases: leases, pipelines: pipelines,
 		idempotencyStore: idempotencyStore, systemdServices: systemdServices, dockerService: dockerService,
 		networkService: networkService, controlService: controlService, laneService: laneService,
 		approvalStore: approvalStore, healthCollector: healthCollector, inbox: inbox, integrations: integrations, c: c, s: s}
@@ -218,8 +227,13 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerApprovalTools(registry, deps)
 	registerServiceTools(registry, deps)
 	registerDockerTools(registry, deps)
-	registerJobTools(registry, deps)
-	processtools.Register(registry.install, manager, uploadOwner, testRunnerRoute)
+	registry.receipts = manager
+	jobtools.Service{
+		Manager: manager, Store: idempotencyStore, RunExecCompat: deps.runExecCompat, NoteExec: issues.NoteExec,
+		AuthorizeScopedReceipt: authorizeScopedWorkReceipt, AuthorizeUploadReceipt: authorizeUploadReceipt,
+	}.Register(registry.install)
+	jobgc.Register(registry.install, manager, registry.store, requireActiveAdmin)
+	processtools.Register(registry.install, manager, uploadOwner, execroute.TestRunnerRoute)
 	registerFilesystemTools(registry, deps)
 	registerHostTools(registry, deps)
 	registerProjectTools(registry, deps)
@@ -228,25 +242,15 @@ func newServers(manager *jobs.Manager, files *filesystem.Service, artifactManage
 	registerCapabilityTools(registry, manager.Policy())
 	registerIntegrationShip(registry, integrations)
 	registry.validate()
+	registry.registerToolGroups()
 	return s, newCoreServer(registry)
-}
-
-type trafficRouteCompatPlan = trafficcompat.Plan
-
-var parseTrafficRouteCompat = trafficcompat.Parse
-
-func runTrafficRouteCompat(ctx context.Context, manager *jobs.Manager, store *idempotency.Store, in ExecStartInput, plan trafficRouteCompatPlan) (jobs.Snapshot, error) {
-	return trafficcompat.Run(ctx, manager, store, in, plan)
 }
 
 func runIdempotent[T any](store *idempotency.Store, key, operation string, payload any, fn func() (T, error)) (T, error) {
 	return idempotency.Run(store, key, operation, payload, fn)
 }
 
-const (
-	goTestMemoryLimit  = projectjobs.TestMemoryLimit
-	goTestCPUTimeLimit = projectjobs.TestCPUTimeLimit
-)
+const goTestCPUTimeLimit = projectjobs.TestCPUTimeLimit
 
 var projectJobOptions = projectjobs.Options
 var profileJobOptions = projectjobs.ProfileOptions
@@ -290,6 +294,8 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 	// static bearer tokens. A missing origin disables the listener entirely.
 	ownerweb.ContinueApproval, ownerweb.IssuesAPI, ownerweb.IssuesPage = approvedtask.ContinuePortal, issuesAPI, issuesPage
 	ownerweb.MemoryDir, ownerweb.Plugins = manager.StateDir(), pluginHub
+	ownerweb.ReleaseVersion, ownerweb.TrainSummary = cardlane.Describe(manager.Database(), Version), train.Describe(manager.Database(), Version)
+	ownerweb.PushStore = webpush.Shared(webpush.Dir(manager.StateDir()))
 	connector, err := ownerweb.NewOAuthServer(manager.Database(), authenticator, mcpHandler)
 	if err != nil {
 		return fmt.Errorf("OAuth connector setup: %w", err)
@@ -307,9 +313,13 @@ func RunHTTP(ctx context.Context, addr, token string) error {
 
 func HTTPHandler(manager *jobs.Manager, args ...any) http.Handler {
 	files := filesystem.NewWithAudit(manager.Policy(), manager.AuditLogger())
+	artifactManager := artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive)
 	token := ""
 	switch len(args) {
 	case 1:
+		if a, ok := args[0].(*authn.Authenticator); ok && a != nil {
+			return httpHandlerWithAuthenticator(manager, files, a, artifactManager)
+		}
 		token, _ = args[0].(string)
 	case 2:
 		if supplied, ok := args[0].(*filesystem.Service); ok && supplied != nil {
@@ -317,7 +327,6 @@ func HTTPHandler(manager *jobs.Manager, args ...any) http.Handler {
 		}
 		token, _ = args[1].(string)
 	}
-	artifactManager := artifacts.New(manager.Policy(), artifacts.DefaultTTL, artifacts.DefaultMaxActive)
 	return httpHandlerWithArtifacts(manager, files, token, artifactManager)
 }
 
@@ -356,7 +365,7 @@ func httpHandlers(manager *jobs.Manager, files *filesystem.Service, authenticato
 		streamHandler.ServeHTTP(w, req)
 	})
 
-	return mcptransport.Mux(Version, authenticator, artifactManager, mcpHandler), mcpHandler
+	return mcptransport.Mux(Version, authenticator, artifactManager, mcpHandler, cardlane.Describe(manager.Database(), Version), train.Describe(manager.Database(), Version)), mcpHandler
 }
 
 func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordinator, func(), error) {
@@ -367,7 +376,8 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordina
 	logger := manager.AuditLogger()
 	coordinator := newWorkflowCoordinator(manager)
 	coordinator.leases.MaintainManaged(manager, coordinator.deploys)
-	stopMaintenance := startWorkflowMaintenance(10*time.Second, coordinator.Maintain, func(err error) {
+	settleEffects := effectreconcile.Maintenance(idempotency.NewWithDatabase(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"), manager.Database()), haprovider.New().ObserveBackup)
+	stopMaintenance := startWorkflowMaintenance(10*time.Second, func() error { return errors.Join(coordinator.Maintain(), settleEffects()) }, func(err error) {
 		_ = logger.Log(audit.Event{Type: "workflow_maintenance", Result: err.Error()})
 	})
 	stopSelfHeal := coordinator.selfHeal.Start(func(err error) {

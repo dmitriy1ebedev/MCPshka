@@ -67,7 +67,7 @@ func writeFixture(t *testing.T, root string, files map[string]string) {
 	}
 }
 
-func TestModuleSnapshotCopiesSourceAndListedDependenciesOnly(t *testing.T) {
+func TestModuleSnapshotSealsSourceAndListedDependenciesWithoutCopies(t *testing.T) {
 	files := map[string]string{
 		"go.mod":                      "module module.test\n\ngo 1.21\n\nrequire example.com/Dep v1.2.3\n",
 		"go.sum":                      "example.com/Dep v1.2.3 h1:abc=\nexample.com/Dep v1.2.3/go.mod h1:def=\nexample.com/absent v0.1.0 h1:ghi=\n",
@@ -108,13 +108,12 @@ func TestModuleSnapshotCopiesSourceAndListedDependenciesOnly(t *testing.T) {
 		t.Fatal("module snapshot", digest, err)
 	}
 	for _, name := range []string{"go.mod", "go.sum", "cmd/tool/main.go", "internal/core/core_test.go", "packaging/native/deploy.sh", "packaging/systemd/x.service",
-		"README.md", "CHANGELOG.md", "BUGLOG.md", "docs/README.md", "docs/releases/test.md",
-		".gomodcache/example.com/!dep@v1.2.3/dep.go", ".gomodcache/cache/download/example.com/!dep/@v/v1.2.3.mod", ".gomodcache/cache/download/example.com/!dep/@v/v1.2.3.ziphash"} {
+		"README.md", "CHANGELOG.md", "BUGLOG.md", "docs/README.md", "docs/releases/test.md"} {
 		if _, err := os.Stat(filepath.Join(base, name)); err != nil {
 			t.Fatal("expected module input missing", name, err)
 		}
 	}
-	for _, name := range []string{"docs/nested/secret.md", ".env", ".gomodcache/cache/download/example.com/!dep/@v/v1.2.3.zip", ".gomodcache/example.com/unlisted@v9.9.9"} {
+	for _, name := range []string{"docs/nested/secret.md", ".env", moduleDepsDir} {
 		if _, err := os.Stat(filepath.Join(base, name)); !os.IsNotExist(err) {
 			t.Fatal("unexpected input copied", name, err)
 		}
@@ -122,9 +121,30 @@ func TestModuleSnapshotCopiesSourceAndListedDependenciesOnly(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(base, "packaging/native/deploy.sh")); err != nil || info.Mode().Perm() != 0444 {
 		t.Fatal("committed executable helpers must be materialized read-only", info, err)
 	}
-	info, err := os.Stat(filepath.Join(base, ".gomodcache/example.com/!dep@v1.2.3"))
-	if err != nil || info.Mode().Perm() != 0555 {
-		t.Fatal("dependency directories must be sealed read-only", info, err)
+	source := &SourceSnapshot{Package: moduleTestPackage, Digest: digest}
+	verify := func() error {
+		mount, modules, err := verifyWorkerSource(context.Background(), source, base, cache, moduleMaxFiles, moduleMaxBytes)
+		if err == nil && (mount != guestModuleCache || !digestPattern.MatchString(modules)) {
+			t.Fatalf("unverified mount %q or digest %q", mount, modules)
+		}
+		return err
+	}
+	writeFixture(t, cache, map[string]string{"example.com/unlisted@v9.9.9/x.go": "package changed\n"})
+	if err := verify(); err != nil {
+		t.Fatal("unrelated module changed the snapshot", err)
+	}
+	writeFixture(t, cache, map[string]string{"example.com/!dep@v1.2.3/dep.go": "package changed\n"})
+	if err := verify(); err == nil {
+		t.Fatal("changed dependency accepted")
+	}
+	writeFixture(t, base, map[string]string{moduleDepsDir + "/legacy.go": "package legacy\n"})
+	source.Digest, err = snapshotDigestLimited(base, moduleMaxFiles, moduleMaxBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mount, modules, err := verifyWorkerSource(context.Background(), source, base, cache, moduleMaxFiles, moduleMaxBytes)
+	if err != nil || mount != "/workspace/"+moduleDepsDir || !digestPattern.MatchString(modules) {
+		t.Fatalf("legacy workspace rejected: %q %q %v", mount, modules, err)
 	}
 }
 
@@ -160,7 +180,7 @@ func TestModuleSnapshotRejectsCacheSymlinksAndHostileGoSum(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := materializeProjectTestSource(context.Background(), repo, moduleTestPackage, t.TempDir(), list); err == nil {
-		t.Fatal("symlink inside the module cache was copied")
+		t.Fatal("symlink inside the module cache was accepted")
 	}
 	for _, sum := range []string{"../../etc v1.0.0 h1:x=\n", "example.com/dep ../v1 h1:x=\n", "example.com/dep v1.0.0\n", "/abs v1.0.0 h1:x=\n"} {
 		base := t.TempDir()
@@ -188,8 +208,8 @@ func TestModuleProfileRunsWholeModuleOfflineWithDiskScratch(t *testing.T) {
 			t.Fatal("module profile accepted foreign command", cmd)
 		}
 	}
-	args := strings.Join(workerArgs("p", spec), " ")
-	for _, want := range []string{"--ro-bind-fd 3 /workspace", "--bind-fd 4 /scratch", "GOMODCACHE /workspace/.gomodcache", "GOCACHE /scratch/go-cache", "TMPDIR /scratch", "GOPROXY off", "GOMAXPROCS 2", "--unshare-all", "--cap-drop ALL", "-- /bin/sh -ec " + moduleTestCommand[2]} {
+	args := strings.Join(workerArgs(guestModuleCache, spec), " ")
+	for _, want := range []string{"--ro-bind-fd 3 /workspace", "--bind-fd 4 /scratch", "GOMODCACHE /go-mod", "--ro-bind " + ModuleCacheMountPath + " /go-mod", "GOCACHE /scratch/go-cache", "TMPDIR /scratch", "GOPROXY off", "GOMAXPROCS 2", "--unshare-all", "--cap-drop ALL", "-- /bin/sh -ec " + moduleTestCommand[2]} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("module sandbox missing %q in %s", want, args)
 		}

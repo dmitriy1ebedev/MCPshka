@@ -14,8 +14,17 @@ import (
 )
 
 func runDistributed(ctx context.Context, mode, commit string) ([]byte, int, error) {
+	if mode == "cancel" { // a commit nobody waits for: its site runs and refs go
+		done, err := gitprovider.CancelCommit(ctx, Root, commit)
+		b, _ := json.Marshal(map[string]any{"state": "CANCELLED", "cancelled": done})
+		if err != nil {
+			b, _ = json.Marshal(map[string]any{"state": "PARTIAL", "cancelled": done, "detail": err.Error()})
+			return b, 1, nil
+		}
+		return b, 0, nil
+	}
 	if mode != "plan" && mode != "publish" && mode != "status" {
-		return nil, 2, errors.New("distributed mode must be plan, publish or status")
+		return nil, 2, errors.New("distributed mode must be plan, publish, status or cancel")
 	}
 	var p distributedci.Plan
 	var s *opencore.CISnapshot
@@ -37,7 +46,7 @@ func runDistributed(ctx context.Context, mode, commit string) ([]byte, int, erro
 		b, e := json.Marshal(p)
 		return b, 0, e
 	}
-	providers := append(gitprovider.PublicCIProviders(Root, p, s), pullProvider(ctx, p, mode == "publish"))
+	providers := gitprovider.PublicCIProviders(Root, p, s)
 	r := distributedci.Drive(ctx, p, providers, time.Now(), mode == "publish")
 	observeModule(ctx, &r)
 	if e := distributedci.SaveMetrics(r); e != nil {
@@ -54,9 +63,13 @@ func runDistributed(ctx context.Context, mode, commit string) ([]byte, int, erro
 func distributedStatus(r distributedci.Report) map[string]any {
 	rows := make([]map[string]any, 0, len(r.Shards))
 	for _, o := range r.Shards {
-		rows = append(rows, map[string]any{"shard": o.Shard, "provider": o.Provider, "state": o.State, "seconds": o.Seconds, "run_id": o.RunID, "failed_packages": o.FailedPackages})
+		rows = append(rows, map[string]any{"shard": o.Shard, "provider": o.Provider, "state": o.State, "seconds": o.Seconds, "run_id": o.RunID, "run_slug": o.RunSlug, "job_id": o.JobID, "failed_packages": o.FailedPackages})
 	}
-	return map[string]any{"schema": r.Schema, "state": r.State, "commit": r.Plan.Commit, "source_tree": r.Plan.Tree, "export_digest": r.Plan.Digest, "snapshot": r.Plan.Snapshot, "plan_hash": r.Plan.Hash(), "shards": rows, "table": r.Table(), "trust": "UNTRUSTED", "unavailable": r.Unavailable, "code": r.Code, "next_safe_action": r.NextSafeAction}
+	out := map[string]any{"schema": r.Schema, "state": r.State, "commit": r.Plan.Commit, "source_tree": r.Plan.Tree, "export_digest": r.Plan.Digest, "snapshot": r.Plan.Snapshot, "plan_hash": r.Plan.Hash(), "shards": rows, "table": r.Table(), "trust": "UNTRUSTED", "unavailable": r.Unavailable, "code": r.Code, "next_safe_action": r.NextSafeAction}
+	if r.State == "FAILED" {
+		out["failure_excerpt"], out["detail"] = r.FailureExcerpt, r.Detail
+	}
+	return out
 }
 
 // RunProject uses the same shard planner and provider evidence for opt-in

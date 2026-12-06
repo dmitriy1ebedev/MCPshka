@@ -3,7 +3,8 @@ package capabilities
 // toolAliasesRU are the Russian words owners and chat agents use for the
 // everyday tools; categoryAliases covers the rest at a lower weight.
 var AliasesRU = map[string]string{
-	"lane": "роутер wifi лэйн устройства движки dns режим сервиса",
+	"card_next": "готовь код на закрытие MCP-NNN наряд карточки",
+	"lane":      "роутер wifi лэйн устройства движки dns режим сервиса",
 
 	"executor_admin_stale_preview":   "executor stale orphan abandoned permit preview старые брошенные permit предпросмотр",
 	"executor_admin_stale_reconcile": "executor stale orphan abandoned permit reconcile закрыть брошенные permit сверка",
@@ -90,7 +91,6 @@ var AliasesRU = map[string]string{
 	"knowledge_write":          "запомнить записать заметку в базу знаний",
 	"memory_write":             "запиши в базу память решение урок напомни",
 	"memory_recall":            "вспомни как решали проверь память поищи в базе знаний мы уже находили решение как в прошлый раз",
-	"knowledge_read":           "прочитать заметку из базы знаний",
 	"mcpshka_guide":            "справка правила помощь как работать",
 	"tool_invoke":              "вызвать инструмент по имени нет в списке",
 	"code_run":                 "код скрипт цепочка вызовов code mode одним вызовом",
@@ -112,7 +112,6 @@ var AliasesRU = map[string]string{
 	"doc_inspect":              "документ таблица прочитать открыть посмотреть ods xlsx xls docx odt csv txt эксель ворд либреофис макросы формулы ячейки",
 	"doc_edit":                 "документ таблица изменить создать оформить форматировать макрос зашить формула ячейки диаграмма конвертировать pdf ods xlsx docx odt эксель ворд либреофис",
 	"doc_preview":              "документ таблица показать предпросмотр картинка как выглядит",
-	"storage_oauth_app_set":    "зарегистрировать oauth приложение облака client id secret",
 	"diag_wifi_scan":           "сканировать wifi эфир точки доступа обновить кэш bss для диаг",
 	"diag_compare":             "сравнить до после диаг проверить фикс",
 	"diag_investigation_start": "диагностика диаг расследование",

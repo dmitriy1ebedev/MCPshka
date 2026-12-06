@@ -21,6 +21,9 @@ type JobWaitResult struct {
 	Status map[string]any `json:"status"`
 	Stdout string         `json:"stdout,omitempty"`
 	Stderr string         `json:"stderr,omitempty"`
+	// Next is set while the job is not finished: an explicit instruction to
+	// keep waiting instead of ending the turn on a progress report.
+	Next string `json:"next,omitempty"`
 }
 
 // JobStatusView presents the public, compact job status while keeping verbose

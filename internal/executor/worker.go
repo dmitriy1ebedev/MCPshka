@@ -122,6 +122,10 @@ func (s RunSpec) validate() error {
 	return Hold(failure.PolicyDenied, "RUN_COMMAND_UNSUPPORTED", "executor.RunSpec.validate", "command outside sealed profile boundary", nil)
 }
 func readManifest(id string) (Manifest, error) {
+	return readSealedManifest(id, false)
+}
+
+func readSealedManifest(id string, historical bool) (Manifest, error) {
 	if os.Geteuid() != 0 || !idPattern.MatchString(id) {
 		return Manifest{}, Hold(failure.PolicyDenied, "MANIFEST_ACCESS_INVALID", "executor.readManifest", "manifest read requires root and valid permit identity", nil)
 	}
@@ -139,6 +143,10 @@ func readManifest(id string) (Manifest, error) {
 	if e != nil || len(b) > 65536 {
 		return Manifest{}, Hold(failure.EvidenceMissing, "MANIFEST_READ_FAILED", "executor.readManifest", "manifest unreadable or exceeds byte limit", e)
 	}
+	return decodeManifest(id, b, historical)
+}
+
+func decodeManifest(id string, b []byte, historical bool) (Manifest, error) {
 	var m Manifest
 	d := json.NewDecoder(strings.NewReader(string(b)))
 	d.DisallowUnknownFields()
@@ -157,7 +165,7 @@ func readManifest(id string) (Manifest, error) {
 	if m.Purpose == DistributedShardPurpose && !shardPackageValid(m.Source.Package) {
 		return Manifest{}, ErrHold
 	}
-	if m.Purpose == ModuleTestPurpose && m.Source.Package != moduleTestPackage && m.Source.Package != moduleAffectedPackage {
+	if m.Purpose == ModuleTestPurpose && m.Source.Package != moduleTestPackage && m.Source.Package != moduleAffectedPackage && m.Source.Package != moduleCardPackage {
 		return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_MODULE_PACKAGE_INVALID", "executor.readManifest", "manifest module package invalid", nil)
 	}
 	if m.Purpose == CIEvidencePurpose && !ciEvidencePackageValid(m.Source.Package) {
@@ -173,13 +181,14 @@ func readManifest(id string) (Manifest, error) {
 		if m.Purpose == DistributedShardPurpose && (s.Profile != ModuleTestProfile || !distributedShardCommandMatches(s.Command) || s.Command[5] != m.Source.Commit || m.Source.Package != "module:shard-"+s.Command[3]) {
 			return Manifest{}, ErrHold
 		}
-		if (m.Purpose == LocalReleasePurpose) != (s.Profile == LocalReleaseProfile) || (m.Purpose == LocalReleasePurpose && !localReleaseCommandMatches(s.Command)) {
+		legacy := historical && (m.Purpose == LocalReleasePurpose && historicalReleaseCommandMatches(s.Command) || m.Purpose == ModuleTestPurpose && s.Profile == ModuleTestProfile && m.Source != nil && m.Source.Package == moduleTestPackage && len(s.Env) == 0 && strings.Contains("|go test -p 1 -count=1 ./...|go test -p 1 -count=1 -timeout=45m ./...|", "|"+strings.Join(s.Command, " ")+"|")) // MCP-319: pre-gate module runs, observation only
+		if (m.Purpose == LocalReleasePurpose) != (s.Profile == LocalReleaseProfile) || (m.Purpose == LocalReleasePurpose && !legacy && !localReleaseCommandMatches(s.Command)) {
 			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_RELEASE_RUN_INVALID", "executor.readManifest", "release run does not match purpose", nil)
 		}
 		if m.Purpose == "project-test-v1" && (s.Profile != "project-test-v1" || strings.Join(s.Command, " ") != "go test -p 1 ./"+m.Source.Package) {
 			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_TEST_RUN_INVALID", "executor.readManifest", "test run does not match sealed source", nil)
 		}
-		if m.Purpose == ModuleTestPurpose && !moduleGateRun(m, s) {
+		if m.Purpose == ModuleTestPurpose && !legacy && !moduleGateRun(m, s) {
 			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_MODULE_RUN_INVALID", "executor.readManifest", "module run does not match sealed purpose", nil)
 		}
 		if m.Purpose == CIEvidencePurpose && (s.Profile != CIEvidenceProfile || !ciEvidenceCommandMatches(s.Command)) {
@@ -196,6 +205,10 @@ func readManifest(id string) (Manifest, error) {
 		}
 		if !idPattern.MatchString(id) {
 			return Manifest{}, Hold(failure.FencedUnknown, "MANIFEST_RUN_INVALID", "executor.readManifest", "manifest run identity or specification invalid", nil)
+		}
+		// Check the remaining fields without altering the observed manifest.
+		if legacy {
+			s.Command = map[string][]string{LocalReleasePurpose: localReleaseCommand, ModuleTestPurpose: moduleTestCommand}[m.Purpose]
 		}
 		if err := s.validate(); err != nil {
 			return Manifest{}, err
@@ -215,8 +228,17 @@ const suiteRecordMargin = 20 * time.Second
 // state; /etc/alternatives is bound read-only so their symlinks resolve.
 const sandboxPath = "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/go/bin"
 
-func workerArgs(_ string, s RunSpec) []string {
-	args := []string{"--unshare-all", "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache", "--ro-bind-try", "/etc/alternatives", "/etc/alternatives", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run", "--bind-fd", "3", "/workspace", "--chdir", "/workspace", "--setenv", "PATH", sandboxPath, "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C", "--setenv", "GOMAXPROCS", "1", "--setenv", "GOTOOLCHAIN", "local", "--setenv", "GOWORK", "off", "--setenv", "GOPROXY", "off", "--setenv", "GOCACHE", "/tmp/go-cache", "--setenv", "GOMODCACHE", "/tmp/go-mod", "--"}
+func workerArgs(sealedCache string, s RunSpec) []string {
+	args := []string{"--unshare-all", "--cap-drop", "ALL", "--die-with-parent", "--new-session", "--clearenv", "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/sbin", "/sbin", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache", "--ro-bind-try", "/etc/alternatives", "/etc/alternatives", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run", "--bind-fd", "3", "/workspace", "--chdir", "/workspace", "--setenv", "PATH", sandboxPath, "--setenv", "HOME", "/tmp", "--setenv", "LANG", "C", "--setenv", "GOMAXPROCS", "1", "--setenv", "GOTOOLCHAIN", "local", "--setenv", "GOWORK", "off", "--setenv", "GOPROXY", "off", "--setenv", "GOCACHE", "/tmp/go-cache", "--setenv", "GOMODCACHE"}
+	switch {
+	case sealedCache == "/workspace/"+moduleDepsDir:
+		args = append(args, sealedCache)
+	case sealedCache == guestModuleCache:
+		args = append(args, guestModuleCache, "--ro-bind", ModuleCacheMountPath, guestModuleCache)
+	default:
+		args = append(args, "/tmp/go-mod")
+	}
+	args = append(args, "--")
 	if s.Profile == "recipe-test-v1" {
 		return recipeWorkerArgs(args, s)
 	}
@@ -271,10 +293,6 @@ func recipeWorkerArgs(base []string, s RunSpec) []string {
 			args = append(args, base[i], "/scratch/go-cache")
 			i++
 			continue
-		case "GOMODCACHE":
-			args = append(args, base[i], "/workspace/"+moduleDepsDir)
-			i++
-			continue
 		case "--":
 			continue
 		}
@@ -320,10 +338,6 @@ func moduleWorkerArgs(base []string, s RunSpec) []string {
 			continue
 		case "GOCACHE":
 			args = append(args, base[i], "/scratch/go-cache")
-			i++
-			continue
-		case "GOMODCACHE":
-			args = append(args, base[i], "/workspace/"+moduleDepsDir)
 			i++
 			continue
 		case "--":
@@ -487,10 +501,11 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 	}); e != nil {
 		return e
 	}
+	var sealedCache, moduleDigest string
 	if m.Source != nil {
-		digest, e := snapshotDigestLimited(path, maxFiles, maxBytes)
-		if e != nil || digest != m.Source.Digest {
-			return Hold(failure.FencedUnknown, "WORKER_DIGEST_MISMATCH", "executor.Worker.workspace", "workspace digest changed or unverified", e)
+		sealedCache, moduleDigest, e = verifyWorkerSource(ctx, m.Source, path, ModuleCacheMountPath, maxFiles, maxBytes)
+		if e != nil {
+			return Hold(failure.FencedUnknown, "WORKER_DIGEST_MISMATCH", "executor.Worker.workspace", "workspace or module cache changed or unverified", e)
 		}
 	}
 	// Keep launch admission locked through registration and child start. A
@@ -572,7 +587,7 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 		if s.State != "ACTIVE" {
 			return Hold(failure.FencedUnknown, "WORKER_PERMIT_NOT_ACTIVE", "executor.Worker.start", "worker launch requires ACTIVE permit", nil)
 		}
-		cmd = exec.CommandContext(childCtx, "/usr/bin/bwrap", workerArgs(permitID, spec)...)
+		cmd = exec.CommandContext(childCtx, "/usr/bin/bwrap", workerArgs(sealedCache, spec)...)
 		cmd.Dir = "/"
 		cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
 		cmd.ExtraFiles = []*os.File{workspace}
@@ -609,7 +624,7 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 		heavy = nil
 	}
 	if m.Purpose == LocalReleasePurpose && waitErr == nil {
-		waitErr = sealLocalRelease(m, ScratchMountPath, filepath.Join(AuthorityRoot, "release-artifacts", permitID))
+		waitErr = collectLocalRelease(m, ScratchMountPath, filepath.Join(AuthorityRoot, "release-artifacts", permitID), moduleDigest, 994)
 	}
 	if spec.Stage == "package" && waitErr == nil {
 		waitErr = sealPipelineArtifacts(spec.Artifacts, ScratchMountPath, filepath.Join(AuthorityRoot, "pipeline-artifacts", permitID), 994)
@@ -647,11 +662,20 @@ func Worker(ctx context.Context, permitID, launchID string) (retErr error) {
 
 // OpenPermit reads only root-owned immutable authority; it never issues a permit.
 func OpenPermit(id string) (*Controller, Manifest, error) {
+	return openPermit(id, false)
+}
+
+// ObservePermit admits historical manifests for read-only inspection.
+func ObservePermit(id string) (*Controller, Manifest, error) {
+	return openPermit(id, true)
+}
+
+func openPermit(id string, historical bool) (*Controller, Manifest, error) {
 	c, e := OpenAuthority()
 	if e != nil {
 		return nil, Manifest{}, e
 	}
-	m, e := readManifest(id)
+	m, e := readSealedManifest(id, historical)
 	if e != nil {
 		return nil, Manifest{}, e
 	}

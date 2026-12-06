@@ -8,13 +8,17 @@ import (
 	"mcpshka/internal/dockersmoke"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/homeguard"
+	"mcpshka/internal/hostboot"
 	"mcpshka/internal/hostcleanup"
 	"mcpshka/internal/projectrelease"
 	"mcpshka/internal/rootbroker"
+	"mcpshka/internal/rootbroker/codexdaemon"
 	"mcpshka/internal/rootbroker/diagtraffic"
 	"mcpshka/internal/selfprof"
 	"mcpshka/internal/statebackup"
+	"mcpshka/internal/storagefabric"
 	"mcpshka/internal/unitbus"
+	native "mcpshka/packaging/native"
 	"net"
 	"os"
 	"os/signal"
@@ -28,6 +32,7 @@ import (
 )
 
 func main() {
+	rootbroker.ReleaseGate = native.ReleaseGate
 	if len(os.Args) < 2 {
 		usage()
 		os.Exit(2)
@@ -73,7 +78,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "storage-request":
-		raw, err := rootbroker.RunStorageRequest(os.Stdin)
+		raw, err := storagefabric.RunRequest(os.Stdin)
 		if err != nil {
 			// The broker relays this one line (stderr goes nowhere); it is
 			// our own error text, never rclone output or credentials.
@@ -82,7 +87,17 @@ func main() {
 		}
 		os.Stdout.Write(raw)
 	case "storage-job":
-		if len(os.Args) != 3 || rootbroker.RunStorageJob(os.Args[2]) != nil {
+		if len(os.Args) != 3 || storagefabric.RunJob(os.Args[2]) != nil {
+			os.Exit(1)
+		}
+	case "codex-bridge":
+		if os.Geteuid() != 0 {
+			os.Exit(2)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 28*time.Second)
+		ok := codexdaemon.Bridge(ctx, os.Args[2:], os.Stdin, os.Stdout)
+		cancel()
+		if !ok {
 			os.Exit(1)
 		}
 	case "codex-session-worker":
@@ -117,12 +132,16 @@ func main() {
 		}
 		os.Stdout.Write(raw)
 	case "release-cleanup-worker":
-		if os.Geteuid() != 0 || len(os.Args) != 4 || (os.Args[2] != "apply" && os.Args[2] != "dry-run") {
+		if os.Geteuid() != 0 || (len(os.Args) < 3 || len(os.Args) > 4) || (os.Args[2] != "apply" && os.Args[2] != "dry-run") {
 			os.Exit(2)
 		}
-		keep, err := strconv.Atoi(os.Args[3])
-		if err != nil {
-			os.Exit(2)
+		var keep int
+		if len(os.Args) == 4 {
+			n, err := strconv.Atoi(os.Args[3])
+			if err != nil || n < 1 || n > 100 {
+				os.Exit(2)
+			}
+			keep = n
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 		defer cancel()
@@ -130,12 +149,23 @@ func main() {
 		state := "SUCCEEDED"
 		if err != nil {
 			state = "HELD"
+		} else if plan.State == "PARTIAL" {
+			state = plan.State
 		}
 		report := map[string]any{"state": state, "dry_run": plan.DryRun,
-			"current": plan.Current, "rollback": plan.Rollback, "keep": keep,
+			"current": plan.Current, "rollback": plan.Rollback, "keep": plan.KeepVersions, "remaining": plan.Remaining,
 			"deleted": plan.Deleted, "deleted_bytes": plan.DeletedBytes,
 			"would_delete": plan.WouldDelete, "would_delete_bytes": plan.WouldDeleteBytes,
 			"skipped": plan.Skipped}
+		if plan.DryRun {
+			legacy := []executor.ReleaseCleanupItem{}
+			for _, item := range plan.Items {
+				if strings.HasSuffix(item.Path, "/go-mod") || strings.HasSuffix(item.Path, "/gomod-lane") {
+					legacy = append(legacy, item)
+				}
+			}
+			report["legacy_go_caches"] = legacy
+		}
 		json.NewEncoder(os.Stderr).Encode(report)
 		json.NewEncoder(os.Stdout).Encode(report)
 		if err != nil {
@@ -166,6 +196,13 @@ func main() {
 			fmt.Fprintln(os.Stderr, "docker smoke worker:", err)
 			os.Exit(1)
 		}
+	case "systemd-recovery-worker":
+		raw, err := hostboot.Worker(context.Background(), os.Args[2:])
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		os.Stdout.Write(raw)
 	case "integration-admin-worker":
 		raw, err := rootbroker.RunIntegrationAdminWorker(os.Args[2:])
 		if err != nil {

@@ -7,8 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"mcpshka/internal/failure"
-	"mcpshka/internal/snapshotfiles"
 	"os"
 	"os/exec"
 	"os/user"
@@ -19,16 +17,14 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/failure"
+	"mcpshka/internal/permitrecord"
+	"mcpshka/internal/releaseprep"
+	"mcpshka/internal/snapshotfiles"
 )
 
-type SourceSnapshot struct {
-	Repo          string `json:"repo"`
-	Commit        string `json:"commit"`
-	Package       string `json:"package"`
-	Digest        string `json:"digest"`
-	Tree          string `json:"tree,omitempty"`
-	ReleaseDigest string `json:"release_digest,omitempty"`
-}
+type SourceSnapshot = permitrecord.SourceSnapshot
 
 var commitPattern = regexp.MustCompile("^[0-9a-f]{40}$")
 var packageSnapshotPattern = regexp.MustCompile("^internal/[a-z][a-z0-9]*$")
@@ -184,7 +180,7 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 		if moduleSnapshot(pkg) {
 			allowed = moduleTestPath(name)
 			if pkg == localReleasePackage {
-				allowed = releaseSourcePath(name)
+				allowed = releaseprep.ReleaseSourcePath(name)
 			}
 		}
 		if pkg == treeTestPackage {
@@ -285,19 +281,19 @@ func materializeProjectTestSource(ctx context.Context, repo, pkg, base string, l
 	if !mod || !source || (pkg == recipeTestPackage && (!makefile || !schema)) {
 		return "", Hold(failure.EvidenceMissing, "SOURCE_FILES_MISSING", "snapshot.materializeProjectTest", "required module or source files missing", nil)
 	}
-	if withModuleDeps {
-		if e := copyModuleDeps(ctx, root, moduleCacheSource); e != nil {
-			return "", e
-		}
-		if e := sealModuleDeps(root); e != nil {
-			return "", e
-		}
-	}
 	maxFiles, maxBytes := snapshotLimits(pkg)
 	if pkg == treeTestPackage && withModuleDeps {
 		maxFiles, maxBytes = moduleMaxFiles, moduleMaxBytes
 	}
-	return snapshotDigestLimited(base, maxFiles, maxBytes)
+	digest, err := snapshotDigestLimited(base, maxFiles, maxBytes)
+	if err != nil || !withModuleDeps {
+		return digest, err
+	}
+	modules, err := cachedModuleDigest(ctx, root, moduleCacheSource)
+	if err != nil {
+		return "", err
+	}
+	return sourceWithModules(digest, modules), nil
 }
 
 // Root-only committed-source bootstrap. No repository mutation or project lease transfer.
@@ -422,16 +418,18 @@ func prepareSealedTestWith(ctx context.Context, bootstrapID, repo, commit, pkg, 
 		return Manifest{}, Hold(failure.PolicyDenied, "SEALED_RUN_INVALID", "snapshot.prepareSealedTestWith", "prepare: sealed run specification invalid", nil)
 	}
 	m := Manifest{Purpose: purpose, Pin: p, Source: &SourceSnapshot{Repo: repo, Commit: commit, Package: pkg, Digest: digest}, Runs: map[string]RunSpec{launch: spec}}
-	if purpose == LocalReleasePurpose {
+	if purpose == LocalReleasePurpose || purpose == ModuleTestPurpose || purpose == CIEvidencePurpose {
 		tree, err := gitSnapshotRead(ctx, repo, "rev-parse", "--verify", commit+"^{tree}")
 		if err != nil || !commitPattern.MatchString(strings.TrimSpace(string(tree))) {
 			return Manifest{}, Hold(failure.EvidenceMissing, "RELEASE_TREE_UNAVAILABLE", "snapshot.prepareSealedTestWith", "prepare: release tree identity unavailable", nil)
 		}
-		sourceDigest, err := releaseSourceDigest(base)
+		m.Source.Tree = strings.TrimSpace(string(tree))
+	}
+	if purpose == LocalReleasePurpose {
+		sourceDigest, err := releaseprep.ReleaseSourceDigest(base, moduleDepsDir)
 		if err != nil {
 			return Manifest{}, err
 		}
-		m.Source.Tree = strings.TrimSpace(string(tree))
 		m.Source.ReleaseDigest = sourceDigest
 	}
 	if e = c.Create(p); e != nil {

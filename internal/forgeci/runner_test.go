@@ -2,6 +2,7 @@ package forgeci
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"mcpshka/internal/browser"
 	"mcpshka/internal/runnerhub"
@@ -75,5 +76,31 @@ func TestGigaIDEWakeUsesSavedProfileAndRefusesLogin(t *testing.T) {
 	})
 	if code != 2 {
 		t.Fatal("missing workspace accepted")
+	}
+}
+
+func TestWakeReportCarriesBoundedProbeDetail(t *testing.T) {
+	out, code, err := wakeReport("github", "refused", "CI_CAPACITY_UNAVAILABLE", "GitHub Actions\n disabled "+strings.Repeat("я", 300))
+	if err != nil || code == 0 {
+		t.Fatalf("code %d err %v", code, err)
+	}
+	var r map[string]string
+	if err := json.Unmarshal(out, &r); err != nil {
+		t.Fatal(err)
+	}
+	if r["reason"] != "CI_CAPACITY_UNAVAILABLE" || !strings.HasPrefix(r["detail"], "GitHub Actions disabled я") || len([]rune(r["detail"])) != 201 {
+		t.Fatalf("report %v", r)
+	}
+	if out, _, _ := wakeReport("github", "refused", "TOKEN_UNAVAILABLE"); strings.Contains(string(out), "detail") {
+		t.Fatalf("detail without a cause: %s", out)
+	}
+}
+
+func TestGigaIDEWakeNamesWhyTheSpaceStayedDown(t *testing.T) {
+	out, code, _ := wakeGigaIDE(context.Background(), "https://gigaide.example/workspace", func(context.Context, browser.Spec) browser.Result {
+		return browser.Result{State: "failed", FailureStage: "timeout", FinalURL: "https://ide.example/space/secret-id", Title: "Workspace is starting"}
+	})
+	if code == 0 || !strings.Contains(string(out), "stage=timeout host=ide.example title=Workspace is starting") || strings.Contains(string(out), "secret-id") {
+		t.Fatal(string(out), code)
 	}
 }

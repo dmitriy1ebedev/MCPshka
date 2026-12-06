@@ -58,13 +58,16 @@ const (
 )
 
 type StartOptions struct {
+	Principal          string // Verified MCP principal, never a tool argument.
 	InteractiveOwner   string // Internal authenticated principal, never supplied by exec_start.
 	InteractiveIdle    time.Duration
 	PTY                bool
+	LightTest          bool   // Internal: use the independent one-slot local test queue.
 	LowPriority        bool   // Internal: project test/build wrappers also run at low priority.
 	DisableLowPriority bool   // Internal escape hatch; never exposed by MCP inputs.
 	ReservedID         string // Internal managed workflow identity; never supplied by exec_start.
 	PrivateTemp        bool   // Internal: temporary files live within the durable job directory.
+	RequireExternal    bool   // Internal: a sealed workflow must never fall back to host execution.
 	OutputLimitBytes   int64
 	Timeout            time.Duration
 	Env                map[string]string
@@ -189,11 +192,14 @@ type Output struct {
 
 type Manager struct {
 	llmStarting         bool
+	codeRunning         int
 	heavyQueue          heavyqueue.Queue
+	lightQueue          heavyqueue.Queue
 	cacheMaintenance    bool
 	external            ExternalRuntime
 	mu                  sync.RWMutex
 	leaseGuard          func(string, string) error
+	principalHolder     func(path, principal, token string, readOnly bool, idle func(string) error) (string, error)
 	holderGuard         func(string, string) error
 	holderKeepalive     func(string, string) error
 	reapReferences      func() (map[string]bool, error)
@@ -245,6 +251,7 @@ func NewWithAudit(root string, p *policy.Policy, logger *audit.Logger) (*Manager
 		// Library managers stay within their own state root (including CI and
 		// sandbox fixtures). The daemon explicitly enables the shared host queue.
 		heavyQueue:          heavyqueue.Queue{Dir: filepath.Join(root, ".heavy-queue"), Poll: 5 * time.Second, Ready: func() (bool, string) { return true, "" }},
+		lightQueue:          heavyqueue.Queue{Dir: filepath.Join(root, ".light-queue"), Poll: time.Second, Ready: func() (bool, string) { return true, "" }},
 		jobs:                make(map[string]*Job),
 		root:                root,
 		policy:              p,

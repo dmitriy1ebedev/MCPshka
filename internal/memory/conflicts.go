@@ -56,6 +56,10 @@ func normalizeBody(body string) string {
 	return strings.TrimSpace(body)
 }
 
+func conflictKey(a, b string) [2]string {
+	return [2]string{min(a, b), max(a, b)}
+}
+
 func conflicts(recs []auditRec) []Conflict {
 	type topic struct {
 		rec   *auditRec
@@ -91,5 +95,5 @@ func conflicts(recs []auditRec) []Conflict {
 		}
 		return result[i].A < result[j].A
 	})
-	return result[:min(len(result), maxConflicts)]
+	return result
 }

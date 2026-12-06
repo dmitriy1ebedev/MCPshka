@@ -9,6 +9,8 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/mcphub"
 	"mcpshka/internal/tooldef"
+	"mcpshka/internal/tools/jobtools"
+	"mcpshka/internal/tools/toolgroup"
 )
 
 // pluginHub is the MCP hub of other servers (MCP-187); Run sets its Dir.
@@ -28,17 +30,8 @@ func invokerFor[In, Out any](wrapped func(context.Context, *mcp.CallToolRequest,
 	return toolInvoker(d.Invoker(d.Handler))
 }
 
-type ToolInvokeInput struct {
-	Name      string         `json:"name" jsonschema:"Exact MCPshka tool name, e.g. integration_publish_main (see capabilities_bootstrap / tool_resolve)."`
-	Arguments map[string]any `json:"arguments,omitempty" jsonschema:"Arguments exactly as the tool's own schema from tool_resolve, including its idempotency_key."`
-}
-
-type ToolInvokeResult struct {
-	IsError bool     `json:"-"`
-	Tool    string   `json:"tool"`
-	Output  any      `json:"output,omitempty"`
-	Content []string `json:"content,omitempty"`
-}
+type ToolInvokeInput = jobtools.ToolInvokeInput
+type ToolInvokeResult = jobtools.ToolInvokeResult
 
 // registerToolInvoke is registered outside addTool: a mutation wrapper around
 // the dispatcher would hold the admission gate and a receipt while the target
@@ -60,6 +53,9 @@ func registerToolInvoke(r *toolRegistry) {
 func (r *toolRegistry) invoke(ctx context.Context, in ToolInvokeInput) (ToolInvokeResult, error) {
 	if in.Name == "tool_invoke" {
 		return ToolInvokeResult{}, errors.New("tool_invoke cannot call itself")
+	}
+	if err := toolgroup.RetiredError(in.Name); err != nil {
+		return ToolInvokeResult{}, err
 	}
 	invoke := r.lookupTool(in.Name).invoke
 	if invoke == nil && strings.Contains(in.Name, ".") {

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"mcpshka/internal/failure"
 )
 
 const sample = `# Реестр
@@ -71,8 +73,8 @@ func TestLifecycleClosesOnlyByVerifiedAcceptance(t *testing.T) {
 	if _, err := s.Update(i.ID, Patch{Status: Closed}, "ai"); err == nil {
 		t.Fatal("closed without acceptance")
 	}
-	if _, err := s.Update(i.ID, Patch{Status: Fixed}, "ai"); err == nil {
-		t.Fatal("fixed without commit")
+	if _, err := s.Update(i.ID, Patch{Status: Fixed}, "ai"); !failure.IsNoEffect(err) {
+		t.Fatalf("missing fix commit must be a verified refusal: %v", err)
 	}
 	if _, err := s.Update(i.ID, Patch{Status: Rejected}, "ai"); err == nil {
 		t.Fatal("rejected without note")
@@ -83,8 +85,11 @@ func TestLifecycleClosesOnlyByVerifiedAcceptance(t *testing.T) {
 	if _, err := s.Update(i.ID, Patch{Status: Fixed, Commit: "abc1234", Release: "0.7.0"}, "ai"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.Accept(i.ID, "job:bad", "", "ai", func(Issue, string) error { return errors.New("job failed") }); err == nil {
-		t.Fatal("unverified evidence closed")
+	if _, err := s.Accept(i.ID, "job:bad", "", "ai", func(Issue, string) error { return errors.New("job failed") }); !failure.IsNoEffect(err) {
+		t.Fatalf("bad evidence must be a verified refusal: %v", err)
+	}
+	if after, err := s.Get(i.ID); err != nil || after.Status != Fixed || after.Acceptance != nil {
+		t.Fatalf("refusal changed the card: %+v %v", after, err)
 	}
 	got, err := s.Accept(i.ID, "job:ok", "регрессия", "owner", func(Issue, string) error { return nil })
 	if err != nil || got.Status != Closed || got.Acceptance == nil || got.Acceptance.By != "owner" {

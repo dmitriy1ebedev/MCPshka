@@ -36,3 +36,30 @@ func TestDispatchRunnerOnePostPerSite(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenCoreWakeOnlyDispatchesPublicWorkflow(t *testing.T) {
+	for site, path := range map[Site]string{
+		GitHub:      "/repos/dmitriy1ebedev/MCPshka/actions/workflows/open-core.yml/dispatches",
+		GitVerse:    "/repos/dmitriy_1ebedev/MCPshka/actions/workflows/open-core.yml/dispatches",
+		MosHub:      "/projects/lda6994%2Fmcpshka/pipeline",
+		SourceCraft: "/repos/lda6994/mcpshka/cicd/runs",
+	} {
+		calls := 0
+		c := testExtraForge(site, func(r *http.Request) string {
+			calls++
+			body, _ := io.ReadAll(r.Body)
+			if r.Method != "POST" || r.URL.EscapedPath() != path || strings.Contains(string(body), "token") || strings.Contains(string(body), "mcpshka-ci") {
+				t.Errorf("unexpected open-core wake: %s %s %s", r.Method, r.URL, body)
+			}
+			return "{}"
+		})
+		p := RunnerCIProvider(c, false)
+		if err := p.DispatchOpenCore(context.Background()); err != nil || calls != 1 {
+			t.Fatal(site, err, calls)
+		}
+		p = RunnerCIProvider(c, true)
+		if err := p.DispatchOpenCore(context.Background()); err == nil || calls != 1 {
+			t.Fatal(site, err, calls)
+		}
+	}
+}

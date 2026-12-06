@@ -82,3 +82,46 @@ func TestReplaceWithJournalAtomicAndImmutable(t *testing.T) {
 		t.Fatal("replayed transfer admitted", ok, err)
 	}
 }
+
+func TestReplaceWithJournalPinsConcurrentDeploymentUpdates(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "state.sqlite")
+	db, err := Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const lease = "leases/one"
+	const receipt = "lease-resumes/one"
+	const deployment = "deploys/one"
+	old, next, proof := []byte("prior lease"), []byte("successor lease"), []byte("resume proof")
+	for key, payload := range map[string][]byte{lease: old, deployment: []byte("terminal")} {
+		if err := db.Put(key, payload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pin, err := db.PinPrefix("deploys/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Put(deployment, []byte("running")); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.ReplaceWithJournalUnlessGate(lease, old, next, receipt, proof, "", pin); ok || err != nil {
+		t.Fatalf("changed deployment did not fence the rotation: %v, %v", ok, err)
+	}
+	if _, err := db.Get(receipt); !os.IsNotExist(err) {
+		t.Fatalf("refused rotation wrote its journal: %v", err)
+	}
+	if err := other.Put(deployment, []byte("terminal")); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Put("other/activity", []byte("unrelated")); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := db.ReplaceWithJournalUnlessGate(lease, old, next, receipt, proof, "", pin); !ok || err != nil {
+		t.Fatalf("unrelated state fenced the rotation: %v, %v", ok, err)
+	}
+}

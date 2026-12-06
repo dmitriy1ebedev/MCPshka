@@ -1,6 +1,7 @@
 package projectlease
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"os"
@@ -38,7 +39,7 @@ func (s *Service) AcquireManaged(path, executionID string, m *jobs.Manager) (Acq
 	var out AcquireResult
 	err = m.WithIdleProject(root, func() error {
 		var e error
-		out, e = s.acquire(root, "workflow:"+executionID, executionID, "workflow-"+executionID, nil)
+		out, e = s.acquire(root, "workflow:"+executionID, executionID, "workflow-"+executionID, "", nil)
 		return e
 	})
 	return out, err
@@ -56,6 +57,16 @@ func (s *Service) WithInteractiveHolders(paths []string, token string, effect fu
 	if token == "" || effect == nil || s.database == nil || s.stateErr != nil {
 		return errors.New("tracked interactive holder and SQLite authority required: HOLD")
 	}
+	return s.withInteractiveFences(paths, func(root string) error {
+		holder, err := s.ValidateHolder(root, token)
+		if err != nil {
+			return err
+		}
+		return holderReconcile(holder)
+	}, effect)
+}
+
+func (s *Service) withInteractiveFences(paths []string, admit func(string) error, effect func() error) error {
 	s.interactiveMu.Lock()
 	defer s.interactiveMu.Unlock()
 	roots := []string{}
@@ -80,12 +91,10 @@ func (s *Service) WithInteractiveHolders(paths []string, token string, effect fu
 		if err := s.writerAdmission(root); err != nil {
 			return err
 		}
-		holder, err := s.ValidateHolder(root, token)
-		if err != nil {
-			return err
-		}
-		if err := holderReconcile(holder); err != nil {
-			return err
+		if admit != nil {
+			if err := admit(root); err != nil {
+				return err
+			}
 		}
 	}
 	return effect()
@@ -109,10 +118,7 @@ func (s *Service) GuardHolder(path, token string) error {
 	if err != nil {
 		return err
 	}
-	if err := holderReconcile(holder); err != nil {
-		return err
-	}
-	return nil
+	return holderReconcile(holder)
 }
 
 // Guard applies at the shared native-job admission point. Reserved identities
@@ -360,7 +366,72 @@ func holderReconcile(h Status) error {
 
 // ReleaseIdle serializes holder cleanup with native job admission. Missing
 // deployment evidence or pending resources never authorize another writer.
+//
+// A holder whose own project job is still QUEUED/RUNNING used to get
+// OWNER_BUSY and had to poll release (P0-1, audit 03.12: 166 refusals, one
+// runner retried 54 times). Now the verified holder gets deferred=true: the
+// lease stays held — fencing is unchanged — and this daemon releases it with
+// the same idle check as soon as the named jobs end. Nothing to repeat.
 func (s *Service) ReleaseIdle(path, token string, m *jobs.Manager, deployments *deploy.Service) (out ReleaseResult, err error) {
+	out, err = s.releaseIdleOnce(path, token, m, deployments)
+	busy := failure.Details(err)
+	if busy == nil || busy.Class != failure.OwnerBusy || busy.Code != "PROJECT_BUSY" {
+		return out, err
+	}
+	root, rerr := s.releaseRoot(path)
+	if rerr != nil || s.verifyHolderToken(root, token) != nil {
+		return out, err // only the current holder may defer its release
+	}
+	waiting, _ := busy.NextSafeAction.Arguments["job_id"].(string)
+	if _, running := deferredReleases.LoadOrStore(root, true); !running {
+		go s.finishDeferredRelease(root, token, m, deployments)
+	}
+	return ReleaseResult{ProjectRoot: root, Deferred: true, WaitingFor: waiting,
+		Note: "lease stays held until project jobs end, then is released automatically; no further call is needed"}, nil
+}
+
+// deferredReleaseBudget bounds one deferred release: the heavy queue rarely
+// holds a job longer; past it the lease falls back to the stale-lease path.
+var (
+	deferredReleases     sync.Map
+	deferredReleaseTick  = 15 * time.Second
+	deferredReleaseLimit = 6 * time.Hour
+)
+
+func (s *Service) finishDeferredRelease(root, token string, m *jobs.Manager, deployments *deploy.Service) {
+	defer deferredReleases.Delete(root)
+	deadline := time.Now().Add(deferredReleaseLimit)
+	for time.Now().Before(deadline) {
+		time.Sleep(deferredReleaseTick)
+		if s.verifyHolderToken(root, token) != nil {
+			return // released, replaced or recovered meanwhile
+		}
+		_, err := s.releaseIdleOnce(root, token, m, deployments)
+		if d := failure.Details(err); err == nil || d == nil || d.Class != failure.OwnerBusy {
+			if logger := m.AuditLogger(); logger != nil {
+				result := "released (deferred)"
+				if err != nil {
+					result = "deferred release stopped: " + err.Error()
+				}
+				_ = logger.Log(audit.Event{Type: "project_lease_release", Workdir: root, Result: result})
+			}
+			return
+		}
+	}
+}
+
+func (s *Service) verifyHolderToken(root, token string) error {
+	r, err := s.readRecord(s.leasePath(root))
+	if err != nil {
+		return err
+	}
+	if token == "" || len(token) != len(r.Token) || subtle.ConstantTimeCompare([]byte(token), []byte(r.Token)) != 1 {
+		return errors.New("lease token does not match current holder")
+	}
+	return nil
+}
+
+func (s *Service) releaseIdleOnce(path, token string, m *jobs.Manager, deployments *deploy.Service) (out ReleaseResult, err error) {
 	if token == "" || m == nil || deployments == nil {
 		return out, failure.Rejected("LEASE_RELEASE_UNVERIFIED", "projectlease.ReleaseIdle", "current holder and idle-project authorities required; nothing released", nil)
 	}

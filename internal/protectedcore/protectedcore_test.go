@@ -96,7 +96,6 @@ func TestProtectedPathClassification(t *testing.T) {
 		"packaging/native/state-store.py",
 		"packaging/native/migrate-service-user.sh",
 		"packaging/native/migrate-auth-registry.py",
-		"packaging/native/codex-bridge.py",
 		"internal/rootbroker/diagtraffic/worker.go",
 		"internal/protectedcore/protectedcore.go",
 	} {

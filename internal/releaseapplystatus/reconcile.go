@@ -2,6 +2,7 @@ package releaseapplystatus
 
 import (
 	"encoding/json"
+
 	"mcpshka/internal/notify"
 	"mcpshka/internal/releasequeue"
 )
@@ -12,6 +13,8 @@ type Output struct {
 	Unit           string              `json:"unit"`
 	UnitState      string              `json:"unit_state" jsonschema:"systemd ActiveState/Result of the apply unit; inactive/unknown once collected."`
 	Installed      string              `json:"installed_version"`
+	RolledBackTo   string              `json:"rolled_back_to,omitempty"`
+	VersionSummary string              `json:"version_summary,omitempty"`
 	State          string              `json:"state" jsonschema:"INSTALLED, APPLYING, FAILED, HOLD or NOT_STARTED."`
 	Reason         string              `json:"reason,omitempty"`
 	LastPhase      string              `json:"last_phase,omitempty"`
@@ -25,7 +28,10 @@ type Output struct {
 }
 
 func Reconcile(out *Output, raw []byte, err error) {
+	out.RolledBackTo = ""
 	var root struct {
+		Version        string              `json:"version"`
+		RolledBackTo   string              `json:"rolled_back_to"`
 		State          string              `json:"state"`
 		Reason         string              `json:"reason"`
 		LastPhase      string              `json:"last_phase"`
@@ -48,6 +54,12 @@ func Reconcile(out *Output, raw []byte, err error) {
 			out.State = "APPLYING"
 		case "ROLLED_BACK":
 			out.State, out.Reason = "FAILED", root.Error
+			if root.Version == out.Version && root.RolledBackTo != "" && root.RolledBackTo == out.Installed {
+				out.RolledBackTo = root.RolledBackTo
+				if out.Reason == "" {
+					out.Reason = "rollback verified"
+				}
+			}
 		case "NOT_STARTED":
 			if out.Installed == out.Version {
 				out.State, out.Reason = "HOLD", "installed version has no root apply evidence"

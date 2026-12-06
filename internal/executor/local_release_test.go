@@ -18,8 +18,8 @@ func TestLocalReleaseProfileFixedOfflinePair(t *testing.T) {
 	if err := s.validate(); err != nil {
 		t.Fatal("fixed paired build rejected", err)
 	}
-	args := strings.Join(workerArgs("", s), " ")
-	for _, want := range []string{"--unshare-all", "--ro-bind-fd 3 /workspace", "GOPROXY off", "GOSUMDB off", "GOFLAGS -mod=readonly", "GOOS linux", "GOARCH arm64", "CGO_ENABLED 1", "GOMODCACHE /workspace/.gomodcache"} {
+	args := strings.Join(workerArgs(guestModuleCache, s), " ")
+	for _, want := range []string{"--unshare-all", "--ro-bind-fd 3 /workspace", "GOPROXY off", "GOSUMDB off", "GOFLAGS -mod=readonly", "GOOS linux", "GOARCH arm64", "CGO_ENABLED 1", "GOMODCACHE /go-mod", "--ro-bind " + ModuleCacheMountPath + " /go-mod"} {
 		if !strings.Contains(args, want) {
 			t.Fatalf("missing %s", want)
 		}
@@ -45,38 +45,36 @@ func TestLocalReleaseSourceDigestMatchesCloud(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	got, err := releaseSourceDigest(base)
+	got, err := releaseprep.ReleaseSourceDigest(base, moduleDepsDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Computed by packaging/cloud/source_digest.py for this committed fixture.
+	// Computed by ci-shard source-digest for this committed fixture.
 	const want = "085aa7f94a1ad31a32669aaae011c7425c4ad2245778764c22839a34f2bff2e5"
 	if got != want {
 		t.Fatalf("cloud source framing changed: %s", got)
 	}
 	os.WriteFile(filepath.Join(base, ".gomodcache/cache"), []byte("changed deps"), 0644)
-	again, err := releaseSourceDigest(base)
+	again, err := releaseprep.ReleaseSourceDigest(base, moduleDepsDir)
 	if err != nil || again != got {
 		t.Fatal("cache entered source digest", err)
 	}
 	os.Symlink("/etc/passwd", filepath.Join(base, "cmd/alias.go"))
-	if _, err := releaseSourceDigest(base); err == nil {
+	if _, err := releaseprep.ReleaseSourceDigest(base, moduleDepsDir); err == nil {
 		t.Fatal("symlink source accepted")
 	}
 }
 
 func TestLocalReleaseSealsBothImagesAndEnvironment(t *testing.T) {
-	workspace, scratch := t.TempDir(), t.TempDir()
-	os.Mkdir(filepath.Join(workspace, moduleDepsDir), 0755)
-	cache := filepath.Join(workspace, moduleDepsDir, "module.go")
-	os.WriteFile(cache, []byte("dependency"), 0644)
+	scratch := t.TempDir()
+	modules := strings.Repeat("1", 64)
 	for name, raw := range map[string]string{"controller": strings.Repeat("c", 100), "broker": strings.Repeat("b", 100), "toolchain.txt": "go version go1.26 linux/arm64\n"} {
 		os.WriteFile(filepath.Join(scratch, name), []byte(raw), 0600)
 	}
 	m := Manifest{Purpose: LocalReleasePurpose, Pin: Pin{PermitID: strings.Repeat("a", 32)}, Source: &SourceSnapshot{Commit: strings.Repeat("b", 40), Tree: strings.Repeat("c", 40), ReleaseDigest: strings.Repeat("d", 64)}}
 	collect := func() releaseprep.LocalReceipt {
 		dest := filepath.Join(t.TempDir(), "artifacts")
-		if err := collectLocalRelease(m, scratch, workspace, dest, uint32(os.Geteuid())); err != nil {
+		if err := collectLocalRelease(m, scratch, dest, modules, uint32(os.Geteuid())); err != nil {
 			t.Fatal(err)
 		}
 		raw, err := os.ReadFile(filepath.Join(dest, "receipt.json"))
@@ -99,7 +97,7 @@ func TestLocalReleaseSealsBothImagesAndEnvironment(t *testing.T) {
 	if first.BinarySHA == first.BrokerSHA || first.SourceDigest != m.Source.ReleaseDigest || first.BuildPermit != m.Pin.PermitID {
 		t.Fatal("pair/source not bound")
 	}
-	os.WriteFile(cache, []byte("changed dependency"), 0644)
+	modules = strings.Repeat("2", 64)
 	second := collect()
 	if first.BuildEnvDigest == second.BuildEnvDigest {
 		t.Fatal("module cache not bound")
@@ -110,7 +108,7 @@ func TestLocalReleaseSealsBothImagesAndEnvironment(t *testing.T) {
 	}
 	os.Remove(filepath.Join(scratch, "broker"))
 	os.Symlink(filepath.Join(scratch, "controller"), filepath.Join(scratch, "broker"))
-	if collectLocalRelease(m, scratch, workspace, filepath.Join(t.TempDir(), "bad"), uint32(os.Geteuid())) == nil {
+	if collectLocalRelease(m, scratch, filepath.Join(t.TempDir(), "bad"), modules, uint32(os.Geteuid())) == nil {
 		t.Fatal("symlink artifact accepted")
 	}
 }

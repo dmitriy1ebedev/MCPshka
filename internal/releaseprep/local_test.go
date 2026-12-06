@@ -16,6 +16,41 @@ import (
 	"mcpshka/internal/cievidence"
 )
 
+func TestAffectedReceiptRequiresCardAndBothSuites(t *testing.T) {
+	tree := strings.Repeat("b", 40)
+	receipt := LocalReceipt{
+		Schema: LocalSchema, Provider: "h96-local", Repository: "dmitriy1ebedev/mcpshka", Kind: "card", Card: "MCP-293",
+		StoreID: strings.Repeat("d", 32), CardVersion: "0.20.1", Tree: tree,
+		SourceSHA: strings.Repeat("a", 40), HeadSHA: strings.Repeat("a", 40), SourceDigest: strings.Repeat("c", 64),
+		BuildPermit: strings.Repeat("e", 32), BuildEnvDigest: strings.Repeat("f", 64), BinarySHA: strings.Repeat("1", 64), BrokerSHA: strings.Repeat("2", 64),
+		TestEvidence: TestEvidence{Kind: "affected", ID: strings.Repeat("3", 32), Tree: tree, Conclusion: "success"},
+	}
+	for _, tc := range []struct {
+		name, kind, version string
+		suites              map[string]string
+		want                bool
+	}{
+		{"card", "card", "0.20.1", map[string]string{"affected": "success", "archlint": "success"}, true},
+		{"train", "train", "0.20.1", map[string]string{"affected": "success", "archlint": "success"}, false},
+		{"no kind", "", "0.20.1", map[string]string{"affected": "success", "archlint": "success"}, false},
+		{"train version", "card", "0.20.0", map[string]string{"affected": "success", "archlint": "success"}, false},
+		{"missing archlint", "card", "0.20.1", map[string]string{"affected": "success"}, false},
+		{"failed affected tests", "card", "0.20.1", map[string]string{"affected": "failure", "archlint": "success"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			receipt.Kind, receipt.CardVersion, receipt.TestEvidence.Suites = tc.kind, tc.version, tc.suites
+			raw, err := json.Marshal(receipt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = ParseLocalReceipt(raw)
+			if (err == nil) != tc.want {
+				t.Fatalf("receipt accepted=%t, want %t", err == nil, tc.want)
+			}
+		})
+	}
+}
+
 func TestLocalReceiptStrict(t *testing.T) {
 	raw := []byte(`{"schema":"mcpshka.operator-verified-local/v1","provider":"h96-local","repository":"dmitriy1ebedev/mcpshka","source_sha":"` + strings.Repeat("a", 40) + `","head_sha":"` + strings.Repeat("a", 40) + `","tree":"` + strings.Repeat("b", 40) + `","source_digest":"` + strings.Repeat("c", 64) + `","build_permit":"` + strings.Repeat("d", 32) + `","build_env_digest":"` + strings.Repeat("e", 64) + `","binary_sha256":"` + strings.Repeat("f", 64) + `","broker_binary_sha256":"` + strings.Repeat("1", 64) + `","test_evidence":{"kind":"module","id":"` + strings.Repeat("2", 32) + `","tree":"` + strings.Repeat("b", 40) + `","conclusion":"success","suites":{"module":"success"}}}`)
 	if _, err := ParseLocalReceipt(raw); err != nil {

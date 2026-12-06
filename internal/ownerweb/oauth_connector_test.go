@@ -38,7 +38,7 @@ func oauthFixture(t *testing.T) (*OAuthServer, *http.ServeMux, *[]string, *strin
 	var seen string
 	mcp := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id, _ := authn.IdentityFromContext(r.Context())
-		seen = id.ID + "/" + id.Source
+		seen = id.ID + "/" + id.Source + "/" + id.OAuthClientID
 		if r.Host != "localhost" {
 			seen += " host " + r.Host
 		}
@@ -139,7 +139,7 @@ func TestOAuthTokenReachesMCPAsOwner(t *testing.T) {
 	r.Header.Set("Authorization", "Bearer "+tok.Access)
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, r)
-	if *seen != "owner/oauth" {
+	if *seen != "owner/oauth/"+c.ID {
 		t.Fatal("MCP identity", *seen, rec.Code)
 	}
 	r = httptest.NewRequest("POST", "https://other.example/mcp", nil)

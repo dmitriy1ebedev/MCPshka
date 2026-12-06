@@ -59,7 +59,7 @@ var allowedSystemdProperties = map[string]bool{
 	"Id": true, "Requires": true, "Wants": true, "After": true, "Before": true,
 	"LoadState": true, "ActiveState": true, "SubState": true, "UnitFileState": true,
 	"MainPID": true, "NRestarts": true, "ExecMainStatus": true, "ExecMainCode": true,
-	"Result": true, "StatusText": true,
+	"Result": true, "StatusText": true, "InvocationID": true,
 	"RequiredBy": true, "BoundBy": true, "ConsistsOf": true,
 }
 

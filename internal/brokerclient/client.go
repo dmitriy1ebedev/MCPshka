@@ -32,7 +32,7 @@ func Enabled() bool {
 
 func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 	switch family {
-	case "lane", "process-signal", "storage", "health", "systemctl", "journalctl", "docker", "docker-terminal", "systemd-run", "diag-traffic", "state-backup", "codex", "rescue", "rootledger-reap", "executor", "release-probe", "release-apply-status", "root-task", "passkey", "admin-session", "historical-fence", "wifi-scan", "diag-observer", "docker-smoke", "approved-task", "ha-config", "smb-share-status", "agent-login", "executor-self-heal", "containers", "cleanup":
+	case "host-boot", "lane", "process-signal", "storage", "health", "systemctl", "journalctl", "docker", "docker-terminal", "systemd-run", "diag-traffic", "state-backup", "codex", "rescue", "rootledger-reap", "executor", "release-probe", "release-apply-status", "root-task", "passkey", "admin-session", "historical-fence", "wifi-scan", "diag-observer", "docker-smoke", "approved-task", "ha-config", "smb-share-status", "agent-login", "executor-self-heal", "containers", "cleanup":
 	default:
 		return nil, errors.New("unsupported privileged broker family")
 	}
@@ -131,6 +131,9 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 		return out, errors.New("privileged broker client output exceeded limit")
 	}
 	if !resp.OK {
+		if resp.Refusal != nil && resp.Refusal.NoEffect && resp.Refusal.Code != "" && resp.Refusal.Code == resp.Code {
+			return out, resp.Refusal
+		}
 		msg := strings.TrimSpace(resp.Error)
 		if msg == "" {
 			msg = "privileged broker request failed"
@@ -138,6 +141,10 @@ func Run(ctx context.Context, family string, args ...string) ([]byte, error) {
 		if resp.Code == "broker_busy_before_dispatch" {
 			slow = true
 			return nil, failure.NewHold(failure.OwnerBusy, "BROKER_BUSY", "brokerclient.admission", "broker rejected the request before dispatch", ErrBusy)
+		}
+		switch resp.Code {
+		case brokerwire.SystemdStartTimeout, brokerwire.SystemdResultUnverified:
+			return out, failure.NewHold(failure.FencedUnknown, resp.Code, "brokerclient.launch", msg, nil)
 		}
 		return out, errors.New(msg)
 	}

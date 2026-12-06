@@ -26,7 +26,11 @@ type registrySnapshot struct {
 func (r *toolRegistry) lookupTool(name string) registryTool {
 	r.catalogMu.RLock()
 	defer r.catalogMu.RUnlock()
-	return registryTool{r.catalog[name], r.tools[name], r.readers[name], r.inputs[name], r.invokers[name]}
+	t := r.catalog[name]
+	if t == nil {
+		t = r.groupChildren[name]
+	}
+	return registryTool{t, r.tools[name], r.readers[name], r.inputs[name], r.invokers[name]}
 }
 
 func (r *toolRegistry) contractsLocked() map[string]mutationContract {

@@ -11,7 +11,6 @@ import (
 func TestNativeReliabilityMatrix(t *testing.T) {
 	for _, suite := range []struct{ test, source string }{
 		{"test_coordinated_upgrade.py", "coordinated-upgrade.py"},
-		{"test_codex_session_client.py", "../../internal/rootbroker/codex_session_client.py"},
 	} {
 		t.Run(suite.test, func(t *testing.T) {
 			for _, file := range []string{suite.test, suite.source} {

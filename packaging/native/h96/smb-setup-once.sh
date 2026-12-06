@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 # One-time SMB file share setup for H96 Max X3 (Debian, Samba).
 set -Eeuo pipefail
+# R10: box addresses from the site overlay, never in the core tree.
+for f in /etc/mcpshka/site.d/*.env; do if [[ -r $f ]]; then . "$f"; fi; done
+LAN_IP=${MCPSHKA_SITE_LAN_IP:?set in /etc/mcpshka/site.d}
+TS_IP=${MCPSHKA_SITE_TAILSCALE_IP:?set in /etc/mcpshka/site.d}
+LAN_CIDR=${MCPSHKA_SITE_LAN_CIDR:-${LAN_IP%.*}.0/24}
 umask 077
 
 if (( EUID != 0 )); then
@@ -41,7 +46,7 @@ if [[ ! -e /etc/samba/smb.conf ]]; then
     disable netbios = yes
     interfaces = lo eth0 tailscale0
     bind interfaces only = yes
-    hosts allow = 127.0.0.1 192.168.0.0/24 100.64.0.0/10
+    hosts allow = 127.0.0.1 ${LAN_CIDR} 100.64.0.0/10
     hosts deny = ALL
 
 [Files]
@@ -77,8 +82,8 @@ systemctl enable --now smbd.service
 systemctl restart smbd.service
 systemctl is-active --quiet smbd.service || { echo 'smbd is not active'; exit 4; }
 printf '\nSMB installation completed.\n'
-printf 'LAN:       smb://192.168.77.10/Files\n'
-printf 'Tailscale: smb://100.77.0.10/Files\n'
+printf "LAN:       smb://${LAN_IP}/Files\n"
+printf "Tailscale: smb://${TS_IP}/Files\n"
 printf 'User:      smbfiles\n'
 printf 'Service:   %s\n' "$(systemctl is-active smbd.service)"
 ss -ltn '( sport = :445 )' || true

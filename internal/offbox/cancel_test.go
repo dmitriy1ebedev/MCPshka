@@ -39,7 +39,7 @@ func TestCancelLeasedRunnerJobStopsRunner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := d.Hub.Poll(rid, map[string]string{"go": "1"}, 0); err != nil || got == nil {
+	if got, err := d.Hub.Poll(rid, map[string]string{"go": "1", "sqlite3": "3.46.1+fts5"}, 0); err != nil || got == nil {
 		t.Fatal("poll", err)
 	}
 	if _, err := (View{Hub: d.Hub}).Cancel(j.ID); err != nil {

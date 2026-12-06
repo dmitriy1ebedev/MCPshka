@@ -4,14 +4,12 @@ import (
 	"context"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/controlplane"
-	"mcpshka/internal/idempotency"
 	"mcpshka/internal/protectedcore"
 	"mcpshka/internal/systeminfo"
 	"mcpshka/internal/tooldef"
 )
 
 func RegisterSystem(add func(tooldef.Def), d Deps) {
-	idempotencyStore := d.Store
 	controlService := d.Control
 	closed := false
 
@@ -51,15 +49,6 @@ func RegisterSystem(add func(tooldef.Def), d Deps) {
 			Staged: in.Staged, RollbackSeconds: in.RollbackSeconds,
 			NewPath: in.NewPath, DisableOldPath: in.DisableOldPath, Effective: in.Effective,
 		})
-		return nil, out, err
-	}))
-
-	add(tooldef.New(&mcp.Tool{
-		Name:        "idempotency_status",
-		Description: "Inspect durable PENDING, COMPLETED or FAILED state for a retry key. PENDING after an interrupted request is UNKNOWN outcome and must be reconciled rather than blindly replayed.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in IdempotencyStatusInput) (*mcp.CallToolResult, idempotency.Status, error) {
-		out, err := idempotencyStore.Lookup(in.Key)
 		return nil, out, err
 	}))
 }

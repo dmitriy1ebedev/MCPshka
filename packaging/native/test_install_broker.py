@@ -21,7 +21,7 @@ class InstallerInputTests(unittest.TestCase):
         self.assertIn('"$BROKER_TARGET" call systemctl show', self.script)
         self.assertNotIn('runuser -u "$MCPSHKA_USER"', self.script)
         self.assertIn('other PIDs are denied', self.script)
-        for name in ("release-probe.py", "state-store.py", "codex-bridge.py", "rescue.py"):
+        for name in ("release-probe.py", "state-store.py", "rescue.py"):
             self.assertIn(name, self.script.split("RELEASE_INPUTS\n", 1)[0])
 
     def test_rescue_helper_is_preflighted_and_installed_without_enabling_timer(self):

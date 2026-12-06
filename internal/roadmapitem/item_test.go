@@ -1,11 +1,16 @@
 package roadmapitem
 
 import (
+	"encoding/base64"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"mcpshka/internal/failure"
+	"mcpshka/internal/filesystem"
+	"mcpshka/internal/policy"
 )
 
 // The shape of Lane's roadmap on 11.11.2026: an older numbered section with
@@ -103,6 +108,30 @@ func TestCloseFileKeepsModeAndRefusesNothing(t *testing.T) {
 	}
 }
 
+func TestRoadmapWriteEditAddAndClose(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "ROADMAP.md")
+	fs := filesystem.New(&policy.Policy{AllowedWorkdirs: []string{root}})
+	initial := "# ROADMAP\n\n## P0 — Foundation\n\n- [ ] P0.1 first. Exit: proof\n"
+	write, err := fs.AtomicWrite(path, base64.StdEncoding.EncodeToString([]byte(initial)), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = fs.Patch(path, "P0.1 first. Exit: proof", "P0.1 edited. Exit: proof\n- [ ] P0.2 added. Exit: proof", write.NewSHA256, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := CloseInput{Items: []string{"P0.1", "P0.2"}, Note: "accepted"}
+	out, err := CloseAccepted(in, path, nil, func(string) string { return "" }, func(string) (string, error) { return "", nil })
+	if err != nil || len(out.Closed) != 2 {
+		t.Fatalf("close: %+v %v", out, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(data), "- [x] P0.1 edited.") || !strings.Contains(string(data), "- [x] P0.2 added.") {
+		t.Fatalf("roadmap: %s (%v)", data, err)
+	}
+}
+
 func TestCloseAcceptedRefusesUnacceptedItemsWithoutEffect(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "ROADMAP.md")
 	if err := os.WriteFile(p, []byte(lane), 0o600); err != nil {
@@ -120,6 +149,10 @@ func TestCloseAcceptedRefusesUnacceptedItemsWithoutEffect(t *testing.T) {
 	_, err := CloseAccepted(in, p, nil, gate, commit)
 	if raw, _ := os.ReadFile(p); err == nil || !strings.Contains(err.Error(), "GO1") || string(raw) != lane || commits != 0 {
 		t.Fatalf("one unaccepted item must refuse the whole batch: %v", err)
+	}
+	detail := failure.Details(err)
+	if detail == nil || detail.NextSafeAction.Tool != "phase_gate" || detail.NextSafeAction.Arguments["phase"] != "GO1" {
+		t.Fatalf("refusal must point to the missing gate: %v", err)
 	}
 	if _, err := CloseAccepted(in, p, errors.New("stale"), func(string) string { return "" }, commit); err == nil || commits != 0 {
 		t.Fatal("no lease, no close")
@@ -195,5 +228,15 @@ func TestMixedRoadmapStreamIDs(t *testing.T) {
 	_, closed, already, err := Close(raw, []string{"S5.FAST.7", "S5.FAST.8"}, "26.11.2026", "")
 	if err != nil || len(closed) != 1 || len(already) != 1 {
 		t.Fatalf("close = %v, already = %v, err = %v", closed, already, err)
+	}
+}
+
+func TestNextFileOnClosedRoadmapIsTerminal(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "ROADMAP.md")
+	if err := os.WriteFile(p, []byte("## P1 — Done\n\n- [x] P1.1 Готово. Exit: ok\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NextFile("/r", p, 0, ""); !errors.Is(err, ErrNoOpenItems) {
+		t.Fatalf("closed roadmap: %v", err)
 	}
 }

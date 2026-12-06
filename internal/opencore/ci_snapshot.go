@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+
+	"mcpshka/internal/ciscratch"
 )
 
 // CISnapshot keeps public Git objects isolated from the canonical repository.
@@ -19,6 +21,7 @@ type CISnapshot struct {
 	Dir, Tree    string
 	gitDir       string
 	scratch      string
+	lock         *os.File
 	verifiedTree string
 }
 
@@ -26,11 +29,16 @@ func StageCI(ctx context.Context, repo, commit string, rules []Rule) (*CISnapsho
 	// The process temp dir: a sealed test sandbox has no writable /var/tmp
 	// (26.11 release test failed on a hard-coded path).
 	scratchRoot := os.TempDir()
+	// 30.11: the root preparation unit's private /tmp sits on a 1.9 GB tmpfs;
+	// it names a disk scratch instead.
+	if s := os.Getenv("MCPSHKA_SCRATCH"); filepath.IsAbs(s) {
+		scratchRoot = s
+	}
 	var fs syscall.Statfs_t
 	if syscall.Statfs(scratchRoot, &fs) != nil || fs.Bavail*uint64(fs.Bsize) < max(uint64(3<<30), fs.Blocks*uint64(fs.Bsize)/10)+(128<<20) {
 		return nil, errors.New("open core scratch disk reserve unavailable")
 	}
-	scratch, err := os.MkdirTemp(scratchRoot, "mcpshka-open-ci-")
+	scratch, err := os.MkdirTemp(scratchRoot, ciscratch.Prefix)
 	if err != nil {
 		return nil, err
 	}
@@ -42,36 +50,30 @@ func StageCI(ctx context.Context, repo, commit string, rules []Rule) (*CISnapsho
 			s.Close()
 		}
 	}()
+	if scratchRoot == ciscratch.Root {
+		s.lock, err = ciscratch.Lock(scratch, syscall.LOCK_SH)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if !sha40.MatchString(commit) {
 		return nil, ErrBlocked
 	}
-	// Existing owner identifiers are sanitized by Export. A new occurrence
-	// in the candidate's patch must be reviewed before it can be published.
+	// Audit added lines even in paths the public export policy excludes.
+	// Export separately audits every file in the resulting public tree.
 	diff, err := gitOut(ctx, repo, "diff-tree", "--root", "--no-commit-id", "-m", "--first-parent", "--no-ext-diff", "--no-textconv", "-r", "-p", "-U0", commit)
 	if err != nil {
 		return nil, ErrBlocked
 	}
-	inHunk := false
-	for _, line := range strings.Split(string(diff), "\n") {
-		switch {
-		case strings.HasPrefix(line, "diff --git "):
-			inHunk = false
-		case strings.HasPrefix(line, "@@ "):
-			inHunk = true
-		case inHunk && strings.HasPrefix(line, "+"):
-			if _, changed := apply([]byte(line[1:]), normalized); changed {
-				return nil, ErrBlocked
-			}
-			for _, finding := range scanLine(line[1:]) {
-				if finding.Kind == "secret" {
-					return nil, ErrBlocked
-				}
-			}
-		}
+	if err := newIdentifiers(string(diff), normalized); err != nil {
+		return nil, err
 	}
 	s.Manifest, err = Export(ctx, repo, commit, s.Dir, rules)
-	if err != nil || len(s.Manifest.Blocking) != 0 {
-		return nil, errors.New("HOLD: open core export audit failed")
+	if len(s.Manifest.Blocking) != 0 {
+		return nil, &BlockedError{Findings: s.Manifest.Blocking}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("HOLD: open core export audit failed: %w", err)
 	}
 	if _, err = gitOut(ctx, scratch, "init", "--bare", "--template=", s.gitDir); err != nil {
 		return nil, err
@@ -92,7 +94,12 @@ func StageCI(ctx context.Context, repo, commit string, rules []Rule) (*CISnapsho
 	return s, nil
 }
 
-func (s *CISnapshot) Close() { _ = os.RemoveAll(s.scratch) }
+func (s *CISnapshot) Close() {
+	_ = os.RemoveAll(s.scratch)
+	if s.lock != nil {
+		_ = s.lock.Close()
+	}
+}
 
 func (s *CISnapshot) verifyTree(ctx context.Context) error {
 	raw, err := gitOut(ctx, s.gitDir, "ls-tree", "-rz", s.Tree)
@@ -172,4 +179,46 @@ func (s *CISnapshot) AllowInventory() error {
 		}
 		return os.Chmod(path, mode)
 	})
+}
+
+// newIdentifiers refuses a patch that adds a secret or more owner identifier
+// occurrences to a file than it removes (a rewritten one-line snapshot keeps
+// its old, already sanitized identifiers). The error names file and kind.
+func newIdentifiers(diff string, rules []Rule) error {
+	type key struct{ file, rule string }
+	net := map[key]int{}
+	file, inHunk := "", false
+	for _, line := range strings.Split(diff, "\n") {
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			inHunk, file = false, line[strings.LastIndex(line, " b/")+3:]
+		case strings.HasPrefix(line, "@@ "):
+			inHunk = true
+		case inHunk && (strings.HasPrefix(line, "+") || strings.HasPrefix(line, "-")):
+			sign := 1
+			if line[0] == '-' {
+				sign = -1
+			}
+			low := strings.ToLower(line[1:])
+			for _, r := range rules {
+				if identifierIndex([]byte(low), []byte(strings.ToLower(r.From))) >= 0 {
+					n := max(1, strings.Count(low, strings.ToLower(r.From)))
+					net[key{file, r.From}] += sign * n
+				}
+			}
+			if sign > 0 {
+				for _, f := range scanLine(line[1:]) {
+					if f.Kind == "secret" {
+						return fmt.Errorf("%w: %s: secret %s", ErrBlocked, file, f.Excerpt)
+					}
+				}
+			}
+		}
+	}
+	for k, n := range net {
+		if n > 0 {
+			return fmt.Errorf("%w: %s: owner identifier %s (+%d)", ErrBlocked, k.file, mask(k.rule), n)
+		}
+	}
+	return nil
 }

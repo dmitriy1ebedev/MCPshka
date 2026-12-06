@@ -54,14 +54,16 @@ type token struct {
 
 // Runner is a registered worker. KeyHash never leaves the hub.
 type Runner struct {
-	ID       string            `json:"id"`
-	Name     string            `json:"name"`
-	KeyHash  string            `json:"key_hash,omitempty"`
-	Created  time.Time         `json:"created"`
-	LastSeen time.Time         `json:"last_seen"`
-	Caps     map[string]string `json:"caps,omitempty"`
-	Disabled bool              `json:"disabled,omitempty"`
-	Job      string            `json:"job,omitempty"`
+	IdleSince    time.Time         `json:"idle_since,omitempty"`
+	IdlePushSent bool              `json:"idle_push_sent,omitempty"`
+	ID           string            `json:"id"`
+	Name         string            `json:"name"`
+	KeyHash      string            `json:"key_hash,omitempty"`
+	Created      time.Time         `json:"created"`
+	LastSeen     time.Time         `json:"last_seen"`
+	Caps         map[string]string `json:"caps,omitempty"`
+	Disabled     bool              `json:"disabled,omitempty"`
+	Job          string            `json:"job,omitempty"`
 	// Site: an ephemeral runner a CI run or cloud IDE started on MCPshka's
 	// wake (github, gitverse, moshub, gigaide); dropped once it goes quiet.
 	Site string `json:"site,omitempty"`
@@ -97,11 +99,12 @@ type Job struct {
 }
 
 type state struct {
-	Version     int         `json:"version"`
-	CloudBudget CloudBudget `json:"cloud_budget"`
-	Tokens      []token     `json:"tokens,omitempty"`
-	Runners     []Runner    `json:"runners,omitempty"`
-	Jobs        []Job       `json:"jobs,omitempty"`
+	GigaOpenPushAt time.Time   `json:"giga_open_push_at,omitempty"`
+	Version        int         `json:"version"`
+	CloudBudget    CloudBudget `json:"cloud_budget"`
+	Tokens         []token     `json:"tokens,omitempty"`
+	Runners        []Runner    `json:"runners,omitempty"`
+	Jobs           []Job       `json:"jobs,omitempty"`
 }
 
 // Hub is the durable runner registry and job queue (one JSON file, 0600).
@@ -150,6 +153,13 @@ func (h *Hub) load() (state, error) {
 	if err := json.Unmarshal(raw, &s); err != nil {
 		return s, fmt.Errorf("runner state unreadable: %w", err)
 	}
+	// Jobs queued before SQLite became a default test requirement still need it.
+	for i := range s.Jobs {
+		j := &s.Jobs[i]
+		if (j.State == Queued || j.State == Leased) && j.Kind == "go-test" && !slices.Contains(strings.Fields(j.Needs), "sqlite3") {
+			j.Needs = strings.TrimSpace(j.Needs + " sqlite3")
+		}
+	}
 	return s, nil
 }
 
@@ -161,8 +171,20 @@ func (h *Hub) save(s state) error {
 	if err != nil {
 		return err
 	}
-	tmp := h.path() + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	// A unique temp file: a writer killed mid-save (29.11: a root process
+	// left a half-written runners.json.tmp) must not block every later save.
+	f, err := os.CreateTemp(h.Dir, "runners.json.*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
+	if _, err = f.Write(raw); err == nil {
+		err = f.Close()
+	} else {
+		f.Close()
+	}
+	if err != nil {
 		return err
 	}
 	keepOwner(tmp, h.Dir)
@@ -218,6 +240,8 @@ func (h *Hub) releaseRunner(s *state, id string) {
 	for i := range s.Runners {
 		if s.Runners[i].ID == id {
 			s.Runners[i].Job = ""
+			s.Runners[i].IdleSince = h.Now()
+			s.Runners[i].IdlePushSent = false
 		}
 	}
 }
@@ -428,6 +452,12 @@ func (h *Hub) Result(runnerID, jobID string, exit int, output, errText string) e
 		if exit != 0 || errText != "" {
 			j.State = Failed
 		}
+		// No exit code and no output: the runner could not even start the test
+		// (unpack, toolchain). That says nothing about the code, so H96 runs it
+		// like a test no runner took (29.11: GigaIDE failed every test).
+		if exit < 0 && output == "" && errText != "" {
+			j.State, j.Error = NoRunner, "runner could not start the test: "+j.Error+"; H96 runs it"
+		}
 		h.releaseRunner(s, runnerID)
 		_ = os.Remove(h.BundlePath(j.ID))
 		return nil
@@ -591,7 +621,7 @@ func (h *Hub) Fit(needs string) string {
 	var lack []string
 	live := 0
 	for _, r := range rs {
-		if r.Disabled || h.Now().Sub(r.LastSeen) > 2*time.Minute {
+		if !r.Live(h.Now()) {
 			continue
 		}
 		live++
@@ -599,8 +629,12 @@ func (h *Hub) Fit(needs string) string {
 			return ""
 		}
 		for _, n := range strings.Fields(needs) {
-			if r.Caps[n] == "" && !slices.Contains(lack, n) {
-				lack = append(lack, n)
+			label := n
+			if n == "sqlite3" {
+				label = "sqlite3 >= 3.46 with FTS5 and JSON"
+			}
+			if !needMet(n, r.Caps) && !slices.Contains(lack, label) {
+				lack = append(lack, label)
 			}
 		}
 	}

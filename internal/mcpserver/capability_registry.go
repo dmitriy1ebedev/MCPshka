@@ -13,6 +13,7 @@ import (
 	"mcpshka/internal/tools/hatools"
 	"mcpshka/internal/tools/opencoretools"
 	"mcpshka/internal/tools/pluginops"
+	"mcpshka/internal/tools/toolgroup"
 	"mcpshka/internal/tools/webosops"
 	"os"
 	"slices"
@@ -26,6 +27,7 @@ import (
 	"mcpshka/internal/catalogdigest"
 	"mcpshka/internal/tooldef"
 	"mcpshka/internal/tools/capabilities"
+	"mcpshka/internal/tools/jobtools"
 	"mcpshka/internal/toolstats"
 )
 
@@ -56,6 +58,7 @@ func captureCapabilityLocked[In, Out any](r *toolRegistry, t *mcp.Tool) {
 	tt := *t
 	tt.InputSchema = capabilitySchema[In](t.InputSchema, true)
 	tt.OutputSchema = capabilitySchema[Out](t.OutputSchema, false)
+	t.OutputSchema = tt.OutputSchema
 	r.catalog[t.Name] = &tt
 }
 
@@ -198,7 +201,7 @@ func registerCapabilityTools(r *toolRegistry, policy any) {
 	pluginops.Register(r.install, pluginops.Deps{Hub: pluginHub, RequireAdmin: requireActiveAdmin})
 	registerWebOSTest(r)
 	hatools.Register(r.install, requireActiveAdmin)
-	opencoretools.Register(r.install, r.store, requireActiveAdmin)
+	opencoretools.Register(r.install, r.store, requireActiveAdmin, uploadOwner, r.receipts.StartWithOptions, r.receipts.Get)
 	registerToolForge(r, defaultAuditPath())
 	registerAdminCoverage(r)
 	registerToolInvoke(r)
@@ -220,14 +223,19 @@ var changeGoal = capabilities.ChangeGoal
 var allReadOnly = capabilities.AllReadOnly
 
 func (r *toolRegistry) resolveCapabilities(ctx context.Context, in ToolResolveInput) (ToolResolveResult, error) {
+	if err := toolgroup.RetiredError(strings.TrimSpace(in.Goal)); err != nil {
+		return ToolResolveResult{}, err
+	}
 	return capabilities.Resolve(ctx, capabilities.Deps{
 		Snapshot: func() capabilities.Snapshot {
 			v := r.snapshotRegistry()
 			return capabilities.Snapshot{Catalog: v.catalog, ReadOnly: v.tools, Contracts: v.contracts, Names: v.names(), Revision: v.revision}
 		},
 		Revision: r.capabilityRevisionFor, Denial: r.capabilityDenial, Available: r.capabilityAvailable, Readiness: r.cachedReadiness,
-		Superseded:      func(name string) bool { _, ok := supersededTools[name]; return ok },
-		CategoryAliases: categoryAliases, History: func(name string) (int, int) { return toolHistory(name) }, InvokeHint: toolInvokeCompatHint,
+		ForScope: func(ctx context.Context, t *mcp.Tool) *mcp.Tool {
+			return toolgroup.ForScope(t, r.groupActions[t.Name], func(child *mcp.Tool) bool { return authorizeTool(ctx, child) == nil })
+		},
+		CategoryAliases: categoryAliases, History: func(name string) (int, int) { return toolHistory(name) }, InvokeHint: jobtools.InvokeCompatHint,
 	}, in)
 }
 

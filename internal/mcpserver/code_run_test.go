@@ -43,6 +43,41 @@ func TestCodeRunChainsReadOnlyCalls(t *testing.T) {
 	}
 }
 
+func TestCodeRunAdmitsOnlyReadOnlyGroupActions(t *testing.T) {
+	r := codeRegistry(t)
+	addTool(r, &mcp.Tool{Name: "approved_task_status", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(_ context.Context, _ *mcp.CallToolRequest, in echoIn) (*mcp.CallToolResult, echoOut, error) {
+		return nil, echoOut{Double: in.N * 2}, nil
+	})
+	type executeInput struct {
+		IdempotencyKey string `json:"idempotency_key,omitempty"`
+	}
+	addTool(r, &mcp.Tool{Name: "approved_task_execute"}, func(_ context.Context, _ *mcp.CallToolRequest, _ executeInput) (*mcp.CallToolResult, echoOut, error) {
+		t.Error("code_run dispatched a protected mutation")
+		return nil, echoOut{}, nil
+	})
+	r.registerToolGroups()
+
+	for _, script := range []string{
+		`return mcp.call("admin", {action: "status", n: 21}).double`,
+		`return mcp.all([["admin", {action: "status", n: 21}]])[0].value.double`,
+	} {
+		result, err := r.codeRun(context.Background(), CodeRunInput{Script: script})
+		if err != nil || result.Error != "" || result.Result != float64(42) {
+			t.Fatalf("%s: %+v, %v", script, result, err)
+		}
+	}
+	for _, script := range []string{
+		`mcp.call("admin", {action: "execute"})`,
+		`mcp.all([["admin", {action: "execute"}]])`,
+		`mcp.mutate("admin", {action: "execute", idempotency_key: "test"})`,
+	} {
+		result, err := r.codeRun(context.Background(), CodeRunInput{Script: script})
+		if err != nil || !strings.Contains(result.Error, "POLICY_DENIED") {
+			t.Fatalf("%s: %+v, %v", script, result, err)
+		}
+	}
+}
+
 func TestCodeRunRefusesAndLimits(t *testing.T) {
 	r := codeRegistry(t)
 	for script, want := range map[string]string{

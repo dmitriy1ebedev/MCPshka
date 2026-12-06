@@ -76,9 +76,9 @@ func registerLeaseTools(registry *toolRegistry, d *serverDeps) {
 		return nil, status, nil
 	})
 
-	addTool(registry, &mcp.Tool{Name: "project_lease_resume", Description: "Voluntary idle-worktree handoff using the current holder token. Rotates token/execution and generation atomically with an audit journal; preserves all files. Same key replays the same successor. Owner-family names grant no authority.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in projectlease.ResumeInput) (*mcp.CallToolResult, projectlease.AcquireResult, error) {
+	addTool(registry, &mcp.Tool{Name: "project_lease_resume", Description: "Rotate an idle project lease using the current token or, for the original authenticated MCP client, its active admin_session_id. Preserves files and fences the previous token. Retry with the same key.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in projectlease.ResumeInput) (*mcp.CallToolResult, projectlease.AcquireResult, error) {
 		in.IdempotencyKey = mutationReceiptKey(ctx, "project_lease_resume", in.IdempotencyKey, nil)
-		out, err := leases.Resume(in, manager, d.deploys, pipelines.Guard)
+		out, err := leases.Resume(ctx, in, manager, d.deploys, pipelines.Guard, requireActiveAdmin)
 		return nil, out, err
 	})
 
@@ -112,7 +112,7 @@ func registerLeaseTools(registry *toolRegistry, d *serverDeps) {
 
 	addTool(registry, &mcp.Tool{
 		Name:        "project_lease_release",
-		Description: "Release only the current holder's lease after native jobs/resources and deployment are verified idle. Active or UNKNOWN jobs keep ownership; wait on their original IDs.",
+		Description: "Release the current holder's lease once native jobs/resources and deployment are idle. While the holder's own project jobs are still queued or running the reply is deferred=true: the lease stays held and the server releases it when they end — do not repeat the call. UNKNOWN jobs keep ownership.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectLeaseReleaseInput) (*mcp.CallToolResult, projectlease.ReleaseResult, error) {
 		payload := struct {
@@ -123,7 +123,7 @@ func registerLeaseTools(registry *toolRegistry, d *serverDeps) {
 			return leases.ReleaseIdle(in.Path, in.Token, manager, d.deploys)
 		})
 		if logger := manager.AuditLogger(); logger != nil {
-			result := "released"
+			result := map[bool]string{false: "released", true: "deferred until " + out.WaitingFor + " ends"}[out.Deferred]
 			if err != nil {
 				result = err.Error()
 			}

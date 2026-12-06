@@ -25,7 +25,7 @@ type PrepareInput struct {
 }
 
 type IDInput struct {
-	ID             string `json:"id" jsonschema:"32-hex id from approved_task_prepare"`
+	ID             string `json:"id" jsonschema:"32-hex id from admin action=prepare"`
 	IdempotencyKey string `json:"idempotency_key,omitempty"`
 }
 
@@ -162,7 +162,7 @@ func view(ctx context.Context, t rootbroker.ApprovedResult) View {
 // Register installs approved_task_prepare, _execute and _status.
 // Owner names the caller for the admin session check.
 func Register(add func(tooldef.Def), owner func(context.Context) (string, error)) {
-	add(tooldef.New(&mcp.Tool{Name: "approved_task_prepare", Meta: mcp.Meta{"ui": map[string]any{"resourceUri": ReviewURI}}, Description: "Plan one root command for the owner's Face ID: absolute root-owned executable (SHA-256 pinned at prepare), argv without a shell, workdir, writable paths, network yes/no, /dev devices, timeout 10..1800 s; optional units (services it installs: read-only service_status afterwards), probe (http://<private-ip>:<port>/path checked from the host after the run) and reach (ip:port that must answer before the approval is spent). With admin_session_id a plan off the control path is covered by the live Face ID window and starts at once (covered_by_session); otherwise returns approval_url: give it to the owner (the page shows the generated command line). The server continues newly prepared tasks automatically after Face ID, once, in the same sandbox. Poll approved_task_status; no chat acknowledgement. Same key and plan replay the original task; expiry never renews new tasks automatically. A different plan under that key is HOLD. Legacy manual tasks retain their original contract.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in PrepareInput) (*mcp.CallToolResult, rootbroker.ApprovedResult, error) {
+	add(tooldef.New(&mcp.Tool{Name: "approved_task_prepare", Meta: mcp.Meta{"ui": map[string]any{"resourceUri": ReviewURI}}, Description: "Plan one root command for the owner's Face ID: absolute root-owned executable (SHA-256 pinned at prepare), argv without a shell, workdir, writable paths, network yes/no, /dev devices, timeout 10..1800 s; optional units (services it installs: read-only service_status afterwards), probe (http://<private-ip>:<port>/path checked from the host after the run) and reach (ip:port that must answer before the approval is spent). With admin_session_id a plan off the control path is covered by the live Face ID window and starts at once (covered_by_session); otherwise returns approval_url: give it to the owner (the page shows the generated command line). The server continues newly prepared tasks automatically after Face ID, once, in the same sandbox. Poll admin action=status; no chat acknowledgement. Same key and plan replay the original task; expiry never renews new tasks automatically. A different plan under that key is HOLD. Legacy manual tasks retain their original contract.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in PrepareInput) (*mcp.CallToolResult, rootbroker.ApprovedResult, error) {
 		if in.IdempotencyKey == "" {
 			return nil, rootbroker.ApprovedResult{}, errors.New("idempotency_key required")
 		}
@@ -192,14 +192,14 @@ func Register(add func(tooldef.Def), owner func(context.Context) (string, error)
 		}
 		return nil, covered, nil
 	}))
-	add(tooldef.New(&mcp.Tool{Name: "approved_task_execute", Description: "Run a prepared approved_task once, after the owner confirmed it with Face ID; refuses if the executable or plan changed. Returns RUNNING; poll approved_task_status for exit code and output.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in IDInput) (*mcp.CallToolResult, rootbroker.ApprovedResult, error) {
+	add(tooldef.New(&mcp.Tool{Name: "approved_task_execute", Description: "Run a prepared approved_task once, after the owner confirmed it with Face ID; refuses if the executable or plan changed. Returns RUNNING; poll admin action=status for exit code and output.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in IDInput) (*mcp.CallToolResult, rootbroker.ApprovedResult, error) {
 		cur, err := Call(ctx, "status", in.ID)
 		if err != nil {
 			return nil, cur, err
 		}
 		if cur.State == "AWAITING_FACE_ID" {
 			if err := reachPreflight(ctx, cur.Plan); err != nil {
-				return nil, cur, fmt.Errorf("HOLD preflight: %v; the approval was NOT spent: make the target reachable (e.g. turn the TV on), then call approved_task_execute again with the same id; if approval_state lapses, renew with approved_task_prepare and the same idempotency_key", err)
+				return nil, cur, fmt.Errorf("HOLD preflight: %v; the approval was NOT spent: make the target reachable (e.g. turn the TV on), then call admin action=execute again with the same id; if approval_state lapses, renew with admin action=prepare and the same idempotency_key", err)
 			}
 		}
 		out, err := Call(ctx, "execute", in.ID)

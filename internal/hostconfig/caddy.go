@@ -11,6 +11,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/site"
 )
 
 const (
@@ -92,9 +94,16 @@ func inspect(faceid, main string) (Report, error) {
 	sum := sha256.Sum256(raw)
 	report.SHA256, report.Size, report.ModifiedAt = hex.EncodeToString(sum[:]), info.Size(), info.ModTime().UTC()
 	var current *Site
+	// R10: the box names come from the site overlay, not the core tree.
+	fqdn, lan, bridge := site.FQDN(), site.Value(site.LANIP), site.Value(site.CaddyBridgeIP)
+	overlay := strings.NewReplacer(
+		"{$MCPSHKA_SITE_HOST:node}.{$MCPSHKA_SITE_TAILNET:example.test}", fqdn,
+		"{$MCPSHKA_SITE_LAN_IP:192.0.2.10}", lan,
+		"{$MCPSHKA_SITE_CADDY_BRIDGE_IP:172.17.0.1}", bridge,
+	)
 	for _, rawLine := range strings.Split(string(raw), "\n") {
-		line := strings.TrimSpace(rawLine)
-		if line == "}" && line == rawLine {
+		line := overlay.Replace(strings.TrimSpace(rawLine))
+		if rawLine == "}" {
 			current = nil
 			continue
 		}
@@ -103,8 +112,8 @@ func inspect(faceid, main string) (Report, error) {
 			report.Sites = append(report.Sites, Site{Name: "http://:8798"})
 			current = &report.Sites[len(report.Sites)-1]
 			continue
-		case "h96-host.example.ts.net {":
-			report.Sites = append(report.Sites, Site{Name: "h96-host.example.ts.net"})
+		case fqdn + " {":
+			report.Sites = append(report.Sites, Site{Name: fqdn})
 			current = &report.Sites[len(report.Sites)-1]
 			continue
 		}
@@ -117,7 +126,7 @@ func inspect(faceid, main string) (Report, error) {
 		}
 		switch {
 		case strings.HasPrefix(line, "bind "):
-			if value := strings.TrimPrefix(line, "bind "); value == "172.17.0.1" || value == "192.168.77.10" {
+			if value := strings.TrimPrefix(line, "bind "); value == bridge || value == lan {
 				current.Bind = value
 			} else {
 				current.Bind = "UNEXPECTED_REDACTED"
@@ -137,8 +146,8 @@ func inspect(faceid, main string) (Report, error) {
 				current.Upstream = "UNEXPECTED_REDACTED"
 			}
 		case strings.HasPrefix(line, "header_up Host "):
-			if strings.TrimPrefix(line, "header_up Host ") == "h96-host.example.ts.net" {
-				current.ForwardedHost = "h96-host.example.ts.net"
+			if strings.TrimPrefix(line, "header_up Host ") == fqdn {
+				current.ForwardedHost = fqdn
 			} else {
 				current.ForwardedHost = "UNEXPECTED_REDACTED"
 			}
@@ -169,7 +178,7 @@ func inspect(faceid, main string) (Report, error) {
 	if len(report.Sites) == 2 {
 		a, b := report.Sites[0], report.Sites[1]
 		report.RoutesMatch = len(a.AllowedPaths) > 0 && strings.Join(a.AllowedPaths, "|") == strings.Join(b.AllowedPaths, "|") && a.UnknownRoutes == 0 && b.UnknownRoutes == 0
-		report.LANConfigPresent = b.Name == "h96-host.example.ts.net" && b.Bind == "192.168.77.10" && b.Upstream == "127.0.0.1:8799" && b.ForwardedHost == b.Name && b.ForwardedProto == "https" && report.RoutesMatch
+		report.LANConfigPresent = b.Name == fqdn && b.Bind == lan && b.Upstream == "127.0.0.1:8799" && b.ForwardedHost == b.Name && b.ForwardedProto == "https" && report.RoutesMatch
 	}
 	if !report.LANConfigPresent {
 		report.Warnings = append(report.Warnings, "LAN Face ID/OAuth configuration is incomplete or changed; this is not an HTTPS reachability probe")

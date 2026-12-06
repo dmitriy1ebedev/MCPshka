@@ -1,29 +1,30 @@
 package rootbroker
 
-import (
-	"testing"
+import "testing"
 
-	"github.com/go-webauthn/webauthn/protocol"
-	"github.com/go-webauthn/webauthn/webauthn"
-)
-
-// A renewed admin challenge stays bound to its generation: after close or
-// revoke (generation bump) or while a session is active it never renews.
-func TestAdminRenewBoundToGeneration(t *testing.T) {
-	p := passkeySession{Generation: 17, Data: webauthn.SessionData{UserVerification: protocol.VerificationRequired}}
-	if err := adminRenewAllowed(p, AdminSession{Generation: 17, State: "not_found"}); err != nil {
-		t.Fatalf("same generation, nothing active: %v", err)
+// R3 30.11: «продли Face ID» needed close → prepare → begin; a renewal
+// challenge now binds to the exact active window it replaces.
+func TestRenewalChallengeBindsToActiveWindow(t *testing.T) {
+	active := AdminSession{ID: "a", Owner: "o", State: "active"}
+	closed := AdminSession{ID: "a", Owner: "o", State: "closed"}
+	expired := AdminSession{ID: "a", Owner: "o", State: "expired"}
+	cases := []struct {
+		name string
+		p    passkeySession
+		cur  AdminSession
+		want bool
+	}{
+		{"fresh needs no window", passkeySession{Owner: "o"}, closed, true},
+		{"fresh refused over active", passkeySession{Owner: "o"}, active, false},
+		{"renewal of this window", passkeySession{Owner: "o", Renews: "a"}, active, true},
+		{"renewal after explicit close", passkeySession{Owner: "o", Renews: "a"}, closed, false},
+		{"renewal across natural expiry", passkeySession{Owner: "o", Renews: "a"}, expired, true},
+		{"renewal of another window", passkeySession{Owner: "o", Renews: "b"}, active, false},
+		{"renewal by another owner", passkeySession{Owner: "x", Renews: "a"}, active, false},
 	}
-	for name, current := range map[string]AdminSession{
-		"superseded": {Generation: 18, State: "not_found"},
-		"active":     {Generation: 17, State: "active"},
-	} {
-		if err := adminRenewAllowed(p, current); err == nil {
-			t.Fatalf("%s challenge renewed", name)
+	for _, c := range cases {
+		if got := windowOpenFor(c.p, c.cur); got != c.want {
+			t.Errorf("%s: got %v", c.name, got)
 		}
-	}
-	p.Cancelled = true
-	if err := adminRenewAllowed(p, AdminSession{Generation: 17}); err == nil {
-		t.Fatal("cancelled challenge renewed")
 	}
 }

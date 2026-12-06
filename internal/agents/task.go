@@ -46,6 +46,7 @@ type Task struct {
 	NextAction string               `json:"next_action,omitempty"`
 	Journal    *Journal             `json:"journal,omitempty"`
 	Lease      *TaskLeaseCheckpoint `json:"lease,omitempty"`
+	TokenUsage *TokenUsage          `json:"token_usage,omitempty"`
 }
 
 // MarkInterrupted turns a task the host reboot killed into state
@@ -119,7 +120,8 @@ func ResumePrompt(prev Task, original, extra string) (string, error) {
 	}
 	fmt.Fprintf(&b, "Это продолжение задачи %s (%s, %s), %s (запуск %s). "+
 		"Сначала git status и git diff; продолжай сохранённую работу, не начинай заново и не откатывай сделанное. "+
-		"Проверь project_context, project_lease_status и jobs/deploy прошлого запуска. Чужой или неподтверждённый lease не обходи; восстановление только штатными инструментами и под Face ID, если требуется.\n\n",
+		"Проверь project_context, project_lease_status и jobs/deploy прошлого запуска. Чужой или неподтверждённый lease не обходи; восстановление только штатными инструментами и под Face ID, если требуется. "+
+		"Сохраняй законченные и проверенные части работы небольшими локальными коммитами.\n\n",
 		prev.ID, prev.Agent, prev.Path, reason, prev.StartedAt.Format(time.RFC3339))
 	if strings.TrimSpace(extra) != "" {
 		b.WriteString("Дополнение к задаче:\n" + extra + "\n\n")
@@ -241,6 +243,13 @@ func runTask(ctx context.Context, id, agent, path, resumeOf string, autoResume b
 		t.State, t.Error, t.FinishedAt = "failed", err.Error(), time.Now().UTC()
 		return t, saveTask(t)
 	}
+	// R6 (MCP-304): the ticket admits the start only. Holding it for the
+	// agent's whole life (up to 3 h of mostly remote thinking) made the
+	// owner's publish and tests — and the agent's own project_test jobs —
+	// wait behind it; the attempt unit runs in the heavy slice at low weight
+	// and its builds go through the queue as jobs.
+	_ = ticket.Close()
+	t.Queue = nil
 	t.Journal = &Journal{Purpose: purposeOf(string(prompt))}
 	t.Journal.HeadBefore, t.Journal.Branch = gitHead(ctx, path)
 	runCtx, stopRun := context.WithTimeout(ctx, 3*time.Hour)

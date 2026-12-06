@@ -23,10 +23,10 @@ func TestDeliveryRetryCancelAndUnknown(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	if err := ObserveChallenges(db, []Challenge{{"one", true, now}, {"two", true, now}}, now); err != nil {
+	if err := ObserveChallenges(db, []Challenge{{"one", true, now, time.Time{}}, {"two", true, now, time.Time{}}}, now); err != nil {
 		t.Fatal(err)
 	}
-	if err := ObserveChallenges(db, []Challenge{{"one", true, now}}, now); err != nil {
+	if err := ObserveChallenges(db, []Challenge{{"one", true, now, time.Time{}}}, now); err != nil {
 		t.Fatal(err)
 	}
 	items, err := Open(context.Background(), db)
@@ -40,7 +40,7 @@ func TestDeliveryRetryCancelAndUnknown(t *testing.T) {
 	if err := Deliver(context.Background(), db, "face-id/one", sender, now); err != nil || sender.calls != 1 {
 		t.Fatal(sender, err)
 	}
-	if err := ObserveChallenges(db, []Challenge{{"one", false, now}}, now); err != nil {
+	if err := ObserveChallenges(db, []Challenge{{"one", false, now, time.Time{}}}, now); err != nil {
 		t.Fatal(err)
 	}
 	if err := Deliver(context.Background(), db, "face-id/one", sender, now.Add(time.Hour)); err != nil || sender.calls != 1 {

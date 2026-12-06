@@ -206,18 +206,27 @@ func TestRecipeTimeoutBoundaries(t *testing.T) {
 	}
 }
 
-func TestRegisteredGoTreeSealsListedOfflineModules(t *testing.T) {
+func TestRegisteredGoTreeUsesReadOnlySharedModules(t *testing.T) {
 	depMod := "module example.com/dep\n"
 	fileHash := sha256.Sum256([]byte(depMod))
 	modHash := sha256.Sum256([]byte(fmt.Sprintf("%x  go.mod\n", fileHash)))
 	modSum := "h1:" + base64.StdEncoding.EncodeToString(modHash[:])
+	depGo := "package dep\n"
+	zipHash := sha256.Sum256([]byte(fmt.Sprintf("%x  example.com/dep@v1.0.0/dep.go\n%x  example.com/dep@v1.0.0/go.mod\n", sha256.Sum256([]byte(depGo)), fileHash)))
+	zipSum := "h1:" + base64.StdEncoding.EncodeToString(zipHash[:])
 	repo, commit := moduleFixtureRepo(t, map[string]string{
 		"go.mod":  "module example.test\n\ngo 1.21\n\nrequire example.com/dep v1.0.0\n",
-		"go.sum":  "example.com/dep v1.0.0 h1:abc=\nexample.com/dep v1.0.0/go.mod " + modSum + "\n",
-		"main.go": "package main\nfunc main(){}\n",
+		"go.sum":  "example.com/dep v1.0.0 " + zipSum + "\nexample.com/dep v1.0.0/go.mod " + modSum + "\n",
+		"main.go": "package main\nimport _ \"example.com/dep\"\nfunc main(){}\n",
 	})
 	cache := t.TempDir()
-	writeFixture(t, cache, map[string]string{"example.com/dep@v1.0.0/dep.go": "package dep\n", "cache/download/example.com/dep/@v/v1.0.0.mod": depMod, "cache/download/example.com/dep/@v/v1.0.0.info": `{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}`, "cache/download/example.com/dep/@v/v1.0.0.ziphash": "h1:abc=\n"})
+	writeFixture(t, cache, map[string]string{
+		"example.com/dep@v1.0.0/dep.go":                    depGo,
+		"example.com/dep@v1.0.0/go.mod":                    depMod,
+		"cache/download/example.com/dep/@v/v1.0.0.mod":     depMod,
+		"cache/download/example.com/dep/@v/v1.0.0.info":    `{"Version":"v1.0.0","Time":"2026-01-01T00:00:00Z"}`,
+		"cache/download/example.com/dep/@v/v1.0.0.ziphash": zipSum + "\n",
+	})
 	saved := moduleCacheSource
 	moduleCacheSource = cache
 	t.Cleanup(func() { moduleCacheSource = saved })
@@ -227,24 +236,104 @@ func TestRegisteredGoTreeSealsListedOfflineModules(t *testing.T) {
 	}
 	base := t.TempDir()
 	t.Cleanup(func() { unsealForCleanup(base) })
-	if _, err = materializeProjectTestSource(context.Background(), repo, treeTestPackage, base, list); err != nil {
+	digest, err := materializeProjectTestSource(context.Background(), repo, treeTestPackage, base, list)
+	if err != nil {
 		t.Fatal(err)
 	}
-	dep := filepath.Join(base, ".gomodcache/example.com/dep@v1.0.0/dep.go")
-	if info, err := os.Stat(dep); err != nil || info.Mode().Perm() != 0444 {
-		t.Fatal("dependency missing/unsealed", info, err)
+	if _, err := os.Stat(filepath.Join(base, moduleDepsDir)); !os.IsNotExist(err) {
+		t.Fatal("module cache copied into the workspace", err)
 	}
-	args := strings.Join(workerArgs("", RunSpec{Profile: "recipe-test-v1", Command: []string{"go", "test", "./..."}}), " ")
-	if !strings.Contains(args, "GOMODCACHE /workspace/.gomodcache") || !strings.Contains(args, "GOPROXY off") {
-		t.Fatal(args)
+	source := &SourceSnapshot{Package: treeTestPackage, Digest: digest}
+	mount, _, err := verifyWorkerSource(context.Background(), source, base, cache, moduleMaxFiles, moduleMaxBytes)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// Use Go itself to verify that the copied cache resolves the dependency
-	// with networking disabled, rather than only checking filenames.
-	cmd := exec.Command("go", "list", "-m", "all")
-	cmd.Dir = base
-	cmd.Env = append(os.Environ(), "GOMODCACHE="+filepath.Join(base, moduleDepsDir), "GOPROXY=off", "GOSUMDB=off", "GOWORK=off", "GOTOOLCHAIN=local", "GOFLAGS=-mod=readonly", "GOCACHE="+t.TempDir())
-	raw, err := cmd.CombinedOutput()
-	if err != nil || !strings.Contains(string(raw), "example.com/dep v1.0.0") {
-		t.Fatalf("offline Go resolution failed: %v %s", err, raw)
+	args := workerArgs(mount, RunSpec{Profile: "recipe-test-v1"})
+	argline := strings.Join(args, " ")
+	for _, want := range []string{"GOMODCACHE /go-mod", "--ro-bind " + ModuleCacheMountPath + " /go-mod", "GOPROXY off", "GOFLAGS -mod=readonly"} {
+		if !strings.Contains(argline, want) {
+			t.Fatalf("missing %q: %s", want, argline)
+		}
+	}
+	t.Run("offline_checksums", func(t *testing.T) {
+		probe := t.TempDir()
+		for _, name := range []string{"go.mod", "go.sum", "main.go"} {
+			data, err := os.ReadFile(filepath.Join(base, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeFixture(t, probe, map[string]string{name: string(data)})
+		}
+		resolve := func() (string, error) {
+			cmd := exec.Command("go", "list", "-deps", ".")
+			cmd.Dir = probe
+			cmd.Env = append(os.Environ(), "GOMODCACHE="+cache, "GOCACHE="+t.TempDir(),
+				"GOPROXY=off", "GOSUMDB=off", "GOWORK=off", "GOTOOLCHAIN=local", "GOFLAGS=-mod=readonly -buildvcs=false")
+			out, err := cmd.CombinedOutput()
+			return string(out), err
+		}
+		if out, err := resolve(); err != nil || !strings.Contains(out, "example.com/dep\n") {
+			t.Fatalf("offline module resolution: %v %s", err, out)
+		}
+		writeFixture(t, probe, map[string]string{"go.sum": "example.com/dep v1.0.0 " + modSum + "\nexample.com/dep v1.0.0/go.mod " + modSum + "\n"})
+		if out, err := resolve(); err == nil || !strings.Contains(out, "checksum mismatch") {
+			t.Fatalf("incorrect go.sum was accepted: %v %s", err, out)
+		}
+	})
+	t.Run("read_only_mount", func(t *testing.T) {
+		testSharedModuleMount(t, args, base, cache)
+	})
+}
+
+func testSharedModuleMount(t *testing.T, args []string, base, cache string) {
+	t.Helper()
+	bwrap, err := exec.LookPath("bwrap")
+	if err != nil {
+		t.Skip("bubblewrap unavailable for the mount probe")
+	}
+	scratchDir := t.TempDir()
+	for _, sub := range []string{"tmp", "go-cache"} {
+		if err := os.Mkdir(filepath.Join(scratchDir, sub), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	scratch, err := os.Open(scratchDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scratch.Close()
+	workspace, err := os.Open(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer workspace.Close()
+	for i, arg := range args {
+		if arg == ModuleCacheMountPath {
+			args[i] = cache
+		}
+	}
+	args = append(args, "/bin/sh", "-ec", `
+        grep -q 'package dep' "$GOMODCACHE/example.com/dep@v1.0.0/dep.go"
+        packages=$(go list -deps .)
+        echo "$packages" | grep -qx 'example.com/dep'
+        if touch "$GOMODCACHE/cannot-write" 2>/scratch/error; then exit 1; fi
+        grep -q 'Read-only file system' /scratch/error
+    `)
+	cmd := exec.Command(bwrap, args...)
+	cmd.ExtraFiles = []*os.File{workspace, scratch}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		s := string(out)
+		if strings.Contains(s, "No permissions to create a new namespace") ||
+			strings.Contains(s, "Creating new namespace failed: Operation not permitted") ||
+			strings.Contains(s, "Can't open source /usr: Function not implemented") ||
+			// CI runners keep Go outside the sandbox binds (/opt/hostedtoolcache).
+			strings.Contains(s, "go: not found") {
+			t.Skipf("test environment blocks bubblewrap setup: %s", s)
+		}
+		t.Fatalf("shared read-only cache probe: %v %s", err, s)
+	}
+	if _, err := os.Stat(filepath.Join(cache, "cannot-write")); !os.IsNotExist(err) {
+		t.Fatal("sandbox changed the host module cache", err)
 	}
 }

@@ -2,14 +2,14 @@
 # router-motd-refresh (MCP-173) — собирает сводку H96 в фоне и кладёт снимок,
 # который router-motd-login печатает при входе по SSH.
 # Подробная исходная сводка проходит очистку, затем compact AWK формирует
-# шесть мобильных строк шириной <=48 видимых колонок и объемом <=1000 байт.
+# мобильные строки шириной <=48 видимых колонок и объемом <=1000 байт.
 # ANSI SGR цвета задаются только рендерером, не приходят из входных данных.
 # Сбор ограничен по времени; не уложился или упал — в снимке одна строка об этом.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 DASH=${ROUTER_MOTD_DASHBOARD:-/usr/local/libexec/router-dashboard}
 SNAP=${ROUTER_MOTD_SNAPSHOT:-/run/router-motd/snapshot}
 RENDER=${ROUTER_MOTD_RENDER:-/usr/local/libexec/router-motd-compact.awk}
-LIMIT=${ROUTER_MOTD_TIMEOUT:-15}
+LIMIT=${ROUTER_MOTD_TIMEOUT:-25}   # CPUQuota=50% и nice 19: под нагрузкой 15 с не хватало (code 124)
 dir=${SNAP%/*}
 mkdir -p "$dir" 2>/dev/null || exit 0
 exec 9>"$dir/.lock" || exit 0
@@ -42,16 +42,25 @@ if (( rc == 0 )) && [[ -s $raw && -r $RENDER ]]; then
   if [[ ! $sp =~ ^[0-9]+$ ]]; then
     sp=$(LC_ALL=C awk '/^SwapTotal:/{t=$2}/^SwapFree:/{f=$2}END{if(t>0)printf "%d",(t-f)*100/t;else print 0}' /proc/meminfo 2>/dev/null)
   fi
+  rdc=$(timeout -k 1 2 "${ROUTER_MOTD_MCPSHKA:-/usr/local/bin/mcpshka}" rdc-brief 2>/dev/null) || rdc=
+  [[ $rdc =~ ^RDC\ сутки:\ [0-9]+\ \(start_process\ [0-9]+\)$ ]] || rdc=
   {
     printf '\n'
     LC_ALL=C awk -v color=1 -v swap_pct="$sp" -f "$RENDER" "$clean"
+    [[ -z $rdc ]] || printf '%s\n' "$rdc"
     printf '\n'
   } >"$tmp"
   {
     printf '\n'
     LC_ALL=C awk -v color=0 -v swap_pct="$sp" -f "$RENDER" "$clean"
+    [[ -z $rdc ]] || printf '%s\n' "$rdc"
     printf '\n'
   } >"$plain"
+  face_id=$(timeout -k 1 2 "${ROUTER_MOTD_MCPSHKA:-/usr/local/bin/mcpshka}" face-id-brief 2>/dev/null) || face_id=
+  if [[ $face_id == "Face ID: окно истекло" ]] && (( $(wc -c <"$tmp") + 40 <= 1000 && $(wc -c <"$plain") + 40 <= 1000 )); then
+    printf '%s\n' "$face_id" >>"$tmp"
+    printf '%s\n' "$face_id" >>"$plain"
+  fi
 elif [[ -s $SNAP && -n $(find "$SNAP" -newermt "-${ROUTER_MOTD_STALE_MIN:-20} minutes" 2>/dev/null) ]] \
     && ! grep -q 'data unavailable' "$SNAP" 2>/dev/null; then
   exit 0   # перегруз/таймаут: оставить последний хороший снимок, пока он свежий

@@ -13,15 +13,13 @@ import (
 	"syscall"
 	"time"
 
+	"mcpshka/internal/cardlane/candidate"
 	"mcpshka/internal/integrationqueue"
+	"mcpshka/internal/repopath"
 )
 
 // RepositoryIdentity pins the shared Git directory, not just one checkout.
-type RepositoryIdentity struct {
-	CommonDir string `json:"common_dir"`
-	Device    uint64 `json:"device"`
-	Inode     uint64 `json:"inode"`
-}
+type RepositoryIdentity = repopath.DirectoryIdentity
 
 // IntegrationReview is supplied exclusively by a root-authorized review
 // producer. Its digest identifies the reviewed evidence; it is never inferred
@@ -189,6 +187,15 @@ func (c *Controller) recordIntegrationApproval(ctx context.Context, m Manifest, 
 			return IntegrationApproval{}, ErrHold
 		}
 	}
+	if m.Purpose == ModuleTestPurpose && m.Source.Package == moduleCardPackage {
+		if filepath.Dir(repo.CommonDir) != ProtectedRepositoryRoot {
+			return IntegrationApproval{}, ErrHold
+		}
+		store := strings.TrimSuffix(filepath.Base(repo.CommonDir), ".git")
+		if err := c.recordCardReleaseProof(ctx, m, item, repo, store); err != nil {
+			return IntegrationApproval{}, err
+		}
+	}
 	a := IntegrationApproval{Version: 1, ID: integrationApprovalID(item), Request: item.Request, ExecutionID: item.ExecutionID, Repository: repo, TestPin: m.Pin, Source: *m.Source, LaunchID: s.Result.LaunchID, Identity: s.Result.Identity, Review: review, IssuedAt: time.Now().UTC()}
 	if a.Request.OwnedBranchID != "" {
 		if err := c.reserveOwnedBranchApproval(ctx, a.Request.OwnedBranchID, a.ID); err != nil {
@@ -260,6 +267,12 @@ func ApproveProtectedIntegration(ctx context.Context, testPermitID string, item 
 	m, err := readManifest(testPermitID)
 	if err != nil {
 		return IntegrationApproval{}, err
+	}
+	if storeID == cardcandidate.CardStoreAuto {
+		storeID, err = c.resolveCardStore(ctx, m, item)
+		if err != nil {
+			return IntegrationApproval{}, err
+		}
 	}
 	// Preserve validation of the source worktree; it is not the destination.
 	if _, err := integrationRepository(ctx, item.Request.Path); err != nil {

@@ -188,11 +188,11 @@ func (c *Client) WS(ctx context.Context, commands ...map[string]any) ([]json.Raw
 				continue
 			}
 			if !r.Success {
-				msg := "unknown error"
+				msg, code := "unknown error", ""
 				if r.Error != nil {
-					msg = r.Error.Code + ": " + r.Error.Message
+					code, msg = r.Error.Code, r.Error.Code+": "+r.Error.Message
 				}
-				return out, fmt.Errorf("home assistant %v: %s", cmd["type"], strings.TrimSpace(msg))
+				return out, &wsRejection{command: fmt.Sprint(cmd["type"]), code: code, message: strings.TrimSpace(msg)}
 			}
 			out[i] = r.Result
 			break
@@ -204,4 +204,10 @@ func (c *Client) WS(ctx context.Context, commands ...map[string]any) ([]json.Raw
 // REST performs an authenticated JSON request against the HA REST API.
 func (c *Client) REST(ctx context.Context, method, path string, body, out any) error {
 	return c.do(ctx, method, path, body, out)
+}
+
+type wsRejection struct{ command, code, message string }
+
+func (e *wsRejection) Error() string {
+	return fmt.Sprintf("home assistant %s: %s", e.command, e.message)
 }

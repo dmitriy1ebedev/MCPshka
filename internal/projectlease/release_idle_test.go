@@ -33,28 +33,31 @@ func TestReleaseIdlePreservesLiveNativeWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := deploy.New(s.policy, filepath.Join(root, "deploys"))
-	if _, err := s.ReleaseIdle(root, held.Token, m, d); !failure.IsNoEffect(err) {
-		t.Fatal("active writer released or became UNKNOWN", err)
+	// A stranger's token cannot defer anything: plain no-effect refusal.
+	if _, err := s.ReleaseIdle(root, strings.Repeat("b", len(held.Token)), m, d); !failure.IsNoEffect(err) {
+		t.Fatal("non-holder release accepted", err)
+	}
+	// P0-1: the holder's own running job defers the release instead of a
+	// refusal the holder has to poll; the lease stays held meanwhile.
+	tick := deferredReleaseTick
+	deferredReleaseTick = 20 * time.Millisecond
+	t.Cleanup(func() { deferredReleaseTick = tick })
+	out, err := s.ReleaseIdle(root, held.Token, m, d)
+	if err != nil || !out.Deferred || out.Released || out.WaitingFor != job.ID {
+		t.Fatalf("release with own job: %+v %v", out, err)
 	}
 	if _, err := s.ValidateHolder(root, held.Token); err != nil {
-		t.Fatal("lost current holder", err)
+		t.Fatal("deferred release dropped the lease while its job ran", err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		j, err := m.Get(job.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if j.State == jobs.Done || j.State == jobs.Failed {
-			break
-		}
+	deadline := time.Now().Add(10 * time.Second)
+	for s.verifyHolderToken(root, held.Token) == nil {
 		if time.Now().After(deadline) {
-			t.Fatal("fixture did not finish")
+			t.Fatal("deferred release never completed after the job ended")
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond)
 	}
-	if _, err := s.ReleaseIdle(root, held.Token, m, d); err != nil {
-		t.Fatal("idle holder could not clean up", err)
+	if j, err := m.Get(job.ID); err != nil || !(j.State == jobs.Done || j.State == jobs.Failed) {
+		t.Fatalf("lease released before its job ended: %+v %v", j, err)
 	}
 }
 

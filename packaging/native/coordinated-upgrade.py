@@ -27,7 +27,9 @@ SERVICES = ("mcpshka-broker.service", "mcpshka.service", "mcpshka-tunnel.service
 # Release-owned drop-in only: never replace the owner's broker.json or
 # other systemd overrides. Existing bytes are journalled for exact rollback.
 BROKER_RESOURCES = Path("/etc/systemd/system/mcpshka-broker.service.d/90-mcpshka-release-resources.conf")
-BROKER_RESOURCE_TEXT = b"[Service]\nCPUQuota=100%\nCPUWeight=400\nIOWeight=400\nTasksMax=96\n"
+# ReadWritePaths: the CI scratch of root preparation units (SCRATCH-RO,
+# 01.12: a release never rewrote the source unit, so it stayed missing).
+BROKER_RESOURCE_TEXT = b"[Service]\nCPUQuota=100%\nCPUWeight=400\nIOWeight=400\nTasksMax=96\nReadWritePaths=-/var/lib/mcpshka-ci-scratch\n"
 BROKER_RESOURCE_SHOW = {"CPUQuotaPerSecUSec": "1s", "CPUWeight": "400", "IOWeight": "400", "TasksMax": "96"}
 
 ROOT = Path("/var/lib/mcpshka-executor")
@@ -471,7 +473,7 @@ def upgrade(check_only):
             finally:
                 errors = rollback(work, p, swapped, home_priority_started)
             record(work, "ROLLBACK_FAILED" if errors else "ROLLED_BACK",
-                   **failure, rollback_errors=errors)
+                   **failure, rollback_errors=errors, rolled_back_to=p["current_version"])
             if errors:
                 raise RuntimeError("rollback UNKNOWN; keep journal and inspect root host: " +
                                    failure["error"] + "; " + str(errors)) from exc
@@ -580,7 +582,7 @@ def journal_status(plan):
             "next_action":"independent_root_reconcile_or_explicit_rollback"}
 
 
-def explicit_rollback():
+def explicit_rollback(expected_previous=""):
     if os.geteuid() != 0:
         raise ValueError("root operator required")
     plan = validate(parse(read(PLAN,limit=16384)))
@@ -599,6 +601,12 @@ def explicit_rollback():
             raise ValueError("unsafe privileged rollback exclusion lock: HOLD")
         fcntl.flock(task_fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
         state = journal_status(plan)
+        if expected_previous:
+            major, minor, patch = (int(n) for n in plan["version"].split("."))
+            if patch == 0 or f"{major}.{minor}.{patch-1}" != expected_previous or plan["current_version"] != expected_previous:
+                raise ValueError("card rollback plan does not pin the immediate predecessor: HOLD")
+            if state["state"] not in ("SUCCEEDED", "ROLLED_BACK"):
+                raise ValueError("card rollback requires a verified installed pair: HOLD")
         if state["state"] == "ROLLED_BACK":
             return state
         if state["state"] not in ("SUCCEEDED","UNKNOWN_HOLD"):
@@ -618,7 +626,8 @@ def explicit_rollback():
                 raise ValueError("foreign installed binary: HOLD")
         record(opdir,"ROLLBACK_INTENT")
         errors = rollback(opdir, plan, True, True)
-        record(opdir, "ROLLBACK_FAILED" if errors else "ROLLED_BACK", rollback_errors=errors)
+        record(opdir, "ROLLBACK_FAILED" if errors else "ROLLED_BACK",
+               rollback_errors=errors, rolled_back_to=plan["current_version"])
         if errors:
             raise RuntimeError("rollback status UNKNOWN; preserve evidence and inspect host: " + str(errors))
         return journal_status(plan)
@@ -627,7 +636,7 @@ def explicit_rollback():
         os.close(fd)
 
 
-def retain_after_success(result, keep_gates=6, keep_versions=2, dry_run=False):
+def retain_after_success(result, keep_gates=6, keep_versions=None, dry_run=False):
     if result.get("state") != "SUCCEEDED":
         return result
     # Called after upgrade() releases both locks. Each fixed worker rechecks
@@ -637,9 +646,10 @@ def retain_after_success(result, keep_gates=6, keep_versions=2, dry_run=False):
              "--version", result["version"], "--keep", str(keep_gates))
     if dry_run:
         gates += ("--dry-run",)
-    commands = (("gates", gates),
-                ("bin", (str(TARGETS[1]), "release-cleanup-worker",
-                         "dry-run" if dry_run else "apply", str(keep_versions))))
+    release = (str(TARGETS[1]), "release-cleanup-worker", "dry-run" if dry_run else "apply")
+    if keep_versions is not None:
+        release += (str(keep_versions),)
+    commands = (("gates", gates), ("bin", release))
     for name, args in commands:
         try:
             completed = subprocess.run(args, stdin=subprocess.DEVNULL,
@@ -686,8 +696,9 @@ if __name__=="__main__":
     a.add_argument("--apply",action="store_true")
     a.add_argument("--status",action="store_true")
     a.add_argument("--rollback",action="store_true")
+    ap.add_argument("--expected-previous-version", default="")
     ap.add_argument("--keep-gates", type=int, default=6)
-    ap.add_argument("--keep-versions", type=int, default=2)
+    ap.add_argument("--keep-versions", type=int)
     ap.add_argument("--retention-dry-run", action="store_true")
     ap.add_argument("--plan-sha256", default="", help="Pinned plan digest for Face ID broker invocation")
     ap.add_argument("--session-id", default="")
@@ -695,10 +706,12 @@ if __name__=="__main__":
     ap.add_argument("--generation", type=int, default=0)
     ap.add_argument("--version", required=True, help="Exact reviewed 0.1.N release version")
     args=ap.parse_args()
-    if not 1 <= args.keep_gates <= 100 or not 1 <= args.keep_versions <= 100:
+    if not 1 <= args.keep_gates <= 100 or (args.keep_versions is not None and not 1 <= args.keep_versions <= 100):
         ap.error("retention counts must be 1..100")
     if not re.fullmatch(r"0\.[0-9]{1,3}\.[0-9]{1,6}", args.version):
         ap.error("invalid version")
+    if args.expected_previous_version and not args.rollback:
+        ap.error("expected previous version requires rollback")
     PLAN = BIN / ("mcpshka-coordinated-release-" + args.version + ".json")
     globals()["PLAN"] = PLAN
     if args.plan_sha256:
@@ -723,7 +736,7 @@ if __name__=="__main__":
         info=validate(parse(read(PLAN,limit=16384)))
         print(json.dumps(journal_status(info),sort_keys=True))
     elif args.rollback:
-        print(json.dumps(explicit_rollback(),sort_keys=True))
+        print(json.dumps(explicit_rollback(args.expected_previous_version),sort_keys=True))
     else:
         result = upgrade(args.check)
         result = retain_after_success(result, args.keep_gates, args.keep_versions, args.retention_dry_run)

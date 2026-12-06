@@ -17,10 +17,15 @@ type taskRun func(context.Context, string, string, string, string) (string, erro
 
 // RunTaskRunner keeps an authorized task alive across quota and transport failures.
 // The unit's nine-hour bound leaves room for shutdown after this eight-hour budget.
-func RunTaskRunner(ctx context.Context, id, agent, path string, run taskRun) (Task, error) {
+func RunTaskRunner(ctx context.Context, id, selection, path string, run taskRun, predecessor ...string) (Task, error) {
+	agent := ParseTaskAgent(selection)
+	if agent.Name == "" {
+		return Task{}, errors.New("invalid agent task selection")
+	}
+	ctx = context.WithValue(ctx, effortKey{}, agent.Effort)
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Hour)
 	defer cancel()
-	return runTaskChain(ctx, id, agent, path, run, time.Now, func(ctx context.Context, d time.Duration) error {
+	return runTaskChain(ctx, id, agent.Name, path, run, time.Now, func(ctx context.Context, d time.Duration) error {
 		timer := time.NewTimer(d)
 		defer timer.Stop()
 		select {
@@ -29,10 +34,17 @@ func RunTaskRunner(ctx context.Context, id, agent, path string, run taskRun) (Ta
 		case <-timer.C:
 			return nil
 		}
-	}, agentNetworkReady)
+	}, agentNetworkReady, predecessor...)
 }
 
-func runTaskChain(ctx context.Context, id, agent, path string, run taskRun, now func() time.Time, sleep func(context.Context, time.Duration) error, networkReady func(context.Context, string) error) (result Task, resultErr error) {
+// ManualSuccessorID prevents two requests from launching different continuations
+// for the same predecessor, even when those requests have different retry keys.
+func ManualSuccessorID(id string) string {
+	sum := sha256.Sum256([]byte(id + ":manual-resume-v1"))
+	return hex.EncodeToString(sum[:8])
+}
+
+func runTaskChain(ctx context.Context, id, agent, path string, run taskRun, now func() time.Time, sleep func(context.Context, time.Duration) error, networkReady func(context.Context, string) error, predecessor ...string) (result Task, resultErr error) {
 	if !ValidTaskID(id) {
 		return Task{}, errors.New("invalid task id")
 	}
@@ -64,6 +76,19 @@ func runTaskChain(ctx context.Context, id, agent, path string, run taskRun, now 
 		return Task{}, err
 	}
 	resumeOf := ""
+	if len(predecessor) > 0 && predecessor[0] != "" {
+		resumeOf = predecessor[0]
+		if !ValidTaskID(resumeOf) || id != ManualSuccessorID(resumeOf) {
+			return Task{}, errors.New("invalid manual successor identity")
+		}
+		prev, err := ReadTask(resumeOf)
+		if err != nil {
+			return Task{}, err
+		}
+		if prev.Agent != agent || prev.Path != path || prev.ResumedBy != "" || prev.State == "done" {
+			return Task{}, errors.New("predecessor scope or state changed; observe agent_task_status")
+		}
+	}
 	transportRetries := 0
 	for resumes := 0; resumes <= 3; resumes++ {
 		t, readErr := ReadTask(id)

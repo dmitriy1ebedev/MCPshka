@@ -130,3 +130,28 @@ func TestProtectedObjectsRejectTypesMalformedTreesAndCancellation(t *testing.T) 
 		t.Fatal(err)
 	}
 }
+
+// 02.12: the full-history walk took >30 s at 20k loose objects and stalled
+// integration_recover; subsequent validation reuses the known commit closure.
+func TestProtectedObjectsValidatedClosureIsNotWalkedAgain(t *testing.T) {
+	c, parent := protectedBirthFixture(t)
+	born, err := c.prepareProtectedRepository(context.Background(), parent, protectedBirthID, uint32(os.Geteuid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	commit, blob := protectedTestCommit(t, born.Repository.CommonDir)
+	root, err := os.OpenRoot(born.Repository.CommonDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := validateProtectedObjects(context.Background(), root, commit); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(born.Repository.CommonDir, "objects", blob[:2], blob[2:])); err != nil {
+		t.Fatal(err)
+	}
+	if err := validateProtectedObjects(context.Background(), root, commit); err != nil {
+		t.Fatalf("validated closure was walked again: %v", err)
+	}
+}

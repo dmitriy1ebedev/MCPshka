@@ -1,7 +1,7 @@
 # Хранилище H96 и очередь тяжёлых задач
 
 После подтверждённого успеха coordinated-upgrade запускает два фиксированных
-привилегированных worker: release-gate очищает gates, broker — артефакты bin.
+привилегированных worker: release-gate очищает gates, broker — файлы bin и хранилище исполнителя.
 Счётчики `deleted`/`deleted_bytes` возвращаются в `cleanup` результата,
 сохраняются в `retention-report` журнала операции и печатаются в systemd journal.
 Self-deploy также вызывает workers после записи успешной квитанции и возвращает
@@ -19,17 +19,17 @@ mtime плюс все gates, связанные с фактическими SHA 
 Версионные файлы bin создают `internal/releaseprep/worker.go` (`release_local`),
 `packaging/native/release-artifact.py` и root staging в
 `internal/rootbroker/release_apply.go`. Текущий Makefile их не создаёт.
-Сохраняются последние 2 завершённые версии плюс прод, откат и pending builds.
+Сохраняются последние 3 завершённые версии плюс прод, откат и pending builds.
 Устаревшие candidate, receipt, release-plan, manifest, deploy-request и
 coordinated-release удаляются только по доказательству завершения. Сначала
 сохраняется история установки в SQLite, coordinated-план удаляется последним.
-Незавершённый coordinated-журнал запрещает удаление bin целиком; отсутствующая
-или противоречивая история также сохраняет файлы.
+Незавершённый coordinated-журнал защищает свой выпуск и откат. Отсутствующая
+или противоречивая история сохраняет файлы.
 
 Для проверки без удаления: параметры coordinated-upgrade `--retention-dry-run`,
-`--keep-gates N`, `--keep-versions N` (по умолчанию 6 и 2). Фиксированные root
+`--keep-gates N`, `--keep-versions N` (по умолчанию 6 и 3). Фиксированные root
 workers также поддерживают `retain-gates --version VERSION --keep N --dry-run`
-и `release-cleanup-worker dry-run N`. Dry-run не записывает историю установки.
+и `release-cleanup-worker dry-run [N]`. Dry-run не записывает историю установки.
 
 После успешного coordinated `release_apply` дополнительно планируется проход через 30 секунд.
 Broker также запускает его при старте и каждый час. Отдельный root-worker
@@ -39,23 +39,30 @@ Broker также запускает его при старте и каждый 
 План строится заново под блокировкой выпуска: executor state.db, sealed
 manifests/receipts, фактические SHA установленной пары и её резервных образов,
 журналы coordinated-upgrade и файлы на диске. Отсутствующее или противоречивое
-доказательство запрещает удаление. Перед каждым удалением план перечитывается;
-один проход удаляет не более восьми объектов. Последний план хранится в
+доказательство запрещает удаление. Перед удалением повторно проверяются цель и состояние permit. Один проход удаляет не более восьми объектов. Последний план хранится в
 `/var/lib/mcpshka-executor/cleanup-last-plan.json`.
 
-Сохраняются текущий выпуск, его откат и каждый ещё не установленный sealed
-build со всеми тестами того же commit/tree. CI/module evidence неизвестного
+Сохраняются текущий выпуск, его откат, три последних завершённых выпуска и
+каждый ещё не установленный sealed build со всеми тестами того же commit/tree. CI/module evidence неизвестного
 ещё не установленного commit/tree сохраняется и до появления build permit. FENCED означает остановку worker,
 а не ненужность workspace: LocalReleaseReceipt перечитывает GitVerse evidence
 (BUG-20261023-82). История установленных SHA и permit сохраняется в SQLite,
-поэтому удаление старого receipt не превращает его в «новый» при следующем проходе.
+а компактные build receipts остаются на месте после удаления образов.
 
 Удаляются распознанные устаревшие образы в bin, staging-каталоги upgrade,
-завершённые coordinated-upgrades с их бэкапами вне сохраняемой пары операций,
+завершённые coordinated-upgrades с их бэкапами за пределами ретеншна,
 workspaces/release-artifacts только FENCED permit вне защищённых зависимостей,
 их остатки `.part`/`.done`. Неизвестные версии, permit и незавершённые операции
-сохраняются. Go-cache завершённых sandbox старше семи дней удаляется отдельно;
-jobs очищает старые Go-cache entries только при отсутствии активных jobs.
+сохраняются. Остановленные sandbox освобождают scratch и permit locks старше 24 часов.
+Старые каталоги `mcpshka-open-ci-*` в `/var/lib/mcpshka-ci-scratch` удаляются
+через 24 часа, если экспорт больше не держит блокировку.
+
+Jobs и CI-планирование используют `/var/lib/mcpshka/go/pkg/mod`. Sealed
+исполнитель читает доверенный кэш через read-only mount. Корни
+`jobs/.home/.cache/go-mod` и `jobs/.home/gomod-lane` отображаются в
+`legacy_go_caches` при dry-run. Штатный проход удаляет их через
+`go clean -modcache` от UID сервиса, когда Go свободен. Jobs учитывает скрытые
+каталоги и выполняет `go clean -cache` выше 1 ГиБ при отсутствии активных jobs.
 
 Общая межпроцессная FIFO находится в `/var/lib/mcpshka/heavy-queue`.
 Go build/test/vet, executor preparation и agent_task ждут свободного слота

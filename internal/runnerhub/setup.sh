@@ -9,7 +9,7 @@ for d in /workspaces "$HOME/workspace"; do
   if [ -d "$d" ] && [ -w "$d" ]; then D=$d; break; fi
 done
 D=$D/.mcpshka-runner
-mkdir -p "$D"
+mkdir -p "$D" "$D/keeper"
 echo '*' >"$D/.gitignore"
 [ -f "$D/key.json" ] || [ ! -f "$HOME/.mcpshka-runner.json" ] || cp "$HOME/.mcpshka-runner.json" "$D/key.json"
 printf '%s\n' "$U" >"$D/origin"
@@ -20,6 +20,9 @@ cat >"$start" <<'START'
 set -eu
 umask 077
 D=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# Workspaces saved before 29.11 open keeper/ and run ../start from it: keep
+# the folder so their auto task still finds its cwd (GigaIDE 02.12).
+mkdir -p "$D/keeper"
 U=$(cat "$D/origin")
 case "$(uname -s):$(uname -m)" in
   Linux:x86_64|Linux:amd64) arch=amd64 ;;
@@ -28,7 +31,27 @@ case "$(uname -s):$(uname -m)" in
 esac
 tmp=$(mktemp "$D/.runner.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
-curl -fsSL --connect-timeout 10 --max-time 120 --retry 2 "$U/runner/download/linux-$arch" -o "$tmp"
+etag=
+attempt=1
+while :; do
+    if headers=$(curl -fsSL --connect-timeout 10 --speed-limit 1024 --speed-time 30 \
+        -C - -H "If-Range: $etag" -D - -o "$tmp" "$U/runner/download/linux-$arch"); then
+        break
+    else
+        status=$?
+    fi
+    [ "$attempt" -lt 5 ] || exit "$status"
+    attempt=$((attempt + 1))
+    # A full response to If-Range means the executable changed or ranges are unsupported.
+    case "$status" in
+        33) : >"$tmp"; etag= ;;
+        18|28|56)
+            response_etag=$(printf '%s\n' "$headers" | awk 'tolower($1) == "etag:" { gsub(/\r/, "", $2); value=$2 } END { print value }')
+            if [ -z "$etag" ]; then etag=$response_etag; fi
+            ;;
+    esac
+    sleep 1
+done
 chmod 700 "$tmp"
 mv "$tmp" "$D/runner"
 nohup "$D/runner" --url "$U" --conf "$D/key.json" "$@" >>"$D/log" 2>&1 &
@@ -43,16 +66,17 @@ grep -qs '.mcpshka-runner/start' "$rc" || echo "sh '$D/start' >/dev/null 2>&1" >
 if [ -n "${1:-}" ]; then sh "$D/start" --token "$1"; else sh "$D/start"; fi
 
 # The folder-open task starts the runner when no terminal is restored.
-mkdir -p "$D/keeper"
+# The workspace folder is the runner directory itself: an empty keeper/
+# folder did not survive a GigaIDE restart and the task had no cwd (29.11).
 cat >"$D/keeper.code-workspace" <<'WORKSPACE'
 {
-  "folders": [{"path": "keeper"}],
+  "folders": [{"path": "."}],
   "settings": {"task.allowAutomaticTasks": "on"},
   "tasks": {"version": "2.0.0", "tasks": [{
     "label": "MCPshka pull runner",
     "type": "process",
     "command": "/bin/sh",
-    "args": ["${workspaceFolder}/../start"],
+    "args": ["${workspaceFolder}/start"],
     "problemMatcher": [],
     "runOptions": {"runOn": "folderOpen"},
     "presentation": {"reveal": "silent", "panel": "dedicated"}

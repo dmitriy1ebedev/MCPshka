@@ -2,33 +2,37 @@ package executor
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
-	"io"
 	"io/fs"
-	"mcpshka/internal/distributedci"
-	"mcpshka/internal/failure"
-	"mcpshka/internal/gomodcache"
-	"mcpshka/internal/snapshotfiles"
 	"os"
-	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/distributedci"
+	"mcpshka/internal/failure"
+	"mcpshka/internal/gomodcache"
+	"mcpshka/internal/releasecleanup"
+	"mcpshka/internal/snapshotfiles"
 )
 
 // The whole-module profile is the integration test gate: `go test ./...` over
-// the committed module, offline, with dependencies copied by root from its
-// already verified module cache. Missing modules are never fetched.
+// the committed module, offline, with dependencies from the root-verified,
+// read-only module cache. Missing modules are never fetched.
 const (
 	moduleTestPackage = "module:all"
-	ModuleTestPurpose = "project-module-test-v1"
+	ModuleTestPurpose = releasecleanup.ModuleTestPurpose
 	ModuleTestProfile = "module-test-v1"
 	// Root's Go module cache, populated only by root builds verified against
-	// the checksum database. The prepare unit binds it read-only.
-	ModuleCacheRoot = gomodcache.Root
-	moduleDepsDir   = ".gomodcache"
+	// the checksum database. The prepare and worker units bind it read-only.
+	ModuleCacheRoot      = gomodcache.Root
+	moduleDepsDir        = ".gomodcache" // historical sealed workspaces
+	ModuleCacheMountPath = "/run/mcpshka-executor-gomodcache"
+	guestModuleCache     = "/go-mod"
 	// Disk-backed per-permit GOCACHE/TMPDIR; tmpfs would spend host RAM.
 	ModuleScratchRoot = AuthorityRoot + "/scratch"
 	// PID1 binds the permit scratch here, like the workspace: the guest UID
@@ -47,8 +51,9 @@ var moduleTestCommand = []string{"/bin/sh", "-ec", "go test -count=1 ./internal/
 
 // The affected profile (ROADMAP S5.FAST.3) runs the integration gate over the
 // packages a merge touches. Root seals the list into the run environment;
-// the release receipt refuses it, a release always needs module:all.
+// the release receipt only admits the dedicated, root-verified card profile.
 const moduleAffectedPackage = "module:affected"
+const moduleCardPackage = "module:card-affected"
 
 func moduleAffectedRun(s RunSpec) bool {
 	return s.Profile == ModuleTestProfile && distributedci.AffectedRun(s.Command, s.Env) && len(s.Runtime) == 0 && s.EnvBuild == nil
@@ -58,12 +63,19 @@ func moduleAffectedRun(s RunSpec) bool {
 func moduleGateRun(m Manifest, s RunSpec) bool {
 	return s.Profile == ModuleTestProfile && m.Source != nil &&
 		(m.Source.Package == moduleTestPackage && moduleTestCommandMatches(s.Command) && len(s.Env) == 0 ||
-			m.Source.Package == moduleAffectedPackage && moduleAffectedRun(s))
+			m.Source.Package == moduleAffectedPackage && moduleAffectedRun(s) ||
+			m.Source.Package == moduleCardPackage && moduleAffectedRun(s) && slices.Contains(strings.Fields(s.Env[distributedci.AffectedEnv]), "./internal/archlint"))
 }
 
 // PrepareModuleGate seals the integration gate: the affected packages when
 // the merge allows it, otherwise the full module suite.
 func PrepareModuleGate(ctx context.Context, bootstrapID, repo, commit string) (Manifest, error) {
+	if pkgs, card, err := cardGatePackages(ctx, repo, commit); card {
+		if err != nil {
+			return Manifest{}, err
+		}
+		return prepareAffected(ctx, bootstrapID, repo, commit, moduleCardPackage, pkgs)
+	}
 	if pkgs := distributedci.AffectedOrFull(ctx, repo, commit); pkgs != nil {
 		return PrepareModuleTestAffected(ctx, bootstrapID, repo, commit, pkgs)
 	}
@@ -72,11 +84,15 @@ func PrepareModuleGate(ctx context.Context, bootstrapID, repo, commit string) (M
 
 // PrepareModuleTestAffected seals the integration gate over pkgs only.
 func PrepareModuleTestAffected(ctx context.Context, bootstrapID, repo, commit string, pkgs []string) (Manifest, error) {
+	return prepareAffected(ctx, bootstrapID, repo, commit, moduleAffectedPackage, pkgs)
+}
+
+func prepareAffected(ctx context.Context, bootstrapID, repo, commit, profile string, pkgs []string) (Manifest, error) {
 	list := strings.Join(pkgs, " ")
 	if !distributedci.ValidAffectedPackages(list) {
 		return Manifest{}, Hold(failure.PolicyDenied, "AFFECTED_PACKAGES_INVALID", "snapshot.PrepareModuleTestAffected", "affected package list invalid", nil)
 	}
-	return prepareSnapshotTest(ctx, bootstrapID, repo, commit, moduleAffectedPackage, ModuleTestPurpose, ModuleTestProfile, append([]string(nil), distributedci.AffectedCommand...), 0, func(s *RunSpec) {
+	return prepareSnapshotTest(ctx, bootstrapID, repo, commit, profile, ModuleTestPurpose, ModuleTestProfile, append([]string(nil), distributedci.AffectedCommand...), 0, func(s *RunSpec) {
 		s.Env = map[string]string{distributedci.AffectedEnv: list}
 	})
 }
@@ -122,136 +138,16 @@ func goSumModules(base *os.Root) ([]gomodcache.Ref, error) {
 	return refs, nil
 }
 
-type moduleCopyBudget struct {
-	files int
-	bytes int64
-}
-
-func (b *moduleCopyBudget) take(size int64) error {
-	b.files++
-	b.bytes += size
-	if b.files > moduleMaxFiles || b.bytes > moduleMaxBytes {
-		return ErrHold
-	}
-	return nil
-}
-
-// copyModuleDeps copies the go.sum-listed modules that exist in the trusted
-// cache into base/.gomodcache. Absent entries are skipped: a build that needs
-// them fails inside the sandbox, which is an honest test failure.
-func copyModuleDeps(ctx context.Context, base *os.Root, cacheRoot string) error {
+func cachedModuleDigest(ctx context.Context, base *os.Root, cache string) (string, error) {
 	refs, err := goSumModules(base)
 	if err != nil {
-		return err
+		return "", err
 	}
-	cache, err := os.OpenRoot(cacheRoot)
-	if err != nil {
-		return ErrHold
-	}
-	defer cache.Close()
-	budget := &moduleCopyBudget{}
-	for _, ref := range refs {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		esc := gomodcache.Escape(ref.Path)
-		download := path.Join("cache", "download", esc, "@v")
-		for _, ext := range []string{".mod", ".info", ".ziphash"} {
-			if err := copyModuleFile(cache, base, path.Join(download, ref.Version+ext), budget); err != nil {
-				return err
-			}
-		}
-		if err := copyModuleTree(ctx, cache, base, esc+"@"+ref.Version, budget); err != nil {
-			return err
-		}
-	}
-	return nil
+	return gomodcache.Digest(ctx, cache, refs, moduleMaxFiles, moduleMaxBytes)
 }
 
-func copyModuleFile(cache, base *os.Root, name string, budget *moduleCopyBudget) error {
-	info, err := cache.Lstat(name)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil || !info.Mode().IsRegular() {
-		return ErrHold
-	}
-	if err := budget.take(info.Size()); err != nil {
-		return err
-	}
-	src, err := cache.Open(name)
-	if err != nil {
-		return ErrHold
-	}
-	defer src.Close()
-	dest := path.Join(moduleDepsDir, name)
-	if err := base.MkdirAll(path.Dir(dest), 0755); err != nil {
-		return err
-	}
-	out, err := base.OpenFile(dest, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0444)
-	if err != nil {
-		return err
-	}
-	n, err := io.Copy(out, io.LimitReader(src, info.Size()+1))
-	if err == nil && n != info.Size() {
-		err = ErrHold
-	}
-	if err == nil {
-		err = out.Chmod(0444)
-	}
-	if err == nil {
-		err = out.Sync()
-	}
-	if closeErr := out.Close(); err == nil {
-		err = closeErr
-	}
-	return err
-}
-
-func copyModuleTree(ctx context.Context, cache, base *os.Root, dir string, budget *moduleCopyBudget) error {
-	info, err := cache.Lstat(dir)
-	if os.IsNotExist(err) {
-		return nil
-	}
-	if err != nil || !info.IsDir() {
-		return ErrHold
-	}
-	return fs.WalkDir(cache.FS(), dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || ctx.Err() != nil {
-			return ErrHold
-		}
-		if d.Type()&fs.ModeSymlink != 0 || d.Name() == ".git" {
-			return ErrHold
-		}
-		if d.IsDir() {
-			return base.MkdirAll(path.Join(moduleDepsDir, p), 0755)
-		}
-		if !d.Type().IsRegular() {
-			return ErrHold
-		}
-		return copyModuleFile(cache, base, p, budget)
-	})
-}
-
-// sealModuleDeps makes copied directories read-only for the guest UID.
-func sealModuleDeps(base *os.Root) error {
-	return fs.WalkDir(base.FS(), moduleDepsDir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return ErrHold
-		}
-		if !d.IsDir() {
-			return nil
-		}
-		dir, err := base.Open(p)
-		if err != nil {
-			return err
-		}
-		err = dir.Chmod(0555)
-		if closeErr := dir.Close(); err == nil {
-			err = closeErr
-		}
-		return err
-	})
+func sourceWithModules(source, modules string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte("shared-gomodcache/v1\x00"+source+"\x00"+modules)))
 }
 
 // prepareModuleScratch creates the disk-backed writable area for one permit.
@@ -402,4 +298,39 @@ func ModuleTestIdentity(bootstrapID string) (Pin, string, error) {
 	}
 	p, launch := snapshotIdentity(ModuleTestPurpose, bootstrapID)
 	return p, launch, nil
+}
+
+// Older permits sealed a private cache into the workspace digest. New ones
+// bind the same selected dependency bytes into the digest without copying.
+func verifyWorkerSource(ctx context.Context, source *SourceSnapshot, base, cache string, maxFiles int, maxBytes int64) (string, string, error) {
+	digest, err := snapshotDigestLimited(base, maxFiles, maxBytes)
+	if err != nil {
+		return "", "", err
+	}
+	if digest == source.Digest {
+		legacy := filepath.Join(base, moduleDepsDir)
+		if _, err := os.Stat(legacy); err == nil {
+			modules, err := snapshotDigestLimited(legacy, moduleMaxFiles, moduleMaxBytes)
+			return "/workspace/" + moduleDepsDir, modules, err
+		} else if !os.IsNotExist(err) {
+			return "", "", err
+		}
+		if !moduleSnapshot(source.Package) {
+			return "", "", nil
+		}
+	} else if moduleSnapshot(source.Package) || source.Package == treeTestPackage {
+		root, err := os.OpenRoot(base)
+		if err != nil {
+			return "", "", err
+		}
+		defer root.Close()
+		modules, err := cachedModuleDigest(ctx, root, cache)
+		if err == nil && sourceWithModules(digest, modules) == source.Digest {
+			return guestModuleCache, modules, nil
+		}
+		if err != nil {
+			return "", "", err
+		}
+	}
+	return "", "", ErrHold
 }

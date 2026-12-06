@@ -39,7 +39,7 @@ func validReference(r *Reference) bool {
 		return false
 	}
 	switch r.Kind {
-	case "job", "issue", "release", "challenge", "checkpoint":
+	case "job", "issue", "release", "challenge", "checkpoint", "face-id-renewal":
 		return true
 	}
 	return false
@@ -109,6 +109,16 @@ type Challenge struct {
 	ID         string
 	Pending    bool
 	ObservedAt time.Time
+	Until      time.Time // challenge expiry, shown in the push; zero when unknown
+}
+
+// challengeMessage tells the owner the push itself is the link and how long
+// it lives (01.12: «Ожидается Face ID» alone did not say to tap it).
+func challengeMessage(until time.Time) string {
+	if until.IsZero() {
+		return "Ожидается Face ID — нажмите, чтобы подтвердить"
+	}
+	return "Ожидается Face ID — нажмите, чтобы подтвердить (до " + until.Local().Format("15:04") + ")"
 }
 
 func ObserveChallenges(db *statestore.DB, items []Challenge, now time.Time) error {
@@ -120,7 +130,7 @@ func ObserveChallenges(db *statestore.DB, items []Challenge, now time.Time) erro
 			return errors.New("NOTIFY_INVALID_CHALLENGE")
 		}
 		observed := c.ObservedAt
-		e := Event{Key: "face-id/" + c.ID, Severity: "BLOCKED", Source: "face_id", Ref: &Reference{"challenge", c.ID}, SourceObservedAt: &observed, NextSafeAction: "owner_portal", Message: "Ожидается Face ID"}
+		e := Event{Key: "face-id/" + c.ID, Severity: "BLOCKED", Source: "face_id", Ref: &Reference{"challenge", c.ID}, SourceObservedAt: &observed, NextSafeAction: "owner_portal", Message: challengeMessage(c.Until)}
 		if err := Record(db, e, !c.Pending, now); err != nil {
 			return err
 		}

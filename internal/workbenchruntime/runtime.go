@@ -56,6 +56,7 @@ type binding struct {
 	Schema         string       `json:"schema"`
 	JobID          string       `json:"job_id"`
 	Root           string       `json:"root"`
+	Worktree       string       `json:"worktree,omitempty"`
 	Commit         string       `json:"commit"`
 	Bootstrap      string       `json:"bootstrap"`
 	Pin            executor.Pin `json:"pin"`
@@ -77,7 +78,7 @@ type binding struct {
 
 // maxPrepareAttempts bounds automatic re-preparation of one job (owner,
 // 08.11: «работа должна продолжаться в авто режиме»).
-const maxPrepareAttempts = 3
+const maxPrepareAttempts = 2
 
 // New resolves project profiles through profiles (registered, repository or
 // builtin); nil falls back to repository and builtin profiles only.
@@ -184,6 +185,9 @@ func bootstrap(b binding) string {
 	if b.Stage != "" {
 		fields = append(fields, b.Stage, b.Artifacts)
 	}
+	if b.Worktree != "" {
+		fields = append(fields, b.Worktree)
+	}
 	if len(b.Argv) > 0 {
 		fields = append(fields, b.Argv)
 	}
@@ -206,8 +210,8 @@ func (b binding) recipeArgs(action string) []string {
 	_, argv := b.source()
 	args := []string{action, b.Bootstrap, b.Root, b.Commit, strconv.FormatInt(b.TimeoutSeconds, 10)}
 	extras := recipecontract.EncodeRecipeExtras(b.Paths, b.Env)
-	if b.Stage != "" {
-		raw, _ := json.Marshal(recipecontract.RecipeExtras{Paths: b.Paths, Env: b.Env, Stage: b.Stage, Artifacts: b.Artifacts})
+	if b.Stage != "" || b.Worktree != "" {
+		raw, _ := json.Marshal(recipecontract.RecipeExtras{Worktree: b.Worktree, Paths: b.Paths, Env: b.Env, Stage: b.Stage, Artifacts: b.Artifacts})
 		extras = "spec=" + base64.RawURLEncoding.EncodeToString(raw)
 	}
 	if extras != "" {
@@ -228,6 +232,9 @@ func decode(raw []byte, recoverLegacy bool) (binding, error) {
 	legacy := repopath.IsManagedWorktreePath(b.Root)
 	if filepath.Clean(b.Root) != b.Root || (filepath.Dir(b.Root) != "/root/repos" && !(recoverLegacy && legacy)) {
 		return b, errors.New("invalid Workbench repository binding: HOLD")
+	}
+	if b.Worktree != "" && !repopath.Shape(b.Worktree, b.Root) {
+		return b, errors.New("invalid linked source binding: HOLD")
 	}
 	if b.Stage != "" && (!projectprofile.ValidStage(b.Stage) || projectprofile.ValidateArtifacts(b.Artifacts) != nil || (len(b.Artifacts) > 0 && b.Stage != "package")) {
 		return b, errors.New("invalid stage binding")
@@ -251,6 +258,14 @@ func (b *cappedBuffer) Write(v []byte) (int, error) {
 	}
 	return b.Buffer.Write(v)
 }
+
+// trackedDirty lists tracked changes only: the sealed snapshot is built from
+// the commit's Git objects, so untracked files (another chat's preserved
+// work) are never inputs and must not block a run (MCP-315).
+func trackedDirty(ctx context.Context, root string) (string, error) {
+	return safeGit(ctx, root, "status", "--porcelain=v1", "--untracked-files=no")
+}
+
 func safeGit(ctx context.Context, root string, args ...string) (string, error) {
 	fixed := []string{"--no-replace-objects", "--no-lazy-fetch", "-c", "safe.directory=" + root, "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", "-c", "protocol.allow=never", "-C", root}
 	c := exec.CommandContext(ctx, "/usr/bin/git", append(fixed, args...)...)
@@ -292,7 +307,7 @@ func (r *Runtime) Plan(id, command string, args []string, root string, opts jobs
 	if err != nil || top != root {
 		return nil, errors.New("canonical Git root required")
 	}
-	dirty, err := safeGit(ctx, root, "status", "--porcelain=v1", "--untracked-files=normal")
+	dirty, err := trackedDirty(ctx, root)
 	if err != nil || dirty != "" {
 		return nil, dirtyTree(root, err)
 	}
@@ -307,6 +322,11 @@ func (r *Runtime) Plan(id, command string, args []string, root string, opts jobs
 	b := binding{Schema: runtimeName, JobID: id, Root: repo, Commit: commit, TimeoutSeconds: int64(opts.Timeout / time.Second), StartedAt: r.now().UTC(), Argv: argv}
 	if len(argv) > 0 {
 		b.Paths, b.Env = r.sealedExtras(root)
+		if root != repo {
+			b.Worktree = root
+		}
+	} else if root != repo {
+		return nil, failure.Rejected("LEGACY_WORKTREE_UNSUPPORTED", "workbenchruntime.Plan", "linked source requires a registered tree-test profile", nil)
 	}
 	if command == StageCommand || command == WorkflowCommand {
 		if b.Commit != args[2] {
@@ -396,12 +416,16 @@ func (r *Runtime) status(b binding) (executor.Snapshot, error) {
 // which no unobserved permit can still appear.
 var prepareWindow = 50*time.Second + budget.PhaseMax(recipecontract.RecipePrepareDefault) + 10*time.Second + time.Minute
 
+func prepareWindowFor(b binding) time.Duration {
+	return 50*time.Second + budget.PhaseMax(recipecontract.RecipePrepareBudget(len(b.Argv) > 0)) + 10*time.Second + time.Minute
+}
+
 var errStatusUnavailable = errors.New("executor status unavailable")
 
 // abandoned turns a preparation that never sealed a permit into a verified
 // failure; any other status error stays unresolved.
-func (r *Runtime) abandoned(b binding, statusErr error) (jobs.ExternalObservation, error) {
-	if r.now().Before(b.StartedAt.Add(prepareWindow)) {
+func (r *Runtime) abandoned(b binding, statusErr error, finished, cancelled bool) (jobs.ExternalObservation, error) {
+	if !finished && r.now().Before(b.StartedAt.Add(prepareWindowFor(b))) {
 		return jobs.ExternalObservation{}, statusErr
 	}
 	data, err := r.broker(30*time.Second, b.recipeArgs("abandon-recipe")...)
@@ -420,7 +444,7 @@ func (r *Runtime) abandoned(b binding, statusErr error) (jobs.ExternalObservatio
 	}
 	code := 1
 	failed := jobs.ExternalObservation{State: jobs.Failed, ExitCode: &code, ResourcesReleased: true, Error: "sealed preparation failed before any permit; nothing was launched"}
-	if repopath.IsManagedWorktreePath(b.Root) || b.Attempt+1 >= maxPrepareAttempts {
+	if cancelled || repopath.IsManagedWorktreePath(b.Root) || b.Attempt+1 >= maxPrepareAttempts {
 		failed.Error += fmt.Sprintf(" (after %d attempts)", b.Attempt+1)
 		return failed, nil
 	}
@@ -435,10 +459,6 @@ func (r *Runtime) abandoned(b binding, statusErr error) (jobs.ExternalObservatio
 	}
 	raw, err := json.Marshal(next)
 	if err != nil {
-		return failed, nil
-	}
-	if err := r.Start(raw); err != nil {
-		failed.Error += "; automatic re-preparation refused: " + err.Error()
 		return failed, nil
 	}
 	return jobs.ExternalObservation{State: jobs.Running, Rebind: raw, Error: fmt.Sprintf("preparation re-attempt %d/%d after a no-effect failure", next.Attempt+1, maxPrepareAttempts)}, nil
@@ -488,17 +508,22 @@ func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObserv
 		if !errors.Is(err, errStatusUnavailable) {
 			return jobs.ExternalObservation{}, errors.New("legacy nested preparation has conflicting permit evidence: HOLD")
 		}
-		return r.abandoned(b, err)
+		return r.abandoned(b, err, false, cancel)
 	}
 	if err != nil {
-		if errors.Is(err, errStatusUnavailable) && r.now().Before(b.StartedAt.Add(prepareWindow)) {
+		if errors.Is(err, errStatusUnavailable) && r.now().Before(b.StartedAt.Add(prepareWindowFor(b))) {
 			data, probeErr := r.broker(10*time.Second, b.recipeArgs("recipe-status")...)
 			var pending recipecontract.RecipePrepareState
-			if probeErr == nil && json.Unmarshal(data, &pending) == nil && pending.PermitID == b.Pin.PermitID && pending.LaunchID == b.Launch && (pending.State == "PREPARING" || pending.State == "SEALED") {
-				return jobs.ExternalObservation{State: jobs.Running}, nil
+			if probeErr == nil && json.Unmarshal(data, &pending) == nil && pending.PermitID == b.Pin.PermitID && pending.LaunchID == b.Launch {
+				switch pending.State {
+				case "PREPARING", "SEALED":
+					return jobs.ExternalObservation{State: jobs.Running}, nil
+				case "FAILED":
+					return r.abandoned(b, err, true, cancel)
+				}
 			}
 		}
-		return r.abandoned(b, err)
+		return r.abandoned(b, err, false, cancel)
 	}
 	started := b.StartedAt
 	// Root records permit creation after snapshot preparation. Keep the legacy
@@ -561,7 +586,7 @@ func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObserv
 			code = 124
 			state = jobs.TimedOut
 		}
-		return jobs.ExternalObservation{State: state, ExitCode: &code, ResourcesReleased: true, Error: "root fence verified; project exit result unavailable"}, nil
+		return jobs.ExternalObservation{State: state, ExitCode: &code, ResourcesReleased: true, Error: fenceReason(state)}, nil
 	}
 	result := s.Result
 	if result.Pin != b.Pin || result.LaunchID != b.Launch || (result.State != "SUCCEEDED" && result.State != "FAILED") {
@@ -579,4 +604,11 @@ func (r *Runtime) Observe(raw json.RawMessage, cancel bool) (jobs.ExternalObserv
 		state = jobs.TimedOut // the worker stopped the suite at its budget
 	}
 	return jobs.ExternalObservation{State: state, ExitCode: &code, ResourcesReleased: true, Output: result.Output}, nil
+}
+
+func fenceReason(state jobs.State) string {
+	if state == jobs.TimedOut {
+		return "EXECUTION_DEADLINE: root fence verified; project exit result unavailable"
+	}
+	return "root fence verified; project exit result unavailable"
 }

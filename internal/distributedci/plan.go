@@ -47,6 +47,8 @@ func ShardSuites() []string {
 	return s
 }
 
+var runSlugRE = regexp.MustCompile("^[A-Za-z0-9_-]{1,96}$")
+var localJobRE = regexp.MustCompile("^[a-f0-9]{32}$")
 var shaRE = regexp.MustCompile("^[a-f0-9]{40}$")
 var pkgRE = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.-]+)*$")
 
@@ -71,6 +73,11 @@ type Observation struct {
 	FailedPackages []string   `json:"failed_packages,omitempty"`
 	Seconds        float64    `json:"seconds"`
 	RunID          int64      `json:"run_id"`
+	JobID          string     `json:"job_id,omitempty"`
+	RunSlug        string     `json:"run_slug,omitempty"`
+	// Failure is a bounded excerpt of failing test output for the CI log; it
+	// never enters the report, whose readers refuse unknown fields.
+	Failure string `json:"-"`
 }
 type Availability struct {
 	Provider string `json:"provider"`
@@ -81,6 +88,8 @@ type Availability struct {
 }
 
 type Report struct {
+	FailureExcerpt string         `json:"failure_excerpt,omitempty"`
+	Detail         string         `json:"detail,omitempty"`
 	Unavailable    []Availability `json:"unavailable,omitempty"`
 	Code           string         `json:"code,omitempty"`
 	NextSafeAction string         `json:"next_safe_action,omitempty"`
@@ -146,6 +155,12 @@ func Assignment(shard int, day time.Time) []string {
 	return out
 }
 func (p Plan) Check(o Observation) error {
+	if o.RunSlug != "" && (o.Provider != "sourcecraft" || !runSlugRE.MatchString(o.RunSlug)) {
+		return errors.New("invalid SourceCraft run identity")
+	}
+	if o.JobID != "" && (o.Provider != "module" || !localJobRE.MatchString(o.JobID)) {
+		return errors.New("invalid local shard job identity")
+	}
 	seen := map[string]bool{}
 	for _, a := range o.Artifacts {
 		if !ValidArtifact(a) || o.Shard != 0 || o.State != "PASS" || seen[a.Path] {

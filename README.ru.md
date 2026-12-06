@@ -1,7 +1,7 @@
 <h1 align="center">MCPshka</h1>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/version-0.19.4-brightgreen" alt="version 0.19.4">
+  <img src="https://img.shields.io/badge/version-0.21.0-brightgreen" alt="version 0.21.0">
   <a href="https://github.com/dmitriy1ebedev/MCPshka/actions/workflows/open-core.yml"><img src="https://github.com/dmitriy1ebedev/MCPshka/actions/workflows/open-core.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/go-1.26-00ADD8?logo=go" alt="Go 1.26">
   <img src="https://img.shields.io/badge/platform-linux%20arm64%20%7C%20amd64-lightgrey" alt="Linux arm64 | amd64">
@@ -25,7 +25,7 @@
 - **Code Mode** — один JavaScript-сценарий `code_run` вызывает много инструментов параллельно вместо десятков ходов чата.
 - **Дом и сеть** — Home Assistant, Docker и systemd по белым спискам; изменения сети идут через поэтапный провайдер с автооткатом.
 - **Много «мозгов»** — GigaChat и бесплатные LLM через один шлюз с вырезанием секретов; Codex и Claude Code как агенты-исполнители.
-- **Память** — локальная база знаний, которую ИИ вспоминает и дополняет между чатами.
+- **Память** — локальная база знаний, которую ИИ вспоминает и дополняет между чатами. [Импорт локальных чатов и ночная обработка](docs/MEMORY_SESSIONS.md).
 
 ## Содержание
 

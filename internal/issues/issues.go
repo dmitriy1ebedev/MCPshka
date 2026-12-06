@@ -21,6 +21,8 @@ import (
 	"sync"
 	"time"
 	"unicode"
+
+	"mcpshka/internal/failure"
 )
 
 const (
@@ -181,12 +183,15 @@ func (s *Store) change(fn func(map[string]*Issue) error) error {
 	defer s.mu.Unlock()
 	all, err := s.load()
 	if err != nil {
-		return err
+		return failure.Rejected("ISSUE_STORE_UNREADABLE", "issues.change", "issue store could not be read", err)
 	}
 	if err := fn(all); err != nil {
-		return err
+		return failure.Rejected("ISSUE_CHANGE_REFUSED", "issues.change", "issue change refused", err)
 	}
-	return s.save(all)
+	if err := s.save(all); err != nil {
+		return failure.Rejected("ISSUE_STORE_WRITE_FAILED", "issues.change", "issue file was not replaced", err)
+	}
+	return nil
 }
 
 func (s *Store) Get(id string) (Issue, error) {
@@ -347,7 +352,7 @@ type Patch struct {
 
 func (s *Store) Update(id string, p Patch, actor string) (Issue, error) {
 	if p.Status == Closed {
-		return Issue{}, transition(nil, Closed, "")
+		return Issue{}, failure.Rejected("ISSUE_CHANGE_REFUSED", "issues.Update", "issue change refused", transition(nil, Closed, ""))
 	}
 	var out Issue
 	err := s.change(func(all map[string]*Issue) error {
@@ -471,7 +476,7 @@ func shortCommit(c string) string {
 func (s *Store) Accept(id, evidence, note, actor string, verify func(Issue, string) error) (Issue, error) {
 	evidence = strings.TrimSpace(evidence)
 	if evidence == "" || len(evidence) > 200 {
-		return Issue{}, errors.New("evidence is required: job:<id> of a passing test or release:<version> installed")
+		return Issue{}, failure.Rejected("ISSUE_EVIDENCE_REQUIRED", "issues.Accept", "evidence is required: job:<id> of a passing test or release:<version> installed", nil)
 	}
 	var out Issue
 	err := s.change(func(all map[string]*Issue) error {

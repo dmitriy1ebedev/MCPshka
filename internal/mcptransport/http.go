@@ -64,7 +64,7 @@ func Serve(ctx context.Context, addr string, mainHandler http.Handler, portalLis
 	}
 }
 
-func Mux(version string, authenticator *authn.Authenticator, artifactManager *artifacts.Manager, mcpHandler http.Handler) *http.ServeMux {
+func Mux(version string, authenticator *authn.Authenticator, artifactManager *artifacts.Manager, mcpHandler http.Handler, describe ...func(context.Context) string) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -72,11 +72,18 @@ func Mux(version string, authenticator *authn.Authenticator, artifactManager *ar
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{
+		data := map[string]string{
 			"status":  "ok",
 			"name":    "MCPshka",
 			"version": version,
-		})
+		}
+		if len(describe) != 0 {
+			data["version_summary"] = describe[0](r.Context())
+		}
+		if len(describe) > 1 && describe[1] != nil {
+			data["train_summary"] = describe[1](r.Context())
+		}
+		_ = json.NewEncoder(w).Encode(data)
 	})
 	mux.Handle("/mcp", MeasureMCP(BearerAuth(authenticator, mcpHandler), ""))
 	mux.Handle("/artifacts/", BearerAuth(authenticator, ArtifactDownloadHandler(artifactManager)))

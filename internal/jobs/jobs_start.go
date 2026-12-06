@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -37,6 +38,9 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	external := m.external
 	m.mu.RUnlock()
 	matchedExternal := external != nil && external.Match(command, args, cwd)
+	if opts.RequireExternal && !matchedExternal {
+		return Snapshot{}, errors.New("sealed test profile not admitted by external runtime; nothing started; inspect project_profile and sealed argv limits, or use verified external CI")
+	}
 	decision, err := m.commandDecision(command, args, cwd, matchedExternal)
 	approvalID := ""
 	if err != nil && decision.Class == policy.ClassDestructive &&
@@ -69,9 +73,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	if outputLimit <= 0 {
 		outputLimit = m.defaultOutputCap
 	}
-	if outputLimit > MaxJobOutputLimit {
-		outputLimit = MaxJobOutputLimit
-	}
+	outputLimit = min(outputLimit, MaxJobOutputLimit)
 	// One flexible rule for every job (internal/budget): history, host load,
 	// stall watchdog, extension while progressing, one ceiling.
 	plan := m.Budget(command, args, cwd, opts.Timeout)
@@ -87,9 +89,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	if memoryLimit <= 0 {
 		memoryLimit = m.defaultMemoryLimit
 	}
-	if memoryLimit > MaxMemoryLimit {
-		memoryLimit = MaxMemoryLimit
-	}
+	memoryLimit = min(memoryLimit, MaxMemoryLimit)
 	cpuTimeLimit := opts.CPUTimeLimit
 	cpuBase := baseTimeout
 	if cpuTimeLimit <= 0 {
@@ -103,23 +103,17 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	if timeout > cpuBase && cpuBase > 0 {
 		cpuTimeLimit = time.Duration(float64(cpuTimeLimit) * float64(timeout) / float64(cpuBase))
 	}
-	if cpuTimeLimit > MaxCPUTimeLimit {
-		cpuTimeLimit = MaxCPUTimeLimit
-	}
+	cpuTimeLimit = min(cpuTimeLimit, MaxCPUTimeLimit)
 	processLimit := opts.ProcessLimit
 	if processLimit <= 0 {
 		processLimit = m.defaultProcessLimit
 	}
-	if processLimit > MaxProcessLimit {
-		processLimit = MaxProcessLimit
-	}
+	processLimit = min(processLimit, MaxProcessLimit)
 	cpuQuotaPercent := opts.CPUQuotaPercent
 	if cpuQuotaPercent <= 0 {
 		cpuQuotaPercent = DefaultCPUQuotaPercent
 	}
-	if cpuQuotaPercent > MaxCPUQuotaPercent {
-		cpuQuotaPercent = MaxCPUQuotaPercent
-	}
+	cpuQuotaPercent = min(cpuQuotaPercent, MaxCPUQuotaPercent)
 
 	m.ReconcileUnknown(16)
 	m.mu.Lock()
@@ -148,7 +142,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	}
 	queued := 0
 	for _, j := range m.jobs {
-		if j.State == Queued {
+		if j.State == Queued && (j.Queue != nil && strings.HasPrefix(j.Queue.Label, "light-test:")) == opts.LightTest {
 			queued++
 		}
 		if pendingWriter(j) && j.State != Queued {
@@ -164,6 +158,15 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 		err := fmt.Errorf("concurrent job limit reached: %d", m.maxConcurrent)
 		m.log(audit.Event{Type: "job_rejected", Command: command, Args: args, Workdir: cwd, Result: err.Error()})
 		return Snapshot{}, err
+	}
+	if opts.Principal != "" && opts.ReservedID == "" && m.principalHolder != nil {
+		opts.HolderToken, err = m.principalHolder(cwd, opts.Principal, opts.HolderToken, decision.Class == policy.ClassReadOnly, func(root string) error {
+			return m.idleProjectsLocked([]string{root})
+		})
+		if err != nil {
+			m.mu.Unlock()
+			return Snapshot{}, holderRefusal(cwd, err)
+		}
 	}
 	if opts.HolderToken != "" {
 		if opts.ReservedID != "" || m.holderGuard == nil {
@@ -272,7 +275,10 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	var ticket *heavyqueue.Ticket
 	handedOff := false
 	if heavyJobPriority(command, args, opts) {
-		queue := m.heavyQueue
+		queue, label := m.heavyQueue, "job:"
+		if opts.LightTest {
+			queue, label = m.lightQueue, "light-test:"
+		}
 		ready := queue.Ready
 		queue.Ready = func() (bool, string) {
 			m.mu.RLock()
@@ -292,7 +298,7 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 			}
 			return heavyqueue.HostReady()
 		}
-		ticket, err = queue.EnqueueScoped("job:"+id, cwd)
+		ticket, err = queue.EnqueueScoped(label+id, cwd)
 		if err != nil {
 			releaseReservation()
 			stdout.Close()

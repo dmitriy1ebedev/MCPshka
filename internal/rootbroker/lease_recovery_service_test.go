@@ -7,11 +7,43 @@ import (
 	"testing"
 	"time"
 
+	"mcpshka/internal/brokerwire"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/projectlease"
 )
 
 func leaseWorkerArgs(action string) []string {
 	return []string{action, strings.Repeat("a", 32), "owner", "/root/repos/mcpshka"}
+}
+
+func TestRecoveryWorkerKeepsObservationAndOwnerBusyDistinct(t *testing.T) {
+	root, now := adminTestRoot(t), time.Now().UTC()
+	lock, err := openAdminSessionLock(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	_, _, busy := adminLegacyLeaseSessionAt(root, leaseWorkerArgs("preview-stale-permits"), now)
+	evidence := failure.RejectedAs(failure.EvidenceMissing, "PERMIT_RECORD_UNREADABLE", "stalepermit.preview", "invalid permit record", nil)
+	for _, tc := range []struct {
+		err   error
+		class failure.Class
+		code  string
+	}{
+		{busy, failure.OwnerBusy, "ADMIN_SESSION_LOCK_BUSY"},
+		{evidence, failure.EvidenceMissing, "PERMIT_RECORD_UNREADABLE"},
+	} {
+		raw, err := brokerwire.EncodeRecoveryRefusal(tc.err)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = brokerwire.DecodeRecoveryResponse(raw)
+		details := failure.Details(err)
+		if details == nil || details.Class != tc.class || details.Code != tc.code || !details.NoEffect ||
+			details.NextSafeAction.Tool == "" {
+			t.Fatalf("worker dropped refusal: %v", err)
+		}
+	}
 }
 
 func TestLegacyLeaseWorkerBoundaries(t *testing.T) {
@@ -25,7 +57,7 @@ func TestLegacyLeaseWorkerBoundaries(t *testing.T) {
 		t.Fatal("unstable request identity")
 	}
 	joined := strings.Join(command, "\n")
-	for _, required := range []string{"--pipe", "--wait", "RuntimeMaxSec=45s", "MemoryMax=128M", "CPUQuota=50%", "TasksMax=16", "KillMode=control-group", "NoNewPrivileges=yes", "PrivateNetwork=yes", "ProtectHome=tmpfs", "ProtectSystem=strict", "BindReadOnlyPaths=/root/repos", "ReadWritePaths=/var/lib/mcpshka /var/lib/mcpshka-executor", "CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_SYS_PTRACE", "AmbientCapabilities=CAP_SETUID CAP_SETGID", "RestrictAddressFamilies=AF_UNIX"} {
+	for _, required := range []string{"--pipe", "--wait", "RuntimeMaxSec=45s", "MemoryMax=128M", "CPUQuota=50%", "TasksMax=16", "KillMode=control-group", "NoNewPrivileges=yes", "PrivateNetwork=yes", "ProtectHome=tmpfs", "TemporaryFileSystem=/root:mode=0711", "ProtectSystem=strict", "BindReadOnlyPaths=/root/repos", "ReadWritePaths=/var/lib/mcpshka /var/lib/mcpshka-executor", "CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_SYS_PTRACE", "AmbientCapabilities=CAP_SETUID CAP_SETGID", "RestrictAddressFamilies=AF_UNIX"} {
 		if !strings.Contains(joined, required) {
 			t.Fatalf("missing worker boundary: %s", required)
 		}
@@ -107,7 +139,7 @@ func TestStaleLeaseWorkerNestedScopesStayReadOnly(t *testing.T) {
 		}
 		p := projectlease.StaleReleasePlan{Path: path, LeaseID: "lease", Owner: "owner", RecordSHA256: strings.Repeat("a", 64), LastHeartbeat: time.Now().UTC()}
 		raw, _ := json.Marshal(p)
-		if _, err := decodeStaleReleasePlan(string(raw)); err == nil {
+		if _, err := projectlease.DecodeStaleReleasePlan(string(raw)); err == nil {
 			t.Fatalf("unsafe release accepted: %s", path)
 		}
 	}

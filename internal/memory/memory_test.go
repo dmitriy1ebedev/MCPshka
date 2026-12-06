@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -9,6 +10,8 @@ import (
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
+
+	"mcpshka/internal/failure"
 )
 
 func store(t *testing.T) *Store {
@@ -239,6 +242,36 @@ func TestImportMarkdownCoverage(t *testing.T) {
 
 // The MCP client sends only what it knows; server-assigned fields must not
 // be required (0.11.0 rejected every memory_write).
+func TestWriteWithVerifiesInputBeforeEffect(t *testing.T) {
+	ctx := context.Background()
+	open := func() (*Store, error) {
+		t.Fatal("invalid record reached storage")
+		return nil, nil
+	}
+	in := WriteInput{Record: Record{Kind: "invalid", Title: "title"}, InboxSkip: []string{"chunk"}}
+	if _, err := WriteWith(ctx, open, in); !failure.IsNoEffect(err) || !errors.Is(err, ErrInvalid) {
+		t.Fatalf("invalid record must be a verified refusal: %v", err)
+	}
+	in.Record.Kind = "note"
+	if _, err := WriteWith(ctx, func() (*Store, error) { return nil, errors.New("offline") }, in); !failure.IsNoEffect(err) {
+		t.Fatalf("unavailable store must be a verified refusal: %v", err)
+	}
+}
+
+func TestWriteWithDistinguishesReadFailureFromPartialWrite(t *testing.T) {
+	s := store(t)
+	s.txRead = func(string) ([]map[string]any, error) { return nil, errors.New("busy") }
+	open := func() (*Store, error) { return s, nil }
+	in := WriteInput{Record: Record{Kind: "note", Title: "a title", Body: "a fact"}}
+	if _, err := WriteWith(context.Background(), open, in); !failure.IsNoEffect(err) {
+		t.Fatalf("failed pre-write read must be a verified refusal: %v", err)
+	}
+	in.QuestionSets = []QuestionSet{{Source: "a source", Questions: []string{"a question"}}}
+	if _, err := WriteWith(context.Background(), open, in); failure.IsNoEffect(err) || failure.Details(err) == nil {
+		t.Fatalf("questions already written must preserve the partial effect: %v", err)
+	}
+}
+
 func TestWriteSchemaRequiresOnlyClientFields(t *testing.T) {
 	s, err := jsonschema.For[WriteInput](nil)
 	if err != nil {

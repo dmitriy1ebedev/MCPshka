@@ -1,6 +1,7 @@
 package runnerhub
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -45,6 +46,26 @@ func job(t *testing.T, h *Hub) Job {
 	return j
 }
 
+// A live runner running one job keeps the queue behind it waiting (02.12).
+func TestWorkingSeesOnlyLiveBusyRunner(t *testing.T) {
+	h, c := testHub(t)
+	id, _ := register(t, h, "gigaide")
+	job(t, h)
+	if h.Working() {
+		t.Fatal("queued job counted as work")
+	}
+	if got, _ := h.Poll(id, map[string]string{"go": "auto", "sqlite3": "3.46.1+fts5"}, 0); got == nil {
+		t.Fatal("no lease")
+	}
+	if !h.Working() {
+		t.Fatal("leased job on a live runner is not work")
+	}
+	c.t = c.t.Add(3 * time.Minute)
+	if h.Working() {
+		t.Fatal("silent runner still counted as working")
+	}
+}
+
 // The GitHub-Actions-style cycle: one-time token → key → lease → heartbeat →
 // result; a sleeping runner loses the lease and the job returns to the queue.
 func TestRunnerLeaseCycle(t *testing.T) {
@@ -60,11 +81,11 @@ func TestRunnerLeaseCycle(t *testing.T) {
 	if got, _ := h.Poll(id, map[string]string{"os": "linux"}, 0); got != nil {
 		t.Fatal("job given to a runner without go")
 	}
-	got, err := h.Poll(id, map[string]string{"go": "auto"}, 0)
+	got, err := h.Poll(id, map[string]string{"go": "auto", "sqlite3": "3.46.1+fts5"}, 0)
 	if err != nil || got == nil || got.ID != j.ID || got.Argv[len(got.Argv)-1] != "./internal/x" {
 		t.Fatalf("poll: %+v %v", got, err)
 	}
-	if again, _ := h.Poll(id, map[string]string{"go": "auto"}, 0); again != nil {
+	if again, _ := h.Poll(id, map[string]string{"go": "auto", "sqlite3": "3.46.1+fts5"}, 0); again != nil {
 		t.Fatal("second job while busy")
 	}
 	c.t = c.t.Add(60 * time.Second)
@@ -81,7 +102,7 @@ func TestRunnerLeaseCycle(t *testing.T) {
 	if err := h.Result(id, j.ID, 0, "ok", ""); err == nil {
 		t.Fatal("stale runner result accepted")
 	}
-	got, _ = h.Poll(id, map[string]string{"go": "go1.27"}, 0)
+	got, _ = h.Poll(id, map[string]string{"go": "go1.27", "sqlite3": "3.46.1+fts5"}, 0)
 	if got == nil || got.Attempts != 2 {
 		t.Fatalf("requeued job not leased again: %+v", got)
 	}
@@ -98,12 +119,41 @@ func TestRunnerLeaseCycle(t *testing.T) {
 	}
 }
 
+// A stale temp file from a killed writer does not block saving (29.11).
+func TestSaveIgnoresStaleTemp(t *testing.T) {
+	h, _ := testHub(t)
+	if err := os.WriteFile(h.path()+".tmp", []byte("{"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	job(t, h)
+	if _, js, err := h.Snapshot(); err != nil || len(js) != 1 {
+		t.Fatalf("jobs %v, %v", js, err)
+	}
+}
+
+// A runner that cannot start the test (29.11: unpack refused the archive)
+// gives it back to H96 instead of failing the commit.
+func TestUnstartedTestGoesToH96(t *testing.T) {
+	h, _ := testHub(t)
+	id, _ := register(t, h, "gigaide")
+	j := job(t, h)
+	if got, _ := h.Poll(id, map[string]string{"go": "auto", "sqlite3": "3.46.1+fts5"}, 0); got == nil {
+		t.Fatal("not leased")
+	}
+	if err := h.Result(id, j.ID, -1, "", "unsupported archive entry"); err != nil {
+		t.Fatal(err)
+	}
+	if s, _ := h.Job(j.ID); s.State != NoRunner || !strings.Contains(s.Error, "unsupported archive entry") {
+		t.Fatalf("unstarted test: %+v", s)
+	}
+}
+
 func TestRunnerGivesUpAndNoRunner(t *testing.T) {
 	h, c := testHub(t)
 	id, _ := register(t, h, "lap")
 	j := job(t, h)
 	for i := 0; i < MaxAttempts; i++ {
-		if got, _ := h.Poll(id, map[string]string{"go": "auto"}, 0); got == nil {
+		if got, _ := h.Poll(id, map[string]string{"go": "auto", "sqlite3": "3.46.1+fts5"}, 0); got == nil {
 			t.Fatalf("attempt %d not leased", i+1)
 		}
 		c.t = c.t.Add(LeaseTTL + time.Second)
@@ -123,7 +173,10 @@ func TestRunnerDisableRequeuesAndLongPollWakes(t *testing.T) {
 	id, key := register(t, h, "cs")
 	h.Now = time.Now
 	done := make(chan *Job, 1)
-	go func() { j, _ := h.Poll(id, map[string]string{"go": "auto"}, 5*time.Second); done <- j }()
+	go func() {
+		j, _ := h.Poll(id, map[string]string{"go": "auto", "sqlite3": "3.46.1+fts5"}, 5*time.Second)
+		done <- j
+	}()
 	time.Sleep(50 * time.Millisecond)
 	j := job(t, h)
 	select {
@@ -168,9 +221,19 @@ func TestRunnerPlanRefusesFreeForm(t *testing.T) {
 }
 
 func TestNeedsMetRequiresEveryCap(t *testing.T) {
-	caps := map[string]string{"go": "go1.26", "sqlite3": "1"}
+	caps := map[string]string{"go": "go1.26", "sqlite3": "3.46.1+fts5"}
 	if !NeedsMet("", caps) || !NeedsMet("go sqlite3", caps) || NeedsMet("go sqlite3 pyyaml", caps) {
 		t.Fatal("needs must all be present")
+	}
+	for _, v := range []string{"", "1", "3.46.1", "3.9.0+fts5", "3.45.99+fts5", "3.46+fts5", "3.46.0rc1+fts5", "3.46.0+fts5junk"} {
+		caps["sqlite3"] = v
+		if NeedsMet("sqlite3", caps) {
+			t.Errorf("accepted SQLite %q", v)
+		}
+	}
+	caps["sqlite3"] = "3.46.0+fts5"
+	if !NeedsMet("sqlite3", caps) {
+		t.Fatal("rejected minimum version")
 	}
 }
 
@@ -224,7 +287,7 @@ func TestFitNamesMissingCaps(t *testing.T) {
 	if _, err := h.Poll(id, map[string]string{"go": "go1.26"}, 0); err != nil {
 		t.Fatal(err)
 	}
-	if got := h.Fit("go sqlite3 pyyaml"); !strings.Contains(got, "sqlite3, pyyaml") {
+	if got := h.Fit("go sqlite3 pyyaml"); !strings.Contains(got, "sqlite3 >= 3.46 with FTS5 and JSON, pyyaml") {
 		t.Fatalf("missing caps: %q", got)
 	}
 	if got := h.Fit("go"); got != "" {
@@ -259,5 +322,34 @@ func TestEphemeralRunnerOfWokenSite(t *testing.T) {
 	rs, _, _ = h.Snapshot()
 	if len(rs) != 1 || rs[0].ID != owner {
 		t.Fatalf("quiet ephemeral runner must go, owner runner stay: %+v", rs)
+	}
+}
+
+func TestPollReservesSQLiteJobsForSupportedRunners(t *testing.T) {
+	h, _ := testHub(t)
+	old, _ := register(t, h, "old")
+	ready, _ := register(t, h, "ready")
+	planned := job(t, h)
+	// Simulate a persisted job enqueued by a hub without the default SQLite need.
+	legacy, err := h.Enqueue(Job{ID: NewJobID(), Kind: "go-test", Needs: "go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, caps := range []map[string]string{
+		{"go": "auto"},
+		{"go": "auto", "sqlite3": "1"},
+		{"go": "auto", "sqlite3": "3.46.1", "sqlite3_fts5": "1"},
+	} {
+		if got, err := h.Poll(old, caps, 0); err != nil || got != nil {
+			t.Fatalf("incompatible runner got a SQLite job: %+v %v", got, err)
+		}
+	}
+	for _, want := range []Job{planned, legacy} {
+		if got, err := h.Poll(ready, map[string]string{"go": "auto", "sqlite3": "3.46.1+fts5"}, 0); err != nil || got == nil || got.ID != want.ID {
+			t.Fatalf("compatible runner should lease %s: %+v %v", want.ID, got, err)
+		}
+		if err := h.Result(ready, want.ID, 0, "", ""); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

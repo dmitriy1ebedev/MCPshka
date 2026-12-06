@@ -30,7 +30,7 @@ func TestProjectContextProviderLanesSeparateAuthAndSnapshotIdentity(t *testing.T
 	registerProjectContext(r, m)
 	ctx := authn.WithIdentity(context.Background(), authn.Identity{ID: "reader", Role: "reader", Scopes: []string{"project_context"}})
 	read := func() ProjectContext {
-		value, err := r.readers["project_context"](ctx, map[string]any{"path": in.Path})
+		value, err := r.readers["project_context"](ctx, map[string]any{"path": in.Path, "detail": true})
 		if err != nil {
 			t.Fatal(err)
 		}

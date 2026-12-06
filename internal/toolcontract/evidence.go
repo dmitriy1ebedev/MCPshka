@@ -31,12 +31,8 @@ type Evidence struct {
 func ProbeArguments(name, probe string, in, out map[string]any, before bool) (string, map[string]any, error) {
 	args := map[string]any{}
 	switch probe {
-	case "git_status":
-		if name == "fixes_review" && (in["action"] == "list" || in["action"] == "reject") {
-			probe = "state_status"
-		}
 	case "git_provider_query":
-		if before && name == "git_provider_change" && in["action"] == "create" {
+		if before && name == "git_provider_change" && (in["action"] == "create" || in["action"] == "fork") {
 			probe = "state_status"
 		} else {
 			args["provider"] = in["provider"]
@@ -110,7 +106,13 @@ func ProbeArguments(name, probe string, in, out map[string]any, before bool) (st
 		} else {
 			args["id"] = out["id"]
 		}
+	case "ha_check_config":
+		if name == "ha_service_call" && in["domain"] == "backup" {
+			probe = "state_status"
+		}
 	case "proc_list", "ps_list", "network_stage_status", "control_path_status", "state_status":
+	case "systemd_recovery_status":
+		args["recipe"] = in["recipe"]
 	case "service_status":
 		args["service"] = in["service"]
 	case "docker_status":
@@ -278,6 +280,9 @@ func ProbeArguments(name, probe string, in, out map[string]any, before bool) (st
 		// Without the card id every issue_update/accept/dispatch was held
 		// by «before probe failed: issue not found» (MCP-130).
 		args["id"] = in["id"]
+		if name == "module_ship" {
+			args["id"] = in["card"]
+		}
 	}
 	return probe, args, nil
 }
@@ -310,7 +315,7 @@ func Observe(ctx context.Context, probe string, args map[string]any, handler fun
 	// file bytes, messages, tokens, commands and logs never enter evidence.
 	if summary, e := Object(result); e == nil {
 		ev.Snapshot = map[string]any{}
-		for _, key := range []string{"active_state", "sub_state", "state", "running", "health", "id", "exists", "sha256", "size_bytes", "version"} {
+		for _, key := range []string{"active_state", "sub_state", "state", "running", "health", "exit_code", "resources_released", "id", "exists", "sha256", "size_bytes", "version"} {
 			switch v := summary[key].(type) {
 			case bool, float64:
 				ev.Snapshot[key] = v

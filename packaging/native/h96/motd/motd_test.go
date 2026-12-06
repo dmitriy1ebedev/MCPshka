@@ -77,6 +77,8 @@ func refresh(t *testing.T, dashboard string, limit time.Duration, env ...string)
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The host's mcpshka adds a live «RDC сутки» line; fixtures stay six lines.
+	env = append([]string{"ROUTER_MOTD_MCPSHKA=/bin/false"}, env...)
 	env = append(env, "ROUTER_MOTD_DASHBOARD="+dashboard, "ROUTER_MOTD_SNAPSHOT="+snap, "ROUTER_MOTD_RENDER="+render)
 	run(t, limit, env, "bash", "router-motd-refresh", "--force")
 	out, err := os.ReadFile(snap + ".plain")
@@ -310,5 +312,27 @@ func TestSlowCollectorKeepsFreshGoodSnapshot(t *testing.T) {
 		if kept := string(out) == string(good); kept != tc.keep {
 			t.Fatalf("stale=%s keep=%v got:\n%s", tc.stale, tc.keep, out)
 		}
+	}
+}
+
+func TestRefreshShowsExpiredFaceIDWindow(t *testing.T) {
+	needTools(t)
+	dir := t.TempDir()
+	dash := script(t, dir, "dash", "#!/bin/sh\necho H96\n")
+	faceID := script(t, dir, "mcpshka", "#!/bin/sh\n[ \"$1\" = face-id-brief ] && echo 'Face ID: окно истекло'\n")
+	out := refresh(t, dash, 10*time.Second, "ROUTER_MOTD_MCPSHKA="+faceID)
+	if !bytes.Contains(out, []byte("Face ID: окно истекло\n")) {
+		t.Fatalf("expired window missing from MOTD: %q", out)
+	}
+}
+
+func TestRefreshShowsRDCUsage(t *testing.T) {
+	needTools(t)
+	dir := t.TempDir()
+	dash := script(t, dir, "dash", "#!/bin/sh\necho H96\n")
+	rdc := script(t, dir, "mcpshka", "#!/bin/sh\n[ \"$1\" = rdc-brief ] && echo 'RDC сутки: 42 (start_process 17)'\n")
+	out := refresh(t, dash, 10*time.Second, "ROUTER_MOTD_MCPSHKA="+rdc)
+	if !bytes.Contains(out, []byte("RDC сутки: 42 (start_process 17)\n")) {
+		t.Fatalf("RDC metric missing from MOTD: %q", out)
 	}
 }

@@ -1,10 +1,8 @@
 package main
 
 import (
-	"archive/zip"
 	"bytes"
 	"context"
-	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -19,6 +17,7 @@ import (
 
 type toolchain struct {
 	goHome, bin, py string
+	sqlite          string
 	capabilities    map[string]string
 }
 
@@ -61,13 +60,10 @@ func (t *toolchain) prepare(ctx context.Context) {
 			c["go"] = strings.TrimSpace(string(out))
 		}
 	}
-	if t.lookup("sqlite3") == "" && runtime.GOARCH == "amd64" {
-		if err := t.installSQLite(ctx); err != nil {
-			fmt.Fprintln(os.Stderr, "sqlite3:", err)
-		}
-	}
-	if t.lookup("sqlite3") != "" {
-		c["sqlite3"] = "1"
+	sqlite, version := t.prepareSQLite(ctx)
+	t.sqlite = sqlite
+	if sqlite != "" {
+		c["sqlite3"] = version + "+fts5"
 	}
 	if python := t.lookup("python3"); python != "" {
 		_, err := t.probe(ctx, 20*time.Second, python, "-c", "import yaml")
@@ -80,6 +76,13 @@ func (t *toolchain) prepare(ctx context.Context) {
 		}
 		if err == nil {
 			c["pyyaml"] = "1"
+		}
+	}
+	// MCPshka snapshot tests call /usr/bin/git with --no-lazy-fetch (git 2.44+):
+	// an older system git fails them with exit 129, so the hub must see it.
+	if out, err := t.probe(ctx, 10*time.Second, "/usr/bin/git", "--version"); err == nil {
+		if f := strings.Fields(string(out)); len(f) >= 3 {
+			c["git"] = f[2]
 		}
 	}
 	t.capabilities = c
@@ -151,8 +154,6 @@ func (t toolchain) goFor(ctx context.Context, work string) (string, error) {
 	return p, nil
 }
 
-var sqliteRelease = regexp.MustCompile(`PRODUCT,[^,]*,([0-9]{4}/sqlite-tools-linux-x64-[0-9]+\.zip)`)
-
 func download(ctx context.Context, url string) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -167,65 +168,4 @@ func download(ctx context.Context, url string) (io.ReadCloser, error) {
 		return nil, statusError(resp.StatusCode)
 	}
 	return resp.Body, nil
-}
-
-func (t toolchain) installSQLite(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	page, err := download(ctx, "https://sqlite.org/download.html")
-	if err != nil {
-		return err
-	}
-	html, err := io.ReadAll(io.LimitReader(page, 2<<20))
-	page.Close()
-	if err != nil {
-		return err
-	}
-	match := sqliteRelease.FindSubmatch(html)
-	if match == nil {
-		return fmt.Errorf("Linux amd64 release not found")
-	}
-	body, err := download(ctx, "https://sqlite.org/"+string(match[1]))
-	if err != nil {
-		return err
-	}
-	defer body.Close()
-	raw, err := io.ReadAll(io.LimitReader(body, 32<<20))
-	if err != nil {
-		return err
-	}
-	z, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
-	if err != nil {
-		return err
-	}
-	for _, entry := range z.File {
-		if filepath.Base(entry.Name) != "sqlite3" || entry.UncompressedSize64 > 20<<20 {
-			continue
-		}
-		src, err := entry.Open()
-		if err != nil {
-			return err
-		}
-		defer src.Close()
-		if err := os.MkdirAll(t.bin, 0700); err != nil {
-			return err
-		}
-		f, err := os.CreateTemp(t.bin, ".sqlite3-")
-		if err != nil {
-			return err
-		}
-		defer os.Remove(f.Name())
-		_, err = io.Copy(f, io.LimitReader(src, int64(entry.UncompressedSize64)+1))
-		if closeErr := f.Close(); err == nil {
-			err = closeErr
-		}
-		if err != nil {
-			return err
-		}
-		if err := os.Chmod(f.Name(), 0755); err != nil {
-			return err
-		}
-		return os.Rename(f.Name(), filepath.Join(t.bin, "sqlite3"))
-	}
-	return fmt.Errorf("sqlite3 missing from archive")
 }

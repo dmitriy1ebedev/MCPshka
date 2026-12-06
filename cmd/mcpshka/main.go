@@ -22,21 +22,27 @@ import (
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/forgeci"
 	"mcpshka/internal/gitprovider"
+	"mcpshka/internal/hosttriage"
 	"mcpshka/internal/installplan"
+	"mcpshka/internal/jobs"
 	"mcpshka/internal/laneprovider"
 	"mcpshka/internal/mcpserver"
 	"mcpshka/internal/officedocs"
+	"mcpshka/internal/opencore"
 	"mcpshka/internal/perfbudget"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectci"
 	"mcpshka/internal/quality"
+	"mcpshka/internal/rdcusage"
 	"mcpshka/internal/releaseprep"
 	"mcpshka/internal/repopath"
 	"mcpshka/internal/roadmaprun"
 	"mcpshka/internal/roadmapscan"
 	"mcpshka/internal/selfprof"
+	"mcpshka/internal/site"
 	"mcpshka/internal/systemdsvc"
 	"mcpshka/internal/systeminfo"
+	"mcpshka/internal/tools/opencoretools"
 	"mcpshka/internal/verify"
 )
 
@@ -56,6 +62,14 @@ func main() {
 	defer stop()
 
 	switch cmd {
+	case "face-id-brief":
+		if hosttriage.ExpiredFaceIDWindow(ctx) {
+			fmt.Println(hosttriage.ExpiredFaceIDNotice)
+		}
+	case "rdc-brief":
+		if usage, err := rdcusage.Read(ctx, rdcusage.LogPath, time.Now()); err == nil {
+			fmt.Println(usage.MOTD())
+		}
 	case "release-artifact":
 		if len(os.Args) != 3 {
 			log.Fatal("release-artifact requires bounded metadata")
@@ -68,19 +82,39 @@ func main() {
 			log.Fatal("release artifact result unavailable; reconcile original job")
 		}
 	case "git-provider":
-		if len(os.Args) != 7 || os.Args[2] != "push" {
-			log.Fatal("git-provider expects push PROVIDER OWNER REPO ABSOLUTE_PROJECT_PATH")
+		if len(os.Args) != 7 || (os.Args[2] != "push" && os.Args[2] != "clone") {
+			log.Fatal("git-provider expects push|clone PROVIDER OWNER REPO ABSOLUTE_PROJECT_PATH")
 		}
 		client, err := gitprovider.New(gitprovider.Site(os.Args[3]))
 		if err != nil {
 			log.Fatal(err)
 		}
-		result, err := client.Push(ctx, os.Args[6], os.Args[4], os.Args[5])
+		var result any
+		if os.Args[2] == "clone" {
+			result, err = client.Clone(ctx, os.Args[6], os.Args[4], os.Args[5])
+		} else {
+			result, err = client.Push(ctx, os.Args[6], os.Args[4], os.Args[5])
+		}
 		if err != nil {
-			log.Fatal("git-provider push HOLD: ", err)
+			log.Fatal("git-provider ", os.Args[2], " HOLD: ", err)
 		}
 		if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {
 			log.Fatal("git-provider result unavailable; reconcile remote head")
+		}
+	case opencoretools.Worker:
+		if len(os.Args) != 4 {
+			log.Fatal("opencore-publish requires pinned commit and version")
+		}
+		result, err := opencoretools.Run(ctx, os.Args[2], os.Args[3])
+		if encodeErr := json.NewEncoder(os.Stdout).Encode(result); encodeErr != nil {
+			log.Print("open core result unavailable; reconcile public refs")
+			os.Exit(jobs.PublicationUnknownExit)
+		}
+		if errors.Is(err, opencore.ErrEffectUnverified) {
+			os.Exit(jobs.PublicationUnknownExit)
+		}
+		if err != nil {
+			log.Fatal(err)
 		}
 	case forgeci.Sub:
 		if len(os.Args) != 5 && len(os.Args) != 6 {
@@ -114,6 +148,9 @@ func main() {
 		mcpserver.ShipIssuesOnStart()
 		addr := os.Getenv("MCPSHKA_HTTP_ADDR")
 		token := os.Getenv("MCPSHKA_TOKEN")
+		if raw, err := site.Credential("http-token", ""); err == nil {
+			token = strings.TrimSpace(string(raw))
+		}
 		if err := mcpserver.RunHTTP(ctx, addr, token); err != nil && err != context.Canceled {
 			log.Fatal(err)
 		}
@@ -260,7 +297,7 @@ func main() {
 		runRoadmap(os.Args[2:])
 	case "agent-task":
 		if len(os.Args) != 5 && len(os.Args) != 6 {
-			fmt.Fprintln(os.Stderr, "usage: mcpshka agent-task <id> <codex|claude> <repo | worktree repo>")
+			fmt.Fprintln(os.Stderr, "usage: mcpshka agent-task <id> <codex[:low|medium|high]|claude> <repo | worktree repo>")
 			os.Exit(2)
 		}
 		// The broker checked consent for the named repository without seeing
@@ -270,7 +307,10 @@ func main() {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		t, err := agents.RunTaskRunner(ctx, os.Args[2], os.Args[3], os.Args[4], runAuthorizedAgentTask)
+		if runner := os.Getenv("MCPSHKA_AGENT_RUNNER"); runner != "" && runner != os.Args[2] {
+			log.Fatal("agent-task: task ID differs from its admitted runner")
+		}
+		t, err := agents.RunTaskRunner(ctx, os.Args[2], os.Args[3], os.Args[4], runAuthorizedAgentTask, os.Getenv("MCPSHKA_AGENT_RESUME_OF"))
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -293,6 +333,8 @@ func main() {
 	case "project-adopt":
 		// Run by the root broker in a bounded unit under the Face ID window.
 		runProjectAdopt(os.Args[2:])
+	case "archlint":
+		os.Exit(archlintCommand(os.Args[2:]))
 	case "arch-report":
 		// MCP-061: read-only package graph of a Go module source tree.
 		root := "."
@@ -383,12 +425,20 @@ func main() {
 		}
 	case "state-store-support":
 		fmt.Println("sqlite-v1")
-	case "memory-import", "memory-sync", "memory-audit", "memory-optimize", "memory-undo", "memory-brief", "memory-consolidate", "memory-eval", "memory-vectors", "memory-questions", "memory-recall", "memory-inbox", "memory-export", "memory-import-file":
+	case "lease":
+		if len(os.Args) < 3 || os.Args[2] != "reset" {
+			fmt.Fprintln(os.Stderr, "usage: mcpshka lease reset [options] <project>")
+			os.Exit(2)
+		}
+		os.Exit(leaseResetCommand(ctx, os.Args[3:]))
+	case "lease-reset":
+		os.Exit(leaseResetCommand(ctx, os.Args[2:]))
+	case "memory-import", "memory-sync", "memory-distill", "memory-audit", "memory-optimize", "memory-undo", "memory-brief", "memory-consolidate", "memory-eval", "memory-vectors", "memory-questions", "memory-recall", "memory-inbox", "memory-export", "memory-import-file":
 		memoryCommand(ctx, os.Args[1], os.Args[2:])
 	case "version":
 		fmt.Printf("mcpshka %s\n", mcpserver.Version)
 	default:
-		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|api-surface|quality|perf-compare|install-plan|version]\n")
+		fmt.Fprintf(os.Stderr, "usage: mcpshka [mcp-stdio|mcp-http|status|control-status|lane-status|verify-production|deployment-status|deploy-self|cleanup-candidates|approval-grant|roadmap-scan|arch-report|archlint|api-surface|quality|perf-compare|install-plan|version]\n")
 		os.Exit(2)
 	}
 }

@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"mcpshka/internal/effectreconcile"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/forgeci"
 	"mcpshka/internal/gitprovider"
 	"mcpshka/internal/idempotency"
@@ -121,7 +123,8 @@ func Change(ctx context.Context, in ChangeInput, db *idempotency.Store, authenti
 	if err != nil {
 		return ChangeResult{}, err
 	}
-	return idempotency.Run(db, "git-provider:"+owner+":"+in.IdempotencyKey, "git_provider_change", in, func() (ChangeResult, error) {
+	key := "git-provider:" + owner + ":" + in.IdempotencyKey
+	act := func() (ChangeResult, error) {
 		result := ChangeResult{Action: in.Action, Provider: in.Provider}
 		switch in.Action {
 		case "fork":
@@ -146,6 +149,19 @@ func Change(ctx context.Context, in ChangeInput, db *idempotency.Store, authenti
 			return result, e
 		}
 		return result, fmt.Errorf("unsupported Git provider action")
+	}
+	if in.Action == "create" || in.Action == "fork" {
+		target := effectreconcile.Target{Kind: "provider-" + in.Action, Action: in.Action, Provider: in.Provider, Namespace: in.Owner, Name: in.Repo, Parent: in.ParentOwner + "/" + in.ParentRepo, Private: *in.Private}
+		return effectreconcile.Run(ctx, db, key, "git_provider_change", in.IdempotencyKey, owner, in, func() (effectreconcile.Target, string, error) {
+			return target, "", nil
+		}, effectreconcile.ProviderProbe(c.Get), act)
+	}
+	return idempotency.Run(db, key, "git_provider_change", in, func() (ChangeResult, error) {
+		result, err := act()
+		if errors.Is(err, gitprovider.ErrUnknownEffect) {
+			return result, failure.NewHold(failure.FencedUnknown, "PROVIDER_EFFECT_UNVERIFIED", "git_provider_change", "verify the original provider resource", nil)
+		}
+		return result, err
 	})
 }
 func Push(ctx context.Context, in PushInput, m *jobs.Manager, db *idempotency.Store, authenticate Auth, who Principal) (jobs.Snapshot, error) {
@@ -186,6 +202,53 @@ func Push(ctx context.Context, in PushInput, m *jobs.Manager, db *idempotency.St
 		return m.StartWithOptions(forgeci.Command, args, root, jobs.StartOptions{
 			HolderToken: in.LeaseToken, Timeout: 5 * time.Minute, OutputLimitBytes: 8192, MemoryLimitBytes: 256 << 20,
 			CPUTimeLimit: 180 * time.Second, CPUQuotaPercent: 100, ProcessLimit: 32, PrivateTemp: true,
+		})
+	})
+}
+
+// CloneInput fills an empty adopted project directory from a provider.
+type CloneInput struct {
+	Provider       string `json:"provider" jsonschema:"github, gitverse or moshub."`
+	Owner          string `json:"owner"`
+	Repo           string `json:"repo"`
+	Path           string `json:"path" jsonschema:"/root/repos/<name>: the empty directory project_repo_adopt created."`
+	AdminSessionID string `json:"admin_session_id"`
+	IdempotencyKey string `json:"idempotency_key"`
+}
+
+// Clone is the last onboarding step of a project that exists only on a
+// provider (MCP-305): project_repo_preview → project_repo_adopt → clone.
+func Clone(ctx context.Context, in CloneInput, m *jobs.Manager, db *idempotency.Store, authenticate Auth, who Principal) (jobs.Snapshot, error) {
+	if !validKey(in.IdempotencyKey) {
+		return jobs.Snapshot{}, errors.New("idempotency key required")
+	}
+	if err := authenticate(ctx, in.AdminSessionID); err != nil {
+		return jobs.Snapshot{}, err
+	}
+	switch in.Provider {
+	case "github", "gitverse", "moshub":
+	default:
+		return jobs.Snapshot{}, errors.New("invalid git provider")
+	}
+	if in.Owner == "" || in.Repo == "" || in.Path == "" || len(in.Owner) > 100 || len(in.Repo) > 100 {
+		return jobs.Snapshot{}, errors.New("exact remote and path required")
+	}
+	root, err := m.Policy().ResolveExisting(in.Path)
+	if err != nil {
+		return jobs.Snapshot{}, fmt.Errorf("%w; create it first: project_repo_preview path=%s → project_repo_adopt (Face ID)", err, filepath.Clean(in.Path))
+	}
+	if filepath.Clean(in.Path) != root {
+		return jobs.Snapshot{}, errors.New("path must be canonical")
+	}
+	actor, err := who(ctx)
+	if err != nil {
+		return jobs.Snapshot{}, err
+	}
+	return idempotency.Run(db, "git-provider-clone:"+actor+":"+in.IdempotencyKey, "git_provider_clone", in, func() (jobs.Snapshot, error) {
+		args := []string{"git-provider", "clone", in.Provider, in.Owner, in.Repo, root}
+		return m.StartWithOptions(forgeci.Command, args, root, jobs.StartOptions{
+			Timeout: 5 * time.Minute, OutputLimitBytes: 8192, MemoryLimitBytes: 512 << 20,
+			CPUTimeLimit: 240 * time.Second, CPUQuotaPercent: 100, ProcessLimit: 32, PrivateTemp: true,
 		})
 	})
 }

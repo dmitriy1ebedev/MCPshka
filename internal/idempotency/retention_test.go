@@ -67,3 +67,28 @@ func TestPruneRemovesOnlyExpiredFinishedAllowlistedReceipts(t *testing.T) {
 		t.Fatal("empty operation allowlist accepted")
 	}
 }
+
+// P0-2: polling receipts (forge_ci, contract/integration_test_prepare,
+// release_local) expire like other bounded calls; release_apply stays.
+func TestPruneCoversPollingReceipts(t *testing.T) {
+	dir := t.TempDir()
+	db, err := statestore.Open(filepath.Join(dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := NewWithDatabase(filepath.Join(dir, "idempotency"), db)
+	for key, op := range map[string]string{"ci": "forge_ci", "prep": "contract/integration_test_prepare", "rel": "release_local", "apply": "release_apply"} {
+		if _, err := s.Begin(key, op, "fp"); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Complete(key, op, "fp", map[string]string{"ok": "1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := Prune(db, time.Now().Add(73*time.Hour), 100); err != nil || n != 3 {
+		t.Fatalf("pruned %d: %v", n, err)
+	}
+	if _, err := s.Lookup("apply"); err != nil {
+		t.Fatalf("release_apply receipt pruned: %v", err)
+	}
+}

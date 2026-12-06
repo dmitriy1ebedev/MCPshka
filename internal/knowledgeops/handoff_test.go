@@ -1,6 +1,7 @@
 package knowledgeops
 
 import (
+	"context"
 	"mcpshka/internal/handoff"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
@@ -32,13 +33,13 @@ func TestHandoffUsesExistingKnowledgeAPI(t *testing.T) {
 	if _, err := Write(m, KnowledgeWriteInput{Action: "provider_trust", Provider: "mock", TrustTier: "untrusted"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Read(m, KnowledgeReadInput{Action: "handoff", ID: "packet", Provider: "mock"}); err == nil {
+	if _, _, err := ReadWithRevision(context.Background(), m, KnowledgeReadInput{Action: "handoff", ID: "packet", Provider: "mock"}); err == nil {
 		t.Fatal("unconfirmed auth exported")
 	}
 	if err := handoff.ObserveAuthentication(m.Database(), "mock", true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	raw, err := Read(m, KnowledgeReadInput{Action: "handoff", ID: "packet", Provider: "mock"})
+	raw, _, err := ReadWithRevision(context.Background(), m, KnowledgeReadInput{Action: "handoff", ID: "packet", Provider: "mock"})
 	if err != nil || !strings.Contains(string(raw), "\"stage\":\"UNKNOWN\"") {
 		t.Fatal(string(raw), err)
 	}

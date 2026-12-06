@@ -14,8 +14,10 @@ import (
 	"time"
 
 	"mcpshka/internal/brokerclient"
+	"mcpshka/internal/cardflag"
 	"mcpshka/internal/cievidence"
 	"mcpshka/internal/distributedci"
+	"mcpshka/internal/versionbump"
 )
 
 const LocalSchema = "mcpshka.operator-verified-local/v1"
@@ -28,6 +30,10 @@ type TestEvidence struct {
 	Suites     map[string]string `json:"suites"`
 }
 type LocalReceipt struct {
+	Kind           string       `json:"kind,omitempty"`
+	Card           string       `json:"card,omitempty"`
+	CardVersion    string       `json:"card_version,omitempty"`
+	StoreID        string       `json:"store_id,omitempty"`
 	Schema         string       `json:"schema"`
 	Provider       string       `json:"provider"`
 	Repository     string       `json:"repository"`
@@ -55,7 +61,16 @@ func ParseLocalReceipt(raw []byte) (LocalReceipt, error) {
 		return r, errInvalid
 	}
 	suites := []string{"module"}
+	if ev.Kind != "affected" && (r.Kind != "" || r.Card != "" || r.StoreID != "" || r.CardVersion != "") {
+		return r, errInvalid
+	}
 	switch ev.Kind {
+	case "affected":
+		version, err := versionbump.Parse(r.CardVersion)
+		if r.Kind != "card" || !cardflag.Valid(r.Card) || !digest(r.StoreID, 32) || err != nil || version.Patch == 0 {
+			return r, errInvalid
+		}
+		suites = []string{"affected", "archlint"}
 	case "module":
 	case "distributed":
 		suites = distributedci.ShardSuites()
@@ -354,6 +369,13 @@ func collectAndStageBy(ctx context.Context, r LocalRequest, env environment, cal
 	c, err := ParseLocalReceipt(raw)
 	if err != nil || c.BuildPermit != r.BuildPermit || c.TestEvidence.ID != r.TestPermit || c.SourceDigest != r.SourceDigest {
 		return nil, errInvalid
+	}
+	if c.TestEvidence.Kind == "affected" {
+		version, _ := versionbump.Parse(c.CardVersion) // checked by ParseLocalReceipt
+		previous, _ := version.PreviousCard()
+		if c.CardVersion != r.Version || previous.String() != r.CurrentVersion {
+			return nil, errInvalid
+		}
 	}
 	image, err := readLocalImageUntil(ctx, r.BuildPermit, "controller", c.BinarySHA, call, deadline)
 	if err != nil {

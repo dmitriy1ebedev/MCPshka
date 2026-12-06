@@ -12,7 +12,7 @@ import (
 )
 
 func validReservedID(id string) bool {
-	if len(id) != 41 || !strings.HasPrefix(id, "workflow-") {
+	if len(id) != 41 || !(strings.HasPrefix(id, "workflow-") || strings.HasPrefix(id, "opencore-")) {
 		return false
 	}
 	for _, c := range id[9:] {
@@ -31,6 +31,12 @@ func (m *Manager) SetLeaseGuard(guard func(string, string) error) {
 
 // SetHolderGuard admits jobs presented with the current interactive lease
 // token. Without it a held lease blocks every tokenless and token job alike.
+func (m *Manager) SetPrincipalHolder(holder func(string, string, string, bool, func(string) error) (string, error)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.principalHolder = holder
+}
+
 func (m *Manager) SetHolderGuard(guard func(string, string) error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -139,6 +145,13 @@ func (m *Manager) WithIdleProjects(roots []string, action func() error) error {
 	m.ReconcileUnknown(16)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.idleProjectsLocked(roots); err != nil {
+		return err
+	}
+	return action()
+}
+
+func (m *Manager) idleProjectsLocked(roots []string) error {
 	if m.starting != 0 {
 		return failure.RejectedAs(failure.OwnerBusy, "PROJECT_BUSY", "jobs.WithIdleProject", "job admission in progress; nothing was written — repeat the same call shortly", nil)
 	}
@@ -149,7 +162,7 @@ func (m *Manager) WithIdleProjects(roots []string, action func() error) error {
 			}
 		}
 	}
-	return action()
+	return nil
 }
 
 // projectBusy is a refusal before any effect: the scope is busy with a named

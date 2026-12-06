@@ -14,6 +14,14 @@ var prunableOperations = []string{
 	"project_lease_acquire", "project_lease_resume", "project_lease_release", "project_lease_heartbeat",
 	"project_run", "project_test", "project_build", "project-task",
 	"knowledge_write", "knowledge-diag-compat", "job_cancel", "memory_write",
+	// P0-2 (audit 03.12): status-polling and bounded calls that were never
+	// pruned — 34k receipts, 50 of 91 MB of state.db; every prune pass then
+	// scanned them all on the one sqlite3 coprocess and timed out (1218 times),
+	// stalling unrelated tool calls behind it. Releases, integration enqueue
+	// and admin/recovery receipts stay as before.
+	"forge_ci", "integration_test_prepare", "release_local", "project_commit",
+	"issue_update", "issue_create", "issue_accept", "ha_service_call",
+	"phase_checkpoint_record",
 }
 
 // Retention is how long a finished receipt keeps answering retries.
@@ -43,7 +51,7 @@ func StartPruner(db *statestore.DB, interval time.Duration, report func(int, err
 		for {
 			select {
 			case now := <-ticker.C:
-				n, err := Prune(db, now, 500)
+				n, err := Prune(db, now, 1000)
 				if report != nil && (n > 0 || err != nil) {
 					report(n, err)
 				}

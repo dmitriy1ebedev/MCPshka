@@ -15,6 +15,7 @@ type Wake struct {
 // SiteUse is what the balancer knows of a site, derived from the job log.
 type SiteUse struct {
 	LastWake, LastServed, LastFail time.Time
+	LastError                      string
 }
 
 // NoteWake records a wake of site for job id (err: the site refused).
@@ -83,7 +84,9 @@ func (h *Hub) Sites() map[string]SiteUse {
 		}
 		for _, w := range j.Wakes {
 			u := out[w.Site]
-			u.LastWake = later(u.LastWake, w.At)
+			if !w.At.Before(u.LastWake) {
+				u.LastWake, u.LastError = w.At, w.Err
+			}
 			if w.Err != "" {
 				u.LastFail = later(u.LastFail, w.At)
 			}
@@ -114,6 +117,30 @@ func (h *Hub) Peek(id string) (Job, error) {
 		return *j, nil
 	}
 	return Job{}, errors.New("runner job not found")
+}
+
+// Working reports a live runner busy with another job: the queue behind it
+// is served in turn, so it is not a reason to give up on off-box runners.
+func (h *Hub) Working() bool {
+	h.mu.Lock()
+	s, err := h.load()
+	h.mu.Unlock()
+	if err != nil {
+		return false
+	}
+	h.expire(&s)
+	now := h.Now()
+	for _, j := range s.Jobs {
+		if j.State != Leased {
+			continue
+		}
+		for _, r := range s.Runners {
+			if r.ID == j.Runner && r.Live(now) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Open lists queued or running off-box jobs (those with a Workdir) without

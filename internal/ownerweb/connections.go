@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -235,6 +236,9 @@ func (p *connPortal) check(ctx context.Context, c connProvider, token string) Co
 	return ch
 }
 
+// ReleaseVersion is supplied by the controller when it mounts the portal.
+var ReleaseVersion, TrainSummary func(context.Context) string
+
 // page serves the single-page UI with a per-response script nonce.
 func (p *connPortal) page(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
@@ -244,7 +248,14 @@ func (p *connPortal) page(w http.ResponseWriter, r *http.Request) {
 	nonce := RandomHex(16)
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	_, _ = io.WriteString(w, strings.Replace(connectionsHTML, "<script>", "<script nonce=\""+nonce+"\">", 1))
+	page := connectionsHTML
+	if ReleaseVersion != nil {
+		page = strings.Replace(page, "<!-- release-version -->", `<p class="sub">`+html.EscapeString(ReleaseVersion(r.Context()))+"</p>", 1)
+	}
+	if TrainSummary != nil {
+		page = strings.Replace(page, "<!-- release-train -->", `<p class="sub">`+html.EscapeString(TrainSummary(r.Context()))+"</p>", 1)
+	}
+	_, _ = io.WriteString(w, strings.Replace(page, "<script>", "<script nonce=\""+nonce+"\">", 1))
 }
 
 func (p *connPortal) route(w http.ResponseWriter, r *http.Request) {

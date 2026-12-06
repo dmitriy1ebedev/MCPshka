@@ -7,7 +7,10 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"mcpshka/internal/distributedci"
 )
@@ -48,27 +51,125 @@ func (p *CIProvider) sourceCraftArtifact(ctx context.Context, path string) ([]by
 	return b, nil
 }
 
-func (p *CIProvider) loadSourceCraft(ctx context.Context, plan distributedci.Plan) error {
-	var data struct {
-		Runs []struct {
-			Status    string `json:"status"`
-			Workflows []struct {
-				Tasks []struct {
-					Cubes []struct {
-						Artifacts []struct {
-							Path   string `json:"local_path"`
-							Status string `json:"status"`
-							URL    string `json:"download_url"`
-						} `json:"artifacts"`
-					} `json:"cubes"`
-				} `json:"tasks"`
-			} `json:"workflows"`
-		} `json:"runs"`
+type scArtifact struct {
+	Path   string `json:"local_path"`
+	Status string `json:"status"`
+	URL    string `json:"download_url"`
+}
+
+type scCube struct {
+	Slug      string       `json:"slug"`
+	Artifacts []scArtifact `json:"artifacts"`
+}
+
+type scRun struct {
+	Slug   string `json:"slug"`
+	Status string `json:"status"`
+	Dates  struct {
+		Created time.Time `json:"created_at"`
+	} `json:"dates"`
+	Workflows []struct {
+		Slug  string `json:"slug"`
+		Tasks []struct {
+			Slug  string   `json:"slug"`
+			Cubes []scCube `json:"cubes"`
+		} `json:"tasks"`
+	} `json:"workflows"`
+}
+
+// sourceCraftRuns returns the recent runs with every cube's artifacts. The run
+// list carries no tasks (29.11: tasks=[]), and a run's own view gives empty
+// download URLs, so each run is read whole and each cube's artifacts are
+// fetched from cicd/artifacts, where the signed URL lives.
+// sourceCraftSince is the first dispatch of this commit to SourceCraft minus
+// a margin: older runs cannot hold its shards, and reading each of the 20
+// recent runs whole made a publish take ~75 s (30.11). Zero reads them all.
+func (p *CIProvider) sourceCraftSince(commit string) time.Time {
+	var first time.Time
+	entries, _ := os.ReadDir(p.journalDir(commit))
+	for _, e := range entries {
+		if !strings.HasPrefix(e.Name(), "sourcecraft-") || strings.HasSuffix(e.Name(), ".stuck") {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(p.journalDir(commit), e.Name()))
+		stamp, perr := time.Parse(time.RFC3339Nano, strings.SplitN(string(b), "\n", 2)[0])
+		if err == nil && perr == nil && (first.IsZero() || stamp.Before(first)) {
+			first = stamp
+		}
 	}
-	if e := p.Client.ciJSON(ctx, "GET", p.route()+"/cicd/runs?page_size=20", nil, &data); e != nil {
+	if first.IsZero() {
+		return first
+	}
+	return first.Add(-2 * time.Minute)
+}
+
+func (p *CIProvider) sourceCraftRuns(ctx context.Context, since time.Time) ([]scRun, error) {
+	var list struct {
+		Runs []scRun `json:"runs"`
+	}
+	if e := p.Client.ciJSON(ctx, "GET", p.route()+"/cicd/runs?page_size=20", nil, &list); e != nil {
+		return nil, e
+	}
+	out := make([]scRun, 0, len(list.Runs))
+	for _, r := range list.Runs {
+		if !since.IsZero() && !r.Dates.Created.IsZero() && r.Dates.Created.Before(since) {
+			continue
+		}
+		if r.Slug != "" && !hasCubes(r) {
+			var full scRun
+			if e := p.Client.ciJSON(ctx, "GET", p.route()+"/cicd/runs/"+url.PathEscape(r.Slug), nil, &full); e != nil {
+				return nil, e
+			}
+			r = full
+		}
+		for wi, w := range r.Workflows {
+			for ti, t := range w.Tasks {
+				for ci, c := range t.Cubes {
+					if !needsURL(c.Artifacts) || r.Slug == "" {
+						continue
+					}
+					var a struct {
+						Artifacts []scArtifact `json:"artifacts"`
+					}
+					path := p.route() + "/cicd/artifacts/" + url.PathEscape(r.Slug) + "/" + url.PathEscape(w.Slug) + "/" + url.PathEscape(t.Slug) + "/" + url.PathEscape(c.Slug)
+					if e := p.Client.ciJSON(ctx, "GET", path, nil, &a); e != nil {
+						return nil, e
+					}
+					r.Workflows[wi].Tasks[ti].Cubes[ci].Artifacts = a.Artifacts
+				}
+			}
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+func hasCubes(r scRun) bool {
+	for _, w := range r.Workflows {
+		for _, t := range w.Tasks {
+			if len(t.Cubes) != 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func needsURL(as []scArtifact) bool {
+	for _, a := range as {
+		if a.Status == "success" && a.URL == "" {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *CIProvider) loadSourceCraft(ctx context.Context, plan distributedci.Plan) error {
+	runs, e := p.sourceCraftRuns(ctx, p.sourceCraftSince(plan.Commit))
+	if e != nil {
 		return e
 	}
-	for _, r := range data.Runs {
+	for _, r := range runs {
 		for _, w := range r.Workflows {
 			for _, t := range w.Tasks {
 				for _, c := range t.Cubes {
@@ -88,11 +189,15 @@ func (p *CIProvider) loadSourceCraft(ctx context.Context, plan distributedci.Pla
 						if o.Commit != plan.Commit || o.Provider != "sourcecraft" {
 							continue
 						}
+						o.RunSlug = r.Slug
 						if plan.Check(o) != nil || o.State == "PASS" && r.Status != "success" {
 							return distributedci.ErrEvidence
 						}
 						prev, ok := p.cache[o.Shard]
 						if !ok || o.State == "CODE_FAIL" || prev.State != "CODE_FAIL" && prev.State != "PASS" {
+							if o.State == "CODE_FAIL" {
+								o.Failure = p.sourceCraftFailure(ctx, r.Slug, w.Slug, t.Slug, c.Slug)
+							}
 							p.cache[o.Shard] = o
 						}
 					}
@@ -104,26 +209,11 @@ func (p *CIProvider) loadSourceCraft(ctx context.Context, plan distributedci.Pla
 }
 
 func (p *CIProvider) fetchSourceCraftBuild(ctx context.Context, plan distributedci.Plan, o distributedci.Observation, a distributedci.Artifact) ([]byte, error) {
-	var data struct {
-		Runs []struct {
-			Status    string
-			Workflows []struct {
-				Tasks []struct {
-					Cubes []struct {
-						Artifacts []struct {
-							Path   string `json:"local_path"`
-							Status string
-							URL    string `json:"download_url"`
-						}
-					}
-				}
-			}
-		}
-	}
-	if e := p.Client.ciJSON(ctx, "GET", p.route()+"/cicd/runs?page_size=20", nil, &data); e != nil {
+	runs, e := p.sourceCraftRuns(ctx, p.sourceCraftSince(plan.Commit))
+	if e != nil {
 		return nil, e
 	}
-	for _, r := range data.Runs {
+	for _, r := range runs {
 		if r.Status != "success" {
 			continue
 		}

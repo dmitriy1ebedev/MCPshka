@@ -36,7 +36,6 @@ python3 -I -S - "$BROKER_SOURCE" "$TERMINAL_SOURCE" "$UNIT_SOURCE" \
   "$USER_UNIT_SOURCE" "$ROOT_DIR/packaging/native/install-broker.sh" \
   "$ROOT_DIR/packaging/native/release-probe.py" \
   "$ROOT_DIR/packaging/native/state-store.py" \
-  "$ROOT_DIR/packaging/native/codex-bridge.py" \
   "$RESCUE_SOURCE" <<'RELEASE_INPUTS'
 import os, pathlib, stat, sys
 
@@ -78,6 +77,7 @@ fi
 install -d -o root -g root -m 0700 /var/lib/mcpshka-executor
 install -d -o mcpshka -g mcpshka -m 2770 /var/lib/mcpshka/heavy-queue
 install -d -o root -g root -m 0700 /var/lib/mcpshka-executor/candidates
+install -d -o root -g root -m 0711 /var/lib/mcpshka-ci-scratch
 install -d -o root -g root -m 0755 /usr/local/libexec
 install -o root -g root -m 0755 "$BROKER_SOURCE" "$BROKER_TARGET"
 install -o root -g root -m 0755 "$TERMINAL_SOURCE" /usr/local/libexec/mcpshka-container-terminal
@@ -87,7 +87,6 @@ install -o root -g root -m 0755 "$SELF_DEPLOY_SOURCE" "$SELF_DEPLOY_TARGET"
 install -o root -g root -m 0755 "$GUARDED_DEPLOY_SOURCE" "$GUARDED_DEPLOY_TARGET"
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/release-probe.py" /usr/local/libexec/mcpshka-release-probe.py
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/state-store.py" /usr/local/libexec/mcpshka-state-store.py
-install -o root -g root -m 0755 "$ROOT_DIR/packaging/native/codex-bridge.py" /usr/local/libexec/mcpshka-codex-bridge.py
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/cloud/dispatch.py" /usr/local/libexec/mcpshka-cloud-agent.py
 install -o root -g root -m 0755 "$ROOT_DIR/packaging/gitverse/snapshot_immutable.py" /usr/local/libexec/mcpshka-cloud-snapshot.py
 install -o root -g root -m 0755 "$RESCUE_SOURCE" "$RESCUE_TARGET"
@@ -147,6 +146,8 @@ mv -f "$config_tmp" "$BROKER_CONFIG"
 
 install -o root -g root -m 0644 "$UNIT_SOURCE" "$unit_tmp"
 mv -f "$unit_tmp" "$UNIT_TARGET"
+# SCRATCH-RO: the unit now lists the CI scratch itself; drop the 01.12 stopgap.
+rm -f /etc/systemd/system/mcpshka-broker.service.d/60-ci-scratch.conf
 systemctl daemon-reload
 "$BROKER_TARGET" home-priority --startup
 systemctl enable mcpshka-broker.service >/dev/null

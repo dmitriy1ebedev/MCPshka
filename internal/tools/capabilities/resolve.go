@@ -29,8 +29,8 @@ type Deps struct {
 	Revision        func(context.Context, string) (string, string, error)
 	Denial          func(context.Context, *mcp.Tool) *CapabilityDenied
 	Available       func(context.Context, *mcp.Tool) bool
+	ForScope        func(context.Context, *mcp.Tool) *mcp.Tool
 	Readiness       func(string) readiness.CapabilityReadiness
-	Superseded      func(string) bool
 	CategoryAliases func(string) string
 	History         func(string) (int, int)
 	InvokeHint      string
@@ -46,6 +46,7 @@ var Aliases = map[string]string{
 	"fs_find":                "find files search files найти файл поиск файлов",
 	"git_status":             "git status состояние гит",
 	"git_provider_push":      "git_push git push public mirror push mirror to GitVerse GitHub HTTPS опубликовать зеркало пуш гит",
+	"git_provider_clone":     "git clone clone repository from GitVerse GitHub MosHub onboard missing checkout склонировать репозиторий забрать проект с площадки",
 	"project_context":        "project context контекст проекта",
 	"phase_gate":             "phase gate verdict гейт фазы готовность закрыть этап roadmap",
 	"mcpshka_guide":          "guide help справка правила инструкция как работать индекс инструментов",
@@ -136,7 +137,7 @@ func Resolve(ctx context.Context, d Deps, in ToolResolveInput) (ToolResolveResul
 	var matches []match
 	preferred, routeInstructions := WorkflowRouteForGoal(goal)
 	// An exact registered tool name must beat semantic intent routing. Otherwise
-	// `project_lease_admin_recover` could silently resolve to stale_preview.
+	// `lease_recover` could silently resolve to stale_preview.
 	if _, exactName := view.Catalog[goal]; exactName {
 		preferred = nil
 		routeInstructions = ""
@@ -154,16 +155,23 @@ func Resolve(ctx context.Context, d Deps, in ToolResolveInput) (ToolResolveResul
 	}
 	// 26.11 audit: guessed names (git_push, issue_search, project_issue_create)
 	// were one token and matched nothing; their parts find the real tool.
+	// R5 (audit 03.12): "project_worktree create branch" and "agent_task start
+	// codex task" named a real tool and still got CAPABILITY_MISSING — the
+	// extra words failed coversParts. A registered name inside the goal wins.
+	if len(matches) == 0 {
+		for _, tok := range strings.FieldsFunc(goal, func(r rune) bool { return !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_') }) {
+			if t, ok := view.Catalog[tok]; ok && strings.Contains(tok, "_") && d.Available(ctx, t) {
+				matches = []match{{tok, 10000}}
+				break
+			}
+		}
+	}
 	goalWords := splitGuessedNames(Words(goal))
 	guessed := len(goalWords) > len(Words(goal))
 	if len(matches) == 0 {
 		for _, name := range view.Names {
 			t := view.Catalog[name]
 			if !d.Available(ctx, t) {
-				continue
-			}
-			// A superseded duplicate answers only its exact name.
-			if d.Superseded(name) && goal != name {
 				continue
 			}
 			score := 0
@@ -191,13 +199,13 @@ func Resolve(ctx context.Context, d Deps, in ToolResolveInput) (ToolResolveResul
 		matches = matches[:3]
 	}
 	for _, m := range matches {
-		t := view.Catalog[m.name]
+		t := d.ForScope(ctx, view.Catalog[m.name])
 		rd := d.Readiness(t.Name)
 		c := CapabilityCandidate{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, OutputSchema: t.OutputSchema, Confidence: "lexical", Why: "Matched registered name, description or RU/EN alias; recommendation only.", Effect: "read_only", RequiredPermission: t.Name, PermissionGranted: true, ServerCapability: "registered", ClientExposed: "unknown", ProviderAuthenticated: "unknown", BackendHealthy: rd.BackendHealthy, Ready: rd.State, Constraints: "Native MCPshka entrypoint. Readiness is from existing evidence (" + readinessHint(rd) + "); client exposure is not probed. Original argument, policy, lease, approval and deployment gates still apply."}
 		if m.score == 10000 {
 			c.Confidence = "exact_name"
 		}
-		if !view.ReadOnly[t.Name] {
+		if t.Annotations == nil || !t.Annotations.ReadOnlyHint {
 			c.Effect = "gated_mutation"
 			// Dispatchers registered outside addTool (tool_invoke,
 			// integration_ship) carry the contracts of the tools they call.
@@ -245,6 +253,7 @@ func Resolve(ctx context.Context, d Deps, in ToolResolveInput) (ToolResolveResul
 	if len(out.Candidates) > 0 {
 		out.EstimatedToolCalls = 1
 		out.CallVia = "If a candidate is missing from your tools/list, call tool_invoke(name, arguments); without tool_invoke, " + d.InvokeHint
+		out.NextCall = nextCall(out.Candidates[0])
 	}
 	return out, nil
 }
@@ -281,9 +290,19 @@ func WorkflowRouteForGoal(goal string) ([]string, string) {
 		}
 		return false
 	}
-	if has("lease", "лиз", "writer") && has("занят", "блокировк", "завис", "stale", "recover", "reclaim", "снят", "освобод", "восстанов") {
-		return []string{"project_lease_admin_stale_preview", "project_lease_admin_stale_release", "project_lease_status"},
-			"Probe holder and deployment first. Require active Face ID, original pinned stale-preview and stopped-writer evidence before release; otherwise HOLD. Never force an active lease, kill sessions or replay UNKNOWN."
+	if strings.Contains(strings.ToLower(goal), "готовь код на закрытие mcp-") {
+		return []string{"card_next"}, "Pass the MCP-NNN identifier as card and follow its work order."
+	}
+	// R3: «продли Face ID» from any chat — the push message tells the owner to say it.
+	if has("face id", "faceid", "фейс", "фэйс", "face-id") && has("продл", "обнов", "renew", "extend", "истёк", "истек", "кончил", "закончил") {
+		return []string{"admin_session_prepare", "admin_session_begin", "admin_session_status"},
+			"Prepare a new Face ID window and give its short /approval/<8 hex> link as the last line of the reply; begin after the owner approves. Work already started in the old window continues; never reuse an expired session id."
+	}
+	// R2: «сбрось блокировку <проект>» names no lease at all.
+	if has("lease", "лиз", "writer") && has("сброс", "занят", "блокировк", "завис", "stale", "recover", "reclaim", "снят", "освобод", "восстанов") ||
+		has("блокировк") && has("сброс", "сним", "снят", "освобод") {
+		return []string{"lease_recover", "project_lease_status", "admin_session_prepare", "admin_session_begin"},
+			"Check the holder and deployment. If a Face ID window is needed, call admin_session_prepare then admin_session_begin, and put the approval link on the last line. After approval, call lease_recover action=stale_preview, then action=stale_release with its exact plan. Only on the owner's explicit «принудительно», use lease_recover action=force_reset pinned to the observed lease. Work is saved in rescue/<lease> and the old holder gets LEASE_REVOKED_BY_OWNER. Shell: sudo mcpshka lease reset [--force] <project>. Reconcile UNKNOWN before any new operation."
 	}
 	if has("mcpshka", "мспишк", "мспшк", "мцпшк", "mspshka") && !has("diag", "диаг", "lane", "лэйн") && has("подним", "обнов", "выпуст", "выпуск", "релиз", "выкат", "install", "upgrade", "deploy", "release") {
 		return []string{"release_prepare", "project_deploy", "project_verify"},

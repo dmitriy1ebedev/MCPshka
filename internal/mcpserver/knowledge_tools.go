@@ -8,9 +8,7 @@ import (
 )
 
 type KnowledgeWriteInput = knowledgetools.KnowledgeWriteInput
-type KnowledgeReadResult = knowledgetools.KnowledgeReadResult
 type KnowledgeSearchResult = knowledgetools.KnowledgeSearchResult
-type KnowledgeReadInput = knowledgetools.KnowledgeReadInput
 type KnowledgeSearchInput = knowledgetools.KnowledgeSearchInput
 type KnowledgeHealth = knowledgetools.KnowledgeHealth
 type IndexHealth = knowledgetools.IndexHealth

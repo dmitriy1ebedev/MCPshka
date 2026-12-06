@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"mcpshka/internal/failure"
 	"mcpshka/internal/policy"
 )
 
@@ -42,8 +43,11 @@ func TestCommitOnlyListedFiles(t *testing.T) {
 	if _, err := s.Commit(root, []string{"../x"}, "m"); err == nil {
 		t.Fatal("path outside the repo accepted")
 	}
-	if _, err := s.Commit(root, []string{"a.txt"}, "again"); err == nil {
-		t.Fatal("commit without changes accepted")
+	if _, err := s.Commit(root, []string{"a.txt"}, "again"); !failure.IsNoEffect(err) || failure.Details(err).Code != "COMMIT_NO_CHANGES" {
+		t.Fatalf("empty commit must be a verified refusal: %v", err)
+	}
+	if head := strings.TrimSpace(run("rev-parse", "HEAD")); head != res.Commit {
+		t.Fatalf("refusal moved HEAD: %s", head)
 	}
 }
 

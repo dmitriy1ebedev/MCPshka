@@ -27,6 +27,9 @@ type Identity struct {
 	Source string   `json:"source"`
 	Role   string   `json:"role"`
 	Scopes []string `json:"scopes"`
+
+	OAuthClientID string `json:"-"` // From a verified OAuth grant.
+	bearerSHA256  string
 }
 
 type Credential struct {
@@ -107,7 +110,7 @@ func (a *Authenticator) Authenticate(token string) (Identity, error) {
 	}
 
 	if a.hasLegacy && subtle.ConstantTimeCompare(sum[:], a.legacyHash[:]) == 1 {
-		return Identity{ID: "legacy-bearer", Source: "legacy", Role: "operator", Scopes: []string{"*"}}, nil
+		return Identity{ID: "legacy-bearer", Source: "legacy", Role: "operator", Scopes: []string{"*"}, bearerSHA256: hex.EncodeToString(sum[:])}, nil
 	}
 	return Identity{}, errors.New("invalid bearer token")
 }

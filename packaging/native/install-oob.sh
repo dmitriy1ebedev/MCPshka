@@ -4,7 +4,7 @@
 # is written: no root, no packages, no firewall, OpenVPN untouched.
 set -eu
 SRC=$(cd "$(dirname "$0")" && pwd)
-VPS=${OOB_TARGET:-mcpshka-build@203.0.113.10}
+VPS=${OOB_TARGET:?set OOB_TARGET=user@host (site overlay)}
 KEY=${OOB_KEY:-/var/lib/mcpshka/ssh/compute-195-133-66-248}
 PORT=${OOB_PORT:-42022}
 [ "$(id -u)" = 0 ] || { echo "root required" >&2; exit 1; }

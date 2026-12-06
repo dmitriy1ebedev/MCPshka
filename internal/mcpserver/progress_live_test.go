@@ -26,6 +26,8 @@ func TestReleaseAndMissionProgressThroughTools(t *testing.T) {
 	}
 	items[0].Stage = "BUILD"
 	items[0].TestPermit = "ci-pass-permit"
+	const table = "shard\tprovider\tstate\trun/job id\tseconds\n0\tgithub\tPASS\t10\t3.000\n"
+	items[0].ShardTable = table
 	raw, _ := json.Marshal(items[0])
 	if err = m.Database().Put(releasequeue.Prefix+q.Version+".json", raw); err != nil {
 		t.Fatal(err)
@@ -45,6 +47,9 @@ func TestReleaseAndMissionProgressThroughTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := v.(ReleaseApplyStatusOutput)
+	if got.Queue == nil || got.Queue.ShardTable != table {
+		t.Fatal("release_apply_status lost sealed shard table", got.Queue)
+	}
 	if got.PlannedStep != "release_build_prepare" || got.ObservedState != "NOT_STARTED" || got.CheckpointRef == "" || got.Freshness.IsZero() || got.SafeParallelWork == "" || got.Stages.Accepted || got.Stages.ProductionVerified || !got.Stages.Integrated {
 		t.Fatal(got)
 	}

@@ -3,6 +3,7 @@ package workbenchruntime
 import (
 	"context"
 	"crypto/sha1"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -398,6 +399,9 @@ func TestMCP232SealedWorktreeAdmitsOnlyVerifiedGitLinks(t *testing.T) {
 	}
 	b, _ := testBinding(t, 60)
 	b.Root = repo
+	if root != repo {
+		b.Worktree = root
+	}
 	b.Argv = []string{"sh", "tests/run_safe.sh"}
 	workflowArgs := []string{"test", projectprofile.ProfileDigest(resolved.Profile), b.Commit}
 	if !r.Match(WorkflowCommand, workflowArgs, root) {
@@ -408,6 +412,14 @@ func TestMCP232SealedWorktreeAdmitsOnlyVerifiedGitLinks(t *testing.T) {
 	}
 	if args := b.recipeArgs("prepare-recipe"); args[2] != repo || args[3] != b.Commit {
 		t.Fatalf("recipe source or revision differs: %v", args)
+	}
+	if root != repo {
+		args := b.recipeArgs("prepare-recipe")
+		wire, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(args[5], "spec="))
+		var extras recipecontract.RecipeExtras
+		if err != nil || json.Unmarshal(wire, &extras) != nil || extras.Worktree != root {
+			t.Fatalf("original linked checkout not pinned: %s %v", wire, err)
+		}
 	}
 	b.Bootstrap = bootstrap(b)
 	b.Pin, b.Launch, err = recipecontract.RecipePrepareIdentity(b.Bootstrap)
@@ -529,6 +541,38 @@ func TestPermitlessPreparationFailsOnlyWithRootAbandonProof(t *testing.T) {
 				t.Fatal("abandon probed while the constructor may still run", calls)
 			}
 		})
+	}
+}
+
+func TestWholeTreePreparationCannotBeAbandonedAtLegacyDeadline(t *testing.T) {
+	b, _ := testBinding(t, 60)
+	b.Argv = []string{"go", "test", "./..."}
+	b.Bootstrap = bootstrap(b)
+	b.Pin, b.Launch, _ = recipecontract.RecipePrepareIdentity(b.Bootstrap)
+	raw := reply(t, b)
+	now := b.StartedAt.Add(prepareWindow + time.Second)
+	r := &Runtime{now: func() time.Time { return now }}
+	abandoned := false
+	r.call = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "status", "recipe-status":
+			return nil, executor.ErrHold
+		case "abandon-recipe":
+			abandoned = true
+			return reply(t, map[string]string{"state": "ABANDONED", "permit_id": b.Pin.PermitID}), nil
+		default:
+			t.Fatalf("unexpected call: %v", args)
+			return nil, nil
+		}
+	}
+	b.Attempt = maxPrepareAttempts - 1
+	raw = reply(t, b)
+	if o, err := r.Observe(raw, false); err == nil || o.ResourcesReleased || abandoned {
+		t.Fatal("whole-tree preparation was abandoned early", o, err)
+	}
+	now = b.StartedAt.Add(prepareWindowFor(b) + time.Second)
+	if o, err := r.Observe(raw, false); err != nil || o.State != jobs.Failed || !o.ResourcesReleased || !abandoned {
+		t.Fatal("whole-tree preparation did not reconcile after root proof", o, err)
 	}
 }
 
@@ -798,6 +842,12 @@ func TestNoEffectPreparationRetriesUnderFreshIdentity(t *testing.T) {
 	if err != nil || next.Attempt != 1 || next.Bootstrap == b.Bootstrap || next.JobID != b.JobID || next.Commit != b.Commit {
 		t.Fatal("re-preparation identity", next, err)
 	}
+	if calls[len(calls)-1][0] != "abandon-recipe" {
+		t.Fatal("retry dispatched before the new binding was persisted", calls)
+	}
+	if err := r.Start(o.Rebind); err != nil {
+		t.Fatal(err)
+	}
 	last := calls[len(calls)-1]
 	if last[0] != "prepare-recipe" || last[1] != next.Bootstrap {
 		t.Fatal("re-preparation not pinned to the new identity", calls)
@@ -839,5 +889,29 @@ func TestBudgetExtendsWhileUnitProgresses(t *testing.T) {
 	now = now.Add(progressWindow + time.Second)
 	if o, err := r.Observe(raw, false); err != nil || o.State != jobs.TimedOut || fences != 1 {
 		t.Fatal("stalled suite not fenced", o, err, fences)
+	}
+}
+
+func TestFinishedConstructorSettlesBeforeMissingManifestWindow(t *testing.T) {
+	b, _ := testBinding(t, 60)
+	b.Attempt = maxPrepareAttempts - 1
+	raw := reply(t, b)
+	r := &Runtime{now: func() time.Time { return b.StartedAt.Add(time.Second) }}
+	r.call = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "status":
+			return nil, executor.ErrHold
+		case "recipe-status":
+			return reply(t, recipecontract.RecipePrepareState{State: "FAILED", PermitID: b.Pin.PermitID, LaunchID: b.Launch}), nil
+		case "abandon-recipe":
+			return reply(t, map[string]string{"state": "ABANDONED", "permit_id": b.Pin.PermitID}), nil
+		default:
+			t.Fatalf("unexpected dispatch %v", args)
+		}
+		return nil, nil
+	}
+	o, err := r.Observe(raw, false)
+	if err != nil || o.State != jobs.Failed || !o.ResourcesReleased || len(o.Rebind) != 0 {
+		t.Fatalf("verdict=%+v err=%v", o, err)
 	}
 }

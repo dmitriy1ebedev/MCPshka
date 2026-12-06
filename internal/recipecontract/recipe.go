@@ -16,6 +16,7 @@ import (
 // RecipeExtras are a registered suite's runtime paths and environment, sent
 // as one "spec=<base64url JSON>" argument ahead of the argv.
 type RecipeExtras struct {
+	Worktree  string            `json:"worktree,omitempty"`
 	Stage     string            `json:"stage,omitempty"`
 	Artifacts []string          `json:"artifacts,omitempty"`
 	Paths     []string          `json:"paths,omitempty"`
@@ -77,3 +78,17 @@ type RecipePrepareState struct {
 // load stretches it up to budget.PhaseMax. It was a fixed 90 s and expired on
 // a loaded H96 (load 5, CI publish alongside) before sealing.
 const RecipePrepareDefault = 2 * time.Minute
+
+// Whole-tree snapshots may materialize thousands of blobs and copy the
+// committed Go module set on the low-priority disk queue. MCP-270:
+// go2rtc's constructor exhausted 120s with only 22 CPU-seconds used.
+// Give whole-tree preparation its own bounded budget, shared by PID1,
+// the worker and the observer; do not extend the legacy Make path.
+const RecipeTreePrepareDefault = 5 * time.Minute
+
+func RecipePrepareBudget(wholeTree bool) time.Duration {
+	if wholeTree {
+		return RecipeTreePrepareDefault
+	}
+	return RecipePrepareDefault
+}

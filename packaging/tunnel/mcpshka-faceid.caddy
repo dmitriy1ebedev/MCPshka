@@ -1,9 +1,9 @@
 http://:8798 {
-    bind 172.17.0.1
+    bind {$MCPSHKA_SITE_CADDY_BRIDGE_IP:172.17.0.1}
     @allowed path /approval/* /passkey/enroll /passkey/enroll/* /connections /connections/* /runner/* /storage/connect/* /storage/callback /mcp /oauth/* /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server
     handle @allowed {
         reverse_proxy 127.0.0.1:8799 {
-            header_up Host h96-host.example.ts.net
+            header_up Host {$MCPSHKA_SITE_HOST:node}.{$MCPSHKA_SITE_TAILNET:example.test}
             header_up X-Forwarded-Proto https
         }
     }
@@ -12,15 +12,13 @@ http://:8798 {
     }
 }
 
-# MCP-225: the Lane dnsmasq host-record points h96-host at this H96 LAN IP.
-# Preserve the original HTTPS hostname for the Face ID origin and callback.
-# This site must stay scoped to LAN; it is not a new Funnel/public listener.
-h96-host.example.ts.net {
-    bind 192.168.77.10
+# Keep the HTTPS hostname for the Face ID origin and callback on the LAN listener.
+{$MCPSHKA_SITE_HOST:node}.{$MCPSHKA_SITE_TAILNET:example.test} {
+    bind {$MCPSHKA_SITE_LAN_IP:192.0.2.10}
     @allowed path /approval/* /passkey/enroll /passkey/enroll/* /connections /connections/* /runner/* /storage/connect/* /storage/callback /mcp /oauth/* /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server
     handle @allowed {
         reverse_proxy 127.0.0.1:8799 {
-            header_up Host h96-host.example.ts.net
+            header_up Host {$MCPSHKA_SITE_HOST:node}.{$MCPSHKA_SITE_TAILNET:example.test}
             header_up X-Forwarded-Proto https
         }
     }

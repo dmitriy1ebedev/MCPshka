@@ -1,22 +1,20 @@
 package rootbroker
 
 import (
-	"bytes"
 	"context"
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"mcpshka/internal/codexcoord"
 	"mcpshka/internal/heavyqueue"
+	"mcpshka/internal/rootarchive"
+	"mcpshka/internal/rootbroker/codexdaemon"
+	"mcpshka/internal/rootstate"
+	"mcpshka/internal/strictjson"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"time"
 )
-
-//go:embed codex_session_client.py
-var codexSessionClient string
 
 const codexSessionSchema = "mcpshka.codex-session/v1"
 
@@ -73,7 +71,7 @@ func codexSessionUnit(id string) string { return "mcpshka-codex-session-" + id +
 
 func readCodexSessionIntent(root, id string) (codexSessionIntent, error) {
 	var p codexSessionIntent
-	if err := archiveDirectory(root, uint32(os.Geteuid())); err != nil {
+	if err := rootarchive.Directory(root, uint32(os.Geteuid())); err != nil {
 		return p, err
 	}
 	if !validHex(id, 32) {
@@ -83,7 +81,7 @@ func readCodexSessionIntent(root, id string) (codexSessionIntent, error) {
 	if err != nil {
 		return p, err
 	}
-	if err = decodeUniqueHistorical(raw, &p, 10); err != nil {
+	if err = strictjson.DecodeUnique(raw, &p, 10); err != nil {
 		return p, err
 	}
 	at, e := time.Parse(time.RFC3339Nano, p.At)
@@ -95,7 +93,7 @@ func readCodexSessionIntent(root, id string) (codexSessionIntent, error) {
 
 func readCodexSessionEvent(root string, p codexSessionIntent) (codexSessionEvent, error) {
 	latest := codexSessionEvent{Schema: codexSessionSchema, ID: p.ID, State: "DISPATCHED", ThreadID: p.ThreadID}
-	if err := archiveDirectory(root, uint32(os.Geteuid())); err != nil {
+	if err := rootarchive.Directory(root, uint32(os.Geteuid())); err != nil {
 		return latest, err
 	}
 	claimed, identified := false, false
@@ -108,7 +106,7 @@ func readCodexSessionEvent(root string, p codexSessionIntent) (codexSessionEvent
 			return latest, err
 		}
 		var r codexSessionEvent
-		if err = decodeUniqueHistorical(raw, &r, codexcoord.SessionEventFields(raw)); err != nil {
+		if err = strictjson.DecodeUnique(raw, &r, codexcoord.SessionEventFields(raw)); err != nil {
 			return latest, err
 		}
 		at, e := time.Parse(time.RFC3339Nano, r.ObservedAt)
@@ -214,13 +212,13 @@ func runAdminCodexSession(ctx context.Context, args []string) (CodexSessionResul
 		return zero, err
 	}
 	// The immutable intent is the dispatch barrier, including a lost launch reply.
-	if err := writeRootOnly(codexSessionPath(taskRoot, id, "intent"), p, true); err != nil {
+	if err := rootstate.WriteJSON(codexSessionPath(taskRoot, id, "intent"), p, true); err != nil {
 		return zero, err
 	}
 	lock.Close()
 	lock = nil
 	command := codexSessionServiceArgs(id)
-	if err := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...).Run(); err != nil {
+	if err := brokerCommand(ctx, "/usr/bin/systemd-run", command...).Run(); err != nil {
 		out, e := publicCodexSessionStatus(ctx, p)
 		return out, e
 	}
@@ -240,33 +238,14 @@ func codexSessionServiceArgs(id string) []string {
 		"/usr/local/libexec/mcpshka-broker", "codex-session-worker", id})
 }
 
-type codexClientResult struct {
-	ThreadID       string   `json:"thread_id"`
-	SessionID      string   `json:"codex_session_id"`
-	PolicyVerified bool     `json:"policy_verified"`
-	Isolated       bool     `json:"isolated"`
-	Servers        []string `json:"disabled_servers"`
-}
+type codexClientResult = codexdaemon.SessionResult
 
 func callCodexSessionClient(ctx context.Context, input any) (codexClientResult, error) {
-	var out codexClientResult
-	raw, err := json.Marshal(input)
-	if err != nil {
-		return out, err
-	}
-	cmd := exec.CommandContext(ctx, "/usr/bin/python3", "-I", "-c", codexSessionClient)
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=/nonexistent", "LANG=C.UTF-8"}
-	cmd.Stdin = bytes.NewReader(raw)
-	var output limitedBuffer
-	output.limit = 16384
-	cmd.Stdout = &output
-	if cmd.Run() != nil || output.truncated {
-		return out, errors.New("Codex daemon result unconfirmed")
-	}
-	if err = json.Unmarshal(output.Bytes(), &out); err != nil {
-		return out, err
-	}
-	return out, nil
+	fields, _ := input.(map[string]any)
+	action, _ := fields["action"].(string)
+	thread, _ := fields["thread_id"].(string)
+	servers, _ := fields["servers"].([]string)
+	return codexdaemon.Session(ctx, action, thread, servers)
 }
 
 func RunCodexSessionWorker(ctx context.Context, args []string) (CodexSessionResult, error) {
@@ -312,7 +291,7 @@ func executeCodexSessionIntent(ctx context.Context, root string, p codexSessionI
 	r.State = "CLAIMED"
 	r.Diagnostic = codexcoord.SessionDiagnostic(p.Action, false, false, false)
 	r.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	if err = writeRootOnly(codexSessionPath(root, p.ID, r.State), r, true); err != nil {
+	if err = rootstate.WriteJSON(codexSessionPath(root, p.ID, r.State), r, true); err != nil {
 		return CodexSessionResult{}, err
 	}
 	input := map[string]any{"action": p.Action}
@@ -330,7 +309,7 @@ func executeCodexSessionIntent(ctx context.Context, root string, p codexSessionI
 		r.PolicyVerified = data.PolicyVerified
 		r.Servers = data.Servers
 		r.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
-		if err = writeRootOnly(codexSessionPath(root, p.ID, r.State), r, true); err != nil {
+		if err = rootstate.WriteJSON(codexSessionPath(root, p.ID, r.State), r, true); err != nil {
 			return CodexSessionResult{}, err
 		}
 		if !r.PolicyVerified {
@@ -353,7 +332,7 @@ func executeCodexSessionIntent(ctx context.Context, root string, p codexSessionI
 	}
 	r.Diagnostic = codexcoord.SessionDiagnostic(p.Action, identified, r.PolicyVerified, r.Isolated)
 	r.ObservedAt = time.Now().UTC().Format(time.RFC3339Nano)
-	if err = writeRootOnly(codexSessionPath(root, p.ID, r.State), r, true); err != nil {
+	if err = rootstate.WriteJSON(codexSessionPath(root, p.ID, r.State), r, true); err != nil {
 		return CodexSessionResult{}, err
 	}
 	return codexSessionStatus(ctx, root, p)

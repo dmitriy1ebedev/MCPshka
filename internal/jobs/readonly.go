@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"mcpshka/internal/llmgateway"
-	"mcpshka/internal/runoutcome"
 )
 
 const llmOutputLimit = 1 << 20
@@ -17,10 +16,6 @@ var (
 	errNativeJobRunning  = errors.New("BUSY: LLM job already running")
 	errNativeJobStarting = errors.New("BUSY: LLM job starting")
 )
-
-func IsNativeJobBusy(err error) bool {
-	return errors.Is(err, errNativeJobRunning) || errors.Is(err, errNativeJobStarting)
-}
 
 // StartLLM keeps prompts in memory and returns a normal, bounded job receipt.
 // Only the gateway callback may run here; this is not an interpreter launcher.
@@ -36,17 +31,6 @@ func (m *Manager) AsyncLLM(ctx context.Context, run func(context.Context) (any, 
 
 func (m *Manager) StartLLM(parent context.Context, run func(context.Context) (any, error)) (Snapshot, error) {
 	return m.startNative(parent, "mcpshka-llm", 600, run)
-}
-
-// StartFixes only orchestrates existing gated tools; checks still use project_test.
-// StartCode runs one async code_run script as a native job (S5.CM.5): it
-// keeps going after the chat that started it is closed.
-func (m *Manager) StartCode(parent context.Context, seconds int, run func(context.Context) (any, error)) (Snapshot, error) {
-	return m.startNative(parent, "mcpshka-code", seconds, run)
-}
-
-func (m *Manager) StartFixes(parent context.Context, run func(context.Context) (any, error)) (Snapshot, error) {
-	return m.startNative(parent, "mcpshka-fixes", 3600, run)
 }
 
 func (m *Manager) startNative(parent context.Context, command string, seconds int, run func(context.Context) (any, error)) (Snapshot, error) {
@@ -65,6 +49,10 @@ func (m *Manager) startNative(parent context.Context, command string, seconds in
 	m.llmStarting = true
 	m.mu.Unlock()
 	defer func() { m.mu.Lock(); m.llmStarting = false; m.mu.Unlock() }()
+	return m.startNativeJob(parent, command, seconds, run)
+}
+
+func (m *Manager) startNativeJob(parent context.Context, command string, seconds int, run func(context.Context) (any, error)) (Snapshot, error) {
 	if len(m.policy.AllowedWorkdirs) == 0 {
 		return Snapshot{}, errors.New("LLM job requires an allowed workdir")
 	}
@@ -97,16 +85,7 @@ func (m *Manager) startNative(parent context.Context, command string, seconds in
 	m.mu.Unlock()
 	go func() {
 		defer cancel()
-		var value any
-		var err error
-		func() {
-			defer func() {
-				if recover() != nil {
-					err = errors.New("LLM worker failed")
-				}
-			}()
-			value, err = run(ctx)
-		}()
+		value, err := runNative(ctx, run)
 		raw, marshalErr := json.Marshal(value)
 		if err == nil {
 			err = marshalErr
@@ -118,26 +97,9 @@ func (m *Manager) startNative(parent context.Context, command string, seconds in
 		defer m.mu.Unlock()
 		j.State = Done
 		code := 0
-		if reported, ok := value.(interface{ Outcome() runoutcome.Result }); ok {
-			outcome := reported.Outcome()
-			switch outcome.State {
-			case "idle":
-				j.State = Idle
-			case "no_effect":
-				j.State = NoEffect
-				j.Error = outcome.Blocker
-				code = 1
-			case "partial":
-				j.State = Partial
-				j.Error = outcome.Blocker
-				code = 1
-			}
-		}
 		if err != nil {
 			j.State = Failed
 			code = 1
-			// The real reason (redacted), not a guess: NIGHT_NOT_QUIET read as a
-			// gateway failure on 18.11 (MCP-231).
 			raw, _ = json.Marshal(map[string]string{"error": llmgateway.Redact(err.Error()).Text})
 		}
 		if ctx.Err() != nil {
@@ -163,4 +125,13 @@ func (m *Manager) startNative(parent context.Context, command string, seconds in
 		close(j.done)
 	}()
 	return s, nil
+}
+
+func runNative(ctx context.Context, run func(context.Context) (any, error)) (value any, err error) {
+	defer func() {
+		if recover() != nil {
+			err = errors.New("native job worker failed")
+		}
+	}()
+	return run(ctx)
 }

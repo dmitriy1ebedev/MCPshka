@@ -4,4 +4,4 @@ verify:
 	@/usr/local/bin/mcpshka verify-production
 
 build-matrix:
-	@python3 packaging/lab/build_matrix.py
+	@go run ./cmd/ci-shard build-matrix

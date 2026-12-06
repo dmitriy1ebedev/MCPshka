@@ -24,8 +24,8 @@ import (
 )
 
 type Input struct {
-	Script         string `json:"script" jsonschema:"JavaScript body; return the result. mcp.call(name, args) returns the tool's output object or throws; mcp.all([[name, args], ...]) runs calls in parallel and returns [{ok, value} | {ok:false, error}]; mcp.mutate(name, args) runs one mutating tool only with its idempotency_key (else POLICY_DENIED; UNKNOWN → same call, same key); store.set(key, v)/store.get(key)/store.keys() keep values between code_run calls (2 h); llm.models(), llm.ask(question, data, {model, timeout_seconds, budget_seconds}) and llm.compare(question, data, {count:3}) return background jobs: job_wait then job_output; llm.scope(card, project, root) checks repository scope; console.log(...) is kept. A result over 64 KiB is saved as store 'spill:N' with a preview. Example: const s = mcp.call('git_status', {path: '/root/repos/lane'}); return s.branch"`
-	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"1..600, default 20; LLM calls return background jobs"`
+	Script         string `json:"script" jsonschema:"JavaScript body; return the result. mcp.call(name, args) returns the tool's output object or throws; mcp.all([[name, args], ...]) runs calls in parallel and returns [{ok, value} | {ok:false, error}]; mcp.mutate(name, args) runs one mutating tool only with its idempotency_key (else POLICY_DENIED; UNKNOWN → same call, same key); store.set(key, v)/store.get(key)/store.keys() keep values between code_run calls (2 h); llm.models(), llm.ask(question, data, {model, timeout_seconds, budget_seconds}) and llm.compare(question, data, {count:3}) return background jobs: job_wait then job_output; console.log(...) is kept. A result over 64 KiB is saved as store 'spill:N' with a preview. Example: const s = mcp.call('git_status', {path: '/root/repos/lane'}); return s.branch"`
+	TimeoutSeconds int    `json:"timeout_seconds,omitempty" jsonschema:"1..600, default 20; runs taking over 2 s return a background job"`
 	MaxCalls       int    `json:"max_calls,omitempty" jsonschema:"1..50 tool calls, default 50"`
 	Async          bool   `json:"async,omitempty" jsonschema:"Run as a background job that survives the chat (CI wait + logs, up to timeout_seconds): returns {job}; job_wait then job_output give the usual result"`
 }
@@ -60,6 +60,9 @@ type Spill struct {
 // at all, Invoke calls it and returns its output.
 type Host struct {
 	Allowed func(name string) bool
+	// Operation resolves grouped actions for admission. Invoke receives the
+	// public name and original arguments.
+	Operation func(name string, args map[string]any) (string, map[string]any, error)
 	// Mutable admits one mcp.mutate call (S5.CM.6) and returns its retry
 	// key, or says why not (no mutation contract, no key, approval-only
 	// tool). Nil means toolcontract.ScriptMutable.
@@ -73,8 +76,9 @@ type Host struct {
 }
 
 const (
-	parallel     = 6
-	previewBytes = 4 << 10
+	defaultTimeoutSeconds = 20
+	parallel              = 6
+	previewBytes          = 4 << 10
 )
 
 const (
@@ -99,7 +103,7 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 	if strings.TrimSpace(in.Script) == "" || len(in.Script) > maxScript {
 		return out, fmt.Errorf("script must be 1..%d bytes", maxScript)
 	}
-	timeout := time.Duration(clamp(in.TimeoutSeconds, 1, 600, 20)) * time.Second
+	timeout := time.Duration(clamp(in.TimeoutSeconds, 1, 600, defaultTimeoutSeconds)) * time.Second
 	maxCalls := clamp(in.MaxCalls, 1, 50, 50) // 26.11: a 15-file check hit the old default 20
 	wait := time.NewTimer(slotWait)
 	defer wait.Stop()
@@ -133,17 +137,25 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 	})
 	_ = vm.Set("console", console)
 	api := vm.NewObject()
-	admit := func(name string) {
+	operation := host.Operation
+	if operation == nil {
+		operation = func(name string, args map[string]any) (string, map[string]any, error) { return name, args, nil }
+	}
+	admit := func(name string, args map[string]any) {
 		if len(out.Calls) >= maxCalls {
 			panic(vm.NewGoError(fmt.Errorf("LIMIT: more than %d calls", maxCalls)))
 		}
-		if !host.Allowed(name) {
+		target, _, err := operation(name, args)
+		if err == nil && !host.Allowed(target) {
+			err = fmt.Errorf("%s is not a read-only tool; call it directly", name)
+		}
+		if err != nil {
 			out.Calls = append(out.Calls, Call{Tool: name, Error: "POLICY_DENIED"})
-			panic(vm.NewGoError(fmt.Errorf("POLICY_DENIED: %s is not a read-only tool; call it directly", name)))
+			panic(vm.NewGoError(fmt.Errorf("POLICY_DENIED: %w", err)))
 		}
 	}
 	_ = api.Set("call", func(name string, args map[string]any) goja.Value {
-		admit(name)
+		admit(name, args)
 		c, v := timedInvoke(ctx, host, name, args)
 		out.Calls = append(out.Calls, c)
 		if c.Error != "" {
@@ -167,7 +179,7 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 					args = a
 				}
 			}
-			admit(name)
+			admit(name, args)
 			out.Calls = append(out.Calls, Call{Tool: name})
 			jobs = append(jobs, job{name, args})
 		}
@@ -213,7 +225,11 @@ func Run(ctx context.Context, in Input, host Host) (Result, error) {
 		if admit == nil {
 			admit = toolcontract.ScriptMutable
 		}
-		k, err := admit(name, args)
+		target, input, err := operation(name, args)
+		var k string
+		if err == nil {
+			k, err = admit(target, input)
+		}
 		if err != nil {
 			out.Calls = append(out.Calls, Call{Tool: name, Error: "POLICY_DENIED"})
 			panic(vm.NewGoError(fmt.Errorf("POLICY_DENIED: %s: %v", name, err)))

@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"mcpshka/internal/sqlitecli"
 )
 
 // Profiles are the only commands a runner executes. A job never carries a
@@ -19,7 +21,7 @@ var Profiles = map[string]struct {
 	Argv  []string
 	Needs string
 }{
-	"go-test":  {[]string{"go", "test", "-count=1"}, "go"},
+	"go-test":  {[]string{"go", "test", "-count=1"}, "go sqlite3"},
 	"go-vet":   {[]string{"go", "vet"}, "go"},
 	"go-build": {[]string{"go", "build"}, "go"},
 }
@@ -54,7 +56,13 @@ func Plan(project, commit, profile string, packages []string, timeout int) (Job,
 	}
 	timeout = min(timeout, 3*3600)
 	argv := append(append([]string{}, p.Argv...), packages...)
-	return Job{Project: filepath.Clean(project), Commit: commit, Kind: profile, Argv: argv, Needs: strings.TrimSpace(p.Needs + " " + projectNeeds(project)), Timeout: timeout}, nil
+	needs := strings.Fields(p.Needs)
+	for _, need := range strings.Fields(projectNeeds(project)) {
+		if !slices.Contains(needs, need) {
+			needs = append(needs, need)
+		}
+	}
+	return Job{Project: filepath.Clean(project), Commit: commit, Kind: profile, Argv: argv, Needs: strings.Join(needs, " "), Timeout: timeout}, nil
 }
 
 // projectNeeds reads the tools a project's tests need beyond its toolchain
@@ -79,7 +87,7 @@ var capRE = regexp.MustCompile(`^[a-z0-9_-]{1,32}$`)
 // NeedsMet reports whether caps carry every space-separated need.
 func NeedsMet(needs string, caps map[string]string) bool {
 	for _, n := range strings.Fields(needs) {
-		if caps[n] == "" {
+		if !needMet(n, caps) {
 			return false
 		}
 	}
@@ -87,12 +95,14 @@ func NeedsMet(needs string, caps map[string]string) bool {
 }
 
 // Archive writes `git archive` of the pinned commit to BundlePath(id).
+// The tree, not the commit: a commit adds a pax global header that runners
+// before 0.19.6 refuse (29.11, GigaIDE).
 func (h *Hub) Archive(ctx context.Context, j Job) error {
 	if err := os.MkdirAll(filepath.Dir(h.BundlePath(j.ID)), 0o700); err != nil {
 		return err
 	}
 	out := h.BundlePath(j.ID)
-	cmd := exec.CommandContext(ctx, "git", "-C", j.Project, "archive", "--format=tar.gz", "-o", out, j.Commit)
+	cmd := exec.CommandContext(ctx, "git", "-C", j.Project, "archive", "--format=tar.gz", "-o", out, j.Commit+"^{tree}")
 	if msg, err := cmd.CombinedOutput(); err != nil {
 		_ = os.Remove(out)
 		return fmt.Errorf("git archive %s: %v: %s", j.Commit[:12], err, strings.TrimSpace(string(msg)))
@@ -106,4 +116,12 @@ var setupScript string
 // Setup is the one-line installer served at /runner/setup for origin.
 func Setup(origin string) []byte {
 	return []byte(strings.ReplaceAll(setupScript, "@ORIGIN@", strings.ReplaceAll(origin, "'", "'\"'\"'")))
+}
+
+func needMet(need string, caps map[string]string) bool {
+	if need == "sqlite3" {
+		version, ok := strings.CutSuffix(caps[need], "+fts5")
+		return ok && sqlitecli.Supported(version)
+	}
+	return caps[need] != ""
 }

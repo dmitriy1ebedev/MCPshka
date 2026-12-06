@@ -11,13 +11,21 @@ import (
 // ListPage performs a bounded keyset scan without loading the whole history.
 // Empty output means end of scan; the caller explicitly wraps to an empty cursor.
 func (db *DB) ListPage(ctx context.Context, prefix, after string, limit int) ([]string, error) {
+	return db.listPage(ctx, prefix, after, limit, "")
+}
+
+func (db *DB) PendingObservationPage(ctx context.Context, after string, limit int) ([]string, error) {
+	return db.listPage(ctx, "idempotency/", after, limit, " AND json_extract(CAST(payload AS TEXT),'$.state')='pending' AND json_type(CAST(payload AS TEXT),'$.observation')='object'")
+}
+
+func (db *DB) listPage(ctx context.Context, prefix, after string, limit int, filter string) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if limit < 1 || limit > 128 || (prefix != "" && !validKey(strings.TrimSuffix(prefix, "/"))) || (after != "" && (!validKey(after) || !strings.HasPrefix(after, prefix))) {
 		return nil, errors.New("invalid bounded state scan")
 	}
-	sql := "SELECT hex(path) FROM records WHERE " + prefixWhere(prefix) + " AND path>" + text(after) + " ORDER BY path LIMIT " + strconv.Itoa(limit) + ";"
+	sql := "SELECT hex(path) FROM records WHERE " + prefixWhere(prefix) + " AND path>" + text(after) + filter + " ORDER BY path LIMIT " + strconv.Itoa(limit) + ";"
 	out, err := db.runContext(ctx, sql)
 	if err != nil {
 		return nil, err

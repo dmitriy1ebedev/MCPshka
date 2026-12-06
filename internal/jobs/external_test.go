@@ -5,6 +5,7 @@ import (
 	"errors"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/statestore"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -18,6 +19,7 @@ type fakeExternal struct {
 	result                 ExternalObservation
 	startErr, errorObserve error
 	planned                bool
+	onStart                func(json.RawMessage)
 }
 
 func (f *fakeExternal) Name() string { return f.name }
@@ -28,7 +30,13 @@ func (f *fakeExternal) Plan(id, c string, a []string, r string, o StartOptions) 
 	f.planned = true
 	return json.RawMessage(`{"permit":"fixed"}`), nil
 }
-func (f *fakeExternal) Start(b json.RawMessage) error { f.starts++; return f.startErr }
+func (f *fakeExternal) Start(b json.RawMessage) error {
+	f.starts++
+	if f.onStart != nil {
+		f.onStart(b)
+	}
+	return f.startErr
+}
 func (f *fakeExternal) Observe(b json.RawMessage, cancel bool) (ExternalObservation, error) {
 	if cancel {
 		f.result = ExternalObservation{State: Cancelled, ExitCode: externalCode(137), ResourcesReleased: true}
@@ -367,5 +375,39 @@ func TestExternalCancelDuringPrepareSticks(t *testing.T) {
 	got, err := m.Get(s.ID)
 	if err != nil || got.State != Cancelled || len(f.cancels) < 2 || !f.cancels[len(f.cancels)-1] {
 		t.Fatalf("status poll dropped the cancel: %+v %v %v", got, err, f.cancels)
+	}
+}
+
+func TestExternalRebindIsDurableBeforeRetry(t *testing.T) {
+	m, w, f := externalManager(t)
+	s, err := m.Start("make", []string{"test"}, w)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.result = ExternalObservation{State: Running, Rebind: json.RawMessage(`{"permit":"retry"}`)}
+	f.onStart = func(binding json.RawMessage) {
+		var receipt Snapshot
+		var raw []byte
+		var err error
+		if m.database != nil {
+			raw, err = m.database.Get("jobs/" + s.ID + "/" + metadataName)
+		} else {
+			raw, err = os.ReadFile(filepath.Join(m.root, s.ID, metadataName))
+		}
+		var committed, requested map[string]string
+		if err != nil || json.Unmarshal(raw, &receipt) != nil || receipt.External == nil ||
+			json.Unmarshal(receipt.External.Binding, &committed) != nil || json.Unmarshal(binding, &requested) != nil ||
+			committed["permit"] != requested["permit"] || committed["permit"] != "retry" {
+			t.Fatalf("retry was dispatched before durable identity: %v %+v", err, receipt.External)
+		}
+		f.result = ExternalObservation{State: Running}
+	}
+	f.startErr = errors.New("lost retry reply")
+	got, err := m.Get(s.ID)
+	if err != nil || got.State != Unknown || f.starts != 2 || string(got.External.Binding) != `{"permit":"retry"}` {
+		t.Fatalf("lost retry state: %+v starts=%d err=%v", got, f.starts, err)
+	}
+	if _, err = m.Get(s.ID); err != nil || f.starts != 2 {
+		t.Fatalf("observation repeated launch: starts=%d err=%v", f.starts, err)
 	}
 }

@@ -13,7 +13,7 @@ import (
 func TestReleaseCleanupProtectsUninstalledEvidenceBUG82(t *testing.T) {
 	builds := []Build{{Permit: "new-build", Commit: "pending"}, {Permit: "old-build", Commit: "old", Image: "old-image"}, {Permit: "current-build", Commit: "current", Image: "current-image"}}
 	manifests := map[string]string{"gitverse-test": "pending", "old-test": "old", "current-test": "current", "unknown": "other"}
-	keep := ProtectedPermits(builds, manifests, map[string]bool{"old-image": true, "current-image": true}, [2]string{"current-image", "rollback-image"})
+	keep := ProtectedPermits(builds, manifests, map[string]bool{"old-image": true, "current-image": true}, map[string]bool{"current-image": true, "rollback-image": true})
 	for _, id := range []string{"new-build", "gitverse-test", "current-build", "current-test"} {
 		if !keep[id] {
 			t.Errorf("release dependency %s unprotected", id)
@@ -26,7 +26,7 @@ func TestReleaseCleanupProtectsUninstalledEvidenceBUG82(t *testing.T) {
 
 func TestReleaseCleanupOnlyCurrentAndRollback(t *testing.T) {
 	builds := []Build{{Permit: "a", Commit: "a", Image: "a"}, {Permit: "b", Commit: "b", Image: "b"}, {Permit: "c", Commit: "c", Image: "c"}}
-	keep := ProtectedPermits(builds, map[string]string{"ta": "a", "tb": "b", "tc": "c"}, map[string]bool{"a": true, "b": true, "c": true}, [2]string{"c", "b"})
+	keep := ProtectedPermits(builds, map[string]string{"ta": "a", "tb": "b", "tc": "c"}, map[string]bool{"a": true, "b": true, "c": true}, map[string]bool{"c": true, "b": true})
 	if keep["a"] || keep["ta"] || !keep["b"] || !keep["tb"] || !keep["c"] || !keep["tc"] {
 		t.Fatalf("wrong retained set: %v", keep)
 	}

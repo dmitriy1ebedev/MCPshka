@@ -109,7 +109,7 @@ func TestIntegrationAdminUnitsKeepFixedBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	text = strings.Join(approve, "\n")
-	if !strings.Contains(text, "--wait") || strings.Contains(text, "--no-block") || strings.Contains(text, executor.ModuleCacheRoot) || !strings.Contains(text, "integration-approve\n"+owner+"\n") {
+	if !strings.Contains(text, "--wait") || !strings.Contains(text, "--collect") || strings.Contains(text, "--no-block") || strings.Contains(text, executor.ModuleCacheRoot) || !strings.Contains(text, "integration-approve\n"+owner+"\n") {
 		t.Fatal("approval unit boundaries changed", text)
 	}
 }
@@ -130,6 +130,7 @@ func TestModuleTestUnitBindsScratchAndYieldsToTheHost(t *testing.T) {
 	text := strings.Join(args, "\n")
 	for _, want := range []string{"BindPaths=" + executor.ModuleScratchRoot + "/" + permit + ":" + executor.ScratchMountPath,
 		"BindPaths=" + executor.AuthorityRoot + "/workspaces/" + permit + ":" + executor.WorkspaceMountPath,
+		"BindReadOnlyPaths=-" + executor.ModuleCacheRoot + ":" + executor.ModuleCacheMountPath,
 		"Nice=10", "IOSchedulingClass=idle", "RuntimeMaxSec=25200s", "MemoryMax=1600M", "CPUQuota=200%", "PrivateNetwork=yes"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("module unit missing %q", want)

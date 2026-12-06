@@ -55,3 +55,31 @@ func TestPlanTargetedGoTests(t *testing.T) {
 		t.Fatal("accepted non-Go project")
 	}
 }
+
+func TestHasFewTestPackages(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "go.mod"), []byte("module example.test/light\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{".", "a", "b"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, dir, "package.go"), []byte("package fixture\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		packages []string
+		want     bool
+	}{
+		{[]string{".", "./a"}, true},
+		{[]string{"./a/..."}, true},
+		{[]string{"./..."}, false},
+	} {
+		plan := TestPlan{Root: root, Args: append([]string{"test", "-timeout=0", "-p", "1", "-run", "TestFixture"}, tc.packages...)}
+		if got := HasFewTestPackages(plan); got != tc.want {
+			t.Errorf("HasFewTestPackages(%v) = %t, want %t", tc.packages, got, tc.want)
+		}
+	}
+}

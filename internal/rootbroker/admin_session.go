@@ -14,9 +14,14 @@ import (
 	"time"
 
 	"mcpshka/internal/deploy"
+	"mcpshka/internal/executorabort"
+	"mcpshka/internal/failure"
+	"mcpshka/internal/hostboot"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/projectrelease"
+	"mcpshka/internal/rootstate"
+	"mcpshka/internal/strictjson"
 	"mcpshka/internal/tools/lanetools"
 )
 
@@ -50,6 +55,7 @@ type AdminSessionView struct {
 	ChallengeExpiresAt *time.Time    `json:"challenge_expires_at,omitempty"`
 	GrantExpiresAt     *time.Time    `json:"grant_expires_at,omitempty"`
 	AgentConsent       *AgentConsent `json:"agent_consent,omitempty"`
+	NextStep           string        `json:"next_step,omitempty"`
 }
 
 func validateAdminSession(p AdminSession, now time.Time) error {
@@ -80,34 +86,9 @@ func readAdminSession(root string, now time.Time) (AdminSession, error) {
 	if err != nil {
 		return AdminSession{}, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	first, err := dec.Token()
-	if err != nil || first != json.Delim('{') {
-		return AdminSession{}, errors.New("invalid administrative session JSON: HOLD")
-	}
-	allowed := map[string]bool{"schema": true, "id": true, "owner": true, "policy": true, "auth_method": true, "authorized_at": true, "generation": true, "state": true}
-	seen := map[string]bool{}
-	for dec.More() {
-		token, err := dec.Token()
-		key, ok := token.(string)
-		if err != nil || !ok || !allowed[key] || seen[key] {
-			return AdminSession{}, errors.New("unknown or duplicate administrative session field: HOLD")
-		}
-		seen[key] = true
-		var value json.RawMessage
-		if err := dec.Decode(&value); err != nil {
-			return AdminSession{}, err
-		}
-	}
-	if _, err = dec.Token(); err != nil {
-		return AdminSession{}, err
-	}
-	var extra any
-	if len(seen) != 8 || dec.Decode(&extra) != io.EOF {
-		return AdminSession{}, errors.New("incomplete or trailing administrative session data: HOLD")
-	}
+	allowed := []string{"schema", "id", "owner", "policy", "auth_method", "authorized_at", "generation", "state"}
 	var p AdminSession
-	if err := json.Unmarshal(raw, &p); err != nil {
+	if err := strictjson.DecodeFields(raw, &p, allowed); err != nil {
 		return p, err
 	}
 	if err := validateAdminSession(p, now); err != nil {
@@ -187,7 +168,7 @@ func saveAdminSession(root string, p AdminSession, now time.Time) error {
 	if err := auditAdminSession(root, "transition_started", p); err != nil {
 		return err
 	}
-	if err := writeRootOnly(filepath.Join(root, adminSessionFile), p, false); err != nil {
+	if err := rootstate.WriteJSON(filepath.Join(root, adminSessionFile), p, false); err != nil {
 		return err
 	}
 	if err := auditAdminSession(root, "transition_committed", p); err != nil {
@@ -230,7 +211,7 @@ func endAdminSession(root, id, owner, state string, now time.Time) (AdminSession
 			return out, err
 		}
 		challenge.Cancelled = true
-		if err := writeRootOnly(path, challenge, false); err != nil {
+		if err := rootstate.WriteJSON(path, challenge, false); err != nil {
 			return out, err
 		}
 		return out, auditAdminSession(root, "challenge_cancellation_committed", out)
@@ -245,21 +226,31 @@ func endAdminSession(root, id, owner, state string, now time.Time) (AdminSession
 	return p, saveAdminSession(root, p, now)
 }
 
-func adminSessionStatus(id, owner string, now time.Time) (AdminSessionView, error) {
+func adminSessionStatus(root, id, owner string, now time.Time) (AdminSessionView, error) {
 	if !safeOwner(owner) || owner == "local-stdio" || (id != "" && !validHex(id, 32)) {
 		return AdminSessionView{}, errors.New("authenticated administrative owner required")
 	}
-	p, err := readAdminSession(taskRoot, now)
+	p, err := readAdminSession(root, now)
 	if err != nil {
 		return AdminSessionView{}, err
 	}
 	if id == "" || p.ID == id {
 		if p.ID != "" && p.Owner != owner {
-			return AdminSessionView{}, errors.New("administrative session belongs to another owner")
+			if id != "" {
+				return AdminSessionView{}, errors.New("administrative session belongs to another owner")
+			}
+			// Report only whether a fresh grant can start. Do not disclose the
+			// other client's ID, principal, generation, consent or timestamps.
+			view := AdminSessionView{AdminSession: AdminSession{Schema: AdminSessionSchema, Policy: AdminSessionPolicy, State: "not_found"}, NextStep: "prepare a fresh Face ID from this connection"}
+			if p.State == "active" {
+				view.State = "blocked"
+				view.NextStep = "close the Face ID window from the connection that opened it, or wait for it to expire (at most 24 hours after approval); then prepare a fresh Face ID"
+			}
+			return view, nil
 		}
 		view := AdminSessionView{AdminSession: p}
 		if p.State == "active" {
-			view.AgentConsent, err = readAgentConsent(taskRoot, p, now)
+			view.AgentConsent, err = readAgentConsent(root, p, now)
 			if err != nil {
 				return AdminSessionView{}, err
 			}
@@ -270,7 +261,7 @@ func adminSessionStatus(id, owner string, now time.Time) (AdminSessionView, erro
 		}
 		return view, nil
 	}
-	raw, err := readAdminRecord(passkeySessionPath(id), 65536)
+	raw, err := readAdminRecord(filepath.Join(root, filepath.Base(passkeySessionPath(id))), 65536)
 	if os.IsNotExist(err) {
 		return AdminSessionView{AdminSession: AdminSession{Schema: AdminSessionSchema, Policy: AdminSessionPolicy, ID: id, State: "not_found"}}, nil
 	}
@@ -302,6 +293,8 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 	var out any
 	var err error
 	switch args[0] {
+	case "systemd-recovery":
+		return hostboot.Admin(ctx, args, adminLegacyLeaseSession)
 	case "lane":
 		return lanetools.Admin(ctx, args, adminLegacyLeaseSession)
 	case "inspect":
@@ -326,11 +319,28 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 			}
 		}
 		out, err = adminPasskeyBegin(args[1], args[2], purpose, consent)
+	case "renew-current":
+		if len(args) != 1 {
+			return nil, errors.New("unexpected renewal arguments")
+		}
+		out, err = renewAdminPasskey()
+	case "window":
+		if len(args) != 1 {
+			return nil, errors.New("unexpected window arguments")
+		}
+		p, readErr := readAdminSession(taskRoot, time.Now())
+		err = readErr
+		view := AdminSessionView{AdminSession: p}
+		if p.State == "active" || p.State == "expired" {
+			expires := adminSessionExpiry(p)
+			view.GrantExpiresAt = &expires
+		}
+		out = view
 	case "status":
 		if len(args) != 3 {
 			return nil, errors.New("status requires session ID and authenticated owner")
 		}
-		out, err = adminSessionStatus(args[1], args[2], time.Now())
+		out, err = adminSessionStatus(taskRoot, args[1], args[2], time.Now())
 	case "revoke", "close":
 		if len(args) != 3 {
 			return nil, errors.New("end requires session ID and authenticated owner")
@@ -348,10 +358,17 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		out, err = runAdminArchive(ctx, args)
 	case "codex-create", "codex-status", "codex-load":
 		out, err = runAdminCodexSession(ctx, args)
-	case "preview-legacy-lease", "status-legacy-lease", "recover-legacy-lease", "preview-interactive-fence", "repair-interactive-fence", "preview-stale-lease", "release-stale-lease", "preview-stale-permits", "reconcile-stale-permits":
+	case "preview-legacy-lease", "status-legacy-lease", "recover-legacy-lease", "preview-interactive-fence", "repair-interactive-fence", "preview-stale-lease", "release-stale-lease", "force-revoke-lease", "preview-stale-permits", "reconcile-stale-permits":
 		return runAdministrativeLeaseRecovery(ctx, args)
 	case "integration-test-prepare", "integration-ci-prepare", "integration-gitverse-prepare", "integration-distributed-prepare", "release-build-prepare", "integration-approve":
 		return runIntegrationAdmin(ctx, args)
+	case "abort-tests": // release cancel stops that commit's sealed tests (30.11)
+		return executorabort.Admin(ctx, args, func() (io.Closer, error) { l, _, e := adminLegacyLeaseSession(args, time.Now()); return l, e })
+	case "agent-continue":
+		if err := continueAgentAttempt(taskRoot, args, time.Now()); err != nil {
+			return nil, err
+		}
+		out = map[string]any{"state": "authorized", "path": args[3], "agents": args[4]}
 	case "agent-admission":
 		if len(args) != 5 {
 			return nil, errors.New("invalid agent admission request")
@@ -381,7 +398,7 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 		}
 		lock.Close()
 		return projectrelease.Start(ctx, args)
-	case "release-apply":
+	case "release-apply", "release-card-rollback":
 		return runReleaseApply(ctx, args)
 	default:
 		return nil, errors.New("unsupported administrative session action")
@@ -453,10 +470,10 @@ func authorizeAdminTask(args []string, now time.Time) (rootTaskResult, error) {
 		return rootTaskResult{}, err
 	}
 	defer f.Close()
-	if err := saveJSONState(f, p); err != nil {
+	if err := rootstate.SaveJSON(f, p); err != nil {
 		return rootTaskResult{}, err
 	}
-	if err := syncRootParent(taskPath(id)); err != nil {
+	if err := rootstate.SyncParent(taskPath(id)); err != nil {
 		return rootTaskResult{}, err
 	}
 	if err := saveRootApproval(p); err != nil {
@@ -474,6 +491,12 @@ func adminLegacyLeaseSessionAt(root string, args []string, now time.Time) (*os.F
 		return nil, AdminSession{}, errors.New("invalid legacy recovery administrative identity")
 	}
 	lock, err := openAdminSessionLock(root)
+	if errors.Is(err, errMutationLockBusy) {
+		refusal := failure.RejectedAs(failure.OwnerBusy, "ADMIN_SESSION_LOCK_BUSY", "rootbroker.admin_session",
+			"another administrative operation holds the session lock", nil)
+		refusal.NextSafeAction = failure.Action{Tool: "admin_session_status", Arguments: map[string]any{}}
+		return nil, AdminSession{}, refusal
+	}
 	if err != nil {
 		return nil, AdminSession{}, err
 	}

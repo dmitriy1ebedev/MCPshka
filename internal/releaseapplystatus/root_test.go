@@ -38,7 +38,7 @@ func TestReleaseApplyStatusRootAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, phase := range []string{"SWAPPING", "SUCCEEDED", "ROLLED_BACK", "ROLLBACK_FAILED", "UNKNOWN"} {
-		raw, _ := json.Marshal(map[string]string{"schema": "mcpshka.paired-upgrade-audit/v1", "state": phase, "error": "apply exit=1", "traceback": "original traceback"})
+		raw, _ := json.Marshal(map[string]string{"schema": "mcpshka.paired-upgrade-audit/v1", "state": phase, "rolled_back_to": "0.13.4", "error": "apply exit=1", "traceback": "original traceback"})
 		if err := os.WriteFile(filepath.Join(dir, "100-event.json"), raw, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -48,6 +48,9 @@ func TestReleaseApplyStatusRootAudit(t *testing.T) {
 			t.Fatal(string(raw), err)
 		}
 		want := map[string]string{"SWAPPING": "APPLYING", "SUCCEEDED": "SUCCEEDED", "ROLLED_BACK": "ROLLED_BACK", "ROLLBACK_FAILED": "HOLD", "UNKNOWN": "HOLD"}[phase]
+		if (phase == "ROLLED_BACK") != (got["rolled_back_to"] == "0.13.4") || got["version"] != "0.13.5" {
+			t.Fatal(got)
+		}
 		if got["state"] != want || got["last_phase"] != phase || got["error"] != "apply exit=1" || got["traceback"] != "original traceback" {
 			t.Fatal(got)
 		}

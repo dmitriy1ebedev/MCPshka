@@ -67,7 +67,9 @@ func Root(args []string) ([]byte, error) {
 	}
 	sort.Strings(names)
 	raw, _, err = ReadProtected(filepath.Join(dir, names[len(names)-1]))
+	delete(out, "rolled_back_to")
 	var event struct {
+		RolledBackTo   string              `json:"rolled_back_to"`
 		Schema         string              `json:"schema"`
 		State          string              `json:"state"`
 		Error          string              `json:"error"`
@@ -83,6 +85,9 @@ func Root(args []string) ([]byte, error) {
 		out["state"] = "SUCCEEDED"
 	case "ROLLED_BACK":
 		out["state"] = "ROLLED_BACK"
+		if Version.MatchString(event.RolledBackTo) && event.RolledBackTo != version && len(event.RollbackErrors) == 0 {
+			out["rolled_back_to"] = event.RolledBackTo
+		}
 	case "PREPARED", "BACKED_UP", "HELPER_SEALED", "FENCED", "SWAPPING", "APPLY_FAILED", "ROLLBACK_INTENT":
 		// A durable intent is progress only while its worker can still be running.
 		info, statErr := os.Stat(filepath.Join(dir, names[len(names)-1]))

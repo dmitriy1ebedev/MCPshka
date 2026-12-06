@@ -7,6 +7,7 @@ import (
 	"mcpshka/internal/gitcontrol"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/rootbroker"
+	"mcpshka/internal/tools/gitclone"
 )
 
 func gitProviderAdmin(ctx context.Context, session string) error {
@@ -37,6 +38,7 @@ func registerGitProviderTools(r *toolRegistry) {
 	})
 }
 func registerGitProviderPush(r *toolRegistry, m *jobs.Manager) {
+	gitclone.Register(r.install, m, r.store, gitProviderAdmin, adminOwner)
 	addTool(r, &mcp.Tool{Name: "git_provider_push", Description: "FaceID+leased bounded Git HEAD push: exact registered HTTPS remote, history scan, no force and remote SHA verification.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, _ *mcp.CallToolRequest, in gitcontrol.PushInput) (*mcp.CallToolResult, jobs.Snapshot, error) {
 		v, e := gitcontrol.Push(ctx, in, m, r.store, gitProviderAdmin, adminOwner)
 		return nil, v, e

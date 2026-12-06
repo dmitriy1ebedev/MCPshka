@@ -32,10 +32,19 @@ var endedAgentHolder = func(root, owner string, acquired, last time.Time) bool {
 		return false
 	}
 	t, err := agents.ReadTask(id)
-	if err != nil || t.Path != root || t.StartedAt.IsZero() || t.StartedAt.After(acquired) || t.FinishedAt.IsZero() || t.FinishedAt.Before(last) || t.State == "running" || t.State == "QUEUED" {
+	return err == nil && taskCoversLease(t, id, root, acquired, last) && agents.TaskUnitsEnded(id)
+}
+
+func taskCoversLease(t agents.Task, id, root string, acquired, last time.Time) bool {
+	if t.ID != id || t.Path != root || t.StartedAt.IsZero() || t.StartedAt.After(acquired) {
 		return false
 	}
-	return agents.TaskUnitsEnded(t.ID)
+	// An abrupt stop can leave only a running record. The caller still
+	// needs positive evidence that both exact units ended.
+	if t.State == "running" || t.State == "QUEUED" {
+		return t.FinishedAt.IsZero()
+	}
+	return !t.FinishedAt.IsZero() && !t.FinishedAt.Before(last)
 }
 
 type StaleReleasePlan struct {
@@ -46,6 +55,7 @@ type StaleReleasePlan struct {
 	ExecutionID   string    `json:"execution_id,omitempty"`
 	RecordSHA256  string    `json:"record_sha256"`
 	LastHeartbeat time.Time `json:"last_heartbeat"`
+	GitCommonDir  string    `json:"git_common_dir,omitempty"`
 }
 
 // DeadScratchClone: old agents leased scratch clones /tmp/mcpshka-NAME;
@@ -90,6 +100,10 @@ func (s *Service) staleReleasePath(path string) error {
 	return nil
 }
 
+var recoveryProcessHolders = func(root string) ([]ProcessHolder, error) {
+	return processHolders([]string{root, root + " (deleted)"}, false)
+}
+
 func (s *Service) staleEvidence(path string, now time.Time) (StaleReleasePlan, []byte, error) {
 	if os.Geteuid() != 0 || s == nil || s.database == nil || s.stateErr != nil {
 		return StaleReleasePlan{}, nil, errors.New("trusted root SQLite operator required")
@@ -124,7 +138,7 @@ func (s *Service) staleEvidence(path string, now time.Time) (StaleReleasePlan, [
 	if err := s.recoveryQuiescent(root); err != nil {
 		return StaleReleasePlan{}, nil, err
 	}
-	holders, err := processHolders([]string{root, root + " (deleted)"}, false)
+	holders, err := recoveryProcessHolders(root)
 	if err != nil {
 		return StaleReleasePlan{}, nil, errors.New("incomplete process evidence: HOLD")
 	}
@@ -132,12 +146,15 @@ func (s *Service) staleEvidence(path string, now time.Time) (StaleReleasePlan, [
 		return StaleReleasePlan{}, nil, errors.New("live processes use the worktree: HOLD; " + summarizeHolders(holders))
 	}
 	sum := sha256.Sum256(raw)
-	return StaleReleasePlan{Path: root, LeaseID: leaseIdentity(r), Owner: r.Owner, Generation: r.Generation, ExecutionID: r.ExecutionID, RecordSHA256: hex.EncodeToString(sum[:]), LastHeartbeat: last}, raw, nil
+	return StaleReleasePlan{Path: root, LeaseID: leaseIdentity(r), Owner: r.Owner, Generation: r.Generation, ExecutionID: r.ExecutionID, RecordSHA256: hex.EncodeToString(sum[:]), LastHeartbeat: last, GitCommonDir: r.CommonGitDir}, raw, nil
 }
 
 // PreviewStaleRelease returns the pinned plan when the holder is provably gone.
 func (s *Service) PreviewStaleRelease(path string, now time.Time) (StaleReleasePlan, error) {
 	p, _, err := s.staleEvidence(path, now)
+	if err != nil {
+		err = recoveryRefusal("STALE_LEASE_EVIDENCE_UNAVAILABLE", path, "could not verify stale lease evidence", err)
+	}
 	return p, err
 }
 
@@ -169,25 +186,25 @@ func (s *Service) ReleaseStale(p StaleReleasePlan, now time.Time) (ReleaseResult
 	// transfer in between changes the record and the delete fails.
 	live, raw, err := s.staleEvidence(p.Path, now)
 	if err != nil {
-		return ReleaseResult{}, err
+		return ReleaseResult{}, recoveryRefusal("STALE_LEASE_EVIDENCE_UNAVAILABLE", p.Path, "could not reverify stale lease evidence", err)
 	}
 	if live != p {
-		return ReleaseResult{}, recoveryHold("STALE_RECOVERY_PLAN", p.Path, "lease changed since preview; request a fresh preview", nil)
+		return ReleaseResult{}, recoveryRefusal("STALE_RECOVERY_PLAN", p.Path, "lease changed since preview; request a fresh preview", nil)
 	}
 	fence, err := s.lockInteractiveFence(p.Path)
 	if err != nil {
-		return ReleaseResult{}, err
+		return ReleaseResult{}, recoveryRefusal("STALE_LEASE_FENCE_UNAVAILABLE", p.Path, "lease fence could not be acquired", err)
 	}
 	defer fence.Close()
 	if err := s.staleReleasePath(p.Path); err != nil {
-		return ReleaseResult{}, err
+		return ReleaseResult{}, recoveryRefusal("STALE_LEASE_SCOPE_CHANGED", p.Path, "lease scope changed", err)
 	}
 	ok, err := s.database.DeleteWithJournal("leases/"+filepath.Base(s.leasePath(p.Path)), raw, journalKey, receipt)
 	if err != nil {
 		return ReleaseResult{}, fmt.Errorf("stale lease release outcome UNKNOWN; reconcile holder and audit journal: %w", err)
 	}
 	if !ok {
-		return ReleaseResult{}, recoveryHold("STALE_RECOVERY_PLAN", p.Path, "lease changed during release; request a fresh preview", nil)
+		return ReleaseResult{}, recoveryRefusal("STALE_RECOVERY_PLAN", p.Path, "lease changed during release; request a fresh preview", nil)
 	}
 	return ReleaseResult{ProjectRoot: p.Path, Released: true}, nil
 }

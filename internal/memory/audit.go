@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -30,17 +31,20 @@ type AuditOp struct {
 }
 
 type AuditReport struct {
-	Current    int            `json:"current"`
-	ByKind     map[string]int `json:"by_kind"`
-	StaleLogs  int            `json:"stale_logs"`
-	Duplicates int            `json:"duplicates"`
-	OldRelease int            `json:"old_releases"`
-	NoSource   int            `json:"no_source"`
-	Conflicts  []Conflict     `json:"conflicts,omitempty"` // K2.2: same topic, different body — check by hand
-	Plan       []AuditOp      `json:"plan"`
-	PlanSHA    string         `json:"plan_sha,omitempty"`
-	Control    ControlReport  `json:"control"`
-	Next       string         `json:"next,omitempty"`
+	Current             int            `json:"current"`
+	ByKind              map[string]int `json:"by_kind"`
+	StaleLogs           int            `json:"stale_logs"`
+	Duplicates          int            `json:"duplicates"`
+	OldRelease          int            `json:"old_releases"`
+	NoSource            int            `json:"no_source"`
+	Conflicts           []Conflict     `json:"conflicts,omitempty"` // K2.2: same topic, different body — check by hand
+	Plan                []AuditOp      `json:"plan"`
+	PlanSHA             string         `json:"plan_sha,omitempty"`
+	SimilarGroups       [][]string     `json:"similar_groups,omitempty"`
+	SimilarityThreshold float64        `json:"similarity_threshold"`
+	Inbox               InboxCoverage  `json:"inbox"`
+	Control             ControlReport  `json:"control"`
+	Next                string         `json:"next,omitempty"`
 }
 
 type auditRec struct {
@@ -55,7 +59,7 @@ var (
 )
 
 func (s *Store) current(ctx context.Context) ([]auditRec, error) {
-	rows, err := s.read(ctx, "SELECT id, kind, title, body, coalesce(source,'') AS source, valid_from FROM mem WHERE origin='own' AND valid_to IS NULL;")
+	rows, err := s.read(ctx, "SELECT id, kind, title, body, coalesce(source,'') AS source, valid_from FROM mem WHERE origin='own' AND valid_to IS NULL ORDER BY id;")
 	if err != nil {
 		return nil, err
 	}
@@ -70,14 +74,34 @@ func (s *Store) current(ctx context.Context) ([]auditRec, error) {
 	return out, nil
 }
 
-// Audit finds stale log sections, duplicate bodies and superseded
-// "X a.b.c в проде" facts among the current own records.
+// Audit inspects current own records using the default similarity threshold.
 func (s *Store) Audit(ctx context.Context) (AuditReport, error) {
+	return s.AuditAt(ctx, 0)
+}
+
+func (s *Store) AuditAt(ctx context.Context, threshold float64) (AuditReport, error) {
+	rep, planned, err := s.auditPlan(ctx, threshold)
+	if err == nil {
+		rep.Control, err = s.control(ctx, planned)
+	}
+	if err == nil {
+		rep.Inbox, err = s.inboxCoverage(ctx)
+	}
+	return rep, err
+}
+
+func (s *Store) auditPlan(ctx context.Context, threshold float64) (AuditReport, map[string]bool, error) {
+	if threshold == 0 {
+		threshold = defaultSimilarity
+	}
+	if math.IsNaN(threshold) || threshold <= 0 || threshold > 1 {
+		return AuditReport{}, nil, fmt.Errorf("%w: similarity_threshold must be in (0, 1]", ErrInvalid)
+	}
 	recs, err := s.current(ctx)
 	if err != nil {
-		return AuditReport{}, err
+		return AuditReport{}, nil, err
 	}
-	rep := AuditReport{Current: len(recs), ByKind: map[string]int{}}
+	rep := AuditReport{Current: len(recs), ByKind: map[string]int{}, SimilarityThreshold: threshold}
 	now := s.now().UTC()
 	planned := map[string]bool{}
 	add := func(op AuditOp) {
@@ -108,28 +132,21 @@ func (s *Store) Audit(ctx context.Context) (AuditReport, error) {
 			add(AuditOp{ID: r.id, Op: "archive", Reason: "старый раздел журнала " + m[1], Title: r.title})
 		}
 	}
+	anchors := map[string]bool{}
 	keep := func(group []auditRec, reason string, count *int) {
 		if len(group) < 2 {
 			return
 		}
+		anchors[group[0].id] = true
 		for _, r := range group[1:] {
 			*count++
 			add(AuditOp{ID: r.id, Op: "close", By: group[0].id, Reason: reason, Title: r.title})
 		}
 	}
-	bodies := map[string][]auditRec{}
-	for _, r := range recs {
-		if b := strings.ToLower(spaces.ReplaceAllString(strings.TrimSpace(r.body), " ")); len(b) >= 40 {
-			bodies[b] = append(bodies[b], r)
-		}
-	}
-	for _, g := range sortedGroups(bodies, func(a, b auditRec) bool { return a.from.After(b.from) }) {
-		keep(g, "дубль текста", &rep.Duplicates)
-	}
 	releases := map[string][]auditRec{}
 	version := map[string]int{}
 	for _, r := range recs {
-		if m := inProd.FindStringSubmatch(r.title); m != nil && r.kind == "fact" {
+		if m := inProd.FindStringSubmatch(r.title); m != nil && r.kind == "fact" && !planned[r.id] {
 			a, _ := strconv.Atoi(m[2])
 			b, _ := strconv.Atoi(m[3])
 			c, _ := strconv.Atoi(m[4])
@@ -141,16 +158,43 @@ func (s *Store) Audit(ctx context.Context) (AuditReport, error) {
 	for _, g := range sortedGroups(releases, func(a, b auditRec) bool { return version[a.id] > version[b.id] }) {
 		keep(g, "есть выпуск новее", &rep.OldRelease)
 	}
+	allConflicts := conflicts(recs)
+	rep.Conflicts = allConflicts[:min(len(allConflicts), maxConflicts)]
+	clashes := make(map[[2]string]bool, len(allConflicts))
+	for _, c := range allConflicts {
+		clashes[conflictKey(c.A, c.B)] = true
+	}
+	eligible := make([]auditRec, 0, len(recs))
+	for _, r := range recs {
+		if !planned[r.id] && !anchors[r.id] && r.kind != "reminder" && r.source != "memory consolidation" {
+			eligible = append(eligible, r)
+		}
+	}
+	groups, err := s.similarGroups(ctx, eligible, threshold, clashes)
+	if err != nil {
+		return rep, nil, err
+	}
+	for _, g := range groups {
+		primary := g[0]
+		ids := []string{primary.id}
+		body := normalizeBody(primary.body)
+		for _, r := range g[1:] {
+			reason := "смысловой дубль"
+			if len(body) >= 40 && normalizeBody(r.body) == body {
+				reason = "дубль текста"
+				rep.Duplicates++
+			}
+			add(AuditOp{ID: r.id, Op: "close", By: primary.id, Reason: reason, Title: r.title})
+			ids = append(ids, r.id)
+		}
+		rep.SimilarGroups = append(rep.SimilarGroups, ids)
+	}
 	sort.Slice(rep.Plan, func(i, j int) bool { return rep.Plan[i].ID < rep.Plan[j].ID })
-	rep.Conflicts = conflicts(recs)
-	if rep.Control, err = s.control(ctx, planned); err != nil {
-		return rep, err
-	}
 	if len(rep.Plan) > 0 {
-		rep.PlanSHA = planSHA(rep.Plan)
-		rep.Next = "memory_write optimize=<plan_sha> admin_session_id=… применяет план; отмена — optimize_undo=<op>"
+		rep.PlanSHA = planSHA(rep.Plan, threshold)
+		rep.Next = fmt.Sprintf("memory_write optimize=<plan_sha> similarity_threshold=%g admin_session_id=… применяет план; отмена — optimize_undo=<op>", threshold)
 	}
-	return rep, nil
+	return rep, planned, nil
 }
 
 func sortedGroups(m map[string][]auditRec, less func(a, b auditRec) bool) [][]auditRec {
@@ -168,8 +212,9 @@ func sortedGroups(m map[string][]auditRec, less func(a, b auditRec) bool) [][]au
 	return out
 }
 
-func planSHA(plan []AuditOp) string {
+func planSHA(plan []AuditOp, threshold float64) string {
 	h := sha256.New()
+	fmt.Fprintln(h, threshold)
 	for _, p := range plan {
 		fmt.Fprintf(h, "%s\t%s\t%s\n", p.ID, p.Op, p.By)
 	}
@@ -188,17 +233,35 @@ const opsTable = "CREATE TABLE IF NOT EXISTS mem_ops(op TEXT NOT NULL, at TEXT N
 // Optimize applies the audit plan whose digest the caller saw; a plan that
 // changed since is refused, so nothing unreviewed is applied.
 func (s *Store) Optimize(ctx context.Context, sha string) (OptimizeResult, error) {
-	rep, err := s.Audit(ctx)
+	return s.OptimizeAt(ctx, sha, 0)
+}
+
+func (s *Store) OptimizeAt(ctx context.Context, sha string, threshold float64) (OptimizeResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+	defer cancel()
+	tx, err := s.beginOptimize(ctx)
+	if err != nil {
+		return OptimizeResult{}, err
+	}
+	defer tx.close()
+	snapshot := *s
+	snapshot.txRead = tx.query
+	now := s.now().UTC()
+	snapshot.now = func() time.Time { return now }
+	rep, _, err := snapshot.auditPlan(ctx, threshold)
 	if err != nil {
 		return OptimizeResult{}, err
 	}
 	if len(rep.Plan) == 0 || rep.PlanSHA != sha {
 		return OptimizeResult{}, fmt.Errorf("%w: plan changed or empty; run memory_recall audit=true again", ErrInvalid)
 	}
+	before, err := snapshot.control(ctx, nil)
+	if err != nil {
+		return OptimizeResult{}, err
+	}
 	op := sha[:12]
-	now := s.now().UTC()
 	var b strings.Builder
-	b.WriteString("BEGIN IMMEDIATE;\n" + opsTable)
+	b.WriteString(opsTable)
 	for _, p := range rep.Plan {
 		fmt.Fprintf(&b, "INSERT INTO mem_ops SELECT %s, %s, id, kind, valid_to, superseded_by FROM mem WHERE id=%s;\n", lit(op), litTime(&now), lit(p.ID))
 		if p.Op == "archive" {
@@ -207,8 +270,17 @@ func (s *Store) Optimize(ctx context.Context, sha string) (OptimizeResult, error
 			fmt.Fprintf(&b, "UPDATE mem SET valid_to=%s, superseded_by=%s WHERE id=%s AND valid_to IS NULL;\n", litTime(&now), lit(p.By), lit(p.ID))
 		}
 	}
-	b.WriteString(invalidateSummariesSQL() + "COMMIT;")
-	if _, err := s.execFor(ctx, 30*time.Second, b.String()); err != nil {
+	if _, err := tx.query(b.String()); err != nil {
+		return OptimizeResult{}, err
+	}
+	after, err := snapshot.control(ctx, nil)
+	if err != nil {
+		return OptimizeResult{}, err
+	}
+	if after.Fresh3 < before.Fresh3 {
+		return OptimizeResult{}, fmt.Errorf("%w: fresh@3 would fall from %.4f to %.4f; plan rolled back", ErrInvalid, before.Fresh3, after.Fresh3)
+	}
+	if _, err := tx.query("COMMIT;"); err != nil {
 		return OptimizeResult{}, err
 	}
 	return OptimizeResult{Op: op, Applied: len(rep.Plan)}, nil
@@ -223,7 +295,7 @@ func (s *Store) Undo(ctx context.Context, op string) (OptimizeResult, error) {
 	rows, err := s.execFor(ctx, 30*time.Second, "BEGIN IMMEDIATE;\n"+opsTable+
 		"UPDATE mem SET kind="+sel("kind")+", valid_to="+sel("valid_to")+", superseded_by="+sel("superseded_by")+
 		" WHERE id IN (SELECT id FROM mem_ops WHERE op="+o+");\nSELECT changes() AS n;\n"+
-		"DELETE FROM mem_ops WHERE op="+o+";\n"+invalidateSummariesSQL()+"COMMIT;")
+		"DELETE FROM mem_ops WHERE op="+o+";\nCOMMIT;")
 	if err != nil {
 		return OptimizeResult{}, err
 	}

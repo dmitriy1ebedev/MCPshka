@@ -9,6 +9,8 @@ import (
 
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
+
+	"mcpshka/internal/rootstate"
 )
 
 func TestAgentAdmissionNativeOnlyAtRootBoundary(t *testing.T) {
@@ -58,7 +60,7 @@ func TestAgentAdmissionUsesRootPinnedOwnerScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	record["agent_consent"] = map[string]any{"path": "/root/repos/mcpshka", "agents": []string{"codex"}}
-	if err := writeRootOnly(filepath.Join(root, "passkey-"+grant.ID+".json"), record, true); err != nil {
+	if err := rootstate.WriteJSON(filepath.Join(root, "passkey-"+grant.ID+".json"), record, true); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -71,6 +73,8 @@ func TestAgentAdmissionUsesRootPinnedOwnerScope(t *testing.T) {
 		{"other_project", "/root/repos/diag", "codex", false},
 		{"sibling_scope", "/root/repos/mcpshka-forge", "codex", false},
 		{"own_worktree", "/root/repos/wt/mcpshka-codex /root/repos/mcpshka", "codex", true},
+		{"own_worktree_with_effort", "/root/repos/wt/mcpshka-codex /root/repos/mcpshka", "codex:low", true},
+		{"unsupported_effort", "/root/repos/wt/mcpshka-codex /root/repos/mcpshka", "codex:xhigh", false},
 		{"other_worktree", "/root/repos/wt/diag-codex /root/repos/diag", "codex", false},
 		{"worktree_as_repo", "/root/repos/wt/x /root/repos/wt/y", "codex", false},
 	} {
@@ -87,7 +91,7 @@ func TestAgentAdmissionUsesRootPinnedOwnerScope(t *testing.T) {
 		}
 	}
 	record["generation"] = grant.Generation
-	if err := writeRootOnly(filepath.Join(root, "passkey-"+grant.ID+".json"), record, false); err != nil {
+	if err := rootstate.WriteJSON(filepath.Join(root, "passkey-"+grant.ID+".json"), record, false); err != nil {
 		t.Fatal(err)
 	}
 	lock, _, err := adminLegacyLeaseSessionAt(root, []string{"agent-task", grant.ID, grant.Owner, "0123456789abcdef", "codex", "/root/repos/mcpshka"}, now)
@@ -118,7 +122,7 @@ func TestAgentConsentRejectsUnconfirmedRootRecords(t *testing.T) {
 	} {
 		bad := p
 		tamper(&bad)
-		if err := writeRootOnly(filepath.Join(root, "passkey-"+grant.ID+".json"), bad, false); err != nil {
+		if err := rootstate.WriteJSON(filepath.Join(root, "passkey-"+grant.ID+".json"), bad, false); err != nil {
 			t.Fatal(err)
 		}
 		if err := requireAgentConsent(root, grant, "/root/repos/mcpshka", []string{"codex"}, now); err == nil {

@@ -105,9 +105,9 @@ func runAdministrativeRetirement(ctx context.Context, args []string) ([]byte, er
 	}
 	// PID1 starts the fixed sandbox; the broker keeps its existing capabilities.
 	// The gate rechecks the grant under its lock before any deployment effect.
-	raw, err := exec.CommandContext(ctx, "/usr/bin/systemd-run", command...).Output()
+	raw, err := brokerCommand(ctx, "/usr/bin/systemd-run", command...).Output()
 	if err != nil {
-		return nil, fmt.Errorf("retirement UNKNOWN; inspect unit %s and deployment; do not replay", unit)
+		return nil, fmt.Errorf("retirement UNKNOWN; inspect unit %s and deployment; do not replay: %w", unit, err)
 	}
 	if len(raw) > 65536 || !json.Valid(raw) {
 		return nil, errors.New("retirement result invalid: UNKNOWN")

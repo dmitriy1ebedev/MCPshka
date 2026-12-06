@@ -6,13 +6,16 @@ import (
 	"fmt"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/audit"
+	"mcpshka/internal/authn"
 	"mcpshka/internal/budget"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/evidence"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/forgeci"
 	"mcpshka/internal/gitops"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
+	"mcpshka/internal/offbox"
 	"mcpshka/internal/project"
 	"mcpshka/internal/projectjobs"
 	"mcpshka/internal/projectlease"
@@ -25,6 +28,7 @@ import (
 	"mcpshka/internal/workbenchruntime"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 func Register(add func(tooldef.Def), d Deps) {
@@ -65,15 +69,6 @@ func Register(add func(tooldef.Def), d Deps) {
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in GitLogInput) (*mcp.CallToolResult, gitops.LogResult, error) {
 		out, err := git.Log(in.Path, in.Ref, in.Limit)
-		return nil, out, err
-	}))
-
-	add(tooldef.New(&mcp.Tool{
-		Name:        "project_detect",
-		Description: "Identify a project root, Git state and common language/build markers without executing project code.",
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
-	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectDetectInput) (*mcp.CallToolResult, project.Result, error) {
-		out, err := projects.Detect(in.Path)
 		return nil, out, err
 	}))
 
@@ -218,7 +213,7 @@ func Register(add func(tooldef.Def), d Deps) {
 
 	add(tooldef.New(&mcp.Tool{
 		Name:        "project_test",
-		Description: "Choose a bounded test strategy from project markers and start it as a normal MCPshka job without shell interpretation. packages/run (targeted) run on the working tree, uncommitted changes included. Without them an onboarded repository runs its sealed profile test on the exact committed HEAD: commit first with project_commit (no raw git needed), then test.",
+		Description: "Choose a bounded test strategy, run it without shell interpretation, and wait up to 45 seconds. If next is returned, call again with the original arguments and the retry key from next. packages/run (targeted) run on the working tree, uncommitted changes included. Without them an onboarded repository runs its sealed profile test on the exact committed HEAD: commit first with project_commit (no raw git needed), then test.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectTestInput) (*mcp.CallToolResult, ProjectTestResult, error) {
 		payload := struct {
@@ -231,8 +226,12 @@ func Register(add func(tooldef.Def), d Deps) {
 			Local            bool
 		}{in.Packages, in.Run, in.Path, in.TimeoutSeconds, in.OutputLimitBytes, d.Digest(in.LeaseToken), in.Local}
 		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "project_test", payload, func() (ProjectTestResult, error) {
-			if c := profiles.CIFor(in.Path); c != nil && c.ExternalOnly && !in.Local {
-				job, root, err := distributedProjectJob(manager, git, in.Path, in.IdempotencyKey, in.LeaseToken)
+			principal, err := authn.ProjectPrincipal(ctx)
+			if err != nil {
+				return ProjectTestResult{}, failure.BeforeDispatch(err)
+			}
+			if c := profiles.CIFor(in.Path); c != nil && c.ExternalOnly && !in.Local && !d.LocalOnly && !cardTest(ctx, in) {
+				job, root, err := distributedProjectJob(manager, git, in.Path, in.IdempotencyKey, in.LeaseToken, principal)
 				return ProjectTestResult{Plan: project.TestPlan{Root: root, Kind: "distributed", Command: forgeci.Command, Reason: "profile requires four-site CI; H96 install only"}, Job: job}, err
 			}
 			plan, err := projects.PlanTargetedTest(in.Path, in.Packages, in.Run)
@@ -264,9 +263,12 @@ func Register(add func(tooldef.Def), d Deps) {
 			}
 			plan.Args = project.GoTestNoTimeout(plan)
 			opts := projectjobs.Options(timeout, in.OutputLimitBytes)
-			plan.Reason += "; " + manager.Budget(plan.Command, plan.Args, plan.Root, opts.Timeout).String()
+			decision := manager.Budget(plan.Command, plan.Args, plan.Root, opts.Timeout)
+			plan.Reason += "; " + decision.String()
 			opts.LowPriority = true
 			opts.HolderToken = in.LeaseToken
+			opts.Principal = principal
+			opts.RequireExternal = plan.Kind == "profile"
 			if plan.Kind == "go" {
 				opts.PrivateTemp = true
 				// Linking large test binaries alongside the go command peaks just
@@ -275,18 +277,33 @@ func Register(add func(tooldef.Def), d Deps) {
 				opts.MemoryLimitBytes = projectjobs.TestMemoryLimit
 				opts.CPUTimeLimit = projectjobs.TestCPUTimeLimit
 			}
+			if !opts.RequireExternal && ((decision.P95 > 0 && decision.P95 <= 10*time.Second) || (decision.P95 == 0 && plan.Kind == "go" && project.HasFewTestPackages(plan))) {
+				opts.LightTest = true
+				opts.Env = map[string]string{"GOMAXPROCS": "1", "GOMEMLIMIT": "384MiB"}
+				opts.MemoryLimitBytes = 1280 << 20
+				opts.CPUQuotaPercent = 50
+			}
 			startLocal := func() (jobs.Snapshot, error) {
 				return manager.StartWithOptions(plan.Command, plan.Args, plan.Root, opts)
 			}
-			if plan.Kind == "go" && len(in.Packages) > 0 && in.Run == "" && !in.Local {
-				if job, ok := OffboxTest(ctx, &plan, in.Packages, int(timeout), startLocal); ok {
+			if plan.Kind == "go" && len(in.Packages) > 0 && in.Run == "" && !opts.LightTest && !in.Local && !d.LocalOnly && d.Write != nil {
+				snapshot := func(ctx context.Context, root string) (commit string, err error) {
+					err = d.Write(ctx, []string{root}, in.LeaseToken, func(string) error {
+						commit, err = offbox.SnapshotCommit(ctx, root)
+						return err
+					})
+					return commit, err
+				}
+				job, reason, ok := offbox.Default.Route(ctx, plan.Root, in.Packages, int(timeout), snapshot, startLocal)
+				plan.Reason += reason
+				if ok {
 					return ProjectTestResult{Plan: plan, Job: job}, nil
 				}
 			}
 			job, err := startLocal()
 			// 0.9.9: a busy H96 names the off-box route instead of letting the
 			// chat wait in the queue; phase_gate accepts a runner's full go test.
-			if err == nil && job.State == jobs.Queued && plan.Kind == "profile" && runnerhub.Default.Fit("") == "" {
+			if err == nil && job.State == jobs.Queued && plan.Kind == "profile" && !d.LocalOnly && runnerhub.Default.Fit("") == "" {
 				plan.Reason += "; H96 queue is busy and a live runner is free: runner_task path=" + plan.Root + " commit=<HEAD> profile=go-test (Go projects) runs the same HEAD off-box now (keep this job; phase_gate accepts whichever passes first)"
 			}
 			return ProjectTestResult{Plan: plan, Job: job}, err
@@ -307,7 +324,7 @@ func Register(add func(tooldef.Def), d Deps) {
 		}{in.Path, in.TimeoutSeconds, in.OutputLimitBytes, d.Digest(in.LeaseToken)}
 		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "project_build", payload, func() (ProjectBuildResult, error) {
 			if c := profiles.CIFor(in.Path); c != nil && c.ExternalOnly {
-				job, root, err := distributedProjectJob(manager, git, in.Path, in.IdempotencyKey, in.LeaseToken)
+				job, root, err := distributedProjectJob(manager, git, in.Path, in.IdempotencyKey, in.LeaseToken, "")
 				return ProjectBuildResult{Plan: project.BuildPlan{Root: root, Kind: "distributed", Command: forgeci.Command, Reason: "profile requires remote build and SHA-256 artifacts"}, Job: job}, err
 			}
 			plan, err := projects.PlanBuild(in.Path)
@@ -404,7 +421,6 @@ type GitLogInput struct {
 	Ref   string `json:"ref,omitempty" jsonschema:"HEAD (default), branch, tag, HEAD~n or commit"`
 	Limit int    `json:"limit,omitempty" jsonschema:"commits, 1..50 (default 1)"`
 }
-type ProjectDetectInput = toolcontract.ProjectDetectInput
 type ProjectProfileInput = toolcontract.ProjectProfileInput
 type ProjectOnboardPreview = toolcontract.ProjectOnboardPreview
 type ProjectOnboardInput = toolcontract.ProjectOnboardInput
@@ -427,12 +443,14 @@ type Deps struct {
 	Verifier               *verify.Service
 	Leases                 *projectlease.Service
 	Store                  *idempotency.Store
+	LocalOnly              bool
+	Write                  func(context.Context, []string, string, func(string) error) error
 	Digest                 func(string) string
 	RecordProductionSource func(context.Context, *mcp.CallToolRequest, ProjectVerifyInput, *verify.Result)
 	RecordGate             func(string, string, bool, evidence.Inputs, string, string)
 }
 
-func distributedProjectJob(manager *jobs.Manager, git *gitops.Service, path, key, token string) (jobs.Snapshot, string, error) {
+func distributedProjectJob(manager *jobs.Manager, git *gitops.Service, path, key, token, principal string) (jobs.Snapshot, string, error) {
 	s, e := git.Status(path, 4096)
 	if e != nil {
 		return jobs.Snapshot{}, path, e
@@ -448,6 +466,7 @@ func distributedProjectJob(manager *jobs.Manager, git *gitops.Service, path, key
 	if e != nil {
 		return jobs.Snapshot{}, s.Root, e
 	}
+	opts.Principal = principal
 	j, e := manager.StartWithOptions(forgeci.Command, args, s.Root, opts)
 	return j, s.Root, e
 }

@@ -166,9 +166,11 @@ func gateEvidenceProblem(manager *jobs.Manager, root string, g CheckpointGate) s
 		if manager == nil {
 			return "job evidence cannot be read"
 		}
-		job, err := manager.Get(id)
+		job, err := manager.JobReceipt(id)
 		if err != nil {
-			return "evidence job " + id + " not found"
+			// MCP-296: a reaped job without a receipt is not evidence, and
+			// prose about it is not either; the way out is a fresh run.
+			return "EVIDENCE_UNAVAILABLE: evidence job " + id + " and its receipt are gone; accept again: project_test path=" + root + " on HEAD, then phase_checkpoint_record with job:<new id>"
 		}
 		if job.State != jobs.Done || job.ExitCode == nil || *job.ExitCode != 0 {
 			return "evidence job " + id + " is " + string(job.State) + ", not a success"
@@ -206,7 +208,7 @@ func Evaluate(git *gitops.Service, manager *jobs.Manager, in PhaseGateInput) (Ph
 	out := PhaseGateResult{Root: st.Root, Phase: in.Phase}
 	add := func(c PhaseGateCheck) {
 		out.Checks = append(out.Checks, c)
-		if c.Status == "FAIL" || c.Status == "MISSING" || c.Status == "RUNNING" {
+		if c.Status == "FAIL" || c.Status == "MISSING" || c.Status == "RUNNING" || c.Status == "UNKNOWN" {
 			out.Blockers = append(out.Blockers, c.Name+": "+c.Detail)
 		}
 	}
@@ -293,7 +295,11 @@ func phaseCheckpointCheck(git *gitops.Service, manager *jobs.Manager, st gitops.
 		return PhaseGateCheck{Name: "checkpoint", Status: "FAIL", Detail: "checkpoint for " + phase + " expired " + doc.ExpiresAt.UTC().Format(time.RFC3339) + "; re-verify and record again"}
 	}
 	if doc.Head != "" && doc.Head != head {
-		if ok, err := git.IsAncestor(st.Root, doc.Head); err != nil || !ok {
+		ok, err := git.IsAncestor(st.Root, doc.Head)
+		if err != nil {
+			return PhaseGateCheck{Name: "checkpoint", Status: "UNKNOWN", Detail: "could not check that checkpoint " + shortRev(doc.Head) + " is in the history of HEAD (" + err.Error() + "); storage delay, not a mismatch: retry phase_gate"}
+		}
+		if !ok {
 			return PhaseGateCheck{Name: "checkpoint", Status: "FAIL", Detail: "checkpoint recorded at " + shortRev(doc.Head) + " is not in the history of HEAD " + head[:12] + "; re-verify on this branch"}
 		}
 	}

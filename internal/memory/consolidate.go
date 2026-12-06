@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,35 +36,18 @@ func (s *Store) Consolidate(ctx context.Context) (rep ConsolidateReport, runErr 
 		}
 		rep.Result = runoutcome.Resolve(processed, false, blocker, next)
 	}()
-	// 1. Same kind, project and body under different titles: keep the newest.
-	// Summaries are never folded: on Monday the week summary may repeat the
-	// day summary word for word, and both must stay.
-	notSummary := func(t string) string {
-		return " AND (" + t + ".tags IS NULL OR instr(" + t + ".tags," + lit(summaryTag) + ")=0)"
-	}
-	rows, err := s.exec(ctx, `SELECT a.id AS old, (SELECT b.id FROM mem b WHERE b.valid_to IS NULL AND b.origin='own' AND b.kind=a.kind
- AND ifnull(b.project,'')=ifnull(a.project,'') AND b.body=a.body AND b.body<>''`+notSummary("b")+` ORDER BY b.recorded_at DESC, b.rid DESC LIMIT 1) AS keep
- FROM mem a WHERE a.valid_to IS NULL AND a.origin='own' AND a.kind<>'reminder' AND a.body<>''`+notSummary("a")+` LIMIT 2000;`)
-	if err != nil {
-		return rep, err
-	}
-	var b strings.Builder
-	stamp := now.UTC()
-	for _, r := range rows {
-		if old, keep := str(r, "old"), str(r, "keep"); keep != "" && old != keep {
-			b.WriteString("UPDATE mem SET valid_to=" + litTime(&stamp) + ", superseded_by=" + lit(keep) + " WHERE id=" + lit(old) + " AND valid_to IS NULL;\n")
-			rep.Duplicates++
-		}
-	}
-	if rep.Duplicates > 0 {
-		rows, err := s.exec(ctx, "BEGIN IMMEDIATE;\n"+b.String()+"COMMIT;\nSELECT total_changes() AS changed;")
+	// Fold duplicates in atomic batches, leaving the newest record in each group.
+	var err error
+	for {
+		n, err := s.foldDuplicateBatch(ctx, now.UTC())
 		if err != nil {
-			rep.Duplicates = 0
 			return rep, err
 		}
-		n, _ := rows[0]["changed"].(float64)
-		rep.Duplicates = int(n)
-		processed += rep.Duplicates
+		rep.Duplicates += n
+		processed += n
+		if n < consolidationBatch {
+			break
+		}
 	}
 	// 2. Yesterday's summary; on Monday also the past week.
 	local := now.Local()
@@ -86,9 +70,35 @@ func (s *Store) Consolidate(ctx context.Context) (rep ConsolidateReport, runErr 
 	return rep, nil
 }
 
+const consolidationBatch = 128
+
+func (s *Store) foldDuplicateBatch(ctx context.Context, stamp time.Time) (int, error) {
+	// Keep day/week summaries and reminders out of duplicate groups.
+	rows, err := s.execFor(ctx, 20*time.Second, `WITH ranked AS (
+ SELECT rid, id, first_value(id) OVER (
+   PARTITION BY kind, ifnull(project,''), body ORDER BY recorded_at DESC, rid DESC
+ ) AS keep
+ FROM mem WHERE valid_to IS NULL AND origin='own' AND kind<>'reminder' AND body<>''
+   AND (tags IS NULL OR instr(tags,`+lit(summaryTag)+`)=0)
+), batch AS MATERIALIZED (
+ SELECT rid, keep FROM ranked WHERE id<>keep ORDER BY rid LIMIT `+strconv.Itoa(consolidationBatch)+`
+)
+UPDATE mem SET valid_to=`+litTime(&stamp)+`, superseded_by=(SELECT keep FROM batch WHERE batch.rid=mem.rid)
+WHERE rid IN (SELECT rid FROM batch) AND valid_to IS NULL;
+SELECT changes() AS changed;`)
+	if err != nil {
+		return 0, err
+	}
+	if len(rows) != 1 {
+		return 0, fmt.Errorf("memory consolidation: missing batch result")
+	}
+	n, _ := rows[0]["changed"].(float64)
+	return int(n), nil
+}
+
 func (s *Store) summarize(ctx context.Context, title string, from, to time.Time) (string, bool, error) {
 	f, t := from.UTC(), to.UTC()
-	rows, err := s.exec(ctx, "SELECT kind, project, title FROM mem WHERE origin='own' AND kind<>'reminder' AND superseded_by IS NULL AND (tags IS NULL OR instr(tags,"+lit(summaryTag)+")=0) AND recorded_at>="+litTime(&f)+" AND recorded_at<"+litTime(&t)+" ORDER BY recorded_at LIMIT 200;")
+	rows, err := s.read(ctx, "SELECT kind, project, title FROM mem WHERE origin='own' AND kind<>'reminder' AND superseded_by IS NULL AND (tags IS NULL OR instr(tags,"+lit(summaryTag)+")=0) AND recorded_at>="+litTime(&f)+" AND recorded_at<"+litTime(&t)+" ORDER BY recorded_at LIMIT 200;")
 	if err != nil || len(rows) == 0 {
 		return "", false, err
 	}

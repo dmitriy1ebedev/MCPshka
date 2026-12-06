@@ -210,7 +210,7 @@ func runInspector(ctx context.Context, p ApprovedPlan) (inspection, error) {
 	f.Close()
 	ictx, cancel := context.WithTimeout(ctx, 70*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ictx, "/usr/bin/systemd-run", "--wait", "--pipe", "--quiet", "--collect",
+	cmd := brokerCommand(ictx, "/usr/bin/systemd-run", "--wait", "--pipe", "--quiet", "--collect",
 		"--property=Type=exec", "--property=User=root", "--property=RuntimeMaxSec=60s",
 		"--property=ProtectSystem=strict", "--property=ProtectHome=read-only", "--property=PrivateNetwork=yes",
 		"--property=PrivateTmp=yes", "--property=NoNewPrivileges=yes", "--property=MemoryMax=128M", "--property=TasksMax=16",
@@ -422,7 +422,7 @@ func executeApproved(ctx context.Context, id string) (ApprovedResult, error) {
 			props = append(props, "--property=DeviceAllow="+d+" rw")
 		}
 	}
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", append(props, executorHelper, "approved-task-worker", id)...)
+	cmd := brokerCommand(ctx, "/usr/bin/systemd-run", append(props, executorHelper, "approved-task-worker", id)...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C"}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		end := time.Now().UTC()

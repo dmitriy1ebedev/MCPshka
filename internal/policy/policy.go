@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"mcpshka/internal/gomodcache"
 )
 
 type CommandClass string
@@ -90,8 +92,37 @@ func (p *Policy) DecideCommandForWorkdir(command string, args []string, workdir 
 	if err != nil {
 		return CommandDecision{}, err
 	}
-	return p.decideCommand(command, args, profile)
+	d, err := p.decideCommand(command, args, profile)
+	if err != nil && profile == ProfileOperator && projectScript(command, workdir) {
+		if _, denied := p.DeniedCommands[filepath.Base(command)]; !denied {
+			return CommandDecision{Class: ClassMutating, Allowed: true, Profile: profile, Reason: "script inside a project worktree"}, nil
+		}
+	}
+	return d, err
 }
+
+// projectScript admits interpreters inside a Git project under /root/repos
+// (owner decision 03.12: a project is free, Git is its rollback). go test and
+// make already run arbitrary project code there, so this adds no capability.
+func projectScript(command, workdir string) bool {
+	base := strings.ToLower(filepath.Base(command))
+	if !scriptInterpreter(base) || base == "env" || base == "busybox" {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(workdir)
+	if err != nil {
+		return false
+	}
+	for dir := real; strings.HasPrefix(dir, ProjectsRoot+"/"); dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// ProjectsRoot holds the owner's Git projects.
+var ProjectsRoot = "/root/repos"
 
 func (p *Policy) decideCommand(command string, args []string, profile string) (CommandDecision, error) {
 	d, err := p.decideClass(command, args, profile)
@@ -445,12 +476,17 @@ func MinimalEnv(home string) []string {
 		home = "/var/lib/mcpshka/home"
 	}
 	cache := filepath.Join(home, ".cache")
+	modCache := filepath.Join(cache, "go-mod")
+	switch filepath.Clean(home) {
+	case gomodcache.JobHome, "/var/lib/mcpshka/home":
+		modCache = gomodcache.JobRoot
+	}
 	return []string{
 		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
 		"HOME=" + home,
 		"XDG_CACHE_HOME=" + cache,
 		"GOCACHE=" + filepath.Join(cache, "go-build"),
-		"GOMODCACHE=" + filepath.Join(cache, "go-mod"),
+		"GOMODCACHE=" + modCache,
 		"GOPATH=" + filepath.Join(home, "go"),
 		"NPM_CONFIG_CACHE=" + filepath.Join(cache, "npm"),
 		"LANG=C.UTF-8",

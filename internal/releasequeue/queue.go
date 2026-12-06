@@ -13,7 +13,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
@@ -24,6 +23,8 @@ import (
 	"mcpshka/internal/agents"
 	"mcpshka/internal/audit"
 	"mcpshka/internal/authn"
+	"mcpshka/internal/cardlane"
+	"mcpshka/internal/cardlane/candidate"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/handoff"
 	"mcpshka/internal/integrationqueue"
@@ -75,20 +76,30 @@ type StatusInput struct {
 }
 
 type Item struct {
+	Card            string         `json:"card,omitempty"`
+	Code            string         `json:"code,omitempty"`
+	Base            string         `json:"base,omitempty"`
+	CardKey         string         `json:"card_key,omitempty"`
+	CardJob         string         `json:"card_job,omitempty"`
+	CardStages      []CardStage    `json:"card_stages,omitempty"`
 	Version         string         `json:"version"`
 	Branch          string         `json:"branch"`
 	Commit          string         `json:"commit"`
 	StoreID         string         `json:"store_id"`
 	Identity        authn.Identity `json:"identity"`
+	OAuthClientID   string         `json:"oauth_client_id,omitempty"` // verified binding; internal queue state only
 	Stage           string         `json:"stage"`
 	Detail          string         `json:"detail,omitempty"`
 	Failures        int            `json:"failures"`
 	Ticks           int            `json:"ticks"`
 	ShipItem        string         `json:"ship_item,omitempty"`
+	Attempt         int            `json:"attempt,omitempty"`
 	Evidence        string         `json:"evidence,omitempty"`
 	ApprovalID      string         `json:"approval_id,omitempty"`
 	ApplySession    string         `json:"apply_session,omitempty"`
+	TestLaunch      string         `json:"test_launch,omitempty"`
 	TestPermit      string         `json:"test_permit,omitempty"`
+	ShardTable      string         `json:"shard_table,omitempty"`
 	BuildPermit     string         `json:"build_permit,omitempty"`
 	LaunchID        string         `json:"launch_id,omitempty"`
 	SourceDigest    string         `json:"source_digest,omitempty"`
@@ -100,22 +111,28 @@ type Item struct {
 
 // View is the public view: no identity scopes.
 type View struct {
-	Version         string    `json:"version"`
-	Branch          string    `json:"branch"`
-	Commit          string    `json:"commit"`
-	Stage           string    `json:"stage"`
-	Detail          string    `json:"detail,omitempty"`
-	PreviousVersion string    `json:"previous_version,omitempty"`
-	Owner           string    `json:"owner"`
-	Failures        int       `json:"failures"`
-	Ticks           int       `json:"ticks"`
-	CreatedAt       time.Time `json:"created_at"`
-	UpdatedAt       time.Time `json:"updated_at"`
-	History         []string  `json:"history,omitempty"`
+	Card            string      `json:"card,omitempty"`
+	Code            string      `json:"code,omitempty"`
+	Summary         string      `json:"summary,omitempty"`
+	CardStages      []CardStage `json:"card_stages,omitempty"`
+	ExitMet         *bool       `json:"exit_met,omitempty"`
+	Version         string      `json:"version"`
+	Branch          string      `json:"branch"`
+	Commit          string      `json:"commit"`
+	Stage           string      `json:"stage"`
+	Detail          string      `json:"detail,omitempty"`
+	PreviousVersion string      `json:"previous_version,omitempty"`
+	Owner           string      `json:"owner"`
+	Failures        int         `json:"failures"`
+	Ticks           int         `json:"ticks"`
+	CreatedAt       time.Time   `json:"created_at"`
+	UpdatedAt       time.Time   `json:"updated_at"`
+	History         []string    `json:"history,omitempty"`
 	// Chain: source commit → CI (test permit) → candidate (build permit,
 	// source digest) → installed → rollback, never mixing candidate and
 	// production (ROADMAP S1).
 	TestPermit   string `json:"ci_test_permit,omitempty"`
+	ShardTable   string `json:"shard_table,omitempty"`
 	BuildPermit  string `json:"candidate_build_permit,omitempty"`
 	SourceDigest string `json:"candidate_source_digest,omitempty"`
 }
@@ -131,13 +148,53 @@ func terminal(stage string) bool {
 }
 
 func (it *Item) view() View {
-	return View{Version: it.Version, Branch: it.Branch, Commit: it.Commit, Stage: it.Stage, Detail: it.Detail, PreviousVersion: it.PreviousVersion, Owner: it.Identity.ID, Failures: it.Failures, Ticks: it.Ticks, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, History: it.History,
-		TestPermit: it.TestPermit, BuildPermit: it.BuildPermit, SourceDigest: it.SourceDigest}
+	out := View{Card: it.Card, Code: it.Code, CardStages: it.CardStages, Version: it.Version, Branch: it.Branch, Commit: it.Commit, Stage: it.Stage, Detail: it.Detail, PreviousVersion: it.PreviousVersion, Owner: it.Identity.ID, Failures: it.Failures, Ticks: it.Ticks, CreatedAt: it.CreatedAt, UpdatedAt: it.UpdatedAt, History: it.History,
+		TestPermit: it.TestPermit, ShardTable: it.ShardTable, BuildPermit: it.BuildPermit, SourceDigest: it.SourceDigest}
+	if it.Card != "" && it.Stage == "DONE" {
+		out.Summary = "встроено как " + it.Version + ", флаг " + it.Card
+		met := it.UpdatedAt.Sub(it.CreatedAt) <= 10*time.Minute
+		out.ExitMet = &met
+	}
+	return out
 }
 
 // move records a stage change; a repeated stage only refreshes the detail.
+// detailStep is the step code a detail starts with («CI_RUNNING: …»).
+func detailStep(detail string) string {
+	code, _, found := strings.Cut(detail, ":")
+	if !found || code == "" || strings.ToUpper(code) != code || strings.ContainsAny(code, " \t") {
+		return ""
+	}
+	return code
+}
+
+// timeStep records when a stage or a step inside it began, so the owner sees
+// where a release spent its time (01.12: an hour in SHIP was invisible).
+func (it *Item) timeStep(now time.Time, step string) {
+	entry := CardStage{Stage: step, At: now.UTC(), ElapsedSeconds: int64(now.Sub(it.CreatedAt) / time.Second)}
+	if n := len(it.CardStages); n != 0 {
+		if it.CardStages[n-1].Stage == step {
+			return
+		}
+		entry.PreviousStageSeconds = int64(now.Sub(it.CardStages[n-1].At) / time.Second)
+	}
+	it.CardStages = append(it.CardStages, entry)
+	if len(it.CardStages) > 2*historyLimit {
+		it.CardStages = it.CardStages[len(it.CardStages)-2*historyLimit:]
+	}
+}
+
+// noteStep times a step change inside the current stage, however the
+// detail was set.
+func (it *Item) noteStep(now time.Time, prior string) {
+	if step := detailStep(it.Detail); step != "" && step != detailStep(prior) {
+		it.timeStep(now, it.Stage+"/"+step)
+	}
+}
+
 func (it *Item) move(now time.Time, stage, detail string) {
 	if stage != it.Stage {
+		it.timeStep(now, stage)
 		it.Failures = 0
 		it.History = append(it.History, now.UTC().Format("01-02 15:04")+" "+stage+" "+truncateRunes(detail, 160))
 		if len(it.History) > historyLimit {
@@ -187,6 +244,9 @@ func mutate(ctx context.Context, db *statestore.DB, identity authn.Identity, in 
 		if terminal(it.Stage) {
 			return it.view(), nil
 		}
+		if it.Card != "" {
+			return it.view(), errors.New("card release must reconcile its tests and protected release before cancellation")
+		}
 		if it.Stage == "APPLY" || it.Stage == "VERIFY" {
 			return it.view(), errors.New("release_apply already started: watch release_apply_status, cancel is refused")
 		}
@@ -203,9 +263,12 @@ func mutate(ctx context.Context, db *statestore.DB, identity authn.Identity, in 
 	if !commitRe.MatchString(in.Commit) || !branchRe.MatchString(in.Branch) || !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(in.StoreID) {
 		return View{}, errors.New("enqueue needs branch, full 40-hex commit and 32-hex store_id")
 	}
+	var old Item
 	if len(raw) > 0 {
-		var old Item
-		if json.Unmarshal(raw, &old) == nil && !terminal(old.Stage) && old.Stage != "DISCOVERED" {
+		if json.Unmarshal(raw, &old) == nil && old.Card != "" {
+			return old.view(), errors.New("version is claimed by module_ship")
+		}
+		if old.Version != "" && !terminal(old.Stage) && old.Stage != "DISCOVERED" {
 			if old.Commit == in.Commit {
 				return old.view(), nil
 			}
@@ -234,7 +297,11 @@ func mutate(ctx context.Context, db *statestore.DB, identity authn.Identity, in 
 	default:
 		return View{}, errors.New("evidence must be auto, ci, gitverse, distributed or module")
 	}
-	it := Item{Version: in.Version, Branch: in.Branch, Commit: in.Commit, StoreID: in.StoreID, Identity: identity, CreatedAt: now, ShipItem: ship, Evidence: in.Evidence}
+	attempt, err := nextShipAttempt(old, in.Commit)
+	if err != nil {
+		return old.view(), err
+	}
+	it := Item{Attempt: attempt, Version: in.Version, Branch: in.Branch, Commit: in.Commit, StoreID: in.StoreID, Identity: identity, OAuthClientID: identity.OAuthClientID, CreatedAt: now, ShipItem: ship, Evidence: in.Evidence}
 	it.move(now, "QUEUED", "queued by "+identity.ID)
 	next, _ := json.Marshal(it)
 	if len(raw) > 0 {
@@ -265,13 +332,17 @@ func Load(ctx context.Context, db *statestore.DB) ([]Item, error) {
 }
 
 type Watcher struct {
-	ProviderAuth func(context.Context, time.Time) []agents.ProviderHealth
-	Challenges   func(context.Context, notify.AdminChallenge) (string, error)
-	Sender       notify.Sender
-	DB           *statestore.DB
-	Memory       memory.Opener
-	Log          *audit.Logger
-	Now          func() time.Time
+	CardObserver  *cardlane.Observer
+	FixCard       func(cardlane.Card) error
+	ObserveCards  func(context.Context) error
+	ProviderAuth  func(context.Context, time.Time) []agents.ProviderHealth
+	Challenges    func(context.Context, notify.AdminChallenge) (string, error)
+	ObserveGrants func(context.Context, time.Time) error
+	Sender        notify.Sender
+	DB            *statestore.DB
+	Memory        memory.Opener
+	Log           *audit.Logger
+	Now           func() time.Time
 	// Call invokes one MCPshka tool through its full wrapper.
 	Call func(ctx context.Context, name string, args map[string]any) (map[string]any, error)
 	// Installed reads the running controller version.
@@ -280,6 +351,9 @@ type Watcher struct {
 	DiscoveryIdle func(path string) bool
 	// Admit checks host-wide jobs and that the rollback binaries run as a pair.
 	Admit func(ctx context.Context, previousVersion string) error
+	// Review lists the mistakes of the branch diff that fail the release
+	// before the sealed test (REV); nil skips it, an error defers to the test.
+	Review func(ctx context.Context, commit string) ([]string, error)
 	// Tidy cleans up after a finished release (the merged branch's clean,
 	// unleased worktree; loose git objects) and says what it did.
 	Tidy func(ctx context.Context, branch string) []string
@@ -288,9 +362,19 @@ type Watcher struct {
 // Run ticks forever; the server starts it once.
 func (w *Watcher) Run() {
 	time.Sleep(30 * time.Second) // let the rest of the server come up after a restart
+	ctx := context.Background()
+	normal := time.NewTicker(Interval)
+	cards := time.NewTicker(cardTick)
+	defer normal.Stop()
+	defer cards.Stop()
+	w.Tick(ctx)
 	for {
-		w.Tick(context.Background())
-		time.Sleep(Interval)
+		select {
+		case <-normal.C:
+			w.Tick(ctx)
+		case <-cards.C:
+			w.advance(ctx, true)
+		}
 	}
 }
 
@@ -309,8 +393,20 @@ func (w *Watcher) Tick(ctx context.Context) {
 		}
 		_ = notify.ObserveBackups(ctx, w.DB, w.Now())
 		_ = notify.PollChallenges(ctx, w.DB, w.Challenges, w.Now())
+		if w.ObserveGrants != nil {
+			_ = w.ObserveGrants(ctx, w.Now())
+		}
+		if w.ObserveCards != nil {
+			_ = w.ObserveCards(ctx)
+		}
 		_ = notify.DeliverPending(ctx, w.DB, w.Sender, w.Now())
 	}
+	w.advance(ctx, false)
+}
+
+func (w *Watcher) advance(ctx context.Context, cardOnly bool) {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
 	items, err := Load(ctx, w.DB)
 	if err != nil {
 		return
@@ -318,6 +414,9 @@ func (w *Watcher) Tick(ctx context.Context) {
 	for _, it := range items {
 		if terminal(it.Stage) || it.Stage == "DISCOVERED" {
 			continue
+		}
+		if cardOnly && it.Card == "" {
+			return
 		}
 		key := Prefix + it.Version + ".json"
 		before, err := w.DB.GetContext(ctx, key)
@@ -330,9 +429,20 @@ func (w *Watcher) Tick(ctx context.Context) {
 		}
 		next := current
 		next.History = append([]string(nil), current.History...)
+		next.CardStages = append([]CardStage(nil), current.CardStages...)
 		w.step(ctx, &next)
+		if next.Stage == current.Stage {
+			next.noteStep(w.Now().UTC(), current.Detail)
+		}
 		raw, _ := json.Marshal(next)
-		if ok, _ := w.DB.Replace(key, before, raw); ok {
+		var saved bool
+		if next.Card != "" && terminal(next.Stage) {
+			view, _ := json.Marshal(next.view())
+			saved, _ = w.DB.ReplaceWithJournal(key, before, raw, cardResult+next.CardKey, view)
+		} else {
+			saved, _ = w.DB.Replace(key, before, raw)
+		}
+		if saved {
 			_ = notify.Release(w.DB, next.Version, next.Stage, next.Detail, w.Now())
 			if next.Stage != current.Stage {
 				w.announce(ctx, &next)
@@ -340,11 +450,20 @@ func (w *Watcher) Tick(ctx context.Context) {
 		}
 		return
 	}
-	w.discover(ctx)
+	if !cardOnly {
+		w.discover(ctx)
+	}
 }
 
 func (w *Watcher) invoke(ctx context.Context, it *Item, name string, args map[string]any) (map[string]any, error) {
-	return w.Call(authn.WithIdentity(ctx, it.Identity), name, args)
+	identity := it.Identity
+	if identity.Source == "oauth" {
+		if it.OAuthClientID == "" {
+			return nil, errors.New("queued OAuth client binding missing: HOLD; reconcile this release from the original authenticated connection")
+		}
+		identity.OAuthClientID = it.OAuthClientID
+	}
+	return w.Call(authn.WithIdentity(ctx, identity), name, args)
 }
 
 // fail counts a transient failure; past the budget the release stops.
@@ -360,7 +479,15 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 	now := w.Now().UTC()
 	it.Ticks++
 	key := func(step string) string { return "release-queue:" + it.Version + ":" + it.Commit + ":" + step }
-	bucket := strconv.FormatInt(now.Unix()/30, 10)
+	interval := int64(30)
+	if it.Card != "" {
+		interval = int64(cardTick / time.Second)
+	}
+	bucket := strconv.FormatInt(now.Unix()/interval, 10)
+	if it.Stage == "CARD_TEST" && it.CardJob != "" {
+		w.testCard(ctx, it, now)
+		return
+	}
 	if it.Stage == "VERIFY" {
 		w.verify(ctx, it, now)
 		return
@@ -387,11 +514,21 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 		return
 	}
 	switch it.Stage {
+	case "CARD_TEST":
+		w.testCard(ctx, it, now)
+	case "CARD_BUMP":
+		w.bumpCard(ctx, it, now)
 	case "QUEUED":
+		if w.Review != nil {
+			if findings, err := w.Review(ctx, it.Commit); err == nil && len(findings) > 0 {
+				it.move(now, "FAILED", truncateRunes("REV: "+strings.Join(findings, "; "), 600))
+				return
+			}
+		}
 		it.PreviousVersion = w.Installed(ctx)
 		it.move(now, "SHIP", "integration_ship "+it.Branch+" "+it.Commit[:12]+" (installed "+it.PreviousVersion+")")
 	case "SHIP":
-		args := map[string]any{"path": Repo, "branch": it.Branch, "commit": it.Commit, "admin_session_id": sessionID, "evidence": it.evidence(), "id": it.ShipItem}
+		args := map[string]any{"path": Repo, "branch": it.Branch, "commit": it.Commit, "admin_session_id": sessionID, "evidence": it.evidence(), "id": it.ShipItem, "attempt": max(1, it.Attempt)}
 		if it.ApprovalID != "" {
 			args["approval_id"] = it.ApprovalID
 		}
@@ -402,6 +539,10 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 		}
 		if p := str(out, "permit_id"); p != "" {
 			it.TestPermit = p
+			it.TestLaunch = str(out, "launch_id")
+		}
+		if table := str(out, "shard_table"); table != "" {
+			it.ShardTable = table
 		}
 		stage := str(out, "stage")
 		switch {
@@ -412,14 +553,27 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 			}
 			it.move(now, "BUILD", "main published; sealing the paired build")
 		case stage == "READY_FOR_APPROVAL" && it.ApprovalID == "":
-			a, err := w.invoke(ctx, it, "integration_approve", map[string]any{"admin_session_id": sessionID, "path": Repo, "id": it.ShipItem, "store_id": it.StoreID, "permit_id": it.TestPermit, "idempotency_key": key("approve")})
+			store := it.StoreID
+			if it.Card != "" && store == "" {
+				store = cardcandidate.CardStoreAuto
+			}
+			a, err := w.invoke(ctx, it, "integration_approve", map[string]any{"admin_session_id": sessionID, "path": Repo, "id": it.ShipItem, "store_id": store, "permit_id": it.TestPermit, "idempotency_key": key(approvalStep(it.Attempt))})
 			if err != nil {
 				w.fail(it, now, err)
 				return
 			}
-			it.ApprovalID = str(a, "id")
+			approval := str(a, "id")
+			if it.Card != "" {
+				store = cardStore(a)
+				if store == "" || approval == "" {
+					w.fail(it, now, errors.New("card integration approval missing protected store ID"))
+					return
+				}
+				it.StoreID = store
+			}
+			it.ApprovalID = approval
 			it.Detail, it.UpdatedAt = "approved in the Face ID window", now
-		case stage == "ARCHLINT_FAILED" || stage == "TEST_FAILED" || stage == "CI_FAILED" || stage == "TEST_LOST" || stage == "TEST_FENCE_UNVERIFIED":
+		case stage == "ARCHLINT_FAILED" || stage == "FAILED" || stage == "TEST_FAILED" || stage == "CI_FAILED" || stage == "TEST_LOST" || stage == "TEST_FENCE_UNVERIFIED":
 			it.move(now, "FAILED", stage+": "+str(out, "detail"))
 		default:
 			it.Detail, it.UpdatedAt = stage+": "+str(out, "detail"), now
@@ -467,104 +621,18 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 			it.Detail, it.UpdatedAt = "HOLD: the original apply grant changed; reconcile the original release request", now
 			return
 		}
+		if it.Card != "" {
+			if err := w.CardObserver.Prepare(ctx, it.cardObservation()); err != nil {
+				it.Detail, it.UpdatedAt = truncateRunes("HOLD: "+err.Error(), 600), now
+				return
+			}
+		}
 		// The same key and input recover the original apply after a lost reply.
 		if _, err := w.invoke(ctx, it, "release_apply", map[string]any{"admin_session_id": it.ApplySession, "version": it.Version, "store_id": it.StoreID, "build_permit": it.BuildPermit, "test_permit": it.TestPermit, "idempotency_key": key("apply")}); err != nil {
 			w.fail(it, now, err)
 			return
 		}
 		it.Detail, it.UpdatedAt = "release_apply started", now
-	}
-}
-
-func (w *Watcher) readyToApply(ctx context.Context, it *Item, now time.Time) bool {
-	st, err := w.invoke(ctx, it, "release_apply_status", map[string]any{"version": it.Version})
-	if err != nil {
-		w.fail(it, now, err)
-		return false
-	}
-	switch state := str(st, "state"); state {
-	case "INSTALLED":
-		it.move(now, "VERIFY", "installed; verifying production")
-	case "FAILED":
-		it.move(now, "FAILED", "install failed; observed "+str(st, "observed_state")+", installed "+str(st, "installed_version")+": "+str(st, "hold_reason"))
-	case "APPLYING":
-		it.Detail, it.UpdatedAt = "installing ("+str(st, "unit_state")+")", now
-	case "NOT_STARTED":
-		if installed := str(st, "installed_version"); installed == "" || installed != it.PreviousVersion {
-			it.Detail, it.UpdatedAt = "HOLD: installed version differs from the rollback checkpoint", now
-			return false
-		}
-		if !newerRelease(it.Version, it.PreviousVersion) {
-			it.move(now, "FAILED", "automatic apply requires a newer release than the running controller")
-			return false
-		}
-		err := w.phaseGate(ctx, it, true)
-		if err == nil && w.Admit != nil {
-			err = w.Admit(ctx, it.PreviousVersion)
-		}
-		if err != nil {
-			it.Detail, it.UpdatedAt = truncateRunes("HOLD: "+err.Error(), 600), now
-			return false
-		}
-		return true
-	default:
-		it.Detail, it.UpdatedAt = "HOLD: "+state+" "+str(st, "reason"), now
-	}
-	return false
-}
-
-func (w *Watcher) phaseGate(ctx context.Context, it *Item, applying bool) error {
-	gate, err := w.invoke(ctx, it, "phase_gate", map[string]any{"path": Repo})
-	if err != nil {
-		return err
-	}
-	if str(gate, "head") != it.Commit || str(gate, "verdict") != "PASS" {
-		return fmt.Errorf("phase_gate must PASS on %s: %s", it.Commit, str(gate, "next_action"))
-	}
-	if applying {
-		// A phase remains accepted under transient load; an install must wait.
-		checks, _ := gate["checks"].([]any)
-		for _, value := range checks {
-			check, _ := value.(map[string]any)
-			if str(check, "name") == "host_pressure" && str(check, "status") == "PASS" {
-				return nil
-			}
-		}
-		return errors.New("phase_gate host_pressure is not PASS")
-	}
-	return nil
-}
-
-func (w *Watcher) verify(ctx context.Context, it *Item, now time.Time) {
-	st, err := w.invoke(ctx, it, "release_apply_status", map[string]any{"version": it.Version})
-	if err != nil {
-		w.fail(it, now, err)
-		return
-	}
-	if str(st, "state") != "INSTALLED" {
-		it.Detail, it.UpdatedAt = "HOLD: root apply is not verified: "+str(st, "reason"), now
-		return
-	}
-	out, err := w.invoke(ctx, it, "project_verify", map[string]any{"path": Repo, "expected_version": it.Version})
-	if err == nil && out["ok"] != true {
-		err = fmt.Errorf("project_verify not ok: installed %s", str(out, "installed_version"))
-	}
-	if err == nil && str(out, "rollback_version") != it.PreviousVersion {
-		err = fmt.Errorf("project_verify rollback %s differs from pinned %s", str(out, "rollback_version"), it.PreviousVersion)
-	}
-	if err == nil {
-		err = w.phaseGate(ctx, it, false)
-	}
-	if err != nil {
-		w.fail(it, now, err)
-		return
-	}
-	it.move(now, "DONE", it.Version+" in production and verified (phase_gate PASS; rollback "+str(out, "rollback_version")+")")
-	// Cleanup never changes the outcome of the release (MCP-170).
-	if w.Tidy != nil {
-		for _, note := range w.Tidy(ctx, it.Branch) {
-			it.History = append(it.History, now.UTC().Format("01-02 15:04")+" CLEANUP "+truncateRunes(note, 160))
-		}
 	}
 }
 
@@ -578,7 +646,7 @@ func (w *Watcher) announce(ctx context.Context, it *Item) {
 	case "DONE":
 		// No reminder: a finished release is not a to-do. It stayed in MOTD
 		// as «напомнить: Автовыпуск …» until someone closed it by hand.
-		w.record(ctx, it, "decision", "Автовыпуск "+it.Version+": в проде", "Ветка "+it.Branch+" "+it.Commit[:12]+" выпущена без ручных шагов: "+strings.Join(it.History, "; "))
+		w.record(ctx, it, "decision", "Автовыпуск "+it.Version+": в проде", "Ветка "+it.Branch+" "+it.Commit[:12]+" выпущена без ручных шагов.\n"+it.ShardTable+"\n"+strings.Join(it.History, "; "))
 		w.closeStops(ctx)
 	case "FAILED":
 		w.remind(ctx, it, "остановлен: "+it.Detail)

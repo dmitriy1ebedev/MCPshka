@@ -187,6 +187,9 @@ func (i *Inbox) Begin(owner, key, name string, size int64, digest string) (Uploa
 		if !os.IsNotExist(e) {
 			return e
 		}
+		if e = i.reclaimExpired(root, owner); e != nil {
+			return e
+		}
 		var total, remaining int64
 		count := 0
 		e = i.db.Scan(uploadPrefix, func(_ string, b []byte) error {
@@ -476,25 +479,51 @@ func (i *Inbox) Cancel(owner, id string) (Upload, error) {
 		if r.State == "ready" {
 			return errors.New("completed artifact requires explicit review; cancellation cannot delete it")
 		}
-		// Keep its reservation until deletion is durable.
-		r.State = "cancelling"
-		r.Pending = nil
-		r.Path = ""
-		if e = i.save(r); e != nil {
-			return e
-		}
-		if e = root.Remove(r.ID + ".blob"); e != nil && !os.IsNotExist(e) {
-			return e
-		}
-		if e = syncInbox(root); e != nil {
-			return e
-		}
-		r.State = "cancelled"
-		if e = i.save(r); e != nil {
+		if r, e = i.cancel(root, r); e != nil {
 			return e
 		}
 		out = r.Upload
 		return nil
 	})
 	return out, e
+}
+
+func (i *Inbox) cancel(root *os.Root, r uploadRecord) (uploadRecord, error) {
+	// Keep its reservation until deletion is durable.
+	r.State = "cancelling"
+	r.Pending = nil
+	r.Path = ""
+	if e := i.save(r); e != nil {
+		return r, e
+	}
+	if e := root.Remove(r.ID + ".blob"); e != nil && !os.IsNotExist(e) {
+		return r, e
+	}
+	if e := syncInbox(root); e != nil {
+		return r, e
+	}
+	r.State = "cancelled"
+	return r, i.save(r)
+}
+
+// reclaimExpired frees the quota of the owner's uploads that expired while
+// receiving: they can no longer complete (MCP-280: expired reservations
+// kept the inbox at QUOTA_EXHAUSTED with nothing to review). Completed
+// artifacts and other owners' uploads are left alone.
+func (i *Inbox) reclaimExpired(root *os.Root, owner string) error {
+	var dead []uploadRecord
+	e := i.db.Scan(uploadPrefix, func(_ string, b []byte) error {
+		var r uploadRecord
+		if json.Unmarshal(b, &r) == nil && r.Owner == owner && r.State == "receiving" && !i.now().Before(r.ExpiresAt) && validHex(r.ID, 16) {
+			dead = append(dead, r)
+		}
+		return nil
+	})
+	for _, r := range dead {
+		if e != nil {
+			break
+		}
+		_, e = i.cancel(root, r)
+	}
+	return e
 }

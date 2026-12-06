@@ -26,14 +26,14 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"mcpshka/internal/site"
+	"mcpshka/internal/sqlitecli"
 )
 
 const (
-	// FolderID is the only approved destination (owner's private Drive folder).
-	FolderID    = "0000000000000000000000000000000ex"
 	ageBin      = "/usr/local/libexec/mcpshka-age"
 	rcloneBin   = "/usr/bin/rclone"
-	sqliteBin   = "/usr/bin/sqlite3"
 	maxArchive  = 512 << 20 // database (≤256 MiB) + logs + audit, before gzip
 	maxMembers  = 20000
 	auditBudget = 64 << 20
@@ -102,7 +102,7 @@ func (e Env) profile() (Profile, error) {
 	if err = json.Unmarshal(raw, &p); err != nil {
 		return p, err
 	}
-	if p.FolderID != FolderID {
+	if p.FolderID == "" || p.FolderID != site.Value(site.DriveFolder) { // R10: the approved folder lives in the site overlay
 		return p, errors.New("unapproved destination")
 	}
 	if len(p.Recipients) == 0 || p.IdentityRef == "" || p.RcloneConfig == "" {
@@ -127,7 +127,7 @@ func (e Env) sql(ctx context.Context, query string) ([]byte, error) {
 	if mode, err := os.ReadFile(filepath.Join(e.Root, "state.mode")); err != nil || strings.TrimSpace(string(mode)) != "sqlite-v1" {
 		return nil, errors.New("active SQLite authority required")
 	}
-	return e.Run(ctx, true, sqliteBin, "-batch", "-bail", "-noheader", "-cmd", ".timeout 4000", db, query)
+	return e.Run(ctx, true, sqlitecli.Path(), "-batch", "-bail", "-noheader", "-cmd", ".timeout 4000", db, query)
 }
 
 // Get reads one receipt; os.ErrNotExist when absent.
@@ -220,6 +220,13 @@ func (e Env) Worker(ctx context.Context, id string, restore bool) (map[string]an
 
 func errorClass(err error) string {
 	s := err.Error()
+	// MCP-313: rclone's shared Google client ran out of quota and retried
+	// for 15 min until systemd killed the worker; name it.
+	for _, k := range []string{"rateLimitExceeded", "Quota exceeded", "userRateLimitExceeded"} {
+		if strings.Contains(s, k) {
+			return "quota"
+		}
+	}
 	for _, k := range []string{"budget", "checksum", "mismatch", "rclone", "age", "sqlite3", "profile", "destination", "archive"} {
 		if strings.Contains(s, k) {
 			return k
@@ -245,6 +252,7 @@ func (e Env) work(ctx context.Context, id string, r map[string]any, restore bool
 	if err = os.MkdirAll(scratch, 0o700); err != nil {
 		return nil, err
 	}
+	sweepScratch(scratch, e.Now())
 	temp, err := os.MkdirTemp(scratch, id+"-")
 	if err != nil {
 		return nil, err
@@ -318,9 +326,30 @@ func (e Env) work(ctx context.Context, id string, r map[string]any, restore bool
 	return r, e.save(ctx, id, r)
 }
 
+// rcloneCallLimit bounds one rclone call: a quota refusal is retried by
+// rclone's pacer for as long as it is allowed to (MCP-313).
+var rcloneCallLimit = 5 * time.Minute
+
 func (e Env) rclone(ctx context.Context, p Profile, args ...string) ([]byte, error) {
-	base := []string{"--config", p.RcloneConfig, "--drive-root-folder-id", p.FolderID, "--contimeout", "15s", "--timeout", "120s", "--retries", "3", "--low-level-retries", "5"}
-	return e.Run(ctx, false, rcloneBin, append(append([]string{args[0]}, base...), args[1:]...)...)
+	ctx, cancel := context.WithTimeout(ctx, rcloneCallLimit)
+	defer cancel()
+	base := []string{"--config", p.RcloneConfig, "--drive-root-folder-id", p.FolderID, "--contimeout", "15s", "--timeout", "120s", "--retries", "2", "--low-level-retries", "3"}
+	out, err := e.Run(ctx, false, rcloneBin, append(append([]string{args[0]}, base...), args[1:]...)...)
+	if err != nil && ctx.Err() != nil {
+		err = fmt.Errorf("rclone %s over %s (Drive quota or network): %w", args[0], rcloneCallLimit, err)
+	}
+	return out, err
+}
+
+// sweepScratch removes work dirs a killed worker left behind (its deferred
+// RemoveAll never ran): two 106 MB dirs after 30.11 and 01.12.
+func sweepScratch(dir string, now time.Time) {
+	ents, _ := os.ReadDir(dir)
+	for _, ent := range ents {
+		if info, err := ent.Info(); err == nil && ent.IsDir() && now.Sub(info.ModTime()) > 2*time.Hour {
+			_ = os.RemoveAll(filepath.Join(dir, ent.Name()))
+		}
+	}
 }
 
 func fileSum(name string) (string, int64, error) {
@@ -356,7 +385,7 @@ func (e Env) snapshot(ctx context.Context, temp, archive string) (summary, error
 	if _, err := e.sql(ctx, ".backup '"+copyDB+"'"); err != nil {
 		return s, err
 	}
-	out, err := e.Run(ctx, false, sqliteBin, "-readonly", "-batch", "-noheader", copyDB, "SELECT count(*) FROM records;")
+	out, err := e.Run(ctx, false, sqlitecli.Path(), "-readonly", "-batch", "-noheader", copyDB, "SELECT count(*) FROM records;")
 	if err != nil {
 		return s, err
 	}
@@ -466,7 +495,7 @@ func (e Env) verify(ctx context.Context, p Profile, r map[string]any, name, temp
 	if err := Unpack(archive, dest); err != nil {
 		return 0, 0, err
 	}
-	out, err := e.Run(ctx, false, sqliteBin, "-readonly", "-batch", "-noheader", filepath.Join(dest, "state.db"), "SELECT count(*) FROM records; PRAGMA user_version;")
+	out, err := e.Run(ctx, false, sqlitecli.Path(), "-readonly", "-batch", "-noheader", filepath.Join(dest, "state.db"), "SELECT count(*) FROM records; PRAGMA user_version;")
 	if err != nil {
 		return 0, 0, err
 	}

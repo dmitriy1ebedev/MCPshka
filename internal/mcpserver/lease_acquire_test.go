@@ -119,7 +119,7 @@ func TestLeaseHandoffJournalCannotReturnSuccessorToPreviousPrincipal(t *testing.
 	}
 }
 
-func TestLeaseReleaseWrappedCallWaitsForOriginalNativeJob(t *testing.T) {
+func TestLeaseReleaseWrappedCallDefersUntilOriginalNativeJobEnds(t *testing.T) {
 	m, leases, held := yieldFixture(t)
 	t.Cleanup(func() { m.Close(time.Second) })
 	m.SetHolderGuard(leases.GuardHolder)
@@ -139,27 +139,30 @@ func TestLeaseReleaseWrappedCallWaitsForOriginalNativeJob(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := r.invokers["project_lease_release"](context.Background(), args); !failure.IsNoEffect(err) {
-		t.Fatal("public release lost live job ownership or fabricated UNKNOWN", err)
+	_, raw, err := r.invokers["project_lease_release"](context.Background(), args)
+	result, ok := raw.(projectlease.ReleaseResult)
+	if err != nil || !ok || result.Released || !result.Deferred || result.WaitingFor != job.ID {
+		t.Fatal("public release must defer to the original live job", raw, err)
 	}
 	if _, err := leases.ValidateHolder(held.Path, held.Token); err != nil {
 		t.Fatal("live holder lost", err)
 	}
-	deadline := time.Now().Add(8 * time.Second)
+	deadline := time.Now().Add(25 * time.Second)
 	for {
-		j, err := m.Get(job.ID)
+		status, err := leases.Status(held.Path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if j.State == jobs.Done || j.State == jobs.Failed {
+		if !status.Held {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("fixture did not settle")
+			t.Fatal("lease stayed held after the original job settled")
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(25 * time.Millisecond)
 	}
-	if _, _, err := r.invokers["project_lease_release"](context.Background(), args); err != nil {
-		t.Fatal("same release key could not clean owned idle lease", err)
+	j, err := m.Get(job.ID)
+	if err != nil || (j.State != jobs.Done && j.State != jobs.Failed) {
+		t.Fatal("deferred release must leave the completed job in its original record", j, err)
 	}
 }

@@ -108,6 +108,8 @@ func TestMutationProbeReportsDefiniteHandlerFailure(t *testing.T) {
 	for msg, want := range map[string]string{
 		"open /root/repos/diag/.mcpshka/profile.json: no such file or directory": "handler_failed",
 		"remote effect unknown; reconcile":                                       "UNKNOWN",
+		// MCP-301: HA created the backup although the client timed out.
+		`Post "http://ha:8123/api/services/backup/create": context deadline exceeded (Client.Timeout exceeded while awaiting headers)`: "UNKNOWN",
 	} {
 		m, _, _ := yieldFixture(t)
 		client := uploadClient(t, m, "holder", "operator")

@@ -2,6 +2,10 @@
 # MCPshka / H96 Max X3: read-only whole-system SMB view + dedicated writable workspace.
 # Run as root on armbian. Does not modify networking, VPN, Docker, or existing projects.
 set -Eeuo pipefail
+# R10: box addresses from the site overlay, never in the core tree.
+for f in /etc/mcpshka/site.d/*.env; do if [[ -r $f ]]; then . "$f"; fi; done
+LAN_IP=${MCPSHKA_SITE_LAN_IP:?set in /etc/mcpshka/site.d}
+TS_IP=${MCPSHKA_SITE_TAILSCALE_IP:?set in /etc/mcpshka/site.d}
 umask 077
 
 CONF=/etc/samba/smb.conf
@@ -85,8 +89,8 @@ else
     directory mask = 0700
 SAMBA_CONFIG
   # Explicit overlay IP binding when available (some Samba builds miss tailscale0).
-  if ip -4 addr show dev tailscale0 2>/dev/null | grep -Fq '100.77.0.10/'; then
-    sed -i -E '/^[[:space:]]*interfaces[[:space:]]*=[[:space:]]*lo eth0 tailscale0[[:space:]]*$/s@$@ 100.77.0.10/32@' "$CONF"
+  if ip -4 addr show dev tailscale0 2>/dev/null | grep -Fq "${TS_IP}/"; then
+    sed -i -E '/^[[:space:]]*interfaces[[:space:]]*=[[:space:]]*lo eth0 tailscale0[[:space:]]*$/s@$@ '"${TS_IP}"'/32@' "$CONF"
   fi
   testparm -s "$CONF" >/dev/null
   systemctl restart smbd.service
@@ -100,12 +104,12 @@ systemctl is-active --quiet smbd.service || fail 'smbd not active'
 runuser -u smbfiles -- sh -c 'test -w /srv/samba/workspace && test -x /srv/samba && test -w /srv/samba/share' || fail 'workspace/share permissions not sufficient'
 
 echo 'SMB CONFIGURED: System=/ (read-only); Workspace=/srv/samba/workspace (read-write); Files=/srv/samba/share (read-write).'
-echo 'LAN:       smb://192.168.77.10'
-echo 'Tailscale: smb://100.77.0.10 (requires Tailscale connectivity and port 445 listener)'
+echo "LAN:       smb://${LAN_IP}"
+echo "Tailscale: smb://${TS_IP} (requires Tailscale connectivity and port 445 listener)"
 echo 'Login:     smbfiles'
 ss -ltn '( sport = :445 )' || true
-if ss -H -ltn '( sport = :445 )' | grep -Fq '100.77.0.10:445'; then
+if ss -H -ltn '( sport = :445 )' | grep -Fq "${TS_IP}:445"; then
   echo 'Tailscale SMB listener: verified'
 else
-  echo 'WARNING: No 100.77.0.10:445 listener visible; LAN may work while Tailscale needs additional diagnosis.' >&2
+  echo "WARNING: No ${TS_IP}:445 listener visible; LAN may work while Tailscale needs additional diagnosis." >&2
 fi

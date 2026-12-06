@@ -20,8 +20,8 @@ import (
 func TestRunnerProtocol(t *testing.T) {
 	bin := t.TempDir()
 	for name, script := range map[string]string{
-		"go":      "#!/bin/sh\nif [ \"$1\" = env ]; then echo go1.26.0; exit; fi\ncat fixture; exit 7\n",
-		"sqlite3": "#!/bin/sh\nexit 0\n",
+		"go":      "#!/bin/sh\nif [ \"$1\" = env ]; then echo go1.26.0; exit; fi\ntest \"$MCPSHKA_TEST_SQLITE3\" = \"$(command -v sqlite3)\" || exit 8\ncat fixture; exit 7\n",
+		"sqlite3": "#!/bin/sh\nif [ \"$1\" = -version ]; then echo '3.46.1 fixture'; else echo '[]'; fi\n",
 		"python3": "#!/bin/sh\nexit 0\n",
 	} {
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0700); err != nil {
@@ -30,6 +30,13 @@ func TestRunnerProtocol(t *testing.T) {
 	}
 	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
 	conf := filepath.Join(t.TempDir(), "runner.json")
+	privateBin := filepath.Join(filepath.Dir(conf), "bin")
+	if err := os.Mkdir(privateBin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(privateBin, "sqlite3"), []byte("#!/bin/sh\necho 3.45.9\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	payload := archive(t, "fixture", "output from the unpacked job")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -51,7 +58,8 @@ func TestRunnerProtocol(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"id":"fixture-id","key":"fixture-key"}`))
 		case "/runner/poll":
-			if r.Method != http.MethodPost || !strings.Contains(string(body["caps"]), `"pyyaml":"1"`) {
+			if r.Method != http.MethodPost || !strings.Contains(string(body["caps"]), `"pyyaml":"1"`) ||
+				!strings.Contains(string(body["caps"]), `"sqlite3":"3.46.1+fts5"`) {
 				t.Errorf("bad capabilities: %s", body["caps"])
 			}
 			if results.Load() == 0 {
@@ -160,6 +168,35 @@ func TestUnpackRejectsTraversal(t *testing.T) {
 	}
 }
 
+// git archive puts a pax global header first; the runner refused it (29.11).
+func TestUnpackSkipsGlobalHeader(t *testing.T) {
+	var out bytes.Buffer
+	gz := gzip.NewWriter(&out)
+	tw := tar.NewWriter(gz)
+	if err := tw.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": "a4c29658"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.WriteHeader(tarHeader("go.mod", "module x\n")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte("module x\n")); err != nil {
+		t.Fatal(err)
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := unpack(dir, bytes.NewReader(out.Bytes())); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "go.mod")); err != nil || string(raw) != "module x\n" {
+		t.Fatalf("go.mod = %q, %v", raw, err)
+	}
+}
+
 func archive(t *testing.T, name, raw string) []byte {
 	t.Helper()
 	var out bytes.Buffer
@@ -182,4 +219,28 @@ func archive(t *testing.T, name, raw string) []byte {
 
 func tarHeader(name, raw string) *tar.Header {
 	return &tar.Header{Name: name, Mode: 0600, Size: int64(len(raw))}
+}
+
+func TestSQLiteProbeChecksVersionFTS5AndJSON(t *testing.T) {
+	tools := newToolchain(t.TempDir(), t.TempDir())
+	for _, tc := range []struct{ name, version, response, want string }{
+		{"old", "3.45.9", "echo '[]'", ""},
+		{"missing FTS5", "3.46.1", "exit 1", ""},
+		{"missing JSON", "3.46.1", "echo fts5", ""},
+		{"empty success", "3.46.1", "exit 0", ""},
+		{"supported", "3.46.0", "echo '[]'", "3.46.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "sqlite3")
+			script := "#!/bin/sh\nif [ \"$1\" = -version ]; then echo '" + tc.version + " fixture'; exit 0; fi\n" +
+				"[ \"$5\" = ':memory:' ] || exit 2\n" +
+				"case \"$6\" in *'USING fts5'*\"SELECT json('[]')\"*) " + tc.response + ";; *) exit 3;; esac\n"
+			if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if v := tools.sqliteVersion(t.Context(), path); v != tc.want {
+				t.Fatalf("SQLite probe = %q, want %q", v, tc.want)
+			}
+		})
+	}
 }

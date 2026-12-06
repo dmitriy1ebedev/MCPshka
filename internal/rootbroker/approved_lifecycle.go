@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"mcpshka/internal/rootstate"
 )
 
 // Lifecycle of an approved_task beyond "run once" (owner session 26–27.10):
@@ -48,7 +50,7 @@ func approvalClock(r ApprovedResult) time.Time {
 // approvalView names the approval state of an AWAITING_FACE_ID task and the
 // one safe next step. Pure: the caller reads the files.
 func approvalView(r ApprovedResult, s approvalSignals, now time.Time) (state string, deadline time.Time, next string) {
-	renew := "call approved_task_prepare again with the SAME idempotency_key and the same plan: it renews the approval of this pinned plan (same id and plan_hash, fresh Face ID challenge); then give the owner approval_url"
+	renew := "call admin action=prepare again with the SAME idempotency_key and the same plan: it renews the approval of this pinned plan (same id and plan_hash, fresh Face ID challenge); then give the owner approval_url"
 	if r.AutoExecute {
 		renew = "explicit owner request required for a new approval; never renew automatically"
 	}
@@ -56,13 +58,13 @@ func approvalView(r ApprovedResult, s approvalSignals, now time.Time) (state str
 	case s.Grant && (s.GrantAuthorized.IsZero() || s.GrantAuthorized.After(now)):
 		return "invalid_authorization", time.Time{}, "HOLD: reconcile the original grant timestamp; do not execute or renew"
 	case s.Grant && s.GrantConsumed:
-		return "consumed_unrecorded", time.Time{}, "UNKNOWN: the approval was spent but the run was not recorded; do not prepare or execute again, reconcile with approved_task_status and the declared units"
+		return "consumed_unrecorded", time.Time{}, "UNKNOWN: the approval was spent but the run was not recorded; do not prepare or execute again, reconcile with admin action=status and the declared units"
 	case s.Grant && now.Sub(s.GrantAuthorized) <= connectorGrantTTL:
 		d := s.GrantAuthorized.Add(connectorGrantTTL)
 		if r.AutoExecute {
-			return "authorized", d, "Face ID confirmed: the server continues this pinned task; poll approved_task_status, no chat acknowledgement is needed"
+			return "authorized", d, "Face ID confirmed: the server continues this pinned task; poll admin action=status, no chat acknowledgement is needed"
 		}
-		return "authorized", d, "Face ID confirmed: call approved_task_execute with this id before " + d.Format(time.RFC3339)
+		return "authorized", d, "Face ID confirmed: call admin action=execute with this id before " + d.Format(time.RFC3339)
 	case s.Grant:
 		return "authorization_expired", time.Time{}, "Face ID was confirmed but execute did not follow within 10 min; " + renew
 	}
@@ -100,7 +102,7 @@ func annotateApproved(r ApprovedResult, now time.Time) ApprovedResult {
 			r.ApprovalDeadline = &d
 		}
 	case "RUNNING":
-		r.NextSafeAction = "running: poll approved_task_status; do not execute again"
+		r.NextSafeAction = "running: poll admin action=status; do not execute again"
 	default:
 		if r.Effect == "" {
 			r.Effect = approvedEffect(r)
@@ -136,7 +138,7 @@ func effectNext(r ApprovedResult) string {
 		return "nothing ran: fix the cause; a changed plan needs a new idempotency_key"
 	}
 	if len(r.Plan.Units) > 0 || r.Plan.Probe != "" {
-		return "effect UNKNOWN: do not execute again; approved_task_status reports what the host observes of the declared units/probe, service_status reads the owned units"
+		return "effect UNKNOWN: do not execute again; admin action=status reports what the host observes of the declared units/probe, service_status reads the owned units"
 	}
 	return "effect UNKNOWN: do not execute again; inspect the host state the command changes, then prepare a corrected task only if it is really missing"
 }
@@ -180,7 +182,7 @@ func renewApproved(r ApprovedResult, now time.Time) (ApprovedResult, error) {
 	}
 	s := readApprovalSignals(r.ID)
 	if s.GrantConsumed {
-		return r, errors.New("approval already spent: reconcile with approved_task_status")
+		return r, errors.New("approval already spent: reconcile with admin action=status")
 	}
 	if st, _, _ = approvalView(r, s, now); st != "approval_expired" && st != "authorization_expired" {
 		return r, nil
@@ -308,7 +310,7 @@ func recordOwnedUnits(r ApprovedResult) error {
 		return err
 	}
 	defer lock.Close()
-	return writeRootOnly(ownedPath(), mergeOwned(readOwnedUnits(), r, time.Now().UTC()), false)
+	return rootstate.WriteJSON(ownedPath(), mergeOwned(readOwnedUnits(), r, time.Now().UTC()), false)
 }
 
 // unitOwned admits read-only status of a unit an approved plan installed.

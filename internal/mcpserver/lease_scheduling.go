@@ -5,8 +5,13 @@ import (
 
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/projectlease"
+	"mcpshka/internal/toolcontract"
 	"mcpshka/internal/workflow"
 )
+
+func leaseRecoveryStatus(status projectlease.Status, activity jobs.ProjectActivity) ProjectLeaseRecoveryStatus {
+	return toolcontract.LeaseRecoveryStatus(status, activity)
+}
 
 func leaseSchedulingStatus(s projectlease.Status, a jobs.ProjectActivity, claim *workflow.Run, err error) ProjectLeaseRecoveryStatus {
 	out := leaseRecoveryStatus(s, a)
@@ -34,7 +39,7 @@ func markHolderGone(out ProjectLeaseRecoveryStatus, s projectlease.Status, a job
 		return out
 	}
 	out.WriterScopeState = "orphaned"
-	out.NextAction = "project_lease_admin_stale_preview_then_stale_release"
+	out.NextAction = "lease_recover action=stale_preview, then action=stale_release"
 	if reason != "" {
 		out.NextAction += " (" + reason + ")"
 	}

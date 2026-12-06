@@ -65,10 +65,12 @@ func Headroom(path string) (Room, error) {
 	return r, nil
 }
 
-// Heading is a phase heading as Parse sees it; Line is 0-based.
+// Heading is a phase heading as Parse sees it; Line is 0-based. Version
+// marks a release block of «## Версии», which comes before every phase.
 type Heading struct {
 	ID, Title   string
 	Line, Level int
+	Version     bool
 	primary     bool
 }
 
@@ -82,7 +84,7 @@ func headings(lines []string) []Heading {
 	var out []Heading
 	for i, line := range lines {
 		if m, primary := sectionHeading(line); m != nil {
-			out = append(out, Heading{ID: m[1], Title: strings.TrimSpace(m[2]), Line: i, Level: HeadingLevel(line), primary: primary})
+			out = append(out, Heading{ID: m[1], Title: strings.TrimSpace(m[2]), Line: i, Level: HeadingLevel(line), Version: IsVersionHeading(line), primary: primary})
 		}
 	}
 	return out
@@ -181,12 +183,14 @@ func Parse(content, sha string) (Snapshot, error) {
 		}
 		result.Phases = append(result.Phases, phase)
 	}
-	// Keep existing P-phase priority. Once those are finished, select the
+	// Release blocks of «## Версии» go first, in file order (owner 30.11:
+	// the roadmap is worked version by version). Then the P-phases, then the
 	// first stream with unfinished work, then sections without a checklist.
-	for rank := range 3 {
+	for rank := range 4 {
 		for i, phase := range result.Phases {
-			primary := heads[i].primary
-			if (rank == 0 && !primary) || (rank == 1 && (primary || phase.Total == 0)) || (rank == 2 && (primary || phase.Total != 0)) {
+			primary, version := heads[i].primary, heads[i].Version
+			other := primary || version
+			if (rank == 0 && (!version || phase.Total == 0)) || (rank == 1 && !primary) || (rank == 2 && (other || phase.Total == 0)) || (rank == 3 && (other || phase.Total != 0)) {
 				continue
 			}
 			if !phase.DeclaredDone && !phase.Deferred && (phase.Total == 0 || phase.Completed+phase.Superseded < phase.Total) {

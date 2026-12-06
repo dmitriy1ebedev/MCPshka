@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 
+	"mcpshka/internal/authn"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/projectlease"
@@ -27,7 +28,7 @@ func acquireProjectLease(ctx context.Context, d *serverDeps, in ProjectLeaseAcqu
 			if commit == nil {
 				out, err = d.leases.AcquireTracked(in.Path, in.Owner, hex.EncodeToString(execution[:16]))
 			} else {
-				out, err = d.leases.AcquireJournaled(in.Path, in.Owner, hex.EncodeToString(execution[:16]), commit)
+				out, err = d.leases.AcquireJournaled(in.Path, in.Owner, hex.EncodeToString(execution[:16]), authn.Principal(ctx), commit)
 			}
 			return err
 		})

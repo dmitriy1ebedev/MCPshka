@@ -44,6 +44,8 @@ type Publish struct {
 	GitDir                        string // default /var/lib/mcpshka/opencore/publish-<site>.git
 }
 
+var ErrEffectUnverified = errors.New("public ref update unverified; inspect the original job receipts")
+
 var siteRE = regexp.MustCompile(`^[a-z]{3,16}$`)
 
 var (
@@ -145,8 +147,24 @@ func (p Publish) Run(ctx context.Context) (json.RawMessage, error) {
 	}
 	// Non-forced: a public main that moved meanwhile rejects the push.
 	_, _ = git(nil, "push", "-q", url, next+":refs/heads/main")
-	if got, _ := remoteMain(); got != next {
-		return hold("push_unverified")
+	got, err := remoteMain()
+	if err == nil && got == base {
+		// Retry only the same non-forced ref update, after observing its
+		// absence. An already accepted push cannot create another commit.
+		_, _ = git(nil, "push", "-q", url, next+":refs/heads/main")
+		got, err = remoteMain()
+	}
+	if err != nil || got != next {
+		out["expected_public_commit"] = next
+		out["observed_public_commit"] = got
+		out["next_safe_action"] = "inspect refs/heads/main on this repository for the pinned public commit before retrying"
+		if err == nil && got == base {
+			out["state"], out["code"] = "FAILED", "public_ref_unchanged"
+			raw, _ := json.Marshal(out)
+			return raw, errors.New("public ref unchanged after bounded retry")
+		}
+		raw, _ := hold("push_unverified")
+		return raw, ErrEffectUnverified
 	}
 	out["state"], out["public_commit"], out["parent"], out["tree_digest"] = "PUBLISHED", next, base, p.Digest
 	raw, _ := json.Marshal(out)

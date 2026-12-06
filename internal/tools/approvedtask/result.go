@@ -12,7 +12,7 @@ import (
 )
 
 type CallResultInput struct {
-	CallID string `json:"call_id" jsonschema:"Opaque 32-hex approved_task_prepare ID."`
+	CallID string `json:"call_id" jsonschema:"Opaque 32-hex ID from admin action=prepare."`
 }
 
 type CallResult struct {
@@ -29,7 +29,7 @@ type statusReader func(context.Context, string, map[string]any) (map[string]any,
 
 func RegisterResult(add func(tooldef.Def), read statusReader) {
 	closed := false
-	add(tooldef.New(&mcp.Tool{Name: "get_tool_result", Description: "Read the saved status of an approved task by its original call_id (the id from approved_task_prepare). Returns a bounded receipt without command arguments or output. Never starts, approves or replays a task. For a job_id use job_wait.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}},
+	add(tooldef.New(&mcp.Tool{Name: "get_tool_result", Description: "Read the saved status of an approved task by its original call_id (the id from admin action=prepare). Returns a bounded receipt without command arguments or output. Never starts, approves or replays a task. For a job_id use job_wait.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in CallResultInput) (*mcp.CallToolResult, CallResult, error) {
 			if _, err := adminops.Owner(ctx); err != nil {
 				return nil, CallResult{}, err

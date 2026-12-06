@@ -40,7 +40,7 @@
     {"q": "где лежат роадмап чейнджлог и баглог", "expect": ["claude-memory:mcpshka-docs-layout"]},
     {"q": "на каком языке со мной говорить", "expect": ["claude-memory:user-language-russian"]},
     {"q": "есть ли у нас сейчас впс стенд", "expect": ["claude-memory:project-vps-stand", "site-vps-195-133-66-248-retired"]},
-    {"q": "что с сервером 203.0.113.10", "expect": ["claude-memory:project-vps-stand", "site-vps-195-133-66-248-retired"]},
+    {"q": "что с VPS-стендом", "expect": ["claude-memory:project-vps-stand", "site-vps-195-133-66-248-retired"]},
     {"q": "один сертификат на айфоне для дома и ютуба", "expect": ["claude-memory:project-lane-ikev2-one-cert"]},
     {"q": "лейн должен забрать все впн наработки", "expect": ["claude-memory:project-lane-absorbs-vpn"]},
     {"q": "конфликт tailscale и amnezia на ноутбуке", "expect": ["claude-memory:project-lane-laptop-mesh", "laptop-tailscale-amnezia-conflict-20261103"]},

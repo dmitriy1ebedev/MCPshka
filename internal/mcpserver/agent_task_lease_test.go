@@ -36,7 +36,7 @@ func TestReleaseTaskLeaseUsesBrokerPreviewThenRelease(t *testing.T) {
 	staleLeaseBroker = func(_ context.Context, args ...string) ([]byte, error) {
 		calls = append(calls, args[0]+":"+args[len(args)-1])
 		if args[0] == "preview-stale-lease" {
-			return []byte(`{"path":"` + repo + `"}`), nil
+			return []byte(`{"path":"` + repo + `","owner":"agent-task:abc"}`), nil
 		}
 		return []byte(`{}`), nil
 	}
@@ -45,6 +45,15 @@ func TestReleaseTaskLeaseUsesBrokerPreviewThenRelease(t *testing.T) {
 	}
 	if len(calls) != 2 || calls[0] != "preview-stale-lease:"+repo || !strings.Contains(calls[1], `"path":"`+repo+`"`) {
 		t.Fatal(calls)
+	}
+	staleLeaseBroker = func(_ context.Context, args ...string) ([]byte, error) {
+		if args[0] != "preview-stale-lease" {
+			t.Fatal("attempt to release the replacement holder")
+		}
+		return []byte(`{"path":"` + repo + `","owner":"other-owner"}`), nil
+	}
+	if got := r.releaseTaskLease(context.Background(), "s", "o", task); got != "kept: lease holder changed before stale preview" {
+		t.Fatal(got)
 	}
 	staleLeaseBroker = func(context.Context, ...string) ([]byte, error) { return nil, errors.New("holder alive") }
 	if got := r.releaseTaskLease(context.Background(), "s", "o", task); got != "kept: holder alive" {

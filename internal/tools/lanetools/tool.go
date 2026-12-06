@@ -49,10 +49,11 @@ func Register(add func(tooldef.Def), store *idempotency.Store) {
 		if !ok || identity.ID == "" || identity.ID == "local-stdio" || in.SessionID == "" || in.IdempotencyKey == "" {
 			return nil, nil, errors.New("LANE_FACE_ID_REQUIRED: authenticated owner, admin_session_id and idempotency_key required")
 		}
+		owner := authn.ClientOwner(ctx)
 		digest := sha256.Sum256(raw)
-		payload := struct{ Session, Owner, SHA256 string }{in.SessionID, identity.ID, hex.EncodeToString(digest[:])}
+		payload := struct{ Session, Owner, SHA256 string }{in.SessionID, owner, hex.EncodeToString(digest[:])}
 		out, err := idempotency.Run(store, in.IdempotencyKey, "lane", payload, func() (json.RawMessage, error) {
-			out, err := brokerclient.Run(ctx, "admin-session", "lane", in.SessionID, identity.ID, string(raw))
+			out, err := brokerclient.Run(ctx, "admin-session", "lane", in.SessionID, owner, string(raw))
 			return json.RawMessage(out), err
 		})
 		return nil, out, err

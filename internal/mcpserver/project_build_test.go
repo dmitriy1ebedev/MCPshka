@@ -16,6 +16,7 @@ import (
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/policy"
 	"mcpshka/internal/projectprofile"
+	"mcpshka/internal/tools/jobtools"
 )
 
 func TestProjectBuildToolStartsAndCompletesBoundedGoBuild(t *testing.T) {
@@ -148,7 +149,7 @@ func TestEnvironment(t *testing.T) {
 	if ci := projectprofile.New(p).CIFor(root); ci == nil || !ci.ExternalOnly {
 		t.Fatal("external-only fixture profile was not resolved")
 	}
-	client := uploadClient(t, manager, "test-runner", "operator")
+	client := uploadClient(t, manager, "", "")
 	res, err := client.CallTool(ctx, &mcp.CallToolParams{Name: "project_test", Arguments: map[string]any{"path": root, "timeout_seconds": 80, "idempotency_key": "go-test-storage", "local": true, "packages": []string{"./..."}, "run": "^TestEnvironment$"}})
 	if err != nil || res.IsError {
 		t.Fatalf("project_test: %+v %v", res, err)
@@ -180,12 +181,12 @@ func TestEnvironment(t *testing.T) {
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	if out.Job.MemoryLimitBytes != goTestMemoryLimit || out.Job.CPUTimeLimitSeconds != int64(goTestCPUTimeLimit/time.Second) {
-		t.Fatalf("Go test limits: memory=%d cpu=%d", out.Job.MemoryLimitBytes, out.Job.CPUTimeLimitSeconds)
+	if out.Job.MemoryLimitBytes != 1280<<20 || out.Job.CPUQuotaPercent != 50 || out.Job.CPUTimeLimitSeconds != int64(goTestCPUTimeLimit/time.Second) {
+		t.Fatalf("light Go test limits: memory=%d cpu_quota=%d cpu_time=%d", out.Job.MemoryLimitBytes, out.Job.CPUQuotaPercent, out.Job.CPUTimeLimitSeconds)
 	}
 	tmp := filepath.Join(state, out.Job.ID, "tmp")
 	got, err := os.ReadFile(filepath.Join(tmp, "environment"))
-	if err != nil || string(got) != "2\n"+tmp {
+	if err != nil || string(got) != "1\n"+tmp {
 		t.Fatalf("unmanaged Go environment: %q %v", got, err)
 	}
 }
@@ -257,7 +258,7 @@ func TestProjectBuildPrefersProfileOverMakefile(t *testing.T) {
 	}
 	// The job creates its private HOME asynchronously; finish it before TempDir cleanup.
 	for {
-		result, err := waitJob(ctx, manager, out.Job.ID, 30)
+		result, err := jobtools.Wait(ctx, manager, out.Job.ID, 30)
 		if err != nil {
 			t.Fatal(err)
 		}

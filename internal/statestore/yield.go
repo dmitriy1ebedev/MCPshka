@@ -29,7 +29,7 @@ func (db *DB) ReplaceWithJournal(key string, expected, replacement []byte, journ
 }
 
 // ReplaceWithJournalUnlessGate fences the whole paired commit in the same transaction.
-func (db *DB) ReplaceWithJournalUnlessGate(key string, expected, replacement []byte, journalKey string, journal []byte, gate string) (bool, error) {
+func (db *DB) ReplaceWithJournalUnlessGate(key string, expected, replacement []byte, journalKey string, journal []byte, gate string, pins ...PrefixPin) (bool, error) {
 	if !validKey(key) || !validKey(journalKey) || key == journalKey ||
 		len(expected) > maxRecord || len(replacement) > maxRecord ||
 		len(journal) == 0 || len(journal) > maxRecord || (gate != "" && (!validKey(gate) || gate == key || gate == journalKey)) {
@@ -47,7 +47,14 @@ func (db *DB) ReplaceWithJournalUnlessGate(key string, expected, replacement []b
 	if gate != "" {
 		match += " AND NOT EXISTS (SELECT 1 FROM records WHERE path=" + text(gate) + ")"
 	}
+	admission := " WHERE EXISTS (SELECT 1 FROM records WHERE " + match + ")"
+	for _, pin := range pins {
+		if pin.file != db.file || pin.prefix == "" {
+			return false, errors.New("invalid state prefix pin")
+		}
+		admission += " AND (" + prefixSnapshotSQL(pin.prefix) + ")=" + text(pin.snapshot)
+	}
 	return db.changed("BEGIN IMMEDIATE; INSERT OR IGNORE INTO records (" + columns + ") SELECT " + values +
-		" WHERE EXISTS (SELECT 1 FROM records WHERE " + match + "); UPDATE records SET " + set +
+		admission + "; UPDATE records SET " + set +
 		" WHERE " + match + " AND changes()=1; COMMIT;")
 }

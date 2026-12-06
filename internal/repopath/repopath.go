@@ -16,6 +16,9 @@ var (
 // IsManagedWorktreePath checks only the path form. Worktree also verifies its Git link.
 func IsManagedWorktreePath(path string) bool { return worktreePath.MatchString(path) }
 
+// IsImmediateRepository reports the path shape of a repository directly under /root/repos.
+func IsImmediateRepository(path string) bool { return repoPath.MatchString(path) }
+
 // Shape reports whether path has the form of a worktree and repo of an
 // immediate repository. The root broker cannot see /root/repos (ProtectHome),
 // so it checks only shapes; the server resolves and the runner re-checks.

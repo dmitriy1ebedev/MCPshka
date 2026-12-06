@@ -8,9 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"mcpshka/internal/heavyqueue"
-	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"mcpshka/internal/agents"
@@ -101,12 +101,12 @@ func runRoadmapRun(ctx context.Context, args []string) ([]byte, error) {
 	if alive, err := administrativeWorkerAlive(ctx, unit+".service"); err != nil || alive {
 		return nil, fmt.Errorf("roadmap run %s already active or unobservable: HOLD", id)
 	}
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", roadmapRunServiceArgs(args, id)...)
+	cmd := brokerCommand(ctx, "/usr/bin/systemd-run", roadmapRunServiceArgs(args, id)...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	stderr := &limitedBuffer{limit: 4096}
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil || stderr.truncated {
-		return nil, fmt.Errorf("roadmap run start UNKNOWN; inspect unit %s: %.4096s", unit, stderr.Bytes())
+		return nil, errors.Join(fmt.Errorf("roadmap run start UNKNOWN; inspect unit %s: %.4096s", unit, stderr.Bytes()), err)
 	}
 	return json.Marshal(RoadmapRunStart{ID: id, Unit: unit, State: "STARTED"})
 }
@@ -119,7 +119,7 @@ func runRoadmapRun(ctx context.Context, args []string) ([]byte, error) {
 // runner refuses unless the worktree really belongs to it.
 func validateAgentTask(args []string) error {
 	if (len(args) != 6 && len(args) != 7) || args[0] != "agent-task" || !validHex(args[1], 32) || !safeOwner(args[2]) || args[2] == "local-stdio" ||
-		!agents.ValidTaskID(args[3]) || (args[4] != agents.Codex && args[4] != agents.Claude) {
+		!agents.ValidTaskID(args[3]) || agents.ParseTaskAgent(args[4]).Name == "" {
 		return errors.New("agent-task requires session, owner, task id, codex|claude and an immediate repository or its /root/repos/wt worktree")
 	}
 	repo := agentTaskRepo(args)
@@ -135,8 +135,8 @@ func validateAgentTask(args []string) error {
 // agentTaskRepo is the repository whose consent covers the task.
 func agentTaskRepo(args []string) string { return args[len(args)-1] }
 
-func agentTaskServiceArgs(args []string) []string {
-	return heavyqueue.HeavyUnitArgs(append([]string{"--unit=mcpshka-agent-task-runner-" + args[3], "--collect", "--no-block", "--quiet",
+func agentTaskServiceArgs(args []string, predecessor ...string) []string {
+	command := []string{"--unit=mcpshka-agent-task-runner-" + args[3], "--collect", "--no-block", "--quiet",
 		"--property=Type=exec", "--property=User=root", "--property=Group=root",
 		"--property=RuntimeMaxSec=32400s",
 		"--property=MemoryMax=256M", "--property=TasksMax=32", "--property=KillMode=control-group",
@@ -145,11 +145,25 @@ func agentTaskServiceArgs(args []string) []string {
 		"--setenv=GOMAXPROCS=2", "--setenv=GOFLAGS=-p=1", "--setenv=GOMEMLIMIT=128MiB",
 		"--setenv=HOME=/root", "--setenv=PATH=/root/.local/bin:/usr/local/bin:/usr/bin:/bin",
 		"--setenv=MCPSHKA_AGENT_RUNNER=" + args[3],
+		"--setenv=MCPSHKA_AGENT_ADMITTED=" + agents.ParseTaskAgent(args[4]).Name + ":" + args[5], // effort is not scope (01.12)
 		"--setenv=MCPSHKA_AGENT_SESSION_ID=" + args[1], "--setenv=MCPSHKA_AGENT_OWNER=" + args[2],
-		installedMCPshka, "agent-task", args[3], args[4]}, args[5:]...))
+	}
+	if len(predecessor) > 0 && predecessor[0] != "" {
+		command = append(command, "--setenv=MCPSHKA_AGENT_RESUME_OF="+predecessor[0])
+	}
+	command = append(command, installedMCPshka, "agent-task", args[3], args[4])
+	return heavyqueue.HeavyUnitArgs(append(command, args[5:]...))
 }
 
 func runAgentTask(ctx context.Context, args []string) ([]byte, error) {
+	var predecessor string
+	if len(args) > 6 && strings.HasPrefix(args[len(args)-1], "resume-of=") {
+		predecessor = strings.TrimPrefix(args[len(args)-1], "resume-of=")
+		args = args[:len(args)-1]
+		if !agents.ValidTaskID(predecessor) || args[3] != agents.ManualSuccessorID(predecessor) {
+			return nil, errors.New("invalid manual successor identity")
+		}
+	}
 	if err := validateAgentTask(args); err != nil {
 		return nil, err
 	}
@@ -158,19 +172,19 @@ func runAgentTask(ctx context.Context, args []string) ([]byte, error) {
 	}
 	lock, _, err := adminLegacyLeaseSession(args, time.Now())
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("AGENT_ADMISSION_REJECTED: %w", err)
 	}
 	defer lock.Close()
 	unit := "mcpshka-agent-task-runner-" + args[3]
 	if alive, err := administrativeWorkerAlive(ctx, unit+".service"); err != nil || alive {
 		return nil, fmt.Errorf("agent task %s already active or unobservable: HOLD", args[3])
 	}
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemd-run", agentTaskServiceArgs(args)...)
+	cmd := brokerCommand(ctx, "/usr/bin/systemd-run", agentTaskServiceArgs(args, predecessor)...)
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 	stderr := &limitedBuffer{limit: 4096}
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil || stderr.truncated {
-		return nil, fmt.Errorf("agent task start UNKNOWN; inspect unit %s: %.4096s", unit, stderr.Bytes())
+		return nil, errors.Join(fmt.Errorf("agent task start UNKNOWN; inspect unit %s: %.4096s", unit, stderr.Bytes()), err)
 	}
 	return json.Marshal(RoadmapRunStart{ID: args[3], Unit: unit, State: "STARTED"})
 }

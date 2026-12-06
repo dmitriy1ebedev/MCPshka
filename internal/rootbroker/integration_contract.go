@@ -6,7 +6,6 @@ import (
 	"mcpshka/internal/executor"
 	"mcpshka/internal/failure"
 	"mcpshka/internal/heavyqueue"
-	"os/exec"
 	"time"
 )
 
@@ -107,7 +106,7 @@ func runIntegrationAction(ctx context.Context, args []string, a executor.Integra
 		err = c.DispatchIntegration(ctx, m, func() error {
 			launchCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			cmd := exec.CommandContext(launchCtx, "/usr/bin/systemd-run", integrationUnitArgs(m)...)
+			cmd := brokerCommand(launchCtx, "/usr/bin/systemd-run", integrationUnitArgs(m)...)
 			cmd.Env = []string{"PATH=/usr/bin:/bin", "LANG=C", "LC_ALL=C"}
 			var out limitedBuffer
 			out.limit = 4096
@@ -115,7 +114,7 @@ func runIntegrationAction(ctx context.Context, args []string, a executor.Integra
 			cmd.Stderr = &out
 			cmd.WaitDelay = 3 * time.Second
 			if err := cmd.Run(); err != nil || out.truncated {
-				if launchCtx.Err() != nil {
+				if launchCtx.Err() != nil && failure.Details(err) == nil {
 					return failure.Context(launchCtx, "rootbroker.runIntegrationAction.dispatch", 10*time.Second, err)
 				}
 				return executor.Hold(failure.FencedUnknown, "INTEGRATION_SCHEDULE_UNVERIFIED", "rootbroker.runIntegrationAction.dispatch", "integration scheduling unverified; inspect unit before retry", err)

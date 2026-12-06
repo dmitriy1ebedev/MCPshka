@@ -93,7 +93,7 @@ func TestQuotaAttemptUnitLifetimeAndBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	joined := strings.Join(args, " ")
-	for _, bound := range []string{"Slice=mcpshka-heavy.slice", "Nice=10", "IOSchedulingClass=idle", "--unit=mcpshka-agent-task-0123456789abcdef", "--wait --pipe", "BindsTo=mcpshka-agent-task-runner-0011223344556677.service", "KillMode=control-group", "RuntimeMaxSec=10800s", "MemoryMax=1G", "MemoryHigh=512M", "MemorySwapMax=256M", "TasksMax=512", "CPUQuota=150%", "-- codex exec task"} {
+	for _, bound := range []string{"Slice=mcpshka-heavy.slice", "Nice=10", "IOSchedulingClass=idle", "--unit=mcpshka-agent-task-0123456789abcdef", "--wait --pipe", "BindsTo=mcpshka-agent-task-runner-0011223344556677.service", "KillMode=control-group", "RuntimeMaxSec=10800s", "MemoryMax=1536M", "MemoryHigh=1G", "MemorySwapMax=256M", "TasksMax=512", "CPUQuota=150%", "-- codex exec task"} {
 		if !strings.Contains(joined, bound) {
 			t.Fatal("missing bound", bound, joined)
 		}
@@ -182,6 +182,32 @@ func TestUnknownAttemptNeverSchedulesQuotaResume(t *testing.T) {
 	}, time.Now, func(context.Context, time.Duration) error { t.Fatal("unknown outcome retried"); return nil }, nil)
 	if err != nil || got.State != "unknown" || !got.ResumeAt.IsZero() || got.NextAction == "" {
 		t.Fatal(got, err)
+	}
+}
+
+func TestTaskRunnerPersistsManualResumeOfUnknown(t *testing.T) {
+	oldDir, oldQueue := taskDir, taskHeavyQueue
+	t.Cleanup(func() { taskDir, taskHeavyQueue = oldDir, oldQueue })
+	taskDir = t.TempDir()
+	taskHeavyQueue = heavyqueue.Queue{Dir: t.TempDir(), Poll: time.Millisecond, Ready: func() (bool, string) { return true, "" }}
+	parent, path := "1234567890abcdef", t.TempDir()
+	id := ManualSuccessorID(parent)
+	if err := saveTask(Task{ID: parent, Agent: Codex, Path: path, State: "unknown"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(taskDir, id+".prompt"), []byte("continue saved work"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	run := func(context.Context, string, string, string, string) (string, error) {
+		calls++
+		return "TASK_DONE", nil
+	}
+	for i := 0; i < 2; i++ {
+		resumed, err := runTaskChain(context.Background(), id, Codex, path, run, time.Now, nil, nil, parent)
+		if err != nil || resumed.State != "done" || resumed.ResumeOf != parent || calls != 1 {
+			t.Fatal(resumed, err, calls)
+		}
 	}
 }
 

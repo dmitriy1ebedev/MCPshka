@@ -356,7 +356,7 @@ write_status succeeded "$EXPECTED_NEW" "$EXPECTED_OLD" "$(date -u +%FT%TZ)"
 # Releasing it here also lets a competing release defer this sweep safely.
 flock -u 9
 GATE_RETENTION="$(python3 -I -S /usr/local/libexec/mcpshka-self-deploy retain-gates --deployment-id "$ID")" || true
-BIN_RETENTION="$("$BROKER_TARGET" release-cleanup-worker apply 2)" || true
+BIN_RETENTION="$("$BROKER_TARGET" release-cleanup-worker apply)" || true
 [[ -n "$GATE_RETENTION" ]] || GATE_RETENTION='{"state":"HELD","deleted":null,"deleted_bytes":null}'
 [[ -n "$BIN_RETENTION" ]] || BIN_RETENTION='{"state":"HELD","deleted":null,"deleted_bytes":null}'
 CLEANUP_JSON="$(printf '{"gates":%s,"bin":%s}' "$GATE_RETENTION" "$BIN_RETENTION")"

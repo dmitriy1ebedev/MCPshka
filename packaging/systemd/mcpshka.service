@@ -1,8 +1,8 @@
 [Unit]
 Description=MCPshka MCP remote-control agent
 Documentation=file:/root/repos/mcpshka/README.md
-After=network-online.target mcpshka-broker.service
-Wants=network-online.target
+After=mcpshka-broker.service
+Before=multi-user.target
 Requires=mcpshka-broker.service
 
 [Service]
@@ -21,6 +21,10 @@ TimeoutStopSec=10s
 KillMode=mixed
 
 StateDirectory=mcpshka
+# R10: optional secrets from /etc/credstore/mcpshka.* — ImportCredential
+# skips absent ones (a missing LoadCredential= source fails the unit);
+# the service reads $CREDENTIALS_DIRECTORY/mcpshka.<name> before old files.
+ImportCredential=mcpshka.*
 StateDirectoryMode=0700
 
 NoNewPrivileges=true

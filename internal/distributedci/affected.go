@@ -92,6 +92,15 @@ type listedPackage struct {
 // SelectAffected maps changed files onto the package graph (relative dirs)
 // and closes over reverse dependencies. ok=false selects the full suite.
 func SelectAffected(graph map[string][]string, changed []string) ([]string, bool) {
+	return SelectAffectedDepth(graph, changed, -1)
+}
+
+// SelectAffectedDepth stops the reverse-dependency walk after depth levels
+// (-1: the whole closure). The card lane tests changed packages and their
+// direct importers; the nightly train runs the full suite and bisects
+// (01.12: notify's full closure, ~40 packages with mcpserver and executor,
+// did not fit the card budget).
+func SelectAffectedDepth(graph map[string][]string, changed []string, depth int) ([]string, bool) {
 	selected := map[string]bool{}
 	docs := false
 	for _, f := range changed {
@@ -126,15 +135,17 @@ func SelectAffected(graph map[string][]string, changed []string) ([]string, bool
 	for p := range selected {
 		queue = append(queue, p)
 	}
-	for len(queue) > 0 {
-		p := queue[0]
-		queue = queue[1:]
-		for _, r := range reverse[p] {
-			if !selected[r] {
-				selected[r] = true
-				queue = append(queue, r)
+	for level := 0; len(queue) > 0 && level != depth; level++ {
+		var next []string
+		for _, p := range queue {
+			for _, r := range reverse[p] {
+				if !selected[r] {
+					selected[r] = true
+					next = append(next, r)
+				}
 			}
 		}
+		queue = next
 	}
 	if _, ok := graph[archlintDir]; ok {
 		selected[archlintDir] = true
@@ -157,6 +168,16 @@ func SelectAffected(graph map[string][]string, changed []string) ([]string, bool
 // Affected selects the packages commit changes relative to its merge base
 // with ref. nil without error means the full suite.
 func Affected(ctx context.Context, repo, commit, ref string) ([]string, error) {
+	return affected(ctx, repo, commit, ref, -1)
+}
+
+// CardAffected is the card lane selection: changed packages and their
+// direct importers. The card proof re-derives the same set.
+func CardAffected(ctx context.Context, repo, commit, ref string) ([]string, error) {
+	return affected(ctx, repo, commit, ref, 1)
+}
+
+func affected(ctx context.Context, repo, commit, ref string, depth int) ([]string, error) {
 	if !shaRE.MatchString(commit) {
 		return nil, errors.New("full commit required")
 	}
@@ -182,7 +203,7 @@ func Affected(ctx context.Context, repo, commit, ref string) ([]string, error) {
 	if e != nil {
 		return nil, e
 	}
-	pkgs, ok := SelectAffected(graph, changed)
+	pkgs, ok := SelectAffectedDepth(graph, changed, depth)
 	if !ok {
 		return nil, nil
 	}

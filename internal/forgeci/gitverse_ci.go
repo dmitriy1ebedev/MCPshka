@@ -124,6 +124,18 @@ func gvGetJSON(ctx context.Context, u, token string) (map[string]any, error) {
 	return v, nil
 }
 
+func gvRequirePrivate(ctx context.Context) error {
+	token, err := gvTokenValue()
+	if err != nil {
+		return err
+	}
+	body, err := gvGetJSON(ctx, gvAPI+gvProject, token)
+	if err != nil || body["private"] != true || body["visibility"] != nil && body["visibility"] != "private" && body["visibility"] != "" {
+		return errors.New("repository_not_private")
+	}
+	return nil
+}
+
 // gvRerun dispatches the snapshot workflow once; an ambiguous POST is never retried.
 func gvRerun(ctx context.Context, commit string) ([]byte, int, error) {
 	unknown := map[string]any{"state": "UNKNOWN", "code": "dispatch_unverified", "next_action": "forge_ci mode=status; do not replay", "deploy_authorized": false}

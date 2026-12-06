@@ -111,27 +111,6 @@ func TestStaleSnapshotClientReachesEveryToolThroughExecStart(t *testing.T) {
 	}
 }
 
-func TestMCP255FixesReviewListsWithoutPathAndReplays(t *testing.T) {
-	session := fullCatalogClient(t)
-	args := map[string]any{"action": "list", "idempotency_key": "free-review-list"}
-	for _, call := range []struct {
-		name string
-		args map[string]any
-	}{
-		{"fixes_review", args},
-		{"tool_invoke", map[string]any{"name": "fixes_review", "arguments": args}},
-	} {
-		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: call.name, Arguments: call.args})
-		if err != nil || res.IsError {
-			t.Fatalf("%s failed: %+v, %v", call.name, res, err)
-		}
-		raw, err := json.Marshal(res.StructuredContent)
-		if err != nil || !strings.Contains(string(raw), `"fixes":[]`) {
-			t.Fatalf("%s lost the empty queue: %s, %v", call.name, raw, err)
-		}
-	}
-}
-
 func TestMCP242LsRoutesToNativeFilesystemTool(t *testing.T) {
 	for _, tc := range []struct {
 		command string
@@ -288,24 +267,5 @@ func TestMCP244JQUsesNativeReadOnlyCodeRun(t *testing.T) {
 		map[string]any{"script": script, "max_calls": 2, "timeout_seconds": 20})
 	if failed || !strings.Contains(result, "native-json-ok") {
 		t.Fatal("typed native code_run failed to extract JSON", failed, result)
-	}
-}
-
-func TestToolInvokeCompatRequestParsing(t *testing.T) {
-	for _, bad := range []ExecStartInput{
-		{Args: []string{"tool-invoke"}},
-		{Args: []string{"tool-invoke", "x", "{}", "extra"}},
-		{Args: []string{"guide", "a", "b"}},
-		{Args: []string{"resolve"}},
-		{Args: []string{"tool-invoke", "x"}, Env: map[string]string{"A": "b"}},
-		{Args: []string{"tool-invoke", "x"}, LeaseToken: "t"},
-	} {
-		if _, err := toolInvokeCompatRequest(bad); err == nil {
-			t.Fatal("accepted", bad)
-		}
-	}
-	got, err := toolInvokeCompatRequest(ExecStartInput{Args: []string{"tool-invoke", "agent_task_status", `{"id":"3a192659e7736268"}`}})
-	if err != nil || got.Name != "agent_task_status" || got.Arguments["id"] != "3a192659e7736268" {
-		t.Fatal(got, err)
 	}
 }
