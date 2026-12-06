@@ -20,7 +20,7 @@ a{color:var(--acc)}.msg{font-size:13px;margin-top:6px;overflow-wrap:anywhere}.co
 </style></head><body><main>
 <h1>Подключения</h1><!-- release-version --><!-- release-train --><p class="sub">Токены, облака и вход агентов MCPshka. Секреты только записываются: страница показывает аккаунт, права и последние 4 символа. </p><p class="sub"><a href="/connections/resources">Ресурсы</a> · <a href="/connections/containers">Контейнеры</a> · <a href="/connections/code">Код</a> · <a href="/connections/ide">IDE</a> · <a href="/connections/runners">Раннеры</a> · <a href="/connections/issues">Проблемы</a> · <a href="/connections/memory">Память</a> · <a href="/connections/plugins">Плагины</a></p>
 <section id="gate" class="card"><div class="t">Вход через Face ID</div><div class="why">Сессия на 30 минут в этом браузере.</div><div class="acts"><button id="login">Войти</button></div></section>
-<p id="status"></p><section id="face-id" class="card" hidden><button id="renew">Продлить окно Face ID</button></section><div id="list" hidden></div>
+<p id="status"></p><section id="face-id" class="card" hidden><div class="t">Окно Face ID</div><div class="meta" id="face-id-window" aria-live="polite"></div><div class="acts"><button id="renew" disabled>Продлить</button><button class="sec" id="close-window" disabled>Закрыть</button><button class="sec" id="refresh-window">Обновить</button></div><div class="meta" id="face-id-pending"></div></section><div id="list" hidden></div>
 <div class="acts" id="tail" hidden><button class="sec" id="logout">Выйти</button></div>
 </main><script>
 const $=id=>document.getElementById(id);const status=$('status');
@@ -88,9 +88,27 @@ function render(list){const root=$('list');root.replaceChildren();let group='';
   const msg=el('div','msg');
   if(c.kind==='token'){tokenForm(c,box,msg);ciSecret(c,box,msg);}else if(c.kind==='cloud')cloudForm(c,box,msg);else if(c.kind==='agent')agentForm(c,box,msg);else if(c.kind==='form')formForm(c,box,msg);else if(c.kind==='lane')laneForm(c,box,msg);else if(c.kind==='brain')brainForm(c,box,msg);else if(c.kind==='node')nodeForm(c,box,msg);else if(c.kind==='node-add')nodeAddForm(c,box,msg);
   box.append(msg);root.append(box);}}
-async function load(){const d=await call('/connections/api/catalog');render(d.connections);$('gate').hidden=true;$('list').hidden=false;$('tail').hidden=false;$('face-id').hidden=false;status.textContent='';}
+async function load(){const d=await call('/connections/api/catalog');render(d.connections);$('gate').hidden=true;$('list').hidden=false;$('tail').hidden=false;$('face-id').hidden=false;status.textContent='';await loadFaceID();}
 function relogin(){$('gate').hidden=false;$('list').hidden=true;$('tail').hidden=true;$('face-id').hidden=true;status.textContent='Сессия истекла — войдите снова.';}
-$('renew').onclick=async()=>{const b=$('renew');b.disabled=true;try{const r=await call('/connections/api/renew-face-id',{});const u=new URL(r.approval_url,location.origin);if(u.origin!==location.origin||!u.pathname.startsWith('/approval/'))throw new Error('Ссылка Face ID недоступна');location.assign(u);}catch(x){status.textContent=x.message;if(x.status===401)relogin();b.disabled=false;}};
+let faceIDWindow='';
+function approvalURL(path){const u=new URL(path,location.origin);if(u.origin!==location.origin||!u.pathname.startsWith('/approval/'))throw new Error('Ссылка Face ID недоступна');return u;}
+const faceIDTime=value=>new Date(value).toLocaleString('ru-RU');
+async function loadFaceID(){
+ const w=$('face-id-window'), p=$('face-id-pending'), b=$('refresh-window');b.disabled=true;faceIDWindow='';$('renew').disabled=$('close-window').disabled=true;
+ try{
+  const d=await call('/connections/api/face-id'), s=d.window;
+  if(s.state==='active')faceIDWindow=s.id;
+  w.textContent=faceIDWindow?s.owner+' · до '+faceIDTime(s.grant_expires_at):'Активного окна нет';
+  p.replaceChildren(el('div',null,'Ожидающие подтверждения'));
+  for(const a of d.pending||[]){const l=el('a',null,a.owner+(a.purpose?' · '+a.purpose:'')+' · до '+faceIDTime(a.expires_at));l.href=approvalURL(a.approval_url);const row=el('div');row.append(l);p.append(row);}
+  if(!(d.pending||[]).length)p.append(el('div',null,'Нет ожидающих подтверждений'));
+  $('renew').disabled=$('close-window').disabled=!faceIDWindow;
+ }catch(x){w.textContent=x.message;p.replaceChildren();if(x.status===401)relogin();}
+ b.disabled=false;
+}
+$('refresh-window').onclick=loadFaceID;
+$('renew').onclick=async()=>{const b=$('renew');b.disabled=true;try{const r=await call('/connections/api/renew-face-id',{});location.assign(approvalURL(r.approval_url));}catch(x){status.textContent=x.message;if(x.status===401)relogin();b.disabled=false;}};
+$('close-window').onclick=async()=>{const b=$('close-window');b.disabled=true;try{await call('/connections/api/close-face-id',{id:faceIDWindow});await loadFaceID();}catch(x){status.textContent=x.message;if(x.status===401)relogin();else await loadFaceID();}};
 $('login').onclick=async()=>{const b=$('login');b.disabled=true;status.textContent='Жду Face ID…';try{const s=await call('/connections/login',{});const c=await navigator.credentials.get(getOptions(s.options));await call('/approval/'+s.id+'/finish',{credential:serialize(c)});await call('/connections/session',{});await load();}catch(x){status.textContent=String(x.message||x);}b.disabled=false;};
 $('logout').onclick=async()=>{try{await call('/connections/logout',{});}catch(e){}relogin();status.textContent='Вы вышли.';};
 load().catch(e=>{if(e.status!==401)status.textContent=e.message;});
