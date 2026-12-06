@@ -247,8 +247,10 @@ func mutate(ctx context.Context, db *statestore.DB, identity authn.Identity, in 
 		if it.Card != "" {
 			return it.view(), errors.New("card release must reconcile its tests and protected release before cancellation")
 		}
-		if it.Stage == "APPLY" || it.Stage == "VERIFY" {
-			return it.view(), errors.New("release_apply already started: watch release_apply_status, cancel is refused")
+		if it.Stage != "QUEUED" && it.Stage != "DISCOVERED" {
+			err := failure.Rejected("SHIP_CANCEL_TOO_LATE", "release_queue.Mutate", "release entered "+it.Stage+"; integration may already have changed protected main", nil)
+			err.NextSafeAction = failure.Action{Tool: "ship", Arguments: map[string]any{"action": "status", "version": it.Version}}
+			return it.view(), err
 		}
 		it.move(now, "CANCELLED", "cancelled by "+identity.ID)
 		next, _ := json.Marshal(it)
@@ -493,6 +495,13 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 			it.ShardTable = table
 		}
 		stage := str(out, "stage")
+		detail := str(out, "detail")
+		if strings.TrimSpace(detail) == "" {
+			detail = str(out, "hold_reason")
+		}
+		if strings.TrimSpace(detail) == "" {
+			detail = "integration_ship returned no reason; inspect ship action=status version=" + it.Version
+		}
 		switch {
 		case stage == "PUBLISHED":
 			if it.TestPermit == "" {
@@ -522,9 +531,9 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 			it.ApprovalID = approval
 			it.Detail, it.UpdatedAt = "approved in the Face ID window", now
 		case stage == "ARCHLINT_FAILED" || stage == "FAILED" || stage == "TEST_FAILED" || stage == "CI_FAILED" || stage == "TEST_LOST" || stage == "TEST_FENCE_UNVERIFIED":
-			it.move(now, "FAILED", stage+": "+str(out, "detail"))
+			it.move(now, "FAILED", stage+": "+detail)
 		default:
-			it.Detail, it.UpdatedAt = stage+": "+str(out, "detail"), now
+			it.Detail, it.UpdatedAt = stage+": "+detail, now
 		}
 	case "BUILD":
 		out, err := w.invoke(ctx, it, "release_build_prepare", map[string]any{"admin_session_id": sessionID, "path": Repo, "commit": it.Commit, "idempotency_key": key("build:" + bucket)})

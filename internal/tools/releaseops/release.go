@@ -150,7 +150,7 @@ func Register(add func(tooldef.Def), m *jobs.Manager, store *idempotency.Store, 
 		out, err := releaseprep.StepLocal(ctx, raw)
 		return nil, out, err
 	}))
-	add(tooldef.New(&mcp.Tool{Name: "release_build_prepare", Description: "Seal an offline paired ARM64 build from an immutable commit under the active Face ID administrative session. Preparation waits in the host heavy-task queue under load; QUEUED includes reason and position. Does not launch or deploy. Poll with a new retry key until SEALED; pass permit_id, launch_id and manifest.source.release_digest to release_local with the fenced successful gitverse/module test permit of the same commit.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in ReleaseBuildPrepareInput) (*mcp.CallToolResult, map[string]any, error) {
+	add(tooldef.New(&mcp.Tool{Name: "release_build_prepare", Description: "Seal an offline paired ARM64 build from an immutable commit under the active Face ID administrative session. Preparation waits in the host heavy-task queue under load; QUEUED includes reason and position. Does not launch or deploy. Poll with the same arguments and idempotency key until SEALED; pass permit_id, launch_id and manifest.source.release_digest to release_local with the fenced successful gitverse/module test permit of the same commit.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in ReleaseBuildPrepareInput) (*mcp.CallToolResult, map[string]any, error) {
 		owner, e := adminops.Owner(ctx)
 		if e != nil {
 			return nil, nil, e

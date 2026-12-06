@@ -242,6 +242,11 @@ func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 	if it := stage(); it.Stage != "SHIP" || shipCalls != 1 || !strings.HasPrefix(it.Detail, "CI_RUNNING:") {
 		t.Fatalf("first tick after Face ID must start CI and wait: %+v calls=%d", it, shipCalls)
 	}
+	view, err := Mutate(db, owner, Input{Action: "cancel", Version: "0.11.2"}, time.Now())
+	detail := failure.Details(err)
+	if view.Stage != "SHIP" || detail == nil || detail.Code != "SHIP_CANCEL_TOO_LATE" || detail.NextSafeAction.Tool != "ship" {
+		t.Fatalf("cancel after integration started: %+v, %v", view, err)
+	}
 	for i := 0; i < 20 && stage().Stage != "DONE"; i++ {
 		w.Tick(context.Background())
 	}
