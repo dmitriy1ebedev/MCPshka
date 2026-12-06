@@ -4,6 +4,7 @@ package selfheal
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"mcpshka/internal/executor"
@@ -23,25 +24,31 @@ type Result struct {
 
 const selfHealAuthorization = "self-heal:proven-abandoned-permits:v1"
 
-func ReconcileLeaseAndPermits(ctx context.Context, release func(time.Time) projectlease.AutoStaleResult, previewPermits func(context.Context) (executor.StalePermitPreview, error)) (Result, error) {
+func ReconcileLeaseAndPermits(ctx context.Context, release func(time.Time) projectlease.AutoStaleResult, previewPermits func(context.Context) (executor.StalePermitPreview, error)) Result {
 	out := Result{Leases: release(time.Now())}
 	preview, err := previewPermits(ctx)
 	if err != nil {
-		out.PermitBlocker = failure.Details(err)
-		if out.PermitBlocker == nil {
-			out.PermitBlocker = failure.RejectedAs(failure.EvidenceMissing, "PERMIT_PREVIEW_FAILED", "executor.self_heal", "could not read stale permit evidence", err)
-			out.PermitBlocker.NextSafeAction = failure.Action{Tool: "health_snapshot", Arguments: map[string]any{}}
-		}
-		return out, nil
+		out.PermitBlocker = permitObservation(err, "PERMIT_PREVIEW_FAILED", "read permit evidence")
+		return out
 	}
 	out.Skipped = preview.Skipped
 	if len(preview.Plan.Permits) == 0 {
-		return out, nil
+		return out
 	}
 	res, err := executor.ReconcileStalePermitsAuthority(ctx, preview.Plan, selfHealAuthorization)
-	if err != nil {
-		return out, err
-	}
 	out.Reconciled = res.Reconciled
-	return out, nil
+	if err != nil {
+		out.PermitBlocker = permitObservation(err, "PERMIT_PROOF_RECHECK_FAILED", "recheck the permit plan and confirm its receipts")
+	}
+	return out
+}
+
+func permitObservation(err error, code, operation string) *failure.Error {
+	message := fmt.Sprintf("could not %s: %v", operation, err)
+	blocker := failure.NewHold(failure.EvidenceMissing, code, "executor.self_heal", message, nil)
+	if code == "PERMIT_PREVIEW_FAILED" {
+		blocker = failure.RejectedAs(failure.EvidenceMissing, code, "executor.self_heal", message, nil)
+	}
+	blocker.NextSafeAction = failure.Action{Tool: "health_snapshot", Arguments: map[string]any{}}
+	return blocker
 }

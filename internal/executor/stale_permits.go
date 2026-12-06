@@ -22,7 +22,7 @@ func PreviewStalePermitsAuthority(ctx context.Context) (StalePermitPreview, erro
 	c, err := openAuthority(ctx, true)
 	if err != nil {
 		refusal := failure.RejectedAs(failure.EvidenceMissing, "PERMIT_AUTHORITY_UNAVAILABLE", "executor.stale_permits",
-			"could not open executor permit authority read-only", nil)
+			"could not open executor permit authority read-only", err)
 		refusal.NextSafeAction = failure.Action{Tool: "health_snapshot", Arguments: map[string]any{}}
 		return StalePermitPreview{}, refusal
 	}
