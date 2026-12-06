@@ -378,8 +378,7 @@ func (w *Watcher) Run() {
 	}
 }
 
-// tick advances the oldest unfinished release by at most one step: releases
-// go strictly one at a time.
+// Tick advances only the oldest unfinished release until it needs to wait.
 func (w *Watcher) Tick(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
@@ -402,57 +401,6 @@ func (w *Watcher) Tick(ctx context.Context) {
 		_ = notify.DeliverPending(ctx, w.DB, w.Sender, w.Now())
 	}
 	w.advance(ctx, false)
-}
-
-func (w *Watcher) advance(ctx context.Context, cardOnly bool) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	defer cancel()
-	items, err := Load(ctx, w.DB)
-	if err != nil {
-		return
-	}
-	for _, it := range items {
-		if terminal(it.Stage) || it.Stage == "DISCOVERED" {
-			continue
-		}
-		if cardOnly && it.Card == "" {
-			return
-		}
-		key := Prefix + it.Version + ".json"
-		before, err := w.DB.GetContext(ctx, key)
-		if err != nil {
-			return
-		}
-		var current Item
-		if json.Unmarshal(before, &current) != nil || terminal(current.Stage) || current.Stage == "DISCOVERED" {
-			continue
-		}
-		next := current
-		next.History = append([]string(nil), current.History...)
-		next.CardStages = append([]CardStage(nil), current.CardStages...)
-		w.step(ctx, &next)
-		if next.Stage == current.Stage {
-			next.noteStep(w.Now().UTC(), current.Detail)
-		}
-		raw, _ := json.Marshal(next)
-		var saved bool
-		if next.Card != "" && terminal(next.Stage) {
-			view, _ := json.Marshal(next.view())
-			saved, _ = w.DB.ReplaceWithJournal(key, before, raw, cardResult+next.CardKey, view)
-		} else {
-			saved, _ = w.DB.Replace(key, before, raw)
-		}
-		if saved {
-			_ = notify.Release(w.DB, next.Version, next.Stage, next.Detail, w.Now())
-			if next.Stage != current.Stage {
-				w.announce(ctx, &next)
-			}
-		}
-		return
-	}
-	if !cardOnly {
-		w.discover(ctx)
-	}
 }
 
 func (w *Watcher) invoke(ctx context.Context, it *Item, name string, args map[string]any) (map[string]any, error) {

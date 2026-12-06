@@ -238,6 +238,10 @@ func TestReleaseQueueDrivesWholeConveyor(t *testing.T) {
 		t.Fatalf("without Face ID the release must wait: %+v", it)
 	}
 	faceID = true
+	w.Tick(context.Background())
+	if it := stage(); it.Stage != "SHIP" || shipCalls != 1 || !strings.HasPrefix(it.Detail, "CI_RUNNING:") {
+		t.Fatalf("first tick after Face ID must start CI and wait: %+v calls=%d", it, shipCalls)
+	}
 	for i := 0; i < 20 && stage().Stage != "DONE"; i++ {
 		w.Tick(context.Background())
 	}
