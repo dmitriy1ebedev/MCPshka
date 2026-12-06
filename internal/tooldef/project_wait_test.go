@@ -54,7 +54,7 @@ func TestCoreInputSuppliesStableKey(t *testing.T) {
 	})
 	makeKey := func(path, key string) string {
 		t.Helper()
-		out, err := d.CoreInput(context.Background(), map[string]any{"path": path, "idempotency_key": key}, input{Path: path, Key: key}, nil)
+		out, err := d.CoreInput(context.Background(), map[string]any{"path": path, "idempotency_key": key}, input{Path: path, Key: key}, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

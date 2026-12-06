@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"mcpshka/internal/failure"
 	"mcpshka/internal/gomodcache"
 )
 
@@ -317,6 +318,24 @@ func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {
 	// Unknown executables are conservatively treated as mutating. This is risk
 	// routing, not a sandbox: interpreters and build tools can execute arbitrary code.
 	return ClassMutating
+}
+
+// CheckHostTmp rejects host temp paths before opening or starting anything.
+func (p *Policy) CheckHostTmp(path string) error {
+	path = filepath.Clean(path)
+	if path != "/tmp" && !strings.HasPrefix(path, "/tmp/") {
+		return nil
+	}
+	// A configured child root belongs to the service's own namespace.
+	for _, root := range p.AllowedWorkdirs {
+		root = filepath.Clean(root)
+		if strings.HasPrefix(root, "/tmp/") && (path == root || strings.HasPrefix(path, root+"/")) {
+			return nil
+		}
+	}
+	err := failure.RejectedAs(failure.PolicyDenied, "HOST_TMP_NOT_VISIBLE", "policy.CheckHostTmp", "у MCPshka PrivateTmp, /tmp хоста не виден", nil)
+	err.NextSafeAction = failure.Action{Tool: "manual", Arguments: map[string]any{"instruction": "положи в /root/repos/<проект>/private (вне git)"}}
+	return err
 }
 
 func (p *Policy) CheckWorkdir(dir string) (string, error) {

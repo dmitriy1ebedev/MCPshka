@@ -150,6 +150,48 @@ func TestPythonInsideAndOutsideProject(t *testing.T) {
 	check(job)
 }
 
+func TestHostTmpIsRejected(t *testing.T) {
+	s := newStandWithPolicy(t, func(m *jobs.Manager) http.Handler {
+		return mcpserver.HTTPHandler(m, bearer)
+	}, policy.Default())
+	cs := s.connect()
+	defer cs.Close()
+	const path = "/tmp/mcpshka-host-file"
+	check := func(test, e string) {
+		t.Helper()
+		for _, want := range []string{"HOST_TMP_NOT_VISIBLE", "у MCPshka PrivateTmp, /tmp хоста не виден", "next_safe_action", "положи в /root/repos/", "/private (вне git)"} {
+			if !strings.Contains(e, want) {
+				t.Fatalf("%s: want %q in %s", test, want, e)
+			}
+		}
+	}
+	for i, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"fs_read", map[string]any{"path": path}},
+		{"fs_read", map[string]any{"path": path, "line": -1}},
+		{"fs_write", map[string]any{"path": path, "content_base64": "dGVzdA=="}},
+		{"exec_start", map[string]any{"command": "pwd", "workdir": path}},
+		{"exec_start", map[string]any{"command": path}},
+		{"exec_start", map[string]any{"command": "python3", "args": []string{"/root/../tmp/mcpshka-host-file"}}},
+		{"exec_start", map[string]any{"command": "python3", "args": []string{"--file=" + path}}},
+	} {
+		if tc.tool == "exec_start" {
+			tc.args["idempotency_key"] = "host-tmp-" + string(rune('a'+i))
+		}
+		_, e := call(t, cs, tc.tool, tc.args, nil)
+		check(tc.tool+" "+string(rune('a'+i)), e)
+	}
+	var batch struct {
+		Files []struct{ Error string }
+	}
+	if _, e := call(t, cs, "fs_read", map[string]any{"files": []map[string]string{{"path": path}}}, &batch); e != "" || len(batch.Files) != 1 {
+		t.Fatalf("batch read: %+v %s", batch, e)
+	}
+	check("batch fs_read", batch.Files[0].Error)
+}
+
 func TestProjectScopeRefusesOutsideWrite(t *testing.T) {
 	s := newStand(t)
 	cs := s.connect()
