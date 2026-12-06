@@ -274,13 +274,22 @@ func TestProjectContextResumesSamePrincipal(t *testing.T) {
 	if _, e := call(t, resumed, "project_context", args, &brief); e != "" {
 		t.Fatal(e)
 	}
-	for _, key := range []string{"git", "lease", "jobs", "last_step", "next"} {
+	for _, key := range []string{"git", "lease", "jobs", "last_step", "next", "revision", "worktree", "source_chain", "warnings", "next_actions"} {
 		if len(brief[key]) == 0 {
 			t.Fatalf("compact handoff is missing %q", key)
 		}
 	}
-	if len(brief) != 5 {
+	if len(brief) != 10 {
 		t.Fatalf("compact handoff includes extra evidence: %v", brief)
+	}
+	var observed projectctx.Context
+	if _, e := call(t, resumed, "project_context", args, &observed); e != "" {
+		t.Fatal(e)
+	}
+	if observed.Worktree == nil || observed.Worktree.Path != s.work || observed.Worktree.Head != observed.Revision ||
+		observed.Worktree.Branch != observed.Git.Branch || observed.SourceChain.Source.Identity != observed.Revision ||
+		observed.SourceChain.CI.State != "UNKNOWN" {
+		t.Fatalf("inconsistent Git and CI evidence: %+v", observed)
 	}
 	var handoff projectctx.Context
 	if _, e := call(t, resumed, "project_context", map[string]any{"path": s.work, "detail": true}, &handoff); e != "" {
