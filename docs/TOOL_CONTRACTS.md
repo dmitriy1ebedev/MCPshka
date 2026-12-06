@@ -34,13 +34,13 @@ Compensation is explicit and resource-specific; nothing performs blind undo:
 | Writer lease | project_lease_status | token-bound release; reacquisition must check the current owner |
 | Managed job | job_status | job_cancel stops future execution; it cannot undo arbitrary completed command side effects |
 | Guarded deployment | project_deploy_status | guarded deployment of retained previous release; helper automatically restores on failed acceptance |
-| Codex queue | codex_task_status | codex_task_cancel deletes only this queued submission; completed work stays evidence |
-| Approval / DIAG observation | approval_status / traffic_route_status | server-enforced TTL / bounded observation lifetime |
+| Codex queue | `codex_queue action=codex_task_status` | `codex_queue action=codex_task_cancel` deletes only this queued submission; completed work stays evidence |
+| Approval / DIAG observation | `admin action=approval_status` / `traffic_route_status` | server-enforced TTL / bounded observation lifetime |
 | Isolated restore check | state_backup_status | repeat verification in a fresh scratch destination; no live overwrite |
 
 Broker installation, service-user migration, destructive candidate cleanup and
 creation of an off-node backup are explicitly irreversible through these tools.
-They require `mutation_approval_request`, followed by a trusted local grant using
+They require `admin action=mutation_approval_request`, followed by a trusted local grant using
 the existing administrative approval CLI. The token binds the exact normalized
 tool payload and retry key, is consumed once and is excluded from replay
 fingerprints. The MCP request tool cannot grant its own approval. Candidate

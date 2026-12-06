@@ -51,8 +51,8 @@ rclone: один transfer/checker, buffer 1 MiB, без multi-thread,
   `storage_stat`, `storage_transfer_status`.
 - Изменения: `storage_mkdir`, `storage_upload`, `storage_download`,
   `storage_move` (и переименование), `storage_trash`.
-- Backup: `backup_plan`, `backup_create`, `backup_status`, `backup_verify`,
-  `backup_restore_plan`.
+- Backup: `admin action=backup_plan`, `admin action=backup_create`, `admin action=backup_status`, `admin action=backup_verify`,
+  `admin action=backup_restore_plan`.
 
 `provider` обязателен для облачной операции. `path` и `destination`
 относительны к отдельной папке `MCPshka` в выбранном облаке.
@@ -86,9 +86,9 @@ List ограничен одним уровнем и 60 KiB вывода: пер
 
 ## Backup репозиториев
 
-`backup_plan(repositories=["/root/repos/project", ...])` проверяет прямые,
+`admin(action="backup_plan", repositories=["/root/repos/project", ...])` проверяет прямые,
 несимлинковые Git-каталоги. До 16 репозиториев за один ограниченный снимок.
-`backup_create` принимает тот же список, `provider`, `idempotency_key`.
+`admin action=backup_create` принимает тот же список, `provider`, `idempotency_key`.
 Используется `git bundle create - --all`: refs и committed objects, без
 working tree, untracked, окружения процесса и credential helper.
 Manifest отмечает исключённые рабочие изменения; bundle HEAD сверяется с plan.
@@ -116,15 +116,15 @@ max(3 GiB, 10% раздела). Собственные plaintext bundle удал
 превышение бюджета не допускается. Retention и массовая очистка не включены.
 
 Upload не равен verification. Вызовите:
-`backup_verify(destination="<backup-id>", idempotency_key="...")`,
-затем `backup_status(id="<verify-operation-id>")`.
+`admin(action="backup_verify", destination="<backup-id>", idempotency_key="...")`,
+затем `admin(action="backup_status", id="<verify-operation-id>")`.
 Проверка скачивает ciphertext в новый файл, сравнивает SHA-256/размер,
 проверяет AEAD и завершение потока, manifest и хэши всех bundle.
 После этого исходный backup получает `verified`.
 Проверочная копия удаляется после сверки. Нужен исходный локальный ключ. UNKNOWN после отправки backup можно
-сверить через backup_verify; новая отправка не запускается.
+сверить через `admin action=backup_verify`; новая отправка не запускается.
 
-`backup_restore_plan(id="<verified-backup-id>")` выдаёт проверенный manifest, путь нового staging
+`admin(action="backup_restore_plan", id="<verified-backup-id>")` выдаёт проверенный manifest, путь нового staging
 и порядок проверок. Он не восстанавливает файлы и не пишет в production.
 Независимый recovery читает описанный формат через Encrypt/Decrypt и
 DecodeManifest, затем запускает `git bundle verify` и клонирует в новый staging.

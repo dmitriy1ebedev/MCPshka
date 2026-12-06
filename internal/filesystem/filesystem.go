@@ -153,6 +153,9 @@ type ReadResult struct {
 }
 
 func (s *Service) Read(path string, cursor int64, limit int, tail bool) (ReadResult, error) {
+	if err := s.policy.CheckHostTmp(path); err != nil {
+		return ReadResult{}, err
+	}
 	real, err := s.policy.ResolveExisting(path)
 	if err != nil {
 		return ReadResult{}, err

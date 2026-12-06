@@ -146,7 +146,7 @@ func TestRetirementPreflightPublicWrapperBindsOwnerAndPayload(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			result, err := client.CallTool(context.Background(), &mcp.CallToolParams{Name: "admin_session_retire_deployment", Arguments: in})
+			result, err := client.CallTool(context.Background(), groupCall(t, "admin", "admin_session_retire_deployment", in))
 			if err != nil || !result.IsError {
 				t.Fatalf("invalid request reached handler: %+v/%v", result, err)
 			}

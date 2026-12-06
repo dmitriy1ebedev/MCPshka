@@ -512,10 +512,9 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	return initial, nil
 }
 
-// projectRunners are interpreters and build tools exec_start refuses as
-// privileged while the sealed project_test/project_build profile runs them
+// projectRunners are build tools with a sealed project_test/project_build route
 // (27.10: "node ... not allowed" read as a dead end).
-var projectRunners = map[string]bool{"node": true, "npm": true, "npx": true, "pnpm": true, "yarn": true, "python": true, "python3": true, "pytest": true, "go": true, "make": true, "cargo": true, "bash": true, "sh": true}
+var projectRunners = map[string]bool{"npm": true, "npx": true, "pnpm": true, "yarn": true, "pytest": true, "go": true, "make": true, "cargo": true}
 
 func withPolicyHint(err error, command string) error {
 	if !projectRunners[filepath.Base(command)] {

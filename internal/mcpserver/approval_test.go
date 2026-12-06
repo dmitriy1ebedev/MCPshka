@@ -37,8 +37,9 @@ func TestApprovalRequestRequiresTrustedPlanHash(t *testing.T) {
 	defer clientSession.Close()
 
 	missing, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
-		Name: "approval_request",
+		Name: "admin",
 		Arguments: map[string]any{
+			"action":          "approval_request",
 			"idempotency_key": "missing-plan",
 			"command":         "rm",
 			"args":            []string{"-f", "target"},
@@ -50,8 +51,9 @@ func TestApprovalRequestRequiresTrustedPlanHash(t *testing.T) {
 	}
 
 	valid, err := clientSession.CallTool(ctx, &mcp.CallToolParams{
-		Name: "approval_request",
+		Name: "admin",
 		Arguments: map[string]any{
+			"action":          "approval_request",
 			"idempotency_key": "valid-plan",
 			"command":         "rm",
 			"args":            []string{"-f", "target"},

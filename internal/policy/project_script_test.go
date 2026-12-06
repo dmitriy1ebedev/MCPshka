@@ -6,11 +6,8 @@ import (
 	"testing"
 )
 
-func TestProjectScriptsRunInsideGitProjectOnly(t *testing.T) {
+func TestProjectScriptsUseTheWorkdirProfile(t *testing.T) {
 	root := t.TempDir()
-	old := ProjectsRoot
-	ProjectsRoot = root
-	defer func() { ProjectsRoot = old }()
 	project := filepath.Join(root, "health")
 	if err := os.MkdirAll(filepath.Join(project, ".git"), 0o700); err != nil {
 		t.Fatal(err)
@@ -24,14 +21,11 @@ func TestProjectScriptsRunInsideGitProjectOnly(t *testing.T) {
 	}
 	p := Default()
 	p.AllowedWorkdirs = append(p.AllowedWorkdirs, root)
-	for _, dir := range []string{project, sub} {
+	for _, dir := range []string{project, sub, plain} {
 		d, err := p.DecideCommandForWorkdir("python3", []string{"build_v65.py"}, dir)
 		if err != nil || !d.Allowed || d.Class != ClassMutating {
 			t.Fatalf("python3 in %s: %+v %v", dir, d, err)
 		}
-	}
-	if d, err := p.DecideCommandForWorkdir("python3", []string{"x.py"}, plain); err == nil || d.Allowed {
-		t.Fatalf("python3 outside a Git project must stay refused: %+v", d)
 	}
 	if d, err := p.DecideCommandForWorkdir("systemctl", []string{"restart", "x"}, project); err == nil || d.Allowed {
 		t.Fatalf("privileged command inside a project must stay refused: %+v", d)

@@ -6,8 +6,7 @@ var AliasesRU = map[string]string{
 	"card_next": "готовь код на закрытие MCP-NNN наряд карточки",
 	"lane":      "роутер wifi лэйн устройства движки dns режим сервиса",
 
-	"executor_admin_stale_preview":   "executor stale orphan abandoned permit preview старые брошенные permit предпросмотр",
-	"executor_admin_stale_reconcile": "executor stale orphan abandoned permit reconcile закрыть брошенные permit сверка",
+	"executor_admin_stale_preview": "executor stale orphan abandoned permit preview старые брошенные permit предпросмотр",
 
 	"self_heal_status":         "self healing repair status самолечение самовосстановление контейнеров история ремонтов лимиты",
 	"docker_logs":              "логи журнал контейнера докер",
@@ -69,11 +68,10 @@ var AliasesRU = map[string]string{
 	"forge_ci":                 "прогнать тесты гитверс мосхаб площадка ci",
 	"release_status":           "статус релиза выпуска версии",
 	"release_local":            "собрать релиз локально",
-	"state_backup":             "резервная копия бэкап состояния",
+	"admin":                    "резервная копия бэкап состояния executor stale orphan abandoned permit reconcile закрыть брошенные permit сверка",
 	"state_status":             "состояние базы mcpshka",
 	"agent_task":               "поручить задачу другому агенту делегировать",
-	"cloud_agent_task":         "запустить задачу облачного агента кодекс снимок",
-	"cloud_agent_poll":         "опросить статус облачного агента",
+	"cloud_task":               "запустить задачу облачного агента кодекс снимок опросить статус облачного агента",
 	"agent_task_status":        "статус задачи агента поручения",
 	"agent_task_list":          "список задач агентов поручений история",
 	"task_plan":                "спланировать задачу целиком план шагов несколько действий",

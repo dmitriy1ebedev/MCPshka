@@ -101,7 +101,7 @@ func (r *toolRegistry) install(d tooldef.Def) {
 		if err != nil {
 			return nil, zero, err
 		}
-		if in, err = d.CoreInput(ctx, input, in, r.git); err != nil {
+		if in, err = d.CoreInput(ctx, input, in, r.git, r.receipts); err != nil {
 			return nil, zero, err
 		}
 		mutate := func(ctx context.Context) (*mcp.CallToolResult, any, error) {
@@ -282,7 +282,7 @@ func (r *toolRegistry) mutate(ctx context.Context, tool *mcp.Tool, input map[str
 	if irreversible && token == "" {
 		prior, e := r.store.Lookup(ledgerKey)
 		if e != nil || prior.State != idempotency.Completed || prior.Operation != operation {
-			return nil, nil, errors.New("APPROVAL_REQUIRED: create mutation_approval_request and obtain a local administrative grant")
+			return nil, nil, errors.New("APPROVAL_REQUIRED: call admin action=mutation_approval_request and obtain a local administrative grant")
 		}
 	}
 	defer r.inflight.claim(ledgerKey)()

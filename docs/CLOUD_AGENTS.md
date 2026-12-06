@@ -68,7 +68,7 @@ JSON статусов сверялся с [официальным исходны
 Брокер проверяет согласие до отправки; имя провайдера и квота его не заменяют.
 Отмена/опрос прежних задач не требуют расширять список агентов.
 
-`cloud_agent_task` принимает `admin_session_id`, `provider`, полный `commit`,
+`cloud_task action=cloud_agent_task` принимает `admin_session_id`, `provider`, полный `commit`,
 `prompt`, отдельную `acceptance`, `idempotency_key`. Репозиторий фиксирован:
 `dmitriy1ebedev/mcpshka`; нельзя подставить произвольный путь, executable,
 remote URL, environment или main. Prompt — до 2000 байт, acceptance — до 800;
@@ -103,7 +103,7 @@ GitHub token читается только root из существующего
 без сети. Новые квитанции находятся в поле `dispatch`/`dispatches`, старое
 поле `receipt`/`tasks` совместимо с прежним журналом наблюдений.
 
-`cloud_agent_poll` под той же Face ID сессией опрашивает провайдера и обновляет
+`cloud_task action=cloud_agent_poll` под той же Face ID сессией опрашивает провайдера и обновляет
 квитанцию CAS. Для каждого нового опроса нужен новый `idempotency_key`.
 Просматриваются максимум три страницы по 20 задач, environment и ID должны
 совпасть. Отсутствующая задача, неверный источник или исчерпанный бюджет
@@ -154,7 +154,7 @@ sudo /usr/local/libexec/mcpshka-cloud-agent.py configure ENV_ID
 Команда создаёт root-only mapping без отправки задачи. Логины на хосте уже
 есть; при их отзыве команды владельца — `codex login` и `claude auth login`.
 Затем открыть Face ID через `admin_session_*` и выполнить небольшой
-контрольный `cloud_agent_task`. В этом изменении такой прогон, установка
+контрольный `cloud_task action=cloud_agent_task`. В этом изменении такой прогон, установка
 брокера и реальная цепочка PR → GitVerse → integration_ship не выполнялись.
 
 Для Claude следующий шаг — отдельно реализовать и проверить транспорт

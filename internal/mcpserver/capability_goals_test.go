@@ -42,7 +42,7 @@ func TestRussianGoalsResolveToTheRightTool(t *testing.T) {
 		{"освободить место на диске", "host_housekeeping_plan"},
 		{"проверить конфигурацию home assistant", "ha_check_config"},
 		{"статус интеграции", "integration_status"},
-		{"резервная копия состояния", "state_backup"},
+		{"резервная копия состояния", "admin"},
 		{"проверить что прод работает", "project_verify"},
 		{"вердикт фазы", "phase_gate"},
 		// Phrasings that are not copied from any alias.
@@ -53,7 +53,7 @@ func TestRussianGoalsResolveToTheRightTool(t *testing.T) {
 		{"жду пока завершится задание", "job_wait"},
 		{"мало места на диске что удалить", "host_housekeeping_plan"},
 		{"передай задачу кодексу", "agent_task"},
-		{"сделай бэкап", "state_backup"},
+		{"сделай бэкап", "admin"},
 		{"какие лимиты у площадок", "providers_status"},
 		{"открой сайт гитверса и нажми кнопку", "browser_run"},
 	}

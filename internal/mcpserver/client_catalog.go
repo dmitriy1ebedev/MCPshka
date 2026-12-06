@@ -36,7 +36,7 @@ func registerClientCatalogTool(r *toolRegistry) {
 // HTTP ?tools=all or MCPSHKA_TOOL_CATALOG=all restores the complete catalog.
 var listedTools = map[string]bool{
 	"capabilities_bootstrap": true, "tool_resolve": true, "tool_invoke": true, "code_run": true,
-	"mcpshka_guide": true, "tool_usage": true, "job_wait": true, "fs_read": true,
+	"mcpshka_guide": true, "host_capabilities": true, "job_wait": true, "fs_read": true,
 	"fs_patch": true, "job_output": true, "forge_ci": true, "project_lease_heartbeat": true,
 	"exec_start": true, "admin_session_status": true, "fs_write": true, "integration_status": true,
 	"project_test": true, "project_lease_acquire": true, "integration_test_prepare": true, "project_commit": true,

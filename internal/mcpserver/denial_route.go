@@ -27,7 +27,7 @@ var denialRoutes = []denialRoute{
 		[]string{"docker_list / docker_logs / docker_inspect (read-only)", "docker_action (action=restart) for an allowlisted container"}},
 	{"filesystem", []string{"outside", "not under", "allowlist", "allowed root", "read-only root", "path"},
 		"a write outside the workspace allowlist could overwrite system or state files",
-		[]string{"fs_read / fs_list / fs_find (read-only everywhere permitted)", "fs_patch with expected_sha256 inside an allowlisted root (CAS + backup)", "root_task_prepare for a system file (Face ID)"}},
+		[]string{"fs_read / fs_list / fs_find (read-only everywhere permitted)", "fs_patch with expected_sha256 inside an allowlisted root (CAS + backup)", "admin action=root_task_prepare for a system file (Face ID)"}},
 	{"scope", []string{"lacks scope", "cannot call mutating", "not permitted"},
 		"the caller's token or session was not granted this class of action",
 		[]string{"capabilities_bootstrap (what this client may call)", "admin_session_prepare -> Face ID for an owner-only action"}},
