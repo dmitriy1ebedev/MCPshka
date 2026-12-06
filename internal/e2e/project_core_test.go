@@ -16,6 +16,7 @@ import (
 	"mcpshka/internal/authn"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/mcpserver"
+	"mcpshka/internal/policy"
 	"mcpshka/internal/projectctx"
 )
 
@@ -102,6 +103,51 @@ func TestProjectCoreWithoutOptionalServices(t *testing.T) {
 	if err != nil || finished.ExitCode == nil || *finished.ExitCode != 0 {
 		t.Fatalf("project exec: %+v %v", finished, err)
 	}
+}
+
+func TestPythonInsideAndOutsideProject(t *testing.T) {
+	s := newStandWithPolicy(t, func(m *jobs.Manager) http.Handler {
+		return mcpserver.HTTPHandler(m, bearer)
+	}, policy.Default())
+	project := filepath.Join(s.work, "repo")
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	seedCoreRepo(t, project)
+	cs := s.connect()
+	defer cs.Close()
+
+	args := []string{"-c", "print(42)"}
+	var job jobs.Snapshot
+	if _, e := call(t, cs, "exec_start", map[string]any{
+		"command": "python3", "args": args, "workdir": project, "idempotency_key": "python-inside",
+	}, &job); e != "" {
+		t.Fatal(e)
+	}
+	check := func(job jobs.Snapshot) {
+		t.Helper()
+		finished, err := s.manager.WaitFor(t.Context(), job.ID, 10*time.Second)
+		if err != nil || finished.ExitCode == nil || *finished.ExitCode != 0 {
+			t.Fatalf("python in %s: %+v %v", job.Workdir, finished, err)
+		}
+		out, err := s.manager.Read(job.ID, "stdout", 0, jobs.MaxReadLimit)
+		if err != nil || out.Text != "42\n" {
+			t.Fatalf("python output in %s: %+v %v", job.Workdir, out, err)
+		}
+	}
+	check(job)
+
+	if _, e := call(t, cs, "exec_start", map[string]any{
+		"command": "python3", "args": args, "workdir": s.work, "idempotency_key": "python-outside",
+	}, nil); !strings.Contains(e, "PROJECT_SCOPE_REQUIRED") || !strings.Contains(e, "Face ID") {
+		t.Fatalf("outside project without broker: %s", e)
+	}
+	// The trusted job entry point applies the same command policy outside Git.
+	job, err := s.manager.Start("python3", args, s.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(job)
 }
 
 func TestProjectScopeRefusesOutsideWrite(t *testing.T) {

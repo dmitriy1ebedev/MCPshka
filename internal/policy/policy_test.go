@@ -245,14 +245,14 @@ func TestTransitiveCommandEffectsAreNotReadOnly(t *testing.T) {
 		{"rg preprocessor", "rg", []string{"--pre", "python3", "needle", "."}, ClassPrivileged},
 		{"rg attached preprocessor", "/usr/bin/rg", []string{"--pre=python3", "needle", "."}, ClassPrivileged},
 		{"find exec then fprint does not downgrade", "find", []string{".", "-exec", "sh", "-c", "echo x", ";", "-fprint", "output"}, ClassPrivileged},
-		{"bash compact c option", "bash", []string{"-lc", "systemctl stop mcpshka"}, ClassPrivileged},
-		{"dash inline", "dash", []string{"-c", "rm -rf protected"}, ClassPrivileged},
-		{"python module", "python3", []string{"-I", "-B", "-m", "dangerous.module"}, ClassPrivileged},
-		{"python versioned inline", "python3.12", []string{"-c", "import os"}, ClassPrivileged},
-		{"node eval", "node", []string{"--eval=process.exit()"}, ClassPrivileged},
+		{"bash compact c option", "bash", []string{"-lc", "systemctl stop mcpshka"}, ClassMutating},
+		{"dash inline", "dash", []string{"-c", "rm -rf protected"}, ClassMutating},
+		{"python module", "python3", []string{"-I", "-B", "-m", "dangerous.module"}, ClassMutating},
+		{"python versioned inline", "python3.12", []string{"-c", "import os"}, ClassMutating},
+		{"node eval", "node", []string{"--eval=process.exit()"}, ClassMutating},
 		{"npx arbitrary script", "npx", []string{"tool"}, ClassPrivileged},
-		{"shell substitution", "bash", []string{"-lc", "echo $(touch marker)"}, ClassPrivileged},
-		{"python", "python3", []string{"-c", "print(1)"}, ClassPrivileged},
+		{"shell substitution", "bash", []string{"-lc", "echo $(touch marker)"}, ClassMutating},
+		{"python", "python3", []string{"-c", "print(1)"}, ClassMutating},
 		{"make recipe", "make", []string{"test"}, ClassPrivileged},
 		{"npm script", "npm", []string{"test"}, ClassPrivileged},
 		{"pip build", "pip", []string{"install", "."}, ClassPrivileged},
@@ -278,15 +278,13 @@ func TestTransitiveCommandEffectsAreNotReadOnly(t *testing.T) {
 }
 
 // A safe-looking outer argv is insufficient to grant operator execution when
-// it invokes an interpreter, package hook, find -exec, or ripgrep preprocessor.
+// it invokes a package hook, find -exec, or a ripgrep preprocessor.
 func TestOperatorRejectsKnownTransitiveExecution(t *testing.T) {
 	p := Default()
 	for _, tc := range []struct {
 		command string
 		args    []string
 	}{
-		{"bash", []string{"-lc", "echo ok; rm -rf /protected"}},
-		{"python3", []string{"-c", "import os"}},
 		{"find", []string{".", "-exec", "sh", "-c", "echo run", ";"}},
 		{"rg", []string{"--pre", "sh", "needle", "."}},
 		{"make", []string{"test"}},
