@@ -111,3 +111,24 @@ func TestLifecycleClosesOnlyByVerifiedAcceptance(t *testing.T) {
 		t.Fatalf("text filter %v", found)
 	}
 }
+
+func TestSentinelWaitsForRepeatAndDeduplicates(t *testing.T) {
+	s := NewStore(filepath.Join(t.TempDir(), "issues.json"))
+	findings := []Finding{{Severity: "critical", Kind: "executor", Subject: "broker", Evidence: "down"}}
+	seen, first := s.FileFindings(findings, nil)
+	if len(first) != 0 || !seen["sentinel:executor:broker"] {
+		t.Fatalf("first observation seen=%v filed=%v", seen, first)
+	}
+	filed := make(chan []string, 8)
+	for range cap(filed) {
+		go func() { _, ids := s.FileFindings(findings, seen); filed <- ids }()
+	}
+	var total int
+	for range cap(filed) {
+		total += len(<-filed)
+	}
+	cards, _, err := s.List(Filter{Status: "active"})
+	if err != nil || len(cards) != 1 || total != 1 {
+		t.Fatalf("found %d cards, filed %d: %v", len(cards), total, err)
+	}
+}

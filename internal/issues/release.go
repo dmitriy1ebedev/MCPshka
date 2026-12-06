@@ -2,7 +2,9 @@ package issues
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"regexp"
 	"strings"
@@ -79,7 +81,7 @@ func (s *Store) FileFindings(findings []Finding, prev map[string]bool) (map[stri
 		}
 		key := "sentinel:" + f.Kind + ":" + f.Subject
 		now[key] = true
-		if !prev[key] || s.activeFrom(key) {
+		if !prev[key] {
 			continue
 		}
 		body := "Сторож MCPshka (host_triage дважды подряд с интервалом 15 мин).\n\n**Факт:** " + f.Evidence
@@ -97,22 +99,11 @@ func (s *Store) FileFindings(findings []Finding, prev map[string]bool) (map[stri
 		i, err := s.Create(NewIssue{Title: shortTitle(f.Kind + " " + f.Subject + ": " + f.Evidence), Priority: pr, Category: "Сторож", Body: body, Source: key}, "mcpshka")
 		if err == nil {
 			filed = append(filed, i.ID)
+		} else if !errors.Is(err, errActiveFinding) {
+			slog.Warn("sentinel card creation failed", "finding", key, "error", err)
 		}
 	}
 	return now, filed
-}
-
-func (s *Store) activeFrom(source string) bool {
-	list, _, err := s.List(Filter{Status: "active", Text: "Сторож", Limit: maxIssues})
-	if err != nil {
-		return true // unsure: do not file
-	}
-	for _, sum := range list {
-		if i, err := s.Get(sum.ID); err == nil && i.Source == source {
-			return true
-		}
-	}
-	return false
 }
 
 func shortTitle(s string) string {
