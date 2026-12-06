@@ -11,6 +11,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"mcpshka/internal/authn"
+	"mcpshka/internal/executor"
+	"mcpshka/internal/failure"
 )
 
 // fakeConveyor plays the integration tools: every call is recorded, and the
@@ -211,6 +213,42 @@ func TestIntegrationShipWalksTheConveyorAndStopsForReview(t *testing.T) {
 		if n > 1 && (strings.HasPrefix(k, "integration_enqueue|") || strings.HasPrefix(k, "integration_publish_main|")) {
 			t.Fatalf("%s sent %d times", k, n)
 		}
+	}
+}
+
+func TestIntegrationShipRecoversPreviousApprovalBeforeRetryingLaunch(t *testing.T) {
+	f := &fakeConveyor{t: t, keys: map[string]int{}, prepared: 1, result: "SUCCEEDED", launched: true, fenced: true, enqueued: true}
+	r := f.registry()
+	now := time.Unix(1_800_000_000, 0)
+	in := IntegrationShipInput{Path: "/root/repos/demo", Branch: "feature", Commit: shipTestCommit, AdminSessionID: strings.Repeat("a", 32), ApprovalID: strings.Repeat("b", 64)}
+	oldApproval, oldPermit, oldWorktree := strings.Repeat("c", 64), strings.Repeat("d", 32), "/root/repos/wt/previous"
+	recovered := false
+	launch := r.invokers["integration_worker_launch"]
+	var firstKey any
+	r.invokers["integration_worker_launch"] = func(ctx context.Context, args map[string]any) (*mcp.CallToolResult, any, error) {
+		if recovered {
+			if args["idempotency_key"] != firstKey {
+				t.Fatal("retry changed the launch key")
+			}
+			return launch(ctx, args)
+		}
+		firstKey = args["idempotency_key"]
+		refusal := failure.RejectedAs(failure.OwnerBusy, executor.IntegrationClaimConflict, "executor", "unresolved previous effect", nil)
+		refusal.NextSafeAction = failure.Action{Tool: "integration_recover", Arguments: map[string]any{
+			"approval_id": oldApproval, "permit_id": oldPermit, "workdir": oldWorktree,
+		}}
+		return nil, nil, refusal
+	}
+	r.invokers["integration_recover"] = func(_ context.Context, args map[string]any) (*mcp.CallToolResult, any, error) {
+		if args["approval_id"] != oldApproval || args["permit_id"] != oldPermit || args["workdir"] != oldWorktree || args["idempotency_key"] == "" || recovered {
+			t.Fatalf("wrong recovery: %v", args)
+		}
+		recovered = true
+		return nil, map[string]any{"state": "RELEASED"}, nil
+	}
+	out, err := r.shipStep(context.Background(), shipTestEnv(f, &now), in)
+	if err != nil || out.Stage != "WORKER_RUNNING" || !recovered {
+		t.Fatalf("wanted recovered approval and running worker, got %+v %v", out, err)
 	}
 }
 

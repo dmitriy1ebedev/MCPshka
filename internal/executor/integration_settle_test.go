@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"mcpshka/internal/maintloop"
 )
 
 // DIAG ACTIVE-01 / MCP-125: terminal launches are settled once so later
@@ -33,7 +35,7 @@ func TestMaintenanceLoopReportsEverySweepOutcome(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	var outcomes []error
 	calls := 0
-	runMaintenanceLoop(ctx, time.Millisecond, time.Second, func(c context.Context, after string) (string, error) {
+	maintloop.Run(ctx, time.Millisecond, time.Second, func(c context.Context, after string) (string, error) {
 		calls++
 		if _, ok := c.Deadline(); !ok {
 			t.Error("sweep without deadline")
