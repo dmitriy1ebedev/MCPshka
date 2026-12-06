@@ -23,7 +23,9 @@ import urllib.request
 BIN = Path("/root/repos/mcpshka/bin")
 PLAN = BIN / "mcpshka-coordinated-release.json"
 TARGETS = (Path("/usr/local/bin/mcpshka"), Path("/usr/local/libexec/mcpshka-broker"))
-SERVICES = ("mcpshka-broker.service", "mcpshka.service", "mcpshka-tunnel.service")
+WRITERS = ("mcpshka-broker.service", "mcpshka.service")
+TUNNEL = "mcpshka-tunnel.service"
+SERVICES = (*WRITERS, TUNNEL)
 # Release-owned drop-in only: never replace the owner's broker.json or
 # other systemd overrides. Existing bytes are journalled for exact rollback.
 BROKER_RESOURCES = Path("/etc/systemd/system/mcpshka-broker.service.d/90-mcpshka-release-resources.conf")
@@ -175,6 +177,13 @@ def active(unit):
         return True
     except RuntimeError:
         return False
+
+def require_independent_tunnel():
+    dependencies = command("/usr/bin/systemctl", "show", "--value",
+                           "--property=Requires,BindsTo,PartOf", TUNNEL).split()
+    if any(service.encode() in dependencies for service in WRITERS):
+        raise ValueError("tunnel unit stops with a release service: HOLD; install the updated tunnel unit")
+
 
 def health(version):
     for i in range(35):
@@ -396,6 +405,7 @@ def upgrade(check_only):
             raise ValueError("release authority helper/source hash mismatch: HOLD")
         if not all(active(x) for x in SERVICES):
             raise ValueError("critical service not running")
+        require_independent_tunnel()
         if check_only:
             return {"state":"READY","operation_id":p["operation_id"],"version":p["version"]}
         AUDIT.mkdir(mode=0o700,exist_ok=True)
@@ -433,9 +443,9 @@ def upgrade(check_only):
         swapped=False
         home_priority_started=False
         try:
-            for s in reversed(SERVICES):
+            for s in reversed(WRITERS):
                 command("/usr/bin/systemctl","stop",s)
-            if any(active(s) for s in SERVICES):
+            if any(active(s) for s in WRITERS):
                 raise RuntimeError("old writer still live")
             record(work,"FENCED")
             record(work,"SWAPPING")
@@ -525,11 +535,11 @@ def rollback(work, plan, swapped, home_priority_started):
         command(str(TARGETS[1]), "home-priority", "--rollback")
 
     def fence():
-        if any(active(service) for service in SERVICES):
+        if any(active(service) for service in WRITERS):
             raise RuntimeError("writer still live: HOLD")
 
     try:
-        for service in reversed(SERVICES):
+        for service in reversed(WRITERS):
             attempt("stop " + service, lambda service=service: command("/usr/bin/systemctl", "stop", service))
         fenced = attempt("fence", fence)
         if home_priority_started:
@@ -624,6 +634,7 @@ def explicit_rollback(expected_previous=""):
             if observed not in ((plan["current_controller_sha256"],plan["controller_sha256"]) if i==0
                                 else (plan["current_broker_sha256"],plan["broker_sha256"])):
                 raise ValueError("foreign installed binary: HOLD")
+        require_independent_tunnel()
         record(opdir,"ROLLBACK_INTENT")
         errors = rollback(opdir, plan, True, True)
         record(opdir, "ROLLBACK_FAILED" if errors else "ROLLED_BACK",
