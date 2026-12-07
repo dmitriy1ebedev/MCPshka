@@ -31,9 +31,20 @@ const (
 )
 
 type DB struct {
-	file     string
-	version  int
-	readOnly bool
+	file        string
+	version     int
+	readOnly    bool
+	maintenance bool
+}
+
+// ForMaintenance opens a separate scheduler and connection to the same authority.
+func (db *DB) ForMaintenance() *DB {
+	if db == nil {
+		return nil
+	}
+	lane := *db
+	lane.maintenance = true
+	return &lane
 }
 
 // SameAuthority rejects a cross-database atomic receipt/effect commit.
@@ -346,7 +357,7 @@ func (db *DB) runContext(parent context.Context, sql string) ([]byte, error) {
 		return nil, e
 	}
 	if coprocessAllowed(db.file) {
-		out, err := coprocessFor(db.file, db.readOnly).run(parent, sql)
+		out, err := coprocessForLane(db.file, db.readOnly, db.maintenance).run(parent, sql)
 		if err != errNoCoprocessSlot {
 			return out, err
 		}

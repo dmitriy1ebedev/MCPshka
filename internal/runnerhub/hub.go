@@ -92,10 +92,11 @@ type Job struct {
 	KeyHash    string    `json:"idem,omitempty"` // idempotency key digest: a retried call returns the same job
 	// Off-box routing (internal/offbox, sites.go): the site whose runner
 	// leased the job, the sites woken for it, and the H96 job that took over.
-	Site     string `json:"site,omitempty"`
-	Wakes    []Wake `json:"wakes,omitempty"`
-	Workdir  string `json:"workdir,omitempty"`
-	Fallback string `json:"fallback,omitempty"`
+	Site       string `json:"site,omitempty"`
+	Wakes      []Wake `json:"wakes,omitempty"`
+	Workdir    string `json:"workdir,omitempty"`
+	Fallback   string `json:"fallback,omitempty"`
+	OffboxOnly bool   `json:"offbox_only,omitempty"`
 }
 
 type state struct {
@@ -231,7 +232,10 @@ func (h *Hub) expire(s *state) {
 				j.State = Queued
 			}
 		case j.State == Queued && now.Sub(j.Created) > DefaultWait*time.Duration(j.Attempts+1):
-			j.State, j.Error, j.Finished = NoRunner, "no runner took the job; run it on H96 with project_test", now
+			j.State, j.Error, j.Finished = NoRunner, "no runner took the job", now
+			if !j.OffboxOnly {
+				j.Error += "; run it on H96 with project_test"
+			}
 		}
 	}
 }
@@ -456,7 +460,10 @@ func (h *Hub) Result(runnerID, jobID string, exit int, output, errText string) e
 		// (unpack, toolchain). That says nothing about the code, so H96 runs it
 		// like a test no runner took (29.11: GigaIDE failed every test).
 		if exit < 0 && output == "" && errText != "" {
-			j.State, j.Error = NoRunner, "runner could not start the test: "+j.Error+"; H96 runs it"
+			j.State, j.Error = NoRunner, j.Site+": runner could not start the test: "+j.Error
+			if !j.OffboxOnly {
+				j.Error += "; H96 runs it"
+			}
 		}
 		h.releaseRunner(s, runnerID)
 		_ = os.Remove(h.BundlePath(j.ID))

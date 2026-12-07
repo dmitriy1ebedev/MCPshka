@@ -29,7 +29,7 @@ func Principal(ctx context.Context) string {
 }
 
 // ClientOwner keeps the legacy caller name on routes without a verified MCP
-// principal. Use it for receipts and admin sessions bound to the client.
+// principal. Use it for receipts and leases bound to the client.
 func ClientOwner(ctx context.Context) string {
 	if principal := Principal(ctx); principal != "" {
 		return principal

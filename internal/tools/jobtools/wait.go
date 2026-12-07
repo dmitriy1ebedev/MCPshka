@@ -25,7 +25,7 @@ func Wait(ctx context.Context, m *jobs.Manager, id string, seconds int) (process
 		return out, err
 	}
 	if s.Active() {
-		out.Next = "job still " + strings.ToLower(string(s.State)) + ": call job_wait job_id=" + id + " again in this same turn; nothing to report yet"
+		out.Next = "job still " + strings.ToLower(string(s.State)) + ": call job_wait job_id=" + id + " again in this same turn"
 	}
 	// Split the shared 2 KiB budget so stderr cannot hide stdout or vice versa.
 	for _, stream := range []string{"stdout", "stderr"} {

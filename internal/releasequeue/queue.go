@@ -247,8 +247,10 @@ func mutate(ctx context.Context, db *statestore.DB, identity authn.Identity, in 
 		if it.Card != "" {
 			return it.view(), errors.New("card release must reconcile its tests and protected release before cancellation")
 		}
-		if it.Stage == "APPLY" || it.Stage == "VERIFY" {
-			return it.view(), errors.New("release_apply already started: watch release_apply_status, cancel is refused")
+		if it.Stage != "QUEUED" && it.Stage != "DISCOVERED" {
+			err := failure.Rejected("SHIP_CANCEL_TOO_LATE", "release_queue.Mutate", "release entered "+it.Stage+"; integration may already have changed protected main", nil)
+			err.NextSafeAction = failure.Action{Tool: "ship", Arguments: map[string]any{"action": "status", "version": it.Version}}
+			return it.view(), err
 		}
 		it.move(now, "CANCELLED", "cancelled by "+identity.ID)
 		next, _ := json.Marshal(it)
@@ -378,8 +380,7 @@ func (w *Watcher) Run() {
 	}
 }
 
-// tick advances the oldest unfinished release by at most one step: releases
-// go strictly one at a time.
+// Tick advances only the oldest unfinished release until it needs to wait.
 func (w *Watcher) Tick(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
@@ -402,57 +403,6 @@ func (w *Watcher) Tick(ctx context.Context) {
 		_ = notify.DeliverPending(ctx, w.DB, w.Sender, w.Now())
 	}
 	w.advance(ctx, false)
-}
-
-func (w *Watcher) advance(ctx context.Context, cardOnly bool) {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
-	defer cancel()
-	items, err := Load(ctx, w.DB)
-	if err != nil {
-		return
-	}
-	for _, it := range items {
-		if terminal(it.Stage) || it.Stage == "DISCOVERED" {
-			continue
-		}
-		if cardOnly && it.Card == "" {
-			return
-		}
-		key := Prefix + it.Version + ".json"
-		before, err := w.DB.GetContext(ctx, key)
-		if err != nil {
-			return
-		}
-		var current Item
-		if json.Unmarshal(before, &current) != nil || terminal(current.Stage) || current.Stage == "DISCOVERED" {
-			continue
-		}
-		next := current
-		next.History = append([]string(nil), current.History...)
-		next.CardStages = append([]CardStage(nil), current.CardStages...)
-		w.step(ctx, &next)
-		if next.Stage == current.Stage {
-			next.noteStep(w.Now().UTC(), current.Detail)
-		}
-		raw, _ := json.Marshal(next)
-		var saved bool
-		if next.Card != "" && terminal(next.Stage) {
-			view, _ := json.Marshal(next.view())
-			saved, _ = w.DB.ReplaceWithJournal(key, before, raw, cardResult+next.CardKey, view)
-		} else {
-			saved, _ = w.DB.Replace(key, before, raw)
-		}
-		if saved {
-			_ = notify.Release(w.DB, next.Version, next.Stage, next.Detail, w.Now())
-			if next.Stage != current.Stage {
-				w.announce(ctx, &next)
-			}
-		}
-		return
-	}
-	if !cardOnly {
-		w.discover(ctx)
-	}
 }
 
 func (w *Watcher) invoke(ctx context.Context, it *Item, name string, args map[string]any) (map[string]any, error) {
@@ -545,6 +495,13 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 			it.ShardTable = table
 		}
 		stage := str(out, "stage")
+		detail := str(out, "detail")
+		if strings.TrimSpace(detail) == "" {
+			detail = str(out, "hold_reason")
+		}
+		if strings.TrimSpace(detail) == "" {
+			detail = "integration_ship returned no reason; inspect ship action=status version=" + it.Version
+		}
 		switch {
 		case stage == "PUBLISHED":
 			if it.TestPermit == "" {
@@ -574,9 +531,9 @@ func (w *Watcher) step(ctx context.Context, it *Item) {
 			it.ApprovalID = approval
 			it.Detail, it.UpdatedAt = "approved in the Face ID window", now
 		case stage == "ARCHLINT_FAILED" || stage == "FAILED" || stage == "TEST_FAILED" || stage == "CI_FAILED" || stage == "TEST_LOST" || stage == "TEST_FENCE_UNVERIFIED":
-			it.move(now, "FAILED", stage+": "+str(out, "detail"))
+			it.move(now, "FAILED", stage+": "+detail)
 		default:
-			it.Detail, it.UpdatedAt = stage+": "+str(out, "detail"), now
+			it.Detail, it.UpdatedAt = stage+": "+detail, now
 		}
 	case "BUILD":
 		out, err := w.invoke(ctx, it, "release_build_prepare", map[string]any{"admin_session_id": sessionID, "path": Repo, "commit": it.Commit, "idempotency_key": key("build:" + bucket)})

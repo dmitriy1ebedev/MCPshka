@@ -42,6 +42,12 @@ func newConnTestPortal(t *testing.T) (*connPortal, *[]string) {
 				return json.RawMessage(`{"state":"PENDING","options":{"publicKey":{"challenge":"AA"}}}`), nil
 			case family == "passkey" && args[0] == "connections-consume":
 				return json.RawMessage(`{"state":"CONSUMED"}`), nil
+			case family == "admin-session" && args[0] == "window":
+				return json.RawMessage(`{"state":"active","id":"window-one","owner":"owner-a","grant_expires_at":"2026-01-02T03:04:05Z"}`), nil
+			case family == "admin-session" && args[0] == "pending":
+				return json.RawMessage(`[{"owner":"owner-a","purpose":"Обновление","approval_url":"/approval/00112233445566778899aabbccddeeff"}]`), nil
+			case family == "admin-session" && args[0] == "close" && len(args) == 3 && args[1] == "window-one" && args[2] == "owner-a":
+				return json.RawMessage(`{"state":"closed"}`), nil
 			case family == "admin-session" && args[0] == "renew-current":
 				return json.RawMessage(`{"state":"pending","approval_url":"https://h96.example/approval/fc7cc864"}`), nil
 			case family == "storage":
@@ -283,5 +289,45 @@ func TestConnectionsCatalogIsConsistent(t *testing.T) {
 	}
 	if len(connGroups()) < 6 {
 		t.Fatalf("groups %v", connGroups())
+	}
+}
+
+func TestConnectionsFaceIDPanel(t *testing.T) {
+	p, calls := newConnTestPortal(t)
+	rr := httptest.NewRecorder()
+	p.route(rr, connReq(http.MethodGet, "/connections/api/face-id", ""))
+	if rr.Code != http.StatusUnauthorized || len(*calls) != 0 {
+		t.Fatalf("unauthenticated panel accessed broker: status=%d calls=%v", rr.Code, *calls)
+	}
+	session := connLoginFlow(t, p)
+	rr = httptest.NewRecorder()
+	p.route(rr, connReq(http.MethodGet, "/connections/api/face-id", "", session))
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "grant_expires_at") || !strings.Contains(rr.Body.String(), "Обновление") {
+		t.Fatalf("panel: %d %s", rr.Code, rr.Body)
+	}
+	for _, attempt := range []struct {
+		id, origin string
+		code       int
+	}{
+		{"window-one", "https://other.example", http.StatusForbidden},
+		{"old-window", connTestOrigin, http.StatusConflict},
+		{"window-one", connTestOrigin, http.StatusOK},
+	} {
+		r := connReq(http.MethodPost, "/connections/api/close-face-id", `{"id":"`+attempt.id+`","owner":"forged"}`, session)
+		r.Header.Set("Origin", attempt.origin)
+		rr = httptest.NewRecorder()
+		p.route(rr, r)
+		if rr.Code != attempt.code {
+			t.Fatalf("close %s: %d %s", attempt.id, rr.Code, rr.Body)
+		}
+	}
+	var closed []string
+	for _, call := range *calls {
+		if strings.HasPrefix(call, "admin-session close ") {
+			closed = append(closed, call)
+		}
+	}
+	if len(closed) != 1 || closed[0] != "admin-session close window-one owner-a" {
+		t.Fatalf("unexpected closes: %v", closed)
 	}
 }

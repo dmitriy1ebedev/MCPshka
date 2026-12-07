@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"mcpshka/internal/failure"
 	"time"
 
 	"github.com/go-webauthn/webauthn/protocol"
@@ -68,7 +70,7 @@ func TestAdminSessionExpiresAfterItsCapAndAllowsANewFaceID(t *testing.T) {
 	if got.State != "expired" {
 		t.Fatalf("forgotten grant still active after cap: %+v", got)
 	}
-	if err := requireAdminSession(got, p.ID, p.Owner, p.Generation, late); err == nil {
+	if err := requireAdminSession(got, p.ID, p.Owner, p.Generation, late); failure.Details(err) == nil || failure.Details(err).AuthWindow == nil || failure.Details(err).AuthWindow.State != "expired" {
 		t.Fatal("expired grant authorized work")
 	}
 	if ended, err := endAdminSession(root, p.ID, p.Owner, "closed", late); err != nil || ended.State != "expired" {

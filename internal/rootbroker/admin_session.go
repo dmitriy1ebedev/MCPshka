@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"mcpshka/internal/approvallink"
 	"mcpshka/internal/deploy"
 	"mcpshka/internal/executorabort"
 	"mcpshka/internal/failure"
@@ -112,7 +113,7 @@ func requireAdminSession(p AdminSession, id, owner string, generation int64, now
 		return err
 	}
 	if !safeOwner(owner) || owner == "local-stdio" || p.ID != id || p.Owner != owner || p.Generation != generation || p.State != "active" {
-		return errors.New("administrative session inactive, foreign or superseded: HOLD")
+		return failure.AdminWindowRefusal(AdminSessionPolicy, p.State, adminSessionExpiry(p), p.ID == id && p.Owner == owner && p.Generation == generation)
 	}
 	return nil
 }
@@ -324,12 +325,15 @@ func RunAdminSession(ctx context.Context, args []string) ([]byte, error) {
 			return nil, errors.New("unexpected renewal arguments")
 		}
 		out, err = renewAdminPasskey()
-	case "window":
+	case "window", "pending":
 		if len(args) != 1 {
 			return nil, errors.New("unexpected window arguments")
 		}
 		p, readErr := readAdminSession(taskRoot, time.Now())
 		err = readErr
+		if args[0] == "pending" && err == nil {
+			return json.Marshal(approvallink.ActiveAdmin(taskRoot, adminSessionScope, AdminSessionPolicy, p.Generation, time.Now(), readAdminRecord))
+		}
 		view := AdminSessionView{AdminSession: p}
 		if p.State == "active" || p.State == "expired" {
 			expires := adminSessionExpiry(p)

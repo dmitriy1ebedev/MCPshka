@@ -47,7 +47,7 @@ func TestGigaIDEOpenPush(t *testing.T) {
 	if d.step(t.Context(), j.ID, nil) || d.step(t.Context(), other.ID, nil) {
 		t.Fatal("must keep the jobs queued for GigaIDE")
 	}
-	if len(*messages) != 1 || (*messages)[0].Body != "Открой GigaIDE: 2 задач ждут" || (*messages)[0].URL != workspace {
+	if len(*messages) != 1 || (*messages)[0].Body != "Открой GigaIDE: 2 задач ждут" || (*messages)[0].URL != "/connections" {
 		t.Fatalf("unexpected pushes: %+v", *messages)
 	}
 	d.Hub = runnerhub.New(d.Hub.Dir)

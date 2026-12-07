@@ -8,17 +8,18 @@ import (
 // Envelope contains the server's evidence about a failed tool call. Missing
 // handles and receipts stay null until the server can attest to them.
 type Envelope struct {
-	ErrorCode         string   `json:"error_code"`
-	FailureLayer      string   `json:"failure_layer"`
-	TaskID            *string  `json:"task_id"`
-	JobID             *string  `json:"job_id"`
-	Receipt           any      `json:"receipt"`
-	ActualEffect      string   `json:"actual_effect"`
-	RetryAllowed      bool     `json:"retry_allowed"`
-	RetryAfterSeconds int      `json:"retry_after_seconds,omitempty"`
-	Blocker           string   `json:"blocker"`
-	NextSafeAction    Action   `json:"next_safe_action"`
-	RemainingWork     []string `json:"remaining_work"`
+	AuthWindow        *AuthWindow `json:"auth_window,omitempty"`
+	ErrorCode         string      `json:"error_code"`
+	FailureLayer      string      `json:"failure_layer"`
+	TaskID            *string     `json:"task_id"`
+	JobID             *string     `json:"job_id"`
+	Receipt           any         `json:"receipt"`
+	ActualEffect      string      `json:"actual_effect"`
+	RetryAllowed      bool        `json:"retry_allowed"`
+	RetryAfterSeconds int         `json:"retry_after_seconds,omitempty"`
+	Blocker           string      `json:"blocker"`
+	NextSafeAction    Action      `json:"next_safe_action"`
+	RemainingWork     []string    `json:"remaining_work"`
 }
 
 const GoCacheMaintenance = "GO_CACHE_MAINTENANCE"
@@ -58,6 +59,7 @@ func ToolEnvelope(err error, blocker string, noEffect bool) Envelope {
 			out.ErrorCode = detail.Code
 			out.NextSafeAction = detail.NextSafeAction
 			out.Receipt = detail.Receipt
+			out.AuthWindow = detail.AuthWindow
 			if detail.TaskID != "" {
 				out.TaskID = &detail.TaskID
 			}

@@ -24,7 +24,7 @@ import (
 const maxCatalogTools = 40 // 0.16.0: busiest tools from the lifetime ledger plus discovery.
 
 // dispatchers carry the contracts of the tools they call.
-var dispatchers = map[string]bool{"integration_ship": true, "tool_invoke": true}
+var dispatchers = map[string]bool{"integration_ship": true, "ship": true, "tool_invoke": true}
 
 // TestToolCatalogLint is the standing tool audit: every "next step" MCPshka
 // hands an AI (failure next_safe_action, host_triage actions, JSON hints in
@@ -72,7 +72,9 @@ func TestToolCatalogLint(t *testing.T) {
 			t.Errorf("retired %s points to unregistered %s", old, to)
 		}
 	}
-	operation := func(name string) bool { return known(name) || toolgroup.Groups[toolgroup.Retired[name]].Prefix != "" }
+	operation := func(name string) bool {
+		return known(name) || toolgroup.Retired[name] == "ship" || toolgroup.Groups[toolgroup.Retired[name]].Prefix != ""
+	}
 	for name, ct := range toolcontract.Contracts {
 		if !operation(name) {
 			t.Errorf("contract for unregistered tool %s", name)
@@ -154,6 +156,11 @@ func itoa(n int) string {
 
 func TestRetiredToolNamesReturnReplacement(t *testing.T) {
 	client := fullCatalogClient(t)
+	for _, tool := range catalogTools(t, client) {
+		if err := toolgroup.RetiredError(tool.Name); err != nil {
+			t.Fatalf("retired tool listed in full catalog: %v", err)
+		}
+	}
 	for name := range toolgroup.Retired {
 		for _, call := range []mcp.CallToolParams{
 			{Name: name, Arguments: map[string]any{}},
@@ -185,5 +192,34 @@ func TestGroupedToolsKeepActionScopes(t *testing.T) {
 	})
 	if err != nil || !result.IsError || !strings.Contains(tooldef.MCPErrorText(result), "lacks scope") {
 		t.Fatalf("admin action bypassed its scope: %+v, %v", result, err)
+	}
+}
+
+func groupCall(t *testing.T, name, action string, in any) *mcp.CallToolParams {
+	t.Helper()
+	args, err := object(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args["action"] = action
+	return &mcp.CallToolParams{Name: name, Arguments: args}
+}
+
+func TestNewGroupedActionsKeepRetirementAndGateway(t *testing.T) {
+	ctx := context.Background()
+	client := fullCatalogClient(t)
+	for tool, args := range map[string]map[string]any{
+		"approval_gate_status": {"approval_id": "fixture"},
+		"tool_invoke":          {"name": "approval_gate_status", "arguments": map[string]any{"approval_id": "fixture"}},
+	} {
+		result, err := client.CallTool(ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
+		if err != nil || !result.IsError || !strings.Contains(tooldef.MCPErrorText(result), "admin action=approval_gate_status") {
+			t.Fatalf("%s missed retirement guidance: %+v, %v", tool, result, err)
+		}
+	}
+	reader := newCatalogClient(t, &authn.Identity{ID: "gate-reader", Role: "reader", Scopes: []string{"tool_invoke", "approval_gate_status"}}, false)
+	result, err := reader.CallTool(ctx, &mcp.CallToolParams{Name: "tool_invoke", Arguments: map[string]any{"name": "admin", "arguments": map[string]any{"action": "approval_gate_status", "approval_id": "fixture"}}})
+	if err != nil || !result.IsError || !strings.Contains(tooldef.MCPErrorText(result), "invalid approval id") {
+		t.Fatalf("gateway could not call grouped read action: %+v, %v", result, err)
 	}
 }

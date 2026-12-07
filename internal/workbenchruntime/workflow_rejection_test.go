@@ -37,6 +37,8 @@ func TestDirtySealedWorkflowHasVerifiedNoEffect(t *testing.T) {
 	}
 	access := policy.Default()
 	access.AllowedWorkdirs = []string{root}
+	// C-8 allows interpreters natively; a read-only policy keeps the sealed route under test.
+	access.AllowedCommandClasses = map[policy.CommandClass]bool{policy.ClassReadOnly: true}
 	// MCP-315: untracked work is not in the sealed snapshot and does not block.
 	if _, err := WorkflowPlan(projectprofile.New(access), access, root, "fast"); failure.Details(err) != nil && failure.Details(err).Code == "WORKFLOW_INPUTS_UNCOMMITTED" {
 		t.Fatal("untracked work blocked a committed candidate", err)

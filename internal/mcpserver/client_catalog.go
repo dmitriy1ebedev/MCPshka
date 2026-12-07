@@ -36,13 +36,13 @@ func registerClientCatalogTool(r *toolRegistry) {
 // HTTP ?tools=all or MCPSHKA_TOOL_CATALOG=all restores the complete catalog.
 var listedTools = map[string]bool{
 	"capabilities_bootstrap": true, "tool_resolve": true, "tool_invoke": true, "code_run": true,
-	"mcpshka_guide": true, "tool_usage": true, "job_wait": true, "fs_read": true,
+	"mcpshka_guide": true, "host_capabilities": true, "job_wait": true, "fs_read": true,
 	"fs_patch": true, "job_output": true, "forge_ci": true, "project_lease_heartbeat": true,
-	"exec_start": true, "admin_session_status": true, "fs_write": true, "integration_status": true,
-	"project_test": true, "project_lease_acquire": true, "integration_test_prepare": true, "project_commit": true,
-	"release_local": true, "project_context": true, "fs_find": true, "integration_worker_launch": true,
-	"job_status": true, "diag_release_status": true, "git_status": true, "release_apply_status": true,
-	"integration_worker_status": true, "project_lease_status": true, "fs_list": true, "issue_get": true,
+	"exec_start": true, "admin_session_status": true, "fs_write": true, "ship": true,
+	"project_test": true, "project_lease_acquire": true, "project_commit": true,
+	"project_context": true, "fs_find": true,
+	"job_status": true, "diag_release_status": true, "git_status": true,
+	"project_lease_status": true, "fs_list": true, "issue_get": true,
 	"agent_task_status": true, "project_lease_release": true, "ha_state": true, "exec_classify": true,
 	"issue_update": true, "issue_list": true, "phase_gate": true, "admin": true,
 }

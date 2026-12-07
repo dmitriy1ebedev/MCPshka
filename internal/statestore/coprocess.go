@@ -145,7 +145,14 @@ func (c *coprocess) lastUsed() time.Time {
 
 // coprocessFor keeps a read-only connection apart from the writable one.
 func coprocessFor(file string, readOnly bool) *coprocess {
+	return coprocessForLane(file, readOnly, false)
+}
+
+func coprocessForLane(file string, readOnly, maintenance bool) *coprocess {
 	key := file
+	if maintenance {
+		key += "\x00maintenance"
+	}
 	if readOnly {
 		key += "\x00ro"
 	}

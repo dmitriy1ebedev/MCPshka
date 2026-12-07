@@ -16,6 +16,7 @@ import (
 	"mcpshka/internal/authn"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/mcpserver"
+	"mcpshka/internal/policy"
 	"mcpshka/internal/projectctx"
 )
 
@@ -104,6 +105,93 @@ func TestProjectCoreWithoutOptionalServices(t *testing.T) {
 	}
 }
 
+func TestPythonInsideAndOutsideProject(t *testing.T) {
+	s := newStandWithPolicy(t, func(m *jobs.Manager) http.Handler {
+		return mcpserver.HTTPHandler(m, bearer)
+	}, policy.Default())
+	project := filepath.Join(s.work, "repo")
+	if err := os.Mkdir(project, 0700); err != nil {
+		t.Fatal(err)
+	}
+	seedCoreRepo(t, project)
+	cs := s.connect()
+	defer cs.Close()
+
+	args := []string{"-c", "print(42)"}
+	var job jobs.Snapshot
+	if _, e := call(t, cs, "exec_start", map[string]any{
+		"command": "python3", "args": args, "workdir": project, "idempotency_key": "python-inside",
+	}, &job); e != "" {
+		t.Fatal(e)
+	}
+	check := func(job jobs.Snapshot) {
+		t.Helper()
+		finished, err := s.manager.WaitFor(t.Context(), job.ID, 10*time.Second)
+		if err != nil || finished.ExitCode == nil || *finished.ExitCode != 0 {
+			t.Fatalf("python in %s: %+v %v", job.Workdir, finished, err)
+		}
+		out, err := s.manager.Read(job.ID, "stdout", 0, jobs.MaxReadLimit)
+		if err != nil || out.Text != "42\n" {
+			t.Fatalf("python output in %s: %+v %v", job.Workdir, out, err)
+		}
+	}
+	check(job)
+
+	if _, e := call(t, cs, "exec_start", map[string]any{
+		"command": "python3", "args": args, "workdir": s.work, "idempotency_key": "python-outside",
+	}, nil); !strings.Contains(e, "PROJECT_SCOPE_REQUIRED") || !strings.Contains(e, "Face ID") {
+		t.Fatalf("outside project without broker: %s", e)
+	}
+	// The trusted job entry point applies the same command policy outside Git.
+	job, err := s.manager.Start("python3", args, s.work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check(job)
+}
+
+func TestHostTmpIsRejected(t *testing.T) {
+	s := newStandWithPolicy(t, func(m *jobs.Manager) http.Handler {
+		return mcpserver.HTTPHandler(m, bearer)
+	}, policy.Default())
+	cs := s.connect()
+	defer cs.Close()
+	const path = "/tmp/mcpshka-host-file"
+	check := func(test, e string) {
+		t.Helper()
+		for _, want := range []string{"HOST_TMP_NOT_VISIBLE", "у MCPshka PrivateTmp, /tmp хоста не виден", "next_safe_action", "положи в /root/repos/", "/private (вне git)"} {
+			if !strings.Contains(e, want) {
+				t.Fatalf("%s: want %q in %s", test, want, e)
+			}
+		}
+	}
+	for i, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"fs_read", map[string]any{"path": path}},
+		{"fs_read", map[string]any{"path": path, "line": -1}},
+		{"fs_write", map[string]any{"path": path, "content_base64": "dGVzdA=="}},
+		{"exec_start", map[string]any{"command": "pwd", "workdir": path}},
+		{"exec_start", map[string]any{"command": path}},
+		{"exec_start", map[string]any{"command": "python3", "args": []string{"/root/../tmp/mcpshka-host-file"}}},
+		{"exec_start", map[string]any{"command": "python3", "args": []string{"--file=" + path}}},
+	} {
+		if tc.tool == "exec_start" {
+			tc.args["idempotency_key"] = "host-tmp-" + string(rune('a'+i))
+		}
+		_, e := call(t, cs, tc.tool, tc.args, nil)
+		check(tc.tool+" "+string(rune('a'+i)), e)
+	}
+	var batch struct {
+		Files []struct{ Error string }
+	}
+	if _, e := call(t, cs, "fs_read", map[string]any{"files": []map[string]string{{"path": path}}}, &batch); e != "" || len(batch.Files) != 1 {
+		t.Fatalf("batch read: %+v %s", batch, e)
+	}
+	check("batch fs_read", batch.Files[0].Error)
+}
+
 func TestProjectScopeRefusesOutsideWrite(t *testing.T) {
 	s := newStand(t)
 	cs := s.connect()
@@ -186,13 +274,22 @@ func TestProjectContextResumesSamePrincipal(t *testing.T) {
 	if _, e := call(t, resumed, "project_context", args, &brief); e != "" {
 		t.Fatal(e)
 	}
-	for _, key := range []string{"git", "lease", "jobs", "last_step", "next"} {
+	for _, key := range []string{"git", "lease", "jobs", "last_step", "next", "revision", "worktree", "source_chain", "warnings", "next_actions"} {
 		if len(brief[key]) == 0 {
 			t.Fatalf("compact handoff is missing %q", key)
 		}
 	}
-	if len(brief) != 5 {
+	if len(brief) != 10 {
 		t.Fatalf("compact handoff includes extra evidence: %v", brief)
+	}
+	var observed projectctx.Context
+	if _, e := call(t, resumed, "project_context", args, &observed); e != "" {
+		t.Fatal(e)
+	}
+	if observed.Worktree == nil || observed.Worktree.Path != s.work || observed.Worktree.Head != observed.Revision ||
+		observed.Worktree.Branch != observed.Git.Branch || observed.SourceChain.Source.Identity != observed.Revision ||
+		observed.SourceChain.CI.State != "UNKNOWN" {
+		t.Fatalf("inconsistent Git and CI evidence: %+v", observed)
 	}
 	var handoff projectctx.Context
 	if _, e := call(t, resumed, "project_context", map[string]any{"path": s.work, "detail": true}, &handoff); e != "" {
@@ -246,5 +343,40 @@ func TestProjectContextAcceptsClaudeCachedOutputSchema(t *testing.T) {
 	}
 	if err := cached.Validate(res.StructuredContent); err != nil {
 		t.Fatalf("old client rejects project_context: %v", err)
+	}
+}
+
+func TestHostCapabilities(t *testing.T) {
+	s := newStandWithPolicy(t, func(m *jobs.Manager) http.Handler {
+		return mcpserver.HTTPHandler(m, bearer)
+	}, policy.Default())
+	cs := s.connect()
+	defer cs.Close()
+	var got map[string]any
+	if _, err := call(t, cs, "host_capabilities", map[string]any{}, &got); err != "" {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"os", "arch", "init"} {
+		if value, _ := got[name].(string); value == "" {
+			t.Errorf("missing %s: %v", name, got)
+		}
+	}
+	for _, name := range []string{"memory_total_kb", "memory_available_kb", "disk_total_bytes", "disk_free_bytes"} {
+		if _, ok := got[name].(float64); !ok {
+			t.Errorf("missing %s: %v", name, got)
+		}
+	}
+	versions, _ := got["versions"].(map[string]any)
+	for _, name := range []string{"go", "python", "git", "docker"} {
+		if value, _ := versions[name].(string); value == "" {
+			t.Errorf("missing version for %s: %v", name, versions)
+		}
+	}
+	if got["default_profile"] != "operator" || len(got["allowed_workdirs"].([]any)) != 1 ||
+		len(got["denied_commands"].([]any)) == 0 {
+		t.Fatalf("unexpected policy: %v", got)
+	}
+	if classes, _ := json.Marshal(got["allowed_command_classes"]); string(classes) != `["read_only","mutating"]` {
+		t.Fatalf("unexpected command classes: %s", classes)
 	}
 }

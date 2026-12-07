@@ -65,6 +65,11 @@ class PairedUpgradeTests(unittest.TestCase):
                 with self.subTest(key=key), self.assertRaises(ValueError):
                     m.validate(d)
 
+    def test_legacy_tunnel_dependency_holds_before_release(self):
+        with mock.patch.object(m, "command", return_value=b"system.slice mcpshka.service\n"):
+            with self.assertRaisesRegex(ValueError, "install the updated tunnel unit"):
+                m.require_independent_tunnel()
+
     def test_read_refuses_symlink(self):
         with tempfile.TemporaryDirectory() as name:
             d=Path(name);(d/"real").write_bytes(b"content");(d/"alias").symlink_to(d/"real")
@@ -105,7 +110,8 @@ class PairedUpgradeTests(unittest.TestCase):
                 if args[1] == "home-priority":
                     self.assertEqual(targets[1].read_bytes(), b"broker-new")
                     home_calls.append(args[2])
-                    self.assertFalse(any(statuses.values()))
+                    self.assertFalse(any(statuses[unit] for unit in m.WRITERS))
+                    self.assertTrue(statuses[m.TUNNEL])
                 if args[1] == "is-active":
                     if not statuses[args[-1]]: raise RuntimeError("not active")
                 elif args[1] == "stop": statuses[args[-1]]=False

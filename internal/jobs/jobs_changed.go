@@ -52,7 +52,7 @@ func (m *Manager) WaitFor(ctx context.Context, id string, budget time.Duration) 
 	}
 	ticker := time.NewTicker(interval())
 	defer ticker.Stop()
-	for s.Active() {
+	for s.Active() && (s.State != Queued || s.Error == "" || foreignFor(id) == nil) {
 		select {
 		case <-ctx.Done():
 			return Snapshot{}, ctx.Err()

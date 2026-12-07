@@ -253,12 +253,18 @@ type EntityChange struct {
 	Entity string  `json:"entity_id"`
 	Name   *string `json:"name,omitempty"`
 	AreaID *string `json:"area_id,omitempty"`
+	// Remove deletes a stale registry entry (MCP-340). Only an entity whose
+	// integration no longer provides it is removed: a live one would come back.
+	Remove bool `json:"remove,omitempty"`
 }
 
 // UpdateEntity renames an entity or moves it to an area without changing its
 // entity_id; it returns the previous values for rollback and verifies the
 // registry afterwards.
 func UpdateEntity(ctx context.Context, api API, c EntityChange) (before EntityChange, err error) {
+	if c.Remove {
+		return removeEntity(ctx, api, c)
+	}
 	res, err := api.WS(ctx, map[string]any{"type": "config/entity_registry/get", "entity_id": c.Entity})
 	if err != nil {
 		return before, err
@@ -290,6 +296,42 @@ func UpdateEntity(ctx context.Context, api API, c EntityChange) (before EntityCh
 	}
 	if (c.Name != nil && str(cur.Name) != *c.Name) || (c.AreaID != nil && str(cur.AreaID) != *c.AreaID) {
 		return before, errors.New("registry did not keep the change")
+	}
+	return before, nil
+}
+
+// removeEntity deletes a stale entity from the registry and verifies it is
+// gone. A live entity (state other than unavailable/unknown) is refused: the
+// integration would recreate it, so the device or integration must go first.
+func removeEntity(ctx context.Context, api API, c EntityChange) (before EntityChange, err error) {
+	if c.Name != nil || c.AreaID != nil {
+		return before, errors.New("remove takes only entity_id")
+	}
+	res, err := api.WS(ctx, map[string]any{"type": "config/entity_registry/get", "entity_id": c.Entity})
+	if err != nil {
+		return before, err
+	}
+	var cur struct {
+		Name   *string `json:"name"`
+		AreaID *string `json:"area_id"`
+	}
+	if json.Unmarshal(res[0], &cur) != nil {
+		return before, errors.New("entity registry entry unreadable")
+	}
+	before = EntityChange{Entity: c.Entity, Name: cur.Name, AreaID: cur.AreaID}
+	var st struct {
+		State      string         `json:"state"`
+		Attributes map[string]any `json:"attributes"`
+	}
+	if err := api.REST(ctx, "GET", "/api/states/"+c.Entity, nil, &st); err == nil && st.State != "" &&
+		st.State != "unavailable" && st.State != "unknown" && st.Attributes["restored"] != true {
+		return before, fmt.Errorf("%s is live (state %q): its integration would recreate it; remove the device or integration instead", c.Entity, st.State)
+	}
+	if _, err = api.WS(ctx, map[string]any{"type": "config/entity_registry/remove", "entity_id": c.Entity}); err != nil {
+		return before, err
+	}
+	if _, err = api.WS(ctx, map[string]any{"type": "config/entity_registry/get", "entity_id": c.Entity}); err == nil {
+		return before, errors.New("registry still has the entity")
 	}
 	return before, nil
 }

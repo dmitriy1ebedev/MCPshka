@@ -7,6 +7,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"mcpshka/internal/maintloop"
 )
 
 // settledIntegrations remembers launches whose claim is terminal (retired or
@@ -232,8 +234,8 @@ func maintainIntegrationWorkerSettled(ctx context.Context, id string, b integrat
 func retired(err error) (bool, error) { return err == nil, err }
 
 func RunIntegrationMaintenance(ctx context.Context, report func(error)) {
-	log := throttledReport(report)
-	runMaintenanceLoop(ctx, 30*time.Second, integrationSweepLimit, MaintainIntegrationWorkers, func(err error) {
+	log := maintloop.Throttle(report)
+	maintloop.Run(ctx, 30*time.Second, integrationSweepLimit, MaintainIntegrationWorkers, func(err error) {
 		if err == nil {
 			integrationSweepFailures.Store(0)
 		} else {

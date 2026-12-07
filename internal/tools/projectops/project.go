@@ -262,6 +262,10 @@ func Register(add func(tooldef.Def), d Deps) {
 				}
 			}
 			plan.Args = project.GoTestNoTimeout(plan)
+			if plan.Kind == "go" {
+				// The mutable checkout can replace test inputs with the same size and mtime.
+				plan.Args = append([]string{"test", "-count=1"}, plan.Args[1:]...)
+			}
 			opts := projectjobs.Options(timeout, in.OutputLimitBytes)
 			decision := manager.Budget(plan.Command, plan.Args, plan.Root, opts.Timeout)
 			plan.Reason += "; " + decision.String()
@@ -294,9 +298,19 @@ func Register(add func(tooldef.Def), d Deps) {
 					})
 					return commit, err
 				}
-				job, reason, ok := offbox.Default.Route(ctx, plan.Root, in.Packages, int(timeout), snapshot, startLocal)
-				plan.Reason += reason
-				if ok {
+				var fallback offbox.Local
+				if cardTest(ctx, in) {
+					fallback = func() (string, error) {
+						job, err := startLocal()
+						return job.ID, err
+					}
+				}
+				job, err := offbox.Default.Route(ctx, plan.Root, in.Packages, int(timeout), snapshot, fallback)
+				if err != nil {
+					return ProjectTestResult{}, failure.BeforeDispatch(err)
+				}
+				if job.ID != "" {
+					plan.Reason += "; routed off-box; use job_wait for site status"
 					return ProjectTestResult{Plan: plan, Job: job}, nil
 				}
 			}
@@ -323,8 +337,12 @@ func Register(add func(tooldef.Def), d Deps) {
 			LeaseTokenSHA256 string
 		}{in.Path, in.TimeoutSeconds, in.OutputLimitBytes, d.Digest(in.LeaseToken)}
 		out, err := idempotency.Run(idempotencyStore, in.IdempotencyKey, "project_build", payload, func() (ProjectBuildResult, error) {
+			principal, err := authn.ProjectPrincipal(ctx)
+			if err != nil {
+				return ProjectBuildResult{}, failure.BeforeDispatch(err)
+			}
 			if c := profiles.CIFor(in.Path); c != nil && c.ExternalOnly {
-				job, root, err := distributedProjectJob(manager, git, in.Path, in.IdempotencyKey, in.LeaseToken, "")
+				job, root, err := distributedProjectJob(manager, git, in.Path, in.IdempotencyKey, in.LeaseToken, principal)
 				return ProjectBuildResult{Plan: project.BuildPlan{Root: root, Kind: "distributed", Command: forgeci.Command, Reason: "profile requires remote build and SHA-256 artifacts"}, Job: job}, err
 			}
 			plan, err := projects.PlanBuild(in.Path)
@@ -339,6 +357,7 @@ func Register(add func(tooldef.Def), d Deps) {
 			opts := projectjobs.Options(in.TimeoutSeconds, in.OutputLimitBytes)
 			opts.LowPriority = true
 			opts.HolderToken = in.LeaseToken
+			opts.Principal = principal
 			if plan.Command == "go" {
 				// The Go compiler/linker now exceeds 1 GiB on H96; use the test envelope.
 				opts.MemoryLimitBytes = projectjobs.TestMemoryLimit

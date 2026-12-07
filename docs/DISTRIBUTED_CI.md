@@ -10,7 +10,7 @@
 
 ## Proposed MCP tools and hooks
 
-The first native Go MCP tool is `cloud_fanin` (read-only, schema-validated, bounded in-memory observations). It never authenticates provider claims or authorizes deployment. The independent Python `fanin.py` is its CI-side analogue; the provider-facing API is not implemented yet.
+The first native Go MCP tool is `cloud_task action=cloud_fanin` (read-only, schema-validated, bounded in-memory observations). It never authenticates provider claims or authorizes deployment. The independent Python `fanin.py` is its CI-side analogue; the provider-facing API is not implemented yet.
 
 Planned MCP tools: cloud_dispatch, cloud_status, cloud_reconcile, release_gate, release_artifact, release_promote. They should use existing durable jobs, idempotency, policy, lease and deploy. Provider adapters isolate auth tokens and enforce egress/response caps.
 
@@ -24,9 +24,9 @@ Never assume parentless GitVerse snapshot SHA equals local Git SHA. Canonical re
 
 ## Codex Cloud task handoff
 
-The native read-only `codex_cloud_observe` tool accepts at most 64 KiB of externally supplied `codex cloud list --json` output. It checks a caller-pinned cloud environment and source digest, accepts at most 20 tasks, hashes titles, rejects duplicates/foreign environments and treats unrecognized statuses as UNKNOWN. A pagination cursor makes `complete_page=false`.
+The native read-only `cloud_task action=codex_cloud_observe` tool accepts at most 64 KiB of externally supplied `codex cloud list --json` output. It checks a caller-pinned cloud environment and source digest, accepts at most 20 tasks, hashes titles, rejects duplicates/foreign environments and treats unrecognized statuses as UNKNOWN. A pagination cursor makes `complete_page=false`.
 
-These observations are UNTRUSTED. They do not authenticate the cloud account, verify its checkout/source, claim a local session, infer token quota, grant a writer lease, dispatch Codex, apply a diff or authorize deployment. A task seen in Codex Cloud is not equivalent to a local `codex_sessions_list` identity.
+These observations are UNTRUSTED. They do not authenticate the cloud account, verify its checkout/source, claim a local session, infer token quota, grant a writer lease, dispatch Codex, apply a diff or authorize deployment. A task seen in Codex Cloud is not equivalent to a local `codex_intent action=codex_sessions_list` identity.
 
 Authenticated Codex Cloud dispatch/apply requires a separate provider adapter, pinned source identity, explicit budget and owner/writer policy. The `codex` CLI was not found in MCPshka's executable PATH in this check; do not work around the policy by reading credential stores or starting competing workers. Copilot cloud agent access and paid entitlement are not verified; GitVerse writes are blocked; Mos.Hub account CI is unverified.
 

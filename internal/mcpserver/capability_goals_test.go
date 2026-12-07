@@ -20,7 +20,7 @@ func TestRussianGoalsResolveToTheRightTool(t *testing.T) {
 		{"запусти тесты проекта", "project_test"},
 		{"дождаться задания", "job_wait"},
 		{"отменить задание", "job_cancel"},
-		{"влить ветку в main", "integration_ship"},
+		{"влить ветку в main", "ship"},
 		{"поручить задачу другому агенту", "agent_task"},
 		{"статус задачи агента", "agent_task_status"},
 		{"прогресс миссии", "mission_status"},
@@ -41,8 +41,8 @@ func TestRussianGoalsResolveToTheRightTool(t *testing.T) {
 		{"при занятом Git lease найти штатный путь его восстановления", "lease_recover"},
 		{"освободить место на диске", "host_housekeeping_plan"},
 		{"проверить конфигурацию home assistant", "ha_check_config"},
-		{"статус интеграции", "integration_status"},
-		{"резервная копия состояния", "state_backup"},
+		{"статус интеграции", "ship"},
+		{"резервная копия состояния", "admin"},
 		{"проверить что прод работает", "project_verify"},
 		{"вердикт фазы", "phase_gate"},
 		// Phrasings that are not copied from any alias.
@@ -53,7 +53,7 @@ func TestRussianGoalsResolveToTheRightTool(t *testing.T) {
 		{"жду пока завершится задание", "job_wait"},
 		{"мало места на диске что удалить", "host_housekeeping_plan"},
 		{"передай задачу кодексу", "agent_task"},
-		{"сделай бэкап", "state_backup"},
+		{"сделай бэкап", "admin"},
 		{"какие лимиты у площадок", "providers_status"},
 		{"открой сайт гитверса и нажми кнопку", "browser_run"},
 	}

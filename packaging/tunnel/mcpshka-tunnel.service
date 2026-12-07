@@ -1,7 +1,7 @@
 [Unit]
 Description=MCPshka OpenAI Secure MCP Tunnel
 Documentation=https://developers.openai.com/api/docs/guides/secure-mcp-tunnels/
-Requires=mcpshka.service
+Wants=mcpshka.service
 After=mcpshka.service
 Before=multi-user.target
 

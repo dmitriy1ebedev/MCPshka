@@ -58,6 +58,10 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 		JSON(w, map[string]any{"connections": p.statuses(ctx)}, http.StatusOK)
 		return
 	}
+	if action == "face-id" || action == "close-face-id" {
+		p.faceIDAPI(ctx, w, r, action)
+		return
+	}
 	if r.Method != http.MethodPost {
 		http.NotFound(w, r)
 		return
@@ -65,7 +69,7 @@ func (p *connPortal) api(w http.ResponseWriter, r *http.Request) {
 	if action == "renew-face-id" {
 		out, err := p.broker(ctx, "admin-session", "renew-current")
 		if err != nil {
-			jsonErr(w, "Не удалось подготовить продление Face ID", http.StatusServiceUnavailable)
+			jsonErr(w, "Не удалось подготовить продление Face ID. "+err.Error(), http.StatusServiceUnavailable)
 			return
 		}
 		JSON(w, out, http.StatusOK)

@@ -54,7 +54,7 @@ import (
 	"mcpshka/internal/verify"
 )
 
-const Version = "0.25.0"
+const Version = "0.26.0"
 
 func makeNetworkStageStatus(control controlplane.Snapshot, lane laneprovider.Status, laneErr error, network networkops.StateDigest, networkErr error) NetworkStageStatusResult {
 	return toolcontract.MakeNetworkStageStatus(control, lane, laneErr, network, networkErr)
@@ -376,7 +376,7 @@ func newServicesFromEnv() (*jobs.Manager, *filesystem.Service, *workflowCoordina
 	logger := manager.AuditLogger()
 	coordinator := newWorkflowCoordinator(manager)
 	coordinator.leases.MaintainManaged(manager, coordinator.deploys)
-	settleEffects := effectreconcile.Maintenance(idempotency.NewWithDatabase(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"), manager.Database()), haprovider.New().ObserveBackup)
+	settleEffects := effectreconcile.Maintenance(idempotency.NewWithDatabase(filepath.Join(filepath.Dir(manager.StateDir()), "idempotency"), manager.Database().ForMaintenance()), haprovider.New().ObserveBackup)
 	stopMaintenance := startWorkflowMaintenance(10*time.Second, func() error { return errors.Join(coordinator.Maintain(), settleEffects()) }, func(err error) {
 		_ = logger.Log(audit.Event{Type: "workflow_maintenance", Result: err.Error()})
 	})

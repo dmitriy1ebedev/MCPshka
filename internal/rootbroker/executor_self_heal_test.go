@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,13 +15,13 @@ import (
 
 func TestExecutorSelfHealReleasesLeasesWhenPermitPreviewFails(t *testing.T) {
 	workspace := "/root/repos/wt/old-worktree"
-	res, err := selfheal.ReconcileLeaseAndPermits(t.Context(), func(time.Time) projectlease.AutoStaleResult {
+	res := selfheal.ReconcileLeaseAndPermits(t.Context(), func(time.Time) projectlease.AutoStaleResult {
 		return projectlease.AutoStaleResult{Released: []string{workspace}}
 	}, func(context.Context) (executor.StalePermitPreview, error) {
 		return executor.StalePermitPreview{}, os.ErrPermission
 	})
-	if err != nil || !slices.Equal(res.Leases.Released, []string{workspace}) || res.PermitBlocker == nil || res.PermitBlocker.Code != "PERMIT_PREVIEW_FAILED" {
-		t.Fatalf("maintenance result: %+v, %v", res, err)
+	if !slices.Equal(res.Leases.Released, []string{workspace}) || res.PermitBlocker == nil || res.PermitBlocker.Code != "PERMIT_PREVIEW_FAILED" || !res.PermitBlocker.NoEffect || !strings.Contains(res.PermitBlocker.Message, os.ErrPermission.Error()) || res.Reconciled != 0 {
+		t.Fatalf("maintenance result: %+v", res)
 	}
 	_, args, err := legacyLeaseServiceArgs([]string{selfHealStalePermits})
 	if err != nil || !slices.Contains(args, "--property=CapabilityBoundingSet=CAP_DAC_OVERRIDE CAP_SETUID CAP_SETGID CAP_SYS_PTRACE CAP_CHOWN") {

@@ -55,17 +55,18 @@ func (c *Controller) Maintain() error {
 	// timed out and the timeouts themselves degraded mission readiness (08.11).
 	ctx, cancel := context.WithTimeout(context.Background(), budget.Phase(maintainBudget))
 	defer cancel()
+	db := c.db.ForMaintenance()
 	const cursorKey = "mission-maintenance/v1/cursor"
-	previous, err := c.db.Get(cursorKey)
+	previous, err := db.Get(cursorKey)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	keys, err := c.db.ListPage(ctx, "missions/", string(previous), 1)
+	keys, err := db.ListPage(ctx, "missions/", string(previous), 1)
 	if err != nil {
 		return err
 	}
 	if len(keys) == 0 {
-		keys, err = c.db.ListPage(ctx, "missions/", "", 1)
+		keys, err = db.ListPage(ctx, "missions/", "", 1)
 		if err != nil || len(keys) == 0 {
 			return err
 		}
@@ -73,9 +74,9 @@ func (c *Controller) Maintain() error {
 	key := keys[0]
 	var won bool
 	if previous == nil {
-		won, err = c.db.PutIfAbsent(cursorKey, []byte(key))
+		won, err = db.PutIfAbsent(cursorKey, []byte(key))
 	} else {
-		won, err = c.db.Replace(cursorKey, previous, []byte(key))
+		won, err = db.Replace(cursorKey, previous, []byte(key))
 	}
 	if err != nil || !won {
 		return err

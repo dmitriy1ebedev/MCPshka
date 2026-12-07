@@ -56,3 +56,40 @@ func TestSQLiteBudgetsRespectCallerDeadline(t *testing.T) {
 		t.Fatalf("reopen: %v", err)
 	}
 }
+
+func TestPruneUsesSeparateConnection(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Put("receipts/old", []byte(`{"operation":"run","state":"done","finished_at":"2002-01-01T00:00:00Z"}`)); err != nil {
+		t.Fatal(err)
+	}
+	foreground := coprocessFor(db.file, false)
+	maintenance := coprocessForLane(db.file, false, true)
+	for _, process := range []*coprocess{foreground, maintenance} {
+		t.Cleanup(func() {
+			process.mu.Lock()
+			defer process.mu.Unlock()
+			process.stop()
+		})
+	}
+	foreground.mu.Lock()
+	defer foreground.mu.Unlock()
+	var n int
+	pruned := make(chan error, 1)
+	go func() {
+		n, err = db.PruneFinished("receipts/", PruneRule{
+			Operations: []string{"run"}, States: []string{"done"}, FinishedBefore: time.Now(), Limit: 1,
+		})
+		pruned <- err
+	}()
+	select {
+	case err := <-pruned:
+		if err != nil || n != 1 {
+			t.Fatalf("pruned %d: %v", n, err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("pruning blocked on the foreground connection")
+	}
+}

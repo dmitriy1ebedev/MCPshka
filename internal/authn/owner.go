@@ -9,3 +9,11 @@ func Owner(ctx context.Context) string {
 	}
 	return "local-stdio"
 }
+
+// AdminOwner binds a Face ID window to the registry identity that granted access.
+func AdminOwner(ctx context.Context) string {
+	if identity, ok := IdentityFromContext(ctx); ok && identity.Source == "oauth" && identity.OAuthClientID != "" {
+		return identity.ID
+	}
+	return ClientOwner(ctx)
+}

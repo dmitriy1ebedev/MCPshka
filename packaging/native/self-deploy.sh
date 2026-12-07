@@ -174,7 +174,6 @@ rollback_after_swap() {
   local reason="$1"
   local tmp
   echo "self-deploy verification failed: $reason; rolling back" >&2
-  systemctl stop "$TUNNEL" || true
   systemctl stop "$SERVICE" || { write_status rollback_failed "" "" "$(date -u +%FT%TZ)"; exit 1; }
   if [[ "$PAIRED" == 1 ]]; then
     systemctl stop "$BROKER_SERVICE" || { write_status rollback_failed "" "" "$(date -u +%FT%TZ)"; exit 1; }
@@ -268,6 +267,11 @@ fi
 [[ "$(version_of "$TARGET" || true)" == "$EXPECTED_OLD" ]] || fail_before_swap "current version changed"
 systemctl -q is-active "$SERVICE" || fail_before_swap "service is not active"
 systemctl -q is-active "$TUNNEL" || fail_before_swap "tunnel is not active"
+tunnel_dependencies="$(systemctl show --value --property=Requires,BindsTo,PartOf "$TUNNEL")" ||
+  fail_before_swap "tunnel dependencies could not be observed"
+if [[ "$tunnel_dependencies" =~ (^|[[:space:]])mcpshka(-broker)?[.]service($|[[:space:]]) ]]; then
+  fail_before_swap "tunnel unit stops with a release service; install the updated tunnel unit"
+fi
 observe_external_connectivity
 write_status running
 
@@ -315,7 +319,6 @@ mv -f "$prev_tmp" "$PREVIOUS"
 
 # Paired v2 release fences both writers before any binary swap.
 if [[ "$PAIRED" == 1 ]]; then
-  systemctl stop "$TUNNEL" || rollback_after_swap "cannot stop tunnel"
   systemctl stop "$SERVICE" || rollback_after_swap "cannot stop controller"
   systemctl stop "$BROKER_SERVICE" || rollback_after_swap "cannot stop broker"
   if systemctl -q is-active "$BROKER_SERVICE"; then rollback_after_swap "old broker still active"; fi

@@ -71,6 +71,7 @@ type passkeyPublic struct {
 	LiveSHA      string          `json:"live_sha,omitempty"`
 	StagedSHA    string          `json:"staged_sha,omitempty"`
 	Purpose      string          `json:"purpose,omitempty"`
+	Replaced     bool            `json:"replaced,omitempty"`
 }
 
 func passkeySessionPath(id string) string { return filepath.Join(taskRoot, "passkey-"+id+".json") }
@@ -213,7 +214,7 @@ func passkeyResolve(dir, prefix string, now time.Time) (passkeyPublic, error) {
 	if e != nil {
 		return passkeyPublic{}, e
 	}
-	return passkeyPublic{TaskID: p.ID, State: "pending", Scope: p.Scope}, nil
+	return passkeyPublic{TaskID: p.ID, State: "pending", Scope: p.Scope, Replaced: p.Replaced}, nil
 }
 
 func passkeyOptions(id string) (passkeyPublic, error) {

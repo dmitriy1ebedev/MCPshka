@@ -182,13 +182,19 @@ func principalResumeRefusal(root string) error {
 }
 
 func requireResumeAdmin(ctx context.Context, session string, require func(context.Context, string) error) error {
-	if require != nil && strings.TrimSpace(session) != "" {
-		if err := require(ctx, session); err == nil {
+	var cause error
+	if require != nil {
+		cause = require(ctx, session)
+		if cause == nil {
 			return nil
 		}
 	}
-	e := failure.RejectedAs(failure.EvidenceMissing, "LEASE_ADMIN_SESSION_REQUIRED", "projectlease.Resume", "an active admin_session_id for this MCP principal is required", nil)
+	e := failure.RejectedAs(failure.AuthRequired, "LEASE_ADMIN_SESSION_REQUIRED", "projectlease.Resume", "an active Face ID window for this MCP principal is required", cause)
 	e.NextSafeAction = failure.Action{Tool: "admin_session_status", Arguments: map[string]any{"session_id": session}}
+	if detail := failure.Details(cause); detail != nil {
+		e.AuthWindow = detail.AuthWindow
+		e.NextSafeAction = detail.NextSafeAction
+	}
 	return e
 }
 

@@ -134,6 +134,9 @@ func (s *Store) load() (map[string]*Issue, error) {
 	}
 	out := make(map[string]*Issue, len(f.Issues))
 	for _, i := range f.Issues {
+		if i == nil {
+			return nil, errors.New("issue registry has an empty record")
+		}
 		out[i.ID] = i
 	}
 	return out, nil
@@ -233,7 +236,7 @@ func (s *Store) List(f Filter) ([]Summary, Counts, error) {
 		counts[i.Status]++
 		counts["P:"+i.Priority]++
 		switch {
-		case f.Status == "active" && i.Status != Open && i.Status != InProgress && i.Status != Fixed:
+		case f.Status == "active" && !active(i.Status):
 			continue
 		case f.Status != "" && f.Status != "active" && i.Status != f.Status:
 			continue
@@ -290,6 +293,10 @@ func cleanText(field, v string, max int) (string, error) {
 	return v, nil
 }
 
+func active(status string) bool { return status == Open || status == InProgress || status == Fixed }
+
+var errActiveFinding = errors.New("active card already records this sentinel finding")
+
 // Create assigns the next MCP-NNN id. Duplicates are the caller's concern:
 // Similar is offered before creating.
 func (s *Store) Create(in NewIssue, actor string) (Issue, error) {
@@ -311,7 +318,10 @@ func (s *Store) Create(in NewIssue, actor string) (Issue, error) {
 			return errors.New("issue registry is full")
 		}
 		next := 0
-		for id := range all {
+		for id, issue := range all {
+			if actor == "mcpshka" && strings.HasPrefix(in.Source, "sentinel:") && issue.Source == in.Source && active(issue.Status) {
+				return errActiveFinding
+			}
 			if p, n := splitID(id); p == "MCP" && n > next {
 				next = n
 			}

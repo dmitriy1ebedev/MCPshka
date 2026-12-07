@@ -6,9 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"strconv"
+
+	"mcpshka/internal/failure"
 )
 
 type IntegrationLaunch struct {
@@ -44,12 +47,49 @@ func PrepareIntegrationLaunch(ctx context.Context, id string) (IntegrationLaunch
 		if _, e := c.protectedRepositoryBirth(ctx, ProtectedRepositoryRoot, a.Repository, 0); e != nil {
 			return ErrHold
 		}
+		if err := c.checkIntegrationLaunchConflict(ctx, a); err != nil {
+			return err
+		}
 		var e error
 		result, e = c.prepareIntegrationLaunch(ctx, a)
 		return e
 	})
 	return result, err
 }
+
+const IntegrationClaimConflict = "INTEGRATION_CLAIM_EFFECT_INTENT"
+
+func (c *Controller) checkIntegrationLaunchConflict(ctx context.Context, a IntegrationApproval) error {
+	claim, _, err := c.readIntegrationClaim(ctx, a.Repository.CommonDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if claim.State != "EFFECT_INTENT" || claim.ApprovalID == a.ID || claim.Repository != a.Repository {
+		return nil
+	}
+	refusal := failure.RejectedAs(failure.OwnerBusy, IntegrationClaimConflict, "executor.prepareIntegrationLaunch", "previous integration still has an unresolved effect", nil)
+	if claim.Owner != a.Request.Owner {
+		return refusal
+	}
+	old, err := c.integrationApprovalForID(ctx, claim.ApprovalID)
+	if err != nil || !claimMatchesApproval(claim, old) {
+		refusal.Message += ". Previous approval could not be verified"
+		return refusal
+	}
+	refusal.NextSafeAction = failure.Action{
+		Tool: "integration_recover",
+		Arguments: map[string]any{
+			"approval_id": old.ID,
+			"permit_id":   old.TestPin.PermitID,
+			"workdir":     old.Request.Path,
+		},
+	}
+	return refusal
+}
+
 func (c *Controller) prepareIntegrationLaunch(ctx context.Context, a IntegrationApproval) (IntegrationLaunch, error) {
 	claim, err := c.reserveIntegrationClaim(ctx, a)
 	if err != nil {

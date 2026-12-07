@@ -24,15 +24,15 @@ func TestHiddenToolsLeaveListButStayCallable(t *testing.T) {
 		t.Fatal("the filter dropped live tools")
 	}
 	ctx := context.Background()
-	res, err := c.CallTool(ctx, &mcp.CallToolParams{Name: "tool_resolve", Arguments: map[string]any{"goal": "codex_capacity_status"}})
+	res, err := c.CallTool(ctx, &mcp.CallToolParams{Name: "tool_resolve", Arguments: map[string]any{"goal": "codex_queue"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(res.StructuredContent)
-	if !strings.Contains(string(raw), `"name":"codex_capacity_status"`) {
+	if !strings.Contains(string(raw), `"name":"codex_queue"`) {
 		t.Fatalf("tool_resolve must still offer a hidden tool: %s", raw)
 	}
-	if _, err := c.CallTool(ctx, &mcp.CallToolParams{Name: "codex_capacity_status", Arguments: map[string]any{}}); err != nil && strings.Contains(err.Error(), "unknown tool") {
+	if _, err := c.CallTool(ctx, &mcp.CallToolParams{Name: "codex_queue", Arguments: map[string]any{"action": "codex_capacity_status", "session_id": "fixture"}}); err != nil && strings.Contains(err.Error(), "unknown tool") {
 		t.Fatalf("a hidden tool must answer by name: %v", err)
 	}
 }
@@ -71,5 +71,29 @@ func TestIntegrationShipCallableByName(t *testing.T) {
 	}
 	if strings.Contains(text, "unknown tool") {
 		t.Fatalf("integration_ship is not callable by name: %s", text)
+	}
+}
+
+func TestShipUsesDurableRelease(t *testing.T) {
+	oldVersion, oldUnit, oldRoot := releaseInstalledVersion, releaseUnitOutput, releaseRootStatus
+	t.Cleanup(func() { releaseInstalledVersion, releaseUnitOutput, releaseRootStatus = oldVersion, oldUnit, oldRoot })
+	releaseInstalledVersion = func(context.Context) string { return "0.12.8" }
+	releaseUnitOutput = func(context.Context, ...string) ([]byte, error) { return []byte("inactive\n"), nil }
+	releaseRootStatus = func(context.Context, string) ([]byte, error) { return []byte("{\"state\":\"NOT_STARTED\"}"), nil }
+	c := catalogClient(t, nil)
+	for _, tool := range catalogTools(t, c) {
+		if tool.Name == "release_apply_status" || tool.Name == "integration_status" {
+			t.Fatalf("compatibility operation leaked to the default catalog: %s", tool.Name)
+		}
+	}
+	result, err := c.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "ship", Arguments: map[string]any{"action": "status", "version": "0.999.99999"},
+	})
+	if err != nil || result.IsError {
+		t.Fatalf("observe release: %+v %v", result, err)
+	}
+	body, _ := json.Marshal(result)
+	if !strings.Contains(string(body), "0.999.99999") {
+		t.Fatalf("release status missing: %s", body)
 	}
 }

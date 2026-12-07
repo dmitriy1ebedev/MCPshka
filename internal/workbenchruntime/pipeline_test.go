@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"testing"
 
+	"mcpshka/internal/policy"
 	"mcpshka/internal/projectprofile"
 )
 
@@ -16,12 +17,12 @@ func TestPipelineRuntimeMatchesOnlyPinnedProfileWorkflow(t *testing.T) {
 		return projectprofile.Resolution{Source: "registered", Profile: p}, nil
 	}}
 	digest := projectprofile.ProfileDigest(p)
-	argv, ok := r.sealedArgv(StageCommand, []string{"verify", digest, "head"}, "/root/repos/fixture")
+	argv, ok := r.sealedArgv(StageCommand, StageArgs("verify", digest, "head"), "/root/repos/fixture")
 	if !ok || !reflect.DeepEqual(argv, []string{"make", "verify"}) {
 		t.Fatalf("profile not admitted: %v %v", argv, ok)
 	}
 	for _, args := range [][]string{{"verify"}, {"verify", "changed", "head"}, {"deploy", digest, "head"}, {"verify", digest, "head", "make"}} {
-		if r.Match(StageCommand, args, "/root/repos/fixture") {
+		if r.Match(StageCommand, append([]string{policy.SealedStageFlag}, args...), "/root/repos/fixture") {
 			t.Fatalf("untrusted stage admitted: %v", args)
 		}
 	}
@@ -49,7 +50,11 @@ func TestSealedGoTestUsesManagedTimeout(t *testing.T) {
 		}}
 		digest := projectprofile.ProfileDigest(profile)
 		for _, command := range []string{StageCommand, WorkflowCommand} {
-			got, ok := r.sealedArgv(command, []string{tc.stage, digest, "head"}, "/root/repos/fixture")
+			args := []string{tc.stage, digest, "head"}
+			if command == StageCommand {
+				args = StageArgs(tc.stage, digest, "head")
+			}
+			got, ok := r.sealedArgv(command, args, "/root/repos/fixture")
 			if !ok || !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("%s %s: got %v (admitted %t), want %v", command, tc.stage, got, ok, tc.want)
 			}

@@ -7,6 +7,7 @@ import (
 	"mcpshka/internal/audit"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/roadmaprun"
+	"mcpshka/internal/tools/adminops"
 	"path/filepath"
 	"strings"
 )
@@ -76,9 +77,9 @@ func registerLeaseTools(registry *toolRegistry, d *serverDeps) {
 		return nil, status, nil
 	})
 
-	addTool(registry, &mcp.Tool{Name: "project_lease_resume", Description: "Rotate an idle project lease using the current token or, for the original authenticated MCP client, its active admin_session_id. Preserves files and fences the previous token. Retry with the same key.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in projectlease.ResumeInput) (*mcp.CallToolResult, projectlease.AcquireResult, error) {
+	addTool(registry, &mcp.Tool{Name: "project_lease_resume", Description: "Rotate an idle project lease using the current token or, for the original authenticated MCP client, its current active Face ID window. Preserves files and fences the previous token. Retry with the same key.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in projectlease.ResumeInput) (*mcp.CallToolResult, projectlease.AcquireResult, error) {
 		in.IdempotencyKey = mutationReceiptKey(ctx, "project_lease_resume", in.IdempotencyKey, nil)
-		out, err := leases.Resume(ctx, in, manager, d.deploys, pipelines.Guard, requireActiveAdmin)
+		out, err := leases.Resume(ctx, in, manager, d.deploys, pipelines.Guard, adminops.RequireLeaseWindow)
 		return nil, out, err
 	})
 

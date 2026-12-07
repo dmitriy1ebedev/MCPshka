@@ -65,15 +65,22 @@ func Last() *Logger {
 
 var codeRE = regexp.MustCompile(`\[([A-Z_]{3,})\](?: ([A-Z_]{3,}))?`)
 
-// Middleware records tools/call; other methods pass through untouched.
+// Middleware bounds and records tools/call; other methods pass through untouched.
 func (l *Logger) Middleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-		if l == nil || method != "tools/call" {
+		if method != "tools/call" {
 			return next(ctx, method, req)
 		}
 		start := time.Now()
 		res, err := next(ctx, method, req)
-		e := Entry{At: start.UTC(), Ms: time.Since(start).Milliseconds()}
+		var size int
+		if tr, ok := res.(*mcp.CallToolResult); err == nil && ok && tr != nil {
+			res, size = boundResult(tr)
+		}
+		if l == nil {
+			return res, err
+		}
+		e := Entry{At: start.UTC(), Ms: time.Since(start).Milliseconds(), Bytes: size}
 		if r, ok := req.(*mcp.CallToolRequest); ok && r.Params != nil {
 			e.Tool = r.Params.Name
 			if e.Tool == "tool_invoke" {
@@ -93,13 +100,10 @@ func (l *Logger) Middleware(next mcp.MethodHandler) mcp.MethodHandler {
 		if err != nil {
 			e.Error, e.Code = true, "PROTOCOL_ERROR"
 		} else if tr, ok := res.(*mcp.CallToolResult); ok && tr != nil {
-			if raw, mErr := json.Marshal(tr); mErr == nil {
-				e.Bytes = len(raw)
-			}
 			if tr.IsError {
 				e.Error = true
 				for _, c := range tr.Content {
-					if t, ok := c.(*mcp.TextContent); ok {
+					if t, ok := c.(*mcp.TextContent); ok && t != nil {
 						if m := codeRE.FindStringSubmatch(t.Text); m != nil {
 							e.Code = m[1]
 							if m[2] != "" {

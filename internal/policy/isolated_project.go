@@ -6,6 +6,9 @@ import (
 	"strings"
 )
 
+const SealedStageCommand = "/usr/local/bin/mcpshka"
+const SealedStageFlag = "--project-stage"
+
 // This admission applies only to the installed fixed Workbench backend, after
 // it matched the command to the project's resolved test workflow. It never
 // enables Make or any other command in StartWithOptions' native path.
@@ -17,6 +20,8 @@ func (p *Policy) DecideIsolatedProjectTest(command string, args []string, workdi
 	}
 	base := command
 	switch {
+	case command == SealedStageCommand && len(args) == 4 && args[0] == SealedStageFlag:
+		base = filepath.Base(command)
 	case command == "make" || command == "/usr/bin/make":
 		base = "make"
 		if len(args) != 1 || args[0] != "test" {

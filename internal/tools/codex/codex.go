@@ -116,7 +116,7 @@ func Register(add func(tooldef.Def), d Deps) {
 		out, err := codexRPC(ctx, "session_read", in)
 		return nil, out, err
 	}))
-	add(tooldef.New(&mcp.Tool{Name: "codex_task_submit", Description: "Send one idempotent user task to an existing loaded Codex session. Default queues it for the owner; start requires idle and forces read-only sandbox. Never creates/resumes another coding worker. Probe with codex_task_status and read results with codex_session_read. Capability codex.task_submit.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in CodexTaskInput) (*mcp.CallToolResult, map[string]any, error) {
+	add(tooldef.New(&mcp.Tool{Name: "codex_task_submit", Description: "Send one idempotent user task to an existing loaded Codex session. Default queues it for the owner; start requires idle and forces read-only sandbox. Never creates/resumes another coding worker. Probe with codex_queue action=codex_task_status and read results with codex_session_read. Capability codex.task_submit.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &nonDestructive, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in CodexTaskInput) (*mcp.CallToolResult, map[string]any, error) {
 		if strings.TrimSpace(in.IdempotencyKey) == "" || len(in.Message) > 4096 {
 			return nil, nil, errors.New("retry key and message up to 4096 bytes required")
 		}

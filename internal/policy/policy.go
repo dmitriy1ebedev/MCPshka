@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"mcpshka/internal/failure"
 	"mcpshka/internal/gomodcache"
 )
 
@@ -29,9 +30,6 @@ type CommandDecision struct {
 	// refused (MCP-034): a bare "privileged" left no next step.
 	Route string "json:\"route,omitempty\""
 }
-
-// interpreterRoute is the sandboxed alternative to an ad-hoc interpreter.
-const interpreterRoute = "interpreters and shells run project code only in the sealed project sandbox: project_run (commands of the project profile), project_build or project_test; tool_resolve finds a narrower tool for host tasks"
 
 const (
 	ProfileReader   = "reader"
@@ -92,47 +90,10 @@ func (p *Policy) DecideCommandForWorkdir(command string, args []string, workdir 
 	if err != nil {
 		return CommandDecision{}, err
 	}
-	d, err := p.decideCommand(command, args, profile)
-	if err != nil && profile == ProfileOperator && projectScript(command, workdir) {
-		if _, denied := p.DeniedCommands[filepath.Base(command)]; !denied {
-			return CommandDecision{Class: ClassMutating, Allowed: true, Profile: profile, Reason: "script inside a project worktree"}, nil
-		}
-	}
-	return d, err
+	return p.decideCommand(command, args, profile)
 }
-
-// projectScript admits interpreters inside a Git project under /root/repos
-// (owner decision 03.12: a project is free, Git is its rollback). go test and
-// make already run arbitrary project code there, so this adds no capability.
-func projectScript(command, workdir string) bool {
-	base := strings.ToLower(filepath.Base(command))
-	if !scriptInterpreter(base) || base == "env" || base == "busybox" {
-		return false
-	}
-	real, err := filepath.EvalSymlinks(workdir)
-	if err != nil {
-		return false
-	}
-	for dir := real; strings.HasPrefix(dir, ProjectsRoot+"/"); dir = filepath.Dir(dir) {
-		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
-			return true
-		}
-	}
-	return false
-}
-
-// ProjectsRoot holds the owner's Git projects.
-var ProjectsRoot = "/root/repos"
 
 func (p *Policy) decideCommand(command string, args []string, profile string) (CommandDecision, error) {
-	d, err := p.decideClass(command, args, profile)
-	if !d.Allowed && (scriptInterpreter(strings.ToLower(filepath.Base(command))) || inlineCodeExecution(strings.ToLower(filepath.Base(command)), args)) {
-		d.Route = interpreterRoute
-	}
-	return d, err
-}
-
-func (p *Policy) decideClass(command string, args []string, profile string) (CommandDecision, error) {
 	if command == "" {
 		return CommandDecision{}, errors.New("command is empty")
 	}
@@ -226,12 +187,6 @@ func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {
 	}
 	if strings.HasPrefix(base, "mkfs.") {
 		return ClassDestructive
-	}
-	// An argv-only classifier cannot inspect code evaluated by interpreters.
-	// Route known inline execution to the privileged (deny-by-default) class;
-	// only a separately enforced sandbox may safely run untrusted code.
-	if inlineCodeExecution(base, args) || scriptInterpreter(base) {
-		return ClassPrivileged
 	}
 
 	switch base {
@@ -365,40 +320,22 @@ func (p *Policy) ClassifyCommand(command string, args []string) CommandClass {
 	return ClassMutating
 }
 
-// Script files and stdin are executable code too; inspecting argv cannot
-// establish their effects. Until Workbench isolation is enforced, fail closed.
-func scriptInterpreter(base string) bool {
-	if base == "python" || base == "python3" || base == "pypy" || base == "pypy3" || strings.HasPrefix(base, "python3.") {
-		return true
+// CheckHostTmp rejects host temp paths before opening or starting anything.
+func (p *Policy) CheckHostTmp(path string) error {
+	path = filepath.Clean(path)
+	if path != "/tmp" && !strings.HasPrefix(path, "/tmp/") {
+		return nil
 	}
-	switch base {
-	case "sh", "bash", "dash", "zsh", "ksh", "node", "nodejs", "perl", "ruby", "env", "busybox":
-		return true
-	}
-	return false
-}
-
-// inlineCodeExecution identifies code-entry flags, not the effects of the
-// content. Unrecognized interpreter modes are still untrusted (mutating).
-func inlineCodeExecution(base string, args []string) bool {
-	isPython := base == "python" || base == "python3" || base == "pypy" || base == "pypy3" || strings.HasPrefix(base, "python3.")
-	for _, arg := range args {
-		switch {
-		case base == "sh" || base == "bash" || base == "dash" || base == "zsh" || base == "ksh":
-			if len(arg) > 1 && strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && strings.Contains(arg[1:], "c") {
-				return true
-			}
-		case isPython:
-			if arg == "-c" || strings.HasPrefix(arg, "-c") || arg == "-m" || strings.HasPrefix(arg, "-m") {
-				return true
-			}
-		case base == "node" || base == "nodejs" || base == "perl" || base == "ruby":
-			if arg == "-e" || strings.HasPrefix(arg, "-e") || arg == "--eval" || strings.HasPrefix(arg, "--eval=") {
-				return true
-			}
+	// A configured child root belongs to the service's own namespace.
+	for _, root := range p.AllowedWorkdirs {
+		root = filepath.Clean(root)
+		if strings.HasPrefix(root, "/tmp/") && (path == root || strings.HasPrefix(path, root+"/")) {
+			return nil
 		}
 	}
-	return false
+	err := failure.RejectedAs(failure.PolicyDenied, "HOST_TMP_NOT_VISIBLE", "policy.CheckHostTmp", "у MCPshka PrivateTmp, /tmp хоста не виден", nil)
+	err.NextSafeAction = failure.Action{Tool: "manual", Arguments: map[string]any{"instruction": "положи в /root/repos/<проект>/private (вне git)"}}
+	return err
 }
 
 func (p *Policy) CheckWorkdir(dir string) (string, error) {

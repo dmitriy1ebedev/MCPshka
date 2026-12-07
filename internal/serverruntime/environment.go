@@ -84,7 +84,7 @@ func NewFromEnvironment() (*jobs.Manager, *filesystem.Service, func(), error) {
 		return false, "heavy jobs share the server cgroup: Delegate=yes takes effect at the next mcpshka.service start"
 	}
 	files := filesystem.NewWithAudit(p, logger)
-	stopReaper := manager.StartReaper(10*time.Minute, 24*time.Hour)
+	stopReaper := manager.StartReaper(10*time.Minute, 0)
 	stopPruner := func() {}
 	if db := manager.Database(); db != nil {
 		stopPruner = idempotency.StartPruner(db, 10*time.Minute, func(n int, err error) {

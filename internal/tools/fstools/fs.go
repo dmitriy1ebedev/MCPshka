@@ -50,6 +50,9 @@ func Register(add func(tooldef.Def), d Deps) {
 		}
 		cursor := in.Cursor
 		if in.Line != 0 {
+			if err := d.Manager.Policy().CheckHostTmp(in.Path); err != nil {
+				return nil, filesystem.ReadResult{}, err
+			}
 			off, err := files.LineOffset(in.Path, in.Line)
 			if in.Line < 0 { // R5: Desktop Commander's negative offset — the last -line lines
 				off, err = files.TailLineOffset(in.Path, -in.Line)

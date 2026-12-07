@@ -224,6 +224,10 @@ func gcSafeDirectory(path string) bool {
 }
 
 func gcBoundedTreeBytes(path string, root os.FileInfo) (int64, error) {
+	return gcTreeBytes(path, root, maxArtifactGCBytes)
+}
+
+func gcTreeBytes(path string, root os.FileInfo, maxBytes int64) (int64, error) {
 	if !root.IsDir() || root.Mode()&os.ModeSymlink != 0 {
 		return 0, errors.New("unsafe gc target")
 	}
@@ -254,7 +258,7 @@ func gcBoundedTreeBytes(path string, root os.FileInfo) (int64, error) {
 				return errors.New("gc hardlink refused")
 			}
 			total += st.Size()
-			if total > maxArtifactGCBytes {
+			if maxBytes > 0 && total > maxBytes {
 				return errors.New("gc tree exceeds per-run budget")
 			}
 		}

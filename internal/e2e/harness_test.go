@@ -41,7 +41,13 @@ func newStand(t *testing.T) *stand {
 
 func newStandWithHandler(t *testing.T, handler func(*jobs.Manager) http.Handler, journal ...bool) *stand {
 	t.Helper()
+	return newStandWithPolicy(t, handler, &policy.Policy{}, journal...)
+}
+
+func newStandWithPolicy(t *testing.T, handler func(*jobs.Manager) http.Handler, p *policy.Policy, journal ...bool) *stand {
+	t.Helper()
 	base, work := t.TempDir(), t.TempDir()
+	p.AllowedWorkdirs = []string{work}
 	// The production layout: SQLite authority next to the jobs root (as
 	// /var/lib/mcpshka/{state.db,state.mode,jobs}); without it leases are
 	// file-only and refuse interactive holders.
@@ -59,7 +65,7 @@ func newStandWithHandler(t *testing.T, handler func(*jobs.Manager) http.Handler,
 			t.Fatal(err)
 		}
 	}
-	manager, err := jobs.NewWithAudit(filepath.Join(base, "jobs"), &policy.Policy{AllowedWorkdirs: []string{work}, DeniedCommands: map[string]struct{}{}}, log)
+	manager, err := jobs.NewWithAudit(filepath.Join(base, "jobs"), p, log)
 	if err != nil {
 		t.Fatal(err)
 	}

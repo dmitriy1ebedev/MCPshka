@@ -3,6 +3,7 @@ package tooldef
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -15,10 +16,29 @@ import (
 	"mcpshka/internal/toolcontract"
 )
 
-// CoreInput supplies the same retry key for the same intent across chats.
-func (d Def) CoreInput(ctx context.Context, input map[string]any, in any, git *gitops.Service) (any, error) {
+// CoreInput checks paths before probing and derives stable project retry keys.
+func (d Def) CoreInput(ctx context.Context, input map[string]any, in any, git *gitops.Service, manager *jobs.Manager) (any, error) {
 	switch d.Tool.Name {
-	case "fs_patch", "fs_write", "fs_move", "fs_mkdir", "project_test", "project_commit":
+	case "exec_start":
+		if exec, ok := in.(toolcontract.ExecStartInput); ok && manager != nil {
+			for _, path := range append([]string{exec.Command, exec.Workdir}, exec.Args...) {
+				if strings.HasPrefix(path, "-") {
+					_, path, _ = strings.Cut(path, "=")
+				}
+				if err := manager.Policy().CheckHostTmp(path); err != nil {
+					return nil, err
+				}
+			}
+		}
+	case "fs_write":
+		if manager != nil {
+			path, _ := input["path"].(string)
+			if err := manager.Policy().CheckHostTmp(path); err != nil {
+				return nil, err
+			}
+		}
+		fallthrough
+	case "fs_patch", "fs_move", "fs_mkdir", "project_test", "project_commit":
 		if key, _ := input["idempotency_key"].(string); key == "" {
 			delete(input, "idempotency_key")
 			domain := authn.ClientOwner(ctx) + "\x00" + d.Tool.Name

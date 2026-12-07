@@ -17,7 +17,7 @@ writer identity. Usage telemetry, when available, must distinguish per-turn
 token consumption from account-wide remaining quota and reset time; missing
 data is `unknown`, never `unlimited`.
 
-Proposed `codex_capacity_status` is read-only and bounded. It should return
+Proposed `codex_queue action=codex_capacity_status` is read-only and bounded. It should return
 `source`, `observed_at`, `session_id`, `turn_state`, `usage_tokens`
 (optional), `quota_remaining` (optional), `reset_at` (optional),
 `confidence` and `handoff_required`. It must never parse Codex auth tokens
@@ -36,7 +36,7 @@ Reclaim requires independent process/job/deploy reconciliation and a locally
 authorized, audited administrative transfer. If the owner resumes, it must
 reconcile the checkpoint before writing; stale execution IDs fail closed.
 
-MCPshka 0.1.87 integrates the independently authored read-only `codex_capacity_status` session-state probe. It deliberately reports account quota and reset time as null, and never infers handoff from unknown token counters. This reports session evidence only; it does not monitor authenticated account quota or authorize automatic takeover. The existing `codex_task_status`, `project_lease_status`,
+MCPshka 0.1.87 integrates the independently authored read-only `codex_queue action=codex_capacity_status` session-state probe. It deliberately reports account quota and reset time as null, and never infers handoff from unknown token counters. This reports session evidence only; it does not monitor authenticated account quota or authorize automatic takeover. The existing `codex_queue action=codex_task_status`, `project_lease_status`,
 `project_context` and workflow checkpoints provide partial evidence.
 
 ### Read-only handoff acceptance checklist (parallel worktree, 2026-10-09)

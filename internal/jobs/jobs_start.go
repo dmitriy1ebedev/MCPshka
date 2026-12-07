@@ -39,6 +39,11 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	m.mu.RUnlock()
 	matchedExternal := external != nil && external.Match(command, args, cwd)
 	if opts.RequireExternal && !matchedExternal {
+		if command == policy.SealedStageCommand {
+			err := failure.RejectedAs(failure.Disconnected, "PIPELINE_WORKER_UNAVAILABLE", "jobs.StartWithOptions", "external runtime did not admit the sealed stage", nil)
+			err.NextSafeAction = failure.Action{Tool: "project_profile", Arguments: map[string]any{"path": cwd}}
+			return Snapshot{}, err
+		}
 		return Snapshot{}, errors.New("sealed test profile not admitted by external runtime; nothing started; inspect project_profile and sealed argv limits, or use verified external CI")
 	}
 	decision, err := m.commandDecision(command, args, cwd, matchedExternal)
@@ -512,10 +517,9 @@ func (m *Manager) StartWithOptions(command string, args []string, workdir string
 	return initial, nil
 }
 
-// projectRunners are interpreters and build tools exec_start refuses as
-// privileged while the sealed project_test/project_build profile runs them
+// projectRunners are build tools with a sealed project_test/project_build route
 // (27.10: "node ... not allowed" read as a dead end).
-var projectRunners = map[string]bool{"node": true, "npm": true, "npx": true, "pnpm": true, "yarn": true, "python": true, "python3": true, "pytest": true, "go": true, "make": true, "cargo": true, "bash": true, "sh": true}
+var projectRunners = map[string]bool{"npm": true, "npx": true, "pnpm": true, "yarn": true, "pytest": true, "go": true, "make": true, "cargo": true}
 
 func withPolicyHint(err error, command string) error {
 	if !projectRunners[filepath.Base(command)] {

@@ -149,7 +149,7 @@ func Register(add func(tooldef.Def), requireAdmin func(context.Context, string) 
 		}
 		return nil, out, errors.New("action must be plan, apply or restore")
 	}))
-	add(tooldef.New(&mcp.Tool{Name: "ha_entity_update", Description: "Rename a Home Assistant entity or move it to an area without changing its entity_id (an empty value resets to the default); returns the previous values for rollback (call again with them) and verifies the registry. Requires the active Face ID session.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in HAEntityUpdateInput) (*mcp.CallToolResult, HAEntityUpdateResult, error) {
+	add(tooldef.New(&mcp.Tool{Name: "ha_entity_update", Description: "Rename a Home Assistant entity or move it to an area without changing its entity_id (an empty value resets to the default); returns the previous values for rollback (call again with them) and verifies the registry. remove=true deletes a stale (unavailable/orphaned) entity from the registry; a live one is refused. Requires the active Face ID session.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false}}, func(ctx context.Context, req *mcp.CallToolRequest, in HAEntityUpdateInput) (*mcp.CallToolResult, HAEntityUpdateResult, error) {
 		if err := requireAdmin(ctx, in.SessionID); err != nil {
 			return nil, HAEntityUpdateResult{}, err
 		}

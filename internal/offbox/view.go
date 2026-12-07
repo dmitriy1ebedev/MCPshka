@@ -30,6 +30,7 @@ func (v View) Get(id string) (jobs.Snapshot, error) {
 	if j.Fallback != "" && v.Local != nil {
 		s, err := v.Local.Get(j.Fallback)
 		if err == nil {
+			s.ID = id
 			q := heavyqueue.Status{}
 			if s.Queue != nil {
 				q = *s.Queue
@@ -38,6 +39,9 @@ func (v View) Get(id string) (jobs.Snapshot, error) {
 				q.Reason = j.Error
 			} else {
 				q.Reason = j.Error + "; " + q.Reason
+			}
+			if s.Error == "" {
+				s.Error = snapshot(j).Error
 			}
 			s.Queue = &q
 		}
@@ -52,11 +56,13 @@ func (v View) Read(id, stream string, cursor int64, limit int) (jobs.Output, err
 		return jobs.Output{}, jobs.ErrNotFound
 	}
 	if j.Fallback != "" && v.Local != nil {
-		return v.Local.Read(j.Fallback, stream, cursor, limit)
+		out, err := v.Local.Read(j.Fallback, stream, cursor, limit)
+		out.JobID = id
+		return out, err
 	}
 	text := j.Output
 	if stream == "stderr" {
-		text = j.Error
+		text = snapshot(j).Error
 	}
 	return jobs.ReadText(id, stream, text, cursor, limit, snapshot(j).State), nil
 }
@@ -69,12 +75,12 @@ func (v View) Cancel(id string) (jobs.Snapshot, error) {
 		return jobs.Snapshot{}, jobs.ErrNotFound
 	}
 	if j.Fallback != "" && v.Local != nil {
-		if c, ok := v.Local.(interface {
-			Cancel(string) (jobs.Snapshot, error)
-		}); ok {
-			return c.Cancel(j.Fallback)
+		if c, ok := v.Local.(jobs.ForeignCanceller); ok {
+			s, err := c.Cancel(j.Fallback)
+			s.ID = id
+			return s, err
 		}
-		return v.Local.Get(j.Fallback)
+		return v.Get(id)
 	}
 	return snapshot(j), nil
 }
@@ -85,9 +91,11 @@ func snapshot(j runnerhub.Job) jobs.Snapshot {
 		s.Workdir = j.Project
 	}
 	var woke []string
+	var refusal string
 	for _, w := range j.Wakes {
 		if w.Err != "" {
 			woke = append(woke, w.Site+" (refused)")
+			refusal = w.Site + ": " + w.Err
 		} else {
 			woke = append(woke, w.Site)
 		}
@@ -96,6 +104,7 @@ func snapshot(j runnerhub.Job) jobs.Snapshot {
 	switch j.State {
 	case runnerhub.Queued:
 		s.State, q.State, q.Reason = jobs.Queued, "QUEUED", "waiting for an off-box runner"
+		s.Error = refusal
 		if len(woke) > 0 {
 			q.Reason += "; woke " + strings.Join(woke, ", ")
 		}
@@ -114,8 +123,11 @@ func snapshot(j runnerhub.Job) jobs.Snapshot {
 		q.State, q.Reason = "DONE", "ran off-box on "+orDefault(j.Site, "runner "+j.Runner)
 	default: // NO_RUNNER: H96 fallback is starting or failed to start
 		s.State, q.State, q.Reason = jobs.Queued, "QUEUED", j.Error
-		if strings.Contains(j.Error, "fallback failed") {
-			s.State = jobs.Failed
+		if j.OffboxOnly || strings.Contains(j.Error, "fallback failed") {
+			s.State, q.State = jobs.Failed, "DONE"
+			if refusal != "" {
+				s.Error += "; " + refusal
+			}
 		}
 	}
 	s.Queue = q

@@ -23,7 +23,7 @@ func projectContext(ctx context.Context, m *jobs.Manager, in ProjectContextInput
 }
 
 func registerProjectContext(r *toolRegistry, m *jobs.Manager) {
-	addTool(r, &mcp.Tool{Name: "project_context", OutputSchema: tooldef.Schema[ProjectContext](nil, false), Description: "Read-only handoff with Git, writer lease, jobs, last step and next action. MCPshka projects and detail=true also report ROADMAP, claims, deployment and project capabilities.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectContextInput) (*mcp.CallToolResult, any, error) {
+	addTool(r, &mcp.Tool{Name: "project_context", OutputSchema: tooldef.Schema[ProjectContext](nil, false), Description: "Read-only handoff with Git HEAD, worktree, writer lease, jobs, recorded CI and next action. MCPshka projects and detail=true also report ROADMAP, claims, deployment and project capabilities.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}, func(ctx context.Context, req *mcp.CallToolRequest, in ProjectContextInput) (*mcp.CallToolResult, any, error) {
 		legacy := req != nil && req.ClientInfo() != nil && req.ClientInfo().Name == "Anthropic/ClaudeAI" && routeOf(ctx) == "direct"
 		in.Detail = in.Detail || legacy
 		out, err := projectContext(ctx, m, in)

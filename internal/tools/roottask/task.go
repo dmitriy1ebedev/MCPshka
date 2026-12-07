@@ -19,7 +19,7 @@ const haStagingFile = "/var/lib/chatops/ha-bridge/automations.yaml"
 
 // haStagingHint is the whole change path: the task replaces exactly
 // automations.yaml with the staged file; nothing else in /config.
-const haStagingHint = "NO_CHANGES: the staged file equals the live automations.yaml. Write the complete new automations.yaml (UTF-8, at most 10 KiB) to " + haStagingFile + " with fs_write or fs_patch, check it with ha_check_config, then call root_task_prepare again. Only automations.yaml can be replaced this way; configuration.yaml and other /config files have no task-scoped writer."
+const haStagingHint = "NO_CHANGES: the staged file equals the live automations.yaml. Write the complete new automations.yaml (UTF-8, at most 10 KiB) to " + haStagingFile + " with fs_write or fs_patch, check it with ha_check_config, then call admin action=root_task_prepare again. Only automations.yaml can be replaced this way; configuration.yaml and other /config files have no task-scoped writer."
 
 // The authenticated broker's JSON envelope is capped at 16 KiB. A 10 KiB
 // YAML staging file fits after base64 encoding and argument metadata.
@@ -166,7 +166,7 @@ func Register(add func(tooldef.Def), d Deps) {
 		}
 		out.TaskID = id
 		out.StagedSHA = stage
-		out.Instructions = "Review the Home Assistant automation replacement and pinned hashes, then call root_task_begin_passkey for the owner Face ID link. The broker applies the confirmed task automatically; observe root_task_status without another user command. Authorized task steps include rollback and close. Existing TOTP authorization remains available; never share its enrollment secret."
+		out.Instructions = "Review the Home Assistant automation replacement and pinned hashes, then call admin action=root_task_begin_passkey for the owner Face ID link. The broker applies the confirmed task automatically; observe admin action=root_task_status without another user command. Authorized task steps include rollback and close. Existing TOTP authorization remains available; never share its enrollment secret."
 		return nil, out, nil
 	}))
 	add(tooldef.New(&mcp.Tool{Name: "root_task_status", Description: "Read the current task-scoped root authorization state, expiration and pinned content hashes, without disclosing secrets.", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, req *mcp.CallToolRequest, in RootTaskInput) (*mcp.CallToolResult, RootTaskResult, error) {

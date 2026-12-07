@@ -57,6 +57,7 @@ func Validate(ctx context.Context, root *os.Root, commit string) error {
 		return err
 	}
 	done := validatedSet(root)
+	loadCache(root.Name(), done)
 	if _, ok := done.Load(commit); ok {
 		kind, _, _, err := Read(ctx, root, commit, MaxBytes)
 		if err != nil || kind != "commit" {
@@ -99,11 +100,14 @@ func Validate(ctx context.Context, root *os.Root, commit string) error {
 		}
 		todo = append(todo, links...)
 	}
+	var fresh []string
 	for oid, kind := range seen {
 		if kind == "commit" {
 			done.Store(oid, struct{}{})
+			fresh = append(fresh, oid)
 		}
 	}
+	saveCache(root.Name(), fresh)
 	return nil
 }
 

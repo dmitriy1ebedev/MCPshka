@@ -89,27 +89,14 @@ func (m *Manager) SetReapReferences(references func() (map[string]bool, error)) 
 	m.reapReferences = references
 }
 
-// reapReferencedJobs loads lease references once per pass, and only when a
-// candidate's workdir has vanished. A failed read yields nil: keep everything.
-func (m *Manager) reapReferencedJobs(ids []string) map[string]bool {
+func (m *Manager) reapReferencedJobs() (map[string]bool, error) {
 	m.mu.RLock()
 	references := m.reapReferences
-	vanished := false
-	for _, id := range ids {
-		if j, ok := m.jobs[id]; ok && workdirVanished(j.Workdir) {
-			vanished = true
-			break
-		}
-	}
 	m.mu.RUnlock()
-	if references == nil || !vanished {
-		return nil
+	if references == nil {
+		return nil, nil
 	}
-	refs, err := references()
-	if err != nil {
-		return nil
-	}
-	return refs
+	return references()
 }
 
 // A deleted worktree can no longer be resolved by the lease guard, which kept

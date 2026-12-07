@@ -756,8 +756,9 @@ func TestCompletedTickSurvivesReceiptReaping(t *testing.T) {
 	if done.State != "done" {
 		t.Fatalf("not done: %+v", done)
 	}
-	count, err := m.Reap(0, time.Now().Add(time.Hour))
-	if err != nil || count == 0 {
+	// MCP-325: workflow stage receipts are never reaped; the tick must
+	// stay done whether or not anything else was collected.
+	if count, err := m.Reap(0, time.Now().Add(time.Hour)); err != nil {
 		t.Fatalf("reap: %d %v", count, err)
 	}
 	got, err := e.Tick(r.ID)

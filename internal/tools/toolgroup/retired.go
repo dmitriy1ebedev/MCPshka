@@ -12,16 +12,17 @@ var Groups = map[string]struct {
 	Prefix      string
 	Description string
 }{
-	"admin":         {"approved_task_", "Prepare a pinned privileged operation, observe its status, or execute a legacy plan with the owner's Face ID. Select action prepare, status or execute and use its exact fields."},
+	"admin":         {"approved_task_", "Prepare or observe a privileged operation, or choose an action for approvals, maintenance, backups and root tasks. Each action keeps its own approval and scope requirements."},
 	"lease_recover": {"project_lease_admin_", "Review project lease ownership or recover an orphaned, stale, or legacy writer lease. Choose an action. Recovery plans, Face ID and writer fences apply to each action."},
-	"codex_queue":   {"codex_queue_", "Preview a pinned Codex task or read durable queue status and pending entries. These actions have no worker or admission effects."},
-	"cloud_task":    {"cloud_task_", "Read durable cloud dispatch or observation receipts. This tool uses the SQLite journal and does not contact a provider."},
-	"codex_intent":  {"codex_intent_", "Create, update, inspect, list or cancel a durable Codex draft. These actions do not dispatch a turn."},
+	"codex_queue":   {"codex_queue_", "Preview, submit, cancel or inspect Codex tasks, admission, capacity and the durable queue. Choose an action."},
+	"cloud_task":    {"cloud_task_", "Dispatch, poll or inspect durable cloud task receipts and observations. Choose an action."},
+	"codex_intent":  {"codex_intent_", "Manage durable Codex drafts or create, load, read and list local sessions. Choose an action."},
 }
 
 // Retired translates names still present in cached clients.
 var Retired = map[string]string{
-	"fs_read_many": "fs_read", "idempotency_status": "mutation_probe",
+	"release_apply_status": "ship",
+	"fs_read_many":         "fs_read", "idempotency_status": "mutation_probe",
 	"knowledge_read": "memory_recall", "project_detect": "project_context",
 	"storage_oauth_app_set": "storage_connect", "storage_auth_accept": "storage_connect", "storage_rename": "storage_move",
 	"codex_queue_plan_preview": "codex_queue", "codex_queue_status": "codex_queue", "codex_queue_pending": "codex_queue",
@@ -34,12 +35,59 @@ var Retired = map[string]string{
 	"project_lease_admin_stale_preview": "lease_recover", "project_lease_admin_stale_release": "lease_recover",
 	"project_lease_admin_recovery_preview": "lease_recover", "project_lease_admin_recovery_status": "lease_recover",
 	"project_lease_admin_force_reset": "lease_recover",
+	"admin_archive_execute":           "admin",
+	"admin_archive_prepare":           "admin",
+	"admin_archive_reconcile":         "admin",
+	"admin_archive_status":            "admin",
+	"admin_session_authorize_task":    "admin",
+	"admin_session_retire_deployment": "admin",
+	"approval_gate_status":            "admin",
+	"approval_request":                "admin",
+	"approval_status":                 "admin",
+	"backup_create":                   "admin",
+	"backup_plan":                     "admin",
+	"backup_restore_plan":             "admin",
+	"backup_status":                   "admin",
+	"backup_verify":                   "admin",
+	"executor_admin_stale_reconcile":  "admin",
+	"executor_fence":                  "admin",
+	"executor_fence_status":           "admin",
+	"mutation_approval_request":       "admin",
+	"root_task_authorize":             "admin",
+	"root_task_begin_passkey":         "admin",
+	"root_task_prepare":               "admin",
+	"root_task_status":                "admin",
+	"systemd_recovery_status":         "admin",
+	"project_create":                  "admin",
+	"state_backup":                    "admin",
+	"state_restore_verify":            "admin",
+	"integration_approval_status":     "admin",
+	"control_plane_https_probe":       "admin",
+	"autonomy_baseline_save":          "admin",
+	"artifact_upload_cancel":          "admin",
+	"codex_admission_preview":         "codex_queue",
+	"codex_capacity_status":           "codex_queue",
+	"codex_route_preview":             "codex_queue",
+	"codex_task_cancel":               "codex_queue",
+	"codex_task_status":               "codex_queue",
+	"codex_task_submit":               "codex_queue",
+	"codex_session_create":            "codex_intent",
+	"codex_session_creation_status":   "codex_intent",
+	"codex_session_load":              "codex_intent",
+	"codex_session_read":              "codex_intent",
+	"codex_sessions_list":             "codex_intent",
+	"cloud_agent_poll":                "cloud_task",
+	"cloud_agent_task":                "cloud_task",
+	"cloud_fanin":                     "cloud_task",
+	"codex_cloud_observe":             "cloud_task",
 }
 
 func RetiredError(name string) error {
 	if replacement := Retired[name]; replacement != "" {
 		if prefix := Groups[replacement].Prefix; prefix != "" {
 			replacement += " action=" + strings.TrimPrefix(name, prefix)
+		} else if name == "release_apply_status" {
+			replacement += " action=status"
 		}
 		return fmt.Errorf("%s удалён, используйте %s", name, replacement)
 	}

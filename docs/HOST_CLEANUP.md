@@ -16,9 +16,8 @@ mtime плюс все gates, связанные с фактическими SHA 
 и каталоги с `.lock` сохраняются. Обе блокировки выпуска удерживаются при уборке;
 новые права sandbox не требуются.
 
-Версионные файлы bin создают `internal/releaseprep/worker.go` (`release_local`),
-`packaging/native/release-artifact.py` и root staging в
-`internal/rootbroker/release_apply.go`. Текущий Makefile их не создаёт.
+Версионные файлы bin создают `release_local`, Go-обработчик `mcpshka release-artifact`
+и root staging в `internal/rootbroker/release_apply.go`. Текущий Makefile их не создаёт.
 Сохраняются последние 3 завершённые версии плюс прод, откат и pending builds.
 Устаревшие candidate, receipt, release-plan, manifest, deploy-request и
 coordinated-release удаляются только по доказательству завершения. Сначала

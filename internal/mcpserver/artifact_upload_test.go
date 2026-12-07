@@ -81,7 +81,11 @@ func uploadClient(t *testing.T, m *jobs.Manager, owner, role string) *mcp.Client
 }
 func callUpload(t *testing.T, c *mcp.ClientSession, name string, args any) artifacts.Upload {
 	t.Helper()
-	res, e := c.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+	params := &mcp.CallToolParams{Name: name, Arguments: args}
+	if name == "artifact_upload_cancel" {
+		params = groupCall(t, "admin", name, args)
+	}
+	res, e := c.CallTool(context.Background(), params)
 	if e != nil || res.IsError {
 		t.Fatalf("%s: %+v %v", name, res, e)
 	}

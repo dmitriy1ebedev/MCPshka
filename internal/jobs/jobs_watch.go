@@ -10,6 +10,7 @@ import (
 
 	"mcpshka/internal/audit"
 	"mcpshka/internal/budget"
+	"mcpshka/internal/repopath"
 )
 
 // Budget is the flexible budget a start of this command would get; callers
@@ -125,6 +126,20 @@ func (m *Manager) successDurations(command string, args []string, workdir string
 			continue
 		}
 		runs = append(runs, run{j.FinishedAt, j.FinishedAt.Sub(j.StartedAt)})
+	}
+	if len(runs) == 0 {
+		// A fresh worktree has no history of its own, and an unknown P95
+		// made every few-package run "light" and local: mcpserver (6 min)
+		// stayed on H96 instead of going off-box (06.12). A finished run of
+		// the same command in the same repository that covered all these
+		// arguments bounds it from above.
+		repo := sameRepository(workdir)
+		for _, j := range m.jobs {
+			if j.State != Done || j.FinishedAt.IsZero() || j.StartedAt.IsZero() || j.Command != command || sameRepository(j.Workdir) != repo || !covers(j.Args, args) {
+				continue
+			}
+			runs = append(runs, run{j.FinishedAt, j.FinishedAt.Sub(j.StartedAt)})
+		}
 	}
 	sort.Slice(runs, func(a, b int) bool { return runs[a].at.Before(runs[b].at) })
 	out := make([]time.Duration, 0, len(runs))
@@ -252,4 +267,27 @@ func (m *Manager) wait(j *Job, stdout, stderr *os.File) {
 			"output_dropped_bytes": s.OutputDroppedBytes,
 		},
 	})
+}
+
+// sameRepository maps a managed worktree to its repository so history is
+// shared between /root/repos/<repo> and /root/repos/wt/<repo>-*.
+func sameRepository(dir string) string {
+	if repo := repopath.Worktree(dir); repo != "" {
+		return repo
+	}
+	return dir
+}
+
+// covers: every argument of want appears in have (a superset run).
+func covers(have, want []string) bool {
+	set := make(map[string]bool, len(have))
+	for _, a := range have {
+		set[a] = true
+	}
+	for _, a := range want {
+		if !set[a] {
+			return false
+		}
+	}
+	return true
 }

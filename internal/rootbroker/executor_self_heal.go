@@ -8,14 +8,13 @@ import (
 	"sync"
 	"time"
 
+	"mcpshka/internal/brokerwire"
 	"mcpshka/internal/executor"
 	"mcpshka/internal/projectlease"
 	"mcpshka/internal/selfheal"
 	"mcpshka/internal/transientheal"
 )
 
-// Automatic reconciliation uses the same abandoned-permit proof and CAS as an
-// owner-authorized recovery.
 const (
 	selfHealStalePermits      = "self-heal-stale-permits"
 	selfHealStalePermitsEvery = 10 * time.Minute
@@ -62,12 +61,12 @@ func runExecutorSelfHeal(ctx context.Context, args []string) ([]byte, error) {
 	stderr := &limitedBuffer{limit: 4096}
 	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("executor self-heal worker outcome UNKNOWN; the next pass rechecks every proof (unit %s): %w: %s", unit, err, stderr.Bytes())
+		return nil, fmt.Errorf("executor self-heal could not read proof receipts from unit %s: %w: %s", unit, err, stderr.Bytes())
 	}
 	if out.truncated || !json.Valid(out.Bytes()) {
-		return nil, errors.New("invalid executor self-heal worker result: UNKNOWN")
+		return nil, fmt.Errorf("executor self-heal proof receipts missing or invalid from unit %s", unit)
 	}
-	return out.Bytes(), nil
+	return brokerwire.DecodeRecoveryResponse(out.Bytes())
 }
 
 // selfHealStalePermitsWorker runs inside the fixed root worker unit.
@@ -76,7 +75,7 @@ func selfHealStalePermitsWorker() (SelfHealStalePermitsResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), selfHealWorkerBudget)
 	defer cancel()
 	cfg, _ := LoadConfig("")
-	out, err := selfheal.ReconcileLeaseAndPermits(ctx, projectlease.AutoReleaseDefault, executor.PreviewStalePermitsAuthority)
+	out := selfheal.ReconcileLeaseAndPermits(ctx, projectlease.AutoReleaseDefault, executor.PreviewStalePermitsAuthority)
 	out.ResetFailed = transientheal.ResetFailed(ctx, cfg.DockerRestart)
-	return out, err
+	return out, nil
 }

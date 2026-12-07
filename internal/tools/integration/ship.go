@@ -18,6 +18,8 @@ import (
 	"mcpshka/internal/cardlane/candidate"
 	"mcpshka/internal/diffreview"
 	"mcpshka/internal/distributedci"
+	"mcpshka/internal/executor"
+	"mcpshka/internal/failure"
 	"mcpshka/internal/integrationqueue"
 	"mcpshka/internal/shipci"
 	"mcpshka/internal/unitbus"
@@ -390,7 +392,28 @@ func Step(ctx context.Context, env Env, in IntegrationShipInput, call Call) (Int
 	}
 
 	// 4. Integration worker, then root reconciliation once its unit stopped.
-	launch, err := call(ctx, "integration_worker_launch", with("action", "launch"))
+	launchArgs := with("action", "launch")
+	launch, err := call(ctx, "integration_worker_launch", launchArgs)
+	if conflict := failure.Details(err); conflict != nil && conflict.Code == executor.IntegrationClaimConflict && conflict.NoEffect && conflict.NextSafeAction.Tool == "integration_recover" {
+		old := conflict.NextSafeAction.Arguments
+		approval, _ := old["approval_id"].(string)
+		permit, _ := old["permit_id"].(string)
+		workdir, _ := old["workdir"].(string)
+		if approval == in.ApprovalID || !integrationApprovalDigest.MatchString(approval) || !executorCanaryID.MatchString(permit) || !filepath.IsAbs(workdir) {
+			return out, err
+		}
+		recovered, recoveryErr := call(ctx, "integration_recover", map[string]any{
+			"approval_id": approval, "permit_id": permit, "workdir": workdir,
+			"idempotency_key": key("recover-previous:" + approval + ":" + bucket),
+		})
+		if recoveryErr != nil {
+			return out, failure.NewHold(failure.FencedUnknown, "SHIP_PREVIOUS_CLAIM_UNRESOLVED", "integration.ship", "could not reconcile the previous approval "+approval, recoveryErr)
+		}
+		if Str(recovered, "state") != "RELEASED" {
+			return again("WORKER_RECONCILING", "waiting for previous approval "+approval+" to release its claim")
+		}
+		launch, err = call(ctx, "integration_worker_launch", launchArgs)
+	}
 	if err != nil {
 		return out, err
 	}

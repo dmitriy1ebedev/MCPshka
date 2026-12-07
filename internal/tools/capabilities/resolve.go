@@ -39,8 +39,7 @@ type Deps struct {
 var Aliases = map[string]string{
 	"lane": "lane router wifi devices engines dns лэйн роутер устройства сеть вайфай",
 
-	"executor_admin_stale_preview":   "executor stale orphan abandoned permit preview старые брошенные permit предпросмотр",
-	"executor_admin_stale_reconcile": "executor stale orphan abandoned permit reconcile закрыть брошенные permit сверка",
+	"executor_admin_stale_preview": "executor stale orphan abandoned permit preview старые брошенные permit предпросмотр",
 
 	"self_heal_status":       "self healing repair status самолечение самовосстановление контейнеров история ремонтов лимиты",
 	"fs_find":                "find files search files найти файл поиск файлов",
@@ -52,7 +51,6 @@ var Aliases = map[string]string{
 	"mcpshka_guide":          "guide help справка правила инструкция как работать индекс инструментов",
 	"providers_status":       "providers sites ci площадки квоты github gitverse moshub gigaide vps",
 	"tool_usage":             "tool usage telemetry calls latency p95 статистика вызовов инструментов задержки",
-	"integration_ship":       "ship integration conveyor test then publish main влить в main конвейер вливания по шагам",
 	"plugin_tools":           "plugins external mcp servers connected other plugin context7 docs плагины внешние серверы подключённые найти инструмент другого плагина без @",
 	"plugin_call":            "call plugin tool external mcp server вызвать инструмент плагина внешнего сервера",
 	"plugin_sync":            "sync plugins apps connectors chatgpt claude синхронизируй плагины приложения коннекторы",
@@ -65,14 +63,14 @@ var Aliases = map[string]string{
 	"mission_status":         "mission progress phase heartbeat blockers independent work status наблюдаемость блокировок прогресс миссии",
 	"agent_task":             "delegate agent codex claude поручить задачу другому агенту",
 	"agent_task_cancel":      "cancel stop agent task отменить остановить задачу агента",
-	"cloud_agent_task":       "launch cloud codex immutable snapshot задача облачного агента",
-	"cloud_agent_poll":       "poll cloud task provider status опрос облачного агента",
+	"admin":                  "backup state executor stale orphan abandoned permit reconcile",
+	"cloud_task":             "launch cloud codex immutable snapshot задача облачного агента poll cloud task provider status опрос облачного агента",
 	"project_repo_preview":   "create move adopt project repository /root/repos chown root-owned создать перенести проект в repos отдать права",
 	"project_repo_adopt":     "create move adopt project repository /root/repos chown root-owned создать перенести проект в repos отдать права",
 	"diag_release_apply":     "install update DIAG release diag diagd обновить установить диаг",
 	"diag_release_status":    "DIAG release install status статус установки диаг",
 	"release_apply":          "install release apply upgrade deploy production autorelease queue установить релиз выкатить в прод обновить mcpshka выпусти сам автовыпуск",
-	"release_apply_status":   "release apply install status установлен ли релиз статус установки",
+	"ship":                   "release apply install status установлен ли релиз статус установки integration ship to main integration conveyor test then publish main влить в main конвейер вливания по шагам",
 	"project_git_unlock":     "git index.lock stale unlock снять блокировку git",
 	"roadmap_run":            "night run autonomous roadmap ночной режим развивай проект до конца",
 	"roadmap_run_status":     "night run report journal утренний отчёт ночной прогон",
@@ -119,72 +117,80 @@ func Resolve(ctx context.Context, d Deps, in ToolResolveInput) (ToolResolveResul
 		out.Code, out.Instructions = "CLIENT_SCHEMA_STALE", Instructions
 		return out, nil
 	}
-	if t, ok := view.Catalog[goal]; ok {
-		if denied := d.Denial(ctx, t); denied != nil {
-			out.Code, out.Denied = "CAPABILITY_DENIED", []CapabilityDenied{*denied}
-			out.Instructions = denied.NextSafeAction
+	const (
+		exactMatch     = 10000
+		substringMatch = 8000
+		aliasMatch     = 7000
+	)
+	words := Words(goal)
+	exact := goal
+	if view.Catalog[exact] == nil {
+		if HostEnrollmentGoal(goal) {
+			out.Code = "CAPABILITY_MISSING"
+			out.Instructions = "Host enrollment is not implemented by a reviewed MCPshka workflow. Record the missing capability with tool_forge action=request; keep the host unchanged."
 			return out, nil
 		}
-	} else if HostEnrollmentGoal(goal) {
-		out.Code = "CAPABILITY_MISSING"
-		out.Instructions = "Host enrollment is not implemented by a reviewed MCPshka workflow. Record the missing capability with tool_forge action=request; keep the host unchanged."
-		return out, nil
+		for _, word := range words {
+			if strings.Contains(word, "_") && view.Catalog[word] != nil {
+				exact = word
+				break
+			}
+		}
 	}
 	type match struct {
 		name  string
 		score int
 	}
 	var matches []match
-	preferred, routeInstructions := WorkflowRouteForGoal(goal)
-	// An exact registered tool name must beat semantic intent routing. Otherwise
-	// `lease_recover` could silently resolve to stale_preview.
-	if _, exactName := view.Catalog[goal]; exactName {
-		preferred = nil
-		routeInstructions = ""
-	}
-	for i, name := range preferred {
-		t, exists := view.Catalog[name]
-		if exists && d.Available(ctx, t) {
-			matches = append(matches, match{name: name, score: 900 - i})
+	var preferred []string
+	var routeInstructions string
+	if t := view.Catalog[exact]; t != nil {
+		if denied := d.Denial(ctx, t); denied != nil {
+			out.Code, out.Denied = "CAPABILITY_DENIED", []CapabilityDenied{*denied}
+			out.Instructions = denied.NextSafeAction
+			return out, nil
 		}
-	}
-	if len(preferred) > 0 && len(matches) == 0 {
-		out.Code = "CAPABILITY_MISSING"
-		out.Instructions = "The reviewed workflow exists, but its tools are not available to this caller. Inspect capability permissions and prerequisites; do not replace this operation with an unrelated tool. " + routeInstructions
-		return out, nil
-	}
-	// 26.11 audit: guessed names (git_push, issue_search, project_issue_create)
-	// were one token and matched nothing; their parts find the real tool.
-	// R5 (audit 03.12): "project_worktree create branch" and "agent_task start
-	// codex task" named a real tool and still got CAPABILITY_MISSING — the
-	// extra words failed coversParts. A registered name inside the goal wins.
-	if len(matches) == 0 {
-		for _, tok := range strings.FieldsFunc(goal, func(r rune) bool { return !(unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_') }) {
-			if t, ok := view.Catalog[tok]; ok && strings.Contains(tok, "_") && d.Available(ctx, t) {
-				matches = []match{{tok, 10000}}
-				break
+		matches = append(matches, match{exact, exactMatch})
+	} else {
+		preferred, routeInstructions = WorkflowRouteForGoal(goal)
+		for i, name := range preferred {
+			if t := view.Catalog[name]; t != nil && d.Available(ctx, t) {
+				matches = append(matches, match{name, 900 - i})
 			}
 		}
+		if len(preferred) > 0 && len(matches) == 0 {
+			out.Code = "CAPABILITY_MISSING"
+			out.Instructions = "The reviewed workflow exists, but its tools are not available to this caller. Inspect capability permissions and prerequisites; do not replace this operation with an unrelated tool. " + routeInstructions
+			return out, nil
+		}
 	}
-	goalWords := splitGuessedNames(Words(goal))
-	guessed := len(goalWords) > len(Words(goal))
 	if len(matches) == 0 {
+		nameHint := strings.Join(words, "_")
+		phrase := " " + strings.Join(words, " ") + " "
+		goalWords := splitGuessedNames(words)
+		guessed := len(goalWords) > len(words)
 		for _, name := range view.Names {
 			t := view.Catalog[name]
 			if !d.Available(ctx, t) {
 				continue
 			}
-			score := 0
-			if goal == name {
-				matches = []match{{name, 10000}}
-				break
-			}
-			own := Words(name + " " + strings.ReplaceAll(name, "_", " ") + " " + t.Description + " " + Aliases[name] + " " + AliasesRU[name])
-			score = Score(goalWords, own, Words(d.CategoryAliases(name)))
-			// The parts must be in the tool's name or aliases: a description
-			// mentioning "dispatch" does not make cloud_agent_observe cloud_dispatch.
-			if guessed && !coversParts(goalWords, Words(strings.ReplaceAll(name, "_", " ")+" "+Aliases[name]+" "+AliasesRU[name])) {
-				score = 0
+			aliases := Aliases[name] + " " + AliasesRU[name]
+			var score int
+			switch {
+			case len(nameHint) >= 3 && strings.Contains(name, nameHint):
+				score = substringMatch
+				if strings.Contains("_"+name, "_"+nameHint) {
+					score++
+				}
+			case len(nameHint) >= 3 && strings.Contains(" "+strings.Join(Words(aliases), " ")+" ", phrase):
+				score = aliasMatch
+			default:
+				parts := strings.ReplaceAll(name, "_", " ")
+				// A description mentioning "dispatch" does not make cloud_agent_observe cloud_dispatch.
+				if guessed && !coversParts(goalWords, Words(parts+" "+aliases)) {
+					continue
+				}
+				score = Score(goalWords, Words(name+" "+parts+" "+t.Description+" "+aliases), Words(d.CategoryAliases(name)))
 			}
 			if score > 0 {
 				matches = append(matches, match{name, score})
@@ -202,8 +208,13 @@ func Resolve(ctx context.Context, d Deps, in ToolResolveInput) (ToolResolveResul
 		t := d.ForScope(ctx, view.Catalog[m.name])
 		rd := d.Readiness(t.Name)
 		c := CapabilityCandidate{Name: t.Name, Description: t.Description, InputSchema: t.InputSchema, OutputSchema: t.OutputSchema, Confidence: "lexical", Why: "Matched registered name, description or RU/EN alias; recommendation only.", Effect: "read_only", RequiredPermission: t.Name, PermissionGranted: true, ServerCapability: "registered", ClientExposed: "unknown", ProviderAuthenticated: "unknown", BackendHealthy: rd.BackendHealthy, Ready: rd.State, Constraints: "Native MCPshka entrypoint. Readiness is from existing evidence (" + readinessHint(rd) + "); client exposure is not probed. Original argument, policy, lease, approval and deployment gates still apply."}
-		if m.score == 10000 {
+		switch {
+		case m.score == exactMatch:
 			c.Confidence = "exact_name"
+		case m.score >= substringMatch:
+			c.Confidence = "name_substring"
+		case m.score == aliasMatch:
+			c.Confidence = "alias"
 		}
 		if t.Annotations == nil || !t.Annotations.ReadOnlyHint {
 			c.Effect = "gated_mutation"

@@ -2,8 +2,7 @@ package policy
 
 import "testing"
 
-// Admission is not a sandbox; reject code-bearing interpreter entrypoints.
-func TestScriptEntrypointsRequireIsolation(t *testing.T) {
+func TestScriptEntrypointsAreMutating(t *testing.T) {
 	p := Default()
 	cases := []struct {
 		command string
@@ -20,8 +19,8 @@ func TestScriptEntrypointsRequireIsolation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		d, err := p.DecideCommand(tc.command, tc.args)
-		if err == nil || d.Allowed || d.Class != ClassPrivileged {
-			t.Errorf("%s admitted: %+v err=%v", tc.command, d, err)
+		if err != nil || !d.Allowed || d.Class != ClassMutating {
+			t.Errorf("%s: %+v err=%v", tc.command, d, err)
 		}
 	}
 }

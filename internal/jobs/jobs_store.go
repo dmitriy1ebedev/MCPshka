@@ -19,23 +19,41 @@ func (m *Manager) Reap(retention time.Duration, now time.Time) (int, error) {
 	if retention < 0 {
 		return 0, errors.New("retention must be >= 0")
 	}
+	return m.reap(retention, now, 0)
+}
+
+func (m *Manager) reap(retention time.Duration, now time.Time, byteLimit int64) (int, error) {
 	cutoff := now.Add(-retention)
 	var doomed []string
 
 	m.mu.RLock()
 	for id, j := range m.jobs {
-		if isTerminal(j.State) && j.Error != "mcpshka restarted while job was active" && !j.FinishedAt.IsZero() && !j.FinishedAt.After(cutoff) {
+		if isTerminal(j.State) && j.Error != "mcpshka restarted while job was active" && !j.FinishedAt.IsZero() && !j.FinishedAt.After(now) && (byteLimit > 0 || !j.FinishedAt.After(cutoff)) {
 			doomed = append(doomed, id)
 		}
 	}
 	m.mu.RUnlock()
 
-	referenced := m.reapReferencedJobs(doomed)
+	referenced, err := m.reapReferencedJobs()
+	if err != nil {
+		if byteLimit == 0 {
+			return 0, nil
+		}
+		return 0, err
+	}
+	var scanErr error
+	var measured map[string]os.FileInfo
+	if byteLimit > 0 {
+		if referenced == nil {
+			return 0, errors.New("job reference authority not configured")
+		}
+		doomed, measured, scanErr = m.retentionPlan(doomed, referenced, cutoff, byteLimit)
+	}
 	removed := 0
 	for _, id := range doomed {
 		m.mu.Lock()
 		j, ok := m.jobs[id]
-		if !ok || !isTerminal(j.State) || (j.External != nil && !j.ResourcesReleased) {
+		if !ok || referenced[id] || strings.HasPrefix(id, "workflow-") || !isTerminal(j.State) || (j.External != nil && !j.ResourcesReleased) {
 			m.mu.Unlock()
 			continue
 		}
@@ -54,6 +72,13 @@ func (m *Manager) Reap(retention time.Duration, now time.Time) (int, error) {
 		if j.PID > 0 || j.ScopeUnit != "" {
 			gone, err := unknownGroupGone(j)
 			if err != nil || !gone {
+				m.mu.Unlock()
+				continue
+			}
+		}
+		if byteLimit > 0 {
+			current, err := os.Lstat(filepath.Join(m.root, id))
+			if err != nil || !os.SameFile(measured[id], current) || !measured[id].ModTime().Equal(current.ModTime()) {
 				m.mu.Unlock()
 				continue
 			}
@@ -92,7 +117,7 @@ func (m *Manager) Reap(retention time.Duration, now time.Time) (int, error) {
 		removed++
 		m.log(audit.Event{Type: "job_reaped", JobID: id, Result: "removed"})
 	}
-	return removed, nil
+	return removed, scanErr
 }
 
 func (m *Manager) StartReaper(interval, retention time.Duration) func() {
@@ -100,7 +125,7 @@ func (m *Manager) StartReaper(interval, retention time.Duration) func() {
 		interval = 10 * time.Minute
 	}
 	if retention <= 0 {
-		retention = 24 * time.Hour
+		retention = 96 * time.Hour
 	}
 	stop := make(chan struct{})
 	done := make(chan struct{})
@@ -114,9 +139,9 @@ func (m *Manager) StartReaper(interval, retention time.Duration) func() {
 			select {
 			case now := <-ticker.C:
 				m.ReconcileUnknown(16)
-				// MCP-170: reap disposable compiler scratch only. Never erase
-				// authoritative job metadata, stdout/stderr or recovery receipts
-				// in a periodic maintenance sweep. Retention is 72/96 hours (owner decision 23.11, MCP-274).
+				if _, err := m.reap(retention, now, 500_000_000); err != nil {
+					m.log(audit.Event{Type: "job_retention", Result: err.Error()})
+				}
 				_, _ = m.ArtifactGC(now, true, "")
 				_ = m.maintainGoCache(context.Background())
 			case <-stop:

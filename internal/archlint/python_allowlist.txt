@@ -18,7 +18,6 @@ packaging/native/cloud-results.py
 packaging/native/coordinated-upgrade.py
 packaging/native/migrate-auth-registry.py
 packaging/native/oob.py
-packaging/native/release-artifact.py
 packaging/native/release-gate.py
 packaging/native/release-probe.py
 packaging/native/rescue.py
@@ -32,7 +31,6 @@ packaging/native/test_install_broker.py
 packaging/native/test_migrate_auth_registry.py
 packaging/native/test_passkey_portal.py
 packaging/native/test-plan.py
-packaging/native/test_release_artifact.py
 packaging/native/test_release_gate.py
 packaging/native/test_release_probe.py
 packaging/native/test_rootledger_reap_helper.py

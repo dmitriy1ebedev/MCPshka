@@ -31,7 +31,7 @@ func taskStatus(call caller, args object) (object, error) {
 	}
 	data := list(page["data"])
 	out := object{"session": summary(thread), "state": "unknown", "queued": nil, "queue_count": len(data),
-		"queue_next_cursor": page["nextCursor"], "result_tool": "codex_session_read", "trust": "UNTRUSTED",
+		"queue_next_cursor": page["nextCursor"], "result_tool": "codex_intent", "result_action": "codex_session_read", "trust": "UNTRUSTED",
 		"request_id": args["request_id"], "observation_scope": "submission and linked turns; not workflow DONE or writer authorization"}
 	if queue != "" || request != "" {
 		for _, entry := range data {

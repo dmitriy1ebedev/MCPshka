@@ -69,6 +69,13 @@ func TestHasFewTestPackages(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	// Large tests without history are not light (mcpserver, 06.12).
+	if err := os.MkdirAll(filepath.Join(root, "heavy"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "heavy", "big_test.go"), make([]byte, heavyTestBytes+1), 0600); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		packages []string
 		want     bool
@@ -76,6 +83,7 @@ func TestHasFewTestPackages(t *testing.T) {
 		{[]string{".", "./a"}, true},
 		{[]string{"./a/..."}, true},
 		{[]string{"./..."}, false},
+		{[]string{"./heavy"}, false},
 	} {
 		plan := TestPlan{Root: root, Args: append([]string{"test", "-timeout=0", "-p", "1", "-run", "TestFixture"}, tc.packages...)}
 		if got := HasFewTestPackages(plan); got != tc.want {

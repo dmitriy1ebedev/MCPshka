@@ -32,6 +32,7 @@ func newStaleSnapshotClient(t *testing.T) staleSnapshotClient {
 	dir := t.TempDir()
 	p := policy.Default()
 	p.AllowedWorkdirs = []string{dir}
+	p.DeniedCommands["bash"] = struct{}{} // C-8: a denylisted command is the refusal under test
 	manager, err := jobs.New(t.TempDir(), p)
 	if err != nil {
 		t.Fatal(err)

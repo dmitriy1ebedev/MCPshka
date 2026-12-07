@@ -57,8 +57,11 @@ func TestHTTPCatalogDefaultFullAndGateway(t *testing.T) {
 	compact := list("")
 	full := list("?tools=all")
 	gateway := list("?tools=core")
-	if len(compact) != 40 || len(full) <= 250 || len(gateway) != len(coreTools) {
+	if len(compact) != len(listedTools) || len(full) <= 250 || len(gateway) != len(coreTools) {
 		t.Fatalf("compact=%d full=%d gateway=%d", len(compact), len(full), len(gateway))
+	}
+	if !compact["host_capabilities"] || compact["tool_usage"] {
+		t.Fatalf("unexpected default catalog host_capabilities=%v tool_usage=%v", compact["host_capabilities"], compact["tool_usage"])
 	}
 	for _, n := range []string{"pdf_read", "pdf_write", "tool_usage", "proc_start"} {
 		if !full[n] {

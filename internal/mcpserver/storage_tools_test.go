@@ -44,7 +44,7 @@ func TestStorageSurfaceAndKnowledgeRevisionTools(t *testing.T) {
 	for _, tool := range listed.Tools {
 		names[tool.Name] = true
 	}
-	for _, name := range []string{"storage_providers", "storage_auth_status", "storage_list", "storage_stat", "storage_mkdir", "storage_upload", "storage_download", "storage_move", "storage_trash", "storage_transfer_status", "backup_plan", "backup_create", "backup_status", "backup_verify", "backup_restore_plan", "knowledge_local_read", "knowledge_import_chat"} {
+	for _, name := range []string{"storage_providers", "storage_auth_status", "storage_list", "storage_stat", "storage_mkdir", "storage_upload", "storage_download", "storage_move", "storage_trash", "storage_transfer_status", "admin", "knowledge_local_read", "knowledge_import_chat"} {
 		if !names[name] && !hiddenTool(name) { // 0.14.0: hidden ones answer by name below
 			t.Fatalf("missing tool %s", name)
 		}

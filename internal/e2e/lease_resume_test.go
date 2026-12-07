@@ -15,6 +15,7 @@ import (
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/mcpserver"
 	"mcpshka/internal/projectlease"
+	"mcpshka/internal/rootbroker"
 	"mcpshka/internal/tools/adminops"
 )
 
@@ -40,11 +41,20 @@ func TestLeaseResumeWithOriginalBearer(t *testing.T) {
 	}
 	var activeA atomic.Bool
 	activeA.Store(true)
-	readSession := func(_ context.Context, session, owner string) (string, error) {
-		if (session == sessionA && owner == ownerA && activeA.Load()) || (session == sessionB && owner == ownerB) {
-			return "active", nil
+	readSession := func(_ context.Context, session, owner string) (rootbroker.AdminSessionView, error) {
+		var view rootbroker.AdminSessionView
+		switch {
+		case (session == "" || session == sessionA) && owner == ownerA:
+			view.ID, view.Owner, view.State = sessionA, ownerA, "expired"
+			if activeA.Load() {
+				view.State = "active"
+			}
+		case session == sessionB && owner == ownerB:
+			view.ID, view.Owner, view.State = sessionB, ownerB, "active"
+		default:
+			view.State = "not_found"
 		}
-		return "inactive", nil
+		return view, nil
 	}
 	s := newStandWithHandler(t, func(m *jobs.Manager) http.Handler {
 		next := mcpserver.HTTPHandler(m, authenticator)
@@ -84,7 +94,7 @@ func TestLeaseResumeWithOriginalBearer(t *testing.T) {
 	if _, e := call(t, a, "project_lease_resume", args, nil); !strings.Contains(e, "LEASE_ADMIN_SESSION_REQUIRED") {
 		t.Fatalf("original bearer with the other client's session: %s", e)
 	}
-	args["admin_session_id"] = sessionA
+	delete(args, "admin_session_id")
 	var next projectlease.AcquireResult
 	if _, e := call(t, a, "project_lease_resume", args, &next); e != "" {
 		t.Fatalf("resume in new MCP session: %s", e)

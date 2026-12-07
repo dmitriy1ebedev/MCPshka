@@ -935,8 +935,8 @@ func TestProjectActivityReadOnlyNeverReconciles(t *testing.T) {
 }
 
 func TestPolicyHintPointsProjectRunnersToProjectTest(t *testing.T) {
-	base := errors.New(`command "node" class privileged is not allowed by policy`)
-	if err := withPolicyHint(base, "/usr/bin/node"); !errors.Is(err, base) || !strings.Contains(err.Error(), "project_test") {
+	base := errors.New(`command "npm" class privileged is not allowed by policy`)
+	if err := withPolicyHint(base, "/usr/bin/npm"); !errors.Is(err, base) || !strings.Contains(err.Error(), "project_test") {
 		t.Fatalf("%v", err)
 	}
 	if err := withPolicyHint(base, "rm"); err != base {

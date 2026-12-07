@@ -131,12 +131,19 @@ func (c *Client) extraForge(ctx context.Context, mode, repo, commit string, git 
 		if mode == "publish" && old != "" {
 			return hold("snapshot_ref_moved")
 		}
+		args := []string{"push", "--no-verify"}
 		if old != "" {
 			if _, err := git(ctx, repo, "", "", "merge-base", "--is-ancestor", old, commit); err != nil {
-				return hold("not_fast_forward")
+				if mode != "mirror" {
+					return hold("not_fast_forward")
+				}
+				// The target is a verified private CI mirror: stray PR merges
+				// there held its main at 22.11 and every runner fetched a dead
+				// agent.py (06.12). Overwrite, pinned to the observed head.
+				args = append(args, "--force-with-lease="+ref+":"+old)
+				out["overwritten"] = old
 			}
 		}
-		args := []string{"push", "--no-verify"}
 		if mode == "publish" {
 			// An empty expected ref makes concurrent creation fail closed.
 			args = append(args, "--force-with-lease="+ref+":")

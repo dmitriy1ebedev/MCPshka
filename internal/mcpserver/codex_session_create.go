@@ -44,7 +44,7 @@ func registerCodexSessionCreateTools(r *toolRegistry) {
 	closed := false
 	for _, action := range []string{"create", "load", "status"} {
 		name, readOnly := codexSessionTool(action)
-		description := "Inspect durable owner-bound Codex creation/load evidence. READY is timestamped last observation; use codex_session_read/codex_task_status for current runtime state. UNKNOWN never authorizes creating a replacement session."
+		description := "Inspect durable owner-bound Codex creation/load evidence. READY is timestamped last observation; use codex_intent action=codex_session_read or codex_queue action=codex_task_status for current runtime state. UNKNOWN never authorizes creating a replacement session."
 		if action == "create" {
 			description = "Create one new read-only Codex session for MCPshka under the current Face ID grant, through an independent bounded worker. No prompt or model turn is started. Root intent and returned thread ID survive frontend disconnect/restart. Use the same creation_key after a lost response. READY requires read-only policy and disabled MCP tools; no writer authority is granted."
 		}

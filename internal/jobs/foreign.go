@@ -40,12 +40,23 @@ func foreignFor(id string) Foreign {
 
 // ReadText pages a text held in memory the way Read pages a log file.
 func ReadText(id, stream, text string, cursor int64, limit int, state State) Output {
+	total := int64(len(text))
+	cursor, limit = outputWindow(total, cursor, limit)
+	end := min(cursor+int64(limit), total)
+	return Output{JobID: id, Stream: streamOrDefault(stream), Text: text[cursor:end], Cursor: cursor, NextCursor: end, TotalBytes: total, Truncated: end < total, State: state}
+}
+
+func outputWindow(total, cursor int64, limit int) (int64, int) {
 	if limit <= 0 {
 		limit = DefaultReadLimit
 	}
 	limit = min(limit, MaxReadLimit)
-	total := int64(len(text))
-	cursor = min(max(cursor, 0), total)
-	end := min(cursor+int64(limit), total)
-	return Output{JobID: id, Stream: streamOrDefault(stream), Text: text[cursor:end], Cursor: cursor, NextCursor: end, TotalBytes: total, Truncated: end < total, State: state}
+	if cursor < 0 {
+		// Limit the read to the requested tail, even when the file is growing.
+		if cursor >= -int64(limit) {
+			limit = int(-cursor)
+		}
+		return max(total+cursor, 0), limit
+	}
+	return min(cursor, total), limit
 }

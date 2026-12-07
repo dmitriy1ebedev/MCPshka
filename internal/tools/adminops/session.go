@@ -121,9 +121,10 @@ func Owner(ctx context.Context) (string, error) {
 		e := failure.Rejected("OWNER_ROUTE_REQUIRED", "adminops.Owner",
 			"authenticated administrative owner required: Face ID starts only from the owner's connected chat (the MCPshka connector), not from a host CLI/RDC call; run admin_session_prepare there. A dead chat's project lease frees itself after 6 h (its files stay).", nil)
 		e.NextSafeAction = failure.Action{Tool: "admin_session_prepare", Arguments: map[string]any{}}
+		e.AuthWindow = &failure.AuthWindow{Scope: rootbroker.AdminSessionPolicy, State: "unverified"}
 		return "", e
 	}
-	return authn.ClientOwner(ctx), nil
+	return authn.AdminOwner(ctx), nil
 }
 
 func Run[T any](ctx context.Context, args ...string) (T, error) {

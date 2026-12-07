@@ -91,7 +91,7 @@ func TestExecutorFenceCompatChecksNativeScopeBeforeCachedReceipt(t *testing.T) {
 	if err == nil && !res.IsError {
 		t.Fatal("reduced scope reused cached fence success")
 	}
-	res, err = call("reader", []string{"*"}, "executor_fence", map[string]any{"permit_id": id, "approval_id": id, "workdir": root, "idempotency_key": "native-retry"})
+	res, err = call("reader", []string{"*"}, "admin", map[string]any{"action": "executor_fence", "permit_id": id, "approval_id": id, "workdir": root, "idempotency_key": "native-retry"})
 	if err == nil && !res.IsError {
 		t.Fatal("reader admitted administrative mutation")
 	}

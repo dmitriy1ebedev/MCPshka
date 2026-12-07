@@ -13,6 +13,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"mcpshka/internal/audit"
+	"mcpshka/internal/authn"
 	"mcpshka/internal/tooldef"
 	"mcpshka/internal/toolstats"
 	"mcpshka/internal/workmetrics"
@@ -88,10 +89,16 @@ func observeCall(ctx context.Context, req *mcp.CallToolRequest, l *audit.Logger,
 	if req == nil {
 		req = tooldef.InvocationRequest(ctx)
 	}
-	if req == nil || req.Session == nil || req.Session.ID() == "" {
+	details := make(map[string]any)
+	if req != nil && req.Session != nil && req.Session.ID() != "" {
+		details["session"] = digest(req.Session.ID())
+	}
+	if id, ok := authn.IdentityFromContext(ctx); ok {
+		details["client_id"] = callClientID(id, req)
+	}
+	if len(details) == 0 {
 		return
 	}
-	details := map[string]any{"session": digest(req.Session.ID())}
 	project := journalProject(field(in, "Path"))
 	if project == "" {
 		project = journalProject(field(in, "Workdir"))

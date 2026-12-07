@@ -63,6 +63,7 @@ type Context struct {
 	CapturedAt               time.Time                   `json:"captured_at"`
 	Root                     string                      `json:"root"`
 	Revision                 string                      `json:"revision,omitempty"`
+	Worktree                 *gitops.Worktree            `json:"worktree,omitempty"`
 	Roadmap                  *roadmapscan.Snapshot       `json:"roadmap,omitempty"`
 	RoadmapStyle             []string                    `json:"roadmap_style,omitempty"`    // deviations from the shared ROADMAP template and spelling
 	RoadmapProgress          *roadmapscan.Analysis       `json:"roadmap_progress,omitempty"` // done/total and stale or contradicting acceptance marks
@@ -93,10 +94,18 @@ type Summary struct {
 
 func (out Context) MarshalJSON() ([]byte, error) {
 	if out.brief {
-		return json.Marshal(map[string]any{
+		record := map[string]any{
 			"git": out.Git, "lease": out.Lease, "jobs": out.Jobs,
 			"last_step": out.LastStep, "next": out.Next,
-		})
+			"revision": out.Revision, "source_chain": out.SourceChain,
+		}
+		if out.Worktree != nil {
+			record["worktree"] = out.Worktree
+		}
+		if len(out.Warnings) != 0 {
+			record["warnings"], record["next_actions"] = out.Warnings, out.NextActions
+		}
+		return json.Marshal(record)
 	}
 	type full Context
 	return json.Marshal(full(out))
@@ -109,7 +118,7 @@ func (out Context) ClaudeCachedOutput() (string, json.RawMessage, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	out.LastStep, out.Next = nil, nil
+	out.LastStep, out.Next, out.Worktree = nil, nil, nil
 	legacy, err := json.Marshal(out)
 	return string(raw), legacy, err
 }
@@ -126,6 +135,8 @@ func NextActions(requested string, out Context) []string {
 			next = append(next, "project_onboard_preview path="+out.Root+" → review → project_onboard")
 		case "git_status_unavailable", "git_revision_unavailable":
 			next = append(next, "git_status path="+out.Root+"; on GIT_OWNERSHIP_UNVERIFIED or outside allowed roots: project_repo_preview path="+out.Root)
+		case "worktree_registry_unavailable", "worktree_registry_mismatch":
+			next = append(next, "git_worktree op=list path="+out.Root+" — compare the registry with git_status before writing")
 		case "roadmap_missing":
 			next = append(next, "no ROADMAP.md at "+out.Root+": pass an explicit goal (roadmap_run goal=...) or create ROADMAP.md")
 		case "dirty_or_incomplete_inspection_requires_reconciliation":
@@ -191,6 +202,17 @@ func Build(ctx context.Context, m *jobs.Manager, in Input, issueStore *issues.St
 	}
 	out.Jobs = m.ProjectActivity(out.Root, 16)
 	out.readLastStep(ctx, m)
+	out.Revision, err = git.Revision(out.Root)
+	if err != nil {
+		out.Warnings = append(out.Warnings, "git_revision_unavailable")
+	}
+	out.observeWorktree(git)
+	testJob, testPass := "", false
+	if j, ok := m.SealedTestEvidence(out.Root, out.Revision); ok {
+		testJob = j.ID
+		testPass = j.State == jobs.Done && j.ExitCode != nil && *j.ExitCode == 0
+	}
+	out.SourceChain = projectdrift.SourceChain(ctx, m.Database(), out.Root, out.Revision, testJob, testPass, out.CapturedAt)
 	if !in.Detail && project.ModulePath(out.Root) != "mcpshka" {
 		branch, err := projectinsights.CheckBranch(out.Git.Branch, in.ExpectedBranch, "", "")
 		if err != nil {
@@ -204,12 +226,9 @@ func Build(ctx context.Context, m *jobs.Manager, in Input, issueStore *issues.St
 				return out, err
 			}
 		}
+		out.NextActions = NextActions(in.Path, out)
 		out.brief = true
 		return out.bounded()
-	}
-	out.Revision, err = git.Revision(out.Root)
-	if err != nil {
-		out.Warnings = append(out.Warnings, "git_revision_unavailable")
 	}
 	scan, progress, err := roadmapscan.Analyze(filepath.Join(out.Root, "ROADMAP.md"), in.ExpectedRoadmapSHA)
 	if err == nil {
@@ -269,11 +288,6 @@ func Build(ctx context.Context, m *jobs.Manager, in Input, issueStore *issues.St
 		out.DeployProfile = "mcpshka-native"
 		out.VerifyProfile = "mcpshka-native"
 	}
-	testJob, testPass := "", false
-	if j, ok := m.SealedTestEvidence(out.Root, out.Revision); ok {
-		testJob = j.ID
-		testPass = j.State == jobs.Done && j.ExitCode != nil && *j.ExitCode == 0
-	}
 	claimedRevision := ""
 	if out.Claim != nil {
 		claimedRevision = out.Claim.Revision
@@ -288,7 +302,6 @@ func Build(ctx context.Context, m *jobs.Manager, in Input, issueStore *issues.St
 	if out.BranchCheck.ClaimRevisionState == "MISMATCH" {
 		out.Warnings = append(out.Warnings, "claimed_revision_changed")
 	}
-	out.SourceChain = projectdrift.SourceChain(context.Background(), m.Database(), out.Root, out.Revision, testJob, testPass, out.CapturedAt)
 	out.ProviderLanes = projectinsights.ProviderLanes(git, out.Root, out.Git.Branch, out.Git.Upstream, out.Revision)
 	out.ProjectHealth = projectinsights.Read(context.Background(), m.Database(), issueStore, out.Root, out.Lease.CommonGitDir, projectinsights.Facts{GitKnown: out.Revision != "" && out.Git.Root != "", Dirty: out.Git.Dirty, Incomplete: out.Git.Truncated || out.Jobs.Truncated || out.DeploymentReconciliation.ReconciliationRequired, UnknownJobs: out.Jobs.UnknownCount, Warnings: out.Warnings})
 	out.NextActions = NextActions(in.Path, out)
