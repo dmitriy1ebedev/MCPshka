@@ -11,12 +11,12 @@
 - **R-7, этап 1.** `internal/upgrader` — Go-порт coordinated-upgrade: при каждом выпуске делает проверку рядом с Python и пишет вердикт в `go_check`; установка пока на Python.
 - **R-8.** Убран повторный phase_gate после установки (тот же коммит прошёл его до установки; работу прода подтверждает project_verify).
 - **R-9.** Уборка удаляет неустановленные сборки старше недели (квитанции остаются), сессии Claude/Codex старше 30 дней после полной выжимки в память; /var/tmp чистится от файлов старше суток; задача автозапуска раннера GigaIDE кладётся в папку, которую открывает пространство.
-- **♻ REFACTOR / R-10.** Воркер выпуска — пакет releaseapply; Codex вынес owned_git → ownedgit, операции с кандидатами → candidateops, интеграцию брокера → brokerintegration. Удалены неиспользуемые с 08.11 инструменты: очередь/намерения/сессии Codex и облачные задачи (агенты — `agent_task`), Docker-терминал, release_prepare/release_status (выпуск — `ship`), task_plan, project_create, integration_import_github_main, search_*. Старые имена отвечают подсказкой замены.
+- **♻ REFACTOR / R-10.** Воркер выпуска — пакет releaseapply; Codex вынес owned_git → ownedgit, операции с кандидатами → candidateops, интеграцию брокера → brokerintegration, инструменты выпуска и развёртывания → mcpserver/releasetools. Удалены неиспользуемые с 08.11 инструменты: очередь/намерения/сессии Codex и облачные задачи (агенты — `agent_task`), Docker-терминал, release_prepare/release_status (выпуск — `ship`), task_plan, project_create, integration_import_github_main, search_*. Старые имена отвечают подсказкой замены.
 
 ## Замеры
 
-- Go prod (без тестов): 162 066 → 155 394 строк. Цель ≤ 145 тыс. перенесена в 0.27.1 (R-10b).
-- executor 7502 → 6977, rootbroker 8740 → 7342, mcpserver 8214 → 7708.
+- Go prod (без тестов): 162 066 → 155 514 строк. Цель ≤ 145 тыс. перенесена в 0.27.1 (R-10b).
+- executor 7502 → 6977, rootbroker 8740 → 7342, mcpserver 8214 → 7305.
 - Стадии выпуска: −1 проверка (phase_gate после установки); остальное — 0.27.1 (R-8b).
 
 ## Остаток → 0.27.1

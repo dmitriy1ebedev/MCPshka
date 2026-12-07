@@ -71,6 +71,7 @@ func TestProtectedPathClassification(t *testing.T) {
 		"internal/tools/orchestration/agents.go",
 		"internal/tools/forgeops/forge.go",
 		"internal/tools/releaseops/release.go",
+		"internal/mcpserver/releasetools/apply.go",
 		"internal/tools/adminops/session.go",
 		"internal/tools/hostops/tools_service.go",
 		"internal/tools/fstools/fs.go",

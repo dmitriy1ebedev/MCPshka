@@ -1,4 +1,4 @@
-package mcpserver
+package releasetools
 
 import (
 	"context"
@@ -13,9 +13,12 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"mcpshka/internal/diagprovider"
+	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
 	"mcpshka/internal/projectrelease"
 	"mcpshka/internal/rootbroker"
+	"mcpshka/internal/tooldef"
+	"mcpshka/internal/tools/adminops"
 	"mcpshka/internal/unitbus"
 )
 
@@ -41,27 +44,27 @@ type DiagReleaseStatusOutput struct {
 	Health    diagprovider.NativeHealth `json:"health"`
 }
 
-func registerDiagReleaseTools(r *toolRegistry, m *jobs.Manager) {
+func RegisterDiag(add func(tooldef.Def), m *jobs.Manager, store *idempotency.Store) {
 	closed, destructive := false, false
-	addTool(r, &mcp.Tool{
+	add(tooldef.New(&mcp.Tool{
 		Name:        "diag_release_apply",
 		Description: "Install a DIAG build on the host under the Face ID window instead of copying binaries by hand: root takes the commit only from DIAG main, extracts it (regular files only), builds diag and diagd offline with the declared version, smokes the new diag as nobody (version, capabilities schema), swaps both keeping .previous, restarts diagd and rolls back if the installed pair does not answer. Returns STARTED at once; poll diag_release_status.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: &destructive, OpenWorldHint: &closed},
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in DiagReleaseApplyInput) (*mcp.CallToolResult, rootbroker.DiagReleaseResult, error) {
-		owner, err := adminOwner(ctx)
+		owner, err := adminops.Owner(ctx)
 		if err != nil {
 			return nil, rootbroker.DiagReleaseResult{}, err
 		}
 		if len(in.Commit) != 40 || !diagReleaseVersion.MatchString(in.Version) {
 			return nil, rootbroker.DiagReleaseResult{}, errors.New("full 40-hex commit and a version like 0.1.11 are required")
 		}
-		out, err := runIdempotent(r.store, in.IdempotencyKey, "diag_release_apply", in, func() (rootbroker.DiagReleaseResult, error) {
-			return runAdminSession[rootbroker.DiagReleaseResult](ctx, "diag-release", in.SessionID, owner, strings.ToLower(in.Commit), in.Version)
+		out, err := idempotency.Run(store, in.IdempotencyKey, "diag_release_apply", in, func() (rootbroker.DiagReleaseResult, error) {
+			return adminops.Run[rootbroker.DiagReleaseResult](ctx, "diag-release", in.SessionID, owner, strings.ToLower(in.Commit), in.Version)
 		})
 		return nil, out, err
-	})
+	}))
 	native := diagprovider.NewNative(m)
-	addTool(r, &mcp.Tool{
+	add(tooldef.New(&mcp.Tool{
 		Name:        "diag_release_status",
 		Description: "Result of a diag_release_apply: INSTALLED, ROLLED_BACK, FAILED (with the reason) or STARTED while the root unit builds, plus the worker unit state and live diag_health of the installed DIAG. Read-only.",
 		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed},
@@ -87,26 +90,26 @@ func registerDiagReleaseTools(r *toolRegistry, m *jobs.Manager) {
 		}
 		out.Health, _ = native.Health(ctx)
 		return nil, out, nil
-	})
+	}))
 }
 
 // project_release is the same path for any project (MCP-171); DIAG moves to
 // it once it carries a recipe.
-func registerProjectRelease(r *toolRegistry) {
+func RegisterProject(add func(tooldef.Def), store *idempotency.Store) {
 	closed, destructive := false, false
-	addTool(r, &mcp.Tool{Name: "project_release", Description: projectrelease.ApplyDescription, Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in projectrelease.Input) (*mcp.CallToolResult, projectrelease.Result, error) {
-		owner, err := adminOwner(ctx)
+	add(tooldef.New(&mcp.Tool{Name: "project_release", Description: projectrelease.ApplyDescription, Annotations: &mcp.ToolAnnotations{DestructiveHint: &destructive, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in projectrelease.Input) (*mcp.CallToolResult, projectrelease.Result, error) {
+		owner, err := adminops.Owner(ctx)
 		args, aerr := in.BrokerArgs(owner)
 		if err = errors.Join(err, aerr); err != nil {
 			return nil, projectrelease.Result{}, err
 		}
-		out, err := runIdempotent(r.store, in.IdempotencyKey, "project_release", in, func() (projectrelease.Result, error) {
-			return runAdminSession[projectrelease.Result](ctx, args...)
+		out, err := idempotency.Run(store, in.IdempotencyKey, "project_release", in, func() (projectrelease.Result, error) {
+			return adminops.Run[projectrelease.Result](ctx, args...)
 		})
 		return nil, out, err
-	})
-	addTool(r, &mcp.Tool{Name: "project_release_status", Description: projectrelease.StatusDescription, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in projectrelease.StatusInput) (*mcp.CallToolResult, projectrelease.Result, error) {
+	}))
+	add(tooldef.New(&mcp.Tool{Name: "project_release_status", Description: projectrelease.StatusDescription, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true, OpenWorldHint: &closed}}, func(ctx context.Context, _ *mcp.CallToolRequest, in projectrelease.StatusInput) (*mcp.CallToolResult, projectrelease.Result, error) {
 		out, err := projectrelease.Status(ctx, in)
 		return nil, out, err
-	})
+	}))
 }

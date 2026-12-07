@@ -1,4 +1,4 @@
-package mcpserver
+package releasetools
 
 import (
 	"crypto/sha256"
@@ -11,10 +11,10 @@ import (
 )
 
 // The versioned operation distinguishes reserved identities from legacy random IDs.
-const reservedDeployOperation = "project_deploy/reserved-v1"
+const ReservedDeployOperation = "project_deploy/reserved-v1"
 
-func reservedDeploymentID(key string, receipt idempotency.Status) (string, error) {
-	if strings.TrimSpace(key) == "" || receipt.Operation != reservedDeployOperation || receipt.StartedAt.IsZero() || len(receipt.Fingerprint) != 64 {
+func ReservedDeploymentID(key string, receipt idempotency.Status) (string, error) {
+	if strings.TrimSpace(key) == "" || receipt.Operation != ReservedDeployOperation || receipt.StartedAt.IsZero() || len(receipt.Fingerprint) != 64 {
 		return "", errors.New("deployment identity is not durably reserved: HOLD")
 	}
 	if _, err := hex.DecodeString(receipt.Fingerprint); err != nil {
@@ -29,6 +29,6 @@ func reservedDeploymentID(key string, receipt idempotency.Status) (string, error
 			return "", errors.New("unsupported deployment reservation time")
 		}
 	}
-	hash := sha256.Sum256([]byte(reservedDeployOperation + "\x00" + strings.TrimSpace(key) + "\x00" + receipt.Fingerprint))
+	hash := sha256.Sum256([]byte(ReservedDeployOperation + "\x00" + strings.TrimSpace(key) + "\x00" + receipt.Fingerprint))
 	return timestamp + "-" + hex.EncodeToString(hash[:6]), nil
 }

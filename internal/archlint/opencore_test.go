@@ -20,7 +20,7 @@ var privatePackages = []string{
 
 var coreImporters = map[string]bool{
 	"cmd/mcpshka/main.go": true, "internal/hosttriage/triage.go": true, "internal/knowledgeops/knowledge.go": true,
-	"internal/mcpserver/capability_registry.go": true, "internal/mcpserver/diag_release_tools.go": true,
+	"internal/mcpserver/capability_registry.go": true, "internal/mcpserver/releasetools/diag_release_tools.go": true,
 	"internal/mcpserver/ha_tools.go": true, "internal/mcpserver/health_tools.go": true, "internal/mcpserver/host_triage.go": true,
 	"internal/mcpserver/media_stream.go": true, "internal/mcpserver/server_deps.go": true, "internal/mcpserver/server.go": true,
 	"internal/mcpserver/tools_network.go": true, "internal/mcpserver/webos_test_tool.go": true,

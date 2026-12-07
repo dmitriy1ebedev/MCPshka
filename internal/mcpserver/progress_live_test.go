@@ -3,14 +3,17 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
-	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"mcpshka/internal/authn"
-	"mcpshka/internal/mission"
-	"mcpshka/internal/releasequeue"
-	missiontools "mcpshka/internal/tools/mission"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"mcpshka/internal/authn"
+	"mcpshka/internal/mission"
+	"mcpshka/internal/releaseapplystatus"
+	"mcpshka/internal/releasequeue"
+	missiontools "mcpshka/internal/tools/mission"
 )
 
 func TestReleaseAndMissionProgressThroughTools(t *testing.T) {
@@ -46,7 +49,7 @@ func TestReleaseAndMissionProgressThroughTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := v.(ReleaseApplyStatusOutput)
+	got := v.(releaseapplystatus.Output)
 	if got.Queue == nil || got.Queue.ShardTable != table {
 		t.Fatal("release_apply_status lost sealed shard table", got.Queue)
 	}

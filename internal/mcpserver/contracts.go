@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"mcpshka/internal/gitops"
+	"mcpshka/internal/mcpserver/releasetools"
 	"mcpshka/internal/toolcontract"
 	"strings"
 	"sync"
@@ -14,7 +15,6 @@ import (
 	"mcpshka/internal/audit"
 	"mcpshka/internal/authn"
 	"mcpshka/internal/cardflag"
-	"mcpshka/internal/cardlane"
 	"mcpshka/internal/healthlayer"
 	"mcpshka/internal/idempotency"
 	"mcpshka/internal/jobs"
@@ -30,7 +30,6 @@ var mutationContracts = toolcontract.Contracts
 type probeHandler func(context.Context, map[string]any) (any, error)
 type toolRegistry struct {
 	cardFlags        *cardflag.Store
-	cardObserver     *cardlane.Observer
 	catalogMu        sync.RWMutex
 	compositeMu      sync.Mutex
 	dynamicContracts map[string]mutationContract
@@ -260,8 +259,8 @@ func (r *toolRegistry) probeMutation(ctx context.Context, in MutationProbeInput)
 		opts.HandlerKey = uploadOwner(ctx) + "\x00" + in.Key
 	}
 	opts.DeploymentOutput = func() (map[string]any, bool) {
-		if inner, e := r.store.Lookup(in.Key); e == nil && inner.Operation == reservedDeployOperation {
-			if id, e := reservedDeploymentID(in.Key, inner); e == nil {
+		if inner, e := r.store.Lookup(in.Key); e == nil && inner.Operation == releasetools.ReservedDeployOperation {
+			if id, e := releasetools.ReservedDeploymentID(in.Key, inner); e == nil {
 				return map[string]any{"deployment_id": id}, true
 			}
 		}
