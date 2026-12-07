@@ -120,6 +120,18 @@ func (w *Watcher) verify(ctx context.Context, it *Item, now time.Time) {
 		finished = w.Now().UTC()
 	}
 	it.move(finished, "DONE", it.Version+" in production and verified (phase_gate PASS; rollback "+str(out, "rollback_version")+")")
+	// Open core follows production in the same Face ID window (0.27.0 R-6):
+	// it lagged a version behind until someone published it by hand. Its
+	// failure is a note, never a change of the release outcome.
+	if it.Card == "" && it.ApplySession != "" {
+		note := "OPENCORE "
+		if job, err := w.invoke(ctx, it, "opencore_publish", map[string]any{"admin_session_id": it.ApplySession, "version": it.Version, "commit": it.Commit, "idempotency_key": "release-queue:" + it.Version + ":" + it.Commit + ":opencore"}); err != nil {
+			note += "not started: " + err.Error()
+		} else {
+			note += "publication job " + str(job, "id")
+		}
+		it.History = append(it.History, now.UTC().Format("01-02 15:04")+" "+truncateRunes(note, 200))
+	}
 	// Cleanup never changes the outcome of the release (MCP-170).
 	if w.Tidy != nil && it.Card == "" {
 		for _, note := range w.Tidy(ctx, it.Branch) {
