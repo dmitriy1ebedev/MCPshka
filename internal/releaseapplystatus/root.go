@@ -1,9 +1,11 @@
 package releaseapplystatus
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -18,6 +20,26 @@ var operationID = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 var AuditDir = "/var/lib/mcpshka-executor/coordinated-upgrades"
 
+var unitName = regexp.MustCompile(`^mcpshka-[a-z0-9.-]{1,96}$`)
+
+// unitTail is the helper unit's last journal lines: a helper that died before
+// writing its audit (or stopped mid-phase) otherwise left a HOLD with no cause
+// (0.27.0 R-1, 07.12 stage-worker exit 1).
+func unitTail(out map[string]any) string {
+	unit, _ := out["unit"].(string)
+	if !unitName.MatchString(unit) {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	raw, _ := exec.CommandContext(ctx, "/usr/bin/journalctl", "--no-pager", "-q", "-o", "cat", "-n", "12", "-u", unit).Output()
+	tail := strings.TrimSpace(string(raw))
+	if len(tail) > 2048 {
+		tail = tail[len(tail)-2048:]
+	}
+	return tail
+}
+
 // Read only the worker's fixed report and the last immutable event of its operation.
 func Root(args []string) ([]byte, error) {
 	if len(args) != 1 || !Version.MatchString(args[0]) {
@@ -27,6 +49,9 @@ func Root(args []string) ([]byte, error) {
 	out := map[string]any{"version": version, "state": "NOT_STARTED"}
 	hold := func(reason string) ([]byte, error) {
 		out["state"], out["reason"] = "HOLD", reason
+		if tail := unitTail(out); tail != "" {
+			out["unit_log"] = tail
+		}
 		return json.Marshal(out)
 	}
 	raw, info, err := ReadProtected(filepath.Join(releaseapply.ResultDir, version+".json"))
