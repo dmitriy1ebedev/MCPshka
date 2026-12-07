@@ -27,6 +27,10 @@ import (
 // mem_inbox_seen: a JSONL only grows, so a rerun or an interrupted sync
 // continues from there and never duplicates a chunk. The importer runs locally.
 
+// SessionKeep is how long a fully synced transcript stays on disk (Claude
+// Code's own default retention).
+var SessionKeep = 30 * 24 * time.Hour
+
 var SessionRoots = []string{"/root/.claude/projects", "/root/.codex/sessions", "/root/.codex/archived_sessions"}
 
 const (
@@ -43,6 +47,7 @@ type SyncReport struct {
 	Chunks    int         `json:"chunks"`
 	Bytes     int64       `json:"bytes"`
 	Remaining bool        `json:"remaining,omitempty"` // budget reached: run again
+	Pruned    int         `json:"pruned,omitempty"`    // fully synced session files past SessionKeep
 	Inbox     InboxReport `json:"inbox"`
 }
 
@@ -200,6 +205,11 @@ func (s *Store) SyncSessions(ctx context.Context, roots []string) (rep SyncRepor
 			continue
 		}
 		if info.Size() == seen[key] {
+			// Every byte is in the inbox already: an old transcript is only
+			// disk (0.27.0 R-9; 07.12 Codex held 2 GB).
+			if seen[key] > 0 && time.Since(info.ModTime()) > SessionKeep && os.Remove(f) == nil {
+				rep.Pruned++
+			}
 			continue
 		}
 		input = true

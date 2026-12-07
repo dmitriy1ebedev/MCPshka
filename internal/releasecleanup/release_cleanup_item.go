@@ -55,6 +55,8 @@ func cleanupBinImageHash(ctx context.Context, path string, layout Layout, upgrad
 
 // Absence of a permit is not enough: age, release evidence and the shared
 // executor lock must all agree. Existing but unreadable evidence is preserved.
+const abandonedAge = 7 * 24 * time.Hour
+
 func (c *cleaner) orphanCleanupSafe(ctx context.Context, layout Layout, id, path string, trees, images, installed map[string]bool, current *Upgrade) bool {
 	if !permitrecord.ValidID(id) {
 		return false
@@ -75,7 +77,13 @@ func (c *cleaner) orphanCleanupSafe(ctx context.Context, layout Layout, id, path
 	raw, err := releaseprep.ReadLocalFile(receipt, 8192, layout.UID)
 	if err == nil {
 		var r releaseprep.LocalReceipt
-		if json.Unmarshal(raw, &r) != nil || r.BuildPermit != id || !installed[r.BinarySHA] || images[r.BinarySHA] || r.BinarySHA == current.Image || r.BinarySHA == current.Previous {
+		if json.Unmarshal(raw, &r) != nil || r.BuildPermit != id || images[r.BinarySHA] || r.BinarySHA == current.Image || r.BinarySHA == current.Previous {
+			return false
+		}
+		// A build never installed is an abandoned attempt once it is a week
+		// old (0.27.0 R-9: 7 of them held 530 MB); a younger one may still be
+		// waiting for its Face ID window.
+		if !installed[r.BinarySHA] && time.Since(info.ModTime()) <= abandonedAge {
 			return false
 		}
 	} else if !os.IsNotExist(err) {

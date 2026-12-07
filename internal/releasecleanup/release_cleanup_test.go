@@ -227,6 +227,41 @@ func TestReleaseCleanupPlanPreservesStagedGitVerseAcrossSweeps(t *testing.T) {
 		for i := 0; i < 10; i++ {
 			write(filepath.Join(path, strconv.Itoa(i)), []byte("payload"))
 		}
+		// A never-installed build waits a week; one a day old is kept.
+		fresh := filepath.Join(layout.Authority, "release-artifacts", strings.Repeat("d", 32))
+		write(filepath.Join(fresh, "receipt.json"), marshal(releaseprep.LocalReceipt{BuildPermit: strings.Repeat("d", 32), BinarySHA: hash("never-installed")}))
+		write(filepath.Join(fresh, "controller"), []byte("payload"))
+		day := time.Now().Add(-25 * time.Hour)
+		if err := os.Chtimes(fresh, day, day); err != nil {
+			t.Fatal(err)
+		}
+		p0, err := c.planReleaseCleanup(context.Background(), layout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range p0.Items {
+			if strings.HasPrefix(item.Path, fresh+"/") && item.Action == "delete" {
+				t.Fatalf("young never-installed build deleted: %+v", item)
+			}
+		}
+		week := time.Now().Add(-8 * 24 * time.Hour)
+		if err := os.Chtimes(fresh, week, week); err != nil {
+			t.Fatal(err)
+		}
+		p1, err := c.planReleaseCleanup(context.Background(), layout)
+		if err != nil {
+			t.Fatal(err)
+		}
+		abandoned := false
+		for _, item := range p1.Items {
+			abandoned = abandoned || item.Path == filepath.Join(fresh, "controller") && item.Action == "delete"
+		}
+		if !abandoned {
+			t.Fatal("week-old never-installed build kept")
+		}
+		if err := os.RemoveAll(fresh); err != nil {
+			t.Fatal(err)
+		}
 		old := time.Now().Add(-25 * time.Hour)
 		if err := os.Chtimes(path, old, old); err != nil {
 			t.Fatal(err)
