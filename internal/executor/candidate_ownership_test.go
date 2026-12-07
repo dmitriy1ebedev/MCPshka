@@ -3,6 +3,8 @@ package executor
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +26,13 @@ func (p *candidateStoppedProbe) VerifyStopped(context.Context, string, Identity)
 func candidateOwnerFixture(t *testing.T) (*Controller, string, CandidateOwner) {
 	t.Helper()
 	c, parent := protectedBirthFixture(t)
+	parent, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(parent, 0700); err != nil {
+		t.Fatal(err)
+	}
 	pin := Pin{PermitID: strings.Repeat("a", 32), LeaseID: strings.Repeat("b", 32), ExecutionID: strings.Repeat("c", 32), Generation: 1}
 	launch := strings.Repeat("d", 32)
 	identity := Identity{BootID: "433f15c2-05e7-40dd-855e-d82b4c8d7e7f", InvocationID: strings.Repeat("f", 32), Cgroup: "/system.slice/mcpshka-executor-" + launch + ".service", CgroupDevice: 1, CgroupInode: 2, PID: 3, StartTicks: 4}

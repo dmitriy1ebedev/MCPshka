@@ -106,6 +106,7 @@ var components = []Component{
 			"internal/tools/roottask/",
 			"internal/executor/",
 			"internal/ownedgit/",
+			"internal/candidateops/",
 			"internal/projectenv/",
 			"internal/gitobjects/",
 			"internal/protectedgit/",

@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"mcpshka/internal/candidateimage"
+	"mcpshka/internal/candidateops"
 )
 
 const CandidateArtifactRoot = candidateimage.ArtifactRoot
@@ -12,42 +13,42 @@ const CandidateArtifactRoot = candidateimage.ArtifactRoot
 type CandidateOwner = candidateimage.CandidateOwner
 type CandidateOwnership = candidateimage.CandidateOwnership
 
-func (c *Controller) candidateStore(observer stoppedObserver) candidateimage.Store {
-	return candidateimage.NewStore(c.db, func(ctx context.Context, owner CandidateOwner) error {
-		return c.candidateOwnerStopped(ctx, owner, observer)
-	}, protectedImportSpace)
+func candidateOperations() candidateops.Store {
+	return candidateops.Store{
+		OpenAuthority: func() (candidateops.Authority, error) {
+			c, err := OpenAuthority()
+			if err != nil {
+				return candidateops.Authority{}, err
+			}
+			return c.candidateAuthority(), nil
+		},
+		OpenPermit: func(id string) (candidateops.Authority, candidateops.Permit, error) {
+			c, m, err := OpenPermit(id)
+			if err != nil {
+				return candidateops.Authority{}, candidateops.Permit{}, err
+			}
+			return c.candidateAuthority(), candidateops.Permit{Pin: m.Pin, Purpose: m.Purpose, Source: m.Source}, nil
+		},
+		ValidSource: validSource,
+	}
+}
+
+func (c *Controller) candidateAuthority() candidateops.Authority {
+	verifyOwner := func(ctx context.Context, owner CandidateOwner) error {
+		return c.candidateOwnerStopped(ctx, owner, SystemdFence{})
+	}
+	return candidateops.Authority{
+		Images:         candidateimage.NewStore(c.db, verifyOwner, protectedImportSpace),
+		Inspect:        c.Inspect,
+		VerifyOwner:    verifyOwner,
+		WithPermitLock: c.WithPermitLock,
+	}
 }
 
 func (c *Controller) candidateOwnerStopped(ctx context.Context, owner CandidateOwner, observer stoppedObserver) error {
-	if !validPin(owner.Pin) || !idPattern.MatchString(owner.LaunchID) || !commitPattern.MatchString(owner.PermitCommit) || observer == nil {
-		return ErrHold
-	}
-	s, err := c.Inspect(ctx, owner.Pin)
-	if err != nil || s.State != "FENCED" || len(s.Launches) != 1 || s.Result == nil || s.Result.State != "SUCCEEDED" || s.Result.LaunchID != owner.LaunchID {
-		return ErrHold
-	}
-	l := s.Launches[0]
-	if l.ID != owner.LaunchID || l.State != "FENCED" || l.Identity == nil || observer.VerifyStopped(ctx, l.ID, *l.Identity) != nil {
-		return ErrHold
-	}
-	return nil
+	return candidateops.VerifyOwnerStopped(ctx, owner, c.Inspect, observer)
 }
 
-// PublishCandidateImage is a trusted supervisor boundary, not an MCP enrollment
-// endpoint. This records a supervisor copy attributed to a permit, never build
-// provenance or deployment authority. No legacy file is adopted.
 func PublishCandidateImage(ctx context.Context, id string, pin Pin, source *os.File, digest string) (CandidateOwnership, error) {
-	if os.Geteuid() != 0 {
-		return CandidateOwnership{}, ErrHold
-	}
-	c, m, err := OpenPermit(pin.PermitID)
-	if err != nil || m.Pin != pin || !validSource(m.Source) {
-		return CandidateOwnership{}, ErrHold
-	}
-	s, err := c.Inspect(ctx, pin)
-	if err != nil || s.Result == nil {
-		return CandidateOwnership{}, ErrHold
-	}
-	owner := CandidateOwner{Pin: pin, LaunchID: s.Result.LaunchID, PermitCommit: m.Source.Commit}
-	return c.candidateStore(SystemdFence{}).Publish(ctx, CandidateArtifactRoot, id, owner, source, digest, 0, c.WithPermitLock)
+	return candidateOperations().PublishCandidateImage(ctx, id, pin, source, digest)
 }
